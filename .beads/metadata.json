@@ -1,0 +1,7 @@
+{
+  "database": "dolt",
+  "backend": "dolt",
+  "dolt_mode": "embedded",
+  "dolt_database": "prism",
+  "project_id": "1205fcc0-a391-4208-b823-0a1316746d13"
+}
