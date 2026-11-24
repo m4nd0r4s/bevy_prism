@@ -1440,6 +1440,7 @@ dependencies = [
  "bevy",
  "prism_compute",
  "prism_gpu",
+ "prism_instances",
  "prism_shader",
 ]
 
@@ -4545,6 +4546,19 @@ version = "0.0.0"
 [[package]]
 name = "prism_inspector_core"
 version = "0.0.0"
+
+[[package]]
+name = "prism_instances"
+version = "0.0.0"
+dependencies = [
+ "bevy",
+ "bytemuck",
+ "prism_bevy_compat",
+ "prism_compute",
+ "prism_gpu",
+ "prism_graph",
+ "prism_shader",
+]
 
 [[package]]
 name = "prism_macros"

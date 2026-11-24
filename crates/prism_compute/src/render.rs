@@ -11,11 +11,19 @@
 //!   do grafo, independente do scheduler do Bevy.
 //! - Debug groups/labels: o pass tem o nome do estágio e do lote (ou do nó), cada dispatch fica
 //!   num `push_debug_group(nome do nó)` (RenderDoc/Xcode).
+//! - Dois caminhos de preparação partilham o mesmo núcleo ([`PipelineCore`]): os jobs tipados
+//!   (`prepare_jobs::<K>`, um sistema por kernel) e os nós "apagados" (`ComputeJob`,
+//!   `ComputeSequence` e `GpuCommands`), preparados por um sistema exclusivo que chama, para cada
+//!   passo, a função do tipo de kernel dele.
+//! - Ping-pong: os bind groups de um dispatch com recursos duplos são preparados para todas as
+//!   combinações de paridade; a combinação certa é escolhida quando o dispatch é **gravado**, e as
+//!   paridades são trocadas logo depois (auto-swap e `.swap()`).
 //!
 //! Regras de recovery (fase-0 §3.4): o cache de pipelines/bind groups de cada kernel e o medidor
 //! de timings são recursos `init_gpu_resource` (recriados no `RenderStartup` depois de um
 //! recover) e os bind groups são revalidados por frame contra os ids dos recursos de GPU atuais.
 
+use std::borrow::Cow;
 use std::marker::PhantomData;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -30,7 +38,7 @@ use prism_bevy_compat::render::{
     BindGroupLayoutDescriptor, Buffer, CachedComputePipelineId, CachedPipelineState,
     ComputePassDescriptor, ComputePipelineDescriptor, CurrentView, Extract, GpuImage,
     GpuResourceAppExt, GpuShaderBuffer, PipelineCache, RenderAssets, RenderContext, RenderDevice,
-    RenderQueue, ViewPrepassTextures, ViewUniformOffset, ViewUniforms,
+    RenderQueue, ShaderBuffer, ViewPrepassTextures, ViewUniformOffset, ViewUniforms,
 };
 use prism_bevy_compat::schedule::{
     Core2d, Core2dSystems, Core3d, Core3dSystems, ExtractSchedule, Render, RenderGraph,
@@ -39,6 +47,7 @@ use prism_bevy_compat::schedule::{
 use prism_bevy_compat::shader::ShaderCacheError;
 use prism_shader::ShaderDefVal;
 
+use crate::double::{SwapState, apply_main_world_swaps};
 use crate::graph::{JobSchedule, RenderSystemSchedule};
 use crate::job::{
     Dispatch, GpuStage, JobStatus, Paused, PipelinePolicy, RunOnce, fold_workgroups,
@@ -46,10 +55,12 @@ use crate::job::{
 };
 use crate::kernel::{
     KERNEL_BIND_GROUP, Kernel, KernelBinding, KernelBindingKind, KernelResource, ViewResource,
-    bind_group_layout, view_bind_group_layout,
+    bind_group_layout, swap_states, view_bind_group_layout,
 };
 use crate::plugin::{JobFeedback, JobPlan, KernelShader, RunOnceGen};
 use crate::render_system::RenderSystemIds;
+use crate::runs::{Completion, ExtractedRuns, JobRuns, extract_runs};
+use crate::step::{ErasedNode, ExtractedErased};
 use crate::timing::{self, GpuTimer, TimingShared};
 
 /// Conjuntos de sistemas do compute no render world (dentro de
@@ -58,7 +69,8 @@ use crate::timing::{self, GpuTimer, TimingShared};
 pub enum PrismRenderSystems {
     /// Limpa a lista de nós do frame.
     Begin,
-    /// Um sistema por kernel: pipelines, bind groups e dispatches; também os sistemas de render.
+    /// Um sistema por kernel: pipelines, bind groups e dispatches; também os sistemas de render
+    /// e os nós de `ComputeJob`/`ComputeSequence`/`GpuCommands`.
     Prepare,
     /// Ordena os nós de cada estágio pela posição no grafo.
     Sort,
@@ -66,6 +78,17 @@ pub enum PrismRenderSystems {
 
 /// Tempo máximo de espera do [`PipelinePolicy::BlockOnFirstUse`].
 const BLOCK_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Máximo de recursos duplos distintos num dispatch (2^N bind groups por dispatch).
+const MAX_SWAP_STATES: usize = 4;
+
+/// Contador de frames do render world (coleta de lixo dos caches).
+#[derive(Resource, Default)]
+pub(crate) struct PrismRenderFrame(pub u64);
+
+/// Avisos já emitidos pela preparação (um por mensagem).
+#[derive(Resource, Default)]
+pub(crate) struct PrepWarnings(pub HashSet<String>);
 
 pub(crate) fn build_render_app(
     render_app: &mut SubApp,
@@ -78,7 +101,11 @@ pub(crate) fn build_render_app(
         .init_resource::<PreparedJobs>()
         .init_resource::<RenderSystemIds>()
         .init_resource::<ExtractedSystemSchedule>()
+        .init_resource::<PrismRenderFrame>()
+        .init_resource::<PrepWarnings>()
+        .init_resource::<ExtractedErased>()
         .init_gpu_resource::<GpuTimer>()
+        .init_gpu_resource::<crate::dynamic::DynamicPipelines>()
         .configure_sets(
             Render,
             (
@@ -91,13 +118,19 @@ pub(crate) fn build_render_app(
         )
         .add_systems(
             ExtractSchedule,
-            (extract_system_schedule, timing::extract_timing_settings),
+            (
+                extract_system_schedule,
+                timing::extract_timing_settings,
+                apply_main_world_swaps,
+                crate::step::extract_erased,
+            ),
         )
         .add_systems(
             Render,
             (
                 (begin_frame, timing::begin_timing).in_set(PrismRenderSystems::Begin),
-                prepare_render_systems.in_set(PrismRenderSystems::Prepare),
+                (prepare_render_systems, crate::step::prepare_erased)
+                    .in_set(PrismRenderSystems::Prepare),
                 sort_jobs.in_set(PrismRenderSystems::Sort),
                 timing::map_timing.in_set(RenderSystems::Cleanup),
             ),
@@ -160,25 +193,75 @@ pub(crate) fn add_kernel_render<K: Kernel>(render_app: &mut SubApp) {
 // Extração
 // ---------------------------------------------------------------------------
 
+/// Prepara um passo apagado (`ComputeJob`, passo de sequência, comando) no render world.
+pub(crate) type PrepareFn =
+    fn(&mut World, &ExtractedStep, &mut PrepCtx<'_>) -> (JobStatus, Option<PreparedDispatch>);
+
+/// Contexto partilhado pela preparação dos passos apagados.
+pub(crate) struct PrepCtx<'a> {
+    pub cache: &'a mut PipelineCache,
+    pub frame: u64,
+    pub warned: &'a mut HashSet<String>,
+}
+
+/// Layout de um kernel descoberto pela reflection (`ComputeJob`).
+#[derive(Debug)]
+pub(crate) struct DynLayout {
+    /// Chave do núcleo de pipelines (shader, entry point e layout).
+    pub key: u64,
+    /// Rótulo do pipeline.
+    pub label: &'static str,
+    /// Bindings do `@group(0)`.
+    pub bindings: Vec<KernelBinding>,
+}
+
+/// Um dispatch extraído (de um job tipado ou de um passo apagado).
+#[derive(Clone)]
+pub(crate) struct ExtractedStep {
+    /// Nome exibido (debug groups, timings).
+    pub name: String,
+    /// Chave do cache de bind groups dentro do núcleo do kernel.
+    pub cache_key: u64,
+    pub shader: Handle<Shader>,
+    pub entry: Cow<'static, str>,
+    pub resources: Vec<KernelResource>,
+    pub dispatch: Dispatch,
+    pub policy: PipelinePolicy,
+    pub variant_key: u64,
+    pub shader_defs: Vec<ShaderDefVal>,
+    pub constants: Vec<(String, f64)>,
+    pub workgroup_size: [u32; 3],
+    /// Troca os recursos duplos do dispatch depois de cada execução.
+    pub auto_swap: bool,
+    /// `.swap()` antes/depois deste dispatch (sequências e comandos).
+    pub swaps_before: Vec<SwapState>,
+    pub swaps_after: Vec<SwapState>,
+    /// Layout dinâmico (`ComputeJob`); `None` nos kernels tipados.
+    pub layout: Option<Arc<DynLayout>>,
+    /// Preparação no render world (passos apagados).
+    pub prepare: PrepareFn,
+}
+
+/// `PrepareFn` dos jobs tipados (não usada: eles têm sistema próprio).
+pub(crate) fn prepare_unused(
+    _: &mut World,
+    _: &ExtractedStep,
+    _: &mut PrepCtx<'_>,
+) -> (JobStatus, Option<PreparedDispatch>) {
+    (JobStatus::Pending, None)
+}
+
 struct ExtractedJob {
     entity: Entity,
-    name: String,
-    resources: Vec<KernelResource>,
-    dispatch: Dispatch,
     stage: GpuStage,
-    policy: PipelinePolicy,
     rank: u32,
     batch: u32,
-    run_once: Option<u64>,
-    variant_key: u64,
-    shader_defs: Vec<ShaderDefVal>,
-    constants: Vec<(String, f64)>,
-    workgroup_size: [u32; 3],
+    runs: ExtractedRuns,
+    step: ExtractedStep,
 }
 
 #[derive(Resource)]
 struct ExtractedJobs<K> {
-    shader: Option<Handle<Shader>>,
     jobs: Vec<ExtractedJob>,
     _m: PhantomData<fn() -> K>,
 }
@@ -189,6 +272,7 @@ type JobQuery<'a, K> = (
     &'a Dispatch,
     &'a JobPlan,
     &'a JobSchedule,
+    &'a JobRuns,
     Option<&'a PipelinePolicy>,
     Option<&'a RunOnceGen>,
     Has<RunOnce>,
@@ -201,42 +285,51 @@ fn extract_jobs<K: Kernel>(
     feedback: Res<JobFeedback>,
 ) {
     let mut out = Vec::new();
+    let Some(shader) = shader.as_ref().and_then(|s| s.handle.clone()) else {
+        commands.insert_resource(ExtractedJobs::<K> {
+            jobs: out,
+            _m: PhantomData,
+        });
+        return;
+    };
     // O ledger guarda as gerações de `RunOnce` já executadas (u64 globais e únicos; cresce uma
     // entrada por execução, o que é desprezível).
     let fb = feedback.lock();
-    for (entity, k, dispatch, plan, sched, policy, gen_, run_once) in &jobs {
+    for (entity, k, dispatch, plan, sched, runs, policy, gen_, run_once) in &jobs {
         if !plan.valid || !sched.scheduled {
             continue;
         }
-        let run_once = if run_once {
-            // Sem geração ainda (observer não aplicado): espera o próximo frame.
-            let Some(g) = gen_ else { continue };
-            if fb.ledger.contains(&g.0) {
-                continue;
-            }
-            Some(g.0)
-        } else {
-            None
+        let Some(runs) = extract_runs(entity, runs, run_once, gen_, &fb) else {
+            continue;
         };
         out.push(ExtractedJob {
             entity,
-            name: sched.name.clone(),
-            resources: k.resources(),
-            dispatch: dispatch.clone(),
             stage: sched.stage,
-            policy: policy.copied().unwrap_or_default(),
             rank: sched.rank,
             batch: sched.batch,
-            run_once,
-            variant_key: plan.variant_key,
-            shader_defs: plan.shader_defs.clone(),
-            constants: plan.constants.clone(),
-            workgroup_size: plan.workgroup_size,
+            runs,
+            step: ExtractedStep {
+                name: sched.name.clone(),
+                cache_key: entity.to_bits(),
+                shader: shader.clone(),
+                entry: Cow::Borrowed(K::entry_point()),
+                resources: k.resources(),
+                dispatch: dispatch.clone(),
+                policy: policy.copied().unwrap_or_default(),
+                variant_key: plan.variant_key,
+                shader_defs: plan.shader_defs.clone(),
+                constants: plan.constants.clone(),
+                workgroup_size: plan.workgroup_size,
+                auto_swap: true,
+                swaps_before: Vec::new(),
+                swaps_after: Vec::new(),
+                layout: None,
+                prepare: prepare_unused,
+            },
         });
     }
     drop(fb);
     commands.insert_resource(ExtractedJobs::<K> {
-        shader: shader.as_ref().and_then(|s| s.handle.clone()),
         jobs: out,
         _m: PhantomData,
     });
@@ -268,11 +361,13 @@ struct CachedBindGroup {
     key: Vec<ResourceKey>,
     bind_group: BindGroup,
     uniforms: Vec<(Buffer, Vec<u8>)>,
+    used: u64,
 }
 
 #[derive(Clone, PartialEq)]
 struct PipelineKey {
     variant: u64,
+    entry: Cow<'static, str>,
     constants: Vec<(String, u64)>,
 }
 
@@ -281,41 +376,68 @@ impl Eq for PipelineKey {}
 impl std::hash::Hash for PipelineKey {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         self.variant.hash(state);
+        self.entry.hash(state);
         self.constants.hash(state);
     }
 }
 
-/// Cache por kernel: layouts, pipelines especializados (por variante + constantes), bind groups
-/// por job e bind groups de view (`#[view]`) por câmera. Recriado no `RenderStartup` (recovery).
-#[derive(Resource)]
-pub(crate) struct KernelPipelines<K> {
+/// Núcleo de cache de um kernel (tipado ou dinâmico): layouts, pipelines especializados (por
+/// variante + entry point + constantes), bind groups por (chave, combinação de paridades) e bind
+/// groups de view (`#[view]`) por câmera.
+pub(crate) struct PipelineCore {
+    label: Cow<'static, str>,
     layout: BindGroupLayoutDescriptor,
     view_layout: Option<BindGroupLayoutDescriptor>,
-    /// Bindings do `@group(0)` (alinhados com `Kernel::resources`).
+    /// Bindings do `@group(0)` (alinhados com os recursos).
     bindings: Vec<KernelBinding>,
     /// Bindings do `@group(1)` (`#[view]`).
     view_bindings: Vec<KernelBinding>,
     pipelines: HashMap<PipelineKey, CachedComputePipelineId>,
-    bind_groups: HashMap<Entity, CachedBindGroup>,
+    bind_groups: HashMap<(u64, u32), CachedBindGroup>,
     view_groups: HashMap<Entity, (Vec<ResourceKey>, BindGroup)>,
-    _m: PhantomData<fn() -> K>,
+    frame: u64,
 }
 
-impl<K: Kernel> FromWorld for KernelPipelines<K> {
-    fn from_world(_world: &mut World) -> Self {
-        let all = K::bindings();
+impl PipelineCore {
+    pub(crate) fn new(label: &'static str, all: &[KernelBinding]) -> Self {
         let (bindings, view_bindings): (Vec<_>, Vec<_>) = all
             .iter()
             .cloned()
             .partition(|b| b.group == KERNEL_BIND_GROUP);
         Self {
-            layout: bind_group_layout(K::NAME, &all),
-            view_layout: view_bind_group_layout(K::NAME, &all),
+            label: Cow::Borrowed(label),
+            layout: bind_group_layout(label, all),
+            view_layout: view_bind_group_layout(label, all),
             bindings,
             view_bindings,
             pipelines: HashMap::default(),
             bind_groups: HashMap::default(),
             view_groups: HashMap::default(),
+            frame: 0,
+        }
+    }
+
+    /// No primeiro uso de cada frame, descarta os bind groups não usados no frame anterior.
+    fn touch(&mut self, frame: u64) {
+        if self.frame != frame {
+            self.bind_groups
+                .retain(|_, c| c.used.saturating_add(1) >= frame);
+            self.frame = frame;
+        }
+    }
+}
+
+/// Cache por kernel tipado. Recriado no `RenderStartup` (recovery).
+#[derive(Resource)]
+pub(crate) struct KernelPipelines<K> {
+    pub(crate) core: PipelineCore,
+    _m: PhantomData<fn() -> K>,
+}
+
+impl<K: Kernel> FromWorld for KernelPipelines<K> {
+    fn from_world(_world: &mut World) -> Self {
+        Self {
+            core: PipelineCore::new(K::NAME, &K::bindings()),
             _m: PhantomData,
         }
     }
@@ -325,21 +447,39 @@ impl<K: Kernel> FromWorld for KernelPipelines<K> {
 type ViewGroups = Arc<Vec<(Entity, BindGroup, Option<u32>)>>;
 
 /// Tamanho do dispatch resolvido.
+#[derive(Clone)]
 pub(crate) enum DispatchSize {
     Direct(UVec3),
     Indirect(Buffer, u64),
 }
 
+/// Um dispatch pronto para gravar.
+#[derive(Clone)]
 pub(crate) struct PreparedDispatch {
-    entity: Entity,
     pipeline: CachedComputePipelineId,
-    bind_group: BindGroup,
+    /// Bind groups do `@group(0)` por combinação de paridades (índice = máscara de `states`).
+    bind_groups: Arc<[BindGroup]>,
+    /// Recursos duplos do dispatch (bit `i` da máscara = paridade de `states[i]`).
+    states: Arc<[SwapState]>,
     view_groups: Option<ViewGroups>,
     size: DispatchSize,
-    run_once: Option<u64>,
+    auto_swap: bool,
+    swaps_before: Arc<[SwapState]>,
+    swaps_after: Arc<[SwapState]>,
+    completion: Option<Completion>,
 }
 
-/// Um nó executável preparado. Extensível (leva 2: comandos, sequências).
+impl PreparedDispatch {
+    fn mask(&self) -> usize {
+        self.states
+            .iter()
+            .enumerate()
+            .map(|(i, s)| usize::from(s.render_parity()) << i)
+            .sum()
+    }
+}
+
+/// Um nó executável preparado.
 pub(crate) enum PreparedKind {
     Dispatch(PreparedDispatch),
     /// Índice no `RenderSystemIds`.
@@ -395,9 +535,34 @@ impl PreparedJobs {
         }
         out
     }
+
+    /// Acrescenta `count` execuções de um dispatch (a primeira leva o registro de conclusão).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn push_runs(
+        &mut self,
+        stage: GpuStage,
+        rank: u32,
+        batch: u32,
+        name: &str,
+        d: &PreparedDispatch,
+        count: u32,
+        completion: Option<Completion>,
+    ) {
+        for i in 0..count {
+            let mut d = d.clone();
+            d.completion = if i == 0 { completion } else { None };
+            self.stages[stage.index()].push(PreparedNode {
+                rank,
+                batch,
+                name: name.to_string(),
+                kind: PreparedKind::Dispatch(d),
+            });
+        }
+    }
 }
 
-fn begin_frame(mut prepared: ResMut<PreparedJobs>) {
+fn begin_frame(mut prepared: ResMut<PreparedJobs>, mut frame: ResMut<PrismRenderFrame>) {
+    frame.0 += 1;
     for s in &mut prepared.stages {
         s.clear();
     }
@@ -405,6 +570,8 @@ fn begin_frame(mut prepared: ResMut<PreparedJobs>) {
 
 fn sort_jobs(mut prepared: ResMut<PreparedJobs>) {
     for s in &mut prepared.stages {
+        // Estável: as execuções repetidas e os passos de uma sequência (mesmo `rank`) ficam na
+        // ordem em que foram acrescentados.
         s.sort_by_key(|d| d.rank);
     }
 }
@@ -464,6 +631,120 @@ fn block_on_pipeline(cache: &mut PipelineCache, id: CachedComputePipelineId) {
     }
 }
 
+/// O pior de dois estados (`Error` > `Pending` > `Ready`).
+pub(crate) fn worst_status(a: JobStatus, b: JobStatus) -> JobStatus {
+    match (&a, &b) {
+        (JobStatus::Error(_), _) => a,
+        (_, JobStatus::Error(_)) => b,
+        (JobStatus::Pending, _) => a,
+        _ => b,
+    }
+}
+
+/// Recursos do render world usados pela preparação.
+pub(crate) struct PrepEnv<'a> {
+    pub cache: &'a mut PipelineCache,
+    pub device: &'a RenderDevice,
+    pub queue: &'a RenderQueue,
+    pub buffers: &'a RenderAssets<GpuShaderBuffer>,
+    pub images: &'a RenderAssets<GpuImage>,
+    pub frame: u64,
+    pub warned: &'a mut HashSet<String>,
+}
+
+/// Prepara um dispatch: pipeline (enfileirado/em cache), estado, tamanho e bind groups.
+/// Devolve o estado do job e, se tudo estiver pronto, o dispatch.
+pub(crate) fn prepare_dispatch(
+    core: &mut PipelineCore,
+    step: &ExtractedStep,
+    env: &mut PrepEnv<'_>,
+    view_groups: Option<ViewGroups>,
+) -> (JobStatus, Option<PreparedDispatch>) {
+    core.touch(env.frame);
+    let key = PipelineKey {
+        variant: step.variant_key,
+        entry: step.entry.clone(),
+        constants: step
+            .constants
+            .iter()
+            .map(|(n, v)| (n.clone(), v.to_bits()))
+            .collect(),
+    };
+    let id = match core.pipelines.get(&key) {
+        Some(id) => *id,
+        None => {
+            let mut layouts = vec![core.layout.clone()];
+            if let Some(v) = &core.view_layout {
+                layouts.push(v.clone());
+            }
+            let id = env.cache.queue_compute_pipeline(ComputePipelineDescriptor {
+                label: Some(format!("prism_kernel_{}", core.label).into()),
+                layout: layouts,
+                shader: step.shader.clone(),
+                shader_defs: step.shader_defs.clone(),
+                entry_point: Some(step.entry.clone()),
+                constants: step
+                    .constants
+                    .iter()
+                    .map(|(n, v)| (n.clone().into(), *v))
+                    .collect(),
+                zero_initialize_workgroup_memory: true,
+                ..default()
+            });
+            core.pipelines.insert(key, id);
+            id
+        }
+    };
+    if step.policy == PipelinePolicy::BlockOnFirstUse {
+        block_on_pipeline(env.cache, id);
+    }
+    let status = pipeline_status(env.cache.get_compute_pipeline_state(id));
+    if !status.is_ready() {
+        return (status, None);
+    }
+    let max_wg = env.device.limits().max_compute_workgroups_per_dimension;
+    let size = match resolve_size(step, env.buffers, env.images, max_wg) {
+        Ok(Some(s)) => s,
+        Ok(None) => return (status, None),
+        Err(msg) => {
+            if env.warned.insert(format!("{}:{msg}", step.name)) {
+                error!("job `{}`: {msg}", step.name);
+            }
+            return (JobStatus::Error(msg), None);
+        }
+    };
+    let states = swap_states(&step.resources);
+    if states.len() > MAX_SWAP_STATES {
+        let msg = format!(
+            "{} recursos duplos (ping_pong) distintos num dispatch; o máximo é {MAX_SWAP_STATES}",
+            states.len()
+        );
+        if env.warned.insert(format!("{}:{msg}", step.name)) {
+            error!("job `{}`: {msg}", step.name);
+        }
+        return (JobStatus::Error(msg), None);
+    }
+    let mut bind_groups = Vec::with_capacity(1 << states.len());
+    for mask in 0..(1u32 << states.len()) {
+        let Some(bg) = prepare_bind_group(core, step, mask, &states, env) else {
+            return (status, None);
+        };
+        bind_groups.push(bg);
+    }
+    let d = PreparedDispatch {
+        pipeline: id,
+        bind_groups: bind_groups.into(),
+        states: states.into(),
+        view_groups,
+        size,
+        auto_swap: step.auto_swap,
+        swaps_before: step.swaps_before.clone().into(),
+        swaps_after: step.swaps_after.clone().into(),
+        completion: None,
+    };
+    (status, Some(d))
+}
+
 type ViewQueryItem<'a> = (
     Entity,
     &'a ViewUniformOffset,
@@ -483,108 +764,63 @@ fn prepare_jobs<K: Kernel>(
     view_uniforms: Res<ViewUniforms>,
     mut prepared: ResMut<PreparedJobs>,
     feedback: Res<JobFeedback>,
-    mut warned: Local<HashSet<String>>,
+    frame: Res<PrismRenderFrame>,
+    mut warned: ResMut<PrepWarnings>,
 ) {
     let Some(ex) = extracted else { return };
-    let Some(shader) = &ex.shader else { return };
-    let kp = &mut *kp;
+    if ex.jobs.is_empty() {
+        return;
+    }
+    let core = &mut kp.core;
     let mut statuses = Vec::with_capacity(ex.jobs.len());
-    let mut alive = HashSet::new();
-    let max_wg = device.limits().max_compute_workgroups_per_dimension;
-    let view_groups: Option<ViewGroups> = kp.view_layout.is_some().then(|| {
+    let view_groups: Option<ViewGroups> = core.view_layout.is_some().then(|| {
         Arc::new(prepare_view_groups(
-            kp,
+            core,
             &cache,
             &device,
             &views,
             &view_uniforms,
-            &mut warned,
+            &mut warned.0,
         ))
     });
-    let mut layouts = vec![kp.layout.clone()];
-    if let Some(v) = &kp.view_layout {
-        layouts.push(v.clone());
-    }
+    let mut env = PrepEnv {
+        cache: &mut cache,
+        device: &device,
+        queue: &queue,
+        buffers: &buffers,
+        images: &images,
+        frame: frame.0,
+        warned: &mut warned.0,
+    };
     for job in &ex.jobs {
-        alive.insert(job.entity);
-        let key = PipelineKey {
-            variant: job.variant_key,
-            constants: job
-                .constants
-                .iter()
-                .map(|(n, v)| (n.clone(), v.to_bits()))
-                .collect(),
-        };
-        let id = *kp.pipelines.entry(key).or_insert_with(|| {
-            cache.queue_compute_pipeline(ComputePipelineDescriptor {
-                label: Some(format!("prism_kernel_{}", K::NAME).into()),
-                layout: layouts.clone(),
-                shader: shader.clone(),
-                shader_defs: job.shader_defs.clone(),
-                entry_point: Some(K::entry_point().into()),
-                constants: job
-                    .constants
-                    .iter()
-                    .map(|(n, v)| (n.clone().into(), *v))
-                    .collect(),
-                zero_initialize_workgroup_memory: true,
-                ..default()
-            })
-        });
-        if job.policy == PipelinePolicy::BlockOnFirstUse {
-            block_on_pipeline(&mut cache, id);
-        }
-        let status = pipeline_status(cache.get_compute_pipeline_state(id));
-        if !status.is_ready() {
-            statuses.push((job.entity, status));
-            continue;
-        }
-        let size = match resolve_size(job, &buffers, &images, max_wg) {
-            Ok(Some(s)) => s,
-            Ok(None) => {
-                statuses.push((job.entity, status));
-                continue;
-            }
-            Err(msg) => {
-                if warned.insert(format!("{}:{msg}", job.name)) {
-                    error!("job `{}`: {msg}", job.name);
-                }
-                statuses.push((job.entity, JobStatus::Error(msg)));
-                continue;
-            }
-        };
+        let count = job.runs.count(&feedback.lock());
+        let (status, d) = prepare_dispatch(core, &job.step, &mut env, view_groups.clone());
         statuses.push((job.entity, status));
-        let Some(bind_group) =
-            prepare_bind_group(kp, job, &cache, &device, &queue, &buffers, &images)
-        else {
+        let Some(d) = d else { continue };
+        if count == 0 {
             continue;
-        };
-        prepared.stages[job.stage.index()].push(PreparedNode {
-            rank: job.rank,
-            batch: job.batch,
-            name: job.name.clone(),
-            kind: PreparedKind::Dispatch(PreparedDispatch {
-                entity: job.entity,
-                pipeline: id,
-                bind_group,
-                view_groups: view_groups.clone(),
-                size,
-                run_once: job.run_once,
-            }),
-        });
+        }
+        prepared.push_runs(
+            job.stage,
+            job.rank,
+            job.batch,
+            &job.step.name,
+            &d,
+            count,
+            job.runs.completion(count),
+        );
     }
-    kp.bind_groups.retain(|e, _| alive.contains(e));
     feedback.lock().statuses.extend(statuses);
 }
 
 /// Tamanho do dispatch: `Ok(None)` = recurso ainda não está na GPU (tenta no próximo frame).
 fn resolve_size(
-    job: &ExtractedJob,
+    step: &ExtractedStep,
     buffers: &RenderAssets<GpuShaderBuffer>,
     images: &RenderAssets<GpuImage>,
     max_wg: u32,
 ) -> Result<Option<DispatchSize>, String> {
-    let threads = match &job.dispatch {
+    let threads = match &step.dispatch {
         Dispatch::Indirect { buffer, offset } => {
             let Some(b) = buffers.get(buffer.id()) else {
                 return Ok(None);
@@ -623,10 +859,10 @@ fn resolve_size(
     };
     // `Dispatch::Workgroups` é passado como está (o usuário pediu contagens exatas; acima do
     // limite, o wgpu acusa o erro de validação). Os dispatches por threads são dobrados.
-    if let Dispatch::Workgroups(w) = &job.dispatch {
+    if let Dispatch::Workgroups(w) = &step.dispatch {
         return Ok((w.min_element() > 0).then_some(DispatchSize::Direct(*w)));
     }
-    let wg = workgroup_count(threads, job.workgroup_size);
+    let wg = workgroup_count(threads, step.workgroup_size);
     if wg.min_element() == 0 {
         return Ok(None);
     }
@@ -634,15 +870,15 @@ fn resolve_size(
 }
 
 /// Bind groups do `@group(1)` (`#[view]`) para cada câmera com os recursos pedidos.
-fn prepare_view_groups<K>(
-    kp: &mut KernelPipelines<K>,
+fn prepare_view_groups(
+    core: &mut PipelineCore,
     cache: &PipelineCache,
     device: &RenderDevice,
     views: &Query<ViewQueryItem>,
     view_uniforms: &ViewUniforms,
     warned: &mut HashSet<String>,
 ) -> Vec<(Entity, BindGroup, Option<u32>)> {
-    let Some(layout_desc) = kp.view_layout.clone() else {
+    let Some(layout_desc) = core.view_layout.clone() else {
         return Vec::new();
     };
     let uniform = view_uniforms.uniforms.binding();
@@ -653,7 +889,7 @@ fn prepare_view_groups<K>(
         let mut key = Vec::new();
         let mut entries = Vec::new();
         let mut dyn_offset = None;
-        for b in &kp.view_bindings {
+        for b in &core.view_bindings {
             let KernelBindingKind::View(r) = b.kind else {
                 continue;
             };
@@ -699,7 +935,7 @@ fn prepare_view_groups<K>(
             });
         }
         alive.insert(entity);
-        if let Some((k, bg)) = kp.view_groups.get(&entity)
+        if let Some((k, bg)) = core.view_groups.get(&entity)
             && *k == key
         {
             out.push((entity, bg.clone(), dyn_offset));
@@ -708,62 +944,94 @@ fn prepare_view_groups<K>(
         let layout = cache.get_bind_group_layout(&layout_desc);
         let bg = device.create_bind_group(Some("prism_kernel_view_bind_group"), &layout, &entries);
         drop(entries);
-        kp.view_groups.insert(entity, (key, bg.clone()));
+        core.view_groups.insert(entity, (key, bg.clone()));
         out.push((entity, bg, dyn_offset));
     }
-    kp.view_groups.retain(|e, _| alive.contains(e));
+    core.view_groups.retain(|e, _| alive.contains(e));
     out
 }
 
-/// Bind group do job: reaproveitado enquanto os recursos de GPU forem os mesmos (ids do wgpu);
-/// uniforms são reescritos só quando os bytes mudam.
-#[allow(clippy::too_many_arguments)]
-fn prepare_bind_group<K>(
-    kp: &mut KernelPipelines<K>,
-    job: &ExtractedJob,
-    cache: &PipelineCache,
-    device: &RenderDevice,
-    queue: &RenderQueue,
-    buffers: &RenderAssets<GpuShaderBuffer>,
-    images: &RenderAssets<GpuImage>,
+/// Recurso concreto de um binding com a combinação de paridades `mask`.
+enum Concrete<'r> {
+    Buffer(AssetId<ShaderBuffer>),
+    Image(AssetId<Image>),
+    Sampler(AssetId<Image>),
+    Uniform(&'r [u8]),
+}
+
+fn concrete<'r>(r: &'r KernelResource, states: &[SwapState], mask: u32) -> Concrete<'r> {
+    let parity = |s: &SwapState| {
+        let i = states.iter().position(|x| x == s).unwrap_or(0);
+        (mask >> i) & 1 == 1
+    };
+    match r {
+        KernelResource::Buffer(id) => Concrete::Buffer(*id),
+        KernelResource::Image(id) => Concrete::Image(*id),
+        KernelResource::Sampler(id) => Concrete::Sampler(*id),
+        KernelResource::Uniform(b) => Concrete::Uniform(b),
+        KernelResource::DoubleBuffer { ids, swap, side } => {
+            Concrete::Buffer(ids[side.index(parity(swap))])
+        }
+        KernelResource::DoubleImage { ids, swap, side } => {
+            Concrete::Image(ids[side.index(parity(swap))])
+        }
+    }
+}
+
+/// Bind group do dispatch para a combinação `mask`: reaproveitado enquanto os recursos de GPU
+/// forem os mesmos (ids do wgpu); uniforms são reescritos só quando os bytes mudam.
+fn prepare_bind_group(
+    core: &mut PipelineCore,
+    step: &ExtractedStep,
+    mask: u32,
+    states: &[SwapState],
+    env: &mut PrepEnv<'_>,
 ) -> Option<BindGroup> {
-    if job.resources.len() != kp.bindings.len() {
+    if step.resources.len() != core.bindings.len() {
         error!(
-            "kernel: {} recursos para {} bindings (bug no derive)",
-            job.resources.len(),
-            kp.bindings.len()
+            "kernel `{}`: {} recursos para {} bindings (bug no derive)",
+            core.label,
+            step.resources.len(),
+            core.bindings.len()
         );
         return None;
     }
-    let mut key = Vec::with_capacity(job.resources.len());
+    let resolved: Vec<Concrete> = step
+        .resources
+        .iter()
+        .map(|r| concrete(r, states, mask))
+        .collect();
+    let (buffers, images) = (env.buffers, env.images);
+    let mut key = Vec::with_capacity(resolved.len());
     let mut uniform_idx = 0usize;
-    for r in &job.resources {
+    for r in &resolved {
         key.push(match r {
-            KernelResource::Buffer(id) => ResourceKey::Buffer(buffers.get(*id)?.buffer.id()),
-            KernelResource::Image(id) => ResourceKey::View(images.get(*id)?.texture_view.id()),
-            KernelResource::Sampler(id) => ResourceKey::Sampler(images.get(*id)?.sampler.id()),
-            KernelResource::Uniform(_) => {
+            Concrete::Buffer(id) => ResourceKey::Buffer(buffers.get(*id)?.buffer.id()),
+            Concrete::Image(id) => ResourceKey::View(images.get(*id)?.texture_view.id()),
+            Concrete::Sampler(id) => ResourceKey::Sampler(images.get(*id)?.sampler.id()),
+            Concrete::Uniform(_) => {
                 uniform_idx += 1;
                 ResourceKey::Uniform(uniform_idx - 1)
             }
         });
     }
-    let uniform_bytes: Vec<&Vec<u8>> = job
-        .resources
+    let uniform_bytes: Vec<&[u8]> = resolved
         .iter()
         .filter_map(|r| match r {
-            KernelResource::Uniform(b) => Some(b),
+            Concrete::Uniform(b) => Some(*b),
             _ => None,
         })
         .collect();
 
-    if let Some(cached) = kp.bind_groups.get_mut(&job.entity)
+    let cache_key = (step.cache_key, mask);
+    if let Some(cached) = core.bind_groups.get_mut(&cache_key)
         && cached.key == key
     {
+        cached.used = env.frame;
         for ((buf, old), new) in cached.uniforms.iter_mut().zip(&uniform_bytes) {
-            if old != *new {
-                queue.write_buffer(buf, 0, new);
-                old.clone_from(new);
+            if old.as_slice() != *new {
+                env.queue.write_buffer(buf, 0, new);
+                *old = new.to_vec();
             }
         }
         return Some(cached.bind_group.clone());
@@ -772,22 +1040,22 @@ fn prepare_bind_group<K>(
     let uniforms: Vec<(Buffer, Vec<u8>)> = uniform_bytes
         .iter()
         .map(|b| {
-            let buf = device.create_buffer_with_data(&BufferInitDescriptor {
+            let buf = env.device.create_buffer_with_data(&BufferInitDescriptor {
                 label: Some("prism_kernel_uniform"),
                 contents: b,
                 usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
             });
-            (buf, (*b).clone())
+            (buf, b.to_vec())
         })
         .collect();
-    let mut entries = Vec::with_capacity(job.resources.len());
+    let mut entries = Vec::with_capacity(resolved.len());
     let mut u = 0usize;
-    for (b, r) in kp.bindings.iter().zip(&job.resources) {
+    for (b, r) in core.bindings.iter().zip(&resolved) {
         let resource = match r {
-            KernelResource::Buffer(id) => buffers.get(*id)?.buffer.as_entire_binding(),
-            KernelResource::Image(id) => (&images.get(*id)?.texture_view).into_binding(),
-            KernelResource::Sampler(id) => (&images.get(*id)?.sampler).into_binding(),
-            KernelResource::Uniform(_) => {
+            Concrete::Buffer(id) => buffers.get(*id)?.buffer.as_entire_binding(),
+            Concrete::Image(id) => (&images.get(*id)?.texture_view).into_binding(),
+            Concrete::Sampler(id) => (&images.get(*id)?.sampler).into_binding(),
+            Concrete::Uniform(_) => {
                 u += 1;
                 uniforms[u - 1].0.as_entire_binding()
             }
@@ -797,21 +1065,87 @@ fn prepare_bind_group<K>(
             resource,
         });
     }
-    let layout = cache.get_bind_group_layout(&kp.layout);
-    let bind_group = device.create_bind_group(Some(K_LABEL), &layout, &entries);
+    let layout = env.cache.get_bind_group_layout(&core.layout);
+    let bind_group = env
+        .device
+        .create_bind_group(Some(K_LABEL), &layout, &entries);
     drop(entries);
-    kp.bind_groups.insert(
-        job.entity,
+    core.bind_groups.insert(
+        cache_key,
         CachedBindGroup {
             key,
             bind_group: bind_group.clone(),
             uniforms,
+            used: env.frame,
         },
     );
     Some(bind_group)
 }
 
 const K_LABEL: &str = "prism_kernel_bind_group";
+
+/// Prepara um passo de kernel tipado `K` (comandos e sequências) com o núcleo do kernel.
+pub(crate) fn prepare_typed_step<K: Kernel>(
+    world: &mut World,
+    step: &ExtractedStep,
+    ctx: &mut PrepCtx<'_>,
+) -> (JobStatus, Option<PreparedDispatch>) {
+    let Some(mut kp) = world.remove_resource::<KernelPipelines<K>>() else {
+        return (
+            JobStatus::Error(format!(
+                "o kernel `{}` não foi registrado no render world (app.add_kernel::<..>())",
+                K::NAME
+            )),
+            None,
+        );
+    };
+    let r = prepare_with_core(world, &mut kp.core, step, ctx);
+    world.insert_resource(kp);
+    r
+}
+
+/// Prepara um passo com um núcleo já fora do world.
+pub(crate) fn prepare_with_core(
+    world: &World,
+    core: &mut PipelineCore,
+    step: &ExtractedStep,
+    ctx: &mut PrepCtx<'_>,
+) -> (JobStatus, Option<PreparedDispatch>) {
+    let (Some(device), Some(queue), Some(buffers), Some(images)) = (
+        world.get_resource::<RenderDevice>(),
+        world.get_resource::<RenderQueue>(),
+        world.get_resource::<RenderAssets<GpuShaderBuffer>>(),
+        world.get_resource::<RenderAssets<GpuImage>>(),
+    ) else {
+        return (JobStatus::Pending, None);
+    };
+    let mut env = PrepEnv {
+        cache: ctx.cache,
+        device,
+        queue,
+        buffers,
+        images,
+        frame: ctx.frame,
+        warned: ctx.warned,
+    };
+    prepare_dispatch(core, step, &mut env, None)
+}
+
+/// Acrescenta um nó apagado preparado (todos os passos, `count` vezes).
+pub(crate) fn push_erased(
+    prepared: &mut PreparedJobs,
+    node: &ErasedNode,
+    steps: &[PreparedDispatch],
+    count: u32,
+) {
+    let completion = node.runs.completion(count);
+    for rep in 0..count {
+        for (i, (step, d)) in node.steps.iter().zip(steps).enumerate() {
+            let c = if rep == 0 && i == 0 { completion } else { None };
+            prepared.push_runs(node.stage, node.rank, node.batch, &step.name, d, 1, c);
+        }
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Executores
@@ -892,7 +1226,8 @@ fn stamp(
 type BatchInput = (usize, usize, usize, Option<Entity>);
 
 /// Grava os dispatches `a..b` do estágio num compute pass (ou um pass por dispatch, com os
-/// timings ligados).
+/// timings ligados). A combinação de paridades de cada dispatch é lida aqui, na hora de gravar,
+/// e as trocas (`.swap()`, auto-swap) são aplicadas na ordem de gravação.
 fn record_batch(
     In((stage, a, b, view)): In<BatchInput>,
     mut ctx: RenderContext,
@@ -932,7 +1267,7 @@ fn record_batch(
     } else {
         vec![&runnable[..]]
     };
-    let mut ran = Vec::new();
+    let mut done = Vec::new();
     for group in groups {
         let label = if group.len() == 1 {
             format!("{}/{}", STAGE_LABELS[stage], group[0].0.name)
@@ -956,9 +1291,13 @@ fn record_batch(
                 }),
             });
         for (node, d, pipeline, vg) in group {
+            for s in d.swaps_before.iter() {
+                s.render_flip();
+            }
             pass.push_debug_group(&node.name);
             pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, &d.bind_group, &[]);
+            let bg = &d.bind_groups[d.mask().min(d.bind_groups.len() - 1)];
+            pass.set_bind_group(0, bg, &[]);
             if let Some((bg, off)) = vg {
                 match off {
                     Some(o) => pass.set_bind_group(1, *bg, &[*o]),
@@ -970,16 +1309,23 @@ fn record_batch(
                 DispatchSize::Indirect(buf, off) => pass.dispatch_workgroups_indirect(buf, *off),
             }
             pass.pop_debug_group();
-            if let Some(g) = d.run_once {
-                ran.push((d.entity, g));
+            if d.auto_swap {
+                for s in d.states.iter() {
+                    s.render_flip();
+                }
+            }
+            for s in d.swaps_after.iter() {
+                s.render_flip();
+            }
+            if let Some(c) = d.completion {
+                done.push(c);
             }
         }
     }
-    if !ran.is_empty() {
+    if !done.is_empty() {
         let mut fb = feedback.lock();
-        for (e, g) in ran {
-            fb.ledger.insert(g);
-            fb.ran_once.insert(e);
+        for c in done {
+            c.apply(&mut fb);
         }
     }
 }
@@ -1025,5 +1371,29 @@ mod tests {
                 Segment::System(2, 9)
             ]
         );
+    }
+
+    #[test]
+    fn concrete_follows_parity() {
+        let s = SwapState::new();
+        let a = AssetId::<ShaderBuffer>::Uuid {
+            uuid: bevy::asset::uuid::Uuid::from_u128(4),
+        };
+        let b = AssetId::<ShaderBuffer>::Uuid {
+            uuid: bevy::asset::uuid::Uuid::from_u128(5),
+        };
+        let r_in = KernelResource::DoubleBuffer {
+            ids: [a, b],
+            swap: s.clone(),
+            side: crate::PingPongSide::In,
+        };
+        let states = [s];
+        assert!(matches!(concrete(&r_in, &states, 0), Concrete::Buffer(x) if x == a));
+        assert!(matches!(concrete(&r_in, &states, 1), Concrete::Buffer(x) if x == b));
+        assert_eq!(
+            worst_status(JobStatus::Ready, JobStatus::Pending),
+            JobStatus::Pending
+        );
+        assert!(worst_status(JobStatus::Error("x".into()), JobStatus::Pending).is_error());
     }
 }

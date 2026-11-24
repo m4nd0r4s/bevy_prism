@@ -1,5 +1,5 @@
 //! Componentes de execução de um job de compute (decisão D2): [`Dispatch`], [`RunEvery`],
-//! [`RunOnce`], [`Paused`], [`GpuStage`] (definido no `prism_graph`), [`PipelinePolicy`],
+//! [`RunOnChange`], [`RunManual`], [`RunOnce`], [`Paused`], [`GpuStage`] (definido no `prism_graph`), [`PipelinePolicy`],
 //! [`JobOrder`] e [`JobStatus`].
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -181,14 +181,48 @@ pub fn workgroup_count(threads: UVec3, workgroup_size: [u32; 3]) -> UVec3 {
     )
 }
 
-/// Com que frequência o job roda. Na falta de `RunEvery` e de [`RunOnce`], o job roda todo
-/// frame. (`FixedHz`, `Fixed`, `OnChange` e `Manual`: Fase 2.)
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Com que frequência o job roda (bead E2_RUN). Na falta de `RunEvery` e dos outros modos, o job
+/// roda todo frame.
+///
+/// | Componente | Execuções por frame |
+/// |---|---|
+/// | `RunEvery::Frame` (padrão) | 1 |
+/// | `RunEvery::FixedHz(f)` | `f` vezes por segundo do `Time` virtual (0..n por frame, até 16) |
+/// | `RunEvery::Fixed` | uma por execução do `FixedMain` neste frame (0..n) |
+/// | [`RunOnce`] | 1, uma única vez (depois vira [`Paused`]) |
+/// | [`RunOnChange`] | 1 quando o componente do job ou um recurso ligado mudou |
+/// | [`RunManual`] | uma por `GpuCommands::trigger(entidade)` |
+///
+/// Prioridade se houver mais de um: `RunOnce` > `RunManual` > `RunOnChange` > `RunEvery`. As
+/// várias execuções de um frame são dispatches seguidos do mesmo nó (com auto-swap dos
+/// `ping_pong` entre eles). Com o pipeline ainda compilando, as execuções por tempo
+/// (`Frame`/`FixedHz`/`Fixed`) daquele frame são perdidas; as de `RunOnChange`/`RunManual`
+/// esperam o pipeline.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
 pub enum RunEvery {
     /// Todo frame.
     #[default]
     Frame,
+    /// `f` vezes por segundo (tempo virtual do Bevy): acumula o `delta` e roda `floor(acc * f)`
+    /// vezes no frame (no máximo 16; o excesso é descartado).
+    FixedHz(f32),
+    /// Acompanha o `FixedUpdate`: roda tantas vezes quanto o `FixedMain` rodou neste frame
+    /// (0, 1 ou mais).
+    Fixed,
 }
+
+/// Roda o job uma vez quando ele é criado e de novo sempre que **mudar**: o componente do job
+/// (kernel, `ComputeJob` ou `ComputeSequence`, por `Changed`) ou um recurso ligado
+/// (`AssetEvent::Modified` do `ShaderBuffer`/`Image`, ex.: `GpuAssets::write_range`). Escritas
+/// feitas pela própria GPU não contam. Várias mudanças antes de o job rodar viram uma execução.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RunOnChange;
+
+/// Só roda quando disparado com `GpuCommands::trigger(entidade)`: cada disparo é uma execução
+/// (vários disparos no mesmo frame viram dispatches seguidos no frame seguinte). O pipeline é
+/// preparado antes do primeiro disparo; um disparo feito enquanto ele compila espera.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RunManual;
 
 /// Roda o job **uma vez**, assim que o pipeline estiver pronto e os recursos existirem.
 ///

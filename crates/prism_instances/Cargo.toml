@@ -1,0 +1,20 @@
+[package]
+name = "prism_instances"
+description = "GpuInstances: desenha uma Mesh N vezes com dados por instância vindos de um GpuBuffer escrito por compute (contagem fixa ou indireta)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+bevy.workspace = true
+bytemuck.workspace = true
+prism_bevy_compat.workspace = true
+prism_shader.workspace = true
+prism_gpu.workspace = true
+prism_compute.workspace = true
+prism_graph.workspace = true
+
+[[test]]
+name = "gpu_instances"
+harness = false

@@ -9,6 +9,7 @@ use prism_graph::{
     NodeKind, PrismGraph,
 };
 
+use crate::commands::PlannedCommands;
 use crate::job::{JobOrder, JobSeq, Paused};
 use crate::plugin::JobPlan;
 use crate::render_system::RenderSystemRegistry;
@@ -55,6 +56,7 @@ pub(crate) fn build_graph(
     mut jobs: Query<NodeQuery, Without<Paused>>,
     consumers: Query<(Entity, &GpuConsumer, Option<&GpuLabel>, Option<&GpuOrder>)>,
     registry: Res<RenderSystemRegistry>,
+    mut commands: ResMut<PlannedCommands>,
     mut sys_schedule: ResMut<RenderSystemSchedule>,
     mut graph: ResMut<PrismGraph>,
     mut reported: Local<HashSet<String>>,
@@ -100,6 +102,18 @@ pub(crate) fn build_graph(
         n.before.clone_from(&s.gpu_order.before);
         nodes.push(n);
         sys_indices.push(i);
+    }
+    let n_before_cmds = nodes.len();
+    for c in &commands.cmds {
+        let mut n = GpuNode::new(c.name.clone(), NodeKind::Dispatch)
+            .seq(c.seq)
+            .order(c.order);
+        n.stage = c.stage;
+        n.labels.clone_from(&c.labels);
+        n.accesses.clone_from(&c.accesses);
+        n.after.clone_from(&c.after);
+        n.before.clone_from(&c.before);
+        nodes.push(n);
     }
     for (k, (e, c, label, gorder)) in consumers.iter().enumerate() {
         let name = label.map_or_else(|| format!("consumer#{}", e.index()), |l| l.0.to_string());
@@ -155,5 +169,10 @@ pub(crate) fn build_graph(
         out[i] = Some((p.stage, p.rank, p.batch, g.nodes()[node].name.clone()));
     }
     sys_schedule.0 = out;
+    // Plano dos comandos.
+    for (k, c) in commands.cmds.iter_mut().enumerate() {
+        let p = g.plan(n_before_cmds + k);
+        c.schedule = Some((p.stage, p.rank, p.batch));
+    }
     *graph = g;
 }

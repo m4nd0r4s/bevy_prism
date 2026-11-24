@@ -61,6 +61,9 @@
 // Como no `prism_shader`: `ShaderDiagnostic` é o tipo de erro do contrato; caminhos frios.
 #![allow(clippy::result_large_err)]
 
+mod commands;
+mod double;
+mod dynamic;
 mod graph;
 mod indirect;
 mod job;
@@ -69,14 +72,30 @@ mod plugin;
 mod recovery;
 mod render;
 mod render_system;
+mod runs;
+mod sequence;
+mod step;
 mod timing;
+
+pub use commands::{
+    DispatchBuilder, GpuAlgorithm, GpuAlgorithmAppExt, GpuCommandQueue, GpuCommands, RecordedRange,
+};
+pub use double::{
+    DoubleAssetsExt, DoubleBuffer, DoubleTexture, PingPongSide, SwapState, Swappable,
+};
+pub use dynamic::{
+    ComputeJob, JobResource, JobValue, KernelAsset, KernelAssetPaths, KernelAssets, ResolvedJob,
+    load_kernel_asset, resolve_compute_job,
+};
+pub use sequence::ComputeSequence;
+pub use step::{ComputeStep, IntoComputeStep};
 
 pub use indirect::{
     DispatchIndirectArgs, DrawIndexedIndirectArgs, DrawIndirectArgs, IndirectAssetsExt,
 };
 pub use job::{
     AsImageHandle, Dispatch, GpuStage, JobOrder, JobSeq, JobStatus, Paused, PipelinePolicy,
-    RunEvery, RunOnce, fold_workgroups, workgroup_count,
+    RunEvery, RunManual, RunOnChange, RunOnce, fold_workgroups, workgroup_count,
 };
 pub use kernel::{
     Access, KERNEL_BIND_GROUP, Kernel, KernelBinding, KernelBindingKind, KernelImage,
@@ -101,11 +120,13 @@ pub use timing::{NodeTiming, PrismTimingSettings, PrismTimings};
 /// API de uso do `prism_compute`.
 pub mod prelude {
     pub use crate::{
-        Dispatch, DispatchIndirectArgs, DrawIndirectArgs, GpuConsumer, GpuLabel, GpuOrder,
-        GpuStage, IndirectAssetsExt, IntoPrismRenderSystem, JobOrder, JobStatus, Kernel,
-        KernelAppExt, Paused, PipelinePolicy, PrismComputePlugin, PrismGraph,
-        PrismRenderSystemAppExt, PrismResources, PrismTimingSettings, PrismTimings,
-        RerunOnRecovery, RunEvery, RunOnce, ViewBinding,
+        ComputeJob, ComputeSequence, Dispatch, DispatchIndirectArgs, DoubleAssetsExt, DoubleBuffer,
+        DoubleTexture, DrawIndirectArgs, GpuAlgorithm, GpuAlgorithmAppExt, GpuCommands,
+        GpuConsumer, GpuLabel, GpuOrder, GpuStage, IndirectAssetsExt, IntoPrismRenderSystem,
+        JobOrder, JobStatus, Kernel, KernelAppExt, KernelAsset, KernelAssets, Paused,
+        PipelinePolicy, PrismComputePlugin, PrismGraph, PrismRenderSystemAppExt, PrismResources,
+        PrismTimingSettings, PrismTimings, RerunOnRecovery, RunEvery, RunManual, RunOnChange,
+        RunOnce, ViewBinding,
     };
 }
 

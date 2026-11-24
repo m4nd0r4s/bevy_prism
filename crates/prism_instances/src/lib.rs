@@ -1,0 +1,390 @@
+//! Desenho instanciado alimentado por compute (Fase 2, bead E2_INST; proposta §7.7).
+//!
+//! [`GpuInstances`] desenha a [`Mesh3d`] da entidade **N vezes**; os dados de cada instância
+//! vêm de um [`GpuBuffer<T>`](prism_gpu::GpuBuffer) escrito por kernels, sem ida e volta pela
+//! CPU. O número de instâncias é fixo ([`GpuInstances::count`]) ou decidido na GPU
+//! ([`GpuInstances::indirect`]: um kernel escreve o `instance_count` de um
+//! [`DrawIndirectArgs`]/[`DrawIndexedIndirectArgs`], por exemplo depois de um culling).
+//!
+//! ```no_run
+//! use bevy::prelude::*;
+//! use prism_compute::prelude::*;
+//! use prism_gpu::prelude::*;
+//! use prism_instances::prelude::*;
+//!
+//! fn setup(mut commands: Commands, mut gpu: GpuAssets, mut meshes: ResMut<Assets<Mesh>>) {
+//!     let cubes = gpu.buffer_uninit::<InstanceTransform>(100_000);
+//!     // .. um kernel escreve `cubes` (posição + escala, cor) todo frame ..
+//!     commands.spawn((
+//!         Mesh3d(meshes.add(Cuboid::from_length(1.0))),
+//!         GpuInstances::count(&cubes, 100_000),
+//!         GpuInstanceMaterial::default(), // opcional: Lambert com uma luz direcional fixa
+//!     ));
+//! }
+//!
+//! App::new()
+//!     .add_plugins((DefaultPlugins, PrismComputePlugin, PrismInstancesPlugin))
+//!     .add_systems(Startup, setup)
+//!     .run();
+//! ```
+//!
+//! # Como funciona
+//!
+//! - **Grafo da GPU:** cada entidade ganha um [`GpuConsumer`] (estágio
+//!   [`GpuStage::AfterPrepass`]) que lê o buffer de instâncias e o de argumentos. Os kernels que
+//!   escrevem esses buffers vão, pela inferência de estágio, para antes do main pass (um job
+//!   global sem `GpuStage` vai para `FrameStart`).
+//! - **Contagem indireta:** o Prism copia só o `instance_count` (4 bytes no `byte_offset` do
+//!   buffer do usuário) para um buffer de argumentos interno, que tem os campos da geometria
+//!   (`index_count`, `first_index`, `base_vertex`) certos para a posição da mesh no mesh
+//!   allocator do Bevy. A cópia é um sistema de render do Prism (`prism_instances::count`, no
+//!   `AfterPrepass`), ordenado pelo grafo depois de quem escreve os argumentos. Por isso o kernel
+//!   só precisa escrever `instance_count`; os outros campos são ignorados.
+//! - **Render:** um pipeline próprio (`SpecializedMeshPipeline`, só a posição dos vértices) e um
+//!   item na fase `Transparent3d` por câmera; o vertex shader lê `instances[instance_index]`.
+//!   Iluminação simples: Lambert com uma luz direcional fixa e normais planas (derivadas da
+//!   posição no fragment shader), ou sem luz ([`InstanceLighting::Unlit`]). As luzes da cena
+//!   não são usadas.
+//! - **Culling:** as instâncias **não** passam pelo frustum culling do Bevy (a entidade exige
+//!   `NoFrustumCulling`; o AABB da mesh não diz nada sobre onde as instâncias estão). Culling é
+//!   na GPU: um kernel do usuário compacta as instâncias visíveis e escreve o `instance_count`
+//!   (ver `tests/gpu_instances.rs`). A visibilidade da entidade (`Visibility`) é respeitada;
+//!   `RenderLayers` não.
+//!
+//! # Gancho para a Fase 3
+//!
+//! Um `SurfaceMaterial` da Fase 3 vai ler a mesma fonte de instâncias: [`GpuInstances`] só diz
+//! *de onde* vêm as instâncias (buffer + contagem); *como* são desenhadas é do material. Hoje o
+//! único material é o embutido ([`GpuInstanceMaterial`]), cujo shader pode ser trocado
+//! ([`GpuInstanceMaterial::shader`]) mantendo o contrato de bindings abaixo. A Fase 3 troca o
+//! pipeline embutido pelo do material sem mudar a API do usuário.
+//!
+//! | Binding | Conteúdo |
+//! |---|---|
+//! | `@group(0) @binding(0)` | `var<uniform> view: View` (o `ViewUniform` do Bevy, offset dinâmico) |
+//! | `@group(1) @binding(0)` | `var<storage, read> instances: array<T>` (o buffer do [`GpuInstances`]) |
+//! | `@group(1) @binding(1)` | `var<uniform> params: InstanceParams` (`world_from_local`, `light`, `flags`) |
+//! | `@location(0)` | posição do vértice (`vec3<f32>`) |
+//!
+//! Entry points `vertex` e `fragment`. O shader embutido está em [`INSTANCES_SHADER_SOURCE`].
+//!
+//! # Limitações (Fase 2)
+//!
+//! - Fase `Transparent3d` (não `Opaque3d`): os itens são ordenados por câmera, escrevem e testam a
+//!   profundidade, mas são desenhados depois dos opacos e não entram no prepass nem nas sombras.
+//! - `GpuMesh` (geometria gerada na GPU com `indirect`) ainda não existe (TODO, bead E2_INST).
+
+#![warn(missing_docs)]
+
+mod render;
+
+use bevy::asset::uuid_handle;
+use bevy::camera::visibility::NoFrustumCulling;
+use bevy::prelude::*;
+use prism_bevy_compat::mesh_render::{NoAutomaticBatching, SyncToRenderWorld};
+use prism_bevy_compat::render::ShaderBuffer;
+use prism_bevy_compat::schedule::RenderApp;
+use prism_compute::{
+    DrawIndexedIndirectArgs, DrawIndirectArgs, GpuConsumer, GpuStage, IntoPrismRenderSystem,
+    PrismComputeSystems, PrismRenderSystemAppExt, RenderSystemRegistry,
+};
+use prism_gpu::{GpuBuffer, GpuType};
+use prism_graph::{Access, GpuResource};
+
+pub use render::INSTANCES_SHADER_SOURCE;
+
+/// Handle do shader embutido (`vertex`/`fragment`) do [`GpuInstanceMaterial`].
+pub const INSTANCES_SHADER: Handle<Shader> = uuid_handle!("6a0c2f8e-5b7d-4e41-9d0a-3c8b1f27e9a4");
+
+/// Nome (e rótulo no grafo) do sistema de render que copia o `instance_count` indireto.
+pub const COUNT_COPY_LABEL: &str = "prism_instances::count";
+
+/// Convenção de dados por instância do shader embutido (módulo WESL `bevy_prism::instances`):
+/// posição no espaço local da entidade em `xyz`, escala uniforme em `w`, e a cor (linear, RGBA).
+///
+/// ```wesl
+/// import bevy_prism::instances::InstanceTransform;
+/// @group(0) @binding(0) var<storage, read_write> cubes: array<InstanceTransform>;
+/// // cubes[i] = InstanceTransform(vec4(pos, 0.5), vec4(1.0, 0.2, 0.1, 1.0));
+/// ```
+#[derive(GpuType, Clone, Copy, Debug, Default, PartialEq)]
+#[gpu(module = "bevy_prism::instances")]
+#[repr(C)]
+pub struct InstanceTransform {
+    /// `xyz` = posição (espaço local da entidade), `w` = escala uniforme.
+    pub position_scale: Vec4,
+    /// Cor linear RGBA (o alfa é ignorado: o desenho é opaco).
+    pub color: Vec4,
+}
+
+impl InstanceTransform {
+    /// Instância em `position` com escala `scale` e cor `color`.
+    pub fn new(position: Vec3, scale: f32, color: impl Into<LinearRgba>) -> Self {
+        let c: LinearRgba = color.into();
+        Self {
+            position_scale: position.extend(scale),
+            color: Vec4::new(c.red, c.green, c.blue, c.alpha),
+        }
+    }
+}
+
+/// Tipos de argumentos de desenho indireto aceitos por [`GpuInstances::indirect`]: dizem onde
+/// está o `instance_count` (sempre o segundo `u32`, byte 4).
+///
+/// `u32` serve para um buffer de argumentos escrito com atômicos
+/// (`#[storage(read_write, atomic)] args: GpuBuffer<u32>`, com o layout de
+/// [`DrawIndirectArgs`] ou [`DrawIndexedIndirectArgs`]).
+pub trait DrawArgs: GpuType {
+    /// Byte do `instance_count` no **primeiro** elemento do buffer.
+    const INSTANCE_COUNT_OFFSET: u64 = 4;
+}
+
+impl DrawArgs for DrawIndirectArgs {}
+impl DrawArgs for DrawIndexedIndirectArgs {}
+impl DrawArgs for u32 {}
+
+/// De onde vem o número de instâncias.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InstanceCount {
+    /// Número fixo (decidido na CPU).
+    Fixed(u32),
+    /// Lido na GPU: o `u32` em `byte_offset` do buffer `args`, escrito por um kernel no mesmo
+    /// frame (o grafo põe o kernel antes do desenho).
+    Indirect {
+        /// O buffer com a contagem.
+        args: Handle<ShaderBuffer>,
+        /// Byte do `instance_count` (múltiplo de 4).
+        byte_offset: u64,
+    },
+}
+
+/// Desenha a [`Mesh3d`] da entidade uma vez por instância de um [`GpuBuffer<T>`], com a
+/// contagem fixa ou indireta (ver o [módulo](crate)).
+///
+/// Exige `NoFrustumCulling` e `NoAutomaticBatching` (inseridos automaticamente). O material é
+/// o [`GpuInstanceMaterial`] da entidade (ou o padrão, se faltar).
+#[derive(Component, Clone, Debug, PartialEq, Eq)]
+#[require(NoFrustumCulling, NoAutomaticBatching)]
+pub struct GpuInstances {
+    instances: Handle<ShaderBuffer>,
+    count: InstanceCount,
+    instance_type: &'static str,
+}
+
+impl GpuInstances {
+    /// `n` instâncias lidas de `buffer` (`instances[0..n]`).
+    pub fn count<T: GpuType>(buffer: &GpuBuffer<T>, n: u32) -> Self {
+        Self {
+            instances: buffer.handle().clone(),
+            count: InstanceCount::Fixed(n),
+            instance_type: std::any::type_name::<T>(),
+        }
+    }
+
+    /// Instâncias lidas de `buffer`, com a contagem decidida na GPU: o `instance_count` de
+    /// `args` (o primeiro elemento), escrito por um kernel no mesmo frame.
+    ///
+    /// ```no_run
+    /// # use bevy::prelude::*;
+    /// # use prism_compute::prelude::*;
+    /// # use prism_gpu::prelude::*;
+    /// # use prism_instances::prelude::*;
+    /// # fn f(mut gpu: GpuAssets, visible: GpuBuffer<InstanceTransform>) {
+    /// let args = gpu.indirect_buffer(vec![0u32; 5]); // DrawIndexedIndirectArgs como u32 (atômicos)
+    /// let draw = GpuInstances::indirect(&visible, &args);
+    /// # }
+    /// ```
+    pub fn indirect<T: GpuType, A: DrawArgs>(buffer: &GpuBuffer<T>, args: &GpuBuffer<A>) -> Self {
+        Self::indirect_at(buffer, args, A::INSTANCE_COUNT_OFFSET)
+    }
+
+    /// Como [`indirect`](Self::indirect), com a contagem num `u32` qualquer de `count_buffer`
+    /// (`byte_offset` múltiplo de 4), por exemplo um contador atômico (`byte_offset = 0`).
+    ///
+    /// # Panics
+    ///
+    /// Se `byte_offset` não for múltiplo de 4.
+    pub fn indirect_at<T: GpuType, A: GpuType>(
+        buffer: &GpuBuffer<T>,
+        count_buffer: &GpuBuffer<A>,
+        byte_offset: u64,
+    ) -> Self {
+        assert!(
+            byte_offset.is_multiple_of(4),
+            "GpuInstances::indirect_at: byte_offset ({byte_offset}) tem de ser múltiplo de 4"
+        );
+        Self {
+            instances: buffer.handle().clone(),
+            count: InstanceCount::Indirect {
+                args: count_buffer.handle().clone(),
+                byte_offset,
+            },
+            instance_type: std::any::type_name::<T>(),
+        }
+    }
+
+    /// Troca a contagem fixa (ou passa para fixa).
+    pub fn set_count(&mut self, n: u32) {
+        self.count = InstanceCount::Fixed(n);
+    }
+
+    /// O buffer de instâncias.
+    pub fn instances(&self) -> AssetId<ShaderBuffer> {
+        self.instances.id()
+    }
+
+    /// De onde vem a contagem.
+    pub fn instance_count(&self) -> &InstanceCount {
+        &self.count
+    }
+
+    /// Nome do tipo `T` das instâncias.
+    pub fn instance_type(&self) -> &'static str {
+        self.instance_type
+    }
+
+    /// O [`GpuConsumer`] equivalente (inserido automaticamente pelo plugin).
+    pub fn consumer(&self) -> GpuConsumer {
+        let mut c = GpuConsumer::new(GpuStage::AfterPrepass)
+            .reads(GpuResource::Buffer(self.instances.id()));
+        if let InstanceCount::Indirect { args, .. } = &self.count {
+            c = c.reads(GpuResource::Buffer(args.id()));
+        }
+        c
+    }
+}
+
+/// Iluminação do material embutido.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum InstanceLighting {
+    /// A cor da instância, sem luz (útil para verificar pixels).
+    Unlit,
+    /// Lambert com uma luz direcional fixa (as luzes da cena não são usadas na Fase 2).
+    Lambert {
+        /// Direção em que a luz viaja (espaço do mundo).
+        direction: Vec3,
+        /// Fração de luz ambiente (`0..=1`).
+        ambient: f32,
+    },
+}
+
+impl Default for InstanceLighting {
+    fn default() -> Self {
+        Self::Lambert {
+            direction: Vec3::new(-0.4, -1.0, -0.3),
+            ambient: 0.3,
+        }
+    }
+}
+
+/// Material embutido do desenho instanciado (Fase 2). Opcional: sem ele, o padrão.
+#[derive(Component, Clone, Debug, Default, PartialEq)]
+pub struct GpuInstanceMaterial {
+    /// Iluminação.
+    pub lighting: InstanceLighting,
+    /// Shader próprio (entry points `vertex`/`fragment`, mesmo contrato de bindings do shader
+    /// embutido, ver o [módulo](crate)); `None` = [`INSTANCES_SHADER`]. Com um shader próprio,
+    /// o tipo `T` das instâncias é livre.
+    pub shader: Option<Handle<Shader>>,
+}
+
+impl GpuInstanceMaterial {
+    /// Sem luz.
+    pub fn unlit() -> Self {
+        Self {
+            lighting: InstanceLighting::Unlit,
+            shader: None,
+        }
+    }
+
+    /// Com um shader próprio.
+    pub fn with_shader(shader: Handle<Shader>) -> Self {
+        Self {
+            shader: Some(shader),
+            ..default()
+        }
+    }
+}
+
+/// Plugin do desenho instanciado. Adicione depois do `PrismComputePlugin` (o
+/// `bevy_prism::PrismPlugins` já o inclui).
+pub struct PrismInstancesPlugin;
+
+impl Plugin for PrismInstancesPlugin {
+    fn build(&self, app: &mut App) {
+        if app.world().contains_resource::<Assets<Shader>>() {
+            use prism_gpu::GpuTypeAppExt;
+            app.register_gpu_type::<InstanceTransform>();
+            let shader =
+                Shader::from_wgsl(INSTANCES_SHADER_SOURCE, "prism_instances/instances.wgsl");
+            let _ = app
+                .world_mut()
+                .resource_mut::<Assets<Shader>>()
+                .insert(INSTANCES_SHADER.id(), shader);
+        }
+        app.register_required_components::<GpuInstances, SyncToRenderWorld>()
+            .add_observer(remove_consumer)
+            .add_systems(
+                PostUpdate,
+                (sync_consumers, sync_count_copy).before(PrismComputeSystems::Graph),
+            )
+            .add_prism_render_system(
+                render::copy_instance_counts
+                    .gpu_label(COUNT_COPY_LABEL)
+                    .gpu_stage(GpuStage::AfterPrepass),
+            );
+        if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
+            render::build_render_app(render_app);
+        }
+    }
+}
+
+/// Mantém o [`GpuConsumer`] de cada [`GpuInstances`] atualizado.
+fn sync_consumers(
+    mut commands: Commands,
+    q: Query<(Entity, &GpuInstances, Option<&GpuConsumer>), Changed<GpuInstances>>,
+) {
+    for (e, inst, current) in &q {
+        let c = inst.consumer();
+        if current != Some(&c) {
+            commands.entity(e).insert(c);
+        }
+    }
+}
+
+fn remove_consumer(remove: On<Remove<GpuInstances>>, mut commands: Commands) {
+    if let Ok(mut e) = commands.get_entity(remove.entity) {
+        e.try_remove::<GpuConsumer>();
+    }
+}
+
+/// O sistema de cópia da contagem lê todos os buffers de contagem indireta (para o grafo) e só
+/// roda se houver algum.
+fn sync_count_copy(q: Query<&GpuInstances>, registry: Option<ResMut<RenderSystemRegistry>>) {
+    let Some(mut registry) = registry else { return };
+    let mut reads: Vec<(GpuResource, Access)> = Vec::new();
+    for inst in &q {
+        if let InstanceCount::Indirect { args, .. } = &inst.count {
+            let r = (GpuResource::Buffer(args.id()), Access::Read);
+            if !reads.contains(&r) {
+                reads.push(r);
+            }
+        }
+    }
+    let Some(desc) = registry.get_mut(COUNT_COPY_LABEL) else {
+        return;
+    };
+    let enabled = !reads.is_empty();
+    if desc.accesses != reads || desc.enabled != enabled {
+        desc.accesses = reads;
+        desc.enabled = enabled;
+    }
+}
+
+/// API de uso.
+pub mod prelude {
+    pub use crate::{
+        DrawArgs, GpuInstanceMaterial, GpuInstances, InstanceCount, InstanceLighting,
+        InstanceTransform, PrismInstancesPlugin,
+    };
+}

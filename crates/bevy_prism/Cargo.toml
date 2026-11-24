@@ -11,6 +11,7 @@ bevy.workspace = true
 prism_shader.workspace = true
 prism_gpu.workspace = true
 prism_compute.workspace = true
+prism_instances.workspace = true
 
 # Os exemplos exibem texturas num `Sprite` (feature `2d` do Bevy).
 [dev-dependencies]

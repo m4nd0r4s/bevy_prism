@@ -143,12 +143,14 @@ enum FieldKind {
     Storage {
         access: Access,
         atomic: bool,
+        ping_pong: bool,
     },
     Uniform,
     StorageTexture {
         access: Access,
         format: String,
         d3: bool,
+        ping_pong: bool,
     },
     Texture {
         sampler: bool,
@@ -182,6 +184,7 @@ fn parse_field(attr: &Attribute) -> syn::Result<Option<FieldKind>> {
     let mut format: Option<String> = None;
     let mut d3 = false;
     let mut sampler = false;
+    let mut ping_pong = false;
     let mut view = "Uniform";
     if matches!(attr.meta, syn::Meta::List(_)) {
         attr.parse_nested_meta(|m| {
@@ -195,6 +198,7 @@ fn parse_field(attr: &Attribute) -> syn::Result<Option<FieldKind>> {
                 ("storage" | "storage_texture", "write") => access = Some(Access::Write),
                 ("storage" | "storage_texture", "read_write") => access = Some(Access::ReadWrite),
                 ("storage", "atomic") => atomic = true,
+                ("storage" | "storage_texture", "ping_pong") => ping_pong = true,
                 ("storage_texture", "format") => {
                     let lit: LitStr = m.value()?.parse()?;
                     let v = lit.value().to_ascii_lowercase();
@@ -238,17 +242,52 @@ fn parse_field(attr: &Attribute) -> syn::Result<Option<FieldKind>> {
         })?;
     }
     Ok(Some(match name {
+        "storage" if ping_pong => {
+            if access.is_some() || atomic {
+                return Err(syn::Error::new(
+                    attr.span(),
+                    "Kernel: #[storage(ping_pong)] não aceita acesso nem `atomic` (gera `<campo>_in` \
+                     read e `<campo>_out` read_write)",
+                ));
+            }
+            FieldKind::Storage {
+                access: Access::ReadWrite,
+                atomic: false,
+                ping_pong: true,
+            }
+        }
         "storage" => FieldKind::Storage {
             access: access.ok_or_else(|| {
                 syn::Error::new(
                     attr.span(),
-                    "Kernel: diga o acesso: #[storage(read)], #[storage(write)] ou \
-                     #[storage(read_write)]",
+                    "Kernel: diga o acesso: #[storage(read)], #[storage(write)], \
+                     #[storage(read_write)] ou #[storage(ping_pong)]",
                 )
             })?,
             atomic,
+            ping_pong: false,
         },
         "uniform" => FieldKind::Uniform,
+        "storage_texture" if ping_pong => {
+            if access.is_some() {
+                return Err(syn::Error::new(
+                    attr.span(),
+                    "Kernel: #[storage_texture(ping_pong, format = \"..\")] não aceita acesso \
+                     (gera `<campo>_in` texture_2d<f32> e `<campo>_out` storage texture write)",
+                ));
+            }
+            FieldKind::StorageTexture {
+                access: Access::Write,
+                format: format.ok_or_else(|| {
+                    syn::Error::new(
+                        attr.span(),
+                        "Kernel: falta o formato: #[storage_texture(ping_pong, format = \"rgba8unorm\")]",
+                    )
+                })?,
+                d3,
+                ping_pong: true,
+            }
+        }
         "storage_texture" => FieldKind::StorageTexture {
             access: access.ok_or_else(|| {
                 syn::Error::new(
@@ -263,6 +302,7 @@ fn parse_field(attr: &Attribute) -> syn::Result<Option<FieldKind>> {
                 )
             })?,
             d3,
+            ping_pong: false,
         },
         "texture" => FieldKind::Texture { sampler, d3 },
         "view" => FieldKind::View(view),
@@ -270,11 +310,11 @@ fn parse_field(attr: &Attribute) -> syn::Result<Option<FieldKind>> {
     }))
 }
 
-/// `GpuBuffer<T>` → `T`.
-fn buffer_elem(ty: &Type) -> Option<&Type> {
+/// `GpuBuffer<T>`/`DoubleBuffer<T>` → `T`.
+fn buffer_elem<'a>(ty: &'a Type, wrapper: &str) -> Option<&'a Type> {
     let Type::Path(p) = ty else { return None };
     let seg = p.path.segments.last()?;
-    if seg.ident != "GpuBuffer" {
+    if seg.ident != wrapper {
         return None;
     }
     let PathArguments::AngleBracketed(args) = &seg.arguments else {
@@ -391,8 +431,32 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
         let rust_ty = quote!(#ty).to_string().replace(' ', "");
         let loc = quote_spanned!(f.span()=> ::core::concat!(::core::file!(), ":", ::core::line!()));
         match kind {
-            FieldKind::Storage { access, atomic } => {
-                let elem = buffer_elem(ty).ok_or_else(|| {
+            FieldKind::Storage {
+                ping_pong: true, ..
+            } => {
+                let elem = buffer_elem(ty, "DoubleBuffer").ok_or_else(|| {
+                    syn::Error::new(
+                        ty.span(),
+                        "Kernel: #[storage(ping_pong)] espera um campo `DoubleBuffer<T>` (T: GpuType)",
+                    )
+                })?;
+                let read = Access::Read.tokens(&c);
+                let write = Access::Write.tokens(&c);
+                let (n_in, n_out) = (format!("{fname_str}_in"), format!("{fname_str}_out"));
+                let slot_out = slot + 1;
+                bindings.push(quote! {
+                    #c::KernelBinding::storage::<#elem>(#n_in, #slot, #read, false, #rust_ty, #loc)
+                });
+                bindings.push(quote! {
+                    #c::KernelBinding::storage::<#elem>(#n_out, #slot_out, #write, false, #rust_ty, #loc)
+                });
+                resources.push(quote!(self.#fname.kernel_resource(#c::PingPongSide::In)));
+                resources.push(quote!(self.#fname.kernel_resource(#c::PingPongSide::Out)));
+                registers.push(quote!(#c::__private::register_gpu_type::<#elem>(app);));
+                slot += 2;
+            }
+            FieldKind::Storage { access, atomic, .. } => {
+                let elem = buffer_elem(ty, "GpuBuffer").ok_or_else(|| {
                     syn::Error::new(
                         ty.span(),
                         "Kernel: #[storage] espera um campo `GpuBuffer<T>` (T: GpuType)",
@@ -421,7 +485,28 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                 registers.push(quote!(#c::__private::register_gpu_type::<#ty>(app);));
                 slot += 1;
             }
-            FieldKind::StorageTexture { access, format, d3 } => {
+            FieldKind::StorageTexture {
+                format,
+                d3,
+                ping_pong: true,
+                ..
+            } => {
+                let write = Access::Write.tokens(&c);
+                let (n_in, n_out) = (format!("{fname_str}_in"), format!("{fname_str}_out"));
+                let slot_out = slot + 1;
+                bindings.push(quote! {
+                    #c::KernelBinding::texture(#n_in, #slot, #d3, #rust_ty, #loc)
+                });
+                bindings.push(quote! {
+                    #c::KernelBinding::storage_texture(#n_out, #slot_out, #write, #format, #d3, #rust_ty, #loc)
+                });
+                resources.push(quote!(self.#fname.kernel_resource(#c::PingPongSide::In)));
+                resources.push(quote!(self.#fname.kernel_resource(#c::PingPongSide::Out)));
+                slot += 2;
+            }
+            FieldKind::StorageTexture {
+                access, format, d3, ..
+            } => {
                 let acc = access.tokens(&c);
                 bindings.push(quote! {
                     #c::KernelBinding::storage_texture(#fname_str, #slot, #acc, #format, #d3, #rust_ty, #loc)

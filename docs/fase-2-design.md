@@ -218,3 +218,152 @@ pub struct PrismHeadlessPlugin;   // bevy_prism (e prelude): App::new().add_plug
 
 - `readback_bench` aceita `PRISM_READBACK_BACKEND=bevy`.
 - O `PrismGpuPlugin` agora registra o readback, o recovery e as capacidades. O `ReadbackLatency` inicial é 2 (Prism) ou 3 (Bevy).
+
+## Leva 2 — Instâncias: API e desvios
+
+Bead E2_INST (prism-qzi.10). Crate nova `prism_instances` (no `PrismPlugins` e no prelude do `bevy_prism`); compat: módulo novo `prism_bevy_compat::mesh_render`. Nenhuma linha no `prism_compute` (usa só a API pública: `GpuConsumer`, `add_prism_render_system`, `RenderSystemRegistry`, `PrismResources`).
+
+### API pública
+
+```rust
+#[derive(GpuType)] #[gpu(module = "bevy_prism::instances")]
+pub struct InstanceTransform { pub position_scale: Vec4 /* xyz pos local, w escala */, pub color: Vec4 } // ::new(pos, scale, cor)
+#[derive(Component)] #[require(NoFrustumCulling, NoAutomaticBatching)]
+pub struct GpuInstances;   // junto com Mesh3d(handle)
+impl GpuInstances {
+    fn count<T: GpuType>(&GpuBuffer<T>, n: u32) -> Self;
+    fn indirect<T: GpuType, A: DrawArgs>(&GpuBuffer<T>, args: &GpuBuffer<A>) -> Self;   // A = DrawIndirectArgs | DrawIndexedIndirectArgs | u32
+    fn indirect_at<T, A>(&GpuBuffer<T>, count_buffer: &GpuBuffer<A>, byte_offset: u64) -> Self; // ex.: contador atômico (0)
+    fn set_count(&mut self, n); fn instances(); fn instance_count() -> &InstanceCount; fn consumer() -> GpuConsumer;
+}
+pub enum InstanceCount { Fixed(u32), Indirect { args: Handle<ShaderBuffer>, byte_offset: u64 } }
+pub trait DrawArgs: GpuType { const INSTANCE_COUNT_OFFSET: u64 = 4; }
+#[derive(Component, Default)] pub struct GpuInstanceMaterial { pub lighting: InstanceLighting /* Unlit | Lambert { direction, ambient } */, pub shader: Option<Handle<Shader>> }
+// ::unlit(), ::with_shader(h)
+pub struct PrismInstancesPlugin;  pub const INSTANCES_SHADER: Handle<Shader>; pub const INSTANCES_SHADER_SOURCE: &str; pub const COUNT_COPY_LABEL = "prism_instances::count";
+```
+
+```rust
+// Culling na GPU (tests/gpu_instances.rs): reset → cull (atomicAdd em args[1]) → desenho indireto.
+let args = gpu.indirect_buffer(vec![0u32; 5]);          // DrawIndexedIndirectArgs como u32 (atômicos)
+commands.spawn((Mesh3d(cube), GpuInstances::indirect(&visible, &args), GpuInstanceMaterial::unlit()));
+commands.spawn((Cull { all, visible, args: args.clone(), bounds }, Dispatch::per_element(&all), GpuOrder::after("reset")));
+commands.spawn((CullReset { args }, Dispatch::threads(1), GpuLabel::new("reset")));
+```
+
+### Como funciona
+
+- **Grafo:** um sistema no `PostUpdate` (antes de `PrismComputeSystems::Graph`) insere/atualiza o `GpuConsumer::new(AfterPrepass)` que lê o buffer de instâncias e o de contagem (removido junto com o `GpuInstances`). Um job global sem `GpuStage` que escreve esses buffers é inferido para `FrameStart` (no teste: `reset FrameStart#0, cull FrameStart#1, cópia AfterPrepass#2`).
+- **Contagem indireta:** o buffer de argumentos que o desenho usa é **interno** (por entidade, refeito a cada frame) com `index_count`/`first_index`/`base_vertex` certos para a posição da mesh no `MeshAllocator` do Bevy (as meshes ficam em slabs partilhados: os argumentos escritos pelo usuário não teriam os offsets certos). O sistema de render `prism_instances::count` (registrado com `add_prism_render_system`, estágio `AfterPrepass`) copia **só** os 4 bytes do `instance_count` do buffer do usuário (`copy_buffer_to_buffer`). Os acessos dele (leitura de todos os buffers de contagem) são atualizados por frame via `RenderSystemRegistry::get_mut`, e ele fica desligado sem instâncias indiretas. O grafo ordena-o depois dos kernels que escrevem a contagem (RAW). O usuário só precisa de `COPY_SRC` (padrão do `GpuBuffer`), não de `INDIRECT`.
+- **Render:** `SpecializedMeshPipeline` próprio (chave: formato do alvo da câmera, MSAA, topologia, shader); `@group(0)` = `ViewUniform` (offset dinâmico), `@group(1)` = `instances` (storage) + `InstanceParams` (`world_from_local` da entidade, luz, flags). Só a posição do vértice (`@location(0)`) é usada; a normal é plana, das derivadas da posição no fragment (funciona com qualquer mesh). Sempre `draw_indexed_indirect`/`draw_indirect` (também na contagem fixa). Um item `Transparent3d` (`add_transient`) por entidade e câmera.
+- **Gancho da Fase 3:** `GpuInstances` só descreve a fonte (buffer + contagem); o material decide o desenho. `GpuInstanceMaterial::shader` já permite trocar o shader mantendo o contrato de bindings (tabela no rustdoc do crate). O `SurfaceMaterial` da Fase 3 deve ler a mesma fonte (o `PreparedInstances` do render world já tem, por entidade, o bind group `@group(1)` e os argumentos) e trocar só o pipeline.
+- **Recovery:** pipeline e cache de especializações são `init_gpu_resource`; buffers de argumentos/parâmetros e bind groups são refeitos por frame.
+
+### Desvios
+
+- **Crate própria** em vez de `prism_compute/src/instances*`: zero conflito com a leva "API de jobs" e o `prism_compute` não passa a depender do pipeline 3D.
+- **Material embutido mínimo, não PBR:** Lambert com uma luz direcional fixa (ou `Unlit`); as luzes da cena, sombras e o tonemapping no shader (câmeras sem HDR) não são aplicados.
+- **Fase `Transparent3d`, não `Opaque3d`:** o item é ordenado e escreve/testa profundidade, mas é desenhado depois dos opacos e não entra no prepass (sem depth/normal prepass, sem SSAO/TAA motion vectors). O `Opaque3d` binned exige o protocolo `DirtySpecializations`/`PendingQueues` e fica para a Fase 3 com o `SurfaceMaterial`.
+- **Culling do Bevy desligado:** `#[require(NoFrustumCulling)]` (o AABB da mesh não diz onde estão as instâncias); `NoAutomaticBatching` evita que o batching do Bevy funda dois `GpuInstances` com a mesma mesh num item só (o segundo seria pulado). `Visibility` é respeitada; `RenderLayers` não (o item vai para todas as câmeras 3D).
+- **`GpuMesh::new(&vertices, &indices).indirect(&args)` não implementado** (geometria gerada na GPU; precisa de vertex pulling a partir de storage buffers). TODO no rustdoc do `prism_instances` e nota no bead prism-qzi.10.
+
+### Testes
+
+- `crates/prism_instances/tests/gpu_instances.rs` (GPU, `harness = false`, `SKIP` sem adapter; 3 câmeras com alvo `Image`, `Msaa::Off`, verificação por pixels dos `Screenshot::image`):
+
+```
+plano: reset FrameStart#0, cull FrameStart#1, cópia AfterPrepass#2
+PASS culling na GPU + GpuInstances::indirect: instance_count = Some(5000) (esperado 5000), metade esquerda 66.0% coberta, metade direita 0 px
+PASS GpuInstances::count(&buf, 4): 4 quadrantes verdes true, centro [0, 0, 0, 255] (5ª instância não desenhada)
+PASS GpuInstanceMaterial::with_shader (instâncias Vec4): centro [255, 0, 255, 255], canto [0, 0, 0, 255]
+PASS grafo: reset → cull → cópia do instance_count (prism_instances::count)
+```
+
+- Exemplo `crates/bevy_prism/examples/instances.rs`: 100 489 cubos (grade 317²) animados por um kernel (onda), `GpuInstances::count`, Lambert. `PRISM_EXIT_AFTER=300 PRISM_NO_VSYNC=1`, release, M4 Pro, janela 1280×720 (escala 2×): média 6,25 ms (160 fps), p50 5,71 ms, p95 15,02 ms; `PASS: 100489 instâncias; altura do cubo 0 = 0.65 (219 valores distintos)`. Screenshot: `docs/img/fase-2/instances.jpg`.
+
+![instances](img/fase-2/instances.jpg)
+
+## Leva 2 — API de jobs: API e desvios
+
+Beads E2_JOB, E2_CMD, E2_DBL, E2_SEQ, E2_RUN. Crates: `prism_compute` (arquivos novos `dynamic.rs`, `commands.rs`, `double.rs`, `sequence.rs`, `runs.rs`, `step.rs`; `render.rs`/`plugin.rs`/`graph.rs`/`kernel.rs`/`job.rs` alterados) e `prism_macros/src/kernel.rs` (`ping_pong`). Nenhum item público existente foi renomeado (`GpuStage`, `Access`, `GpuConsumer`, `PrismResources`, `Dispatch`, `DrawIndirectArgs` continuam iguais).
+
+### API pública
+
+```rust
+// E2_JOB — nível 1, dinâmico por nome
+#[derive(Asset)] pub struct KernelAsset { pub shader: Handle<Shader>, pub entry: String, pub path: Option<String> }
+#[derive(SystemParam)] pub struct KernelAssets;   // .load("shaders/x.wesl#entry") -> Handle<KernelAsset> (sem #: "main"), .add, .get
+pub fn load_kernel_asset(&mut World, &str) -> Handle<KernelAsset>;
+#[derive(Component)] pub struct ComputeJob;       // requer JobStatus etc. (como os kernels)
+impl ComputeJob { new(h), bind(nome, &GpuBuffer|&GpuTexture|&Handle<Image>|JobResource::sampler(..)), bind_sampler,
+                  bind_double(nome, &DoubleBuffer) /* nome_in/nome_out */, bind_double_texture, set(nome, f32|u32|i32|bool|VecN|UVecN|IVecN|Mat4),
+                  set_uniform(nome, &T: GpuType), shader_def(ShaderDefVal), named(..) }
+pub fn resolve_compute_job(nome, entry, &ComputeJob, &ShaderReflection) -> Result<ResolvedJob, ShaderDiagnostic>; // lógica pura, testada na CPU
+
+// E2_CMD — nível 3, imperativo
+#[derive(SystemParam)] pub struct GpuCommands;
+impl GpuCommands { dispatch(impl IntoComputeStep) -> DispatchBuilder, swap(&impl Swappable), run(impl GpuAlgorithm) -> RecordedRange, trigger(Entity) }
+impl DispatchBuilder { threads, threads_3d, workgroups, per_element, per_pixel, indirect, with(Dispatch), stage, label, after, before, order, policy }
+impl RecordedRange { stage, label, after, before, len }        // aplica a todos os comandos do algoritmo
+pub trait GpuAlgorithm { fn record(self, &mut GpuCommands); fn register(&mut App) {} }
+pub trait GpuAlgorithmAppExt { fn add_gpu_algorithm<A: GpuAlgorithm>(&mut self) }
+pub trait IntoComputeStep  /* K: Kernel, ComputeJob, ComputeStep */;  pub struct ComputeStep;  // kernel sem o tipo
+
+// E2_DBL — ping-pong
+pub struct DoubleBuffer<T>;  // new(a, b), front(), back(), buffers(), swap(), swap_state(), resources()
+pub struct DoubleTexture;    // idem com GpuTexture
+pub struct SwapState;        // paridade partilhada (Arc); front_index(), swap()
+pub enum PingPongSide { In, Out };  pub trait Swappable;  pub trait DoubleAssetsExt for GpuAssets { double_buffer, double_buffer_uninit, double_texture_2d, double_texture_3d }
+// #[storage(ping_pong)] x: DoubleBuffer<T>                      → x_in: var<storage, read> + x_out: var<storage, read_write>
+// #[storage_texture(ping_pong, format = "..")] x: DoubleTexture → x_in: texture_2d<f32> + x_out: texture_storage_2d<fmt, write>
+// KernelResource::{DoubleBuffer, DoubleImage} { ids, swap, side }
+
+// E2_SEQ
+#[derive(Component)] pub struct ComputeSequence;  // new(nome), step(k, Dispatch), step_labeled(rótulo, k, Dispatch), swap(&x), repeat(n, |s, i| ..), len()
+
+// E2_RUN
+pub enum RunEvery { Frame, FixedHz(f32), Fixed }   // perdeu `Eq` (f32)
+#[derive(Component)] pub struct RunOnChange;  #[derive(Component)] pub struct RunManual;
+PrismComputeSystems::{PlanDynamic, Runs}            // novos conjuntos em PostUpdate: Plan → PlanDynamic → Runs → Graph
+```
+
+### Como funciona
+
+- **Passos apagados (`step.rs`).** `ComputeJob`, `ComputeSequence` e `GpuCommands` usam o mesmo mecanismo: um passo guarda o kernel sem o tipo (`Box<dyn StepKernel>`, implementado para todo `K: Kernel` e para `ComputeJob`). No main world, o passo valida a sua variante (a mesma validação/cache por variante dos jobs tipados — `plan_variant::<K>` saiu de `plan_jobs` — ou a resolução por nome do `ComputeJob`) e produz um `ExtractedStep`; no render world, o `ExtractedStep` leva a função que o prepara com o núcleo de pipelines do seu kernel (`PipelineCore`, partilhado com o caminho tipado). Os jobs tipados spawnados como entidade continuam no caminho por kernel (`prepare_jobs::<K>`).
+- **`PipelineCore` (render).** O que era o `KernelPipelines<K>` virou um núcleo não genérico (layouts, pipelines por variante + entry point + constantes, bind groups por `(chave, combinação de paridades)`, bind groups de view). Os bind groups não usados no frame anterior são descartados (antes: por entidade viva). Kernels dinâmicos têm núcleos em `DynamicPipelines` (`init_gpu_resource`, recriado no recover), por shader + entry + layout.
+- **Ping-pong.** A paridade de cada recurso duplo é um `Arc` partilhado pelos dois mundos, mas **só o render world a troca**: ao gravar um dispatch, os bind groups das 2^N combinações de paridade (N ≤ 4 recursos duplos distintos) já estão preparados e o executor escolhe o da paridade atual; depois do dispatch aplica as trocas (auto-swap e `.swap()`). Por isso é exato com pipelined rendering, com várias execuções no mesmo frame e entre passos de sequência. `DoubleBuffer::swap()` no main world é enfileirado e aplicado no `ExtractSchedule` (main world parado → sem corrida). No grafo, os dois lados contam como `ReadWrite`.
+- **Execuções (`runs.rs`).** Componente interno `JobRuns` (obrigatório em todo job), decidido em `PrismComputeSystems::Runs`. `Frame`/`FixedHz`/`Fixed` = N execuções neste frame (perdidas se o pipeline não estiver pronto); `RunOnChange`/`RunManual` = contador monotônico de pedidos, e o render world guarda por entidade quantos já executou (o mesmo canal `JobFeedback` do `RunOnce`), então um pedido nunca roda duas vezes nem se perde. Jobs com 0 execuções continuam a ser extraídos (o pipeline é preparado e o `JobStatus` fica `Ready` antes do primeiro disparo). Várias execuções no frame = o mesmo dispatch repetido seguido no mesmo nó. Prioridade: `RunOnce` > `RunManual` > `RunOnChange` > `RunEvery`. `FixedHz` usa o `Time` virtual (máx. 16 por frame); `Fixed` conta as execuções do `FixedMain` (sistema no `FixedFirst`, zerado no `First`). `RunOnChange` = `Changed<componente>` (inclusive na criação) ou `AssetEvent::Modified` de um buffer/imagem ligado (`PrismComputeSystems::Plan` agora roda depois de `AssetEventSystems`); escritas da GPU não contam; mudanças antes de executar coalescem.
+- **Sequência.** Decisão: **um nó** do grafo (acessos = união dos passos; estágio do `GpuStage` da entidade ou inferido). No render world os passos viram dispatches consecutivos com o mesmo `rank`/lote (um compute pass; a ordenação estável mantém a ordem), repetidos se a sequência roda mais de uma vez no frame. Tudo ou nada: só roda se todos os passos estão prontos; `JobStatus` = pior dos passos. Dentro da sequência **não há auto-swap** (as trocas são os `.swap()` escritos, como no exemplo da proposta §7.5). O `ComputeSequence::new(nome)` insere `GpuLabel(nome)` se faltar; os timings são por passo com o nome `"<sequência>/<kernel>"` (repetições somam em `PrismTimings`, `runs` = número de execuções).
+- **Comandos.** `GpuCommands` grava num recurso (`GpuCommandQueue`); `plan_commands` (`PlanDynamic`) planeja e cada comando vira um nó do grafo com os acessos do kernel. Ordem de gravação = restrição dura entre comandos com o mesmo estágio (explícito ou ambos inferidos), via rótulos ocultos `__prism_cmd_<seq>`; entre sistemas vale a ordem em que rodaram. Rodam uma vez, no frame em que foram planejados (gravados antes de `PlanDynamic`; depois, no seguinte). Política padrão `BlockOnFirstUse`. O cache de bind groups de um comando é chaveado por (nome, n-ésimo comando com esse nome no frame), estável entre frames.
+
+### Desvios
+
+- **`Handle<Kernel>` → `Handle<KernelAsset>` via `KernelAssets::load`**, não `asset_server.load("x.wesl#entry")`: no Bevy 0.20, com rótulo no caminho o loader é escolhido pela extensão (`AssetLoaders::find`), o que colidiria com o `ShaderLoader` do `.wesl`. O `load` carrega o `Shader` e cria o asset na hora (mesmo caminho → mesmo handle).
+- **`ComputeJob` só usa `@group(0)`**; texturas amostradas só `f32` filtráveis sem multisample; sem storage texture atômica nem `sampler_comparison`. Todo binding do shader composto (de todos os entry points do arquivo) precisa de `.bind` — a reflection não diz quais o entry point usa. Uniforms não são ligados a buffers: são montados a partir dos `.set` (membros sem valor = 0). A resolução roda a cada frame (barata; sem cache por job).
+- **`.set` em override aceita qualquer escalar** (conversão para o `f64` das constantes, com verificação de inteiro/sinal para `u32`/`i32`); em uniform o tipo WGSL e o tamanho têm de casar exatamente.
+- **Comandos/sequências não aceitam kernels com `#[view]`** (erro no `JobStatus`/log). Kernels tipados usados por eles têm de estar registrados com `add_kernel` (um `GpuAlgorithm` faz isso em `register`).
+- **Comando com shader ainda não carregado é descartado** (`debug!`), não adiado.
+- **Ping-pong em estágios por câmera**: o auto-swap acontece a cada execução gravada, ou seja, uma vez por câmera.
+- **`KernelBinding::name` continua `&'static str`**: os nomes descobertos pela reflection são internados (um por nome distinto no processo).
+- `TriggerGpu` como `EntityCommands` não foi feito: o disparo é `GpuCommands::trigger(e)`.
+
+### Testes
+
+- `crates/prism_compute/tests/jobs_api.rs` (`#[prism_test]`, 7 testes; shaders `dyn_scale`, `dyn_seed`, `append`, `pp_inc`, `jacobi`, `tick` em `crates/prism_compute/assets/shaders/`):
+
+```
+PASS ComputeJob dinâmico: bind/set por nome (uniform, membro, override)
+PASS ComputeJob: nome errado → ShaderError com "você quis dizer"
+PASS RunEvery::FixedHz(30): 29.8 execuções/s
+PASS RunEvery::Fixed: 64 execuções para 64 FixedUpdate
+PASS GpuCommands: ordem de gravação entre dois sistemas ([1, 2, 3, 1, 2, 3, 1, 2, 3])
+PASS DoubleBuffer: 39 execuções, frente = 39, trás = 38
+PASS DoubleBuffer: troca explícita e 3 execuções no mesmo frame (frente = 42)
+PASS RunManual: só roda com trigger (2 + 1 disparos → 3 execuções)
+PASS RunOnChange: 3 execuções (criação, componente, buffer) em 80+ frames
+PASS ComputeSequence: Jacobi 40 iterações == CPU (erro máx. 0e0)
+PASS ComputeSequence: timings por passo (jacobi/jacobi × 40)
+```
+
+- `tests/kernel_cpu.rs`: `ping_pong_generates_in_out_bindings` e `compute_job_resolution_by_name` (bind/set/override, acessos, "você quis dizer", binding não ligado, tipo errado, entry point). Testes de unidade em `double.rs`, `runs.rs`, `render.rs`.
+- `gpu_kernels.rs`, `gpu_graph.rs`, `prism_test_kernels.rs` e `prism_test --test recovery` continuam verdes; `PRISM_EXIT_AFTER=200` em `boids` e `game_of_life`: `PASS`. `./scripts/check.sh` verde.

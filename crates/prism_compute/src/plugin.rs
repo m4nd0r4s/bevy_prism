@@ -6,18 +6,21 @@ use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use bevy::asset::AssetEventSystems;
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use bevy::shader::ShaderRef;
 use prism_bevy_compat::schedule::RenderApp;
 use prism_gpu::PrismGpuPlugin;
 use prism_shader::{
-    GeneratedModulesAppExt, MISSING_IMPORT, PrismShaderPlugin, ShaderDefVal, ShaderError,
-    ShaderWatch, WatchStatus, check_watched_shaders,
+    GeneratedModulesAppExt, MISSING_IMPORT, PrismShaderPlugin, ShaderDefVal, ShaderDiagnostic,
+    ShaderError, ShaderWatch, WatchStatus, check_watched_shaders,
 };
 
 use prism_graph::{Access, GpuAccesses, GpuResource, GpuStage, GraphSettings, PrismGraph, Scope};
 
+use crate::commands::plan_commands;
+use crate::dynamic::{ComputeJob, KernelAsset, KernelAssetPaths};
 use crate::graph::{JobSchedule, RenderSystemSchedule, build_graph};
 use crate::job::{Dispatch, JobSeq, JobStatus, Paused, RunOnce};
 use crate::kernel::{
@@ -26,6 +29,9 @@ use crate::kernel::{
 };
 use crate::render;
 use crate::render_system::RenderSystemRegistry;
+use crate::runs::{JobRuns, collect_changed_assets, decide_runs};
+use crate::sequence::ComputeSequence;
+use crate::step::{mark_changed, plan_erased_entities};
 use crate::timing::{PrismTimings, TimingShared, apply_timings};
 
 /// Conjuntos de sistemas do compute no main world.
@@ -35,7 +41,13 @@ pub enum PrismComputeSystems {
     ApplyFeedback,
     /// `PostUpdate` (depois do `check_watched_shaders`): valida variantes e planeja os jobs.
     Plan,
-    /// `PostUpdate`, depois do [`Self::Plan`]: monta o `PrismGraph` do frame (estágio, ordem e
+    /// `PostUpdate`, depois do [`Self::Plan`]: planeja os nós "apagados" (`ComputeJob`,
+    /// `ComputeSequence`) e os comandos gravados por `GpuCommands` neste frame.
+    PlanDynamic,
+    /// `PostUpdate`, depois do [`Self::PlanDynamic`]: decide quantas vezes cada job roda neste
+    /// frame (`RunEvery`, `RunOnChange`, `RunManual`, disparos).
+    Runs,
+    /// `PostUpdate`, depois do [`Self::Runs`]: monta o `PrismGraph` do frame (estágio, ordem e
     /// lote de cada nó).
     Graph,
 }
@@ -68,17 +80,49 @@ impl Plugin for PrismComputePlugin {
             .configure_sets(
                 PostUpdate,
                 (
-                    PrismComputeSystems::Plan.after(check_watched_shaders),
-                    PrismComputeSystems::Graph.after(PrismComputeSystems::Plan),
+                    PrismComputeSystems::Plan
+                        .after(check_watched_shaders)
+                        .after(AssetEventSystems),
+                    PrismComputeSystems::PlanDynamic.after(PrismComputeSystems::Plan),
+                    PrismComputeSystems::Runs.after(PrismComputeSystems::PlanDynamic),
+                    PrismComputeSystems::Graph.after(PrismComputeSystems::Runs),
                 ),
             )
             .add_systems(
                 PreUpdate,
                 (apply_feedback, apply_timings).in_set(PrismComputeSystems::ApplyFeedback),
             )
-            .add_systems(PostUpdate, build_graph.in_set(PrismComputeSystems::Graph))
+            .add_systems(
+                PostUpdate,
+                (
+                    (
+                        mark_changed::<ComputeJob>,
+                        mark_changed::<ComputeSequence>,
+                        collect_changed_assets,
+                    )
+                        .in_set(PrismComputeSystems::Plan),
+                    (plan_erased_entities, plan_commands)
+                        .chain()
+                        .in_set(PrismComputeSystems::PlanDynamic),
+                    decide_runs.in_set(PrismComputeSystems::Runs),
+                    build_graph.in_set(PrismComputeSystems::Graph),
+                ),
+            )
             .add_observer(on_run_once_insert)
-            .add_plugins(crate::recovery::plugin);
+            .add_plugins((
+                crate::recovery::plugin,
+                crate::runs::plugin,
+                crate::commands::plugin,
+            ));
+        if app.world().contains_resource::<AssetServer>() {
+            app.init_asset::<KernelAsset>()
+                .init_resource::<KernelAssetPaths>();
+        } else {
+            warn!(
+                "PrismComputePlugin: sem AssetServer (adicione os DefaultPlugins antes); \
+                 ComputeJob/KernelAssets indisponíveis"
+            );
+        }
         crate::indirect::register(app);
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render::build_render_app(render_app, feedback, timing);
@@ -109,7 +153,12 @@ impl KernelAppExt for App {
             .register_required_components::<K, JobPlan>()
             .register_required_components::<K, JobSeq>()
             .register_required_components::<K, JobSchedule>()
-            .register_required_components::<K, GpuAccesses>();
+            .register_required_components::<K, GpuAccesses>()
+            .register_required_components::<K, JobRuns>()
+            .add_systems(
+                PostUpdate,
+                mark_changed::<K>.in_set(PrismComputeSystems::Plan),
+            );
 
         let has_shaders = self.world().contains_resource::<Assets<Shader>>();
         if has_shaders {
@@ -171,6 +220,8 @@ pub(crate) struct FeedbackInner {
     pub ran_once: HashSet<Entity>,
     /// Gerações de `RunOnce` já executadas (render world; impede a 2ª execução).
     pub ledger: HashSet<u64>,
+    /// Pedidos (`RunManual`/`RunOnChange`) já executados, por entidade.
+    pub executed: HashMap<Entity, u64>,
 }
 
 /// Canal render world → main world (o mesmo `Arc` nos dois mundos).
@@ -214,8 +265,8 @@ pub(crate) struct KernelShader<K> {
 }
 
 #[derive(Resource)]
-struct KernelState<K> {
-    bindings: Vec<KernelBinding>,
+pub(crate) struct KernelState<K> {
+    pub(crate) bindings: Vec<KernelBinding>,
     variants: HashMap<u64, VariantState>,
     frame: u64,
     _m: PhantomData<fn() -> K>,
@@ -248,7 +299,7 @@ fn update_variant<K: Kernel>(
     shader: &Handle<Shader>,
     watch: &ShaderWatch,
     bindings: &[KernelBinding],
-    errors: &mut MessageWriter<ShaderError>,
+    errors: &mut Vec<ShaderDiagnostic>,
     frame: u64,
 ) {
     match watch.status(shader.id(), &v.defs) {
@@ -286,7 +337,7 @@ fn update_variant<K: Kernel>(
                 Err(d) => {
                     if v.reported.as_deref() != Some(d.message.as_str()) {
                         error!("{d}");
-                        errors.write(ShaderError(d.clone()));
+                        errors.push(d.clone());
                         v.reported = Some(d.message.clone());
                     }
                     v.result = VariantResult::Err(d.message);
@@ -305,6 +356,59 @@ type JobPlanQuery<'a, K> = (
     &'a mut JobStatus,
 );
 
+/// Valida (uma vez por frame) a variante de `k` e calcula o [`JobPlan`]: `Err(None)` = pendente,
+/// `Err(Some(msg))` = erro. Os diagnósticos novos vão para `errors`.
+pub(crate) fn plan_variant<K: Kernel>(
+    state: &mut KernelState<K>,
+    handle: &Handle<Shader>,
+    watch: &mut ShaderWatch,
+    errors: &mut Vec<ShaderDiagnostic>,
+    k: &K,
+) -> Result<JobPlan, Option<String>> {
+    let frame = state.frame;
+    let key = k.variant_key();
+    let v = state.variants.entry(key).or_insert_with(|| {
+        let defs = k.shader_defs();
+        watch.watch(handle, defs.clone());
+        VariantState {
+            defs,
+            checked_frame: 0,
+            wgsl_hash: None,
+            missing_since: None,
+            reported: None,
+            result: VariantResult::Pending,
+        }
+    });
+    if v.checked_frame != frame {
+        v.checked_frame = frame;
+        update_variant::<K>(v, handle, watch, &state.bindings, errors, frame);
+    }
+    match &v.result {
+        VariantResult::Pending => Err(None),
+        VariantResult::Err(msg) => Err(Some(msg.clone())),
+        VariantResult::Ok(vv) => {
+            // Só passa ao pipeline as constantes que o shader declara (o wgpu rejeita as
+            // outras; o strip remove overrides não usados).
+            let constants: Vec<(String, f64)> = k
+                .constants()
+                .into_iter()
+                .filter(|(n, _)| vv.overrides.iter().any(|o| &o.name == n))
+                .collect();
+            match vv.entry.resolve_workgroup_size(&constants, &vv.overrides) {
+                Ok(wg) => Ok(JobPlan {
+                    valid: true,
+                    main_error: false,
+                    variant_key: key,
+                    shader_defs: v.defs.clone(),
+                    constants,
+                    workgroup_size: wg,
+                }),
+                Err(m) => Err(Some(m)),
+            }
+        }
+    }
+}
+
 /// Valida cada variante usada (uma vez por frame) e calcula o [`JobPlan`] de cada job.
 fn plan_jobs<K: Kernel>(
     shader: Res<KernelShader<K>>,
@@ -316,7 +420,6 @@ fn plan_jobs<K: Kernel>(
     let Some(handle) = &shader.handle else { return };
     let state = &mut *state;
     state.frame += 1;
-    let frame = state.frame;
     let has_view = state.bindings.iter().any(KernelBinding::is_view);
     let needs_prepass = state.bindings.iter().any(|b| {
         matches!(
@@ -357,47 +460,11 @@ fn plan_jobs<K: Kernel>(
             });
             continue;
         }
-        let key = k.variant_key();
-        let v = state.variants.entry(key).or_insert_with(|| {
-            let defs = k.shader_defs();
-            watch.watch(handle, defs.clone());
-            VariantState {
-                defs,
-                checked_frame: 0,
-                wgsl_hash: None,
-                missing_since: None,
-                reported: None,
-                result: VariantResult::Pending,
-            }
-        });
-        if v.checked_frame != frame {
-            v.checked_frame = frame;
-            update_variant::<K>(v, handle, &watch, &state.bindings, &mut errors, frame);
+        let mut diags = Vec::new();
+        let new_plan = plan_variant::<K>(state, handle, &mut watch, &mut diags, k);
+        for d in diags {
+            errors.write(ShaderError(d));
         }
-        let new_plan = match &v.result {
-            VariantResult::Pending => Err(None),
-            VariantResult::Err(msg) => Err(Some(msg.clone())),
-            VariantResult::Ok(vv) => {
-                // Só passa ao pipeline as constantes que o shader declara (o wgpu rejeita as
-                // outras; o strip remove overrides não usados).
-                let constants: Vec<(String, f64)> = k
-                    .constants()
-                    .into_iter()
-                    .filter(|(n, _)| vv.overrides.iter().any(|o| &o.name == n))
-                    .collect();
-                match vv.entry.resolve_workgroup_size(&constants, &vv.overrides) {
-                    Ok(wg) => Ok(JobPlan {
-                        valid: true,
-                        main_error: false,
-                        variant_key: key,
-                        shader_defs: v.defs.clone(),
-                        constants,
-                        workgroup_size: wg,
-                    }),
-                    Err(m) => Err(Some(m)),
-                }
-            }
-        };
         match new_plan {
             Ok(p) => {
                 if plan.main_error {

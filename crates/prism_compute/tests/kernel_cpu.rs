@@ -303,3 +303,120 @@ fn mismatch_and_unknown_bindings_are_errors() {
     .unwrap_err();
     assert!(e.help.iter().any(|h| h.contains("`mainn`")), "{e}");
 }
+
+// ---------------------------------------------------------------------------
+// Fase 2, leva 2: ping_pong e ComputeJob dinâmico
+// ---------------------------------------------------------------------------
+
+#[derive(Kernel, Clone)]
+#[kernel(shader = "shaders/pp.wesl")]
+struct Pp {
+    #[storage(ping_pong)]
+    state: prism_compute::DoubleBuffer<f32>,
+    #[storage_texture(ping_pong, format = "rgba8unorm")]
+    img: prism_compute::DoubleTexture,
+}
+
+#[test]
+fn ping_pong_generates_in_out_bindings() {
+    let b = Pp::bindings();
+    let names: Vec<_> = b.iter().map(|b| (b.name, b.binding)).collect();
+    assert_eq!(
+        names,
+        [
+            ("state_in", 0),
+            ("state_out", 1),
+            ("img_in", 2),
+            ("img_out", 3)
+        ]
+    );
+    let src = generate_module_source(Pp::NAME, &b);
+    assert!(
+        src.contains("var<storage, read> state_in: array<f32>;"),
+        "{src}"
+    );
+    assert!(
+        src.contains("var<storage, read_write> state_out: array<f32>;"),
+        "{src}"
+    );
+    assert!(src.contains("var img_in: texture_2d<f32>;"), "{src}");
+    assert!(
+        src.contains("var img_out: texture_storage_2d<rgba8unorm, write>;"),
+        "{src}"
+    );
+}
+
+fn reflect_user(user: &str) -> prism_shader::ShaderReflection {
+    let mut shaders = Assets::<Shader>::default();
+    let h = shaders.add(Shader::from_wesl(user.to_string(), "kc/dyn.wesl"));
+    reflect(&shaders, &h, &[]).expect("compõe")
+}
+
+#[test]
+fn compute_job_resolution_by_name() {
+    use prism_compute::{ComputeJob, KernelAsset, resolve_compute_job};
+    let refl = reflect_user(
+        "struct P { k: f32, o: f32, pad: vec2<f32> }\n\
+         @group(0) @binding(0) var<storage, read> src: array<f32>;\n\
+         @group(0) @binding(1) var<storage, read_write> dst: array<f32>;\n\
+         @group(0) @binding(2) var<uniform> p: P;\n\
+         override WG: u32 = 8;\n\
+         @compute @workgroup_size(WG) fn run(@builtin(global_invocation_id) i: vec3<u32>) {\n\
+             dst[i.x] = src[i.x] * p.k + p.o;\n\
+         }\n",
+    );
+    let h = Handle::<KernelAsset>::default();
+    let buf = GpuBuffer::<f32>::from_handle(Handle::default());
+    let ok = ComputeJob::new(h.clone())
+        .bind("src", &buf)
+        .bind("dst", &buf)
+        .set("k", 2.0f32)
+        .set("p.o", 1.0f32)
+        .set("WG", 32u32);
+    let r = resolve_compute_job("t", "run", &ok, &refl).expect("resolve");
+    assert_eq!(r.workgroup_size, [32, 1, 1]);
+    assert_eq!(r.constants, [("WG".to_string(), 32.0)]);
+    let KernelResource::Uniform(bytes) = &r.resources[2] else {
+        panic!("uniform")
+    };
+    assert_eq!(&bytes[..8], bytemuck::cast_slice::<f32, u8>(&[2.0, 1.0]));
+    // Acessos: src só leitura, dst leitura e escrita.
+    assert_eq!(
+        r.bindings[0].kind,
+        KernelBindingKind::Storage {
+            access: Access::Read,
+            atomic: false
+        }
+    );
+    assert_eq!(
+        r.bindings[1].kind,
+        KernelBindingKind::Storage {
+            access: Access::ReadWrite,
+            atomic: false
+        }
+    );
+
+    let typo = ComputeJob::new(h.clone())
+        .bind("src", &buf)
+        .bind("dstt", &buf);
+    let e = resolve_compute_job("t", "run", &typo, &refl).unwrap_err();
+    assert!(
+        e.help.iter().any(|h| h.contains("você quis dizer `dst`?")),
+        "{e}"
+    );
+    let missing = ComputeJob::new(h.clone()).bind("src", &buf);
+    let e = resolve_compute_job("t", "run", &missing, &refl).unwrap_err();
+    assert!(
+        e.message.contains("`dst`") && e.message.contains("não foi ligado"),
+        "{e}"
+    );
+    let wrong_type = ComputeJob::new(h.clone())
+        .bind("src", &buf)
+        .bind("dst", &buf)
+        .set("k", 2u32);
+    let e = resolve_compute_job("t", "run", &wrong_type, &refl).unwrap_err();
+    assert!(e.message.contains("`f32`"), "{e}");
+    let bad_entry = ComputeJob::new(h).bind("src", &buf).bind("dst", &buf);
+    let e = resolve_compute_job("t", "rn", &bad_entry, &refl).unwrap_err();
+    assert!(e.help.iter().any(|h| h.contains("`run`")), "{e}");
+}

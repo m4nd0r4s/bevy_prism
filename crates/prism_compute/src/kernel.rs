@@ -6,6 +6,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::num::NonZeroU64;
 
+use crate::double::{PingPongSide, SwapState};
 use bevy::app::App;
 use bevy::asset::AssetId;
 use bevy::ecs::component::Component;
@@ -404,6 +405,25 @@ pub enum KernelResource {
     Image(AssetId<Image>),
     /// Sampler da imagem.
     Sampler(AssetId<Image>),
+    /// Um lado de um [`DoubleBuffer`](crate::DoubleBuffer) (`#[storage(ping_pong)]`): o buffer
+    /// é escolhido pela paridade no momento em que o dispatch é gravado.
+    DoubleBuffer {
+        /// Os dois buffers (lado 0, lado 1).
+        ids: [AssetId<ShaderBuffer>; 2],
+        /// Paridade partilhada.
+        swap: SwapState,
+        /// Lado ligado a este binding.
+        side: PingPongSide,
+    },
+    /// Um lado de uma [`DoubleTexture`](crate::DoubleTexture).
+    DoubleImage {
+        /// As duas texturas.
+        ids: [AssetId<Image>; 2],
+        /// Paridade partilhada.
+        swap: SwapState,
+        /// Lado ligado a este binding.
+        side: PingPongSide,
+    },
 }
 
 impl KernelResource {
@@ -411,6 +431,41 @@ impl KernelResource {
     pub fn uniform<T: GpuType>(value: &T) -> Self {
         Self::Uniform(bytemuck::bytes_of(value).to_vec())
     }
+
+    /// Paridade de um recurso duplo.
+    pub fn swap_state(&self) -> Option<&SwapState> {
+        match self {
+            Self::DoubleBuffer { swap, .. } | Self::DoubleImage { swap, .. } => Some(swap),
+            _ => None,
+        }
+    }
+}
+
+/// Paridades distintas usadas por `resources`, na ordem da primeira aparição.
+pub(crate) fn swap_states(resources: &[KernelResource]) -> Vec<SwapState> {
+    let mut out: Vec<SwapState> = Vec::new();
+    for s in resources.iter().filter_map(KernelResource::swap_state) {
+        if !out.contains(s) {
+            out.push(s.clone());
+        }
+    }
+    out
+}
+
+/// Nome `&'static` para um binding descoberto em tempo de execução (`ComputeJob`). Os nomes são
+/// internados (um por nome distinto no processo), o que mantém [`KernelBinding::name`] estático.
+pub(crate) fn intern(name: &str) -> &'static str {
+    use std::collections::HashSet;
+    use std::sync::{Mutex, PoisonError};
+    static NAMES: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
+    let mut guard = NAMES.lock().unwrap_or_else(PoisonError::into_inner);
+    let set = guard.get_or_insert_with(HashSet::new);
+    if let Some(n) = set.get(name) {
+        return n;
+    }
+    let leaked: &'static str = Box::leak(name.to_string().into_boxed_str());
+    set.insert(leaked);
+    leaked
 }
 
 /// Tipos aceitos em `#[storage_texture]`/`#[texture]`.
@@ -481,8 +536,10 @@ impl KernelImage for GpuTexture {
 /// | Anotação | Tipo do campo | WESL gerado |
 /// |---|---|---|
 /// | `#[storage(read\|write\|read_write)]` (+ `atomic`) | `GpuBuffer<T>` | `var<storage, read\|read_write> x: array<T>` |
+/// | `#[storage(ping_pong)]` | [`DoubleBuffer<T>`](crate::DoubleBuffer) | `x_in: array<T>` (read) + `x_out: array<T>` (read_write), auto-swap |
 /// | `#[uniform]` | `T: GpuType` (válido em uniform) | `var<uniform> x: T` |
 /// | `#[storage_texture(acesso, format = "..", dim = "2d\|3d")]` | `Handle<Image>`/`GpuTexture` | `texture_storage_2d<fmt, acesso>` |
+/// | `#[storage_texture(ping_pong, format = "..")]` | [`DoubleTexture`](crate::DoubleTexture) | `x_in: texture_2d<f32>` + `x_out: texture_storage_2d<fmt, write>` |
 /// | `#[texture(sampler, dim = "..")]` | `Handle<Image>`/`GpuTexture` | `texture_2d<f32>` (+ `x_sampler: sampler`) |
 /// | `#[variant]` | `bool`, `u32`, `i32`, enum `GpuType` | shader def `CAMPO` (ver [`prism_shader::ShaderDefSource`]) |
 pub trait Kernel: Component + Clone + Send + Sync + 'static {
@@ -557,23 +614,45 @@ pub fn kernel_accesses(
     bindings: &[KernelBinding],
     resources: &[KernelResource],
 ) -> Vec<(GpuResource, Access)> {
-    bindings
+    let mut out: Vec<(GpuResource, Access)> = Vec::new();
+    let mut push = |r: GpuResource, a: Access| match out.iter_mut().find(|(x, _)| *x == r) {
+        Some((_, acc)) => *acc = acc.union(a),
+        None => out.push((r, a)),
+    };
+    for (b, r) in bindings
         .iter()
         .filter(|b| b.group == KERNEL_BIND_GROUP)
         .zip(resources)
-        .filter_map(|(b, r)| match (&b.kind, r) {
+    {
+        match (&b.kind, r) {
             (KernelBindingKind::Storage { access, .. }, KernelResource::Buffer(id)) => {
-                Some((GpuResource::Buffer(*id), *access))
+                push(GpuResource::Buffer(*id), *access);
             }
             (KernelBindingKind::StorageTexture { access, .. }, KernelResource::Image(id)) => {
-                Some((GpuResource::Image(*id), *access))
+                push(GpuResource::Image(*id), *access);
             }
             (KernelBindingKind::Texture { .. }, KernelResource::Image(id)) => {
-                Some((GpuResource::Image(*id), Access::Read))
+                push(GpuResource::Image(*id), Access::Read);
             }
-            _ => None,
-        })
-        .collect()
+            // Ping-pong: a paridade muda a cada execução, então os dois lados contam como
+            // leitura e escrita.
+            (KernelBindingKind::Storage { .. }, KernelResource::DoubleBuffer { ids, .. }) => {
+                for id in ids {
+                    push(GpuResource::Buffer(*id), Access::ReadWrite);
+                }
+            }
+            (
+                KernelBindingKind::StorageTexture { .. } | KernelBindingKind::Texture { .. },
+                KernelResource::DoubleImage { ids, .. },
+            ) => {
+                for id in ids {
+                    push(GpuResource::Image(*id), Access::ReadWrite);
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// Gera a fonte do módulo `prism_generated::<name>`:
@@ -654,33 +733,7 @@ pub fn validate_kernel(
     bindings: &[KernelBinding],
     refl: &ShaderReflection,
 ) -> Result<ValidatedVariant, ShaderDiagnostic> {
-    let entry = match refl.entry_point(entry_point) {
-        Some(e) if e.stage == Stage::Compute => e.clone(),
-        Some(_) => {
-            return Err(ShaderDiagnostic::error(format!(
-                "o entry point `{entry_point}` do kernel `{kernel_name}` não é `@compute`"
-            ))
-            .with_code(BINDING_MISMATCH));
-        }
-        None => {
-            let names: Vec<&str> = refl
-                .entry_points
-                .iter()
-                .filter(|e| e.stage == Stage::Compute)
-                .map(|e| e.name.as_str())
-                .collect();
-            let mut d = ShaderDiagnostic::error(format!(
-                "o shader do kernel `{kernel_name}` não tem o entry point `@compute fn {entry_point}`"
-            ))
-            .with_code(BINDING_MISMATCH);
-            if let Some(s) = did_you_mean(entry_point, names.iter().copied()) {
-                d = d.with_help(format!("você quis dizer `{s}`?"));
-            } else if !names.is_empty() {
-                d = d.with_note(format!("entry points @compute: {}", names.join(", ")));
-            }
-            return Err(d);
-        }
-    };
+    let entry = check_entry_point(kernel_name, entry_point, refl)?;
 
     let mut warnings = Vec::new();
     for r in &refl.bindings {
@@ -718,6 +771,39 @@ pub fn validate_kernel(
         overrides: refl.overrides.clone(),
         warnings,
     })
+}
+
+/// O entry point `entry_point` existe e é `@compute` (erro com "você quis dizer").
+pub(crate) fn check_entry_point(
+    kernel_name: &str,
+    entry_point: &str,
+    refl: &ShaderReflection,
+) -> Result<EntryPointInfo, ShaderDiagnostic> {
+    match refl.entry_point(entry_point) {
+        Some(e) if e.stage == Stage::Compute => Ok(e.clone()),
+        Some(_) => Err(ShaderDiagnostic::error(format!(
+            "o entry point `{entry_point}` do kernel `{kernel_name}` não é `@compute`"
+        ))
+        .with_code(BINDING_MISMATCH)),
+        None => {
+            let names: Vec<&str> = refl
+                .entry_points
+                .iter()
+                .filter(|e| e.stage == Stage::Compute)
+                .map(|e| e.name.as_str())
+                .collect();
+            let mut d = ShaderDiagnostic::error(format!(
+                "o shader do kernel `{kernel_name}` não tem o entry point `@compute fn {entry_point}`"
+            ))
+            .with_code(BINDING_MISMATCH);
+            if let Some(s) = did_you_mean(entry_point, names.iter().copied()) {
+                d = d.with_help(format!("você quis dizer `{s}`?"));
+            } else if !names.is_empty() {
+                d = d.with_note(format!("entry points @compute: {}", names.join(", ")));
+            }
+            Err(d)
+        }
+    }
 }
 
 fn unknown_binding(

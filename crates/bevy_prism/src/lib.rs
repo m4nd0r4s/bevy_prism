@@ -39,11 +39,13 @@ pub use headless::PrismHeadlessPlugin;
 
 pub use prism_compute as compute;
 pub use prism_gpu as gpu;
+pub use prism_instances as instances;
 pub use prism_shader as shader;
 
 /// Os plugins do Prism: [`PrismShaderPlugin`](prism_shader::PrismShaderPlugin),
 /// [`PrismGpuPlugin`](prism_gpu::PrismGpuPlugin) e
-/// [`PrismComputePlugin`](prism_compute::PrismComputePlugin). Adicione depois dos
+/// [`PrismComputePlugin`](prism_compute::PrismComputePlugin) e
+/// [`PrismInstancesPlugin`](prism_instances::PrismInstancesPlugin). Adicione depois dos
 /// `DefaultPlugins`.
 ///
 /// ```no_run
@@ -64,6 +66,7 @@ impl PluginGroup for PrismPlugins {
             .add(prism_shader::PrismShaderPlugin)
             .add(prism_gpu::PrismGpuPlugin)
             .add(prism_compute::PrismComputePlugin)
+            .add(prism_instances::PrismInstancesPlugin)
     }
 }
 
@@ -73,6 +76,7 @@ pub mod prelude {
     pub use prism_compute::prelude::*;
     pub use prism_gpu::prelude::*;
     pub use prism_gpu::{GpuTexture, GpuType, GpuTypeAppExt};
+    pub use prism_instances::prelude::*;
     pub use prism_shader::{
         GeneratedModulesAppExt, PrismShaderPlugin, ShaderDiagnostic, ShaderError, ShaderWatchAppExt,
     };

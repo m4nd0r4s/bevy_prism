@@ -5,6 +5,7 @@
 //! Ver `docs/fase-1-design.md` §1.
 
 pub mod error;
+pub mod mesh_render;
 pub mod readback;
 pub mod render;
 pub mod schedule;
