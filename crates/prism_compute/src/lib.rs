@@ -8,7 +8,7 @@
 //!   (+ [`GpuStage`], [`Paused`], [`PipelinePolicy`], [`JobOrder`]). O estado sai em
 //!   [`JobStatus`].
 //!
-//! ```ignore
+//! ```no_run
 //! use bevy::prelude::*;
 //! use prism_compute::prelude::*;
 //! use prism_gpu::prelude::*;
@@ -57,6 +57,7 @@
 //!    estágio, um compute pass com os dispatches em ordem ([`JobOrder`], depois ordem de spawn).
 //! 5. `PreUpdate` do frame seguinte: [`JobStatus`] e `RunOnce` consumidos voltam ao main world.
 
+#![warn(missing_docs)]
 // Como no `prism_shader`: `ShaderDiagnostic` é o tipo de erro do contrato; caminhos frios.
 #![allow(clippy::result_large_err)]
 

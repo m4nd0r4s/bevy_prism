@@ -1,0 +1,3 @@
+# Exemplos: formatação compacta (cabem numa tela; o orçamento de linhas da Fase 1 conta estas linhas).
+edition = "2024"
+use_small_heuristics = "Max"

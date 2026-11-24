@@ -11,6 +11,36 @@ use prism_gpu::{GpuBuffer, GpuTexture, GpuType};
 ///
 /// O número de workgroups é `ceil(threads / @workgroup_size)` por eixo, com o
 /// `@workgroup_size` lido da reflection do shader (incluindo constantes `override`).
+///
+/// Vai na mesma entidade do kernel, junto com [`RunEvery`]/[`RunOnce`] e, opcionalmente,
+/// [`GpuStage`], [`JobOrder`], [`Paused`] e [`PipelinePolicy`]:
+///
+/// ```no_run
+/// use bevy::prelude::*;
+/// use prism_compute::prelude::*;
+/// use prism_gpu::prelude::*;
+///
+/// #[derive(Kernel, Clone)]
+/// #[kernel(shader = "shaders/blur.wesl")]
+/// struct Blur {
+///     #[texture] src: GpuTexture,
+///     #[storage_texture(write, format = "rgba8unorm")] dst: GpuTexture,
+///     #[storage(read_write)] histogram: GpuBuffer<u32>,
+/// }
+///
+/// fn setup(mut commands: Commands, mut gpu: GpuAssets) {
+///     let src = gpu.storage_texture_2d((512, 512), TextureFormat::Rgba8Unorm);
+///     let dst = gpu.storage_texture_2d((512, 512), TextureFormat::Rgba8Unorm);
+///     let histogram = gpu.buffer(vec![0u32; 256]);
+///     let blur = Blur { src, dst: dst.clone(), histogram: histogram.clone() };
+///     // Uma thread por pixel de `dst`, todo frame, depois do main pass de cada câmera.
+///     commands.spawn((blur.clone(), Dispatch::per_pixel(&dst), RunEvery::Frame, GpuStage::AfterMainPass));
+///     // Uma thread por elemento, uma única vez (depois vira `Paused`).
+///     commands.spawn((blur, Dispatch::per_element(&histogram), RunOnce));
+///     # let _ = Dispatch::threads(64);
+///     # let _ = Dispatch::workgroups(UVec3::new(8, 8, 1));
+/// }
+/// ```
 #[derive(Component, Clone, Debug, PartialEq)]
 pub enum Dispatch {
     /// Número fixo de threads por eixo.

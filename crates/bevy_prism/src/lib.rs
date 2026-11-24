@@ -26,9 +26,13 @@
 //!
 //! Ver `docs/proposta.md` e `docs/fase-1-design.md` na raiz do repositório.
 
+#![warn(missing_docs)]
+
 extern crate self as bevy_prism;
 
 use bevy::app::{PluginGroup, PluginGroupBuilder};
+
+pub mod example;
 
 pub use prism_compute as compute;
 pub use prism_gpu as gpu;
@@ -38,6 +42,17 @@ pub use prism_shader as shader;
 /// [`PrismGpuPlugin`](prism_gpu::PrismGpuPlugin) e
 /// [`PrismComputePlugin`](prism_compute::PrismComputePlugin). Adicione depois dos
 /// `DefaultPlugins`.
+///
+/// ```no_run
+/// use bevy::prelude::*;
+/// use bevy_prism::prelude::*;
+///
+/// App::new()
+///     // Opcional: desliga o espelho dos módulos gerados em `target/prism/wesl`.
+///     .insert_resource(bevy_prism::shader::PrismShaderSettings { mirror_dir: None })
+///     .add_plugins((DefaultPlugins, PrismPlugins))
+///     .run();
+/// ```
 pub struct PrismPlugins;
 
 impl PluginGroup for PrismPlugins {

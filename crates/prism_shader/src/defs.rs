@@ -8,8 +8,9 @@ use prism_bevy_compat::shader::ShaderDefVal;
 /// - `bool` → `ShaderDefVal::Bool(NOME, v)`: use `@if(NOME)` no WESL.
 /// - `u32`/`i32` → `ShaderDefVal::UInt/Int(NOME, v)`: use `constants::NOME` (e `@if(NOME)`
 ///   é verdadeiro).
-/// - enums `#[derive(GpuType)]` → `UInt(NOME, discriminante)` + `Bool(NOME_VARIANTE, true)`:
-///   use `@if(NOME_VARIANTE)` ou `constants::NOME == Enum_Variante`.
+/// - enums `#[derive(GpuType)]` → `UInt(NOME, discriminante)` + um `Bool(NOME_VARIANTE, ..)`
+///   por variante (só a atual é `true`): use `@if(NOME_VARIANTE)` ou
+///   `constants::NOME == Enum_Variante`.
 pub trait ShaderDefSource {
     /// Acrescenta a `out` os defs deste valor com o nome `name` (já em maiúsculas).
     fn push_shader_defs(&self, name: &str, out: &mut Vec<ShaderDefVal>);

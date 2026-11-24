@@ -10,6 +10,7 @@
 //! - [`ShaderWatch`]: observa shaders, mantém a reflection em cache e emite [`ShaderError`],
 //!   inclusive para imports de módulos inexistentes.
 
+#![warn(missing_docs)]
 // O contrato (§3) usa `ShaderDiagnostic` como tipo de erro; ele é grande, mas os caminhos de
 // erro são frios (composição/validação de shader), então não vale encaixotar.
 #![allow(clippy::result_large_err)]

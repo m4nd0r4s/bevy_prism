@@ -156,6 +156,36 @@ fn unknown_identifier_maps_to_original_column() {
 }
 
 #[test]
+fn error_in_second_if_alternative_maps_to_it() {
+    let (shaders, h) = setup("broken_if_alternative.wesl");
+    let defs = [ShaderDefVal::Bool("SECOND".into(), true)];
+    let d = reflect(&shaders, &h, &defs).expect_err("esperava erro");
+    println!("{d}");
+    assert_eq!(
+        d.file.as_deref(),
+        Some("shaders/broken_if_alternative.wesl")
+    );
+    assert_eq!(d.line, Some(11), "{d}");
+    assert!(
+        d.snippet.as_deref().unwrap().contains("NOT_DECLARED"),
+        "{d}"
+    );
+}
+
+#[test]
+fn identifier_error_without_span_is_located() {
+    let (shaders, h) = setup("broken_if_plain_ident.wesl");
+    let defs = [ShaderDefVal::Bool("SECOND".into(), true)];
+    let d = reflect(&shaders, &h, &defs).expect_err("esperava erro");
+    println!("{d}");
+    assert_eq!(
+        d.file.as_deref(),
+        Some("shaders/broken_if_plain_ident.wesl")
+    );
+    assert_eq!((d.line, d.column), (Some(9), Some(12)), "{d}");
+}
+
+#[test]
 fn syntax_error_points_to_original() {
     let d = reflect_err("broken_syntax.wesl");
     assert_eq!(d.file.as_deref(), Some("shaders/broken_syntax.wesl"));

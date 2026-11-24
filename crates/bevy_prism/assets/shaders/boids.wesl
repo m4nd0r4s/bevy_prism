@@ -1,0 +1,109 @@
+// Boids numa grade uniforme: cada passo é uma variante (`#[variant] pass: Pass`) do mesmo kernel.
+//   Seed     (RunOnce, 1 thread/boid):  posições e velocidades pseudoaleatórias
+//   Clear    (1 thread/pixel):          limpa a imagem, a grade e o contador
+//   Bin      (1 thread/boid):           soma (n, v, p) de cada boid na sua célula (atômicos)
+//   Simulate (1 thread/boid):           alinhamento + coesão + separação, move, desenha e conta os da metade esquerda
+import prism_generated::boids::{boids, grid, image, inside, dt};
+import boids::types::Boid;
+
+const SIZE: f32 = 1024.0;
+const GRID: i32 = 64;
+const CELL: f32 = 16.0;
+const FX: f32 = 16.0; // ponto fixo das somas da grade
+
+fn hash(x0: u32) -> u32 {
+    var x = x0 * 747796405u + 2891336453u;
+    x = ((x >> ((x >> 28u) + 4u)) ^ x) * 277803737u;
+    return (x >> 22u) ^ x;
+}
+
+fn rand01(seed: u32) -> f32 {
+    return f32(hash(seed) & 0xffffffu) / 16777216.0;
+}
+
+fn cell_of(p: vec2<f32>) -> vec2<i32> {
+    return clamp(vec2<i32>(p / CELL), vec2(0), vec2(GRID - 1));
+}
+
+@if(PASS_SEED)
+fn run(id: vec3<u32>) {
+    let i = id.x;
+    if i >= arrayLength(&boids) { return; }
+    let p = vec2(rand01(i * 4u), rand01(i * 4u + 1u)) * SIZE;
+    let a = rand01(i * 4u + 2u) * 6.2831853;
+    boids[i] = Boid(p, vec2(cos(a), sin(a)) * 80.0);
+}
+
+@if(PASS_CLEAR)
+fn run(id: vec3<u32>) {
+    textureStore(image, id.xy, vec4(0.02, 0.02, 0.05, 1.0));
+    let k = id.y * u32(SIZE) + id.x;
+    if k < arrayLength(&grid) { atomicStore(&grid[k], 0); }
+    if k == 0u { atomicStore(&inside[0], 0u); }
+}
+
+@if(PASS_BIN)
+fn run(id: vec3<u32>) {
+    let i = id.x;
+    if i >= arrayLength(&boids) { return; }
+    let b = boids[i];
+    let c = cell_of(b.pos);
+    let k = (c.y * GRID + c.x) * 5;
+    atomicAdd(&grid[k], 1);
+    atomicAdd(&grid[k + 1], i32(b.vel.x * FX));
+    atomicAdd(&grid[k + 2], i32(b.vel.y * FX));
+    atomicAdd(&grid[k + 3], i32(b.pos.x * FX));
+    atomicAdd(&grid[k + 4], i32(b.pos.y * FX));
+}
+
+fn cell_sums(c: vec2<i32>) -> vec4<f32> {
+    let k = (c.y * GRID + c.x) * 5;
+    return vec4(
+        f32(atomicLoad(&grid[k + 1])), f32(atomicLoad(&grid[k + 2])),
+        f32(atomicLoad(&grid[k + 3])), f32(atomicLoad(&grid[k + 4])),
+    ) / FX;
+}
+
+@if(PASS_SIMULATE)
+fn run(id: vec3<u32>) {
+    let i = id.x;
+    if i >= arrayLength(&boids) { return; }
+    let b = boids[i];
+    let c = cell_of(b.pos);
+    var n = 0.0;
+    var sum = vec4(0.0);
+    for (var dy = -1; dy <= 1; dy++) {
+        for (var dx = -1; dx <= 1; dx++) {
+            let q = c + vec2(dx, dy);
+            if all(q >= vec2(0)) && all(q < vec2(GRID)) {
+                n += f32(atomicLoad(&grid[(q.y * GRID + q.x) * 5]));
+                sum += cell_sums(q);
+            }
+        }
+    }
+    var v = b.vel;
+    if n > 1.0 {
+        v += (sum.xy / n - v) * 1.2 * dt;          // alinhamento
+        v += (sum.zw / n - b.pos) * 1.0 * dt;      // coesão
+        let own = f32(atomicLoad(&grid[(c.y * GRID + c.x) * 5]));
+        let own_center = cell_sums(c).zw / max(own, 1.0);
+        v += (b.pos - own_center) * max(own - 20.0, 0.0) * 0.4 * dt; // separação (célula cheia)
+    }
+    let to_center = vec2(SIZE * 0.5) - b.pos;
+    v += (vec2(-to_center.y, to_center.x) * 0.03 + to_center * 0.01) * dt; // redemoinho
+    let s = length(v);
+    v = select(vec2(60.0, 0.0), v / s * clamp(s, 40.0, 140.0), s > 1e-3);
+    let p = b.pos + v * dt;
+    let wrapped = p - floor(p / SIZE) * SIZE;
+    boids[i] = Boid(wrapped, v);
+    let d = v / max(length(v), 1e-3);
+    textureStore(image, vec2<u32>(wrapped), vec4(0.55 + 0.45 * d.x, 0.5 + 0.3 * d.y, 0.95, 1.0));
+    if wrapped.x < SIZE * 0.5 { // metade esquerda
+        atomicAdd(&inside[0], 1u);
+    }
+}
+
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    run(id);
+}

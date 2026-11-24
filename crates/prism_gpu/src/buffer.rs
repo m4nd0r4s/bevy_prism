@@ -313,8 +313,14 @@ impl GpuAssets<'_> {
         Some(bytes / T::SIZE)
     }
 
-    /// Cria uma textura 2D de storage (zerada, só na GPU).
-    pub fn storage_texture_2d(&mut self, size: UVec2, format: TextureFormat) -> GpuTexture {
+    /// Cria uma textura 2D de storage (zerada, só na GPU). `size` aceita `UVec2`, `(w, h)` ou
+    /// `[w, h]`.
+    pub fn storage_texture_2d(
+        &mut self,
+        size: impl Into<UVec2>,
+        format: TextureFormat,
+    ) -> GpuTexture {
+        let size = size.into();
         self.storage_texture(
             Extent3d {
                 width: size.x,
@@ -326,8 +332,14 @@ impl GpuAssets<'_> {
         )
     }
 
-    /// Cria uma textura 3D de storage (zerada, só na GPU).
-    pub fn storage_texture_3d(&mut self, size: UVec3, format: TextureFormat) -> GpuTexture {
+    /// Cria uma textura 3D de storage (zerada, só na GPU). `size` aceita `UVec3`, `(w, h, d)` ou
+    /// `[w, h, d]`.
+    pub fn storage_texture_3d(
+        &mut self,
+        size: impl Into<UVec3>,
+        format: TextureFormat,
+    ) -> GpuTexture {
+        let size = size.into();
         self.storage_texture(
             Extent3d {
                 width: size.x,

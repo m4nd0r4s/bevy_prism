@@ -401,14 +401,14 @@ fn derive_enum(
             fn push_shader_defs(&self, name: &str, out: &mut ::std::vec::Vec<#sh::ShaderDefVal>) {
                 let v = <#ident as #g::GpuEnum>::to_gpu(*self);
                 out.push(#sh::ShaderDefVal::UInt(name.to_string().into(), v));
-                out.push(#sh::ShaderDefVal::Bool(
-                    ::std::format!(
-                        "{}_{}",
-                        name,
-                        #sh::shader_def_name(<#ident as #g::GpuEnum>::variant_name(*self))
-                    ).into(),
-                    true,
-                ));
+                // Uma flag por variante (só a atual é `true`), para `@if(!NOME_VARIANTE)` não
+                // depender de como o compositor trata flags indefinidas.
+                for (variant, value) in <#ident as #g::GpuEnum>::VARIANTS {
+                    out.push(#sh::ShaderDefVal::Bool(
+                        ::std::format!("{}_{}", name, #sh::shader_def_name(variant)).into(),
+                        *value == v,
+                    ));
+                }
             }
         }
     })

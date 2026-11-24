@@ -81,6 +81,8 @@
 //! O derive gera também `encase::ShaderType`/`ShaderSize`/`WriteInto`/`ReadFrom`/`CreateFrom`
 //! por cópia de bytes, então um `GpuType` pode ser usado em `#[uniform]` de um `AsBindGroup`.
 
+#![warn(missing_docs)]
+
 extern crate self as prism_gpu;
 
 mod buffer;
@@ -95,13 +97,17 @@ pub use readback::{CpuMirror, GpuRead, GpuReadbackCommandsExt, ReadbackBuilder, 
 pub use register::{GpuTypeAppExt, GpuTypeModules};
 pub use types::{GpuEnum, GpuLayout, GpuType};
 
+/// Formato de textura (do wgpu), para [`GpuAssets::storage_texture_2d`]/`_3d`.
+pub use prism_bevy_compat::render::TextureFormat;
+
 use bevy::prelude::*;
 
 /// Tudo o que é preciso para usar o `prism_gpu`.
 pub mod prelude {
     pub use crate::{
         CpuMirror, GpuAssets, GpuBuffer, GpuBufferDesc, GpuEnum, GpuLayout, GpuRead,
-        GpuReadbackCommandsExt, GpuTexture, GpuType, GpuTypeAppExt, PrismGpuPlugin, gpu_type,
+        GpuReadbackCommandsExt, GpuTexture, GpuType, GpuTypeAppExt, PrismGpuPlugin, TextureFormat,
+        gpu_type,
     };
 }
 

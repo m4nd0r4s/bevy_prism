@@ -91,6 +91,23 @@ fn type_error_reported_immediately() {
 }
 
 #[test]
+fn same_error_in_two_variants_reported_once() {
+    let mut app = app(None);
+    let h = app
+        .world_mut()
+        .resource_mut::<Assets<Shader>>()
+        .add(Shader::from_wesl(
+            "@compute @workgroup_size(1) fn main() { let x: u32 = 1.5; }\n",
+            "shaders/bad2.wesl",
+        ));
+    app.watch_shader(&h, vec![ShaderDefVal::Bool("SEED".into(), true)]);
+    app.watch_shader(&h, vec![ShaderDefVal::Bool("SEED".into(), false)]);
+    app.update();
+    app.update();
+    assert_eq!(app.world().resource::<Collected>().0.len(), 1);
+}
+
+#[test]
 fn plugin_applies_mirror_dir() {
     let dir = std::env::temp_dir().join(format!("prism_mirror_test_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

@@ -364,7 +364,19 @@ impl KernelImage for GpuTexture {
 /// Implementado por `#[derive(Kernel)]`, que também implementa `Component` (não derive
 /// `Component` junto):
 ///
-/// ```ignore
+/// ```no_run
+/// use bevy::prelude::*;
+/// use prism_compute::prelude::*;
+/// use prism_gpu::prelude::*;
+///
+/// #[gpu_type(module = "game::boids", auto_pad)]
+/// #[derive(Clone, Copy)]
+/// pub struct Boid { pub position: Vec2, pub velocity: Vec2 }
+///
+/// #[gpu_type(auto_pad, uniform)]
+/// #[derive(Clone, Copy)]
+/// pub struct BoidParams { pub dt: f32, pub count: u32 }
+///
 /// #[derive(Kernel, Clone)]
 /// #[kernel(shader = "shaders/boids.wesl", entry = "simulate", constants(WG = 64))]
 /// struct SimulateBoids {
@@ -376,6 +388,11 @@ impl KernelImage for GpuTexture {
 ///     #[variant] use_obstacles: bool,      // shader def USE_OBSTACLES → @if(USE_OBSTACLES)
 ///     not_a_binding: f32,                 // campos sem anotação são ignorados
 /// }
+///
+/// App::new()
+///     .add_plugins((DefaultPlugins, PrismComputePlugin))
+///     .add_kernel::<SimulateBoids>() // registra o módulo `prism_generated::simulate_boids`
+///     .run();
 /// ```
 ///
 /// O shader importa os bindings do módulo gerado (sem números):

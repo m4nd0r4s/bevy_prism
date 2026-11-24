@@ -160,6 +160,8 @@ pub fn check_watched_shaders(
     let ShaderWatch {
         options, entries, ..
     } = &mut *watch;
+    // O mesmo erro em várias variantes (defs diferentes) do mesmo shader sai uma vez só.
+    let mut emitted: Vec<ShaderDiagnostic> = Vec::new();
     for ((id, defs), entry) in entries.iter_mut() {
         if changed {
             entry.dirty = true;
@@ -196,8 +198,11 @@ pub fn check_watched_shaders(
             None => true,
         };
         if due && entry.reported.as_ref() != Some(d) {
-            error!("{d}");
-            errors.write(ShaderError(d.clone()));
+            if !emitted.contains(d) {
+                error!("{d}");
+                errors.write(ShaderError(d.clone()));
+                emitted.push(d.clone());
+            }
             entry.reported = Some(d.clone());
         }
     }

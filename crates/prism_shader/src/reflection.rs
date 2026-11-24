@@ -798,11 +798,15 @@ impl<'a> Mapper<'a> {
         let (path, orig_name) = self.origin(&decl_name(node)?);
         let orig_src = self.source(path.as_ref())?;
         let orig_tu: TranslationUnit = orig_src.parse().ok()?;
-        let orig_node = orig_tu
+        // Pode haver várias declarações com o mesmo nome no original (alternativas `@if`): a
+        // linha é procurada em todas, e a primeira só serve de reserva.
+        let candidates: Vec<Range<usize>> = orig_tu
             .global_declarations
             .iter()
-            .find(|n| decl_name(n).as_deref() == Some(orig_name.as_str()))?;
-        let os = orig_node.span();
+            .filter(|n| decl_name(n).as_deref() == Some(orig_name.as_str()))
+            .map(|n| n.span().range())
+            .collect();
+        let first = candidates.first()?.clone();
         let file = self.display(path.as_ref());
 
         let line_start = out[..span.start].rfind('\n').map_or(0, |i| i + 1);
@@ -836,25 +840,27 @@ impl<'a> Mapper<'a> {
             }
             other => other,
         };
-        let mut off = os.start;
-        for line in orig_src[os.start..os.end].split_inclusive('\n') {
-            if !needle.trim().is_empty() && norm(line) == needle {
-                let (lineno, _, snippet) = line_col(orig_src, off);
-                let col =
-                    column_for_prefix(line, &prefix_tokens, target, &norm).unwrap_or_else(|| {
-                        let indent = line.len() - line.trim_start().len();
-                        indent as u32 + 1
+        for os in &candidates {
+            let mut off = os.start;
+            for line in orig_src[os.start..os.end].split_inclusive('\n') {
+                if !needle.trim().is_empty() && norm(line) == needle {
+                    let (lineno, _, snippet) = line_col(orig_src, off);
+                    let col = column_for_prefix(line, &prefix_tokens, target, &norm)
+                        .unwrap_or_else(|| {
+                            let indent = line.len() - line.trim_start().len();
+                            indent as u32 + 1
+                        });
+                    return Some(SourceLocation {
+                        file,
+                        line: lineno,
+                        column: Some(col),
+                        snippet: Some(snippet),
                     });
-                return Some(SourceLocation {
-                    file,
-                    line: lineno,
-                    column: Some(col),
-                    snippet: Some(snippet),
-                });
+                }
+                off += line.len();
             }
-            off += line.len();
         }
-        let (lineno, col, snippet) = line_col(orig_src, os.start);
+        let (lineno, col, snippet) = line_col(orig_src, first.start);
         Some(SourceLocation {
             file,
             line: lineno,
@@ -978,7 +984,9 @@ fn find_in_sources(
             let mut off = 0;
             for line in src.split_inclusive('\n') {
                 let is_import = line.trim_start().starts_with("import");
+                let is_comment = line.trim_start().starts_with("//");
                 if (pass == 1 || is_import)
+                    && !is_comment
                     && let Some(i) = line.find(needle)
                 {
                     let (l, c, snippet) = line_col(src, off + i);
@@ -1066,12 +1074,27 @@ pub(crate) fn compose_diagnostic(err: ComposeError, shaders: &Assets<Shader>) ->
                     }
                 }
             }
+            if d.line.is_none()
+                && let Some(name) = first_backticked(&d.message).map(str::to_owned)
+            {
+                // Sem span (ex.: identificador não encontrado numa alternativa `@if`): aponta
+                // a primeira ocorrência fora de comentários.
+                d = d.with_location(find_in_sources(&sources, &main_display, &name));
+            }
             if d.file.is_none() {
                 d = d.with_file(main_display);
             }
             d
         }
     }
+}
+
+/// O primeiro trecho entre crases de uma mensagem (`cannot find declaration of `X``).
+fn first_backticked(msg: &str) -> Option<&str> {
+    let start = msg.find('`')? + 1;
+    let len = msg[start..].find('`')?;
+    let name = &msg[start..start + len];
+    (!name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_')).then_some(name)
 }
 
 fn missing_import_diagnostic(

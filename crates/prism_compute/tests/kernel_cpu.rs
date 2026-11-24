@@ -91,6 +91,7 @@ fn names_and_metadata() {
         vec![
             ShaderDefVal::Bool("USE_OBSTACLES".into(), true),
             ShaderDefVal::UInt("QUALITY".into(), 3),
+            ShaderDefVal::Bool("QUALITY_LOW".into(), false),
             ShaderDefVal::Bool("QUALITY_HIGH".into(), true),
         ]
     );
