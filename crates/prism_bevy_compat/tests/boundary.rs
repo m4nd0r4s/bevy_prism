@@ -1,0 +1,202 @@
+//! Fronteira de acesso ao Bevy (`docs/fase-1-design.md` §0): só a `prism_bevy_compat` pode
+//! importar módulos internos ou instáveis do Bevy. Este teste varre `crates/*/src/**/*.rs`
+//! das outras crates e falha se encontrar um caminho proibido fora da allowlist.
+
+use std::path::{Path, PathBuf};
+
+/// Prefixos de caminho proibidos fora da `prism_bevy_compat`.
+const FORBIDDEN: &[&str] = &[
+    "bevy::render::render_resource",
+    "bevy::render::renderer",
+    "bevy::render::render_asset",
+    "bevy::render::storage",
+    "bevy::render::texture",
+    "bevy::render::gpu_readback",
+    "bevy::render::error_handler",
+    "bevy::render::settings",
+    "bevy::render::pipelined_rendering",
+    "bevy::core_pipeline::schedule",
+    "bevy::shader::ShaderResolver",
+];
+
+/// Exceções explícitas: `(caminho relativo do arquivo, prefixo proibido)`.
+const ALLOWLIST: &[(&str, &str)] = &[];
+
+/// Expande uma árvore de `use` (sem o `use` e sem o `;`) em caminhos completos.
+fn expand_use_tree(tree: &str) -> Vec<String> {
+    let tree: String = tree.chars().filter(|c| !c.is_whitespace()).collect();
+    let mut out = Vec::new();
+    expand(&tree, "", &mut out);
+    out
+}
+
+fn expand(tree: &str, prefix: &str, out: &mut Vec<String>) {
+    let join = |p: &str, s: &str| {
+        if p.is_empty() {
+            s.to_string()
+        } else {
+            format!("{p}::{s}")
+        }
+    };
+    match tree.find('{') {
+        None => out.push(join(prefix, tree.trim_end_matches("::"))),
+        Some(open) => {
+            let head = tree[..open].trim_end_matches("::");
+            let inner = &tree[open + 1..tree.rfind('}').unwrap_or(tree.len())];
+            let new_prefix = join(prefix, head);
+            for part in split_top_level(inner) {
+                if !part.is_empty() {
+                    expand(part, &new_prefix, out);
+                }
+            }
+        }
+    }
+}
+
+fn split_top_level(s: &str) -> Vec<&str> {
+    let (mut depth, mut start, mut parts) = (0i32, 0usize, Vec::new());
+    for (i, c) in s.char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => depth -= 1,
+            ',' if depth == 0 => {
+                parts.push(&s[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&s[start..]);
+    parts
+}
+
+/// Caminhos citados num arquivo: árvores de `use` expandidas + caminhos `bevy::..` em linha.
+fn paths_in_source(src: &str) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    let code: Vec<(usize, &str)> = src
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| !l.trim_start().starts_with("//"))
+        .collect();
+    // Junta as linhas para poder ler `use` multilinha.
+    let mut i = 0;
+    while i < code.len() {
+        let (lineno, line) = code[i];
+        let t = line.trim_start();
+        let use_pos = t.find("use ").filter(|&p| {
+            t[..p].trim().is_empty() || t[..p].trim() == "pub" || t[..p].trim().starts_with("pub(")
+        });
+        if let Some(p) = use_pos {
+            let mut stmt = t[p + 4..].to_string();
+            while !stmt.contains(';') && i + 1 < code.len() {
+                i += 1;
+                stmt.push_str(code[i].1);
+            }
+            let stmt = stmt.split(';').next().unwrap_or_default();
+            let stmt = stmt.trim_start_matches("::");
+            for path in expand_use_tree(stmt) {
+                out.push((lineno + 1, path));
+            }
+        } else {
+            let mut rest = line;
+            while let Some(p) = rest.find("bevy::") {
+                let tail = &rest[p..];
+                let end = tail
+                    .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == ':'))
+                    .unwrap_or(tail.len());
+                out.push((lineno + 1, tail[..end].to_string()));
+                rest = &tail[end..];
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            rs_files(&p, out);
+        } else if p.extension().is_some_and(|x| x == "rs") {
+            out.push(p);
+        }
+    }
+}
+
+#[test]
+fn expand_use_tree_handles_nested_groups() {
+    let got = expand_use_tree("bevy::{prelude::*, render::{render_resource::{A, B}, Render}}");
+    assert_eq!(
+        got,
+        [
+            "bevy::prelude::*",
+            "bevy::render::render_resource::A",
+            "bevy::render::render_resource::B",
+            "bevy::render::Render",
+        ]
+    );
+}
+
+#[test]
+fn detects_forbidden_paths() {
+    let src = "use bevy::{\n  prelude::*,\n  render::renderer::RenderDevice,\n};\nfn f(_: bevy::render::gpu_readback::Readback) {}\n// use bevy::render::renderer::X;\n";
+    let bad: Vec<String> = paths_in_source(src)
+        .into_iter()
+        .filter(|(_, p)| FORBIDDEN.iter().any(|f| p.starts_with(f)))
+        .map(|(_, p)| p)
+        .collect();
+    assert_eq!(
+        bad,
+        [
+            "bevy::render::renderer::RenderDevice",
+            "bevy::render::gpu_readback::Readback"
+        ]
+    );
+}
+
+#[test]
+fn no_low_level_bevy_imports_outside_compat() {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("crates/");
+    let mut violations = Vec::new();
+    let mut scanned = 0;
+    let Ok(entries) = std::fs::read_dir(crates) else {
+        panic!("não consegui ler {crates:?}")
+    };
+    for krate in entries.flatten() {
+        let name = krate.file_name().to_string_lossy().into_owned();
+        if name == "prism_bevy_compat" {
+            continue;
+        }
+        let mut files = Vec::new();
+        rs_files(&krate.path().join("src"), &mut files);
+        for file in files {
+            scanned += 1;
+            let rel = file
+                .strip_prefix(crates)
+                .unwrap_or(&file)
+                .to_string_lossy()
+                .replace('\\', "/");
+            let src = std::fs::read_to_string(&file).unwrap_or_default();
+            for (line, path) in paths_in_source(&src) {
+                for f in FORBIDDEN {
+                    let hit = path == *f || path.starts_with(&format!("{f}::"));
+                    if hit && !ALLOWLIST.iter().any(|(af, ap)| *af == rel && ap == f) {
+                        violations.push(format!("{rel}:{line}: `{path}` (use prism_bevy_compat)"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(scanned > 0, "nenhum arquivo varrido em {crates:?}");
+    assert!(
+        violations.is_empty(),
+        "imports de baixo nível do Bevy fora da prism_bevy_compat:\n{}",
+        violations.join("\n")
+    );
+}

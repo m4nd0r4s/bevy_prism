@@ -12,6 +12,18 @@ rust-version = "1.99"
 [workspace.dependencies]
 bevy = { version = "0.20.1", default-features = false, features = ["3d"] }
 bytemuck = { version = "1", features = ["derive"] }
+encase = "0.12.1"
+naga = { version = "30.0.2", features = ["wgsl-in"] }
+wesl = "0.6.0"
+syn = { version = "2", features = ["full"] }
+quote = "1"
+proc-macro2 = "1"
+proc-macro-crate = "3"
+prism_bevy_compat = { path = "crates/prism_bevy_compat" }
+prism_macros = { path = "crates/prism_macros" }
+prism_shader = { path = "crates/prism_shader" }
+prism_gpu = { path = "crates/prism_gpu" }
+prism_compute = { path = "crates/prism_compute" }
 
 [profile.dev]
 debug = "line-tables-only"

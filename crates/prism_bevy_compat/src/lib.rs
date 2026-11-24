@@ -1,3 +1,11 @@
-//! Única crate que toca APIs internas/instáveis do Bevy; reescrita a cada release do Bevy.
+//! Única crate que toca APIs internas/instáveis do Bevy (alvo: **Bevy 0.20.1**).
 //!
-//! Ver `docs/proposta.md` na raiz do repositório.
+//! Todas as outras crates do Prism acessam o Bevy de baixo nível só através destes módulos.
+//! Ao migrar para uma nova versão do Bevy, esta é a crate a reescrever.
+//! Ver `docs/fase-1-design.md` §1.
+
+pub mod error;
+pub mod readback;
+pub mod render;
+pub mod schedule;
+pub mod shader;

@@ -1,3 +1,78 @@
-//! Camada de linguagem: módulos WESL gerados, reflection (naga), biblioteca bevy_prism::* e mapeamento de erros.
+//! Camada de linguagem do Prism: módulos WESL gerados, reflection (naga), biblioteca
+//! `bevy_prism::*` e mapeamento de erros. Ver `docs/fase-1-design.md` §3.
 //!
-//! Ver `docs/proposta.md` na raiz do repositório.
+//! - [`GeneratedModules`]: registro dos módulos WESL gerados a partir do Rust.
+//! - [`reflect`]: compõe um shader como o Bevy (mesmo `ShaderResolver`, mesmas opções) e extrai
+//!   bindings, entry points, overrides e layouts de structs com o naga.
+//! - [`ShaderDiagnostic`]: erros no formato do rustc, com arquivo:linha:coluna do `.wesl`
+//!   original (mapeamento por declaração do spike H).
+//! - [`validate_binding`]: validação Rust↔shader de um binding.
+//! - [`ShaderWatch`]: observa shaders, mantém a reflection em cache e emite [`ShaderError`],
+//!   inclusive para imports de módulos inexistentes.
+
+// O contrato (§3) usa `ShaderDiagnostic` como tipo de erro; ele é grande, mas os caminhos de
+// erro são frios (composição/validação de shader), então não vale encaixotar.
+#![allow(clippy::result_large_err)]
+
+pub mod diagnostic;
+pub mod modules;
+pub mod reflection;
+pub mod validate;
+pub mod watch;
+
+pub use diagnostic::{
+    ShaderDiagnostic, ShaderError, ShaderSeverity, SourceLocation, did_you_mean, edit_distance,
+};
+pub use modules::{
+    GeneratedModules, GeneratedModulesAppExt, PrismShaderSettings, module_asset_path,
+};
+pub use reflection::{
+    BINDING_MISMATCH, BindingInfo, BindingKind, Dim, EntryPointInfo, MISSING_IMPORT, MemberInfo,
+    OverrideInfo, ReflectOptions, SampleKind, ShaderReflection, Stage, StorageAccess, StructInfo,
+    reflect, reflect_composition, reflect_with,
+};
+pub use validate::{ExpectedBinding, ExpectedKind, validate_binding};
+pub use watch::{ShaderWatch, ShaderWatchAppExt, WatchStatus, check_watched_shaders};
+
+use bevy::prelude::*;
+
+/// Plugin da camada de shader do Prism.
+///
+/// Adiciona [`GeneratedModules`], [`PrismShaderSettings`] (aplicando o `mirror_dir` ao registro,
+/// inclusive quando muda em runtime), [`ShaderWatch`] e a mensagem [`ShaderError`].
+pub struct PrismShaderPlugin;
+
+impl Plugin for PrismShaderPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<GeneratedModules>()
+            .init_resource::<PrismShaderSettings>()
+            .init_resource::<ShaderWatch>()
+            .add_message::<ShaderError>()
+            .add_systems(PreUpdate, apply_shader_settings)
+            .add_systems(
+                PostUpdate,
+                check_watched_shaders.after(bevy::asset::AssetEventSystems),
+            );
+        apply_settings(app.world_mut());
+    }
+}
+
+fn apply_settings(world: &mut World) {
+    let dir = world.resource::<PrismShaderSettings>().mirror_dir.clone();
+    let mut modules = world.resource_mut::<GeneratedModules>();
+    if modules.mirror_dir() != dir.as_deref() {
+        modules.set_mirror_dir(dir);
+        modules.sync_mirror();
+    }
+}
+
+/// Aplica mudanças de [`PrismShaderSettings`] ao [`GeneratedModules`].
+fn apply_shader_settings(
+    settings: Res<PrismShaderSettings>,
+    mut modules: ResMut<GeneratedModules>,
+) {
+    if settings.is_changed() && modules.mirror_dir() != settings.mirror_dir.as_deref() {
+        modules.set_mirror_dir(settings.mirror_dir.clone());
+        modules.sync_mirror();
+    }
+}

@@ -7,3 +7,8 @@ license.workspace = true
 publish = false
 
 [dependencies]
+bevy.workspace = true
+# `shader`: mesmas versões que o Bevy 0.20.1 usa (wgpu 30).
+wesl.workspace = true
+naga.workspace = true
+wgpu-naga-bridge = "30.0.2"
