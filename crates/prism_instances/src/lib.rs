@@ -113,7 +113,7 @@ pub const COUNT_COPY_LABEL: &str = "prism_instances::count";
 pub struct InstanceTransform {
     /// `xyz` = posição (espaço local da entidade), `w` = escala uniforme.
     pub position_scale: Vec4,
-    /// Cor linear RGBA (o alfa é ignorado: o desenho é opaco).
+    /// Cor linear RGBA (o alfa só conta com [`InstanceBlend::Alpha`]/[`InstanceBlend::Additive`]).
     pub color: Vec4,
 }
 
@@ -277,6 +277,23 @@ impl Default for InstanceLighting {
     }
 }
 
+/// Mistura de cor do material embutido.
+///
+/// Com [`Alpha`](Self::Alpha) ou [`Additive`](Self::Additive) o desenho testa a profundidade mas
+/// **não** a escreve, e as instâncias são desenhadas na ordem do buffer (a instância 0 primeiro).
+/// Para transparência correta, ordene o buffer de trás para frente (por exemplo com o
+/// `RadixSort` do `prism_std` sobre a profundidade na view, como no exemplo `particles`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum InstanceBlend {
+    /// Opaco (padrão): sem mistura, escreve a profundidade; o alfa da cor é ignorado.
+    #[default]
+    Opaque,
+    /// Mistura alfa clássica (`src * a + dst * (1 - a)`), com o alfa da cor da instância.
+    Alpha,
+    /// Aditiva (`src * a + dst`): brilho, sem depender da ordem.
+    Additive,
+}
+
 /// Material embutido do desenho instanciado (Fase 2). Opcional: sem ele, o padrão.
 #[derive(Component, Clone, Debug, Default, PartialEq)]
 pub struct GpuInstanceMaterial {
@@ -286,6 +303,8 @@ pub struct GpuInstanceMaterial {
     /// embutido, ver o [módulo](crate)); `None` = [`INSTANCES_SHADER`]. Com um shader próprio,
     /// o tipo `T` das instâncias é livre.
     pub shader: Option<Handle<Shader>>,
+    /// Mistura de cor (padrão: opaco).
+    pub blend: InstanceBlend,
 }
 
 impl GpuInstanceMaterial {
@@ -293,7 +312,7 @@ impl GpuInstanceMaterial {
     pub fn unlit() -> Self {
         Self {
             lighting: InstanceLighting::Unlit,
-            shader: None,
+            ..default()
         }
     }
 
@@ -303,6 +322,12 @@ impl GpuInstanceMaterial {
             shader: Some(shader),
             ..default()
         }
+    }
+
+    /// Troca a mistura de cor (ver [`InstanceBlend`]).
+    pub fn with_blend(mut self, blend: InstanceBlend) -> Self {
+        self.blend = blend;
+        self
     }
 }
 
@@ -384,7 +409,7 @@ fn sync_count_copy(q: Query<&GpuInstances>, registry: Option<ResMut<RenderSystem
 /// API de uso.
 pub mod prelude {
     pub use crate::{
-        DrawArgs, GpuInstanceMaterial, GpuInstances, InstanceCount, InstanceLighting,
-        InstanceTransform, PrismInstancesPlugin,
+        DrawArgs, GpuInstanceMaterial, GpuInstances, InstanceBlend, InstanceCount,
+        InstanceLighting, InstanceTransform, PrismInstancesPlugin,
     };
 }

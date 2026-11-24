@@ -2,10 +2,11 @@
 
 Materiais e compute shaders de primeira classe para o **Bevy 0.20**. O objetivo é que sejam tão fáceis de usar quanto no Godot ou no Unity, e tão poderosos quanto no Unreal.
 
-> Fase 1 concluída (compute MVP, v0.1.0) contra o Bevy 0.20.1. Próximo passo: Fase 2 (compute completo). Ver o [CHANGELOG](CHANGELOG.md).
+> **Fase 2 concluída** (compute completo, v0.2.0) contra o Bevy 0.20.1: grafo de dependências da GPU, `GpuCommands`, sequências com ping-pong, kernels por câmera, desenho instanciado, `prism_std`, recovery e `prism_test`. Próximo passo: Fase 3 (surface materials). Ver o [CHANGELOG](CHANGELOG.md).
 
 - **Proposta completa:** [docs/proposta.md](docs/proposta.md)
-- **Guia:** [primeiro kernel, do zero aos boids](docs/guia/primeiro-kernel.md) · [editor (wgsl-analyzer)](docs/guia/editor-wgsl-analyzer.md)
+- **Guias:** [primeiro kernel, do zero aos boids](docs/guia/primeiro-kernel.md) · [compute avançado (grafo, comandos, sequências, views, instâncias, prism_std, recovery, testes)](docs/guia/compute-avancado.md) · [editor (wgsl-analyzer)](docs/guia/editor-wgsl-analyzer.md)
+- **Fase 2 (compute completo):** [docs/fase-2-design.md](docs/fase-2-design.md) · desempenho: [prism_std](docs/perf/prism_std.md), [custo de CPU contra código à mão](docs/perf/overhead.md)
 - **Fase 1 (compute MVP):** [docs/fase-1-design.md](docs/fase-1-design.md) · desempenho do readback em [docs/perf/readback.md](docs/perf/readback.md)
 - **Fase 0 (viabilidade, concluída):** [docs/fase-0.md](docs/fase-0.md) · decisões em [docs/decisoes.md](docs/decisoes.md) · spikes em `spikes/`
 - **Roadmap:** no beads (`bd ready`, `bd list --type epic`, `bd graph`)
@@ -80,18 +81,34 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 ```
 
-O passo a passo completo está no [guia](docs/guia/primeiro-kernel.md). Exemplos prontos:
+O passo a passo completo está no [guia](docs/guia/primeiro-kernel.md). Exemplos prontos (em `crates/bevy_prism/examples/`):
+
+| Exemplo | O que mostra | Comando |
+|---|---|---|
+| `game_of_life` | 1024², ping-pong entre duas `GpuTexture` | `cargo run -p bevy_prism --example game_of_life` |
+| `boids` | 100k boids, `#[variant]`, contagem via `CpuMirror` | `cargo run -p bevy_prism --example boids` |
+| `instances` | 100k cubos animados por kernel, `GpuInstances` | `cargo run -p bevy_prism --example instances` |
+| `fluid` | fluido 2D 512² numa `ComputeSequence` (≈ 50 dispatches, `DoubleBuffer`/`DoubleTexture`, multigrid), mouse | `cargo run --release -p bevy_prism --example fluid` |
+| `particles` | 1M partículas: colisão com a depth (`#[view(depth)]`), `Compact` + `RadixSort` de trás para frente, `GpuInstances` indireto com mistura alfa | `cargo run --release -p bevy_prism --example particles` |
+| `headless_sum` | 100M números somados sem janela (`PrismHeadlessPlugin`) | `cargo run --release -p bevy_prism --example headless_sum` |
+| `std_bench` | tempos de GPU do `prism_std` | `cargo run --release -p bevy_prism --example std_bench` |
+| `readback_bench` | custo do readback | `PRISM_NO_VSYNC=1 PRISM_EXIT_AFTER=2000 cargo run --release -p bevy_prism --example readback_bench` |
+| `bench_raw_vs_prism` | custo de CPU do Prism contra o mesmo compute escrito à mão | `cargo run --release -p bevy_prism --example bench_raw_vs_prism` |
 
 ```sh
-cargo run -p bevy_prism --example game_of_life   # 1024², ping-pong entre duas GpuTexture
-cargo run -p bevy_prism --example boids          # 100k boids + contagem via CpuMirror
-# Teste de fumaça: sai depois de N frames e imprime PASS/FAIL
-PRISM_EXIT_AFTER=300 cargo run -p bevy_prism --example boids
+# Teste de fumaça: sai depois de N frames e imprime PASS/FAIL (e o tempo de frame)
+PRISM_EXIT_AFTER=300 cargo run -p bevy_prism --example particles
+# Tempo de GPU por frame (PrismTimings) e screenshot
+PRISM_GPU_TIMINGS=1 PRISM_SCREENSHOT=shot.png PRISM_EXIT_AFTER=300 cargo run --release -p bevy_prism --example fluid
 ```
 
 | `game_of_life` | `boids` |
 |---|---|
 | ![game of life](docs/img/fase-1/game_of_life.jpg) | ![boids](docs/img/fase-1/boids.jpg) |
+
+| `fluid` | `particles` |
+|---|---|
+| ![fluid](docs/img/fase-2/fluid.jpg) | ![particles](docs/img/fase-2/particles.jpg) |
 
 ## Ideias centrais
 
@@ -106,8 +123,8 @@ PRISM_EXIT_AFTER=300 cargo run -p bevy_prism --example boids
 | Fase | Entrega |
 |---|---|
 | 0 | Spikes de viabilidade contra o Bevy 0.20 |
-| 1 | Compute MVP |
-| 2 | Compute completo |
+| 1 | Compute MVP ✅ (v0.1.0) |
+| 2 | Compute completo ✅ (v0.2.0) |
 | 3 | Surface materials |
 | 4 | Assets e ferramentas |
 | 5 | Expansão (custom lighting, post, 2D, VFX) |

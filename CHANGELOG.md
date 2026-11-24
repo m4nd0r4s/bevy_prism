@@ -2,6 +2,56 @@
 
 Todas as mudanças relevantes do Prism. O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/), e o projeto usa [versionamento semântico](https://semver.org/lang/pt-BR/). Antes da 1.0, mudanças incompatíveis podem acontecer em versões menores.
 
+## [0.2.0] — Fase 2: Compute completo
+
+Compute completo contra o **Bevy 0.20.1**. Desenho, API e desvios de cada leva em [`docs/fase-2-design.md`](docs/fase-2-design.md). Guia novo em [`docs/guia/compute-avancado.md`](docs/guia/compute-avancado.md). Demo de aceitação (proposta §19): `fluid` (fluido 2D) e `particles` (1M partículas com sort e colisão com depth).
+
+### Adicionado
+
+- **`prism_graph`** (crate nova, lógica pura): `PrismGraph` com as arestas por recurso (RAW/WAR/WAW), inferência de `GpuStage`, `GpuLabel`/`GpuOrder`, consumidores (`GpuConsumer`), lotes de compute pass, diagnósticos no estilo do rustc (`prism::gpu_cycle`, `gpu_ambiguity`, `gpu_unknown_label`, `gpu_stage`) e `to_dot()`.
+- **`prism_compute`**:
+  - executor por estágio que segue o grafo;
+  - `add_prism_render_system` (sistemas de render do usuário no grafo, com `PrismResources`);
+  - `#[view]`, `#[view(depth)]` e `#[view(normal)]` (kernels por câmera);
+  - `Dispatch::indirect` e dobra 1D acima de 65 535 workgroups (`bevy_prism::dispatch::linear_index`);
+  - `PrismTimings` (timestamps por nó);
+  - `ComputeJob` (nível dinâmico, por nome, `KernelAssets::load("x.wesl#entry")`);
+  - `GpuCommands` + `GpuAlgorithm` (comandos imperativos, algoritmos atômicos, adiados até o shader carregar) e `GpuCommands::pending()`;
+  - `DoubleBuffer`/`DoubleTexture` com `#[storage(ping_pong)]`/`#[storage_texture(ping_pong)]`;
+  - `ComputeSequence`;
+  - `RunEvery::{FixedHz, Fixed}`, `RunOnChange`, `RunManual` (+ `GpuCommands::trigger`);
+  - `RerunOnRecovery`.
+- **`prism_gpu`**: readback próprio, tolerante a recovery e mais barato que o do Bevy (`CpuMirror`/`GpuRead` com `frame` e `frame_age` medidos); recovery (`recover_on_device_lost`, `always_recover`, `GpuStateLost`, `GpuDeviceGeneration`); `GpuCapabilities` e `ComputeFallback`.
+- **`prism_instances`** (crate nova): `GpuInstances::{count, indirect, indirect_at}`, `InstanceTransform`, `GpuInstanceMaterial` (Lambert/unlit, shader próprio) e `InstanceBlend::{Opaque, Alpha, Additive}`.
+- **`prism_std`** (crate nova): `ExclusiveSum`/`InclusiveSum`, `Sum`/`Min`/`Max`/`MinMax`, `RadixSort` (chave-valor, estável), `Compact`, `ArgsFromCount`, `Histogram`, `GaussianBlur`, `GenerateMips` e `JumpFlood`, com e sem subgroups.
+- **`prism_test`** (crate nova): `GpuTestContext`, `#[prism_test]` (SKIP sem adapter) e `#[prism_test(shuffle_seeds = N)]`.
+- **`bevy_prism`**: `PrismHeadlessPlugin`; `bevy_prism::std_algos`; `PRISM_GPU_TIMINGS=1` no `PrismExamplePlugin` (tempo de GPU médio por frame na saída).
+- **Exemplos**: `instances` (100k cubos), `headless_sum` (100M números), `std_bench`, `fluid` (512², `ComputeSequence` com ≈ 50 dispatches, multigrid com 40 iterações de Jacobi, verificação da divergência e da massa de corante por `Sum<f32>`), `particles` (1M partículas, colisão pela depth/normal do prepass, `Compact` → `RadixSort` → `ArgsFromCount` → desenho indireto com mistura alfa, verificação da ordem e da colisão) e `bench_raw_vs_prism` (custo de CPU contra o mesmo compute escrito à mão).
+- **Documentação**: guia [compute avançado](docs/guia/compute-avancado.md), [`docs/perf/prism_std.md`](docs/perf/prism_std.md) e [`docs/perf/overhead.md`](docs/perf/overhead.md).
+
+### Mudado
+
+- `GpuStage` sem componente agora é **inferido** pelo grafo (antes: sempre `FrameStart`). `JobOrder` virou preferência; as restrições duras são as do `GpuOrder`.
+- `GpuStage` e `Access` moram no `prism_graph` (reexportados com o mesmo caminho em `prism_compute`).
+- `RunEvery` perdeu `Eq` (tem `FixedHz(f32)`).
+- `GpuInstanceMaterial` ganhou o campo `blend` (use `..default()` ou os construtores).
+
+### Corrigido
+
+- Um `GpuAlgorithm` gravado antes de o shader (ou uma variante nova) carregar rodava só em parte; agora é adiado inteiro (leva 3).
+- O caminho de latência do readback era estimado; agora é medido por frame (leva 1).
+- Uma `ComputeSequence`/comando com um kernel não registrado (`add_kernel` faltando) só aparecia no `JobStatus`; agora também é logado (uma vez).
+
+### Desempenho
+
+- Custo fixo de CPU menor: `extract_jobs::<K>` não faz nada para um kernel sem jobs (o `prism_std` registra cerca de 20), e o `PrismGraph` é reaproveitado quando a entrada não muda (−12% no frame do `bench_raw_vs_prism`). O Prism ainda custa **+0,19 ms** de CPU por frame contra o código à mão. É sobretudo custo fixo de sistemas por kernel. Detalhes e próximos passos em [`docs/perf/overhead.md`](docs/perf/overhead.md).
+
+### Limitações conhecidas
+
+- Colisão em espaço de tela: só vale para o que a câmera vê. O `particles` mata as partículas abaixo do chão onde a depth não sabe nada.
+- A advecção semi-Lagrangiana do `fluid` não conserva massa (≈ −17% de corante em 450 frames sem forças).
+- `GpuMesh` (geometria gerada na GPU), `Opaque3d`/prepass para `GpuInstances` e mips de uma única `Image` ficam para a Fase 3.
+
 ## [0.1.0] — Fase 1: Compute MVP
 
 Primeira versão utilizável, contra o **Bevy 0.20.1**. Desenho e desvios em [`docs/fase-1-design.md`](docs/fase-1-design.md). Guia em [`docs/guia/primeiro-kernel.md`](docs/guia/primeiro-kernel.md).

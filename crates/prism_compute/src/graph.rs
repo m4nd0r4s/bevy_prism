@@ -60,6 +60,7 @@ pub(crate) fn build_graph(
     mut sys_schedule: ResMut<RenderSystemSchedule>,
     mut graph: ResMut<PrismGraph>,
     mut reported: Local<HashSet<String>>,
+    mut last_input: Local<Option<Vec<GpuNode>>>,
 ) {
     let mut nodes = Vec::new();
     let mut job_entities = Vec::new();
@@ -130,7 +131,16 @@ pub(crate) fn build_graph(
         nodes.push(n);
     }
 
-    let g = PrismGraph::build(nodes, &settings);
+    // O grafo só muda quando a entrada muda: com os mesmos nós (e as mesmas configurações) do
+    // frame anterior, reaproveita o `PrismGraph` (custo fixo de CPU por frame, ver
+    // docs/perf/overhead.md). Comandos gravados todo frame mudam a entrada (seq novo).
+    let reuse = !settings.is_changed() && last_input.as_ref() == Some(&nodes);
+    let g = if reuse {
+        std::mem::take(graph.bypass_change_detection())
+    } else {
+        *last_input = Some(nodes.clone());
+        PrismGraph::build(nodes, &settings)
+    };
     for d in g.diagnostics() {
         let text = d.to_string();
         if reported.insert(text.clone()) {
@@ -174,5 +184,10 @@ pub(crate) fn build_graph(
         let p = g.plan(n_before_cmds + k);
         c.schedule = Some((p.stage, p.rank, p.batch));
     }
-    *graph = g;
+    if reuse {
+        // Devolve sem marcar mudança.
+        *graph.bypass_change_detection() = g;
+    } else {
+        *graph = g;
+    }
 }

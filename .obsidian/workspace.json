@@ -1,0 +1,213 @@
+{
+  "main": {
+    "id": "679a07da7c887cf0",
+    "type": "split",
+    "children": [
+      {
+        "id": "882c476f26cfad22",
+        "type": "tabs",
+        "children": [
+          {
+            "id": "ab8522a1c2866ae5",
+            "type": "leaf",
+            "state": {
+              "type": "markdown",
+              "state": {
+                "file": "docs/guia/primeiro-kernel.md",
+                "mode": "source",
+                "source": false
+              },
+              "icon": "lucide-file",
+              "title": "primeiro-kernel"
+            }
+          }
+        ]
+      }
+    ],
+    "direction": "vertical"
+  },
+  "left": {
+    "id": "96b436c94482d798",
+    "type": "split",
+    "children": [
+      {
+        "id": "8ffe8083d4fe71ee",
+        "type": "tabs",
+        "children": [
+          {
+            "id": "bdc4987d85863f53",
+            "type": "leaf",
+            "state": {
+              "type": "file-explorer",
+              "state": {
+                "sortOrder": "alphabetical",
+                "autoReveal": false,
+                "showSearch": false,
+                "searchQuery": ""
+              },
+              "icon": "lucide-folder-closed",
+              "title": "Files"
+            }
+          },
+          {
+            "id": "459452fd45bd6e8a",
+            "type": "leaf",
+            "state": {
+              "type": "search",
+              "state": {
+                "query": "",
+                "matchingCase": false,
+                "explainSearch": false,
+                "collapseAll": false,
+                "extraContext": false,
+                "sortOrder": "alphabetical"
+              },
+              "icon": "lucide-search",
+              "title": "Search"
+            }
+          },
+          {
+            "id": "165af9c10f6dad25",
+            "type": "leaf",
+            "state": {
+              "type": "bookmarks",
+              "state": {
+                "showSearch": false,
+                "searchQuery": ""
+              },
+              "icon": "lucide-bookmark",
+              "title": "Bookmarks"
+            }
+          }
+        ]
+      }
+    ],
+    "direction": "horizontal",
+    "width": 300
+  },
+  "right": {
+    "id": "0afbe17838078bc2",
+    "type": "split",
+    "children": [
+      {
+        "id": "76bdbf789d9fa183",
+        "type": "tabs",
+        "children": [
+          {
+            "id": "350da05bd94202ed",
+            "type": "leaf",
+            "state": {
+              "type": "backlink",
+              "state": {
+                "file": "docs/guia/primeiro-kernel.md",
+                "collapseAll": false,
+                "extraContext": false,
+                "sortOrder": "alphabetical",
+                "showSearch": false,
+                "searchQuery": "",
+                "backlinkCollapsed": false,
+                "unlinkedCollapsed": true
+              },
+              "icon": "links-coming-in",
+              "title": "Backlinks"
+            }
+          },
+          {
+            "id": "63b45ebfe3fa0295",
+            "type": "leaf",
+            "state": {
+              "type": "outgoing-link",
+              "state": {
+                "file": "docs/guia/primeiro-kernel.md",
+                "linksCollapsed": false,
+                "unlinkedCollapsed": true
+              },
+              "icon": "links-going-out",
+              "title": "Outgoing links"
+            }
+          },
+          {
+            "id": "5575029948dcfe68",
+            "type": "leaf",
+            "state": {
+              "type": "tag",
+              "state": {
+                "sortOrder": "frequency",
+                "useHierarchy": true,
+                "showSearch": false,
+                "searchQuery": ""
+              },
+              "icon": "lucide-tags",
+              "title": "Tags"
+            }
+          },
+          {
+            "id": "dcf1e4c693f4f07c",
+            "type": "leaf",
+            "state": {
+              "type": "all-properties",
+              "state": {
+                "sortOrder": "frequency",
+                "showSearch": false,
+                "searchQuery": ""
+              },
+              "icon": "lucide-archive",
+              "title": "All properties"
+            }
+          },
+          {
+            "id": "15d34f3a5463f45f",
+            "type": "leaf",
+            "state": {
+              "type": "outline",
+              "state": {
+                "file": "docs/guia/primeiro-kernel.md",
+                "followCursor": false,
+                "showSearch": false,
+                "searchQuery": ""
+              },
+              "icon": "lucide-list",
+              "title": "Outline"
+            }
+          }
+        ]
+      }
+    ],
+    "direction": "horizontal",
+    "width": 300,
+    "collapsed": true
+  },
+  "left-ribbon": {
+    "hiddenItems": {
+      "switcher:Open quick switcher": false,
+      "graph:Open graph view": false,
+      "canvas:Create new canvas": false,
+      "daily-notes:Open today's daily note": false,
+      "templates:Insert template": false,
+      "command-palette:Open command palette": false,
+      "bases:Create new base": false
+    }
+  },
+  "active": "bdc4987d85863f53",
+  "lastOpenFiles": [
+    "target/debug/examples/bench_raw_vs_prism.d",
+    "target/debug/examples/bench_raw_vs_prism",
+    "target/debug/examples/bench_raw_vs_prism-6c10bed38f3061a8",
+    "target/debug/examples/rustc2DjujE/symbols.o",
+    "target/debug/examples/rustc2DjujE",
+    "target/debug/examples/bench_raw_vs_prism-6c10bed38f3061a8.5p54exj4ifie26c1s8wrd0x2f.rcgu.o",
+    "target/debug/examples/bench_raw_vs_prism-6c10bed38f3061a8.bench_raw_vs_prism.5cd9ac6203d03c0-cgu.08.rcgu.o",
+    "target/debug/examples/bench_raw_vs_prism-6c10bed38f3061a8.bench_raw_vs_prism.5cd9ac6203d03c0-cgu.09.rcgu.o",
+    "target/debug/examples/bench_raw_vs_prism-6c10bed38f3061a8.bench_raw_vs_prism.5cd9ac6203d03c0-cgu.07.rcgu.o",
+    "target/debug/examples/bench_raw_vs_prism-6c10bed38f3061a8.bench_raw_vs_prism.5cd9ac6203d03c0-cgu.06.rcgu.o",
+    "target/debug/examples/bench_raw_vs_prism-6c10bed38f3061a8.bench_raw_vs_prism.5cd9ac6203d03c0-cgu.10.rcgu.o",
+    "docs/img/fase-1/game_of_life.jpg",
+    "docs/img/fase-1/boids.jpg",
+    "docs/img/fase-2/instances.jpg",
+    "docs/fase-2-design.md",
+    "docs/perf/readback.md",
+    "docs/perf/prism_std.md",
+    "docs/guia/editor-wgsl-analyzer.md",
+    "docs/guia/primeiro-kernel.md"
+  ]
+}

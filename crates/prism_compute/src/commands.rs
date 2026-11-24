@@ -183,6 +183,25 @@ impl GpuCommands<'_> {
         }
     }
 
+    /// Comandos ainda na fila: os adiados de frames anteriores (shader ou variante ainda
+    /// carregando) mais os gravados neste frame. Um sistema que grava o mesmo trabalho todo
+    /// frame pode esperar `pending() == 0` antes de gravar, para não empilhar cópias enquanto
+    /// os shaders carregam (elas rodariam todas juntas no primeiro frame pronto).
+    ///
+    /// ```no_run
+    /// # use bevy::prelude::*;
+    /// # use prism_compute::prelude::*;
+    /// fn every_frame(mut gpu: GpuCommands) {
+    ///     if gpu.pending() > 0 {
+    ///         return; // o trabalho do frame anterior ainda não rodou
+    ///     }
+    ///     // gpu.run(..);
+    /// }
+    /// ```
+    pub fn pending(&self) -> usize {
+        self.queue.len()
+    }
+
     /// Dispara um job com [`RunManual`](crate::RunManual) (ou uma `ComputeSequence` com ele):
     /// uma execução por disparo, no próximo frame em que o pipeline estiver pronto.
     pub fn trigger(&mut self, entity: Entity) {
@@ -606,4 +625,31 @@ pub(crate) fn plugin(app: &mut App) {
     app.init_resource::<GpuCommandQueue>()
         .init_resource::<PlannedCommands>()
         .init_resource::<CommandErrors>();
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::ecs::system::SystemState;
+    use prism_gpu::GpuBuffer;
+
+    use super::*;
+    use crate::DoubleBuffer;
+
+    #[test]
+    fn pending_counts_recorded_items() {
+        let mut world = World::new();
+        world.init_resource::<GpuCommandQueue>();
+        let double = DoubleBuffer::<u32>::new(
+            GpuBuffer::from_handle(Handle::default()),
+            GpuBuffer::from_handle(Handle::default()),
+        );
+        let mut state = SystemState::<GpuCommands>::new(&mut world);
+        let mut gpu = state.get_mut(&mut world).expect("GpuCommands");
+        assert_eq!(gpu.pending(), 0);
+        gpu.swap(&double);
+        gpu.swap(&double);
+        assert_eq!(gpu.pending(), 2);
+        state.apply(&mut world);
+        assert_eq!(world.resource::<GpuCommandQueue>().len(), 2);
+    }
 }

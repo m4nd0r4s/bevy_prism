@@ -36,6 +36,8 @@ pub(crate) enum StepPlan {
     Pending,
     /// Erro (já reportado como `ShaderError`/log).
     Error(String),
+    /// Erro ainda não reportado (ex.: kernel não registrado): o contêiner loga uma vez.
+    Unreported(String),
     /// Pronto: o modelo do passo (sem dispatch/política/trocas) e os acessos.
     Ready(Box<ReadyStep>),
 }
@@ -121,7 +123,7 @@ impl<K: Kernel> StepKernel for K {
             .get_resource::<KernelShader<K>>()
             .and_then(|s| s.handle.clone())
         else {
-            return StepPlan::Error(format!(
+            return StepPlan::Unreported(format!(
                 "o kernel `{}` não foi registrado: chame app.add_kernel::<..>() (necessário \
                  também para GpuCommands e ComputeSequence)",
                 K::NAME
@@ -204,6 +206,7 @@ pub(crate) fn plan_step(
         StepPlan::Pending => Err(None),
         // Já reportado pelo kernel (`ShaderError`/log).
         StepPlan::Error(m) => Err(Some((m, false))),
+        StepPlan::Unreported(m) => Err(Some((m, true))),
         StepPlan::Ready(r) => {
             if r.has_view {
                 return Err(Some((

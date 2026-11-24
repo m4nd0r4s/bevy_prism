@@ -21,9 +21,9 @@ use prism_bevy_compat::mesh_render::{
     TrackedRenderPass, Transparent3d, TransparentSortingInfo3d, ViewSortedRenderPhases,
 };
 use prism_bevy_compat::render::render_resource::{
-    BufferInitDescriptor, ColorTargetState, ColorWrites, CompareFunction, DepthStencilState,
-    FragmentState, IndexFormat, MultisampleState, PrimitiveState, PrimitiveTopology,
-    RenderPipelineDescriptor, VertexState,
+    BlendComponent, BlendFactor, BlendOperation, BlendState, BufferInitDescriptor,
+    ColorTargetState, ColorWrites, CompareFunction, DepthStencilState, FragmentState, IndexFormat,
+    MultisampleState, PrimitiveState, PrimitiveTopology, RenderPipelineDescriptor, VertexState,
 };
 use prism_bevy_compat::render::{
     BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer,
@@ -34,7 +34,10 @@ use prism_bevy_compat::render::{
 use prism_bevy_compat::schedule::{ExtractSchedule, Render, RenderSystems};
 use prism_compute::PrismResources;
 
-use crate::{GpuInstanceMaterial, GpuInstances, INSTANCES_SHADER, InstanceCount, InstanceLighting};
+use crate::{
+    GpuInstanceMaterial, GpuInstances, INSTANCES_SHADER, InstanceBlend, InstanceCount,
+    InstanceLighting,
+};
 
 /// Fonte WGSL do shader embutido ([`INSTANCES_SHADER`]).
 pub const INSTANCES_SHADER_SOURCE: &str = r#"// Prism: desenho instanciado (GpuInstances), shader embutido.
@@ -54,7 +57,7 @@ struct InstanceParams {
     world_from_local: mat4x4<f32>,
     // xyz: direção *para* a luz (normalizada); w: ambiente.
     light: vec4<f32>,
-    // x: 1 = sem luz.
+    // x: 1 = sem luz; y: 1 = devolve o alfa da instância (mistura alfa/aditiva).
     flags: vec4<u32>,
 };
 
@@ -82,8 +85,9 @@ fn vertex(@location(0) position: vec3<f32>, @builtin(instance_index) i: u32) -> 
 
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
+    let alpha = select(1.0, in.color.a, params.flags.y != 0u);
     if params.flags.x != 0u {
-        return vec4<f32>(in.color.rgb, 1.0);
+        return vec4<f32>(in.color.rgb, alpha);
     }
     // Normal plana a partir das derivadas da posição, virada para a câmera.
     var n = normalize(cross(dpdx(in.world), dpdy(in.world)));
@@ -93,7 +97,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     }
     let d = max(dot(n, params.light.xyz), 0.0);
     let k = params.light.w + (1.0 - params.light.w) * d;
-    return vec4<f32>(in.color.rgb * k, 1.0);
+    return vec4<f32>(in.color.rgb * k, alpha);
 }
 "#;
 
@@ -144,6 +148,7 @@ struct ExtractedItem {
     count: ExtractedCount,
     params: InstanceParams,
     shader: Handle<Shader>,
+    blend: InstanceBlend,
     center: Vec3,
 }
 
@@ -196,9 +201,15 @@ fn extract_instances(mut out: ResMut<ExtractedInstances>, q: Extract<Query<Extra
             params: InstanceParams {
                 world_from_local: transform.to_matrix().to_cols_array(),
                 light: light.to_array(),
-                flags: [unlit, 0, 0, 0],
+                flags: [
+                    unlit,
+                    u32::from(material.blend != InstanceBlend::Opaque),
+                    0,
+                    0,
+                ],
             },
             shader: material.shader.clone().unwrap_or(INSTANCES_SHADER),
+            blend: material.blend,
             center: transform.translation(),
         });
     }
@@ -241,7 +252,7 @@ impl FromWorld for InstancesPipeline {
     }
 }
 
-/// Chave de especialização: formato/MSAA da câmera, topologia da mesh e shader.
+/// Chave de especialização: formato/MSAA da câmera, topologia da mesh, shader e mistura.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) struct InstancesKey {
     format: TextureFormat,
@@ -249,6 +260,7 @@ pub(crate) struct InstancesKey {
     topology: PrimitiveTopology,
     strip_index_format: Option<IndexFormat>,
     shader: Handle<Shader>,
+    blend: InstanceBlend,
 }
 
 impl SpecializedMeshPipeline for InstancesPipeline {
@@ -276,7 +288,18 @@ impl SpecializedMeshPipeline for InstancesPipeline {
                 entry_point: Some("fragment".into()),
                 targets: vec![Some(ColorTargetState {
                     format: key.format,
-                    blend: None,
+                    blend: match key.blend {
+                        InstanceBlend::Opaque => None,
+                        InstanceBlend::Alpha => Some(BlendState::ALPHA_BLENDING),
+                        InstanceBlend::Additive => Some(BlendState {
+                            color: BlendComponent {
+                                src_factor: BlendFactor::SrcAlpha,
+                                dst_factor: BlendFactor::One,
+                                operation: BlendOperation::Add,
+                            },
+                            alpha: BlendComponent::OVER,
+                        }),
+                    },
                     write_mask: ColorWrites::ALL,
                 })],
                 ..default()
@@ -290,7 +313,8 @@ impl SpecializedMeshPipeline for InstancesPipeline {
             },
             depth_stencil: Some(DepthStencilState {
                 format: CORE_3D_DEPTH_FORMAT,
-                depth_write_enabled: Some(true),
+                // Transparente: testa a profundidade dos opacos, mas não a escreve.
+                depth_write_enabled: Some(key.blend == InstanceBlend::Opaque),
                 depth_compare: Some(CompareFunction::GreaterEqual),
                 stencil: default(),
                 bias: default(),
@@ -343,6 +367,7 @@ fn queue_instances(
                     _ => None,
                 },
                 shader: item.shader.clone(),
+                blend: item.blend,
             };
             let pipeline_id = match pipelines.specialize(&cache, &pipeline, key, &mesh.layout) {
                 Ok(id) => id,

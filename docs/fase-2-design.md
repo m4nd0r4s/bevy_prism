@@ -452,3 +452,59 @@ PASS Compact → RadixSort → Histogram → ExclusiveSum → Sum no mesmo frame
 ```
 
 Desempenho: exemplo `crates/bevy_prism/examples/std_bench.rs` (`PrismTimings`, 1M e 16M; imagens 1024² e 4096²). Tabelas debug e release em [`docs/perf/prism_std.md`](perf/prism_std.md). Em release, 16M: scan 1,02 ms, soma 0,43 ms, compact 1,17 ms, histograma 0,86 ms, sort 17 ms (chaves) / 17–25 ms (chave+valor). Em 4096²: blur σ=4 7,0 ms, mips 0,92 ms, JFA 20 ms.
+
+## Leva 4 — Exemplos: desvios
+
+Beads E2_FLU, E2_PAR e X6, mais a documentação. Exemplos em `crates/bevy_prism/examples/` (`fluid.rs`, `particles.rs`, `bench_raw_vs_prism.rs`), shaders em `crates/bevy_prism/assets/shaders/{fluid,particles}/`. Os exemplos usam só o `bevy_prism::prelude` (e o `std_algos::prelude`). O `bench_raw_vs_prism` usa as APIs internas do Bevy de propósito, porque é a referência sem Prism (os exemplos ficam fora do `tests/boundary.rs`). Por isso o `bevy_prism` ganhou a dev-dependency `prism_bevy_compat`, para o `QuerySet` do cronômetro.
+
+### Mudanças de biblioteca (com testes)
+
+- **`InstanceBlend::{Opaque, Alpha, Additive}`** (`prism_instances`, campo `GpuInstanceMaterial::blend` + `with_blend`). Antes, o desenho era só opaco, o que tirava o sentido de ordenar partículas de trás para frente. Com `Alpha`/`Additive`, o pipeline mistura (`BlendState::ALPHA_BLENDING` / aditivo), testa a profundidade mas não a escreve, e o shader embutido devolve o alfa da instância (`flags.y`). A ordem de desenho é a do buffer. A chave de especialização ganhou o `blend`. Teste: cenário 4 de `prism_instances/tests/gpu_instances.rs` (`PASS InstanceBlend::Alpha (vermelha 50% sobre verde): centro [188, 188, 0, 255]`).
+- **`GpuCommands::pending()`** (`prism_compute`): número de comandos na fila, adiados ou gravados no frame. Quem grava o mesmo trabalho todo frame (o `particles`) espera `pending() == 0` para não empilhar cópias enquanto os shaders carregam. Sem isso, rodariam todas juntas no primeiro frame pronto. O `GpuCommandQueue` não serve para isso dentro de um sistema que já tem `GpuCommands`, porque o acesso conflita (B0002). Teste de unidade: `commands::tests::pending_counts_recorded_items`.
+- **Kernel não registrado numa sequência/comando agora é logado.** O `StepPlan::Error` era tratado como "já reportado", mas o "não foi registrado: chame app.add_kernel" não era logado em lugar nenhum: só aparecia no `JobStatus`. Variante nova `StepPlan::Unreported`.
+- **Custo fixo de CPU** (ver X6): `extract_jobs::<K>` sai cedo para kernels sem jobs (sem lock do `JobFeedback`, sem `Commands::insert_resource`; o recurso é reaproveitado no lugar), e `build_graph` reaproveita o `PrismGraph` quando os nós e as `GraphSettings` não mudaram (sem marcar mudança). Os testes de grafo e de GPU existentes continuam verdes.
+- **`PRISM_GPU_TIMINGS=1`** no `PrismExamplePlugin`: liga os `PrismTimings` e imprime o tempo de GPU médio por frame na saída.
+
+### E2_FLU — `fluid`
+
+- Uma `ComputeSequence` (`RunEvery::Frame`) com splat → advecção da velocidade → divergência (+ zera a pressão) → pressão → projeção → advecção do corante → medição. Velocidade e pressão são `DoubleBuffer` (`Vec2`/`f32`), o corante é uma `DoubleTexture` `rgba16float`, e o `Sprite` mostra uma terceira textura `rgba8unorm`, escrita pela medição. As trocas são os `.swap(..)`. Parâmetros do frame (mouse/roteiro, `dt`) num `GpuBuffer<FluidParams>` reescrito com `write_range`, porque os passos de uma sequência são imutáveis.
+- **Discretização:** grade colocada lida como "staggered" (divergência por diferença para a frente, gradiente para trás). Assim `div(∇p)` é exatamente o laplaciano de 5 pontos do Jacobi, e a divergência medida depois da projeção é o resíduo do solver. Jacobi **amortecido** (ω = 0,8): o puro não amortece o modo xadrez.
+- **Desvio: multigrid.** Com 40 iterações de Jacobi a 512², a projeção praticamente não remove divergência. O Jacobi só a "difunde": Σ|div| depois/antes = 97% por frame, e o campo fica com Σ|div| ≈ 59% de Σ(|∂u/∂x|+|∂v/∂y|). Confirmado numa simulação numpy da mesma discretização (0,88–0,90 com 40 iterações a partir de zero). As **mesmas 40 iterações** viraram o suavizador de um V-cycle (512² → 16²: 3 + 3 iterações em 5 níveis e 10 no mais grosso; `MgRestrict` soma o resíduo em blocos 2×2, `MgProlong` interpola bilinear). O V-cycle é montado em Rust com `ComputeSequence` (≈ 50 dispatches). O kernel `Jacobi` recebe o lado da grade (`#[uniform] n`) e serve a todos os níveis. `PRISM_FLUID_SOLVER=jacobi` volta ao Jacobi puro da proposta §7.5 (a verificação falha de propósito).
+- **Aquecimento a frio:** a pressão começa em 0 a cada frame. Reusar a do frame anterior aplicava de novo um gradiente já descontado (piorava: depois/antes ≈ 1,0).
+- **Verificação** (`Sum<f32>` × 4 por frame via `GpuCommands`, lidos com `CpuMirror` e casados pelo `frame`): com jatos, Σ|div| depois/antes da projeção < 40%; sem jatos, Σ|div| < 1% de Σ(|∂u/∂x|+|∂v/∂y|); massa de corante depois do roteiro em [0,7; 1,1]. A semi-Lagrangiana não conserva massa: −17% em 450 frames.
+- Nomes de campo de `GpuType` que são palavras reservadas do WGSL (`active`) quebram o módulo gerado. O erro sai bem (arquivo, linha e coluna), mas só em runtime: TODO para a Fase 3, avisar no `derive`.
+
+```
+PASS: projeção: com jatos Σ|div| depois/antes = 33% (média de 141 frames); sem jatos Σ|div| ≤ 0.15% de Σ(|∂u/∂x|+|∂v/∂y|) (428 frames); massa de corante 0.833..1.000 × 45569
+```
+
+Release, `PRISM_NO_VSYNC=1`, 600 frames, M4 Pro, máquina carregada (load 10–16): **157–165 fps** (6,1–6,4 ms em média, p50 4,3–4,9 ms) nas rodadas mais limpas e 96–112 fps nas mais carregadas. GPU (`PRISM_GPU_TIMINGS=1`): **0,57 ms/frame** para os ≈ 50 dispatches (um pass por dispatch). Em debug: ≈ 120 fps (vsync).
+
+### E2_PAR — `particles`
+
+- 1 048 576 partículas (`Particle { pos, age, vel, life }`, 32 bytes). `Simulate` é global, com estágio inferido `FrameStart`: nasce com probabilidade por frame, integra a gravidade e mata por idade ou pelo plano de corte. `Collide` é um job **por câmera** (`#[view]` + `#[view(depth)]` + `#[view(normal)]`, `GpuStage::AfterPrepass`; câmera com `DepthPrepass`, `NormalPrepass` e `Msaa::Off`). Depois, comandos em `AfterPrepass`, na ordem gravada: `Compact::<KeyId>` das vivas → `Split` (chaves/valores, cauda com chave máxima) → `RadixSort` → `ArgsFromCount` → `Gather` (`Dispatch::indirect`, só as vivas, `linear_index`) → `Stats` + 3 × `Sum<u32>`. Desenho: `GpuInstances::indirect_at(&draw, &count, 0)` com um shader de billboard próprio (`draw.wgsl`, disco suave) e `InstanceBlend::Alpha`.
+- **Chave:** distância na view quantizada em 24 bits, invertida (as distantes primeiro: de trás para frente). As mortas ficam com a chave máxima.
+- **Desvio: o sort ordena o buffer inteiro (N), não só as vivas.** Os algoritmos 1D do `prism_std` usam o `arrayLength`. A compactação tira as mortas do **desenho** (contagem indireta) e do `Gather`. O `Split` põe chave máxima depois de `count[0]`.
+- **Colisão:** distância da superfície = `clip_from_view[3][2] / depth` (Z invertido, perspectiva infinita). Se a partícula está atrás da superfície até uma espessura, volta para ela e quica pela normal do prepass (restituição 0,35, atrito 0,85). A espessura é `0,3 + 4·|v|·dt`. Uma espessura fixa (0,6 m) deixava passar centenas de partículas por frame nos frames lentos (dt maior, raio rasante), visto com um contador de diagnóstico por categoria. **Partículas abaixo do chão onde a depth não sabe nada** (fora da tela, ou atrás de um objeto mais que a espessura) morrem no `Collide`. A colisão em espaço de tela não tem como segurá-las.
+- **Verificação:** 0 inversões na ordem das chaves (`unsorted[k] = keys[k] > keys[k+1]`, sobre o buffer inteiro); `tunnel` (viva, abaixo do chão, num pixel onde a depth mostra o chão) ≤ 10 por frame, medido 0; vivas abaixo do chão em qualquer lugar ≤ 0,1% (medido 0); contagem de vivas plausível; grafo sem erros.
+
+```
+PASS: 579 frames: vivas 545263..1047012 de 1048576; inversões na ordem das chaves: 0; atravessaram o chão visível: máx. 0 por frame; vivas abaixo do chão: máx. 0
+```
+
+Release, `PRISM_NO_VSYNC=1`, 600 frames, 1M partículas (≈ 1,04M vivas), janela 1152×1914 px (o gerenciador de janelas redimensiona), M4 Pro carregado: **≈ 90–99 fps** (10,1–11,1 ms em média, p50 8,3–9,0 ms) nas rodadas mais limpas e ≈ 60–70 fps nas mais carregadas. GPU só do compute (`PRISM_GPU_TIMINGS=1`): **3,2 ms/frame** (p50), metade disso no `RadixSort` de 1M chave+valor. O resto do frame é o desenho de 1M quads com mistura alfa. Screenshot: `docs/img/fase-2/particles.jpg`.
+
+### X6 — `bench_raw_vs_prism`
+
+Detalhes em [`docs/perf/overhead.md`](perf/overhead.md). Mesmo WESL e mesmos dispatches (boids 100k, 3 dispatches por frame), sem janela, release, medianas de 3 rodadas. CPU p50: `empty` 0,275 ms, `raw` 0,346, `idle` (Prism sem jobs) 0,450, `prism` 0,538. **O Prism custa +0,19 ms de CPU por frame (+55%) contra o código à mão: a meta de < 5% não foi atingida.** É 1,2% de um frame a 60 fps. O custo é quase todo fixo, no número de sistemas: o main world passa de 45 para 105 e o `ExtractSchedule` de 35 para 59. Os 4 jobs custam +0,017 ms a mais que o código à mão, e o render world +0,024 ms. As otimizações desta leva baixaram o `prism` de 0,610 para 0,538 ms. GPU: raw 0,38 ms contra prism 0,41 ms (o mesmo trabalho; a diferença vem de 1 pass contra 3 passes medidos). Próximo passo: um sistema por fase com um registro apagado de kernels, em vez de três sistemas por kernel.
+
+### Documentação
+
+Guia novo [`docs/guia/compute-avancado.md`](guia/compute-avancado.md); README (status, tabela de exemplos), CHANGELOG 0.2.0, [`docs/perf/overhead.md`](perf/overhead.md) e screenshots `docs/img/fase-2/{fluid,particles}.jpg` (≤ 200 KB).
+
+### Pendências
+
+- Juntar os sistemas por kernel (custo fixo de CPU, X6).
+- Avisar no `derive(GpuType)`/`derive(Kernel)` sobre nomes reservados do WGSL.
+- Advecção conservativa (MacCormack) no `fluid`, se a massa importar.
+- A janela dos exemplos segue o gerenciador de janelas do macOS (screenshots com proporção de retrato nesta máquina).

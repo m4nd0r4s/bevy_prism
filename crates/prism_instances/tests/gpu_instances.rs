@@ -1,4 +1,4 @@
-//! Testes de GPU do `GpuInstances` (Fase 2, leva 2), num único `App` headless com três câmeras
+//! Testes de GPU do `GpuInstances` (Fase 2, leva 2), num único `App` headless com quatro câmeras
 //! que renderizam em imagens fora da tela; a verificação é por pixels dos screenshots.
 //!
 //! 1. **Culling na GPU + indireto:** 10 000 instâncias numa grade 100×100; `CullReset` zera o
@@ -10,7 +10,9 @@
 //!    aparecem, a 5ª (azul, no centro) não.
 //! 3. **Shader próprio** (`GpuInstanceMaterial::with_shader`) com instâncias `Vec4`: pinta de
 //!    magenta.
-//! 4. **Grafo:** `cull` e `reset` vão para um estágio antes do desenho, e o sistema de cópia
+//! 4. **Mistura alfa** (`InstanceBlend::Alpha`): duas instâncias sobrepostas, verde opaca atrás
+//!    e vermelha com alfa 0,5 na frente, desenhadas nessa ordem: o centro fica com metade de cada.
+//! 5. **Grafo:** `cull` e `reset` vão para um estágio antes do desenho, e o sistema de cópia
 //!    `prism_instances::count` depende do `cull`.
 //!
 //! Sem adapter de GPU (ou com `PRISM_SKIP_GPU=1`) imprime `SKIP` e passa.
@@ -77,6 +79,7 @@ enum Scene {
     Cull,
     Count,
     Custom,
+    Blend,
 }
 
 #[derive(Resource, Default)]
@@ -247,6 +250,25 @@ fn setup(
     ));
     let c = camera(&mut gpu, SMALL, 2000.0, 50.0, Scene::Custom, 2);
     commands.spawn(c);
+
+    // 4. Mistura alfa: verde opaca atrás (z = -5), vermelha com alfa 0,5 na frente (z = 5),
+    // desenhadas na ordem do buffer.
+    let pair = gpu.buffer(vec![
+        InstanceTransform::new(Vec3::new(0.0, 0.0, -5.0), 20.0, LinearRgba::GREEN),
+        InstanceTransform::new(
+            Vec3::new(0.0, 0.0, 5.0),
+            20.0,
+            LinearRgba::new(1.0, 0.0, 0.0, 0.5),
+        ),
+    ]);
+    commands.spawn((
+        Mesh3d(meshes.add(Rectangle::new(1.0, 1.0))),
+        Transform::from_xyz(3000.0, 0.0, 0.0),
+        GpuInstances::count(&pair, 2),
+        GpuInstanceMaterial::unlit().with_blend(InstanceBlend::Alpha),
+    ));
+    let c = camera(&mut gpu, SMALL, 3000.0, 50.0, Scene::Blend, 3);
+    commands.spawn(c);
 }
 
 fn srgb(img: &Image, x: u32, y: u32) -> [u8; 4] {
@@ -259,7 +281,7 @@ fn is_red(p: [u8; 4]) -> bool {
     p[0] > 200 && p[1] < 50 && p[2] < 50
 }
 
-/// Verifica as três imagens; `Err` com a primeira falha.
+/// Verifica as quatro imagens; `Err` com a primeira falha.
 fn verify(images: &[(Scene, Image)], count: Option<u32>) -> Vec<(bool, String)> {
     let mut out = Vec::new();
     let get = |s: Scene| images.iter().find(|(k, _)| *k == s).map(|(_, i)| i);
@@ -300,6 +322,19 @@ fn verify(images: &[(Scene, Image)], count: Option<u32>) -> Vec<(bool, String)> 
             format!("GpuInstances::count(&buf, 4): 4 quadrantes verdes {green}, centro {center:?} (5ª instância não desenhada)"),
         ));
     }
+    if let Some(img) = get(Scene::Blend) {
+        // 0,5 vermelho + 0,5 verde (linear) → ≈ 188 em sRGB nos dois canais.
+        let c = srgb(img, SMALL / 2, SMALL / 2);
+        let corner = srgb(img, 1, 1);
+        let half = |v: u8| (170..=205).contains(&v);
+        let ok = half(c[0]) && half(c[1]) && c[2] < 20 && corner[..3] == [0, 0, 0];
+        out.push((
+            ok,
+            format!(
+                "InstanceBlend::Alpha (vermelha 50% sobre verde): centro {c:?}, canto {corner:?}"
+            ),
+        ));
+    }
     if let Some(img) = get(Scene::Custom) {
         let c = srgb(img, SMALL / 2, SMALL / 2);
         let corner = srgb(img, 1, 1);
@@ -332,7 +367,7 @@ fn check(
         exit.write(AppExit::Success);
         return;
     }
-    if f < 60 || shots.requested && shots.images.len() < 3 {
+    if f < 60 || shots.requested && shots.images.len() < 4 {
         if f > 2000 {
             println!("FAIL timeout esperando screenshots");
             exit.write(AppExit::error());
@@ -355,11 +390,11 @@ fn check(
         }
         return;
     }
-    // Três imagens prontas.
+    // Quatro imagens prontas.
     let count = mirror.latest().map(|v| v[1]);
     let results = verify(&shots.images, count);
     shots.attempts += 1;
-    let all_ok = results.len() == 3 && results.iter().all(|(ok, _)| *ok);
+    let all_ok = results.len() == 4 && results.iter().all(|(ok, _)| *ok);
     if !all_ok && shots.attempts < 5 {
         // Pipelines podem ainda estar compilando: tenta de novo.
         shots.requested = false;

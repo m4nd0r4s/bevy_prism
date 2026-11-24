@@ -17,3 +17,5 @@ prism_std.workspace = true
 # Os exemplos exibem texturas num `Sprite` (feature `2d` do Bevy).
 [dev-dependencies]
 bevy = { workspace = true, features = ["2d"] }
+# Só o `bench_raw_vs_prism` (referência escrita à mão): `QuerySet` do wgpu para os timestamps.
+prism_bevy_compat.workspace = true

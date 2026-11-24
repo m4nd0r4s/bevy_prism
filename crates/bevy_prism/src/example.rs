@@ -11,6 +11,7 @@
 //! | `PRISM_EXIT_AFTER=N` | sai depois de `N` frames, imprime o tempo de frame e `PASS`/`FAIL` (código de saída ≠ 0 em `FAIL`) |
 //! | `PRISM_SCREENSHOT=arquivo.png` | no frame `N`, salva um screenshot da janela principal antes de sair |
 //! | `PRISM_NO_VSYNC=1` | `PresentMode::AutoNoVsync` (para medir desempenho) |
+//! | `PRISM_GPU_TIMINGS=1` | liga os [`PrismTimings`](prism_compute::PrismTimings) e imprime, na saída, o tempo de GPU médio por frame (soma dos nós do Prism; com os timings ligados, um compute pass por dispatch) |
 //!
 //! ```no_run
 //! use bevy::prelude::*;
@@ -66,6 +67,9 @@ struct Harness {
     frame: u32,
     frame_ms: Vec<f32>,
     screenshot_state: ShotState,
+    /// Soma dos nós do `PrismTimings` em cada frame resolvido (com `PRISM_GPU_TIMINGS=1`).
+    gpu_ms: Vec<f64>,
+    gpu_frame: u64,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -96,7 +100,22 @@ impl Plugin for PrismExamplePlugin {
                 ..default()
             })
             .add_systems(Startup, no_vsync)
-            .add_systems(Last, count_frames);
+            .add_systems(Last, (gpu_timings, count_frames).chain());
+        if std::env::var("PRISM_GPU_TIMINGS").is_ok_and(|v| v == "1") {
+            app.insert_resource(prism_compute::PrismTimingSettings {
+                enabled: true,
+                diagnostics: false,
+            });
+        }
+    }
+}
+
+/// Acumula o tempo de GPU de cada frame resolvido pelos timings do Prism (se ligados).
+fn gpu_timings(timings: Option<Res<prism_compute::PrismTimings>>, mut harness: ResMut<Harness>) {
+    let Some(t) = timings else { return };
+    if t.frames != harness.gpu_frame && !t.nodes.is_empty() {
+        harness.gpu_frame = t.frames;
+        harness.gpu_ms.push(t.total_ms());
     }
 }
 
@@ -147,6 +166,17 @@ fn count_frames(
         "frames: {} | tempo de frame (sem os primeiros 25%): média {:.2} ms ({:.1} fps), p50 {:.2} ms, p95 {:.2} ms",
         h.frame, stats.mean_ms, stats.fps, stats.p50_ms, stats.p95_ms
     );
+    if !h.gpu_ms.is_empty() {
+        let tail = &h.gpu_ms[h.gpu_ms.len() / 4..];
+        let mut v = tail.to_vec();
+        v.sort_by(f64::total_cmp);
+        println!(
+            "GPU (PrismTimings, sem os primeiros 25%): média {:.2} ms, p50 {:.2} ms por frame ({} frames)",
+            tail.iter().sum::<f64>() / tail.len() as f64,
+            v[v.len() / 2],
+            tail.len()
+        );
+    }
     if h.screenshot_state == ShotState::Saved
         && let Some(p) = &h.screenshot
     {

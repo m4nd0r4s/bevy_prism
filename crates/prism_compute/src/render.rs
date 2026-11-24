@@ -283,56 +283,68 @@ fn extract_jobs<K: Kernel>(
     shader: Extract<Option<Res<KernelShader<K>>>>,
     jobs: Extract<Query<JobQuery<K>, Without<Paused>>>,
     feedback: Res<JobFeedback>,
+    existing: Option<ResMut<ExtractedJobs<K>>>,
 ) {
-    let mut out = Vec::new();
-    let Some(shader) = shader.as_ref().and_then(|s| s.handle.clone()) else {
-        commands.insert_resource(ExtractedJobs::<K> {
+    // Custo fixo por kernel registrado (o `prism_std` registra ~20): sem jobs, nada de lock,
+    // nada de comandos; o recurso do frame anterior é reaproveitado (Vec limpo no lugar).
+    let mut existing = existing;
+    let mut out = match existing.as_deref_mut() {
+        Some(ex) => {
+            if jobs.is_empty() && ex.jobs.is_empty() {
+                return;
+            }
+            let mut v = std::mem::take(&mut ex.jobs);
+            v.clear();
+            v
+        }
+        None => Vec::new(),
+    };
+    let shader = shader.as_ref().and_then(|s| s.handle.clone());
+    if let Some(shader) = shader.filter(|_| !jobs.is_empty()) {
+        // O ledger guarda as gerações de `RunOnce` já executadas (u64 globais e únicos; cresce
+        // uma entrada por execução, o que é desprezível).
+        let fb = feedback.lock();
+        for (entity, k, dispatch, plan, sched, runs, policy, gen_, run_once) in &jobs {
+            if !plan.valid || !sched.scheduled {
+                continue;
+            }
+            let Some(runs) = extract_runs(entity, runs, run_once, gen_, &fb) else {
+                continue;
+            };
+            out.push(ExtractedJob {
+                entity,
+                stage: sched.stage,
+                rank: sched.rank,
+                batch: sched.batch,
+                runs,
+                step: ExtractedStep {
+                    name: sched.name.clone(),
+                    cache_key: entity.to_bits(),
+                    shader: shader.clone(),
+                    entry: Cow::Borrowed(K::entry_point()),
+                    resources: k.resources(),
+                    dispatch: dispatch.clone(),
+                    policy: policy.copied().unwrap_or_default(),
+                    variant_key: plan.variant_key,
+                    shader_defs: plan.shader_defs.clone(),
+                    constants: plan.constants.clone(),
+                    workgroup_size: plan.workgroup_size,
+                    auto_swap: true,
+                    swaps_before: Vec::new(),
+                    swaps_after: Vec::new(),
+                    layout: None,
+                    prepare: prepare_unused,
+                },
+            });
+        }
+    }
+    match existing {
+        Some(mut ex) => ex.jobs = out,
+        None => commands.insert_resource(ExtractedJobs::<K> {
             jobs: out,
             _m: PhantomData,
-        });
-        return;
-    };
-    // O ledger guarda as gerações de `RunOnce` já executadas (u64 globais e únicos; cresce uma
-    // entrada por execução, o que é desprezível).
-    let fb = feedback.lock();
-    for (entity, k, dispatch, plan, sched, runs, policy, gen_, run_once) in &jobs {
-        if !plan.valid || !sched.scheduled {
-            continue;
-        }
-        let Some(runs) = extract_runs(entity, runs, run_once, gen_, &fb) else {
-            continue;
-        };
-        out.push(ExtractedJob {
-            entity,
-            stage: sched.stage,
-            rank: sched.rank,
-            batch: sched.batch,
-            runs,
-            step: ExtractedStep {
-                name: sched.name.clone(),
-                cache_key: entity.to_bits(),
-                shader: shader.clone(),
-                entry: Cow::Borrowed(K::entry_point()),
-                resources: k.resources(),
-                dispatch: dispatch.clone(),
-                policy: policy.copied().unwrap_or_default(),
-                variant_key: plan.variant_key,
-                shader_defs: plan.shader_defs.clone(),
-                constants: plan.constants.clone(),
-                workgroup_size: plan.workgroup_size,
-                auto_swap: true,
-                swaps_before: Vec::new(),
-                swaps_after: Vec::new(),
-                layout: None,
-                prepare: prepare_unused,
-            },
-        });
+        }),
     }
-    drop(fb);
-    commands.insert_resource(ExtractedJobs::<K> {
-        jobs: out,
-        _m: PhantomData,
-    });
 }
 
 #[derive(Resource, Default)]
