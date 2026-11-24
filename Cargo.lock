@@ -820,6 +820,7 @@ dependencies = [
  "indexmap",
  "log",
  "nonmax",
+ "rand",
  "serde",
  "slotmap",
  "smallvec",
@@ -4494,6 +4495,7 @@ dependencies = [
  "bevy",
  "naga",
  "wesl",
+ "wgpu",
  "wgpu-naga-bridge",
 ]
 
@@ -4505,8 +4507,10 @@ dependencies = [
  "bytemuck",
  "prism_bevy_compat",
  "prism_gpu",
+ "prism_graph",
  "prism_macros",
  "prism_shader",
+ "prism_test",
 ]
 
 [[package]]
@@ -4528,6 +4532,11 @@ dependencies = [
 [[package]]
 name = "prism_graph"
 version = "0.0.0"
+dependencies = [
+ "bevy",
+ "prism_bevy_compat",
+ "prism_gpu",
+]
 
 [[package]]
 name = "prism_inspector"
@@ -4570,6 +4579,15 @@ version = "0.0.0"
 [[package]]
 name = "prism_test"
 version = "0.0.0"
+dependencies = [
+ "bevy",
+ "bytemuck",
+ "prism_bevy_compat",
+ "prism_compute",
+ "prism_gpu",
+ "prism_macros",
+ "prism_shader",
+]
 
 [[package]]
 name = "prism_vfx"

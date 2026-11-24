@@ -6,4 +6,22 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+# Liga `ScheduleBuildSettings::shuffle_seed` (feature `debug` do Bevy, que liga a do `bevy_ecs`).
+# ⚠️ Recompila o `bevy_ecs` e tudo o que depende dele (o Bevy inteiro) num conjunto separado de
+# artefatos. (Uma dependência direta `bevy_ecs` quebraria os derives do Bevy nesta crate.) Ver
+# `docs/fase-2-design.md`, "Leva 1 — Robustez". Uso: `cargo test -p <crate> --features prism_test/shuffle`.
+shuffle = ["bevy/debug"]
+
 [dependencies]
+bevy.workspace = true
+bytemuck.workspace = true
+prism_bevy_compat.workspace = true
+prism_shader.workspace = true
+prism_gpu.workspace = true
+prism_compute.workspace = true
+prism_macros.workspace = true
+
+[[test]]
+name = "recovery"
+harness = false

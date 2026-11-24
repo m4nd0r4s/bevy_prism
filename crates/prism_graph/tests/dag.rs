@@ -1,0 +1,426 @@
+//! Testes puros (sem GPU) do grafo: arestas, inferência de estágio, ciclos, desempates, lotes,
+//! ambiguidade e DOT.
+
+use bevy::asset::AssetId;
+use bevy::asset::uuid::Uuid;
+use prism_graph::*;
+
+fn buf(n: u128) -> GpuResource {
+    GpuResource::Buffer(AssetId::Uuid {
+        uuid: Uuid::from_u128(n),
+    })
+}
+
+fn img(n: u128) -> GpuResource {
+    GpuResource::Image(AssetId::Uuid {
+        uuid: Uuid::from_u128(n),
+    })
+}
+
+fn d(name: &str, seq: u64) -> GpuNode {
+    GpuNode::new(name, NodeKind::Dispatch).seq(seq)
+}
+
+fn build(nodes: Vec<GpuNode>) -> PrismGraph {
+    PrismGraph::build(nodes, &GraphSettings::default())
+}
+
+fn names(g: &PrismGraph, stage: GpuStage) -> Vec<&str> {
+    g.stage_order(stage)
+        .iter()
+        .map(|&i| g.nodes()[i].name.as_str())
+        .collect()
+}
+
+fn no_errors(g: &PrismGraph) {
+    for d in g.diagnostics() {
+        assert!(!d.is_error(), "erro inesperado:\n{d}");
+    }
+}
+
+#[test]
+fn raw_reorders_spawn_inverted_pair() {
+    let g = build(vec![
+        d("consume", 0).reads(buf(1)),
+        d("produce", 1).writes(buf(1)),
+    ]);
+    no_errors(&g);
+    assert_eq!(names(&g, GpuStage::FrameStart), ["produce", "consume"]);
+    assert_eq!(g.edges().len(), 1);
+    assert_eq!(g.edges()[0].kind, EdgeKind::ReadAfterWrite(buf(1)));
+    let (p, c) = (g.find("produce").unwrap(), g.find("consume").unwrap());
+    assert!(g.depends_on(c, p));
+    assert!(!g.depends_on(p, c));
+    // Dependentes não partilham o pass.
+    assert_ne!(g.plan(p).batch, g.plan(c).batch);
+}
+
+#[test]
+fn chain_through_three_resources() {
+    // c lê B (escrito por b), b lê A (escrito por a); spawn invertido.
+    let g = build(vec![
+        d("c", 0).reads(buf(2)),
+        d("b", 1).reads(buf(1)).writes(buf(2)),
+        d("a", 2).writes(buf(1)),
+    ]);
+    no_errors(&g);
+    assert_eq!(names(&g, GpuStage::FrameStart), ["a", "b", "c"]);
+}
+
+#[test]
+fn ping_pong_keeps_spawn_order_without_cycle() {
+    // Game of life: seed escreve A; step1 lê A, escreve B; step2 lê B, escreve A.
+    let g = build(vec![
+        d("seed", 0).writes(img(1)),
+        d("step1", 1).reads(img(1)).writes(img(2)),
+        d("step2", 2).reads(img(2)).writes(img(1)),
+    ]);
+    no_errors(&g);
+    assert_eq!(names(&g, GpuStage::FrameStart), ["seed", "step1", "step2"]);
+    // seed → step2 tem outro caminho (via step1): não é ambíguo.
+    assert!(g.diagnostics().is_empty(), "{:?}", g.diagnostics());
+}
+
+#[test]
+fn pure_ping_pong_pair_reads_previous_frame() {
+    // a lê X e escreve Y; b lê Y e escreve X. Sem escritor anterior para X, a leitura de `a`
+    // fecharia um ciclo: vira WAR (lê o valor do frame anterior).
+    let g = build(vec![
+        d("a", 0).reads(buf(1)).writes(buf(2)),
+        d("b", 1).reads(buf(2)).writes(buf(1)),
+    ]);
+    no_errors(&g);
+    assert_eq!(names(&g, GpuStage::FrameStart), ["a", "b"]);
+    assert!(
+        g.edges()
+            .iter()
+            .any(|e| e.kind == EdgeKind::WriteAfterRead(buf(1)))
+    );
+}
+
+#[test]
+fn war_reader_between_writers() {
+    let g = build(vec![
+        d("w1", 0).writes(buf(1)),
+        d("r", 1).reads(buf(1)),
+        d("w2", 2).read_writes(buf(1)),
+    ]);
+    no_errors(&g);
+    assert_eq!(names(&g, GpuStage::FrameStart), ["w1", "r", "w2"]);
+    let kinds: Vec<_> = g.edges().iter().map(|e| e.kind.clone()).collect();
+    assert!(kinds.contains(&EdgeKind::ReadAfterWrite(buf(1))));
+    assert!(kinds.contains(&EdgeKind::WriteAfterRead(buf(1))));
+    assert!(kinds.contains(&EdgeKind::WriteAfterWrite(buf(1))));
+}
+
+#[test]
+fn reader_before_all_writers_reads_final_value() {
+    // Reset e Count (GpuOrder) escrevem args; o leitor indireto foi criado antes.
+    let g = build(vec![
+        d("indirect", 0).reads(buf(1)),
+        d("count", 1).read_writes(buf(1)).after("reset"),
+        d("reset", 2).read_writes(buf(1)),
+    ]);
+    no_errors(&g);
+    assert_eq!(
+        names(&g, GpuStage::FrameStart),
+        ["reset", "count", "indirect"]
+    );
+}
+
+#[test]
+fn ties_by_job_order_then_spawn() {
+    let g = build(vec![
+        d("s0", 0),
+        d("s1", 1).order(-1),
+        d("s2", 2),
+        d("s3", 3).order(-1),
+    ]);
+    assert_eq!(names(&g, GpuStage::FrameStart), ["s1", "s3", "s0", "s2"]);
+    // Independentes: um único compute pass.
+    assert_eq!(g.batches(GpuStage::FrameStart).len(), 1);
+}
+
+#[test]
+fn job_order_decides_data_direction() {
+    // Mesmo recurso, spawn consume→produce, JobOrder põe produce antes: RAW normal.
+    let g = build(vec![
+        d("consume", 0).reads(buf(1)).order(1),
+        d("produce", 1).writes(buf(1)).order(-1),
+    ]);
+    assert_eq!(names(&g, GpuStage::FrameStart), ["produce", "consume"]);
+}
+
+#[test]
+fn input_order_does_not_change_plan() {
+    // "Shuffle" da entrada: a ordem calculada não depende da ordem dos nós no vetor.
+    let base = vec![
+        d("c", 0).reads(buf(2)),
+        d("b", 1).reads(buf(1)).writes(buf(2)),
+        d("a", 2).writes(buf(1)),
+        d("x", 3).writes(buf(9)),
+        d("y", 4).reads(buf(9)).order(-5),
+    ];
+    let expected = names(&build(base.clone()), GpuStage::FrameStart)
+        .into_iter()
+        .map(String::from)
+        .collect::<Vec<_>>();
+    let perms: [[usize; 5]; 4] = [
+        [4, 3, 2, 1, 0],
+        [2, 0, 4, 1, 3],
+        [1, 4, 0, 3, 2],
+        [3, 1, 2, 4, 0],
+    ];
+    for p in perms {
+        let nodes: Vec<GpuNode> = p.iter().map(|&i| base[i].clone()).collect();
+        let g = build(nodes);
+        assert_eq!(
+            names(&g, GpuStage::FrameStart),
+            expected,
+            "permutação {p:?}"
+        );
+    }
+    // `y` prefere rodar cedo (JobOrder -5), mas depende de `x`, que empata com `a` pela ordem de
+    // spawn.
+    assert_eq!(expected, ["a", "b", "c", "x", "y"]);
+}
+
+#[test]
+fn gpu_order_cycle_reports_full_path() {
+    let g = build(vec![
+        d("a", 0).label("A").before("B"),
+        d("b", 1).label("B").before("C"),
+        d("c", 2).label("C").before("A"),
+    ]);
+    assert!(g.has_errors());
+    let e = g
+        .diagnostics()
+        .iter()
+        .find(|d| d.code == GPU_CYCLE)
+        .expect("ciclo");
+    assert_eq!(e.path, ["c", "a", "b", "c"]);
+    let text = e.to_string();
+    assert!(text.starts_with("error[prism::gpu_cycle]"), "{text}");
+    assert!(text.contains("--> caminho: c → a → b → c"), "{text}");
+    assert!(text.contains("GpuOrder \"B\""), "{text}");
+    // Mesmo assim, há um plano (a restrição que fecha o ciclo é ignorada).
+    assert_eq!(names(&g, GpuStage::FrameStart), ["a", "b", "c"]);
+}
+
+#[test]
+fn gpu_order_against_explicit_stage_is_cycle() {
+    let g = build(vec![
+        d("late", 0).stage(GpuStage::FrameEnd).before("early"),
+        d("early", 1).stage(GpuStage::FrameStart),
+    ]);
+    let e = g
+        .diagnostics()
+        .iter()
+        .find(|d| d.code == GPU_CYCLE)
+        .expect("ciclo");
+    let text = e.to_string();
+    assert!(text.contains("‹início de BeforePrepass›"), "{text}");
+    assert!(text.contains("early"), "{text}");
+    assert_eq!(names(&g, GpuStage::FrameStart), ["early"]);
+    assert_eq!(names(&g, GpuStage::FrameEnd), ["late"]);
+}
+
+#[test]
+fn cross_frame_read_with_explicit_stages() {
+    // Escritor no FrameEnd, leitor no FrameStart: lê o frame anterior, sem aresta e sem erro.
+    let g = build(vec![
+        d("w", 0).stage(GpuStage::FrameEnd).writes(buf(1)),
+        d("r", 1).stage(GpuStage::FrameStart).reads(buf(1)),
+    ]);
+    no_errors(&g);
+    assert!(g.edges().is_empty());
+}
+
+#[test]
+fn stage_inference() {
+    // Global sem estágio alimentando um consumidor no FrameEnd → FrameEnd.
+    let g = build(vec![
+        d("p", 0).writes(buf(1)),
+        d("c", 1).stage(GpuStage::FrameEnd).reads(buf(1)),
+    ]);
+    let p = g.find("p").unwrap();
+    assert_eq!(g.plan(p).stage, GpuStage::FrameEnd);
+    assert!(g.plan(p).inferred);
+    assert_eq!(names(&g, GpuStage::FrameEnd), ["p", "c"]);
+
+    // Global alimentando um consumidor por câmera → FrameStart (o último estágio global antes).
+    let g = build(vec![
+        d("p", 0).writes(buf(1)),
+        GpuNode::new("material", NodeKind::Consumer)
+            .stage(GpuStage::BeforePrepass)
+            .reads(buf(1)),
+    ]);
+    assert_eq!(g.plan(g.find("p").unwrap()).stage, GpuStage::FrameStart);
+    // Consumidores não são executados.
+    assert!(g.stage_order(GpuStage::BeforePrepass).is_empty());
+
+    // Por câmera alimentando um consumidor no PostProcess → PostProcess; cadeia propaga.
+    let g = build(vec![
+        d("pre", 0).scope(Scope::PerView).writes(buf(2)),
+        d("p", 1).scope(Scope::PerView).reads(buf(2)).writes(buf(1)),
+        GpuNode::new("post", NodeKind::Consumer)
+            .stage(GpuStage::PostProcess)
+            .reads(buf(1)),
+    ]);
+    assert_eq!(g.plan(g.find("p").unwrap()).stage, GpuStage::PostProcess);
+    assert_eq!(g.plan(g.find("pre").unwrap()).stage, GpuStage::PostProcess);
+    assert_eq!(names(&g, GpuStage::PostProcess), ["pre", "p"]);
+
+    // Sem consumidor: Global → FrameStart; PerView → o primeiro por câmera ≥ min_stage.
+    let g = build(vec![
+        d("g", 0),
+        d("v", 1).scope(Scope::PerView),
+        d("depth", 2)
+            .scope(Scope::PerView)
+            .min_stage(GpuStage::AfterPrepass),
+    ]);
+    assert_eq!(g.plan(0).stage, GpuStage::FrameStart);
+    assert_eq!(g.plan(1).stage, GpuStage::BeforePrepass);
+    assert_eq!(g.plan(2).stage, GpuStage::AfterPrepass);
+
+    // Lê o que um nó do AfterMainPass escreveu: o próximo global possível é FrameEnd.
+    let g = build(vec![
+        d("r", 0).reads(buf(1)),
+        d("w", 1).stage(GpuStage::AfterMainPass).writes(buf(1)),
+    ]);
+    assert_eq!(g.plan(0).stage, GpuStage::FrameEnd);
+}
+
+#[test]
+fn per_view_node_in_global_stage_is_error() {
+    let g = build(vec![
+        d("v", 0).scope(Scope::PerView).stage(GpuStage::FrameStart),
+    ]);
+    assert!(
+        g.diagnostics()
+            .iter()
+            .any(|d| d.code == GPU_STAGE && d.is_error())
+    );
+}
+
+#[test]
+fn batching() {
+    let g = build(vec![
+        d("a", 0).writes(buf(1)),
+        d("b", 1).writes(buf(2)),
+        d("c", 2).reads(buf(1)),
+        GpuNode::new("sys", NodeKind::RenderSystem)
+            .seq(3)
+            .reads(buf(2)),
+        d("e", 4).writes(buf(5)),
+        d("f", 5).writes(buf(6)),
+    ]);
+    no_errors(&g);
+    let batches: Vec<Vec<&str>> = g
+        .batches(GpuStage::FrameStart)
+        .into_iter()
+        .map(|b| b.iter().map(|&i| g.nodes()[i].name.as_str()).collect())
+        .collect();
+    assert_eq!(
+        batches,
+        vec![vec!["a", "b"], vec!["c"], vec!["sys"], vec!["e", "f"]]
+    );
+
+    let g = PrismGraph::build(
+        vec![d("a", 0), d("b", 1)],
+        &GraphSettings {
+            batching: false,
+            ..Default::default()
+        },
+    );
+    assert_eq!(g.batches(GpuStage::FrameStart).len(), 2);
+}
+
+#[test]
+fn ambiguity() {
+    let nodes = vec![d("clear", 0).writes(img(1)), d("draw", 1).writes(img(1))];
+    let g = build(nodes.clone());
+    let w = g
+        .diagnostics()
+        .iter()
+        .find(|d| d.code == GPU_AMBIGUITY)
+        .expect("ambiguidade");
+    assert!(!w.is_error());
+    assert!(w.to_string().starts_with("warning[prism::gpu_ambiguity]"));
+    assert_eq!(names(&g, GpuStage::FrameStart), ["clear", "draw"]);
+
+    let deny = PrismGraph::build(
+        nodes.clone(),
+        &GraphSettings {
+            ambiguity: AmbiguityPolicy::Deny,
+            ..Default::default()
+        },
+    );
+    assert!(deny.has_errors());
+    let ignore = PrismGraph::build(
+        nodes,
+        &GraphSettings {
+            ambiguity: AmbiguityPolicy::Ignore,
+            ..Default::default()
+        },
+    );
+    assert!(ignore.diagnostics().is_empty());
+
+    // JobOrder diferente, GpuOrder ou acumulação (read_write) não são ambíguos.
+    for g in [
+        build(vec![
+            d("clear", 0).writes(img(1)).order(-1),
+            d("draw", 1).writes(img(1)),
+        ]),
+        build(vec![
+            d("clear", 0).writes(img(1)),
+            d("draw", 1).writes(img(1)).after("clear"),
+        ]),
+        build(vec![
+            d("acc1", 0).read_writes(buf(1)),
+            d("acc2", 1).read_writes(buf(1)),
+        ]),
+    ] {
+        assert!(g.diagnostics().is_empty(), "{:?}", g.diagnostics());
+    }
+}
+
+#[test]
+fn unknown_label_suggests() {
+    let g = build(vec![
+        d("reset", 0).label("reset"),
+        d("count", 1).after("rest"),
+    ]);
+    let w = g
+        .diagnostics()
+        .iter()
+        .find(|d| d.code == GPU_UNKNOWN_LABEL)
+        .expect("rótulo");
+    assert!(w.to_string().contains("você quis dizer \"reset\""), "{w}");
+}
+
+#[test]
+fn dot_dump() {
+    let g = build(vec![
+        d("consume", 0).reads(buf(1)),
+        d("produce", 1).writes(buf(1)),
+        d("late", 2).stage(GpuStage::FrameEnd),
+    ]);
+    let dot = g.to_dot();
+    assert!(dot.starts_with("digraph prism {"), "{dot}");
+    assert!(dot.contains("subgraph cluster_0"), "{dot}");
+    assert!(dot.contains("label=\"FrameStart\""), "{dot}");
+    assert!(dot.contains("subgraph cluster_5"), "{dot}");
+    assert!(dot.contains("n1 -> n0 [label=\"RAW buf:"), "{dot}");
+    assert!(dot.contains("produce\\n#0 lote 0 (inferido)"), "{dot}");
+    assert!(dot.trim_end().ends_with('}'));
+}
+
+#[test]
+fn access_union_and_short_names() {
+    assert_eq!(Access::Read.union(Access::Write), Access::ReadWrite);
+    assert_eq!(Access::Write.union(Access::Write), Access::Write);
+    assert_eq!(Access::Read.union(Access::Read), Access::Read);
+    let r = GpuResource::Buffer(AssetId::default());
+    assert!(r.short_name().starts_with("buf"), "{}", r.short_name());
+}

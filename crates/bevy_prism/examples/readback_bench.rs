@@ -5,7 +5,8 @@
 //!   PRISM_READBACK=1 PRISM_NO_VSYNC=1 PRISM_EXIT_AFTER=2000 cargo run --release -p bevy_prism --example readback_bench
 //!
 //! Com `PRISM_HEADLESS=1`, roda sem janela e sem limite de frames (mede o custo real, sem o
-//! ritmo do compositor). Resultados em `docs/perf/readback.md`.
+//! ritmo do compositor). `PRISM_READBACK_BACKEND=bevy` usa o `Readback` do Bevy em vez do
+//! readback próprio do Prism. Resultados em `docs/perf/readback.md`.
 use std::time::Duration;
 
 use bevy::app::ScheduleRunnerPlugin;
@@ -28,6 +29,9 @@ struct Fill {
 
 fn main() {
     let mut app = App::new();
+    if std::env::var("PRISM_READBACK_BACKEND").is_ok_and(|v| v == "bevy") {
+        app.insert_resource(bevy_prism::gpu::ReadbackBackend::Bevy);
+    }
     if std::env::var("PRISM_HEADLESS").is_ok_and(|v| v == "1") {
         let window = WindowPlugin {
             primary_window: None,

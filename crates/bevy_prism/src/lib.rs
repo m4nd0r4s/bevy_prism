@@ -33,6 +33,9 @@ extern crate self as bevy_prism;
 use bevy::app::{PluginGroup, PluginGroupBuilder};
 
 pub mod example;
+mod headless;
+
+pub use headless::PrismHeadlessPlugin;
 
 pub use prism_compute as compute;
 pub use prism_gpu as gpu;
@@ -66,7 +69,7 @@ impl PluginGroup for PrismPlugins {
 
 /// API de uso de todas as crates do Prism.
 pub mod prelude {
-    pub use crate::PrismPlugins;
+    pub use crate::{PrismHeadlessPlugin, PrismPlugins};
     pub use prism_compute::prelude::*;
     pub use prism_gpu::prelude::*;
     pub use prism_gpu::{GpuTexture, GpuType, GpuTypeAppExt};

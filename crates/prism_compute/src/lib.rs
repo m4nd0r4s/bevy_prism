@@ -61,29 +61,51 @@
 // Como no `prism_shader`: `ShaderDiagnostic` é o tipo de erro do contrato; caminhos frios.
 #![allow(clippy::result_large_err)]
 
+mod graph;
+mod indirect;
 mod job;
 mod kernel;
 mod plugin;
+mod recovery;
 mod render;
+mod render_system;
+mod timing;
 
+pub use indirect::{
+    DispatchIndirectArgs, DrawIndexedIndirectArgs, DrawIndirectArgs, IndirectAssetsExt,
+};
 pub use job::{
     AsImageHandle, Dispatch, GpuStage, JobOrder, JobSeq, JobStatus, Paused, PipelinePolicy,
-    RunEvery, RunOnce, workgroup_count,
+    RunEvery, RunOnce, fold_workgroups, workgroup_count,
 };
 pub use kernel::{
     Access, KERNEL_BIND_GROUP, Kernel, KernelBinding, KernelBindingKind, KernelImage,
-    KernelResource, ValidatedVariant, bind_group_layout, generate_module_source,
-    parse_storage_format, storage_format_name, validate_kernel,
+    KernelResource, VIEW_BIND_GROUP, ValidatedVariant, ViewBinding, ViewResource,
+    bind_group_layout, generate_module_source, kernel_accesses, parse_storage_format,
+    storage_format_name, validate_kernel, view_bind_group_layout,
 };
 pub use plugin::{KernelAppExt, PrismComputePlugin, PrismComputeSystems};
+pub use prism_graph::{
+    AmbiguityPolicy, GpuConsumer, GpuLabel, GpuOrder, GpuResource, GraphDiagnostic, GraphSettings,
+    PrismGraph, Scope,
+};
 pub use prism_macros::Kernel;
+pub use recovery::{RerunOnRecovery, init_kernel_render_resources};
 pub use render::PrismRenderSystems;
+pub use render_system::{
+    IntoPrismRenderSystem, PrismRenderSystem, PrismRenderSystemAppExt, PrismResources,
+    RenderSystemDesc, RenderSystemRegistry,
+};
+pub use timing::{NodeTiming, PrismTimingSettings, PrismTimings};
 
 /// API de uso do `prism_compute`.
 pub mod prelude {
     pub use crate::{
-        Dispatch, GpuStage, JobOrder, JobStatus, Kernel, KernelAppExt, Paused, PipelinePolicy,
-        PrismComputePlugin, RunEvery, RunOnce,
+        Dispatch, DispatchIndirectArgs, DrawIndirectArgs, GpuConsumer, GpuLabel, GpuOrder,
+        GpuStage, IndirectAssetsExt, IntoPrismRenderSystem, JobOrder, JobStatus, Kernel,
+        KernelAppExt, Paused, PipelinePolicy, PrismComputePlugin, PrismGraph,
+        PrismRenderSystemAppExt, PrismResources, PrismTimingSettings, PrismTimings,
+        RerunOnRecovery, RunEvery, RunOnce, ViewBinding,
     };
 }
 

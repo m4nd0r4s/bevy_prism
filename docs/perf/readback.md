@@ -59,3 +59,20 @@ Com janela, o tempo de frame é dominado pelo ritmo de apresentação do macOS (
 | `boids` (100k, 4 passos) | 8.35 ms (120 fps) / 8.61 ms | 6.40 / 4.69 / 14.22 ms (156 fps) |
 
 Os dois ficam no limite do display com vsync, bem acima da meta de 60 fps. Sem vsync, valem as mesmas ressalvas do compositor descritas acima.
+
+## Fase 2: readback próprio do Prism vs `Readback` do Bevy (bead RBREC)
+
+**Medido em:** 2026-11-24, mesma máquina, release, `PRISM_HEADLESS=1`, 6000 frames, 11 rodadas intercaladas (sem readback / Prism / Bevy). A máquina estava **muito carregada** (load average ~20, outros builds), então as rodadas com p95 > 2 ms foram descartadas como contaminadas.
+
+```sh
+PRISM_HEADLESS=1 PRISM_READBACK=1 PRISM_EXIT_AFTER=6000 target/release/examples/readback_bench                                  # Prism (padrão)
+PRISM_HEADLESS=1 PRISM_READBACK=1 PRISM_READBACK_BACKEND=bevy PRISM_EXIT_AFTER=6000 target/release/examples/readback_bench     # Bevy
+```
+
+| Variante | p50 nas rodadas limpas (ms) | Mediana p50 | Custo do readback |
+|---|---|---|---|
+| sem readback | 1.08, 1.16, 1.14, 1.05, 1.09 | **1.09** | — |
+| Prism (ring próprio) | 1.19, 1.18, 1.24, 1.22, 1.20 | **1.20** | ≈ 0,11 ms/frame |
+| Bevy (`Readback`) | 1.58, 1.65, 1.40, 1.50, 1.54, 1.54 | **1.54** | ≈ 0,45 ms/frame |
+
+O caminho do Prism custa cerca de um quarto do caminho do Bevy: reaproveita os stagings e o `Vec` do `CpuMirror`, e faz uma cópia a menos. Também é o único que sobrevive a um recover. Por isso é o padrão. Com o Prism, a idade dos dados no fim do bench passou de `frames − 3` para `frames − 2`. Repetir numa máquina ociosa.

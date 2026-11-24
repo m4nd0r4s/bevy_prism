@@ -9,3 +9,7 @@ pub use bevy::render::gpu_readback::{Readback, ReadbackComplete, ReadbackOnce};
 /// sem ele, 1 frame.
 #[cfg(not(target_arch = "wasm32"))]
 pub use bevy::render::pipelined_rendering::PipelinedRenderingPlugin;
+
+/// O main world, acessível (mutável) a partir do `ExtractSchedule`. O readback próprio do Prism
+/// entrega os dados ao main world por aqui, como o `sync_readbacks` do Bevy.
+pub use bevy::render::MainWorld;

@@ -86,14 +86,21 @@
 extern crate self as prism_gpu;
 
 mod buffer;
+pub mod capabilities;
 pub mod layout;
 mod readback;
+pub mod recovery;
 mod register;
 mod types;
 
 pub use buffer::{GpuAssets, GpuBuffer, GpuBufferDesc, GpuTexture};
+pub use capabilities::{ComputeDisabled, ComputeFallback, GpuCapabilities};
 pub use prism_macros::{GpuType, gpu_type};
-pub use readback::{CpuMirror, GpuRead, GpuReadbackCommandsExt, ReadbackBuilder, ReadbackLatency};
+pub use readback::{
+    CpuMirror, GpuRead, GpuReadbackCommandsExt, READBACK_RING_SLOTS, ReadbackBackend,
+    ReadbackBuilder, ReadbackLatency,
+};
+pub use recovery::{GpuDeviceGeneration, GpuRecoverySettings, GpuRecoveryState, GpuStateLost};
 pub use register::{GpuTypeAppExt, GpuTypeModules};
 pub use types::{GpuEnum, GpuLayout, GpuType};
 
@@ -105,9 +112,9 @@ use bevy::prelude::*;
 /// Tudo o que é preciso para usar o `prism_gpu`.
 pub mod prelude {
     pub use crate::{
-        CpuMirror, GpuAssets, GpuBuffer, GpuBufferDesc, GpuEnum, GpuLayout, GpuRead,
-        GpuReadbackCommandsExt, GpuTexture, GpuType, GpuTypeAppExt, PrismGpuPlugin, TextureFormat,
-        gpu_type,
+        ComputeFallback, CpuMirror, GpuAssets, GpuBuffer, GpuBufferDesc, GpuCapabilities, GpuEnum,
+        GpuLayout, GpuRead, GpuReadbackCommandsExt, GpuStateLost, GpuTexture, GpuType,
+        GpuTypeAppExt, PrismGpuPlugin, TextureFormat, gpu_type,
     };
 }
 
@@ -120,21 +127,32 @@ pub mod __private {
 
 /// Plugin dos recursos de GPU do Prism.
 ///
-/// Inicializa [`GpuTypeModules`] e [`ReadbackLatency`] (2 frames com pipelined rendering, 1 sem).
+/// - [`GpuTypeModules`] (módulos WESL dos `GpuType`);
+/// - readback ([`ReadbackBackend`], [`ReadbackLatency`]; caminho próprio tolerante a recovery);
+/// - [`recovery`]: wrapper do `RenderErrorHandler`, [`GpuStateLost`], `poll` por frame;
+/// - [`capabilities`]: [`GpuCapabilities`] e a política [`ComputeFallback`].
 pub struct PrismGpuPlugin;
 
 impl Plugin for PrismGpuPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<GpuTypeModules>()
             .init_resource::<ReadbackLatency>();
+        readback::build(app);
+        recovery::build(app);
+        capabilities::build(app);
     }
 
     fn finish(&self, app: &mut App) {
-        #[cfg(not(target_arch = "wasm32"))]
-        let pipelined =
-            app.is_plugin_added::<prism_bevy_compat::readback::PipelinedRenderingPlugin>();
-        #[cfg(target_arch = "wasm32")]
-        let pipelined = false;
-        app.insert_resource(ReadbackLatency(if pipelined { 2 } else { 1 }));
+        // Estimativa inicial; o caminho do Prism substitui-a pela idade medida.
+        let bevy_backend = app
+            .world()
+            .get_resource::<ReadbackBackend>()
+            .is_some_and(|b| *b == ReadbackBackend::Bevy);
+        // Medido (tests/readback_latency.rs do prism_test): o caminho do Bevy entrega com 3
+        // frames de idade com e sem pipelined rendering; o do Prism, 2 (3 se a GPU atrasa).
+        let estimate = if bevy_backend { 3 } else { 2 };
+        app.insert_resource(ReadbackLatency(estimate));
+        recovery::finish(app);
+        capabilities::finish(app);
     }
 }

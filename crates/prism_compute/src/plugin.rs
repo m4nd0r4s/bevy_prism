@@ -16,9 +16,17 @@ use prism_shader::{
     ShaderWatch, WatchStatus, check_watched_shaders,
 };
 
-use crate::job::{JobSeq, JobStatus, Paused, RunOnce};
-use crate::kernel::{Kernel, KernelBinding, ValidatedVariant, validate_kernel};
+use prism_graph::{Access, GpuAccesses, GpuResource, GpuStage, GraphSettings, PrismGraph, Scope};
+
+use crate::graph::{JobSchedule, RenderSystemSchedule, build_graph};
+use crate::job::{Dispatch, JobSeq, JobStatus, Paused, RunOnce};
+use crate::kernel::{
+    Kernel, KernelBinding, KernelBindingKind, ValidatedVariant, ViewResource, kernel_accesses,
+    validate_kernel,
+};
 use crate::render;
+use crate::render_system::RenderSystemRegistry;
+use crate::timing::{PrismTimings, TimingShared, apply_timings};
 
 /// Conjuntos de sistemas do compute no main world.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
@@ -27,6 +35,9 @@ pub enum PrismComputeSystems {
     ApplyFeedback,
     /// `PostUpdate` (depois do `check_watched_shaders`): valida variantes e planeja os jobs.
     Plan,
+    /// `PostUpdate`, depois do [`Self::Plan`]: monta o `PrismGraph` do frame (estágio, ordem e
+    /// lote de cada nó).
+    Graph,
 }
 
 /// Plugin do compute do Prism: executores por estágio (tabela da fase-0 §3.2) com arestas
@@ -46,18 +57,31 @@ impl Plugin for PrismComputePlugin {
             app.add_plugins(PrismGpuPlugin);
         }
         let feedback = JobFeedback::default();
+        let timing = TimingShared::default();
         app.insert_resource(feedback.clone())
+            .insert_resource(timing.clone())
+            .init_resource::<GraphSettings>()
+            .init_resource::<PrismGraph>()
+            .init_resource::<PrismTimings>()
+            .init_resource::<RenderSystemRegistry>()
+            .init_resource::<RenderSystemSchedule>()
             .configure_sets(
                 PostUpdate,
-                PrismComputeSystems::Plan.after(check_watched_shaders),
+                (
+                    PrismComputeSystems::Plan.after(check_watched_shaders),
+                    PrismComputeSystems::Graph.after(PrismComputeSystems::Plan),
+                ),
             )
             .add_systems(
                 PreUpdate,
-                apply_feedback.in_set(PrismComputeSystems::ApplyFeedback),
+                (apply_feedback, apply_timings).in_set(PrismComputeSystems::ApplyFeedback),
             )
-            .add_observer(on_run_once_insert);
+            .add_systems(PostUpdate, build_graph.in_set(PrismComputeSystems::Graph))
+            .add_observer(on_run_once_insert)
+            .add_plugins(crate::recovery::plugin);
+        crate::indirect::register(app);
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
-            render::build_render_app(render_app, feedback);
+            render::build_render_app(render_app, feedback, timing);
         }
     }
 }
@@ -83,7 +107,9 @@ impl KernelAppExt for App {
         }
         self.register_required_components::<K, JobStatus>()
             .register_required_components::<K, JobPlan>()
-            .register_required_components::<K, JobSeq>();
+            .register_required_components::<K, JobSeq>()
+            .register_required_components::<K, JobSchedule>()
+            .register_required_components::<K, GpuAccesses>();
 
         let has_shaders = self.world().contains_resource::<Assets<Shader>>();
         if has_shaders {
@@ -270,19 +296,67 @@ fn update_variant<K: Kernel>(
     }
 }
 
+type JobPlanQuery<'a, K> = (
+    &'a K,
+    &'a Dispatch,
+    Option<&'a GpuStage>,
+    &'a mut GpuAccesses,
+    &'a mut JobPlan,
+    &'a mut JobStatus,
+);
+
 /// Valida cada variante usada (uma vez por frame) e calcula o [`JobPlan`] de cada job.
 fn plan_jobs<K: Kernel>(
     shader: Res<KernelShader<K>>,
     mut state: ResMut<KernelState<K>>,
     mut watch: ResMut<ShaderWatch>,
     mut errors: MessageWriter<ShaderError>,
-    mut jobs: Query<(&K, &mut JobPlan, &mut JobStatus)>,
+    mut jobs: Query<JobPlanQuery<K>>,
 ) {
     let Some(handle) = &shader.handle else { return };
     let state = &mut *state;
     state.frame += 1;
     let frame = state.frame;
-    for (k, mut plan, mut status) in &mut jobs {
+    let has_view = state.bindings.iter().any(KernelBinding::is_view);
+    let needs_prepass = state.bindings.iter().any(|b| {
+        matches!(
+            b.kind,
+            KernelBindingKind::View(ViewResource::Depth | ViewResource::Normal)
+        )
+    });
+    for (k, dispatch, stage, mut accesses, mut plan, mut status) in &mut jobs {
+        // Acessos para o grafo.
+        let mut acc = kernel_accesses(&state.bindings, &k.resources());
+        if let Dispatch::Indirect { buffer, .. } = dispatch {
+            acc.push((GpuResource::Buffer(buffer.id()), Access::Read));
+        }
+        accesses.set_if_neq(GpuAccesses {
+            accesses: acc,
+            scope: if has_view {
+                Scope::PerView
+            } else {
+                Scope::Global
+            },
+            min_stage: needs_prepass.then_some(GpuStage::AfterPrepass),
+            kind_name: K::NAME,
+        });
+        if has_view && stage.is_some_and(|s| !s.is_per_view()) {
+            let msg = format!(
+                "o kernel `{}` usa #[view], mas o job está num estágio global ({:?}); use um \
+                 estágio por câmera",
+                K::NAME,
+                stage.copied().unwrap_or_default()
+            );
+            if !matches!(&*status, JobStatus::Error(m) if *m == msg) {
+                error!("{msg}");
+            }
+            status.set_if_neq(JobStatus::Error(msg));
+            plan.set_if_neq(JobPlan {
+                main_error: true,
+                ..default()
+            });
+            continue;
+        }
         let key = k.variant_key();
         let v = state.variants.entry(key).or_insert_with(|| {
             let defs = k.shader_defs();

@@ -13,7 +13,16 @@ prism_bevy_compat.workspace = true
 prism_shader.workspace = true
 prism_gpu.workspace = true
 prism_macros.workspace = true
+prism_graph.workspace = true
+
+# Testes com `#[prism_test]` (dependência de desenvolvimento cíclica, permitida pelo Cargo).
+[dev-dependencies]
+prism_test = { path = "../prism_test" }
 
 [[test]]
 name = "gpu_kernels"
+harness = false
+
+[[test]]
+name = "gpu_graph"
 harness = false

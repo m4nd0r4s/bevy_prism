@@ -25,3 +25,12 @@ pub use bevy::render::storage::{GpuShaderBuffer, ShaderBuffer, ShaderBufferData}
 pub use bevy::render::texture::GpuImage;
 pub use bevy::render::view::ViewUniformOffset;
 pub use bevy::render::{GpuResourceAppExt, init_gpu_resource};
+
+// Fase 2 (grafo, bindings por view, timings).
+pub use bevy::core_pipeline::prepass::ViewPrepassTextures;
+pub use bevy::render::renderer::CurrentView;
+pub use bevy::render::view::{ViewUniform, ViewUniforms};
+/// Tipos do wgpu sem reexport no Bevy (timestamp queries).
+pub mod wgpu_extra {
+    pub use wgpu::{ComputePassTimestampWrites, QuerySet, QuerySetDescriptor, QueryType};
+}

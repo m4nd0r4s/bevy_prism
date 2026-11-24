@@ -155,6 +155,8 @@ enum FieldKind {
         d3: bool,
     },
     Variant,
+    /// `#[view]`/`#[view(uniform|depth|normal)]`: recurso da câmera em `@group(1)`.
+    View(&'static str),
 }
 
 /// Lê `read`/`write`/`read_write` e flags de um atributo de campo.
@@ -170,6 +172,8 @@ fn parse_field(attr: &Attribute) -> syn::Result<Option<FieldKind>> {
         "texture"
     } else if p.is_ident("variant") {
         "variant"
+    } else if p.is_ident("view") {
+        "view"
     } else {
         return Ok(None);
     };
@@ -178,6 +182,7 @@ fn parse_field(attr: &Attribute) -> syn::Result<Option<FieldKind>> {
     let mut format: Option<String> = None;
     let mut d3 = false;
     let mut sampler = false;
+    let mut view = "Uniform";
     if matches!(attr.meta, syn::Meta::List(_)) {
         attr.parse_nested_meta(|m| {
             let id = m
@@ -219,6 +224,9 @@ fn parse_field(attr: &Attribute) -> syn::Result<Option<FieldKind>> {
                     }
                 }
                 ("texture", "sampler") => sampler = true,
+                ("view", "uniform") => view = "Uniform",
+                ("view", "depth") => view = "Depth",
+                ("view", "normal") => view = "Normal",
                 _ => {
                     return Err(m.error(format!(
                         "Kernel: argumento desconhecido em #[{name}(..)] (veja a documentação de \
@@ -257,6 +265,7 @@ fn parse_field(attr: &Attribute) -> syn::Result<Option<FieldKind>> {
             d3,
         },
         "texture" => FieldKind::Texture { sampler, d3 },
+        "view" => FieldKind::View(view),
         _ => FieldKind::Variant,
     }))
 }
@@ -358,6 +367,8 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
     let mut registers = Vec::new();
     let mut asserts = Vec::new();
     let mut slot: u32 = 0;
+    let mut view_slot: u32 = 0;
+    let mut view_fields = Vec::new();
 
     for f in fields {
         let fname = f.ident.as_ref().expect("campos nomeados");
@@ -372,7 +383,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
             return Err(syn::Error::new(
                 f.span(),
                 "Kernel: um campo só pode ter uma anotação (storage, uniform, storage_texture, \
-                 texture ou variant)",
+                 texture, view ou variant)",
             ));
         }
         let Some(kind) = kinds.pop() else { continue };
@@ -437,6 +448,14 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                     slot += 1;
                 }
             }
+            FieldKind::View(res) => {
+                let res = syn::Ident::new(res, Span::call_site());
+                bindings.push(quote! {
+                    #c::KernelBinding::view(#fname_str, #view_slot, #c::ViewResource::#res, #rust_ty, #loc)
+                });
+                view_slot += 1;
+                view_fields.push(fname.clone());
+            }
             FieldKind::Variant => {
                 let def = fname_str.to_ascii_uppercase();
                 variants.push(quote! {
@@ -479,6 +498,8 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
             }
 
             fn resources(&self) -> ::std::vec::Vec<#c::KernelResource> {
+                // Campos `#[view]` são marcadores (o recurso vem da câmera).
+                #(let _ = &self.#view_fields;)*
                 ::std::vec![#(#resources),*]
             }
 

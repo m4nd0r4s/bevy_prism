@@ -13,33 +13,53 @@ use bevy::image::Image;
 use bevy::shader::ShaderRef;
 use prism_bevy_compat::render::binding_types::{
     sampler, storage_buffer_read_only_sized, storage_buffer_sized, texture_2d, texture_3d,
-    texture_storage_2d, texture_storage_3d, uniform_buffer_sized,
+    texture_depth_2d, texture_storage_2d, texture_storage_3d, uniform_buffer, uniform_buffer_sized,
 };
 use prism_bevy_compat::render::render_resource::{SamplerBindingType, TextureSampleType};
 use prism_bevy_compat::render::{
     BindGroupLayoutDescriptor, BindGroupLayoutEntry, ShaderBuffer, ShaderStages,
-    StorageTextureAccess, TextureFormat,
+    StorageTextureAccess, TextureFormat, ViewUniform,
 };
 use prism_gpu::layout::StructDef;
 use prism_gpu::{GpuTexture, GpuType};
+use prism_graph::GpuResource;
 use prism_shader::{
     BINDING_MISMATCH, BindingInfo, EntryPointInfo, ExpectedBinding, ExpectedKind, OverrideInfo,
     ShaderDefVal, ShaderDiagnostic, ShaderReflection, Stage, StorageAccess, did_you_mean,
     validate_binding,
 };
 
-/// Grupo de bind usado pelos kernels na Fase 1 (o módulo gerado declara tudo em `@group(0)`).
+/// Grupo de bind dos recursos do kernel (`#[storage]`, `#[uniform]`, texturas): `@group(0)`.
 pub const KERNEL_BIND_GROUP: u32 = 0;
 
-/// Acesso declarado num binding de storage.
+pub use prism_graph::Access;
+
+/// Grupo de bind dos bindings por view (`#[view]`): `@group(1)`.
+pub const VIEW_BIND_GROUP: u32 = 1;
+
+/// Marcador para os campos `#[view]` de um kernel (não guarda dados): o recurso vem da câmera
+/// em que o job roda.
+///
+/// | Anotação | WESL gerado (`@group(1)`) |
+/// |---|---|
+/// | `#[view]` ou `#[view(uniform)]` | `var<uniform> nome: View;` (`bevy_render::view::View`) |
+/// | `#[view(depth)]` | `var nome: texture_depth_2d;` (depth do prepass; `DepthPrepass` + `Msaa::Off`) |
+/// | `#[view(normal)]` | `var nome: texture_2d<f32>;` (normais do prepass; `NormalPrepass` + `Msaa::Off`) |
+///
+/// Um kernel com `#[view]` tem escopo por câmera: sem `GpuStage`, vai para `BeforePrepass`
+/// (ou `AfterPrepass` se usa depth/normal). Numa câmera sem a textura pedida o job não roda.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct ViewBinding;
+
+/// Recurso por view de um binding `#[view(..)]`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Access {
-    /// Só leitura (`var<storage, read>` / `texture_storage_*<.., read>`).
-    Read,
-    /// Só escrita (storage buffers viram `read_write`, que é o único acesso de escrita do WGSL).
-    Write,
-    /// Leitura e escrita.
-    ReadWrite,
+pub enum ViewResource {
+    /// A view uniform da câmera (offset dinâmico no buffer `ViewUniforms`).
+    Uniform,
+    /// Depth do prepass (`texture_depth_2d`).
+    Depth,
+    /// Normais do prepass (`texture_2d<f32>`).
+    Normal,
 }
 
 /// Tipo de recurso de um binding de kernel.
@@ -70,6 +90,8 @@ pub enum KernelBindingKind {
     },
     /// Sampler da imagem do campo `#[texture(sampler)]` (filtrável).
     Sampler,
+    /// Recurso da câmera (`#[view(..)]`), em `@group(1)`.
+    View(ViewResource),
 }
 
 /// Um binding declarado em Rust (gerado por `#[derive(Kernel)]`).
@@ -77,7 +99,9 @@ pub enum KernelBindingKind {
 pub struct KernelBinding {
     /// Nome da `var` no módulo gerado (= nome do campo).
     pub name: &'static str,
-    /// `@binding(N)` atribuído pelo Prism (ordem dos campos).
+    /// `@group(N)`: [`KERNEL_BIND_GROUP`] ou, para `#[view]`, [`VIEW_BIND_GROUP`].
+    pub group: u32,
+    /// `@binding(N)` atribuído pelo Prism (ordem dos campos, por grupo).
     pub binding: u32,
     /// Tipo de recurso.
     pub kind: KernelBindingKind,
@@ -109,6 +133,7 @@ impl KernelBinding {
         T::collect_structs(&mut structs);
         Self {
             name,
+            group: KERNEL_BIND_GROUP,
             binding,
             kind: KernelBindingKind::Storage { access, atomic },
             wgsl_type: T::wgsl_type().into_owned(),
@@ -131,6 +156,7 @@ impl KernelBinding {
         T::collect_structs(&mut structs);
         Self {
             name,
+            group: KERNEL_BIND_GROUP,
             binding,
             kind: KernelBindingKind::Uniform,
             wgsl_type: T::wgsl_type().into_owned(),
@@ -200,6 +226,33 @@ impl KernelBinding {
         )
     }
 
+    /// `#[view(uniform|depth|normal)]` (em `@group(1)`).
+    pub fn view(
+        name: &'static str,
+        binding: u32,
+        resource: ViewResource,
+        rust_type: &'static str,
+        rust_location: &'static str,
+    ) -> Self {
+        let mut b = Self::opaque(
+            name,
+            binding,
+            KernelBindingKind::View(resource),
+            rust_type,
+            rust_location,
+        );
+        b.group = VIEW_BIND_GROUP;
+        if resource == ViewResource::Uniform {
+            b.wgsl_type = "View".into();
+        }
+        b
+    }
+
+    /// `true` para `#[view(..)]`.
+    pub fn is_view(&self) -> bool {
+        matches!(self.kind, KernelBindingKind::View(_))
+    }
+
     fn opaque(
         name: &'static str,
         binding: u32,
@@ -209,6 +262,7 @@ impl KernelBinding {
     ) -> Self {
         Self {
             name,
+            group: KERNEL_BIND_GROUP,
             binding,
             kind,
             wgsl_type: String::new(),
@@ -222,7 +276,7 @@ impl KernelBinding {
 
     /// Declaração WESL da `var` (sem imports).
     pub fn wgsl_declaration(&self) -> String {
-        let head = format!("@group({KERNEL_BIND_GROUP}) @binding({})", self.binding);
+        let head = format!("@group({}) @binding({})", self.group, self.binding);
         let n = self.name;
         match &self.kind {
             KernelBindingKind::Storage { access, atomic } => {
@@ -253,6 +307,15 @@ impl KernelBinding {
                 format!("{head} var {n}: texture_{dim}<f32>;")
             }
             KernelBindingKind::Sampler => format!("{head} var {n}: sampler;"),
+            KernelBindingKind::View(ViewResource::Uniform) => {
+                format!("{head} var<uniform> {n}: View;")
+            }
+            KernelBindingKind::View(ViewResource::Depth) => {
+                format!("{head} var {n}: texture_depth_2d;")
+            }
+            KernelBindingKind::View(ViewResource::Normal) => {
+                format!("{head} var {n}: texture_2d<f32>;")
+            }
         }
     }
 
@@ -284,6 +347,11 @@ impl KernelBinding {
                 if *d3 { texture_3d(st) } else { texture_2d(st) }
             }
             KernelBindingKind::Sampler => sampler(SamplerBindingType::Filtering),
+            KernelBindingKind::View(ViewResource::Uniform) => uniform_buffer::<ViewUniform>(true),
+            KernelBindingKind::View(ViewResource::Depth) => texture_depth_2d(),
+            KernelBindingKind::View(ViewResource::Normal) => {
+                texture_2d(TextureSampleType::Float { filterable: true })
+            }
         };
         builder.build(self.binding, ShaderStages::COMPUTE)
     }
@@ -314,13 +382,18 @@ impl KernelBinding {
                 ExpectedBinding::new(self.name, ExpectedKind::Texture)
             }
             KernelBindingKind::Sampler => ExpectedBinding::new(self.name, ExpectedKind::Sampler),
+            KernelBindingKind::View(ViewResource::Uniform) => {
+                ExpectedBinding::new(self.name, ExpectedKind::Uniform)
+            }
+            KernelBindingKind::View(_) => ExpectedBinding::new(self.name, ExpectedKind::Texture),
         };
         e.with_rust_type(self.rust_type)
             .with_rust_location(self.rust_location)
     }
 }
 
-/// Recurso de uma instância do kernel para um binding (na ordem de [`Kernel::bindings`]).
+/// Recurso de uma instância do kernel para um binding do `@group(0)` (na ordem de
+/// [`Kernel::bindings`], sem os `#[view]`).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum KernelResource {
     /// Storage buffer.
@@ -424,7 +497,7 @@ pub trait Kernel: Component + Clone + Send + Sync + 'static {
     fn entry_point() -> &'static str;
     /// Bindings declarados em Rust, na ordem dos slots.
     fn bindings() -> Vec<KernelBinding>;
-    /// Recursos desta instância, na ordem de [`Self::bindings`].
+    /// Recursos desta instância, na ordem de [`Self::bindings`] (só os do `@group(0)`).
     fn resources(&self) -> Vec<KernelResource>;
     /// Constantes `override` do pipeline (`constants(WG = 64)`).
     fn constants(&self) -> Vec<(String, f64)> {
@@ -456,9 +529,51 @@ pub fn bind_group_layout(
     label: &'static str,
     bindings: &[KernelBinding],
 ) -> BindGroupLayoutDescriptor {
-    let entries: Vec<BindGroupLayoutEntry> =
-        bindings.iter().map(KernelBinding::layout_entry).collect();
+    let entries: Vec<BindGroupLayoutEntry> = bindings
+        .iter()
+        .filter(|b| b.group == KERNEL_BIND_GROUP)
+        .map(KernelBinding::layout_entry)
+        .collect();
     BindGroupLayoutDescriptor::new(label, &entries)
+}
+
+/// Layout do `@group(1)` (bindings `#[view]`), se o kernel tiver algum.
+pub fn view_bind_group_layout(
+    label: &'static str,
+    bindings: &[KernelBinding],
+) -> Option<BindGroupLayoutDescriptor> {
+    let entries: Vec<BindGroupLayoutEntry> = bindings
+        .iter()
+        .filter(|b| b.group == VIEW_BIND_GROUP)
+        .map(KernelBinding::layout_entry)
+        .collect();
+    (!entries.is_empty()).then(|| BindGroupLayoutDescriptor::new(label, &entries))
+}
+
+/// Acessos de GPU de uma instância (para o grafo): storage buffers e storage textures com o
+/// acesso declarado, texturas amostradas como leitura. Uniforms (cópias), samplers e bindings
+/// `#[view]` não entram.
+pub fn kernel_accesses(
+    bindings: &[KernelBinding],
+    resources: &[KernelResource],
+) -> Vec<(GpuResource, Access)> {
+    bindings
+        .iter()
+        .filter(|b| b.group == KERNEL_BIND_GROUP)
+        .zip(resources)
+        .filter_map(|(b, r)| match (&b.kind, r) {
+            (KernelBindingKind::Storage { access, .. }, KernelResource::Buffer(id)) => {
+                Some((GpuResource::Buffer(*id), *access))
+            }
+            (KernelBindingKind::StorageTexture { access, .. }, KernelResource::Image(id)) => {
+                Some((GpuResource::Image(*id), *access))
+            }
+            (KernelBindingKind::Texture { .. }, KernelResource::Image(id)) => {
+                Some((GpuResource::Image(*id), Access::Read))
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// Gera a fonte do módulo `prism_generated::<name>`:
@@ -474,6 +589,12 @@ pub fn bind_group_layout(
 pub fn generate_module_source(name: &str, bindings: &[KernelBinding]) -> String {
     let mut imports: Vec<String> = Vec::new();
     let mut inline: Vec<&StructDef> = Vec::new();
+    if bindings
+        .iter()
+        .any(|b| b.kind == KernelBindingKind::View(ViewResource::Uniform))
+    {
+        imports.push("import bevy_render::view::View;".into());
+    }
     for b in bindings {
         for d in &b.structs {
             match d.module {
@@ -566,11 +687,11 @@ pub fn validate_kernel(
         let Some(b) = bindings.iter().find(|b| b.name == r.name) else {
             return Err(unknown_binding(kernel_name, module, bindings, r));
         };
-        if r.group != KERNEL_BIND_GROUP || r.binding != b.binding {
+        if r.group != b.group || r.binding != b.binding {
             return Err(ShaderDiagnostic::error(format!(
                 "o binding `{}` está em @group({}) @binding({}), mas o kernel `{kernel_name}` o \
-                 declara em @group({KERNEL_BIND_GROUP}) @binding({})",
-                r.name, r.group, r.binding, b.binding
+                 declara em @group({}) @binding({})",
+                r.name, r.group, r.binding, b.group, b.binding
             ))
             .with_code(BINDING_MISMATCH)
             .with_location(r.location.clone())

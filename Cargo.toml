@@ -24,6 +24,7 @@ prism_macros = { path = "crates/prism_macros" }
 prism_shader = { path = "crates/prism_shader" }
 prism_gpu = { path = "crates/prism_gpu" }
 prism_compute = { path = "crates/prism_compute" }
+prism_graph = { path = "crates/prism_graph" }
 
 [profile.dev]
 debug = "line-tables-only"

@@ -1,5 +1,6 @@
 //! Componentes de execução de um job de compute (decisão D2): [`Dispatch`], [`RunEvery`],
-//! [`RunOnce`], [`Paused`], [`GpuStage`], [`PipelinePolicy`], [`JobOrder`] e [`JobStatus`].
+//! [`RunOnce`], [`Paused`], [`GpuStage`] (definido no `prism_graph`), [`PipelinePolicy`],
+//! [`JobOrder`] e [`JobStatus`].
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -57,6 +58,20 @@ pub enum Dispatch {
     },
     /// Uma thread por pixel (texel) da imagem; acompanha o tamanho atual da imagem.
     PerPixel(Handle<Image>),
+    /// Número de **workgroups** lido pela GPU de `buffer` no byte `offset`
+    /// (`dispatch_workgroups_indirect`; três `u32`: x, y, z, como em [`DispatchIndirectArgs`]).
+    ///
+    /// O buffer precisa de `BufferUsages::INDIRECT` (use
+    /// [`IndirectAssetsExt`](crate::IndirectAssetsExt)) e conta como **leitura** no grafo: um
+    /// kernel que escreve os argumentos roda antes, no mesmo frame.
+    ///
+    /// [`DispatchIndirectArgs`]: crate::DispatchIndirectArgs
+    Indirect {
+        /// Buffer com os argumentos.
+        buffer: Handle<ShaderBuffer>,
+        /// Offset em bytes (múltiplo de 4).
+        offset: u64,
+    },
 }
 
 impl Dispatch {
@@ -87,6 +102,48 @@ impl Dispatch {
     pub fn per_pixel(image: impl AsImageHandle) -> Self {
         Self::PerPixel(image.image_handle())
     }
+
+    /// Workgroups lidos pela GPU de `args` no byte `offset` (ver [`Dispatch::Indirect`]).
+    pub fn indirect<T: GpuType>(args: &GpuBuffer<T>, offset: u64) -> Self {
+        Self::Indirect {
+            buffer: args.handle().clone(),
+            offset,
+        }
+    }
+}
+
+/// Ajusta `workgroups` ao limite por dimensão (`max_compute_workgroups_per_dimension`, 65535
+/// por padrão). Aplicado a `Dispatch::threads*`, `per_element` e `per_pixel`;
+/// `Dispatch::workgroups` é passado como está.
+///
+/// Um dispatch **1D** (`y == z == 1`) maior que o limite é dobrado em Y:
+/// `y = ceil(x / max)`, `x = ceil(x / y)`. O shader tem de linearizar o índice com
+/// `@builtin(num_workgroups)`, por exemplo com `bevy_prism::dispatch::linear_index` (módulo
+/// registrado pelo `PrismComputePlugin`), e testar o limite (`if i < n`), porque podem sobrar
+/// threads. Um dispatch 2D/3D acima do limite é erro.
+///
+/// ```
+/// use bevy::math::UVec3;
+/// use prism_compute::fold_workgroups;
+/// assert_eq!(fold_workgroups(UVec3::new(70_000, 1, 1), 65_535), Ok(UVec3::new(35_000, 2, 1)));
+/// assert_eq!(fold_workgroups(UVec3::new(100, 1, 1), 65_535), Ok(UVec3::new(100, 1, 1)));
+/// assert!(fold_workgroups(UVec3::new(70_000, 2, 1), 65_535).is_err());
+/// ```
+pub fn fold_workgroups(workgroups: UVec3, max: u32) -> Result<UVec3, String> {
+    let max = max.max(1);
+    if workgroups.max_element() <= max {
+        return Ok(workgroups);
+    }
+    if workgroups.y == 1 && workgroups.z == 1 {
+        let y = workgroups.x.div_ceil(max);
+        if y <= max {
+            return Ok(UVec3::new(workgroups.x.div_ceil(y), y, 1));
+        }
+    }
+    Err(format!(
+        "dispatch de {workgroups} workgroups excede o limite de {max} por dimensão \
+         (max_compute_workgroups_per_dimension); só dispatches 1D são dobrados em Y"
+    ))
 }
 
 /// Algo que dá um `Handle<Image>` (para [`Dispatch::per_pixel`]).
@@ -146,56 +203,7 @@ pub struct RunOnce;
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Paused;
 
-/// Onde, no frame de render, o job roda (mapeamento da `docs/fase-0.md` §3.2).
-///
-/// | Estágio | Schedule | Ordenação (arestas fortes) | Execuções |
-/// |---|---|---|---|
-/// | `FrameStart` | `RenderGraph` | `.before(camera_driver)` | 1×/frame |
-/// | `BeforePrepass` | `Core3d`/`Core2d` | `.before(Prepass)` | 1×/câmera |
-/// | `AfterPrepass` | `Core3d`/`Core2d` | `.after(Prepass).before(MainPass)` | 1×/câmera |
-/// | `AfterMainPass` | `Core3d`/`Core2d` | `.after(MainPass).before(EarlyPostProcess)` | 1×/câmera |
-/// | `PostProcess` | `Core3d`/`Core2d` | `.in_set(PostProcess).before(tonemapping)` | 1×/câmera |
-/// | `FrameEnd` | `RenderGraph` | `.after(camera_driver).in_set(Render)` | 1×/frame |
-///
-/// Na Fase 1, os estágios por câmera ainda não dão bindings da view ao kernel (Fase 2,
-/// `Scope::PerView`); só a execução por câmera é garantida.
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum GpuStage {
-    /// Antes de todas as câmeras.
-    #[default]
-    FrameStart,
-    /// Por câmera, antes do prepass.
-    BeforePrepass,
-    /// Por câmera, entre o prepass e o main pass.
-    AfterPrepass,
-    /// Por câmera, entre o main pass e o pós-processamento.
-    AfterMainPass,
-    /// Por câmera, no pós-processamento (antes do tonemapping).
-    PostProcess,
-    /// Depois de todas as câmeras, antes do submit.
-    FrameEnd,
-}
-
-impl GpuStage {
-    /// Todos os estágios, na ordem do frame.
-    pub const ALL: [GpuStage; 6] = [
-        GpuStage::FrameStart,
-        GpuStage::BeforePrepass,
-        GpuStage::AfterPrepass,
-        GpuStage::AfterMainPass,
-        GpuStage::PostProcess,
-        GpuStage::FrameEnd,
-    ];
-
-    /// `true` para os estágios que rodam uma vez por câmera.
-    pub fn is_per_view(self) -> bool {
-        !matches!(self, GpuStage::FrameStart | GpuStage::FrameEnd)
-    }
-
-    pub(crate) fn index(self) -> usize {
-        self as usize
-    }
-}
+pub use prism_graph::GpuStage;
 
 /// O que fazer enquanto o pipeline do job ainda compila.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -209,8 +217,10 @@ pub enum PipelinePolicy {
     BlockOnFirstUse,
 }
 
-/// Ordem explícita dentro do estágio: menor roda antes. Empates (e jobs sem `JobOrder`, que
-/// valem `0`) seguem a ordem de spawn.
+/// Ordem explícita: menor roda antes. É uma **preferência** do grafo da GPU: decide a direção
+/// das dependências de dados entre jobs que tocam o mesmo recurso e desempata jobs
+/// independentes do mesmo estágio. Empates (e jobs sem `JobOrder`, que valem `0`) seguem a ordem
+/// de spawn. Para restrições duras, use [`GpuOrder`](prism_graph::GpuOrder).
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct JobOrder(pub i32);
 
