@@ -342,7 +342,7 @@ PrismComputeSystems::{PlanDynamic, Runs}            // novos conjuntos em PostUp
 - **`ComputeJob` só usa `@group(0)`**; texturas amostradas só `f32` filtráveis sem multisample; sem storage texture atômica nem `sampler_comparison`. Todo binding do shader composto (de todos os entry points do arquivo) precisa de `.bind` — a reflection não diz quais o entry point usa. Uniforms não são ligados a buffers: são montados a partir dos `.set` (membros sem valor = 0). A resolução roda a cada frame (barata; sem cache por job).
 - **`.set` em override aceita qualquer escalar** (conversão para o `f64` das constantes, com verificação de inteiro/sinal para `u32`/`i32`); em uniform o tipo WGSL e o tamanho têm de casar exatamente.
 - **Comandos/sequências não aceitam kernels com `#[view]`** (erro no `JobStatus`/log). Kernels tipados usados por eles têm de estar registrados com `add_kernel` (um `GpuAlgorithm` faz isso em `register`).
-- **Comando com shader ainda não carregado é descartado** (`debug!`), não adiado.
+- **Comando com shader ainda não carregado é descartado** (`debug!`), não adiado. *(Mudou na leva 3: agora é adiado, ver "Leva 3 — prism_std".)*
 - **Ping-pong em estágios por câmera**: o auto-swap acontece a cada execução gravada, ou seja, uma vez por câmera.
 - **`KernelBinding::name` continua `&'static str`**: os nomes descobertos pela reflection são internados (um por nome distinto no processo).
 - `TriggerGpu` como `EntityCommands` não foi feito: o disparo é `GpuCommands::trigger(e)`.
@@ -367,3 +367,88 @@ PASS ComputeSequence: timings por passo (jacobi/jacobi × 40)
 
 - `tests/kernel_cpu.rs`: `ping_pong_generates_in_out_bindings` e `compute_job_resolution_by_name` (bind/set/override, acessos, "você quis dizer", binding não ligado, tipo errado, entry point). Testes de unidade em `double.rs`, `runs.rs`, `render.rs`.
 - `gpu_kernels.rs`, `gpu_graph.rs`, `prism_test_kernels.rs` e `prism_test --test recovery` continuam verdes; `PRISM_EXIT_AFTER=200` em `boids` e `game_of_life`: `PASS`. `./scripts/check.sh` verde.
+
+## Leva 3 — prism_std: API e desvios
+
+Beads E2_SCAN, E2_RED, E2_SORT, E2_CMP, E2_IMG. Crate `prism_std` (no `PrismPlugins` e no `PrismHeadlessPlugin`; reexportada como `bevy_prism::std_algos`, também no prelude, para não sombrear o `std` do Rust). Usa só a API pública das outras crates, mais uma correção no `prism_compute::commands` (abaixo).
+
+### API pública
+
+```rust
+pub struct PrismStdPlugin;                    // = add_gpu_algorithm de todos (idempotente)
+pub const MAX_ELEMENTS: u32 = 1 << 28;        // limite dos algoritmos 1D (arena de somas)
+pub fn subgroups_enabled() -> bool;           // GpuCapabilities::subgroups do device atual
+// todos os algoritmos 1D: .subgroups(bool) força o caminho com/sem subgroups
+
+scan::{ExclusiveSum, InclusiveSum}::new(&input: GpuBuffer<u32>, &output)          // wrapping
+reduce::{Sum, Min, Max}::<T>::new(&input: GpuBuffer<T>, &out: GpuBuffer<T>)       // T: u32 | f32 (ReduceElement)
+reduce::MinMax::<T>::new(&input, &out: GpuBuffer<T::Pair>)                       // UVec2 | Vec2, 1 elemento
+sort::SortScratch::new(&mut GpuAssets, capacity, with_values)
+sort::RadixSort::new(&keys: GpuBuffer<u32>, &scratch).values(&vals: GpuBuffer<T /* 4 bytes */>)
+compact::Compact::<T>::new(&src: GpuBuffer<T>, &flags: GpuBuffer<u32>, &dst, &count: GpuBuffer<u32>)  // T: múltiplo de 4 bytes
+indirect::ArgsFromCount::new(&count, &args: GpuBuffer<A>, workgroup_size).count_index(i).args_index(j)
+histogram::Histogram::new(&data: GpuBuffer<u32>, &bins: GpuBuffer<u32>).shift(s).accumulate()
+image::StdImageFormat { Rgba8Unorm, Rgba16Float (padrão), Rgba32Float }
+image::GaussianBlur::new(&DoubleTexture, sigma).format(f)  |  ::with_scratch(&img, &tmp, sigma)
+image::MipChain::new(&mut GpuAssets, &base, size, format, levels /* 0 = completa */); GenerateMips::new(&chain)
+image::JfaScratch::new(&mut GpuAssets, size); JumpFlood::new(&seeds, &sdf_out /* r32float */, &scratch).empty_distance(d)
+image::gaussian_radius(sigma) -> u32
+prelude::*   // os tipos acima
+```
+
+```rust
+fn frame(mut gpu: GpuCommands, b: Res<Bufs>) {
+    gpu.run(Compact::new(&b.all, &b.visible, &b.kept, &b.count));
+    gpu.run(ArgsFromCount::new(&b.count, &b.args, 64));
+    gpu.run(RadixSort::new(&b.keys, &b.scratch).values(&b.ids));
+    gpu.run(ExclusiveSum::new(&b.counts, &b.offsets)).label("offsets");
+}
+```
+
+### Como funciona
+
+- **Shaders embutidos.** Cada kernel interno é um `#[derive(Kernel)]` com `shader = "embedded://prism_std/k/<kernel>.wesl"`. O WESL vem de um modelo em `src/shaders/*.wesl` (`include_str!`): `{{K}}` vira o módulo de bindings gerado do kernel e `{{ENTRY}}` os entry points com e sem subgroups. O resultado é registrado no `EmbeddedAssetRegistry`. Um só modelo serve, por exemplo, aos três formatos do blur. O código partilhado (scan de workgroup, constantes) está no módulo `prism_std::common` (`register_wesl_module`). Nada depende da pasta `assets` do usuário.
+- **Tamanhos na GPU.** Os algoritmos 1D começam com um dispatch de 1 thread (`setup`). Ele lê `arrayLength` da entrada (ou `256 × tiles`, no histograma de dígitos do sort) e escreve `n`, os blocos por nível e os argumentos indiretos, dobrados em Y acima de 65 535. Os passes seguintes usam `Dispatch::indirect`. A CPU nunca precisa saber `n`, e o algoritmo opera sobre o buffer inteiro.
+- **Arena com handles constantes.** `info` (8 slots × 4 `u32`), `args` (8 slots × 2 níveis × 3 `u32`, `INDIRECT`), `sums` (2¹⁹ + 4096 `u32`, ≈ 2 MB) e dois buffers mudos. São `ShaderBuffer`s em `uuid_handle!` constantes, criados pelo plugin, então o `record` (sem acesso ao `World`) referencia-os por `GpuBuffer::from_handle`. Algoritmos gravados no mesmo frame usam a arena em sequência: a ordem de gravação é restrição dura entre comandos e o grafo ordena pelos acessos. Os slots são scan/reduce/compact (0), chaves do sort (1), histograma de dígitos do sort (2) e histograma (3).
+- **Scan** (blocos de 1024 = 256 threads × 4): setup, somas dos blocos dos níveis 0 e 1, scan do nível 2 (1 workgroup), do nível 1 e do nível 0 com o deslocamento. São 6 dispatches. O scan de workgroup usa `subgroupInclusiveAdd` mais o scan serial dos totais dos subgroups (qualquer tamanho de subgroup) com `@if(SUBGROUPS)`; sem subgroups, Hillis-Steele em memória compartilhada.
+- **Reduce:** a mesma estrutura de níveis sobre pares `(x, y)` em bits `u32`. `FLOAT` faz `bitcast<f32>`, e `constants::OP` escolhe soma, mínimo, máximo ou mínimo+máximo. Com subgroups, a redução de workgroup é uma borboleta com `subgroupShuffleXor`; sem eles, uma árvore em memória compartilhada.
+- **Compact:** setup, as somas por bloco dos flags (`p.z = 1`: valor = `flag != 0`), o scan delas e um passe que refaz o scan dos flags dentro do bloco e copia `size_of::<T>() / 4` palavras. Nenhum temporário O(n). A thread do último elemento grava `count[0]`.
+- **Radix sort** (LSD, 4 passes de 8 bits, tiles de 4096 chaves): `count` (histograma de dígitos em memória compartilhada → `hist[dígito × tiles + tile]`), o scan exclusivo do `hist` (o mesmo scan, slot 2) e `scatter`. No `scatter`, cada pedaço de 256 chaves é ordenado pelo dígito em memória compartilhada com splits estáveis de 1 bit (8 scans de workgroup; um bit extra no pedaço incompleto leva os inválidos para o fim). Cada chave vai para `offset[dígito, tile]` + as do mesmo dígito já gravadas no tile + a posição no pedaço. As chaves (e valores) vão e voltam entre o buffer do usuário e o `SortScratch`, e terminam no buffer do usuário.
+- **Histograma:** clear (opcional) e contagem por tiles de 4096. Com ≤ 4096 bins, atômicos em memória compartilhada somados no global no fim; acima disso, atômicos globais.
+- **Imagens:** entradas como `#[texture]` (`textureLoad`, sem sampler) e saídas como `#[storage_texture(write)]` com o formato no kernel (`StdBlurRgba8/16f/32f`, `StdDown*`). O blur faz dois passes (frente → trás → frente). O JFA usa `#[storage(ping_pong)]` com auto-swap a cada passo: `init`, passos `2^(k-1)..1` mais um passo extra de 1 (JFA+1) e `final` (distância euclidiana → `r32float`).
+
+### Correção de biblioteca (prism_compute, `commands.rs`)
+
+- **Bug:** um comando cujo shader (ou uma variante nova) ainda não estava pronto era **descartado** no `plan_commands`. Num `GpuAlgorithm` de vários dispatches, isso fazia rodar só **parte** do algoritmo: os passes já prontos rodavam com os dados intermediários de outro frame, ou com lixo. Toda variante nova (por exemplo `.subgroups(true)`, `inclusive`) começa pendente por um frame. Assim, qualquer `gpu.run(algoritmo)` gravado uma vez, no início ou com uma variante nova, era perdido ou corrompido.
+- **Correção:** os comandos de um `GpuCommands::run` formam um **grupo atômico** (`RecordedCommand::group`, aplicado também às trocas). O plano processa blocos (um grupo ou um comando avulso). Um bloco pendente volta para a fila **com tudo o que vem depois dele** (FIFO: a ordem de gravação se mantém) e roda no primeiro frame em que estiver pronto. Um bloco com erro é descartado inteiro. Depois de `MAX_COMMAND_DEFER_FRAMES` (600) frames pendente, o comando é descartado com `warn!`. `GpuCommandQueue::len()/is_empty()` contam os adiados: depois do `PostUpdate`, `is_empty()` quer dizer "tudo o que foi gravado roda neste frame". É o que os testes usam para esperar um algoritmo.
+- Consequência documentada: um comando gravado **todo frame** antes de o shader carregar acumula e roda N vezes no primeiro frame pronto.
+- Teste: `prism_compute/tests/jobs_api.rs::gpu_algorithm_deferred_until_shader_ready`, sem aquecimento. Grava `TwoTags` (2 dispatches) e mais um comando avulso antes de o shader carregar e confere `[3, 1, 2, 3]` (contagem 3, ordem 1, 2, 3). Antes da correção, o log ficava vazio.
+
+### Desvios
+
+- **Temporários O(n) são do chamador** (estilo CUB): `RadixSort::new(&keys, &scratch)` em vez de `RadixSort::new(&keys)`, e `JumpFlood::new(&seeds, &sdf, &scratch)`. O `record` não tem acesso ao `World` (não dá para criar assets lá) nem sabe `n` (o `GpuBuffer` não guarda o tamanho). Tudo o que é O(1) ou limitado fica na arena interna.
+- **`GaussianBlur::new(&DoubleTexture, sigma)`** em vez de `(&img, sigma)`: a textura de trás é a intermediária (ou `with_scratch(&img, &tmp, sigma)`). O formato vai em `.format(..)`, porque o `GpuTexture` não diz o formato e ele faz parte do kernel.
+- **`GenerateMips::new(&MipChain)` com níveis em texturas separadas**, não os mips de uma única `Image`: o Prism só liga a view inteira de uma imagem (não há binding de um nível de mip como storage texture), e o `DownsamplePipeline` do Bevy roda fora dos comandos/grafo do Prism. TODO para a Fase 3: `KernelResource` com view por nível de mip; aí `GenerateMips::new(&img)` passa a escrever os mips da própria `Image`.
+- **Subgroups decididos ao gravar:** um `AtomicBool` global copiado de `GpuCapabilities::subgroups` no `First`. O `record` não lê recursos. Num processo com dois devices diferentes, vale o do último `App` atualizado; `.subgroups(bool)` força.
+- **Limites:** 2²⁸ elementos nos algoritmos 1D; `Rgba32Float` precisa de `FLOAT32_FILTERABLE` para ser lido; JFA até 65 535 px por lado (coordenadas em 16 bits).
+- **Desempenho do sort:** ≈ 1 Gchave/s em 16M (17 ms). Os splits de 1 bit no `scatter` são o gargalo; multisplit por subgroup (ballot) fica como TODO.
+
+### Testes
+
+`crates/prism_std/tests/std_algorithms.rs` (`#[prism_test]`, 9 testes; com e sem subgroups quando o device tem; `n ∈ {1, 31, 256, 1000, 65537, 1M}`; shaders auxiliares de E/S de texturas em `crates/prism_std/assets/shaders/`):
+
+```
+PASS scan exclusivo/inclusivo (shared|subgroups) n = [1, 31, 256, 1000, 65537, 1000000]
+PASS reduce Sum/Min/Max/MinMax u32 e f32 (shared|subgroups)     // f32: |erro| ≤ 1e-5 · Σ|x|
+PASS RadixSort chave-valor estável (shared|subgroups) + duplicadas/iguais/invertidas/ordenadas
+PASS RadixSort só chaves (n = 70000)
+PASS Compact<u32> (shared|subgroups); PASS Compact<Vec4> (n = 5000, 715 mantidos)
+PASS ArgsFromCount (0, 1, 1000, 64×65535, 64×65536 → dobra em Y)
+PASS Histogram (256 bins locais, 10000 globais, accumulate, shift)
+PASS GaussianBlur rgba16float 64×48 σ=2 / 37×53 σ=4 / 130×9 σ=0.8: erro máx. ≤ 8.9e-4; rgba8unorm 40×30: 3.3e-3
+PASS GenerateMips 64×64 (7 níveis) e 40×24 (6 níveis): erro máx. 4.3e-4 vs média 2×2
+PASS JumpFlood 64×48 (12 sementes), 100×37 (40), 33×65 (1): erro máx. 0.000 px vs força bruta, 100% exatos
+PASS Compact → RadixSort → Histogram → ExclusiveSum → Sum no mesmo frame (n = 300000)
+```
+
+Desempenho: exemplo `crates/bevy_prism/examples/std_bench.rs` (`PrismTimings`, 1M e 16M; imagens 1024² e 4096²). Tabelas debug e release em [`docs/perf/prism_std.md`](perf/prism_std.md). Em release, 16M: scan 1,02 ms, soma 0,43 ms, compact 1,17 ms, histograma 0,86 ms, sort 17 ms (chaves) / 17–25 ms (chave+valor). Em 4096²: blur σ=4 7,0 ms, mips 0,92 ms, JFA 20 ms.

@@ -78,7 +78,8 @@ mod step;
 mod timing;
 
 pub use commands::{
-    DispatchBuilder, GpuAlgorithm, GpuAlgorithmAppExt, GpuCommandQueue, GpuCommands, RecordedRange,
+    DispatchBuilder, GpuAlgorithm, GpuAlgorithmAppExt, GpuCommandQueue, GpuCommands,
+    MAX_COMMAND_DEFER_FRAMES, RecordedRange,
 };
 pub use double::{
     DoubleAssetsExt, DoubleBuffer, DoubleTexture, PingPongSide, SwapState, Swappable,

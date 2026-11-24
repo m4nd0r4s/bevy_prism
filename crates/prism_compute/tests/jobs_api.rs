@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use bevy::ecs::system::SystemState;
 use bevy::prelude::*;
 use prism_compute::prelude::*;
-use prism_compute::{JobValue, load_kernel_asset};
+use prism_compute::{GpuCommandQueue, JobValue, load_kernel_asset};
 use prism_gpu::{GpuAssets, GpuBuffer};
 use prism_shader::ShaderError;
 use prism_test::{GpuTestContext, prism_test};
@@ -480,4 +480,32 @@ fn run_manual_trigger(gpu: &mut GpuTestContext) {
     gpu.update_n(5);
     assert_eq!(gpu.read(&n)[0], 3);
     println!("PASS RunManual: só roda com trigger (2 + 1 disparos → 3 execuções)");
+}
+
+/// Correção da leva 3 (prism_std): um `GpuAlgorithm` gravado antes de o shader carregar era
+/// descartado (ou, com vários kernels, rodava só em parte). Agora o algoritmo inteiro é adiado
+/// até ficar pronto e roda uma vez, atômico, na ordem de gravação.
+#[prism_test]
+fn gpu_algorithm_deferred_until_shader_ready(gpu: &mut GpuTestContext) {
+    gpu.app().add_gpu_algorithm::<TwoTags>();
+    let buf = gpu.buffer(vec![0u32; 8]);
+    {
+        let w = gpu.world_mut();
+        let mut st = SystemState::<GpuCommands>::new(w);
+        let mut cmds = st.get_mut(w).expect("GpuCommands");
+        // Sem aquecimento: o shader `append.wesl` ainda não carregou.
+        cmds.run(TwoTags { log: buf.clone() });
+        cmds.dispatch(Append {
+            log: buf.clone(),
+            tag: UVec4::splat(3),
+        })
+        .threads(1);
+        st.apply(w);
+    }
+    let frames = gpu.update_until("os comandos adiados", 600, |w| {
+        w.resource::<GpuCommandQueue>().is_empty()
+    });
+    let log = gpu.read(&buf);
+    assert_eq!(&log[..4], &[3, 1, 2, 3], "{log:?}");
+    println!("PASS GpuAlgorithm adiado {frames} frames até o shader carregar: {log:?}");
 }

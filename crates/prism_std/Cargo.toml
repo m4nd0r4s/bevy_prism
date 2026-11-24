@@ -7,3 +7,13 @@ license.workspace = true
 publish = false
 
 [dependencies]
+bevy.workspace = true
+bytemuck.workspace = true
+prism_bevy_compat.workspace = true
+prism_shader.workspace = true
+prism_gpu.workspace = true
+prism_compute.workspace = true
+prism_graph.workspace = true
+
+[dev-dependencies]
+prism_test = { path = "../prism_test" }

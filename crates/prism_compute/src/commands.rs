@@ -24,22 +24,50 @@ pub(crate) struct RecordedCommand {
     order: i32,
     policy: PipelinePolicy,
     seq: u64,
+    /// Grupo atômico (`GpuCommands::run`); 0 = comando avulso.
+    group: u64,
+    /// Frames em que o comando já foi adiado (shader/variante ainda carregando).
+    deferred: u32,
 }
 
 pub(crate) enum QueueItem {
     Dispatch(Box<RecordedCommand>),
-    Swap(SwapState),
+    /// Troca de um recurso duplo (e o grupo atômico a que pertence; 0 = avulsa).
+    Swap(SwapState, u64),
 }
+
+impl QueueItem {
+    fn group(&self) -> u64 {
+        match self {
+            QueueItem::Dispatch(c) => c.group,
+            QueueItem::Swap(_, g) => *g,
+        }
+    }
+
+    fn set_group(&mut self, group: u64) {
+        match self {
+            QueueItem::Dispatch(c) => c.group = group,
+            QueueItem::Swap(_, g) => *g = group,
+        }
+    }
+}
+
+/// Frames que um comando pode ficar adiado (shader ainda carregando) antes de ser descartado.
+pub const MAX_COMMAND_DEFER_FRAMES: u32 = 600;
 
 /// Comandos gravados neste frame (main world), na ordem de gravação.
 #[derive(Resource, Default)]
 pub struct GpuCommandQueue {
     items: Vec<QueueItem>,
     pub(crate) triggers: Vec<Entity>,
+    next_group: u64,
 }
 
 impl GpuCommandQueue {
-    /// Número de itens gravados ainda não planejados (dispatches e trocas).
+    /// Número de itens gravados ainda não planejados (dispatches e trocas), incluindo os
+    /// adiados de frames anteriores porque um shader ainda estava carregando. Depois do
+    /// `PostUpdate`, `is_empty()` quer dizer que tudo o que foi gravado foi planejado e roda
+    /// neste frame.
     pub fn len(&self) -> usize {
         self.items.len()
     }
@@ -87,8 +115,11 @@ impl GpuCommandQueue {
 ///   gravação (restrição dura, mesmo entre sistemas diferentes: vale a ordem em que os sistemas
 ///   rodaram). Os dados ainda ordenam os comandos em relação aos jobs.
 /// - **Pipeline**: por padrão `PipelinePolicy::BlockOnFirstUse` (um comando é um evento: no
-///   primeiro uso o frame espera o pipeline compilar). Um comando cujo shader ainda não carregou
-///   (ou com erro) é descartado (com log).
+///   primeiro uso o frame espera o pipeline compilar). Um comando cujo shader (ou variante)
+///   ainda não carregou é **adiado** para o frame seguinte, junto com tudo o que foi gravado
+///   depois dele (a fila é FIFO: a ordem de gravação se mantém); depois de
+///   [`MAX_COMMAND_DEFER_FRAMES`] frames é descartado com aviso. Um comando com erro é
+///   descartado (com log). Os comandos de um [`GpuAlgorithm`] são atômicos ([`Self::run`]).
 /// - Recursos duplos (`ping_pong`) trocam depois de cada comando (auto-swap); [`Self::swap`]
 ///   troca explicitamente entre dois comandos.
 /// - Kernels tipados têm de estar registrados (`add_kernel`); `#[view]` não é aceito.
@@ -117,6 +148,8 @@ impl GpuCommands<'_> {
                 order: 0,
                 policy: PipelinePolicy::BlockOnFirstUse,
                 seq: JobSeq::default().0,
+                group: 0,
+                deferred: 0,
             })));
         let Some(QueueItem::Dispatch(cmd)) = self.queue.items.last_mut() else {
             unreachable!()
@@ -128,14 +161,23 @@ impl GpuCommands<'_> {
     pub fn swap(&mut self, double: &impl Swappable) {
         self.queue
             .items
-            .push(QueueItem::Swap(double.swap_state().clone()));
+            .push(QueueItem::Swap(double.swap_state().clone(), 0));
     }
 
     /// Grava um algoritmo (um ou mais dispatches). O [`RecordedRange`] devolvido aplica estágio,
     /// rótulo e ordem a todos os comandos que o algoritmo gravou.
+    ///
+    /// Os comandos de um algoritmo são **atômicos**: rodam todos no mesmo frame ou nenhum. Se
+    /// um deles ainda espera o shader (ou uma variante nova) carregar, o algoritmo inteiro é
+    /// adiado para o frame seguinte (ver [`GpuCommands`]); se um deles tem erro, nenhum roda.
     pub fn run(&mut self, algorithm: impl GpuAlgorithm) -> RecordedRange<'_> {
         let start = self.queue.items.len();
         algorithm.record(self);
+        self.queue.next_group += 1;
+        let group = self.queue.next_group;
+        for item in &mut self.queue.items[start..] {
+            item.set_group(group);
+        }
         RecordedRange {
             items: &mut self.queue.items[start..],
         }
@@ -368,7 +410,20 @@ pub(crate) struct PlannedCommands {
 #[derive(Resource, Default)]
 pub(crate) struct CommandErrors(HashSet<String>);
 
+/// Resultado do plano de um comando antes de ser confirmado.
+struct TentativeCommand {
+    cmd: RecordedCommand,
+    name: String,
+    step: ExtractedStep,
+    accesses: Vec<(GpuResource, Access)>,
+}
+
 /// Main world (exclusivo): planeja os comandos gravados.
+///
+/// Os itens são processados em blocos: um grupo atômico (`GpuCommands::run`) ou um item avulso.
+/// Se algum comando do bloco está pendente (shader/variante carregando), o bloco e tudo o que
+/// vem depois voltam para a fila (frame seguinte). Se algum tem erro, o bloco inteiro é
+/// descartado. Senão, o bloco é confirmado.
 pub(crate) fn plan_commands(world: &mut World) {
     let items = std::mem::take(&mut world.resource_mut::<GpuCommandQueue>().items);
     let mut planned: Vec<PlannedCommand> = Vec::new();
@@ -377,71 +432,158 @@ pub(crate) fn plan_commands(world: &mut World) {
         return;
     }
     let mut errors = Vec::new();
+    let mut warnings = Vec::new();
     let mut pending_before: Vec<SwapState> = Vec::new();
     let mut nth: HashMap<String, u32> = HashMap::default();
     // Rótulo oculto do comando anterior com o mesmo estágio (ordem de gravação).
     let mut prev_by_stage: HashMap<Option<GpuStage>, String> = HashMap::default();
-    for item in items {
-        let cmd = match item {
-            QueueItem::Swap(s) => {
-                match planned.last_mut() {
-                    Some(p) => p.step.swaps_after.push(s),
-                    None => pending_before.push(s),
-                }
-                continue;
+    let mut deferred: Vec<QueueItem> = Vec::new();
+    let mut iter = items.into_iter().peekable();
+    'blocks: while let Some(first) = iter.next() {
+        // Monta o bloco: um grupo atômico inteiro ou um item avulso.
+        let group = first.group();
+        let mut block = vec![first];
+        if group != 0 {
+            while iter.peek().is_some_and(|i| i.group() == group) {
+                block.extend(iter.next());
             }
-            QueueItem::Dispatch(c) => *c,
-        };
-        let kind = cmd.kernel.kind_name();
-        let name = cmd.label.clone().unwrap_or_else(|| kind.to_string());
-        let Some(dispatch) = &cmd.dispatch else {
-            errors.push(format!(
-                "GpuCommands::dispatch(`{name}`): falta o tamanho (.threads(n), .workgroups(..), \
-                 .per_element(..), .per_pixel(..), .indirect(..) ou .with(Dispatch))"
-            ));
-            continue;
-        };
-        let n = nth.entry(name.clone()).or_insert(0);
-        let cache_key = hash_key(("prism_gpu_command", &name, *n));
-        *n += 1;
-        let opts = StepOptions {
-            name: name.clone(),
-            dispatch,
-            policy: cmd.policy,
-            cache_key,
-            auto_swap: true,
-            swaps_before: std::mem::take(&mut pending_before),
-            swaps_after: Vec::new(),
-        };
-        match plan_step(world, &cmd.kernel, opts) {
-            Ok(p) => {
-                let hidden = format!("__prism_cmd_{}", cmd.seq);
-                let mut after = cmd.after;
-                if let Some(prev) = prev_by_stage.insert(cmd.stage, hidden.clone()) {
-                    after.push(prev);
-                }
-                let mut labels = cmd.labels;
-                labels.push(hidden);
-                if let Some(l) = &cmd.label {
-                    labels.push(l.clone());
-                }
-                planned.push(PlannedCommand {
+        }
+        // Planeja o bloco sem confirmar.
+        let mut tentative: Vec<Option<TentativeCommand>> = Vec::with_capacity(block.len());
+        let mut block_error = false;
+        let mut block_pending = false;
+        for item in &block {
+            let QueueItem::Dispatch(cmd) = item else {
+                tentative.push(None);
+                continue;
+            };
+            let kind = cmd.kernel.kind_name();
+            let name = cmd.label.clone().unwrap_or_else(|| kind.to_string());
+            let Some(dispatch) = &cmd.dispatch else {
+                errors.push(format!(
+                    "GpuCommands::dispatch(`{name}`): falta o tamanho (.threads(n), \
+                     .workgroups(..), .per_element(..), .per_pixel(..), .indirect(..) ou \
+                     .with(Dispatch))"
+                ));
+                block_error = true;
+                break;
+            };
+            let opts = StepOptions {
+                name: name.clone(),
+                dispatch,
+                policy: cmd.policy,
+                cache_key: 0,
+                auto_swap: true,
+                swaps_before: Vec::new(),
+                swaps_after: Vec::new(),
+            };
+            match plan_step(world, &cmd.kernel, opts) {
+                Ok(p) => tentative.push(Some(TentativeCommand {
+                    cmd: RecordedCommand {
+                        kernel: cmd.kernel.clone(),
+                        dispatch: None,
+                        stage: cmd.stage,
+                        label: cmd.label.clone(),
+                        labels: cmd.labels.clone(),
+                        after: cmd.after.clone(),
+                        before: cmd.before.clone(),
+                        order: cmd.order,
+                        policy: cmd.policy,
+                        seq: cmd.seq,
+                        group: cmd.group,
+                        deferred: cmd.deferred,
+                    },
                     name,
                     step: p.step,
                     accesses: p.accesses,
-                    stage: cmd.stage,
-                    order: cmd.order,
-                    seq: cmd.seq,
-                    labels,
-                    after,
-                    before: cmd.before,
-                    schedule: None,
-                });
+                })),
+                Err(None) => {
+                    if cmd.deferred >= MAX_COMMAND_DEFER_FRAMES {
+                        warnings.push(format!(
+                            "GpuCommands: `{name}` descartado (shader ainda carregando depois \
+                             de {MAX_COMMAND_DEFER_FRAMES} frames)"
+                        ));
+                        block_error = true;
+                    } else {
+                        block_pending = true;
+                    }
+                    break;
+                }
+                Err(Some((m, true))) => {
+                    errors.push(format!("GpuCommands: `{name}`: {m}"));
+                    block_error = true;
+                    break;
+                }
+                Err(Some((m, false))) => {
+                    debug!("GpuCommands: `{name}` descartado: {m}");
+                    block_error = true;
+                    break;
+                }
             }
-            Err(None) => debug!("GpuCommands: `{name}` descartado (shader ainda carregando)"),
-            Err(Some((m, true))) => errors.push(format!("GpuCommands: `{name}`: {m}")),
-            Err(Some((m, false))) => debug!("GpuCommands: `{name}` descartado: {m}"),
         }
+        if block_pending {
+            // O bloco e tudo o que vem depois esperam o próximo frame (ordem FIFO).
+            for mut item in block.into_iter().chain(iter) {
+                if let QueueItem::Dispatch(c) = &mut item {
+                    c.deferred += 1;
+                }
+                deferred.push(item);
+            }
+            break 'blocks;
+        }
+        if block_error {
+            if group != 0 {
+                debug!("GpuCommands: algoritmo descartado inteiro (um comando falhou)");
+            }
+            continue;
+        }
+        // Confirma o bloco.
+        for (item, t) in block.into_iter().zip(tentative) {
+            match (item, t) {
+                (QueueItem::Swap(s, _), _) => match planned.last_mut() {
+                    Some(p) => p.step.swaps_after.push(s),
+                    None => pending_before.push(s),
+                },
+                (QueueItem::Dispatch(_), Some(t)) => {
+                    let TentativeCommand {
+                        cmd,
+                        name,
+                        mut step,
+                        accesses,
+                    } = t;
+                    let n = nth.entry(name.clone()).or_insert(0);
+                    step.cache_key = hash_key(("prism_gpu_command", &name, *n));
+                    *n += 1;
+                    step.swaps_before = std::mem::take(&mut pending_before);
+                    let hidden = format!("__prism_cmd_{}", cmd.seq);
+                    let mut after = cmd.after;
+                    if let Some(prev) = prev_by_stage.insert(cmd.stage, hidden.clone()) {
+                        after.push(prev);
+                    }
+                    let mut labels = cmd.labels;
+                    labels.push(hidden);
+                    if let Some(l) = &cmd.label {
+                        labels.push(l.clone());
+                    }
+                    planned.push(PlannedCommand {
+                        name,
+                        step,
+                        accesses,
+                        stage: cmd.stage,
+                        order: cmd.order,
+                        seq: cmd.seq,
+                        labels,
+                        after,
+                        before: cmd.before,
+                        schedule: None,
+                    });
+                }
+                (QueueItem::Dispatch(_), None) => unreachable!("comando sem plano num bloco ok"),
+            }
+        }
+    }
+    for w in warnings {
+        warn!("{w}");
     }
     if !errors.is_empty() {
         let mut reported = world.resource_mut::<CommandErrors>();
@@ -450,6 +592,12 @@ pub(crate) fn plan_commands(world: &mut World) {
                 error!("{e}");
             }
         }
+    }
+    if !deferred.is_empty() {
+        let mut queue = world.resource_mut::<GpuCommandQueue>();
+        // O que foi gravado depois do plano (ex.: em `Last`) fica atrás dos adiados.
+        deferred.append(&mut queue.items);
+        queue.items = deferred;
     }
     world.resource_mut::<PlannedCommands>().cmds = planned;
 }

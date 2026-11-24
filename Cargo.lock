@@ -1442,6 +1442,7 @@ dependencies = [
  "prism_gpu",
  "prism_instances",
  "prism_shader",
+ "prism_std",
 ]
 
 [[package]]
@@ -4589,6 +4590,16 @@ dependencies = [
 [[package]]
 name = "prism_std"
 version = "0.0.0"
+dependencies = [
+ "bevy",
+ "bytemuck",
+ "prism_bevy_compat",
+ "prism_compute",
+ "prism_gpu",
+ "prism_graph",
+ "prism_shader",
+ "prism_test",
+]
 
 [[package]]
 name = "prism_test"

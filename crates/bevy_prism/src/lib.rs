@@ -41,11 +41,15 @@ pub use prism_compute as compute;
 pub use prism_gpu as gpu;
 pub use prism_instances as instances;
 pub use prism_shader as shader;
+/// Algoritmos prontos (`prism_std`): scan, reduce, sort, compact, histograma, imagem. O nome
+/// evita confundir com o `std` do Rust: `bevy_prism::std_algos::scan::ExclusiveSum`.
+pub use prism_std as std_algos;
 
 /// Os plugins do Prism: [`PrismShaderPlugin`](prism_shader::PrismShaderPlugin),
 /// [`PrismGpuPlugin`](prism_gpu::PrismGpuPlugin) e
-/// [`PrismComputePlugin`](prism_compute::PrismComputePlugin) e
-/// [`PrismInstancesPlugin`](prism_instances::PrismInstancesPlugin). Adicione depois dos
+/// [`PrismComputePlugin`](prism_compute::PrismComputePlugin),
+/// [`PrismInstancesPlugin`](prism_instances::PrismInstancesPlugin) e
+/// [`PrismStdPlugin`](prism_std::PrismStdPlugin). Adicione depois dos
 /// `DefaultPlugins`.
 ///
 /// ```no_run
@@ -67,12 +71,13 @@ impl PluginGroup for PrismPlugins {
             .add(prism_gpu::PrismGpuPlugin)
             .add(prism_compute::PrismComputePlugin)
             .add(prism_instances::PrismInstancesPlugin)
+            .add(prism_std::PrismStdPlugin)
     }
 }
 
 /// API de uso de todas as crates do Prism.
 pub mod prelude {
-    pub use crate::{PrismHeadlessPlugin, PrismPlugins};
+    pub use crate::{PrismHeadlessPlugin, PrismPlugins, std_algos};
     pub use prism_compute::prelude::*;
     pub use prism_gpu::prelude::*;
     pub use prism_gpu::{GpuTexture, GpuType, GpuTypeAppExt};

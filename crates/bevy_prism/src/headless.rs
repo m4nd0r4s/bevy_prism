@@ -19,7 +19,7 @@ use bevy::window::{ExitCondition, WindowPlugin};
 /// ```
 ///
 /// Adiciona (só o que ainda falta) `WindowPlugin` sem janela primária e sem sair quando não há
-/// janelas, `AssetPlugin`, `ImagePlugin`, `MeshPlugin`, `CameraPlugin`, `RenderPlugin`, `CorePipelinePlugin` e os [`PrismPlugins`](crate::PrismPlugins).
+/// janelas, `AssetPlugin`, `ImagePlugin`, `MeshPlugin`, `CameraPlugin`, `RenderPlugin`, `CorePipelinePlugin` e os plugins do Prism de compute (shader, GPU, compute e `prism_std`).
 /// Não há câmeras nem `Core3d`: os kernels nos estágios globais (`FrameStart`/`FrameEnd`) rodam;
 /// os estágios por view não têm view onde rodar. O readback, o recovery e as
 /// `GpuCapabilities` funcionam como num app com janela.
@@ -68,6 +68,9 @@ impl Plugin for PrismHeadlessPlugin {
         }
         if !app.is_plugin_added::<prism_compute::PrismComputePlugin>() {
             app.add_plugins(prism_compute::PrismComputePlugin);
+        }
+        if !app.is_plugin_added::<prism_std::PrismStdPlugin>() {
+            app.add_plugins(prism_std::PrismStdPlugin);
         }
     }
 }
