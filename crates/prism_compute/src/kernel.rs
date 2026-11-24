@@ -1,0 +1,658 @@
+//! O trait [`Kernel`] (implementado por `#[derive(Kernel)]`), a descrição dos bindings
+//! ([`KernelBinding`]), o gerador do módulo `prism_generated::<nome>` (decisão D4) e a validação
+//! Rust↔shader.
+
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::num::NonZeroU64;
+
+use bevy::app::App;
+use bevy::asset::AssetId;
+use bevy::ecs::component::Component;
+use bevy::image::Image;
+use bevy::shader::ShaderRef;
+use prism_bevy_compat::render::binding_types::{
+    sampler, storage_buffer_read_only_sized, storage_buffer_sized, texture_2d, texture_3d,
+    texture_storage_2d, texture_storage_3d, uniform_buffer_sized,
+};
+use prism_bevy_compat::render::render_resource::{SamplerBindingType, TextureSampleType};
+use prism_bevy_compat::render::{
+    BindGroupLayoutDescriptor, BindGroupLayoutEntry, ShaderBuffer, ShaderStages,
+    StorageTextureAccess, TextureFormat,
+};
+use prism_gpu::layout::StructDef;
+use prism_gpu::{GpuTexture, GpuType};
+use prism_shader::{
+    BINDING_MISMATCH, BindingInfo, EntryPointInfo, ExpectedBinding, ExpectedKind, OverrideInfo,
+    ShaderDefVal, ShaderDiagnostic, ShaderReflection, Stage, StorageAccess, did_you_mean,
+    validate_binding,
+};
+
+/// Grupo de bind usado pelos kernels na Fase 1 (o módulo gerado declara tudo em `@group(0)`).
+pub const KERNEL_BIND_GROUP: u32 = 0;
+
+/// Acesso declarado num binding de storage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Access {
+    /// Só leitura (`var<storage, read>` / `texture_storage_*<.., read>`).
+    Read,
+    /// Só escrita (storage buffers viram `read_write`, que é o único acesso de escrita do WGSL).
+    Write,
+    /// Leitura e escrita.
+    ReadWrite,
+}
+
+/// Tipo de recurso de um binding de kernel.
+#[derive(Clone, Debug, PartialEq)]
+pub enum KernelBindingKind {
+    /// `GpuBuffer<T>` → `var<storage, ..> nome: array<T>` (ou `array<atomic<T>>`).
+    Storage {
+        /// Acesso.
+        access: Access,
+        /// `array<atomic<T>>` (só para `u32`/`i32`).
+        atomic: bool,
+    },
+    /// `T: GpuType` → `var<uniform> nome: T`.
+    Uniform,
+    /// `Handle<Image>`/`GpuTexture` → `texture_storage_{2d,3d}<formato, acesso>`.
+    StorageTexture {
+        /// Acesso.
+        access: Access,
+        /// Formato dos texels.
+        format: TextureFormat,
+        /// `true` para 3D.
+        d3: bool,
+    },
+    /// `Handle<Image>`/`GpuTexture` → `texture_{2d,3d}<f32>` (amostrável, filtrável).
+    Texture {
+        /// `true` para 3D.
+        d3: bool,
+    },
+    /// Sampler da imagem do campo `#[texture(sampler)]` (filtrável).
+    Sampler,
+}
+
+/// Um binding declarado em Rust (gerado por `#[derive(Kernel)]`).
+#[derive(Clone, Debug)]
+pub struct KernelBinding {
+    /// Nome da `var` no módulo gerado (= nome do campo).
+    pub name: &'static str,
+    /// `@binding(N)` atribuído pelo Prism (ordem dos campos).
+    pub binding: u32,
+    /// Tipo de recurso.
+    pub kind: KernelBindingKind,
+    /// Tipo WGSL do elemento (storage) ou do uniform (`Boid`, `vec4<f32>`); vazio para texturas.
+    pub wgsl_type: String,
+    /// Bytes por elemento (storage).
+    pub elem_size: Option<u64>,
+    /// Tamanho do uniform.
+    pub size: Option<u64>,
+    /// Tipo Rust do campo, para as mensagens.
+    pub rust_type: &'static str,
+    /// Posição do campo no código Rust (`arquivo:linha`).
+    pub rust_location: &'static str,
+    /// Structs de que o tipo depende (importados do módulo do `GpuType` ou declarados inline).
+    pub structs: Vec<StructDef>,
+}
+
+impl KernelBinding {
+    /// `#[storage(..)] campo: GpuBuffer<T>`.
+    pub fn storage<T: GpuType>(
+        name: &'static str,
+        binding: u32,
+        access: Access,
+        atomic: bool,
+        rust_type: &'static str,
+        rust_location: &'static str,
+    ) -> Self {
+        let mut structs = Vec::new();
+        T::collect_structs(&mut structs);
+        Self {
+            name,
+            binding,
+            kind: KernelBindingKind::Storage { access, atomic },
+            wgsl_type: T::wgsl_type().into_owned(),
+            elem_size: Some(T::SIZE),
+            size: None,
+            rust_type,
+            rust_location,
+            structs,
+        }
+    }
+
+    /// `#[uniform] campo: T`.
+    pub fn uniform<T: GpuType>(
+        name: &'static str,
+        binding: u32,
+        rust_type: &'static str,
+        rust_location: &'static str,
+    ) -> Self {
+        let mut structs = Vec::new();
+        T::collect_structs(&mut structs);
+        Self {
+            name,
+            binding,
+            kind: KernelBindingKind::Uniform,
+            wgsl_type: T::wgsl_type().into_owned(),
+            elem_size: None,
+            size: Some(T::SIZE),
+            rust_type,
+            rust_location,
+            structs,
+        }
+    }
+
+    /// `#[storage_texture(acesso, format = "..", dim = "2d|3d")]`.
+    ///
+    /// # Panics
+    ///
+    /// Se `format` não for um formato de storage texture do WGSL (o derive já valida).
+    pub fn storage_texture(
+        name: &'static str,
+        binding: u32,
+        access: Access,
+        format: &str,
+        d3: bool,
+        rust_type: &'static str,
+        rust_location: &'static str,
+    ) -> Self {
+        let format = parse_storage_format(format)
+            .unwrap_or_else(|| panic!("formato de storage texture desconhecido: `{format}`"));
+        Self::opaque(
+            name,
+            binding,
+            KernelBindingKind::StorageTexture { access, format, d3 },
+            rust_type,
+            rust_location,
+        )
+    }
+
+    /// `#[texture(dim = "2d|3d")]`.
+    pub fn texture(
+        name: &'static str,
+        binding: u32,
+        d3: bool,
+        rust_type: &'static str,
+        rust_location: &'static str,
+    ) -> Self {
+        Self::opaque(
+            name,
+            binding,
+            KernelBindingKind::Texture { d3 },
+            rust_type,
+            rust_location,
+        )
+    }
+
+    /// Sampler de um `#[texture(sampler)]`.
+    pub fn sampler(
+        name: &'static str,
+        binding: u32,
+        rust_type: &'static str,
+        rust_location: &'static str,
+    ) -> Self {
+        Self::opaque(
+            name,
+            binding,
+            KernelBindingKind::Sampler,
+            rust_type,
+            rust_location,
+        )
+    }
+
+    fn opaque(
+        name: &'static str,
+        binding: u32,
+        kind: KernelBindingKind,
+        rust_type: &'static str,
+        rust_location: &'static str,
+    ) -> Self {
+        Self {
+            name,
+            binding,
+            kind,
+            wgsl_type: String::new(),
+            elem_size: None,
+            size: None,
+            rust_type,
+            rust_location,
+            structs: Vec::new(),
+        }
+    }
+
+    /// Declaração WESL da `var` (sem imports).
+    pub fn wgsl_declaration(&self) -> String {
+        let head = format!("@group({KERNEL_BIND_GROUP}) @binding({})", self.binding);
+        let n = self.name;
+        match &self.kind {
+            KernelBindingKind::Storage { access, atomic } => {
+                let acc = match access {
+                    Access::Read => "read",
+                    Access::Write | Access::ReadWrite => "read_write",
+                };
+                let elem = if *atomic {
+                    format!("atomic<{}>", self.wgsl_type)
+                } else {
+                    self.wgsl_type.clone()
+                };
+                format!("{head} var<storage, {acc}> {n}: array<{elem}>;")
+            }
+            KernelBindingKind::Uniform => format!("{head} var<uniform> {n}: {};", self.wgsl_type),
+            KernelBindingKind::StorageTexture { access, format, d3 } => {
+                let acc = match access {
+                    Access::Read => "read",
+                    Access::Write => "write",
+                    Access::ReadWrite => "read_write",
+                };
+                let dim = if *d3 { "3d" } else { "2d" };
+                let fmt = storage_format_name(*format).unwrap_or("rgba32float");
+                format!("{head} var {n}: texture_storage_{dim}<{fmt}, {acc}>;")
+            }
+            KernelBindingKind::Texture { d3 } => {
+                let dim = if *d3 { "3d" } else { "2d" };
+                format!("{head} var {n}: texture_{dim}<f32>;")
+            }
+            KernelBindingKind::Sampler => format!("{head} var {n}: sampler;"),
+        }
+    }
+
+    /// Entrada do layout do bind group (visibilidade `COMPUTE`).
+    pub fn layout_entry(&self) -> BindGroupLayoutEntry {
+        let builder = match &self.kind {
+            KernelBindingKind::Storage {
+                access: Access::Read,
+                ..
+            } => storage_buffer_read_only_sized(false, None),
+            KernelBindingKind::Storage { .. } => storage_buffer_sized(false, None),
+            KernelBindingKind::Uniform => {
+                uniform_buffer_sized(false, self.size.and_then(NonZeroU64::new))
+            }
+            KernelBindingKind::StorageTexture { access, format, d3 } => {
+                let acc = match access {
+                    Access::Read => StorageTextureAccess::ReadOnly,
+                    Access::Write => StorageTextureAccess::WriteOnly,
+                    Access::ReadWrite => StorageTextureAccess::ReadWrite,
+                };
+                if *d3 {
+                    texture_storage_3d(*format, acc)
+                } else {
+                    texture_storage_2d(*format, acc)
+                }
+            }
+            KernelBindingKind::Texture { d3 } => {
+                let st = TextureSampleType::Float { filterable: true };
+                if *d3 { texture_3d(st) } else { texture_2d(st) }
+            }
+            KernelBindingKind::Sampler => sampler(SamplerBindingType::Filtering),
+        };
+        builder.build(self.binding, ShaderStages::COMPUTE)
+    }
+
+    /// O que o Rust fornece, para [`validate_binding`].
+    pub fn expected(&self) -> ExpectedBinding {
+        let e = match &self.kind {
+            KernelBindingKind::Storage { access, .. } => ExpectedBinding::storage(
+                self.name,
+                *access == Access::Read,
+                self.elem_size.unwrap_or(0),
+            ),
+            KernelBindingKind::Uniform => {
+                ExpectedBinding::uniform(self.name, self.size.unwrap_or(0))
+            }
+            KernelBindingKind::StorageTexture { access, format, .. } => ExpectedBinding::new(
+                self.name,
+                ExpectedKind::StorageTexture {
+                    format: Some(*format),
+                    access: Some(match access {
+                        Access::Read => StorageAccess::ReadOnly,
+                        Access::Write => StorageAccess::WriteOnly,
+                        Access::ReadWrite => StorageAccess::ReadWrite,
+                    }),
+                },
+            ),
+            KernelBindingKind::Texture { .. } => {
+                ExpectedBinding::new(self.name, ExpectedKind::Texture)
+            }
+            KernelBindingKind::Sampler => ExpectedBinding::new(self.name, ExpectedKind::Sampler),
+        };
+        e.with_rust_type(self.rust_type)
+            .with_rust_location(self.rust_location)
+    }
+}
+
+/// Recurso de uma instância do kernel para um binding (na ordem de [`Kernel::bindings`]).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum KernelResource {
+    /// Storage buffer.
+    Buffer(AssetId<ShaderBuffer>),
+    /// Bytes de um uniform (cópia do `GpuType`).
+    Uniform(Vec<u8>),
+    /// Textura (amostrada ou storage).
+    Image(AssetId<Image>),
+    /// Sampler da imagem.
+    Sampler(AssetId<Image>),
+}
+
+impl KernelResource {
+    /// Bytes de um uniform `GpuType`.
+    pub fn uniform<T: GpuType>(value: &T) -> Self {
+        Self::Uniform(bytemuck::bytes_of(value).to_vec())
+    }
+}
+
+/// Tipos aceitos em `#[storage_texture]`/`#[texture]`.
+pub trait KernelImage {
+    /// Id da imagem.
+    fn image_id(&self) -> AssetId<Image>;
+}
+
+impl KernelImage for bevy::asset::Handle<Image> {
+    fn image_id(&self) -> AssetId<Image> {
+        self.id()
+    }
+}
+
+impl KernelImage for GpuTexture {
+    fn image_id(&self) -> AssetId<Image> {
+        self.0.id()
+    }
+}
+
+/// Definição tipada de um kernel de compute (decisão D2: definição; a execução é o componente
+/// [`Dispatch`](crate::Dispatch) + [`RunEvery`](crate::RunEvery)/[`RunOnce`](crate::RunOnce)).
+///
+/// Implementado por `#[derive(Kernel)]`, que também implementa `Component` (não derive
+/// `Component` junto):
+///
+/// ```ignore
+/// #[derive(Kernel, Clone)]
+/// #[kernel(shader = "shaders/boids.wesl", entry = "simulate", constants(WG = 64))]
+/// struct SimulateBoids {
+///     #[storage(read_write)] boids: GpuBuffer<Boid>,
+///     #[storage(read_write, atomic)] count: GpuBuffer<u32>,
+///     #[uniform] params: BoidParams,
+///     #[storage_texture(write, format = "rgba32float")] target: GpuTexture,
+///     #[texture(sampler)] flow: Handle<Image>,
+///     #[variant] use_obstacles: bool,      // shader def USE_OBSTACLES → @if(USE_OBSTACLES)
+///     not_a_binding: f32,                 // campos sem anotação são ignorados
+/// }
+/// ```
+///
+/// O shader importa os bindings do módulo gerado (sem números):
+///
+/// ```wesl
+/// import prism_generated::simulate_boids::{boids, count, params};
+/// override WG: u32 = 64;
+/// @compute @workgroup_size(WG) fn simulate(@builtin(global_invocation_id) id: vec3<u32>) { .. }
+/// ```
+///
+/// Anotações de campo:
+///
+/// | Anotação | Tipo do campo | WESL gerado |
+/// |---|---|---|
+/// | `#[storage(read\|write\|read_write)]` (+ `atomic`) | `GpuBuffer<T>` | `var<storage, read\|read_write> x: array<T>` |
+/// | `#[uniform]` | `T: GpuType` (válido em uniform) | `var<uniform> x: T` |
+/// | `#[storage_texture(acesso, format = "..", dim = "2d\|3d")]` | `Handle<Image>`/`GpuTexture` | `texture_storage_2d<fmt, acesso>` |
+/// | `#[texture(sampler, dim = "..")]` | `Handle<Image>`/`GpuTexture` | `texture_2d<f32>` (+ `x_sampler: sampler`) |
+/// | `#[variant]` | `bool`, `u32`, `i32`, enum `GpuType` | shader def `CAMPO` (ver [`prism_shader::ShaderDefSource`]) |
+pub trait Kernel: Component + Clone + Send + Sync + 'static {
+    /// Nome do kernel em snake_case (`simulate_boids`).
+    const NAME: &'static str;
+    /// Caminho do módulo de bindings gerado (`prism_generated::simulate_boids`).
+    const MODULE: &'static str;
+
+    /// O shader do kernel.
+    fn shader() -> ShaderRef;
+    /// Nome do entry point `@compute`.
+    fn entry_point() -> &'static str;
+    /// Bindings declarados em Rust, na ordem dos slots.
+    fn bindings() -> Vec<KernelBinding>;
+    /// Recursos desta instância, na ordem de [`Self::bindings`].
+    fn resources(&self) -> Vec<KernelResource>;
+    /// Constantes `override` do pipeline (`constants(WG = 64)`).
+    fn constants(&self) -> Vec<(String, f64)> {
+        Vec::new()
+    }
+    /// `shader_defs` dos campos `#[variant]`.
+    fn shader_defs(&self) -> Vec<ShaderDefVal> {
+        Vec::new()
+    }
+    /// Chave do pipeline especializado (hash dos `shader_defs`).
+    fn variant_key(&self) -> u64 {
+        let mut h = DefaultHasher::new();
+        self.shader_defs().hash(&mut h);
+        h.finish()
+    }
+    /// `(módulo, fonte WESL)` do módulo de bindings gerado (decisão D4).
+    fn generated_module() -> (&'static str, String) {
+        (
+            Self::MODULE,
+            generate_module_source(Self::NAME, &Self::bindings()),
+        )
+    }
+    /// Publica os módulos dos `GpuType` usados nos bindings (`register_gpu_type`).
+    fn register_types(_app: &mut App) {}
+}
+
+/// Layout do bind group derivado das anotações Rust (as mesmas que geram o módulo).
+pub fn bind_group_layout(
+    label: &'static str,
+    bindings: &[KernelBinding],
+) -> BindGroupLayoutDescriptor {
+    let entries: Vec<BindGroupLayoutEntry> =
+        bindings.iter().map(KernelBinding::layout_entry).collect();
+    BindGroupLayoutDescriptor::new(label, &entries)
+}
+
+/// Gera a fonte do módulo `prism_generated::<name>`:
+///
+/// ```text
+/// // Gerado pelo Prism a partir de `#[derive(Kernel)]` (kernel `simulate_boids`). Não edite.
+/// import game::boids::Boid;
+///
+/// @group(0) @binding(0) var<storage, read_write> boids: array<Boid>;
+/// ```
+///
+/// Structs de `GpuType`s com `module` são importados; os sem módulo são declarados aqui.
+pub fn generate_module_source(name: &str, bindings: &[KernelBinding]) -> String {
+    let mut imports: Vec<String> = Vec::new();
+    let mut inline: Vec<&StructDef> = Vec::new();
+    for b in bindings {
+        for d in &b.structs {
+            match d.module {
+                Some(m) => {
+                    let line = format!("import {m}::{};", d.name);
+                    if !imports.contains(&line) {
+                        imports.push(line);
+                    }
+                }
+                None => {
+                    if !inline.iter().any(|x| x.name == d.name) {
+                        inline.push(d);
+                    }
+                }
+            }
+        }
+    }
+    let mut s = format!(
+        "// Gerado pelo Prism a partir de `#[derive(Kernel)]` (kernel `{name}`). Não edite.\n"
+    );
+    for i in &imports {
+        s.push_str(i);
+        s.push('\n');
+    }
+    s.push('\n');
+    for d in inline {
+        s.push_str(&d.source);
+        s.push('\n');
+    }
+    for b in bindings {
+        s.push_str(&b.wgsl_declaration());
+        s.push('\n');
+    }
+    s
+}
+
+/// Resultado da validação de uma variante contra a reflection.
+#[derive(Clone, Debug)]
+pub struct ValidatedVariant {
+    /// Entry point refletido.
+    pub entry: EntryPointInfo,
+    /// Overrides do shader composto.
+    pub overrides: Vec<OverrideInfo>,
+    /// Avisos (ex.: binding Rust não usado pelo shader).
+    pub warnings: Vec<ShaderDiagnostic>,
+}
+
+/// Valida os bindings Rust e o entry point contra a reflection do shader composto.
+///
+/// Erros: entry point inexistente/não `@compute`; binding do shader que o Rust não declara;
+/// binding no grupo/slot errado; tipo/acesso/stride/formato incompatível ([`validate_binding`]).
+/// Bindings Rust que o shader não usa não são erro (o layout pode ter entradas a mais).
+pub fn validate_kernel(
+    kernel_name: &str,
+    module: &str,
+    entry_point: &str,
+    bindings: &[KernelBinding],
+    refl: &ShaderReflection,
+) -> Result<ValidatedVariant, ShaderDiagnostic> {
+    let entry = match refl.entry_point(entry_point) {
+        Some(e) if e.stage == Stage::Compute => e.clone(),
+        Some(_) => {
+            return Err(ShaderDiagnostic::error(format!(
+                "o entry point `{entry_point}` do kernel `{kernel_name}` não é `@compute`"
+            ))
+            .with_code(BINDING_MISMATCH));
+        }
+        None => {
+            let names: Vec<&str> = refl
+                .entry_points
+                .iter()
+                .filter(|e| e.stage == Stage::Compute)
+                .map(|e| e.name.as_str())
+                .collect();
+            let mut d = ShaderDiagnostic::error(format!(
+                "o shader do kernel `{kernel_name}` não tem o entry point `@compute fn {entry_point}`"
+            ))
+            .with_code(BINDING_MISMATCH);
+            if let Some(s) = did_you_mean(entry_point, names.iter().copied()) {
+                d = d.with_help(format!("você quis dizer `{s}`?"));
+            } else if !names.is_empty() {
+                d = d.with_note(format!("entry points @compute: {}", names.join(", ")));
+            }
+            return Err(d);
+        }
+    };
+
+    let mut warnings = Vec::new();
+    for r in &refl.bindings {
+        let Some(b) = bindings.iter().find(|b| b.name == r.name) else {
+            return Err(unknown_binding(kernel_name, module, bindings, r));
+        };
+        if r.group != KERNEL_BIND_GROUP || r.binding != b.binding {
+            return Err(ShaderDiagnostic::error(format!(
+                "o binding `{}` está em @group({}) @binding({}), mas o kernel `{kernel_name}` o \
+                 declara em @group({KERNEL_BIND_GROUP}) @binding({})",
+                r.name, r.group, r.binding, b.binding
+            ))
+            .with_code(BINDING_MISMATCH)
+            .with_location(r.location.clone())
+            .with_help(format!(
+                "importe o binding do módulo gerado: `import {module}::{};`",
+                r.name
+            )));
+        }
+        validate_binding(&b.expected(), r)?;
+    }
+    for b in bindings {
+        if refl.binding(b.name).is_none() {
+            warnings.push(
+                ShaderDiagnostic::warning(format!(
+                    "o binding `{}` do kernel `{kernel_name}` não é usado pelo shader",
+                    b.name
+                ))
+                .with_code(BINDING_MISMATCH),
+            );
+        }
+    }
+    Ok(ValidatedVariant {
+        entry,
+        overrides: refl.overrides.clone(),
+        warnings,
+    })
+}
+
+fn unknown_binding(
+    kernel_name: &str,
+    module: &str,
+    bindings: &[KernelBinding],
+    r: &BindingInfo,
+) -> ShaderDiagnostic {
+    let mut d = ShaderDiagnostic::error(format!(
+        "o shader usa o binding `{}` (@group({}) @binding({})), que o kernel `{kernel_name}` não declara",
+        r.name, r.group, r.binding
+    ))
+    .with_code(BINDING_MISMATCH)
+    .with_location(r.location.clone());
+    if let Some(s) = did_you_mean(&r.name, bindings.iter().map(|b| b.name)) {
+        d = d.with_help(format!("você quis dizer `{s}`? (bindings em `{module}`)"));
+    } else {
+        d = d.with_help(format!(
+            "declare o campo no struct do kernel ou use só bindings de `{module}`"
+        ));
+    }
+    d
+}
+
+/// Formato de storage texture pelo nome WGSL (`"rgba32float"`).
+pub fn parse_storage_format(name: &str) -> Option<TextureFormat> {
+    STORAGE_FORMATS
+        .iter()
+        .find(|(n, _)| n.eq_ignore_ascii_case(name))
+        .map(|(_, f)| *f)
+}
+
+/// Nome WGSL de um formato de storage texture.
+pub fn storage_format_name(format: TextureFormat) -> Option<&'static str> {
+    STORAGE_FORMATS
+        .iter()
+        .find(|(_, f)| *f == format)
+        .map(|(n, _)| *n)
+}
+
+const STORAGE_FORMATS: &[(&str, TextureFormat)] = &[
+    ("rgba8unorm", TextureFormat::Rgba8Unorm),
+    ("rgba8snorm", TextureFormat::Rgba8Snorm),
+    ("rgba8uint", TextureFormat::Rgba8Uint),
+    ("rgba8sint", TextureFormat::Rgba8Sint),
+    ("rgba16uint", TextureFormat::Rgba16Uint),
+    ("rgba16sint", TextureFormat::Rgba16Sint),
+    ("rgba16float", TextureFormat::Rgba16Float),
+    ("r32uint", TextureFormat::R32Uint),
+    ("r32sint", TextureFormat::R32Sint),
+    ("r32float", TextureFormat::R32Float),
+    ("rg32uint", TextureFormat::Rg32Uint),
+    ("rg32sint", TextureFormat::Rg32Sint),
+    ("rg32float", TextureFormat::Rg32Float),
+    ("rgba32uint", TextureFormat::Rgba32Uint),
+    ("rgba32sint", TextureFormat::Rgba32Sint),
+    ("rgba32float", TextureFormat::Rgba32Float),
+    ("bgra8unorm", TextureFormat::Bgra8Unorm),
+    ("r8unorm", TextureFormat::R8Unorm),
+    ("r8snorm", TextureFormat::R8Snorm),
+    ("r8uint", TextureFormat::R8Uint),
+    ("r8sint", TextureFormat::R8Sint),
+    ("rg8unorm", TextureFormat::Rg8Unorm),
+    ("rg8snorm", TextureFormat::Rg8Snorm),
+    ("rg8uint", TextureFormat::Rg8Uint),
+    ("rg8sint", TextureFormat::Rg8Sint),
+    ("r16uint", TextureFormat::R16Uint),
+    ("r16sint", TextureFormat::R16Sint),
+    ("r16float", TextureFormat::R16Float),
+    ("rg16uint", TextureFormat::Rg16Uint),
+    ("rg16sint", TextureFormat::Rg16Sint),
+    ("rg16float", TextureFormat::Rg16Float),
+    ("rgb10a2unorm", TextureFormat::Rgb10a2Unorm),
+    ("rgb10a2uint", TextureFormat::Rgb10a2Uint),
+    ("rg11b10ufloat", TextureFormat::Rg11b10Ufloat),
+];

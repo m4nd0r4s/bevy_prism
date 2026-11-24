@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use bevy::prelude::*;
 use prism_shader::GeneratedModulesAppExt;
 
-use crate::GpuType;
 use crate::layout::StructDef;
+use crate::{GpuEnum, GpuType};
 
 /// Structs `GpuType` já publicados, agrupados por módulo WESL.
 #[derive(Resource, Default, Debug)]
@@ -30,6 +30,11 @@ impl GpuTypeModules {
         let Some(main) = T::MODULE else {
             return Vec::new();
         };
+        self.add_defs(main, &defs)
+    }
+
+    /// Acrescenta `defs` (dependências primeiro) com `main` como módulo padrão.
+    fn add_defs(&mut self, main: &'static str, defs: &[StructDef]) -> Vec<String> {
         // Cada struct é publicado no próprio módulo (os sem módulo, no módulo de `T`). Um módulo
         // M recebe todos os structs que vêm antes do último struct de M na lista (dependências
         // primeiro): os de M (ou sem módulo) são declarados, os de outros módulos importados.
@@ -91,6 +96,10 @@ pub trait GpuTypeAppExt {
     /// Tipos sem `module` não são publicados. Vários tipos no mesmo módulo são acumulados.
     /// Requer `Assets<Shader>` (chame depois de adicionar os `DefaultPlugins`).
     fn register_gpu_type<T: GpuType>(&mut self) -> &mut Self;
+
+    /// Publica as constantes `<Enum>_<Variante>: u32` de um enum `#[derive(GpuType)]` no
+    /// módulo WESL `E::MODULE` (proposta §5.1).
+    fn register_gpu_enum<E: GpuEnum>(&mut self) -> &mut Self;
 }
 
 impl GpuTypeAppExt for App {
@@ -105,16 +114,40 @@ impl GpuTypeAppExt for App {
         let world = self.world_mut();
         let mut reg = world.get_resource_or_init::<GpuTypeModules>();
         let changed = reg.add::<T>();
-        let sources: Vec<(String, String)> = changed
-            .into_iter()
-            .map(|m| {
-                let src = reg.source(&m).unwrap_or_default();
-                (m, src)
-            })
-            .collect();
-        for (module, src) in sources {
-            self.register_wesl_module(&module, src);
-        }
-        self
+        publish(self, changed)
     }
+
+    fn register_gpu_enum<E: GpuEnum>(&mut self) -> &mut Self {
+        let Some(module) = E::MODULE else {
+            debug!(
+                "register_gpu_enum::<{}>: enum sem módulo, nada a publicar",
+                std::any::type_name::<E>()
+            );
+            return self;
+        };
+        let def = StructDef {
+            name: E::NAME,
+            module: E::MODULE,
+            source: E::wgsl_definitions(),
+        };
+        let world = self.world_mut();
+        let mut reg = world.get_resource_or_init::<GpuTypeModules>();
+        let changed = reg.add_defs(module, &[def]);
+        publish(self, changed)
+    }
+}
+
+fn publish(app: &mut App, changed: Vec<String>) -> &mut App {
+    let reg = app.world().resource::<GpuTypeModules>();
+    let sources: Vec<(String, String)> = changed
+        .into_iter()
+        .map(|m| {
+            let src = reg.source(&m).unwrap_or_default();
+            (m, src)
+        })
+        .collect();
+    for (module, src) in sources {
+        app.register_wesl_module(&module, src);
+    }
+    app
 }

@@ -14,18 +14,21 @@
 // erro são frios (composição/validação de shader), então não vale encaixotar.
 #![allow(clippy::result_large_err)]
 
+pub mod defs;
 pub mod diagnostic;
 pub mod modules;
 pub mod reflection;
 pub mod validate;
 pub mod watch;
 
+pub use defs::{ShaderDefSource, shader_def_name};
 pub use diagnostic::{
     ShaderDiagnostic, ShaderError, ShaderSeverity, SourceLocation, did_you_mean, edit_distance,
 };
 pub use modules::{
     GeneratedModules, GeneratedModulesAppExt, PrismShaderSettings, module_asset_path,
 };
+pub use prism_bevy_compat::shader::ShaderDefVal;
 pub use reflection::{
     BINDING_MISMATCH, BindingInfo, BindingKind, Dim, EntryPointInfo, MISSING_IMPORT, MemberInfo,
     OverrideInfo, ReflectOptions, SampleKind, ShaderReflection, Stage, StorageAccess, StructInfo,

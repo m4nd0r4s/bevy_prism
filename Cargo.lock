@@ -1435,7 +1435,10 @@ dependencies = [
 name = "bevy_prism"
 version = "0.0.0"
 dependencies = [
+ "bevy",
+ "prism_compute",
  "prism_gpu",
+ "prism_shader",
 ]
 
 [[package]]
@@ -4496,6 +4499,14 @@ dependencies = [
 [[package]]
 name = "prism_compute"
 version = "0.0.0"
+dependencies = [
+ "bevy",
+ "bytemuck",
+ "prism_bevy_compat",
+ "prism_gpu",
+ "prism_macros",
+ "prism_shader",
+]
 
 [[package]]
 name = "prism_debug"

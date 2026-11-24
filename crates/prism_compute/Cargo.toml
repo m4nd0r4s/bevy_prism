@@ -7,3 +7,13 @@ license.workspace = true
 publish = false
 
 [dependencies]
+bevy.workspace = true
+bytemuck.workspace = true
+prism_bevy_compat.workspace = true
+prism_shader.workspace = true
+prism_gpu.workspace = true
+prism_macros.workspace = true
+
+[[test]]
+name = "gpu_kernels"
+harness = false

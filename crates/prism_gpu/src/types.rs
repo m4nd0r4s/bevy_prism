@@ -154,3 +154,45 @@ where
 {
     const MODULE: Option<&'static str> = T::MODULE;
 }
+
+/// Enum sem campos `#[repr(u32)]` com `#[derive(GpuType)]`: vira constantes `u32` no WESL
+/// (proposta §5.1).
+///
+/// ```
+/// use prism_gpu::{GpuEnum, GpuType};
+///
+/// #[derive(GpuType, Clone, Copy, Debug, PartialEq, Eq)]
+/// #[gpu(module = "game::boids")]
+/// #[repr(u32)]
+/// enum BoidState { Idle, Flocking = 4, Fleeing }
+///
+/// assert_eq!(BoidState::Fleeing.to_gpu(), 5);
+/// assert_eq!(
+///     BoidState::wgsl_definitions(),
+///     "const BoidState_Idle: u32 = 0u;\nconst BoidState_Flocking: u32 = 4u;\nconst BoidState_Fleeing: u32 = 5u;\n"
+/// );
+/// ```
+///
+/// Um enum não é `Pod` (nem todo `u32` é um discriminante válido), então não pode ser campo de
+/// um `GpuType`: guarde `u32` no struct e use [`GpuEnum::to_gpu`]/`u32::from`. Publique as
+/// constantes com `app.register_gpu_enum::<E>()`. O enum também pode ser um `#[variant]` de um
+/// kernel (via `prism_shader::ShaderDefSource`).
+pub trait GpuEnum: Copy + Send + Sync + 'static {
+    /// Módulo WESL onde as constantes são publicadas.
+    const MODULE: Option<&'static str>;
+    /// Nome do enum.
+    const NAME: &'static str;
+    /// `(variante, valor)` na ordem de declaração.
+    const VARIANTS: &'static [(&'static str, u32)];
+    /// Valor `u32` da variante.
+    fn to_gpu(self) -> u32;
+    /// Nome da variante.
+    fn variant_name(self) -> &'static str;
+    /// Declarações `const <Enum>_<Variante>: u32 = Nu;`.
+    fn wgsl_definitions() -> String {
+        Self::VARIANTS
+            .iter()
+            .map(|(v, n)| format!("const {}_{v}: u32 = {n}u;\n", Self::NAME))
+            .collect()
+    }
+}

@@ -93,15 +93,15 @@ pub use buffer::{GpuAssets, GpuBuffer, GpuBufferDesc, GpuTexture};
 pub use prism_macros::{GpuType, gpu_type};
 pub use readback::{CpuMirror, GpuRead, GpuReadbackCommandsExt, ReadbackBuilder, ReadbackLatency};
 pub use register::{GpuTypeAppExt, GpuTypeModules};
-pub use types::{GpuLayout, GpuType};
+pub use types::{GpuEnum, GpuLayout, GpuType};
 
 use bevy::prelude::*;
 
 /// Tudo o que é preciso para usar o `prism_gpu`.
 pub mod prelude {
     pub use crate::{
-        CpuMirror, GpuAssets, GpuBuffer, GpuBufferDesc, GpuLayout, GpuRead, GpuReadbackCommandsExt,
-        GpuTexture, GpuType, GpuTypeAppExt, PrismGpuPlugin, gpu_type,
+        CpuMirror, GpuAssets, GpuBuffer, GpuBufferDesc, GpuEnum, GpuLayout, GpuRead,
+        GpuReadbackCommandsExt, GpuTexture, GpuType, GpuTypeAppExt, PrismGpuPlugin, gpu_type,
     };
 }
 
@@ -109,6 +109,7 @@ pub mod prelude {
 pub mod __private {
     pub use bytemuck;
     pub use encase;
+    pub use prism_shader as shader;
 }
 
 /// Plugin dos recursos de GPU do Prism.

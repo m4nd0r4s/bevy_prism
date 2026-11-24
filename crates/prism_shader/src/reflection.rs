@@ -171,12 +171,63 @@ pub struct EntryPointInfo {
     pub name: String,
     /// Estágio.
     pub stage: Stage,
-    /// `@workgroup_size` (`[0, 0, 0]` fora de compute/task/mesh).
+    /// `@workgroup_size` (`[0, 0, 0]` fora de compute/task/mesh). Uma dimensão dada por uma
+    /// constante `override` aparece como `0` aqui; ver [`Self::workgroup_size_overrides`].
     pub workgroup_size: [u32; 3],
+    /// Para cada dimensão de `@workgroup_size` dada por uma constante `override`, o nome dela
+    /// (ex.: `@workgroup_size(WG)` → `[Some("WG"), None, None]`). Uma expressão mais complexa
+    /// que uma referência direta aparece como `Some("?")`.
+    pub workgroup_size_overrides: [Option<String>; 3],
+}
+
+impl EntryPointInfo {
+    /// Resolve o `@workgroup_size` com os valores das constantes `override` dados (os do
+    /// pipeline) e, na falta deles, com os padrões declarados em `overrides`.
+    ///
+    /// Devolve `Err` com a mensagem se alguma dimensão não puder ser resolvida.
+    pub fn resolve_workgroup_size(
+        &self,
+        constants: &[(String, f64)],
+        overrides: &[OverrideInfo],
+    ) -> Result<[u32; 3], String> {
+        let mut out = self.workgroup_size;
+        for (dim, ov) in self.workgroup_size_overrides.iter().enumerate() {
+            let Some(name) = ov else { continue };
+            let value = constants
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, v)| *v)
+                .or_else(|| {
+                    overrides
+                        .iter()
+                        .find(|o| &o.name == name)
+                        .and_then(|o| o.default)
+                });
+            match value {
+                Some(v) if v >= 1.0 && v.fract() == 0.0 && v <= f64::from(u32::MAX) => {
+                    out[dim] = v as u32;
+                }
+                Some(v) => {
+                    return Err(format!(
+                        "`@workgroup_size` de `{}`: valor inválido {v} para `{name}`",
+                        self.name
+                    ));
+                }
+                None => {
+                    return Err(format!(
+                        "`@workgroup_size` de `{}`: não consigo resolver `{name}` (dê um valor à \
+                         constante override ou use um literal)",
+                        self.name
+                    ));
+                }
+            }
+        }
+        Ok(out)
+    }
 }
 
 /// Uma constante `override`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct OverrideInfo {
     /// Nome original.
     pub name: String,
@@ -186,6 +237,8 @@ pub struct OverrideInfo {
     pub ty: String,
     /// `true` se tem valor padrão.
     pub has_default: bool,
+    /// Valor padrão, se for um literal (ou uma referência a outra constante com literal).
+    pub default: Option<f64>,
 }
 
 /// Um struct e o seu layout.
@@ -413,6 +466,17 @@ fn extract(
                 _ => Stage::Other,
             },
             workgroup_size: ep.workgroup_size,
+            workgroup_size_overrides: std::array::from_fn(|i| {
+                let h = ep.workgroup_size_overrides.as_ref()?[i]?;
+                Some(match module.global_expressions[h] {
+                    naga::Expression::Override(o) => module.overrides[o]
+                        .name
+                        .as_deref()
+                        .map(|n| mapper.origin(n).1)
+                        .unwrap_or_else(|| "?".into()),
+                    _ => "?".into(),
+                })
+            }),
         })
         .collect();
 
@@ -428,6 +492,7 @@ fn extract(
             id: o.id,
             ty: ty_str(o.ty),
             has_default: o.init.is_some(),
+            default: o.init.and_then(|h| const_f64(module, h, 0)),
         })
         .collect();
 
@@ -471,6 +536,27 @@ fn extract(
         structs,
         stripped_bindings,
         wgsl,
+    }
+}
+
+/// Avalia uma expressão global simples (literal, constante, override com padrão) como `f64`.
+fn const_f64(module: &naga::Module, h: naga::Handle<naga::Expression>, depth: u32) -> Option<f64> {
+    if depth > 8 {
+        return None;
+    }
+    match module.global_expressions[h] {
+        naga::Expression::Literal(l) => match l {
+            naga::Literal::F64(v) | naga::Literal::AbstractFloat(v) => Some(v),
+            naga::Literal::F32(v) => Some(f64::from(v)),
+            naga::Literal::U32(v) => Some(f64::from(v)),
+            naga::Literal::I32(v) => Some(f64::from(v)),
+            naga::Literal::AbstractInt(v) | naga::Literal::I64(v) => Some(v as f64),
+            naga::Literal::U64(v) => Some(v as f64),
+            _ => None,
+        },
+        naga::Expression::Constant(c) => const_f64(module, module.constants[c].init, depth + 1),
+        naga::Expression::Override(o) => const_f64(module, module.overrides[o].init?, depth + 1),
+        _ => None,
     }
 }
 

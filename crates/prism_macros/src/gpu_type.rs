@@ -139,6 +139,9 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
             "GpuType: structs genéricos não são suportados",
         ));
     }
+    if let Data::Enum(data) = &input.data {
+        return derive_enum(&input, data, &args);
+    }
     if !has_repr_c(&input.attrs) {
         return Err(syn::Error::new(
             input.ident.span(),
@@ -297,6 +300,116 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
             /// Nomes dos campos reais, na ordem de [`Self::GPU_LAYOUT`].
             #[allow(dead_code)]
             pub const GPU_FIELD_NAMES: [&'static str; #n] = [#(#name_lits),*];
+        }
+    })
+}
+
+// ---------------------------------------------------------------------------
+// derive(GpuType) em enums sem campos → constantes u32 (proposta §5.1)
+// ---------------------------------------------------------------------------
+
+fn has_repr_u32(attrs: &[Attribute]) -> bool {
+    attrs.iter().any(|a| {
+        a.path().is_ident("repr")
+            && a.parse_args_with(Punctuated::<Ident, Token![,]>::parse_terminated)
+                .map(|l| l.iter().any(|i| i == "u32"))
+                .unwrap_or(false)
+    })
+}
+
+fn derive_enum(
+    input: &DeriveInput,
+    data: &syn::DataEnum,
+    args: &GpuArgs,
+) -> syn::Result<TokenStream> {
+    let ident = &input.ident;
+    if !has_repr_u32(&input.attrs) {
+        return Err(syn::Error::new(
+            ident.span(),
+            "GpuType: enums precisam de #[repr(u32)] (viram constantes u32 no WESL)",
+        ));
+    }
+    if args.uniform {
+        return Err(syn::Error::new(
+            ident.span(),
+            "GpuType: `uniform` não se aplica a enums",
+        ));
+    }
+    if data.variants.is_empty() {
+        return Err(syn::Error::new(ident.span(), "GpuType: enum sem variantes"));
+    }
+    let mut next: u64 = 0;
+    let mut names = Vec::new();
+    let mut values = Vec::new();
+    let mut idents = Vec::new();
+    for v in &data.variants {
+        if !matches!(v.fields, Fields::Unit) {
+            return Err(syn::Error::new(
+                v.span(),
+                "GpuType: só enums sem campos são suportados",
+            ));
+        }
+        if let Some((_, expr)) = &v.discriminant {
+            let syn::Expr::Lit(syn::ExprLit {
+                lit: syn::Lit::Int(lit),
+                ..
+            }) = expr
+            else {
+                return Err(syn::Error::new(
+                    expr.span(),
+                    "GpuType: use um discriminante literal (ex.: `= 4`)",
+                ));
+            };
+            next = lit.base10_parse::<u64>()?;
+        }
+        if next > u64::from(u32::MAX) {
+            return Err(syn::Error::new(
+                v.span(),
+                "GpuType: discriminante > u32::MAX",
+            ));
+        }
+        names.push(v.ident.to_string());
+        values.push(next as u32);
+        idents.push(v.ident.clone());
+        next += 1;
+    }
+    let name_str = ident.to_string();
+    let module = match &args.module {
+        Some(m) => quote!(::core::option::Option::Some(#m)),
+        None => quote!(::core::option::Option::None),
+    };
+    let g = paths::gpu();
+    let sh = quote!(#g::__private::shader);
+    Ok(quote! {
+        impl #g::GpuEnum for #ident {
+            const MODULE: ::core::option::Option<&'static str> = #module;
+            const NAME: &'static str = #name_str;
+            const VARIANTS: &'static [(&'static str, u32)] = &[#((#names, #values)),*];
+            fn to_gpu(self) -> u32 {
+                match self { #(Self::#idents => #values,)* }
+            }
+            fn variant_name(self) -> &'static str {
+                match self { #(Self::#idents => #names,)* }
+            }
+        }
+        impl ::core::convert::From<#ident> for u32 {
+            fn from(v: #ident) -> u32 {
+                <#ident as #g::GpuEnum>::to_gpu(v)
+            }
+        }
+        impl #sh::ShaderDefSource for #ident {
+            fn push_shader_defs(&self, name: &str, out: &mut ::std::vec::Vec<#sh::ShaderDefVal>) {
+                let v = <#ident as #g::GpuEnum>::to_gpu(*self);
+                out.push(#sh::ShaderDefVal::UInt(name.to_string().into(), v));
+                out.push(#sh::ShaderDefVal::Bool(
+                    ::std::format!(
+                        "{}_{}",
+                        name,
+                        #sh::shader_def_name(<#ident as #g::GpuEnum>::variant_name(*self))
+                    ).into(),
+                    true,
+                ));
+            }
         }
     })
 }

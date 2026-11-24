@@ -1,8 +1,64 @@
-//! Umbrella crate: re-exporta todas as crates do Prism atrás de feature flags.
+//! Umbrella crate do Prism: [`PrismPlugins`] e o [`prelude`] com a API de uso de todas as crates.
 //!
-//! Ver `docs/proposta.md` na raiz do repositório.
+//! ```no_run
+//! use bevy::prelude::*;
+//! use bevy_prism::prelude::*;
+//!
+//! #[derive(Kernel, Clone)]
+//! #[kernel(shader = "shaders/double.wesl", entry = "main")]
+//! struct Double {
+//!     #[storage(read_write)]
+//!     data: GpuBuffer<f32>,
+//! }
+//!
+//! fn setup(mut commands: Commands, mut gpu: GpuAssets) {
+//!     let data = gpu.buffer(vec![1.0f32; 1024]);
+//!     commands.spawn((Double { data: data.clone() }, Dispatch::per_element(&data), RunOnce));
+//!     commands.spawn(CpuMirror::new(&data));
+//! }
+//!
+//! App::new()
+//!     .add_plugins((DefaultPlugins, PrismPlugins))
+//!     .add_kernel::<Double>()
+//!     .add_systems(Startup, setup)
+//!     .run();
+//! ```
+//!
+//! Ver `docs/proposta.md` e `docs/fase-1-design.md` na raiz do repositório.
 
 extern crate self as bevy_prism;
+
+use bevy::app::{PluginGroup, PluginGroupBuilder};
+
+pub use prism_compute as compute;
+pub use prism_gpu as gpu;
+pub use prism_shader as shader;
+
+/// Os plugins do Prism: [`PrismShaderPlugin`](prism_shader::PrismShaderPlugin),
+/// [`PrismGpuPlugin`](prism_gpu::PrismGpuPlugin) e
+/// [`PrismComputePlugin`](prism_compute::PrismComputePlugin). Adicione depois dos
+/// `DefaultPlugins`.
+pub struct PrismPlugins;
+
+impl PluginGroup for PrismPlugins {
+    fn build(self) -> PluginGroupBuilder {
+        PluginGroupBuilder::start::<Self>()
+            .add(prism_shader::PrismShaderPlugin)
+            .add(prism_gpu::PrismGpuPlugin)
+            .add(prism_compute::PrismComputePlugin)
+    }
+}
+
+/// API de uso de todas as crates do Prism.
+pub mod prelude {
+    pub use crate::PrismPlugins;
+    pub use prism_compute::prelude::*;
+    pub use prism_gpu::prelude::*;
+    pub use prism_gpu::{GpuTexture, GpuType, GpuTypeAppExt};
+    pub use prism_shader::{
+        GeneratedModulesAppExt, PrismShaderPlugin, ShaderDiagnostic, ShaderError, ShaderWatchAppExt,
+    };
+}
 
 /// Caminhos usados pelo código gerado pelas macros do Prism (`prism_macros`). Não é API pública.
 ///
@@ -19,5 +75,7 @@ extern crate self as bevy_prism;
 /// ```
 #[doc(hidden)]
 pub mod __private {
+    pub use prism_compute as compute;
     pub use prism_gpu as gpu;
+    pub use prism_shader as shader;
 }
