@@ -1,0 +1,3 @@
+[build]
+# Partilha o target com o workspace principal para poupar disco.
+target-dir = "../target"

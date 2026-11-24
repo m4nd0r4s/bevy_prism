@@ -1,0 +1,9 @@
+[package]
+name = "prism_shader"
+description = "Camada de linguagem: módulos WESL gerados, reflection (naga), biblioteca bevy_prism::* e mapeamento de erros."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]

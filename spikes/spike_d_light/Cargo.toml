@@ -1,0 +1,9 @@
+[package]
+name = "spike_d_light"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+bevy.workspace = true
+spike_common.workspace = true

@@ -1,0 +1,11 @@
+[package]
+name = "spike_b_shuffle"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+# Só bevy_ecs (barato de compilar) com a feature `debug`, que habilita
+# ScheduleBuildSettings::shuffle_seed. Não muda as features do `bevy` dos outros spikes.
+[dependencies]
+bevy_ecs = { version = "0.20.1", default-features = false, features = ["std", "multi_threaded", "debug"] }
+bevy_tasks = { version = "0.20.1", default-features = false, features = ["multi_threaded"] }

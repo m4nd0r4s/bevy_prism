@@ -1,0 +1,9 @@
+[package]
+name = "prism_debug"
+description = "Ferramentas de debug: debug::watch, inspetor de pixel e de thread, modos de visualização, NaN detector."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]

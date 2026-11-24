@@ -1,0 +1,8 @@
+[package]
+name = "spike_b_executor"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+bevy.workspace = true

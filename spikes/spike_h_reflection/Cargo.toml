@@ -1,0 +1,12 @@
+[package]
+name = "spike_h_reflection"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+bevy.workspace = true
+spike_common.workspace = true
+# Mesmas versões/features que o Bevy 0.20.1 já compila (wgpu 30 → naga 30 com wgsl-in).
+wesl = { version = "0.6.0", features = ["naga-ext"] }
+naga = { version = "30.0.2", features = ["wgsl-in"] }

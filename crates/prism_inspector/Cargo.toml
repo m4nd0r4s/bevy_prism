@@ -1,0 +1,9 @@
+[package]
+name = "prism_inspector"
+description = "UI do inspector (Feathers / bevy_ui)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]

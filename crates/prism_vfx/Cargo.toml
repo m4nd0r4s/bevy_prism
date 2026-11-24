@@ -1,0 +1,9 @@
+[package]
+name = "prism_vfx"
+description = "Partículas GPU construídas só com a API pública do Prism (dogfooding)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]

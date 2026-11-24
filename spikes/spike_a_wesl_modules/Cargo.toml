@@ -1,0 +1,12 @@
+[package]
+name = "spike_a_wesl_modules"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+bevy.workspace = true
+bytemuck.workspace = true
+spike_common.workspace = true
+# Mesma versão/features que o bevy_shader 0.20.1 usa (não recompila nada).
+wesl = { version = "0.6.0", features = ["naga-ext"] }

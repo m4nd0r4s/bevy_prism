@@ -1,0 +1,9 @@
+[package]
+name = "prism_gpu"
+description = "Recursos de GPU: GpuType, GpuBuffer<T> (sobre ShaderBuffer), GpuTexture, DoubleBuffer, readback, capabilities e recovery."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]

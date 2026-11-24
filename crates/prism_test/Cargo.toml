@@ -1,0 +1,9 @@
+[package]
+name = "prism_test"
+description = "Harness de testes headless: kernels, golden images e shuffle de schedule."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]

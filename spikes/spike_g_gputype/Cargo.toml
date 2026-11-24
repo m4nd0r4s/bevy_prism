@@ -1,0 +1,19 @@
+[package]
+name = "spike_g_gputype"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[features]
+# Ativa os exemplos deliberadamente errados em examples/compile_fail.rs
+compile_fail_vec3 = []
+compile_fail_mat3 = []
+compile_fail_array_vec3 = []
+compile_fail_uniform_array = []
+compile_fail_f64 = []
+
+[dependencies]
+bevy.workspace = true
+bytemuck = { workspace = true, features = ["min_const_generics"] }
+spike_g_gputype_derive = { path = "../spike_g_gputype_derive" }
+spike_common.workspace = true
