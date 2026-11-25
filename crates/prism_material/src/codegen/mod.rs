@@ -43,26 +43,44 @@ pub enum TemplatePass {
     Fragment,
     /// Fragment do prepass e das sombras.
     Prepass,
+    /// Vertex do caminho instanciado (`GpuInstances` + material; só main pass, com
+    /// `PRISM_GPU_INSTANCES`): o mesmo template, com a instância do desenho no contrato.
+    InstancedVertex,
+    /// Fragment do caminho instanciado.
+    InstancedFragment,
 }
 
 impl TemplatePass {
-    /// Os três passes.
-    pub const ALL: [Self; 3] = [Self::Vertex, Self::Fragment, Self::Prepass];
+    /// Os cinco shaders gerados.
+    pub const ALL: [Self; 5] = [
+        Self::Vertex,
+        Self::Fragment,
+        Self::Prepass,
+        Self::InstancedVertex,
+        Self::InstancedFragment,
+    ];
 
     fn suffix(self) -> &'static str {
         match self {
             Self::Vertex => "vertex",
             Self::Fragment => "fragment",
             Self::Prepass => "prepass",
+            Self::InstancedVertex => "instanced_vertex",
+            Self::InstancedFragment => "instanced_fragment",
         }
     }
 
     fn template(self) -> &'static str {
         match self {
-            Self::Vertex => templates::VERTEX,
-            Self::Fragment => templates::FRAGMENT,
+            Self::Vertex | Self::InstancedVertex => templates::VERTEX,
+            Self::Fragment | Self::InstancedFragment => templates::FRAGMENT,
             Self::Prepass => templates::PREPASS,
         }
+    }
+
+    /// Shader do caminho instanciado?
+    pub fn instanced(self) -> bool {
+        matches!(self, Self::InstancedVertex | Self::InstancedFragment)
     }
 }
 
@@ -83,6 +101,11 @@ pub struct SurfaceTemplateSpec {
     /// Campos de `struct Varyings` do módulo do usuário (vazio: sem varyings). Exige
     /// `vertex_hook` (ver [`varyings`]).
     pub varyings: Vec<Varying>,
+    /// Gera a variante do caminho instanciado (`GpuInstances`): `mesh[0]`, a instância do
+    /// desenho em `VertexInput`/`SurfaceInput.instance_index` e o IO próprio sempre ligado (ela
+    /// atravessa para o fragment num varying `flat` na location 8). [`generate`] liga isto
+    /// sozinho para os passes instanciados.
+    pub gpu_instances: bool,
 }
 
 impl SurfaceTemplateSpec {
@@ -95,6 +118,7 @@ impl SurfaceTemplateSpec {
             gen_module: format!("prism_generated::{name}"),
             vertex_hook: false,
             varyings: Vec::new(),
+            gpu_instances: false,
         }
     }
 
@@ -169,7 +193,7 @@ impl fmt::Display for CodegenError {
 
 impl std::error::Error for CodegenError {}
 
-/// As três fontes geradas de um material.
+/// As fontes geradas de um material.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GeneratedTemplates {
     /// `prism_gen/<nome>_vertex.wesl`.
@@ -178,6 +202,10 @@ pub struct GeneratedTemplates {
     pub fragment: String,
     /// `prism_gen/<nome>_prepass.wesl`.
     pub prepass: String,
+    /// `prism_gen/<nome>_instanced_vertex.wesl` (caminho `GpuInstances`).
+    pub instanced_vertex: String,
+    /// `prism_gen/<nome>_instanced_fragment.wesl`.
+    pub instanced_fragment: String,
 }
 
 impl GeneratedTemplates {
@@ -187,6 +215,8 @@ impl GeneratedTemplates {
             TemplatePass::Vertex => &self.vertex,
             TemplatePass::Fragment => &self.fragment,
             TemplatePass::Prepass => &self.prepass,
+            TemplatePass::InstancedVertex => &self.instanced_vertex,
+            TemplatePass::InstancedFragment => &self.instanced_fragment,
         }
     }
 }
@@ -237,13 +267,42 @@ fn sections(src: &str, name: &str, on: bool) -> Result<String, CodegenError> {
     Ok(out)
 }
 
-/// Texto dos marcadores de varyings (`{{PRISM_IO}}`, `{{VARYINGS_*}}`, ..) para `spec`.
+/// Texto dos marcadores de varyings e do caminho instanciado (`{{PRISM_IO}}`, `{{VARYINGS_*}}`,
+/// `{{INSTANCE_*}}`, `{{MESH_INDEX}}`, `{{USER_INSTANCE}}`, ..) para `spec`.
 fn varyings_markers(
     spec: &SurfaceTemplateSpec,
 ) -> Result<Vec<(&'static str, String)>, CodegenError> {
     let user = &spec.user_module;
-    if spec.varyings.is_empty() {
-        return Ok([
+    let instanced: [(&'static str, String); 5] = if spec.gpu_instances {
+        [
+            ("{{MESH_INDEX}}", "0u".into()),
+            ("{{USER_INSTANCE}}", "vertex_no_morph.instance_index".into()),
+            (
+                "{{INSTANCE_PACK}}",
+                "    out.prism_instance = prism_instance;".into(),
+            ),
+            (
+                "{{INSTANCE_UNPACK}}",
+                "    sin.instance_index = pin.prism_instance;".into(),
+            ),
+            (
+                "{{INSTANCE_FIELD}}",
+                format!(
+                    "    @location({INSTANCE_LOCATION}) @interpolate(flat) prism_instance: u32,"
+                ),
+            ),
+        ]
+    } else {
+        [
+            ("{{MESH_INDEX}}", "vertex_no_morph.instance_index".into()),
+            ("{{USER_INSTANCE}}", "0u".into()),
+            ("{{INSTANCE_PACK}}", String::new()),
+            ("{{INSTANCE_UNPACK}}", String::new()),
+            ("{{INSTANCE_FIELD}}", String::new()),
+        ]
+    };
+    if spec.varyings.is_empty() && !spec.gpu_instances {
+        let mut out: Vec<(&'static str, String)> = [
             ("{{PRISM_IO}}", ""),
             ("{{VERTEX_OUTPUT}}", "VertexOutput"),
             ("{{FRAGMENT_INPUT}}", "in: VertexOutput"),
@@ -257,9 +316,11 @@ fn varyings_markers(
         ]
         .into_iter()
         .map(|(k, v)| (k, v.to_string()))
-        .collect());
+        .collect();
+        out.extend(instanced);
+        return Ok(out);
     }
-    if !spec.vertex_hook {
+    if !spec.varyings.is_empty() && !spec.vertex_hook {
         return Err(CodegenError(
             "`Varyings` sem o hook `vertex()` (ninguém os escreveria)".into(),
         ));
@@ -270,10 +331,13 @@ fn varyings_markers(
             varyings::MAX_VARYINGS
         )));
     }
+    let has_varyings = !spec.varyings.is_empty();
     let mut fields = String::new();
     let mut pack = String::new();
-    let mut unpack =
-        format!("    let in = prism_to_vertex_output(pin);\n    var vary: {user}::Varyings;\n");
+    let mut unpack = "    let in = prism_to_vertex_output(pin);\n".to_string();
+    if has_varyings {
+        unpack.push_str(&format!("    var vary: {user}::Varyings;\n"));
+    }
     for (i, v) in spec.varyings.iter().enumerate() {
         check_ident_path("varying", &format!("v::{}", v.name))?;
         let loc = varyings::FIRST_VARYING_LOCATION + i as u32;
@@ -286,28 +350,35 @@ fn varyings_markers(
         unpack.push_str(&format!("    vary.{0} = pin.v_{0};\n", v.name));
     }
     let io = templates::IO.replace("{{VARYINGS_FIELDS}}", fields.trim_end_matches('\n'));
-    Ok(vec![
+    let when = |s: String| if has_varyings { s } else { String::new() };
+    let mut out = vec![
         ("{{PRISM_IO}}", io),
         ("{{VERTEX_OUTPUT}}", "PrismVertexOutput".into()),
         ("{{FRAGMENT_INPUT}}", "pin: PrismVertexOutput".into()),
         (
             "{{VARYINGS_DECL}}",
-            format!("    var vary: {user}::Varyings;"),
+            when(format!("    var vary: {user}::Varyings;")),
         ),
-        ("{{VARYINGS_PTR}}", ", &vary".into()),
+        ("{{VARYINGS_PTR}}", when(", &vary".into())),
         (
             "{{VARYINGS_PREV_DECL}}",
-            format!("    var vary_prev: {user}::Varyings;"),
+            when(format!("    var vary_prev: {user}::Varyings;")),
         ),
-        ("{{VARYINGS_PREV_PTR}}", ", &vary_prev".into()),
+        ("{{VARYINGS_PREV_PTR}}", when(", &vary_prev".into())),
         ("{{VARYINGS_PACK}}", pack.trim_end_matches('\n').to_string()),
         (
             "{{VARYINGS_UNPACK}}",
             unpack.trim_end_matches('\n').to_string(),
         ),
-        ("{{VARYINGS_ARG}}", ", vary".into()),
-    ])
+        ("{{VARYINGS_ARG}}", when(", vary".into())),
+    ];
+    out.extend(instanced);
+    Ok(out)
 }
+
+/// Location do varying `flat` com a instância do desenho no caminho instanciado (livre no
+/// `VertexOutput` do forward do Bevy 0.20.1, que usa 0–7; os varyings do usuário começam na 10).
+pub const INSTANCE_LOCATION: u32 = 8;
 
 /// Preenche um template com `spec`. Falha se sobrar algum marcador `{{…}}`.
 pub fn fill(template: &str, spec: &SurfaceTemplateSpec) -> Result<String, CodegenError> {
@@ -336,12 +407,18 @@ pub fn fill(template: &str, spec: &SurfaceTemplateSpec) -> Result<String, Codege
     Ok(out)
 }
 
-/// Gera as três fontes de um material.
+/// Gera as fontes de um material (as instanciadas com `gpu_instances` ligado).
 pub fn generate(spec: &SurfaceTemplateSpec) -> Result<GeneratedTemplates, CodegenError> {
+    let mut plain = spec.clone();
+    plain.gpu_instances = false;
+    let mut inst = spec.clone();
+    inst.gpu_instances = true;
     Ok(GeneratedTemplates {
-        vertex: fill(TemplatePass::Vertex.template(), spec)?,
-        fragment: fill(TemplatePass::Fragment.template(), spec)?,
-        prepass: fill(TemplatePass::Prepass.template(), spec)?,
+        vertex: fill(TemplatePass::Vertex.template(), &plain)?,
+        fragment: fill(TemplatePass::Fragment.template(), &plain)?,
+        prepass: fill(TemplatePass::Prepass.template(), &plain)?,
+        instanced_vertex: fill(TemplatePass::InstancedVertex.template(), &inst)?,
+        instanced_fragment: fill(TemplatePass::InstancedFragment.template(), &inst)?,
     })
 }
 
@@ -354,6 +431,10 @@ pub struct SurfaceShaders {
     pub fragment: Handle<Shader>,
     /// Fragment do prepass e das sombras.
     pub prepass: Handle<Shader>,
+    /// Vertex do caminho instanciado (`GpuInstances`).
+    pub instanced_vertex: Handle<Shader>,
+    /// Fragment do caminho instanciado.
+    pub instanced_fragment: Handle<Shader>,
 }
 
 impl SurfaceShaders {
@@ -363,6 +444,8 @@ impl SurfaceShaders {
             vertex: template_handle(name, TemplatePass::Vertex),
             fragment: template_handle(name, TemplatePass::Fragment),
             prepass: template_handle(name, TemplatePass::Prepass),
+            instanced_vertex: template_handle(name, TemplatePass::InstancedVertex),
+            instanced_fragment: template_handle(name, TemplatePass::InstancedFragment),
         }
     }
 }
@@ -459,7 +542,10 @@ mod tests {
             for pass in TemplatePass::ALL {
                 let src = t.get(pass);
                 assert!(!src.contains("{{"), "{pass:?} com marcador");
-                assert!(src.contains("prism_generated::rock") || pass == TemplatePass::Vertex);
+                assert!(
+                    src.contains("prism_generated::rock")
+                        || matches!(pass, TemplatePass::Vertex | TemplatePass::InstancedVertex)
+                );
             }
             assert_eq!(t.vertex.contains("package::materials::rock::vertex("), hook);
         }
@@ -504,6 +590,46 @@ mod tests {
         let mut bad = spec.clone();
         bad.vertex_hook = false;
         assert!(generate(&bad).is_err());
+    }
+
+    #[test]
+    fn instanced_variant_reads_the_draw_instance() {
+        let spec = SurfaceTemplateSpec::new("grass", "materials/grass.wesl").with_vertex_hook(true);
+        let t = generate(&spec).unwrap();
+        // Mesh comum: mesh[instance_index] e instância 0; sem IO próprio.
+        assert!(
+            t.vertex
+                .contains("let ii = vertex_no_morph.instance_index;")
+        );
+        assert!(t.vertex.contains("let prism_instance = 0u;"));
+        assert!(!t.vertex.contains("PrismVertexOutput"));
+        // Instanciado: mesh[0], a instância do desenho vai ao fragment na location 8.
+        assert!(t.instanced_vertex.contains("let ii = 0u;"));
+        assert!(
+            t.instanced_vertex
+                .contains("let prism_instance = vertex_no_morph.instance_index;")
+        );
+        assert!(
+            t.instanced_vertex
+                .contains("out.prism_instance = prism_instance;")
+        );
+        assert!(
+            t.instanced_vertex
+                .contains("@location(8) @interpolate(flat) prism_instance: u32,")
+        );
+        assert!(
+            t.instanced_fragment
+                .contains("sin.instance_index = pin.prism_instance;")
+        );
+        assert!(
+            t.instanced_fragment
+                .contains("let in = prism_to_vertex_output(pin);")
+        );
+        assert!(!t.instanced_fragment.contains("::Varyings"));
+        assert_ne!(
+            template_handle("grass", TemplatePass::InstancedVertex),
+            template_handle("grass", TemplatePass::Vertex)
+        );
     }
 
     #[test]

@@ -51,13 +51,18 @@
 //!   (ver `tests/gpu_instances.rs`). A visibilidade da entidade (`Visibility`) é respeitada;
 //!   `RenderLayers` não.
 //!
-//! # Gancho para a Fase 3
+//! # Surface materials (Fase 3)
 //!
-//! Um `SurfaceMaterial` da Fase 3 vai ler a mesma fonte de instâncias: [`GpuInstances`] só diz
-//! *de onde* vêm as instâncias (buffer + contagem); *como* são desenhadas é do material. Hoje o
-//! único material é o embutido ([`GpuInstanceMaterial`]), cujo shader pode ser trocado
-//! ([`GpuInstanceMaterial::shader`]) mantendo o contrato de bindings abaixo. A Fase 3 troca o
-//! pipeline embutido pelo do material sem mudar a API do usuário.
+//! Com um [`InstancedMaterial`] na entidade, as instâncias são desenhadas por um
+//! `SurfaceMaterial` (`#[derive(SurfaceMaterial)]`), com o mesmo `surface()`/`vertex()` de uma
+//! mesh comum e PBR completo no main pass: ver o módulo [`surface`] (contrato, limitações: sem
+//! prepass e sem projetar sombra). Sem ele, vale o material embutido abaixo
+//! ([`GpuInstanceMaterial`]).
+//!
+//! Geometria gerada na GPU (vértices e índices escritos por kernels, desenhada como `Mesh3d`
+//! comum com qualquer material, prepass e sombras): [`GpuMesh`] (módulo [`mesh`]).
+//!
+//! Contrato de bindings do material embutido:
 //!
 //! | Binding | Conteúdo |
 //! |---|---|
@@ -71,12 +76,14 @@
 //! # Limitações (Fase 2)
 //!
 //! - Fase `Transparent3d` (não `Opaque3d`): os itens são ordenados por câmera, escrevem e testam a
-//!   profundidade, mas são desenhados depois dos opacos e não entram no prepass nem nas sombras.
-//! - `GpuMesh` (geometria gerada na GPU com `indirect`) ainda não existe (TODO, bead E2_INST).
+//!   profundidade, mas são desenhados depois dos opacos e não entram no prepass nem nas sombras
+//!   (vale também para o caminho com [`InstancedMaterial`]; prism-aov.22).
 
 #![warn(missing_docs)]
 
+pub mod mesh;
 mod render;
+pub mod surface;
 
 use bevy::asset::uuid_handle;
 use bevy::camera::visibility::NoFrustumCulling;
@@ -91,7 +98,9 @@ use prism_compute::{
 use prism_gpu::{GpuBuffer, GpuType};
 use prism_graph::{Access, GpuResource};
 
+pub use mesh::{GpuMesh, GpuMeshVertex};
 pub use render::INSTANCES_SHADER_SOURCE;
+pub use surface::InstancedMaterial;
 
 /// Handle do shader embutido (`vertex`/`fragment`) do [`GpuInstanceMaterial`].
 pub const INSTANCES_SHADER: Handle<Shader> = uuid_handle!("6a0c2f8e-5b7d-4e41-9d0a-3c8b1f27e9a4");
@@ -340,6 +349,7 @@ impl Plugin for PrismInstancesPlugin {
         if app.world().contains_resource::<Assets<Shader>>() {
             use prism_gpu::GpuTypeAppExt;
             app.register_gpu_type::<InstanceTransform>();
+            app.register_gpu_type::<GpuMeshVertex>();
             let shader =
                 Shader::from_wgsl(INSTANCES_SHADER_SOURCE, "prism_instances/instances.wgsl");
             let _ = app
@@ -351,15 +361,31 @@ impl Plugin for PrismInstancesPlugin {
             .add_observer(remove_consumer)
             .add_systems(
                 PostUpdate,
-                (sync_consumers, sync_count_copy).before(PrismComputeSystems::Graph),
+                (sync_consumers, sync_count_copy, mesh::sync_mesh_copy)
+                    .before(PrismComputeSystems::Graph),
             )
             .add_prism_render_system(
                 render::copy_instance_counts
                     .gpu_label(COUNT_COPY_LABEL)
                     .gpu_stage(GpuStage::AfterPrepass),
-            );
+            )
+            .add_prism_render_system(mesh::mesh_copy_system());
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
+            render_app
+                .init_resource::<mesh::ExtractedGpuMeshes>()
+                .add_systems(
+                    prism_bevy_compat::schedule::ExtractSchedule,
+                    mesh::extract_gpu_meshes,
+                );
             render::build_render_app(render_app);
+            if render_app
+                .world()
+                .contains_resource::<prism_bevy_compat::mesh_render::DrawFunctions<
+                    prism_bevy_compat::mesh_render::Transparent3d,
+                >>()
+            {
+                surface::build_render_app(render_app);
+            }
         }
     }
 }
@@ -409,7 +435,8 @@ fn sync_count_copy(q: Query<&GpuInstances>, registry: Option<ResMut<RenderSystem
 /// API de uso.
 pub mod prelude {
     pub use crate::{
-        DrawArgs, GpuInstanceMaterial, GpuInstances, InstanceBlend, InstanceCount,
-        InstanceLighting, InstanceTransform, PrismInstancesPlugin,
+        DrawArgs, GpuInstanceMaterial, GpuInstances, GpuMesh, GpuMeshVertex, InstanceBlend,
+        InstanceCount, InstanceLighting, InstanceTransform, InstancedMaterial,
+        PrismInstancesPlugin,
     };
 }

@@ -153,7 +153,7 @@ struct ExtractedItem {
 }
 
 #[derive(Clone, Copy)]
-enum ExtractedCount {
+pub(crate) enum ExtractedCount {
     Fixed(u32),
     Indirect(AssetId<ShaderBuffer>, u64),
 }
@@ -171,7 +171,13 @@ type ExtractQuery<'a> = (
     Option<&'a GpuInstanceMaterial>,
 );
 
-fn extract_instances(mut out: ResMut<ExtractedInstances>, q: Extract<Query<ExtractQuery>>) {
+/// As entidades com `InstancedMaterial` vão pelo caminho do surface material (`surface.rs`).
+type ExtractFilter = Without<crate::surface::InstancedMaterial>;
+
+fn extract_instances(
+    mut out: ResMut<ExtractedInstances>,
+    q: Extract<Query<ExtractQuery, ExtractFilter>>,
+) {
     out.0.clear();
     for (main, render, inst, mesh, transform, visibility, material) in &q {
         if !visibility.get() {
@@ -445,41 +451,14 @@ fn prepare_instances(
     ));
     let instance_layout = cache.get_bind_group_layout(&pipeline.instance_layout);
     for item in &extracted.0 {
-        let (Some(instances), Some(mesh), Some(vertices)) = (
-            buffers.get(item.instances),
-            meshes.get(item.mesh),
-            allocator.mesh_vertex_slice(&item.mesh),
-        ) else {
+        let (Some(instances), Some(mesh)) = (buffers.get(item.instances), meshes.get(item.mesh))
+        else {
             continue;
         };
-        let base_vertex = vertices.range.start;
-        let instance_count = match item.count {
-            ExtractedCount::Fixed(n) => n,
-            ExtractedCount::Indirect(..) => 0,
+        let Some((args, indexed)) = draw_args(&device, &allocator, item.mesh, mesh, item.count)
+        else {
+            continue;
         };
-        let (args, indexed): (Vec<u32>, _) = match mesh.buffer_info {
-            RenderMeshBufferInfo::Indexed {
-                count,
-                index_format,
-            } => {
-                let Some(indices) = allocator.mesh_index_slice(&item.mesh) else {
-                    continue;
-                };
-                (
-                    vec![count, instance_count, indices.range.start, base_vertex, 0],
-                    Some(index_format),
-                )
-            }
-            RenderMeshBufferInfo::NonIndexed => (
-                vec![mesh.vertex_count, instance_count, base_vertex, 0],
-                None,
-            ),
-        };
-        let args = device.create_buffer_with_data(&BufferInitDescriptor {
-            label: Some("prism_instances_args"),
-            contents: bytemuck::cast_slice(&args),
-            usage: BufferUsages::INDIRECT | BufferUsages::COPY_DST,
-        });
         let params = device.create_buffer_with_data(&BufferInitDescriptor {
             label: Some("prism_instances_params"),
             contents: bytemuck::bytes_of(&item.params),
@@ -510,6 +489,45 @@ fn prepare_instances(
     }
 }
 
+/// Argumentos de desenho indireto (indexado: 5 `u32`; senão 4) de `mesh` na posição dela no
+/// mesh allocator, com o `instance_count` fixo ou 0 (indireto: copiado depois por
+/// [`copy_instance_counts`]). `None` se a mesh não estiver no alocador.
+pub(crate) fn draw_args(
+    device: &RenderDevice,
+    allocator: &MeshAllocator,
+    mesh_id: AssetId<Mesh>,
+    mesh: &RenderMesh,
+    count: ExtractedCount,
+) -> Option<(Buffer, Option<IndexFormat>)> {
+    let base_vertex = allocator.mesh_vertex_slice(&mesh_id)?.range.start;
+    let instance_count = match count {
+        ExtractedCount::Fixed(n) => n,
+        ExtractedCount::Indirect(..) => 0,
+    };
+    let (args, indexed): (Vec<u32>, _) = match mesh.buffer_info {
+        RenderMeshBufferInfo::Indexed {
+            count,
+            index_format,
+        } => {
+            let indices = allocator.mesh_index_slice(&mesh_id)?;
+            (
+                vec![count, instance_count, indices.range.start, base_vertex, 0],
+                Some(index_format),
+            )
+        }
+        RenderMeshBufferInfo::NonIndexed => (
+            vec![mesh.vertex_count, instance_count, base_vertex, 0],
+            None,
+        ),
+    };
+    let args = device.create_buffer_with_data(&BufferInitDescriptor {
+        label: Some("prism_instances_args"),
+        contents: bytemuck::cast_slice(&args),
+        usage: BufferUsages::INDIRECT | BufferUsages::COPY_DST,
+    });
+    Some((args, indexed))
+}
+
 /// Sistema de render do Prism (`prism_instances::count`, `AfterPrepass`): copia o
 /// `instance_count` de cada buffer indireto do usuário para o buffer de argumentos interno. O
 /// grafo põe-no depois dos kernels que escrevem esses buffers.
@@ -517,9 +535,15 @@ pub(crate) fn copy_instance_counts(
     mut ctx: RenderContext,
     res: PrismResources,
     prepared: Res<PreparedInstances>,
+    surface: Option<Res<crate::surface::PreparedSurfaceInstances>>,
 ) {
-    for item in prepared.items.values() {
-        let Some((id, offset)) = item.count_src else {
+    let plain = prepared.items.values().map(|i| (i.count_src, &i.args));
+    let surface = surface
+        .iter()
+        .flat_map(|s| s.items.values().map(|i| (i.count_src, &i.args)))
+        .collect::<Vec<_>>();
+    for (count_src, args) in plain.chain(surface) {
+        let Some((id, offset)) = count_src else {
             continue;
         };
         let Some(src) = res.buffer_by_id(id) else {
@@ -529,7 +553,7 @@ pub(crate) fn copy_instance_counts(
             continue;
         }
         ctx.command_encoder()
-            .copy_buffer_to_buffer(src, offset, &item.args, 4, Some(4));
+            .copy_buffer_to_buffer(src, offset, args, 4, Some(4));
     }
 }
 

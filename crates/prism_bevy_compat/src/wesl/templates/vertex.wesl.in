@@ -68,7 +68,9 @@ fn morph_prev_vertex(vertex_in: UncompressedVertex, instance_index: u32) -> Unco
 // VertexInput do contrato (usado só quando o material tem `vertex()`).
 // `fallback_normal`: a normal do atributo extra (PRISM_PREPASS_NORMALS) quando o Vertex deste
 // pipeline não tem normal; (0,1,0) se a mesh não tiver normais.
-fn vertex_input(vertex: UncompressedVertex, fallback_normal: vec3<f32>, world_from_local: mat4x4<f32>, instance_index: u32, time: f32) -> VertexInput {
+// `instance_index`: índice do `mesh[]` do Bevy; `user_instance`: o do contrato (0 numa mesh
+// comum; a instância do desenho com PRISM_GPU_INSTANCES).
+fn vertex_input(vertex: UncompressedVertex, fallback_normal: vec3<f32>, world_from_local: mat4x4<f32>, instance_index: u32, user_instance: u32, time: f32) -> VertexInput {
     var vin: VertexInput;
     vin.local_position = vertex.position;
     @if((!PREPASS_PIPELINE && VERTEX_NORMALS) || (PREPASS_PIPELINE && NORMAL_PREPASS_OR_DEFERRED_PREPASS && VERTEX_NORMALS))
@@ -100,7 +102,7 @@ fn vertex_input(vertex: UncompressedVertex, fallback_normal: vec3<f32>, world_fr
         mesh[instance_index].local_from_world_transpose_a,
         mesh[instance_index].local_from_world_transpose_b,
     );
-    vin.instance_index = 0u;
+    vin.instance_index = user_instance;
     vin.tag = mesh_functions::get_tag(instance_index);
     vin.time = time;
     return vin;
@@ -113,7 +115,10 @@ fn vertex(
     @if(PRISM_PREPASS_NORMALS && !PRISM_PREPASS_NORMALS_COMPRESSED) @location(3) prism_normal: vec3<f32>,
 ) -> {{VERTEX_OUTPUT}} {
     var out: {{VERTEX_OUTPUT}};
-    let ii = vertex_no_morph.instance_index;
+    // Mesh comum: `ii` indexa o mesh[] do Bevy e a instância do usuário é 0. Caminho instanciado
+    // (PRISM_GPU_INSTANCES): o mesh[] do Prism tem um só elemento e a instância é a do desenho.
+    let ii = {{MESH_INDEX}};
+    let prism_instance = {{USER_INSTANCE}};
     let uncompressed_vertex_no_morph = decompress_vertex(vertex_no_morph, ii);
     var prism_n = vec3<f32>(0.0, 1.0, 0.0);
 @if(PRISM_PREPASS_NORMALS && PRISM_PREPASS_NORMALS_COMPRESSED)
@@ -135,7 +140,7 @@ fn vertex(
     var h: VertexOut;
 {{#VERTEX_HOOK}}
 {{VARYINGS_DECL}}
-    h = {{USER_MODULE}}::vertex(vertex_input(vertex, prism_n, world_from_local, ii, compat::time()){{VARYINGS_PTR}});
+    h = {{USER_MODULE}}::vertex(vertex_input(vertex, prism_n, world_from_local, ii, prism_instance, compat::time()){{VARYINGS_PTR}});
 {{/VERTEX_HOOK}}
 {{^VERTEX_HOOK}}
     // Sem hook: exatamente o que o mesh.wesl/prepass.wesl do Bevy fazem.
@@ -196,7 +201,7 @@ fn vertex(
 {{#VERTEX_HOOK}}
     // O hook roda de novo com a matriz e o tempo do frame anterior (§3.3).
 {{VARYINGS_PREV_DECL}}
-    let hp = {{USER_MODULE}}::vertex(vertex_input(prev_vertex, prism_n, prev_model, ii, compat::time() - compat::delta_time()){{VARYINGS_PREV_PTR}});
+    let hp = {{USER_MODULE}}::vertex(vertex_input(prev_vertex, prism_n, prev_model, ii, prism_instance, compat::time() - compat::delta_time()){{VARYINGS_PREV_PTR}});
     out.previous_world_position = vec4<f32>(hp.world_position, 1.0);
 {{/VERTEX_HOOK}}
 {{^VERTEX_HOOK}}
@@ -208,6 +213,7 @@ fn vertex(
     out.instance_index = ii;
 @if(VISIBILITY_RANGE_DITHER)
     out.visibility_range_dither = mesh_functions::get_visibility_range_dither_level(ii, mesh_world_from_local[3]);
+{{INSTANCE_PACK}}
 {{VARYINGS_PACK}}
     return out;
 }

@@ -201,6 +201,36 @@ impl GpuTestContext {
         (image, r)
     }
 
+    /// Como [`Self::render_preview_with`], com duas capturas: a primeira com a cena montada por
+    /// `spawn`; depois `between` roda (pode mexer na cena, por exemplo spawnar mais objetos;
+    /// tudo o que spawnar é despawnado no fim) e a cena é capturada de novo, quando estabilizar.
+    pub fn render_preview_twice(
+        &mut self,
+        scene: PreviewScene,
+        settings: &PreviewSettings,
+        spawn: impl FnOnce(&mut World, &PreviewAnchors),
+        between: impl FnOnce(&mut GpuTestContext),
+    ) -> (Rgba8Image, Rgba8Image) {
+        let target = self.setup_preview(scene, settings, spawn);
+        let first = self.capture_stable(&target, settings.frames);
+        let before: std::collections::HashSet<Entity> =
+            self.world().iter_entities().map(|e| e.id()).collect();
+        between(self);
+        let world = self.world_mut();
+        world.flush();
+        let new: Vec<Entity> = world
+            .iter_entities()
+            .map(|e| e.id())
+            .filter(|e| !before.contains(e))
+            .collect();
+        for e in new {
+            world.entity_mut(e).insert(PreviewEntity);
+        }
+        let second = self.capture_stable(&target, settings.frames);
+        self.teardown_preview();
+        (first, second)
+    }
+
     fn setup_preview(
         &mut self,
         scene: PreviewScene,

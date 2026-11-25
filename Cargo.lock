@@ -4561,7 +4561,9 @@ dependencies = [
  "prism_compute",
  "prism_gpu",
  "prism_graph",
+ "prism_material",
  "prism_shader",
+ "prism_test",
 ]
 
 [[package]]

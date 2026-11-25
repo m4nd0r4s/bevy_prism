@@ -126,7 +126,8 @@ pub fn feature_defs(
         defs.push("STANDARD_MATERIAL_SPECULAR_TRANSMISSION".into());
         defs.retain(|d| d != &ShaderDefVal::from("LOAD_PREPASS_NORMALS"));
     }
-    if f.subsurface || specular {
+    // Como o `StandardMaterial`: este def não depende da textura de transmissão da view.
+    if f.subsurface || f.transmission {
         defs.push("STANDARD_MATERIAL_DIFFUSE_OR_SPECULAR_TRANSMISSION".into());
     }
 }

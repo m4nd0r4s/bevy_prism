@@ -18,3 +18,16 @@ pub use bevy::render::render_resource::{
 };
 pub use bevy::render::sync_world::{MainEntity, RenderEntity, SyncToRenderWorld};
 pub use bevy::render::view::ExtractedView;
+
+/// Onde a mesh `mesh` está no mesh allocator do `render_world`: o id do buffer do slab de
+/// vértices e o primeiro vértice. Muda quando o slab é realocado (cresce) ou a mesh muda de slab
+/// (usado nos testes do `GpuMesh`, R9).
+pub fn mesh_vertex_location(
+    render_world: &bevy::prelude::World,
+    mesh: bevy::asset::AssetId<bevy::mesh::Mesh>,
+) -> Option<(bevy::render::render_resource::BufferId, u32)> {
+    let slice = render_world
+        .get_resource::<MeshAllocator>()?
+        .mesh_vertex_slice(&mesh)?;
+    Some((slice.buffer.id(), slice.range.start))
+}

@@ -807,3 +807,43 @@ Feito em 2026-11-25: prism-aov.11 (`vertex()` + `Varyings`), prism-aov.2 (`noise
 ### Pendências
 
 prism-aov.16 parte 2 (features `clearcoat`/`anisotropy`/`transmission`/`subsurface` com teste diferencial, `GpuMesh`, grama instanciada), `#[storage_texture]`, `perlin4`/`simplex4`, validação por reflection dos bindings do módulo do usuário (`import bevy_prism::globals::x` sem `globals(X)`) e o limite de storage buffers por estágio (R5). O `prism_test/shuffle` não roda no `check.sh`.
+
+## Desvios (Leva 3)
+
+Feito em 2026-11-25: prism-aov.21 (`GpuInstances` + surface material), prism-qzi.26 (`GpuMesh`) e prism-aov.16 parte 2 (features da matriz §6.4). `./scripts/check.sh` verde depois de cada passo; `boids`, `particles`, `instances` e `surface_basic` (release, `PRISM_EXIT_AFTER=300`) imprimem PASS.
+
+### Resultados medidos (M4 Pro, Metal, 256×256)
+
+- **Caminho instanciado** (`crates/prism_instances/tests/surface_instances.rs`): 5 instâncias de um `GpuInstances` com `InstancedMaterial` = as mesmas 5 esferas como 5 entidades com o **mesmo** asset de material (`MeshTag(i)`, `NotShadowCaster`): **0/255**. Controle (referência projetando sombra): 11,7 % > 8. Contagem indireta escrita por um kernel (`instance_count = 3` num buffer de 5) = 3 entidades **0/255**; ≠ 5 entidades (10,0 % > 8); `instance_count = 5` = 5 entidades **0/255**. Golden `instanced_surface`.
+- **`GpuMesh`** (`crates/prism_instances/tests/gpu_mesh.rs`): grade 33×33 gerada por um kernel (`RunOnce`) = a mesma grade montada na CPU: **0/255** com `StandardMaterial` e com surface material (que usa a UV gerada), em forward e com depth + normal prepass + SSAO (sombras incluídas). Controle (sem o kernel): 42 % > 8. Golden `gpu_mesh_grid`.
+- **Realocação do alocador (R9):** depois da primeira captura, 60 meshes novas com o mesmo layout fazem o slab crescer (`BufferId` do slab da `GpuMesh` muda: 2702 → 3287 na execução registrada); antes e depois **0/255** contra a CPU.
+- **Features** (`crates/prism_material/tests/surface_features.rs`, contra o `StandardMaterial` equivalente): `clearcoat` **0/255** em forward e com prepass + SSAO (controle: 12 % > 2; o efeito fica nos realces); `transmission` (especular, `Transmissive3d`) **0/255** (controle 17,4 % > 8); `subsurface` (transmissão difusa) **1/255** (controle 17,4 % > 8); `anisotropy` **0/255**, mas ver abaixo.
+- **Estabilidade:** todos os goldens de arquivo (prism_test, prism_material, prism_instances) passaram em 3 execuções seguidas (o `check.sh` e mais duas execuções dos testes de GPU), sem regravar nenhum.
+
+### `GpuInstances` + surface material (prism-aov.21)
+
+- **API:** `InstancedMaterial::new(handle)` na entidade do `GpuInstances`, **não** `MeshMaterial3d` (com ele, o Bevy desenharia a entidade uma vez pelo caminho comum). Os dados por instância vêm de um `#[storage(read)]` do material ligado ao mesmo `GpuBuffer`, indexado por `in.instance_index` (como na §4.5); `world_from_local` é o da entidade e é o `vertex()` que posiciona cada instância. `tag = 0`.
+- **Pipeline** (`prism_bevy_compat::instanced_material`): `MeshPipeline::specialize` + os passos do `MaterialPipelineSpecializer` (def `MATERIAL_BIND_GROUP`, layout do material no grupo 3, OIT, bindless) + o `specialize` do material, com os shaders instanciados e o def `PRISM_GPU_INSTANCES`; tira `LOAD_PREPASS_NORMALS` (as instâncias não estão no prepass). A chave da view vem do `ViewKeyCache` do Bevy (o mesmo layout de view do main pass).
+- **Grupo 2:** o **mesmo layout** do Bevy (`mesh_layouts.model_only`), mas o Prism liga um `mesh[]` com **um** `MeshUniform` (transform da entidade, `SHADOW_RECEIVER` salvo `NotShadowReceiver`, metadados do alocador ou o fallback do Bevy). Não foi preciso trocar o grupo 2 nem o `compat`: o template lê `mesh[0]` (`ii = 0`).
+- **Templates:** dois shaders a mais por material (`prism_gen/<nome>_instanced_{vertex,fragment}.wesl`), gerados do mesmo `vertex.wesl.in`/`fragment.wesl.in` com marcadores novos (`{{MESH_INDEX}}`, `{{USER_INSTANCE}}`, `{{INSTANCE_PACK}}`, `{{INSTANCE_UNPACK}}`, `{{INSTANCE_FIELD}}`). A instância vai ao fragment num varying `flat` na location 8 (o IO próprio fica sempre ligado na variante instanciada). Os shaders comuns não mudaram (os goldens anteriores continuam bit a bit).
+- **Material (grupo 3):** achado pelo id do asset em `ErasedRenderAssets<PreparedMaterial>` + `MaterialBindGroupAllocators`, sem `RenderMaterialInstances`.
+- **Fase `Transparent3d`**, ordenada pelo centro da entidade; desenho indireto com o `instance_count` copiado pelo sistema `prism_instances::count` da Fase 2 (que agora também cobre este caminho).
+- **Limitações (documentadas em `prism_instances::surface`):** só main pass forward; sem depth/normal/motion prepass, deferred, sombras projetadas, SSAO/TAA das instâncias (prism-aov.22); sem morph targets/skinning; sem frustum culling do Bevy.
+
+### `GpuMesh` (prism-qzi.26)
+
+- **Desvio do A15/§3.8:** o kernel **não** escreve direto no slab do mesh allocator. Escreve em `GpuBuffer<GpuMeshVertex>` + `GpuBuffer<u32>` comuns (kernels normais, sem binding novo `#[mesh(write)]` nem `GpuResource::Mesh`), e o sistema de render `prism_instances::gpu_mesh` (`FrameStart`, depois dos escritores pelo grafo) copia GPU → GPU para a posição **atual** da mesh no alocador, **todo frame**. Assim a realocação de slab (R9) nunca perde nem atrasa a geometria e o `MeshAllocatorSettings` não muda. Custo: memória em dobro e `32·V + 4·I` bytes copiados por frame.
+- `GpuMeshVertex` (`bevy_prism::mesh`): `position: array<f32,3>`, `normal: array<f32,3>`, `uv: array<f32,2>` (32 bytes, a ordem intercalada do Bevy). Índices `u32` relativos à mesh, `TriangleList`. Contagem fixa (cauda degenerada); sem contagem indireta.
+- Culling: o `GpuMesh` põe `NoFrustumCulling` (hook `on_insert`), ou `Aabb` + `NoAutoAabb` com `with_bounds`.
+- Verificado no código do Bevy 0.20.1: o crescimento de slab copia o conteúdo antigo na GPU (`SlabAllocator::reallocate_slab`); com a cópia por frame do Prism isso não é necessário.
+
+### Matriz §6.4 (prism-aov.16 parte 2)
+
+- **Bugs do `compat` achados pelos diferenciais:** (1) a anisotropia só punha `material.anisotropy_*`; faltavam `PbrInput.anisotropy_strength/T/B` (bloco do `pbr_fragment.wesl` copiado); (2) a espessura não escalava com o transform (`thickness * length(transpose(world_from_local) * N)`); (3) com `LOAD_PREPASS_NORMALS` o Bevy deixa o `clearcoat_N` com o padrão do `pbr_input_new()`, e o Prism o igualava ao `N` (prepass + SSAO + clearcoat dava 118/255 em 0,12 % dos pixels); agora igual ao Bevy. (4) No `specialize`, `STANDARD_MATERIAL_DIFFUSE_OR_SPECULAR_TRANSMISSION` passa a valer com `transmission` mesmo sem a textura de transmissão da view, como no `StandardMaterial`.
+- **Anisotropia não verificável neste workspace:** o Bevy 0.20.1 só compila a anisotropia com a feature de cargo `pbr_anisotropy_texture` (def `PBR_ANISOTROPY_TEXTURE_SUPPORTED`), desligada aqui (ligá-la recompilaria o Bevy). O teste garante a igualdade com o Standard, mas o controle não pode diferir. Fica para quando a feature for ligada.
+- Já cobertos antes: Lit forward, prepass + SSAO, MSAA 4x, masked, deferred, OIT, Unlit, `vertex()`, `#[instance]`, `#[variant]`. Agora também `GpuMesh` e a grama instanciada (pixels). Sem teste: clearcoat no deferred.
+- Harness: `GpuTestContext::render_preview_twice` (duas capturas, com mudanças na cena entre elas). Compat: `mesh_render::mesh_vertex_location` (para os testes).
+
+### Pendências
+
+prism-aov.22 (prepass/sombras do caminho instanciado), anisotropia com `pbr_anisotropy_texture`, clearcoat no deferred, contagem indireta e escrita direta no slab para o `GpuMesh`, mais os itens das levas anteriores (`#[storage_texture]`, validação por reflection, R5).

@@ -6,6 +6,7 @@
 
 pub mod error;
 pub mod instance_array;
+pub mod instanced_material;
 pub mod material;
 pub mod mesh_render;
 pub mod readback;

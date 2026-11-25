@@ -156,7 +156,11 @@ fn pbr_input_from_surface(
     p.material.perceptual_roughness = s.roughness;
     p.material.reflectance = vec3<f32>(s.reflectance);
     p.material.ior = s.ior;
-    p.material.thickness = s.thickness;
+    // Como o pbr_fragment: a espessura escala com o transform (mesh "achatada"); usa o N
+    // geométrico (o de pbr_input_from_vertex_output).
+    p.material.thickness = s.thickness * length(
+        (transpose(mesh[in.instance_index].world_from_local) * vec4<f32>(p.N, 0.0)).xyz
+    );
     p.material.specular_transmission = s.transmission;
     p.material.diffuse_transmission = s.subsurface;
     p.material.clearcoat = s.clearcoat;
@@ -184,8 +188,20 @@ fn pbr_input_from_surface(
 
     // Com LOAD_PREPASS_NORMALS o N já veio do prepass (escrito pelo template de prepass com a
     // mesma surface_world_normal).
-    @if(!LOAD_PREPASS_NORMALS)
-    p.N = surface_world_normal(in, is_front, s, flags);
-    p.clearcoat_N = p.N;
+    @if(!LOAD_PREPASS_NORMALS) {
+        p.N = surface_world_normal(in, is_front, s, flags);
+        // Como o pbr_fragment: com LOAD_PREPASS_NORMALS o clearcoat_N fica com o padrão do
+        // pbr_input_new() (o Bevy só o iguala ao N fora desse caso).
+        p.clearcoat_N = p.N;
+        // Anisotropia (KHR_materials_anisotropy), como o pbr_fragment.wesl: T/B a partir da TBN
+        // da normal geométrica. Sem tangentes (ou com normais do prepass) não há anisotropia.
+        @if(PBR_ANISOTROPY_TEXTURE_SUPPORTED && VERTEX_UVS && VERTEX_TANGENTS && STANDARD_MATERIAL_ANISOTROPY) {
+            let TBN = pbr_functions::calculate_tbn_mikktspace(p.world_normal, vertex_world_tangent(in));
+            p.anisotropy_strength = s.anisotropy;
+            let anisotropy_T = normalize(TBN * vec3<f32>(s.anisotropy_dir, 0.0));
+            p.anisotropy_T = anisotropy_T;
+            p.anisotropy_B = normalize(cross(p.world_normal, anisotropy_T));
+        }
+    }
     return p;
 }
