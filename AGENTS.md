@@ -125,3 +125,10 @@ bd prime                # Refresh Beads context
 
 **Architecture in one line:** issues live in a local Dolt DB; sync uses `refs/dolt/data` on your git remote; `.beads/issues.jsonl` is a passive export. See https://github.com/gastownhall/beads/blob/main/docs/core-concepts/sync-concepts.md for details and anti-patterns.
 <!-- END BEADS CODEX SETUP -->
+
+## Regra de marcos (Prism)
+
+Nenhum marco (tag `vX.Y.Z`) é fechado com pendências soltas. Antes de taguear:
+1. Todo item das seções "Desvios" e "O que fica" vira um bead (`bd create ... --parent <épico>`).
+2. Cada bead aberto da fase recebe um marco: o próprio marco atual (dependência do bead "Marco: ..."), um marco de patch (`vX.Y.Z+1`) ou uma fase futura (reparentar).
+3. Itens contínuos ficam no épico Transversal (`prism-3xc`) e são revisados em todo marco.
