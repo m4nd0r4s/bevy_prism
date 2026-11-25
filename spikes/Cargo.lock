@@ -5038,6 +5038,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "spike_p3_material"
+version = "0.0.0"
+dependencies = [
+ "bevy",
+ "bytemuck",
+]
+
+[[package]]
 name = "spin"
 version = "0.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

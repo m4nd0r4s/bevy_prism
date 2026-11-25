@@ -1,0 +1,666 @@
+# Fase 3 — Desenho e plano (Surface materials)
+
+> Contrato de implementação da Fase 3. A implementação deve seguir estas APIs. Mudanças são permitidas desde que fiquem registradas aqui, numa seção **"Leva N — API e desvios"** por leva (como na Fase 2).
+> Base: v0.2.0 (Fase 2) e Bevy **0.20.1**. Visão: `docs/proposta.md` §3, §5.4, §9, §14. Prova de viabilidade: `docs/spikes/spike-c-surface.md`, `docs/spikes/spike-d-light.md` e o spike novo **P3** (§0.2). API real das fases anteriores: `docs/fase-1-design.md` e `docs/fase-2-design.md` (com os "Desvios").
+> Convenção: caminhos `bevy_pbr/…`, `bevy_render/…` etc. são relativos a `~/.cargo/registry/src/index.crates.io-*/<crate>-0.20.1/src/`. Tudo o que não foi confirmado no código ou em execução está marcado **não verificado**.
+
+## 0. Resumo e o que muda em relação à proposta
+
+### 0.1 Achados no código do Bevy 0.20.1
+
+| # | Achado | Evidência | Consequência para a proposta |
+|---|---|---|---|
+| A1 | O trait `Material` mora no **`bevy_pbr`**, não no `bevy_material`. O `bevy_material` só tem a parte apagada (type-erased): `MaterialProperties`, `AlphaMode`, `OpaqueRendererMethod`, `RenderPhaseType`, chaves e `specialize::*`. | `bevy_pbr/material.rs:147`; `bevy_material/lib.rs:20-…` | §9.2 ("impl Material (crate `bevy_material`)") está errado: o derive gera `impl bevy::pbr::Material`. A compat reexporta. |
+| A2 | `enable_prepass()`, `enable_shadows()` e `enable_oit()` são **funções sem `&self`** (por tipo, não por instância). `alpha_mode(&self)`, `depth_bias(&self)`, `opaque_render_method(&self)` e `reads_view_transmission_texture(&self)` são por instância. | `bevy_pbr/material.rs:162-212` | O `blend` por instância não pode ligar/desligar prepass/sombras; esses são atributos de **tipo** (`#[material(shadows = false)]`). Por entidade, usa-se `NotShadowCaster`. |
+| A3 | O prepass e as sombras usam o **mesmo** `PrepassPipelineSpecializer` e chamam o `specialize` do usuário; o `PrimitiveState` do prepass vem com `..default()` (sem cull). | `bevy_pbr/prepass/mod.rs:378-386`, `:671-676` | Confirma a armadilha do spike C: o `specialize` gerado define `cull_mode` sempre. |
+| A4 | Com prepass customizado, o Bevy liga o bind group do material também no prepass só-de-profundidade (`prepass_reads_material`), e perde o atalho de batching desse caso. | `bevy_pbr/material.rs:1833-1844`; `prepass/mod.rs:430-438` | Custo aceito; documentado. |
+| A5 | O OIT é aplicado no `MaterialPipelineSpecializer` só para `Blend`/`Premultiplied`/`Add` com `MeshPipelineKey::OIT_ENABLED` e `enable_oit()`; remove o blend do alvo, desliga o depth write e define `MATERIAL_OIT_ENABLED`. `Multiply` não usa OIT. Câmera com MSAA + OIT só gera aviso. | `bevy_pbr/material.rs:541-563`; `bevy_core_pipeline/oit/mod.rs:136` | Template de OIT igual ao `pbr.wesl` (§3.5). |
+| A6 | **`GpuComponentArrayBuffer`** (novo na 0.20): componente → `ShaderBuffer` partilhado, indexado pelo `MeshTag`, gerido pelo Bevy. Sobrescreve um `MeshTag` do usuário com aviso; só **um** por entidade. | `bevy_render/gpu_component_array_buffer.rs:36-226`; `bevy_mesh/components.rs:183-205`; exemplo `examples/shader/gpu_component_array_buffer.rs` | §9.5 fica pronto: `#[instance]` = `GpuComponentArrayBuffer` gerado. O "⚠️ verificar conflito com `MeshTag`" está respondido: o conflito existe e é o próprio Bevy que o detecta. |
+| A7 | O bindless do `AsBindGroup` **não** suporta buffers comuns (só `uniform(.., binding_array)` e storage com `binding_array`), e só é ligado com `#[bindless]`. Texturas bindless viram índices numa `binding_array` global. | `bevy_render/render_resource/bind_group.rs:364-392`; `material_bind_groups.rs:2198-2205` | §9.2 ("bindless quando cabe") não vale para a Fase 3: materiais com `#[storage]`/globals/`#[instance]` são **não-bindless**. Bindless fica opt-in e para depois (R6). |
+| A8 | O material usa `@group(3)`; os grupos 0 (view), 1 (view binding arrays) e 2 (mesh) são do Bevy. O WebGPU limita a 4 grupos. | `bevy_pbr/material.rs:75`, `:581-588` | Globals e dados por instância **têm** de entrar no bind group do material (grupo 3). Não há grupo livre. |
+| A9 | Os shadow passes (`per_view_shadow_pass`/`shared_shadow_pass`) rodam **dentro do `Core3d`**, ordenados só contra a construção dos parâmetros indiretos, e **não** contra `Core3dSystems::Prepass`. | `bevy_pbr/lib.rs:411-430`; `bevy_pbr/render/gpu_preprocess.rs:540-576`; `bevy_core_pipeline/core_3d/mod.rs:146-166` | O executor `BeforePrepass` do Prism (`.before(Core3dSystems::Prepass)`, `prism_compute/src/render.rs:158` na árvore de trabalho atual; 153 no HEAD) **não** garante rodar antes das sombras. Corrigir na compat (§3.7, R2). |
+| A10 | O `GpuShaderBuffer` registra em `RenderChangedShaderBuffers` quando o buffer do wgpu muda de identidade (resize), e o alocador de bind groups de material invalida os bind groups que o usam. | `bevy_render/storage.rs:280-290`; `material_bind_groups.rs:698-719` | `GpuBuffer::resize` num `#[storage]` de material funciona sem código do Prism. |
+| A11 | `forward_io::{Vertex, decompress_vertex}` e `prepass::io::{Vertex, decompress_vertex}` são importáveis e tratam os atributos **comprimidos** da 0.20. `mesh.wesl` mostra o caminho de skinning/morph a copiar. | `bevy_pbr/render/forward_io.wesl:1-90`; `prepass/io.wesl:1-80`; `render/mesh.wesl:34-100` | Resolve a pendência "atributos comprimidos" do spike C (vertex template). |
+| A12 | O `deferred_gbuffer_from_pbr_input` empacota base color (sRGB 8 bits), roughness, reflectance, metallic, oclusão, clearcoat (fora do WebGL2), emissivo (rgb9e5) e normal octaédrica. **Não** guarda anisotropia, transmissão nem alpha. O `StandardMaterial` força `Forward` com transmissão difusa. | `bevy_pbr/deferred/functions.wesl:21-86`; `pbr_material.rs:1426-1440` | Materiais com transmissão/anisotropia/subsurface saem do deferred automaticamente (§3.4). |
+| A13 | `pbr_input_from_standard_material` lê os bindings do `StandardMaterial`; para um `Material` próprio, o caminho é `pbr_input_from_vertex_output` + preencher `PbrInput.material` (como no spike C). O SSAO só é aplicado dentro do primeiro. | `bevy_pbr/render/pbr_fragment.wesl:34-68`, `:71-78`, `:537-546` | Mantém o `compat` do spike C. |
+| A14 | O `pbr.wesl` do Bevy também chama `visibility_range_dither` e `apply_decals` (decals clusterizados), que o template do spike C não chamava. | `bevy_pbr/render/pbr.wesl` (fragment) | O template final chama os dois (§3.2). |
+| A15 | O exemplo `compute_mesh` escreve um `Mesh` só-render direto nos slabs do `MeshAllocator` (`MeshAllocatorSettings::extra_buffer_usages = STORAGE`) e o desenha com qualquer material. | `bevy/examples/shader_advanced/compute_mesh.rs`; `bevy_render/mesh/allocator.rs:72` | Caminho recomendado para o `GpuMesh` (prism-qzi.26), com PBR, prepass e sombras de graça (§3.8). |
+
+### 0.2 Spike P3 (`spikes/spike_p3_material`) ✅
+
+Rodado em 2026-11-24 (M4 Pro, Metal), `CARGO_TARGET_DIR=target/spikes3 CARGO_INCREMENTAL=0` (build frio do Bevy: 3 min 05 s):
+
+```
+quad 0: pixel [188, 0, 0] esperado [188, 0, 0] -> diff 0
+quad 1: pixel [0, 188, 0] esperado [0, 188, 0] -> diff 0
+quad 2: pixel [0, 0, 188] esperado [0, 0, 188] -> diff 0
+PASS spike_p3_material
+```
+
+Prova, num único app, contra o Bevy 0.20.1:
+
+1. **`AsBindGroup` por delegação:** o material implementa `AsBindGroup` delegando todos os métodos a um struct-sombra com `#[derive(AsBindGroup)]`. Assim o derive do Prism não reimplementa o `BindGroupBuilder`.
+2. **Globals no grupo do material:** um `ShaderBuffer` partilhado, ligado como `var<storage, read>` com `@group(constants::PRISM_GLOBALS_GROUP) @binding(constants::PRISM_GLOBAL_WEATHER)`. Os dois valores são shader defs `UInt` postos pelo `specialize`. O mesmo módulo WESL serve qualquer pipeline (`bevy_shader/shader_cache.rs:249-286` transforma todo def `UInt`/`Int` em `constants::`).
+3. **`#[instance]` via `GpuComponentArrayBuffer`:** três entidades com o **mesmo** material e cores diferentes, lidas com `mesh_functions::get_tag(instance_index)` no fragment. O filtro `Changed<…>` funciona.
+4. **Varyings do usuário:** o template declara o próprio IO (campos do Bevy nas mesmas locations + varyings achatados a partir da location 10), o `vertex()` do usuário recebe `ptr<function, Varyings>` atravessando módulos, e o fragment reconstrói o `forward_io::VertexOutput` para chamar `pbr_input_from_vertex_output` + `apply_pbr_lighting`. O vertex template usa `forward_io::{Vertex, decompress_vertex}`.
+
+**Não verificado no spike P3:** que as três entidades saem num único draw (o exemplo do Bevy afirma isso); o mesmo IO próprio no prepass.
+
+## 1. Regras gerais (as mesmas das Fases 1–2, mais estas)
+
+- **Crates da Fase 3:** `prism_material` (núcleo), `prism_macros` (derives novos), `prism_shader` (biblioteca WESL), `prism_bevy_compat` (módulo novo `material` + WESL `compat`), `prism_test` (golden), `prism_instances` (GpuMesh + caminho instanciado), `prism_compute` (globals nos kernels e arestas de sombra), `bevy_prism` (umbrella, exemplos).
+- **Fronteira:** só a `prism_bevy_compat` importa `bevy::pbr::{MaterialPipeline, MaterialPipelineKey, MeshPipelineKey, StandardMaterialFlags, …}`, `bevy::render::render_resource::*`, `bevy::render::gpu_component_array_buffer::*` e `bevy::render::storage::*`. Todo WESL que importa `bevy_pbr::*` ou `bevy_core_pipeline::*` fica em `prism_bevy_compat/src/wesl/` (os templates gerados também). `tests/boundary.rs` ganha uma verificação equivalente para `.wesl`: fora da compat, nenhum `import bevy_pbr` / `import bevy_core_pipeline`.
+- **Recovery:** sem handles de GPU guardados entre frames (o pipeline de material é do Bevy; o Prism só cria `ShaderBuffer`s e `Shader`s, que são assets).
+- **Disco:** `CARGO_INCREMENTAL=0`, nunca `cargo clean`, parar com menos de 3 GB livres, sem commits. Testes de GPU imprimem `SKIP` sem adapter.
+- **Idioma:** rustdoc e WESL comentado em português; identificadores em inglês.
+- `./scripts/check.sh` verde no fim de cada leva.
+
+## 2. O contrato `bevy_prism::surface@1`
+
+### 2.1 Módulo WESL (estável)
+
+Registrado como `embedded://bevy_prism/surface.wesl` (módulo `bevy_prism::surface`). **Não** importa nada do Bevy. Fonte em `crates/prism_material/src/wesl/surface.wesl`, publicada também em `target/prism/wesl/` para o wgsl-analyzer.
+
+```wesl
+// bevy_prism::surface — contrato surface@1
+const SURFACE_CONTRACT_VERSION: u32 = 1u;
+
+const NORMAL_SPACE_TANGENT: u32 = 0u;   // padrão: normal map em espaço tangente, (0,0,1) = sem perturbação
+const NORMAL_SPACE_WORLD: u32 = 1u;
+
+struct SurfaceInput {
+    world_position: vec3<f32>,
+    world_normal: vec3<f32>,      // geométrica, normalizada, já corrigida para double-sided/back face
+    world_tangent: vec4<f32>,     // (1,0,0,1) sem tangentes
+    uv: vec2<f32>,                // (0,0) sem UV_0
+    uv_b: vec2<f32>,              // = uv sem UV_1
+    color: vec4<f32>,             // (1,1,1,1) sem cor de vértice
+    view_dir: vec3<f32>,          // do fragmento para a câmera (V do Bevy)
+    screen_uv: vec2<f32>,         // [0,1] no viewport
+    frag_coord: vec4<f32>,        // @builtin(position)
+    is_front_facing: bool,
+    instance_index: u32,          // índice da instância do USUÁRIO: GpuInstances → instância; mesh comum → 0
+    tag: u32,                     // MeshTag (ou slot do #[instance])
+    time: f32,                    // globals.time do Bevy
+}
+
+struct Surface {
+    base_color: vec3<f32>,  alpha: f32,
+    metallic: f32,          roughness: f32,   reflectance: f32,
+    normal: vec3<f32>,      normal_space: u32,
+    emissive: vec3<f32>,    occlusion: f32,
+    clearcoat: f32,         clearcoat_roughness: f32,          // feature `clearcoat`
+    anisotropy: f32,        anisotropy_dir: vec2<f32>,         // feature `anisotropy`
+    transmission: f32,      thickness: f32,     ior: f32,      // feature `transmission`
+    subsurface: f32,                                           // feature `subsurface` (= diffuse transmission)
+    custom: vec4<f32>,      // livre: lido pelo light() (Fase 5) e pelo inspetor; ignorado pelo Lit
+}
+
+fn default_surface() -> Surface;   // mesmos defaults do StandardMaterial (pbr_types::standard_material_new)
+
+struct VertexInput {
+    local_position: vec3<f32>,
+    local_normal: vec3<f32>,      // (0,1,0) se a mesh não tiver normais
+    local_tangent: vec4<f32>,
+    uv: vec2<f32>, uv_b: vec2<f32>, color: vec4<f32>,
+    world_from_local: mat4x4<f32>,     // já com skinning, se houver
+    normal_from_local: mat3x3<f32>,    // inversa-transposta (com escala não uniforme)
+    instance_index: u32,               // mesmo significado do SurfaceInput
+    tag: u32,
+    time: f32,                         // no motion-vector prepass: tempo do frame anterior (§3.3)
+}
+
+struct VertexOut {
+    world_position: vec3<f32>,
+    world_normal: vec3<f32>,
+    world_tangent: vec4<f32>,
+    uv: vec2<f32>, uv_b: vec2<f32>, color: vec4<f32>,
+}
+
+fn default_vertex(in: VertexInput) -> VertexOut;   // transforma local → world com as matrizes do input
+fn local_to_world(in: VertexInput, p: vec3<f32>) -> vec3<f32>;
+fn local_to_world_normal(in: VertexInput, n: vec3<f32>) -> vec3<f32>;
+```
+
+**Funções do usuário** (no módulo apontado por `#[material(shader = "...")]`), detectadas pela reflection:
+
+| Assinatura | Obrigatória | Notas |
+|---|---|---|
+| `fn surface(in: SurfaceInput) -> Surface` | sim | Chamada no forward, deferred, prepass (alpha/normal) e sombras de materiais masked. |
+| `fn vertex(in: VertexInput) -> VertexOut` | não | Uma única função para todos os passes. Sem ela, o template usa `default_vertex`. |
+| `struct Varyings { … }` + `fn vertex(in: VertexInput, v: ptr<function, Varyings>) -> VertexOut` + `fn surface(in: SurfaceInput, v: Varyings) -> Surface` | não | Escalares/vetores `f32`/`i32`/`u32` (inteiros viram `@interpolate(flat)`); no máximo **6** campos (locations 10–15; o WebGPU garante 16). Provado no spike P3. |
+
+**Desvio da proposta (§3/§9.1):** o `VertexOut` é em **espaço do mundo** (como o exemplo da grama usa) e o `VertexInput` traz as matrizes. O spike C usava espaço local; o mundo é necessário para instâncias que posicionam a si mesmas (grama) e para não esconder o skinning.
+
+**Desvio:** `subsurface_color` sai do v1 (o Bevy 0.20 não tem equivalente; a transmissão difusa usa a cor base). Pode entrar num v1.x como campo novo (ver §2.4).
+
+### 2.2 Mapeamento `Surface` → `PbrInput` (no `compat`, não no contrato)
+
+| `Surface` | `PbrInput` (Bevy 0.20.1, `pbr_types.wesl:3-31`, `:96-124`) | Condição |
+|---|---|---|
+| `base_color`, `alpha` | `material.base_color = vec4(base_color, alpha)` | sempre; `alpha_discard` aplica `Mask`/opaco |
+| `metallic` | `material.metallic` | |
+| `roughness` | `material.perceptual_roughness` | |
+| `reflectance` | `material.reflectance = vec3(reflectance)` | o Bevy usa `vec3` (tint especular); o v1 expõe escalar |
+| `normal`, `normal_space` | `N` via `compat::surface_world_normal` (`calculate_tbn_mikktspace` + `apply_normal_mapping` com `s.normal*0.5+0.5`) | com `LOAD_PREPASS_NORMALS`, `N` vem do prepass, escrito pela mesma função (spike C) |
+| `emissive` | `material.emissive = vec4(emissive, 0.0)` | `.a` = peso de exposição (0, como o padrão do `StandardMaterial`) |
+| `occlusion` | `diffuse_occlusion = vec3(occlusion)`, depois `min` com SSAO + `specular_occlusion` (bloco copiado de `pbr_fragment.wesl:537-546`) | |
+| `clearcoat`, `clearcoat_roughness` | `material.clearcoat`, `material.clearcoat_perceptual_roughness`, `clearcoat_N = N` | def `STANDARD_MATERIAL_CLEARCOAT` |
+| `anisotropy`, `anisotropy_dir` | `material.anisotropy_strength/rotation` + `anisotropy_T/B` (bloco copiado de `pbr_fragment.wesl:629-680`) | def `STANDARD_MATERIAL_ANISOTROPY` + tangentes |
+| `transmission`, `thickness`, `ior` | `material.specular_transmission`, `thickness`, `ior` | defs `STANDARD_MATERIAL_SPECULAR_TRANSMISSION` (só com `MeshPipelineKey::VIEW_TRANSMISSION_TEXTURE`) e `…_DIFFUSE_OR_SPECULAR_TRANSMISSION`; `reads_view_transmission_texture() = true`; remove `LOAD_PREPASS_NORMALS` (como `pbr_material.rs:1587-1597`) |
+| `subsurface` | `material.diffuse_transmission` | defs `STANDARD_MATERIAL_DIFFUSE_TRANSMISSION` + `…_OR_…`; força `Forward` |
+| `custom` | não mapeado | |
+| (Rust) `blend`, `double_sided`, `fog`, modelo `Unlit` | `material.flags` (`StandardMaterialFlags`) + `alpha_cutoff`, num campo oculto do uniform | como no spike C |
+
+`Unlit`: o compat põe `STANDARD_MATERIAL_FLAGS_UNLIT_BIT` e `base_color = base_color + emissive`; o forward pula o `apply_pbr_lighting` (como `pbr.wesl`) e o deferred grava a cor no canal emissivo (`deferred/functions.wesl:54-58`).
+
+### 2.3 Defs de shader estáveis (parte do contrato)
+
+O módulo do usuário pode usar com `@if`: `PRISM_PREPASS` (prepass e sombras), `PRISM_DEFERRED`, `PRISM_FORWARD`, `PRISM_OIT`, `PRISM_GPU_INSTANCES`, os `#[variant]` do material (§4.3) e `HAS_<CAMPO>` dos `Option<Handle<Image>>`. Distinguir **sombra** de **depth prepass** é **não verificado** (o `PrepassPipeline` não põe um def próprio para a sombra; `prepass/mod.rs:400-600`). Fica fora do v1.
+
+### 2.4 Estabilidade e versionamento
+
+- **Estável dentro do `@1`:** nomes, tipos e semântica dos campos acima; assinaturas `surface()`/`vertex()`; `default_surface()`/`default_vertex()`; defs da §2.3; nomes de módulos `bevy_prism::surface` e `prism_generated::<nome>::material` (§4.2).
+- **Mudança compatível (v1.x):** acrescentar campos a `Surface`/`SurfaceInput`/`VertexInput` com default, funções e defs novos. **Regra para o usuário:** criar `Surface`/`VertexOut` sempre por `default_surface()`/`default_vertex()`. Construtor literal (`Surface(...)`) não é suportado e quebra entre minors.
+- **Incompatível (v2):** remover/renomear/mudar o tipo de um campo, mudar a semântica de espaço (tangent/world, local/world), mudar assinaturas. O v2 vira um módulo novo, `bevy_prism::surface2`, e o material escolhe com `#[material(contract = 2)]` (padrão `1`). Os dois convivem por pelo menos uma versão minor do Prism.
+- **Não faz parte do contrato:** o `compat`, os templates, os bindings do Bevy, a ordem dos passes. Mudam com o Bevy; os golden tests (§6) são a rede de segurança.
+- **Fonte de verdade:** `docs/surface-contract.md` (entregável do prism-aov.3) com esta seção, a tabela §2.2 e a política acima. A constante `SURFACE_CONTRACT_VERSION` deixa um teste verificar que doc e módulo concordam.
+
+## 3. Codegen por pass
+
+### 3.1 Arquivos
+
+| Módulo / arquivo | Registro | Dono | Conteúdo |
+|---|---|---|---|
+| `bevy_prism::surface` | `embedded://bevy_prism/surface.wesl` | `prism_material` | contrato (§2.1) |
+| `bevy_prism::compat` | `embedded://bevy_prism/compat.wesl` | `prism_bevy_compat/src/wesl/compat.wesl` | `surface_input`, `pbr_input_from_surface`, `surface_world_normal`, `time()`, `prepass_globals` (binding 1 no prepass), SSAO, anisotropia; evolução do `spikes/spike_c_surface/src/gen/compat.wesl` (148 linhas) |
+| `prism_generated::<nome>` | `embedded://prism_generated/<nome>.wesl` | gerado pelo derive | structs, bindings, `material::*`, IO do template (§4.2) |
+| templates por material | caminho de asset `prism_gen/<nome>_{vertex,fragment,prepass}.wesl` (para poder importar `package::<módulo do usuário>`, spike C Q5) | gerados a partir de `prism_bevy_compat/src/wesl/templates/*.wesl.in` | §3.2–3.6 |
+
+Os templates são texto com marcadores (`{{USER_MODULE}}`, `{{GEN_MODULE}}`, `{{VARYINGS_FIELDS}}`, `{{VARYINGS_PACK}}`/`{{VARYINGS_UNPACK}}`, `{{HAS_VERTEX_HOOK}}`) preenchidos em Rust por `prism_material::codegen` (testável na CPU). Um material sem `vertex()` nem `Varyings` usa os mesmos templates com os marcadores vazios. O módulo do usuário é carregado explicitamente com `asset_server.load` (spike C Q5).
+
+### 3.2 Forward (`*_fragment.wesl`, também usado no deferred)
+
+```wesl
+@fragment
+fn fragment(pin: PrismVertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
+    let in = gen::to_bevy_vertex_output(pin);                  // reconstrói forward_io::VertexOutput (spike P3)
+    @if(VISIBILITY_RANGE_DITHER) pbr_functions::visibility_range_dither(in.position, in.visibility_range_dither);
+    gen::set_tag(pin);                                          // material::instance() (§4.4)
+    let s = user::surface(compat::surface_input(in, is_front) /*, varyings */);
+    var p = compat::pbr_input_from_surface(in, is_front, s, gen::params.flags, gen::params.alpha_cutoff);
+    p.material.base_color = pbr_functions::alpha_discard(p.material.flags, p.material.alpha_cutoff, p.material.base_color);
+    decal::clustered::apply_decals(&p);
+    @if(PREPASS_PIPELINE)  { return deferred::functions::deferred_output(in, p); }
+    var out: FragmentOutput;
+    out.color = select(pbr_functions::apply_pbr_lighting(p), p.material.base_color, unlit(p));
+    out.color = pbr_functions::main_pass_post_lighting_processing(p, out.color);
+    @if(MATERIAL_OIT_ENABLED) { /* §3.5 */ }
+    return out;
+}
+```
+
+Funções do Bevy chamadas (caminhos 0.20.1): `bevy_pbr::render::pbr_fragment::pbr_input_from_vertex_output`, `bevy_pbr::render::pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing, visibility_range_dither, prepare_world_normal, winding_corrected_front_facing, calculate_tbn_mikktspace, apply_normal_mapping, calculate_view}`, `bevy_pbr::decal::clustered::apply_decals`, `bevy_pbr::ssao::utils::ssao_multibounce`, `bevy_pbr::render::pbr_lighting::perceptualRoughnessToRoughness`, `bevy_pbr::render::mesh_view_bindings::{view, globals, screen_space_ambient_occlusion_texture}`, `bevy_pbr::render::mesh_bindings::mesh`.
+
+### 3.3 Vertex (`*_vertex.wesl`, um só para main, prepass, deferred e sombra)
+
+- Entrada: `forward_io::Vertex` + `decompress_vertex` no main pass; `prepass::io::Vertex` + `decompress_vertex` no prepass (`@if(PREPASS_PIPELINE)`). Isso cobre os atributos comprimidos da 0.20 (A11).
+- Morph e skinning: copiados de `render/mesh.wesl:10-60` (`morph::{morph_position, morph_normal, morph_tangent}`, `skinning::{skin_model, skin_normals}`). O `world_from_local` resultante vai no `VertexInput`.
+- Chama `user::vertex(in[, &vary])` ou `default_vertex(in)`. Escreve `world_position`, `position = view_transformations::position_world_to_clip(..)`, normal/tangente/uv/cor conforme os defs do pipeline, `instance_index` e os varyings.
+- **Motion vectors** (`MOTION_VECTOR_PREPASS`): chama o hook uma segunda vez com `mesh_functions::get_previous_world_from_local` e `time = globals.time - globals.delta_time` → `previous_world_position`. Resolve a pendência do spike C (vertex animado). Custo: o hook roda 2× só nesse prepass.
+- **Normal no prepass só-de-profundidade/sombra:** o `specialize` acrescenta `ATTRIBUTE_NORMAL` na location 3 e o def `PRISM_PREPASS_NORMALS` (spike C), só quando o material tem `vertex()`.
+- `cull_mode` em todos os passes no `specialize` (A3).
+
+### 3.4 Prepass, sombra e deferred
+
+| Pass | Shader | `Material::` | O que roda |
+|---|---|---|---|
+| Depth/normal/motion prepass | `prepass_vertex_shader` = vertex template; `prepass_fragment_shader` = `*_prepass.wesl` | `enable_prepass()` = `#[material(prepass = true)]` (padrão) | Com `PREPASS_FRAGMENT`: `surface()` → `prepass_alpha_discard` (sob `MAY_DISCARD`), normal por `compat::surface_world_normal`, motion vector por `pbr_prepass_functions::calculate_motion_vector`, `frag_depth` sob `UNCLIPPED_DEPTH_ORTHO_EMULATION`. Sem `PREPASS_FRAGMENT` (sombra de material masked): variante sem saída que só faz o discard (spike C). |
+| Sombra | mesmos shaders do prepass (o Bevy usa o `PrepassPipeline` nas sombras, `prepass/mod.rs:624-662`) | `enable_shadows()` = `#[material(shadows = true)]` (padrão) | `vertex()` + discard se masked. |
+| Deferred | `deferred_vertex_shader` = vertex template; `deferred_fragment_shader` = `*_fragment.wesl` com `PREPASS_PIPELINE` | `opaque_render_method()` | `deferred::functions::deferred_output(in, pbr_input)`. Bit a bit igual ao `StandardMaterial` no spike C. |
+
+`opaque_render_method()`: `Auto` (respeita `DefaultOpaqueRendererMethod`), mas **`Forward`** se o material tem as features `transmission`, `subsurface` ou `anisotropy`, ou `#[material(render_method = Forward)]` (A12).
+
+### 3.5 OIT
+
+Igual ao `bevy_pbr/render/pbr.wesl`: com `MATERIAL_OIT_ENABLED`, `Blend` → `oit_draw(in.position, vec4(rgb * a, a))`; `Premultiplied`/`Add` → `oit_draw(in.position, color)` (o `premultiply_alpha` já premultiplicou); depois `discard`. Import: `bevy_core_pipeline::oit::draw::oit_draw`. `enable_oit()` = `#[material(oit = true)]` (padrão). A câmera precisa de `OrderIndependentTransparencySettings` e `Msaa::Off` (A5). `Multiply` continua no `Transparent3d` ordenado.
+
+### 3.6 `specialize` gerado (Rust, em `prism_material`, via compat)
+
+Na ordem: (1) defs `PRISM_*` do pass (§2.3) e `PRISM_GLOBALS_GROUP = 3` + `PRISM_GLOBAL_<NOME> = slot` (§5); (2) defs `STANDARD_MATERIAL_*` das features declaradas (e só com `VIEW_TRANSMISSION_TEXTURE` para a transmissão especular); (3) defs dos `#[variant]` a partir de `key.bind_group_data`; (4) `cull_mode` (a partir de `cull`, `double_sided` e `MeshPipelineKey::INVERT_CULLING`, como `pbr_material.rs:1600-1613`); (5) `depth_stencil`: `depth_write_enabled`, `depth_compare` (`depth_test = false` → `Always`; o Bevy usa Z invertido, `GreaterEqual`) e `bias.constant`; (6) layout de vértice com `NORMAL` no prepass quando há `vertex()`; (7) o hook `#[material(specialize = minha_fn)]` do usuário, por último.
+
+### 3.7 Materiais que leem compute (`#[storage]`) e o grafo
+
+- Cada **asset** de material com `#[storage]`/`#[storage_texture]` ganha uma entidade oculta (`MaterialConsumer<M>`, uma por `AssetId<M>`, criada/atualizada/removida por um sistema no `PostUpdate` antes de `PrismComputeSystems::Graph`) com `GpuConsumer { stage, reads }`. É uma entidade por material, não por mesh: 1000 rochas com o mesmo material são um nó do grafo.
+- `stage = BeforePrepass` se o material tem prepass ou sombras (o `vertex()`/`surface()` rodam neles); senão `AfterPrepass` (só main pass). Pelas regras de inferência da Fase 2, um job **global** que escreve o buffer vai para `FrameStart` (antes de todas as câmeras e sombras).
+- **Correção necessária (A9):** o executor `BeforePrepass` ganha `.before(per_view_shadow_pass::<false>)` e `.before(shared_shadow_pass::<false>)` (sistemas públicos, `bevy::pbr::*`), na compat (`prism_bevy_compat::schedule::shadow_passes()`), registrados em `prism_compute/src/render.rs`. Sem isso, um job **por câmera** que alimenta a geometria (grama) pode rodar depois das sombras. Verificado no código; **não verificado** em execução → teste de GPU na leva 3.
+- **Desvio da proposta §3:** o culling da grama não pode ficar em `GpuStage::AfterPrepass` se a grama tem prepass ou sombras (o próprio prepass/sombra dela leria o buffer antes do culling). Duas opções documentadas: `BeforePrepass` (padrão do exemplo), ou `AfterPrepass` + `#[material(prepass = false, shadows = false)]` para occlusion culling com a depth.
+- As sombras usam o buffer que o culling **da câmera** produziu: lâminas fora do frustum da câmera não projetam sombra. Documentar.
+
+### 3.8 `GpuInstances` e `GpuMesh` com surface materials
+
+- **`GpuMesh` (prism-qzi.26), recomendado pelo caminho do exemplo `compute_mesh` (A15):** `GpuMesh::new(capacity_vertices, capacity_indices, layout)` cria um `Mesh` `RENDER_WORLD` com o tamanho máximo; o Prism liga `MeshAllocatorSettings::extra_buffer_usages |= STORAGE`; um nó do grafo resolve, no render world, `MeshAllocator::mesh_vertex_slice/mesh_index_slice` e entrega ao kernel um binding `#[mesh(write)] out: GpuMeshBinding` (slab + `DataRanges`) com acesso de escrita a `GpuResource::Mesh(AssetId<Mesh>)` (variante nova no `prism_graph`). O desenho é um `Mesh3d` comum: qualquer material, PBR, prepass e sombras. Limites: contagem fixa (a cauda não usada recebe triângulos degenerados; **não** há contagem indireta neste caminho); AABB manual (`Aabb`) ou `NoFrustumCulling`; layout sem compressão. **Não verificado:** se o `MeshAllocator` preserva os dados de uma mesh só-render quando o slab é realocado (se não, o job tem de rodar de novo; usar `RerunOnRecovery` + um evento do Prism).
+- **`GpuInstances` + `SurfaceMaterial` (grama):** **não** dá para usar o pipeline de mesh do Bevy. O `instance_index` builtin indexa `mesh[]` (`MeshUniform`); um draw com `instance_count = N` leria `mesh[i+1..]` de outras entidades, e o WGSL não tem `first_instance`. Recomendação: o `prism_instances` especializa o `MeshPipeline` com o layout do material no grupo 3, troca o grupo 2 pelo seu (`world_from_local`, flags e o buffer de instâncias) e compila os **mesmos** templates com `PRISM_GPU_INSTANCES` (o `compat` lê transform/flags do grupo do Prism em vez de `mesh[]`, e `SurfaceInput.instance_index` vira o índice da instância). Na v0.3: main pass apenas (item `Transparent3d` sem blend, como na Fase 2, recebendo luz e sombras com PBR completo), **sem** prepass e **sem** projetar sombra. Prepass/sombra (fases binned `Opaque3d`/`Shadow`) ficam num bead novo. **Não verificado**; é o maior risco da fase (R1).
+
+## 4. `#[derive(SurfaceMaterial)]`
+
+### 4.1 Atributos
+
+```rust
+#[derive(SurfaceMaterial, Asset, TypePath, Clone)]
+#[material(
+    shader = "materials/rock.wesl",          // módulo do usuário (asset)
+    model = Lit,                              // Lit | Unlit   (Custom: Fase 5)
+    blend = Opaque,                           // Opaque | Masked(0.5) | AlphaBlend | Premultiplied | Additive | Multiply | AlphaToCoverage
+    cull = Back,                              // Back | Front | None
+    double_sided = false, fog = true,
+    depth_write = true, depth_test = true, depth_bias = 0.0, sort_bias = 0.0,
+    prepass = true, shadows = true, oit = true,          // por TIPO (A2)
+    render_method = Auto,                     // Auto | Forward | Deferred
+    features(clearcoat, anisotropy, transmission, subsurface),   // liga os STANDARD_MATERIAL_* (custo)
+    globals(Weather),                         // MaterialGlobals ligados a este material (§5)
+    contract = 1,
+    name = "rock",                            // padrão: snake_case do tipo → prism_generated::rock
+    specialize = my_specialize,               // opcional, roda por último
+)]
+struct Rock { .. }
+```
+
+| Atributo de campo | Tipo do campo | Gera |
+|---|---|---|
+| `#[param]` / `#[param(range = a..=b, ui = "slider")]` | `GpuLayout` + `UNIFORM_OK` (`f32`, `Vec2..4`, `LinearRgba` → `vec4`, `u32`, `Mat4`, structs `GpuType`) | campo no uniform `<Nome>Params` (binding 0); `range`/`ui` são metadados para o inspector (Fase 4) |
+| `#[texture]`, `#[texture(srgb)]`, `#[texture(normal_map)]`, `#[texture(dim = "cube", sampler = "nearest")]` | `Handle<Image>` / `Option<Handle<Image>>` | `var <campo>: texture_2d<f32>` + `<campo>_sampler`; `Option` → def `HAS_<CAMPO>` e `FallbackImage`; `srgb`/`normal_map` só validam o formato (aviso) |
+| `#[storage(read)]` | `GpuBuffer<T>` (`T: GpuType`) | `var<storage, read> <campo>: array<T>`; nó consumidor no grafo (§3.7) |
+| `#[storage_texture(read)]` | `GpuTexture` | `texture_storage_2d<fmt, read>` (formato do reflection/atributo) |
+| `#[variant]` | `bool`, enum `GpuEnum`, `u32` | shader def via `ShaderDefSource` (Fase 1): `@if(NOME)` / `constants::NOME`; entra na chave de specialize |
+| `#[instance]` | qualquer `GpuType` | campo de `<Nome>Instance` (componente gerado, §4.4) |
+| `#[blend]` | `Blend` | sobrescreve o `blend` do tipo por instância (`alpha_mode(&self)`) |
+| sem atributo | qualquer | ignorado pela GPU (dados só da CPU) |
+
+Escrita em storage a partir de um material (`#[storage(read_write)]`) não é suportada na v0.3 (vertex/fragment com escrita exigem features e quebram o batching); erro de compilação com sugestão.
+
+### 4.2 O que o derive gera
+
+Para `Rock` (§4.5):
+
+```rust
+// (oculto) struct-sombra; AsBindGroup do Bevy por delegação (spike P3)
+#[derive(AsBindGroup)] #[bind_group_data(RockKey)]
+struct __RockBindings {
+    #[uniform(0)] params: RockParams,                 // GpuType gerado: campos #[param] + flags: u32 + alpha_cutoff: f32
+    #[texture(1)] #[sampler(2)] albedo: Handle<Image>,
+    #[texture(3)] #[sampler(4)] normal: Option<Handle<Image>>,
+    #[texture(5)] #[sampler(6)] moss: Handle<Image>,
+    #[storage(100, read_only)] instances: Handle<ShaderBuffer>,   // GpuComponentArray<RockInstance>
+    #[storage(110, read_only)] g_weather: Handle<ShaderBuffer>,   // globals, slots 110..
+}
+#[derive(Clone, PartialEq, Eq, Hash)] struct RockKey { variants: u64 /* + cull, depth etc. */ }
+impl AsBindGroup for Rock { /* delega para self.__bindings() */ }
+impl bevy::pbr::Material for Rock { /* shaders gerados, alpha_mode, enable_*, opaque_render_method, depth_bias, specialize */ }
+impl prism_material::SurfaceMaterial for Rock { const NAME: &str = "rock"; fn generated_module() -> String; fn templates() -> Templates; fn consumer(&self) -> Option<GpuConsumer>; .. }
+#[derive(Component, Clone, Copy)] struct RockInstance { wetness: f32 }   // + impl GpuComponentArrayBuffer (QueryFilter = Changed<Self>)
+```
+
+Faixas de binding no grupo 3: **0–99** campos do usuário, na ordem de declaração (uniform em 0; textura e sampler consecutivos); **100** instâncias; **110–125** globals (na ordem de `globals(..)`). Registro: `app.add_surface_material::<Rock>()` (adiciona `MaterialPlugin<Rock>`, `GpuComponentArrayBufferPlugin<RockInstance>`, registra os módulos, carrega o módulo do usuário e liga a validação).
+
+O módulo WESL gerado (`prism_generated::rock`):
+
+```wesl
+// GERADO — prism_generated::rock (não editar)
+import game::rock::Wetness;   // se algum tipo vier de outro módulo GpuType
+struct RockParams { tint: vec4<f32>, moss_amount: f32, alpha_cutoff: f32, flags: u32 }
+struct RockInstance { wetness: f32 }
+
+@group(constants::MATERIAL_BIND_GROUP) @binding(0)   var<uniform> params: RockParams;
+@group(constants::MATERIAL_BIND_GROUP) @binding(1)   var albedo: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(2)   var albedo_sampler: sampler;
+@if(HAS_NORMAL) @group(constants::MATERIAL_BIND_GROUP) @binding(3) var normal: texture_2d<f32>;
+@if(HAS_NORMAL) @group(constants::MATERIAL_BIND_GROUP) @binding(4) var normal_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(5)   var moss: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(6)   var moss_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(100) var<storage, read> instances: array<RockInstance>;
+
+var<private> __tag: u32;
+fn instance() -> RockInstance { return instances[__tag]; }
+fn instance_at(tag: u32) -> RockInstance { return instances[tag]; }
+
+// IO dos templates (só quando há Varyings; campos do Bevy nas mesmas locations, spike P3)
+struct PrismVertexOutput { /* ... */ }
+```
+
+O usuário faz `import prism_generated::rock as material;` (ou `import prism_generated::rock;` e `rock::params`). **Desvio de nome da proposta:** a proposta usa `import prism_generated::rock::material;`, o que exigiria um submódulo `material`; o WESL do Bevy 0.20 (wesl 0.6) não tem alias de módulo **verificado**, então a forma garantida é `import prism_generated::rock;` + `rock::params` (spike A). O `as` fica **não verificado**; se funcionar, vira a forma documentada.
+
+`material::instance()` usa um `var<private>` que o template preenche antes de chamar `surface()`/`vertex()`. **Não verificado** (atribuir a um `var<private>` importado de outro módulo); fallback garantido: `instance_at(in.tag)` (o `SurfaceInput.tag` já existe).
+
+### 4.3 Variantes e chave
+
+`RockKey` = hash dos `#[variant]` + `HAS_*` + estado de render que muda o pipeline (cull, depth, blend). É o `AsBindGroup::Data` (`bind_group_data`), portanto `MaterialPipelineKey::bind_group_data` (`bevy_pbr/material.rs:488-491`); variante nova → `specialize` novo; variante já vista → pipeline em cache. Os defs entram no vertex **e** no fragment de todos os passes.
+
+### 4.4 `#[instance]`
+
+`RockInstance` é um componente que implementa `GpuComponentArrayBuffer` (A6) com `QueryFilter = Changed<Self>`, e o material liga o `GpuComponentArray<RockInstance>::buffer` no binding 100. O Bevy atribui o `MeshTag`; o template lê `mesh_functions::get_tag(instance_index)` e põe em `SurfaceInput.tag`/`__tag`. O batching não quebra (o mesmo material e o mesmo pipeline; provado o resultado no spike P3; o draw único é **não verificado**). Limitações herdadas do Bevy: um `GpuComponentArrayBuffer` por entidade; um `MeshTag` do usuário é sobrescrito com aviso; o buffer inteiro é reenviado quando qualquer instância muda (`ShaderBuffer` tem granularidade de asset). O Prism documenta isso e expõe `MeshTag` no `SurfaceInput.tag` para quem não usa `#[instance]`.
+
+### 4.5 Exemplos completos
+
+**Rocha com musgo** (prism-aov.18):
+
+```rust
+#[derive(GpuEnum, Clone, Copy, Default, PartialEq, Eq, Hash)] #[repr(u32)] #[gpu(module = "game::rock")]
+enum Quality { Low, #[default] High }
+
+#[derive(SurfaceMaterial, Asset, TypePath, Clone)]
+#[material(shader = "materials/rock.wesl", model = Lit, blend = Opaque)]
+struct Rock {
+    #[param] tint: LinearRgba,
+    #[param(range = 0.0..=1.0, ui = "slider")] moss_amount: f32,
+    #[texture(srgb)] albedo: Handle<Image>,
+    #[texture(normal_map)] normal: Option<Handle<Image>>,
+    #[texture(srgb)] moss: Handle<Image>,
+    #[variant] triplanar: bool,
+    #[variant] quality: Quality,
+    #[instance] wetness: f32,
+}
+
+fn setup(mut commands: Commands, mut rocks: ResMut<Assets<Rock>>, assets: Res<AssetServer>, mut meshes: ResMut<Assets<Mesh>>) {
+    let m = rocks.add(Rock { tint: LinearRgba::WHITE, moss_amount: 0.6, albedo: assets.load("rock.ktx2"),
+                             normal: Some(assets.load("rock_n.ktx2")), moss: assets.load("moss.ktx2"),
+                             triplanar: true, quality: Quality::High, wetness: 0.0 });
+    let mesh = meshes.add(Sphere::new(1.0).mesh().ico(4).unwrap());
+    for i in 0..1000 {
+        commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(m.clone()),
+                        RockInstance { wetness: (i as f32 / 999.0) }, Transform::from_xyz(..)));
+    }
+}
+// app.add_surface_material::<Rock>()
+```
+
+```wesl
+// assets/materials/rock.wesl
+import bevy_prism::surface::{SurfaceInput, Surface, default_surface};
+import bevy_prism::uv::triplanar_sample;
+import prism_generated::rock;
+
+fn surface(in: SurfaceInput) -> Surface {
+    var s = default_surface();
+    @if(TRIPLANAR)
+    let base = triplanar_sample(rock::albedo, rock::albedo_sampler, in.world_position, in.world_normal, 4.0).rgb;
+    @else
+    let base = textureSample(rock::albedo, rock::albedo_sampler, in.uv).rgb;
+    let up = saturate(in.world_normal.y);
+    let moss = textureSample(rock::moss, rock::moss_sampler, in.uv).rgb;
+    s.base_color = mix(base * rock::params.tint.rgb, moss, up * rock::params.moss_amount);
+    let wet = rock::instance().wetness;            // fallback: rock::instance_at(in.tag).wetness
+    s.roughness = mix(0.8, 0.2, wet);
+    s.base_color *= mix(1.0, 0.6, wet);
+    @if(HAS_NORMAL)
+    s.normal = textureSample(rock::normal, rock::normal_sampler, in.uv).xyz * 2.0 - 1.0;
+    return s;
+}
+```
+
+**Grama 1M** (prism-aov.17):
+
+```rust
+#[gpu_type(module = "game::grass", auto_pad)] #[derive(Clone, Copy, Default)]
+struct Blade { position: Vec3, height: f32, facing: f32, stiffness: f32 }
+
+#[derive(MaterialGlobals, Resource, Default, Clone)]   // gera bevy_prism::globals::weather
+struct Weather { wind_dir: Vec2, wind_strength: f32 }
+
+#[derive(Kernel, Clone)]
+#[kernel(shader = "shaders/grass_cull.wesl", entry = "cull", globals(Weather))]
+struct CullGrass {
+    #[storage(read)] all: GpuBuffer<Blade>,
+    #[storage(write)] visible: GpuBuffer<Blade>,
+    #[storage(read_write, atomic)] args: GpuBuffer<u32>,
+    #[view] view: ViewBinding,                   // por câmera → PerView
+}
+
+#[derive(SurfaceMaterial, Asset, TypePath, Clone)]
+#[material(shader = "materials/grass.wesl", model = Lit, cull = None, double_sided = true,
+           features(subsurface), globals(Weather))]
+struct Grass {
+    #[param] base: LinearRgba,
+    #[param] tip: LinearRgba,
+    #[storage(read)] blades: GpuBuffer<Blade>,
+}
+
+fn setup(mut commands: Commands, mut gpu: GpuAssets, mut mats: ResMut<Assets<Grass>>, mut meshes: ResMut<Assets<Mesh>>) {
+    let all = gpu.buffer(generate_blades(1_000_000));
+    let visible = gpu.buffer_uninit::<Blade>(1_000_000);
+    let args = gpu.indirect_buffer(vec![7u32, 0, 0, 0]);          // DrawIndirectArgs como u32
+    commands.spawn((CullGrass { all: all.clone(), visible: visible.clone(), args: args.clone(), view: ViewBinding },
+                    Dispatch::per_element(&all), GpuStage::BeforePrepass));   // §3.7: não AfterPrepass
+    commands.spawn((Mesh3d(meshes.add(blade_mesh())),
+                    MeshMaterial3d(mats.add(Grass { base: DARK_GREEN.into(), tip: LIME.into(), blades: visible.clone() })),
+                    GpuInstances::indirect_at(&visible, &args, 4)));
+}
+```
+
+```wesl
+// assets/materials/grass.wesl
+import bevy_prism::surface::{SurfaceInput, Surface, VertexInput, VertexOut, default_surface, default_vertex};
+import bevy_prism::globals::weather::weather;
+import bevy_prism::noise::simplex2;
+import bevy_prism::math::rotate_y;
+import game::grass::Blade;
+import prism_generated::grass;
+
+struct Varyings { height01: f32 }
+
+fn vertex(in: VertexInput, v: ptr<function, Varyings>) -> VertexOut {
+    let b = grass::blades[in.instance_index];
+    var out = default_vertex(in);
+    let bend = simplex2(b.position.xz * 0.1 + weather.wind_dir * in.time) * weather.wind_strength;
+    let h = in.local_position.y;
+    out.world_position = b.position + rotate_y(in.local_position * vec3(1.0, b.height, 1.0), b.facing)
+                       + vec3(weather.wind_dir.x, 0.0, weather.wind_dir.y) * bend * h * h;
+    out.world_normal = rotate_y(in.local_normal, b.facing);
+    (*v).height01 = h;
+    return out;
+}
+
+fn surface(in: SurfaceInput, v: Varyings) -> Surface {
+    var s = default_surface();
+    s.base_color = mix(grass::params.base.rgb, grass::params.tip.rgb, v.height01);
+    s.roughness = 0.7;
+    s.subsurface = 0.4;
+    return s;
+}
+```
+
+Com `GpuInstances`, o material roda no caminho instanciado (§3.8: sem prepass e sem sombra na v0.3). Para a grama projetar sombra, seria preciso o bead novo de fases binned.
+
+**Água simples** (prism-aov.19):
+
+```rust
+#[derive(SurfaceMaterial, Asset, TypePath, Clone)]
+#[material(shader = "materials/water.wesl", model = Lit, blend = Opaque, features(transmission),
+           prepass = false, shadows = false, render_method = Forward)]   // sem prepass: a depth lida é a do fundo, não a da água
+struct Water {
+    #[param] shallow: LinearRgba,
+    #[param] deep: LinearRgba,
+    #[param] wave_amp: f32,
+    #[param] fade_distance: f32,
+    #[texture] ripples: Handle<Image>,
+}
+// Câmera: DepthPrepass + Msaa::Off + Camera3d { screen_space_specular_transmission_steps: 1, .. }
+```
+
+```wesl
+// assets/materials/water.wesl
+import bevy_prism::surface::{SurfaceInput, Surface, VertexInput, VertexOut, default_surface, default_vertex};
+import bevy_prism::scene::{scene_depth_linear, fragment_depth_linear};   // parte mínima do bevy_prism::scene (prism-aov.19)
+import bevy_prism::noise::fbm2;
+import prism_generated::water;
+
+fn vertex(in: VertexInput) -> VertexOut {
+    var out = default_vertex(in);
+    let p = out.world_position.xz;
+    let h = sin(p.x * 0.8 + in.time * 1.3) * cos(p.y * 0.6 + in.time) * water::params.wave_amp;
+    out.world_position.y += h;
+    // normal analítica das duas ondas (derivadas parciais)
+    return out;
+}
+
+fn surface(in: SurfaceInput) -> Surface {
+    var s = default_surface();
+    let depth = scene_depth_linear(in.frag_coord) - fragment_depth_linear(in.frag_coord);
+    let fade = saturate(depth / water::params.fade_distance);
+    s.base_color = mix(water::params.shallow.rgb, water::params.deep.rgb, fade);
+    s.roughness = 0.05;
+    s.metallic = 0.0;
+    s.transmission = 1.0 - 0.7 * fade;
+    s.ior = 1.33;
+    s.thickness = 0.5;
+    let r = textureSample(water::ripples, water::ripples_sampler, in.world_position.xz * 0.2 + in.time * 0.02).xy;
+    s.normal = normalize(vec3(r * 2.0 - 1.0, 4.0));   // espaço tangente (padrão)
+    return s;
+}
+```
+
+`bevy_prism::scene::scene_depth_linear` usa `bevy_pbr::prepass::utils::prepass_depth` (exige `DEPTH_PREPASS` no main pass, `bevy_pbr/render/mesh.rs:3583`, `prepass/utils.wesl:3-9`) + `view_transformations`. Vive no compat (importa `bevy_pbr`). **Não verificado:** a transmissão especular com o `Material` próprio (só o caminho do `StandardMaterial` foi visto no código).
+
+## 5. `MaterialGlobals` e a biblioteca WESL
+
+### 5.1 `MaterialGlobals` (prism-aov.14)
+
+```rust
+#[derive(MaterialGlobals, Resource, Default, Clone)]
+#[globals(name = "weather", immutable = false)]   // padrão: snake_case do tipo
+struct Weather { wind_dir: Vec2, wind_strength: f32, wetness: f32, snow: f32 }
+
+pub trait MaterialGlobals: Resource + Clone {
+    const NAME: &'static str;               // "weather" → módulo bevy_prism::globals::weather, def PRISM_GLOBAL_WEATHER
+    type Gpu: GpuType;                       // struct gerado com o layout WGSL (auto_pad)
+    fn to_gpu(&self) -> Self::Gpu;
+}
+pub trait MaterialGlobalsAppExt { fn add_material_globals<G: MaterialGlobals>(&mut self) -> &mut Self; }
+#[derive(Resource)] pub struct GlobalsBuffer<G> { pub buffer: GpuBuffer<G::Gpu> }   // um ShaderBuffer por tipo
+```
+
+- **Módulo gerado:** `bevy_prism::globals::weather` com o struct e `@group(constants::PRISM_GLOBALS_GROUP) @binding(constants::PRISM_GLOBAL_WEATHER) var<storage, read> weather: Weather;` (provado no spike P3).
+- **Materiais:** `#[material(globals(Weather))]` liga o buffer no slot `110 + i` do grupo 3 e põe os dois defs no `specialize`. **Kernels:** `#[kernel(globals(Weather))]` usa o **grupo 2** (o 0 é do kernel, o 1 das views) e slots `0 + i`. Requer mudança no `prism_compute` (layout com grupo 2; a validação aceita bindings do grupo 2 que sejam globals declarados).
+- **Por que opt-in por material, e não "em todos":** o layout do `AsBindGroup` é estático (`bind_group_layout_entries` sem acesso ao mundo), cada global é um storage buffer, e o WebGPU garante só 8 storage buffers por estágio. A validação por reflection acusa `import bevy_prism::globals::x` sem `globals(X)` no Rust, com a correção sugerida.
+- **Upload:** um sistema no `PostUpdate` copia `to_gpu()` para o `ShaderBuffer` quando o recurso muda (`is_changed`, com comparação de bytes para não reenviar à toa). `immutable = true` → o recurso é inserido como imutável (0.19+) e o upload acontece uma vez.
+- **Grafo:** o buffer é escrito pela CPU; não é nó do grafo.
+- **Por que storage e não uniform:** um `#[uniform]` do `AsBindGroup` copia os dados para dentro do bind group de cada material, e um global que muda todo frame (vento) forçaria refazer todos os bind groups. O handle de `ShaderBuffer` evita isso. Desvantagem: sem storage no fragment no WebGL2 (o Prism já exige compute; o WebGL2 fica sem `MaterialGlobals`, com erro claro).
+
+### 5.2 Biblioteca `bevy_prism::*` (prism-aov.1, prism-aov.2)
+
+Vive no `prism_shader` (`src/wesl/lib/*.wesl`), registrada pelo `PrismShaderPlugin`, sem dependências do Bevy: kernels e materiais importam igual. Tudo `f32`, sem `bool` em structs. Assinaturas (v1, estáveis com a mesma política da §2.4):
+
+| Módulo | Funções |
+|---|---|
+| `bevy_prism::math` | `PI`, `TAU`, `HALF_PI`, `INV_PI`; `remap(x, a0, a1, b0, b1)`, `remap01`, `saturate3`; `rotate_x/y/z(p: vec3, a: f32) -> vec3`; `rotate2(p: vec2, a) -> vec2`; `quat_mul`, `quat_rotate(q: vec4, v: vec3)`, `quat_from_axis_angle`; `rotation_y(a) -> mat3x3`; `look_at(dir, up) -> mat3x3`; `inverse_lerp`, `smootherstep` |
+| `bevy_prism::random` | `pcg(v: u32) -> u32`, `pcg2d(v: vec2<u32>)`, `pcg3d(v: vec3<u32>)`, `xxhash32(v: u32) -> u32`, `xxhash32_2(v: vec2<u32>)`; `rand_f32(seed: ptr<function, u32>) -> f32` (avança o estado), `hash_f32(v: u32) -> f32`, `hash21(p: vec2<f32>) -> f32`, `hash22`, `hash33`; `rand_unit_sphere(seed: ptr<function, u32>) -> vec3`, `rand_unit_disk`, `rand_cosine_hemisphere(n, seed)` |
+| `bevy_prism::color` | `srgb_to_linear(c: vec3)`, `linear_to_srgb`; `linear_to_oklab`, `oklab_to_linear`, `oklch`↔`oklab`; `rgb_to_hsv`, `hsv_to_rgb`; `luminance(c: vec3) -> f32` (Rec. 709); `blackbody(kelvin: f32) -> vec3` (aproximação analítica, linear) |
+| `bevy_prism::noise` | `value2/3`, `perlin2/3/4`, `simplex2/3/4` (gradiente em `[-1,1]`), `worley2/3 -> vec2` (F1, F2), `fbm2/3(p, octaves: i32, lacunarity, gain)`, `ridged2/3`, `curl2(p) -> vec2`, `curl3(p) -> vec3`, `domain_warp2(p, amount)`; todas determinísticas (hash do `random`, sem textura) |
+| `bevy_prism::sdf` | primitivas `sd_sphere`, `sd_box`, `sd_round_box`, `sd_capsule`, `sd_torus`, `sd_cylinder`, `sd_plane`; ops `op_union`, `op_subtract`, `op_intersect`, `op_smooth_union(a, b, k)`, `op_smooth_subtract`, `op_smooth_intersect`, `op_round`, `op_onion`; `sdf_normal` (por diferenças centrais; como o WGSL não tem ponteiro de função, ela é um **template** de 6 linhas que o usuário copia, documentado; ou `sdf_normal_from_samples(d_px, d_nx, d_py, d_ny, d_pz, d_nz, eps)`) |
+| `bevy_prism::uv` | `triplanar_weights(n, sharpness) -> vec3`; `triplanar_sample(t: texture_2d<f32>, s: sampler, p: vec3, n: vec3, sharpness) -> vec4` (textura como parâmetro de função: permitido pelo WGSL para `texture_2d`/`sampler`); `triplanar_normal(..)` (whiteout blend); `parallax_offset(uv, view_ts: vec3, height: f32, scale: f32) -> vec2` (offset simples) e `parallax_occlusion(t, s, uv, view_ts, scale, steps: i32) -> vec2`; `flipbook_uv(uv, frame: f32, cols: u32, rows: u32) -> vec2`, `flipbook_blend(..) -> vec4`; `polar(uv, center) -> vec2`, `rotate_uv(uv, center, angle)`, `tile_uv(uv, tiles)` |
+
+`textureSample` só pode ser chamado em controle uniforme e no fragment: `triplanar_sample`/`parallax_occlusion` documentam isso, e cada um tem uma versão `*_level`/`*_grad` para vertex/compute.
+
+## 6. Golden tests (prism-aov.16)
+
+### 6.1 API (`prism_test`)
+
+```rust
+pub enum PreviewScene { Sphere, SpheresRow, MaskedChecker, OitStack, Floor }  // cenas fixas, luzes com sombra
+pub struct PreviewSettings { pub size: UVec2 /* 256x256 */, pub msaa: Msaa /* Off */, pub prepass: PrepassSet,
+                             pub deferred: bool, pub oit: bool, pub tonemapping: Tonemapping /* None */, pub frames: u32 /* espera */ }
+impl GpuTestContext {
+    pub fn add_surface_material<M: SurfaceMaterial>(&mut self) -> &mut Self;
+    pub fn render_material_preview<M: Material>(&mut self, mat: M, scene: PreviewScene) -> Image;
+    pub fn render_preview_with(&mut self, scene: PreviewScene, settings: &PreviewSettings, spawn: impl FnOnce(&mut World, &PreviewAnchors)) -> Image;
+    pub fn assert_golden(&self, name: &str, img: &Image, tol: Tolerance);           // compara com o arquivo
+    pub fn assert_images_match(&self, a: &Image, b: &Image, tol: Tolerance) -> ImageDiff; // diferencial
+}
+pub enum Tolerance { Exact, MaxDiff { max: u8, mean: f32 }, Outliers { threshold: u8, max_fraction: f32 }, Perceptual(f32) }
+pub struct ImageDiff { pub max: u8, pub mean: f32, pub over_2: u32, pub over_8: u32, pub total: u32 }
+```
+
+- **Render headless:** `GpuTestContext` (já sem janela e sem pipelined rendering) + câmera `RenderTarget::Image(Image::new_target_texture(w, h, Rgba8UnormSrgb))` + `Screenshot::image(handle)` com observer `ScreenshotCaptured` (o padrão de `prism_instances/tests/gpu_instances.rs:385`). Espera os pipelines com `update_until(|w| pipelines_ready)` em vez de tempo fixo; mínimo de 3 frames depois de prontos (sombras e SSAO estáveis).
+- **PNG:** dev-dependency `image` (`png`) na `prism_test`; o Bevy do workspace não liga a feature `png`.
+
+### 6.2 Dois tipos de teste
+
+1. **Diferencial (oráculo principal, roda em qualquer GPU):** o mesmo frame com `StandardMaterial` e com o `SurfaceMaterial` equivalente; `assert_images_match`. Cada teste tem um **controle** que **tem** de falhar (por exemplo, o mesmo material com `NotShadowCaster`), para provar que a comparação enxerga a diferença (modelo do spike C).
+2. **Arquivo (regressão entre versões do Bevy):** `assert_golden` contra `crates/<crate>/tests/golden/<adapter>/<nome>.png`, sendo `<adapter>` o slug do `adapter_name()`. Sem arquivo: grava e imprime `SKIP (golden criado)`; `PRISM_UPDATE_GOLDEN=1` regrava. Com `PRISM_GOLDEN_STRICT=1` (CI), arquivo ausente vira falha. Arquivos ≤ 64 KB (256², PNG).
+
+### 6.3 Tolerâncias
+
+| Caso | Tolerância | Origem |
+|---|---|---|
+| Prism vs `StandardMaterial`, forward/MSAA/OIT/masked | `MaxDiff { max: 3, mean: 0.05 }` | spike C: 1–2/255 |
+| Prism vs `StandardMaterial`, deferred | `MaxDiff { max: 1, mean: 0.01 }` | spike C: 0/255 |
+| Prism forward vs Prism deferred (critério do prism-aov.6) | `Outliers { threshold: 8, max_fraction: 0.005 }` | quantização do G-buffer (8 bits sRGB, normal octaédrica); **não verificado** |
+| `vertex()` vs deslocamento na CPU | `Outliers { threshold: 8, max_fraction: 0.0 }` + `over_2 ≤ 0,01 %` | spike C: 3 px de 256k com 6/255 |
+| Controle (tem de diferir) | `over_8 ≥ 1 %` dos pixels | spike C: 5–6 % |
+| Golden de arquivo, mesma máquina | `MaxDiff { max: 2, mean: 0.02 }` | |
+| Golden de arquivo, outro adapter | não comparado (diretório por adapter) | drivers diferentes |
+| Biblioteca WESL (kernels de teste vs Rust) | hash/`pcg`/`xxhash`: igualdade exata em `u32`; `color`/`math`: erro abs ≤ 1e-5; `noise`/`sdf`: ≤ 1e-4 | CPU de referência em `prism_shader/tests/lib_reference.rs` |
+
+`Perceptual(p)` = `Outliers { threshold: 8, max_fraction: p }` (a proposta §14 usa `perceptual(0.01)`; esta é a definição).
+
+### 6.4 Matriz mínima (critério do bead)
+
+Lit opaco (forward), Lit + SSAO + normal prepass, MSAA 4x, masked (com sombra do xadrez), deferred, OIT (`Blend` e `Premultiplied` sobrepostos), Unlit, `vertex()`, `#[instance]` (3 cores, 1 material), `#[variant]` (as duas variantes ≠ e cada uma = sua referência), clearcoat (feature), `GpuMesh` (pixels), grama instanciada (pixels, não golden).
+
+## 7. Levas de implementação
+
+Princípio: cada leva tem donos por **crate/arquivo**, para agentes paralelos sem conflito; as interfaces entre eles são as desta doc. Arquivos partilhados (`lib.rs`, `plugin.rs`) recebem só uma linha `mod`/`add_plugins` por dono, combinada no fim da leva.
+
+| Leva | Agente | Beads | Arquivos (dono) | Depende de |
+|---|---|---|---|---|
+| **0** | Contrato | prism-aov.3 | `docs/surface-contract.md`; `prism_material/src/wesl/surface.wesl`; `prism_material/src/contract.rs` (registro do módulo) | — |
+| **1** | Templates | prism-aov.4, prism-aov.5, prism-aov.6, prism-aov.7 | `prism_bevy_compat/src/material.rs` (reexports: `Material`, `MaterialPipeline`, `MaterialPipelineKey`, `MeshPipelineKey`, `StandardMaterialFlags`, `MaterialPlugin`, `OpaqueRendererMethod`, `GpuComponentArray*`, `ShaderBuffer`, `AsBindGroup` e amigos); `prism_bevy_compat/src/wesl/{compat.wesl, templates/*.wesl.in}`; `prism_material/src/codegen/` (preenchimento dos templates); um **material de referência escrito à mão** (sem derive) em `prism_material/tests/` | Leva 0 |
+| 1 | Biblioteca | prism-aov.1, prism-aov.2 | `prism_shader/src/wesl/lib/*.wesl`, `prism_shader/src/library.rs`, `prism_shader/tests/lib_*.rs` | — |
+| 1 | Golden | prism-aov.16 (parte 1: harness) | `prism_test/src/golden.rs`, `prism_test/src/preview.rs` (cenas com `StandardMaterial`) | — |
+| 1 | Globals | prism-aov.14 | `prism_material/src/globals.rs`, `prism_macros/src/globals.rs`, `prism_compute` (grupo 2 do kernel: `kernel.rs`/`render.rs`, só o necessário) | — |
+| **2** | Derive | prism-aov.8, prism-aov.9, prism-aov.10, prism-aov.12 | `prism_macros/src/surface_material.rs`; `prism_material/src/{material.rs, specialize.rs, plugin.rs}` | Leva 1 (Templates, Globals) |
+| 2 | Vertex | prism-aov.11 | `prism_material/src/codegen/{vertex.rs, varyings.rs}` (reflection do `Varyings`/`vertex()`), `templates/vertex.wesl.in` | Leva 1 (Templates) |
+| 2 | GpuMesh | prism-qzi.26 | `prism_instances/src/mesh.rs`, `prism_bevy_compat/src/mesh_render.rs` (`MeshAllocatorSettings`, slices), `prism_graph` (`GpuResource::Mesh`) | — (só Fase 2) |
+| **3** | Grafo | prism-aov.15 + arestas de sombra (A9) | `prism_material/src/consumer.rs`; `prism_bevy_compat/src/schedule.rs` (`shadow_passes()`); `prism_compute/src/render.rs` (2 linhas) + teste de GPU | Leva 2 (Derive) |
+| 3 | Instância | prism-aov.13 | `prism_material/src/instance.rs`; `prism_macros/src/surface_material.rs` (só a parte `#[instance]`, depois do Derive) | Leva 2 (Derive) |
+| 3 | Instanciado | bead novo "GpuInstances + SurfaceMaterial" (parte do prism-aov.17) | `prism_instances/src/surface.rs`, `prism_bevy_compat/src/wesl/compat.wesl` (`@if(PRISM_GPU_INSTANCES)`, combinado com o dono dos Templates) | Leva 2 (Derive, Vertex) |
+| 3 | Golden | prism-aov.16 (parte 2: matriz §6.4) | `prism_material/tests/golden_*.rs` | Leva 2 |
+| **4** | Exemplos | prism-aov.17, prism-aov.18, prism-aov.19 | `bevy_prism/examples/{grass, rock, water}.rs` + `assets/materials/*.wesl`; `bevy_prism::scene` mínimo no compat (água) | Levas 1–3 |
+| 4 | Marco | prism-aov.20 | `CHANGELOG`, README, `docs/guia/materiais.md`, tag local `v0.3.0` | tudo |
+
+Grafo de beads existente (conferido com `bd show`): aov.3 → aov.4 → {aov.5, aov.6, aov.7, aov.8, aov.11}; aov.8 → {aov.9, aov.10, aov.12, aov.13, aov.15, aov.16}; aov.1 → aov.2 → aov.18; aov.14, aov.15, aov.11, qzi.8, qzi.10 → aov.17; aov.10, aov.11 → aov.19. As levas respeitam essas arestas. **Sugestões de ajuste nos beads** (não feitas):
+- separar o prism-aov.16 em "harness" (sem depender do aov.8) e "matriz";
+- criar "GpuInstances + SurfaceMaterial (caminho instanciado, main pass)" bloqueando o aov.17;
+- criar "GpuInstances surface: prepass e sombras (fases binned)" para depois da v0.3;
+- criar "Executor BeforePrepass antes dos shadow passes (A9)" bloqueando o aov.15;
+- trocar o critério do aov.6 para "deferred Prism = deferred Standard (≤ 1/255); forward vs deferred dentro de `Outliers(8, 0,5 %)`";
+- trocar o critério do aov.17 "1M a 60 fps" para incluir a configuração (M4 Pro, 1280×720, sem sombra da grama).
+
+## 8. Riscos e perguntas em aberto
+
+| # | Risco / pergunta | Impacto | Recomendação |
+|---|---|---|---|
+| R1 | **`GpuInstances` com surface material não cabe no pipeline de mesh do Bevy** (`instance_index` indexa `mesh[]`; sem `first_instance` no WGSL). | Alto (demo da grama) | Caminho próprio no `prism_instances` reaproveitando o `MeshPipeline::specialize` + layout do material + templates com `PRISM_GPU_INSTANCES`; v0.3 só no main pass. Fazer um spike curto (1 dia) no começo da leva 3. **Não verificado.** |
+| R2 | Executor `BeforePrepass` não está ordenado contra os shadow passes (A9). | Alto (bug silencioso de ordem) | Arestas `.before(per_view_shadow_pass::<false>)`/`shared_shadow_pass::<false>` na compat + teste de GPU com shuffle (`prism_test/shuffle`). |
+| R3 | O `compat` cresce com as features (SSAO, anisotropia, transmissão, decals, dither, skinning/morph, motion vectors) e precisa ser revisto a cada Bevy. | Médio | Tudo num arquivo (`compat.wesl` + templates), com um golden diferencial por feature. Meta: ≤ 400 linhas WESL. Upstream: RFC do "surface hook" (prism-blr.4). |
+| R4 | `var<private>` importado para `material::instance()`; `import … as` no WESL do Bevy. | Baixo | Testar na leva 2; se falhar, documentar `instance_at(in.tag)` e `import prism_generated::rock;`. |
+| R5 | Limite de 8 storage buffers por estágio no WebGPU: `#[storage]` + instâncias + globals + os do Bevy no fragment (luzes clusterizadas, OIT). | Médio | Validar no `add_surface_material` contra `GpuCapabilities::max_storage_buffers_per_stage` com erro claro; globals opt-in por material. Contar os do Bevy por câmera: **não verificado**. |
+| R6 | Sem bindless: materiais diferentes (assets diferentes) não entram no mesmo multi-draw. | Baixo/Médio | Aceito na v0.3. Mesmo material + `#[instance]` cobre o caso "mil rochas". Bindless opt-in (`#[material(bindless)]`, só texturas + uniform via `binding_array`) para a Fase 4, com acessores gerados que escondam o `@if(BINDLESS)`. |
+| R7 | `GpuComponentArrayBuffer` reenvia o buffer inteiro quando uma instância muda e varre as entidades alteradas; o `MeshTag` do usuário é sobrescrito. | Baixo | Documentar; `Changed<Self>` no filtro; aviso do próprio Bevy. Para instâncias que mudam todo frame em massa, recomendar um `#[storage]` escrito por compute. |
+| R8 | Motion vectors com `vertex()` dependente do tempo: chamar o hook 2× pode divergir se o hook usar dados que não têm "frame anterior" (buffers de compute). | Baixo | Documentar; buffers de compute com `DoubleBuffer` dão o estado anterior. |
+| R9 | `GpuMesh` sobre os slabs do `MeshAllocator`: os dados podem se perder se o slab for realocado; sem contagem indireta. | Médio | Verificar na leva 2 (teste: adicionar meshes depois de gerar); se se perderem, reexecutar o job no evento de realocação. Contagem indireta só pelo caminho `GpuInstances`. |
+| R10 | `#[material(shadows/prepass)]` por tipo (A2): um material com `blend` por instância não tem prepass/sombra corretos se misturar opaco e transparente. | Baixo | O Bevy já filtra as fases por `alpha_mode`; documentar `NotShadowCaster`. |
+| R11 | Golden de arquivo depende do adapter; CI sem GPU. | Médio | Oráculo diferencial como teste principal; arquivos por adapter; lavapipe/WARP no CI fica para quando houver CI. |
+| R12 | Transmissão especular (água) com `Material` próprio e `Transmissive3d`. | Médio | Teste diferencial dedicado na leva 3 contra um `StandardMaterial` com `specular_transmission`. **Não verificado.** |
+| P1 | O `Surface.reflectance` deve virar `vec3` (tint especular do Bevy 0.20)? | — | Não no v1; acrescentar `specular_tint: vec3<f32>` num v1.x se for pedido. |
+| P2 | Distinguir sombra de depth prepass no `surface()`/`vertex()` (LOD de sombra)? | — | Fora do v1 (não há def no Bevy); talvez via `MeshPipelineKey` no `specialize` (**não verificado**). |
+| P3 | O backend `ExtendedMaterial<StandardMaterial, _>` (spike C) continua útil? | — | Não na v0.3: o `Material` próprio é o único backend. Reavaliar se alguém pedir para misturar com campos do `StandardMaterial`. |
+
+## 9. Como reproduzir o spike P3
+
+```bash
+df -h ~                                   # ≥ 6 GB livres
+cd spikes
+export CARGO_TARGET_DIR=../target/spikes3 CARGO_INCREMENTAL=0
+cargo run -p spike_p3_material            # PASS spike_p3_material
+```

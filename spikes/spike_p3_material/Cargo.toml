@@ -1,0 +1,9 @@
+[package]
+name = "spike_p3_material"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+bevy.workspace = true
+bytemuck.workspace = true
