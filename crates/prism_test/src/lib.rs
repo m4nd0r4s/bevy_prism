@@ -35,7 +35,11 @@
 //! Os testes do mesmo binário são serializados (um `App` de GPU por vez). Os shaders são
 //! carregados de `<crate>/assets/` (o `CARGO_MANIFEST_DIR` da crate testada).
 //!
-//! TODO (Fase 3): golden images (`render_material_preview`, `assert_golden`).
+//! Golden images (Fase 3, `docs/fase-3-design.md` §6): [`preview`] renderiza cenas fixas sem
+//! janela ([`GpuTestContext::render_material_preview`],
+//! [`GpuTestContext::render_preview_with`]) e [`golden`] compara imagens
+//! ([`GpuTestContext::assert_images_match`], [`GpuTestContext::assert_golden`]) com as
+//! tolerâncias [`Tolerance`].
 
 #![warn(missing_docs)]
 
@@ -61,6 +65,12 @@ use prism_gpu::{
 use prism_shader::{PrismShaderPlugin, PrismShaderSettings};
 
 pub use prism_macros::prism_test;
+
+pub mod golden;
+pub mod preview;
+
+pub use golden::{ImageDiff, Rgba8Image, Tolerance};
+pub use preview::{PrepassSet, PreviewAnchors, PreviewScene, PreviewSettings, row_materials};
 
 /// Frames máximos que [`GpuTestContext::run`]/[`GpuTestContext::read`] esperam por padrão.
 pub const DEFAULT_FRAME_BUDGET: u32 = 600;

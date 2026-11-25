@@ -1,0 +1,71 @@
+// GERADO pelo Prism (prism_material::codegen) a partir de
+// prism_bevy_compat/src/wesl/templates/fragment.wesl.in — não editar.
+// Material: {{MATERIAL_NAME}}. Fragment do main pass (forward, OIT) e do G-buffer (deferred,
+// com PREPASS_PIPELINE): docs/fase-3-design.md §3.2, §3.4, §3.5. Espelha o
+// bevy_pbr/render/pbr.wesl (0.20.1), trocando pbr_input_from_standard_material pelo surface().
+// Contrato com o módulo gerado {{GEN_MODULE}}: `params.flags: u32` (StandardMaterialFlags) e
+// `params.alpha_cutoff: f32`.
+
+import bevy_pbr::render::{pbr_types, pbr_functions};
+import bevy_pbr::decal::clustered::apply_decals;
+import bevy_prism::compat;
+
+@if(PREPASS_PIPELINE)
+import bevy_pbr::{
+    prepass::io::{VertexOutput, FragmentOutput},
+    deferred::functions::deferred_output,
+};
+@else
+import bevy_pbr::render::{
+    forward_io::{VertexOutput, FragmentOutput},
+    pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
+};
+
+@if(MATERIAL_OIT_ENABLED)
+import bevy_core_pipeline::oit::draw::oit_draw;
+
+@fragment
+fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
+@if(VISIBILITY_RANGE_DITHER)
+    pbr_functions::visibility_range_dither(in.position, in.visibility_range_dither);
+
+    let flags = {{GEN_MODULE}}::params.flags;
+    let s = {{USER_MODULE}}::surface(compat::surface_input(in, is_front, flags));
+    var pbr_input = compat::pbr_input_from_surface(in, is_front, s, flags, {{GEN_MODULE}}::params.alpha_cutoff);
+
+    pbr_input.material.base_color = pbr_functions::alpha_discard(
+        pbr_input.material.flags,
+        pbr_input.material.alpha_cutoff,
+        pbr_input.material.base_color,
+    );
+
+    apply_decals(&pbr_input);
+
+    var out: FragmentOutput;
+@if(PREPASS_PIPELINE) {
+    out = deferred_output(in, pbr_input);
+} @else {
+    if (pbr_input.material.flags & pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u {
+        out.color = apply_pbr_lighting(pbr_input);
+    } else {
+        out.color = pbr_input.material.base_color;
+    }
+    out.color = main_pass_post_lighting_processing(pbr_input, out.color);
+}
+
+@if(MATERIAL_OIT_ENABLED) {
+    let alpha_mode = pbr_input.material.flags & pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS;
+    if alpha_mode == pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_BLEND {
+        // Só desenhado no resolve do OIT.
+        oit_draw(in.position, vec4(out.color.rgb * out.color.a, out.color.a));
+        discard;
+    }
+    // `Premultiplied` e `Add` já saem premultiplicados de premultiply_alpha().
+    if alpha_mode == pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_PREMULTIPLIED
+        || alpha_mode == pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_ADD {
+        oit_draw(in.position, out.color);
+        discard;
+    }
+}
+    return out;
+}

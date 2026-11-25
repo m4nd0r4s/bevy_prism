@@ -40,6 +40,8 @@ pub use headless::PrismHeadlessPlugin;
 pub use prism_compute as compute;
 pub use prism_gpu as gpu;
 pub use prism_instances as instances;
+/// Surface materials (`prism_material`): contrato `bevy_prism::surface@1` e templates.
+pub use prism_material as material;
 pub use prism_shader as shader;
 /// Algoritmos prontos (`prism_std`): scan, reduce, sort, compact, histograma, imagem. O nome
 /// evita confundir com o `std` do Rust: `bevy_prism::std_algos::scan::ExclusiveSum`.
@@ -48,8 +50,9 @@ pub use prism_std as std_algos;
 /// Os plugins do Prism: [`PrismShaderPlugin`](prism_shader::PrismShaderPlugin),
 /// [`PrismGpuPlugin`](prism_gpu::PrismGpuPlugin) e
 /// [`PrismComputePlugin`](prism_compute::PrismComputePlugin),
-/// [`PrismInstancesPlugin`](prism_instances::PrismInstancesPlugin) e
-/// [`PrismStdPlugin`](prism_std::PrismStdPlugin). Adicione depois dos
+/// [`PrismInstancesPlugin`](prism_instances::PrismInstancesPlugin),
+/// [`PrismStdPlugin`](prism_std::PrismStdPlugin) e
+/// [`PrismMaterialPlugin`](prism_material::PrismMaterialPlugin). Adicione depois dos
 /// `DefaultPlugins`.
 ///
 /// ```no_run
@@ -72,6 +75,7 @@ impl PluginGroup for PrismPlugins {
             .add(prism_compute::PrismComputePlugin)
             .add(prism_instances::PrismInstancesPlugin)
             .add(prism_std::PrismStdPlugin)
+            .add(prism_material::PrismMaterialPlugin)
     }
 }
 
@@ -82,6 +86,7 @@ pub mod prelude {
     pub use prism_gpu::prelude::*;
     pub use prism_gpu::{GpuTexture, GpuType, GpuTypeAppExt};
     pub use prism_instances::prelude::*;
+    pub use prism_material::PrismMaterialPlugin;
     pub use prism_shader::{
         GeneratedModulesAppExt, PrismShaderPlugin, ShaderDiagnostic, ShaderError, ShaderWatchAppExt,
     };

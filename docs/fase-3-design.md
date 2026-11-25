@@ -664,3 +664,48 @@ cd spikes
 export CARGO_TARGET_DIR=../target/spikes3 CARGO_INCREMENTAL=0
 cargo run -p spike_p3_material            # PASS spike_p3_material
 ```
+
+## Desvios (Leva 0–1)
+
+Feito em 2026-11-25: prism-aov.3 (contrato), prism-aov.24 (harness golden), prism-aov.4 (forward), prism-aov.5 (prepass/sombra), prism-aov.6 (deferred), prism-aov.7 (OIT). `./scripts/check.sh` verde; `boids` e `particles` (release, `PRISM_EXIT_AFTER=300`) imprimem PASS.
+
+### Resultados medidos (M4 Pro, Metal, 256×256)
+
+Todos os diferenciais Prism vs `StandardMaterial` deram **0/255** (bit a bit): forward, MSAA 4x, depth+normal+motion prepass + SSAO, masked (sombras e prepass+SSAO), deferred (opaco e masked), OIT (`Blend`, `Premultiplied`, `Add` e misturados), hook `vertex()` identidade. Prism forward vs Prism deferred na mesma câmera: max 4/255, 0,175 % > 2, **0 % > 8** (critério `Outliers(8, 0,5 %)`). Controles: sem sombra 6,4 % > 8; masked vs sólido 12,7 %; OIT vs transparência ordenada 3,6 %; opacidade diferente 11,4 %. Golden de arquivo: 0/255 em 3 execuções seguidas (harness e materiais).
+
+### Contrato (`crates/prism_material/src/wesl/surface.wesl`, `docs/surface-contract.md`)
+
+- Acrescentada `local_to_world_tangent(in, t)` (usada por `default_vertex`).
+- `default_surface().clearcoat_roughness = 0.5` (o `StandardMaterial::default()` do Rust); o `standard_material_new()` do WESL usa 0.0. Só importa com a feature `clearcoat`.
+- `SurfaceInput.instance_index = 0` e `tag = mesh_functions::get_tag(..)` para meshes comuns (o caminho `GpuInstances` é da leva 3).
+
+### Templates e compat (`crates/prism_bevy_compat/src/{material.rs, wesl/}`)
+
+- Os templates **não importam** o módulo do usuário nem o gerado: usam caminhos qualificados em linha (`package::materials::rock::surface(..)`, `prism_generated::rock::params.flags`). Evita o choque de nomes entre `package::materials::rock` e `prism_generated::rock` (o exemplo da §4.5 teria os dois como `rock`) e entre o `vertex()` do usuário e o entry point.
+- Marcadores: `{{MATERIAL_NAME}}`, `{{USER_MODULE}}`, `{{GEN_MODULE}}`, `{{HAS_VERTEX_HOOK}}` e as seções `{{#VERTEX_HOOK}}…{{/VERTEX_HOOK}}` / `{{^VERTEX_HOOK}}…{{/VERTEX_HOOK}}`. **Ainda não:** `{{VARYINGS_*}}` e o `PrismVertexOutput` (prism-aov.11).
+- Sem hook, o vertex template repete o `mesh.wesl`/`prepass.wesl` do Bevy (não passa pelo `default_vertex`); por isso dá 0/255. Com hook, monta o `VertexInput` (`normal_from_local` do `MeshUniform` ou `inverse_transpose_3x3m` com skinning), chama o `vertex()` e aplica o sinal do determinante ao `w` da tangente. No motion-vector prepass o hook roda de novo com a matriz anterior e `time - delta_time`.
+- **Ainda não:** o atributo `NORMAL` no prepass só-de-profundidade/sombra para o hook (`PRISM_PREPASS_NORMALS`, §3.3). Hoje, nesses passes, o hook recebe `local_normal = (0,1,0)`. Fica para o prism-aov.11.
+- `compat::surface_input` recebe também `flags` (double-sided corrige a normal da face de trás).
+- O normal prepass grava a normal **sem normalizar** (`compat::surface_prepass_normal`), como o `pbr_prepass.wesl`. Com a normal normalizada, prepass+SSAO dava 4/255 em 16 pixels.
+- `Unlit` (cor + emissivo) e as features (`clearcoat`, `anisotropy`, `transmission`, `subsurface`) já estão mapeadas no `compat`. Não há teste diferencial e o `specialize` ainda não põe os defs `STANDARD_MATERIAL_*` (leva 2).
+
+### `prism_material`
+
+- `codegen` (`SurfaceTemplateSpec`, `generate`/`fill`, `insert_templates`, `SurfaceTemplatesAppExt::add_surface_templates`). Os handles dos shaders gerados são UUIDs estáveis, derivados do nome (`template_handle`), para os `Material::*_shader()` (sem `&self`). O módulo do usuário é carregado pelo `AssetServer` e guardado em `SurfaceUserModules`.
+- `specialize.rs` antecipado da leva 2, porque o material escrito à mão precisa dele. Faz só os passos (1) defs `PRISM_FORWARD/DEFERRED/PREPASS/OIT`, (4) `cull_mode` em todos os passes e (5) `depth_bias`. Ficam para a leva 2: globals, `STANDARD_MATERIAL_*`, variantes, `depth_write`/`depth_compare`, layout de vértice e o hook do usuário.
+- O `PrismMaterialPlugin` registra `bevy_prism::surface` e `bevy_prism::compat` e entrou no `PrismPlugins`. Reexport: `bevy_prism::material`.
+- O material de referência à mão está em `crates/prism_material/tests/surface_reference.rs` (`RefMat`, `RefMatHook`), e o módulo do usuário em `assets/materials/ref_surface.wesl`.
+
+### Golden (`crates/prism_test/src/{golden.rs, preview.rs}`)
+
+- Os renders devolvem `Rgba8Image` (RGBA8 sem padding), não `Image`. `assert_golden`/`assert_images_match` recebem um nome. `assert_images_differ` foi acrescentado para os controles. `add_surface_material` fica para a leva 2, porque depende do trait `SurfaceMaterial`.
+- PNG pelo crate `png` direto: ligar a feature `png` do `image` recompilaria o Bevy inteiro.
+- A espera é a fila do `PipelineCache` vazia por 4 frames seguidos (mínimo de 6), mais `frames` (3), e a captura só vale quando duas capturas seguidas são iguais. Um pipeline em `Err` entra em pânico com a mensagem.
+- `PreviewScene::MaskedChecker` tem a mesma geometria do `SpheresRow`; a máscara é a textura `PreviewAnchors::checker`. `row_materials(..)` dá os três `StandardMaterial` do spike C.
+- A câmera usa `DebandDither::Disabled`. Falhas gravam a imagem obtida e a diferença ×16 em `target/prism/golden/<adapter>/`.
+- Goldens no repo: `crates/prism_test/tests/golden/apple_m4_pro_metal/` (6) e `crates/prism_material/tests/golden/apple_m4_pro_metal/` (8), ≤ 27 KB cada.
+
+### Fronteira (`crates/prism_bevy_compat/tests/boundary.rs`)
+
+- Proibidos fora da compat (§1): `bevy::pbr::{MaterialPipeline, MaterialPipelineKey, MeshPipelineKey, StandardMaterialFlags}` e `bevy::render::gpu_component_array_buffer`. A allowlist continua vazia.
+- Teste novo de WESL: fora da compat, nenhum `.wesl`/`.wgsl`/`.wesl.in` em `src/`, `assets/` ou `tests/` cita `bevy_pbr::` ou `bevy_core_pipeline::`.

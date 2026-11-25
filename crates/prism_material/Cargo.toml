@@ -7,3 +7,9 @@ license.workspace = true
 publish = false
 
 [dependencies]
+bevy.workspace = true
+prism_bevy_compat.workspace = true
+prism_shader.workspace = true
+
+[dev-dependencies]
+prism_test.workspace = true

@@ -21,6 +21,8 @@ prism_shader.workspace = true
 prism_gpu.workspace = true
 prism_compute.workspace = true
 prism_macros.workspace = true
+# Golden images (PNG). O `png` direto evita ligar a feature `png` do `image` (recompilaria o Bevy).
+png = "0.18.1"
 
 [[test]]
 name = "recovery"

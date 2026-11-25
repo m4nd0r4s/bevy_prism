@@ -1,0 +1,461 @@
+//! Render headless de cenas fixas para golden tests de materiais (`docs/fase-3-design.md` §6.1).
+//!
+//! [`GpuTestContext::render_preview_with`] monta uma [`PreviewScene`] (chão, caixa ao fundo,
+//! luz direcional e luz pontual, ambas com sombra), chama o `spawn` do teste com as
+//! [`PreviewAnchors`] (onde pôr os objetos de teste), espera os pipelines ficarem prontos,
+//! captura a imagem (`Screenshot` de um `RenderTarget::Image`) e despawna tudo, para o mesmo
+//! contexto poder renderizar a variante seguinte (teste diferencial).
+//!
+//! A espera não usa tempo fixo: roda frames até não haver pipelines na fila do `PipelineCache`
+//! por vários frames seguidos, mais [`PreviewSettings::frames`], e só aceita a captura quando
+//! duas capturas seguidas são iguais.
+
+use std::sync::{Arc, Mutex, PoisonError};
+
+use bevy::asset::RenderAssetUsages;
+use bevy::camera::RenderTarget;
+use bevy::core_pipeline::oit::OrderIndependentTransparencySettings;
+use bevy::core_pipeline::prepass::{
+    DeferredPrepass, DepthPrepass, MotionVectorPrepass, NormalPrepass,
+};
+use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
+use bevy::image::ImageSampler;
+use bevy::pbr::{DefaultOpaqueRendererMethod, ScreenSpaceAmbientOcclusion};
+use bevy::prelude::*;
+use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
+use prism_bevy_compat::render::render_resource::CachedPipelineState;
+use prism_bevy_compat::render::{Extent3d, PipelineCache, TextureDimension, TextureFormat};
+use prism_bevy_compat::schedule::RenderApp;
+
+use crate::GpuTestContext;
+use crate::golden::Rgba8Image;
+
+/// Cenas fixas de preview. Todas têm o mesmo cenário (chão 12×12 cinza, caixa verde ao fundo,
+/// luz direcional + luz pontual laranja, ambas com sombra, câmera perspectiva olhando para a
+/// origem); mudam as âncoras.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PreviewScene {
+    /// Uma âncora no centro, `y = 0.6`.
+    Sphere,
+    /// Três âncoras lado a lado (`x = -1.5, 0, 1.5`; a do meio mais à frente).
+    SpheresRow,
+    /// Como [`Self::SpheresRow`]; o teste usa [`PreviewAnchors::checker`] como máscara de alpha.
+    MaskedChecker,
+    /// Três âncoras que se sobrepõem na vista (para transparência/OIT).
+    OitStack,
+    /// Nenhuma âncora: só o cenário.
+    Floor,
+}
+
+impl PreviewScene {
+    fn anchors(self) -> Vec<Transform> {
+        let at = |x, y, z| Transform::from_xyz(x, y, z);
+        match self {
+            Self::Sphere => vec![at(0.0, 0.6, 0.0)],
+            Self::SpheresRow | Self::MaskedChecker => {
+                vec![at(-1.5, 0.6, 0.0), at(0.0, 0.6, 0.6), at(1.5, 0.6, 0.0)]
+            }
+            Self::OitStack => vec![at(-0.45, 0.7, -0.6), at(0.0, 0.6, 0.0), at(0.45, 0.5, 0.6)],
+            Self::Floor => vec![],
+        }
+    }
+}
+
+/// Prepasses da câmera do preview.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PrepassSet {
+    /// `DepthPrepass`.
+    pub depth: bool,
+    /// `NormalPrepass`.
+    pub normal: bool,
+    /// `MotionVectorPrepass`.
+    pub motion_vector: bool,
+    /// `ScreenSpaceAmbientOcclusion` (exige depth + normal e `Msaa::Off`).
+    pub ssao: bool,
+}
+
+impl PrepassSet {
+    /// Sem prepass.
+    pub const NONE: Self = Self {
+        depth: false,
+        normal: false,
+        motion_vector: false,
+        ssao: false,
+    };
+    /// Depth + normal prepass + SSAO (o modo `forward` do spike C).
+    pub const DEPTH_NORMAL_SSAO: Self = Self {
+        depth: true,
+        normal: true,
+        motion_vector: false,
+        ssao: true,
+    };
+}
+
+/// Configuração do render de preview.
+#[derive(Clone, Debug)]
+pub struct PreviewSettings {
+    /// Tamanho da imagem (padrão 256×256).
+    pub size: UVec2,
+    /// MSAA da câmera (padrão `Off`).
+    pub msaa: Msaa,
+    /// Prepasses da câmera.
+    pub prepass: PrepassSet,
+    /// Deferred: `DepthPrepass` + `DeferredPrepass` na câmera e
+    /// `DefaultOpaqueRendererMethod::deferred()`.
+    pub deferred: bool,
+    /// `OrderIndependentTransparencySettings` na câmera (exige `Msaa::Off`).
+    pub oit: bool,
+    /// Tonemapping (padrão `None`, para a comparação não depender das LUTs).
+    pub tonemapping: Tonemapping,
+    /// Frames extras depois de os pipelines estarem prontos (sombras e SSAO estáveis).
+    pub frames: u32,
+}
+
+impl Default for PreviewSettings {
+    fn default() -> Self {
+        Self {
+            size: UVec2::new(256, 256),
+            msaa: Msaa::Off,
+            prepass: PrepassSet::NONE,
+            deferred: false,
+            oit: false,
+            tonemapping: Tonemapping::None,
+            frames: 3,
+        }
+    }
+}
+
+/// O que o `spawn` de [`GpuTestContext::render_preview_with`] recebe.
+#[derive(Clone, Debug)]
+pub struct PreviewAnchors {
+    /// Onde pôr os objetos de teste (dependem da [`PreviewScene`]).
+    pub transforms: Vec<Transform>,
+    /// Esfera UV de raio 0.6 (64×40).
+    pub sphere: Handle<Mesh>,
+    /// Textura 8×8 RGBA8 sRGB (filtro nearest): branco com alpha em xadrez (0/255).
+    pub checker: Handle<Image>,
+}
+
+/// Marca as entidades de um preview (despawnadas no fim).
+#[derive(Component)]
+struct PreviewEntity;
+
+/// Frames seguidos sem pipelines na fila para considerar a cena pronta.
+const READY_STREAK: u32 = 4;
+/// Frames mínimos antes de testar a fila (o material precisa ser preparado e especializado).
+const MIN_FRAMES: u32 = 6;
+/// Limite de frames de um preview.
+const MAX_FRAMES: u32 = 900;
+/// Capturas extras até duas seguidas serem iguais.
+const MAX_CAPTURES: u32 = 6;
+
+impl GpuTestContext {
+    /// Renderiza `mat` em cada âncora de `scene` (uma esfera por âncora, o **mesmo** material)
+    /// com [`PreviewSettings::default`]. O `MaterialPlugin<M>` tem de estar registrado
+    /// (`StandardMaterial` já está).
+    pub fn render_material_preview<M: Material>(
+        &mut self,
+        mat: M,
+        scene: PreviewScene,
+    ) -> Rgba8Image {
+        self.render_preview_with(scene, &PreviewSettings::default(), move |world, anchors| {
+            let handle = world.resource_mut::<Assets<M>>().add(mat);
+            for t in &anchors.transforms {
+                world.spawn((
+                    Mesh3d(anchors.sphere.clone()),
+                    MeshMaterial3d(handle.clone()),
+                    *t,
+                ));
+            }
+        })
+    }
+
+    /// Renderiza `scene` com `settings`; `spawn` põe os objetos de teste (tudo o que ele
+    /// spawnar é despawnado no fim). Entra em pânico se algum pipeline falhar ou se a cena não
+    /// estabilizar.
+    pub fn render_preview_with(
+        &mut self,
+        scene: PreviewScene,
+        settings: &PreviewSettings,
+        spawn: impl FnOnce(&mut World, &PreviewAnchors),
+    ) -> Rgba8Image {
+        let target = self.setup_preview(scene, settings, spawn);
+        let image = self.capture_stable(&target, settings.frames);
+        self.teardown_preview();
+        image
+    }
+
+    fn setup_preview(
+        &mut self,
+        scene: PreviewScene,
+        settings: &PreviewSettings,
+        spawn: impl FnOnce(&mut World, &PreviewAnchors),
+    ) -> Handle<Image> {
+        let world = self.world_mut();
+        world.insert_resource(if settings.deferred {
+            DefaultOpaqueRendererMethod::deferred()
+        } else {
+            DefaultOpaqueRendererMethod::forward()
+        });
+
+        let (target, checker) = {
+            let mut images = world.resource_mut::<Assets<Image>>();
+            let target = images.add(Image::new_target_texture(
+                settings.size.x,
+                settings.size.y,
+                TextureFormat::Rgba8UnormSrgb,
+                None,
+            ));
+            (target, images.add(checker_image()))
+        };
+        let (sphere, floor, wall) = {
+            let mut meshes = world.resource_mut::<Assets<Mesh>>();
+            (
+                meshes.add(Sphere::new(0.6).mesh().uv(64, 40)),
+                meshes.add(Plane3d::default().mesh().size(12.0, 12.0)),
+                meshes.add(Cuboid::new(5.0, 1.2, 0.3)),
+            )
+        };
+        let (floor_mat, wall_mat) = {
+            let mut mats = world.resource_mut::<Assets<StandardMaterial>>();
+            (
+                mats.add(StandardMaterial {
+                    base_color: Color::srgb(0.75, 0.75, 0.72),
+                    perceptual_roughness: 0.9,
+                    ..default()
+                }),
+                mats.add(StandardMaterial {
+                    base_color: Color::srgb(0.2, 0.5, 0.3),
+                    ..default()
+                }),
+            )
+        };
+        world.spawn((PreviewEntity, Mesh3d(floor), MeshMaterial3d(floor_mat)));
+        world.spawn((
+            PreviewEntity,
+            Mesh3d(wall),
+            MeshMaterial3d(wall_mat),
+            Transform::from_xyz(0.0, 0.6, -1.6),
+        ));
+        world.spawn((
+            PreviewEntity,
+            DirectionalLight {
+                illuminance: 6000.0,
+                shadow_maps_enabled: true,
+                ..default()
+            },
+            Transform::from_xyz(3.0, 6.0, 2.0).looking_at(Vec3::ZERO, Vec3::Y),
+        ));
+        world.spawn((
+            PreviewEntity,
+            PointLight {
+                intensity: 600_000.0,
+                color: Color::srgb(1.0, 0.75, 0.5),
+                range: 20.0,
+                shadow_maps_enabled: true,
+                ..default()
+            },
+            Transform::from_xyz(-2.5, 2.5, 1.5),
+        ));
+        let mut cam = world.spawn((
+            PreviewEntity,
+            Camera3d::default(),
+            RenderTarget::Image(target.clone().into()),
+            settings.tonemapping,
+            DebandDither::Disabled,
+            settings.msaa,
+            Projection::Perspective(PerspectiveProjection {
+                fov: 0.7,
+                ..default()
+            }),
+            Transform::from_xyz(0.0, 2.6, 6.0).looking_at(Vec3::new(0.0, 0.5, 0.0), Vec3::Y),
+        ));
+        let p = settings.prepass;
+        if p.depth || settings.deferred {
+            cam.insert(DepthPrepass);
+        }
+        if p.normal {
+            cam.insert(NormalPrepass);
+        }
+        if p.motion_vector {
+            cam.insert(MotionVectorPrepass);
+        }
+        if p.ssao {
+            cam.insert(ScreenSpaceAmbientOcclusion::default());
+        }
+        if settings.deferred {
+            cam.insert(DeferredPrepass);
+        }
+        if settings.oit {
+            cam.insert(OrderIndependentTransparencySettings::default());
+        }
+
+        let anchors = PreviewAnchors {
+            transforms: scene.anchors(),
+            sphere,
+            checker,
+        };
+        // Tudo o que o `spawn` do teste criar também é do preview.
+        let before: std::collections::HashSet<Entity> =
+            world.iter_entities().map(|e| e.id()).collect();
+        spawn(world, &anchors);
+        world.flush();
+        let new: Vec<Entity> = world
+            .iter_entities()
+            .map(|e| e.id())
+            .filter(|e| !before.contains(e))
+            .collect();
+        for e in new {
+            world.entity_mut(e).insert(PreviewEntity);
+        }
+        target
+    }
+
+    fn teardown_preview(&mut self) {
+        let world = self.world_mut();
+        let ents: Vec<Entity> = world
+            .query_filtered::<Entity, With<PreviewEntity>>()
+            .iter(world)
+            .collect();
+        for e in ents {
+            if let Ok(e) = world.get_entity_mut(e) {
+                e.despawn();
+            }
+        }
+        // Um frame para o render world esquecer as entidades.
+        self.update();
+    }
+
+    /// Pipelines na fila do `PipelineCache` (e erros, que entram em pânico).
+    fn waiting_pipelines(&mut self) -> usize {
+        let render = self
+            .app()
+            .get_sub_app(RenderApp)
+            .expect("GpuTestContext sem render world");
+        let cache = render.world().resource::<PipelineCache>();
+        let errors: Vec<String> = cache
+            .pipelines()
+            .filter_map(|p| match &p.state {
+                CachedPipelineState::Err(e) => Some(format!("{e}")),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            errors.is_empty(),
+            "prism_test: pipeline com erro no preview:\n{}",
+            errors.join("\n---\n")
+        );
+        cache.waiting_pipelines().count()
+    }
+
+    fn capture(&mut self, target: &Handle<Image>) -> Rgba8Image {
+        let slot: Arc<Mutex<Option<Image>>> = Arc::default();
+        let sink = slot.clone();
+        self.world_mut()
+            .spawn(Screenshot::image(target.clone()))
+            .observe(move |ev: On<ScreenshotCaptured>| {
+                *sink.lock().unwrap_or_else(PoisonError::into_inner) = Some(ev.image.clone());
+            });
+        self.update_until("o screenshot do preview", 120, |_| {
+            slot.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_some()
+        });
+        let img = slot
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+            .expect("screenshot");
+        Rgba8Image::from_image(&img)
+    }
+
+    fn capture_stable(&mut self, target: &Handle<Image>, extra_frames: u32) -> Rgba8Image {
+        let mut streak = 0;
+        let mut frames = 0;
+        while streak < READY_STREAK {
+            self.update();
+            frames += 1;
+            assert!(
+                frames < MAX_FRAMES,
+                "prism_test: o preview não estabilizou (pipelines na fila depois de {MAX_FRAMES} frames)"
+            );
+            if frames >= MIN_FRAMES && self.waiting_pipelines() == 0 {
+                streak += 1;
+            } else {
+                streak = 0;
+            }
+        }
+        self.update_n(extra_frames);
+        let mut last = self.capture(target);
+        for _ in 0..MAX_CAPTURES {
+            self.update_n(2);
+            let next = self.capture(target);
+            if next == last {
+                return next;
+            }
+            last = next;
+        }
+        panic!("prism_test: o preview não estabilizou ({MAX_CAPTURES} capturas diferentes)");
+    }
+}
+
+/// Os três `StandardMaterial` de referência das cenas [`PreviewScene::SpheresRow`],
+/// [`PreviewScene::MaskedChecker`] e [`PreviewScene::OitStack`] (os do spike C): vermelho
+/// dielétrico, dourado metálico e azul áspero com emissivo. `alpha` multiplica a cor base.
+pub fn row_materials(
+    alpha_mode: AlphaMode,
+    alpha: f32,
+    texture: Option<Handle<Image>>,
+) -> [StandardMaterial; 3] {
+    [
+        StandardMaterial {
+            base_color: Color::srgba(0.8, 0.1, 0.08, alpha),
+            perceptual_roughness: 0.5,
+            metallic: 0.0,
+            alpha_mode,
+            base_color_texture: texture.clone(),
+            ..default()
+        },
+        StandardMaterial {
+            base_color: Color::srgba(1.0, 0.78, 0.34, alpha),
+            perceptual_roughness: 0.3,
+            metallic: 1.0,
+            alpha_mode,
+            base_color_texture: texture.clone(),
+            ..default()
+        },
+        StandardMaterial {
+            base_color: Color::srgba(0.1, 0.25, 0.85, alpha),
+            perceptual_roughness: 0.8,
+            reflectance: 0.3,
+            emissive: LinearRgba::rgb(0.0, 0.05, 0.2),
+            alpha_mode,
+            base_color_texture: texture,
+            ..default()
+        },
+    ]
+}
+
+/// Textura 8×8 branca com alpha em xadrez (0/255), nearest.
+fn checker_image() -> Image {
+    let mut texels = Vec::with_capacity(8 * 8 * 4);
+    for y in 0..8u32 {
+        for x in 0..8u32 {
+            let a = if (x + y) & 1 == 1 { 0 } else { 255 };
+            texels.extend_from_slice(&[255, 255, 255, a]);
+        }
+    }
+    let mut img = Image::new(
+        Extent3d {
+            width: 8,
+            height: 8,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        texels,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::default(),
+    );
+    img.sampler = ImageSampler::nearest();
+    img
+}

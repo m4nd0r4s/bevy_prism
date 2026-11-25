@@ -1,0 +1,40 @@
+// GERADO pelo Prism (prism_material::codegen) a partir de
+// prism_bevy_compat/src/wesl/templates/prepass.wesl.in — não editar.
+// Material: {{MATERIAL_NAME}}. Fragment do prepass (depth/normal/motion) e das sombras
+// (docs/fase-3-design.md §3.4): o MESMO surface(), só para alpha (masked) e normal.
+// Espelha o bevy_pbr/render/pbr_prepass.wesl (0.20.1).
+
+import bevy_pbr::prepass::io::{VertexOutput, FragmentOutput};
+import bevy_pbr::render::{pbr_prepass_functions, pbr_functions};
+import bevy_prism::compat;
+
+@if(PREPASS_FRAGMENT)
+@fragment
+fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
+@if(VISIBILITY_RANGE_DITHER)
+    pbr_functions::visibility_range_dither(in.position, in.visibility_range_dither);
+
+    let flags = {{GEN_MODULE}}::params.flags;
+    let s = {{USER_MODULE}}::surface(compat::surface_input(in, is_front, flags));
+@if(MAY_DISCARD)
+    pbr_prepass_functions::prepass_alpha_discard(flags, {{GEN_MODULE}}::params.alpha_cutoff, vec4<f32>(s.base_color, s.alpha));
+
+    var out: FragmentOutput;
+@if(NORMAL_PREPASS)
+    out.normal = vec4<f32>(compat::surface_prepass_normal(in, is_front, s, flags) * 0.5 + vec3<f32>(0.5), 1.0);
+@if(UNCLIPPED_DEPTH_ORTHO_EMULATION)
+    out.frag_depth = in.unclipped_depth;
+@if(MOTION_VECTOR_PREPASS)
+    out.motion_vector = pbr_prepass_functions::calculate_motion_vector(in.world_position, in.previous_world_position);
+    return out;
+}
+@else
+@fragment
+fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) {
+    // Sem alvos (sombra / depth prepass de material masked): só o discard.
+@if(VISIBILITY_RANGE_DITHER)
+    pbr_functions::visibility_range_dither(in.position, in.visibility_range_dither);
+    let flags = {{GEN_MODULE}}::params.flags;
+    let s = {{USER_MODULE}}::surface(compat::surface_input(in, is_front, flags));
+    pbr_prepass_functions::prepass_alpha_discard(flags, {{GEN_MODULE}}::params.alpha_cutoff, vec4<f32>(s.base_color, s.alpha));
+}

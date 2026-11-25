@@ -17,7 +17,16 @@ const FORBIDDEN: &[&str] = &[
     "bevy::render::pipelined_rendering",
     "bevy::core_pipeline::schedule",
     "bevy::shader::ShaderResolver",
+    // Fase 3 (docs/fase-3-design.md §1): internals do pipeline de material.
+    "bevy::pbr::MaterialPipeline",
+    "bevy::pbr::MaterialPipelineKey",
+    "bevy::pbr::MeshPipelineKey",
+    "bevy::pbr::StandardMaterialFlags",
+    "bevy::render::gpu_component_array_buffer",
 ];
+
+/// Pacotes WESL do Bevy que só o WESL da `prism_bevy_compat` pode importar ou referenciar.
+const FORBIDDEN_WESL: &[&str] = &["bevy_pbr::", "bevy_core_pipeline::"];
 
 /// Exceções explícitas: `(caminho relativo do arquivo, prefixo proibido)`.
 const ALLOWLIST: &[(&str, &str)] = &[];
@@ -111,6 +120,93 @@ fn paths_in_source(src: &str) -> Vec<(usize, String)> {
         i += 1;
     }
     out
+}
+
+fn files_with(dir: &Path, exts: &[&str], out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let p = e.path();
+        let name = p
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        if p.is_dir() {
+            files_with(&p, exts, out);
+        } else if exts.iter().any(|x| name.ends_with(x)) {
+            out.push(p);
+        }
+    }
+}
+
+/// Linhas (1-based) de um WESL que citam um pacote proibido fora de comentários.
+fn forbidden_wesl_lines(src: &str) -> Vec<(usize, String)> {
+    src.lines()
+        .enumerate()
+        .filter_map(|(i, l)| {
+            let code = l.split("//").next().unwrap_or_default();
+            FORBIDDEN_WESL
+                .iter()
+                .find(|f| code.contains(*f))
+                .map(|f| (i + 1, f.to_string()))
+        })
+        .collect()
+}
+
+#[test]
+fn detects_forbidden_wesl() {
+    let src = "// import bevy_pbr::x;\nimport bevy_prism::surface;\nimport bevy_pbr::render::pbr_types;\nlet a = bevy_core_pipeline::oit::draw::oit_draw(p, c); // x\n";
+    let got: Vec<usize> = forbidden_wesl_lines(src)
+        .into_iter()
+        .map(|(l, _)| l)
+        .collect();
+    assert_eq!(got, [3, 4]);
+}
+
+/// WESL fora da compat (`src/`, `assets/`, `tests/` de cada crate) não importa `bevy_pbr` nem
+/// `bevy_core_pipeline` (`docs/fase-3-design.md` §1).
+#[test]
+fn no_bevy_pbr_wesl_outside_compat() {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("crates/");
+    let mut violations = Vec::new();
+    let mut scanned = 0;
+    for krate in std::fs::read_dir(crates).expect("crates/").flatten() {
+        if krate.file_name() == "prism_bevy_compat" {
+            continue;
+        }
+        let mut files = Vec::new();
+        for sub in ["src", "assets", "tests"] {
+            files_with(
+                &krate.path().join(sub),
+                &[".wesl", ".wgsl", ".wesl.in"],
+                &mut files,
+            );
+        }
+        for file in files {
+            scanned += 1;
+            let src = std::fs::read_to_string(&file).unwrap_or_default();
+            for (line, pkg) in forbidden_wesl_lines(&src) {
+                let rel = file
+                    .strip_prefix(crates)
+                    .unwrap_or(&file)
+                    .display()
+                    .to_string();
+                violations.push(format!(
+                    "{rel}:{line}: `{pkg}` (só no WESL da prism_bevy_compat)"
+                ));
+            }
+        }
+    }
+    assert!(scanned > 0, "nenhum WESL varrido em {crates:?}");
+    assert!(
+        violations.is_empty(),
+        "WESL fora da compat importa o PBR do Bevy:\n{}",
+        violations.join("\n")
+    );
 }
 
 fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {

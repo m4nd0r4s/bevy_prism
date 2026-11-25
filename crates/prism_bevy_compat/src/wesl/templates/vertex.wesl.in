@@ -1,0 +1,196 @@
+// GERADO pelo Prism (prism_material::codegen) a partir de
+// prism_bevy_compat/src/wesl/templates/vertex.wesl.in — não editar.
+// Material: {{MATERIAL_NAME}}. Um único vertex shader para main pass, prepass, deferred e
+// sombras (docs/fase-3-design.md §3.3): atributos comprimidos (forward_io/prepass::io),
+// morph targets e skinning como bevy_pbr/render/mesh.wesl e prepass/prepass.wesl (0.20.1).
+// Hook do usuário: {{HAS_VERTEX_HOOK}}.
+
+import bevy_pbr::render::{
+    mesh_bindings::mesh,
+    mesh_functions,
+    skinning,
+    morph,
+    morph::{morph_position, morph_normal, morph_tangent},
+    view_transformations::position_world_to_clip,
+};
+import bevy_prism::compat;
+import bevy_prism::surface::{VertexInput, VertexOut};
+
+@if(PREPASS_PIPELINE)
+import bevy_pbr::prepass::io::{Vertex, UncompressedVertex, VertexOutput, decompress_vertex};
+@else
+import bevy_pbr::render::forward_io::{Vertex, UncompressedVertex, VertexOutput, decompress_vertex};
+
+// Normais/tangentes presentes no Vertex deste pipeline.
+// main pass: VERTEX_NORMALS; prepass: só com NORMAL_PREPASS_OR_DEFERRED_PREPASS.
+
+@if(MORPH_TARGETS)
+fn morph_vertex(vertex_in: UncompressedVertex, instance_index: u32) -> UncompressedVertex {
+    var vertex = vertex_in;
+    let first_vertex = mesh[instance_index].first_vertex_index;
+    let vertex_index = vertex.index - first_vertex;
+    let morph_descriptor_index = mesh[instance_index].morph_descriptor_index;
+    let weight_count = morph::layer_count(morph_descriptor_index);
+    for (var i: u32 = 0u; i < weight_count; i ++) {
+        let weight = morph::weight_at(i, morph_descriptor_index);
+        if weight == 0.0 {
+            continue;
+        }
+        vertex.position += weight * morph_position(vertex_index, i, morph_descriptor_index);
+        @if((!PREPASS_PIPELINE && VERTEX_NORMALS) || (PREPASS_PIPELINE && NORMAL_PREPASS_OR_DEFERRED_PREPASS && VERTEX_NORMALS))
+        vertex.normal += weight * morph_normal(vertex_index, i, morph_descriptor_index);
+        @if((!PREPASS_PIPELINE && VERTEX_TANGENTS) || (PREPASS_PIPELINE && NORMAL_PREPASS_OR_DEFERRED_PREPASS && VERTEX_TANGENTS))
+        vertex.tangent += vec4(weight * morph_tangent(vertex_index, i, morph_descriptor_index), 0.0);
+    }
+    return vertex;
+}
+
+@if(MORPH_TARGETS && MOTION_VECTOR_PREPASS && HAS_PREVIOUS_MORPH)
+fn morph_prev_vertex(vertex_in: UncompressedVertex, instance_index: u32) -> UncompressedVertex {
+    var vertex = vertex_in;
+    let first_vertex = mesh[instance_index].first_vertex_index;
+    let vertex_index = vertex.index - first_vertex;
+    let morph_descriptor_index = mesh[instance_index].morph_descriptor_index;
+    let weight_count = morph::layer_count(morph_descriptor_index);
+    for (var i: u32 = 0u; i < weight_count; i ++) {
+        let weight = morph::prev_weight_at(i, morph_descriptor_index);
+        if weight == 0.0 {
+            continue;
+        }
+        vertex.position += weight * morph_position(vertex_index, i, morph_descriptor_index);
+    }
+    return vertex;
+}
+
+// VertexInput do contrato (usado só quando o material tem `vertex()`).
+fn vertex_input(vertex: UncompressedVertex, world_from_local: mat4x4<f32>, instance_index: u32, time: f32) -> VertexInput {
+    var vin: VertexInput;
+    vin.local_position = vertex.position;
+    @if((!PREPASS_PIPELINE && VERTEX_NORMALS) || (PREPASS_PIPELINE && NORMAL_PREPASS_OR_DEFERRED_PREPASS && VERTEX_NORMALS))
+    vin.local_normal = vertex.normal;
+    @else
+    vin.local_normal = vec3<f32>(0.0, 1.0, 0.0);
+    @if((!PREPASS_PIPELINE && VERTEX_TANGENTS) || (PREPASS_PIPELINE && NORMAL_PREPASS_OR_DEFERRED_PREPASS && VERTEX_TANGENTS))
+    vin.local_tangent = vertex.tangent;
+    @else
+    vin.local_tangent = vec4<f32>(1.0, 0.0, 0.0, 1.0);
+    @if(VERTEX_UVS_A)
+    vin.uv = vertex.uv;
+    @else
+    vin.uv = vec2<f32>(0.0);
+    @if(VERTEX_UVS_B)
+    vin.uv_b = vertex.uv_b;
+    @else
+    vin.uv_b = vin.uv;
+    @if(VERTEX_COLORS)
+    vin.color = vertex.color;
+    @else
+    vin.color = vec4<f32>(1.0);
+    vin.world_from_local = world_from_local;
+    @if(SKINNED)
+    vin.normal_from_local = skinning::inverse_transpose_3x3m(
+        mat3x3<f32>(world_from_local[0].xyz, world_from_local[1].xyz, world_from_local[2].xyz));
+    @else
+    vin.normal_from_local = bevy_render::maths::mat2x4_f32_to_mat3x3_unpack(
+        mesh[instance_index].local_from_world_transpose_a,
+        mesh[instance_index].local_from_world_transpose_b,
+    );
+    vin.instance_index = 0u;
+    vin.tag = mesh_functions::get_tag(instance_index);
+    vin.time = time;
+    return vin;
+}
+
+@vertex
+fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
+    var out: VertexOutput;
+    let ii = vertex_no_morph.instance_index;
+    let uncompressed_vertex_no_morph = decompress_vertex(vertex_no_morph, ii);
+@if(MORPH_TARGETS)
+    var vertex = morph_vertex(uncompressed_vertex_no_morph, ii);
+@else
+    var vertex = uncompressed_vertex_no_morph;
+
+    let mesh_world_from_local = mesh_functions::get_world_from_local(ii);
+@if(SKINNED)
+    var world_from_local = skinning::skin_model(vertex.joint_indices, vertex.joint_weights, ii);
+@else
+    var world_from_local = mesh_world_from_local;
+
+    // ---- hook ----
+    var h: VertexOut;
+{{#VERTEX_HOOK}}
+    h = {{USER_MODULE}}::vertex(vertex_input(vertex, world_from_local, ii, compat::time()));
+{{/VERTEX_HOOK}}
+{{^VERTEX_HOOK}}
+    // Sem hook: exatamente o que o mesh.wesl/prepass.wesl do Bevy fazem.
+    h.world_position = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(vertex.position, 1.0)).xyz;
+@if(((!PREPASS_PIPELINE && VERTEX_NORMALS) || (PREPASS_PIPELINE && NORMAL_PREPASS_OR_DEFERRED_PREPASS && VERTEX_NORMALS)) && SKINNED)
+    h.world_normal = skinning::skin_normals(world_from_local, vertex.normal);
+@elif((!PREPASS_PIPELINE && VERTEX_NORMALS) || (PREPASS_PIPELINE && NORMAL_PREPASS_OR_DEFERRED_PREPASS && VERTEX_NORMALS))
+    h.world_normal = mesh_functions::mesh_normal_local_to_world(vertex.normal, ii);
+@else
+    h.world_normal = vec3<f32>(0.0, 1.0, 0.0);
+@if((!PREPASS_PIPELINE && VERTEX_TANGENTS) || (PREPASS_PIPELINE && NORMAL_PREPASS_OR_DEFERRED_PREPASS && VERTEX_TANGENTS))
+    h.world_tangent = mesh_functions::mesh_tangent_local_to_world(world_from_local, vertex.tangent, ii);
+@if(VERTEX_UVS_A)
+    h.uv = vertex.uv;
+@if(VERTEX_UVS_B)
+    h.uv_b = vertex.uv_b;
+@if(VERTEX_COLORS)
+    h.color = vertex.color;
+{{/VERTEX_HOOK}}
+
+    out.world_position = vec4<f32>(h.world_position, 1.0);
+    out.position = position_world_to_clip(h.world_position);
+@if(PREPASS_PIPELINE && UNCLIPPED_DEPTH_ORTHO_EMULATION) {
+    out.unclipped_depth = out.position.z;
+    out.position.z = min(out.position.z, 1.0);
+}
+
+@if(VERTEX_UVS_A)
+    out.uv = h.uv;
+@if(VERTEX_UVS_B)
+    out.uv_b = h.uv_b;
+@if(!PREPASS_PIPELINE)
+    out.world_normal = h.world_normal;
+@if(PREPASS_PIPELINE && NORMAL_PREPASS_OR_DEFERRED_PREPASS)
+    out.world_normal = h.world_normal;
+{{#VERTEX_HOOK}}
+@if((!PREPASS_PIPELINE && VERTEX_TANGENTS) || (PREPASS_PIPELINE && NORMAL_PREPASS_OR_DEFERRED_PREPASS && VERTEX_TANGENTS))
+    out.world_tangent = vec4<f32>(h.world_tangent.xyz,
+        h.world_tangent.w * mesh_functions::sign_determinant_model_3x3m(mesh[ii].flags));
+{{/VERTEX_HOOK}}
+{{^VERTEX_HOOK}}
+@if((!PREPASS_PIPELINE && VERTEX_TANGENTS) || (PREPASS_PIPELINE && NORMAL_PREPASS_OR_DEFERRED_PREPASS && VERTEX_TANGENTS))
+    out.world_tangent = h.world_tangent;
+{{/VERTEX_HOOK}}
+@if(VERTEX_COLORS)
+    out.color = h.color;
+
+    // Motion vectors: onde o vértice estava no frame anterior.
+@if(PREPASS_PIPELINE && MOTION_VECTOR_PREPASS) {
+@if(MORPH_TARGETS && HAS_PREVIOUS_MORPH)
+    let prev_vertex = morph_prev_vertex(uncompressed_vertex_no_morph, ii);
+@else
+    let prev_vertex = uncompressed_vertex_no_morph;
+@if(SKINNED && HAS_PREVIOUS_SKIN)
+    let prev_model = skinning::skin_prev_model(prev_vertex.joint_indices, prev_vertex.joint_weights, ii);
+@else
+    let prev_model = mesh_functions::get_previous_world_from_local(ii);
+{{#VERTEX_HOOK}}
+    // O hook roda de novo com a matriz e o tempo do frame anterior (§3.3).
+    let hp = {{USER_MODULE}}::vertex(vertex_input(prev_vertex, prev_model, ii, compat::time() - compat::delta_time()));
+    out.previous_world_position = vec4<f32>(hp.world_position, 1.0);
+{{/VERTEX_HOOK}}
+{{^VERTEX_HOOK}}
+    out.previous_world_position = mesh_functions::mesh_position_local_to_world(prev_model, vec4<f32>(prev_vertex.position, 1.0));
+{{/VERTEX_HOOK}}
+}
+
+@if(VERTEX_OUTPUT_INSTANCE_INDEX)
+    out.instance_index = ii;
+@if(VISIBILITY_RANGE_DITHER)
+    out.visibility_range_dither = mesh_functions::get_visibility_range_dither_level(ii, mesh_world_from_local[3]);
+    return out;
+}
