@@ -86,3 +86,64 @@ fn kernel_reads_globals_and_follows_changes(gpu: &mut GpuTestContext) {
     gpu.run(k, Dispatch::threads(1));
     assert_eq!(gpu.read(&out), vec![0.25, -0.5, 7.5, 0.125]);
 }
+
+/// prism-aov.42 (grass falhando sem vsync): o global mudado **todo frame** chega ao kernel no
+/// mesmo frame em que a CPU o pôs. O `CpuMirror` etiqueta cada leitura com o frame do main world
+/// renderizado (`frame()`); o valor ecoado pelo kernel tem de ser exatamente o daquele frame
+/// (nem um frame atrasado, nem adiantado), com e sem pipelined rendering. Headless = sem vsync.
+fn globals_arrive_on_their_frame(pipelined: bool) {
+    use bevy::diagnostic::FrameCount;
+    use prism_gpu::CpuMirror;
+    use prism_test::GpuTestConfig;
+
+    // O vento codifica o frame em que foi posto (exato em f32 até 2^24).
+    fn tick(frame: Res<FrameCount>, mut w: ResMut<Weather>) {
+        w.wind_strength = frame.0 as f32 + 1.0;
+    }
+    let label = if pipelined {
+        "pipelined"
+    } else {
+        "sem pipelined"
+    };
+    let Some(mut gpu) = GpuTestContext::with_config(GpuTestConfig {
+        pipelined,
+        ..default()
+    }) else {
+        println!("SKIP {label}: sem adapter de GPU");
+        return;
+    };
+    gpu.app().add_systems(Update, tick);
+    gpu.add_kernel::<ReadWeather>();
+    let out = gpu.buffer(vec![0.0f32; 4]);
+    gpu.spawn((ReadWeather { out: out.clone() }, Dispatch::threads(1)));
+    let mirror = gpu.spawn(CpuMirror::new(&out));
+    let (mut seen, mut last) = (0u32, 0u64);
+    for _ in 0..240 {
+        gpu.update();
+        let m = gpu.world().get::<CpuMirror<f32>>(mirror).unwrap();
+        if m.updates() == last {
+            continue;
+        }
+        last = m.updates();
+        let echo = m.latest().unwrap()[2];
+        if echo == 0.0 {
+            continue; // o kernel ainda não rodou (pipeline compilando)
+        }
+        assert_eq!(
+            echo,
+            m.frame() as f32 + 1.0,
+            "[{label}] o kernel viu o Weather do frame {} na leitura do frame {}",
+            echo - 1.0,
+            m.frame()
+        );
+        seen += 1;
+    }
+    assert!(seen > 100, "[{label}] poucas leituras: {seen}");
+    println!("PASS {label}: {seen} leituras, o global de cada frame chegou naquele frame");
+}
+
+#[test]
+fn globals_changed_every_frame_arrive_on_their_frame() {
+    globals_arrive_on_their_frame(false);
+    globals_arrive_on_their_frame(true);
+}

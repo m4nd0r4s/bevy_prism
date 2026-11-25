@@ -24,7 +24,8 @@
 //!
 //! Verificação (`PRISM_EXIT_AFTER`): `AuditGrass` confere, por view, que toda lâmina da lista
 //! dela está dentro do frustum (0 fora, em cada câmera e em cada cascata); a contagem visível
-//! muda com a câmera; o kernel ecoa o vento que a CPU pôs no `Weather`; três capturas com a
+//! muda com a câmera; o kernel ecoa exatamente o vento que a CPU pôs no `Weather` no frame que
+//! a leitura etiqueta (`CpuMirror::frame`, qualquer que seja a latência); três capturas com a
 //! câmera parada (vento 0 → forte → 0) mostram que o vento muda a imagem e só ele; e uma quarta,
 //! com `NotShadowCaster` na grama, mostra que a sombra da grama escurece a cena.
 //!
@@ -33,6 +34,7 @@
 //!   PRISM_GRASS_CAMERAS=2 PRISM_EXIT_AFTER=300 cargo run --release -p bevy_prism --example grass
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::Viewport;
+use bevy::diagnostic::FrameCount;
 use bevy::light::{CascadeShadowConfigBuilder, NotShadowCaster};
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
@@ -521,10 +523,14 @@ struct Seen {
     cascade_outside: u32,
     /// Lâminas que não couberam numa lista (`CAP`).
     overflow: u32,
-    /// Ventos postos pela CPU nos últimos frames.
-    winds: Vec<f32>,
+    /// Vento posto pela CPU em cada frame recente (`FrameCount`, vento).
+    winds: std::collections::VecDeque<(u32, f32)>,
+    /// `CpuMirror::updates` do `stats` já conferido (cada leitura é conferida uma vez).
+    stats_update: u64,
     echo_ok: u32,
     echo_bad: u32,
+    /// Maior idade (frames) de uma leitura conferida.
+    echo_age: u32,
     /// (vento muda, 0→0 muda, verde do primeiro plano, sombra da grama escurece).
     pixels: Option<(f32, f32, f32, f32)>,
 }
@@ -577,6 +583,7 @@ fn verify(
     lag: Res<bevy_prism::material::consumer::MaterialGraphReport>,
     mut window: Single<&mut Window>,
     mut check: ResMut<ExampleCheck>,
+    frame: Res<FrameCount>,
     mut s: Local<Seen>,
 ) {
     let cams = cameras.0 as usize;
@@ -586,14 +593,17 @@ fn verify(
         s.max_outside = vec![0; cams];
         s.min_cascade = u32::MAX;
     }
-    s.winds.push(weather.wind_strength);
-    if s.winds.len() > 8 {
-        s.winds.remove(0);
+    // `tick` roda antes, neste frame: este é o vento que o render deste frame (etiquetado com
+    // este `FrameCount` pelo readback) leva para a GPU.
+    s.winds.push_back((frame.0, weather.wind_strength));
+    if s.winds.len() > 600 {
+        s.winds.pop_front();
     }
-    let read = |b: &GpuBuffer<u32>| {
-        mirrors.iter().find(|m| m.buffer() == b)?.latest().map(<[u32]>::to_vec)
-    };
+    let mirror = |b: &GpuBuffer<u32>| mirrors.iter().find(|m| m.buffer() == b);
+    let read = |b: &GpuBuffer<u32>| mirror(b)?.latest().map(<[u32]>::to_vec);
     let (Some(counts), Some(stats)) = (read(&bufs.counts), read(&bufs.stats)) else { return };
+    let stats_mirror = mirror(&bufs.stats).expect("espelho do stats");
+    let (stats_frame, stats_update) = (stats_mirror.frame(), stats_mirror.updates());
     // Mesmo layout dos shaders: `arrayLength(&counts)` slots.
     let slots = counts.len();
     let (outside, audited) = (&stats[1..1 + slots], &stats[1 + slots..1 + 2 * slots]);
@@ -611,11 +621,25 @@ fn verify(
             }
         }
         s.overflow = s.overflow.max(stats[1 + 2 * slots]);
-        let echo = f32::from_bits(stats[0]);
-        if s.winds.iter().any(|w| (w - echo).abs() < 1e-6) {
-            s.echo_ok += 1;
-        } else {
-            s.echo_bad += 1;
+        // Eco do vento: só leituras novas (o espelho repete a última enquanto a próxima não
+        // chega) e comparado com o vento do frame etiquetado, bit a bit. Não uma janela fixa de
+        // frames recentes: a latência do readback varia (2–4 frames normalmente, até ~10 no
+        // começo sem vsync, com a CPU à frente da GPU) e uma janela curta reprovava ecos certos.
+        if stats_update != s.stats_update {
+            s.stats_update = stats_update;
+            let echo = stats[0];
+            let cpu = s.winds.iter().find(|(f, _)| *f == stats_frame).map(|(_, w)| w.to_bits());
+            if cpu == Some(echo) {
+                s.echo_ok += 1;
+                s.echo_age = s.echo_age.max(frame.0.saturating_sub(stats_frame));
+            } else {
+                s.echo_bad += 1;
+                warn!(
+                    "eco do vento: o kernel viu {} na leitura do frame {stats_frame}, a CPU pôs {:?}",
+                    f32::from_bits(echo),
+                    cpu.map(f32::from_bits)
+                );
+            }
         }
     }
     window.title = format!("Prism grass: {} de {N} lâminas visíveis", counts[0]);
@@ -719,12 +743,13 @@ fn verify(
         ok,
         format!(
             "{} frames: {}{shadow_text}; excesso de lista: {}; eco do vento no kernel: {} ok, {} \
-             errado; materiais atrasados: {}{pix}",
+             errado (leituras com até {} frames); materiais atrasados: {}{pix}",
             s.counts.first().map_or(0, Vec::len),
             cam_text.join("; "),
             s.overflow,
             s.echo_ok,
             s.echo_bad,
+            s.echo_age,
             lag.lagging.len()
         ),
     );

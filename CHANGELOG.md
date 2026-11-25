@@ -16,6 +16,10 @@ Patch do marco prism-aov.34: o caminho instanciado entra no prepass e nas sombra
 - **Validação de campos de struct no módulo do usuário** (prism-aov.39): `material::params.campo` e `material::buf[i].campo` com um campo que o struct gerado não tem viram `prism::binding` com arquivo:linha:coluna, "você quis dizer" e a lista dos campos.
 - **Exemplo `grass`**: a grama projeta sombra (nela mesma e no terreno) e recebe a de sete árvores; culling por view com `GpuInstances::per_view` e `RunInShadowViews` (planos laterais nas cascatas, LOD de sombra pela distância à câmera, até 40 m); `PRISM_GRASS_CAMERAS=2` (tela dividida, uma lista por câmera) e `PRISM_GRASS_SHADOWS=cascades|camera|off`. A verificação audita cada câmera e cada cascata (0 lâminas fora do frustum), o excesso de lista e, numa quarta captura com `NotShadowCaster`, que a sombra da grama escurece a cena. Screenshot novo em `docs/img/fase-3/grass.jpg`.
 
+### Corrigido
+
+- **Exemplo `grass`, verificação do "eco do vento":** comparava o eco do kernel com os 8 últimos ventos da CPU em todo frame e reprovava leituras certas com mais de 7 frames de idade (comum nos primeiros frames sem o limite de 60 Hz da tela bloqueada) e as repetições do `CpuMirror`. Agora cada leitura nova é conferida uma vez, bit a bit, contra o vento do frame que o `CpuMirror::frame()` etiqueta. O `MaterialGlobals` já chegava no frame certo; teste novo `globals_changed_every_frame_arrive_on_their_frame` (`prism_material`) que muda o global todo frame e o exige.
+
 ### Mudado
 
 - A cópia da contagem indireta de um `GpuInstances` com material que entra no prepass ou nas sombras roda no `BeforePrepass` (`prism_instances::count_depth`, também nas views de sombra pontuais/spot); o consumidor da entidade passa para o `BeforePrepass`. Os outros continuam no `AfterPrepass` (`prism_instances::count`).
@@ -24,7 +28,7 @@ Patch do marco prism-aov.34: o caminho instanciado entra no prepass e nas sombra
 
 ### Limitações conhecidas
 
-- O fps do `grass` não foi medido sem limite: com a tela do Mac bloqueada a apresentação fica em 60 Hz (até o exemplo trivial `surface_basic` dá 60,0 fps). O custo do culling por cascata medido na GPU é ≈ +0,9 ms/frame (0,27 → 1,16–1,20 ms; 1 câmera, 4 cascatas, 1M lâminas). Ver [`docs/perf/grass.md`](docs/perf/grass.md).
+- A sombra da grama custa ≈ 4–7 ms de GPU por frame (≈ 1M instâncias de lâmina nas 4 cascatas), bem mais que o culling por cascata (≈ +0,9 ms). `grass` com `PRISM_CAPTURE=window`, 120 Hz, `PRISM_NO_VSYNC=1`: 108–112 fps a 1× e 85–89 a 2× (sem a sombra da grama, 158–162 e 120–122, como na v0.3.1). No macOS a janela composta quantiza o tempo de frame no intervalo da tela mesmo sem vsync, então o fps não é proporcional ao custo. Ver [`docs/perf/grass.md`](docs/perf/grass.md).
 - `previous_world_from_local` do caminho instanciado é o transform atual (o movimento da entidade não entra nos motion vectors; o do `vertex()` entra).
 - `RunInShadowViews` vale para kernels tipados; um `ComputeJob` (reflection) continua só nas câmeras.
 - Os slots de view são por frame: o `GpuInstances::per_view` precisa de `slots × capacity` instâncias no buffer (os slots que não cabem não desenham, com aviso).
