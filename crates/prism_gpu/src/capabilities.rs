@@ -302,6 +302,7 @@ fn update_capabilities(
         adapter.as_deref(),
         info.as_deref(),
     ));
+    publish_storage_buffer_limit(caps.max_storage_buffers_per_stage);
 }
 
 /// Aplica a [`ComputeFallback`] quando as capacidades mudam.
@@ -357,8 +358,68 @@ pub(crate) fn finish(app: &mut App) {
         )
     });
     if let Some(caps) = caps {
+        publish_storage_buffer_limit(caps.max_storage_buffers_per_stage);
         app.insert_resource(caps);
     }
+}
+
+/// Limite do WebGPU para storage buffers por estágio (`maxStorageBuffersPerShaderStage`, o
+/// mínimo garantido). Partilhado entre `#[storage]`, instâncias, globals e os buffers do próprio
+/// Bevy (luzes clusterizadas, `mesh[]`, OIT) no mesmo estágio.
+pub const WEBGPU_MAX_STORAGE_BUFFERS_PER_STAGE: u32 = 8;
+
+static DEVICE_STORAGE_LIMIT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static OVERRIDE_STORAGE_LIMIT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+fn publish_storage_buffer_limit(limit: u32) {
+    DEVICE_STORAGE_LIMIT.store(limit, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Limite de storage buffers por estágio usado nas validações do Prism (kernels e o
+/// `specialize` dos surface materials, R5): o do device (`max_storage_buffers_per_shader_stage`)
+/// ou o de [`set_storage_buffer_limit_override`]. `None` antes de haver device.
+///
+/// É global ao processo (o `specialize` de um material não tem acesso ao `World`).
+pub fn storage_buffer_limit() -> Option<u32> {
+    use std::sync::atomic::Ordering::Relaxed;
+    match OVERRIDE_STORAGE_LIMIT.load(Relaxed) {
+        0 => Some(DEVICE_STORAGE_LIMIT.load(Relaxed)).filter(|l| *l > 0),
+        l => Some(l),
+    }
+}
+
+/// Força o limite de [`storage_buffer_limit`] (por exemplo,
+/// [`WEBGPU_MAX_STORAGE_BUFFERS_PER_STAGE`] para validar no desktop o que vai rodar na web);
+/// `None` volta ao do device. Global ao processo.
+pub fn set_storage_buffer_limit_override(limit: Option<u32>) {
+    OVERRIDE_STORAGE_LIMIT.store(limit.unwrap_or(0), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Mensagem de erro (com a lista) quando `bindings` (descrições, uma por storage buffer de
+/// `stage`) passam de `limit`. `owner` é o kernel ou material.
+pub fn storage_buffer_limit_message(
+    owner: &str,
+    stage: &str,
+    bindings: &[String],
+    limit: u32,
+) -> Option<String> {
+    if bindings.len() as u32 <= limit {
+        return None;
+    }
+    let mut s = format!(
+        "{owner}: {} storage buffers no estágio {stage}, acima do limite ({limit} por estágio):",
+        bindings.len()
+    );
+    for b in bindings {
+        s.push_str("\n  - ");
+        s.push_str(b);
+    }
+    s.push_str(&format!(
+        "\n  = help: junte buffers (um `GpuBuffer` de struct no lugar de vários), troque um \
+         `#[storage]` por `#[texture]`/`#[param]`, ou use menos globals; o WebGPU garante só \
+         {WEBGPU_MAX_STORAGE_BUFFERS_PER_STAGE} por estágio"
+    ));
+    Some(s)
 }
 
 #[cfg(test)]

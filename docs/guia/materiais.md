@@ -8,7 +8,7 @@ Este guia mostra como escrever materiais com o Prism. Você escreve uma função
 
 ![grass](../img/fase-3/grass.jpg)
 
-> Base: Bevy **0.20.1** e Prism 0.3.0 (Fase 3, surface materials). O contrato `bevy_prism::surface@1` é estável dentro da 1.x. O resto da API ainda pode mudar até a 1.0. Os desvios ficam em [`docs/fase-3-design.md`](../fase-3-design.md) e no `CHANGELOG.md`. O contrato completo está em [`docs/surface-contract.md`](../surface-contract.md).
+> Base: Bevy **0.20.1** e Prism 0.3.1 (Fase 3, surface materials). O contrato `bevy_prism::surface@1` é estável dentro da 1.x. O resto da API ainda pode mudar até a 1.0. Os desvios ficam em [`docs/fase-3-design.md`](../fase-3-design.md) e no `CHANGELOG.md`. O contrato completo está em [`docs/surface-contract.md`](../surface-contract.md).
 
 Este guia supõe o [primeiro kernel](primeiro-kernel.md) (o `Cargo.toml`, `#[gpu_type]`, kernels). As seções 9 e 10 usam o [compute avançado](compute-avancado.md) (`#[view]`, `GpuInstances`).
 
@@ -195,6 +195,10 @@ O recurso `Weather` é a fonte: mude-o num sistema comum (`ResMut<Weather>`) e m
 
 **Um buffer lido pelo material.** `#[storage(read)] blades: GpuBuffer<Blade>` liga um buffer escrito por kernels (`var<storage, read>`). O material vira um consumidor no grafo da GPU, então o kernel que escreve o buffer roda antes, no mesmo frame. Se o escritor estiver num estágio que não pode vir antes (por exemplo, `AfterMainPass`), o Prism avisa no log e registra em `MaterialGraphReport`: o material veria o frame anterior.
 
+**Uma storage texture lida pelo material.** `#[storage_texture(read, format = "rgba16float")] field: GpuTexture` liga uma textura escrita por kernels como `texture_storage_2d<rgba16float, read>` (`dim = "3d"` para 3D). Sem sampler: leia com `textureLoad(material::field, texel)`. Como o `#[storage(read)]`, o material vira consumidor no grafo e o kernel que escreve roda antes, no mesmo frame. O formato precisa de suporte a storage só leitura no device (`GpuCapabilities::storage_formats`). Para amostrar com filtro, use `#[texture]` sobre a mesma `GpuTexture`.
+
+**Limite de storage buffers por estágio.** `#[storage]`, `#[instance]` e cada global ocupam um storage buffer no vertex e no fragment, junto com os do Bevy (no main pass, 4 no fragment: luzes clusterizadas e `mesh[]`). No WebGPU o limite é 8 por estágio, então sobram ≈ 4 para o material. Acima do limite do device, o pipeline falha com a lista dos bindings no log (`error[prism::binding]`); para validar no desktop o que vai rodar na web, chame `prism_gpu::capabilities::set_storage_buffer_limit_override(Some(8))`. Kernels têm a mesma verificação.
+
 **Muitas instâncias: `GpuInstances` + `InstancedMaterial`.** Para desenhar N cópias de uma mesh com dados vindos da GPU:
 
 ```rust
@@ -279,8 +283,9 @@ Com `PRISM_EXIT_AFTER`, cada exemplo verifica algo de verdade e imprime `PASS`/`
 | Sintoma | Causa provável |
 |---|---|
 | `module not found: package::materials::x` | O `.wesl` do usuário não foi achado. Procure `Path not found` no log; fora do `cargo run`, defina `BEVY_ASSET_ROOT`. |
-| `use of a reserved word` | O WGSL reserva muitas palavras (`patch`, `filter`, `sample`, ...). |
-| Campo `#[instance]` "never read" (aviso) | Use `material.default_instance()` para criar o componente, ou leia o campo em algum lugar. |
+| `use of a reserved word` | O WGSL reserva muitas palavras (`patch`, `filter`, `target`, ...). Nomes de campo dos derives já são verificados em tempo de compilação; o erro restante vem de identificadores escritos no próprio `.wesl`. |
+| `error[prism::binding]: binding incompatível ...` ou `` `prism_generated::x` não declara `y` `` | O módulo do usuário declara à mão um binding diferente do gerado, importa `bevy_prism::globals::x` sem `globals(X)` ou usa um item que o material não tem. A mensagem aponta arquivo:linha; prefira `import prism_generated::<nome>;` a declarar bindings. |
+| `... storage buffers no estágio fragment, acima do limite` | Ver "Limite de storage buffers por estágio" (§9). |
 | Material transmissivo preto ou escuro | Falta `ScreenSpaceTransmission` na câmera, ou `features(transmission)` no material. |
 | Depth fade sempre "fundo" | Falta `DepthPrepass`, há MSAA, ou o material não tem `prepass = false`. |
 | As instâncias do `GpuInstances` não projetam sombra | Limitação da v0.3 (prism-aov.22). |

@@ -114,7 +114,11 @@ pub(crate) fn register_core(app: &mut App) {
     } else {
         app.add_systems(PreStartup, create_arena);
     }
-    app.add_systems(First, track_subgroups);
+    // Só quando as capacidades mudam (prism-3xc.9: nada por frame sem trabalho).
+    app.add_systems(
+        First,
+        track_subgroups.run_if(resource_exists_and_changed::<GpuCapabilities>),
+    );
 }
 
 /// Marcador: o núcleo do `prism_std` já foi registrado neste `App`.

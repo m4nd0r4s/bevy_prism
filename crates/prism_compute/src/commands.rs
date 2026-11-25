@@ -76,6 +76,11 @@ impl GpuCommandQueue {
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
     }
+
+    /// Há itens ou disparos a planejar (atividade do compute, [`crate::activity`]).
+    pub(crate) fn has_work(&self) -> bool {
+        !self.items.is_empty() || !self.triggers.is_empty()
+    }
 }
 
 /// `SystemParam` para gravar dispatches de compute de qualquer sistema do main world.
@@ -348,8 +353,8 @@ impl RecordedRange<'_> {
 /// use prism_gpu::prelude::*;
 ///
 /// #[derive(Kernel, Clone)]
-/// #[kernel(shader = "shaders/pass.wesl")]
-/// struct Pass { #[storage(ping_pong)] data: DoubleBuffer<u32>, #[uniform] step: UVec4 }
+/// #[kernel(shader = "shaders/pass_step.wesl")]
+/// struct PassStep { #[storage(ping_pong)] data: DoubleBuffer<u32>, #[uniform] step: UVec4 }
 ///
 /// /// `n` passes sobre `data`, cada um lendo o resultado do anterior.
 /// struct Passes { data: DoubleBuffer<u32>, n: u32 }
@@ -358,13 +363,13 @@ impl RecordedRange<'_> {
 ///     fn record(self, gpu: &mut GpuCommands) {
 ///         for i in 0..self.n {
 ///             // Cada dispatch troca `data` (auto-swap): o próximo lê o que este escreveu.
-///             gpu.dispatch(Pass { data: self.data.clone(), step: UVec4::splat(i) })
+///             gpu.dispatch(PassStep { data: self.data.clone(), step: UVec4::splat(i) })
 ///                 .per_element(self.data.front());
 ///         }
 ///     }
 ///
 ///     fn register(app: &mut App) {
-///         app.add_kernel::<Pass>();
+///         app.add_kernel::<PassStep>();
 ///     }
 /// }
 ///

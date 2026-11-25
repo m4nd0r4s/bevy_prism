@@ -99,3 +99,33 @@ Sistemas (`PRISM_BENCH_SYSTEMS=1`, modo `prism`): main world de 108 para 67 (`Po
 - **O `prism_std` agora custa ≈ 0.** O `idle` com e sem o `prism_std` dá 0,354 contra 0,359 ms. Pelos jobs, o Prism custa só ≈ 0,01 ms a mais que o código à mão, e o render world fica no mesmo nível do `raw`.
 - **O que sobra é o custo fixo do `PrismComputePlugin` em si**, ≈ 0,07 ms (`nostd` − `nocompute`), mais ≈ 0,01 ms do shader + gpu. São ≈ 15 sistemas no main world, 5 no `ExtractSchedule`, 4 no `RenderGraph` e ≈ 8 no `Render`: devolver o `JobStatus`, timings, recovery, fallback de capacidades, `RunEvery`/disparos, grafo, readback e executores por estágio. O `sample` do `idle` sem `prism_std` mostra o corpo dessas funções em ≈ 0 amostras (todas saem cedo sem jobs). O tempo está no executor multithread do Bevy (agendar, acordar threads, sincronizar), ≈ 2 µs por sistema. O `raw` não paga nada disso porque não tem essas funções.
 - **Para chegar a < 5%** seria preciso tirar ≈ 0,075 ms, ou seja, quase todo o plugin base. Isso exigiria juntar sistemas **entre** conjuntos públicos (`PrismComputeSystems::{Plan, PlanDynamic, Runs, Graph}`, `ApplyFeedback`, `PrismRenderSystems`), em que outros plugins e usuários se encaixam (o `prism_instances` roda antes de `Graph`). Também exigiria rodar só quando há jobs, o que muda a API/contrato da fase 2. Não foi feito nesta leva. Uma alternativa compatível, a avaliar, é um run condition barato ("há algum job Prism vivo?") nos sistemas base, o que levaria o `idle` para perto do `nocompute`, mas não muda o caso com jobs.
+
+## v0.3.1 (prism-3xc.9): sistemas-base só com trabalho
+
+**Medido em:** 2026-11-25, mesma máquina, load average ≈ 5–6. O binário de antes (sem a mudança) e o de depois rodaram **intercalados** (5 rodadas, alternando a ordem a cada rodada; medianas), com `BEVY_ASSET_ROOT` apontando para `crates/bevy_prism` (sem ele, rodando o binário fora do `cargo run`, o shader do `prism` não carrega e o modo não despacha nada). O exemplo ganhou o modo `nocompute` (os plugins do `empty` + `PrismShaderPlugin` + `PrismGpuPlugin`), então `idle − nocompute` é o custo do `PrismComputePlugin` + `prism_std` sem jobs.
+
+### O que mudou
+
+`prism_compute::activity`: os conjuntos-base (`ApplyFeedback`, `Plan`, `PlanDynamic`, `Runs`, `Graph`) e os sistemas soltos do plugin (recovery, `reset_fixed_runs`, `count_fixed_run`) têm o run condition `compute_active`; no render world, a extração, os conjuntos `PrismRenderSystems::*`, os executores (`RenderGraph`, `Core3d`, `Core2d`) e o `map_timing` têm o `render_compute_active`. Há trabalho quando há uma entidade de job viva (qualquer kernel tipado, `ComputeJob`, `ComputeSequence`, contadas pelos observers que já existiam no registro), um comando de `GpuCommands` a planejar ou um sistema de render do Prism habilitado. Os sistemas continuam por 8 frames depois do último trabalho (`GRACE_FRAMES`: grafo refeito vazio, limpeza do render world, retorno de `JobStatus`). O `track_subgroups` do `prism_std` passou a rodar só quando o `GpuCapabilities` muda. Os conjuntos públicos não mudaram.
+
+### Resultados (ms por frame, p50, medianas de 5 rodadas intercaladas)
+
+| Modo | Antes | Depois |
+|---|---|---|
+| empty | 0.247 | 0.245 |
+| raw | 0.324 | 0.325 |
+| nocompute | 0.260 | 0.259 |
+| idle (Prism sem jobs) | 0.319 | **0.271** |
+| prism | 0.398 | 0.402 |
+| **idle − nocompute** (compute sem jobs) | **+0.059** | **+0.011** |
+| idle − empty (todos os plugins do Prism sem jobs) | +0.072 | +0.025 |
+| prism − raw | +0.074 (+22,9 %) | +0.077 (+23,8 %) |
+| `Render` p50 do idle | 0.146 | 0.132 (nocompute: 0.131) |
+
+Uma segunda medida só do binário novo (9 rodadas intercaladas `nocompute`/`idle`/`empty`) deu `idle − nocompute` = **+0.015 ms** (0.2747 contra 0.2596). GPU do `prism` (timings): 0.376 ms por frame.
+
+### Leitura honesta
+
+- **O critério do bead (idle ≤ 0.01 ms) ficou no limite, não abaixo:** +0.011 a +0.015 ms, contra +0.059 antes (−75 a −80 %). O `Render` do idle já está no nível do `nocompute`; o que sobra é do main world.
+- **De onde vem o resto:** os sistemas continuam no schedule (66 no main world, como antes; o run condition só evita que rodem), e o executor multithread do Bevy ainda faz a contabilidade de cada sistema pulado e avalia as condições. O registro do asset `KernelAsset` (sistemas de asset do Bevy) responde por ≈ 0.002 ms (medido desligando-o). Tirar o resto exigiria tirar os sistemas do schedule quando não há jobs (por exemplo, um schedule próprio rodado por um único sistema), o que muda os conjuntos públicos em que outros plugins se encaixam. Fica registrado como pendência.
+- **Com jobs, nada muda:** `prism − raw` continua em ≈ +0.075 ms (+23 %), dentro do ruído entre as duas medidas. A meta de < 5 % contra o código à mão continua não atingida, como na leva 5.

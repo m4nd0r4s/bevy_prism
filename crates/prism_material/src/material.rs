@@ -65,6 +65,7 @@
 //! | `#[param]` (`range`/`ui` aceitos, para o inspetor) | `GpuLayout` válido em uniform (`f32`, `Vec2..4`, `LinearRgba`, `u32`, `Mat4`, `GpuType`) | campo de `<Nome>Params` (`@binding(0)`, `params`) |
 //! | `#[texture]` (`dim = "2d" \| "cube" \| "3d" \| "2d_array"`; `srgb`/`normal_map` aceitos) | `Handle<Image>` / `Option<Handle<Image>>` / `GpuTexture` | `var <campo>: texture_*<f32>` + `<campo>_sampler`; `Option` → def `HAS_<CAMPO>`; `GpuTexture` (escrita por um kernel) → consumidor no grafo |
 //! | `#[storage(read)]` | `GpuBuffer<T>` | `var<storage, read> <campo>: array<T>`; o material vira consumidor do buffer no grafo ([`crate::consumer`]) |
+//! | `#[storage_texture(read, format = "rgba8unorm")]` (`dim = "2d" \| "3d"`) | `GpuTexture` / `Handle<Image>` | `var <campo>: texture_storage_2d<rgba8unorm, read>` (lida com `textureLoad`, sem sampler); `GpuTexture` → consumidor no grafo. O formato precisa de suporte a storage só leitura (`GpuCapabilities::storage_formats`) |
 //! | `#[variant]` | `bool`, `u32`, `i32`, enum `GpuType` (`Clone + Eq + Hash`) | shader def `<CAMPO>` (`@if`/`constants::`), um pipeline por valor |
 //! | `#[blend]` | [`Blend`] | blend por instância |
 //!
@@ -337,6 +338,13 @@ pub enum MaterialBindingKind {
     Sampler,
     /// `var<storage, read> <nome>: array<tipo>`.
     StorageRead,
+    /// `var <nome>: texture_storage_<dim><formato, read>` (`#[storage_texture(read, ..)]`).
+    StorageTexture {
+        /// Formato WGSL (`rgba8unorm`, ...).
+        format: &'static str,
+        /// Dimensão WGSL (`2d`, `3d`).
+        dim: &'static str,
+    },
 }
 
 /// Um binding do grupo do material declarado no módulo gerado.
@@ -388,6 +396,22 @@ impl MaterialBinding {
         ]
     }
 
+    /// Storage texture só leitura (`format` WGSL, `dim` `2d`/`3d`).
+    pub fn storage_texture(
+        name: &str,
+        binding: u32,
+        format: &'static str,
+        dim: &'static str,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            binding,
+            kind: MaterialBindingKind::StorageTexture { format, dim },
+            wgsl_type: String::new(),
+            structs: Vec::new(),
+        }
+    }
+
     /// Storage só leitura de `T`.
     pub fn storage<T: prism_gpu::GpuType>(name: &str, binding: u32) -> Self {
         let mut b = Self::uniform::<T>(name, binding);
@@ -412,6 +436,10 @@ impl MaterialBinding {
             MaterialBindingKind::StorageRead => format!(
                 "{head} var<storage, read> {}: array<{}>;",
                 self.name, self.wgsl_type
+            ),
+            MaterialBindingKind::StorageTexture { format, dim } => format!(
+                "{head} var {}: texture_storage_{dim}<{format}, read>;",
+                self.name
             ),
         }
     }
@@ -487,6 +515,11 @@ pub trait SurfaceMaterial: Asset + Clone {
     /// Blend desta instância (o do tipo, ou o campo `#[blend]`).
     fn blend(&self) -> Blend {
         Self::info().blend
+    }
+    /// Nomes dos `MaterialGlobals` de `#[material(globals(..))]`, na ordem dos bindings 110..
+    /// (usados na validação do módulo do usuário, [`crate::codegen::validate`]).
+    fn globals() -> Vec<&'static str> {
+        Vec::new()
     }
     /// Publica os `GpuType`/globals usados (chamado por `add_surface_material`).
     fn register_types(_app: &mut App) {}

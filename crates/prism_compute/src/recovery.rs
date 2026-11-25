@@ -104,6 +104,8 @@ pub fn init_kernel_render_resources<K: Kernel>(app: &mut App) {
 pub(crate) fn plugin(app: &mut App) {
     app.add_systems(
         PreUpdate,
-        (rerun_after_recovery, apply_compute_disabled).after(PrismComputeSystems::ApplyFeedback),
+        (rerun_after_recovery, apply_compute_disabled)
+            .after(PrismComputeSystems::ApplyFeedback)
+            .run_if(crate::activity::compute_active),
     );
 }

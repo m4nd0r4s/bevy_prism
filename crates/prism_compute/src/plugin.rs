@@ -20,13 +20,14 @@ use prism_shader::{
 
 use prism_graph::{Access, GpuAccesses, GpuResource, GpuStage, GraphSettings, PrismGraph, Scope};
 
+use crate::activity::{ComputeActivity, compute_active};
 use crate::commands::plan_commands;
 use crate::dynamic::{ComputeJob, KernelAsset, KernelAssetPaths};
 use crate::graph::{JobSchedule, RenderSystemSchedule, build_graph};
 use crate::job::{Dispatch, JobSeq, JobStatus, Paused, RunOnce};
 use crate::kernel::{
-    Kernel, KernelBinding, KernelBindingKind, ValidatedVariant, ViewResource, kernel_accesses,
-    validate_kernel,
+    Kernel, KernelBinding, KernelBindingKind, ValidatedVariant, ViewResource,
+    check_storage_buffer_limit, kernel_accesses, validate_kernel,
 };
 use crate::registry::{self, KernelSystems, LiveJobs, PlanPhase};
 use crate::render;
@@ -72,6 +73,10 @@ impl Plugin for PrismComputePlugin {
         }
         let feedback = JobFeedback::default();
         let timing = TimingShared::default();
+        let activity = app
+            .world_mut()
+            .get_resource_or_init::<ComputeActivity>()
+            .clone();
         app.insert_resource(feedback.clone())
             .insert_resource(timing.clone())
             .init_resource::<GraphSettings>()
@@ -89,7 +94,13 @@ impl Plugin for PrismComputePlugin {
                     PrismComputeSystems::PlanDynamic.after(PrismComputeSystems::Plan),
                     PrismComputeSystems::Runs.after(PrismComputeSystems::PlanDynamic),
                     PrismComputeSystems::Graph.after(PrismComputeSystems::Runs),
-                ),
+                )
+                    // prism-3xc.9: sem trabalho, os conjuntos-base não rodam.
+                    .run_if(compute_active),
+            )
+            .configure_sets(
+                PreUpdate,
+                PrismComputeSystems::ApplyFeedback.run_if(compute_active),
             )
             .add_systems(
                 PreUpdate,
@@ -142,6 +153,7 @@ impl Plugin for PrismComputePlugin {
         }
         crate::indirect::register(app);
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
+            render_app.insert_resource(activity);
             render::build_render_app(render_app, feedback, timing);
         }
     }
@@ -406,7 +418,15 @@ fn update_variant<K: Kernel>(
                 return Err(before);
             }
             v.wgsl_hash = Some(h);
-            match validate_kernel(K::NAME, K::MODULE, K::entry_point(), bindings, refl) {
+            let checked = validate_kernel(K::NAME, K::MODULE, K::entry_point(), bindings, refl)
+                .and_then(|vv| {
+                    // R5: limite de storage buffers por estágio (prism-aov.28).
+                    if let Some(limit) = prism_gpu::capabilities::storage_buffer_limit() {
+                        check_storage_buffer_limit(K::NAME, bindings, limit)?;
+                    }
+                    Ok(vv)
+                });
+            match checked {
                 Ok(vv) => {
                     for w in &vv.warnings {
                         debug!("{w}");

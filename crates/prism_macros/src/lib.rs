@@ -11,6 +11,7 @@ mod kernel;
 mod paths;
 mod prism_test;
 mod surface_material;
+mod wgsl_names;
 
 /// Deriva `GpuType` para um struct `#[repr(C)]`; ver `prism_gpu::GpuType`.
 #[proc_macro_derive(GpuType, attributes(gpu))]
@@ -43,7 +44,16 @@ pub fn derive_material_globals(input: TokenStream) -> TokenStream {
 /// `prism_material::material`.
 #[proc_macro_derive(
     SurfaceMaterial,
-    attributes(material, param, texture, storage, variant, blend, instance)
+    attributes(
+        material,
+        param,
+        texture,
+        storage,
+        storage_texture,
+        variant,
+        blend,
+        instance
+    )
 )]
 pub fn derive_surface_material(input: TokenStream) -> TokenStream {
     surface_material::derive(input.into()).into()

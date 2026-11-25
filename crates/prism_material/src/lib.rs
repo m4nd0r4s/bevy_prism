@@ -56,6 +56,15 @@ pub struct PrismMaterialPlugin;
 impl Plugin for PrismMaterialPlugin {
     fn build(&self, app: &mut App) {
         contract::register_surface_contract(app);
+        if let Some(mut shaders) = app.world_mut().get_resource_mut::<Assets<Shader>>() {
+            let _ = shaders.insert(
+                specialize::storage_limit_shader().id(),
+                Shader::from_wgsl(
+                    specialize::STORAGE_LIMIT_SHADER_SOURCE,
+                    "prism/storage_limit_exceeded.wgsl",
+                ),
+            );
+        }
         if app.world().contains_resource::<Assets<Shader>>() {
             app.register_wesl_module(
                 prism_bevy_compat::material::COMPAT_MODULE,
@@ -66,7 +75,11 @@ impl Plugin for PrismMaterialPlugin {
                 prism_bevy_compat::material::SCENE_WESL,
             )
             .init_resource::<plugin::SurfaceHooks>()
-            .add_systems(PostUpdate, plugin::sync_vertex_hooks);
+            .init_resource::<plugin::SurfaceDiagnostics>()
+            .add_systems(
+                PostUpdate,
+                (plugin::sync_vertex_hooks, plugin::validate_user_modules),
+            );
         }
     }
 }

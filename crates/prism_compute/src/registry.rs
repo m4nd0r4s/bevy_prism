@@ -37,11 +37,19 @@ impl LiveJobs {
     pub(crate) fn observe<C: Component>(app: &mut App) -> Self {
         let live = Self::default();
         let (a, r) = (live.clone(), live.clone());
+        // Também a contagem de todos os jobs (atividade do compute, `crate::activity`).
+        let total = app
+            .world_mut()
+            .get_resource_or_init::<crate::activity::ComputeActivity>()
+            .clone();
+        let total_r = total.clone();
         app.add_observer(move |_: On<Add<C>>| {
             a.0.fetch_add(1, Ordering::Relaxed);
+            total.job_added();
         })
         .add_observer(move |_: On<Remove<C>>| {
             r.0.fetch_sub(1, Ordering::Relaxed);
+            total_r.job_removed();
         });
         live
     }

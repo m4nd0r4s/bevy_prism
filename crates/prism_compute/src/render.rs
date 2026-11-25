@@ -48,6 +48,7 @@ use prism_bevy_compat::schedule::{
 use prism_bevy_compat::shader::ShaderCacheError;
 use prism_shader::ShaderDefVal;
 
+use crate::activity::render_compute_active;
 use crate::double::{SwapState, apply_main_world_swaps};
 use crate::graph::{JobSchedule, RenderSystemSchedule};
 use crate::job::{
@@ -116,7 +117,9 @@ pub(crate) fn build_render_app(
                 PrismRenderSystems::Sort,
             )
                 .chain()
-                .in_set(RenderSystems::PrepareBindGroups),
+                .in_set(RenderSystems::PrepareBindGroups)
+                // prism-3xc.9: sem trabalho recente no main world, nada roda.
+                .run_if(render_compute_active),
         )
         .add_systems(
             ExtractSchedule,
@@ -127,7 +130,8 @@ pub(crate) fn build_render_app(
                 crate::step::extract_erased,
                 // `extract_jobs::<K>` de cada kernel tipado com jobs (ver `registry`).
                 registry::run_phase::<ExtractPhase>,
-            ),
+            )
+                .run_if(render_compute_active),
         )
         .add_systems(
             Render,
@@ -138,7 +142,9 @@ pub(crate) fn build_render_app(
                 (prepare_render_systems, crate::step::prepare_erased)
                     .in_set(PrismRenderSystems::Prepare),
                 sort_jobs.in_set(PrismRenderSystems::Sort),
-                timing::map_timing.in_set(RenderSystems::Cleanup),
+                timing::map_timing
+                    .in_set(RenderSystems::Cleanup)
+                    .run_if(render_compute_active),
             ),
         )
         // Executores globais (RenderGraph).
@@ -150,7 +156,8 @@ pub(crate) fn build_render_app(
                     .chain()
                     .after(camera_driver)
                     .in_set(RenderGraphSystems::Render),
-            ),
+            )
+                .run_if(render_compute_active),
         )
         // Executores por view (uma vez por câmera).
         .add_systems(
@@ -174,7 +181,8 @@ pub(crate) fn build_render_app(
                     .chain()
                     .in_set(Core3dSystems::PostProcess)
                     .before(tonemapping),
-            ),
+            )
+                .run_if(render_compute_active),
         )
         .add_systems(
             Core2d,
@@ -194,7 +202,8 @@ pub(crate) fn build_render_app(
                     .chain()
                     .in_set(Core2dSystems::PostProcess)
                     .before(tonemapping),
-            ),
+            )
+                .run_if(render_compute_active),
         );
 }
 

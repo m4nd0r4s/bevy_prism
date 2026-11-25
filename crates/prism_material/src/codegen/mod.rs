@@ -24,6 +24,7 @@
 //! assert!(!t.vertex.contains("{{"));
 //! ```
 
+pub mod validate;
 pub mod varyings;
 
 use std::fmt;

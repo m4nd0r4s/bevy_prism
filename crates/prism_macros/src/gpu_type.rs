@@ -185,7 +185,9 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
             continue;
         }
         reject_known_bad(&f.ty)?;
-        real_names.push(f.ident.clone().expect("campos nomeados"));
+        let fi = f.ident.clone().expect("campos nomeados");
+        crate::wgsl_names::check_wgsl_name(&fi.to_string(), fi.span(), "o campo")?;
+        real_names.push(fi);
         real_tys.push(f.ty.clone());
     }
     let n = real_names.len();
@@ -467,6 +469,9 @@ fn attribute_impl(args: GpuArgs, mut item: ItemStruct) -> syn::Result<TokenStrea
     let fields: Vec<syn::Field> = named.named.iter().cloned().collect();
     for f in &fields {
         reject_known_bad(&f.ty)?;
+        if let Some(fi) = &f.ident {
+            crate::wgsl_names::check_wgsl_name(&fi.to_string(), fi.span(), "o campo")?;
+        }
     }
     let n = fields.len();
     let tys: Vec<Type> = fields.iter().map(|f| f.ty.clone()).collect();

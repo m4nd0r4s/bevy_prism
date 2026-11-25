@@ -79,6 +79,16 @@ impl SurfaceMaterialAppExt for App {
             .0
             .push(user.clone());
         world
+            .get_resource_or_init::<SurfaceValidation>()
+            .0
+            .push(UserModuleLayout {
+                user: user.id(),
+                material: M::NAME,
+                file: spec.user_asset.clone(),
+                bindings: M::bindings(),
+                globals: M::globals(),
+            });
+        world
             .get_resource_or_init::<SurfaceHooks>()
             .0
             .push((spec, user));
@@ -93,6 +103,80 @@ struct MaterialLagCheckInstalled;
 /// Specs dos templates de cada surface material registrado, com o módulo do usuário.
 #[derive(Resource, Default, Debug)]
 pub struct SurfaceHooks(pub Vec<(SurfaceTemplateSpec, Handle<Shader>)>);
+
+/// O layout gerado de cada surface material registrado, para validar o módulo do usuário quando
+/// ele carrega ou muda ([`crate::codegen::validate`], prism-aov.27).
+#[derive(Resource, Default, Debug)]
+pub struct SurfaceValidation(pub Vec<UserModuleLayout>);
+
+/// O layout gerado de um material (uma entrada de [`SurfaceValidation`]).
+#[derive(Clone, Debug)]
+pub struct UserModuleLayout {
+    /// O módulo do usuário.
+    pub user: AssetId<Shader>,
+    /// Nome do material (`prism_generated::<nome>`).
+    pub material: &'static str,
+    /// Caminho de asset do módulo do usuário (o arquivo dos diagnósticos).
+    pub file: String,
+    /// Bindings gerados.
+    pub bindings: Vec<crate::material::MaterialBinding>,
+    /// Nomes dos `MaterialGlobals`.
+    pub globals: Vec<&'static str>,
+}
+
+/// Diagnósticos da última validação do módulo do usuário de cada material (por nome; vazio =
+/// ok). Também vão para o log (`error!`) e, com o `PrismShaderPlugin`, para a mensagem
+/// [`ShaderError`](prism_shader::ShaderError).
+#[derive(Resource, Default, Debug)]
+pub struct SurfaceDiagnostics(
+    pub std::collections::HashMap<&'static str, Vec<prism_shader::ShaderDiagnostic>>,
+);
+
+/// Valida os módulos de usuário que carregaram ou mudaram contra o layout gerado.
+pub(crate) fn validate_user_modules(
+    mut events: MessageReader<AssetEvent<Shader>>,
+    layouts: Option<Res<SurfaceValidation>>,
+    shaders: Res<Assets<Shader>>,
+    mut diagnostics: ResMut<SurfaceDiagnostics>,
+    errors: Option<ResMut<Messages<prism_shader::ShaderError>>>,
+) {
+    let Some(layouts) = layouts else {
+        events.clear();
+        return;
+    };
+    let changed: Vec<AssetId<Shader>> = events
+        .read()
+        .filter_map(|e| match e {
+            AssetEvent::Added { id }
+            | AssetEvent::Modified { id }
+            | AssetEvent::LoadedWithDependencies { id } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    let mut errors = errors;
+    for l in layouts.0.iter().filter(|l| changed.contains(&l.user)) {
+        let Some(src) = shaders.get(l.user).map(|s| s.source.as_str()) else {
+            continue;
+        };
+        let found = crate::codegen::validate::validate_user_module(
+            src,
+            &l.file,
+            l.material,
+            &l.bindings,
+            &l.globals,
+        );
+        if diagnostics.0.get(l.material) == Some(&found) {
+            continue;
+        }
+        for d in &found {
+            error!("{d}");
+            if let Some(m) = errors.as_mut() {
+                m.write(prism_shader::ShaderError(d.clone()));
+            }
+        }
+        diagnostics.0.insert(l.material, found);
+    }
+}
 
 /// Hooks do módulo do usuário: a reflection pela AST ([`reflect_user_module`]); se o módulo não
 /// for analisável (erro de sintaxe, que o compilador do Bevy vai acusar com arquivo e linha),

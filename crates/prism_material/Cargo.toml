@@ -19,5 +19,6 @@ prism_graph.workspace = true
 wesl.workspace = true
 
 [dev-dependencies]
+prism_shader.workspace = true
 prism_test.workspace = true
 prism_compute.workspace = true

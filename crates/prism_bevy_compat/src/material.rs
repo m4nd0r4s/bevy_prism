@@ -110,6 +110,55 @@ pub fn add_prepass_normal_attribute(
     Ok(true)
 }
 
+/// Um storage buffer do layout de um pipeline de render (R5, prism-aov.28).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LayoutStorageBuffer {
+    /// `@group`.
+    pub group: u32,
+    /// `@binding`.
+    pub binding: u32,
+    /// Rótulo do bind group layout (`mesh_view_layout`, `<nome>_material`, ...).
+    pub layout: String,
+    /// Quantos buffers conta (binding arrays contam cada elemento).
+    pub count: u32,
+}
+
+/// Storage buffers do layout de `descriptor` visíveis no vertex e no fragment (`(vertex,
+/// fragment)`). É o que o wgpu soma contra `max_storage_buffers_per_shader_stage` ao criar o
+/// pipeline layout.
+pub fn storage_buffers_per_stage(
+    descriptor: &RenderPipelineDescriptor,
+) -> (Vec<LayoutStorageBuffer>, Vec<LayoutStorageBuffer>) {
+    use bevy::render::render_resource::{BindingType, BufferBindingType, ShaderStages};
+    let (mut vertex, mut fragment) = (Vec::new(), Vec::new());
+    for (group, layout) in descriptor.layout.iter().enumerate() {
+        for e in &layout.entries {
+            if !matches!(
+                e.ty,
+                BindingType::Buffer {
+                    ty: BufferBindingType::Storage { .. },
+                    ..
+                }
+            ) {
+                continue;
+            }
+            let b = LayoutStorageBuffer {
+                group: group as u32,
+                binding: e.binding,
+                layout: layout.label.to_string(),
+                count: e.count.map_or(1, |c| c.get()),
+            };
+            if e.visibility.contains(ShaderStages::VERTEX) {
+                vertex.push(b.clone());
+            }
+            if e.visibility.contains(ShaderStages::FRAGMENT) {
+                fragment.push(b);
+            }
+        }
+    }
+    (vertex, fragment)
+}
+
 /// Shader def booleano presente em `defs`?
 pub fn has_def(defs: &[ShaderDefVal], name: &str) -> bool {
     defs.iter()

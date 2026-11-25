@@ -401,6 +401,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
         .name
         .map(|l| l.value())
         .unwrap_or_else(|| snake_case(&ident.to_string()));
+    crate::wgsl_names::check_wgsl_name(&name, ident.span(), "o nome do kernel")?;
     let module = format!("prism_generated::{name}");
 
     let c = paths::compute();
@@ -434,6 +435,10 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
             ));
         }
         let Some(kind) = kinds.pop() else { continue };
+        if !matches!(kind, FieldKind::Variant) {
+            // `#[variant]` vira um def em maiúsculas, não um identificador.
+            crate::wgsl_names::check_wgsl_name(&fname_str, fname.span(), "o campo")?;
+        }
         let ty = &f.ty;
         let rust_ty = quote!(#ty).to_string().replace(' ', "");
         let loc = quote_spanned!(f.span()=> ::core::concat!(::core::file!(), ":", ::core::line!()));

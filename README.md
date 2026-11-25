@@ -2,7 +2,7 @@
 
 Materiais e compute shaders de primeira classe para o **Bevy 0.20**. O objetivo é que sejam tão fáceis de usar quanto no Godot ou no Unity, e tão poderosos quanto no Unreal.
 
-> **Fase 3 concluída** (surface materials, v0.3.0) contra o Bevy 0.20.1: `#[derive(SurfaceMaterial)]` sobre o contrato `surface@1` (forward, deferred, prepass, sombras e OIT gerados), `vertex()` com `Varyings`, variantes, parâmetros por instância, `MaterialGlobals`, biblioteca WESL, materiais lendo compute e `GpuInstances` com surface materials (1M lâminas de grama). Próximo passo: Fase 4 (assets e ferramentas). Ver o [CHANGELOG](CHANGELOG.md).
+> **Fase 3 concluída** (surface materials, v0.3.0; patch v0.3.1 com `#[storage_texture]` em materiais, validação do módulo do usuário e do limite de storage buffers) contra o Bevy 0.20.1: `#[derive(SurfaceMaterial)]` sobre o contrato `surface@1` (forward, deferred, prepass, sombras e OIT gerados), `vertex()` com `Varyings`, variantes, parâmetros por instância, `MaterialGlobals`, biblioteca WESL, materiais lendo compute e `GpuInstances` com surface materials (1M lâminas de grama). Próximo passo: Fase 4 (assets e ferramentas). Ver o [CHANGELOG](CHANGELOG.md).
 
 - **Proposta completa:** [docs/proposta.md](docs/proposta.md)
 - **Guias:** [primeiro kernel, do zero aos boids](docs/guia/primeiro-kernel.md) · [surface materials, do primeiro `surface()` à grama](docs/guia/materiais.md) · [compute avançado (grafo, comandos, sequências, views, instâncias, prism_std, recovery, testes)](docs/guia/compute-avancado.md) · [editor (wgsl-analyzer)](docs/guia/editor-wgsl-analyzer.md)
@@ -94,7 +94,7 @@ O passo a passo completo está no [guia](docs/guia/primeiro-kernel.md). Exemplos
 | `surface_basic` | um surface material derivado: `#[param]`, `#[texture]` pintada por kernel, `#[variant]` | `cargo run --release -p bevy_prism --example surface_basic` |
 | `rock` | rochas com musgo: triplanar, musgo como `#[variant]`, umidade por `#[instance]` (frente de chuva) | `cargo run --release -p bevy_prism --example rock` |
 | `water` | água: ondas no `vertex()`, transmissão, depth fade (`bevy_prism::scene`), espuma | `cargo run --release -p bevy_prism --example water` |
-| `grass` | 1M lâminas: culling por câmera num kernel → `GpuInstances` indireto + `InstancedMaterial`, vento por `MaterialGlobals` | `cargo run --release -p bevy_prism --example grass` |
+| `grass` | 1M lâminas: culling por câmera num kernel → `GpuInstances` indireto + `InstancedMaterial`, vento por `MaterialGlobals`. M4 Pro: ≈ 160–166 fps a 1280×720 px e ≈ 122 fps a 2560×1440 px ([números](docs/perf/grass.md)) | `cargo run --release -p bevy_prism --example grass` |
 | `headless_sum` | 100M números somados sem janela (`PrismHeadlessPlugin`) | `cargo run --release -p bevy_prism --example headless_sum` |
 | `std_bench` | tempos de GPU do `prism_std` | `cargo run --release -p bevy_prism --example std_bench` |
 | `readback_bench` | custo do readback | `PRISM_NO_VSYNC=1 PRISM_EXIT_AFTER=2000 cargo run --release -p bevy_prism --example readback_bench` |
@@ -105,6 +105,8 @@ O passo a passo completo está no [guia](docs/guia/primeiro-kernel.md). Exemplos
 PRISM_EXIT_AFTER=300 cargo run -p bevy_prism --example particles
 # Tempo de GPU por frame (PrismTimings) e screenshot
 PRISM_GPU_TIMINGS=1 PRISM_SCREENSHOT=shot.png PRISM_EXIT_AFTER=300 cargo run --release -p bevy_prism --example fluid
+# Medir fps sem vsync e com a janela em 1 pixel físico por pixel lógico (telas Retina)
+PRISM_SCALE_FACTOR=1 PRISM_NO_VSYNC=1 PRISM_EXIT_AFTER=900 cargo run --release -p bevy_prism --example grass
 ```
 
 | `game_of_life` | `boids` |
@@ -136,7 +138,7 @@ PRISM_GPU_TIMINGS=1 PRISM_SCREENSHOT=shot.png PRISM_EXIT_AFTER=300 cargo run --r
 | 0 | Spikes de viabilidade contra o Bevy 0.20 |
 | 1 | Compute MVP ✅ (v0.1.0) |
 | 2 | Compute completo ✅ (v0.2.0) |
-| 3 | Surface materials ✅ (v0.3.0) |
+| 3 | Surface materials ✅ (v0.3.0, v0.3.1) |
 | 4 | Assets e ferramentas |
 | 5 | Expansão (custom lighting, post, 2D, VFX) |
 | 6 | Shader graph |

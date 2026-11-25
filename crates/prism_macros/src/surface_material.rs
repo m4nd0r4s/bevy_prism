@@ -136,8 +136,15 @@ fn parse_material_args(input: &DeriveInput) -> syn::Result<MaterialArgs> {
 enum FieldKind {
     Param,
     Instance,
-    Texture { dim: String },
+    Texture {
+        dim: String,
+    },
     Storage,
+    /// `#[storage_texture(read, format = "..")]` (prism-aov.29).
+    StorageTexture {
+        format: String,
+        dim: String,
+    },
     Variant,
     Blend,
 }
@@ -211,6 +218,66 @@ fn parse_field_kind(f: &syn::Field) -> syn::Result<Option<FieldKind>> {
                 ));
             }
             FieldKind::Storage
+        } else if p.is_ident("storage_texture") {
+            let mut read = false;
+            let mut format: Option<LitStr> = None;
+            let mut dim = "2d".to_string();
+            attr.parse_nested_meta(|m| {
+                if m.path.is_ident("read") {
+                    read = true;
+                } else if m.path.is_ident("write") || m.path.is_ident("read_write") {
+                    return Err(m.error(
+                        "SurfaceMaterial: materiais só leem storage textures (escrita no \
+                         vertex/fragment não é suportada); use #[storage_texture(read, format = \
+                         \"..\")] e escreva a textura num kernel",
+                    ));
+                } else if m.path.is_ident("format") {
+                    format = Some(m.value()?.parse()?);
+                } else if m.path.is_ident("dim") {
+                    let lit: LitStr = m.value()?.parse()?;
+                    if !["2d", "3d"].contains(&lit.value().as_str()) {
+                        return Err(syn::Error::new(
+                            lit.span(),
+                            "SurfaceMaterial: `dim` de storage texture deve ser \"2d\" ou \"3d\"",
+                        ));
+                    }
+                    dim = lit.value();
+                } else {
+                    return Err(m.error(
+                        "SurfaceMaterial: esperado #[storage_texture(read, format = \"rgba8unorm\")]",
+                    ));
+                }
+                Ok(())
+            })?;
+            if !read {
+                return Err(syn::Error::new(
+                    attr.span(),
+                    "SurfaceMaterial: diga o acesso: #[storage_texture(read, format = \"..\")]",
+                ));
+            }
+            let Some(format) = format else {
+                return Err(syn::Error::new(
+                    attr.span(),
+                    "SurfaceMaterial: falta o formato: #[storage_texture(read, format = \"rgba8unorm\")]",
+                ));
+            };
+            if storage_format_variant(&format.value()).is_none() {
+                return Err(syn::Error::new(
+                    format.span(),
+                    format!(
+                        "SurfaceMaterial: formato de storage texture desconhecido (esperado: {})",
+                        STORAGE_FORMATS
+                            .iter()
+                            .map(|(n, _)| *n)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                ));
+            }
+            FieldKind::StorageTexture {
+                format: format.value(),
+                dim,
+            }
         } else if p.is_ident("variant") {
             FieldKind::Variant
         } else if p.is_ident("blend") {
@@ -230,6 +297,34 @@ fn parse_field_kind(f: &syn::Field) -> syn::Result<Option<FieldKind>> {
         out = Some(kind);
     }
     Ok(out)
+}
+
+/// Formatos de storage texture (nome WGSL → variante de `TextureFormat`).
+const STORAGE_FORMATS: &[(&str, &str)] = &[
+    ("rgba8unorm", "Rgba8Unorm"),
+    ("rgba8snorm", "Rgba8Snorm"),
+    ("rgba8uint", "Rgba8Uint"),
+    ("rgba8sint", "Rgba8Sint"),
+    ("rgba16uint", "Rgba16Uint"),
+    ("rgba16sint", "Rgba16Sint"),
+    ("rgba16float", "Rgba16Float"),
+    ("r32uint", "R32Uint"),
+    ("r32sint", "R32Sint"),
+    ("r32float", "R32Float"),
+    ("rg32uint", "Rg32Uint"),
+    ("rg32sint", "Rg32Sint"),
+    ("rg32float", "Rg32Float"),
+    ("rgba32uint", "Rgba32Uint"),
+    ("rgba32sint", "Rgba32Sint"),
+    ("rgba32float", "Rgba32Float"),
+    ("bgra8unorm", "Bgra8Unorm"),
+];
+
+fn storage_format_variant(name: &str) -> Option<&'static str> {
+    STORAGE_FORMATS
+        .iter()
+        .find(|(n, _)| n.eq_ignore_ascii_case(name))
+        .map(|(_, v)| *v)
 }
 
 /// `Option<..>`?
@@ -295,6 +390,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
         .as_ref()
         .map(LitStr::value)
         .unwrap_or_else(|| snake_case(&ident.to_string()));
+    crate::wgsl_names::check_wgsl_name(&name, ident.span(), "o nome do material")?;
     let Data::Struct(data) = &input.data else {
         return Err(syn::Error::new(
             ident.span(),
@@ -342,6 +438,9 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
         let Some(kind) = parse_field_kind(f)? else {
             continue;
         };
+        if !matches!(kind, FieldKind::Variant | FieldKind::Blend) {
+            crate::wgsl_names::check_wgsl_name(&fstr, fname.span(), "o campo")?;
+        }
         match kind {
             FieldKind::Instance => {
                 inst_names.push(fname.clone());
@@ -403,6 +502,43 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                 });
                 registers.push(quote!(#g::GpuTypeAppExt::register_gpu_type::<#elem>(app);));
                 gpu_reads.push(quote!(#p::graph::GpuResource::Buffer(self.#fname.id())));
+                slot += 1;
+            }
+            FieldKind::StorageTexture { format, dim } => {
+                let slot_l = lit(slot);
+                let slot_v = slot;
+                let variant = Ident::new(
+                    storage_format_variant(&format).expect("validado no parse"),
+                    Span::call_site(),
+                );
+                let fmt = format.to_ascii_lowercase();
+                let dim_attr = dim.clone();
+                let st_attr = quote! {
+                    #[storage_texture(
+                        #slot_l,
+                        image_format = #variant,
+                        access = ReadOnly,
+                        dimension = #dim_attr,
+                        visibility(vertex, fragment)
+                    )]
+                };
+                if is_gpu_texture(ty) {
+                    shadow_fields.push(quote! {
+                        #st_attr
+                        pub #fname: #p::Handle<#p::Image>
+                    });
+                    shadow_values.push(quote!(#fname: ::core::clone::Clone::clone(&self.#fname.0)));
+                    gpu_reads.push(quote!(#p::graph::GpuResource::Image(self.#fname.0.id())));
+                } else {
+                    shadow_fields.push(quote! {
+                        #st_attr
+                        pub #fname: #ty
+                    });
+                    shadow_values.push(quote!(#fname: ::core::clone::Clone::clone(&self.#fname)));
+                }
+                binding_descs.push(quote! {
+                    out.push(#m::material::MaterialBinding::storage_texture(#fstr, #slot_v, #fmt, #dim));
+                });
                 slot += 1;
             }
             FieldKind::Variant => {
@@ -500,6 +636,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
 
     // Globals: bindings 110.. (na ordem de `globals(..)`).
     let mut global_defs = Vec::new();
+    let mut global_names = Vec::new();
     for (i, gty) in args.globals.iter().enumerate() {
         let b = 110 + i as u32;
         if b > 125 {
@@ -520,7 +657,15 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
         });
         registers
             .push(quote!(#g::globals::MaterialGlobalsAppExt::add_material_globals::<#gty>(app);));
+        global_names.push(quote!(<#gty as #g::globals::MaterialGlobals>::NAME));
     }
+    let globals_method = (!global_names.is_empty()).then(|| {
+        quote! {
+            fn globals() -> ::std::vec::Vec<&'static str> {
+                ::std::vec![#(#global_names),*]
+            }
+        }
+    });
 
     // Configuração por tipo.
     let mut info_sets = Vec::new();
@@ -641,6 +786,10 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
             #default_instance
 
             fn __prism_bindings(&self) -> #module::Bindings {
+                // Os campos `#[instance]` não vão para o bind group (vão para o componente
+                // `<Tipo>Instance`); lidos aqui para o rustc não acusar `field never read` num
+                // binário que não chama `default_instance()` (prism-aov.31).
+                #( let _ = &self.#inst_names; )*
                 let (flags, alpha_cutoff) =
                     <Self as #mm::SurfaceMaterial>::info().flags(#blend_expr);
                 #module::Bindings {
@@ -675,6 +824,8 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
             }
 
             #blend_method
+
+            #globals_method
 
             #gpu_reads_method
 
@@ -796,6 +947,8 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                     &<Self as #mm::SurfaceMaterial>::info(),
                     &defs,
                 )?;
+                // R5: limite de storage buffers por estágio (prism-aov.28).
+                #m::specialize::check_storage_buffer_limit::<Self>(descriptor);
                 #hook
                 ::core::result::Result::Ok(())
             }

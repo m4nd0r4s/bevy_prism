@@ -261,8 +261,14 @@ fn forget_job(ev: On<Remove<JobRuns>>, feedback: Res<JobFeedback>) {
 pub(crate) fn plugin(app: &mut App) {
     app.init_resource::<FixedRunsThisFrame>()
         .init_resource::<ChangedAssets>()
-        .add_systems(First, reset_fixed_runs)
-        .add_systems(FixedFirst, count_fixed_run)
+        .add_systems(
+            First,
+            reset_fixed_runs.run_if(crate::activity::compute_active),
+        )
+        .add_systems(
+            FixedFirst,
+            count_fixed_run.run_if(crate::activity::compute_active),
+        )
         .add_observer(forget_job);
 }
 

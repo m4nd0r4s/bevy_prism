@@ -162,10 +162,9 @@ fn setup(
         mossy,
         wetness: 0.0,
     };
-    let mossy_rock = rock(true, true, 0.55, 0.85);
-    // O componente padrão das rochas: os valores `#[instance]` do material (wetness = 0).
-    let dry = mossy_rock.default_instance();
-    let mossy = rocks.add(mossy_rock);
+    let mossy = rocks.add(rock(true, true, 0.55, 0.85));
+    // O componente das rochas: começam secas.
+    let dry = RockInstance { wetness: 0.0 };
     let bare = rocks.add(rock(false, true, 0.55, 0.0));
     let ground = rocks.add(Rock {
         tint: LinearRgba::rgb(0.5, 0.42, 0.34),

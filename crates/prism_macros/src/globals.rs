@@ -77,6 +77,12 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
             "MaterialGlobals: o struct precisa de pelo menos um campo",
         ));
     }
+    crate::wgsl_names::check_wgsl_name(&name, ident.span(), "o nome dos globals")?;
+    for f in &named.named {
+        if let Some(fi) = &f.ident {
+            crate::wgsl_names::check_wgsl_name(&fi.to_string(), fi.span(), "o campo")?;
+        }
+    }
     let fields: Vec<_> = named.named.iter().map(|f| f.ident.clone()).collect();
     let tys: Vec<_> = named.named.iter().map(|f| f.ty.clone()).collect();
 

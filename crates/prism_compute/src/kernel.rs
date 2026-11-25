@@ -541,7 +541,7 @@ impl KernelImage for GpuTexture {
 ///     #[storage(read_write)] boids: GpuBuffer<Boid>,
 ///     #[storage(read_write, atomic)] count: GpuBuffer<u32>,
 ///     #[uniform] params: BoidParams,
-///     #[storage_texture(write, format = "rgba32float")] target: GpuTexture,
+///     #[storage_texture(write, format = "rgba32float")] canvas: GpuTexture,
 ///     #[texture(sampler)] flow: Handle<Image>,
 ///     #[variant] use_obstacles: bool,      // shader def USE_OBSTACLES → @if(USE_OBSTACLES)
 ///     not_a_binding: f32,                 // campos sem anotação são ignorados
@@ -801,6 +801,46 @@ pub fn validate_kernel(
         overrides: refl.overrides.clone(),
         warnings,
     })
+}
+
+/// R5: os storage buffers do kernel (no estágio compute, todos os grupos, inclusive globals)
+/// cabem em `limit` (`max_storage_buffers_per_shader_stage`)? O erro lista os bindings.
+pub fn check_storage_buffer_limit(
+    kernel_name: &str,
+    bindings: &[KernelBinding],
+    limit: u32,
+) -> Result<(), ShaderDiagnostic> {
+    let storage: Vec<String> = bindings
+        .iter()
+        .filter(|b| matches!(b.kind, KernelBindingKind::Storage { .. }))
+        .map(|b| {
+            format!(
+                "@group({}) @binding({}) `{}`: {}{}",
+                b.group,
+                b.binding,
+                b.name,
+                if b.rust_type.is_empty() {
+                    "storage"
+                } else {
+                    b.rust_type
+                },
+                if b.rust_location.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", b.rust_location)
+                }
+            )
+        })
+        .collect();
+    match prism_gpu::capabilities::storage_buffer_limit_message(
+        &format!("kernel `{kernel_name}`"),
+        "compute",
+        &storage,
+        limit,
+    ) {
+        None => Ok(()),
+        Some(msg) => Err(ShaderDiagnostic::error(msg).with_code(BINDING_MISMATCH)),
+    }
 }
 
 /// O entry point `entry_point` existe e é `@compute` (erro com "você quis dizer").

@@ -11,6 +11,7 @@
 //! | `PRISM_EXIT_AFTER=N` | sai depois de `N` frames, imprime o tempo de frame e `PASS`/`FAIL` (código de saída ≠ 0 em `FAIL`) |
 //! | `PRISM_SCREENSHOT=arquivo.png` | no frame `N`, salva um screenshot da janela principal antes de sair |
 //! | `PRISM_NO_VSYNC=1` | `PresentMode::AutoNoVsync` (para medir desempenho) |
+//! | `PRISM_SCALE_FACTOR=f` | fixa o fator de escala da janela (ex.: `1` = 1 pixel físico por pixel lógico numa tela Retina; para medir desempenho sem depender da tela) |
 //! | `PRISM_GPU_TIMINGS=1` | liga os [`PrismTimings`](prism_compute::PrismTimings) e imprime, na saída, o tempo de GPU médio por frame (soma dos nós do Prism; com os timings ligados, um compute pass por dispatch) |
 //!
 //! ```no_run
@@ -179,7 +180,7 @@ impl Plugin for PrismExamplePlugin {
                 screenshot: std::env::var_os("PRISM_SCREENSHOT").map(PathBuf::from),
                 ..default()
             })
-            .add_systems(Startup, no_vsync)
+            .add_systems(Startup, (no_vsync, scale_factor))
             .add_systems(Last, (gpu_timings, count_frames).chain());
         if std::env::var("PRISM_GPU_TIMINGS").is_ok_and(|v| v == "1") {
             app.insert_resource(prism_compute::PrismTimingSettings {
@@ -199,6 +200,22 @@ fn gpu_timings(timings: Option<Res<prism_compute::PrismTimings>>, mut harness: R
     }
 }
 
+fn scale_factor(mut windows: Query<&mut Window, With<PrimaryWindow>>) {
+    let Some(f) = std::env::var("PRISM_SCALE_FACTOR")
+        .ok()
+        .and_then(|v| v.parse::<f32>().ok())
+        .filter(|f| *f > 0.0)
+    else {
+        return;
+    };
+    for mut w in &mut windows {
+        // Mantém o tamanho lógico pedido pelo exemplo: o físico passa a ser lógico × `f`.
+        let (lw, lh) = (w.resolution.width(), w.resolution.height());
+        w.resolution.set_scale_factor_override(Some(f));
+        w.resolution.set(lw, lh);
+    }
+}
+
 fn no_vsync(mut windows: Query<&mut Window, With<PrimaryWindow>>) {
     if std::env::var("PRISM_NO_VSYNC").is_ok_and(|v| v == "1") {
         for mut w in &mut windows {
@@ -211,7 +228,7 @@ fn count_frames(
     mut harness: ResMut<Harness>,
     check: Res<ExampleCheck>,
     time: Res<Time<Real>>,
-    windows: Query<(), With<PrimaryWindow>>,
+    windows: Query<&Window, With<PrimaryWindow>>,
     mut commands: Commands,
     mut exit: MessageWriter<AppExit>,
 ) {
@@ -242,6 +259,16 @@ fn count_frames(
         return;
     }
     let stats = FrameStats::from_ms(&h.frame_ms);
+    if let Ok(w) = windows.single() {
+        println!(
+            "janela: {}x{} lógicos, {}x{} px (escala {})",
+            w.resolution.width(),
+            w.resolution.height(),
+            w.resolution.physical_width(),
+            w.resolution.physical_height(),
+            w.resolution.scale_factor()
+        );
+    }
     println!(
         "frames: {} | tempo de frame (sem os primeiros 25%): média {:.2} ms ({:.1} fps), p50 {:.2} ms, p95 {:.2} ms",
         h.frame, stats.mean_ms, stats.fps, stats.p50_ms, stats.p95_ms

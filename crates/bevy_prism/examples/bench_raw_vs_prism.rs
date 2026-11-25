@@ -11,6 +11,8 @@
 //! - `prism`: `#[derive(Kernel)]` + 4 jobs (como no exemplo `boids`).
 //! - `empty`: os mesmos plugins do `raw`, sem compute (o piso do frame).
 //! - `idle`: o `PrismHeadlessPlugin` sem nenhum job (o custo fixo dos plugins do Prism).
+//! - `nocompute`: os plugins do `empty` + `PrismShaderPlugin` + `PrismGpuPlugin` (sem o
+//!   `PrismComputePlugin` nem o `prism_std`); `idle − nocompute` é o custo do compute sem jobs.
 //!
 //! Sem janela (headless, sem pipelined rendering): o tempo de frame é CPU (main world + extract +
 //! render world) e a GPU não limita o ritmo. Com `PRISM_BENCH_GPU=1`, mede o tempo de GPU com
@@ -65,8 +67,12 @@ const WARMUP: usize = 500;
 
 fn main() {
     match std::env::args().nth(1).as_deref() {
-        Some(mode @ ("raw" | "prism" | "empty" | "idle")) => run(mode.to_string().leak()),
-        Some(other) => eprintln!("modo desconhecido `{other}` (raw | prism | empty | idle)"),
+        Some(mode @ ("raw" | "prism" | "empty" | "idle" | "nocompute")) => {
+            run(mode.to_string().leak())
+        }
+        Some(other) => {
+            eprintln!("modo desconhecido `{other}` (raw | prism | empty | idle | nocompute)")
+        }
         None => orchestrate(),
     }
 }
@@ -85,9 +91,11 @@ fn orchestrate() {
         let line = text.lines().find(|l| l.starts_with("RESULT "))?;
         Some(line.split_whitespace().skip(2).filter_map(|v| v.parse().ok()).collect())
     };
-    let modes = ["empty", "raw", "idle", "prism"];
-    let mut cpu: Vec<Vec<Vec<f64>>> = vec![Vec::new(); 4];
-    for round in 0..3 {
+    let modes = ["empty", "raw", "nocompute", "idle", "prism"];
+    let rounds: usize =
+        std::env::var("PRISM_BENCH_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(3);
+    let mut cpu: Vec<Vec<Vec<f64>>> = vec![Vec::new(); modes.len()];
+    for round in 0..rounds {
         for (i, m) in modes.iter().enumerate() {
             match child(m, false) {
                 Some(v) => {
@@ -103,7 +111,9 @@ fn orchestrate() {
         v.sort_by(f64::total_cmp);
         v.get(v.len() / 2).copied().unwrap_or(f64::NAN)
     };
-    println!("\nCPU (ms, medianas de 3 rodadas; {FRAMES} frames, sem os {WARMUP} primeiros)");
+    println!(
+        "\nCPU (ms, medianas de {rounds} rodadas; {FRAMES} frames, sem os {WARMUP} primeiros)"
+    );
     println!("| modo | frame média | frame p50 | Render média | Render p50 |");
     println!("|---|---|---|---|---|");
     for (i, m) in modes.iter().enumerate() {
@@ -115,7 +125,13 @@ fn orchestrate() {
             median(&cpu[i], 3)
         );
     }
-    let (e, r, p) = (median(&cpu[0], 1), median(&cpu[1], 1), median(&cpu[3], 1));
+    let (e, r, p) = (median(&cpu[0], 1), median(&cpu[1], 1), median(&cpu[4], 1));
+    let (nc, idle) = (median(&cpu[2], 1), median(&cpu[3], 1));
+    println!(
+        "\ncusto do compute sem jobs (idle − nocompute, p50): {:+.3} ms; plugins do Prism sem jobs (idle − empty): {:+.3} ms",
+        idle - nc,
+        idle - e
+    );
     println!(
         "\nfrent ao raw: frame p50 +{:.3} ms ({:+.1}%); só o compute (frame − empty): raw {:.3} ms, prism {:.3} ms",
         p - r,
@@ -149,6 +165,23 @@ fn run(mode: &'static str) {
     app.add_plugins(MinimalPlugins.set(ScheduleRunnerPlugin::run_loop(Duration::ZERO)));
     if mode == "idle" {
         app.add_plugins(PrismHeadlessPlugin);
+    } else if mode == "nocompute" {
+        app.add_plugins((
+            WindowPlugin {
+                primary_window: None,
+                exit_condition: ExitCondition::DontExit,
+                close_when_requested: false,
+                ..default()
+            },
+            AssetPlugin::default(),
+            ImagePlugin::default(),
+            MeshPlugin,
+            CameraPlugin,
+            RenderPlugin::default(),
+            CorePipelinePlugin,
+            prism_shader::PrismShaderPlugin,
+            prism_gpu::PrismGpuPlugin,
+        ));
     } else if mode == "prism" {
         app.add_plugins(PrismHeadlessPlugin)
             .add_kernel::<Boids>()

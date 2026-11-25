@@ -162,6 +162,125 @@ pub fn specialize_surface_material(
     prepass_normals(descriptor, layout)
 }
 
+/// Shader que não compila, posto no lugar dos shaders de um pipeline que passa do limite de
+/// storage buffers (R5): o `PipelineCache` do Bevy marca o pipeline como erro (sem chegar ao
+/// wgpu, que derrubaria o app) e a mensagem completa sai no log.
+pub const STORAGE_LIMIT_SHADER_SOURCE: &str = "\
+// Prism: este pipeline passa do limite de storage buffers por estágio (R5).
+// A lista dos bindings está no log (`error[prism::binding]`) e em
+// `prism_material::specialize::storage_limit_reports()`.
+@vertex
+fn vertex() -> @builtin(position) vec4<f32> {
+    return prism_storage_buffer_limit_exceeded_see_log;
+}
+@fragment
+fn fragment() -> @location(0) vec4<f32> {
+    return prism_storage_buffer_limit_exceeded_see_log;
+}
+";
+
+/// Handle estável do [`STORAGE_LIMIT_SHADER_SOURCE`] (registrado pelo `PrismMaterialPlugin`).
+pub fn storage_limit_shader() -> bevy::prelude::Handle<bevy::prelude::Shader> {
+    bevy::prelude::Handle::Uuid(
+        bevy::asset::uuid::Uuid::from_u128(0x5052_4953_4d5f_5235_0000_0000_0000_0001),
+        std::marker::PhantomData,
+    )
+}
+
+static STORAGE_LIMIT_REPORTS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Mensagens dos pipelines de surface material recusados por passar do limite de storage
+/// buffers por estágio (uma por material/estágio/conjunto de bindings), na ordem em que
+/// apareceram. Também saem no log.
+pub fn storage_limit_reports() -> Vec<String> {
+    STORAGE_LIMIT_REPORTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
+/// R5 (prism-aov.28): soma os storage buffers visíveis no vertex e no fragment de `descriptor`
+/// (grupos do Bevy + o do material: `#[storage]`, instâncias e globals) e compara com
+/// [`prism_gpu::capabilities::storage_buffer_limit`]. Acima do limite, registra a lista (log +
+/// [`storage_limit_reports`]) e troca os shaders pelo [`storage_limit_shader`], para o pipeline
+/// falhar no `PipelineCache` em vez de no wgpu. Chamado pelo `specialize` gerado, depois de
+/// [`specialize_surface_material`].
+pub fn check_storage_buffer_limit<M: crate::material::SurfaceMaterial>(
+    descriptor: &mut RenderPipelineDescriptor,
+) {
+    let Some(limit) = prism_gpu::capabilities::storage_buffer_limit() else {
+        return;
+    };
+    let (vertex, fragment) = prism_bevy_compat::material::storage_buffers_per_stage(descriptor);
+    let mut names: Vec<(u32, String)> = M::bindings()
+        .into_iter()
+        .filter(|b| b.kind == crate::material::MaterialBindingKind::StorageRead)
+        .map(|b| (b.binding, b.name))
+        .collect();
+    names.extend(M::globals().into_iter().enumerate().map(|(i, g)| {
+        (
+            crate::GLOBALS_FIRST_BINDING + i as u32,
+            format!("globals {g}"),
+        )
+    }));
+    let describe = |list: &[prism_bevy_compat::material::LayoutStorageBuffer]| -> Vec<String> {
+        let mut out = Vec::new();
+        for b in list {
+            let what = if b.group == crate::MATERIAL_BIND_GROUP {
+                match names.iter().find(|(n, _)| *n == b.binding) {
+                    Some((_, name)) => format!("`{name}` (material `{}`)", M::NAME),
+                    None => format!("material `{}`", M::NAME),
+                }
+            } else {
+                format!("Bevy (`{}`)", b.layout)
+            };
+            for _ in 0..b.count {
+                out.push(format!(
+                    "@group({}) @binding({}): {what}",
+                    b.group, b.binding
+                ));
+            }
+        }
+        out
+    };
+    let mut exceeded = false;
+    for (stage, list) in [("vertex", &vertex), ("fragment", &fragment)] {
+        let lines = describe(list);
+        let pass = if has_def(&descriptor.vertex.shader_defs, "PREPASS_PIPELINE") {
+            "prepass/sombra/deferred"
+        } else {
+            "main pass"
+        };
+        if let Some(msg) = prism_gpu::capabilities::storage_buffer_limit_message(
+            &format!("surface material `{}` ({pass})", M::NAME),
+            stage,
+            &lines,
+            limit,
+        ) {
+            exceeded = true;
+            let mut reports = STORAGE_LIMIT_REPORTS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !reports.contains(&msg) {
+                bevy::log::error!("error[prism::binding]: {msg}");
+                reports.push(msg);
+            }
+        }
+    }
+    if exceeded {
+        let shader = storage_limit_shader();
+        descriptor.vertex.shader = shader.clone();
+        descriptor.vertex.entry_point = Some("vertex".into());
+        // `vertex.buffers` fica: o `SpecializedMeshPipelines` do Bevy indexa `buffers[0]`.
+        if let Some(f) = descriptor.fragment.as_mut() {
+            f.shader = shader;
+            f.entry_point = Some("fragment".into());
+        }
+        // Os bind group layouts são criados antes da compilação: sem eles, nada chega ao wgpu.
+        descriptor.layout.clear();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

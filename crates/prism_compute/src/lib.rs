@@ -61,6 +61,7 @@
 // Como no `prism_shader`: `ShaderDiagnostic` é o tipo de erro do contrato; caminhos frios.
 #![allow(clippy::result_large_err)]
 
+pub mod activity;
 mod commands;
 mod double;
 mod dynamic;
@@ -102,8 +103,8 @@ pub use job::{
 pub use kernel::{
     Access, KERNEL_BIND_GROUP, Kernel, KernelBinding, KernelBindingKind, KernelImage,
     KernelResource, VIEW_BIND_GROUP, ValidatedVariant, ViewBinding, ViewResource,
-    bind_group_layout, generate_module_source, kernel_accesses, parse_storage_format,
-    storage_format_name, validate_kernel, view_bind_group_layout,
+    bind_group_layout, check_storage_buffer_limit, generate_module_source, kernel_accesses,
+    parse_storage_format, storage_format_name, validate_kernel, view_bind_group_layout,
 };
 pub use plugin::{KernelAppExt, PrismComputePlugin, PrismComputeSystems};
 pub use prism_graph::{

@@ -2,6 +2,42 @@
 
 Todas as mudanças relevantes do Prism. O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/), e o projeto usa [versionamento semântico](https://semver.org/lang/pt-BR/). Antes da 1.0, mudanças incompatíveis podem acontecer em versões menores.
 
+## [0.3.1] — Fase 3: fechamento
+
+Patch que fecha as pendências pequenas da Fase 3 (marco prism-aov.33). Desvios e números em [`docs/fase-3-design.md`](docs/fase-3-design.md) ("Desvios (v0.3.1)").
+
+### Adicionado
+
+- **`#[storage_texture(read, format = "..")]` em surface materials** (`GpuTexture` ou `Handle<Image>`, `dim = "2d" | "3d"`): `texture_storage_*<formato, read>` no módulo gerado, lida com `textureLoad`; uma `GpuTexture` escrita por kernel é lida no mesmo frame (o material é consumidor no grafo). `MaterialBindingKind::StorageTexture` é uma variante nova.
+- **Validação do módulo do usuário contra o layout gerado:** bindings escritos à mão com grupo, número, tipo de recurso, tipo WGSL, acesso ou nome diferentes, `import bevy_prism::globals::x` sem `globals(X)` e itens inexistentes de `prism_generated::<nome>` viram `ShaderDiagnostic` (`prism::binding`) com arquivo:linha, no log, em `SurfaceDiagnostics` e como `ShaderError` (`prism_material::codegen::validate`). `SurfaceMaterial::globals()` novo.
+- **Limite de storage buffers por estágio (R5):** kernels (tipados e `ComputeJob`) e surface materials acima do `max_storage_buffers_per_shader_stage` falham com a lista dos bindings (os do Bevy e os do material, pelo nome), sem chegar ao wgpu. `prism_gpu::capabilities::{storage_buffer_limit, set_storage_buffer_limit_override, WEBGPU_MAX_STORAGE_BUFFERS_PER_STAGE}` (para validar no desktop o limite da web); `prism_compute::check_storage_buffer_limit`; `prism_material::specialize::{check_storage_buffer_limit, storage_limit_reports}`.
+- **Palavras reservadas do WGSL/WESL** como nomes de campo (`GpuType`, `gpu_type`, `Kernel`, `MaterialGlobals`, `SurfaceMaterial`) ou de kernel/material/globals são erro de compilação, com a sugestão de renomear.
+- **`prism_test`:** `PreviewSettings::transmission` (`ScreenSpaceTransmission` na câmera).
+- **Exemplos:** `PRISM_SCALE_FACTOR` no `PrismExamplePlugin` (e o tamanho real da janela na saída); modo `nocompute` e `PRISM_BENCH_ROUNDS` no `bench_raw_vs_prism`.
+- **Testes:** transmissão com `ScreenSpaceTransmission` e clearcoat no deferred contra o `StandardMaterial` (0/255), `#[storage_texture]` no mesmo frame, validação do módulo do usuário e R5 (material e kernel).
+
+### Mudado
+
+- **Os sistemas-base do `prism_compute` só rodam com trabalho** (jobs vivos, comandos de `GpuCommands`, sistemas de render do Prism habilitados), mais 8 frames de graça (`prism_compute::activity`). O custo do compute sem jobs caiu de ≈ 0,06 para ≈ 0,01 ms por frame ([`docs/perf/overhead.md`](docs/perf/overhead.md)); com jobs, nada muda.
+- `#[instance]`: os campos do material não geram mais o aviso `field never read` num binário que não chama `default_instance()`. O exemplo `rock` cria o componente por literal.
+- O `track_subgroups` do `prism_std` só roda quando o `GpuCapabilities` muda.
+
+### Corrigido
+
+- Nomes reservados que só quebrariam em runtime: o campo `target` num teste de CPU do `prism_compute` e na doc do `Kernel`, e o kernel `Pass` na doc do `GpuAlgorithm`.
+
+### Documentação
+
+- wgsl-analyzer **verificado** (servidor 0.11.538) com os módulos gerados: go to definition, autocomplete de membro e diagnósticos; setup e limitações em [`docs/guia/editor-wgsl-analyzer.md`](docs/guia/editor-wgsl-analyzer.md).
+- `grass` medido a 1× e 2× ([`docs/perf/grass.md`](docs/perf/grass.md)): ≈ 160–166 fps a 1280×720 px e ≈ 122 fps a 2560×1440 px (M4 Pro).
+- Guia de materiais: `#[storage_texture]`, limite de storage buffers, validação.
+
+### Limitações conhecidas
+
+- O custo residual do compute sem jobs (≈ 0,01–0,015 ms) fica no limite do critério (≤ 0,01 ms): os sistemas continuam no schedule.
+- R5 não conta storage textures nem uniform buffers por estágio.
+- O wgsl-analyzer não completa itens depois de `modulo::` nem mostra hover; só o servidor foi verificado (não a extensão do VS Code).
+
 ## [0.3.0] — Fase 3: Surface materials
 
 Surface materials contra o **Bevy 0.20.1**: você escreve `fn surface(in) -> Surface` (e, se quiser, `fn vertex`) em WESL, e o Prism gera forward, deferred, prepass, sombras e OIT sobre o contrato estável `bevy_prism::surface@1`. Desenho, API e desvios de cada leva em [`docs/fase-3-design.md`](docs/fase-3-design.md). Guia novo em [`docs/guia/materiais.md`](docs/guia/materiais.md). Exemplos de aceitação: `rock`, `water` e `grass` (1M lâminas).

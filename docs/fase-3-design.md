@@ -910,3 +910,70 @@ Feito em 2026-11-25: prism-aov.18 (`rock`), prism-aov.17 (`grass`), prism-aov.19
 - medição do `grass` com escala 1×;
 - `bevy_prism::scene` completo (prism-0cz.3);
 - os itens das levas anteriores (`#[storage_texture]` em materiais, validação por reflection, R5, anisotropia com `pbr_anisotropy_texture`, clearcoat no deferred).
+
+## Desvios (v0.3.1)
+
+Feito em 2026-11-25, marco de patch prism-aov.33: prism-aov.25, .27, .28, .29, .30, .31, .32, prism-3xc.8, prism-3xc.9 e prism-r9i.16. `./scripts/check.sh` verde (testes de GPU sem `SKIP`). Exemplos (release, `PRISM_EXIT_AFTER=300`, um por vez): `boids`, `game_of_life`, `fluid`, `particles`, `instances`, `headless_sum` e `surface_basic` imprimem PASS; `rock`, `grass` e `water` deram FAIL **com a tela do Mac bloqueada** (`CGSSessionScreenIsLocked = true`, display desligado desde as 16:34): toda captura da janela volta preta (o `boids`, que passa, também captura preto; forçar os run conditions do prism-3xc.9 não muda nada). As partes que não dependem de captura passam (no `grass`: contagens visíveis, auditoria do frustum e eco do vento). O `grass` passou com captura às 15:58, antes do bloqueio (mas antes do prism-3xc.9). **Rodar de novo os três com a tela desbloqueada antes da tag.** A tag `v0.3.1` e o commit ficam com o autor.
+
+### Resultados medidos (M4 Pro, Metal)
+
+- **Transmissão com `ScreenSpaceTransmission`** (prism-aov.25, `surface_features.rs::transmission_with_screen_space_matches_standard`): esferas transmissivas na frente de barras coloridas, Prism vs `StandardMaterial` **0/255** (critério ≤ 1/255). Controles: o mesmo Prism sem `ScreenSpaceTransmission` (só o environment map) 16,0 % > 8; `transmission = 0` 17,0 % > 8. `PreviewSettings::transmission` novo no harness. Golden `feature_transmission_screen_space`.
+- **Clearcoat no deferred** (prism-aov.30): Prism deferred vs Standard deferred **0/255** (critério ≤ 1/255); controle (clearcoat 0) 12,0 % > 2. O deferred foi mesmo usado: forward vs deferred do mesmo material dá 3/255 (quantização do G-buffer). Golden `feature_clearcoat_deferred`. Nenhuma limitação do Bevy.
+- **`#[storage_texture]`** (prism-aov.29, `surface_storage_texture.rs`): kernel escreve `GOOD` (estágio inferido) e um job `FrameEnd` estraga com `BAD`; o material lê com `textureLoad` no mesmo frame e dá **0/255** contra o `StandardMaterial` com a cor `GOOD`; `MaterialGraphReport.lagging` vazio. Controle (escritor `AfterMainPass`): 5,3 % > 8. Golden `storage_texture_same_frame`.
+- **Grama a 1×** (prism-aov.32, [`docs/perf/grass.md`](perf/grass.md)): 1280×720 px **160–166 fps** (6,0–6,2 ms); 2560×1440 px 122–123 fps (8,1–8,2 ms); GPU do Prism 0,41 ms. Três execuções intercaladas por escala, load ≈ 6–8.
+- **Custo do compute sem jobs** (prism-3xc.9, [`docs/perf/overhead.md`](perf/overhead.md)): `idle − nocompute` de **+0,059 para +0,011 ms** (5 rodadas intercaladas) e +0,015 ms (9 rodadas, só o binário novo). Com jobs, nada muda (`prism − raw` ≈ +0,075 ms).
+- **R5** (prism-aov.28): o Metal do M4 Pro dá `max_storage_buffers_per_shader_stage = 29`. No main pass do preview, o próprio Bevy usa **4 storage buffers no fragment** (`mesh_view_layout` 8, 9, 10 e `mesh[]`) e **3 no vertex** (`mesh_view_layout` 14, `mesh_layout` 0 e 9); no prepass, 1 no fragment. No limite do WebGPU (8), sobram **4** para um material no fragment do main pass (`#[storage]` + instâncias + globals).
+
+### Validação do módulo do usuário (prism-aov.27)
+
+- **Pela AST do WESL, não pelo naga** (como o `vertex()`/`Varyings`): o módulo do usuário não tem entry point. `prism_material::codegen::validate::validate_user_module` compara as `var`s com `@group/@binding` escritas à mão com o layout gerado (`SurfaceMaterial::bindings()` + `SurfaceMaterial::globals()`, novo): grupo ≠ 3, binding inexistente, tipo de recurso, tipo WGSL (`array<T>`, `texture_<dim>`, `texture_storage_*`), acesso de escrita e nome. Também acusa `import bevy_prism::globals::x` sem `globals(X)` e `<nome>::item` / `prism_generated::<nome>::item` que o módulo gerado não declara (com "você quis dizer").
+- Os diagnósticos (`prism::binding`, `arquivo:linha:coluna` + trecho) saem no log, em `SurfaceDiagnostics` (recurso novo, por material) e como `ShaderError`, quando o módulo carrega ou muda (antes de qualquer pipeline). O pipeline não é bloqueado: o erro do compilador do Bevy continua aparecendo depois.
+- **Não coberto:** campos de structs (`rock::params.campo_errado` só falha no compilador do Bevy) e o tipo do `struct` dentro do uniform (só o nome do tipo é comparado).
+
+### R5: limite de storage buffers (prism-aov.28)
+
+- `prism_gpu::capabilities::storage_buffer_limit()` (o `max_storage_buffers_per_shader_stage` do device, publicado no `finish`/quando o device muda) e `set_storage_buffer_limit_override` (para validar no desktop o limite da web, `WEBGPU_MAX_STORAGE_BUFFERS_PER_STAGE = 8`). É **global ao processo**: o `specialize` do material não tem acesso ao `World`.
+- **Kernels** (tipados e `ComputeJob`): contados na validação da variante; acima do limite, `JobStatus::Error`/`ShaderError` com a lista (`@group @binding `nome`: tipo (arquivo.rs:linha)`), sem chegar ao wgpu. A validação de cada variante é memorizada pela WGSL: mudar o override em runtime não revalida um kernel já validado (o teste usa dois tipos de kernel).
+- **Materiais:** o `specialize` gerado chama `prism_material::specialize::check_storage_buffer_limit::<M>` com o descriptor completo (os 4 grupos, já com o layout do material), conta por estágio (vertex/fragment) e lista os do Bevy e os do material pelo nome. Acima do limite, registra a mensagem (log + `storage_limit_reports()`) e troca os shaders por um que não compila (`prism_storage_buffer_limit_exceeded_see_log`) e esvazia o layout: o `PipelineCache` do Bevy marca o pipeline como erro sem chegar ao wgpu. **Desvio:** o `SpecializedMeshPipelineError` do Bevy 0.20.1 só tem a variante `MissingVertexAttribute` (campos privados), então o `specialize` não consegue devolver um erro próprio. O `vertex.buffers` não pode ficar vazio (o `SpecializedMeshPipelines` indexa `buffers[0]`; pânico verificado).
+- **Não contado:** o limite de storage **textures** por estágio (4 no WebGPU), que agora também se aplica a `#[storage_texture]`.
+
+### `#[storage_texture]` (prism-aov.29)
+
+- `#[storage_texture(read, format = "rgba8unorm")]` (+ `dim = "3d"`) sobre `GpuTexture` ou `Handle<Image>`: `var <campo>: texture_storage_<dim><formato, read>` no módulo gerado (`MaterialBindingKind::StorageTexture`, variante nova), visível no vertex e no fragment, lida com `textureLoad`. `GpuTexture` vira consumidor no grafo (como o `#[texture]`). Escrita (`write`/`read_write`) é erro de compilação. O formato precisa de suporte a storage só leitura (o wgpu valida `STORAGE_READ_ONLY` no layout).
+- **Achado no teste:** o controle com o escritor em `AfterMainPass` só difere sem a sombra da luz pontual: as views auxiliares dela rodam antes da câmera e executam os jobs sem `#[view]` dos estágios por view (já registrado na leva 2–3). O teste desliga essa sombra.
+
+### Palavras reservadas (prism-3xc.8)
+
+- `prism_macros::wgsl_names`: as listas de palavras-chave e reservadas do WGSL (as mesmas do `naga` e do `wgsl-parse`, que inclui as do WESL) mais `__` no começo. Verificados: campos de `GpuType`/`gpu_type`, de `Kernel` (exceto `#[variant]`, que vira def em maiúsculas), de `MaterialGlobals` e de `SurfaceMaterial` (exceto `#[variant]`/`#[blend]`), e os nomes de kernel, globals e material. Mensagem: "o campo `active` vai para o shader, mas é uma palavra reservada do WGSL/WESL; renomeie (por exemplo, `active_` ou `is_active`)". `compile_fail` doctest em `prism_gpu`.
+- **Achados ao ligar a verificação:** três usos que só quebrariam em runtime, nenhum num caminho testado na GPU: o campo `target` em `prism_compute/tests/kernel_cpu.rs` (teste só de CPU) e nos exemplos `no_run` da doc do `Kernel`, e o kernel `Pass` (módulo `prism_generated::pass`) no exemplo do `GpuAlgorithm`. Renomeados.
+
+### `#[instance]` sem aviso (prism-aov.31)
+
+- O `__prism_bindings` gerado (sempre alcançável pelo `AsBindGroup`) lê os campos `#[instance]` (`let _ = &self.campo;`). O `rock` cria o componente por literal (`RockInstance { wetness: 0.0 }`), sem `default_instance()`, e compila sem avisos (release e clippy `-D warnings`). Linha do troubleshooting do guia removida.
+
+### Sistemas-base só com trabalho (prism-3xc.9)
+
+- `prism_compute::activity` (`ComputeActivity`, `compute_active`, `render_compute_active`, `GRACE_FRAMES = 8`). A contagem de jobs reaproveita os observers `Add`/`Remove` do registro de kernels; o estado é um `Arc` partilhado com o render world, e a janela de graça usa o `FrameCount` do Bevy (sem ele, tudo roda sempre).
+- **Critério no limite:** ver os números acima e a "leitura honesta" em `docs/perf/overhead.md`. O resto é a contabilidade do executor para os sistemas pulados (que continuam no schedule) e os sistemas de asset do `KernelAsset` (≈ 0,002 ms).
+- O exemplo `bench_raw_vs_prism` ganhou o modo `nocompute` e `PRISM_BENCH_ROUNDS`.
+
+### wgsl-analyzer (prism-r9i.16)
+
+- Verificado com o servidor `wgsl-analyzer 0.11.538-standalone` (binário da release `2026-11-02`), por um cliente LSP em script, contra o espelho real em `target/prism/wesl` (`docs/guia/editor-wgsl-analyzer.md`): go to definition (material → `prism_generated/rock.wesl`, biblioteca → `bevy_prism/uv.wesl`, kernel → `prism_generated/boids.wesl` e `boids/types.wesl`), autocomplete de membro (`rock::params.` → os 6 campos), diagnóstico de item inexistente, nenhum diagnóstico falso (o `constants::` dos módulos gerados não precisa de stub).
+- **Não verificado:** a extensão do VS Code (só o servidor), outros editores. **Limitações do analyzer:** o autocomplete depois de `rock::` não lista os itens do módulo; hover vazio.
+
+### Infra
+
+- `PrismExamplePlugin`: `PRISM_SCALE_FACTOR=f` fixa a escala da janela, e a saída imprime o tamanho lógico/físico da janela.
+- **Armadilha de medição:** rodar `target/release/examples/<x>` direto (fora do `cargo run`) não acha os assets sem `BEVY_ASSET_ROOT=crates/bevy_prism`. O `grass` dá FAIL e o modo `prism` do benchmark não despacha nada (sem erro visível no `RESULT`).
+
+### Pendências novas (para beads)
+
+1. Custo residual do compute sem jobs (≈ 0,01–0,015 ms): tirar os sistemas-base do schedule quando não há jobs (schedule próprio rodado por um sistema), sem quebrar os conjuntos públicos.
+2. R5 para storage **textures** (4 por estágio no WebGPU) e para uniform buffers, no mesmo `check_storage_buffer_limit`.
+3. R5 com mais views/variantes: OIT e outras features do Bevy acrescentam storage buffers no fragment; contar no `specialize` já cobre, mas não há teste com OIT.
+4. Validação do módulo do usuário: campos de structs (`rock::params.campo`) e tipos dos structs dos uniforms.
+5. Jobs sem `#[view]` em estágios por view (`AfterMainPass`, ...) também rodam nas views auxiliares das luzes pontuais/spot, antes da câmera (leva 2–3; reencontrado no teste do `#[storage_texture]`): documentar no guia de compute ou oferecer uma opção para rodar só nas câmeras, se ainda não houver bead.
+6. `bench_raw_vs_prism`/`grass` rodados como binário: falhar com mensagem clara quando o shader não carrega (hoje o `prism` do benchmark mede um frame sem dispatch).
+7. Exemplos com captura da janela (`rock`, `grass`, `water`): com a tela bloqueada as capturas voltam pretas e o exemplo dá FAIL com números zerados; detectar captura toda preta e dizer "captura indisponível" em vez de FAIL silencioso.
+8. wgsl-analyzer: checar a extensão do VS Code e acompanhar o autocomplete de caminho (`rock::`) e o hover nas próximas versões.

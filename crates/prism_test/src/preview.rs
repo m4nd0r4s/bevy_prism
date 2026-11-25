@@ -20,7 +20,9 @@ use bevy::core_pipeline::prepass::{
 };
 use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
 use bevy::image::ImageSampler;
-use bevy::pbr::{DefaultOpaqueRendererMethod, ScreenSpaceAmbientOcclusion};
+use bevy::pbr::{
+    DefaultOpaqueRendererMethod, ScreenSpaceAmbientOcclusion, ScreenSpaceTransmission,
+};
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use prism_bevy_compat::render::render_resource::CachedPipelineState;
@@ -105,6 +107,9 @@ pub struct PreviewSettings {
     pub deferred: bool,
     /// `OrderIndependentTransparencySettings` na câmera (exige `Msaa::Off`).
     pub oit: bool,
+    /// `ScreenSpaceTransmission` na câmera: a transmissão especular refrata a cena (sem ele, só
+    /// o environment map).
+    pub transmission: bool,
     /// Tonemapping (padrão `None`, para a comparação não depender das LUTs).
     pub tonemapping: Tonemapping,
     /// Frames extras depois de os pipelines estarem prontos (sombras e SSAO estáveis).
@@ -119,6 +124,7 @@ impl Default for PreviewSettings {
             prepass: PrepassSet::NONE,
             deferred: false,
             oit: false,
+            transmission: false,
             tonemapping: Tonemapping::None,
             frames: 3,
         }
@@ -334,6 +340,9 @@ impl GpuTestContext {
         }
         if settings.oit {
             cam.insert(OrderIndependentTransparencySettings::default());
+        }
+        if settings.transmission {
+            cam.insert(ScreenSpaceTransmission::default());
         }
 
         let anchors = PreviewAnchors {

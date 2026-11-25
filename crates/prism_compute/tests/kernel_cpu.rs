@@ -49,7 +49,7 @@ pub struct SimulateBoids {
     #[uniform]
     params: Params,
     #[storage_texture(write, format = "rgba32float")]
-    target: GpuTexture,
+    canvas: GpuTexture,
     #[texture(sampler)]
     flow: Handle<Image>,
     #[storage(read)]
@@ -67,7 +67,7 @@ fn kernel() -> SimulateBoids {
         boids: GpuBuffer::from_handle(Handle::default()),
         count: GpuBuffer::from_handle(Handle::default()),
         params: Params::new(0.016, 7),
-        target: GpuTexture(Handle::default()),
+        canvas: GpuTexture(Handle::default()),
         flow: Handle::default(),
         colors: GpuBuffer::from_handle(Handle::default()),
         use_obstacles: true,
@@ -112,7 +112,7 @@ fn bindings_and_resources() {
             ("boids", 0),
             ("count", 1),
             ("params", 2),
-            ("target", 3),
+            ("canvas", 3),
             ("flow", 4),
             ("flow_sampler", 5),
             ("colors", 6)
@@ -144,7 +144,7 @@ fn generated_module_text() {
 @group(0) @binding(0) var<storage, read_write> boids: array<Boid>;
 @group(0) @binding(1) var<storage, read_write> count: array<atomic<u32>>;
 @group(0) @binding(2) var<uniform> params: Params;
-@group(0) @binding(3) var target: texture_storage_2d<rgba32float, write>;
+@group(0) @binding(3) var canvas: texture_storage_2d<rgba32float, write>;
 @group(0) @binding(4) var flow: texture_2d<f32>;
 @group(0) @binding(5) var flow_sampler: sampler;
 @group(0) @binding(6) var<storage, read> colors: array<vec4<f32>>;

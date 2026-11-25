@@ -76,6 +76,25 @@
 //! struct S { x: f64 }
 //! ```
 //!
+//! Nomes de campo que são palavras reservadas do WGSL/WESL (`active`, `patch`, `filter`,
+//! `loop`, ...) são erro de compilação, com a sugestão de renomear (por exemplo, `active_` ou
+//! `is_active`); sem isso o shader só quebraria em runtime. O mesmo vale para os campos de
+//! `#[derive(Kernel)]`, `#[derive(MaterialGlobals)]` e `#[derive(SurfaceMaterial)]`:
+//!
+//! ```compile_fail
+//! #[prism_gpu::gpu_type(auto_pad)]
+//! #[derive(Clone, Copy)]
+//! struct Cell { active: u32, density: f32 }
+//! // error: o campo `active` vai para o shader, mas é uma palavra reservada do WGSL/WESL;
+//! //        renomeie (por exemplo, `active_` ou `is_active`)
+//! ```
+//!
+//! ```
+//! #[prism_gpu::gpu_type(auto_pad)]
+//! #[derive(Clone, Copy)]
+//! struct Cell { is_active: u32, density: f32 }
+//! ```
+//!
 //! # Uniforms (`AsBindGroup`)
 //!
 //! O derive gera também `encase::ShaderType`/`ShaderSize`/`WriteInto`/`ReadFrom`/`CreateFrom`

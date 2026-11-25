@@ -774,6 +774,14 @@ pub fn resolve_compute_job(
         resources.push(res);
     }
 
+    // R5: limite de storage buffers por estágio (prism-aov.28).
+    if let Some(limit) = prism_gpu::capabilities::storage_buffer_limit() {
+        crate::kernel::check_storage_buffer_limit(
+            &format!("ComputeJob {job_name}"),
+            &bindings,
+            limit,
+        )?;
+    }
     let workgroup_size = entry_info
         .resolve_workgroup_size(&constants, &refl.overrides)
         .map_err(err)?;
