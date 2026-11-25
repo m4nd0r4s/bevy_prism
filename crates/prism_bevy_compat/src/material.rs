@@ -36,6 +36,13 @@ pub const COMPAT_MODULE: &str = "bevy_prism::compat";
 /// Fonte WESL de `bevy_prism::compat` (mapeamento `Surface` → `PbrInput`).
 pub const COMPAT_WESL: &str = include_str!("wesl/compat.wesl");
 
+/// Caminho WESL do módulo `bevy_prism::scene` (parte mínima: profundidade da cena).
+pub const SCENE_MODULE: &str = "bevy_prism::scene";
+
+/// Fonte WESL de `bevy_prism::scene` (`scene_depth_linear`, `fragment_depth_linear`,
+/// `has_scene_depth`; usa a depth do prepass do Bevy).
+pub const SCENE_WESL: &str = include_str!("wesl/scene.wesl");
+
 /// Templates por pass (texto com marcadores; ver `prism_material::codegen`).
 ///
 /// Marcadores: `{{MATERIAL_NAME}}`, `{{USER_MODULE}}` (caminho WESL do módulo do usuário, por

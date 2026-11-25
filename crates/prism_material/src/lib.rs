@@ -47,8 +47,9 @@ pub const MATERIAL_BIND_GROUP: u32 = 3;
 /// Primeiro `@binding` dos globals no grupo do material (§4.2: 110–125).
 pub const GLOBALS_FIRST_BINDING: u32 = 110;
 
-/// Plugin dos surface materials: registra os módulos WESL `bevy_prism::surface` (contrato) e
-/// `bevy_prism::compat` (mapeamento para o PBR do Bevy) e a detecção do hook `vertex()`.
+/// Plugin dos surface materials: registra os módulos WESL `bevy_prism::surface` (contrato),
+/// `bevy_prism::compat` (mapeamento para o PBR do Bevy), `bevy_prism::scene` (profundidade da
+/// cena, parte mínima) e a detecção do hook `vertex()`.
 /// Adicione depois dos `DefaultPlugins`.
 pub struct PrismMaterialPlugin;
 
@@ -59,6 +60,10 @@ impl Plugin for PrismMaterialPlugin {
             app.register_wesl_module(
                 prism_bevy_compat::material::COMPAT_MODULE,
                 prism_bevy_compat::material::COMPAT_WESL,
+            )
+            .register_wesl_module(
+                prism_bevy_compat::material::SCENE_MODULE,
+                prism_bevy_compat::material::SCENE_WESL,
             )
             .init_resource::<plugin::SurfaceHooks>()
             .add_systems(PostUpdate, plugin::sync_vertex_hooks);

@@ -29,6 +29,9 @@
 //!     .add_systems(Update, verify)
 //!     .run();
 //! ```
+//!
+//! Para verificações por pixel, [`ExampleCaptures`] guarda capturas da janela principal pedidas
+//! com [`ExampleCaptures::request`], e [`mean_color`] faz a média de uma região.
 
 use std::path::PathBuf;
 
@@ -53,6 +56,82 @@ impl ExampleCheck {
     pub fn verdict(&self) -> Option<(bool, &str)> {
         self.verdict.as_ref().map(|(ok, d)| (*ok, d.as_str()))
     }
+}
+
+/// Capturas da janela principal, por nome, para verificações por pixel nos exemplos.
+///
+/// ```no_run
+/// # use bevy::prelude::*;
+/// # use bevy_prism::example::{ExampleCaptures, mean_color};
+/// fn probe(mut commands: Commands, mut caps: ResMut<ExampleCaptures>, mut frame: Local<u32>) {
+///     *frame += 1;
+///     if *frame == 60 {
+///         caps.request(&mut commands, "antes");
+///     }
+///     if let Some(img) = caps.get("antes") {
+///         let c = mean_color(img, Vec2::new(100.0, 80.0), 6.0);
+///         # let _ = c;
+///     }
+/// }
+/// ```
+#[derive(Resource, Debug, Default)]
+pub struct ExampleCaptures {
+    images: std::collections::HashMap<String, Image>,
+}
+
+impl ExampleCaptures {
+    /// Pede uma captura da janela principal neste frame; fica disponível em
+    /// [`get`](Self::get) alguns frames depois. Pedir de novo o mesmo nome substitui a anterior.
+    pub fn request(&mut self, commands: &mut Commands, name: impl Into<String>) {
+        let name = name.into();
+        self.images.remove(&name);
+        commands.spawn(Screenshot::primary_window()).observe(
+            move |ev: On<ScreenshotCaptured>, mut caps: ResMut<ExampleCaptures>| {
+                caps.images.insert(name.clone(), ev.image.clone());
+            },
+        );
+    }
+
+    /// A captura `name`, se já chegou.
+    pub fn get(&self, name: &str) -> Option<&Image> {
+        self.images.get(name)
+    }
+}
+
+/// Cor média (linear) dos pixels de `image` num disco de raio `radius` em torno de `center`
+/// (coordenadas em pixels da imagem; fora da imagem é ignorado). Preto se o disco cair fora.
+pub fn mean_color(image: &Image, center: Vec2, radius: f32) -> LinearRgba {
+    let (w, h) = (image.width() as i32, image.height() as i32);
+    let r = radius.max(0.5);
+    let (mut sum, mut n) = (Vec3::ZERO, 0u32);
+    for y in (center.y - r).floor() as i32..=(center.y + r).ceil() as i32 {
+        for x in (center.x - r).floor() as i32..=(center.x + r).ceil() as i32 {
+            if x < 0 || y < 0 || x >= w || y >= h {
+                continue;
+            }
+            if Vec2::new(x as f32, y as f32).distance(center) > r {
+                continue;
+            }
+            if let Ok(c) = image.get_color_at(x as u32, y as u32) {
+                let c = c.to_linear();
+                sum += Vec3::new(c.red, c.green, c.blue);
+                n += 1;
+            }
+        }
+    }
+    let m = if n == 0 { Vec3::ZERO } else { sum / n as f32 };
+    LinearRgba::rgb(m.x, m.y, m.z)
+}
+
+/// Converte um ponto do mundo para pixels de uma captura da janela (`None` se atrás da câmera).
+pub fn world_to_capture(
+    camera: (&Camera, &GlobalTransform),
+    window: &Window,
+    image: &Image,
+    world: Vec3,
+) -> Option<Vec2> {
+    let p = camera.0.world_to_viewport(camera.1, world).ok()?;
+    Some(p * image.width() as f32 / window.width().max(1.0))
 }
 
 /// Plugin dos exemplos: saída após N frames com `PASS`/`FAIL`, screenshot e estatísticas de
@@ -94,6 +173,7 @@ fn exit_after_from_env() -> Option<u32> {
 impl Plugin for PrismExamplePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<ExampleCheck>()
+            .init_resource::<ExampleCaptures>()
             .insert_resource(Harness {
                 exit_after: exit_after_from_env(),
                 screenshot: std::env::var_os("PRISM_SCREENSHOT").map(PathBuf::from),

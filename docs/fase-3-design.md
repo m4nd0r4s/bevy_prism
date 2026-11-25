@@ -847,3 +847,66 @@ Feito em 2026-11-25: prism-aov.21 (`GpuInstances` + surface material), prism-qzi
 ### Pendências
 
 prism-aov.22 (prepass/sombras do caminho instanciado), anisotropia com `pbr_anisotropy_texture`, clearcoat no deferred, contagem indireta e escrita direta no slab para o `GpuMesh`, mais os itens das levas anteriores (`#[storage_texture]`, validação por reflection, R5).
+
+## Desvios (Leva 4)
+
+Feito em 2026-11-25: prism-aov.18 (`rock`), prism-aov.17 (`grass`), prism-aov.19 (`water`) e a documentação do marco prism-aov.20 (guia [`docs/guia/materiais.md`](guia/materiais.md), CHANGELOG 0.3.0, README e screenshots `docs/img/fase-3/{rock,grass,water}.jpg`). A tag `v0.3.0` e o commit ficam com o autor. A versão do workspace continua `0.0.0`, como nas Fases 1 e 2 (os marcos anteriores não mudaram o `Cargo.toml`).
+
+### Resultados medidos (M4 Pro, Metal, release)
+
+- **`grass`**: janela 1280×720 lógicos (2560×1440 px, escala 2×; `resizable: false` para o AeroSpace não redimensionar), `PRISM_NO_VSYNC=1`, 900 frames, sem sombra da grama (o caminho instanciado não projeta sombra) e com as sombras do terreno. Resultado: **111,6 e 120,7 fps** de média em duas execuções (8,96 e 8,29 ms; p50 8,19 e 5,91 ms; p95 17,0 e 16,8 ms), com 322–346 mil das 1M lâminas visíveis por frame. GPU do Prism (reset + culling + auditoria, `PRISM_GPU_TIMINGS=1`): 0,56 ms/frame. O critério "1M a 60 fps" foi cumprido nesta configuração. Não foi medido com escala 1× (1280×720 px).
+- **`rock`**, com a câmera e a luz paradas e só a rocha da frente mudando:
+  - musgo (`MOSSY` → material sem musgo): o "verde" do topo cai de +0,051 para +0,037;
+  - umidade (`wetness = 1`): luminância ×0,62;
+  - outra rocha: Δ 0,0000.
+- **`water`**, com a câmera parada:
+  - ondas: a água muda 0,011 entre duas capturas e o céu 0,0000;
+  - depth fade: o verde da água rasa é 0,56 contra 0,21 na funda;
+  - transmissão: a boia vista através da água dá rgb (0,18; 0,10; 0,10), com o vermelho dominante.
+
+### `rock` (prism-aov.18)
+
+- As texturas (albedo, normal map, musgo; 512², ladrilháveis por ruído periódico) são pintadas por um kernel `RunOnce` (o Bevy do workspace não lê PNG/KTX2). O sampler `Repeat` é posto na `Image` logo depois de `storage_texture_2d`, antes da primeira extração.
+- As rochas são icosferas cortadas por planos e deformadas por ruído na CPU, com normais suaves somadas por posição (a icosfera duplica vértices na costura do UV). A cavidade vai na cor do vértice e decide o musgo e a oclusão.
+- Variantes na tela:
+  - `triplanar` (rochas) e UV (chão);
+  - `mossy` ligado e desligado;
+  - `HAS_NORMAL`: o chão não tem normal map.
+- O `Quality` da §4.5 não foi usado.
+- `#[instance] wetness`: as rochas usam `material.default_instance()`. Sem isso, o campo do material dá o aviso `field never read` num binário (o método gerado é `pub`, mas morto), e o clippy com `-D warnings` falha. Não foi mudado no derive; está documentado no guia (troubleshooting).
+- A verificação só roda com `PRISM_EXIT_AFTER`: ela troca o material da rocha da frente por cerca de 2 s.
+
+### `grass` (prism-aov.17)
+
+- Desvios da §4.5:
+  - **Culling.** O kernel testa uma esfera conservadora contra os 5 planos (Z invertido, sem plano distante) extraídos de `view.clip_from_world`. Também rareia as lâminas por distância (14 → 70 m, mantém 12 %, hash estável do índice) e alarga as que ficam (`1/√keep`, até 2,5×).
+  - **Ordem.** Um `CullReset` em `FrameStart` zera o `args[1]` (o `instance_count`) e o contador da auditoria. O culling (`#[view]`) roda em `BeforePrepass`.
+  - **Vento.** A rajada por lâmina é calculada **no kernel** e gravada no campo `Blade.sway` da cópia visível. O `vertex()` lê `sway` e `weather` (direção e tremulação). `Weather` ganhou `time` (o relógio da cena, que a verificação pausa).
+  - **Material.** `prepass = false, shadows = false`: o consumidor do material vai para `AfterPrepass`, depois do culling, sem atraso de um frame (`MaterialGraphReport.lagging` vazio, conferido no PASS).
+- `AuditGrass`, também por câmera e depois do culling, conta as lâminas de `visible[0..count]` fora do frustum (com folga) ou com dados inválidos. Mede 0 em todos os frames. Um bug no seed (palavra reservada `patch` no WESL) foi pego por ela: tudo ficou na origem e a auditoria contou ~1M.
+- Uma câmera só: o `visible`/`args` é partilhado. Com várias câmeras, cada uma precisa do próprio buffer, porque o desenho de uma câmera veria o culling da última.
+- Verificação:
+  - 3 capturas com a câmera parada (vento 0 → 1,2 → 0): a diferença do vento é 0,27; 0 → 0 dá 0,00000;
+  - o eco do vento no kernel é igual a um dos últimos valores que a CPU pôs, em todos os frames;
+  - a contagem visível muda com a câmera.
+
+### `water` (prism-aov.19)
+
+- **`bevy_prism::scene` mínimo** (`prism_bevy_compat/src/wesl/scene.wesl`, registrado pelo `PrismMaterialPlugin`) tem `scene_depth_linear`, `fragment_depth_linear`, `has_scene_depth` e `SCENE_DEPTH_NONE`. Usa `bevy_pbr::prepass::utils::prepass_depth` e `bevy_pbr::render::view_transformations::depth_ndc_to_view_z`, só com `DEPTH_PREPASS && !PREPASS_PIPELINE && !MULTISAMPLED`; sem isso, devolve `SCENE_DEPTH_NONE`. Não há teste de GPU dedicado: o PASS do `water` (depth fade) é a verificação.
+- **Achado:** a transmissão especular **com a cena** exige `ScreenSpaceTransmission` na câmera. No Bevy 0.20.1 é um componente opcional, e sem ele só o environment map é refratado (a água saía preta). O teste `transmission_matches_standard` (leva 3) compara Prism e Standard **sem** esse componente, então cobre só o caminho do environment map. Os dois lados são iguais bit a bit, mas a refração da cena não foi testada ali. Fica documentado (CHANGELOG, guia); um diferencial com `ScreenSpaceTransmission` fica como pendência.
+- O `thickness` não muda a imagem de forma visível nesta cena. A água rasa fica clara e leitosa sobre a areia porque, sem environment map, o reflexo especular do `GlobalAmbientLight` é branco. O material atenua isso com `occlusion = 0,35` (fora da espuma) e `reflectance = 0,35` (F0 ≈ 0,02).
+- Ondas: três senoides direcionais com normal analítica (não Gerstner). As ondulações finas são o gradiente de `fbm2` + `simplex2` no fragment, sem textura.
+
+### Infra
+
+- `bevy_prism::example`: `ExampleCaptures` (capturas nomeadas da janela por `Screenshot`), `mean_color` e `world_to_capture`.
+- Nenhum bug de infra foi corrigido nesta leva. A ausência do `ScreenSpaceTransmission` está descrita acima.
+
+### Pendências
+
+- prism-aov.22 (sombras/prepass das instâncias);
+- diferencial de transmissão com `ScreenSpaceTransmission`;
+- grama com várias câmeras (um buffer por view);
+- medição do `grass` com escala 1×;
+- `bevy_prism::scene` completo (prism-0cz.3);
+- os itens das levas anteriores (`#[storage_texture]` em materiais, validação por reflection, R5, anisotropia com `pbr_anisotropy_texture`, clearcoat no deferred).

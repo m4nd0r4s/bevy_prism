@@ -2,10 +2,11 @@
 
 Materiais e compute shaders de primeira classe para o **Bevy 0.20**. O objetivo é que sejam tão fáceis de usar quanto no Godot ou no Unity, e tão poderosos quanto no Unreal.
 
-> **Fase 2 concluída** (compute completo, v0.2.0) contra o Bevy 0.20.1: grafo de dependências da GPU, `GpuCommands`, sequências com ping-pong, kernels por câmera, desenho instanciado, `prism_std`, recovery e `prism_test`. Próximo passo: Fase 3 (surface materials). Ver o [CHANGELOG](CHANGELOG.md).
+> **Fase 3 concluída** (surface materials, v0.3.0) contra o Bevy 0.20.1: `#[derive(SurfaceMaterial)]` sobre o contrato `surface@1` (forward, deferred, prepass, sombras e OIT gerados), `vertex()` com `Varyings`, variantes, parâmetros por instância, `MaterialGlobals`, biblioteca WESL, materiais lendo compute e `GpuInstances` com surface materials (1M lâminas de grama). Próximo passo: Fase 4 (assets e ferramentas). Ver o [CHANGELOG](CHANGELOG.md).
 
 - **Proposta completa:** [docs/proposta.md](docs/proposta.md)
-- **Guias:** [primeiro kernel, do zero aos boids](docs/guia/primeiro-kernel.md) · [compute avançado (grafo, comandos, sequências, views, instâncias, prism_std, recovery, testes)](docs/guia/compute-avancado.md) · [editor (wgsl-analyzer)](docs/guia/editor-wgsl-analyzer.md)
+- **Guias:** [primeiro kernel, do zero aos boids](docs/guia/primeiro-kernel.md) · [surface materials, do primeiro `surface()` à grama](docs/guia/materiais.md) · [compute avançado (grafo, comandos, sequências, views, instâncias, prism_std, recovery, testes)](docs/guia/compute-avancado.md) · [editor (wgsl-analyzer)](docs/guia/editor-wgsl-analyzer.md)
+- **Fase 3 (surface materials):** [docs/fase-3-design.md](docs/fase-3-design.md) · contrato em [docs/surface-contract.md](docs/surface-contract.md)
 - **Fase 2 (compute completo):** [docs/fase-2-design.md](docs/fase-2-design.md) · desempenho: [prism_std](docs/perf/prism_std.md), [custo de CPU contra código à mão](docs/perf/overhead.md)
 - **Fase 1 (compute MVP):** [docs/fase-1-design.md](docs/fase-1-design.md) · desempenho do readback em [docs/perf/readback.md](docs/perf/readback.md)
 - **Fase 0 (viabilidade, concluída):** [docs/fase-0.md](docs/fase-0.md) · decisões em [docs/decisoes.md](docs/decisoes.md) · spikes em `spikes/`
@@ -90,6 +91,10 @@ O passo a passo completo está no [guia](docs/guia/primeiro-kernel.md). Exemplos
 | `instances` | 100k cubos animados por kernel, `GpuInstances` | `cargo run -p bevy_prism --example instances` |
 | `fluid` | fluido 2D 512² numa `ComputeSequence` (≈ 50 dispatches, `DoubleBuffer`/`DoubleTexture`, multigrid), mouse | `cargo run --release -p bevy_prism --example fluid` |
 | `particles` | 1M partículas: colisão com a depth (`#[view(depth)]`), `Compact` + `RadixSort` de trás para frente, `GpuInstances` indireto com mistura alfa | `cargo run --release -p bevy_prism --example particles` |
+| `surface_basic` | um surface material derivado: `#[param]`, `#[texture]` pintada por kernel, `#[variant]` | `cargo run --release -p bevy_prism --example surface_basic` |
+| `rock` | rochas com musgo: triplanar, musgo como `#[variant]`, umidade por `#[instance]` (frente de chuva) | `cargo run --release -p bevy_prism --example rock` |
+| `water` | água: ondas no `vertex()`, transmissão, depth fade (`bevy_prism::scene`), espuma | `cargo run --release -p bevy_prism --example water` |
+| `grass` | 1M lâminas: culling por câmera num kernel → `GpuInstances` indireto + `InstancedMaterial`, vento por `MaterialGlobals` | `cargo run --release -p bevy_prism --example grass` |
 | `headless_sum` | 100M números somados sem janela (`PrismHeadlessPlugin`) | `cargo run --release -p bevy_prism --example headless_sum` |
 | `std_bench` | tempos de GPU do `prism_std` | `cargo run --release -p bevy_prism --example std_bench` |
 | `readback_bench` | custo do readback | `PRISM_NO_VSYNC=1 PRISM_EXIT_AFTER=2000 cargo run --release -p bevy_prism --example readback_bench` |
@@ -110,6 +115,12 @@ PRISM_GPU_TIMINGS=1 PRISM_SCREENSHOT=shot.png PRISM_EXIT_AFTER=300 cargo run --r
 |---|---|
 | ![fluid](docs/img/fase-2/fluid.jpg) | ![particles](docs/img/fase-2/particles.jpg) |
 
+![grass](docs/img/fase-3/grass.jpg)
+
+| `rock` | `water` |
+|---|---|
+| ![rock](docs/img/fase-3/rock.jpg) | ![water](docs/img/fase-3/water.jpg) |
+
 ## Ideias centrais
 
 1. **Uma única fonte de verdade:** os tipos Rust (`#[derive(GpuType)]`) geram módulos WESL, e a reflection do shader gera os layouts.
@@ -125,7 +136,7 @@ PRISM_GPU_TIMINGS=1 PRISM_SCREENSHOT=shot.png PRISM_EXIT_AFTER=300 cargo run --r
 | 0 | Spikes de viabilidade contra o Bevy 0.20 |
 | 1 | Compute MVP ✅ (v0.1.0) |
 | 2 | Compute completo ✅ (v0.2.0) |
-| 3 | Surface materials |
+| 3 | Surface materials ✅ (v0.3.0) |
 | 4 | Assets e ferramentas |
 | 5 | Expansão (custom lighting, post, 2D, VFX) |
 | 6 | Shader graph |

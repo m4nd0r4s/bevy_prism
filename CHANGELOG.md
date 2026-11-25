@@ -2,6 +2,52 @@
 
 Todas as mudanças relevantes do Prism. O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/), e o projeto usa [versionamento semântico](https://semver.org/lang/pt-BR/). Antes da 1.0, mudanças incompatíveis podem acontecer em versões menores.
 
+## [0.3.0] — Fase 3: Surface materials
+
+Surface materials contra o **Bevy 0.20.1**: você escreve `fn surface(in) -> Surface` (e, se quiser, `fn vertex`) em WESL, e o Prism gera forward, deferred, prepass, sombras e OIT sobre o contrato estável `bevy_prism::surface@1`. Desenho, API e desvios de cada leva em [`docs/fase-3-design.md`](docs/fase-3-design.md). Guia novo em [`docs/guia/materiais.md`](docs/guia/materiais.md). Exemplos de aceitação: `rock`, `water` e `grass` (1M lâminas).
+
+### Adicionado
+
+- **Contrato `bevy_prism::surface@1`** (`SurfaceInput`, `Surface`, `VertexInput`, `VertexOut`, `default_surface`, `default_vertex`), documentado em [`docs/surface-contract.md`](docs/surface-contract.md). Templates por pass na `prism_bevy_compat` (forward, prepass/sombra, deferred, OIT), todos iguais bit a bit ao `StandardMaterial` equivalente nos testes diferenciais.
+- **`#[derive(SurfaceMaterial)]`** (`prism_material`):
+  - campos `#[param]`, `#[texture]` (`Option` → `HAS_<CAMPO>`), `#[storage(read)]`, `#[variant]` (`bool`/`u32`/enum → def + pipeline próprio), `#[instance]` (componente `<Tipo>Instance`, sem quebrar o batching) e `#[blend]`;
+  - atributos `model` (`Lit`/`Unlit`), `blend`, `cull`, `double_sided`, `depth_*`, `prepass`, `shadows`, `oit`, `render_method`, `features(clearcoat, anisotropy, transmission, subsurface)` e `globals(..)`;
+  - registro com `app.add_surface_material::<M>()`.
+- **Hook `vertex()` e `Varyings`** (até 6 campos), em todos os passes, inclusive sombras e motion vectors.
+- **`MaterialGlobals`**: um recurso do Bevy visível em materiais e kernels (`bevy_prism::globals::<nome>`).
+- **Biblioteca WESL** `bevy_prism::{math, random, color, noise, sdf, uv}`, testada contra a CPU.
+- **Materiais no grafo da GPU:** um material com `#[storage(read)]`/`#[texture]` sobre `GpuTexture` é consumidor. Os kernels que escrevem esses recursos rodam antes, e um escritor atrasado gera um aviso (`MaterialGraphReport`).
+- **`prism_instances`:**
+  - `InstancedMaterial`: `GpuInstances` desenhadas com um surface material (main pass, PBR completo);
+  - `GpuMesh`: geometria escrita por kernels, desenhada como `Mesh3d` comum, com prepass e sombras.
+- **`bevy_prism::scene` (parte mínima):** `scene_depth_linear`, `fragment_depth_linear` e `has_scene_depth` (profundidade da cena pela depth do prepass).
+- **`prism_test`:** harness de golden tests (`render_preview*`, `assert_golden`, `assert_images_match/differ`, `Tolerance`, goldens por adapter) e a matriz §6.4 de testes diferenciais contra o `StandardMaterial`.
+- **`bevy_prism::example`:** `ExampleCaptures`, `mean_color` e `world_to_capture`, para verificações por pixel nos exemplos.
+- **Exemplos:**
+  - `surface_basic`;
+  - `rock`: triplanar, musgo como `#[variant]`, umidade por `#[instance]`, texturas pintadas por um kernel;
+  - `water`: ondas no `vertex()`, transmissão, depth fade e espuma;
+  - `grass`: 1M lâminas, culling por câmera num kernel, `GpuInstances` indireto + `InstancedMaterial`, vento por `MaterialGlobals` no kernel e no material.
+- **Documentação:** guia [materiais](docs/guia/materiais.md) e screenshots em `docs/img/fase-3/`.
+
+### Corrigido
+
+- O executor do Prism mandava os comandos de cada estágio por câmera para a GPU **antes** dos passes do Bevy daquela câmera (os passes do Bevy só entram na fila no fim do schedule). Agora cada estágio volta à sua posição topológica, e o `BeforePrepass` é ordenado antes dos shadow passes (leva 2–3).
+- `prism_graph`: um leitor cujo escritor anterior não pode vir antes dele ficava sem aresta (leva 2–3).
+- `GpuComponentArrayBufferPlugin` do Bevy 0.20.1 entra em pânico com várias entidades no mesmo frame; o Prism usa um porte próprio (`PrismComponentArrayPlugin`).
+- Mapeamento `Surface` → PBR: anisotropia, espessura com escala do transform, `clearcoat_N` com normais do prepass e o def de transmissão (leva 3).
+
+### Desempenho
+
+- `grass` (M4 Pro, Metal, janela 1280×720 lógicos = 2560×1440 px, release, `PRISM_NO_VSYNC=1`, 900 frames, sem sombra da grama): **≈ 110–120 fps** de média em duas execuções (8,96 ms e 8,29 ms; p50 8,2 ms e 5,9 ms; p95 ≈ 17 ms), com ≈ 320–350 mil das 1M lâminas visíveis por frame. O compute do Prism (reset + culling + auditoria) custa **0,56 ms** de GPU por frame (`PRISM_GPU_TIMINGS=1`). O resto do frame é o desenho das lâminas e do terreno.
+
+### Limitações conhecidas
+
+- `GpuInstances` + surface material: só main pass. As instâncias não projetam sombra e não entram no prepass, no deferred, no SSAO nem no TAA (prism-aov.22).
+- `ScreenSpaceTransmission` não é ligado sozinho. Sem ele, um material com `features(transmission)` só refrata o environment map. O teste de transmissão da matriz cobre esse caminho, e o caminho com a cena refratada só é exercitado pelo exemplo `water`.
+- Anisotropia sem verificação de efeito (o Bevy do workspace não tem `pbr_anisotropy_texture`), clearcoat no deferred sem teste, `#[storage_texture]` em materiais, validação por reflection dos bindings do módulo do usuário e o limite de storage buffers por estágio (R5) ficam para depois.
+- `bevy_prism::scene` tem só a profundidade (o módulo completo é o prism-0cz.3).
+
 ## [0.2.0] — Fase 2: Compute completo
 
 Compute completo contra o **Bevy 0.20.1**. Desenho, API e desvios de cada leva em [`docs/fase-2-design.md`](docs/fase-2-design.md). Guia novo em [`docs/guia/compute-avancado.md`](docs/guia/compute-avancado.md). Demo de aceitação (proposta §19): `fluid` (fluido 2D) e `particles` (1M partículas com sort e colisão com depth).
