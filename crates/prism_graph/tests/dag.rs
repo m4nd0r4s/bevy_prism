@@ -227,13 +227,18 @@ fn gpu_order_against_explicit_stage_is_cycle() {
 
 #[test]
 fn cross_frame_read_with_explicit_stages() {
-    // Escritor no FrameEnd, leitor no FrameStart: lê o frame anterior, sem aresta e sem erro.
+    // Escritor no FrameEnd, leitor no FrameStart: lê o frame anterior, sem erro. A única aresta
+    // é a WAR `r → w` (o leitor vê o valor antes da escrita deste frame), que é o que o
+    // `prism_material` usa para avisar do atraso de um frame.
     let g = build(vec![
         d("w", 0).stage(GpuStage::FrameEnd).writes(buf(1)),
         d("r", 1).stage(GpuStage::FrameStart).reads(buf(1)),
     ]);
     no_errors(&g);
-    assert!(g.edges().is_empty());
+    assert_eq!(g.edges().len(), 1, "{:?}", g.edges());
+    let e = &g.edges()[0];
+    assert_eq!((e.from, e.to), (1, 0));
+    assert!(matches!(e.kind, EdgeKind::WriteAfterRead(_)));
 }
 
 #[test]
@@ -423,4 +428,29 @@ fn access_union_and_short_names() {
     assert_eq!(Access::Read.union(Access::Read), Access::Read);
     let r = GpuResource::Buffer(AssetId::default());
     assert!(r.short_name().starts_with("buf"), "{}", r.short_name());
+}
+
+#[test]
+fn consumer_is_fed_when_last_spawned_writer_comes_later() {
+    // Consumidor `BeforePrepass` (seq alto, como os do prism_material), um escritor sem estágio e
+    // um reset no `FrameEnd` criado depois dele. O "escritor anterior" na ordem de spawn é o
+    // reset, que não pode vir antes do consumidor: o consumidor tem de ser alimentado pelo
+    // escritor sem estágio (inferido antes dele), e não ficar sem aresta.
+    let g = build(vec![
+        d("good", 0).writes(buf(1)),
+        d("reset", 1).stage(GpuStage::FrameEnd).writes(buf(1)),
+        GpuNode::new("material", NodeKind::Consumer)
+            .stage(GpuStage::BeforePrepass)
+            .seq(u64::MAX / 2)
+            .reads(buf(1)),
+    ]);
+    no_errors(&g);
+    let (good, reset, mat) = (0, 1, 2);
+    assert!(g.depends_on(mat, good));
+    assert_eq!(g.plan(good).stage, GpuStage::FrameStart);
+    assert!(
+        g.edges().iter().any(|e| e.from == mat
+            && e.to == reset
+            && matches!(e.kind, EdgeKind::WriteAfterRead(_)))
+    );
 }

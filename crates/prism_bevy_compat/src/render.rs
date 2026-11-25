@@ -34,3 +34,74 @@ pub use bevy::render::view::{ViewUniform, ViewUniforms};
 pub mod wgpu_extra {
     pub use wgpu::{ComputePassTimestampWrites, QuerySet, QuerySetDescriptor, QueryType};
 }
+
+/// Ordem de submissão dos command buffers dentro de um schedule de câmera (`Core3d`/`Core2d`).
+///
+/// Os sistemas de render do Bevy 0.20.1 gravam num `RenderContext`, cujo buffer (`SystemBuffer`)
+/// só entra na fila do frame (`PendingCommandBuffers`) quando o schedule aplica os buffers, e o
+/// `Core3d`/`Core2d` desligam os sync points automáticos (`auto_insert_apply_deferred: false`): os
+/// buffers de **todos** os passes de uma câmera entram no fim do schedule, na ordem topológica.
+/// Um sistema exclusivo (o executor do Prism) que roda sistemas com `RenderContext` por dentro
+/// empurra os comandos **na hora** — antes de todos os passes do Bevy daquela câmera, qualquer
+/// que seja a ordem no schedule. [`capture_commands`](submit::capture_commands) tira da fila o
+/// que o executor gravou, e [`DeferredCommands`](submit::DeferredCommands) (num sistema
+/// `Deferred` logo depois dele) devolve na posição topológica.
+pub mod submit {
+    use bevy::ecs::system::{SystemBuffer, SystemMeta};
+    use bevy::ecs::world::DeferredWorld;
+    use bevy::prelude::World;
+    use bevy::render::renderer::PendingCommandBuffers;
+    use wgpu::CommandBuffer;
+
+    /// Command buffers já finalizados, fora da fila do frame.
+    #[derive(Default)]
+    pub struct CapturedCommands(Vec<CommandBuffer>);
+
+    impl CapturedCommands {
+        /// Sem comandos?
+        pub fn is_empty(&self) -> bool {
+            self.0.is_empty()
+        }
+
+        /// Move os comandos de `other` para o fim destes.
+        pub fn append(&mut self, other: &mut CapturedCommands) {
+            self.0.append(&mut other.0);
+        }
+    }
+
+    /// Roda `f` e devolve (fora da fila do frame) os command buffers que ele empurrou para a
+    /// `PendingCommandBuffers`. A fila anterior fica intacta.
+    pub fn capture_commands<R>(
+        world: &mut World,
+        f: impl FnOnce(&mut World) -> R,
+    ) -> (R, CapturedCommands) {
+        let Some(mut queue) = world.get_resource_mut::<PendingCommandBuffers>() else {
+            return (f(world), CapturedCommands::default());
+        };
+        let before = std::mem::take(&mut *queue);
+        let r = f(world);
+        let mut mine =
+            std::mem::replace(&mut *world.resource_mut::<PendingCommandBuffers>(), before);
+        let cmds = if mine.is_empty() {
+            Vec::new()
+        } else {
+            mine.finish().collect()
+        };
+        (r, CapturedCommands(cmds))
+    }
+
+    /// `SystemBuffer` (use como `Deferred<DeferredCommands>`) que põe os comandos na fila do
+    /// frame quando o schedule aplica os buffers: na posição topológica do sistema dono.
+    #[derive(Default)]
+    pub struct DeferredCommands(pub CapturedCommands);
+
+    impl SystemBuffer for DeferredCommands {
+        fn queue(&mut self, _system_meta: &SystemMeta, mut world: DeferredWorld) {
+            if self.0.is_empty() {
+                return;
+            }
+            let cmds = std::mem::take(&mut self.0.0);
+            world.resource_mut::<PendingCommandBuffers>().push(cmds);
+        }
+    }
+}

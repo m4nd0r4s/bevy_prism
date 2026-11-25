@@ -33,6 +33,7 @@ use bevy::prelude::*;
 use prism_bevy_compat::render::render_resource::{
     BindGroup, BindGroupEntry, BufferInitDescriptor, BufferUsages, IntoBinding,
 };
+use prism_bevy_compat::render::submit::{CapturedCommands, DeferredCommands, capture_commands};
 use prism_bevy_compat::render::wgpu_extra::ComputePassTimestampWrites;
 use prism_bevy_compat::render::{
     BindGroupLayoutDescriptor, Buffer, CachedComputePipelineId, CachedPipelineState,
@@ -42,7 +43,7 @@ use prism_bevy_compat::render::{
 };
 use prism_bevy_compat::schedule::{
     Core2d, Core2dSystems, Core3d, Core3dSystems, ExtractSchedule, Render, RenderGraph,
-    RenderGraphSystems, RenderSystems, camera_driver, tonemapping,
+    RenderGraphSystems, RenderSystems, before_shadow_passes, camera_driver, tonemapping,
 };
 use prism_bevy_compat::shader::ShaderCacheError;
 use prism_shader::ShaderDefVal;
@@ -155,14 +156,22 @@ pub(crate) fn build_render_app(
         .add_systems(
             Core3d,
             (
-                exec_stage::<1>.before(Core3dSystems::Prepass),
-                exec_stage::<2>
+                // A9: também antes dos shadow passes (que o Bevy não ordena contra o prepass).
+                before_shadow_passes(
+                    (exec_stage::<1>, flush_stage::<1>)
+                        .chain()
+                        .before(Core3dSystems::Prepass),
+                ),
+                (exec_stage::<2>, flush_stage::<2>)
+                    .chain()
                     .after(Core3dSystems::Prepass)
                     .before(Core3dSystems::MainPass),
-                exec_stage::<3>
+                (exec_stage::<3>, flush_stage::<3>)
+                    .chain()
                     .after(Core3dSystems::MainPass)
                     .before(Core3dSystems::EarlyPostProcess),
-                exec_stage::<4>
+                (exec_stage::<4>, flush_stage::<4>)
+                    .chain()
                     .in_set(Core3dSystems::PostProcess)
                     .before(tonemapping),
             ),
@@ -170,14 +179,19 @@ pub(crate) fn build_render_app(
         .add_systems(
             Core2d,
             (
-                exec_stage::<1>.before(Core2dSystems::Prepass),
-                exec_stage::<2>
+                (exec_stage::<1>, flush_stage::<1>)
+                    .chain()
+                    .before(Core2dSystems::Prepass),
+                (exec_stage::<2>, flush_stage::<2>)
+                    .chain()
                     .after(Core2dSystems::Prepass)
                     .before(Core2dSystems::MainPass),
-                exec_stage::<3>
+                (exec_stage::<3>, flush_stage::<3>)
+                    .chain()
                     .after(Core2dSystems::MainPass)
                     .before(Core2dSystems::EarlyPostProcess),
-                exec_stage::<4>
+                (exec_stage::<4>, flush_stage::<4>)
+                    .chain()
                     .in_set(Core2dSystems::PostProcess)
                     .before(tonemapping),
             ),
@@ -1206,7 +1220,40 @@ const STAGE_LABELS: [&str; 6] = [
 
 /// Executor de um estágio (exclusivo): percorre os segmentos na ordem do grafo. Nos estágios
 /// por view, roda uma vez por câmera (`CurrentView`).
+/// Comandos gravados pelo executor de um estágio por view, esperando o [`flush_stage`] (que os
+/// devolve à fila do frame na posição topológica; ver `prism_bevy_compat::render::submit`).
+#[derive(Resource, Default)]
+struct StageCommands<const S: usize>(CapturedCommands);
+
+/// Executor de um estágio. Nos estágios por view (dentro do `Core3d`/`Core2d`), os comandos
+/// gravados são capturados e só voltam à fila no [`flush_stage`] seguinte: senão entrariam na
+/// fila **antes** de todos os passes do Bevy da câmera (que só entram no fim do schedule).
 fn exec_stage<const S: usize>(world: &mut World) {
+    if GpuStage::ALL[S].is_per_view() {
+        let ((), mut cmds) = capture_commands(world, exec_stage_inner::<S>);
+        if !cmds.is_empty() {
+            world
+                .get_resource_or_init::<StageCommands<S>>()
+                .0
+                .append(&mut cmds);
+        }
+    } else {
+        exec_stage_inner::<S>(world);
+    }
+}
+
+/// Devolve à fila do frame, na posição deste sistema no schedule, os comandos que o
+/// [`exec_stage`] do mesmo estágio gravou.
+fn flush_stage<const S: usize>(
+    pending: Option<ResMut<StageCommands<S>>>,
+    mut out: Deferred<DeferredCommands>,
+) {
+    if let Some(mut p) = pending {
+        out.0.append(&mut p.0);
+    }
+}
+
+fn exec_stage_inner<const S: usize>(world: &mut World) {
     let segments = match world.get_resource::<PreparedJobs>() {
         Some(p) if !p.stages[S].is_empty() => p.segments(S),
         _ => return,

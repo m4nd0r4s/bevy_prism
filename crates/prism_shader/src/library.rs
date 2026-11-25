@@ -7,11 +7,17 @@
 //! | `bevy_prism::math` | `PI`, `TAU`, `HALF_PI`, `INV_PI`; `remap`, `remap01`, `saturate3`, `inverse_lerp`, `smootherstep`; `rotate2`, `rotate_x/y/z`, `rotation_y`; `quat_mul`, `quat_rotate`, `quat_from_axis_angle`; `look_at` |
 //! | `bevy_prism::random` | `pcg`, `pcg2d`, `pcg3d`, `xxhash32`, `xxhash32_2`; `hash_f32`, `rand_f32` (avança o estado), `hash21`, `hash22`, `hash33`; `rand_unit_sphere`, `rand_unit_disk`, `rand_cosine_hemisphere` |
 //! | `bevy_prism::color` | `srgb_to_linear`, `linear_to_srgb`; `linear_to_oklab`, `oklab_to_linear`, `oklab_to_oklch`, `oklch_to_oklab`; `rgb_to_hsv`, `hsv_to_rgb`; `luminance` (Rec. 709); `blackbody` |
+//! | `bevy_prism::noise` | `value2/3`, `perlin2/3`, `simplex2/3` (~[-1, 1]); `worley2/3 -> vec2` (F1, F2); `fbm2/3`, `ridged2/3` (`p, octaves: i32, lacunarity, gain`); `curl2`, `curl3`; `domain_warp2`; `cell_hash2/3`, `cell_grad2/3` |
+//! | `bevy_prism::sdf` | 2D: `sd_circle`, `sd_box2`, `sd_round_box2`, `sd_segment`; 3D: `sd_sphere`, `sd_box`, `sd_round_box`, `sd_capsule`, `sd_torus`, `sd_cylinder`, `sd_plane`; `op_union`, `op_subtract`, `op_intersect`, `op_smooth_*`, `op_round`, `op_onion`; `sdf_normal_from_samples` |
+//! | `bevy_prism::uv` | `triplanar_weights`, `triplanar_sample[_level]`, `triplanar_normal[_level]`; `parallax_offset`, `parallax_occlusion`; `flipbook_uv`, `flipbook_blend[_level]`; `polar`, `rotate_uv`, `tile_uv` |
 //!
 //! ```wesl
 //! import bevy_prism::math::{TAU, rotate_y};
 //! import bevy_prism::random::{pcg, rand_f32};
 //! import bevy_prism::color::{hsv_to_rgb, srgb_to_linear};
+//! import bevy_prism::noise::{fbm3, worley2};
+//! import bevy_prism::sdf::{sd_box, op_smooth_union};
+//! import bevy_prism::uv::triplanar_sample;
 //! ```
 //!
 //! As assinaturas são estáveis com a política do contrato `surface@1` (§2.4): acrescentar é
@@ -27,6 +33,9 @@ pub const LIBRARY: &[(&str, &str)] = &[
     ("bevy_prism::math", include_str!("wesl/lib/math.wesl")),
     ("bevy_prism::random", include_str!("wesl/lib/random.wesl")),
     ("bevy_prism::color", include_str!("wesl/lib/color.wesl")),
+    ("bevy_prism::noise", include_str!("wesl/lib/noise.wesl")),
+    ("bevy_prism::sdf", include_str!("wesl/lib/sdf.wesl")),
+    ("bevy_prism::uv", include_str!("wesl/lib/uv.wesl")),
 ];
 
 /// Registra os módulos de [`LIBRARY`] (idempotente). Não faz nada sem `Assets<Shader>`.

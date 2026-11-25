@@ -24,11 +24,15 @@
 //! assert!(!t.vertex.contains("{{"));
 //! ```
 
+pub mod varyings;
+
 use std::fmt;
 
 use bevy::asset::uuid::Uuid;
 use bevy::prelude::*;
 use prism_bevy_compat::material::templates;
+
+pub use varyings::{UserHooks, Varying, reflect_user_module};
 
 /// Pass de um template.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -76,6 +80,9 @@ pub struct SurfaceTemplateSpec {
     pub gen_module: String,
     /// O módulo do usuário tem `fn vertex(in: VertexInput) -> VertexOut`.
     pub vertex_hook: bool,
+    /// Campos de `struct Varyings` do módulo do usuário (vazio: sem varyings). Exige
+    /// `vertex_hook` (ver [`varyings`]).
+    pub varyings: Vec<Varying>,
 }
 
 impl SurfaceTemplateSpec {
@@ -87,6 +94,22 @@ impl SurfaceTemplateSpec {
             user_module: user_module_path(user_asset),
             gen_module: format!("prism_generated::{name}"),
             vertex_hook: false,
+            varyings: Vec::new(),
+        }
+    }
+
+    /// Aplica o resultado da reflection do módulo do usuário ([`reflect_user_module`]).
+    pub fn with_hooks(mut self, hooks: &UserHooks) -> Self {
+        self.vertex_hook = hooks.vertex_hook;
+        self.varyings = hooks.varyings.clone();
+        self
+    }
+
+    /// Os hooks atuais deste spec.
+    pub fn hooks(&self) -> UserHooks {
+        UserHooks {
+            vertex_hook: self.vertex_hook,
+            varyings: self.varyings.clone(),
         }
     }
 
@@ -214,11 +237,88 @@ fn sections(src: &str, name: &str, on: bool) -> Result<String, CodegenError> {
     Ok(out)
 }
 
+/// Texto dos marcadores de varyings (`{{PRISM_IO}}`, `{{VARYINGS_*}}`, ..) para `spec`.
+fn varyings_markers(
+    spec: &SurfaceTemplateSpec,
+) -> Result<Vec<(&'static str, String)>, CodegenError> {
+    let user = &spec.user_module;
+    if spec.varyings.is_empty() {
+        return Ok([
+            ("{{PRISM_IO}}", ""),
+            ("{{VERTEX_OUTPUT}}", "VertexOutput"),
+            ("{{FRAGMENT_INPUT}}", "in: VertexOutput"),
+            ("{{VARYINGS_DECL}}", ""),
+            ("{{VARYINGS_PTR}}", ""),
+            ("{{VARYINGS_PREV_DECL}}", ""),
+            ("{{VARYINGS_PREV_PTR}}", ""),
+            ("{{VARYINGS_PACK}}", ""),
+            ("{{VARYINGS_UNPACK}}", ""),
+            ("{{VARYINGS_ARG}}", ""),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k, v.to_string()))
+        .collect());
+    }
+    if !spec.vertex_hook {
+        return Err(CodegenError(
+            "`Varyings` sem o hook `vertex()` (ninguém os escreveria)".into(),
+        ));
+    }
+    if spec.varyings.len() > varyings::MAX_VARYINGS {
+        return Err(CodegenError(format!(
+            "mais de {} varyings",
+            varyings::MAX_VARYINGS
+        )));
+    }
+    let mut fields = String::new();
+    let mut pack = String::new();
+    let mut unpack =
+        format!("    let in = prism_to_vertex_output(pin);\n    var vary: {user}::Varyings;\n");
+    for (i, v) in spec.varyings.iter().enumerate() {
+        check_ident_path("varying", &format!("v::{}", v.name))?;
+        let loc = varyings::FIRST_VARYING_LOCATION + i as u32;
+        let flat = if v.flat { " @interpolate(flat)" } else { "" };
+        fields.push_str(&format!(
+            "    @location({loc}){flat} v_{}: {},\n",
+            v.name, v.ty
+        ));
+        pack.push_str(&format!("    out.v_{0} = vary.{0};\n", v.name));
+        unpack.push_str(&format!("    vary.{0} = pin.v_{0};\n", v.name));
+    }
+    let io = templates::IO.replace("{{VARYINGS_FIELDS}}", fields.trim_end_matches('\n'));
+    Ok(vec![
+        ("{{PRISM_IO}}", io),
+        ("{{VERTEX_OUTPUT}}", "PrismVertexOutput".into()),
+        ("{{FRAGMENT_INPUT}}", "pin: PrismVertexOutput".into()),
+        (
+            "{{VARYINGS_DECL}}",
+            format!("    var vary: {user}::Varyings;"),
+        ),
+        ("{{VARYINGS_PTR}}", ", &vary".into()),
+        (
+            "{{VARYINGS_PREV_DECL}}",
+            format!("    var vary_prev: {user}::Varyings;"),
+        ),
+        ("{{VARYINGS_PREV_PTR}}", ", &vary_prev".into()),
+        ("{{VARYINGS_PACK}}", pack.trim_end_matches('\n').to_string()),
+        (
+            "{{VARYINGS_UNPACK}}",
+            unpack.trim_end_matches('\n').to_string(),
+        ),
+        ("{{VARYINGS_ARG}}", ", vary".into()),
+    ])
+}
+
 /// Preenche um template com `spec`. Falha se sobrar algum marcador `{{…}}`.
 pub fn fill(template: &str, spec: &SurfaceTemplateSpec) -> Result<String, CodegenError> {
     check_ident_path("módulo do usuário", &spec.user_module)?;
     check_ident_path("módulo gerado", &spec.gen_module)?;
-    let out = sections(template, "VERTEX_HOOK", spec.vertex_hook)?
+    let mut out = sections(template, "VERTEX_HOOK", spec.vertex_hook)?;
+    // O IO entra primeiro: ele mesmo tem marcadores.
+    for (marker, text) in varyings_markers(spec)? {
+        out = out.replace(marker, &text);
+    }
+    let out = out
         .replace("{{MATERIAL_NAME}}", &spec.name)
         .replace("{{USER_MODULE}}", &spec.user_module)
         .replace("{{GEN_MODULE}}", &spec.gen_module)
@@ -363,6 +463,47 @@ mod tests {
             }
             assert_eq!(t.vertex.contains("package::materials::rock::vertex("), hook);
         }
+    }
+
+    #[test]
+    fn varyings_fill_io_and_calls() {
+        let hooks = UserHooks {
+            vertex_hook: true,
+            varyings: vec![
+                Varying {
+                    name: "h".into(),
+                    ty: "f32".into(),
+                    flat: false,
+                },
+                Varying {
+                    name: "id".into(),
+                    ty: "u32".into(),
+                    flat: true,
+                },
+            ],
+        };
+        let spec = SurfaceTemplateSpec::new("grass", "materials/grass.wesl").with_hooks(&hooks);
+        let t = generate(&spec).unwrap();
+        for pass in TemplatePass::ALL {
+            let src = t.get(pass);
+            assert!(!src.contains("{{"), "{pass:?} com marcador");
+            assert!(src.contains("@location(10) v_h: f32,"), "{pass:?}");
+            assert!(src.contains("@location(11) @interpolate(flat) v_id: u32,"));
+        }
+        assert!(t.vertex.contains("-> PrismVertexOutput"));
+        assert!(
+            t.vertex
+                .contains("package::materials::grass::vertex(vertex_input(vertex, prism_n,")
+        );
+        assert!(t.vertex.contains(", &vary);"));
+        assert!(t.vertex.contains("out.v_id = vary.id;"));
+        assert!(t.fragment.contains("fn fragment(pin: PrismVertexOutput,"));
+        assert!(t.fragment.contains("vary.h = pin.v_h;"));
+        assert!(t.prepass.contains("flags), vary);"));
+        // Varyings sem hook é erro.
+        let mut bad = spec.clone();
+        bad.vertex_hook = false;
+        assert!(generate(&bad).is_err());
     }
 
     #[test]

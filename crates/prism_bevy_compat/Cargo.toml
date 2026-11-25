@@ -14,3 +14,5 @@ naga.workspace = true
 wgpu-naga-bridge = "30.0.2"
 # `error`: sondagem de adapter e capacidades downlevel (mesma versão do Bevy 0.20.1).
 wgpu = { version = "30.0.2", default-features = false }
+# `instance_array`: bytes dos componentes `#[instance]` (mesma versão que o Bevy usa).
+bytemuck = "1"

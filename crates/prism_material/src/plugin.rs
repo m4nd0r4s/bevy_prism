@@ -1,5 +1,6 @@
 //! Registro de surface materials: [`SurfaceMaterialAppExt::add_surface_material`]
-//! (`docs/fase-3-design.md` §4.2) e a detecção do hook `vertex()` no módulo do usuário.
+//! (`docs/fase-3-design.md` §4.2) e a detecção do hook `vertex()` e dos `Varyings` no módulo do
+//! usuário, pela AST do WESL ([`reflect_user_module`]).
 
 use std::hash::Hash;
 
@@ -8,8 +9,14 @@ use prism_bevy_compat::material::{Material, MaterialPlugin};
 use prism_shader::GeneratedModulesAppExt;
 
 use crate::PrismMaterialPlugin;
-use crate::codegen::{SurfaceTemplateSpec, SurfaceUserModules, insert_templates};
+use crate::codegen::{
+    SurfaceTemplateSpec, SurfaceUserModules, UserHooks, insert_templates, reflect_user_module,
+};
+use crate::consumer::{
+    MaterialConsumers, MaterialGraphReport, check_material_lag, sync_material_consumers,
+};
 use crate::material::SurfaceMaterial;
+use prism_compute::PrismComputeSystems;
 
 /// Extensão do [`App`] para registrar um surface material.
 pub trait SurfaceMaterialAppExt {
@@ -37,6 +44,22 @@ impl SurfaceMaterialAppExt for App {
         }
         self.add_plugins(MaterialPlugin::<M>::default());
         M::register_types(self);
+        // Grafo (prism-aov.15): consumidor por asset e aviso de atraso de um frame.
+        self.init_resource::<MaterialConsumers<M>>()
+            .init_resource::<MaterialGraphReport>()
+            .add_systems(
+                PostUpdate,
+                sync_material_consumers::<M>.before(PrismComputeSystems::Graph),
+            );
+        if !self
+            .world()
+            .contains_resource::<MaterialLagCheckInstalled>()
+        {
+            self.insert_resource(MaterialLagCheckInstalled).add_systems(
+                PostUpdate,
+                check_material_lag.after(PrismComputeSystems::Graph),
+            );
+        }
         if !self.world().contains_resource::<Assets<Shader>>() {
             return self;
         }
@@ -63,11 +86,31 @@ impl SurfaceMaterialAppExt for App {
     }
 }
 
+/// O `check_material_lag` já foi instalado (um para todos os tipos de material).
+#[derive(Resource)]
+struct MaterialLagCheckInstalled;
+
 /// Specs dos templates de cada surface material registrado, com o módulo do usuário.
 #[derive(Resource, Default, Debug)]
 pub struct SurfaceHooks(pub Vec<(SurfaceTemplateSpec, Handle<Shader>)>);
 
-/// `true` se a fonte WESL declara `fn vertex(` fora de comentários de linha.
+/// Hooks do módulo do usuário: a reflection pela AST ([`reflect_user_module`]); se o módulo não
+/// for analisável (erro de sintaxe, que o compilador do Bevy vai acusar com arquivo e linha),
+/// cai na varredura de texto ([`declares_vertex_hook`]) sem varyings.
+pub fn user_hooks(source: &str) -> Result<UserHooks, (UserHooks, String)> {
+    reflect_user_module(source).map_err(|e| {
+        (
+            UserHooks {
+                vertex_hook: declares_vertex_hook(source),
+                varyings: Vec::new(),
+            },
+            e.to_string(),
+        )
+    })
+}
+
+/// `true` se a fonte WESL declara `fn vertex(` fora de comentários de linha (varredura de texto;
+/// só o fallback de [`user_hooks`]).
 pub fn declares_vertex_hook(source: &str) -> bool {
     source.lines().any(|line| {
         let code = line.split("//").next().unwrap_or("");
@@ -93,8 +136,8 @@ pub fn declares_vertex_hook(source: &str) -> bool {
     })
 }
 
-/// Quando um módulo de usuário carrega ou muda, regera os templates se o hook `vertex()`
-/// apareceu ou sumiu (o Bevy recompila os pipelines que dependem deles).
+/// Quando um módulo de usuário carrega ou muda, regera os templates se o hook `vertex()` ou os
+/// `Varyings` mudaram (o Bevy recompila os pipelines que dependem deles).
 pub(crate) fn sync_vertex_hooks(
     mut events: MessageReader<AssetEvent<Shader>>,
     hooks: Option<ResMut<SurfaceHooks>>,
@@ -123,9 +166,18 @@ pub(crate) fn sync_vertex_hooks(
         let Some(src) = shaders.get(user.id()).map(|s| s.source.as_str().to_owned()) else {
             continue;
         };
-        let hook = declares_vertex_hook(&src);
-        if hook != spec.vertex_hook {
-            spec.vertex_hook = hook;
+        let hooks = match user_hooks(&src) {
+            Ok(h) => h,
+            Err((fallback, e)) => {
+                error!(
+                    "surface material `{}` ({}): {e}",
+                    spec.name, spec.user_asset
+                );
+                fallback
+            }
+        };
+        if hooks != spec.hooks() {
+            *spec = spec.clone().with_hooks(&hooks);
             if let Err(e) = insert_templates(&mut shaders, spec) {
                 error!("{e}");
             }

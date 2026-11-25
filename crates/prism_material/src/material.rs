@@ -63,12 +63,12 @@
 //! | Atributo | Tipo | Gera |
 //! |---|---|---|
 //! | `#[param]` (`range`/`ui` aceitos, para o inspetor) | `GpuLayout` válido em uniform (`f32`, `Vec2..4`, `LinearRgba`, `u32`, `Mat4`, `GpuType`) | campo de `<Nome>Params` (`@binding(0)`, `params`) |
-//! | `#[texture]` (`dim = "2d" \| "cube" \| "3d" \| "2d_array"`; `srgb`/`normal_map` aceitos) | `Handle<Image>` / `Option<Handle<Image>>` | `var <campo>: texture_*<f32>` + `<campo>_sampler`; `Option` → def `HAS_<CAMPO>` |
-//! | `#[storage(read)]` | `GpuBuffer<T>` | `var<storage, read> <campo>: array<T>` |
+//! | `#[texture]` (`dim = "2d" \| "cube" \| "3d" \| "2d_array"`; `srgb`/`normal_map` aceitos) | `Handle<Image>` / `Option<Handle<Image>>` / `GpuTexture` | `var <campo>: texture_*<f32>` + `<campo>_sampler`; `Option` → def `HAS_<CAMPO>`; `GpuTexture` (escrita por um kernel) → consumidor no grafo |
+//! | `#[storage(read)]` | `GpuBuffer<T>` | `var<storage, read> <campo>: array<T>`; o material vira consumidor do buffer no grafo ([`crate::consumer`]) |
 //! | `#[variant]` | `bool`, `u32`, `i32`, enum `GpuType` (`Clone + Eq + Hash`) | shader def `<CAMPO>` (`@if`/`constants::`), um pipeline por valor |
 //! | `#[blend]` | [`Blend`] | blend por instância |
 //!
-//! `#[instance]` (prism-aov.13) ainda não é suportado.
+//! | `#[instance]` | `GpuLayout` válido em storage | campo do componente `<Tipo>Instance` (ver [`crate::instance`]); no shader, `<nome>::instance_at(in.tag)` |
 
 use bevy::prelude::*;
 use prism_bevy_compat::material::{
@@ -454,6 +454,16 @@ pub fn generate_material_module(name: &str, bindings: &[MaterialBinding]) -> Str
         s.push_str(&b.declaration());
         s.push('\n');
     }
+    // `#[instance]`: acessor pelo `MeshTag` (`SurfaceInput.tag`/`VertexInput.tag`).
+    if let Some(b) = bindings.iter().find(|b| {
+        b.binding == crate::instance::INSTANCE_BINDING && b.kind == MaterialBindingKind::StorageRead
+    }) {
+        s.push_str(&format!(
+            "\nfn instance_at(tag: u32) -> {ty} {{\n    return {name}[tag];\n}}\n",
+            ty = b.wgsl_type,
+            name = b.name
+        ));
+    }
     s
 }
 
@@ -480,6 +490,11 @@ pub trait SurfaceMaterial: Asset + Clone {
     }
     /// Publica os `GpuType`/globals usados (chamado por `add_surface_material`).
     fn register_types(_app: &mut App) {}
+    /// Recursos de compute que esta instância lê (`#[storage(read)]` e `#[texture]` sobre
+    /// `GpuTexture`): o consumidor dela no grafo ([`crate::consumer`]).
+    fn gpu_reads(&self) -> Vec<prism_graph::GpuResource> {
+        Vec::new()
+    }
 }
 
 #[cfg(test)]

@@ -583,13 +583,20 @@ impl PrismGraph {
                 let next = writers.iter().find(|&&w| key(w) > key(rd));
                 match prev {
                     Some(&p) => {
-                        add(&mut dag, &mut edges, p, rd, EdgeKind::ReadAfterWrite(r));
+                        if add(&mut dag, &mut edges, p, rd, EdgeKind::ReadAfterWrite(r)) {
+                            if let Some(&nx) = next {
+                                add(&mut dag, &mut edges, rd, nx, EdgeKind::WriteAfterRead(r));
+                            }
+                        } else {
+                            // O escritor anterior (na ordem de spawn) não pode vir antes do
+                            // leitor (estágio ou ordem explícita): trata como leitor antes de
+                            // todos os escritores (ex.: um consumidor `BeforePrepass` e um
+                            // escritor `FrameEnd` criado depois de outro sem estágio).
+                            backward.push((r, rd));
+                        }
                     }
                     None if !writers.is_empty() => backward.push((r, rd)),
                     None => {}
-                }
-                if let (Some(_), Some(&nx)) = (prev, next) {
-                    add(&mut dag, &mut edges, rd, nx, EdgeKind::WriteAfterRead(r));
                 }
             }
         }

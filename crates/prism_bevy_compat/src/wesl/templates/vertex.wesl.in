@@ -3,7 +3,8 @@
 // Material: {{MATERIAL_NAME}}. Um único vertex shader para main pass, prepass, deferred e
 // sombras (docs/fase-3-design.md §3.3): atributos comprimidos (forward_io/prepass::io),
 // morph targets e skinning como bevy_pbr/render/mesh.wesl e prepass/prepass.wesl (0.20.1).
-// Hook do usuário: {{HAS_VERTEX_HOOK}}.
+// Hook do usuário: {{HAS_VERTEX_HOOK}}. Normal no prepass só-de-profundidade/sombra: o
+// specialize acrescenta ATTRIBUTE_NORMAL na location 3 e o def PRISM_PREPASS_NORMALS (§3.3).
 
 import bevy_pbr::render::{
     mesh_bindings::mesh,
@@ -20,6 +21,8 @@ import bevy_prism::surface::{VertexInput, VertexOut};
 import bevy_pbr::prepass::io::{Vertex, UncompressedVertex, VertexOutput, decompress_vertex};
 @else
 import bevy_pbr::render::forward_io::{Vertex, UncompressedVertex, VertexOutput, decompress_vertex};
+
+{{PRISM_IO}}
 
 // Normais/tangentes presentes no Vertex deste pipeline.
 // main pass: VERTEX_NORMALS; prepass: só com NORMAL_PREPASS_OR_DEFERRED_PREPASS.
@@ -63,13 +66,15 @@ fn morph_prev_vertex(vertex_in: UncompressedVertex, instance_index: u32) -> Unco
 }
 
 // VertexInput do contrato (usado só quando o material tem `vertex()`).
-fn vertex_input(vertex: UncompressedVertex, world_from_local: mat4x4<f32>, instance_index: u32, time: f32) -> VertexInput {
+// `fallback_normal`: a normal do atributo extra (PRISM_PREPASS_NORMALS) quando o Vertex deste
+// pipeline não tem normal; (0,1,0) se a mesh não tiver normais.
+fn vertex_input(vertex: UncompressedVertex, fallback_normal: vec3<f32>, world_from_local: mat4x4<f32>, instance_index: u32, time: f32) -> VertexInput {
     var vin: VertexInput;
     vin.local_position = vertex.position;
     @if((!PREPASS_PIPELINE && VERTEX_NORMALS) || (PREPASS_PIPELINE && NORMAL_PREPASS_OR_DEFERRED_PREPASS && VERTEX_NORMALS))
     vin.local_normal = vertex.normal;
     @else
-    vin.local_normal = vec3<f32>(0.0, 1.0, 0.0);
+    vin.local_normal = fallback_normal;
     @if((!PREPASS_PIPELINE && VERTEX_TANGENTS) || (PREPASS_PIPELINE && NORMAL_PREPASS_OR_DEFERRED_PREPASS && VERTEX_TANGENTS))
     vin.local_tangent = vertex.tangent;
     @else
@@ -102,10 +107,19 @@ fn vertex_input(vertex: UncompressedVertex, world_from_local: mat4x4<f32>, insta
 }
 
 @vertex
-fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
-    var out: VertexOutput;
+fn vertex(
+    vertex_no_morph: Vertex,
+    @if(PRISM_PREPASS_NORMALS && PRISM_PREPASS_NORMALS_COMPRESSED) @location(3) prism_normal: vec2<f32>,
+    @if(PRISM_PREPASS_NORMALS && !PRISM_PREPASS_NORMALS_COMPRESSED) @location(3) prism_normal: vec3<f32>,
+) -> {{VERTEX_OUTPUT}} {
+    var out: {{VERTEX_OUTPUT}};
     let ii = vertex_no_morph.instance_index;
     let uncompressed_vertex_no_morph = decompress_vertex(vertex_no_morph, ii);
+    var prism_n = vec3<f32>(0.0, 1.0, 0.0);
+@if(PRISM_PREPASS_NORMALS && PRISM_PREPASS_NORMALS_COMPRESSED)
+    prism_n = bevy_render::utils::decompress_vertex_normal(prism_normal);
+@if(PRISM_PREPASS_NORMALS && !PRISM_PREPASS_NORMALS_COMPRESSED)
+    prism_n = prism_normal;
 @if(MORPH_TARGETS)
     var vertex = morph_vertex(uncompressed_vertex_no_morph, ii);
 @else
@@ -120,7 +134,8 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
     // ---- hook ----
     var h: VertexOut;
 {{#VERTEX_HOOK}}
-    h = {{USER_MODULE}}::vertex(vertex_input(vertex, world_from_local, ii, compat::time()));
+{{VARYINGS_DECL}}
+    h = {{USER_MODULE}}::vertex(vertex_input(vertex, prism_n, world_from_local, ii, compat::time()){{VARYINGS_PTR}});
 {{/VERTEX_HOOK}}
 {{^VERTEX_HOOK}}
     // Sem hook: exatamente o que o mesh.wesl/prepass.wesl do Bevy fazem.
@@ -180,7 +195,8 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
     let prev_model = mesh_functions::get_previous_world_from_local(ii);
 {{#VERTEX_HOOK}}
     // O hook roda de novo com a matriz e o tempo do frame anterior (§3.3).
-    let hp = {{USER_MODULE}}::vertex(vertex_input(prev_vertex, prev_model, ii, compat::time() - compat::delta_time()));
+{{VARYINGS_PREV_DECL}}
+    let hp = {{USER_MODULE}}::vertex(vertex_input(prev_vertex, prism_n, prev_model, ii, compat::time() - compat::delta_time()){{VARYINGS_PREV_PTR}});
     out.previous_world_position = vec4<f32>(hp.world_position, 1.0);
 {{/VERTEX_HOOK}}
 {{^VERTEX_HOOK}}
@@ -192,5 +208,6 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
     out.instance_index = ii;
 @if(VISIBILITY_RANGE_DITHER)
     out.visibility_range_dither = mesh_functions::get_visibility_range_dither_level(ii, mesh_world_from_local[3]);
+{{VARYINGS_PACK}}
     return out;
 }

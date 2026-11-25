@@ -24,13 +24,16 @@ import bevy_pbr::render::{
 @if(MATERIAL_OIT_ENABLED)
 import bevy_core_pipeline::oit::draw::oit_draw;
 
+{{PRISM_IO}}
+
 @fragment
-fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
+fn fragment({{FRAGMENT_INPUT}}, @builtin(front_facing) is_front: bool) -> FragmentOutput {
+{{VARYINGS_UNPACK}}
 @if(VISIBILITY_RANGE_DITHER)
     pbr_functions::visibility_range_dither(in.position, in.visibility_range_dither);
 
     let flags = {{GEN_MODULE}}::params.flags;
-    let s = {{USER_MODULE}}::surface(compat::surface_input(in, is_front, flags));
+    let s = {{USER_MODULE}}::surface(compat::surface_input(in, is_front, flags){{VARYINGS_ARG}});
     var pbr_input = compat::pbr_input_from_surface(in, is_front, s, flags, {{GEN_MODULE}}::params.alpha_cutoff);
 
     pbr_input.material.base_color = pbr_functions::alpha_discard(

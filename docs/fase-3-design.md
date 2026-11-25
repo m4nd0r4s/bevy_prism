@@ -756,3 +756,54 @@ Feito em 2026-11-25: prism-aov.1 (biblioteca `math`/`random`/`color`), prism-aov
 ### Pendências
 
 prism-aov.2 (`noise`/`sdf`/`uv`), .11 (`Varyings`, `NORMAL` no prepass com hook), .13 (`#[instance]`), .15 (nó consumidor do `#[storage]` e arestas de sombra), .16 parte 2 (features, `vertex()` não identidade, `#[instance]`, `GpuMesh`), validação por reflection do módulo do usuário e o limite de storage buffers por estágio (R5).
+
+## Desvios (Leva 2–3)
+
+Feito em 2026-11-25: prism-aov.11 (`vertex()` + `Varyings`), prism-aov.2 (`noise`/`sdf`/`uv`), prism-aov.23 (A9), prism-aov.15 (materiais no grafo) e prism-aov.13 (`#[instance]`). `./scripts/check.sh` verde; `boids`, `particles` e `surface_basic` (release, `PRISM_EXIT_AFTER=300`) imprimem PASS.
+
+### Resultados medidos (M4 Pro, Metal, 256×256)
+
+- **`vertex()` não identidade** (`crates/prism_material/tests/surface_vertex.rs`): onda ao longo da normal local (`amp·sin(freq·y)`) contra a mesma esfera deslocada na CPU com `StandardMaterial`: **0/255** no forward (main + sombras direcional e pontual), prepass só-de-profundidade, depth+normal+motion+SSAO e deferred. Com `Varyings { tint: vec3<f32>, band: u32 }` contra cor de vértice: **0/255** nos mesmos quatro. Controles: onda vs esfera lisa 12,8 % > 8; sem sombra 8,3 %. Sem o `PRISM_PREPASS_NORMALS` (verificado à parte) o forward dá 3,2 % > 8 (sombra errada).
+- **Biblioteca** (`crates/prism_shader/tests/lib_{noise,sdf_uv}.rs`): `noise` erro máx. 4,6e-6 (curl 1,8e-5); `sdf`+`uv` 1,6e-5; golden `noise_quadrants` GPU vs CPU ≤ 1/255. Triplanar (`crates/prism_material/tests/surface_library.rs`): esfera com UV zerado = original (`Exact`); controle UV-mapeado 14 % > 8; goldens `triplanar` e `uv_extras` (`triplanar_normal`, `parallax_occlusion`, `flipbook_blend` no fragment).
+- **A9 + ordem de submissão** (`crates/prism_material/tests/surface_graph.rs`): job `BeforePrepass` → sombra direcional e pontual do mesmo frame **0/255**. Sem as arestas a sombra pontual erra (3,7 % > 2); com a ordem forçada ao contrário, a direcional (2,4 % > 8).
+- **Materiais no grafo**: escritor sem `GpuStage` inferido `FrameStart`, consumidor `BeforePrepass`, `depends_on` verdadeiro, imagem **0/255** (main, prepass com SSAO, sombras). Escritor `AfterMainPass` → `MaterialGraphReport.lagging` + aviso; imagem difere.
+- **`#[instance]`** (`crates/prism_material/tests/surface_instance.rs`): 3 esferas, 1 material, cores por entidade = 3 `StandardMaterial` **0/255**. Lotes da fase `Opaque3d`: cenário 1 batch set multidraw; +1000 entidades com o mesmo material e 1000 valores → **+1**; controle com 3 assets → +3.
+
+### `vertex()` e `Varyings` (prism-aov.11)
+
+- **Detecção pela AST do WESL** (`prism_material::codegen::varyings::reflect_user_module`, parser do crate `wesl`, o mesmo do Bevy), não pela reflection do naga: o módulo do usuário não tem entry point (a composição tiraria tudo) e importa `prism_generated::<nome>`. Valida assinaturas (`surface(in[, v])`, `vertex(in[, v: ptr<function, Varyings>])`), tipos (escalares/vetores f32/i32/u32; inteiros `flat`) e ≤ 6 campos, com erro e correção sugerida. Se o módulo não for analisável, cai na varredura de texto (sem varyings) e o erro de sintaxe fica para o compilador do Bevy.
+- **IO próprio** (`prism_bevy_compat/src/wesl/templates/io.wesl.in`): `PrismVertexOutput` com os campos do Bevy nas mesmas locations (forward e prepass) + varyings a partir da 10, e `prism_to_vertex_output`. Só entra com `Varyings`; sem eles os templates são os da leva 1 (bit a bit iguais). Marcadores novos: `{{PRISM_IO}}`, `{{VERTEX_OUTPUT}}`, `{{FRAGMENT_INPUT}}`, `{{VARYINGS_DECL|PTR|PREV_DECL|PREV_PTR|PACK|UNPACK|ARG}}`, `{{VARYINGS_FIELDS}}`. No motion vector o hook roda de novo com um `Varyings` descartado.
+- **Normal no prepass só-de-profundidade e nas sombras:** `prism_bevy_compat::material::add_prepass_normal_attribute` (passo 6 do `specialize`) acrescenta `ATTRIBUTE_NORMAL` na location 3 do buffer existente (offset pelo layout de um atributo), com `PRISM_PREPASS_NORMALS` (+ `_COMPRESSED`). **Sempre**, com ou sem hook: o hook é detectado quando o módulo carrega e o Bevy recompila um pipeline existente com o descriptor antigo quando o shader muda. Custo: um atributo a mais nas sombras. A normal não recebe morph targets nesses passes.
+
+### Biblioteca (prism-aov.2)
+
+- Fora do v1: `perlin4`/`simplex4`. Acrescentados `cell_hash2/3`, `cell_grad2/3`, `sd_circle`, `sd_box2`, `sd_round_box2`, `sd_segment`, `triplanar_sample_level`, `triplanar_normal_level`, `flipbook_blend_level`.
+- Faixas: value/perlin/simplex ~[-1, 1] (perlin2 ×√2, simplex2 ×99, simplex3 ×32); `fbm`/`ridged` normalizados pela soma das amplitudes (`ridged` em [0, 1], `(1-|perlin|)²`). Gradientes de tabela (8 direções 2D, 12+4 arestas 3D), sem trigonometria (iguais na CPU).
+- `curl2/3`: diferenças centrais com `eps = 0.05` (com 0.01 o FMA do Metal passava de 1e-4); potenciais de `curl3` com deslocamentos pequenos (coordenadas menores, mais precisão).
+- `parallax_offset(uv, view_ts, depth, scale)`: `depth` (0 = superfície), não altura. `parallax_occlusion` usa `textureSampleLevel` nível 0 (amostra dentro de laço). As funções com textura são testadas num material, porque o `#[derive(Kernel)]` não tem sampler.
+
+### A9 e a ordem de submissão (prism-aov.23)
+
+- `prism_bevy_compat::schedule::before_shadow_passes` ordena o executor `BeforePrepass` antes de `per_view_shadow_pass::<EARLY|LATE>` e `shared_shadow_pass::<EARLY|LATE>`. A sombra LATE já estava depois do prepass (via `early_downsample_depth`); a EARLY (a que desenha sem occlusion culling) e as compartilhadas não.
+- **Bug maior encontrado:** o `Core3d`/`Core2d` desligam os sync points (`auto_insert_apply_deferred: false`), então os passes do Bevy só põem os command buffers na fila **no fim do schedule**, enquanto o executor do Prism (exclusivo) os põe **na hora**. Todo estágio por view (`BeforePrepass`…`PostProcess`) ia para a GPU **antes** de todos os passes daquela câmera: um job `AfterMainPass` era visto pelo próprio main pass, e um `PostProcess` lia o quadro anterior. Correção: `prism_bevy_compat::render::submit` (`capture_commands` + `DeferredCommands`) e, em `prism_compute/src/render.rs`, cada `exec_stage::<S>` por view captura os comandos e um `flush_stage::<S>` (`Deferred`) encadeado logo depois os devolve na posição topológica. Sem isso as arestas do A9 não mudavam nada.
+- Jobs sem `#[view]` nos estágios por view rodam **uma vez por view raiz**, inclusive em cada view auxiliar de luz pontual/spot (que roda antes das câmeras). Isso alimenta as sombras pontuais, mas multiplica o custo; o teste separa as luzes para não mascarar a direcional. Jobs com `#[view]` não rodam nas views auxiliares: as sombras pontuais veem o que a câmera anterior escreveu.
+- A ordem natural do Bevy 0.20.1 já pusera os shadow passes depois do executor neste cenário; a aresta transforma isso em garantia. Não há shuffle de schedule no teste (`prism_test/shuffle` recompila o Bevy com `debug`); a sensibilidade foi conferida tirando a aresta e invertendo-a.
+
+### Materiais no grafo (prism-aov.15)
+
+- `prism_material::consumer`: uma entidade oculta por asset (`MaterialConsumer` + `GpuConsumer` + `GpuLabel("material:<nome>#<n>")`), mantida por `AssetEvent<M>` no `PostUpdate` antes de `PrismComputeSystems::Graph`. Estágio: `BeforePrepass` com prepass ou sombras, senão `AfterPrepass`. `SurfaceMaterial::gpu_reads()` (gerado) lista os `#[storage(read)]` e os `#[texture]` sobre `GpuTexture`.
+- **`GpuTexture` por `#[texture]` (amostrada), não `#[storage_texture(read)]`:** é o caso comum (kernel escreve, material amostra) e não exige formato em tempo de compilação. `#[storage_texture]` fica para depois.
+- **Correção no `prism_graph`:** um leitor cujo escritor anterior (na ordem de spawn) não pode vir antes dele (estágio) ficava **sem aresta**. Agora cai no caminho "leitor antes de todos os escritores" (RAW de quem pode, WAR para os outros). `cross_frame_read_with_explicit_stages` passa a ter a WAR `r → w`; teste novo `consumer_is_fed_when_last_spawned_writer_comes_later`.
+- Atraso de um frame: `check_material_lag` (depois do grafo) avisa uma vez por par quando o consumidor tem WAR para um escritor e nenhum RAW do mesmo recurso, e registra em `MaterialGraphReport`. Um escritor `FrameEnd` intencional ("para o próximo frame") também avisa.
+- `prism_material` passa a depender de `prism_compute` e `prism_graph`.
+
+### `#[instance]` (prism-aov.13)
+
+- **Sem o plugin do Bevy:** o `GpuComponentArrayBufferPlugin` do 0.20.1 entra em pânico quando várias entidades com o componente são despachadas no mesmo frame (enfileira `insert(MeshTag)` numa entidade deslocada que também foi despachada). `prism_bevy_compat::instance_array::PrismComponentArrayPlugin` é um porte com o mesmo contrato (trait `GpuComponentArrayBuffer`, `MeshTag` = índice, swap-remove), `try_insert` e handle estável dado por quem registra (`prism_material::instance::instances_handle`).
+- O derive gera `<Tipo>Instance` (componente **sem** padding, construível por literal), um gêmeo `GpuType` com `auto_pad` no módulo oculto (o `Out`, mesmo nome no WGSL), `instance_at(tag)` no módulo gerado e `Material::default_instance()` (os campos `#[instance]` do material viram o componente padrão).
+- `material::instance()` com `var<private>` (R4) não foi feito: a forma documentada é `<nome>::instance_at(in.tag)`.
+- **Batching verificado** por `prism_bevy_compat::material::opaque_3d_batches` (conta batch sets multidraw, bins e entidades fora de lote da fase `Opaque3d` no render world) e `GpuTestContext::render_preview_probe` (novo: inspeciona o render world antes do teardown). Os internos de cada batch set são `pub(crate)` no Bevy: o teste afirma "+1 batch set" e "nenhuma entidade fora de lote", não o número de bins.
+
+### Pendências
+
+prism-aov.16 parte 2 (features `clearcoat`/`anisotropy`/`transmission`/`subsurface` com teste diferencial, `GpuMesh`, grama instanciada), `#[storage_texture]`, `perlin4`/`simplex4`, validação por reflection dos bindings do módulo do usuário (`import bevy_prism::globals::x` sem `globals(X)`) e o limite de storage buffers por estágio (R5). O `prism_test/shuffle` não roda no `check.sh`.

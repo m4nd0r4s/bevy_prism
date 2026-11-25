@@ -1,0 +1,58 @@
+// ---- IO próprio do Prism (só materiais com `struct Varyings`; docs/fase-3-design.md §2.1) ----
+// Os campos do Bevy 0.20.1 nas MESMAS locations do VertexOutput (forward_io.wesl e
+// prepass/io.wesl), mais os varyings do usuário a partir da location 10 (spike P3).
+// `prism_to_vertex_output` reconstrói o VertexOutput do Bevy para o compat/PBR.
+
+@if(PREPASS_PIPELINE)
+struct PrismVertexOutput {
+    @builtin(position) position: vec4<f32>,
+    @if(VERTEX_UVS_A) @location(0) uv: vec2<f32>,
+    @if(VERTEX_UVS_B) @location(1) uv_b: vec2<f32>,
+    @if(NORMAL_PREPASS_OR_DEFERRED_PREPASS) @location(2) world_normal: vec3<f32>,
+    @if(NORMAL_PREPASS_OR_DEFERRED_PREPASS && VERTEX_TANGENTS) @location(3) world_tangent: vec4<f32>,
+    @location(4) world_position: vec4<f32>,
+    @if(MOTION_VECTOR_PREPASS) @location(5) previous_world_position: vec4<f32>,
+    @if(UNCLIPPED_DEPTH_ORTHO_EMULATION) @location(6) unclipped_depth: f32,
+    @if(VERTEX_OUTPUT_INSTANCE_INDEX) @location(7) @interpolate(flat) instance_index: u32,
+    @if(VERTEX_COLORS) @location(8) color: vec4<f32>,
+    @if(VISIBILITY_RANGE_DITHER) @location(9) @interpolate(flat) visibility_range_dither: i32,
+{{VARYINGS_FIELDS}}
+}
+@else
+struct PrismVertexOutput {
+    @builtin(position) position: vec4<f32>,
+    @location(0) world_position: vec4<f32>,
+    @location(1) world_normal: vec3<f32>,
+    @if(VERTEX_UVS_A) @location(2) uv: vec2<f32>,
+    @if(VERTEX_UVS_B) @location(3) uv_b: vec2<f32>,
+    @if(VERTEX_TANGENTS) @location(4) world_tangent: vec4<f32>,
+    @if(VERTEX_COLORS) @location(5) color: vec4<f32>,
+    @if(VERTEX_OUTPUT_INSTANCE_INDEX) @location(6) @interpolate(flat) instance_index: u32,
+    @if(VISIBILITY_RANGE_DITHER) @location(7) @interpolate(flat) visibility_range_dither: i32,
+{{VARYINGS_FIELDS}}
+}
+
+fn prism_to_vertex_output(p: PrismVertexOutput) -> VertexOutput {
+    var o: VertexOutput;
+    o.position = p.position;
+    o.world_position = p.world_position;
+@if(!PREPASS_PIPELINE || NORMAL_PREPASS_OR_DEFERRED_PREPASS)
+    o.world_normal = p.world_normal;
+@if(VERTEX_UVS_A)
+    o.uv = p.uv;
+@if(VERTEX_UVS_B)
+    o.uv_b = p.uv_b;
+@if((!PREPASS_PIPELINE && VERTEX_TANGENTS) || (PREPASS_PIPELINE && NORMAL_PREPASS_OR_DEFERRED_PREPASS && VERTEX_TANGENTS))
+    o.world_tangent = p.world_tangent;
+@if(VERTEX_COLORS)
+    o.color = p.color;
+@if(VERTEX_OUTPUT_INSTANCE_INDEX)
+    o.instance_index = p.instance_index;
+@if(VISIBILITY_RANGE_DITHER)
+    o.visibility_range_dither = p.visibility_range_dither;
+@if(PREPASS_PIPELINE && MOTION_VECTOR_PREPASS)
+    o.previous_world_position = p.previous_world_position;
+@if(PREPASS_PIPELINE && UNCLIPPED_DEPTH_ORTHO_EMULATION)
+    o.unclipped_depth = p.unclipped_depth;
+    return o;
+}

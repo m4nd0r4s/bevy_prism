@@ -7,11 +7,13 @@
 //!
 //! Ordem de [`specialize_surface_material`] (§3.6): (1) defs `PRISM_*` do pass; (2) defs
 //! `STANDARD_MATERIAL_*` das features; (3) defs dos `#[variant]`, `HAS_*` e globals (vindos da
-//! chave); (4) `cull_mode`; (5) `depth_stencil` (escrita, comparação, bias). O hook do usuário
-//! roda depois, no código gerado.
+//! chave); (4) `cull_mode`; (5) `depth_stencil` (escrita, comparação, bias); (6) layout de vértice:
+//! `ATTRIBUTE_NORMAL` no prepass só-de-profundidade e nas sombras ([`prepass_normals`]). O hook do
+//! usuário roda depois, no código gerado.
 
 use prism_bevy_compat::material::{
-    CompareFunction, Face, MeshPipelineKey, RenderPipelineDescriptor, ShaderDefVal, has_def,
+    CompareFunction, Face, MeshPipelineKey, MeshVertexBufferLayoutRef, RenderPipelineDescriptor,
+    ShaderDefVal, SpecializedMeshPipelineError, add_prepass_normal_attribute, has_def,
 };
 
 use crate::material::SurfaceMaterialInfo;
@@ -129,19 +131,34 @@ pub fn feature_defs(
     }
 }
 
+/// Passo (6): no prepass só-de-profundidade e nas sombras, acrescenta a normal da mesh ao layout
+/// de vértice (def `PRISM_PREPASS_NORMALS`), para o hook `vertex()` receber a normal real em
+/// todos os passes (§3.3). Feito **sempre**, com ou sem hook: o hook é detectado quando o módulo
+/// do usuário carrega, e o Bevy recompila um pipeline que já existe com o descriptor antigo
+/// quando o shader muda (sem chamar o `specialize` de novo). Custo: um atributo a mais lido nas
+/// sombras.
+pub fn prepass_normals(
+    descriptor: &mut RenderPipelineDescriptor,
+    layout: &MeshVertexBufferLayoutRef,
+) -> Result<(), SpecializedMeshPipelineError> {
+    add_prepass_normal_attribute(descriptor, layout).map(|_| ())
+}
+
 /// O `specialize` gerado por `#[derive(SurfaceMaterial)]`: [`specialize_surface`] +
 /// [`feature_defs`] + `extra` (defs dos `#[variant]`, `HAS_*` e globals) no vertex e no
-/// fragment.
+/// fragment + [`prepass_normals`].
 pub fn specialize_surface_material(
     descriptor: &mut RenderPipelineDescriptor,
+    layout: &MeshVertexBufferLayoutRef,
     mesh_key: MeshPipelineKey,
     state: SurfaceRenderState,
     info: &SurfaceMaterialInfo,
     extra: &[ShaderDefVal],
-) {
+) -> Result<(), SpecializedMeshPipelineError> {
     specialize_surface(descriptor, mesh_key, state);
     feature_defs(descriptor, mesh_key, info);
     push_defs(descriptor, extra);
+    prepass_normals(descriptor, layout)
 }
 
 #[cfg(test)]

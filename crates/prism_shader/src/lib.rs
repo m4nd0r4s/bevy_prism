@@ -7,7 +7,7 @@
 //! - [`ShaderDiagnostic`]: erros no formato do rustc, com arquivo:linha:coluna do `.wesl`
 //!   original (mapeamento por declaração do spike H).
 //! - [`validate_binding`]: validação Rust↔shader de um binding.
-//! - [`library`]: a biblioteca WESL `bevy_prism::{math, random, color}`.
+//! - [`library`]: a biblioteca WESL `bevy_prism::{math, random, color, noise, sdf, uv}`.
 //! - [`ShaderWatch`]: observa shaders, mantém a reflection em cache e emite [`ShaderError`],
 //!   inclusive para imports de módulos inexistentes.
 

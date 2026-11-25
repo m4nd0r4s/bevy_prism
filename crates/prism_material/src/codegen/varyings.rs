@@ -1,0 +1,263 @@
+//! Reflection do módulo do **usuário** pela AST do WESL (`docs/fase-3-design.md` §2.1, §3.3).
+//!
+//! O módulo do usuário não é um shader completo (não tem entry points e importa
+//! `prism_generated::<nome>`, que só existe depois do registro), então ele não passa pela
+//! reflection do naga ([`prism_shader::reflect`]): a composição tiraria (strip) tudo o que não é
+//! alcançável de um entry point. Aqui ele é só **analisado** (parser do `wesl`, o mesmo que o
+//! Bevy usa), sem resolver imports: o que interessa é a forma das declarações de topo.
+//!
+//! Detecta:
+//!
+//! | Declaração | Resultado |
+//! |---|---|
+//! | `fn surface(in: SurfaceInput) -> Surface` | obrigatória |
+//! | `fn vertex(in: VertexInput) -> VertexOut` | [`UserHooks::vertex_hook`] |
+//! | `struct Varyings { .. }` + `fn vertex(in: VertexInput, v: ptr<function, Varyings>) -> VertexOut` + `fn surface(in: SurfaceInput, v: Varyings) -> Surface` | [`UserHooks::varyings`] |
+//!
+//! Os campos de `Varyings` são escalares ou vetores de `f32`/`i32`/`u32` (inteiros viram
+//! `@interpolate(flat)`), no máximo [`MAX_VARYINGS`], nas locations
+//! [`FIRST_VARYING_LOCATION`]`..`.
+//!
+//! ```
+//! use prism_material::codegen::varyings::reflect_user_module;
+//!
+//! let hooks = reflect_user_module(
+//!     "struct Varyings { h: f32, id: u32 }
+//!      fn vertex(in: VertexInput, v: ptr<function, Varyings>) -> VertexOut { return default_vertex(in); }
+//!      fn surface(in: SurfaceInput, v: Varyings) -> Surface { return default_surface(); }",
+//! )
+//! .unwrap();
+//! assert!(hooks.vertex_hook);
+//! assert_eq!(hooks.varyings.len(), 2);
+//! assert!(hooks.varyings[1].flat);
+//! ```
+
+use std::str::FromStr;
+
+use wesl::syntax::{GlobalDeclaration, TranslationUnit};
+
+use super::CodegenError;
+
+/// Máximo de campos em `Varyings` (locations 10–15; o WebGPU garante 16).
+pub const MAX_VARYINGS: usize = 6;
+
+/// Location do primeiro varying (o IO do Bevy usa 0–9).
+pub const FIRST_VARYING_LOCATION: u32 = 10;
+
+/// Um campo de `struct Varyings`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Varying {
+    /// Nome do campo.
+    pub name: String,
+    /// Tipo WGSL normalizado (`f32`, `vec3<f32>`, `u32`, ..).
+    pub ty: String,
+    /// Inteiro: `@interpolate(flat)`.
+    pub flat: bool,
+}
+
+/// O que o módulo do usuário declara (ver o [módulo](self)).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UserHooks {
+    /// Tem `fn vertex(..)`.
+    pub vertex_hook: bool,
+    /// Campos de `struct Varyings` (vazio sem `Varyings`).
+    pub varyings: Vec<Varying>,
+}
+
+fn compact(s: &str) -> String {
+    s.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+/// Tipo de varying válido → (tipo normalizado, flat).
+fn varying_type(ty: &str) -> Option<(String, bool)> {
+    let t = compact(ty);
+    let scalar = |s: &str| match s {
+        "f32" => Some(false),
+        "i32" | "u32" => Some(true),
+        _ => None,
+    };
+    if let Some(flat) = scalar(&t) {
+        return Some((t, flat));
+    }
+    for n in 2..=4 {
+        let prefix = format!("vec{n}<");
+        if let Some(inner) = t.strip_prefix(&prefix).and_then(|r| r.strip_suffix('>')) {
+            return scalar(inner).map(|flat| (format!("vec{n}<{inner}>"), flat));
+        }
+        for (suffix, s) in [("f", "f32"), ("i", "i32"), ("u", "u32")] {
+            if t == format!("vec{n}{suffix}") {
+                return Some((format!("vec{n}<{s}>"), s != "f32"));
+            }
+        }
+    }
+    None
+}
+
+/// Analisa `source` (o módulo do usuário) e devolve os hooks e os varyings, ou um erro com a
+/// correção sugerida.
+pub fn reflect_user_module(source: &str) -> Result<UserHooks, CodegenError> {
+    let unit = TranslationUnit::from_str(source)
+        .map_err(|e| CodegenError(format!("módulo do usuário não analisável: {e}")))?;
+    let mut varyings: Option<Vec<Varying>> = None;
+    let mut vertex: Option<Vec<String>> = None;
+    let mut surface: Option<Vec<String>> = None;
+    for decl in &unit.global_declarations {
+        match &**decl {
+            GlobalDeclaration::Struct(s) if *s.ident.name() == "Varyings" => {
+                if varyings.is_some() {
+                    continue;
+                }
+                let mut fields = Vec::new();
+                for m in &s.members {
+                    let name = m.ident.name().to_string();
+                    let ty = m.ty.to_string();
+                    let (ty, flat) = varying_type(&ty).ok_or_else(|| {
+                        CodegenError(format!(
+                            "`Varyings.{name}: {ty}`: varyings são escalares ou vetores de \
+                             f32/i32/u32"
+                        ))
+                    })?;
+                    fields.push(Varying { name, ty, flat });
+                }
+                if fields.is_empty() {
+                    return Err(CodegenError(
+                        "`struct Varyings` vazio: remova-o ou declare pelo menos um campo".into(),
+                    ));
+                }
+                if fields.len() > MAX_VARYINGS {
+                    return Err(CodegenError(format!(
+                        "`struct Varyings` tem {} campos; o máximo é {MAX_VARYINGS} (locations \
+                         {FIRST_VARYING_LOCATION}–{})",
+                        fields.len(),
+                        FIRST_VARYING_LOCATION + MAX_VARYINGS as u32 - 1
+                    )));
+                }
+                varyings = Some(fields);
+            }
+            GlobalDeclaration::Function(f) => {
+                let params = || f.parameters.iter().map(|p| compact(&p.ty.to_string()));
+                match f.ident.name().as_str() {
+                    "vertex" if vertex.is_none() => vertex = Some(params().collect()),
+                    "surface" if surface.is_none() => surface = Some(params().collect()),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    let Some(surface) = surface else {
+        return Err(CodegenError(
+            "falta `fn surface(in: SurfaceInput) -> Surface` no módulo do usuário".into(),
+        ));
+    };
+    match &varyings {
+        None => {
+            if surface.len() != 1 {
+                return Err(CodegenError(format!(
+                    "`fn surface` tem {} parâmetros; sem `struct Varyings` a assinatura é \
+                     `fn surface(in: SurfaceInput) -> Surface`",
+                    surface.len()
+                )));
+            }
+            if let Some(v) = &vertex
+                && v.len() != 1
+            {
+                return Err(CodegenError(format!(
+                    "`fn vertex` tem {} parâmetros; sem `struct Varyings` a assinatura é \
+                     `fn vertex(in: VertexInput) -> VertexOut`",
+                    v.len()
+                )));
+            }
+        }
+        Some(_) => {
+            if surface.len() != 2 || surface[1] != "Varyings" {
+                return Err(CodegenError(
+                    "com `struct Varyings`, a assinatura é `fn surface(in: SurfaceInput, v: \
+                     Varyings) -> Surface`"
+                        .into(),
+                ));
+            }
+            match &vertex {
+                Some(v) if v.len() == 2 && v[1] == "ptr<function,Varyings>" => {}
+                _ => {
+                    return Err(CodegenError(
+                        "com `struct Varyings`, o módulo precisa de `fn vertex(in: VertexInput, \
+                         v: ptr<function, Varyings>) -> VertexOut` (é ele quem escreve os \
+                         varyings)"
+                            .into(),
+                    ));
+                }
+            }
+        }
+    }
+    Ok(UserHooks {
+        vertex_hook: vertex.is_some(),
+        varyings: varyings.unwrap_or_default(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SURF: &str = "fn surface(in: SurfaceInput) -> Surface { return default_surface(); }";
+
+    #[test]
+    fn plain_and_hooked_modules() {
+        let h = reflect_user_module(SURF).unwrap();
+        assert_eq!(h, UserHooks::default());
+        let src = format!(
+            "import bevy_prism::surface::{{VertexInput, VertexOut}};
+             // fn vertex(x: f32) num comentário não conta
+             @if(FOO) const K: f32 = 1.0;
+             fn vertex_helper(x: f32) -> f32 {{ return x; }}
+             fn vertex(in: VertexInput) -> VertexOut {{ return default_vertex(in); }}
+             {SURF}"
+        );
+        let h = reflect_user_module(&src).unwrap();
+        assert!(h.vertex_hook && h.varyings.is_empty());
+    }
+
+    #[test]
+    fn varyings_are_reflected() {
+        let src = "struct Varyings { a: f32, b: vec3<f32>, c: vec2u, d: i32 }
+            fn vertex(in: VertexInput, v: ptr<function, Varyings>) -> VertexOut { return default_vertex(in); }
+            fn surface(in: SurfaceInput, v: Varyings) -> Surface { return default_surface(); }";
+        let h = reflect_user_module(src).unwrap();
+        let tys: Vec<(&str, bool)> = h.varyings.iter().map(|v| (v.ty.as_str(), v.flat)).collect();
+        assert_eq!(
+            tys,
+            [
+                ("f32", false),
+                ("vec3<f32>", false),
+                ("vec2<u32>", true),
+                ("i32", true)
+            ]
+        );
+    }
+
+    #[test]
+    fn bad_modules_are_rejected() {
+        // Sem surface.
+        assert!(reflect_user_module("fn vertex(in: VertexInput) -> VertexOut {}").is_err());
+        // Tipo inválido.
+        let bad_ty = "struct Varyings { m: mat4x4<f32> }
+            fn vertex(in: VertexInput, v: ptr<function, Varyings>) -> VertexOut {}
+            fn surface(in: SurfaceInput, v: Varyings) -> Surface {}";
+        assert!(reflect_user_module(bad_ty).is_err());
+        // Varyings sem vertex(in, v).
+        let no_vertex = "struct Varyings { h: f32 }
+            fn surface(in: SurfaceInput, v: Varyings) -> Surface {}";
+        assert!(reflect_user_module(no_vertex).is_err());
+        // surface(in, v) sem Varyings.
+        let no_struct = "fn surface(in: SurfaceInput, v: Varyings) -> Surface {}";
+        assert!(reflect_user_module(no_struct).is_err());
+        // Demais varyings.
+        let many = "struct Varyings { a: f32, b: f32, c: f32, d: f32, e: f32, f: f32, g: f32 }
+            fn vertex(in: VertexInput, v: ptr<function, Varyings>) -> VertexOut {}
+            fn surface(in: SurfaceInput, v: Varyings) -> Surface {}";
+        assert!(reflect_user_module(many).is_err());
+        // Erro de sintaxe.
+        assert!(reflect_user_module("fn surface(").is_err());
+    }
+}

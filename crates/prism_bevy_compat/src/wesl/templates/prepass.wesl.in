@@ -8,14 +8,17 @@ import bevy_pbr::prepass::io::{VertexOutput, FragmentOutput};
 import bevy_pbr::render::{pbr_prepass_functions, pbr_functions};
 import bevy_prism::compat;
 
+{{PRISM_IO}}
+
 @if(PREPASS_FRAGMENT)
 @fragment
-fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
+fn fragment({{FRAGMENT_INPUT}}, @builtin(front_facing) is_front: bool) -> FragmentOutput {
+{{VARYINGS_UNPACK}}
 @if(VISIBILITY_RANGE_DITHER)
     pbr_functions::visibility_range_dither(in.position, in.visibility_range_dither);
 
     let flags = {{GEN_MODULE}}::params.flags;
-    let s = {{USER_MODULE}}::surface(compat::surface_input(in, is_front, flags));
+    let s = {{USER_MODULE}}::surface(compat::surface_input(in, is_front, flags){{VARYINGS_ARG}});
 @if(MAY_DISCARD)
     pbr_prepass_functions::prepass_alpha_discard(flags, {{GEN_MODULE}}::params.alpha_cutoff, vec4<f32>(s.base_color, s.alpha));
 
@@ -30,11 +33,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 }
 @else
 @fragment
-fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) {
+fn fragment({{FRAGMENT_INPUT}}, @builtin(front_facing) is_front: bool) {
+{{VARYINGS_UNPACK}}
     // Sem alvos (sombra / depth prepass de material masked): só o discard.
 @if(VISIBILITY_RANGE_DITHER)
     pbr_functions::visibility_range_dither(in.position, in.visibility_range_dither);
     let flags = {{GEN_MODULE}}::params.flags;
-    let s = {{USER_MODULE}}::surface(compat::surface_input(in, is_front, flags));
+    let s = {{USER_MODULE}}::surface(compat::surface_input(in, is_front, flags){{VARYINGS_ARG}});
     pbr_prepass_functions::prepass_alpha_discard(flags, {{GEN_MODULE}}::params.alpha_cutoff, vec4<f32>(s.base_color, s.alpha));
 }

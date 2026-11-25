@@ -9,6 +9,8 @@
 //!   um material e registra os shaders gerados.
 //! - [`specialize`]: o `Material::specialize` comum (defs `PRISM_*`, features, variantes,
 //!   `cull_mode` em todos os passes, profundidade).
+//! - [`consumer`]: materiais que leem compute como consumidores no grafo da GPU.
+//! - [`instance`]: `#[instance]` (parâmetros por entidade via `GpuComponentArrayBuffer`).
 //! - [`globals`]: `MaterialGlobals` (reexport do `prism_gpu`).
 //! - [`PrismMaterialPlugin`]: registra `bevy_prism::surface` e `bevy_prism::compat`.
 //!
@@ -19,7 +21,9 @@
 extern crate self as prism_material;
 
 pub mod codegen;
+pub mod consumer;
 pub mod contract;
+pub mod instance;
 pub mod material;
 pub mod plugin;
 pub mod specialize;
@@ -77,14 +81,19 @@ pub mod prelude {
 pub mod __private {
     pub use bevy::app::App;
     pub use bevy::asset::Handle;
+    pub use bevy::ecs::component::Component;
+    pub use bevy::ecs::query::{Changed, QueryItem};
     pub use bevy::ecs::system::SystemParamItem;
     pub use bevy::image::Image;
     pub use prism_bevy_compat::material::{
         AlphaMode, AsBindGroup, AsBindGroupError, BindGroupBuilder, BindGroupLayout,
-        BindGroupLayoutEntry, Material, MaterialPipeline, MaterialPipelineKey,
-        MeshVertexBufferLayoutRef, OpaqueRendererMethod, RenderDevice, RenderPipelineDescriptor,
-        ShaderBuffer, ShaderDefVal, ShaderRef, SpecializedMeshPipelineError,
+        BindGroupLayoutEntry, GpuComponentArrayBuffer, Material, MaterialPipeline,
+        MaterialPipelineKey, MeshVertexBufferLayoutRef, OpaqueRendererMethod, RenderDevice,
+        RenderPipelineDescriptor, ShaderBuffer, ShaderDefVal, ShaderRef,
+        SpecializedMeshPipelineError,
     };
     pub use prism_gpu as gpu;
+    pub use prism_graph as graph;
     pub use prism_shader as shader;
+    pub use std::borrow::Cow;
 }

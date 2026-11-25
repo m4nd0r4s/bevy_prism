@@ -135,6 +135,7 @@ fn parse_material_args(input: &DeriveInput) -> syn::Result<MaterialArgs> {
 
 enum FieldKind {
     Param,
+    Instance,
     Texture { dim: String },
     Storage,
     Variant,
@@ -215,11 +216,7 @@ fn parse_field_kind(f: &syn::Field) -> syn::Result<Option<FieldKind>> {
         } else if p.is_ident("blend") {
             FieldKind::Blend
         } else if p.is_ident("instance") {
-            return Err(syn::Error::new(
-                attr.span(),
-                "SurfaceMaterial: #[instance] ainda não é suportado (prism-aov.13); use \
-                 `MeshTag` e `SurfaceInput.tag`",
-            ));
+            FieldKind::Instance
         } else {
             continue;
         };
@@ -227,7 +224,7 @@ fn parse_field_kind(f: &syn::Field) -> syn::Result<Option<FieldKind>> {
             return Err(syn::Error::new(
                 f.span(),
                 "SurfaceMaterial: um campo só pode ter uma anotação (param, texture, storage, \
-                 variant ou blend)",
+                 variant, instance ou blend)",
             ));
         }
         out = Some(kind);
@@ -238,6 +235,11 @@ fn parse_field_kind(f: &syn::Field) -> syn::Result<Option<FieldKind>> {
 /// `Option<..>`?
 fn is_option(ty: &Type) -> bool {
     matches!(ty, Type::Path(p) if p.path.segments.last().is_some_and(|s| s.ident == "Option"))
+}
+
+/// `GpuTexture` (textura escrita por um kernel)?
+fn is_gpu_texture(ty: &Type) -> bool {
+    matches!(ty, Type::Path(p) if p.path.segments.last().is_some_and(|s| s.ident == "GpuTexture"))
 }
 
 /// `GpuBuffer<T>` → `T`.
@@ -328,6 +330,9 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
     let mut variant_values = Vec::new();
     let mut variant_defs = Vec::new();
     let mut blend_field: Option<Ident> = None;
+    let mut gpu_reads = Vec::new();
+    let mut inst_names = Vec::new();
+    let mut inst_tys = Vec::new();
     let mut slot: u32 = 1;
 
     for f in &fields {
@@ -338,6 +343,11 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
             continue;
         };
         match kind {
+            FieldKind::Instance => {
+                inst_names.push(fname.clone());
+                inst_tys.push(ty.clone());
+                registers.push(quote!(#g::GpuTypeAppExt::register_gpu_type::<#ty>(app);));
+            }
             FieldKind::Param => {
                 param_names.push(fname.clone());
                 param_tys.push(ty.clone());
@@ -347,12 +357,23 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                 let (tex, smp) = (lit(slot), lit(slot + 1));
                 let slot_v = slot;
                 let dim_attr = (dim != "2d").then(|| quote!(, dimension = #dim));
-                shadow_fields.push(quote! {
-                    #[texture(#tex #dim_attr)]
-                    #[sampler(#smp)]
-                    pub #fname: #ty
-                });
-                shadow_values.push(quote!(#fname: ::core::clone::Clone::clone(&self.#fname)));
+                if is_gpu_texture(ty) {
+                    // Textura escrita por um kernel: amostrada aqui, consumidor no grafo.
+                    shadow_fields.push(quote! {
+                        #[texture(#tex #dim_attr)]
+                        #[sampler(#smp)]
+                        pub #fname: #p::Handle<#p::Image>
+                    });
+                    shadow_values.push(quote!(#fname: ::core::clone::Clone::clone(&self.#fname.0)));
+                    gpu_reads.push(quote!(#p::graph::GpuResource::Image(self.#fname.0.id())));
+                } else {
+                    shadow_fields.push(quote! {
+                        #[texture(#tex #dim_attr)]
+                        #[sampler(#smp)]
+                        pub #fname: #ty
+                    });
+                    shadow_values.push(quote!(#fname: ::core::clone::Clone::clone(&self.#fname)));
+                }
                 binding_descs.push(quote! {
                     out.extend(#m::material::MaterialBinding::texture(#fstr, #slot_v, #dim));
                 });
@@ -381,6 +402,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                     out.push(#m::material::MaterialBinding::storage::<#elem>(#fstr, #slot));
                 });
                 registers.push(quote!(#g::GpuTypeAppExt::register_gpu_type::<#elem>(app);));
+                gpu_reads.push(quote!(#p::graph::GpuResource::Buffer(self.#fname.id())));
                 slot += 1;
             }
             FieldKind::Variant => {
@@ -408,6 +430,73 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
             "SurfaceMaterial: bindings do usuário passam de 99 (faixa 0–99)",
         ));
     }
+
+    // `#[instance]`: componente `<Tipo>Instance` + `GpuComponentArrayBuffer` no binding 100.
+    let vis = &input.vis;
+    let inst_ident = format_ident!("{}Instance", ident, span = Span::call_site());
+    let instance_items = if inst_names.is_empty() {
+        None
+    } else {
+        let b_l = lit(100);
+        shadow_fields.push(quote! {
+            #[storage(#b_l, read_only)]
+            pub __instances: #p::Handle<#p::ShaderBuffer>
+        });
+        shadow_values.push(quote!(__instances: #m::instance::instances_handle(#name)));
+        binding_descs.push(quote! {
+            out.push(#m::material::MaterialBinding::storage::<#module::#inst_ident>(
+                "instances",
+                #m::instance::INSTANCE_BINDING,
+            ));
+        });
+        registers.push(quote!(#g::GpuTypeAppExt::register_gpu_type::<#module::#inst_ident>(app);));
+        registers.push(quote!(#m::instance::add_instance_buffer::<#inst_ident>(app, #name);));
+        let doc = format!(
+            "Parâmetros por entidade de [`{ident}`] (`#[instance]`): ponha este componente na \
+             entidade do mesh; no shader, `{name}::instance_at(in.tag)`. Gerado por \
+             `#[derive(SurfaceMaterial)]`."
+        );
+        let label = format!("{name} instances");
+        // O componente do usuário não tem padding (construtor literal); o `Out` é o gêmeo com
+        // `auto_pad` (mesmo nome no WGSL) no módulo oculto.
+        Some(quote! {
+            #[doc = #doc]
+            #[derive(#p::Component, Clone, Copy, Debug)]
+            #vis struct #inst_ident {
+                #(pub #inst_names: #inst_tys,)*
+            }
+
+            #[automatically_derived]
+            impl #p::GpuComponentArrayBuffer for #inst_ident {
+                type QueryData = &'static Self;
+                type QueryFilter = #p::Changed<Self>;
+                type Out = #module::#inst_ident;
+
+                fn extract_component(
+                    item: #p::QueryItem<'_, '_, Self::QueryData>,
+                ) -> ::core::option::Option<Self::Out> {
+                    ::core::option::Option::Some(#module::#inst_ident::new(
+                        #(item.#inst_names,)*
+                    ))
+                }
+
+                fn label() -> #p::Cow<'static, str> {
+                    #p::Cow::Borrowed(#label)
+                }
+            }
+        })
+    };
+
+    let inst_gpu = (!inst_names.is_empty()).then(|| {
+        quote! {
+            /// Layout de GPU (storage, `auto_pad`) do componente `#[instance]`.
+            #[#g::gpu_type(auto_pad)]
+            #[derive(Clone, Copy, Debug)]
+            pub struct #inst_ident {
+                #(pub #inst_names: #inst_tys,)*
+            }
+        }
+    });
 
     // Globals: bindings 110.. (na ordem de `globals(..)`).
     let mut global_defs = Vec::new();
@@ -485,14 +574,37 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
             quote!(defs.push(#p::ShaderDefVal::Bool(#def.into(), k.has & #bit != 0));)
         })
         .collect();
+    let gpu_reads_method = (!gpu_reads.is_empty()).then(|| {
+        quote! {
+            fn gpu_reads(&self) -> ::std::vec::Vec<#p::graph::GpuResource> {
+                ::std::vec![#(#gpu_reads),*]
+            }
+        }
+    });
     let hook = args
         .specialize
         .as_ref()
         .map(|h| quote!(#h(pipeline, descriptor, layout, key)?;));
     let name_lit = &name;
     let label = format!("{name}_material");
+    let default_instance = (!inst_names.is_empty()).then(|| {
+        let doc = format!(
+            "O componente [`{inst_ident}`] com os valores `#[instance]` deste material (o padrão \
+             para pôr nas entidades)."
+        );
+        quote! {
+            #[doc = #doc]
+            pub fn default_instance(&self) -> #inst_ident {
+                #inst_ident {
+                    #(#inst_names: ::core::clone::Clone::clone(&self.#inst_names),)*
+                }
+            }
+        }
+    });
 
     Ok(quote! {
+        #instance_items
+
         #[doc(hidden)]
         #[allow(non_snake_case, clippy::all, missing_docs)]
         mod #module {
@@ -515,6 +627,8 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                 #(#shadow_fields,)*
             }
 
+            #inst_gpu
+
             #[derive(Clone, PartialEq, Eq, Hash)]
             pub struct Key {
                 pub state: #m::specialize::SurfaceRenderState,
@@ -524,6 +638,8 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
         }
 
         impl #ident {
+            #default_instance
+
             fn __prism_bindings(&self) -> #module::Bindings {
                 let (flags, alpha_cutoff) =
                     <Self as #mm::SurfaceMaterial>::info().flags(#blend_expr);
@@ -559,6 +675,8 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
             }
 
             #blend_method
+
+            #gpu_reads_method
 
             #[allow(unused_variables)]
             fn register_types(app: &mut #p::App) {
@@ -672,11 +790,12 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                 #(#global_defs)*
                 #m::specialize::specialize_surface_material(
                     descriptor,
+                    layout,
                     key.mesh_key,
                     k.state,
                     &<Self as #mm::SurfaceMaterial>::info(),
                     &defs,
-                );
+                )?;
                 #hook
                 ::core::result::Result::Ok(())
             }

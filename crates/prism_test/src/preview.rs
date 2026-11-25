@@ -185,6 +185,22 @@ impl GpuTestContext {
         image
     }
 
+    /// Como [`Self::render_preview_with`], mas roda `probe` com a cena ainda montada, depois da
+    /// captura (para inspecionar o render world, ex.: contar lotes de desenho).
+    pub fn render_preview_probe<R>(
+        &mut self,
+        scene: PreviewScene,
+        settings: &PreviewSettings,
+        spawn: impl FnOnce(&mut World, &PreviewAnchors),
+        probe: impl FnOnce(&mut GpuTestContext) -> R,
+    ) -> (Rgba8Image, R) {
+        let target = self.setup_preview(scene, settings, spawn);
+        let image = self.capture_stable(&target, settings.frames);
+        let r = probe(self);
+        self.teardown_preview();
+        (image, r)
+    }
+
     fn setup_preview(
         &mut self,
         scene: PreviewScene,
