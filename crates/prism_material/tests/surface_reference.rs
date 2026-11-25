@@ -119,6 +119,7 @@ impl From<&RefMat> for RefKey {
             state: SurfaceRenderState {
                 cull: m.cull,
                 depth_bias: 0,
+                ..Default::default()
             },
         }
     }
@@ -196,6 +197,7 @@ impl From<&RefMatHook> for RefKey {
             state: SurfaceRenderState {
                 cull: m.cull,
                 depth_bias: 0,
+                ..Default::default()
             },
         }
     }

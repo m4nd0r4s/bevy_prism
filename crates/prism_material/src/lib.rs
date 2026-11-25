@@ -1,28 +1,51 @@
-//! Surface materials (Fase 3): contrato `surface@1`, templates por pass e (nas próximas levas)
-//! `#[derive(SurfaceMaterial)]`, globals e params por instância.
+//! Surface materials (Fase 3): contrato `surface@1`, templates por pass,
+//! `#[derive(SurfaceMaterial)]` e globals.
 //!
 //! - [`contract`]: o módulo WESL `bevy_prism::surface` (o que o usuário importa).
+//! - [`material`]: o trait/derive [`SurfaceMaterial`], [`Blend`],
+//!   [`ShadingModel`], [`Cull`], [`RenderMethod`] e o módulo gerado `prism_generated::<nome>`.
+//! - [`plugin`]: o registro com [`SurfaceMaterialAppExt::add_surface_material`].
 //! - [`codegen`]: preenche os templates de vertex/fragment/prepass do `prism_bevy_compat` para
 //!   um material e registra os shaders gerados.
-//! - [`specialize`]: o `Material::specialize` comum (defs `PRISM_*`, `cull_mode` em todos os
-//!   passes, `depth_bias`).
+//! - [`specialize`]: o `Material::specialize` comum (defs `PRISM_*`, features, variantes,
+//!   `cull_mode` em todos os passes, profundidade).
+//! - [`globals`]: `MaterialGlobals` (reexport do `prism_gpu`).
 //! - [`PrismMaterialPlugin`]: registra `bevy_prism::surface` e `bevy_prism::compat`.
 //!
 //! Ver `docs/surface-contract.md` e `docs/fase-3-design.md` na raiz do repositório.
 
 #![warn(missing_docs)]
 
+extern crate self as prism_material;
+
 pub mod codegen;
 pub mod contract;
+pub mod material;
+pub mod plugin;
 pub mod specialize;
 
+/// `MaterialGlobals` (`docs/fase-3-design.md` §5.1); mora no `prism_gpu` para os kernels também
+/// poderem usá-los.
+pub use prism_gpu::globals;
+
 pub use contract::{SURFACE_CONTRACT_VERSION, SURFACE_MODULE, SURFACE_WESL};
+pub use material::{
+    Blend, Cull, RenderMethod, ShadingModel, SurfaceFeatures, SurfaceMaterial, SurfaceMaterialInfo,
+};
+pub use plugin::SurfaceMaterialAppExt;
 
 use bevy::prelude::*;
 use prism_shader::GeneratedModulesAppExt;
 
+/// `@group` do material no Bevy 0.20 (A8): os globals de material usam este grupo.
+pub const MATERIAL_BIND_GROUP: u32 = 3;
+
+/// Primeiro `@binding` dos globals no grupo do material (§4.2: 110–125).
+pub const GLOBALS_FIRST_BINDING: u32 = 110;
+
 /// Plugin dos surface materials: registra os módulos WESL `bevy_prism::surface` (contrato) e
-/// `bevy_prism::compat` (mapeamento para o PBR do Bevy). Adicione depois dos `DefaultPlugins`.
+/// `bevy_prism::compat` (mapeamento para o PBR do Bevy) e a detecção do hook `vertex()`.
+/// Adicione depois dos `DefaultPlugins`.
 pub struct PrismMaterialPlugin;
 
 impl Plugin for PrismMaterialPlugin {
@@ -32,7 +55,36 @@ impl Plugin for PrismMaterialPlugin {
             app.register_wesl_module(
                 prism_bevy_compat::material::COMPAT_MODULE,
                 prism_bevy_compat::material::COMPAT_WESL,
-            );
+            )
+            .init_resource::<plugin::SurfaceHooks>()
+            .add_systems(PostUpdate, plugin::sync_vertex_hooks);
         }
     }
+}
+
+/// O que é preciso para escrever e registrar surface materials.
+pub mod prelude {
+    pub use crate::PrismMaterialPlugin;
+    pub use crate::globals::{MaterialGlobals, MaterialGlobalsAppExt};
+    pub use crate::material::{
+        Blend, Cull, RenderMethod, ShadingModel, SurfaceMaterial, SurfaceMaterialInfo,
+    };
+    pub use crate::plugin::SurfaceMaterialAppExt;
+}
+
+/// Caminhos usados pelo código gerado por `#[derive(SurfaceMaterial)]`. Não é API pública.
+#[doc(hidden)]
+pub mod __private {
+    pub use bevy::app::App;
+    pub use bevy::asset::Handle;
+    pub use bevy::ecs::system::SystemParamItem;
+    pub use bevy::image::Image;
+    pub use prism_bevy_compat::material::{
+        AlphaMode, AsBindGroup, AsBindGroupError, BindGroupBuilder, BindGroupLayout,
+        BindGroupLayoutEntry, Material, MaterialPipeline, MaterialPipelineKey,
+        MeshVertexBufferLayoutRef, OpaqueRendererMethod, RenderDevice, RenderPipelineDescriptor,
+        ShaderBuffer, ShaderDefVal, ShaderRef, SpecializedMeshPipelineError,
+    };
+    pub use prism_gpu as gpu;
+    pub use prism_shader as shader;
 }

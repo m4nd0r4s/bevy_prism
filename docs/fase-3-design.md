@@ -709,3 +709,50 @@ Todos os diferenciais Prism vs `StandardMaterial` deram **0/255** (bit a bit): f
 
 - Proibidos fora da compat (§1): `bevy::pbr::{MaterialPipeline, MaterialPipelineKey, MeshPipelineKey, StandardMaterialFlags}` e `bevy::render::gpu_component_array_buffer`. A allowlist continua vazia.
 - Teste novo de WESL: fora da compat, nenhum `.wesl`/`.wgsl`/`.wesl.in` em `src/`, `assets/` ou `tests/` cita `bevy_pbr::` ou `bevy_core_pipeline::`.
+
+## Desvios (Leva 1–2)
+
+Feito em 2026-11-25: prism-aov.1 (biblioteca `math`/`random`/`color`), prism-aov.14 (`MaterialGlobals`), prism-aov.8 (`#[derive(SurfaceMaterial)]`), prism-aov.9 (`#[variant]`), prism-aov.10 (blend e estado de render), prism-aov.12 (Unlit) e o exemplo `surface_basic` (`docs/img/fase-3/surface_basic.jpg`). `./scripts/check.sh` verde; `boids`, `particles` e `surface_basic` (release, `PRISM_EXIT_AFTER=300`) imprimem PASS.
+
+### Resultados medidos (M4 Pro, Metal, 256×256)
+
+- **Biblioteca** (`crates/prism_shader/tests/lib_{math,random,color}.rs`, kernel vs CPU): `math` erro máx. 1,2e-6; `color` 2,0e-6; `random`: hashes (`pcg*`, `xxhash32*`, `hash*`, `rand_f32`) iguais bit a bit, amostragem 8,6e-7. Tudo dentro de 1e-5 (§6.3).
+- **Derive** (`crates/prism_material/tests/surface_derive.rs`): o `DerivedRef` (equivalente derivado do `RefMat` escrito à mão) dá **0/255** contra o `StandardMaterial` e é **bit a bit igual** (`Tolerance::Exact`) aos goldens do material à mão: `prism_forward`, `prism_prepass_ssao`, `prism_masked_shadows`, `prism_deferred`, `prism_oit_{blend,premultiplied,add}`. Também 0/255 contra o Standard: MSAA 4x; todos os `Blend` com transparência ordenada (`AlphaBlend`, `Premultiplied`, `Additive`, `Multiply`) e `AlphaToCoverage` com MSAA; `cull = Front` com prepass + SSAO; `#[texture]` masked pelo alpha do xadrez (main pass, prepass, sombras) e as duas variantes do `#[variant]`; `model = Unlit`; `globals(Tint)` + `#[storage(read)]`. Controles que têm de diferir: `AlphaBlend` vs `Additive`/`Multiply`, `Front` vs `Back`, variante com vs sem textura, Unlit vs Lit, global alterado em runtime.
+- **Globals em kernel** (`crates/prism_material/tests/globals.rs`): o kernel lê `Weather` e vê a mudança do recurso no frame seguinte.
+
+### Biblioteca (`crates/prism_shader/src/{library.rs, wesl/lib/*.wesl}`)
+
+- Registrada pelo `PrismShaderPlugin` (`library::register_library`). Só `math`, `random` e `color` (o `noise`/`sdf`/`uv` é o prism-aov.2).
+- Convenções fixadas: quaternions `vec4` xyzw (= glam); `rotate_*` de mão direita (= `Quat::from_rotation_*`); `look_at(dir, up)` devolve as colunas (direita, cima, frente) e leva +Z local para `dir`; `rand_unit_sphere` amostra a **superfície**; `hash*` de `f32` usam os bits (`bitcast`); `[0, 1)` com 24 bits. `blackbody` é a aproximação de Tanner Helland no sRGB, convertida para linear. Acrescentados `cbrt`, `u32_to_unit` e `xxh_finalize` (públicos, fora da tabela da §5.2).
+- O teste do Oklch compara o matiz como comprimento de arco `C·Δh` (o matiz é indefinido nos cinzas e mal condicionado com pouco croma).
+
+### `MaterialGlobals` (`crates/prism_gpu/src/globals.rs`, `crates/prism_macros/src/globals.rs`)
+
+- **Mora no `prism_gpu`**, não no `prism_material`: o `prism_compute` (kernels) não pode depender do `prism_material`. `prism_material::globals` e o `prelude` reexportam.
+- O trait exige `Default` (`add_material_globals` insere o recurso se faltar). O buffer é um `ShaderBuffer` num **handle estável** derivado do nome (`globals_handle::<G>()`), então o `AsBindGroup` do material e os recursos do kernel o ligam sem acesso ao `World`. `add_material_globals` é idempotente e é chamado sozinho por `add_surface_material` e `add_kernel`.
+- `#[globals(immutable)]` só não instala o sistema de upload (não usa o recurso imutável do Bevy).
+- O derive declara o struct GPU (mesmo nome no WGSL, `#[gpu_type(auto_pad)]`) num módulo filho com `use super::*`: o tipo tem de estar num módulo, não dentro de uma função.
+- **Kernels: `@group(0)`, não o grupo 2.** `#[kernel(globals(G))]` acrescenta um binding de storage só leitura no slot seguinte aos campos, com `KernelBinding::external = true` (entra no layout, não no módulo `prism_generated::<kernel>`), e põe `PRISM_GLOBALS_GROUP = 0`. Evitou mexer no layout/executor do `prism_compute`.
+
+### `#[derive(SurfaceMaterial)]` (`crates/prism_macros/src/surface_material.rs`, `crates/prism_material/src/{material.rs, plugin.rs, specialize.rs}`)
+
+- Gera, num módulo oculto `__prism_surface_<nome>` (`use super::*`): `<Tipo>Params` (`#[gpu_type(auto_pad, uniform)]`: os `#[param]` + `alpha_cutoff` + `flags`), o struct-sombra `Bindings` (`#[derive(AsBindGroup)]` do Bevy, por delegação como no spike P3) e a chave `Key`. Registro: `app.add_surface_material::<M>()` (`SurfaceMaterialAppExt`).
+- **A chave guarda os valores, não um hash:** `Key { state: SurfaceRenderState, has: u32 /* bits HAS_* */, <campos #[variant]> }`. O `specialize` (sem `&self`) precisa reconstruir os defs. Os tipos de `#[variant]` precisam de `Clone + Eq + Hash`. O blend por instância não entra na chave (o Bevy já o põe na do mesh).
+- `Option<Handle<Image>>`: o binding é **sempre** declarado (o `AsBindGroup` liga a `FallbackImage`); `HAS_<CAMPO>` só informa o shader. O `@if(HAS_X)` na declaração (§4.2) não é usado.
+- O hook `vertex()` é detectado por **varredura do texto** do módulo do usuário (`fn vertex(` fora de comentários) quando ele carrega ou muda (`AssetEvent<Shader>`), e os templates são regerados (`SurfaceHooks`). Não há validação por reflection (bindings, `import bevy_prism::globals::x` sem `globals(X)`): fica para a leva 3.
+- `SurfaceRenderState` ganhou `depth_write` (só desliga; o Bevy já desliga nos transparentes) e `depth_compare` (`depth_test = false` → `Always`). `sort_bias` = `Material::depth_bias`. As features põem os defs `STANDARD_MATERIAL_*` só no fragment, como o `StandardMaterial`; não há teste de GPU delas ainda.
+- Aceitos e ignorados: `#[param(range, ui)]` (inspetor, Fase 4), `#[texture(srgb, normal_map, sampler = ..)]`. `#[texture(dim = "cube" | "3d" | "2d_array")]` funciona.
+- `#[storage(read)] GpuBuffer<T>` liga o buffer (`var<storage, read> x: array<T>`), mas **sem** o nó consumidor no grafo (prism-aov.15). `#[instance]` é erro de compilação com a sugestão `MeshTag`/`SurfaceInput.tag` (prism-aov.13).
+- **Unlit:** o contrato (§2.2) é `cor = base_color + emissive`; o `StandardMaterial { unlit: true }` ignora o emissivo no forward. O teste dá à referência Standard `base_color = base + emissive` (0/255).
+- prism-aov.9 ("trocar variante troca o pipeline, cacheado"): verificado pela chave (mesma variante → chave igual; outra → diferente) e pela imagem (voltar à primeira variante dá a mesma imagem, `Exact`). Não conta pipelines (internals do Bevy).
+- `prism_test::GpuTestContext::add_surface_material` não foi criado: o `prism_test` dependeria do `prism_material` e, nos testes do `prism_material`, haveria dois `prism_material`. Os testes chamam `gpu.app().add_surface_material::<M>()`.
+- A compat reexporta também `RenderDevice`, `BindGroupLayoutEntry`, `DepthStencilState`, `DepthBiasState`, `StencilState` e `TextureFormat`; o `prism_material::__private` reexporta o que o código gerado usa. `bevy_prism::prelude` inclui `prism_material::prelude`.
+
+### Exemplo `surface_basic`
+
+- A textura do `#[texture]` é pintada uma vez por um kernel do Prism (`GpuTexture` `rgba8unorm`, `bevy_prism::{random, color}`): o Bevy do workspace não tem a feature `png`. O PASS exige os 256² pixels pintados (probe atômico lido por `CpuMirror`) e o módulo do usuário carregado.
+- A janela pede 1200×640, mas o gerenciador de janelas pode impor outra proporção; o exemplo fixa o campo de visão **horizontal** (~62°).
+
+### Pendências
+
+prism-aov.2 (`noise`/`sdf`/`uv`), .11 (`Varyings`, `NORMAL` no prepass com hook), .13 (`#[instance]`), .15 (nó consumidor do `#[storage]` e arestas de sombra), .16 parte 2 (features, `vertex()` não identidade, `#[instance]`, `GpuMesh`), validação por reflection do módulo do usuário e o limite de storage buffers por estágio (R5).

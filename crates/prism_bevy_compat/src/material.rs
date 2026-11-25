@@ -20,10 +20,12 @@ pub use bevy::render::gpu_component_array_buffer::{
     GpuComponentArray, GpuComponentArrayBuffer, GpuComponentArrayBufferPlugin,
 };
 pub use bevy::render::render_resource::{
-    AsBindGroup, AsBindGroupError, BindGroupBuilder, BindGroupLayout, BindlessDescriptor,
-    BindlessSlabResourceLimit, CompareFunction, Face, RenderPipelineDescriptor, ShaderType,
-    SpecializedMeshPipelineError,
+    AsBindGroup, AsBindGroupError, BindGroupBuilder, BindGroupLayout, BindGroupLayoutEntry,
+    BindlessDescriptor, BindlessSlabResourceLimit, CompareFunction, DepthBiasState,
+    DepthStencilState, Face, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError,
+    StencilState, TextureFormat,
 };
+pub use bevy::render::renderer::RenderDevice;
 pub use bevy::render::storage::ShaderBuffer;
 pub use bevy::shader::{ShaderDefVal, ShaderRef};
 

@@ -86,7 +86,7 @@ pub mod prelude {
     pub use prism_gpu::prelude::*;
     pub use prism_gpu::{GpuTexture, GpuType, GpuTypeAppExt};
     pub use prism_instances::prelude::*;
-    pub use prism_material::PrismMaterialPlugin;
+    pub use prism_material::prelude::*;
     pub use prism_shader::{
         GeneratedModulesAppExt, PrismShaderPlugin, ShaderDiagnostic, ShaderError, ShaderWatchAppExt,
     };
@@ -109,5 +109,6 @@ pub mod prelude {
 pub mod __private {
     pub use prism_compute as compute;
     pub use prism_gpu as gpu;
+    pub use prism_material as material;
     pub use prism_shader as shader;
 }

@@ -18,6 +18,11 @@ pub fn compute() -> TokenStream {
     resolve("prism_compute", "compute")
 }
 
+/// Caminho da crate `prism_material` (ou do reexport em `bevy_prism`).
+pub fn material() -> TokenStream {
+    resolve("prism_material", "material")
+}
+
 fn resolve(direct: &str, umbrella_mod: &str) -> TokenStream {
     let sub = Ident::new(umbrella_mod, Span::call_site());
     if let Ok(found) = crate_name("bevy_prism") {

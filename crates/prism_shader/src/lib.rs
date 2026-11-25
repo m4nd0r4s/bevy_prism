@@ -7,6 +7,7 @@
 //! - [`ShaderDiagnostic`]: erros no formato do rustc, com arquivo:linha:coluna do `.wesl`
 //!   original (mapeamento por declaração do spike H).
 //! - [`validate_binding`]: validação Rust↔shader de um binding.
+//! - [`library`]: a biblioteca WESL `bevy_prism::{math, random, color}`.
 //! - [`ShaderWatch`]: observa shaders, mantém a reflection em cache e emite [`ShaderError`],
 //!   inclusive para imports de módulos inexistentes.
 
@@ -17,6 +18,7 @@
 
 pub mod defs;
 pub mod diagnostic;
+pub mod library;
 pub mod modules;
 pub mod reflection;
 pub mod validate;
@@ -58,6 +60,7 @@ impl Plugin for PrismShaderPlugin {
                 check_watched_shaders.after(bevy::asset::AssetEventSystems),
             );
         apply_settings(app.world_mut());
+        library::register_library(app);
     }
 }
 

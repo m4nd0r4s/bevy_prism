@@ -1,0 +1,537 @@
+//! O trait [`SurfaceMaterial`] (implementado por `#[derive(SurfaceMaterial)]`), a configuração
+//! por tipo ([`SurfaceMaterialInfo`]), o estado por instância ([`Blend`]) e o gerador do módulo
+//! `prism_generated::<nome>` (`docs/fase-3-design.md` §4).
+//!
+//! ```no_run
+//! use bevy::prelude::*;
+//! use prism_material::prelude::*;
+//!
+//! #[derive(SurfaceMaterial, Asset, TypePath, Clone)]
+//! #[material(shader = "materials/rock.wesl", model = Lit, blend = Opaque)]
+//! struct Rock {
+//!     #[param] tint: LinearRgba,
+//!     #[param] roughness: f32,
+//!     #[texture] albedo: Handle<Image>,
+//!     #[texture] normal: Option<Handle<Image>>,   // def HAS_NORMAL; sem imagem → FallbackImage
+//!     #[variant] triplanar: bool,                 // def TRIPLANAR (@if) → pipeline próprio
+//!     #[blend] blend: Blend,                      // sobrescreve o `blend` do tipo
+//!     cpu_only: u32,                              // sem atributo: ignorado pela GPU
+//! }
+//!
+//! fn main() {
+//!     App::new()
+//!         .add_plugins((DefaultPlugins, PrismMaterialPlugin))
+//!         .add_surface_material::<Rock>()
+//!         .run();
+//! }
+//! ```
+//!
+//! ```wesl
+//! // assets/materials/rock.wesl
+//! import bevy_prism::surface::{SurfaceInput, Surface, default_surface};
+//! import prism_generated::rock;
+//!
+//! fn surface(in: SurfaceInput) -> Surface {
+//!     var s = default_surface();
+//!     s.base_color = textureSample(rock::albedo, rock::albedo_sampler, in.uv).rgb * rock::params.tint.rgb;
+//!     s.roughness = rock::params.roughness;
+//!     return s;
+//! }
+//! ```
+//!
+//! # Atributos de tipo: `#[material(..)]`
+//!
+//! | Atributo | Padrão | Efeito |
+//! |---|---|---|
+//! | `shader = "materials/x.wesl"` | obrigatório | módulo do usuário (asset) com `surface()` (e `vertex()` opcional, detectado) |
+//! | `model = Lit \| Unlit` | `Lit` | [`ShadingModel`] |
+//! | `blend = Opaque \| Masked(0.5) \| AlphaBlend \| Premultiplied \| Additive \| Multiply \| AlphaToCoverage` | `Opaque` | [`Blend`] do tipo |
+//! | `cull = Back \| Front \| None` | `Back` | [`Cull`] em todos os passes |
+//! | `double_sided`, `fog` | `false`, `true` | flags do `StandardMaterial` |
+//! | `depth_write`, `depth_test` | `true`, `true` | `depth_test = false` → `CompareFunction::Always` |
+//! | `depth_bias` | `0.0` | `DepthBiasState::constant` |
+//! | `sort_bias` | `0.0` | `Material::depth_bias` (ordem de desenho dos transparentes) |
+//! | `prepass`, `shadows`, `oit` | `true` | `Material::enable_*` (por tipo; A2) |
+//! | `render_method = Auto \| Forward \| Deferred` | `Auto` | [`RenderMethod`] |
+//! | `features(clearcoat, anisotropy, transmission, subsurface)` | — | defs `STANDARD_MATERIAL_*` |
+//! | `globals(Weather, ..)` | — | [`MaterialGlobals`](crate::globals::MaterialGlobals) nos bindings 110.. |
+//! | `name = "rock"` | `snake_case` do tipo | `prism_generated::rock` |
+//! | `specialize = minha_fn` | — | `fn(&MaterialPipeline, &mut RenderPipelineDescriptor, &MeshVertexBufferLayoutRef, MaterialPipelineKey<Self>) -> Result<(), SpecializedMeshPipelineError>`, chamada por último |
+//!
+//! # Atributos de campo
+//!
+//! | Atributo | Tipo | Gera |
+//! |---|---|---|
+//! | `#[param]` (`range`/`ui` aceitos, para o inspetor) | `GpuLayout` válido em uniform (`f32`, `Vec2..4`, `LinearRgba`, `u32`, `Mat4`, `GpuType`) | campo de `<Nome>Params` (`@binding(0)`, `params`) |
+//! | `#[texture]` (`dim = "2d" \| "cube" \| "3d" \| "2d_array"`; `srgb`/`normal_map` aceitos) | `Handle<Image>` / `Option<Handle<Image>>` | `var <campo>: texture_*<f32>` + `<campo>_sampler`; `Option` → def `HAS_<CAMPO>` |
+//! | `#[storage(read)]` | `GpuBuffer<T>` | `var<storage, read> <campo>: array<T>` |
+//! | `#[variant]` | `bool`, `u32`, `i32`, enum `GpuType` (`Clone + Eq + Hash`) | shader def `<CAMPO>` (`@if`/`constants::`), um pipeline por valor |
+//! | `#[blend]` | [`Blend`] | blend por instância |
+//!
+//! `#[instance]` (prism-aov.13) ainda não é suportado.
+
+use bevy::prelude::*;
+use prism_bevy_compat::material::{
+    AlphaMode, CompareFunction, Face, OpaqueRendererMethod, StandardMaterialFlags,
+};
+use prism_gpu::layout::StructDef;
+
+use crate::codegen::SurfaceTemplateSpec;
+
+use crate::specialize::SurfaceRenderState;
+pub use prism_macros::SurfaceMaterial;
+
+/// Modelo de shading (`#[material(model = ..)]`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ShadingModel {
+    /// PBR do Bevy (`apply_pbr_lighting`).
+    #[default]
+    Lit,
+    /// Sem luz: cor = `base_color + emissive` (como `StandardMaterial { unlit: true }`).
+    Unlit,
+}
+
+/// Mistura (`#[material(blend = ..)]` ou um campo `#[blend]`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Blend {
+    /// Opaco.
+    #[default]
+    Opaque,
+    /// Recorte: descarta onde `alpha < cutoff` (também no prepass e nas sombras).
+    Masked(f32),
+    /// Transparência com alpha (OIT se a câmera tiver).
+    AlphaBlend,
+    /// Alpha premultiplicado (OIT se a câmera tiver).
+    Premultiplied,
+    /// Aditivo (OIT se a câmera tiver).
+    Additive,
+    /// Multiplicativo (sempre ordenado).
+    Multiply,
+    /// Alpha to coverage (com MSAA).
+    AlphaToCoverage,
+}
+
+impl Blend {
+    /// O `AlphaMode` do Bevy.
+    pub fn alpha_mode(self) -> AlphaMode {
+        match self {
+            Blend::Opaque => AlphaMode::Opaque,
+            Blend::Masked(c) => AlphaMode::Mask(c),
+            Blend::AlphaBlend => AlphaMode::Blend,
+            Blend::Premultiplied => AlphaMode::Premultiplied,
+            Blend::Additive => AlphaMode::Add,
+            Blend::Multiply => AlphaMode::Multiply,
+            Blend::AlphaToCoverage => AlphaMode::AlphaToCoverage,
+        }
+    }
+
+    /// `alpha_cutoff` do uniform (0,5 fora do `Masked`, como o `StandardMaterial`).
+    pub fn alpha_cutoff(self) -> f32 {
+        match self {
+            Blend::Masked(c) => c,
+            _ => 0.5,
+        }
+    }
+
+    fn flags(self) -> StandardMaterialFlags {
+        match self {
+            Blend::Opaque => StandardMaterialFlags::ALPHA_MODE_OPAQUE,
+            Blend::Masked(_) => StandardMaterialFlags::ALPHA_MODE_MASK,
+            Blend::AlphaBlend => StandardMaterialFlags::ALPHA_MODE_BLEND,
+            Blend::Premultiplied => StandardMaterialFlags::ALPHA_MODE_PREMULTIPLIED,
+            Blend::Additive => StandardMaterialFlags::ALPHA_MODE_ADD,
+            Blend::Multiply => StandardMaterialFlags::ALPHA_MODE_MULTIPLY,
+            Blend::AlphaToCoverage => StandardMaterialFlags::ALPHA_MODE_ALPHA_TO_COVERAGE,
+        }
+    }
+}
+
+impl From<AlphaMode> for Blend {
+    fn from(m: AlphaMode) -> Self {
+        match m {
+            AlphaMode::Opaque => Blend::Opaque,
+            AlphaMode::Mask(c) => Blend::Masked(c),
+            AlphaMode::Blend => Blend::AlphaBlend,
+            AlphaMode::Premultiplied => Blend::Premultiplied,
+            AlphaMode::Add => Blend::Additive,
+            AlphaMode::Multiply => Blend::Multiply,
+            AlphaMode::AlphaToCoverage => Blend::AlphaToCoverage,
+        }
+    }
+}
+
+/// Face descartada (`#[material(cull = ..)]`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Cull {
+    /// Faces de trás.
+    #[default]
+    Back,
+    /// Faces da frente.
+    Front,
+    /// Nenhuma.
+    None,
+}
+
+impl Cull {
+    /// O `Option<Face>` do wgpu.
+    pub fn face(self) -> Option<Face> {
+        match self {
+            Cull::Back => Some(Face::Back),
+            Cull::Front => Some(Face::Front),
+            Cull::None => None,
+        }
+    }
+}
+
+/// Caminho dos opacos (`#[material(render_method = ..)]`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum RenderMethod {
+    /// Respeita o `DefaultOpaqueRendererMethod` (vira `Forward` com transmissão, subsurface ou
+    /// anisotropia: o G-buffer não as guarda; A12).
+    #[default]
+    Auto,
+    /// Sempre forward.
+    Forward,
+    /// Deferred (se a câmera tiver).
+    Deferred,
+}
+
+/// Features caras do PBR (`#[material(features(..))]`): ligam os defs `STANDARD_MATERIAL_*`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct SurfaceFeatures {
+    /// `Surface.clearcoat`/`clearcoat_roughness`.
+    pub clearcoat: bool,
+    /// `Surface.anisotropy`/`anisotropy_dir`.
+    pub anisotropy: bool,
+    /// `Surface.transmission`/`thickness`/`ior` (transmissão especular).
+    pub transmission: bool,
+    /// `Surface.subsurface` (transmissão difusa).
+    pub subsurface: bool,
+}
+
+/// Configuração por tipo de um surface material (os `#[material(..)]`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SurfaceMaterialInfo {
+    /// Nome (`prism_generated::<nome>`).
+    pub name: &'static str,
+    /// Caminho de asset do módulo do usuário.
+    pub shader: &'static str,
+    /// Modelo de shading.
+    pub model: ShadingModel,
+    /// Blend do tipo (um campo `#[blend]` sobrescreve por instância).
+    pub blend: Blend,
+    /// Face descartada.
+    pub cull: Cull,
+    /// Dupla face (corrige a normal das faces de trás).
+    pub double_sided: bool,
+    /// Neblina.
+    pub fog: bool,
+    /// Escreve a profundidade.
+    pub depth_write: bool,
+    /// Testa a profundidade (`false` → `Always`).
+    pub depth_test: bool,
+    /// `DepthBiasState::constant`.
+    pub depth_bias: f32,
+    /// `Material::depth_bias` (ordem dos transparentes).
+    pub sort_bias: f32,
+    /// `Material::enable_prepass`.
+    pub prepass: bool,
+    /// `Material::enable_shadows`.
+    pub shadows: bool,
+    /// `Material::enable_oit`.
+    pub oit: bool,
+    /// Caminho dos opacos.
+    pub render_method: RenderMethod,
+    /// Features do PBR.
+    pub features: SurfaceFeatures,
+    /// Versão do contrato (só `1`).
+    pub contract: u32,
+}
+
+impl SurfaceMaterialInfo {
+    /// Os padrões da tabela do [módulo](self) para `name`/`shader`.
+    pub const fn new(name: &'static str, shader: &'static str) -> Self {
+        Self {
+            name,
+            shader,
+            model: ShadingModel::Lit,
+            blend: Blend::Opaque,
+            cull: Cull::Back,
+            double_sided: false,
+            fog: true,
+            depth_write: true,
+            depth_test: true,
+            depth_bias: 0.0,
+            sort_bias: 0.0,
+            prepass: true,
+            shadows: true,
+            oit: true,
+            render_method: RenderMethod::Auto,
+            features: SurfaceFeatures {
+                clearcoat: false,
+                anisotropy: false,
+                transmission: false,
+                subsurface: false,
+            },
+            contract: 1,
+        }
+    }
+
+    /// `StandardMaterialFlags` + `alpha_cutoff` do uniform para `blend` (o do tipo ou o da
+    /// instância).
+    pub fn flags(&self, blend: Blend) -> (u32, f32) {
+        let mut f = blend.flags();
+        if self.fog {
+            f |= StandardMaterialFlags::FOG_ENABLED;
+        }
+        if self.double_sided {
+            f |= StandardMaterialFlags::DOUBLE_SIDED;
+        }
+        if self.model == ShadingModel::Unlit {
+            f |= StandardMaterialFlags::UNLIT;
+        }
+        (f.bits(), blend.alpha_cutoff())
+    }
+
+    /// Estado de render que entra na chave do pipeline.
+    pub fn render_state(&self) -> SurfaceRenderState {
+        SurfaceRenderState {
+            cull: self.cull.face(),
+            depth_bias: self.depth_bias as i32,
+            depth_write: self.depth_write,
+            depth_compare: (!self.depth_test).then_some(CompareFunction::Always),
+        }
+    }
+
+    /// `Material::opaque_render_method` (A12: features que o G-buffer não guarda forçam
+    /// `Forward` no `Auto`).
+    pub fn opaque_render_method(&self) -> OpaqueRendererMethod {
+        let f = self.features;
+        match self.render_method {
+            RenderMethod::Forward => OpaqueRendererMethod::Forward,
+            RenderMethod::Deferred => OpaqueRendererMethod::Deferred,
+            RenderMethod::Auto if f.transmission || f.subsurface || f.anisotropy => {
+                OpaqueRendererMethod::Forward
+            }
+            RenderMethod::Auto => OpaqueRendererMethod::Auto,
+        }
+    }
+
+    /// Spec dos templates (o hook `vertex()` é detectado no módulo do usuário pelo plugin).
+    pub fn template_spec(&self) -> SurfaceTemplateSpec {
+        SurfaceTemplateSpec::new(self.name, self.shader)
+    }
+}
+
+/// Recurso de um binding do grupo do material, para o módulo gerado.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MaterialBindingKind {
+    /// `var<uniform> <nome>: <tipo>`.
+    Uniform,
+    /// `var <nome>: texture_<dim><f32>` (`dim`: `2d`, `cube`, `3d`, `2d_array`).
+    Texture {
+        /// Dimensão WGSL.
+        dim: &'static str,
+    },
+    /// `var <nome>: sampler`.
+    Sampler,
+    /// `var<storage, read> <nome>: array<tipo>`.
+    StorageRead,
+}
+
+/// Um binding do grupo do material declarado no módulo gerado.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MaterialBinding {
+    /// Nome da `var`.
+    pub name: String,
+    /// `@binding(N)`.
+    pub binding: u32,
+    /// Recurso.
+    pub kind: MaterialBindingKind,
+    /// Tipo WGSL (uniform/storage).
+    pub wgsl_type: String,
+    /// Structs de que o tipo depende (`module: None` → declarados no módulo gerado).
+    pub structs: Vec<StructDef>,
+}
+
+impl MaterialBinding {
+    /// Uniform de tipo `T`.
+    pub fn uniform<T: prism_gpu::GpuType>(name: &str, binding: u32) -> Self {
+        let mut structs = Vec::new();
+        T::collect_structs(&mut structs);
+        Self {
+            name: name.into(),
+            binding,
+            kind: MaterialBindingKind::Uniform,
+            wgsl_type: T::wgsl_type().into_owned(),
+            structs,
+        }
+    }
+
+    /// Textura (`dim`) + o sampler em `binding + 1`.
+    pub fn texture(name: &str, binding: u32, dim: &'static str) -> [Self; 2] {
+        [
+            Self {
+                name: name.into(),
+                binding,
+                kind: MaterialBindingKind::Texture { dim },
+                wgsl_type: String::new(),
+                structs: Vec::new(),
+            },
+            Self {
+                name: format!("{name}_sampler"),
+                binding: binding + 1,
+                kind: MaterialBindingKind::Sampler,
+                wgsl_type: String::new(),
+                structs: Vec::new(),
+            },
+        ]
+    }
+
+    /// Storage só leitura de `T`.
+    pub fn storage<T: prism_gpu::GpuType>(name: &str, binding: u32) -> Self {
+        let mut b = Self::uniform::<T>(name, binding);
+        b.kind = MaterialBindingKind::StorageRead;
+        b
+    }
+
+    /// Declaração WESL.
+    pub fn declaration(&self) -> String {
+        let head = format!(
+            "@group(constants::MATERIAL_BIND_GROUP) @binding({})",
+            self.binding
+        );
+        match &self.kind {
+            MaterialBindingKind::Uniform => {
+                format!("{head} var<uniform> {}: {};", self.name, self.wgsl_type)
+            }
+            MaterialBindingKind::Texture { dim } => {
+                format!("{head} var {}: texture_{dim}<f32>;", self.name)
+            }
+            MaterialBindingKind::Sampler => format!("{head} var {}: sampler;", self.name),
+            MaterialBindingKind::StorageRead => format!(
+                "{head} var<storage, read> {}: array<{}>;",
+                self.name, self.wgsl_type
+            ),
+        }
+    }
+}
+
+/// Fonte de `prism_generated::<name>`: imports dos `GpuType` de outros módulos, structs
+/// inline e as `var`s.
+pub fn generate_material_module(name: &str, bindings: &[MaterialBinding]) -> String {
+    let mut imports: Vec<String> = Vec::new();
+    let mut inline: Vec<&StructDef> = Vec::new();
+    for d in bindings.iter().flat_map(|b| &b.structs) {
+        match d.module {
+            Some(m) => {
+                let line = format!("import {m}::{};", d.name);
+                if !imports.contains(&line) {
+                    imports.push(line);
+                }
+            }
+            None => {
+                if !inline.iter().any(|x| x.name == d.name) {
+                    inline.push(d);
+                }
+            }
+        }
+    }
+    let mut s = format!(
+        "// GERADO pelo Prism a partir de `#[derive(SurfaceMaterial)]` (material `{name}`). \
+         Não edite.\n"
+    );
+    for i in &imports {
+        s.push_str(i);
+        s.push('\n');
+    }
+    s.push('\n');
+    for d in inline {
+        s.push_str(&d.source);
+        s.push('\n');
+    }
+    for b in bindings {
+        s.push_str(&b.declaration());
+        s.push('\n');
+    }
+    s
+}
+
+/// Um surface material: implementado por `#[derive(SurfaceMaterial)]` junto com
+/// `bevy::pbr::Material` e `AsBindGroup` (ver o [módulo](self)). Registre com
+/// [`add_surface_material`](crate::plugin::SurfaceMaterialAppExt::add_surface_material).
+pub trait SurfaceMaterial: Asset + Clone {
+    /// Nome (`prism_generated::<nome>`).
+    const NAME: &'static str;
+    /// Configuração por tipo.
+    fn info() -> SurfaceMaterialInfo;
+    /// Bindings do grupo do material declarados em `prism_generated::<nome>`.
+    fn bindings() -> Vec<MaterialBinding>;
+    /// `(módulo, fonte)` de `prism_generated::<nome>`.
+    fn generated_module() -> (String, String) {
+        (
+            format!("prism_generated::{}", Self::NAME),
+            generate_material_module(Self::NAME, &Self::bindings()),
+        )
+    }
+    /// Blend desta instância (o do tipo, ou o campo `#[blend]`).
+    fn blend(&self) -> Blend {
+        Self::info().blend
+    }
+    /// Publica os `GpuType`/globals usados (chamado por `add_surface_material`).
+    fn register_types(_app: &mut App) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn flags_follow_blend_model_and_sides() {
+        let mut info = SurfaceMaterialInfo::new("t", "materials/t.wesl");
+        let (f, c) = info.flags(Blend::Masked(0.25));
+        let f = StandardMaterialFlags::from_bits_retain(f);
+        assert!(
+            f.contains(StandardMaterialFlags::ALPHA_MODE_MASK | StandardMaterialFlags::FOG_ENABLED)
+        );
+        assert_eq!(c, 0.25);
+        info.model = ShadingModel::Unlit;
+        info.double_sided = true;
+        info.fog = false;
+        let f = StandardMaterialFlags::from_bits_retain(info.flags(Blend::Opaque).0);
+        assert!(f.contains(StandardMaterialFlags::UNLIT | StandardMaterialFlags::DOUBLE_SIDED));
+        assert!(!f.contains(StandardMaterialFlags::FOG_ENABLED));
+        for m in [
+            AlphaMode::Opaque,
+            AlphaMode::Mask(0.3),
+            AlphaMode::Blend,
+            AlphaMode::Add,
+        ] {
+            assert_eq!(Blend::from(m).alpha_mode(), m);
+        }
+    }
+
+    #[test]
+    fn render_method_falls_back_to_forward() {
+        let mut info = SurfaceMaterialInfo::new("t", "materials/t.wesl");
+        assert_eq!(info.opaque_render_method(), OpaqueRendererMethod::Auto);
+        info.features.subsurface = true;
+        assert_eq!(info.opaque_render_method(), OpaqueRendererMethod::Forward);
+        info.render_method = RenderMethod::Deferred;
+        assert_eq!(info.opaque_render_method(), OpaqueRendererMethod::Deferred);
+    }
+
+    #[test]
+    fn module_declares_bindings() {
+        let mut b = vec![MaterialBinding::uniform::<Vec4>("params", 0)];
+        b.extend(MaterialBinding::texture("albedo", 1, "2d"));
+        b.push(MaterialBinding::storage::<u32>("cells", 3));
+        let src = generate_material_module("rock", &b);
+        assert!(src.contains(
+            "@group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> params: vec4<f32>;"
+        ));
+        assert!(src.contains("@binding(1) var albedo: texture_2d<f32>;"));
+        assert!(src.contains("@binding(2) var albedo_sampler: sampler;"));
+        assert!(src.contains("@binding(3) var<storage, read> cells: array<u32>;"));
+    }
+}

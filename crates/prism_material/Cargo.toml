@@ -10,6 +10,9 @@ publish = false
 bevy.workspace = true
 prism_bevy_compat.workspace = true
 prism_shader.workspace = true
+prism_gpu.workspace = true
+prism_macros.workspace = true
 
 [dev-dependencies]
 prism_test.workspace = true
+prism_compute.workspace = true

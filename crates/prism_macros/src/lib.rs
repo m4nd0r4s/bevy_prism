@@ -5,10 +5,12 @@
 
 use proc_macro::TokenStream;
 
+mod globals;
 mod gpu_type;
 mod kernel;
 mod paths;
 mod prism_test;
+mod surface_material;
 
 /// Deriva `GpuType` para um struct `#[repr(C)]`; ver `prism_gpu::GpuType`.
 #[proc_macro_derive(GpuType, attributes(gpu))]
@@ -29,6 +31,22 @@ pub fn gpu_type(attr: TokenStream, item: TokenStream) -> TokenStream {
 )]
 pub fn derive_kernel(input: TokenStream) -> TokenStream {
     kernel::derive(input.into()).into()
+}
+
+/// Deriva `MaterialGlobals` (recurso global na GPU); ver `prism_gpu::globals`.
+#[proc_macro_derive(MaterialGlobals, attributes(globals))]
+pub fn derive_material_globals(input: TokenStream) -> TokenStream {
+    globals::derive(input.into()).into()
+}
+
+/// Deriva `SurfaceMaterial` (+ `AsBindGroup` e `bevy::pbr::Material`); ver
+/// `prism_material::material`.
+#[proc_macro_derive(
+    SurfaceMaterial,
+    attributes(material, param, texture, storage, variant, blend, instance)
+)]
+pub fn derive_surface_material(input: TokenStream) -> TokenStream {
+    surface_material::derive(input.into()).into()
 }
 
 /// Teste de GPU headless: `#[prism_test] fn t(gpu: &mut GpuTestContext) { .. }`, com `SKIP`

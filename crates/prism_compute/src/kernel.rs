@@ -118,6 +118,9 @@ pub struct KernelBinding {
     pub rust_location: &'static str,
     /// Structs de que o tipo depende (importados do módulo do `GpuType` ou declarados inline).
     pub structs: Vec<StructDef>,
+    /// Declarado fora do módulo gerado (os `MaterialGlobals` de `#[kernel(globals(..))]`, em
+    /// `bevy_prism::globals::<nome>`): entra no layout, mas não em `prism_generated::<kernel>`.
+    pub external: bool,
 }
 
 impl KernelBinding {
@@ -143,6 +146,7 @@ impl KernelBinding {
             rust_type,
             rust_location,
             structs,
+            external: false,
         }
     }
 
@@ -166,6 +170,7 @@ impl KernelBinding {
             rust_type,
             rust_location,
             structs,
+            external: false,
         }
     }
 
@@ -249,6 +254,30 @@ impl KernelBinding {
         b
     }
 
+    /// Um `MaterialGlobals` de `#[kernel(globals(G))]` no `@group(0) @binding(binding)`: o
+    /// shader o importa de `bevy_prism::globals::<nome>` (com os defs
+    /// [`globals_shader_defs`](prism_gpu::globals::globals_shader_defs)) e o recurso é o buffer
+    /// partilhado [`globals_handle`](prism_gpu::globals::globals_handle).
+    pub fn global<G: prism_gpu::MaterialGlobals>(
+        binding: u32,
+        rust_type: &'static str,
+        rust_location: &'static str,
+    ) -> Self {
+        let mut b = Self::storage::<G::Gpu>(
+            G::NAME,
+            binding,
+            Access::Read,
+            false,
+            rust_type,
+            rust_location,
+        );
+        b.structs.clear();
+        b.elem_size = None;
+        b.size = Some(<G::Gpu as prism_gpu::GpuLayout>::SIZE);
+        b.external = true;
+        b
+    }
+
     /// `true` para `#[view(..)]`.
     pub fn is_view(&self) -> bool {
         matches!(self.kind, KernelBindingKind::View(_))
@@ -272,6 +301,7 @@ impl KernelBinding {
             rust_type,
             rust_location,
             structs: Vec::new(),
+            external: false,
         }
     }
 
@@ -674,7 +704,7 @@ pub fn generate_module_source(name: &str, bindings: &[KernelBinding]) -> String 
     {
         imports.push("import bevy_render::view::View;".into());
     }
-    for b in bindings {
+    for b in bindings.iter().filter(|b| !b.external) {
         for d in &b.structs {
             match d.module {
                 Some(m) => {
@@ -703,7 +733,7 @@ pub fn generate_module_source(name: &str, bindings: &[KernelBinding]) -> String 
         s.push_str(&d.source);
         s.push('\n');
     }
-    for b in bindings {
+    for b in bindings.iter().filter(|b| !b.external) {
         s.push_str(&b.wgsl_declaration());
         s.push('\n');
     }

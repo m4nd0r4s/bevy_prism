@@ -87,6 +87,7 @@ extern crate self as prism_gpu;
 
 mod buffer;
 pub mod capabilities;
+pub mod globals;
 pub mod layout;
 mod readback;
 pub mod recovery;
@@ -95,6 +96,7 @@ mod types;
 
 pub use buffer::{GpuAssets, GpuBuffer, GpuBufferDesc, GpuTexture};
 pub use capabilities::{ComputeDisabled, ComputeFallback, GpuCapabilities};
+pub use globals::{GlobalsBuffer, MaterialGlobals, MaterialGlobalsAppExt};
 pub use prism_macros::{GpuType, gpu_type};
 pub use readback::{
     CpuMirror, GpuRead, GpuReadbackCommandsExt, READBACK_RING_SLOTS, ReadbackBackend,
@@ -114,7 +116,8 @@ pub mod prelude {
     pub use crate::{
         ComputeFallback, CpuMirror, GpuAssets, GpuBuffer, GpuBufferDesc, GpuCapabilities, GpuEnum,
         GpuLayout, GpuRead, GpuReadbackCommandsExt, GpuStateLost, GpuTexture, GpuType,
-        GpuTypeAppExt, PrismGpuPlugin, TextureFormat, gpu_type,
+        GpuTypeAppExt, MaterialGlobals, MaterialGlobalsAppExt, PrismGpuPlugin, TextureFormat,
+        gpu_type,
     };
 }
 

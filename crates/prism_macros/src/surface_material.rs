@@ -1,0 +1,685 @@
+//! `#[derive(SurfaceMaterial)]` (`docs/fase-3-design.md` §4).
+//!
+//! Para um tipo `Rock` (nome `rock`), gera num módulo oculto `__prism_surface_rock`
+//! (`use super::*`):
+//!
+//! - `RockParams`: `#[gpu_type(auto_pad, uniform)]` com os `#[param]` + `alpha_cutoff: f32` +
+//!   `flags: u32` (o nome WGSL é o nome Rust);
+//! - `Bindings`: struct-sombra com `#[derive(AsBindGroup)]` do Bevy (uniform no binding 0,
+//!   texturas/samplers/storage na ordem dos campos, globals em 110..) — o `AsBindGroup` do
+//!   material delega para ele (spike P3);
+//! - `Key`: a chave do pipeline (`AsBindGroup::Data`): estado de render, bits `HAS_*` e os
+//!   valores dos `#[variant]`.
+//!
+//! E os impls `AsBindGroup`, `bevy::pbr::Material` (shaders gerados, `alpha_mode`,
+//! `opaque_render_method`, `depth_bias`, `enable_*`, `specialize`) e
+//! `prism_material::SurfaceMaterial`. O texto do módulo WESL, os templates e o `specialize`
+//! comum ficam no `prism_material`, em código normal.
+
+use proc_macro2::{Span, TokenStream};
+use quote::{format_ident, quote};
+use syn::{
+    Data, DeriveInput, Expr, Fields, GenericArgument, Ident, LitBool, LitInt, LitStr, Path,
+    PathArguments, Type, spanned::Spanned,
+};
+
+use crate::kernel::snake_case;
+use crate::paths;
+
+#[derive(Default)]
+struct MaterialArgs {
+    shader: Option<LitStr>,
+    name: Option<LitStr>,
+    model: Option<Expr>,
+    blend: Option<Expr>,
+    cull: Option<Expr>,
+    render_method: Option<Expr>,
+    bools: Vec<(Ident, bool)>,
+    depth_bias: Option<Expr>,
+    sort_bias: Option<Expr>,
+    features: Vec<Ident>,
+    globals: Vec<Path>,
+    specialize: Option<Path>,
+}
+
+const BOOL_ARGS: &[&str] = &[
+    "double_sided",
+    "fog",
+    "depth_write",
+    "depth_test",
+    "prepass",
+    "shadows",
+    "oit",
+];
+const FEATURES: &[&str] = &["clearcoat", "anisotropy", "transmission", "subsurface"];
+
+fn parse_material_args(input: &DeriveInput) -> syn::Result<MaterialArgs> {
+    let mut a = MaterialArgs::default();
+    for attr in input.attrs.iter().filter(|a| a.path().is_ident("material")) {
+        attr.parse_nested_meta(|m| {
+            let id = m
+                .path
+                .get_ident()
+                .map(|i| i.to_string())
+                .unwrap_or_default();
+            match id.as_str() {
+                "shader" => a.shader = Some(m.value()?.parse()?),
+                "name" => {
+                    let lit: LitStr = m.value()?.parse()?;
+                    let v = lit.value();
+                    if v.is_empty()
+                        || v.starts_with(|c: char| c.is_ascii_digit())
+                        || !v.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                    {
+                        return Err(syn::Error::new(
+                            lit.span(),
+                            "SurfaceMaterial: `name` deve ser um identificador WESL (snake_case)",
+                        ));
+                    }
+                    a.name = Some(lit);
+                }
+                "model" => a.model = Some(m.value()?.parse()?),
+                "blend" => a.blend = Some(m.value()?.parse()?),
+                "cull" => a.cull = Some(m.value()?.parse()?),
+                "render_method" => a.render_method = Some(m.value()?.parse()?),
+                "depth_bias" => a.depth_bias = Some(m.value()?.parse()?),
+                "sort_bias" => a.sort_bias = Some(m.value()?.parse()?),
+                "contract" => {
+                    let lit: LitInt = m.value()?.parse()?;
+                    if lit.base10_parse::<u32>()? != 1 {
+                        return Err(syn::Error::new(
+                            lit.span(),
+                            "SurfaceMaterial: só o contrato `surface@1` existe (contract = 1)",
+                        ));
+                    }
+                }
+                "features" => m.parse_nested_meta(|f| {
+                    let name = f
+                        .path
+                        .get_ident()
+                        .map(|i| i.to_string())
+                        .unwrap_or_default();
+                    if !FEATURES.contains(&name.as_str()) {
+                        return Err(f.error(format!(
+                            "SurfaceMaterial: feature desconhecida (esperado: {})",
+                            FEATURES.join(", ")
+                        )));
+                    }
+                    a.features.push(Ident::new(&name, f.path.span()));
+                    Ok(())
+                })?,
+                "globals" => m.parse_nested_meta(|g| {
+                    a.globals.push(g.path.clone());
+                    Ok(())
+                })?,
+                "specialize" => a.specialize = Some(m.value()?.parse()?),
+                b if BOOL_ARGS.contains(&b) => {
+                    let v = match m.value() {
+                        Ok(v) => v.parse::<LitBool>()?.value,
+                        Err(_) => true,
+                    };
+                    a.bools.push((Ident::new(b, m.path.span()), v));
+                }
+                _ => {
+                    return Err(m.error(
+                        "SurfaceMaterial: argumento desconhecido em #[material(..)] (veja a \
+                         documentação de prism_material::material)",
+                    ));
+                }
+            }
+            Ok(())
+        })?;
+    }
+    Ok(a)
+}
+
+enum FieldKind {
+    Param,
+    Texture { dim: String },
+    Storage,
+    Variant,
+    Blend,
+}
+
+fn parse_field_kind(f: &syn::Field) -> syn::Result<Option<FieldKind>> {
+    let mut out: Option<FieldKind> = None;
+    for attr in &f.attrs {
+        let p = attr.path();
+        let kind = if p.is_ident("param") {
+            // `range`/`ui`: metadados do inspetor (Fase 4), aceitos e ignorados aqui.
+            if matches!(attr.meta, syn::Meta::List(_)) {
+                attr.parse_nested_meta(|m| {
+                    if m.path.is_ident("range") || m.path.is_ident("ui") {
+                        let _: Expr = m.value()?.parse()?;
+                        Ok(())
+                    } else {
+                        Err(m.error(
+                            "SurfaceMaterial: esperado #[param(range = a..=b, ui = \"..\")]",
+                        ))
+                    }
+                })?;
+            }
+            FieldKind::Param
+        } else if p.is_ident("texture") {
+            let mut dim = "2d".to_string();
+            if matches!(attr.meta, syn::Meta::List(_)) {
+                attr.parse_nested_meta(|m| {
+                    if m.path.is_ident("dim") {
+                        let lit: LitStr = m.value()?.parse()?;
+                        let v = lit.value();
+                        if !["2d", "cube", "3d", "2d_array"].contains(&v.as_str()) {
+                            return Err(syn::Error::new(
+                                lit.span(),
+                                "SurfaceMaterial: `dim` deve ser \"2d\", \"cube\", \"3d\" ou \"2d_array\"",
+                            ));
+                        }
+                        dim = v;
+                    } else if m.path.is_ident("srgb") || m.path.is_ident("normal_map") {
+                        // Só validação de formato (aviso) no desenho; aceito e ignorado.
+                    } else if m.path.is_ident("sampler") {
+                        let _: LitStr = m.value()?.parse()?;
+                    } else {
+                        return Err(m.error(
+                            "SurfaceMaterial: esperado #[texture(dim = \"..\", srgb, normal_map)]",
+                        ));
+                    }
+                    Ok(())
+                })?;
+            }
+            FieldKind::Texture { dim }
+        } else if p.is_ident("storage") {
+            let mut ok = false;
+            attr.parse_nested_meta(|m| {
+                if m.path.is_ident("read") {
+                    ok = true;
+                    Ok(())
+                } else if m.path.is_ident("read_write") || m.path.is_ident("write") {
+                    Err(m.error(
+                        "SurfaceMaterial: materiais só leem storage na v0.3 (escrita no \
+                         vertex/fragment exige features e quebra o batching); use \
+                         #[storage(read)] e escreva o buffer num kernel",
+                    ))
+                } else {
+                    Err(m.error("SurfaceMaterial: esperado #[storage(read)]"))
+                }
+            })?;
+            if !ok {
+                return Err(syn::Error::new(
+                    attr.span(),
+                    "SurfaceMaterial: esperado #[storage(read)]",
+                ));
+            }
+            FieldKind::Storage
+        } else if p.is_ident("variant") {
+            FieldKind::Variant
+        } else if p.is_ident("blend") {
+            FieldKind::Blend
+        } else if p.is_ident("instance") {
+            return Err(syn::Error::new(
+                attr.span(),
+                "SurfaceMaterial: #[instance] ainda não é suportado (prism-aov.13); use \
+                 `MeshTag` e `SurfaceInput.tag`",
+            ));
+        } else {
+            continue;
+        };
+        if out.is_some() {
+            return Err(syn::Error::new(
+                f.span(),
+                "SurfaceMaterial: um campo só pode ter uma anotação (param, texture, storage, \
+                 variant ou blend)",
+            ));
+        }
+        out = Some(kind);
+    }
+    Ok(out)
+}
+
+/// `Option<..>`?
+fn is_option(ty: &Type) -> bool {
+    matches!(ty, Type::Path(p) if p.path.segments.last().is_some_and(|s| s.ident == "Option"))
+}
+
+/// `GpuBuffer<T>` → `T`.
+fn buffer_elem(ty: &Type) -> Option<&Type> {
+    let Type::Path(p) = ty else { return None };
+    let seg = p.path.segments.last()?;
+    if seg.ident != "GpuBuffer" {
+        return None;
+    }
+    let PathArguments::AngleBracketed(args) = &seg.arguments else {
+        return None;
+    };
+    match args.args.first()? {
+        GenericArgument::Type(t) => Some(t),
+        _ => None,
+    }
+}
+
+/// Literal inteiro sem sufixo (os atributos do `AsBindGroup` do Bevy esperam `1`, não `1u32`).
+fn lit(v: u32) -> proc_macro2::Literal {
+    proc_macro2::Literal::u32_unsuffixed(v)
+}
+
+fn shader_def(name: &str) -> String {
+    name.to_ascii_uppercase()
+}
+
+pub fn derive(input: TokenStream) -> TokenStream {
+    let input = match syn::parse2::<DeriveInput>(input) {
+        Ok(i) => i,
+        Err(e) => return e.to_compile_error(),
+    };
+    derive_impl(input).unwrap_or_else(|e| e.to_compile_error())
+}
+
+fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
+    let ident = &input.ident;
+    if !input.generics.params.is_empty() {
+        return Err(syn::Error::new(
+            input.generics.span(),
+            "SurfaceMaterial: structs genéricos não são suportados",
+        ));
+    }
+    let args = parse_material_args(&input)?;
+    let shader = args.shader.clone().ok_or_else(|| {
+        syn::Error::new(
+            ident.span(),
+            "SurfaceMaterial: falta #[material(shader = \"materials/x.wesl\")]",
+        )
+    })?;
+    let name = args
+        .name
+        .as_ref()
+        .map(LitStr::value)
+        .unwrap_or_else(|| snake_case(&ident.to_string()));
+    let Data::Struct(data) = &input.data else {
+        return Err(syn::Error::new(
+            ident.span(),
+            "SurfaceMaterial: só structs são suportados",
+        ));
+    };
+    let fields: Vec<&syn::Field> = match &data.fields {
+        Fields::Named(n) => n.named.iter().collect(),
+        Fields::Unit => Vec::new(),
+        Fields::Unnamed(_) => {
+            return Err(syn::Error::new(
+                ident.span(),
+                "SurfaceMaterial: só structs com campos nomeados são suportados",
+            ));
+        }
+    };
+
+    let m = paths::material();
+    let p = quote!(#m::__private);
+    let g = quote!(#p::gpu);
+    let module = format_ident!("__prism_surface_{}", name, span = Span::call_site());
+    let params_ident = format_ident!("{}Params", ident, span = Span::call_site());
+
+    let mut param_names = Vec::new();
+    let mut param_tys = Vec::new();
+    // Struct-sombra (`AsBindGroup`): declarações, valores e descrição para o módulo WESL.
+    let mut shadow_fields = Vec::new();
+    let mut shadow_values = Vec::new();
+    let mut binding_descs = Vec::new();
+    let mut registers = Vec::new();
+    let mut has_bits = Vec::new();
+    let mut variant_fields = Vec::new();
+    let mut variant_values = Vec::new();
+    let mut variant_defs = Vec::new();
+    let mut blend_field: Option<Ident> = None;
+    let mut slot: u32 = 1;
+
+    for f in &fields {
+        let fname = f.ident.clone().expect("campos nomeados");
+        let fstr = fname.to_string();
+        let ty = &f.ty;
+        let Some(kind) = parse_field_kind(f)? else {
+            continue;
+        };
+        match kind {
+            FieldKind::Param => {
+                param_names.push(fname.clone());
+                param_tys.push(ty.clone());
+                registers.push(quote!(#g::GpuTypeAppExt::register_gpu_type::<#ty>(app);));
+            }
+            FieldKind::Texture { dim } => {
+                let (tex, smp) = (lit(slot), lit(slot + 1));
+                let slot_v = slot;
+                let dim_attr = (dim != "2d").then(|| quote!(, dimension = #dim));
+                shadow_fields.push(quote! {
+                    #[texture(#tex #dim_attr)]
+                    #[sampler(#smp)]
+                    pub #fname: #ty
+                });
+                shadow_values.push(quote!(#fname: ::core::clone::Clone::clone(&self.#fname)));
+                binding_descs.push(quote! {
+                    out.extend(#m::material::MaterialBinding::texture(#fstr, #slot_v, #dim));
+                });
+                if is_option(ty) {
+                    let bit = 1u32 << has_bits.len();
+                    let def = format!("HAS_{}", shader_def(&fstr));
+                    has_bits.push((fname.clone(), bit, def));
+                }
+                slot += 2;
+            }
+            FieldKind::Storage => {
+                let elem = buffer_elem(ty).ok_or_else(|| {
+                    syn::Error::new(
+                        ty.span(),
+                        "SurfaceMaterial: #[storage(read)] espera um campo `GpuBuffer<T>`",
+                    )
+                })?;
+                let slot_l = lit(slot);
+                shadow_fields.push(quote! {
+                    #[storage(#slot_l, read_only)]
+                    pub #fname: #p::Handle<#p::ShaderBuffer>
+                });
+                shadow_values
+                    .push(quote!(#fname: ::core::clone::Clone::clone(self.#fname.handle())));
+                binding_descs.push(quote! {
+                    out.push(#m::material::MaterialBinding::storage::<#elem>(#fstr, #slot));
+                });
+                registers.push(quote!(#g::GpuTypeAppExt::register_gpu_type::<#elem>(app);));
+                slot += 1;
+            }
+            FieldKind::Variant => {
+                let def = shader_def(&fstr);
+                variant_fields.push(quote!(pub #fname: #ty));
+                variant_values.push(quote!(#fname: ::core::clone::Clone::clone(&self.#fname)));
+                variant_defs.push(quote! {
+                    #p::shader::ShaderDefSource::push_shader_defs(&k.#fname, #def, &mut defs);
+                });
+            }
+            FieldKind::Blend => {
+                if blend_field.is_some() {
+                    return Err(syn::Error::new(
+                        f.span(),
+                        "SurfaceMaterial: só um campo #[blend]",
+                    ));
+                }
+                blend_field = Some(fname.clone());
+            }
+        }
+    }
+    if slot > 100 {
+        return Err(syn::Error::new(
+            ident.span(),
+            "SurfaceMaterial: bindings do usuário passam de 99 (faixa 0–99)",
+        ));
+    }
+
+    // Globals: bindings 110.. (na ordem de `globals(..)`).
+    let mut global_defs = Vec::new();
+    for (i, gty) in args.globals.iter().enumerate() {
+        let b = 110 + i as u32;
+        if b > 125 {
+            return Err(syn::Error::new(
+                gty.span(),
+                "SurfaceMaterial: no máximo 16 globals",
+            ));
+        }
+        let field = format_ident!("__global_{}", i);
+        let b_l = lit(b);
+        shadow_fields.push(quote! {
+            #[storage(#b_l, read_only)]
+            pub #field: #p::Handle<#p::ShaderBuffer>
+        });
+        shadow_values.push(quote!(#field: #g::globals::globals_handle::<#gty>()));
+        global_defs.push(quote! {
+            defs.extend(#g::globals::globals_shader_defs::<#gty>(#m::MATERIAL_BIND_GROUP, #b));
+        });
+        registers
+            .push(quote!(#g::globals::MaterialGlobalsAppExt::add_material_globals::<#gty>(app);));
+    }
+
+    // Configuração por tipo.
+    let mut info_sets = Vec::new();
+    let mm = quote!(#m::material);
+    if let Some(e) = &args.model {
+        info_sets
+            .push(quote!(i.model = { #[allow(unused_imports)] use #mm::ShadingModel::*; #e };));
+    }
+    if let Some(e) = &args.blend {
+        info_sets.push(quote!(i.blend = { #[allow(unused_imports)] use #mm::Blend::*; #e };));
+    }
+    if let Some(e) = &args.cull {
+        info_sets.push(quote!(i.cull = { #[allow(unused_imports)] use #mm::Cull::*; #e };));
+    }
+    if let Some(e) = &args.render_method {
+        info_sets.push(
+            quote!(i.render_method = { #[allow(unused_imports)] use #mm::RenderMethod::*; #e };),
+        );
+    }
+    if let Some(e) = &args.depth_bias {
+        info_sets.push(quote!(i.depth_bias = (#e) as f32;));
+    }
+    if let Some(e) = &args.sort_bias {
+        info_sets.push(quote!(i.sort_bias = (#e) as f32;));
+    }
+    for (b, v) in &args.bools {
+        info_sets.push(quote!(i.#b = #v;));
+    }
+    for f in &args.features {
+        info_sets.push(quote!(i.features.#f = true;));
+    }
+
+    let blend_expr = match &blend_field {
+        Some(f) => quote!(self.#f),
+        None => quote!(<Self as #mm::SurfaceMaterial>::info().blend),
+    };
+    let blend_method = blend_field.as_ref().map(|f| {
+        quote! {
+            fn blend(&self) -> #mm::Blend {
+                self.#f
+            }
+        }
+    });
+    let has_values: Vec<TokenStream> = has_bits
+        .iter()
+        .map(|(f, bit, _)| quote!(if self.#f.is_some() { has |= #bit; }))
+        .collect();
+    let has_defs: Vec<TokenStream> = has_bits
+        .iter()
+        .map(|(_, bit, def)| {
+            quote!(defs.push(#p::ShaderDefVal::Bool(#def.into(), k.has & #bit != 0));)
+        })
+        .collect();
+    let hook = args
+        .specialize
+        .as_ref()
+        .map(|h| quote!(#h(pipeline, descriptor, layout, key)?;));
+    let name_lit = &name;
+    let label = format!("{name}_material");
+
+    Ok(quote! {
+        #[doc(hidden)]
+        #[allow(non_snake_case, clippy::all, missing_docs)]
+        mod #module {
+            #[allow(unused_imports)]
+            use super::*;
+
+            /// Uniform de um surface material (gerado por `#[derive(SurfaceMaterial)]`).
+            #[#g::gpu_type(auto_pad, uniform)]
+            #[derive(Clone, Copy, Debug)]
+            pub struct #params_ident {
+                #(pub #param_names: #param_tys,)*
+                pub alpha_cutoff: f32,
+                pub flags: u32,
+            }
+
+            #[derive(#p::AsBindGroup)]
+            pub struct Bindings {
+                #[uniform(0)]
+                pub params: #params_ident,
+                #(#shadow_fields,)*
+            }
+
+            #[derive(Clone, PartialEq, Eq, Hash)]
+            pub struct Key {
+                pub state: #m::specialize::SurfaceRenderState,
+                pub has: u32,
+                #(#variant_fields,)*
+            }
+        }
+
+        impl #ident {
+            fn __prism_bindings(&self) -> #module::Bindings {
+                let (flags, alpha_cutoff) =
+                    <Self as #mm::SurfaceMaterial>::info().flags(#blend_expr);
+                #module::Bindings {
+                    params: #module::#params_ident::new(
+                        #(self.#param_names,)*
+                        alpha_cutoff,
+                        flags,
+                    ),
+                    #(#shadow_values,)*
+                }
+            }
+        }
+
+        #[automatically_derived]
+        #[allow(clippy::misnamed_getters)]
+        impl #mm::SurfaceMaterial for #ident {
+            const NAME: &'static str = #name_lit;
+
+            fn info() -> #mm::SurfaceMaterialInfo {
+                #[allow(unused_mut)]
+                let mut i = #mm::SurfaceMaterialInfo::new(#name_lit, #shader);
+                #(#info_sets)*
+                i
+            }
+
+            fn bindings() -> ::std::vec::Vec<#mm::MaterialBinding> {
+                let mut out = ::std::vec![
+                    #mm::MaterialBinding::uniform::<#module::#params_ident>("params", 0),
+                ];
+                #(#binding_descs)*
+                out
+            }
+
+            #blend_method
+
+            #[allow(unused_variables)]
+            fn register_types(app: &mut #p::App) {
+                #(#registers)*
+            }
+        }
+
+        #[automatically_derived]
+        #[allow(clippy::misnamed_getters)]
+        impl #p::AsBindGroup for #ident {
+            type Data = #module::Key;
+            type Param = <#module::Bindings as #p::AsBindGroup>::Param;
+
+            fn label() -> &'static str {
+                #label
+            }
+
+            fn bind_group_data(&self) -> Self::Data {
+                #[allow(unused_mut)]
+                let mut has = 0u32;
+                #(#has_values)*
+                #module::Key {
+                    state: <Self as #mm::SurfaceMaterial>::info().render_state(),
+                    has,
+                    #(#variant_values,)*
+                }
+            }
+
+            fn build_bind_group(
+                &self,
+                layout: &#p::BindGroupLayout,
+                render_device: &#p::RenderDevice,
+                param: &mut #p::SystemParamItem<'_, '_, Self::Param>,
+                force_no_bindless: bool,
+                output: &mut #p::BindGroupBuilder,
+            ) -> ::core::result::Result<(), #p::AsBindGroupError> {
+                <#module::Bindings as #p::AsBindGroup>::build_bind_group(
+                    &self.__prism_bindings(),
+                    layout,
+                    render_device,
+                    param,
+                    force_no_bindless,
+                    output,
+                )
+            }
+
+            fn bind_group_layout_entries(
+                render_device: &#p::RenderDevice,
+                force_no_bindless: bool,
+            ) -> ::std::vec::Vec<#p::BindGroupLayoutEntry> {
+                <#module::Bindings as #p::AsBindGroup>::bind_group_layout_entries(
+                    render_device,
+                    force_no_bindless,
+                )
+            }
+        }
+
+        #[automatically_derived]
+        #[allow(clippy::misnamed_getters)]
+        impl #p::Material for #ident {
+            fn vertex_shader() -> #p::ShaderRef {
+                #m::codegen::SurfaceShaders::of(#name_lit).vertex.into()
+            }
+            fn fragment_shader() -> #p::ShaderRef {
+                #m::codegen::SurfaceShaders::of(#name_lit).fragment.into()
+            }
+            fn prepass_vertex_shader() -> #p::ShaderRef {
+                #m::codegen::SurfaceShaders::of(#name_lit).vertex.into()
+            }
+            fn prepass_fragment_shader() -> #p::ShaderRef {
+                #m::codegen::SurfaceShaders::of(#name_lit).prepass.into()
+            }
+            fn deferred_vertex_shader() -> #p::ShaderRef {
+                #m::codegen::SurfaceShaders::of(#name_lit).vertex.into()
+            }
+            fn deferred_fragment_shader() -> #p::ShaderRef {
+                #m::codegen::SurfaceShaders::of(#name_lit).fragment.into()
+            }
+            fn alpha_mode(&self) -> #p::AlphaMode {
+                #mm::SurfaceMaterial::blend(self).alpha_mode()
+            }
+            fn opaque_render_method(&self) -> #p::OpaqueRendererMethod {
+                <Self as #mm::SurfaceMaterial>::info().opaque_render_method()
+            }
+            fn depth_bias(&self) -> f32 {
+                <Self as #mm::SurfaceMaterial>::info().sort_bias
+            }
+            fn reads_view_transmission_texture(&self) -> bool {
+                <Self as #mm::SurfaceMaterial>::info().features.transmission
+            }
+            fn enable_prepass() -> bool {
+                <Self as #mm::SurfaceMaterial>::info().prepass
+            }
+            fn enable_shadows() -> bool {
+                <Self as #mm::SurfaceMaterial>::info().shadows
+            }
+            fn enable_oit() -> bool {
+                <Self as #mm::SurfaceMaterial>::info().oit
+            }
+            #[allow(unused_variables, unused_mut)]
+            fn specialize(
+                pipeline: &#p::MaterialPipeline,
+                descriptor: &mut #p::RenderPipelineDescriptor,
+                layout: &#p::MeshVertexBufferLayoutRef,
+                key: #p::MaterialPipelineKey<Self>,
+            ) -> ::core::result::Result<(), #p::SpecializedMeshPipelineError> {
+                let k = &key.bind_group_data;
+                let mut defs: ::std::vec::Vec<#p::ShaderDefVal> = ::std::vec::Vec::new();
+                #(#variant_defs)*
+                #(#has_defs)*
+                #(#global_defs)*
+                #m::specialize::specialize_surface_material(
+                    descriptor,
+                    key.mesh_key,
+                    k.state,
+                    &<Self as #mm::SurfaceMaterial>::info(),
+                    &defs,
+                );
+                #hook
+                ::core::result::Result::Ok(())
+            }
+        }
+    })
+}

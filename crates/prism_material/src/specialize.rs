@@ -4,10 +4,17 @@
 //! `specialize` do material; só o `StandardMaterial` põe o `cull_mode` em todos os passes. Um
 //! surface material tem de fazer o mesmo, senão um material masked mostra as faces de trás pelos
 //! buracos e as sombras mudam.
+//!
+//! Ordem de [`specialize_surface_material`] (§3.6): (1) defs `PRISM_*` do pass; (2) defs
+//! `STANDARD_MATERIAL_*` das features; (3) defs dos `#[variant]`, `HAS_*` e globals (vindos da
+//! chave); (4) `cull_mode`; (5) `depth_stencil` (escrita, comparação, bias). O hook do usuário
+//! roda depois, no código gerado.
 
 use prism_bevy_compat::material::{
-    Face, MeshPipelineKey, RenderPipelineDescriptor, ShaderDefVal, has_def,
+    CompareFunction, Face, MeshPipelineKey, RenderPipelineDescriptor, ShaderDefVal, has_def,
 };
+
+use crate::material::SurfaceMaterialInfo;
 
 /// Estado de render por material que muda o pipeline.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -16,6 +23,10 @@ pub struct SurfaceRenderState {
     pub cull: Option<Face>,
     /// `DepthBiasState::constant` (o `depth_bias` do `StandardMaterial`).
     pub depth_bias: i32,
+    /// `false` desliga a escrita de profundidade (o Bevy já a desliga nos transparentes).
+    pub depth_write: bool,
+    /// Substitui a comparação de profundidade (`Some(Always)` com `depth_test = false`).
+    pub depth_compare: Option<CompareFunction>,
 }
 
 impl Default for SurfaceRenderState {
@@ -23,6 +34,8 @@ impl Default for SurfaceRenderState {
         Self {
             cull: Some(Face::Back),
             depth_bias: 0,
+            depth_write: true,
+            depth_compare: None,
         }
     }
 }
@@ -48,19 +61,24 @@ pub fn pass_defs(descriptor: &RenderPipelineDescriptor) -> Vec<ShaderDefVal> {
     out
 }
 
+/// Acrescenta `defs` ao vertex e ao fragment.
+pub fn push_defs(descriptor: &mut RenderPipelineDescriptor, defs: &[ShaderDefVal]) {
+    descriptor.vertex.shader_defs.extend(defs.iter().cloned());
+    if let Some(f) = descriptor.fragment.as_mut() {
+        f.shader_defs.extend(defs.iter().cloned());
+    }
+}
+
 /// Aplica a `descriptor`, em qualquer pass: os defs `PRISM_*` (vertex e fragment), o
 /// `cull_mode` (invertido com `MeshPipelineKey::INVERT_CULLING`, como o `StandardMaterial`) e o
-/// `depth_bias`.
+/// `depth_stencil` de `state`.
 pub fn specialize_surface(
     descriptor: &mut RenderPipelineDescriptor,
     mesh_key: MeshPipelineKey,
     state: SurfaceRenderState,
 ) {
     let defs = pass_defs(descriptor);
-    descriptor.vertex.shader_defs.extend(defs.iter().cloned());
-    if let Some(f) = descriptor.fragment.as_mut() {
-        f.shader_defs.extend(defs);
-    }
+    push_defs(descriptor, &defs);
     let invert = mesh_key.contains(MeshPipelineKey::INVERT_CULLING);
     descriptor.primitive.cull_mode = match (state.cull, invert) {
         (None, _) => None,
@@ -70,5 +88,108 @@ pub fn specialize_surface(
     };
     if let Some(ds) = descriptor.depth_stencil.as_mut() {
         ds.bias.constant = state.depth_bias;
+        if !state.depth_write {
+            ds.depth_write_enabled = Some(false);
+        }
+        if let Some(c) = state.depth_compare {
+            ds.depth_compare = Some(c);
+        }
+    }
+}
+
+/// Defs `STANDARD_MATERIAL_*` das features de `info` (só no fragment, como o
+/// `StandardMaterial`). A transmissão especular só vale com `VIEW_TRANSMISSION_TEXTURE`; com ela,
+/// o `LOAD_PREPASS_NORMALS` sai (`pbr_material.rs`).
+pub fn feature_defs(
+    descriptor: &mut RenderPipelineDescriptor,
+    mesh_key: MeshPipelineKey,
+    info: &SurfaceMaterialInfo,
+) {
+    let f = info.features;
+    let Some(frag) = descriptor.fragment.as_mut() else {
+        return;
+    };
+    let specular = f.transmission && mesh_key.contains(MeshPipelineKey::VIEW_TRANSMISSION_TEXTURE);
+    let defs = &mut frag.shader_defs;
+    if f.clearcoat {
+        defs.push("STANDARD_MATERIAL_CLEARCOAT".into());
+    }
+    if f.anisotropy {
+        defs.push("STANDARD_MATERIAL_ANISOTROPY".into());
+    }
+    if f.subsurface {
+        defs.push("STANDARD_MATERIAL_DIFFUSE_TRANSMISSION".into());
+    }
+    if specular {
+        defs.push("STANDARD_MATERIAL_SPECULAR_TRANSMISSION".into());
+        defs.retain(|d| d != &ShaderDefVal::from("LOAD_PREPASS_NORMALS"));
+    }
+    if f.subsurface || specular {
+        defs.push("STANDARD_MATERIAL_DIFFUSE_OR_SPECULAR_TRANSMISSION".into());
+    }
+}
+
+/// O `specialize` gerado por `#[derive(SurfaceMaterial)]`: [`specialize_surface`] +
+/// [`feature_defs`] + `extra` (defs dos `#[variant]`, `HAS_*` e globals) no vertex e no
+/// fragment.
+pub fn specialize_surface_material(
+    descriptor: &mut RenderPipelineDescriptor,
+    mesh_key: MeshPipelineKey,
+    state: SurfaceRenderState,
+    info: &SurfaceMaterialInfo,
+    extra: &[ShaderDefVal],
+) {
+    specialize_surface(descriptor, mesh_key, state);
+    feature_defs(descriptor, mesh_key, info);
+    push_defs(descriptor, extra);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use prism_bevy_compat::material::{
+        DepthBiasState, DepthStencilState, StencilState, TextureFormat,
+    };
+
+    fn descriptor() -> RenderPipelineDescriptor {
+        RenderPipelineDescriptor {
+            depth_stencil: Some(DepthStencilState {
+                format: TextureFormat::Depth32Float,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(CompareFunction::GreaterEqual),
+                stencil: StencilState::default(),
+                bias: DepthBiasState::default(),
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn render_state_reaches_the_descriptor() {
+        let mut d = descriptor();
+        let state = SurfaceRenderState {
+            cull: Some(Face::Front),
+            depth_bias: 7,
+            depth_write: false,
+            depth_compare: Some(CompareFunction::Always),
+        };
+        specialize_surface(&mut d, MeshPipelineKey::empty(), state);
+        let ds = d.depth_stencil.as_ref().unwrap();
+        assert_eq!(ds.bias.constant, 7);
+        assert_eq!(ds.depth_write_enabled, Some(false));
+        assert_eq!(ds.depth_compare, Some(CompareFunction::Always));
+        assert_eq!(d.primitive.cull_mode, Some(Face::Front));
+        assert!(has_def(&d.vertex.shader_defs, "PRISM_FORWARD"));
+        // INVERT_CULLING troca a face; o padrão não mexe na escrita/comparação.
+        let mut d = descriptor();
+        specialize_surface(
+            &mut d,
+            MeshPipelineKey::INVERT_CULLING,
+            SurfaceRenderState::default(),
+        );
+        let ds = d.depth_stencil.as_ref().unwrap();
+        assert_eq!(d.primitive.cull_mode, Some(Face::Front));
+        assert_eq!(ds.depth_write_enabled, Some(true));
+        assert_eq!(ds.depth_compare, Some(CompareFunction::GreaterEqual));
     }
 }

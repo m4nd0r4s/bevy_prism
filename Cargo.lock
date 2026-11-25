@@ -4579,6 +4579,9 @@ version = "0.0.0"
 dependencies = [
  "bevy",
  "prism_bevy_compat",
+ "prism_compute",
+ "prism_gpu",
+ "prism_macros",
  "prism_shader",
  "prism_test",
 ]
@@ -4593,6 +4596,9 @@ version = "0.0.0"
 dependencies = [
  "bevy",
  "prism_bevy_compat",
+ "prism_compute",
+ "prism_gpu",
+ "prism_test",
 ]
 
 [[package]]

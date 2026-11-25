@@ -58,6 +58,8 @@ struct KernelArgs {
     entry: Option<LitStr>,
     name: Option<LitStr>,
     constants: Vec<(String, f64)>,
+    /// `globals(Weather, ..)`: tipos `MaterialGlobals`.
+    globals: Vec<syn::Path>,
 }
 
 fn parse_kernel_args(attrs: &[Attribute]) -> syn::Result<KernelArgs> {
@@ -78,6 +80,11 @@ fn parse_kernel_args(attrs: &[Attribute]) -> syn::Result<KernelArgs> {
                     return Err(meta.error("Kernel: `name` deve ser um identificador WESL"));
                 }
                 args.name = Some(lit);
+            } else if meta.path.is_ident("globals") {
+                meta.parse_nested_meta(|g| {
+                    args.globals.push(g.path.clone());
+                    Ok(())
+                })?;
             } else if meta.path.is_ident("constants") {
                 meta.parse_nested_meta(|c| {
                     let name = c
@@ -98,7 +105,7 @@ fn parse_kernel_args(attrs: &[Attribute]) -> syn::Result<KernelArgs> {
             } else {
                 return Err(meta.error(
                     "Kernel: argumento desconhecido (esperado: shader = \"..\", entry = \"..\", \
-                     constants(NOME = valor, ..), name = \"..\")",
+                     constants(NOME = valor, ..), globals(Tipo, ..), name = \"..\")",
                 ));
             }
             Ok(())
@@ -548,6 +555,28 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                 });
             }
         }
+    }
+
+    // `globals(G, ..)`: storage só leitura no `@group(0)`, depois dos campos; o módulo
+    // `bevy_prism::globals::<nome>` declara a variável com os defs `PRISM_GLOBALS_GROUP` e
+    // `PRISM_GLOBAL_<NOME>` (docs/fase-3-design.md §5.1).
+    for gty in &args.globals {
+        let rust_ty = quote!(#gty).to_string().replace(' ', "");
+        let loc =
+            quote_spanned!(gty.span()=> ::core::concat!(::core::file!(), ":", ::core::line!()));
+        bindings.push(quote! {
+            #c::KernelBinding::global::<#gty>(#slot, #rust_ty, #loc)
+        });
+        resources.push(quote! {
+            #c::KernelResource::Buffer(#g::globals::globals_handle::<#gty>().id())
+        });
+        variants.push(quote! {
+            out.extend(#g::globals::globals_shader_defs::<#gty>(#c::KERNEL_BIND_GROUP, #slot));
+        });
+        registers.push(quote! {
+            #g::globals::MaterialGlobalsAppExt::add_material_globals::<#gty>(app);
+        });
+        slot += 1;
     }
 
     let const_names: Vec<&String> = args.constants.iter().map(|(n, _)| n).collect();

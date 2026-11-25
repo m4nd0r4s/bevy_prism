@@ -566,6 +566,7 @@ fn synth_binding(job: &str, b: &BindingInfo) -> Result<KernelBinding, ShaderDiag
         rust_type: "ComputeJob",
         rust_location: "",
         structs: Vec::new(),
+        external: false,
     })
 }
 
