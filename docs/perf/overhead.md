@@ -58,4 +58,44 @@ O trabalho de GPU é o mesmo shader com os mesmos dispatches. A diferença (≈ 
 - **Otimizações feitas nesta leva** (frame p50 do `prism` de 0,610 para 0,538 ms, −12%):
   1. `extract_jobs::<K>` não faz nada para um kernel sem jobs: não pega o lock do `JobFeedback` nem insere o recurso por `Commands`. O recurso do frame anterior é reaproveitado no lugar.
   2. `build_graph` reaproveita o `PrismGraph` quando a entrada (nós + `GraphSettings`) é igual à do frame anterior, sem marcar mudança. Comandos gravados todo frame mudam a entrada (seq novo), então eles ainda refazem o grafo.
-- **Próximo passo recomendado:** juntar os sistemas por kernel num sistema por fase (planejar, extrair e preparar), que percorre um registro apagado de kernels. Isso tiraria ≈ 50 sistemas do `PostUpdate` e ≈ 20 do `ExtractSchedule`, que hoje formam a maior parte do custo fixo. Outra opção é registrar os kernels do `prism_std` sob demanda, no primeiro `gpu.run`.
+- **Próximo passo recomendado (feito na leva 5, abaixo):** juntar os sistemas por kernel num sistema por fase (planejar, extrair e preparar), que percorre um registro apagado de kernels.
+
+## Leva 5 (prism-3xc.7): custo fixo por kernel
+
+**Medido em:** 2026-11-25, mesma máquina, load average ≈ 3–7. Antes e depois foram medidos **intercalados** (o binário do `HEAD` anterior e o atual, alternando por modo, 5 rodadas, medianas), para que a carga da máquina afete os dois igualmente. As variantes `nocompute` (só shader + gpu) e `nostd` (sem o `prism_std`) do `idle` e a coluna de CPU do processo (`ps -o cputime`, depois do aquecimento) vieram de uma cópia local do exemplo, não versionada. A rodada final do `bench_raw_vs_prism` versionado dá os mesmos números (prism 0,416 contra raw 0,332, +25,5%).
+
+### Perfil antes da mudança
+
+Camada por camada (`idle`, p50): shader + gpu = +0,016 ms sobre o `empty`; `PrismComputePlugin` sem kernels = +0,061 ms; os 19 kernels do `prism_std` = **+0,110 ms**, todos sem jobs. Cada kernel registrava 4 sistemas por frame: `mark_changed::<K>` e `plan_jobs::<K>` no `PostUpdate`, `extract_jobs::<K>` no `ExtractSchedule` e `prepare_jobs::<K>` no `Render`. Eram ≈ 77 sistemas que não faziam nada e custavam ≈ 1,4 µs cada no executor multithread. O `sample` do macOS no modo `prism` mostrou ainda trabalho repetido por job **todo frame**, mesmo sem mudanças: `Kernel::variant_key`, o hash da WGSL inteira de cada variante, `ShaderWatch::status` (que aloca a chave) e um `JobPlan` novo com clones de defs e constantes. Isso dava ≈ 8 µs/frame com 4 jobs. Além disso, o `plan_erased_entities` criava um `QueryState` por frame (≈ 3 µs/frame, mesmo sem `ComputeJob`).
+
+### O que mudou
+
+1. **Registro apagado por fase** (`prism_compute/src/registry.rs`). O `add_kernel::<K>()` não adiciona mais sistemas: os sistemas do kernel (`BoxedSystem`) vão para um registro por fase, com um portão `fn`. Um sistema por fase percorre o registro: `plan_kernels` no `PrismComputeSystems::Plan`, `run_phase::<ExtractPhase>` no `ExtractSchedule` e, dentro do `prepare_erased`, a preparação no `PrismRenderSystems::Prepare`. Um kernel sem jobs custa uma leitura atômica (contador de entidades `K` mantido por observers `Add`/`Remove`) ou a busca de um recurso. O `mark_changed` do `ComputeJob`/`ComputeSequence` usa o mesmo registro. Os conjuntos públicos de sistemas não mudaram.
+2. **Plano sem trabalho repetido.** O `plan_jobs::<K>` pula o job se `K` e `Dispatch` não mudaram (detecção de mudanças do Bevy), se o estágio é o mesmo e se nenhuma variante do kernel mudou de resultado (`PlanMemo`). As variantes só consultam o `ShaderWatch` quando ele mudou (novo `ShaderWatch::generation`, `#[doc(hidden)]`) ou enquanto estão pendentes. O contador de frames da validação passou a ser global (`PlanFrame`), porque sequências e comandos validam por ele mesmo sem jobs tipados.
+3. **`plan_erased_entities`** usa um `QueryState` em cache e sai cedo sem jobs apagados.
+4. **Registro sob demanda dos kernels do `prism_std` não foi feito.** Com o registro, um kernel sem jobs custa ≈ 0 (o `idle` com e sem o `prism_std` ficou igual, ver abaixo), e registrar no primeiro `gpu.run` atrasaria a carga do shader para o primeiro uso.
+
+### Resultados (ms por frame, p50, medianas de 5 rodadas intercaladas)
+
+| Modo | Antes | Depois |
+|---|---|---|
+| empty | 0.271 | 0.276 |
+| raw | 0.339 | 0.332 |
+| idle sem compute (`nocompute`) | 0.287 | 0.288 |
+| idle sem `prism_std` (`nostd`) | 0.348 | 0.359 |
+| idle (Prism sem jobs) | 0.458 | 0.354 |
+| prism | 0.546 | 0.423 |
+| **prism − raw** | **+0.207 (+61%)** | **+0.091 (+27%)** |
+| custo fixo (`idle` − `empty`) | 0.187 | 0.078 |
+| custo dos 4 jobs (`prism` − `idle`) | 0.088 | 0.069 (raw: 0.056–0.061) |
+| `Render` p50 do prism | 0.244 | 0.205 (raw: 0.200) |
+| CPU do processo, prism (ms/frame, todas as threads) | 1.176 | 0.808 (raw: 0.592) |
+
+Sistemas (`PRISM_BENCH_SYSTEMS=1`, modo `prism`): main world de 108 para 67 (`PostUpdate` de 72 para 31), `ExtractSchedule` de 60 para 41, e os 20 `prepare_jobs::<K>` saíram do `Render`. Registrar mais um kernel não acrescenta nenhum sistema.
+
+### Leitura honesta: a meta de < 5% continua não atingida
+
+- Faltam **+0,09 ms** (+27%) contra o `raw`. Num frame de 16,7 ms, isso é 0,5% (era 1,2%).
+- **O `prism_std` agora custa ≈ 0.** O `idle` com e sem o `prism_std` dá 0,354 contra 0,359 ms. Pelos jobs, o Prism custa só ≈ 0,01 ms a mais que o código à mão, e o render world fica no mesmo nível do `raw`.
+- **O que sobra é o custo fixo do `PrismComputePlugin` em si**, ≈ 0,07 ms (`nostd` − `nocompute`), mais ≈ 0,01 ms do shader + gpu. São ≈ 15 sistemas no main world, 5 no `ExtractSchedule`, 4 no `RenderGraph` e ≈ 8 no `Render`: devolver o `JobStatus`, timings, recovery, fallback de capacidades, `RunEvery`/disparos, grafo, readback e executores por estágio. O `sample` do `idle` sem `prism_std` mostra o corpo dessas funções em ≈ 0 amostras (todas saem cedo sem jobs). O tempo está no executor multithread do Bevy (agendar, acordar threads, sincronizar), ≈ 2 µs por sistema. O `raw` não paga nada disso porque não tem essas funções.
+- **Para chegar a < 5%** seria preciso tirar ≈ 0,075 ms, ou seja, quase todo o plugin base. Isso exigiria juntar sistemas **entre** conjuntos públicos (`PrismComputeSystems::{Plan, PlanDynamic, Runs, Graph}`, `ApplyFeedback`, `PrismRenderSystems`), em que outros plugins e usuários se encaixam (o `prism_instances` roda antes de `Graph`). Também exigiria rodar só quando há jobs, o que muda a API/contrato da fase 2. Não foi feito nesta leva. Uma alternativa compatível, a avaliar, é um run condition barato ("há algum job Prism vivo?") nos sistemas base, o que levaria o `idle` para perto do `nocompute`, mas não muda o caso com jobs.

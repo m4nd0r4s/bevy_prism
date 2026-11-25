@@ -70,6 +70,7 @@ mod job;
 mod kernel;
 mod plugin;
 mod recovery;
+mod registry;
 mod render;
 mod render_system;
 mod runs;

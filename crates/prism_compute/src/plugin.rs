@@ -7,6 +7,7 @@ use std::marker::PhantomData;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use bevy::asset::AssetEventSystems;
+use bevy::ecs::system::BoxedSystem;
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use bevy::shader::ShaderRef;
@@ -27,6 +28,7 @@ use crate::kernel::{
     Kernel, KernelBinding, KernelBindingKind, ValidatedVariant, ViewResource, kernel_accesses,
     validate_kernel,
 };
+use crate::registry::{self, KernelSystems, LiveJobs, PlanPhase};
 use crate::render;
 use crate::render_system::RenderSystemRegistry;
 use crate::runs::{JobRuns, collect_changed_assets, decide_runs};
@@ -77,6 +79,7 @@ impl Plugin for PrismComputePlugin {
             .init_resource::<PrismTimings>()
             .init_resource::<RenderSystemRegistry>()
             .init_resource::<RenderSystemSchedule>()
+            .init_resource::<PlanFrame>()
             .configure_sets(
                 PostUpdate,
                 (
@@ -95,15 +98,13 @@ impl Plugin for PrismComputePlugin {
             .add_systems(
                 PostUpdate,
                 (
-                    (
-                        mark_changed::<ComputeJob>,
-                        mark_changed::<ComputeSequence>,
-                        collect_changed_assets,
-                    )
-                        .in_set(PrismComputeSystems::Plan),
+                    collect_changed_assets.in_set(PrismComputeSystems::Plan),
                     (plan_erased_entities, plan_commands)
                         .chain()
                         .in_set(PrismComputeSystems::PlanDynamic),
+                    // Um sistema para todos os kernels tipados (`mark_changed`/`plan_jobs` de cada
+                    // um, só dos que têm jobs); ver `registry`.
+                    plan_kernels.in_set(PrismComputeSystems::Plan),
                     decide_runs.in_set(PrismComputeSystems::Runs),
                     build_graph.in_set(PrismComputeSystems::Graph),
                 ),
@@ -121,6 +122,22 @@ impl Plugin for PrismComputePlugin {
             warn!(
                 "PrismComputePlugin: sem AssetServer (adicione os DefaultPlugins antes); \
                  ComputeJob/KernelAssets indisponíveis"
+            );
+        }
+        // `mark_changed` dos jobs apagados pelo registro da fase (só com jobs vivos).
+        for (live, system) in [
+            (
+                LiveJobs::observe::<ComputeJob>(app),
+                Box::new(IntoSystem::into_system(mark_changed::<ComputeJob>)) as BoxedSystem,
+            ),
+            (
+                LiveJobs::observe::<ComputeSequence>(app),
+                Box::new(IntoSystem::into_system(mark_changed::<ComputeSequence>)),
+            ),
+        ] {
+            registry::register::<PlanPhase>(
+                app.world_mut(),
+                KernelSystems::new(live, registry::has_live_jobs, vec![system]),
             );
         }
         crate::indirect::register(app);
@@ -155,10 +172,7 @@ impl KernelAppExt for App {
             .register_required_components::<K, JobSchedule>()
             .register_required_components::<K, GpuAccesses>()
             .register_required_components::<K, JobRuns>()
-            .add_systems(
-                PostUpdate,
-                mark_changed::<K>.in_set(PrismComputeSystems::Plan),
-            );
+            .register_required_components::<K, PlanMemo>();
 
         let has_shaders = self.world().contains_resource::<Assets<Shader>>();
         if has_shaders {
@@ -197,12 +211,25 @@ impl KernelAppExt for App {
         .insert_resource(KernelState::<K> {
             bindings: K::bindings(),
             variants: HashMap::default(),
-            frame: 0,
+            generation: 0,
             _m: PhantomData,
-        })
-        .add_systems(PostUpdate, plan_jobs::<K>.in_set(PrismComputeSystems::Plan));
+        });
+        // Os sistemas do kernel rodam pelo registro da fase (um sistema por fase, não por
+        // kernel), só nos frames em que há jobs `K`.
+        let live = LiveJobs::observe::<K>(self);
+        registry::register::<PlanPhase>(
+            self.world_mut(),
+            KernelSystems::new(
+                live.clone(),
+                registry::has_live_jobs,
+                vec![
+                    Box::new(IntoSystem::into_system(mark_changed::<K>)),
+                    Box::new(IntoSystem::into_system(plan_jobs::<K>)),
+                ],
+            ),
+        );
         if let Some(render_app) = self.get_sub_app_mut(RenderApp) {
-            render::add_kernel_render::<K>(render_app);
+            render::add_kernel_render::<K>(render_app, live);
         }
         self
     }
@@ -268,13 +295,17 @@ pub(crate) struct KernelShader<K> {
 pub(crate) struct KernelState<K> {
     pub(crate) bindings: Vec<KernelBinding>,
     variants: HashMap<u64, VariantState>,
-    frame: u64,
+    /// Muda quando o resultado de alguma variante muda (os jobs com o mesmo `PlanMemo::generation`
+    /// e sem mudanças no `K`/`Dispatch`/estágio não precisam ser replanejados).
+    generation: u64,
     _m: PhantomData<fn() -> K>,
 }
 
 struct VariantState {
     defs: Vec<ShaderDefVal>,
     checked_frame: u64,
+    /// `ShaderWatch::generation` da última verificação.
+    watch_gen: Option<u64>,
     wgsl_hash: Option<u64>,
     missing_since: Option<u64>,
     reported: Option<String>,
@@ -293,6 +324,50 @@ fn hash_str(s: &str) -> u64 {
     h.finish()
 }
 
+/// Verifica a variante (uma vez por frame). Só consulta o [`ShaderWatch`] se ele mudou desde a
+/// última verificação ou se a variante ainda está pendente (carga, carência de import). Devolve
+/// se o resultado mudou.
+fn check_variant<K: Kernel>(
+    v: &mut VariantState,
+    shader: &Handle<Shader>,
+    watch: &ShaderWatch,
+    bindings: &[KernelBinding],
+    errors: &mut Vec<ShaderDiagnostic>,
+    frame: u64,
+) -> bool {
+    if v.checked_frame == frame {
+        return false;
+    }
+    v.checked_frame = frame;
+    let watch_gen = watch.generation();
+    if v.watch_gen == Some(watch_gen) && !matches!(v.result, VariantResult::Pending) {
+        return false;
+    }
+    v.watch_gen = Some(watch_gen);
+    let before = std::mem::replace(&mut v.result, VariantResult::Pending);
+    let rechecked = update_variant::<K>(v, shader, watch, bindings, errors, frame, before);
+    match rechecked {
+        // Mesma WGSL já validada: o resultado anterior continua valendo.
+        Err(before) => {
+            v.result = before;
+            false
+        }
+        Ok(before) => !v.result.same_as(&before),
+    }
+}
+
+impl VariantResult {
+    fn same_as(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Pending, Self::Pending) => true,
+            (Self::Err(a), Self::Err(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+/// Atualiza `v.result`. `Err(before)` = a WGSL é a mesma já validada (o chamador restaura o
+/// resultado anterior); `Ok(before)` = `v.result` foi recalculado.
 #[allow(clippy::too_many_arguments)]
 fn update_variant<K: Kernel>(
     v: &mut VariantState,
@@ -301,9 +376,14 @@ fn update_variant<K: Kernel>(
     bindings: &[KernelBinding],
     errors: &mut Vec<ShaderDiagnostic>,
     frame: u64,
-) {
+    before: VariantResult,
+) -> Result<VariantResult, VariantResult> {
     match watch.status(shader.id(), &v.defs) {
-        None | Some(WatchStatus::Pending) => v.result = VariantResult::Pending,
+        None | Some(WatchStatus::Pending) => {
+            // Quando voltar a compor, valida de novo (mesmo que a WGSL seja igual).
+            v.wgsl_hash = None;
+            v.result = VariantResult::Pending;
+        }
         Some(WatchStatus::Err(d)) => {
             v.wgsl_hash = None;
             if d.code.as_deref() == Some(MISSING_IMPORT) {
@@ -323,7 +403,7 @@ fn update_variant<K: Kernel>(
             v.missing_since = None;
             let h = hash_str(&refl.wgsl);
             if v.wgsl_hash == Some(h) {
-                return;
+                return Err(before);
             }
             v.wgsl_hash = Some(h);
             match validate_kernel(K::NAME, K::MODULE, K::entry_point(), bindings, refl) {
@@ -345,16 +425,28 @@ fn update_variant<K: Kernel>(
             }
         }
     }
+    Ok(before)
 }
 
 type JobPlanQuery<'a, K> = (
-    &'a K,
-    &'a Dispatch,
+    Ref<'a, K>,
+    Ref<'a, Dispatch>,
     Option<&'a GpuStage>,
+    &'a mut PlanMemo,
     &'a mut GpuAccesses,
     &'a mut JobPlan,
     &'a mut JobStatus,
 );
+
+/// Entradas do último plano de um job tipado (além do `K` e do `Dispatch`, vistos pela detecção
+/// de mudanças): sem mudanças, o `plan_jobs` não refaz o plano (`variant_key`, recursos,
+/// constantes e acessos custavam alocações por job por frame).
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct PlanMemo {
+    /// `KernelState::generation` do plano (`None` = nunca planejado).
+    generation: Option<u64>,
+    stage: Option<GpuStage>,
+}
 
 /// Valida (uma vez por frame) a variante de `k` e calcula o [`JobPlan`]: `Err(None)` = pendente,
 /// `Err(Some(msg))` = erro. Os diagnósticos novos vão para `errors`.
@@ -364,8 +456,8 @@ pub(crate) fn plan_variant<K: Kernel>(
     watch: &mut ShaderWatch,
     errors: &mut Vec<ShaderDiagnostic>,
     k: &K,
+    frame: u64,
 ) -> Result<JobPlan, Option<String>> {
-    let frame = state.frame;
     let key = k.variant_key();
     let v = state.variants.entry(key).or_insert_with(|| {
         let defs = k.shader_defs();
@@ -373,15 +465,15 @@ pub(crate) fn plan_variant<K: Kernel>(
         VariantState {
             defs,
             checked_frame: 0,
+            watch_gen: None,
             wgsl_hash: None,
             missing_since: None,
             reported: None,
             result: VariantResult::Pending,
         }
     });
-    if v.checked_frame != frame {
-        v.checked_frame = frame;
-        update_variant::<K>(v, handle, watch, &state.bindings, errors, frame);
+    if check_variant::<K>(v, handle, watch, &state.bindings, errors, frame) {
+        state.generation += 1;
     }
     match &v.result {
         VariantResult::Pending => Err(None),
@@ -409,17 +501,29 @@ pub(crate) fn plan_variant<K: Kernel>(
     }
 }
 
+/// Contador de frames da validação das variantes (avança uma vez por frame, mesmo sem jobs
+/// tipados: os passos de sequências e comandos também validam por ele).
+#[derive(Resource, Default)]
+pub(crate) struct PlanFrame(pub u64);
+
+/// Avança o [`PlanFrame`] e roda `mark_changed::<K>` + `plan_jobs::<K>` de cada kernel com jobs.
+fn plan_kernels(world: &mut World) {
+    world.resource_mut::<PlanFrame>().0 += 1;
+    registry::run_phase::<PlanPhase>(world);
+}
+
 /// Valida cada variante usada (uma vez por frame) e calcula o [`JobPlan`] de cada job.
 fn plan_jobs<K: Kernel>(
     shader: Res<KernelShader<K>>,
     mut state: ResMut<KernelState<K>>,
+    frame: Res<PlanFrame>,
     mut watch: ResMut<ShaderWatch>,
     mut errors: MessageWriter<ShaderError>,
     mut jobs: Query<JobPlanQuery<K>>,
 ) {
     let Some(handle) = &shader.handle else { return };
     let state = &mut *state;
-    state.frame += 1;
+    let frame = frame.0;
     let has_view = state.bindings.iter().any(KernelBinding::is_view);
     let needs_prepass = state.bindings.iter().any(|b| {
         matches!(
@@ -427,7 +531,32 @@ fn plan_jobs<K: Kernel>(
             KernelBindingKind::View(ViewResource::Depth | ViewResource::Normal)
         )
     });
-    for (k, dispatch, stage, mut accesses, mut plan, mut status) in &mut jobs {
+    // Uma verificação por variante conhecida por frame (barata se o `ShaderWatch` não mudou).
+    let mut diags = Vec::new();
+    let mut changed = false;
+    for v in state.variants.values_mut() {
+        changed |= check_variant::<K>(v, handle, &watch, &state.bindings, &mut diags, frame);
+    }
+    if changed {
+        state.generation += 1;
+    }
+    for d in diags.drain(..) {
+        errors.write(ShaderError(d));
+    }
+    for (k, dispatch, stage, mut memo, mut accesses, mut plan, mut status) in &mut jobs {
+        let stage = stage.copied();
+        if !k.is_changed()
+            && !dispatch.is_changed()
+            && memo.generation == Some(state.generation)
+            && memo.stage == stage
+            // Alguém trocou o `JobStatus` de um job com erro do main world (ex.: o compute
+            // voltou depois do fallback): reafirma o erro.
+            && !(plan.main_error && !matches!(*status, JobStatus::Error(_)))
+        {
+            continue;
+        }
+        let k = &*k;
+        let dispatch = &*dispatch;
         // Acessos para o grafo.
         let mut acc = kernel_accesses(&state.bindings, &k.resources());
         if let Dispatch::Indirect { buffer, .. } = dispatch {
@@ -444,11 +573,15 @@ fn plan_jobs<K: Kernel>(
             kind_name: K::NAME,
         });
         if has_view && stage.is_some_and(|s| !s.is_per_view()) {
+            *memo = PlanMemo {
+                generation: Some(state.generation),
+                stage,
+            };
             let msg = format!(
                 "o kernel `{}` usa #[view], mas o job está num estágio global ({:?}); use um \
                  estágio por câmera",
                 K::NAME,
-                stage.copied().unwrap_or_default()
+                stage.unwrap_or_default()
             );
             if !matches!(&*status, JobStatus::Error(m) if *m == msg) {
                 error!("{msg}");
@@ -460,11 +593,14 @@ fn plan_jobs<K: Kernel>(
             });
             continue;
         }
-        let mut diags = Vec::new();
-        let new_plan = plan_variant::<K>(state, handle, &mut watch, &mut diags, k);
-        for d in diags {
+        let new_plan = plan_variant::<K>(state, handle, &mut watch, &mut diags, k, frame);
+        for d in diags.drain(..) {
             errors.write(ShaderError(d));
         }
+        *memo = PlanMemo {
+            generation: Some(state.generation),
+            stage,
+        };
         match new_plan {
             Ok(p) => {
                 if plan.main_error {

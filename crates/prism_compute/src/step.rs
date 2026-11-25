@@ -22,7 +22,9 @@ use crate::dynamic::ComputeJob;
 use crate::graph::JobSchedule;
 use crate::job::{Dispatch, JobStatus, Paused, PipelinePolicy, RunOnce};
 use crate::kernel::{Kernel, KernelBinding, kernel_accesses};
-use crate::plugin::{JobFeedback, JobPlan, KernelShader, KernelState, RunOnceGen, plan_variant};
+use crate::plugin::{
+    JobFeedback, JobPlan, KernelShader, KernelState, PlanFrame, RunOnceGen, plan_variant,
+};
 use crate::render::{
     ExtractedStep, PrepCtx, PrepWarnings, PreparedJobs, PrismRenderFrame, prepare_typed_step,
     push_erased, worst_status,
@@ -129,15 +131,19 @@ impl<K: Kernel> StepKernel for K {
                 K::NAME
             ));
         };
-        if !world.contains_resource::<KernelState<K>>() || !world.contains_resource::<ShaderWatch>()
-        {
+        let (Some(frame), true, true) = (
+            world.get_resource::<PlanFrame>().map(|f| f.0),
+            world.contains_resource::<KernelState<K>>(),
+            world.contains_resource::<ShaderWatch>(),
+        ) else {
             return StepPlan::Pending;
-        }
+        };
         let mut errors = Vec::new();
         let r = world.resource_scope(|world, mut state: Mut<KernelState<K>>| {
             world.resource_scope(|_, mut watch: Mut<ShaderWatch>| {
                 let has_view = state.bindings.iter().any(KernelBinding::is_view);
-                let plan = plan_variant::<K>(&mut state, &handle, &mut watch, &mut errors, self);
+                let plan =
+                    plan_variant::<K>(&mut state, &handle, &mut watch, &mut errors, self, frame);
                 let accesses = kernel_accesses(&state.bindings, &self.resources());
                 (plan, accesses, has_view)
             })
@@ -425,9 +431,14 @@ type ErasedEntityQuery<'a> = (
 );
 
 /// Main world (exclusivo): planeja os `ComputeJob` e `ComputeSequence` spawnados.
-pub(crate) fn plan_erased_entities(world: &mut World) {
-    let mut q =
-        world.query_filtered::<ErasedEntityQuery, Or<(With<ComputeJob>, With<ComputeSequence>)>>();
+type ErasedEntityState =
+    QueryState<ErasedEntityQuery<'static>, Or<(With<ComputeJob>, With<ComputeSequence>)>>;
+
+pub(crate) fn plan_erased_entities(world: &mut World, q: &mut ErasedEntityState) {
+    // `QueryState` em cache (criar um por frame custava mais que o resto do sistema sem jobs).
+    if q.iter(world).next().is_none() {
+        return;
+    }
     let work: Vec<EntityWork> = q
         .iter(world)
         .map(|(e, job, seq, dispatch, policy)| {
@@ -592,7 +603,14 @@ pub(crate) fn extract_erased(
 }
 
 /// Render world (exclusivo): prepara os nós apagados.
+/// Prepara os nós apagados e depois os jobs tipados (`prepare_jobs::<K>` de cada kernel com
+/// jobs extraídos, pelo registro): um sistema exclusivo só para os dois.
 pub(crate) fn prepare_erased(world: &mut World) {
+    prepare_erased_nodes(world);
+    crate::registry::run_phase::<crate::registry::PreparePhase>(world);
+}
+
+fn prepare_erased_nodes(world: &mut World) {
     let nodes = std::mem::take(&mut world.resource_mut::<ExtractedErased>().nodes);
     if nodes.is_empty() {
         return;

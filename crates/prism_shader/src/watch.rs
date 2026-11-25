@@ -57,6 +57,8 @@ pub struct ShaderWatch {
     /// Opções da reflection (capacidades do naga).
     pub options: ReflectOptions,
     entries: HashMap<WatchKey, WatchEntry>,
+    /// Muda sempre que algum estado muda (ver [`Self::generation`]).
+    generation: u64,
 }
 
 impl Default for ShaderWatch {
@@ -65,6 +67,7 @@ impl Default for ShaderWatch {
             missing_import_grace_frames: 60,
             options: ReflectOptions::default(),
             entries: HashMap::default(),
+            generation: 0,
         }
     }
 }
@@ -72,20 +75,38 @@ impl Default for ShaderWatch {
 impl ShaderWatch {
     /// Passa a observar `shader` composto com `shader_defs`. Idempotente.
     pub fn watch(&mut self, shader: &Handle<Shader>, shader_defs: Vec<ShaderDefVal>) {
+        let generation = &mut self.generation;
         self.entries
             .entry((shader.id(), shader_defs))
-            .or_insert_with(|| WatchEntry {
-                _handle: shader.clone(),
-                dirty: true,
-                status: WatchStatus::Pending,
-                missing_since: None,
-                reported: None,
+            .or_insert_with(|| {
+                *generation += 1;
+                WatchEntry {
+                    _handle: shader.clone(),
+                    dirty: true,
+                    status: WatchStatus::Pending,
+                    missing_since: None,
+                    reported: None,
+                }
             });
     }
 
     /// Deixa de observar `shader` com `shader_defs`.
     pub fn unwatch(&mut self, shader: impl Into<AssetId<Shader>>, shader_defs: &[ShaderDefVal]) {
-        self.entries.remove(&(shader.into(), shader_defs.to_vec()));
+        if self
+            .entries
+            .remove(&(shader.into(), shader_defs.to_vec()))
+            .is_some()
+        {
+            self.generation += 1;
+        }
+    }
+
+    /// Contador que muda sempre que o estado de alguma entrada pode ter mudado (entrada nova,
+    /// removida ou verificada de novo). Permite a quem consulta [`Self::status`] todo frame
+    /// pular a consulta enquanto ele não muda.
+    #[doc(hidden)]
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     /// Estado atual de `shader` com `shader_defs`, se observado.
@@ -158,7 +179,10 @@ pub fn check_watched_shaders(
     let changed = events.read().count() > 0;
     let grace = watch.missing_import_grace_frames;
     let ShaderWatch {
-        options, entries, ..
+        options,
+        entries,
+        generation,
+        ..
     } = &mut *watch;
     // O mesmo erro em várias variantes (defs diferentes) do mesmo shader sai uma vez só.
     let mut emitted: Vec<ShaderDiagnostic> = Vec::new();
@@ -168,6 +192,7 @@ pub fn check_watched_shaders(
         }
         if entry.dirty {
             entry.dirty = false;
+            *generation += 1;
             if shaders.get(*id).is_none() {
                 // Ainda carregando: o `AssetEvent` de carga marca de novo.
                 entry.status = WatchStatus::Pending;

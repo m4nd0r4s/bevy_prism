@@ -58,6 +58,7 @@ use crate::kernel::{
     bind_group_layout, swap_states, view_bind_group_layout,
 };
 use crate::plugin::{JobFeedback, JobPlan, KernelShader, RunOnceGen};
+use crate::registry::{self, ExtractPhase, KernelSystems, LiveJobs, PreparePhase};
 use crate::render_system::RenderSystemIds;
 use crate::runs::{Completion, ExtractedRuns, JobRuns, extract_runs};
 use crate::step::{ErasedNode, ExtractedErased};
@@ -123,12 +124,16 @@ pub(crate) fn build_render_app(
                 timing::extract_timing_settings,
                 apply_main_world_swaps,
                 crate::step::extract_erased,
+                // `extract_jobs::<K>` de cada kernel tipado com jobs (ver `registry`).
+                registry::run_phase::<ExtractPhase>,
             ),
         )
         .add_systems(
             Render,
             (
                 (begin_frame, timing::begin_timing).in_set(PrismRenderSystems::Begin),
+                // `prepare_erased` também roda o `prepare_jobs::<K>` de cada kernel tipado com
+                // jobs extraídos (ver `registry`).
                 (prepare_render_systems, crate::step::prepare_erased)
                     .in_set(PrismRenderSystems::Prepare),
                 sort_jobs.in_set(PrismRenderSystems::Sort),
@@ -179,14 +184,41 @@ pub(crate) fn build_render_app(
         );
 }
 
-pub(crate) fn add_kernel_render<K: Kernel>(render_app: &mut SubApp) {
-    render_app
-        .init_gpu_resource::<KernelPipelines<K>>()
-        .add_systems(ExtractSchedule, extract_jobs::<K>)
-        .add_systems(
-            Render,
-            prepare_jobs::<K>.in_set(PrismRenderSystems::Prepare),
-        );
+pub(crate) fn add_kernel_render<K: Kernel>(render_app: &mut SubApp, live: LiveJobs) {
+    render_app.init_gpu_resource::<KernelPipelines<K>>();
+    let world = render_app.world_mut();
+    registry::register::<ExtractPhase>(
+        world,
+        KernelSystems::new(
+            live.clone(),
+            extract_gate::<K>,
+            vec![Box::new(IntoSystem::into_system(extract_jobs::<K>))],
+        ),
+    );
+    registry::register::<PreparePhase>(
+        world,
+        KernelSystems::new(
+            live,
+            prepare_gate::<K>,
+            vec![Box::new(IntoSystem::into_system(prepare_jobs::<K>))],
+        ),
+    );
+}
+
+fn has_extracted<K: Kernel>(world: &World) -> bool {
+    world
+        .get_resource::<ExtractedJobs<K>>()
+        .is_some_and(|e| !e.jobs.is_empty())
+}
+
+/// Extrai se há jobs `K` no main world ou se a lista do frame anterior precisa ser esvaziada.
+fn extract_gate<K: Kernel>(world: &World, live: &LiveJobs) -> bool {
+    live.any() || has_extracted::<K>(world)
+}
+
+/// Prepara só se a extração deixou jobs.
+fn prepare_gate<K: Kernel>(world: &World, _: &LiveJobs) -> bool {
+    has_extracted::<K>(world)
 }
 
 // ---------------------------------------------------------------------------
