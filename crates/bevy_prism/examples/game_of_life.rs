@@ -21,13 +21,13 @@ struct Life {
     seed: bool,
 }
 
-fn main() {
+fn main() -> AppExit {
     App::new()
         .add_plugins((DefaultPlugins, PrismPlugins, PrismExamplePlugin))
         .add_kernel::<Life>()
         .add_systems(Startup, setup)
         .add_systems(Update, verify)
-        .run();
+        .run()
 }
 
 fn setup(mut commands: Commands, mut gpu: GpuAssets) {

@@ -913,7 +913,7 @@ Feito em 2026-11-25: prism-aov.18 (`rock`), prism-aov.17 (`grass`), prism-aov.19
 
 ## Desvios (v0.3.1)
 
-Feito em 2026-11-25, marco de patch prism-aov.33: prism-aov.25, .27, .28, .29, .30, .31, .32, prism-3xc.8, prism-3xc.9 e prism-r9i.16. `./scripts/check.sh` verde (testes de GPU sem `SKIP`). Exemplos (release, `PRISM_EXIT_AFTER=300`, um por vez): `boids`, `game_of_life`, `fluid`, `particles`, `instances`, `headless_sum` e `surface_basic` imprimem PASS; `rock`, `grass` e `water` deram FAIL **com a tela do Mac bloqueada** (`CGSSessionScreenIsLocked = true`, display desligado desde as 16:34): toda captura da janela volta preta (o `boids`, que passa, também captura preto; forçar os run conditions do prism-3xc.9 não muda nada). As partes que não dependem de captura passam (no `grass`: contagens visíveis, auditoria do frustum e eco do vento). O `grass` passou com captura às 15:58, antes do bloqueio (mas antes do prism-3xc.9). **Rodar de novo os três com a tela desbloqueada antes da tag.** A tag `v0.3.1` e o commit ficam com o autor.
+Feito em 2026-11-25, marco de patch prism-aov.33: prism-aov.25, .27, .28, .29, .30, .31, .32, prism-3xc.8, prism-3xc.9 e prism-r9i.16. `./scripts/check.sh` verde (testes de GPU sem `SKIP`). Exemplos (release, `PRISM_EXIT_AFTER=300`, um por vez): `boids`, `game_of_life`, `fluid`, `particles`, `instances`, `headless_sum` e `surface_basic` imprimem PASS; `rock`, `grass` e `water` deram FAIL **com a tela do Mac bloqueada** (`CGSSessionScreenIsLocked = true`, display desligado desde as 16:34): toda captura da janela volta preta (o `boids`, que passa, também captura preto; forçar os run conditions do prism-3xc.9 não muda nada). As partes que não dependem de captura passam (no `grass`: contagens visíveis, auditoria do frustum e eco do vento). O `grass` passou com captura às 15:58, antes do bloqueio (mas antes do prism-3xc.9). ~~Rodar de novo os três com a tela desbloqueada antes da tag.~~ Resolvido com as capturas offscreen (prism-aov.35, abaixo): os três passam com a tela bloqueada. A tag `v0.3.1` e o commit ficam com o autor.
 
 ### Resultados medidos (M4 Pro, Metal)
 
@@ -967,13 +967,41 @@ Feito em 2026-11-25, marco de patch prism-aov.33: prism-aov.25, .27, .28, .29, .
 - `PrismExamplePlugin`: `PRISM_SCALE_FACTOR=f` fixa a escala da janela, e a saída imprime o tamanho lógico/físico da janela.
 - **Armadilha de medição:** rodar `target/release/examples/<x>` direto (fora do `cargo run`) não acha os assets sem `BEVY_ASSET_ROOT=crates/bevy_prism`. O `grass` dá FAIL e o modo `prism` do benchmark não despacha nada (sem erro visível no `RESULT`).
 
+### Fechamento: prism-aov.35, .36 e .37
+
+Feito em 2026-11-25, **com a tela do Mac bloqueada** (`CGSSessionScreenIsLocked = true`). Os 10 exemplos (release, `PRISM_EXIT_AFTER=300`, um por vez) imprimem PASS, inclusive `rock`, `grass` e `water` com capturas offscreen:
+
+- `rock`: texturas 262144 pixels; musgo: verde do topo +0,037 → +0,051; umidade ×0,62; outra rocha Δ 0,0000 (os mesmos números do v0.3.0).
+- `grass`: visíveis 333973..345008 de 1M; fora do frustum 0; eco do vento 293 ok; capturas: vento 0→1,2 muda 0,2720, 0→0 muda 0,00000, verde +0,117.
+- `water`: ondas 0,022 (céu 0,0000); depth fade 0,554 vs 0,208; boia submersa rgb (0,17; 0,08; 0,09).
+
+**prism-aov.35 (capturas):**
+- `ExampleCaptureCamera` (marca da câmera principal): sob `PRISM_EXIT_AFTER` (sem `PRISM_CAPTURE=window`) o `PrismExamplePlugin` troca o `RenderTarget` dela por uma `Image` do tamanho físico da janela, e uma câmera 3D de apresentação (ortográfica, quad sem luz na camada 31, `Tonemapping::None`, `NoPrismViewJobs`) mostra a imagem na janela. `ExampleCaptures::request` e `PRISM_SCREENSHOT` usam `Screenshot::image`. Uma segunda câmera, e não uma cópia da principal: copiar componentes de câmera arbitrários (fog, transmissão, prepasses) é frágil, e trocar o alvo da própria câmera mantém tudo.
+- **Achado (Bevy 0.20.1):** `ImageRenderTarget { scale_factor: 2.0 }` sai **toda preta** (câmera mínima com clear vermelho: escala 1 → vermelho; escala 2 → preto). A imagem usa escala 1, e `world_to_capture` passou a ler a escala do alvo da câmera (`logical_target_size`), não da janela.
+- **Achado:** a câmera de apresentação repetia os jobs `#[view]` (o culling do `grass` rodava de novo com o frustum dela: "fora do frustum: 324869"). Daí o `prism_compute::NoPrismViewJobs` (extraído por um sistema próprio; nos estágios por view o executor não roda nada nessa câmera). As consultas de câmera de `rock`, `grass` e `water` filtram por `ExampleCaptureCamera`.
+- Captura toda preta (RGB = 0 em todos os pixels) ou pedida e não recebida, com a verificação falhando: `SKIP (captura indisponível: <motivo>; verificação: ...)`, código de saída 77 (`SKIP_EXIT_CODE`). `ExampleCheck::skip` para pular explicitamente. Antes de achar o problema da escala, o `rock` offscreen imprimia exatamente esse `SKIP` (e não `FAIL`).
+- **Achado:** os exemplos ignoravam o `AppExit` do `App::run()`: `FAIL` saía com código 0. Agora o `main` devolve `AppExit` (10 exemplos + `readback_bench`).
+- **`water` e a taxa de quadros:** com a tela bloqueada o loop roda a 60 Hz (desbloqueada, 120 Hz), então a fase das ondas no frame da captura muda; a amostra da boia (0,12 m abaixo da linha d'água, amplitude 0,07 m) caía na espuma: rgb (0,24; 0,18; 0,17), FAIL legítimo de uma verificação frágil. Sob `PRISM_EXIT_AFTER`, `TimeUpdateStrategy::ManualDuration(1/120 s)`: o resultado não depende mais da tela.
+- **Não verificado:** a apresentação na janela (a tela estava bloqueada; só a imagem offscreen foi vista, pelo `PRISM_SCREENSHOT`).
+
+**prism-aov.36 (assets):** `bevy_prism::example::asset_root_error(&App)` confere `FileAssetReader::get_base_path()` + `AssetPlugin::file_path`. O `PrismExamplePlugin` imprime `ERRO (prism): pasta de assets não encontrada: <caminho> (base = BEVY_ASSET_ROOT | CARGO_MANIFEST_DIR | pasta do executável). Fora do cargo run, aponte BEVY_ASSET_ROOT ...` no `build` e o resultado final vira `FAIL` com a mesma mensagem (código 1); o `bench_raw_vs_prism` sai com código 1. Verificado rodando `target/release/examples/surface_basic` direto (FAIL com a mensagem) e com `BEVY_ASSET_ROOT=crates/bevy_prism` (PASS).
+
+**prism-aov.37 (jobs globais em views auxiliares):**
+- `exec_stage` (`prism_compute/src/render.rs`): nos estágios por view, os nós sem `#[view]` rodam **uma vez por frame** (`PreparedJobs::global_done`, zerado no `begin_frame`): no `BeforePrepass`, na primeira view raiz (que pode ser uma view auxiliar de sombra; assim o escritor continua alimentando as sombras pontuais no mesmo frame, e o `before_prepass_job_feeds_shadow_passes_same_frame` segue verde); nos outros estágios, na primeira câmera (uma view auxiliar não tem main pass). `RootNonCameraView` reexportado em `prism_bevy_compat::render`.
+- **Mudança de contrato:** com várias câmeras, um job sem `#[view]` num estágio por câmera roda 1× por frame (era 1× por câmera desde a Fase 1). O cenário 3 do `gpu_kernels` passa a esperar 2 câmeras → 1. Trabalho por câmera é `#[view]`.
+- **Achado:** o texto da leva 2–3 acima ("Jobs com `#[view]` não rodam nas views auxiliares") estava errado: o `prepare_view_groups` cria bind groups para toda `ExtractedView`, inclusive as faces de sombra, e o job `#[view]` rodava nelas. Agora os nós `#[view]` e os sistemas de render só rodam em câmeras.
+- Teste `prism_compute/tests/shadow_views.rs`: 3 luzes pontuais com sombra (18 views auxiliares), 2 câmeras + 1 com `NoPrismViewJobs`, um job `RunEvery::Frame` e um `RunOnce` por estágio contando com `atomicAdd`. Com a correção: `[28, 28, 28, 28, 28, 28]` em 28 frames, `RunOnce` = 1 por estágio, `#[view]` = 56 (2 por frame). Sem a correção (código do commit 7a57bca): `[24, 480, 480, 480, 480, 24]` (20 views por frame).
+
 ### Pendências novas (para beads)
 
 1. Custo residual do compute sem jobs (≈ 0,01–0,015 ms): tirar os sistemas-base do schedule quando não há jobs (schedule próprio rodado por um sistema), sem quebrar os conjuntos públicos.
 2. R5 para storage **textures** (4 por estágio no WebGPU) e para uniform buffers, no mesmo `check_storage_buffer_limit`.
 3. R5 com mais views/variantes: OIT e outras features do Bevy acrescentam storage buffers no fragment; contar no `specialize` já cobre, mas não há teste com OIT.
 4. Validação do módulo do usuário: campos de structs (`rock::params.campo`) e tipos dos structs dos uniforms.
-5. Jobs sem `#[view]` em estágios por view (`AfterMainPass`, ...) também rodam nas views auxiliares das luzes pontuais/spot, antes da câmera (leva 2–3; reencontrado no teste do `#[storage_texture]`): documentar no guia de compute ou oferecer uma opção para rodar só nas câmeras, se ainda não houver bead.
-6. `bench_raw_vs_prism`/`grass` rodados como binário: falhar com mensagem clara quando o shader não carrega (hoje o `prism` do benchmark mede um frame sem dispatch).
-7. Exemplos com captura da janela (`rock`, `grass`, `water`): com a tela bloqueada as capturas voltam pretas e o exemplo dá FAIL com números zerados; detectar captura toda preta e dizer "captura indisponível" em vez de FAIL silencioso.
+5. Jobs sem `#[view]` em estágios por view (`AfterMainPass`, ...) também rodam nas views auxiliares das luzes pontuais/spot, antes da câmera (leva 2–3; reencontrado no teste do `#[storage_texture]`). **Feito:** prism-aov.37.
+6. `bench_raw_vs_prism`/`grass` rodados como binário: falhar com mensagem clara quando o shader não carrega (hoje o `prism` do benchmark mede um frame sem dispatch). **Feito:** prism-aov.36 (pasta de assets ausente; um shader que existe mas não compila continua sem mensagem própria no benchmark).
+7. Exemplos com captura da janela (`rock`, `grass`, `water`): com a tela bloqueada as capturas voltam pretas e o exemplo dá FAIL com números zerados; detectar captura toda preta e dizer "captura indisponível" em vez de FAIL silencioso. **Feito:** prism-aov.35 (capturas offscreen + `SKIP`).
 8. wgsl-analyzer: checar a extensão do VS Code e acompanhar o autocomplete de caminho (`rock::`) e o hover nas próximas versões.
+9. Ver a câmera de apresentação offscreen na janela com a tela desbloqueada (orientação do quad, cores) e rodar `rock`/`grass`/`water` também com `PRISM_CAPTURE=window`.
+10. `ImageRenderTarget` com `scale_factor ≠ 1` sai preta no Bevy 0.20.1: isolar a causa e reportar upstream (ou registrar como limitação do Bevy).
+11. Jobs `#[view]` não alimentam mais as sombras pontuais/spot (não rodam nas views auxiliares): se um caso de uso precisar de culling por face de sombra, oferecer isso explicitamente (opt-in por job).

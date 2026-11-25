@@ -22,13 +22,13 @@ struct Wave {
     time: f32,
 }
 
-fn main() {
+fn main() -> AppExit {
     App::new()
         .add_plugins((DefaultPlugins, PrismPlugins, PrismExamplePlugin))
         .add_kernel::<Wave>()
         .add_systems(Startup, setup)
         .add_systems(Update, (tick, report))
-        .run();
+        .run()
 }
 
 fn setup(mut commands: Commands, mut gpu: GpuAssets, mut meshes: ResMut<Assets<Mesh>>) {

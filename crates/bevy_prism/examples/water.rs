@@ -19,9 +19,13 @@ use bevy::core_pipeline::prepass::DepthPrepass;
 use bevy::light::CascadeShadowConfigBuilder;
 use bevy::mesh::VertexAttributeValues;
 use bevy::pbr::ScreenSpaceTransmission;
+use std::time::Duration;
+
 use bevy::prelude::*;
+use bevy::time::TimeUpdateStrategy;
 use bevy_prism::example::{
-    ExampleCaptures, ExampleCheck, PrismExamplePlugin, mean_color, world_to_capture,
+    ExampleCaptureCamera, ExampleCaptures, ExampleCheck, PrismExamplePlugin, mean_color,
+    world_to_capture,
 };
 use bevy_prism::prelude::*;
 
@@ -53,31 +57,38 @@ const SKY: Color = Color::srgb(0.6, 0.74, 0.9);
 const BUOY: Vec3 = Vec3::new(-2.6, 0.0, 5.2);
 const BUOY_R: f32 = 0.9;
 
-fn main() {
-    App::new()
-        .add_plugins((
-            DefaultPlugins.set(WindowPlugin {
-                primary_window: Some(Window {
-                    title: "Prism — water".into(),
-                    resolution: (1280, 720).into(),
-                    resizable: false,
-                    ..default()
-                }),
+fn main() -> AppExit {
+    let mut app = App::new();
+    // Sob a verificação, o tempo avança 1/120 s por frame: a fase das ondas nas capturas não
+    // depende da taxa de quadros da tela (120 Hz desbloqueada, 60 Hz bloqueada).
+    if std::env::var_os("PRISM_EXIT_AFTER").is_some() {
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
+            1.0 / 120.0,
+        )));
+    }
+    app.add_plugins((
+        DefaultPlugins.set(WindowPlugin {
+            primary_window: Some(Window {
+                title: "Prism — water".into(),
+                resolution: (1280, 720).into(),
+                resizable: false,
                 ..default()
             }),
-            PrismPlugins,
-            PrismExamplePlugin,
-        ))
-        .add_surface_material::<Water>()
-        .insert_resource(ClearColor(SKY))
-        .insert_resource(GlobalAmbientLight {
-            color: Color::srgb(0.75, 0.85, 1.0),
-            brightness: 700.0,
             ..default()
-        })
-        .add_systems(Startup, setup)
-        .add_systems(Update, verify)
-        .run();
+        }),
+        PrismPlugins,
+        PrismExamplePlugin,
+    ))
+    .add_surface_material::<Water>()
+    .insert_resource(ClearColor(SKY))
+    .insert_resource(GlobalAmbientLight {
+        color: Color::srgb(0.75, 0.85, 1.0),
+        brightness: 700.0,
+        ..default()
+    })
+    .add_systems(Startup, setup)
+    .add_systems(Update, verify)
+    .run()
 }
 
 /// Fundo do lago: uma bacia que sobe acima da água a ~13 m do centro.
@@ -193,6 +204,7 @@ fn setup(
     ));
     commands.spawn((
         Camera3d::default(),
+        ExampleCaptureCamera,
         Transform::from_xyz(-1.0, 5.5, 15.5).looking_at(Vec3::new(0.0, -0.5, 2.0), Vec3::Y),
         Msaa::Off,
         DepthPrepass,
@@ -220,7 +232,7 @@ fn verify(
     mut caps: ResMut<ExampleCaptures>,
     mut check: ResMut<ExampleCheck>,
     assets: Res<AssetServer>,
-    camera: Single<(&Camera, &GlobalTransform)>,
+    camera: Single<(&Camera, &GlobalTransform), With<ExampleCaptureCamera>>,
     window: Single<&Window>,
     mut s: Local<Verify>,
 ) {

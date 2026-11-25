@@ -206,7 +206,7 @@ struct Fluid {
     totals: [GpuBuffer<f32>; 4],
 }
 
-fn main() {
+fn main() -> AppExit {
     App::new()
         .add_plugins((DefaultPlugins, PrismPlugins, PrismExamplePlugin))
         .add_kernel::<Splat>()
@@ -220,7 +220,7 @@ fn main() {
         .add_kernel::<Measure>()
         .add_systems(Startup, setup)
         .add_systems(Update, (input, reduce, verify))
-        .run();
+        .run()
 }
 
 fn setup(mut commands: Commands, mut gpu: GpuAssets) {

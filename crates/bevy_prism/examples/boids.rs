@@ -46,13 +46,13 @@ struct Boids {
     pass: Pass,
 }
 
-fn main() {
+fn main() -> AppExit {
     App::new()
         .add_plugins((DefaultPlugins, PrismPlugins, PrismExamplePlugin))
         .add_kernel::<Boids>()
         .add_systems(Startup, setup)
         .add_systems(Update, (tick, report))
-        .run();
+        .run()
 }
 
 fn setup(mut commands: Commands, mut gpu: GpuAssets) {

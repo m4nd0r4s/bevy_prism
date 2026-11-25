@@ -28,7 +28,9 @@ use bevy::asset::RenderAssetUsages;
 use bevy::light::CascadeShadowConfigBuilder;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
-use bevy_prism::example::{ExampleCaptures, ExampleCheck, PrismExamplePlugin, mean_color};
+use bevy_prism::example::{
+    ExampleCaptureCamera, ExampleCaptures, ExampleCheck, PrismExamplePlugin, mean_color,
+};
 use bevy_prism::prelude::*;
 
 /// Lâminas: uma grade 1000×1000 com jitter.
@@ -146,7 +148,7 @@ struct SceneClock {
     wind_override: Option<f32>,
 }
 
-fn main() {
+fn main() -> AppExit {
     App::new()
         .add_plugins((
             DefaultPlugins.set(WindowPlugin {
@@ -176,7 +178,7 @@ fn main() {
         .init_resource::<SceneClock>()
         .add_systems(Startup, setup)
         .add_systems(Update, (tick, fly, verify).chain())
-        .run();
+        .run()
 }
 
 const SKY: Color = Color::srgb(0.62, 0.72, 0.84);
@@ -268,6 +270,7 @@ fn setup(
     ));
     commands.spawn((
         Camera3d::default(),
+        ExampleCaptureCamera,
         Projection::Perspective(PerspectiveProjection { fov: 55f32.to_radians(), ..default() }),
         Transform::from_xyz(0.0, 3.0, 14.0).looking_at(Vec3::ZERO, Vec3::Y),
         DistanceFog {
@@ -291,7 +294,7 @@ fn tick(time: Res<Time>, mut clock: ResMut<SceneClock>, mut weather: ResMut<Weat
 }
 
 /// Câmera em órbita lenta a ~2,4 m do chão, olhando para o centro do campo.
-fn fly(clock: Res<SceneClock>, mut camera: Single<&mut Transform, With<Camera3d>>) {
+fn fly(clock: Res<SceneClock>, mut camera: Single<&mut Transform, With<ExampleCaptureCamera>>) {
     let a = clock.t * std::f32::consts::TAU / 70.0;
     let p = Vec2::new(a.cos(), a.sin()) * 15.0;
     let eye = Vec3::new(p.x, terrain_height(p.x, p.y) + 2.4, p.y);

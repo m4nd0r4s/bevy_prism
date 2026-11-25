@@ -27,7 +27,7 @@ struct Fill {
     tick: u32,
 }
 
-fn main() {
+fn main() -> AppExit {
     let mut app = App::new();
     if std::env::var("PRISM_READBACK_BACKEND").is_ok_and(|v| v == "bevy") {
         app.insert_resource(bevy_prism::gpu::ReadbackBackend::Bevy);
@@ -49,7 +49,7 @@ fn main() {
         .add_kernel::<Fill>()
         .add_systems(Startup, setup)
         .add_systems(Update, (tick, verify))
-        .run();
+        .run()
 }
 
 fn setup(mut commands: Commands, mut gpu: GpuAssets, mut check: ResMut<ExampleCheck>) {

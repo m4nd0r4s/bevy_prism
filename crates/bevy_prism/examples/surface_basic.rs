@@ -40,7 +40,7 @@ struct PaintPattern {
 #[derive(Component)]
 struct Orbit;
 
-fn main() {
+fn main() -> AppExit {
     App::new()
         .add_plugins((
             DefaultPlugins.set(WindowPlugin {
@@ -58,7 +58,7 @@ fn main() {
         .add_kernel::<PaintPattern>()
         .add_systems(Startup, setup)
         .add_systems(Update, (orbit, keep_width, report))
-        .run();
+        .run()
 }
 
 fn setup(

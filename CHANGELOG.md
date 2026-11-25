@@ -14,6 +14,9 @@ Patch que fecha as pendências pequenas da Fase 3 (marco prism-aov.33). Desvios 
 - **Palavras reservadas do WGSL/WESL** como nomes de campo (`GpuType`, `gpu_type`, `Kernel`, `MaterialGlobals`, `SurfaceMaterial`) ou de kernel/material/globals são erro de compilação, com a sugestão de renomear.
 - **`prism_test`:** `PreviewSettings::transmission` (`ScreenSpaceTransmission` na câmera).
 - **Exemplos:** `PRISM_SCALE_FACTOR` no `PrismExamplePlugin` (e o tamanho real da janela na saída); modo `nocompute` e `PRISM_BENCH_ROUNDS` no `bench_raw_vs_prism`.
+- **Capturas offscreen nos exemplos** (prism-aov.35): sob `PRISM_EXIT_AFTER`, a câmera marcada com `bevy_prism::example::ExampleCaptureCamera` renderiza numa imagem (e uma câmera de apresentação a mostra na janela); `ExampleCaptures` e `PRISM_SCREENSHOT` leem a imagem, então `rock`, `grass` e `water` verificam com a tela bloqueada. `PRISM_CAPTURE=window` volta à captura da janela. Captura toda preta ou não recebida vira `SKIP (captura indisponível: <motivo>)` com o código de saída 77 (`SKIP_EXIT_CODE`), nunca `PASS`; `ExampleCheck::skip`.
+- **Pasta de assets ausente** (prism-aov.36): o `PrismExamplePlugin` e o `bench_raw_vs_prism` dizem o caminho procurado e como corrigir (`BEVY_ASSET_ROOT`/`CARGO_MANIFEST_DIR`); a verificação falha com essa mensagem. `bevy_prism::example::asset_root_error`.
+- **`prism_compute::NoPrismViewJobs`**: câmera em que os estágios por view do Prism não rodam nada.
 - **Testes:** transmissão com `ScreenSpaceTransmission` e clearcoat no deferred contra o `StandardMaterial` (0/255), `#[storage_texture]` no mesmo frame, validação do módulo do usuário e R5 (material e kernel).
 
 ### Mudado
@@ -24,6 +27,10 @@ Patch que fecha as pendências pequenas da Fase 3 (marco prism-aov.33). Desvios 
 
 ### Corrigido
 
+- **Jobs sem `#[view]` nos estágios por câmera rodam uma vez por frame** (prism-aov.37), não mais uma vez por view raiz: antes, rodavam também em cada uma das 6 views de sombra de cada luz pontual (antes da câmera) e uma vez por câmera (3 luzes pontuais + 2 câmeras = 20× por frame). No `BeforePrepass` rodam na primeira view do frame (a sombra pontual, se houver, que continua alimentada no mesmo frame); nos outros, na primeira câmera. **Mudança de comportamento:** com várias câmeras, um job global num estágio por câmera roda 1×, não 1× por câmera; use `#[view]` para trabalho por câmera.
+- **Jobs `#[view]` e sistemas de render do Prism não rodam mais nas views auxiliares** das sombras pontuais/spot (rodavam, com o uniform da face da sombra, apesar da documentação).
+- Os exemplos devolvem o `AppExit` do `main`: `FAIL` sai com código 1 (antes saía 0).
+- `water`: sob `PRISM_EXIT_AFTER` o tempo avança 1/120 s por frame (a fase das ondas nas capturas não depende mais da taxa de quadros da tela; a 60 Hz a amostra da boia caía na espuma).
 - Nomes reservados que só quebrariam em runtime: o campo `target` num teste de CPU do `prism_compute` e na doc do `Kernel`, e o kernel `Pass` na doc do `GpuAlgorithm`.
 
 ### Documentação
@@ -37,6 +44,8 @@ Patch que fecha as pendências pequenas da Fase 3 (marco prism-aov.33). Desvios 
 - O custo residual do compute sem jobs (≈ 0,01–0,015 ms) fica no limite do critério (≤ 0,01 ms): os sistemas continuam no schedule.
 - R5 não conta storage textures nem uniform buffers por estágio.
 - O wgsl-analyzer não completa itens depois de `modulo::` nem mostra hover; só o servidor foi verificado (não a extensão do VS Code).
+- Câmera com `RenderTarget::Image` e `scale_factor ≠ 1` sai toda preta no Bevy 0.20.1 (verificado com uma câmera mínima): a imagem offscreen dos exemplos usa escala 1.
+- A câmera de apresentação offscreen é uma segunda câmera 3D: consultas `Single<&Camera>` num exemplo precisam filtrar por `ExampleCaptureCamera`. Ela não foi vista na janela (tela bloqueada durante o trabalho).
 
 ## [0.3.0] — Fase 3: Surface materials
 

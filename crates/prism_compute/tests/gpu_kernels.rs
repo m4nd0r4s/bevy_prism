@@ -6,8 +6,9 @@
 //! 2. **per_element + RunOnce + Paused**: `RunOnce` roda exatamente uma vez (e vira `Paused`),
 //!    um job `Paused` nunca roda, e `per_element` acompanha um `resize` do buffer. O kernel usa
 //!    `override WG` com padrão 16 e `constants(WG = 64)`.
-//! 3. **per-view**: um job `AfterPrepass` + `RunOnce` roda uma vez por câmera (2 câmeras → 2) e um
-//!    `FrameEnd` + `RunOnce` roda 1×, contados com `atomicAdd`.
+//! 3. **per-view**: um job `AfterPrepass` sem `#[view]` + `RunOnce` roda uma vez por frame, não por
+//!    câmera (2 câmeras → 1; prism-aov.37), e um `FrameEnd` + `RunOnce` roda 1×, contados com
+//!    `atomicAdd`.
 //! 4. **variante**: `#[variant] double: bool` + `#[variant] mode: Mode` (enum `GpuType`); mudar o
 //!    componente troca o pipeline e o resultado.
 //! 5. **mismatch**: bindings declarados à mão com stride errado → `ShaderError` + `JobStatus::Error`
@@ -398,10 +399,10 @@ fn check(
         .iter()
         .find(|(_, t)| matches!(t, Tag::EndCount))
         .and_then(|(m, _)| m.latest().map(|v| v[0]));
-    if view == Some(2) && end == Some(1) {
+    if view == Some(1) && end == Some(1) {
         let since = *p.views_since.get_or_insert(f);
         p.views_ok = f >= since + 30;
-    } else if view.is_some_and(|v| v > 2) || end.is_some_and(|v| v > 1) {
+    } else if view.is_some_and(|v| v > 1) || end.is_some_and(|v| v > 1) {
         println!("FAIL: contagem por view {view:?}, FrameEnd {end:?}");
         p.views_since = None;
         p.views_ok = false;
@@ -427,7 +428,7 @@ fn check(
         ("Paused não roda", p.paused_zero && p.once_ok),
         ("per_element acompanha resize (100 → 300)", p.resize_ok),
         (
-            "per-view: 2 câmeras → 2 execuções; FrameEnd → 1",
+            "estágio por view sem #[view]: 2 câmeras → 1 execução; FrameEnd → 1",
             p.views_ok,
         ),
         (

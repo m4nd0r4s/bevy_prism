@@ -113,6 +113,7 @@ pub use prism_graph::{
 };
 pub use prism_macros::Kernel;
 pub use recovery::{RerunOnRecovery, init_kernel_render_resources};
+pub use render::NoPrismViewJobs;
 pub use render::PrismRenderSystems;
 pub use render_system::{
     IntoPrismRenderSystem, PrismRenderSystem, PrismRenderSystemAppExt, PrismResources,
@@ -126,10 +127,10 @@ pub mod prelude {
         ComputeJob, ComputeSequence, Dispatch, DispatchIndirectArgs, DoubleAssetsExt, DoubleBuffer,
         DoubleTexture, DrawIndirectArgs, GpuAlgorithm, GpuAlgorithmAppExt, GpuCommands,
         GpuConsumer, GpuLabel, GpuOrder, GpuStage, IndirectAssetsExt, IntoPrismRenderSystem,
-        JobOrder, JobStatus, Kernel, KernelAppExt, KernelAsset, KernelAssets, Paused,
-        PipelinePolicy, PrismComputePlugin, PrismGraph, PrismRenderSystemAppExt, PrismResources,
-        PrismTimingSettings, PrismTimings, RerunOnRecovery, RunEvery, RunManual, RunOnChange,
-        RunOnce, ViewBinding,
+        JobOrder, JobStatus, Kernel, KernelAppExt, KernelAsset, KernelAssets, NoPrismViewJobs,
+        Paused, PipelinePolicy, PrismComputePlugin, PrismGraph, PrismRenderSystemAppExt,
+        PrismResources, PrismTimingSettings, PrismTimings, RerunOnRecovery, RunEvery, RunManual,
+        RunOnChange, RunOnce, ViewBinding,
     };
 }
 

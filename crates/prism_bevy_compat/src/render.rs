@@ -28,7 +28,13 @@ pub use bevy::render::{GpuResourceAppExt, init_gpu_resource};
 
 // Fase 2 (grafo, bindings por view, timings).
 pub use bevy::core_pipeline::prepass::ViewPrepassTextures;
+/// Marca as views raiz que não são câmeras (as views auxiliares das sombras de luzes pontuais e
+/// spot, no Bevy 0.20.1): o `camera_driver` roda o `Core3d` delas **antes** das câmeras, com o
+/// [`CurrentView`] apontando para a view auxiliar.
+pub use bevy::core_pipeline::schedule::RootNonCameraView;
 pub use bevy::render::renderer::CurrentView;
+/// A entidade do render world de uma entidade do main world (câmeras, por exemplo).
+pub use bevy::render::sync_world::RenderEntity;
 pub use bevy::render::view::{ViewUniform, ViewUniforms};
 /// Tipos do wgpu sem reexport no Bevy (timestamp queries).
 pub mod wgpu_extra {

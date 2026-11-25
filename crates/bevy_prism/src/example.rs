@@ -8,8 +8,9 @@
 //!
 //! | Variável | Efeito |
 //! |---|---|
-//! | `PRISM_EXIT_AFTER=N` | sai depois de `N` frames, imprime o tempo de frame e `PASS`/`FAIL` (código de saída ≠ 0 em `FAIL`) |
-//! | `PRISM_SCREENSHOT=arquivo.png` | no frame `N`, salva um screenshot da janela principal antes de sair |
+//! | `PRISM_EXIT_AFTER=N` | sai depois de `N` frames, imprime o tempo de frame e `PASS`/`FAIL`/`SKIP` (código de saída 0, 1 ou [`SKIP_EXIT_CODE`], se o `main` devolver o [`AppExit`]) |
+//! | `PRISM_SCREENSHOT=arquivo.png` | no frame `N`, salva um screenshot da janela principal (ou da imagem offscreen, ver abaixo) antes de sair |
+//! | `PRISM_CAPTURE=window` | com `PRISM_EXIT_AFTER`, captura da janela em vez da imagem offscreen (ver abaixo) |
 //! | `PRISM_NO_VSYNC=1` | `PresentMode::AutoNoVsync` (para medir desempenho) |
 //! | `PRISM_SCALE_FACTOR=f` | fixa o fator de escala da janela (ex.: `1` = 1 pixel físico por pixel lógico numa tela Retina; para medir desempenho sem depender da tela) |
 //! | `PRISM_GPU_TIMINGS=1` | liga os [`PrismTimings`](prism_compute::PrismTimings) e imprime, na saída, o tempo de GPU médio por frame (soma dos nós do Prism; com os timings ligados, um compute pass por dispatch) |
@@ -31,20 +32,56 @@
 //!     .run();
 //! ```
 //!
-//! Para verificações por pixel, [`ExampleCaptures`] guarda capturas da janela principal pedidas
-//! com [`ExampleCaptures::request`], e [`mean_color`] faz a média de uma região.
+//! Para verificações por pixel, [`ExampleCaptures`] guarda capturas pedidas com
+//! [`ExampleCaptures::request`], e [`mean_color`] faz a média de uma região.
+//!
+//! ## Capturas offscreen
+//!
+//! Com a tela do Mac bloqueada (ou sem compositor), a captura da janela volta preta. Por isso,
+//! sob `PRISM_EXIT_AFTER`, a câmera marcada com [`ExampleCaptureCamera`] renderiza numa imagem
+//! (`RenderTarget::Image`, do tamanho físico da janela, com fator de escala 1: use
+//! [`world_to_capture`] para converter posições), e uma câmera de apresentação mostra essa imagem
+//! na janela. As
+//! capturas e o `PRISM_SCREENSHOT` leem a imagem, que não depende da janela nem da tela.
+//! Consequência: há **duas** câmeras; as consultas do exemplo devem filtrar pela marca
+//! (`Single<&Camera, With<ExampleCaptureCamera>>`).
+//!
+//! Se mesmo assim uma captura vier toda preta, ou não chegar, uma verificação que falhou vira
+//! `SKIP (captura indisponível: <motivo>)`, com o código de saída [`SKIP_EXIT_CODE`], nunca um
+//! `PASS` falso. Um exemplo também pode pular explicitamente com [`ExampleCheck::skip`].
+//!
+//! ## Assets
+//!
+//! O plugin confere, ao ser adicionado, se a pasta de assets existe (o Bevy procura em
+//! `BEVY_ASSET_ROOT`, senão em `CARGO_MANIFEST_DIR`, senão ao lado do executável). Se não
+//! existir, imprime o caminho procurado e como corrigir, e a verificação falha com essa mensagem.
 
+use std::collections::HashSet;
+use std::num::NonZeroU8;
 use std::path::PathBuf;
 
+use bevy::asset::io::file::FileAssetReader;
+use bevy::camera::visibility::RenderLayers;
+use bevy::camera::{ImageRenderTarget, RenderTarget, ScalingMode};
+use bevy::image::TextureFormatPixelInfo;
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
-use bevy::window::{PresentMode, PrimaryWindow};
+use bevy::render::view::{DebandDither, Tonemapping};
+use bevy::window::{PresentMode, PrimaryWindow, WindowRef};
+use prism_gpu::TextureFormat;
+
+/// Código de saída de um `SKIP` (o mesmo do automake/ctest para "teste pulado").
+pub const SKIP_EXIT_CODE: u8 = 77;
+
+/// Camada de render da câmera de apresentação da imagem offscreen.
+const PRESENT_LAYER: usize = 31;
 
 /// Resultado da verificação de um exemplo, atualizado pelo próprio exemplo com
 /// [`ExampleCheck::set`]. O valor no último frame decide `PASS`/`FAIL`.
 #[derive(Resource, Debug, Default, Clone)]
 pub struct ExampleCheck {
     verdict: Option<(bool, String)>,
+    skipped: Option<String>,
 }
 
 impl ExampleCheck {
@@ -53,13 +90,26 @@ impl ExampleCheck {
         self.verdict = Some((ok, detail.into()));
     }
 
+    /// Marca a verificação como impossível neste ambiente (`SKIP (<motivo>)` na saída, código
+    /// [`SKIP_EXIT_CODE`]). Vale mais que [`set`](Self::set).
+    pub fn skip(&mut self, reason: impl Into<String>) {
+        self.skipped = Some(reason.into());
+    }
+
+    /// O motivo do [`skip`](Self::skip), se houver.
+    pub fn skipped(&self) -> Option<&str> {
+        self.skipped.as_deref()
+    }
+
     /// O estado atual: `None` se o exemplo ainda não verificou nada.
     pub fn verdict(&self) -> Option<(bool, &str)> {
         self.verdict.as_ref().map(|(ok, d)| (*ok, d.as_str()))
     }
 }
 
-/// Capturas da janela principal, por nome, para verificações por pixel nos exemplos.
+/// Capturas por nome, para verificações por pixel nos exemplos: da imagem offscreen da
+/// [`ExampleCaptureCamera`] sob `PRISM_EXIT_AFTER` (ver o [módulo](self)), senão da janela
+/// principal.
 ///
 /// ```no_run
 /// # use bevy::prelude::*;
@@ -78,16 +128,33 @@ impl ExampleCheck {
 #[derive(Resource, Debug, Default)]
 pub struct ExampleCaptures {
     images: std::collections::HashMap<String, Image>,
+    /// Imagem offscreen da [`ExampleCaptureCamera`], quando ativa.
+    offscreen: Option<Handle<Image>>,
+    /// Pedidas e ainda não recebidas.
+    pending: HashSet<String>,
+    /// Recebidas, mas todas pretas (RGB = 0 em todos os pixels).
+    blank: Vec<String>,
 }
 
 impl ExampleCaptures {
-    /// Pede uma captura da janela principal neste frame; fica disponível em
-    /// [`get`](Self::get) alguns frames depois. Pedir de novo o mesmo nome substitui a anterior.
+    /// Pede uma captura neste frame (da imagem offscreen, se ativa, senão da janela principal);
+    /// fica disponível em [`get`](Self::get) alguns frames depois. Pedir de novo o mesmo nome
+    /// substitui a anterior.
     pub fn request(&mut self, commands: &mut Commands, name: impl Into<String>) {
         let name = name.into();
         self.images.remove(&name);
-        commands.spawn(Screenshot::primary_window()).observe(
+        self.blank.retain(|n| *n != name);
+        self.pending.insert(name.clone());
+        let shot = match &self.offscreen {
+            Some(h) => Screenshot::image(h.clone()),
+            None => Screenshot::primary_window(),
+        };
+        commands.spawn(shot).observe(
             move |ev: On<ScreenshotCaptured>, mut caps: ResMut<ExampleCaptures>| {
+                caps.pending.remove(&name);
+                if is_blank(&ev.image) {
+                    caps.blank.push(name.clone());
+                }
                 caps.images.insert(name.clone(), ev.image.clone());
             },
         );
@@ -97,6 +164,65 @@ impl ExampleCaptures {
     pub fn get(&self, name: &str) -> Option<&Image> {
         self.images.get(name)
     }
+
+    /// `true` se as capturas leem a imagem offscreen (não a janela).
+    pub fn is_offscreen(&self) -> bool {
+        self.offscreen.is_some()
+    }
+
+    /// Por que as capturas não servem para verificar nada: alguma veio toda preta (ex.: tela
+    /// bloqueada com captura da janela) ou foi pedida e não chegou. `None` se estão boas (ou se
+    /// nenhuma foi pedida).
+    pub fn unavailable(&self) -> Option<String> {
+        let source = if self.is_offscreen() {
+            "imagem offscreen"
+        } else {
+            "janela; tela bloqueada ou sem compositor?"
+        };
+        if !self.blank.is_empty() {
+            return Some(format!(
+                "captura toda preta ({}): {}",
+                source,
+                self.blank.join(", ")
+            ));
+        }
+        if !self.pending.is_empty() {
+            let mut p: Vec<&str> = self.pending.iter().map(String::as_str).collect();
+            p.sort_unstable();
+            return Some(format!(
+                "captura pedida e não recebida ({source}): {}",
+                p.join(", ")
+            ));
+        }
+        None
+    }
+}
+
+/// Todos os pixels com RGB = 0 (a captura de uma janela com a tela bloqueada).
+fn is_blank(image: &Image) -> bool {
+    let Some(data) = image.data.as_deref() else {
+        return true;
+    };
+    let px = image
+        .texture_descriptor
+        .format
+        .pixel_size()
+        .unwrap_or(4)
+        .max(1);
+    data.chunks_exact(px)
+        .all(|p| p.iter().take(3.min(px)).all(|&b| b == 0))
+}
+
+/// Marca a câmera principal de um exemplo com verificação por pixel: sob `PRISM_EXIT_AFTER` (e
+/// sem `PRISM_CAPTURE=window`) ela renderiza numa imagem offscreen, lida pelas
+/// [`ExampleCaptures`] (ver o [módulo](self)).
+#[derive(Component, Debug, Default, Clone, Copy)]
+pub struct ExampleCaptureCamera;
+
+/// O material do quad que mostra a imagem offscreen na janela.
+#[derive(Resource)]
+struct Offscreen {
+    quad_material: Handle<StandardMaterial>,
 }
 
 /// Cor média (linear) dos pixels de `image` num disco de raio `radius` em torno de `center`
@@ -124,7 +250,9 @@ pub fn mean_color(image: &Image, center: Vec2, radius: f32) -> LinearRgba {
     LinearRgba::rgb(m.x, m.y, m.z)
 }
 
-/// Converte um ponto do mundo para pixels de uma captura da janela (`None` se atrás da câmera).
+/// Converte um ponto do mundo para pixels de uma captura (`None` se atrás da câmera). Vale para
+/// a captura da janela e para a imagem offscreen: a escala sai do alvo da câmera (`window` só é
+/// usado se o alvo ainda não tem tamanho).
 pub fn world_to_capture(
     camera: (&Camera, &GlobalTransform),
     window: &Window,
@@ -132,7 +260,11 @@ pub fn world_to_capture(
     world: Vec3,
 ) -> Option<Vec2> {
     let p = camera.0.world_to_viewport(camera.1, world).ok()?;
-    Some(p * image.width() as f32 / window.width().max(1.0))
+    let logical = camera
+        .0
+        .logical_target_size()
+        .map_or(window.width(), |s| s.x);
+    Some(p * image.width() as f32 / logical.max(1.0))
 }
 
 /// Plugin dos exemplos: saída após N frames com `PASS`/`FAIL`, screenshot e estatísticas de
@@ -143,6 +275,10 @@ pub struct PrismExamplePlugin;
 #[derive(Resource, Debug, Clone, Default)]
 struct Harness {
     exit_after: Option<u32>,
+    /// Capturas da [`ExampleCaptureCamera`] numa imagem offscreen.
+    offscreen: bool,
+    /// Erro de configuração detectado no `build` (ex.: pasta de assets inexistente).
+    setup_error: Option<String>,
     screenshot: Option<PathBuf>,
     frame: u32,
     frame_ms: Vec<f32>,
@@ -171,16 +307,58 @@ fn exit_after_from_env() -> Option<u32> {
         .and_then(|v| v.trim().parse().ok())
 }
 
+/// Confere se a pasta de assets do [`AssetPlugin`] existe; senão, a mensagem de erro (com o
+/// caminho procurado e como corrigir).
+pub fn asset_root_error(app: &App) -> Option<String> {
+    let file_path = app
+        .get_added_plugins::<AssetPlugin>()
+        .first()
+        .map_or_else(|| "assets".to_string(), |p| p.file_path.clone());
+    let base = FileAssetReader::get_base_path();
+    let dir = base.join(&file_path);
+    if dir.is_dir() {
+        return None;
+    }
+    let origin = if std::env::var_os("BEVY_ASSET_ROOT").is_some() {
+        "BEVY_ASSET_ROOT"
+    } else if std::env::var_os("CARGO_MANIFEST_DIR").is_some() {
+        "CARGO_MANIFEST_DIR"
+    } else {
+        "pasta do executável"
+    };
+    Some(format!(
+        "pasta de assets não encontrada: {} (base = {origin}). Fora do `cargo run`, aponte \
+         BEVY_ASSET_ROOT (ou CARGO_MANIFEST_DIR) para a pasta que contém `{file_path}/`, por \
+         exemplo: BEVY_ASSET_ROOT=crates/bevy_prism target/release/examples/<exemplo>",
+        dir.display()
+    ))
+}
+
 impl Plugin for PrismExamplePlugin {
     fn build(&self, app: &mut App) {
+        let exit_after = exit_after_from_env();
+        let setup_error = asset_root_error(app);
+        if let Some(e) = &setup_error {
+            // Antes do `LogPlugin` filtrar qualquer coisa: sempre visível.
+            eprintln!("ERRO (prism): {e}");
+            error!("{e}");
+        }
+        let offscreen =
+            exit_after.is_some() && !std::env::var("PRISM_CAPTURE").is_ok_and(|v| v == "window");
         app.init_resource::<ExampleCheck>()
             .init_resource::<ExampleCaptures>()
             .insert_resource(Harness {
-                exit_after: exit_after_from_env(),
+                exit_after,
+                offscreen,
+                setup_error,
                 screenshot: std::env::var_os("PRISM_SCREENSHOT").map(PathBuf::from),
                 ..default()
             })
             .add_systems(Startup, (no_vsync, scale_factor))
+            .add_systems(
+                PreUpdate,
+                (redirect_capture_camera, sync_offscreen_size).chain(),
+            )
             .add_systems(Last, (gpu_timings, count_frames).chain());
         if std::env::var("PRISM_GPU_TIMINGS").is_ok_and(|v| v == "1") {
             app.insert_resource(prism_compute::PrismTimingSettings {
@@ -216,6 +394,120 @@ fn scale_factor(mut windows: Query<&mut Window, With<PrimaryWindow>>) {
     }
 }
 
+/// Sob o modo offscreen, manda a [`ExampleCaptureCamera`] para uma imagem do tamanho físico da
+/// janela (com o mesmo fator de escala) e mostra essa imagem na janela com uma câmera de
+/// apresentação (um quad sem luz numa camada própria).
+#[allow(clippy::too_many_arguments)]
+fn redirect_capture_camera(
+    mut commands: Commands,
+    harness: Res<Harness>,
+    mut caps: ResMut<ExampleCaptures>,
+    mut cameras: Query<(&mut RenderTarget, &Camera), Added<ExampleCaptureCamera>>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    mut images: ResMut<Assets<Image>>,
+    meshes: Option<ResMut<Assets<Mesh>>>,
+    materials: Option<ResMut<Assets<StandardMaterial>>>,
+    existing: Option<Res<Offscreen>>,
+) {
+    if !harness.offscreen || existing.is_some() {
+        return;
+    }
+    // Sem o `PbrPlugin` não há como apresentar a imagem: fica a captura da janela.
+    let (Some(mut meshes), Some(mut materials)) = (meshes, materials) else {
+        return;
+    };
+    let Ok(window) = windows.single() else { return };
+    let Some((mut target, camera)) = cameras.iter_mut().next() else {
+        return;
+    };
+    if !matches!(*target, RenderTarget::Window(WindowRef::Primary)) {
+        return;
+    }
+    let (w, h) = (
+        window.resolution.physical_width().max(1),
+        window.resolution.physical_height().max(1),
+    );
+    let image = images.add(Image::new_target_texture(
+        w,
+        h,
+        TextureFormat::Rgba8UnormSrgb,
+        None,
+    ));
+    // Fator de escala 1: com outro valor o Bevy 0.20.1 entrega a imagem toda preta (verificado
+    // com uma câmera mínima). As coordenadas de `world_to_viewport` ficam em pixels da imagem;
+    // o `world_to_capture` lê a escala do alvo.
+    *target = RenderTarget::Image(ImageRenderTarget {
+        handle: image.clone(),
+        scale_factor: 1.0,
+    });
+    caps.offscreen = Some(image.clone());
+    let layer = RenderLayers::layer(PRESENT_LAYER);
+    let quad_material = materials.add(StandardMaterial {
+        base_color_texture: Some(image),
+        unlit: true,
+        ..default()
+    });
+    commands.spawn((
+        Mesh3d(meshes.add(Rectangle::new(1.0, 1.0))),
+        MeshMaterial3d(quad_material.clone()),
+        layer.clone(),
+    ));
+    commands.spawn((
+        Camera3d::default(),
+        Camera {
+            order: camera.order + 1000,
+            ..default()
+        },
+        Projection::Orthographic(OrthographicProjection {
+            scaling_mode: ScalingMode::Fixed {
+                width: 1.0,
+                height: 1.0,
+            },
+            ..OrthographicProjection::default_3d()
+        }),
+        // Não repete o compute por view da câmera principal (ex.: culling `#[view]`).
+        prism_compute::NoPrismViewJobs,
+        Tonemapping::None,
+        DebandDither::Disabled,
+        Msaa::Off,
+        Transform::from_xyz(0.0, 0.0, 1.0),
+        layer,
+        Name::new("prism: apresentação da captura offscreen"),
+    ));
+    commands.insert_resource(Offscreen { quad_material });
+}
+
+/// Mantém a imagem offscreen do tamanho físico da janela.
+fn sync_offscreen_size(
+    offscreen: Option<Res<Offscreen>>,
+    caps: Res<ExampleCaptures>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    mut images: ResMut<Assets<Image>>,
+    materials: Option<ResMut<Assets<StandardMaterial>>>,
+) {
+    let (Some(offscreen), Some(handle), Some(mut materials)) =
+        (offscreen, &caps.offscreen, materials)
+    else {
+        return;
+    };
+    let Ok(window) = windows.single() else { return };
+    let (w, h) = (
+        window.resolution.physical_width().max(1),
+        window.resolution.physical_height().max(1),
+    );
+    let resized = images
+        .get(handle)
+        .is_some_and(|img| img.width() != w || img.height() != h);
+    if resized && let Some(mut img) = images.get_mut(handle) {
+        let mut size = img.texture_descriptor.size;
+        size.width = w;
+        size.height = h;
+        img.resize(size);
+        // Avisa o material do quad (o bind group da textura muda).
+        let _ = materials.get_mut(&offscreen.quad_material);
+    }
+}
+
 fn no_vsync(mut windows: Query<&mut Window, With<PrimaryWindow>>) {
     if std::env::var("PRISM_NO_VSYNC").is_ok_and(|v| v == "1") {
         for mut w in &mut windows {
@@ -227,6 +519,7 @@ fn no_vsync(mut windows: Query<&mut Window, With<PrimaryWindow>>) {
 fn count_frames(
     mut harness: ResMut<Harness>,
     check: Res<ExampleCheck>,
+    captures: Res<ExampleCaptures>,
     time: Res<Time<Real>>,
     windows: Query<&Window, With<PrimaryWindow>>,
     mut commands: Commands,
@@ -247,12 +540,15 @@ fn count_frames(
         && !windows.is_empty()
     {
         h.screenshot_state = ShotState::Requested;
-        commands
-            .spawn(Screenshot::primary_window())
-            .observe(save_to_disk(path))
-            .observe(|_: On<ScreenshotCaptured>, mut h: ResMut<Harness>| {
+        let shot = match &captures.offscreen {
+            Some(img) => Screenshot::image(img.clone()),
+            None => Screenshot::primary_window(),
+        };
+        commands.spawn(shot).observe(save_to_disk(path)).observe(
+            |_: On<ScreenshotCaptured>, mut h: ResMut<Harness>| {
                 h.screenshot_state = ShotState::Saved;
-            });
+            },
+        );
     }
     // Espera o screenshot (no máximo 120 frames).
     if h.screenshot_state == ShotState::Requested && h.frame < n + 120 {
@@ -289,20 +585,43 @@ fn count_frames(
     {
         println!("screenshot: {}", p.display());
     }
-    match check.verdict() {
-        Some((true, detail)) => {
-            println!("PASS: {detail}");
-            exit.write(AppExit::Success);
-        }
-        Some((false, detail)) => {
-            println!("FAIL: {detail}");
-            exit.write(AppExit::error());
-        }
-        None => {
-            println!("FAIL: o exemplo não registrou nenhuma verificação (ExampleCheck)");
-            exit.write(AppExit::error());
-        }
+    if captures.is_offscreen() {
+        println!("capturas: imagem offscreen (independe da janela e da tela)");
     }
+    let skip = |reason: &str| {
+        println!("SKIP ({reason})");
+        AppExit::Error(NonZeroU8::new(SKIP_EXIT_CODE).expect("≠ 0"))
+    };
+    let code = match (check.skipped(), check.verdict()) {
+        (_, _) if h.setup_error.is_some() => {
+            let e = h.setup_error.as_deref().unwrap_or_default();
+            let detail = check.verdict().map_or("", |(_, d)| d);
+            println!("FAIL: {e} (verificação: {detail})");
+            AppExit::error()
+        }
+        (Some(reason), _) => skip(reason),
+        (None, Some((true, detail))) => {
+            println!("PASS: {detail}");
+            AppExit::Success
+        }
+        (None, verdict) => match captures.unavailable() {
+            // Uma captura inútil não prova nada: nem PASS nem FAIL.
+            Some(reason) => skip(&format!(
+                "captura indisponível: {reason}; verificação: {}",
+                verdict.map_or("nenhuma", |(_, d)| d)
+            )),
+            None => {
+                match verdict {
+                    Some((_, detail)) => println!("FAIL: {detail}"),
+                    None => {
+                        println!("FAIL: o exemplo não registrou nenhuma verificação (ExampleCheck)")
+                    }
+                }
+                AppExit::error()
+            }
+        },
+    };
+    exit.write(code);
     h.exit_after = None;
 }
 
@@ -352,6 +671,39 @@ mod tests {
         assert_eq!(s.p95_ms, 14.4);
         assert_eq!(s.p50_ms, 7.6);
         assert!(FrameStats::from_ms(&[]).fps == 0.0);
+    }
+
+    #[test]
+    fn blank_detection() {
+        let mut img = Image::new_target_texture(4, 2, TextureFormat::Rgba8UnormSrgb, None);
+        assert!(is_blank(&img));
+        // Alfa ≠ 0 não conta.
+        if let Some(d) = img.data.as_mut() {
+            d[3] = 255;
+        }
+        assert!(is_blank(&img));
+        if let Some(d) = img.data.as_mut() {
+            d[5] = 1;
+        }
+        assert!(!is_blank(&img));
+    }
+
+    #[test]
+    fn unavailable_reports_blank_and_pending() {
+        let mut caps = ExampleCaptures::default();
+        assert!(caps.unavailable().is_none());
+        caps.pending.insert("a".into());
+        assert!(caps.unavailable().unwrap().contains("não recebida"));
+        caps.blank.push("b".into());
+        assert!(caps.unavailable().unwrap().contains("preta"));
+    }
+
+    #[test]
+    fn skip_wins() {
+        let mut c = ExampleCheck::default();
+        c.set(true, "ok");
+        c.skip("sem GPU");
+        assert_eq!(c.skipped(), Some("sem GPU"));
     }
 
     #[test]

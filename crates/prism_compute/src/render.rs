@@ -39,7 +39,8 @@ use prism_bevy_compat::render::{
     BindGroupLayoutDescriptor, Buffer, CachedComputePipelineId, CachedPipelineState,
     ComputePassDescriptor, ComputePipelineDescriptor, CurrentView, Extract, GpuImage,
     GpuResourceAppExt, GpuShaderBuffer, PipelineCache, RenderAssets, RenderContext, RenderDevice,
-    RenderQueue, ShaderBuffer, ViewPrepassTextures, ViewUniformOffset, ViewUniforms,
+    RenderEntity, RenderQueue, RootNonCameraView, ShaderBuffer, ViewPrepassTextures,
+    ViewUniformOffset, ViewUniforms,
 };
 use prism_bevy_compat::schedule::{
     Core2d, Core2dSystems, Core3d, Core3dSystems, ExtractSchedule, Render, RenderGraph,
@@ -121,6 +122,7 @@ pub(crate) fn build_render_app(
                 // prism-3xc.9: sem trabalho recente no main world, nada roda.
                 .run_if(render_compute_active),
         )
+        .add_systems(ExtractSchedule, extract_no_view_jobs)
         .add_systems(
             ExtractSchedule,
             (
@@ -564,6 +566,9 @@ pub(crate) struct PreparedNode {
 #[derive(Resource, Default)]
 pub(crate) struct PreparedJobs {
     stages: [Vec<PreparedNode>; 6],
+    /// Nos estágios por view: os nós globais (sem `#[view]`) já rodaram neste frame
+    /// (prism-aov.37). Zerado no [`begin_frame`].
+    global_done: [bool; 6],
 }
 
 /// Trecho do estágio executado de uma vez.
@@ -633,6 +638,7 @@ fn begin_frame(mut prepared: ResMut<PreparedJobs>, mut frame: ResMut<PrismRender
     for s in &mut prepared.stages {
         s.clear();
     }
+    prepared.global_done = [false; 6];
 }
 
 fn sort_jobs(mut prepared: ResMut<PreparedJobs>) {
@@ -1262,23 +1268,93 @@ fn flush_stage<const S: usize>(
     }
 }
 
+/// Câmera em que o Prism não roda nada dos estágios por view: nem jobs (com ou sem `#[view]`),
+/// nem sistemas de render. Para câmeras auxiliares (apresentação, depuração, UI) que não devem
+/// repetir o trabalho de compute da câmera principal: um job `#[view]` de culling, por exemplo,
+/// rodaria de novo com o frustum dela.
+#[derive(Component, Clone, Copy, Debug, Default)]
+pub struct NoPrismViewJobs;
+
+type CameraSkip = (RenderEntity, Has<NoPrismViewJobs>);
+
+/// Copia o [`NoPrismViewJobs`] das câmeras para o render world.
+fn extract_no_view_jobs(
+    mut commands: Commands,
+    cameras: Extract<Query<CameraSkip, With<Camera>>>,
+    marked: Query<Entity, With<NoPrismViewJobs>>,
+) {
+    for (e, skip) in &cameras {
+        if skip {
+            commands.entity(e).try_insert(NoPrismViewJobs);
+        } else if marked.contains(e) {
+            commands.entity(e).try_remove::<NoPrismViewJobs>();
+        }
+    }
+}
+
+/// Quem roda numa execução de um estágio por view (prism-aov.37).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ViewRun {
+    /// Os nós globais (sem `#[view]`) rodam nesta execução.
+    globals: bool,
+    /// Os nós `#[view]` e os sistemas de render do usuário rodam nesta execução (só nas
+    /// câmeras).
+    per_camera: bool,
+}
+
+/// Decide o que roda numa execução de um estágio por view. Os nós globais rodam **uma vez por
+/// frame**, qualquer que seja o número de câmeras e de views auxiliares: na primeira câmera ou,
+/// no `BeforePrepass`, na primeira view raiz (pode ser a view auxiliar de uma sombra pontual/spot,
+/// que roda antes das câmeras: assim o job alimenta também essas sombras no mesmo frame). Nos
+/// outros estágios uma view auxiliar não tem os passes da câmera (não há "depois do main pass"),
+/// então nada roda nela. Nós com `#[view]` e sistemas de render rodam por câmera, nunca nas
+/// views auxiliares.
+fn view_run(stage: GpuStage, auxiliary: bool, globals_done: bool) -> ViewRun {
+    let globals_here = !auxiliary || stage == GpuStage::BeforePrepass;
+    ViewRun {
+        globals: globals_here && !globals_done,
+        per_camera: !auxiliary,
+    }
+}
+
 fn exec_stage_inner<const S: usize>(world: &mut World) {
     let segments = match world.get_resource::<PreparedJobs>() {
         Some(p) if !p.stages[S].is_empty() => p.segments(S),
         _ => return,
     };
-    let view = if GpuStage::ALL[S].is_per_view() {
-        world.get_resource::<CurrentView>().map(|v| v.0)
+    let (view, run) = if GpuStage::ALL[S].is_per_view() {
+        let view = world.get_resource::<CurrentView>().map(|v| v.0);
+        if view.is_some_and(|v| world.get::<NoPrismViewJobs>(v).is_some()) {
+            return;
+        }
+        let auxiliary = view.is_some_and(|v| world.get::<RootNonCameraView>(v).is_some());
+        let mut prepared = world.resource_mut::<PreparedJobs>();
+        let run = view_run(GpuStage::ALL[S], auxiliary, prepared.global_done[S]);
+        if run.globals {
+            prepared.global_done[S] = true;
+        }
+        (view, run)
     } else {
-        None
+        (
+            None,
+            ViewRun {
+                globals: true,
+                per_camera: true,
+            },
+        )
     };
+    // Sem view, os nós `#[view]` não acham bind group e são pulados.
+    let batch_view = view.filter(|_| run.per_camera);
     for seg in segments {
         match seg {
             Segment::Batch(a, b) => {
-                if let Err(e) = world.run_system_cached_with(record_batch, (S, a, b, view)) {
+                if let Err(e) =
+                    world.run_system_cached_with(record_batch, (S, a, b, batch_view, run.globals))
+                {
                     warn!("prism: executor do estágio {}: {e}", STAGE_LABELS[S]);
                 }
             }
+            Segment::System(..) if !run.per_camera => {}
             Segment::System(node, sys) => {
                 let Some(id) = world
                     .get_resource::<RenderSystemIds>()
@@ -1323,13 +1399,14 @@ fn stamp(
     }
 }
 
-type BatchInput = (usize, usize, usize, Option<Entity>);
+/// `(estágio, início, fim, view, nós globais rodam)`.
+type BatchInput = (usize, usize, usize, Option<Entity>, bool);
 
 /// Grava os dispatches `a..b` do estágio num compute pass (ou um pass por dispatch, com os
 /// timings ligados). A combinação de paridades de cada dispatch é lida aqui, na hora de gravar,
 /// e as trocas (`.swap()`, auto-swap) são aplicadas na ordem de gravação.
 fn record_batch(
-    In((stage, a, b, view)): In<BatchInput>,
+    In((stage, a, b, view, globals)): In<BatchInput>,
     mut ctx: RenderContext,
     jobs: Res<PreparedJobs>,
     cache: Res<PipelineCache>,
@@ -1347,6 +1424,7 @@ fn record_batch(
             continue;
         };
         let vg = match &d.view_groups {
+            None if !globals => continue,
             None => None,
             Some(groups) => {
                 let Some(v) = view else { continue };
@@ -1434,6 +1512,28 @@ fn record_batch(
 mod tests {
     use super::*;
     use bevy::asset::AssetId;
+
+    #[test]
+    fn globals_run_once_per_frame_never_after_main_pass_in_auxiliary_views() {
+        use GpuStage::*;
+        for stage in [BeforePrepass, AfterPrepass, AfterMainPass, PostProcess] {
+            // Já rodou neste frame: nunca de novo.
+            assert!(!view_run(stage, false, true).globals);
+            assert!(!view_run(stage, true, true).globals);
+            // Câmera: roda os globais (se ainda não rodaram) e os sistemas.
+            assert_eq!(
+                view_run(stage, false, false),
+                ViewRun {
+                    globals: true,
+                    per_camera: true
+                }
+            );
+            // View auxiliar: só o `BeforePrepass` roda os globais; `#[view]` e sistemas nunca.
+            let aux = view_run(stage, true, false);
+            assert_eq!(aux.globals, stage == BeforePrepass, "{stage:?}");
+            assert!(!aux.per_camera);
+        }
+    }
 
     #[test]
     fn labels_match_stages() {

@@ -142,7 +142,7 @@ struct Bufs {
     sums: [GpuBuffer<u32>; 3],
 }
 
-fn main() {
+fn main() -> AppExit {
     App::new()
         .add_plugins((DefaultPlugins, PrismPlugins, PrismExamplePlugin))
         .add_kernel::<Simulate>()
@@ -152,7 +152,7 @@ fn main() {
         .add_kernel::<Stats>()
         .add_systems(Startup, (setup, scene))
         .add_systems(Update, (tick, frame_commands, verify))
-        .run();
+        .run()
 }
 
 fn setup(

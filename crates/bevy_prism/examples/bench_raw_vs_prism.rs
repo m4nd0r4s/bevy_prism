@@ -216,6 +216,11 @@ fn run(mode: &'static str) {
             app.add_plugins(RawBoidsPlugin);
         }
     }
+    // Rodado como binário, sem a pasta de assets o modo `prism` mediria frames sem dispatch.
+    if let Some(e) = bevy_prism::example::asset_root_error(&app) {
+        eprintln!("ERRO (prism): {e}");
+        std::process::exit(1);
+    }
     let frames: usize =
         std::env::var("PRISM_BENCH_FRAMES").ok().and_then(|v| v.parse().ok()).unwrap_or(FRAMES);
     app.add_systems(

@@ -22,7 +22,8 @@ use bevy::light::CascadeShadowConfigBuilder;
 use bevy::mesh::{Indices, VertexAttributeValues};
 use bevy::prelude::*;
 use bevy_prism::example::{
-    ExampleCaptures, ExampleCheck, PrismExamplePlugin, mean_color, world_to_capture,
+    ExampleCaptureCamera, ExampleCaptures, ExampleCheck, PrismExamplePlugin, mean_color,
+    world_to_capture,
 };
 use bevy_prism::prelude::*;
 
@@ -86,7 +87,7 @@ struct Materials {
     bare: Handle<Rock>,
 }
 
-fn main() {
+fn main() -> AppExit {
     App::new()
         .add_plugins((
             DefaultPlugins.set(WindowPlugin {
@@ -111,7 +112,7 @@ fn main() {
         })
         .add_systems(Startup, setup)
         .add_systems(Update, (rain, verify))
-        .run();
+        .run()
 }
 
 fn repeat_sampler(gpu: &mut GpuAssets, tex: &GpuTexture) {
@@ -231,6 +232,7 @@ fn setup(
     ));
     commands.spawn((
         Camera3d::default(),
+        ExampleCaptureCamera,
         Transform::from_xyz(1.0, 3.4, 8.6).looking_at(Vec3::new(0.0, 0.5, -1.6), Vec3::Y),
         DistanceFog {
             color: Color::srgb(0.55, 0.62, 0.68),
@@ -272,7 +274,7 @@ fn verify(
     mut check: ResMut<ExampleCheck>,
     mats: Res<Materials>,
     mirror: Single<&CpuMirror<u32>>,
-    camera: Single<(&Camera, &GlobalTransform)>,
+    camera: Single<(&Camera, &GlobalTransform), With<ExampleCaptureCamera>>,
     window: Single<&Window>,
     mut probe: Single<(&Transform, &mut MeshMaterial3d<Rock>, &mut RockInstance), With<Probe>>,
     witness: Single<&Transform, (With<Witness>, Without<Probe>)>,

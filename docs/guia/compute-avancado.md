@@ -125,7 +125,7 @@ commands.spawn((Collide { .. }, Dispatch::per_element(&particles), GpuStage::Aft
 commands.spawn((Camera3d::default(), Msaa::Off, DepthPrepass, NormalPrepass));
 ```
 
-- O job roda **uma vez por câmera**, em `@group(1)`. A câmera precisa de `DepthPrepass`/`NormalPrepass` e de `Msaa::Off`: uma textura multisampled não serve. Sem isso, o job não roda naquela câmera (com um aviso, uma vez).
+- O job roda **uma vez por câmera**, em `@group(1)`; nunca nas views auxiliares das sombras de luzes pontuais/spot, nem numa câmera com `NoPrismViewJobs` (câmeras de apresentação/depuração que não devem repetir o compute). A câmera precisa de `DepthPrepass`/`NormalPrepass` e de `Msaa::Off`: uma textura multisampled não serve. Sem isso, o job não roda naquela câmera (com um aviso, uma vez).
 - A depth é com Z invertido e perspectiva infinita: a distância na view é `view.clip_from_view[3][2] / depth`.
 - Colisão em espaço de tela só vê o que a câmera vê. No [`particles.rs`](../../crates/bevy_prism/examples/particles.rs), a espessura do teste cresce com o deslocamento do frame. Uma partícula abaixo do chão onde a depth não sabe nada (fora da tela, atrás de um objeto) morre.
 - Comandos e sequências **não** aceitam kernels com `#[view]`: spawne-os como job.
