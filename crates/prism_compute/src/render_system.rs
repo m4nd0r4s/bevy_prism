@@ -42,6 +42,9 @@ pub struct RenderSystemDesc {
     pub seq: u64,
     /// `false` tira o sistema do grafo (não roda).
     pub enabled: bool,
+    /// Roda também nas views auxiliares de sombra (pontual/spot) do `BeforePrepass`, como um
+    /// job com `RunInShadowViews` (v0.3.2). Padrão: só nas câmeras.
+    pub shadow_views: bool,
 }
 
 /// Um sistema de render com os acessos de GPU declarados (ver [`IntoPrismRenderSystem`]).
@@ -102,6 +105,14 @@ impl PrismRenderSystem {
     /// Ordem explícita (como o `JobOrder`).
     pub fn gpu_order(mut self, order: i32) -> Self {
         self.desc.order = order;
+        self
+    }
+
+    /// Roda também nas execuções do `BeforePrepass` das views auxiliares de sombra (luzes
+    /// pontuais/spot, que rodam antes das câmeras), além das câmeras (v0.3.2). Para sistemas que
+    /// preparam dados de desenho das sombras (ex.: a cópia das contagens do `prism_instances`).
+    pub fn in_shadow_views(mut self) -> Self {
+        self.desc.shadow_views = true;
         self
     }
 
@@ -186,6 +197,7 @@ impl<M, S: IntoSystem<(), (), M>> IntoPrismRenderSystem<M> for S {
                 labels: Vec::new(),
                 seq: JobSeq::default().0,
                 enabled: true,
+                shadow_views: false,
             },
         }
     }

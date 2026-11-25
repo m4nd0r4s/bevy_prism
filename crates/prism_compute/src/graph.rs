@@ -28,7 +28,10 @@ pub(crate) struct JobSchedule {
 /// Plano dos sistemas de render do usuário (índice = ordem de registro), extraído para o
 /// render world.
 #[derive(Resource, Clone, Debug, Default)]
-pub(crate) struct RenderSystemSchedule(pub Vec<Option<(GpuStage, u32, u32, String)>>);
+pub(crate) struct RenderSystemSchedule(pub Vec<Option<PlannedSystem>>);
+
+/// Plano de um sistema de render: `(estágio, rank, lote, nome, roda nas views de sombra)`.
+pub(crate) type PlannedSystem = (GpuStage, u32, u32, String, bool);
 
 type NodeQuery<'a> = (
     Entity,
@@ -176,7 +179,13 @@ pub(crate) fn build_graph(
     for (k, &i) in sys_indices.iter().enumerate() {
         let node = n_jobs + k;
         let p = g.plan(node);
-        out[i] = Some((p.stage, p.rank, p.batch, g.nodes()[node].name.clone()));
+        out[i] = Some((
+            p.stage,
+            p.rank,
+            p.batch,
+            g.nodes()[node].name.clone(),
+            registry.systems[i].shadow_views,
+        ));
     }
     sys_schedule.0 = out;
     // Plano dos comandos.

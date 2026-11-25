@@ -199,71 +199,92 @@ pub fn storage_limit_reports() -> Vec<String> {
         .clone()
 }
 
-/// R5 (prism-aov.28): soma os storage buffers visíveis no vertex e no fragment de `descriptor`
-/// (grupos do Bevy + o do material: `#[storage]`, instâncias e globals) e compara com
-/// [`prism_gpu::capabilities::storage_buffer_limit`]. Acima do limite, registra a lista (log +
-/// [`storage_limit_reports`]) e troca os shaders pelo [`storage_limit_shader`], para o pipeline
-/// falhar no `PipelineCache` em vez de no wgpu. Chamado pelo `specialize` gerado, depois de
-/// [`specialize_surface_material`].
-pub fn check_storage_buffer_limit<M: crate::material::SurfaceMaterial>(
+/// R5 (prism-aov.28, prism-aov.38): conta, por estágio (vertex/fragment), os storage buffers,
+/// as storage textures e os uniform buffers do `descriptor` completo (grupos do Bevy + o do
+/// material: `#[storage]`, `#[storage_texture]`, `#[uniform]`/params, instâncias e globals) e
+/// compara com [`prism_gpu::capabilities::stage_limit`]. Acima de um limite, registra a lista
+/// (log + [`storage_limit_reports`]) e troca os shaders pelo [`storage_limit_shader`], para o
+/// pipeline falhar no `PipelineCache` em vez de no wgpu. Chamado pelo `specialize` gerado,
+/// depois de [`specialize_surface_material`].
+pub fn check_stage_limits<M: crate::material::SurfaceMaterial>(
     descriptor: &mut RenderPipelineDescriptor,
 ) {
-    let Some(limit) = prism_gpu::capabilities::storage_buffer_limit() else {
-        return;
-    };
-    let (vertex, fragment) = prism_bevy_compat::material::storage_buffers_per_stage(descriptor);
-    let mut names: Vec<(u32, String)> = M::bindings()
-        .into_iter()
-        .filter(|b| b.kind == crate::material::MaterialBindingKind::StorageRead)
-        .map(|b| (b.binding, b.name))
-        .collect();
-    names.extend(M::globals().into_iter().enumerate().map(|(i, g)| {
-        (
-            crate::GLOBALS_FIRST_BINDING + i as u32,
-            format!("globals {g}"),
-        )
-    }));
-    let describe = |list: &[prism_bevy_compat::material::LayoutStorageBuffer]| -> Vec<String> {
-        let mut out = Vec::new();
-        for b in list {
-            let what = if b.group == crate::MATERIAL_BIND_GROUP {
-                match names.iter().find(|(n, _)| *n == b.binding) {
-                    Some((_, name)) => format!("`{name}` (material `{}`)", M::NAME),
-                    None => format!("material `{}`", M::NAME),
-                }
-            } else {
-                format!("Bevy (`{}`)", b.layout)
-            };
-            for _ in 0..b.count {
-                out.push(format!(
-                    "@group({}) @binding({}): {what}",
-                    b.group, b.binding
-                ));
-            }
-        }
-        out
+    use crate::material::MaterialBindingKind;
+    use prism_bevy_compat::material::LayoutResourceKind;
+    use prism_gpu::capabilities::StageResource;
+    let pass = if has_def(&descriptor.vertex.shader_defs, "PREPASS_PIPELINE") {
+        "prepass/sombra/deferred"
+    } else {
+        "main pass"
     };
     let mut exceeded = false;
-    for (stage, list) in [("vertex", &vertex), ("fragment", &fragment)] {
-        let lines = describe(list);
-        let pass = if has_def(&descriptor.vertex.shader_defs, "PREPASS_PIPELINE") {
-            "prepass/sombra/deferred"
-        } else {
-            "main pass"
+    for kind in StageResource::ALL {
+        let Some(limit) = prism_gpu::capabilities::stage_limit(kind) else {
+            continue;
         };
-        if let Some(msg) = prism_gpu::capabilities::storage_buffer_limit_message(
-            &format!("surface material `{}` ({pass})", M::NAME),
-            stage,
-            &lines,
-            limit,
-        ) {
-            exceeded = true;
-            let mut reports = STORAGE_LIMIT_REPORTS
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !reports.contains(&msg) {
-                bevy::log::error!("error[prism::binding]: {msg}");
-                reports.push(msg);
+        let layout_kind = match kind {
+            StageResource::StorageBuffers => LayoutResourceKind::StorageBuffer,
+            StageResource::StorageTextures => LayoutResourceKind::StorageTexture,
+            StageResource::UniformBuffers => LayoutResourceKind::UniformBuffer,
+        };
+        let (vertex, fragment) =
+            prism_bevy_compat::material::layout_resources_per_stage(descriptor, layout_kind);
+        let mut names: Vec<(u32, String)> = M::bindings()
+            .into_iter()
+            .filter(|b| match kind {
+                StageResource::StorageBuffers => b.kind == MaterialBindingKind::StorageRead,
+                StageResource::StorageTextures => {
+                    matches!(b.kind, MaterialBindingKind::StorageTexture { .. })
+                }
+                StageResource::UniformBuffers => b.kind == MaterialBindingKind::Uniform,
+            })
+            .map(|b| (b.binding, b.name))
+            .collect();
+        if kind == StageResource::StorageBuffers {
+            names.extend(M::globals().into_iter().enumerate().map(|(i, g)| {
+                (
+                    crate::GLOBALS_FIRST_BINDING + i as u32,
+                    format!("globals {g}"),
+                )
+            }));
+        }
+        let describe = |list: &[prism_bevy_compat::material::LayoutStorageBuffer]| {
+            let mut out = Vec::new();
+            for b in list {
+                let what = if b.group == crate::MATERIAL_BIND_GROUP {
+                    match names.iter().find(|(n, _)| *n == b.binding) {
+                        Some((_, name)) => format!("`{name}` (material `{}`)", M::NAME),
+                        None => format!("material `{}`", M::NAME),
+                    }
+                } else {
+                    format!("Bevy (`{}`)", b.layout)
+                };
+                for _ in 0..b.count {
+                    out.push(format!(
+                        "@group({}) @binding({}): {what}",
+                        b.group, b.binding
+                    ));
+                }
+            }
+            out
+        };
+        for (stage, list) in [("vertex", &vertex), ("fragment", &fragment)] {
+            let lines = describe(list);
+            if let Some(msg) = prism_gpu::capabilities::stage_limit_message(
+                &format!("surface material `{}` ({pass})", M::NAME),
+                stage,
+                kind,
+                &lines,
+                limit,
+            ) {
+                exceeded = true;
+                let mut reports = STORAGE_LIMIT_REPORTS
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if !reports.contains(&msg) {
+                    bevy::log::error!("error[prism::binding]: {msg}");
+                    reports.push(msg);
+                }
             }
         }
     }
@@ -279,6 +300,14 @@ pub fn check_storage_buffer_limit<M: crate::material::SurfaceMaterial>(
         // Os bind group layouts são criados antes da compilação: sem eles, nada chega ao wgpu.
         descriptor.layout.clear();
     }
+}
+
+/// Nome antigo de [`check_stage_limits`] (que agora também conta storage textures e uniform
+/// buffers).
+pub fn check_storage_buffer_limit<M: crate::material::SurfaceMaterial>(
+    descriptor: &mut RenderPipelineDescriptor,
+) {
+    check_stage_limits::<M>(descriptor);
 }
 
 #[cfg(test)]

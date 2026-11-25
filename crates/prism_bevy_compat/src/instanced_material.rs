@@ -18,8 +18,12 @@
 //!   ([`material_bind_group`]), sem `MeshMaterial3d` na entidade (senão o Bevy também a
 //!   desenharia).
 //!
-//! Só main pass (forward); o desenho entra numa fase ordenada (`Transparent3d`). Sem prepass e
-//! sem sombras (prism-aov.22). Meshes com morph targets ou skinning não são suportadas.
+//! Main pass (forward) numa fase ordenada (`Transparent3d`). Desde a v0.3.2 (prism-aov.22) também
+//! as fases **binned** de profundidade, como itens `NonMesh`: `Shadow` (cascatas direcionais e
+//! faces de luzes pontuais/spot), `Opaque3dPrepass`/`AlphaMask3dPrepass` (depth, normal e motion
+//! prepass) e `Opaque3dDeferred`/`AlphaMask3dDeferred` (G-buffer). O pipeline sai do
+//! `PrepassPipelineSpecializer` do Bevy com os shaders instanciados no lugar dos do material
+//! (ver [`InstancedPrepassSpecializer`]). Meshes com morph targets ou skinning não são suportadas.
 
 use std::sync::Arc;
 
@@ -27,11 +31,14 @@ use bevy::asset::UntypedAssetId;
 use bevy::ecs::system::SystemParam;
 use bevy::material::MaterialProperties;
 use bevy::material::key::{ErasedMaterialPipelineKey, ErasedMeshPipelineKey};
+use bevy::material::{OpaqueRendererMethod, RenderPhaseType};
 use bevy::math::Affine3;
 use bevy::mesh::BaseMeshPipelineKey;
 use bevy::pbr::{
-    MATERIAL_BIND_GROUP_INDEX, MaterialPipeline, MeshFlags, MeshPipeline, MeshPipelineKey,
-    MeshTransforms, MeshUniform, PreparedMaterial, ViewKeyCache, alpha_mode_pipeline_key,
+    DeferredFragmentShader, DeferredVertexShader, LightKeyCache, MATERIAL_BIND_GROUP_INDEX,
+    MaterialPipeline, MeshFlags, MeshPipeline, MeshPipelineKey, MeshTransforms, MeshUniform,
+    PreparedMaterial, PrepassFragmentShader, PrepassPipeline, PrepassPipelineSpecializer,
+    PrepassVertexShader, ViewKeyCache, ViewKeyPrepassCache, alpha_mode_pipeline_key,
 };
 use bevy::prelude::*;
 use bevy::render::erased_render_asset::ErasedRenderAssets;
@@ -115,10 +122,13 @@ impl SpecializedMeshPipeline for InstancedMaterialSpecializer {
                 f.shader_defs.push("BINDLESS".into());
             }
         }
-        // As instâncias não estão no prepass: a normal vem do próprio fragment.
+        // Sem prepass no material, as instâncias não estão no normal prepass: a normal vem do
+        // próprio fragment. Com prepass, como numa mesh comum (`LOAD_PREPASS_NORMALS`).
         if let Some(f) = descriptor.fragment.as_mut() {
-            f.shader_defs
-                .retain(|d| d != &ShaderDefVal::from("LOAD_PREPASS_NORMALS"));
+            if !self.properties.prepass_enabled {
+                f.shader_defs
+                    .retain(|d| d != &ShaderDefVal::from("LOAD_PREPASS_NORMALS"));
+            }
             f.shader_defs.push(GPU_INSTANCES_DEF.into());
         }
         descriptor.vertex.shader_defs.push(GPU_INSTANCES_DEF.into());
@@ -161,6 +171,10 @@ pub struct InstancedMaterialPipelines<'w> {
     materials: Option<Res<'w, ErasedRenderAssets<PreparedMaterial>>>,
     view_keys: Option<Res<'w, ViewKeyCache>>,
     pipelines: ResMut<'w, SpecializedMeshPipelines<InstancedMaterialSpecializer>>,
+    prepass_pipeline: Option<Res<'w, PrepassPipeline>>,
+    prepass_keys: Option<Res<'w, ViewKeyPrepassCache>>,
+    light_keys: Option<Res<'w, LightKeyCache>>,
+    prepass_pipelines: ResMut<'w, SpecializedMeshPipelines<InstancedPrepassSpecializer>>,
     cache: Res<'w, PipelineCache>,
 }
 
@@ -238,9 +252,278 @@ impl InstancedMaterialPipelines<'_> {
     }
 }
 
+/// Os shaders instanciados de um material (gerados com `PRISM_GPU_INSTANCES`).
+#[derive(Clone, Debug)]
+pub struct InstancedShaders {
+    /// Vertex (todos os passes).
+    pub vertex: Handle<Shader>,
+    /// Fragment do main pass e do G-buffer (deferred).
+    pub fragment: Handle<Shader>,
+    /// Fragment do prepass e das sombras.
+    pub prepass: Handle<Shader>,
+}
+
+/// Fase binned de profundidade de um desenho instanciado.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DepthPhase {
+    /// `Shadow` (views de sombra).
+    Shadow,
+    /// `Opaque3dPrepass`.
+    OpaquePrepass,
+    /// `AlphaMask3dPrepass`.
+    AlphaMaskPrepass,
+    /// `Opaque3dDeferred` (G-buffer).
+    OpaqueDeferred,
+    /// `AlphaMask3dDeferred`.
+    AlphaMaskDeferred,
+}
+
+/// Pipeline de profundidade especializado de um desenho instanciado.
+#[derive(Clone, Copy, Debug)]
+pub struct InstancedDepthPipeline {
+    /// O pipeline (no `PipelineCache`).
+    pub id: CachedRenderPipelineId,
+    /// A fase em que o item entra.
+    pub phase: DepthPhase,
+}
+
+/// Especializa o pipeline instanciado de profundidade (prepass, deferred e sombras): o
+/// `PrepassPipelineSpecializer` do Bevy com as propriedades do material, mas com os shaders
+/// instanciados nos rótulos `Prepass*`/`Deferred*`, e o def `PRISM_GPU_INSTANCES`.
+pub struct InstancedPrepassSpecializer {
+    prepass: PrepassPipeline,
+    properties: Arc<MaterialProperties>,
+    shaders: InstancedShaders,
+}
+
+/// Chave do pipeline de profundidade: a do material + os três shaders instanciados.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct InstancedPrepassKey {
+    material: ErasedMaterialPipelineKey,
+    shaders: [AssetId<Shader>; 3],
+}
+
+/// Cópia de `p` com os shaders de prepass/deferred trocados pelos instanciados.
+fn instanced_properties(p: &MaterialProperties, s: &InstancedShaders) -> MaterialProperties {
+    let mut out = MaterialProperties {
+        render_method: p.render_method,
+        alpha_mode: p.alpha_mode,
+        mesh_pipeline_key_bits: p.mesh_pipeline_key_bits,
+        depth_bias: p.depth_bias,
+        reads_view_transmission_texture: p.reads_view_transmission_texture,
+        render_phase_type: p.render_phase_type,
+        material_layout: p.material_layout.clone(),
+        draw_functions: p.draw_functions.clone(),
+        shaders: Default::default(),
+        bindless: p.bindless,
+        base_specialize: p.base_specialize,
+        prepass_specialize: p.prepass_specialize,
+        user_specialize: p.user_specialize,
+        material_key: p.material_key.clone(),
+        shadows_enabled: p.shadows_enabled,
+        prepass_enabled: p.prepass_enabled,
+        oit_enabled: p.oit_enabled,
+    };
+    out.add_shader(PrepassVertexShader, s.vertex.clone());
+    out.add_shader(PrepassFragmentShader, s.prepass.clone());
+    out.add_shader(DeferredVertexShader, s.vertex.clone());
+    out.add_shader(DeferredFragmentShader, s.fragment.clone());
+    out
+}
+
+impl SpecializedMeshPipeline for InstancedPrepassSpecializer {
+    type Key = InstancedPrepassKey;
+
+    fn specialize(
+        &self,
+        key: Self::Key,
+        layout: &bevy::mesh::MeshVertexBufferLayoutRef,
+    ) -> Result<RenderPipelineDescriptor, SpecializedMeshPipelineError> {
+        let inner = PrepassPipelineSpecializer {
+            pipeline: self.prepass.clone(),
+            properties: Arc::new(instanced_properties(&self.properties, &self.shaders)),
+        };
+        let mut descriptor = inner.specialize(key.material, layout)?;
+        descriptor.vertex.shader_defs.push(GPU_INSTANCES_DEF.into());
+        if let Some(f) = descriptor.fragment.as_mut() {
+            f.shader_defs.push(GPU_INSTANCES_DEF.into());
+        }
+        descriptor.label = Some("prism_instanced_prepass_pipeline".into());
+        Ok(descriptor)
+    }
+}
+
+/// O que a view pede do caminho instanciado.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct InstancedViewPasses {
+    /// O main pass desenha (falso só para material deferred numa câmera deferred: o G-buffer
+    /// cuida dele).
+    pub main: bool,
+}
+
+impl InstancedMaterialPipelines<'_> {
+    /// Propriedades do material preparado (`None` enquanto carrega).
+    fn properties(&self, material: UntypedAssetId) -> Option<Arc<MaterialProperties>> {
+        let prepared = self.materials.as_ref()?.get(material)?;
+        prepared
+            .properties
+            .material_layout
+            .is_some()
+            .then(|| prepared.properties.clone())
+    }
+
+    /// Índice do bind group do material no alocador do Bevy (chave das fases binned).
+    pub fn material_bind_group_index(&self, material: UntypedAssetId) -> Option<u32> {
+        Some(self.materials.as_ref()?.get(material)?.binding.group.0)
+    }
+
+    /// O material entra no main pass desta view? Falso para material deferred numa câmera com
+    /// `DeferredPrepass` (o G-buffer cuida dele).
+    pub fn draws_main_pass(&self, material: UntypedAssetId, deferred_view: bool) -> bool {
+        match self.properties(material) {
+            Some(p) => !(deferred_view && is_deferred(&p)),
+            None => true,
+        }
+    }
+
+    /// Pipeline da view de sombra `view` (cascata direcional ou face de luz pontual/spot).
+    /// `Ok(None)`: material sem sombras (`shadows = false`), carregando, ou view sem chave.
+    pub fn specialize_shadow(
+        &mut self,
+        view: &ExtractedView,
+        material: UntypedAssetId,
+        mesh: &RenderMesh,
+        shaders: &InstancedShaders,
+    ) -> Result<Option<InstancedDepthPipeline>, InstancedSpecializeError> {
+        let Some(light_key) = self
+            .light_keys
+            .as_ref()
+            .and_then(|k| k.get(&view.retained_view_entity).copied())
+        else {
+            return Ok(None);
+        };
+        let Some(props) = self.properties(material) else {
+            return Ok(None);
+        };
+        if !props.shadows_enabled {
+            return Ok(None);
+        }
+        let mut key = light_key | MeshPipelineKey::from_bits_retain(mesh.key_bits.bits());
+        if !matches!(props.alpha_mode, AlphaMode::Opaque) {
+            key |= MeshPipelineKey::MAY_DISCARD;
+        }
+        // Os shaders instanciados sempre leem o material.
+        key |= MeshPipelineKey::PREPASS_READS_MATERIAL;
+        let id = self.specialize_depth(material, mesh, shaders, &props, key)?;
+        Ok(id.map(|id| InstancedDepthPipeline {
+            id,
+            phase: DepthPhase::Shadow,
+        }))
+    }
+
+    /// Pipeline do prepass (ou do G-buffer, com `deferred_view` e material deferred) da câmera
+    /// `view`. `Ok(None)`: a câmera não tem prepass, o material não entra nele (`prepass =
+    /// false`, mistura, transmissão) ou ainda carrega.
+    pub fn specialize_prepass(
+        &mut self,
+        view: &ExtractedView,
+        deferred_view: bool,
+        material: UntypedAssetId,
+        mesh: &RenderMesh,
+        shaders: &InstancedShaders,
+    ) -> Result<Option<InstancedDepthPipeline>, InstancedSpecializeError> {
+        let Some(view_key) = self
+            .prepass_keys
+            .as_ref()
+            .and_then(|k| k.get(&view.retained_view_entity).copied())
+        else {
+            return Ok(None);
+        };
+        if !view_key.intersects(
+            MeshPipelineKey::DEPTH_PREPASS
+                | MeshPipelineKey::NORMAL_PREPASS
+                | MeshPipelineKey::MOTION_VECTOR_PREPASS,
+        ) && !deferred_view
+        {
+            return Ok(None);
+        }
+        let Some(props) = self.properties(material) else {
+            return Ok(None);
+        };
+        if !props.prepass_enabled || props.reads_view_transmission_texture {
+            return Ok(None);
+        }
+        let msaa = Msaa::from_samples(view_key.msaa_samples());
+        let mut key = view_key | MeshPipelineKey::from_bits_retain(mesh.key_bits.bits());
+        match props.alpha_mode {
+            AlphaMode::Opaque | AlphaMode::AlphaToCoverage | AlphaMode::Mask(_) => {
+                key |= alpha_mode_pipeline_key(props.alpha_mode, &msaa);
+            }
+            _ => return Ok(None),
+        }
+        let deferred = deferred_view && is_deferred(&props);
+        if deferred {
+            key |= MeshPipelineKey::DEFERRED_PREPASS;
+        }
+        key |= MeshPipelineKey::PREPASS_READS_MATERIAL;
+        let phase = match (props.render_phase_type, deferred) {
+            (RenderPhaseType::Opaque, false) => DepthPhase::OpaquePrepass,
+            (RenderPhaseType::Opaque, true) => DepthPhase::OpaqueDeferred,
+            (RenderPhaseType::AlphaMask, false) => DepthPhase::AlphaMaskPrepass,
+            (RenderPhaseType::AlphaMask, true) => DepthPhase::AlphaMaskDeferred,
+            _ => return Ok(None),
+        };
+        let id = self.specialize_depth(material, mesh, shaders, &props, key)?;
+        Ok(id.map(|id| InstancedDepthPipeline { id, phase }))
+    }
+
+    fn specialize_depth(
+        &mut self,
+        material: UntypedAssetId,
+        mesh: &RenderMesh,
+        shaders: &InstancedShaders,
+        props: &Arc<MaterialProperties>,
+        mesh_key: MeshPipelineKey,
+    ) -> Result<Option<CachedRenderPipelineId>, InstancedSpecializeError> {
+        let Some(prepass) = self.prepass_pipeline.as_ref() else {
+            return Ok(None);
+        };
+        if mesh.key_bits.contains(BaseMeshPipelineKey::MORPH_TARGETS) {
+            return Err(InstancedSpecializeError::MorphTargets);
+        }
+        let key = InstancedPrepassKey {
+            material: ErasedMaterialPipelineKey {
+                type_id: material.type_id(),
+                mesh_key: ErasedMeshPipelineKey::new(mesh_key),
+                material_key: props.material_key.clone(),
+            },
+            shaders: [
+                shaders.vertex.id(),
+                shaders.fragment.id(),
+                shaders.prepass.id(),
+            ],
+        };
+        let specializer = InstancedPrepassSpecializer {
+            prepass: (**prepass).clone(),
+            properties: props.clone(),
+            shaders: shaders.clone(),
+        };
+        self.prepass_pipelines
+            .specialize(&self.cache, &specializer, key, &mesh.layout)
+            .map(Some)
+            .map_err(InstancedSpecializeError::Pipeline)
+    }
+}
+
+fn is_deferred(p: &MaterialProperties) -> bool {
+    matches!(p.render_method, OpaqueRendererMethod::Deferred)
+}
+
 /// Registra no render world os recursos do caminho instanciado.
 pub fn init_instanced_material(render_app: &mut SubApp) {
-    render_app.init_resource::<SpecializedMeshPipelines<InstancedMaterialSpecializer>>();
+    render_app
+        .init_resource::<SpecializedMeshPipelines<InstancedMaterialSpecializer>>()
+        .init_resource::<SpecializedMeshPipelines<InstancedPrepassSpecializer>>();
 }
 
 /// O `MeshUniform` de uma entidade instanciada (o `mesh[0]` do template), como bytes de storage.

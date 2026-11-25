@@ -99,6 +99,10 @@ pub struct GpuCapabilities {
     pub max_storage_buffer_binding_size: u64,
     /// Storage buffers por estágio.
     pub max_storage_buffers_per_stage: u32,
+    /// Storage textures por estágio (prism-aov.38).
+    pub max_storage_textures_per_stage: u32,
+    /// Uniform buffers por estágio (prism-aov.38).
+    pub max_uniform_buffers_per_stage: u32,
     /// Formatos usáveis como storage texture (dos [`STORAGE_FORMAT_CANDIDATES`]).
     pub storage_formats: Vec<StorageFormatSupport>,
 }
@@ -127,6 +131,8 @@ impl GpuCapabilities {
             max_workgroup_storage_bytes: 0,
             max_storage_buffer_binding_size: 0,
             max_storage_buffers_per_stage: 0,
+            max_storage_textures_per_stage: 0,
+            max_uniform_buffers_per_stage: 0,
             storage_formats: Vec::new(),
         }
     }
@@ -171,6 +177,8 @@ impl GpuCapabilities {
             max_workgroup_storage_bytes: limits.max_compute_workgroup_storage_size,
             max_storage_buffer_binding_size: limits.max_storage_buffer_binding_size,
             max_storage_buffers_per_stage: limits.max_storage_buffers_per_shader_stage,
+            max_storage_textures_per_stage: limits.max_storage_textures_per_shader_stage,
+            max_uniform_buffers_per_stage: limits.max_uniform_buffers_per_shader_stage,
             storage_formats: if compute { storage_formats } else { Vec::new() },
         }
     }
@@ -302,7 +310,7 @@ fn update_capabilities(
         adapter.as_deref(),
         info.as_deref(),
     ));
-    publish_storage_buffer_limit(caps.max_storage_buffers_per_stage);
+    publish_stage_limits(&caps);
 }
 
 /// Aplica a [`ComputeFallback`] quando as capacidades mudam.
@@ -358,7 +366,7 @@ pub(crate) fn finish(app: &mut App) {
         )
     });
     if let Some(caps) = caps {
-        publish_storage_buffer_limit(caps.max_storage_buffers_per_stage);
+        publish_stage_limits(&caps);
         app.insert_resource(caps);
     }
 }
@@ -367,32 +375,112 @@ pub(crate) fn finish(app: &mut App) {
 /// mínimo garantido). Partilhado entre `#[storage]`, instâncias, globals e os buffers do próprio
 /// Bevy (luzes clusterizadas, `mesh[]`, OIT) no mesmo estágio.
 pub const WEBGPU_MAX_STORAGE_BUFFERS_PER_STAGE: u32 = 8;
+/// Limite do WebGPU para storage textures por estágio (`maxStorageTexturesPerShaderStage`).
+pub const WEBGPU_MAX_STORAGE_TEXTURES_PER_STAGE: u32 = 4;
+/// Limite do WebGPU para uniform buffers por estágio (`maxUniformBuffersPerShaderStage`).
+pub const WEBGPU_MAX_UNIFORM_BUFFERS_PER_STAGE: u32 = 12;
 
-static DEVICE_STORAGE_LIMIT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-static OVERRIDE_STORAGE_LIMIT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-
-fn publish_storage_buffer_limit(limit: u32) {
-    DEVICE_STORAGE_LIMIT.store(limit, std::sync::atomic::Ordering::Relaxed);
+/// Recurso contado por estágio contra um limite do device (R5, prism-aov.28 e prism-aov.38).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum StageResource {
+    /// Storage buffers (`max_storage_buffers_per_shader_stage`).
+    StorageBuffers,
+    /// Storage textures (`max_storage_textures_per_shader_stage`).
+    StorageTextures,
+    /// Uniform buffers (`max_uniform_buffers_per_shader_stage`).
+    UniformBuffers,
 }
 
-/// Limite de storage buffers por estágio usado nas validações do Prism (kernels e o
-/// `specialize` dos surface materials, R5): o do device (`max_storage_buffers_per_shader_stage`)
-/// ou o de [`set_storage_buffer_limit_override`]. `None` antes de haver device.
+impl StageResource {
+    /// Os três recursos.
+    pub const ALL: [Self; 3] = [
+        Self::StorageBuffers,
+        Self::StorageTextures,
+        Self::UniformBuffers,
+    ];
+
+    fn index(self) -> usize {
+        match self {
+            Self::StorageBuffers => 0,
+            Self::StorageTextures => 1,
+            Self::UniformBuffers => 2,
+        }
+    }
+
+    /// Nome no plural ("storage buffers").
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::StorageBuffers => "storage buffers",
+            Self::StorageTextures => "storage textures",
+            Self::UniformBuffers => "uniform buffers",
+        }
+    }
+
+    /// O mínimo garantido pelo WebGPU.
+    pub fn webgpu_limit(self) -> u32 {
+        match self {
+            Self::StorageBuffers => WEBGPU_MAX_STORAGE_BUFFERS_PER_STAGE,
+            Self::StorageTextures => WEBGPU_MAX_STORAGE_TEXTURES_PER_STAGE,
+            Self::UniformBuffers => WEBGPU_MAX_UNIFORM_BUFFERS_PER_STAGE,
+        }
+    }
+
+    fn help(self) -> &'static str {
+        match self {
+            Self::StorageBuffers => {
+                "junte buffers (um `GpuBuffer` de struct no lugar de vários), troque um \
+                 `#[storage]` por `#[texture]`/`#[param]`, ou use menos globals"
+            }
+            Self::StorageTextures => {
+                "junte as imagens numa textura maior (ou 3D), ou leia com `#[texture]` \
+                 (amostrável) em vez de `#[storage_texture]`"
+            }
+            Self::UniformBuffers => {
+                "junte os uniforms num só `#[uniform]` de struct (os `#[param]` de um material já \
+                 são um só)"
+            }
+        }
+    }
+}
+
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+
+static DEVICE_LIMITS: [AtomicU32; 3] = [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)];
+static OVERRIDE_LIMITS: [AtomicU32; 3] = [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)];
+
+fn publish_stage_limits(caps: &GpuCapabilities) {
+    DEVICE_LIMITS[0].store(caps.max_storage_buffers_per_stage, Relaxed);
+    DEVICE_LIMITS[1].store(caps.max_storage_textures_per_stage, Relaxed);
+    DEVICE_LIMITS[2].store(caps.max_uniform_buffers_per_stage, Relaxed);
+}
+
+/// Limite por estágio de `kind` usado nas validações do Prism (kernels e o `specialize` dos
+/// surface materials): o do device ou o de [`set_stage_limit_override`]. `None` antes de haver
+/// device.
 ///
 /// É global ao processo (o `specialize` de um material não tem acesso ao `World`).
-pub fn storage_buffer_limit() -> Option<u32> {
-    use std::sync::atomic::Ordering::Relaxed;
-    match OVERRIDE_STORAGE_LIMIT.load(Relaxed) {
-        0 => Some(DEVICE_STORAGE_LIMIT.load(Relaxed)).filter(|l| *l > 0),
+pub fn stage_limit(kind: StageResource) -> Option<u32> {
+    match OVERRIDE_LIMITS[kind.index()].load(Relaxed) {
+        0 => Some(DEVICE_LIMITS[kind.index()].load(Relaxed)).filter(|l| *l > 0),
         l => Some(l),
     }
 }
 
-/// Força o limite de [`storage_buffer_limit`] (por exemplo,
-/// [`WEBGPU_MAX_STORAGE_BUFFERS_PER_STAGE`] para validar no desktop o que vai rodar na web);
-/// `None` volta ao do device. Global ao processo.
+/// Força o limite de [`stage_limit`] para `kind` (por exemplo, o
+/// [`StageResource::webgpu_limit`], para validar no desktop o que vai rodar na web); `None` volta
+/// ao do device. Global ao processo.
+pub fn set_stage_limit_override(kind: StageResource, limit: Option<u32>) {
+    OVERRIDE_LIMITS[kind.index()].store(limit.unwrap_or(0), Relaxed);
+}
+
+/// [`stage_limit`] de storage buffers (R5).
+pub fn storage_buffer_limit() -> Option<u32> {
+    stage_limit(StageResource::StorageBuffers)
+}
+
+/// [`set_stage_limit_override`] de storage buffers.
 pub fn set_storage_buffer_limit_override(limit: Option<u32>) {
-    OVERRIDE_STORAGE_LIMIT.store(limit.unwrap_or(0), std::sync::atomic::Ordering::Relaxed);
+    set_stage_limit_override(StageResource::StorageBuffers, limit);
 }
 
 /// Mensagem de erro (com a lista) quando `bindings` (descrições, uma por storage buffer de
@@ -403,21 +491,35 @@ pub fn storage_buffer_limit_message(
     bindings: &[String],
     limit: u32,
 ) -> Option<String> {
+    stage_limit_message(owner, stage, StageResource::StorageBuffers, bindings, limit)
+}
+
+/// Mensagem de erro (com a lista) quando `bindings` (descrições, uma por recurso `kind` de
+/// `stage`) passam de `limit`. `owner` é o kernel ou material.
+pub fn stage_limit_message(
+    owner: &str,
+    stage: &str,
+    kind: StageResource,
+    bindings: &[String],
+    limit: u32,
+) -> Option<String> {
     if bindings.len() as u32 <= limit {
         return None;
     }
     let mut s = format!(
-        "{owner}: {} storage buffers no estágio {stage}, acima do limite ({limit} por estágio):",
-        bindings.len()
+        "{owner}: {} {} no estágio {stage}, acima do limite ({limit} por estágio):",
+        bindings.len(),
+        kind.label()
     );
     for b in bindings {
         s.push_str("\n  - ");
         s.push_str(b);
     }
     s.push_str(&format!(
-        "\n  = help: junte buffers (um `GpuBuffer` de struct no lugar de vários), troque um \
-         `#[storage]` por `#[texture]`/`#[param]`, ou use menos globals; o WebGPU garante só \
-         {WEBGPU_MAX_STORAGE_BUFFERS_PER_STAGE} por estágio"
+        "\n  = help: {}; o WebGPU garante só {} {} por estágio",
+        kind.help(),
+        kind.webgpu_limit(),
+        kind.label()
     ));
     Some(s)
 }

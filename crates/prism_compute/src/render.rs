@@ -107,6 +107,7 @@ pub(crate) fn build_render_app(
         .init_resource::<ExtractedSystemSchedule>()
         .init_resource::<PrismRenderFrame>()
         .init_resource::<PrepWarnings>()
+        .init_resource::<crate::views::PrismViewSlots>()
         .init_resource::<ExtractedErased>()
         .init_gpu_resource::<GpuTimer>()
         .init_gpu_resource::<crate::dynamic::DynamicPipelines>()
@@ -123,6 +124,11 @@ pub(crate) fn build_render_app(
                 .run_if(render_compute_active),
         )
         .add_systems(ExtractSchedule, extract_no_view_jobs)
+        // v0.3.2: slots de view do frame (depois de o Bevy criar as views de sombra).
+        .add_systems(
+            Render,
+            crate::views::prepare_view_slots.in_set(RenderSystems::PrepareViews),
+        )
         .add_systems(
             ExtractSchedule,
             (
@@ -310,6 +316,8 @@ pub(crate) fn prepare_unused(
 
 struct ExtractedJob {
     entity: Entity,
+    /// `RunInShadowViews` (v0.3.2).
+    shadow_views: bool,
     stage: GpuStage,
     rank: u32,
     batch: u32,
@@ -333,6 +341,7 @@ type JobQuery<'a, K> = (
     Option<&'a PipelinePolicy>,
     Option<&'a RunOnceGen>,
     Has<RunOnce>,
+    Has<crate::views::RunInShadowViews>,
 );
 
 fn extract_jobs<K: Kernel>(
@@ -361,7 +370,8 @@ fn extract_jobs<K: Kernel>(
         // O ledger guarda as gerações de `RunOnce` já executadas (u64 globais e únicos; cresce
         // uma entrada por execução, o que é desprezível).
         let fb = feedback.lock();
-        for (entity, k, dispatch, plan, sched, runs, policy, gen_, run_once) in &jobs {
+        for (entity, k, dispatch, plan, sched, runs, policy, gen_, run_once, shadow_views) in &jobs
+        {
             if !plan.valid || !sched.scheduled {
                 continue;
             }
@@ -370,6 +380,7 @@ fn extract_jobs<K: Kernel>(
             };
             out.push(ExtractedJob {
                 entity,
+                shadow_views,
                 stage: sched.stage,
                 rank: sched.rank,
                 batch: sched.batch,
@@ -405,7 +416,7 @@ fn extract_jobs<K: Kernel>(
 }
 
 #[derive(Resource, Default)]
-struct ExtractedSystemSchedule(Vec<Option<(GpuStage, u32, u32, String)>>);
+struct ExtractedSystemSchedule(Vec<Option<crate::graph::PlannedSystem>>);
 
 fn extract_system_schedule(
     schedule: Extract<Option<Res<RenderSystemSchedule>>>,
@@ -531,6 +542,8 @@ pub(crate) struct PreparedDispatch {
     /// Recursos duplos do dispatch (bit `i` da máscara = paridade de `states[i]`).
     states: Arc<[SwapState]>,
     view_groups: Option<ViewGroups>,
+    /// Também nas views de sombra (`RunInShadowViews`, v0.3.2).
+    shadow_views: bool,
     size: DispatchSize,
     auto_swap: bool,
     swaps_before: Arc<[SwapState]>,
@@ -560,6 +573,8 @@ pub(crate) struct PreparedNode {
     batch: u32,
     name: String,
     kind: PreparedKind,
+    /// Sistema de render que roda também nas views auxiliares de sombra (v0.3.2).
+    shadow_views: bool,
 }
 
 /// Nós do frame, por estágio, na ordem do grafo.
@@ -628,6 +643,7 @@ impl PreparedJobs {
                 batch,
                 name: name.to_string(),
                 kind: PreparedKind::Dispatch(d),
+                shadow_views: false,
             });
         }
     }
@@ -655,7 +671,7 @@ fn prepare_render_systems(
     mut prepared: ResMut<PreparedJobs>,
 ) {
     for (i, s) in schedule.0.iter().enumerate() {
-        let Some((stage, rank, batch, name)) = s else {
+        let Some((stage, rank, batch, name, shadow_views)) = s else {
             continue;
         };
         if i >= ids.0.len() {
@@ -666,6 +682,7 @@ fn prepare_render_systems(
             batch: *batch,
             name: name.clone(),
             kind: PreparedKind::System(i),
+            shadow_views: *shadow_views,
         });
     }
 }
@@ -809,6 +826,7 @@ pub(crate) fn prepare_dispatch(
         bind_groups: bind_groups.into(),
         states: states.into(),
         view_groups,
+        shadow_views: false,
         size,
         auto_swap: step.auto_swap,
         swaps_before: step.swaps_before.clone().into(),
@@ -835,6 +853,7 @@ fn prepare_jobs<K: Kernel>(
     images: Res<RenderAssets<GpuImage>>,
     views: Query<ViewQueryItem>,
     view_uniforms: Res<ViewUniforms>,
+    slots: Res<crate::views::PrismViewSlots>,
     mut prepared: ResMut<PreparedJobs>,
     feedback: Res<JobFeedback>,
     frame: Res<PrismRenderFrame>,
@@ -853,6 +872,7 @@ fn prepare_jobs<K: Kernel>(
             &device,
             &views,
             &view_uniforms,
+            &slots,
             &mut warned.0,
         ))
     });
@@ -869,7 +889,8 @@ fn prepare_jobs<K: Kernel>(
         let count = job.runs.count(&feedback.lock());
         let (status, d) = prepare_dispatch(core, &job.step, &mut env, view_groups.clone());
         statuses.push((job.entity, status));
-        let Some(d) = d else { continue };
+        let Some(mut d) = d else { continue };
+        d.shadow_views = job.shadow_views;
         if count == 0 {
             continue;
         }
@@ -949,6 +970,7 @@ fn prepare_view_groups(
     device: &RenderDevice,
     views: &Query<ViewQueryItem>,
     view_uniforms: &ViewUniforms,
+    slots: &crate::views::PrismViewSlots,
     warned: &mut HashSet<String>,
 ) -> Vec<(Entity, BindGroup, Option<u32>)> {
     let Some(layout_desc) = core.view_layout.clone() else {
@@ -1000,6 +1022,18 @@ fn prepare_view_groups(
                     }
                     key.push(ResourceKey::View(view.id()));
                     view.into_binding()
+                }
+                ViewResource::Info => {
+                    // Só views com slot (câmeras sem `NoPrismViewJobs` e as sombras).
+                    let Some(slot) = slots.slot(entity) else {
+                        continue 'views;
+                    };
+                    let Some((binding, buffer)) = slots.info_binding(slot) else {
+                        continue 'views;
+                    };
+                    key.push(ResourceKey::Buffer(buffer.id()));
+                    key.push(ResourceKey::Uniform(slot as usize));
+                    binding
                 }
             };
             entries.push(BindGroupEntry {
@@ -1322,6 +1356,7 @@ fn exec_stage_inner<const S: usize>(world: &mut World) {
         Some(p) if !p.stages[S].is_empty() => p.segments(S),
         _ => return,
     };
+    let before_prepass = GpuStage::ALL[S] == GpuStage::BeforePrepass;
     let (view, run) = if GpuStage::ALL[S].is_per_view() {
         let view = world.get_resource::<CurrentView>().map(|v| v.0);
         if view.is_some_and(|v| world.get::<NoPrismViewJobs>(v).is_some()) {
@@ -1343,18 +1378,47 @@ fn exec_stage_inner<const S: usize>(world: &mut World) {
             },
         )
     };
-    // Sem view, os nós `#[view]` não acham bind group e são pulados.
-    let batch_view = view.filter(|_| run.per_camera);
+    // Views dos nós `#[view]` nesta execução (v0.3.2): numa câmera, ela; com
+    // `RunInShadowViews`, também as cascatas direcionais dela (só no `BeforePrepass`). Numa view
+    // auxiliar de sombra (pontual/spot), só os nós com `RunInShadowViews`, com a própria view.
+    let views = if !run.per_camera {
+        BatchViews {
+            camera: None,
+            shadows: view
+                .filter(|_| before_prepass)
+                .into_iter()
+                .collect::<Vec<_>>()
+                .into(),
+        }
+    } else {
+        let shadows: Arc<[Entity]> = match (view, before_prepass) {
+            (Some(v), true) => world
+                .get_resource::<crate::views::PrismViewSlots>()
+                .map(|s| s.cascades_of(v).into())
+                .unwrap_or_else(|| Arc::from([])),
+            _ => Arc::from([]),
+        };
+        BatchViews {
+            camera: view,
+            shadows,
+        }
+    };
+    let aux_systems = !run.per_camera && before_prepass;
     for seg in segments {
         match seg {
             Segment::Batch(a, b) => {
-                if let Err(e) =
-                    world.run_system_cached_with(record_batch, (S, a, b, batch_view, run.globals))
+                if let Err(e) = world
+                    .run_system_cached_with(record_batch, (S, a, b, views.clone(), run.globals))
                 {
                     warn!("prism: executor do estágio {}: {e}", STAGE_LABELS[S]);
                 }
             }
-            Segment::System(..) if !run.per_camera => {}
+            Segment::System(node, _)
+                if !run.per_camera
+                    && !(aux_systems
+                        && world
+                            .get_resource::<PreparedJobs>()
+                            .is_some_and(|p| p.stages[S][node].shadow_views)) => {}
             Segment::System(node, sys) => {
                 let Some(id) = world
                     .get_resource::<RenderSystemIds>()
@@ -1399,14 +1463,23 @@ fn stamp(
     }
 }
 
-/// `(estágio, início, fim, view, nós globais rodam)`.
-type BatchInput = (usize, usize, usize, Option<Entity>, bool);
+/// Views dos nós `#[view]` de uma execução (ver `exec_stage_inner`).
+#[derive(Clone)]
+struct BatchViews {
+    /// A câmera (todos os nós `#[view]`).
+    camera: Option<Entity>,
+    /// Views de sombra (só os nós com `RunInShadowViews`).
+    shadows: Arc<[Entity]>,
+}
+
+/// `(estágio, início, fim, views, nós globais rodam)`.
+type BatchInput = (usize, usize, usize, BatchViews, bool);
 
 /// Grava os dispatches `a..b` do estágio num compute pass (ou um pass por dispatch, com os
 /// timings ligados). A combinação de paridades de cada dispatch é lida aqui, na hora de gravar,
 /// e as trocas (`.swap()`, auto-swap) são aplicadas na ordem de gravação.
 fn record_batch(
-    In((stage, a, b, view, globals)): In<BatchInput>,
+    In((stage, a, b, views, globals)): In<BatchInput>,
     mut ctx: RenderContext,
     jobs: Res<PreparedJobs>,
     cache: Res<PipelineCache>,
@@ -1423,15 +1496,26 @@ fn record_batch(
         let Some(pipeline) = cache.get_compute_pipeline(d.pipeline) else {
             continue;
         };
-        let vg = match &d.view_groups {
+        let vg: Vec<(&BindGroup, Option<u32>)> = match &d.view_groups {
             None if !globals => continue,
-            None => None,
+            None => Vec::new(),
             Some(groups) => {
-                let Some(v) = view else { continue };
-                match groups.iter().find(|(e, ..)| *e == v) {
-                    Some((_, bg, off)) => Some((bg, *off)),
-                    None => continue,
+                let shadows: &[Entity] = if d.shadow_views { &views.shadows } else { &[] };
+                let list: Vec<_> = views
+                    .camera
+                    .iter()
+                    .chain(shadows)
+                    .filter_map(|v| {
+                        groups
+                            .iter()
+                            .find(|(e, ..)| e == v)
+                            .map(|(_, bg, off)| (bg, *off))
+                    })
+                    .collect();
+                if list.is_empty() {
+                    continue;
                 }
+                list
             }
         };
         runnable.push((node, d, pipeline, vg));
@@ -1476,15 +1560,22 @@ fn record_batch(
             pass.set_pipeline(pipeline);
             let bg = &d.bind_groups[d.mask().min(d.bind_groups.len() - 1)];
             pass.set_bind_group(0, bg, &[]);
-            if let Some((bg, off)) = vg {
+            let dispatch = |pass: &mut prism_bevy_compat::render::render_resource::ComputePass<
+                '_,
+            >| match &d.size {
+                DispatchSize::Direct(w) => pass.dispatch_workgroups(w.x, w.y, w.z),
+                DispatchSize::Indirect(buf, off) => pass.dispatch_workgroups_indirect(buf, *off),
+            };
+            if vg.is_empty() {
+                dispatch(&mut pass);
+            }
+            // Uma vez por view (a câmera e, com `RunInShadowViews`, as sombras).
+            for (bg, off) in vg {
                 match off {
                     Some(o) => pass.set_bind_group(1, *bg, &[*o]),
                     None => pass.set_bind_group(1, *bg, &[]),
                 }
-            }
-            match &d.size {
-                DispatchSize::Direct(w) => pass.dispatch_workgroups(w.x, w.y, w.z),
-                DispatchSize::Indirect(buf, off) => pass.dispatch_workgroups_indirect(buf, *off),
+                dispatch(&mut pass);
             }
             pass.pop_debug_group();
             if d.auto_swap {
@@ -1557,6 +1648,7 @@ mod tests {
             batch,
             name: String::new(),
             kind,
+            shadow_views: false,
         };
         p.stages[0] = vec![
             mk(0, 0, PreparedKind::System(7)),

@@ -49,16 +49,19 @@ pub enum TemplatePass {
     InstancedVertex,
     /// Fragment do caminho instanciado.
     InstancedFragment,
+    /// Fragment do prepass e das sombras do caminho instanciado (v0.3.2).
+    InstancedPrepass,
 }
 
 impl TemplatePass {
-    /// Os cinco shaders gerados.
-    pub const ALL: [Self; 5] = [
+    /// Os seis shaders gerados.
+    pub const ALL: [Self; 6] = [
         Self::Vertex,
         Self::Fragment,
         Self::Prepass,
         Self::InstancedVertex,
         Self::InstancedFragment,
+        Self::InstancedPrepass,
     ];
 
     fn suffix(self) -> &'static str {
@@ -68,6 +71,7 @@ impl TemplatePass {
             Self::Prepass => "prepass",
             Self::InstancedVertex => "instanced_vertex",
             Self::InstancedFragment => "instanced_fragment",
+            Self::InstancedPrepass => "instanced_prepass",
         }
     }
 
@@ -75,13 +79,16 @@ impl TemplatePass {
         match self {
             Self::Vertex | Self::InstancedVertex => templates::VERTEX,
             Self::Fragment | Self::InstancedFragment => templates::FRAGMENT,
-            Self::Prepass => templates::PREPASS,
+            Self::Prepass | Self::InstancedPrepass => templates::PREPASS,
         }
     }
 
     /// Shader do caminho instanciado?
     pub fn instanced(self) -> bool {
-        matches!(self, Self::InstancedVertex | Self::InstancedFragment)
+        matches!(
+            self,
+            Self::InstancedVertex | Self::InstancedFragment | Self::InstancedPrepass
+        )
     }
 }
 
@@ -207,6 +214,8 @@ pub struct GeneratedTemplates {
     pub instanced_vertex: String,
     /// `prism_gen/<nome>_instanced_fragment.wesl`.
     pub instanced_fragment: String,
+    /// `prism_gen/<nome>_instanced_prepass.wesl`.
+    pub instanced_prepass: String,
 }
 
 impl GeneratedTemplates {
@@ -218,6 +227,7 @@ impl GeneratedTemplates {
             TemplatePass::Prepass => &self.prepass,
             TemplatePass::InstancedVertex => &self.instanced_vertex,
             TemplatePass::InstancedFragment => &self.instanced_fragment,
+            TemplatePass::InstancedPrepass => &self.instanced_prepass,
         }
     }
 }
@@ -420,6 +430,7 @@ pub fn generate(spec: &SurfaceTemplateSpec) -> Result<GeneratedTemplates, Codege
         prepass: fill(TemplatePass::Prepass.template(), &plain)?,
         instanced_vertex: fill(TemplatePass::InstancedVertex.template(), &inst)?,
         instanced_fragment: fill(TemplatePass::InstancedFragment.template(), &inst)?,
+        instanced_prepass: fill(TemplatePass::InstancedPrepass.template(), &inst)?,
     })
 }
 
@@ -436,6 +447,8 @@ pub struct SurfaceShaders {
     pub instanced_vertex: Handle<Shader>,
     /// Fragment do caminho instanciado.
     pub instanced_fragment: Handle<Shader>,
+    /// Fragment do prepass/sombras do caminho instanciado.
+    pub instanced_prepass: Handle<Shader>,
 }
 
 impl SurfaceShaders {
@@ -447,6 +460,7 @@ impl SurfaceShaders {
             prepass: template_handle(name, TemplatePass::Prepass),
             instanced_vertex: template_handle(name, TemplatePass::InstancedVertex),
             instanced_fragment: template_handle(name, TemplatePass::InstancedFragment),
+            instanced_prepass: template_handle(name, TemplatePass::InstancedPrepass),
         }
     }
 }
@@ -586,7 +600,7 @@ mod tests {
         assert!(t.vertex.contains("out.v_id = vary.id;"));
         assert!(t.fragment.contains("fn fragment(pin: PrismVertexOutput,"));
         assert!(t.fragment.contains("vary.h = pin.v_h;"));
-        assert!(t.prepass.contains("flags), vary);"));
+        assert!(t.prepass.contains("::surface(sin, vary);"));
         // Varyings sem hook é erro.
         let mut bad = spec.clone();
         bad.vertex_hook = false;

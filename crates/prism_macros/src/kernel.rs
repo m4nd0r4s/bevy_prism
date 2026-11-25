@@ -238,6 +238,7 @@ fn parse_field(attr: &Attribute) -> syn::Result<Option<FieldKind>> {
                 ("view", "uniform") => view = "Uniform",
                 ("view", "depth") => view = "Depth",
                 ("view", "normal") => view = "Normal",
+                ("view", "info") => view = "Info",
                 _ => {
                     return Err(m.error(format!(
                         "Kernel: argumento desconhecido em #[{name}(..)] (veja a documentação de \

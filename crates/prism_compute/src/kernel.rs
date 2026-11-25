@@ -46,6 +46,7 @@ pub const VIEW_BIND_GROUP: u32 = 1;
 /// | `#[view]` ou `#[view(uniform)]` | `var<uniform> nome: View;` (`bevy_render::view::View`) |
 /// | `#[view(depth)]` | `var nome: texture_depth_2d;` (depth do prepass; `DepthPrepass` + `Msaa::Off`) |
 /// | `#[view(normal)]` | `var nome: texture_2d<f32>;` (normais do prepass; `NormalPrepass` + `Msaa::Off`) |
+/// | `#[view(info)]` | `var<uniform> nome: PrismViewInfo;` (slot da view no frame, tipo, câmera dona; ver [`PrismViewSlots`](crate::PrismViewSlots)) |
 ///
 /// Um kernel com `#[view]` tem escopo por câmera: sem `GpuStage`, vai para `BeforePrepass`
 /// (ou `AfterPrepass` se usa depth/normal). Numa câmera sem a textura pedida o job não roda.
@@ -61,6 +62,10 @@ pub enum ViewResource {
     Depth,
     /// Normais do prepass (`texture_2d<f32>`).
     Normal,
+    /// `PrismViewInfo` (v0.3.2): o slot da view no frame, o tipo (câmera ou sombra), o slot e a
+    /// posição da câmera dona. Para escrever resultados por view (um buffer de culling por
+    /// câmera e por cascata de sombra).
+    Info,
 }
 
 /// Tipo de recurso de um binding de kernel.
@@ -248,8 +253,13 @@ impl KernelBinding {
             rust_location,
         );
         b.group = VIEW_BIND_GROUP;
-        if resource == ViewResource::Uniform {
-            b.wgsl_type = "View".into();
+        match resource {
+            ViewResource::Uniform => b.wgsl_type = "View".into(),
+            ViewResource::Info => {
+                b.wgsl_type = "PrismViewInfo".into();
+                b.size = Some(crate::views::VIEW_INFO_SIZE);
+            }
+            _ => {}
         }
         b
     }
@@ -347,6 +357,9 @@ impl KernelBinding {
             KernelBindingKind::View(ViewResource::Normal) => {
                 format!("{head} var {n}: texture_2d<f32>;")
             }
+            KernelBindingKind::View(ViewResource::Info) => {
+                format!("{head} var<uniform> {n}: PrismViewInfo;")
+            }
         }
     }
 
@@ -383,6 +396,9 @@ impl KernelBinding {
             KernelBindingKind::View(ViewResource::Normal) => {
                 texture_2d(TextureSampleType::Float { filterable: true })
             }
+            KernelBindingKind::View(ViewResource::Info) => {
+                uniform_buffer_sized(false, NonZeroU64::new(crate::views::VIEW_INFO_SIZE))
+            }
         };
         builder.build(self.binding, ShaderStages::COMPUTE)
     }
@@ -413,7 +429,7 @@ impl KernelBinding {
                 ExpectedBinding::new(self.name, ExpectedKind::Texture)
             }
             KernelBindingKind::Sampler => ExpectedBinding::new(self.name, ExpectedKind::Sampler),
-            KernelBindingKind::View(ViewResource::Uniform) => {
+            KernelBindingKind::View(ViewResource::Uniform | ViewResource::Info) => {
                 ExpectedBinding::new(self.name, ExpectedKind::Uniform)
             }
             KernelBindingKind::View(_) => ExpectedBinding::new(self.name, ExpectedKind::Texture),
@@ -729,6 +745,13 @@ pub fn generate_module_source(name: &str, bindings: &[KernelBinding]) -> String 
         s.push('\n');
     }
     s.push('\n');
+    if bindings
+        .iter()
+        .any(|b| b.kind == KernelBindingKind::View(ViewResource::Info))
+    {
+        s.push_str(crate::views::VIEW_INFO_WGSL);
+        s.push('\n');
+    }
     for d in inline {
         s.push_str(&d.source);
         s.push('\n');
@@ -803,6 +826,26 @@ pub fn validate_kernel(
     })
 }
 
+/// Descrição de um binding de kernel para as mensagens de limite.
+fn describe_binding(b: &KernelBinding, default_ty: &str) -> String {
+    format!(
+        "@group({}) @binding({}) `{}`: {}{}",
+        b.group,
+        b.binding,
+        b.name,
+        if b.rust_type.is_empty() {
+            default_ty
+        } else {
+            b.rust_type
+        },
+        if b.rust_location.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", b.rust_location)
+        }
+    )
+}
+
 /// R5: os storage buffers do kernel (no estágio compute, todos os grupos, inclusive globals)
 /// cabem em `limit` (`max_storage_buffers_per_shader_stage`)? O erro lista os bindings.
 pub fn check_storage_buffer_limit(
@@ -810,37 +853,71 @@ pub fn check_storage_buffer_limit(
     bindings: &[KernelBinding],
     limit: u32,
 ) -> Result<(), ShaderDiagnostic> {
-    let storage: Vec<String> = bindings
+    check_stage_limit(
+        kernel_name,
+        bindings,
+        prism_gpu::capabilities::StageResource::StorageBuffers,
+        limit,
+    )
+}
+
+/// Os bindings do kernel que contam contra o limite `kind` no estágio compute.
+fn bindings_of_kind(
+    bindings: &[KernelBinding],
+    kind: prism_gpu::capabilities::StageResource,
+) -> Vec<String> {
+    use prism_gpu::capabilities::StageResource;
+    bindings
         .iter()
-        .filter(|b| matches!(b.kind, KernelBindingKind::Storage { .. }))
-        .map(|b| {
-            format!(
-                "@group({}) @binding({}) `{}`: {}{}",
-                b.group,
-                b.binding,
-                b.name,
-                if b.rust_type.is_empty() {
-                    "storage"
-                } else {
-                    b.rust_type
-                },
-                if b.rust_location.is_empty() {
-                    String::new()
-                } else {
-                    format!(" ({})", b.rust_location)
-                }
-            )
+        .filter_map(|b| match (kind, &b.kind) {
+            (StageResource::StorageBuffers, KernelBindingKind::Storage { .. }) => {
+                Some(describe_binding(b, "storage"))
+            }
+            (StageResource::StorageTextures, KernelBindingKind::StorageTexture { .. }) => {
+                Some(describe_binding(b, "storage texture"))
+            }
+            (
+                StageResource::UniformBuffers,
+                KernelBindingKind::Uniform
+                | KernelBindingKind::View(ViewResource::Uniform | ViewResource::Info),
+            ) => Some(describe_binding(b, "uniform")),
+            _ => None,
         })
-        .collect();
-    match prism_gpu::capabilities::storage_buffer_limit_message(
+        .collect()
+}
+
+/// R5 (prism-aov.38): os recursos `kind` do kernel cabem em `limit` no estágio compute? O erro
+/// lista os bindings.
+pub fn check_stage_limit(
+    kernel_name: &str,
+    bindings: &[KernelBinding],
+    kind: prism_gpu::capabilities::StageResource,
+    limit: u32,
+) -> Result<(), ShaderDiagnostic> {
+    match prism_gpu::capabilities::stage_limit_message(
         &format!("kernel `{kernel_name}`"),
         "compute",
-        &storage,
+        kind,
+        &bindings_of_kind(bindings, kind),
         limit,
     ) {
         None => Ok(()),
         Some(msg) => Err(ShaderDiagnostic::error(msg).with_code(BINDING_MISMATCH)),
     }
+}
+
+/// R5: os três limites por estágio (storage buffers, storage textures e uniform buffers) com os
+/// limites atuais do device ([`prism_gpu::capabilities::stage_limit`]).
+pub fn check_stage_limits(
+    kernel_name: &str,
+    bindings: &[KernelBinding],
+) -> Result<(), ShaderDiagnostic> {
+    for kind in prism_gpu::capabilities::StageResource::ALL {
+        if let Some(limit) = prism_gpu::capabilities::stage_limit(kind) {
+            check_stage_limit(kernel_name, bindings, kind, limit)?;
+        }
+    }
+    Ok(())
 }
 
 /// O entry point `entry_point` existe e é `@compute` (erro com "você quis dizer").

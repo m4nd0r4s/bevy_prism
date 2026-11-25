@@ -129,3 +129,63 @@ fn kernel_over_the_limit_fails_with_the_list(gpu: &mut GpuTestContext) {
     assert!(msg.contains("acima do limite (8 por estágio)"), "{msg}");
     assert!(msg.contains("`a0`") && msg.contains("`out`"), "{msg}");
 }
+
+/// prism-aov.38: storage textures e uniform buffers também contam (na CPU, sem device).
+#[test]
+fn kernel_limits_count_storage_textures_and_uniforms() {
+    use prism_compute::{Access, KernelBinding, ViewResource, check_stage_limit};
+    use prism_gpu::capabilities::{
+        StageResource, WEBGPU_MAX_STORAGE_TEXTURES_PER_STAGE, WEBGPU_MAX_UNIFORM_BUFFERS_PER_STAGE,
+    };
+    const TEX: [&str; 5] = ["t0", "t1", "t2", "t3", "t4"];
+    let textures: Vec<KernelBinding> = TEX
+        .iter()
+        .enumerate()
+        .map(|(i, n)| {
+            KernelBinding::storage_texture(n, i as u32, Access::Write, "rgba8unorm", false, "", "")
+        })
+        .collect();
+    let e = check_stage_limit(
+        "tex",
+        &textures,
+        StageResource::StorageTextures,
+        WEBGPU_MAX_STORAGE_TEXTURES_PER_STAGE,
+    )
+    .unwrap_err();
+    let msg = e.to_string();
+    println!("{msg}");
+    assert!(
+        msg.contains("5 storage textures no estágio compute"),
+        "{msg}"
+    );
+    assert!(msg.contains("`t4`"), "{msg}");
+    // Os storage buffers não contam as texturas.
+    assert!(check_stage_limit("tex", &textures, StageResource::StorageBuffers, 0).is_ok());
+
+    const UNI: [&str; 13] = [
+        "u0", "u1", "u2", "u3", "u4", "u5", "u6", "u7", "u8", "u9", "u10", "u11", "u12",
+    ];
+    let mut uniforms: Vec<KernelBinding> = UNI[..12]
+        .iter()
+        .enumerate()
+        .map(|(i, n)| KernelBinding::uniform::<u32>(n, i as u32, "u32", ""))
+        .collect();
+    let limit = WEBGPU_MAX_UNIFORM_BUFFERS_PER_STAGE;
+    assert!(check_stage_limit("uni", &uniforms, StageResource::UniformBuffers, limit).is_ok());
+    // `#[view]` (a view uniform) é o 13º.
+    uniforms.push(KernelBinding::view(
+        UNI[12],
+        0,
+        ViewResource::Uniform,
+        "ViewBinding",
+        "",
+    ));
+    let e = check_stage_limit("uni", &uniforms, StageResource::UniformBuffers, limit).unwrap_err();
+    let msg = e.to_string();
+    println!("{msg}");
+    assert!(
+        msg.contains("13 uniform buffers no estágio compute"),
+        "{msg}"
+    );
+    assert!(msg.contains("`u12`"), "{msg}");
+}

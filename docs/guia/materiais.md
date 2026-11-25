@@ -197,7 +197,7 @@ O recurso `Weather` é a fonte: mude-o num sistema comum (`ResMut<Weather>`) e m
 
 **Uma storage texture lida pelo material.** `#[storage_texture(read, format = "rgba16float")] field: GpuTexture` liga uma textura escrita por kernels como `texture_storage_2d<rgba16float, read>` (`dim = "3d"` para 3D). Sem sampler: leia com `textureLoad(material::field, texel)`. Como o `#[storage(read)]`, o material vira consumidor no grafo e o kernel que escreve roda antes, no mesmo frame. O formato precisa de suporte a storage só leitura no device (`GpuCapabilities::storage_formats`). Para amostrar com filtro, use `#[texture]` sobre a mesma `GpuTexture`.
 
-**Limite de storage buffers por estágio.** `#[storage]`, `#[instance]` e cada global ocupam um storage buffer no vertex e no fragment, junto com os do Bevy (no main pass, 4 no fragment: luzes clusterizadas e `mesh[]`). No WebGPU o limite é 8 por estágio, então sobram ≈ 4 para o material. Acima do limite do device, o pipeline falha com a lista dos bindings no log (`error[prism::binding]`); para validar no desktop o que vai rodar na web, chame `prism_gpu::capabilities::set_storage_buffer_limit_override(Some(8))`. Kernels têm a mesma verificação.
+**Limites por estágio (storage buffers, storage textures, uniform buffers).** `#[storage]`, `#[instance]` e cada global ocupam um storage buffer no vertex e no fragment, junto com os do Bevy (no main pass, 4 no fragment: luzes clusterizadas e `mesh[]`; com OIT na câmera, 7). No WebGPU o limite é 8 por estágio, então sobram ≈ 4 para o material (≈ 1 com OIT). `#[storage_texture]` conta contra o limite de storage textures (4 no WebGPU) e os uniforms (os `#[param]` são um só, `params`) contra o de uniform buffers (12; o Bevy usa 4 no fragment do main pass). Acima do limite do device, o pipeline falha com a lista dos bindings no log (`error[prism::binding]`); para validar no desktop o que vai rodar na web, chame `prism_gpu::capabilities::set_stage_limit_override(StageResource::StorageBuffers, Some(8))` (ou `StorageTextures`/`UniformBuffers`). Kernels têm a mesma verificação.
 
 **Muitas instâncias: `GpuInstances` + `InstancedMaterial`.** Para desenhar N cópias de uma mesh com dados vindos da GPU:
 
@@ -223,16 +223,18 @@ fn vertex(in: VertexInput, v: ptr<function, Varyings>) -> VertexOut {
 
 O `world_from_local` é o da entidade, igual para todas as instâncias; é o `vertex()` que posiciona cada uma. O mesmo `surface()`/`vertex()` serve a uma mesh comum (`instance_index = 0`) e ao caminho instanciado (def `PRISM_GPU_INSTANCES`).
 
-**Limitações na v0.3** (prism-aov.22): o caminho instanciado é **só main pass**. As instâncias recebem luz e sombra com PBR completo, mas **não projetam sombra**, não entram no prepass, no deferred, no SSAO nem no TAA. Também não passam pelo frustum culling do Bevy: o culling é trabalho de um kernel.
+**Passes** (v0.3.2, prism-aov.22): as instâncias entram no main pass, no prepass (depth, normal, motion: SSAO e TAA as veem), no G-buffer (material deferred numa câmera deferred) e **projetam sombra** (cascatas direcionais e faces de luzes pontuais/spot), como uma mesh comum; `NotShadowCaster` na entidade desliga a sombra, e `#[material(prepass = false, shadows = false)]` tira o material desses passes. Os testes comparam N instâncias com N entidades comuns: 0/255 com sombras, com prepass + SSAO e no deferred. Elas não passam pelo frustum culling do Bevy: o culling é trabalho de um kernel.
+
+**Uma lista por view** (v0.3.2): com várias câmeras, ou para fazer o culling também nas sombras, use `GpuInstances::per_view(&visible, &counts, CAP)`. O Prism numera as views do frame (`PrismViewSlots`: câmeras, depois as cascatas de cada câmera, depois as faces de luzes pontuais/spot); a view de slot `s` desenha `counts[s]` instâncias a partir de `visible[s * CAP]`. O kernel de culling recebe o slot por `#[view(info)] info: ViewBinding` (`info.slot`, `info.kind`, `info.camera_slot`, `info.camera_position`) e escreve a lista daquele slot. Por padrão um job `#[view]` só roda nas câmeras; `RunInShadowViews` no job o faz rodar também em cada view de sombra, antes dos shadow passes. Sem culling por sombra, `.with_shadow_slots(ShadowSlots::Camera)` desenha nas cascatas a lista da câmera dona (só projeta sombra o que a câmera vê).
 
 **A grama, inteira** ([`grass.rs`](../../crates/bevy_prism/examples/grass.rs)):
 
 1. `SeedGrass` (`RunOnce`) gera 1M lâminas sobre o terreno.
-2. `CullReset` (`FrameStart`) zera o `instance_count`.
-3. `CullGrass` roda **por câmera** (`#[view] view: ViewBinding`, `GpuStage::BeforePrepass`). Testa cada lâmina contra os planos do frustum (`view.clip_from_world`) e rareia as distantes, alargando as que ficam. Calcula a rajada de vento com `weather` e compacta as visíveis com `atomicAdd(&args[1], 1u)`.
-4. `GpuInstances::indirect` + `InstancedMaterial<Grass>` desenham as visíveis. O `vertex()` curva cada lâmina, e o `surface()` dá a cor, a oclusão na raiz e a transmissão difusa (`features(subsurface)`).
+2. `CullReset` (`FrameStart`) zera as contagens por view.
+3. `CullGrass` roda **por view** (`#[view] view` + `#[view(info)] info`, `GpuStage::BeforePrepass`, `RunInShadowViews`): em cada câmera e em cada cascata da sombra. Testa cada lâmina contra os planos do frustum (`view.clip_from_world`; numa cascata, só os laterais) e rareia as distantes pela distância à câmera (`info.camera_position`; nas sombras, mais), alargando as que ficam. Calcula a rajada de vento com `weather` e compacta as visíveis na lista do slot com `atomicAdd(&counts[info.slot], 1u)`.
+4. `GpuInstances::per_view` + `InstancedMaterial<Grass>` desenham a lista de cada view. O `vertex()` curva cada lâmina, e o `surface()` dá a cor, a oclusão na raiz e a transmissão difusa (`features(subsurface)`). A grama projeta sombra nela mesma e no terreno, e recebe a das árvores.
 
-O material da grama declara `prepass = false, shadows = false` porque o caminho instanciado não usa esses passes. Assim o consumidor do material fica no `AfterPrepass`, depois do culling.
+Como o material entra nas sombras, o consumidor dele fica no `BeforePrepass`, no mesmo estágio do culling (o grafo põe o culling antes). Com `PRISM_GRASS_CAMERAS=2` o exemplo divide a tela em duas câmeras, cada uma com a própria lista.
 
 ## 10. Profundidade da cena: `bevy_prism::scene`
 
@@ -285,10 +287,12 @@ Com `PRISM_EXIT_AFTER`, cada exemplo verifica algo de verdade e imprime `PASS`/`
 | `module not found: package::materials::x` | O `.wesl` do usuário não foi achado. Procure `Path not found` no log; fora do `cargo run`, defina `BEVY_ASSET_ROOT`. |
 | `use of a reserved word` | O WGSL reserva muitas palavras (`patch`, `filter`, `target`, ...). Nomes de campo dos derives já são verificados em tempo de compilação; o erro restante vem de identificadores escritos no próprio `.wesl`. |
 | `error[prism::binding]: binding incompatível ...` ou `` `prism_generated::x` não declara `y` `` | O módulo do usuário declara à mão um binding diferente do gerado, importa `bevy_prism::globals::x` sem `globals(X)` ou usa um item que o material não tem. A mensagem aponta arquivo:linha; prefira `import prism_generated::<nome>;` a declarar bindings. |
-| `... storage buffers no estágio fragment, acima do limite` | Ver "Limite de storage buffers por estágio" (§9). |
+| `... storage buffers no estágio fragment, acima do limite` (ou storage textures, uniform buffers) | Ver "Limites por estágio" (§9). |
+| `` `x::params` é um `XParams`, que não tem o campo `y` `` | O módulo usa um campo que o struct gerado não tem (os `#[param]` em snake_case); a mensagem aponta arquivo:linha e sugere o nome. |
 | Material transmissivo preto ou escuro | Falta `ScreenSpaceTransmission` na câmera, ou `features(transmission)` no material. |
 | Depth fade sempre "fundo" | Falta `DepthPrepass`, há MSAA, ou o material não tem `prepass = false`. |
-| As instâncias do `GpuInstances` não projetam sombra | Limitação da v0.3 (prism-aov.22). |
+| As instâncias do `GpuInstances` não projetam sombra | `NotShadowCaster` na entidade, `shadows = false` no material, ou (com `per_view`) o job de culling sem `RunInShadowViews` e sem `ShadowSlots::Camera`. |
+| Com `per_view`, uma câmera não desenha nada | O buffer de instâncias não cabe tantos slots (`slots × CAP`; aviso no log), ou a câmera tem `NoPrismViewJobs` (sem slot). |
 | Aviso "material lê ... antes de ... escrever" | O kernel que escreve o `#[storage]` está num estágio depois do consumidor; mova-o para antes ou aceite o atraso de um frame. |
 
 ## Próximos passos

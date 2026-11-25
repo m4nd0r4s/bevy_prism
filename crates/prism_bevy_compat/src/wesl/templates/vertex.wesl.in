@@ -209,7 +209,7 @@ fn vertex(
 {{/VERTEX_HOOK}}
 }
 
-@if(VERTEX_OUTPUT_INSTANCE_INDEX)
+@if(VERTEX_OUTPUT_INSTANCE_INDEX && !(PREPASS_PIPELINE && PRISM_GPU_INSTANCES))
     out.instance_index = ii;
 @if(VISIBILITY_RANGE_DITHER)
     out.visibility_range_dither = mesh_functions::get_visibility_range_dither_level(ii, mesh_world_from_local[3]);

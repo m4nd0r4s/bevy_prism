@@ -1,5 +1,5 @@
 //! `GpuInstances` desenhadas com um surface material (prism-aov.21, `docs/fase-3-design.md`
-//! §3.8): o caminho instanciado próprio do Prism, no main pass.
+//! §3.8): o caminho instanciado próprio do Prism, no main pass, no prepass e nas sombras.
 //!
 //! ```no_run
 //! # use bevy::prelude::*;
@@ -52,40 +52,57 @@
 //! - `tag` = 0 (sem `MeshTag`/`#[instance]` por instância).
 //! - Def `PRISM_GPU_INSTANCES` nos dois estágios (contrato §2.3).
 //!
-//! # Limitações (v0.3)
+//! # Passes (v0.3.2, prism-aov.22)
 //!
-//! - **Só main pass** (forward). As instâncias **não** entram no depth/normal/motion prepass nem
-//!   no deferred, **não projetam sombra** (recebem: `NotShadowReceiver` na entidade desliga) e
-//!   não aparecem no SSAO/TAA/motion blur. Prepass e sombras: prism-aov.22.
-//! - O desenho entra na fase `Transparent3d` (ordenada pelo centro da entidade), depois dos
-//!   opacos, com escrita de profundidade e sem mistura para materiais opacos.
+//! - **Main pass** (forward), na fase `Transparent3d` (ordenada pelo centro da entidade), depois
+//!   dos opacos, com escrita de profundidade e sem mistura para materiais opacos. Um material
+//!   deferred numa câmera deferred não entra aqui (o G-buffer cuida dele).
+//! - **Prepass** (depth, normal, motion) e **G-buffer** (deferred), nas fases binned
+//!   `Opaque3dPrepass`/`AlphaMask3dPrepass`/`Opaque3dDeferred`/`AlphaMask3dDeferred`, se o
+//!   material tem `prepass` (padrão) e a câmera tem o prepass: SSAO e TAA veem as instâncias.
+//! - **Sombras** (cascatas direcionais e faces de luzes pontuais/spot), na fase `Shadow`, se o
+//!   material tem `shadows` (padrão) e a entidade não tem `NotShadowCaster`.
+//! - A contagem indireta é copiada no `BeforePrepass` (antes das sombras e do prepass) quando o
+//!   material entra em algum deles; senão no `AfterPrepass`, como na v0.3.
+//! - Culling por view (câmera e sombra): [`GpuInstances::per_view`] + um job `#[view]` com
+//!   `#[view(info)]` (e `RunInShadowViews` para as sombras); ver `prism_compute::views`.
+//!
+//! # Limitações
+//!
+//! - Motion vectors: o `previous_world_from_local` é o transform atual da entidade (o
+//!   movimento da entidade não entra; o do `vertex()` entra, como numa mesh comum).
 //! - Meshes com morph targets ou skinning não são suportadas (erro no log).
 //! - Sem frustum culling do Bevy (`NoFrustumCulling`): culling é trabalho de um kernel.
 
 use bevy::asset::UntypedHandle;
 use bevy::ecs::system::SystemParamItem;
 use bevy::ecs::system::lifetimeless::SRes;
-use bevy::light::NotShadowReceiver;
+use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use prism_bevy_compat::instanced_material::{
-    InstanceMeshBindGroups, InstancedMaterialPipelines, MaterialBindGroupParam,
-    SetMeshViewBindGroup, SetMeshViewBindingArrayBindGroup, material_bind_group,
+    DepthPhase, InstanceMeshBindGroups, InstancedMaterialPipelines, InstancedShaders,
+    MaterialBindGroupParam, SetMeshViewBindGroup, SetMeshViewBindingArrayBindGroup,
+    material_bind_group,
 };
 use prism_bevy_compat::mesh_render::{
-    DrawFunctions, ExtractedView, MainEntity, MeshAllocator, PhaseItem, PhaseItemExtraIndex,
-    RenderCommand, RenderCommandResult, RenderEntity, RenderMesh, SetItemPipeline,
-    TrackedRenderPass, Transparent3d, TransparentSortingInfo3d, ViewSortedRenderPhases,
+    AlphaMask3dDeferred, AlphaMask3dPrepass, BinnedRenderPhaseType, DeferredPrepass, DrawFunctions,
+    ExtractedView, InputUniformIndex, MainEntity, MeshAllocator, MeshSlabs, Opaque3dDeferred,
+    Opaque3dPrepass, OpaqueNoLightmap3dBatchSetKey, OpaqueNoLightmap3dBinKey, PhaseItem,
+    PhaseItemExtraIndex, RenderCommand, RenderCommandResult, RenderEntity, RenderMesh,
+    RetainedViewEntity, SetItemPipeline, SetPrepassViewBindGroup, SetPrepassViewEmptyBindGroup,
+    Shadow, ShadowBatchSetKey, ShadowBinKey, TrackedRenderPass, Transparent3d,
+    TransparentSortingInfo3d, ViewBinnedRenderPhases, ViewSortedRenderPhases,
 };
-use prism_bevy_compat::render::render_resource::IndexFormat;
 use prism_bevy_compat::render::{
-    BindGroup, Buffer, Extract, RenderAssets, RenderDevice, ShaderBuffer,
+    BindGroup, Extract, GpuShaderBuffer, LightEntity, RenderAssets, RenderDevice,
 };
+use prism_compute::PrismViewSlots;
 use prism_material::SurfaceMaterial;
 use prism_material::codegen::SurfaceShaders;
 
-use crate::render::{ExtractedCount, draw_args};
-use crate::{GpuInstances, InstanceCount};
+use crate::GpuInstances;
+use crate::render::{ExtractedCount, PreparedArgs, draw_args};
 
 /// O surface material de um [`GpuInstances`] (no lugar do `MeshMaterial3d`, que faria o Bevy
 /// desenhar a entidade uma vez pelo caminho comum). Ver o [módulo](self).
@@ -93,19 +110,25 @@ use crate::{GpuInstances, InstanceCount};
 pub struct InstancedMaterial {
     material: UntypedHandle,
     name: &'static str,
-    vertex: Handle<Shader>,
-    fragment: Handle<Shader>,
+    shaders: InstancedShaders,
+    /// O material entra no prepass ou nas sombras (`#[material(prepass, shadows)]`).
+    depth_passes: bool,
 }
 
 impl InstancedMaterial {
     /// Desenha as instâncias com `material` (registrado com `add_surface_material::<M>()`).
     pub fn new<M: SurfaceMaterial>(material: Handle<M>) -> Self {
         let shaders = SurfaceShaders::of(M::NAME);
+        let info = M::info();
         Self {
             material: material.untyped(),
             name: M::NAME,
-            vertex: shaders.instanced_vertex,
-            fragment: shaders.instanced_fragment,
+            shaders: InstancedShaders {
+                vertex: shaders.instanced_vertex,
+                fragment: shaders.instanced_fragment,
+                prepass: shaders.instanced_prepass,
+            },
+            depth_passes: info.prepass || info.shadows,
         }
     }
 
@@ -117,6 +140,12 @@ impl InstancedMaterial {
     /// Nome do material (`SurfaceMaterial::NAME`).
     pub fn name(&self) -> &'static str {
         self.name
+    }
+
+    /// O material entra no prepass ou nas sombras: a contagem e o culling têm de estar prontos
+    /// no `BeforePrepass`.
+    pub fn depth_passes(&self) -> bool {
+        self.depth_passes
     }
 }
 
@@ -134,6 +163,26 @@ pub(crate) fn build_render_app(render_app: &mut SubApp) {
                 prepare_surface_instances.in_set(RenderSystems::PrepareBindGroups),
             ),
         );
+    let world = render_app.world();
+    let depth = world.contains_resource::<DrawFunctions<Shadow>>()
+        && world.contains_resource::<DrawFunctions<Opaque3dPrepass>>()
+        && world.contains_resource::<DrawFunctions<AlphaMask3dPrepass>>()
+        && world.contains_resource::<DrawFunctions<Opaque3dDeferred>>()
+        && world.contains_resource::<DrawFunctions<AlphaMask3dDeferred>>();
+    if depth {
+        render_app
+            .add_render_command::<Shadow, DrawSurfaceInstancesDepth>()
+            .add_render_command::<Opaque3dPrepass, DrawSurfaceInstancesDepth>()
+            .add_render_command::<AlphaMask3dPrepass, DrawSurfaceInstancesDepth>()
+            .add_render_command::<Opaque3dDeferred, DrawSurfaceInstancesDepth>()
+            .add_render_command::<AlphaMask3dDeferred, DrawSurfaceInstancesDepth>()
+            .add_systems(
+                Render,
+                queue_surface_instances_depth.in_set(RenderSystems::QueueMeshes),
+            );
+    } else {
+        warn!("InstancedMaterial: sem o PbrPlugin/prepass do Bevy; só main pass");
+    }
 }
 
 use prism_bevy_compat::mesh_render::AddRenderCommand;
@@ -148,11 +197,13 @@ struct SurfaceItem {
     render: Entity,
     mesh: AssetId<Mesh>,
     material: bevy::asset::UntypedAssetId,
+    instances: AssetId<prism_bevy_compat::render::ShaderBuffer>,
     count: ExtractedCount,
     transform: GlobalTransform,
     shadow_receiver: bool,
-    vertex: Handle<Shader>,
-    fragment: Handle<Shader>,
+    shadow_caster: bool,
+    depth_passes: bool,
+    shaders: InstancedShaders,
 }
 
 #[derive(Resource, Default)]
@@ -167,6 +218,7 @@ type SurfaceQuery<'a> = (
     &'a GlobalTransform,
     &'a InheritedVisibility,
     Has<NotShadowReceiver>,
+    Has<NotShadowCaster>,
 );
 
 fn extract_surface_instances(
@@ -174,26 +226,22 @@ fn extract_surface_instances(
     q: Extract<Query<SurfaceQuery>>,
 ) {
     out.0.clear();
-    for (main, render, inst, material, mesh, transform, visibility, no_shadows) in &q {
+    for (main, render, inst, material, mesh, transform, visibility, no_receive, no_cast) in &q {
         if !visibility.get() {
             continue;
         }
-        let count = match &inst.count {
-            InstanceCount::Fixed(n) => ExtractedCount::Fixed(*n),
-            InstanceCount::Indirect { args, byte_offset } => {
-                ExtractedCount::Indirect(args.id(), *byte_offset)
-            }
-        };
         out.0.push(SurfaceItem {
             main,
             render: render.id(),
             mesh: mesh.id(),
             material: material.material.id(),
-            count,
+            instances: inst.instances(),
+            count: ExtractedCount::of(inst),
             transform: *transform,
-            shadow_receiver: !no_shadows,
-            vertex: material.vertex.clone(),
-            fragment: material.fragment.clone(),
+            shadow_receiver: !no_receive,
+            shadow_caster: !no_cast,
+            depth_passes: material.depth_passes,
+            shaders: material.shaders.clone(),
         });
     }
 }
@@ -202,20 +250,27 @@ fn extract_surface_instances(
 // Fila
 // ---------------------------------------------------------------------------
 
+fn report(reported: &mut bool, e: impl std::fmt::Display) {
+    if !*reported {
+        *reported = true;
+        error!("GpuInstances + InstancedMaterial: {e}");
+    }
+}
+
 fn queue_surface_instances(
     draw_functions: Res<DrawFunctions<Transparent3d>>,
     mut pipelines: InstancedMaterialPipelines,
     meshes: Res<RenderAssets<RenderMesh>>,
     extracted: Res<ExtractedSurfaceInstances>,
     mut phases: ResMut<ViewSortedRenderPhases<Transparent3d>>,
-    views: Query<&ExtractedView>,
+    views: Query<(&ExtractedView, Has<DeferredPrepass>)>,
     mut reported: Local<bool>,
 ) {
     if extracted.0.is_empty() {
         return;
     }
     let draw = draw_functions.read().id::<DrawSurfaceInstances>();
-    for view in &views {
+    for (view, deferred) in &views {
         let Some(phase) = phases.get_mut(&view.retained_view_entity) else {
             continue;
         };
@@ -223,19 +278,23 @@ fn queue_surface_instances(
             let Some(mesh) = meshes.get(item.mesh) else {
                 continue;
             };
-            let pipeline =
-                match pipelines.specialize(view, item.material, mesh, &item.vertex, &item.fragment)
-                {
-                    Ok(Some(p)) => p,
-                    Ok(None) => continue,
-                    Err(e) => {
-                        if !*reported {
-                            *reported = true;
-                            error!("GpuInstances + InstancedMaterial: {e}");
-                        }
-                        continue;
-                    }
-                };
+            if !pipelines.draws_main_pass(item.material, deferred) {
+                continue;
+            }
+            let pipeline = match pipelines.specialize(
+                view,
+                item.material,
+                mesh,
+                &item.shaders.vertex,
+                &item.shaders.fragment,
+            ) {
+                Ok(Some(p)) => p,
+                Ok(None) => continue,
+                Err(e) => {
+                    report(&mut reported, e);
+                    continue;
+                }
+            };
             phase.add_transient(Transparent3d {
                 sorting_info: TransparentSortingInfo3d::Sorted {
                     mesh_center: item.transform.translation(),
@@ -253,6 +312,185 @@ fn queue_surface_instances(
     }
 }
 
+/// Itens já postos nas fases binned (que são retidas entre frames): tirados e repostos a cada
+/// frame.
+#[derive(Default)]
+struct QueuedDepth(Vec<(DepthPhase, RetainedViewEntity, MainEntity)>);
+
+/// As fases binned de profundidade.
+#[derive(bevy::ecs::system::SystemParam)]
+struct DepthPhases<'w> {
+    shadow: ResMut<'w, ViewBinnedRenderPhases<Shadow>>,
+    opaque: ResMut<'w, ViewBinnedRenderPhases<Opaque3dPrepass>>,
+    mask: ResMut<'w, ViewBinnedRenderPhases<AlphaMask3dPrepass>>,
+    opaque_deferred: ResMut<'w, ViewBinnedRenderPhases<Opaque3dDeferred>>,
+    mask_deferred: ResMut<'w, ViewBinnedRenderPhases<AlphaMask3dDeferred>>,
+    draw_shadow: Res<'w, DrawFunctions<Shadow>>,
+    draw_opaque: Res<'w, DrawFunctions<Opaque3dPrepass>>,
+    draw_mask: Res<'w, DrawFunctions<AlphaMask3dPrepass>>,
+    draw_opaque_deferred: Res<'w, DrawFunctions<Opaque3dDeferred>>,
+    draw_mask_deferred: Res<'w, DrawFunctions<AlphaMask3dDeferred>>,
+}
+
+impl DepthPhases<'_> {
+    fn remove(&mut self, phase: DepthPhase, view: &RetainedViewEntity, e: MainEntity) {
+        match phase {
+            DepthPhase::Shadow => self.shadow.get_mut(view).map(|p| p.remove(e)),
+            DepthPhase::OpaquePrepass => self.opaque.get_mut(view).map(|p| p.remove(e)),
+            DepthPhase::AlphaMaskPrepass => self.mask.get_mut(view).map(|p| p.remove(e)),
+            DepthPhase::OpaqueDeferred => self.opaque_deferred.get_mut(view).map(|p| p.remove(e)),
+            DepthPhase::AlphaMaskDeferred => self.mask_deferred.get_mut(view).map(|p| p.remove(e)),
+        };
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn add(
+        &mut self,
+        phase: DepthPhase,
+        view: &RetainedViewEntity,
+        pipeline: prism_bevy_compat::render::render_resource::CachedRenderPipelineId,
+        material_group: Option<u32>,
+        slabs: MeshSlabs,
+        mesh: AssetId<Mesh>,
+        entity: (Entity, MainEntity),
+    ) -> bool {
+        let bin = mesh.untyped();
+        let ty = BinnedRenderPhaseType::NonMesh;
+        let idx = InputUniformIndex::default();
+        let opaque_key = |draw_function| OpaqueNoLightmap3dBatchSetKey {
+            pipeline,
+            draw_function,
+            material_bind_group_index: material_group,
+            slabs,
+        };
+        let opaque_bin = OpaqueNoLightmap3dBinKey { asset_id: bin };
+        match phase {
+            DepthPhase::Shadow => {
+                let draw = self.draw_shadow.read().id::<DrawSurfaceInstancesDepth>();
+                let Some(p) = self.shadow.get_mut(view) else {
+                    return false;
+                };
+                p.add(
+                    ShadowBatchSetKey {
+                        pipeline,
+                        draw_function: draw,
+                        material_bind_group_index: material_group,
+                        slabs,
+                    },
+                    ShadowBinKey { asset_id: bin },
+                    entity,
+                    idx,
+                    ty,
+                );
+            }
+            DepthPhase::OpaquePrepass => {
+                let draw = self.draw_opaque.read().id::<DrawSurfaceInstancesDepth>();
+                let Some(p) = self.opaque.get_mut(view) else {
+                    return false;
+                };
+                p.add(opaque_key(draw), opaque_bin, entity, idx, ty);
+            }
+            DepthPhase::AlphaMaskPrepass => {
+                let draw = self.draw_mask.read().id::<DrawSurfaceInstancesDepth>();
+                let Some(p) = self.mask.get_mut(view) else {
+                    return false;
+                };
+                p.add(opaque_key(draw), opaque_bin, entity, idx, ty);
+            }
+            DepthPhase::OpaqueDeferred => {
+                let draw = self
+                    .draw_opaque_deferred
+                    .read()
+                    .id::<DrawSurfaceInstancesDepth>();
+                let Some(p) = self.opaque_deferred.get_mut(view) else {
+                    return false;
+                };
+                p.add(opaque_key(draw), opaque_bin, entity, idx, ty);
+            }
+            DepthPhase::AlphaMaskDeferred => {
+                let draw = self
+                    .draw_mask_deferred
+                    .read()
+                    .id::<DrawSurfaceInstancesDepth>();
+                let Some(p) = self.mask_deferred.get_mut(view) else {
+                    return false;
+                };
+                p.add(opaque_key(draw), opaque_bin, entity, idx, ty);
+            }
+        }
+        true
+    }
+}
+
+/// Põe os desenhos instanciados nas fases de profundidade: sombras (toda view com
+/// `LightEntity`) e prepass/G-buffer (câmeras com prepass).
+#[allow(clippy::too_many_arguments)]
+fn queue_surface_instances_depth(
+    mut pipelines: InstancedMaterialPipelines,
+    meshes: Res<RenderAssets<RenderMesh>>,
+    allocator: Res<MeshAllocator>,
+    extracted: Res<ExtractedSurfaceInstances>,
+    mut phases: DepthPhases,
+    lights: Query<&ExtractedView, With<LightEntity>>,
+    cameras: Query<(&ExtractedView, Has<DeferredPrepass>), Without<LightEntity>>,
+    mut queued: Local<QueuedDepth>,
+    mut reported: Local<bool>,
+) {
+    for (phase, view, e) in queued.0.drain(..) {
+        phases.remove(phase, &view, e);
+    }
+    if extracted.0.is_empty() {
+        return;
+    }
+    let views = lights
+        .iter()
+        .map(|v| (v, None))
+        .chain(cameras.iter().map(|(v, d)| (v, Some(d))));
+    for (view, deferred) in views {
+        for item in &extracted.0 {
+            // `deferred == None`: view de sombra.
+            if deferred.is_none() && !item.shadow_caster {
+                continue;
+            }
+            let Some(mesh) = meshes.get(item.mesh) else {
+                continue;
+            };
+            let pipeline = match deferred {
+                None => pipelines.specialize_shadow(view, item.material, mesh, &item.shaders),
+                Some(d) => {
+                    pipelines.specialize_prepass(view, d, item.material, mesh, &item.shaders)
+                }
+            };
+            let pipeline = match pipeline {
+                Ok(Some(p)) => p,
+                Ok(None) => continue,
+                Err(e) => {
+                    report(&mut reported, e);
+                    continue;
+                }
+            };
+            let Some(slabs) = allocator.mesh_slabs(&item.mesh) else {
+                continue;
+            };
+            let group = pipelines.material_bind_group_index(item.material);
+            let main = MainEntity::from(item.main);
+            if phases.add(
+                pipeline.phase,
+                &view.retained_view_entity,
+                pipeline.id,
+                group,
+                slabs,
+                item.mesh,
+                (item.render, main),
+            ) {
+                queued
+                    .0
+                    .push((pipeline.phase, view.retained_view_entity, main));
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Preparação
 // ---------------------------------------------------------------------------
@@ -261,9 +499,9 @@ pub(crate) struct PreparedSurfaceItem {
     mesh: AssetId<Mesh>,
     material: bevy::asset::UntypedAssetId,
     mesh_bind_group: BindGroup,
-    pub(crate) args: Buffer,
-    indexed: Option<IndexFormat>,
-    pub(crate) count_src: Option<(AssetId<ShaderBuffer>, u64)>,
+    pub(crate) args: PreparedArgs,
+    /// Entra no prepass ou nas sombras: a contagem é copiada no `BeforePrepass`.
+    pub(crate) depth_passes: bool,
 }
 
 /// Recursos de GPU do frame do caminho instanciado com material, por entidade do render world.
@@ -272,12 +510,15 @@ pub(crate) struct PreparedSurfaceInstances {
     pub(crate) items: HashMap<Entity, PreparedSurfaceItem>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn prepare_surface_instances(
     device: Res<RenderDevice>,
     meshes: Res<RenderAssets<RenderMesh>>,
+    buffers: Res<RenderAssets<GpuShaderBuffer>>,
     allocator: Res<MeshAllocator>,
     bind_groups: InstanceMeshBindGroups,
     extracted: Res<ExtractedSurfaceInstances>,
+    slots: Res<PrismViewSlots>,
     mut prepared: ResMut<PreparedSurfaceInstances>,
 ) {
     prepared.items.clear();
@@ -285,8 +526,16 @@ fn prepare_surface_instances(
         let Some(mesh) = meshes.get(item.mesh) else {
             continue;
         };
-        let Some((args, indexed)) = draw_args(&device, &allocator, item.mesh, mesh, item.count)
-        else {
+        let instance_bytes = buffers.get(item.instances).map_or(0, |b| b.buffer.size());
+        let Some(args) = draw_args(
+            &device,
+            &allocator,
+            item.mesh,
+            mesh,
+            item.count,
+            &slots,
+            instance_bytes,
+        ) else {
             continue;
         };
         let Some(mesh_bind_group) =
@@ -301,11 +550,7 @@ fn prepare_surface_instances(
                 material: item.material,
                 mesh_bind_group,
                 args,
-                indexed,
-                count_src: match item.count {
-                    ExtractedCount::Indirect(id, offset) => Some((id, offset)),
-                    ExtractedCount::Fixed(_) => None,
-                },
+                depth_passes: item.depth_passes,
             },
         );
     }
@@ -322,27 +567,39 @@ type DrawSurfaceInstances = (
     DrawSurfaceInstancesCommand,
 );
 
+/// Prepass, G-buffer e sombras: os grupos de view do prepass do Bevy.
+type DrawSurfaceInstancesDepth = (
+    SetItemPipeline,
+    SetPrepassViewBindGroup<0>,
+    SetPrepassViewEmptyBindGroup<1>,
+    DrawSurfaceInstancesCommand,
+);
+
 struct DrawSurfaceInstancesCommand;
 
 impl<P: PhaseItem> RenderCommand<P> for DrawSurfaceInstancesCommand {
     type Param = (
         SRes<PreparedSurfaceInstances>,
         SRes<MeshAllocator>,
+        SRes<PrismViewSlots>,
         MaterialBindGroupParam,
     );
-    type ViewQuery = ();
+    type ViewQuery = Entity;
     type ItemQuery = ();
 
     fn render<'w>(
         item: &P,
-        _: (),
+        view: Entity,
         _: Option<()>,
-        (prepared, allocator, (materials, allocators)): SystemParamItem<'w, '_, Self::Param>,
+        (prepared, allocator, slots, (materials, allocators)): SystemParamItem<'w, '_, Self::Param>,
         pass: &mut TrackedRenderPass<'w>,
     ) -> RenderCommandResult {
         let prepared = prepared.into_inner();
         let allocator = allocator.into_inner();
         let Some(p) = prepared.items.get(&item.entity()) else {
+            return RenderCommandResult::Skip;
+        };
+        let Some(offset) = p.args.offset_for(view, &slots) else {
             return RenderCommandResult::Skip;
         };
         let Some(material) =
@@ -356,15 +613,15 @@ impl<P: PhaseItem> RenderCommand<P> for DrawSurfaceInstancesCommand {
         pass.set_bind_group(2, &p.mesh_bind_group, &[]);
         pass.set_bind_group(3, material, &[]);
         pass.set_vertex_buffer(0, vertices.buffer.slice(..));
-        match p.indexed {
+        match p.args.indexed {
             Some(format) => {
                 let Some(indices) = allocator.mesh_index_slice(&p.mesh) else {
                     return RenderCommandResult::Skip;
                 };
                 pass.set_index_buffer(indices.buffer.slice(..), format);
-                pass.draw_indexed_indirect(&p.args, 0);
+                pass.draw_indexed_indirect(&p.args.buffer, offset);
             }
-            None => pass.draw_indirect(&p.args, 0),
+            None => pass.draw_indirect(&p.args.buffer, offset),
         }
         RenderCommandResult::Success
     }

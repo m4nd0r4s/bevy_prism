@@ -948,7 +948,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                     &defs,
                 )?;
                 // R5: limite de storage buffers por estágio (prism-aov.28).
-                #m::specialize::check_storage_buffer_limit::<Self>(descriptor);
+                #m::specialize::check_stage_limits::<Self>(descriptor);
                 #hook
                 ::core::result::Result::Ok(())
             }

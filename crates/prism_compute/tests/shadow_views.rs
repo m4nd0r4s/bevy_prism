@@ -4,6 +4,10 @@
 //! kernel `#[view]` roda uma vez por câmera, nunca nas views auxiliares nem numa câmera com
 //! `NoPrismViewJobs`.
 //!
+//! v0.3.2 (prism-aov.41): com `RunInShadowViews`, o mesmo job `#[view]` roda também em cada
+//! cascata direcional das câmeras e em cada face das luzes pontuais, com o slot e o tipo da view
+//! no `#[view(info)]`.
+//!
 //! Sem adapter de GPU (ou com `PRISM_SKIP_GPU=1`) imprime `SKIP` e passa.
 //!
 //!   cargo test -p prism_compute --test shadow_views
@@ -32,6 +36,17 @@ struct CountView {
     counter: GpuBuffer<u32>,
     #[view]
     view: ViewBinding,
+}
+
+#[derive(Kernel, Clone)]
+#[kernel(shader = "shaders/count_kinds.wesl", entry = "main")]
+struct CountKinds {
+    #[storage(read_write, atomic)]
+    counter: GpuBuffer<u32>,
+    #[storage(read_write, atomic)]
+    seen: GpuBuffer<u32>,
+    #[view(info)]
+    info: ViewBinding,
 }
 
 const LIGHTS: usize = 3;
@@ -173,4 +188,82 @@ fn global_jobs_run_once_per_frame_with_point_light_shadows(gpu: &mut GpuTestCont
         vec![1u32; GpuStage::ALL.len()],
         "RunOnce por estágio: {o:?}"
     );
+}
+
+#[prism_test]
+fn shadow_view_jobs_run_in_cascades_and_point_faces(gpu: &mut GpuTestContext) {
+    gpu.add_kernel::<CountKinds>();
+    scene(gpu);
+    // Uma luz direcional com 4 cascatas (por câmera).
+    gpu.world_mut().spawn((
+        DirectionalLight {
+            shadow_maps_enabled: true,
+            ..default()
+        },
+        Transform::from_xyz(3.0, 6.0, 2.0).looking_at(Vec3::ZERO, Vec3::Y),
+    ));
+    let counter = gpu.buffer(vec![0u32; 4]);
+    let seen = gpu.buffer(vec![0u32; 64]);
+    let camera_only = gpu.buffer(vec![0u32; 4]);
+    let seen_camera_only = gpu.buffer(vec![0u32; 64]);
+    gpu.spawn((
+        CountKinds {
+            counter: counter.clone(),
+            seen: seen.clone(),
+            info: ViewBinding,
+        },
+        Dispatch::threads(1),
+        GpuStage::BeforePrepass,
+        RunInShadowViews,
+        RunEvery::Frame,
+        PipelinePolicy::BlockOnFirstUse,
+    ));
+    gpu.spawn((
+        CountKinds {
+            counter: camera_only.clone(),
+            seen: seen_camera_only,
+            info: ViewBinding,
+        },
+        Dispatch::threads(1),
+        GpuStage::BeforePrepass,
+        RunEvery::Frame,
+        PipelinePolicy::BlockOnFirstUse,
+    ));
+    gpu.update_n(30);
+    let a = gpu.read(&counter);
+    let c0 = gpu.read(&camera_only);
+    gpu.update_n(10);
+    let b = gpu.read(&counter);
+    let c1 = gpu.read(&camera_only);
+    // (as leituras rodam frames a mais: compara as razões, no mesmo contador)
+    let d: Vec<u32> = a.iter().zip(&b).map(|(x, y)| y - x).collect();
+    let dc: Vec<u32> = c0.iter().zip(&c1).map(|(x, y)| y - x).collect();
+    println!("execuções [câmera, cascata, face pontual, spot]: {d:?}");
+    println!("sem RunInShadowViews: {dc:?}");
+    // Por frame: 2 câmeras com jobs (a terceira tem `NoPrismViewJobs`), 4 cascatas de cada, 6
+    // faces por luz pontual.
+    let frames = d[0] / CAMERAS as u32;
+    assert!(frames >= 10, "{d:?}");
+    assert_eq!(
+        d,
+        vec![
+            CAMERAS as u32 * frames,
+            4 * CAMERAS as u32 * frames,
+            6 * LIGHTS as u32 * frames,
+            0
+        ]
+    );
+    assert!(dc[0] > 0 && dc[1..].iter().all(|&x| x == 0), "{dc:?}");
+    // Slots: câmeras primeiro, depois as cascatas, depois as faces.
+    let s = gpu.read(&seen);
+    let n = CAMERAS + 4 * CAMERAS + 6 * LIGHTS;
+    let expected: Vec<u32> = (0..n)
+        .map(|i| match i {
+            i if i < CAMERAS => 1,
+            i if i < CAMERAS + 4 * CAMERAS => 2,
+            _ => 3,
+        })
+        .collect();
+    assert_eq!(&s[..n], &expected[..], "slots: {s:?}");
+    assert!(s[n..].iter().all(|&k| k == 0), "slots: {s:?}");
 }

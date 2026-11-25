@@ -26,8 +26,8 @@ use crate::dynamic::{ComputeJob, KernelAsset, KernelAssetPaths};
 use crate::graph::{JobSchedule, RenderSystemSchedule, build_graph};
 use crate::job::{Dispatch, JobSeq, JobStatus, Paused, RunOnce};
 use crate::kernel::{
-    Kernel, KernelBinding, KernelBindingKind, ValidatedVariant, ViewResource,
-    check_storage_buffer_limit, kernel_accesses, validate_kernel,
+    Kernel, KernelBinding, KernelBindingKind, ValidatedVariant, ViewResource, check_stage_limits,
+    kernel_accesses, validate_kernel,
 };
 use crate::registry::{self, KernelSystems, LiveJobs, PlanPhase};
 use crate::render;
@@ -420,10 +420,8 @@ fn update_variant<K: Kernel>(
             v.wgsl_hash = Some(h);
             let checked = validate_kernel(K::NAME, K::MODULE, K::entry_point(), bindings, refl)
                 .and_then(|vv| {
-                    // R5: limite de storage buffers por estágio (prism-aov.28).
-                    if let Some(limit) = prism_gpu::capabilities::storage_buffer_limit() {
-                        check_storage_buffer_limit(K::NAME, bindings, limit)?;
-                    }
+                    // R5: limites por estágio (prism-aov.28, prism-aov.38).
+                    check_stage_limits(K::NAME, bindings)?;
                     Ok(vv)
                 });
             match checked {

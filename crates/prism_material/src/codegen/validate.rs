@@ -11,6 +11,7 @@
 //! | `@binding(N)` que o material não tem, ou `@group` ≠ 3 | erro |
 //! | `import bevy_prism::globals::x` sem `#[material(globals(X))]` | erro, com a sugestão do atributo |
 //! | `<nome>::campo` (ou `prism_generated::<nome>::campo`) que o módulo gerado não declara | erro com "você quis dizer" |
+//! | `<nome>::params.campo` (ou `<nome>::buf[i].campo`) com um campo que o struct gerado não tem (prism-aov.39) | erro com "você quis dizer" e os campos do struct |
 //!
 //! ```
 //! use prism_material::codegen::validate::validate_user_module;
@@ -429,11 +430,42 @@ pub fn validate_user_module(
             }
             let rest = &code[from..];
             let item: String = rest.chars().take_while(|c| is_id(*c)).collect();
-            if item.is_empty()
-                || rest[item.len()..].starts_with("::")
-                || generated.contains(&item)
-                || reported.contains(&item)
-            {
+            if item.is_empty() || rest[item.len()..].starts_with("::") {
+                continue;
+            }
+            // prism-aov.39: `params.campo` / `buf[i].campo` com um campo que o struct não tem.
+            if let Some(b) = layout.iter().find(|b| b.name == item) {
+                if let (Some((ty, fields)), Some((field, at))) = (
+                    binding_struct_fields(b),
+                    accessed_field(&rest[item.len()..]),
+                ) && !fields.is_empty()
+                    && !fields.contains(&field)
+                {
+                    let offset = from + item.len() + at;
+                    let key = format!("{item}.{field}");
+                    if !reported.contains(&key) {
+                        reported.push(key);
+                        let mut d = diag(
+                            format!(
+                                "`{material}::{item}` é um `{ty}`, que não tem o campo `{field}`"
+                            ),
+                            offset,
+                        )
+                        .with_note(format!("os campos de `{ty}`: {}", fields.join(", ")));
+                        if let Some(s) = did_you_mean(&field, fields.iter().map(String::as_str)) {
+                            d = d.with_help(format!("você quis dizer `{s}`?"));
+                        } else if b.kind == MaterialBindingKind::Uniform {
+                            d = d.with_help(
+                                "os campos de `params` são os `#[param]` do material (em \
+                                 snake_case, como no Rust)",
+                            );
+                        }
+                        out.push(d);
+                    }
+                }
+                continue;
+            }
+            if generated.contains(&item) || reported.contains(&item) {
                 continue;
             }
             // A linha do `import` já foi tratada acima.
@@ -450,6 +482,82 @@ pub fn validate_user_module(
         }
     }
     out
+}
+
+/// Os campos de `struct Nome { .. }` (a declaração de um [`StructDef`](prism_gpu::StructDef)),
+/// sem os atributos (`@align`, `@size`).
+fn struct_fields(source: &str) -> Vec<String> {
+    let (Some(open), Some(close)) = (source.find('{'), source.rfind('}')) else {
+        return Vec::new();
+    };
+    let body = strip_comments(&source[open + 1..close]);
+    body.split([',', ';'])
+        .filter_map(|part| {
+            let mut p = part.trim();
+            // Atributos: `@nome` ou `@nome(..)`.
+            while let Some(rest) = p.strip_prefix('@') {
+                let name_end = rest
+                    .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                    .unwrap_or(rest.len());
+                let mut after = rest[name_end..].trim_start();
+                if after.starts_with('(') {
+                    after = after.find(')').map_or("", |e| &after[e + 1..]);
+                }
+                p = after.trim_start();
+            }
+            let name = p.split(':').next()?.trim();
+            (!name.is_empty() && p.contains(':')).then(|| name.to_string())
+        })
+        .collect()
+}
+
+/// Os campos do struct `wgsl_type` (o tipo de um uniform, ou o elemento de um storage) do
+/// binding `b`, se for um struct conhecido.
+fn binding_struct_fields(b: &MaterialBinding) -> Option<(String, Vec<String>)> {
+    let ty = compact(&b.wgsl_type);
+    let def = b.structs.iter().find(|s| s.name == ty)?;
+    Some((def.name.to_string(), struct_fields(&def.source)))
+}
+
+/// O campo acessado depois de `item` em `rest` (`.campo` ou `[..].campo`): `(campo, offset do
+/// campo em rest)`.
+fn accessed_field(rest: &str) -> Option<(String, usize)> {
+    let is_id = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut i = 0;
+    let b = rest.as_bytes();
+    // `[..]` (balanceado), espaços permitidos.
+    while i < b.len() && b[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    if b.get(i) == Some(&b'[') {
+        let mut depth = 0;
+        while i < b.len() {
+            match b[i] {
+                b'[' => depth += 1,
+                b']' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        i += 1;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        while i < b.len() && b[i].is_ascii_whitespace() {
+            i += 1;
+        }
+    }
+    if b.get(i) != Some(&b'.') {
+        return None;
+    }
+    i += 1;
+    while i < b.len() && b[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    let field: String = rest[i..].chars().take_while(|c| is_id(*c)).collect();
+    (!field.is_empty()).then_some((field, i))
 }
 
 fn unknown_item(d: ShaderDiagnostic, item: &str, generated: &[String]) -> ShaderDiagnostic {
@@ -525,6 +633,58 @@ fn f() -> f32 {{ return rock::params.x + f32(rock::cells[0]) + weather.wind; }}
         // O formato do rustc, com arquivo:linha.
         let text = d[0].to_string();
         assert!(text.contains("materials/rock.wesl:3:1"), "{text}");
+    }
+
+    #[test]
+    fn unknown_struct_fields_point_to_the_line() {
+        use prism_gpu::gpu_type;
+        #[gpu_type(auto_pad)]
+        #[derive(Clone, Copy, Default)]
+        struct RockParams {
+            roughness: f32,
+            wetness: f32,
+            tint: bevy::math::Vec4,
+        }
+        #[gpu_type(auto_pad)]
+        #[derive(Clone, Copy, Default)]
+        struct Pebble {
+            position: bevy::math::Vec3,
+            size: f32,
+        }
+        let _ = (RockParams::default(), Pebble::default());
+        let layout = vec![
+            MaterialBinding::uniform::<RockParams>("params", 0),
+            MaterialBinding::storage::<Pebble>("pebbles", 1),
+        ];
+        let src = format!(
+            "import prism_generated::rock;
+fn f(i: u32) -> f32 {{
+    let ok = rock::params.roughness + rock::params.tint.x + rock::pebbles[i].size;
+    let a = rock::params.wetnes;
+    let b = rock::pebbles[min(i, 3u)].sise + rock::params.colour.x;
+    return ok + a + b;
+}}
+{SURF}"
+        );
+        let d = validate_user_module(&src, "materials/rock.wesl", "rock", &layout, &[]);
+        let lines: Vec<u32> = d.iter().map(|d| d.line.unwrap()).collect();
+        assert_eq!(lines, [4, 5, 5], "{d:#?}");
+        assert!(
+            d[0].message.contains("não tem o campo `wetnes`"),
+            "{}",
+            d[0]
+        );
+        assert!(d[0].help[0].contains("`wetness`"), "{}", d[0]);
+        assert!(
+            d[0].notes[0].contains("roughness, wetness, tint"),
+            "{}",
+            d[0]
+        );
+        assert!(d[1].message.contains("`Pebble`"), "{}", d[1]);
+        assert!(d[1].help[0].contains("`size`"), "{}", d[1]);
+        assert!(d[2].message.contains("`colour`"), "{}", d[2]);
+        let text = d[0].to_string();
+        assert!(text.contains("materials/rock.wesl:4:26"), "{text}");
     }
 
     #[test]

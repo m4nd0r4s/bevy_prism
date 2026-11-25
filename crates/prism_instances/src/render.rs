@@ -32,11 +32,11 @@ use prism_bevy_compat::render::{
     ViewUniformOffset, ViewUniforms, binding_types,
 };
 use prism_bevy_compat::schedule::{ExtractSchedule, Render, RenderSystems};
-use prism_compute::PrismResources;
+use prism_compute::{PrismResources, PrismViewSlots};
 
 use crate::{
     GpuInstanceMaterial, GpuInstances, INSTANCES_SHADER, InstanceBlend, InstanceCount,
-    InstanceLighting,
+    InstanceLighting, ShadowSlots,
 };
 
 /// Fonte WGSL do shader embutido ([`INSTANCES_SHADER`]).
@@ -156,6 +156,24 @@ struct ExtractedItem {
 pub(crate) enum ExtractedCount {
     Fixed(u32),
     Indirect(AssetId<ShaderBuffer>, u64),
+    /// `(contagens, capacidade por slot, lista das sombras, bytes por instância)`.
+    PerView(AssetId<ShaderBuffer>, u32, ShadowSlots, u64),
+}
+
+impl ExtractedCount {
+    pub(crate) fn of(inst: &GpuInstances) -> Self {
+        match &inst.count {
+            InstanceCount::Fixed(n) => Self::Fixed(*n),
+            InstanceCount::Indirect { args, byte_offset } => {
+                Self::Indirect(args.id(), *byte_offset)
+            }
+            InstanceCount::PerView {
+                counts,
+                capacity,
+                shadows,
+            } => Self::PerView(counts.id(), *capacity, *shadows, inst.instance_size()),
+        }
+    }
 }
 
 #[derive(Resource, Default)]
@@ -192,12 +210,7 @@ fn extract_instances(
                 0,
             ),
         };
-        let count = match &inst.count {
-            InstanceCount::Fixed(n) => ExtractedCount::Fixed(*n),
-            InstanceCount::Indirect { args, byte_offset } => {
-                ExtractedCount::Indirect(args.id(), *byte_offset)
-            }
-        };
+        let count = ExtractedCount::of(inst);
         out.0.push(ExtractedItem {
             main,
             render: render.id(),
@@ -409,11 +422,7 @@ fn queue_instances(
 struct PreparedItem {
     mesh: AssetId<Mesh>,
     bind_group: BindGroup,
-    /// Argumentos de desenho (indexado: 5 `u32`; senão 4), `instance_count` no byte 4.
-    args: Buffer,
-    indexed: Option<IndexFormat>,
-    /// Origem da contagem indireta (buffer, byte).
-    count_src: Option<(AssetId<ShaderBuffer>, u64)>,
+    args: PreparedArgs,
 }
 
 /// Recursos de GPU do frame (render world), por entidade do render world.
@@ -433,6 +442,7 @@ fn prepare_instances(
     meshes: Res<RenderAssets<RenderMesh>>,
     allocator: Res<MeshAllocator>,
     extracted: Res<ExtractedInstances>,
+    slots: Res<PrismViewSlots>,
     mut prepared: ResMut<PreparedInstances>,
 ) {
     let prepared = &mut *prepared;
@@ -455,8 +465,15 @@ fn prepare_instances(
         else {
             continue;
         };
-        let Some((args, indexed)) = draw_args(&device, &allocator, item.mesh, mesh, item.count)
-        else {
+        let Some(args) = draw_args(
+            &device,
+            &allocator,
+            item.mesh,
+            mesh,
+            item.count,
+            &slots,
+            instances.buffer.size(),
+        ) else {
             continue;
         };
         let params = device.create_buffer_with_data(&BufferInitDescriptor {
@@ -472,39 +489,104 @@ fn prepare_instances(
                 params.as_entire_binding(),
             )),
         );
-        let count_src = match item.count {
-            ExtractedCount::Indirect(id, offset) => Some((id, offset)),
-            ExtractedCount::Fixed(_) => None,
-        };
         prepared.items.insert(
             item.render,
             PreparedItem {
                 mesh: item.mesh,
                 bind_group,
                 args,
-                indexed,
-                count_src,
             },
         );
     }
 }
 
-/// Argumentos de desenho indireto (indexado: 5 `u32`; senão 4) de `mesh` na posição dela no
-/// mesh allocator, com o `instance_count` fixo ou 0 (indireto: copiado depois por
-/// [`copy_instance_counts`]). `None` se a mesh não estiver no alocador.
+/// Argumentos de desenho de um item, por slot de view (v0.3.2).
+pub(crate) struct PreparedArgs {
+    /// Um `DrawIndexedIndirectArgs` (20 bytes) ou `DrawIndirectArgs` (16) por entrada, com o
+    /// `instance_count` no byte 4 de cada uma.
+    pub(crate) buffer: Buffer,
+    /// Bytes por entrada.
+    stride: u64,
+    /// Entradas (1 fora do modo por view; nele, os slots que cabem no buffer de instâncias).
+    entries: u32,
+    pub(crate) indexed: Option<IndexFormat>,
+    /// De onde vêm as contagens.
+    pub(crate) src: CountSrc,
+    /// Modo por view: a lista das views de sombra.
+    per_view: Option<ShadowSlots>,
+}
+
+/// Origem das contagens copiadas na GPU.
+#[derive(Clone, Copy)]
+pub(crate) enum CountSrc {
+    /// Contagem fixa (nada a copiar).
+    None,
+    /// O `u32` no byte dado.
+    Single(AssetId<ShaderBuffer>, u64),
+    /// `counts[s]` para cada slot `s`.
+    PerView(AssetId<ShaderBuffer>),
+}
+
+impl PreparedArgs {
+    /// Byte da entrada que a view `view` desenha (`None`: a view não desenha este item).
+    pub(crate) fn offset_for(&self, view: Entity, slots: &PrismViewSlots) -> Option<u64> {
+        let Some(shadows) = self.per_view else {
+            return Some(0);
+        };
+        let slot = slots.slot(view)?;
+        let info = slots.get(slot)?;
+        let entry = match (info.kind.is_shadow(), shadows) {
+            (true, ShadowSlots::Camera) => info.camera_slot?,
+            _ => slot,
+        };
+        (entry < self.entries).then(|| u64::from(entry) * self.stride)
+    }
+}
+
+/// Argumentos de desenho indireto de `mesh` na posição dela no mesh allocator, com o
+/// `instance_count` fixo ou 0 (indireto: copiado depois por [`copy_instance_counts`]). No modo
+/// por view, uma entrada por slot com `first_instance = slot * capacity`. `None` se a mesh não
+/// estiver no alocador.
 pub(crate) fn draw_args(
     device: &RenderDevice,
     allocator: &MeshAllocator,
     mesh_id: AssetId<Mesh>,
     mesh: &RenderMesh,
     count: ExtractedCount,
-) -> Option<(Buffer, Option<IndexFormat>)> {
+    slots: &PrismViewSlots,
+    instance_bytes: u64,
+) -> Option<PreparedArgs> {
     let base_vertex = allocator.mesh_vertex_slice(&mesh_id)?.range.start;
-    let instance_count = match count {
-        ExtractedCount::Fixed(n) => n,
-        ExtractedCount::Indirect(..) => 0,
+    let (instance_count, src) = match count {
+        ExtractedCount::Fixed(n) => (n, CountSrc::None),
+        ExtractedCount::Indirect(id, offset) => (0, CountSrc::Single(id, offset)),
+        ExtractedCount::PerView(id, ..) => (0, CountSrc::PerView(id)),
     };
-    let (args, indexed): (Vec<u32>, _) = match mesh.buffer_info {
+    let (entries, capacity, per_view) = match count {
+        ExtractedCount::PerView(_, capacity, shadows, size) => {
+            if !device.features().contains(
+                prism_bevy_compat::render::render_resource::WgpuFeatures::INDIRECT_FIRST_INSTANCE,
+            ) {
+                warn_once!(
+                    "GpuInstances::per_view: o device não tem INDIRECT_FIRST_INSTANCE; as views \
+                     além da primeira desenhariam a lista do slot 0 e não desenham"
+                );
+                return None;
+            }
+            let fit = instance_bytes / (u64::from(capacity) * size.max(1));
+            let n = (slots.len() as u64).min(fit) as u32;
+            if (n as usize) < slots.len() {
+                warn_once!(
+                    "GpuInstances::per_view: {} views neste frame, mas o buffer de instâncias só \
+                     cabe {fit} slots de {capacity}; as outras não desenham",
+                    slots.len()
+                );
+            }
+            (n, capacity, Some(shadows))
+        }
+        _ => (1, 0, None),
+    };
+    let (one, indexed): (Vec<u32>, _) = match mesh.buffer_info {
         RenderMeshBufferInfo::Indexed {
             count,
             index_format,
@@ -520,40 +602,86 @@ pub(crate) fn draw_args(
             None,
         ),
     };
-    let args = device.create_buffer_with_data(&BufferInitDescriptor {
+    let stride = 4 * one.len() as u64;
+    let mut args = Vec::with_capacity(one.len() * entries.max(1) as usize);
+    for s in 0..entries.max(1) {
+        let mut e = one.clone();
+        // `first_instance` (último campo): o começo da lista do slot.
+        *e.last_mut().unwrap() = s * capacity;
+        args.extend(e);
+    }
+    let buffer = device.create_buffer_with_data(&BufferInitDescriptor {
         label: Some("prism_instances_args"),
         contents: bytemuck::cast_slice(&args),
         usage: BufferUsages::INDIRECT | BufferUsages::COPY_DST,
     });
-    Some((args, indexed))
+    Some(PreparedArgs {
+        buffer,
+        stride,
+        entries,
+        indexed,
+        src,
+        per_view,
+    })
+}
+
+/// Copia as contagens de `args` (do buffer do usuário para o interno).
+fn copy_counts(ctx: &mut RenderContext, res: &PrismResources, args: &PreparedArgs) {
+    let (id, pairs): (_, Vec<(u64, u64)>) = match args.src {
+        CountSrc::None => return,
+        CountSrc::Single(id, offset) => (id, vec![(offset, 4)]),
+        CountSrc::PerView(id) => (
+            id,
+            (0..u64::from(args.entries))
+                .map(|s| (4 * s, s * args.stride + 4))
+                .collect(),
+        ),
+    };
+    let Some(src) = res.buffer_by_id(id) else {
+        return;
+    };
+    for (from, to) in pairs {
+        if src.size() < from + 4 {
+            continue;
+        }
+        ctx.command_encoder()
+            .copy_buffer_to_buffer(src, from, &args.buffer, to, Some(4));
+    }
 }
 
 /// Sistema de render do Prism (`prism_instances::count`, `AfterPrepass`): copia o
-/// `instance_count` de cada buffer indireto do usuário para o buffer de argumentos interno. O
-/// grafo põe-no depois dos kernels que escrevem esses buffers.
+/// `instance_count` de cada buffer indireto do usuário para o buffer de argumentos interno, para
+/// os desenhos que só entram no main pass. O grafo põe-no depois dos kernels que escrevem esses
+/// buffers.
 pub(crate) fn copy_instance_counts(
     mut ctx: RenderContext,
     res: PrismResources,
     prepared: Res<PreparedInstances>,
     surface: Option<Res<crate::surface::PreparedSurfaceInstances>>,
 ) {
-    let plain = prepared.items.values().map(|i| (i.count_src, &i.args));
-    let surface = surface
-        .iter()
-        .flat_map(|s| s.items.values().map(|i| (i.count_src, &i.args)))
-        .collect::<Vec<_>>();
-    for (count_src, args) in plain.chain(surface) {
-        let Some((id, offset)) = count_src else {
-            continue;
-        };
-        let Some(src) = res.buffer_by_id(id) else {
-            continue;
-        };
-        if src.size() < offset + 4 {
-            continue;
+    for item in prepared.items.values() {
+        copy_counts(&mut ctx, &res, &item.args);
+    }
+    for item in surface.iter().flat_map(|s| s.items.values()) {
+        if !item.depth_passes {
+            copy_counts(&mut ctx, &res, &item.args);
         }
-        ctx.command_encoder()
-            .copy_buffer_to_buffer(src, offset, args, 4, Some(4));
+    }
+}
+
+/// Como [`copy_instance_counts`], no `BeforePrepass` (`prism_instances::count_depth`), para os
+/// desenhos com material que entram no prepass ou nas sombras. Roda em cada execução do
+/// `BeforePrepass` (câmeras e views auxiliares de sombra): a cópia é idempotente e cada view vê
+/// as contagens de quem já rodou antes dela.
+pub(crate) fn copy_depth_instance_counts(
+    mut ctx: RenderContext,
+    res: PrismResources,
+    surface: Option<Res<crate::surface::PreparedSurfaceInstances>>,
+) {
+    for item in surface.iter().flat_map(|s| s.items.values()) {
+        if item.depth_passes {
+            copy_counts(&mut ctx, &res, &item.args);
+        }
     }
 }
 
@@ -566,15 +694,19 @@ type DrawGpuInstances = (SetItemPipeline, DrawGpuInstancesCommand);
 struct DrawGpuInstancesCommand;
 
 impl<P: PhaseItem> RenderCommand<P> for DrawGpuInstancesCommand {
-    type Param = (SRes<PreparedInstances>, SRes<MeshAllocator>);
-    type ViewQuery = Read<ViewUniformOffset>;
+    type Param = (
+        SRes<PreparedInstances>,
+        SRes<MeshAllocator>,
+        SRes<PrismViewSlots>,
+    );
+    type ViewQuery = (Entity, Read<ViewUniformOffset>);
     type ItemQuery = ();
 
     fn render<'w>(
         item: &P,
-        view_offset: &'w ViewUniformOffset,
+        (view, view_offset): (Entity, &'w ViewUniformOffset),
         _: Option<()>,
-        (prepared, allocator): SystemParamItem<'w, '_, Self::Param>,
+        (prepared, allocator, slots): SystemParamItem<'w, '_, Self::Param>,
         pass: &mut TrackedRenderPass<'w>,
     ) -> RenderCommandResult {
         let prepared = prepared.into_inner();
@@ -588,18 +720,21 @@ impl<P: PhaseItem> RenderCommand<P> for DrawGpuInstancesCommand {
         let Some(vertices) = allocator.mesh_vertex_slice(&p.mesh) else {
             return RenderCommandResult::Skip;
         };
+        let Some(offset) = p.args.offset_for(view, &slots) else {
+            return RenderCommandResult::Skip;
+        };
         pass.set_bind_group(0, view_bg, &[view_offset.offset]);
         pass.set_bind_group(1, &p.bind_group, &[]);
         pass.set_vertex_buffer(0, vertices.buffer.slice(..));
-        match p.indexed {
+        match p.args.indexed {
             Some(format) => {
                 let Some(indices) = allocator.mesh_index_slice(&p.mesh) else {
                     return RenderCommandResult::Skip;
                 };
                 pass.set_index_buffer(indices.buffer.slice(..), format);
-                pass.draw_indexed_indirect(&p.args, 0);
+                pass.draw_indexed_indirect(&p.args.buffer, offset);
             }
-            None => pass.draw_indirect(&p.args, 0),
+            None => pass.draw_indirect(&p.args.buffer, offset),
         }
         RenderCommandResult::Success
     }

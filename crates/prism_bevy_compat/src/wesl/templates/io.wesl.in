@@ -13,7 +13,9 @@ struct PrismVertexOutput {
     @location(4) world_position: vec4<f32>,
     @if(MOTION_VECTOR_PREPASS) @location(5) previous_world_position: vec4<f32>,
     @if(UNCLIPPED_DEPTH_ORTHO_EMULATION) @location(6) unclipped_depth: f32,
-    @if(VERTEX_OUTPUT_INSTANCE_INDEX) @location(7) @interpolate(flat) instance_index: u32,
+    @if(VERTEX_OUTPUT_INSTANCE_INDEX && !PRISM_GPU_INSTANCES) @location(7) @interpolate(flat) instance_index: u32,
+    // Caminho instanciado: a instância do desenho no lugar do índice do mesh[] (que é sempre 0).
+    @if(PRISM_GPU_INSTANCES) @location(7) @interpolate(flat) prism_instance: u32,
     @if(VERTEX_COLORS) @location(8) color: vec4<f32>,
     @if(VISIBILITY_RANGE_DITHER) @location(9) @interpolate(flat) visibility_range_dither: i32,
 {{VARYINGS_FIELDS}}
@@ -47,8 +49,10 @@ fn prism_to_vertex_output(p: PrismVertexOutput) -> VertexOutput {
     o.world_tangent = p.world_tangent;
 @if(VERTEX_COLORS)
     o.color = p.color;
-@if(VERTEX_OUTPUT_INSTANCE_INDEX)
+@if(VERTEX_OUTPUT_INSTANCE_INDEX && !(PREPASS_PIPELINE && PRISM_GPU_INSTANCES))
     o.instance_index = p.instance_index;
+@if(VERTEX_OUTPUT_INSTANCE_INDEX && PREPASS_PIPELINE && PRISM_GPU_INSTANCES)
+    o.instance_index = 0u;
 @if(VISIBILITY_RANGE_DITHER)
     o.visibility_range_dither = p.visibility_range_dither;
 @if(PREPASS_PIPELINE && MOTION_VECTOR_PREPASS)

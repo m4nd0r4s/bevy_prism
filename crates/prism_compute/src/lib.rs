@@ -78,6 +78,7 @@ mod runs;
 mod sequence;
 mod step;
 mod timing;
+pub mod views;
 
 pub use commands::{
     DispatchBuilder, GpuAlgorithm, GpuAlgorithmAppExt, GpuCommandQueue, GpuCommands,
@@ -103,8 +104,9 @@ pub use job::{
 pub use kernel::{
     Access, KERNEL_BIND_GROUP, Kernel, KernelBinding, KernelBindingKind, KernelImage,
     KernelResource, VIEW_BIND_GROUP, ValidatedVariant, ViewBinding, ViewResource,
-    bind_group_layout, check_storage_buffer_limit, generate_module_source, kernel_accesses,
-    parse_storage_format, storage_format_name, validate_kernel, view_bind_group_layout,
+    bind_group_layout, check_stage_limit, check_stage_limits, check_storage_buffer_limit,
+    generate_module_source, kernel_accesses, parse_storage_format, storage_format_name,
+    validate_kernel, view_bind_group_layout,
 };
 pub use plugin::{KernelAppExt, PrismComputePlugin, PrismComputeSystems};
 pub use prism_graph::{
@@ -120,6 +122,7 @@ pub use render_system::{
     RenderSystemDesc, RenderSystemRegistry,
 };
 pub use timing::{NodeTiming, PrismTimingSettings, PrismTimings};
+pub use views::{PrismViewSlots, RunInShadowViews, ViewKind, ViewSlot};
 
 /// API de uso do `prism_compute`.
 pub mod prelude {
@@ -129,8 +132,8 @@ pub mod prelude {
         GpuConsumer, GpuLabel, GpuOrder, GpuStage, IndirectAssetsExt, IntoPrismRenderSystem,
         JobOrder, JobStatus, Kernel, KernelAppExt, KernelAsset, KernelAssets, NoPrismViewJobs,
         Paused, PipelinePolicy, PrismComputePlugin, PrismGraph, PrismRenderSystemAppExt,
-        PrismResources, PrismTimingSettings, PrismTimings, RerunOnRecovery, RunEvery, RunManual,
-        RunOnChange, RunOnce, ViewBinding,
+        PrismResources, PrismTimingSettings, PrismTimings, RerunOnRecovery, RunEvery,
+        RunInShadowViews, RunManual, RunOnChange, RunOnce, ViewBinding,
     };
 }
 

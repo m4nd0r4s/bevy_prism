@@ -1,7 +1,8 @@
 // GERADO pelo Prism (prism_material::codegen) a partir de
 // prism_bevy_compat/src/wesl/templates/prepass.wesl.in — não editar.
 // Material: {{MATERIAL_NAME}}. Fragment do prepass (depth/normal/motion) e das sombras
-// (docs/fase-3-design.md §3.4): o MESMO surface(), só para alpha (masked) e normal.
+// (docs/fase-3-design.md §3.4): o MESMO surface(), só para alpha (masked) e normal. Também o
+// do caminho instanciado (PRISM_GPU_INSTANCES, v0.3.2).
 // Espelha o bevy_pbr/render/pbr_prepass.wesl (0.20.1).
 
 import bevy_pbr::prepass::io::{VertexOutput, FragmentOutput};
@@ -18,7 +19,9 @@ fn fragment({{FRAGMENT_INPUT}}, @builtin(front_facing) is_front: bool) -> Fragme
     pbr_functions::visibility_range_dither(in.position, in.visibility_range_dither);
 
     let flags = {{GEN_MODULE}}::params.flags;
-    let s = {{USER_MODULE}}::surface(compat::surface_input(in, is_front, flags){{VARYINGS_ARG}});
+    var sin = compat::surface_input(in, is_front, flags);
+{{INSTANCE_UNPACK}}
+    let s = {{USER_MODULE}}::surface(sin{{VARYINGS_ARG}});
 @if(MAY_DISCARD)
     pbr_prepass_functions::prepass_alpha_discard(flags, {{GEN_MODULE}}::params.alpha_cutoff, vec4<f32>(s.base_color, s.alpha));
 
@@ -39,6 +42,8 @@ fn fragment({{FRAGMENT_INPUT}}, @builtin(front_facing) is_front: bool) {
 @if(VISIBILITY_RANGE_DITHER)
     pbr_functions::visibility_range_dither(in.position, in.visibility_range_dither);
     let flags = {{GEN_MODULE}}::params.flags;
-    let s = {{USER_MODULE}}::surface(compat::surface_input(in, is_front, flags){{VARYINGS_ARG}});
+    var sin = compat::surface_input(in, is_front, flags);
+{{INSTANCE_UNPACK}}
+    let s = {{USER_MODULE}}::surface(sin{{VARYINGS_ARG}});
     pbr_prepass_functions::prepass_alpha_discard(flags, {{GEN_MODULE}}::params.alpha_cutoff, vec4<f32>(s.base_color, s.alpha));
 }

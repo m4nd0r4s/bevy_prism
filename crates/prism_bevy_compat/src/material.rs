@@ -110,7 +110,8 @@ pub fn add_prepass_normal_attribute(
     Ok(true)
 }
 
-/// Um storage buffer do layout de um pipeline de render (R5, prism-aov.28).
+/// Um recurso contado por estágio do layout de um pipeline de render (R5, prism-aov.28 e
+/// prism-aov.38).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LayoutStorageBuffer {
     /// `@group`.
@@ -119,27 +120,44 @@ pub struct LayoutStorageBuffer {
     pub binding: u32,
     /// Rótulo do bind group layout (`mesh_view_layout`, `<nome>_material`, ...).
     pub layout: String,
-    /// Quantos buffers conta (binding arrays contam cada elemento).
+    /// Quantos conta (binding arrays contam cada elemento).
     pub count: u32,
 }
 
-/// Storage buffers do layout de `descriptor` visíveis no vertex e no fragment (`(vertex,
-/// fragment)`). É o que o wgpu soma contra `max_storage_buffers_per_shader_stage` ao criar o
-/// pipeline layout.
-pub fn storage_buffers_per_stage(
+/// Tipo de recurso limitado por estágio no wgpu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LayoutResourceKind {
+    /// Storage buffer.
+    StorageBuffer,
+    /// Storage texture.
+    StorageTexture,
+    /// Uniform buffer.
+    UniformBuffer,
+}
+
+/// Os recursos de `kind` do layout de `descriptor` visíveis no vertex e no fragment (`(vertex,
+/// fragment)`). É o que o wgpu soma contra `max_*_per_shader_stage` ao criar o pipeline layout.
+pub fn layout_resources_per_stage(
     descriptor: &RenderPipelineDescriptor,
+    kind: LayoutResourceKind,
 ) -> (Vec<LayoutStorageBuffer>, Vec<LayoutStorageBuffer>) {
     use bevy::render::render_resource::{BindingType, BufferBindingType, ShaderStages};
     let (mut vertex, mut fragment) = (Vec::new(), Vec::new());
     for (group, layout) in descriptor.layout.iter().enumerate() {
         for e in &layout.entries {
-            if !matches!(
-                e.ty,
+            let this = match e.ty {
                 BindingType::Buffer {
                     ty: BufferBindingType::Storage { .. },
                     ..
-                }
-            ) {
+                } => LayoutResourceKind::StorageBuffer,
+                BindingType::Buffer {
+                    ty: BufferBindingType::Uniform,
+                    ..
+                } => LayoutResourceKind::UniformBuffer,
+                BindingType::StorageTexture { .. } => LayoutResourceKind::StorageTexture,
+                _ => continue,
+            };
+            if this != kind {
                 continue;
             }
             let b = LayoutStorageBuffer {
@@ -157,6 +175,14 @@ pub fn storage_buffers_per_stage(
         }
     }
     (vertex, fragment)
+}
+
+/// Storage buffers do layout de `descriptor` visíveis no vertex e no fragment (`(vertex,
+/// fragment)`); ver [`layout_resources_per_stage`].
+pub fn storage_buffers_per_stage(
+    descriptor: &RenderPipelineDescriptor,
+) -> (Vec<LayoutStorageBuffer>, Vec<LayoutStorageBuffer>) {
+    layout_resources_per_stage(descriptor, LayoutResourceKind::StorageBuffer)
 }
 
 /// Shader def booleano presente em `defs`?

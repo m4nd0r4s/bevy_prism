@@ -1,5 +1,6 @@
-//! Validação do módulo do usuário contra o layout gerado (prism-aov.27): um binding escrito à
-//! mão com o tipo errado e um item inexistente de `prism_generated::<nome>` viram
+//! Validação do módulo do usuário contra o layout gerado (prism-aov.27, prism-aov.39): um
+//! binding escrito à mão com o tipo errado, um item inexistente de `prism_generated::<nome>` e
+//! um campo inexistente do struct de `params` viram
 //! `ShaderDiagnostic`s com `arquivo:linha`, no log, em `SurfaceDiagnostics` e como
 //! `ShaderError`, quando o módulo carrega (antes de qualquer pipeline).
 //!
@@ -32,10 +33,10 @@ fn hand_written_binding_mismatch_is_reported(gpu: &mut GpuTestContext) {
     for d in &diags {
         println!("{d}");
     }
-    assert_eq!(diags.len(), 2, "{diags:#?}");
+    assert_eq!(diags.len(), 3, "{diags:#?}");
     let binding = &diags[0];
     assert_eq!(binding.file.as_deref(), Some("materials/bad_binding.wesl"));
-    assert_eq!(binding.line, Some(7));
+    assert_eq!(binding.line, Some(8));
     assert_eq!(
         binding.code.as_deref(),
         Some(prism_shader::BINDING_MISMATCH)
@@ -46,12 +47,18 @@ fn hand_written_binding_mismatch_is_reported(gpu: &mut GpuTestContext) {
         "{binding}"
     );
     let item = &diags[1];
-    assert_eq!(item.line, Some(11));
+    assert_eq!(item.line, Some(12));
     assert!(item.message.contains("`roughnes`"), "{item}");
+    // prism-aov.39: o campo do struct gerado de `params`.
+    let field = &diags[2];
+    assert_eq!(field.file.as_deref(), Some("materials/bad_binding.wesl"));
+    assert_eq!(field.line, Some(13));
+    assert!(field.message.contains("não tem o campo `tnt`"), "{field}");
+    assert!(field.help.iter().any(|h| h.contains("`tint`")), "{field}");
     // As mesmas mensagens saem como `ShaderError`.
     let errors = gpu
         .world()
         .resource::<Messages<prism_shader::ShaderError>>()
         .len();
-    assert!(errors >= 2, "ShaderError emitidos: {errors}");
+    assert!(errors >= 3, "ShaderError emitidos: {errors}");
 }

@@ -55,8 +55,9 @@
 //!
 //! Com um [`InstancedMaterial`] na entidade, as instâncias são desenhadas por um
 //! `SurfaceMaterial` (`#[derive(SurfaceMaterial)]`), com o mesmo `surface()`/`vertex()` de uma
-//! mesh comum e PBR completo no main pass: ver o módulo [`surface`] (contrato, limitações: sem
-//! prepass e sem projetar sombra). Sem ele, vale o material embutido abaixo
+//! mesh comum e PBR completo no main pass, no prepass, no G-buffer e nas sombras (v0.3.2): ver o
+//! módulo [`surface`]. Uma lista de instâncias por view (várias câmeras, culling por cascata de
+//! sombra): [`GpuInstances::per_view`]. Sem ele, vale o material embutido abaixo
 //! ([`GpuInstanceMaterial`]).
 //!
 //! Geometria gerada na GPU (vértices e índices escritos por kernels, desenhada como `Mesh3d`
@@ -77,7 +78,7 @@
 //!
 //! - Fase `Transparent3d` (não `Opaque3d`): os itens são ordenados por câmera, escrevem e testam a
 //!   profundidade, mas são desenhados depois dos opacos e não entram no prepass nem nas sombras
-//!   (vale também para o caminho com [`InstancedMaterial`]; prism-aov.22).
+//!   (o caminho com [`InstancedMaterial`] entra neles desde a v0.3.2).
 
 #![warn(missing_docs)]
 
@@ -107,6 +108,10 @@ pub const INSTANCES_SHADER: Handle<Shader> = uuid_handle!("6a0c2f8e-5b7d-4e41-9d
 
 /// Nome (e rótulo no grafo) do sistema de render que copia o `instance_count` indireto.
 pub const COUNT_COPY_LABEL: &str = "prism_instances::count";
+
+/// Como [`COUNT_COPY_LABEL`], no `BeforePrepass`, para os desenhos com [`InstancedMaterial`]
+/// que entram no prepass ou nas sombras (v0.3.2).
+pub const COUNT_COPY_DEPTH_LABEL: &str = "prism_instances::count_depth";
 
 /// Convenção de dados por instância do shader embutido (módulo WESL `bevy_prism::instances`):
 /// posição no espaço local da entidade em `xyz`, escala uniforme em `w`, e a cor (linear, RGBA).
@@ -165,6 +170,29 @@ pub enum InstanceCount {
         /// Byte do `instance_count` (múltiplo de 4).
         byte_offset: u64,
     },
+    /// Uma lista e uma contagem **por view** (v0.3.2): a view de slot `s`
+    /// ([`PrismViewSlots`](prism_compute::PrismViewSlots)) desenha `counts[s]` instâncias a partir
+    /// de `instances[s * capacity]`. Ver [`GpuInstances::per_view`].
+    PerView {
+        /// `counts[s]` = número de instâncias da view de slot `s` (`u32`, atômico no kernel).
+        counts: Handle<ShaderBuffer>,
+        /// Instâncias reservadas por slot no buffer de instâncias.
+        capacity: u32,
+        /// Que lista as views de sombra desenham.
+        shadows: ShadowSlots,
+    },
+}
+
+/// Que lista uma view de sombra desenha num [`InstanceCount::PerView`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ShadowSlots {
+    /// A do próprio slot da sombra (culling por cascata/face: um job `#[view]` com
+    /// `RunInShadowViews` a escreve). Padrão.
+    #[default]
+    Own,
+    /// A da câmera dona da cascata (sem culling próprio: só o que a câmera vê projeta sombra; as
+    /// sombras pontuais/spot, sem câmera dona, não desenham nada).
+    Camera,
 }
 
 /// Desenha a [`Mesh3d`] da entidade uma vez por instância de um [`GpuBuffer<T>`], com a
@@ -178,6 +206,8 @@ pub struct GpuInstances {
     instances: Handle<ShaderBuffer>,
     count: InstanceCount,
     instance_type: &'static str,
+    /// Bytes por instância (para limitar os slots de [`InstanceCount::PerView`]).
+    instance_size: u64,
 }
 
 impl GpuInstances {
@@ -187,6 +217,7 @@ impl GpuInstances {
             instances: buffer.handle().clone(),
             count: InstanceCount::Fixed(n),
             instance_type: std::any::type_name::<T>(),
+            instance_size: size_of::<T>() as u64,
         }
     }
 
@@ -229,7 +260,57 @@ impl GpuInstances {
                 byte_offset,
             },
             instance_type: std::any::type_name::<T>(),
+            instance_size: size_of::<T>() as u64,
         }
+    }
+
+    /// Uma lista de instâncias **por view** (v0.3.2, prism-aov.26): a view de slot `s`
+    /// (câmeras, cascatas de sombra e faces de luzes pontuais/spot; ver
+    /// [`PrismViewSlots`](prism_compute::PrismViewSlots)) desenha `counts[s]` instâncias a
+    /// partir de `buffer[s * capacity]`. Um job `#[view]` de culling com `#[view(info)]` escreve
+    /// a lista do slot `info.slot` (e, com `RunInShadowViews`, também a das sombras). No
+    /// `vertex()`, `VertexInput.instance_index` é o índice **no buffer** (`s * capacity + i`).
+    ///
+    /// Slots além de `buffer.len() / capacity` não desenham (aviso no log). Precisa da feature
+    /// `INDIRECT_FIRST_INSTANCE` do wgpu (Metal, Vulkan e DX12 têm).
+    ///
+    /// ```no_run
+    /// # use bevy::prelude::*;
+    /// # use prism_compute::prelude::*;
+    /// # use prism_gpu::prelude::*;
+    /// # use prism_instances::prelude::*;
+    /// # fn f(mut gpu: GpuAssets, all: GpuBuffer<InstanceTransform>) {
+    /// const SLOTS: u32 = 5; // 1 câmera + 4 cascatas
+    /// const CAP: u32 = 100_000;
+    /// let visible = gpu.buffer_uninit::<InstanceTransform>(u64::from(SLOTS * CAP));
+    /// let counts = gpu.buffer(vec![0u32; SLOTS as usize]);
+    /// let draw = GpuInstances::per_view(&visible, &counts, CAP);
+    /// # }
+    /// ```
+    pub fn per_view<T: GpuType>(
+        buffer: &GpuBuffer<T>,
+        counts: &GpuBuffer<u32>,
+        capacity: u32,
+    ) -> Self {
+        Self {
+            instances: buffer.handle().clone(),
+            count: InstanceCount::PerView {
+                counts: counts.handle().clone(),
+                capacity: capacity.max(1),
+                shadows: ShadowSlots::Own,
+            },
+            instance_type: std::any::type_name::<T>(),
+            instance_size: size_of::<T>() as u64,
+        }
+    }
+
+    /// Com [`InstanceCount::PerView`], escolhe a lista das views de sombra (padrão
+    /// [`ShadowSlots::Own`]). Sem efeito nos outros modos.
+    pub fn with_shadow_slots(mut self, shadows: ShadowSlots) -> Self {
+        if let InstanceCount::PerView { shadows: s, .. } = &mut self.count {
+            *s = shadows;
+        }
+        self
     }
 
     /// Troca a contagem fixa (ou passa para fixa).
@@ -254,12 +335,31 @@ impl GpuInstances {
 
     /// O [`GpuConsumer`] equivalente (inserido automaticamente pelo plugin).
     pub fn consumer(&self) -> GpuConsumer {
-        let mut c = GpuConsumer::new(GpuStage::AfterPrepass)
-            .reads(GpuResource::Buffer(self.instances.id()));
-        if let InstanceCount::Indirect { args, .. } = &self.count {
-            c = c.reads(GpuResource::Buffer(args.id()));
+        self.consumer_at(GpuStage::AfterPrepass)
+    }
+
+    /// O [`GpuConsumer`] no estágio `stage` (`BeforePrepass` quando as instâncias entram no
+    /// prepass ou nas sombras).
+    pub fn consumer_at(&self, stage: GpuStage) -> GpuConsumer {
+        let mut c = GpuConsumer::new(stage).reads(GpuResource::Buffer(self.instances.id()));
+        if let Some(id) = self.count_buffer() {
+            c = c.reads(GpuResource::Buffer(id));
         }
         c
+    }
+
+    /// O buffer da contagem indireta (ou das contagens por view).
+    pub fn count_buffer(&self) -> Option<AssetId<ShaderBuffer>> {
+        match &self.count {
+            InstanceCount::Fixed(_) => None,
+            InstanceCount::Indirect { args, .. } => Some(args.id()),
+            InstanceCount::PerView { counts, .. } => Some(counts.id()),
+        }
+    }
+
+    /// Bytes por instância.
+    pub fn instance_size(&self) -> u64 {
+        self.instance_size
     }
 }
 
@@ -369,6 +469,12 @@ impl Plugin for PrismInstancesPlugin {
                     .gpu_label(COUNT_COPY_LABEL)
                     .gpu_stage(GpuStage::AfterPrepass),
             )
+            .add_prism_render_system(
+                render::copy_depth_instance_counts
+                    .gpu_label(COUNT_COPY_DEPTH_LABEL)
+                    .gpu_stage(GpuStage::BeforePrepass)
+                    .in_shadow_views(),
+            )
             .add_prism_render_system(mesh::mesh_copy_system());
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render_app
@@ -390,13 +496,24 @@ impl Plugin for PrismInstancesPlugin {
     }
 }
 
+type ConsumerItem<'a> = (
+    Entity,
+    &'a GpuInstances,
+    Option<&'a InstancedMaterial>,
+    Option<&'a GpuConsumer>,
+);
+
+type ConsumerChanged = Or<(Changed<GpuInstances>, Changed<InstancedMaterial>)>;
+
 /// Mantém o [`GpuConsumer`] de cada [`GpuInstances`] atualizado.
-fn sync_consumers(
-    mut commands: Commands,
-    q: Query<(Entity, &GpuInstances, Option<&GpuConsumer>), Changed<GpuInstances>>,
-) {
-    for (e, inst, current) in &q {
-        let c = inst.consumer();
+fn sync_consumers(mut commands: Commands, q: Query<ConsumerItem, ConsumerChanged>) {
+    for (e, inst, material, current) in &q {
+        let stage = if material.is_some_and(InstancedMaterial::depth_passes) {
+            GpuStage::BeforePrepass
+        } else {
+            GpuStage::AfterPrepass
+        };
+        let c = inst.consumer_at(stage);
         if current != Some(&c) {
             commands.entity(e).insert(c);
         }
@@ -409,26 +526,39 @@ fn remove_consumer(remove: On<Remove<GpuInstances>>, mut commands: Commands) {
     }
 }
 
-/// O sistema de cópia da contagem lê todos os buffers de contagem indireta (para o grafo) e só
-/// roda se houver algum.
-fn sync_count_copy(q: Query<&GpuInstances>, registry: Option<ResMut<RenderSystemRegistry>>) {
+/// Os sistemas de cópia da contagem leem os buffers de contagem indireta dos seus desenhos (para
+/// o grafo) e só rodam se houver algum: `count_depth` (`BeforePrepass`) para os com
+/// [`InstancedMaterial`] que entram no prepass/sombras, `count` (`AfterPrepass`) para os outros.
+fn sync_count_copy(
+    q: Query<(&GpuInstances, Option<&InstancedMaterial>)>,
+    registry: Option<ResMut<RenderSystemRegistry>>,
+) {
     let Some(mut registry) = registry else { return };
-    let mut reads: Vec<(GpuResource, Access)> = Vec::new();
-    for inst in &q {
-        if let InstanceCount::Indirect { args, .. } = &inst.count {
-            let r = (GpuResource::Buffer(args.id()), Access::Read);
-            if !reads.contains(&r) {
-                reads.push(r);
-            }
+    let mut late: Vec<(GpuResource, Access)> = Vec::new();
+    let mut early: Vec<(GpuResource, Access)> = Vec::new();
+    for (inst, material) in &q {
+        let Some(id) = inst.count_buffer() else {
+            continue;
+        };
+        let list = if material.is_some_and(InstancedMaterial::depth_passes) {
+            &mut early
+        } else {
+            &mut late
+        };
+        let r = (GpuResource::Buffer(id), Access::Read);
+        if !list.contains(&r) {
+            list.push(r);
         }
     }
-    let Some(desc) = registry.get_mut(COUNT_COPY_LABEL) else {
-        return;
-    };
-    let enabled = !reads.is_empty();
-    if desc.accesses != reads || desc.enabled != enabled {
-        desc.accesses = reads;
-        desc.enabled = enabled;
+    for (label, reads) in [(COUNT_COPY_LABEL, late), (COUNT_COPY_DEPTH_LABEL, early)] {
+        let Some(desc) = registry.get_mut(label) else {
+            continue;
+        };
+        let enabled = !reads.is_empty();
+        if desc.accesses != reads || desc.enabled != enabled {
+            desc.accesses = reads;
+            desc.enabled = enabled;
+        }
     }
 }
 
@@ -437,6 +567,6 @@ pub mod prelude {
     pub use crate::{
         DrawArgs, GpuInstanceMaterial, GpuInstances, GpuMesh, GpuMeshVertex, InstanceBlend,
         InstanceCount, InstanceLighting, InstanceTransform, InstancedMaterial,
-        PrismInstancesPlugin,
+        PrismInstancesPlugin, ShadowSlots,
     };
 }

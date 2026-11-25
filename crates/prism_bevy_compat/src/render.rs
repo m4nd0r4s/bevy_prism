@@ -111,3 +111,11 @@ pub mod submit {
         }
     }
 }
+
+// v0.3.2 (prism-aov.41/.26): views de sombra e slots por view.
+/// Views das cascatas de sombra direcional de uma câmera (render world; `lights` são as views).
+pub use bevy::pbr::{LightEntity, ViewLightEntities};
+/// A câmera extraída (ordem, alvo).
+pub use bevy::render::camera::ExtractedCamera;
+/// View extraída (matrizes, `retained_view_entity`).
+pub use bevy::render::view::ExtractedView;

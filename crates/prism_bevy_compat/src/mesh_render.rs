@@ -31,3 +31,18 @@ pub fn mesh_vertex_location(
         .mesh_vertex_slice(&mesh)?;
     Some((slice.buffer.id(), slice.range.start))
 }
+
+// v0.3.2 (prism-aov.22): fases binned de profundidade para o caminho instanciado.
+pub use bevy::core_pipeline::deferred::{AlphaMask3dDeferred, Opaque3dDeferred};
+pub use bevy::core_pipeline::prepass::{
+    AlphaMask3dPrepass, DeferredPrepass, Opaque3dPrepass, OpaqueNoLightmap3dBatchSetKey,
+    OpaqueNoLightmap3dBinKey,
+};
+pub use bevy::pbr::{
+    SetPrepassViewBindGroup, SetPrepassViewEmptyBindGroup, Shadow, ShadowBatchSetKey, ShadowBinKey,
+};
+pub use bevy::render::mesh::allocator::MeshSlabs;
+pub use bevy::render::render_phase::{
+    BinnedRenderPhaseType, InputUniformIndex, ViewBinnedRenderPhases,
+};
+pub use bevy::render::view::RetainedViewEntity;

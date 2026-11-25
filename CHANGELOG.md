@@ -2,6 +2,33 @@
 
 Todas as mudanças relevantes do Prism. O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/), e o projeto usa [versionamento semântico](https://semver.org/lang/pt-BR/). Antes da 1.0, mudanças incompatíveis podem acontecer em versões menores.
 
+## [0.3.2] — Grama com sombras e várias câmeras
+
+Patch do marco prism-aov.34: o caminho instanciado entra no prepass e nas sombras, o culling por view vale para várias câmeras e para as sombras, e o limite por estágio conta storage textures e uniforms. Desvios e números em [`docs/fase-3-design.md`](docs/fase-3-design.md) ("Desvios (v0.3.2)").
+
+### Adicionado
+
+- **`GpuInstances` + `InstancedMaterial` no prepass, no G-buffer e nas sombras** (prism-aov.22): itens `NonMesh` nas fases binned `Shadow` (cascatas direcionais e faces de luzes pontuais/spot), `Opaque3dPrepass`/`AlphaMask3dPrepass` e `Opaque3dDeferred`/`AlphaMask3dDeferred`, com o pipeline do `PrepassPipelineSpecializer` do Bevy e os shaders instanciados. `NotShadowCaster` na entidade e `#[material(prepass, shadows)]` valem como numa mesh comum. N instâncias = N entidades comuns, **0/255**, com sombras (direcional + pontual), com depth + normal prepass + SSAO e no deferred. Shader gerado novo `prism_gen/<nome>_instanced_prepass.wesl` (`TemplatePass::InstancedPrepass`, `SurfaceShaders::instanced_prepass`).
+- **Slots de view por frame** (`prism_compute::views`, `PrismViewSlots`): câmeras (por `Camera::order`), depois as cascatas de cada câmera, depois as faces de sombra pontuais/spot. `#[view(info)]` dá ao kernel um uniform `PrismViewInfo { slot, kind, camera_slot, view_count, camera_position }`.
+- **Jobs `#[view]` nas views de sombra, opt-in** (prism-aov.41): `RunInShadowViews` no job o faz rodar também em cada cascata da câmera (na execução do `BeforePrepass` dela) e em cada face de sombra pontual/spot, antes dos shadow passes. `PrismRenderSystem::in_shadow_views()` faz o mesmo para um sistema de render do Prism.
+- **`GpuInstances::per_view(&buffer, &counts, capacity)`** (prism-aov.26): uma lista e uma contagem por slot de view (`first_instance = slot × capacity` no desenho indireto; `VertexInput.instance_index` é o índice no buffer). `ShadowSlots::{Own, Camera}` escolhe a lista das views de sombra (`with_shadow_slots`). `InstanceCount::PerView`, `GpuInstances::consumer_at`, `count_buffer`, `instance_size`.
+- **Limites por estágio para storage textures e uniform buffers** (prism-aov.38): `prism_gpu::capabilities::{StageResource, stage_limit, set_stage_limit_override, stage_limit_message, WEBGPU_MAX_STORAGE_TEXTURES_PER_STAGE, WEBGPU_MAX_UNIFORM_BUFFERS_PER_STAGE}`; `GpuCapabilities::{max_storage_textures_per_stage, max_uniform_buffers_per_stage}`; `prism_compute::{check_stage_limit, check_stage_limits}`; `prism_material::specialize::check_stage_limits` (o `specialize` gerado passa a chamá-la). Testes com 5 storage textures, com o limite de uniforms forçado e com OIT (a câmera com OIT tem 7 storage buffers do Bevy no fragment, contra 4 sem).
+- **Validação de campos de struct no módulo do usuário** (prism-aov.39): `material::params.campo` e `material::buf[i].campo` com um campo que o struct gerado não tem viram `prism::binding` com arquivo:linha:coluna, "você quis dizer" e a lista dos campos.
+- **Exemplo `grass`**: a grama projeta sombra (nela mesma e no terreno) e recebe a de sete árvores; culling por view com `GpuInstances::per_view` e `RunInShadowViews` (planos laterais nas cascatas, LOD de sombra pela distância à câmera, até 40 m); `PRISM_GRASS_CAMERAS=2` (tela dividida, uma lista por câmera) e `PRISM_GRASS_SHADOWS=cascades|camera|off`. A verificação audita cada câmera e cada cascata (0 lâminas fora do frustum), o excesso de lista e, numa quarta captura com `NotShadowCaster`, que a sombra da grama escurece a cena. Screenshot novo em `docs/img/fase-3/grass.jpg`.
+
+### Mudado
+
+- A cópia da contagem indireta de um `GpuInstances` com material que entra no prepass ou nas sombras roda no `BeforePrepass` (`prism_instances::count_depth`, também nas views de sombra pontuais/spot); o consumidor da entidade passa para o `BeforePrepass`. Os outros continuam no `AfterPrepass` (`prism_instances::count`).
+- O main pass instanciado mantém o `LOAD_PREPASS_NORMALS` quando o material tem prepass (as instâncias estão no normal prepass).
+- `RenderSystemDesc::shadow_views` (novo campo, padrão `false`).
+
+### Limitações conhecidas
+
+- O fps do `grass` não foi medido sem limite: com a tela do Mac bloqueada a apresentação fica em 60 Hz (até o exemplo trivial `surface_basic` dá 60,0 fps). O custo do culling por cascata medido na GPU é ≈ +0,9 ms/frame (0,27 → 1,16–1,20 ms; 1 câmera, 4 cascatas, 1M lâminas). Ver [`docs/perf/grass.md`](docs/perf/grass.md).
+- `previous_world_from_local` do caminho instanciado é o transform atual (o movimento da entidade não entra nos motion vectors; o do `vertex()` entra).
+- `RunInShadowViews` vale para kernels tipados; um `ComputeJob` (reflection) continua só nas câmeras.
+- Os slots de view são por frame: o `GpuInstances::per_view` precisa de `slots × capacity` instâncias no buffer (os slots que não cabem não desenham, com aviso).
+
 ## [0.3.1] — Fase 3: fechamento
 
 Patch que fecha as pendências pequenas da Fase 3 (marco prism-aov.33). Desvios e números em [`docs/fase-3-design.md`](docs/fase-3-design.md) ("Desvios (v0.3.1)").
