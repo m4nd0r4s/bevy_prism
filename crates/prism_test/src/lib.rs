@@ -67,9 +67,11 @@ use prism_shader::{PrismShaderPlugin, PrismShaderSettings};
 pub use prism_macros::prism_test;
 
 pub mod golden;
+pub mod hot;
 pub mod preview;
 
 pub use golden::{ImageDiff, Rgba8Image, Tolerance};
+pub use hot::HotAssets;
 pub use preview::{PrepassSet, PreviewAnchors, PreviewScene, PreviewSettings, row_materials};
 
 /// Frames máximos que [`GpuTestContext::run`]/[`GpuTestContext::read`] esperam por padrão.
@@ -87,6 +89,10 @@ pub struct GpuTestConfig {
     /// Semente de `ScheduleBuildSettings::shuffle_seed` para todos os schedules (só com a
     /// feature `shuffle`; sem ela é ignorada).
     pub shuffle_seed: Option<u64>,
+    /// Fonte de assets `Default` em memória com watcher falso ([`hot`], Fase 4 §6.1): os
+    /// arquivos de `<crate>/assets/` são copiados para a memória e
+    /// [`GpuTestContext::hot_assets`] os modifica como um editor.
+    pub hot_reload: bool,
 }
 
 /// Um teste de GPU por vez no mesmo processo.
@@ -101,6 +107,7 @@ pub struct GpuTestContext {
     adapter: String,
     shuffle_seed: Option<u64>,
     frame_budget: u32,
+    hot: Option<HotAssets>,
     _lock: MutexGuard<'static, ()>,
 }
 
@@ -132,7 +139,15 @@ impl GpuTestContext {
         if LOG_INIT.swap(true, Ordering::SeqCst) {
             plugins = plugins.disable::<LogPlugin>();
         }
+        if config.hot_reload {
+            plugins = plugins.set(AssetPlugin {
+                watch_for_changes_override: Some(true),
+                use_asset_processor_override: Some(false),
+                ..default()
+            });
+        }
         let mut app = App::new();
+        let hot = config.hot_reload.then(|| HotAssets::install(&mut app));
         app.add_plugins(plugins)
             .insert_resource(PrismShaderSettings { mirror_dir: None })
             .add_plugins((PrismShaderPlugin, PrismGpuPlugin, PrismComputePlugin));
@@ -144,8 +159,14 @@ impl GpuTestContext {
             adapter,
             shuffle_seed: config.shuffle_seed,
             frame_budget: DEFAULT_FRAME_BUDGET,
+            hot,
             _lock: lock,
         })
+    }
+
+    /// A pasta de assets em memória (só com [`GpuTestConfig::hot_reload`]).
+    pub fn hot_assets(&self) -> Option<&HotAssets> {
+        self.hot.as_ref()
     }
 
     /// Nome e backend do adapter em uso.
