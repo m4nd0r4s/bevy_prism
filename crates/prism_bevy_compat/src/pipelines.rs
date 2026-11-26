@@ -4,9 +4,11 @@
 //! cada pipeline; os testes de hot reload e de herança afirmam `+N`/`+0` por prefixo de label
 //! (`prism_material_rock_`) e "mesmo id, estado `Ok`".
 
+use bevy::asset::Handle;
 use bevy::material::descriptor::PipelineDescriptor;
 use bevy::prelude::World;
 use bevy::render::render_resource::{CachedPipelineState, PipelineCache};
+use bevy::shader::{Shader, ShaderDefVal};
 
 /// Estado resumido de um pipeline.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -84,4 +86,141 @@ pub fn snapshot(render_world: &World) -> PipelineSnapshot {
         })
         .collect();
     PipelineSnapshot { entries }
+}
+
+/// Um estágio (vertex, fragment ou compute) de um pipeline do cache: o shader raiz e os
+/// `shader_defs` do descritor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PipelineStage {
+    /// Label do pipeline.
+    pub label: String,
+    /// Shader raiz do estágio.
+    pub shader: bevy::asset::AssetId<bevy::shader::Shader>,
+    /// `shader_defs` do estágio (sem os globais do cache; ver [`PipelineShaders::global_defs`]).
+    pub defs: Vec<bevy::shader::ShaderDefVal>,
+}
+
+#[derive(Default, Debug)]
+struct TapInner {
+    prefix: String,
+    cursor: usize,
+    new: Vec<PipelineStage>,
+    global_defs: Option<Vec<bevy::shader::ShaderDefVal>>,
+}
+
+/// Os estágios dos pipelines do `PipelineCache` cujo label começa com um prefixo, coletados no
+/// render world e lidos no main world (o portão de validação do `prism_shader`, §3.2, recompõe
+/// na CPU **cada variante já vista** com estes defs).
+///
+/// Partilhado entre os dois mundos (um `Arc`); [`install_pipeline_shader_tap`] cria e registra.
+#[derive(bevy::prelude::Resource, Clone, Default, Debug)]
+pub struct PipelineShaders(std::sync::Arc<std::sync::Mutex<TapInner>>);
+
+impl PipelineShaders {
+    fn lock(&self) -> std::sync::MutexGuard<'_, TapInner> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Estágios novos desde a última chamada (cada pipeline aparece uma vez: os ids do cache
+    /// só crescem; um shader modificado re-enfileira o mesmo id, B2).
+    pub fn take_new(&self) -> Vec<PipelineStage> {
+        std::mem::take(&mut self.lock().new)
+    }
+
+    /// Os `shader_defs` globais que o `PipelineCache` acrescenta a todo shader
+    /// (`pipeline_cache.rs:246-275`: `AVAILABLE_STORAGE_BUFFER_BINDINGS` e as comparações),
+    /// depois do primeiro frame de render.
+    pub fn global_defs(&self) -> Option<Vec<bevy::shader::ShaderDefVal>> {
+        self.lock().global_defs.clone()
+    }
+}
+
+/// Os defs globais do `PipelineCache::new` (réplica: o campo é privado).
+fn global_shader_defs(
+    device: &bevy::render::renderer::RenderDevice,
+) -> Vec<bevy::shader::ShaderDefVal> {
+    use bevy::shader::ShaderDefVal;
+    let mut defs = Vec::new();
+    if cfg!(target_abi = "sim") {
+        defs.push("NO_CUBE_ARRAY_TEXTURES_SUPPORT".into());
+    }
+    let n = device.limits().max_storage_buffers_per_shader_stage;
+    defs.push(ShaderDefVal::UInt(
+        "AVAILABLE_STORAGE_BUFFER_BINDINGS".into(),
+        n,
+    ));
+    defs.push(ShaderDefVal::Bool(
+        "AVAILABLE_STORAGE_BUFFER_BINDINGS__GE_3".into(),
+        n >= 3,
+    ));
+    defs.push(ShaderDefVal::Bool(
+        "AVAILABLE_STORAGE_BUFFER_BINDINGS__GE_6".into(),
+        n >= 6,
+    ));
+    defs
+}
+
+fn tap_pipelines(
+    tap: bevy::prelude::Res<PipelineShaders>,
+    cache: Option<bevy::prelude::Res<PipelineCache>>,
+    device: Option<bevy::prelude::Res<bevy::render::renderer::RenderDevice>>,
+) {
+    let Some(cache) = cache else { return };
+    let mut inner = tap.lock();
+    if inner.global_defs.is_none()
+        && let Some(device) = device
+    {
+        inner.global_defs = Some(global_shader_defs(&device));
+    }
+    let start = inner.cursor;
+    let mut found = Vec::new();
+    let mut n = 0;
+    for p in cache.pipelines().skip(start) {
+        n += 1;
+        type Stage<'a> = (&'a Handle<Shader>, &'a Vec<ShaderDefVal>);
+        let (label, stages): (Option<&str>, Vec<Stage<'_>>) = match &p.descriptor {
+            PipelineDescriptor::RenderPipelineDescriptor(d) => {
+                let mut v = vec![(&d.vertex.shader, &d.vertex.shader_defs)];
+                if let Some(f) = &d.fragment {
+                    v.push((&f.shader, &f.shader_defs));
+                }
+                (d.label.as_deref(), v)
+            }
+            PipelineDescriptor::ComputePipelineDescriptor(d) => {
+                (d.label.as_deref(), vec![(&d.shader, &d.shader_defs)])
+            }
+            PipelineDescriptor::MeshPipelineDescriptor(_) => (None, Vec::new()),
+        };
+        let Some(label) = label.filter(|l| l.starts_with(inner.prefix.as_str())) else {
+            continue;
+        };
+        for (shader, defs) in stages {
+            found.push(PipelineStage {
+                label: label.to_string(),
+                shader: shader.id(),
+                defs: defs.clone(),
+            });
+        }
+    }
+    inner.cursor = start + n;
+    inner.new.extend(found);
+}
+
+/// Cria um [`PipelineShaders`] para os pipelines com label começando com `prefix`, registra-o
+/// nos dois mundos e o sistema de coleta no render world (no fim do frame de render). Sem
+/// render world (testes de CPU), devolve um tap que nunca recebe nada.
+pub fn install_pipeline_shader_tap(app: &mut bevy::prelude::App, prefix: &str) -> PipelineShaders {
+    use bevy::prelude::IntoScheduleConfigs;
+    let tap = PipelineShaders::default();
+    tap.lock().prefix = prefix.to_string();
+    app.insert_resource(tap.clone());
+    if let Some(render) = app.get_sub_app_mut(crate::schedule::RenderApp) {
+        render.insert_resource(tap.clone()).add_systems(
+            crate::schedule::Render,
+            tap_pipelines.in_set(crate::schedule::RenderSystems::Cleanup),
+        );
+    }
+    tap
 }

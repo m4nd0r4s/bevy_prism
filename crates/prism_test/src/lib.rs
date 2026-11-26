@@ -72,7 +72,9 @@ pub mod preview;
 
 pub use golden::{ImageDiff, Rgba8Image, Tolerance};
 pub use hot::HotAssets;
-pub use preview::{PrepassSet, PreviewAnchors, PreviewScene, PreviewSettings, row_materials};
+pub use preview::{
+    PrepassSet, PreviewAnchors, PreviewScene, PreviewSession, PreviewSettings, row_materials,
+};
 
 /// Frames máximos que [`GpuTestContext::run`]/[`GpuTestContext::read`] esperam por padrão.
 pub const DEFAULT_FRAME_BUDGET: u32 = 600;

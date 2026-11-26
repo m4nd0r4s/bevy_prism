@@ -209,31 +209,64 @@ pub fn compose(
     id: AssetId<Shader>,
     shader_defs: &[ShaderDefVal],
 ) -> Result<Composition, ComposeError> {
-    let shader = shaders.get(id).ok_or(ComposeError::NotLoaded(id))?;
+    compose_inner(shaders, id, shader_defs).0
+}
+
+/// O fechamento de imports de `root` (inclusive ele mesmo) composto com `shader_defs`, como o
+/// `ShaderCache` do Bevy o vê depois de compilar: os shaders dos quais um pipeline com `root`
+/// depende (B2), **inclusive** módulos referenciados só por caminho qualificado no corpo (como
+/// os templates do Prism chamam o módulo do usuário), que a varredura de imports do Bevy não vê.
+/// Também quando a composição falha (o que foi alcançado até o erro). Usado pelo portão de
+/// validação do `prism_shader`.
+pub fn import_closure(
+    shaders: &Assets<Shader>,
+    root: AssetId<Shader>,
+    shader_defs: &[ShaderDefVal],
+) -> Vec<AssetId<Shader>> {
+    compose_inner(shaders, root, shader_defs).1
+}
+
+fn compose_inner(
+    shaders: &Assets<Shader>,
+    id: AssetId<Shader>,
+    shader_defs: &[ShaderDefVal],
+) -> (Result<Composition, ComposeError>, Vec<AssetId<Shader>>) {
+    let Some(shader) = shaders.get(id) else {
+        return (Err(ComposeError::NotLoaded(id)), Vec::new());
+    };
     let main_display = shader.path.clone();
     match &shader.source {
         Source::Wgsl(src) => {
-            return Ok(Composition {
-                main_path: ModulePath::new(PathOrigin::Absolute, vec![]),
-                main_display,
-                wgsl: src.to_string(),
-                result: None,
-                constants_source: String::new(),
-            });
+            return (
+                Ok(Composition {
+                    main_path: ModulePath::new(PathOrigin::Absolute, vec![]),
+                    main_display,
+                    wgsl: src.to_string(),
+                    result: None,
+                    constants_source: String::new(),
+                }),
+                vec![id],
+            );
         }
         Source::SpirV(_) => {
-            return Err(ComposeError::Unsupported(format!(
-                "shader `{main_display}` é SPIR-V; só WGSL/WESL são suportados"
-            )));
+            return (
+                Err(ComposeError::Unsupported(format!(
+                    "shader `{main_display}` é SPIR-V; só WGSL/WESL são suportados"
+                ))),
+                vec![id],
+            );
         }
         Source::Wesl(_) => {}
     }
-    let main_path = wesl_module_path(&shader.import_path).ok_or_else(|| {
-        ComposeError::MalformedImportPath(format!(
-            "Wesl shader `{main_display}` has a malformed import path `{:?}`",
-            shader.import_path
-        ))
-    })?;
+    let Some(main_path) = wesl_module_path(&shader.import_path) else {
+        return (
+            Err(ComposeError::MalformedImportPath(format!(
+                "Wesl shader `{main_display}` has a malformed import path `{:?}`",
+                shader.import_path
+            ))),
+            vec![id],
+        );
+    };
 
     let index = Index::new(shaders);
     let mut closure = HashMap::default();
@@ -284,13 +317,16 @@ pub fn compose(
         match result {
             Ok(result) => {
                 let wgsl = result.to_string();
-                return Ok(Composition {
-                    main_path,
-                    main_display,
-                    wgsl,
-                    result: Some(result),
-                    constants_source,
-                });
+                return (
+                    Ok(Composition {
+                        main_path,
+                        main_display,
+                        wgsl,
+                        result: Some(result),
+                        constants_source,
+                    }),
+                    closure.into_keys().collect(),
+                );
             }
             Err(error) => {
                 if attempts < 32
@@ -312,11 +348,14 @@ pub fn compose(
                         Some((mp, (s.path.clone(), src.to_string())))
                     })
                     .collect();
-                return Err(ComposeError::Wesl {
-                    error: Box::new(error),
-                    main_display,
-                    sources,
-                });
+                return (
+                    Err(ComposeError::Wesl {
+                        error: Box::new(error),
+                        main_display,
+                        sources,
+                    }),
+                    closure.into_keys().collect(),
+                );
             }
         }
     }

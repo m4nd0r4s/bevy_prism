@@ -178,6 +178,33 @@ pub(crate) fn validate_user_modules(
     }
 }
 
+/// Registra no [`ShaderGate`](prism_shader::ShaderGate) a validação de bindings do módulo do
+/// usuário ([`crate::codegen::validate::validate_user_module`]): um `.wesl` que compila mas não
+/// casa com o layout gerado também é rejeitado no hot reload (`docs/fase-4-design.md` §3.2).
+pub(crate) fn install_gate_validator(app: &mut App) {
+    app.world_mut()
+        .get_resource_or_init::<prism_shader::ShaderGate>()
+        .add_validator(Box::new(|world, id, shader| {
+            let Some(layouts) = world.get_resource::<SurfaceValidation>() else {
+                return Vec::new();
+            };
+            layouts
+                .0
+                .iter()
+                .filter(|l| l.user == id)
+                .flat_map(|l| {
+                    crate::codegen::validate::validate_user_module(
+                        shader.source.as_str(),
+                        &l.file,
+                        l.material,
+                        &l.bindings,
+                        &l.globals,
+                    )
+                })
+                .collect()
+        }));
+}
+
 /// Hooks do módulo do usuário: a reflection pela AST ([`reflect_user_module`]); se o módulo não
 /// for analisável (erro de sintaxe, que o compilador do Bevy vai acusar com arquivo e linha),
 /// cai na varredura de texto ([`declares_vertex_hook`]) sem varyings.

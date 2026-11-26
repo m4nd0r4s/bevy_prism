@@ -152,6 +152,20 @@ const READY_STREAK: u32 = 4;
 const MIN_FRAMES: u32 = 6;
 /// Limite de frames de um preview.
 const MAX_FRAMES: u32 = 900;
+/// Uma sessão de preview aberta por [`GpuTestContext::preview_begin`].
+pub struct PreviewSession {
+    target: Handle<Image>,
+    frames: u32,
+    before: std::collections::HashSet<Entity>,
+}
+
+impl PreviewSession {
+    /// A imagem alvo da câmera do preview.
+    pub fn target(&self) -> &Handle<Image> {
+        &self.target
+    }
+}
+
 /// Capturas extras até duas seguidas serem iguais.
 const MAX_CAPTURES: u32 = 6;
 
@@ -235,6 +249,119 @@ impl GpuTestContext {
         let second = self.capture_stable(&target, settings.frames);
         self.teardown_preview();
         (first, second)
+    }
+
+    /// Abre uma sessão de preview: monta `scene` como [`Self::render_preview_with`], mas deixa
+    /// a cena montada para o teste capturar várias vezes ([`Self::preview_capture`],
+    /// [`Self::preview_capture_frames`]) enquanto mexe em assets (hot reload, Fase 4). Feche com
+    /// [`Self::preview_end`], que despawna a cena e tudo o que foi spawnado depois de aberta.
+    pub fn preview_begin(
+        &mut self,
+        scene: PreviewScene,
+        settings: &PreviewSettings,
+        spawn: impl FnOnce(&mut World, &PreviewAnchors),
+    ) -> PreviewSession {
+        let before: std::collections::HashSet<Entity> =
+            self.world().iter_entities().map(|e| e.id()).collect();
+        let target = self.setup_preview(scene, settings, spawn);
+        PreviewSession {
+            target,
+            frames: settings.frames,
+            before,
+        }
+    }
+
+    /// Captura estável da sessão (espera os pipelines e duas capturas iguais; entra em pânico
+    /// se algum pipeline estiver com erro).
+    pub fn preview_capture(&mut self, session: &PreviewSession) -> Rgba8Image {
+        self.capture_stable(&session.target, session.frames)
+    }
+
+    /// Uma captura **por frame**, durante `frames` frames seguidos (sem esperar estabilizar):
+    /// para afirmar que nenhum frame ficou sem desenho. Entra em pânico se um pipeline ficar
+    /// com erro em algum desses frames.
+    pub fn preview_capture_frames(
+        &mut self,
+        session: &PreviewSession,
+        frames: u32,
+    ) -> Vec<Rgba8Image> {
+        let mut n = 0;
+        self.preview_capture_until(session, frames, 0, |_| {
+            n += 1;
+            n >= frames
+        })
+    }
+
+    /// Uma captura por frame até `done(world)` (verificado depois de cada frame) e mais
+    /// `extra` frames; no máximo `max_frames`. Entra em pânico se um pipeline ficar com erro
+    /// ou se `done` não acontecer.
+    pub fn preview_capture_until(
+        &mut self,
+        session: &PreviewSession,
+        max_frames: u32,
+        extra: u32,
+        mut done: impl FnMut(&mut World) -> bool,
+    ) -> Vec<Rgba8Image> {
+        let slots: Arc<Mutex<Vec<Option<Image>>>> = Arc::default();
+        let mut remaining: Option<u32> = None;
+        let mut frames = 0;
+        loop {
+            let i = {
+                let mut s = slots.lock().unwrap_or_else(PoisonError::into_inner);
+                s.push(None);
+                s.len() - 1
+            };
+            let sink = slots.clone();
+            self.world_mut()
+                .spawn(Screenshot::image(session.target.clone()))
+                .observe(move |ev: On<ScreenshotCaptured>| {
+                    sink.lock().unwrap_or_else(PoisonError::into_inner)[i] = Some(ev.image.clone());
+                });
+            self.update();
+            frames += 1;
+            self.waiting_pipelines();
+            if remaining.is_none() && done(self.world_mut()) {
+                remaining = Some(extra);
+            }
+            match remaining.as_mut() {
+                Some(0) => break,
+                Some(r) => *r -= 1,
+                None => assert!(
+                    frames < max_frames,
+                    "prism_test: a condição das capturas por frame não aconteceu em {max_frames} frames"
+                ),
+            }
+        }
+        self.update_until("as capturas por frame do preview", 240, |_| {
+            slots
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .all(Option::is_some)
+        });
+        slots
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .map(|i| Rgba8Image::from_image(i.as_ref().expect("captura")))
+            .collect()
+    }
+
+    /// Fecha a sessão: despawna a cena e tudo o que foi spawnado depois de
+    /// [`Self::preview_begin`].
+    pub fn preview_end(&mut self, session: PreviewSession) {
+        let world = self.world_mut();
+        let new: Vec<Entity> = world
+            .iter_entities()
+            .map(|e| e.id())
+            .filter(|e| !session.before.contains(e))
+            .collect();
+        for e in new {
+            if let Ok(mut e) = world.get_entity_mut(e) {
+                e.insert(PreviewEntity);
+            }
+        }
+        self.teardown_preview();
     }
 
     fn setup_preview(

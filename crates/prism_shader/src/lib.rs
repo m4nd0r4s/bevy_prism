@@ -10,6 +10,8 @@
 //! - [`library`]: a biblioteca WESL `bevy_prism::{math, random, color, noise, sdf, uv}`.
 //! - [`ShaderWatch`]: observa shaders, mantém a reflection em cache e emite [`ShaderError`],
 //!   inclusive para imports de módulos inexistentes.
+//! - [`ShaderGate`]: portão de validação com rollback no hot reload (Fase 4 §3.2): um shader
+//!   inválido nunca chega ao `PipelineCache`.
 
 #![warn(missing_docs)]
 // O contrato (§3) usa `ShaderDiagnostic` como tipo de erro; ele é grande, mas os caminhos de
@@ -18,6 +20,7 @@
 
 pub mod defs;
 pub mod diagnostic;
+pub mod gate;
 pub mod library;
 pub mod modules;
 pub mod reflection;
@@ -28,6 +31,7 @@ pub use defs::{ShaderDefSource, shader_def_name};
 pub use diagnostic::{
     ShaderDiagnostic, ShaderError, ShaderSeverity, SourceLocation, did_you_mean, edit_distance,
 };
+pub use gate::{GateReport, GateStats, ShaderGate, ShaderGateSystems};
 pub use modules::{
     GeneratedModules, GeneratedModulesAppExt, PrismShaderSettings, module_asset_path,
 };
@@ -45,7 +49,8 @@ use bevy::prelude::*;
 /// Plugin da camada de shader do Prism.
 ///
 /// Adiciona [`GeneratedModules`], [`PrismShaderSettings`] (aplicando o `mirror_dir` ao registro,
-/// inclusive quando muda em runtime), [`ShaderWatch`] e a mensagem [`ShaderError`].
+/// inclusive quando muda em runtime), [`ShaderWatch`], o [`ShaderGate`] e a mensagem
+/// [`ShaderError`].
 pub struct PrismShaderPlugin;
 
 impl Plugin for PrismShaderPlugin {
@@ -55,10 +60,18 @@ impl Plugin for PrismShaderPlugin {
             .init_resource::<ShaderWatch>()
             .add_message::<ShaderError>()
             .add_systems(PreUpdate, apply_shader_settings)
+            .configure_sets(
+                PostUpdate,
+                ShaderGateSystems.after(bevy::asset::AssetEventSystems),
+            )
             .add_systems(
                 PostUpdate,
-                check_watched_shaders.after(bevy::asset::AssetEventSystems),
+                (
+                    gate::gate_shader_changes.in_set(ShaderGateSystems),
+                    check_watched_shaders.after(ShaderGateSystems),
+                ),
             );
+        gate::install(app);
         apply_settings(app.world_mut());
         library::register_library(app);
     }

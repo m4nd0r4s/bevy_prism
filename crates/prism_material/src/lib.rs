@@ -81,8 +81,10 @@ impl Plugin for PrismMaterialPlugin {
             .init_resource::<plugin::SurfaceDiagnostics>()
             .add_systems(
                 PostUpdate,
-                (plugin::sync_vertex_hooks, plugin::validate_user_modules),
+                (plugin::sync_vertex_hooks, plugin::validate_user_modules)
+                    .after(prism_shader::ShaderGateSystems),
             );
+            plugin::install_gate_validator(app);
         }
     }
 }

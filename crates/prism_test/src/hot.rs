@@ -108,6 +108,12 @@ impl HotAssets {
         self.send(AssetSourceEvent::ModifiedAsset(PathBuf::from(path)));
     }
 
+    /// Manda `AssetSourceEvent::ModifiedAsset` sem gravar (o arquivo já foi gravado por outro
+    /// caminho, ex.: o save-back do `prism_asset` com um `MatStore` sobre a [`Self::dir`]).
+    pub fn notify(&self, path: &str) {
+        self.send(AssetSourceEvent::ModifiedAsset(PathBuf::from(path)));
+    }
+
     /// Como [`Self::modify`], com bytes.
     pub fn modify_bytes(&self, path: &str, bytes: Vec<u8>) {
         self.write_bytes(path, bytes);
