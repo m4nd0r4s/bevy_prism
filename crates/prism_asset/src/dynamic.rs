@@ -612,6 +612,11 @@ impl DynamicSurfaceMaterial {
         out
     }
 
+    /// `true` se alguma textura do material é `image`.
+    pub fn uses_image(&self, image: AssetId<Image>) -> bool {
+        self.textures.iter().flatten().any(|h| h.id() == image)
+    }
+
     /// Bytes do uniform `params` (para comparar com o tipado).
     pub fn uniform_bytes(&self) -> Vec<u8> {
         self.def.uniform_bytes(&self.values, self.blend)
@@ -831,14 +836,19 @@ impl Plugin for DynamicSurfaceMaterialPlugin {
         if !app.is_plugin_added::<prism_material::PrismMaterialPlugin>() {
             app.add_plugins(prism_material::PrismMaterialPlugin);
         }
+        let log = app
+            .world_mut()
+            .get_resource_or_init::<crate::hot::LoadLog>()
+            .clone();
         app.init_asset::<DynamicSurfaceMaterial>()
             .init_resource::<DynamicDefs>()
-            .register_asset_loader(DynamicMatLoader)
+            .register_asset_loader(DynamicMatLoader(Some(log)))
             .add_plugins(ErasedSurfacePlugin::<
                 DynamicSurfaceMaterial,
                 DynamicMaterial3d,
             >::default())
             .add_systems(PostUpdate, sync_defs.after(bevy::asset::AssetEventSystems));
+        crate::hot::track_material::<DynamicSurfaceMaterial>(app);
     }
 }
 
@@ -847,9 +857,9 @@ impl Plugin for DynamicSurfaceMaterialPlugin {
 // ---------------------------------------------------------------------------
 
 /// Loader de `.mat.ron` com `shader:` para [`DynamicSurfaceMaterial`] (sem extensão; escolhido
-/// pelo tipo pedido, B8).
+/// pelo tipo pedido, B8). O [`LoadLog`](crate::hot::LoadLog) anota os textos carregados.
 #[derive(TypePath, Default)]
-pub struct DynamicMatLoader;
+pub struct DynamicMatLoader(pub Option<crate::hot::LoadLog>);
 
 impl AssetLoader for DynamicMatLoader {
     type Asset = DynamicSurfaceMaterial;
@@ -875,6 +885,9 @@ impl AssetLoader for DynamicMatLoader {
             file: path.to_string(),
             message: e.to_string(),
         })?;
+        if let Some(log) = &self.0 {
+            log.push(&path, &src);
+        }
         let chain = chain::read_chain(ctx, path, src).await?;
         build_dynamic(&chain, &mut |p| ctx.load(p))
     }

@@ -1,0 +1,331 @@
+//! Hot reload de materiais de arquivo (`docs/fase-4-design.md` §3.1, prism-sjr.5).
+//!
+//! O grosso do hot reload é do Bevy (reload do `.mat.ron` → `AssetEvent::Modified`, o pai
+//! recarrega os filhos, B6) e do portão de shaders ([`prism_shader::ShaderGate`], §3.2). Este
+//! módulo cobre o que falta:
+//!
+//! - **Conteúdo de uma imagem** (B10): o Bevy 0.20.1 não refaz o bind group de um material
+//!   quando uma `Image` muda. Num `AssetEvent<Image>::Modified`, [`touch_image_users`] toca
+//!   (`AssetMut::into_inner`, B9) todos os materiais de arquivo (tipados do registro e
+//!   dinâmicos) que usam a imagem, e o Bevy re-prepara o bind group com a vista nova. Desligável
+//!   por [`HotReloadSettings::touch_materials_on_image_change`] (o controle do teste
+//!   `hot_texture_content`).
+//! - **O próprio save** (§2.5, R9): `save_material` grava o arquivo e, com o watcher ligado, o
+//!   arquivo volta como um reload. Os loaders de `.mat.ron` anotam o hash de cada texto que
+//!   carregam ([`LoadLog`]); um `Modified` cujo reload trouxe exatamente o texto que o Prism
+//!   salvou ([`SavedHashes`]) é **ignorado**: o material volta ao valor que tinha no começo do
+//!   frame do reload (edições feitas entre o save e o reload não se perdem). Um texto diferente
+//!   (outro editor mexeu no arquivo depois) é um reload normal. `Modified` sem reload (um `set`
+//!   em memória) não conta.
+
+use std::any::{Any, TypeId};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use bevy::asset::{AssetPath, UntypedAssetId};
+use bevy::prelude::*;
+
+use crate::dynamic::DynamicSurfaceMaterial;
+use crate::registry::SurfaceMaterialRegistry;
+use crate::save::{SavedHashes, text_hash};
+
+/// Configuração do hot reload de materiais.
+#[derive(Resource, Clone, Debug)]
+pub struct HotReloadSettings {
+    /// Tocar os materiais que usam uma imagem quando o conteúdo dela muda (B10). Padrão: `true`.
+    pub touch_materials_on_image_change: bool,
+    /// Ignorar o reload que o próprio save provoca (§2.5). Padrão: `true`.
+    pub ignore_own_saves: bool,
+}
+
+impl Default for HotReloadSettings {
+    fn default() -> Self {
+        Self {
+            touch_materials_on_image_change: true,
+            ignore_own_saves: true,
+        }
+    }
+}
+
+/// Contadores do hot reload de materiais (para testes e para o inspector).
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HotReloadStats {
+    /// Materiais tocados por imagens modificadas.
+    pub touched_by_images: u64,
+    /// Reloads ignorados por serem o próprio save.
+    pub own_saves_ignored: u64,
+    /// Reloads de arquivos salvos que vieram com outro texto (editados por fora).
+    pub external_after_save: u64,
+}
+
+/// Plugin do hot reload de materiais de arquivo. Adicionado por
+/// [`add_surface_material_asset`](crate::SurfaceMaterialAssetExt::add_surface_material_asset)
+/// e pelo [`DynamicSurfaceMaterialPlugin`](crate::DynamicSurfaceMaterialPlugin).
+pub struct MatHotReloadPlugin;
+
+impl Plugin for MatHotReloadPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<HotReloadSettings>()
+            .init_resource::<HotReloadStats>()
+            .init_resource::<SavedHashes>()
+            .init_resource::<PendingSaves>()
+            .init_resource::<LoadLog>()
+            .init_resource::<RecentLoads>()
+            .init_resource::<ModifiedMaterials>()
+            .add_systems(First, snapshot_saved_materials)
+            .add_systems(
+                PostUpdate,
+                (touch_on_image_change, ignore_own_saves)
+                    .after(bevy::asset::AssetEventSystems)
+                    .after(CollectModifiedSystems),
+            );
+    }
+}
+
+/// Registra a coleta de `Modified` de `A` (um por tipo de material).
+pub(crate) fn track_material<A: Asset>(app: &mut App) {
+    if !app.is_plugin_added::<MatHotReloadPlugin>() {
+        app.add_plugins(MatHotReloadPlugin);
+    }
+    app.add_systems(
+        PostUpdate,
+        collect_modified::<A>
+            .after(bevy::asset::AssetEventSystems)
+            .in_set(CollectModifiedSystems),
+    );
+}
+
+#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct CollectModifiedSystems;
+
+/// Ids de materiais com `AssetEvent::Modified` neste frame.
+#[derive(Resource, Default)]
+struct ModifiedMaterials(Vec<UntypedAssetId>);
+
+fn collect_modified<A: Asset>(
+    mut events: MessageReader<AssetEvent<A>>,
+    mut out: ResMut<ModifiedMaterials>,
+) {
+    for e in events.read() {
+        if let AssetEvent::Modified { id } = e {
+            out.0.push(id.untyped());
+        }
+    }
+}
+
+/// Hashes dos textos de `.mat.ron` carregados pelos loaders (partilhado com as tasks de load).
+#[derive(Resource, Clone, Default)]
+pub struct LoadLog(Arc<Mutex<Vec<(String, u64)>>>);
+
+impl LoadLog {
+    /// Anota que `path` foi carregado com `text`.
+    pub fn push(&self, path: &AssetPath<'_>, text: &str) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((path_key(path), text_hash(text)));
+    }
+
+    fn drain(&self) -> Vec<(String, u64)> {
+        std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
+fn path_key(path: &AssetPath<'_>) -> String {
+    path.path().to_string_lossy().replace('\\', "/")
+}
+
+/// Loads recentes de arquivos salvos, esperando o `Modified` que os aplica: caminho → (hash,
+/// frames de idade).
+#[derive(Resource, Default)]
+struct RecentLoads(HashMap<String, (u64, u32)>);
+
+/// Cópia de cada material salvo e ainda não recarregado, tirada no começo de cada frame.
+#[derive(Resource, Default)]
+struct PendingSaves(HashMap<UntypedAssetId, (AssetPath<'static>, Box<dyn Any + Send + Sync>)>);
+
+fn clone_asset(world: &World, id: UntypedAssetId) -> Option<Box<dyn Any + Send + Sync>> {
+    if id.type_id() == TypeId::of::<DynamicSurfaceMaterial>() {
+        let m = world
+            .get_resource::<Assets<DynamicSurfaceMaterial>>()?
+            .get(id.try_typed::<DynamicSurfaceMaterial>().ok()?)?;
+        return Some(Box::new(m.clone()));
+    }
+    let entry = world.get_resource::<SurfaceMaterialRegistry>()?.by_id(id)?;
+    (entry.clone_asset)(world, id)
+}
+
+fn restore_asset(world: &mut World, id: UntypedAssetId, value: Box<dyn Any + Send + Sync>) {
+    if id.type_id() == TypeId::of::<DynamicSurfaceMaterial>() {
+        let (Ok(id), Ok(v)) = (
+            id.try_typed::<DynamicSurfaceMaterial>(),
+            value.downcast::<DynamicSurfaceMaterial>(),
+        ) else {
+            return;
+        };
+        if let Some(mut m) = world
+            .resource_mut::<Assets<DynamicSurfaceMaterial>>()
+            .get_mut(id)
+        {
+            *m = *v;
+        }
+        return;
+    }
+    let restore = world
+        .get_resource::<SurfaceMaterialRegistry>()
+        .and_then(|r| r.by_id(id))
+        .map(|e| e.restore_asset);
+    if let Some(f) = restore {
+        f(world, id, value);
+    }
+}
+
+/// `First`: com o watcher ligado e algum save pendente, copia o valor atual dos materiais salvos
+/// (o reload do `AssetServer` os substitui no `PreUpdate`).
+fn snapshot_saved_materials(world: &mut World) {
+    let pending_paths: Vec<AssetPath<'static>> = match world.get_resource::<SavedHashes>() {
+        Some(h) if !h.0.is_empty() => h.0.keys().cloned().collect(),
+        _ => return,
+    };
+    let Some(server) = world.get_resource::<AssetServer>() else {
+        return;
+    };
+    if !server.watching_for_changes()
+        || !world
+            .get_resource::<HotReloadSettings>()
+            .is_some_and(|s| s.ignore_own_saves)
+    {
+        return;
+    }
+    let ids: Vec<(UntypedAssetId, AssetPath<'static>)> = pending_paths
+        .iter()
+        .flat_map(|p| {
+            server
+                .get_path_ids(p.clone())
+                .into_iter()
+                .map(move |id| (id, p.clone()))
+        })
+        .collect();
+    let mut snap = HashMap::new();
+    for (id, path) in ids {
+        if let Some(v) = clone_asset(world, id) {
+            snap.insert(id, (path, v));
+        }
+    }
+    world.resource_mut::<PendingSaves>().0 = snap;
+}
+
+/// `PostUpdate`: um `Modified` de um material salvo que veio de um reload com exatamente o texto
+/// salvo é o eco do próprio save: o material volta ao valor do começo do frame.
+fn ignore_own_saves(world: &mut World) {
+    let modified = std::mem::take(&mut world.resource_mut::<ModifiedMaterials>().0);
+    // Loads novos de arquivos salvos (os outros não interessam).
+    let loads = world.resource::<LoadLog>().drain();
+    {
+        let saved: Vec<String> = world
+            .resource::<SavedHashes>()
+            .0
+            .keys()
+            .map(|p| path_key(p))
+            .collect();
+        let mut recent = world.resource_mut::<RecentLoads>();
+        recent.0.retain(|_, (_, age)| {
+            *age += 1;
+            *age < 600
+        });
+        for (path, hash) in loads {
+            if saved.contains(&path) {
+                recent.0.insert(path, (hash, 0));
+            }
+        }
+    }
+    if modified.is_empty() || world.resource::<RecentLoads>().0.is_empty() {
+        return;
+    }
+    for id in modified {
+        let Some(path) = world
+            .resource::<AssetServer>()
+            .get_path(id)
+            .map(|p| p.into_owned())
+        else {
+            continue;
+        };
+        let key = path_key(&path);
+        let Some((loaded, _)) = world.resource_mut::<RecentLoads>().0.remove(&key) else {
+            continue; // `Modified` sem reload (um `set` em memória).
+        };
+        let saved = {
+            let mut hashes = world.resource_mut::<SavedHashes>();
+            let k = hashes.0.keys().find(|p| path_key(p) == key).cloned();
+            k.and_then(|k| hashes.0.remove(&k))
+        };
+        let pending = world.resource_mut::<PendingSaves>().0.remove(&id);
+        match (saved, pending) {
+            (Some(h), Some((_, value))) if h == loaded => {
+                debug!("prism: reload de `{path}` é o próprio save; ignorado");
+                restore_asset(world, id, value);
+                world.resource_mut::<HotReloadStats>().own_saves_ignored += 1;
+            }
+            (Some(_), _) => world.resource_mut::<HotReloadStats>().external_after_save += 1,
+            _ => {}
+        }
+    }
+}
+
+/// `PostUpdate`: toca os materiais que usam uma imagem modificada (B10).
+fn touch_on_image_change(
+    world: &mut World,
+    mut cursor: Local<bevy::ecs::message::MessageCursor<AssetEvent<Image>>>,
+) {
+    let images: Vec<AssetId<Image>> = {
+        let Some(events) = world.get_resource::<Messages<AssetEvent<Image>>>() else {
+            return;
+        };
+        cursor
+            .read(events)
+            .filter_map(|e| match e {
+                AssetEvent::Modified { id } => Some(*id),
+                _ => None,
+            })
+            .collect()
+    };
+    if images.is_empty()
+        || !world
+            .get_resource::<HotReloadSettings>()
+            .is_some_and(|s| s.touch_materials_on_image_change)
+    {
+        return;
+    }
+    let mut n = 0;
+    for image in images {
+        n += touch_image_users(world, image);
+    }
+    world.resource_mut::<HotReloadStats>().touched_by_images += n as u64;
+}
+
+/// Toca (`into_inner`, B9) todo material de arquivo (tipado registrado ou dinâmico) que usa
+/// `image`, para o Bevy refazer o bind group (B10). Devolve quantos foram tocados.
+pub fn touch_image_users(world: &mut World, image: AssetId<Image>) -> usize {
+    let mut n = 0;
+    let touchers: Vec<_> = world
+        .get_resource::<SurfaceMaterialRegistry>()
+        .map(|r| r.entries().iter().map(|e| e.touch_image_users).collect())
+        .unwrap_or_default();
+    for f in touchers {
+        n += f(world, image);
+    }
+    if let Some(mut assets) = world.get_resource_mut::<Assets<DynamicSurfaceMaterial>>() {
+        let ids: Vec<_> = assets
+            .iter()
+            .filter(|(_, m)| m.uses_image(image))
+            .map(|(id, _)| id)
+            .collect();
+        for id in ids {
+            if let Some(m) = assets.get_mut(id) {
+                m.into_inner();
+                n += 1;
+            }
+        }
+    }
+    n
+}

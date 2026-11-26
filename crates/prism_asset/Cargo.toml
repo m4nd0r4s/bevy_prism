@@ -13,6 +13,7 @@ prism_bevy_compat.workspace = true
 prism_shader.workspace = true
 prism_gpu.workspace = true
 prism_material.workspace = true
+prism_compute.workspace = true
 # `.mat.ron`: a mesma versão que o Bevy 0.20.1 usa (spike S1: `RawValue` emprestado da entrada).
 ron = "=0.12.3"
 serde = "1"

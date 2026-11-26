@@ -18,6 +18,7 @@ use prism_material::SurfaceMaterial;
 use crate::chain::{self, ChainFile};
 use crate::doc::MatDoc;
 use crate::error::MatError;
+use crate::hot::LoadLog;
 use crate::value::MatFields;
 
 async fn read_text(
@@ -42,11 +43,18 @@ async fn read_text(
 
 /// Loader tipado de `.mat.ron` para o material `M` (sem extensão; escolhido pelo tipo).
 #[derive(TypePath)]
-pub struct MatLoader<M: TypePath>(PhantomData<fn() -> M>);
+pub struct MatLoader<M: TypePath>(PhantomData<fn() -> M>, Option<LoadLog>);
 
 impl<M: TypePath> Default for MatLoader<M> {
     fn default() -> Self {
-        Self(PhantomData)
+        Self(PhantomData, None)
+    }
+}
+
+impl<M: TypePath> MatLoader<M> {
+    /// Loader que anota os textos carregados em `log` (hot reload: ignorar o próprio save).
+    pub fn with_log(log: LoadLog) -> Self {
+        Self(PhantomData, Some(log))
     }
 }
 
@@ -106,6 +114,9 @@ where
         ctx: &mut LoadContext<'_>,
     ) -> Result<M, MatError> {
         let (path, src) = read_text(reader, ctx).await?;
+        if let Some(log) = &self.1 {
+            log.push(&path, &src);
+        }
         let chain = chain::read_chain(ctx, path, src).await?;
         build_typed::<M>(&chain, &mut |p| ctx.load(p))
     }

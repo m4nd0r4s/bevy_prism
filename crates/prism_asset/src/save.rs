@@ -101,7 +101,7 @@ pub struct SaveReport {
     pub text: String,
 }
 
-fn store(world: &mut World) -> Arc<dyn MatStore> {
+pub(crate) fn store(world: &mut World) -> Arc<dyn MatStore> {
     if let Some(s) = world.get_resource::<MatSaveStore>() {
         return s.0.clone();
     }

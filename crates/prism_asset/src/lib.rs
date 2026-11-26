@@ -11,6 +11,8 @@
 //! - [`dynamic`]: [`DynamicSurfaceMaterial`] (material sem tipo Rust, pelo caminho apagado).
 //! - [`ron_doc`]: [`ron_doc::MatDocEdit`] (edição que preserva comentários e ordem).
 //! - [`save`]: [`save::save_material`] e [`save::save_material_as`] (save-back).
+//! - [`hot`]: hot reload (toque dos materiais quando uma imagem muda, o próprio save ignorado);
+//!   o portão de shaders é do `prism_shader` ([`prism_shader::ShaderGate`]).
 //!
 //! ```no_run
 //! use bevy::prelude::*;
@@ -43,6 +45,7 @@ pub mod chain;
 pub mod doc;
 pub mod dynamic;
 pub mod error;
+pub mod hot;
 pub mod loader;
 pub mod registry;
 pub mod ron_doc;
@@ -53,6 +56,7 @@ pub use dynamic::{
     DynamicMaterial3d, DynamicSurfaceDef, DynamicSurfaceMaterial, DynamicSurfaceMaterialPlugin,
 };
 pub use error::MatError;
+pub use hot::{HotReloadSettings, HotReloadStats, LoadLog, MatHotReloadPlugin, touch_image_users};
 pub use loader::{MatFile, MatFileLoader, MatLoader};
 pub use registry::{SurfaceMaterialAssetExt, SurfaceMaterialRegistry};
 pub use ron_doc::MatDocEdit;

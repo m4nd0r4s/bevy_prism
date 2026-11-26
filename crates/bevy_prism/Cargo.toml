@@ -21,6 +21,10 @@ prism_asset = { workspace = true, optional = true }
 default = ["assets"]
 # Materiais como dados (`prism_asset`, `docs/fase-4-design.md` §2).
 assets = ["dep:prism_asset"]
+# Hot reload pelo sistema de arquivos (`bevy/file_watcher`, `docs/fase-4-design.md` §3): o
+# watcher do Bevy recarrega `.mat.ron`, `.wesl` e imagens editados em disco. O portão de shaders
+# e o resto do hot reload do Prism funcionam sem ela (com qualquer fonte que avise mudanças).
+hot_reload = ["bevy/file_watcher"]
 
 # Os exemplos exibem texturas num `Sprite` (feature `2d` do Bevy).
 [dev-dependencies]

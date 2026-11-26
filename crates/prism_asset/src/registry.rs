@@ -2,7 +2,7 @@
 //! (`docs/fase-4-design.md` §2.2): a interface apagada por tipo que o inspector, o glTF, o
 //! save-back e o material dinâmico usam igualmente.
 
-use std::any::TypeId;
+use std::any::{Any, TypeId};
 
 use bevy::asset::{AssetPath, UntypedAssetId};
 use bevy::prelude::*;
@@ -40,6 +40,12 @@ pub struct RegistryEntry {
     pub defaults: fn() -> MatSnapshot,
     /// Valores efetivos de uma cadeia (`Default` + arquivos), texturas pelo `AssetServer`.
     pub effective: fn(&AssetServer, &[ChainFile]) -> Result<MatSnapshot, MatError>,
+    /// Cópia do asset (hot reload: ignorar o próprio save).
+    pub clone_asset: fn(&World, UntypedAssetId) -> Option<Box<dyn Any + Send + Sync>>,
+    /// Põe de volta uma cópia feita por `clone_asset`.
+    pub restore_asset: fn(&mut World, UntypedAssetId, Box<dyn Any + Send + Sync>),
+    /// Toca os assets que usam a imagem (B10); devolve quantos.
+    pub touch_image_users: fn(&mut World, AssetId<Image>) -> usize,
 }
 
 /// Registro dos surface materials que têm `.mat.ron` (preenchido por
@@ -122,6 +128,46 @@ fn set<M: Asset + MatFields>(
     Ok(m.mat_set(name, value)?)
 }
 
+fn clone_asset<M: Asset + Clone>(
+    world: &World,
+    id: UntypedAssetId,
+) -> Option<Box<dyn Any + Send + Sync>> {
+    let m = world
+        .get_resource::<Assets<M>>()?
+        .get(id.try_typed::<M>().ok()?)?;
+    Some(Box::new(m.clone()))
+}
+
+fn restore_asset<M: Asset>(world: &mut World, id: UntypedAssetId, v: Box<dyn Any + Send + Sync>) {
+    let (Ok(id), Ok(v)) = (id.try_typed::<M>(), v.downcast::<M>()) else {
+        return;
+    };
+    if let Some(mut m) = world.resource_mut::<Assets<M>>().get_mut(id) {
+        *m = *v;
+    }
+}
+
+fn touch_image_users<M: Asset + MatFields>(world: &mut World, image: AssetId<Image>) -> usize {
+    let Some(mut assets) = world.get_resource_mut::<Assets<M>>() else {
+        return 0;
+    };
+    let ids: Vec<AssetId<M>> = assets
+        .iter()
+        .filter(|(_, m)| {
+            m.mat_read()
+                .iter()
+                .any(|(_, v)| matches!(v, MatValue::Texture(Some(h)) if h.id() == image))
+        })
+        .map(|(id, _)| id)
+        .collect();
+    for id in &ids {
+        if let Some(m) = assets.get_mut(*id) {
+            m.into_inner();
+        }
+    }
+    ids.len()
+}
+
 fn effective<M: SurfaceMaterial + MatFields + Default>(
     server: &AssetServer,
     chain: &[ChainFile],
@@ -154,7 +200,11 @@ impl SurfaceMaterialAssetExt for App {
                 .init_asset::<MatFile>()
                 .register_asset_loader(MatFileLoader);
         }
-        self.register_asset_loader(MatLoader::<M>::default());
+        let log = self
+            .world_mut()
+            .get_resource_or_init::<crate::hot::LoadLog>()
+            .clone();
+        self.register_asset_loader(MatLoader::<M>::with_log(log));
         let entry = RegistryEntry {
             type_id: TypeId::of::<M>(),
             type_path: M::type_path(),
@@ -168,11 +218,15 @@ impl SurfaceMaterialAssetExt for App {
             set: set::<M>,
             defaults: || M::default().mat_read(),
             effective: effective::<M>,
+            clone_asset: clone_asset::<M>,
+            restore_asset: restore_asset::<M>,
+            touch_image_users: touch_image_users::<M>,
         };
         self.world_mut()
             .resource_mut::<SurfaceMaterialRegistry>()
             .entries
             .push(entry);
+        crate::hot::track_material::<M>(self);
         self
     }
 }

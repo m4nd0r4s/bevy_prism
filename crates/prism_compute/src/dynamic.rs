@@ -903,13 +903,14 @@ impl StepKernel for ComputeJob {
                     .collect();
                 let key = hash_key((kernel.shader.id(), &kernel.entry, &layout_text));
                 let variant_key = hash_key((&self.defs, wgsl_hash));
+                let shader = kernel_shader_copy(world, &kernel.shader, key);
                 StepPlan::Ready(Box::new(ReadyStep {
                     accesses,
                     has_view: false,
                     template: ExtractedStep {
                         name,
                         cache_key: 0,
-                        shader: kernel.shader.clone(),
+                        shader,
                         entry: Cow::Owned(kernel.entry.clone()),
                         resources: r.resources,
                         dispatch: Dispatch::threads(0),
@@ -932,6 +933,78 @@ impl StepKernel for ComputeJob {
             }
         }
     }
+}
+
+/// Cópias versionadas dos shaders dos kernels dinâmicos, uma por `(shader, layout)`
+/// (`docs/fase-4-design.md` §3.1, linha "Layout / bindings").
+///
+/// No Bevy 0.20.1, um `Shader` modificado re-enfileira **no mesmo id** todo pipeline que o usa
+/// (B2). Se o hot reload de um `.wesl` acrescenta um binding, o pipeline antigo do `ComputeJob`
+/// (com o layout antigo) seria recompilado com a fonte nova e o wgpu acusaria "Error matching
+/// shader requirements against the pipeline" (erro de validação, que derruba o app). Por isso o
+/// pipeline de um `ComputeJob` usa uma **cópia** do shader por layout: mudar só o corpo atualiza
+/// a cópia do mesmo layout (o Bevy recompila no lugar); mudar o layout cria outra cópia, e o
+/// pipeline antigo continua com a fonte antiga, válido. A cópia tem um caminho de módulo irmão do
+/// original (`.../x__prism_l<layout>`), então imports relativos continuam valendo; o portão de
+/// shaders valida o original com os defs da cópia ([`prism_shader::ShaderGate::alias`]).
+#[derive(Resource, Default)]
+pub(crate) struct KernelShaderCopies {
+    copies: HashMap<(AssetId<Shader>, u64), (Handle<Shader>, u64)>,
+}
+
+fn source_hash(s: &Shader) -> u64 {
+    hash_key((s.source.as_str(), &s.shader_defs))
+}
+
+/// A cópia de `original` para o layout `layout_key` (criada ou atualizada para a fonte atual).
+fn kernel_shader_copy(
+    world: &mut World,
+    original: &Handle<Shader>,
+    layout_key: u64,
+) -> Handle<Shader> {
+    use prism_bevy_compat::shader::ShaderImport;
+    let Some(src) = world
+        .get_resource::<Assets<Shader>>()
+        .and_then(|a| a.get(original))
+        .cloned()
+    else {
+        return original.clone();
+    };
+    let hash = source_hash(&src);
+    let existing = world
+        .get_resource_or_init::<KernelShaderCopies>()
+        .copies
+        .get(&(original.id(), layout_key))
+        .cloned();
+    if let Some((h, hsrc)) = &existing
+        && *hsrc == hash
+    {
+        return h.clone();
+    }
+    let mut copy = src;
+    let suffix = format!("__prism_l{layout_key:016x}");
+    copy.import_path = match &copy.import_path {
+        ShaderImport::AssetPath(p) => ShaderImport::AssetPath(format!("{p}{suffix}")),
+        ShaderImport::Custom(p) => ShaderImport::Custom(format!("{p}{suffix}")),
+    };
+    let handle = match existing {
+        Some((h, _)) => {
+            let _ = world.resource_mut::<Assets<Shader>>().insert(h.id(), copy);
+            h
+        }
+        None => {
+            let h = world.resource_mut::<Assets<Shader>>().add(copy);
+            if let Some(mut gate) = world.get_resource_mut::<prism_shader::ShaderGate>() {
+                gate.alias(original.id(), h.id());
+            }
+            h
+        }
+    };
+    world
+        .resource_mut::<KernelShaderCopies>()
+        .copies
+        .insert((original.id(), layout_key), (handle.clone(), hash));
+    handle
 }
 
 /// Núcleos de pipelines dos kernels dinâmicos (render world), por shader + entry + layout.

@@ -17,6 +17,14 @@
 //!
 //!   cargo run --release -p bevy_prism --example rock
 //!   PRISM_EXIT_AFTER=300 cargo run --release -p bevy_prism --example rock   # sai e imprime PASS
+//!
+//! Hot reload (`docs/fase-4-design.md` §3, manual): com a feature `hot_reload` (o watcher de
+//! arquivos do Bevy; a primeira compilação baixa o `notify`), edite
+//! `crates/bevy_prism/assets/materials/rock.wesl` com o exemplo rodando: a rocha muda no frame
+//! seguinte ao save. Um erro de sintaxe não apaga a rocha: o portão de shaders mantém a última
+//! versão boa e imprime o erro com arquivo:linha.
+//!
+//!   BEVY_ASSET_ROOT=$PWD/crates/bevy_prism cargo run -p bevy_prism --example rock --features hot_reload
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::light::CascadeShadowConfigBuilder;
 use bevy::mesh::{Indices, VertexAttributeValues};
