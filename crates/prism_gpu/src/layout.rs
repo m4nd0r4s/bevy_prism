@@ -132,6 +132,27 @@ pub const fn struct_layout<const N: usize>(
     }
 }
 
+/// Versão de runtime de [`struct_layout`] (número de campos conhecido só em execução, como nos
+/// materiais dinâmicos do `prism_asset`): `(offsets, size, align)`, com a mesma aritmética.
+pub fn struct_layout_dyn(fields: &[FieldInfo], uniform: bool) -> (Vec<u64>, u64, u64) {
+    let mut offsets = Vec::with_capacity(fields.len());
+    let mut next_min = 0u64;
+    let mut align = 1u64;
+    for f in fields {
+        let a = f.eff_align(uniform);
+        let off = round_up(a, next_min);
+        offsets.push(off);
+        let end = off + f.size;
+        next_min = if uniform && matches!(f.kind, GpuKind::Struct) {
+            off + round_up(16, f.size)
+        } else {
+            end
+        };
+        align = align.max(a);
+    }
+    (offsets, round_up(align, next_min), align)
+}
+
 /// `true` se um struct com layout `layout` (calculado para storage) também é válido, com os
 /// mesmos bytes, no address space `uniform`.
 pub const fn uniform_compatible<const N: usize>(
@@ -389,4 +410,27 @@ pub fn struct_decl(
     }
     let _ = writeln!(s, "}}  // size {size}");
     s
+}
+
+#[cfg(test)]
+mod dyn_tests {
+    use super::*;
+    use bevy::math::{Vec2, Vec3, Vec4};
+
+    #[test]
+    fn dyn_layout_matches_const_layout() {
+        let fields = [
+            FieldInfo::of::<Vec4>(),
+            FieldInfo::of::<f32>(),
+            FieldInfo::of::<Vec3>(),
+            FieldInfo::of::<Vec2>(),
+            FieldInfo::of::<u32>(),
+        ];
+        for uniform in [false, true] {
+            let c = struct_layout(fields, uniform);
+            let (offsets, size, align) = struct_layout_dyn(&fields, uniform);
+            assert_eq!(offsets, c.offsets.to_vec());
+            assert_eq!((size, align), (c.size, c.align));
+        }
+    }
 }

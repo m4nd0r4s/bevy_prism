@@ -145,7 +145,8 @@ pub fn prepass_normals(
     add_prepass_normal_attribute(descriptor, layout).map(|_| ())
 }
 
-/// O `specialize` gerado por `#[derive(SurfaceMaterial)]`: [`specialize_surface`] +
+/// O `specialize` gerado por `#[derive(SurfaceMaterial)]`: o label [`pipeline_label`] +
+/// [`specialize_surface`] +
 /// [`feature_defs`] + `extra` (defs dos `#[variant]`, `HAS_*` e globals) no vertex e no
 /// fragment + [`prepass_normals`].
 pub fn specialize_surface_material(
@@ -156,10 +157,26 @@ pub fn specialize_surface_material(
     info: &SurfaceMaterialInfo,
     extra: &[ShaderDefVal],
 ) -> Result<(), SpecializedMeshPipelineError> {
+    descriptor.label = Some(pipeline_label(info.name, descriptor).into());
     specialize_surface(descriptor, mesh_key, state);
     feature_defs(descriptor, mesh_key, info);
     push_defs(descriptor, extra);
     prepass_normals(descriptor, layout)
+}
+
+/// Label dos pipelines de surface material: `prism_material_<nome>_<pass>` (`main`, `prepass`
+/// (inclui as sombras) ou `deferred`), para o contador de pipelines por prefixo
+/// (`docs/fase-4-design.md` §6.2) e a atribuição de erros de GPU (§4.6).
+pub fn pipeline_label(name: &str, descriptor: &RenderPipelineDescriptor) -> String {
+    let vdefs = &descriptor.vertex.shader_defs;
+    let pass = if has_def(vdefs, "DEFERRED_PREPASS") {
+        "deferred"
+    } else if has_def(vdefs, "PREPASS_PIPELINE") {
+        "prepass"
+    } else {
+        "main"
+    };
+    format!("prism_material_{name}_{pass}")
 }
 
 /// Shader que não compila, posto no lugar dos shaders de um pipeline que passa do limite de

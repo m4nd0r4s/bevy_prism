@@ -4,11 +4,13 @@
 //! Ao migrar para uma nova versão do Bevy, esta é a crate a reescrever.
 //! Ver `docs/fase-1-design.md` §1.
 
+pub mod dynamic_material;
 pub mod error;
 pub mod instance_array;
 pub mod instanced_material;
 pub mod material;
 pub mod mesh_render;
+pub mod pipelines;
 pub mod readback;
 pub mod render;
 pub mod schedule;

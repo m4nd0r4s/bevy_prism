@@ -23,6 +23,24 @@ const FORBIDDEN: &[&str] = &[
     "bevy::pbr::MeshPipelineKey",
     "bevy::pbr::StandardMaterialFlags",
     "bevy::render::gpu_component_array_buffer",
+    // Fase 4 (docs/fase-4-design.md §1): material apagado, pre-warm, glTF interno, overlay.
+    "bevy::pbr::SpecializedMaterialPipelineCache",
+    "bevy::pbr::SpecializedPrepassMaterialPipelineCache",
+    "bevy::pbr::SpecializedShadowMaterialPipelineCache",
+    "bevy::pbr::PreparedMaterial",
+    "bevy::pbr::base_specialize",
+    "bevy::pbr::prepass_specialize",
+    "bevy::pbr::MaterialFragmentShader",
+    "bevy::pbr::MaterialVertexShader",
+    "bevy::pbr::DrawMaterial",
+    "bevy::pbr::ViewKeyCache",
+    "bevy::material::MaterialProperties",
+    "bevy::material::key",
+    "bevy::render::erased_render_asset",
+    "bevy::render::material_bind_groups",
+    "bevy::render::camera::DirtySpecializations",
+    "bevy::gltf::extensions",
+    "bevy::dev_tools::render_debug",
 ];
 
 /// Pacotes WESL do Bevy que só o WESL da `prism_bevy_compat` pode importar ou referenciar.
