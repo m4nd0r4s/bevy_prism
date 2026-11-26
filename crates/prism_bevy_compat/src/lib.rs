@@ -11,6 +11,7 @@ pub mod instanced_material;
 pub mod material;
 pub mod mesh_render;
 pub mod pipelines;
+pub mod prewarm;
 pub mod readback;
 pub mod render;
 pub mod schedule;

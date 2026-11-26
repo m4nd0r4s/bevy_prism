@@ -962,6 +962,15 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                     &<Self as #mm::SurfaceMaterial>::info(),
                     &defs,
                 )?;
+                // Pre-warm (Fase 4 §3.4): grava a especialização se a gravação estiver ligada.
+                #m::record::record_pipeline(
+                    <Self as #p::TypePath>::type_path(),
+                    <Self as #mm::SurfaceMaterial>::NAME,
+                    descriptor,
+                    layout,
+                    key.mesh_key,
+                    k,
+                );
                 // R5: limite de storage buffers por estágio (prism-aov.28).
                 #m::specialize::check_stage_limits::<Self>(descriptor);
                 #hook

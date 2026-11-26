@@ -16,7 +16,7 @@ prism_material.workspace = true
 prism_compute.workspace = true
 # `.mat.ron`: a mesma versão que o Bevy 0.20.1 usa (spike S1: `RawValue` emprestado da entrada).
 ron = "=0.12.3"
-serde = "1"
+serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
 prism_test.workspace = true

@@ -709,7 +709,16 @@ impl ErasedSurfaceSource for DynamicSurfaceMaterial {
             key.state,
             &key.spec.info,
             &defs,
-        )
+        )?;
+        prism_material::record::record_pipeline(
+            <DynamicSurfaceMaterial as TypePath>::type_path(),
+            key.spec.info.name,
+            descriptor,
+            layout,
+            mesh_key,
+            key,
+        );
+        Ok(())
     }
 }
 
@@ -849,6 +858,7 @@ impl Plugin for DynamicSurfaceMaterialPlugin {
             >::default())
             .add_systems(PostUpdate, sync_defs.after(bevy::asset::AssetEventSystems));
         crate::hot::track_material::<DynamicSurfaceMaterial>(app);
+        crate::pipelines_file::track_prewarm::<DynamicSurfaceMaterial>(app);
     }
 }
 

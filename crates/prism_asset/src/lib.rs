@@ -13,6 +13,7 @@
 //! - [`save`]: [`save::save_material`] e [`save::save_material_as`] (save-back).
 //! - [`hot`]: hot reload (toque dos materiais quando uma imagem muda, o próprio save ignorado);
 //!   o portão de shaders é do `prism_shader` ([`prism_shader::ShaderGate`]).
+//! - [`pipelines_file`]: pre-warm de pipelines e `prism_pipelines.ron`.
 //!
 //! ```no_run
 //! use bevy::prelude::*;
@@ -47,6 +48,7 @@ pub mod dynamic;
 pub mod error;
 pub mod hot;
 pub mod loader;
+pub mod pipelines_file;
 pub mod registry;
 pub mod ron_doc;
 pub mod save;
@@ -58,6 +60,9 @@ pub use dynamic::{
 pub use error::MatError;
 pub use hot::{HotReloadSettings, HotReloadStats, LoadLog, MatHotReloadPlugin, touch_image_users};
 pub use loader::{MatFile, MatFileLoader, MatLoader};
+pub use pipelines_file::{
+    PipelinePrewarmPlugin, PipelineRecord, PrewarmCommandsExt, prewarm_now, save_pipeline_record,
+};
 pub use registry::{SurfaceMaterialAssetExt, SurfaceMaterialRegistry};
 pub use ron_doc::MatDocEdit;
 pub use save::{MatSaveStore, MatStore, SaveReport, save_material, save_material_as};
@@ -68,6 +73,7 @@ pub mod prelude {
     pub use crate::dynamic::{
         DynamicMaterial3d, DynamicSurfaceDef, DynamicSurfaceMaterial, DynamicSurfaceMaterialPlugin,
     };
+    pub use crate::pipelines_file::{PipelineRecord, PrewarmCommandsExt};
     pub use crate::registry::SurfaceMaterialAssetExt;
     pub use crate::value::{MatFields, MatValue};
 }

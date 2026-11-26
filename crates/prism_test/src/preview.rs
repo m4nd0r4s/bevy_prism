@@ -238,11 +238,7 @@ impl GpuTestContext {
         between(self);
         let world = self.world_mut();
         world.flush();
-        let new: Vec<Entity> = world
-            .iter_entities()
-            .map(|e| e.id())
-            .filter(|e| !before.contains(e))
-            .collect();
+        let new = new_entities(world, &before);
         for e in new {
             world.entity_mut(e).insert(PreviewEntity);
         }
@@ -351,11 +347,7 @@ impl GpuTestContext {
     /// [`Self::preview_begin`].
     pub fn preview_end(&mut self, session: PreviewSession) {
         let world = self.world_mut();
-        let new: Vec<Entity> = world
-            .iter_entities()
-            .map(|e| e.id())
-            .filter(|e| !session.before.contains(e))
-            .collect();
+        let new = new_entities(world, &session.before);
         for e in new {
             if let Ok(mut e) = world.get_entity_mut(e) {
                 e.insert(PreviewEntity);
@@ -482,11 +474,7 @@ impl GpuTestContext {
             world.iter_entities().map(|e| e.id()).collect();
         spawn(world, &anchors);
         world.flush();
-        let new: Vec<Entity> = world
-            .iter_entities()
-            .map(|e| e.id())
-            .filter(|e| !before.contains(e))
-            .collect();
+        let new = new_entities(world, &before);
         for e in new {
             world.entity_mut(e).insert(PreviewEntity);
         }
@@ -579,6 +567,17 @@ impl GpuTestContext {
         }
         panic!("prism_test: o preview não estabilizou ({MAX_CAPTURES} capturas diferentes)");
     }
+}
+
+/// Entidades que não estão em `before`, sem as entidades de recurso (no Bevy 0.20 os recursos
+/// são entidades; um recurso inserido durante o preview não é da cena).
+fn new_entities(world: &World, before: &std::collections::HashSet<Entity>) -> Vec<Entity> {
+    world
+        .iter_entities()
+        .filter(|e| !e.contains::<bevy::ecs::resource::IsResource>())
+        .map(|e| e.id())
+        .filter(|e| !before.contains(e))
+        .collect()
 }
 
 /// Os três `StandardMaterial` de referência das cenas [`PreviewScene::SpheresRow`],

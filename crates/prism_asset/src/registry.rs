@@ -227,6 +227,7 @@ impl SurfaceMaterialAssetExt for App {
             .entries
             .push(entry);
         crate::hot::track_material::<M>(self);
+        crate::pipelines_file::track_prewarm::<M>(self);
         self
     }
 }

@@ -29,6 +29,7 @@ pub mod fields;
 pub mod instance;
 pub mod material;
 pub mod plugin;
+pub mod record;
 pub mod specialize;
 
 /// `MaterialGlobals` (`docs/fase-3-design.md` §5.1); mora no `prism_gpu` para os kernels também
@@ -109,6 +110,7 @@ pub mod __private {
     pub use bevy::ecs::query::{Changed, QueryItem};
     pub use bevy::ecs::system::SystemParamItem;
     pub use bevy::image::Image;
+    pub use bevy::reflect::TypePath;
     pub use prism_bevy_compat::material::{
         AlphaMode, AsBindGroup, AsBindGroupError, BindGroupBuilder, BindGroupLayout,
         BindGroupLayoutEntry, GpuComponentArrayBuffer, Material, MaterialPipeline,
