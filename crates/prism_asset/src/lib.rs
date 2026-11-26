@@ -1,3 +1,69 @@
-//! Materiais e kernels como dados: .mat.ron, herança, material dinâmico, remapeamento de glTF, hot reload.
+//! Materiais como dados (Fase 4, `docs/fase-4-design.md` §2): `.mat.ron` tipado com herança,
+//! `DynamicSurfaceMaterial` e save-back preservando formatação.
 //!
-//! Ver `docs/proposta.md` na raiz do repositório.
+//! - [`value`]: gramática dos valores e conversão para [`value::MatValue`].
+//! - [`doc`]: parse do `.mat.ron` com a posição de cada valor.
+//! - [`chain`]: herança (`parent`), ciclos e aplicação a um material tipado.
+//! - [`loader`]: [`loader::MatLoader`] (tipado, sem extensão) e [`loader::MatFileLoader`]
+//!   (`mat.ron`, não tipado).
+//! - [`registry`]: [`registry::SurfaceMaterialRegistry`] e
+//!   [`registry::SurfaceMaterialAssetExt::add_surface_material_asset`].
+//! - [`dynamic`]: [`DynamicSurfaceMaterial`] (material sem tipo Rust, pelo caminho apagado).
+//! - [`ron_doc`]: [`ron_doc::MatDocEdit`] (edição que preserva comentários e ordem).
+//! - [`save`]: [`save::save_material`] e [`save::save_material_as`] (save-back).
+//!
+//! ```no_run
+//! use bevy::prelude::*;
+//! use prism_asset::prelude::*;
+//! use prism_material::prelude::*;
+//!
+//! #[derive(SurfaceMaterial, Asset, TypePath, Clone, Default)]
+//! #[material(shader = "materials/rock.wesl")]
+//! struct Rock {
+//!     #[param] tint: LinearRgba,
+//!     #[param] moss_amount: f32,
+//! }
+//!
+//! fn setup(server: Res<AssetServer>) {
+//!     let _rock: Handle<Rock> = server.load("materials/rock.mat.ron");
+//! }
+//!
+//! fn main() {
+//!     App::new()
+//!         .add_plugins((DefaultPlugins, PrismMaterialPlugin))
+//!         .add_surface_material_asset::<Rock>()
+//!         .add_systems(Startup, setup)
+//!         .run();
+//! }
+//! ```
+
+#![warn(missing_docs)]
+
+pub mod chain;
+pub mod doc;
+pub mod dynamic;
+pub mod error;
+pub mod loader;
+pub mod registry;
+pub mod ron_doc;
+pub mod save;
+pub mod value;
+
+pub use dynamic::{
+    DynamicMaterial3d, DynamicSurfaceDef, DynamicSurfaceMaterial, DynamicSurfaceMaterialPlugin,
+};
+pub use error::MatError;
+pub use loader::{MatFile, MatFileLoader, MatLoader};
+pub use registry::{SurfaceMaterialAssetExt, SurfaceMaterialRegistry};
+pub use ron_doc::MatDocEdit;
+pub use save::{MatSaveStore, MatStore, SaveReport, save_material, save_material_as};
+pub use value::{Changed, MatFields, MatSchema, MatType, MatValue, Section};
+
+/// O que é preciso para carregar materiais de arquivo.
+pub mod prelude {
+    pub use crate::dynamic::{
+        DynamicMaterial3d, DynamicSurfaceDef, DynamicSurfaceMaterial, DynamicSurfaceMaterialPlugin,
+    };
+    pub use crate::registry::SurfaceMaterialAssetExt;
+    pub use crate::value::{MatFields, MatValue};
+}

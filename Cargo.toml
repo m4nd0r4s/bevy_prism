@@ -29,6 +29,7 @@ prism_instances = { path = "crates/prism_instances" }
 prism_std = { path = "crates/prism_std" }
 prism_material = { path = "crates/prism_material" }
 prism_test = { path = "crates/prism_test" }
+prism_asset = { path = "crates/prism_asset" }
 
 [profile.dev]
 debug = "line-tables-only"

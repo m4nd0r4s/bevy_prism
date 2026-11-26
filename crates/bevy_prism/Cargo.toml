@@ -14,6 +14,13 @@ prism_compute.workspace = true
 prism_instances.workspace = true
 prism_std.workspace = true
 prism_material.workspace = true
+# Fase 4: `.mat.ron`, material dinâmico e save-back (feature `assets`, padrão).
+prism_asset = { workspace = true, optional = true }
+
+[features]
+default = ["assets"]
+# Materiais como dados (`prism_asset`, `docs/fase-4-design.md` §2).
+assets = ["dep:prism_asset"]
 
 # Os exemplos exibem texturas num `Sprite` (feature `2d` do Bevy).
 [dev-dependencies]

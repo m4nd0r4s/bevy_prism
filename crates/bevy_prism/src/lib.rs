@@ -37,6 +37,9 @@ mod headless;
 
 pub use headless::PrismHeadlessPlugin;
 
+/// Materiais como dados: `.mat.ron`, `DynamicSurfaceMaterial`, save-back (feature `assets`).
+#[cfg(feature = "assets")]
+pub use prism_asset as asset;
 pub use prism_compute as compute;
 pub use prism_gpu as gpu;
 pub use prism_instances as instances;
@@ -82,6 +85,8 @@ impl PluginGroup for PrismPlugins {
 /// API de uso de todas as crates do Prism.
 pub mod prelude {
     pub use crate::{PrismHeadlessPlugin, PrismPlugins, std_algos};
+    #[cfg(feature = "assets")]
+    pub use prism_asset::prelude::*;
     pub use prism_compute::prelude::*;
     pub use prism_gpu::prelude::*;
     pub use prism_gpu::{GpuTexture, GpuType, GpuTypeAppExt};

@@ -1438,6 +1438,7 @@ name = "bevy_prism"
 version = "0.0.0"
 dependencies = [
  "bevy",
+ "prism_asset",
  "prism_bevy_compat",
  "prism_compute",
  "prism_gpu",
@@ -4491,6 +4492,17 @@ checksum = "e8cf8e6a8aa66ce33f63993ffc4ea4271eb5b0530a9002db8455ea6050c77bfa"
 [[package]]
 name = "prism_asset"
 version = "0.0.0"
+dependencies = [
+ "bevy",
+ "bytemuck",
+ "prism_bevy_compat",
+ "prism_gpu",
+ "prism_material",
+ "prism_shader",
+ "prism_test",
+ "ron",
+ "serde",
+]
 
 [[package]]
 name = "prism_bevy_compat"

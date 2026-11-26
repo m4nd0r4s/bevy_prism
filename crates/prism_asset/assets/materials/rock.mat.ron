@@ -1,0 +1,12 @@
+// Rocha base (tests/mat_typed.rs, tests/mat_save.rs e tests/hot_smoke.rs): o mesmo `Rock` que
+// `rock_code()` monta em Rust.
+(
+    type: "rock",                              // o nome do material (ou o caminho Rust do tipo)
+    params: (
+        tint: Srgba(0.62, 0.58, 0.52, 1.0),    // cor da pedra
+        moss_amount: 0.6,
+        uv_scale: (3.0, 2.0),
+    ),
+    textures: ( moss: "textures/moss.png" ),
+    variants: ( triplanar: true ),
+)

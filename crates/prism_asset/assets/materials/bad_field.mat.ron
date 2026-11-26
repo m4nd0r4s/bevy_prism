@@ -1,0 +1,4 @@
+(
+    type: "rock",
+    params: ( mos_amount: 0.5 ),
+)
