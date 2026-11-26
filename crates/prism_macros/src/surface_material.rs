@@ -430,6 +430,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
     let mut inst_names = Vec::new();
     let mut inst_tys = Vec::new();
     let mut slot: u32 = 1;
+    let mut mat_list = Vec::new();
 
     for f in &fields {
         let fname = f.ident.clone().expect("campos nomeados");
@@ -440,6 +441,15 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
         };
         if !matches!(kind, FieldKind::Variant | FieldKind::Blend) {
             crate::wgsl_names::check_wgsl_name(&fstr, fname.span(), "o campo")?;
+        }
+        if let Some(k) = match kind {
+            FieldKind::Param => Some(crate::mat_fields::MatKind::Param),
+            FieldKind::Texture { .. } => Some(crate::mat_fields::MatKind::Texture),
+            FieldKind::Variant => Some(crate::mat_fields::MatKind::Variant),
+            FieldKind::Blend => Some(crate::mat_fields::MatKind::Blend),
+            _ => None,
+        } {
+            mat_list.push(crate::mat_fields::MatField { field: f, kind: k });
         }
         match kind {
             FieldKind::Instance => {
@@ -747,8 +757,13 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
         }
     });
 
+    // Fase 4: campos por nome (`.mat.ron`, inspector, save-back).
+    let mat_fields = crate::mat_fields::generate(ident, &name, &mat_list, &m);
+
     Ok(quote! {
         #instance_items
+
+        #mat_fields
 
         #[doc(hidden)]
         #[allow(non_snake_case, clippy::all, missing_docs)]

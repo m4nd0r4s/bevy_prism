@@ -8,6 +8,7 @@ use proc_macro::TokenStream;
 mod globals;
 mod gpu_type;
 mod kernel;
+mod mat_fields;
 mod paths;
 mod prism_test;
 mod surface_material;

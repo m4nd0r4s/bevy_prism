@@ -188,6 +188,8 @@ pub trait GpuEnum: Copy + Send + Sync + 'static {
     fn to_gpu(self) -> u32;
     /// Nome da variante.
     fn variant_name(self) -> &'static str;
+    /// A variante com o valor `v` (inverso de [`Self::to_gpu`]), se existir.
+    fn from_gpu(v: u32) -> Option<Self>;
     /// Declarações `const <Enum>_<Variante>: u32 = Nu;`.
     fn wgsl_definitions() -> String {
         Self::VARIANTS

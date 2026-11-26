@@ -9,6 +9,8 @@
 //!   um material e registra os shaders gerados.
 //! - [`specialize`]: o `Material::specialize` comum (defs `PRISM_*`, features, variantes,
 //!   `cull_mode` em todos os passes, profundidade).
+//! - [`fields`]: campos por nome ([`fields::MatFields`], gerado pelo derive) para o `.mat.ron`,
+//!   o inspector e o save-back (Fase 4).
 //! - [`consumer`]: materiais que leem compute como consumidores no grafo da GPU.
 //! - [`instance`]: `#[instance]` (parâmetros por entidade via `GpuComponentArrayBuffer`).
 //! - [`globals`]: `MaterialGlobals` (reexport do `prism_gpu`).
@@ -23,6 +25,7 @@ extern crate self as prism_material;
 pub mod codegen;
 pub mod consumer;
 pub mod contract;
+pub mod fields;
 pub mod instance;
 pub mod material;
 pub mod plugin;
@@ -97,6 +100,7 @@ pub mod prelude {
 /// Caminhos usados pelo código gerado por `#[derive(SurfaceMaterial)]`. Não é API pública.
 #[doc(hidden)]
 pub mod __private {
+    pub use crate::fields::__private as fields;
     pub use bevy::app::App;
     pub use bevy::asset::Handle;
     pub use bevy::ecs::component::Component;

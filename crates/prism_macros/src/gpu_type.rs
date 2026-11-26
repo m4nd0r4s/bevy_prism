@@ -393,6 +393,10 @@ fn derive_enum(
             fn variant_name(self) -> &'static str {
                 match self { #(Self::#idents => #names,)* }
             }
+            fn from_gpu(v: u32) -> ::core::option::Option<Self> {
+                #(if v == #values { return ::core::option::Option::Some(Self::#idents); })*
+                ::core::option::Option::None
+            }
         }
         impl ::core::convert::From<#ident> for u32 {
             fn from(v: #ident) -> u32 {
