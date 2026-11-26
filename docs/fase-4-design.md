@@ -1,0 +1,577 @@
+# Fase 4 — Desenho e plano (Assets e ferramentas)
+
+> Contrato de implementação da Fase 4. A implementação deve seguir estas APIs. Mudanças são permitidas desde que fiquem registradas aqui, numa seção **"Desvios (Leva N)"** por leva (como nas Fases 2 e 3).
+> Base: v0.3.2 (Fase 3) e Bevy **0.20.1**. Visão: `docs/proposta.md` §10 (`prism_asset`), §12 (`prism_debug`), §13 (inspector). API real das fases anteriores: `docs/fase-2-design.md` e `docs/fase-3-design.md` (com os "Desvios"). Decisões D3 (Feathers) e D6 (`.mat.ron` agora, BSN depois) em `docs/decisoes.md`.
+> Convenção: caminhos `bevy_pbr/…`, `bevy_render/…` etc. são relativos a `~/.cargo/registry/src/index.crates.io-*/<crate>-0.20.1/src/`; `ron/…` é `ron-0.12.3/src/` e `wgpu/…` é `wgpu-30.0.2/src/`. Tudo o que não foi confirmado no código ou em execução está marcado **não verificado**.
+
+## 0. Resumo e o que muda em relação à proposta
+
+### 0.1 Achados no código do Bevy 0.20.1 (e do `ron`)
+
+| # | Achado | Evidência | Consequência |
+|---|---|---|---|
+| B1 | **No macOS o `PipelineCache` compila pipelines de forma síncrona**: o `create_pipeline_task` faz `block_on` sempre em `target_os = "macos"`, `wasm32` ou sem `multi_threaded`. Nas outras plataformas a criação é uma task e o desenho é pulado (`RenderCommandResult::Skip`) enquanto o estado não é `Ok`. | `bevy_render/render_resource/pipeline_cache.rs:1063-1090`; `bevy_render/render_phase/mod.rs:2272-2277` | No Mac (a máquina do projeto), trocar um shader não faz o material sumir: custa um **engasgo** no frame (spike S3). O "antigo fica até o novo estar pronto" da proposta §10.4 só é um problema em Linux/Windows. O pre-warm mede engasgo, não frames vazios. |
+| B2 | Quando um `Shader` muda, o `ShaderCache` limpa o shader e **todos os dependentes** (imports), e os pipelines afetados voltam a `Queued` **no mesmo id**: o pipeline antigo é descartado. Se a nova fonte não compila, o estado vira `Err` e o material some até a próxima mudança (o erro só é logado; não há crash, porque o módulo é criado dentro de um error scope). | `bevy_render/render_resource/pipeline_cache.rs:517-534`, `:152-178`, `:913-935`; `bevy_shader/shader_cache.rs:356-374`, `:378-435` | Um WESL inválido salvo no editor apaga o material (medido no spike S3). O Prism precisa de um **portão de validação com rollback** (§3.2) antes do extract. "Import alterado → recompila só os dependentes" já é do Bevy. |
+| B3 | O `PipelineCache` **não deduplica** descritores (`queue_render_pipeline` sempre empurra um pipeline novo), mas expõe `pipelines()`, `get_render_pipeline_state` e `get_render_pipeline_descriptor`. | `pipeline_cache.rs:237-243`, `:294-374`, `:432-447` | O inspector lista estados/erros por label sem hooks. O pre-warm tem de passar pelo **mesmo cache de especialização** do Bevy (`SpecializedMeshPipelines`, chave = layout de vértice + `ErasedMaterialPipelineKey`), senão compila duas vezes (§3.4). |
+| B4 | **Material apagado com layout e shaders por asset:** `PreparedMaterial.properties: Arc<MaterialProperties>` carrega `material_layout`, `shaders`, `draw_functions` e as funções de specialize **por asset**; o specializer lê os shaders e o layout das propriedades; o alocador não-bindless recebe o layout em cada alocação. O exemplo oficial `manual_material` faz isso sem `impl Material`. | `bevy_material/lib.rs:53-113`; `bevy_pbr/material.rs:509-540`, `:1545-1563`, `:1740-1790`; `bevy_render/material_bind_groups.rs:2411-2438`; `bevy/examples/shader_advanced/manual_material.rs` | `DynamicSurfaceMaterial` pode ter um layout **exato** por asset (sem "uniform de tamanho máximo"). A chave de cache inclui `type_id` + `material_key`, então a chave do dinâmico precisa do id da definição (§2.4). |
+| B5 | Os caches de pipeline por entidade (`SpecializedMaterialPipelineCache`, `SpecializedPrepassMaterialPipelineCache`, `SpecializedShadowMaterialPipelineCache`) e o `DirtySpecializations` (campos `pub`) são recursos públicos do render world. As fases binned são **retidas**: o id do pipeline fica no bin até a entidade ser marcada suja. | `bevy_pbr/material.rs:895-908`, `:1189-1290`; `bevy_pbr/prepass/mod.rs:898`; `bevy_pbr/render/light.rs:2358`; `bevy_render/camera.rs:838-855` | Um "hold" do pipeline antigo nas plataformas assíncronas é possível pela compat (§3.3), mas não dá para testar num Mac (B1): fica para depois, com bead próprio. |
+| B6 | **Dependências de loader:** `LoadContext::read_asset_bytes` (e `load_builder().load_value`) registra `loader_dependencies`; com o watcher ligado, mudar a dependência **recarrega o dependente** (`queue_ancestors`). `AssetServer::reload(path)` **não** propaga para os dependentes. Um `load()` comum só cria uma dependência de handle (sem recarga). | `bevy_asset/loader.rs:578-617`, `:681-695`; `bevy_asset/server/mod.rs:776-800`, `:1950-1996` | O `parent` do `.mat.ron` é lido com `read_asset_bytes` dentro do mesmo loader: a cadeia inteira é resolvida de uma vez, o ciclo é detectado localmente e editar o pai recarrega os filhos (§2.3). |
+| B7 | **Teste de hot reload sem `notify`:** a feature `file_watcher` puxa `notify-debouncer-full`, que **não está** no lockfile nem no registry local. Os testes do próprio Bevy usam uma fonte em memória (`MemoryAssetReader` + `Dir`) com um watcher falso que entrega o `Sender<AssetSourceEvent>`, e `watch_for_changes_override: Some(true)`. | `bevy_asset/Cargo.toml:40-41`; `bevy_asset/lib.rs:2590-2625`, `:246`, `:368` | O harness de hot reload do Prism (§6.1) usa esse padrão. A feature `file_watcher` fica opt-in nos exemplos (`bevy_prism/hot_reload`), e ligá-la exige rede uma vez. |
+| B8 | A escolha de loader é **primeiro pelo tipo** do asset pedido e só depois pela extensão (a última registrada vence). | `bevy_asset/server/loaders.rs:155-235` | Um loader tipado por material **sem extensão** (`MatLoader<Rock>`) + um loader não tipado com a extensão `mat.ron` (`MatFile`) convivem sem ambiguidade (§2.2). |
+| B9 | `Assets::get_mut` devolve `AssetMut`; `into_inner()` força o `Modified`, `bypass_change_detection()` evita. | `bevy_asset/assets.rs:440-460`, `:628-668` | Ligar/desligar a variante de debug ou religar uma textura = tocar os assets de material com `into_inner()` (§3.1, §4.1). |
+| B10 | **Nenhum caminho do Bevy 0.20.1 refaz o bind group de um material quando uma `Image` muda** (só `ShaderBuffer` tem isso: `RenderChangedShaderBuffers`). | busca por `AssetEvent<Image>` em `bevy_pbr`/`bevy_render`: só `camera.rs:358` e `bevy_sprite_render`; `bevy_render/storage.rs:280-290` | Hot reload do **conteúdo** de uma textura pode ficar com a vista antiga: o Prism mantém o índice imagem → materiais e toca os materiais (§3.1). **Não verificado em execução** (o teste da leva 2 tem um controle que confirma ou refuta). |
+| B11 | **glTF:** o `StandardMaterial` do glTF é criado por um `GltfExtensionHandler` do `bevy_pbr` (label `<material>/std` + `MeshMaterial3d` no `on_spawn_mesh_and_material`). O loader também põe `GltfMaterialName` e `GltfMaterialExtras` na entidade. Os hooks `on_material`/`on_spawn_*` são **síncronos**. | `bevy_pbr/gltf.rs:95-155`; `bevy_gltf/loader/extensions/mod.rs:62-230`; `bevy_gltf/loader/mod.rs:1729-1762`; `bevy_gltf/assets.rs:336-346`; `bevy_pbr/lib.rs:140`, `:250-252` | O remapeamento não precisa de hook no loader: pós-processa as entidades com `MeshMaterial3d<StandardMaterial>` cujo handle tem label `…/std` (só API pública). O `/std` vira o fallback e aparece enquanto o material Prism carrega (§2.7). |
+| B12 | **Erros de GPU:** o Bevy instala `on_uncaptured_error` e guarda **só o primeiro** erro até o próximo `poll`; o `RenderErrorHandler` recebe `RenderError { ty, description, source }`. Os error scopes do wgpu 30 são **por thread**. | `bevy_render/error_handler.rs:47-48`, `:120-194`; `wgpu/api/device.rs:506-545` | A atribuição a job/material é **por label** na descrição do erro (o Prism já rotula `prism_kernel_*`, `prism_compute/src/render.rs:771`) e pelo estado `Err` de cada pipeline conhecido (B3). Error scopes próprios não pegam erros de encoder, porque o Prism grava no encoder do Bevy (§4.6). |
+| B13 | **Feathers 0.20.1** tem: button, checkbox, radio, toggle_switch, slider (`f32`, `min`/`max`), number_input (`f64`, unidades, limites, precisão), text_input (`EditableText`), color_input/color_plane/color_slider/color_wheel/swatches, select, menu, dialog, disclosure_toggle, listview, scrollbar, e containers pane/subpane/group. Os widgets são cenas `bsn!`. O `listview` instancia **todas** as linhas. Abas existem só sem estilo (`bevy_ui_widgets::tabs`). Não há tabela, árvore, gráfico, visualizador de textura nem editor de grafo. | `bevy_feathers/controls/mod.rs:1-74`; `controls/slider.rs:56-70`; `controls/listview.rs:38-60`; `controls/number_input.rs:100-620`; `bevy_ui_widgets/tabs.rs:34-93`; `bevy_ui/widget/viewport.rs:43` (`ViewportNode`) | §5.2: o Prism constrói tabela virtualizada, gráfico, visualizador de textura, grafo somente leitura e abas estilizadas por cima dos tokens do Feathers. |
+| B14 | O `bevy_dev_tools` 0.20.1 já tem um overlay de buffers do renderer (`RenderDebugMode`: `Depth`, `Normal`, `MotionVectors`, `Deferred*`, `DepthPyramid`) e um gráfico de frame time. | `bevy_dev_tools/render_debug.rs:48-80`, `:373-387`; `bevy_dev_tools/frame_time_graph/` | Os modos de visualização do Prism (§4.5) cobrem o que só o `surface()` sabe (canais do `Surface`, id de material/variante, NaN) e delegam profundidade, normal e motion vectors a esse overlay. |
+| B15 | **RON:** no `ron 0.12.3`, `{ moss_amount: 0.3 }` **não** é um mapa de strings. Num `HashMap<&str, _>` dá `ExpectedString`; num `ron::Value` a chave vira `Unit`, de modo que todas as chaves colapsam numa só, sem erro. A sintaxe de struct anônimo `( moss_amount: 0.3 )` lida com `deserialize_struct` entrega chaves e `&RawValue` **emprestados da entrada**, com posição exata. | spike S1; `ron/value/raw.rs:93-160` | A sintaxe da proposta §10.1 muda para `params: ( … )` (§2.1). O save-back edita só o trecho do valor e preserva o resto byte a byte (§2.5). |
+
+### 0.2 Spikes (rodados em 2026-11-26, M4 Pro, Metal)
+
+O código dos spikes **não está no repositório** (fica no scratchpad da sessão); §9 traz os trechos essenciais para refazê-los. Build: `CARGO_TARGET_DIR=target/spikes4` (2,7 GB; build frio do Bevy 3 min 35 s, Feathers incremental 1 min 40 s).
+
+| Spike | Pergunta | Resultado |
+|---|---|---|
+| **S1** `spike_ron` (só `ron 0.12.3` + `serde`) | Dá para editar um `.mat.ron` preservando comentários e formatação? | **PASS.** `Fields<'a>(Vec<(&'a str, &'a RawValue)>)` via `deserialize_struct`; offset = ponteiro do `RawValue::trim().get_ron()` − ponteiro da entrada. Trocar `moss_amount` muda **uma** linha; inserir `roughness` acrescenta uma linha com a indentação do vizinho; `// cor`, `/* musgo */` e o comentário de topo ficam; o mesmo valor reescrito dá saída idêntica; o reparse confere. Achado B15. |
+| **S2** `spike_wesl` (`wesl 0.6.0` + `naga 30.0.2`, só CPU) | `var<private>` declarada no módulo de debug, atribuída pelo template e lida pelo módulo do usuário; `import … as`; binding `read_write` só com `@if(PRISM_DEBUG)`. | **PASS** com e sem `PRISM_DEBUG` (compõe e valida no naga). Isso resolve o R4 da Fase 3 no nível do wesl: `debug::is_selected()` sem argumento é possível. `import package::gen as material;` também compõe. A **descoberta de imports do Bevy** (`Shader::imports`) com `as` continua **não verificada**. |
+| **S3** `spike_pixel` (Bevy 0.20.1, headless, imagem 64×64) | (a) Material com `#[storage(0, visibility(fragment))]` `read_write` no grupo 3 grava só no pixel selecionado? (b) Quantos frames o material some ao trocar o shader ou a chave? (c) E com shader inválido? | (a) **PASS**: dois quads sobrepostos, os **dois** fragmentos do pixel (32, 32) são gravados (lista com `atomicAdd`), `frag = (32.5, 32.5, z)` com z = 0,0333 (perto) e 0,025 (longe, Z invertido). Sem early-Z cortando o fragmento oculto. (b) **0 frames sem desenho** em 40, tanto trocando o `Shader` quanto mudando o `bind_group_data` (B1: compilação síncrona no Mac); o frame da troca custa **+1,1 ms** (2,7 ms contra a mediana de 1,6 ms) com um shader trivial; o primeiro frame do app, que compila tudo, custa 96 ms. (c) Shader inválido: o Bevy loga `failed to create shader module` e o material **some em todos os frames seguintes** (2 leituras com desenho, depois 0). |
+| **S4** `spike_feathers` (Bevy 0.20.1 + `ui` + `bevy_feathers`, headless) | O Feathers compila offline com o lockfile do Prism? Os widgets do painel Materials montam sem janela? | **PASS.** Compila offline. `FeathersSlider{min,max}`, `FeathersNumberInput`, `FeathersColorInput`, `FeathersCheckbox`, `FeathersTextInput` e `FeathersButton` spawnam por `bsn!` e são consultáveis por query (o number e o color input contêm um text input/botão próprios: contagens 2 e 2). |
+
+### 0.3 Desvios em relação à proposta
+
+1. **Sintaxe do `.mat.ron`:** `params: ( nome: valor )` (struct anônimo), não `{ nome: valor }` (B15). Idem `textures` e `variants`.
+2. **`debug::watch` tem uma função por tipo** (`watch_f32`, `watch_vec2`, `watch_vec3`, `watch_vec4`, `watch_u32`, `watch_i32`): WGSL/WESL não tem sobrecarga. `debug::watch(0u, x)` genérico, como na §12.1, não existe.
+3. **"Pipeline antigo até o novo ficar pronto"** vira (a) **portão de validação com rollback**: fonte inválida nunca chega ao `PipelineCache`, em todas as plataformas; (b) no Mac, a troca válida é síncrona (B1) e custa um engasgo; (c) o "hold" nas plataformas assíncronas fica num bead da Fase 5, porque não dá para testar aqui (B1, B5).
+4. **Layout/bindings em runtime** só existem no `DynamicSurfaceMaterial` e nos kernels dinâmicos (`ComputeJob`). Num material tipado, o layout vem do derive e muda só recompilando o Rust.
+5. **glTF:** sem `add_gltf_material_mapper` dentro do loader (os hooks são síncronos, B11). O mapeador roda no main world sobre as entidades já spawnadas e tem acesso ao `World`.
+6. **`.mat.ron` e `#[storage]`:** os campos de GPU (`#[storage]`, `#[storage_texture]`) não vêm do arquivo; vêm do `Default` do tipo. O caminho recomendado para dados de compute em materiais de arquivo é `MaterialGlobals`.
+
+## 1. Regras gerais (as mesmas das Fases 1–3, mais estas)
+
+- **Crates da Fase 4:** `prism_asset` (`.mat.ron`, herança, registro, `DynamicSurfaceMaterial`, save-back, `.kernel.ron`, glTF, hot reload), `prism_debug` (módulo WESL `bevy_prism::debug`, buffer de debug, inspetores de pixel/thread, modos, NaN), `prism_inspector_core` (modelo e comandos, sem UI), `prism_inspector` (Feathers), `prism_bevy_compat` (módulos novos `dynamic_material`, `prewarm`, `pipeline_hold` (só o esqueleto), `gltf`, `debug_overlay`), `prism_material`/`prism_macros` (campos ocultos de debug, `MatFields`), `prism_compute` (variante de debug dos kernels, `RunInShadowViews` para `ComputeJob`), `prism_test` (harness de hot reload, contador de pipelines, roteiro de UI), `bevy_prism` (umbrella, features, exemplos).
+- **Fronteira (`tests/boundary.rs`, prefixos novos):** `bevy::pbr::{SpecializedMaterialPipelineCache, SpecializedPrepassMaterialPipelineCache, SpecializedShadowMaterialPipelineCache, PreparedMaterial, base_specialize, prepass_specialize, MaterialFragmentShader, MaterialVertexShader, DrawMaterial, ViewKeyCache}`, `bevy::material::MaterialProperties`, `bevy::render::{erased_render_asset, material_bind_groups}`, `bevy::render::camera::DirtySpecializations`, `bevy::gltf::extensions` e `bevy::dev_tools::render_debug`. A API pública estável de glTF (`GltfMaterial`, `GltfMaterialName`, `GltfMaterialExtras`, `GltfAssetLabel`) e do asset server (`AssetServer`, `LoadContext`, `AssetEvent`) pode ser usada fora da compat.
+- **Features (cargo) do `bevy_prism`:** `assets` (padrão), `debug` (liga o binding de debug nos materiais e kernels; padrão só nos exemplos), `inspector` (puxa `bevy/ui` + `bevy/bevy_feathers`; implica `debug`), `hot_reload` (`bevy/file_watcher`; precisa de rede uma vez para baixar o `notify`). Sem `debug`, nada desta fase custa GPU: sem binding, sem def, sem variante.
+- **Recovery:** o buffer de debug e os buffers do inspector são `ShaderBuffer`/`GpuBuffer` (assets), como na Fase 2; nenhum handle de GPU guardado entre frames.
+- **Disco:** `CARGO_INCREMENTAL=0`, nunca `cargo clean`, parar com menos de 3 GB livres, sem commits de spikes. Testes de GPU imprimem `SKIP` sem adapter.
+- **Idioma:** rustdoc, WESL e UI em português; identificadores em inglês.
+- `./scripts/check.sh` verde no fim de cada leva.
+
+## 2. Materiais como dados (`prism_asset`)
+
+### 2.1 Formato `.mat.ron`
+
+```ron
+// assets/materials/rock.mat.ron
+(
+    type: "game::Rock",                     // TypePath ou o #[material(name)] ("rock"); opcional com load::<Rock>
+    params: (
+        tint: Rgba(0.6, 0.55, 0.5, 1.0),    // LinearRgba; Srgba(..) e Hex("#99928a") também
+        moss_amount: 0.3,
+    ),
+    textures: ( albedo: "textures/rock_a.ktx2", moss: "textures/moss.ktx2" ),   // None para Option sem textura
+    variants: ( triplanar: true, quality: High ),
+    blend: Masked(0.5),                     // só se o tipo tiver um campo #[blend]
+)
+
+// assets/materials/rock_mossy.mat.ron
+( parent: "materials/rock.mat.ron", params: ( moss_amount: 0.9 ) )
+```
+
+Gramática dos valores (`prism_asset::value::MatValue`, um trait implementado para cada tipo aceito em `#[param]`, `#[variant]` e `#[blend]`):
+
+| Tipo Rust | RON aceito | Escrito pelo save-back |
+|---|---|---|
+| `f32` | `0.3`, `1` | `0.3` (`ron::to_string`) |
+| `u32`, `i32` | `3`, `-2` | `3` |
+| `Vec2`/`Vec3`/`Vec4` | `(x, y)`, `(x, y, z)`, `(x, y, z, w)` | idem |
+| `LinearRgba` | `Rgba(r, g, b, a)` (linear), `Srgba(r, g, b, a)`, `Srgb(r, g, b)`, `Hex("#rrggbb[aa]")` | `Rgba(..)` com 4 casas |
+| `Mat4` | `((..),(..),(..),(..))` por colunas | idem |
+| `bool` (variante) | `true`/`false` | idem |
+| enum `GpuEnum` (variante) | nome da variante: `High` | idem |
+| `Handle<Image>` / `Option<Handle<Image>>` | `"caminho"` / `None` | idem |
+| `Blend` | `Opaque`, `Masked(0.5)`, `AlphaBlend`, … | idem |
+
+Campos desconhecidos são erro com "você quis dizer" (mesmo `suggest` dos diagnósticos de shader). Campos ausentes vêm do pai e, por último, do `Default` do tipo.
+
+### 2.2 Loader tipado e registro
+
+```rust
+// gerado pelo derive (#[derive(SurfaceMaterial)]) quando o tipo é Default:
+impl prism_asset::MatFields for Rock {
+    fn apply(&mut self, f: &MatDoc<'_>, ctx: &mut MatLoadCtx<'_, '_>) -> Result<(), MatError>;  // params/textures/variants/blend
+    fn read(&self) -> MatSnapshot;                 // valores atuais, por nome (inspector e save-back)
+    fn set(&mut self, name: &str, v: &MatValue) -> Result<Changed, MatError>;   // compara antes de escrever
+    fn schema() -> &'static MatSchema;             // nomes, tipos, range/ui de #[param(range, ui)], variantes
+}
+
+pub trait SurfaceMaterialAssetExt {
+    fn add_surface_material_asset<M: SurfaceMaterial + MatFields + Default>(&mut self) -> &mut Self;
+}
+app.add_surface_material::<Rock>().add_surface_material_asset::<Rock>();
+let rock: Handle<Rock> = asset_server.load("materials/rock.mat.ron");          // loader tipado (B8)
+let any: Handle<MatFile> = asset_server.load("materials/rock.mat.ron");        // loader não tipado
+```
+
+- **`MatLoader<M>`** (um por tipo, `extensions() = &[]`, B8): lê a cadeia (§2.3), parte de `M::default()`, aplica do ancestral mais antigo para o arquivo e devolve `M`. Texturas por `load_context.load` (dependência de handle). Se `type` existir e não for `M`, é erro.
+- **`MatFileLoader`** (extensão `mat.ron`): devolve `MatFile { type_name, chain: Vec<AssetPath>, doc: Arc<str> }` sem construir o material. Serve ao inspector ("abrir arquivo"), ao glTF (§2.7) e ao save-back.
+- **`SurfaceMaterialRegistry`** (recurso, preenchido pelo `add_surface_material_asset`): por nome de tipo, funções monomorfizadas `load(&AssetServer, path) -> UntypedHandle`, `insert_mesh_material(&mut EntityWorldMut, UntypedHandle)`, `snapshot(&World, UntypedAssetId) -> MatSnapshot`, `set(&mut World, id, name, MatValue)`. É a interface apagada que o inspector, o glTF e o `DynamicSurfaceMaterial` usam igualmente.
+- **Critério do prism-sjr.1 ("idêntico ao criado em código"):** `Rock` de `rock.mat.ron` e o mesmo `Rock` montado em Rust têm `bind_group_data()` igual, bytes do uniform `params` iguais (`__prism_bindings().params`), os mesmos `AssetPath` de textura e o **golden diferencial `Exact`** igual (`assert_images_match(.., Tolerance::Exact)`).
+
+### 2.3 Herança (`parent`) e ciclos
+
+- O loader lê o pai com `load_context.read_asset_bytes(parent)`, faz o parse do mesmo formato e sobe até a raiz, guardando um `Vec<AssetPath>` da cadeia. Um caminho repetido é `MatError::Cycle { chain: "a.mat.ron → b.mat.ron → a.mat.ron" }` (o asset falha com `AssetLoadFailedEvent`; o inspector e o overlay mostram). Profundidade máxima: 16.
+- Cada `read_asset_bytes` vira `loader_dependency` (B6): editar `rock.mat.ron` com o watcher ligado recarrega `rock_mossy.mat.ron`.
+- O `type` vem do primeiro arquivo da cadeia que o declara; filhos e pais com `type` diferente é erro.
+- **Instâncias partilham pipeline quando as variantes batem:** é o comportamento natural (a chave = `bind_group_data`). Teste: `rock_mossy` não cria pipeline novo (contador de pipelines, §6.2).
+
+### 2.4 `DynamicSurfaceMaterial`
+
+Material sem tipo Rust, para materiais definidos só por arquivo, pelo inspector e, na Fase 6, pelo shader graph.
+
+```ron
+// assets/materials/lava.mat.ron
+(
+    shader: "materials/lava.wesl",       // em vez de `type`
+    model: Lit, blend: Opaque, cull: Back,
+    params: ( flow_speed: 2.0, tint: Rgba(1.0, 0.3, 0.05, 1.0), uv_scale: (4.0, 4.0), steps: U32(8) ),
+    textures: ( noise: "textures/noise.ktx2" ),
+    variants: ( hot: true ),
+    ui: ( flow_speed: Range(0.0, 8.0) ),  // opcional: metadados do inspector
+)
+```
+
+```rust
+pub struct DynamicSurfaceDef {           // a "definição": vira o layout e o módulo gerado
+    pub name: String, pub shader: Handle<Shader>, pub info: SurfaceMaterialInfo,
+    pub params: Vec<ParamDecl>, pub textures: Vec<TextureDecl>, pub variants: Vec<VariantDecl>,
+}
+#[derive(Asset, TypePath, Clone)]
+pub struct DynamicSurfaceMaterial { def: Arc<DynamicSurfaceDef>, values: ParamValues, textures: Vec<Option<Handle<Image>>>, variants: VariantValues }
+impl DynamicSurfaceMaterial {
+    pub fn set(&mut self, name: &str, v: impl Into<MatValue>) -> Result<Changed, MatError>;   // tipo checado contra o def
+    pub fn get(&self, name: &str) -> Option<MatValue>;
+    pub fn set_texture(&mut self, name: &str, h: Option<Handle<Image>>) -> Result<(), MatError>;
+    pub fn set_variant(&mut self, name: &str, v: impl Into<MatValue>) -> Result<Changed, MatError>;
+}
+#[derive(Component)] pub struct DynamicMaterial3d(pub Handle<DynamicSurfaceMaterial>);
+```
+
+- **Tipos dos params:** inferidos do literal (`2.0` → `f32`, tupla de 2–4 → `vecN<f32>`, `Rgba/Srgba/Hex` → cor `vec4<f32>` linear); inteiros explícitos `U32(..)`/`I32(..)` (um `8` nu seria ambíguo). O pai pode declarar e o filho só sobrescrever valores; mudar o tipo de um param no filho é erro.
+- **Codegen:** a mesma geração do derive (`prism_material::codegen`) a partir do `DynamicSurfaceDef`: módulo `prism_generated::<name>` com `struct <Name>Params`, bindings `@binding(0)` uniform, texturas/samplers consecutivos e os templates de `forward`/`prepass`/`vertex` com o módulo do usuário. O módulo do usuário importa `prism_generated::lava` como no tipado.
+- **Backend (B4):** caminho apagado, como o `manual_material`, em `prism_bevy_compat::dynamic_material`: `impl ErasedRenderAsset for DynamicSurfaceMaterial` monta `MaterialProperties` **por asset** (layout do def, shaders do def, draw functions de main/prepass/sombra/deferred copiadas do `prepare_asset` do `MaterialPlugin<M>` em `bevy_pbr/material.rs:1673-1790`, `base_specialize`/`prepass_specialize` do Bevy e `user_specialize` do Prism, que aplica §3.6 da Fase 3). Chave: `ErasedMaterialKey::new(DynKey { def_id: u64 /* hash do def */, variants: u64, state })`. Extração para `RenderMaterialInstances` e as specializations sujas como no exemplo (`DirtySpecializationSystems::{CheckForChanges, CheckForRemovals}`).
+- **Limites v0.4:** sem `#[storage]`, `#[storage_texture]`, `#[instance]` nem `globals(..)` no dinâmico (aparecem num v1.x). Não-bindless.
+- **Mudança de layout** (param/textura acrescentado ou removido no arquivo) = def novo (outro `def_id`): módulo regenerado, layout novo, bind group novo, re-specialize. É a linha "layout" do hot reload (§3.1).
+- **Riscos:** porte do `prepare_asset` do `MaterialPlugin<M>` (~200 linhas na compat, frágil a mudanças do Bevy; R2). O spike **P4a** abre a leva 1 (§7).
+- **Critério:** o mesmo `rock.wesl` como `DynamicSurfaceMaterial` (def com os mesmos params) = `Rock` tipado, golden `Exact`, em forward, prepass, sombra e deferred; `set("moss_amount", 0.9)` em runtime muda os pixels sem criar pipeline; dois dinâmicos com layouts diferentes no mesmo frame.
+
+### 2.5 Save-back (preservando formatação)
+
+`prism_asset::ron_doc` (spike S1, sem dependência nova além do `ron 0.12.3` que o Bevy já usa):
+
+```rust
+pub struct MatDocEdit { src: String }
+impl MatDocEdit {
+    pub fn parse(src: &str) -> Result<Self, MatError>;
+    pub fn set(&mut self, section: Section /* Params|Textures|Variants|Root */, name: &str, value_ron: &str) -> Result<(), MatError>;
+    pub fn remove(&mut self, section: Section, name: &str) -> Result<(), MatError>;   // "voltar a herdar do pai"
+    pub fn text(&self) -> &str;
+}
+pub fn save_material(world: &mut World, id: UntypedAssetId) -> Result<SaveReport, MatError>;
+```
+
+- `set` troca **só** o trecho `RawValue::trim()` do valor; se a chave não existe, insere `nome: valor,` depois do último campo da seção, com a indentação dele; se a seção não existe, insere `seção: ( nome: valor ),` antes do `)` final. Depois de cada edição, reparse obrigatório (falha = nada é gravado).
+- **O que salva:** só os campos cujo valor difere do valor efetivo do **pai** (ou do `Default`, sem pai). Um campo igual ao herdado que já está no arquivo continua lá (não apaga intenção do usuário); `remove` é explícito no inspector.
+- **Escrita:** caminho resolvido pelo `AssetServer` (fonte `Default` de arquivo); grava em `<arquivo>.tmp` e renomeia. Com hot reload ligado, o próprio save dispara um reload: o Prism guarda o hash do texto salvo e ignora o `Modified` que o traz de volta, para não perder edições feitas no meio.
+- **Critério do prism-sjr.6:** (a) round-trip sem edição = bytes idênticos; (b) editar um valor muda exatamente uma linha; (c) comentários (`//`, `/* */`) e a ordem dos campos preservados; (d) inserir um campo novo acrescenta uma linha; (e) o arquivo salvo recarregado = o material editado (golden `Exact`).
+
+### 2.6 `.kernel.ron` (presets de `ComputeJob`)
+
+```ron
+// assets/jobs/erosion.kernel.ron
+(
+    kernel: "shaders/erosion.wesl#erode",
+    set: ( rate: 0.3, iterations: U32(50), rain: (0.01, 0.0) ),
+    bind: ( heights: "terrain.heights", water: "terrain.water" ),   // nomes de recursos registrados em código
+    defs: ( HIGH_QUALITY: true ),
+    dispatch: PerElement("terrain.heights"),    // ou Threads(1024, 1024, 1), PerPixel("img")
+    run: Every(Frame),                          // Once, Manual, OnChange
+    stage: FrameStart, scope: Global,
+)
+```
+
+- `KernelPresetLoader` produz `KernelPreset` (asset); `commands.spawn(KernelPresetJob(asset_server.load("jobs/erosion.kernel.ron")))` cria e atualiza o `ComputeJob` (nível 1, `prism_compute/src/dynamic.rs:338-450`) com `.set`/`.bind`/`.shader_def` por nome. Os nomes de `bind` vêm de um `GpuResourceNames` (recurso novo: `names.insert("terrain.heights", &buffer)`).
+- Hot reload: mudar `set` = só valores (sem pipeline); mudar `defs` = pipeline novo; mudar `kernel` = outro shader. Erros de nome viram `ShaderError` com "você quis dizer", como no `ComputeJob`.
+- **Critério do prism-sjr.7:** um kernel de erosão de teste (`prism_asset/tests/assets/erosion.wesl`, 1 passo de erosão hidráulica simplificada num heightmap 64×64) configurado pelo `.kernel.ron` = o mesmo job montado em código (buffer final bit a bit), e editar `rate` no arquivo muda o resultado no frame seguinte ao reload. O bead citava uma "§10.5" que não existe na proposta; a referência passa a ser esta seção.
+
+### 2.7 Remapeamento de glTF
+
+```rust
+app.add_gltf_material_remap(GltfRemap::new()
+    .by_name("rock*", MaterialRef::of::<Rock>("materials/rock.mat.ron").texture_from_gltf("albedo", GltfTex::BaseColor))
+    .by_extras("prism_material", |value| MaterialRef::path(value))       // extras: { "prism_material": "materials/x.mat.ron" }
+    .file("gltf_material_map.ron"));                                       // regras em arquivo (hot reload)
+```
+
+```ron
+// gltf_material_map.ron
+( rules: [
+    ( name: "rock*", material: "materials/rock.mat.ron", textures: ( albedo: BaseColor ) ),
+    ( extras_key: "prism_material" ),
+] )
+```
+
+- **Como funciona (B11, só API pública):** um sistema no `PostUpdate` (depois do spawn de cenas) consulta `(Entity, &MeshMaterial3d<StandardMaterial>, Option<&GltfMaterialName>, Option<&GltfMaterialExtras>)` com `Added<MeshMaterial3d<StandardMaterial>>`; o caminho do handle (`AssetServer::get_path`) com label terminando em `/std` identifica o material glTF (`GltfAssetLabel::Material`) e dá o `Handle<GltfMaterial>` (o label sem `/std`). A primeira regra que casa produz um `MaterialRef` (tipo + caminho + texturas tiradas do `GltfMaterial`: `base_color_texture`, `normal_map_texture`, `metallic_roughness_texture`, `occlusion_texture`, `emissive_texture`).
+- **Material derivado:** com texturas do glTF, o Prism cria um asset novo = material do `.mat.ron` + as texturas, um por par `(AssetId<GltfMaterial>, regra)`, em cache (todas as instâncias da cena partilham). Sem texturas do glTF, usa o handle do `.mat.ron` direto.
+- **Troca:** a entidade continua com o `/std` (fallback visível) até o material Prism estar `LoadedWithDependencies`; então `insert_mesh_material` (registro, §2.2) e remove o `MeshMaterial3d<StandardMaterial>`. Sem regra que case: fica o `/std` (é o fallback da proposta). Exige `PbrPlugin { gltf_enable_standard_materials: true }` (padrão); com `false`, o Prism avisa uma vez.
+- O `gltf_material_map.ron` é um asset: com hot reload, reaplica as regras a todas as entidades marcadas `GltfRemapped`.
+- **Por que não um `GltfExtensionHandler`:** os hooks são síncronos (não dá para ler o `type` do `.mat.ron` nem esperar o asset), o `/std` é criado de qualquer jeito pelo handler do `bevy_pbr`, e o pós-processamento tem o `World` para as closures do usuário. O handler fica como opção futura na compat (`prism_bevy_compat::gltf`) se for preciso trocar o material **antes** do primeiro frame.
+- **Critério do prism-sjr.4:** `assets/models/rocks.glb` de teste (3 primitivas, materiais `rock_a`, `rock_b`, `grass`) carregado: `rock_*` viram `Rock` (com o albedo do glTF), `grass` continua `StandardMaterial`; golden contra a mesma cena montada em código com `Rock`; o controle sem a regra tem de diferir.
+
+## 3. Workflow: hot reload e pre-warm
+
+### 3.1 Tabela da proposta §10.4, com o mecanismo real
+
+| Mudança | Detecção | Caminho | Custo (Mac, B1) | Teste (leva 2, harness §6.1) |
+|---|---|---|---|---|
+| **Parâmetro** (`.mat.ron` ou `set` no inspector) | reload do `.mat.ron` → `AssetEvent<M>::Modified`; ou `AssetMut` com comparação antes de escrever | o Bevy re-prepara o material (bind group novo, uniform reenviado); a chave não muda | sem pipeline novo | `hot_param`: pixels mudam; contador de pipelines `+0`; `set` com o mesmo valor não emite `Modified` |
+| **Textura** (caminho no `.mat.ron`) | idem | handle novo → re-prepare → rebind | sem pipeline novo | `hot_texture_path`: pixels = golden da textura nova; `+0` pipelines |
+| **Textura** (conteúdo do arquivo de imagem) | `AssetEvent<Image>::Modified` | o Prism toca (`into_inner`, B9) os materiais do índice imagem → materiais (montado pelo `MatLoader` e pelo registro) para refazer o bind group (B10) | sem pipeline novo | `hot_texture_content` + **controle** sem o toque (tem de mostrar a imagem antiga; se não mostrar, o toque sai e B10 é corrigido nesta doc) |
+| **Variante** | idem (`variants` no arquivo ou `set_variant`) | `bind_group_data` novo → specialize → pipeline em cache se já visto | 1ª vez: compilação síncrona; depois: `+0` | `hot_variant`: 1ª troca `+N` (N = passes do material), volta `+0` |
+| **Corpo do `.wesl`** (módulo do usuário) | watcher → `AssetEvent<Shader>::Modified` | **portão** (§3.2) valida a composição de todo pipeline Prism que inclui o módulo; válido → o Bevy recompila no lugar; inválido → rollback, erro no inspector/overlay | engasgo = compilação dos pipelines afetados | `hot_body_valid` (pixels mudam), `hot_body_invalid` (pixels **não** mudam, 1 erro com arquivo:linha, nenhum frame sem desenho) |
+| **Layout / bindings** | dinâmico: `.mat.ron` com param/textura novo; kernel dinâmico: reflection nova do `.wesl` | dinâmico: def novo (§2.4) → `prism_generated::<name>` regenerado, layout, bind groups, re-specialize, revalidação; kernel: o `ComputeJob` re-resolve (layout pela reflection) | pipelines novos | `hot_layout_dynamic` (param acrescentado aparece no `schema()` e nos pixels), `hot_layout_kernel` (binding novo resolvido por nome) |
+| **Import alterado** | `AssetEvent<Shader>::Modified` do módulo importado | o `ShaderCache` re-enfileira só os dependentes (B2); o portão valida os dependentes Prism | engasgo só dos dependentes | `hot_import`: material A (importa `common`) muda, material B (não importa) mantém o mesmo id de pipeline e estado `Ok` |
+
+Notas:
+- **Typed vs. dinâmico:** num material tipado, "layout" só muda recompilando o Rust; a linha acima vale para o dinâmico e para `ComputeJob`.
+- **`parent`:** editar o pai recarrega os filhos (B6); teste `hot_parent`.
+- **Kernels tipados:** o shader do kernel é um `Shader` do Bevy; o portão vale igual e o `PipelineCache` re-enfileira o compute pipeline (`queue_compute_pipeline` do Prism, B2).
+
+### 3.2 Portão de validação com rollback
+
+- `prism_shader::watch::ShaderWatch` (que já compõe e reflete por `(shader, defs)`, `prism_shader/src/watch.rs`) ganha `ShaderGate`: para cada `Shader` que pertence ao fechamento de imports de algum material/kernel Prism, guarda a **última fonte boa**.
+- Sistema `gate_shader_changes` no `PostUpdate`, depois de `AssetEventSystems` e antes do extract: para cada `AssetEvent<Shader>::Modified { id }` no fechamento, recompõe na CPU (`prism_bevy_compat::shader::compose`, a mesma composição do `ShaderCache`) **todos** os pipelines Prism dependentes, com os defs de cada variante já vista, e valida no naga + `validate_user_module` (bindings e campos, Fase 3 v0.3.2). Custo: milissegundos por variante, só quando um shader muda.
+- **Inválido:** `Assets<Shader>::insert(id, última_boa)` no mesmo frame. O extract do Bevy vê dois `Modified` e lê o valor final, que é o bom (`pipeline_cache.rs:947-990` clona do `Assets` no evento). O erro vai para `ShaderError` com arquivo:linha (diagnósticos da Fase 1). Custo: um recompile do antigo (no Mac, engasgo; nenhum frame sem desenho).
+- **Válido:** vira a nova "última boa".
+- O spike S3(c) mostra o que o portão evita: sem ele, o material some em todos os frames.
+
+### 3.3 Plataformas com compilação assíncrona (fora da v0.4)
+
+Em Linux/Windows o pipeline novo fica `Creating` e o desenho é pulado (B1). Um "hold" é viável pela compat (B5): shaders versionados (asset novo por versão, em vez de mudar o mesmo id, para o pipeline antigo continuar `Ok`) + um campo de época na chave + um sistema entre `RenderSystems::Specialize` e `QueueMeshes` que mantém o id antigo nos três caches de specialization e marca a entidade em `DirtySpecializations.changed_renderables` até o novo ficar `Ok`. Não dá para testar numa máquina macOS (o `cfg` força síncrono), por isso vai para um bead na Fase 5. A v0.4 documenta o comportamento.
+
+### 3.4 Pre-warm e `prism_pipelines.ron`
+
+```rust
+app.insert_resource(PipelineRecord::file("prism_pipelines.ron"));       // gravar e reler
+commands.prewarm(&[rock.untyped(), lava.untyped()]);                    // sob demanda (tela de carregamento)
+```
+
+```ron
+// prism_pipelines.ron (gerado; versionado pelo jogo)
+( bevy: "0.20.1", prism: "0.4.0", adapter: "apple-m4-pro-metal",
+  entries: [ ( material: "game::Rock", key: "…hash…", variants: ( triplanar: true, quality: High ),
+               mesh_key: 0x0000_0402_0000_1003, vertex_layout: [Position, Normal, Uv0, Tangent], pass: Main ) ] )
+```
+
+- **Gravação:** o `specialize` gerado (que recebe `MaterialPipelineKey { mesh_key, bind_group_data }` e o layout de vértice) registra a tupla num `Mutex` global; passes inferidos pelos bits de prepass/sombra/deferred do `mesh_key`. No `AppExit`, ou com `PipelineRecord::save()`, grava o arquivo. Entradas de outra versão do Bevy/Prism ou de outro adapter são descartadas na leitura.
+- **Reprodução (B3):** `prism_bevy_compat::prewarm` reconstrói `ErasedMaterialPipelineKey { type_id, mesh_key, material_key }` (o `material_key` do `PreparedMaterial` do asset) e o `MeshVertexBufferLayoutRef` (via `MeshVertexBufferLayouts` com os atributos gravados) e chama o `base_specialize`/`prepass_specialize` do Bevy (`bevy_pbr/material.rs:1545-1600`). Como o resultado entra no **mesmo** `SpecializedMeshPipelines`, a primeira aparição real acha o id pronto. `commands.prewarm(handles)` faz o mesmo para todas as entradas cujo material é um dos handles (ou, sem arquivo, para as views atuais × layouts das meshes já vistas com aquele material).
+- **Métrica (B1):** no Mac, "sem engasgo" = o frame da primeira aparição de um material pré-aquecido ≤ 1,5 × a mediana dos 30 frames anteriores; sem pre-warm, o mesmo frame passa disso (controle). Em plataformas assíncronas: 0 frames sem desenho (não testável aqui).
+- **Critério do prism-sjr.8:** teste `prewarm_no_hitch` (headless): 3 materiais × 2 variantes gravados numa execução; na segunda execução, com o arquivo, spawnar os materiais depois de 60 frames não cria pipeline novo (contador `+0`) e não passa a métrica de engasgo.
+
+## 4. Debug nos shaders (`prism_debug`)
+
+### 4.1 Feature `debug`, binding e defs
+
+- Com a feature `debug`, o derive acrescenta ao struct-sombra `#[storage(127, visibility(fragment))] __prism_debug: Handle<ShaderBuffer>` (handle fixo, `prism_debug::debug_buffer_handle()`) e um `debug_id: u32` oculto no uniform `params` (id estável por asset de material, atribuído pelo `prism_debug`). Visibilidade **só fragment**: escrita em storage no vertex exige `VERTEX_WRITABLE_STORAGE`. O R5 (`check_stage_limits`) conta esse storage buffer no fragment e, se estourar, diz "desligue a feature `debug` ou reduza os `#[storage]`".
+- **Variante de debug:** a chave do material ganha `debug: DebugKey { on: bool, view_mode: u8 }`, lida no `bind_group_data()` de um `AtomicU32` global (`prism_debug::DEBUG_STATE`). Ligar o inspector ou trocar de modo atualiza o atômico e toca os assets de todos os materiais Prism (`into_inner`, B9): o Bevy re-especializa uma vez (engasgo no Mac; o pre-warm pode cobrir).
+- O `specialize` põe `PRISM_DEBUG`, `PRISM_DEBUG_GROUP = 3`, `PRISM_DEBUG_BINDING = 127` e `PRISM_DEBUG_VIEW = n` **só nos defs do fragment** do main pass. No vertex, prepass e sombra, `bevy_prism::debug` compila como no-op.
+- **Kernels:** com o debug ligado para o job, o layout do pipeline ganha `@group(3) @binding(0)` (os grupos 0 e 1 são do kernel e das views, `prism_compute/src/kernel.rs:33-39`), com os mesmos defs (`PRISM_DEBUG_GROUP = 3`, `PRISM_DEBUG_BINDING = 0`). Uma chave de pipeline nova por job em debug.
+- Sem a feature: nenhum binding, nenhum def, o módulo `bevy_prism::debug` continua importável e tudo é no-op (o código do usuário não muda entre debug e release).
+
+### 4.2 API WESL `bevy_prism::debug`
+
+```wesl
+import bevy_prism::debug;
+
+// fragment (dentro de surface()): o template chama debug::begin_fragment(frag_coord, viewport) antes
+if debug::is_selected() {                     // pixel do inspector (var<private> posta pelo template; spike S2)
+    debug::watch_vec3(0u, n);
+    debug::watch_f32(1u, roughness);
+}
+
+// compute: o kernel marca a própria thread
+@compute @workgroup_size(64) fn step(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if debug::select_thread(gid) {            // compara com a thread escolhida e guarda numa var<private>
+        debug::watch_vec4(0u, b.velocity);
+    }
+    debug::watch_f32(1u, d);                  // também funciona fora do if: só grava na thread escolhida
+}
+```
+
+```rust
+commands.entity(job).insert(DebugWatch::labels(["velocity", "dist"]));        // nomes dos slots no inspector/log
+commands.insert_resource(DebugSelection::Thread { job, gid: UVec3::new(10, 0, 0) });
+commands.insert_resource(DebugSelection::Pixel { camera, pos: UVec2::new(640, 360) });
+```
+
+`DebugBuffer` (WGSL, um por app, 8 KB): `header { selected: vec2<u32>, viewport: vec4<f32>, thread: vec3<u32>, job: u32, enabled: u32, frame: u32, nan_count: atomic<u32>, nan_first: atomic<u32>, count: atomic<u32> }`, `watch: array<WatchSlot, 16>` (`{ kind: u32, value: vec4<f32> }`) e `records: array<PixelRecord, 16>`. A CPU reescreve o cabeçalho e zera os atômicos a cada frame (como no spike S3) e lê o buffer pelo readback do Prism (`prism_gpu::readback`, tolerante a recovery). Os valores aparecem no inspector e, com `DebugWatch::log()`, no log a cada leitura nova.
+
+### 4.3 Inspetor de pixel (o item mais arriscado)
+
+- **Onde grava:** no template `fragment.wesl.in` (Fase 3, §3.2), sob `@if(PRISM_DEBUG)`, depois do `apply_pbr_lighting` e do `main_pass_post_lighting_processing`: `debug::record_pixel(in.position, sin, s, pbr_input, lit, out.color)`. Lá estão `SurfaceInput` (`sin`), `Surface` (`s`), o `PbrInput` já montado (`N`, `V`, oclusões) e a cor antes/depois do pós-processamento.
+- **Seleção:** `begin_fragment` compara `vec2<u32>(in.position.xy)` com `header.selected` **e** o viewport da view (`mesh_view_bindings::view.viewport`) com `header.viewport`, para não misturar câmeras em tela dividida. O cursor vira pixel físico do alvo da câmera (`Camera::viewport_to_*`, escala da janela).
+- **Vários fragmentos (spike S3):** cada fragmento selecionado faz `atomicAdd(count)` e grava um `PixelRecord` (até 16): `debug_id`, `pass`, `frag_coord`, `is_front`, `SurfaceInput` (13 campos), `Surface` (19 campos), `N`, `V`, `diffuse_occlusion`, `lit`, `out`. A CPU ordena por `frag_coord.z` e marca como **visível** o opaco de maior z (Z invertido); transparentes e OIT aparecem em lista, com a ordem de profundidade. O spike mostrou que o fragmento oculto também é gravado (sem early-Z com side effects): isso vira informação de overdraw, não erro.
+- **Deferred:** o fragment do G-buffer (mesmo template com `PREPASS_PIPELINE`) grava `SurfaceInput`/`Surface`; a iluminação sai no pass de luz do Bevy, que o Prism não instrumenta → `lit = n/d (deferred)`. Para ver a luz de um material deferred, o inspector oferece forçar `Forward` naquela câmera (`DefaultOpaqueRendererMethod`).
+- **Caminho instanciado (`GpuInstances`):** o mesmo template com `PRISM_GPU_INSTANCES`; `SurfaceInput.instance_index` identifica a lâmina.
+- **Não cobre:** materiais que não são do Prism (`StandardMaterial`: aparecem como "fragmento sem registro"; o picking de CPU do `bevy_picking` dá a entidade).
+- **Critério do prism-sjr.10:** teste de GPU `pixel_inspector_fields`: esfera com `Rock` conhecido; o registro do pixel central tem `base_color`/`roughness`/`normal` iguais aos valores postos (erro ≤ 1e-5), `world_position` igual à interseção raio-esfera na CPU (≤ 1e-3), dois quads sobrepostos dão 2 registros e o visível é o de maior z; com a feature desligada, o shader do material não tem o binding 127 (reflection).
+
+### 4.4 Inspetor de thread de compute
+
+- **Seleção:** `DebugSelection::Thread { job, gid }`; só o job escolhido roda a variante de debug (§4.1). Para jobs `#[view]`/`PerView`, a seleção também guarda o slot de view.
+- **"Bindings lidos" sem instrumentar o shader:** pela reflection do kernel (Fase 1), o inspector conhece cada `var<storage>` e o tipo do elemento (`GpuLayout`). Para o `gid` escolhido, lê o elemento `linear(gid)` de cada array (readback de faixa, `Readback::buffer_range`) **antes** (frame anterior) e **depois** do dispatch, e mostra struct-aware (campos do `GpuType`). Funciona com qualquer kernel; o "linear" padrão é `gid.x + gid.y * dispatch.x * wg.x + …`, sobrescrevível por `DebugWatch::index(|gid| ..)`.
+- **Valores internos:** `debug::watch_*` como na §4.2.
+- **Critério do prism-sjr.11:** teste `thread_inspector_boids`: boids 1k; escolher a thread 10 mostra `boids[10]` antes e depois igual ao readback completo, e os dois `watch` batem com o cálculo da mesma thread na CPU (≤ 1e-5).
+
+### 4.5 Modos de visualização e detector de NaN/Inf
+
+| Modo (`PRISM_DEBUG_VIEW`) | Saída (só materiais Prism; o resto desenha normal) |
+|---|---|
+| 0 `Lit` | normal |
+| 1 `BaseColor`, 2 `Normal` (mundo, `N*0.5+0.5`), 3 `Roughness`, 4 `Metallic`, 5 `Occlusion`, 6 `Emissive`, 7 `Alpha` | o canal do `Surface`, sem luz |
+| 8 `MaterialId`, 9 `VariantId` | cor por hash do `debug_id` / da chave de variante |
+| 10 `Overdraw` | o `specialize` troca o blend do main pass para aditivo (0,1 por fragmento) e o depth compare para `Always` |
+| 11 `NanInf` | magenta onde algum campo do `Surface`, a cor iluminada ou a saída tem NaN/Inf; o resto em cinza |
+| 12 `Complexity` | cor pelo tamanho do WGSL composto da variante (estático, da reflection), não por tempo de GPU |
+| `Depth`, `MotionVectors`, `Deferred*` | delegados ao `RenderDebugOverlay` do `bevy_dev_tools` (B14), ligado pela compat |
+
+- **NaN/Inf confiável:** `(bitcast<u32>(x) & 0x7f800000u) == 0x7f800000u` por componente (não depende de `x != x`, que o compilador pode dobrar). No modo 11, além da cor: `atomicAdd(nan_count)` e `atomicMin(nan_first, (y << 16) | x)`. A CPU mostra "N pixels com NaN, primeiro em (x, y), material `debug_id`" e o inspector pode selecionar esse pixel direto no inspetor de pixel (é o roteiro da demo, §7, leva 5).
+- **Buffers:** o painel Buffers procura NaN/Inf nos `f32` do readback (CPU).
+- Teclas padrão: `F5` cicla os modos, `F6` liga o detector, `F7` seleciona o primeiro NaN; tudo também por `InspectorCommand`.
+- **Critério do prism-sjr.12:** goldens por modo na cena `SpheresRow` (os modos 1–9 e 11); `NanInf` com um material que gera NaN num quadrante conhecido: `nan_count` = número de pixels do quadrante (±1 linha de borda) e `nan_first` no canto esperado; sem NaN, `nan_count = 0`.
+
+### 4.6 Erros de GPU e atribuição
+
+- **Fontes:** (1) `ShaderError` do Prism (portão, reflection, validação de bindings: arquivo:linha:coluna); (2) pipelines em `CachedPipelineState::Err` (varrendo `PipelineCache::pipelines()` só quando o `ShaderWatch` muda de geração; label → dono); (3) `RenderError` do `RenderErrorHandler` (B12).
+- **Labels:** todo pipeline Prism leva `prism_material_<nome>_<pass>` (o `specialize` gerado põe `descriptor.label`) ou `prism_kernel_<nome>` (já existe); os passes de compute e os dispatches já têm debug groups (`prism_compute/src/render.rs:12`). O wrapper `prism_error_handler` (`prism_gpu/src/recovery.rs:190`) procura `prism_(material|kernel|job)_[a-z0-9_]+` na `description` e atribui; o que não casa vira "erro do Bevy/sem dono".
+- **Quarentena (só com `debug`):** um `Validation` atribuído a um job põe `Paused` + `JobStatus::Error("quarentena: …")` no job e o handler devolve `Ignore`; um atribuído a um material troca o material das entidades por um material de erro (xadrez magenta, Unlit) até o próximo hot reload dele. Sem atribuição, a política continua a da Fase 2 (recover). Evita o "strobing" que o próprio Bevy alerta (`error_handler.rs:20-40`).
+- **Por que não error scopes:** são por thread (wgpu 30) e os erros de encoder só aparecem no `finish` do encoder do Bevy (B12). Ficam só onde o Prism cria e valida na mesma thread (já é o que o `PipelineCache` faz com o shader module).
+- **Não verificado:** o formato exato da `description` do wgpu 30 com os labels. O teste da leva 4 provoca um `Validation` real (dispatch com `workgroups.x > max_compute_workgroups_per_dimension` num kernel de teste) e confere a atribuição.
+
+## 5. Inspector
+
+### 5.1 `prism_inspector_core` (sem UI, consultável por testes)
+
+```rust
+pub struct InspectorCorePlugin;          // registra o modelo; sem UI, sem Feathers
+#[derive(SystemParam)]
+pub struct Inspector<'w, 's> { /* leitura do modelo */ }
+impl Inspector<'_, '_> {
+    pub fn materials(&self) -> impl Iterator<Item = MaterialEntry> + '_;    // tipados (registro §2.2) e dinâmicos
+    pub fn jobs(&self) -> impl Iterator<Item = JobEntry> + '_;              // estado, escopo, estágio, timings, pausa, erro
+    pub fn buffers(&self) -> impl Iterator<Item = BufferEntry> + '_;        // nome, GpuLayout, len, consumidores
+    pub fn textures(&self) -> impl Iterator<Item = TextureEntry> + '_;
+    pub fn graph(&self) -> &GraphSnapshot;                                   // nós, arestas, sistemas gerados, ordem final
+    pub fn errors(&self) -> impl Iterator<Item = ErrorEntry> + '_;          // origem (material/job/kernel/asset), arquivo:linha, contagem
+    pub fn pixel(&self) -> Option<&PixelReport>;  pub fn thread(&self) -> Option<&ThreadReport>;
+    pub fn nan(&self) -> Option<&NanReport>;
+}
+#[derive(Message, Clone)]
+pub enum InspectorCommand {              // a UI e os testes usam o mesmo caminho
+    SetParam { material: UntypedAssetId, name: String, value: MatValue },
+    SetVariant { .. }, SetTexture { .. }, ResetParam { .. }, Save { material: UntypedAssetId },
+    PauseJob(Entity), ResumeJob(Entity), StepFrame, SelectPixel { camera: Entity, pos: UVec2 },
+    SelectThread { job: Entity, gid: UVec3 }, ViewMode(DebugView), NanDetector(bool), SelectFirstNan,
+    ReadBuffer { buffer: BufferId, range: Range<u64> }, ReadTexel { image: AssetId<Image>, pos: UVec2, mip: u32, layer: u32 },
+    OpenInEditor { file: PathBuf, line: u32, col: u32 },
+}
+pub struct MaterialEntry { pub id: UntypedAssetId, pub type_name: &'static str, pub name: String, pub path: Option<AssetPath<'static>>,
+    pub params: Vec<ParamInfo>, pub textures: Vec<TextureInfo>, pub variants: Vec<VariantInfo>, pub pipelines: Vec<PipelineInfo>, pub unsaved: bool }
+pub struct ParamInfo { pub name: String, pub ty: MatType, pub value: MatValue, pub range: Option<(f64, f64)>, pub ui: UiHint, pub source: ValueSource /* Arquivo | Herdado(path) | Padrão */ }
+```
+
+- `PauseJob`/`StepFrame`: usam o componente `Paused` que já existe (`prism_compute/src/job.rs`; o grafo filtra `Without<Paused>`, `graph.rs:59`); `StepFrame` tira o `Paused` por um frame dos jobs pausados pelo inspector.
+- `OpenInEditor`: `$PRISM_EDITOR` (padrão: `code -g {file}:{line}:{col}`), por `std::process::Command`.
+- O modelo é atualizado no `Last` só quando o inspector está ligado (`InspectorEnabled`) ou um teste pede (`Inspector::refresh_now`).
+- **Critério do prism-sjr.13:** testes `inspector_core_*` sem UI e sem janela: materials/jobs/buffers/graph/errors do cenário `grass` reduzido; `SetParam` muda os pixels; `Save` grava o arquivo (§2.5); um erro de shader injetado aparece com arquivo:linha.
+
+### 5.2 Feathers: o que existe e o que o Prism constrói
+
+| Necessidade | Feathers 0.20.1 (B13) | O Prism constrói (`prism_inspector::widgets`) |
+|---|---|---|
+| Parâmetro `f32` com faixa | `FeathersSlider { min, max }` | — |
+| `f32`/`u32`/`i32` sem faixa | `FeathersNumberInput` (+ `HardLimit`, `NumberInputPrecision`) | — |
+| `vec2/3/4` | — | `vec_input`: linha de N `FeathersNumberInput` com rótulos x/y/z/w |
+| Cor | `FeathersColorInput` (+ plane/slider/wheel) | — |
+| Variante bool / enum | `FeathersCheckbox`, `FeathersToggleSwitch` / `FeathersSelect` | — |
+| Textura (caminho) | `FeathersTextInput` | miniatura (`ImageNode`) |
+| Listas de materiais/jobs/erros | `FeathersListView` (instancia todas as linhas) | ok até ~500 linhas; acima, `virtual_list` |
+| Tabela de buffer (100k+ elementos) | — | `virtual_table`: altura de linha fixa, só as linhas visíveis spawnadas, colunas pelos campos do `GpuLayout` |
+| Árvore (structs aninhados) | `FeathersDisclosureToggle` + `group` | `tree` por composição |
+| Abas dos painéis | `bevy_ui_widgets::{TabList, Tab}` sem estilo | `tabs` com os tokens do tema |
+| Gráfico (timings, histograma) | — (`frame_time_graph` do dev_tools é específico) | `plot`: `UiMaterial` com amostras num storage buffer (linhas e barras) |
+| Visualizador de textura | `ImageNode` (bevy_ui) | `texture_view`: `UiMaterial` com canal, mip (`textureSampleLevel`), camada/fatia 3D e exposição; valor sob o cursor por `ReadTexel` |
+| Preview de material | `ViewportNode` (bevy_ui) | câmera própria em `RenderLayers` dedicado + `PreviewScene::Sphere` (a cena do golden) |
+| Grafo (DAG) | — | `graph_view` somente leitura: camadas pelo ordenamento topológico, caixas = nós, linhas por `UiMaterial`; pan/zoom simples. Base para o editor da Fase 6 (prism-c9z.7) |
+| Texto monoespaçado (erros) | fonte `FiraMono` embutida | — |
+| Overlay de erros | — | §5.4 |
+
+### 5.3 Painéis (`prism_inspector`)
+
+| Painel | Conteúdo | Comandos |
+|---|---|---|
+| Materials | lista (tipados + dinâmicos, com caminho e "não salvo"); params com widget pelo `MatType`/`UiHint` e origem (arquivo/herdado/padrão, com "voltar a herdar"); texturas; variantes; pipelines (passes, estado); preview; **Save** | `SetParam`, `SetVariant`, `SetTexture`, `ResetParam`, `Save` |
+| Compute | jobs e sequências: estado, escopo (global/por view), estágio, timings (média e gráfico), pausa, step de frame, erros | `PauseJob`, `ResumeJob`, `StepFrame`, `SelectThread` |
+| Buffers | tabela struct-aware (`GpuLayout`), histograma de um campo, NaN/Inf, faixa | `ReadBuffer` |
+| Textures | canais, mip, fatia/camada, exposição, valor sob o cursor | `ReadTexel` |
+| Graph | DAG do `prism_graph` → sistemas gerados e ordem final (o `GraphSnapshot`) | — |
+| Errors | erros de shader (arquivo:linha clicável) e de GPU, com dono e contagem; botão "quarentena" | `OpenInEditor` |
+| Debug (barra) | modos de visualização, NaN, seleção de pixel por clique (ignora cliques sobre a UI), relatório do pixel/thread | `ViewMode`, `NanDetector`, `SelectFirstNan`, `SelectPixel` |
+
+`F12` mostra/esconde. A UI é uma árvore de entidades atualizada a partir do modelo (§5.1) com `Changed` e não lê o render world.
+
+### 5.4 Overlay de erros no jogo
+
+Sem o inspector aberto: uma pilha de até 5 avisos no canto superior esquerdo (tokens do Feathers, sem foco de teclado), com dono ("material `rock`", "job `grass_cull`"), mensagem curta e contagem; some 10 s depois do último. Clique abre o painel Errors. Vive em `prism_inspector` (feature `inspector`); com só `debug`, os mesmos erros vão para o log. **Critério do prism-sjr.15:** salvar um `.wesl` inválido com o `grass` rodando mostra o aviso com arquivo:linha, a grama continua visível (portão, §3.2) e o app não fecha.
+
+## 6. Testes
+
+### 6.1 Harness de hot reload (`prism_test`)
+
+```rust
+let mut gpu = GpuTestContext::with_config(GpuTestConfig { hot_reload: true, ..default() })?;
+let fs = gpu.hot_assets();                     // HotAssets { dir: Dir, sender: Sender<AssetSourceEvent> }
+fs.write("materials/rock.mat.ron", SRC);       // insere no Dir em memória
+fs.modify("materials/rock.wesl", NEW_SRC);     // grava e manda AssetSourceEvent::ModifiedAsset (B7)
+gpu.update_until(|w| ..);
+```
+
+Fonte `Default` = `MemoryAssetReader` + watcher falso, como em `bevy_asset/lib.rs:2590-2625`; os módulos embutidos (`embedded://`) continuam na fonte `embedded`. É o mesmo caminho do watcher real (`queue_ancestors` incluído), sem `notify`.
+
+### 6.2 Contador de pipelines e estados
+
+`prism_bevy_compat::pipelines::snapshot(render_world) -> PipelineSnapshot { by_label: Vec<(String, State)> }` sobre `PipelineCache::pipelines()` (B3). Asserções `+N`/`+0` por prefixo de label (`prism_material_rock_`), e "mesmo id, estado `Ok`" para o teste de import.
+
+### 6.3 Roteiro de UI (exemplos)
+
+Os exemplos com `PRISM_EXIT_AFTER` ganham `PRISM_INSPECTOR_CHECK=1`: o roteiro abre cada painel, confere que foi populado (contagens > 0 a partir de queries dos widgets, como no spike S4), envia `InspectorCommand`s e eventos `ValueChange` de widgets reais, e imprime PASS/FAIL. Sem janela, a parte de UI roda headless (S4).
+
+## 7. Levas de implementação
+
+Princípio (o mesmo da Fase 3): cada leva tem donos por **crate/arquivo**, para agentes paralelos sem conflito; arquivos partilhados (`lib.rs`, `plugin.rs`, `Cargo.toml`) recebem só uma linha por dono, combinada no fim da leva. A ordem segue dependência e risco: o que o código mostrou ser barato e partilhado (parser RON, save-back) vem cedo; o glTF e o `.kernel.ron` só dependem do loader e rodam em paralelo com o hot reload.
+
+| Leva | Agente | Beads | Arquivos (dono) | Depende de |
+|---|---|---|---|---|
+| **1** | Spike P4a | prism-sjr.18 | `spikes/` local (não versionado) → resultado nesta doc | — |
+| 1 | Formato e loader | prism-sjr.1, prism-sjr.2 | `prism_asset/src/{value.rs, doc.rs, loader.rs, registry.rs, chain.rs}`; `prism_macros/src/mat_fields.rs` (+1 linha no `surface_material.rs`) | — |
+| 1 | Save-back | prism-sjr.6 | `prism_asset/src/{ron_doc.rs, save.rs}` | Formato (só `doc.rs`) |
+| 1 | Harness | prism-sjr.19 | `prism_test/src/hot.rs`, `prism_bevy_compat/src/pipelines.rs` | — |
+| 1 | Dinâmico | prism-sjr.3 | `prism_asset/src/dynamic.rs`; `prism_bevy_compat/src/dynamic_material.rs`; `prism_material/src/codegen/` (entrada por `DynamicSurfaceDef`) | P4a, Formato |
+| **2** | Hot reload | prism-sjr.5, prism-sjr.20 | `prism_shader/src/{watch.rs, gate.rs}`; `prism_asset/src/hot.rs` (índice imagem → materiais, ignorar o próprio save); testes `prism_asset/tests/hot_*.rs` | Leva 1 (Harness, Formato) |
+| 2 | Pre-warm | prism-sjr.8 | `prism_material/src/record.rs` (+ chamada no `specialize` gerado); `prism_bevy_compat/src/prewarm.rs`; `prism_asset/src/pipelines_file.rs` | Leva 1 (Formato) |
+| 2 | glTF | prism-sjr.4 | `prism_asset/src/gltf.rs`; `prism_asset/tests/assets/models/rocks.glb` | Leva 1 (Formato, registro) |
+| 2 | Kernel presets | prism-sjr.7 | `prism_asset/src/kernel_preset.rs`; `prism_compute/src/names.rs` (`GpuResourceNames`) | Leva 1 (Formato) |
+| **3** | Debug WESL + buffer | prism-sjr.9 | `prism_debug/src/{lib.rs, buffer.rs, wesl/debug.wesl}`; `prism_macros` (binding 127, `debug_id`); `prism_material/src/specialize.rs` (defs só no fragment, R5) | Leva 2 (portão) |
+| 3 | Pixel | prism-sjr.10 | `prism_bevy_compat/src/wesl/templates/fragment.wesl.in` (bloco `@if(PRISM_DEBUG)`); `prism_debug/src/pixel.rs` | Debug WESL |
+| 3 | Thread | prism-sjr.11, prism-aov.44 | `prism_debug/src/thread.rs`; `prism_compute/src/{render.rs, dynamic.rs}` (grupo 3 de debug; `RunInShadowViews` para `ComputeJob`) | Debug WESL |
+| 3 | Modos e NaN | prism-sjr.12, prism-aov.45 | `prism_debug/src/view_modes.rs`; `prism_bevy_compat/src/debug_overlay.rs` (`RenderDebugOverlay`); `prism_instances/src/surface.rs` + `prism_bevy_compat/src/instanced_material.rs:550` (motion vectors) | Pixel |
+| **4** | Core | prism-sjr.13 | `prism_inspector_core/src/*` | Leva 3 |
+| 4 | Widgets | prism-sjr.21 | `prism_inspector/src/widgets/*` | — (só Feathers) |
+| 4 | Painéis | prism-sjr.14, prism-aov.47 | `prism_inspector/src/panels/*`; `bevy_prism/src/example.rs` (câmera de apresentação → `Camera2d` + `ImageNode`, que também é a câmera da UI) | Core, Widgets |
+| 4 | Erros | prism-sjr.15 | `prism_gpu/src/recovery.rs` (atribuição, quarentena); `prism_inspector/src/overlay.rs`; `prism_material` (labels `prism_material_*`) | Core |
+| **5** | Demo | prism-sjr.16 | `bevy_prism/examples/material_lab.rs` + `assets/{materials, models}/` | Levas 1–4 |
+| 5 | Marco | prism-sjr.17 | `CHANGELOG`, README, `docs/guia/{assets.md, debug.md, inspector.md}`, tag local `v0.4.0` | tudo |
+
+### Critérios de aceite por leva
+
+**Leva 1 — Assets core.**
+- *P4a (spike, primeiro dia):* dois `DynamicSurfaceMaterial` com layouts diferentes (1 param vs 3 params + textura) no mesmo frame, pelo caminho apagado, em forward, prepass (normal + SSAO) e sombra; PASS = golden `Exact` contra os equivalentes tipados. Se falhar, plano B registrado nesta doc: dinâmico como `Material` tipado com layout máximo fixo (uniform de 512 B, 4 texturas; shaders trocados no `specialize` pelo `def_id`).
+- `mat_typed_equals_code` (sjr.1, §2.2): Key, bytes do `params` e golden `Exact` iguais. `mat_unknown_field` com "você quis dizer".
+- `mat_parent_chain` + `mat_parent_cycle` (sjr.2): `rock_mossy` herda e sobrescreve; `+0` pipelines contra `rock` (mesmas variantes); ciclo `a → b → a` dá `AssetLoadFailedEvent` com a cadeia no texto.
+- `ron_doc_*` (sjr.6, §2.5 a–e), inclusive o arquivo salvo recarregado = material editado.
+- `dynamic_*` (sjr.3, §2.4): `set` em runtime muda pixels sem pipeline novo; dinâmico = tipado `Exact` nos 4 passes.
+- Harness (sjr.19): `hot_smoke` (um `.mat.ron` modificado pela fonte em memória chega como `Modified` e o pai recarrega o filho).
+- `./scripts/check.sh` verde; os 10 exemplos PASS como na v0.3.2.
+
+**Leva 2 — Workflow.**
+- Os 8 testes da tabela §3.1 (`hot_param`, `hot_texture_path`, `hot_texture_content` + controle, `hot_variant`, `hot_body_valid`, `hot_body_invalid`, `hot_layout_dynamic`, `hot_layout_kernel`, `hot_import`) + `hot_parent` (sjr.5, sjr.20).
+- `prewarm_no_hitch` com controle (sjr.8, §3.4).
+- `gltf_remap_by_name` com golden e controle; `gltf_remap_extras`; `gltf_map_file_reload` (sjr.4, §2.7).
+- `kernel_preset_equals_code` + `kernel_preset_reload` (sjr.7, §2.6).
+- O exemplo `rock` ganha `--features hot_reload` documentado (manual, precisa de rede uma vez); fora isso nada muda nos exemplos.
+
+**Leva 3 — Debug nos shaders.**
+- `debug_watch_material` e `debug_watch_kernel` (sjr.9): valores de `watch_*` de um pixel/thread escolhido aparecem no `Inspector` e no log (`DebugWatch::log()`); **sem a feature `debug`**, a reflection do material não tem o binding 127 e a do kernel não tem `@group(3)`.
+- `pixel_inspector_fields` (sjr.10, §4.3), inclusive o caso instanciado (`grass` reduzido) e o deferred (`lit = n/d`).
+- `thread_inspector_boids` (sjr.11, §4.4).
+- Goldens dos modos e `nan_detector_quadrant` (sjr.12, §4.5).
+- `compute_job_shadow_views` (aov.44): um `ComputeJob` (reflection) com `#[view]` e `RunInShadowViews` = as mesmas execuções `[câmera, cascata, face pontual, spot]` do teste `shadow_views` da v0.3.2.
+- `instanced_motion_vectors` (aov.45): `GpuInstances` em movimento = N entidades com `MotionVectorPrepass`, diferencial no `RenderDebugMode::MotionVectors` (≤ 1/255), com controle parado.
+- R5: `storage_limit` atualizado com o binding de debug.
+
+**Leva 4 — Inspector.**
+- `inspector_core_*` (sjr.13, §5.1).
+- `grass` com `PRISM_EXIT_AFTER=300 PRISM_INSPECTOR_CHECK=1` (sjr.14): os seis painéis abrem e são populados (Materials ≥ 2 materiais; Compute ≥ 2 jobs com timings; Buffers com a lista de lâminas em tabela virtualizada; Textures com uma textura; Graph com os nós `grass_cull` e o material; Errors vazio); um `ValueChange` no slider do vento/cor da grama muda os pixels da captura; `SelectPixel` sobre a grama devolve um registro com `instance_index`. PASS/FAIL impresso.
+- `gpu_error_attribution` (sjr.15, §4.6): dispatch inválido num kernel de teste → `ErrorEntry` com dono `prism_kernel_<nome>`, job em quarentena, app vivo; `.wesl` inválido no `grass` → overlay + grama visível.
+- `presentation_camera_no_shadow_views` (aov.47): no render world, a câmera de apresentação não tem `ViewLightEntities` com cascatas (contagem de views de sombra = só as da câmera da cena); os 10 exemplos PASS com e sem `PRISM_CAPTURE=window`.
+
+**Leva 5 — Demo e marco.**
+- `material_lab` (sjr.16), roteiro gravável, também como checagem automática com `PRISM_EXIT_AFTER`: (1) abre o inspector, seleciona `rock`, muda `moss_amount` no slider e **salva**; o `.mat.ron` em disco tem uma linha alterada e os comentários intactos; recarregar dá o mesmo frame (golden `Exact`). (2) Importa `rocks.glb` com o `gltf_material_map.ron`: as rochas usam `Rock` com o albedo do glTF, o resto `/std`. (3) Um material `lava` (dinâmico) com NaN plantado (`sqrt(-x)` num ramo controlado por `variants: ( broken: true )`): `F6` acusa N pixels, `F7` seleciona o primeiro, o inspetor de pixel mostra qual campo do `Surface` é NaN; corrigir a variante no inspector zera o detector.
+- Marco (sjr.17): todos os beads da fase fechados ou com marco (regra de marcos); "Desvios" de cada leva viram beads; tag local `v0.4.0` pelo autor.
+
+**Grafo de beads (conferido com `bd show`, depois das mudanças da §7.1):** sjr.1 → {sjr.2, sjr.3, sjr.4, sjr.5, sjr.6}; sjr.18 → sjr.3; sjr.19 → sjr.5; sjr.20 → sjr.5; sjr.9 → {sjr.10, sjr.11, sjr.12}; sjr.13 → {sjr.14, sjr.15}; sjr.3 → sjr.14; sjr.21 → sjr.14; {sjr.4, sjr.5, sjr.6, sjr.10, sjr.12, sjr.14} → sjr.16; {sjr.2, sjr.7, sjr.8, sjr.11, sjr.15, sjr.16, aov.44, aov.45, aov.47} → sjr.17. As levas respeitam essas arestas.
+
+### 7.1 Mudanças nos beads feitas com este desenho
+
+- **Novos (filhos de prism-sjr, marco v0.4.0 = bloqueiam o sjr.17 pela cadeia):** prism-sjr.18 (spike P4a), prism-sjr.19 (harness de hot reload + contador de pipelines), prism-sjr.20 (portão de validação com rollback), prism-sjr.21 (widgets próprios sobre o Feathers).
+- **Novo na Fase 5 (marco v0.5.0, épico prism-0cz):** prism-0cz.18, "hold" do pipeline antigo em plataformas com compilação assíncrona (§3.3); bloqueia o prism-0cz.13.
+- **Arestas novas:** sjr.3 ← sjr.18; sjr.5 ← {sjr.19, sjr.20}; sjr.14 ← sjr.21; sjr.12 ← sjr.9.
+- **Notas:** prism-aov.44 e prism-aov.45 na leva 3, prism-aov.47 na leva 4.
+- **Atualizados (descrição/aceite apontando para esta doc):** sjr.1, sjr.3, sjr.4, sjr.5, sjr.6, sjr.7 (a referência "§10.5" não existia), sjr.8, sjr.9, sjr.10, sjr.12, sjr.14, sjr.15, sjr.16.
+
+## 8. Riscos e perguntas em aberto
+
+| # | Risco / pergunta | Impacto | Recomendação |
+|---|---|---|---|
+| R1 | **Inspetor de pixel:** custo da variante de debug (um storage `read_write` no fragment de todo material Prism, R5) e a re-especialização ao ligar. | Médio | S3 provou o mecanismo. Só com a feature `debug`; ligar o inspector re-especializa uma vez (engasgo; o pre-warm cobre); o R5 avisa materiais no limite. |
+| R2 | **`DynamicSurfaceMaterial` pelo caminho apagado** copia ~200 linhas do `MaterialPlugin<M>` para a compat (draw functions de todos os passes, extração, specializations sujas). | Alto | Spike P4a no primeiro dia da leva 1, com plano B (layout máximo fixo) descrito. Golden diferencial dinâmico = tipado em todos os passes como rede de segurança a cada Bevy. |
+| R3 | "Antigo até o novo ficar pronto" não testável fora do Mac (B1). | Médio | Portão + rollback vale em todas as plataformas; o hold vai para a Fase 5 (prism-0cz.18). Documentar o comportamento no guia. |
+| R4 | B10 (imagem modificada não refaz bind group) foi deduzido por busca no código. | Baixo | O teste `hot_texture_content` tem controle: se o Bevy já refaz, o toque sai. |
+| R5 | **Feathers é novo** (cenas `bsn!`, `SceneComponent`) e pode mudar na 0.21; a doc do próprio crate diz que o visual é para ferramentas, não para jogos. | Médio | Widgets do Prism só em `prism_inspector::widgets`, sobre os tokens do tema; o núcleo (`prism_inspector_core`) não depende de UI e é o que os testes usam. |
+| R6 | Tabela/listas grandes no `bevy_ui` (o `listview` instancia tudo). | Médio | `virtual_table`/`virtual_list` próprios; meta: 1M elementos de `GpuBuffer` navegáveis a 60 fps no `grass`. |
+| R7 | O formato da `description` dos erros do wgpu 30 pode não trazer os labels em todo caso (não verificado). | Médio | Teste com erro real na leva 4; sem label, cai em "sem dono" sem quebrar nada. |
+| R8 | `prism_pipelines.ron` depende dos bits do `MeshPipelineKey` (instáveis entre versões do Bevy). | Baixo | Arquivo carimbado com versões e adapter; entradas inválidas são descartadas, nunca causam erro. |
+| R9 | Save-back durante hot reload (corrida editor externo × inspector). | Baixo | Escrita atômica (`.tmp` + rename), hash do texto salvo para ignorar o próprio reload; se o arquivo mudou desde a carga, o inspector pergunta antes de sobrescrever. |
+| R10 | `import … as` e a descoberta de imports do Bevy (S2 provou só o wesl). | Baixo | Usar `import prism_generated::rock;` nos exemplos; testar `as` na leva 3 junto com o módulo de debug. |
+| P1 | O nome em `type:` deve ser o `TypePath` (`game::Rock`) ou o `#[material(name)]` (`rock`)? | — | Aceitar os dois; o save-back escreve o que já estava; arquivos novos usam o `TypePath`. |
+| P2 | O inspector deve editar materiais tipados criados em código (sem arquivo)? | — | Sim, ao vivo; o "Save" fica desabilitado ou oferece "salvar como `.mat.ron`" (gera arquivo novo com todos os campos). |
+| P3 | Feature `debug` ligada por padrão em `cfg(debug_assertions)`? | — | Não: opt-in explícito (custo R1); os exemplos ligam. |
+| P4 | Overlay de erros também sem a feature `inspector` (só `bevy_ui`, sem Feathers)? | — | Não na v0.4; com só `debug`, erros vão para o log. |
+
+## 9. Como reproduzir os spikes
+
+O código não foi versionado (regra da tarefa). Para refazer (≥ 6 GB livres; `CARGO_TARGET_DIR=target/spikes4`, `--offline`, `Cargo.lock` copiado do Prism):
+
+- **S1 (`ron = "=0.12.3"`, `serde`):** `Fields<'a>(Vec<(&'a str, &'a RawValue)>)` com `Deserialize` manual chamando `d.deserialize_struct("Fields", &[], V)` e `visit_map` lendo `next_key::<&str>()`/`next_value::<&RawValue>()`; `Options::default().with_default_extension(Extensions::IMPLICIT_SOME)`; offset = `v.trim().get_ron().as_ptr() - src.as_ptr()`. Imprime `PASS spike_ron`.
+- **S2 (`wesl = "=0.6.0"`, `naga = "=30.0.2"`):** `wesl::resolver::VirtualResolver` com os módulos `debug` (binding `@if(PRISM_DEBUG)` + `var<private> selected_here`), `user` (`import package::gen as material;`, lê `debug::is_selected()`), `gen` e `template` (chama `debug::begin(p)` antes de `user::surface`); `wesl::compile` com e sem a flag; `naga::front::wgsl::parse_str` + `Validator::new(all, all)`.
+- **S3 (Bevy 0.20.1, `features = ["3d"]`, perfil do workspace):** material `#[derive(AsBindGroup)] #[bind_group_data(Key)]` com `#[storage(0, visibility(fragment))] dbg: Handle<ShaderBuffer>` e `#[uniform(1)] color`; fragment em `@group(constants::MATERIAL_BIND_GROUP)` com `atomicAdd` no pixel `all(vec2<u32>(in.position.xy) == dbg.selected)`; app sem janela e sem pipelined rendering, câmera num `Image` 64×64; CPU zera o cabeçalho todo frame; `Readback::buffer`; troca o `Shader` com `Assets<Shader>::insert` e o `epoch` da chave; mede `app.update()`. Imprime `PASS spike_pixel`.
+- **S4 (Bevy 0.20.1, `features = ["3d", "ui", "bevy_feathers"]`):** `FeathersPlugins` + `UiTheme(create_dark_theme())`, uma cena `bsn!` com os seis widgets, `app.update()` ×3 e contagem por query.
+
+## Desvios (Leva 1)
+
+_(vazio: preencher durante a implementação)_
+
+## Desvios (Leva 2)
+
+_(vazio)_
+
+## Desvios (Leva 3)
+
+_(vazio)_
+
+## Desvios (Leva 4)
+
+_(vazio)_
+
+## Desvios (Leva 5 e v0.4.0)
+
+_(vazio)_
