@@ -523,7 +523,7 @@ Princípio (o mesmo da Fase 3): cada leva tem donos por **crate/arquivo**, para 
 ### 7.1 Mudanças nos beads feitas com este desenho
 
 - **Novos (filhos de prism-sjr, marco v0.4.0 = bloqueiam o sjr.17 pela cadeia):** prism-sjr.18 (spike P4a), prism-sjr.19 (harness de hot reload + contador de pipelines), prism-sjr.20 (portão de validação com rollback), prism-sjr.21 (widgets próprios sobre o Feathers).
-- **Novo na Fase 5 (marco v0.5.0, épico prism-0cz):** prism-0cz.18, "hold" do pipeline antigo em plataformas com compilação assíncrona (§3.3); bloqueia o prism-0cz.13.
+- **Novo no épico da Fase 5 (prism-0cz):** prism-0cz.18, "hold" do pipeline antigo em plataformas com compilação assíncrona (§3.3). **Atualizado na leva 1 (decisão 5 da §8):** não está mais no marco v0.5.0; bloqueia o prism-blr.6 (validação em Linux e Windows antes do release v1, épico da Fase 7).
 - **Arestas novas:** sjr.3 ← sjr.18; sjr.5 ← {sjr.19, sjr.20}; sjr.14 ← sjr.21; sjr.12 ← sjr.9.
 - **Notas:** prism-aov.44 e prism-aov.45 na leva 3, prism-aov.47 na leva 4.
 - **Atualizados (descrição/aceite apontando para esta doc):** sjr.1, sjr.3, sjr.4, sjr.5, sjr.6, sjr.7 (a referência "§10.5" não existia), sjr.8, sjr.9, sjr.10, sjr.12, sjr.14, sjr.15, sjr.16.
@@ -534,7 +534,7 @@ Princípio (o mesmo da Fase 3): cada leva tem donos por **crate/arquivo**, para 
 |---|---|---|---|
 | R1 | **Inspetor de pixel:** custo da variante de debug (um storage `read_write` no fragment de todo material Prism, R5) e a re-especialização ao ligar. | Médio | S3 provou o mecanismo. Só com a feature `debug`; ligar o inspector re-especializa uma vez (engasgo; o pre-warm cobre); o R5 avisa materiais no limite. |
 | R2 | **`DynamicSurfaceMaterial` pelo caminho apagado** copia ~200 linhas do `MaterialPlugin<M>` para a compat (draw functions de todos os passes, extração, specializations sujas). | Alto | Spike P4a no primeiro dia da leva 1, com plano B (layout máximo fixo) descrito. Golden diferencial dinâmico = tipado em todos os passes como rede de segurança a cada Bevy. |
-| R3 | "Antigo até o novo ficar pronto" não testável fora do Mac (B1). | Médio | Portão + rollback vale em todas as plataformas; o hold vai para a Fase 5 (prism-0cz.18). Documentar o comportamento no guia. |
+| R3 | "Antigo até o novo ficar pronto" não testável fora do Mac (B1). | Médio | Portão + rollback vale em todas as plataformas; o hold fica no prism-0cz.18, validado em Linux/Windows só antes do v1 (prism-blr.6, decisão 5 da §8). Documentar o comportamento no guia. |
 | R4 | B10 (imagem modificada não refaz bind group) foi deduzido por busca no código. | Baixo | O teste `hot_texture_content` tem controle: se o Bevy já refaz, o toque sai. |
 | R5 | **Feathers é novo** (cenas `bsn!`, `SceneComponent`) e pode mudar na 0.21; a doc do próprio crate diz que o visual é para ferramentas, não para jogos. | Médio | Widgets do Prism só em `prism_inspector::widgets`, sobre os tokens do tema; o núcleo (`prism_inspector_core`) não depende de UI e é o que os testes usam. |
 | R6 | Tabela/listas grandes no `bevy_ui` (o `listview` instancia tudo). | Médio | `virtual_table`/`virtual_list` próprios; meta: 1M elementos de `GpuBuffer` navegáveis a 60 fps no `grass`. |
@@ -542,10 +542,16 @@ Princípio (o mesmo da Fase 3): cada leva tem donos por **crate/arquivo**, para 
 | R8 | `prism_pipelines.ron` depende dos bits do `MeshPipelineKey` (instáveis entre versões do Bevy). | Baixo | Arquivo carimbado com versões e adapter; entradas inválidas são descartadas, nunca causam erro. |
 | R9 | Save-back durante hot reload (corrida editor externo × inspector). | Baixo | Escrita atômica (`.tmp` + rename), hash do texto salvo para ignorar o próprio reload; se o arquivo mudou desde a carga, o inspector pergunta antes de sobrescrever. |
 | R10 | `import … as` e a descoberta de imports do Bevy (S2 provou só o wesl). | Baixo | Usar `import prism_generated::rock;` nos exemplos; testar `as` na leva 3 junto com o módulo de debug. |
-| P1 | O nome em `type:` deve ser o `TypePath` (`game::Rock`) ou o `#[material(name)]` (`rock`)? | — | Aceitar os dois; o save-back escreve o que já estava; arquivos novos usam o `TypePath`. |
-| P2 | O inspector deve editar materiais tipados criados em código (sem arquivo)? | — | Sim, ao vivo; o "Save" fica desabilitado ou oferece "salvar como `.mat.ron`" (gera arquivo novo com todos os campos). |
-| P3 | Feature `debug` ligada por padrão em `cfg(debug_assertions)`? | — | Não: opt-in explícito (custo R1); os exemplos ligam. |
-| P4 | Overlay de erros também sem a feature `inspector` (só `bevy_ui`, sem Feathers)? | — | Não na v0.4; com só `debug`, erros vão para o log. |
+
+### 8.1 Perguntas decididas (pelo autor, 2026-11-26, antes da leva 1)
+
+| # | Pergunta | Decisão |
+|---|---|---|
+| P1 | O nome em `type:` deve ser o `TypePath` (`game::Rock`) ou o `#[material(name)]` (`rock`)? | **Os dois.** O loader aceita o caminho Rust do tipo e o nome curto do material; o save-back mantém o que já estava escrito e o "salvar como" escreve o `TypePath`. Implementado na leva 1 (`chain::type_matches`, testes `mat_type_wrong_type_is_an_error` e `save_as_new_file_for_code_material`). |
+| P2 | O inspector deve editar materiais tipados criados em código (sem arquivo)? | **Sim, ao vivo.** O "Save" de um material sem arquivo oferece "salvar como um `.mat.ron` novo" (todos os campos). A API é da leva 1 (`prism_asset::save_material_as`); a UI vem na leva 4 (prism-sjr.14). |
+| P3 | Feature `debug` ligada por padrão em `cfg(debug_assertions)`? | **Não:** opt-in explícito (custo R1); os exemplos ligam a feature. |
+| P4 | Overlay de erros também sem a feature `inspector` (só `bevy_ui`, sem Feathers)? | **Não:** o overlay exige o Feathers; não há fallback sem Feathers na v0.4. Com só `debug`, os erros vão para o log. |
+| P5 | Quando validar em Linux/Windows (hold do pipeline antigo, compilação assíncrona, B1)? | **Só antes do release v1.** O prism-0cz.18 bloqueia o prism-blr.6 (validação em adapters reais de Linux e Windows, épico da Fase 7), não o marco v0.5.0 (§7.1). |
 
 ## 9. Como reproduzir os spikes
 
@@ -558,7 +564,68 @@ O código não foi versionado (regra da tarefa). Para refazer (≥ 6 GB livres; 
 
 ## Desvios (Leva 1)
 
-_(vazio: preencher durante a implementação)_
+Feito em 2026-11-26: prism-sjr.18 (spike P4a), prism-sjr.19 (harness), prism-sjr.1 (`.mat.ron` tipado), prism-sjr.2 (herança), prism-sjr.3 (`DynamicSurfaceMaterial`), prism-sjr.6 (save-back). `./scripts/check.sh` verde. Os 10 exemplos imprimem PASS (build debug, `BEVY_ASSET_ROOT=crates/bevy_prism`, `PRISM_EXIT_AFTER=200`; no build debug o `rock` e o `grass` ainda estão verificando aos 200 frames e passam com `PRISM_EXIT_AFTER=600`).
+
+### Spike P4a: PASS, caminho principal (o plano B não foi usado)
+
+- `Pebble` (1 param) e `Rock` (3 params + textura + variante) **dinâmicos no mesmo frame** = os mesmos materiais tipados, **0/255** (`Tolerance::Exact`) em forward com as duas sombras do preview (direcional e pontual), prepass depth + normal + SSAO e deferred. Goldens `dynamic_forward`, `dynamic_prepass_ssao` e `dynamic_deferred` em `crates/prism_asset/tests/golden/apple_m4_pro_metal/`.
+- O código do spike não ficou em `spikes/`: virou direto o `prism_bevy_compat::dynamic_material` (versionado), porque o backend provado é o mesmo que a sjr.3 precisa. A evidência é a suíte `crates/prism_asset/tests/dynamic_material.rs`.
+- **Regra do órfão:** o desenho dizia `impl ErasedRenderAsset for DynamicSurfaceMaterial` na compat, mas o tipo mora no `prism_asset` e o trait no Bevy. A compat ficou genérica: trait `ErasedSurfaceSource` (descrição por asset: bindings, layout exato via `layout_for`, shaders, estado de render e a chave; e a especialização) + marcador `ErasedSurface<T>` (como o `MeshMaterial3d<M>` do Bevy) + `ErasedSurfacePlugin<T, C>` (extração para `RenderMaterialInstances`, sweeps, `DirtySpecializations`, `mark_meshes_changed`).
+- O `prepass_specialize` do `bevy_pbr` é **privado**: a compat tem uma cópia (20 linhas, `PrepassPipelineSpecializer` tem campos públicos). O campo do `DefaultOpaqueRendererMethod` é privado: lido pela reflection. `RenderMaterialBindings::unload_material` exige `AsBindGroup`: a compat libera o binding direto.
+- O `user_specialize` do Bevy é um ponteiro de função sem contexto: a chave (`DynKey`) carrega um `Arc` com o `def_id`, o `SurfaceMaterialInfo` e os nomes dos defs; `Eq`/`Hash` só pelo `def_id`, estado, bits `HAS_*` e valores das variantes.
+- Bind group: alocador não-bindless por `TypeId`, com o layout do asset em cada alocação; cada `prepare` libera e realoca (sem o atalho `try_update_data` do `MaterialPlugin`). `set` em runtime: pixels mudam e os pipelines `prism_material_rock_*` ficam em 3 → 3.
+- Tamanho: `dynamic_material.rs` tem ~650 linhas (com rustdoc), mais que as ~200 estimadas no R2; a parte frágil continua sendo o porte do `prepare_asset` e das extrações.
+
+### `.mat.ron` tipado (prism-sjr.1)
+
+- **`MatFields` mora no `prism_material::fields`**, não no `prism_asset`: o derive gera o impl para **todo** surface material (não dá para saber num derive se o tipo é `Default`; o `Default` só é exigido pelo `MatLoader<M>`). O `prism_asset` reexporta. Métodos: `mat_schema`, `mat_get`, `mat_set` (compara antes de escrever), `mat_read`; o `apply` do desenho virou genérico (`chain::apply_file`, por cima do `mat_set`). Tipos reconhecidos pelo último segmento do caminho; o que não está na tabela da §2.1 (param struct `GpuType`, textura `GpuTexture`) fica fora do esquema, sem erro de compilação (prism-c9z.10). `range`/`ui` de `#[param]` entram no esquema.
+- `GpuEnum::from_gpu` acrescentado (gerado pelo derive) para ler variantes enum pelo nome.
+- **Valores:** parser próprio (`value::Lit`) em vez do `ron::Value`, que descarta o nome dos structs-tupla (`Rgba(..)` = `Srgba(..)`). As chaves e os trechos continuam vindo do `deserialize_struct` com `&RawValue` emprestado (spike S1).
+- Erros: `MatError::{At { file, line, col }, Cycle, TooDeep, Io, Field, Other}`; a mensagem começa com `arquivo:linha:coluna` (ex.: `materials/bad_field.mat.ron:3:15: params: campo desconhecido mos_amount (você quis dizer moss_amount?)`).
+- `type:` aceita o caminho Rust (`TypePath`) e o nome do material (decisão P1). `shader`, `model`, `cull` e `name` num arquivo tipado são erro; `ui` é ignorado.
+- Caminhos (`parent`, texturas, `shader`) são a partir da raiz da fonte de assets, como `asset_server.load`; `./` e `../` são relativos ao arquivo.
+- `SurfaceMaterialRegistry`: `RegistryEntry` com `load`, `insert_mesh_material`, `snapshot`, `set` (valor igual → `Changed::No` sem `get_mut`, logo sem `Modified`), `defaults` e `effective` (valores de uma cadeia, usado pelo save-back). `add_surface_material_asset` chama o `add_surface_material` se faltar.
+- `mat_typed_equals_code`: `bind_group_data()`, bytes do uniform, `AssetPath` da textura e golden `mat_typed_rock` **0/255**; o `lava.mat.ron` dinâmico dá o mesmo golden.
+
+### Herança (prism-sjr.2)
+
+- `rock_mossy` herda e sobrescreve; com `rock` e `rock_mossy` na cena, `prism_material_rock_*` fica em 3 → 3. Ciclo: `AssetLoadFailedEvent` com `ciclo na herança de materiais: materials/cycle_a.mat.ron → materials/cycle_b.mat.ron → materials/cycle_a.mat.ron`. `type` diferente entre filho e pai é erro posicionado.
+
+### `DynamicSurfaceMaterial` (prism-sjr.3)
+
+- **Nome** (`prism_generated::<nome>`): o `name:` do arquivo ou o nome do arquivo do shader (a §2.4 não dizia). Um tipado e um dinâmico com o mesmo nome e o mesmo layout partilham módulo e templates (o texto gerado é idêntico, teste `dynamic_module_equals_derived_module`). Dois dinâmicos com o mesmo nome e definições diferentes ao mesmo tempo: hoje a última vence (prism-sjr.22).
+- Toda textura do dinâmico é opcional no shader (def `HAS_<NOME>` sempre presente); no tipado só os `Option`. O def a mais não muda os pixels (0/255). Só `texture_2d`; variantes `bool`/`U32`/`I32` (sem enum); `blend` é da instância e não entra no `def_id` (prism-c9z.10 para o resto).
+- Uniform montado com `prism_gpu::layout::struct_layout_dyn` (gêmeo em runtime do `struct_layout` const); bytes iguais aos do tipado (`dynamic_uniform_bytes_equal_typed`).
+- Registro do módulo e dos templates no `PostUpdate` (`sync_defs`, nos `AssetEvent` `Added`/`Modified`), pelo `GeneratedModules` e `insert_templates`; o hook `vertex()` e a validação do módulo do usuário entram no `SurfaceHooks`/`SurfaceValidation` do `prism_material`.
+- `ui: ( x: Range(a, b) )` fica em `DynamicSurfaceDef::ui`.
+
+### Save-back (prism-sjr.6)
+
+- `MatDocEdit` como na §2.5, mais `get`. Inserção: numa seção multilinha, linha nova com a indentação do último campo (acrescenta a vírgula que faltar); numa seção de uma linha, `, nome: valor`; seção ausente vira entrada nova do topo.
+- **Floats** saem no formato mais curto que relê igual, sempre com ponto (`0.85`, `1.0`), e não com "4 casas": com 4 casas o critério (e), recarregar = editado com golden `Exact`, falharia para cores.
+- `save_material(world, id)`: só o que difere do pai (ou do `Default`); um campo já no arquivo é atualizado no lugar (mesmo se igualar o herdado) e só é reescrito se o valor mudou (compara o valor relido, não o texto), por isso o round-trip sem edição dá bytes idênticos. Funciona também para o dinâmico (inteiros como `U32(..)`).
+- `save_material_as(world, id, path)`: arquivo novo com todos os campos e `type:` = `TypePath` (decisão P2).
+- Escrita por um trait `MatStore` (recurso `MatSaveStore`; padrão `FileStore` na pasta `assets/`, grava `.tmp` e renomeia); os testes usam a `Dir` do harness. O hash do texto salvo fica em `SavedHashes`; quem ignora o `Modified` do próprio save é a leva 2 (`prism_asset/src/hot.rs`, prism-sjr.5).
+- Testes: `ron_doc_*` (unitários) e `tests/mat_save.rs` (a–e, herança, salvar como, dinâmico); golden `save_reload` 0/255.
+
+### Harness (prism-sjr.19)
+
+- `GpuTestConfig::hot_reload` + `GpuTestContext::hot_assets() -> Option<&HotAssets>` (`write`, `modify`, `read`, `remove`, `*_bytes`). Os arquivos de `<crate>/assets/` são copiados para a memória. O `Sender` do Bevy fica guardado numa closure (sem dependência direta do `async_channel`).
+- `prism_bevy_compat::pipelines::snapshot` devolve `PipelineSnapshot { entries: [id, label, state] }` com `count`/`with_prefix`/`by_label`.
+- **Labels `prism_material_<nome>_<main|prepass|deferred>`** antecipados da leva 4 (prism-sjr.15) para o contador: postos no `specialize_surface_material` (as sombras usam o label `prepass`, o mesmo pipeline de prepass do Bevy). Os goldens existentes não mudaram.
+- `hot_smoke`: o próprio arquivo modificado chega como `Modified`; o pai modificado recarrega o filho, que mantém o próprio valor.
+
+### Outros
+
+- Fronteira: os prefixos da §1 entraram no `tests/boundary.rs` (allowlist continua vazia).
+- `bevy_prism` ganhou a feature `assets` (padrão): `bevy_prism::asset` e o prelude do `prism_asset`. As features `debug`, `inspector` e `hot_reload` ficam para as levas 2–4.
+- Decisões P1–P5 registradas na §8.1; prism-0cz.18 agora bloqueia o prism-blr.6 (§7.1).
+- Guia: seção "Materiais em arquivo: `.mat.ron`" em `docs/guia/materiais.md`.
+
+### O que fica (beads)
+
+- prism-sjr.22 (marco v0.4.0): dois dinâmicos com o mesmo nome e definições diferentes.
+- prism-c9z.10 (Fase 6): tipos que faltam no `.mat.ron` e no dinâmico.
 
 ## Desvios (Leva 2)
 

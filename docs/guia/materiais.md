@@ -267,7 +267,54 @@ Sem depth do prepass, `scene_depth_linear` devolve `SCENE_DEPTH_NONE` (1e9); `ha
 
 Todas servem em kernels e em materiais. As funções com textura (`uv`) só funcionam em materiais, porque os kernels não têm sampler.
 
-## 12. Rodando os exemplos
+## 12. Materiais em arquivo: `.mat.ron`
+
+Com o `prism_asset` (Fase 4), um surface material também pode vir de um arquivo. O tipo Rust continua dizendo o layout; o arquivo só dá os valores.
+
+```rust
+use prism_asset::prelude::*;
+
+#[derive(SurfaceMaterial, Asset, TypePath, Clone, Default)]
+#[material(shader = "materials/rock.wesl")]
+struct Rock {
+    #[param(range = 0.0..=1.0, ui = "slider")] moss_amount: f32,
+    #[param] tint: LinearRgba,
+    #[texture] moss: Option<Handle<Image>>,
+    #[variant] triplanar: bool,
+    #[blend] blend: Blend,
+}
+
+app.add_surface_material_asset::<Rock>();   // também faz o add_surface_material
+let rock: Handle<Rock> = asset_server.load("materials/rock.mat.ron");
+```
+
+```ron
+// assets/materials/rock.mat.ron
+(
+    type: "rock",                            // o nome do material ou o caminho Rust (game::Rock)
+    params: (
+        tint: Srgba(0.62, 0.58, 0.52, 1.0),  // Rgba(..) linear, Srgba(..), Srgb(..), Hex("#9e9485")
+        moss_amount: 0.6,
+    ),
+    textures: ( moss: "textures/moss.png" ), // None num Option
+    variants: ( triplanar: true ),
+    blend: Masked(0.5),                      // só com um campo #[blend]
+)
+
+// assets/materials/rock_mossy.mat.ron: herda tudo e troca o musgo
+( parent: "materials/rock.mat.ron", params: ( moss_amount: 0.9 ) )
+```
+
+- As seções são structs anônimos `( nome: valor )`, não mapas `{ .. }`.
+- Campos ausentes vêm do pai e, por último, do `Default` do tipo. Um campo desconhecido é erro com arquivo:linha:coluna e "você quis dizer". Um ciclo de `parent` (`a → b → a`) falha o carregamento com a cadeia na mensagem.
+- Variantes iguais às do pai = o mesmo pipeline (o `rock_mossy` não compila nada novo).
+- Campos de GPU (`#[storage]`, `#[storage_texture]`, `#[instance]`, params que são structs `GpuType`) não vêm do arquivo: ficam com o `Default`.
+
+**Sem tipo Rust:** com `shader:` no lugar de `type:`, o arquivo vira um `DynamicSurfaceMaterial` (plugin `DynamicSurfaceMaterialPlugin`, componente `DynamicMaterial3d`). Os tipos dos params saem do literal (`2.0` é `f32`, `(1.0, 2.0)` é `vec2`, `Rgba(..)` é cor; inteiros são `U32(8)`/`I32(-1)`), e o módulo `prism_generated::<nome>` (nome = `name:` ou o nome do arquivo do shader) é gerado igual ao do derive. Em runtime, `material.set("moss_amount", 0.9)` muda o valor sem pipeline novo.
+
+**Salvar:** `prism_asset::save_material(world, id)` grava no arquivo só o que difere do pai, editando o texto no lugar: comentários, ordem e formatação ficam, e uma edição muda uma linha. Para um material criado em código, `save_material_as(world, id, "materials/novo.mat.ron")` gera um arquivo novo.
+
+## 13. Rodando os exemplos
 
 ```sh
 cargo run --release -p bevy_prism --example surface_basic
@@ -280,7 +327,7 @@ PRISM_SCREENSHOT=grass.png PRISM_EXIT_AFTER=300 cargo run --release -p bevy_pris
 
 Com `PRISM_EXIT_AFTER`, cada exemplo verifica algo de verdade e imprime `PASS`/`FAIL`. O `rock` captura a janela com o musgo ligado e desligado e com a rocha molhada. O `water` mede as ondas, o depth fade e a boia vista através da água. O `grass` faz uma auditoria na GPU das lâminas visíveis, confere o eco do vento e compara capturas com e sem vento.
 
-## 13. Troubleshooting
+## 14. Troubleshooting
 
 | Sintoma | Causa provável |
 |---|---|
@@ -293,10 +340,12 @@ Com `PRISM_EXIT_AFTER`, cada exemplo verifica algo de verdade e imprime `PASS`/`
 | Depth fade sempre "fundo" | Falta `DepthPrepass`, há MSAA, ou o material não tem `prepass = false`. |
 | As instâncias do `GpuInstances` não projetam sombra | `NotShadowCaster` na entidade, `shadows = false` no material, ou (com `per_view`) o job de culling sem `RunInShadowViews` e sem `ShadowSlots::Camera`. |
 | Com `per_view`, uma câmera não desenha nada | O buffer de instâncias não cabe tantos slots (`slots × CAP`; aviso no log), ou a câmera tem `NoPrismViewJobs` (sem slot). |
+| `.mat.ron`: `type: "x"`, mas o asset foi pedido como ... | O `type:` do arquivo não é o tipo do `Handle` pedido. Aceitos: o caminho Rust do tipo e o `#[material(name)]`. |
+| `.mat.ron`: inteiro nu é ambíguo num material dinâmico | Num `DynamicSurfaceMaterial` escreva `8.0` (f32), `U32(8)` ou `I32(8)`. |
 | Aviso "material lê ... antes de ... escrever" | O kernel que escreve o `#[storage]` está num estágio depois do consumidor; mova-o para antes ou aceite o atraso de um frame. |
 
 ## Próximos passos
 
-- O desenho, as decisões e os desvios da Fase 3 estão em [`docs/fase-3-design.md`](../fase-3-design.md).
+- O desenho, as decisões e os desvios da Fase 3 estão em [`docs/fase-3-design.md`](../fase-3-design.md); os da Fase 4 (`.mat.ron`, material dinâmico, save-back), em [`docs/fase-4-design.md`](../fase-4-design.md).
 - O contrato está em [`docs/surface-contract.md`](../surface-contract.md).
 - A referência completa da API está no rustdoc: `cargo doc -p bevy_prism --open`.
