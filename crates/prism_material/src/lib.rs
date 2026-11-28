@@ -25,6 +25,8 @@
 extern crate self as prism_material;
 
 pub mod codegen;
+#[cfg(feature = "debug")]
+mod complexity;
 pub mod consumer;
 pub mod contract;
 pub mod fields;
@@ -94,6 +96,12 @@ impl Plugin for PrismMaterialPlugin {
                 PostUpdate,
                 (plugin::sync_vertex_hooks, plugin::validate_user_modules)
                     .after(prism_shader::ShaderGateSystems),
+            );
+            // Modo `Complexity` (prism-sjr.30): mede o WGSL composto das variantes vistas.
+            #[cfg(feature = "debug")]
+            app.add_systems(
+                PostUpdate,
+                complexity::measure_complexity.after(prism_shader::ShaderGateSystems),
             );
             plugin::install_gate_validator(app);
         }

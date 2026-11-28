@@ -81,7 +81,7 @@ fn fragment({{FRAGMENT_INPUT}}, @builtin(front_facing) is_front: bool) -> Fragme
     if prism_bad && debug::nan_detector_on() {
         debug::report_nan(in.position);
     }
-    out.color = debug_surface::view_color(constants::PRISM_DEBUG_VIEW, out.color, s, pbr_input.N, constants::PRISM_DEBUG_MATERIAL, constants::PRISM_DEBUG_VARIANT, prism_bad);
+    out.color = debug_surface::view_color(constants::PRISM_DEBUG_VIEW, out.color, s, pbr_input.N, constants::PRISM_DEBUG_MATERIAL, constants::PRISM_DEBUG_VARIANT, prism_bad, constants::PRISM_DEBUG_COMPLEXITY);
 }
 }
 

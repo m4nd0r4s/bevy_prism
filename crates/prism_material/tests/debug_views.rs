@@ -9,6 +9,9 @@
 //!   do UV: `nan_count` = os pixels do quadrante projetado na CPU (± a borda) e = os pixels
 //!   magenta do modo `NanInf`; `nan_first` = o primeiro deles (menor y, depois menor x); sem
 //!   NaN, `nan_count = 0`.
+//! - `view_complexity` (prism-sjr.30): modo 12 com `DbgMat` (WGSL menor) e `DbgHeavy` (o mesmo
+//!   Surface com várias funções da biblioteca): o tamanho medido de cada variante vai para a
+//!   tabela, e a esfera do material maior sai mais quente (golden `debug_view_complexity`).
 //! - `debug_keys`: F5 cicla o modo, F6 liga o detector, F7 seleciona o primeiro NaN no inspetor
 //!   de pixel, que mostra `roughness` como o campo com NaN.
 
@@ -36,6 +39,14 @@ struct DbgMat {
     roughness: f32,
     #[param]
     mode: u32,
+}
+
+/// Mesmo Surface do `DbgMat`, WGSL maior (modo `Complexity`).
+#[derive(SurfaceMaterial, Asset, TypePath, Clone, Debug)]
+#[material(shader = "materials/dbg_heavy.wesl")]
+struct DbgHeavy {
+    #[param]
+    tint: Vec4,
 }
 
 fn material(mode: u32) -> DbgMat {
@@ -66,7 +77,9 @@ fn view_mode_goldens(gpu: &mut GpuTestContext) {
     let d = gpu.assert_images_match("debug_lit_equals_plain", &plain, &lit, Tolerance::Exact);
     println!("Lit com a variante de debug vs sem: max {} / 255", d.max);
     let mut images: Vec<(DebugView, Rgba8Image)> = Vec::new();
-    for view in DebugView::ALL.into_iter().skip(1) {
+    // O `Complexity` (12) tem o teste próprio (`view_complexity`): precisa da medida no main
+    // world antes da imagem.
+    for view in DebugView::ALL.into_iter().skip(1).take(11) {
         set_view(gpu, view, false);
         let img = gpu.render_material_preview(material(0), PreviewScene::SpheresRow);
         gpu.assert_golden(
@@ -83,6 +96,73 @@ fn view_mode_goldens(gpu: &mut GpuTestContext) {
     let px = base.pixel(128, 150);
     println!("BaseColor no centro: {px:?}");
     set_view(gpu, DebugView::Lit, false);
+}
+
+#[prism_test]
+fn view_complexity(gpu: &mut GpuTestContext) {
+    gpu.app()
+        .add_surface_material::<DbgMat>()
+        .add_surface_material::<DbgHeavy>();
+    let s = gpu.preview_begin(
+        PreviewScene::SpheresRow,
+        &PreviewSettings::default(),
+        |w, a| {
+            let light = w.resource_mut::<Assets<DbgMat>>().add(material(0));
+            let heavy = w.resource_mut::<Assets<DbgHeavy>>().add(DbgHeavy {
+                tint: Vec4::new(0.8, 0.35, 0.1, 1.0),
+            });
+            w.spawn((
+                Mesh3d(a.sphere.clone()),
+                MeshMaterial3d(light),
+                a.transforms[0],
+            ));
+            w.spawn((
+                Mesh3d(a.sphere.clone()),
+                MeshMaterial3d(heavy),
+                a.transforms[2],
+            ));
+        },
+    );
+    let lit = gpu.preview_capture(&s);
+    set_view(gpu, DebugView::Complexity, false);
+    // A 1ª especialização no modo sai sem medida (cinza); a medida re-especializa.
+    gpu.update_until("as medidas de complexidade", 120, |_| {
+        prism_debug::complexity::len() >= 2
+    });
+    gpu.update_n(3);
+    let img = gpu.preview_capture(&s);
+    gpu.assert_golden("debug_view_complexity", &img, Tolerance::GOLDEN_FILE);
+    gpu.assert_images_differ("debug_view_complexity_vs_lit", &lit, &img);
+    // Centro das esferas da esquerda (leve) e da direita (pesada) na imagem 256×256.
+    let (cam, gt) = {
+        let w = gpu.world_mut();
+        let mut q = w.query::<(&Camera, &GlobalTransform)>();
+        let (c, g) = q.iter(w).next().unwrap();
+        (c.clone(), *g)
+    };
+    let px = |t: Vec3| {
+        let p = cam.world_to_viewport(&gt, t).unwrap();
+        img.pixel(p.x as u32, p.y as u32)
+    };
+    // As âncoras 0 e 2 da `SpheresRow`.
+    let (l, h) = (px(Vec3::new(-1.5, 0.6, 0.0)), px(Vec3::new(1.5, 0.6, 0.0)));
+    let heat = |c: [u8; 4]| c[0] as i32 - c[2] as i32;
+    println!(
+        "view_complexity: leve {l:?} (calor {}), pesada {h:?} (calor {}); {} medidas",
+        heat(l),
+        heat(h),
+        prism_debug::complexity::len()
+    );
+    assert!(
+        l != [20, 20, 20, 255] && h != [20, 20, 20, 255],
+        "sem medida (cinza)"
+    );
+    assert!(
+        heat(h) > heat(l),
+        "o material com WGSL maior sai mais quente"
+    );
+    set_view(gpu, DebugView::Lit, false);
+    gpu.preview_end(s);
 }
 
 /// Quad de 2×2 de frente para a câmera, com NaN no quadrante `u < 0,5, v < 0,5` (`mode = 1`).

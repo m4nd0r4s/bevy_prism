@@ -33,11 +33,15 @@ pub enum DebugView {
     Overdraw = 10,
     /// Magenta onde o `Surface`, a cor iluminada ou a saída tem NaN/Inf; o resto cinza.
     NanInf = 11,
+    /// Cor pelo tamanho do WGSL composto do fragment do main pass da variante (azul ≤ 32 KB,
+    /// vermelho ≥ 256 KB, escala log2); cinza escuro enquanto o tamanho não foi medido
+    /// ([`crate::complexity`]).
+    Complexity = 12,
 }
 
 impl DebugView {
     /// Todos os modos, na ordem do `F5`.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Lit,
         Self::BaseColor,
         Self::Normal,
@@ -50,6 +54,7 @@ impl DebugView {
         Self::VariantId,
         Self::Overdraw,
         Self::NanInf,
+        Self::Complexity,
     ];
 
     /// O modo de número `n` (`None` fora da tabela).
@@ -77,6 +82,7 @@ impl DebugView {
             Self::VariantId => "variant_id",
             Self::Overdraw => "overdraw",
             Self::NanInf => "nan_inf",
+            Self::Complexity => "complexity",
         }
     }
 }
@@ -111,9 +117,11 @@ mod tests {
 
     #[test]
     fn modes_cycle_and_decode() {
-        assert_eq!(DebugView::NanInf.next(), DebugView::Lit);
+        assert_eq!(DebugView::NanInf.next(), DebugView::Complexity);
+        assert_eq!(DebugView::Complexity.next(), DebugView::Lit);
         assert_eq!(DebugView::from_u8(3), Some(DebugView::Roughness));
-        assert_eq!(DebugView::from_u8(12), None);
+        assert_eq!(DebugView::from_u8(12), Some(DebugView::Complexity));
+        assert_eq!(DebugView::from_u8(13), None);
         let r = NanReport::from_words(7, 3, (5 << 16) | 9);
         assert_eq!(r.first, Some(UVec2::new(9, 5)));
         assert_eq!(NanReport::from_words(7, 0, u32::MAX).first, None);

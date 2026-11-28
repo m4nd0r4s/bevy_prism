@@ -19,6 +19,7 @@ const VIEW_MATERIAL_ID: u32 = 8u;
 const VIEW_VARIANT_ID: u32 = 9u;
 const VIEW_OVERDRAW: u32 = 10u;
 const VIEW_NAN_INF: u32 = 11u;
+const VIEW_COMPLEXITY: u32 = 12u;
 
 // Algum campo do Surface com NaN/Inf?
 fn surface_is_bad(s: Surface) -> bool {
@@ -42,8 +43,19 @@ fn id_color(id: u32) -> vec3<f32> {
     return vec3<f32>(0.15) + 0.85 * c;
 }
 
-// Cor do modo `mode` para o fragmento (`lit` = a cor final do material).
-fn view_color(mode: u32, lit: vec4<f32>, s: Surface, n: vec3<f32>, material: u32, variant: u32, bad: bool) -> vec4<f32> {
+// Rampa "jet" (azul → ciano → verde → amarelo → vermelho) para t em [0, 1].
+fn heat(t: f32) -> vec3<f32> {
+    let x = clamp(t, 0.0, 1.0);
+    return clamp(
+        vec3<f32>(1.5 - abs(4.0 * x - 3.0), 1.5 - abs(4.0 * x - 2.0), 1.5 - abs(4.0 * x - 1.0)),
+        vec3<f32>(0.0),
+        vec3<f32>(1.0),
+    );
+}
+
+// Cor do modo `mode` para o fragmento (`lit` = a cor final do material; `complexity_kb` = o
+// tamanho do WGSL composto da variante, 0 = ainda não medido).
+fn view_color(mode: u32, lit: vec4<f32>, s: Surface, n: vec3<f32>, material: u32, variant: u32, bad: bool, complexity_kb: u32) -> vec4<f32> {
     switch mode {
         case 1u: { return vec4<f32>(s.base_color, 1.0); }
         case 2u: { return vec4<f32>(n * 0.5 + vec3<f32>(0.5), 1.0); }
@@ -61,6 +73,13 @@ fn view_color(mode: u32, lit: vec4<f32>, s: Surface, n: vec3<f32>, material: u32
                 return vec4<f32>(1.0, 0.0, 1.0, 1.0);
             }
             return vec4<f32>(vec3<f32>(0.18), 1.0);
+        }
+        // log2(KB / 32) / 3: 32 KB → azul, 256 KB → vermelho.
+        case 12u: {
+            if complexity_kb == 0u {
+                return vec4<f32>(vec3<f32>(0.08), 1.0);
+            }
+            return vec4<f32>(heat(log2(f32(complexity_kb) / 32.0) / 3.0), 1.0);
         }
         default: { return lit; }
     }

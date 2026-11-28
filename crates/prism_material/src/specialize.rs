@@ -188,8 +188,23 @@ pub fn specialize_debug(
     let Some(frag) = descriptor.fragment.as_mut() else {
         return;
     };
+    // Modo `Complexity` (prism-sjr.30): o tamanho medido do WGSL desta variante, pela chave dos
+    // defs antes dos `PRISM_DEBUG*` (os mesmos que o main world vê no descritor).
+    let complexity = (main && debug.view() == prism_debug::DebugView::Complexity).then(|| {
+        let key = prism_debug::complexity::key(prism_debug::name_id(material), &frag.shader_defs);
+        prism_debug::complexity::kb(prism_debug::complexity::bytes(key))
+    });
     frag.shader_defs
         .extend(prism_debug::material_defs(debug, material, variant));
+    if let Some(kb) = complexity {
+        for d in frag.shader_defs.iter_mut() {
+            if let ShaderDefVal::UInt(n, v) = d
+                && n == prism_debug::complexity::DEF
+            {
+                *v = kb;
+            }
+        }
+    }
     if main && debug.view() == prism_debug::DebugView::Overdraw {
         let add = BlendComponent {
             src_factor: BlendFactor::One,

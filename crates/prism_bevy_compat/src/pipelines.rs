@@ -105,6 +105,8 @@ struct TapInner {
     prefix: String,
     cursor: usize,
     new: Vec<PipelineStage>,
+    /// Todos os estágios vistos, em ordem (para leitores além do portão: [`PipelineShaders::stages_since`]).
+    log: Vec<PipelineStage>,
     global_defs: Option<Vec<bevy::shader::ShaderDefVal>>,
 }
 
@@ -127,6 +129,14 @@ impl PipelineShaders {
     /// só crescem; um shader modificado re-enfileira o mesmo id, B2).
     pub fn take_new(&self) -> Vec<PipelineStage> {
         std::mem::take(&mut self.lock().new)
+    }
+
+    /// Estágios vistos a partir da posição `from` do registro, e a posição seguinte. Não consome
+    /// (o [`Self::take_new`] é do portão); cada leitor guarda a própria posição.
+    pub fn stages_since(&self, from: usize) -> (Vec<PipelineStage>, usize) {
+        let inner = self.lock();
+        let from = from.min(inner.log.len());
+        (inner.log[from..].to_vec(), inner.log.len())
     }
 
     /// Os `shader_defs` globais que o `PipelineCache` acrescenta a todo shader
@@ -205,6 +215,7 @@ fn tap_pipelines(
         }
     }
     inner.cursor = start + n;
+    inner.log.extend(found.iter().cloned());
     inner.new.extend(found);
 }
 

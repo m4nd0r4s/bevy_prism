@@ -121,6 +121,9 @@ commands.insert_resource(DebugSettings { view: DebugView::Roughness, ..default()
 | `MaterialId`, `VariantId` | cor por hash do id do material (por tipo) / da chave de variante |
 | `Overdraw` | aditivo, 0,1 por fragmento, sem teste de profundidade |
 | `NanInf` | magenta onde há NaN/Inf; o resto em cinza |
+| `Complexity` (12) | cor pelo tamanho do WGSL composto do fragment da variante: azul ≤ 32 KB, vermelho ≥ 256 KB (escala log2); cinza escuro até a medida chegar |
+
+O `Complexity` mede no main world: no modo, cada pipeline `prism_material_*_main` novo tem o fragment composto na CPU com os defs da variante, e o tamanho vai para `prism_debug::complexity`. O `specialize` lê a tabela; uma medida nova re-especializa os materiais uma vez, então o primeiro frame no modo sai cinza e o seguinte já colorido. Um material típico fica perto de 75 KB (ciano); bibliotecas e variantes grandes puxam para o amarelo e o vermelho.
 
 Os modos valem no forward (main pass). No deferred, a cor ainda sai iluminada (prism-0cz.19). Profundidade, normais da view e motion vectors serão do overlay do `bevy_dev_tools` na leva 4 (prism-sjr.31).
 
@@ -158,7 +161,6 @@ Roteiro para achar um NaN: ligue o `F6`; se `reports.nan.count > 0`, aperte `F7`
 
 - **R5:** o buffer de debug ocupa um storage buffer do fragment em todo material Prism. Se o material já está no limite por estágio, o pipeline é recusado com a lista dos bindings e a dica "desligue a feature `debug` ou reduza os `#[storage]`".
 - O id de material é por tipo (o nome), não por asset (prism-0cz.20).
-- `Complexity` (modo 12 da §4.5) ainda não existe (prism-sjr.30).
 - Os espelhos internos do debug são `CpuMirror<DebugWord>`, então não aparecem numa consulta `Single<&CpuMirror<u32>>`.
 
 ## 9. Testes
@@ -167,7 +169,7 @@ Roteiro para achar um NaN: ligue o `F6`; se `reports.nan.count > 0`, aperte `F7`
 |---|---|
 | `prism_material --features debug --test debug_inspector` | `watch`, campos do pixel, dois quads, deferred |
 | `prism_material --test debug_binding` (com e sem a feature) | sem a feature, nada de debug no layout nem no shader |
-| `prism_material --features debug --test debug_views` | goldens dos modos, NaN num quadrante, F5/F6/F7 |
+| `prism_material --features debug --test debug_views` | goldens dos modos (inclusive `Complexity`), NaN num quadrante, F5/F6/F7 |
 | `prism_compute --test debug_thread` (com e sem a feature) | `ComputeJob` em debug; sem a feature, nada de `@group(3)` |
 | `bevy_prism --features debug --test thread_inspector_boids` | inspetor de thread no boids |
 | `prism_instances --features debug --test debug_instanced` | pixel no caminho instanciado |

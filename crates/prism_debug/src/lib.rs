@@ -29,6 +29,7 @@
 
 #[cfg(feature = "debug")]
 mod buffer;
+pub mod complexity;
 pub mod layout;
 pub mod pixel;
 pub mod thread;
@@ -70,7 +71,8 @@ pub const KERNEL_DEBUG_GROUP: u32 = 3;
 /// `@binding` do buffer de debug nos kernels.
 pub const KERNEL_DEBUG_BINDING: u32 = 0;
 
-/// Bit 0: variante ligada; bits 8..16: [`DebugView`].
+/// Bit 0: variante ligada; bits 8..16: [`DebugView`]; bits 16..32: época da tabela de
+/// complexidade ([`complexity`]), que força a re-especialização quando um tamanho novo é medido.
 static DEBUG_STATE: AtomicU32 = AtomicU32::new(0);
 
 /// A parte de debug da chave do pipeline de um material (lida no `bind_group_data()`).
@@ -80,6 +82,7 @@ static DEBUG_STATE: AtomicU32 = AtomicU32::new(0);
 pub struct DebugKey {
     on: bool,
     view: u8,
+    epoch: u16,
 }
 
 /// A parte de debug da chave do pipeline de um material (lida no `bind_group_data()`).
@@ -94,9 +97,16 @@ impl DebugKey {
         #[cfg(feature = "debug")]
         {
             let s = DEBUG_STATE.load(Ordering::Relaxed);
+            let view = (s >> 8) as u8;
             Self {
                 on: s & 1 != 0,
-                view: (s >> 8) as u8,
+                view,
+                // A época só entra na chave no modo `Complexity` (os outros não re-especializam).
+                epoch: if view == DebugView::Complexity as u8 {
+                    (s >> 16) as u16
+                } else {
+                    0
+                },
             }
         }
         #[cfg(not(feature = "debug"))]
@@ -141,8 +151,28 @@ pub fn debug_state() -> (bool, DebugView) {
 
 #[cfg(feature = "debug")]
 fn set_debug_state(on: bool, view: DebugView) -> bool {
-    let s = u32::from(on) | ((view as u32) << 8);
+    let old = DEBUG_STATE.load(Ordering::Relaxed);
+    let s = u32::from(on) | ((view as u32) << 8) | (old & 0xffff_0000);
     DEBUG_STATE.swap(s, Ordering::Relaxed) != s
+}
+
+/// Avança a época da tabela de complexidade e toca os materiais (re-especializam com os
+/// tamanhos novos). Só no modo `Complexity`.
+#[cfg(feature = "debug")]
+pub fn refresh_complexity(world: &mut World) {
+    let s = DEBUG_STATE.load(Ordering::Relaxed);
+    if ((s >> 8) & 0xff) as u8 != DebugView::Complexity as u8 {
+        return;
+    }
+    let epoch = ((s >> 16) as u16).wrapping_add(1);
+    DEBUG_STATE.store((s & 0xffff) | (u32::from(epoch) << 16), Ordering::Relaxed);
+    let touches = world
+        .get_resource::<DebugTouch>()
+        .map(|t| t.0.clone())
+        .unwrap_or_default();
+    for t in touches {
+        t(world);
+    }
 }
 
 /// Escolhe `A` sem a feature `debug` e `B` com ela (o derive gera os dois structs de bind
@@ -186,6 +216,8 @@ pub fn material_defs(key: &DebugKey, material: &str, variant: u32) -> Vec<Shader
         ShaderDefVal::UInt("PRISM_DEBUG_VIEW".into(), key.view() as u32),
         ShaderDefVal::UInt("PRISM_DEBUG_MATERIAL".into(), name_id(material)),
         ShaderDefVal::UInt("PRISM_DEBUG_VARIANT".into(), variant),
+        // Preenchido pelo `specialize_debug` do `prism_material` no modo `Complexity`.
+        ShaderDefVal::UInt(complexity::DEF.into(), 0),
     ]
 }
 
