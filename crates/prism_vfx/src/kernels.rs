@@ -16,7 +16,7 @@ use prism_gpu::{GpuBuffer, GpuType};
 use prism_instances::InstanceTransform;
 
 use crate::VfxModule;
-use crate::types::{KeyId, Particle, VfxCollideSettings, VfxFrame};
+use crate::types::{KeyId, Particle, ParticleCore, ParticleLook, VfxCollideSettings, VfxFrame};
 
 /// Início do frame de um efeito (uma thread).
 #[derive(Kernel, Clone)]
@@ -31,7 +31,7 @@ pub(crate) struct VfxBegin {
 #[kernel(shader = "embedded://prism_vfx/k/vfx_keys.wesl")]
 pub(crate) struct VfxKeys {
     #[storage(read)]
-    pub particles: GpuBuffer<Particle>,
+    pub particles: GpuBuffer<ParticleCore>,
     #[storage(write)]
     pub pairs: GpuBuffer<KeyId>,
     #[storage(write)]
@@ -48,7 +48,7 @@ pub(crate) struct VfxKeys {
 )]
 pub(crate) struct VfxCollideKernel {
     #[storage(read_write)]
-    pub particles: GpuBuffer<Particle>,
+    pub particles: GpuBuffer<ParticleCore>,
     #[storage(write)]
     pub pairs: GpuBuffer<KeyId>,
     #[storage(write)]
@@ -84,7 +84,9 @@ pub(crate) struct VfxSplit {
 #[kernel(shader = "embedded://prism_vfx/k/vfx_gather.wesl")]
 pub(crate) struct VfxGather {
     #[storage(read)]
-    pub particles: GpuBuffer<Particle>,
+    pub particles: GpuBuffer<ParticleCore>,
+    #[storage(read)]
+    pub looks: GpuBuffer<ParticleLook>,
     #[storage(read)]
     pub vals: GpuBuffer<u32>,
     #[storage(read)]
@@ -201,13 +203,13 @@ pub(crate) fn register_sim<M: VfxModule>(app: &mut App) {
 /// ler `params`).
 #[derive(Component)]
 pub(crate) struct VfxSim<M: VfxModule> {
-    pub particles: GpuBuffer<Particle>,
+    pub particles: GpuBuffer<ParticleCore>,
+    pub looks: GpuBuffer<ParticleLook>,
     pub dead: GpuBuffer<u32>,
     pub counters: GpuBuffer<u32>,
     pub events: GpuBuffer<Particle>,
     pub parent_events: GpuBuffer<Particle>,
     pub parent_counters: GpuBuffer<u32>,
-    pub pairs: GpuBuffer<KeyId>,
     pub flags: GpuBuffer<u32>,
     pub params: M::Params,
     pub frame: VfxFrame,
@@ -218,12 +220,12 @@ impl<M: VfxModule> Clone for VfxSim<M> {
     fn clone(&self) -> Self {
         Self {
             particles: self.particles.clone(),
+            looks: self.looks.clone(),
             dead: self.dead.clone(),
             counters: self.counters.clone(),
             events: self.events.clone(),
             parent_events: self.parent_events.clone(),
             parent_counters: self.parent_counters.clone(),
-            pairs: self.pairs.clone(),
             flags: self.flags.clone(),
             params: self.params,
             frame: self.frame,
@@ -264,13 +266,13 @@ impl<M: VfxModule> Kernel for VfxSim<M> {
 
     fn bindings() -> Vec<KernelBinding> {
         vec![
-            storage::<Particle>("particles", 0, Access::ReadWrite, false),
-            storage::<u32>("dead", 1, Access::ReadWrite, false),
-            storage::<u32>("counters", 2, Access::ReadWrite, true),
-            storage::<Particle>("events", 3, Access::ReadWrite, false),
-            storage::<Particle>("parent_events", 4, Access::Read, false),
-            storage::<u32>("parent_counters", 5, Access::Read, false),
-            storage::<KeyId>("pairs", 6, Access::Write, false),
+            storage::<ParticleCore>("particles", 0, Access::ReadWrite, false),
+            storage::<ParticleLook>("looks", 1, Access::ReadWrite, false),
+            storage::<u32>("dead", 2, Access::ReadWrite, false),
+            storage::<u32>("counters", 3, Access::ReadWrite, true),
+            storage::<Particle>("events", 4, Access::ReadWrite, false),
+            storage::<Particle>("parent_events", 5, Access::Read, false),
+            storage::<u32>("parent_counters", 6, Access::Read, false),
             storage::<u32>("flags", 7, Access::Write, false),
             KernelBinding::uniform::<M::Params>(
                 "params",
@@ -285,12 +287,12 @@ impl<M: VfxModule> Kernel for VfxSim<M> {
     fn resources(&self) -> Vec<KernelResource> {
         vec![
             KernelResource::Buffer(self.particles.id()),
+            KernelResource::Buffer(self.looks.id()),
             KernelResource::Buffer(self.dead.id()),
             KernelResource::Buffer(self.counters.id()),
             KernelResource::Buffer(self.events.id()),
             KernelResource::Buffer(self.parent_events.id()),
             KernelResource::Buffer(self.parent_counters.id()),
-            KernelResource::Buffer(self.pairs.id()),
             KernelResource::Buffer(self.flags.id()),
             KernelResource::uniform(&self.params),
             KernelResource::uniform(&self.frame),
@@ -301,7 +303,8 @@ impl<M: VfxModule> Kernel for VfxSim<M> {
         use prism_gpu::GpuTypeAppExt;
         if app.world().contains_resource::<Assets<Shader>>() {
             app.register_gpu_type::<Particle>()
-                .register_gpu_type::<KeyId>()
+                .register_gpu_type::<ParticleCore>()
+                .register_gpu_type::<ParticleLook>()
                 .register_gpu_type::<M::Params>()
                 .register_gpu_type::<VfxFrame>();
         }

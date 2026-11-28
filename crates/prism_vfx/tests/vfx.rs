@@ -10,8 +10,9 @@ use bevy::time::TimeUpdateStrategy;
 use prism_gpu::TextureFormat;
 use prism_instances::InstanceTransform;
 use prism_test::{GpuTestContext, prism_test};
+use prism_vfx::VfxRuntime;
 use prism_vfx::prelude::*;
-use prism_vfx::{Particle, VfxRuntime};
+use prism_vfx::types::ParticleCore;
 
 #[derive(VfxModule, Asset, TypePath, Clone)]
 #[vfx(shader = "vfx/steady.wesl", capacity = 4096)]
@@ -302,8 +303,8 @@ fn rain_run<M: VfxModule>(gpu: &mut GpuTestContext, module: M, prepass: bool) ->
         .unwrap()
         .particles()
         .clone();
-    let v: Vec<Particle> = gpu.read(&particles);
-    let alive: Vec<&Particle> = v.iter().filter(|p| p.life > 0.0).collect();
+    let v: Vec<ParticleCore> = gpu.read(&particles);
+    let alive: Vec<&ParticleCore> = v.iter().filter(|p| p.life > 0.0).collect();
     let below = alive.iter().filter(|p| p.pos.y < -0.05).count();
     (
         alive.len() as u32,

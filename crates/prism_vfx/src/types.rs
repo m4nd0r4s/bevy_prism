@@ -24,6 +24,34 @@ pub struct Particle {
     pub custom: Vec4,
 }
 
+/// A parte "quente" de uma partícula, guardada à parte (estrutura de arrays em dois buffers):
+/// o que a colisão e a ordenação leem, com o passo de 32 bytes.
+#[gpu_type(module = "bevy_prism::vfx::types", auto_pad)]
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct ParticleCore {
+    /// Posição no mundo.
+    pub pos: Vec3,
+    /// Idade (s).
+    pub age: f32,
+    /// Velocidade (m/s).
+    pub vel: Vec3,
+    /// Vida total (s); `<= 0` = slot morto.
+    pub life: f32,
+}
+
+/// A parte "fria" de uma partícula: aparência e atributos do efeito. O `update` só a grava
+/// quando ela muda.
+#[gpu_type(module = "bevy_prism::vfx::types", auto_pad)]
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct ParticleLook {
+    /// Cor linear RGBA.
+    pub color: Vec4,
+    /// Tamanho do billboard (m).
+    pub size: f32,
+    /// Livre para o efeito.
+    pub custom: Vec4,
+}
+
 /// Chave de ordenação e índice da partícula (compactados juntos).
 #[gpu_type(module = "bevy_prism::vfx::types")]
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]

@@ -17,7 +17,9 @@ use prism_material::SurfaceMaterial;
 use prism_std::prelude::{ArgsFromCount, Compact, RadixSort, SortScratch};
 
 use crate::kernels::{VfxBegin, VfxCollideKernel, VfxGather, VfxKeys, VfxSim, VfxSplit, VfxStats};
-use crate::types::{KeyId, Particle, VfxCollideSettings, VfxFrame, counters as c};
+use crate::types::{
+    KeyId, Particle, ParticleCore, ParticleLook, VfxCollideSettings, VfxFrame, counters as c,
+};
 use crate::{VfxCollide, VfxModule};
 
 /// Ordem de desenho das partículas.
@@ -217,7 +219,9 @@ pub struct ParticleEffectStats {
 #[derive(Component, Clone)]
 pub struct VfxBuffers {
     capacity: u32,
-    particles: GpuBuffer<Particle>,
+    particles: GpuBuffer<ParticleCore>,
+    looks: GpuBuffer<ParticleLook>,
+    iota: Option<GpuBuffer<u32>>,
     dead: GpuBuffer<u32>,
     counters: GpuBuffer<u32>,
     events: GpuBuffer<Particle>,
@@ -244,9 +248,13 @@ impl VfxBuffers {
     pub fn capacity(&self) -> u32 {
         self.capacity
     }
-    /// As partículas (slots; `life <= 0` = morta).
-    pub fn particles(&self) -> &GpuBuffer<Particle> {
+    /// Posição, idade, velocidade e vida de cada slot (`life <= 0` = morto).
+    pub fn particles(&self) -> &GpuBuffer<ParticleCore> {
         &self.particles
+    }
+    /// Cor, tamanho e `custom` de cada slot.
+    pub fn looks(&self) -> &GpuBuffer<ParticleLook> {
+        &self.looks
     }
     /// Contadores (índices em [`crate::types::counters`]).
     pub fn counters(&self) -> &GpuBuffer<u32> {
@@ -381,16 +389,19 @@ fn init<M: VfxModule>(
         let mut b = VfxBuffers {
             capacity: cap,
             particles: gpu.buffer_uninit(n), // zerado pelo wgpu: life = 0 → todas mortas
+            looks: gpu.buffer_uninit(n),
+            // Sem kernel por câmera: o `Compact` junta os índices das vivas direto.
+            iota: (!(collide || sort)).then(|| gpu.buffer((0..cap).collect())),
             dead: gpu.buffer((0..cap).collect()),
             counters: gpu.buffer(init_counters),
             events: gpu.buffer(vec![Particle::default()]),
             dummy_particles: gpu.buffer(vec![Particle::default()]),
             dummy_counters: gpu.buffer(vec![0u32; c::LEN]),
-            pairs: gpu.buffer_uninit(n),
+            pairs: gpu.buffer_uninit(if collide || sort { n } else { 1 }),
             flags: gpu.buffer_uninit(n),
-            alive: gpu.buffer_uninit(n),
+            alive: gpu.buffer_uninit(if collide || sort { n } else { 1 }),
             count: gpu.buffer(vec![0u32]),
-            keys: gpu.buffer_uninit(n),
+            keys: gpu.buffer_uninit(if collide || sort { n } else { 1 }),
             vals: gpu.buffer_uninit(n),
             scratch: sort.then(|| SortScratch::new(&mut gpu, n, true)),
             args: gpu.indirect_dispatch_args(DispatchIndirectArgs::new(0, 1, 1)),
@@ -579,12 +590,12 @@ fn prepare<M: VfxModule>(
             });
         let sim = VfxSim::<M> {
             particles: b.particles.clone(),
+            looks: b.looks.clone(),
             dead: b.dead.clone(),
             counters: b.counters.clone(),
             events: b.events.clone(),
             parent_events: pe,
             parent_counters: pc.clone(),
-            pairs: b.pairs.clone(),
             flags: b.flags.clone(),
             params,
             frame,
@@ -634,35 +645,44 @@ fn post(gpu: &mut GpuCommands, b: &VfxBuffers, stats: bool) {
     } else {
         GpuStage::FrameStart
     };
-    gpu.run(Compact::new(&b.pairs, &b.flags, &b.alive, &b.count))
-        .stage(st);
-    let split = VfxSplit {
-        alive: b.alive.clone(),
-        count: b.count.clone(),
-        keys: b.keys.clone(),
-        vals: b.vals.clone(),
-    };
-    gpu.dispatch(split).per_element(&b.keys).stage(st);
-    if let Some(scratch) = &b.scratch {
-        gpu.run(RadixSort::new(&b.keys, scratch).values(&b.vals))
+    if let Some(iota) = &b.iota {
+        // Sem ordem: os índices das vivas vão direto para `vals`.
+        gpu.run(Compact::new(iota, &b.flags, &b.vals, &b.count))
             .stage(st);
+    } else {
+        gpu.run(Compact::new(&b.pairs, &b.flags, &b.alive, &b.count))
+            .stage(st);
+        let split = VfxSplit {
+            alive: b.alive.clone(),
+            count: b.count.clone(),
+            keys: b.keys.clone(),
+            vals: b.vals.clone(),
+        };
+        gpu.dispatch(split).per_element(&b.keys).stage(st);
+        if let Some(scratch) = &b.scratch {
+            gpu.run(RadixSort::new(&b.keys, scratch).values(&b.vals))
+                .stage(st);
+        }
     }
     gpu.run(ArgsFromCount::new(&b.count, &b.args, 256))
         .stage(st);
     let gather = VfxGather {
         particles: b.particles.clone(),
+        looks: b.looks.clone(),
         vals: b.vals.clone(),
         count: b.count.clone(),
         draw: b.draw.clone(),
     };
     gpu.dispatch(gather).indirect(&b.args, 0).stage(st);
     if stats {
+        // Sem ordem, as "chaves" são os índices compactados (crescentes: 0 inversões).
+        let keys = if b.iota.is_some() { &b.vals } else { &b.keys };
         let s = VfxStats {
-            keys: b.keys.clone(),
+            keys: keys.clone(),
             count: b.count.clone(),
             counters: b.counters.clone(),
         };
-        gpu.dispatch(s).per_element(&b.keys).stage(st);
+        gpu.dispatch(s).per_element(keys).stage(st);
     }
 }
 

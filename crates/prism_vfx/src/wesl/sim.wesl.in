@@ -4,8 +4,10 @@
 //   2 atualização  — `update()` do usuário em toda partícula viva; integra, envelhece, mata;
 //                    reconstrói a lista `dead` e grava os eventos de morte (se há filhos)
 //   3 eventos      — sub-emissor: `frame.per_event` filhos por morte do pai (parent_events)
-import prism_generated::{{NAME}}::{particles, dead, counters, events, parent_events, parent_counters, pairs, flags, frame};
-import bevy_prism::vfx::types::{Particle, KeyId};
+// A partícula fica em dois buffers (`particles`: pos/idade/vel/vida, 32 bytes; `looks`: cor,
+// tamanho, custom): o `update` só grava `looks` quando o usuário a mudou.
+import prism_generated::{{NAME}}::{particles, looks, dead, counters, events, parent_events, parent_counters, flags, frame};
+import bevy_prism::vfx::types::{Particle, ParticleCore, ParticleLook};
 import bevy_prism::vfx::{SpawnInput, UpdateInput, hash_seed};
 import bevy_prism::dispatch::linear_index;
 
@@ -33,6 +35,39 @@ fn default_particle() -> Particle {
     return p;
 }
 
+fn load(i: u32) -> Particle {
+    let c = particles[i];
+    let l = looks[i];
+    var p: Particle;
+    p.pos = c.pos;
+    p.age = c.age;
+    p.vel = c.vel;
+    p.life = c.life;
+    p.color = l.color;
+    p.size = l.size;
+    p.custom = l.custom;
+    return p;
+}
+
+fn store_core(i: u32, p: Particle) {
+    particles[i] = ParticleCore(p.pos, p.age, p.vel, p.life);
+}
+
+fn store_look(i: u32, p: Particle) {
+    var l: ParticleLook;
+    l.color = p.color;
+    l.size = p.size;
+    l.custom = p.custom;
+    looks[i] = l;
+}
+
+fn look_changed(a: Particle, b: Particle) -> bool {
+    // Comparação de bits (dobra para `false` quando o update não toca nos campos).
+    return any(bitcast<vec4<u32>>(a.color) != bitcast<vec4<u32>>(b.color))
+        || bitcast<u32>(a.size) != bitcast<u32>(b.size)
+        || any(bitcast<vec4<u32>>(a.custom) != bitcast<vec4<u32>>(b.custom));
+}
+
 fn spawn_into(slot: u32, index: u32, from_event: bool, parent: Particle) {
     var in: SpawnInput;
     in.particle = default_particle();
@@ -46,7 +81,8 @@ fn spawn_into(slot: u32, index: u32, from_event: bool, parent: Particle) {
     in.parent = parent;
     var p = {{USER}}::spawn(in);
     p.age = max(p.age, 0.0);
-    particles[slot] = p;
+    store_core(slot, p);
+    store_look(slot, p);
 }
 
 @compute @workgroup_size(256)
@@ -86,7 +122,7 @@ fn main(
             workgroupBarrier();
             var is_dead = false;
             if i < n {
-                let p = particles[i];
+                let p = load(i);
                 is_dead = !(p.life > 0.0);
                 if !is_dead {
                     var in: UpdateInput;
@@ -108,11 +144,13 @@ fn main(
                         q.life = 0.0;
                         is_dead = true;
                     }
-                    particles[i] = q;
+                    store_core(i, q);
+                    if look_changed(q, p) {
+                        store_look(i, q);
+                    }
                 }
                 if (frame.flags & FLAG_VIEW) == 0u {
                     flags[i] = select(1u, 0u, is_dead);
-                    pairs[i] = KeyId(select(0u, 0xffffffffu, is_dead), i);
                 }
             }
             // Lista de mortos: um atomicAdd global por workgroup.
