@@ -149,6 +149,19 @@ impl ShaderGate {
         self.alias_pending.push(original);
     }
 
+    /// Esquece um shader que deixou de existir (a cópia de um `ComputeJob` solta,
+    /// prism-3xc.12): alias, variantes vistas, última fonte boa e fonte rejeitada.
+    pub fn forget(&mut self, shader: AssetId<Shader>) {
+        for copies in self.aliases.values_mut() {
+            copies.retain(|c| *c != shader);
+        }
+        self.aliases.retain(|_, v| !v.is_empty());
+        self.roots.remove(&shader);
+        self.labels.remove(&shader);
+        self.last_good.remove(&shader);
+        self.rejected.remove(&shader);
+    }
+
     /// Contadores.
     pub fn stats(&self) -> GateStats {
         self.stats

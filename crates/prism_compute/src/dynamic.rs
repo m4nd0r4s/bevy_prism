@@ -950,9 +950,8 @@ impl StepKernel for ComputeJob {
                 Some(WatchStatus::Err(d)) if d.code.as_deref() == Some(MISSING_IMPORT) => Err(None),
                 Some(WatchStatus::Err(d)) => Err(Some((d.message.clone(), None))),
                 Some(WatchStatus::Ok(refl)) => {
-                    let wgsl_hash = hash_key(&refl.wgsl);
                     match resolve_compute_job(&name, &kernel.entry, self, refl) {
-                        Ok(r) => Ok((r, wgsl_hash)),
+                        Ok(r) => Ok(r),
                         Err(d) => Err(Some((d.message.clone(), Some(d)))),
                     }
                 }
@@ -971,7 +970,7 @@ impl StepKernel for ComputeJob {
                 }
                 StepPlan::Error(msg)
             }
-            Ok((r, wgsl_hash)) => {
+            Ok(r) => {
                 for w in &r.warnings {
                     debug!("{w}");
                 }
@@ -992,7 +991,11 @@ impl StepKernel for ComputeJob {
                 let mut layout_bindings = r.bindings;
                 layout_bindings.extend(r.view_bindings);
                 let key = hash_key((kernel.shader.id(), &kernel.entry, &layout_text));
-                let variant_key = hash_key((&self.defs, wgsl_hash));
+                // Sem o hash do WGSL (prism-3xc.12): uma edição de corpo atualiza a cópia do
+                // mesmo layout e o Bevy recompila o pipeline no mesmo id (B2), como num kernel
+                // tipado; com o hash, cada edição criava um pipeline a mais, e cada edição
+                // seguinte recompilava todos os anteriores (todos usam a mesma cópia).
+                let variant_key = hash_key(&self.defs);
                 let shader = kernel_shader_copy(world, &kernel.shader, key);
                 StepPlan::Ready(Box::new(ReadyStep {
                     accesses,
@@ -1039,9 +1042,119 @@ impl StepKernel for ComputeJob {
 /// pipeline antigo continua com a fonte antiga, válido. A cópia tem um caminho de módulo irmão do
 /// original (`.../x__prism_l<layout>`), então imports relativos continuam valendo; o portão de
 /// shaders valida o original com os defs da cópia ([`prism_shader::ShaderGate::alias`]).
+///
+/// **Liberação (prism-3xc.12):** uma cópia que nenhum job usou por
+/// [`ComputeJobCache::keep_frames`] frames é solta (o handle cai, o portão esquece o alias) e o
+/// núcleo de pipelines do mesmo layout no render world sai junto ([`sync_dynamic_cores`]). A cópia
+/// sai do `Assets<Shader>` explicitamente (os descritores do `PipelineCache` guardam handles
+/// fortes). Os pipelines dela ficam no `PipelineCache` do Bevy 0.20.1 (que não remove
+/// pipelines), mas o shader removido os devolve à fila (`PipelineCache::remove_shader`), o que
+/// solta o pipeline do wgpu; a entrada fica esperando o shader, sem compilar (uma consulta por
+/// frame).
 #[derive(Resource, Default)]
 pub(crate) struct KernelShaderCopies {
-    copies: HashMap<(AssetId<Shader>, u64), (Handle<Shader>, u64)>,
+    copies: HashMap<(AssetId<Shader>, u64), ShaderCopy>,
+    /// Layouts com cópia viva (os núcleos do render world fora daqui são soltos).
+    live_layouts: HashSet<u64>,
+    frame: u64,
+}
+
+struct ShaderCopy {
+    handle: Handle<Shader>,
+    hash: u64,
+    last_used: u64,
+}
+
+/// Quanto tempo uma cópia de shader de `ComputeJob` (e o núcleo de pipelines do layout dela)
+/// sobrevive sem nenhum job (prism-3xc.12). Recurso opcional do main world.
+#[derive(Resource, Clone, Copy, Debug)]
+pub struct ComputeJobCache {
+    /// Frames sem uso até soltar (padrão: 120).
+    pub keep_frames: u64,
+}
+
+impl Default for ComputeJobCache {
+    fn default() -> Self {
+        Self { keep_frames: 120 }
+    }
+}
+
+/// Cópias de shader por layout vivas (main world; diagnóstico e testes).
+pub fn compute_job_shader_copies(world: &World) -> usize {
+    world
+        .get_resource::<KernelShaderCopies>()
+        .map_or(0, |c| c.copies.len())
+}
+
+/// Núcleos de pipelines de `ComputeJob` vivos (render world; diagnóstico e testes).
+pub fn compute_job_pipeline_cores(render_world: &World) -> usize {
+    render_world
+        .get_resource::<DynamicPipelines>()
+        .map_or(0, |d| d.cores.len())
+}
+
+/// Main world, todo frame: solta as cópias sem uso há mais de `keep_frames`.
+pub(crate) fn sweep_kernel_shader_copies(world: &mut World) {
+    let keep = world
+        .get_resource::<ComputeJobCache>()
+        .copied()
+        .unwrap_or_default()
+        .keep_frames;
+    let Some(mut copies) = world.get_resource_mut::<KernelShaderCopies>() else {
+        return;
+    };
+    copies.frame += 1;
+    let now = copies.frame;
+    if copies.copies.is_empty() {
+        return;
+    }
+    let stale: Vec<(AssetId<Shader>, u64)> = copies
+        .copies
+        .iter()
+        .filter(|(_, c)| now.saturating_sub(c.last_used) > keep)
+        .map(|(k, _)| *k)
+        .collect();
+    if stale.is_empty() {
+        return;
+    }
+    let mut freed = Vec::new();
+    for k in &stale {
+        if let Some(c) = copies.copies.remove(k) {
+            freed.push(c.handle.id());
+        }
+    }
+    let live: HashSet<u64> = copies.copies.keys().map(|(_, l)| *l).collect();
+    copies.live_layouts = live;
+    debug!(
+        "prism: {} cópia(s) de shader de ComputeJob sem uso por {keep} frames soltas",
+        freed.len()
+    );
+    // Remoção explícita: os descritores no `PipelineCache` guardam handles fortes da cópia, então
+    // soltar o nosso não basta. Com o `AssetEvent::Removed`, o Bevy chama `remove_shader`, que
+    // devolve os pipelines da cópia à fila (o pipeline do wgpu é solto).
+    if let Some(mut shaders) = world.get_resource_mut::<Assets<Shader>>() {
+        for id in &freed {
+            let _ = shaders.remove(*id);
+        }
+    }
+    if let Some(mut gate) = world.get_resource_mut::<prism_shader::ShaderGate>() {
+        for id in freed {
+            gate.forget(id);
+        }
+    }
+}
+
+/// Extract: solta os núcleos de pipelines cujo layout não tem mais cópia viva no main world.
+pub(crate) fn sync_dynamic_cores(
+    copies: prism_bevy_compat::render::Extract<Option<Res<KernelShaderCopies>>>,
+    dp: Option<ResMut<DynamicPipelines>>,
+) {
+    let (Some(copies), Some(mut dp)) = (copies.as_ref(), dp) else {
+        return;
+    };
+    if dp.cores.len() > copies.live_layouts.len() {
+        dp.cores.retain(|k, _| copies.live_layouts.contains(k));
+    }
 }
 
 fn source_hash(s: &Shader) -> u64 {
@@ -1063,11 +1176,17 @@ fn kernel_shader_copy(
         return original.clone();
     };
     let hash = source_hash(&src);
-    let existing = world
-        .get_resource_or_init::<KernelShaderCopies>()
-        .copies
-        .get(&(original.id(), layout_key))
-        .cloned();
+    let existing = {
+        let mut copies = world.get_resource_or_init::<KernelShaderCopies>();
+        let now = copies.frame;
+        copies
+            .copies
+            .get_mut(&(original.id(), layout_key))
+            .map(|c| {
+                c.last_used = now;
+                (c.handle.clone(), c.hash)
+            })
+    };
     if let Some((h, hsrc)) = &existing
         && *hsrc == hash
     {
@@ -1092,10 +1211,17 @@ fn kernel_shader_copy(
             h
         }
     };
-    world
-        .resource_mut::<KernelShaderCopies>()
-        .copies
-        .insert((original.id(), layout_key), (handle.clone(), hash));
+    let mut copies = world.resource_mut::<KernelShaderCopies>();
+    let last_used = copies.frame;
+    copies.copies.insert(
+        (original.id(), layout_key),
+        ShaderCopy {
+            handle: handle.clone(),
+            hash,
+            last_used,
+        },
+    );
+    copies.live_layouts.insert(layout_key);
     handle
 }
 

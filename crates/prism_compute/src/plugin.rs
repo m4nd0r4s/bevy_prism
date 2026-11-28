@@ -115,6 +115,10 @@ impl Plugin for PrismComputePlugin {
                     (plan_erased_entities, plan_commands)
                         .chain()
                         .in_set(PrismComputeSystems::PlanDynamic),
+                    // Fora dos conjuntos (que só rodam com trabalho): solta as cópias de shader
+                    // dos `ComputeJob` também depois que o último job sumiu (prism-3xc.12).
+                    crate::dynamic::sweep_kernel_shader_copies
+                        .after(PrismComputeSystems::PlanDynamic),
                     // Um sistema para todos os kernels tipados (`mark_changed`/`plan_jobs` de cada
                     // um, só dos que têm jobs); ver `registry`.
                     plan_kernels.in_set(PrismComputeSystems::Plan),

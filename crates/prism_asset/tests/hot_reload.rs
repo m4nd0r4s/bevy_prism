@@ -852,6 +852,107 @@ fn hot_layout_kernel() {
     assert!(n1 > n0, "layout novo: pipeline novo");
 }
 
+/// Kernel da edição `i`: escreve `i` em `out`; `extra` fica no binding `binding` (lido só para o
+/// layout existir).
+fn kernel_edit(i: u32, binding: u32) -> String {
+    format!(
+        "@group(0) @binding(0) var<storage, read_write> out: array<u32>;\n\
+         @group(0) @binding({binding}) var<storage, read_write> extra: array<u32>;\n\n\
+         @compute @workgroup_size(64)\n\
+         fn main(@builtin(global_invocation_id) id: vec3<u32>) {{\n\
+         \x20   if id.x < arrayLength(&out) {{\n\
+         \x20       out[id.x] = {i}u + extra[id.x] * 0u;\n\
+         \x20   }}\n\
+         }}\n"
+    )
+}
+
+/// 50 edições de um `ComputeJob` (prism-3xc.12): 25 só de corpo (mesmo layout) e 25 que mudam o
+/// layout (o binding de `extra` muda). Corpo: o pipeline é recompilado no lugar (`+0`). Layout:
+/// cada uma cria uma cópia do shader e um núcleo de pipelines; os sem uso por `keep_frames` são
+/// soltos, e no fim sobra 1 de cada, com 1 pipeline `Ok` (os soltos voltam à fila do Bevy sem
+/// pipeline do wgpu).
+/// `(pipelines antes, depois das 25 de corpo, no fim, Ok no fim, cópias, núcleos)`.
+type EditStats = (usize, usize, usize, usize, usize, usize);
+
+fn kernel_edits(name: &str, keep: u64) -> Option<EditStats> {
+    use prism_compute::prelude::*;
+    use prism_compute::{ComputeJobCache, compute_job_pipeline_cores, compute_job_shader_copies};
+    let (mut gpu, fs) = hot_with(name, |fs| {
+        fs.write("shaders/hot_edits.wesl", &kernel_edit(0, 1));
+    })?;
+    gpu.world_mut()
+        .insert_resource(ComputeJobCache { keep_frames: keep });
+    let k = prism_compute::load_kernel_asset(gpu.world_mut(), "shaders/hot_edits.wesl#main");
+    let out = gpu.buffer(vec![0u32; 256]);
+    let extra = gpu.buffer(vec![0u32; 256]);
+    gpu.spawn((
+        ComputeJob::new(k).bind("out", &out).bind("extra", &extra),
+        Dispatch::per_element(&out),
+        RunEvery::Frame,
+    ));
+    gpu.update_n(5);
+    assert_eq!(gpu.read(&out), vec![0u32; 256]);
+    let n0 = snap(&mut gpu).count("prism_kernel_");
+    let mut after_body = 0;
+    for i in 1..=50u32 {
+        let binding = if i <= 25 { 1 } else { i - 24 };
+        fs.modify("shaders/hot_edits.wesl", &kernel_edit(i, binding));
+        let mut ok = false;
+        for _ in 0..60 {
+            gpu.update();
+            if gpu.read(&out)[0] == i {
+                ok = true;
+                break;
+            }
+        }
+        assert!(ok, "{name}: edição {i}: o job não passou a escrever {i}");
+        if i == 25 {
+            after_body = snap(&mut gpu).count("prism_kernel_");
+        }
+    }
+    gpu.update_n(10);
+    let s = snap(&mut gpu);
+    let total = s.count("prism_kernel_");
+    let ok_now = s
+        .with_prefix("prism_kernel_")
+        .filter(|p| p.state == PipelineState::Ok)
+        .count();
+    let copies = compute_job_shader_copies(gpu.world());
+    let cores = compute_job_pipeline_cores(gpu.app().get_sub_app(RenderApp).unwrap().world());
+    println!(
+        "{name}: pipelines {n0} → {after_body} (25 edições de corpo) → {total} (25 de layout), \
+         {ok_now} Ok; cópias {copies}; núcleos {cores}"
+    );
+    assert_eq!(gpu.read(&out), vec![50u32; 256]);
+    assert!(gpu.world().resource::<Errors>().0.is_empty());
+    Some((n0, after_body, total, ok_now, copies, cores))
+}
+
+/// 50 edições de um `ComputeJob` (prism-3xc.12): 25 só de corpo (mesmo layout) e 25 que mudam o
+/// layout (o binding de `extra` muda). Corpo: o pipeline é recompilado no lugar (`+0`). Layout:
+/// cada uma cria uma cópia do shader e um núcleo de pipelines; os sem uso por `keep_frames` são
+/// soltos, e no fim sobra 1 de cada, com 1 pipeline `Ok` (os soltos voltam à fila do Bevy sem
+/// pipeline do wgpu). Controle com `keep_frames` infinito: 26 de cada.
+#[test]
+fn hot_kernel_edits_free_copies() {
+    let Some((n0, body, _, ok, copies, cores)) = kernel_edits("hot_kernel_edits_free_copies", 4)
+    else {
+        return;
+    };
+    assert_eq!(body, n0, "edições de corpo: +0 pipelines");
+    assert_eq!(copies, 1, "só a cópia do layout em uso fica");
+    assert_eq!(cores, 1, "só o núcleo do layout em uso fica");
+    assert_eq!(
+        ok, 1,
+        "os pipelines das cópias soltas voltaram à fila (sem wgpu)"
+    );
+    let Some((_, _, _, ok, copies, cores)) = kernel_edits("controle (sem soltar)", u64::MAX) else {
+        return;
+    };
+    assert_eq!((copies, cores, ok), (26, 26, 26), "controle: tudo fica");
+}
+
 // ---------------------------------------------------------------------------
 // O próprio save (§2.5, R9)
 // ---------------------------------------------------------------------------

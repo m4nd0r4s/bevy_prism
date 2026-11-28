@@ -90,7 +90,8 @@ pub use double::{
     DoubleAssetsExt, DoubleBuffer, DoubleTexture, PingPongSide, SwapState, Swappable,
 };
 pub use dynamic::{
-    ComputeJob, JobResource, JobValue, KernelAsset, KernelAssetPaths, KernelAssets, ResolvedJob,
+    ComputeJob, ComputeJobCache, JobResource, JobValue, KernelAsset, KernelAssetPaths,
+    KernelAssets, ResolvedJob, compute_job_pipeline_cores, compute_job_shader_copies,
     load_kernel_asset, resolve_compute_job,
 };
 pub use sequence::ComputeSequence;

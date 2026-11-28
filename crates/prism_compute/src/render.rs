@@ -123,7 +123,10 @@ pub(crate) fn build_render_app(
                 // prism-3xc.9: sem trabalho recente no main world, nada roda.
                 .run_if(render_compute_active),
         )
-        .add_systems(ExtractSchedule, extract_no_view_jobs)
+        .add_systems(
+            ExtractSchedule,
+            (extract_no_view_jobs, crate::dynamic::sync_dynamic_cores),
+        )
         // v0.3.2: slots de view do frame (depois de o Bevy criar as views de sombra).
         .add_systems(
             Render,
