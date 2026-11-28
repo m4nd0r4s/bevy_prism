@@ -29,3 +29,7 @@ debug = [
 
 [dev-dependencies]
 prism_test.workspace = true
+
+[[test]]
+name = "inspector_custom"
+required-features = ["debug"]

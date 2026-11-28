@@ -28,6 +28,8 @@ pub struct SurfaceMaterialType {
     pub name: &'static str,
     /// Caminho de asset do módulo WESL do usuário (`materials/rock.wesl`).
     pub shader: String,
+    /// Modelo de shading (`#[material(model = ..)]`).
+    pub model: crate::material::ShadingModel,
     /// Esquema dos campos editáveis.
     pub schema: fn() -> MatSchema,
     /// Ids dos assets vivos deste tipo.
@@ -143,6 +145,7 @@ where
         type_path: M::mat_schema().type_path,
         name: M::NAME,
         shader,
+        model: M::info().model,
         schema: M::mat_schema,
         ids: ids::<M>,
         snapshot: snapshot::<M>,

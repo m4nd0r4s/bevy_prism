@@ -22,6 +22,8 @@ pub struct MaterialEntry {
     pub path: Option<AssetPath<'static>>,
     /// Módulo WESL do usuário (`materials/rock.wesl`).
     pub shader: String,
+    /// Modelo de shading (`Lit`, `Custom`, `Toon`, ..; `None` no `StandardMaterial`).
+    pub model: Option<prism_material::ShadingModel>,
     /// `true` para o [`DynamicSurfaceMaterial`](prism_asset::DynamicSurfaceMaterial).
     pub dynamic: bool,
     /// Params (`params: ( .. )`).

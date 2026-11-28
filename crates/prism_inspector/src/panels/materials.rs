@@ -166,6 +166,9 @@ fn build_detail(
     commands.spawn((text(fonts, file_of(m), TextStyle::MonoDim), ChildOf(head)));
     kv(commands, fonts, parent, "tipo", m.type_name);
     kv(commands, fonts, parent, "shader", m.shader.clone());
+    if let Some(model) = m.model {
+        kv(commands, fonts, parent, "modelo", model.name());
+    }
     // Save / salvar como (o `StandardMaterial` não tem `.mat.ron`).
     // Quebra de linha: com o resultado do último save ao lado, o botão "Salvar como <caminho>"
     // encolhia e o texto dele vazava por cima das linhas vizinhas.
