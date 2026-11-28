@@ -6,9 +6,15 @@
 //! `prism_pipelines.ron`. (3) Com o arquivo, os mesmos materiais são pré-aquecidos quando
 //! aparecem como assets: o spawn não cria pipeline (`+0`) e o frame fica ≤ 1,5× a mediana.
 //!
+//! `prewarm_dynamic` (prism-sjr.25): o mesmo roteiro com os 6 materiais como
+//! `DynamicSurfaceMaterial` (as mesmas definições, pelos mesmos `.wesl`): o `specialize` do
+//! dinâmico grava, o arquivo tem as entradas do tipo `DynamicSurfaceMaterial`, e com ele o spawn
+//! fica em `+0`.
+//!
 //!   cargo test -p prism_asset --test prewarm -- --nocapture
 
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
 use bevy::prelude::*;
@@ -50,6 +56,30 @@ struct PwC {
 #[derive(Resource, Clone)]
 struct Sphere(Handle<Mesh>);
 
+/// O registro de especializações (`prism_material::record`) é global ao processo: os testes que
+/// o limpam ou ligam rodam um de cada vez.
+static RECORD_LOCK: Mutex<()> = Mutex::new(());
+
+/// Tipados (`PwA`/`PwB`/`PwC`) ou as mesmas definições como `DynamicSurfaceMaterial`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Typed,
+    Dynamic,
+}
+
+fn pw_def(name: &str) -> DynamicSurfaceDef {
+    DynamicSurfaceDef::new(name, &format!("materials/{name}.wesl"))
+        .with_param("tint", prism_asset::MatType::Color)
+        .with_variant("alt", prism_asset::MatType::Bool)
+}
+
+fn pw_dynamic(name: &str, tint: LinearRgba, alt: bool) -> DynamicSurfaceMaterial {
+    let mut d = DynamicSurfaceMaterial::new(pw_def(name)).unwrap();
+    d.set("tint", tint).unwrap();
+    d.set("alt", alt).unwrap();
+    d
+}
+
 struct Measure {
     spawn_ms: f64,
     median_ms: f64,
@@ -72,14 +102,25 @@ fn timed(gpu: &mut GpuTestContext) -> f64 {
 /// Uma execução: cena só com o chão, 6 materiais criados como assets, 60 frames, spawn das 6
 /// esferas e o tempo do frame do spawn.
 fn run(name: &str, record: Option<&Path>, save: bool) -> Option<Measure> {
+    run_kind(name, record, save, Kind::Typed)
+}
+
+fn run_kind(name: &str, record: Option<&Path>, save: bool, kind: Kind) -> Option<Measure> {
     let Some(mut gpu) = GpuTestContext::new() else {
         println!("SKIP {name}: sem adapter de GPU");
         return None;
     };
-    gpu.app()
-        .add_surface_material_asset::<PwA>()
-        .add_surface_material_asset::<PwB>()
-        .add_surface_material_asset::<PwC>();
+    match kind {
+        Kind::Typed => {
+            gpu.app()
+                .add_surface_material_asset::<PwA>()
+                .add_surface_material_asset::<PwB>()
+                .add_surface_material_asset::<PwC>();
+        }
+        Kind::Dynamic => {
+            gpu.app().add_plugins(DynamicSurfaceMaterialPlugin);
+        }
+    }
     if let Some(p) = record {
         gpu.world_mut().insert_resource(PipelineRecord::file(p));
     }
@@ -92,7 +133,24 @@ fn run(name: &str, record: Option<&Path>, save: bool) -> Option<Measure> {
     let mats: Vec<UntypedHandle> = {
         let w = gpu.world_mut();
         let mut v = Vec::new();
-        for alt in [false, true] {
+        if kind == Kind::Dynamic {
+            let mut d = w.resource_mut::<Assets<DynamicSurfaceMaterial>>();
+            for alt in [false, true] {
+                v.push(
+                    d.add(pw_dynamic("pw_a", tint(0.8, 0.3, 0.2), alt))
+                        .untyped(),
+                );
+                v.push(
+                    d.add(pw_dynamic("pw_b", tint(0.2, 0.7, 0.3), alt))
+                        .untyped(),
+                );
+                v.push(
+                    d.add(pw_dynamic("pw_c", tint(0.2, 0.3, 0.8), alt))
+                        .untyped(),
+                );
+            }
+        }
+        for alt in [false, true].into_iter().filter(|_| kind == Kind::Typed) {
             v.push(
                 w.resource_mut::<Assets<PwA>>()
                     .add(PwA {
@@ -156,6 +214,12 @@ fn run(name: &str, record: Option<&Path>, save: bool) -> Option<Measure> {
         .with_scale(Vec3::splat(0.8));
         let w = gpu.world_mut();
         let mut e = w.spawn((Mesh3d(sphere.clone()), t));
+        if kind == Kind::Dynamic {
+            e.insert(DynamicMaterial3d(
+                m.clone().typed::<DynamicSurfaceMaterial>(),
+            ));
+            continue;
+        }
         match i % 3 {
             0 => e.insert(MeshMaterial3d(m.clone().typed::<PwA>())),
             1 => e.insert(MeshMaterial3d(m.clone().typed::<PwB>())),
@@ -201,6 +265,7 @@ fn record_path() -> PathBuf {
 
 #[test]
 fn prewarm_no_hitch() {
+    let _serial = RECORD_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let path = record_path();
     let _ = std::fs::remove_file(&path);
     prism_material::record::set_recording(false);
@@ -310,6 +375,7 @@ fn prewarm_stamp_mismatch_is_ignored() {
 #[test]
 fn prewarm_on_demand() {
     use prism_asset::PrewarmCommandsExt;
+    let _serial = RECORD_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let Some(mut gpu) = GpuTestContext::new() else {
         println!("SKIP prewarm_on_demand: sem adapter de GPU");
         return;
@@ -351,4 +417,50 @@ fn prewarm_on_demand() {
     assert_eq!(warmed, 2 * seen, "a variante nova ganhou os mesmos passes");
     assert_eq!(after, warmed, "o spawn não cria pipeline");
     gpu.preview_end(s);
+}
+
+/// O pre-warm do `DynamicSurfaceMaterial` (prism-sjr.25): grava e reproduz pelo arquivo como
+/// os tipados; o spawn com o arquivo não cria pipeline.
+#[test]
+fn prewarm_dynamic() {
+    let _serial = RECORD_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let path = record_path()
+        .with_file_name("dynamic")
+        .join("prism_pipelines.ron");
+    let _ = std::fs::remove_file(&path);
+    prism_material::record::set_recording(false);
+    prism_material::record::clear_recorded();
+
+    let Some(control) = run_kind("dinâmico, controle", None, false, Kind::Dynamic) else {
+        return;
+    };
+    prism_material::record::clear_recorded();
+    let Some(rec) = run_kind("dinâmico, gravação", Some(&path), true, Kind::Dynamic) else {
+        return;
+    };
+    let text = std::fs::read_to_string(&path).expect("prism_pipelines.ron gravado");
+    let dynamic_entries = text.matches("DynamicSurfaceMaterial").count();
+    println!("prewarm_dynamic: {dynamic_entries} entradas do dinâmico no arquivo");
+    assert!(dynamic_entries > 0, "{text}");
+    prism_material::record::clear_recorded();
+    let Some(warm) = run_kind("dinâmico, pre-warm", Some(&path), false, Kind::Dynamic) else {
+        return;
+    };
+    assert!(
+        control.pipelines_after > control.pipelines_before,
+        "controle: o spawn compila pipelines"
+    );
+    assert_eq!(
+        rec.pipelines_after - rec.pipelines_before,
+        control.pipelines_after - control.pipelines_before
+    );
+    assert_eq!(
+        warm.pipelines_after, warm.pipelines_before,
+        "com o pre-warm o spawn do dinâmico não cria pipeline (+0)"
+    );
+    assert_eq!(
+        warm.pipelines_before, control.pipelines_after,
+        "o pre-warm criou os mesmos pipelines que o spawn criaria"
+    );
+    assert_eq!(warm.image, control.image, "mesma imagem com e sem pre-warm");
 }
