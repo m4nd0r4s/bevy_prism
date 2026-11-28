@@ -122,6 +122,10 @@ pub mod counters {
     pub const ALIVE: usize = 6;
     /// Inversões na ordem das chaves desenhadas (com `with_stats`).
     pub const INVERSIONS: usize = 7;
+    /// Nascimentos desde o início (acumulado).
+    pub const BORN: usize = 8;
+    /// Mortes gravadas como eventos desde o início (acumulado; só com filhos).
+    pub const DEATHS: usize = 9;
     /// Tamanho do buffer.
-    pub const LEN: usize = 8;
+    pub const LEN: usize = 10;
 }

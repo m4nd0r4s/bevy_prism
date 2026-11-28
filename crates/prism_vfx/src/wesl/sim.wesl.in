@@ -16,6 +16,8 @@ const C_AVAIL: u32 = 1u;
 const C_CURSOR: u32 = 2u;
 const C_EVENTS: u32 = 3u;
 const C_EVENT_CURSOR: u32 = 4u;
+const C_BORN: u32 = 8u;
+const C_DEATHS: u32 = 9u;
 
 const FLAG_EVENTS: u32 = 1u;
 const FLAG_VIEW: u32 = 2u;
@@ -83,6 +85,7 @@ fn spawn_into(slot: u32, index: u32, from_event: bool, parent: Particle) {
     p.age = max(p.age, 0.0);
     store_core(slot, p);
     store_look(slot, p);
+    atomicAdd(&counters[C_BORN], 1u);
 }
 
 @compute @workgroup_size(256)
@@ -137,6 +140,7 @@ fn main(
                     if !(q.age < q.life) || !(q.life > 0.0) {
                         if (frame.flags & FLAG_EVENTS) != 0u {
                             let e = atomicAdd(&counters[C_EVENTS], 1u);
+                            atomicAdd(&counters[C_DEATHS], 1u);
                             if e < arrayLength(&events) {
                                 events[e] = q;
                             }

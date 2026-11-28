@@ -212,6 +212,10 @@ pub struct ParticleEffectStats {
     pub inversions: u32,
     /// Partículas abaixo do chão visível depois da colisão (com `VfxCollision::floor`).
     pub tunnel: u32,
+    /// Nascimentos desde o início.
+    pub born: u32,
+    /// Mortes gravadas como eventos de sub-emissor desde o início (só num efeito com filhos).
+    pub deaths: u32,
 }
 
 /// Os buffers de GPU de um efeito (criados quando o efeito aparece). Os testes e exemplos podem
@@ -718,6 +722,8 @@ fn read_stats(mut q: Query<(&CpuMirror<u32>, &mut ParticleEffectStats), With<Vfx
             alive: v[c::ALIVE],
             inversions: v[c::INVERSIONS],
             tunnel: v[c::TUNNEL],
+            born: v[c::BORN],
+            deaths: v[c::DEATHS],
         };
     }
 }

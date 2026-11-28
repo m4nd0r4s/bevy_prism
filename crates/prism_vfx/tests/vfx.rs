@@ -191,7 +191,14 @@ fn vfx_sub_emitter(gpu: &mut GpuTestContext) {
         "pai 0 no frame {pz}, filhos no {cf}"
     );
     gpu.update_n(20);
-    assert_eq!(stats(gpu, child).alive, 300);
+    let (p, c) = (stats(gpu, parent), stats(gpu, child));
+    assert_eq!(c.alive, 300);
+    // Contagem exata pelos contadores acumulados: 3 nascimentos por morte do pai.
+    assert_eq!(
+        (p.deaths, c.born),
+        (100, 300),
+        "mortes do pai e nascimentos dos filhos"
+    );
     println!("vfx_sub_emitter: 100 mortes → 300 filhos (pai 0 no frame {pz}, filhos no {cf})");
 }
 
