@@ -14,6 +14,7 @@
 //! - [`hot`]: hot reload (toque dos materiais quando uma imagem muda, o próprio save ignorado);
 //!   o portão de shaders é do `prism_shader` ([`prism_shader::ShaderGate`]).
 //! - [`pipelines_file`]: pre-warm de pipelines e `prism_pipelines.ron`.
+//! - [`kernel_preset`]: presets de `ComputeJob` em `.kernel.ron`.
 //! - [`gltf`]: remapeamento de materiais de glTF para materiais Prism.
 //!
 //! ```no_run
@@ -49,6 +50,7 @@ pub mod dynamic;
 pub mod error;
 pub mod gltf;
 pub mod hot;
+pub mod kernel_preset;
 pub mod loader;
 pub mod pipelines_file;
 pub mod registry;
@@ -61,6 +63,7 @@ pub use dynamic::{
 };
 pub use error::MatError;
 pub use hot::{HotReloadSettings, HotReloadStats, LoadLog, MatHotReloadPlugin, touch_image_users};
+pub use kernel_preset::{KernelPreset, KernelPresetJob, KernelPresetPlugin};
 pub use loader::{MatFile, MatFileLoader, MatLoader};
 pub use pipelines_file::{
     PipelinePrewarmPlugin, PipelineRecord, PrewarmCommandsExt, prewarm_now, save_pipeline_record,
@@ -76,6 +79,7 @@ pub mod prelude {
         DynamicMaterial3d, DynamicSurfaceDef, DynamicSurfaceMaterial, DynamicSurfaceMaterialPlugin,
     };
     pub use crate::gltf::{GltfRemap, GltfRemapAppExt, GltfRemapped, GltfTex, MaterialRef};
+    pub use crate::kernel_preset::{KernelPresetJob, KernelPresetPlugin};
     pub use crate::pipelines_file::{PipelineRecord, PrewarmCommandsExt};
     pub use crate::registry::SurfaceMaterialAssetExt;
     pub use crate::value::{MatFields, MatValue};
