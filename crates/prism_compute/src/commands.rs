@@ -500,6 +500,7 @@ pub(crate) fn plan_commands(world: &mut World) {
                 auto_swap: true,
                 swaps_before: Vec::new(),
                 swaps_after: Vec::new(),
+                allow_view: false,
             };
             match plan_step(world, &cmd.kernel, opts) {
                 Ok(p) => tentative.push(Some(TentativeCommand {

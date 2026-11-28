@@ -274,7 +274,7 @@ pub(crate) struct DynLayout {
     pub key: u64,
     /// Rótulo do pipeline.
     pub label: &'static str,
-    /// Bindings do `@group(0)`.
+    /// Bindings do `@group(0)` e, depois, os por view do `@group(1)` (prism-aov.44).
     pub bindings: Vec<KernelBinding>,
 }
 
@@ -543,7 +543,7 @@ pub(crate) struct PreparedDispatch {
     states: Arc<[SwapState]>,
     view_groups: Option<ViewGroups>,
     /// Também nas views de sombra (`RunInShadowViews`, v0.3.2).
-    shadow_views: bool,
+    pub(crate) shadow_views: bool,
     size: DispatchSize,
     auto_swap: bool,
     swaps_before: Arc<[SwapState]>,
@@ -870,7 +870,7 @@ fn prepare_jobs<K: Kernel>(
             core,
             &cache,
             &device,
-            &views,
+            views.iter(),
             &view_uniforms,
             &slots,
             &mut warned.0,
@@ -964,11 +964,11 @@ fn resolve_size(
 }
 
 /// Bind groups do `@group(1)` (`#[view]`) para cada câmera com os recursos pedidos.
-fn prepare_view_groups(
+fn prepare_view_groups<'v>(
     core: &mut PipelineCore,
     cache: &PipelineCache,
     device: &RenderDevice,
-    views: &Query<ViewQueryItem>,
+    views: impl IntoIterator<Item = ViewQueryItem<'v>>,
     view_uniforms: &ViewUniforms,
     slots: &crate::views::PrismViewSlots,
     warned: &mut HashSet<String>,
@@ -1235,7 +1235,30 @@ pub(crate) fn prepare_with_core(
         frame: ctx.frame,
         warned: ctx.warned,
     };
-    prepare_dispatch(core, step, &mut env, None)
+    // `ComputeJob` com bindings por view (prism-aov.44): os bind groups do `@group(1)` de cada
+    // view, como nos jobs tipados (`prepare_jobs`).
+    // (A consulta das views só é criada para esses jobs.)
+    let view_groups = if core.view_layout.is_none() {
+        None
+    } else {
+        let (Some(uniforms), Some(slots), Some(mut views)) = (
+            world.get_resource::<ViewUniforms>(),
+            world.get_resource::<crate::views::PrismViewSlots>(),
+            world.try_query::<ViewQueryItem>(),
+        ) else {
+            return (JobStatus::Pending, None);
+        };
+        Some(Arc::new(prepare_view_groups(
+            core,
+            env.cache,
+            device,
+            views.iter(world),
+            uniforms,
+            slots,
+            env.warned,
+        )))
+    };
+    prepare_dispatch(core, step, &mut env, view_groups)
 }
 
 /// Acrescenta um nó apagado preparado (todos os passos, `count` vezes).

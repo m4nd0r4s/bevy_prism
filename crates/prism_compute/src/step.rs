@@ -47,6 +47,8 @@ pub(crate) enum StepPlan {
 pub(crate) struct ReadyStep {
     pub accesses: Vec<(GpuResource, Access)>,
     pub has_view: bool,
+    /// Lê o depth/normal do prepass (`#[view(depth|normal)]`): estágio mínimo `AfterPrepass`.
+    pub needs_prepass: bool,
     pub template: ExtractedStep,
 }
 
@@ -142,22 +144,32 @@ impl<K: Kernel> StepKernel for K {
         let r = world.resource_scope(|world, mut state: Mut<KernelState<K>>| {
             world.resource_scope(|_, mut watch: Mut<ShaderWatch>| {
                 let has_view = state.bindings.iter().any(KernelBinding::is_view);
+                let needs_prepass = state.bindings.iter().any(|b| {
+                    matches!(
+                        b.kind,
+                        crate::kernel::KernelBindingKind::View(
+                            crate::kernel::ViewResource::Depth
+                                | crate::kernel::ViewResource::Normal
+                        )
+                    )
+                });
                 let plan =
                     plan_variant::<K>(&mut state, &handle, &mut watch, &mut errors, self, frame);
                 let accesses = kernel_accesses(&state.bindings, &self.resources());
-                (plan, accesses, has_view)
+                (plan, accesses, has_view, needs_prepass)
             })
         });
         for d in errors {
             world.write_message(ShaderError(d));
         }
-        let (plan, accesses, has_view) = r;
+        let (plan, accesses, has_view, needs_prepass) = r;
         match plan {
             Err(None) => StepPlan::Pending,
             Err(Some(m)) => StepPlan::Error(m),
             Ok(p) => StepPlan::Ready(Box::new(ReadyStep {
                 accesses,
                 has_view,
+                needs_prepass,
                 template: ExtractedStep {
                     name: K::NAME.to_string(),
                     cache_key: 0,
@@ -185,6 +197,10 @@ impl<K: Kernel> StepKernel for K {
 pub(crate) struct PlannedStep {
     pub step: ExtractedStep,
     pub accesses: Vec<(GpuResource, Access)>,
+    /// Tem bindings por view (`@group(1)`); só um `ComputeJob` spawnado como entidade aceita.
+    pub has_view: bool,
+    /// Lê o depth/normal do prepass.
+    pub needs_prepass: bool,
 }
 
 /// Erro do plano de um passo: `None` = pendente; `Some((mensagem, nova))`, onde `nova` diz se a
@@ -200,6 +216,9 @@ pub(crate) struct StepOptions<'a> {
     pub auto_swap: bool,
     pub swaps_before: Vec<SwapState>,
     pub swaps_after: Vec<SwapState>,
+    /// Aceita bindings por view (`@group(1)`): só num `ComputeJob` spawnado como entidade
+    /// (prism-aov.44), que roda por view como um job tipado `#[view]`.
+    pub allow_view: bool,
 }
 
 /// Planeja um passo e completa o modelo com as opções do contêiner.
@@ -214,7 +233,7 @@ pub(crate) fn plan_step(
         StepPlan::Error(m) => Err(Some((m, false))),
         StepPlan::Unreported(m) => Err(Some((m, true))),
         StepPlan::Ready(r) => {
-            if r.has_view {
+            if r.has_view && !opts.allow_view {
                 return Err(Some((
                     format!(
                         "o kernel `{}` usa #[view]; kernels com bindings por câmera não são \
@@ -227,13 +246,16 @@ pub(crate) fn plan_step(
             let ReadyStep {
                 mut accesses,
                 template,
-                ..
+                has_view,
+                needs_prepass,
             } = *r;
             if let Dispatch::Indirect { buffer, .. } = opts.dispatch {
                 accesses.push((GpuResource::Buffer(buffer.id()), Access::Read));
             }
             Ok(PlannedStep {
                 accesses,
+                has_view,
+                needs_prepass,
                 step: ExtractedStep {
                     name: opts.name,
                     cache_key: opts.cache_key,
@@ -288,8 +310,9 @@ pub(crate) enum ErasedItem {
     Swap(SwapState),
 }
 
-/// Passos planejados de um contêiner e a união dos acessos.
-pub(crate) type PlannedItems = (Vec<ExtractedStep>, Vec<(GpuResource, Access)>);
+/// Passos planejados de um contêiner, a união dos acessos e se algum passo é por view
+/// (`(tem view, lê o prepass)`; só num `ComputeJob` entidade).
+pub(crate) type PlannedItems = (Vec<ExtractedStep>, Vec<(GpuResource, Access)>, (bool, bool));
 
 /// Trabalho de plano de uma entidade: (entidade, nome, itens, política, auto-swap, tipo).
 type EntityWork = (
@@ -309,9 +332,11 @@ pub(crate) fn plan_items(
     policy: PipelinePolicy,
     auto_swap: bool,
     key_base: u64,
+    allow_view: bool,
 ) -> Result<PlannedItems, StepError> {
     let mut steps: Vec<ExtractedStep> = Vec::new();
     let mut accesses = Vec::new();
+    let mut view = (false, false);
     let mut pending_before: Vec<SwapState> = Vec::new();
     let mut pending = false;
     let mut first_error = None;
@@ -357,9 +382,12 @@ pub(crate) fn plan_items(
                     auto_swap,
                     swaps_before: std::mem::take(&mut pending_before),
                     swaps_after: Vec::new(),
+                    allow_view,
                 };
                 match plan_step(world, kernel, opts) {
                     Ok(p) => {
+                        view.0 |= p.has_view;
+                        view.1 |= p.needs_prepass;
                         merge_accesses(&mut accesses, &p.accesses);
                         steps.push(p.step);
                     }
@@ -380,7 +408,7 @@ pub(crate) fn plan_items(
     if steps.is_empty() {
         return Err(Some((format!("`{owner}`: nenhum passo de compute"), true)));
     }
-    Ok((steps, accesses))
+    Ok((steps, accesses, view))
 }
 
 /// Aplica o resultado de um plano ao `JobPlan`/`JobStatus` (mesma lógica dos jobs tipados).
@@ -471,14 +499,36 @@ pub(crate) fn plan_erased_entities(world: &mut World, q: &mut ErasedEntityState)
         .collect();
     let mut reported: Vec<String> = Vec::new();
     for (e, name, items, policy, auto_swap, kind) in work {
-        let r = plan_items(world, &name, &items, policy, auto_swap, e.to_bits());
+        let allow_view = kind == "compute_job";
+        let r = plan_items(
+            world,
+            &name,
+            &items,
+            policy,
+            auto_swap,
+            e.to_bits(),
+            allow_view,
+        );
         let Ok(mut ent) = world.get_entity_mut(e) else {
             continue;
         };
-        let (result, steps, accesses) = match r {
-            Ok((s, a)) => (Ok(()), s, a),
-            Err(m) => (Err(m), Vec::new(), Vec::new()),
+        let (mut result, mut steps, mut accesses, (has_view, needs_prepass)) = match r {
+            Ok((s, a, v)) => (Ok(()), s, a, v),
+            Err(m) => (Err(m), Vec::new(), Vec::new(), (false, false)),
         };
+        // Um `ComputeJob` com bindings por view (prism-aov.44) roda por view, como um job tipado
+        // `#[view]`: só nos estágios por câmera.
+        if has_view && let Some(stage) = ent.get::<GpuStage>().filter(|s| !s.is_per_view()) {
+            result = Err(Some((
+                format!(
+                    "o ComputeJob `{name}` tem bindings por view (@group(1)), mas o job está num \
+                     estágio global ({stage:?}); use um estágio por câmera"
+                ),
+                true,
+            )));
+            steps.clear();
+            accesses.clear();
+        }
         if let Err(Some((m, true))) = &result {
             let already = ent
                 .get::<JobStatus>()
@@ -493,8 +543,12 @@ pub(crate) fn plan_erased_entities(world: &mut World, q: &mut ErasedEntityState)
                 .expect("componente obrigatório");
             let new = GpuAccesses {
                 accesses,
-                scope: Scope::Global,
-                min_stage: None,
+                scope: if has_view {
+                    Scope::PerView
+                } else {
+                    Scope::Global
+                },
+                min_stage: needs_prepass.then_some(GpuStage::AfterPrepass),
                 kind_name: kind,
             };
             if *acc != new {
@@ -538,6 +592,8 @@ pub(crate) fn mark_changed<C: Component>(mut q: Query<&mut JobRuns, Changed<C>>)
 /// Um nó apagado extraído (entidade ou comando).
 pub(crate) struct ErasedNode {
     pub owner: Option<Entity>,
+    /// `RunInShadowViews` num `ComputeJob` com bindings por view (prism-aov.44).
+    pub shadow_views: bool,
     pub stage: GpuStage,
     pub rank: u32,
     pub batch: u32,
@@ -559,6 +615,7 @@ type ErasedExtractQuery<'a> = (
     &'a JobRuns,
     Option<&'a RunOnceGen>,
     Has<RunOnce>,
+    Has<crate::views::RunInShadowViews>,
 );
 
 pub(crate) fn extract_erased(
@@ -569,7 +626,7 @@ pub(crate) fn extract_erased(
 ) {
     out.nodes.clear();
     let fb = feedback.lock();
-    for (e, ep, plan, sched, runs, gen_, once) in &jobs {
+    for (e, ep, plan, sched, runs, gen_, once, shadow_views) in &jobs {
         if !plan.valid || !sched.scheduled || ep.steps.is_empty() {
             continue;
         }
@@ -578,6 +635,7 @@ pub(crate) fn extract_erased(
         };
         out.nodes.push(ErasedNode {
             owner: Some(e),
+            shadow_views,
             stage: sched.stage,
             rank: sched.rank,
             batch: sched.batch,
@@ -592,6 +650,7 @@ pub(crate) fn extract_erased(
             };
             out.nodes.push(ErasedNode {
                 owner: None,
+                shadow_views: false,
                 stage,
                 rank,
                 batch,
@@ -635,7 +694,8 @@ fn prepare_erased_nodes(world: &mut World) {
         for step in &node.steps {
             let (s, d) = (step.prepare)(world, step, &mut ctx);
             status = worst_status(status, s);
-            if let Some(d) = d {
+            if let Some(mut d) = d {
+                d.shadow_views = node.shadow_views;
                 steps.push(d);
             }
         }

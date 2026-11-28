@@ -34,7 +34,16 @@
 //! - nomes que não existem viram `ShaderError` com "você quis dizer"; o job fica com
 //!   [`JobStatus::Error`](crate::JobStatus) e não roda;
 //! - os acessos do grafo saem da reflection: `var<storage, read>` = leitura, `read_write` =
-//!   leitura e escrita, storage texture pelo acesso declarado, textura amostrada = leitura.
+//!   leitura e escrita, storage texture pelo acesso declarado, textura amostrada = leitura;
+//! - **recursos por view** (v0.4, prism-aov.44): os bindings do `@group(1)` são os de um
+//!   `#[view(..)]` tipado, reconhecidos pelo tipo e sem `.bind`: `var<uniform> x: View`
+//!   (`bevy_render::view::View`), `var<uniform> x: PrismViewInfo` (o struct de 32 bytes de
+//!   [`PrismViewSlots`](crate::PrismViewSlots), declarado no próprio shader),
+//!   `texture_depth_2d` (depth do prepass) e `texture_2d<f32>` (normais do prepass). Com algum
+//!   deles, um `ComputeJob` spawnado como entidade roda por câmera (sem `GpuStage`, vai para o
+//!   `BeforePrepass`, ou o `AfterPrepass` se lê o prepass) e, com
+//!   [`RunInShadowViews`](crate::RunInShadowViews), também nas views de sombra. Em
+//!   `ComputeSequence`/`GpuCommands` continua não suportado.
 
 use std::borrow::Cow;
 
@@ -56,8 +65,8 @@ use crate::double::{DoubleBuffer, DoubleTexture, PingPongSide};
 use crate::graph::JobSchedule;
 use crate::job::{Dispatch, JobSeq, JobStatus, PipelinePolicy};
 use crate::kernel::{
-    Access, KERNEL_BIND_GROUP, KernelBinding, KernelBindingKind, KernelResource, check_entry_point,
-    intern, kernel_accesses,
+    Access, KERNEL_BIND_GROUP, KernelBinding, KernelBindingKind, KernelResource, VIEW_BIND_GROUP,
+    ViewResource, check_entry_point, intern, kernel_accesses,
 };
 use crate::plugin::JobPlan;
 use crate::render::{
@@ -454,6 +463,9 @@ pub struct ResolvedJob {
     pub bindings: Vec<KernelBinding>,
     /// Recursos, alinhados com `bindings`.
     pub resources: Vec<KernelResource>,
+    /// Bindings por view do `@group(1)` (v0.4, prism-aov.44), reconhecidos pelo tipo (ver
+    /// [`ComputeJob`]): o recurso vem da view em que o job roda.
+    pub view_bindings: Vec<KernelBinding>,
     /// Constantes `override` dadas.
     pub constants: Vec<(String, f64)>,
     /// `@workgroup_size` resolvido.
@@ -568,6 +580,59 @@ fn synth_binding(job: &str, b: &BindingInfo) -> Result<KernelBinding, ShaderDiag
         structs: Vec::new(),
         external: false,
     })
+}
+
+/// Um binding do `@group(1)` de um `ComputeJob`: o recurso por view, reconhecido pelo tipo
+/// (prism-aov.44). `var<uniform> x: View` (`bevy_render::view::View`) = a view uniform;
+/// `var<uniform> x: PrismViewInfo` (32 bytes, o mesmo struct do `#[view(info)]`) = o slot da
+/// view; `texture_depth_2d` = depth do prepass; `texture_2d<f32>` = normais do prepass.
+fn synth_view_binding(job: &str, b: &BindingInfo) -> Result<KernelBinding, ShaderDiagnostic> {
+    let resource = match &b.kind {
+        BindingKind::Uniform if b.ty == "View" => ViewResource::Uniform,
+        BindingKind::Uniform if b.ty == "PrismViewInfo" => {
+            if b.size != Some(crate::views::VIEW_INFO_SIZE) {
+                return Err(err(format!(
+                    "ComputeJob `{job}`: o uniform por view `{}: PrismViewInfo` tem {} bytes; o \
+                     `PrismViewInfo` do Prism tem {}",
+                    b.name,
+                    b.size.unwrap_or(0),
+                    crate::views::VIEW_INFO_SIZE
+                ))
+                .with_location(b.location.clone()));
+            }
+            ViewResource::Info
+        }
+        BindingKind::Texture {
+            dim: Dim::D2,
+            sample: SampleKind::Depth,
+            multisampled: false,
+        } => ViewResource::Depth,
+        BindingKind::Texture {
+            dim: Dim::D2,
+            sample: SampleKind::Float,
+            multisampled: false,
+        } => ViewResource::Normal,
+        _ => {
+            return Err(err(format!(
+                "ComputeJob `{job}`: o binding `{}` ({}: {}) está em @group(1), o grupo por \
+                 view, mas não é um recurso de view",
+                b.name,
+                kind_text(&b.kind),
+                b.ty
+            ))
+            .with_location(b.location.clone())
+            .with_note(
+                "no @group(1) um ComputeJob aceita `var<uniform> x: View`, `var<uniform> x: \
+                 PrismViewInfo`, `texture_depth_2d` (depth do prepass) e `texture_2d<f32>` \
+                 (normais do prepass)",
+            ));
+        }
+    };
+    let mut kb = KernelBinding::view(intern(&b.name), b.binding, resource, "ComputeJob", "");
+    if resource == ViewResource::Info {
+        kb.size = b.size;
+    }
+    Ok(kb)
 }
 
 /// Resolve os nomes de `job` contra a reflection do shader composto.
@@ -733,11 +798,24 @@ pub fn resolve_compute_job(
     // Bindings do shader.
     let mut bindings = Vec::new();
     let mut resources = Vec::new();
+    let mut view_bindings = Vec::new();
     for b in &refl.bindings {
+        if b.group == VIEW_BIND_GROUP {
+            if job.binds.iter().any(|(n, _)| *n == b.name) {
+                return Err(err(format!(
+                    "ComputeJob `{job_name}`: o binding `{}` está em @group(1) (por view): o \
+                     recurso vem da view em que o job roda e não é ligado com .bind",
+                    b.name
+                ))
+                .with_location(b.location.clone()));
+            }
+            view_bindings.push(synth_view_binding(job_name, b)?);
+            continue;
+        }
         if b.group != KERNEL_BIND_GROUP {
             return Err(err(format!(
                 "ComputeJob `{job_name}`: o binding `{}` está em @group({}); jobs dinâmicos só \
-                 usam @group(0)",
+                 usam @group(0) (e @group(1) para os recursos por view)",
                 b.name, b.group
             ))
             .with_location(b.location.clone()));
@@ -775,13 +853,15 @@ pub fn resolve_compute_job(
     }
 
     // R5: limites por estágio (prism-aov.28, prism-aov.38).
-    crate::kernel::check_stage_limits(&format!("ComputeJob {job_name}"), &bindings)?;
+    let all: Vec<KernelBinding> = bindings.iter().chain(&view_bindings).cloned().collect();
+    crate::kernel::check_stage_limits(&format!("ComputeJob {job_name}"), &all)?;
     let workgroup_size = entry_info
         .resolve_workgroup_size(&constants, &refl.overrides)
         .map_err(err)?;
     Ok(ResolvedJob {
         bindings,
         resources,
+        view_bindings,
         constants,
         workgroup_size,
         warnings,
@@ -899,14 +979,25 @@ impl StepKernel for ComputeJob {
                 let layout_text: Vec<String> = r
                     .bindings
                     .iter()
-                    .map(|b| format!("{:?}", b.layout_entry()))
+                    .chain(&r.view_bindings)
+                    .map(|b| format!("{} {:?}", b.group, b.layout_entry()))
                     .collect();
+                let has_view = !r.view_bindings.is_empty();
+                let needs_prepass = r.view_bindings.iter().any(|b| {
+                    matches!(
+                        b.kind,
+                        KernelBindingKind::View(ViewResource::Depth | ViewResource::Normal)
+                    )
+                });
+                let mut layout_bindings = r.bindings;
+                layout_bindings.extend(r.view_bindings);
                 let key = hash_key((kernel.shader.id(), &kernel.entry, &layout_text));
                 let variant_key = hash_key((&self.defs, wgsl_hash));
                 let shader = kernel_shader_copy(world, &kernel.shader, key);
                 StepPlan::Ready(Box::new(ReadyStep {
                     accesses,
-                    has_view: false,
+                    has_view,
+                    needs_prepass,
                     template: ExtractedStep {
                         name,
                         cache_key: 0,
@@ -925,7 +1016,7 @@ impl StepKernel for ComputeJob {
                         layout: Some(std::sync::Arc::new(DynLayout {
                             key,
                             label: intern(&kernel.entry),
-                            bindings: r.bindings,
+                            bindings: layout_bindings,
                         })),
                         prepare: prepare_dynamic_step,
                     },
