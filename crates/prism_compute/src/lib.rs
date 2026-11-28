@@ -68,6 +68,7 @@ mod dynamic;
 mod graph;
 mod indirect;
 mod job;
+mod names;
 mod kernel;
 mod plugin;
 mod recovery;
@@ -108,6 +109,7 @@ pub use kernel::{
     generate_module_source, kernel_accesses, parse_storage_format, storage_format_name,
     validate_kernel, view_bind_group_layout,
 };
+pub use names::{GpuResourceNames, NamedGpuResource};
 pub use plugin::{KernelAppExt, PrismComputePlugin, PrismComputeSystems};
 pub use prism_graph::{
     AmbiguityPolicy, GpuConsumer, GpuLabel, GpuOrder, GpuResource, GraphDiagnostic, GraphSettings,

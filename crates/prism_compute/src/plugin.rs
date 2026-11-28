@@ -128,7 +128,8 @@ impl Plugin for PrismComputePlugin {
             ));
         if app.world().contains_resource::<AssetServer>() {
             app.init_asset::<KernelAsset>()
-                .init_resource::<KernelAssetPaths>();
+                .init_resource::<KernelAssetPaths>()
+                .init_resource::<crate::names::GpuResourceNames>();
         } else {
             warn!(
                 "PrismComputePlugin: sem AssetServer (adicione os DefaultPlugins antes); \

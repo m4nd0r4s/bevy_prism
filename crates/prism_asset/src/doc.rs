@@ -94,7 +94,7 @@ pub fn line_col(src: &str, offset: usize) -> (usize, usize) {
     (line, col)
 }
 
-fn doc_err(src: &str, offset: usize, message: impl Into<String>) -> DocError {
+pub(crate) fn doc_err(src: &str, offset: usize, message: impl Into<String>) -> DocError {
     let (line, col) = line_col(src, offset);
     DocError {
         message: message.into(),
@@ -132,7 +132,7 @@ fn offset(src: &str, sub: &str) -> usize {
 }
 
 /// Lê `text` (um trecho de `src`) como struct anônimo.
-fn fields<'a>(src: &'a str, text: &'a str) -> Result<Vec<Entry<'a>>, DocError> {
+pub(crate) fn fields<'a>(src: &'a str, text: &'a str) -> Result<Vec<Entry<'a>>, DocError> {
     let base = offset(src, text);
     let parsed: Fields<'a> = ron::Options::default().from_str(text).map_err(|e| {
         let pos = e.span.start;
