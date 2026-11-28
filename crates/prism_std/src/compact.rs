@@ -1,10 +1,10 @@
-//! Compactação de stream: [`Compact`] copia, na ordem, os elementos de `src` cujo flag é
-//! diferente de zero para o início de `dst` e grava quantos foram em `count[0]`.
+//! Stream compaction: [`Compact`] copies, in order, the elements of `src` whose flag is
+//! non-zero to the start of `dst` and writes how many there were to `count[0]`.
 //!
-//! Usa o scan por blocos (as somas dos flags de cada bloco, o scan delas) e um último passe que
-//! refaz o scan dos flags dentro do bloco e copia: não há buffer temporário do tamanho da
-//! entrada. Combine com [`ArgsFromCount`](crate::indirect::ArgsFromCount) para despachar um
-//! kernel só sobre os elementos que sobraram.
+//! Uses the block scan (the sums of each block's flags, then their scan) and a last pass that
+//! redoes the scan of the flags within the block and copies: there is no temporary buffer the
+//! size of the input. Combine with [`ArgsFromCount`](crate::indirect::ArgsFromCount) to
+//! dispatch a kernel over only the remaining elements.
 
 use std::marker::PhantomData;
 
@@ -18,14 +18,14 @@ use crate::{
     register_core, sums_buf, use_subgroups,
 };
 
-/// Compactação de `src` pelos `flags` (`flags[i] != 0` mantém `src[i]`).
+/// Compaction of `src` by `flags` (`flags[i] != 0` keeps `src[i]`).
 ///
-/// - `T` é qualquer `GpuType` com tamanho múltiplo de 4 bytes (`u32`, `f32`, `Vec4`, structs);
-///   os elementos são copiados como palavras de 32 bits.
-/// - `n` é o tamanho de `flags`; `src` precisa de pelo menos `n` elementos e `dst` de pelo menos
-///   tantos quantos os flags ligados.
-/// - `count[0]` recebe o número de elementos mantidos (o buffer pode ser um
-///   `indirect_counter`, e o resto dele não é tocado).
+/// - `T` is any `GpuType` whose size is a multiple of 4 bytes (`u32`, `f32`, `Vec4`, structs);
+///   the elements are copied as 32-bit words.
+/// - `n` is the length of `flags`; `src` needs at least `n` elements and `dst` at least as many
+///   as there are set flags.
+/// - `count[0]` receives the number of kept elements (the buffer may be an
+///   `indirect_counter`; the rest of it is not touched).
 ///
 /// ```no_run
 /// # use bevy::prelude::*;
@@ -48,11 +48,11 @@ pub struct Compact<T: GpuType> {
 }
 
 impl<T: GpuType> Compact<T> {
-    /// Compacta `src` pelos `flags` em `dst`; a contagem vai para `count[0]`.
+    /// Compacts `src` by `flags` into `dst`; the count goes to `count[0]`.
     ///
     /// # Panics
     ///
-    /// Se o tamanho de `T` não for múltiplo de 4 bytes.
+    /// If the size of `T` is not a multiple of 4 bytes.
     pub fn new(
         src: &GpuBuffer<T>,
         flags: &GpuBuffer<u32>,
@@ -61,7 +61,7 @@ impl<T: GpuType> Compact<T> {
     ) -> Self {
         assert!(
             T::SIZE % 4 == 0 && T::SIZE > 0,
-            "Compact: o tamanho do elemento ({} bytes) tem de ser múltiplo de 4",
+            "Compact: the element size ({} bytes) must be a multiple of 4",
             T::SIZE
         );
         Self {
@@ -74,7 +74,7 @@ impl<T: GpuType> Compact<T> {
         }
     }
 
-    /// Força (ou proíbe) o caminho com subgroups.
+    /// Forces (or forbids) the subgroups path.
     pub fn subgroups(mut self, on: bool) -> Self {
         self.subgroups = Some(on);
         self
@@ -86,7 +86,7 @@ impl<T: GpuType> GpuAlgorithm for Compact<T> {
         let label = "prism_std::compact";
         let sg = use_subgroups(self.subgroups);
         record_setup(gpu, label, &self.flags, BLOCK, SLOT_MAIN, 0, 0);
-        // O `dst` do upsweep não é escrito (só o scan do nível 0 escreveria).
+        // The upsweep's `dst` is not written (only the level-0 scan would write it).
         record_scan_upsweep(gpu, label, &self.flags, &self.dst, SLOT_MAIN, true, sg);
         gpu.dispatch(StdCompactScatter {
             flags: self.flags,

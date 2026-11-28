@@ -1,4 +1,4 @@
-// prism_std: um passe do blur gaussiano separável. p = (sigma, raio, direção x, direção y).
+// prism_std: one pass of the separable Gaussian blur. p = (sigma, radius, dir x, dir y).
 import {{K}}::{src, dst, p};
 
 @compute @workgroup_size(8, 8)

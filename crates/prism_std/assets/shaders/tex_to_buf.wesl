@@ -1,4 +1,4 @@
-// Testes: copia uma textura (texture_2d<f32>) para um buffer de vec4.
+// Tests: copies a texture (texture_2d<f32>) into a vec4 buffer.
 import prism_generated::tex_to_buf::{tex, out};
 
 @compute @workgroup_size(8, 8)

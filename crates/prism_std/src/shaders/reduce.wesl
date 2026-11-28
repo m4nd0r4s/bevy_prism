@@ -1,7 +1,7 @@
-// prism_std: redução (soma, mínimo, máximo, mínimo+máximo) de u32 ou f32 (FLOAT; os bits vêm
-// como u32). constants::OP: 0 soma, 1 mínimo, 2 máximo, 3 mínimo e máximo.
-// p.x = nível (0: src → pares em sums[2*bloco]; 1: pares → sums[SUMS_L1 + 2*bloco];
-// 2: um workgroup, pares de SUMS_L1 → out). p.y = slot.
+// prism_std: reduction (sum, min, max, min+max) of u32 or f32 (FLOAT; the bits arrive as
+// u32). constants::OP: 0 sum, 1 min, 2 max, 3 min and max.
+// p.x = level (0: src → pairs in sums[2*block]; 1: pairs → sums[SUMS_L1 + 2*block];
+// 2: one workgroup, pairs from SUMS_L1 → out). p.y = slot.
 import {{K}}::{src, out, sums, info, p};
 import prism_std::common::{BLOCK, ITEMS, SUMS_L1, WG, wg_linear};
 

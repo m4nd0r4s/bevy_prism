@@ -1,19 +1,19 @@
-// Módulo `prism_std::common` (registrado pelo PrismStdPlugin): constantes e o scan de workgroup
-// usados pelos kernels do prism_std. Com o shader def SUBGROUPS o scan usa operações de
-// subgroup; sem ele, memória compartilhada (Hillis-Steele).
+// Module `prism_std::common` (registered by PrismStdPlugin): constants and the workgroup scan
+// used by the prism_std kernels. With the SUBGROUPS shader def the scan uses subgroup
+// operations; without it, shared memory (Hillis-Steele).
 
-// Threads por workgroup dos kernels 1D.
+// Threads per workgroup in the 1D kernels.
 const WG: u32 = 256u;
-// Elementos por thread nos kernels de scan/reduce.
+// Elements per thread in the scan/reduce kernels.
 const ITEMS: u32 = 4u;
-// Elementos por workgroup (bloco) nos kernels de scan/reduce.
+// Elements per workgroup (block) in the scan/reduce kernels.
 const BLOCK: u32 = 1024u;
-// Início das somas de nível 1 no buffer de somas da arena.
+// Start of the level-1 sums in the arena's sums buffer.
 const SUMS_L1: u32 = 524288u;
-// Elementos por tile do radix sort e do histograma.
+// Elements per tile in the radix sort and the histogram.
 const TILE: u32 = 4096u;
 
-// Índice linear do workgroup num dispatch possivelmente dobrado em Y.
+// Linear workgroup index in a dispatch possibly folded into Y.
 fn wg_linear(wid: vec3<u32>, nwg: vec3<u32>) -> u32 {
     return wid.x + wid.y * nwg.x;
 }
@@ -26,8 +26,8 @@ var<workgroup> scan_tmp: array<u32, 256>;
 var<workgroup> scan_sg: array<u32, 64>;
 var<workgroup> scan_total: u32;
 
-// Scan exclusivo de `v` entre as 256 threads do workgroup: devolve (prefixo, total).
-// Tem de ser chamado por todas as threads (controle de fluxo uniforme).
+// Exclusive scan of `v` across the workgroup's 256 threads: returns (prefix, total).
+// Must be called by every thread (uniform control flow).
 @if(SUBGROUPS)
 fn wg_scan(lid: u32, v: u32, lane: u32, sg_size: u32) -> vec2<u32> {
     let incl = subgroupInclusiveAdd(v);

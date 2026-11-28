@@ -1,4 +1,4 @@
-// prism_std: um nível de mip — média 2×2 do nível anterior (bordas ímpares repetem o último
+// prism_std: one mip level — 2×2 average of the previous level (odd edges repeat the last
 // texel).
 import {{K}}::{src, dst};
 

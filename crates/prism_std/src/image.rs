@@ -1,10 +1,10 @@
-//! Operações de imagem: [`GaussianBlur`] (separável, dois passes), [`GenerateMips`] (média
-//! 2×2 nível a nível) e [`JumpFlood`] (campo de distância 2D a partir de sementes).
+//! Image operations: [`GaussianBlur`] (separable, two passes), [`GenerateMips`] (2×2 average,
+//! level by level) and [`JumpFlood`] (2D distance field from seeds).
 //!
-//! As entradas são lidas como `texture_2d<f32>` (`textureLoad`, sem sampler: qualquer formato
-//! float filtrável) e as saídas são storage textures. O formato da saída entra no kernel (o
-//! módulo WESL gerado declara `texture_storage_2d<formato, write>`), então os algoritmos de
-//! imagem recebem o formato ([`StdImageFormat`]).
+//! The inputs are read as `texture_2d<f32>` (`textureLoad`, no sampler: any filterable float
+//! format) and the outputs are storage textures. The output format goes into the kernel (the
+//! generated WESL module declares `texture_storage_2d<format, write>`), so the image
+//! algorithms take the format ([`StdImageFormat`]).
 
 use bevy::prelude::*;
 use prism_bevy_compat::render::TextureFormat;
@@ -17,15 +17,15 @@ use crate::kernels::{
 };
 use crate::register_core;
 
-/// Formatos de storage texture aceitos pelas operações de imagem.
+/// Storage texture formats accepted by the image operations.
 ///
-/// `Rgba32Float` só pode ser lido (`texture_2d<f32>` filtrável) com a feature
-/// `FLOAT32_FILTERABLE` do device.
+/// `Rgba32Float` can only be read (filterable `texture_2d<f32>`) with the device's
+/// `FLOAT32_FILTERABLE` feature.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum StdImageFormat {
     /// `rgba8unorm`.
     Rgba8Unorm,
-    /// `rgba16float` (padrão).
+    /// `rgba16float` (default).
     #[default]
     Rgba16Float,
     /// `rgba32float`.
@@ -33,7 +33,7 @@ pub enum StdImageFormat {
 }
 
 impl StdImageFormat {
-    /// O `TextureFormat` do wgpu.
+    /// The wgpu `TextureFormat`.
     pub fn texture_format(self) -> TextureFormat {
         match self {
             Self::Rgba8Unorm => TextureFormat::Rgba8Unorm,
@@ -42,7 +42,7 @@ impl StdImageFormat {
         }
     }
 
-    /// O formato correspondente, se for um dos aceitos.
+    /// The corresponding format, if it is one of the accepted ones.
     pub fn from_texture_format(format: TextureFormat) -> Option<Self> {
         match format {
             TextureFormat::Rgba8Unorm => Some(Self::Rgba8Unorm),
@@ -53,16 +53,16 @@ impl StdImageFormat {
     }
 }
 
-/// Raio (em pixels) do kernel gaussiano para `sigma`: `ceil(3σ)`, no máximo 64.
+/// Radius (in pixels) of the Gaussian kernel for `sigma`: `ceil(3σ)`, at most 64.
 pub fn gaussian_radius(sigma: f32) -> u32 {
     ((3.0 * sigma).ceil() as u32).clamp(1, 64)
 }
 
-/// Blur gaussiano separável no lugar, sobre a frente de uma [`DoubleTexture`]: passe
-/// horizontal frente → trás, passe vertical trás → frente. O resultado fica na textura que era
-/// a frente na hora da gravação (as duas têm de ter o mesmo tamanho e formato).
+/// In-place separable Gaussian blur on the front of a [`DoubleTexture`]: horizontal pass
+/// front → back, vertical pass back → front. The result ends up in the texture that was the
+/// front at record time (both must have the same size and format).
 ///
-/// Pesos `exp(-k²/2σ²)` normalizados, raio [`gaussian_radius`], bordas repetidas (clamp).
+/// Normalized `exp(-k²/2σ²)` weights, radius [`gaussian_radius`], repeated edges (clamp).
 ///
 /// ```no_run
 /// # use bevy::prelude::*;
@@ -81,12 +81,12 @@ pub struct GaussianBlur {
 }
 
 impl GaussianBlur {
-    /// Blur de `sigma` pixels na frente de `image` (formato padrão `Rgba16Float`).
+    /// Blur of `sigma` pixels on the front of `image` (default format `Rgba16Float`).
     pub fn new(image: &DoubleTexture, sigma: f32) -> Self {
         Self::with_scratch(image.front(), image.back(), sigma)
     }
 
-    /// Blur de `image` no lugar usando `scratch` (mesmo tamanho e formato) como intermediária.
+    /// In-place blur of `image` using `scratch` (same size and format) as the intermediate.
     pub fn with_scratch(image: &GpuTexture, scratch: &GpuTexture, sigma: f32) -> Self {
         Self {
             image: image.clone(),
@@ -96,7 +96,7 @@ impl GaussianBlur {
         }
     }
 
-    /// Formato das texturas (padrão `Rgba16Float`).
+    /// Format of the textures (default `Rgba16Float`).
     pub fn format(mut self, format: StdImageFormat) -> Self {
         self.format = format;
         self
@@ -137,12 +137,11 @@ impl GpuAlgorithm for GaussianBlur {
     }
 }
 
-/// Uma cadeia de mips em texturas separadas: o nível 0 é a imagem do usuário, os outros são
-/// storage textures criadas aqui (cada uma com metade do tamanho da anterior, arredondado para
-/// baixo, no mínimo 1).
+/// A mip chain in separate textures: level 0 is the user's image, the others are storage
+/// textures created here (each half the size of the previous one, rounded down, at least 1).
 ///
-/// O Prism ainda não liga um nível de mip de uma `Image` como storage texture (só a view
-/// inteira), então os níveis são imagens próprias; ver `docs/phase-2-design.md`, leva 3.
+/// Prism does not yet bind a single mip level of an `Image` as a storage texture (only the
+/// whole view), so the levels are images of their own; see `docs/phase-2-design.md`, wave 3.
 #[derive(Clone, Debug)]
 pub struct MipChain {
     levels: Vec<GpuTexture>,
@@ -151,8 +150,8 @@ pub struct MipChain {
 }
 
 impl MipChain {
-    /// Cadeia com `levels` níveis (incluindo o 0, `base` de tamanho `size`); `levels = 0` cria a
-    /// cadeia completa (até 1×1).
+    /// Chain with `levels` levels (including level 0, `base` of size `size`); `levels = 0`
+    /// creates the full chain (down to 1×1).
     pub fn new(
         assets: &mut GpuAssets,
         base: &GpuTexture,
@@ -177,34 +176,34 @@ impl MipChain {
         }
     }
 
-    /// Número de níveis.
+    /// Number of levels.
     pub fn len(&self) -> usize {
         self.levels.len()
     }
 
-    /// `true` se a cadeia não tem níveis (nunca: o nível 0 sempre existe).
+    /// `true` if the chain has no levels (never: level 0 always exists).
     pub fn is_empty(&self) -> bool {
         self.levels.is_empty()
     }
 
-    /// Textura do nível `i`.
+    /// Texture of level `i`.
     pub fn level(&self, i: usize) -> &GpuTexture {
         &self.levels[i]
     }
 
-    /// Tamanho do nível `i`.
+    /// Size of level `i`.
     pub fn size(&self, i: usize) -> UVec2 {
         self.sizes[i]
     }
 
-    /// Formato dos níveis 1..
+    /// Format of levels 1..
     pub fn format(&self) -> StdImageFormat {
         self.format
     }
 }
 
-/// Gera os níveis 1.. de uma [`MipChain`] a partir do nível 0 (média 2×2; bordas ímpares
-/// repetem o último texel).
+/// Generates levels 1.. of a [`MipChain`] from level 0 (2×2 average; odd edges repeat the
+/// last texel).
 ///
 /// ```no_run
 /// # use bevy::prelude::*;
@@ -220,7 +219,7 @@ pub struct GenerateMips {
 }
 
 impl GenerateMips {
-    /// Gera os mips de `chain`.
+    /// Generates the mips of `chain`.
     pub fn new(chain: &MipChain) -> Self {
         Self {
             chain: chain.clone(),
@@ -257,8 +256,8 @@ impl GpuAlgorithm for GenerateMips {
     }
 }
 
-/// Temporários do [`JumpFlood`] para imagens de `size`: dois buffers de coordenadas
-/// (`u32` por pixel, `x | y << 16`).
+/// Temporaries of [`JumpFlood`] for images of `size`: two coordinate buffers
+/// (`u32` per pixel, `x | y << 16`).
 #[derive(Clone, Debug)]
 pub struct JfaScratch {
     coords: DoubleBuffer<u32>,
@@ -266,7 +265,7 @@ pub struct JfaScratch {
 }
 
 impl JfaScratch {
-    /// Temporários para imagens de `size` (até 65535 × 65535).
+    /// Temporaries for images of `size` (up to 65535 × 65535).
     pub fn new(assets: &mut GpuAssets, size: UVec2) -> Self {
         let size = size.max(UVec2::ONE);
         Self {
@@ -275,19 +274,19 @@ impl JfaScratch {
         }
     }
 
-    /// Tamanho das imagens.
+    /// Size of the images.
     pub fn size(&self) -> UVec2 {
         self.size
     }
 }
 
-/// Campo de distância 2D por jump flooding: `sdf_out` (storage `r32float`) recebe, em cada
-/// pixel, a distância euclidiana (em pixels, entre centros) até o pixel semente mais próximo.
-/// Sementes são os pixels de `seeds` com canal vermelho > 0,5.
+/// 2D distance field by jump flooding: `sdf_out` (storage `r32float`) receives, at each
+/// pixel, the Euclidean distance (in pixels, between centers) to the nearest seed pixel.
+/// Seeds are the pixels of `seeds` with red channel > 0.5.
 ///
-/// Passos de alcance `2^(k-1) .. 1` mais um passo extra de 1 (JFA+1); o erro em relação à
-/// força bruta é raro e pequeno (≤ 1 px nos testes). Sem nenhuma semente, a saída é
-/// [`Self::empty_distance`] (padrão `+∞`).
+/// Steps of range `2^(k-1) .. 1` plus one extra step of 1 (JFA+1); the error relative to
+/// brute force is rare and small (≤ 1 px in the tests). With no seeds at all, the output is
+/// [`Self::empty_distance`] (default `+∞`).
 ///
 /// ```no_run
 /// # use bevy::prelude::*;
@@ -308,7 +307,7 @@ pub struct JumpFlood {
 }
 
 impl JumpFlood {
-    /// Distâncias das sementes de `seeds` para `sdf_out` (os dois com o tamanho do `scratch`).
+    /// Distances to the seeds of `seeds` into `sdf_out` (both with the size of `scratch`).
     pub fn new(seeds: &GpuTexture, sdf_out: &GpuTexture, scratch: &JfaScratch) -> Self {
         Self {
             seeds: seeds.clone(),
@@ -318,7 +317,7 @@ impl JumpFlood {
         }
     }
 
-    /// Valor escrito quando a imagem não tem sementes (padrão `+∞`).
+    /// Value written when the image has no seeds (default `+∞`).
     pub fn empty_distance(mut self, d: f32) -> Self {
         self.empty = d;
         self

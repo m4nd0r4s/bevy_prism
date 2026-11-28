@@ -1,11 +1,11 @@
-//! Scan (soma de prefixos) de `u32`: [`ExclusiveSum`] e [`InclusiveSum`].
+//! Scan (prefix sum) of `u32`: [`ExclusiveSum`] and [`InclusiveSum`].
 //!
-//! Scan em três níveis de blocos de 1024 elementos (256 threads × 4): somas dos blocos, scan
-//! das somas (recursivo, até 2²⁸ elementos) e scan de cada bloco com o seu deslocamento. Seis
-//! dispatches, os tamanhos calculados na GPU. O scan de workgroup usa subgroups quando o device
-//! tem (`@if(SUBGROUPS)`), senão memória compartilhada.
+//! Three-level scan over blocks of 1024 elements (256 threads × 4): block sums, scan of the
+//! sums (recursive, up to 2²⁸ elements) and scan of each block with its offset. Six dispatches,
+//! with the sizes computed on the GPU. The workgroup scan uses subgroups when the device has
+//! them (`@if(SUBGROUPS)`), otherwise shared memory.
 //!
-//! A soma é módulo 2³² (como `u32::wrapping_add`).
+//! The sum is modulo 2³² (like `u32::wrapping_add`).
 
 use bevy::prelude::*;
 use prism_compute::{GpuAlgorithm, GpuCommands};
@@ -13,9 +13,9 @@ use prism_gpu::GpuBuffer;
 
 use crate::{BLOCK, SLOT_MAIN, record_scan, record_setup, register_core, use_subgroups};
 
-/// Scan exclusivo: `output[i] = input[0] + .. + input[i-1]` (`output[0] = 0`).
+/// Exclusive scan: `output[i] = input[0] + .. + input[i-1]` (`output[0] = 0`).
 ///
-/// `output` precisa de pelo menos `input.len()` elementos e tem de ser outro buffer.
+/// `output` needs at least `input.len()` elements and must be a different buffer.
 ///
 /// ```no_run
 /// # use bevy::prelude::*;
@@ -34,7 +34,7 @@ pub struct ExclusiveSum {
 }
 
 impl ExclusiveSum {
-    /// Scan exclusivo de `input` em `output`.
+    /// Exclusive scan of `input` into `output`.
     pub fn new(input: &GpuBuffer<u32>, output: &GpuBuffer<u32>) -> Self {
         Self {
             input: input.clone(),
@@ -43,7 +43,7 @@ impl ExclusiveSum {
         }
     }
 
-    /// Força (ou proíbe) o caminho com subgroups (padrão: `GpuCapabilities::subgroups`).
+    /// Forces (or forbids) the subgroups path (default: `GpuCapabilities::subgroups`).
     pub fn subgroups(mut self, on: bool) -> Self {
         self.subgroups = Some(on);
         self
@@ -60,7 +60,7 @@ impl GpuAlgorithm for ExclusiveSum {
     }
 }
 
-/// Scan inclusivo: `output[i] = input[0] + .. + input[i]`.
+/// Inclusive scan: `output[i] = input[0] + .. + input[i]`.
 ///
 /// ```no_run
 /// # use bevy::prelude::*;
@@ -79,7 +79,7 @@ pub struct InclusiveSum {
 }
 
 impl InclusiveSum {
-    /// Scan inclusivo de `input` em `output`.
+    /// Inclusive scan of `input` into `output`.
     pub fn new(input: &GpuBuffer<u32>, output: &GpuBuffer<u32>) -> Self {
         Self {
             input: input.clone(),
@@ -88,7 +88,7 @@ impl InclusiveSum {
         }
     }
 
-    /// Força (ou proíbe) o caminho com subgroups (padrão: `GpuCapabilities::subgroups`).
+    /// Forces (or forbids) the subgroups path (default: `GpuCapabilities::subgroups`).
     pub fn subgroups(mut self, on: bool) -> Self {
         self.subgroups = Some(on);
         self

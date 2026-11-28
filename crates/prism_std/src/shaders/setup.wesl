@@ -1,6 +1,6 @@
-// prism_std: calcula n, os blocos por nível e os argumentos indiretos de um "slot" da arena.
-// p.x = elementos por workgroup no nível 0; p.y = slot; p.z = modo (0: n = arrayLength(src);
-// 1: n = 256 * tiles do slot p.w, para o histograma de dígitos do radix sort).
+// prism_std: computes n, the blocks per level and the indirect arguments of an arena "slot".
+// p.x = elements per workgroup at level 0; p.y = slot; p.z = mode (0: n = arrayLength(src);
+// 1: n = 256 * tiles of slot p.w, for the radix sort digit histogram).
 import {{K}}::{src, info, args, p};
 import prism_std::common::{BLOCK, TILE, ceil_div};
 

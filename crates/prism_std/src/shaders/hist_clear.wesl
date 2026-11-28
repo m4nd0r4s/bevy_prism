@@ -1,4 +1,4 @@
-// prism_std: zera os bins do histograma.
+// prism_std: clears the histogram bins.
 import {{K}}::bins;
 
 @compute @workgroup_size(256)

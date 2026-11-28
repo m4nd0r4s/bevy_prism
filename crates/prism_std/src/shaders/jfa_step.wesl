@@ -1,4 +1,4 @@
-// prism_std: jump flooding, um passo de alcance p.x. p.y, p.z = largura, altura.
+// prism_std: jump flooding, one step of range p.x. p.y, p.z = width, height.
 import {{K}}::{coords_in, coords_out, p};
 
 fn dist2(a: vec2<i32>, c: u32) -> u32 {

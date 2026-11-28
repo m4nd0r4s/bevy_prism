@@ -1,6 +1,6 @@
-// prism_std: compactação — cada bloco refaz o scan dos flags, soma o deslocamento do bloco e
-// copia os elementos marcados (p.x palavras de 32 bits cada). A thread do último elemento
-// escreve a contagem. p.y = slot.
+// prism_std: compaction — each block redoes the scan of the flags, adds the block offset and
+// copies the marked elements (p.x 32-bit words each). The thread of the last element writes
+// the count. p.y = slot.
 import {{K}}::{flags, src, dst, count, sums, info, p};
 import prism_std::common::{BLOCK, ITEMS, wg_linear, wg_scan};
 

@@ -1,5 +1,5 @@
-// prism_std: jump flooding, fim — distância (em pixels) até a semente mais próxima, ou
-// p.x (sem sementes).
+// prism_std: jump flooding, final — distance (in pixels) to the nearest seed, or p.x (no
+// seeds).
 import {{K}}::{coords_in, coords_out, out, p};
 
 @compute @workgroup_size(8, 8)

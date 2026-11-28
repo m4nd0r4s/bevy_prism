@@ -1,7 +1,7 @@
-//! Os kernels internos do `prism_std`. Cada um tem o shader em `src/shaders/<arquivo>.wesl`
-//! (um modelo: `{{K}}` vira o módulo de bindings gerado do kernel e `{{ENTRY}}` os entry points
-//! com e sem subgroups), registrado no `EmbeddedAssetRegistry` como
-//! `embedded://prism_std/k/<kernel>.wesl` pelo [`register_kernel`].
+//! The internal kernels of `prism_std`. Each one has its shader in `src/shaders/<file>.wesl`
+//! (a template: `{{K}}` becomes the kernel's generated bindings module and `{{ENTRY}}` the entry
+//! points with and without subgroups), registered in the `EmbeddedAssetRegistry` as
+//! `embedded://prism_std/k/<kernel>.wesl` by [`register_kernel`].
 
 use std::path::{Path, PathBuf};
 
@@ -11,7 +11,7 @@ use bevy::shader::ShaderRef;
 use prism_compute::prelude::*;
 use prism_gpu::{GpuBuffer, GpuTexture};
 
-/// Entry points 1D (256 threads) com e sem subgroups; o corpo é `fn body(lid, wg, lane, sgs)`.
+/// 1D entry points (256 threads) with and without subgroups; body is `fn body(lid, wg, lane, sgs)`.
 const ENTRY_1D: &str = "\
 @if(SUBGROUPS)
 @compute @workgroup_size(256)
@@ -36,18 +36,18 @@ fn main(
 }
 ";
 
-/// Fonte do módulo `prism_std::common`.
+/// Source of the `prism_std::common` module.
 pub(crate) const COMMON_MODULE: &str = "prism_std::common";
 pub(crate) const COMMON_SOURCE: &str = include_str!("shaders/common.wesl");
 
-/// Gera o shader de `K` a partir do modelo e registra-o no caminho `embedded://` de
-/// `K::shader()`, depois registra o kernel.
+/// Generates `K`'s shader from the template and registers it at the `embedded://` path of
+/// `K::shader()`, then registers the kernel.
 pub(crate) fn register_kernel<K: Kernel>(app: &mut App, template: &str) {
     let source = template
         .replace("{{K}}", K::MODULE)
         .replace("{{ENTRY}}", ENTRY_1D);
     let ShaderRef::Path(path) = K::shader() else {
-        unreachable!("kernels do prism_std usam caminhos embedded://")
+        unreachable!("prism_std kernels use embedded:// paths")
     };
     let rel = path.path().to_path_buf();
     let world = app.world_mut();
@@ -60,7 +60,7 @@ pub(crate) fn register_kernel<K: Kernel>(app: &mut App, template: &str) {
     app.add_kernel::<K>();
 }
 
-/// Calcula `n`, os blocos e os argumentos indiretos de um slot (ver `setup.wesl`).
+/// Computes `n`, the blocks and the indirect arguments of a slot (see `setup.wesl`).
 #[derive(Kernel, Clone)]
 #[kernel(shader = "embedded://prism_std/k/std_setup.wesl")]
 pub(crate) struct StdSetup {
@@ -74,7 +74,7 @@ pub(crate) struct StdSetup {
     pub p: UVec4,
 }
 
-/// Fase "reduce" do scan (`scan_reduce.wesl`).
+/// The scan's "reduce" phase (`scan_reduce.wesl`).
 #[derive(Kernel, Clone)]
 #[kernel(shader = "embedded://prism_std/k/std_scan_reduce.wesl")]
 pub(crate) struct StdScanReduce {
@@ -92,7 +92,7 @@ pub(crate) struct StdScanReduce {
     pub subgroups: bool,
 }
 
-/// Scan por bloco + deslocamento (`scan_block.wesl`).
+/// Per-block scan + offset (`scan_block.wesl`).
 #[derive(Kernel, Clone)]
 #[kernel(shader = "embedded://prism_std/k/std_scan_block.wesl")]
 pub(crate) struct StdScanBlock {
@@ -112,7 +112,7 @@ pub(crate) struct StdScanBlock {
     pub subgroups: bool,
 }
 
-/// Redução (`reduce.wesl`).
+/// Reduction (`reduce.wesl`).
 #[derive(Kernel, Clone)]
 #[kernel(shader = "embedded://prism_std/k/std_reduce.wesl")]
 pub(crate) struct StdReduce {
@@ -134,7 +134,7 @@ pub(crate) struct StdReduce {
     pub subgroups: bool,
 }
 
-/// Espalhamento da compactação (`compact_scatter.wesl`).
+/// Compaction scatter (`compact_scatter.wesl`).
 #[derive(Kernel, Clone)]
 #[kernel(shader = "embedded://prism_std/k/std_compact_scatter.wesl")]
 pub(crate) struct StdCompactScatter {
@@ -156,7 +156,7 @@ pub(crate) struct StdCompactScatter {
     pub subgroups: bool,
 }
 
-/// Argumentos indiretos a partir de uma contagem (`args_from_count.wesl`).
+/// Indirect arguments from a count (`args_from_count.wesl`).
 #[derive(Kernel, Clone)]
 #[kernel(shader = "embedded://prism_std/k/std_args_from_count.wesl")]
 pub(crate) struct StdArgsFromCount {
@@ -168,7 +168,7 @@ pub(crate) struct StdArgsFromCount {
     pub p: UVec4,
 }
 
-/// Zera os bins (`hist_clear.wesl`).
+/// Clears the bins (`hist_clear.wesl`).
 #[derive(Kernel, Clone)]
 #[kernel(shader = "embedded://prism_std/k/std_hist_clear.wesl")]
 pub(crate) struct StdHistClear {
@@ -176,7 +176,7 @@ pub(crate) struct StdHistClear {
     pub bins: GpuBuffer<u32>,
 }
 
-/// Histograma (`histogram.wesl`).
+/// Histogram (`histogram.wesl`).
 #[derive(Kernel, Clone)]
 #[kernel(shader = "embedded://prism_std/k/std_histogram.wesl")]
 pub(crate) struct StdHistogram {
@@ -190,7 +190,7 @@ pub(crate) struct StdHistogram {
     pub p: UVec4,
 }
 
-/// Contagem de dígitos do radix sort (`sort_count.wesl`).
+/// Radix sort digit count (`sort_count.wesl`).
 #[derive(Kernel, Clone)]
 #[kernel(shader = "embedded://prism_std/k/std_sort_count.wesl")]
 pub(crate) struct StdSortCount {
@@ -204,7 +204,7 @@ pub(crate) struct StdSortCount {
     pub p: UVec4,
 }
 
-/// Espalhamento estável do radix sort (`sort_scatter.wesl`).
+/// Radix sort stable scatter (`sort_scatter.wesl`).
 #[derive(Kernel, Clone)]
 #[kernel(shader = "embedded://prism_std/k/std_sort_scatter.wesl")]
 pub(crate) struct StdSortScatter {
@@ -228,10 +228,10 @@ pub(crate) struct StdSortScatter {
     pub subgroups: bool,
 }
 
-/// Kernels de imagem por formato de storage texture (o formato faz parte do módulo gerado).
+/// Image kernels per storage texture format (the format is part of the generated module).
 macro_rules! image_kernels {
     ($blur:ident, $down:ident, $fmt:literal, $blur_path:literal, $down_path:literal) => {
-        /// Um passe do blur gaussiano (`blur.wesl`).
+        /// One Gaussian blur pass (`blur.wesl`).
         #[derive(Kernel, Clone)]
         #[kernel(shader = $blur_path)]
         pub(crate) struct $blur {
@@ -243,7 +243,7 @@ macro_rules! image_kernels {
             pub p: Vec4,
         }
 
-        /// Um nível de mip (`downsample.wesl`).
+        /// One mip level (`downsample.wesl`).
         #[derive(Kernel, Clone)]
         #[kernel(shader = $down_path)]
         pub(crate) struct $down {
@@ -277,7 +277,7 @@ image_kernels!(
     "embedded://prism_std/k/std_down_rgba32f.wesl"
 );
 
-/// Jump flooding: sementes → coordenadas (`jfa_init.wesl`).
+/// Jump flooding: seeds → coordinates (`jfa_init.wesl`).
 #[derive(Kernel, Clone)]
 #[kernel(shader = "embedded://prism_std/k/std_jfa_init.wesl")]
 pub(crate) struct StdJfaInit {
@@ -287,7 +287,7 @@ pub(crate) struct StdJfaInit {
     pub coords: DoubleBuffer<u32>,
 }
 
-/// Jump flooding: um passo (`jfa_step.wesl`).
+/// Jump flooding: one step (`jfa_step.wesl`).
 #[derive(Kernel, Clone)]
 #[kernel(shader = "embedded://prism_std/k/std_jfa_step.wesl")]
 pub(crate) struct StdJfaStep {
@@ -297,7 +297,7 @@ pub(crate) struct StdJfaStep {
     pub p: UVec4,
 }
 
-/// Jump flooding: coordenadas → distância (`jfa_final.wesl`).
+/// Jump flooding: coordinates → distance (`jfa_final.wesl`).
 #[derive(Kernel, Clone)]
 #[kernel(shader = "embedded://prism_std/k/std_jfa_final.wesl")]
 pub(crate) struct StdJfaFinal {
@@ -309,7 +309,7 @@ pub(crate) struct StdJfaFinal {
     pub p: Vec4,
 }
 
-/// Registra todos os kernels (idempotente).
+/// Registers every kernel (idempotent).
 pub(crate) fn register_all(app: &mut App) {
     macro_rules! reg {
         ($($k:ty => $f:literal),* $(,)?) => {

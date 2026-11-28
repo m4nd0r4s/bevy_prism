@@ -1,6 +1,6 @@
-// prism_std: soma de cada bloco de 1024 elementos (fase "reduce" do scan).
-// p.x = nível (0: lê src, escreve sums[bloco]; 1: lê sums, escreve sums[SUMS_L1 + bloco]);
-// p.y = slot; p.z = 1 para usar (src[i] != 0) como valor (compactação).
+// prism_std: sum of each 1024-element block (the scan's "reduce" phase).
+// p.x = level (0: reads src, writes sums[block]; 1: reads sums, writes sums[SUMS_L1 + block]);
+// p.y = slot; p.z = 1 to use (src[i] != 0) as the value (compaction).
 import {{K}}::{src, dst, sums, info, p};
 import prism_std::common::{BLOCK, ITEMS, SUMS_L1, wg_linear, wg_scan};
 

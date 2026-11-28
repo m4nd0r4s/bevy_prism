@@ -1,8 +1,8 @@
-//! Testes de GPU do `prism_std` contra referências na CPU (leva 3 da Fase 2): scan, reduce,
-//! radix sort, compact, `ArgsFromCount`, histograma, blur, mips e jump flooding.
+//! GPU tests of `prism_std` against CPU references (Phase 2, wave 3): scan, reduce, radix
+//! sort, compact, `ArgsFromCount`, histogram, blur, mips and jump flooding.
 //!
-//! Cada algoritmo roda com e sem subgroups (quando o device tem). Sem adapter de GPU (ou com
-//! `PRISM_SKIP_GPU=1`) cada teste imprime `SKIP` e passa.
+//! Each algorithm runs with and without subgroups (when the device has them). Without a GPU
+//! adapter (or with `PRISM_SKIP_GPU=1`) each test prints `SKIP` and passes.
 //!
 //!   cargo test -p prism_std --test std_algorithms -- --nocapture
 
@@ -18,7 +18,7 @@ use prism_test::{GpuTestContext, prism_test};
 
 const SIZES: [usize; 6] = [1, 31, 256, 1000, 65537, 1_000_000];
 
-// --- utilitários -------------------------------------------------------------------------
+// --- utilities ---------------------------------------------------------------------------
 
 struct Rng(u64);
 
@@ -35,7 +35,7 @@ impl Rng {
     }
 }
 
-/// Liga o plugin e roda um frame (para `GpuCapabilities`).
+/// Adds the plugin and runs a frame (for `GpuCapabilities`).
 fn setup(gpu: &mut GpuTestContext) {
     gpu.app().add_plugins(PrismStdPlugin);
     gpu.add_kernel::<TexFromBuf>()
@@ -45,7 +45,7 @@ fn setup(gpu: &mut GpuTestContext) {
     gpu.update();
 }
 
-/// Caminhos a testar: sem subgroups e, se o device tiver, com.
+/// Paths to test: without subgroups and, if the device has them, with.
 fn modes(gpu: &GpuTestContext) -> Vec<bool> {
     let sg = gpu
         .world()
@@ -54,14 +54,14 @@ fn modes(gpu: &GpuTestContext) -> Vec<bool> {
     if sg { vec![false, true] } else { vec![false] }
 }
 
-/// Grava o algoritmo e roda frames até a fila de comandos esvaziar (planejado = executado
-/// neste frame, sem pipelined rendering).
+/// Records the algorithm and runs frames until the command queue is empty (planned = executed
+/// in this frame, no pipelined rendering).
 fn run<A: GpuAlgorithm>(gpu: &mut GpuTestContext, algo: A) {
     let w = gpu.world_mut();
     let mut st = SystemState::<GpuCommands>::new(w);
     st.get_mut(w).expect("GpuCommands").run(algo);
     st.apply(w);
-    gpu.update_until("o algoritmo", 600, |w| {
+    gpu.update_until("the algorithm", 600, |w| {
         w.resource::<GpuCommandQueue>().is_empty()
     });
 }
@@ -78,7 +78,7 @@ fn scan_matches_cpu(gpu: &mut GpuTestContext) {
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
     for sg in modes(gpu) {
         for n in SIZES {
-            // Valores grandes: a soma dá a volta em 2³² (wrapping).
+            // Large values: the sum wraps around at 2³² (wrapping).
             let modulo = if n > 1000 { 1 << 20 } else { 100 };
             let data = rng.vec(n, modulo);
             let input = gpu.buffer(data.clone());
@@ -102,7 +102,7 @@ fn scan_matches_cpu(gpu: &mut GpuTestContext) {
             run(gpu, InclusiveSum::new(&input, &out).subgroups(sg));
             assert_eq!(gpu.read(&out), incl, "InclusiveSum n={n} {}", tag(sg));
         }
-        println!("PASS scan exclusivo/inclusivo ({}) n = {SIZES:?}", tag(sg));
+        println!("PASS exclusive/inclusive scan ({}) n = {SIZES:?}", tag(sg));
     }
 }
 
@@ -142,7 +142,7 @@ fn reduce_matches_cpu(gpu: &mut GpuTestContext) {
             let fmx = fdata.iter().copied().fold(f32::NEG_INFINITY, f32::max);
             run(gpu, Sum::new(&finput, &fout).subgroups(sg));
             let got = gpu.read(&fout)[0] as f64;
-            // Erro relativo à soma dos módulos (cancelamento).
+            // Error relative to the sum of absolute values (cancellation).
             assert!(
                 (got - fsum).abs() <= 1e-5 * fabs.max(1.0),
                 "Sum<f32> n={n}: {got} vs {fsum}"
@@ -159,7 +159,7 @@ fn reduce_matches_cpu(gpu: &mut GpuTestContext) {
             );
         }
         println!(
-            "PASS reduce Sum/Min/Max/MinMax u32 e f32 ({}) n = {SIZES:?}",
+            "PASS reduce Sum/Min/Max/MinMax u32 and f32 ({}) n = {SIZES:?}",
             tag(sg)
         );
     }
@@ -182,16 +182,16 @@ fn check_sort(
         RadixSort::new(&kbuf, scratch).values(&vbuf).subgroups(sg),
     );
     let mut want: Vec<(u32, u32)> = keys.iter().copied().zip(0..n as u32).collect();
-    want.sort_by_key(|(k, _)| *k); // estável
+    want.sort_by_key(|(k, _)| *k); // stable
     let got_k = gpu.read(&kbuf);
     let got_v = gpu.read(&vbuf);
     let want_k: Vec<u32> = want.iter().map(|p| p.0).collect();
     let want_v: Vec<u32> = want.iter().map(|p| p.1).collect();
-    assert_eq!(got_k, want_k, "RadixSort chaves {what} n={n} {}", tag(sg));
+    assert_eq!(got_k, want_k, "RadixSort keys {what} n={n} {}", tag(sg));
     assert_eq!(
         got_v,
         want_v,
-        "RadixSort valores (estável) {what} n={n} {}",
+        "RadixSort values (stable) {what} n={n} {}",
         tag(sg)
     );
 }
@@ -203,25 +203,19 @@ fn radix_sort_matches_cpu(gpu: &mut GpuTestContext) {
     let scratch = gpu.assets(|a| SortScratch::new(a, 1_000_000, true));
     for sg in modes(gpu) {
         for n in SIZES {
-            check_sort(gpu, rng.vec(n, u32::MAX), sg, "aleatórias", &scratch);
+            check_sort(gpu, rng.vec(n, u32::MAX), sg, "random", &scratch);
         }
         let n = 100_000;
-        check_sort(gpu, rng.vec(n, 16), sg, "duplicadas (16 valores)", &scratch);
-        check_sort(gpu, vec![0xabcd_1234; n], sg, "todas iguais", &scratch);
-        check_sort(
-            gpu,
-            (0..n as u32).rev().collect(),
-            sg,
-            "invertidas",
-            &scratch,
-        );
-        check_sort(gpu, (0..n as u32).collect(), sg, "já ordenadas", &scratch);
+        check_sort(gpu, rng.vec(n, 16), sg, "duplicates (16 values)", &scratch);
+        check_sort(gpu, vec![0xabcd_1234; n], sg, "all equal", &scratch);
+        check_sort(gpu, (0..n as u32).rev().collect(), sg, "reversed", &scratch);
+        check_sort(gpu, (0..n as u32).collect(), sg, "already sorted", &scratch);
         println!(
-            "PASS RadixSort chave-valor estável ({}) n = {SIZES:?} + duplicadas/iguais/invertidas/ordenadas",
+            "PASS RadixSort stable key-value ({}) n = {SIZES:?} + duplicates/equal/reversed/sorted",
             tag(sg)
         );
     }
-    // Só chaves.
+    // Keys only.
     let keys = rng.vec(70_000, u32::MAX);
     let kbuf = gpu.buffer(keys.clone());
     let only = gpu.assets(|a| SortScratch::new(a, 70_000, false));
@@ -229,7 +223,7 @@ fn radix_sort_matches_cpu(gpu: &mut GpuTestContext) {
     let mut want = keys;
     want.sort_unstable();
     assert_eq!(gpu.read(&kbuf), want);
-    println!("PASS RadixSort só chaves (n = 70000)");
+    println!("PASS RadixSort keys only (n = 70000)");
 }
 
 // --- compact + ArgsFromCount ---------------------------------------------------------------
@@ -268,7 +262,7 @@ fn compact_matches_cpu(gpu: &mut GpuTestContext) {
         }
         println!("PASS Compact<u32> ({}) n = {SIZES:?}", tag(sg));
     }
-    // Elementos de 16 bytes.
+    // 16-byte elements.
     let n = 5000;
     let src: Vec<Vec4> = (0..n)
         .map(|i| Vec4::new(i as f32, 1.0, 2.0, -(i as f32)))
@@ -287,9 +281,9 @@ fn compact_matches_cpu(gpu: &mut GpuTestContext) {
         .collect();
     assert_eq!(gpu.read(&count)[0] as usize, want.len());
     assert_eq!(&gpu.read(&dbuf)[..want.len()], &want[..]);
-    println!("PASS Compact<Vec4> (n = {n}, {} mantidos)", want.len());
+    println!("PASS Compact<Vec4> (n = {n}, {} kept)", want.len());
 
-    // ArgsFromCount (com dobra acima de 65535 workgroups).
+    // ArgsFromCount (with folding above 65535 workgroups).
     for (c, want) in [
         (0u32, [0u32, 1, 1]),
         (1, [1, 1, 1]),
@@ -303,7 +297,7 @@ fn compact_matches_cpu(gpu: &mut GpuTestContext) {
         let a = gpu.read(&args)[0];
         assert_eq!([a.x, a.y, a.z], want, "ArgsFromCount({c})");
     }
-    println!("PASS ArgsFromCount (0, 1, 1000, 64×65535, 64×65536 → dobra em Y)");
+    println!("PASS ArgsFromCount (0, 1, 1000, 64×65535, 64×65536 → folded into Y)");
 }
 
 // --- histogram ---------------------------------------------------------------------------
@@ -339,10 +333,10 @@ fn histogram_matches_cpu(gpu: &mut GpuTestContext) {
         want[(*v >> 24) as usize] += 1;
     }
     assert_eq!(gpu.read(&bins), want);
-    println!("PASS Histogram (256 bins locais, 10000 globais, accumulate, shift) n = {SIZES:?}");
+    println!("PASS Histogram (256 local bins, 10000 global, accumulate, shift) n = {SIZES:?}");
 }
 
-// --- imagens -----------------------------------------------------------------------------
+// --- images ------------------------------------------------------------------------------
 
 #[derive(Kernel, Clone)]
 #[kernel(shader = "shaders/tex_from_buf.wesl")]
@@ -437,8 +431,8 @@ fn cpu_blur(img: &[Vec4], size: UVec2, sigma: f32) -> Vec<Vec4> {
     pass(&hpass, IVec2::Y)
 }
 
-/// Valores exatos em f16 e em unorm8 (k / 255 não é exato em f16; k / 256 é, e o arredondamento
-/// do unorm8 é tolerado).
+/// Values exact in f16 and in unorm8 (k / 255 is not exact in f16; k / 256 is, and the unorm8
+/// rounding is tolerated).
 fn test_image(rng: &mut Rng, size: UVec2) -> Vec<Vec4> {
     (0..size.x * size.y)
         .map(|_| {
@@ -475,9 +469,9 @@ fn gaussian_blur_matches_cpu(gpu: &mut GpuTestContext) {
         let got = download(gpu, tex.front(), size);
         let want = cpu_blur(&img, size, sigma);
         let err = max_err(&got, &want);
-        assert!(err < 2e-3, "blur {size} σ={sigma}: erro máx. {err}");
+        assert!(err < 2e-3, "blur {size} σ={sigma}: max error {err}");
         println!(
-            "PASS GaussianBlur rgba16float {}×{} σ={sigma}: erro máx. {err:.2e}",
+            "PASS GaussianBlur rgba16float {}×{} σ={sigma}: max error {err:.2e}",
             size.x, size.y
         );
     }
@@ -492,8 +486,8 @@ fn gaussian_blur_matches_cpu(gpu: &mut GpuTestContext) {
     );
     let got = download(gpu, tex.front(), size);
     let err = max_err(&got, &cpu_blur(&img, size, 1.5));
-    assert!(err < 3.0 / 255.0, "blur rgba8: erro máx. {err}");
-    println!("PASS GaussianBlur rgba8unorm 40×30 σ=1.5: erro máx. {err:.2e}");
+    assert!(err < 3.0 / 255.0, "blur rgba8: max error {err}");
+    println!("PASS GaussianBlur rgba8unorm 40×30 σ=1.5: max error {err:.2e}");
 }
 
 #[prism_test]
@@ -506,7 +500,8 @@ fn generate_mips_average(gpu: &mut GpuTestContext) {
         upload(gpu, &base, img.clone(), false);
         let chain = gpu.assets(|a| MipChain::new(a, &base, size, StdImageFormat::Rgba16Float, 0));
         run(gpu, GenerateMips::new(&chain));
-        // Referência: média 2×2 do nível anterior lido da GPU (cada nível arredonda para f16).
+        // Reference: 2×2 average of the previous level read back from the GPU (each level rounds
+        // to f16).
         let mut prev = download(gpu, chain.level(0), size);
         let mut worst = 0.0f32;
         for i in 1..chain.len() {
@@ -524,15 +519,15 @@ fn generate_mips_average(gpu: &mut GpuTestContext) {
                 .collect();
             let err = max_err(&got, &want);
             worst = worst.max(err);
-            assert!(err < 1e-3, "mip {i} de {size}: erro {err}");
+            assert!(err < 1e-3, "mip {i} of {size}: error {err}");
             prev = got;
         }
         assert_eq!(chain.size(chain.len() - 1), UVec2::ONE);
-        // O nível 1×1 é ≈ a média da imagem.
+        // The 1×1 level is ≈ the image mean.
         let mean = img.iter().copied().sum::<Vec4>() / img.len() as f32;
         let top = prev[0];
         println!(
-            "PASS GenerateMips {}×{}: {} níveis, erro máx. {worst:.1e}; 1×1 = {top:.4} (média {mean:.4})",
+            "PASS GenerateMips {}×{}: {} levels, max error {worst:.1e}; 1×1 = {top:.4} (mean {mean:.4})",
             size.x,
             size.y,
             chain.len()
@@ -583,17 +578,17 @@ fn jump_flood_matches_brute_force(gpu: &mut GpuTestContext) {
                 exact += usize::from(e < 1e-4);
             }
         }
-        assert!(worst <= 1.0, "JFA {size}: erro máx. {worst} px");
+        assert!(worst <= 1.0, "JFA {size}: max error {worst} px");
         println!(
-            "PASS JumpFlood {w}×{h}, {nseeds} sementes: erro máx. {worst:.3} px, {:.1}% exatos",
+            "PASS JumpFlood {w}×{h}, {nseeds} seeds: max error {worst:.3} px, {:.1}% exact",
             100.0 * exact as f32 / (w * h) as f32
         );
     }
 }
 
-// --- vários algoritmos no mesmo frame ---------------------------------------------------------
+// --- several algorithms in the same frame ----------------------------------------------------
 
-/// Sistema que grava uma cadeia de algoritmos no mesmo frame (todos usam a arena interna).
+/// System that records a chain of algorithms in the same frame (all use the internal arena).
 #[derive(Resource, Clone)]
 struct Chain {
     data: GpuBuffer<u32>,
@@ -636,11 +631,11 @@ fn chained_algorithms_in_one_frame(gpu: &mut GpuTestContext) {
         total: gpu.buffer(vec![0u32]),
         go: true,
     };
-    // `kept` é ordenado só nos `count` primeiros elementos: o RadixSort ordena o buffer
-    // inteiro, então os zeros finais vão para o começo.
+    // `kept` is sorted only in its first `count` elements: RadixSort sorts the whole buffer,
+    // so the trailing zeros move to the start.
     gpu.world_mut().insert_resource(c.clone());
     gpu.app().add_systems(Update, record_chain);
-    gpu.update_until("a cadeia", 600, |w| {
+    gpu.update_until("the chain", 600, |w| {
         !w.resource::<Chain>().go && w.resource::<GpuCommandQueue>().is_empty()
     });
     let mut evens: Vec<u32> = data.iter().copied().filter(|v| v % 2 == 0).collect();
@@ -668,5 +663,7 @@ fn chained_algorithms_in_one_frame(gpu: &mut GpuTestContext) {
         gpu.read(&c.total)[0],
         data.iter().fold(0u32, |a, b| a.wrapping_add(*b))
     );
-    println!("PASS Compact → RadixSort → Histogram → ExclusiveSum → Sum no mesmo frame (n = {n})");
+    println!(
+        "PASS Compact → RadixSort → Histogram → ExclusiveSum → Sum in the same frame (n = {n})"
+    );
 }

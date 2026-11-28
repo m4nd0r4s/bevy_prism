@@ -1,5 +1,5 @@
-// prism_std: radix sort, contagem — histograma do dígito (8 bits a partir de p.x) de cada tile
-// de TILE chaves, gravado em hist[dígito * tiles + tile]. p.y = slot das chaves.
+// prism_std: radix sort, count — histogram of the digit (8 bits starting at p.x) of each tile
+// of TILE keys, written to hist[digit * tiles + tile]. p.y = keys slot.
 import {{K}}::{keys, hist, info, p};
 import prism_std::common::{TILE, WG, wg_linear};
 

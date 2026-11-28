@@ -1,15 +1,15 @@
-//! Radix sort LSD estável de chaves `u32`, opcionalmente com valores: [`RadixSort`].
+//! Stable LSD radix sort of `u32` keys, optionally with values: [`RadixSort`].
 //!
-//! Quatro passes de 8 bits. Em cada passe: histograma do dígito por tile de 4096 chaves
-//! (`hist[dígito * tiles + tile]`), scan exclusivo desse histograma (o mesmo scan do
-//! [`scan`](crate::scan)) e um espalhamento estável — cada tile ordena pedaços de 256 chaves
-//! pelo dígito na memória compartilhada (splits de 1 bit com o scan de workgroup) e grava cada
-//! chave no deslocamento global do seu dígito. As chaves vão e voltam entre o buffer do usuário
-//! e o [`SortScratch`]; depois de 4 passes o resultado está no buffer original.
+//! Four 8-bit passes. In each pass: a histogram of the digit per tile of 4096 keys
+//! (`hist[digit * tiles + tile]`), an exclusive scan of that histogram (the same scan as
+//! [`scan`](crate::scan)) and a stable scatter — each tile sorts chunks of 256 keys by digit
+//! in shared memory (1-bit splits with the workgroup scan) and writes each key to its digit's
+//! global offset. The keys go back and forth between the user's buffer and the
+//! [`SortScratch`]; after 4 passes the result is in the original buffer.
 //!
-//! Desempenho (M4 Pro): ≈ 1 Gchave/s em 16M (`docs/perf/prism_std.md`). TODO: os splits de 1 bit
-//! do espalhamento são o gargalo; um multisplit por subgroup (ballot, estilo Onesweep) deve
-//! render 3–5×.
+//! Performance (M4 Pro): ≈ 1 Gkey/s at 16M (`docs/perf/prism_std.md`). TODO: the scatter's 1-bit
+//! splits are the bottleneck; a per-subgroup multisplit (ballot, Onesweep style) should yield
+//! 3–5×.
 
 use bevy::prelude::*;
 use prism_compute::{GpuAlgorithm, GpuCommands};
@@ -21,10 +21,9 @@ use crate::{
     record_scan, record_setup, register_core, use_subgroups,
 };
 
-/// Temporários do [`RadixSort`] para até `capacity` chaves: cópia das chaves (e dos valores) e
-/// dois histogramas de `256 × ceil(capacity / 4096)` contadores. Crie uma vez e reaproveite
-/// (≈ `4 × capacity` bytes por buffer de chaves/valores, mais `≈ capacity / 8` bytes de
-/// histograma).
+/// Temporaries of [`RadixSort`] for up to `capacity` keys: a copy of the keys (and of the
+/// values) and two histograms of `256 × ceil(capacity / 4096)` counters. Create once and reuse
+/// (≈ `4 × capacity` bytes per key/value buffer, plus `≈ capacity / 8` bytes of histogram).
 ///
 /// ```no_run
 /// # use bevy::prelude::*;
@@ -44,7 +43,7 @@ pub struct SortScratch {
 }
 
 impl SortScratch {
-    /// Temporários para até `capacity` chaves (`with_values`: também para os valores).
+    /// Temporaries for up to `capacity` keys (`with_values`: also for the values).
     pub fn new(assets: &mut GpuAssets, capacity: u64, with_values: bool) -> Self {
         let capacity = capacity.max(1);
         let hist_len = 256 * capacity.div_ceil(u64::from(TILE));
@@ -57,20 +56,21 @@ impl SortScratch {
         }
     }
 
-    /// Número máximo de chaves.
+    /// Maximum number of keys.
     pub fn capacity(&self) -> u64 {
         self.capacity
     }
 
-    /// Tem espaço para valores.
+    /// Has room for values.
     pub fn has_values(&self) -> bool {
         self.values.is_some()
     }
 }
 
-/// Ordena `keys` (crescente, estável) no lugar; com [`Self::values`], leva junto os valores.
+/// Sorts `keys` (ascending, stable) in place; with [`Self::values`], the values come along.
 ///
-/// `keys` (e `values`) têm de caber no [`SortScratch`] (o comprimento é o do buffer `keys`).
+/// `keys` (and `values`) must fit in the [`SortScratch`] (the length is that of the `keys`
+/// buffer).
 ///
 /// ```no_run
 /// # use bevy::prelude::*;
@@ -91,7 +91,7 @@ pub struct RadixSort {
 }
 
 impl RadixSort {
-    /// Ordena `keys` usando os temporários de `scratch`.
+    /// Sorts `keys` using the temporaries in `scratch`.
     pub fn new(keys: &GpuBuffer<u32>, scratch: &SortScratch) -> Self {
         Self {
             keys: keys.clone(),
@@ -101,23 +101,22 @@ impl RadixSort {
         }
     }
 
-    /// Valores (qualquer `GpuType` de 4 bytes: `u32`, `f32`, `i32`, ..) reordenados junto com
-    /// as chaves.
+    /// Values (any 4-byte `GpuType`: `u32`, `f32`, `i32`, ..) reordered along with the keys.
     ///
     /// # Panics
     ///
-    /// Se `T` não tiver 4 bytes ou se o `SortScratch` foi criado sem valores.
+    /// If `T` is not 4 bytes or if the `SortScratch` was created without values.
     pub fn values<T: GpuType>(mut self, values: &GpuBuffer<T>) -> Self {
-        assert_eq!(T::SIZE, 4, "RadixSort::values: o valor tem de ter 4 bytes");
+        assert_eq!(T::SIZE, 4, "RadixSort::values: the value must be 4 bytes");
         assert!(
             self.scratch.has_values(),
-            "RadixSort::values: crie o SortScratch com with_values = true"
+            "RadixSort::values: create the SortScratch with with_values = true"
         );
         self.values = Some(as_u32(values));
         self
     }
 
-    /// Força (ou proíbe) o caminho com subgroups.
+    /// Forces (or forbids) the subgroups path.
     pub fn subgroups(mut self, on: bool) -> Self {
         self.subgroups = Some(on);
         self

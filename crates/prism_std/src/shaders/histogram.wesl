@@ -1,6 +1,7 @@
-// prism_std: histograma (bin = data[i] >> p.x; valores com bin >= número de bins são
-// ignorados). Até 4096 bins o workgroup acumula em memória compartilhada (atômicos locais) e
-// soma no global no fim; acima disso, atômicos globais. p.y = slot (TILE elementos por bloco).
+// prism_std: histogram (bin = data[i] >> p.x; values with bin >= number of bins are
+// ignored). Up to 4096 bins the workgroup accumulates in shared memory (local atomics) and
+// adds into the global buffer at the end; above that, global atomics. p.y = slot (TILE
+// elements per block).
 import {{K}}::{data, bins, info, p};
 import prism_std::common::{TILE, WG, wg_linear};
 

@@ -1,10 +1,10 @@
-//! Reduções de `u32` e `f32`: [`Sum`], [`Min`], [`Max`] e [`MinMax`]. O resultado vai para um
-//! buffer de 1 elemento (`out[0]`; no [`MinMax`], um `UVec2`/`Vec2` com `(mínimo, máximo)`).
+//! Reductions of `u32` and `f32`: [`Sum`], [`Min`], [`Max`] and [`MinMax`]. The result goes to a
+//! 1-element buffer (`out[0]`; for [`MinMax`], a `UVec2`/`Vec2` with `(min, max)`).
 //!
-//! Três níveis de blocos de 1024 elementos (como o [`scan`](crate::scan)); a redução de
-//! workgroup usa `subgroupShuffleXor` quando há subgroups, senão uma árvore em memória
-//! compartilhada. A soma de `u32` é módulo 2³²; a de `f32` segue a ordem da árvore (difere da
-//! soma sequencial da CPU pelo arredondamento).
+//! Three levels of 1024-element blocks (like [`scan`](crate::scan)); the workgroup reduction
+//! uses `subgroupShuffleXor` when subgroups are available, otherwise a tree in shared memory.
+//! The `u32` sum is modulo 2³²; the `f32` sum follows the tree order (it differs from the
+//! CPU's sequential sum by rounding).
 
 use std::marker::PhantomData;
 
@@ -24,11 +24,11 @@ mod sealed {
     impl Sealed for f32 {}
 }
 
-/// Tipos aceitos pelas reduções: `u32` e `f32`.
+/// Types accepted by the reductions: `u32` and `f32`.
 pub trait ReduceElement: GpuType + sealed::Sealed {
-    /// `true` para `f32`.
+    /// `true` for `f32`.
     const FLOAT: bool;
-    /// Par `(mínimo, máximo)` do [`MinMax`]: `UVec2` ou `Vec2`.
+    /// The `(min, max)` pair of [`MinMax`]: `UVec2` or `Vec2`.
     type Pair: GpuType;
 }
 
@@ -116,12 +116,12 @@ macro_rules! scalar_reduction {
         }
 
         impl<T: ReduceElement> $name<T> {
-            /// Reduz `input` em `out[0]` (`out` com pelo menos 1 elemento).
+            /// Reduces `input` into `out[0]` (`out` with at least 1 element).
             pub fn new(input: &GpuBuffer<T>, out: &GpuBuffer<T>) -> Self {
                 Self { input: input.clone(), out: out.clone(), subgroups: None }
             }
 
-            /// Força (ou proíbe) o caminho com subgroups.
+            /// Forces (or forbids) the subgroups path.
             pub fn subgroups(mut self, on: bool) -> Self {
                 self.subgroups = Some(on);
                 self
@@ -141,25 +141,25 @@ macro_rules! scalar_reduction {
 }
 
 scalar_reduction!(
-    /// Soma de todos os elementos.
+    /// Sum of all elements.
     Sum,
     Op::Sum,
     "Sum"
 );
 scalar_reduction!(
-    /// Menor elemento (`u32::MAX`/`+∞` para um buffer vazio de valores válidos).
+    /// Smallest element (`u32::MAX`/`+∞` for a buffer with no valid values).
     Min,
     Op::Min,
     "Min"
 );
 scalar_reduction!(
-    /// Maior elemento.
+    /// Largest element.
     Max,
     Op::Max,
     "Max"
 );
 
-/// Mínimo e máximo numa passada: `out[0] = (mínimo, máximo)` (`UVec2` para `u32`, `Vec2` para
+/// Min and max in a single pass: `out[0] = (min, max)` (`UVec2` for `u32`, `Vec2` for
 /// `f32`).
 ///
 /// ```no_run
@@ -180,7 +180,7 @@ pub struct MinMax<T: ReduceElement> {
 }
 
 impl<T: ReduceElement> MinMax<T> {
-    /// Mínimo e máximo de `input` em `out[0]`.
+    /// Min and max of `input` into `out[0]`.
     pub fn new(input: &GpuBuffer<T>, out: &GpuBuffer<T::Pair>) -> Self {
         Self {
             input: input.clone(),
@@ -190,7 +190,7 @@ impl<T: ReduceElement> MinMax<T> {
         }
     }
 
-    /// Força (ou proíbe) o caminho com subgroups.
+    /// Forces (or forbids) the subgroups path.
     pub fn subgroups(mut self, on: bool) -> Self {
         self.subgroups = Some(on);
         self

@@ -1,5 +1,5 @@
-// prism_std: argumentos de dispatch indireto a partir de uma contagem na GPU.
-// args[p.z..p.z+3] = (ceil(count[p.y] / p.x) dobrado em Y se passar de 65535, y, 1).
+// prism_std: indirect dispatch arguments from a count on the GPU.
+// args[p.z..p.z+3] = (ceil(count[p.y] / p.x) folded into Y if it exceeds 65535, y, 1).
 import {{K}}::{count, args, p};
 import prism_std::common::ceil_div;
 

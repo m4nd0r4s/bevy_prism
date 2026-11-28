@@ -1,9 +1,9 @@
-//! Algoritmos de GPU prontos (proposta §11): scan, reduce, radix sort, compactação, argumentos
-//! indiretos, histograma e operações de imagem (blur gaussiano, mips, jump flooding).
+//! Ready-made GPU algorithms (proposal §11): scan, reduce, radix sort, compaction, indirect
+//! arguments, histogram and image operations (Gaussian blur, mips, jump flooding).
 //!
-//! Cada algoritmo é um [`GpuAlgorithm`]: grave-o com [`GpuCommands::run`] de qualquer sistema.
-//! Os shaders (WESL) vêm embutidos na crate (`embedded://prism_std/..`), sem depender da pasta
-//! `assets` do usuário.
+//! Each algorithm is a [`GpuAlgorithm`]: record it with [`GpuCommands::run`] from any system.
+//! The shaders (WESL) are embedded in the crate (`embedded://prism_std/..`), with no dependency
+//! on the user's `assets` folder.
 //!
 //! ```no_run
 //! use bevy::prelude::*;
@@ -33,28 +33,30 @@
 //!     .run();
 //! ```
 //!
-//! # Como funciona
+//! # How it works
 //!
-//! - **Tamanhos na GPU.** Os algoritmos 1D não precisam saber `n` na CPU: um primeiro dispatch
-//!   de 1 thread lê `arrayLength` do buffer de entrada e escreve os argumentos indiretos dos
-//!   passes seguintes ([`Dispatch::indirect`]). Cada algoritmo opera sobre o buffer **inteiro**.
-//! - **Arena interna.** Somas de blocos, argumentos indiretos e parâmetros ficam em buffers
-//!   pequenos e fixos (≈ 2 MB no total) com handles constantes, criados pelo plugin. Os
-//!   algoritmos gravados no mesmo frame usam a arena em sequência: a ordem de gravação é uma
-//!   restrição dura entre comandos, e o grafo da GPU ordena pelos acessos.
-//! - **Temporários O(n)** não são alocados por trás: o radix sort recebe um [`sort::SortScratch`]
-//!   e o jump flooding um [`image::JfaScratch`], criados uma vez com o [`GpuAssets`]. O blur
-//!   gaussiano trabalha sobre uma [`DoubleTexture`] (as duas texturas servem de ida e volta) e
-//!   os mips sobre uma [`image::MipChain`].
-//! - **Subgroups.** Com `GpuCapabilities::subgroups`, o scan e a redução de workgroup usam
-//!   `subgroupInclusiveAdd`/`subgroupShuffleXor` (shader def `SUBGROUPS`, `@if(SUBGROUPS)`); sem
-//!   eles, memória compartilhada. Cada algoritmo aceita `.subgroups(bool)` para forçar um dos
-//!   caminhos.
-//! - **Atômico.** Um algoritmo roda inteiro no mesmo frame ou é adiado (shader ainda
-//!   carregando); ver [`GpuCommands::run`].
-//! - **Limites.** Até [`MAX_ELEMENTS`] (2²⁸) elementos por chamada nos algoritmos 1D.
+//! - **Sizes on the GPU.** The 1D algorithms don't need to know `n` on the CPU: a first
+//!   1-thread dispatch reads `arrayLength` of the input buffer and writes the indirect arguments
+//!   of the following passes ([`Dispatch::indirect`]). Each algorithm operates on the **whole**
+//!   buffer.
+//! - **Internal arena.** Block sums, indirect arguments and parameters live in small, fixed
+//!   buffers (≈ 2 MB in total) with constant handles, created by the plugin. Algorithms
+//!   recorded in the same frame use the arena in sequence: recording order is a hard
+//!   constraint between commands, and the GPU graph orders by access.
+//! - **O(n) temporaries** are not allocated behind your back: the radix sort takes a
+//!   [`sort::SortScratch`] and jump flooding a [`image::JfaScratch`], created once with
+//!   [`GpuAssets`]. The Gaussian blur works on a [`DoubleTexture`] (the two textures are used
+//!   back and forth) and the mips on an [`image::MipChain`].
+//! - **Subgroups.** With `GpuCapabilities::subgroups`, the workgroup scan and reduction use
+//!   `subgroupInclusiveAdd`/`subgroupShuffleXor` (shader def `SUBGROUPS`, `@if(SUBGROUPS)`);
+//!   without them, shared memory. Each algorithm accepts `.subgroups(bool)` to force one of the
+//!   paths.
+//! - **Atomic.** An algorithm runs entirely in the same frame or is deferred (shader still
+//!   loading); see [`GpuCommands::run`].
+//! - **Limits.** Up to [`MAX_ELEMENTS`] (2²⁸) elements per call in the 1D algorithms.
 //!
-//! Os passes aparecem no grafo e nos timings (`PrismTimings`) como `prism_std::<algoritmo>/<passe>`.
+//! The passes show up in the graph and in the timings (`PrismTimings`) as
+//! `prism_std::<algorithm>/<pass>`.
 //!
 //! [`GpuAlgorithm`]: prism_compute::GpuAlgorithm
 //! [`GpuCommands::run`]: prism_compute::GpuCommands::run
@@ -86,13 +88,13 @@ mod kernels;
 
 use kernels::{StdScanBlock, StdScanReduce, StdSetup};
 
-/// Maior número de elementos aceito pelos algoritmos 1D (limitado pela arena de somas).
+/// Largest number of elements accepted by the 1D algorithms (limited by the sums arena).
 pub const MAX_ELEMENTS: u32 = 1 << 28;
 
-/// Plugin do `prism_std`: registra o módulo WESL `prism_std::common`, os kernels de todos os
-/// algoritmos e a arena interna. Adicione depois do `PrismComputePlugin` (ou `PrismPlugins`).
+/// The `prism_std` plugin: registers the WESL module `prism_std::common`, the kernels of all
+/// algorithms and the internal arena. Add it after `PrismComputePlugin` (or `PrismPlugins`).
 ///
-/// Equivale a `add_gpu_algorithm::<A>()` para todos os algoritmos da crate.
+/// Equivalent to `add_gpu_algorithm::<A>()` for every algorithm in the crate.
 pub struct PrismStdPlugin;
 
 impl Plugin for PrismStdPlugin {
@@ -101,7 +103,7 @@ impl Plugin for PrismStdPlugin {
     }
 }
 
-/// Registro idempotente do que todos os algoritmos usam (chamado pelo `register` de cada um).
+/// Idempotent registration of what every algorithm uses (called by each one's `register`).
 pub(crate) fn register_core(app: &mut App) {
     if app.world().contains_resource::<StdRegistered>() {
         return;
@@ -114,14 +116,14 @@ pub(crate) fn register_core(app: &mut App) {
     } else {
         app.add_systems(PreStartup, create_arena);
     }
-    // Só quando as capacidades mudam (prism-3xc.9: nada por frame sem trabalho).
+    // Only when the capabilities change (prism-3xc.9: nothing per frame without work).
     app.add_systems(
         First,
         track_subgroups.run_if(resource_exists_and_changed::<GpuCapabilities>),
     );
 }
 
-/// Marcador: o núcleo do `prism_std` já foi registrado neste `App`.
+/// Marker: the `prism_std` core has already been registered in this `App`.
 #[derive(Resource)]
 struct StdRegistered;
 
@@ -129,8 +131,8 @@ struct StdRegistered;
 // Subgroups
 // ---------------------------------------------------------------------------
 
-/// `GpuCapabilities::subgroups` do device atual (copiado por `track_subgroups`; os algoritmos
-/// decidem a variante ao gravar, sem acesso ao `World`).
+/// `GpuCapabilities::subgroups` of the current device (copied by `track_subgroups`; the
+/// algorithms pick the variant at record time, without access to the `World`).
 static SUBGROUPS: AtomicBool = AtomicBool::new(false);
 
 fn track_subgroups(caps: Option<Res<GpuCapabilities>>) {
@@ -139,13 +141,13 @@ fn track_subgroups(caps: Option<Res<GpuCapabilities>>) {
     }
 }
 
-/// Os algoritmos usam subgroups neste processo? (`GpuCapabilities::subgroups` do último `App`
-/// que rodou um frame com o `PrismStdPlugin`.)
+/// Do the algorithms use subgroups in this process? (`GpuCapabilities::subgroups` of the last
+/// `App` that ran a frame with `PrismStdPlugin`.)
 pub fn subgroups_enabled() -> bool {
     SUBGROUPS.load(Ordering::Relaxed)
 }
 
-/// `Some(forçado)` ou o padrão do device.
+/// `Some(forced)` or the device default.
 pub(crate) fn use_subgroups(forced: Option<bool>) -> bool {
     forced.unwrap_or_else(subgroups_enabled)
 }
@@ -160,18 +162,18 @@ const SUMS_HANDLE: Handle<ShaderBuffer> = uuid_handle!("8f3f4b0e-5a51-4a8e-9a0c-
 const DUMMY_A_HANDLE: Handle<ShaderBuffer> = uuid_handle!("8f3f4b0e-5a51-4a8e-9a0c-3d1b2f6e7a04");
 const DUMMY_B_HANDLE: Handle<ShaderBuffer> = uuid_handle!("8f3f4b0e-5a51-4a8e-9a0c-3d1b2f6e7a05");
 
-/// Slots da arena (`info[4s..]`, argumentos indiretos nos bytes `24s` e `24s + 12`).
+/// Arena slots (`info[4s..]`, indirect arguments at bytes `24s` and `24s + 12`).
 pub(crate) const SLOT_MAIN: u32 = 0;
 pub(crate) const SLOT_SORT_KEYS: u32 = 1;
 pub(crate) const SLOT_SORT_HIST: u32 = 2;
 pub(crate) const SLOT_HIST: u32 = 3;
 const SLOTS: u64 = 8;
 
-/// Elementos por workgroup no nível 0 dos kernels de scan/reduce/compact.
+/// Elements per workgroup at level 0 of the scan/reduce/compact kernels.
 pub(crate) const BLOCK: u32 = 1024;
-/// Elementos por tile do radix sort e do histograma.
+/// Elements per tile in the radix sort and the histogram.
 pub(crate) const TILE: u32 = 4096;
-/// Tamanho do buffer de somas (somas de nível 0 até `2^19`, nível 1 depois).
+/// Size of the sums buffer (level-0 sums up to `2^19`, level 1 after that).
 const SUMS_LEN: u64 = (1 << 19) + 4096;
 
 fn create_arena(world: &mut World) {
@@ -182,7 +184,7 @@ fn create_arena(world: &mut World) {
         let sb = assets
             .shader_buffers()
             .remove(tmp.id())
-            .expect("buffer recém-criado");
+            .expect("freshly created buffer");
         let _ = assets.shader_buffers().insert(handle.id(), sb);
     };
     put(
@@ -229,18 +231,18 @@ pub(crate) fn dummy_bufs() -> (GpuBuffer<u32>, GpuBuffer<u32>) {
     )
 }
 
-/// Byte dos argumentos indiretos do nível `level` (0 ou 1) do slot.
+/// Byte offset of the indirect arguments for level `level` (0 or 1) of the slot.
 pub(crate) fn args_offset(slot: u32, level: u32) -> u64 {
     u64::from(slot) * 24 + u64::from(level) * 12
 }
 
-/// Vê um buffer de elementos de 4 bytes (ou múltiplos) como `u32` (mesmos bytes).
+/// Views a buffer of 4-byte (or multiple-of-4) elements as `u32` (same bytes).
 pub(crate) fn as_u32<T: GpuType>(b: &GpuBuffer<T>) -> GpuBuffer<u32> {
     GpuBuffer::from_handle(b.handle().clone())
 }
 
-/// Grava o dispatch de setup de um slot: `n = arrayLength(src)` (`mode` 0) ou
-/// `256 * tiles(from)` (`mode` 1); `block` elementos por workgroup no nível 0.
+/// Records a slot's setup dispatch: `n = arrayLength(src)` (`mode` 0) or
+/// `256 * tiles(from)` (`mode` 1); `block` elements per workgroup at level 0.
 pub(crate) fn record_setup(
     gpu: &mut GpuCommands,
     label: &str,
@@ -260,8 +262,8 @@ pub(crate) fn record_setup(
     .label(format!("{label}/setup"));
 }
 
-/// Grava os passes de subida do scan (somas de blocos dos níveis 0 e 1, scan do nível 2 e do
-/// nível 1). Depois deles, `sums[bloco]` tem o deslocamento exclusivo de cada bloco do nível 0.
+/// Records the scan's upsweep passes (block sums of levels 0 and 1, scan of level 2 and of
+/// level 1). After them, `sums[block]` holds the exclusive offset of each level-0 block.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn record_scan_upsweep(
     gpu: &mut GpuCommands,
@@ -304,7 +306,7 @@ pub(crate) fn record_scan_upsweep(
         .label(format!("{label}/scan1"));
 }
 
-/// Scan completo de `src` em `dst` (slot já preparado pelo setup).
+/// Full scan of `src` into `dst` (slot already prepared by the setup).
 pub(crate) fn record_scan(
     gpu: &mut GpuCommands,
     label: &str,
@@ -328,7 +330,7 @@ pub(crate) fn record_scan(
     .label(format!("{label}/scan0"));
 }
 
-/// Reexporta os algoritmos (sem conflitar com nomes do Rust `std`).
+/// Re-exports the algorithms (without clashing with names from Rust's `std`).
 pub mod prelude {
     pub use crate::compact::Compact;
     pub use crate::histogram::Histogram;

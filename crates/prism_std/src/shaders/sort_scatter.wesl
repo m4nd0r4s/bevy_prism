@@ -1,7 +1,7 @@
-// prism_std: radix sort, espalhamento estável. Cada tile processa as suas chaves em pedaços de
-// 256: ordena o pedaço pelo dígito na memória compartilhada (splits de 1 bit com o scan de
-// workgroup, estáveis) e grava cada chave em offsets[dígito * tiles + tile] + chaves do mesmo
-// dígito já gravadas neste tile + posição dentro do pedaço. p.x = shift; p.y = slot das chaves.
+// prism_std: radix sort, stable scatter. Each tile processes its keys in chunks of 256: it
+// sorts the chunk by digit in shared memory (stable 1-bit splits with the workgroup scan) and
+// writes each key to offsets[digit * tiles + tile] + keys of the same digit already written by
+// this tile + position within the chunk. p.x = shift; p.y = keys slot.
 import {{K}}::{keys_in, vals_in, keys_out, vals_out, offsets, info, p};
 import prism_std::common::{TILE, WG, wg_linear, wg_scan};
 
@@ -38,7 +38,7 @@ fn body(lid: u32, tile: u32, lane: u32, sgs: u32) {
             }
             d = (key >> p.x) & 255u;
         }
-        // Pedaço incompleto: um bit a mais (os inválidos, dígito 256, vão para o fim).
+        // Incomplete chunk: one extra bit (the invalid ones, digit 256, go to the end).
         let nbits = select(8u, 9u, chunk + WG > n);
         for (var b = 0u; b < nbits; b++) {
             let bit = (d >> b) & 1u;

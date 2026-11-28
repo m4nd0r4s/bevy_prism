@@ -1,7 +1,7 @@
-// prism_std: scan de cada bloco de 1024 elementos mais o deslocamento do bloco.
-// p.x = nível: 0 → src → dst (exclusivo ou, com INCLUSIVE, inclusivo), deslocamento sums[bloco];
-// 1 → sums[0..b0] no lugar, deslocamento sums[SUMS_L1 + bloco]; 2 → sums[SUMS_L1..] no lugar
-// (um workgroup). p.y = slot.
+// prism_std: scan of each 1024-element block plus the block offset.
+// p.x = level: 0 → src → dst (exclusive or, with INCLUSIVE, inclusive), offset sums[block];
+// 1 → sums[0..b0] in place, offset sums[SUMS_L1 + block]; 2 → sums[SUMS_L1..] in place
+// (one workgroup). p.y = slot.
 import {{K}}::{src, dst, sums, info, p};
 import prism_std::common::{BLOCK, ITEMS, SUMS_L1, wg_linear, wg_scan};
 

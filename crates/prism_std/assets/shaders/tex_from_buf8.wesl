@@ -1,4 +1,4 @@
-// Testes: copia um buffer de vec4 (linha a linha) para uma storage texture rgba8unorm.
+// Tests: copies a vec4 buffer (row by row) into an rgba8unorm storage texture.
 import prism_generated::tex_from_buf8::{data, tex};
 
 @compute @workgroup_size(8, 8)

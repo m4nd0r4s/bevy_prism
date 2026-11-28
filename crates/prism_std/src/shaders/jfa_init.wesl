@@ -1,5 +1,5 @@
-// prism_std: jump flooding, início — cada pixel semente (canal r > 0.5) guarda a própria
-// coordenada (x | y << 16); os outros, 0xffffffff.
+// prism_std: jump flooding, init — each seed pixel (r channel > 0.5) stores its own
+// coordinate (x | y << 16); the others, 0xffffffff.
 import {{K}}::{seeds, coords_in, coords_out};
 
 @compute @workgroup_size(8, 8)

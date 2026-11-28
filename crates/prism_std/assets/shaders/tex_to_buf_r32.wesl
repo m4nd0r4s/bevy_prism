@@ -1,4 +1,4 @@
-// Testes: copia uma storage texture r32float para um buffer de f32.
+// Tests: copies an r32float storage texture into an f32 buffer.
 import prism_generated::tex_to_buf_r32::{tex, out};
 
 @compute @workgroup_size(8, 8)
