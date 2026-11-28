@@ -126,9 +126,18 @@ bd prime                # Refresh Beads context
 **Architecture in one line:** issues live in a local Dolt DB; sync uses `refs/dolt/data` on your git remote; `.beads/issues.jsonl` is a passive export. See https://github.com/gastownhall/beads/blob/main/docs/core-concepts/sync-concepts.md for details and anti-patterns.
 <!-- END BEADS CODEX SETUP -->
 
-## Regra de marcos (Prism)
+## Language (Prism)
 
-Nenhum marco (tag `vX.Y.Z`) é fechado com pendências soltas. Antes de taguear:
-1. Todo item das seções "Desvios" e "O que fica" vira um bead (`bd create ... --parent <épico>`).
-2. Cada bead aberto da fase recebe um marco: o próprio marco atual (dependência do bead "Marco: ..."), um marco de patch (`vX.Y.Z+1`) ou uma fase futura (reparentar).
-3. Itens contínuos ficam no épico Transversal (`prism-3xc`) e são revisados em todo marco.
+**English is the official language of the project.** Everything written from now on is in English:
+docs and guides, Rust docstrings and code comments, WESL/WGSL comments, user-facing strings (UI
+labels, log messages, errors, panics), test names and assertion messages, commit messages, and bead
+titles/descriptions. Existing Portuguese text is translated as it is touched; do not add new
+Portuguese. Keep the terminology consistent with the docs (e.g. "phase", "wave", "milestone",
+"deviations").
+
+## Milestone rule (Prism)
+
+No milestone (tag `vX.Y.Z`) is closed with loose ends. Before tagging:
+1. Every item in the "Deviations" and "What remains" sections becomes a bead (`bd create ... --parent <epic>`).
+2. Every open bead of the phase gets a milestone: the current milestone itself (a dependency of the "Milestone: ..." bead), a patch milestone (`vX.Y.Z+1`), or a future phase (reparent it).
+3. Ongoing items live in the Cross-cutting epic (`prism-3xc`) and are reviewed at every milestone.

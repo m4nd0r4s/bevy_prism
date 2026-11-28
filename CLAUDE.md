@@ -74,4 +74,10 @@ _Add a brief overview of your project architecture_
 
 ## Conventions & Patterns
 
-_Add your project-specific conventions here_
+- **Language: English is the official language of the project.** Write docs and guides, Rust
+  docstrings and code comments, WESL/WGSL comments, user-facing strings (UI labels, log messages,
+  errors, panics), test names and assertion messages, commit messages, and bead titles/descriptions
+  in English. Existing Portuguese text is translated as it is touched; do not add new Portuguese.
+  Keep the terminology consistent with the docs ("phase", "wave", "milestone", "deviations").
+- **Milestone rule:** see "Milestone rule (Prism)" in `AGENTS.md` — no `vX.Y.Z` tag is closed with
+  loose ends; every "Deviations" / "What remains" item becomes a bead first.
