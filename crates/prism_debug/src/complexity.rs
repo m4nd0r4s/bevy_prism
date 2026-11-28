@@ -6,7 +6,7 @@
 //! os defs da variante sem os `PRISM_DEBUG*`) e publicado nesta tabela, por
 //! `(id do material, hash dos defs da variante)`. O `specialize_debug` lê a tabela e põe o
 //! tamanho (KB) no def [`DEF`]; enquanto não há medida, o def é 0 (cinza escuro). Uma medida nova
-//! avança a época da [`DebugKey`](crate::DebugKey) ([`refresh_complexity`](crate::refresh_complexity)),
+//! avança a época da [`DebugKey`](crate::DebugKey) (`refresh_complexity`, com a feature `debug`),
 //! e os materiais re-especializam uma vez.
 
 use std::hash::{Hash, Hasher};
