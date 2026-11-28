@@ -1,5 +1,5 @@
-//! Critérios do `prism_vfx` (`docs/phase-5-design.md` §5.3): contagem por taxa, burst que morre,
-//! sub-emissor, ordem e colisão com a depth.
+//! `prism_vfx` criteria (`docs/phase-5-design.md` §5.3): rate-based count, a burst that dies,
+//! sub-emitter, ordering and depth collision.
 
 use std::time::Duration;
 
@@ -37,7 +37,7 @@ struct Rain {
     gravity: f32,
 }
 
-/// O mesmo módulo, sem colisão (controle).
+/// The same module, without collision (control).
 #[derive(VfxModule, Asset, TypePath, Clone)]
 #[vfx(shader = "vfx/rain_free.wesl", capacity = 8192)]
 struct RainFree {
@@ -69,9 +69,9 @@ fn stats(gpu: &GpuTestContext, e: Entity) -> ParticleEffectStats {
     *gpu.world().get::<ParticleEffectStats>(e).expect("stats")
 }
 
-/// Espera as primeiras leituras (shaders carregados e o primeiro frame rodado).
+/// Waits for the first readbacks (shaders loaded and the first frame run).
 fn warm(gpu: &mut GpuTestContext, e: Entity) {
-    gpu.update_until("primeira leitura do efeito", 1200, |w: &mut World| {
+    gpu.update_until("first readback of the effect", 1200, |w: &mut World| {
         w.get::<ParticleEffectStats>(e)
             .is_some_and(|s| s.updates > 0 && s.alive > 0)
     });
@@ -96,21 +96,21 @@ fn vfx_spawn_count(gpu: &mut GpuTestContext) {
         }
         last = s.updates;
         let rt = gpu.world().get::<VfxRuntime>(e).expect("runtime");
-        let want = rt.spawned_until(s.frame).expect("histórico");
-        // taxa × tempo = vivas, ±1 frame (10 partículas a 600/s e 60 fps).
+        let want = rt.spawned_until(s.frame).expect("history");
+        // rate × time = alive, ±1 frame (10 particles at 600/s and 60 fps).
         assert!(
             (i64::from(s.alive) - want as i64).abs() <= 10,
-            "frame {}: vivas {} vs pedidas {want}",
+            "frame {}: alive {} vs requested {want}",
             s.frame,
             s.alive
         );
         checked += 1;
     }
-    assert!(checked > 50, "só {checked} leituras");
+    assert!(checked > 50, "only {checked} readbacks");
     let s = stats(gpu, e);
-    assert!(s.alive > 1000, "vivas {}", s.alive);
+    assert!(s.alive > 1000, "alive {}", s.alive);
     println!(
-        "vfx_spawn_count: {checked} leituras, vivas no fim {}",
+        "vfx_spawn_count: {checked} readbacks, alive at the end {}",
         s.alive
     );
 }
@@ -125,20 +125,20 @@ fn vfx_burst_death(gpu: &mut GpuTestContext) {
     let e = gpu.spawn(ParticleEffect::new(h).burst(500).with_stats());
     warm(gpu, e);
     assert_eq!(stats(gpu, e).alive, 500);
-    gpu.update_until("o burst morrer", 200, |w: &mut World| {
+    gpu.update_until("the burst to die", 200, |w: &mut World| {
         w.get::<ParticleEffectStats>(e)
             .is_some_and(|s| s.alive == 0)
     });
     let after = stats(gpu, e).frame;
-    // Continua em 0 e os slots voltaram à lista de mortos (um burst da capacidade cabe inteiro).
+    // Stays at 0 and the slots went back to the dead list (a full-capacity burst fits entirely).
     gpu.update_n(10);
     assert_eq!(stats(gpu, e).alive, 0);
     gpu.world_mut().get_mut::<ParticleEffect>(e).unwrap().burst = 4096;
-    gpu.update_until("segundo burst", 200, |w: &mut World| {
+    gpu.update_until("second burst", 200, |w: &mut World| {
         w.get::<ParticleEffectStats>(e).is_some_and(|s| s.alive > 0)
     });
-    assert_eq!(stats(gpu, e).alive, 4096, "capacidade inteira de volta");
-    println!("vfx_burst_death: 500 → 0 no frame {after}; segundo burst 4096");
+    assert_eq!(stats(gpu, e).alive, 4096, "full capacity back");
+    println!("vfx_burst_death: 500 → 0 at frame {after}; second burst 4096");
 }
 
 #[prism_test]
@@ -167,7 +167,7 @@ fn vfx_sub_emitter(gpu: &mut GpuTestContext) {
         let (p, c) = (stats(gpu, parent), stats(gpu, child));
         assert!(
             c.alive == 0 || c.alive == 300,
-            "filhos {} (frame {})",
+            "children {} (frame {})",
             c.alive,
             c.frame
         );
@@ -182,27 +182,29 @@ fn vfx_sub_emitter(gpu: &mut GpuTestContext) {
         }
     }
     let (pz, cf) = (
-        parent_zero.expect("pai morreu"),
-        child_full.expect("filhos"),
+        parent_zero.expect("parent died"),
+        child_full.expect("children"),
     );
-    // Os filhos nascem no frame da morte (depois do update) e entram na contagem no seguinte.
+    // Children spawn in the frame of the death (after update) and enter the count in the next one.
     assert!(
         cf >= pz && cf <= pz + 1,
-        "pai 0 no frame {pz}, filhos no {cf}"
+        "parent 0 at frame {pz}, children at {cf}"
     );
     gpu.update_n(20);
     let (p, c) = (stats(gpu, parent), stats(gpu, child));
     assert_eq!(c.alive, 300);
-    // Contagem exata pelos contadores acumulados: 3 nascimentos por morte do pai.
+    // Exact count from the cumulative counters: 3 spawns per parent death.
     assert_eq!(
         (p.deaths, c.born),
         (100, 300),
-        "mortes do pai e nascimentos dos filhos"
+        "parent deaths and child spawns"
     );
-    println!("vfx_sub_emitter: 100 mortes → 300 filhos (pai 0 no frame {pz}, filhos no {cf})");
+    println!(
+        "vfx_sub_emitter: 100 deaths → 300 children (parent 0 at frame {pz}, children at {cf})"
+    );
 }
 
-/// Câmera offscreen olhando o chão de cima e de lado.
+/// Offscreen camera looking at the floor from above and at an angle.
 fn camera(gpu: &mut GpuTestContext, prepass: bool) -> Entity {
     let target = gpu
         .world_mut()
@@ -261,12 +263,12 @@ fn vfx_sort(gpu: &mut GpuTestContext) {
         let s = stats(gpu, e);
         if s.updates != last {
             last = s.updates;
-            assert_eq!(s.inversions, 0, "inversões no frame {}", s.frame);
+            assert_eq!(s.inversions, 0, "inversions at frame {}", s.frame);
             frames += 1;
         }
     }
-    assert!(frames > 30, "{frames} leituras");
-    // A lista desenhada, lida de volta: a profundidade ao longo da câmera não cresce.
+    assert!(frames > 30, "{frames} readbacks");
+    // The drawn list, read back: depth along the camera axis does not increase.
     let alive = stats(gpu, e).alive as usize;
     let xf = *gpu.world().get::<Transform>(cam).unwrap();
     let v: Vec<InstanceTransform> = gpu.read(&draw);
@@ -274,16 +276,16 @@ fn vfx_sort(gpu: &mut GpuTestContext) {
         .iter()
         .map(|i| (i.position_scale.truncate() - xf.translation).dot(*xf.forward()))
         .collect();
-    assert!(z.len() > 1000, "{} desenhadas", z.len());
+    assert!(z.len() > 1000, "{} drawn", z.len());
     let inv = z.windows(2).filter(|w| w[1] > w[0] + 1e-3).count();
-    assert_eq!(inv, 0, "inversões de profundidade na lista desenhada");
+    assert_eq!(inv, 0, "depth inversions in the drawn list");
     println!(
-        "vfx_sort: {frames} leituras com 0 inversões; {} desenhadas em ordem",
+        "vfx_sort: {frames} readbacks with 0 inversions; {} drawn in order",
         z.len()
     );
 }
 
-/// Vivas, fração delas abaixo do chão (y < −0,05) e o máximo de `tunnel` por frame.
+/// Alive count, fraction of them below the floor (y < −0.05) and the max `tunnel` per frame.
 fn rain_run<M: VfxModule>(gpu: &mut GpuTestContext, module: M, prepass: bool) -> (u32, f32, u32) {
     camera(gpu, prepass);
     floor(gpu);
@@ -324,17 +326,20 @@ fn rain_run<M: VfxModule>(gpu: &mut GpuTestContext, module: M, prepass: bool) ->
 fn vfx_collide_depth(gpu: &mut GpuTestContext) {
     setup(gpu);
     let (alive, below, tunnel) = rain_run(gpu, Rain { gravity: 9.8 }, true);
-    println!("vfx_collide_depth: {alive} vivas, abaixo do chão {below:.4}, túnel máx. {tunnel}");
-    assert!(alive > 1000, "vivas {alive}");
-    assert_eq!(tunnel, 0, "partículas atravessaram o chão visto");
-    assert_eq!(below, 0.0, "partículas vivas abaixo do chão");
+    println!("vfx_collide_depth: {alive} alive, below floor {below:.4}, max tunnel {tunnel}");
+    assert!(alive > 1000, "alive {alive}");
+    assert_eq!(tunnel, 0, "particles passed through the visible floor");
+    assert_eq!(below, 0.0, "live particles below the floor");
 }
 
 #[prism_test]
 fn vfx_collide_control(gpu: &mut GpuTestContext) {
     setup(gpu);
-    // Controle: sem colisão, a chuva atravessa o chão.
+    // Control: without collision, the rain passes through the floor.
     let (alive, below, _) = rain_run(gpu, RainFree { gravity: 9.8 }, false);
-    println!("vfx_collide_control: {alive} vivas, abaixo do chão {below:.3}");
-    assert!(below > 0.3, "sem colisão, deviam cair: {below}");
+    println!("vfx_collide_control: {alive} alive, below floor {below:.3}");
+    assert!(
+        below > 0.3,
+        "without collision, they should fall through: {below}"
+    );
 }

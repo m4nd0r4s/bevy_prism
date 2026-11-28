@@ -1,5 +1,5 @@
-// prism_vfx: as instâncias desenhadas, na ordem de `vals` (ordenada ou não), só as vivas:
-// despachado de forma indireta a partir da contagem do Compact.
+// prism_vfx: the drawn instances, in `vals` order (sorted or not), live ones only: dispatched
+// indirectly from the Compact count.
 import prism_generated::vfx_gather::{particles, looks, vals, count, draw};
 import bevy_prism::dispatch::linear_index;
 import bevy_prism::instances::InstanceTransform;

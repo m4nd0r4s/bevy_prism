@@ -1,5 +1,5 @@
-// prism_vfx (ParticleEffect::with_stats): inversões na ordem das chaves desenhadas e a contagem
-// de vivas copiada nos contadores (um só espelho para a CPU, do mesmo frame).
+// prism_vfx (ParticleEffect::with_stats): inversions in the order of the drawn keys and the live
+// count copied into the counters (a single CPU mirror, from the same frame).
 import prism_generated::vfx_stats::{keys, count, counters};
 
 @compute @workgroup_size(256)

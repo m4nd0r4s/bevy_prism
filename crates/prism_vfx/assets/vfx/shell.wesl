@@ -1,4 +1,4 @@
-// Teste: pai (sub-emissor) que voa e morre com `life`; os filhos nascem na posição dele.
+// Test: parent (sub-emitter) that flies and dies by `life`; the children spawn at its position.
 import bevy_prism::vfx::{Particle, SpawnInput, UpdateInput, random3};
 import prism_generated::shell;
 

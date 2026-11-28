@@ -1,4 +1,4 @@
-// Teste: chuva caindo de uma caixa acima do chão (gravidade); a colisão é do prism_vfx.
+// Test: rain falling from a box above the floor (gravity); collision is handled by prism_vfx.
 import bevy_prism::vfx::{Particle, SpawnInput, UpdateInput, random3};
 import prism_generated::rain_free;
 

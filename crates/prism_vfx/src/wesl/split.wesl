@@ -1,5 +1,5 @@
-// prism_vfx: separa os pares (chave, id) compactados em chaves e valores para o RadixSort;
-// depois das `count[0]` vivas, chave máxima (vão para o fim).
+// prism_vfx: splits the compacted (key, id) pairs into keys and values for the RadixSort; after
+// the `count[0]` live ones, maximum key (they go to the end).
 import prism_generated::vfx_split::{alive, count, keys, vals};
 
 @compute @workgroup_size(256)

@@ -1,10 +1,11 @@
-// prism_vfx, por câmera (AfterPrepass): colisão com a depth da cena (prepass) e chave de
-// ordenação. A partícula é projetada na tela (bevy_prism::scene::math); se está atrás da
-// superfície da depth até `thickness` metros (que cresce com o deslocamento do frame), volta
-// para a superfície e quica pela normal do prepass (`bounce` na normal, `1 − friction` na
-// tangente). Com um chão (`floor`), a partícula que desce abaixo dele onde a depth não sabe nada
-// (fora da tela, atrás de um objeto) morre, e `counters[5]` conta as que ficaram abaixo do chão
-// num pixel em que a depth mostra o chão (atravessaram o que a câmera vê).
+// prism_vfx, per camera (AfterPrepass): collision against the scene depth (prepass) and the sort
+// key. The particle is projected onto the screen (bevy_prism::scene::math); if it is behind the
+// depth surface by up to `thickness` meters (which grows with the frame's displacement), it moves
+// back to the surface and bounces off the prepass normal (`bounce` along the normal,
+// `1 − friction` along the tangent). With a floor (`floor`), a particle that drops below it where
+// the depth knows nothing (off screen, behind an object) dies, and `counters[5]` counts the ones
+// that ended up below the floor at a pixel where the depth shows the floor (they passed through
+// what the camera sees).
 import prism_generated::vfx_collide::{particles, pairs, flags, counters, settings, view, depth, normal};
 import bevy_prism::vfx::types::KeyId;
 import bevy_prism::scene::math;
@@ -32,7 +33,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         let px = vec2<i32>(uv * size);
         if all(px >= vec2<i32>(0)) && all(px < vec2<i32>(size)) {
             let d = textureLoad(depth, px, 0);
-            seen = d == 0.0; // céu: nada para colidir
+            seen = d == 0.0; // sky: nothing to collide with
             if d > 0.0 {
                 let ds = math::linear_depth(d, math::perspective_near(view.clip_from_view));
                 let n = normalize(textureLoad(normal, px, 0).xyz * 2.0 - 1.0);

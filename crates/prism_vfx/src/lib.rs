@@ -1,6 +1,6 @@
-//! Partículas GPU construídas só com a API pública do Prism (dogfooding;
-//! `docs/phase-5-design.md` §5): um **módulo de efeito** em WESL (`spawn()` e `update()`), um
-//! componente [`ParticleEffect`] e, por frame, uma sequência de dispatches na GPU.
+//! GPU particles built only on Prism's public API (dogfooding; `docs/phase-5-design.md` §5): an
+//! **effect module** in WESL (`spawn()` and `update()`), a [`ParticleEffect`] component and, per
+//! frame, a sequence of GPU dispatches.
 //!
 //! ```no_run
 //! use bevy::prelude::*;
@@ -24,7 +24,7 @@
 //!
 //! App::new()
 //!     .add_plugins(DefaultPlugins)
-//!     // + os plugins do Prism (`bevy_prism::PrismPlugins` já inclui o `PrismVfxPlugin`)
+//!     // + the Prism plugins (`bevy_prism::PrismPlugins` already includes `PrismVfxPlugin`)
 //!     .add_vfx_module::<Sparks>()
 //!     .add_systems(Startup, setup);
 //! ```
@@ -46,23 +46,23 @@
 //! }
 //! ```
 //!
-//! # Por frame, por efeito
+//! # Per frame, per effect
 //!
-//! 1. `FrameStart`: início (contadores), nascimentos (`spawn_rate` × dt e `burst`, nos slots
-//!    mortos), `update()` em toda partícula viva (o `prism_vfx` integra `pos += vel * dt`,
-//!    envelhece e mata com `age >= life`, reconstrói a lista de mortos e grava os eventos de morte
-//!    se algum efeito é filho deste), e os nascimentos por evento dos sub-emissores
-//!    ([`ParticleEffect::on_death_of`]: `n` filhos por morte do pai, no mesmo frame).
-//! 2. Por câmera (`AfterPrepass`), com `collide = Depth` ou [`VfxSort::BackToFront`]: colisão
-//!    com a depth/normal do prepass (`bevy_prism::scene::math`) e a chave de ordenação.
-//! 3. `Compact` das vivas → separação → `RadixSort` (se ordenado) → `ArgsFromCount` → montagem
-//!    das instâncias (indireta) → `GpuInstances::indirect_at` + [`InstancedMaterial`] com o
-//!    `SurfaceMaterial` do usuário ([`VfxRender::billboard`]).
+//! 1. `FrameStart`: begin (counters), spawns (`spawn_rate` × dt and `burst`, into dead slots),
+//!    `update()` on every live particle (`prism_vfx` integrates `pos += vel * dt`, ages and kills
+//!    with `age >= life`, rebuilds the dead list and writes death events if some effect is a
+//!    child of this one), and the per-event spawns of sub-emitters
+//!    ([`ParticleEffect::on_death_of`]: `n` children per parent death, in the same frame).
+//! 2. Per camera (`AfterPrepass`), with `collide = Depth` or [`VfxSort::BackToFront`]: collision
+//!    against the prepass depth/normal (`bevy_prism::scene::math`) and the sort key.
+//! 3. `Compact` of the live ones → split → `RadixSort` (if sorted) → `ArgsFromCount` → instance
+//!    gather (indirect) → `GpuInstances::indirect_at` + [`InstancedMaterial`] with the user's
+//!    `SurfaceMaterial` ([`VfxRender::billboard`]).
 //!
-//! # Fronteira
+//! # Boundary
 //!
-//! Só depende das crates públicas do Prism (`prism_compute`, `prism_gpu`, `prism_shader`,
-//! `prism_std`, `prism_instances`, `prism_material`), nunca do `prism_bevy_compat`
+//! Depends only on Prism's public crates (`prism_compute`, `prism_gpu`, `prism_shader`,
+//! `prism_std`, `prism_instances`, `prism_material`), never on `prism_bevy_compat`
 //! (`tests/boundary.rs`).
 //!
 //! [`InstancedMaterial`]: prism_instances::InstancedMaterial
@@ -87,47 +87,47 @@ pub use kernels::{sim_asset_path, sim_handle, sim_source, user_module_path};
 pub use prism_macros::VfxModule;
 pub use types::{KeyId, Particle};
 
-/// Colisão de um tipo de efeito (`#[vfx(collide = ..)]`).
+/// Collision of an effect type (`#[vfx(collide = ..)]`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum VfxCollide {
-    /// Sem colisão.
+    /// No collision.
     #[default]
     None,
-    /// Com a depth (e as normais) do prepass de cada câmera (`DepthPrepass` + `NormalPrepass`,
+    /// Against the prepass depth (and normals) of each camera (`DepthPrepass` + `NormalPrepass`,
     /// `Msaa::Off`).
     Depth,
 }
 
-/// Configuração de um tipo de efeito (de `#[vfx(..)]`).
+/// Configuration of an effect type (from `#[vfx(..)]`).
 #[derive(Clone, Copy, Debug)]
 pub struct VfxInfo {
-    /// Caminho de asset do módulo WESL do efeito.
+    /// Asset path of the effect's WESL module.
     pub shader: &'static str,
-    /// Partículas no máximo (vivas ao mesmo tempo).
+    /// Maximum particles (alive at the same time).
     pub capacity: u32,
-    /// Colisão.
+    /// Collision.
     pub collide: VfxCollide,
 }
 
-/// Um tipo de efeito: o módulo WESL com `spawn()`/`update()` e os parâmetros `#[param]`
-/// (`prism_generated::<nome>::params`). Implementado por `#[derive(VfxModule)]`.
+/// An effect type: the WESL module with `spawn()`/`update()` and the `#[param]` parameters
+/// (`prism_generated::<name>::params`). Implemented by `#[derive(VfxModule)]`.
 pub trait VfxModule: Asset + Clone {
-    /// Os parâmetros `#[param]` como uniform.
+    /// The `#[param]` parameters as a uniform.
     type Params: GpuType + Copy + Default + Send + Sync + 'static;
-    /// Nome em snake_case (`sparks`).
+    /// Name in snake_case (`sparks`).
     const NAME: &'static str;
-    /// Módulo de bindings gerado (`prism_generated::sparks`).
+    /// Generated bindings module (`prism_generated::sparks`).
     const MODULE: &'static str;
-    /// Configuração do tipo.
+    /// Configuration of the type.
     fn info() -> VfxInfo;
-    /// Os parâmetros atuais.
+    /// The current parameters.
     fn params(&self) -> Self::Params;
 }
 
-/// Extensão do [`App`] para registrar tipos de efeito.
+/// [`App`] extension for registering effect types.
 pub trait VfxModuleAppExt {
-    /// Registra o efeito `M`: o asset, o shader de simulação gerado, o kernel e os sistemas.
-    /// Adiciona o [`PrismVfxPlugin`] se faltar. Idempotente.
+    /// Registers the effect `M`: the asset, the generated simulation shader, the kernel and the
+    /// systems. Adds [`PrismVfxPlugin`] if missing. Idempotent.
     fn add_vfx_module<M: VfxModule>(&mut self) -> &mut Self;
 }
 
@@ -142,7 +142,7 @@ impl VfxModuleAppExt for App {
         self.init_asset::<M>();
         self.insert_resource(effect::Registered::<M>::default());
         kernels::register_sim::<M>(self);
-        // O módulo do usuário, carregado já (o shader gerado o importa).
+        // The user module, loaded right away (the generated shader imports it).
         if let Some(server) = self.world().get_resource::<AssetServer>() {
             let h: Handle<Shader> = server.load(M::info().shader);
             self.world_mut()
@@ -155,9 +155,9 @@ impl VfxModuleAppExt for App {
     }
 }
 
-/// Plugin do `prism_vfx`: o módulo WESL `bevy_prism::vfx` (e `bevy_prism::vfx::draw`), os
-/// kernels fixos e os sistemas. Adicione depois dos plugins do Prism (o
-/// `bevy_prism::PrismPlugins` já o inclui com a feature `vfx`).
+/// The `prism_vfx` plugin: the WESL module `bevy_prism::vfx` (and `bevy_prism::vfx::draw`), the
+/// fixed kernels and the systems. Add it after the Prism plugins (`bevy_prism::PrismPlugins`
+/// already includes it with the `vfx` feature).
 pub struct PrismVfxPlugin;
 
 impl Plugin for PrismVfxPlugin {
@@ -174,7 +174,7 @@ impl Plugin for PrismVfxPlugin {
     }
 }
 
-/// API de uso do `prism_vfx`.
+/// The `prism_vfx` user-facing API.
 pub mod prelude {
     pub use crate::{
         ParticleEffect, ParticleEffectStats, PrismVfxPlugin, VfxBuffers, VfxCollide, VfxCollision,
@@ -182,7 +182,7 @@ pub mod prelude {
     };
 }
 
-/// Caminhos usados pelo código gerado por `#[derive(VfxModule)]`. Não é API pública.
+/// Paths used by the code generated by `#[derive(VfxModule)]`. Not public API.
 #[doc(hidden)]
 pub mod __private {
     pub use prism_gpu as gpu;

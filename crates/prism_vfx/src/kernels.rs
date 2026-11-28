@@ -1,8 +1,8 @@
-//! Os kernels do `prism_vfx`: a simulação por tipo de efeito ([`VfxSim`], gerada de um modelo
-//! que chama o `spawn()`/`update()` do usuário) e os passos fixos (início, chaves/colisão por
-//! câmera, separação, montagem das instâncias, estatísticas). Os shaders fixos são registrados
-//! como `embedded://prism_vfx/k/<kernel>.wesl`; o da simulação como
-//! `prism_gen/vfx_<efeito>.wesl` (handle estável, como os templates dos materiais).
+//! The `prism_vfx` kernels: the per-effect-type simulation ([`VfxSim`], generated from a template
+//! that calls the user's `spawn()`/`update()`) and the fixed steps (begin, per-camera
+//! keys/collision, split, instance gather, stats). The fixed shaders are registered as
+//! `embedded://prism_vfx/k/<kernel>.wesl`; the simulation one as `prism_gen/vfx_<effect>.wesl`
+//! (stable handle, like the material templates).
 
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
@@ -18,7 +18,7 @@ use prism_instances::InstanceTransform;
 use crate::VfxModule;
 use crate::types::{KeyId, Particle, ParticleCore, ParticleLook, VfxCollideSettings, VfxFrame};
 
-/// Início do frame de um efeito (uma thread).
+/// Start of an effect's frame (one thread).
 #[derive(Kernel, Clone)]
 #[kernel(shader = "embedded://prism_vfx/k/vfx_begin.wesl")]
 pub(crate) struct VfxBegin {
@@ -26,7 +26,7 @@ pub(crate) struct VfxBegin {
     pub counters: GpuBuffer<u32>,
 }
 
-/// Chave e flag de viva por câmera, sem colisão.
+/// Per-camera key and alive flag, without collision.
 #[derive(Kernel, Clone)]
 #[kernel(shader = "embedded://prism_vfx/k/vfx_keys.wesl")]
 pub(crate) struct VfxKeys {
@@ -40,7 +40,7 @@ pub(crate) struct VfxKeys {
     pub view: ViewBinding,
 }
 
-/// Colisão com a depth do prepass, chave e flag de viva, por câmera.
+/// Collision against the prepass depth, key and alive flag, per camera.
 #[derive(Kernel, Clone)]
 #[kernel(
     shader = "embedded://prism_vfx/k/vfx_collide.wesl",
@@ -65,7 +65,7 @@ pub(crate) struct VfxCollideKernel {
     pub normal: ViewBinding,
 }
 
-/// Pares compactados → chaves e valores.
+/// Compacted pairs → keys and values.
 #[derive(Kernel, Clone)]
 #[kernel(shader = "embedded://prism_vfx/k/vfx_split.wesl")]
 pub(crate) struct VfxSplit {
@@ -79,7 +79,7 @@ pub(crate) struct VfxSplit {
     pub vals: GpuBuffer<u32>,
 }
 
-/// As instâncias desenhadas, na ordem de `vals`.
+/// The drawn instances, in `vals` order.
 #[derive(Kernel, Clone)]
 #[kernel(shader = "embedded://prism_vfx/k/vfx_gather.wesl")]
 pub(crate) struct VfxGather {
@@ -95,7 +95,7 @@ pub(crate) struct VfxGather {
     pub draw: GpuBuffer<InstanceTransform>,
 }
 
-/// Inversões e vivas para a CPU (`ParticleEffect::with_stats`).
+/// Inversions and live count for the CPU (`ParticleEffect::with_stats`).
 #[derive(Kernel, Clone)]
 #[kernel(shader = "embedded://prism_vfx/k/vfx_stats.wesl")]
 pub(crate) struct VfxStats {
@@ -107,7 +107,7 @@ pub(crate) struct VfxStats {
     pub counters: GpuBuffer<u32>,
 }
 
-/// Fontes dos kernels fixos.
+/// Sources of the fixed kernels.
 const FIXED: &[(&str, &str)] = &[
     ("vfx_begin", include_str!("wesl/begin.wesl")),
     ("vfx_keys", include_str!("wesl/keys.wesl")),
@@ -117,7 +117,7 @@ const FIXED: &[(&str, &str)] = &[
     ("vfx_stats", include_str!("wesl/stats.wesl")),
 ];
 
-/// Modelo da simulação (`{{NAME}}` = nome do efeito, `{{USER}}` = módulo do usuário).
+/// Simulation template (`{{NAME}}` = effect name, `{{USER}}` = user module).
 pub(crate) const SIM_TEMPLATE: &str = include_str!("wesl/sim.wesl.in");
 
 fn embed(app: &mut App, rel: &str, source: String) {
@@ -130,7 +130,7 @@ fn embed(app: &mut App, rel: &str, source: String) {
     );
 }
 
-/// Registra os shaders e os kernels fixos (idempotente pelo `add_kernel`).
+/// Registers the fixed shaders and kernels (idempotent through `add_kernel`).
 pub(crate) fn register_fixed(app: &mut App) {
     for (name, src) in FIXED {
         embed(app, &format!("prism_vfx/k/{name}.wesl"), (*src).to_string());
@@ -143,8 +143,8 @@ pub(crate) fn register_fixed(app: &mut App) {
         .add_kernel::<VfxStats>();
 }
 
-/// `materials/rock.wesl` → `package::materials::rock` (o caminho WESL de um shader carregado
-/// pelo `AssetServer`).
+/// `materials/rock.wesl` → `package::materials::rock` (the WESL path of a shader loaded by the
+/// `AssetServer`).
 pub fn user_module_path(asset_path: &str) -> String {
     let p = asset_path.trim_start_matches('/');
     let p = p
@@ -155,20 +155,20 @@ pub fn user_module_path(asset_path: &str) -> String {
     format!("package::{}", parts.join("::"))
 }
 
-/// Fonte do shader de simulação do efeito `M`.
+/// Source of the simulation shader of effect `M`.
 pub fn sim_source<M: VfxModule>() -> String {
     SIM_TEMPLATE
         .replace("{{NAME}}", M::NAME)
         .replace("{{USER}}", &user_module_path(M::info().shader))
 }
 
-/// Caminho de asset do shader de simulação gerado de um efeito (fora do `embedded://`: o
-/// `package::` do módulo do usuário tem de resolver na fonte de assets padrão).
+/// Asset path of an effect's generated simulation shader (outside `embedded://`: the user
+/// module's `package::` has to resolve in the default asset source).
 pub fn sim_asset_path(name: &str) -> String {
     format!("prism_gen/vfx_{name}.wesl")
 }
 
-/// Handle estável (UUID derivado do nome) do shader de simulação de um efeito.
+/// Stable handle (UUID derived from the name) of an effect's simulation shader.
 pub fn sim_handle(name: &str) -> Handle<Shader> {
     fn fnv(seed: u64, bytes: &[u8]) -> u64 {
         let mut h = seed;
@@ -187,7 +187,7 @@ pub fn sim_handle(name: &str) -> Handle<Shader> {
     )
 }
 
-/// Registra o shader e o kernel de simulação de `M`.
+/// Registers the simulation shader and kernel of `M`.
 pub(crate) fn register_sim<M: VfxModule>(app: &mut App) {
     if let Some(mut shaders) = app.world_mut().get_resource_mut::<Assets<Shader>>() {
         let _ = shaders.insert(
@@ -198,9 +198,9 @@ pub(crate) fn register_sim<M: VfxModule>(app: &mut App) {
     app.add_kernel::<VfxSim<M>>();
 }
 
-/// Kernel de simulação de um tipo de efeito: nascimento, atualização e eventos (`frame.phase`).
-/// O módulo de bindings é `prism_generated::<efeito>` (o que o módulo do usuário importa para
-/// ler `params`).
+/// Simulation kernel of an effect type: spawn, update and events (`frame.phase`).
+/// The bindings module is `prism_generated::<effect>` (which the user module imports to read
+/// `params`).
 #[derive(Component)]
 pub(crate) struct VfxSim<M: VfxModule> {
     pub particles: GpuBuffer<ParticleCore>,

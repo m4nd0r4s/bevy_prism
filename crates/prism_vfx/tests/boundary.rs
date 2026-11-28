@@ -1,6 +1,6 @@
-//! Dogfooding (`docs/phase-5-design.md` §1, §5.3): o `prism_vfx` só usa a API pública do Prism.
-//! Nem o `Cargo.toml` nem o código (`src/**/*.rs`, testes) citam o `prism_bevy_compat`, e o WESL
-//! da crate não importa módulos internos do Bevy.
+//! Dogfooding (`docs/phase-5-design.md` §1, §5.3): `prism_vfx` only uses Prism's public API.
+//! Neither `Cargo.toml` nor the code (`src/**/*.rs`, tests) mention `prism_bevy_compat`, and the
+//! crate's WESL does not import Bevy-internal modules.
 
 use std::path::{Path, PathBuf};
 
@@ -38,7 +38,10 @@ fn cargo_toml_has_no_compat() {
         .filter(|l| !l.trim_start().starts_with('#'))
         .filter(|l| l.contains(COMPAT))
         .collect();
-    assert!(deps.is_empty(), "prism_vfx depende da compat: {deps:?}");
+    assert!(
+        deps.is_empty(),
+        "prism_vfx depends on the compat crate: {deps:?}"
+    );
 }
 
 #[test]
@@ -51,7 +54,7 @@ fn sources_do_not_use_compat() {
     for f in rs.iter().filter(|f| !f.ends_with("boundary.rs")) {
         let src = std::fs::read_to_string(f).unwrap();
         for (i, l) in src.lines().enumerate() {
-            // Comentários e docs podem citar a compat (para dizer que não a usam).
+            // Comments and docs may mention the compat crate (to say they don't use it).
             if l.split("//").next().unwrap_or("").contains(COMPAT) {
                 bad.push(format!("{}:{}: {l}", f.display(), i + 1));
             }
@@ -59,7 +62,7 @@ fn sources_do_not_use_compat() {
     }
     assert!(
         bad.is_empty(),
-        "uso da compat no prism_vfx:\n{}",
+        "compat crate used in prism_vfx:\n{}",
         bad.join("\n")
     );
 }
@@ -82,7 +85,7 @@ fn wesl_does_not_import_bevy_internals() {
     }
     assert!(
         bad.is_empty(),
-        "WESL com internals do Bevy:\n{}",
+        "WESL using Bevy internals:\n{}",
         bad.join("\n")
     );
 }

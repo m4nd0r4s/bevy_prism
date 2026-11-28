@@ -1,8 +1,8 @@
-// bevy_prism::vfx::draw — ajuda para o `vertex()` de um SurfaceMaterial que desenha partículas
-// (VfxRender::billboard): o quad 1×1 da instância virado para a câmera, na posição e no
-// tamanho da partícula. A cor da partícula fica na instância: no `surface()`, leia
-// `<material>::instances[in.instance_index].color` (a cor de vértice só chega ao fragmento se a
-// mesh tiver o atributo de cor, e o quad do prism_vfx não tem).
+// bevy_prism::vfx::draw — helper for the `vertex()` of a SurfaceMaterial that draws particles
+// (VfxRender::billboard): the instance's 1×1 quad facing the camera, at the particle's position
+// and size. The particle color lives in the instance: in `surface()`, read
+// `<material>::instances[in.instance_index].color` (the vertex color only reaches the fragment if
+// the mesh has the color attribute, and the prism_vfx quad does not).
 import bevy_prism::surface::{VertexInput, VertexOut, default_vertex};
 import bevy_prism::instances::InstanceTransform;
 import bevy_prism::scene;

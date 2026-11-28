@@ -1,5 +1,5 @@
-// prism_vfx, por câmera (AfterPrepass): chave de ordenação (de trás para frente) e flag de viva
-// para o Compact, sem colisão.
+// prism_vfx, per camera (AfterPrepass): sort key (back to front) and alive flag for the
+// Compact, without collision.
 import prism_generated::vfx_keys::{particles, pairs, flags, view};
 import bevy_prism::vfx::types::KeyId;
 

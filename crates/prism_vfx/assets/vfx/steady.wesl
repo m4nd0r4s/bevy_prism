@@ -1,4 +1,4 @@
-// Teste: partículas que não morrem (vida longa), paradas na origem.
+// Test: particles that do not die (long lifetime), at rest at the origin.
 import bevy_prism::vfx::{Particle, SpawnInput, UpdateInput};
 import prism_generated::steady;
 

@@ -1,4 +1,4 @@
-//! O componente [`ParticleEffect`], os buffers de um efeito e os sistemas que gravam o frame.
+//! The [`ParticleEffect`] component, an effect's buffers and the systems that record the frame.
 
 use std::any::TypeId;
 use std::collections::VecDeque;
@@ -22,28 +22,28 @@ use crate::types::{
 };
 use crate::{VfxCollide, VfxModule};
 
-/// Ordem de desenho das partículas.
+/// Particle draw order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum VfxSort {
-    /// Sem ordenar (aditivo, ou opaco).
+    /// Unsorted (additive, or opaque).
     #[default]
     None,
-    /// De trás para frente pela distância à câmera (`RadixSort` na GPU), para mistura alfa.
+    /// Back to front by distance to the camera (`RadixSort` on the GPU), for alpha blending.
     BackToFront,
 }
 
-/// Resposta da colisão com a depth (`#[vfx(collide = Depth)]`).
+/// Response to depth collision (`#[vfx(collide = Depth)]`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct VfxCollision {
-    /// Fração da velocidade normal devolvida no quique.
+    /// Fraction of the normal velocity returned on bounce.
     pub bounce: f32,
-    /// Fração da velocidade tangencial perdida no quique.
+    /// Fraction of the tangential velocity lost on bounce.
     pub friction: f32,
-    /// Espessura mínima (m) atrás da superfície que ainda conta como "acabou de atravessar".
+    /// Minimum thickness (m) behind the surface that still counts as "just passed through".
     pub thickness: f32,
-    /// Altura do chão da cena: a partícula abaixo dele onde a depth não vê nada (fora da tela,
-    /// atrás de um objeto) morre, e [`ParticleEffectStats::tunnel`] conta as que ficaram abaixo
-    /// do chão visível.
+    /// Scene floor height: a particle below it where the depth sees nothing (off screen, behind
+    /// an object) dies, and [`ParticleEffectStats::tunnel`] counts the ones that ended up below
+    /// the visible floor.
     pub floor: Option<f32>,
 }
 
@@ -58,8 +58,8 @@ impl Default for VfxCollision {
     }
 }
 
-/// Um `SurfaceMaterial` que desenha as partículas de um efeito: lê as instâncias
-/// (`InstanceTransform`: posição + tamanho, cor) de um `#[storage(read)]` que o efeito liga.
+/// A `SurfaceMaterial` that draws an effect's particles: reads the instances
+/// (`InstanceTransform`: position + size, color) from a `#[storage(read)]` that the effect binds.
 ///
 /// ```ignore
 /// #[derive(SurfaceMaterial, Asset, TypePath, Clone)]
@@ -70,22 +70,22 @@ impl Default for VfxCollision {
 /// }
 /// ```
 ///
-/// No WESL, `bevy_prism::vfx::draw::billboard(in, spark::instances[in.instance_index])` faz o
+/// In WESL, `bevy_prism::vfx::draw::billboard(in, spark::instances[in.instance_index])` does the
 /// `vertex()`.
 pub trait VfxMaterial: SurfaceMaterial {
-    /// Liga o buffer de instâncias do efeito (chamado uma vez, quando o efeito é criado).
+    /// Binds the effect's instance buffer (called once, when the effect is created).
     fn set_instances(&mut self, instances: GpuBuffer<InstanceTransform>);
 }
 
 type Install = dyn Fn(&mut World, &GpuBuffer<InstanceTransform>) -> InstancedMaterial + Send + Sync;
 
-/// Como desenhar as partículas de um efeito.
+/// How to draw an effect's particles.
 #[derive(Clone)]
 pub struct VfxRender(Arc<Install>);
 
 impl VfxRender {
-    /// Billboards (o quad 1×1 virado para a câmera) com o material `material`, um asset **por
-    /// efeito** (o efeito liga nele o próprio buffer de instâncias).
+    /// Billboards (the 1×1 quad facing the camera) with the material `material`, one asset **per
+    /// effect** (the effect binds its own instance buffer into it).
     pub fn billboard<M: VfxMaterial>(material: Handle<M>) -> Self {
         Self(Arc::new(move |world, draw| {
             if let Some(mut m) = world.resource_mut::<Assets<M>>().get_mut(&material) {
@@ -102,33 +102,33 @@ impl std::fmt::Debug for VfxRender {
     }
 }
 
-/// Um emissor de partículas de um tipo de efeito (`VfxModule`). O `Transform` da entidade é o
-/// do emissor (`SpawnInput.origin`/`world_from_local`); as partículas vivem no mundo.
+/// A particle emitter of an effect type (`VfxModule`). The entity's `Transform` is the
+/// emitter's (`SpawnInput.origin`/`world_from_local`); particles live in world space.
 #[derive(Component, Clone, Debug)]
 #[require(Transform)]
 pub struct ParticleEffect {
     module: UntypedHandle,
     type_id: TypeId,
-    /// Nascimentos por segundo.
+    /// Spawns per second.
     pub spawn_rate: f32,
-    /// Nascimentos de uma vez, no primeiro frame (zerado depois).
+    /// Spawns at once, on the first frame (reset to zero afterwards).
     pub burst: u32,
-    /// Sub-emissor: `(pai, n)` = `n` filhos por morte de uma partícula do pai.
+    /// Sub-emitter: `(parent, n)` = `n` children per death of a parent particle.
     pub parent: Option<(Entity, u32)>,
-    /// Desenho (sem ele, só a simulação).
+    /// Drawing (without it, simulation only).
     pub render: Option<VfxRender>,
-    /// Ordem de desenho.
+    /// Draw order.
     pub sort: VfxSort,
-    /// Resposta da colisão (só com `collide = Depth`).
+    /// Collision response (only with `collide = Depth`).
     pub collision: VfxCollision,
-    /// Lê contadores para a CPU todo frame ([`ParticleEffectStats`]).
+    /// Reads counters back to the CPU every frame ([`ParticleEffectStats`]).
     pub stats: bool,
-    /// Semente das partículas.
+    /// Particle seed.
     pub seed: u32,
 }
 
 impl ParticleEffect {
-    /// Um emissor do efeito `module` (o tipo registrado com `add_vfx_module::<M>()`).
+    /// An emitter of the effect `module` (the type registered with `add_vfx_module::<M>()`).
     pub fn new<M: VfxModule>(module: Handle<M>) -> Self {
         Self {
             module: module.untyped(),
@@ -144,82 +144,83 @@ impl ParticleEffect {
         }
     }
 
-    /// Nascimentos por segundo.
+    /// Spawns per second.
     pub fn spawn_rate(mut self, per_second: f32) -> Self {
         self.spawn_rate = per_second;
         self
     }
 
-    /// `n` nascimentos de uma vez.
+    /// `n` spawns at once.
     pub fn burst(mut self, n: u32) -> Self {
         self.burst = n;
         self
     }
 
-    /// Sub-emissor: `n` partículas nascem onde cada partícula de `parent` morre, no mesmo frame
+    /// Sub-emitter: `n` particles spawn where each particle of `parent` dies, in the same frame
     /// (`SpawnInput.from_event`, `SpawnInput.parent`).
     pub fn on_death_of(mut self, parent: Entity, n: u32) -> Self {
         self.parent = Some((parent, n));
         self
     }
 
-    /// Desenho.
+    /// Drawing.
     pub fn render(mut self, render: VfxRender) -> Self {
         self.render = Some(render);
         self
     }
 
-    /// Ordem de desenho.
+    /// Draw order.
     pub fn sort(mut self, sort: VfxSort) -> Self {
         self.sort = sort;
         self
     }
 
-    /// Resposta da colisão.
+    /// Collision response.
     pub fn collision(mut self, collision: VfxCollision) -> Self {
         self.collision = collision;
         self
     }
 
-    /// Lê os contadores (vivas, inversões, atravessadas) para a CPU todo frame.
+    /// Reads the counters (alive, inversions, tunneled) back to the CPU every frame.
     pub fn with_stats(mut self) -> Self {
         self.stats = true;
         self
     }
 
-    /// Semente.
+    /// Seed.
     pub fn seed(mut self, seed: u32) -> Self {
         self.seed = seed;
         self
     }
 
-    /// O asset do efeito.
+    /// The effect asset.
     pub fn module(&self) -> &UntypedHandle {
         &self.module
     }
 }
 
-/// Contadores de um efeito lidos da GPU ([`ParticleEffect::with_stats`]), todos do mesmo frame.
+/// An effect's counters read from the GPU ([`ParticleEffect::with_stats`]), all from the same
+/// frame.
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub struct ParticleEffectStats {
-    /// `FrameCount` do frame lido.
+    /// `FrameCount` of the frame read.
     pub frame: u32,
-    /// Leituras recebidas.
+    /// Readbacks received.
     pub updates: u64,
-    /// Partículas vivas (desenhadas).
+    /// Live particles (drawn).
     pub alive: u32,
-    /// Inversões na ordem das chaves desenhadas (0 com `BackToFront`).
+    /// Inversions in the order of the drawn keys (0 with `BackToFront`).
     pub inversions: u32,
-    /// Partículas abaixo do chão visível depois da colisão (com `VfxCollision::floor`).
+    /// Particles below the visible floor after collision (with `VfxCollision::floor`).
     pub tunnel: u32,
-    /// Nascimentos desde o início.
+    /// Spawns since the start.
     pub born: u32,
-    /// Mortes gravadas como eventos de sub-emissor desde o início (só num efeito com filhos).
+    /// Deaths written as sub-emitter events since the start (only in an effect with children).
     pub deaths: u32,
 }
 
-/// Os buffers de GPU de um efeito (criados quando o efeito aparece). Os testes e exemplos podem
-/// lê-los (por `CpuMirror`).
+/// An effect's GPU buffers (created when the effect appears). Tests and examples can read them
+/// (via `CpuMirror`).
 #[derive(Component, Clone)]
 pub struct VfxBuffers {
     capacity: u32,
@@ -248,46 +249,46 @@ pub struct VfxBuffers {
 }
 
 impl VfxBuffers {
-    /// Capacidade.
+    /// Capacity.
     pub fn capacity(&self) -> u32 {
         self.capacity
     }
-    /// Posição, idade, velocidade e vida de cada slot (`life <= 0` = morto).
+    /// Position, age, velocity and lifetime of each slot (`life <= 0` = dead).
     pub fn particles(&self) -> &GpuBuffer<ParticleCore> {
         &self.particles
     }
-    /// Cor, tamanho e `custom` de cada slot.
+    /// Color, size and `custom` of each slot.
     pub fn looks(&self) -> &GpuBuffer<ParticleLook> {
         &self.looks
     }
-    /// Contadores (índices em [`crate::types::counters`]).
+    /// Counters (indices in [`crate::types::counters`]).
     pub fn counters(&self) -> &GpuBuffer<u32> {
         &self.counters
     }
-    /// Contagem de vivas do `Compact` (`[0]`), a do desenho.
+    /// Live count from `Compact` (`[0]`), the one used for drawing.
     pub fn count(&self) -> &GpuBuffer<u32> {
         &self.count
     }
-    /// Chaves na ordem desenhada (as `count` primeiras).
+    /// Keys in draw order (the first `count`).
     pub fn keys(&self) -> &GpuBuffer<u32> {
         &self.keys
     }
-    /// As instâncias desenhadas (as `count` primeiras).
+    /// The drawn instances (the first `count`).
     pub fn draw(&self) -> &GpuBuffer<InstanceTransform> {
         &self.draw
     }
-    /// A entidade de desenho (`GpuInstances` + `InstancedMaterial`), se há [`VfxRender`].
+    /// The draw entity (`GpuInstances` + `InstancedMaterial`), if there is a [`VfxRender`].
     pub fn draw_entity(&self) -> Option<Entity> {
         self.draw_entity
     }
 }
 
-/// Estado da CPU de um efeito (acumulador da taxa e o histórico de nascimentos pedidos).
+/// An effect's CPU state (rate accumulator and the history of requested spawns).
 #[derive(Component, Default, Debug)]
 pub struct VfxRuntime {
     acc: f32,
     frame: u32,
-    /// `(FrameCount, nascimentos pedidos até ele)`, dos últimos frames.
+    /// `(FrameCount, spawns requested up to it)`, for the last frames.
     history: VecDeque<(u32, u64)>,
     total: u64,
 }
@@ -298,18 +299,18 @@ impl ParticleEffect {
     }
 }
 
-/// Conjuntos de sistemas do `prism_vfx` (`PreUpdate`).
+/// `prism_vfx` system sets (`PreUpdate`).
 #[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum VfxSystems {
-    /// Cria os buffers dos efeitos novos.
+    /// Creates the buffers of new effects.
     Init,
-    /// Prepara os dispatches de cada efeito.
+    /// Prepares each effect's dispatches.
     Prepare,
-    /// Grava os dispatches (todas as fases de todos os efeitos, na ordem).
+    /// Records the dispatches (all phases of all effects, in order).
     Record,
 }
 
-/// Marca de registro de um tipo de efeito.
+/// Registration marker of an effect type.
 #[derive(Resource)]
 pub(crate) struct Registered<M>(PhantomData<fn() -> M>);
 
@@ -319,13 +320,13 @@ impl<M> Default for Registered<M> {
     }
 }
 
-/// Handles dos módulos de efeito (mantidos carregados).
+/// Handles of the effect modules (kept loaded).
 #[derive(Resource, Default)]
 pub(crate) struct UserModules(pub Vec<UntypedHandle>);
 
 type Recipe = Box<dyn FnOnce(&mut GpuCommands) + Send + Sync>;
 
-/// Os dispatches do frame, por fase (todas as fases de todos os efeitos, nesta ordem).
+/// The frame's dispatches, per phase (all phases of all effects, in this order).
 #[derive(Resource, Default)]
 pub(crate) struct Recipes {
     begin: Vec<Recipe>,
@@ -335,7 +336,7 @@ pub(crate) struct Recipes {
     post: Vec<Recipe>,
 }
 
-/// Quem é dono de quê, para limpar ao remover um efeito.
+/// Who owns what, for cleanup when an effect is removed.
 #[derive(Resource, Default)]
 struct Owned(HashMap<Entity, Vec<Entity>>);
 
@@ -358,7 +359,7 @@ pub(crate) fn build(app: &mut App) {
         );
 }
 
-/// Ponto de ordem: os `init::<M>` rodam antes dele.
+/// Ordering point: the `init::<M>` systems run before it.
 fn init_marker() {}
 
 pub(crate) fn add_systems<M: VfxModule>(app: &mut App) {
@@ -371,7 +372,7 @@ pub(crate) fn add_systems<M: VfxModule>(app: &mut App) {
     );
 }
 
-/// Cria os buffers, o job por câmera e a entidade de desenho de cada efeito novo de tipo `M`.
+/// Creates the buffers, the per-camera job and the draw entity of each new effect of type `M`.
 fn init<M: VfxModule>(
     mut commands: Commands,
     mut gpu: GpuAssets,
@@ -392,9 +393,9 @@ fn init<M: VfxModule>(
         init_counters[c::DEAD] = cap;
         let mut b = VfxBuffers {
             capacity: cap,
-            particles: gpu.buffer_uninit(n), // zerado pelo wgpu: life = 0 → todas mortas
+            particles: gpu.buffer_uninit(n), // zeroed by wgpu: life = 0 → all dead
             looks: gpu.buffer_uninit(n),
-            // Sem kernel por câmera: o `Compact` junta os índices das vivas direto.
+            // No per-camera kernel: `Compact` gathers the live indices directly.
             iota: (!(collide || sort)).then(|| gpu.buffer((0..cap).collect())),
             dead: gpu.buffer((0..cap).collect()),
             counters: gpu.buffer(init_counters),
@@ -433,7 +434,7 @@ fn init<M: VfxModule>(
                     },
                     Dispatch::per_element(&b.particles),
                     GpuStage::AfterPrepass,
-                    Name::new(format!("prism_vfx: {} (colisão)", M::NAME)),
+                    Name::new(format!("prism_vfx: {} (collision)", M::NAME)),
                 ))
                 .id();
             b.view_job = Some(job);
@@ -449,7 +450,7 @@ fn init<M: VfxModule>(
                     },
                     Dispatch::per_element(&b.particles),
                     GpuStage::AfterPrepass,
-                    Name::new(format!("prism_vfx: {} (chaves)", M::NAME)),
+                    Name::new(format!("prism_vfx: {} (keys)", M::NAME)),
                 ))
                 .id();
             b.view_job = Some(job);
@@ -464,7 +465,7 @@ fn init<M: VfxModule>(
                     Mesh3d(quad),
                     GpuInstances::indirect_at(&draw, &count, 0),
                     Transform::IDENTITY,
-                    Name::new(format!("prism_vfx: {} (desenho)", M::NAME)),
+                    Name::new(format!("prism_vfx: {} (draw)", M::NAME)),
                 ))
                 .id();
             commands.queue(move |world: &mut World| {
@@ -496,7 +497,7 @@ fn collide_settings(s: &VfxCollision, dt: f32) -> VfxCollideSettings {
     v
 }
 
-/// Um pai com filhos grava os eventos de morte: buffer de eventos da capacidade do pai.
+/// A parent with children writes death events: an event buffer with the parent's capacity.
 fn link_parents(
     mut gpu: GpuAssets,
     children: Query<&ParticleEffect>,
@@ -516,7 +517,7 @@ fn link_parents(
     }
 }
 
-/// Prepara os dispatches do frame dos efeitos de tipo `M`.
+/// Prepares the frame's dispatches for effects of type `M`.
 #[allow(clippy::too_many_arguments)]
 fn prepare<M: VfxModule>(
     time: Res<Time>,
@@ -534,7 +535,7 @@ fn prepare<M: VfxModule>(
     parents: Query<&VfxBuffers>,
     mut collide_jobs: Query<&mut VfxCollideKernel>,
 ) {
-    // Comandos de frames anteriores ainda na fila (shaders carregando): não empilha outro.
+    // Commands from earlier frames still queued (shaders loading): don't stack another one.
     if queue.is_some_and(|q| !q.is_empty()) {
         return;
     }
@@ -547,7 +548,7 @@ fn prepare<M: VfxModule>(
             continue;
         };
         let params = module.params();
-        // Sub-emissor: os buffers do pai.
+        // Sub-emitter: the parent's buffers.
         let parent = match e.parent {
             Some((p, n)) => match parents.get(p) {
                 Ok(pb) if pb.has_children => Some((pb.events.clone(), pb.counters.clone(), n)),
@@ -642,7 +643,7 @@ fn prepare<M: VfxModule>(
     }
 }
 
-/// Vivas → (ordem) → instâncias.
+/// Live → (order) → instances.
 fn post(gpu: &mut GpuCommands, b: &VfxBuffers, stats: bool) {
     let st = if b.has_view {
         GpuStage::AfterPrepass
@@ -650,7 +651,7 @@ fn post(gpu: &mut GpuCommands, b: &VfxBuffers, stats: bool) {
         GpuStage::FrameStart
     };
     if let Some(iota) = &b.iota {
-        // Sem ordem: os índices das vivas vão direto para `vals`.
+        // Unsorted: the live indices go straight into `vals`.
         gpu.run(Compact::new(iota, &b.flags, &b.vals, &b.count))
             .stage(st);
     } else {
@@ -679,7 +680,7 @@ fn post(gpu: &mut GpuCommands, b: &VfxBuffers, stats: bool) {
     };
     gpu.dispatch(gather).indirect(&b.args, 0).stage(st);
     if stats {
-        // Sem ordem, as "chaves" são os índices compactados (crescentes: 0 inversões).
+        // Unsorted, the "keys" are the compacted indices (ascending: 0 inversions).
         let keys = if b.iota.is_some() { &b.vals } else { &b.keys };
         let s = VfxStats {
             keys: keys.clone(),
@@ -690,8 +691,8 @@ fn post(gpu: &mut GpuCommands, b: &VfxBuffers, stats: bool) {
     }
 }
 
-/// Grava todas as fases de todos os efeitos, na ordem: inícios, nascimentos, atualizações,
-/// eventos (os filhos leem o que os pais gravaram neste frame) e o resto.
+/// Records all phases of all effects, in order: begins, spawns, updates, events (children read
+/// what their parents wrote this frame) and the rest.
 fn record(mut gpu: GpuCommands, mut recipes: ResMut<Recipes>) {
     let r = &mut *recipes;
     for list in [
@@ -743,8 +744,8 @@ fn cleanup(
 }
 
 impl VfxRuntime {
-    /// Nascimentos pedidos até o `FrameCount` `frame` (dos últimos 240 frames), para conferir
-    /// contagens lidas por `CpuMirror` com o [`CpuMirror::frame`] delas.
+    /// Spawns requested up to `FrameCount` `frame` (within the last 240 frames), for checking
+    /// counts read via `CpuMirror` against their [`CpuMirror::frame`].
     pub fn spawned_until(&self, frame: u32) -> Option<u64> {
         self.history
             .iter()
@@ -753,7 +754,7 @@ impl VfxRuntime {
             .map(|(_, t)| *t)
     }
 
-    /// Nascimentos pedidos desde o início.
+    /// Spawns requested since the start.
     pub fn spawned_total(&self) -> u64 {
         self.total
     }
