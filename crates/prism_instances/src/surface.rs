@@ -69,8 +69,11 @@
 //!
 //! # Limitações
 //!
-//! - Motion vectors: o `previous_world_from_local` é o transform atual da entidade (o
-//!   movimento da entidade não entra; o do `vertex()` entra, como numa mesh comum).
+//! - Motion vectors (v0.4, prism-aov.45): o `previous_world_from_local` é o transform da
+//!   entidade no frame anterior (o `PreviousGlobalTransform` do Bevy), então o movimento da
+//!   entidade entra, como numa mesh comum; o do `vertex()` também. O movimento de cada instância
+//!   que só existe no buffer (um kernel que move as instâncias) não tem "frame anterior": fica de
+//!   fora, como num `vertex()` que lê um buffer de compute (R8 da Fase 3).
 //! - Meshes com morph targets ou skinning não são suportadas (erro no log).
 //! - Sem frustum culling do Bevy (`NoFrustumCulling`): culling é trabalho de um kernel.
 
@@ -82,8 +85,8 @@ use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use prism_bevy_compat::instanced_material::{
     DepthPhase, InstanceMeshBindGroups, InstancedMaterialPipelines, InstancedShaders,
-    MaterialBindGroupParam, SetMeshViewBindGroup, SetMeshViewBindingArrayBindGroup,
-    material_bind_group,
+    MaterialBindGroupParam, PreviousGlobalTransform, SetMeshViewBindGroup,
+    SetMeshViewBindingArrayBindGroup, material_bind_group,
 };
 use prism_bevy_compat::mesh_render::{
     AlphaMask3dDeferred, AlphaMask3dPrepass, BinnedRenderPhaseType, DeferredPrepass, DrawFunctions,
@@ -200,6 +203,8 @@ struct SurfaceItem {
     instances: AssetId<prism_bevy_compat::render::ShaderBuffer>,
     count: ExtractedCount,
     transform: GlobalTransform,
+    /// O transform do frame anterior (motion vectors; prism-aov.45).
+    previous: Option<PreviousGlobalTransform>,
     shadow_receiver: bool,
     shadow_caster: bool,
     depth_passes: bool,
@@ -216,6 +221,7 @@ type SurfaceQuery<'a> = (
     &'a InstancedMaterial,
     &'a Mesh3d,
     &'a GlobalTransform,
+    Option<&'a PreviousGlobalTransform>,
     &'a InheritedVisibility,
     Has<NotShadowReceiver>,
     Has<NotShadowCaster>,
@@ -226,7 +232,19 @@ fn extract_surface_instances(
     q: Extract<Query<SurfaceQuery>>,
 ) {
     out.0.clear();
-    for (main, render, inst, material, mesh, transform, visibility, no_receive, no_cast) in &q {
+    for (
+        main,
+        render,
+        inst,
+        material,
+        mesh,
+        transform,
+        previous,
+        visibility,
+        no_receive,
+        no_cast,
+    ) in &q
+    {
         if !visibility.get() {
             continue;
         }
@@ -238,6 +256,7 @@ fn extract_surface_instances(
             instances: inst.instances(),
             count: ExtractedCount::of(inst),
             transform: *transform,
+            previous: previous.cloned(),
             shadow_receiver: !no_receive,
             shadow_caster: !no_cast,
             depth_passes: material.depth_passes,
@@ -538,9 +557,12 @@ fn prepare_surface_instances(
         ) else {
             continue;
         };
-        let Some(mesh_bind_group) =
-            bind_groups.create(item.mesh, &item.transform, item.shadow_receiver)
-        else {
+        let Some(mesh_bind_group) = bind_groups.create(
+            item.mesh,
+            &item.transform,
+            item.previous.as_ref(),
+            item.shadow_receiver,
+        ) else {
             continue;
         };
         prepared.items.insert(

@@ -54,7 +54,9 @@ use bevy::render::renderer::RenderDevice;
 use bevy::render::view::ExtractedView;
 use bevy::shader::{Shader, ShaderDefVal};
 
-pub use bevy::pbr::{SetMeshViewBindGroup, SetMeshViewBindingArrayBindGroup};
+pub use bevy::pbr::{
+    PreviousGlobalTransform, SetMeshViewBindGroup, SetMeshViewBindingArrayBindGroup,
+};
 pub use bevy::render::material_bind_groups::MaterialBindGroupAllocators as MaterialAllocators;
 
 /// Def posto nos dois estágios dos pipelines instanciados (contrato §2.3).
@@ -527,8 +529,13 @@ pub fn init_instanced_material(render_app: &mut SubApp) {
 }
 
 /// O `MeshUniform` de uma entidade instanciada (o `mesh[0]` do template), como bytes de storage.
+///
+/// `previous` é o transform do frame anterior (o [`PreviousGlobalTransform`] que o Bevy mantém
+/// em toda entidade com `Mesh3d` quando há câmera ativa; prism-aov.45): vira o
+/// `previous_world_from_local` dos motion vectors. Sem ele, o atual (sem movimento).
 pub fn instance_mesh_uniform(
     transform: &GlobalTransform,
+    previous: Option<&PreviousGlobalTransform>,
     first_vertex_index: u32,
     metadata_index: u32,
     shadow_receiver: bool,
@@ -545,9 +552,10 @@ pub fn instance_mesh_uniform(
     // Sem LOD: índice u16::MAX nos bits baixos (como `MeshFlags::from_components`).
     flags |= MeshFlags::from_bits_retain(u16::MAX as u32);
     let world_from_local: Affine3 = transform.affine().into();
+    let previous_world_from_local: Affine3 = previous.map_or(world_from_local, |p| p.0.into());
     let transforms = MeshTransforms {
         world_from_local,
-        previous_world_from_local: world_from_local,
+        previous_world_from_local,
         flags: flags.bits(),
     };
     let uniform = MeshUniform::new(
@@ -578,12 +586,14 @@ pub struct InstanceMeshBindGroups<'w> {
 }
 
 impl InstanceMeshBindGroups<'_> {
-    /// Bind group do grupo 2 com um `MeshUniform` para `transform` e a mesh `mesh` (o slab de
-    /// metadados dela, ou o de fallback do Bevy). `None` se a mesh não estiver no alocador.
+    /// Bind group do grupo 2 com um `MeshUniform` para `transform` (e `previous`, o do frame
+    /// anterior, para os motion vectors) e a mesh `mesh` (o slab de metadados dela, ou o de
+    /// fallback do Bevy). `None` se a mesh não estiver no alocador.
     pub fn create(
         &self,
         mesh: AssetId<Mesh>,
         transform: &GlobalTransform,
+        previous: Option<&PreviousGlobalTransform>,
         shadow_receiver: bool,
     ) -> Option<BindGroup> {
         let mesh_pipeline = self.mesh_pipeline.as_ref()?;
@@ -594,6 +604,7 @@ impl InstanceMeshBindGroups<'_> {
         };
         let bytes = instance_mesh_uniform(
             transform,
+            previous,
             vertices.range.start,
             metadata_index,
             shadow_receiver,
