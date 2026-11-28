@@ -41,6 +41,16 @@ const FORBIDDEN: &[&str] = &[
     "bevy::render::camera::DirtySpecializations",
     "bevy::gltf::extensions",
     "bevy::dev_tools::render_debug",
+    // Fase 5 (docs/fase-5-design.md §1): executor de pós-processamento.
+    "bevy::core_pipeline::FullscreenShader",
+    "bevy::core_pipeline::prepass::ViewPrepassTextures",
+    "bevy::core_pipeline::tonemapping::tonemapping",
+    "bevy::render::view::ViewTarget",
+    "bevy::render::view::ViewUniforms",
+    "bevy::render::view::ViewUniformOffset",
+    "bevy::render::view::ViewDepthStencilTexture",
+    "bevy::render::globals",
+    "bevy::post_process::bloom::bloom",
 ];
 
 /// Pacotes WESL do Bevy que só o WESL da `prism_bevy_compat` pode importar ou referenciar.

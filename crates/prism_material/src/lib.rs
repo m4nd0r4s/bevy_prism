@@ -16,6 +16,8 @@
 //! - [`consumer`]: materiais que leem compute como consumidores no grafo da GPU.
 //! - [`instance`]: `#[instance]` (parâmetros por entidade via `GpuComponentArrayBuffer`).
 //! - [`globals`]: `MaterialGlobals` (reexport do `prism_gpu`).
+//! - [`post`]: `PostProcessMaterial` (pós-processamento por câmera, Fase 5 §3.2) e o registro
+//!   com [`PostProcessMaterialAppExt::add_post_process_material`](post::PostProcessMaterialAppExt).
 //! - [`PrismMaterialPlugin`]: registra `bevy_prism::surface` e `bevy_prism::compat`.
 //!
 //! Ver `docs/surface-contract.md` e `docs/fase-3-design.md` na raiz do repositório.
@@ -33,6 +35,7 @@ pub mod fields;
 pub mod instance;
 pub mod material;
 pub mod plugin;
+pub mod post;
 pub mod record;
 pub mod shading;
 pub mod specialize;
@@ -100,11 +103,16 @@ impl Plugin for PrismMaterialPlugin {
                 prism_bevy_compat::material::LIGHT_STD_WESL,
             )
             .register_wesl_module(
+                prism_bevy_compat::post::POST_MODULE,
+                prism_bevy_compat::post::POST_WESL,
+            )
+            .register_wesl_module(
                 prism_debug::DEBUG_SURFACE_MODULE,
                 prism_debug::DEBUG_SURFACE_WESL,
             )
             .init_resource::<plugin::SurfaceHooks>()
             .init_resource::<plugin::PendingTemplates>()
+            .init_resource::<post::PendingPostTemplates>()
             .init_resource::<plugin::SurfaceDiagnostics>()
             .add_systems(
                 PostUpdate,
@@ -114,7 +122,10 @@ impl Plugin for PrismMaterialPlugin {
             // prism-0cz.31: templates só depois do módulo do usuário carregar.
             .add_systems(
                 PostUpdate,
-                plugin::flush_pending_templates
+                (
+                    plugin::flush_pending_templates,
+                    post::flush_pending_post_templates,
+                )
                     .after(prism_shader::ShaderGateSystems)
                     .before(plugin::sync_vertex_hooks),
             );
@@ -137,6 +148,9 @@ pub mod prelude {
         Blend, Cull, RenderMethod, ShadingModel, SurfaceMaterial, SurfaceMaterialInfo,
     };
     pub use crate::plugin::SurfaceMaterialAppExt;
+    pub use crate::post::{
+        PostCore, PostProcessMaterial, PostProcessMaterialAppExt, PostReads, PostStage, PostWeight,
+    };
 }
 
 /// Caminhos usados pelo código gerado por `#[derive(SurfaceMaterial)]`. Não é API pública.
@@ -157,6 +171,7 @@ pub mod __private {
         RenderPipelineDescriptor, ShaderBuffer, ShaderDefVal, ShaderRef,
         SpecializedMeshPipelineError,
     };
+    pub use prism_bevy_compat::post::{PostDescriptor, PostEffect};
     pub use prism_debug as debug;
     pub use prism_gpu as gpu;
     pub use prism_graph as graph;

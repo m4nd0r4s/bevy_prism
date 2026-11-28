@@ -1,0 +1,24 @@
+// GERADO pelo Prism (prism_material::post) a partir de
+// prism_bevy_compat/src/wesl/templates/post.wesl.in — não editar.
+// Pós-processamento {{MATERIAL_NAME}} (docs/fase-5-design.md §3.3): monta o PostInput, chama o
+// `post()` do usuário e aplica o peso (`params.post_weight` do módulo gerado {{GEN_MODULE}}).
+// O vertex é o `fullscreen_vertex_shader` do Bevy (um triângulo que cobre a tela).
+
+import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
+import bevy_prism::post;
+
+@fragment
+fn fragment(v: FullscreenVertexOutput) -> @location(0) vec4<f32> {
+    var in: post::PostInput;
+    in.uv = v.uv;
+    in.frag_coord = v.position;
+    in.color = post::sample_source(v.uv);
+    in.size = vec2<f32>(textureDimensions(post::source));
+    in.time = post::globals.time;
+    let out = {{USER_MODULE}}::post(in);
+    let w = {{GEN_MODULE}}::params.post_weight;
+    if w >= 1.0 {
+        return out;
+    }
+    return mix(in.color, out, max(w, 0.0));
+}

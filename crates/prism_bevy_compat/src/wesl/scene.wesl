@@ -1,37 +1,49 @@
-// bevy_prism::scene — o que a cena já desenhou, lido por um material (docs/fase-5-design.md §3.1,
-// backend de material; o backend do pós vem com o PostProcessMaterial). Registrado pelo
-// `prism_material` (PrismMaterialPlugin). Só a compat pode importar bevy_pbr. As funções puras
-// (para kernels) estão em `bevy_prism::scene::math` (prism_shader).
+// bevy_prism::scene — o que a cena já desenhou, lido por um material ou por um
+// PostProcessMaterial (docs/fase-5-design.md §3.1). Registrado pelo `prism_material`
+// (PrismMaterialPlugin). Só a compat pode importar bevy_pbr. As funções puras (para kernels)
+// estão em `bevy_prism::scene::math` (prism_shader).
 //
-// | Função | Fonte | Sem a fonte |
-// |---|---|---|
-// | has_depth(), depth_raw(frag), depth_linear(frag) | depth do prepass (DepthPrepass, Msaa::Off, material com prepass = false) | false, 0, SCENE_DEPTH_NONE |
-// | fragment_depth_linear(frag) | frag.z do próprio fragmento | 0 (no prepass) |
-// | has_normal(), normal(frag) | normal do prepass, mundo (NormalPrepass) | false, (0, 0, 0) |
-// | has_motion(), motion(frag) | motion vectors do prepass, uv/frame (MotionVectorPrepass) | false, (0, 0) |
-// | has_color(), color(uv) | view_transmission_texture (ScreenSpaceTransmission na câmera; o material precisa de #[material(reads_scene_color)] para desenhar depois dos opacos) | false, (0, 0, 0) |
-// | world_position(frag) | view.world_from_clip × (ndc, depth do prepass) | ponto do raio do pixel a SCENE_DEPTH_NONE |
-// | screen_uv(frag) | (frag.xy − viewport.xy) / viewport.zw | — |
+// Dois backends pelo def do pipeline, com a mesma API:
 //
-// `frag` é o @builtin(position) do fragmento (`SurfaceInput.frag_coord`). Os nomes da Fase 3
+// | Função | Material (main pass) | Pós (def `PRISM_POST`) | Sem a fonte |
+// |---|---|---|---|
+// | has_depth(), depth_raw(frag), depth_linear(frag) | depth do prepass (DepthPrepass, Msaa::Off, material com prepass = false) | binding de depth do pós (`reads(depth)`) | false, 0, SCENE_DEPTH_NONE |
+// | fragment_depth_linear(frag) | frag.z do próprio fragmento | — | 0 (prepass e pós) |
+// | has_normal(), normal(frag) | normal do prepass, mundo (NormalPrepass) | binding de normal (`reads(normal)`) | false, (0, 0, 0) |
+// | has_motion(), motion(frag) | motion vectors do prepass, uv/frame (MotionVectorPrepass) | binding de motion (`reads(motion)`) | false, (0, 0) |
+// | has_color(), color(uv) | view_transmission_texture (ScreenSpaceTransmission na câmera; o material precisa de #[material(reads_scene_color)] para desenhar depois dos opacos) | a imagem de origem do efeito (sempre) | false, (0, 0, 0) |
+// | world_position(frag) | view.world_from_clip × (ndc, depth do prepass) | idem, com a `view` do pós | ponto do raio do pixel a SCENE_DEPTH_NONE |
+// | screen_uv(frag) | (frag.xy − viewport.xy) / viewport.zw | idem | — |
+//
+// `frag` é o @builtin(position) do fragmento (`SurfaceInput.frag_coord`, `PostInput.frag_coord`).
+// No pós, a câmera sem o prepass que o efeito declara em `reads(..)` não roda o efeito (aviso);
+// as funções de algo que o efeito não declarou devolvem o fallback. Os nomes da Fase 3
 // (`has_scene_depth`, `scene_depth_linear`) continuam valendo.
 import bevy_prism::scene::math;
-@if(DEPTH_PREPASS && !PREPASS_PIPELINE && !MULTISAMPLED)
+@if(DEPTH_PREPASS && !PREPASS_PIPELINE && !MULTISAMPLED && !PRISM_POST)
 import bevy_pbr::prepass::utils::prepass_depth;
-@if(NORMAL_PREPASS && !PREPASS_PIPELINE && !MULTISAMPLED)
+@if(NORMAL_PREPASS && !PREPASS_PIPELINE && !MULTISAMPLED && !PRISM_POST)
 import bevy_pbr::prepass::utils::prepass_normal;
-@if(MOTION_VECTOR_PREPASS && !PREPASS_PIPELINE && !MULTISAMPLED)
+@if(MOTION_VECTOR_PREPASS && !PREPASS_PIPELINE && !MULTISAMPLED && !PRISM_POST)
 import bevy_pbr::prepass::utils::prepass_motion_vector;
-@if(VIEW_TRANSMISSION_TEXTURE && !PREPASS_PIPELINE)
+@if(VIEW_TRANSMISSION_TEXTURE && !PREPASS_PIPELINE && !PRISM_POST)
 import bevy_pbr::render::mesh_view_bindings::{view_transmission_texture, view_transmission_sampler};
-@if(!PREPASS_PIPELINE)
+@if(!PREPASS_PIPELINE && !PRISM_POST)
 import bevy_pbr::render::view_transformations::depth_ndc_to_view_z;
+@if(!PRISM_POST)
 import bevy_pbr::render::mesh_view_bindings::view;
+@if(PRISM_POST)
+import bevy_prism::post;
+@if(PRISM_POST)
+import bevy_prism::post::view;
 
 const SCENE_DEPTH_NONE: f32 = 1.0e9;
 
 fn has_depth() -> bool {
-    @if(DEPTH_PREPASS && !PREPASS_PIPELINE && !MULTISAMPLED) {
+    @if(PRISM_POST_DEPTH) {
+        return true;
+    }
+    @if(DEPTH_PREPASS && !PREPASS_PIPELINE && !MULTISAMPLED && !PRISM_POST) {
         return true;
     }
     return false;
@@ -39,7 +51,10 @@ fn has_depth() -> bool {
 
 // Depth do prepass em NDC (Z invertido: 1 = plano próximo, 0 = infinito/céu); 0 sem prepass.
 fn depth_raw(frag: vec4<f32>) -> f32 {
-    @if(DEPTH_PREPASS && !PREPASS_PIPELINE && !MULTISAMPLED) {
+    @if(PRISM_POST_DEPTH) {
+        return textureLoad(post::depth_texture, vec2<i32>(frag.xy), 0);
+    }
+    @if(DEPTH_PREPASS && !PREPASS_PIPELINE && !MULTISAMPLED && !PRISM_POST) {
         return prepass_depth(frag, 0u);
     }
     return 0.0;
@@ -47,7 +62,14 @@ fn depth_raw(frag: vec4<f32>) -> f32 {
 
 // Distância (m, ao longo da view) da superfície opaca atrás do fragmento.
 fn depth_linear(frag: vec4<f32>) -> f32 {
-    @if(DEPTH_PREPASS && !PREPASS_PIPELINE && !MULTISAMPLED) {
+    @if(PRISM_POST_DEPTH) {
+        let d = textureLoad(post::depth_texture, vec2<i32>(frag.xy), 0);
+        if d <= 0.0 {
+            return SCENE_DEPTH_NONE; // céu
+        }
+        return -post_view_z(d);
+    }
+    @if(DEPTH_PREPASS && !PREPASS_PIPELINE && !MULTISAMPLED && !PRISM_POST) {
         let d = prepass_depth(frag, 0u);
         if d <= 0.0 {
             return SCENE_DEPTH_NONE; // céu
@@ -59,14 +81,17 @@ fn depth_linear(frag: vec4<f32>) -> f32 {
 
 // A mesma distância para o próprio fragmento.
 fn fragment_depth_linear(frag: vec4<f32>) -> f32 {
-    @if(!PREPASS_PIPELINE) {
+    @if(!PREPASS_PIPELINE && !PRISM_POST) {
         return -depth_ndc_to_view_z(frag.z);
     }
     return 0.0;
 }
 
 fn has_normal() -> bool {
-    @if(NORMAL_PREPASS && !PREPASS_PIPELINE && !MULTISAMPLED) {
+    @if(PRISM_POST_NORMAL) {
+        return true;
+    }
+    @if(NORMAL_PREPASS && !PREPASS_PIPELINE && !MULTISAMPLED && !PRISM_POST) {
         return true;
     }
     return false;
@@ -74,14 +99,21 @@ fn has_normal() -> bool {
 
 // Normal (mundo, normalizada) da superfície opaca atrás do fragmento.
 fn normal(frag: vec4<f32>) -> vec3<f32> {
-    @if(NORMAL_PREPASS && !PREPASS_PIPELINE && !MULTISAMPLED) {
+    @if(PRISM_POST_NORMAL) {
+        let n = textureLoad(post::normal_texture, vec2<i32>(frag.xy), 0);
+        return normalize(n.xyz * 2.0 - vec3(1.0));
+    }
+    @if(NORMAL_PREPASS && !PREPASS_PIPELINE && !MULTISAMPLED && !PRISM_POST) {
         return prepass_normal(frag, 0u);
     }
     return vec3<f32>(0.0);
 }
 
 fn has_motion() -> bool {
-    @if(MOTION_VECTOR_PREPASS && !PREPASS_PIPELINE && !MULTISAMPLED) {
+    @if(PRISM_POST_MOTION) {
+        return true;
+    }
+    @if(MOTION_VECTOR_PREPASS && !PREPASS_PIPELINE && !MULTISAMPLED && !PRISM_POST) {
         return true;
     }
     return false;
@@ -89,22 +121,32 @@ fn has_motion() -> bool {
 
 // Movimento na tela da superfície atrás do fragmento: uv deste frame − uv do anterior.
 fn motion(frag: vec4<f32>) -> vec2<f32> {
-    @if(MOTION_VECTOR_PREPASS && !PREPASS_PIPELINE && !MULTISAMPLED) {
+    @if(PRISM_POST_MOTION) {
+        return textureLoad(post::motion_texture, vec2<i32>(frag.xy), 0).rg;
+    }
+    @if(MOTION_VECTOR_PREPASS && !PREPASS_PIPELINE && !MULTISAMPLED && !PRISM_POST) {
         return prepass_motion_vector(frag, 0u);
     }
     return vec2<f32>(0.0);
 }
 
 fn has_color() -> bool {
-    @if(VIEW_TRANSMISSION_TEXTURE && !PREPASS_PIPELINE) {
+    @if(PRISM_POST) {
+        return true;
+    }
+    @if(VIEW_TRANSMISSION_TEXTURE && !PREPASS_PIPELINE && !PRISM_POST) {
         return true;
     }
     return false;
 }
 
-// Cor da cena (os opacos, já com a exposição) em `uv` (0..1 na viewport).
+// Cor da cena em `uv` (0..1 na viewport): no material, os opacos já com a exposição; no pós, a
+// imagem antes deste efeito.
 fn color(uv: vec2<f32>) -> vec3<f32> {
-    @if(VIEW_TRANSMISSION_TEXTURE && !PREPASS_PIPELINE) {
+    @if(PRISM_POST) {
+        return post::sample_source(uv).rgb;
+    }
+    @if(VIEW_TRANSMISSION_TEXTURE && !PREPASS_PIPELINE && !PRISM_POST) {
         return textureSampleLevel(view_transmission_texture, view_transmission_sampler, uv, 0.0).rgb;
     }
     return vec3<f32>(0.0);
@@ -126,6 +168,16 @@ fn world_position(frag: vec4<f32>) -> vec3<f32> {
     let dir = normalize(near_point - view.world_position);
     let forward = -normalize(view.world_from_view[2].xyz);
     return view.world_position + dir * (SCENE_DEPTH_NONE / max(dot(dir, forward), 1.0e-6));
+}
+
+// z de view (negativo à frente) de uma depth NDC, com a `view` do pós: a mesma conta do
+// `depth_ndc_to_view_z` do Bevy (perspectiva: −near/ndc; ortográfica pela matriz).
+fn post_view_z(ndc_depth: f32) -> f32 {
+    let p = view.clip_from_view;
+    if p[3][3] == 1.0 {
+        return -(p[3][2] - ndc_depth) / p[2][2];
+    }
+    return -p[3][2] / ndc_depth;
 }
 
 // --- Nomes da Fase 3 (exemplo water) ---

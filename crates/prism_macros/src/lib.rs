@@ -1,4 +1,5 @@
-//! Macros procedurais do Prism: `GpuType`, `gpu_type`, `Kernel` e `prism_test`.
+//! Macros procedurais do Prism: `GpuType`, `gpu_type`, `Kernel`, `SurfaceMaterial`,
+//! `PostProcessMaterial` e `prism_test`.
 //!
 //! Esta crate só faz a ligação entre os pontos de entrada (`#[proc_macro_*]`) e os módulos
 //! de implementação. A documentação de uso está nos reexports de `prism_gpu` e `prism_compute`.
@@ -10,6 +11,7 @@ mod gpu_type;
 mod kernel;
 mod mat_fields;
 mod paths;
+mod post_material;
 mod prism_test;
 mod surface_material;
 mod wgsl_names;
@@ -58,6 +60,16 @@ pub fn derive_material_globals(input: TokenStream) -> TokenStream {
 )]
 pub fn derive_surface_material(input: TokenStream) -> TokenStream {
     surface_material::derive(input.into()).into()
+}
+
+/// Deriva `PostProcessMaterial` (+ o `PostEffect` do executor de pós); ver
+/// `prism_material::post`.
+#[proc_macro_derive(
+    PostProcessMaterial,
+    attributes(post, param, texture, variant, weight, order)
+)]
+pub fn derive_post_process_material(input: TokenStream) -> TokenStream {
+    post_material::derive(input.into()).into()
 }
 
 /// Teste de GPU headless: `#[prism_test] fn t(gpu: &mut GpuTestContext) { .. }`, com `SKIP`
