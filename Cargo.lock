@@ -1163,6 +1163,8 @@ dependencies = [
  "bevy_time",
  "bevy_transform",
  "bevy_ui",
+ "bevy_ui_render",
+ "bevy_ui_widgets",
  "bevy_utils",
  "bevy_window",
  "bevy_winit",
@@ -4664,6 +4666,19 @@ dependencies = [
 [[package]]
 name = "prism_inspector"
 version = "0.0.0"
+dependencies = [
+ "bevy",
+ "prism_asset",
+ "prism_bevy_compat",
+ "prism_compute",
+ "prism_debug",
+ "prism_gpu",
+ "prism_graph",
+ "prism_inspector_core",
+ "prism_material",
+ "prism_shader",
+ "prism_test",
+]
 
 [[package]]
 name = "prism_inspector_core"

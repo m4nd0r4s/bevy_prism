@@ -16,3 +16,8 @@ wgpu-naga-bridge = "30.0.2"
 wgpu = { version = "30.0.2", default-features = false }
 # `instance_array`: bytes dos componentes `#[instance]` (mesma versão que o Bevy usa).
 bytemuck = "1"
+
+[features]
+# Overlay de profundidade/motion vectors/deferred do `bevy_dev_tools` (`debug_overlay`,
+# prism-sjr.31); ligado pela feature `inspector` do `bevy_prism` (puxa `bevy_ui`/texto).
+dev_tools = ["bevy/bevy_dev_tools"]

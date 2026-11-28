@@ -1,9 +1,26 @@
 [package]
 name = "prism_inspector"
-description = "UI do inspector (Feathers / bevy_ui)."
+description = "UI do inspector (Feathers / bevy_ui): widgets próprios, painéis, overlay de erros."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
 
 [dependencies]
+bevy = { workspace = true, features = ["ui", "bevy_feathers"] }
+prism_bevy_compat = { workspace = true, features = ["dev_tools"] }
+prism_shader.workspace = true
+prism_gpu.workspace = true
+prism_graph.workspace = true
+prism_compute.workspace = true
+prism_material.workspace = true
+prism_debug.workspace = true
+prism_asset.workspace = true
+prism_inspector_core.workspace = true
+
+[features]
+# Repassa a feature `debug` (inspetores de pixel/thread, modos, NaN).
+debug = ["prism_inspector_core/debug"]
+
+[dev-dependencies]
+prism_test.workspace = true

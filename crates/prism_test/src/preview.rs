@@ -518,6 +518,13 @@ impl GpuTestContext {
         cache.waiting_pipelines().count()
     }
 
+    /// Captura estável de qualquer imagem alvo de câmera (espera os pipelines e duas capturas
+    /// iguais; entra em pânico se algum pipeline estiver com erro). Para câmeras montadas pelo
+    /// próprio teste (ex.: UI num `RenderTarget::Image`).
+    pub fn capture_target(&mut self, target: &Handle<Image>) -> Rgba8Image {
+        self.capture_stable(target, 2)
+    }
+
     fn capture(&mut self, target: &Handle<Image>) -> Rgba8Image {
         let slot: Arc<Mutex<Option<Image>>> = Arc::default();
         let sink = slot.clone();
