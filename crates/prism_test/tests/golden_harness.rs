@@ -5,6 +5,7 @@
 //! Golden images: `tests/golden/<adapter>/*.png`; `PRISM_UPDATE_GOLDEN=1` regrava.
 
 use bevy::light::NotShadowCaster;
+use bevy::post_process::effect_stack::Vignette;
 use bevy::prelude::*;
 use prism_test::{
     GpuTestContext, PrepassSet, PreviewScene, PreviewSettings, Rgba8Image, Tolerance, prism_test,
@@ -157,4 +158,73 @@ fn std_oit_golden(gpu: &mut GpuTestContext) {
         true,
     );
     gpu.assert_golden("std_oit_blend", &a, Tolerance::GOLDEN_FILE);
+}
+
+/// Preview com pós (Fase 5 §6.1, prism-0cz.35): a `Vignette` do Bevy na câmera do preview por
+/// [`PreviewSettings::post`]. Golden exato (reexecução 0/255), repetição idêntica e controle sem
+/// o efeito.
+#[prism_test]
+fn std_row_post_vignette_golden(gpu: &mut GpuTestContext) {
+    let plain = PreviewSettings::default();
+    let post = PreviewSettings::default().post(Vignette {
+        intensity: 0.8,
+        radius: 0.6,
+        ..default()
+    });
+    let render = |gpu: &mut GpuTestContext, s: &PreviewSettings| {
+        row(
+            gpu,
+            PreviewScene::SpheresRow,
+            s,
+            AlphaMode::Opaque,
+            1.0,
+            false,
+            true,
+        )
+    };
+    let a = render(gpu, &post);
+    gpu.assert_golden("std_row_post_vignette", &a, Tolerance::Exact);
+    let b = render(gpu, &post);
+    gpu.assert_images_match("std_row_post_vignette_repeat", &a, &b, Tolerance::Exact);
+    let c = render(gpu, &plain);
+    gpu.assert_images_differ("std_row_post_vignette_control", &a, &c);
+}
+
+/// Depth + normal + motion vectors (o que o `bevy_prism::scene` lê). Golden exato; contra o
+/// forward sem prepass só difere pela normal quantizada que o main pass relê do prepass
+/// (`LOAD_PREPASS_NORMALS`): poucos pixels > 2.
+#[prism_test]
+fn std_row_prepass_motion_golden(gpu: &mut GpuTestContext) {
+    let s = PreviewSettings {
+        prepass: PrepassSet::DEPTH_NORMAL_MOTION,
+        ..default()
+    };
+    let a = row(
+        gpu,
+        PreviewScene::SpheresRow,
+        &s,
+        AlphaMode::Opaque,
+        1.0,
+        false,
+        true,
+    );
+    gpu.assert_golden("std_row_prepass_motion", &a, Tolerance::Exact);
+    let forward = row(
+        gpu,
+        PreviewScene::SpheresRow,
+        &PreviewSettings::default(),
+        AlphaMode::Opaque,
+        1.0,
+        false,
+        true,
+    );
+    gpu.assert_images_match(
+        "std_row_prepass_motion_vs_forward",
+        &forward,
+        &a,
+        Tolerance::Outliers {
+            threshold: 2,
+            max_fraction: 0.001,
+        },
+    );
 }

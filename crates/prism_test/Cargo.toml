@@ -12,6 +12,9 @@ publish = false
 # artefatos. (Uma dependência direta `bevy_ecs` quebraria os derives do Bevy nesta crate.) Ver
 # `docs/fase-2-design.md`, "Leva 1 — Robustez". Uso: `cargo test -p <crate> --features prism_test/shuffle`.
 shuffle = ["bevy/debug"]
+# Preview 2D (`preview2d`: `Camera2d`, sprites, `Mesh2d`; Fase 5 §6.1). Liga o `bevy_sprite` e o
+# `bevy_sprite_render` do Bevy: ⚠️ recompila o `bevy_internal` (outra árvore de artefatos).
+2d = ["bevy/bevy_sprite", "bevy/bevy_sprite_render"]
 
 [dependencies]
 bevy.workspace = true
@@ -27,3 +30,7 @@ png = "0.18.1"
 [[test]]
 name = "recovery"
 harness = false
+
+[[test]]
+name = "golden_2d"
+required-features = ["2d"]

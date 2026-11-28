@@ -500,6 +500,14 @@ O código não foi versionado (regra da tarefa). Para refazer (≥ 4 GB livres):
 - **Controle de sombra:** o critério do `assert_images_differ` (≥ 1 % dos pixels > 8) não é atingido com rect/env ligados (a área de sombra fica mais clara: 0,85–0,94 %); o spike usa ≥ 0,5 % para a sombra e acrescenta dois controles que exigem ≥ 1 %: sem a rect no `light()` e sem o `ambient()` (≥ 10 %). O `light_custom_equals_standard` da leva 2 deve herdar os três controles.
 - **`area_light_luts`:** achado C12 (§0.2). Sem a feature do Bevy, `RectLight` não desenha nem no `StandardMaterial`.
 
+### Harness (prism-0cz.35)
+
+- **API:** `GpuTestContext::render_preview_2d(scene, spawn)` e `render_preview_2d_with(scene, &PreviewSettings2d, spawn)` em `prism_test::preview2d` (feature `2d` do `prism_test` = `bevy/bevy_sprite` + `bevy/bevy_sprite_render`). `PreviewSettings2d` é um struct próprio (tamanho padrão **128×128**, fundo `srgb(0.1, 0.1, 0.12)`, `Tonemapping::None`, `Msaa::Off`, `DebandDither::Disabled`), não o `PreviewSettings` 3D (luz, prepass e deferred não fazem sentido no 2D). Câmera ortográfica com 1 unidade = 1 pixel, origem no centro. `PreviewAnchors2d` traz as âncoras, `quad_size` (¼ do alvo), um `Rectangle` para `Mesh2d`, uma imagem branca 4×4 e o atlas 2×2 de 16×16 (vermelho, verde, azul, amarelo, com o texel do canto superior esquerdo branco para o `flip` aparecer) com o `TextureAtlasLayout`.
+- **Pós:** `PreviewSettings::post(bundle)` / `PreviewSettings2d::post(bundle)` guardam um `PreviewPost` (lista de inserções clonáveis) aplicado na câmera depois dela ser montada; vale para qualquer componente (`Vignette`, `Bloom`, o `PostProcessMaterial` da leva 3).
+- **`PrepassSet` "ganha motion":** o campo `motion_vector` já existia (Fase 3); a leva só acrescentou a constante `PrepassSet::DEPTH_NORMAL_MOTION` (depth + normal + motion, sem SSAO) para os testes do `scene`.
+- **Goldens novos** (`crates/prism_test/tests/golden/apple_m4_pro_metal/`): `std_row_post_vignette` e `std_row_prepass_motion` (`golden_harness.rs`), `preview2d_quad`, `preview2d_sprite_row`, `preview2d_atlas_1_flip`, `preview2d_post_vignette` (`golden_2d.rs`, `required-features = ["2d"]`), todos com `Tolerance::Exact` e 0/255 na reexecução; os seis goldens existentes do `prism_test` continuam 0/255. Achado: o preview com `NormalPrepass` difere do forward sem prepass em 4 pixels (max 3/255), pela normal quantizada que o main pass relê (`LOAD_PREPASS_NORMALS`); o teste usa `Outliers(2, 0,1 %)` nessa comparação.
+- **A `Vignette` do Bevy também roda no `Core2d`** (`effect_stack/mod.rs:170`, `.after(bloom).before(tonemapping)`): o `preview2d_post_vignette` já a usa como pós 2D de referência.
+
 ## Desvios (Leva 2)
 
 ## Desvios (Leva 3)

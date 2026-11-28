@@ -9,7 +9,12 @@
 //! A espera não usa tempo fixo: roda frames até não haver pipelines na fila do `PipelineCache`
 //! por vários frames seguidos, mais [`PreviewSettings::frames`], e só aceita a captura quando
 //! duas capturas seguidas são iguais.
+//!
+//! Pós-processamento (Fase 5 §6.1): [`PreviewSettings::post`] insere componentes na câmera do
+//! preview (um efeito do Bevy como `Vignette`, ou um `PostProcessMaterial` do Prism); a cena 2D
+//! fica em `preview2d` (feature `2d`).
 
+use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use bevy::asset::RenderAssetUsages;
@@ -91,6 +96,48 @@ impl PrepassSet {
         motion_vector: false,
         ssao: true,
     };
+    /// Depth + normal + motion vectors, sem SSAO (o que o `bevy_prism::scene` e o pós leem;
+    /// Fase 5 §3.1).
+    pub const DEPTH_NORMAL_MOTION: Self = Self {
+        depth: true,
+        normal: true,
+        motion_vector: true,
+        ssao: false,
+    };
+}
+
+type CameraInsert = Arc<dyn Fn(&mut EntityWorldMut) + Send + Sync>;
+
+/// Componentes inseridos na câmera do preview depois dela ser montada (pós-processamento:
+/// `Vignette`, `Bloom`, um `PostProcessMaterial`, ..). Montado por [`PreviewSettings::post`].
+#[derive(Clone, Default)]
+pub struct PreviewPost(Vec<CameraInsert>);
+
+impl PreviewPost {
+    /// Nenhum componente.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Insere os componentes em `camera`, na ordem em que foram pedidos.
+    pub fn apply(&self, camera: &mut EntityWorldMut) {
+        for f in &self.0 {
+            f(camera);
+        }
+    }
+
+    /// Acrescenta `bundle` (clonado a cada preview).
+    pub fn push<B: Bundle + Clone>(&mut self, bundle: B) {
+        self.0.push(Arc::new(move |e: &mut EntityWorldMut| {
+            e.insert(bundle.clone());
+        }));
+    }
+}
+
+impl fmt::Debug for PreviewPost {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "PreviewPost({} inserções)", self.0.len())
+    }
 }
 
 /// Configuração do render de preview.
@@ -114,6 +161,25 @@ pub struct PreviewSettings {
     pub tonemapping: Tonemapping,
     /// Frames extras depois de os pipelines estarem prontos (sombras e SSAO estáveis).
     pub frames: u32,
+    /// Componentes de pós-processamento na câmera ([`Self::post`]).
+    pub post: PreviewPost,
+}
+
+impl PreviewSettings {
+    /// Acrescenta `bundle` à câmera do preview (efeitos de pós-processamento). Pode ser chamado
+    /// várias vezes; os componentes são inseridos na ordem das chamadas.
+    ///
+    /// ```no_run
+    /// use bevy::post_process::effect_stack::Vignette;
+    /// use prism_test::PreviewSettings;
+    ///
+    /// let s = PreviewSettings::default().post(Vignette::default());
+    /// assert!(!s.post.is_empty());
+    /// ```
+    pub fn post<B: Bundle + Clone>(mut self, bundle: B) -> Self {
+        self.post.push(bundle);
+        self
+    }
 }
 
 impl Default for PreviewSettings {
@@ -127,6 +193,7 @@ impl Default for PreviewSettings {
             transmission: false,
             tonemapping: Tonemapping::None,
             frames: 3,
+            post: PreviewPost::default(),
         }
     }
 }
@@ -144,7 +211,7 @@ pub struct PreviewAnchors {
 
 /// Marca as entidades de um preview (despawnadas no fim).
 #[derive(Component)]
-struct PreviewEntity;
+pub(crate) struct PreviewEntity;
 
 /// Frames seguidos sem pipelines na fila para considerar a cena pronta.
 const READY_STREAK: u32 = 4;
@@ -463,6 +530,7 @@ impl GpuTestContext {
         if settings.transmission {
             cam.insert(ScreenSpaceTransmission::default());
         }
+        settings.post.apply(&mut cam);
 
         let anchors = PreviewAnchors {
             transforms: scene.anchors(),
@@ -481,7 +549,7 @@ impl GpuTestContext {
         target
     }
 
-    fn teardown_preview(&mut self) {
+    pub(crate) fn teardown_preview(&mut self) {
         let world = self.world_mut();
         let ents: Vec<Entity> = world
             .query_filtered::<Entity, With<PreviewEntity>>()
@@ -546,7 +614,11 @@ impl GpuTestContext {
         Rgba8Image::from_image(&img)
     }
 
-    fn capture_stable(&mut self, target: &Handle<Image>, extra_frames: u32) -> Rgba8Image {
+    pub(crate) fn capture_stable(
+        &mut self,
+        target: &Handle<Image>,
+        extra_frames: u32,
+    ) -> Rgba8Image {
         let mut streak = 0;
         let mut frames = 0;
         while streak < READY_STREAK {
@@ -578,7 +650,10 @@ impl GpuTestContext {
 
 /// Entidades que não estão em `before`, sem as entidades de recurso (no Bevy 0.20 os recursos
 /// são entidades; um recurso inserido durante o preview não é da cena).
-fn new_entities(world: &World, before: &std::collections::HashSet<Entity>) -> Vec<Entity> {
+pub(crate) fn new_entities(
+    world: &World,
+    before: &std::collections::HashSet<Entity>,
+) -> Vec<Entity> {
     world
         .iter_entities()
         .filter(|e| !e.contains::<bevy::ecs::resource::IsResource>())

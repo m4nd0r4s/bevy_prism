@@ -39,7 +39,9 @@
 //! janela ([`GpuTestContext::render_material_preview`],
 //! [`GpuTestContext::render_preview_with`]) e [`golden`] compara imagens
 //! ([`GpuTestContext::assert_images_match`], [`GpuTestContext::assert_golden`]) com as
-//! tolerâncias [`Tolerance`].
+//! tolerâncias [`Tolerance`]. Com a feature `2d`, `preview2d` faz o mesmo numa `Camera2d`
+//! (`GpuTestContext::render_preview_2d`); [`PreviewSettings::post`] põe efeitos de
+//! pós-processamento na câmera do preview (Fase 5 §6.1).
 
 #![warn(missing_docs)]
 
@@ -69,12 +71,17 @@ pub use prism_macros::prism_test;
 pub mod golden;
 pub mod hot;
 pub mod preview;
+#[cfg(feature = "2d")]
+pub mod preview2d;
 
 pub use golden::{ImageDiff, Rgba8Image, Tolerance};
 pub use hot::HotAssets;
 pub use preview::{
-    PrepassSet, PreviewAnchors, PreviewScene, PreviewSession, PreviewSettings, row_materials,
+    PrepassSet, PreviewAnchors, PreviewPost, PreviewScene, PreviewSession, PreviewSettings,
+    row_materials,
 };
+#[cfg(feature = "2d")]
+pub use preview2d::{PreviewAnchors2d, PreviewScene2d, PreviewSettings2d};
 
 /// Frames máximos que [`GpuTestContext::run`]/[`GpuTestContext::read`] esperam por padrão.
 pub const DEFAULT_FRAME_BUDGET: u32 = 600;
