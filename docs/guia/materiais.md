@@ -406,4 +406,5 @@ Com `PRISM_EXIT_AFTER`, cada exemplo verifica algo de verdade e imprime `PASS`/`
 
 - O desenho, as decisões e os desvios da Fase 3 estão em [`docs/fase-3-design.md`](../fase-3-design.md); os da Fase 4 (`.mat.ron`, material dinâmico, save-back), em [`docs/fase-4-design.md`](../fase-4-design.md).
 - O contrato está em [`docs/surface-contract.md`](../surface-contract.md).
+- Para ver os valores do `surface()` num pixel, os canais do `Surface` na tela e onde há NaN: [debug nos shaders](debug.md).
 - A referência completa da API está no rustdoc: `cargo doc -p bevy_prism --open`.

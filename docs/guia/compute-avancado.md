@@ -231,3 +231,4 @@ fn setup(mut commands: Commands, server: Res<AssetServer>, mut gpu: GpuAssets,
 - `PrismTimingSettings { enabled: true, diagnostics: true }`: tempo de GPU por nó em `Res<PrismTimings>` (e `prism/gpu/<nó>` no `DiagnosticsStore`). Com os timings ligados, os lotes são desfeitos (um pass por dispatch).
 - `PRISM_EXIT_AFTER=N PRISM_NO_VSYNC=1 cargo run --release --example ..`: tempo de frame e `PASS`/`FAIL` dos exemplos.
 - Custo de CPU do Prism contra o código à mão: [`docs/perf/overhead.md`](../perf/overhead.md).
+- Inspetor de thread (os valores de uma thread de um kernel e os elementos que ela lê): [debug nos shaders](debug.md).

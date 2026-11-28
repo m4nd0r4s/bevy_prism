@@ -708,7 +708,134 @@ Resultados (tabela §3.1, `crates/prism_asset/tests/hot_reload.rs`, 13 testes):
 
 ## Desvios (Leva 3)
 
-_(vazio)_
+Feito em 2026-11-28: prism-sjr.9 (`debug::watch_*`), prism-sjr.10 (inspetor de pixel), prism-sjr.11 (inspetor de thread), prism-sjr.12 (modos e NaN/Inf), prism-aov.44 (`RunInShadowViews` no `ComputeJob`) e prism-aov.45 (motion vectors no caminho instanciado). Commits 305ceab..74b5413.
+
+O `./scripts/check.sh` inteiro não roda: os `n_body*` não versionados do autor não compilam (§ "Outros" da leva 2). Os mesmos passos rodaram só no código versionado:
+
+- fmt: `git ls-files 'crates/*.rs' | xargs rustfmt --edition 2024 --check`;
+- doc: `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` (com e sem `--features bevy_prism/debug`);
+- clippy: `cargo clippy --workspace --lib --tests --benches --example <cada exemplo versionado> -- -D warnings` (com e sem a feature);
+- testes:
+  - `cargo test --workspace --lib --tests`: 61 suítes, 305 testes;
+  - o mesmo com `--features bevy_prism/debug`: 66 suítes, 315 testes;
+  - `cargo test --workspace --doc`: 72 testes.
+
+Os 10 exemplos imprimem PASS com e sem `--features debug`: build debug, `BEVY_ASSET_ROOT=crates/bevy_prism`, `PRISM_EXIT_AFTER=200` (600 no `rock` e no `grass`).
+
+### Estrutura (`prism_debug` e quem depende dele)
+
+- **Camadas:** o `prism_material`, o `prism_compute`, o `prism_asset` e o `prism_instances` dependem do `prism_debug`, e não o contrário.
+  - A parte do inspetor de thread que conhece os jobs (os buffers do `@group(0)`, o índice linear) mora em `prism_compute/src/debug.rs`, não em `prism_debug/src/thread.rs` como dizia a §7. O `prism_debug` guarda os tipos do relatório (`ThreadReport`, `ThreadBinding`).
+  - O `prism_debug` não tem `pixel.rs` de sistema: o registro é gravado pelo template e decodificado em `buffer.rs`/`pixel.rs`.
+- **Dois módulos WESL:**
+  - `bevy_prism::debug` é o do usuário: `begin_fragment`, `is_selected`, `select_thread`, `is_selected_thread`, `watch_*`, `is_bad_*` e `report_nan`. Ele não importa nada, então um kernel o importa sem o contrato `surface@1`.
+  - `bevy_prism::debug_surface` é o dos templates: `record_pixel`, `view_color` e `surface_is_bad`. Ele importa `bevy_prism::surface` e é registrado pelo `prism_material`.
+- **API extra:**
+  - `select_thread(gid)` marca a thread e `is_selected_thread()` devolve a marca.
+  - `DebugSelection`, `DebugSettings` (`view`, `nan_detector`, `keep_variant`, `camera`), `DebugReports` (`pixel`, `thread`, `nan`) e `DebugCommand` (o `InspectorCommand` da leva 4 vai repassar para ele).
+- **Feature:** a feature `debug` do `bevy_prism` liga a `debug` de `prism_debug`, `prism_material`, `prism_compute`, `prism_instances` e `prism_asset`. Sem ela, o `prism_debug` só registra o módulo WESL e os recursos; nenhum sistema roda.
+- **Binding 127 só com a feature:** o derive não enxerga as features do `prism_material`. Por isso ele gera **dois** structs-sombra, `Bindings` e `BindingsDebug` (este com `#[storage(127, visibility(fragment))]`), e o `AsBindGroup` usa `prism_debug::Pick<Bindings, BindingsDebug>`, um alias resolvido pela feature. A `Key` ganha `debug: DebugKey`, que sem a feature é um tipo vazio.
+- **`debug_id` por tipo, não por asset:** o id é o `name_id` (FNV-1a) do nome do material, posto no def `PRISM_DEBUG_MATERIAL`. Não vai no uniform `params`, porque o `AsBindGroup::build_bind_group` não recebe o `AssetId` e o uniform mudaria também sem a feature. O id de variante é o hash da chave, no def `PRISM_DEBUG_VARIANT`. Fica no prism-0cz.20.
+- **Buffer de 11 392 bytes, não 8 KB:**
+  - Cada registro de fragmento tem os próprios 16 slots de `watch` (172 palavras por registro). Assim, fragmentos sobrepostos não sobrescrevem os `watch` uns dos outros: o `begin_fragment` reserva o registro antes do `surface()`.
+  - O layout é em palavras de 32 bits, com `bitcast` (sem alinhamento de struct). Um teste confere `layout.rs` contra os dois `.wesl`.
+  - Os espelhos internos são `CpuMirror<DebugWord>`. Achado no `boids`: um `CpuMirror<u32>` interno quebrava o `Single<&CpuMirror<u32>>` do exemplo.
+
+### Inspetor de pixel (prism-sjr.10)
+
+- O template de fragment chama `debug::begin_fragment(in.position, view.viewport, material, variante, pass)` antes do `surface()` e `debug_surface::record_pixel(..)` depois da luz. O registro tem `estado = 1` no começo e `2` no fim: um fragmento descartado depois do `surface()` aparece como incompleto.
+- Os resultados (`crates/prism_material/tests/debug_inspector.rs`):
+  - os campos do `Surface` são iguais aos postos (0 de erro; o limite era 1e-5);
+  - `world_position` fica a **1,7e-4** da interseção raio-esfera na CPU (limite 1e-3; a diferença é da malha UV 64×40);
+  - dois quads sobrepostos dão `fragments = 2`, 2 registros, e o visível é o de maior z (0,0186 contra 0,0158). O fragmento escondido também é gravado, como no spike S3;
+  - no deferred, o registro vem do G-buffer com `lit = None`.
+- **Instanciado:** o teste usa o `InstancedMat` de 5 instâncias do `prism_instances`, não a "grama reduzida" (`tests/debug_instanced.rs`). O pixel da instância 1 dá `instance_index = 1` e a cor dela.
+- **Dinâmico** (não estava na §4.3; a demo `lava` da leva 5 precisa): a compat ganhou `ErasedBinding::FragmentStorage` (storage `read_write` só no fragment), e a `DynKey` ganhou a `DebugKey` (`tests/debug_dynamic.rs`).
+- **Viewport:** vem de `Camera::physical_viewport_rect`. O cursor → pixel físico fica para o painel da leva 4.
+
+### Inspetor de thread (prism-sjr.11)
+
+- **Pipeline do job escolhido:** ganha `@group(3) @binding(0)` com o buffer de debug e os defs `PRISM_DEBUG*`. Os grupos 1 e 2 entram vazios quando faltam (um bind group vazio é posto em cada um). A chave do pipeline ganha `debug: bool`. Os outros jobs não mudam.
+- **"Bindings lidos":**
+  - cada `var<storage>` do `@group(0)` do job ganha um espelho (`CpuMirror`) do buffer **inteiro** enquanto a thread está escolhida;
+  - `before` é a leitura do frame anterior e `after` a do frame. É o buffer no fim do frame: se outro job escreve o mesmo buffer depois, o `after` inclui isso;
+  - a §4.4 pedia uma leitura de faixa em volta do dispatch (prism-0cz.21);
+  - os campos por struct (`fields`) ficam vazios, porque o `StructDef` só tem a fonte (prism-sjr.29).
+- **Resultado** (`crates/bevy_prism/tests/thread_inspector_boids.rs`, o kernel e o shader do exemplo `boids`, 1024 boids, thread 10 do `Simulate`):
+  - `boids[10]` antes e depois = o mesmo elemento de um readback completo independente, nos mesmos frames;
+  - os dois `watch` (vizinhos 3×3 e o vetor para o centro) = o cálculo na CPU, exatos (o limite era 1e-5);
+  - `hits = 1`.
+- **`ComputeJob`:** `tests/debug_thread.rs` com `debug_watch_kernel`, e sem a feature, sem `@group(3)`.
+- O exemplo `boids` com `--features debug` acompanha a thread 10 e exige o relatório para o PASS. O `boids.wesl` ganhou `select_thread`/`watch_*`, que sem a feature são no-op.
+
+### Modos de visualização e NaN/Inf (prism-sjr.12)
+
+- **Modos 1–11** no fragment do **main pass** (forward). No deferred, o template grava o registro e conta NaN, mas a cor sai do pass de luz do Bevy (prism-0cz.19). O modo `Overdraw` troca o blend do main pass para aditivo e a profundidade para `Always`, sem escrita.
+- **Fora desta leva:**
+  - o modo 12 (`Complexity`): prism-sjr.30;
+  - `Depth`/`MotionVectors`/`Deferred*` pelo `RenderDebugOverlay`: o plugin exige a feature `bevy_dev_tools`, que puxa UI e texto (achado da aov.45), e entra com a feature `inspector` na leva 4 (prism-sjr.31).
+- **Goldens** `debug_view_*` (modos 1–11) na `SpheresRow`: 0/255 em reexecução. O `Lit` com a variante ligada = o render sem debug, **0/255**.
+- **`nan_detector_quadrant`** (um quad com `sqrt(-x)` em `u, v < 0,5`):
+  - `nan_count` = **4356**, que é também o número de pixels do quadrante projetado na CPU e o de pixels magenta do modo `NanInf`;
+  - `nan_first` = (62, 65), que é o primeiro pixel magenta e o canto de cima do quadrante;
+  - sem NaN, `nan_count = 0`.
+- **Achado:** um `roughness = NaN` no `Surface` não chega à cor, porque o PBR do Bevy limita a rugosidade (`lit` sai finito). O detector pega o NaN pelos campos do `Surface`.
+- O detector conta **fragmentos**: com sobreposição, um pixel pode contar mais de uma vez.
+- **Teclas** `F5`/`F6`/`F7` via `DebugCommand` (`debug_keys`). O `F7` leva o inspetor de pixel ao primeiro NaN, e o registro acusa `["roughness"]` em `surface.bad_fields()`.
+
+### R5 e custo
+
+- **R5:** o binding de debug entra na conta de storage buffers do fragment como "`debug (feature `debug`)`", com a dica "desligue a feature `debug` ou reduza os `#[storage]`". `tests/storage_limit.rs` roda com e sem a feature: com ela, o material de 4 `#[storage]` já passa do limite de 8 sem OIT.
+- **Sem a feature:**
+  - não há binding 127 no layout nem `@group(3)` nos kernels (`debug_binding`, `kernel_debug_group_only_with_feature`);
+  - não há defs, e a chave do pipeline tem um campo vazio;
+  - nenhum sistema por frame roda;
+  - o WGSL composto do fragment com o template novo tem as mesmas declarações e os mesmos bytes (74 481 no main pass e 24 244 no deferred) que com o template da leva 2. **Achado:** a ordem das declarações no WGSL composto pelo `wesl` muda entre duas composições da mesma fonte, então a comparação foi por conteúdo, não byte a byte.
+  - Custo em release: zero (nada novo chega à GPU).
+- **Com a feature e nada escolhido:**
+  - o layout do material tem o binding 127 (um storage buffer a mais no fragment, ver R5);
+  - os shaders e os pipelines são os mesmos;
+  - os goldens existentes não mudaram (as suítes inteiras de `prism_material`, `prism_instances` e `prism_asset` passam com a feature).
+
+### `RunInShadowViews` para `ComputeJob` (prism-aov.44)
+
+- O `ComputeJob` (reflection) ganhou recursos por view no `@group(1)`, reconhecidos pelo tipo, sem `.bind`:
+  - `var<uniform> x: View`;
+  - `var<uniform> x: PrismViewInfo` (32 bytes, declarado no próprio shader);
+  - `texture_depth_2d` (depth do prepass);
+  - `texture_2d<f32>` (normais do prepass).
+
+  Um `.bind` num nome do `@group(1)`, outro tipo ali ou um grupo ≥ 2 viram `ShaderError`.
+- **Desvio:** o desenho dizia "um `ComputeJob` com `#[view]`". Não há atributo num job de reflection: o "`#[view]`" é o binding no `@group(1)`.
+- **Escopo:** com algum desses bindings, o job spawnado como entidade tem escopo por câmera. Sem `GpuStage`, vai para o `BeforePrepass` (ou o `AfterPrepass` se lê o prepass). Num estágio global, dá erro, como no tipado. Em `ComputeSequence`/`GpuCommands` continua não suportado (igual ao tipado).
+- **Resultado** (`crates/prism_compute/tests/compute_job_shadow_views.rs`, cenário do `shadow_views`):
+  - `[câmera, cascata, face pontual, spot] = [44, 176, 396, 0]` (2 : 8 : 18 por frame), igual ao kernel tipado que roda junto, com os mesmos slots;
+  - sem `RunInShadowViews`: `[44, 0, 0, 0]`.
+
+### Motion vectors no caminho instanciado (prism-aov.45)
+
+- O `MeshUniform` do `mesh[]` próprio do `GpuInstances` usa o `PreviousGlobalTransform` como `previous_world_from_local`. A mudança está em `prism_bevy_compat::instanced_material::instance_mesh_uniform`.
+- **Desvio:** o diferencial não usa o overlay `RenderDebugMode::MotionVectors`, porque o plugin exige a feature `bevy_dev_tools`. O teste lê a textura de motion vectors com um compute próprio no render world (a textura não tem `COPY_SRC`). Depois aplica o mesmo mapeamento do overlay (`sign(v)·|v|^0,2·0,5 + 0,5`, 8 bits).
+- **Resultado** (`crates/prism_instances/tests/instanced_motion_vectors.rs`):
+  - instanciado = 5 entidades movidas igual: max 1/255, 0 pixels > 1;
+  - parados: 0/255;
+  - controle (em movimento contra parado): 60/255;
+  - sem a correção: 60/255 em 26,7 % dos pixels.
+- **Achado:** a cena parada tem motion vectors de até 1,8e-7, que o `|v|^0,2` amplia. Por isso o critério "parado" usa |v| < 1e-5.
+
+### O que fica (beads)
+
+- Marco v0.4.0 (bloqueiam a prism-sjr.17):
+  - prism-sjr.29: campos por struct nos bindings do inspetor de thread;
+  - prism-sjr.30: modo `Complexity`;
+  - prism-sjr.31: overlay de depth, motion vectors e deferred do `bevy_dev_tools` (também bloqueia a prism-sjr.14).
+- Fase 5 (prism-0cz):
+  - prism-0cz.19: modos no deferred;
+  - prism-0cz.20: `debug_id` por asset;
+  - prism-0cz.21: leitura de faixa antes e depois do dispatch, passos de sequência e slot de view no inspetor de thread;
+  - prism-sjr.27: motion vectors por instância movida no buffer;
+  - prism-sjr.28: módulo WESL com o `PrismViewInfo`.
+- prism-sjr.23 e prism-sjr.24 (leva 2, v0.4.0) não bloquearam esta leva e continuam abertas.
 
 ## Desvios (Leva 4)
 
