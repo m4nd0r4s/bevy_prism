@@ -318,13 +318,20 @@ pub enum DebugCommand {
 }
 
 /// Registra o tipo de material `name` no debug: o nome do id e a função que toca os assets.
-/// Idempotente por nome. Chamado pelo `add_surface_material` (e pelo material dinâmico).
+/// Idempotente por nome. Chamado pelo `add_surface_material`.
 pub fn register_material(app: &mut App, name: &str, touch: fn(&mut World)) {
+    register_touch(app, touch);
+    app.world_mut()
+        .resource_mut::<DebugMaterialNames>()
+        .insert(name);
+}
+
+/// Registra só a função que toca os assets de um tipo de material (o material dinâmico registra
+/// os nomes quando cada definição aparece).
+pub fn register_touch(app: &mut App, touch: fn(&mut World)) {
     install(app);
-    let world = app.world_mut();
-    world.resource_mut::<DebugMaterialNames>().insert(name);
-    let mut t = world.resource_mut::<DebugTouch>();
-    if !t.0.contains(&touch) {
+    let mut t = app.world_mut().resource_mut::<DebugTouch>();
+    if !t.0.iter().any(|f| std::ptr::fn_addr_eq(*f, touch)) {
         t.0.push(touch);
     }
 }

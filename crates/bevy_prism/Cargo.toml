@@ -29,7 +29,13 @@ hot_reload = ["bevy/file_watcher"]
 # Debug nos shaders (`docs/fase-4-design.md` §4, decisão P3: opt-in): binding 127 (só fragment)
 # nos surface materials, `@group(3)` no job escolhido, inspetores de pixel e de thread, modos de
 # visualização (F5) e detector de NaN/Inf (F6/F7). Sem ela, `bevy_prism::debug` no WESL é no-op.
-debug = ["prism_debug/debug", "prism_material/debug", "prism_compute/debug"]
+debug = [
+    "prism_debug/debug",
+    "prism_material/debug",
+    "prism_compute/debug",
+    "prism_instances/debug",
+    "prism_asset?/debug",
+]
 
 # Os exemplos exibem texturas num `Sprite` (feature `2d` do Bevy).
 [dev-dependencies]

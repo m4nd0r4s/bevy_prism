@@ -60,6 +60,7 @@ use bevy::render::render_resource::{
     UnpreparedBindingResources,
 };
 use bevy::render::renderer::RenderDevice;
+use bevy::render::storage::{GpuShaderBuffer, ShaderBuffer};
 use bevy::render::sync_world::MainEntity;
 use bevy::render::texture::{FallbackImage, GpuImage};
 use bevy::render::{Extract, ExtractSchedule, RenderApp, RenderStartup};
@@ -133,6 +134,13 @@ pub enum ErasedBinding {
         /// Imagem (`None` → fallback).
         image: Option<AssetId<Image>>,
     },
+    /// `var<storage, read_write>` só no fragment (o buffer de debug da Fase 4, §4.1).
+    FragmentStorage {
+        /// `@binding`.
+        binding: u32,
+        /// O buffer (tem de estar na GPU; senão o prepare tenta no próximo frame).
+        buffer: AssetId<ShaderBuffer>,
+    },
 }
 
 /// Layout exato do grupo do material para `bindings` (mesmas visibilidades e tipos que o
@@ -169,6 +177,16 @@ pub fn layout_for(label: &str, bindings: &[ErasedBinding]) -> BindGroupLayoutDes
                     count: None,
                 });
             }
+            ErasedBinding::FragmentStorage { binding, .. } => entries.push(BindGroupLayoutEntry {
+                binding: *binding,
+                visibility: ShaderStages::FRAGMENT,
+                ty: BindingType::Buffer {
+                    ty: BufferBindingType::Storage { read_only: false },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }),
         }
     }
     BindGroupLayoutDescriptor::new(label.to_string(), &entries)
@@ -280,6 +298,7 @@ impl<T: ErasedSurfaceSource> ErasedRenderAsset for ErasedSurface<T> {
     type Param = (
         SRes<RenderDevice>,
         SRes<RenderAssets<GpuImage>>,
+        SRes<RenderAssets<GpuShaderBuffer>>,
         SRes<FallbackImage>,
         SRes<bevy::pbr::DefaultOpaqueRendererMethod>,
         SResMut<MaterialBindGroupAllocators>,
@@ -290,7 +309,7 @@ impl<T: ErasedSurfaceSource> ErasedRenderAsset for ErasedSurface<T> {
     fn prepare_asset(
         source: Self::SourceAsset,
         asset_id: AssetId<Self::SourceAsset>,
-        (device, images, fallback, default_method, allocators, bindings, draw): &mut SystemParamItem<
+        (device, images, shader_buffers, fallback, default_method, allocators, bindings, draw): &mut SystemParamItem<
             Self::Param,
         >,
     ) -> Result<Self::ErasedAsset, PrepareAssetError<Self::SourceAsset>> {
@@ -334,6 +353,15 @@ impl<T: ErasedSurfaceSource> ErasedRenderAsset for ErasedSurface<T> {
                     resources.push((
                         binding + 1,
                         UnpreparedBindingResource::Sampler(SamplerBindingType::Filtering, sampler),
+                    ));
+                }
+                ErasedBinding::FragmentStorage { binding, buffer } => {
+                    let Some(b) = shader_buffers.get(*buffer) else {
+                        return Err(PrepareAssetError::RetryNextUpdate(source));
+                    };
+                    resources.push((
+                        *binding,
+                        UnpreparedBindingResource::Buffer(b.buffer.clone()),
                     ));
                 }
             }
@@ -470,7 +498,7 @@ impl<T: ErasedSurfaceSource> ErasedRenderAsset for ErasedSurface<T> {
 
     fn unload_asset(
         source_asset: AssetId<Self::SourceAsset>,
-        (_, _, _, _, allocators, bindings, _): &mut SystemParamItem<Self::Param>,
+        (_, _, _, _, _, allocators, bindings, _): &mut SystemParamItem<Self::Param>,
     ) {
         if let Some(id) = bindings.remove(&source_asset.untyped())
             && let Some(allocator) = allocators.get_mut(&TypeId::of::<T>())

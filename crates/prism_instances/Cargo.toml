@@ -17,9 +17,18 @@ prism_graph.workspace = true
 # Caminho instanciado com surface material (surface.rs, prism-aov.21).
 prism_material.workspace = true
 
+[features]
+# Variante de debug dos materiais (inspetor de pixel no caminho instanciado).
+debug = ["prism_material/debug"]
+
 [dev-dependencies]
 prism_test.workspace = true
+prism_debug.workspace = true
 
 [[test]]
 name = "gpu_instances"
 harness = false
+
+[[test]]
+name = "debug_instanced"
+required-features = ["debug"]

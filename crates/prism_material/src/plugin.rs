@@ -301,10 +301,15 @@ pub(crate) fn sync_vertex_hooks(
 /// Marca todos os assets `M` como modificados (`AssetMut::into_inner`, B9): o Bevy relê o
 /// `bind_group_data()` (com a `DebugKey` nova) e re-especializa.
 pub fn touch_materials<M: Material>(world: &mut World) {
-    let Some(mut assets) = world.get_resource_mut::<Assets<M>>() else {
+    touch_materials_of::<M>(world);
+}
+
+/// Como [`touch_materials`], para qualquer asset (o material dinâmico do `prism_asset`).
+pub fn touch_materials_of<A: Asset>(world: &mut World) {
+    let Some(mut assets) = world.get_resource_mut::<Assets<A>>() else {
         return;
     };
-    let ids: Vec<AssetId<M>> = assets.ids().collect();
+    let ids: Vec<AssetId<A>> = assets.ids().collect();
     for id in ids {
         if let Some(m) = assets.get_mut(id) {
             m.into_inner();

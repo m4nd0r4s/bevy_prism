@@ -413,6 +413,7 @@ pub struct DynKey {
     state: SurfaceRenderState,
     has: u64,
     variants: Vec<u32>,
+    debug: prism_debug::DebugKey,
 }
 
 impl PartialEq for DynKey {
@@ -421,6 +422,7 @@ impl PartialEq for DynKey {
             && self.state == o.state
             && self.has == o.has
             && self.variants == o.variants
+            && self.debug == o.debug
     }
 }
 impl Eq for DynKey {}
@@ -430,6 +432,7 @@ impl Hash for DynKey {
         self.state.hash(h);
         self.has.hash(h);
         self.variants.hash(h);
+        self.debug.hash(h);
     }
 }
 
@@ -643,6 +646,7 @@ impl DynamicSurfaceMaterial {
                     _ => 0,
                 })
                 .collect(),
+            debug: prism_debug::DebugKey::current(),
         }
     }
 }
@@ -662,6 +666,13 @@ impl ErasedSurfaceSource for DynamicSurfaceMaterial {
                 binding: 1 + 2 * i as u32,
                 dim: SurfaceTextureDim::D2,
                 image: t.as_ref().map(Handle::id),
+            });
+        }
+        if prism_debug::ENABLED {
+            // Buffer de debug (Fase 4 §4.1): o mesmo binding 127 só fragment dos tipados.
+            bindings.push(ErasedBinding::FragmentStorage {
+                binding: prism_debug::MATERIAL_DEBUG_BINDING,
+                buffer: prism_debug::debug_buffer_handle().id(),
             });
         }
         ErasedSurfaceDesc {
@@ -710,6 +721,12 @@ impl ErasedSurfaceSource for DynamicSurfaceMaterial {
             &key.spec.info,
             &defs,
         )?;
+        prism_material::specialize::specialize_debug(
+            descriptor,
+            &key.debug,
+            key.spec.info.name,
+            prism_material::specialize::variant_id(key),
+        );
         prism_material::record::record_pipeline(
             <DynamicSurfaceMaterial as TypePath>::type_path(),
             key.spec.info.name,
@@ -832,6 +849,9 @@ fn sync_defs(world: &mut World) {
     };
     for d in defs {
         register_def(world, &d);
+        if let Some(mut names) = world.get_resource_mut::<prism_debug::DebugMaterialNames>() {
+            names.insert(&d.name);
+        }
     }
 }
 
@@ -859,6 +879,11 @@ impl Plugin for DynamicSurfaceMaterialPlugin {
             .add_systems(PostUpdate, sync_defs.after(bevy::asset::AssetEventSystems));
         crate::hot::track_material::<DynamicSurfaceMaterial>(app);
         crate::pipelines_file::track_prewarm::<DynamicSurfaceMaterial>(app);
+        // Fase 4 §4.1: ligar/desligar o debug re-especializa os dinâmicos também.
+        prism_debug::register_touch(
+            app,
+            prism_material::plugin::touch_materials_of::<DynamicSurfaceMaterial>,
+        );
     }
 }
 
