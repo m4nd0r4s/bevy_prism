@@ -20,6 +20,42 @@ struct BadBinding {
     albedo: Handle<Image>,
 }
 
+/// `model = Custom` com `fn light` de assinatura errada (prism-0cz.1).
+#[derive(SurfaceMaterial, Asset, TypePath, Clone, Debug)]
+#[material(shader = "materials/light_bad.wesl", model = Custom)]
+struct LightBad {
+    #[param]
+    tint: Vec4,
+}
+
+#[prism_test]
+fn custom_light_wrong_signature_is_reported(gpu: &mut GpuTestContext) {
+    gpu.app().add_surface_material::<LightBad>();
+    gpu.update_until("a validação do light()", 600, |w| {
+        w.resource::<SurfaceDiagnostics>()
+            .0
+            .get("light_bad")
+            .is_some_and(|d| !d.is_empty())
+    });
+    let diags = gpu.world().resource::<SurfaceDiagnostics>().0["light_bad"].clone();
+    for d in &diags {
+        println!("{d}");
+    }
+    assert_eq!(diags.len(), 1, "{diags:#?}");
+    let d = &diags[0];
+    assert_eq!(d.file.as_deref(), Some("materials/light_bad.wesl"));
+    assert_eq!(d.line, Some(10));
+    assert_eq!(
+        d.code.as_deref(),
+        Some(prism_material::codegen::validate::LIGHT_SIGNATURE)
+    );
+    assert!(
+        d.message
+            .contains("fn light(l: LightInput, s: Surface) -> vec3<f32>"),
+        "{d}"
+    );
+}
+
 #[prism_test]
 fn hand_written_binding_mismatch_is_reported(gpu: &mut GpuTestContext) {
     gpu.app().add_surface_material::<BadBinding>();

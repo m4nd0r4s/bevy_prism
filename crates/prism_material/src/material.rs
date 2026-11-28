@@ -59,6 +59,61 @@
 //! | `name = "rock"` | `snake_case` do tipo | `prism_generated::rock` |
 //! | `specialize = minha_fn` | — | `fn(&MaterialPipeline, &mut RenderPipelineDescriptor, &MeshVertexBufferLayoutRef, MaterialPipelineKey<Self>) -> Result<(), SpecializedMeshPipelineError>`, chamada por último |
 //!
+//! # Luz própria (`model = Custom`, Fase 5)
+//!
+//! O módulo do usuário declara `fn light(l: LightInput, s: Surface) -> vec3<f32>` (obrigatória;
+//! assinatura conferida com `arquivo:linha` quando o módulo carrega) e, opcionalmente,
+//! `fn ambient(a: AmbientInput, s: Surface) -> vec3<f32>` (`docs/surface-contract.md` §7):
+//!
+//! ```wesl
+//! import bevy_prism::surface::{SurfaceInput, Surface, default_surface};
+//! import bevy_prism::light::LightInput;
+//! import bevy_prism::light_std::lambert;
+//!
+//! fn surface(in: SurfaceInput) -> Surface { return default_surface(); }
+//! fn light(l: LightInput, s: Surface) -> vec3<f32> { return lambert(l, s); }
+//! ```
+//!
+//! O loop de luz não tem clearcoat, anisotropia, transmissão nem subsurface: `features(..)` com
+//! um modelo de luz própria é erro de compilação:
+//!
+//! ```compile_fail
+//! use bevy::prelude::*;
+//! use prism_material::prelude::*;
+//!
+//! #[derive(SurfaceMaterial, Asset, TypePath, Clone)]
+//! #[material(shader = "materials/glass.wesl", model = Custom, features(transmission))]
+//! struct Glass { #[param] tint: Vec4 }
+//! # fn main() {}
+//! // error: SurfaceMaterial: model = Custom não suporta `features(transmission)` na v0.5 ..
+//! ```
+//!
+//! E os modelos de luz própria são sempre forward:
+//!
+//! ```compile_fail
+//! use bevy::prelude::*;
+//! use prism_material::prelude::*;
+//!
+//! #[derive(SurfaceMaterial, Asset, TypePath, Clone)]
+//! #[material(shader = "materials/hero.wesl", model = Toon, render_method = Deferred)]
+//! struct Hero { #[param] tint: Vec4 }
+//! # fn main() {}
+//! // error: SurfaceMaterial: model = Toon é sempre forward ..
+//! ```
+//!
+//! ```
+//! use bevy::prelude::*;
+//! use prism_material::prelude::*;
+//!
+//! #[derive(SurfaceMaterial, Asset, TypePath, Clone)]
+//! #[material(shader = "materials/hero.wesl", model = Toon)]
+//! struct Hero { #[param] tint: Vec4 }
+//!
+//! fn main() {
+//!     assert_eq!(Hero::info().model, ShadingModel::Toon);
+//! }
+//! ```
+//!
 //! # Atributos de campo
 //!
 //! | Atributo | Tipo | Gera |
