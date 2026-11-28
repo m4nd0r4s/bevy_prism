@@ -418,6 +418,21 @@ pub(crate) fn build(app: &mut App) {
         );
     debug_bar::build(app);
     textures::build(app);
+    // `PRISM_INSPECTOR=1` (ou `=<painel>`) abre o inspector no começo.
+    if let Ok(v) = std::env::var("PRISM_INSPECTOR") {
+        app.add_systems(
+            Startup,
+            move |mut out: MessageWriter<InspectorUiCommand>| {
+                let panel = Panel::ALL
+                    .into_iter()
+                    .find(|p| p.title().eq_ignore_ascii_case(&v));
+                out.write(match panel {
+                    Some(p) => InspectorUiCommand::Show(p),
+                    None => InspectorUiCommand::Open(v != "0"),
+                });
+            },
+        );
+    }
 }
 
 /// Escreve as linhas da lista do painel `p` (só a janela visível).

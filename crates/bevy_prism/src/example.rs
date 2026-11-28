@@ -296,6 +296,9 @@ struct Harness {
     screenshot_state: ShotState,
     /// Soma dos nós do `PrismTimings` em cada frame resolvido (com `PRISM_GPU_TIMINGS=1`).
     gpu_ms: Vec<f64>,
+    /// Tempo de CPU do main world por frame (do `First` ao fim do `Last`), ms.
+    cpu_ms: Vec<f32>,
+    cpu_start: Option<std::time::Instant>,
     gpu_frame: u64,
 }
 
@@ -370,7 +373,8 @@ impl Plugin for PrismExamplePlugin {
                 PreUpdate,
                 (redirect_capture_camera, sync_offscreen_size).chain(),
             )
-            .add_systems(Last, (gpu_timings, count_frames).chain());
+            .add_systems(First, cpu_start)
+            .add_systems(Last, (gpu_timings, count_frames, cpu_end).chain());
         if std::env::var("PRISM_GPU_TIMINGS").is_ok_and(|v| v == "1") {
             app.insert_resource(prism_compute::PrismTimingSettings {
                 enabled: true,
@@ -386,6 +390,18 @@ fn gpu_timings(timings: Option<Res<prism_compute::PrismTimings>>, mut harness: R
     if t.frames != harness.gpu_frame && !t.nodes.is_empty() {
         harness.gpu_frame = t.frames;
         harness.gpu_ms.push(t.total_ms());
+    }
+}
+
+fn cpu_start(mut harness: ResMut<Harness>) {
+    harness.cpu_start = Some(std::time::Instant::now());
+}
+
+fn cpu_end(mut harness: ResMut<Harness>) {
+    if harness.exit_after.is_some()
+        && let Some(t) = harness.cpu_start.take()
+    {
+        harness.cpu_ms.push(t.elapsed().as_secs_f32() * 1000.0);
     }
 }
 
@@ -736,6 +752,16 @@ fn count_frames(
         "frames: {} | tempo de frame (sem os primeiros 25%): média {:.2} ms ({:.1} fps), p50 {:.2} ms, p95 {:.2} ms",
         h.frame, stats.mean_ms, stats.fps, stats.p50_ms, stats.p95_ms
     );
+    if h.cpu_ms.len() > 8 {
+        let tail = &h.cpu_ms[h.cpu_ms.len() / 4..];
+        let mut v = tail.to_vec();
+        v.sort_by(f32::total_cmp);
+        println!(
+            "CPU do main world (First→Last, sem os primeiros 25%): média {:.2} ms, p50 {:.2} ms",
+            tail.iter().sum::<f32>() / tail.len() as f32,
+            v[v.len() / 2]
+        );
+    }
     if !h.gpu_ms.is_empty() {
         let tail = &h.gpu_ms[h.gpu_ms.len() / 4..];
         let mut v = tail.to_vec();
