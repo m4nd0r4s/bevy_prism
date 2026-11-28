@@ -2,12 +2,6 @@
 
 Todas as mudanças relevantes do Prism. O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/), e o projeto usa [versionamento semântico](https://semver.org/lang/pt-BR/). Antes da 1.0, mudanças incompatíveis podem acontecer em versões menores.
 
-## [Não lançado]
-
-### Alterado
-
-- **`sprite_game` com arte própria:** os inimigos (antes uma cópia quase fiel do alienígena "caranguejo" de um fliperama clássico) viraram uma água-viva de um olho só e a nave virou um planador em crescente, ambos desenhados por SDF no próprio exemplo, sem semelhança com personagens de jogos existentes. Mecânica e roteiro iguais (PASS); captura `docs/img/fase-5/sprite_game.png` refeita.
-
 ## [0.5.0] — Fase 5: Expansão (luz, pós, 2D e VFX)
 
 Marco prism-0cz.13: luz própria (`light()`/`ambient()`) com modelos prontos, `bevy_prism::scene` completo, `PostProcessMaterial`, materiais 2D e sprites, partículas na GPU (`prism_vfx`) e quarentena de material, com três demos (`toon_scene`, `sprite_game`, `vfx`). Desenho, desvios de cada leva e números em [`docs/fase-5-design.md`](docs/fase-5-design.md); guias novos em [`docs/guia/iluminacao.md`](docs/guia/iluminacao.md), [`docs/guia/pos.md`](docs/guia/pos.md), [`docs/guia/2d.md`](docs/guia/2d.md) e [`docs/guia/vfx.md`](docs/guia/vfx.md); `bevy_prism::scene` em [`docs/guia/materiais.md`](docs/guia/materiais.md) §10.
