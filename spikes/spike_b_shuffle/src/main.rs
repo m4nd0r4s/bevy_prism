@@ -1,15 +1,15 @@
-//! Spike B / Q3 — ordenação weak vs forte sob `ScheduleBuildSettings::shuffle_seed`.
+//! Spike B / Q3 — weak vs strong ordering under `ScheduleBuildSettings::shuffle_seed`.
 //!
-//! Reproduz o mecanismo do `RenderContext` do Bevy 0.20: cada sistema grava "comandos" num
-//! `Deferred<SystemBuffer>`, e o `SystemBuffer::queue` os anexa a um recurso compartilhado
-//! (como `RenderContextState` → `PendingCommandBuffers`). A ordem nesse recurso é a ordem de
-//! submissão à GPU.
+//! Reproduces the mechanism of Bevy 0.20's `RenderContext`: each system records "commands" into a
+//! `Deferred<SystemBuffer>`, and `SystemBuffer::queue` appends them to a shared resource
+//! (like `RenderContextState` → `PendingCommandBuffers`). The order in that resource is the
+//! GPU submission order.
 //!
-//! Variantes por par (X deve vir antes de Y, ambos "tocam o mesmo buffer da GPU", sem conflito ECS):
-//!   none      : sem ordenação
-//!   weak      : X.before_weak(Y), sistemas com Deferred (como RenderContext)
+//! Variants per pair (X must come before Y, both "touch the same GPU buffer", no ECS conflict):
+//!   none      : no ordering
+//!   weak      : X.before_weak(Y), systems with Deferred (like RenderContext)
 //!   strong    : X.before(Y)
-//!   weak_nodef: X.before_weak(Y), sistemas SEM Deferred (gravam num Mutex dentro de um Res)
+//!   weak_nodef: X.before_weak(Y), systems WITHOUT Deferred (write into a Mutex inside a Res)
 
 use bevy_ecs::prelude::*;
 use bevy_ecs::schedule::{ScheduleBuildSettings, ScheduleLabel};
@@ -21,7 +21,7 @@ use std::sync::Mutex;
 struct PendingCommands(Vec<&'static str>);
 
 #[derive(Resource, Default)]
-struct SharedGpuBuffer; // "o mesmo buffer da GPU": só leitura no ECS
+struct SharedGpuBuffer; // "the same GPU buffer": read-only in the ECS
 
 #[derive(Resource, Default)]
 struct MutexLog(Mutex<Vec<&'static str>>);
@@ -47,7 +47,7 @@ fn x_nodef(log: Res<MutexLog>, _b: Res<SharedGpuBuffer>) {
 fn y_nodef(log: Res<MutexLog>, _b: Res<SharedGpuBuffer>) {
     log.0.lock().unwrap().push("Y");
 }
-// Sistemas "de enchimento" sem relação, para dar ao shuffle mais nós para permutar.
+// Unrelated "filler" systems, to give the shuffle more nodes to permute.
 fn f1(_b: Res<SharedGpuBuffer>) {}
 fn f2(_b: Res<SharedGpuBuffer>) {}
 fn f3(_b: Res<SharedGpuBuffer>) {}
@@ -82,7 +82,7 @@ fn run(variant: &str, seed: u64, auto_sync: bool) -> String {
         }
         _ => unreachable!(),
     }
-    // Dois frames para estabilizar
+    // Two frames to stabilize
     schedule.run(&mut world);
     world.resource_mut::<PendingCommands>().0.clear();
     world.resource::<MutexLog>().0.lock().unwrap().clear();
@@ -98,7 +98,7 @@ fn main() {
     for auto_sync in [false, true] {
         println!(
             "--- auto_insert_apply_deferred = {auto_sync} ({})",
-            if auto_sync { "como RenderGraph" } else { "como Core3d/Core2d" }
+            if auto_sync { "like RenderGraph" } else { "like Core3d/Core2d" }
         );
         for variant in ["none", "weak", "strong", "weak_nodef"] {
             let orders: Vec<String> = (0..16u64).map(|seed| run(variant, seed * 7919 + 1, auto_sync)).collect();
@@ -111,5 +111,5 @@ fn main() {
             }
         }
     }
-    println!("{}", if ok { "PASS (weak com Deferred e strong preservam X→Y em 16 seeds)" } else { "FAIL" });
+    println!("{}", if ok { "PASS (weak with Deferred and strong preserve X→Y across 16 seeds)" } else { "FAIL" });
 }

@@ -1,4 +1,4 @@
-// Import de MÓDULO inexistente (o Bevy trata como "import ainda não disponível").
+// Import of a nonexistent MODULE (Bevy treats it as "import not yet available").
 import game::nope::Thing;
 
 @compute @workgroup_size(64)

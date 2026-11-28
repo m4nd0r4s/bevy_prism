@@ -1,4 +1,4 @@
-// Módulo do UTILIZADOR: surface@1 + light@1. Não importa nada do bevy_pbr.
+// USER module: surface@1 + light@1. Imports nothing from bevy_pbr.
 import bevy_prism::surface::{SurfaceInput, Surface, default_surface};
 import bevy_prism::light::{LightInput, LIGHT_KIND_DIRECTIONAL};
 import bevy_prism::light_std::standard;
@@ -17,10 +17,10 @@ fn surface(in: SurfaceInput) -> Surface {
     return s;
 }
 
-// Chamado uma vez por luz directa. Devolve radiância (antes da exposição).
-//   mode 0: BRDF do StandardMaterial (valida o loop contra o StandardMaterial)
-//   mode 1: idem mas ignora a sombra (controlo: tem de diferir)
-//   mode 2: toon — 2 bandas de difuso por luz (a sombra conta como lado escuro) + highlight duro + rim
+// Called once per direct light. Returns radiance (before exposure).
+//   mode 0: StandardMaterial BRDF (validates the loop against StandardMaterial)
+//   mode 1: same but ignores the shadow (control: must differ)
+//   mode 2: toon — 2 diffuse bands per light (shadow counts as the dark side) + hard highlight + rim
 fn light(l: LightInput, s: Surface) -> vec3<f32> {
     if params.mode == 0u {
         return standard(l, s);
@@ -30,15 +30,15 @@ fn light(l: LightInput, s: Surface) -> vec3<f32> {
         l2.shadow = 1.0;
         return standard(l2, s);
     }
-    // sombra binarizada: o PCF devolve valores intermédios que, multiplicados antes das
-    // bandas, criam "facetas" (acne) nas superfícies iluminadas.
+    // binarized shadow: PCF returns intermediate values that, multiplied before the
+    // bands, create "facets" (acne) on lit surfaces.
     let ndotl = max(dot(l.N, l.L), 0.0) * step(0.5, l.shadow);
-    // duas bandas (sombra / luz) com uma aresta curta anti-aliased
+    // two bands (shadow / light) with a short anti-aliased edge
     let band = mix(0.25, 1.0, smoothstep(0.28, 0.32, ndotl));
     let H = normalize(l.L + l.V);
     let spec = step(0.985, dot(l.N, H)) * step(0.5, l.shadow);
     var c = s.base_color / PI * band + vec3<f32>(spec * 0.6);
-    // rim só para a luz direccional, para não duplicar o contorno
+    // rim only for the directional light, to avoid doubling the outline
     if l.kind == LIGHT_KIND_DIRECTIONAL {
         let rim = smoothstep(0.62, 0.68, 1.0 - max(dot(l.N, l.V), 0.0)) * step(0.1, ndotl);
         c += s.base_color * rim * 0.25;

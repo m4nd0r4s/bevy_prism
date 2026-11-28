@@ -1,6 +1,6 @@
-// bevy_prism::light_std — helper que reproduz a BRDF do StandardMaterial para uma luz.
-// Vive do lado "compat" (conhece internals do bevy_pbr 0.20); o utilizador só o chama.
-// Ignora l.radiance (o Bevy recalcula cor/atenuação a partir do índice) mas aplica l.shadow.
+// bevy_prism::light_std — helper that reproduces the StandardMaterial BRDF for one light.
+// Lives on the "compat" side (knows bevy_pbr 0.20 internals); the user only calls it.
+// Ignores l.radiance (Bevy recomputes color/attenuation from the index) but applies l.shadow.
 
 import bevy_pbr::render::{
     pbr_functions,

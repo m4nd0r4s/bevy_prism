@@ -1,5 +1,5 @@
-// Template de vértice gerado: reaproveita forward_io::{Vertex, decompress_vertex} do Bevy
-// (atributos comprimidos) e chama o vertex() do usuário com um ponteiro para os Varyings.
+// Generated vertex template: reuses Bevy's forward_io::{Vertex, decompress_vertex}
+// (compressed attributes) and calls the user's vertex() with a pointer to the Varyings.
 import bevy_pbr::render::{
     mesh_functions,
     view_transformations::position_world_to_clip,

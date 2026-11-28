@@ -1,15 +1,15 @@
-//! Spike H: reflection do módulo JÁ COMPOSTO (WESL → WGSL → naga) + mapeamento de erros.
+//! Spike H: reflection of the ALREADY COMPOSED module (WESL → WGSL → naga) + error mapping.
 //!
-//! Parte 1 (CPU): compõe `shaders/h_user.wesl` com o MESMO resolver do Bevy
-//!   (`bevy::shader::ShaderResolver`) e as MESMAS `wesl::CompileOptions` do `ShaderCache::get`,
-//!   valida com naga e imprime a reflection (bindings, entry points, overrides, structs).
-//! Parte 2 (CPU): Rust↔shader mismatch (stride naga vs `size_of` do Rust).
-//! Parte 3 (CPU): erros — o que o naga reporta sobre o WGSL composto e o remapeamento do Prism
-//!   para o `.wesl` original via sourcemap do wesl + spans do parser.
-//! Parte 4 (GPU/Bevy): os mesmos shaders quebrados num pipeline real; imprime o
-//!   `CachedPipelineState::Err(ShaderCacheError)` que o Bevy produz.
+//! Part 1 (CPU): composes `shaders/h_user.wesl` with the SAME resolver as Bevy
+//!   (`bevy::shader::ShaderResolver`) and the SAME `wesl::CompileOptions` as `ShaderCache::get`,
+//!   validates with naga and prints the reflection (bindings, entry points, overrides, structs).
+//! Part 2 (CPU): Rust↔shader mismatch (naga stride vs Rust `size_of`).
+//! Part 3 (CPU): errors — what naga reports about the composed WGSL and Prism's remapping
+//!   to the original `.wesl` via the wesl sourcemap + parser spans.
+//! Part 4 (GPU/Bevy): the same broken shaders in a real pipeline; prints the
+//!   `CachedPipelineState::Err(ShaderCacheError)` that Bevy produces.
 //!
-//! Rodar (de `spikes/`): `cargo run -p spike_h_reflection`
+//! Run (from `spikes/`): `cargo run -p spike_h_reflection`
 
 use bevy::{
     asset::uuid::Uuid,
@@ -38,14 +38,14 @@ const BROKEN: [&str; 4] = [
 const ASSETS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/assets");
 
 fn gen_boids_module() -> String {
-    "// GERADO: game::boids\n\
+    "// GENERATED: game::boids\n\
      struct Boid { position: vec3<f32>, velocity: vec3<f32>, flags: u32 }\n\
      const FLAG_ALIVE: u32 = 1u;\n\
      const MAGIC: f32 = 7.0;\n"
         .into()
 }
 fn gen_bindings_module() -> String {
-    "// GERADO: game::bindings\n\
+    "// GENERATED: game::bindings\n\
      import game::boids::Boid;\n\
      struct Params { scale: f32, count: u32, pad0: u32, pad1: u32 }\n\
      @group(constants::PRISM_GROUP) @binding(0) var<storage, read_write> boids: array<Boid>;\n\
@@ -53,7 +53,7 @@ fn gen_bindings_module() -> String {
         .into()
 }
 
-/// Replica de `bevy_shader::shader_cache::wesl_module_path` (que é `pub(crate)`).
+/// Replica of `bevy_shader::shader_cache::wesl_module_path` (which is `pub(crate)`).
 fn module_path(import: &ShaderImport) -> ModulePath {
     match import {
         ShaderImport::Custom(name) => {
@@ -68,7 +68,7 @@ fn module_path(import: &ShaderImport) -> ModulePath {
     }
 }
 
-/// Um "mini ShaderCache": regista shaders e compõe como o Bevy faz.
+/// A "mini ShaderCache": registers shaders and composes them the way Bevy does.
 struct Composer {
     shaders: HashMap<AssetId<Shader>, Shader>,
     paths: HashMap<ModulePath, AssetId<Shader>>,
@@ -86,7 +86,7 @@ impl Composer {
         self.shaders.insert(id, shader);
         mp
     }
-    /// Mesmas opções que `ShaderCache::get` (bevy_shader-0.20.1/src/shader_cache.rs:223-228).
+    /// Same options as `ShaderCache::get` (bevy_shader-0.20.1/src/shader_cache.rs:223-228).
     fn compose(&self, main: &ModulePath, constants: &str) -> Result<wesl::CompileResult, wesl::Error> {
         let opts = wesl::CompileOptions {
             imports: true,
@@ -101,7 +101,7 @@ impl Composer {
 
 fn load_user(c: &mut Composer, file: &str) -> (ModulePath, String) {
     let src = std::fs::read_to_string(format!("{ASSETS}/shaders/{file}")).unwrap();
-    // Mesmo construtor que o ShaderLoader usa para `.wesl` vindos do disco.
+    // Same constructor the ShaderLoader uses for `.wesl` files coming from disk.
     (c.add(Shader::from_wesl(src.clone(), format!("shaders/{file}"))), src)
 }
 
@@ -109,14 +109,14 @@ fn main() {
     let mut c = Composer::new();
     c.add(Shader::from_wesl(gen_boids_module(), "embedded://game/boids.wesl"));
     c.add(Shader::from_wesl(gen_bindings_module(), "embedded://game/bindings.wesl"));
-    let constants = "const PRISM_GROUP = 1;\n"; // o que o Bevy gera a partir de ShaderDefVal::UInt
+    let constants = "const PRISM_GROUP = 1;\n"; // what Bevy generates from ShaderDefVal::UInt
 
-    // ---------------------------------------------------------------- Parte 1: reflection
-    println!("================ H1: reflection do módulo composto ================");
+    // ---------------------------------------------------------------- Part 1: reflection
+    println!("================ H1: reflection of the composed module ================");
     let (main_path, _) = load_user(&mut c, "h_user.wesl");
     let composed = c.compose(&main_path, constants).expect("compose h_user");
     let wgsl = composed.to_string();
-    println!("---- WGSL composto ({} bytes) ----\n{wgsl}\n----", wgsl.len());
+    println!("---- composed WGSL ({} bytes) ----\n{wgsl}\n----", wgsl.len());
     let module = naga::front::wgsl::parse_str(&wgsl).expect("naga parse");
     let info = naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),
@@ -173,9 +173,9 @@ fn main() {
             }
         }
     }
-    // Sourcemap: nome mangled -> (módulo, nome original)
+    // Sourcemap: mangled name -> (module, original name)
     if let Some(sm) = &composed.sourcemap {
-        println!("sourcemap (mangled -> origem):");
+        println!("sourcemap (mangled -> origin):");
         for name in ["game_boids_Boid", "_7game_5boids_4Boid", "game_bindings_boids"] {
             if let Some(e) = sm.item(name) {
                 println!("  {name} -> {}::{}", e.path, e.name);
@@ -193,7 +193,7 @@ fn main() {
         }
     }
 
-    // ---------------------------------------------------------------- Parte 2: mismatch
+    // ---------------------------------------------------------------- Part 2: mismatch
     println!("\n================ H3: Rust <-> shader mismatch ================");
     #[repr(C)]
     struct RustLocal {
@@ -218,14 +218,14 @@ fn main() {
         );
     }
 
-    // ---------------------------------------------------------------- Parte 3: erros
+    // ---------------------------------------------------------------- Part 3: errors
     for file in BROKEN {
         println!("\n================ H2: {file} ================");
         let (path, _) = load_user(&mut c, file);
         match c.compose(&path, constants) {
             Err(e) => {
                 let d = e.diagnostic();
-                println!("wesl compose FAILED (o Bevy daria ProcessShaderError com este texto):\n{}", d.render_plain());
+                println!("wesl compose FAILED (Bevy would give ProcessShaderError with this text):\n{}", d.render_plain());
                 println!(
                     "diagnostic detail: module={:?} display={:?} decl={:?} span={:?}",
                     d.detail.module_path.as_ref().map(|p| p.to_string()),
@@ -235,12 +235,12 @@ fn main() {
                 );
             }
             Ok(res) => {
-                println!("wesl compose: OK (o WESL do Bevy não faz type-check/resolução de nomes locais)");
+                println!("wesl compose: OK (Bevy's WESL does no type-check/local name resolution)");
                 let out = res.to_string();
                 match naga::front::wgsl::parse_str(&out) {
                     Ok(_) => println!("UNEXPECTED: naga accepted"),
                     Err(err) => {
-                        println!("---- naga (como o wgpu/Bevy veem; arquivo = WGSL composto) ----");
+                        println!("---- naga (as wgpu/Bevy see it; file = composed WGSL) ----");
                         println!("{}", err.emit_to_string_with_path(&out, "wgsl"));
                         let loc = err.location(&out).unwrap();
                         println!("naga location in COMPOSED source: line {} col {}", loc.line_number, loc.line_position);
@@ -255,19 +255,19 @@ fn main() {
         }
     }
 
-    // ---------------------------------------------------------------- Parte 4: Bevy real
-    println!("\n================ H2c: o que o Bevy reporta (pipeline real) ================");
+    // ---------------------------------------------------------------- Part 4: real Bevy
+    println!("\n================ H2c: what Bevy reports (real pipeline) ================");
     App::new()
         .add_plugins((DefaultPlugins, BrokenPlugin, spike_common::ExitAfterFrames(300)))
         .add_systems(Startup, setup_bevy)
         .run();
 }
 
-/// Mapeamento Prism: span do naga no WGSL composto -> arquivo/linha do `.wesl` original.
-/// 1) acha a declaração global composta que contém o span (parser do wesl, com spans);
-/// 2) traduz o nome (mangled) para (módulo, nome) pelo sourcemap do wesl;
-/// 3) acha a mesma declaração no fonte original e, dentro dela, a linha cujo texto
-///    (com nomes desmangled e espaços normalizados) bate com a linha composta.
+/// Prism mapping: naga span in the composed WGSL -> file/line of the original `.wesl`.
+/// 1) finds the composed global declaration that contains the span (wesl parser, with spans);
+/// 2) translates the (mangled) name to (module, name) via the wesl sourcemap;
+/// 3) finds the same declaration in the original source and, inside it, the line whose text
+///    (with names demangled and whitespace normalized) matches the composed line.
 fn prism_map(res: &wesl::CompileResult, out: &str, span: std::ops::Range<usize>) -> Option<String> {
     let sm = res.sourcemap.as_ref()?;
     let tu: TranslationUnit = out.parse().ok()?;
@@ -287,7 +287,7 @@ fn prism_map(res: &wesl::CompileResult, out: &str, span: std::ops::Range<usize>)
     let composed_name = decl_name(node)?;
     let (mpath, orig_name) = match sm.item(&composed_name) {
         Some(e) => (e.path.clone(), e.name.clone()),
-        None => (res.modules.first()?.path.clone(), composed_name.clone()), // main não é mangled
+        None => (res.modules.first()?.path.clone(), composed_name.clone()), // main is not mangled
     };
     let orig_src = sm.source(&mpath).or(sm.default_source())?;
     let display = sm.display_name(&mpath).unwrap_or("?").to_string();
@@ -295,7 +295,7 @@ fn prism_map(res: &wesl::CompileResult, out: &str, span: std::ops::Range<usize>)
     let orig_node = orig_tu.global_declarations.iter().find(|n| decl_name(n).as_deref() == Some(&orig_name))?;
     let os = orig_node.span();
 
-    // linha composta do erro, desmangled + normalizada
+    // composed error line, demangled + normalized
     let line_start = out[..span.start].rfind('\n').map_or(0, |i| i + 1);
     let line_end = out[span.start..].find('\n').map_or(out.len(), |i| span.start + i);
     let norm = |s: &str| -> String {
@@ -320,17 +320,17 @@ fn prism_map(res: &wesl::CompileResult, out: &str, span: std::ops::Range<usize>)
             let composed_indent = out[line_start..line_end].len() - out[line_start..line_end].trim_start().len();
             let col = indent + col_in_line.saturating_sub(composed_indent) + 1;
             return Some(format!(
-                "{display}:{lineno}:{col} (decl `{orig_name}` em `{mpath}`; linha: `{}`)",
+                "{display}:{lineno}:{col} (decl `{orig_name}` in `{mpath}`; line: `{}`)",
                 line.trim()
             ));
         }
         off += line.len();
     }
     let lineno = orig_src[..os.start].matches('\n').count() + 1;
-    Some(format!("{display}:{lineno} (só nível de declaração: `{orig_name}`)"))
+    Some(format!("{display}:{lineno} (declaration level only: `{orig_name}`)"))
 }
 
-// ------------------------------------------- Bevy: pipelines reais com shaders quebrados
+// ------------------------------------------- Bevy: real pipelines with broken shaders
 
 #[derive(Resource, Clone, bevy::render::extract_resource::ExtractResource)]
 #[extract_app(RenderApp)]

@@ -1,4 +1,4 @@
-//! Casos deliberadamente errados. Cada um fica atrás de uma feature:
+//! Deliberately wrong cases. Each one sits behind a feature:
 //!   cargo build -p spike_g_gputype --example compile_fail --features compile_fail_vec3
 //!   cargo build -p spike_g_gputype --example compile_fail --features compile_fail_mat3
 //!   cargo build -p spike_g_gputype --example compile_fail --features compile_fail_array_vec3
@@ -8,7 +8,7 @@
 use bevy::math::*;
 use spike_g_gputype::*;
 
-/// Vec3 seguido de Vec3: em Rust `velocity` fica no offset 12, em WGSL no 16.
+/// Vec3 followed by Vec3: in Rust `velocity` sits at offset 12, in WGSL at 16.
 #[cfg(feature = "compile_fail_vec3")]
 #[derive(GpuType, Clone, Copy)]
 #[gpu(module = "game::boids")]

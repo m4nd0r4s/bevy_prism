@@ -1,16 +1,16 @@
-//! Spike P3 (Fase 3): verifica, contra o Bevy 0.20.1, quatro pontos do desenho da Fase 3:
+//! Spike P3 (Phase 3): checks, against Bevy 0.20.1, four points of the Phase 3 design:
 //!
-//! 1. `AsBindGroup` por **delegação** a um struct-sombra com `#[derive(AsBindGroup)]`
-//!    (o `derive(SurfaceMaterial)` faria isso).
-//! 2. Globals (`MaterialGlobals`) num `ShaderBuffer` partilhado, ligado no bind group do material
-//!    com `@group(constants::PRISM_GLOBALS_GROUP) @binding(constants::PRISM_GLOBAL_WEATHER)`.
-//! 3. `#[instance]` via `GpuComponentArrayBuffer` + `MeshTag` (`mesh_functions::get_tag`), com
-//!    3 entidades partilhando o MESMO material.
-//! 4. Varyings do usuário: IO próprio do template (locations ≥ 10), `vertex()` com
-//!    `ptr<function, Varyings>`, e reconstrução do `VertexOutput` do Bevy no fragment para chamar
+//! 1. `AsBindGroup` by **delegation** to a shadow struct with `#[derive(AsBindGroup)]`
+//!    (`derive(SurfaceMaterial)` would do this).
+//! 2. Globals (`MaterialGlobals`) in a shared `ShaderBuffer`, bound in the material's bind group
+//!    with `@group(constants::PRISM_GLOBALS_GROUP) @binding(constants::PRISM_GLOBAL_WEATHER)`.
+//! 3. `#[instance]` via `GpuComponentArrayBuffer` + `MeshTag` (`mesh_functions::get_tag`), with
+//!    3 entities sharing the SAME material.
+//! 4. User varyings: the template's custom IO (locations ≥ 10), `vertex()` with
+//!    `ptr<function, Varyings>`, and reconstruction of Bevy's `VertexOutput` in the fragment to call
 //!    `pbr_input_from_vertex_output`/`apply_pbr_lighting`.
 //!
-//! Rodar (a partir de `spikes/`):
+//! Run (from `spikes/`):
 //! `CARGO_TARGET_DIR=../target/spikes3 CARGO_INCREMENTAL=0 cargo run -p spike_p3_material`
 
 use bevy::{
@@ -44,7 +44,7 @@ const FRAGMENT: Handle<Shader> = uuid_handle!("7a0b2d1a-1f0e-4c8a-9a51-0c1a7f300
 const GEN_MAT: Handle<Shader> = uuid_handle!("7a0b2d1a-1f0e-4c8a-9a51-0c1a7f300003");
 const GLOBALS: Handle<Shader> = uuid_handle!("7a0b2d1a-1f0e-4c8a-9a51-0c1a7f300004");
 
-/// Slot fixo do global `Weather` no bind group do material (faixa reservada pelo Prism).
+/// Fixed slot of the `Weather` global in the material's bind group (range reserved by Prism).
 const WEATHER_SLOT: u32 = 2;
 
 // ---------------------------------------------------------------------------
@@ -65,7 +65,7 @@ impl GpuComponentArrayBuffer for P3Instance {
 }
 
 // ---------------------------------------------------------------------------
-// 1. Material com AsBindGroup delegado a um struct-sombra
+// 1. Material with AsBindGroup delegated to a shadow struct
 // ---------------------------------------------------------------------------
 #[derive(AsBindGroup, Clone)]
 struct P3Bindings {
@@ -210,7 +210,7 @@ fn setup(
     ));
     commands.insert_resource(Target(target.clone(), user));
 
-    // Global partilhado: um ShaderBuffer só, referenciado por todos os materiais.
+    // Shared global: a single ShaderBuffer, referenced by all materials.
     let weather = buffers.add(ShaderBuffer::new(
         vec![0.25f32, 0.25, 0.25, 1.0],
         RenderAssetUsages::default(),
@@ -265,14 +265,14 @@ fn drive(
         for (i, e) in expected.iter().enumerate() {
             let p = rgba.get_pixel(50 + 100 * i as u32, 50).0;
             let d = (0..3).map(|k| (p[k] as i32 - e[k] as i32).abs()).max().unwrap();
-            println!("quad {i}: pixel {:?} esperado {:?} -> diff {d}", &p[..3], e);
+            println!("quad {i}: pixel {:?} expected {:?} -> diff {d}", &p[..3], e);
             ok &= d <= 2;
         }
         println!("{}", if ok { "PASS spike_p3_material" } else { "FAIL spike_p3_material" });
         exit.write(if ok { AppExit::Success } else { AppExit::error() });
     }
     if *frame > 1200 {
-        println!("FAIL: sem screenshot");
+        println!("FAIL: no screenshot");
         exit.write(AppExit::error());
     }
 }

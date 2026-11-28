@@ -1,5 +1,5 @@
-# Spikes da Fase 0: protótipos descartáveis contra o Bevy 0.20.
-# Workspace separado para não pesar no `cargo check` do workspace principal.
+# Phase 0 spikes: throwaway prototypes against Bevy 0.20.
+# Separate workspace so it does not weigh on the main workspace's `cargo check`.
 [workspace]
 resolver = "3"
 members = ["common", "spike_*"]

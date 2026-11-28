@@ -1,6 +1,6 @@
-// bevy_prism::surface — contrato surface@1 (biblioteca estável do Prism, registada
-// como "embedded://bevy_prism/surface.wesl" => módulo `bevy_prism::surface`).
-// Não depende de nada do bevy_pbr: é isto que o utilizador importa.
+// bevy_prism::surface — surface@1 contract (Prism's stable library, registered
+// as "embedded://bevy_prism/surface.wesl" => module `bevy_prism::surface`).
+// Depends on nothing from bevy_pbr: this is what the user imports.
 
 const NORMAL_SPACE_TANGENT: u32 = 0u;
 const NORMAL_SPACE_WORLD: u32 = 1u;
@@ -42,7 +42,7 @@ struct Surface {
     custom: vec4<f32>,
 }
 
-// Mesmos defaults do StandardMaterial (pbr_types::standard_material_new).
+// Same defaults as StandardMaterial (pbr_types::standard_material_new).
 fn default_surface() -> Surface {
     var s: Surface;
     s.base_color = vec3<f32>(1.0);
@@ -67,7 +67,7 @@ fn default_surface() -> Surface {
     return s;
 }
 
-// Hook opcional de vértice (espaço local, antes do world_from_local).
+// Optional vertex hook (local space, before world_from_local).
 struct VertexInput {
     local_position: vec3<f32>,
     local_normal: vec3<f32>,

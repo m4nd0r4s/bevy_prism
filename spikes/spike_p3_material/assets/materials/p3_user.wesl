@@ -1,4 +1,4 @@
-// Módulo do usuário: Varyings próprios + vertex() com ponteiro + surface() com os varyings.
+// User module: custom Varyings + vertex() with a pointer + surface() with the varyings.
 struct Varyings {
     wave: f32,
     tint: vec3<f32>,

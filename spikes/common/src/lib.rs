@@ -1,7 +1,7 @@
-//! Utilitários partilhados pelos spikes (app headless que sai sozinho, etc.).
+//! Utilities shared by the spikes (headless app that exits on its own, etc.).
 use bevy::prelude::*;
 
-/// Fecha o app depois de `frames` frames (para spikes rodarem sem interação).
+/// Closes the app after `frames` frames (so spikes run without interaction).
 pub struct ExitAfterFrames(pub u32);
 
 impl Plugin for ExitAfterFrames {

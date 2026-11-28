@@ -1,6 +1,6 @@
-// prism_generated::ref_mat — o que o derive geraria a partir dos #[param] do material.
-// Registado como "embedded://prism_generated/ref_mat.wesl".
-// `flags`/`alpha_cutoff` são campos ocultos que o Prism acrescenta (derivados do `blend`).
+// prism_generated::ref_mat — what the derive would generate from the material's #[param]s.
+// Registered as "embedded://prism_generated/ref_mat.wesl".
+// `flags`/`alpha_cutoff` are hidden fields Prism adds (derived from `blend`).
 
 struct RefMatParams {
     base_color: vec4<f32>,
@@ -13,8 +13,8 @@ struct RefMatParams {
     mode: u32,
 }
 
-// Backend `Material` próprio: binding 0. Backend `ExtendedMaterial<StandardMaterial, _>`:
-// os bindings 0..99 pertencem ao StandardMaterial, por isso o uniform vai para 100.
+// Custom `Material` backend: binding 0. `ExtendedMaterial<StandardMaterial, _>` backend:
+// bindings 0..99 belong to StandardMaterial, so the uniform goes to 100.
 @if(PRISM_EXT)
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> params: RefMatParams;
 @else

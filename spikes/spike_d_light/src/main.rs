@@ -1,15 +1,15 @@
-//! Spike D — `light()` por luz do utilizador, opção (a): o template gerado re-implementa o
-//! loop de luzes directas do `apply_pbr_lighting` com funções públicas do bevy_pbr 0.20.
+//! Spike D — per-light user `light()`, option (a): the generated template re-implements the
+//! direct-light loop of `apply_pbr_lighting` with public bevy_pbr 0.20 functions.
 //!
-//! Uso (a partir de `spikes/`):
-//!   cargo run -p spike_d_light -- <modo>
-//! modos:
-//!   check (default): light() = BRDF do StandardMaterial via `bevy_prism::light_std::standard`.
-//!                    Compara pixel a pixel contra o StandardMaterial (valida loop, clustering,
-//!                    sombras, ambiente, exposição). `control` = mesmo light() a ignorar a sombra.
-//!   toon:            light() toon (bandas + highlight duro + rim); só gera o screenshot.
+//! Usage (from `spikes/`):
+//!   cargo run -p spike_d_light -- <mode>
+//! modes:
+//!   check (default): light() = StandardMaterial BRDF via `bevy_prism::light_std::standard`.
+//!                    Compares pixel by pixel against StandardMaterial (validates loop, clustering,
+//!                    shadows, ambient, exposure). `control` = same light() ignoring the shadow.
+//!   toon:            toon light() (bands + hard highlight + rim); only produces the screenshot.
 //!
-//! Reutiliza `bevy_prism::{surface, compat}` e os params do spike C (include_str!).
+//! Reuses `bevy_prism::{surface, compat}` and the params from spike C (include_str!).
 
 use bevy::{
     asset::{uuid_handle, RenderAssetUsages},
@@ -62,7 +62,7 @@ struct RefMatParams {
 
 impl RefMatParams {
     fn from_standard(m: &StandardMaterial, mode: u32) -> Self {
-        // Só opaco neste spike.
+        // Opaque only in this spike.
         let mut flags = StandardMaterialFlags::ALPHA_MODE_OPAQUE;
         if m.fog_enabled {
             flags |= StandardMaterialFlags::FOG_ENABLED;
@@ -82,7 +82,7 @@ impl RefMatParams {
     }
 }
 
-/// Material com o template gerado. Vertex/prepass/shadow: os defaults do Bevy (opaco).
+/// Material with the generated template. Vertex/prepass/shadow: Bevy's defaults (opaque).
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
 struct LightMat {
     #[uniform(0)]
@@ -140,7 +140,7 @@ fn main() {
     let mode = match std::env::args().nth(1).as_deref() {
         None | Some("check") => Mode::Check,
         Some("toon") => Mode::Toon,
-        Some(other) => panic!("modo desconhecido: {other}"),
+        Some(other) => panic!("unknown mode: {other}"),
     };
     let variants = match mode {
         Mode::Check => vec![Variant::Std, Variant::Custom, Variant::Control],
@@ -316,11 +316,11 @@ fn drive(
             if mode == Mode::Check {
                 report(&shots);
             } else {
-                println!("\n=== spike_d_light modo=Toon: docs/spikes/img/spike_d_toon.png ===");
+                println!("\n=== spike_d_light mode=Toon: docs/spikes/img/spike_d_toon.png ===");
             }
             run.done_at = Some(now);
         } else if now - run.phase_start > 10.0 {
-            panic!("screenshots em falta");
+            panic!("missing screenshots");
         }
         return;
     };
@@ -363,7 +363,7 @@ fn rgba8(img: &Image) -> (u32, u32, Vec<u8>) {
 
 fn report(shots: &Shots) {
     let (w, h, r) = rgba8(&shots.0["std"]);
-    println!("\n=== spike_d_light modo=Check ({w}x{h}) ===");
+    println!("\n=== spike_d_light mode=Check ({w}x{h}) ===");
     for label in ["custom", "control"] {
         let (_, _, o) = rgba8(&shots.0[label]);
         let (mut max, mut sum, mut n2, mut n8) = (0u8, 0u64, 0usize, 0usize);
@@ -383,8 +383,8 @@ fn report(shots: &Shots) {
         let verdict = match (label, pass) {
             ("custom", true) => "PASS",
             ("custom", false) => "FAIL",
-            (_, false) => "PASS (controlo difere, como esperado)",
-            (_, true) => "FAIL (controlo deveria diferir!)",
+            (_, false) => "PASS (control differs, as expected)",
+            (_, true) => "FAIL (control should differ!)",
         };
         println!(
             "{label:>8} vs std: max_diff={max:3}/255 mean={mean:.4} px>2={n2} ({:.3}%) px>8={n8} ({:.3}%) -> {verdict}",

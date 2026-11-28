@@ -4,8 +4,8 @@ version.workspace = true
 edition.workspace = true
 publish = false
 
-# Só bevy_ecs (barato de compilar) com a feature `debug`, que habilita
-# ScheduleBuildSettings::shuffle_seed. Não muda as features do `bevy` dos outros spikes.
+# Only bevy_ecs (cheap to compile) with the `debug` feature, which enables
+# ScheduleBuildSettings::shuffle_seed. Does not change the `bevy` features of the other spikes.
 [dependencies]
 bevy_ecs = { version = "0.20.1", default-features = false, features = ["std", "multi_threaded", "debug"] }
 bevy_tasks = { version = "0.20.1", default-features = false, features = ["multi_threaded"] }

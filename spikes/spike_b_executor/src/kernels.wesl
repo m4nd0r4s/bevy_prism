@@ -1,4 +1,4 @@
-// Spike B: kernels de teste do executor.
+// Spike B: executor test kernels.
 
 @group(0) @binding(0) var<storage, read_write> a: array<u32>;
 @group(0) @binding(1) var<storage, read_write> b: array<u32>;
@@ -11,7 +11,7 @@ fn kernel_a(@builtin(global_invocation_id) id: vec3<u32>) {
     }
 }
 
-// B: b[i] = a[i] + 1  (depende de A no MESMO frame; a e b são zerados no FrameStart)
+// B: b[i] = a[i] + 1  (depends on A in the SAME frame; a and b are zeroed at FrameStart)
 @compute @workgroup_size(64)
 fn kernel_b(@builtin(global_invocation_id) id: vec3<u32>) {
     if id.x < arrayLength(&b) {

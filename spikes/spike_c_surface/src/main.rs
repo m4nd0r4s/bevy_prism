@@ -1,16 +1,16 @@
-//! Spike C — `surface()` → template gerado que chama o PBR do Bevy 0.20.
+//! Spike C — `surface()` → generated template that calls Bevy 0.20's PBR.
 //!
-//! Uso (a partir de `spikes/`):
-//!   cargo run -p spike_c_surface -- <modo>
-//! modos: forward (default; DepthPrepass+NormalPrepass+SSAO, MSAA off), msaa (MSAA 4, sem prepass),
+//! Usage (from `spikes/`):
+//!   cargo run -p spike_c_surface -- <mode>
+//! modes: forward (default; DepthPrepass+NormalPrepass+SSAO, MSAA off), msaa (MSAA 4, no prepass),
 //!        deferred, oit, masked, vertex
 //!
-//! Para cada modo renderiza a MESMA cena com variantes de material das esferas:
-//!   std    = StandardMaterial (referência)
-//!   custom = Material próprio com o template gerado + surface() do utilizador
-//!   ext    = ExtendedMaterial<StandardMaterial, PrismExt> com o MESMO template
-//!   control= custom sem projetar sombra (prova que a comparação é sensível a sombras)
-//! e compara pixel a pixel cada variante contra `std`.
+//! For each mode it renders the SAME scene with material variants for the spheres:
+//!   std    = StandardMaterial (reference)
+//!   custom = custom Material with the generated template + the user's surface()
+//!   ext    = ExtendedMaterial<StandardMaterial, PrismExt> with the SAME template
+//!   control= custom without casting shadows (proves the comparison is sensitive to shadows)
+//! and compares each variant pixel by pixel against `std`.
 
 use bevy::{
     asset::{uuid_handle, RenderAssetUsages},
@@ -42,7 +42,7 @@ use bevy::{
 use std::collections::BTreeMap;
 
 // ---------------------------------------------------------------------------
-// "Codegen": módulos WESL gerados, registados em memória.
+// "Codegen": generated WESL modules, registered in memory.
 // ---------------------------------------------------------------------------
 const VERTEX: Handle<Shader> = uuid_handle!("5e0b2d1a-1f0e-4c8a-9a51-0c1a7f000001");
 const FRAGMENT: Handle<Shader> = uuid_handle!("5e0b2d1a-1f0e-4c8a-9a51-0c1a7f000002");
@@ -56,23 +56,23 @@ fn register_generated_shaders(app: &mut App) {
     let mut put = |h: &Handle<Shader>, src: &'static str, path: &str| {
         let _ = shaders.insert(h.id(), Shader::from_wesl(src, path));
     };
-    // Biblioteca estável (package `bevy_prism`) e params gerados (package `prism_generated`).
+    // Stable library (package `bevy_prism`) and generated params (package `prism_generated`).
     put(&LIB_SURFACE, include_str!("gen/surface.wesl"), "embedded://bevy_prism/surface.wesl");
     put(&LIB_COMPAT, include_str!("gen/compat.wesl"), "embedded://bevy_prism/compat.wesl");
     put(&GEN_PARAMS, include_str!("gen/ref_mat_params.wesl"), "embedded://prism_generated/ref_mat.wesl");
-    // Templates: caminho "de asset" (origem absoluta) para poderem importar package::materials::*.
+    // Templates: "asset" path (absolute origin) so they can import package::materials::*.
     put(&VERTEX, include_str!("gen/ref_mat_vertex.wesl"), "prism_gen/ref_mat_vertex.wesl");
     put(&FRAGMENT, include_str!("gen/ref_mat_fragment.wesl"), "prism_gen/ref_mat_fragment.wesl");
     put(&PREPASS, include_str!("gen/ref_mat_prepass.wesl"), "prism_gen/ref_mat_prepass.wesl");
 }
 
-/// O módulo do utilizador é um asset normal; o Prism tem de o carregar explicitamente
-/// (um shader em memória não dispara o load das suas dependências de asset).
+/// The user's module is a normal asset; Prism must load it explicitly
+/// (an in-memory shader does not trigger loading its asset dependencies).
 #[derive(Resource)]
 struct UserModule(#[allow(dead_code)] Handle<Shader>);
 
 // ---------------------------------------------------------------------------
-// Params gerados (espelho de prism_generated::ref_mat::RefMatParams)
+// Generated params (mirror of prism_generated::ref_mat::RefMatParams)
 // ---------------------------------------------------------------------------
 #[derive(Clone, Copy, Debug, Default, ShaderType)]
 struct RefMatParams {
@@ -127,8 +127,8 @@ fn has_def(defs: &[ShaderDefVal], name: &str) -> bool {
     defs.iter().any(|d| matches!(d, ShaderDefVal::Bool(n, true) if n == name))
 }
 
-/// Partilhado pelos dois backends: no prepass/shadow sem normais, injeta o atributo NORMAL
-/// (location 3) para que o hook vertex() possa deslocar ao longo da normal.
+/// Shared by both backends: in the prepass/shadow without normals, injects the NORMAL attribute
+/// (location 3) so the vertex() hook can displace along the normal.
 fn specialize_common(
     descriptor: &mut RenderPipelineDescriptor,
     layout: &MeshVertexBufferLayoutRef,
@@ -160,7 +160,7 @@ fn specialize_common(
 }
 
 // ---------------------------------------------------------------------------
-// Backend 1: Material próprio
+// Backend 1: custom Material
 // ---------------------------------------------------------------------------
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
 struct SurfaceMat {
@@ -200,9 +200,9 @@ impl Material for SurfaceMat {
         layout: &MeshVertexBufferLayoutRef,
         key: MaterialPipelineKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        // O prepass/shadow do Bevy usa PrimitiveState::default() (cull_mode = None); só o
-        // StandardMaterial::specialize põe o cull em TODAS as passagens. O backend próprio
-        // tem de o fazer também (sem isto, o modo `masked` mostra as faces de trás pelos buracos).
+        // Bevy's prepass/shadow uses PrimitiveState::default() (cull_mode = None); only
+        // StandardMaterial::specialize sets culling in ALL passes. The custom backend
+        // must do it too (without this, `masked` mode shows the back faces through the holes).
         let invert = key.mesh_key.contains(MeshPipelineKey::INVERT_CULLING);
         descriptor.primitive.cull_mode =
             if invert { Some(Face::Front) } else { Some(Face::Back) };
@@ -251,7 +251,7 @@ impl MaterialExtension for PrismExt {
 type ExtMat = ExtendedMaterial<StandardMaterial, PrismExt>;
 
 // ---------------------------------------------------------------------------
-// Cena / fases
+// Scene / phases
 // ---------------------------------------------------------------------------
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Mode {
@@ -307,7 +307,7 @@ fn main() {
         Some("oit") => Mode::Oit,
         Some("masked") => Mode::Masked,
         Some("vertex") => Mode::Vertex,
-        Some(other) => panic!("modo desconhecido: {other}"),
+        Some(other) => panic!("unknown mode: {other}"),
     };
     let variants = match mode {
         Mode::Forward | Mode::Msaa => {
@@ -359,7 +359,7 @@ fn setup(
     commands.insert_resource(UserModule(asset_server.load("materials/ref_surface.wesl")));
 
     let sphere_mesh = Sphere::new(0.6).mesh().uv(64, 40);
-    // Referência do modo `vertex`: o mesmo deslocamento aplicado no CPU (normais intactas).
+    // Reference for `vertex` mode: the same displacement applied on the CPU (normals untouched).
     let mut displaced = sphere_mesh.clone();
     let normals: Vec<[f32; 3]> = match displaced.attribute(Mesh::ATTRIBUTE_NORMAL) {
         Some(VertexAttributeValues::Float32x3(n)) => n.clone(),
@@ -376,7 +376,7 @@ fn setup(
         }
     }
 
-    // Textura 8x8 de alpha em xadrez (referência do modo `masked`).
+    // 8x8 checkerboard alpha texture (reference for `masked` mode).
     let mut texels = Vec::with_capacity(8 * 8 * 4);
     for y in 0..8u32 {
         for x in 0..8u32 {
@@ -393,7 +393,7 @@ fn setup(
     );
     checker.sampler = ImageSampler::nearest();
 
-    // Render offscreen com tamanho fixo (a janela pode ser redimensionada pelo SO).
+    // Offscreen render at a fixed size (the window may be resized by the OS).
     let target = images.add(Image::new_target_texture(640, 400, TextureFormat::Rgba8UnormSrgb, None));
     commands.insert_resource(SceneAssets {
         target: target.clone(),
@@ -402,7 +402,7 @@ fn setup(
         checker: images.add(checker),
     });
 
-    // Chão (StandardMaterial sempre) — recebe sombras.
+    // Floor (always StandardMaterial) — receives shadows.
     commands.spawn((
         Mesh3d(meshes.add(Plane3d::default().mesh().size(12.0, 12.0))),
         MeshMaterial3d(std_mats.add(StandardMaterial {
@@ -411,7 +411,7 @@ fn setup(
             ..default()
         })),
     ));
-    // Uma caixa atrás, para o OIT ter algo por trás.
+    // A box behind, so OIT has something behind it.
     commands.spawn((
         Mesh3d(meshes.add(Cuboid::new(5.0, 1.2, 0.3))),
         MeshMaterial3d(std_mats.add(StandardMaterial {
@@ -467,7 +467,7 @@ fn setup(
     }
 }
 
-/// Definições "StandardMaterial" das três esferas (o surface() tem de as reproduzir).
+/// "StandardMaterial" definitions of the three spheres (surface() must reproduce them).
 fn sphere_defs(mode: Mode, checker: &Handle<Image>) -> Vec<(Vec3, StandardMaterial)> {
     let alpha_mode = match mode {
         Mode::Oit => AlphaMode::Blend,
@@ -585,18 +585,18 @@ fn drive(
     let mode = run.mode;
     let phase = run.phase;
     let Some(&variant) = run.variants.get(phase) else {
-        // Todas as capturas chegaram?
+        // Have all captures arrived?
         if shots.0.len() == run.variants.len() {
             report(mode, &run.variants, &shots);
             run.done_at = Some(now);
         } else if now - run.phase_start > 10.0 {
-            panic!("screenshots em falta");
+            panic!("missing screenshots");
         }
         return;
     };
     let label = format!("{mode:?}_{variant:?}").to_lowercase();
     if run.phase_start == 0.0 || (run.shot_requested && shots.0.contains_key(&label)) {
-        // começar a fase seguinte
+        // start the next phase
         if run.phase_start != 0.0 {
             run.phase += 1;
             run.shot_requested = false;
@@ -613,7 +613,7 @@ fn drive(
         run.phase_start = now.max(0.001);
         return;
     }
-    // Espera pela compilação assíncrona dos pipelines (primeira fase mais longa).
+    // Wait for asynchronous pipeline compilation (first phase is longer).
     let wait = if phase == 0 { 6.0 } else { 4.0 };
     if !run.shot_requested && now - run.phase_start > wait {
         run.shot_requested = true;
@@ -637,7 +637,7 @@ fn rgba8(img: &Image) -> (u32, u32, Vec<u8>) {
 fn report(mode: Mode, variants: &[Variant], shots: &Shots) {
     let reference = format!("{mode:?}_std").to_lowercase();
     let (w, h, r) = rgba8(&shots.0[&reference]);
-    println!("\n=== spike_c_surface modo={mode:?} ({w}x{h}) ===");
+    println!("\n=== spike_c_surface mode={mode:?} ({w}x{h}) ===");
     for v in variants.iter().filter(|v| **v != Variant::Std) {
         let label = format!("{mode:?}_{v:?}").to_lowercase();
         let (_, _, o) = rgba8(&shots.0[&label]);
@@ -659,8 +659,8 @@ fn report(mode: Mode, variants: &[Variant], shots: &Shots) {
         let verdict = match (expect_pass, pass) {
             (true, true) => "PASS",
             (true, false) => "FAIL",
-            (false, false) => "PASS (controlo difere, como esperado)",
-            (false, true) => "FAIL (controlo deveria diferir!)",
+            (false, false) => "PASS (control differs, as expected)",
+            (false, true) => "FAIL (control should differ!)",
         };
         println!(
             "{label:>16} vs std: max_diff={max:3}/255 mean={mean:.4} px>2={n2} ({:.3}%) px>8={n8} ({:.3}%) -> {verdict}",

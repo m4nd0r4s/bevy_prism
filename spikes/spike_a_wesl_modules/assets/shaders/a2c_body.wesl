@@ -1,5 +1,5 @@
-// A2c (fallback): corpo do usuário que usa `boids`/`params` SEM declarar nem importar;
-// o Rust concatena as declarações geradas (merge de AST: imports no topo).
+// A2c (fallback): user body that uses `boids`/`params` WITHOUT declaring or importing them;
+// Rust concatenates the generated declarations (AST merge: imports at the top).
 import game::boids::{Boid, FLAG_ALIVE, MAGIC};
 
 @compute @workgroup_size(64)

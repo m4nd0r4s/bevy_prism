@@ -1,5 +1,5 @@
-// A2: importa as VARIÁVEIS DE BINDING (`var<storage>`, `var<uniform>`) de um módulo gerado.
-// Nenhum @group/@binding neste arquivo.
+// A2: imports the BINDING VARIABLES (`var<storage>`, `var<uniform>`) from a generated module.
+// No @group/@binding in this file.
 import game::boids::{Boid, FLAG_ALIVE, MAGIC};
 import game::bindings::{boids, params};
 

@@ -1,4 +1,4 @@
-// Módulo do UTILIZADOR (contrato surface@1). Não importa nada do bevy_pbr.
+// USER module (surface@1 contract). Imports nothing from bevy_pbr.
 import bevy_prism::surface::{SurfaceInput, Surface, VertexInput, VertexOut, default_surface};
 import prism_generated::ref_mat::params;
 
@@ -10,7 +10,7 @@ fn surface(in: SurfaceInput) -> Surface {
     s.roughness = params.roughness;
     s.reflectance = params.reflectance;
     s.emissive = params.emissive.rgb;
-    // mode 1: máscara em xadrez 8x8 no UV (equivalente a uma textura 8x8 nearest).
+    // mode 1: 8x8 checkerboard mask in UV (equivalent to an 8x8 nearest texture).
     if params.mode == 1u {
         let cell = vec2<u32>(floor(in.uv * 8.0));
         if ((cell.x + cell.y) & 1u) == 1u {
@@ -20,8 +20,8 @@ fn surface(in: SurfaceInput) -> Surface {
     return s;
 }
 
-// mode 2: deslocamento de vértice ao longo da normal (mesma fórmula aplicada no CPU
-// para o mesh de referência).
+// mode 2: vertex displacement along the normal (same formula applied on the CPU
+// for the reference mesh).
 fn vertex(in: VertexInput) -> VertexOut {
     var o: VertexOut;
     o.local_position = in.local_position;

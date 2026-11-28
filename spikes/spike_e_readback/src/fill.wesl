@@ -1,4 +1,4 @@
-// Spike E: escreve data[i] = frame + i em 1M de u32 a cada frame.
+// Spike E: writes data[i] = frame + i into 1M u32s every frame.
 @group(0) @binding(0) var<storage, read_write> data: array<u32>;
 @group(0) @binding(1) var<uniform> frame: vec4<u32>;
 

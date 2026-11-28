@@ -5,7 +5,7 @@ edition.workspace = true
 publish = false
 
 [features]
-# Ativa os exemplos deliberadamente errados em examples/compile_fail.rs
+# Enables the deliberately broken examples in examples/compile_fail.rs
 compile_fail_vec3 = []
 compile_fail_mat3 = []
 compile_fail_array_vec3 = []

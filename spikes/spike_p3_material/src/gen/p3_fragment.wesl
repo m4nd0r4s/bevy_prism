@@ -1,4 +1,4 @@
-// Template de fragment gerado: converte o IO próprio no VertexOutput do Bevy para chamar o PBR.
+// Generated fragment template: converts the custom IO into Bevy's VertexOutput to call PBR.
 import bevy_pbr::render::{
     forward_io::VertexOutput,
     pbr_fragment::pbr_input_from_vertex_output,
@@ -21,7 +21,7 @@ fn fragment(pin: PrismVertexOutput, @builtin(front_facing) is_front: bool) -> @l
     vary.wave = pin.v_wave;
     vary.tint = pin.v_tint;
 
-    // Só para provar que o caminho PBR compila com o VertexOutput reconstruído.
+    // Only to prove that the PBR path compiles with the reconstructed VertexOutput.
     let pbr = pbr_input_from_vertex_output(b, is_front, false);
     let lit = pbr_functions::apply_pbr_lighting(pbr);
 

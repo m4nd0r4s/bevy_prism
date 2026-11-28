@@ -1,4 +1,4 @@
-// A2b: importa o MÓDULO de bindings e usa nomes qualificados (`bindings::boids`), como na proposta §5.3.
+// A2b: imports the bindings MODULE and uses qualified names (`bindings::boids`), as in proposal §5.3.
 import game::boids::{Boid, FLAG_ALIVE, MAGIC};
 import game::bindings;
 

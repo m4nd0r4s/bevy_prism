@@ -1,12 +1,12 @@
-//! Spike E — GPU readback no Bevy 0.20 (`bevy::render::gpu_readback`).
+//! Spike E — GPU readback in Bevy 0.20 (`bevy::render::gpu_readback`).
 //!
-//! Um kernel escreve `data[i] = frame + i` num `ShaderBuffer` de 1M de u32 (4 MiB) a cada frame,
-//! onde `frame` é o `FrameCount` do main world extraído para o render world. Um `Readback::buffer`
-//! lê o buffer inteiro todo frame; o observer de `ReadbackComplete` compara o frame gravado pela GPU
-//! com o `FrameCount` atual → latência em frames e em ms.
+//! A kernel writes `data[i] = frame + i` into a `ShaderBuffer` of 1M u32 (4 MiB) every frame,
+//! where `frame` is the main world's `FrameCount` extracted into the render world. A `Readback::buffer`
+//! reads the whole buffer every frame; the `ReadbackComplete` observer compares the frame written by
+//! the GPU with the current `FrameCount` → latency in frames and in ms.
 //!
-//! Modos: `every` (readback todo frame, padrão), `off` (sem readback: linha de base de frame time),
-//! `once` (`ReadbackOnce` disparado no frame 60).
+//! Modes: `every` (readback every frame, default), `off` (no readback: frame time baseline),
+//! `once` (`ReadbackOnce` triggered at frame 60).
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -81,13 +81,13 @@ struct Stats {
 }
 
 fn setup(mut commands: Commands, mut buffers: ResMut<Assets<ShaderBuffer>>, mode: Res<Mode>) {
-    // API 0.20: ShaderBuffer só-GPU = ShaderBufferData::Uninitialized(bytes).
-    // O uso padrão (STORAGE|COPY_SRC|COPY_DST) já permite o readback (precisa de COPY_SRC).
+    // 0.20 API: GPU-only ShaderBuffer = ShaderBufferData::Uninitialized(bytes).
+    // The default usage (STORAGE|COPY_SRC|COPY_DST) already allows readback (needs COPY_SRC).
     let buf = ShaderBuffer::with_size(N as u64 * 4, RenderAssetUsages::RENDER_WORLD);
     assert!(buf.buffer_usage.contains(BufferUsages::COPY_SRC));
     let handle = buffers.add(buf);
 
-    // Exemplo da API tipada da 0.20 (sem cópia): ShaderBuffer::from(Vec<T>) + cast_slice.
+    // Example of the 0.20 typed API (no copy): ShaderBuffer::from(Vec<T>) + cast_slice.
     let typed = ShaderBuffer::from(vec![1u32, 2, 3, 4]);
     let view: &[u32] = typed.cast_slice::<u32>().unwrap();
     println!("[api] ShaderBuffer::from(Vec<u32>).cast_slice::<u32>() = {view:?}, buffer_size={}", typed.buffer_size());
@@ -101,7 +101,7 @@ fn setup(mut commands: Commands, mut buffers: ResMut<Assets<ShaderBuffer>>, mode
 
 fn on_readback(ev: On<ReadbackComplete>, frame: Res<FrameCount>, mut stats: ResMut<Stats>) {
     let t0 = Instant::now();
-    // Os bytes já chegam num Vec<u8> (cópia feita no callback do map_async).
+    // The bytes already arrive in a Vec<u8> (copy made in the map_async callback).
     let data: &[u32] = bytemuck::cast_slice(&ev.data);
     let gpu_frame = data[0];
     let bad = data.iter().enumerate().any(|(i, &v)| v != gpu_frame.wrapping_add(i as u32));
@@ -121,11 +121,11 @@ fn on_readback(ev: On<ReadbackComplete>, frame: Res<FrameCount>, mut stats: ResM
 
 fn trigger_once(mut commands: Commands, frame: Res<FrameCount>, mode: Res<Mode>, buf: Res<DataBuffer>) {
     if mode.0 == "once" && frame.0 == 120 {
-        println!("[once] ReadbackOnce disparado no frame {}", frame.0);
+        println!("[once] ReadbackOnce triggered at frame {}", frame.0);
         commands.spawn(ReadbackOnce::buffer(buf.0.clone())).observe(
             |ev: On<ReadbackComplete>, frame: Res<FrameCount>, mut stats: ResMut<Stats>| {
                 let data: &[u32] = bytemuck::cast_slice(&ev.data);
-                println!("[once] recebido no frame {} com data[0]={} (frame gravado pela GPU)", frame.0, data[0]);
+                println!("[once] received at frame {} with data[0]={} (frame written by the GPU)", frame.0, data[0]);
                 stats.received += 1;
                 stats.frame_lat.push(frame.0 - data[0]);
             },
@@ -155,7 +155,7 @@ fn evaluate(frame: Res<FrameCount>, stats: Res<Stats>, mode: Res<Mode>, mut exit
     ft.sort_by(f64::total_cmp);
     println!("=== spike_e_readback mode={} (N = {} u32 = {} MiB) ===", mode.0, N, N * 4 / (1 << 20));
     println!(
-        "[tempo] frame time médio {:.3} ms, mediana {:.3} ms ({} frames)",
+        "[time] mean frame time {:.3} ms, median {:.3} ms ({} frames)",
         avg(&ft),
         ft.get(ft.len() / 2).copied().unwrap_or(0.0),
         ft.len()
@@ -170,24 +170,24 @@ fn evaluate(frame: Res<FrameCount>, stats: Res<Stats>, mode: Res<Mode>, mut exit
             let mut h: Vec<_> = hist.into_iter().collect();
             h.sort();
             println!(
-                "[recebidos] {} readbacks em {} frames (primeiro no frame {:?}); {} com conteúdo inconsistente",
+                "[received] {} readbacks in {} frames (first at frame {:?}); {} with inconsistent content",
                 stats.received, frame.0, stats.first_rx_frame, stats.bad
             );
-            println!("[latência] frames (FrameCount na recepção − frame gravado): histograma {h:?}");
+            println!("[latency] frames (FrameCount on receipt − frame written): histogram {h:?}");
             let mut ms = stats.ms_lat.clone();
             ms.sort_by(f64::total_cmp);
             println!(
-                "[latência] ms desde o início do frame que gerou os dados: média {:.2}, mediana {:.2}, p95 {:.2}",
+                "[latency] ms since the start of the frame that produced the data: mean {:.2}, median {:.2}, p95 {:.2}",
                 avg(&ms),
                 ms.get(ms.len() / 2).copied().unwrap_or(0.0),
                 ms.get(ms.len() * 95 / 100).copied().unwrap_or(0.0)
             );
-            println!("[custo CPU] cast_slice + verificação de 1M u32 no observer: média {:.1} µs", avg(&stats.convert_us));
+            println!("[CPU cost] cast_slice + verification of 1M u32 in the observer: mean {:.1} µs", avg(&stats.convert_us));
             ok = stats.bad == 0 && stats.received as f64 > 0.9 * (frame.0 - stats.first_rx_frame.unwrap_or(frame.0)) as f64;
         }
         "once" => {
             ok = stats.received == 1;
-            println!("[once] recebidos: {} (esperado 1); latência {:?}", stats.received, stats.frame_lat);
+            println!("[once] received: {} (expected 1); latency {:?}", stats.received, stats.frame_lat);
         }
         _ => {}
     }
@@ -221,7 +221,7 @@ struct FillShader(Handle<Shader>);
 struct FillPipeline {
     layout: BindGroupLayoutDescriptor,
     id: CachedComputePipelineId,
-    /// Buffer criado direto com RenderDevice (não é RenderAsset).
+    /// Buffer created directly with RenderDevice (not a RenderAsset).
     frame_uniform: Buffer,
 }
 

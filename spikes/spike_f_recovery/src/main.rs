@@ -1,17 +1,17 @@
-//! Spike F — `RenderErrorHandler` + `RenderErrorPolicy::Recover` com recursos customizados.
+//! Spike F — `RenderErrorHandler` + `RenderErrorPolicy::Recover` with custom resources.
 //!
-//! Uso: `spike_f_recovery <trigger> <bindgroups>`
-//!   trigger    = `destroy`    → `wgpu::Device::destroy()` no frame 60 (DeviceLost real)
-//!              | `validation` → dispatch inválido no frame 60 (ErrorType::Validation)
-//!   bindgroups = `good`  → bind group recriado todo frame (padrão Prism)
-//!              | `stale` → bind group criado uma vez fora do RenderStartup
-//!                          (`run_if(not(resource_exists))`, como no exemplo gpu_readback)
+//! Usage: `spike_f_recovery <trigger> <bindgroups>`
+//!   trigger    = `destroy`    → `wgpu::Device::destroy()` at frame 60 (real DeviceLost)
+//!              | `validation` → invalid dispatch at frame 60 (ErrorType::Validation)
+//!   bindgroups = `good`  → bind group recreated every frame (Prism default)
+//!              | `stale` → bind group created once outside RenderStartup
+//!                          (`run_if(not(resource_exists))`, as in the gpu_readback example)
 //!
-//! Recursos observados depois do Recover:
-//!   - `gpu_only` : ShaderBuffer RENDER_WORLD, Uninitialized, escrito pelo kernel (out[i]=frame+i)
-//!   - `rw_init`  : ShaderBuffer RENDER_WORLD com dados [7; 1024] (dados "tomados" do main world)
-//!   - `both_init`: ShaderBuffer MAIN_WORLD|RENDER_WORLD com dados [7; 1024]
-//!   - pipeline + uniform criados no RenderStartup; bind group conforme o modo.
+//! Resources observed after the Recover:
+//!   - `gpu_only` : RENDER_WORLD ShaderBuffer, Uninitialized, written by the kernel (out[i]=frame+i)
+//!   - `rw_init`  : RENDER_WORLD ShaderBuffer with data [7; 1024] (data "taken" from the main world)
+//!   - `both_init`: MAIN_WORLD|RENDER_WORLD ShaderBuffer with data [7; 1024]
+//!   - pipeline + uniform created in RenderStartup; bind group depending on the mode.
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -75,7 +75,7 @@ fn main() {
             ExtractResourcePlugin::<Bufs>::default(),
             RecoveryPlugin,
         ))
-        // RenderErrorHandler é um `fn` (sem captura): (erro, main world, render world) → política.
+        // RenderErrorHandler is a `fn` (no captures): (error, main world, render world) → policy.
         .insert_resource(RenderErrorHandler(handler))
         .init_resource::<Obs>()
         .add_systems(Startup, setup)
@@ -86,17 +86,17 @@ fn main() {
 fn handler(error: &RenderError, main_world: &mut World, _render_world: &mut World) -> RenderErrorPolicy {
     let n = HANDLER_CALLS.fetch_add(1, Relaxed) + 1;
     let frame = main_world.resource::<FrameCount>().0;
-    let msg = format!("handler #{n} no frame(main) {frame}: {:?} — {}", error.ty, error.description.lines().next().unwrap_or(""));
+    let msg = format!("handler #{n} at (main) frame {frame}: {:?} — {}", error.ty, error.description.lines().next().unwrap_or(""));
     println!("[F] {msg}");
     if std::env::var("SPIKE_F_VERBOSE").is_ok() {
-        println!("[F]   descrição completa: {}", error.description.replace('\n', " | "));
+        println!("[F]   full description: {}", error.description.replace('\n', " | "));
         println!("[F]   source: {:?}", error.source);
     }
     ERRORS.lock().unwrap().push(msg);
     if n == 1 {
         RenderErrorPolicy::Recover(RenderCreation::Automatic(Box::new(WgpuSettings::default())))
     } else {
-        // Segundo erro: não tenta de novo; encerra e reporta.
+        // Second error: do not retry; exit and report.
         main_world.write_message(AppExit::error());
         RenderErrorPolicy::StopRendering
     }
@@ -115,7 +115,7 @@ struct Bufs {
 #[derive(Resource, Default)]
 struct Obs {
     device_changes: u32,
-    // (frame main na recepção, primeiros valores)
+    // (main frame on receipt, first values)
     gpu_only: Vec<(u32, [u32; 2])>,
     rw_init: Vec<(u32, [u32; 2])>,
     both_init: Vec<(u32, [u32; 2])>,
@@ -137,7 +137,7 @@ fn setup(mut commands: Commands, mut buffers: ResMut<Assets<ShaderBuffer>>) {
         commands.spawn(Readback::buffer(rw_init.clone())).observe(obs(|o| &mut o.rw_init));
         commands.spawn(Readback::buffer(both_init.clone())).observe(obs(|o| &mut o.both_init));
     } else {
-        println!("[F] readbacks desativados");
+        println!("[F] readbacks disabled");
     }
     commands.insert_resource(Bufs { gpu_only, rw_init, both_init });
 }
@@ -145,7 +145,7 @@ fn setup(mut commands: Commands, mut buffers: ResMut<Assets<ShaderBuffer>>) {
 fn watch_device(device: Res<RenderDevice>, mut o: ResMut<Obs>, frame: Res<FrameCount>) {
     if device.is_changed() && !device.is_added() {
         o.device_changes += 1;
-        println!("[F] RenderDevice do MAIN world substituído no frame {}", frame.0);
+        println!("[F] MAIN world RenderDevice replaced at frame {}", frame.0);
     }
 }
 
@@ -159,21 +159,21 @@ fn evaluate(frame: Res<FrameCount>, o: Res<Obs>, mut exit: MessageWriter<AppExit
         let after_last = v.last();
         let after_count = v.iter().filter(|(f, _)| *f > TRIGGER_FRAME + 2).count();
         println!(
-            "[F] readback {name:10}: antes={before:?} | depois: {after_count} recebidos, primeiro={after_first:?}, último={after_last:?}"
+            "[F] readback {name:10}: before={before:?} | after: {after_count} received, first={after_first:?}, last={after_last:?}"
         );
     };
     println!("=== spike_f_recovery trigger={} bindgroups={} ===", trigger(), if good() { "good" } else { "stale" });
-    println!("[F] RenderStartup executado {} vezes", STARTUP_RUNS.load(Relaxed));
-    println!("[F] RenderErrorHandler chamado {} vezes", HANDLER_CALLS.load(Relaxed));
-    println!("[F] RenderDevice (main world) trocado {} vezes", o.device_changes);
-    println!("[F] último frame com dispatch do kernel: {}", LAST_DISPATCH_FRAME.load(Relaxed));
+    println!("[F] RenderStartup ran {} times", STARTUP_RUNS.load(Relaxed));
+    println!("[F] RenderErrorHandler called {} times", HANDLER_CALLS.load(Relaxed));
+    println!("[F] RenderDevice (main world) replaced {} times", o.device_changes);
+    println!("[F] last frame with a kernel dispatch: {}", LAST_DISPATCH_FRAME.load(Relaxed));
     summarize("gpu_only", &o.gpu_only);
     summarize("rw_init", &o.rw_init);
     summarize("both_init", &o.both_init);
     let recovered = HANDLER_CALLS.load(Relaxed) == 1
         && STARTUP_RUNS.load(Relaxed) == 2
         && LAST_DISPATCH_FRAME.load(Relaxed) > TRIGGER_FRAME + 10;
-    println!("{}", if recovered { "PASS (recuperou e o kernel voltou a produzir)" } else { "FAIL/NÃO RECUPEROU" });
+    println!("{}", if recovered { "PASS (recovered and the kernel produced output again)" } else { "FAIL/DID NOT RECOVER" });
     exit.write(AppExit::Success);
 }
 
@@ -209,7 +209,7 @@ impl Plugin for RecoveryPlugin {
 #[derive(Resource)]
 struct FillShader(Handle<Shader>);
 
-/// Criado no RenderStartup (re-executado depois do Recover).
+/// Created in RenderStartup (re-run after the Recover).
 #[derive(Resource)]
 struct FillPipeline {
     layout: BindGroupLayoutDescriptor,
@@ -222,7 +222,7 @@ struct FillBindGroup(BindGroup);
 
 fn init(mut commands: Commands, cache: Res<PipelineCache>, shader: Res<FillShader>, device: Res<RenderDevice>, frame: Option<Res<FrameCount>>) {
     let n = STARTUP_RUNS.fetch_add(1, Relaxed) + 1;
-    println!("[F] RenderStartup #{n} (frame render {:?})", frame.map(|f| f.0));
+    println!("[F] RenderStartup #{n} (render frame {:?})", frame.map(|f| f.0));
     let layout = BindGroupLayoutDescriptor::new(
         "spike_f",
         &BindGroupLayoutEntries::sequential(
@@ -279,7 +279,7 @@ fn prepare_once(
     gpu: Res<RenderAssets<GpuShaderBuffer>>,
 ) {
     let Some(b) = bufs.and_then(|b| gpu.get(&b.gpu_only)) else { return };
-    println!("[F] (stale) bind group criado uma única vez");
+    println!("[F] (stale) bind group created only once");
     commands.insert_resource(FillBindGroup(make_bg(&p, &cache, &device, b)));
 }
 
@@ -292,7 +292,7 @@ fn fill(mut ctx: RenderContext, p: Res<FillPipeline>, cache: Res<PipelineCache>,
     pass.dispatch_workgroups(N.div_ceil(64), 1, 1);
 }
 
-/// Provoca o erro no frame TRIGGER_FRAME.
+/// Triggers the error at frame TRIGGER_FRAME.
 fn sabotage(mut ctx: RenderContext, frame: Res<FrameCount>, device: Res<RenderDevice>, p: Res<FillPipeline>, cache: Res<PipelineCache>, bg: Option<Res<FillBindGroup>>) {
     if frame.0 != TRIGGER_FRAME || STARTUP_RUNS.load(Relaxed) != 1 {
         return;
@@ -303,7 +303,7 @@ fn sabotage(mut ctx: RenderContext, frame: Res<FrameCount>, device: Res<RenderDe
             device.wgpu_device().destroy();
         }
         _ => {
-            println!("[F] frame {}: dispatch_workgroups(1_000_000, 1, 1) (excede max_compute_workgroups_per_dimension)", frame.0);
+            println!("[F] frame {}: dispatch_workgroups(1_000_000, 1, 1) (exceeds max_compute_workgroups_per_dimension)", frame.0);
             let (Some(pipeline), Some(bg)) = (cache.get_compute_pipeline(p.id), bg) else { return };
             let mut pass = ctx.command_encoder().begin_compute_pass(&ComputePassDescriptor::default());
             pass.set_pipeline(pipeline);
@@ -313,8 +313,8 @@ fn sabotage(mut ctx: RenderContext, frame: Res<FrameCount>, device: Res<RenderDe
     }
 }
 
-/// Readback "manual" (independente do `Readback` do Bevy): staging MAP_READ + map_async + poll(wait).
-/// Roda no set Finish (depois do Submit do frame) nos frames 50 e 200.
+/// "Manual" readback (independent of Bevy's `Readback`): staging MAP_READ + map_async + poll(wait).
+/// Runs in the Finish set (after the frame's Submit) at frames 50 and 200.
 fn own_readback(
     frame: Res<FrameCount>,
     device: Res<RenderDevice>,
@@ -328,7 +328,7 @@ fn own_readback(
     let Some(bufs) = bufs else { return };
     for (name, h) in [("gpu_only", &bufs.gpu_only), ("rw_init", &bufs.rw_init), ("both_init", &bufs.both_init)] {
         let Some(b) = gpu.get(h) else {
-            println!("[F] own_readback frame {}: {name} ausente em RenderAssets", frame.0);
+            println!("[F] own_readback frame {}: {name} missing from RenderAssets", frame.0);
             continue;
         };
         let staging = device.create_buffer(&BufferDescriptor {
@@ -346,7 +346,7 @@ fn own_readback(
         let v: Vec<u32> = match slice.get_mapped_range() {
             Ok(r) => bytemuck::cast_slice(&r).to_vec(),
             Err(e) => {
-                println!("[F] own_readback frame {}: {name} falhou: {}", frame.0, format!("{e:?}").replace('\n', " "));
+                println!("[F] own_readback frame {}: {name} failed: {}", frame.0, format!("{e:?}").replace('\n', " "));
                 continue;
             }
         };
@@ -354,8 +354,8 @@ fn own_readback(
     }
 }
 
-/// Com SPIKE_F_POLL=1: `device.poll(PollType::Poll)` não bloqueante todo frame, para que o callback de
-/// DeviceLost seja entregue logo (o Bevy não faz poll explícito por frame).
+/// With SPIKE_F_POLL=1: non-blocking `device.poll(PollType::Poll)` every frame, so the DeviceLost
+/// callback is delivered right away (Bevy does not poll explicitly per frame).
 fn poll_device(device: Res<RenderDevice>) {
     if std::env::var("SPIKE_F_POLL").is_ok() {
         let _ = device.poll(PollType::Poll);

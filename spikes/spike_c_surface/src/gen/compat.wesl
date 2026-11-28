@@ -1,5 +1,5 @@
-// bevy_prism::compat — ÚNICO sítio que conhece internals do bevy_pbr 0.20.
-// (Isto seria o `prism_bevy_compat`; muda a cada versão do Bevy, o surface() não.)
+// bevy_prism::compat — the ONLY place that knows bevy_pbr 0.20 internals.
+// (This would be `prism_bevy_compat`; it changes with every Bevy version, surface() does not.)
 
 import bevy_pbr::render::{
     pbr_types,
@@ -25,9 +25,9 @@ import bevy_pbr::render::forward_io::VertexOutput;
 @if(!PREPASS_PIPELINE)
 import bevy_pbr::render::mesh_view_bindings::globals;
 
-// `globals` tem bindings diferentes por pipeline: main pass = group(0) binding(11)
-// (mesh_view_bindings), prepass/shadow = group(0) binding(1) (prepass/mod.rs), e o bevy_pbr
-// não expõe um módulo WESL para o segundo. O Prism declara-o.
+// `globals` has different bindings per pipeline: main pass = group(0) binding(11)
+// (mesh_view_bindings), prepass/shadow = group(0) binding(1) (prepass/mod.rs), and bevy_pbr
+// does not expose a WESL module for the latter. Prism declares it.
 @if(PREPASS_PIPELINE)
 @group(0) @binding(1) var<uniform> prepass_globals: Globals;
 fn time() -> f32 {
@@ -38,7 +38,7 @@ fn time() -> f32 {
 }
 
 fn vertex_world_normal(in: VertexOutput) -> vec3<f32> {
-    // No prepass só-de-profundidade (e no shadow pass) o VertexOutput não tem normal.
+    // In the depth-only prepass (and in the shadow pass) VertexOutput has no normal.
     @if(PREPASS_PIPELINE && !NORMAL_PREPASS_OR_DEFERRED_PREPASS)
     return vec3<f32>(0.0, 1.0, 0.0);
     @else
@@ -81,9 +81,9 @@ fn surface_input(in: VertexOutput, is_front: bool) -> SurfaceInput {
     return s;
 }
 
-// Normal final (world) a partir do Surface. Usado no forward/deferred E no prepass de
-// normais — tem de ser idêntico nos dois, porque com NormalPrepass + MSAA off o Bevy
-// lê a normal do prepass no main pass (LOAD_PREPASS_NORMALS).
+// Final (world) normal from the Surface. Used in forward/deferred AND in the normal
+// prepass — it must be identical in both, because with NormalPrepass + MSAA off Bevy
+// reads the prepass normal in the main pass (LOAD_PREPASS_NORMALS).
 fn surface_world_normal(in: VertexOutput, is_front: bool, s: Surface, flags: u32) -> vec3<f32> {
     let double_sided = (flags & pbr_types::STANDARD_MATERIAL_FLAGS_DOUBLE_SIDED_BIT) != 0u;
     let front = pbr_functions::winding_corrected_front_facing(mesh[in.instance_index].flags, is_front);
@@ -91,11 +91,11 @@ fn surface_world_normal(in: VertexOutput, is_front: bool, s: Surface, flags: u32
     if s.normal_space == NORMAL_SPACE_WORLD {
         return normalize(s.normal);
     }
-    // tangent space: só se houver tangentes; (0,0,1) = sem perturbação.
+    // tangent space: only if there are tangents; (0,0,1) = no perturbation.
     @if((PREPASS_PIPELINE && NORMAL_PREPASS_OR_DEFERRED_PREPASS && VERTEX_TANGENTS) || (!PREPASS_PIPELINE && VERTEX_TANGENTS)) {
         if any(s.normal != vec3<f32>(0.0, 0.0, 1.0)) {
             let TBN = pbr_functions::calculate_tbn_mikktspace(world_normal, vertex_world_tangent(in));
-            // apply_normal_mapping espera o valor "de textura" em [0,1].
+            // apply_normal_mapping expects the "texture" value in [0,1].
             return pbr_functions::apply_normal_mapping(flags, TBN, double_sided, front, s.normal * 0.5 + 0.5);
         }
     }
@@ -126,7 +126,7 @@ fn pbr_input_from_surface(
     p.material.anisotropy_strength = s.anisotropy;
     p.material.anisotropy_rotation = s.anisotropy_dir;
 
-    // NdotV com a normal geométrica (igual ao pbr_fragment, antes do normal mapping).
+    // NdotV with the geometric normal (same as pbr_fragment, before normal mapping).
     let NdotV = max(dot(p.N, p.V), 0.0001);
     var diffuse_occlusion = vec3<f32>(s.occlusion);
     var specular_occlusion = 1.0;
@@ -140,7 +140,7 @@ fn pbr_input_from_surface(
     p.diffuse_occlusion = diffuse_occlusion;
     p.specular_occlusion = specular_occlusion;
 
-    // Com LOAD_PREPASS_NORMALS o N já veio do prepass (escrito pelo nosso prepass template).
+    // With LOAD_PREPASS_NORMALS, N already came from the prepass (written by our prepass template).
     @if(!LOAD_PREPASS_NORMALS)
     p.N = surface_world_normal(in, is_front, s, flags);
     p.clearcoat_N = p.N;

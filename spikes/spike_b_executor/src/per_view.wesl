@@ -1,5 +1,5 @@
-// Spike B: kernel por view. Lê a View uniform da câmera corrente (offset dinâmico) e
-// carimba 1000 + largura do viewport no trace.
+// Spike B: per-view kernel. Reads the current camera's View uniform (dynamic offset) and
+// stamps 1000 + viewport width into the trace.
 import bevy_render::view::View;
 
 @group(0) @binding(0) var<uniform> view: View;

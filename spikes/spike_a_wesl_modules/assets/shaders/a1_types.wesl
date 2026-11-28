@@ -1,4 +1,4 @@
-// A1: usa só TIPOS/consts do módulo gerado `game::boids`; declara os bindings localmente.
+// A1: uses only TYPES/consts from the generated module `game::boids`; declares the bindings locally.
 import game::boids::{Boid, FLAG_ALIVE, MAGIC};
 
 struct Params { scale: f32, count: u32, pad0: u32, pad1: u32 }

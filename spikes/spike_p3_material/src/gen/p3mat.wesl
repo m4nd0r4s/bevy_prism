@@ -1,4 +1,4 @@
-// prism_generated::p3mat — o que o derive(SurfaceMaterial) geraria.
+// prism_generated::p3mat — what derive(SurfaceMaterial) would generate.
 struct P3Params {
     base: vec4<f32>,
 }
@@ -12,8 +12,8 @@ fn instance(tag: u32) -> P3Instance {
     return instances[tag];
 }
 
-// IO do template: os campos do Bevy nas mesmas locations + os varyings do usuário
-// achatados a partir da location 10 (gerado a partir da reflection do struct Varyings).
+// Template IO: Bevy's fields at the same locations + the user's varyings
+// flattened starting at location 10 (generated from reflection of the Varyings struct).
 struct PrismVertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) world_position: vec4<f32>,

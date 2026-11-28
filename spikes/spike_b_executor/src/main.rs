@@ -1,14 +1,14 @@
-//! Spike B — executor de compute como sistemas de render do Bevy 0.20.
+//! Spike B — compute executor as Bevy 0.20 render systems.
 //!
-//! Modos (1º argumento):
-//!   main    → FrameStart (RenderGraph, antes do camera_driver) com A→B, per-view no Core3d
-//!             (entre Prepass e MainPass, 2 câmeras) e FrameEnd (depois do camera_driver).
-//!   weak    → main + pares de sistemas SEM conflito no ECS ordenados com `before_weak`.
-//!   strong  → main + os mesmos pares ordenados com `before` (forte).
-//!   none    → main + os mesmos pares sem nenhuma ordenação.
+//! Modes (1st argument):
+//!   main    → FrameStart (RenderGraph, before camera_driver) with A→B, per-view in Core3d
+//!             (between Prepass and MainPass, 2 cameras) and FrameEnd (after camera_driver).
+//!   weak    → main + pairs of systems with NO ECS conflict, ordered with `before_weak`.
+//!   strong  → main + the same pairs ordered with `before` (strong).
+//!   none    → main + the same pairs with no ordering at all.
 //!
-//! A ordem REAL na GPU é medida com um buffer `trace` (contador atômico + STAGE por ticket)
-//! lido de volta com `bevy::render::gpu_readback::Readback`.
+//! The REAL order on the GPU is measured with a `trace` buffer (atomic counter + STAGE per ticket)
+//! read back with `bevy::render::gpu_readback::Readback`.
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -40,14 +40,14 @@ use bevy::{app::SubApp, ecs::schedule::ScheduleConfigs, ecs::system::ScheduleSys
 const N: u32 = 4096;
 const TRACE_LEN: u32 = 64;
 
-// STAGE ids gravados no trace
+// STAGE ids written to the trace
 const S_START: u32 = 1;
 const S_A: u32 = 2;
 const S_B: u32 = 3;
 const S_END: u32 = 9;
-const S_RG_X: u32 = 50; // par no RenderGraph (X deve vir antes de Y)
+const S_RG_X: u32 = 50; // pair in RenderGraph (X must come before Y)
 const S_RG_Y: u32 = 51;
-const S_C3_P: u32 = 60; // par no Core3d (P deve vir antes de Q)
+const S_C3_P: u32 = 60; // pair in Core3d (P must come before Q)
 const S_C3_Q: u32 = 61;
 const STAGES: [u32; 8] = [S_START, S_A, S_B, S_END, S_RG_X, S_RG_Y, S_C3_P, S_C3_Q];
 
@@ -60,7 +60,7 @@ fn mode() -> &'static str {
 
 fn main() {
     let m = std::env::args().nth(1).unwrap_or_else(|| "main".into());
-    assert!(matches!(m.as_str(), "main" | "weak" | "strong" | "none"), "modo inválido: {m}");
+    assert!(matches!(m.as_str(), "main" | "weak" | "strong" | "none"), "invalid mode: {m}");
     MODE.set(m).unwrap();
 
     App::new()
@@ -99,7 +99,7 @@ struct Results {
 }
 
 fn setup(mut commands: Commands, mut buffers: ResMut<Assets<ShaderBuffer>>) {
-    // Buffers só-GPU (ShaderBufferData::Uninitialized). O uso padrão já inclui COPY_SRC|COPY_DST|STORAGE.
+    // GPU-only buffers (ShaderBufferData::Uninitialized). The default usage already includes COPY_SRC|COPY_DST|STORAGE.
     let a = buffers.add(ShaderBuffer::with_size(N as u64 * 4, RenderAssetUsages::RENDER_WORLD));
     let b = buffers.add(ShaderBuffer::with_size(N as u64 * 4, RenderAssetUsages::RENDER_WORLD));
     let trace = buffers.add(ShaderBuffer::with_size(TRACE_LEN as u64 * 4, RenderAssetUsages::RENDER_WORLD));
@@ -120,7 +120,7 @@ fn setup(mut commands: Commands, mut buffers: ResMut<Assets<ShaderBuffer>>) {
     );
     commands.insert_resource(SpikeBuffers { a, b, trace });
 
-    // Duas câmeras 3D com viewports de larguras diferentes (320 e 400 px físicos).
+    // Two 3D cameras with viewports of different widths (320 and 400 physical px).
     for (order, x, w) in [(0isize, 0u32, 320u32), (1, 360, 400)] {
         commands.spawn((
             Camera3d::default(),
@@ -173,25 +173,25 @@ fn evaluate(
     match &results.b {
         Some(b) => {
             let bad = (0..N as usize).filter(|&i| b[i] != 2 * i as u32 + 1).count();
-            println!("[Q1] b[i] == 2i+1 para {} de {} elementos (b[0..4]={:?})", N as usize - bad, N, &b[..4]);
+            println!("[Q1] b[i] == 2i+1 for {} of {} elements (b[0..4]={:?})", N as usize - bad, N, &b[..4]);
             ok &= bad == 0;
         }
         None => {
-            println!("[Q1] FAIL: nenhum readback de b");
+            println!("[Q1] FAIL: no readback of b");
             ok = false;
         }
     }
 
-    // Trace (ordem na GPU) dos últimos frames
+    // Trace (GPU order) of the last frames
     let last: Vec<_> = results.traces.iter().rev().take(30).collect();
     if let Some(t) = last.first() {
         let names: Vec<_> = t.iter().map(|&s| stage_name(s)).collect();
-        println!("[trace GPU último frame] {}", names.join(" → "));
+        println!("[GPU trace, last frame] {}", names.join(" → "));
     }
     let calls = PER_VIEW_CALLS.load(Relaxed);
-    println!("[Q2] per_view_system chamado {calls} vezes no total");
+    println!("[Q2] per_view_system called {calls} times in total");
 
-    // Checagens por frame
+    // Per-frame checks
     let mut q1_order_ok = 0;
     let mut q2_ok = 0;
     let (mut rg_xy, mut rg_yx, mut c3_pq, mut c3_qp) = (0, 0, 0, 0);
@@ -212,20 +212,20 @@ fn evaluate(
             (Some(_), Some(_)) => rg_yx += 1,
             _ => {}
         }
-        // no Core3d há uma ocorrência de P e Q por câmera
+        // in Core3d there is one occurrence of P and Q per camera
         let ps: Vec<_> = t.iter().enumerate().filter(|(_, v)| **v == S_C3_P).map(|(i, _)| i).collect();
         let qs: Vec<_> = t.iter().enumerate().filter(|(_, v)| **v == S_C3_Q).map(|(i, _)| i).collect();
         for (p, q) in ps.iter().zip(qs.iter()) {
             if p < q { c3_pq += 1 } else { c3_qp += 1 }
         }
     }
-    println!("[Q1] frames com START primeiro, A antes de B, END último: {q1_order_ok}/{}", last.len());
-    println!("[Q2] frames com exatamente 2 dispatches per-view de views distintas (após B): {q2_ok}/{}", last.len());
+    println!("[Q1] frames with START first, A before B, END last: {q1_order_ok}/{}", last.len());
+    println!("[Q2] frames with exactly 2 per-view dispatches from distinct views (after B): {q2_ok}/{}", last.len());
     ok &= !last.is_empty() && q1_order_ok == last.len() && q2_ok == last.len();
 
     if mode() != "main" {
-        println!("[Q3] RenderGraph: X antes de Y em {rg_xy} frames, Y antes de X em {rg_yx}");
-        println!("[Q3] Core3d:      P antes de Q em {c3_pq} views, Q antes de P em {c3_qp}");
+        println!("[Q3] RenderGraph: X before Y in {rg_xy} frames, Y before X in {rg_yx}");
+        println!("[Q3] Core3d:      P before Q in {c3_pq} views, Q before P in {c3_qp}");
         if mode() == "strong" {
             ok &= rg_yx == 0 && c3_qp == 0 && rg_xy > 0;
         }
@@ -240,7 +240,7 @@ struct ExecutorPlugin;
 
 impl Plugin for ExecutorPlugin {
     fn build(&self, app: &mut App) {
-        // Shaders embutidos (em vez de assets/), adicionados direto em Assets<Shader>.
+        // Built-in shaders (instead of assets/), added directly to Assets<Shader>.
         let mut shaders = app.world_mut().resource_mut::<Assets<Shader>>();
         let handles = ShaderHandles {
             kernels: shaders.add(Shader::from_wesl(include_str!("kernels.wesl"), "spike_b/kernels.wesl")),
@@ -251,17 +251,17 @@ impl Plugin for ExecutorPlugin {
         let render_app = app.sub_app_mut(RenderApp);
         render_app
             .insert_resource(handles)
-            // (1) pipelines: RenderStartup (re-executado após recovery)
+            // (1) pipelines: RenderStartup (re-run after recovery)
             .add_systems(RenderStartup, init_pipelines)
             // (2) bind groups: Render / PrepareBindGroups
             .add_systems(Render, prepare_bind_groups.in_set(RenderSystems::PrepareBindGroups))
-            // (3) executores
+            // (3) executors
             .add_systems(
                 RenderGraph,
                 (
-                    // GpuStage::FrameStart — antes das câmeras
+                    // GpuStage::FrameStart — before the cameras
                     (frame_start, kernel_a, kernel_b).chain().before(camera_driver),
-                    // GpuStage::FrameEnd — depois das câmeras, antes do Submit
+                    // GpuStage::FrameEnd — after the cameras, before Submit
                     frame_end.after(camera_driver).in_set(RenderGraphSystems::Render),
                 ),
             )
@@ -273,10 +273,10 @@ impl Plugin for ExecutorPlugin {
                     .before(Core3dSystems::MainPass),
             );
 
-        // Q3: pares sem conflito de ECS que tocam o mesmo buffer (trace).
-        // Adiciona-se Y antes de X para que a ordem "natural" de inserção seja Y,X.
-        // Ordem de inserção configurável (2º argumento: "yx" padrão ou "xy"), para mostrar que,
-        // sem aresta efetiva, a ordem topológica é arbitrária (depende de detalhes de inserção).
+        // Q3: pairs with no ECS conflict that touch the same buffer (trace).
+        // Y is added before X so that the "natural" insertion order is Y,X.
+        // Configurable insertion order (2nd argument: "yx" default or "xy"), to show that,
+        // without an effective edge, the topological order is arbitrary (depends on insertion details).
         let xy_first = std::env::args().nth(2).as_deref() == Some("xy");
         let rg = |x_first: bool, app: &mut SubApp, x: ScheduleConfigs<ScheduleSystem>, y: ScheduleConfigs<ScheduleSystem>| {
             if x_first {
@@ -374,8 +374,8 @@ fn init_pipelines(mut commands: Commands, cache: Res<PipelineCache>, shaders: Re
     });
 }
 
-/// Pipelines resolvidos + bind groups do frame. Só existe quando TUDO está pronto
-/// (política "SkipUntilReady").
+/// Resolved pipelines + the frame's bind groups. Only exists when EVERYTHING is ready
+/// ("SkipUntilReady" policy).
 #[derive(Resource)]
 struct Ready {
     a: ComputePipeline,
@@ -522,7 +522,7 @@ fn per_view_system(view: ViewQuery<&ViewUniformOffset>, mut ctx: RenderContext, 
     pass.dispatch_workgroups(1, 1, 1);
 }
 
-// --- Q3: pares que tocam o mesmo buffer, sem conflito de ECS ----------------
+// --- Q3: pairs that touch the same buffer, with no ECS conflict -------------
 
 fn rg_x(mut ctx: RenderContext, r: Option<Res<Ready>>) {
     if let Some(r) = r { stamp_pass(&mut ctx, &r, S_RG_X) }

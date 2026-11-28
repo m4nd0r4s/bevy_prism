@@ -1,4 +1,4 @@
-// Spike F: out[i] = frame + i ; também escreve frame em startup_buf[0] e lazy_buf[0].
+// Spike F: out[i] = frame + i ; also writes frame to startup_buf[0] and lazy_buf[0].
 @group(0) @binding(0) var<storage, read_write> out: array<u32>;
 @group(0) @binding(1) var<uniform> frame: vec4<u32>;
 

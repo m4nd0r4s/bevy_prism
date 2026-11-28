@@ -8,5 +8,5 @@ publish = false
 bevy.workspace = true
 bytemuck.workspace = true
 spike_common.workspace = true
-# Mesma versão/features que o bevy_shader 0.20.1 usa (não recompila nada).
+# Same version/features bevy_shader 0.20.1 uses (recompiles nothing).
 wesl = { version = "0.6.0", features = ["naga-ext"] }

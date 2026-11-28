@@ -1,6 +1,6 @@
-// Spike B: "carimbo" de ordem na GPU. trace[0] é um contador atômico; cada dispatch
-// pega um ticket e grava o seu STAGE em trace[1 + ticket]. A sequência lida de volta é
-// a ordem REAL de execução na GPU.
+// Spike B: order "stamp" on the GPU. trace[0] is an atomic counter; each dispatch
+// takes a ticket and writes its STAGE to trace[1 + ticket]. The sequence read back is
+// the REAL execution order on the GPU.
 
 @group(0) @binding(0) var<storage, read_write> trace: array<atomic<u32>>;
 

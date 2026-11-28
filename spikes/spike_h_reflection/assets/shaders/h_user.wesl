@@ -1,4 +1,4 @@
-// Shader do usuário para o spike H: importa tipos e bindings gerados.
+// User shader for spike H: imports generated types and bindings.
 import game::boids::{Boid, FLAG_ALIVE};
 import game::bindings::{boids, params};
 
