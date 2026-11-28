@@ -88,3 +88,8 @@ required-features = ["inspector"]
 [[example]]
 name = "material2d"
 required-features = ["2d"]
+
+# Fase 5: demo 2D (sprites, fundo e pós 2D).
+[[example]]
+name = "sprite_game"
+required-features = ["2d"]
