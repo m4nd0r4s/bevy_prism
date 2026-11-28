@@ -1,5 +1,5 @@
-//! Inspetor de pixel (`docs/phase-4-design.md` §4.3): os registros dos fragmentos do pixel
-//! escolhido, decodificados do buffer de debug, e a escolha do visível pela profundidade.
+//! Pixel inspector (`docs/phase-4-design.md` §4.3): the fragment records of the selected pixel,
+//! decoded from the debug buffer, and picking the visible one by depth.
 
 use bevy::math::{UVec2, Vec2, Vec3, Vec4};
 use bevy::prelude::Entity;
@@ -7,38 +7,38 @@ use bevy::prelude::Entity;
 use crate::layout::{RECORD_WATCH, record};
 use crate::watch::{WatchValue, decode_watch};
 
-/// `SurfaceInput` lido de um fragmento (contrato `surface@1`).
+/// `SurfaceInput` read from a fragment (contract `surface@1`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SurfaceInputValues {
-    /// Posição no mundo.
+    /// World position.
     pub world_position: Vec3,
-    /// Normal geométrica (mundo).
+    /// Geometric normal (world).
     pub world_normal: Vec3,
-    /// Tangente (mundo, `w` = sinal).
+    /// Tangent (world, `w` = sign).
     pub world_tangent: Vec4,
     /// UV 0.
     pub uv: Vec2,
     /// UV 1.
     pub uv_b: Vec2,
-    /// Cor de vértice.
+    /// Vertex color.
     pub color: Vec4,
-    /// Do fragmento para a câmera.
+    /// From the fragment to the camera.
     pub view_dir: Vec3,
-    /// `[0,1]` no viewport.
+    /// `[0,1]` within the viewport.
     pub screen_uv: Vec2,
     /// `@builtin(position)`.
     pub frag_coord: Vec4,
-    /// Face da frente.
+    /// Front face.
     pub is_front_facing: bool,
-    /// Instância do usuário (`GpuInstances`: a lâmina; mesh comum: 0).
+    /// User instance (`GpuInstances`: the blade; plain mesh: 0).
     pub instance_index: u32,
-    /// `MeshTag` (ou slot do `#[instance]`).
+    /// `MeshTag` (or the `#[instance]` slot).
     pub tag: u32,
     /// `globals.time`.
     pub time: f32,
 }
 
-/// `Surface` devolvido pelo `surface()` do material.
+/// `Surface` returned by the material's `surface()`.
 #[derive(Clone, Debug, Default, PartialEq)]
 #[allow(missing_docs)]
 pub struct SurfaceValues {
@@ -63,7 +63,7 @@ pub struct SurfaceValues {
 }
 
 impl SurfaceValues {
-    /// Nomes dos campos com NaN/Inf (pelos bits do expoente, como no shader).
+    /// Names of the fields with NaN/Inf (by the exponent bits, as in the shader).
     pub fn bad_fields(&self) -> Vec<&'static str> {
         let mut out = Vec::new();
         let mut check = |name, v: &[f32]| {
@@ -92,72 +92,72 @@ impl SurfaceValues {
     }
 }
 
-/// NaN ou ±Inf, pelos bits do expoente (o mesmo teste do `debug::is_bad_f32`).
+/// NaN or ±Inf, by the exponent bits (the same test as `debug::is_bad_f32`).
 pub fn is_bad(x: f32) -> bool {
     x.to_bits() & 0x7f80_0000 == 0x7f80_0000
 }
 
-/// Pass em que o fragmento foi registrado.
+/// Pass in which the fragment was recorded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RecordPass {
     /// Main pass (forward, OIT).
     Forward,
-    /// G-buffer do deferred: a iluminação sai no pass de luz do Bevy (`lit = n/d`).
+    /// Deferred G-buffer: lighting happens in Bevy's lighting pass (`lit = n/a`).
     Deferred,
 }
 
-/// Um fragmento do pixel escolhido.
+/// A fragment of the selected pixel.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PixelRecord {
-    /// Id do material (hash do nome; [`crate::DebugMaterialNames`] dá o nome).
+    /// Material id (hash of the name; [`crate::DebugMaterialNames`] gives the name).
     pub material: u32,
-    /// Nome do material, se registrado.
+    /// Material name, if registered.
     pub material_name: Option<String>,
-    /// Id da variante (hash da chave do pipeline).
+    /// Variant id (hash of the pipeline key).
     pub variant: u32,
     /// Pass.
     pub pass: RecordPass,
-    /// `false`: o fragmento foi descartado (alpha mask) depois do `surface()`.
+    /// `false`: the fragment was discarded (alpha mask) after `surface()`.
     pub complete: bool,
-    /// `@builtin(position)` (z = profundidade, Z invertido: maior = mais perto).
+    /// `@builtin(position)` (z = depth, reversed Z: greater = closer).
     pub frag_coord: Vec4,
-    /// Entrada do `surface()`.
+    /// Input of `surface()`.
     pub input: SurfaceInputValues,
-    /// Saída do `surface()`.
+    /// Output of `surface()`.
     pub surface: SurfaceValues,
-    /// Normal final usada na luz (`PbrInput.N`).
+    /// Final normal used for lighting (`PbrInput.N`).
     pub n: Vec3,
     /// `PbrInput.V`.
     pub v: Vec3,
-    /// Oclusão difusa (`Surface.occlusion` com SSAO).
+    /// Diffuse occlusion (`Surface.occlusion` combined with SSAO).
     pub diffuse_occlusion: Vec3,
-    /// Cor iluminada antes do pós-processamento; `None` no deferred.
+    /// Lit color before post-processing; `None` in deferred.
     pub lit: Option<Vec4>,
-    /// Cor final do fragmento (no deferred, `None`: vai para o G-buffer).
+    /// Final fragment color (in deferred, `None`: it goes to the G-buffer).
     pub out: Option<Vec4>,
-    /// Valores de `debug::watch_*` deste fragmento.
+    /// This fragment's `debug::watch_*` values.
     pub watch: Vec<(u32, WatchValue)>,
 }
 
-/// Relatório do inspetor de pixel (um frame).
+/// Pixel inspector report (one frame).
 #[derive(Clone, Debug, PartialEq)]
 pub struct PixelReport {
-    /// Câmera escolhida.
+    /// Selected camera.
     pub camera: Entity,
-    /// Pixel (físico, no alvo da câmera).
+    /// Pixel (physical, in the camera's target).
     pub pos: UVec2,
-    /// Frame do main world que pediu a leitura.
+    /// Main-world frame that requested the readback.
     pub frame: u32,
-    /// Fragmentos que caíram no pixel (pode passar de [`crate::layout::RECORDS`]).
+    /// Fragments that landed on the pixel (may exceed [`crate::layout::RECORDS`]).
     pub fragments: u32,
-    /// Registros, ordenados do mais perto para o mais longe.
+    /// Records, sorted from nearest to farthest.
     pub records: Vec<PixelRecord>,
-    /// Índice (em `records`) do fragmento visível: o opaco completo de maior z.
+    /// Index (in `records`) of the visible fragment: the complete opaque one with the greatest z.
     pub visible: Option<usize>,
 }
 
 impl PixelReport {
-    /// O registro visível.
+    /// The visible record.
     pub fn visible_record(&self) -> Option<&PixelRecord> {
         self.visible.and_then(|i| self.records.get(i))
     }
@@ -176,7 +176,7 @@ fn v4(w: &[u32], i: usize) -> Vec4 {
     Vec4::new(f(w, i), f(w, i + 1), f(w, i + 2), f(w, i + 3))
 }
 
-/// Decodifica um registro (`w` = as palavras do registro). `None` se vazio.
+/// Decodes a record (`w` = the record's words). `None` if empty.
 pub fn decode_record(w: &[u32], names: &crate::DebugMaterialNames) -> Option<PixelRecord> {
     let state = w[record::STATE];
     if state == 0 {
@@ -243,8 +243,8 @@ pub fn decode_record(w: &[u32], names: &crate::DebugMaterialNames) -> Option<Pix
     })
 }
 
-/// Ordena do mais perto (maior z, Z invertido) para o mais longe e escolhe o visível: o primeiro
-/// completo e opaco (`alpha >= 1`, ou deferred). Transparentes ficam na lista, na ordem.
+/// Sorts from nearest (greatest z, reversed Z) to farthest and picks the visible one: the first
+/// complete opaque one (`alpha >= 1`, or deferred). Transparent ones stay in the list, in order.
 pub fn pick_visible(records: &mut [PixelRecord]) -> Option<usize> {
     records.sort_by(|a, b| b.frag_coord.z.total_cmp(&a.frag_coord.z));
     records

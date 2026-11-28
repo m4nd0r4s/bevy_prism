@@ -1,13 +1,14 @@
-//! O buffer de debug (um por app) e os sistemas que o escrevem e leem (só com a feature
-//! `debug`; `docs/phase-4-design.md` §4.2).
+//! The debug buffer (one per app) and the systems that write and read it (only with the `debug`
+//! feature; `docs/phase-4-design.md` §4.2).
 //!
-//! - `PostUpdate`: a CPU reescreve o buffer inteiro (cabeçalho com a seleção, atômicos zerados,
-//!   `nan_first = 0xffff_ffff`) enquanto algo de debug está ligado. O `ShaderBuffer` tem
-//!   `COPY_DST`, então o Bevy reaproveita o buffer da GPU (`write_buffer`) e os bind groups dos
-//!   materiais continuam válidos.
-//! - Um [`CpuMirror`] (de [`crate::DebugWord`]) lê o buffer todo frame (readback do Prism, tolerante a recovery).
-//! - `PreUpdate`: decodifica a leitura mais nova em [`DebugReports`] e loga os `watch_*` de quem
-//!   tem [`DebugWatch::log`].
+//! - `PostUpdate`: the CPU rewrites the whole buffer (header with the selection, atomics zeroed,
+//!   `nan_first = 0xffff_ffff`) while any debug feature is on. The `ShaderBuffer` has
+//!   `COPY_DST`, so Bevy reuses the GPU buffer (`write_buffer`) and the materials' bind groups
+//!   stay valid.
+//! - A [`CpuMirror`] (of [`crate::DebugWord`]) reads the buffer every frame (Prism readback,
+//!   recovery-tolerant).
+//! - `PreUpdate`: decodes the newest readback into [`DebugReports`] and logs the `watch_*` values
+//!   of whoever has [`DebugWatch::log`].
 
 use bevy::asset::RenderAssetUsages;
 use bevy::diagnostic::FrameCount;
@@ -24,19 +25,19 @@ use crate::{
     DebugMaterialNames, DebugReports, DebugSelection, DebugSettings, DebugWord, debug_buffer_handle,
 };
 
-/// A entidade com o [`CpuMirror`] do buffer de debug (só enquanto algo está ligado).
+/// The entity holding the debug buffer's [`CpuMirror`] (only while something is on).
 #[derive(Resource, Default)]
 pub(crate) struct DebugMirror {
     entity: Option<Entity>,
-    /// O último cabeçalho escrito (para saber se a leitura ainda é da seleção atual).
+    /// The last header flags written (to know whether the readback still matches the selection).
     last_flags: u32,
-    /// Frame da última leitura decodificada.
+    /// Frame of the last decoded readback.
     decoded_frame: u32,
-    /// O último texto logado (o log só sai quando os valores mudam).
+    /// The last text logged (the log is only emitted when the values change).
     last_log: String,
 }
 
-/// Cria o `ShaderBuffer` de debug no handle estável.
+/// Creates the debug `ShaderBuffer` at the stable handle.
 pub(crate) fn create_buffer(world: &mut World) {
     let Some(mut buffers) = world.get_resource_mut::<Assets<ShaderBuffer>>() else {
         return;
@@ -51,7 +52,7 @@ pub(crate) fn create_buffer(world: &mut World) {
     world.init_resource::<DebugMirror>();
 }
 
-/// Bits `FLAG_*` pedidos pela seleção e pelos ajustes atuais.
+/// `FLAG_*` bits requested by the current selection and settings.
 pub fn requested_flags(sel: &DebugSelection, settings: &DebugSettings) -> u32 {
     let mut f = 0;
     match sel {
@@ -65,7 +66,7 @@ pub fn requested_flags(sel: &DebugSelection, settings: &DebugSettings) -> u32 {
     f
 }
 
-/// Reescreve o buffer (cabeçalho + zeros) enquanto algo está ligado; zera uma vez ao desligar.
+/// Rewrites the buffer (header + zeros) while something is on; zeroes it once when turned off.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn write_header(
     mut commands: Commands,
@@ -77,7 +78,7 @@ pub(crate) fn write_header(
     alive: Query<(), With<CpuMirror<DebugWord>>>,
     frame: Option<Res<FrameCount>>,
 ) {
-    // A entidade do espelho pode ter sido despawnada por fora (ex.: fim de uma cena de teste).
+    // The mirror entity may have been despawned externally (e.g. at the end of a test scene).
     if mirror.entity.is_some_and(|e| !alive.contains(e)) {
         mirror.entity = None;
     }
@@ -139,7 +140,7 @@ pub(crate) fn write_header(
     }
 }
 
-/// Decodifica a leitura mais nova do buffer em [`DebugReports`].
+/// Decodes the newest buffer readback into [`DebugReports`].
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn decode(
     mut mirror: ResMut<DebugMirror>,

@@ -1,4 +1,4 @@
-//! Valores de `debug::watch_*` (`docs/phase-4-design.md` §4.2) e o componente [`DebugWatch`].
+//! `debug::watch_*` values (`docs/phase-4-design.md` §4.2) and the [`DebugWatch`] component.
 
 use std::fmt;
 
@@ -7,7 +7,7 @@ use bevy::prelude::*;
 
 use crate::layout::{WATCH_SLOTS, WATCH_WORDS};
 
-/// Um valor gravado por `debug::watch_<tipo>(slot, valor)`.
+/// A value written by `debug::watch_<type>(slot, value)`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum WatchValue {
     /// `watch_f32`.
@@ -25,7 +25,7 @@ pub enum WatchValue {
 }
 
 impl WatchValue {
-    /// Os componentes como `f32` (inteiros convertidos).
+    /// The components as `f32` (integers converted).
     pub fn to_vec4(self) -> Vec4 {
         match self {
             Self::F32(x) => Vec4::new(x, 0.0, 0.0, 0.0),
@@ -51,7 +51,7 @@ impl fmt::Display for WatchValue {
     }
 }
 
-/// Decodifica os [`WATCH_SLOTS`] slots a partir de `w[0]` (só os escritos).
+/// Decodes the [`WATCH_SLOTS`] slots starting at `w[0]` (only the written ones).
 pub fn decode_watch(w: &[u32]) -> Vec<(u32, WatchValue)> {
     let mut out = Vec::new();
     for slot in 0..WATCH_SLOTS {
@@ -74,8 +74,8 @@ pub fn decode_watch(w: &[u32]) -> Vec<(u32, WatchValue)> {
     out
 }
 
-/// Nomes dos slots de `debug::watch_*` e o log, para um job (na entidade do job) ou para o
-/// inspetor de pixel (na entidade da câmera).
+/// Names of the `debug::watch_*` slots and logging, for a job (on the job entity) or for the
+/// pixel inspector (on the camera entity).
 ///
 /// ```no_run
 /// # use bevy::prelude::*;
@@ -86,18 +86,18 @@ pub fn decode_watch(w: &[u32]) -> Vec<(u32, WatchValue)> {
 /// ```
 #[derive(Component, Clone, Debug, Default)]
 pub struct DebugWatch {
-    /// Nome de cada slot (índice = slot).
+    /// Name of each slot (index = slot).
     pub labels: Vec<String>,
-    /// Loga cada leitura nova (`info!`).
+    /// Logs every new readback (`info!`).
     pub log: bool,
-    /// Índice do elemento lido nos bindings do job para a thread `gid` (inspetor de thread). O
-    /// padrão é o linear do dispatch: `gid.x + gid.y * largura + gid.z * largura * altura`, com
-    /// largura/altura = workgroups × `@workgroup_size`.
+    /// Index of the element read from the job's bindings for thread `gid` (thread inspector). The
+    /// default is the dispatch's linear index: `gid.x + gid.y * width + gid.z * width * height`,
+    /// with width/height = workgroups × `@workgroup_size`.
     pub index: Option<fn(UVec3) -> u64>,
 }
 
 impl DebugWatch {
-    /// Nomes dos slots 0, 1, ...
+    /// Names of slots 0, 1, ...
     pub fn labels<S: Into<String>>(labels: impl IntoIterator<Item = S>) -> Self {
         Self {
             labels: labels.into_iter().map(Into::into).collect(),
@@ -106,19 +106,19 @@ impl DebugWatch {
         }
     }
 
-    /// Troca o índice padrão do elemento de cada binding (inspetor de thread).
+    /// Replaces the default element index of each binding (thread inspector).
     pub fn index(mut self, f: fn(UVec3) -> u64) -> Self {
         self.index = Some(f);
         self
     }
 
-    /// Liga o log das leituras novas.
+    /// Turns on logging of new readbacks.
     pub fn log(mut self) -> Self {
         self.log = true;
         self
     }
 
-    /// Nome do slot (`slot<n>` sem nome).
+    /// Name of the slot (`slot<n>` if unnamed).
     pub fn label(&self, slot: u32) -> String {
         self.labels
             .get(slot as usize)
@@ -126,7 +126,7 @@ impl DebugWatch {
             .unwrap_or_else(|| format!("slot{slot}"))
     }
 
-    /// `nome = valor, ...` para o log.
+    /// `name = value, ...` for the log.
     pub fn describe(&self, values: &[(u32, WatchValue)]) -> String {
         values
             .iter()

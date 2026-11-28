@@ -1,21 +1,21 @@
-// bevy_prism::debug — valores do shader no inspector (docs/phase-4-design.md §4.2).
+// bevy_prism::debug — shader values in the inspector (docs/phase-4-design.md §4.2).
 //
-// Registrado pelo Prism como `embedded://bevy_prism/debug.wesl`. Sempre importável: sem o def
-// `PRISM_DEBUG` (feature `debug` desligada, ou variante de debug desligada) não há binding e
-// todas as funções são no-op, então o código do usuário não muda entre debug e release.
+// Registered by Prism as `embedded://bevy_prism/debug.wesl`. Always importable: without the
+// `PRISM_DEBUG` def (`debug` feature off, or debug variant off) there is no binding and every
+// function is a no-op, so user code does not change between debug and release.
 //
 //     import bevy_prism::debug;
 //
-//     // fragment (dentro de surface()): o template já chamou debug::begin_fragment(..)
+//     // fragment (inside surface()): the template already called debug::begin_fragment(..)
 //     if debug::is_selected() { debug::watch_vec3(0u, n); }
 //
 //     // compute
 //     if debug::select_thread(gid) { debug::watch_vec4(0u, b.velocity); }
-//     debug::watch_f32(1u, d);   // fora do if: só grava na thread escolhida
+//     debug::watch_f32(1u, d);   // outside the if: only writes on the selected thread
 //
-// Layout do buffer (palavras de 32 bits; espelhado em `prism_debug::layout`, que confere este
-// arquivo num teste): cabeçalho de 16 palavras (a CPU o reescreve a cada frame), depois `data`:
-// 16 slots de watch da thread (5 palavras: tipo + 4 valores) e 16 registros de fragmento.
+// Buffer layout (32-bit words; mirrored in `prism_debug::layout`, which checks this file in a
+// test): a 16-word header (the CPU rewrites it every frame), then `data`: 16 thread watch slots
+// (5 words: kind + 4 values) and 16 fragment records.
 
 const WATCH_SLOTS: u32 = 16u;
 const WATCH_WORDS: u32 = 5u;
@@ -25,12 +25,12 @@ const THREAD_WATCH_BASE: u32 = 0u;
 const RECORDS_BASE: u32 = 80u;
 const NO_RECORD: u32 = 0xffffffffu;
 
-// Bits de `header[2]` (o que a CPU pediu neste frame).
+// Bits of `header[2]` (what the CPU requested this frame).
 const FLAG_PIXEL: u32 = 1u;
 const FLAG_THREAD: u32 = 2u;
 const FLAG_NAN: u32 = 4u;
 
-// Tipos dos slots de watch.
+// Watch slot kinds.
 const KIND_F32: u32 = 1u;
 const KIND_VEC2: u32 = 2u;
 const KIND_VEC3: u32 = 3u;
@@ -39,26 +39,26 @@ const KIND_U32: u32 = 5u;
 const KIND_I32: u32 = 6u;
 
 struct DebugBuffer {
-    // 0,1: pixel escolhido; 2: FLAG_*; 3: frame; 4..8: viewport (bits de f32);
-    // 8..11: thread escolhida; 11: reservado.
+    // 0,1: selected pixel; 2: FLAG_*; 3: frame; 4..8: viewport (f32 bits);
+    // 8..11: selected thread; 11: reserved.
     header: array<u32, 12>,
     nan_count: atomic<u32>,
-    nan_first: atomic<u32>,      // (y << 16) | x do primeiro pixel com NaN/Inf (atomicMin)
-    count: atomic<u32>,          // fragmentos do pixel escolhido (pode passar de RECORDS)
-    thread_hits: atomic<u32>,    // invocações que se reconheceram como a thread escolhida
+    nan_first: atomic<u32>,      // (y << 16) | x of the first pixel with NaN/Inf (atomicMin)
+    count: atomic<u32>,          // fragments of the selected pixel (may exceed RECORDS)
+    thread_hits: atomic<u32>,    // invocations that recognized themselves as the selected thread
     data: array<u32>,
 }
 
 @if(PRISM_DEBUG)
 @group(constants::PRISM_DEBUG_GROUP) @binding(constants::PRISM_DEBUG_BINDING) var<storage, read_write> prism_debug_buffer: DebugBuffer;
 
-// Registro do fragmento atual (NO_RECORD = não selecionado) e "esta é a thread escolhida".
+// Record of the current fragment (NO_RECORD = not selected) and "this is the selected thread".
 @if(PRISM_DEBUG)
 var<private> prism_debug_record: u32 = 0xffffffffu;
 @if(PRISM_DEBUG)
 var<private> prism_debug_thread: bool = false;
 
-// ---- NaN/Inf: pelos bits do expoente (não depende de x != x, que o compilador pode dobrar) ----
+// ---- NaN/Inf: by the exponent bits (does not rely on x != x, which the compiler may fold) ----
 
 fn is_bad_f32(x: f32) -> bool {
     return (bitcast<u32>(x) & 0x7f800000u) == 0x7f800000u;
@@ -76,7 +76,7 @@ fn is_bad_vec4(v: vec4<f32>) -> bool {
     return is_bad_vec3(v.xyz) || is_bad_f32(v.w);
 }
 
-// ---- escrita crua ----
+// ---- raw writes ----
 
 @if(PRISM_DEBUG)
 fn put_u32(i: u32, v: u32) {
@@ -117,10 +117,10 @@ fn record_base() -> u32 {
     return RECORDS_BASE + prism_debug_record * RECORD_WORDS;
 }
 
-// ---- seleção ----
+// ---- selection ----
 
-// Chamado pelo template de fragment antes de surface(): marca o fragmento se ele está no pixel
-// escolhido (e na mesma view) e reserva um registro para ele.
+// Called by the fragment template before surface(): marks the fragment if it is on the selected
+// pixel (and in the same view) and reserves a record for it.
 fn begin_fragment(frag_coord: vec4<f32>, viewport: vec4<f32>, material: u32, variant: u32, pass_id: u32) {
     @if(PRISM_DEBUG) {
         prism_debug_record = NO_RECORD;
@@ -149,7 +149,7 @@ fn begin_fragment(frag_coord: vec4<f32>, viewport: vec4<f32>, material: u32, var
     }
 }
 
-// O fragmento atual é o do pixel escolhido no inspetor?
+// Is the current fragment the one on the pixel selected in the inspector?
 fn is_selected() -> bool {
     @if(PRISM_DEBUG) {
         return prism_debug_record != NO_RECORD;
@@ -157,8 +157,8 @@ fn is_selected() -> bool {
     return false;
 }
 
-// Compara `gid` com a thread escolhida (só no job em debug) e guarda o resultado para os
-// `watch_*` seguintes. Devolve `true` na thread escolhida.
+// Compares `gid` with the selected thread (only in the job being debugged) and stores the result
+// for the following `watch_*` calls. Returns `true` on the selected thread.
 fn select_thread(gid: vec3<u32>) -> bool {
     @if(PRISM_DEBUG) {
         let h = prism_debug_buffer.header;
@@ -171,7 +171,7 @@ fn select_thread(gid: vec3<u32>) -> bool {
     return false;
 }
 
-// Resultado do último `select_thread` desta invocação.
+// Result of this invocation's last `select_thread`.
 fn is_selected_thread() -> bool {
     @if(PRISM_DEBUG) {
         return prism_debug_thread;
@@ -179,7 +179,7 @@ fn is_selected_thread() -> bool {
     return false;
 }
 
-// ---- watch: uma função por tipo (WGSL não tem sobrecarga) ----
+// ---- watch: one function per type (WGSL has no overloading) ----
 
 @if(PRISM_DEBUG)
 fn watch_raw(slot: u32, kind: u32, v: vec4<u32>) {
@@ -231,9 +231,9 @@ fn watch_i32(slot: u32, v: i32) {
     watch_raw(slot, KIND_I32, vec4<u32>(bitcast<u32>(v), 0u, 0u, 0u));
 }
 
-// ---- NaN/Inf: contagem e primeiro pixel ----
+// ---- NaN/Inf: count and first pixel ----
 
-// Detector ligado neste frame (F6)?
+// Is the detector on this frame (F6)?
 fn nan_detector_on() -> bool {
     @if(PRISM_DEBUG) {
         return (flags() & FLAG_NAN) != 0u;
@@ -241,7 +241,7 @@ fn nan_detector_on() -> bool {
     return false;
 }
 
-// Conta um pixel com NaN/Inf e guarda o primeiro (menor y, depois menor x).
+// Counts a pixel with NaN/Inf and keeps the first one (lowest y, then lowest x).
 fn report_nan(frag_coord: vec4<f32>) {
     @if(PRISM_DEBUG) {
         let p = vec2<u32>(frag_coord.xy);

@@ -14,7 +14,7 @@ prism_gpu.workspace = true
 bytemuck.workspace = true
 
 [features]
-# Liga o binding de debug nos materiais (`@binding(127)`, só fragment) e nos kernels
-# (`@group(3)`), a variante de debug e os sistemas de leitura (`docs/phase-4-design.md` §4.1).
-# Sem ela, o módulo WESL `bevy_prism::debug` continua importável e tudo é no-op.
+# Enables the debug binding in materials (`@binding(127)`, fragment only) and in kernels
+# (`@group(3)`), the debug variant and the readback systems (`docs/phase-4-design.md` §4.1).
+# Without it, the WESL module `bevy_prism::debug` stays importable and everything is a no-op.
 debug = []

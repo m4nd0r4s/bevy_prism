@@ -1,19 +1,19 @@
-//! Modos de visualização e detector de NaN/Inf (`docs/phase-4-design.md` §4.5).
+//! Visualization modes and the NaN/Inf detector (`docs/phase-4-design.md` §4.5).
 
 use bevy::math::UVec2;
 
-/// Modo de visualização dos materiais Prism (`PRISM_DEBUG_VIEW`). Os materiais que não são do
-/// Prism desenham normal. Profundidade, normais da view e motion vectors são do
-/// `RenderDebugOverlay` do `bevy_dev_tools` (B14).
+/// Visualization mode of Prism materials (`PRISM_DEBUG_VIEW`). Non-Prism materials draw
+/// normally. Depth, view normals and motion vectors come from `bevy_dev_tools`'
+/// `RenderDebugOverlay` (B14).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum DebugView {
-    /// Normal (iluminado).
+    /// Normal (lit).
     #[default]
     Lit = 0,
-    /// `Surface.base_color`, sem luz.
+    /// `Surface.base_color`, unlit.
     BaseColor = 1,
-    /// Normal final (mundo), `N * 0.5 + 0.5`.
+    /// Final normal (world), `N * 0.5 + 0.5`.
     Normal = 2,
     /// `Surface.roughness`.
     Roughness = 3,
@@ -25,22 +25,22 @@ pub enum DebugView {
     Emissive = 6,
     /// `Surface.alpha`.
     Alpha = 7,
-    /// Cor por hash do id do material.
+    /// Color by hash of the material id.
     MaterialId = 8,
-    /// Cor por hash da chave de variante.
+    /// Color by hash of the variant key.
     VariantId = 9,
-    /// Aditivo, 0,1 por fragmento, sem teste de profundidade.
+    /// Additive, 0.1 per fragment, no depth test.
     Overdraw = 10,
-    /// Magenta onde o `Surface`, a cor iluminada ou a saída tem NaN/Inf; o resto cinza.
+    /// Magenta where the `Surface`, the lit color or the output has NaN/Inf; gray elsewhere.
     NanInf = 11,
-    /// Cor pelo tamanho do WGSL composto do fragment do main pass da variante (azul ≤ 32 KB,
-    /// vermelho ≥ 256 KB, escala log2); cinza escuro enquanto o tamanho não foi medido
+    /// Color by the size of the variant's composed main-pass fragment WGSL (blue ≤ 32 KB,
+    /// red ≥ 256 KB, log2 scale); dark gray while the size has not been measured
     /// ([`crate::complexity`]).
     Complexity = 12,
 }
 
 impl DebugView {
-    /// Todos os modos, na ordem do `F5`.
+    /// All modes, in `F5` order.
     pub const ALL: [Self; 13] = [
         Self::Lit,
         Self::BaseColor,
@@ -57,17 +57,17 @@ impl DebugView {
         Self::Complexity,
     ];
 
-    /// O modo de número `n` (`None` fora da tabela).
+    /// The mode with number `n` (`None` outside the table).
     pub fn from_u8(n: u8) -> Option<Self> {
         Self::ALL.get(n as usize).copied()
     }
 
-    /// O próximo modo (cíclico).
+    /// The next mode (cyclic).
     pub fn next(self) -> Self {
         Self::ALL[(self as usize + 1) % Self::ALL.len()]
     }
 
-    /// Nome curto (log/inspector).
+    /// Short name (log/inspector).
     pub fn name(self) -> &'static str {
         match self {
             Self::Lit => "lit",
@@ -87,20 +87,20 @@ impl DebugView {
     }
 }
 
-/// Resultado do detector de NaN/Inf num frame.
+/// Result of the NaN/Inf detector in one frame.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NanReport {
-    /// Frame do main world que pediu a leitura.
+    /// Main-world frame that requested the readback.
     pub frame: u32,
-    /// Fragmentos de materiais Prism com NaN/Inf no `Surface`, na cor iluminada ou na saída
-    /// (com sobreposição, um pixel pode contar mais de uma vez).
+    /// Fragments of Prism materials with NaN/Inf in the `Surface`, the lit color or the output
+    /// (with overlap, a pixel can count more than once).
     pub count: u32,
-    /// O primeiro pixel (menor y, depois menor x).
+    /// The first pixel (lowest y, then lowest x).
     pub first: Option<UVec2>,
 }
 
 impl NanReport {
-    /// Decodifica `nan_count`/`nan_first` do cabeçalho.
+    /// Decodes `nan_count`/`nan_first` from the header.
     pub fn from_words(frame: u32, count: u32, first: u32) -> Self {
         Self {
             frame,

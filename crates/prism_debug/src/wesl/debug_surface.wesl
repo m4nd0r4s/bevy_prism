@@ -1,12 +1,12 @@
-// bevy_prism::debug_surface — a parte do debug que conhece o contrato `surface@1`: registro do
-// inspetor de pixel, modos de visualização e NaN/Inf por fragmento (docs/phase-4-design.md
-// §4.3, §4.5). Usado só pelos templates de fragment do Prism (o usuário importa
-// `bevy_prism::debug`). Registrado pelo `prism_material` junto com `bevy_prism::surface`.
+// bevy_prism::debug_surface — the part of debugging that knows the `surface@1` contract: the
+// pixel inspector record, visualization modes and per-fragment NaN/Inf (docs/phase-4-design.md
+// §4.3, §4.5). Used only by Prism's fragment templates (users import `bevy_prism::debug`).
+// Registered by `prism_material` together with `bevy_prism::surface`.
 
 import bevy_prism::surface::{SurfaceInput, Surface};
 import bevy_prism::debug;
 
-// Modos de visualização (`PRISM_DEBUG_VIEW`; `prism_debug::DebugView`).
+// Visualization modes (`PRISM_DEBUG_VIEW`; `prism_debug::DebugView`).
 const VIEW_LIT: u32 = 0u;
 const VIEW_BASE_COLOR: u32 = 1u;
 const VIEW_NORMAL: u32 = 2u;
@@ -21,7 +21,7 @@ const VIEW_OVERDRAW: u32 = 10u;
 const VIEW_NAN_INF: u32 = 11u;
 const VIEW_COMPLEXITY: u32 = 12u;
 
-// Algum campo do Surface com NaN/Inf?
+// Does any Surface field have NaN/Inf?
 fn surface_is_bad(s: Surface) -> bool {
     return debug::is_bad_vec3(s.base_color) || debug::is_bad_f32(s.alpha)
         || debug::is_bad_f32(s.metallic) || debug::is_bad_f32(s.roughness)
@@ -34,7 +34,7 @@ fn surface_is_bad(s: Surface) -> bool {
         || debug::is_bad_vec4(s.custom);
 }
 
-// Cor estável por id (hash inteiro), clara o bastante para se distinguir do fundo.
+// Stable color per id (integer hash), bright enough to stand out from the background.
 fn id_color(id: u32) -> vec3<f32> {
     var h = id * 747796405u + 2891336453u;
     h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
@@ -43,7 +43,7 @@ fn id_color(id: u32) -> vec3<f32> {
     return vec3<f32>(0.15) + 0.85 * c;
 }
 
-// Rampa "jet" (azul → ciano → verde → amarelo → vermelho) para t em [0, 1].
+// "Jet" ramp (blue → cyan → green → yellow → red) for t in [0, 1].
 fn heat(t: f32) -> vec3<f32> {
     let x = clamp(t, 0.0, 1.0);
     return clamp(
@@ -53,8 +53,8 @@ fn heat(t: f32) -> vec3<f32> {
     );
 }
 
-// Cor do modo `mode` para o fragmento (`lit` = a cor final do material; `complexity_kb` = o
-// tamanho do WGSL composto da variante, 0 = ainda não medido).
+// Color of mode `mode` for the fragment (`lit` = the material's final color; `complexity_kb` =
+// the size of the variant's composed WGSL, 0 = not measured yet).
 fn view_color(mode: u32, lit: vec4<f32>, s: Surface, n: vec3<f32>, material: u32, variant: u32, bad: bool, complexity_kb: u32) -> vec4<f32> {
     switch mode {
         case 1u: { return vec4<f32>(s.base_color, 1.0); }
@@ -66,7 +66,7 @@ fn view_color(mode: u32, lit: vec4<f32>, s: Surface, n: vec3<f32>, material: u32
         case 7u: { return vec4<f32>(vec3<f32>(s.alpha), 1.0); }
         case 8u: { return vec4<f32>(id_color(material), 1.0); }
         case 9u: { return vec4<f32>(id_color(variant), 1.0); }
-        // Aditivo (o specialize troca o blend e a profundidade): 0,1 por fragmento.
+        // Additive (specialize changes the blend and depth state): 0.1 per fragment.
         case 10u: { return vec4<f32>(0.1, 0.1, 0.1, 1.0); }
         case 11u: {
             if bad {
@@ -74,7 +74,7 @@ fn view_color(mode: u32, lit: vec4<f32>, s: Surface, n: vec3<f32>, material: u32
             }
             return vec4<f32>(vec3<f32>(0.18), 1.0);
         }
-        // log2(KB / 32) / 3: 32 KB → azul, 256 KB → vermelho.
+        // log2(KB / 32) / 3: 32 KB → blue, 256 KB → red.
         case 12u: {
             if complexity_kb == 0u {
                 return vec4<f32>(vec3<f32>(0.08), 1.0);
@@ -85,8 +85,8 @@ fn view_color(mode: u32, lit: vec4<f32>, s: Surface, n: vec3<f32>, material: u32
     }
 }
 
-// Grava SurfaceInput, Surface, N/V/oclusão e as cores no registro do fragmento escolhido.
-// `lit_valid = false` no deferred (a luz sai no pass de iluminação do Bevy).
+// Writes SurfaceInput, Surface, N/V/occlusion and the colors into the selected fragment's record.
+// `lit_valid = false` in deferred (lighting happens in Bevy's lighting pass).
 fn record_pixel(
     sin: SurfaceInput,
     s: Surface,
@@ -143,13 +143,13 @@ fn record_pixel(
         debug::put_f32(b + 66u, s.ior);
         debug::put_f32(b + 67u, s.subsurface);
         debug::put_vec4(b + 68u, s.custom);
-        // Iluminação (72..88)
+        // Lighting (72..88)
         debug::put_vec3(b + 72u, n);
         debug::put_vec3(b + 75u, v);
         debug::put_vec3(b + 78u, diffuse_occlusion);
         debug::put_vec4(b + 81u, lit);
         debug::put_vec4(b + 85u, out);
-        // Completo (um fragmento descartado antes daqui fica em 1).
+        // Complete (a fragment discarded before this point stays at 1).
         debug::put_u32(b, 2u);
     }
 }

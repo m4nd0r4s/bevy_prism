@@ -1,19 +1,20 @@
-//! Debug nos shaders (Fase 4, `docs/phase-4-design.md` §4): o módulo WESL `bevy_prism::debug`
-//! (`debug::watch_*`, `is_selected`, `select_thread`), o buffer de debug, os inspetores de
-//! pixel e de thread, os modos de visualização e o detector de NaN/Inf.
+//! Shader debugging (Phase 4, `docs/phase-4-design.md` §4): the WESL module `bevy_prism::debug`
+//! (`debug::watch_*`, `is_selected`, `select_thread`), the debug buffer, the pixel and thread
+//! inspectors, the visualization modes and the NaN/Inf detector.
 //!
-//! Tudo o que custa GPU fica atrás da feature `debug` (opt-in, decisão P3): sem ela não há
-//! binding, def nem variante, e o módulo WESL continua importável com funções no-op.
+//! Everything that costs GPU time sits behind the `debug` feature (opt-in, decision P3): without
+//! it there is no binding, def or variant, and the WESL module stays importable with no-op
+//! functions.
 //!
-//! | Peça | Onde |
+//! | Piece | Where |
 //! |---|---|
-//! | módulo `bevy_prism::debug` | [`DEBUG_WESL`], registrado por [`install`] |
-//! | módulo `bevy_prism::debug_surface` (templates) | [`DEBUG_SURFACE_WESL`], registrado pelo `prism_material` |
-//! | binding nos materiais | `@group(3) @binding(127)`, só fragment ([`MATERIAL_DEBUG_BINDING`]) |
-//! | binding nos kernels | `@group(3) @binding(0)`, só no job escolhido ([`KERNEL_DEBUG_GROUP`]) |
-//! | variante de debug dos materiais | [`DebugKey`] na chave do pipeline, defs de [`material_defs`] |
-//! | seleção | [`DebugSelection`] e [`DebugSettings`] (recursos) |
-//! | leitura | [`DebugReports`] (pixel, thread, NaN) |
+//! | module `bevy_prism::debug` | [`DEBUG_WESL`], registered by [`install`] |
+//! | module `bevy_prism::debug_surface` (templates) | [`DEBUG_SURFACE_WESL`], registered by `prism_material` |
+//! | binding in materials | `@group(3) @binding(127)`, fragment only ([`MATERIAL_DEBUG_BINDING`]) |
+//! | binding in kernels | `@group(3) @binding(0)`, only in the selected job ([`KERNEL_DEBUG_GROUP`]) |
+//! | material debug variant | [`DebugKey`] in the pipeline key, defs from [`material_defs`] |
+//! | selection | [`DebugSelection`] and [`DebugSettings`] (resources) |
+//! | readback | [`DebugReports`] (pixel, thread, NaN) |
 //!
 //! ```no_run
 //! # use bevy::prelude::*;
@@ -49,34 +50,34 @@ pub use thread::{ThreadBinding, ThreadReport};
 pub use view_modes::{DebugView, NanReport};
 pub use watch::{DebugWatch, WatchValue};
 
-/// `true` com a feature `debug`.
+/// `true` with the `debug` feature.
 pub const ENABLED: bool = cfg!(feature = "debug");
 
-/// Caminho do módulo WESL do usuário.
+/// Path of the user-facing WESL module.
 pub const DEBUG_MODULE: &str = "bevy_prism::debug";
-/// Fonte de `bevy_prism::debug`.
+/// Source of `bevy_prism::debug`.
 pub const DEBUG_WESL: &str = include_str!("wesl/debug.wesl");
-/// Caminho do módulo WESL dos templates de fragment.
+/// Path of the WESL module used by the fragment templates.
 pub const DEBUG_SURFACE_MODULE: &str = "bevy_prism::debug_surface";
-/// Fonte de `bevy_prism::debug_surface` (importa `bevy_prism::surface`).
+/// Source of `bevy_prism::debug_surface` (imports `bevy_prism::surface`).
 pub const DEBUG_SURFACE_WESL: &str = include_str!("wesl/debug_surface.wesl");
 
-/// `@group` do binding de debug nos materiais (o grupo do material no Bevy 0.20).
+/// `@group` of the debug binding in materials (the material group in Bevy 0.20).
 pub const MATERIAL_DEBUG_GROUP: u32 = 3;
-/// `@binding` do buffer de debug nos materiais (fora das faixas do usuário 0–99, instâncias 100
-/// e globals 110–125).
+/// `@binding` of the debug buffer in materials (outside the ranges for user bindings 0–99,
+/// instances 100 and globals 110–125).
 pub const MATERIAL_DEBUG_BINDING: u32 = 127;
-/// `@group` do buffer de debug nos kernels (0 = kernel, 1 = views; o 2 fica livre).
+/// `@group` of the debug buffer in kernels (0 = kernel, 1 = views; 2 stays free).
 pub const KERNEL_DEBUG_GROUP: u32 = 3;
-/// `@binding` do buffer de debug nos kernels.
+/// `@binding` of the debug buffer in kernels.
 pub const KERNEL_DEBUG_BINDING: u32 = 0;
 
-/// Bit 0: variante ligada; bits 8..16: [`DebugView`]; bits 16..32: época da tabela de
-/// complexidade ([`complexity`]), que força a re-especialização quando um tamanho novo é medido.
+/// Bit 0: variant on; bits 8..16: [`DebugView`]; bits 16..32: epoch of the complexity table
+/// ([`complexity`]), which forces re-specialization when a new size is measured.
 static DEBUG_STATE: AtomicU32 = AtomicU32::new(0);
 
-/// A parte de debug da chave do pipeline de um material (lida no `bind_group_data()`).
-/// Sem a feature `debug` é um tipo vazio: a chave não muda.
+/// The debug part of a material's pipeline key (read in `bind_group_data()`).
+/// Without the `debug` feature it is an empty type: the key does not change.
 #[cfg(feature = "debug")]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct DebugKey {
@@ -85,14 +86,14 @@ pub struct DebugKey {
     epoch: u16,
 }
 
-/// A parte de debug da chave do pipeline de um material (lida no `bind_group_data()`).
-/// Sem a feature `debug` é um tipo vazio: a chave não muda.
+/// The debug part of a material's pipeline key (read in `bind_group_data()`).
+/// Without the `debug` feature it is an empty type: the key does not change.
 #[cfg(not(feature = "debug"))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct DebugKey;
 
 impl DebugKey {
-    /// O estado global atual (sem a feature: desligado).
+    /// The current global state (without the feature: off).
     pub fn current() -> Self {
         #[cfg(feature = "debug")]
         {
@@ -101,7 +102,7 @@ impl DebugKey {
             Self {
                 on: s & 1 != 0,
                 view,
-                // A época só entra na chave no modo `Complexity` (os outros não re-especializam).
+                // The epoch only enters the key in `Complexity` mode (others don't re-specialize).
                 epoch: if view == DebugView::Complexity as u8 {
                     (s >> 16) as u16
                 } else {
@@ -115,7 +116,7 @@ impl DebugKey {
         }
     }
 
-    /// Variante de debug ligada?
+    /// Is the debug variant on?
     pub fn is_on(&self) -> bool {
         #[cfg(feature = "debug")]
         {
@@ -127,7 +128,7 @@ impl DebugKey {
         }
     }
 
-    /// Modo de visualização da variante.
+    /// Visualization mode of the variant.
     pub fn view(&self) -> DebugView {
         #[cfg(feature = "debug")]
         {
@@ -140,7 +141,7 @@ impl DebugKey {
     }
 }
 
-/// O estado global da variante de debug dos materiais (para testes e o inspector).
+/// The global state of the material debug variant (for tests and the inspector).
 pub fn debug_state() -> (bool, DebugView) {
     let s = DEBUG_STATE.load(Ordering::Relaxed);
     (
@@ -156,8 +157,8 @@ fn set_debug_state(on: bool, view: DebugView) -> bool {
     DEBUG_STATE.swap(s, Ordering::Relaxed) != s
 }
 
-/// Avança a época da tabela de complexidade e toca os materiais (re-especializam com os
-/// tamanhos novos). Só no modo `Complexity`.
+/// Advances the complexity table epoch and touches the materials (they re-specialize with the
+/// new sizes). Only in `Complexity` mode.
 #[cfg(feature = "debug")]
 pub fn refresh_complexity(world: &mut World) {
     let s = DEBUG_STATE.load(Ordering::Relaxed);
@@ -175,13 +176,13 @@ pub fn refresh_complexity(world: &mut World) {
     }
 }
 
-/// Escolhe `A` sem a feature `debug` e `B` com ela (o derive gera os dois structs de bind
-/// group e usa este alias: só com a feature o layout do material tem o binding 127).
+/// Picks `A` without the `debug` feature and `B` with it (the derive generates both bind group
+/// structs and uses this alias: only with the feature does the material layout have binding 127).
 pub type Pick<A, B> = <(A, B) as Choose>::Out;
 
-/// Implementação de [`Pick`].
+/// Implementation of [`Pick`].
 pub trait Choose {
-    /// O escolhido.
+    /// The chosen type.
     type Out;
 }
 
@@ -192,8 +193,8 @@ impl<A, B> Choose for (A, B) {
     type Out = A;
 }
 
-/// Id estável de um nome (FNV-1a 32 bits, nunca 0): o id de material dos registros e do modo
-/// `MaterialId`.
+/// Stable id of a name (32-bit FNV-1a, never 0): the material id of the records and of the
+/// `MaterialId` mode.
 pub fn name_id(name: &str) -> u32 {
     let mut h: u32 = 0x811c_9dc5;
     for b in name.bytes() {
@@ -203,8 +204,8 @@ pub fn name_id(name: &str) -> u32 {
     h.max(1)
 }
 
-/// Defs do fragment do main pass (e do G-buffer do deferred) de um material na variante de
-/// debug: `PRISM_DEBUG`, grupo/binding, o modo e os ids. Vazio com a variante desligada.
+/// Main-pass fragment defs (and deferred G-buffer defs) of a material in the debug variant:
+/// `PRISM_DEBUG`, group/binding, the mode and the ids. Empty when the variant is off.
 pub fn material_defs(key: &DebugKey, material: &str, variant: u32) -> Vec<ShaderDefVal> {
     if !key.is_on() {
         return Vec::new();
@@ -216,12 +217,12 @@ pub fn material_defs(key: &DebugKey, material: &str, variant: u32) -> Vec<Shader
         ShaderDefVal::UInt("PRISM_DEBUG_VIEW".into(), key.view() as u32),
         ShaderDefVal::UInt("PRISM_DEBUG_MATERIAL".into(), name_id(material)),
         ShaderDefVal::UInt("PRISM_DEBUG_VARIANT".into(), variant),
-        // Preenchido pelo `specialize_debug` do `prism_material` no modo `Complexity`.
+        // Filled in by `prism_material`'s `specialize_debug` in `Complexity` mode.
         ShaderDefVal::UInt(complexity::DEF.into(), 0),
     ]
 }
 
-/// Defs de um kernel em debug (só o job escolhido).
+/// Defs of a kernel in debug (only the selected job).
 pub fn kernel_defs() -> Vec<ShaderDefVal> {
     vec![
         ShaderDefVal::Bool("PRISM_DEBUG".into(), true),
@@ -230,7 +231,7 @@ pub fn kernel_defs() -> Vec<ShaderDefVal> {
     ]
 }
 
-/// Handle estável do `ShaderBuffer` de debug (os materiais o ligam sem acesso ao `World`).
+/// Stable handle of the debug `ShaderBuffer` (materials bind it without access to the `World`).
 pub fn debug_buffer_handle() -> Handle<ShaderBuffer> {
     Handle::Uuid(
         Uuid::from_u128(0x5052_4953_4d5f_4442_4700_0000_0000_0001),
@@ -238,57 +239,57 @@ pub fn debug_buffer_handle() -> Handle<ShaderBuffer> {
     )
 }
 
-/// Palavra de 32 bits dos espelhos internos do debug (`CpuMirror<DebugWord>`): um tipo próprio
-/// para os espelhos do Prism não aparecerem nas consultas `CpuMirror<u32>` do usuário.
+/// 32-bit word of the internal debug mirrors (`CpuMirror<DebugWord>`): a dedicated type so
+/// Prism's mirrors do not show up in the user's `CpuMirror<u32>` queries.
 #[derive(prism_gpu::GpuType, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(C)]
 pub struct DebugWord {
-    /// O valor.
+    /// The value.
     pub w: u32,
 }
 
-/// As palavras de um espelho interno como `u32`.
+/// The words of an internal mirror as `u32`.
 pub fn words(v: &[DebugWord]) -> &[u32] {
     bytemuck::cast_slice(v)
 }
 
-/// O que o inspetor está olhando.
+/// What the inspector is looking at.
 #[derive(Resource, Clone, Debug, Default, PartialEq, Eq)]
 pub enum DebugSelection {
-    /// Nada.
+    /// Nothing.
     #[default]
     None,
-    /// Um pixel (físico, no alvo) de uma câmera: liga a variante de debug dos materiais.
+    /// A pixel (physical, in the target) of a camera: turns on the material debug variant.
     Pixel {
-        /// A câmera.
+        /// The camera.
         camera: Entity,
-        /// O pixel.
+        /// The pixel.
         pos: UVec2,
     },
-    /// Uma thread (`global_invocation_id`) de um job: só esse job roda a variante de debug.
+    /// A thread (`global_invocation_id`) of a job: only that job runs the debug variant.
     Thread {
-        /// O job (`ComputeJob` ou kernel tipado).
+        /// The job (`ComputeJob` or typed kernel).
         job: Entity,
-        /// A thread.
+        /// The thread.
         gid: UVec3,
     },
 }
 
-/// Modo de visualização e detector de NaN.
+/// Visualization mode and NaN detector.
 #[derive(Resource, Clone, Debug, Default, PartialEq, Eq)]
 pub struct DebugSettings {
-    /// Modo dos materiais Prism.
+    /// Mode of Prism materials.
     pub view: DebugView,
-    /// Conta fragmentos com NaN/Inf (F6); o modo [`DebugView::NanInf`] liga isto sozinho.
+    /// Counts fragments with NaN/Inf (F6); the [`DebugView::NanInf`] mode turns this on by itself.
     pub nan_detector: bool,
-    /// Mantém a variante de debug ligada mesmo sem seleção (pre-warm, testes de `watch`).
+    /// Keeps the debug variant on even without a selection (pre-warm, `watch` tests).
     pub keep_variant: bool,
-    /// Câmera do `F7` (selecionar o primeiro NaN); sem ela, a do pixel escolhido.
+    /// Camera for `F7` (select the first NaN); without it, the selected pixel's camera.
     pub camera: Option<Entity>,
 }
 
 impl DebugSettings {
-    /// A variante de debug dos materiais precisa estar ligada?
+    /// Does the material debug variant need to be on?
     pub fn variant_needed(&self, sel: &DebugSelection) -> bool {
         self.keep_variant
             || self.nan_detector
@@ -297,79 +298,79 @@ impl DebugSettings {
     }
 }
 
-/// As últimas leituras do buffer de debug (só com a feature `debug`).
+/// The latest readbacks of the debug buffer (only with the `debug` feature).
 #[derive(Resource, Clone, Debug, Default)]
 pub struct DebugReports {
-    /// Inspetor de pixel.
+    /// Pixel inspector.
     pub pixel: Option<PixelReport>,
-    /// Inspetor de thread.
+    /// Thread inspector.
     pub thread: Option<ThreadReport>,
-    /// Detector de NaN/Inf.
+    /// NaN/Inf detector.
     pub nan: Option<NanReport>,
-    /// Bindings da thread escolhida, lidos pelo `prism_compute` (copiados no próximo
+    /// Bindings of the selected thread, read by `prism_compute` (copied into the next
     /// [`ThreadReport`]).
     pub thread_bindings: Vec<ThreadBinding>,
-    /// Leituras decodificadas até agora.
+    /// Readbacks decoded so far.
     pub updates: u64,
 }
 
-/// Id → nome dos materiais (para os registros e o NaN).
+/// Material id → name (for the records and the NaN detector).
 #[derive(Resource, Clone, Debug, Default)]
 pub struct DebugMaterialNames(HashMap<u32, String>);
 
 impl DebugMaterialNames {
-    /// Registra `name` (o id é [`name_id`]).
+    /// Registers `name` (the id is [`name_id`]).
     pub fn insert(&mut self, name: &str) -> u32 {
         let id = name_id(name);
         self.0.insert(id, name.to_string());
         id
     }
 
-    /// Nome do id.
+    /// Name of the id.
     pub fn get(&self, id: u32) -> Option<&str> {
         self.0.get(&id).map(String::as_str)
     }
 }
 
-/// Funções que "tocam" (`AssetMut::into_inner`) os assets de um tipo de material, para o Bevy
-/// reler o `bind_group_data()` (com a [`DebugKey`] nova) e re-especializar.
+/// Functions that "touch" (`AssetMut::into_inner`) the assets of a material type, so Bevy
+/// re-reads `bind_group_data()` (with the new [`DebugKey`]) and re-specializes.
 #[derive(Resource, Default)]
 pub struct DebugTouch(Vec<fn(&mut World)>);
 
-/// Mudanças de debug pedidas por teclas, pelo inspector (Leva 4) ou por testes.
+/// Debug changes requested by keys, by the inspector (Wave 4) or by tests.
 #[derive(Message, Clone, Debug, PartialEq, Eq)]
 pub enum DebugCommand {
-    /// Troca o modo de visualização.
+    /// Switches the visualization mode.
     ViewMode(DebugView),
-    /// Liga/desliga o detector de NaN/Inf.
+    /// Turns the NaN/Inf detector on/off.
     NanDetector(bool),
-    /// Seleciona no inspetor de pixel o primeiro pixel com NaN da última leitura.
+    /// Selects, in the pixel inspector, the first NaN pixel of the latest readback.
     SelectFirstNan,
-    /// Seleciona um pixel.
+    /// Selects a pixel.
     SelectPixel {
-        /// Câmera.
+        /// Camera.
         camera: Entity,
-        /// Pixel físico.
+        /// Physical pixel.
         pos: UVec2,
     },
-    /// Seleciona uma thread de um job.
+    /// Selects a thread of a job.
     SelectThread {
         /// Job.
         job: Entity,
         /// Thread.
         gid: UVec3,
     },
-    /// Limpa a seleção.
+    /// Clears the selection.
     ClearSelection,
 }
 
-/// Presente: o `F5` é tratado por outra crate (o inspector, que cicla também os modos do
-/// overlay do `bevy_dev_tools`), não pelo `prism_debug`.
+/// When present, `F5` is handled by another crate (the inspector, which also cycles the
+/// `bevy_dev_tools` overlay modes), not by `prism_debug`.
 #[derive(Resource, Clone, Copy, Debug, Default)]
 pub struct ExternalViewCycle;
 
-/// Registra o tipo de material `name` no debug: o nome do id e a função que toca os assets.
-/// Idempotente por nome. Chamado pelo `add_surface_material`.
+/// Registers the material type `name` with the debugger: the id's name and the function that
+/// touches the assets. Idempotent per name. Called by `add_surface_material`.
 pub fn register_material(app: &mut App, name: &str, touch: fn(&mut World)) {
     register_touch(app, touch);
     app.world_mut()
@@ -377,8 +378,8 @@ pub fn register_material(app: &mut App, name: &str, touch: fn(&mut World)) {
         .insert(name);
 }
 
-/// Registra só a função que toca os assets de um tipo de material (o material dinâmico registra
-/// os nomes quando cada definição aparece).
+/// Registers only the function that touches the assets of a material type (the dynamic material
+/// registers the names as each definition appears).
 pub fn register_touch(app: &mut App, touch: fn(&mut World)) {
     install(app);
     let mut t = app.world_mut().resource_mut::<DebugTouch>();
@@ -387,8 +388,9 @@ pub fn register_touch(app: &mut App, touch: fn(&mut World)) {
     }
 }
 
-/// Instala o debug no app (idempotente): o módulo WESL `bevy_prism::debug` sempre; com a
-/// feature `debug`, o buffer, os recursos, as teclas (F5/F6/F7) e os sistemas de leitura.
+/// Installs debugging in the app (idempotent): always the WESL module `bevy_prism::debug`; with
+/// the `debug` feature, also the buffer, the resources, the keys (F5/F6/F7) and the readback
+/// systems.
 pub fn install(app: &mut App) {
     if app.world().contains_resource::<DebugTouch>() {
         return;
@@ -422,8 +424,8 @@ pub fn install(app: &mut App) {
     }
 }
 
-/// Liga/desliga a variante de debug dos materiais conforme a seleção e os ajustes, e toca os
-/// materiais quando ela muda (o Bevy re-especializa uma vez).
+/// Turns the material debug variant on/off according to the selection and settings, and touches
+/// the materials when it changes (Bevy re-specializes once).
 #[cfg(feature = "debug")]
 fn sync_variant(world: &mut World) {
     let sel = world.resource::<DebugSelection>().clone();
@@ -432,8 +434,8 @@ fn sync_variant(world: &mut World) {
     let view = if on { settings.view } else { DebugView::Lit };
     if set_debug_state(on, view) {
         info!(
-            "prism_debug: variante de debug {} (modo {})",
-            if on { "ligada" } else { "desligada" },
+            "prism_debug: debug variant {} (mode {})",
+            if on { "on" } else { "off" },
             view.name()
         );
         let touches = world.resource::<DebugTouch>().0.clone();
@@ -443,7 +445,7 @@ fn sync_variant(world: &mut World) {
     }
 }
 
-/// `F5` cicla os modos, `F6` liga o detector de NaN, `F7` seleciona o primeiro NaN.
+/// `F5` cycles the modes, `F6` toggles the NaN detector, `F7` selects the first NaN.
 #[cfg(feature = "debug")]
 fn keys(
     keys: Option<Res<ButtonInput<KeyCode>>>,
@@ -477,12 +479,12 @@ fn apply_commands(
         match c {
             DebugCommand::ViewMode(v) => {
                 settings.view = *v;
-                info!("prism_debug: modo {}", v.name());
+                info!("prism_debug: mode {}", v.name());
             }
             DebugCommand::NanDetector(on) => settings.nan_detector = *on,
             DebugCommand::SelectFirstNan => {
                 let Some(first) = reports.nan.as_ref().and_then(|n| n.first) else {
-                    info!("prism_debug: nenhum NaN na última leitura");
+                    info!("prism_debug: no NaN in the latest readback");
                     continue;
                 };
                 let camera = match *sel {
@@ -510,7 +512,7 @@ fn apply_commands(
     }
 }
 
-/// Os tipos de debug mais usados.
+/// The most commonly used debug types.
 pub mod prelude {
     pub use crate::{
         DebugCommand, DebugReports, DebugSelection, DebugSettings, DebugView, DebugWatch,
@@ -525,7 +527,7 @@ mod tests {
     fn ids_and_defs() {
         assert_ne!(name_id("rock"), name_id("grass"));
         assert_ne!(name_id(""), 0);
-        // Sem a variante ligada, nenhum def.
+        // With the variant off, no defs.
         assert!(material_defs(&DebugKey::current(), "rock", 1).is_empty());
         let names: Vec<String> = kernel_defs().iter().map(|d| format!("{d:?}")).collect();
         assert!(names.iter().any(|d| d.contains("PRISM_DEBUG_GROUP")));
@@ -539,7 +541,7 @@ mod tests {
             camera: Entity::PLACEHOLDER,
             pos: UVec2::ZERO
         }));
-        // A thread não liga a variante dos materiais (só o job escolhido).
+        // A thread selection does not turn on the material variant (only the selected job).
         assert!(!s.variant_needed(&DebugSelection::Thread {
             job: Entity::PLACEHOLDER,
             gid: UVec3::ZERO

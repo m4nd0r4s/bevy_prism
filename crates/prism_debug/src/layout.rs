@@ -1,81 +1,81 @@
-//! Layout do buffer de debug (palavras de 32 bits), espelho das constantes de
-//! `src/wesl/debug.wesl` e dos offsets de `src/wesl/debug_surface.wesl` (um teste confere).
+//! Layout of the debug buffer (32-bit words), mirroring the constants of `src/wesl/debug.wesl`
+//! and the offsets of `src/wesl/debug_surface.wesl` (a test checks them).
 
-/// Palavras do cabeçalho (12 escritas pela CPU + 4 atômicos).
+/// Header words (12 written by the CPU + 4 atomics).
 pub const HEADER_WORDS: usize = 16;
-/// Slots de `watch_*` (por thread e por registro de fragmento).
+/// `watch_*` slots (per thread and per fragment record).
 pub const WATCH_SLOTS: usize = 16;
-/// Palavras por slot de watch (tipo + 4 valores).
+/// Words per watch slot (kind + 4 values).
 pub const WATCH_WORDS: usize = 5;
-/// Registros de fragmento do pixel escolhido.
+/// Fragment records of the selected pixel.
 pub const RECORDS: usize = 16;
-/// Palavras por registro de fragmento.
+/// Words per fragment record.
 pub const RECORD_WORDS: usize = 172;
-/// Início dos slots de watch da thread em `data`.
+/// Start of the thread's watch slots in `data`.
 pub const THREAD_WATCH_BASE: usize = 0;
-/// Início dos registros em `data`.
+/// Start of the records in `data`.
 pub const RECORDS_BASE: usize = 80;
-/// Início dos slots de watch dentro de um registro.
+/// Start of the watch slots inside a record.
 pub const RECORD_WATCH: usize = 92;
-/// Tamanho total do buffer, em palavras.
+/// Total buffer size, in words.
 pub const BUFFER_WORDS: usize = HEADER_WORDS + RECORDS_BASE + RECORDS * RECORD_WORDS;
 
-/// `header[2]`: inspetor de pixel ligado.
+/// `header[2]`: pixel inspector on.
 pub const FLAG_PIXEL: u32 = 1;
-/// `header[2]`: inspetor de thread ligado.
+/// `header[2]`: thread inspector on.
 pub const FLAG_THREAD: u32 = 2;
-/// `header[2]`: detector de NaN/Inf ligado.
+/// `header[2]`: NaN/Inf detector on.
 pub const FLAG_NAN: u32 = 4;
 
-/// Palavras do cabeçalho (índices no buffer inteiro).
+/// Header words (indices into the whole buffer).
 pub mod header {
-    /// Pixel escolhido (x, y).
+    /// Selected pixel (x, y).
     pub const SELECTED: usize = 0;
     /// `FLAG_*`.
     pub const FLAGS: usize = 2;
-    /// `FrameCount` do main world que escreveu o cabeçalho.
+    /// Main-world `FrameCount` that wrote the header.
     pub const FRAME: usize = 3;
-    /// Viewport da câmera escolhida (bits de `f32`: x, y, w, h).
+    /// Viewport of the selected camera (`f32` bits: x, y, w, h).
     pub const VIEWPORT: usize = 4;
-    /// Thread escolhida (x, y, z).
+    /// Selected thread (x, y, z).
     pub const THREAD: usize = 8;
-    /// Contador de fragmentos/pixels com NaN/Inf (atômico).
+    /// Counter of fragments/pixels with NaN/Inf (atomic).
     pub const NAN_COUNT: usize = 12;
-    /// Primeiro pixel com NaN/Inf, `(y << 16) | x` (atômico, `0xffff_ffff` = nenhum).
+    /// First pixel with NaN/Inf, `(y << 16) | x` (atomic, `0xffff_ffff` = none).
     pub const NAN_FIRST: usize = 13;
-    /// Fragmentos que caíram no pixel escolhido (atômico; pode passar de `RECORDS`).
+    /// Fragments that landed on the selected pixel (atomic; may exceed `RECORDS`).
     pub const COUNT: usize = 14;
-    /// Invocações que se reconheceram como a thread escolhida (atômico).
+    /// Invocations that recognized themselves as the selected thread (atomic).
     pub const THREAD_HITS: usize = 15;
 }
 
-/// Offsets dentro de um registro de fragmento (`debug_surface::record_pixel`).
+/// Offsets inside a fragment record (`debug_surface::record_pixel`).
 pub mod record {
-    /// 0 vazio, 1 começado (`begin_fragment`), 2 completo (`record_pixel`).
+    /// 0 empty, 1 started (`begin_fragment`), 2 complete (`record_pixel`).
     pub const STATE: usize = 0;
-    /// Id do material (`prism_debug::name_id` do nome).
+    /// Material id (`prism_debug::name_id` of the name).
     pub const MATERIAL: usize = 1;
     /// 0 forward, 1 deferred (G-buffer).
     pub const PASS: usize = 2;
-    /// Bit 0: frente; bit 1: `lit` válido.
+    /// Bit 0: front-facing; bit 1: `lit` valid.
     pub const FLAGS: usize = 3;
-    /// Id da variante (hash da chave do pipeline).
+    /// Variant id (hash of the pipeline key).
     pub const VARIANT: usize = 4;
     /// `@builtin(position)`.
     pub const FRAG_COORD: usize = 8;
-    /// Início do `SurfaceInput`.
+    /// Start of the `SurfaceInput`.
     pub const INPUT: usize = 12;
-    /// Início do `Surface`.
+    /// Start of the `Surface`.
     pub const SURFACE: usize = 44;
-    /// `N` (normal final).
+    /// `N` (final normal).
     pub const N: usize = 72;
     /// `V`.
     pub const V: usize = 75;
     /// `diffuse_occlusion`.
     pub const DIFFUSE_OCCLUSION: usize = 78;
-    /// Cor iluminada antes do pós-processamento do main pass.
+    /// Lit color before the main pass's post-processing.
     pub const LIT: usize = 81;
-    /// Cor final do fragmento.
+    /// Final fragment color.
     pub const OUT: usize = 85;
 }
 
@@ -87,7 +87,7 @@ mod tests {
         let line = src
             .lines()
             .find(|l| l.starts_with(&format!("const {name}: u32 = ")))
-            .unwrap_or_else(|| panic!("falta `const {name}` no debug.wesl"));
+            .unwrap_or_else(|| panic!("missing `const {name}` in debug.wesl"));
         let v = line
             .split('=')
             .nth(1)
@@ -125,7 +125,7 @@ mod tests {
         ] {
             assert!(
                 s.contains(&format!("(b + {off}u, {what}")),
-                "offset {off} de `{what}` não bate com o debug_surface.wesl"
+                "offset {off} of `{what}` does not match debug_surface.wesl"
             );
         }
     }

@@ -1,13 +1,14 @@
-//! Modo de visualização `Complexity` (prism-sjr.30, `docs/phase-4-design.md` §4.5): a cor de cada
-//! material vem do tamanho do WGSL composto do fragment do main pass **da variante**.
+//! The `Complexity` visualization mode (prism-sjr.30, `docs/phase-4-design.md` §4.5): each
+//! material's color comes from the size of the composed main-pass fragment WGSL **of the
+//! variant**.
 //!
-//! O `specialize` (render world) não compõe shaders. Por isso o tamanho é medido no main world
-//! (o `prism_material` compõe a raiz de cada pipeline `prism_material_*_main` visto no modo, com
-//! os defs da variante sem os `PRISM_DEBUG*`) e publicado nesta tabela, por
-//! `(id do material, hash dos defs da variante)`. O `specialize_debug` lê a tabela e põe o
-//! tamanho (KB) no def [`DEF`]; enquanto não há medida, o def é 0 (cinza escuro). Uma medida nova
-//! avança a época da [`DebugKey`](crate::DebugKey) (`refresh_complexity`, com a feature `debug`),
-//! e os materiais re-especializam uma vez.
+//! `specialize` (render world) does not compose shaders. So the size is measured in the main world
+//! (`prism_material` composes the root of every `prism_material_*_main` pipeline seen in this
+//! mode, with the variant's defs minus the `PRISM_DEBUG*` ones) and published in this table, keyed
+//! by `(material id, hash of the variant's defs)`. `specialize_debug` reads the table and puts the
+//! size (KB) in the [`DEF`] def; while there is no measurement, the def is 0 (dark gray). A new
+//! measurement advances the epoch of the [`DebugKey`](crate::DebugKey) (`refresh_complexity`, with
+//! the `debug` feature), and the materials re-specialize once.
 
 use std::hash::{Hash, Hasher};
 use std::sync::Mutex;
@@ -15,7 +16,7 @@ use std::sync::Mutex;
 use bevy::platform::collections::HashMap;
 use prism_shader::ShaderDefVal;
 
-/// Def com o tamanho (KB, arredondado para cima) do WGSL composto da variante.
+/// Def holding the size (KB, rounded up) of the variant's composed WGSL.
 pub const DEF: &str = "PRISM_DEBUG_COMPLEXITY";
 
 static TABLE: Mutex<Option<HashMap<u64, u32>>> = Mutex::new(None);
@@ -26,13 +27,13 @@ fn def_name(d: &ShaderDefVal) -> &str {
     }
 }
 
-/// `true` para os defs da variante de debug (`PRISM_DEBUG*`), que não entram na chave.
+/// `true` for the debug variant's defs (`PRISM_DEBUG*`), which do not enter the key.
 pub fn is_debug_def(d: &ShaderDefVal) -> bool {
     def_name(d).starts_with("PRISM_DEBUG")
 }
 
-/// Chave da tabela: o id do material ([`name_id`](crate::name_id)) e os defs do fragment da
-/// variante, sem os `PRISM_DEBUG*`, na ordem do descritor.
+/// Table key: the material id ([`name_id`](crate::name_id)) and the variant's fragment defs,
+/// minus the `PRISM_DEBUG*` ones, in descriptor order.
 pub fn key(material_id: u32, defs: &[ShaderDefVal]) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     material_id.hash(&mut h);
@@ -42,7 +43,7 @@ pub fn key(material_id: u32, defs: &[ShaderDefVal]) -> u64 {
     h.finish()
 }
 
-/// Tamanho medido (bytes do WGSL composto) para `key`.
+/// Measured size (bytes of composed WGSL) for `key`.
 pub fn bytes(key: u64) -> Option<u32> {
     TABLE
         .lock()
@@ -51,7 +52,7 @@ pub fn bytes(key: u64) -> Option<u32> {
         .and_then(|t| t.get(&key).copied())
 }
 
-/// Grava uma medida; `true` se for nova ou diferente.
+/// Records a measurement; `true` if it is new or different.
 pub fn record(key: u64, bytes: u32) -> bool {
     let mut t = TABLE
         .lock()
@@ -59,12 +60,12 @@ pub fn record(key: u64, bytes: u32) -> bool {
     t.get_or_insert_with(HashMap::default).insert(key, bytes) != Some(bytes)
 }
 
-/// Valor do def [`DEF`] para um tamanho: KB arredondado para cima (0 = sem medida).
+/// Value of the [`DEF`] def for a size: KB rounded up (0 = not measured).
 pub fn kb(bytes: Option<u32>) -> u32 {
     bytes.map_or(0, |b| b.div_ceil(1024).max(1))
 }
 
-/// Medidas na tabela (testes e inspector).
+/// Measurements in the table (tests and inspector).
 pub fn len() -> usize {
     TABLE
         .lock()
