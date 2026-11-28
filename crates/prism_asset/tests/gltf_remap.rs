@@ -9,6 +9,9 @@
 //!   montada em código (`Exact`) e golden em disco; o controle sem a regra difere.
 //! - `gltf_remap_extras`: a regra pelos extras troca só o `grass` (para um `Pebble` de arquivo).
 //! - `gltf_map_file_reload`: regras em `gltf_material_map.ron`; mudar o arquivo reaplica.
+//! - `rocks_glb_versioned` (prism-sjr.26, sem GPU): o `crates/bevy_prism/assets/models/rocks.glb`
+//!   da demo `material_lab` é a saída deste gerador, byte a byte, e as texturas que ele cita
+//!   (`textures/moss*.png`) são as deste crate. `PRISM_UPDATE_GOLDEN=1` regrava os arquivos.
 //!
 //!   cargo test -p prism_asset --test gltf_remap
 
@@ -389,4 +392,50 @@ fn gltf_map_file_reload() {
     );
     assert_ne!(both, one, "rock_b voltou ao StandardMaterial");
     gpu.preview_end(s);
+}
+
+/// A pasta de assets do `bevy_prism` (exemplos).
+fn examples_assets() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../bevy_prism/assets")
+}
+
+#[test]
+fn rocks_glb_versioned() {
+    let dir = examples_assets();
+    let update = std::env::var(prism_test::golden::UPDATE_GOLDEN_ENV).is_ok_and(|v| v == "1");
+    let mine = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+    let files: Vec<(&str, Vec<u8>)> = vec![
+        ("models/rocks.glb", rocks_glb()),
+        (
+            "textures/moss.png",
+            std::fs::read(mine.join("textures/moss.png")).unwrap(),
+        ),
+        (
+            "textures/moss_b.png",
+            std::fs::read(mine.join("textures/moss_b.png")).unwrap(),
+        ),
+    ];
+    for (rel, want) in files {
+        let path = dir.join(rel);
+        if update {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, &want).unwrap();
+            println!("rocks_glb_versioned: regravado {}", path.display());
+            continue;
+        }
+        let got = std::fs::read(&path).unwrap_or_else(|e| {
+            panic!(
+                "{}: {e} (gere com PRISM_UPDATE_GOLDEN=1 cargo test -p prism_asset --test \
+                 gltf_remap rocks_glb_versioned)",
+                path.display()
+            )
+        });
+        assert!(
+            got == want,
+            "{} difere da saída do gerador ({} × {} bytes); regrave com PRISM_UPDATE_GOLDEN=1",
+            path.display(),
+            got.len(),
+            want.len()
+        );
+    }
 }
