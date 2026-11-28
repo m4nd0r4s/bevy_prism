@@ -1,38 +1,38 @@
-# Spike H: reflection do módulo composto + mapeamento de erros
+# Spike H: reflection of the composed module + error mapping
 
 Bevy 0.20.1 · wesl 0.6.0 · naga 30.0.2 · Apple M4 Pro / Metal · 2026-11-24
 
-## Perguntas
+## Questions
 
-1. Dá para obter reflection do naga **depois** da composição WESL (imports resolvidos)? Isso inclui bindings, entry points com `@workgroup_size`, `override`s e layouts de structs. O módulo composto do Bevy é acessível a partir do código do usuário?
-2. Num erro de tipo num `.wesl` que importa um módulo gerado, o que o Bevy reporta e se aponta para o arquivo e a linha originais. O wesl 0.6 tem source maps? Como o Prism pode mapear os erros?
-3. Dá para detectar um mismatch Rust↔shader, como `Vec3` de 12 bytes contra o stride 16 de `array<vec3<f32>>`?
+1. Can we get naga reflection **after** WESL composition (imports resolved)? That includes bindings, entry points with `@workgroup_size`, `override`s, and struct layouts. Is Bevy's composed module accessible from user code?
+2. For a type error in a `.wesl` that imports a generated module, what does Bevy report, and does it point to the original file and line? Does wesl 0.6 have source maps? How can Prism map the errors?
+3. Can we detect a Rust↔shader mismatch, such as a 12-byte `Vec3` against the 16-byte stride of `array<vec3<f32>>`?
 
-## O que foi feito
+## What was done
 
-- `spikes/spike_h_reflection/src/main.rs` tem 4 partes:
-  1. Compõe `assets/shaders/h_user.wesl` com o **próprio resolver do Bevy** (`bevy::shader::ShaderResolver`, público) e as **mesmas** `wesl::CompileOptions` do `ShaderCache::get`. Os módulos gerados `game::boids` e `game::bindings` (iguais aos do spike A) são registrados como `Shader::from_wesl(.., "embedded://game/*.wesl")`. Depois passa por `naga::front::wgsl::parse_str`, `Validator::validate` e `proc::Layouter`, e imprime a tabela de reflection.
-  2. Compara strides do naga com `size_of` do Rust.
-  3. Compõe 4 shaders quebrados e mostra o erro do naga sobre o WGSL composto e o remapeamento do Prism para o `.wesl` original.
-  4. Roda os mesmos shaders quebrados, mais um com módulo inexistente, num `PipelineCache` real do Bevy e imprime o `CachedPipelineState::Err(ShaderCacheError)`.
-- Shaders em `assets/shaders/`: `h_user.wesl`, `h_broken_type.wesl`, `h_broken_ident.wesl`, `h_broken_import.wesl`, `h_broken_syntax.wesl` e `h_broken_module.wesl`.
-- Para rodar, a partir de `spikes/`: `cargo run -p spike_h_reflection`. Dependências diretas: `wesl = 0.6.0 (naga-ext)` e `naga = 30.0.2 (wgsl-in)`. São as mesmas que o Bevy já compila, então não houve rebuild.
+- `spikes/spike_h_reflection/src/main.rs` has 4 parts:
+  1. Composes `assets/shaders/h_user.wesl` with **Bevy's own resolver** (`bevy::shader::ShaderResolver`, public) and the **same** `wesl::CompileOptions` as `ShaderCache::get`. The generated modules `game::boids` and `game::bindings` (same as spike A's) are registered as `Shader::from_wesl(.., "embedded://game/*.wesl")`. It then goes through `naga::front::wgsl::parse_str`, `Validator::validate`, and `proc::Layouter`, and prints the reflection table.
+  2. Compares naga strides with Rust's `size_of`.
+  3. Composes 4 broken shaders and shows naga's error on the composed WGSL and Prism's remapping to the original `.wesl`.
+  4. Runs the same broken shaders, plus one with a nonexistent module, through a real Bevy `PipelineCache` and prints the `CachedPipelineState::Err(ShaderCacheError)`.
+- Shaders in `assets/shaders/`: `h_user.wesl`, `h_broken_type.wesl`, `h_broken_ident.wesl`, `h_broken_import.wesl`, `h_broken_syntax.wesl`, and `h_broken_module.wesl`.
+- To run, from `spikes/`: `cargo run -p spike_h_reflection`. Direct dependencies: `wesl = 0.6.0 (naga-ext)` and `naga = 30.0.2 (wgsl-in)`. These are the same ones Bevy already compiles, so there was no rebuild.
 
-## Resultados
+## Results
 
-### Q1: reflection do módulo composto ✅ viável (compondo nós mesmos com o resolver do Bevy)
+### Q1: reflection of the composed module ✅ viable (composing it ourselves with Bevy's resolver)
 
-**O Bevy não expõe o módulo composto.** Em `ShaderCache::get` (`bevy_shader-0.20.1/src/shader_cache.rs:289-330`), o resultado de `wesl::compile` vira `String` (`ShaderCacheSource::Wgsl`) e vai direto para `load_module`. Esse por sua vez chama `create_shader_module` (`bevy_render-0.20.1/src/render_resource/pipeline_cache.rs:133-181`) e guarda só o `WgpuShaderModule`. Não há `naga::Module` nem fonte composta acessível; `ShaderCache` está atrás de um `Mutex` privado no `PipelineCache`.
+**Bevy doesn't expose the composed module.** In `ShaderCache::get` (`bevy_shader-0.20.1/src/shader_cache.rs:289-330`), the result of `wesl::compile` becomes a `String` (`ShaderCacheSource::Wgsl`) and goes straight into `load_module`. That in turn calls `create_shader_module` (`bevy_render-0.20.1/src/render_resource/pipeline_cache.rs:133-181`) and keeps only the `WgpuShaderModule`. There is no accessible `naga::Module` or composed source; `ShaderCache` sits behind a private `Mutex` in `PipelineCache`.
 
-**Mas tudo o que é preciso para reproduzir a composição é público:**
+**But everything needed to reproduce the composition is public:**
 - `bevy::shader::ShaderResolver::new(&HashMap<ModulePath, AssetId<Shader>>, &HashMap<AssetId<Shader>, Shader>, constants_src)`;
 - `Shader.import_path`;
-- as opções `{imports: true, condcomp: true, visibility: false, ..Default}`;
-- a fonte do `constants`, que é só `const NAME = value;\n` por `ShaderDefVal::Int/UInt` (`shader_cache.rs:249-281`).
+- the options `{imports: true, condcomp: true, visibility: false, ..Default}`;
+- the `constants` source, which is just `const NAME = value;\n` per `ShaderDefVal::Int/UInt` (`shader_cache.rs:249-281`).
 
-A única função privada é `wesl_module_path`, com 15 linhas, e foi replicada. Com os mesmos `shader_defs`, o WGSL que o Prism compõe é **byte a byte o que o Bevy envia ao wgpu**. Isso se confirma comparando as mensagens de erro da Parte 3 com as da Parte 4: mesmas linhas e colunas (`wgsl:9:5`, `wgsl:5:41`).
+The only private function is `wesl_module_path`, 15 lines long, and it was replicated. With the same `shader_defs`, the WGSL Prism composes is **byte for byte what Bevy sends to wgpu**. This is confirmed by comparing the error messages of Part 3 with those of Part 4: same lines and columns (`wgsl:9:5`, `wgsl:5:41`).
 
-Saída (resumo):
+Output (summary):
 
 ```
 naga validation: OK
@@ -51,29 +51,29 @@ structs (naga Layouter):
   struct Local size=48 align=16       +0 a f32 | +16 b vec3<f32> | +32 c vec2<f32>
   struct game_bindings_Params size=16 align=4
   struct game_boids_Boid size=32 align=16   +0 position | +16 velocity | +28 flags
-sourcemap (mangled -> origem):
+sourcemap (mangled -> origin):
   game_bindings_boids -> game::bindings::boids (Some("embedded://game/bindings.wesl"))
   game_boids_Boid -> game::boids::Boid (Some("embedded://game/boids.wesl"))
 ```
 
-Observações importantes:
-- **`strip: true` (default do Bevy) elimina o que não é alcançável a partir dos entry points.** `override USE_FAST: bool` foi declarado em `h_user.wesl`, mas não é usado, e **não aparece** no módulo composto. O mesmo vale para bindings não usados. A reflection do Prism mostra, portanto, o que o pipeline de fato usa, e isso é o certo para gerar o `BindGroupLayoutDescriptor`. Mas a validação de "binding declarado no Rust e não usado no shader" tem de tratar a ausência como aviso, não como erro.
-- Os nomes vindos de outros módulos chegam **mangled** (`game_bindings_boids`). O sourcemap do wesl (`CompileResult.sourcemap`, `SourceMap::item(mangled)`) devolve `(ModulePath, nome)`, e com isso a reflection mostra `game::bindings::boids`.
-- A reflection depende dos `shader_defs` da variante, por causa de `@if` e `constants::`. O cache tem de ser por `(shader, defs)`, como o próprio `ShaderCache` faz.
+Important observations:
+- **`strip: true` (Bevy's default) removes whatever isn't reachable from the entry points.** `override USE_FAST: bool` was declared in `h_user.wesl`, but it's unused and **doesn't appear** in the composed module. The same goes for unused bindings. Prism's reflection therefore shows what the pipeline actually uses, which is the right thing for generating the `BindGroupLayoutDescriptor`. But the "binding declared in Rust and not used in the shader" validation has to treat absence as a warning, not an error.
+- Names coming from other modules arrive **mangled** (`game_bindings_boids`). wesl's sourcemap (`CompileResult.sourcemap`, `SourceMap::item(mangled)`) returns `(ModulePath, name)`, and with that the reflection shows `game::bindings::boids`.
+- The reflection depends on the variant's `shader_defs`, because of `@if` and `constants::`. The cache has to be keyed by `(shader, defs)`, as `ShaderCache` itself does.
 
-### Q2: mapeamento de erros ⚠️ viável com mapeamento próprio do Prism
+### Q2: error mapping ⚠️ viable with Prism's own mapping
 
-O que o Bevy reporta depende da fase do erro:
+What Bevy reports depends on the phase of the error:
 
-| Erro | Fase | `ShaderCacheError` | Aponta para o `.wesl` original? |
+| Error | Phase | `ShaderCacheError` | Points to the original `.wesl`? |
 |---|---|---|---|
-| sintaxe (`h_broken_syntax.wesl`) | parser WESL | `ProcessShaderError` | ✅ `--> shaders/h_broken_syntax.wesl:8:5` |
-| item inexistente (`import game::boids::{Bpid}`) | resolução WESL | `ProcessShaderError` | ⚠️ `module 'game::boids' has no declaration 'Bpid'`, `note: in unknown module`, sem linha |
-| tipo (`b.flags = MAGIC;` f32→u32) | naga, dentro do wgpu | `CreateShaderModule` | ❌ `Shader '' parsing error ... ┌─ wgsl:9:5` com `game_boids_MAGIC` |
-| identificador inexistente | naga | `CreateShaderModule` | ❌ `┌─ wgsl:5:41` (o WESL do Bevy não valida nomes; `validate` exige a feature `eval`) |
-| módulo inexistente (`import game::nope::Thing`) | resolver | `ShaderImportNotYetAvailable` | ⚠️ só um `WARN ... unresolved import`, e o pipeline **fica pendente para sempre** (estado após 250 frames: `Err(ShaderImportNotYetAvailable)`) |
+| syntax (`h_broken_syntax.wesl`) | WESL parser | `ProcessShaderError` | ✅ `--> shaders/h_broken_syntax.wesl:8:5` |
+| nonexistent item (`import game::boids::{Bpid}`) | WESL resolution | `ProcessShaderError` | ⚠️ `module 'game::boids' has no declaration 'Bpid'`, `note: in unknown module`, no line |
+| type (`b.flags = MAGIC;` f32→u32) | naga, inside wgpu | `CreateShaderModule` | ❌ `Shader '' parsing error ... ┌─ wgsl:9:5` with `game_boids_MAGIC` |
+| nonexistent identifier | naga | `CreateShaderModule` | ❌ `┌─ wgsl:5:41` (Bevy's WESL doesn't validate names; `validate` requires the `eval` feature) |
+| nonexistent module (`import game::nope::Thing`) | resolver | `ShaderImportNotYetAvailable` | ⚠️ only a `WARN ... unresolved import`, and the pipeline **stays pending forever** (state after 250 frames: `Err(ShaderImportNotYetAvailable)`) |
 
-Saída real do Bevy para o erro de tipo (`error!` em `pipeline_cache.rs:930-932`):
+Bevy's real output for the type error (`error!` at `pipeline_cache.rs:930-932`):
 ```
 failed to create shader module: Validation Error
   In Device::create_shader_module
@@ -81,47 +81,47 @@ Shader '' parsing error: automatic conversions cannot convert elements of `f32` 
   ┌─ wgsl:9:5
 9 │     b.flags = game_boids_MAGIC;
 ```
-A linha 9 é do WGSL **composto**. No arquivo original é a linha 11. O label do módulo é `None` (`pipeline_cache.rs:147-150`), por isso aparece `Shader ''`.
+Line 9 is from the **composed** WGSL. In the original file it's line 11. The module label is `None` (`pipeline_cache.rs:147-150`), which is why `Shader ''` shows up.
 
-**Source maps do wesl 0.6:** existem, mas só ao nível de **declaração**. O `BasicSourceMap` guarda `nome mangled → SourceMapEntry { path, name, span: Option<Span> }` e a fonte de cada módulo. O `span` é sempre `None` (`wesl-0.6.0/src/sourcemap.rs:33-37, 186-198`). O WGSL de saída é **re-impresso** a partir da AST (`CompileResult: Display`), então não há correspondência de offsets. O sourcemap é usado pelo próprio wesl para os seus erros (`Diagnostic::with_sourcemap`, `error.rs:304`), mas os erros do naga acontecem depois, no wgpu, e não passam por ele.
+**wesl 0.6 source maps:** they exist, but only at the **declaration** level. `BasicSourceMap` stores `mangled name → SourceMapEntry { path, name, span: Option<Span> }` and each module's source. The `span` is always `None` (`wesl-0.6.0/src/sourcemap.rs:33-37, 186-198`). The output WGSL is **re-printed** from the AST (`CompileResult: Display`), so there is no offset correspondence. The sourcemap is used by wesl itself for its own errors (`Diagnostic::with_sourcemap`, `error.rs:304`), but naga's errors happen later, inside wgpu, and don't go through it.
 
-**Mapeamento do Prism (implementado em `prism_map`, funcionando):**
-1. Pega o span do naga no WGSL composto (`ParseError::labels()` / `location()`; para erros de validação, `WithSpan::spans()`).
-2. Faz parse do WGSL composto com `wesl::syntax::TranslationUnit`. Os nós `GlobalDeclarationNode` são `Spanned`, então dá para achar a declaração global que contém o span.
-3. Consulta `sourcemap.item(nome)` para obter `(módulo, nome original)`. Se não houver entrada, a declaração é do módulo principal, que não é mangled.
-4. Faz parse da fonte original (`sourcemap.source(módulo)`), acha a mesma declaração e, dentro dela, a linha cujo texto tokenizado, com nomes desmangled pelo sourcemap e sem comentários, é igual ao da linha composta. A coluna é ajustada pela indentação.
+**Prism's mapping (implemented in `prism_map`, working):**
+1. Take naga's span in the composed WGSL (`ParseError::labels()` / `location()`; for validation errors, `WithSpan::spans()`).
+2. Parse the composed WGSL with `wesl::syntax::TranslationUnit`. The `GlobalDeclarationNode` nodes are `Spanned`, so you can find the global declaration that contains the span.
+3. Query `sourcemap.item(name)` to get `(module, original name)`. If there's no entry, the declaration is from the main module, which isn't mangled.
+4. Parse the original source (`sourcemap.source(module)`), find the same declaration and, inside it, the line whose tokenized text, with names demangled via the sourcemap and comments removed, equals the composed line. The column is adjusted for indentation.
 
-Resultado:
+Result:
 ```
 naga location in COMPOSED source: line 9 col 5
-PRISM MAPPED -> shaders/h_broken_type.wesl:11:5 (decl `main` em `package::shaders::h_broken_type`; linha: `b.flags = MAGIC; ...`)
+PRISM MAPPED -> shaders/h_broken_type.wesl:11:5 (decl `main` in `package::shaders::h_broken_type`; line: `b.flags = MAGIC; ...`)
 naga location in COMPOSED source: line 5 col 41
 PRISM MAPPED -> shaders/h_broken_ident.wesl:9:41 (decl `main` ...)
 ```
-Os dois casos foram mapeados para a linha e coluna corretas do arquivo original. É uma heurística: falha se a linha original for re-formatada pelo printer, por exemplo uma expressão quebrada em várias linhas ou `@if` dentro da função. Nesse caso cai no nível de declaração (`arquivo:linha_da_decl`), o que já é muito melhor que `wgsl:9`.
+Both cases were mapped to the correct line and column of the original file. It's a heuristic: it fails if the original line is re-formatted by the printer, for example an expression split across several lines or an `@if` inside the function. In that case it falls back to the declaration level (`file:decl_line`), which is already much better than `wgsl:9`.
 
-Como o Prism obtém o erro: `PipelineCache::get_compute_pipeline_state(id)` / `get_render_pipeline_state(id)` devolvem `&CachedPipelineState::Err(ShaderCacheError)` (público). O texto bruto do erro vem daí. Em seguida, o Prism recompõe com o próprio compositor, valida com o naga e mapeia. Ou então valida **antes** de entregar ao Bevy, o que é melhor porque evita o `error!` do Bevy com linhas erradas.
+How Prism gets the error: `PipelineCache::get_compute_pipeline_state(id)` / `get_render_pipeline_state(id)` return `&CachedPipelineState::Err(ShaderCacheError)` (public). The raw error text comes from there. Then Prism recomposes with its own composer, validates with naga, and maps. Or else it validates **before** handing off to Bevy, which is better because it avoids Bevy's `error!` with wrong lines.
 
-### Q3: mismatch Rust↔shader ✅ viável
+### Q3: Rust↔shader mismatch ✅ viable
 
 ```
 MISMATCH: binding `positions`: shader `array<vec3<f32>>` stride=16 (elem size 12, align 16) vs Rust GpuBuffer<Vec3> size_of=12
 MISMATCH: binding `locals`: shader `array<Local>` stride=48 (elem size 48, align 16) vs Rust GpuBuffer<RustLocal{f32,[f32;3],[f32;2]}> size_of=24
 ```
-O stride vem de `TypeInner::Array { stride, .. }`, e o tamanho e o alinhamento de `naga::proc::Layouter` (`layouter.update(module.to_ctx())`, `layouter[ty].size/.alignment`). Os offsets dos membros vêm de `StructMember::offset`. Isso cobre o erro de exemplo da §5.5 (12 contra 16 bytes por elemento).
+The stride comes from `TypeInner::Array { stride, .. }`, and the size and alignment from `naga::proc::Layouter` (`layouter.update(module.to_ctx())`, `layouter[ty].size/.alignment`). Member offsets come from `StructMember::offset`. This covers §5.5's example error (12 vs 16 bytes per element).
 
-## Implicações para a proposta
+## Implications for the proposal
 
-- **§5.2 (Reflection):** o `ShaderReflection` tem de vir de uma **composição própria** do Prism. O Bevy não expõe o módulo composto. Essa composição usa `bevy::shader::ShaderResolver` sobre um espelho de `Assets<Shader>` (o Prism observa `AssetEvent<Shader>`) e as mesmas `CompileOptions`, e produz o mesmo WGSL que o Bevy. O cache é por `(shader, shader_defs)`. Documentar que `strip` remove itens não usados: overrides e bindings não alcançáveis não aparecem. Os nomes de outros módulos são desmangled pelo sourcemap.
-- **§5.5 (Erros):** resolver o ⚠️. O wesl 0.6 **não** tem source map de posições, só de declarações. Erros de sintaxe e de resolução já apontam para o arquivo original via wesl. Erros de tipo e de nome, que vêm do naga, apontam para o WGSL composto. O Prism precisa do **próprio mapeamento** (declaração via sourcemap mais alinhamento de linha), e isso está demonstrado aqui. Recomendação: o Prism valida com o naga *antes* do Bevy (no `prism_shader`), emite o `ShaderError` mapeado e, se possível, não entrega ao `PipelineCache` uma variante que se sabe quebrada, para manter o pipeline anterior ativo.
-- Novo ponto para a §5.5: **import de módulo inexistente não falha**. O pipeline fica em `ShaderImportNotYetAvailable` para sempre, com um `WARN`. O Prism deve detectá-lo (o próprio compositor devolve `ResolveError::ModuleNotFound`) e reportá-lo como erro quando o módulo não for um que o Prism ainda vai gerar.
-- **§5.1/§5.5 (validação Rust↔shader):** viável só com a reflection do naga (stride, tamanho, alinhamento, offsets). Não é preciso nenhum parser próprio.
+- **§5.2 (Reflection):** `ShaderReflection` has to come from Prism's **own composition**. Bevy doesn't expose the composed module. That composition uses `bevy::shader::ShaderResolver` over a mirror of `Assets<Shader>` (Prism watches `AssetEvent<Shader>`) and the same `CompileOptions`, and produces the same WGSL as Bevy. The cache is keyed by `(shader, shader_defs)`. Document that `strip` removes unused items: unreachable overrides and bindings don't appear. Names from other modules are demangled via the sourcemap.
+- **§5.5 (Errors):** resolve the ⚠️. wesl 0.6 does **not** have a position source map, only a declaration one. Syntax and resolution errors already point to the original file via wesl. Type and name errors, which come from naga, point to the composed WGSL. Prism needs its **own mapping** (declaration via the sourcemap plus line alignment), and that is demonstrated here. Recommendation: Prism validates with naga *before* Bevy (in `prism_shader`), emits the mapped `ShaderError` and, if possible, doesn't hand the `PipelineCache` a variant known to be broken, so the previous pipeline stays active.
+- New point for §5.5: **importing a nonexistent module doesn't fail**. The pipeline stays in `ShaderImportNotYetAvailable` forever, with a `WARN`. Prism should detect it (its own composer returns `ResolveError::ModuleNotFound`) and report it as an error when the module isn't one Prism is still going to generate.
+- **§5.1/§5.5 (Rust↔shader validation):** viable with naga's reflection alone (stride, size, alignment, offsets). No custom parser is needed.
 
-## Notas de API para a implementação real
+## API notes for the real implementation
 
-- Composição: `wesl::compile(&ModulePath, &CompileOptions, &impl wesl::Resolver) -> Result<CompileResult, wesl::Error>`. O `CompileResult` tem `syntax`, `modules`, `sourcemap: Option<BasicSourceMap>` e `used_items`. `to_string()` gera o WGSL.
-- Erros do wesl: `e.diagnostic()` → `Diagnostic { detail: Detail { module_path, display_name, declaration, span } }`, e `render_plain()` dá o texto que o Bevy loga.
-- naga 30: `naga::front::wgsl::parse_str`, `ParseError::{labels(), location(src), emit_to_string_with_path}`, `naga::valid::Validator::new(ValidationFlags::all(), Capabilities::all())`, `naga::proc::Layouter`, `naga::common::wgsl::TypeContext` (para `module.types.type_to_string(h)`), `GlobalVariable { binding: Option<ResourceBinding>, space: AddressSpace::Storage { access } | Uniform | Handle }`, `EntryPoint { workgroup_size, workgroup_size_overrides }`, `module.overrides`.
-- Use `Capabilities` iguais às do device (`RenderDevice::features()`), e não `all()`, para que a validação do Prism rejeite o que o device rejeita.
-- O Bevy só cria o módulo com `create_shader_module` (unchecked) quando `ValidateShader::Disabled`. Mesmo assim o naga do wgpu faz parse e validação, por isso os erros aparecem.
-- Mapeamento de nomes: `ManglerKind::Escape`. O sourcemap resolve os dois sentidos; não é preciso reimplementar o mangler.
+- Composition: `wesl::compile(&ModulePath, &CompileOptions, &impl wesl::Resolver) -> Result<CompileResult, wesl::Error>`. `CompileResult` has `syntax`, `modules`, `sourcemap: Option<BasicSourceMap>`, and `used_items`. `to_string()` produces the WGSL.
+- wesl errors: `e.diagnostic()` → `Diagnostic { detail: Detail { module_path, display_name, declaration, span } }`, and `render_plain()` gives the text Bevy logs.
+- naga 30: `naga::front::wgsl::parse_str`, `ParseError::{labels(), location(src), emit_to_string_with_path}`, `naga::valid::Validator::new(ValidationFlags::all(), Capabilities::all())`, `naga::proc::Layouter`, `naga::common::wgsl::TypeContext` (for `module.types.type_to_string(h)`), `GlobalVariable { binding: Option<ResourceBinding>, space: AddressSpace::Storage { access } | Uniform | Handle }`, `EntryPoint { workgroup_size, workgroup_size_overrides }`, `module.overrides`.
+- Use `Capabilities` matching the device's (`RenderDevice::features()`), not `all()`, so that Prism's validation rejects what the device rejects.
+- Bevy only creates the module with `create_shader_module` (unchecked) when `ValidateShader::Disabled`. Even so, wgpu's naga parses and validates, which is why the errors show up.
+- Name mapping: `ManglerKind::Escape`. The sourcemap resolves both directions; there's no need to reimplement the mangler.

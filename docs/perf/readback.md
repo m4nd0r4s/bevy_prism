@@ -1,28 +1,28 @@
-# Custo do readback: 1M `u32` por frame (bead RBPERF)
+# Readback cost: 1M `u32` per frame (bead RBPERF)
 
-**Medido em:** 2026-11-24, Apple M4 Pro (14 núcleos, 48 GB), macOS 15.7.7, Metal, Bevy 0.20.1, perfil `release`. A máquina **não estava ociosa**: havia outras sessões de desenvolvimento rodando, o que explica os valores atípicos marcados abaixo.
+**Measured on:** 2026-11-24, Apple M4 Pro (14 cores, 48 GB), macOS 15.7.7, Metal, Bevy 0.20.1, `release` profile. The machine **was not idle**: other development sessions were running, which explains the outliers marked below.
 
-## Método
+## Method
 
-Exemplo [`readback_bench.rs`](../../crates/bevy_prism/examples/readback_bench.rs): um kernel escreve `data[i] = tick + i` num `GpuBuffer<u32>` de 1 048 576 elementos (4 MiB) todo frame. Com `PRISM_READBACK=1`, um `CpuMirror<u32>` lê o buffer inteiro de volta todo frame (`Readback` do Bevy: cópia para buffer de staging, `map_async` e cópia para um `Vec` no main world). A verificação confere `data[i] == data[0] + i` numa amostra e imprime `PASS`.
+Example [`readback_bench.rs`](../../crates/bevy_prism/examples/readback_bench.rs): a kernel writes `data[i] = tick + i` into a `GpuBuffer<u32>` of 1,048,576 elements (4 MiB) every frame. With `PRISM_READBACK=1`, a `CpuMirror<u32>` reads the whole buffer back every frame (Bevy's `Readback`: copy to a staging buffer, `map_async` and copy into a `Vec` in the main world). The check verifies `data[i] == data[0] + i` on a sample and prints `PASS`.
 
-As estatísticas (`PrismExamplePlugin`) cobrem o tempo de frame do main world (`Time<Real>`) e ignoram os primeiros 25% dos frames (aquecimento).
+The statistics (`PrismExamplePlugin`) cover the main world's frame time (`Time<Real>`) and ignore the first 25% of frames (warm-up).
 
 ```sh
 cargo build --release -p bevy_prism --examples
 export BEVY_ASSET_ROOT=$PWD/crates/bevy_prism
-# sem janela, sem limite de frames (mede o custo do pipeline; o compositor não interfere)
+# windowless, no frame cap (measures the pipeline cost; the compositor does not interfere)
 PRISM_HEADLESS=1 PRISM_READBACK=0 PRISM_EXIT_AFTER=6000 target/release/examples/readback_bench
 PRISM_HEADLESS=1 PRISM_READBACK=1 PRISM_EXIT_AFTER=6000 target/release/examples/readback_bench
-# com janela, vsync desligado
+# with a window, vsync off
 PRISM_NO_VSYNC=1 PRISM_READBACK=1 PRISM_EXIT_AFTER=2000 target/release/examples/readback_bench
 ```
 
-## Resultados
+## Results
 
-### Sem janela (`PRISM_HEADLESS=1`), 6000 frames, 6 rodadas intercaladas
+### Windowless (`PRISM_HEADLESS=1`), 6000 frames, 6 interleaved runs
 
-| Rodada | Sem readback: média / p50 / p95 (ms) | Com readback: média / p50 / p95 (ms) |
+| Run | No readback: mean / p50 / p95 (ms) | With readback: mean / p50 / p95 (ms) |
 |---|---|---|
 | 1 | 1.03 / 1.02 / 1.20 | 1.39 / 1.38 / 1.64 |
 | 2 | 1.08 / 1.09 / 1.23 | 1.40 / 1.41 / 1.59 |
@@ -31,48 +31,48 @@ PRISM_NO_VSYNC=1 PRISM_READBACK=1 PRISM_EXIT_AFTER=2000 target/release/examples/
 | 5 | 1.15 / 1.10 / 1.30 | 1.38 / 1.38 / 1.57 |
 | 6 ⚠️ | 1.34 / 1.24 / 2.04 | 2.50 / 1.92 / 5.18 |
 
-**Mediana das rodadas 1–5:** sem readback 1.08 ms (p95 1.23 ms); com readback 1.40 ms (p95 1.64 ms). Isso dá **≈ 0,3–0,4 ms por frame** para ler 4 MiB, e cerca de +0,4 ms no p95. A rodada 6 coincidiu com carga externa na máquina (as duas variantes pioraram).
+**Median of runs 1–5:** no readback 1.08 ms (p95 1.23 ms); with readback 1.40 ms (p95 1.64 ms). That gives **≈ 0.3–0.4 ms per frame** to read 4 MiB, and about +0.4 ms on the p95. Run 6 coincided with external load on the machine (both variants got worse).
 
-Em todas as rodadas com readback, `data[0]` no último frame foi `frames − 3`: os dados chegam **3 frames** depois do dispatch (o `ReadbackLatency` estima 2 com pipelined rendering).
+In every run with readback, `data[0]` on the last frame was `frames − 3`: the data arrives **3 frames** after the dispatch (`ReadbackLatency` estimates 2 with pipelined rendering).
 
-### Com janela, vsync desligado (`PRISM_NO_VSYNC=1`), 2000 frames, 3 rodadas
+### With a window, vsync off (`PRISM_NO_VSYNC=1`), 2000 frames, 3 runs
 
-| Rodada | Sem readback: média / p50 / p95 (ms) | Com readback: média / p50 / p95 (ms) |
+| Run | No readback: mean / p50 / p95 (ms) | With readback: mean / p50 / p95 (ms) |
 |---|---|---|
 | 1 | 7.97 / 5.86 / 17.14 | 6.25 / 4.25 / 14.41 |
 | 2 | 6.25 / 4.20 / 15.09 | 6.61 / 4.74 / 14.60 |
 | 3 | 6.82 / 5.07 / 15.55 | 7.64 / 5.25 / 17.46 |
 
-Com janela, o tempo de frame é dominado pelo ritmo de apresentação do macOS (`AutoNoVsync` não remove o limite do compositor; a distribuição é bimodal, com p95 de cerca de 15 ms nas duas variantes). A diferença do readback fica dentro do ruído. Com vsync ligado (120 Hz), as duas variantes ficam em 8,33 ms.
+With a window, the frame time is dominated by the macOS presentation cadence (`AutoNoVsync` does not remove the compositor's cap; the distribution is bimodal, with a p95 of about 15 ms in both variants). The readback difference is within the noise. With vsync on (120 Hz), both variants sit at 8.33 ms.
 
-## Conclusões
+## Conclusions
 
-- Ler 1M `u32` por frame custa **≈ 0,35 ms/frame** nesta máquina (memória unificada; numa GPU dedicada, a cópia PCIe deve custar mais). Isso cabe no orçamento de 60 fps, mas não é de graça: para dados grandes, prefira reduzir na GPU (contadores, histogramas) e ler só o resultado, como fazem os exemplos `boids` e `game_of_life`.
-- A latência é de 3 frames e deve ser documentada como "2–3 frames". O `CpuMirror::frame_age()` (que vem do `ReadbackLatency`) subestima em 1 frame neste caso. Fica como nota para a Fase 2 (medir a idade real com um tick escrito pela GPU).
-- Repetir numa máquina ociosa e numa GPU dedicada antes de fechar o bead de vez.
+- Reading 1M `u32` per frame costs **≈ 0.35 ms/frame** on this machine (unified memory; on a discrete GPU, the PCIe copy should cost more). That fits in a 60 fps budget, but it is not free: for large data, prefer reducing on the GPU (counters, histograms) and reading only the result, as the `boids` and `game_of_life` examples do.
+- The latency is 3 frames and should be documented as "2–3 frames". `CpuMirror::frame_age()` (which comes from `ReadbackLatency`) underestimates by 1 frame in this case. Left as a note for Phase 2 (measure the real age with a GPU-written tick).
+- Repeat on an idle machine and on a discrete GPU before closing the bead for good.
 
-## Desempenho dos exemplos (mesma máquina, release, 1500 frames)
+## Example performance (same machine, release, 1500 frames)
 
-| Exemplo | vsync (120 Hz): média / p95 | sem vsync: média / p50 / p95 |
+| Example | vsync (120 Hz): mean / p95 | no vsync: mean / p50 / p95 |
 |---|---|---|
-| `game_of_life` (1024², 2 gerações/frame) | 8.33 ms (120 fps) / 8.62 ms | 6.24 / 3.67 / 15.87 ms (160 fps) |
-| `boids` (100k, 4 passos) | 8.35 ms (120 fps) / 8.61 ms | 6.40 / 4.69 / 14.22 ms (156 fps) |
+| `game_of_life` (1024², 2 generations/frame) | 8.33 ms (120 fps) / 8.62 ms | 6.24 / 3.67 / 15.87 ms (160 fps) |
+| `boids` (100k, 4 steps) | 8.35 ms (120 fps) / 8.61 ms | 6.40 / 4.69 / 14.22 ms (156 fps) |
 
-Os dois ficam no limite do display com vsync, bem acima da meta de 60 fps. Sem vsync, valem as mesmas ressalvas do compositor descritas acima.
+Both sit at the display limit with vsync, well above the 60 fps target. Without vsync, the same compositor caveats described above apply.
 
-## Fase 2: readback próprio do Prism vs `Readback` do Bevy (bead RBREC)
+## Phase 2: Prism's own readback vs Bevy's `Readback` (bead RBREC)
 
-**Medido em:** 2026-11-24, mesma máquina, release, `PRISM_HEADLESS=1`, 6000 frames, 11 rodadas intercaladas (sem readback / Prism / Bevy). A máquina estava **muito carregada** (load average ~20, outros builds), então as rodadas com p95 > 2 ms foram descartadas como contaminadas.
+**Measured on:** 2026-11-24, same machine, release, `PRISM_HEADLESS=1`, 6000 frames, 11 interleaved runs (no readback / Prism / Bevy). The machine was **heavily loaded** (load average ~20, other builds), so runs with p95 > 2 ms were discarded as contaminated.
 
 ```sh
-PRISM_HEADLESS=1 PRISM_READBACK=1 PRISM_EXIT_AFTER=6000 target/release/examples/readback_bench                                  # Prism (padrão)
+PRISM_HEADLESS=1 PRISM_READBACK=1 PRISM_EXIT_AFTER=6000 target/release/examples/readback_bench                                  # Prism (default)
 PRISM_HEADLESS=1 PRISM_READBACK=1 PRISM_READBACK_BACKEND=bevy PRISM_EXIT_AFTER=6000 target/release/examples/readback_bench     # Bevy
 ```
 
-| Variante | p50 nas rodadas limpas (ms) | Mediana p50 | Custo do readback |
+| Variant | p50 in the clean runs (ms) | Median p50 | Readback cost |
 |---|---|---|---|
-| sem readback | 1.08, 1.16, 1.14, 1.05, 1.09 | **1.09** | — |
-| Prism (ring próprio) | 1.19, 1.18, 1.24, 1.22, 1.20 | **1.20** | ≈ 0,11 ms/frame |
-| Bevy (`Readback`) | 1.58, 1.65, 1.40, 1.50, 1.54, 1.54 | **1.54** | ≈ 0,45 ms/frame |
+| no readback | 1.08, 1.16, 1.14, 1.05, 1.09 | **1.09** | — |
+| Prism (own ring) | 1.19, 1.18, 1.24, 1.22, 1.20 | **1.20** | ≈ 0.11 ms/frame |
+| Bevy (`Readback`) | 1.58, 1.65, 1.40, 1.50, 1.54, 1.54 | **1.54** | ≈ 0.45 ms/frame |
 
-O caminho do Prism custa cerca de um quarto do caminho do Bevy: reaproveita os stagings e o `Vec` do `CpuMirror`, e faz uma cópia a menos. Também é o único que sobrevive a um recover. Por isso é o padrão. Com o Prism, a idade dos dados no fim do bench passou de `frames − 3` para `frames − 2`. Repetir numa máquina ociosa.
+The Prism path costs about a quarter of the Bevy path: it reuses the stagings and the `CpuMirror`'s `Vec`, and does one fewer copy. It is also the only one that survives a recover. That is why it is the default. With Prism, the data age at the end of the bench went from `frames − 3` to `frames − 2`. Repeat on an idle machine.
