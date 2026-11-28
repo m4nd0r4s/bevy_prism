@@ -13,6 +13,7 @@
 //! | `PRISM_CAPTURE=window` | with `PRISM_EXIT_AFTER`, captures the window instead of the offscreen image (see below) |
 //! | `PRISM_NO_VSYNC=1` | `PresentMode::AutoNoVsync` (for performance measurements) |
 //! | `PRISM_SCALE_FACTOR=f` | fixes the window's scale factor (e.g. `1` = 1 physical pixel per logical pixel on a Retina display; to measure performance independently of the display) |
+//! | `F11` (key) | toggles borderless fullscreen (the example windows are resizable) |
 //! | `PRISM_GPU_TIMINGS=1` | enables the [`PrismTimings`](prism_compute::PrismTimings) and prints the mean GPU time per frame in the output (sum of Prism's nodes; with timings enabled, one compute pass per dispatch) |
 //!
 //! ```no_run
@@ -74,7 +75,7 @@ use bevy::image::TextureFormatPixelInfo;
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
 use bevy::render::view::{DebandDither, Tonemapping};
-use bevy::window::{PresentMode, PrimaryWindow, WindowRef};
+use bevy::window::{MonitorSelection, PresentMode, PrimaryWindow, WindowMode, WindowRef};
 use prism_gpu::TextureFormat;
 
 /// Exit code of a `SKIP` (the same as automake/ctest use for "test skipped").
@@ -377,6 +378,7 @@ impl Plugin for PrismExamplePlugin {
                 ..default()
             })
             .add_systems(Startup, (no_vsync, scale_factor))
+            .add_systems(Update, toggle_fullscreen)
             .add_systems(
                 PreUpdate,
                 (redirect_capture_camera, sync_offscreen_size).chain(),
@@ -722,6 +724,23 @@ fn sync_offscreen_size(
     }
 }
 
+/// `F11` toggles borderless fullscreen on the primary window (the windows are resizable, so the
+/// platform's own button also works; the offscreen capture does not depend on the window size).
+fn toggle_fullscreen(
+    keys: Option<Res<ButtonInput<KeyCode>>>,
+    mut windows: Query<&mut Window, With<PrimaryWindow>>,
+) {
+    if !keys.is_some_and(|k| k.just_pressed(KeyCode::F11)) {
+        return;
+    }
+    for mut w in &mut windows {
+        w.mode = match w.mode {
+            WindowMode::Windowed => WindowMode::BorderlessFullscreen(MonitorSelection::Current),
+            _ => WindowMode::Windowed,
+        };
+    }
+}
+
 fn no_vsync(mut windows: Query<&mut Window, With<PrimaryWindow>>) {
     if std::env::var("PRISM_NO_VSYNC").is_ok_and(|v| v == "1") {
         for mut w in &mut windows {
@@ -896,6 +915,61 @@ impl FrameStats {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// prism-0cz.52: the example windows are resizable and the offscreen image keeps the size the
+    /// example requested, whatever the window's size.
+    #[test]
+    fn offscreen_size_ignores_the_window_size() {
+        let harness = Harness {
+            requested: Some(Vec2::new(1280.0, 720.0)),
+            ..default()
+        };
+        let mut window = Window::default();
+        window.resolution.set_scale_factor_override(Some(2.0));
+        window.resolution.set(1280.0, 720.0);
+        assert_eq!(offscreen_size(&harness, &window), (2560, 1440));
+        // The user resizes (or goes fullscreen): the capture size does not change.
+        window.resolution.set(640.0, 360.0);
+        assert_eq!(offscreen_size(&harness, &window), (2560, 1440));
+        window.resolution.set(1920.0, 1080.0);
+        assert_eq!(offscreen_size(&harness, &window), (2560, 1440));
+    }
+
+    #[test]
+    fn f11_toggles_borderless_fullscreen() {
+        let mut app = App::new();
+        app.init_resource::<ButtonInput<KeyCode>>()
+            .add_systems(Update, toggle_fullscreen);
+        let w = app
+            .world_mut()
+            .spawn((Window::default(), PrimaryWindow))
+            .id();
+        app.update();
+        assert_eq!(
+            app.world().get::<Window>(w).unwrap().mode,
+            WindowMode::Windowed
+        );
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::F11);
+        app.update();
+        assert!(matches!(
+            app.world().get::<Window>(w).unwrap().mode,
+            WindowMode::BorderlessFullscreen(_)
+        ));
+        {
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            keys.clear();
+            keys.release(KeyCode::F11);
+            keys.clear();
+            keys.press(KeyCode::F11);
+        }
+        app.update();
+        assert_eq!(
+            app.world().get::<Window>(w).unwrap().mode,
+            WindowMode::Windowed
+        );
+    }
 
     #[test]
     fn frame_stats_skip_warmup() {

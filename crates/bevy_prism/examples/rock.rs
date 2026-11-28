@@ -102,7 +102,6 @@ fn main() -> AppExit {
                 primary_window: Some(Window {
                     title: "Prism — rock".into(),
                     resolution: (1280, 720).into(),
-                    resizable: false,
                     ..default()
                 }),
                 ..default()

@@ -71,7 +71,6 @@ fn main() -> AppExit {
             primary_window: Some(Window {
                 title: "Prism — water".into(),
                 resolution: (1280, 720).into(),
-                resizable: false,
                 ..default()
             }),
             ..default()
