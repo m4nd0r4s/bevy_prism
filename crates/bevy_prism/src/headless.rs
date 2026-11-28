@@ -1,4 +1,4 @@
-//! GPGPU sem janela (bead E2_HDL, `docs/proposal.md` §7.8): [`PrismHeadlessPlugin`].
+//! Windowless GPGPU (bead E2_HDL, `docs/proposal.md` §7.8): [`PrismHeadlessPlugin`].
 
 use bevy::asset::AssetPlugin;
 use bevy::camera::CameraPlugin;
@@ -9,7 +9,7 @@ use bevy::prelude::*;
 use bevy::render::RenderPlugin;
 use bevy::window::{ExitCondition, WindowPlugin};
 
-/// Render e Prism sem janela, por cima dos `MinimalPlugins`:
+/// Rendering and Prism without a window, on top of `MinimalPlugins`:
 ///
 /// ```no_run
 /// use bevy::prelude::*;
@@ -18,14 +18,15 @@ use bevy::window::{ExitCondition, WindowPlugin};
 /// App::new().add_plugins((MinimalPlugins, PrismHeadlessPlugin)).run();
 /// ```
 ///
-/// Adiciona (só o que ainda falta) `WindowPlugin` sem janela primária e sem sair quando não há
-/// janelas, `AssetPlugin`, `ImagePlugin`, `MeshPlugin`, `CameraPlugin`, `RenderPlugin`, `CorePipelinePlugin` e os plugins do Prism de compute (shader, GPU, compute e `prism_std`).
-/// Não há câmeras nem `Core3d`: os kernels nos estágios globais (`FrameStart`/`FrameEnd`) rodam;
-/// os estágios por view não têm view onde rodar. O readback, o recovery e as
-/// `GpuCapabilities` funcionam como num app com janela.
+/// Adds (only what is still missing) `WindowPlugin` with no primary window and without exiting
+/// when there are no windows, `AssetPlugin`, `ImagePlugin`, `MeshPlugin`, `CameraPlugin`,
+/// `RenderPlugin`, `CorePipelinePlugin` and Prism's compute plugins (shader, GPU, compute and
+/// `prism_std`). There are no cameras and no `Core3d`: kernels in the global stages
+/// (`FrameStart`/`FrameEnd`) run; per-view stages have no view to run in. Readback, recovery and
+/// `GpuCapabilities` work as in an app with a window.
 ///
-/// Sem adapter de GPU, o `RenderPlugin` não cria o render world; a política
-/// `ComputeFallback` decide (padrão: aviso).
+/// Without a GPU adapter, the `RenderPlugin` does not create the render world; the
+/// `ComputeFallback` policy decides (default: warning).
 pub struct PrismHeadlessPlugin;
 
 impl Plugin for PrismHeadlessPlugin {
@@ -44,8 +45,8 @@ impl Plugin for PrismHeadlessPlugin {
         if !app.is_plugin_added::<ImagePlugin>() {
             app.add_plugins(ImagePlugin::default());
         }
-        // O `RenderPlugin` espera `Assets<Mesh>` (malha de fallback criada no `finish`) e o
-        // `ClearColor` do `CameraPlugin` (preparo das views, mesmo sem câmeras).
+        // The `RenderPlugin` expects `Assets<Mesh>` (fallback mesh created in `finish`) and the
+        // `CameraPlugin`'s `ClearColor` (view preparation, even without cameras).
         if !app.is_plugin_added::<MeshPlugin>() {
             app.add_plugins(MeshPlugin);
         }
@@ -55,8 +56,8 @@ impl Plugin for PrismHeadlessPlugin {
         if !app.is_plugin_added::<RenderPlugin>() {
             app.add_plugins(RenderPlugin::default());
         }
-        // Submete os command buffers do `RenderGraph` (`submit_pending_command_buffers`); sem
-        // ele os dispatches dos kernels são gravados mas nunca enviados à GPU.
+        // Submits the `RenderGraph`'s command buffers (`submit_pending_command_buffers`); without
+        // it, kernel dispatches are recorded but never sent to the GPU.
         if !app.is_plugin_added::<CorePipelinePlugin>() {
             app.add_plugins(CorePipelinePlugin);
         }

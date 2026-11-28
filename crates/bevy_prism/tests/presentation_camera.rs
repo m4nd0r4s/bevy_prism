@@ -1,7 +1,7 @@
-//! `presentation_camera_no_shadow_views` (prism-aov.47, `docs/phase-4-design.md` §7 leva 4): no
-//! render world, a câmera de apresentação offscreen dos exemplos não tem views de sombra; só a
-//! câmera da cena tem as cascatas da luz direcional. Vale para as duas apresentações (3D sem a
-//! feature `inspector`, 2D + UI com ela).
+//! `presentation_camera_no_shadow_views` (prism-aov.47, `docs/phase-4-design.md` §7 wave 4): in
+//! the render world, the examples' offscreen presentation camera has no shadow views; only the
+//! scene camera has the directional light's cascades. Holds for both presentations (3D without
+//! the `inspector` feature, 2D + UI with it).
 //!
 //!   cargo test -p bevy_prism --test presentation_camera
 //!   cargo test -p bevy_prism --features inspector --test presentation_camera
@@ -19,7 +19,7 @@ use prism_test::GpuTestContext;
 #[test]
 fn presentation_camera_no_shadow_views() {
     let Some(mut gpu) = GpuTestContext::new() else {
-        println!("SKIP: sem adapter de GPU");
+        println!("SKIP: no GPU adapter");
         return;
     };
     let target = |gpu: &mut GpuTestContext| {
@@ -73,7 +73,7 @@ fn presentation_camera_no_shadow_views() {
             scale_factor: 1.0,
         }),
     );
-    // A apresentação mostra a cena (não é preta).
+    // The presentation shows the scene (it is not black).
     let img = gpu.capture_target(&present_img);
     assert!(img.data.chunks(4).any(|p| p[0] > 0 || p[1] > 0 || p[2] > 0));
 
@@ -86,18 +86,18 @@ fn presentation_camera_no_shadow_views() {
         .collect();
     let of = |e: Entity| views.iter().find(|(m, _)| *m == e).map_or(0, |(_, n)| *n);
     println!(
-        "views de sombra: cena {}, apresentação {}",
+        "shadow views: scene {}, presentation {}",
         of(scene),
         of(present)
     );
     assert_eq!(
         of(scene),
         4,
-        "a câmera da cena tem as 4 cascatas: {views:?}"
+        "the scene camera has the 4 cascades: {views:?}"
     );
     assert_eq!(
         of(present),
         0,
-        "a apresentação não tem views de sombra: {views:?}"
+        "the presentation has no shadow views: {views:?}"
     );
 }

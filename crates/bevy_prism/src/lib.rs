@@ -1,4 +1,4 @@
-//! Umbrella crate do Prism: [`PrismPlugins`] e o [`prelude`] com a API de uso de todas as crates.
+//! Prism's umbrella crate: [`PrismPlugins`] and the [`prelude`] with the user-facing API of every crate.
 //!
 //! ```no_run
 //! use bevy::prelude::*;
@@ -24,7 +24,7 @@
 //!     .run();
 //! ```
 //!
-//! Ver `docs/proposal.md` e `docs/phase-1-design.md` na raiz do repositório.
+//! See `docs/proposal.md` and `docs/phase-1-design.md` at the repository root.
 
 #![warn(missing_docs)]
 
@@ -37,45 +37,46 @@ mod headless;
 
 pub use headless::PrismHeadlessPlugin;
 
-/// Materiais como dados: `.mat.ron`, `DynamicSurfaceMaterial`, save-back (feature `assets`).
+/// Materials as data: `.mat.ron`, `DynamicSurfaceMaterial`, save-back (`assets` feature).
 #[cfg(feature = "assets")]
 pub use prism_asset as asset;
 pub use prism_compute as compute;
-/// Debug nos shaders (`prism_debug`): `bevy_prism::debug` no WESL, inspetores de pixel e de
-/// thread, modos de visualização e detector de NaN/Inf. O que custa GPU só com a feature `debug`.
+/// Shader debugging (`prism_debug`): `bevy_prism::debug` in WESL, pixel and thread inspectors,
+/// view modes and the NaN/Inf detector. Anything that costs GPU time only with the `debug` feature.
 pub use prism_debug as debug;
 pub use prism_gpu as gpu;
-/// Inspector (feature `inspector`): painéis em Feathers, overlay de erros, modelo sem UI.
+/// Inspector (`inspector` feature): Feathers panels, error overlay, UI-less model.
 #[cfg(feature = "inspector")]
 pub use prism_inspector as inspector;
-/// Modelo do inspector sem UI (feature `inspector`): o mesmo caminho da UI, para testes.
+/// UI-less inspector model (`inspector` feature): the same path as the UI, for tests.
 #[cfg(feature = "inspector")]
 pub use prism_inspector_core as inspector_core;
 pub use prism_instances as instances;
-/// Surface materials (`prism_material`): contrato `bevy_prism::surface@1` e templates.
+/// Surface materials (`prism_material`): the `bevy_prism::surface@1` contract and templates.
 pub use prism_material as material;
 pub use prism_shader as shader;
-/// Algoritmos prontos (`prism_std`): scan, reduce, sort, compact, histograma, imagem. O nome
-/// evita confundir com o `std` do Rust: `bevy_prism::std_algos::scan::ExclusiveSum`.
+/// Ready-made algorithms (`prism_std`): scan, reduce, sort, compact, histogram, image. The name
+/// avoids confusion with Rust's `std`: `bevy_prism::std_algos::scan::ExclusiveSum`.
 pub use prism_std as std_algos;
-/// Partículas na GPU (`prism_vfx`, feature `vfx`): `ParticleEffect`, `#[derive(VfxModule)]`.
+/// GPU particles (`prism_vfx`, `vfx` feature): `ParticleEffect`, `#[derive(VfxModule)]`.
 #[cfg(feature = "vfx")]
 pub use prism_vfx as vfx;
 
-/// Os plugins do Prism: [`PrismShaderPlugin`](prism_shader::PrismShaderPlugin),
-/// [`PrismGpuPlugin`](prism_gpu::PrismGpuPlugin) e
+/// Prism's plugins: [`PrismShaderPlugin`](prism_shader::PrismShaderPlugin),
+/// [`PrismGpuPlugin`](prism_gpu::PrismGpuPlugin),
 /// [`PrismComputePlugin`](prism_compute::PrismComputePlugin),
 /// [`PrismInstancesPlugin`](prism_instances::PrismInstancesPlugin),
-/// [`PrismStdPlugin`](prism_std::PrismStdPlugin) e
-/// [`PrismMaterialPlugin`](prism_material::PrismMaterialPlugin); com a feature `vfx` (padrão), o
-/// `PrismVfxPlugin`; com a feature `inspector`, também o `InspectorPlugin` (`F12`). Adicione depois dos `DefaultPlugins`.
+/// [`PrismStdPlugin`](prism_std::PrismStdPlugin) and
+/// [`PrismMaterialPlugin`](prism_material::PrismMaterialPlugin); with the `vfx` feature (default),
+/// `PrismVfxPlugin`; with the `inspector` feature, also `InspectorPlugin` (`F12`). Add them after
+/// `DefaultPlugins`.
 ///
 /// ```no_run
 /// use bevy::prelude::*;
 /// use bevy_prism::prelude::*;
 ///
 /// App::new()
-///     // Opcional: desliga o espelho dos módulos gerados em `target/prism/wesl`.
+///     // Optional: turns off the mirror of generated modules in `target/prism/wesl`.
 ///     .insert_resource(bevy_prism::shader::PrismShaderSettings { mirror_dir: None })
 ///     .add_plugins((DefaultPlugins, PrismPlugins))
 ///     .run();
@@ -93,14 +94,14 @@ impl PluginGroup for PrismPlugins {
             .add(prism_material::PrismMaterialPlugin);
         #[cfg(feature = "vfx")]
         let g = g.add(prism_vfx::PrismVfxPlugin);
-        // Feature `inspector`: painéis (F12), overlay de erros e ciclo de modos (F5).
+        // `inspector` feature: panels (F12), error overlay and view mode cycling (F5).
         #[cfg(feature = "inspector")]
         let g = g.add(prism_inspector::InspectorPlugin);
         g
     }
 }
 
-/// API de uso de todas as crates do Prism.
+/// The user-facing API of every Prism crate.
 pub mod prelude {
     pub use crate::{PrismHeadlessPlugin, PrismPlugins, std_algos};
     #[cfg(feature = "assets")]
@@ -118,9 +119,9 @@ pub mod prelude {
     pub use prism_vfx::prelude::*;
 }
 
-/// Caminhos usados pelo código gerado pelas macros do Prism (`prism_macros`). Não é API pública.
+/// Paths used by the code generated by Prism's macros (`prism_macros`). Not public API.
 ///
-/// Numa crate que depende de `bevy_prism`, o derive usa estes caminhos:
+/// In a crate that depends on `bevy_prism`, the derive uses these paths:
 ///
 /// ```
 /// use bevy_prism::__private::gpu::{GpuLayout, GpuType};

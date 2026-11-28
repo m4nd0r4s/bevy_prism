@@ -1,14 +1,14 @@
-//! Inspetor de thread no boids (prism-sjr.11, `docs/phase-4-design.md` §4.4) e `debug::watch_*`
-//! num kernel (prism-sjr.9). O kernel e o shader são os do exemplo `boids`
-//! (`assets/shaders/boids.wesl`), com 1024 boids. Exige a feature `debug`:
+//! Thread inspector on boids (prism-sjr.11, `docs/phase-4-design.md` §4.4) and `debug::watch_*`
+//! in a kernel (prism-sjr.9). The kernel and shader are those of the `boids` example
+//! (`assets/shaders/boids.wesl`), with 1024 boids. Requires the `debug` feature:
 //!
 //!   cargo test -p bevy_prism --features debug --test thread_inspector_boids
 //!
-//! Escolhida a thread 10 do passo `Simulate`:
-//! - `boids[10]` antes e depois (bindings lidos pelo inspetor) = o mesmo elemento de um readback
-//!   completo do buffer, nos mesmos frames;
-//! - os dois `watch` (vizinhos nas 3×3 células e o vetor para o centro) = o cálculo da mesma
-//!   thread na CPU a partir do estado do frame anterior (≤ 1e-5).
+//! With thread 10 of the `Simulate` pass selected:
+//! - `boids[10]` before and after (bindings read by the inspector) = the same element of a full
+//!   readback of the buffer, on the same frames;
+//! - the two `watch` values (neighbors in the 3×3 cells and the vector to the center) = the same
+//!   thread computed on the CPU from the previous frame's state (≤ 1e-5).
 
 use std::collections::BTreeMap;
 
@@ -53,7 +53,7 @@ struct Boids {
     pass: Pass,
 }
 
-/// Vizinhos de `b` nas 3×3 células da grade 64×64 (células de 16), como o `Simulate`.
+/// Neighbors of `b` in the 3×3 cells of the 64×64 grid (cells of 16), like `Simulate`.
 fn neighbors(all: &[Boid], b: &Boid) -> f32 {
     let cell = |p: Vec2| ((p / 16.0).as_ivec2()).clamp(IVec2::ZERO, IVec2::splat(63));
     let c = cell(b.pos);
@@ -66,7 +66,7 @@ fn neighbors(all: &[Boid], b: &Boid) -> f32 {
 }
 
 fn boid(bytes: Option<&Vec<u8>>) -> Boid {
-    ThreadBinding::read::<Boid>(bytes).expect("elemento do tamanho de um Boid")
+    ThreadBinding::read::<Boid>(bytes).expect("element the size of a Boid")
 }
 
 #[prism_test]
@@ -107,7 +107,7 @@ fn thread_inspector_boids(gpu: &mut GpuTestContext) {
         Dispatch::per_element(&boids),
         DebugWatch::labels(["neighbors", "to_center"]).log(),
     ));
-    // Readback completo e independente do buffer, por frame.
+    // Full, independent readback of the buffer, per frame.
     let full = gpu.spawn(CpuMirror::new(&boids));
     gpu.update_n(10);
     let gid = UVec3::new(10, 0, 0);
@@ -125,7 +125,7 @@ fn thread_inspector_boids(gpu: &mut GpuTestContext) {
             history.entry(m.frame()).or_insert_with(|| v.to_vec());
         }
         let reports = world.resource::<DebugReports>();
-        // Watch de um frame cujo estado anterior está no histórico.
+        // Watch from a frame whose previous state is in the history.
         if report.is_none()
             && let Some(t) = &reports.thread
             && t.watch.len() == 2
@@ -133,7 +133,7 @@ fn thread_inspector_boids(gpu: &mut GpuTestContext) {
         {
             report = Some(t.clone());
         }
-        // Bindings (antes e depois) de frames que o readback completo também tem.
+        // Bindings (before and after) from frames the full readback also has.
         if binding.is_none()
             && let Some(b) = reports.thread_bindings.iter().find(|b| b.name == "boids")
             && b.before.is_some()
@@ -146,11 +146,11 @@ fn thread_inspector_boids(gpu: &mut GpuTestContext) {
             break;
         }
     }
-    let t = report.expect("relatório da thread com os dois watch");
+    let t = report.expect("thread report with both watch values");
     let b = binding.unwrap_or_else(|| {
         let r = gpu.world().resource::<DebugReports>();
         panic!(
-            "bindings da thread: {:?} (histórico {:?})",
+            "thread bindings: {:?} (history {:?})",
             r.thread_bindings
                 .iter()
                 .map(|b| (&b.name, b.frame, b.before.is_some()))
@@ -160,10 +160,10 @@ fn thread_inspector_boids(gpu: &mut GpuTestContext) {
     });
     assert_eq!(t.job, sim);
     assert_eq!(t.gid, gid);
-    assert_eq!(t.hits, 1, "uma invocação é a thread escolhida");
+    assert_eq!(t.hits, 1, "one invocation is the selected thread");
     assert_eq!(b.index, 10);
     assert_eq!(b.element_type, "Boid");
-    // Struct-aware (prism-sjr.29): os campos do `Boid` com os offsets da declaração WGSL.
+    // Struct-aware (prism-sjr.29): the `Boid` fields with the offsets from the WGSL declaration.
     assert_eq!(
         b.fields,
         [
@@ -177,35 +177,35 @@ fn thread_inspector_boids(gpu: &mut GpuTestContext) {
         Vec2::new(f(off), f(off + 4))
     };
     let names: Vec<&str> = t.bindings.iter().map(|b| b.name.as_str()).collect();
-    println!("bindings lidos: {names:?}");
+    println!("bindings read: {names:?}");
     let (before, after) = (boid(b.before.as_ref()), boid(b.after.as_ref()));
     let (bprev, bcur) = (&history[&(b.frame - 1)], &history[&b.frame]);
     println!(
-        "frame {}: boids[10] antes {before:?} / depois {after:?}",
+        "frame {}: boids[10] before {before:?} / after {after:?}",
         b.frame
     );
     assert_eq!(
         (before.pos, before.vel),
         (bprev[10].pos, bprev[10].vel),
-        "antes = readback completo do frame anterior"
+        "before = full readback of the previous frame"
     );
     assert_eq!(
         (after.pos, after.vel),
         (bcur[10].pos, bcur[10].vel),
-        "depois = readback completo do frame"
+        "after = full readback of the frame"
     );
-    assert_ne!(before.pos, after.pos, "o Simulate move o boid");
-    // Lido pelo offset de cada campo = o elemento inteiro.
+    assert_ne!(before.pos, after.pos, "Simulate moves the boid");
+    // Read by each field's offset = the whole element.
     let vel_off = b.fields[1].1 as usize;
     assert_eq!(field(b.after.as_ref(), 0), after.pos);
     assert_eq!(field(b.after.as_ref(), vel_off), after.vel);
     let prev = &history[&(t.frame - 1)];
     println!("frame {}: watch {:?}", t.frame, t.watch);
-    // Os watch batem com a mesma thread calculada na CPU.
+    // The watch values match the same thread computed on the CPU.
     let n = neighbors(prev, &prev[10]);
     let to_center = Vec2::splat(512.0) - prev[10].pos;
     match t.watch[0] {
-        (0, WatchValue::F32(v)) => assert!((v - n).abs() <= 1e-5, "vizinhos {v} vs CPU {n}"),
+        (0, WatchValue::F32(v)) => assert!((v - n).abs() <= 1e-5, "neighbors {v} vs CPU {n}"),
         other => panic!("slot 0: {other:?}"),
     }
     match t.watch[1] {
@@ -215,5 +215,5 @@ fn thread_inspector_boids(gpu: &mut GpuTestContext) {
         ),
         other => panic!("slot 1: {other:?}"),
     }
-    println!("CPU: vizinhos {n}, to_center {to_center}");
+    println!("CPU: neighbors {n}, to_center {to_center}");
 }
