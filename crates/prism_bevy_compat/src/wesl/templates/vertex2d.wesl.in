@@ -1,0 +1,60 @@
+// GERADO pelo Prism (prism_material::material2d) a partir de
+// prism_bevy_compat/src/wesl/templates/vertex2d.wesl.in — não editar.
+// Material 2D: {{MATERIAL_NAME}}. Espelha o vertex do bevy_sprite_render/mesh2d/mesh2d.wesl
+// (0.20.1); com o hook `vertex2d()` do usuário (contrato surface2d@1, docs/fase-5-design.md
+// §4.1), a posição no mundo e o uv vêm dele. Hook: {{HAS_VERTEX_HOOK}}.
+
+import bevy_sprite_render::mesh2d::{
+    functions as mesh_functions,
+    vertex_output::VertexOutput,
+    vertex_input::{Vertex, decompress_vertex},
+};
+{{#VERTEX_HOOK}}
+import bevy_sprite_render::mesh2d::view_bindings::globals;
+import bevy_prism::surface2d::Vertex2dInput;
+{{/VERTEX_HOOK}}
+
+@vertex
+fn vertex(vertex: Vertex) -> VertexOutput {
+    var out: VertexOutput;
+    let v = decompress_vertex(vertex, vertex.instance_index);
+    let world_from_local = mesh_functions::get_world_from_local(vertex.instance_index);
+    var uv = vec2<f32>(0.0);
+@if(VERTEX_UVS)
+    uv = v.uv;
+{{#VERTEX_HOOK}}
+    var vin: Vertex2dInput;
+    vin.local_position = v.position;
+    vin.uv = uv;
+    vin.color = vec4<f32>(1.0);
+@if(VERTEX_COLORS)
+    vin.color = v.color;
+    vin.world_from_local = world_from_local;
+    vin.instance_index = 0u;
+    vin.tag = mesh_functions::get_tag(vertex.instance_index);
+    vin.time = globals.time;
+    let vo = {{USER_MODULE}}::vertex2d(vin);
+    out.world_position = vec4<f32>(vo.world_position, 1.0);
+    uv = vo.uv;
+{{/VERTEX_HOOK}}
+{{^VERTEX_HOOK}}
+    out.world_position = mesh_functions::mesh2d_position_local_to_world(
+        world_from_local,
+        vec4<f32>(v.position, 1.0)
+    );
+{{/VERTEX_HOOK}}
+    out.position = mesh_functions::mesh2d_position_world_to_clip(out.world_position);
+    out.uv = uv;
+
+@if(VERTEX_NORMALS)
+    out.world_normal = mesh_functions::mesh2d_normal_local_to_world(v.normal, vertex.instance_index);
+
+@if(VERTEX_TANGENTS)
+    out.world_tangent = mesh_functions::mesh2d_tangent_local_to_world(world_from_local, v.tangent);
+
+@if(VERTEX_COLORS)
+    out.color = v.color;
+
+    out.instance_index = vertex.instance_index;
+    return out;
+}

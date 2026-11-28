@@ -1,0 +1,58 @@
+// GERADO pelo Prism (prism_material::material2d) a partir de
+// prism_bevy_compat/src/wesl/templates/fragment2d.wesl.in — não editar.
+// Material 2D: {{MATERIAL_NAME}} (contrato surface2d@1, docs/fase-5-design.md §4.1). Monta o
+// Surface2dInput, chama o `surface2d()` do usuário e aplica o alfa (bits 0–1 de
+// `params.flags` do módulo gerado {{GEN_MODULE}}: 0 opaco, 1 máscara, 2 blend), o tonemapping e o
+// sRGB como o bevy_sprite_render/mesh2d/color_material.wesl (0.20.1). Sem luz (C7).
+
+import bevy_sprite_render::mesh2d::{
+    functions as mesh_functions,
+    vertex_output::VertexOutput,
+    view_bindings::{view, globals},
+};
+import bevy_prism::surface2d::Surface2dInput;
+
+@if(TONEMAP_IN_SHADER)
+import bevy_core_pipeline::tonemapping;
+@if(SRGB_OUTPUT)
+import bevy_render::color_operations::linear_to_srgb;
+@if(OKLAB_OUTPUT)
+import bevy_render::color_operations::linear_rgb_to_oklab;
+
+@fragment
+fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
+    var sin: Surface2dInput;
+    sin.world_position = in.world_position.xy;
+    sin.uv = in.uv;
+    sin.color = vec4<f32>(1.0);
+@if(VERTEX_COLORS)
+    sin.color = in.color;
+    sin.frag_coord = in.position;
+    sin.screen_uv = (in.position.xy - view.viewport.xy) / view.viewport.zw;
+    sin.instance_index = 0u;
+    sin.tag = mesh_functions::get_tag(in.instance_index);
+    sin.time = globals.time;
+
+    let s = {{USER_MODULE}}::surface2d(sin);
+    var color = vec4<f32>(s.color + s.emissive, s.alpha);
+
+    let alpha_mode = {{GEN_MODULE}}::params.flags & 3u;
+    if alpha_mode == 0u {
+        color.a = 1.0;
+    }
+@if(MAY_DISCARD)
+    if alpha_mode == 1u {
+        if color.a < {{GEN_MODULE}}::params.alpha_cutoff {
+            discard;
+        }
+        color.a = 1.0;
+    }
+
+@if(TONEMAP_IN_SHADER)
+    color = tonemapping::tone_mapping(color, view.color_grading);
+@if(SRGB_OUTPUT)
+    color = vec4(linear_to_srgb(color.rgb), color.a);
+@if(OKLAB_OUTPUT)
+    color = vec4(linear_rgb_to_oklab(color.rgb), color.a);
+    return color;
+}

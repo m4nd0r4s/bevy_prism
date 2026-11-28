@@ -58,7 +58,7 @@ const FEATURES: &[&str] = &["clearcoat", "anisotropy", "transmission", "subsurfa
 const LIGHT_MODELS: &[&str] = &["Custom", "Toon", "Foliage", "Cloth"];
 
 /// Último identificador de uma expressão de caminho (`Custom`, `ShadingModel::Toon`).
-fn path_tail(e: &Expr) -> Option<String> {
+pub(crate) fn path_tail(e: &Expr) -> Option<String> {
     match e {
         Expr::Path(p) => p.path.segments.last().map(|s| s.ident.to_string()),
         Expr::Paren(p) => path_tail(&p.expr),
@@ -181,7 +181,7 @@ fn parse_material_args(input: &DeriveInput) -> syn::Result<MaterialArgs> {
     Ok(a)
 }
 
-enum FieldKind {
+pub(crate) enum FieldKind {
     Param,
     Instance,
     Texture {
@@ -197,7 +197,7 @@ enum FieldKind {
     Blend,
 }
 
-fn parse_field_kind(f: &syn::Field) -> syn::Result<Option<FieldKind>> {
+pub(crate) fn parse_field_kind(f: &syn::Field) -> syn::Result<Option<FieldKind>> {
     let mut out: Option<FieldKind> = None;
     for attr in &f.attrs {
         let p = attr.path();
@@ -376,17 +376,17 @@ fn storage_format_variant(name: &str) -> Option<&'static str> {
 }
 
 /// `Option<..>`?
-fn is_option(ty: &Type) -> bool {
+pub(crate) fn is_option(ty: &Type) -> bool {
     matches!(ty, Type::Path(p) if p.path.segments.last().is_some_and(|s| s.ident == "Option"))
 }
 
 /// `GpuTexture` (textura escrita por um kernel)?
-fn is_gpu_texture(ty: &Type) -> bool {
+pub(crate) fn is_gpu_texture(ty: &Type) -> bool {
     matches!(ty, Type::Path(p) if p.path.segments.last().is_some_and(|s| s.ident == "GpuTexture"))
 }
 
 /// `GpuBuffer<T>` → `T`.
-fn buffer_elem(ty: &Type) -> Option<&Type> {
+pub(crate) fn buffer_elem(ty: &Type) -> Option<&Type> {
     let Type::Path(p) = ty else { return None };
     let seg = p.path.segments.last()?;
     if seg.ident != "GpuBuffer" {
@@ -402,7 +402,7 @@ fn buffer_elem(ty: &Type) -> Option<&Type> {
 }
 
 /// Literal inteiro sem sufixo (os atributos do `AsBindGroup` do Bevy esperam `1`, não `1u32`).
-fn lit(v: u32) -> proc_macro2::Literal {
+pub(crate) fn lit(v: u32) -> proc_macro2::Literal {
     proc_macro2::Literal::u32_unsuffixed(v)
 }
 

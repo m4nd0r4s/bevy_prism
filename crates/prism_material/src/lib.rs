@@ -18,6 +18,8 @@
 //! - [`globals`]: `MaterialGlobals` (reexport do `prism_gpu`).
 //! - [`post`]: `PostProcessMaterial` (pós-processamento por câmera, Fase 5 §3.2) e o registro
 //!   com [`PostProcessMaterialAppExt::add_post_process_material`](post::PostProcessMaterialAppExt).
+//! - `material2d` e `sprite` (feature `2d`, Fase 5 §4): `SurfaceMaterial2d` (`impl
+//!   Material2d`, contrato `bevy_prism::surface2d@1`) e `SpriteSurface` (`SpriteMaterial<M>`).
 //! - [`PrismMaterialPlugin`]: registra `bevy_prism::surface` e `bevy_prism::compat`.
 //!
 //! Ver `docs/surface-contract.md` e `docs/fase-3-design.md` na raiz do repositório.
@@ -34,11 +36,15 @@ pub mod contract;
 pub mod fields;
 pub mod instance;
 pub mod material;
+#[cfg(feature = "2d")]
+pub mod material2d;
 pub mod plugin;
 pub mod post;
 pub mod record;
 pub mod shading;
 pub mod specialize;
+#[cfg(feature = "2d")]
+pub mod sprite;
 pub mod types;
 
 /// `MaterialGlobals` (`docs/fase-3-design.md` §5.1); mora no `prism_gpu` para os kernels também
@@ -136,6 +142,8 @@ impl Plugin for PrismMaterialPlugin {
                 complexity::measure_complexity.after(prism_shader::ShaderGateSystems),
             );
             plugin::install_gate_validator(app);
+            #[cfg(feature = "2d")]
+            material2d::install(app);
         }
     }
 }
@@ -147,10 +155,14 @@ pub mod prelude {
     pub use crate::material::{
         Blend, Cull, RenderMethod, ShadingModel, SurfaceMaterial, SurfaceMaterialInfo,
     };
+    #[cfg(feature = "2d")]
+    pub use crate::material2d::{SurfaceMaterial2d, SurfaceMaterial2dAppExt};
     pub use crate::plugin::SurfaceMaterialAppExt;
     pub use crate::post::{
         PostCore, PostProcessMaterial, PostProcessMaterialAppExt, PostReads, PostStage, PostWeight,
     };
+    #[cfg(feature = "2d")]
+    pub use crate::sprite::{SpriteSurface, SpriteSurfaceAppExt};
 }
 
 /// Caminhos usados pelo código gerado por `#[derive(SurfaceMaterial)]`. Não é API pública.
@@ -163,13 +175,18 @@ pub mod __private {
     pub use bevy::ecs::query::{Changed, QueryItem};
     pub use bevy::ecs::system::SystemParamItem;
     pub use bevy::image::Image;
-    pub use bevy::reflect::TypePath;
+    pub use bevy::reflect::{Reflect, TypePath};
     pub use prism_bevy_compat::material::{
         AlphaMode, AsBindGroup, AsBindGroupError, BindGroupBuilder, BindGroupLayout,
         BindGroupLayoutEntry, GpuComponentArrayBuffer, Material, MaterialPipeline,
         MaterialPipelineKey, MeshVertexBufferLayoutRef, OpaqueRendererMethod, RenderDevice,
         RenderPipelineDescriptor, ShaderBuffer, ShaderDefVal, ShaderRef,
         SpecializedMeshPipelineError,
+    };
+    #[cfg(feature = "2d")]
+    pub use prism_bevy_compat::material2d::{
+        AlphaMode2d, MATERIAL_2D_BIND_GROUP, Material2d, Material2dKey, Material2dPipeline,
+        MaterialExtension2d,
     };
     pub use prism_bevy_compat::post::{PostDescriptor, PostEffect};
     pub use prism_debug as debug;

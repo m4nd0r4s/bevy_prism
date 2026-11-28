@@ -11,6 +11,8 @@ pub mod error;
 pub mod instance_array;
 pub mod instanced_material;
 pub mod material;
+#[cfg(feature = "2d")]
+pub mod material2d;
 pub mod mesh_render;
 pub mod pipelines;
 pub mod post;

@@ -68,19 +68,43 @@ impl<M: Asset> Default for MaterialConsumers<M> {
 /// Cria, atualiza e remove a entidade consumidora de cada asset de `M` (no `PostUpdate`, antes de
 /// `PrismComputeSystems::Graph`).
 pub(crate) fn sync_material_consumers<M: SurfaceMaterial>(
+    commands: Commands,
+    events: MessageReader<AssetEvent<M>>,
+    assets: Res<Assets<M>>,
+    consumers: ResMut<MaterialConsumers<M>>,
+    current: Query<&GpuConsumer>,
+) {
+    sync_consumers(
+        commands,
+        events,
+        assets,
+        consumers,
+        current,
+        M::NAME,
+        consumer_stage(&M::info()),
+        |m: &M| m.gpu_reads(),
+    );
+}
+
+/// O corpo de [`sync_material_consumers`] para qualquer tipo de material (o 2D usa também):
+/// `name` no rótulo, `stage` do consumidor e `reads` de cada asset.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn sync_consumers<M: Asset>(
     mut commands: Commands,
     mut events: MessageReader<AssetEvent<M>>,
     assets: Res<Assets<M>>,
     mut consumers: ResMut<MaterialConsumers<M>>,
     current: Query<&GpuConsumer>,
+    name: &'static str,
+    stage: GpuStage,
+    reads: impl Fn(&M) -> Vec<prism_graph::GpuResource>,
 ) {
-    let stage = consumer_stage(&M::info());
     for ev in events.read() {
         match *ev {
             AssetEvent::Added { id }
             | AssetEvent::Modified { id }
             | AssetEvent::LoadedWithDependencies { id } => {
-                let reads = assets.get(id).map(|m| m.gpu_reads()).unwrap_or_default();
+                let reads = assets.get(id).map(&reads).unwrap_or_default();
                 let existing = consumers.map.get(&id).copied();
                 if reads.is_empty() {
                     if let Some(e) = existing {
@@ -100,14 +124,14 @@ pub(crate) fn sync_material_consumers<M: SurfaceMaterial>(
                         }
                     }
                     None => {
-                        let label = format!("material:{}#{}", M::NAME, consumers.next);
+                        let label = format!("material:{}#{}", name, consumers.next);
                         consumers.next += 1;
                         let e = commands
                             .spawn((
                                 Name::new(label.clone()),
                                 GpuLabel::new(label.clone()),
                                 MaterialConsumer {
-                                    material: M::NAME,
+                                    material: name,
                                     asset: id.untyped(),
                                     label,
                                 },

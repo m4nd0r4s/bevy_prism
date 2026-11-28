@@ -26,3 +26,8 @@ dev_tools = ["bevy/bevy_dev_tools", "bevy/render_dev_tools"]
 # `bevy_prism`/`prism_material`. Sem ela o loop de luz do light@1 pula as rect lights, como o
 # `StandardMaterial`.
 area_lights = ["bevy/area_light_luts"]
+# 2D (`material2d`, Fase 5 §4): `Material2d`, `MaterialExtension2d`, `SpriteMaterialPlugin` e os
+# templates/módulos WESL que importam `bevy_sprite_render`. Liga o `bevy_sprite` e o
+# `bevy_sprite_render` do Bevy (recompila o `bevy_internal`); ligada pela `2d` do
+# `prism_material`/`bevy_prism`.
+2d = ["bevy/bevy_sprite", "bevy/bevy_sprite_render"]

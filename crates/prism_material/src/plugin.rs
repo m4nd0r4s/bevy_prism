@@ -203,7 +203,7 @@ pub(crate) fn flush_pending_templates(world: &mut World) {
 
 /// O `check_material_lag` já foi instalado (um para todos os tipos de material).
 #[derive(Resource)]
-struct MaterialLagCheckInstalled;
+pub(crate) struct MaterialLagCheckInstalled;
 
 /// Specs dos templates de cada surface material registrado, com o módulo do usuário.
 #[derive(Resource, Default, Debug)]

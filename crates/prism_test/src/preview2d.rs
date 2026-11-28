@@ -121,6 +121,22 @@ impl GpuTestContext {
         image
     }
 
+    /// Como [`Self::render_preview_2d_with`], e roda `probe` com a cena ainda montada (para ler
+    /// o render world, por exemplo os lotes da fase 2D).
+    pub fn render_preview_2d_probe<R>(
+        &mut self,
+        scene: PreviewScene2d,
+        settings: &PreviewSettings2d,
+        spawn: impl FnOnce(&mut World, &PreviewAnchors2d),
+        probe: impl FnOnce(&mut GpuTestContext) -> R,
+    ) -> (Rgba8Image, R) {
+        let target = self.setup_preview_2d(scene, settings, spawn);
+        let image = self.capture_stable(&target, settings.frames);
+        let r = probe(self);
+        self.teardown_preview();
+        (image, r)
+    }
+
     fn setup_preview_2d(
         &mut self,
         scene: PreviewScene2d,

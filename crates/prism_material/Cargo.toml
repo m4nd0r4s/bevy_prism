@@ -26,6 +26,11 @@ debug = ["prism_debug/debug"]
 # liga a feature `area_light_luts` do Bevy pela compat. O caso `rect` do
 # `light_custom_equals_standard` só roda com ela.
 area_lights = ["prism_bevy_compat/area_lights"]
+# 2D (`docs/fase-5-design.md` §4): `SurfaceMaterial2d` (`impl Material2d`), `SpriteSurface`
+# (`SpriteMaterial<M>`) e os módulos `bevy_prism::surface2d`/`bevy_prism::sprite`. Liga o
+# `bevy_sprite_render` do Bevy pela compat (recompila o `bevy_internal`). Os testes 2D pedem
+# também o preview 2D do `prism_test`: `cargo test -p prism_material --features 2d,prism_test/2d`.
+2d = ["prism_bevy_compat/2d"]
 
 [dev-dependencies]
 prism_shader.workspace = true
@@ -40,3 +45,11 @@ required-features = ["debug"]
 [[test]]
 name = "debug_views"
 required-features = ["debug"]
+
+[[test]]
+name = "material2d"
+required-features = ["2d"]
+
+[[test]]
+name = "sprite_surface"
+required-features = ["2d"]

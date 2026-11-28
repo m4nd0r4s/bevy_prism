@@ -270,7 +270,7 @@ impl GeneratedTemplates {
     }
 }
 
-fn check_ident_path(what: &str, path: &str) -> Result<(), CodegenError> {
+pub(crate) fn check_ident_path(what: &str, path: &str) -> Result<(), CodegenError> {
     let ok = path.split("::").count() >= 2
         && path.split("::").all(|p| {
             !p.is_empty()
@@ -286,7 +286,7 @@ fn check_ident_path(what: &str, path: &str) -> Result<(), CodegenError> {
 
 /// Resolve as seções `{{#NOME}}…{{/NOME}}` (mantidas se `on`) e `{{^NOME}}…{{/NOME}}`
 /// (mantidas se `!on`).
-fn sections(src: &str, name: &str, on: bool) -> Result<String, CodegenError> {
+pub(crate) fn sections(src: &str, name: &str, on: bool) -> Result<String, CodegenError> {
     let mut out = String::with_capacity(src.len());
     let mut rest = src;
     let open_pos = format!("{{{{#{name}}}}}");

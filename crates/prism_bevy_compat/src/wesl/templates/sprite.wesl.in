@@ -1,0 +1,40 @@
+// GERADO pelo Prism (prism_material::sprite) a partir de
+// prism_bevy_compat/src/wesl/templates/sprite.wesl.in — não editar.
+// SpriteSurface: {{MATERIAL_NAME}} (docs/fase-5-design.md §4.3). Fragment de um
+// SpriteMaterial<M> (extensão do SpriteMeshMaterial): o vertex é o do sprite do Bevy; aqui o
+// SpriteInput vai para o `sprite()` do usuário, e o tonemapping e o sRGB saem como no
+// bevy_sprite_render/sprite_mesh/sprite_material.wesl (0.20.1). Módulo gerado: {{GEN_MODULE}}.
+
+import bevy_sprite_render::mesh2d::{
+    vertex_output::VertexOutput,
+    view_bindings::{view, globals},
+};
+import bevy_prism::sprite::SpriteInput;
+
+@if(TONEMAP_IN_SHADER)
+import bevy_core_pipeline::tonemapping;
+@if(SRGB_OUTPUT)
+import bevy_render::color_operations::linear_to_srgb;
+@if(OKLAB_OUTPUT)
+import bevy_render::color_operations::linear_rgb_to_oklab;
+
+@fragment
+fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
+    var in: SpriteInput;
+    in.uv = mesh.uv;
+    in.world_position = mesh.world_position.xy;
+    in.frag_coord = mesh.position;
+    in.screen_uv = (mesh.position.xy - view.viewport.xy) / view.viewport.zw;
+    in.instance_index = mesh.instance_index;
+    in.time = globals.time;
+
+    var color = {{USER_MODULE}}::sprite(in);
+
+@if(TONEMAP_IN_SHADER)
+    color = tonemapping::tone_mapping(color, view.color_grading);
+@if(SRGB_OUTPUT)
+    color = vec4(linear_to_srgb(color.rgb), color.a);
+@if(OKLAB_OUTPUT)
+    color = vec4(linear_rgb_to_oklab(color.rgb), color.a);
+    return color;
+}

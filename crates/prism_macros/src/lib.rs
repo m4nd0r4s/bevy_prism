@@ -1,5 +1,5 @@
 //! Macros procedurais do Prism: `GpuType`, `gpu_type`, `Kernel`, `SurfaceMaterial`,
-//! `PostProcessMaterial` e `prism_test`.
+//! `SurfaceMaterial2d`, `SpriteSurface`, `PostProcessMaterial` e `prism_test`.
 //!
 //! Esta crate só faz a ligação entre os pontos de entrada (`#[proc_macro_*]`) e os módulos
 //! de implementação. A documentação de uso está nos reexports de `prism_gpu` e `prism_compute`.
@@ -13,7 +13,9 @@ mod mat_fields;
 mod paths;
 mod post_material;
 mod prism_test;
+mod sprite_surface;
 mod surface_material;
+mod surface_material_2d;
 mod wgsl_names;
 
 /// Deriva `GpuType` para um struct `#[repr(C)]`; ver `prism_gpu::GpuType`.
@@ -60,6 +62,44 @@ pub fn derive_material_globals(input: TokenStream) -> TokenStream {
 )]
 pub fn derive_surface_material(input: TokenStream) -> TokenStream {
     surface_material::derive(input.into()).into()
+}
+
+/// Deriva `SurfaceMaterial2d` (+ `AsBindGroup` e `Material2d`); ver
+/// `prism_material::material2d` (feature `2d`).
+#[proc_macro_derive(
+    SurfaceMaterial2d,
+    attributes(
+        material2d,
+        param,
+        texture,
+        storage,
+        storage_texture,
+        variant,
+        blend,
+        instance
+    )
+)]
+pub fn derive_surface_material_2d(input: TokenStream) -> TokenStream {
+    surface_material_2d::derive(input.into()).into()
+}
+
+/// Deriva `SpriteSurface` (+ `AsBindGroup` e `MaterialExtension2d`); ver
+/// `prism_material::sprite` (feature `2d`).
+#[proc_macro_derive(
+    SpriteSurface,
+    attributes(
+        sprite,
+        param,
+        texture,
+        variant,
+        storage,
+        storage_texture,
+        blend,
+        instance
+    )
+)]
+pub fn derive_sprite_surface(input: TokenStream) -> TokenStream {
+    sprite_surface::derive(input.into()).into()
 }
 
 /// Deriva `PostProcessMaterial` (+ o `PostEffect` do executor de pós); ver
