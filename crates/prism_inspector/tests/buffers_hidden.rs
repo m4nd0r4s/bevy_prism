@@ -1,4 +1,4 @@
-//! prism-0cz.29 (`docs/fase-5-design.md` §5.5): o painel Buffers só lê da GPU com a aba
+//! prism-0cz.29 (`docs/phase-5-design.md` §5.5): o painel Buffers só lê da GPU com a aba
 //! visível. Com o inspector aberto em Materials, nenhuma leitura (`GpuBytesMirror`) por 30
 //! frames; a aba Buffers cria a leitura; voltar para Materials (ou fechar) a remove.
 //!

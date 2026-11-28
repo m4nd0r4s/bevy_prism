@@ -1,7 +1,7 @@
 // GERADO pelo Prism (prism_material::codegen) a partir de
 // prism_bevy_compat/src/wesl/templates/prepass.wesl.in — não editar.
 // Material: {{MATERIAL_NAME}}. Fragment do prepass (depth/normal/motion) e das sombras
-// (docs/fase-3-design.md §3.4): o MESMO surface(), só para alpha (masked) e normal. Também o
+// (docs/phase-3-design.md §3.4): o MESMO surface(), só para alpha (masked) e normal. Também o
 // do caminho instanciado (PRISM_GPU_INSTANCES, v0.3.2).
 // Espelha o bevy_pbr/render/pbr_prepass.wesl (0.20.1).
 

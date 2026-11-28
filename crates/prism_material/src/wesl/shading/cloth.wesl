@@ -1,5 +1,5 @@
 // bevy_prism::shading::cloth — modelo pronto `Cloth` (#[material(model = Cloth)],
-// docs/fase-5-design.md §2.4). Sheen de Charlie (Estevez & Kulla 2017) com a visibilidade de
+// docs/phase-5-design.md §2.4). Sheen de Charlie (Estevez & Kulla 2017) com a visibilidade de
 // Neubelt + Lambert (o Bevy 0.20.1 não tem sheen). `Surface.custom`: rgb = cor do sheen (padrão
 // √base_color), w = rugosidade do sheen (padrão 0,5). Componente 0 = padrão.
 import bevy_prism::surface::Surface;

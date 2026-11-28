@@ -1,4 +1,4 @@
-//! Portão de validação de shaders com rollback (`docs/fase-4-design.md` §3.2, prism-sjr.20).
+//! Portão de validação de shaders com rollback (`docs/phase-4-design.md` §3.2, prism-sjr.20).
 //!
 //! No Bevy 0.20.1 um `Shader` modificado re-enfileira os pipelines dependentes **no mesmo id**;
 //! se a fonte nova não compila, o pipeline vira `Err` e o material some até a próxima mudança

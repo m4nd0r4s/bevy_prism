@@ -1,4 +1,4 @@
-//! Remapeamento de materiais de glTF para materiais Prism (`docs/fase-4-design.md` §2.7,
+//! Remapeamento de materiais de glTF para materiais Prism (`docs/phase-4-design.md` §2.7,
 //! prism-sjr.4).
 //!
 //! ```no_run

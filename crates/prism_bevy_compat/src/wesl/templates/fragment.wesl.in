@@ -1,7 +1,7 @@
 // GERADO pelo Prism (prism_material::codegen) a partir de
 // prism_bevy_compat/src/wesl/templates/fragment.wesl.in — não editar.
 // Material: {{MATERIAL_NAME}}. Fragment do main pass (forward, OIT) e do G-buffer (deferred,
-// com PREPASS_PIPELINE): docs/fase-3-design.md §3.2, §3.4, §3.5. Espelha o
+// com PREPASS_PIPELINE): docs/phase-3-design.md §3.2, §3.4, §3.5. Espelha o
 // bevy_pbr/render/pbr.wesl (0.20.1), trocando pbr_input_from_standard_material pelo surface().
 // Contrato com o módulo gerado {{GEN_MODULE}}: `params.flags: u32` (StandardMaterialFlags) e
 // `params.alpha_cutoff: f32`.

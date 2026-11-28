@@ -1,4 +1,4 @@
-//! Inspector e `model = Custom` (prism-0cz.1, `docs/fase-5-design.md` §7, leva 2): o material
+//! Inspector e `model = Custom` (prism-0cz.1, `docs/phase-5-design.md` §7, leva 2): o material
 //! aparece no modelo do inspector com o modelo de shading, e o inspetor de pixel registra o `lit`
 //! do loop de luz próprio (luz direta nula + ambiente constante: `lit` = ambiente × exposição).
 //!

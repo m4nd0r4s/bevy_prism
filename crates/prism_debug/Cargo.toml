@@ -15,6 +15,6 @@ bytemuck.workspace = true
 
 [features]
 # Liga o binding de debug nos materiais (`@binding(127)`, só fragment) e nos kernels
-# (`@group(3)`), a variante de debug e os sistemas de leitura (`docs/fase-4-design.md` §4.1).
+# (`@group(3)`), a variante de debug e os sistemas de leitura (`docs/phase-4-design.md` §4.1).
 # Sem ela, o módulo WESL `bevy_prism::debug` continua importável e tudo é no-op.
 debug = []

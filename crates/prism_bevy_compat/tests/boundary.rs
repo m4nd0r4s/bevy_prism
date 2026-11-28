@@ -1,4 +1,4 @@
-//! Fronteira de acesso ao Bevy (`docs/fase-1-design.md` §0): só a `prism_bevy_compat` pode
+//! Fronteira de acesso ao Bevy (`docs/phase-1-design.md` §0): só a `prism_bevy_compat` pode
 //! importar módulos internos ou instáveis do Bevy. Este teste varre `crates/*/src/**/*.rs`
 //! das outras crates e falha se encontrar um caminho proibido fora da allowlist.
 
@@ -17,13 +17,13 @@ const FORBIDDEN: &[&str] = &[
     "bevy::render::pipelined_rendering",
     "bevy::core_pipeline::schedule",
     "bevy::shader::ShaderResolver",
-    // Fase 3 (docs/fase-3-design.md §1): internals do pipeline de material.
+    // Fase 3 (docs/phase-3-design.md §1): internals do pipeline de material.
     "bevy::pbr::MaterialPipeline",
     "bevy::pbr::MaterialPipelineKey",
     "bevy::pbr::MeshPipelineKey",
     "bevy::pbr::StandardMaterialFlags",
     "bevy::render::gpu_component_array_buffer",
-    // Fase 4 (docs/fase-4-design.md §1): material apagado, pre-warm, glTF interno, overlay.
+    // Fase 4 (docs/phase-4-design.md §1): material apagado, pre-warm, glTF interno, overlay.
     "bevy::pbr::SpecializedMaterialPipelineCache",
     "bevy::pbr::SpecializedPrepassMaterialPipelineCache",
     "bevy::pbr::SpecializedShadowMaterialPipelineCache",
@@ -41,7 +41,7 @@ const FORBIDDEN: &[&str] = &[
     "bevy::render::camera::DirtySpecializations",
     "bevy::gltf::extensions",
     "bevy::dev_tools::render_debug",
-    // Fase 5 (docs/fase-5-design.md §1): executor de pós-processamento.
+    // Fase 5 (docs/phase-5-design.md §1): executor de pós-processamento.
     "bevy::core_pipeline::FullscreenShader",
     "bevy::core_pipeline::prepass::ViewPrepassTextures",
     "bevy::core_pipeline::tonemapping::tonemapping",
@@ -51,7 +51,7 @@ const FORBIDDEN: &[&str] = &[
     "bevy::render::view::ViewDepthStencilTexture",
     "bevy::render::globals",
     "bevy::post_process::bloom::bloom",
-    // Fase 5 (docs/fase-5-design.md §1): material 2D e sprite (os componentes `Sprite`,
+    // Fase 5 (docs/phase-5-design.md §1): material 2D e sprite (os componentes `Sprite`,
     // `SpriteMaterial`, `Mesh2d`, `MeshMaterial2d` e `Camera2d` continuam livres).
     "bevy::sprite_render::Material2d",
     "bevy::sprite_render::Material2dKey",
@@ -204,7 +204,7 @@ fn detects_forbidden_wesl() {
 }
 
 /// WESL fora da compat (`src/`, `assets/`, `tests/` de cada crate) não importa `bevy_pbr`,
-/// `bevy_core_pipeline` nem `bevy_sprite_render` (`docs/fase-3-design.md` §1, Fase 5 §1).
+/// `bevy_core_pipeline` nem `bevy_sprite_render` (`docs/phase-3-design.md` §1, Fase 5 §1).
 #[test]
 fn no_bevy_pbr_wesl_outside_compat() {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR"))

@@ -1,4 +1,4 @@
-//! `material_quarantine` (prism-0cz.23, `docs/fase-5-design.md` §5.6): um material cujo
+//! `material_quarantine` (prism-0cz.23, `docs/phase-5-design.md` §5.6): um material cujo
 //! `specialize` (hook do usuário) declara um alvo de cor a mais que o fragment não escreve gera um
 //! erro **real** do wgpu na criação do pipeline. O handler do Prism acha o dono pelo label
 //! (`prism_material_<nome>_<pass>`), devolve `Ignore`, as entidades com o material passam para o

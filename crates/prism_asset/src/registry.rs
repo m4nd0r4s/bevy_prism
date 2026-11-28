@@ -1,5 +1,5 @@
 //! [`SurfaceMaterialRegistry`] e [`SurfaceMaterialAssetExt::add_surface_material_asset`]
-//! (`docs/fase-4-design.md` §2.2): a interface apagada por tipo que o inspector, o glTF, o
+//! (`docs/phase-4-design.md` §2.2): a interface apagada por tipo que o inspector, o glTF, o
 //! save-back e o material dinâmico usam igualmente.
 
 use std::any::{Any, TypeId};

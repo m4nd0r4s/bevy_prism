@@ -1,4 +1,4 @@
-//! Quarentena de material (prism-0cz.23, `docs/fase-5-design.md` §5.6).
+//! Quarentena de material (prism-0cz.23, `docs/phase-5-design.md` §5.6).
 //!
 //! Com a quarentena ligada (`prism_gpu::GpuErrorQuarantine`, feature `debug` ou o inspector), um
 //! erro de validação da GPU cujo dono é um pipeline de surface material

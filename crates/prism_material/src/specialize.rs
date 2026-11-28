@@ -1,4 +1,4 @@
-//! `Material::specialize` comum dos surface materials (`docs/fase-3-design.md` §3.6).
+//! `Material::specialize` comum dos surface materials (`docs/phase-3-design.md` §3.6).
 //!
 //! O prepass e as sombras do Bevy usam `PrimitiveState::default()` (sem cull; A3) e chamam o
 //! `specialize` do material; só o `StandardMaterial` põe o `cull_mode` em todos os passes. Um
@@ -165,7 +165,7 @@ pub fn specialize_surface_material(
     prepass_normals(descriptor, layout)
 }
 
-/// Variante de debug (`docs/fase-4-design.md` §4.1, só com a feature `debug` e a variante
+/// Variante de debug (`docs/phase-4-design.md` §4.1, só com a feature `debug` e a variante
 /// ligada): no fragment do main pass e do G-buffer do deferred, os defs `PRISM_DEBUG*` de
 /// [`prism_debug::material_defs`]. O vertex, o prepass e as sombras não mudam (o binding 127 é
 /// só fragment e lá `bevy_prism::debug` é no-op). No modo `Overdraw`, o main pass soma (blend
@@ -233,7 +233,7 @@ pub fn variant_id<K: std::hash::Hash>(key: &K) -> u32 {
 
 /// Label dos pipelines de surface material: `prism_material_<nome>_<pass>` (`main`, `prepass`
 /// (inclui as sombras) ou `deferred`), para o contador de pipelines por prefixo
-/// (`docs/fase-4-design.md` §6.2) e a atribuição de erros de GPU (§4.6).
+/// (`docs/phase-4-design.md` §6.2) e a atribuição de erros de GPU (§4.6).
 pub fn pipeline_label(name: &str, descriptor: &RenderPipelineDescriptor) -> String {
     let vdefs = &descriptor.vertex.shader_defs;
     let pass = if has_def(vdefs, "DEFERRED_PREPASS") {
@@ -365,7 +365,7 @@ pub fn check_stage_limits<M: crate::material::SurfaceMaterial>(
                 &lines,
                 limit,
             ) {
-                // R5 com o binding de debug (`docs/fase-4-design.md` §4.1).
+                // R5 com o binding de debug (`docs/phase-4-design.md` §4.1).
                 let msg = if lines.iter().any(|l| l.contains("feature `debug`")) {
                     format!(
                         "{msg}\n  = help: desligue a feature `debug` ou reduza os `#[storage]` \

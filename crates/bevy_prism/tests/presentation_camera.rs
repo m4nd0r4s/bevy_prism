@@ -1,4 +1,4 @@
-//! `presentation_camera_no_shadow_views` (prism-aov.47, `docs/fase-4-design.md` §7 leva 4): no
+//! `presentation_camera_no_shadow_views` (prism-aov.47, `docs/phase-4-design.md` §7 leva 4): no
 //! render world, a câmera de apresentação offscreen dos exemplos não tem views de sombra; só a
 //! câmera da cena tem as cascatas da luz direcional. Vale para as duas apresentações (3D sem a
 //! feature `inspector`, 2D + UI com ela).

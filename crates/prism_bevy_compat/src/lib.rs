@@ -2,7 +2,7 @@
 //!
 //! Todas as outras crates do Prism acessam o Bevy de baixo nível só através destes módulos.
 //! Ao migrar para uma nova versão do Bevy, esta é a crate a reescrever.
-//! Ver `docs/fase-1-design.md` §1.
+//! Ver `docs/phase-1-design.md` §1.
 
 #[cfg(feature = "dev_tools")]
 pub mod debug_overlay;

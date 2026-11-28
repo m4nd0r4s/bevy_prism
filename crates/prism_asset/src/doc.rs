@@ -1,4 +1,4 @@
-//! Parse de um `.mat.ron` com a posição de cada valor (`docs/fase-4-design.md` §2.1, spike S1).
+//! Parse de um `.mat.ron` com a posição de cada valor (`docs/phase-4-design.md` §2.1, spike S1).
 //!
 //! O documento é um struct anônimo `( chave: valor, .. )`. Lido com `deserialize_struct`, o
 //! `ron 0.12.3` entrega as chaves e os valores como `&RawValue` **emprestados da entrada**: o

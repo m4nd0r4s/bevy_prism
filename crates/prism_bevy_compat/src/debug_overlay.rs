@@ -1,6 +1,6 @@
 //! Overlay de buffers do renderer do `bevy_dev_tools` (`RenderDebugOverlayPlugin`, B14):
 //! profundidade, normais, motion vectors e G-buffer do deferred, por cima dos modos de
-//! visualização do Prism (`docs/fase-4-design.md` §4.5, prism-sjr.31). Só com a feature
+//! visualização do Prism (`docs/phase-4-design.md` §4.5, prism-sjr.31). Só com a feature
 //! `dev_tools` (puxa `bevy_ui`/texto; ligada pela feature `inspector` do `bevy_prism`).
 
 use bevy::core_pipeline::prepass::{

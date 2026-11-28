@@ -1,5 +1,5 @@
 //! `bevy_prism::color` na GPU (kernel `assets/shaders/lib_color.wesl`) contra uma referência
-//! na CPU: erro absoluto ≤ 1e-5 (`docs/fase-3-design.md` §6.3).
+//! na CPU: erro absoluto ≤ 1e-5 (`docs/phase-3-design.md` §6.3).
 //!
 //!   cargo test -p prism_shader --test lib_color
 

@@ -1,10 +1,10 @@
 # Compute avançado: grafo, comandos, sequências, views, instâncias e `prism_std`
 
-Este guia continua o [primeiro kernel](primeiro-kernel.md) e cobre o que a Fase 2 acrescentou: o grafo de dependências da GPU, os jobs imperativos (`GpuCommands`), as sequências com ping-pong, os modos de execução, os kernels por câmera, o desenho instanciado, os algoritmos prontos do `prism_std`, o recovery e os testes de GPU com `prism_test`. Os exemplos citados estão em [`crates/bevy_prism/examples/`](../../crates/bevy_prism/examples/), e a API completa com os desvios fica em [`docs/fase-2-design.md`](../fase-2-design.md).
+Este guia continua o [primeiro kernel](first-kernel.md) e cobre o que a Fase 2 acrescentou: o grafo de dependências da GPU, os jobs imperativos (`GpuCommands`), as sequências com ping-pong, os modos de execução, os kernels por câmera, o desenho instanciado, os algoritmos prontos do `prism_std`, o recovery e os testes de GPU com `prism_test`. Os exemplos citados estão em [`crates/bevy_prism/examples/`](../../crates/bevy_prism/examples/), e a API completa com os desvios fica em [`docs/phase-2-design.md`](../phase-2-design.md).
 
 | `fluid` (ComputeSequence + multigrid) | `particles` (1M, sort + colisão por depth) |
 |---|---|
-| ![fluid](../img/fase-2/fluid.jpg) | ![particles](../img/fase-2/particles.jpg) |
+| ![fluid](../img/phase-2/fluid.jpg) | ![particles](../img/phase-2/particles.jpg) |
 
 > Base: Bevy **0.20.1** e Prism 0.2.0 (Fase 2). Tudo o que aparece aqui vem do `bevy_prism::prelude` (o `prism_std` está em `bevy_prism::std_algos::prelude`).
 
@@ -143,7 +143,7 @@ commands.spawn((
 
 - `GpuInstances::count(&buf, n)` usa uma contagem fixa; `indirect(&buf, &args)` lê o `instance_count` de argumentos de desenho; `indirect_at(&buf, &contador, byte)` lê qualquer `u32`.
 - O `GpuInstances` é um **consumidor** do grafo: os kernels que escrevem o buffer de instâncias e a contagem rodam antes do desenho.
-- O material embutido é Lambert ou `unlit`. Para desenhar as instâncias com um surface material (sombras, prepass, os modelos de luz), use o `InstancedMaterial` ([materiais](materiais.md) §9); é o que o `prism_vfx` faz. `with_shader(..)` troca o shader e mantém o contrato de bindings (tabela no rustdoc do `prism_instances`). `InstanceBlend::{Opaque, Alpha, Additive}` controla a mistura: com `Alpha`/`Additive`, a profundidade é testada mas não escrita, e as instâncias são desenhadas **na ordem do buffer**. Para transparência correta, ordene de trás para frente com o `RadixSort`.
+- O material embutido é Lambert ou `unlit`. Para desenhar as instâncias com um surface material (sombras, prepass, os modelos de luz), use o `InstancedMaterial` ([materiais](materials.md) §9); é o que o `prism_vfx` faz. `with_shader(..)` troca o shader e mantém o contrato de bindings (tabela no rustdoc do `prism_instances`). `InstanceBlend::{Opaque, Alpha, Additive}` controla a mistura: com `Alpha`/`Additive`, a profundidade é testada mas não escrita, e as instâncias são desenhadas **na ordem do buffer**. Para transparência correta, ordene de trás para frente com o `RadixSort`.
 
 ## 7. Algoritmos prontos: `prism_std`
 

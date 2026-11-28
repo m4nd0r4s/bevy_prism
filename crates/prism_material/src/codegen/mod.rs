@@ -1,4 +1,4 @@
-//! Preenchimento dos templates por pass (`docs/fase-3-design.md` §3.1).
+//! Preenchimento dos templates por pass (`docs/phase-3-design.md` §3.1).
 //!
 //! Os templates vivem no `prism_bevy_compat` (`src/wesl/templates/*.wesl.in`, os únicos com
 //! `import bevy_pbr`); aqui eles viram três shaders por material:

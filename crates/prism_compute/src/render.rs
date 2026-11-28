@@ -1,6 +1,6 @@
 //! Render world: extração dos jobs, pipelines especializados por variante, bind groups em cache
 //! e os executores por estágio, que rodam os nós do grafo da GPU na ordem topológica
-//! (fase-0 §3.2; proposta §8.5).
+//! (phase-0 §3.2; proposta §8.5).
 //!
 //! - Cada estágio tem **um** executor (sistema exclusivo) registrado no schedule certo com arestas
 //!   fortes (`RenderGraph` antes/depois do `camera_driver`; `Core3d`/`Core2d` entre os sets do
@@ -19,7 +19,7 @@
 //!   combinações de paridade; a combinação certa é escolhida quando o dispatch é **gravado**, e as
 //!   paridades são trocadas logo depois (auto-swap e `.swap()`).
 //!
-//! Regras de recovery (fase-0 §3.4): o cache de pipelines/bind groups de cada kernel e o medidor
+//! Regras de recovery (phase-0 §3.4): o cache de pipelines/bind groups de cada kernel e o medidor
 //! de timings são recursos `init_gpu_resource` (recriados no `RenderStartup` depois de um
 //! recover) e os bind groups são revalidados por frame contra os ids dos recursos de GPU atuais.
 
@@ -305,7 +305,7 @@ pub(crate) struct ExtractedStep {
     /// Layout dinâmico (`ComputeJob`); `None` nos kernels tipados.
     pub layout: Option<Arc<DynLayout>>,
     /// Job escolhido no inspetor de thread (feature `debug`): pipeline com o `@group(3)` de
-    /// debug e os defs `PRISM_DEBUG*` (`docs/fase-4-design.md` §4.1).
+    /// debug e os defs `PRISM_DEBUG*` (`docs/phase-4-design.md` §4.1).
     pub debug: bool,
     /// Preparação no render world (passos apagados).
     pub prepare: PrepareFn,

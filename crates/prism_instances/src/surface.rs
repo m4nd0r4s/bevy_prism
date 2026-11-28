@@ -1,4 +1,4 @@
-//! `GpuInstances` desenhadas com um surface material (prism-aov.21, `docs/fase-3-design.md`
+//! `GpuInstances` desenhadas com um surface material (prism-aov.21, `docs/phase-3-design.md`
 //! §3.8): o caminho instanciado próprio do Prism, no main pass, no prepass e nas sombras.
 //!
 //! ```no_run

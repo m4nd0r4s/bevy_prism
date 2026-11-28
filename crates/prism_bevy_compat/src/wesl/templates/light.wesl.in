@@ -1,4 +1,4 @@
-// Loop de luz dos modelos `Custom`/`Toon`/`Foliage`/`Cloth` (light@1, docs/fase-5-design.md §2.3),
+// Loop de luz dos modelos `Custom`/`Toon`/`Foliage`/`Cloth` (light@1, docs/phase-5-design.md §2.3),
 // inserido no fragment gerado por prism_material::codegen. Cópia de apply_pbr_lighting
 // (bevy_pbr/render/pbr_functions.wesl:325-863, Bevy 0.20.1) só com o direto (pontual, spot,
 // direcional, rect), chamando {{LIGHT_FN}} por luz e {{AMBIENT_FN}} uma vez. Sem transmissão,
@@ -103,7 +103,7 @@ fn custom_lighting(p: pbr_types::PbrInput, s: Surface) -> vec4<f32> {
 
     // Rect (sem sombra no Bevy; só com a feature `area_lights`). L/radiance aproximados pelo
     // centro: fonte pequena = cor × área × cos(θ_luz) / d² × falloff (o light_std::standard usa o
-    // LTC exato pelo `index`; o erro da aproximação está medido em docs/fase-5-design.md).
+    // LTC exato pelo `index`; o erro da aproximação está medido em docs/phase-5-design.md).
 @if(AREA_LIGHT_LUTS) {
 @if(AVAILABLE_STORAGE_BUFFER_BINDINGS__GE_3)
     let rect_start = ranges.first_rect_light_index_offset;

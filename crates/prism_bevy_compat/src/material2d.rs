@@ -1,4 +1,4 @@
-//! 2D (feature `2d`, `docs/fase-5-design.md` §4): os tipos do `bevy_sprite_render` usados pelo
+//! 2D (feature `2d`, `docs/phase-5-design.md` §4): os tipos do `bevy_sprite_render` usados pelo
 //! `SurfaceMaterial2d` e pelo `SpriteSurface`, e as fontes WESL que importam o
 //! `bevy_sprite_render` (só esta crate pode; `tests/boundary.rs`).
 //!

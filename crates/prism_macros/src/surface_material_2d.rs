@@ -1,4 +1,4 @@
-//! `#[derive(SurfaceMaterial2d)]` (`docs/fase-5-design.md` §4.2, prism-0cz.5).
+//! `#[derive(SurfaceMaterial2d)]` (`docs/phase-5-design.md` §4.2, prism-0cz.5).
 //!
 //! Para um tipo `Water2d` (nome `water2d`), gera num módulo oculto `__prism_surface2d_water2d`:
 //!
@@ -103,7 +103,7 @@ fn parse_args(input: &DeriveInput) -> syn::Result<Args> {
                 | "reads_scene_color" => {
                     return Err(m.error(format!(
                         "SurfaceMaterial2d: `{id}` não existe no 2D (sem luz, prepass nem \
-                         sombras; docs/fase-5-design.md §4.1)"
+                         sombras; docs/phase-5-design.md §4.1)"
                     )));
                 }
                 _ => {

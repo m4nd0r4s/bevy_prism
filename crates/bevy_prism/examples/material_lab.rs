@@ -1,4 +1,4 @@
-//! Demo de aceitação da Fase 4 (prism-sjr.16, `docs/fase-4-design.md` §7, leva 5): o laboratório
+//! Demo de aceitação da Fase 4 (prism-sjr.16, `docs/phase-4-design.md` §7, leva 5): o laboratório
 //! de materiais. Três coisas, na ordem do roteiro:
 //!
 //! 1. **Editar ao vivo e salvar.** A rocha da esquerda é um `Rock` (tipo Rust) carregado de

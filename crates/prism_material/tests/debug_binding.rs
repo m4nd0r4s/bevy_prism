@@ -1,5 +1,5 @@
 //! O binding de debug dos materiais existe só com a feature `debug` (prism-sjr.9,
-//! `docs/fase-4-design.md` §4.1). Roda com e sem a feature:
+//! `docs/phase-4-design.md` §4.1). Roda com e sem a feature:
 //!
 //!   cargo test -p prism_material --test debug_binding                    # sem: nada de debug
 //!   cargo test -p prism_material --features debug --test debug_binding   # com

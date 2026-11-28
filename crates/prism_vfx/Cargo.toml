@@ -6,7 +6,7 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
-# Dogfooding (docs/fase-5-design.md §1): só crates públicas do Prism, nunca o
+# Dogfooding (docs/phase-5-design.md §1): só crates públicas do Prism, nunca o
 # `prism_bevy_compat` (tests/boundary.rs confere).
 [dependencies]
 bevy.workspace = true

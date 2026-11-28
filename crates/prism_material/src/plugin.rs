@@ -1,5 +1,5 @@
 //! Registro de surface materials: [`SurfaceMaterialAppExt::add_surface_material`]
-//! (`docs/fase-3-design.md` §4.2) e a detecção do hook `vertex()` e dos `Varyings` no módulo do
+//! (`docs/phase-3-design.md` §4.2) e a detecção do hook `vertex()` e dos `Varyings` no módulo do
 //! usuário, pela AST do WESL ([`reflect_user_module`]).
 
 use std::hash::Hash;
@@ -80,7 +80,7 @@ impl SurfaceMaterialAppExt for App {
             warn!(
                 "surface material `{}`: `reads_scene_color` com `prepass = true`: o material entra \
                  no prepass e `bevy_prism::scene::depth*`/`normal` leem a própria superfície; use \
-                 #[material(reads_scene_color, prepass = false)] (docs/fase-5-design.md §3.1)",
+                 #[material(reads_scene_color, prepass = false)] (docs/phase-5-design.md §3.1)",
                 M::NAME
             );
         }
@@ -111,7 +111,7 @@ impl SurfaceMaterialAppExt for App {
 }
 
 /// Materiais (nomes em [`SurfaceHooks`]) cujos templates esperam o módulo do usuário carregar
-/// (prism-0cz.31, `docs/fase-5-design.md` §5.7). Um template no `Assets<Shader>` antes do módulo
+/// (prism-0cz.31, `docs/phase-5-design.md` §5.7). Um template no `Assets<Shader>` antes do módulo
 /// que ele importa faz o `ShaderCache` do Bevy logar "unresolved import" se um pipeline compilar
 /// nesse intervalo; com o template ausente, o pipeline só espera o shader (sem aviso).
 #[derive(Resource, Default, Debug)]
@@ -307,7 +307,7 @@ pub(crate) fn validate_user_modules(
 
 /// Registra no [`ShaderGate`](prism_shader::ShaderGate) a validação de bindings do módulo do
 /// usuário ([`crate::codegen::validate::validate_user_module`]): um `.wesl` que compila mas não
-/// casa com o layout gerado também é rejeitado no hot reload (`docs/fase-4-design.md` §3.2).
+/// casa com o layout gerado também é rejeitado no hot reload (`docs/phase-4-design.md` §3.2).
 pub(crate) fn install_gate_validator(app: &mut App) {
     app.world_mut()
         .get_resource_or_init::<prism_shader::ShaderGate>()

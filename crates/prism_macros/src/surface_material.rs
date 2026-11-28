@@ -1,4 +1,4 @@
-//! `#[derive(SurfaceMaterial)]` (`docs/fase-3-design.md` §4).
+//! `#[derive(SurfaceMaterial)]` (`docs/phase-3-design.md` §4).
 //!
 //! Para um tipo `Rock` (nome `rock`), gera num módulo oculto `__prism_surface_rock`
 //! (`use super::*`):
@@ -67,7 +67,7 @@ pub(crate) fn path_tail(e: &Expr) -> Option<String> {
     }
 }
 
-/// Restrições da v0.5 para `model = Custom | Toon | Foliage | Cloth` (`docs/fase-5-design.md`
+/// Restrições da v0.5 para `model = Custom | Toon | Foliage | Cloth` (`docs/phase-5-design.md`
 /// §2.3): sem `features(..)` (o loop de luz não tem clearcoat, anisotropia, transmissão nem
 /// subsurface) e sem `render_method = Deferred` (o pass de luz do deferred é do Bevy).
 fn check_light_model(args: &MaterialArgs) -> syn::Result<()> {
@@ -83,7 +83,7 @@ fn check_light_model(args: &MaterialArgs) -> syn::Result<()> {
             format!(
                 "SurfaceMaterial: model = {model} não suporta `features({f})` na v0.5: o loop de \
                  luz do light@1 não tem clearcoat, anisotropia, transmissão nem subsurface \
-                 (docs/fase-5-design.md §2.3); use model = Lit para essas features"
+                 (docs/phase-5-design.md §2.3); use model = Lit para essas features"
             ),
         ));
     }

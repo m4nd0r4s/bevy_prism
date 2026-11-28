@@ -75,7 +75,7 @@ A grama sem sombra em `PRISM_CAPTURE=window` reproduz a v0.3.1 (160–166 fps a 
 
 - O culling por cascata custa ≈ 0,9 ms (≈ 0,22 ms por cascata para 1M lâminas). A escala não muda o compute (1,20 ms a 1× e a 2×).
 - Listas por frame: a câmera vê 321–347 mil lâminas; as cascatas, 127–440 mil (LOD de sombra pela distância à câmera); 0 lâminas sem lugar na lista (`CAP` = 520 mil por view).
-- `cascades` contra `camera`: o culling por cascata custa 0,9 ms de compute e economiza o desenho de ≈ 0,35M instâncias nas sombras; no tempo de GPU os dois empatam (11,4–11,6 ms a 1× na janela). A vantagem do `cascades` é a correção (lâminas fora da tela projetam sombra; ver "Desvios (v0.3.2)" em `docs/fase-3-design.md`), não o custo.
+- `cascades` contra `camera`: o culling por cascata custa 0,9 ms de compute e economiza o desenho de ≈ 0,35M instâncias nas sombras; no tempo de GPU os dois empatam (11,4–11,6 ms a 1× na janela). A vantagem do `cascades` é a correção (lâminas fora da tela projetam sombra; ver "Desvios (v0.3.2)" em `docs/phase-3-design.md`), não o custo.
 - Com a tela bloqueada (sessão anterior) todo exemplo ficava em 60,0 fps, até o `surface_basic`: aquelas medições não servem.
 
 ## Resultados (2026-11-25, v0.3.1)

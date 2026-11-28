@@ -1,4 +1,4 @@
-//! Overlay de erros no jogo (`docs/fase-4-design.md` §5.4, prism-sjr.15): com o inspector
+//! Overlay de erros no jogo (`docs/phase-4-design.md` §5.4, prism-sjr.15): com o inspector
 //! fechado, uma pilha de até [`MAX_TOASTS`] avisos no canto superior esquerdo (tokens do
 //! Feathers, sem foco de teclado), com dono ("material rock", "kernel cull_grass"),
 //! arquivo:linha, mensagem curta e contagem; cada aviso some [`TOAST_SECS`] s depois da última

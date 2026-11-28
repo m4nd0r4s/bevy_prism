@@ -1,4 +1,4 @@
-//! Debug nos kernels (prism-sjr.9, prism-sjr.11; `docs/fase-4-design.md` §4.1, §4.4). Roda com
+//! Debug nos kernels (prism-sjr.9, prism-sjr.11; `docs/phase-4-design.md` §4.1, §4.4). Roda com
 //! e sem a feature `debug`:
 //!
 //!   cargo test -p prism_compute --test debug_thread

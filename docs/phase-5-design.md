@@ -1,7 +1,7 @@
 # Fase 5 — Desenho e plano (Expansão: luz, pós, 2D e VFX)
 
 > Contrato de implementação da Fase 5. A implementação deve seguir estas APIs. Mudanças são permitidas desde que fiquem registradas aqui, numa seção **"Desvios (Leva N)"** por leva (como nas Fases 2–4).
-> Base: v0.4.0 + a3b8e8d (Fase 4) e Bevy **0.20.1**. Visão: `docs/proposta.md` §5.4 (`bevy_prism::scene`), §9.3 (shading models), §9.9 (outros tipos de material), §9.10 (mesh shaders), §16 (`prism_vfx`), §19 (roadmap) e §20 (riscos). Contrato de superfície: `docs/fase-3-design.md` §2–§3 e `docs/surface-contract.md`. Achados de Bevy já registrados (B1–B15 e os "Desvios") em `docs/fase-4-design.md`; o loop de luz do spike D em `docs/spikes/spike-d-light.md`.
+> Base: v0.4.0 + a3b8e8d (Fase 4) e Bevy **0.20.1**. Visão: `docs/proposal.md` §5.4 (`bevy_prism::scene`), §9.3 (shading models), §9.9 (outros tipos de material), §9.10 (mesh shaders), §16 (`prism_vfx`), §19 (roadmap) e §20 (riscos). Contrato de superfície: `docs/phase-3-design.md` §2–§3 e `docs/surface-contract.md`. Achados de Bevy já registrados (B1–B15 e os "Desvios") em `docs/phase-4-design.md`; o loop de luz do spike D em `docs/spikes/spike-d-light.md`.
 > Convenção: caminhos `bevy_pbr/…`, `bevy_core_pipeline/…`, `bevy_sprite_render/…` etc. são relativos a `~/.cargo/registry/src/index.crates.io-*/<crate>-0.20.1/src/`. Tudo o que não foi confirmado no código ou em execução está marcado **não verificado**.
 
 ## 0. Resumo e o que muda em relação à proposta
@@ -105,7 +105,7 @@ fn ambient(a: AmbientInput, s: Surface) -> vec3<f32>;  // opcional: sem ela, lig
 - **A sombra vai crua para o usuário** (spike D, Q4: o toon binariza `l.shadow`).
 - **Exposição, emissivo, neblina, tonemapping e OIT** continuam com o template: `cor = view.exposure × (Σ light + ambient) + emissive × mix(1, exposure, emissive.a)`, depois `main_pass_post_lighting_processing` (`pbr_functions.wesl:821-863`, `:978-1010`). As unidades são as do `StandardMaterial`.
 - **Rect lights:** `kind = LIGHT_KIND_RECT`, `L`/`radiance` aproximados pelo centro do retângulo (o Bevy integra por LTC, `pbr_lighting.wesl:1042`); `light_std::standard` usa o LTC exato pelo `index`. A aproximação é **não verificada** e fica documentada.
-- **Compatibilidade:** mesma política do `surface@1` (`docs/fase-3-design.md` §2.4): campos novos com default num v1.x; criar `LightInput` só pelo template. `docs/surface-contract.md` ganha a seção `light@1`.
+- **Compatibilidade:** mesma política do `surface@1` (`docs/phase-3-design.md` §2.4): campos novos com default num v1.x; criar `LightInput` só pelo template. `docs/surface-contract.md` ganha a seção `light@1`.
 
 ### 2.2 Helpers `bevy_prism::light_std` (lado compat)
 
@@ -139,7 +139,7 @@ struct ToonRock { #[param] tint: LinearRgba, #[param(range = 1.0..=5.0)] bands: 
 
 ### 2.4 Modelos prontos (`bevy_prism::shading`)
 
-`model = Toon | Foliage | Cloth` = `Custom` com `light()`/`ambient()` do módulo `bevy_prism::shading::<modelo>` (WESL em `prism_material/src/wesl/shading/`, sem import do Bevy). Parâmetros por fragmento em `Surface.custom` (o campo do contrato já reservado para isso, `docs/fase-3-design.md` §2.1):
+`model = Toon | Foliage | Cloth` = `Custom` com `light()`/`ambient()` do módulo `bevy_prism::shading::<modelo>` (WESL em `prism_material/src/wesl/shading/`, sem import do Bevy). Parâmetros por fragmento em `Surface.custom` (o campo do contrato já reservado para isso, `docs/phase-3-design.md` §2.1):
 
 | Modelo | `light()` | `ambient()` | `Surface.custom` |
 |---|---|---|---|
@@ -167,7 +167,7 @@ Sem `Surface.custom` escrito (zero), cada modelo usa os padrões da tabela. **Cr
 
 - `#[material(reads_scene_color)]` liga `reads_view_transmission_texture()` (o material vai para a `Transmissive3d`, `material.rs:1744-1750`) e, como a água, deve desligar o prepass do material (senão a depth lida é a dele). O derive avisa quando `reads_scene_color` e `prepass = true` estão juntos.
 - **Kernels (funções puras, §0.4 item 5):** `scene::math::{ndc_from_uv, uv_from_ndc, linear_depth(ndc_z, near), world_position(world_from_clip, uv, ndc_z), project(clip_from_world, p) -> vec3}`. O `particles::collide` e o `prism_vfx` (§5.3) passam a usá-las com o `view` e a `depth` do `#[view]`.
-- O guia `docs/guia/materiais.md` §10 é reescrito para o módulo completo.
+- O guia `docs/guide/materials.md` §10 é reescrito para o módulo completo.
 
 ### 3.2 `PostProcessMaterial`: API
 
@@ -380,7 +380,7 @@ O `InstancedMaterial` passa a pôr `prism_material_<nome>_instanced_<main|prepas
 
 ### 6.3 Exemplos e roteiros
 
-Exemplos novos com `PRISM_EXIT_AFTER` → PASS/FAIL e capturas offscreen (`docs/img/fase-5/`): `shading_models`, `post_effects`, `material2d`, `vfx` e as demos (§7, leva 6). O `particles` passa a usar o `prism_vfx` (§5.3).
+Exemplos novos com `PRISM_EXIT_AFTER` → PASS/FAIL e capturas offscreen (`docs/img/phase-5/`): `shading_models`, `post_effects`, `material2d`, `vfx` e as demos (§7, leva 6). O `particles` passa a usar o `prism_vfx` (§5.3).
 
 ## 7. Levas de implementação
 
@@ -400,7 +400,7 @@ Princípio (o mesmo das Fases 3–4): donos por **crate/arquivo**; arquivos part
 | **5** | VFX | prism-0cz.10 | `prism_vfx/src/*` + `wesl/vfx.wesl`; `prism_macros/src/vfx_module.rs`; exemplos `vfx`, `particles` (reescrito) | `scene::math`, labels (0cz.26) |
 | 5 | Quarentena | prism-0cz.23 | `prism_gpu/src/recovery.rs`; `prism_material/src/error_material.rs`; `prism_inspector_core/src/errors.rs` | labels (0cz.26) |
 | **6** | Demos | prism-0cz.12 | `bevy_prism/examples/{toon_scene, sprite_game, vfx}.rs` + assets | Levas 1–5 |
-| 6 | Marco | prism-0cz.13 | `CHANGELOG`, README, `docs/guia/{iluminacao.md, pos.md, 2d.md, vfx.md}` e `materiais.md` §10; tag local `v0.5.0` pelo autor | tudo |
+| 6 | Marco | prism-0cz.13 | `CHANGELOG`, README, `docs/guide/{lighting.md, post-processing.md, 2d.md, vfx.md}` e `materials.md` §10; tag local `v0.5.0` pelo autor | tudo |
 
 ### Critérios de aceite por leva
 
@@ -547,7 +547,7 @@ Feito em 2026-11-28 (commits c97929b..HEAD): perguntas da §8.1 decididas (respo
 - **`scene::math` mora no `prism_shader`** (biblioteca `bevy_prism::*`, registrada pelo `PrismShaderPlugin`), não na compat: é puro (sem `bevy_pbr`) e precisa existir num app só de compute (`particles`, `prism_vfx`). Funções: `ndc_from_uv`, `uv_from_ndc`, `perspective_near(clip_from_view)` (a mais: o `near` sai do `view` do kernel), `linear_depth(ndc_z, near)`, `world_position(world_from_clip, uv, ndc_z)`, `project(clip_from_world, p) -> (uv.x, uv.y, ndc_z)` e `DEPTH_NONE`. O `scene.wesl` usa o `world_position` dela.
 - **`#[material(reads_scene_color)]`:** argumento booleano novo do derive (`SurfaceMaterialInfo::reads_scene_color`; `reads_view_transmission_texture()` = transmissão **ou** ele, também no `DynamicSurfaceMaterial`). O "aviso do derive" com `prepass = true` virou um `warn!` no `add_surface_material` (um proc-macro não emite aviso no Rust estável). O `.mat.ron` dinâmico não tem a opção (nenhuma demo precisa).
 - **Testes (`prism_material/tests/scene_material.rs`):** uma sonda escrita à mão (o derive não deixa material escrever `storage`) grava o `scene` no centro de cada célula 16×16 de 256×256; a CPU refaz o raio contra os triângulos das meshes da cena. Resultado com depth + normal + motion: 256 células, **depth 2,5e-5 m, posição 2,6e-5 m, distância ao plano tangente 4,1e-5 m, normal 1,15e-3, motion 6e-7 uv, `screen_uv` 0, `fragment_depth_linear` 3e-7**. Desvios de tolerância: (1) depth/posição ≤ 1e-4 só em células com |n·v| ≥ 0,5 (76 rasantes ficam fora): no chão e no topo da parede, a ~8 m e |n·v| ≈ 0,17, o snapping de vértices do rasterizador (1/512 px ≈ 4,5e-5 m) vira ~1,2e-4 m ao longo do raio; em todas as células vale a distância ao plano tangente ≤ 1e-4. (2) Normal ≤ **2/1023** (um passo do `Rgb10a2` do prepass), não 1e-3: o 0 nem é representável (512/1023 decodifica para 9,78e-4). Motion: um plano de fundo que desliza no próprio plano (x += 0,01 por frame) mantém os pixels cobertos e dá o esperado `uv(P) − uv(P − Δ)`. Sem prepass: flags 0 e todos os fallbacks. `scene_color_water`: água `Unlit` com `reads_scene_color` mostra as esferas distorcidas (golden exato, 0/255 na repetição); sem `ScreenSpaceTransmission`, só o tom de fallback (difere em 13 % dos pixels). Kernel: `prism_shader/tests/lib_scene_math.rs` contra o glam, erro relativo 9,7e-6.
-- **O que fica no 0cz.3:** o backend de pós (leva 3, com o `PostProcessMaterial`), o `particles::collide`/`prism_vfx` usando o `scene::math` (leva 5) e o guia `materiais.md` §10 (leva 6). O bead continua aberto.
+- **O que fica no 0cz.3:** o backend de pós (leva 3, com o `PostProcessMaterial`), o `particles::collide`/`prism_vfx` usando o `scene::math` (leva 5) e o guia `materials.md` §10 (leva 6). O bead continua aberto.
 
 ## Desvios (Leva 2)
 
@@ -558,7 +558,7 @@ Feito em 2026-11-28 (commits ef42835..HEAD): prism-0cz.1 (luz, `light@1`) e pris
 - clippy: `cargo clippy --workspace --lib --tests --benches --example <cada exemplo versionado> -- -D warnings`, sem feature, com `bevy_prism/debug` e com `bevy_prism/inspector` (+ `material_lab`); `cargo clippy -p prism_material --lib --tests --features area_lights`: limpo.
 - testes (`cargo test --workspace --lib --tests`): sem feature **75 suítes, 360 testes**; com `bevy_prism/debug` **80, 371**; com `bevy_prism/inspector` **81, 372**; `--doc` **79**; `prism_material --features area_lights` **18 suítes, 89** (com o caso `rect`/`full` e o `rect_radiance_approximation`). Nenhum SKIP, nenhuma falha; nenhum golden existente mudou. Novos: `light_custom` (2; 3 com `area_lights`), `surface_validation::custom_light_wrong_signature_is_reported`, `contract` (+2), `surface_instances_custom`, `inspector_custom` (feature `debug`), `shading_brdf`, `shading_models`, unitários do codegen/validação/modelos (+4) e dois `compile_fail` do derive.
 - doc: `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps`, sem feature e com `inspector`: limpo.
-- Exemplos (build debug, `BEVY_ASSET_ROOT=crates/bevy_prism`, `PRISM_EXIT_AFTER=200`; 600 no `rock`, `grass` e `material_lab`; 640 no `grass` com `PRISM_INSPECTOR_CHECK=1`): com `--features inspector` os **12 da leva 1 + `shading_models` imprimem PASS**; sem feature, os 11 + `shading_models`; `bench_raw_vs_prism` e `std_bench` saem 0. Nenhum "unresolved import". Captura: `docs/img/fase-5/shading_models.png`.
+- Exemplos (build debug, `BEVY_ASSET_ROOT=crates/bevy_prism`, `PRISM_EXIT_AFTER=200`; 600 no `rock`, `grass` e `material_lab`; 640 no `grass` com `PRISM_INSPECTOR_CHECK=1`): com `--features inspector` os **12 da leva 1 + `shading_models` imprimem PASS**; sem feature, os 11 + `shading_models`; `bench_raw_vs_prism` e `std_bench` saem 0. Nenhum "unresolved import". Captura: `docs/img/phase-5/shading_models.png`.
 - Disco: 35 GB livres no início, 20 GB no fim (a árvore com `area_light_luts` já existia do P5b).
 
 ### Luz (prism-0cz.1)
@@ -590,14 +590,14 @@ Nada da leva 2 bloqueia o pós. O `toon_scene` (leva 6) usa `model = Toon` com o
 
 ## Desvios (Leva 3)
 
-Feito em 2026-11-28 (commits 4a0f17c..HEAD): prism-0cz.4 (`PostProcessMaterial`, fechado) e o backend de pós da prism-0cz.3 (o bead continua aberto: `particles::collide`/`prism_vfx` sobre o `scene::math` é da leva 5 e o guia `materiais.md` §10 da leva 6, sem bead próprio). Beads novos (marco v0.5.1, dependências do prism-0cz.32): prism-0cz.39 (`#[storage]`/GpuConsumer e validação do módulo do usuário no pós), prism-0cz.40 (ordem contra a pilha de efeitos/DoF/AA do Bevy), prism-0cz.41 (variante MSAA, decisão P4).
+Feito em 2026-11-28 (commits 4a0f17c..HEAD): prism-0cz.4 (`PostProcessMaterial`, fechado) e o backend de pós da prism-0cz.3 (o bead continua aberto: `particles::collide`/`prism_vfx` sobre o `scene::math` é da leva 5 e o guia `materials.md` §10 da leva 6, sem bead próprio). Beads novos (marco v0.5.1, dependências do prism-0cz.32): prism-0cz.39 (`#[storage]`/GpuConsumer e validação do módulo do usuário no pós), prism-0cz.40 (ordem contra a pilha de efeitos/DoF/AA do Bevy), prism-0cz.41 (variante MSAA, decisão P4).
 
 **Portão** (só o código versionado, como nas levas 1–2; os `n_body*` do autor não compilam):
 - fmt: `rustfmt --edition 2024 --check` nos `crates/*.rs` versionados (sem os exemplos) e nos exemplos versionados com o `rustfmt.toml` deles: limpo.
 - clippy: `cargo clippy --workspace --lib --tests --benches --example <cada exemplo versionado> -- -D warnings`, sem feature, com `bevy_prism/debug` e com `bevy_prism/inspector` (+ `material_lab`); `cargo clippy -p prism_test --all-targets --features 2d`: limpo.
 - testes (`cargo test --workspace --lib --tests`): sem feature **76 suítes, 372 testes**; com `bevy_prism/debug` **81, 383**; com `bevy_prism/inspector` **82, 384**; `--doc` **80**. Nenhum SKIP, nenhuma falha; nenhum golden existente mudou. Novos: `post_process` (8), `scene_material` (+2: `scene_post_probe_matches_cpu`, `scene_post_probe_fallbacks_without_reads`), unitários do `prism_material::post` (2) e um doctest.
 - doc: `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps`, sem feature e com `inspector`: limpo.
-- Exemplos (build debug, `BEVY_ASSET_ROOT=crates/bevy_prism`, `PRISM_EXIT_AFTER=200`; 600 no `rock`, `grass` e `material_lab`; 640 no `grass` com `PRISM_INSPECTOR_CHECK=1`): com `--features inspector` os 13 da leva 2 + `post_effects` imprimem PASS; sem feature, os 12 + `post_effects`; `bench_raw_vs_prism` e `std_bench` saem 0. Nenhum "unresolved import". Captura: `docs/img/fase-5/post_effects.png`.
+- Exemplos (build debug, `BEVY_ASSET_ROOT=crates/bevy_prism`, `PRISM_EXIT_AFTER=200`; 600 no `rock`, `grass` e `material_lab`; 640 no `grass` com `PRISM_INSPECTOR_CHECK=1`): com `--features inspector` os 13 da leva 2 + `post_effects` imprimem PASS; sem feature, os 12 + `post_effects`; `bench_raw_vs_prism` e `std_bench` saem 0. Nenhum "unresolved import". Captura: `docs/img/phase-5/post_effects.png`.
 - Disco: 20 GB livres no início, 25 GB no fim (nada apagado).
 
 ### Executor (prism-0cz.4, `prism_bevy_compat::post`)
@@ -645,7 +645,7 @@ Feito em 2026-11-28 (commits afcaef4..HEAD): prism-0cz.5 (`SurfaceMaterial2d`) e
 - testes (`cargo test --workspace --lib --tests`): sem feature **76 suítes, 372 testes** (iguais aos da leva 3: tudo o que é novo é `cfg(feature = "2d")`); com `bevy_prism/debug` **81 suítes, 383**; com `bevy_prism/inspector` **82, 384**; com `bevy_prism/2d,prism_test/2d` **79, 387**; `--doc` **80** (com `bevy_prism/2d`: **83**). Nenhum SKIP, nenhuma falha; nenhum golden existente mudou (os 3D rodam também com a feature `2d` ligada). Novos: `material2d` (5), `sprite_surface` (2), unitários do `prism_material::material2d` (3) e do `prism_bevy_compat::material2d` (1), dois doctests.
 - `cargo tree -p bevy_prism -e normal,features`: `bevy_sprite_render` ausente sem feature e com `debug`; presente com `2d` e com `inspector` (este pelo `bevy_ui`/Feathers, como já era: C9).
 - doc: `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps`, sem feature, com `inspector` e com `2d`: limpo.
-- Exemplos (build debug, `BEVY_ASSET_ROOT=crates/bevy_prism`, `PRISM_EXIT_AFTER=200`; 600 no `rock`, `grass` e `material_lab`; 640 no `grass` com `PRISM_INSPECTOR_CHECK=1`): no meio do portão o gerenciador de janelas do Mac passou a abrir as janelas com **864×957** lógicos em vez dos 1200×640 pedidos (a imagem offscreen segue a janela). Com `--features inspector`: os 14 da leva 3 imprimem PASS **menos o `shading_models`** (FAIL: a câmera perspectiva corta as esferas das pontas e o roteiro compara duas esferas fora da imagem; ambiental, sem mudança no código 3D — prism-0cz.45, v0.5.1), mais o `material_lab` e o `grass` com o roteiro do inspector; sem feature, os 13 da leva 3 menos o `shading_models`; `bench_raw_vs_prism` e `std_bench` saem 0. `material2d` PASS com `--features 2d` e com `2d,inspector` (o primeiro PASS foi com 1200×640; depois da mudança de janela o roteiro falhou porque a amostra da água caía fora da vista, e a câmera passou a `ScalingMode::AutoMin` 1200×640: PASS também a 864×957). Nenhum "unresolved import" em nenhum log. Captura: `docs/img/fase-5/material2d.png`.
+- Exemplos (build debug, `BEVY_ASSET_ROOT=crates/bevy_prism`, `PRISM_EXIT_AFTER=200`; 600 no `rock`, `grass` e `material_lab`; 640 no `grass` com `PRISM_INSPECTOR_CHECK=1`): no meio do portão o gerenciador de janelas do Mac passou a abrir as janelas com **864×957** lógicos em vez dos 1200×640 pedidos (a imagem offscreen segue a janela). Com `--features inspector`: os 14 da leva 3 imprimem PASS **menos o `shading_models`** (FAIL: a câmera perspectiva corta as esferas das pontas e o roteiro compara duas esferas fora da imagem; ambiental, sem mudança no código 3D — prism-0cz.45, v0.5.1), mais o `material_lab` e o `grass` com o roteiro do inspector; sem feature, os 13 da leva 3 menos o `shading_models`; `bench_raw_vs_prism` e `std_bench` saem 0. `material2d` PASS com `--features 2d` e com `2d,inspector` (o primeiro PASS foi com 1200×640; depois da mudança de janela o roteiro falhou porque a amostra da água caía fora da vista, e a câmera passou a `ScalingMode::AutoMin` 1200×640: PASS também a 864×957). Nenhum "unresolved import" em nenhum log. Captura: `docs/img/phase-5/material2d.png`.
 - Disco: 25 GB livres no início; a árvore do `bevy_internal` com `bevy_sprite_render` (testes e exemplos com `2d`) levou o livre a 9,1 GB, e o `target/debug/examples` foi apagado duas vezes no portão (voltou a 16 GB).
 
 ### Features e fronteira
@@ -691,7 +691,7 @@ Feito em 2026-11-28 (commits 66f46ca..HEAD): prism-0cz.45 (roteiros independente
 - clippy: `cargo clippy --workspace --lib --tests --benches --example <cada exemplo versionado> -- -D warnings`, sem feature, com `bevy_prism/debug`, com `bevy_prism/inspector` (+ `material_lab`) e com `bevy_prism/2d,prism_test/2d` (+ `material2d`): limpo.
 - testes (`cargo test --workspace --lib --tests`): sem feature **79 suítes, 383 testes** (leva 4: 76, 372); com `bevy_prism/debug` **84, 394**; com `bevy_prism/inspector` **85, 395**; com `bevy_prism/2d,prism_test/2d` **82, 398**; `--doc` **81**. Nenhum SKIP, nenhuma falha; nenhum golden existente mudou. Novos: `prism_vfx` `vfx` (6: `vfx_spawn_count`, `vfx_burst_death`, `vfx_sub_emitter`, `vfx_sort`, `vfx_collide_depth`, `vfx_collide_control`) e `boundary` (3), `material_quarantine`, `error_material::tests::label_owner`.
 - doc: `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps`, sem feature, com `inspector` e com `2d`: limpo.
-- Exemplos (build debug, `BEVY_ASSET_ROOT=crates/bevy_prism`, `PRISM_EXIT_AFTER=200`; 600 no `rock`, `grass` e `material_lab`; 640 no `grass` com `PRISM_INSPECTOR_CHECK=1`), com a janela aberta a **864×957** pelo gerenciador: com `--features inspector` os **15 da leva 4 + `vfx` imprimem PASS** (o `shading_models` voltou a passar; o `grass` com o roteiro do inspector, o `material_lab`), sem feature os 14 + `vfx`, `material2d` PASS com `--features 2d`; `bench_raw_vs_prism` e `std_bench` saem 0. Nenhum "unresolved import". Captura: `docs/img/fase-5/vfx.png`.
+- Exemplos (build debug, `BEVY_ASSET_ROOT=crates/bevy_prism`, `PRISM_EXIT_AFTER=200`; 600 no `rock`, `grass` e `material_lab`; 640 no `grass` com `PRISM_INSPECTOR_CHECK=1`), com a janela aberta a **864×957** pelo gerenciador: com `--features inspector` os **15 da leva 4 + `vfx` imprimem PASS** (o `shading_models` voltou a passar; o `grass` com o roteiro do inspector, o `material_lab`), sem feature os 14 + `vfx`, `material2d` PASS com `--features 2d`; `bench_raw_vs_prism` e `std_bench` saem 0. Nenhum "unresolved import". Captura: `docs/img/phase-5/vfx.png`.
 - Disco: 16 GB livres no início; o `target/debug/examples` foi apagado uma vez (7,5 GB → 15 GB).
 
 ### Roteiros independentes da janela (prism-0cz.45)
@@ -710,8 +710,8 @@ Feito em 2026-11-28 (commits 66f46ca..HEAD): prism-0cz.45 (roteiros independente
   - `bevy_prism::vfx::{Particle, SpawnInput, UpdateInput, random, random3, random_direction, random_in_sphere, hash_seed, life01}`; `Particle` é um `alias` do `bevy_prism::vfx::types::Particle` (o `GpuType` registra o módulo `types`). `SpawnInput` tem `particle` (padrão), `index`, `seed`, `time`, `dt`, `origin`, `world_from_local`, `from_event`, `parent`. O `prism_vfx` integra `pos += vel * dt`, envelhece e mata (`age >= life`) **depois** do `update()`.
 - **Por frame** (gravado por um sistema só no `PreUpdate`, todas as fases de todos os efeitos em ordem): `vfx_begin` (uma thread: contadores) → nascimentos (`frame.spawn_n` da taxa × dt + burst, nos slots de uma **lista de mortos na GPU**) → `update` (reconstrói a lista com um `atomicAdd` global por workgroup; grava os eventos de morte se o efeito tem filhos) → nascimentos por evento dos filhos (`ArgsFromCount` sobre o contador do pai + dispatch indireto; **no mesmo frame**, não no seguinte) → por câmera (`AfterPrepass`) colisão/chave → `Compact` → `vfx_split` → `RadixSort` → `ArgsFromCount` → `vfx_gather` → `GpuInstances::indirect_at` + `InstancedMaterial`. A simulação é **um** kernel por tipo (`VfxSim<M>`, `Kernel` implementado à mão, fase num uniform), com o módulo de bindings `prism_generated::<efeito>` (o que o módulo do usuário importa para `params`); o shader gerado (`prism_gen/vfx_<efeito>.wesl`) entra no `Assets<Shader>` com handle estável como os templates de material (no `embedded://` o `package::` do módulo do usuário resolve no pacote errado). Sem câmera que precise (sem colisão e sem ordem), o `Compact` junta os índices das vivas direto (sem chaves) e tudo roda no `FrameStart`.
 - **Desempenho (critério ≤ +10 %):** a partícula fica em **dois buffers** (`ParticleCore` 32 B: pos/idade/vel/vida, o que a colisão e a ordenação leem; `ParticleLook`: cor, tamanho, custom, que o `update` só grava se o usuário mudou — comparação de bits). Com o `Particle` de 80 B num buffer só, o `particles` gastava 4,25 ms. `PRISM_GPU_TIMINGS=1`, `PRISM_EXIT_AFTER=600`, mesma máquina e janela: **v0.4.0 3,62–3,66 ms, Leva 5 3,68 ms** (+0,5–1,7 %), com vivas 526k..1045k (v0.4.0: 545k..1046k; taxa 400 000/s). Por nó: o `update` 0,65 ms vs o `simulate` 0,63; a colisão 0,37 vs 0,34; o `gather` 0,87 vs 0,49 (lê dois buffers); o `sort/scatter` 1,29 vs 1,29; as três `Sum` + `stats` da v0.4.0 viraram um `vfx_stats` de 0,06 ms.
-- **`particles` reescrito:** 166 linhas (≤ 178). Mesmas verificações, menos uma: "vivas abaixo do chão ≤ N/1000" (informativa na Fase 2, contava também as fora da tela) saiu; ficaram 0 inversões, `tunnel ≤ 10` por frame (medido 0) e as vivas plausíveis. Ganhou `ExampleCaptureCamera` (captura offscreen). Os shaders antigos (`assets/shaders/particles/*`) foram apagados; o guia `compute-avancado.md` ainda os cita (leva 6).
-- **Exemplo `vfx`:** foguetes (`Rocket`) com sub-emissor de 160 faíscas (`Burst`, `collide = Depth`) e um esmeril de faíscas (`Sparks`) contra três blocos. Roteiro: 0 inversões, 0 túnel, faíscas vivas até ~9400, **nascimentos da explosão = 160 × mortes de foguetes** (contadores acumulados `born`/`deaths`, lidos do mesmo frame). Captura: `docs/img/fase-5/vfx.png` (1200×640).
+- **`particles` reescrito:** 166 linhas (≤ 178). Mesmas verificações, menos uma: "vivas abaixo do chão ≤ N/1000" (informativa na Fase 2, contava também as fora da tela) saiu; ficaram 0 inversões, `tunnel ≤ 10` por frame (medido 0) e as vivas plausíveis. Ganhou `ExampleCaptureCamera` (captura offscreen). Os shaders antigos (`assets/shaders/particles/*`) foram apagados; o guia `advanced-compute.md` ainda os cita (leva 6).
+- **Exemplo `vfx`:** foguetes (`Rocket`) com sub-emissor de 160 faíscas (`Burst`, `collide = Depth`) e um esmeril de faíscas (`Sparks`) contra três blocos. Roteiro: 0 inversões, 0 túnel, faíscas vivas até ~9400, **nascimentos da explosão = 160 × mortes de foguetes** (contadores acumulados `born`/`deaths`, lidos do mesmo frame). Captura: `docs/img/phase-5/vfx.png` (1200×640).
 - **Testes (`crates/prism_vfx/tests/vfx.rs`, dt fixo 1/60):** `vfx_spawn_count` (600/s: vivas = pedidas até o frame lido, ±10, em 120 leituras); `vfx_burst_death` (500 → 0 no frame em que `age ≥ life`; um segundo burst da capacidade inteira cabe: os slots voltaram à lista); `vfx_sub_emitter` (100 mortes → exatamente 300 filhos, no frame da morte ou no seguinte; `deaths = 100`, `born = 300`); `vfx_sort` (0 inversões em ~80 leituras e a lista desenhada lida de volta em profundidade não crescente); `vfx_collide_depth` (chuva sobre o chão com `DepthPrepass` + `NormalPrepass`: 0 túnel, 0 vivas abaixo do chão) e o controle `vfx_collide_control` (sem colisão, 79 % abaixo).
 - **Fronteira:** `prism_vfx/tests/boundary.rs` — nem o `Cargo.toml` nem o código citam o `prism_bevy_compat`, e o WESL da crate não importa `bevy_pbr`/`bevy_core_pipeline`/`bevy_sprite_render`. Nenhuma lacuna de API pública precisou de atalho (R6).
 - **Feature `vfx`** no `bevy_prism`, padrão (P8): `bevy_prism::vfx`, o `PrismVfxPlugin` no `PrismPlugins` e o prelude.
@@ -719,7 +719,7 @@ Feito em 2026-11-28 (commits 66f46ca..HEAD): prism-0cz.45 (roteiros independente
 
 ### `scene::math` no `particles` e no `prism_vfx` (prism-0cz.3)
 
-A colisão do `prism_vfx` (`collide.wesl`) usa `bevy_prism::scene::math::{uv_from_ndc, linear_depth, perspective_near}` com o `view` e a `depth` do `#[view]`; o `particles` usa o `prism_vfx`. Com isso só o guia `materiais.md` §10 resta do bead (leva 6, junto do prism-0cz.13).
+A colisão do `prism_vfx` (`collide.wesl`) usa `bevy_prism::scene::math::{uv_from_ndc, linear_depth, perspective_near}` com o `view` e a `depth` do `#[view]`; o `particles` usa o `prism_vfx`. Com isso só o guia `materials.md` §10 resta do bead (leva 6, junto do prism-0cz.13).
 
 ### Quarentena de material (prism-0cz.23)
 
@@ -732,7 +732,7 @@ A colisão do `prism_vfx` (`collide.wesl`) usa `bevy_prism::scene::math::{uv_fro
 
 - **prism-0cz.46** (v0.5.1): quarentena no caminho instanciado, 2D, sprite e pós; teste do caminho "módulo do usuário modificado".
 - **prism-0cz.47** (v0.5.1): `prism_vfx` com várias câmeras (ordem por view) e um material de billboard pronto / cor da instância sem passar pelo `surface()`; layout de partícula do usuário (P7) fica para a v2.
-- **prism-0cz.48** (v0.5.0, bloqueia o prism-0cz.13): guias — `compute-avancado.md` cita os shaders apagados do `particles`; `vfx.md`; `materiais.md` §10 (o resto do prism-0cz.3, fechado).
+- **prism-0cz.48** (v0.5.0, bloqueia o prism-0cz.13): guias — `advanced-compute.md` cita os shaders apagados do `particles`; `vfx.md`; `materials.md` §10 (o resto do prism-0cz.3, fechado).
 
 ### Para a leva 6 (demos e marco)
 
@@ -740,7 +740,7 @@ Nada bloqueia. A demo `vfx` (prism-0cz.12) já existe como exemplo com roteiro (
 
 ## Desvios (Leva 6 e v0.5.0)
 
-Feito em 2026-11-28 (commits b520d2e..HEAD): prism-0cz.12 (as três demos) e prism-0cz.48 (guias, com o `materiais.md` §10 que restava do prism-0cz.3), os dois fechados; CHANGELOG `[0.5.0]`, README e capturas. O marco prism-0cz.13 fica pronto (todas as dependências fechadas); a tag local `v0.5.0` é do autor. Bead novo: prism-0cz.49 (`resolve()` no `light@1.x`, marco v0.5.1).
+Feito em 2026-11-28 (commits b520d2e..HEAD): prism-0cz.12 (as três demos) e prism-0cz.48 (guias, com o `materials.md` §10 que restava do prism-0cz.3), os dois fechados; CHANGELOG `[0.5.0]`, README e capturas. O marco prism-0cz.13 fica pronto (todas as dependências fechadas); a tag local `v0.5.0` é do autor. Bead novo: prism-0cz.49 (`resolve()` no `light@1.x`, marco v0.5.1).
 
 **Portão** (só o código versionado, como nas levas 1–5; os `n_body*` do autor não compilam):
 - fmt: `rustfmt --edition 2024 --check` nos `crates/*.rs` versionados (sem os exemplos) e nos exemplos versionados com o `rustfmt.toml` deles: limpo.
@@ -755,8 +755,8 @@ Feito em 2026-11-28 (commits b520d2e..HEAD): prism-0cz.12 (as três demos) e pri
 - **Cena:** três personagens (corpo e cabeça esféricos, chapéu listrado, nariz) e dois objetos (toro, cubo), todos `model = Toon` (`ToonPaint`, `assets/materials/toon_scene.wesl`, 3 bandas em `Surface.custom.x`); chão `StandardMaterial`; direcional e pontual com sombra; o `Outline` e a vinheta do usuário com os mesmos `assets/post/{outline,vignette}.wesl` do `post_effects`. Fora do roteiro os personagens balançam e a pontual dá a volta na cena; Espaço liga e desliga o pós (`PostWeight`).
 - **Vinheta preta**, não a cor do `post_effects`: no `AfterTonemap` a cor da vinheta é misturada na saída, e (0,05, 0,02, 0,08) linear clareava o contorno perto das bordas até ~0,1 em sRGB, o que confundia a contagem de pixels pretos.
 - **Roteiro:** captura só com a direcional, sem o pós (frame 50; a pontual começa apagada sob o roteiro); liga a pontual; captura sem o pós (90, o controle); liga o pós; captura com ele (140). As silhuetas são as das seis esferas (corpos e cabeças) projetadas com `world_to_capture`. PASS: **menor razão pixels pretos no anel da silhueta / perímetro 2,7** com o pós e **0 pixels pretos** sem ele; picos do histograma da luminância dentro de 0,8 r de cada corpo: **[4, 4, 4] só com a direcional** (critério: 2 ≤ picos ≤ bandas + 2 = 5) e **[5, 6, 6] com as duas luzes** (só informado).
-- **Bandas por luz (P3) — desvio do critério:** o §7 pede ≤ bandas + 2 picos "nos objetos toon"; com a direcional e a pontual dá 5–6, porque o `Toon` quantiza por luz e as faixas das duas se somam (com a atenuação da pontual variando dentro de uma faixa). Como decidido na P3, o `light@1` não mudou: o roteiro exige o limite sob uma luz (o que o contrato garante) e informa o caso de duas; o `resolve()` depois da soma virou o **prism-0cz.49** (v0.5.1). O guia `iluminacao.md` documenta o efeito.
-- Captura: `docs/img/fase-5/toon_scene.png` (1200×640, frame 200, as duas luzes e o pós).
+- **Bandas por luz (P3) — desvio do critério:** o §7 pede ≤ bandas + 2 picos "nos objetos toon"; com a direcional e a pontual dá 5–6, porque o `Toon` quantiza por luz e as faixas das duas se somam (com a atenuação da pontual variando dentro de uma faixa). Como decidido na P3, o `light@1` não mudou: o roteiro exige o limite sob uma luz (o que o contrato garante) e informa o caso de duas; o `resolve()` depois da soma virou o **prism-0cz.49** (v0.5.1). O guia `lighting.md` documenta o efeito.
+- Captura: `docs/img/phase-5/toon_scene.png` (1200×640, frame 200, as duas luzes e o pós).
 
 ### Demo `sprite_game` (prism-0cz.12, feature `2d`)
 
@@ -764,7 +764,7 @@ Feito em 2026-11-28 (commits b520d2e..HEAD): prism-0cz.12 (as três demos) e pri
 - **Roteiro sem tiros** (determinístico): o roteiro dá os golpes no inimigo 0 nos frames 70, 80 e 90; sob o roteiro o flash e o dissolve contam em frames (dissolve de 0 a 1,05 em 40 frames). Capturas: 60 (antes), 71 (flash), 140 (dissolve terminado), 152 (`PostWeight(0)`). PASS: **19 013 pixels do inimigo 0 (tom magenta) → 0** em 40 frames, o vizinho 19 013 → 19 163; **18 275 pixels brancos** na caixa no golpe; o céu muda 0,019 numa região sem sprites; razão de luminância linhas escuras/claras **0,83–0,84 com o pós e 1,00 sem**.
 - **R5 (custo de `SpriteExt<M>`):** o tipo do Bevy é privado e não foi contado; o roteiro informa os assets do usuário (5 `EnemySkin`). O comportamento está documentado no `2d.md`; um asset só por tipo, com `#[instance]` no sprite, continua no prism-0cz.44.
 - **Arte própria (depois da v0.5.0):** os inimigos eram uma cópia quase fiel do alienígena "caranguejo" de um jogo de fliperama clássico, e a nave seguia o mesmo estilo; trocados pela água-viva e pelo planador acima, sem semelhança com personagens de jogos existentes. A mecânica e os limiares do roteiro não mudaram.
-- Captura: `docs/img/fase-5/sprite_game.png` (1200×640, reduzida da imagem offscreen 2400×1280; `PRISM_EXIT_AFTER=112`: o inimigo 0 no meio do dissolve, com a borda acesa; o roteiro ainda não terminou nesse frame, então essa execução imprime FAIL "esperando as capturas" — só serve para a imagem).
+- Captura: `docs/img/phase-5/sprite_game.png` (1200×640, reduzida da imagem offscreen 2400×1280; `PRISM_EXIT_AFTER=112`: o inimigo 0 no meio do dissolve, com a borda acesa; o roteiro ainda não terminou nesse frame, então essa execução imprime FAIL "esperando as capturas" — só serve para a imagem).
 
 ### Demo `vfx` (prism-0cz.12)
 
@@ -772,9 +772,9 @@ Feito em 2026-11-28 (commits b520d2e..HEAD): prism-0cz.12 (as três demos) e pri
 
 ### Guias (prism-0cz.48)
 
-- Novos: `docs/guia/iluminacao.md` (`model = Custom`, `LightInput`/`AmbientInput`, `light_std`, modelos prontos, bandas por luz, restrições), `pos.md` (`PostProcessMaterial`, atributos, `reads` e MSAA, pós 2D), `2d.md` (`SurfaceMaterial2d`, `#[instance]`, `vertex2d()`, `SpriteSurface`) e `vfx.md` (`prism_vfx`: módulo, nascimentos e sub-emissores, colisão, desenho com `VfxMaterial`, contadores, custo, limites).
-- `materiais.md` §10 reescrito para o `bevy_prism::scene` completo (tabela das funções, requisitos, `reads_scene_color`, `scene::math`); §5 lista os modelos novos; links para os guias da Fase 5.
-- `compute-avancado.md`: os exemplos de código não citam mais `shaders/particles/{collide.wesl,draw.wgsl}` (apagados na leva 5); a colisão aponta para `crates/prism_vfx/src/wesl/collide.wesl` e o guia de partículas.
+- Novos: `docs/guide/lighting.md` (`model = Custom`, `LightInput`/`AmbientInput`, `light_std`, modelos prontos, bandas por luz, restrições), `post-processing.md` (`PostProcessMaterial`, atributos, `reads` e MSAA, pós 2D), `2d.md` (`SurfaceMaterial2d`, `#[instance]`, `vertex2d()`, `SpriteSurface`) e `vfx.md` (`prism_vfx`: módulo, nascimentos e sub-emissores, colisão, desenho com `VfxMaterial`, contadores, custo, limites).
+- `materials.md` §10 reescrito para o `bevy_prism::scene` completo (tabela das funções, requisitos, `reads_scene_color`, `scene::math`); §5 lista os modelos novos; links para os guias da Fase 5.
+- `advanced-compute.md`: os exemplos de código não citam mais `shaders/particles/{collide.wesl,draw.wgsl}` (apagados na leva 5); a colisão aponta para `crates/prism_vfx/src/wesl/collide.wesl` e o guia de partículas.
 
 ### Regra de marcos
 

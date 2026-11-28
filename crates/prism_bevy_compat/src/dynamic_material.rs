@@ -1,4 +1,4 @@
-//! Material apagado com layout **por asset** (`docs/fase-4-design.md` §2.4, spike P4a): o
+//! Material apagado com layout **por asset** (`docs/phase-4-design.md` §2.4, spike P4a): o
 //! backend do `DynamicSurfaceMaterial` do `prism_asset`, pelo mesmo caminho do exemplo
 //! `shader_advanced/manual_material.rs` do Bevy 0.20.1 (sem `impl Material`).
 //!

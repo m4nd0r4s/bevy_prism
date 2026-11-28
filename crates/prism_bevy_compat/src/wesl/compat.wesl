@@ -1,7 +1,7 @@
 // bevy_prism::compat — ÚNICO módulo WESL que conhece os internals do bevy_pbr 0.20.1.
 // Registrado como `embedded://bevy_prism/compat.wesl` pelo `prism_material`.
 // Muda a cada versão do Bevy; o contrato `bevy_prism::surface@1` não.
-// Mapeamento Surface → PbrInput: docs/surface-contract.md §4 (docs/fase-3-design.md §2.2).
+// Mapeamento Surface → PbrInput: docs/surface-contract.md §4 (docs/phase-3-design.md §2.2).
 // Evolução de spikes/spike_c_surface/src/gen/compat.wesl.
 
 import bevy_pbr::render::{

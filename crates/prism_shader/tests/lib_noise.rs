@@ -1,5 +1,5 @@
 //! `bevy_prism::noise` na GPU (kernel `assets/shaders/lib_noise.wesl`) contra uma referência na
-//! CPU: erro absoluto ≤ 1e-4 (`docs/fase-3-design.md` §6.3). O hash das células é o mesmo
+//! CPU: erro absoluto ≤ 1e-4 (`docs/phase-3-design.md` §6.3). O hash das células é o mesmo
 //! (`pcg2d`/`pcg3d` bit a bit); a diferença vem só da aritmética de ponto flutuante.
 //!
 //! E um golden de ruído (`lib_noise_image.wesl`): imagem 128×128 com fbm3, simplex2, worley2 e

@@ -1,4 +1,4 @@
-//! `#[derive(VfxModule)]` (`docs/fase-5-design.md` §5.2, prism-0cz.10).
+//! `#[derive(VfxModule)]` (`docs/phase-5-design.md` §5.2, prism-0cz.10).
 //!
 //! Para `Sparks` (nome `sparks`), gera `SparksVfxParams` (`#[gpu_type(auto_pad, uniform)]` com os
 //! campos `#[param]`, o uniform `prism_generated::sparks::params`) e o `impl VfxModule`.

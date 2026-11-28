@@ -1,4 +1,4 @@
-//! Modos de visualização e detector de NaN/Inf (`docs/fase-4-design.md` §4.5).
+//! Modos de visualização e detector de NaN/Inf (`docs/phase-4-design.md` §4.5).
 
 use bevy::math::UVec2;
 

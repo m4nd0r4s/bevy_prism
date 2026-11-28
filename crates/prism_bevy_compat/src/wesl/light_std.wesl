@@ -1,4 +1,4 @@
-// bevy_prism::light_std — helpers de luz do lado compat (docs/fase-5-design.md §2.2).
+// bevy_prism::light_std — helpers de luz do lado compat (docs/phase-5-design.md §2.2).
 // Registrado como `embedded://bevy_prism/light_std.wesl` pelo `prism_material`. Importa o
 // bevy_pbr 0.20.1 (muda com o Bevy); o usuário só chama as funções, com os tipos do light@1.
 // Origem: spike P5b (prism-0cz.34), 0/255 contra o StandardMaterial.

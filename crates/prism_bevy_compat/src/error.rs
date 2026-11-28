@@ -1,12 +1,12 @@
 //! Device: erros, recovery e capacidades (ver `docs/spikes/spike-f-recovery.md` e
-//! `docs/fase-2-design.md`, "Leva 1 — Robustez").
+//! `docs/phase-2-design.md`, "Leva 1 — Robustez").
 //!
 //! O [`RenderErrorHandler`] é um ponteiro de função sem captura: o estado do wrapper do Prism
 //! tem de vir de recursos dos mundos.
 //!
 //! Também ficam aqui os tipos de adapter/device usados pelas capacidades (`GpuCapabilities`)
 //! e as operações de device que o Prism precisa fora do render graph: `poll` por frame
-//! (regra 3 da fase-0 §3.4), sondar se existe adapter (testes que fazem `SKIP`) e destruir o
+//! (regra 3 da phase-0 §3.4), sondar se existe adapter (testes que fazem `SKIP`) e destruir o
 //! device (testes de recovery com um `DeviceLost` real).
 
 pub use bevy::render::error_handler::{

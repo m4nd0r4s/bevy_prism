@@ -22,7 +22,7 @@
 //!   Material2d`, contrato `bevy_prism::surface2d@1`) e `SpriteSurface` (`SpriteMaterial<M>`).
 //! - [`PrismMaterialPlugin`]: registra `bevy_prism::surface` e `bevy_prism::compat`.
 //!
-//! Ver `docs/surface-contract.md` e `docs/fase-3-design.md` na raiz do repositório.
+//! Ver `docs/surface-contract.md` e `docs/phase-3-design.md` na raiz do repositório.
 
 #![warn(missing_docs)]
 
@@ -48,7 +48,7 @@ pub mod specialize;
 pub mod sprite;
 pub mod types;
 
-/// `MaterialGlobals` (`docs/fase-3-design.md` §5.1); mora no `prism_gpu` para os kernels também
+/// `MaterialGlobals` (`docs/phase-3-design.md` §5.1); mora no `prism_gpu` para os kernels também
 /// poderem usá-los.
 pub use prism_gpu::globals;
 

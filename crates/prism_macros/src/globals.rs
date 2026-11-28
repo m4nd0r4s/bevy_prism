@@ -1,4 +1,4 @@
-//! `#[derive(MaterialGlobals)]` (`docs/fase-3-design.md` §5.1).
+//! `#[derive(MaterialGlobals)]` (`docs/phase-3-design.md` §5.1).
 //!
 //! Gera, num módulo oculto, um struct com o **mesmo nome** do tipo do usuário e
 //! `#[gpu_type(auto_pad)]` (o nome WGSL do struct é o nome Rust), e o `impl MaterialGlobals`

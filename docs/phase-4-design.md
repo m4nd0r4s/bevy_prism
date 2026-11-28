@@ -1,7 +1,7 @@
 # Fase 4 — Desenho e plano (Assets e ferramentas)
 
 > Contrato de implementação da Fase 4. A implementação deve seguir estas APIs. Mudanças são permitidas desde que fiquem registradas aqui, numa seção **"Desvios (Leva N)"** por leva (como nas Fases 2 e 3).
-> Base: v0.3.2 (Fase 3) e Bevy **0.20.1**. Visão: `docs/proposta.md` §10 (`prism_asset`), §12 (`prism_debug`), §13 (inspector). API real das fases anteriores: `docs/fase-2-design.md` e `docs/fase-3-design.md` (com os "Desvios"). Decisões D3 (Feathers) e D6 (`.mat.ron` agora, BSN depois) em `docs/decisoes.md`.
+> Base: v0.3.2 (Fase 3) e Bevy **0.20.1**. Visão: `docs/proposal.md` §10 (`prism_asset`), §12 (`prism_debug`), §13 (inspector). API real das fases anteriores: `docs/phase-2-design.md` e `docs/phase-3-design.md` (com os "Desvios"). Decisões D3 (Feathers) e D6 (`.mat.ron` agora, BSN depois) em `docs/decisions.md`.
 > Convenção: caminhos `bevy_pbr/…`, `bevy_render/…` etc. são relativos a `~/.cargo/registry/src/index.crates.io-*/<crate>-0.20.1/src/`; `ron/…` é `ron-0.12.3/src/` e `wgpu/…` é `wgpu-30.0.2/src/`. Tudo o que não foi confirmado no código ou em execução está marcado **não verificado**.
 
 ## 0. Resumo e o que muda em relação à proposta
@@ -479,7 +479,7 @@ Princípio (o mesmo da Fase 3): cada leva tem donos por **crate/arquivo**, para 
 | 4 | Painéis | prism-sjr.14, prism-aov.47 | `prism_inspector/src/panels/*`; `bevy_prism/src/example.rs` (câmera de apresentação → `Camera2d` + `ImageNode`, que também é a câmera da UI) | Core, Widgets |
 | 4 | Erros | prism-sjr.15 | `prism_gpu/src/recovery.rs` (atribuição, quarentena); `prism_inspector/src/overlay.rs`; `prism_material` (labels `prism_material_*`) | Core |
 | **5** | Demo | prism-sjr.16 | `bevy_prism/examples/material_lab.rs` + `assets/{materials, models}/` | Levas 1–4 |
-| 5 | Marco | prism-sjr.17 | `CHANGELOG`, README, `docs/guia/{assets.md, debug.md, inspector.md}`, tag local `v0.4.0` | tudo |
+| 5 | Marco | prism-sjr.17 | `CHANGELOG`, README, `docs/guide/{assets.md, debug.md, inspector.md}`, tag local `v0.4.0` | tudo |
 
 ### Critérios de aceite por leva
 
@@ -620,7 +620,7 @@ Feito em 2026-11-26: prism-sjr.18 (spike P4a), prism-sjr.19 (harness), prism-sjr
 - Fronteira: os prefixos da §1 entraram no `tests/boundary.rs` (allowlist continua vazia).
 - `bevy_prism` ganhou a feature `assets` (padrão): `bevy_prism::asset` e o prelude do `prism_asset`. As features `debug`, `inspector` e `hot_reload` ficam para as levas 2–4.
 - Decisões P1–P5 registradas na §8.1; prism-0cz.18 agora bloqueia o prism-blr.6 (§7.1).
-- Guia: seção "Materiais em arquivo: `.mat.ron`" em `docs/guia/materiais.md`.
+- Guia: seção "Materiais em arquivo: `.mat.ron`" em `docs/guide/materials.md`.
 
 ### O que fica (beads)
 
@@ -693,7 +693,7 @@ Resultados (tabela §3.1, `crates/prism_asset/tests/hot_reload.rs`, 13 testes):
 
 ### Outros
 
-- `docs/guia/materiais.md`: `type:` curto (portável) × caminho Rust; seções de hot reload, pre-warm e glTF. `docs/guia/compute-avancado.md` §10: `.kernel.ron`.
+- `docs/guide/materials.md`: `type:` curto (portável) × caminho Rust; seções de hot reload, pre-warm e glTF. `docs/guide/advanced-compute.md` §10: `.kernel.ron`.
 - O `check.sh` desta leva rodou só com os arquivos versionados: o `n_body*.rs`/`.wesl` não versionados do autor (criados durante a leva) não compilam com o Bevy 0.20 (`PointLight::shadows_enabled`) e quebram o `cargo clippy --all-targets`/`cargo test` do workspace.
 
 ### O que fica (beads)
@@ -906,7 +906,7 @@ Os 10 exemplos (build debug, `BEVY_ASSET_ROOT=crates/bevy_prism`, `PRISM_EXIT_AF
   - Errors: 0;
   - um `ValueChange` real no slider R da cor `tip` muda a metade de baixo da captura em 0,27 (controle 0);
   - `SelectPixel` em (1280, 1224) devolve 12–16 fragmentos, com o visível sendo a grama, `instance_index` ≈ 190 000.
-- **Capturas:** `docs/img/fase-4/inspector_{materials,compute,buffers,textures,graph,errors,pixel,error_overlay}.jpg`, conferidas a olho.
+- **Capturas:** `docs/img/phase-4/inspector_{materials,compute,buffers,textures,graph,errors,pixel,error_overlay}.jpg`, conferidas a olho.
   - Com a feature `inspector` e o modo offscreen, a apresentação (cena + UI) vai para uma segunda imagem, que o `PRISM_SCREENSHOT`/`PRISM_INSPECTOR_SHOTS` lê, e uma `Camera2d` mínima a mostra na janela.
   - Assim as capturas da UI funcionam com a tela bloqueada. As verificações por pixel continuam lendo a imagem só da cena.
 
@@ -1053,11 +1053,11 @@ Os exemplos versionados (build debug, `BEVY_ASSET_ROOT=crates/bevy_prism`, `PRIS
   - O painel Buffers pede `ReadBuffer` do primeiro buffer com o inspector aberto em qualquer aba; na demo esse buffer era o de debug (um handle de UUID), e o `get_strong_handle` devolve `None` para UUID: a barra mostrava "buffer … não existe". Corrigido no `prism_inspector_core` (handle de UUID direto); a leitura com a aba fechada fica na prism-0cz.29.
   - O `*` (não salvo) da lista não sai quando o arquivo é recarregado (prism-0cz.28).
   - A barra Debug mostra o modo do `CurrentView` do inspector; mudar o modo direto pelo `InspectorCommand::ViewMode` não a atualiza. A demo usa o `ViewCommand` do inspector.
-- Capturas (`PRISM_INSPECTOR_SHOTS`, conferidas a olho): `docs/img/fase-4/material_lab_{2_slider,3_saved,4_gltf,5_nan,6_pixel,6_pixel_bar,7_fixed}.jpg`.
+- Capturas (`PRISM_INSPECTOR_SHOTS`, conferidas a olho): `docs/img/phase-4/material_lab_{2_slider,3_saved,4_gltf,5_nan,6_pixel,6_pixel_bar,7_fixed}.jpg`.
 
 ### Marco (prism-sjr.17)
 
-- Os guias que a §7 listava como `docs/guia/{assets.md, debug.md, inspector.md}`: não há `assets.md`; os materiais como dados estão no `docs/guia/materiais.md` §12 desde a leva 1 (`.mat.ron`, dinâmico, save, hot reload, pre-warm, glTF), e o `.kernel.ron` no `compute-avancado.md` §10. A demo entrou no `inspector.md` §6.
+- Os guias que a §7 listava como `docs/guide/{assets.md, debug.md, inspector.md}`: não há `assets.md`; os materiais como dados estão no `docs/guide/materials.md` §12 desde a leva 1 (`.mat.ron`, dinâmico, save, hot reload, pre-warm, glTF), e o `.kernel.ron` no `advanced-compute.md` §10. A demo entrou no `inspector.md` §6.
 - `CHANGELOG.md` (`[0.4.0]`), README (estado, guias, exemplo, capturas, fases) e os guias atualizados para v0.4.0.
 - Regra de marcos: todos os filhos do prism-sjr estão fechados, menos o próprio marco; as pendências das levas 1–4 já estavam em beads com marco (fase futura) e as desta leva entraram abaixo. Transversal (`prism-3xc`) revisado: prism-3xc.4, 3xc.5, 3xc.9, 3xc.10, 3xc.11 e prism-aov.46 continuam contínuos, sem mudança; entrou o 3xc.13.
 

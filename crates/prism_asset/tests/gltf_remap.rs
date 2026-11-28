@@ -1,4 +1,4 @@
-//! Remapeamento de materiais de glTF (prism-sjr.4, `docs/fase-4-design.md` §2.7).
+//! Remapeamento de materiais de glTF (prism-sjr.4, `docs/phase-4-design.md` §2.7).
 //!
 //! `models/rocks.glb` é gerado aqui ([`rocks_glb`]) e gravado na fonte de assets em memória:
 //! 3 esferas com os materiais `rock_a` (textura `textures/moss.png`), `rock_b`

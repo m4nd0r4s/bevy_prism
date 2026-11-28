@@ -1,5 +1,5 @@
 // bevy_prism::scene — o que a cena já desenhou, lido por um material ou por um
-// PostProcessMaterial (docs/fase-5-design.md §3.1). Registrado pelo `prism_material`
+// PostProcessMaterial (docs/phase-5-design.md §3.1). Registrado pelo `prism_material`
 // (PrismMaterialPlugin). Só a compat pode importar bevy_pbr. As funções puras (para kernels)
 // estão em `bevy_prism::scene::math` (prism_shader).
 //

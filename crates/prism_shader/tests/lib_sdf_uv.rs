@@ -1,6 +1,6 @@
 //! `bevy_prism::sdf` e a parte sem textura do `bevy_prism::uv` na GPU (kernel
 //! `assets/shaders/lib_sdf_uv.wesl`) contra uma referência na CPU: erro absoluto ≤ 1e-4
-//! (`docs/fase-3-design.md` §6.3). As funções que amostram textura (`triplanar_sample`,
+//! (`docs/phase-3-design.md` §6.3). As funções que amostram textura (`triplanar_sample`,
 //! `triplanar_normal`, `parallax_occlusion`, `flipbook_blend`) são testadas num material
 //! (`prism_material/tests/surface_library.rs`).
 //!

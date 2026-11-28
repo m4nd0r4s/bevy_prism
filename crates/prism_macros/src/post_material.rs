@@ -1,4 +1,4 @@
-//! `#[derive(PostProcessMaterial)]` (`docs/fase-5-design.md` §3.2, prism-0cz.4).
+//! `#[derive(PostProcessMaterial)]` (`docs/phase-5-design.md` §3.2, prism-0cz.4).
 //!
 //! Para um tipo `Outline` (nome `outline`), gera num módulo oculto `__prism_post_outline`
 //! (`use super::*`):
@@ -163,7 +163,7 @@ fn parse_field_kind(f: &syn::Field) -> syn::Result<Option<FieldKind>> {
                 attr.span(),
                 "PostProcessMaterial: na v0.5 só #[param], #[texture], #[variant], #[weight] e \
                  #[order] (storage e storage textures num pós ficam para depois; \
-                 docs/fase-5-design.md, Desvios da leva 3)",
+                 docs/phase-5-design.md, Desvios da leva 3)",
             ));
         } else {
             continue;

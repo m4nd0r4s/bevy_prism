@@ -1,4 +1,4 @@
-// bevy_prism::shading::brdf — termos de BRDF puros dos modelos prontos (docs/fase-5-design.md §2.4).
+// bevy_prism::shading::brdf — termos de BRDF puros dos modelos prontos (docs/phase-5-design.md §2.4).
 // Sem import do Bevy e sem bindings: o teste `shading_brdf` avalia estas funções num kernel e
 // compara com a mesma conta na CPU.
 import bevy_prism::surface::Surface;

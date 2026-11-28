@@ -1,4 +1,4 @@
-//! `gpu_error_attribution` (prism-sjr.15, `docs/fase-4-design.md` §4.6): um dispatch inválido
+//! `gpu_error_attribution` (prism-sjr.15, `docs/phase-4-design.md` §4.6): um dispatch inválido
 //! (workgroups acima de `max_compute_workgroups_per_dimension`) gera um erro de validação **real**
 //! do wgpu; o handler do Prism acha o dono (pelos workgroups do dispatch gravado, porque a
 //! mensagem do wgpu 30 não traz o label), põe o job em

@@ -1,5 +1,5 @@
 //! [`InspectorCommand`]: o caminho único da UI e dos testes para mudar o app
-//! (`docs/fase-4-design.md` §5.1). Aplicado no `Update` (antes do `PostUpdate`, onde o Bevy
+//! (`docs/phase-4-design.md` §5.1). Aplicado no `Update` (antes do `PostUpdate`, onde o Bevy
 //! decide a especialização: trocar o material de uma entidade ali derruba o app, prism-sjr.24).
 
 use std::ops::Range;

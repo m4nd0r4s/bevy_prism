@@ -1,4 +1,4 @@
-//! Luz própria (`light@1`, prism-0cz.1, `docs/fase-5-design.md` §2): `#[material(model = Custom)]`.
+//! Luz própria (`light@1`, prism-0cz.1, `docs/phase-5-design.md` §2): `#[material(model = Custom)]`.
 //!
 //! - `light_custom_equals_standard` (o teste do spike P5b na suíte): `light = light_std::standard`
 //!   e `ambient = light_std::standard_ambient` = `StandardMaterial` em ≤ 1/255 (0 px > 2) na

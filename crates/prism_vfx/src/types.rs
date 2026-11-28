@@ -3,7 +3,7 @@
 use bevy::prelude::*;
 use prism_gpu::gpu_type;
 
-/// Uma partícula (layout fixo na v1, `docs/fase-5-design.md` §8.1 P7). Os atributos próprios
+/// Uma partícula (layout fixo na v1, `docs/phase-5-design.md` §8.1 P7). Os atributos próprios
 /// do efeito vão em `custom`. `life <= 0` = slot morto.
 #[gpu_type(module = "bevy_prism::vfx::types", auto_pad)]
 #[derive(Clone, Copy, Default, Debug, PartialEq)]

@@ -1,4 +1,4 @@
-// bevy_prism::surface2d — contrato surface2d@1 (docs/fase-5-design.md §4.1).
+// bevy_prism::surface2d — contrato surface2d@1 (docs/phase-5-design.md §4.1).
 //
 // Biblioteca estável do Prism, registrada como `embedded://bevy_prism/surface2d.wesl` (feature
 // `2d`). NÃO importa nada do Bevy: é isto que o módulo `surface2d()`/`vertex2d()` do usuário

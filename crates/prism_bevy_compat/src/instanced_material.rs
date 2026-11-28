@@ -1,5 +1,5 @@
 //! Caminho instanciado próprio do Prism para surface materials (`GpuInstances` + material;
-//! `docs/fase-3-design.md` §3.8, prism-aov.21).
+//! `docs/phase-3-design.md` §3.8, prism-aov.21).
 //!
 //! O pipeline de mesh do Bevy 0.20.1 não serve para desenhar N instâncias de um buffer do
 //! usuário: o `@builtin(instance_index)` indexa o `mesh[]` (`MeshUniform`) de outras entidades
@@ -62,7 +62,7 @@ pub use bevy::render::material_bind_groups::MaterialBindGroupAllocators as Mater
 /// Def posto nos dois estágios dos pipelines instanciados (contrato §2.3).
 pub const GPU_INSTANCES_DEF: &str = "PRISM_GPU_INSTANCES";
 
-/// Label do pipeline instanciado (prism-0cz.26, `docs/fase-5-design.md` §5.4): o
+/// Label do pipeline instanciado (prism-0cz.26, `docs/phase-5-design.md` §5.4): o
 /// `prism_material_<nome>_<pass>` que o `specialize` do surface material pôs vira
 /// `prism_material_<nome>_instanced_<pass>` (o painel Materials, o contador de pipelines por
 /// prefixo e a atribuição de erros acham o dono); um material sem esse label fica com

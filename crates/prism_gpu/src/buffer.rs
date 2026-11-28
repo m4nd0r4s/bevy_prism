@@ -102,7 +102,7 @@ pub struct GpuBufferDesc<T: GpuType> {
     /// Com cópia, [`GpuAssets::read`] e [`GpuAssets::write_range`] funcionam e o conteúdo volta
     /// depois de um recover do device. Sem cópia (`RENDER_WORLD`), os dados iniciais são enviados
     /// uma vez e descartados no main world, e o buffer volta **zerado** depois de um recover
-    /// (fase-0 §3.4).
+    /// (phase-0 §3.4).
     ///
     /// Padrão: `true` quando há dados iniciais, `false` quando não há.
     pub keep_cpu_copy: bool,

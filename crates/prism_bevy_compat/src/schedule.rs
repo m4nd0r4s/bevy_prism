@@ -1,5 +1,5 @@
 //! Schedules e conjuntos de sistemas do render do Bevy usados pelo Prism (ver
-//! `docs/fase-1-design.md` §1 e a tabela de estágios em `docs/fase-0.md` §3.2).
+//! `docs/phase-1-design.md` §1 e a tabela de estágios em `docs/phase-0.md` §3.2).
 //!
 //! - [`RenderGraph`]: schedule raiz do frame de render; os estágios globais (`FrameStart`,
 //!   `FrameEnd`) são registrados aqui, antes ou depois de [`camera_driver`].
@@ -8,7 +8,7 @@
 //! - [`tonemapping`]: sistema do tonemapping (no `PostProcess` do `Core3d`/`Core2d`); o estágio
 //!   `PostProcess` do Prism roda `.before(tonemapping)`, como o `FullscreenMaterial`.
 //! - [`RenderStartup`]: roda na inicialização **e de novo depois de um recover** do device
-//!   (regra 1 da fase-0 §3.4): todo recurso de GPU do Prism nasce aqui ou é recriado por frame.
+//!   (regra 1 da phase-0 §3.4): todo recurso de GPU do Prism nasce aqui ou é recriado por frame.
 
 pub use bevy::core_pipeline::schedule::{
     Core2d, Core2dSystems, Core3d, Core3dSystems, camera_driver,
@@ -24,7 +24,7 @@ pub use bevy::pbr::{
 };
 
 /// Ordena `systems` (no [`Core3d`]) **antes** dos shadow passes do Bevy 0.20.1
-/// (`docs/fase-3-design.md` A9, §3.7): `per_view_shadow_pass` (luz direcional, na execução do
+/// (`docs/phase-3-design.md` A9, §3.7): `per_view_shadow_pass` (luz direcional, na execução do
 /// `Core3d` da câmera) e `shared_shadow_pass` (luzes pontuais e spot, cada uma numa execução do
 /// `Core3d` de uma view auxiliar, antes das câmeras), nas variantes early e late. O Bevy só os
 /// ordena contra a construção dos parâmetros indiretos (`bevy_pbr/lib.rs:411-430`), não contra

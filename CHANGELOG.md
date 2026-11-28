@@ -4,7 +4,7 @@ Todas as mudanças relevantes do Prism. O formato segue o [Keep a Changelog](htt
 
 ## [0.5.0] — Fase 5: Expansão (luz, pós, 2D e VFX)
 
-Marco prism-0cz.13: luz própria (`light()`/`ambient()`) com modelos prontos, `bevy_prism::scene` completo, `PostProcessMaterial`, materiais 2D e sprites, partículas na GPU (`prism_vfx`) e quarentena de material, com três demos (`toon_scene`, `sprite_game`, `vfx`). Desenho, desvios de cada leva e números em [`docs/fase-5-design.md`](docs/fase-5-design.md); guias novos em [`docs/guia/iluminacao.md`](docs/guia/iluminacao.md), [`docs/guia/pos.md`](docs/guia/pos.md), [`docs/guia/2d.md`](docs/guia/2d.md) e [`docs/guia/vfx.md`](docs/guia/vfx.md); `bevy_prism::scene` em [`docs/guia/materiais.md`](docs/guia/materiais.md) §10.
+Marco prism-0cz.13: luz própria (`light()`/`ambient()`) com modelos prontos, `bevy_prism::scene` completo, `PostProcessMaterial`, materiais 2D e sprites, partículas na GPU (`prism_vfx`) e quarentena de material, com três demos (`toon_scene`, `sprite_game`, `vfx`). Desenho, desvios de cada leva e números em [`docs/phase-5-design.md`](docs/phase-5-design.md); guias novos em [`docs/guide/lighting.md`](docs/guide/lighting.md), [`docs/guide/post-processing.md`](docs/guide/post-processing.md), [`docs/guide/2d.md`](docs/guide/2d.md) e [`docs/guide/vfx.md`](docs/guide/vfx.md); `bevy_prism::scene` em [`docs/guide/materials.md`](docs/guide/materials.md) §10.
 
 ### Adicionado
 
@@ -16,7 +16,7 @@ Marco prism-0cz.13: luz própria (`light()`/`ambient()`) com modelos prontos, `b
 - **2D** (feature **`2d`** do `bevy_prism`): `SurfaceMaterial2d` (`impl Material2d` direto, contrato `bevy_prism::surface2d@1`, `fn surface2d()`, `vertex2d()` opcional, `blend = Opaque | Masked(c) | AlphaBlend`, `#[instance]` pelo `MeshTag` com um desenho, `#[storage(read)]`), igual ao `ColorMaterial` em 0/255; `SpriteSurface` sobre o `SpriteMaterial<M>` do Bevy (`fn sprite()`, `bevy_prism::sprite::{sprite_texture, sprite_texture_at, sprite_final}`: atlas, flip e tint do `Sprite` valem, 0/255 contra o Bevy).
 - **`prism_vfx` v1** (feature `vfx`, padrão; só a API pública do Prism): `#[derive(VfxModule)]` com `spawn()`/`update()` em WESL, `ParticleEffect` (`spawn_rate`, `burst`, `on_death_of(pai, n)` no mesmo frame, `sort(VfxSort::BackToFront)`, `collision(VfxCollision)` com a depth do prepass, `with_stats()` → `ParticleEffectStats`), desenho por `VfxRender::billboard` com um `SurfaceMaterial` do usuário (`VfxMaterial`, `bevy_prism::vfx::draw::billboard`). O `particles` reescrito sobre ele: 166 linhas, GPU 3,68 ms contra 3,62–3,66 ms da v0.4.0.
 - **Quarentena de material** (feature `debug`): um erro de GPU atribuído a `prism_material_<nome>_<pass>` troca as entidades pelo `ErrorMaterial` (xadrez magenta) até o material ou o módulo mudar, ou o botão **Voltar** do painel Errors (`InspectorCommand::RestoreMaterials`).
-- **Demos de aceitação** com roteiro `PRISM_EXIT_AFTER`: `toon_scene` (Toon com sombras de direcional e pontual, `Outline` + vinheta), `sprite_game` (`--features 2d`: flash e dissolve por `SpriteSurface`, céu `SurfaceMaterial2d`, pós 2D) e `vfx` (fogos com sub-emissor e faíscas com colisão, com as verificações de contagem, ordem, colisão e sub-emissor). Também os exemplos `shading_models`, `post_effects` e `material2d`. Capturas em `docs/img/fase-5/`.
+- **Demos de aceitação** com roteiro `PRISM_EXIT_AFTER`: `toon_scene` (Toon com sombras de direcional e pontual, `Outline` + vinheta), `sprite_game` (`--features 2d`: flash e dissolve por `SpriteSurface`, céu `SurfaceMaterial2d`, pós 2D) e `vfx` (fogos com sub-emissor e faíscas com colisão, com as verificações de contagem, ordem, colisão e sub-emissor). Também os exemplos `shading_models`, `post_effects` e `material2d`. Capturas em `docs/img/phase-5/`.
 - **`prism_test`**: preview 2D (`render_preview_2d`, `PreviewScene2d`, feature `2d`), pós na câmera do preview (`PreviewSettings::post`), `PrepassSet::DEPTH_NORMAL_MOTION` e captura de avisos do log (`GpuTestContext::logs`).
 - `prism_asset::MaterialReloaded` e `unsaved_fields` (o `*` do inspector some quando o arquivo recarregado iguala o valor em memória).
 
@@ -58,7 +58,7 @@ Marco prism-0cz.13: luz própria (`light()`/`ambient()`) com modelos prontos, `b
 
 ## [0.4.0] — Fase 4: Assets e ferramentas
 
-Marco prism-sjr.17: materiais e kernels como dados, hot reload com portão de validação, pre-warm, remapeamento de glTF, debug nos shaders (inspetores de pixel e de thread, modos de visualização, detector de NaN/Inf) e o inspector em Feathers. Desenho, desvios de cada leva e números em [`docs/fase-4-design.md`](docs/fase-4-design.md); guias em [`docs/guia/materiais.md`](docs/guia/materiais.md) §12, [`docs/guia/debug.md`](docs/guia/debug.md) e [`docs/guia/inspector.md`](docs/guia/inspector.md).
+Marco prism-sjr.17: materiais e kernels como dados, hot reload com portão de validação, pre-warm, remapeamento de glTF, debug nos shaders (inspetores de pixel e de thread, modos de visualização, detector de NaN/Inf) e o inspector em Feathers. Desenho, desvios de cada leva e números em [`docs/phase-4-design.md`](docs/phase-4-design.md); guias em [`docs/guide/materials.md`](docs/guide/materials.md) §12, [`docs/guide/debug.md`](docs/guide/debug.md) e [`docs/guide/inspector.md`](docs/guide/inspector.md).
 
 ### Adicionado
 
@@ -77,7 +77,7 @@ Marco prism-sjr.17: materiais e kernels como dados, hot reload com portão de va
 - **Inspector** (feature `inspector`, F12): `prism_inspector_core` (modelo e `InspectorCommand`, sem UI) e `prism_inspector` (Feathers): painéis Materials (edição ao vivo, Save/"salvar como", herança), Compute (timings, pausa, passo), Buffers (tabela virtualizada de 1M elementos), Textures, Graph e Errors, barra Debug com seleção de pixel por clique; widgets próprios (`virtual_table`, `plot`, `texture_view`, `graph_view`, `tabs`, `vec_input`, `tree`).
 - **Erros de GPU atribuídos** (label ou, sem label no wgpu 30, pelos últimos dispatches) e quarentena do job culpado; **overlay de erros** no jogo.
 - `RunInShadowViews` para `ComputeJob` (recursos por view reconhecidos pelo tipo no `@group(1)`); motion vectors do movimento da entidade no caminho instanciado.
-- **Exemplo `material_lab`** (demo de aceitação, `--features inspector`): editar `moss_amount` no slider e salvar (1 linha), `rocks.glb` remapeado com `gltf_material_map.ron`, lava dinâmica com NaN plantado achada com F6/F7. Com `PRISM_EXIT_AFTER`, o roteiro roda sozinho com os eventos reais dos widgets e das teclas. Capturas em `docs/img/fase-4/material_lab_*.jpg`.
+- **Exemplo `material_lab`** (demo de aceitação, `--features inspector`): editar `moss_amount` no slider e salvar (1 linha), `rocks.glb` remapeado com `gltf_material_map.ron`, lava dinâmica com NaN plantado achada com F6/F7. Com `PRISM_EXIT_AFTER`, o roteiro roda sozinho com os eventos reais dos widgets e das teclas. Capturas em `docs/img/phase-4/material_lab_*.jpg`.
 - `PRISM_INSPECTOR=<painel>` abre o inspector nos exemplos; tempo de CPU do main world na saída dos exemplos.
 
 ### Mudado
@@ -106,7 +106,7 @@ Marco prism-sjr.17: materiais e kernels como dados, hot reload com portão de va
 
 ## [0.3.2] — Grama com sombras e várias câmeras
 
-Patch do marco prism-aov.34: o caminho instanciado entra no prepass e nas sombras, o culling por view vale para várias câmeras e para as sombras, e o limite por estágio conta storage textures e uniforms. Desvios e números em [`docs/fase-3-design.md`](docs/fase-3-design.md) ("Desvios (v0.3.2)").
+Patch do marco prism-aov.34: o caminho instanciado entra no prepass e nas sombras, o culling por view vale para várias câmeras e para as sombras, e o limite por estágio conta storage textures e uniforms. Desvios e números em [`docs/phase-3-design.md`](docs/phase-3-design.md) ("Desvios (v0.3.2)").
 
 ### Adicionado
 
@@ -116,7 +116,7 @@ Patch do marco prism-aov.34: o caminho instanciado entra no prepass e nas sombra
 - **`GpuInstances::per_view(&buffer, &counts, capacity)`** (prism-aov.26): uma lista e uma contagem por slot de view (`first_instance = slot × capacity` no desenho indireto; `VertexInput.instance_index` é o índice no buffer). `ShadowSlots::{Own, Camera}` escolhe a lista das views de sombra (`with_shadow_slots`). `InstanceCount::PerView`, `GpuInstances::consumer_at`, `count_buffer`, `instance_size`.
 - **Limites por estágio para storage textures e uniform buffers** (prism-aov.38): `prism_gpu::capabilities::{StageResource, stage_limit, set_stage_limit_override, stage_limit_message, WEBGPU_MAX_STORAGE_TEXTURES_PER_STAGE, WEBGPU_MAX_UNIFORM_BUFFERS_PER_STAGE}`; `GpuCapabilities::{max_storage_textures_per_stage, max_uniform_buffers_per_stage}`; `prism_compute::{check_stage_limit, check_stage_limits}`; `prism_material::specialize::check_stage_limits` (o `specialize` gerado passa a chamá-la). Testes com 5 storage textures, com o limite de uniforms forçado e com OIT (a câmera com OIT tem 7 storage buffers do Bevy no fragment, contra 4 sem).
 - **Validação de campos de struct no módulo do usuário** (prism-aov.39): `material::params.campo` e `material::buf[i].campo` com um campo que o struct gerado não tem viram `prism::binding` com arquivo:linha:coluna, "você quis dizer" e a lista dos campos.
-- **Exemplo `grass`**: a grama projeta sombra (nela mesma e no terreno) e recebe a de sete árvores; culling por view com `GpuInstances::per_view` e `RunInShadowViews` (planos laterais nas cascatas, LOD de sombra pela distância à câmera, até 40 m); `PRISM_GRASS_CAMERAS=2` (tela dividida, uma lista por câmera) e `PRISM_GRASS_SHADOWS=cascades|camera|off`. A verificação audita cada câmera e cada cascata (0 lâminas fora do frustum), o excesso de lista e, numa quarta captura com `NotShadowCaster`, que a sombra da grama escurece a cena. Screenshot novo em `docs/img/fase-3/grass.jpg`.
+- **Exemplo `grass`**: a grama projeta sombra (nela mesma e no terreno) e recebe a de sete árvores; culling por view com `GpuInstances::per_view` e `RunInShadowViews` (planos laterais nas cascatas, LOD de sombra pela distância à câmera, até 40 m); `PRISM_GRASS_CAMERAS=2` (tela dividida, uma lista por câmera) e `PRISM_GRASS_SHADOWS=cascades|camera|off`. A verificação audita cada câmera e cada cascata (0 lâminas fora do frustum), o excesso de lista e, numa quarta captura com `NotShadowCaster`, que a sombra da grama escurece a cena. Screenshot novo em `docs/img/phase-3/grass.jpg`.
 
 ### Corrigido
 
@@ -137,7 +137,7 @@ Patch do marco prism-aov.34: o caminho instanciado entra no prepass e nas sombra
 
 ## [0.3.1] — Fase 3: fechamento
 
-Patch que fecha as pendências pequenas da Fase 3 (marco prism-aov.33). Desvios e números em [`docs/fase-3-design.md`](docs/fase-3-design.md) ("Desvios (v0.3.1)").
+Patch que fecha as pendências pequenas da Fase 3 (marco prism-aov.33). Desvios e números em [`docs/phase-3-design.md`](docs/phase-3-design.md) ("Desvios (v0.3.1)").
 
 ### Adicionado
 
@@ -168,7 +168,7 @@ Patch que fecha as pendências pequenas da Fase 3 (marco prism-aov.33). Desvios 
 
 ### Documentação
 
-- wgsl-analyzer **verificado** (servidor 0.11.538) com os módulos gerados: go to definition, autocomplete de membro e diagnósticos; setup e limitações em [`docs/guia/editor-wgsl-analyzer.md`](docs/guia/editor-wgsl-analyzer.md).
+- wgsl-analyzer **verificado** (servidor 0.11.538) com os módulos gerados: go to definition, autocomplete de membro e diagnósticos; setup e limitações em [`docs/guide/editor-wgsl-analyzer.md`](docs/guide/editor-wgsl-analyzer.md).
 - `grass` medido a 1× e 2× ([`docs/perf/grass.md`](docs/perf/grass.md)): ≈ 160–166 fps a 1280×720 px e ≈ 122 fps a 2560×1440 px (M4 Pro).
 - Guia de materiais: `#[storage_texture]`, limite de storage buffers, validação.
 
@@ -182,7 +182,7 @@ Patch que fecha as pendências pequenas da Fase 3 (marco prism-aov.33). Desvios 
 
 ## [0.3.0] — Fase 3: Surface materials
 
-Surface materials contra o **Bevy 0.20.1**: você escreve `fn surface(in) -> Surface` (e, se quiser, `fn vertex`) em WESL, e o Prism gera forward, deferred, prepass, sombras e OIT sobre o contrato estável `bevy_prism::surface@1`. Desenho, API e desvios de cada leva em [`docs/fase-3-design.md`](docs/fase-3-design.md). Guia novo em [`docs/guia/materiais.md`](docs/guia/materiais.md). Exemplos de aceitação: `rock`, `water` e `grass` (1M lâminas).
+Surface materials contra o **Bevy 0.20.1**: você escreve `fn surface(in) -> Surface` (e, se quiser, `fn vertex`) em WESL, e o Prism gera forward, deferred, prepass, sombras e OIT sobre o contrato estável `bevy_prism::surface@1`. Desenho, API e desvios de cada leva em [`docs/phase-3-design.md`](docs/phase-3-design.md). Guia novo em [`docs/guide/materials.md`](docs/guide/materials.md). Exemplos de aceitação: `rock`, `water` e `grass` (1M lâminas).
 
 ### Adicionado
 
@@ -206,7 +206,7 @@ Surface materials contra o **Bevy 0.20.1**: você escreve `fn surface(in) -> Sur
   - `rock`: triplanar, musgo como `#[variant]`, umidade por `#[instance]`, texturas pintadas por um kernel;
   - `water`: ondas no `vertex()`, transmissão, depth fade e espuma;
   - `grass`: 1M lâminas, culling por câmera num kernel, `GpuInstances` indireto + `InstancedMaterial`, vento por `MaterialGlobals` no kernel e no material.
-- **Documentação:** guia [materiais](docs/guia/materiais.md) e screenshots em `docs/img/fase-3/`.
+- **Documentação:** guia [materiais](docs/guide/materials.md) e screenshots em `docs/img/phase-3/`.
 
 ### Corrigido
 
@@ -228,7 +228,7 @@ Surface materials contra o **Bevy 0.20.1**: você escreve `fn surface(in) -> Sur
 
 ## [0.2.0] — Fase 2: Compute completo
 
-Compute completo contra o **Bevy 0.20.1**. Desenho, API e desvios de cada leva em [`docs/fase-2-design.md`](docs/fase-2-design.md). Guia novo em [`docs/guia/compute-avancado.md`](docs/guia/compute-avancado.md). Demo de aceitação (proposta §19): `fluid` (fluido 2D) e `particles` (1M partículas com sort e colisão com depth).
+Compute completo contra o **Bevy 0.20.1**. Desenho, API e desvios de cada leva em [`docs/phase-2-design.md`](docs/phase-2-design.md). Guia novo em [`docs/guide/advanced-compute.md`](docs/guide/advanced-compute.md). Demo de aceitação (proposta §19): `fluid` (fluido 2D) e `particles` (1M partículas com sort e colisão com depth).
 
 ### Adicionado
 
@@ -251,7 +251,7 @@ Compute completo contra o **Bevy 0.20.1**. Desenho, API e desvios de cada leva e
 - **`prism_test`** (crate nova): `GpuTestContext`, `#[prism_test]` (SKIP sem adapter) e `#[prism_test(shuffle_seeds = N)]`.
 - **`bevy_prism`**: `PrismHeadlessPlugin`; `bevy_prism::std_algos`; `PRISM_GPU_TIMINGS=1` no `PrismExamplePlugin` (tempo de GPU médio por frame na saída).
 - **Exemplos**: `instances` (100k cubos), `headless_sum` (100M números), `std_bench`, `fluid` (512², `ComputeSequence` com ≈ 50 dispatches, multigrid com 40 iterações de Jacobi, verificação da divergência e da massa de corante por `Sum<f32>`), `particles` (1M partículas, colisão pela depth/normal do prepass, `Compact` → `RadixSort` → `ArgsFromCount` → desenho indireto com mistura alfa, verificação da ordem e da colisão) e `bench_raw_vs_prism` (custo de CPU contra o mesmo compute escrito à mão).
-- **Documentação**: guia [compute avançado](docs/guia/compute-avancado.md), [`docs/perf/prism_std.md`](docs/perf/prism_std.md) e [`docs/perf/overhead.md`](docs/perf/overhead.md).
+- **Documentação**: guia [compute avançado](docs/guide/advanced-compute.md), [`docs/perf/prism_std.md`](docs/perf/prism_std.md) e [`docs/perf/overhead.md`](docs/perf/overhead.md).
 
 ### Mudado
 
@@ -278,7 +278,7 @@ Compute completo contra o **Bevy 0.20.1**. Desenho, API e desvios de cada leva e
 
 ## [0.1.0] — Fase 1: Compute MVP
 
-Primeira versão utilizável, contra o **Bevy 0.20.1**. Desenho e desvios em [`docs/fase-1-design.md`](docs/fase-1-design.md). Guia em [`docs/guia/primeiro-kernel.md`](docs/guia/primeiro-kernel.md).
+Primeira versão utilizável, contra o **Bevy 0.20.1**. Desenho e desvios em [`docs/phase-1-design.md`](docs/phase-1-design.md). Guia em [`docs/guide/first-kernel.md`](docs/guide/first-kernel.md).
 
 ### Adicionado
 
@@ -288,7 +288,7 @@ Primeira versão utilizável, contra o **Bevy 0.20.1**. Desenho e desvios em [`d
 - **`prism_gpu`**: `GpuBuffer<T>` tipado sobre `ShaderBuffer`, `GpuTexture`, o `SystemParam` `GpuAssets` (`buffer`, `buffer_uninit`, `buffer_desc`, `counter`, `read`, `write_range`, `resize`, `storage_texture_2d/3d`), readback tipado (`commands.readback(&buf).once()/.every_frame()` → `GpuRead<T>`, componente `CpuMirror<T>`) e reexport de `TextureFormat`.
 - **`prism_compute`**: o trait `Kernel`, `add_kernel`, `Dispatch` (`per_element`, `per_pixel`, `threads`, `workgroups`), `RunEvery`/`RunOnce`/`Paused`, `GpuStage` (seis estágios, quatro deles por câmera), `JobOrder`, `PipelinePolicy` e `JobStatus`. Os pipelines por variante ficam em cache e os bind groups são reaproveitados. Um shader incompatível vira `ShaderError` + `JobStatus::Error` e nunca chega ao wgpu.
 - **Exemplos** (`crates/bevy_prism/examples/`): `game_of_life` (1024², duas `GpuTexture` em ping-pong, 47 linhas), `boids` (100k boids, contagem lida via `CpuMirror`, 78 linhas) e `readback_bench` (bead RBPERF).
-- **Documentação**: guia [primeiro kernel](docs/guia/primeiro-kernel.md), [setup do wgsl-analyzer](docs/guia/editor-wgsl-analyzer.md), [medição do readback](docs/perf/readback.md) e rustdoc em todos os itens públicos das crates da Fase 1 (`#![warn(missing_docs)]`), com exemplos compiláveis nos pontos de entrada.
+- **Documentação**: guia [primeiro kernel](docs/guide/first-kernel.md), [setup do wgsl-analyzer](docs/guide/editor-wgsl-analyzer.md), [medição do readback](docs/perf/readback.md) e rustdoc em todos os itens públicos das crates da Fase 1 (`#![warn(missing_docs)]`), com exemplos compiláveis nos pontos de entrada.
 
 ### Corrigido durante os exemplos
 

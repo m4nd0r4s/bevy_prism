@@ -1,4 +1,4 @@
-// bevy_prism::sprite — entrada do `sprite()` de um SpriteSurface (docs/fase-5-design.md §4.3).
+// bevy_prism::sprite — entrada do `sprite()` de um SpriteSurface (docs/phase-5-design.md §4.3).
 // Registrado pelo `prism_material` (feature `2d`). Envolve as funções públicas do
 // bevy_sprite_render::sprite_mesh::functions (0.20.1): o atlas, o flip, o tiling, o slicing, o
 // tint e o alfa do `Sprite` continuam valendo dentro do `sprite()`.

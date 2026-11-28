@@ -1,4 +1,4 @@
-//! Widgets próprios do inspector (prism-sjr.21, `docs/fase-4-design.md` §5.2): cada um spawnado
+//! Widgets próprios do inspector (prism-sjr.21, `docs/phase-4-design.md` §5.2): cada um spawnado
 //! headless, conferido por query; o `plot` e o `texture_view` também renderizados (UI numa
 //! imagem) para provar que os shaders compilam e desenham.
 //!

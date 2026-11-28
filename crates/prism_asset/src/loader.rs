@@ -1,4 +1,4 @@
-//! Loaders do `.mat.ron` (`docs/fase-4-design.md` §2.2).
+//! Loaders do `.mat.ron` (`docs/phase-4-design.md` §2.2).
 //!
 //! - [`MatLoader<M>`]: um por tipo de material, **sem extensão**. O `AssetServer` escolhe o
 //!   loader primeiro pelo tipo pedido (B8), então `asset_server.load::<Rock>("x.mat.ron")` cai

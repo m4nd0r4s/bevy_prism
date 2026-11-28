@@ -1,4 +1,4 @@
-// bevy_prism::color — biblioteca v1 (docs/fase-3-design.md §5.2). Cores em RGB linear salvo
+// bevy_prism::color — biblioteca v1 (docs/phase-3-design.md §5.2). Cores em RGB linear salvo
 // indicação; Oklab de Björn Ottosson (2020).
 
 fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {

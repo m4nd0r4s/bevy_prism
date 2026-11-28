@@ -1,4 +1,4 @@
-// bevy_prism::post — entrada de um PostProcessMaterial (docs/fase-5-design.md §3.2–3.3).
+// bevy_prism::post — entrada de um PostProcessMaterial (docs/phase-5-design.md §3.2–3.3).
 // Registrado pelo `prism_material` (PrismMaterialPlugin). Só a compat pode importar bevy_render.
 //
 // `@group(0)` é do Prism (uma bind group por efeito e por frame, montada pelo executor):

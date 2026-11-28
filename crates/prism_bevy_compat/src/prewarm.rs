@@ -1,4 +1,4 @@
-//! Pre-warm de pipelines de material (`docs/fase-4-design.md` §3.4, B3).
+//! Pre-warm de pipelines de material (`docs/phase-4-design.md` §3.4, B3).
 //!
 //! No Mac a compilação de pipelines é síncrona (B1): a primeira aparição de um material (ou de
 //! uma variante) custa um engasgo no frame. O pre-warm reproduz a especialização **pelo mesmo

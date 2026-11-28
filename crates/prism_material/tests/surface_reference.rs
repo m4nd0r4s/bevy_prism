@@ -1,6 +1,6 @@
 //! Material de referência **escrito à mão** (sem derive; o derive é a leva 2) sobre os templates
 //! do `prism_bevy_compat`, comparado com o `StandardMaterial` equivalente na mesma cena
-//! (`docs/fase-3-design.md` §6.2: teste diferencial + controle que tem de falhar + golden de
+//! (`docs/phase-3-design.md` §6.2: teste diferencial + controle que tem de falhar + golden de
 //! arquivo). Um binário só para os beads prism-aov.4 (forward), .5 (prepass/sombra/masked),
 //! .6 (deferred) e .7 (OIT).
 //!

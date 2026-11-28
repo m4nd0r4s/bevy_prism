@@ -1,4 +1,4 @@
-//! Campos de um surface material por nome (`docs/fase-4-design.md` §2.1-2.2): o que o
+//! Campos de um surface material por nome (`docs/phase-4-design.md` §2.1-2.2): o que o
 //! `.mat.ron`, o inspector e o save-back leem e escrevem.
 //!
 //! `#[derive(SurfaceMaterial)]` implementa [`MatFields`] para todo material: o esquema

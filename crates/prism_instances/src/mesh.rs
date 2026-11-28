@@ -1,5 +1,5 @@
 //! [`GpuMesh`]: geometria gerada na GPU por kernels e desenhada como uma `Mesh3d` comum
-//! (prism-qzi.26, `docs/fase-3-design.md` §3.8).
+//! (prism-qzi.26, `docs/phase-3-design.md` §3.8).
 //!
 //! Um kernel escreve vértices ([`GpuMeshVertex`]) e índices (`u32`, relativos à mesh) em
 //! `GpuBuffer`s comuns; o Prism copia (GPU → GPU, sem ida e volta pela CPU) esses buffers para a

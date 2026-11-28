@@ -1,5 +1,5 @@
 //! `GpuInstances` + surface material com luz própria (`model = Custom`, prism-0cz.1,
-//! `docs/fase-5-design.md` §2.3): o caminho instanciado usa o mesmo `fragment.wesl.in`, então N
+//! `docs/phase-5-design.md` §2.3): o caminho instanciado usa o mesmo `fragment.wesl.in`, então N
 //! instâncias = as mesmas N esferas como N entidades comuns (0/255), com sombras de direcional e
 //! pontual. Controle: o mesmo desenho com `model = Lit` difere (o loop próprio está ativo).
 //!

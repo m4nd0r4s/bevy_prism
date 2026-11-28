@@ -1031,7 +1031,7 @@ impl StepKernel for ComputeJob {
 }
 
 /// Cópias versionadas dos shaders dos kernels dinâmicos, uma por `(shader, layout)`
-/// (`docs/fase-4-design.md` §3.1, linha "Layout / bindings").
+/// (`docs/phase-4-design.md` §3.1, linha "Layout / bindings").
 ///
 /// No Bevy 0.20.1, um `Shader` modificado re-enfileira **no mesmo id** todo pipeline que o usa
 /// (B2). Se o hot reload de um `.wesl` acrescenta um binding, o pipeline antigo do `ComputeJob`

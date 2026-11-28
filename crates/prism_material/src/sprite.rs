@@ -1,4 +1,4 @@
-//! `SpriteSurface` (feature `2d`, `docs/fase-5-design.md` §4.3): o fragment de um `Sprite`
+//! `SpriteSurface` (feature `2d`, `docs/phase-5-design.md` §4.3): o fragment de um `Sprite`
 //! escrito como `sprite()`, sobre o `SpriteMaterial<M>` do Bevy 0.20.1 (achado C8). O derive gera
 //! `impl MaterialExtension2d` (extensão do `SpriteMeshMaterial`) com **todas** as bindings a
 //! partir de 100 (o Bevy usa 0–2 e 10).

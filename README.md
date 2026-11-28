@@ -4,14 +4,14 @@ Materiais e compute shaders de primeira classe para o **Bevy 0.20**. O objetivo 
 
 > **Fase 5 concluída** (expansão, v0.5.0) contra o Bevy 0.20.1: luz própria nos surface materials (`light()`/`ambient()` do usuário, contrato `light@1`) com os modelos prontos `Toon`, `Foliage` e `Cloth`; `bevy_prism::scene` completo (depth, normal, motion, cor e posição da cena, em materiais e no pós); `PostProcessMaterial` com executor próprio (3D e 2D, lendo o prepass); materiais 2D (`SurfaceMaterial2d`) e sprites (`SpriteSurface`, feature `2d`); partículas na GPU com sub-emissores e colisão (`prism_vfx`); quarentena de material num erro de GPU; e três demos (`toon_scene`, `sprite_game`, `vfx`). Antes: Fase 4 (assets e ferramentas, v0.4.0). Próximo passo: v0.5.1 (ferramentas e pendências da Fase 5). Ver o [CHANGELOG](CHANGELOG.md).
 
-- **Proposta completa:** [docs/proposta.md](docs/proposta.md)
-- **Guias:** [primeiro kernel, do zero aos boids](docs/guia/primeiro-kernel.md) · [surface materials, do primeiro `surface()` à grama (e `.mat.ron`, hot reload, glTF)](docs/guia/materiais.md) · [compute avançado (grafo, comandos, sequências, views, instâncias, prism_std, recovery, testes)](docs/guia/compute-avancado.md) · [iluminação própria e modelos prontos](docs/guia/iluminacao.md) · [pós-processamento](docs/guia/pos.md) · [2D e sprites](docs/guia/2d.md) · [partículas (`prism_vfx`)](docs/guia/vfx.md) · [debug nos shaders](docs/guia/debug.md) · [inspector](docs/guia/inspector.md) · [editor (wgsl-analyzer)](docs/guia/editor-wgsl-analyzer.md)
-- **Fase 5 (expansão: luz, pós, 2D e VFX):** [docs/fase-5-design.md](docs/fase-5-design.md) · contrato de luz em [docs/surface-contract.md](docs/surface-contract.md) §7
-- **Fase 4 (assets e ferramentas):** [docs/fase-4-design.md](docs/fase-4-design.md)
-- **Fase 3 (surface materials):** [docs/fase-3-design.md](docs/fase-3-design.md) · contrato em [docs/surface-contract.md](docs/surface-contract.md)
-- **Fase 2 (compute completo):** [docs/fase-2-design.md](docs/fase-2-design.md) · desempenho: [prism_std](docs/perf/prism_std.md), [custo de CPU contra código à mão](docs/perf/overhead.md)
-- **Fase 1 (compute MVP):** [docs/fase-1-design.md](docs/fase-1-design.md) · desempenho do readback em [docs/perf/readback.md](docs/perf/readback.md)
-- **Fase 0 (viabilidade, concluída):** [docs/fase-0.md](docs/fase-0.md) · decisões em [docs/decisoes.md](docs/decisoes.md) · spikes em `spikes/`
+- **Proposta completa:** [docs/proposal.md](docs/proposal.md)
+- **Guias:** [primeiro kernel, do zero aos boids](docs/guide/first-kernel.md) · [surface materials, do primeiro `surface()` à grama (e `.mat.ron`, hot reload, glTF)](docs/guide/materials.md) · [compute avançado (grafo, comandos, sequências, views, instâncias, prism_std, recovery, testes)](docs/guide/advanced-compute.md) · [iluminação própria e modelos prontos](docs/guide/lighting.md) · [pós-processamento](docs/guide/post-processing.md) · [2D e sprites](docs/guide/2d.md) · [partículas (`prism_vfx`)](docs/guide/vfx.md) · [debug nos shaders](docs/guide/debug.md) · [inspector](docs/guide/inspector.md) · [editor (wgsl-analyzer)](docs/guide/editor-wgsl-analyzer.md)
+- **Fase 5 (expansão: luz, pós, 2D e VFX):** [docs/phase-5-design.md](docs/phase-5-design.md) · contrato de luz em [docs/surface-contract.md](docs/surface-contract.md) §7
+- **Fase 4 (assets e ferramentas):** [docs/phase-4-design.md](docs/phase-4-design.md)
+- **Fase 3 (surface materials):** [docs/phase-3-design.md](docs/phase-3-design.md) · contrato em [docs/surface-contract.md](docs/surface-contract.md)
+- **Fase 2 (compute completo):** [docs/phase-2-design.md](docs/phase-2-design.md) · desempenho: [prism_std](docs/perf/prism_std.md), [custo de CPU contra código à mão](docs/perf/overhead.md)
+- **Fase 1 (compute MVP):** [docs/phase-1-design.md](docs/phase-1-design.md) · desempenho do readback em [docs/perf/readback.md](docs/perf/readback.md)
+- **Fase 0 (viabilidade, concluída):** [docs/phase-0.md](docs/phase-0.md) · decisões em [docs/decisions.md](docs/decisions.md) · spikes em `spikes/`
 - **Roadmap:** no beads (`bd ready`, `bd list --type epic`, `bd graph`)
 
 ## Começo rápido
@@ -84,7 +84,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 ```
 
-O passo a passo completo está no [guia](docs/guia/primeiro-kernel.md). Exemplos prontos (em `crates/bevy_prism/examples/`):
+O passo a passo completo está no [guia](docs/guide/first-kernel.md). Exemplos prontos (em `crates/bevy_prism/examples/`):
 
 | Exemplo | O que mostra | Comando |
 |---|---|---|
@@ -120,29 +120,29 @@ PRISM_SCALE_FACTOR=1 PRISM_NO_VSYNC=1 PRISM_EXIT_AFTER=900 cargo run --release -
 
 | `game_of_life` | `boids` |
 |---|---|
-| ![game of life](docs/img/fase-1/game_of_life.jpg) | ![boids](docs/img/fase-1/boids.jpg) |
+| ![game of life](docs/img/phase-1/game_of_life.jpg) | ![boids](docs/img/phase-1/boids.jpg) |
 
 | `fluid` | `particles` |
 |---|---|
-| ![fluid](docs/img/fase-2/fluid.jpg) | ![particles](docs/img/fase-2/particles.jpg) |
+| ![fluid](docs/img/phase-2/fluid.jpg) | ![particles](docs/img/phase-2/particles.jpg) |
 
-![grass](docs/img/fase-3/grass.jpg)
+![grass](docs/img/phase-3/grass.jpg)
 
 | `rock` | `water` |
 |---|---|
-| ![rock](docs/img/fase-3/rock.jpg) | ![water](docs/img/fase-3/water.jpg) |
+| ![rock](docs/img/phase-3/rock.jpg) | ![water](docs/img/phase-3/water.jpg) |
 
 | `material_lab`: slider e Save | `material_lab`: F6 (NaN em magenta) |
 |---|---|
-| ![material_lab](docs/img/fase-4/material_lab_3_saved.jpg) | ![material_lab NaN](docs/img/fase-4/material_lab_5_nan.jpg) |
+| ![material_lab](docs/img/phase-4/material_lab_3_saved.jpg) | ![material_lab NaN](docs/img/phase-4/material_lab_5_nan.jpg) |
 
 | `toon_scene` | `sprite_game` |
 |---|---|
-| ![toon_scene](docs/img/fase-5/toon_scene.png) | ![sprite_game](docs/img/fase-5/sprite_game.png) |
+| ![toon_scene](docs/img/phase-5/toon_scene.png) | ![sprite_game](docs/img/phase-5/sprite_game.png) |
 
 | `vfx` | `shading_models` |
 |---|---|
-| ![vfx](docs/img/fase-5/vfx.png) | ![shading_models](docs/img/fase-5/shading_models.png) |
+| ![vfx](docs/img/phase-5/vfx.png) | ![shading_models](docs/img/phase-5/shading_models.png) |
 
 ## Ideias centrais
 

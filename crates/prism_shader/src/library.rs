@@ -1,4 +1,4 @@
-//! Biblioteca WESL `bevy_prism::*` (`docs/fase-3-design.md` §5.2), registrada pelo
+//! Biblioteca WESL `bevy_prism::*` (`docs/phase-3-design.md` §5.2), registrada pelo
 //! [`PrismShaderPlugin`](crate::PrismShaderPlugin): kernels e materiais importam igual, sem
 //! nada do Bevy.
 //!

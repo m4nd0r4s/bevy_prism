@@ -1,4 +1,4 @@
-//! Harness de hot reload (prism-sjr.19, `docs/fase-4-design.md` §6.1-6.2): um `.mat.ron`
+//! Harness de hot reload (prism-sjr.19, `docs/phase-4-design.md` §6.1-6.2): um `.mat.ron`
 //! modificado pela fonte em memória chega como `AssetEvent::Modified`, o pai recarrega o filho
 //! (dependência de loader, B6) e o contador de pipelines conta por prefixo de label.
 //!

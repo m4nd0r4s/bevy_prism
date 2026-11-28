@@ -1,4 +1,4 @@
-//! Presets de `ComputeJob` em arquivo: `.kernel.ron` (`docs/fase-4-design.md` §2.6, prism-sjr.7).
+//! Presets de `ComputeJob` em arquivo: `.kernel.ron` (`docs/phase-4-design.md` §2.6, prism-sjr.7).
 //!
 //! ```ron
 //! // assets/jobs/erosion.kernel.ron

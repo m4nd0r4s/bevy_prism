@@ -3,7 +3,7 @@
 > **Data:** 2026-11-24 · **Hardware:** Apple M4 Pro (Metal) · **Bevy:** 0.20.1 (`default-features = false, features = ["3d"]`)
 > **Veredito:** ✅ **GO para a Fase 1.** Todos os riscos técnicos da proposta foram testados com código que roda e se verifica sozinho. Nenhum bloqueia. Dois exigem implementação própria do Prism (mapeamento de erros e readback tolerante a recovery), e nenhum exige mudança no Bevy.
 
-Relatórios detalhados de cada spike: [`docs/spikes/`](spikes/). Decisões: [`docs/decisoes.md`](decisoes.md).
+Relatórios detalhados de cada spike: [`docs/spikes/`](spikes/). Decisões: [`docs/decisions.md`](decisions.md).
 
 ---
 

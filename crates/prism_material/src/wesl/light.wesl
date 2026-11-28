@@ -1,4 +1,4 @@
-// bevy_prism::light — contrato light@1 (docs/surface-contract.md §7, docs/fase-5-design.md §2.1).
+// bevy_prism::light — contrato light@1 (docs/surface-contract.md §7, docs/phase-5-design.md §2.1).
 //
 // Biblioteca estável do Prism, registrada como `embedded://bevy_prism/light.wesl`.
 // NÃO importa nada do Bevy (como o surface@1). Usado pelo `light()`/`ambient()` do usuário em

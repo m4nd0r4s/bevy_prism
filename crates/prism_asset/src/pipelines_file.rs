@@ -1,4 +1,4 @@
-//! Pre-warm de pipelines e `prism_pipelines.ron` (`docs/fase-4-design.md` §3.4, prism-sjr.8).
+//! Pre-warm de pipelines e `prism_pipelines.ron` (`docs/phase-4-design.md` §3.4, prism-sjr.8).
 //!
 //! ```no_run
 //! use bevy::prelude::*;

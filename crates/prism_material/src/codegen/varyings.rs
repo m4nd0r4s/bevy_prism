@@ -1,4 +1,4 @@
-//! Reflection do módulo do **usuário** pela AST do WESL (`docs/fase-3-design.md` §2.1, §3.3).
+//! Reflection do módulo do **usuário** pela AST do WESL (`docs/phase-3-design.md` §2.1, §3.3).
 //!
 //! O módulo do usuário não é um shader completo (não tem entry points e importa
 //! `prism_generated::<nome>`, que só existe depois do registro), então ele não passa pela

@@ -1,4 +1,4 @@
-// ---- IO próprio do Prism (só materiais com `struct Varyings`; docs/fase-3-design.md §2.1) ----
+// ---- IO próprio do Prism (só materiais com `struct Varyings`; docs/phase-3-design.md §2.1) ----
 // Os campos do Bevy 0.20.1 nas MESMAS locations do VertexOutput (forward_io.wesl e
 // prepass/io.wesl), mais os varyings do usuário a partir da location 10 (spike P3).
 // `prism_to_vertex_output` reconstrói o VertexOutput do Bevy para o compat/PBR.

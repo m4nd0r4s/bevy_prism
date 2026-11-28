@@ -1,5 +1,5 @@
 //! `impl prism_material::fields::MatFields` gerado por `#[derive(SurfaceMaterial)]`
-//! (`docs/fase-4-design.md` §2.2): esquema, leitura e escrita por nome dos `#[param]`,
+//! (`docs/phase-4-design.md` §2.2): esquema, leitura e escrita por nome dos `#[param]`,
 //! `#[texture]`, `#[variant]` e `#[blend]` cujos tipos o `.mat.ron` sabe escrever.
 //!
 //! O tipo é reconhecido pelo **último segmento** do caminho (`f32`, `Vec3`, `LinearRgba`,

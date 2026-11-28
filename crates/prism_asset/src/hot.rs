@@ -1,4 +1,4 @@
-//! Hot reload de materiais de arquivo (`docs/fase-4-design.md` §3.1, prism-sjr.5).
+//! Hot reload de materiais de arquivo (`docs/phase-4-design.md` §3.1, prism-sjr.5).
 //!
 //! O grosso do hot reload é do Bevy (reload do `.mat.ron` → `AssetEvent::Modified`, o pai
 //! recarrega os filhos, B6) e do portão de shaders ([`prism_shader::ShaderGate`], §3.2). Este

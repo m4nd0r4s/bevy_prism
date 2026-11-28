@@ -1,4 +1,4 @@
-//! Inspetor de thread de compute (`docs/fase-4-design.md` §4.4): o relatório. A leitura dos
+//! Inspetor de thread de compute (`docs/phase-4-design.md` §4.4): o relatório. A leitura dos
 //! bindings do job antes/depois do dispatch é do `prism_compute` (que conhece os jobs e a
 //! reflection), que preenche [`ThreadReport::bindings`].
 

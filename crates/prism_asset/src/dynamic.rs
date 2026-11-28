@@ -1,4 +1,4 @@
-//! [`DynamicSurfaceMaterial`]: material sem tipo Rust (`docs/fase-4-design.md` §2.4).
+//! [`DynamicSurfaceMaterial`]: material sem tipo Rust (`docs/phase-4-design.md` §2.4).
 //!
 //! A definição ([`DynamicSurfaceDef`]: nome, shader, modelo/cull, params, texturas, variantes)
 //! vira o layout exato do grupo do material e o módulo `prism_generated::<nome>`, pela mesma

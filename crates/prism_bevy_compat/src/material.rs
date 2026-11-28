@@ -1,5 +1,5 @@
 //! Tipos do `bevy_pbr`/`bevy_render` usados pelos surface materials (Fase 3) e as fontes WESL
-//! que conhecem os internals do PBR do Bevy 0.20.1 (`docs/fase-3-design.md` §1, §3).
+//! que conhecem os internals do PBR do Bevy 0.20.1 (`docs/phase-3-design.md` §1, §3).
 //!
 //! - Reexports: [`Material`], [`MaterialPipeline`], [`MaterialPipelineKey`], [`MeshPipelineKey`],
 //!   [`StandardMaterialFlags`], [`MaterialPlugin`], [`OpaqueRendererMethod`],
@@ -88,7 +88,7 @@ pub mod templates {
 /// `NORMAL_PREPASS_OR_DEFERRED_PREPASS`) o `Vertex` do Bevy não traz a normal. Acrescenta
 /// `Mesh::ATTRIBUTE_NORMAL` na location 3 do buffer de vértices (se a mesh tiver normais) e os
 /// defs `PRISM_PREPASS_NORMALS` (+ `PRISM_PREPASS_NORMALS_COMPRESSED`), para o hook `vertex()`
-/// receber a normal real nesses passes (`docs/fase-3-design.md` §3.3). Devolve `true` se
+/// receber a normal real nesses passes (`docs/phase-3-design.md` §3.3). Devolve `true` se
 /// acrescentou.
 pub fn add_prepass_normal_attribute(
     descriptor: &mut RenderPipelineDescriptor,

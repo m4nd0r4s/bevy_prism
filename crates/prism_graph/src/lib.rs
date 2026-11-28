@@ -56,7 +56,7 @@ pub const GPU_UNKNOWN_LABEL: &str = "prism::gpu_unknown_label";
 /// Código dos diagnósticos de estágio (ex.: nó global sem estágio válido).
 pub const GPU_STAGE: &str = "prism::gpu_stage";
 
-/// Onde, no frame de render, um nó roda (mapeamento da `docs/fase-0.md` §3.2).
+/// Onde, no frame de render, um nó roda (mapeamento da `docs/phase-0.md` §3.2).
 ///
 /// | Estágio | Schedule | Ordenação (arestas fortes) | Execuções |
 /// |---|---|---|---|

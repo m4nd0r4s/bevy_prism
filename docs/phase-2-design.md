@@ -1,6 +1,6 @@
 # Fase 2 — Desenho e plano (Compute completo)
 
-> Base: v0.1.0 (Fase 1) e Bevy 0.20.1. A visão está em `docs/proposta.md` §6–§8, §11 e §14; a API real da Fase 1 está em `docs/fase-1-design.md` (incluindo as seções "Desvios").
+> Base: v0.1.0 (Fase 1) e Bevy 0.20.1. A visão está em `docs/proposal.md` §6–§8, §11 e §14; a API real da Fase 1 está em `docs/phase-1-design.md` (incluindo as seções "Desvios").
 > Cada leva acrescenta aqui uma seção **"Leva N — API e desvios"** com a API pública final.
 
 ## Levas e donos
@@ -17,7 +17,7 @@
 ## Regras (as mesmas da Fase 1)
 
 - O acesso de baixo nível ao Bevy passa só pela `prism_bevy_compat`; o `tests/boundary.rs` tem de continuar verde.
-- Seguir as regras de recovery (fase-0 §3.4) e gerar sempre arestas fortes.
+- Seguir as regras de recovery (phase-0 §3.4) e gerar sempre arestas fortes.
 - Rustdoc em português, sem warnings de `missing_docs`.
 - Testes de GPU auto-verificáveis, que imprimem `SKIP` sem adapter.
 - `CARGO_INCREMENTAL=0`; nunca `cargo clean`; parar se o disco tiver menos de 3 GB livres; não fazer commits.
@@ -94,11 +94,11 @@ commands.spawn((Count { .. }, Dispatch::per_element(&input), GpuOrder::after("re
 
 ### Desvios
 
-- **Executor (E2_DAG/E2_SYS):** cada estágio continua a ter um único executor com arestas fortes no schedule do Bevy (mesma tabela da fase-0 §3.2), mas agora é um **sistema exclusivo** que percorre os nós na ordem do grafo: cada lote vira um compute pass gravado por um sistema one-shot com `RenderContext` (`run_system_cached_with`) e cada sistema do usuário roda como one-shot (`register_boxed_system` no render world) entre eles. Como `run_system` aplica o `Deferred` do `RenderContext` logo após cada execução, a ordem dos command buffers é a do grafo. Consequência: os sistemas `add_prism_render_system` **não** entram no schedule do Bevy nem recebem `.after()/.before()` — a posição é garantida por construção, independente do scheduler (mais forte que arestas). Por isso `add_prism_render_system` recebe só o sistema (o estágio vai em `.gpu_stage(..)`, ou é inferido), e não `(Core3d, sistema)` como na proposta §7.6. Nos estágios por câmera, o sistema roda uma vez por câmera (`CurrentView`/`ViewQuery` funcionam; `ViewQuery` que não casa = sistema pulado).
+- **Executor (E2_DAG/E2_SYS):** cada estágio continua a ter um único executor com arestas fortes no schedule do Bevy (mesma tabela da phase-0 §3.2), mas agora é um **sistema exclusivo** que percorre os nós na ordem do grafo: cada lote vira um compute pass gravado por um sistema one-shot com `RenderContext` (`run_system_cached_with`) e cada sistema do usuário roda como one-shot (`register_boxed_system` no render world) entre eles. Como `run_system` aplica o `Deferred` do `RenderContext` logo após cada execução, a ordem dos command buffers é a do grafo. Consequência: os sistemas `add_prism_render_system` **não** entram no schedule do Bevy nem recebem `.after()/.before()` — a posição é garantida por construção, independente do scheduler (mais forte que arestas). Por isso `add_prism_render_system` recebe só o sistema (o estágio vai em `.gpu_stage(..)`, ou é inferido), e não `(Core3d, sistema)` como na proposta §7.6. Nos estágios por câmera, o sistema roda uma vez por câmera (`CurrentView`/`ViewQuery` funcionam; `ViewQuery` que não casa = sistema pulado).
 - **Onde o grafo é montado:** no **main world** (`PostUpdate`, `PrismComputeSystems::Graph`), a partir dos jobs válidos (`GpuAccesses`, calculado no `plan_jobs` de cada kernel), dos `GpuConsumer` e do `RenderSystemRegistry`. O plano de cada job (componente interno `JobSchedule`: estágio, posição, lote, nome) e o dos sistemas (`RenderSystemSchedule`) são extraídos; o render world só ordena por posição. Assim o `PrismGraph` é um recurso do main world (inspector) sem canal extra.
 - **`JobOrder`** passou a ser uma **preferência** do grafo: decide a direção das dependências de dados e desempata; para restrições duras, `GpuOrder`. `GpuStage` sem componente agora é **inferido** (antes: sempre `FrameStart`).
 - **`GpuStage` e `Access`** moraram para o `prism_graph` (reexportados com o mesmo caminho em `prism_compute`). `KernelBinding` ganhou `group`; `Kernel::resources()` continua só com o `@group(0)` (os `#[view]` não têm recurso por instância).
-- **`#[view]` (E2_VIEW):** campos marcadores `ViewBinding` (`#[view]`, `#[view(uniform)]`, `#[view(depth)]`, `#[view(normal)]`), em `@group(1)`; a view uniform é `bevy_render::view::View` com offset dinâmico (`ViewUniformOffset`); depth/normal vêm do `ViewPrepassTextures` (`DepthPrepass`/`NormalPrepass` na câmera). Bind group por (kernel, câmera) em cache pelos ids do wgpu. Câmera com MSAA (textura multisampled) ou sem a textura pedida: o job não roda nela (aviso uma vez). Um kernel com `#[view]` num estágio global explícito → `JobStatus::Error`. Views auxiliares (sombras) não passam pelo `Core3d` (fase-0).
+- **`#[view]` (E2_VIEW):** campos marcadores `ViewBinding` (`#[view]`, `#[view(uniform)]`, `#[view(depth)]`, `#[view(normal)]`), em `@group(1)`; a view uniform é `bevy_render::view::View` com offset dinâmico (`ViewUniformOffset`); depth/normal vêm do `ViewPrepassTextures` (`DepthPrepass`/`NormalPrepass` na câmera). Bind group por (kernel, câmera) em cache pelos ids do wgpu. Câmera com MSAA (textura multisampled) ou sem a textura pedida: o job não roda nela (aviso uma vez). Um kernel com `#[view]` num estágio global explícito → `JobStatus::Error`. Views auxiliares (sombras) não passam pelo `Core3d` (phase-0).
 - **Indireto/dobra (E2_IND):** `Dispatch::indirect` valida `BufferUsages::INDIRECT` e o offset (erro → `JobStatus::Error` com mensagem clara) e conta como leitura do buffer no grafo. A dobra (> `max_compute_workgroups_per_dimension`) vale para `threads*`/`per_element`/`per_pixel` 1D: `y = ceil(x/max)`, `x = ceil(x/y)`; o shader **tem de** linearizar com `num_workgroups` (`bevy_prism::dispatch::linear_index`) e testar o limite. 2D/3D acima do limite → `JobStatus::Error`. `Dispatch::workgroups` é passado como está (o teste de recovery da Robustez usa 1 000 000 workgroups para provocar um erro de validação real).
 - **Timings (E2_TIM):** implementação própria (o `RenderDiagnosticsPlugin` do Bevy só mede na GPU em Vulkan/DX12). `QuerySet` de 512 timestamps + 3 slots de resolve/readback (recurso `init_gpu_resource`, recriado no recover); resolve no `RenderGraph` depois do executor `FrameEnd`, `map_async` no `RenderSystems::Cleanup`, leitura no frame seguinte. Com os timings ligados, os lotes são desfeitos (um pass por dispatch) para medir por nó; sistemas do usuário só são medidos com `TIMESTAMP_QUERY_INSIDE_ENCODERS` (o Metal do M4 Pro não tem: sem linha para `copy_a_to_b`). `PrismTimingSettings::diagnostics` publica `prism/gpu/<nó>` (ms) no `DiagnosticsStore`. Debug groups: pass `prism_<estágio>/lote<N>` (ou `/<nó>`), e `push_debug_group(<nó>)` por dispatch.
 - **Compat:** `render` ganhou `CurrentView`, `ViewUniform`, `ViewUniforms`, `ViewPrepassTextures` e `wgpu_extra::{QuerySet, QuerySetDescriptor, QueryType, ComputePassTimestampWrites}` (a dependência `wgpu` foi acrescentada pela Robustez).
@@ -201,7 +201,7 @@ impl GpuTestContext {
 
 - **Desvio:** `gpu.run(kernel, dispatch)` recebe o `Dispatch` (o exemplo da proposta não tinha). Os kernels podem ser registrados depois do primeiro frame (`init_kernel_render_resources`).
 - SKIP: `PRISM_SKIP_GPU`, ou `probe_adapter()` sem adapter, ou sem render world → `None`; o `#[prism_test]` imprime `SKIP <nome>` e passa. Um mutex global serializa os contextos do mesmo binário; o `LogPlugin` só entra no primeiro. As esperas falham na hora se o app pedir para sair (erro de render com o handler padrão), em vez de esperar o timeout.
-- **Shuffle:** o `shuffle_seed` do `ScheduleBuildSettings` só existe com a feature `debug` do `bevy_ecs`. A feature opt-in `prism_test/shuffle` liga `bevy/debug` (uma dependência direta de `bevy_ecs` quebraria os derives do Bevy na crate, porque o `BevyManifest` passaria a resolver `bevy_ecs`). Com ela, cada semente cria um contexto novo e aplica `shuffle_seed` a **todos** os schedules do main e do render world. Sem ela, o teste roda 1× e avisa. Custo medido: ligar a feature cria um segundo conjunto de artefatos do Bevy (`cargo test -p prism_compute --features prism_test/shuffle --test prism_test_kernels`: 40 s e +0,35 GB com o cache deste `target/`, que já tinha artefatos com `debug`; a fase-0 estima um build frio do Bevy em ~3 min e ~3 GB). Por isso não está no `check.sh`. Resultado: `produce_consume_order_is_schedule_independent` ok com 4 sementes.
+- **Shuffle:** o `shuffle_seed` do `ScheduleBuildSettings` só existe com a feature `debug` do `bevy_ecs`. A feature opt-in `prism_test/shuffle` liga `bevy/debug` (uma dependência direta de `bevy_ecs` quebraria os derives do Bevy na crate, porque o `BevyManifest` passaria a resolver `bevy_ecs`). Com ela, cada semente cria um contexto novo e aplica `shuffle_seed` a **todos** os schedules do main e do render world. Sem ela, o teste roda 1× e avisa. Custo medido: ligar a feature cria um segundo conjunto de artefatos do Bevy (`cargo test -p prism_compute --features prism_test/shuffle --test prism_test_kernels`: 40 s e +0,35 GB com o cache deste `target/`, que já tinha artefatos com `debug`; a phase-0 estima um build frio do Bevy em ~3 min e ~3 GB). Por isso não está no `check.sh`. Resultado: `produce_consume_order_is_schedule_independent` ok com 4 sementes.
 - Migração: `crates/prism_compute/tests/prism_test_kernels.rs` reescreve os cenários 1 (ordem produce/consume com `JobOrder`, com `shuffle_seeds = 4`), 2 (`RunOnce` + `override WG`) e 4 (`#[variant]`) do `gpu_kernels.rs` com `#[prism_test]` (o `gpu_kernels.rs` continua, porque cobre a execução simultânea dos cenários num app só). `prism_compute` ganhou a dev-dependency `prism_test` (ciclo de dev-dependency, permitido pelo Cargo).
 - Bead prism-aov.16 (golden images, Fase 3) segue aberto. O TODO está no rustdoc do `prism_test`.
 
@@ -279,9 +279,9 @@ PASS GpuInstanceMaterial::with_shader (instâncias Vec4): centro [255, 0, 255, 2
 PASS grafo: reset → cull → cópia do instance_count (prism_instances::count)
 ```
 
-- Exemplo `crates/bevy_prism/examples/instances.rs`: 100 489 cubos (grade 317²) animados por um kernel (onda), `GpuInstances::count`, Lambert. `PRISM_EXIT_AFTER=300 PRISM_NO_VSYNC=1`, release, M4 Pro, janela 1280×720 (escala 2×): média 6,25 ms (160 fps), p50 5,71 ms, p95 15,02 ms; `PASS: 100489 instâncias; altura do cubo 0 = 0.65 (219 valores distintos)`. Screenshot: `docs/img/fase-2/instances.jpg`.
+- Exemplo `crates/bevy_prism/examples/instances.rs`: 100 489 cubos (grade 317²) animados por um kernel (onda), `GpuInstances::count`, Lambert. `PRISM_EXIT_AFTER=300 PRISM_NO_VSYNC=1`, release, M4 Pro, janela 1280×720 (escala 2×): média 6,25 ms (160 fps), p50 5,71 ms, p95 15,02 ms; `PASS: 100489 instâncias; altura do cubo 0 = 0.65 (219 valores distintos)`. Screenshot: `docs/img/phase-2/instances.jpg`.
 
-![instances](img/fase-2/instances.jpg)
+![instances](img/phase-2/instances.jpg)
 
 ## Leva 2 — API de jobs: API e desvios
 
@@ -492,7 +492,7 @@ Release, `PRISM_NO_VSYNC=1`, 600 frames, M4 Pro, máquina carregada (load 10–1
 PASS: 579 frames: vivas 545263..1047012 de 1048576; inversões na ordem das chaves: 0; atravessaram o chão visível: máx. 0 por frame; vivas abaixo do chão: máx. 0
 ```
 
-Release, `PRISM_NO_VSYNC=1`, 600 frames, 1M partículas (≈ 1,04M vivas), janela 1152×1914 px (o gerenciador de janelas redimensiona), M4 Pro carregado: **≈ 90–99 fps** (10,1–11,1 ms em média, p50 8,3–9,0 ms) nas rodadas mais limpas e ≈ 60–70 fps nas mais carregadas. GPU só do compute (`PRISM_GPU_TIMINGS=1`): **3,2 ms/frame** (p50), metade disso no `RadixSort` de 1M chave+valor. O resto do frame é o desenho de 1M quads com mistura alfa. Screenshot: `docs/img/fase-2/particles.jpg`.
+Release, `PRISM_NO_VSYNC=1`, 600 frames, 1M partículas (≈ 1,04M vivas), janela 1152×1914 px (o gerenciador de janelas redimensiona), M4 Pro carregado: **≈ 90–99 fps** (10,1–11,1 ms em média, p50 8,3–9,0 ms) nas rodadas mais limpas e ≈ 60–70 fps nas mais carregadas. GPU só do compute (`PRISM_GPU_TIMINGS=1`): **3,2 ms/frame** (p50), metade disso no `RadixSort` de 1M chave+valor. O resto do frame é o desenho de 1M quads com mistura alfa. Screenshot: `docs/img/phase-2/particles.jpg`.
 
 ### X6 — `bench_raw_vs_prism`
 
@@ -500,7 +500,7 @@ Detalhes em [`docs/perf/overhead.md`](perf/overhead.md). Mesmo WESL e mesmos dis
 
 ### Documentação
 
-Guia novo [`docs/guia/compute-avancado.md`](guia/compute-avancado.md); README (status, tabela de exemplos), CHANGELOG 0.2.0, [`docs/perf/overhead.md`](perf/overhead.md) e screenshots `docs/img/fase-2/{fluid,particles}.jpg` (≤ 200 KB).
+Guia novo [`docs/guide/advanced-compute.md`](guide/advanced-compute.md); README (status, tabela de exemplos), CHANGELOG 0.2.0, [`docs/perf/overhead.md`](perf/overhead.md) e screenshots `docs/img/phase-2/{fluid,particles}.jpg` (≤ 200 KB).
 
 ### Pendências
 

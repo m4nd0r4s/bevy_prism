@@ -1,4 +1,4 @@
-//! Harness de hot reload (`docs/fase-4-design.md` §6.1, B7).
+//! Harness de hot reload (`docs/phase-4-design.md` §6.1, B7).
 //!
 //! Com [`GpuTestConfig::hot_reload`](crate::GpuTestConfig::hot_reload), a fonte de assets
 //! `Default` do [`GpuTestContext`](crate::GpuTestContext) vira uma pasta **em memória** (`MemoryAssetReader` + `Dir`)

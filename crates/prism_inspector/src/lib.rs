@@ -1,4 +1,4 @@
-//! UI do inspector em Feathers (`docs/fase-4-design.md` §5.2–5.4): widgets próprios
+//! UI do inspector em Feathers (`docs/phase-4-design.md` §5.2–5.4): widgets próprios
 //! ([`widgets`], prism-sjr.21), painéis ([`panels`], prism-sjr.14), o ciclo de modos de
 //! visualização com o overlay do `bevy_dev_tools` ([`view`], prism-sjr.31) e o overlay de erros
 //! ([`overlay`], prism-sjr.15). O modelo e os comandos são do `prism_inspector_core` (sem UI).

@@ -1,7 +1,7 @@
 // GERADO pelo Prism (prism_material::material2d) a partir de
 // prism_bevy_compat/src/wesl/templates/vertex2d.wesl.in — não editar.
 // Material 2D: {{MATERIAL_NAME}}. Espelha o vertex do bevy_sprite_render/mesh2d/mesh2d.wesl
-// (0.20.1); com o hook `vertex2d()` do usuário (contrato surface2d@1, docs/fase-5-design.md
+// (0.20.1); com o hook `vertex2d()` do usuário (contrato surface2d@1, docs/phase-5-design.md
 // §4.1), a posição no mundo e o uv vêm dele. Hook: {{HAS_VERTEX_HOOK}}.
 
 import bevy_sprite_render::mesh2d::{

@@ -1,4 +1,4 @@
-// bevy_prism::debug — valores do shader no inspector (docs/fase-4-design.md §4.2).
+// bevy_prism::debug — valores do shader no inspector (docs/phase-4-design.md §4.2).
 //
 // Registrado pelo Prism como `embedded://bevy_prism/debug.wesl`. Sempre importável: sem o def
 // `PRISM_DEBUG` (feature `debug` desligada, ou variante de debug desligada) não há binding e

@@ -1,4 +1,4 @@
-//! Save-back de materiais (`docs/fase-4-design.md` §2.5).
+//! Save-back de materiais (`docs/phase-4-design.md` §2.5).
 //!
 //! [`save_material`] grava no `.mat.ron` de onde o material veio **só** os campos cujo valor
 //! difere do valor efetivo do pai (ou do `Default` do tipo, sem pai), editando o texto com

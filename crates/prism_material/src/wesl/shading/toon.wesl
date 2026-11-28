@@ -1,4 +1,4 @@
-// bevy_prism::shading::toon — modelo pronto `Toon` (#[material(model = Toon)], docs/fase-5-design.md §2.4).
+// bevy_prism::shading::toon — modelo pronto `Toon` (#[material(model = Toon)], docs/phase-5-design.md §2.4).
 // `Surface.custom`: x = bandas (padrão 3), y = tamanho do highlight em 1 − N·H (padrão 0,04),
 // z = força do rim (padrão 0,5), w = suavidade da aresta das bandas, em fração do degrau
 // (padrão 0,08). Componente 0 = padrão.

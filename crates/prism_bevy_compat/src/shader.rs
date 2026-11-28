@@ -1,4 +1,4 @@
-//! Reexports de `shader` e réplica da composição WESL do Bevy (ver `docs/fase-1-design.md` §1 e §3).
+//! Reexports de `shader` e réplica da composição WESL do Bevy (ver `docs/phase-1-design.md` §1 e §3).
 //!
 //! O Bevy 0.20.1 não expõe o módulo composto que entrega ao wgpu (spike H). Este módulo
 //! reproduz `ShaderCache::get` (`bevy_shader-0.20.1/src/shader_cache.rs:209-330`) com o

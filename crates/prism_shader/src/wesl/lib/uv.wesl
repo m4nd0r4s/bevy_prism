@@ -1,4 +1,4 @@
-// bevy_prism::uv — biblioteca v1 (docs/fase-3-design.md §5.2). Mapeamento de textura:
+// bevy_prism::uv — biblioteca v1 (docs/phase-3-design.md §5.2). Mapeamento de textura:
 // triplanar, parallax, flipbook e utilitários de UV.
 //
 // textureSample só vale no fragment e em controle uniforme: triplanar_sample/triplanar_normal/

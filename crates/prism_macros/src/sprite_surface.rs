@@ -1,4 +1,4 @@
-//! `#[derive(SpriteSurface)]` (`docs/fase-5-design.md` §4.3, prism-0cz.6).
+//! `#[derive(SpriteSurface)]` (`docs/phase-5-design.md` §4.3, prism-0cz.6).
 //!
 //! Para um tipo `Dissolve` (nome `dissolve`), gera num módulo oculto `__prism_sprite_dissolve`:
 //!

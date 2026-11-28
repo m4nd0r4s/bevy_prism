@@ -20,13 +20,13 @@ prism_debug.workspace = true
 wesl.workspace = true
 
 [features]
-# Variante de debug dos surface materials (binding 127 só fragment, `docs/fase-4-design.md` §4.1).
+# Variante de debug dos surface materials (binding 127 só fragment, `docs/phase-4-design.md` §4.1).
 debug = ["prism_debug/debug"]
-# `RectLight` no StandardMaterial e no loop de luz do light@1 (C12, `docs/fase-5-design.md`):
+# `RectLight` no StandardMaterial e no loop de luz do light@1 (C12, `docs/phase-5-design.md`):
 # liga a feature `area_light_luts` do Bevy pela compat. O caso `rect` do
 # `light_custom_equals_standard` só roda com ela.
 area_lights = ["prism_bevy_compat/area_lights"]
-# 2D (`docs/fase-5-design.md` §4): `SurfaceMaterial2d` (`impl Material2d`), `SpriteSurface`
+# 2D (`docs/phase-5-design.md` §4): `SurfaceMaterial2d` (`impl Material2d`), `SpriteSurface`
 # (`SpriteMaterial<M>`) e os módulos `bevy_prism::surface2d`/`bevy_prism::sprite`. Liga o
 # `bevy_sprite_render` do Bevy pela compat (recompila o `bevy_internal`). Os testes 2D pedem
 # também o preview 2D do `prism_test`: `cargo test -p prism_material --features 2d,prism_test/2d`.

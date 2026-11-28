@@ -1,4 +1,4 @@
-//! `.kernel.ron` (prism-sjr.7, `docs/fase-4-design.md` §2.6).
+//! `.kernel.ron` (prism-sjr.7, `docs/phase-4-design.md` §2.6).
 //!
 //! - `kernel_preset_equals_code`: o job de erosão (heightmap 64×64) do `jobs/erosion.kernel.ron`
 //!   dá o mesmo buffer, bit a bit, que o mesmo `ComputeJob` montado em código.

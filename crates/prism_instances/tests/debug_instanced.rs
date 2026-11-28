@@ -1,4 +1,4 @@
-//! Inspetor de pixel no caminho instanciado (prism-sjr.10, `docs/fase-4-design.md` §4.3): um
+//! Inspetor de pixel no caminho instanciado (prism-sjr.10, `docs/phase-4-design.md` §4.3): um
 //! `GpuInstances` de 5 esferas com `InstancedMaterial`; o pixel no centro da instância 1 dá um
 //! registro com `SurfaceInput.instance_index = 1` e a cor dela. Exige a feature `debug`:
 //!

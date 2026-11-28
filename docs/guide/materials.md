@@ -4,13 +4,13 @@ Este guia mostra como escrever materiais com o Prism. Você escreve uma função
 
 | `rock` | `water` |
 |---|---|
-| ![rock](../img/fase-3/rock.jpg) | ![water](../img/fase-3/water.jpg) |
+| ![rock](../img/phase-3/rock.jpg) | ![water](../img/phase-3/water.jpg) |
 
-![grass](../img/fase-3/grass.jpg)
+![grass](../img/phase-3/grass.jpg)
 
-> Base: Bevy **0.20.1** e Prism 0.5.0 (Fase 3, surface materials; Fase 4, materiais em arquivo; Fase 5, `bevy_prism::scene` completo e luz própria). O contrato `bevy_prism::surface@1` é estável dentro da 1.x. O resto da API ainda pode mudar até a 1.0. Os desvios ficam em [`docs/fase-3-design.md`](../fase-3-design.md) e no `CHANGELOG.md`. O contrato completo está em [`docs/surface-contract.md`](../surface-contract.md).
+> Base: Bevy **0.20.1** e Prism 0.5.0 (Fase 3, surface materials; Fase 4, materiais em arquivo; Fase 5, `bevy_prism::scene` completo e luz própria). O contrato `bevy_prism::surface@1` é estável dentro da 1.x. O resto da API ainda pode mudar até a 1.0. Os desvios ficam em [`docs/phase-3-design.md`](../phase-3-design.md) e no `CHANGELOG.md`. O contrato completo está em [`docs/surface-contract.md`](../surface-contract.md).
 
-Este guia supõe o [primeiro kernel](primeiro-kernel.md) (o `Cargo.toml`, `#[gpu_type]`, kernels). As seções 9 e 10 usam o [compute avançado](compute-avancado.md) (`#[view]`, `GpuInstances`).
+Este guia supõe o [primeiro kernel](first-kernel.md) (o `Cargo.toml`, `#[gpu_type]`, kernels). As seções 9 e 10 usam o [compute avançado](advanced-compute.md) (`#[view]`, `GpuInstances`).
 
 ## 1. O primeiro material
 
@@ -125,7 +125,7 @@ Os tipos aceitos são `bool`, `u32` e enums `GpuType` (`#[repr(u32)]`). Use vari
 )]
 ```
 
-`Custom` troca a luz do PBR pelo `light()`/`ambient()` do seu módulo, e `Toon`, `Foliage` e `Cloth` são modelos prontos com a mesma ideia: ver o guia de [iluminação](iluminacao.md). As features só valem quando ligadas: `s.transmission` sem `features(transmission)` é ignorado. A transmissão especular (água, vidro) ainda depende de a câmera ter `ScreenSpaceTransmission`. Sem ele, o Bevy refrata só o environment map, e a água sai escura (§10).
+`Custom` troca a luz do PBR pelo `light()`/`ambient()` do seu módulo, e `Toon`, `Foliage` e `Cloth` são modelos prontos com a mesma ideia: ver o guia de [iluminação](lighting.md). As features só valem quando ligadas: `s.transmission` sem `features(transmission)` é ignorado. A transmissão especular (água, vidro) ainda depende de a câmera ter `ScreenSpaceTransmission`. Sem ele, o Bevy refrata só o environment map, e a água sai escura (§10).
 
 ## 6. `vertex()` e `Varyings`
 
@@ -238,7 +238,7 @@ Como o material entra nas sombras, o consumidor dele fica no `BeforePrepass`, no
 
 ## 10. O que a cena já desenhou: `bevy_prism::scene`
 
-O módulo `bevy_prism::scene` lê o que a câmera já desenhou: a profundidade, a normal e o movimento do prepass, a cor da cena e a posição no mundo atrás do fragmento. A mesma API vale num material (main pass) e num `PostProcessMaterial` ([pós-processamento](pos.md)); só a fonte muda. A água do exemplo `water` usa a profundidade para o depth fade:
+O módulo `bevy_prism::scene` lê o que a câmera já desenhou: a profundidade, a normal e o movimento do prepass, a cor da cena e a posição no mundo atrás do fragmento. A mesma API vale num material (main pass) e num `PostProcessMaterial` ([pós-processamento](post-processing.md)); só a fonte muda. A água do exemplo `water` usa a profundidade para o depth fade:
 
 ```wesl
 import bevy_prism::scene;
@@ -268,7 +268,7 @@ Requisitos:
 
 Para kernels, as contas puras estão em `bevy_prism::scene::math` (biblioteca do `prism_shader`, sem nada do Bevy): `ndc_from_uv`, `uv_from_ndc`, `perspective_near(clip_from_view)`, `linear_depth(ndc_z, near)`, `world_position(world_from_clip, uv, ndc_z)` e `project(clip_from_world, p)`. É com elas que a colisão do `prism_vfx` usa o `view` e a `depth` de um kernel `#[view]` ([partículas](vfx.md)).
 
-Os números contra a CPU (depth 2,5e-5 m, posição 2,6e-5 m, normal dentro de um passo do `Rgb10a2`) estão em [`docs/fase-5-design.md`](../fase-5-design.md), "Desvios (Leva 1)".
+Os números contra a CPU (depth 2,5e-5 m, posição 2,6e-5 m, normal dentro de um passo do `Rgb10a2`) estão em [`docs/phase-5-design.md`](../phase-5-design.md), "Desvios (Leva 1)".
 
 ## 11. A biblioteca WESL
 
@@ -423,8 +423,8 @@ Com `PRISM_EXIT_AFTER`, cada exemplo verifica algo de verdade e imprime `PASS`/`
 
 ## Próximos passos
 
-- O desenho, as decisões e os desvios da Fase 3 estão em [`docs/fase-3-design.md`](../fase-3-design.md); os da Fase 4 (`.mat.ron`, material dinâmico, save-back), em [`docs/fase-4-design.md`](../fase-4-design.md).
+- O desenho, as decisões e os desvios da Fase 3 estão em [`docs/phase-3-design.md`](../phase-3-design.md); os da Fase 4 (`.mat.ron`, material dinâmico, save-back), em [`docs/phase-4-design.md`](../phase-4-design.md).
 - O contrato está em [`docs/surface-contract.md`](../surface-contract.md).
-- Fase 5: [iluminação própria e modelos prontos](iluminacao.md), [pós-processamento](pos.md), [materiais 2D e sprites](2d.md) e [partículas](vfx.md); desenho e desvios em [`docs/fase-5-design.md`](../fase-5-design.md).
+- Fase 5: [iluminação própria e modelos prontos](lighting.md), [pós-processamento](post-processing.md), [materiais 2D e sprites](2d.md) e [partículas](vfx.md); desenho e desvios em [`docs/phase-5-design.md`](../phase-5-design.md).
 - Para ver os valores do `surface()` num pixel, os canais do `Surface` na tela e onde há NaN: [debug nos shaders](debug.md).
 - A referência completa da API está no rustdoc: `cargo doc -p bevy_prism --open`.

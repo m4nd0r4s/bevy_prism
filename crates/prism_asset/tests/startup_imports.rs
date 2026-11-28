@@ -1,4 +1,4 @@
-//! prism-0cz.31 (`docs/fase-5-design.md` §5.7): os templates gerados só entram no
+//! prism-0cz.31 (`docs/phase-5-design.md` §5.7): os templates gerados só entram no
 //! `Assets<Shader>` depois que o módulo do usuário carregou, então o `ShaderCache` do Bevy não
 //! loga "unresolved import" no arranque — nem no dinâmico (`.mat.ron`, como o `material_lab`)
 //! nem no tipado.

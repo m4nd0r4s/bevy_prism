@@ -4,9 +4,9 @@ Um efeito de pós no Prism é um **componente da câmera** com um módulo WESL q
 
 | `post_effects`: `Outline` (depth + normal) e vinheta | `sprite_game`: linhas de varredura numa `Camera2d` |
 |---|---|
-| ![post_effects](../img/fase-5/post_effects.png) | ![sprite_game](../img/fase-5/sprite_game.png) |
+| ![post_effects](../img/phase-5/post_effects.png) | ![sprite_game](../img/phase-5/sprite_game.png) |
 
-> Base: Bevy **0.20.1** e Prism 0.5.0 (Fase 5). Desenho e desvios em [`docs/fase-5-design.md`](../fase-5-design.md) §3 e "Desvios (Leva 3)".
+> Base: Bevy **0.20.1** e Prism 0.5.0 (Fase 5). Desenho e desvios em [`docs/phase-5-design.md`](../phase-5-design.md) §3 e "Desvios (Leva 3)".
 
 ## 1. Um efeito
 
@@ -49,7 +49,7 @@ fn post(in: PostInput) -> vec4<f32> {
 }
 ```
 
-O `PostInput` traz `uv`, `frag_coord`, `size` (o tamanho do alvo em pixels), `time` e `color` (a imagem antes deste efeito, no pixel). `bevy_prism::post::{sample_source(uv), load_source(p)}` leem a origem em outros pontos (blur, distorção). O `bevy_prism::scene` ([materiais](materiais.md) §10) funciona igual no pós: `depth_linear`, `normal`, `motion`, `world_position`, `color(uv)` (= a origem) e os eixos da câmera.
+O `PostInput` traz `uv`, `frag_coord`, `size` (o tamanho do alvo em pixels), `time` e `color` (a imagem antes deste efeito, no pixel). `bevy_prism::post::{sample_source(uv), load_source(p)}` leem a origem em outros pontos (blur, distorção). O `bevy_prism::scene` ([materiais](materials.md) §10) funciona igual no pós: `depth_linear`, `normal`, `motion`, `world_position`, `color(uv)` (= a origem) e os eixos da câmera.
 
 ## 2. Atributos
 

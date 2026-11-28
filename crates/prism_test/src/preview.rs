@@ -1,4 +1,4 @@
-//! Render headless de cenas fixas para golden tests de materiais (`docs/fase-3-design.md` §6.1).
+//! Render headless de cenas fixas para golden tests de materiais (`docs/phase-3-design.md` §6.1).
 //!
 //! [`GpuTestContext::render_preview_with`] monta uma [`PreviewScene`] (chão, caixa ao fundo,
 //! luz direcional e luz pontual, ambas com sombra), chama o `spawn` do teste com as

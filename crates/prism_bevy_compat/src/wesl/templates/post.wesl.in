@@ -1,6 +1,6 @@
 // GERADO pelo Prism (prism_material::post) a partir de
 // prism_bevy_compat/src/wesl/templates/post.wesl.in — não editar.
-// Pós-processamento {{MATERIAL_NAME}} (docs/fase-5-design.md §3.3): monta o PostInput, chama o
+// Pós-processamento {{MATERIAL_NAME}} (docs/phase-5-design.md §3.3): monta o PostInput, chama o
 // `post()` do usuário e aplica o peso (`params.post_weight` do módulo gerado {{GEN_MODULE}}).
 // O vertex é o `fullscreen_vertex_shader` do Bevy (um triângulo que cobre a tela).
 

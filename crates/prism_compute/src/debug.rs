@@ -1,4 +1,4 @@
-//! Inspetor de thread, lado do compute (`docs/fase-4-design.md` §4.4; só com a feature `debug`).
+//! Inspetor de thread, lado do compute (`docs/phase-4-design.md` §4.4; só com a feature `debug`).
 //!
 //! - O job escolhido em [`prism_debug::DebugSelection::Thread`] roda a variante de debug
 //!   (`@group(3)` com o buffer de debug, defs `PRISM_DEBUG*`; `render.rs`).

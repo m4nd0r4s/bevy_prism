@@ -1,4 +1,4 @@
-//! Debug nos shaders (Fase 4, `docs/fase-4-design.md` §4): o módulo WESL `bevy_prism::debug`
+//! Debug nos shaders (Fase 4, `docs/phase-4-design.md` §4): o módulo WESL `bevy_prism::debug`
 //! (`debug::watch_*`, `is_selected`, `select_thread`), o buffer de debug, os inspetores de
 //! pixel e de thread, os modos de visualização e o detector de NaN/Inf.
 //!

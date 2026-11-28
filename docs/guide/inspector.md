@@ -1,12 +1,12 @@
 # Inspector: painéis, overlay de erros e o modelo sem UI
 
-Este guia mostra como abrir o inspector do Prism num jogo, o que cada painel faz, como editar e salvar um material ao vivo, e como usar o mesmo modelo em testes, sem UI. O desenho e os desvios ficam em [`docs/fase-4-design.md`](../fase-4-design.md) (§5 e "Desvios (Leva 4)").
+Este guia mostra como abrir o inspector do Prism num jogo, o que cada painel faz, como editar e salvar um material ao vivo, e como usar o mesmo modelo em testes, sem UI. O desenho e os desvios ficam em [`docs/phase-4-design.md`](../phase-4-design.md) (§5 e "Desvios (Leva 4)").
 
 > Base: Bevy **0.20.1** e Prism 0.4.0 (Fase 4). A UI usa o Feathers do Bevy, que ainda é novo; o modelo (`prism_inspector_core`) não depende dele.
 
-Este guia supõe o [guia de materiais](materiais.md) e o [guia de debug](debug.md).
+Este guia supõe o [guia de materiais](materials.md) e o [guia de debug](debug.md).
 
-![O painel Materials no exemplo grass](../img/fase-4/inspector_materials.jpg)
+![O painel Materials no exemplo grass](../img/phase-4/inspector_materials.jpg)
 
 ## 1. Ligar: a feature `inspector`
 
@@ -53,7 +53,7 @@ Para o material escolhido, cada campo tem um widget pelo tipo:
 Ao lado de cada campo aparece a origem do valor: `arquivo`, `herdado de <pai>`, `padrão` ou `código`. O botão "herdar" volta o campo ao valor do pai, ou ao `Default` do tipo.
 
 **Save.**
-- Num material que veio de um `.mat.ron`, o botão usa o save-back: só as linhas que mudaram são reescritas, e os comentários ficam ([guia de materiais](materiais.md)).
+- Num material que veio de um `.mat.ron`, o botão usa o save-back: só as linhas que mudaram são reescritas, e os comentários ficam ([guia de materiais](materials.md)).
 - Num material criado em código, o botão vira "Salvar como `materials/<nome>_inspector.mat.ron`" (decisão P2). O arquivo novo tem todos os campos e o `type:`.
 - O `StandardMaterial` é editável, mas não tem save.
 
@@ -66,7 +66,7 @@ O painel lista os jobs com o estado (`ok`, `pendente`, `pausado`, `quarentena`, 
 - Pausar, Continuar e "1 frame" (roda uma vez os jobs pausados pelo inspector);
 - o inspetor de thread: escolha o `gid.x` e clique em "Inspecionar thread". O relatório mostra os `watch_*` e os elementos lidos antes e depois do dispatch, campo a campo quando o elemento é um struct.
 
-![Compute](../img/fase-4/inspector_compute.jpg)
+![Compute](../img/phase-4/inspector_compute.jpg)
 
 ### Buffers
 
@@ -74,7 +74,7 @@ O painel lista os buffers de storage, com o tipo do elemento, o número de eleme
 
 A tabela é virtual: só as linhas visíveis existem, e só elas são lidas da GPU (uma leitura de faixa). Ela navega as 1M lâminas do `grass` sem custo visível; use a roda do mouse. Abaixo da tabela ficam a contagem de NaN/Inf nas linhas lidas e um gráfico de barras do primeiro campo `f32`.
 
-![Buffers](../img/fase-4/inspector_buffers.jpg)
+![Buffers](../img/phase-4/inspector_buffers.jpg)
 
 ### Textures
 
@@ -84,13 +84,13 @@ Com o A marcado, o alfa compõe a cor sobre um xadrez: onde o alfa é 0 só se v
 
 Toda app com texto tem páginas de atlas de fonte (`FontAtlasSet` do Bevy, 512×512 `Rgba8UnormSrgb`). Elas aparecem na lista com "(fonte)". Uma página dessas tem glifos brancos com a cobertura no alfa, e o resto é transparente. No visualizador ela fica quase toda xadrez, com glifos minúsculos num canto. Por isso a textura escolhida de início é a primeira 2D que não é atlas.
 
-![Textures: a imagem offscreen da cena no grass](../img/fase-4/inspector_textures.jpg)
+![Textures: a imagem offscreen da cena no grass](../img/phase-4/inspector_textures.jpg)
 
 ### Graph
 
 O painel mostra o DAG do `prism_graph` na ordem final: jobs, sistemas de render e materiais consumidores, com o estágio (`*` = inferido) e as arestas (RAW/WAR/WAW). Arraste para mover a vista e use a roda para aproximar.
 
-![Graph](../img/fase-4/inspector_graph.jpg)
+![Graph](../img/phase-4/inspector_graph.jpg)
 
 ### Errors
 
@@ -109,7 +109,7 @@ O painel lista os erros com origem, dono e contagem:
 
 A barra mostra o modo atual e tem os botões Modo, NaN, "1º NaN" e "×", que limpa a seleção. Ela também resume o inspetor de pixel: o número de fragmentos e, para o fragmento visível, o material, a instância, `base_color`, `roughness` e `lit`.
 
-![Pixel](../img/fase-4/inspector_pixel.jpg)
+![Pixel](../img/phase-4/inspector_pixel.jpg)
 
 ## 3. Overlay de erros
 
@@ -120,7 +120,7 @@ Com o inspector fechado, um erro novo aparece como aviso no canto superior esque
 
 Exemplo: salve um `.wesl` inválido com o jogo rodando. O portão rejeita a fonte, o material continua com a última fonte boa, e o aviso diz onde está o erro.
 
-![Overlay](../img/fase-4/inspector_error_overlay.jpg)
+![Overlay](../img/phase-4/inspector_error_overlay.jpg)
 
 **Quarentena.** Com a feature `debug`, um erro de validação da GPU com dono é tratado assim:
 - o handler devolve `Ignore`, então o app não fecha;
@@ -187,13 +187,13 @@ BEVY_ASSET_ROOT=crates/bevy_prism cargo run -p bevy_prism --example material_lab
 
 | Slider | Save (1 linha) | glTF remapeado |
 |---|---|---|
-| ![slider](../img/fase-4/material_lab_2_slider.jpg) | ![save](../img/fase-4/material_lab_3_saved.jpg) | ![glTF](../img/fase-4/material_lab_4_gltf.jpg) |
+| ![slider](../img/phase-4/material_lab_2_slider.jpg) | ![save](../img/phase-4/material_lab_3_saved.jpg) | ![glTF](../img/phase-4/material_lab_4_gltf.jpg) |
 
 | F6 + modo NanInf | F7: o campo com NaN | `broken` desligada |
 |---|---|---|
-| ![nan](../img/fase-4/material_lab_5_nan.jpg) | ![pixel](../img/fase-4/material_lab_6_pixel.jpg) | ![fixed](../img/fase-4/material_lab_7_fixed.jpg) |
+| ![nan](../img/phase-4/material_lab_5_nan.jpg) | ![pixel](../img/phase-4/material_lab_6_pixel.jpg) | ![fixed](../img/phase-4/material_lab_7_fixed.jpg) |
 
-![A barra Debug no primeiro NaN](../img/fase-4/material_lab_6_pixel_bar.jpg)
+![A barra Debug no primeiro NaN](../img/phase-4/material_lab_6_pixel_bar.jpg)
 
 Com `PRISM_EXIT_AFTER`, o exemplo faz a mesma sequência por código, com os eventos reais dos widgets (`ValueChange` no slider e no checkbox, `Activate` no Save) e das teclas (`KeyboardInput` F6/F7), e imprime `PASS`/`FAIL`/`SKIP`:
 

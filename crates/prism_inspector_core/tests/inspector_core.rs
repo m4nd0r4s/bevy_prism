@@ -1,4 +1,4 @@
-//! `inspector_core_*` (prism-sjr.13, `docs/fase-4-design.md` §5.1): o modelo do inspector sem UI
+//! `inspector_core_*` (prism-sjr.13, `docs/phase-4-design.md` §5.1): o modelo do inspector sem UI
 //! e sem janela, num cenário "grama reduzida" (um material de arquivo com herança, um de
 //! código e dois kernels que partilham um buffer de lâminas).
 //!
@@ -607,7 +607,7 @@ fn inspector_core_textures_atlas_and_render_target() {
     assert!((v.red - 1.0).abs() < 1e-3 && v.green.abs() < 1e-3, "{v:?}");
 }
 
-/// prism-0cz.28 (`docs/fase-5-design.md` §5.5): recarregar o `.mat.ron` de um material editado
+/// prism-0cz.28 (`docs/phase-5-design.md` §5.5): recarregar o `.mat.ron` de um material editado
 /// e não salvo limpa o `*` (o valor em memória volta a ser o do arquivo); o reload de **outro**
 /// arquivo não limpa.
 #[test]

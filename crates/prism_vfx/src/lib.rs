@@ -1,5 +1,5 @@
 //! Partículas GPU construídas só com a API pública do Prism (dogfooding;
-//! `docs/fase-5-design.md` §5): um **módulo de efeito** em WESL (`spawn()` e `update()`), um
+//! `docs/phase-5-design.md` §5): um **módulo de efeito** em WESL (`spawn()` e `update()`), um
 //! componente [`ParticleEffect`] e, por frame, uma sequência de dispatches na GPU.
 //!
 //! ```no_run

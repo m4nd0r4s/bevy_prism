@@ -1,4 +1,4 @@
-//! Compute de primeira classe sobre o Bevy 0.20 (proposta §7, `docs/fase-1-design.md` §5).
+//! Compute de primeira classe sobre o Bevy 0.20 (proposta §7, `docs/phase-1-design.md` §5).
 //!
 //! - **Definição** (decisão D2): um struct com `#[derive(Kernel)]` diz o shader, o entry point e
 //!   os bindings (por anotação). O Prism gera o módulo `prism_generated::<nome>` com as `var`s

@@ -1,7 +1,7 @@
 //! Render world do [`GpuInstances`](crate::GpuInstances): extração, pipeline especializado por
 //! mesh/câmera, bind groups, a cópia do `instance_count` indireto e o comando de desenho.
 //!
-//! Regras de recovery (fase-0 §3.4): o pipeline e o cache de especializações são recursos
+//! Regras de recovery (phase-0 §3.4): o pipeline e o cache de especializações são recursos
 //! `init_gpu_resource` (recriados no `RenderStartup` depois de um recover); os buffers de
 //! argumentos/parâmetros e os bind groups são refeitos a cada frame (são poucos bytes por
 //! entidade), então nunca apontam para objetos de um device antigo.

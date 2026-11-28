@@ -1,4 +1,4 @@
-//! Comparação de imagens e golden images (`docs/fase-3-design.md` §6).
+//! Comparação de imagens e golden images (`docs/phase-3-design.md` §6).
 //!
 //! - [`ImageDiff`]: diferença por pixel entre duas imagens RGBA8 (máximo dos canais RGB; o
 //!   alpha é ignorado), com histograma.
@@ -136,7 +136,7 @@ impl Rgba8Image {
     }
 }
 
-/// Tolerância de uma comparação de imagens (`docs/fase-3-design.md` §6.3). A diferença de um
+/// Tolerância de uma comparação de imagens (`docs/phase-3-design.md` §6.3). A diferença de um
 /// pixel é o máximo de `|a - b|` nos canais RGB (0–255).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Tolerance {

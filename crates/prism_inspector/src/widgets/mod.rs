@@ -1,4 +1,4 @@
-//! Widgets próprios sobre o Feathers (`docs/fase-4-design.md` §5.2, prism-sjr.21): o que o
+//! Widgets próprios sobre o Feathers (`docs/phase-4-design.md` §5.2, prism-sjr.21): o que o
 //! Feathers 0.20.1 não tem (B13). Todos usam os tokens do tema ([`style`]).
 //!
 //! | Widget | Uso |

@@ -1,4 +1,4 @@
-// bevy_prism::sdf — biblioteca v1 (docs/fase-3-design.md §5.2). Funções de distância com sinal
+// bevy_prism::sdf — biblioteca v1 (docs/phase-3-design.md §5.2). Funções de distância com sinal
 // (negativas dentro), fórmulas de Inigo Quilez (iquilezles.org/articles/distfunctions).
 // Primitivas centradas na origem; mova/rode o ponto antes de chamar.
 //

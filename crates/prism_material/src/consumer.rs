@@ -1,5 +1,5 @@
 //! Surface materials que leem compute entram no grafo da GPU do Prism (prism-aov.15,
-//! `docs/fase-3-design.md` §3.7).
+//! `docs/phase-3-design.md` §3.7).
 //!
 //! Cada **asset** de material com `#[storage(read)]` (`GpuBuffer`) ou `#[texture]` sobre um
 //! `GpuTexture` ganha uma entidade oculta com [`MaterialConsumer`] + [`GpuConsumer`] (uma por

@@ -1,4 +1,4 @@
-//! Modo de visualização `Complexity` (prism-sjr.30, `docs/fase-4-design.md` §4.5): a cor de cada
+//! Modo de visualização `Complexity` (prism-sjr.30, `docs/phase-4-design.md` §4.5): a cor de cada
 //! material vem do tamanho do WGSL composto do fragment do main pass **da variante**.
 //!
 //! O `specialize` (render world) não compõe shaders. Por isso o tamanho é medido no main world

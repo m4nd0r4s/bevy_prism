@@ -1,5 +1,5 @@
 // bevy_prism::shading::foliage — modelo pronto `Foliage` (#[material(model = Foliage)],
-// docs/fase-5-design.md §2.4). `Surface.custom`: x = wrap (padrão 0,5), y = translucidez (padrão
+// docs/phase-5-design.md §2.4). `Surface.custom`: x = wrap (padrão 0,5), y = translucidez (padrão
 // 0,6), z = força do especular (padrão 0,3); usa `Surface.thickness` como espessura (0 = 1).
 // Componente 0 = padrão.
 import bevy_prism::surface::Surface;

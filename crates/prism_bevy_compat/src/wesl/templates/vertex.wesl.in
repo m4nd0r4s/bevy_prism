@@ -1,7 +1,7 @@
 // GERADO pelo Prism (prism_material::codegen) a partir de
 // prism_bevy_compat/src/wesl/templates/vertex.wesl.in — não editar.
 // Material: {{MATERIAL_NAME}}. Um único vertex shader para main pass, prepass, deferred e
-// sombras (docs/fase-3-design.md §3.3): atributos comprimidos (forward_io/prepass::io),
+// sombras (docs/phase-3-design.md §3.3): atributos comprimidos (forward_io/prepass::io),
 // morph targets e skinning como bevy_pbr/render/mesh.wesl e prepass/prepass.wesl (0.20.1).
 // Hook do usuário: {{HAS_VERTEX_HOOK}}. Normal no prepass só-de-profundidade/sombra: o
 // specialize acrescenta ATTRIBUTE_NORMAL na location 3 e o def PRISM_PREPASS_NORMALS (§3.3).

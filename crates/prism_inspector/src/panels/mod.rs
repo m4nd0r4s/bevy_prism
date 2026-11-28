@@ -1,4 +1,4 @@
-//! Painéis do inspector (`docs/fase-4-design.md` §5.3, prism-sjr.14): Materials, Compute,
+//! Painéis do inspector (`docs/phase-4-design.md` §5.3, prism-sjr.14): Materials, Compute,
 //! Buffers, Textures, Graph e Errors, mais a barra Debug. `F12` mostra/esconde.
 //!
 //! A UI é uma árvore de entidades atualizada a partir do modelo do `prism_inspector_core`

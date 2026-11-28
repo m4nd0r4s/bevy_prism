@@ -1,5 +1,5 @@
 //! Camada de linguagem do Prism: módulos WESL gerados, reflection (naga), biblioteca
-//! `bevy_prism::*` e mapeamento de erros. Ver `docs/fase-1-design.md` §3.
+//! `bevy_prism::*` e mapeamento de erros. Ver `docs/phase-1-design.md` §3.
 //!
 //! - [`GeneratedModules`]: registro dos módulos WESL gerados a partir do Rust.
 //! - [`reflect`]: compõe um shader como o Bevy (mesmo `ShaderResolver`, mesmas opções) e extrai

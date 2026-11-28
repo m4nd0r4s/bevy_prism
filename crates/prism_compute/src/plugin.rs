@@ -55,7 +55,7 @@ pub enum PrismComputeSystems {
     Graph,
 }
 
-/// Plugin do compute do Prism: executores por estágio (tabela da fase-0 §3.2) com arestas
+/// Plugin do compute do Prism: executores por estágio (tabela da phase-0 §3.2) com arestas
 /// fortes, ordem de submissão dentro do estágio e sincronização do [`JobStatus`].
 ///
 /// Adiciona o `PrismShaderPlugin` e o `PrismGpuPlugin` se ainda não estiverem presentes (o

@@ -1,11 +1,11 @@
-// bevy_prism::noise — biblioteca v1 (docs/fase-3-design.md §5.2). Ruído procedural
+// bevy_prism::noise — biblioteca v1 (docs/phase-3-design.md §5.2). Ruído procedural
 // determinístico, sem textura: o hash das células é o pcg2d/pcg3d do bevy_prism::random sobre
 // as coordenadas inteiras da célula (igual na CPU: prism_shader/tests/lib_noise.rs).
 //
 // Faixas: value/perlin/simplex em ~[-1, 1]; worley -> (F1, F2) >= 0 (distância às duas
 // sementes mais próximas, células unitárias); fbm em ~[-1, 1] (normalizado pela soma das
 // amplitudes); ridged em [0, 1]. Tudo f32; sem bool em structs.
-// Fora do v1: perlin4/simplex4 (ver docs/fase-3-design.md, "Desvios (Leva 2–3)").
+// Fora do v1: perlin4/simplex4 (ver docs/phase-3-design.md, "Desvios (Leva 2–3)").
 
 import bevy_prism::random::{pcg2d, pcg3d, u32_to_unit};
 

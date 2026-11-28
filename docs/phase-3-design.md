@@ -1,7 +1,7 @@
 # Fase 3 — Desenho e plano (Surface materials)
 
 > Contrato de implementação da Fase 3. A implementação deve seguir estas APIs. Mudanças são permitidas desde que fiquem registradas aqui, numa seção **"Leva N — API e desvios"** por leva (como na Fase 2).
-> Base: v0.2.0 (Fase 2) e Bevy **0.20.1**. Visão: `docs/proposta.md` §3, §5.4, §9, §14. Prova de viabilidade: `docs/spikes/spike-c-surface.md`, `docs/spikes/spike-d-light.md` e o spike novo **P3** (§0.2). API real das fases anteriores: `docs/fase-1-design.md` e `docs/fase-2-design.md` (com os "Desvios").
+> Base: v0.2.0 (Fase 2) e Bevy **0.20.1**. Visão: `docs/proposal.md` §3, §5.4, §9, §14. Prova de viabilidade: `docs/spikes/spike-c-surface.md`, `docs/spikes/spike-d-light.md` e o spike novo **P3** (§0.2). API real das fases anteriores: `docs/phase-1-design.md` e `docs/phase-2-design.md` (com os "Desvios").
 > Convenção: caminhos `bevy_pbr/…`, `bevy_render/…` etc. são relativos a `~/.cargo/registry/src/index.crates.io-*/<crate>-0.20.1/src/`. Tudo o que não foi confirmado no código ou em execução está marcado **não verificado**.
 
 ## 0. Resumo e o que muda em relação à proposta
@@ -626,7 +626,7 @@ Princípio: cada leva tem donos por **crate/arquivo**, para agentes paralelos se
 | 3 | Instanciado | bead novo "GpuInstances + SurfaceMaterial" (parte do prism-aov.17) | `prism_instances/src/surface.rs`, `prism_bevy_compat/src/wesl/compat.wesl` (`@if(PRISM_GPU_INSTANCES)`, combinado com o dono dos Templates) | Leva 2 (Derive, Vertex) |
 | 3 | Golden | prism-aov.16 (parte 2: matriz §6.4) | `prism_material/tests/golden_*.rs` | Leva 2 |
 | **4** | Exemplos | prism-aov.17, prism-aov.18, prism-aov.19 | `bevy_prism/examples/{grass, rock, water}.rs` + `assets/materials/*.wesl`; `bevy_prism::scene` mínimo no compat (água) | Levas 1–3 |
-| 4 | Marco | prism-aov.20 | `CHANGELOG`, README, `docs/guia/materiais.md`, tag local `v0.3.0` | tudo |
+| 4 | Marco | prism-aov.20 | `CHANGELOG`, README, `docs/guide/materials.md`, tag local `v0.3.0` | tudo |
 
 Grafo de beads existente (conferido com `bd show`): aov.3 → aov.4 → {aov.5, aov.6, aov.7, aov.8, aov.11}; aov.8 → {aov.9, aov.10, aov.12, aov.13, aov.15, aov.16}; aov.1 → aov.2 → aov.18; aov.14, aov.15, aov.11, qzi.8, qzi.10 → aov.17; aov.10, aov.11 → aov.19. As levas respeitam essas arestas. **Sugestões de ajuste nos beads** (não feitas):
 - separar o prism-aov.16 em "harness" (sem depender do aov.8) e "matriz";
@@ -712,7 +712,7 @@ Todos os diferenciais Prism vs `StandardMaterial` deram **0/255** (bit a bit): f
 
 ## Desvios (Leva 1–2)
 
-Feito em 2026-11-25: prism-aov.1 (biblioteca `math`/`random`/`color`), prism-aov.14 (`MaterialGlobals`), prism-aov.8 (`#[derive(SurfaceMaterial)]`), prism-aov.9 (`#[variant]`), prism-aov.10 (blend e estado de render), prism-aov.12 (Unlit) e o exemplo `surface_basic` (`docs/img/fase-3/surface_basic.jpg`). `./scripts/check.sh` verde; `boids`, `particles` e `surface_basic` (release, `PRISM_EXIT_AFTER=300`) imprimem PASS.
+Feito em 2026-11-25: prism-aov.1 (biblioteca `math`/`random`/`color`), prism-aov.14 (`MaterialGlobals`), prism-aov.8 (`#[derive(SurfaceMaterial)]`), prism-aov.9 (`#[variant]`), prism-aov.10 (blend e estado de render), prism-aov.12 (Unlit) e o exemplo `surface_basic` (`docs/img/phase-3/surface_basic.jpg`). `./scripts/check.sh` verde; `boids`, `particles` e `surface_basic` (release, `PRISM_EXIT_AFTER=300`) imprimem PASS.
 
 ### Resultados medidos (M4 Pro, Metal, 256×256)
 
@@ -850,7 +850,7 @@ prism-aov.22 (prepass/sombras do caminho instanciado), anisotropia com `pbr_anis
 
 ## Desvios (Leva 4)
 
-Feito em 2026-11-25: prism-aov.18 (`rock`), prism-aov.17 (`grass`), prism-aov.19 (`water`) e a documentação do marco prism-aov.20 (guia [`docs/guia/materiais.md`](guia/materiais.md), CHANGELOG 0.3.0, README e screenshots `docs/img/fase-3/{rock,grass,water}.jpg`). A tag `v0.3.0` e o commit ficam com o autor. A versão do workspace continua `0.0.0`, como nas Fases 1 e 2 (os marcos anteriores não mudaram o `Cargo.toml`).
+Feito em 2026-11-25: prism-aov.18 (`rock`), prism-aov.17 (`grass`), prism-aov.19 (`water`) e a documentação do marco prism-aov.20 (guia [`docs/guide/materials.md`](guide/materials.md), CHANGELOG 0.3.0, README e screenshots `docs/img/phase-3/{rock,grass,water}.jpg`). A tag `v0.3.0` e o commit ficam com o autor. A versão do workspace continua `0.0.0`, como nas Fases 1 e 2 (os marcos anteriores não mudaram o `Cargo.toml`).
 
 ### Resultados medidos (M4 Pro, Metal, release)
 
@@ -959,7 +959,7 @@ Feito em 2026-11-25, marco de patch prism-aov.33: prism-aov.25, .27, .28, .29, .
 
 ### wgsl-analyzer (prism-r9i.16)
 
-- Verificado com o servidor `wgsl-analyzer 0.11.538-standalone` (binário da release `2026-11-02`), por um cliente LSP em script, contra o espelho real em `target/prism/wesl` (`docs/guia/editor-wgsl-analyzer.md`): go to definition (material → `prism_generated/rock.wesl`, biblioteca → `bevy_prism/uv.wesl`, kernel → `prism_generated/boids.wesl` e `boids/types.wesl`), autocomplete de membro (`rock::params.` → os 6 campos), diagnóstico de item inexistente, nenhum diagnóstico falso (o `constants::` dos módulos gerados não precisa de stub).
+- Verificado com o servidor `wgsl-analyzer 0.11.538-standalone` (binário da release `2026-11-02`), por um cliente LSP em script, contra o espelho real em `target/prism/wesl` (`docs/guide/editor-wgsl-analyzer.md`): go to definition (material → `prism_generated/rock.wesl`, biblioteca → `bevy_prism/uv.wesl`, kernel → `prism_generated/boids.wesl` e `boids/types.wesl`), autocomplete de membro (`rock::params.` → os 6 campos), diagnóstico de item inexistente, nenhum diagnóstico falso (o `constants::` dos módulos gerados não precisa de stub).
 - **Não verificado:** a extensão do VS Code (só o servidor), outros editores. **Limitações do analyzer:** o autocomplete depois de `rock::` não lista os itens do módulo; hover vazio.
 
 ### Infra
@@ -1053,7 +1053,7 @@ A sobra do (1) é o compute por view: com duas câmeras, 10 views × 1M lâminas
 - A auditoria roda em cada view com lista (câmeras e cascatas), em `CAP` threads com saída antecipada; conta as lâminas fora do frustum e as que não couberam na lista.
 - Sete árvores (`StandardMaterial`) projetam sombra na grama; luz a ≈ 18° acima do horizonte, de trás da câmera inicial. Verificação: além das três capturas do vento, uma quarta com `NotShadowCaster` na grama (vento 0, câmera parada) precisa ser > 3 % mais clara na metade de baixo; mede ×1,27.
 - `PRISM_GRASS_CAMERAS=2` divide a tela (viewports) com duas câmeras em órbitas opostas; as capturas de pixels ficam desligadas nesse modo (a segunda câmera não vai para a imagem offscreen) e a verificação é a auditoria de cada câmera. `PRISM_GRASS_SHADOWS=cascades|camera|off`.
-- Screenshot novo `docs/img/fase-3/grass.jpg` (1280×720 offscreen, reduzido a 900 px): sombra de uma árvore fora do quadro cobrindo o primeiro plano, sombras das árvores ao fundo, a grama escurecendo entre as lâminas.
+- Screenshot novo `docs/img/phase-3/grass.jpg` (1280×720 offscreen, reduzido a 900 px): sombra de uma árvore fora do quadro cobrindo o primeiro plano, sombras das árvores ao fundo, a grama escurecendo entre as lâminas.
 
 ### R5 com storage textures e uniforms (prism-aov.38)
 

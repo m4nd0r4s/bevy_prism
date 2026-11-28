@@ -142,7 +142,7 @@ impl GpuAlgorithm for GaussianBlur {
 /// baixo, no mínimo 1).
 ///
 /// O Prism ainda não liga um nível de mip de uma `Image` como storage texture (só a view
-/// inteira), então os níveis são imagens próprias; ver `docs/fase-2-design.md`, leva 3.
+/// inteira), então os níveis são imagens próprias; ver `docs/phase-2-design.md`, leva 3.
 #[derive(Clone, Debug)]
 pub struct MipChain {
     levels: Vec<GpuTexture>,

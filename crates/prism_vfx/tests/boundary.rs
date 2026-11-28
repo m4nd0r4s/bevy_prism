@@ -1,4 +1,4 @@
-//! Dogfooding (`docs/fase-5-design.md` §1, §5.3): o `prism_vfx` só usa a API pública do Prism.
+//! Dogfooding (`docs/phase-5-design.md` §1, §5.3): o `prism_vfx` só usa a API pública do Prism.
 //! Nem o `Cargo.toml` nem o código (`src/**/*.rs`, testes) citam o `prism_bevy_compat`, e o WESL
 //! da crate não importa módulos internos do Bevy.
 

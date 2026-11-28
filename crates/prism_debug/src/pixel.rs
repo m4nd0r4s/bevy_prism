@@ -1,4 +1,4 @@
-//! Inspetor de pixel (`docs/fase-4-design.md` §4.3): os registros dos fragmentos do pixel
+//! Inspetor de pixel (`docs/phase-4-design.md` §4.3): os registros dos fragmentos do pixel
 //! escolhido, decodificados do buffer de debug, e a escolha do visível pela profundidade.
 
 use bevy::math::{UVec2, Vec2, Vec3, Vec4};

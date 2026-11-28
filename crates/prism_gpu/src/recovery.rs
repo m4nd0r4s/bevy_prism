@@ -1,4 +1,4 @@
-//! Recovery do device (bead E2_REC; spike F e fase-0 §3.4).
+//! Recovery do device (bead E2_REC; spike F e phase-0 §3.4).
 //!
 //! O [`PrismGpuPlugin`](crate::PrismGpuPlugin) instala um **wrapper** sobre o
 //! `RenderErrorHandler` do Bevy:
@@ -147,7 +147,7 @@ fn bump_generation(generation: Res<GpuDeviceGeneration>) {
     generation.0.fetch_add(1, Ordering::AcqRel);
 }
 
-/// `poll` não bloqueante por frame (regra 3 da fase-0 §3.4).
+/// `poll` não bloqueante por frame (regra 3 da phase-0 §3.4).
 fn poll_every_frame(device: Res<RenderDevice>) {
     poll_device(&device);
 }
@@ -185,7 +185,7 @@ fn creation(main_world: &World) -> RenderCreation {
     RenderCreation::Automatic(Box::new(settings))
 }
 
-/// Um erro de GPU visto pelo handler do Prism (`docs/fase-4-design.md` §4.6).
+/// Um erro de GPU visto pelo handler do Prism (`docs/phase-4-design.md` §4.6).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GpuErrorRecord {
     /// Tipo.

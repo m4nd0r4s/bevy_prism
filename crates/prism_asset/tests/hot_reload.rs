@@ -1,5 +1,5 @@
 //! Hot reload completo (prism-sjr.5) e portão de validação com rollback (prism-sjr.20),
-//! `docs/fase-4-design.md` §3.1-3.2: um teste por linha da tabela, no harness em memória
+//! `docs/phase-4-design.md` §3.1-3.2: um teste por linha da tabela, no harness em memória
 //! (prism-sjr.19), com contagem de pipelines `+N`/`+0` por prefixo de label.
 //!
 //!   cargo test -p prism_asset --test hot_reload

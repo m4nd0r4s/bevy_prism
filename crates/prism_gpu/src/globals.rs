@@ -1,4 +1,4 @@
-//! `MaterialGlobals` (`docs/fase-3-design.md` §5.1): um `Resource` do usuário publicado na GPU
+//! `MaterialGlobals` (`docs/phase-3-design.md` §5.1): um `Resource` do usuário publicado na GPU
 //! como **um** storage buffer partilhado, lido por materiais (`#[material(globals(G))]`) e
 //! kernels (`#[kernel(globals(G))]`) a partir do módulo WESL `bevy_prism::globals::<nome>`.
 //!

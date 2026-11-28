@@ -1,4 +1,4 @@
-//! `.mat.ron` tipado (prism-sjr.1) e herança com ciclos (prism-sjr.2), `docs/fase-4-design.md`
+//! `.mat.ron` tipado (prism-sjr.1) e herança com ciclos (prism-sjr.2), `docs/phase-4-design.md`
 //! §2.2-2.3.
 //!
 //! - `mat_typed_equals_code`: `Rock` de `materials/rock.mat.ron` = o mesmo `Rock` montado em

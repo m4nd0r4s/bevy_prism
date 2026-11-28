@@ -1,5 +1,5 @@
 //! Gravação das especializações dos surface materials para o pre-warm
-//! (`docs/fase-4-design.md` §3.4, prism-sjr.8).
+//! (`docs/phase-4-design.md` §3.4, prism-sjr.8).
 //!
 //! O `specialize` gerado por `#[derive(SurfaceMaterial)]` (e o do material dinâmico) chama
 //! [`record_pipeline`] depois de montar o descritor: com a gravação ligada

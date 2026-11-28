@@ -1,4 +1,4 @@
-// bevy_prism::random — biblioteca v1 (docs/fase-3-design.md §5.2). Hashes inteiros
+// bevy_prism::random — biblioteca v1 (docs/phase-3-design.md §5.2). Hashes inteiros
 // determinísticos (iguais bit a bit na CPU: prism_shader/tests/lib_random.rs) e amostragem.
 // Referências: Jarzynski & Olano, "Hash Functions for GPU Rendering" (JCGT 2020).
 

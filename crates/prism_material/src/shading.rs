@@ -1,4 +1,4 @@
-//! Modelos de shading prontos (`bevy_prism::shading::*`, `docs/fase-5-design.md` §2.4): `light()`
+//! Modelos de shading prontos (`bevy_prism::shading::*`, `docs/phase-5-design.md` §2.4): `light()`
 //! e `ambient()` do contrato `light@1` para `#[material(model = Toon | Foliage | Cloth)]`.
 //! WESL sem import do Bevy (só `bevy_prism::light_std` no `ambient()`); os termos de BRDF puros
 //! ficam em `bevy_prism::shading::brdf`.

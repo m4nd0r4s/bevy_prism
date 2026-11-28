@@ -1,3 +1,3 @@
 //! Shader graph: .pgraph compilado para WESL.
 //!
-//! Ver `docs/proposta.md` na raiz do repositório.
+//! Ver `docs/proposal.md` na raiz do repositório.

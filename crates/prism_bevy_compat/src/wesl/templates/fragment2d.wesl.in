@@ -1,6 +1,6 @@
 // GERADO pelo Prism (prism_material::material2d) a partir de
 // prism_bevy_compat/src/wesl/templates/fragment2d.wesl.in — não editar.
-// Material 2D: {{MATERIAL_NAME}} (contrato surface2d@1, docs/fase-5-design.md §4.1). Monta o
+// Material 2D: {{MATERIAL_NAME}} (contrato surface2d@1, docs/phase-5-design.md §4.1). Monta o
 // Surface2dInput, chama o `surface2d()` do usuário e aplica o alfa (bits 0–1 de
 // `params.flags` do módulo gerado {{GEN_MODULE}}: 0 opaco, 1 máscara, 2 blend), o tonemapping e o
 // sRGB como o bevy_sprite_render/mesh2d/color_material.wesl (0.20.1). Sem luz (C7).

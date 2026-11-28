@@ -1,4 +1,4 @@
-//! Valores de `debug::watch_*` (`docs/fase-4-design.md` §4.2) e o componente [`DebugWatch`].
+//! Valores de `debug::watch_*` (`docs/phase-4-design.md` §4.2) e o componente [`DebugWatch`].
 
 use std::fmt;
 

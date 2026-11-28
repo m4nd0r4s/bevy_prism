@@ -1,5 +1,5 @@
 // bevy_prism::debug_surface — a parte do debug que conhece o contrato `surface@1`: registro do
-// inspetor de pixel, modos de visualização e NaN/Inf por fragmento (docs/fase-4-design.md
+// inspetor de pixel, modos de visualização e NaN/Inf por fragmento (docs/phase-4-design.md
 // §4.3, §4.5). Usado só pelos templates de fragment do Prism (o usuário importa
 // `bevy_prism::debug`). Registrado pelo `prism_material` junto com `bevy_prism::surface`.
 

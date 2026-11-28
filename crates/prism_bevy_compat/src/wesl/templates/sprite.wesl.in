@@ -1,6 +1,6 @@
 // GERADO pelo Prism (prism_material::sprite) a partir de
 // prism_bevy_compat/src/wesl/templates/sprite.wesl.in — não editar.
-// SpriteSurface: {{MATERIAL_NAME}} (docs/fase-5-design.md §4.3). Fragment de um
+// SpriteSurface: {{MATERIAL_NAME}} (docs/phase-5-design.md §4.3). Fragment de um
 // SpriteMaterial<M> (extensão do SpriteMeshMaterial): o vertex é o do sprite do Bevy; aqui o
 // SpriteInput vai para o `sprite()` do usuário, e o tonemapping e o sRGB saem como no
 // bevy_sprite_render/sprite_mesh/sprite_material.wesl (0.20.1). Módulo gerado: {{GEN_MODULE}}.

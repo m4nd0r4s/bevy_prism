@@ -18,7 +18,7 @@ use crate::kernel::Kernel;
 use crate::plugin::PrismComputeSystems;
 use crate::render::KernelPipelines;
 
-/// Marca um job `RunOnce` para rodar de novo depois de um recover do device (`docs/proposta.md`
+/// Marca um job `RunOnce` para rodar de novo depois de um recover do device (`docs/proposal.md`
 /// §6.4: `rerun_on_recovery`).
 ///
 /// Quando chega um `GpuStateLost`, todo job com este componente que já rodou (está `Paused` sem
@@ -88,7 +88,7 @@ fn apply_compute_disabled(
     }
 }
 
-/// Job em **quarentena** (`docs/fase-4-design.md` §4.6): um erro de validação da GPU foi
+/// Job em **quarentena** (`docs/phase-4-design.md` §4.6): um erro de validação da GPU foi
 /// atribuído ao pipeline dele (`prism_kernel_<nome>`) com a [`GpuErrorQuarantine`] ligada. O job
 /// fica `Paused` com `JobStatus::Error("quarentena: ..")` até alguém tirar este componente e o
 /// `Paused` (o inspector faz isso no "Resume").

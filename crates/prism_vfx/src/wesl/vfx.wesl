@@ -1,4 +1,4 @@
-// bevy_prism::vfx — contrato dos módulos de efeito do prism_vfx (docs/fase-5-design.md §5.2).
+// bevy_prism::vfx — contrato dos módulos de efeito do prism_vfx (docs/phase-5-design.md §5.2).
 // Registrado pelo PrismVfxPlugin. Um módulo de efeito (o `shader` do `#[vfx(..)]`) define:
 //
 //   fn spawn(in: SpawnInput) -> Particle            // uma partícula nova (parte de in.particle)

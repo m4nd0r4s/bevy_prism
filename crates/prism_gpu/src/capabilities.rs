@@ -1,4 +1,4 @@
-//! Capacidades da GPU (bead E2_CAP, `docs/proposta.md` §6.4) e política para plataformas sem
+//! Capacidades da GPU (bead E2_CAP, `docs/proposal.md` §6.4) e política para plataformas sem
 //! compute ([`ComputeFallback`]).
 //!
 //! [`GpuCapabilities`] é um recurso do **main world**, calculado a partir do `RenderDevice`

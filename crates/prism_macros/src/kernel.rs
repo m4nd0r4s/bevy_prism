@@ -1,4 +1,4 @@
-//! `#[derive(Kernel)]` (fase-1-design §5, proposta §7.2).
+//! `#[derive(Kernel)]` (phase-1-design §5, proposta §7.2).
 //!
 //! O derive só traduz as anotações em dados: a lista de bindings (`KernelBinding`), os recursos
 //! de cada instância (`KernelResource`), os `shader_defs` dos `#[variant]` e as constantes
@@ -565,7 +565,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
 
     // `globals(G, ..)`: storage só leitura no `@group(0)`, depois dos campos; o módulo
     // `bevy_prism::globals::<nome>` declara a variável com os defs `PRISM_GLOBALS_GROUP` e
-    // `PRISM_GLOBAL_<NOME>` (docs/fase-3-design.md §5.1).
+    // `PRISM_GLOBAL_<NOME>` (docs/phase-3-design.md §5.1).
     for gty in &args.globals {
         let rust_ty = quote!(#gty).to_string().replace(' ', "");
         let loc =

@@ -1,14 +1,14 @@
 # Fase 1 — Desenho de implementação (Compute MVP)
 
 > Contrato entre as crates da Fase 1. A implementação deve seguir estas APIs públicas. Mudanças são permitidas desde que fiquem registradas aqui.
-> Base: Bevy **0.20.1**. Referências: `docs/proposta.md` §5–§7 e §17, `docs/fase-0.md` (resultados dos spikes) e o código de `spikes/`.
+> Base: Bevy **0.20.1**. Referências: `docs/proposal.md` §5–§7 e §17, `docs/phase-0.md` (resultados dos spikes) e o código de `spikes/`.
 
 ## 0. Regras gerais
 
 - **Crates da Fase 1:** `prism_bevy_compat`, `prism_macros` (nova, proc-macro), `prism_shader`, `prism_gpu`, `prism_compute`, `bevy_prism` (umbrella + exemplos).
 - **Acesso ao Bevy:** só a `prism_bevy_compat` importa módulos internos ou instáveis (`bevy::render::*` de baixo nível, `bevy::core_pipeline::schedule`, `bevy::shader::ShaderResolver`, `gpu_readback`, `RenderErrorHandler`). As outras crates usam a API pública estável (`prelude`, `App`, `Assets`, `Handle`, `Image`, `Shader`, `ShaderRef`) e o que a compat reexporta. A regra é verificada por `crates/prism_bevy_compat/tests/boundary.rs`, que procura, nas outras crates, `use bevy::render::render_resource` etc. fora de uma allowlist.
-- **Recovery desde o dia 1 (fase-0 §3.4):** handles de GPU só são criados em `RenderStartup` ou por frame, e os pipelines especializados usam `init_gpu_resource`.
-- **Ordenação:** sistemas de render gerados recebem sempre arestas **fortes** (fase-0 §3.2).
+- **Recovery desde o dia 1 (phase-0 §3.4):** handles de GPU só são criados em `RenderStartup` ou por frame, e os pipelines especializados usam `init_gpu_resource`.
+- **Ordenação:** sistemas de render gerados recebem sempre arestas **fortes** (phase-0 §3.2).
 - **Disco:** builds com `CARGO_INCREMENTAL=0` quando houver pressão de espaço. Nunca `cargo clean` nem `--release` sem necessidade.
 - **Testes de GPU:** sem adapter disponível, imprimem `SKIP` e passam. Testes pesados ficam em `tests/` ou nos exemplos, com saída `PASS`/`FAIL`.
 - **Qualidade:** `scripts/check.sh` verde (fmt, clippy `-D warnings`, test, doc `-D warnings`).
@@ -70,8 +70,8 @@ impl Display for ShaderDiagnostic  // formato rustc
 - **`ShaderDiagnostic`:** além dos campos do contrato, `code` (`prism::binding`, `prism::missing_import`), `snippet` e `label` (para o trecho estilo rustc). O enum de gravidade chama-se `ShaderSeverity` (o prelude do Bevy já exporta `Severity`).
 - **Validação Rust↔shader:** `validate_binding(&ExpectedBinding, &BindingInfo)` (por referência) e `ShaderReflection::require_binding(name)`, que dá erro com "você quis dizer" (distância de edição) ou **aviso** se o binding foi removido pelo strip.
 - **Import faltante:** `ShaderWatch` (recurso) + `ShaderWatchAppExt::watch_shader`. Só shaders registrados são observados (o `prism_compute` registra os dos kernels); observar todos os shaders do Bevy geraria ruído, porque muitos só compõem com os defs do pipeline. A recomposição só acontece com `AssetEvent<Shader>` ou ao registrar; o `ModuleNotFound` vira `ShaderError` após `missing_import_grace_frames` (padrão 60) frames seguidos; os outros erros saem na hora, uma vez por diagnóstico distinto. O `ShaderWatch` também guarda a reflection por `(shader, defs)`, que o compute pode usar.
-- **Espelho:** o `PrismShaderPlugin` aplica `PrismShaderSettings::mirror_dir` ao `GeneratedModules` no `build` e quando o recurso muda (reescreve os módulos já registrados: `GeneratedModules::sync_mirror`). O stub de `constants` ainda não é gerado (ver `docs/guia/editor-wgsl-analyzer.md`).
-- **Bead WGSLA:** wgsl-analyzer não instalado; setup documentado em `docs/guia/editor-wgsl-analyzer.md`, bead continua aberto.
+- **Espelho:** o `PrismShaderPlugin` aplica `PrismShaderSettings::mirror_dir` ao `GeneratedModules` no `build` e quando o recurso muda (reescreve os módulos já registrados: `GeneratedModules::sync_mirror`). O stub de `constants` ainda não é gerado (ver `docs/guide/editor-wgsl-analyzer.md`).
+- **Bead WGSLA:** wgsl-analyzer não instalado; setup documentado em `docs/guide/editor-wgsl-analyzer.md`, bead continua aberto.
 
 ## 4. `prism_gpu`
 
@@ -101,7 +101,7 @@ impl GpuAssets {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Deref)] pub struct GpuTexture(pub Handle<Image>);
 
-// Readback (sobre o Readback do Bevy; fase-0 §3.4)
+// Readback (sobre o Readback do Bevy; phase-0 §3.4)
 pub trait GpuReadbackCommandsExt { fn readback<T: GpuType>(&mut self, b: &GpuBuffer<T>) -> ReadbackBuilder<'_, T>; }
 impl ReadbackBuilder { pub fn once(self) -> EntityCommands; pub fn every_frame(self) -> EntityCommands; }
 #[derive(EntityEvent)] pub struct GpuRead<T: GpuType> { pub entity: Entity, data: Vec<u8>, pub frame_age: u32 } // .data() -> &[T]
@@ -110,7 +110,7 @@ pub struct PrismGpuPlugin;
 ```
 
 - **Bead GTENC:** o `GpuType` gera também `encase::ShaderType`, `ShaderSize` e `WriteInto` por cópia de bytes, para poder ser usado em `#[uniform]` do `AsBindGroup`. Teste: bytes idênticos.
-- **`keep_cpu_copy`:** padrão `true` quando há dados iniciais, o que dá `RenderAssetUsages::default()`; sem cópia, `RENDER_WORLD` (fase-0 §3.4).
+- **`keep_cpu_copy`:** padrão `true` quando há dados iniciais, o que dá `RenderAssetUsages::default()`; sem cópia, `RENDER_WORLD` (phase-0 §3.4).
 
 **Desvios (implementação do passo 2):**
 - `GpuLayout: bytemuck::Pod + 'static` (o `Pod` garante a soundness do `Pod` gerado) e tem consts/métodos `#[doc(hidden)]` usados pelo derive (`WGSL_SIZE`, `KIND`, `UNIFORM_OK`, `ARRAY_STRIDE`, `collect_structs`). O cálculo em `const` fica no módulo público `prism_gpu::layout`.
@@ -144,7 +144,7 @@ impl Dispatch { pub fn threads(n: u32) -> Self; pub fn threads_3d(v: UVec3); pub
 #[derive(Component, Clone, Copy, Default, PartialEq, Eq, Hash)] pub enum GpuStage { #[default] FrameStart, BeforePrepass, AfterPrepass, AfterMainPass, PostProcess, FrameEnd }
 #[derive(Component, Clone, Copy, Default)] pub enum PipelinePolicy { #[default] SkipUntilReady, BlockOnFirstUse /* , Fallback: Fase 2 */ }
 #[derive(Component, Clone, Debug, Default)] pub enum JobStatus { #[default] Pending, Ready, Error(String) }   // sincronizado do render world
-pub struct PrismComputePlugin;  // executores por estágio (tabela da fase-0 §3.2), arestas fortes, ordem de submissão dentro do estágio
+pub struct PrismComputePlugin;  // executores por estágio (tabela da phase-0 §3.2), arestas fortes, ordem de submissão dentro do estágio
 ```
 
 - **Estágios PerView:** `BeforePrepass`, `AfterPrepass`, `AfterMainPass` e `PostProcess` executam uma vez por câmera 3D. Na Fase 1, o kernel não recebe bindings da view (isso é a Fase 2, `Scope::PerView`); só a execução por câmera é garantida.

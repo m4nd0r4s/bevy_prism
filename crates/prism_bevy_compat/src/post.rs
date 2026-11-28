@@ -1,4 +1,4 @@
-//! Executor de pós-processamento do Prism (`docs/fase-5-design.md` §3.3, prism-0cz.4).
+//! Executor de pós-processamento do Prism (`docs/phase-5-design.md` §3.3, prism-0cz.4).
 //!
 //! O `FullscreenMaterial` do Bevy 0.20.1 tem layout fixo (tela + sampler + o componente; achado
 //! C3) e não lê o prepass. Este módulo tem um executor próprio, no padrão do motion blur do Bevy
@@ -618,7 +618,7 @@ fn prepare_post<T: PostEffect>(
         if let Some((reason, text)) = skip {
             if warned.0.insert((who, d.name, reason)) {
                 warn!(
-                    "pós-processamento `{}` pulado na câmera {who}: {text} (docs/fase-5-design.md \
+                    "pós-processamento `{}` pulado na câmera {who}: {text} (docs/phase-5-design.md \
                      §3.2; o frame segue sem o efeito)",
                     d.name
                 );

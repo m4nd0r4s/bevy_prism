@@ -2,9 +2,9 @@
 
 O `prism_vfx` empacota o pipeline de partículas que o exemplo `particles` da Fase 2 montava à mão: nascimento, simulação, colisão com a cena, compactação, ordenação e desenho instanciado, tudo na GPU. Você escreve um **módulo de efeito** em WESL com `spawn()` e `update()` e spawna um `ParticleEffect`. Os exemplos são o [`vfx.rs`](../../crates/bevy_prism/examples/vfx.rs) (fogos com sub-emissor e faíscas que quicam) e o [`particles.rs`](../../crates/bevy_prism/examples/particles.rs) (1M de partículas, 166 linhas).
 
-![vfx](../img/fase-5/vfx.png)
+![vfx](../img/phase-5/vfx.png)
 
-> Base: Bevy **0.20.1** e Prism 0.5.0 (Fase 5). A feature `vfx` do `bevy_prism` é padrão, e o `PrismPlugins` já inclui o `PrismVfxPlugin`. Desenho e desvios em [`docs/fase-5-design.md`](../fase-5-design.md) §5 e "Desvios (Leva 5)". O `prism_vfx` só usa a API pública do Prism (compute, `prism_std`, instâncias, surface materials): é também um exemplo grande de como juntar as peças do [compute avançado](compute-avancado.md).
+> Base: Bevy **0.20.1** e Prism 0.5.0 (Fase 5). A feature `vfx` do `bevy_prism` é padrão, e o `PrismPlugins` já inclui o `PrismVfxPlugin`. Desenho e desvios em [`docs/phase-5-design.md`](../phase-5-design.md) §5 e "Desvios (Leva 5)". O `prism_vfx` só usa a API pública do Prism (compute, `prism_std`, instâncias, surface materials): é também um exemplo grande de como juntar as peças do [compute avançado](advanced-compute.md).
 
 ## 1. Um efeito
 
@@ -87,7 +87,7 @@ fn spawn(in: SpawnInput) -> Particle {
 
 ## 3. Colisão com a cena
 
-Com `collide = Depth`, um kernel por câmera (`#[view]` com a depth e a normal do prepass, a mesma técnica do [compute avançado](compute-avancado.md) §5, com as contas do `bevy_prism::scene::math`) faz a partícula quicar no que a câmera vê. A câmera precisa de `DepthPrepass`, `NormalPrepass` e `Msaa::Off`. A resposta é do efeito, `VfxCollision`:
+Com `collide = Depth`, um kernel por câmera (`#[view]` com a depth e a normal do prepass, a mesma técnica do [compute avançado](advanced-compute.md) §5, com as contas do `bevy_prism::scene::math`) faz a partícula quicar no que a câmera vê. A câmera precisa de `DepthPrepass`, `NormalPrepass` e `Msaa::Off`. A resposta é do efeito, `VfxCollision`:
 
 | Campo | |
 |---|---|

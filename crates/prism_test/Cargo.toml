@@ -10,7 +10,7 @@ publish = false
 # Liga `ScheduleBuildSettings::shuffle_seed` (feature `debug` do Bevy, que liga a do `bevy_ecs`).
 # ⚠️ Recompila o `bevy_ecs` e tudo o que depende dele (o Bevy inteiro) num conjunto separado de
 # artefatos. (Uma dependência direta `bevy_ecs` quebraria os derives do Bevy nesta crate.) Ver
-# `docs/fase-2-design.md`, "Leva 1 — Robustez". Uso: `cargo test -p <crate> --features prism_test/shuffle`.
+# `docs/phase-2-design.md`, "Leva 1 — Robustez". Uso: `cargo test -p <crate> --features prism_test/shuffle`.
 shuffle = ["bevy/debug"]
 # Preview 2D (`preview2d`: `Camera2d`, sprites, `Mesh2d`; Fase 5 §6.1). Liga o `bevy_sprite` e o
 # `bevy_sprite_render` do Bevy: ⚠️ recompila o `bevy_internal` (outra árvore de artefatos).

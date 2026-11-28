@@ -1,4 +1,4 @@
-//! BRDFs dos modelos prontos (prism-0cz.2, `docs/fase-5-design.md` §2.4/§6.2): o `light()` de
+//! BRDFs dos modelos prontos (prism-0cz.2, `docs/phase-5-design.md` §2.4/§6.2): o `light()` de
 //! `bevy_prism::shading::{toon, foliage, cloth}` avaliado num kernel (`shaders/shading_brdf.wesl`)
 //! em 64 direções sorteadas, contra a mesma conta na CPU: erro ≤ 1e-4 × max(1, |ref|). Duas
 //! superfícies: uma com `Surface.custom = 0` (os padrões) e uma com parâmetros explícitos.

@@ -1,6 +1,6 @@
 //! Recursos de GPU do Prism: [`GpuType`], [`GpuBuffer<T>`] (sobre o `ShaderBuffer` do Bevy),
 //! [`GpuTexture`], o `SystemParam` [`GpuAssets`] e o readback tipado ([`GpuRead<T>`],
-//! [`CpuMirror<T>`]). Ver `docs/fase-1-design.md` §4.
+//! [`CpuMirror<T>`]). Ver `docs/phase-1-design.md` §4.
 //!
 //! # `GpuType`
 //!

@@ -1,6 +1,6 @@
 # Prism: materiais e compute shaders de primeira classe no Bevy
 
-> **Status:** proposta v0.3 · 2026-11-24 · **Fase 0 concluída** (GO) — resultados em [`docs/fase-0.md`](fase-0.md), decisões em [`docs/decisoes.md`](decisoes.md)
+> **Status:** proposta v0.3 · 2026-11-24 · **Fase 0 concluída** (GO) — resultados em [`docs/phase-0.md`](phase-0.md), decisões em [`docs/decisions.md`](decisions.md)
 > **Nome:** provisório (`bevy_prism`)
 > **Base:** **Bevy 0.20** (lançado em 2026-10-08), conferido nas notas de lançamento e nos guias de migração 0.17→0.18, 0.18→0.19 e 0.19→0.20 (fontes na §23).
 > Os itens **⚠️ verificar** foram resolvidos na Fase 0 (spikes contra o código real da 0.20.1); os que restam estão registrados como beads.
@@ -903,7 +903,7 @@ Os tamanhos são relativos (S < M < L < XL). Cada fase tem uma **demo de aceita�
 
 ## 22. Próximos passos sugeridos
 
-1. ~~Fechar as decisões e fazer os spikes da Fase 0~~ ✅ (ver `docs/fase-0.md` e `docs/decisoes.md`).
+1. ~~Fechar as decisões e fazer os spikes da Fase 0~~ ✅ (ver `docs/phase-0.md` e `docs/decisions.md`).
 2. Começar a Fase 1 (`bd ready`) com a demo de boids como meta.
 
 ---

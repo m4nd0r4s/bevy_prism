@@ -1,4 +1,4 @@
-//! Overlay do `bevy_dev_tools` no ciclo de modos (prism-sjr.31, `docs/fase-4-design.md` §4.5):
+//! Overlay do `bevy_dev_tools` no ciclo de modos (prism-sjr.31, `docs/phase-4-design.md` §4.5):
 //! depois do último modo do Prism (`NanInf`), o `F5` passa pelos modos do overlay que a câmera
 //! suporta e volta ao `Lit`; golden do `Depth`.
 //!

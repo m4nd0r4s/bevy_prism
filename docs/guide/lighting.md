@@ -1,12 +1,12 @@
 # Iluminação própria: `light()`, `ambient()` e os modelos prontos
 
-Este guia continua o de [surface materials](materiais.md). Com `model = Custom`, o seu módulo WESL escreve, além do `surface()`, a resposta a **cada luz** (`light()`) e ao **indireto** (`ambient()`). O Prism gera o loop de luz (direcionais, pontuais, spots, rect lights, sombras, clusters, env map) e chama as suas funções. Os modelos prontos `Toon`, `Foliage` e `Cloth` são a mesma coisa com o `light()` já escrito. Os exemplos são o [`shading_models.rs`](../../crates/bevy_prism/examples/shading_models.rs) (os cinco modelos com o mesmo `surface()`) e a demo [`toon_scene.rs`](../../crates/bevy_prism/examples/toon_scene.rs).
+Este guia continua o de [surface materials](materials.md). Com `model = Custom`, o seu módulo WESL escreve, além do `surface()`, a resposta a **cada luz** (`light()`) e ao **indireto** (`ambient()`). O Prism gera o loop de luz (direcionais, pontuais, spots, rect lights, sombras, clusters, env map) e chama as suas funções. Os modelos prontos `Toon`, `Foliage` e `Cloth` são a mesma coisa com o `light()` já escrito. Os exemplos são o [`shading_models.rs`](../../crates/bevy_prism/examples/shading_models.rs) (os cinco modelos com o mesmo `surface()`) e a demo [`toon_scene.rs`](../../crates/bevy_prism/examples/toon_scene.rs).
 
 | `shading_models`: Lit, Custom, Toon, Foliage, Cloth | `toon_scene`: Toon + `Outline` + vinheta |
 |---|---|
-| ![shading_models](../img/fase-5/shading_models.png) | ![toon_scene](../img/fase-5/toon_scene.png) |
+| ![shading_models](../img/phase-5/shading_models.png) | ![toon_scene](../img/phase-5/toon_scene.png) |
 
-> Base: Bevy **0.20.1** e Prism 0.5.0 (Fase 5). O contrato `bevy_prism::light@1` está em [`docs/surface-contract.md`](../surface-contract.md) §7; os desvios e os números, em [`docs/fase-5-design.md`](../fase-5-design.md) ("Desvios (Leva 2)").
+> Base: Bevy **0.20.1** e Prism 0.5.0 (Fase 5). O contrato `bevy_prism::light@1` está em [`docs/surface-contract.md`](../surface-contract.md) §7; os desvios e os números, em [`docs/phase-5-design.md`](../phase-5-design.md) ("Desvios (Leva 2)").
 
 ## 1. Um modelo `Custom`
 

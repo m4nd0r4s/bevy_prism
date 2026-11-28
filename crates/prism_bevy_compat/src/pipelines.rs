@@ -1,4 +1,4 @@
-//! Contador de pipelines e estados do `PipelineCache` (`docs/fase-4-design.md` §6.2, B3).
+//! Contador de pipelines e estados do `PipelineCache` (`docs/phase-4-design.md` §6.2, B3).
 //!
 //! [`snapshot`] lê `PipelineCache::pipelines()` do render world e devolve `(label, estado)` de
 //! cada pipeline; os testes de hot reload e de herança afirmam `+N`/`+0` por prefixo de label

@@ -1,4 +1,4 @@
-//! Pre-warm de pipelines e `prism_pipelines.ron` (prism-sjr.8, `docs/fase-4-design.md` §3.4).
+//! Pre-warm de pipelines e `prism_pipelines.ron` (prism-sjr.8, `docs/phase-4-design.md` §3.4).
 //!
 //! `prewarm_no_hitch`: 3 materiais × 2 variantes. (1) Controle, sem registro: spawnar os 6
 //! depois de 60 frames cria pipelines e o frame da primeira aparição passa de 1,5× a mediana dos

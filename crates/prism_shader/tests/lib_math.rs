@@ -1,5 +1,5 @@
 //! `bevy_prism::math` na GPU (kernel `assets/shaders/lib_math.wesl`) contra uma referência na
-//! CPU: erro absoluto ≤ 1e-5 (`docs/fase-3-design.md` §6.3).
+//! CPU: erro absoluto ≤ 1e-5 (`docs/phase-3-design.md` §6.3).
 //!
 //!   cargo test -p prism_shader --test lib_math
 

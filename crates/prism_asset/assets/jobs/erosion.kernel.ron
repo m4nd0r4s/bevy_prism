@@ -1,4 +1,4 @@
-// Preset do teste tests/kernel_preset.rs (docs/fase-4-design.md §2.6).
+// Preset do teste tests/kernel_preset.rs (docs/phase-4-design.md §2.6).
 (
     kernel: "shaders/erosion.wesl#erode",
     set: ( rate: 0.3, iterations: U32(50), rain: (0.01, 0.0) ),

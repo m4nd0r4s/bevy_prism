@@ -2,9 +2,9 @@
 
 Este guia monta, passo a passo, o exemplo [`boids.rs`](../../crates/bevy_prism/examples/boids.rs): 100 mil boids simulados na GPU, desenhados numa textura exibida num `Sprite` e com uma contagem lida de volta na CPU. No fim há uma seção sobre como os erros aparecem e outra de troubleshooting.
 
-![boids](../img/fase-1/boids.jpg)
+![boids](../img/phase-1/boids.jpg)
 
-> Base: Bevy **0.20.1** e Prism 0.1.0 (Fase 1, compute MVP). A API ainda pode mudar até a 1.0. As mudanças ficam registradas em `docs/fase-1-design.md` e no `CHANGELOG.md`.
+> Base: Bevy **0.20.1** e Prism 0.1.0 (Fase 1, compute MVP). A API ainda pode mudar até a 1.0. As mudanças ficam registradas em `docs/phase-1-design.md` e no `CHANGELOG.md`.
 
 ## 1. `Cargo.toml`
 
@@ -193,7 +193,7 @@ fn setup(mut commands: Commands, mut gpu: GpuAssets) {
 - **`GpuAssets`** (`SystemParam`) cria os recursos: `buffer(vec)` (com cópia na CPU), `buffer_uninit::<T>(n)` (só na GPU, zerado), `counter()` (um `u32` zerado, para atômicos), `storage_texture_2d/3d` (zerada, `STORAGE_BINDING | TEXTURE_BINDING`, pode ir num `Sprite`/material), `resize`, `write_range`, `read`.
 - **`Dispatch`**: `per_element(&buf)` (uma thread por elemento; acompanha um `resize`), `per_pixel(&img)` (uma por pixel), `threads(n)`/`threads_3d(v)` ou `workgroups(v)`. Os workgroups saem do `@workgroup_size` refletido.
 - **Quando roda**: sem nada, todo frame (igual a `RunEvery::Frame`). `RunOnce` roda uma vez, assim que o pipeline está pronto, e depois vira `Paused`. Para rodar de novo: `remove::<Paused>().insert(RunOnce)`. `Paused` suspende o job.
-- **Onde no frame**: `GpuStage::FrameStart` (padrão, antes das câmeras), `BeforePrepass`, `AfterPrepass`, `AfterMainPass` e `PostProcess` (dentro do frame de cada câmera), ou `FrameEnd`. Um job sem `#[view]` roda **uma vez por frame** em qualquer estágio, por mais câmeras e luzes que haja: nos estágios por câmera, na primeira câmera (no `BeforePrepass`, na primeira view do frame, que pode ser a sombra de uma luz pontual/spot, para alimentá-la também). Um job com `#[view]` roda uma vez por câmera (ver [compute avançado](compute-avancado.md#5-kernels-por-câmera-view)). Dentro de um estágio, a ordem é `JobOrder(i32)` e, em caso de empate, a ordem de spawn.
+- **Onde no frame**: `GpuStage::FrameStart` (padrão, antes das câmeras), `BeforePrepass`, `AfterPrepass`, `AfterMainPass` e `PostProcess` (dentro do frame de cada câmera), ou `FrameEnd`. Um job sem `#[view]` roda **uma vez por frame** em qualquer estágio, por mais câmeras e luzes que haja: nos estágios por câmera, na primeira câmera (no `BeforePrepass`, na primeira view do frame, que pode ser a sombra de uma luz pontual/spot, para alimentá-la também). Um job com `#[view]` roda uma vez por câmera (ver [compute avançado](advanced-compute.md#5-kernels-por-câmera-view)). Dentro de um estágio, a ordem é `JobOrder(i32)` e, em caso de empate, a ordem de spawn.
 - **Estado**: `JobStatus` (`Pending`, `Ready` ou `Error(msg)`), sincronizado do render world. `PipelinePolicy::BlockOnFirstUse` espera a compilação do pipeline no primeiro uso, em vez de pular frames.
 - Para atualizar um uniform, mude o componente:
 
@@ -301,4 +301,4 @@ PASS: 53127 de 100000 boids na metade esquerda (1ª leitura: 50343)
 
 - O exemplo [`game_of_life.rs`](../../crates/bevy_prism/examples/game_of_life.rs) faz ping-pong entre duas `GpuTexture`s com dois jobs por frame.
 - A referência completa da API está no rustdoc: `cargo doc -p bevy_prism --open`.
-- O desenho e os desvios da Fase 1 estão em [`docs/fase-1-design.md`](../fase-1-design.md).
+- O desenho e os desvios da Fase 1 estão em [`docs/phase-1-design.md`](../phase-1-design.md).

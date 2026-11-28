@@ -1,5 +1,5 @@
 //! O buffer de debug (um por app) e os sistemas que o escrevem e leem (só com a feature
-//! `debug`; `docs/fase-4-design.md` §4.2).
+//! `debug`; `docs/phase-4-design.md` §4.2).
 //!
 //! - `PostUpdate`: a CPU reescreve o buffer inteiro (cabeçalho com a seleção, atômicos zerados,
 //!   `nan_first = 0xffff_ffff`) enquanto algo de debug está ligado. O `ShaderBuffer` tem

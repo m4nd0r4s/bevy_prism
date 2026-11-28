@@ -1,5 +1,5 @@
 //! [`GpuResourceNames`]: recursos de GPU registrados por nome, para ligar jobs descritos em
-//! arquivo (`.kernel.ron`, `docs/fase-4-design.md` §2.6) aos buffers e imagens criados em código.
+//! arquivo (`.kernel.ron`, `docs/phase-4-design.md` §2.6) aos buffers e imagens criados em código.
 //!
 //! ```no_run
 //! use bevy::prelude::*;

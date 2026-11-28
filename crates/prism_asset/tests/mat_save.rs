@@ -1,4 +1,4 @@
-//! Save-back do `.mat.ron` (prism-sjr.6, `docs/fase-4-design.md` §2.5 a–e), na fonte de assets
+//! Save-back do `.mat.ron` (prism-sjr.6, `docs/phase-4-design.md` §2.5 a–e), na fonte de assets
 //! em memória do harness de hot reload (o `MatStore` do teste grava na mesma `Dir`).
 //!
 //! (a) salvar sem edição = bytes idênticos; (b) editar um valor muda exatamente uma linha;

@@ -1,4 +1,4 @@
-//! GPGPU sem janela (bead E2_HDL, `docs/proposta.md` §7.8): [`PrismHeadlessPlugin`].
+//! GPGPU sem janela (bead E2_HDL, `docs/proposal.md` §7.8): [`PrismHeadlessPlugin`].
 
 use bevy::asset::AssetPlugin;
 use bevy::camera::CameraPlugin;

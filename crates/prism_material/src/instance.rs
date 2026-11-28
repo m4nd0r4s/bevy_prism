@@ -1,5 +1,5 @@
 //! `#[instance]`: parâmetros por entidade sem quebrar o batching (prism-aov.13,
-//! `docs/fase-3-design.md` §4.4).
+//! `docs/phase-3-design.md` §4.4).
 //!
 //! Para um material `Rock` com `#[instance] wetness: f32`, o derive gera o componente
 //! `RockInstance { pub wetness: f32 }` que implementa o trait `GpuComponentArrayBuffer` do Bevy

@@ -1,4 +1,4 @@
-//! Modelos prontos (prism-0cz.2, `docs/fase-5-design.md` §2.4): um golden por modelo (`Toon`,
+//! Modelos prontos (prism-0cz.2, `docs/phase-5-design.md` §2.4): um golden por modelo (`Toon`,
 //! `Foliage`, `Cloth`) na `SpheresRow` (direcional + pontual com sombra), com as cores do
 //! `row_materials` e `Surface.custom = 0` (os padrões), mais o `Toon` com um `SpotLight` com
 //! sombra (aceite da prism-0cz.1). Cada golden é exato na reexecução e difere do

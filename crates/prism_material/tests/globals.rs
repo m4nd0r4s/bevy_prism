@@ -1,4 +1,4 @@
-//! `#[derive(MaterialGlobals)]` (prism-aov.14, `docs/fase-3-design.md` §5.1): o mesmo recurso
+//! `#[derive(MaterialGlobals)]` (prism-aov.14, `docs/phase-3-design.md` §5.1): o mesmo recurso
 //! `Weather` lido por um kernel (`#[kernel(globals(Weather))]`) e atualizado quando o recurso
 //! muda. O lado do material está em `tests/surface_derive.rs` (`globals_reach_material`).
 //!

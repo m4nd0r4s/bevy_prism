@@ -248,7 +248,7 @@ struct Stream {
 }
 
 /// Ring de staging por pedido. `init_gpu_resource` (via `Default`): recriado (vazio) no `RenderStartup` depois
-/// de um recover, então nenhum staging do device antigo é reutilizado (regra 1 da fase-0 §3.4).
+/// de um recover, então nenhum staging do device antigo é reutilizado (regra 1 da phase-0 §3.4).
 #[derive(Resource, Default)]
 struct ReadbackRing {
     streams: HashMap<Entity, Stream>,
@@ -293,7 +293,7 @@ fn deliver_readbacks(
             let sink = world.get::<PrismReadback>(entity).map(|r| r.sink);
             // Se o device foi perdido entre o callback e aqui, `get_mapped_range` devolve erro
             // (ou, no pior caso, entra em pânico: contido). O staging é então descartado
-            // (fase-0 §3.4, regra 5).
+            // (phase-0 §3.4, regra 5).
             let ok = catch_unwind(AssertUnwindSafe(|| {
                 let mapped = match slot.buffer.slice(..).get_mapped_range() {
                     Ok(view) => {

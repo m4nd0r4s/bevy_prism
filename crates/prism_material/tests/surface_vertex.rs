@@ -1,5 +1,5 @@
 //! Hook `vertex()` **não identidade** e `Varyings` (prism-aov.11), contra o deslocamento feito
-//! na CPU (`docs/fase-3-design.md` §6.3: `vertex()` vs CPU).
+//! na CPU (`docs/phase-3-design.md` §6.3: `vertex()` vs CPU).
 //!
 //! - `WaveMat` (`materials/wave.wesl`): desloca cada vértice ao longo da normal local
 //!   (`amp · sin(freq · y)`). A referência é um `StandardMaterial` numa cópia da esfera com as

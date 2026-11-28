@@ -1,4 +1,4 @@
-//! Inspetor de thread no boids (prism-sjr.11, `docs/fase-4-design.md` §4.4) e `debug::watch_*`
+//! Inspetor de thread no boids (prism-sjr.11, `docs/phase-4-design.md` §4.4) e `debug::watch_*`
 //! num kernel (prism-sjr.9). O kernel e o shader são os do exemplo `boids`
 //! (`assets/shaders/boids.wesl`), com 1024 boids. Exige a feature `debug`:
 //!

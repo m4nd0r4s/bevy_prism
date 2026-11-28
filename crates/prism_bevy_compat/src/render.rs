@@ -1,4 +1,4 @@
-//! Tipos de baixo nível do render do Bevy usados pelo Prism (ver `docs/fase-1-design.md` §1).
+//! Tipos de baixo nível do render do Bevy usados pelo Prism (ver `docs/phase-1-design.md` §1).
 //!
 //! As outras crates importam daqui em vez de `bevy::render::{render_resource, renderer, ..}`.
 //! A regra é verificada por `tests/boundary.rs`.

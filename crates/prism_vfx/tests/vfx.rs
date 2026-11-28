@@ -1,4 +1,4 @@
-//! Critérios do `prism_vfx` (`docs/fase-5-design.md` §5.3): contagem por taxa, burst que morre,
+//! Critérios do `prism_vfx` (`docs/phase-5-design.md` §5.3): contagem por taxa, burst que morre,
 //! sub-emissor, ordem e colisão com a depth.
 
 use std::time::Duration;

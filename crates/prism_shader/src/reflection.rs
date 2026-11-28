@@ -1,5 +1,5 @@
 //! Reflection do módulo **composto** (WESL → WGSL → naga) e mapeamento de erros para o `.wesl`
-//! original (spike H, `docs/fase-1-design.md` §3).
+//! original (spike H, `docs/phase-1-design.md` §3).
 
 use std::ops::Range;
 

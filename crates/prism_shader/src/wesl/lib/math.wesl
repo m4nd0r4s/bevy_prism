@@ -1,4 +1,4 @@
-// bevy_prism::math — biblioteca v1 (docs/fase-3-design.md §5.2). Sem dependências do Bevy:
+// bevy_prism::math — biblioteca v1 (docs/phase-3-design.md §5.2). Sem dependências do Bevy:
 // kernels e materiais importam igual. Tudo f32; ângulos em radianos.
 
 const PI: f32 = 3.14159265358979323846;

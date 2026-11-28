@@ -1,4 +1,4 @@
-//! Edição de um `.mat.ron` preservando formatação (`docs/fase-4-design.md` §2.5, spike S1).
+//! Edição de um `.mat.ron` preservando formatação (`docs/phase-4-design.md` §2.5, spike S1).
 //!
 //! [`MatDocEdit::set`] troca **só** o trecho do valor (o `RawValue::trim()` do spike S1). Se a
 //! chave não existe, insere `nome: valor,` numa linha nova depois do último campo da seção, com a

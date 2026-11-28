@@ -1,4 +1,4 @@
-//! `SurfaceMaterial2d` (feature `2d`, `docs/fase-5-design.md` §4.1–4.2): um material de
+//! `SurfaceMaterial2d` (feature `2d`, `docs/phase-5-design.md` §4.1–4.2): um material de
 //! `Mesh2d` escrito como `surface2d()` (contrato `bevy_prism::surface2d@1`). O derive gera
 //! `impl Material2d` direto (achado C7), como o 3D gera `impl Material`.
 //!

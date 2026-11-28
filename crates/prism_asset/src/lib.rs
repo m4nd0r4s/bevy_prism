@@ -1,4 +1,4 @@
-//! Materiais como dados (Fase 4, `docs/fase-4-design.md` §2): `.mat.ron` tipado com herança,
+//! Materiais como dados (Fase 4, `docs/phase-4-design.md` §2): `.mat.ron` tipado com herança,
 //! `DynamicSurfaceMaterial` e save-back preservando formatação.
 //!
 //! - [`value`]: gramática dos valores e conversão para [`value::MatValue`].

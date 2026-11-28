@@ -1,4 +1,4 @@
-//! Coleta dos erros (`docs/fase-4-design.md` §4.6): `ShaderError` do Prism, pipelines em `Err`,
+//! Coleta dos erros (`docs/phase-4-design.md` §4.6): `ShaderError` do Prism, pipelines em `Err`,
 //! erros de GPU do handler (`GpuErrorLog`) e `JobStatus::Error`. Roda sempre (mesmo com o
 //! inspector fechado): o overlay de erros lê daqui.
 

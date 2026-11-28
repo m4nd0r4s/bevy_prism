@@ -1,4 +1,4 @@
-//! Modo de visualização da barra Debug e do `F5` (`docs/fase-4-design.md` §4.5, prism-sjr.31):
+//! Modo de visualização da barra Debug e do `F5` (`docs/phase-4-design.md` §4.5, prism-sjr.31):
 //! os modos do Prism (`DebugView`, só nos materiais Prism) seguidos dos modos do overlay do
 //! `bevy_dev_tools` que alguma câmera suporta (profundidade, normais, motion vectors, deferred),
 //! e de volta ao `Lit`.

@@ -1,4 +1,4 @@
-//! Modelo de dados do inspector, sem UI (`docs/fase-4-design.md` §5.1, prism-sjr.13).
+//! Modelo de dados do inspector, sem UI (`docs/phase-4-design.md` §5.1, prism-sjr.13).
 //!
 //! - [`InspectorCorePlugin`]: registra o modelo, os comandos e a coleta de erros. Sem UI, sem
 //!   Feathers, sem janela: os testes usam o mesmo caminho que a UI.

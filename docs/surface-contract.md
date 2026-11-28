@@ -1,6 +1,6 @@
 # Contrato `bevy_prism::surface@1`
 
-> Fonte de verdade do contrato dos surface materials (bead prism-aov.3). Desenho completo: `docs/fase-3-design.md` §2.
+> Fonte de verdade do contrato dos surface materials (bead prism-aov.3). Desenho completo: `docs/phase-3-design.md` §2.
 > Módulo WESL: `crates/prism_material/src/wesl/surface.wesl`, registrado como `embedded://bevy_prism/surface.wesl` (módulo `bevy_prism::surface`) pelo `PrismMaterialPlugin`, e espelhado em `target/prism/wesl/bevy_prism/surface.wesl` para o wgsl-analyzer.
 > O teste `crates/prism_material/tests/contract.rs` verifica que esta doc e o módulo declaram a mesma versão e os mesmos campos.
 
@@ -153,7 +153,7 @@ Feito por `bevy_prism::compat::pbr_input_from_surface` (`crates/prism_bevy_compa
 
 ## 7. Contrato de luz `bevy_prism::light@1` (Fase 5)
 
-> Módulo WESL: `crates/prism_material/src/wesl/light.wesl`, registrado como `embedded://bevy_prism/light.wesl` (módulo `bevy_prism::light`) pelo `PrismMaterialPlugin`. Não importa nada do Bevy. Desenho: `docs/fase-5-design.md` §2. O teste `crates/prism_material/tests/contract.rs` confere a versão e os campos desta seção.
+> Módulo WESL: `crates/prism_material/src/wesl/light.wesl`, registrado como `embedded://bevy_prism/light.wesl` (módulo `bevy_prism::light`) pelo `PrismMaterialPlugin`. Não importa nada do Bevy. Desenho: `docs/phase-5-design.md` §2. O teste `crates/prism_material/tests/contract.rs` confere a versão e os campos desta seção.
 
 ```wesl
 const LIGHT_CONTRACT_VERSION: u32 = 1u;
@@ -200,7 +200,7 @@ fn ambient(a: AmbientInput, s: Surface) -> vec3<f32> {
 | `V` | `vec3<f32>` | do fragmento para a câmera |
 | `world_position` | `vec3<f32>` | |
 
-**Rect lights** (`RectLight`, só com a feature `area_lights` do `bevy_prism`, achado C12): `L` e `radiance` aproximados por uma fonte pequena no centro (`cor × largura × altura × cos θ_luz / d² × falloff`); o `light_std::standard` usa o LTC exato pelo `index`. Erro medido da aproximação (difuso, cena `SpheresRow` com a rect 1,6×0,8 a ~2,2 m): max 24/255, média 0,16/255, 1,3 % dos pixels > 2, 0,26 % > 8 (a rect sozinha muda 9,5 % dos pixels > 8) — `docs/fase-5-design.md`, "Desvios (Leva 2)".
+**Rect lights** (`RectLight`, só com a feature `area_lights` do `bevy_prism`, achado C12): `L` e `radiance` aproximados por uma fonte pequena no centro (`cor × largura × altura × cos θ_luz / d² × falloff`); o `light_std::standard` usa o LTC exato pelo `index`. Erro medido da aproximação (difuso, cena `SpheresRow` com a rect 1,6×0,8 a ~2,2 m): max 24/255, média 0,16/255, 1,3 % dos pixels > 2, 0,26 % > 8 (a rect sozinha muda 9,5 % dos pixels > 8) — `docs/phase-5-design.md`, "Desvios (Leva 2)".
 
 ### 7.2 `AmbientInput`
 

@@ -25,16 +25,16 @@ prism_vfx = { workspace = true, optional = true }
 
 [features]
 default = ["assets", "vfx"]
-# Materiais como dados (`prism_asset`, `docs/fase-4-design.md` §2).
+# Materiais como dados (`prism_asset`, `docs/phase-4-design.md` §2).
 assets = ["dep:prism_asset"]
-# Partículas na GPU (`prism_vfx`, `docs/fase-5-design.md` §5; decisão P8: padrão ligada, só usa
+# Partículas na GPU (`prism_vfx`, `docs/phase-5-design.md` §5; decisão P8: padrão ligada, só usa
 # compute + instâncias).
 vfx = ["dep:prism_vfx"]
-# Hot reload pelo sistema de arquivos (`bevy/file_watcher`, `docs/fase-4-design.md` §3): o
+# Hot reload pelo sistema de arquivos (`bevy/file_watcher`, `docs/phase-4-design.md` §3): o
 # watcher do Bevy recarrega `.mat.ron`, `.wesl` e imagens editados em disco. O portão de shaders
 # e o resto do hot reload do Prism funcionam sem ela (com qualquer fonte que avise mudanças).
 hot_reload = ["bevy/file_watcher"]
-# Debug nos shaders (`docs/fase-4-design.md` §4, decisão P3: opt-in): binding 127 (só fragment)
+# Debug nos shaders (`docs/phase-4-design.md` §4, decisão P3: opt-in): binding 127 (só fragment)
 # nos surface materials, `@group(3)` no job escolhido, inspetores de pixel e de thread, modos de
 # visualização (F5) e detector de NaN/Inf (F6/F7). Sem ela, `bevy_prism::debug` no WESL é no-op.
 debug = [
@@ -45,15 +45,15 @@ debug = [
     "prism_asset?/debug",
 ]
 # Luzes de área (`RectLight`) no `StandardMaterial` e nos modelos de luz do Prism (light@1,
-# `docs/fase-5-design.md` §2, achado C12): liga a feature `area_light_luts` do Bevy (LUTs do LTC
+# `docs/phase-5-design.md` §2, achado C12): liga a feature `area_light_luts` do Bevy (LUTs do LTC
 # embutidas no binário). Opt-in: sem ela, `RectLight` não ilumina (o Bevy avisa no log).
 area_lights = ["prism_material/area_lights"]
-# 2D (`docs/fase-5-design.md` §4): `SurfaceMaterial2d` (`Mesh2d`) e `SpriteSurface`
+# 2D (`docs/phase-5-design.md` §4): `SurfaceMaterial2d` (`Mesh2d`) e `SpriteSurface`
 # (`SpriteMaterial<M>`), com os módulos `bevy_prism::surface2d` e `bevy_prism::sprite`. Liga o
 # `bevy_sprite`/`bevy_sprite_render` do Bevy pela compat (recompila o `bevy_internal`). Sem ela,
 # nada de 2D do Prism é compilado.
 2d = ["prism_material/2d"]
-# Inspector (`docs/fase-4-design.md` §5): painéis em Feathers (F12), overlay de erros no jogo e
+# Inspector (`docs/phase-4-design.md` §5): painéis em Feathers (F12), overlay de erros no jogo e
 # o overlay de profundidade/motion vectors/deferred do `bevy_dev_tools` no F5. Puxa `bevy/ui` e
 # `bevy/bevy_feathers`; implica `debug` e `assets`.
 inspector = [

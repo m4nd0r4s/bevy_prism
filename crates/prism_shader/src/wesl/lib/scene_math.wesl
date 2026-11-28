@@ -1,4 +1,4 @@
-// bevy_prism::scene::math — funções puras de câmera (docs/fase-5-design.md §3.1, §0.4 item 5):
+// bevy_prism::scene::math — funções puras de câmera (docs/phase-5-design.md §3.1, §0.4 item 5):
 // para kernels (que recebem o `view` e a depth pelos bindings #[view]/#[view(depth)]) e para o
 // `bevy_prism::scene` dos materiais. Convenções do Bevy: uv (0,0) no canto superior esquerdo;
 // NDC y para cima; Z invertido (1 = plano próximo, 0 = infinito na perspectiva infinita).

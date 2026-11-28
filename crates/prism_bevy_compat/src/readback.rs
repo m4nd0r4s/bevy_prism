@@ -1,7 +1,7 @@
 //! Readback de GPU do Bevy (ver `docs/spikes/spike-e-readback.md`).
 //!
 //! O `prism_gpu` constrói o readback tipado (`GpuRead<T>`, `CpuMirror<T>`) sobre estes tipos.
-//! ⚠️ O `Readback` do Bevy 0.20 **não** sobrevive a um recover do device (fase-0 §3.4, regra 5).
+//! ⚠️ O `Readback` do Bevy 0.20 **não** sobrevive a um recover do device (phase-0 §3.4, regra 5).
 
 pub use bevy::render::gpu_readback::{Readback, ReadbackComplete, ReadbackOnce};
 

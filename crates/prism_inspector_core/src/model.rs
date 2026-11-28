@@ -1,4 +1,4 @@
-//! Tipos do modelo do inspector (`docs/fase-4-design.md` §5.1): o que a UI e os testes leem.
+//! Tipos do modelo do inspector (`docs/phase-4-design.md` §5.1): o que a UI e os testes leem.
 
 use std::ops::Range;
 

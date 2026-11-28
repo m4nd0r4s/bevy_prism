@@ -1,4 +1,4 @@
-//! Roteiro do inspector no `grass` (prism-sjr.14, prism-sjr.15; `docs/fase-4-design.md` §6.3):
+//! Roteiro do inspector no `grass` (prism-sjr.14, prism-sjr.15; `docs/phase-4-design.md` §6.3):
 //! com `--features inspector` e `PRISM_INSPECTOR_CHECK=1`, depois das capturas da verificação
 //! normal, abre os seis painéis e confere que foram populados, move um slider **real** (um
 //! `ValueChange` no slider R da cor `tip` da grama) e confere que os pixels mudam, navega a tabela

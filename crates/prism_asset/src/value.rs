@@ -1,4 +1,4 @@
-//! Valores do `.mat.ron` (`docs/fase-4-design.md` §2.1, tabela da gramática).
+//! Valores do `.mat.ron` (`docs/phase-4-design.md` §2.1, tabela da gramática).
 //!
 //! O texto de cada valor (o trecho do `RawValue`, spike S1) passa por um parser pequeno
 //! ([`Lit::parse`]) em vez do `ron::Value`: o `ron::Value` descarta o nome dos structs-tupla

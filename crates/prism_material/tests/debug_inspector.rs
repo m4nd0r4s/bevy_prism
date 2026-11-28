@@ -1,4 +1,4 @@
-//! Debug nos shaders, lado dos materiais (Fase 4 leva 3, `docs/fase-4-design.md` §4.2–§4.5).
+//! Debug nos shaders, lado dos materiais (Fase 4 leva 3, `docs/phase-4-design.md` §4.2–§4.5).
 //! Exige a feature `debug`:
 //!
 //!   cargo test -p prism_material --features debug --test debug_inspector

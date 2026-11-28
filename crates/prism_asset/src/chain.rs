@@ -1,5 +1,5 @@
 //! Herança (`parent`) e aplicação de uma cadeia de `.mat.ron` a um material tipado
-//! (`docs/fase-4-design.md` §2.3).
+//! (`docs/phase-4-design.md` §2.3).
 //!
 //! O loader lê cada pai com `LoadContext::read_asset_bytes` (vira `loader_dependency`, B6:
 //! editar o pai com o watcher ligado recarrega os filhos). Um caminho repetido é

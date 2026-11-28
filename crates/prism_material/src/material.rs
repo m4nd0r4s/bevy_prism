@@ -1,6 +1,6 @@
 //! O trait [`SurfaceMaterial`] (implementado por `#[derive(SurfaceMaterial)]`), a configuração
 //! por tipo ([`SurfaceMaterialInfo`]), o estado por instância ([`Blend`]) e o gerador do módulo
-//! `prism_generated::<nome>` (`docs/fase-3-design.md` §4).
+//! `prism_generated::<nome>` (`docs/phase-3-design.md` §4).
 //!
 //! ```no_run
 //! use bevy::prelude::*;

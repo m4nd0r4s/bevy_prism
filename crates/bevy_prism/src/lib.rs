@@ -24,7 +24,7 @@
 //!     .run();
 //! ```
 //!
-//! Ver `docs/proposta.md` e `docs/fase-1-design.md` na raiz do repositório.
+//! Ver `docs/proposal.md` e `docs/phase-1-design.md` na raiz do repositório.
 
 #![warn(missing_docs)]
 

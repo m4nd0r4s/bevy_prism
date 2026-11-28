@@ -1,4 +1,4 @@
-//! Harness de testes de GPU headless do Prism (bead E2_TEST, `docs/proposta.md` §14).
+//! Harness de testes de GPU headless do Prism (bead E2_TEST, `docs/proposal.md` §14).
 //!
 //! - [`GpuTestContext`]: um `App` do Bevy **sem janela**, com os plugins do Prism, que o teste
 //!   avança frame a frame. Cria buffers ([`GpuTestContext::buffer`],
@@ -9,7 +9,7 @@
 //! - `#[prism_test(shuffle_seeds = N)]`: roda o teste N vezes, cada uma com um contexto novo e
 //!   uma semente de `ScheduleBuildSettings::shuffle_seed` diferente em **todos** os schedules
 //!   (main e render world). Exige a feature `shuffle` (que liga a feature `debug` do
-//!   `bevy_ecs` e recompila o Bevy; ver `docs/fase-2-design.md`). Sem ela, roda uma vez e avisa.
+//!   `bevy_ecs` e recompila o Bevy; ver `docs/phase-2-design.md`). Sem ela, roda uma vez e avisa.
 //!
 //! ```no_run
 //! use prism_compute::prelude::*;
@@ -35,7 +35,7 @@
 //! Os testes do mesmo binário são serializados (um `App` de GPU por vez). Os shaders são
 //! carregados de `<crate>/assets/` (o `CARGO_MANIFEST_DIR` da crate testada).
 //!
-//! Golden images (Fase 3, `docs/fase-3-design.md` §6): [`preview`] renderiza cenas fixas sem
+//! Golden images (Fase 3, `docs/phase-3-design.md` §6): [`preview`] renderiza cenas fixas sem
 //! janela ([`GpuTestContext::render_material_preview`],
 //! [`GpuTestContext::render_preview_with`]) e [`golden`] compara imagens
 //! ([`GpuTestContext::assert_images_match`], [`GpuTestContext::assert_golden`]) com as
