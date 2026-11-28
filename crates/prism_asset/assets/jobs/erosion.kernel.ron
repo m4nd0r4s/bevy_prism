@@ -1,0 +1,10 @@
+// Preset do teste tests/kernel_preset.rs (docs/fase-4-design.md §2.6).
+(
+    kernel: "shaders/erosion.wesl#erode",
+    set: ( rate: 0.3, iterations: U32(50), rain: (0.01, 0.0) ),
+    bind: ( heights: "terrain.heights", water: "terrain.water", eroded: "terrain.eroded" ),
+    defs: ( HIGH_QUALITY: true ),
+    dispatch: PerElement("terrain.heights"),
+    run: Every(Frame),
+    stage: FrameStart, scope: Global,
+)

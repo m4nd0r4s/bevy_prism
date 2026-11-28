@@ -402,8 +402,11 @@ fn name_error(world: &mut World, e: Entity, p: &KernelPreset, what: &str, name: 
     if let Some(s) = did_you_mean(name, names.names()) {
         d = d.with_help(format!("você quis dizer `{s}`?"));
     }
-    error!("{d}");
     let msg = d.message.clone();
+    if matches!(world.get::<JobStatus>(e), Some(JobStatus::Error(m)) if *m == msg) {
+        return; // já reportado
+    }
+    error!("{d}");
     world.write_message(ShaderError(d));
     world
         .entity_mut(e)
