@@ -839,7 +839,144 @@ Os 10 exemplos imprimem PASS com e sem `--features debug`: build debug, `BEVY_AS
 
 ## Desvios (Leva 4)
 
-_(vazio)_
+Feito em 2026-11-28: prism-sjr.13 (`prism_inspector_core`), prism-sjr.21 (widgets), prism-sjr.31 (overlay do `bevy_dev_tools`), prism-aov.47 (câmera de apresentação), prism-sjr.14 (painéis), prism-sjr.15 (atribuição de erros e overlay), prism-sjr.24 (troca de material no `Update`) e prism-sjr.29 (inspetor de thread por campo). Commits c10aa06..2b1acd5. A prism-sjr.30 (modo `Complexity`) fica para a leva 5, ainda no marco v0.4.0.
+
+O `./scripts/check.sh` inteiro ainda não roda por causa dos `n_body*` não versionados do autor. Os mesmos passos da leva 3 rodaram só no código versionado:
+
+- fmt: `git ls-files 'crates/*.rs'` com `rustfmt --edition 2024 --check`; os exemplos com o `rustfmt.toml` deles.
+- clippy: `cargo clippy --workspace --lib --tests --benches --example <cada exemplo versionado> -- -D warnings`, sem feature, com `bevy_prism/debug` e com `bevy_prism/inspector`.
+- testes:
+  - `cargo test --workspace --lib --tests`: 67 suítes, 327 testes;
+  - com `bevy_prism/debug`: 72 suítes, 337 testes;
+  - com `bevy_prism/inspector`: 72 suítes, 337 testes;
+  - `cargo test --workspace --doc`: 74 testes.
+- doc: `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps`, sem feature e com `inspector`.
+
+Os 10 exemplos (build debug, `BEVY_ASSET_ROOT=crates/bevy_prism`, `PRISM_EXIT_AFTER=200`, 600 no `rock` e no `grass`):
+- PASS no modo offscreen, sem feature e com `--features inspector`;
+- com `PRISM_CAPTURE=window`: 7 PASS e 3 SKIP (`grass`, `rock`, `water`: a tela estava bloqueada e a captura da janela volta preta).
+
+### Estrutura
+
+- **`prism_inspector_core`** (sem UI) e **`prism_inspector`** (Feathers). A feature `inspector` do `bevy_prism` puxa `bevy/ui`, `bevy/bevy_feathers` e o `render_dev_tools` (pela compat) e implica `debug` e `assets`. Com ela, o `PrismPlugins` inclui o `InspectorPlugin`, que não precisa ser registrado à parte.
+- **`SurfaceMaterial: MatFields`** (supertrait novo). O derive já gerava `MatFields` para todo tipo. O `add_surface_material` registra cada tipo em `prism_material::SurfaceMaterialTypes` (esquema, ids, leitura e escrita por nome, módulo do usuário).
+  - Motivo: o `SurfaceMaterialRegistry` do `prism_asset` só tem os tipos com `.mat.ron`, que exigem `Default`. O `Grass` do exemplo tem `#[storage]` e não é `Default`.
+  - O `save_material_as` também cai nesse registro, então um material de código sem `.mat.ron` pode ser "salvo como".
+- **`StandardMaterial` no modelo.** O painel lista e edita sete campos (cor, rugosidade, metálico, refletância, emissivo, textura base, `unlit`), sem save. Não estava no desenho; entrou porque o critério "Materials ≥ 2" no `grass` só tinha um material Prism.
+- **Tipos do modelo.** Params, texturas e variantes usam um tipo só, `ParamInfo`, com `section`, em vez de `ParamInfo`/`TextureInfo`/`VariantInfo`.
+  - `ValueSource` ganhou `Code`, para material sem arquivo.
+  - O `blend` aparece entre as variantes.
+- **`InspectorCommand`:**
+  - Acrescentados: `SaveAs`, `AssignMaterial` (troca o material de uma entidade no `Update`), `StopReadBuffer`, `ClearSelection` e `ClearErrors`.
+  - `ReadBuffer` usa `rows` (índices de elemento), não bytes.
+  - Os comandos de debug repassam ao `DebugCommand` (decisão da leva 3).
+- **Leitura de faixa:** `prism_gpu::GpuBytesMirror`, um espelho sem tipo de uma faixa de bytes. O ring de readback do Prism ganhou `range`. O tipo do elemento vem de `prism_gpu::buffer_element(id)`, um registro global preenchido pelo `GpuAssets`; buffers criados fora dele aparecem sem campos.
+- **Campos por struct:** `prism_shader::struct_members_wgsl` parseia a declaração WGSL do `GpuType` com o naga. A tabela do painel Buffers e o inspetor de thread (prism-sjr.29) usam essa função.
+- **Pipelines:** um sistema no render world (`RenderSystems::Cleanup`) copia os pipelines `prism_*` do `PipelineCache` para o main world: todo frame com o inspector aberto, a cada 30 frames fechado (para os erros). A UI não lê o render world.
+- **Jobs:** o `JobSchedule` do `prism_compute` virou público. É o nome do nó, o mesmo dos timings, e o estágio.
+
+### Widgets (prism-sjr.21)
+
+- Como na tabela da §5.2: `tabs`, `vec_input` (N `FeathersNumberInput`), `virtual_table`/`virtual_list`, `tree`, `plot` e `texture_view`, os dois últimos com `UiMaterial` e WESL embutido, e `graph_view`. Mais `controls` (atalhos para spawnar `FeathersButton/Checkbox/Slider/NumberInput` como filhos de uma entidade a partir de `Commands`).
+- **O painel monta a árvore em Rust e só os controles do Feathers em `bsn!`** (`commands.spawn_scene(..).insert(ChildOf(..))`). As linhas da tabela virtual são nós comuns com `bevy_ui_widgets::Button`.
+- O `plot` guarda até 128 amostras num uniform, não num storage buffer como dizia a §5.2.
+- O `texture_view` aceita só 2D filtrável. Camada/fatia 3D e o valor do texel lido da GPU ficam no prism-0cz.24.
+- O `graph_view` empilha as camadas de cima para baixo, porque o painel é estreito. As arestas são nós finos girados com `UiTransform`, não um `UiMaterial`.
+- **Fontes:** as do Feathers (FiraSans/FiraMono) não têm `▸ ▾ ↺ ✓`. Os marcadores viraram ASCII (`+`/`-`, "herdar", "ok:").
+- **Achado (Feathers 0.20.1):** o `FeathersCorePlugin` faz `init_resource::<UiTheme>()` com um tema vazio, e a UI sai toda magenta. O `UiTheme(create_dark_theme())` tem de entrar **antes** do `FeathersPlugins`.
+- **Testes** (`crates/prism_inspector/tests/widgets.rs`): seis testes headless, um por widget. O `plot` e o `texture_view` também são renderizados numa imagem e conferidos por pixel. A tabela virtual com 1M linhas spawna 20 linhas e 40 células, rola até 500 000 e corta em `max_first`.
+- **1M lâminas a 60 fps:** no `grass` em release, rolar a tabela das 1M lâminas uma posição nova por frame dá 16,69 ms/frame, igual à tabela parada (60 fps, vsync). Cada frame só lê as 16 linhas visíveis (512 bytes).
+
+### Painéis (prism-sjr.14)
+
+- Os seis painéis e a barra Debug, como na §5.3, com estes desvios:
+  - **sem preview do material** (prism-0cz.22);
+  - variantes enum e `blend` só como texto, e o "salvar como" com caminho fixo `materials/<nome>_inspector.mat.ron`, sem diálogo (prism-0cz.25);
+  - os passes do `Grass` instanciado não aparecem em "pipelines" (prism-0cz.26).
+- **Seleção de pixel por clique:** um clique esquerdo fora da UI (pelo `HoverMap` do picking) manda `SelectPixel` à `Camera3d` ativa de menor `order` cujo viewport contém o cursor.
+  - `cursor_to_pixel` converte a posição lógica na janela para pixel físico do **alvo** da câmera, pela razão alvo/janela.
+  - Vale para a janela Retina e para a imagem offscreen; o teste unitário cobre a tela dividida.
+- `PRISM_INSPECTOR=1` (ou `=<painel>`) abre o inspector no começo.
+- **Roteiro (`PRISM_INSPECTOR_CHECK=1`, §6.3):** vive em `crates/bevy_prism/examples/support/grass_inspector.rs`, não numa crate. Roda depois das capturas do `grass` (frames 240–600) e por isso pede `PRISM_EXIT_AFTER=640` no build debug, não 300. Resultado (PASS):
+  - Materials: 5 materiais (o `Grass` e 4 `StandardMaterial`);
+  - Compute: 4 jobs, 3 com tempo de GPU (o `SeedGrass` é `RunOnce` e fica pausado);
+  - Buffers: as 1M lâminas com 6 campos;
+  - Textures: 20 texturas;
+  - Graph: `cull_grass` e o consumidor `material:grass`;
+  - Errors: 0;
+  - um `ValueChange` real no slider R da cor `tip` muda a metade de baixo da captura em 0,27 (controle 0);
+  - `SelectPixel` em (1280, 1224) devolve 12–16 fragmentos, com o visível sendo a grama, `instance_index` ≈ 190 000.
+- **Capturas:** `docs/img/fase-4/inspector_{materials,compute,buffers,textures,graph,errors,pixel,error_overlay}.jpg`, conferidas a olho.
+  - Com a feature `inspector` e o modo offscreen, a apresentação (cena + UI) vai para uma segunda imagem, que o `PRISM_SCREENSHOT`/`PRISM_INSPECTOR_SHOTS` lê, e uma `Camera2d` mínima a mostra na janela.
+  - Assim as capturas da UI funcionam com a tela bloqueada. As verificações por pixel continuam lendo a imagem só da cena.
+
+### Erros e overlay (prism-sjr.15)
+
+- **Achado (R7 confirmado):** a mensagem de validação do wgpu 30 para um dispatch inválido **não traz o label**: `In a CommandEncoder, label = '<Enable the debug feature to see the name>'` / `In a dispatch command … ([70000, 2, 1]) must be less or equal to 65535`.
+  - **Plano B:** o render world grava os últimos 512 dispatches diretos (`prism_gpu::RecentDispatches`, nome do nó + workgroups), e o handler acha o dono pelos workgroups citados na mensagem (`prism_job_<nó>`).
+  - O label (`prism_kernel_*`/`prism_material_*`) continua sendo a primeira tentativa.
+- **Quarentena:** `GpuErrorQuarantine { enabled }` vem ligada pelo `InspectorCorePlugin` com a feature `debug`.
+  - Um erro de validação com dono vira `RenderErrorPolicy::Ignore`.
+  - O `prism_compute` põe `Paused` + `Quarantined` + `JobStatus::Error("quarentena: …")` no job; o "Continuar" do painel tira.
+  - A quarentena de **material** não entrou (prism-0cz.23).
+- `gpu_error_attribution` (`crates/prism_inspector_core/tests/`): dispatch `70000×2×1` → dono `prism_job_boom_kernel#…`, job em quarentena, 30 frames depois o outro job continua certo e não há erro novo, e o modelo tem o `ErrorEntry` de GPU com `quarantined`.
+- **Overlay:** como na §5.4. Não aparece com o inspector aberto, porque o painel Errors já mostra tudo.
+  - No `grass`, o roteiro injeta um `grass.wesl` com uma variável inexistente. O efeito é o mesmo `AssetEvent::Modified` do watcher, por `Assets<Shader>::insert`.
+  - O portão rejeita, o aviso mostra `material grass · materials/grass.wesl:46:19`, a grama fica igual (diferença 0,00000) e o app termina com PASS.
+- O `ErrorLog` agrupa por (origem, dono, mensagem). O dono de um `ShaderError` é o material cujo módulo do usuário é o arquivo.
+
+### Overlay do `bevy_dev_tools` (prism-sjr.31)
+
+- `prism_bevy_compat::debug_overlay` (feature `dev_tools` da compat = `bevy/bevy_dev_tools` + `bevy/render_dev_tools`; sem o `render_dev_tools` o módulo `render_debug` não existe). O tipo `OverlayMode` é do Prism. O overlay é posto por câmera, só nas que têm o prepass do modo.
+- O `F5` com o inspector é do `prism_inspector::view`: os 12 modos do Prism, depois os modos do overlay suportados, e volta ao `Lit`. O `prism_debug` ganhou o recurso `ExternalViewCycle`, para não tratar o `F5` duas vezes.
+- Teste `debug_overlay_in_view_cycle` com golden `debug_overlay_depth` (novo, em `crates/prism_inspector/tests/golden/apple_m4_pro_metal/`). Nenhum golden existente mudou.
+
+### Câmera de apresentação (prism-aov.47)
+
+- **Com a feature `inspector`:** `Camera2d` + `ImageNode` de tela cheia (`IsDefaultUiCamera`), como na §7.
+- **Sem ela** (sem `bevy_ui`): a `Camera3d` com o quad numa camada própria continua.
+- `example::spawn_presentation_camera` é público, para o teste.
+- **Achado:** `presentation_camera_no_shadow_views` dá 4 cascatas para a câmera da cena e **0** views de sombra para a apresentação **nas duas versões**.
+  - A 3D já não tinha: o `prepare_lights` só cria views de cascata quando as camadas da luz e da view se cruzam (`light.rs:1460`), e a apresentação está na camada 31.
+  - O "achado" da v0.3.2 não se repete no render world. O `build_directional_light_cascades` ainda calcula cascatas para toda câmera ativa, no main world e só na CPU.
+  - De onde vinham os ~17 % medidos na v0.3.2 fica no prism-0cz.27.
+
+### Troca de material (prism-sjr.24)
+
+- `prism_asset::swap_mesh_material(world, entity, handle)` tira os `MeshMaterial3d` conhecidos (tipos do registro, `StandardMaterial`, `DynamicMaterial3d`) e põe o novo.
+- `MaterialSwaps::queue` aplica no `Update` seguinte, de qualquer schedule.
+- A ordem está documentada no `RegistryEntry::insert_mesh_material`. O `AssignMaterial` do inspector usa a troca.
+- Teste `material_swap_rock_standard_round_trip`: pedido do `PostUpdate`, aplicado no `Update`; `Rock` ↔ `StandardMaterial` cinco vezes, 0/255 contra a captura de antes.
+
+### Custo do inspector
+
+O `grass` em release, com a tela bloqueada, fica preso a 60 Hz (16,67 ms em todos os casos). Por isso a medida foi o tempo de CPU do main world, do `First` ao fim do `Last`, que a saída dos exemplos agora imprime:
+
+| Estado | CPU do main world por frame |
+|---|---|
+| inspector fechado | 1,52 ms |
+| aberto no painel Materials | 2,22 ms |
+| aberto no painel Buffers | 2,42 ms |
+| aberto no painel Graph | 2,22 ms |
+
+Aberto, os timings de GPU por job ficam ligados, o que custa um compute pass por dispatch. O frame de render ficou nos 16,67 ms em todos os casos.
+
+### O que fica (beads)
+
+- Marco v0.4.0: prism-sjr.30 (modo `Complexity`, leva 5).
+- Fase 5 (prism-0cz):
+  - prism-0cz.22: preview do material;
+  - prism-0cz.23: quarentena de material;
+  - prism-0cz.24: texel de texturas só de GPU, arrays/3D;
+  - prism-0cz.25: widgets de enum/blend, diálogo do "salvar como", grafo largo;
+  - prism-0cz.26: pipelines do caminho instanciado no painel;
+  - prism-0cz.27: custo do modo offscreen nos exemplos.
+- Teste do `ComputeJob` por campo: a sjr.29 tem o teste no kernel tipado (boids). O `ComputeJob` usa o mesmo caminho pelo `buffer_element` do buffer, mas sem teste próprio de struct (o teste existente usa `f32`). Coberto pelo teste unitário de `struct_members_wgsl`.
+
+### Para decidir antes da leva 5
+
+- O roteiro da demo (`material_lab`, §7) usa o "Save" do painel Materials. Hoje o "salvar como" grava num caminho fixo, sem diálogo. Decidir se a demo precisa do diálogo (prism-0cz.25) ou se o caminho fixo basta.
+- O critério da demo pede `F7` → inspetor de pixel → "qual campo do `Surface` é NaN". A barra Debug mostra o resumo do fragmento visível, mas não lista os `bad_fields()`; isso é uma linha a mais na leva 5.
 
 ## Desvios (Leva 5 e v0.4.0)
 

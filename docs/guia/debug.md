@@ -2,7 +2,7 @@
 
 Este guia mostra como ver, de dentro de um material ou kernel, os valores que o shader calculou. Ele cobre o `debug::watch_*`, o inspetor de pixel, o inspetor de thread, os modos de visualização e o detector de NaN/Inf. O desenho e os desvios ficam em [`docs/fase-4-design.md`](../fase-4-design.md) (§4 e "Desvios (Leva 3)").
 
-> Base: Bevy **0.20.1** e Prism 0.4 (Fase 4, leva 3). O painel do inspector (UI) chega na leva 4; aqui tudo é lido pelos recursos `DebugSelection`, `DebugSettings` e `DebugReports`, pelo log e por teclas.
+> Base: Bevy **0.20.1** e Prism 0.4 (Fase 4, leva 3). Aqui tudo é lido pelos recursos `DebugSelection`, `DebugSettings` e `DebugReports`, pelo log e por teclas. Com a feature `inspector` (leva 4), a barra Debug e os painéis mostram o mesmo: ver o [guia do inspector](inspector.md).
 
 Este guia supõe o [guia de materiais](materiais.md) e o [compute avançado](compute-avancado.md).
 
