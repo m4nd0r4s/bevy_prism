@@ -1,4 +1,4 @@
-//! `bevy_prism::scene` no backend de material (Fase 5 §3.1/§3.5, prism-0cz.3).
+//! `bevy_prism::scene` nos backends de material e de pós (Fase 5 §3.1/§3.5, prism-0cz.3).
 //!
 //! - `scene_probe_*`: um material de sonda escrito à mão (como o `surface_reference.rs`, com um
 //!   `storage` de escrita que o derive não permite) grava, no centro de cada célula 16×16 da
@@ -8,6 +8,9 @@
 //!   vértices do rasterizador passa disso; em todas as células, a distância ao plano tangente
 //!   ≤ 1e-4 m), normal ≤ um passo de 10 bits (2/1023, o formato do prepass), motion de um plano
 //!   movido ≤ 1e-4 (uv/frame), `screen_uv` e `fragment_depth_linear`; sem prepass, os fallbacks.
+//! - `scene_post_probe_*`: a mesma sonda como `PostProcessMaterial` (escrito à mão, com o
+//!   `storage` de escrita) com `reads(depth, normal, motion)`: as mesmas tolerâncias, mais
+//!   `has_color()` e `color(uv)` = a imagem de origem; sem `reads(..)`, os fallbacks.
 //! - `scene_color_water`: água `#[material(reads_scene_color)]` com `ScreenSpaceTransmission`
 //!   mostra as esferas distorcidas (golden exato) e o controle sem o componente difere.
 //!
@@ -22,10 +25,12 @@ use prism_bevy_compat::material::{
     MeshVertexBufferLayoutRef, OpaqueRendererMethod, RenderPipelineDescriptor, ShaderRef,
     ShaderType, SpecializedMeshPipelineError, StandardMaterialFlags,
 };
+use prism_bevy_compat::post::{PostDescriptor, PostEffect, PostEffectPlugin, PostReads, PostStage};
 use prism_bevy_compat::render::ShaderBuffer;
 use prism_gpu::GpuBuffer;
 use prism_material::PrismMaterialPlugin;
 use prism_material::codegen::{SurfaceShaders, SurfaceTemplateSpec, SurfaceTemplatesAppExt};
+use prism_material::post::{PostProcessMaterialAppExt, PostTemplateSpec, post_shader_handle};
 use prism_material::prelude::*;
 use prism_material::specialize::{SurfaceRenderState, specialize_surface};
 use prism_shader::GeneratedModulesAppExt;
@@ -112,6 +117,87 @@ impl Material for Probe {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Sonda no backend de pós (escrita à mão: o derive não deixa um pós escrever `storage`)
+// ---------------------------------------------------------------------------
+
+const POST_GEN_MODULE: &str = "// GERADO (à mão no teste) — prism_generated::scene_post_probe
+struct PostProbeParams {
+    grid: u32,
+    cells: u32,
+    post_weight: f32,
+}
+@group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> params: PostProbeParams;
+@group(constants::MATERIAL_BIND_GROUP) @binding(1) var<storage, read_write> probes: array<vec4<f32>>;
+";
+
+#[derive(Clone, Copy, Debug, Default, ShaderType)]
+struct PostProbeParams {
+    grid: u32,
+    cells: u32,
+    post_weight: f32,
+}
+
+#[derive(AsBindGroup)]
+struct PostProbeBindings {
+    #[uniform(0)]
+    params: PostProbeParams,
+    #[storage(1, visibility(fragment))]
+    probes: Handle<ShaderBuffer>,
+}
+
+/// A sonda como pós; `READS` liga `reads(depth, normal, motion)` (sem: os fallbacks).
+#[derive(Component, Clone)]
+struct PostProbe<const READS: bool> {
+    probes: Handle<ShaderBuffer>,
+}
+
+impl<const READS: bool> PostEffect for PostProbe<READS> {
+    type Bindings = PostProbeBindings;
+    type Key = ();
+    fn descriptor() -> PostDescriptor {
+        let name = if READS {
+            "scene_post_probe"
+        } else {
+            "scene_post_probe_none"
+        };
+        PostDescriptor {
+            name,
+            stage: PostStage::BeforeTonemap,
+            core: default(),
+            reads: PostReads {
+                depth: READS,
+                normal: READS,
+                motion: READS,
+            },
+            fragment: post_shader_handle(name),
+        }
+    }
+    fn key(&self) {}
+    fn shader_defs(_: &()) -> Vec<prism_bevy_compat::material::ShaderDefVal> {
+        Vec::new()
+    }
+    fn as_bindings(&self, weight: f32) -> PostProbeBindings {
+        PostProbeBindings {
+            params: PostProbeParams {
+                grid: GRID,
+                cells: CELLS,
+                post_weight: weight,
+            },
+            probes: self.probes.clone(),
+        }
+    }
+}
+
+/// Onde a sonda roda.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Backend {
+    /// Quad com o material de sonda.
+    Material,
+    /// `PostProcessMaterial` na câmera; `reads` = depth + normal + motion.
+    Post { reads: bool },
+}
+
 /// Água que lê a cor da cena (derive).
 #[derive(SurfaceMaterial, Asset, TypePath, Clone, Debug)]
 #[material(
@@ -138,7 +224,17 @@ fn setup(gpu: &mut GpuTestContext) {
             "scene_probe",
             "materials/scene_probe.wesl",
         ))
-        .add_surface_material::<SceneWater>();
+        .add_surface_material::<SceneWater>()
+        .register_wesl_module("prism_generated::scene_post_probe", POST_GEN_MODULE)
+        .add_plugins((
+            PostEffectPlugin::<PostProbe<true>>::default(),
+            PostEffectPlugin::<PostProbe<false>>::default(),
+        ));
+    for name in ["scene_post_probe", "scene_post_probe_none"] {
+        let mut spec = PostTemplateSpec::new(name, "post/scene_probe.wesl");
+        spec.gen_module = "prism_generated::scene_post_probe".into();
+        gpu.app().add_post_templates(&spec);
+    }
 }
 
 /// Plano de fundo que desliza no próprio plano (x += `STEP` por frame): os pixels cobertos não
@@ -166,6 +262,7 @@ struct Cell {
     uv: Vec2,
     frag_depth: f32,
     raw: f32,
+    color_delta: f32,
 }
 
 /// Triângulos (mundo) de uma mesh, com as normais (mundo) dos vértices.
@@ -249,13 +346,26 @@ struct ProbeRun {
     camera: Vec3,
 }
 
-fn run_probe(gpu: &mut GpuTestContext, prepass: PrepassSet) -> ProbeRun {
+fn run_probe(gpu: &mut GpuTestContext, prepass: PrepassSet, backend: Backend) -> ProbeRun {
     let out: GpuBuffer<Vec4> = gpu.buffer_uninit((CELLS * CELLS * 4) as u64);
-    let settings = PreviewSettings {
+    let mut settings = PreviewSettings {
         prepass,
         ..default()
     };
     let handle = out.handle().clone();
+    match backend {
+        Backend::Material => {}
+        Backend::Post { reads: true } => {
+            settings = settings.post(PostProbe::<true> {
+                probes: handle.clone(),
+            });
+        }
+        Backend::Post { reads: false } => {
+            settings = settings.post(PostProbe::<false> {
+                probes: handle.clone(),
+            });
+        }
+    }
     let (_, run) = gpu.render_preview_probe(
         PreviewScene::SpheresRow,
         &settings,
@@ -285,27 +395,29 @@ fn run_probe(gpu: &mut GpuTestContext, prepass: PrepassSet) -> ProbeRun {
                 NotShadowCaster,
                 NotShadowReceiver,
             ));
-            // A sonda: um quad a 0,5 m da câmera, cobrindo a vista.
-            let cam = Transform::from_xyz(0.0, 2.6, 6.0).looking_at(Vec3::new(0.0, 0.5, 0.0), Vec3::Y);
-            let quad = world
-                .resource_mut::<Assets<Mesh>>()
-                .add(Rectangle::new(1.0, 1.0));
-            let flags = StandardMaterialFlags::UNLIT | StandardMaterialFlags::ALPHA_MODE_BLEND;
-            let probe = world.resource_mut::<Assets<Probe>>().add(Probe {
-                params: ProbeParams {
-                    grid: GRID,
-                    cells: CELLS,
-                    alpha_cutoff: 0.5,
-                    flags: flags.bits(),
-                },
-                probes: handle,
-            });
-            world.spawn((
-                Mesh3d(quad),
-                MeshMaterial3d(probe),
-                cam * Transform::from_xyz(0.0, 0.0, -0.5),
-                NotShadowCaster,
-            ));
+            if backend == Backend::Material {
+                // A sonda: um quad a 0,5 m da câmera, cobrindo a vista.
+                let cam = Transform::from_xyz(0.0, 2.6, 6.0).looking_at(Vec3::new(0.0, 0.5, 0.0), Vec3::Y);
+                let quad = world
+                    .resource_mut::<Assets<Mesh>>()
+                    .add(Rectangle::new(1.0, 1.0));
+                let flags = StandardMaterialFlags::UNLIT | StandardMaterialFlags::ALPHA_MODE_BLEND;
+                let probe = world.resource_mut::<Assets<Probe>>().add(Probe {
+                    params: ProbeParams {
+                        grid: GRID,
+                        cells: CELLS,
+                        alpha_cutoff: 0.5,
+                        flags: flags.bits(),
+                    },
+                    probes: handle,
+                });
+                world.spawn((
+                    Mesh3d(quad),
+                    MeshMaterial3d(probe),
+                    cam * Transform::from_xyz(0.0, 0.0, -0.5),
+                    NotShadowCaster,
+                ));
+            }
         },
         |gpu| {
             let w = gpu.world_mut();
@@ -346,6 +458,7 @@ fn run_probe(gpu: &mut GpuTestContext, prepass: PrepassSet) -> ProbeRun {
                         uv: c.zw(),
                         frag_depth: d.x,
                         raw: d.y,
+                        color_delta: d.z,
                     }
                 })
                 .collect();
@@ -383,15 +496,34 @@ struct Worst {
 fn scene_probe_matches_cpu(gpu: &mut GpuTestContext) {
     setup(gpu);
     gpu.app().add_systems(Update, slide);
-    let run = run_probe(gpu, PrepassSet::DEPTH_NORMAL_MOTION);
+    let run = run_probe(gpu, PrepassSet::DEPTH_NORMAL_MOTION, Backend::Material);
+    check_against_cpu("scene_probe", &run, Backend::Material);
+}
+
+/// O mesmo contra a CPU no backend de pós (`PostProcessMaterial` com `reads(depth, normal,
+/// motion)`): os bindings do pós no lugar do prepass do material.
+#[prism_test]
+fn scene_post_probe_matches_cpu(gpu: &mut GpuTestContext) {
+    setup(gpu);
+    gpu.app().add_systems(Update, slide);
+    let backend = Backend::Post { reads: true };
+    let run = run_probe(gpu, PrepassSet::DEPTH_NORMAL_MOTION, backend);
+    check_against_cpu("scene_post_probe", &run, backend);
+}
+
+fn check_against_cpu(label: &str, run: &ProbeRun, backend: Backend) {
+    // flags: depth | normal | motion; cor só no pós (câmera sem ScreenSpaceTransmission).
+    let (flags, frag_depth) = match backend {
+        Backend::Material => (0b0111, 0.5),
+        Backend::Post { .. } => (0b1111, 0.0),
+    };
     let mut w = Worst::default();
     let (mut sky, mut sliding, mut checked, mut grazing) = (0, 0, 0, 0);
     for c in &run.cells {
-        // flags: depth | normal | motion (sem cor: câmera sem ScreenSpaceTransmission).
-        assert_eq!(c.flags, 0b0111, "{c:?}");
+        assert_eq!(c.flags, flags, "{c:?}");
         let uv = c.px / SIZE as f32;
         w.uv = w.uv.max((c.uv - uv).abs().max_element());
-        w.frag_depth = w.frag_depth.max((c.frag_depth - 0.5).abs());
+        w.frag_depth = w.frag_depth.max((c.frag_depth - frag_depth).abs());
         let ndc = Vec3::new(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 1.0);
         let dir = (run.world_from_clip.project_point3(ndc) - run.camera).normalize();
         let Some((p, n, slides)) = raycast(run.camera, dir, &run.meshes) else {
@@ -420,7 +552,7 @@ fn scene_probe_matches_cpu(gpu: &mut GpuTestContext) {
         w.motion = w.motion.max((c.motion - expected).abs().max_element());
     }
     println!(
-        "scene_probe: {checked} células com superfície ({sliding} no plano que desliza, {grazing} \
+        "{label}: {checked} células com superfície ({sliding} no plano que desliza, {grazing} \
          rasantes), {sky} céu; erros {w:?}"
     );
     assert!(checked > 150 && sliding > 20, "cena pouco coberta");
@@ -445,9 +577,26 @@ fn scene_probe_matches_cpu(gpu: &mut GpuTestContext) {
 #[prism_test]
 fn scene_probe_fallbacks_without_prepass(gpu: &mut GpuTestContext) {
     setup(gpu);
-    let run = run_probe(gpu, PrepassSet::NONE);
+    let run = run_probe(gpu, PrepassSet::NONE, Backend::Material);
+    check_fallbacks(&run, Backend::Material);
+}
+
+/// Pós sem `reads(..)` (com o prepass na câmera): as funções devolvem os fallbacks; a cor existe.
+#[prism_test]
+fn scene_post_probe_fallbacks_without_reads(gpu: &mut GpuTestContext) {
+    setup(gpu);
+    let backend = Backend::Post { reads: false };
+    let run = run_probe(gpu, PrepassSet::DEPTH_NORMAL_MOTION, backend);
+    check_fallbacks(&run, backend);
+}
+
+fn check_fallbacks(run: &ProbeRun, backend: Backend) {
+    let (flags, frag_depth) = match backend {
+        Backend::Material => (0, 0.5),
+        Backend::Post { .. } => (0b1000, 0.0),
+    };
     for c in &run.cells {
-        assert_eq!(c.flags, 0, "{c:?}");
+        assert_eq!(c.flags, flags, "{c:?}");
         assert_eq!(c.depth, 1.0e9);
         assert_eq!(c.raw, 0.0);
         assert_eq!(c.normal, Vec3::ZERO);
@@ -455,7 +604,9 @@ fn scene_probe_fallbacks_without_prepass(gpu: &mut GpuTestContext) {
         // Sem depth: o ponto do raio do pixel a SCENE_DEPTH_NONE ao longo da view.
         let view_z = -run.view_from_world.transform_point3(c.world).z;
         assert!((view_z / 1.0e9 - 1.0).abs() < 1e-3, "{c:?} view_z {view_z}");
-        assert!((c.frag_depth - 0.5).abs() <= 1e-4);
+        assert!((c.frag_depth - frag_depth).abs() <= 1e-4);
+        // `scene::color(in.uv)` = `in.color` no pós (0 no material: a sonda grava 0).
+        assert_eq!(c.color_delta, 0.0, "{c:?}");
     }
 }
 
