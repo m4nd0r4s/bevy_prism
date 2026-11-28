@@ -628,15 +628,22 @@ fn script(world: &mut World) {
             }
         }
         Step::Fix => {
-            // Desliga a variante `broken` da lava pelo inspector.
+            // Desliga a variante `broken` da lava pelo checkbox do painel Materials.
             let id = world.resource::<Lab>().lava.id().untyped();
-            world.write_message(InspectorCommand::SetVariant {
-                material: id,
-                name: "broken".into(),
-                value: MatValue::Bool(false),
-            });
-            world.write_message(InspectorUiCommand::SelectMaterial(id));
-            world.resource_mut::<Script>().go(Step::WaitFixed);
+            if t == 1 {
+                world.write_message(InspectorUiCommand::SelectMaterial(id));
+                world.write_message(InspectorUiCommand::Show(Panel::Materials));
+                return;
+            }
+            let mut q = world.query::<(Entity, &ParamWidget)>();
+            let checkbox = q
+                .iter(world)
+                .find(|(_, w)| w.material == id && w.name == "broken" && w.part == Part::Whole)
+                .map(|(e, _)| e);
+            if let Some(e) = checkbox {
+                world.trigger(ValueChange { source: e, value: false, is_final: true });
+                world.resource_mut::<Script>().go(Step::WaitFixed);
+            }
         }
         Step::WaitFixed => {
             let n = world.get_resource::<DebugReports>().and_then(|r| r.nan.clone());
