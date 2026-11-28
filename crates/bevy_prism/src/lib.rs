@@ -41,6 +41,9 @@ pub use headless::PrismHeadlessPlugin;
 #[cfg(feature = "assets")]
 pub use prism_asset as asset;
 pub use prism_compute as compute;
+/// Debug nos shaders (`prism_debug`): `bevy_prism::debug` no WESL, inspetores de pixel e de
+/// thread, modos de visualização e detector de NaN/Inf. O que custa GPU só com a feature `debug`.
+pub use prism_debug as debug;
 pub use prism_gpu as gpu;
 pub use prism_instances as instances;
 /// Surface materials (`prism_material`): contrato `bevy_prism::surface@1` e templates.
@@ -88,6 +91,7 @@ pub mod prelude {
     #[cfg(feature = "assets")]
     pub use prism_asset::prelude::*;
     pub use prism_compute::prelude::*;
+    pub use prism_debug::prelude::*;
     pub use prism_gpu::prelude::*;
     pub use prism_gpu::{GpuTexture, GpuType, GpuTypeAppExt};
     pub use prism_instances::prelude::*;

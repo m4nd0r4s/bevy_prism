@@ -5,6 +5,9 @@
 //   Simulate (1 thread/boid):           alinhamento + coesão + separação, move, desenha e conta os da metade esquerda
 import prism_generated::boids::{boids, grid, image, inside, dt};
 import boids::types::Boid;
+// Inspetor de thread (feature `debug`, Fase 4 §4.4): sem a feature, `select_thread`/`watch_*`
+// são no-op e o shader é o mesmo.
+import bevy_prism::debug;
 
 const SIZE: f32 = 1024.0;
 const GRID: i32 = 64;
@@ -90,6 +93,10 @@ fn run(id: vec3<u32>) {
         v += (b.pos - own_center) * max(own - 20.0, 0.0) * 0.4 * dt; // separação (célula cheia)
     }
     let to_center = vec2(SIZE * 0.5) - b.pos;
+    if debug::select_thread(id) {
+        debug::watch_f32(0u, n);            // boids nas 3×3 células em volta
+        debug::watch_vec2(1u, to_center);   // do boid para o centro
+    }
     v += (vec2(-to_center.y, to_center.x) * 0.03 + to_center * 0.01) * dt; // redemoinho
     let s = length(v);
     v = select(vec2(60.0, 0.0), v / s * clamp(s, 40.0, 140.0), s > 1e-3);

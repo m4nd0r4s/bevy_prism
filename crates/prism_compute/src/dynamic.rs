@@ -1018,6 +1018,7 @@ impl StepKernel for ComputeJob {
                             label: intern(&kernel.entry),
                             bindings: layout_bindings,
                         })),
+                        debug: false,
                         prepare: prepare_dynamic_step,
                     },
                 }))

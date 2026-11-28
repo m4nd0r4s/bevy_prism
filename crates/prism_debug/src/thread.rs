@@ -18,8 +18,10 @@ pub struct ThreadBinding {
     pub index: u64,
     /// Bytes do elemento no frame anterior ao dispatch (`None`: ainda não lido).
     pub before: Option<Vec<u8>>,
-    /// Bytes do elemento depois do dispatch.
+    /// Bytes do elemento depois do dispatch (o buffer inteiro lido no fim do frame `frame`).
     pub after: Option<Vec<u8>>,
+    /// Frame do main world da leitura `after` (`before` é a leitura anterior a ela).
+    pub frame: u32,
     /// Campos (`nome`, offset em bytes, tipo WGSL) do elemento, se for um struct conhecido.
     pub fields: Vec<(String, u32, String)>,
 }

@@ -63,6 +63,7 @@
 
 pub mod activity;
 mod commands;
+mod debug;
 mod double;
 mod dynamic;
 mod graph;

@@ -84,12 +84,16 @@ pub fn decode_watch(w: &[u32]) -> Vec<(u32, WatchValue)> {
 /// commands.entity(job).insert(DebugWatch::labels(["velocity", "dist"]).log());
 /// # }
 /// ```
-#[derive(Component, Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Component, Clone, Debug, Default)]
 pub struct DebugWatch {
     /// Nome de cada slot (índice = slot).
     pub labels: Vec<String>,
     /// Loga cada leitura nova (`info!`).
     pub log: bool,
+    /// Índice do elemento lido nos bindings do job para a thread `gid` (inspetor de thread). O
+    /// padrão é o linear do dispatch: `gid.x + gid.y * largura + gid.z * largura * altura`, com
+    /// largura/altura = workgroups × `@workgroup_size`.
+    pub index: Option<fn(UVec3) -> u64>,
 }
 
 impl DebugWatch {
@@ -98,7 +102,14 @@ impl DebugWatch {
         Self {
             labels: labels.into_iter().map(Into::into).collect(),
             log: false,
+            index: None,
         }
+    }
+
+    /// Troca o índice padrão do elemento de cada binding (inspetor de thread).
+    pub fn index(mut self, f: fn(UVec3) -> u64) -> Self {
+        self.index = Some(f);
+        self
     }
 
     /// Liga o log das leituras novas.

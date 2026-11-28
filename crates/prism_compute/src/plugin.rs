@@ -71,6 +71,8 @@ impl Plugin for PrismComputePlugin {
         if !app.is_plugin_added::<PrismGpuPlugin>() {
             app.add_plugins(PrismGpuPlugin);
         }
+        // Fase 4 §4: `bevy_prism::debug` importável pelos kernels; inspetor de thread.
+        crate::debug::install(app);
         let feedback = JobFeedback::default();
         let timing = TimingShared::default();
         let activity = app
@@ -187,6 +189,7 @@ impl KernelAppExt for App {
             .register_required_components::<K, JobRuns>()
             .register_required_components::<K, PlanMemo>();
 
+        crate::debug::install_kernel::<K>(self);
         let has_shaders = self.world().contains_resource::<Assets<Shader>>();
         if has_shaders {
             K::register_types(self);

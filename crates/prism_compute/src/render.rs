@@ -301,6 +301,9 @@ pub(crate) struct ExtractedStep {
     pub swaps_after: Vec<SwapState>,
     /// Layout dinâmico (`ComputeJob`); `None` nos kernels tipados.
     pub layout: Option<Arc<DynLayout>>,
+    /// Job escolhido no inspetor de thread (feature `debug`): pipeline com o `@group(3)` de
+    /// debug e os defs `PRISM_DEBUG*` (`docs/fase-4-design.md` §4.1).
+    pub debug: bool,
     /// Preparação no render world (passos apagados).
     pub prepare: PrepareFn,
 }
@@ -347,6 +350,7 @@ type JobQuery<'a, K> = (
 fn extract_jobs<K: Kernel>(
     mut commands: Commands,
     shader: Extract<Option<Res<KernelShader<K>>>>,
+    debug: Extract<Option<Res<prism_debug::DebugSelection>>>,
     jobs: Extract<Query<JobQuery<K>, Without<Paused>>>,
     feedback: Res<JobFeedback>,
     existing: Option<ResMut<ExtractedJobs<K>>>,
@@ -366,6 +370,7 @@ fn extract_jobs<K: Kernel>(
         None => Vec::new(),
     };
     let shader = shader.as_ref().and_then(|s| s.handle.clone());
+    let debug_job = debug_job(debug.as_deref());
     if let Some(shader) = shader.filter(|_| !jobs.is_empty()) {
         // O ledger guarda as gerações de `RunOnce` já executadas (u64 globais e únicos; cresce
         // uma entrada por execução, o que é desprezível).
@@ -401,6 +406,7 @@ fn extract_jobs<K: Kernel>(
                     swaps_before: Vec::new(),
                     swaps_after: Vec::new(),
                     layout: None,
+                    debug: debug_job == Some(entity),
                     prepare: prepare_unused,
                 },
             });
@@ -449,6 +455,7 @@ struct PipelineKey {
     variant: u64,
     entry: Cow<'static, str>,
     constants: Vec<(String, u64)>,
+    debug: bool,
 }
 
 impl Eq for PipelineKey {}
@@ -458,6 +465,7 @@ impl std::hash::Hash for PipelineKey {
         self.variant.hash(state);
         self.entry.hash(state);
         self.constants.hash(state);
+        self.debug.hash(state);
     }
 }
 
@@ -542,6 +550,9 @@ pub(crate) struct PreparedDispatch {
     /// Recursos duplos do dispatch (bit `i` da máscara = paridade de `states[i]`).
     states: Arc<[SwapState]>,
     view_groups: Option<ViewGroups>,
+    /// Inspetor de thread: os bind groups dos grupos 1 (vazio, se o kernel não tem `#[view]`),
+    /// 2 (vazio) e 3 (buffer de debug).
+    debug_groups: Option<Arc<DebugGroups>>,
     /// Também nas views de sombra (`RunInShadowViews`, v0.3.2).
     pub(crate) shadow_views: bool,
     size: DispatchSize,
@@ -759,6 +770,7 @@ pub(crate) fn prepare_dispatch(
             .iter()
             .map(|(n, v)| (n.clone(), v.to_bits()))
             .collect(),
+        debug: step.debug,
     };
     let id = match core.pipelines.get(&key) {
         Some(id) => *id,
@@ -767,11 +779,20 @@ pub(crate) fn prepare_dispatch(
             if let Some(v) = &core.view_layout {
                 layouts.push(v.clone());
             }
+            let mut shader_defs = step.shader_defs.clone();
+            if step.debug {
+                // Inspetor de thread: grupos 1 e 2 vazios (se faltarem) e o buffer no 3.
+                while layouts.len() < prism_debug::KERNEL_DEBUG_GROUP as usize {
+                    layouts.push(empty_layout());
+                }
+                layouts.push(debug_layout());
+                shader_defs.extend(prism_debug::kernel_defs());
+            }
             let id = env.cache.queue_compute_pipeline(ComputePipelineDescriptor {
                 label: Some(format!("prism_kernel_{}", core.label).into()),
                 layout: layouts,
                 shader: step.shader.clone(),
-                shader_defs: step.shader_defs.clone(),
+                shader_defs,
                 entry_point: Some(step.entry.clone()),
                 constants: step
                     .constants
@@ -814,6 +835,14 @@ pub(crate) fn prepare_dispatch(
         }
         return (JobStatus::Error(msg), None);
     }
+    let debug_groups = if step.debug {
+        match debug_groups(core, env) {
+            Some(g) => Some(g),
+            None => return (status, None),
+        }
+    } else {
+        None
+    };
     let mut bind_groups = Vec::with_capacity(1 << states.len());
     for mask in 0..(1u32 << states.len()) {
         let Some(bg) = prepare_bind_group(core, step, mask, &states, env) else {
@@ -826,6 +855,7 @@ pub(crate) fn prepare_dispatch(
         bind_groups: bind_groups.into(),
         states: states.into(),
         view_groups,
+        debug_groups,
         shadow_views: false,
         size,
         auto_swap: step.auto_swap,
@@ -1277,6 +1307,53 @@ pub(crate) fn push_erased(
     }
 }
 
+/// O job escolhido no inspetor de thread (só com a feature `debug`).
+pub(crate) fn debug_job(sel: Option<&prism_debug::DebugSelection>) -> Option<Entity> {
+    match sel {
+        Some(prism_debug::DebugSelection::Thread { job, .. }) if prism_debug::ENABLED => Some(*job),
+        _ => None,
+    }
+}
+
+/// Bind groups extras de um dispatch em debug.
+pub(crate) struct DebugGroups {
+    empty: BindGroup,
+    debug: BindGroup,
+}
+
+fn empty_layout() -> BindGroupLayoutDescriptor {
+    BindGroupLayoutDescriptor::new("prism_kernel_empty", &[])
+}
+
+fn debug_layout() -> BindGroupLayoutDescriptor {
+    use prism_bevy_compat::render::ShaderStages;
+    use prism_bevy_compat::render::binding_types::storage_buffer_sized;
+    BindGroupLayoutDescriptor::new(
+        "prism_kernel_debug",
+        &[storage_buffer_sized(false, None)
+            .build(prism_debug::KERNEL_DEBUG_BINDING, ShaderStages::COMPUTE)],
+    )
+}
+
+/// Os bind groups do debug (o buffer de debug tem de estar na GPU).
+fn debug_groups(core: &PipelineCore, env: &mut PrepEnv<'_>) -> Option<Arc<DebugGroups>> {
+    let buf = env.buffers.get(prism_debug::debug_buffer_handle().id())?;
+    let empty = env.device.create_bind_group(
+        Some("prism_kernel_empty"),
+        &env.cache.get_bind_group_layout(&empty_layout()),
+        &[],
+    );
+    let debug = env.device.create_bind_group(
+        Some(&*format!("prism_kernel_debug_{}", core.label)),
+        &env.cache.get_bind_group_layout(&debug_layout()),
+        &[BindGroupEntry {
+            binding: prism_debug::KERNEL_DEBUG_BINDING,
+            resource: buf.buffer.as_entire_binding(),
+        }],
+    );
+    Some(Arc::new(DebugGroups { empty, debug }))
+}
+
 // ---------------------------------------------------------------------------
 // Executores
 // ---------------------------------------------------------------------------
@@ -1583,6 +1660,13 @@ fn record_batch(
             pass.set_pipeline(pipeline);
             let bg = &d.bind_groups[d.mask().min(d.bind_groups.len() - 1)];
             pass.set_bind_group(0, bg, &[]);
+            if let Some(g) = &d.debug_groups {
+                if vg.is_empty() {
+                    pass.set_bind_group(1, &g.empty, &[]);
+                }
+                pass.set_bind_group(2, &g.empty, &[]);
+                pass.set_bind_group(prism_debug::KERNEL_DEBUG_GROUP, &g.debug, &[]);
+            }
             let dispatch = |pass: &mut prism_bevy_compat::render::render_resource::ComputePass<
                 '_,
             >| match &d.size {

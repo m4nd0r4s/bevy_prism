@@ -14,6 +14,7 @@ prism_compute.workspace = true
 prism_instances.workspace = true
 prism_std.workspace = true
 prism_material.workspace = true
+prism_debug.workspace = true
 # Fase 4: `.mat.ron`, material dinâmico e save-back (feature `assets`, padrão).
 prism_asset = { workspace = true, optional = true }
 
@@ -25,9 +26,19 @@ assets = ["dep:prism_asset"]
 # watcher do Bevy recarrega `.mat.ron`, `.wesl` e imagens editados em disco. O portão de shaders
 # e o resto do hot reload do Prism funcionam sem ela (com qualquer fonte que avise mudanças).
 hot_reload = ["bevy/file_watcher"]
+# Debug nos shaders (`docs/fase-4-design.md` §4, decisão P3: opt-in): binding 127 (só fragment)
+# nos surface materials, `@group(3)` no job escolhido, inspetores de pixel e de thread, modos de
+# visualização (F5) e detector de NaN/Inf (F6/F7). Sem ela, `bevy_prism::debug` no WESL é no-op.
+debug = ["prism_debug/debug", "prism_material/debug", "prism_compute/debug"]
 
 # Os exemplos exibem texturas num `Sprite` (feature `2d` do Bevy).
 [dev-dependencies]
 bevy = { workspace = true, features = ["2d"] }
 # Só o `bench_raw_vs_prism` (referência escrita à mão): `QuerySet` do wgpu para os timestamps.
 prism_bevy_compat.workspace = true
+# Testes de GPU (inspetor de thread no boids).
+prism_test.workspace = true
+
+[[test]]
+name = "thread_inspector_boids"
+required-features = ["debug"]

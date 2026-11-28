@@ -186,6 +186,7 @@ impl<K: Kernel> StepKernel for K {
                     swaps_before: Vec::new(),
                     swaps_after: Vec::new(),
                     layout: None,
+                    debug: false,
                     prepare: prepare_typed_step::<K>,
                 },
             })),
@@ -621,11 +622,13 @@ type ErasedExtractQuery<'a> = (
 pub(crate) fn extract_erased(
     jobs: Extract<Query<ErasedExtractQuery, Without<Paused>>>,
     commands: Extract<Option<Res<crate::commands::PlannedCommands>>>,
+    debug: Extract<Option<Res<prism_debug::DebugSelection>>>,
     feedback: Res<JobFeedback>,
     mut out: ResMut<ExtractedErased>,
 ) {
     out.nodes.clear();
     let fb = feedback.lock();
+    let debug_job = crate::render::debug_job(debug.as_deref());
     for (e, ep, plan, sched, runs, gen_, once, shadow_views) in &jobs {
         if !plan.valid || !sched.scheduled || ep.steps.is_empty() {
             continue;
@@ -639,7 +642,18 @@ pub(crate) fn extract_erased(
             stage: sched.stage,
             rank: sched.rank,
             batch: sched.batch,
-            steps: ep.steps.clone(),
+            steps: if debug_job == Some(e) {
+                // Inspetor de thread: este job roda com o `@group(3)` de debug.
+                ep.steps
+                    .iter()
+                    .map(|s| ExtractedStep {
+                        debug: true,
+                        ..s.clone()
+                    })
+                    .collect()
+            } else {
+                ep.steps.clone()
+            },
             runs,
         });
     }
