@@ -104,6 +104,17 @@ fn build_detail(commands: &mut Commands, fonts: &InspectorFonts, parent: Entity,
             },
         );
     }
+    // Material em quarentena (Fase 5 §5.6): volta para o material original.
+    if e.quarantined
+        && let Some(name) = e.owner.strip_prefix("material ")
+    {
+        let name = name.to_string();
+        button(commands, actions, "Voltar", false).observe(
+            move |_: On<Activate>, mut out: MessageWriter<InspectorCommand>| {
+                out.write(InspectorCommand::RestoreMaterials(Some(name.clone())));
+            },
+        );
+    }
     button(commands, actions, "Limpar", false).observe(
         |_: On<Activate>, mut out: MessageWriter<InspectorCommand>| {
             out.write(InspectorCommand::ClearErrors);

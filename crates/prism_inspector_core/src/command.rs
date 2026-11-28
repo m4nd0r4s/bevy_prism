@@ -80,6 +80,8 @@ pub enum InspectorCommand {
     PauseJob(Entity),
     /// Despausa um job (também tira a quarentena).
     ResumeJob(Entity),
+    /// Devolve os materiais em quarentena (`Some(nome)`: só os desse material; Fase 5 §5.6).
+    RestoreMaterials(Option<String>),
     /// Roda por um frame os jobs pausados pelo inspector.
     StepFrame,
     /// Seleciona um pixel (físico, no alvo da câmera) no inspetor de pixel.
@@ -411,6 +413,9 @@ fn apply(world: &mut World, state: &mut InspectorState, c: InspectorCommand) {
                     ent.insert(JobStatus::Pending);
                 }
             }
+        }
+        InspectorCommand::RestoreMaterials(name) => {
+            world.write_message(prism_material::RestoreQuarantined(name));
         }
         InspectorCommand::StepFrame => {
             let mut q = world.query_filtered::<Entity, (With<InspectorPaused>, With<Paused>)>();

@@ -50,6 +50,8 @@ impl SurfaceMaterialAppExt for App {
         self.world_mut()
             .get_resource_or_init::<crate::types::SurfaceMaterialTypes>()
             .push(crate::types::entry_of::<M>(shader));
+        // Fase 5 §5.6: quarentena (erro de GPU atribuído ao material → material de erro).
+        crate::error_material::add::<M>(self);
         // Fase 4 §4.1: nome do id de debug e o "toque" que re-especializa ao ligar o debug.
         prism_debug::register_material(self, M::NAME, touch_materials::<M>);
         // Grafo (prism-aov.15): consumidor por asset e aviso de atraso de um frame.

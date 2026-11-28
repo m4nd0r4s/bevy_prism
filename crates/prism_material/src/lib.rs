@@ -33,6 +33,7 @@ pub mod codegen;
 mod complexity;
 pub mod consumer;
 pub mod contract;
+pub mod error_material;
 pub mod fields;
 pub mod instance;
 pub mod material;
@@ -55,6 +56,7 @@ pub use contract::{
     LIGHT_CONTRACT_VERSION, LIGHT_MODULE, LIGHT_WESL, SURFACE_CONTRACT_VERSION, SURFACE_MODULE,
     SURFACE_WESL,
 };
+pub use error_material::{ErrorMaterial, MaterialQuarantine, RestoreQuarantined};
 pub use material::{
     Blend, Cull, RenderMethod, ShadingModel, SurfaceFeatures, SurfaceMaterial, SurfaceMaterialInfo,
 };
@@ -81,6 +83,8 @@ pub struct PrismMaterialPlugin;
 impl Plugin for PrismMaterialPlugin {
     fn build(&self, app: &mut App) {
         contract::register_surface_contract(app);
+        // Fase 5 §5.6: quarentena de material (o material de erro e o "voltar").
+        error_material::build(app);
         // Fase 4 §4: `bevy_prism::debug` (sempre importável) e o módulo dos templates.
         prism_debug::install(app);
         if let Some(mut shaders) = app.world_mut().get_resource_mut::<Assets<Shader>>() {
