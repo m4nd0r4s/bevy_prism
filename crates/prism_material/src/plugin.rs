@@ -74,6 +74,14 @@ impl SurfaceMaterialAppExt for App {
         let (module, source) = M::generated_module();
         self.register_wesl_module(&module, source);
         let spec = M::info().template_spec();
+        if M::info().reads_scene_color && M::info().prepass {
+            warn!(
+                "surface material `{}`: `reads_scene_color` com `prepass = true`: o material entra \
+                 no prepass e `bevy_prism::scene::depth*`/`normal` leem a própria superfície; use \
+                 #[material(reads_scene_color, prepass = false)] (docs/fase-5-design.md §3.1)",
+                M::NAME
+            );
+        }
         // Falha cedo (marcador de template, caminho inválido), mesmo com a inserção adiada.
         crate::codegen::generate(&spec).unwrap_or_else(|e| panic!("{e}"));
         let world = self.world_mut();

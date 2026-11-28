@@ -50,6 +50,7 @@ const BOOL_ARGS: &[&str] = &[
     "prepass",
     "shadows",
     "oit",
+    "reads_scene_color",
 ];
 const FEATURES: &[&str] = &["clearcoat", "anisotropy", "transmission", "subsurface"];
 
@@ -965,7 +966,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                 <Self as #mm::SurfaceMaterial>::info().sort_bias
             }
             fn reads_view_transmission_texture(&self) -> bool {
-                <Self as #mm::SurfaceMaterial>::info().features.transmission
+                <Self as #mm::SurfaceMaterial>::info().reads_view_transmission_texture()
             }
             fn enable_prepass() -> bool {
                 <Self as #mm::SurfaceMaterial>::info().prepass

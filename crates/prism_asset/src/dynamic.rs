@@ -683,7 +683,7 @@ impl ErasedSurfaceSource for DynamicSurfaceMaterial {
             alpha_mode: self.blend.alpha_mode(),
             opaque_render_method: info.opaque_render_method(),
             depth_bias: info.sort_bias,
-            reads_view_transmission_texture: info.features.transmission,
+            reads_view_transmission_texture: info.reads_view_transmission_texture(),
             prepass: info.prepass,
             shadows: info.shadows,
             oit: info.oit,

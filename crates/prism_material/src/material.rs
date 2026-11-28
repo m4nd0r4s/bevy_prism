@@ -52,6 +52,7 @@
 //! | `depth_bias` | `0.0` | `DepthBiasState::constant` |
 //! | `sort_bias` | `0.0` | `Material::depth_bias` (ordem de desenho dos transparentes) |
 //! | `prepass`, `shadows`, `oit` | `true` | `Material::enable_*` (por tipo; A2) |
+//! | `reads_scene_color` | `false` | `Material::reads_view_transmission_texture`: o material vai para a fase `Transmissive3d` e `bevy_prism::scene::color()` lê a cor da cena (exige `ScreenSpaceTransmission` na câmera; Fase 5 §3.1). Peça junto `prepass = false` (senão a depth lida é a do próprio material; aviso no registro) |
 //! | `render_method = Auto \| Forward \| Deferred` | `Auto` | [`RenderMethod`] |
 //! | `features(clearcoat, anisotropy, transmission, subsurface)` | — | defs `STANDARD_MATERIAL_*` |
 //! | `globals(Weather, ..)` | — | [`MaterialGlobals`](crate::globals::MaterialGlobals) nos bindings 110.. |
@@ -241,6 +242,9 @@ pub struct SurfaceMaterialInfo {
     pub shadows: bool,
     /// `Material::enable_oit`.
     pub oit: bool,
+    /// `#[material(reads_scene_color)]`: lê a cor da cena (`bevy_prism::scene::color`, Fase 5
+    /// §3.1); liga `Material::reads_view_transmission_texture`.
+    pub reads_scene_color: bool,
     /// Caminho dos opacos.
     pub render_method: RenderMethod,
     /// Features do PBR.
@@ -267,6 +271,7 @@ impl SurfaceMaterialInfo {
             prepass: true,
             shadows: true,
             oit: true,
+            reads_scene_color: false,
             render_method: RenderMethod::Auto,
             features: SurfaceFeatures {
                 clearcoat: false,
@@ -292,6 +297,12 @@ impl SurfaceMaterialInfo {
             f |= StandardMaterialFlags::UNLIT;
         }
         (f.bits(), blend.alpha_cutoff())
+    }
+
+    /// `Material::reads_view_transmission_texture`: transmissão especular ou
+    /// `reads_scene_color` (o material desenha na `Transmissive3d`, depois dos opacos).
+    pub fn reads_view_transmission_texture(&self) -> bool {
+        self.features.transmission || self.reads_scene_color
     }
 
     /// Estado de render que entra na chave do pipeline.

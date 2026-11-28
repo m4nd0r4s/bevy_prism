@@ -9,6 +9,7 @@
 //! | `bevy_prism::color` | `srgb_to_linear`, `linear_to_srgb`; `linear_to_oklab`, `oklab_to_linear`, `oklab_to_oklch`, `oklch_to_oklab`; `rgb_to_hsv`, `hsv_to_rgb`; `luminance` (Rec. 709); `blackbody` |
 //! | `bevy_prism::noise` | `value2/3`, `perlin2/3`, `simplex2/3` (~[-1, 1]); `worley2/3 -> vec2` (F1, F2); `fbm2/3`, `ridged2/3` (`p, octaves: i32, lacunarity, gain`); `curl2`, `curl3`; `domain_warp2`; `cell_hash2/3`, `cell_grad2/3` |
 //! | `bevy_prism::sdf` | 2D: `sd_circle`, `sd_box2`, `sd_round_box2`, `sd_segment`; 3D: `sd_sphere`, `sd_box`, `sd_round_box`, `sd_capsule`, `sd_torus`, `sd_cylinder`, `sd_plane`; `op_union`, `op_subtract`, `op_intersect`, `op_smooth_*`, `op_round`, `op_onion`; `sdf_normal_from_samples` |
+//! | `bevy_prism::scene::math` | `DEPTH_NONE`; `ndc_from_uv`, `uv_from_ndc`, `perspective_near`, `linear_depth(ndc_z, near)`, `world_position(world_from_clip, uv, ndc_z)`, `project(clip_from_world, p) -> (uv, ndc_z)` (Fase 5 §3.1; o `bevy_prism::scene` dos materiais fica no `prism_material`) |
 //! | `bevy_prism::uv` | `triplanar_weights`, `triplanar_sample[_level]`, `triplanar_normal[_level]`; `parallax_offset`, `parallax_occlusion`; `flipbook_uv`, `flipbook_blend[_level]`; `polar`, `rotate_uv`, `tile_uv` |
 //!
 //! ```wesl
@@ -36,6 +37,10 @@ pub const LIBRARY: &[(&str, &str)] = &[
     ("bevy_prism::noise", include_str!("wesl/lib/noise.wesl")),
     ("bevy_prism::sdf", include_str!("wesl/lib/sdf.wesl")),
     ("bevy_prism::uv", include_str!("wesl/lib/uv.wesl")),
+    (
+        "bevy_prism::scene::math",
+        include_str!("wesl/lib/scene_math.wesl"),
+    ),
 ];
 
 /// Registra os módulos de [`LIBRARY`] (idempotente). Não faz nada sem `Assets<Shader>`.
