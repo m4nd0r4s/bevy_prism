@@ -63,7 +63,10 @@ pub use dynamic::{
     DynamicSurfaceMaterialPlugin,
 };
 pub use error::MatError;
-pub use hot::{HotReloadSettings, HotReloadStats, LoadLog, MatHotReloadPlugin, touch_image_users};
+pub use hot::{
+    HotReloadSettings, HotReloadStats, LoadLog, MatHotReloadPlugin, MaterialReloaded,
+    touch_image_users,
+};
 pub use kernel_preset::{KernelPreset, KernelPresetJob, KernelPresetPlugin};
 pub use loader::{MatFile, MatFileLoader, MatLoader};
 pub use pipelines_file::{
@@ -73,7 +76,9 @@ pub use registry::{
     MaterialSwaps, SurfaceMaterialAssetExt, SurfaceMaterialRegistry, swap_mesh_material,
 };
 pub use ron_doc::MatDocEdit;
-pub use save::{MatSaveStore, MatStore, SaveReport, save_material, save_material_as};
+pub use save::{
+    MatSaveStore, MatStore, SaveReport, save_material, save_material_as, unsaved_fields,
+};
 pub use value::{Changed, MatFields, MatSchema, MatType, MatValue, Section};
 
 /// O que é preciso para carregar materiais de arquivo.

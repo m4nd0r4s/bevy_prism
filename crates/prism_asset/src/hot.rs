@@ -17,9 +17,12 @@
 //!   frame do reload (edições feitas entre o save e o reload não se perdem). Um texto diferente
 //!   (outro editor mexeu no arquivo depois) é um reload normal. `Modified` sem reload (um `set`
 //!   em memória) não conta.
+//! - **Recarregado do disco** (prism-0cz.28): um `Modified` de um material cujo `.mat.ron` foi
+//!   carregado de novo (não o primeiro load) vira a mensagem [`MaterialReloaded`]; o inspector a
+//!   usa para limpar o "não salvo" quando o valor em memória volta a ser o do arquivo.
 
 use std::any::{Any, TypeId};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use bevy::asset::{AssetPath, UntypedAssetId};
@@ -72,6 +75,8 @@ impl Plugin for MatHotReloadPlugin {
             .init_resource::<LoadLog>()
             .init_resource::<RecentLoads>()
             .init_resource::<ModifiedMaterials>()
+            .init_resource::<ReloadTracker>()
+            .add_message::<MaterialReloaded>()
             .add_systems(First, snapshot_saved_materials)
             .add_systems(
                 PostUpdate,
@@ -133,6 +138,20 @@ impl LoadLog {
 
 fn path_key(path: &AssetPath<'_>) -> String {
     path.path().to_string_lossy().replace('\\', "/")
+}
+
+/// Um material de arquivo foi recarregado do disco (o `.mat.ron` foi lido de novo e o asset
+/// trocado; inclui o eco do próprio save, que o [`MatHotReloadPlugin`] desfaz). Escrita no
+/// `PostUpdate`.
+#[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MaterialReloaded(pub UntypedAssetId);
+
+/// Caminhos já carregados uma vez e reloads (segundo load em diante) esperando o `Modified`:
+/// caminho → frames de idade.
+#[derive(Resource, Default)]
+struct ReloadTracker {
+    seen: HashSet<String>,
+    pending: HashMap<String, u32>,
 }
 
 /// Loads recentes de arquivos salvos, esperando o `Modified` que os aplica: caminho → (hash,
@@ -221,6 +240,37 @@ fn ignore_own_saves(world: &mut World) {
     let modified = std::mem::take(&mut world.resource_mut::<ModifiedMaterials>().0);
     // Loads novos de arquivos salvos (os outros não interessam).
     let loads = world.resource::<LoadLog>().drain();
+    {
+        let mut tracker = world.resource_mut::<ReloadTracker>();
+        tracker.pending.retain(|_, age| {
+            *age += 1;
+            *age < 600
+        });
+        for (path, _) in &loads {
+            if !tracker.seen.insert(path.clone()) {
+                tracker.pending.insert(path.clone(), 0);
+            }
+        }
+    }
+    if !modified.is_empty() && !world.resource::<ReloadTracker>().pending.is_empty() {
+        for id in &modified {
+            let Some(key) = world
+                .resource::<AssetServer>()
+                .get_path(*id)
+                .map(|p| path_key(&p))
+            else {
+                continue;
+            };
+            if world
+                .resource_mut::<ReloadTracker>()
+                .pending
+                .remove(&key)
+                .is_some()
+            {
+                world.write_message(MaterialReloaded(*id));
+            }
+        }
+    }
     {
         let saved: Vec<String> = world
             .resource::<SavedHashes>()

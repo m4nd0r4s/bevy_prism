@@ -606,3 +606,56 @@ fn inspector_core_textures_atlas_and_render_target() {
     let v = texel(&mut gpu, plain).value.expect("cópia na CPU");
     assert!((v.red - 1.0).abs() < 1e-3 && v.green.abs() < 1e-3, "{v:?}");
 }
+
+/// prism-0cz.28 (`docs/fase-5-design.md` §5.5): recarregar o `.mat.ron` de um material editado
+/// e não salvo limpa o `*` (o valor em memória volta a ser o do arquivo); o reload de **outro**
+/// arquivo não limpa.
+#[test]
+fn inspector_core_unsaved_cleared_on_reload() {
+    let Some((mut gpu, fs)) = setup("inspector_core_unsaved_cleared_on_reload") else {
+        return;
+    };
+    let path = "materials/rock.mat.ron";
+    let original = fs.read(path).unwrap();
+    let h = load::<Rock>(&mut gpu, path);
+    let other = load::<Rock>(&mut gpu, "materials/rock_mossy.mat.ron");
+    let id = h.id().untyped();
+    let unsaved = |gpu: &mut GpuTestContext| {
+        model(gpu)
+            .materials
+            .iter()
+            .find(|e| e.id == id)
+            .map(|e| e.unsaved)
+    };
+    let moss = |gpu: &mut GpuTestContext| {
+        gpu.world()
+            .resource::<Assets<Rock>>()
+            .get(&h)
+            .unwrap()
+            .moss_amount
+    };
+    let file_moss = moss(&mut gpu);
+    send(
+        &mut gpu,
+        InspectorCommand::SetParam {
+            material: id,
+            name: "moss_amount".into(),
+            value: 0.85f32.into(),
+        },
+    );
+    assert_eq!(unsaved(&mut gpu), Some(true));
+    // Controle: recarregar outro arquivo não mexe no `*` deste.
+    let mossy = fs.read("materials/rock_mossy.mat.ron").unwrap();
+    fs.modify("materials/rock_mossy.mat.ron", &mossy);
+    gpu.update_n(30);
+    assert!(gpu.world().resource::<Assets<Rock>>().get(&other).is_some());
+    assert_eq!(unsaved(&mut gpu), Some(true));
+    assert_eq!(moss(&mut gpu), 0.85);
+    // Recarregar o arquivo (mesmo texto) devolve o valor do disco e limpa o `*`.
+    fs.modify(path, &original);
+    gpu.update_until("o reload do rock.mat.ron", 600, |w| {
+        w.resource::<Assets<Rock>>().get(&h).unwrap().moss_amount == file_moss
+    });
+    gpu.update_n(2);
+    assert_eq!(unsaved(&mut gpu), Some(false));
+}

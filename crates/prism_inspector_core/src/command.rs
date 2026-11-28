@@ -6,6 +6,7 @@ use std::ops::Range;
 use std::path::PathBuf;
 
 use bevy::asset::{UntypedAssetId, UntypedHandle};
+use bevy::ecs::message::MessageCursor;
 use bevy::prelude::*;
 use prism_asset::{DynamicSurfaceMaterial, MatError, SurfaceMaterialRegistry};
 use prism_bevy_compat::render::ShaderBuffer;
@@ -291,6 +292,34 @@ pub(crate) fn apply_commands(world: &mut World) {
         apply(world, &mut state, c);
     }
     world.insert_resource(state);
+}
+
+/// `Last`: um material com edições não salvas cujo `.mat.ron` foi recarregado
+/// ([`prism_asset::MaterialReloaded`]) deixa de ser "não salvo" quando o valor em memória volta a
+/// ser o do arquivo (a mesma comparação do save: [`prism_asset::unsaved_fields`] vazio).
+pub(crate) fn clear_unsaved_on_reload(
+    world: &mut World,
+    mut cursor: Local<MessageCursor<prism_asset::MaterialReloaded>>,
+) {
+    let Some(messages) = world.get_resource::<Messages<prism_asset::MaterialReloaded>>() else {
+        return;
+    };
+    let reloaded: Vec<UntypedAssetId> = cursor.read(messages).map(|m| m.0).collect();
+    if reloaded.is_empty() {
+        return;
+    }
+    let candidates: Vec<UntypedAssetId> = {
+        let state = world.resource::<InspectorState>();
+        reloaded
+            .into_iter()
+            .filter(|id| state.unsaved.contains(id))
+            .collect()
+    };
+    for id in candidates {
+        if prism_asset::unsaved_fields(world, id).is_ok_and(|f| f.is_empty()) {
+            world.resource_mut::<InspectorState>().unsaved.remove(&id);
+        }
+    }
 }
 
 fn apply(world: &mut World, state: &mut InspectorState, c: InspectorCommand) {

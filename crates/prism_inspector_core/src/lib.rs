@@ -211,6 +211,11 @@ impl Plugin for InspectorCorePlugin {
                 Update,
                 command::apply_commands.in_set(InspectorSystems::Commands),
             )
+            // prism-0cz.28: o `*` sai quando o arquivo recarregado iguala o valor em memória.
+            .add_systems(
+                Last,
+                command::clear_unsaved_on_reload.before(InspectorSystems::Refresh),
+            )
             .add_systems(
                 Last,
                 (

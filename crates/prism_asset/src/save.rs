@@ -309,6 +309,27 @@ fn dynamic_fields(
 
 /// Grava o material `id` no `.mat.ron` de onde ele veio (ver o [módulo](self)).
 pub fn save_material(world: &mut World, id: UntypedAssetId) -> Result<SaveReport, MatError> {
+    let (store, path, text, new, written) = plan_save(world, id)?;
+    finish(world, store.as_ref(), path, Some(&text), new, written)
+}
+
+/// Os campos que [`save_material`] escreveria agora (vazio = o valor em memória é o do
+/// arquivo), sem gravar nada. É a comparação do save: o inspector a usa para limpar o "não
+/// salvo" quando o arquivo é recarregado (prism-0cz.28).
+pub fn unsaved_fields(world: &mut World, id: UntypedAssetId) -> Result<Vec<String>, MatError> {
+    plan_save(world, id).map(|(.., written)| written)
+}
+
+type SavePlan = (
+    Arc<dyn MatStore>,
+    AssetPath<'static>,
+    String,
+    String,
+    Vec<String>,
+);
+
+/// Lê o arquivo de `id` e calcula o texto novo e os campos escritos.
+fn plan_save(world: &mut World, id: UntypedAssetId) -> Result<SavePlan, MatError> {
     let store = store(world);
     let server = world.resource::<AssetServer>().clone();
     let Some(path) = server.get_path(id).map(|p| p.into_owned()) else {
@@ -339,7 +360,7 @@ pub fn save_material(world: &mut World, id: UntypedAssetId) -> Result<SaveReport
         let inherited = |n: &str| parent.iter().find(|(k, _)| *k == n).map(|(_, v)| v.clone());
         edit_file(&server, &path, &text, &fields, &inherited, false)?
     };
-    finish(world, store.as_ref(), path, Some(&text), new, written)
+    Ok((store, path, text, new, written))
 }
 
 fn parent_values(
