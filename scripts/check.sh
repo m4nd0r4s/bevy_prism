@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Quality gate local do Prism: fmt, clippy, testes e docs do workspace principal.
-# Uso: ./scripts/check.sh [--spikes]   (--spikes também compila os spikes da Fase 0)
+# Prism local quality gate: fmt, clippy, tests and docs for the main workspace.
+# Usage: ./scripts/check.sh [--spikes]   (--spikes also builds the Phase 0 spikes)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 echo "==> fmt";    cargo fmt --all -- --check

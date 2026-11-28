@@ -10,5 +10,5 @@ target/
 .beads/proxieddb/
 *.gate.lock*
 
-# Cópia de trabalho do roteiro do exemplo material_lab (apagada no fim da execução).
+# Working copy for the material_lab example script (deleted at the end of the run).
 crates/bevy_prism/assets/materials/lab/rock_check.mat.ron
