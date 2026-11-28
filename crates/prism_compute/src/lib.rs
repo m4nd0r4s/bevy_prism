@@ -96,6 +96,7 @@ pub use dynamic::{
 pub use sequence::ComputeSequence;
 pub use step::{ComputeStep, IntoComputeStep};
 
+pub use graph::JobSchedule;
 pub use indirect::{
     DispatchIndirectArgs, DrawIndexedIndirectArgs, DrawIndirectArgs, IndirectAssetsExt,
 };
@@ -117,7 +118,7 @@ pub use prism_graph::{
     PrismGraph, Scope,
 };
 pub use prism_macros::Kernel;
-pub use recovery::{RerunOnRecovery, init_kernel_render_resources};
+pub use recovery::{Quarantined, RerunOnRecovery, init_kernel_render_resources};
 pub use render::NoPrismViewJobs;
 pub use render::PrismRenderSystems;
 pub use render_system::{

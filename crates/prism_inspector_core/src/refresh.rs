@@ -1,0 +1,475 @@
+//! Monta o [`InspectorModel`](crate::InspectorModel) a partir do main world (`Last`).
+
+use std::collections::{HashMap, VecDeque};
+
+use bevy::asset::RenderAssetUsages;
+use bevy::asset::{AssetPath, UntypedAssetId};
+use bevy::diagnostic::FrameCount;
+use bevy::prelude::*;
+use prism_asset::doc::MatDoc;
+use prism_asset::{DynamicSurfaceMaterial, MatStore};
+use prism_bevy_compat::render::{BufferUsages, ShaderBuffer, ShaderBufferData, TextureUsages};
+use prism_compute::{JobSchedule, JobStatus, Paused, PrismTimings, Quarantined};
+use prism_gpu::{GpuBytesMirror, buffer_element};
+use prism_graph::{GpuAccesses, GpuResource, NodeKind, PrismGraph, Scope};
+use prism_material::SurfaceMaterialTypes;
+use prism_material::fields::{MatType, Section};
+
+use crate::layout::{count_non_finite, element_fields};
+use crate::model::*;
+use crate::pipelines::PrismPipelines;
+use crate::{InspectorModel, InspectorState};
+
+/// Quantos tempos de GPU cada job guarda para o gráfico.
+pub const HISTORY: usize = 120;
+
+pub(crate) fn refresh(world: &mut World) {
+    let frame = world.get_resource::<FrameCount>().map_or(0, |f| f.0);
+    let mut state = world
+        .remove_resource::<InspectorState>()
+        .unwrap_or_default();
+    let materials = materials(world, &mut state);
+    let graph = graph(world);
+    let jobs = jobs(world, &mut state);
+    let buffers = buffers(world, &state);
+    let textures = textures(world);
+    let errors = world
+        .get_resource::<crate::ErrorLog>()
+        .map(|l| l.entries().to_vec())
+        .unwrap_or_default();
+    world.insert_resource(state);
+    let mut model = world.resource_mut::<InspectorModel>();
+    model.materials = materials;
+    model.jobs = jobs;
+    model.buffers = buffers;
+    model.textures = textures;
+    model.graph = graph;
+    model.errors = errors;
+    model.frame = frame;
+    model.generation += 1;
+}
+
+fn pipelines_of(world: &World, name: &str) -> Vec<PipelineInfo> {
+    let prefix = format!("prism_material_{name}_");
+    world
+        .get_resource::<PrismPipelines>()
+        .map(|p| {
+            p.list()
+                .into_iter()
+                .filter(|i| i.label.starts_with(&prefix))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Onde cada campo está escrito na cadeia de `.mat.ron` de `path` (cache por caminho).
+fn sources(
+    world: &World,
+    state: &mut InspectorState,
+    path: &AssetPath<'static>,
+) -> HashMap<String, ValueSource> {
+    if let Some(s) = state.sources.get(path) {
+        return s.clone();
+    }
+    let store: std::sync::Arc<dyn MatStore> = world
+        .get_resource::<prism_asset::MatSaveStore>()
+        .map(|s| s.0.clone())
+        .unwrap_or_else(|| std::sync::Arc::new(prism_asset::save::FileStore::default_assets()));
+    let mut out = HashMap::new();
+    let Ok(text) = store.read(path) else {
+        return out;
+    };
+    let read = |p: &AssetPath<'static>| store.read(p);
+    let Ok(chain) = prism_asset::chain::read_chain_with(path.clone(), text, read) else {
+        return out;
+    };
+    for (i, file) in chain.iter().enumerate().rev() {
+        let Ok(doc) = MatDoc::parse(&file.src) else {
+            continue;
+        };
+        let mut names: Vec<String> = doc
+            .root
+            .iter()
+            .map(|e| e.key.to_string())
+            .filter(|k| !matches!(k.as_str(), "type" | "parent" | "shader" | "name"))
+            .collect();
+        for sec in [&doc.params, &doc.textures, &doc.variants]
+            .into_iter()
+            .flatten()
+        {
+            names.extend(sec.fields.iter().map(|e| e.key.to_string()));
+        }
+        for n in names {
+            let src = if i == 0 {
+                ValueSource::File
+            } else {
+                ValueSource::Inherited(file.path.clone())
+            };
+            out.insert(n, src);
+        }
+    }
+    state.sources.insert(path.clone(), out.clone());
+    out
+}
+
+fn materials(world: &World, state: &mut InspectorState) -> Vec<MaterialEntry> {
+    let mut out = Vec::new();
+    let server = world.get_resource::<AssetServer>();
+    let path_of = |id: UntypedAssetId| server.and_then(|s| s.get_path(id).map(|p| p.into_owned()));
+    if let Some(types) = world.get_resource::<SurfaceMaterialTypes>() {
+        for t in types.iter() {
+            let schema = (t.schema)();
+            for id in (t.ids)(world) {
+                let Some(values) = (t.snapshot)(world, id) else {
+                    continue;
+                };
+                let path = path_of(id);
+                let src = path
+                    .as_ref()
+                    .map(|p| sources(world, state, p))
+                    .unwrap_or_default();
+                let mut e = MaterialEntry {
+                    id,
+                    type_name: t.type_path,
+                    name: t.name.to_string(),
+                    path: path.clone(),
+                    shader: t.shader.clone(),
+                    dynamic: false,
+                    params: Vec::new(),
+                    textures: Vec::new(),
+                    variants: Vec::new(),
+                    pipelines: pipelines_of(world, t.name),
+                    unsaved: state.unsaved.contains(&id),
+                };
+                for (name, value) in values {
+                    let Some(f) = schema.field(name) else {
+                        continue;
+                    };
+                    let source = match &path {
+                        None => ValueSource::Code,
+                        Some(_) => src.get(name).cloned().unwrap_or(ValueSource::Default),
+                    };
+                    push_field(
+                        &mut e,
+                        ParamInfo {
+                            name: name.to_string(),
+                            section: f.section,
+                            ty: f.ty.clone(),
+                            value,
+                            range: f.range,
+                            ui: UiHint::parse(f.ui),
+                            source,
+                        },
+                    );
+                }
+                out.push(e);
+            }
+        }
+    }
+    if let Some(dynamics) = world.get_resource::<Assets<DynamicSurfaceMaterial>>() {
+        let ids: Vec<_> = dynamics.ids().collect();
+        for id in ids {
+            let Some(m) = dynamics.get(id) else { continue };
+            let id = id.untyped();
+            let path = path_of(id);
+            let src = path
+                .as_ref()
+                .map(|p| sources(world, state, p))
+                .unwrap_or_default();
+            let def = m.def().clone();
+            let mut e = MaterialEntry {
+                id,
+                type_name: "DynamicSurfaceMaterial",
+                name: def.name.clone(),
+                path: path.clone(),
+                shader: def.shader.clone(),
+                dynamic: true,
+                params: Vec::new(),
+                textures: Vec::new(),
+                variants: Vec::new(),
+                pipelines: pipelines_of(world, &def.name),
+                unsaved: state.unsaved.contains(&id),
+            };
+            for (name, section, value) in m.read() {
+                let ty = match section {
+                    Section::Params => def
+                        .params
+                        .iter()
+                        .find(|p| p.name == name)
+                        .map(|p| p.ty.clone()),
+                    Section::Variants => def
+                        .variants
+                        .iter()
+                        .find(|p| p.name == name)
+                        .map(|p| p.ty.clone()),
+                    Section::Textures => Some(MatType::Texture { optional: true }),
+                    Section::Root => Some(MatType::Blend),
+                }
+                .unwrap_or_else(|| value.natural_type());
+                let range = def.ui.iter().find(|(n, _)| *n == name).map(|(_, r)| *r);
+                let source = match &path {
+                    None => ValueSource::Code,
+                    Some(_) => src.get(&name).cloned().unwrap_or(ValueSource::Default),
+                };
+                push_field(
+                    &mut e,
+                    ParamInfo {
+                        name,
+                        section,
+                        ty,
+                        value,
+                        range,
+                        ui: if range.is_some() {
+                            UiHint::Slider
+                        } else {
+                            UiHint::Auto
+                        },
+                        source,
+                    },
+                );
+            }
+            out.push(e);
+        }
+    }
+    out
+}
+
+fn push_field(e: &mut MaterialEntry, p: ParamInfo) {
+    match p.section {
+        Section::Params => e.params.push(p),
+        Section::Textures => e.textures.push(p),
+        Section::Variants | Section::Root => e.variants.push(p),
+    }
+}
+
+fn graph(world: &World) -> GraphSnapshot {
+    let Some(g) = world.get_resource::<PrismGraph>() else {
+        return GraphSnapshot::default();
+    };
+    let nodes = g
+        .nodes()
+        .iter()
+        .zip(g.plans())
+        .map(|(n, p)| GraphNodeInfo {
+            name: n.name.clone(),
+            kind: match n.kind {
+                NodeKind::Dispatch => "dispatch".into(),
+                NodeKind::RenderSystem => "render".into(),
+                NodeKind::Consumer => "consumer".into(),
+                NodeKind::Other(s) => s.into(),
+            },
+            stage: p.stage,
+            rank: p.rank,
+            batch: p.batch,
+            inferred: p.inferred,
+        })
+        .collect();
+    let edges = g
+        .edges()
+        .iter()
+        .map(|e| {
+            let why = match &e.kind {
+                prism_graph::EdgeKind::ReadAfterWrite(r) => format!("RAW {}", r.short_name()),
+                prism_graph::EdgeKind::WriteAfterRead(r) => format!("WAR {}", r.short_name()),
+                prism_graph::EdgeKind::WriteAfterWrite(r) => format!("WAW {}", r.short_name()),
+                prism_graph::EdgeKind::Order(l) => format!("ordem {l}"),
+            };
+            (e.from, e.to, why)
+        })
+        .collect();
+    let diagnostics = g.diagnostics().iter().map(|d| d.message.clone()).collect();
+    GraphSnapshot {
+        nodes,
+        edges,
+        diagnostics,
+    }
+}
+
+type JobQuery<'a> = (
+    Entity,
+    &'a JobStatus,
+    Option<&'a JobSchedule>,
+    Option<&'a GpuAccesses>,
+    Has<Paused>,
+    Has<Quarantined>,
+);
+
+fn jobs(world: &mut World, state: &mut InspectorState) -> Vec<JobEntry> {
+    let timings = world.get_resource::<PrismTimings>().cloned();
+    let fresh = timings
+        .as_ref()
+        .is_some_and(|t| t.frames != state.timing_frame);
+    if let Some(t) = &timings {
+        state.timing_frame = t.frames;
+    }
+    let mut q = world.query::<JobQuery>();
+    let mut out: Vec<JobEntry> = q
+        .iter(world)
+        .map(|(entity, status, schedule, acc, paused, quarantined)| {
+            let name = schedule
+                .map(|s| s.name.clone())
+                .filter(|n| !n.is_empty())
+                .or_else(|| acc.map(|a| a.kind_name.to_string()))
+                .unwrap_or_else(|| format!("job#{}", entity.index()));
+            let gpu_ms = timings
+                .as_ref()
+                .and_then(|t| t.get(&name))
+                .map(|t| t.gpu_ms);
+            let hist = state.history.entry(entity).or_default();
+            if fresh && let Some(ms) = gpu_ms {
+                hist.push_back(ms as f32);
+                if hist.len() > HISTORY {
+                    hist.pop_front();
+                }
+            }
+            let history: Vec<f32> = hist.iter().copied().collect();
+            let mean_ms = (!history.is_empty())
+                .then(|| history.iter().map(|&v| f64::from(v)).sum::<f64>() / history.len() as f64);
+            JobEntry {
+                entity,
+                name,
+                kind: acc.map_or_else(String::new, |a| a.kind_name.to_string()),
+                status: status.clone(),
+                stage: schedule.filter(|s| s.scheduled).map(|s| s.stage),
+                per_view: acc.is_some_and(|a| a.scope == Scope::PerView),
+                paused,
+                quarantined,
+                gpu_ms,
+                mean_ms,
+                history,
+                resources: acc
+                    .map(|a| a.accesses.iter().map(|(r, _)| r.short_name()).collect())
+                    .unwrap_or_default(),
+            }
+        })
+        .collect();
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    let live: Vec<Entity> = out.iter().map(|j| j.entity).collect();
+    state.history.retain(|e, _| live.contains(e));
+    out
+}
+
+/// Nós do grafo que tocam `r`.
+fn consumers_of(world: &World, r: &GpuResource) -> Vec<String> {
+    world
+        .get_resource::<PrismGraph>()
+        .map(|g| {
+            g.nodes()
+                .iter()
+                .filter(|n| n.accesses.iter().any(|(x, _)| x == r))
+                .map(|n| n.name.clone())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn buffers(world: &World, state: &InspectorState) -> Vec<BufferEntry> {
+    let Some(assets) = world.get_resource::<Assets<ShaderBuffer>>() else {
+        return Vec::new();
+    };
+    let mut out: Vec<BufferEntry> = assets
+        .iter()
+        .filter(|(_, b)| b.buffer_usage.contains(BufferUsages::STORAGE))
+        .map(|(id, b)| {
+            let size = match &b.data {
+                ShaderBufferData::Uninitialized(n) => *n,
+                ShaderBufferData::Initialized { buffer_size, .. } => *buffer_size,
+            };
+            let element = buffer_element(id);
+            let fields = element
+                .as_ref()
+                .map(|e| element_fields(&e.wgsl, &e.definitions, e.size))
+                .unwrap_or_default();
+            let stride = element.as_ref().map_or(4, |e| e.size.max(1));
+            let resource = GpuResource::Buffer(id);
+            let name = b.label.to_string();
+            let view = state.reads.get(&id).map(|(rows, mirror)| {
+                let m = world.get::<GpuBytesMirror>(*mirror);
+                let bytes = m.and_then(|m| m.latest()).map(|b| {
+                    // A cópia começa em `start & !3`; o elemento pode começar depois.
+                    let start = rows.start * stride;
+                    let skip = (start - (start & !3)) as usize;
+                    b.get(skip..).unwrap_or_default().to_vec()
+                });
+                let nan_count = bytes
+                    .as_deref()
+                    .map_or(0, |b| count_non_finite(b, stride, &fields));
+                BufferView {
+                    rows: rows.clone(),
+                    bytes,
+                    frame: m.map_or(0, GpuBytesMirror::frame),
+                    nan_count,
+                }
+            });
+            BufferEntry {
+                id,
+                name,
+                size,
+                len: size / stride,
+                cpu_copy: b.asset_usage.contains(RenderAssetUsages::MAIN_WORLD),
+                consumers: consumers_of(world, &resource),
+                element,
+                fields,
+                view,
+            }
+        })
+        .collect();
+    // Os usados pelo grafo primeiro, depois por nome.
+    out.sort_by(|a, b| {
+        b.consumers
+            .is_empty()
+            .cmp(&a.consumers.is_empty())
+            .reverse()
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    out
+}
+
+fn textures(world: &World) -> Vec<TextureEntry> {
+    let Some(images) = world.get_resource::<Assets<Image>>() else {
+        return Vec::new();
+    };
+    let server = world.get_resource::<AssetServer>();
+    let mut out: Vec<TextureEntry> = images
+        .iter()
+        .map(|(id, img)| {
+            let d = &img.texture_descriptor;
+            let usage = d.usage;
+            let name = server
+                .and_then(|s| s.get_path(id))
+                .map(|p| p.to_string())
+                .unwrap_or_else(|| {
+                    // `AssetId::Index` imprime `AssetIndex { index: N, generation: G }`.
+                    let dbg = format!("{id:?}");
+                    let n = dbg
+                        .split("index: ")
+                        .nth(1)
+                        .and_then(|r| r.split(|c: char| !c.is_ascii_digit()).next())
+                        .unwrap_or("?")
+                        .to_string();
+                    format!("Image#{n}")
+                });
+            TextureEntry {
+                id,
+                name,
+                size: UVec3::new(d.size.width, d.size.height, d.size.depth_or_array_layers),
+                format: format!("{:?}", d.format),
+                mips: d.mip_level_count,
+                cpu_data: img.data.is_some(),
+                gpu_written: usage.contains(TextureUsages::RENDER_ATTACHMENT)
+                    || usage.contains(TextureUsages::STORAGE_BINDING),
+                consumers: consumers_of(world, &GpuResource::Image(id)),
+            }
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        b.consumers
+            .len()
+            .cmp(&a.consumers.len())
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    out
+}
+
+/// Histórico de tempos por job.
+pub(crate) type History = HashMap<Entity, VecDeque<f32>>;

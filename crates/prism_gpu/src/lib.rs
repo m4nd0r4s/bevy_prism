@@ -113,15 +113,18 @@ pub mod recovery;
 mod register;
 mod types;
 
-pub use buffer::{GpuAssets, GpuBuffer, GpuBufferDesc, GpuTexture};
+pub use buffer::{BufferElement, GpuAssets, GpuBuffer, GpuBufferDesc, GpuTexture, buffer_element};
 pub use capabilities::{ComputeDisabled, ComputeFallback, GpuCapabilities};
 pub use globals::{GlobalsBuffer, MaterialGlobals, MaterialGlobalsAppExt};
 pub use prism_macros::{GpuType, gpu_type};
 pub use readback::{
-    CpuMirror, GpuRead, GpuReadbackCommandsExt, READBACK_RING_SLOTS, ReadbackBackend,
-    ReadbackBuilder, ReadbackLatency,
+    CpuMirror, GpuBytesMirror, GpuRead, GpuReadbackCommandsExt, READBACK_RING_SLOTS,
+    ReadbackBackend, ReadbackBuilder, ReadbackLatency,
 };
-pub use recovery::{GpuDeviceGeneration, GpuRecoverySettings, GpuRecoveryState, GpuStateLost};
+pub use recovery::{
+    GpuDeviceGeneration, GpuErrorLog, GpuErrorQuarantine, GpuErrorRecord, GpuRecoverySettings,
+    GpuRecoveryState, GpuStateLost,
+};
 pub use register::{GpuTypeAppExt, GpuTypeModules};
 pub use types::{GpuEnum, GpuLayout, GpuType};
 

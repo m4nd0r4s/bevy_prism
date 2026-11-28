@@ -498,7 +498,7 @@ pub fn generate_material_module(name: &str, bindings: &[MaterialBinding]) -> Str
 /// Um surface material: implementado por `#[derive(SurfaceMaterial)]` junto com
 /// `bevy::pbr::Material` e `AsBindGroup` (ver o [módulo](self)). Registre com
 /// [`add_surface_material`](crate::plugin::SurfaceMaterialAppExt::add_surface_material).
-pub trait SurfaceMaterial: Asset + Clone {
+pub trait SurfaceMaterial: Asset + Clone + crate::fields::MatFields {
     /// Nome (`prism_generated::<nome>`).
     const NAME: &'static str;
     /// Configuração por tipo.

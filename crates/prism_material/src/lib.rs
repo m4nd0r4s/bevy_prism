@@ -11,6 +11,8 @@
 //!   `cull_mode` em todos os passes, profundidade).
 //! - [`fields`]: campos por nome ([`fields::MatFields`], gerado pelo derive) para o `.mat.ron`,
 //!   o inspector e o save-back (Fase 4).
+//! - [`types`]: [`SurfaceMaterialTypes`], os tipos registrados com leitura/escrita por nome
+//!   (inspector, `save_material_as`).
 //! - [`consumer`]: materiais que leem compute como consumidores no grafo da GPU.
 //! - [`instance`]: `#[instance]` (parâmetros por entidade via `GpuComponentArrayBuffer`).
 //! - [`globals`]: `MaterialGlobals` (reexport do `prism_gpu`).
@@ -31,6 +33,7 @@ pub mod material;
 pub mod plugin;
 pub mod record;
 pub mod specialize;
+pub mod types;
 
 /// `MaterialGlobals` (`docs/fase-3-design.md` §5.1); mora no `prism_gpu` para os kernels também
 /// poderem usá-los.
@@ -41,6 +44,7 @@ pub use material::{
     Blend, Cull, RenderMethod, ShadingModel, SurfaceFeatures, SurfaceMaterial, SurfaceMaterialInfo,
 };
 pub use plugin::SurfaceMaterialAppExt;
+pub use types::{SurfaceMaterialType, SurfaceMaterialTypes};
 
 use bevy::prelude::*;
 use prism_shader::GeneratedModulesAppExt;

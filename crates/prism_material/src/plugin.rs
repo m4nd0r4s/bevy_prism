@@ -44,6 +44,11 @@ impl SurfaceMaterialAppExt for App {
         }
         self.add_plugins(MaterialPlugin::<M>::default());
         M::register_types(self);
+        // Fase 4 (inspector): leitura/escrita por nome de todo tipo registrado.
+        let shader = M::info().template_spec().user_asset.to_string();
+        self.world_mut()
+            .get_resource_or_init::<crate::types::SurfaceMaterialTypes>()
+            .push(crate::types::entry_of::<M>(shader));
         // Fase 4 §4.1: nome do id de debug e o "toque" que re-especializa ao ligar o debug.
         prism_debug::register_material(self, M::NAME, touch_materials::<M>);
         // Grafo (prism-aov.15): consumidor por asset e aviso de atraso de um frame.

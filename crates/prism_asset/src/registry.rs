@@ -31,6 +31,12 @@ pub struct RegistryEntry {
     /// `asset_server.load::<M>(path)`.
     pub load: fn(&AssetServer, AssetPath<'static>) -> UntypedHandle,
     /// Insere `MeshMaterial3d<M>(handle)` na entidade.
+    ///
+    /// **Ordem (prism-sjr.24):** trocar o tipo de material de uma entidade tem de acontecer
+    /// **antes** do `PostUpdate` (onde o Bevy decide quem re-especializar); trocando depois, um
+    /// frame sai com o pipeline do tipo antigo e o bind group do novo, e o wgpu derruba o app.
+    /// Use [`swap_mesh_material`] num sistema do `Update` (ou antes), ou
+    /// [`MaterialSwaps::queue`], que aplica no `Update` seguinte de qualquer lugar.
     pub insert_mesh_material: fn(&mut EntityWorldMut, UntypedHandle),
     /// Valores atuais do asset.
     pub snapshot: fn(&World, UntypedAssetId) -> Option<MatSnapshot>,
@@ -239,6 +245,10 @@ impl SurfaceMaterialAssetExt for App {
             .resource_mut::<SurfaceMaterialRegistry>()
             .entries
             .push(entry);
+        if !self.world().contains_resource::<MaterialSwaps>() {
+            self.init_resource::<MaterialSwaps>()
+                .add_systems(Update, apply_material_swaps);
+        }
         crate::hot::track_material::<M>(self);
         crate::pipelines_file::track_prewarm::<M>(self);
         self
@@ -247,3 +257,74 @@ impl SurfaceMaterialAssetExt for App {
 
 #[derive(Resource)]
 struct MatFileLoaderInstalled;
+
+/// Troca o material de `entity` por `material` (prism-sjr.24): tira todos os
+/// `MeshMaterial3d` conhecidos (os tipos do [`SurfaceMaterialRegistry`], o `StandardMaterial`
+/// e o [`DynamicMaterial3d`](crate::DynamicMaterial3d)) e põe o do tipo de `material`.
+///
+/// Chame **antes do `PostUpdate`** (ver [`RegistryEntry::insert_mesh_material`]); de outro
+/// lugar, use [`MaterialSwaps::queue`].
+pub fn swap_mesh_material(
+    world: &mut World,
+    entity: Entity,
+    material: UntypedHandle,
+) -> Result<(), MatError> {
+    let registry = world
+        .get_resource::<SurfaceMaterialRegistry>()
+        .cloned()
+        .unwrap_or_default();
+    let ty = material.type_id();
+    let typed = registry.by_type(ty).cloned();
+    let known = typed.is_some()
+        || ty == TypeId::of::<StandardMaterial>()
+        || ty == TypeId::of::<crate::DynamicSurfaceMaterial>();
+    if !known {
+        return Err(MatError::Other(format!(
+            "tipo de material sem registro ({material:?}): use add_surface_material_asset"
+        )));
+    }
+    let mut e = world
+        .get_entity_mut(entity)
+        .map_err(|e| MatError::Other(e.to_string()))?;
+    for entry in registry.entries() {
+        (entry.remove_mesh_material)(&mut e);
+    }
+    e.remove::<(MeshMaterial3d<StandardMaterial>, crate::DynamicMaterial3d)>();
+    match typed {
+        Some(entry) => (entry.insert_mesh_material)(&mut e, material),
+        None if ty == TypeId::of::<StandardMaterial>() => {
+            e.insert(MeshMaterial3d::<StandardMaterial>(material.typed()));
+        }
+        None => {
+            e.insert(crate::DynamicMaterial3d(material.typed()));
+        }
+    }
+    Ok(())
+}
+
+/// Fila de trocas de material aplicadas no `Update` seguinte (prism-sjr.24): para trocar de
+/// qualquer sistema (inclusive do `PostUpdate`) sem derrubar o app.
+#[derive(Resource, Default)]
+pub struct MaterialSwaps(Vec<(Entity, UntypedHandle)>);
+
+impl MaterialSwaps {
+    /// Pede a troca do material de `entity` (aplicada no próximo `Update`).
+    pub fn queue(&mut self, entity: Entity, material: impl Into<UntypedHandle>) {
+        self.0.push((entity, material.into()));
+    }
+}
+
+/// `Update`: aplica as trocas pedidas em [`MaterialSwaps`].
+pub(crate) fn apply_material_swaps(world: &mut World) {
+    let Some(mut swaps) = world.get_resource_mut::<MaterialSwaps>() else {
+        return;
+    };
+    if swaps.0.is_empty() {
+        return;
+    }
+    for (entity, material) in std::mem::take(&mut swaps.0) {
+        if let Err(e) = swap_mesh_material(world, entity, material) {
+            warn!("prism_asset: troca de material da entidade {entity}: {e}");
+        }
+    }
+}

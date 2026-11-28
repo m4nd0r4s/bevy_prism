@@ -14,14 +14,20 @@ use crate::job::{JobOrder, JobSeq, Paused};
 use crate::plugin::JobPlan;
 use crate::render_system::RenderSystemRegistry;
 
-/// Plano de um nó no grafo do frame (estágio, posição global, lote) e o nome exibido.
+/// Plano de um job no grafo do frame (estágio, posição global, lote) e o nome exibido (o mesmo
+/// do [`PrismTimings`](crate::PrismTimings) e do label `prism_kernel_*`). Só leitura: o
+/// `prism_compute` reescreve todo frame (o inspector lê daqui).
 #[derive(Component, Clone, Debug, Default, PartialEq)]
-pub(crate) struct JobSchedule {
+pub struct JobSchedule {
+    /// Estágio (explícito ou inferido).
     pub stage: GpuStage,
+    /// Posição na ordem global de execução.
     pub rank: u32,
+    /// Lote (compute pass) dentro do estágio.
     pub batch: u32,
+    /// Nome exibido: o `GpuLabel` ou `<kernel>#<entidade>`.
     pub name: String,
-    /// O nó entrou no grafo deste frame.
+    /// O nó entrou no grafo deste frame (um job pausado ou inválido fica com `false`).
     pub scheduled: bool,
 }
 

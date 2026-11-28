@@ -244,7 +244,9 @@ impl GpuAssets<'_> {
 
     /// Cria um buffer a partir de uma descrição completa.
     pub fn buffer_desc<T: GpuType>(&mut self, desc: GpuBufferDesc<T>) -> GpuBuffer<T> {
-        GpuBuffer::from_handle(self.buffers.add(desc.into_shader_buffer()))
+        let b = GpuBuffer::from_handle(self.buffers.add(desc.into_shader_buffer()));
+        record_element::<T>(b.id());
+        b
     }
 
     /// Cria um contador atômico (`array<atomic<u32>>` de 1 elemento, começa em 0).
@@ -386,4 +388,40 @@ mod tests {
         assert_eq!(short_type_name::<GpuTexture>(), "GpuTexture");
         assert_eq!(short_type_name::<bevy::math::Vec4>(), "Vec4");
     }
+}
+
+/// O tipo do elemento de um buffer criado pelo [`GpuAssets`] (para quem só tem o id: o
+/// inspector mostra a tabela do buffer por campo).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BufferElement {
+    /// Nome curto do tipo Rust (`Blade`, `u32`).
+    pub type_name: &'static str,
+    /// Tipo WGSL do elemento (`Blade`, `vec4<f32>`).
+    pub wgsl: Cow<'static, str>,
+    /// Declarações WGSL dos structs usados (dependências primeiro; vazio para tipos básicos).
+    pub definitions: String,
+    /// Tamanho do elemento (stride do `array<T>`), em bytes.
+    pub size: u64,
+}
+
+static ELEMENTS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<AssetId<ShaderBuffer>, BufferElement>>,
+> = std::sync::LazyLock::new(Default::default);
+
+fn record_element<T: GpuType>(id: AssetId<ShaderBuffer>) {
+    let e = BufferElement {
+        type_name: short_type_name::<T>(),
+        wgsl: T::wgsl_type(),
+        definitions: T::wgsl_definitions(),
+        size: T::SIZE,
+    };
+    if let Ok(mut m) = ELEMENTS.lock() {
+        m.insert(id, e);
+    }
+}
+
+/// O tipo do elemento do buffer `id`, se ele foi criado pelo [`GpuAssets`] (registro global do
+/// processo: ids de buffers já liberados podem continuar aqui).
+pub fn buffer_element(id: AssetId<ShaderBuffer>) -> Option<BufferElement> {
+    ELEMENTS.lock().ok()?.get(&id).cloned()
 }

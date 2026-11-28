@@ -185,6 +185,74 @@ fn creation(main_world: &World) -> RenderCreation {
     RenderCreation::Automatic(Box::new(settings))
 }
 
+/// Um erro de GPU visto pelo handler do Prism (`docs/fase-4-design.md` §4.6).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GpuErrorRecord {
+    /// Tipo.
+    pub ty: ErrorType,
+    /// Descrição do wgpu.
+    pub description: String,
+    /// Dono pelo label: `prism_kernel_<nome>`, `prism_material_<nome>_<pass>`, `prism_job_..`;
+    /// `None` = sem dono (erro do Bevy ou sem label).
+    pub owner: Option<String>,
+    /// `FrameCount` do main world.
+    pub frame: u32,
+    /// O dono foi posto em quarentena e o erro ignorado (o app segue sem recriar o device).
+    pub quarantined: bool,
+}
+
+/// Erros de GPU vistos pelo handler (main world). O inspector e o overlay de erros leem daqui;
+/// guarda os últimos 256.
+#[derive(Resource, Default, Debug, Clone)]
+pub struct GpuErrorLog {
+    /// Do mais antigo ao mais novo.
+    pub entries: Vec<GpuErrorRecord>,
+    /// Total desde o início (inclusive os descartados).
+    pub total: u64,
+}
+
+/// Quarentena (§4.6, só com a feature `debug` ou o inspector): um erro de **validação** cujo
+/// dono é achado pelo label é ignorado (`RenderErrorPolicy::Ignore`) em vez de ir para a
+/// política do usuário, e o dono é desligado pelo `prism_compute` (job: `Paused` + erro). Sem
+/// isto, a política continua a da Fase 2.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GpuErrorQuarantine {
+    /// Liga a quarentena.
+    pub enabled: bool,
+}
+
+/// O dono de um erro pelo label na descrição do wgpu: o primeiro
+/// `prism_(material|kernel|job)_[a-z0-9_]+` (labels auxiliares como `prism_kernel_bind_group`,
+/// `prism_kernel_uniform`, `prism_kernel_empty`, `prism_kernel_debug_*` e
+/// `prism_kernel_view_bind_group` não contam como dono).
+pub fn attribute_owner(description: &str) -> Option<String> {
+    const AUX: &[&str] = &[
+        "prism_kernel_bind_group",
+        "prism_kernel_uniform",
+        "prism_kernel_empty",
+        "prism_kernel_view_bind_group",
+    ];
+    let mut rest = description;
+    while let Some(p) = rest.find("prism_") {
+        let tail = &rest[p..];
+        let end = tail
+            .find(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'))
+            .unwrap_or(tail.len());
+        let word = tail[..end].trim_end_matches('_');
+        let kind_ok = ["prism_material_", "prism_kernel_", "prism_job_"]
+            .iter()
+            .any(|k| word.starts_with(k) && word.len() > k.len());
+        if kind_ok && !AUX.contains(&word) {
+            return Some(match word.strip_prefix("prism_kernel_debug_") {
+                Some(n) => format!("prism_kernel_{n}"),
+                None => word.to_string(),
+            });
+        }
+        rest = &tail[end.max(1)..];
+    }
+    None
+}
+
 /// O `RenderErrorHandler` que o Prism instala. Lê o estado dos recursos (o handler é um `fn`
 /// sem captura).
 pub fn prism_error_handler(
@@ -193,6 +261,35 @@ pub fn prism_error_handler(
     render_world: &mut World,
 ) -> RenderErrorPolicy {
     let frame = main_world.get_resource::<FrameCount>().map_or(0, |f| f.0);
+    // §4.6: atribuição pelo label e quarentena (antes da política do usuário).
+    let owner = attribute_owner(&error.description);
+    let quarantine = owner.is_some()
+        && error.ty == ErrorType::Validation
+        && main_world
+            .get_resource::<GpuErrorQuarantine>()
+            .is_some_and(|q| q.enabled);
+    {
+        let mut log = main_world.get_resource_or_init::<GpuErrorLog>();
+        log.total += 1;
+        if log.entries.len() >= 256 {
+            log.entries.remove(0);
+        }
+        log.entries.push(GpuErrorRecord {
+            ty: error.ty,
+            description: error.description.clone(),
+            owner: owner.clone(),
+            frame,
+            quarantined: quarantine,
+        });
+    }
+    if quarantine {
+        warn!(
+            "prism: erro de GPU atribuído a `{}` ({:?}); quarentena, o app continua",
+            owner.as_deref().unwrap_or_default(),
+            error.ty
+        );
+        return RenderErrorPolicy::Ignore;
+    }
     let settings = main_world
         .get_resource::<GpuRecoverySettings>()
         .cloned()
@@ -306,6 +403,8 @@ pub(crate) fn build(app: &mut App) {
     let generation = GpuDeviceGeneration::default();
     app.init_resource::<GpuRecoverySettings>()
         .init_resource::<GpuRecoveryState>()
+        .init_resource::<GpuErrorLog>()
+        .init_resource::<GpuErrorQuarantine>()
         .insert_resource(generation.clone())
         .add_message::<GpuStateLost>()
         .add_systems(First, maintain);
@@ -392,6 +491,50 @@ mod tests {
         assert_eq!(main.resource::<Messages<GpuStateLost>>().len(), 0);
         let s = main.resource::<GpuRecoveryState>();
         assert_eq!((s.recoveries(), s.residual_errors()), (1, 1));
+    }
+
+    #[test]
+    fn owner_by_label() {
+        assert_eq!(
+            attribute_owner(
+                "In a dispatch command, ComputePipeline with 'prism_kernel_cull' label is invalid"
+            ),
+            Some("prism_kernel_cull".into())
+        );
+        assert_eq!(
+            attribute_owner(
+                "BindGroup 'prism_kernel_bind_group' and pipeline 'prism_kernel_debug_step'"
+            ),
+            Some("prism_kernel_step".into())
+        );
+        assert_eq!(
+            attribute_owner("RenderPipeline 'prism_material_rock_main'"),
+            Some("prism_material_rock_main".into())
+        );
+        assert_eq!(attribute_owner("Buffer 'mesh_uniforms' is invalid"), None);
+        assert_eq!(attribute_owner("prism_kernel_"), None);
+    }
+
+    #[test]
+    fn quarantine_ignores_attributed_validation() {
+        let mut main = World::new();
+        let mut render = World::new();
+        main.insert_resource(UserRenderErrorHandler(user_stop));
+        main.insert_resource(GpuErrorQuarantine { enabled: true });
+        let e = RenderError {
+            ty: ErrorType::Validation,
+            description: "pipeline 'prism_kernel_boom' invalid".into(),
+            source: None,
+        };
+        let p = prism_error_handler(&e, &mut main, &mut render);
+        assert!(matches!(p, RenderErrorPolicy::Ignore));
+        let log = main.resource::<GpuErrorLog>();
+        assert_eq!(log.entries.len(), 1);
+        assert_eq!(log.entries[0].owner.as_deref(), Some("prism_kernel_boom"));
+        assert!(log.entries[0].quarantined);
+        // Sem dono: vai para a política do usuário.
+        let p = prism_error_handler(&err(ErrorType::Validation), &mut main, &mut render);
+        assert!(matches!(p, RenderErrorPolicy::StopRendering));
     }
 
     #[test]

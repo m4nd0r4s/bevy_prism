@@ -258,6 +258,34 @@ fn typed_fields(
     Ok((fields, entry))
 }
 
+/// Como [`typed_fields`], para qualquer surface material registrado (também os sem
+/// `add_surface_material_asset`, pelo `SurfaceMaterialTypes`): o "salvar como" de um material de
+/// código cujo tipo não tem `Default` (ex.: com `#[storage]`).
+fn typed_fields_any(
+    world: &World,
+    id: UntypedAssetId,
+) -> Result<(Vec<Field>, &'static str), MatError> {
+    if let Ok((fields, entry)) = typed_fields(world, id) {
+        return Ok((fields, entry.type_path));
+    }
+    let t = world
+        .get_resource::<prism_material::SurfaceMaterialTypes>()
+        .and_then(|t| t.by_id(id).cloned())
+        .ok_or_else(|| MatError::Other(format!("{id:?}: tipo de material não registrado")))?;
+    let schema = (t.schema)();
+    let values = (t.snapshot)(world, id)
+        .ok_or_else(|| MatError::Other(format!("{id:?}: asset não existe")))?;
+    let fields = values
+        .into_iter()
+        .map(|(name, value)| Field {
+            name: name.to_string(),
+            section: schema.field(name).map_or(Section::Params, |f| f.section),
+            value,
+        })
+        .collect();
+    Ok((fields, t.type_path))
+}
+
 fn dynamic_fields(
     world: &World,
     id: UntypedAssetId,
@@ -365,8 +393,8 @@ pub fn save_material_as<'a>(
         ));
         (head, fields, true)
     } else {
-        let (fields, entry) = typed_fields(world, id)?;
-        (format!("    type: {:?},\n", entry.type_path), fields, false)
+        let (fields, type_path) = typed_fields_any(world, id)?;
+        (format!("    type: {type_path:?},\n"), fields, false)
     };
     let mut text = format!("(\n{head}");
     for (section, key) in [

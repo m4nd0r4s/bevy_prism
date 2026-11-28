@@ -31,6 +31,8 @@ prism_material = { path = "crates/prism_material" }
 prism_test = { path = "crates/prism_test" }
 prism_asset = { path = "crates/prism_asset" }
 prism_debug = { path = "crates/prism_debug" }
+prism_inspector_core = { path = "crates/prism_inspector_core" }
+prism_inspector = { path = "crates/prism_inspector" }
 
 [profile.dev]
 debug = "line-tables-only"

@@ -10,7 +10,8 @@
 
 use bevy::prelude::*;
 use prism_bevy_compat::schedule::RenderApp;
-use prism_gpu::{ComputeDisabled, GpuStateLost};
+use prism_gpu::{ComputeDisabled, GpuErrorLog, GpuStateLost};
+use prism_graph::GpuAccesses;
 
 use crate::job::{JobStatus, Paused, RunOnce};
 use crate::kernel::Kernel;
@@ -87,6 +88,51 @@ fn apply_compute_disabled(
     }
 }
 
+/// Job em **quarentena** (`docs/fase-4-design.md` §4.6): um erro de validação da GPU foi
+/// atribuído ao pipeline dele (`prism_kernel_<nome>`) com a [`GpuErrorQuarantine`] ligada. O job
+/// fica `Paused` com `JobStatus::Error("quarentena: ..")` até alguém tirar este componente e o
+/// `Paused` (o inspector faz isso no "Resume").
+///
+/// [`GpuErrorQuarantine`]: prism_gpu::GpuErrorQuarantine
+#[derive(Component, Clone, Debug, PartialEq, Eq)]
+pub struct Quarantined(pub String);
+
+/// Põe em quarentena os jobs dos erros novos do [`GpuErrorLog`] marcados como `quarantined`.
+fn quarantine_jobs(
+    log: Option<Res<GpuErrorLog>>,
+    jobs: Query<(Entity, &GpuAccesses), Without<Quarantined>>,
+    mut seen: Local<u64>,
+    mut commands: Commands,
+) {
+    let Some(log) = log else { return };
+    if log.total == *seen {
+        return;
+    }
+    let new = (log.total - *seen).min(log.entries.len() as u64) as usize;
+    *seen = log.total;
+    for rec in &log.entries[log.entries.len() - new..] {
+        let Some(name) = rec
+            .owner
+            .as_deref()
+            .and_then(|o| o.strip_prefix("prism_kernel_"))
+            .filter(|_| rec.quarantined)
+        else {
+            continue;
+        };
+        for (e, acc) in &jobs {
+            if acc.kind_name == name {
+                let why = format!("quarentena: {:?} na GPU: {}", rec.ty, rec.description);
+                warn!("prism: job {e} (`{name}`) em quarentena");
+                commands.entity(e).insert((
+                    Paused,
+                    Quarantined(why.clone()),
+                    JobStatus::Error(why),
+                ));
+            }
+        }
+    }
+}
+
 /// Inicializa no render world os recursos do kernel `K` que normalmente nascem no
 /// `RenderStartup` (pipelines e cache de bind groups). Necessário só quando `add_kernel::<K>()`
 /// é chamado depois de o app ter começado a rodar (o `RenderStartup` já passou); idempotente.
@@ -107,5 +153,9 @@ pub(crate) fn plugin(app: &mut App) {
         (rerun_after_recovery, apply_compute_disabled)
             .after(PrismComputeSystems::ApplyFeedback)
             .run_if(crate::activity::compute_active),
+    )
+    .add_systems(
+        PreUpdate,
+        quarantine_jobs.after(PrismComputeSystems::ApplyFeedback),
     );
 }

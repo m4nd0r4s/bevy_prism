@@ -68,7 +68,9 @@ pub use loader::{MatFile, MatFileLoader, MatLoader};
 pub use pipelines_file::{
     PipelinePrewarmPlugin, PipelineRecord, PrewarmCommandsExt, prewarm_now, save_pipeline_record,
 };
-pub use registry::{SurfaceMaterialAssetExt, SurfaceMaterialRegistry};
+pub use registry::{
+    MaterialSwaps, SurfaceMaterialAssetExt, SurfaceMaterialRegistry, swap_mesh_material,
+};
 pub use ron_doc::MatDocEdit;
 pub use save::{MatSaveStore, MatStore, SaveReport, save_material, save_material_as};
 pub use value::{Changed, MatFields, MatSchema, MatType, MatValue, Section};

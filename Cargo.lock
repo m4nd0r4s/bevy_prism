@@ -4668,6 +4668,20 @@ version = "0.0.0"
 [[package]]
 name = "prism_inspector_core"
 version = "0.0.0"
+dependencies = [
+ "bevy",
+ "bytemuck",
+ "naga",
+ "prism_asset",
+ "prism_bevy_compat",
+ "prism_compute",
+ "prism_debug",
+ "prism_gpu",
+ "prism_graph",
+ "prism_material",
+ "prism_shader",
+ "prism_test",
+]
 
 [[package]]
 name = "prism_instances"

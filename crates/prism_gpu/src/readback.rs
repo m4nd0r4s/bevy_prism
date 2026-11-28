@@ -152,6 +152,8 @@ struct PrismReadback {
     buffer: Handle<ShaderBuffer>,
     once: bool,
     sink: Sink,
+    /// Faixa em bytes (`None` = o buffer inteiro).
+    range: Option<(u64, u64)>,
 }
 
 /// `GpuRead<T>` recebidos no extract, disparados no `PreUpdate`.
@@ -225,9 +227,12 @@ const PENDING: u8 = 1;
 const READY: u8 = 2;
 const FAILED: u8 = 3;
 
-/// Pedidos extraídos neste frame: `(entidade do main world, buffer, once)`.
+/// Um pedido extraído: `(entidade do main world, buffer, once, faixa em bytes)`.
+type ExtractedReadback = (Entity, AssetId<ShaderBuffer>, bool, Option<(u64, u64)>);
+
+/// Pedidos extraídos neste frame.
 #[derive(Resource, Default)]
-struct ExtractedReadbacks(Vec<(Entity, AssetId<ShaderBuffer>, bool)>);
+struct ExtractedReadbacks(Vec<ExtractedReadback>);
 
 struct Slot {
     buffer: Buffer,
@@ -254,9 +259,11 @@ fn extract_readbacks(
     requests: Extract<Query<(Entity, &PrismReadback)>>,
 ) {
     extracted.0.clear();
-    extracted
-        .0
-        .extend(requests.iter().map(|(e, r)| (e, r.buffer.id(), r.once)));
+    extracted.0.extend(
+        requests
+            .iter()
+            .map(|(e, r)| (e, r.buffer.id(), r.once, r.range)),
+    );
 }
 
 /// `ExtractSchedule`: `poll` não bloqueante e entrega dos stagings já mapeados ao main world.
@@ -317,14 +324,14 @@ fn copy_readbacks(
     queue: Res<RenderQueue>,
     frame: Option<Res<FrameCount>>,
 ) {
-    let live: HashSet<Entity> = extracted.0.iter().map(|(e, _, _)| *e).collect();
+    let live: HashSet<Entity> = extracted.0.iter().map(|(e, ..)| *e).collect();
     ring.streams.retain(|e, _| live.contains(e));
     // O render world renderiza o estado do frame `FrameCount − 1` do main world (o `FrameCount`
     // é incrementado no `Last`, antes do extract).
     let produced = frame.map_or(0, |f| f.0.saturating_sub(1));
     let mut encoder = None;
     let mut to_map = Vec::new();
-    for &(entity, id, once) in &extracted.0 {
+    for &(entity, id, once, range) in &extracted.0 {
         let stream = ring.streams.entry(entity).or_insert_with(|| Stream {
             source: id,
             slots: Vec::new(),
@@ -342,7 +349,15 @@ fn copy_readbacks(
         }
         let Some(gpu) = buffers.get(id) else { continue };
         // Cópias têm de ser múltiplas de 4 bytes (`COPY_BUFFER_ALIGNMENT`).
-        let size = gpu.buffer.size() & !3;
+        let full = gpu.buffer.size() & !3;
+        let (offset, size) = match range {
+            None => (0, full),
+            Some((start, end)) => {
+                let start = (start & !3).min(full);
+                (start, (end.min(full).max(start) - start + 3) & !3)
+            }
+        };
+        let size = size.min(full - offset);
         if size == 0 {
             continue;
         }
@@ -378,7 +393,7 @@ fn copy_readbacks(
                     label: Some("prism_readback"),
                 })
             })
-            .copy_buffer_to_buffer(&gpu.buffer, 0, &slot.buffer, 0, Some(size));
+            .copy_buffer_to_buffer(&gpu.buffer, offset, &slot.buffer, 0, Some(size));
         slot.state.store(PENDING, Ordering::Release);
         slot.produced = produced;
         to_map.push((slot.buffer.clone(), slot.state.clone()));
@@ -512,6 +527,7 @@ impl<'w, 's, 'a, T: GpuType> ReadbackBuilder<'w, 's, 'a, T> {
                         buffer: handle,
                         once,
                         sink: read_sink::<T>,
+                        range: None,
                     });
                 }
                 ReadbackBackend::Bevy => {
@@ -661,6 +677,7 @@ impl<T: GpuType> CpuMirror<T> {
                     buffer: handle,
                     once: false,
                     sink: mirror_sink::<T>,
+                    range: None,
                 });
             }
             ReadbackBackend::Bevy => {
@@ -674,6 +691,93 @@ impl<T: GpuType> CpuMirror<T> {
         if let Ok(mut e) = world.commands().get_entity(ctx.entity) {
             e.try_remove::<(Readback, PrismReadback)>();
         }
+    }
+}
+
+/// Espelho **sem tipo** de uma faixa de um buffer (bytes), atualizado todo frame pelo caminho do
+/// Prism: para quem não conhece o `T` do buffer (o inspector lê só as linhas visíveis de uma
+/// tabela de 1M elementos). Com o [`ReadbackBackend::Bevy`] não faz nada.
+#[derive(Component)]
+#[component(on_insert, on_remove)]
+pub struct GpuBytesMirror {
+    buffer: Handle<ShaderBuffer>,
+    range: std::ops::Range<u64>,
+    latest: Option<Vec<u8>>,
+    frame: u32,
+    updates: u64,
+}
+
+impl GpuBytesMirror {
+    /// Espelho dos bytes `range` de `buffer` (a faixa é cortada no tamanho do buffer e alinhada a
+    /// 4 bytes: o início para baixo, o tamanho para cima).
+    pub fn new(buffer: Handle<ShaderBuffer>, range: std::ops::Range<u64>) -> Self {
+        Self {
+            buffer,
+            range,
+            latest: None,
+            frame: 0,
+            updates: 0,
+        }
+    }
+
+    /// O buffer.
+    pub fn buffer(&self) -> &Handle<ShaderBuffer> {
+        &self.buffer
+    }
+
+    /// A faixa pedida (bytes).
+    pub fn range(&self) -> std::ops::Range<u64> {
+        self.range.clone()
+    }
+
+    /// Os bytes mais recentes (a partir de `range.start & !3`).
+    pub fn latest(&self) -> Option<&[u8]> {
+        self.latest.as_deref()
+    }
+
+    /// `FrameCount` do frame cujo estado está em [`Self::latest`].
+    pub fn frame(&self) -> u32 {
+        self.frame
+    }
+
+    /// Quantas atualizações já chegaram.
+    pub fn updates(&self) -> u64 {
+        self.updates
+    }
+
+    fn on_insert(mut world: DeferredWorld, ctx: HookContext) {
+        let Some((handle, range)) = world
+            .get::<Self>(ctx.entity)
+            .map(|m| (m.buffer.clone(), (m.range.start, m.range.end)))
+        else {
+            return;
+        };
+        if backend(&world) != ReadbackBackend::Prism {
+            return;
+        }
+        world.commands().entity(ctx.entity).insert(PrismReadback {
+            buffer: handle,
+            once: false,
+            sink: bytes_sink,
+            range: Some(range),
+        });
+    }
+
+    fn on_remove(mut world: DeferredWorld, ctx: HookContext) {
+        if let Ok(mut e) = world.commands().get_entity(ctx.entity) {
+            e.try_remove::<PrismReadback>();
+        }
+    }
+}
+
+fn bytes_sink(world: &mut World, entity: Entity, bytes: &[u8], produced: u32) {
+    if let Some(mut m) = world.get_mut::<GpuBytesMirror>(entity) {
+        let m = &mut *m;
+        let v = m.latest.get_or_insert_with(Vec::new);
+        v.clear();
+        v.extend_from_slice(bytes);
+        m.frame = produced;
+        m.updates += 1;
     }
 }
 
