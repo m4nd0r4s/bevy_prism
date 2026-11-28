@@ -520,6 +520,16 @@ O código não foi versionado (regra da tarefa). Para refazer (≥ 4 GB livres):
 - **Comparação:** `prism_asset::unsaved_fields(world, id)` = os campos que o `save_material` escreveria agora, sem gravar (o `save_material` passou a ser `plan_save` + `finish`). O sistema `clear_unsaved_on_reload` do `prism_inspector_core` (`Last`, antes do `Refresh`, roda com o inspector fechado também) tira o material do `unsaved` quando a lista sai vazia. Não usa o `MatSnapshot` direto: a comparação do save já resolve herança e caminhos de textura.
 - **Teste:** `inspector_core_unsaved_cleared_on_reload` (editar, recarregar outro arquivo: `*` fica; recarregar o próprio: valor do disco e `*` some). Sem o `remove`, o teste falha (conferido).
 
+### Buffers com outra aba (prism-0cz.29)
+
+- O `buffers::update` só pede `ReadBuffer` com `ui.panel == Panel::Buffers` (a lista continua preenchida). O buffer com leitura passou do `Local` do sistema para `InspectorUi::buffer_read` (`pub(crate)`), e um sistema novo, `buffers::stop_when_hidden`, roda **sempre** (também com o inspector fechado, quando os painéis não rodam) e manda `StopReadBuffer` quando a aba é escondida ou o inspector fecha; ao voltar para a aba, o detalhe é remontado com um `ReadBuffer` novo.
+- **Teste:** `prism_inspector/tests/buffers_hidden.rs` (aba Materials: 0 `GpuBytesMirror` por 30 frames; aba Buffers: 1; de volta a Materials: 0 por 30 frames; fechar: 0). Falha sem a correção (conferido). O roteiro do `grass` (`PRISM_INSPECTOR_CHECK=1`, `PRISM_EXIT_AFTER=640`) continua PASS, com a leitura da aba Buffers (512 bytes lidos).
+
+### Labels do caminho instanciado (prism-0cz.26)
+
+- `prism_bevy_compat::instanced_material::instanced_label`: depois do `specialize` do material (que põe `prism_material_<nome>_<pass>`), o `InstancedMaterialSpecializer` e o `InstancedPrepassSpecializer` trocam o label por `prism_material_<nome>_instanced_<pass>` (`main`, `prepass` — que inclui as sombras — ou `deferred`); um material sem label do Prism fica com os nomes antigos (`prism_instanced_material_pipeline`/`_prepass_pipeline`). O prefixo `prism_material_<nome>_` não muda, então o painel Materials, o contador de pipelines e a atribuição de erros do `prism_gpu` já acham o dono; o `owner_of_label` sem os tipos registrados tira o `_instanced`.
+- **Roteiro do `grass`:** o passo dos Materials exige um `*_instanced_main` e todos os passes do `Grass` com `PipelineStatus::Ok`. Resultado: `["prism_material_grass_instanced_prepass", "prism_material_grass_instanced_main"] (todos Ok)`, PASS.
+
 ## Desvios (Leva 2)
 
 ## Desvios (Leva 3)

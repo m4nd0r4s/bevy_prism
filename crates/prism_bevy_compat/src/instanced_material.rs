@@ -62,6 +62,25 @@ pub use bevy::render::material_bind_groups::MaterialBindGroupAllocators as Mater
 /// Def posto nos dois estágios dos pipelines instanciados (contrato §2.3).
 pub const GPU_INSTANCES_DEF: &str = "PRISM_GPU_INSTANCES";
 
+/// Label do pipeline instanciado (prism-0cz.26, `docs/fase-5-design.md` §5.4): o
+/// `prism_material_<nome>_<pass>` que o `specialize` do surface material pôs vira
+/// `prism_material_<nome>_instanced_<pass>` (o painel Materials, o contador de pipelines por
+/// prefixo e a atribuição de erros acham o dono); um material sem esse label fica com
+/// `fallback`.
+pub fn instanced_label(label: Option<&str>, fallback: &str) -> String {
+    match label.and_then(|l| {
+        l.strip_prefix("prism_material_")
+            .and_then(|rest| rest.rsplit_once('_'))
+    }) {
+        Some((name, pass)) if !name.is_empty() && !name.ends_with("_instanced") => {
+            format!("prism_material_{name}_instanced_{pass}")
+        }
+        _ => label
+            .filter(|l| l.contains("_instanced_"))
+            .map_or_else(|| fallback.to_string(), str::to_string),
+    }
+}
+
 /// Especializa o pipeline instanciado de um material (ver o [módulo](self)).
 pub struct InstancedMaterialSpecializer {
     mesh_pipeline: MeshPipeline,
@@ -140,7 +159,13 @@ impl SpecializedMeshPipeline for InstancedMaterialSpecializer {
             };
             specialize(&pipeline, &mut descriptor, layout, key.material)?;
         }
-        descriptor.label = Some("prism_instanced_material_pipeline".into());
+        descriptor.label = Some(
+            instanced_label(
+                descriptor.label.as_deref(),
+                "prism_instanced_material_pipeline",
+            )
+            .into(),
+        );
         Ok(descriptor)
     }
 }
@@ -350,7 +375,13 @@ impl SpecializedMeshPipeline for InstancedPrepassSpecializer {
         if let Some(f) = descriptor.fragment.as_mut() {
             f.shader_defs.push(GPU_INSTANCES_DEF.into());
         }
-        descriptor.label = Some("prism_instanced_prepass_pipeline".into());
+        descriptor.label = Some(
+            instanced_label(
+                descriptor.label.as_deref(),
+                "prism_instanced_prepass_pipeline",
+            )
+            .into(),
+        );
         Ok(descriptor)
     }
 }
@@ -651,3 +682,27 @@ pub type MaterialBindGroupParam = (
     bevy::ecs::system::lifetimeless::SRes<ErasedRenderAssets<PreparedMaterial>>,
     bevy::ecs::system::lifetimeless::SRes<MaterialBindGroupAllocators>,
 );
+
+#[cfg(test)]
+mod tests {
+    use super::instanced_label;
+
+    #[test]
+    fn instanced_labels() {
+        let f = "prism_instanced_material_pipeline";
+        assert_eq!(
+            instanced_label(Some("prism_material_grass_main"), f),
+            "prism_material_grass_instanced_main"
+        );
+        assert_eq!(
+            instanced_label(Some("prism_material_lab_rock_prepass"), f),
+            "prism_material_lab_rock_instanced_prepass"
+        );
+        assert_eq!(
+            instanced_label(Some("prism_material_grass_instanced_main"), f),
+            "prism_material_grass_instanced_main"
+        );
+        assert_eq!(instanced_label(Some("pbr_opaque_mesh_pipeline"), f), f);
+        assert_eq!(instanced_label(None, f), f);
+    }
+}

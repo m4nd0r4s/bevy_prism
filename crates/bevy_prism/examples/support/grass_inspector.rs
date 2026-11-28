@@ -19,7 +19,7 @@ use bevy_prism::inspector::panels::materials::{ParamWidget, Part};
 use bevy_prism::inspector::widgets::virtual_table;
 use bevy_prism::inspector::widgets::{TableCell, VirtualTable};
 use bevy_prism::inspector::{InspectorUi, InspectorUiCommand, Panel};
-use bevy_prism::inspector_core::{InspectorCommand, InspectorModel};
+use bevy_prism::inspector_core::{InspectorCommand, InspectorModel, PipelineStatus};
 use bevy_prism::shader::ShaderGate;
 
 /// Primeiro frame do roteiro (depois das capturas de `verify`).
@@ -132,8 +132,25 @@ pub fn run(world: &mut World, frame: u32, refs: &GrassRefs) {
                 let mut cmd = w.commands();
                 caps.request(&mut cmd, "insp_before");
             });
+            // prism-0cz.26: os passes do `Grass` (caminho instanciado) com estado.
+            let passes: Vec<(String, PipelineStatus)> = world
+                .resource::<InspectorModel>()
+                .materials
+                .iter()
+                .find(|m| m.type_name.ends_with("Grass"))
+                .map(|m| m.pipelines.iter().map(|p| (p.label.clone(), p.state.clone())).collect())
+                .unwrap_or_default();
+            let main_ok = passes
+                .iter()
+                .any(|(l, st)| l.ends_with("_instanced_main") && *st == PipelineStatus::Ok);
+            let all_ok = passes.iter().all(|(_, st)| *st == PipelineStatus::Ok);
+            let labels: Vec<&str> = passes.iter().map(|(l, _)| l.as_str()).collect();
             let mut s = world.resource_mut::<InspectorScript>();
             s.ok(n >= 2 && rows >= 2, format!("Materials: {n} materiais, {rows} linhas"));
+            s.ok(
+                main_ok && all_ok,
+                format!("Materials: passes do Grass {labels:?} (todos Ok: {all_ok})"),
+            );
         }
         26 => {
             world.resource_scope(|w, mut caps: Mut<ExampleCaptures>| {

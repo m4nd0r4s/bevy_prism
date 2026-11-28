@@ -92,7 +92,11 @@ pub fn owner_of_label(label: &str, types: Option<&SurfaceMaterialTypes>) -> Stri
                     .max_by_key(|t| t.name.len())
                     .map(|t| t.name.to_string())
             })
-            .unwrap_or_else(|| m.rsplit_once('_').map_or(m, |(a, _)| a).to_string());
+            .unwrap_or_else(|| {
+                let n = m.rsplit_once('_').map_or(m, |(a, _)| a);
+                // Caminho instanciado: `prism_material_<nome>_instanced_<pass>` (prism-0cz.26).
+                n.strip_suffix("_instanced").unwrap_or(n).to_string()
+            });
         return format!("material {name}");
     }
     label.to_string()
