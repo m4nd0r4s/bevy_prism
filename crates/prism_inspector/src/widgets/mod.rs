@@ -11,6 +11,7 @@
 //! | [`texture_view`] | textura com canais, mip e exposição (`UiMaterial`) |
 //! | [`graph_view`] | DAG somente leitura com pan/zoom |
 
+pub mod controls;
 pub mod graph_view;
 pub mod plot;
 pub mod style;
