@@ -12,8 +12,9 @@
 //! usuário roda depois, no código gerado.
 
 use prism_bevy_compat::material::{
-    CompareFunction, Face, MeshPipelineKey, MeshVertexBufferLayoutRef, RenderPipelineDescriptor,
-    ShaderDefVal, SpecializedMeshPipelineError, add_prepass_normal_attribute, has_def,
+    BlendComponent, BlendFactor, BlendOperation, BlendState, CompareFunction, Face,
+    MeshPipelineKey, MeshVertexBufferLayoutRef, RenderPipelineDescriptor, ShaderDefVal,
+    SpecializedMeshPipelineError, add_prepass_normal_attribute, has_def,
 };
 
 use crate::material::SurfaceMaterialInfo;
@@ -164,6 +165,57 @@ pub fn specialize_surface_material(
     prepass_normals(descriptor, layout)
 }
 
+/// Variante de debug (`docs/fase-4-design.md` §4.1, só com a feature `debug` e a variante
+/// ligada): no fragment do main pass e do G-buffer do deferred, os defs `PRISM_DEBUG*` de
+/// [`prism_debug::material_defs`]. O vertex, o prepass e as sombras não mudam (o binding 127 é
+/// só fragment e lá `bevy_prism::debug` é no-op). No modo `Overdraw`, o main pass soma (blend
+/// aditivo) e não testa profundidade.
+pub fn specialize_debug(
+    descriptor: &mut RenderPipelineDescriptor,
+    debug: &prism_debug::DebugKey,
+    material: &str,
+    variant: u32,
+) {
+    if !debug.is_on() {
+        return;
+    }
+    let vdefs = &descriptor.vertex.shader_defs;
+    let main = !has_def(vdefs, "PREPASS_PIPELINE");
+    let deferred = has_def(vdefs, "DEFERRED_PREPASS");
+    if !main && !deferred {
+        return;
+    }
+    let Some(frag) = descriptor.fragment.as_mut() else {
+        return;
+    };
+    frag.shader_defs
+        .extend(prism_debug::material_defs(debug, material, variant));
+    if main && debug.view() == prism_debug::DebugView::Overdraw {
+        let add = BlendComponent {
+            src_factor: BlendFactor::One,
+            dst_factor: BlendFactor::One,
+            operation: BlendOperation::Add,
+        };
+        for t in frag.targets.iter_mut().flatten() {
+            t.blend = Some(BlendState {
+                color: add,
+                alpha: add,
+            });
+        }
+        if let Some(ds) = descriptor.depth_stencil.as_mut() {
+            ds.depth_compare = Some(CompareFunction::Always);
+            ds.depth_write_enabled = Some(false);
+        }
+    }
+}
+
+/// Id da variante (modo `VariantId` e registros do inspetor): hash de 32 bits da chave.
+pub fn variant_id<K: std::hash::Hash>(key: &K) -> u32 {
+    use std::hash::BuildHasher;
+    let v = bevy::platform::hash::FixedHasher.hash_one(key);
+    ((v >> 32) as u32 ^ v as u32).max(1)
+}
+
 /// Label dos pipelines de surface material: `prism_material_<nome>_<pass>` (`main`, `prepass`
 /// (inclui as sombras) ou `deferred`), para o contador de pipelines por prefixo
 /// (`docs/fase-4-design.md` §6.2) e a atribuição de erros de GPU (§4.6).
@@ -258,6 +310,10 @@ pub fn check_stage_limits<M: crate::material::SurfaceMaterial>(
             .map(|b| (b.binding, b.name))
             .collect();
         if kind == StageResource::StorageBuffers {
+            names.push((
+                prism_debug::MATERIAL_DEBUG_BINDING,
+                "debug (feature `debug`)".to_string(),
+            ));
             names.extend(M::globals().into_iter().enumerate().map(|(i, g)| {
                 (
                     crate::GLOBALS_FIRST_BINDING + i as u32,
@@ -294,6 +350,15 @@ pub fn check_stage_limits<M: crate::material::SurfaceMaterial>(
                 &lines,
                 limit,
             ) {
+                // R5 com o binding de debug (`docs/fase-4-design.md` §4.1).
+                let msg = if lines.iter().any(|l| l.contains("feature `debug`")) {
+                    format!(
+                        "{msg}\n  = help: desligue a feature `debug` ou reduza os `#[storage]` \
+                         (o buffer de debug ocupa um storage buffer do fragment)"
+                    )
+                } else {
+                    msg
+                };
                 exceeded = true;
                 let mut reports = STORAGE_LIMIT_REPORTS
                     .lock()

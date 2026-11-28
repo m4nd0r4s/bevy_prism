@@ -419,6 +419,8 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
     // Struct-sombra (`AsBindGroup`): declarações, valores e descrição para o módulo WESL.
     let mut shadow_fields = Vec::new();
     let mut shadow_values = Vec::new();
+    // Nomes dos campos do struct-sombra (para o gêmeo com o binding de debug).
+    let mut shadow_names: Vec<Ident> = Vec::new();
     let mut binding_descs = Vec::new();
     let mut registers = Vec::new();
     let mut has_bits = Vec::new();
@@ -486,6 +488,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                 binding_descs.push(quote! {
                     out.extend(#m::material::MaterialBinding::texture(#fstr, #slot_v, #dim));
                 });
+                shadow_names.push(fname.clone());
                 if is_option(ty) {
                     let bit = 1u32 << has_bits.len();
                     let def = format!("HAS_{}", shader_def(&fstr));
@@ -507,6 +510,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                 });
                 shadow_values
                     .push(quote!(#fname: ::core::clone::Clone::clone(self.#fname.handle())));
+                shadow_names.push(fname.clone());
                 binding_descs.push(quote! {
                     out.push(#m::material::MaterialBinding::storage::<#elem>(#fstr, #slot));
                 });
@@ -549,6 +553,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                 binding_descs.push(quote! {
                     out.push(#m::material::MaterialBinding::storage_texture(#fstr, #slot_v, #fmt, #dim));
                 });
+                shadow_names.push(fname.clone());
                 slot += 1;
             }
             FieldKind::Variant => {
@@ -589,6 +594,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
             pub __instances: #p::Handle<#p::ShaderBuffer>
         });
         shadow_values.push(quote!(__instances: #m::instance::instances_handle(#name)));
+        shadow_names.push(format_ident!("__instances"));
         binding_descs.push(quote! {
             out.push(#m::material::MaterialBinding::storage::<#module::#inst_ident>(
                 "instances",
@@ -662,6 +668,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
             pub #field: #p::Handle<#p::ShaderBuffer>
         });
         shadow_values.push(quote!(#field: #g::globals::globals_handle::<#gty>()));
+        shadow_names.push(field.clone());
         global_defs.push(quote! {
             defs.extend(#g::globals::globals_shader_defs::<#gty>(#m::MATERIAL_BIND_GROUP, #b));
         });
@@ -787,12 +794,36 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                 #(#shadow_fields,)*
             }
 
+            /// `Bindings` + o buffer de debug (`@binding(127)`, só fragment; Fase 4 §4.1).
+            #[derive(#p::AsBindGroup)]
+            pub struct BindingsDebug {
+                #[uniform(0)]
+                pub params: #params_ident,
+                #(#shadow_fields,)*
+                #[storage(127, visibility(fragment))]
+                pub __prism_debug: #p::Handle<#p::ShaderBuffer>,
+            }
+
+            impl ::core::convert::From<Bindings> for BindingsDebug {
+                fn from(b: Bindings) -> Self {
+                    Self {
+                        params: b.params,
+                        #(#shadow_names: b.#shadow_names,)*
+                        __prism_debug: #p::debug::debug_buffer_handle(),
+                    }
+                }
+            }
+
+            /// O struct de bind group em uso: com o binding de debug só com a feature `debug`.
+            pub type Active = #p::debug::Pick<Bindings, BindingsDebug>;
+
             #inst_gpu
 
             #[derive(Clone, PartialEq, Eq, Hash)]
             pub struct Key {
                 pub state: #m::specialize::SurfaceRenderState,
                 pub has: u32,
+                pub debug: #p::debug::DebugKey,
                 #(#variant_fields,)*
             }
         }
@@ -854,7 +885,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
         #[allow(clippy::misnamed_getters)]
         impl #p::AsBindGroup for #ident {
             type Data = #module::Key;
-            type Param = <#module::Bindings as #p::AsBindGroup>::Param;
+            type Param = <#module::Active as #p::AsBindGroup>::Param;
 
             fn label() -> &'static str {
                 #label
@@ -867,6 +898,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                 #module::Key {
                     state: <Self as #mm::SurfaceMaterial>::info().render_state(),
                     has,
+                    debug: #p::debug::DebugKey::current(),
                     #(#variant_values,)*
                 }
             }
@@ -879,8 +911,10 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                 force_no_bindless: bool,
                 output: &mut #p::BindGroupBuilder,
             ) -> ::core::result::Result<(), #p::AsBindGroupError> {
-                <#module::Bindings as #p::AsBindGroup>::build_bind_group(
-                    &self.__prism_bindings(),
+                <#module::Active as #p::AsBindGroup>::build_bind_group(
+                    &<#module::Active as ::core::convert::From<#module::Bindings>>::from(
+                        self.__prism_bindings(),
+                    ),
                     layout,
                     render_device,
                     param,
@@ -893,7 +927,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                 render_device: &#p::RenderDevice,
                 force_no_bindless: bool,
             ) -> ::std::vec::Vec<#p::BindGroupLayoutEntry> {
-                <#module::Bindings as #p::AsBindGroup>::bind_group_layout_entries(
+                <#module::Active as #p::AsBindGroup>::bind_group_layout_entries(
                     render_device,
                     force_no_bindless,
                 )
@@ -962,6 +996,13 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                     &<Self as #mm::SurfaceMaterial>::info(),
                     &defs,
                 )?;
+                // Variante de debug (Fase 4 §4.1): defs só no fragment do main pass/deferred.
+                #m::specialize::specialize_debug(
+                    descriptor,
+                    &k.debug,
+                    <Self as #mm::SurfaceMaterial>::NAME,
+                    #m::specialize::variant_id(k),
+                );
                 // Pre-warm (Fase 4 §3.4): grava a especialização se a gravação estiver ligada.
                 #m::record::record_pipeline(
                     <Self as #p::TypePath>::type_path(),

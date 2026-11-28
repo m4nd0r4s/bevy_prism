@@ -15,10 +15,20 @@ prism_macros.workspace = true
 # Materiais que leem compute viram consumidores no grafo (consumer.rs, prism-aov.15).
 prism_compute.workspace = true
 prism_graph.workspace = true
+prism_debug.workspace = true
 # Reflection do módulo do usuário pela AST (codegen::varyings); mesma versão do Bevy 0.20.1.
 wesl.workspace = true
 
+[features]
+# Variante de debug dos surface materials (binding 127 só fragment, `docs/fase-4-design.md` §4.1).
+debug = ["prism_debug/debug"]
+
 [dev-dependencies]
 prism_shader.workspace = true
+prism_debug.workspace = true
 prism_test.workspace = true
 prism_compute.workspace = true
+
+[[test]]
+name = "debug_inspector"
+required-features = ["debug"]

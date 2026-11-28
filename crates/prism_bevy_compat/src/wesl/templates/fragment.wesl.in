@@ -10,6 +10,12 @@ import bevy_pbr::render::{pbr_types, pbr_functions};
 import bevy_pbr::decal::clustered::apply_decals;
 import bevy_prism::compat;
 
+// Debug (Fase 4 §4.3/§4.5): só na variante de debug (feature `debug` + inspector/modo/NaN).
+@if(PRISM_DEBUG)
+import bevy_prism::{debug, debug_surface};
+@if(PRISM_DEBUG)
+import bevy_pbr::render::mesh_view_bindings::view;
+
 @if(PREPASS_PIPELINE)
 import bevy_pbr::{
     prepass::io::{VertexOutput, FragmentOutput},
@@ -35,6 +41,10 @@ fn fragment({{FRAGMENT_INPUT}}, @builtin(front_facing) is_front: bool) -> Fragme
     let flags = {{GEN_MODULE}}::params.flags;
     var sin = compat::surface_input(in, is_front, flags);
 {{INSTANCE_UNPACK}}
+@if(PRISM_DEBUG && PREPASS_PIPELINE)
+    debug::begin_fragment(in.position, view.viewport, constants::PRISM_DEBUG_MATERIAL, constants::PRISM_DEBUG_VARIANT, 1u);
+@if(PRISM_DEBUG && !PREPASS_PIPELINE)
+    debug::begin_fragment(in.position, view.viewport, constants::PRISM_DEBUG_MATERIAL, constants::PRISM_DEBUG_VARIANT, 0u);
     let s = {{USER_MODULE}}::surface(sin{{VARYINGS_ARG}});
     var pbr_input = compat::pbr_input_from_surface(in, is_front, s, flags, {{GEN_MODULE}}::params.alpha_cutoff);
 
@@ -49,13 +59,30 @@ fn fragment({{FRAGMENT_INPUT}}, @builtin(front_facing) is_front: bool) -> Fragme
     var out: FragmentOutput;
 @if(PREPASS_PIPELINE) {
     out = deferred_output(in, pbr_input);
+@if(PRISM_DEBUG) {
+    // Deferred: a luz sai no pass de iluminação do Bevy (lit = n/d).
+    debug_surface::record_pixel(sin, s, pbr_input.N, pbr_input.V, pbr_input.diffuse_occlusion, vec4<f32>(0.0), vec4<f32>(0.0), false);
+    if debug::nan_detector_on() && debug_surface::surface_is_bad(s) {
+        debug::report_nan(in.position);
+    }
+}
 } @else {
     if (pbr_input.material.flags & pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u {
         out.color = apply_pbr_lighting(pbr_input);
     } else {
         out.color = pbr_input.material.base_color;
     }
+@if(PRISM_DEBUG)
+    let prism_lit = out.color;
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
+@if(PRISM_DEBUG) {
+    debug_surface::record_pixel(sin, s, pbr_input.N, pbr_input.V, pbr_input.diffuse_occlusion, prism_lit, out.color, true);
+    let prism_bad = debug_surface::surface_is_bad(s) || debug::is_bad_vec4(prism_lit) || debug::is_bad_vec4(out.color);
+    if prism_bad && debug::nan_detector_on() {
+        debug::report_nan(in.position);
+    }
+    out.color = debug_surface::view_color(constants::PRISM_DEBUG_VIEW, out.color, s, pbr_input.N, constants::PRISM_DEBUG_MATERIAL, constants::PRISM_DEBUG_VARIANT, prism_bad);
+}
 }
 
 @if(MATERIAL_OIT_ENABLED) {

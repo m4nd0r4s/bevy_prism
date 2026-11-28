@@ -224,3 +224,67 @@ pub fn install_pipeline_shader_tap(app: &mut bevy::prelude::App, prefix: &str) -
     }
     tap
 }
+
+/// Um pipeline do cache com o layout e os estágios (para testes de reflection: "o material
+/// tem/não tem o binding de debug", Fase 4 §4.1).
+#[derive(Clone, Debug)]
+pub struct PipelineDetails {
+    /// Label.
+    pub label: String,
+    /// `(grupo, bindings)` do layout do pipeline.
+    pub layout: Vec<(u32, Vec<u32>)>,
+    /// Estágios (vertex, fragment ou compute) com os `shader_defs` do descritor.
+    pub stages: Vec<PipelineStage>,
+}
+
+/// Os pipelines de `render_world` com label começando com `prefix`, mais os defs globais que o
+/// cache acrescenta a todo shader (para compor um estágio como o Bevy, com
+/// [`crate::shader::compose`]).
+pub fn details(render_world: &World, prefix: &str) -> (Vec<PipelineDetails>, Vec<ShaderDefVal>) {
+    let globals = render_world
+        .get_resource::<bevy::render::renderer::RenderDevice>()
+        .map(global_shader_defs)
+        .unwrap_or_default();
+    let Some(cache) = render_world.get_resource::<PipelineCache>() else {
+        return (Vec::new(), globals);
+    };
+    let mut out = Vec::new();
+    for p in cache.pipelines() {
+        type Stage<'a> = (&'a Handle<Shader>, &'a Vec<ShaderDefVal>);
+        let (label, layout, stages): (Option<&str>, _, Vec<Stage<'_>>) = match &p.descriptor {
+            PipelineDescriptor::RenderPipelineDescriptor(d) => {
+                let mut v = vec![(&d.vertex.shader, &d.vertex.shader_defs)];
+                if let Some(f) = &d.fragment {
+                    v.push((&f.shader, &f.shader_defs));
+                }
+                (d.label.as_deref(), &d.layout, v)
+            }
+            PipelineDescriptor::ComputePipelineDescriptor(d) => (
+                d.label.as_deref(),
+                &d.layout,
+                vec![(&d.shader, &d.shader_defs)],
+            ),
+            PipelineDescriptor::MeshPipelineDescriptor(_) => continue,
+        };
+        let Some(label) = label.filter(|l| l.starts_with(prefix)) else {
+            continue;
+        };
+        out.push(PipelineDetails {
+            label: label.to_string(),
+            layout: layout
+                .iter()
+                .enumerate()
+                .map(|(g, l)| (g as u32, l.entries.iter().map(|e| e.binding).collect()))
+                .collect(),
+            stages: stages
+                .into_iter()
+                .map(|(shader, defs)| PipelineStage {
+                    label: label.to_string(),
+                    shader: shader.id(),
+                    defs: defs.clone(),
+                })
+                .collect(),
+        });
+    }
+    (out, globals)
+}

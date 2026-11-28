@@ -60,6 +60,8 @@ pub struct PrismMaterialPlugin;
 impl Plugin for PrismMaterialPlugin {
     fn build(&self, app: &mut App) {
         contract::register_surface_contract(app);
+        // Fase 4 §4: `bevy_prism::debug` (sempre importável) e o módulo dos templates.
+        prism_debug::install(app);
         if let Some(mut shaders) = app.world_mut().get_resource_mut::<Assets<Shader>>() {
             let _ = shaders.insert(
                 specialize::storage_limit_shader().id(),
@@ -77,6 +79,10 @@ impl Plugin for PrismMaterialPlugin {
             .register_wesl_module(
                 prism_bevy_compat::material::SCENE_MODULE,
                 prism_bevy_compat::material::SCENE_WESL,
+            )
+            .register_wesl_module(
+                prism_debug::DEBUG_SURFACE_MODULE,
+                prism_debug::DEBUG_SURFACE_WESL,
             )
             .init_resource::<plugin::SurfaceHooks>()
             .init_resource::<plugin::SurfaceDiagnostics>()
@@ -118,6 +124,7 @@ pub mod __private {
         RenderPipelineDescriptor, ShaderBuffer, ShaderDefVal, ShaderRef,
         SpecializedMeshPipelineError,
     };
+    pub use prism_debug as debug;
     pub use prism_gpu as gpu;
     pub use prism_graph as graph;
     pub use prism_shader as shader;

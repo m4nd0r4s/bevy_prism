@@ -44,6 +44,8 @@ impl SurfaceMaterialAppExt for App {
         }
         self.add_plugins(MaterialPlugin::<M>::default());
         M::register_types(self);
+        // Fase 4 §4.1: nome do id de debug e o "toque" que re-especializa ao ligar o debug.
+        prism_debug::register_material(self, M::NAME, touch_materials::<M>);
         // Grafo (prism-aov.15): consumidor por asset e aviso de atraso de um frame.
         self.init_resource::<MaterialConsumers<M>>()
             .init_resource::<MaterialGraphReport>()
@@ -292,6 +294,20 @@ pub(crate) fn sync_vertex_hooks(
             if let Err(e) = insert_templates(&mut shaders, spec) {
                 error!("{e}");
             }
+        }
+    }
+}
+
+/// Marca todos os assets `M` como modificados (`AssetMut::into_inner`, B9): o Bevy relê o
+/// `bind_group_data()` (com a `DebugKey` nova) e re-especializa.
+pub fn touch_materials<M: Material>(world: &mut World) {
+    let Some(mut assets) = world.get_resource_mut::<Assets<M>>() else {
+        return;
+    };
+    let ids: Vec<AssetId<M>> = assets.ids().collect();
+    for id in ids {
+        if let Some(m) = assets.get_mut(id) {
+            m.into_inner();
         }
     }
 }

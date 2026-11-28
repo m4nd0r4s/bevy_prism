@@ -7,3 +7,14 @@ license.workspace = true
 publish = false
 
 [dependencies]
+bevy.workspace = true
+prism_bevy_compat.workspace = true
+prism_shader.workspace = true
+prism_gpu.workspace = true
+bytemuck.workspace = true
+
+[features]
+# Liga o binding de debug nos materiais (`@binding(127)`, só fragment) e nos kernels
+# (`@group(3)`), a variante de debug e os sistemas de leitura (`docs/fase-4-design.md` §4.1).
+# Sem ela, o módulo WESL `bevy_prism::debug` continua importável e tudo é no-op.
+debug = []

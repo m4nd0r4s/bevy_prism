@@ -12,7 +12,11 @@
 //!
 //! Binário próprio: o limite forçado é global ao processo.
 //!
+//! - **debug** (Fase 4 §4.1): com a feature `debug`, o buffer de debug entra na conta do fragment
+//!   e a mensagem sugere desligar a feature.
+//!
 //!   cargo test -p prism_material --test storage_limit
+//!   cargo test -p prism_material --features debug --test storage_limit
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -292,12 +296,34 @@ fn oit_adds_bevy_storage_buffers_to_the_count(gpu: &mut GpuTestContext) {
         });
     });
     set_storage_buffer_limit_override(None);
-    assert!(plain.is_none(), "sem OIT deveria caber: {plain:?}");
+    if prism_debug::ENABLED {
+        // Com a feature `debug`, o buffer de debug (`@binding(127)`, só fragment) também conta:
+        // os 4 do material + os do Bevy + o de debug já passam de 8 sem OIT, e a mensagem diz
+        // como sair (Fase 4 §4.1).
+        assert!(
+            plain.is_some(),
+            "com a feature debug, sem OIT já passa do limite"
+        );
+        let report = report_with(&[
+            "`storage_oit` (main pass)",
+            "storage buffers no estágio fragment",
+        ]);
+        println!("{report}");
+        assert!(
+            report.contains("@binding(127): `debug (feature `debug`)`"),
+            "{report}"
+        );
+        assert!(report.contains("desligue a feature `debug`"), "{report}");
+    } else {
+        assert!(plain.is_none(), "sem OIT deveria caber: {plain:?}");
+    }
     assert!(oit.is_some(), "com OIT deveria passar do limite");
-    let report = report_with(&[
-        "`storage_oit` (main pass)",
-        "storage buffers no estágio fragment",
-    ]);
+    // O relatório com OIT é o de mais buffers do Bevy (com `debug` há também o sem OIT).
+    let report = storage_limit_reports()
+        .into_iter()
+        .filter(|r| r.contains("`storage_oit` (main pass)") && r.contains("estágio fragment"))
+        .max_by_key(|r| r.matches("Bevy (").count())
+        .expect("relatório do storage_oit");
     println!("{report}");
     let bevy = report.matches("Bevy (").count();
     println!("storage buffers do Bevy no fragment com OIT: {bevy}");
