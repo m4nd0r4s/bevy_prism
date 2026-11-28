@@ -161,21 +161,26 @@ pub(crate) fn update(
     if let Ok(mut t) = report.single_mut() {
         let mut s = match inspector.pixel() {
             Some(p) => match p.visible_record() {
-                Some(r) => format!(
-                    "pixel {:?}: {} fragmento(s); visível {} (instância {}), base {:.3} {:.3} {:.3}, rough {:.3}{}",
-                    p.pos,
-                    p.fragments,
-                    r.material_name.as_deref().unwrap_or("?"),
-                    r.input.instance_index,
-                    r.surface.base_color.x,
-                    r.surface.base_color.y,
-                    r.surface.base_color.z,
-                    r.surface.roughness,
-                    match r.lit {
-                        Some(l) => format!(", lit {:.3} {:.3} {:.3}", l.x, l.y, l.z),
-                        None => ", lit n/d".into(),
+                Some(r) => {
+                    format!(
+                        "pixel {:?}: {} fragmento(s); visível {} (instância {}), base {:.3} {:.3} {:.3}, rough {:.3}{}",
+                        p.pos,
+                        p.fragments,
+                        r.material_name.as_deref().unwrap_or("?"),
+                        r.input.instance_index,
+                        r.surface.base_color.x,
+                        r.surface.base_color.y,
+                        r.surface.base_color.z,
+                        r.surface.roughness,
+                        match r.lit {
+                            Some(l) => format!(", lit {:.3} {:.3} {:.3}", l.x, l.y, l.z),
+                            None => ", lit n/d".into(),
+                        }
+                    ) + &match r.surface.bad_fields() {
+                        b if b.is_empty() => String::new(),
+                        b => format!("\nNaN/Inf no Surface: {}", b.join(", ")),
                     }
-                ),
+                }
                 None => format!("pixel {:?}: {} fragmento(s) Prism", p.pos, p.fragments),
             },
             None => "clique na cena: inspetor de pixel".into(),

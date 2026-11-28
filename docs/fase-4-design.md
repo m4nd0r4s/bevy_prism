@@ -976,7 +976,7 @@ Aberto, os timings de GPU por job ficam ligados, o que custa um compute pass por
 ### Para decidir antes da leva 5
 
 - O roteiro da demo (`material_lab`, §7) usa o "Save" do painel Materials. Hoje o "salvar como" grava num caminho fixo, sem diálogo. Decidir se a demo precisa do diálogo (prism-0cz.25) ou se o caminho fixo basta.
-- O critério da demo pede `F7` → inspetor de pixel → "qual campo do `Surface` é NaN". A barra Debug mostra o resumo do fragmento visível, mas não lista os `bad_fields()`; isso é uma linha a mais na leva 5.
+- O critério da demo pede `F7` → inspetor de pixel → "qual campo do `Surface` é NaN". A barra Debug já lista os `bad_fields()` do fragmento visível. Falta decidir se a demo precisa também da árvore completa do registro (o widget `tree` existe, mas o painel ainda não o usa).
 
 ## Desvios (Leva 5 e v0.4.0)
 
