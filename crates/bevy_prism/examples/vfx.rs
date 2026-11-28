@@ -9,9 +9,12 @@
 //! Todos desenhados pelo `SurfaceMaterial` `Spark` (billboards, `assets/materials/vfx_spark.wesl`)
 //! e ordenados de trás para frente na GPU.
 //!
-//! Verificação (`PRISM_EXIT_AFTER`), pelos contadores de cada efeito (`with_stats`): nenhuma
-//! inversão na ordem desenhada, nenhuma faísca atravessando o chão que a câmera vê, as faíscas
-//! vivas plausíveis e o sub-emissor exato (nascimentos da explosão = 160 × mortes de foguetes).
+//! Verificação (`PRISM_EXIT_AFTER`), pelos contadores de cada efeito (`with_stats`), as da §5.3
+//! da Fase 5 numa cena com janela: nascimentos dos emissores por taxa = taxa × tempo (os pedidos
+//! pela CPU até o frame lido, `VfxRuntime`), foguetes vivos = nascidos − mortos (cada um morre
+//! no fim da vida), nenhuma inversão na ordem desenhada, nenhuma faísca atravessando o chão que a
+//! câmera vê, as faíscas vivas plausíveis e o sub-emissor exato (nascimentos da explosão = 160 ×
+//! mortes de foguetes).
 //!
 //!   cargo run -p bevy_prism --example vfx --release
 //!   PRISM_EXIT_AFTER=200 cargo run -p bevy_prism --example vfx   # sai e imprime PASS
@@ -19,6 +22,7 @@ use bevy::core_pipeline::prepass::{DepthPrepass, NormalPrepass};
 use bevy::prelude::*;
 use bevy_prism::example::{ExampleCaptureCamera, ExampleCheck, PrismExamplePlugin};
 use bevy_prism::prelude::*;
+use bevy_prism::vfx::VfxRuntime;
 
 /// Faíscas por foguete.
 const PER_ROCKET: u32 = 160;
@@ -196,17 +200,22 @@ struct Seen {
     max_burst: u32,
     deaths: u32,
     exact: Option<bool>,
+    /// Maior |nascidos − pedidos| dos emissores por taxa, e as leituras conferidas.
+    spawn_err: i64,
+    spawn_checked: u32,
+    /// Foguetes vivos = nascidos − mortos em todas as leituras.
+    conserved: Option<bool>,
 }
 
 /// Verificação pelos contadores dos três efeitos.
 fn verify(
-    effects: Query<(&ParticleEffectStats, &Role)>,
+    effects: Query<(&ParticleEffectStats, &Role, &VfxRuntime)>,
     graph: Res<PrismGraph>,
     mut check: ResMut<ExampleCheck>,
     mut s: Local<Seen>,
     mut last: Local<u64>,
 ) {
-    let get = |r: fn(&Role) -> bool| effects.iter().find(|(_, role)| r(role)).map(|(s, _)| *s);
+    let get = |r: fn(&Role) -> bool| effects.iter().find(|(_, role, _)| r(role)).map(|(s, ..)| *s);
     let (Some(rockets), Some(bursts), Some(grinder)) = (
         get(|r| matches!(r, Role::Rockets)),
         get(|r| matches!(r, Role::Explosions)),
@@ -225,6 +234,18 @@ fn verify(
     s.max_tunnel = s.max_tunnel.max(bursts.tunnel).max(grinder.tunnel);
     s.max_grinder = s.max_grinder.max(grinder.alive);
     s.max_burst = s.max_burst.max(bursts.alive);
+    // Taxa × tempo: nascidos (GPU) = pedidos pela CPU até o frame lido, nos dois emissores por taxa.
+    for (stats, role, rt) in &effects {
+        if matches!(role, Role::Explosions) {
+            continue;
+        }
+        if let Some(want) = rt.spawned_until(stats.frame) {
+            s.spawn_err = s.spawn_err.max((i64::from(stats.born) - want as i64).abs());
+            s.spawn_checked += 1;
+        }
+    }
+    let conserved = rockets.alive + rockets.deaths == rockets.born;
+    s.conserved = Some(s.conserved.unwrap_or(true) && conserved);
     // Sub-emissor exato: os dois contadores lidos do mesmo frame.
     if rockets.frame == bursts.frame && rockets.deaths > 0 {
         s.deaths = rockets.deaths;
@@ -232,6 +253,9 @@ fn verify(
         s.exact = Some(s.exact.unwrap_or(true) && ok);
     }
     let ok = s.reads >= 30
+        && s.spawn_checked >= 30
+        && s.spawn_err == 0
+        && s.conserved == Some(true)
         && s.max_inversions == 0
         && s.max_tunnel <= 10
         && s.max_grinder > 1000
@@ -241,10 +265,20 @@ fn verify(
     check.set(
         ok,
         format!(
-            "{} leituras: inversões {}; atravessaram o chão: máx. {}; faíscas vivas até {}; \
-             explosões: {} foguetes mortos, nascimentos = {PER_ROCKET} × mortes: {:?} (até {} \
-             vivas)",
-            s.reads, s.max_inversions, s.max_tunnel, s.max_grinder, s.deaths, s.exact, s.max_burst
+            "{} leituras: nascidos − pedidos (taxa × tempo) máx. {} em {} conferências; foguetes \
+             vivos = nascidos − mortos: {:?}; inversões {}; atravessaram o chão: máx. {}; faíscas \
+             vivas até {}; explosões: {} foguetes mortos, nascimentos = {PER_ROCKET} × mortes: \
+             {:?} (até {} vivas)",
+            s.reads,
+            s.spawn_err,
+            s.spawn_checked,
+            s.conserved,
+            s.max_inversions,
+            s.max_tunnel,
+            s.max_grinder,
+            s.deaths,
+            s.exact,
+            s.max_burst
         ),
     );
 }
