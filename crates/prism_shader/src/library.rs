@@ -1,15 +1,15 @@
-//! Biblioteca WESL `bevy_prism::*` (`docs/phase-3-design.md` §5.2), registrada pelo
-//! [`PrismShaderPlugin`](crate::PrismShaderPlugin): kernels e materiais importam igual, sem
-//! nada do Bevy.
+//! The WESL library `bevy_prism::*` (`docs/phase-3-design.md` §5.2), registered by
+//! [`PrismShaderPlugin`](crate::PrismShaderPlugin): kernels and materials import it the same
+//! way, with nothing from Bevy.
 //!
-//! | Módulo | Conteúdo |
+//! | Module | Contents |
 //! |---|---|
 //! | `bevy_prism::math` | `PI`, `TAU`, `HALF_PI`, `INV_PI`; `remap`, `remap01`, `saturate3`, `inverse_lerp`, `smootherstep`; `rotate2`, `rotate_x/y/z`, `rotation_y`; `quat_mul`, `quat_rotate`, `quat_from_axis_angle`; `look_at` |
-//! | `bevy_prism::random` | `pcg`, `pcg2d`, `pcg3d`, `xxhash32`, `xxhash32_2`; `hash_f32`, `rand_f32` (avança o estado), `hash21`, `hash22`, `hash33`; `rand_unit_sphere`, `rand_unit_disk`, `rand_cosine_hemisphere` |
+//! | `bevy_prism::random` | `pcg`, `pcg2d`, `pcg3d`, `xxhash32`, `xxhash32_2`; `hash_f32`, `rand_f32` (advances the state), `hash21`, `hash22`, `hash33`; `rand_unit_sphere`, `rand_unit_disk`, `rand_cosine_hemisphere` |
 //! | `bevy_prism::color` | `srgb_to_linear`, `linear_to_srgb`; `linear_to_oklab`, `oklab_to_linear`, `oklab_to_oklch`, `oklch_to_oklab`; `rgb_to_hsv`, `hsv_to_rgb`; `luminance` (Rec. 709); `blackbody` |
 //! | `bevy_prism::noise` | `value2/3`, `perlin2/3`, `simplex2/3` (~[-1, 1]); `worley2/3 -> vec2` (F1, F2); `fbm2/3`, `ridged2/3` (`p, octaves: i32, lacunarity, gain`); `curl2`, `curl3`; `domain_warp2`; `cell_hash2/3`, `cell_grad2/3` |
 //! | `bevy_prism::sdf` | 2D: `sd_circle`, `sd_box2`, `sd_round_box2`, `sd_segment`; 3D: `sd_sphere`, `sd_box`, `sd_round_box`, `sd_capsule`, `sd_torus`, `sd_cylinder`, `sd_plane`; `op_union`, `op_subtract`, `op_intersect`, `op_smooth_*`, `op_round`, `op_onion`; `sdf_normal_from_samples` |
-//! | `bevy_prism::scene::math` | `DEPTH_NONE`; `ndc_from_uv`, `uv_from_ndc`, `perspective_near`, `linear_depth(ndc_z, near)`, `world_position(world_from_clip, uv, ndc_z)`, `project(clip_from_world, p) -> (uv, ndc_z)` (Fase 5 §3.1; o `bevy_prism::scene` dos materiais fica no `prism_material`) |
+//! | `bevy_prism::scene::math` | `DEPTH_NONE`; `ndc_from_uv`, `uv_from_ndc`, `perspective_near`, `linear_depth(ndc_z, near)`, `world_position(world_from_clip, uv, ndc_z)`, `project(clip_from_world, p) -> (uv, ndc_z)` (Phase 5 §3.1; the materials' `bevy_prism::scene` lives in `prism_material`) |
 //! | `bevy_prism::uv` | `triplanar_weights`, `triplanar_sample[_level]`, `triplanar_normal[_level]`; `parallax_offset`, `parallax_occlusion`; `flipbook_uv`, `flipbook_blend[_level]`; `polar`, `rotate_uv`, `tile_uv` |
 //!
 //! ```wesl
@@ -21,15 +21,15 @@
 //! import bevy_prism::uv::triplanar_sample;
 //! ```
 //!
-//! As assinaturas são estáveis com a política do contrato `surface@1` (§2.4): acrescentar é
-//! compatível; renomear ou mudar uma assinatura só numa versão nova do módulo. Os testes
-//! (`tests/lib_*.rs`) comparam cada função na GPU com uma referência na CPU.
+//! The signatures are stable under the `surface@1` contract policy (§2.4): adding is
+//! compatible; renaming or changing a signature only in a new module version. The tests
+//! (`tests/lib_*.rs`) compare each function on the GPU against a CPU reference.
 
 use bevy::prelude::*;
 
 use crate::GeneratedModulesAppExt;
 
-/// `(módulo, fonte)` de cada módulo da biblioteca, na ordem de dependência.
+/// `(module, source)` of each library module, in dependency order.
 pub const LIBRARY: &[(&str, &str)] = &[
     ("bevy_prism::math", include_str!("wesl/lib/math.wesl")),
     ("bevy_prism::random", include_str!("wesl/lib/random.wesl")),
@@ -43,7 +43,7 @@ pub const LIBRARY: &[(&str, &str)] = &[
     ),
 ];
 
-/// Registra os módulos de [`LIBRARY`] (idempotente). Não faz nada sem `Assets<Shader>`.
+/// Registers the [`LIBRARY`] modules (idempotent). Does nothing without `Assets<Shader>`.
 pub fn register_library(app: &mut App) {
     if !app.world().contains_resource::<Assets<Shader>>() {
         return;
@@ -67,7 +67,7 @@ mod tests {
             {
                 assert!(
                     line.contains("bevy_prism::"),
-                    "{module}: import fora da biblioteca: {line}"
+                    "{module}: import outside the library: {line}"
                 );
             }
         }

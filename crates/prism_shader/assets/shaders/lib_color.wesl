@@ -1,4 +1,4 @@
-// Kernel de teste da bevy_prism::color (tests/lib_color.rs): 28 saídas por entrada.
+// Test kernel for bevy_prism::color (tests/lib_color.rs): 28 outputs per input.
 import prism_generated::lib_color::{input, out};
 import bevy_prism::color::{
     srgb_to_linear, linear_to_srgb, linear_to_oklab, oklab_to_linear, oklab_to_oklch,

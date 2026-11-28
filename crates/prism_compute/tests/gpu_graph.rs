@@ -1,20 +1,21 @@
-//! Testes de GPU do grafo (Fase 2, leva 1), num único `App` headless:
+//! GPU tests of the graph (Phase 2, wave 1), in a single headless `App`:
 //!
-//! 1. **DAG**: `Consume` criado antes de `Produce`, sem `JobOrder`: o grafo põe o produtor antes
-//!    (mesmo tick nos dois lados do buffer de saída = mesmo frame).
-//! 2. **Sistema de render intercalado**: `Produce` escreve `a`, um sistema de render do usuário
-//!    copia `a → b` (`copy_buffer_to_buffer`), `Consume` lê `b`; spawn invertido.
-//! 3. **Bindings por view**: um kernel com `#[view]` + `#[view(depth)]` sem `GpuStage` (inferido
-//!    `AfterPrepass`) roda uma vez por câmera e lê a largura do viewport e da depth **da própria
-//!    câmera** (64 e 96 px).
-//! 4. **Indireto**: `Reset` zera os argumentos, `Count` (com `GpuOrder::after("reset")`) conta os
-//!    pares com `atomicAdd`, `Fill` é despachado com `Dispatch::indirect` — spawn invertido.
-//! 5. **Dobra**: `Dispatch::threads(65535 * 64 + 1000)` (> 65535 workgroups) dobrado em Y; o shader
-//!    usa `bevy_prism::dispatch::linear_index` e conta exatamente N threads.
-//! 6. **Timings**: ligados no frame 60; algum nó com tempo > 0 se o device suporta timestamp
-//!    queries (senão `SKIP`). O `PrismGraph` do main world e o DOT são impressos.
+//! 1. **DAG**: `Consume` created before `Produce`, without `JobOrder`: the graph puts the producer
+//!    first (same tick on both halves of the output buffer = same frame).
+//! 2. **Interleaved render system**: `Produce` writes `a`, a user render system copies `a → b`
+//!    (`copy_buffer_to_buffer`), `Consume` reads `b`; reversed spawn order.
+//! 3. **Per-view bindings**: a kernel with `#[view]` + `#[view(depth)]` without `GpuStage`
+//!    (inferred `AfterPrepass`) runs once per camera and reads the viewport and depth width **of
+//!    its own camera** (64 and 96 px).
+//! 4. **Indirect**: `Reset` zeroes the arguments, `Count` (with `GpuOrder::after("reset")`) counts
+//!    the even values with `atomicAdd`, `Fill` is dispatched with `Dispatch::indirect` — reversed
+//!    spawn order.
+//! 5. **Fold**: `Dispatch::threads(65535 * 64 + 1000)` (> 65535 workgroups) folded into Y; the
+//!    shader uses `bevy_prism::dispatch::linear_index` and counts exactly N threads.
+//! 6. **Timings**: enabled at frame 60; some node with time > 0 if the device supports timestamp
+//!    queries (otherwise `SKIP`). The main-world `PrismGraph` and the DOT are printed.
 //!
-//! Sem adapter de GPU (ou com `PRISM_SKIP_GPU=1`) imprime `SKIP` e passa.
+//! Without a GPU adapter (or with `PRISM_SKIP_GPU=1`) it prints `SKIP` and passes.
 //!
 //!   cargo test -p prism_compute --test gpu_graph
 
@@ -110,7 +111,7 @@ enum Tag {
     Fold,
 }
 
-/// Buffers criados no `build` (o sistema de render os captura).
+/// Buffers created in `build` (the render system captures them).
 #[derive(Resource, Clone)]
 struct SysBufs {
     a: GpuBuffer<u32>,
@@ -132,7 +133,7 @@ struct Progress {
 }
 
 fn setup(mut commands: Commands, mut gpu: GpuAssets, sys: Res<SysBufs>) {
-    // 1. DAG: consumidor primeiro.
+    // 1. DAG: consumer first.
     let a = gpu.buffer_uninit::<u32>(N as u64);
     let out = gpu.buffer_uninit::<u32>(2 * N as u64);
     commands.spawn((
@@ -154,7 +155,7 @@ fn setup(mut commands: Commands, mut gpu: GpuAssets, sys: Res<SysBufs>) {
     ));
     commands.spawn((CpuMirror::new(&out), Tag::Dag));
 
-    // 2. Sistema de render intercalado: Consume(b) criado antes de Produce(a).
+    // 2. Interleaved render system: Consume(b) created before Produce(a).
     commands.spawn((
         Consume {
             a: sys.b.clone(),
@@ -174,7 +175,7 @@ fn setup(mut commands: Commands, mut gpu: GpuAssets, sys: Res<SysBufs>) {
     ));
     commands.spawn((CpuMirror::new(&sys.out), Tag::Sys));
 
-    // 3. Per-view (estágio inferido).
+    // 3. Per-view (inferred stage).
     let vout = gpu.buffer(vec![0u32; 9]);
     commands.spawn((
         ViewProbe {
@@ -206,7 +207,7 @@ fn setup(mut commands: Commands, mut gpu: GpuAssets, sys: Res<SysBufs>) {
         ));
     }
 
-    // 4. Indireto, spawn totalmente invertido.
+    // 4. Indirect, fully reversed spawn order.
     let input = gpu.buffer((0..100u32).collect::<Vec<_>>());
     let args = gpu.indirect_counter();
     let fill_out = gpu.buffer(vec![0u32; 100]);
@@ -234,7 +235,7 @@ fn setup(mut commands: Commands, mut gpu: GpuAssets, sys: Res<SysBufs>) {
     ));
     commands.spawn((CpuMirror::new(&fill_out), Tag::Indirect));
 
-    // 5. Dobra > 65535 workgroups.
+    // 5. Fold > 65535 workgroups.
     let counter = gpu.counter();
     commands.spawn((
         FoldCount {
@@ -285,7 +286,7 @@ fn check(
     *frame += 1;
     let f = *frame;
     if device.is_none() && f > 300 {
-        println!("SKIP (sem RenderDevice depois de 300 frames)");
+        println!("SKIP (no RenderDevice after 300 frames)");
         exit.write(AppExit::Success);
         return;
     }
@@ -307,7 +308,7 @@ fn check(
                         println!("view: {:?}", &v[..5]);
                     }
                 } else if v[0] > 2 {
-                    println!("FAIL: ViewProbe rodou {} vezes", v[0]);
+                    println!("FAIL: ViewProbe ran {} times", v[0]);
                 }
             }
             Tag::Indirect => {
@@ -320,7 +321,7 @@ fn check(
         }
     }
 
-    // Ordem calculada pelo grafo (main world).
+    // Order computed by the graph (main world).
     let rank = |l: &str| graph.find(l).map(|i| graph.plan(i).rank);
     if let (Some(r), Some(c), Some(fl), Some(dp), Some(dc), Some(sp), Some(cp), Some(sc)) = (
         rank("reset"),
@@ -354,24 +355,24 @@ fn check(
 
     let results = [
         (
-            "DAG: produtor antes do consumidor (spawn invertido, sem JobOrder)",
+            "DAG: producer before consumer (reversed spawn order, no JobOrder)",
             p.dag,
         ),
-        ("sistema de render intercalado entre dois kernels", p.sys),
+        ("render system interleaved between two kernels", p.sys),
         (
-            "ordem do PrismGraph (produce → copy → consume; view_probe em AfterPrepass)",
+            "PrismGraph order (produce → copy → consume; view_probe in AfterPrepass)",
             p.graph_order,
         ),
         (
-            "#[view] + #[view(depth)]: cada câmera lê os próprios dados (64, 96)",
+            "#[view] + #[view(depth)]: each camera reads its own data (64, 96)",
             p.view,
         ),
         (
-            "Dispatch::indirect com args escritos por kernel (reset → count → fill)",
+            "Dispatch::indirect with args written by a kernel (reset → count → fill)",
             p.indirect && p.indirect_order,
         ),
-        ("Dispatch::threads > 65535 workgroups dobrado em Y", p.fold),
-        ("timings de GPU por nó", p.timings == Some(true)),
+        ("Dispatch::threads > 65535 workgroups folded into Y", p.fold),
+        ("per-node GPU timings", p.timings == Some(true)),
     ];
     let all = results.iter().all(|(_, ok)| *ok);
     if all || f > 1500 {
@@ -380,7 +381,7 @@ fn check(
             println!("{} {name}", if ok { "PASS" } else { "FAIL" });
         }
         match timings.supported {
-            Some(false) => println!("SKIP timings: device sem TIMESTAMP_QUERY"),
+            Some(false) => println!("SKIP timings: device without TIMESTAMP_QUERY"),
             _ => {
                 for n in &timings.nodes {
                     println!(
@@ -394,7 +395,7 @@ fn check(
             println!("PASS (frame {f})");
             exit.write(AppExit::Success);
         } else {
-            println!("FAIL (timeout no frame {f})");
+            println!("FAIL (timeout at frame {f})");
             exit.write(AppExit::error());
         }
     }
@@ -410,7 +411,7 @@ fn main() {
     match catch_unwind(AssertUnwindSafe(run)) {
         Ok(AppExit::Success) => {}
         Ok(AppExit::Error(code)) => std::process::exit(code.get().into()),
-        Err(_) if !RENDERER_READY.load(Ordering::SeqCst) => println!("SKIP (sem adapter de GPU)"),
+        Err(_) if !RENDERER_READY.load(Ordering::SeqCst) => println!("SKIP (no GPU adapter)"),
         Err(e) => std::panic::resume_unwind(e),
     }
 }
@@ -445,11 +446,11 @@ fn run() -> AppExit {
         .get_sub_app(prism_bevy_compat::schedule::RenderApp)
         .is_none()
     {
-        println!("SKIP (sem RenderApp)");
+        println!("SKIP (no RenderApp)");
         return AppExit::Success;
     }
 
-    // Buffers do sistema de render, criados já no build.
+    // Render system buffers, created up front in build.
     let bufs = {
         let world = app.world_mut();
         let mut state = SystemState::<GpuAssets>::new(world);

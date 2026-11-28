@@ -1,4 +1,4 @@
-// Kernel de teste da bevy_prism::math (tests/lib_math.rs): 32 saídas por entrada.
+// Test kernel for bevy_prism::math (tests/lib_math.rs): 32 outputs per input.
 import prism_generated::lib_math::{input, out};
 import bevy_prism::math::{
     PI, TAU, HALF_PI, INV_PI, remap, remap01, saturate3, inverse_lerp, smootherstep, rotate2,

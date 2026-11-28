@@ -1,19 +1,19 @@
-//! Observação de shaders: reflection em cache por `(shader, shader_defs)` e detecção de erros,
-//! incluindo imports de módulos inexistentes (que o Bevy deixa pendentes para sempre).
+//! Shader watching: reflection cached per `(shader, shader_defs)` and error detection, including
+//! imports of nonexistent modules (which Bevy leaves pending forever).
 //!
-//! ## Custo
+//! ## Cost
 //!
-//! Só os shaders registrados com [`ShaderWatch::watch`] são observados (o `prism_compute` registra
-//! os shaders dos kernels; o usuário pode registrar os seus). A recomposição só acontece quando
-//! chega um `AssetEvent<Shader>` (carga, hot reload, módulo gerado novo/alterado) ou quando um
-//! shader acaba de ser registrado. Fora disso, o sistema só percorre as entradas com import
-//! pendente para contar frames.
+//! Only the shaders registered with [`ShaderWatch::watch`] are watched (`prism_compute` registers
+//! the kernel shaders; users can register their own). Recomposition only happens when an
+//! `AssetEvent<Shader>` arrives (load, hot reload, new/changed generated module) or when a shader
+//! has just been registered. Otherwise, the system only walks the entries with a pending import
+//! to count frames.
 //!
-//! ## Import faltante
+//! ## Missing import
 //!
-//! Um `ModuleNotFound` pode ser transitório: o arquivo importado ainda está carregando, ou o
-//! módulo gerado ainda vai ser registrado. Por isso o erro só é emitido depois de
-//! [`ShaderWatch::missing_import_grace_frames`] frames seguidos sem o módulo aparecer.
+//! A `ModuleNotFound` can be transient: the imported file is still loading, or the generated
+//! module has yet to be registered. So the error is only emitted after
+//! [`ShaderWatch::missing_import_grace_frames`] consecutive frames without the module showing up.
 
 use bevy::asset::AssetId;
 use bevy::platform::collections::HashMap;
@@ -25,39 +25,39 @@ use crate::reflection::{MISSING_IMPORT, ReflectOptions, ShaderReflection, reflec
 
 type WatchKey = (AssetId<Shader>, Vec<ShaderDefVal>);
 
-/// Estado observado de um shader.
+/// Watched state of a shader.
 #[derive(Debug)]
 pub enum WatchStatus {
-    /// Ainda não verificado (ou o asset ainda não carregou).
+    /// Not checked yet (or the asset has not loaded yet).
     Pending,
-    /// Compõe e valida; a reflection está disponível.
+    /// Composes and validates; the reflection is available.
     Ok(Box<ShaderReflection>),
-    /// Falhou (o diagnóstico já foi emitido como [`ShaderError`], salvo import em período de
-    /// carência).
+    /// Failed (the diagnostic was already emitted as a [`ShaderError`], except for an import
+    /// still in its grace period).
     Err(ShaderDiagnostic),
 }
 
 #[derive(Debug)]
 struct WatchEntry {
-    // Mantém o shader vivo enquanto observado.
+    // Keeps the shader alive while watched.
     _handle: Handle<Shader>,
     dirty: bool,
     status: WatchStatus,
-    /// Frame em que o import faltante foi visto pela primeira vez (seguido).
+    /// Frame in which the missing import was first seen (consecutively).
     missing_since: Option<u32>,
     reported: Option<ShaderDiagnostic>,
 }
 
-/// Shaders observados pelo Prism.
+/// Shaders watched by Prism.
 #[derive(Resource, Debug)]
 pub struct ShaderWatch {
-    /// Quantos frames seguidos um import precisa ficar sem resolver antes de virar erro.
-    /// Padrão: 60.
+    /// How many consecutive frames an import must stay unresolved before it becomes an error.
+    /// Default: 60.
     pub missing_import_grace_frames: u32,
-    /// Opções da reflection (capacidades do naga).
+    /// Reflection options (naga capabilities).
     pub options: ReflectOptions,
     entries: HashMap<WatchKey, WatchEntry>,
-    /// Muda sempre que algum estado muda (ver [`Self::generation`]).
+    /// Changes whenever some state changes (see [`Self::generation`]).
     generation: u64,
 }
 
@@ -73,7 +73,7 @@ impl Default for ShaderWatch {
 }
 
 impl ShaderWatch {
-    /// Passa a observar `shader` composto com `shader_defs`. Idempotente.
+    /// Starts watching `shader` composed with `shader_defs`. Idempotent.
     pub fn watch(&mut self, shader: &Handle<Shader>, shader_defs: Vec<ShaderDefVal>) {
         let generation = &mut self.generation;
         self.entries
@@ -90,7 +90,7 @@ impl ShaderWatch {
             });
     }
 
-    /// Deixa de observar `shader` com `shader_defs`.
+    /// Stops watching `shader` with `shader_defs`.
     pub fn unwatch(&mut self, shader: impl Into<AssetId<Shader>>, shader_defs: &[ShaderDefVal]) {
         if self
             .entries
@@ -101,15 +101,15 @@ impl ShaderWatch {
         }
     }
 
-    /// Contador que muda sempre que o estado de alguma entrada pode ter mudado (entrada nova,
-    /// removida ou verificada de novo). Permite a quem consulta [`Self::status`] todo frame
-    /// pular a consulta enquanto ele não muda.
+    /// Counter that changes whenever the state of some entry may have changed (entry added,
+    /// removed or checked again). Lets callers that query [`Self::status`] every frame skip the
+    /// query while it does not change.
     #[doc(hidden)]
     pub fn generation(&self) -> u64 {
         self.generation
     }
 
-    /// Estado atual de `shader` com `shader_defs`, se observado.
+    /// Current state of `shader` with `shader_defs`, if watched.
     pub fn status(
         &self,
         shader: impl Into<AssetId<Shader>>,
@@ -120,7 +120,7 @@ impl ShaderWatch {
             .map(|e| &e.status)
     }
 
-    /// Reflection em cache de `shader` com `shader_defs`, se compôs sem erro.
+    /// Cached reflection of `shader` with `shader_defs`, if it composed without error.
     pub fn reflection(
         &self,
         shader: impl Into<AssetId<Shader>>,
@@ -132,20 +132,20 @@ impl ShaderWatch {
         }
     }
 
-    /// Número de shaders observados.
+    /// Number of watched shaders.
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
-    /// `true` se nenhum shader é observado.
+    /// `true` if no shader is watched.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 }
 
-/// Extensão do [`App`] para observar shaders.
+/// [`App`] extension for watching shaders.
 pub trait ShaderWatchAppExt {
-    /// Observa `shader` com `shader_defs` (ver [`ShaderWatch::watch`]).
+    /// Watches `shader` with `shader_defs` (see [`ShaderWatch::watch`]).
     fn watch_shader(
         &mut self,
         shader: &Handle<Shader>,
@@ -166,7 +166,7 @@ impl ShaderWatchAppExt for App {
     }
 }
 
-/// Sistema: recompõe os shaders observados quando algo muda e emite [`ShaderError`].
+/// System: recomposes the watched shaders when something changes and emits [`ShaderError`].
 pub fn check_watched_shaders(
     mut events: MessageReader<AssetEvent<Shader>>,
     shaders: Res<Assets<Shader>>,
@@ -184,7 +184,7 @@ pub fn check_watched_shaders(
         generation,
         ..
     } = &mut *watch;
-    // O mesmo erro em várias variantes (defs diferentes) do mesmo shader sai uma vez só.
+    // The same error in several variants (different defs) of the same shader is emitted only once.
     let mut emitted: Vec<ShaderDiagnostic> = Vec::new();
     for ((id, defs), entry) in entries.iter_mut() {
         if changed {
@@ -194,7 +194,7 @@ pub fn check_watched_shaders(
             entry.dirty = false;
             *generation += 1;
             if shaders.get(*id).is_none() {
-                // Ainda carregando: o `AssetEvent` de carga marca de novo.
+                // Still loading: the load `AssetEvent` marks it again.
                 entry.status = WatchStatus::Pending;
                 continue;
             }

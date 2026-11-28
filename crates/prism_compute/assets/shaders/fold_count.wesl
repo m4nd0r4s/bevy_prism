@@ -1,4 +1,4 @@
-// Dispatch 1D com mais de 65535 workgroups (dobrado em Y): conta as threads válidas.
+// 1D dispatch with more than 65535 workgroups (folded into Y): counts the valid threads.
 import prism_generated::fold_count::{counter, n};
 import bevy_prism::dispatch::linear_index;
 

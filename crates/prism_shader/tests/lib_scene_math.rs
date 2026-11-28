@@ -1,6 +1,6 @@
-//! `bevy_prism::scene::math` (Fase 5 §3.1, prism-0cz.3) na GPU (kernel
-//! `assets/shaders/lib_scene_math.wesl`) contra a CPU (glam), com a câmera do preview do
-//! `prism_test` (perspectiva infinita com Z invertido): erro ≤ 1e-4 × max(1, |ref|).
+//! `bevy_prism::scene::math` (Phase 5 §3.1, prism-0cz.3) on the GPU (kernel
+//! `assets/shaders/lib_scene_math.wesl`) against the CPU (glam), with the `prism_test` preview
+//! camera (infinite reversed-Z perspective): error ≤ 1e-4 × max(1, |ref|).
 //!
 //!   cargo test -p prism_shader --test lib_scene_math
 
@@ -26,7 +26,7 @@ struct LibSceneMath {
     out: GpuBuffer<f32>,
 }
 
-/// (clip_from_view, world_from_view) da câmera do preview (fov 0,7, 256×256).
+/// (clip_from_view, world_from_view) of the preview camera (fov 0.7, 256×256).
 fn camera() -> (Mat4, Mat4) {
     let clip_from_view = PerspectiveProjection {
         fov: 0.7,
@@ -41,7 +41,7 @@ fn camera() -> (Mat4, Mat4) {
     (clip_from_view, world_from_view)
 }
 
-/// uv em [0, 1]², ndc_z em [0,01, 1] (até 10 m).
+/// uv in [0, 1]², ndc_z in [0.01, 1] (up to 10 m).
 fn inputs() -> Vec<Vec4> {
     let mut s = 0x9e37_79b9u32;
     let mut next = || {
@@ -86,7 +86,7 @@ fn cpu_reference_roundtrips() {
     for v in inputs() {
         let r = reference(v, clip_from_world.inverse(), clip_from_world);
         assert!((r[9] - v.x).abs() < 1e-4 && (r[10] - v.y).abs() < 1e-4);
-        // A distância ao longo da view do ponto reconstruído = near / ndc_z.
+        // The distance along the view of the reconstructed point = near / ndc_z.
         let view_z = -(world_from_view
             .inverse()
             .transform_point3(Vec3::new(r[6], r[7], r[8])))
@@ -135,12 +135,12 @@ fn scene_math_matches_cpu(gpu: &mut GpuTestContext) {
         }
     }
     println!(
-        "lib_scene_math: erro relativo máximo {:e} (entrada {}, saída {})",
+        "lib_scene_math: max relative error {:e} (input {}, output {})",
         worst.0, worst.1, worst.2
     );
     assert!(
         worst.0 <= 1e-4,
-        "bevy_prism::scene::math: erro {:e} > 1e-4",
+        "bevy_prism::scene::math: error {:e} > 1e-4",
         worst.0
     );
 }

@@ -1,4 +1,4 @@
-// Conta execuções por estágio: `counter[slot.x] += 1` (prism-aov.37).
+// Counts runs per stage: `counter[slot.x] += 1` (prism-aov.37).
 import prism_generated::count_slot::{counter, slot};
 
 @compute @workgroup_size(1)

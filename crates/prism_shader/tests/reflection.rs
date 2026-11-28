@@ -1,4 +1,4 @@
-//! Testes de composição, reflection e mapeamento de erros (só CPU; sem GPU).
+//! Composition, reflection and error mapping tests (CPU only; no GPU).
 
 use bevy::prelude::*;
 use prism_bevy_compat::shader::{ShaderDefVal, TextureFormat};
@@ -6,12 +6,12 @@ use prism_shader::*;
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
 
-const BOIDS: &str = "// GERADO: game::boids
+const BOIDS: &str = "// GENERATED: game::boids
 struct Boid { position: vec3<f32>, velocity: vec3<f32>, flags: u32 }
 const FLAG_ALIVE: u32 = 1u;
 const MAGIC: f32 = 7.0;
 ";
-const BINDINGS: &str = "// GERADO: game::bindings
+const BINDINGS: &str = "// GENERATED: game::bindings
 import game::boids::Boid;
 struct Params { scale: f32, count: u32, pad0: u32, pad1: u32 }
 @group(constants::PRISM_GROUP) @binding(0) var<storage, read_write> boids: array<Boid>;
@@ -22,7 +22,7 @@ fn defs() -> Vec<ShaderDefVal> {
     vec![ShaderDefVal::UInt("PRISM_GROUP".into(), 1)]
 }
 
-/// `Assets<Shader>` com os módulos gerados (registrados via `GeneratedModules`) e um fixture.
+/// `Assets<Shader>` with the generated modules (registered via `GeneratedModules`) and a fixture.
 fn setup(file: &str) -> (Assets<Shader>, Handle<Shader>) {
     let mut shaders = Assets::<Shader>::default();
     let mut modules = GeneratedModules::default();
@@ -41,7 +41,7 @@ fn setup(file: &str) -> (Assets<Shader>, Handle<Shader>) {
 
 fn reflect_err(file: &str) -> ShaderDiagnostic {
     let (shaders, h) = setup(file);
-    let d = reflect(&shaders, &h, &defs()).expect_err("esperava erro");
+    let d = reflect(&shaders, &h, &defs()).expect_err("expected an error");
     println!("{d}");
     d
 }
@@ -72,7 +72,7 @@ fn reflection_table() {
         }
     );
 
-    // Bindings importados do módulo gerado: nome desmangled e grupo via `constants::`.
+    // Bindings imported from the generated module: demangled name and group via `constants::`.
     let boids = r.binding("boids").unwrap();
     assert_eq!((boids.group, boids.binding), (1, 0));
     assert_eq!(boids.composed_name, "game_bindings_boids");
@@ -91,7 +91,7 @@ fn reflection_table() {
     assert_eq!(params.kind, BindingKind::Uniform);
     assert_eq!((params.ty.as_str(), params.size), ("Params", Some(16)));
 
-    // `unused` foi removido pelo strip.
+    // `unused` was removed by the strip.
     assert!(r.binding("unused").is_none());
     assert_eq!(r.stripped_bindings, vec!["unused".to_string()]);
     assert_eq!(r.bindings.len(), 5);
@@ -106,7 +106,7 @@ fn reflection_table() {
     assert_eq!(
         r.overrides.len(),
         1,
-        "USE_FAST não é usado e deve ser removido"
+        "USE_FAST is unused and must be removed"
     );
     assert_eq!(r.overrides[0].name, "WG_SCALE");
     assert_eq!(r.overrides[0].ty, "f32");
@@ -142,7 +142,7 @@ fn type_error_maps_to_original_line() {
     assert_eq!(d.file.as_deref(), Some("shaders/broken_type.wesl"));
     assert_eq!((d.line, d.column), (Some(11), Some(5)));
     assert!(d.snippet.as_deref().unwrap().contains("b.flags = MAGIC;"));
-    // Nomes mangled não vazam para a mensagem.
+    // Mangled names do not leak into the message.
     assert!(!d.to_string().contains("game_boids"), "{d}");
     assert!(d.to_string().contains("--> shaders/broken_type.wesl:11:5"));
 }
@@ -159,7 +159,7 @@ fn unknown_identifier_maps_to_original_column() {
 fn error_in_second_if_alternative_maps_to_it() {
     let (shaders, h) = setup("broken_if_alternative.wesl");
     let defs = [ShaderDefVal::Bool("SECOND".into(), true)];
-    let d = reflect(&shaders, &h, &defs).expect_err("esperava erro");
+    let d = reflect(&shaders, &h, &defs).expect_err("expected an error");
     println!("{d}");
     assert_eq!(
         d.file.as_deref(),
@@ -176,7 +176,7 @@ fn error_in_second_if_alternative_maps_to_it() {
 fn identifier_error_without_span_is_located() {
     let (shaders, h) = setup("broken_if_plain_ident.wesl");
     let defs = [ShaderDefVal::Bool("SECOND".into(), true)];
-    let d = reflect(&shaders, &h, &defs).expect_err("esperava erro");
+    let d = reflect(&shaders, &h, &defs).expect_err("expected an error");
     println!("{d}");
     assert_eq!(
         d.file.as_deref(),
@@ -223,7 +223,7 @@ fn missing_module_did_you_mean() {
     let d = reflect_err("typo_module.wesl");
     assert_eq!(d.code.as_deref(), Some(MISSING_IMPORT));
     assert!(
-        d.help.iter().any(|h| h == "você quis dizer `game::boids`?"),
+        d.help.iter().any(|h| h == "did you mean `game::boids`?"),
         "{d}"
     );
 }
@@ -240,7 +240,7 @@ fn rust_shader_mismatch() {
     let (shaders, h) = setup("user.wesl");
     let r = reflect(&shaders, &h, &defs()).unwrap();
 
-    // Vec3 (12 bytes) contra array<vec3<f32>> (stride 16).
+    // Vec3 (12 bytes) against array<vec3<f32>> (stride 16).
     let expected = ExpectedBinding::storage("positions", true, 12)
         .with_rust_type("GpuBuffer<Vec3>")
         .with_rust_location("src/boids.rs:22:5");
@@ -248,7 +248,7 @@ fn rust_shader_mismatch() {
     println!("{d}");
     assert_eq!(
         d.message,
-        "tipo incompatível no binding `positions`: shader espera 16 bytes/elem, Rust fornece 12"
+        "type mismatch in binding `positions`: shader expects 16 bytes/elem, Rust provides 12"
     );
     assert_eq!(d.code.as_deref(), Some(BINDING_MISMATCH));
     assert_eq!(
@@ -258,34 +258,34 @@ fn rust_shader_mismatch() {
     assert!(d.help[0].contains("Vec3A"));
     assert!(d.notes[0].contains("src/boids.rs:22:5"));
 
-    // Vec4 (16 bytes) passa.
+    // Vec4 (16 bytes) passes.
     let ok = ExpectedBinding::storage("positions", true, 16);
     assert!(validate_binding(&ok, r.binding("positions").unwrap()).is_ok());
 
-    // Uniform de tamanho errado.
+    // Uniform of the wrong size.
     let u = ExpectedBinding::uniform("params", 12);
     let d = validate_binding(&u, r.binding("params").unwrap()).unwrap_err();
     assert!(
         d.message
-            .contains("shader espera 16 bytes, Rust fornece 12"),
+            .contains("shader expects 16 bytes, Rust provides 12"),
         "{}",
         d.message
     );
 
-    // Tipo de recurso errado.
+    // Wrong resource kind.
     let wrong = ExpectedBinding::uniform("boids", 32);
     assert!(validate_binding(&wrong, r.binding("boids").unwrap()).is_err());
 
-    // Rust só leitura, shader escreve.
+    // Rust read-only, shader writes.
     let ro = ExpectedBinding::storage("locals", true, 48);
     assert!(
         validate_binding(&ro, r.binding("locals").unwrap())
             .unwrap_err()
             .message
-            .contains("acesso")
+            .contains("access")
     );
 
-    // Formato de storage texture.
+    // Storage texture format.
     let t = ExpectedBinding::new(
         "tex",
         ExpectedKind::StorageTexture {
@@ -303,7 +303,7 @@ fn unknown_binding_did_you_mean() {
     let d = r.require_binding("posiitons").unwrap_err();
     println!("{d}");
     assert!(d.is_error());
-    assert_eq!(d.help, vec!["você quis dizer `positions`?".to_string()]);
+    assert_eq!(d.help, vec!["did you mean `positions`?".to_string()]);
 
     let w = r.require_binding("unused").unwrap_err();
     assert_eq!(w.severity, ShaderSeverity::Warning);

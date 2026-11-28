@@ -1,19 +1,19 @@
-//! Atividade do compute (prism-3xc.9): os sistemas-base do `PrismComputePlugin` só rodam
-//! quando há trabalho.
+//! Compute activity (prism-3xc.9): the base systems of `PrismComputePlugin` only run when
+//! there is work.
 //!
-//! Sem jobs, o custo do plugin era quase todo o do executor do Bevy (≈ 2 µs por sistema, ~25
-//! sistemas por frame; `docs/perf/overhead.md`). Agora os conjuntos e sistemas-base têm um run
-//! condition barato, avaliado pelo executor sem acordar threads:
+//! With no jobs, the plugin's cost was almost entirely the Bevy executor's (≈ 2 µs per system,
+//! ~25 systems per frame; `docs/perf/overhead.md`). Now the base sets and systems have a cheap
+//! run condition, evaluated by the executor without waking threads:
 //!
-//! - **main world** ([`compute_active`]): há job vivo (qualquer kernel tipado, `ComputeJob`,
-//!   `ComputeSequence`, contados por observers), comando gravado em `GpuCommands` ainda não
-//!   planejado, ou um sistema de render do Prism habilitado (`add_prism_render_system`);
-//! - **render world** ([`render_compute_active`]): o main world esteve ativo há pouco.
+//! - **main world** ([`compute_active`]): there is a live job (any typed kernel, `ComputeJob`,
+//!   `ComputeSequence`, counted by observers), a command recorded in `GpuCommands` not yet
+//!   planned, or an enabled Prism render system (`add_prism_render_system`);
+//! - **render world** ([`render_compute_active`]): the main world was active recently.
 //!
-//! Depois do último trabalho, os sistemas continuam por [`GRACE_FRAMES`] frames: o grafo é
-//! refeito vazio, o render world limpa o que tinha preparado e o retorno (`JobStatus`,
-//! `RunOnce` consumido, timings) chega ao main world. Sem o `FrameCount` do Bevy (o
-//! `FrameCountPlugin` está nos `DefaultPlugins` e nos `MinimalPlugins`), tudo roda sempre.
+//! After the last work, the systems keep running for [`GRACE_FRAMES`] frames: the graph is
+//! rebuilt empty, the render world clears what it had prepared, and the feedback (`JobStatus`,
+//! consumed `RunOnce`, timings) reaches the main world. Without Bevy's `FrameCount` (the
+//! `FrameCountPlugin` is in `DefaultPlugins` and `MinimalPlugins`), everything always runs.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
@@ -24,20 +24,20 @@ use bevy::prelude::*;
 use crate::commands::GpuCommandQueue;
 use crate::render_system::RenderSystemRegistry;
 
-/// Frames em que os sistemas-base continuam rodando depois do último trabalho.
+/// Frames during which the base systems keep running after the last work.
 pub const GRACE_FRAMES: u32 = 8;
 
-/// Estado partilhado entre o main world e o render world.
+/// State shared between the main world and the render world.
 #[derive(Default)]
 struct Inner {
-    /// Entidades vivas com um componente de job (todos os tipos).
+    /// Live entities with a job component (all kinds).
     live: AtomicUsize,
-    /// `FrameCount` do último frame com trabalho no main world.
+    /// `FrameCount` of the last frame with work in the main world.
     last_active: AtomicU32,
 }
 
-/// Atividade do compute (ver o [módulo](self)). Um recurso no main world e um clone no render
-/// world (o mesmo estado).
+/// Compute activity (see the [module](self)). A resource in the main world and a clone in the
+/// render world (same state).
 #[derive(Resource, Clone, Default)]
 pub struct ComputeActivity(Arc<Inner>);
 
@@ -50,7 +50,7 @@ impl ComputeActivity {
         self.0.live.fetch_sub(1, Ordering::Relaxed);
     }
 
-    /// Entidades com jobs vivas agora.
+    /// Entities with live jobs right now.
     pub fn live_jobs(&self) -> usize {
         self.0.live.load(Ordering::Relaxed)
     }
@@ -64,8 +64,8 @@ impl ComputeActivity {
     }
 }
 
-/// Run condition do main world: há trabalho do compute, ou houve há menos de
-/// [`GRACE_FRAMES`] frames.
+/// Main-world run condition: there is compute work, or there was less than
+/// [`GRACE_FRAMES`] frames ago.
 pub fn compute_active(
     activity: Option<Res<ComputeActivity>>,
     frame: Option<Res<FrameCount>>,
@@ -85,8 +85,8 @@ pub fn compute_active(
     activity.since_active(frame.0) <= GRACE_FRAMES
 }
 
-/// Run condition do render world: o main world esteve ativo há pouco (com folga de dois
-/// frames para o render world, que pode estar um frame atrás).
+/// Render-world run condition: the main world was active recently (with two frames of slack
+/// for the render world, which may be one frame behind).
 pub fn render_compute_active(
     activity: Option<Res<ComputeActivity>>,
     frame: Option<Res<FrameCount>>,

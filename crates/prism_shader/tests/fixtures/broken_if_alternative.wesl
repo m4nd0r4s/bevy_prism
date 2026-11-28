@@ -1,4 +1,4 @@
-// Duas alternativas `@if` da mesma função; o erro está na segunda (ativa com SECOND).
+// Two `@if` alternatives of the same function; the error is in the second (active with SECOND).
 @group(0) @binding(0) var<storage, read_write> data: array<atomic<u32>>;
 
 @if(!SECOND)

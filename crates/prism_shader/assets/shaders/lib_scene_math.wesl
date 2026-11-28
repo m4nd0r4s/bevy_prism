@@ -1,5 +1,5 @@
-// Kernel de teste da bevy_prism::scene::math (tests/lib_scene_math.rs): 13 saídas por entrada.
-// `mats` = [world_from_clip (4 colunas), clip_from_world (4), clip_from_view (4)].
+// Test kernel for bevy_prism::scene::math (tests/lib_scene_math.rs): 13 outputs per input.
+// `mats` = [world_from_clip (4 columns), clip_from_world (4), clip_from_view (4)].
 import prism_generated::lib_scene_math::{input, mats, out};
 import bevy_prism::scene::math::{
     ndc_from_uv, uv_from_ndc, perspective_near, linear_depth, world_position, project,

@@ -1,13 +1,13 @@
-//! prism-aov.44 (Fase 4, leva 3): `RunInShadowViews` para `ComputeJob` (reflection).
+//! prism-aov.44 (Phase 4, wave 3): `RunInShadowViews` for `ComputeJob` (reflection).
 //!
-//! Um `ComputeJob` cujo shader declara recursos por view no `@group(1)` (`PrismViewInfo` e a
-//! `View` do Bevy, reconhecidos pelo tipo) roda por view como um kernel tipado `#[view]`: com
-//! `RunInShadowViews`, também em cada cascata direcional das câmeras e em cada face das luzes
-//! pontuais. As execuções `[câmera, cascata, face pontual, spot]` têm de ser as mesmas do kernel
-//! tipado `CountKinds` no mesmo cenário (`tests/shadow_views.rs`, v0.3.2), que roda junto como
-//! referência. Controle: o mesmo `ComputeJob` sem `RunInShadowViews` roda só nas câmeras.
+//! A `ComputeJob` whose shader declares per-view resources in `@group(1)` (`PrismViewInfo` and
+//! Bevy's `View`, recognized by type) runs per view like a typed `#[view]` kernel: with
+//! `RunInShadowViews`, also in each directional cascade of the cameras and in each face of the
+//! point lights. The runs `[camera, cascade, point face, spot]` must match those of the typed
+//! kernel `CountKinds` in the same scene (`tests/shadow_views.rs`, v0.3.2), which runs alongside
+//! as the reference. Control: the same `ComputeJob` without `RunInShadowViews` runs only on cameras.
 //!
-//! Sem adapter de GPU (ou com `PRISM_SKIP_GPU=1`) imprime `SKIP` e passa.
+//! Without a GPU adapter (or with `PRISM_SKIP_GPU=1`) it prints `SKIP` and passes.
 //!
 //!   cargo test -p prism_compute --test compute_job_shadow_views
 
@@ -19,7 +19,7 @@ use prism_compute::prelude::*;
 use prism_gpu::GpuBuffer;
 use prism_test::{GpuTestContext, prism_test};
 
-/// A referência tipada (a mesma do `shadow_views.rs`).
+/// The typed reference (the same as in `shadow_views.rs`).
 #[derive(Kernel, Clone)]
 #[kernel(shader = "shaders/count_kinds.wesl", entry = "main")]
 struct CountKinds {
@@ -32,11 +32,11 @@ struct CountKinds {
 }
 
 const LIGHTS: usize = 3;
-/// Câmeras que rodam os jobs por view (mais uma com `NoPrismViewJobs`).
+/// Cameras that run the per-view jobs (plus one with `NoPrismViewJobs`).
 const CAMERAS: usize = 2;
 
-/// O cenário do `shadow_views.rs`: 3 luzes pontuais com sombra, 1 direcional (4 cascatas por
-/// câmera), 2 câmeras com jobs e 1 com `NoPrismViewJobs`.
+/// The `shadow_views.rs` scene: 3 shadow-casting point lights, 1 directional (4 cascades per
+/// camera), 2 cameras with jobs and 1 with `NoPrismViewJobs`.
 fn scene(gpu: &mut GpuTestContext) {
     let world = gpu.world_mut();
     let cube = world
@@ -97,7 +97,7 @@ fn scene(gpu: &mut GpuTestContext) {
     }
 }
 
-/// Contadores de um job: execuções por tipo de view e o tipo visto em cada slot.
+/// A job's counters: runs per view kind and the kind seen in each slot.
 struct Counters {
     counter: GpuBuffer<u32>,
     seen: GpuBuffer<u32>,
@@ -147,7 +147,7 @@ fn compute_job_shadow_views(gpu: &mut GpuTestContext) {
         RunEvery::Frame,
         PipelinePolicy::BlockOnFirstUse,
     ));
-    // Sem `GpuStage`: o escopo por view leva o job a um estágio por câmera.
+    // No `GpuStage`: the per-view scope puts the job in a per-camera stage.
     let job_camera_only = gpu.spawn((
         dyn_job(&kernel, &camera_only, "dyn_count_kinds_camera"),
         Dispatch::threads(1),
@@ -174,10 +174,10 @@ fn compute_job_shadow_views(gpu: &mut GpuTestContext) {
     let delta =
         |a: &[u32], b: &[u32]| -> Vec<u32> { a.iter().zip(b).map(|(x, y)| y - x).collect() };
     let (dt, dd, dc) = (delta(&t0, &t1), delta(&d0, &d1), delta(&c0, &c1));
-    println!("tipado    [câmera, cascata, face pontual, spot]: {dt:?}");
-    println!("ComputeJob [câmera, cascata, face pontual, spot]: {dd:?}");
-    println!("ComputeJob sem RunInShadowViews: {dc:?}");
-    // As leituras rodam frames a mais entre um contador e outro: compara as razões por frame.
+    println!("typed      [camera, cascade, point face, spot]: {dt:?}");
+    println!("ComputeJob [camera, cascade, point face, spot]: {dd:?}");
+    println!("ComputeJob without RunInShadowViews: {dc:?}");
+    // The reads run extra frames between one counter and the next: compare the per-frame ratios.
     let frames = dd[0] / CAMERAS as u32;
     assert!(frames >= 10, "{dd:?}");
     assert_eq!(
@@ -194,10 +194,10 @@ fn compute_job_shadow_views(gpu: &mut GpuTestContext) {
     assert_eq!(
         per_frame(&dd, frames),
         per_frame(&dt, ft),
-        "ComputeJob ≠ kernel tipado: {dd:?} vs {dt:?}"
+        "ComputeJob ≠ typed kernel: {dd:?} vs {dt:?}"
     );
     assert!(dc[0] > 0 && dc[1..].iter().all(|&x| x == 0), "{dc:?}");
-    // Slots: câmeras primeiro, depois as cascatas, depois as faces; iguais aos do tipado.
+    // Slots: cameras first, then the cascades, then the faces; same as the typed kernel's.
     let n = CAMERAS + 4 * CAMERAS + 6 * LIGHTS;
     let expected: Vec<u32> = (0..n)
         .map(|i| match i {
@@ -213,12 +213,12 @@ fn compute_job_shadow_views(gpu: &mut GpuTestContext) {
     );
     assert_eq!(&sd[..n], &expected[..], "slots: {sd:?}");
     assert!(sd[n..].iter().all(|&k| k == 0), "slots: {sd:?}");
-    assert_eq!(sd, st, "slots do ComputeJob ≠ do tipado");
+    assert_eq!(sd, st, "ComputeJob slots ≠ typed slots");
     let cams: Vec<u32> = (0..64).map(|i| u32::from(i < CAMERAS)).collect();
-    assert_eq!(sc, cams, "sem RunInShadowViews: só os slots das câmeras");
+    assert_eq!(sc, cams, "without RunInShadowViews: only the camera slots");
 }
 
-/// Um `ComputeJob` com bindings por view num estágio global vira erro (como o `#[view]` tipado).
+/// A `ComputeJob` with per-view bindings in a global stage is an error (like the typed `#[view]`).
 #[prism_test]
 fn compute_job_view_in_global_stage_is_error(gpu: &mut GpuTestContext) {
     scene(gpu);
@@ -234,9 +234,9 @@ fn compute_job_view_in_global_stage_is_error(gpu: &mut GpuTestContext) {
     gpu.update_n(20);
     let status = gpu.world_mut().entity(job).get::<JobStatus>().cloned();
     let Some(JobStatus::Error(msg)) = status else {
-        panic!("esperava erro: {status:?}");
+        panic!("expected an error: {status:?}");
     };
-    println!("erro: {msg}");
-    assert!(msg.contains("estágio global"), "{msg}");
+    println!("error: {msg}");
+    assert!(msg.contains("global stage"), "{msg}");
     assert_eq!(gpu.read(&c.counter), vec![0u32; 4]);
 }

@@ -1,5 +1,5 @@
-// Kernel dinâmico (ComputeJob) dos testes de debug (tests/debug_thread.rs): `out = in * 2 + 1`,
-// com `debug::watch_*` na thread escolhida (no-op sem a feature `debug`).
+// Dynamic kernel (ComputeJob) for the debug tests (tests/debug_thread.rs): `out = in * 2 + 1`,
+// with `debug::watch_*` on the selected thread (no-op without the `debug` feature).
 import bevy_prism::debug;
 
 @group(0) @binding(0) var<storage, read> input: array<f32>;
@@ -15,7 +15,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     if debug::select_thread(gid) {
         debug::watch_f32(0u, v);
     }
-    // Fora do `if`: só grava na thread escolhida.
+    // Outside the `if`: only records on the selected thread.
     debug::watch_u32(1u, i);
     output[i] = v * 2.0 + 1.0;
 }

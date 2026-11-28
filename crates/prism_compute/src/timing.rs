@@ -1,10 +1,10 @@
-//! Timings de GPU por nó do grafo (proposta §8.8): timestamp queries no início/fim de cada
-//! compute pass (`TIMESTAMP_QUERY`) e, para os sistemas de render do usuário, no encoder
-//! (`TIMESTAMP_QUERY_INSIDE_ENCODERS`). Sem suporte, não há medição ([`PrismTimings::supported`]
-//! = `Some(false)`).
+//! GPU timings per graph node (proposal §8.8): timestamp queries at the start/end of each
+//! compute pass (`TIMESTAMP_QUERY`) and, for the user's render systems, in the encoder
+//! (`TIMESTAMP_QUERY_INSIDE_ENCODERS`). Without support, nothing is measured
+//! ([`PrismTimings::supported`] = `Some(false)`).
 //!
-//! Com os timings ligados ([`PrismTimingSettings::enabled`]), cada dispatch ganha o próprio
-//! compute pass (os lotes são desfeitos) para que o tempo seja por nó.
+//! With timings enabled ([`PrismTimingSettings::enabled`]), each dispatch gets its own compute
+//! pass (batches are undone) so that the time is per node.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -20,49 +20,49 @@ use prism_bevy_compat::render::wgpu_extra::{QuerySet, QuerySetDescriptor, QueryT
 use prism_bevy_compat::render::{Buffer, Extract, RenderContext, RenderDevice, RenderQueue};
 use prism_graph::GpuStage;
 
-/// Liga/desliga os timings de GPU (recurso do main world; padrão desligado).
+/// Turns GPU timings on/off (main-world resource; off by default).
 #[derive(Resource, Clone, Debug, Default, PartialEq, Eq)]
 pub struct PrismTimingSettings {
-    /// Mede o tempo de GPU de cada nó (quando o device suporta timestamp queries).
+    /// Measures each node's GPU time (when the device supports timestamp queries).
     pub enabled: bool,
-    /// Publica também no `DiagnosticsStore` do Bevy (`prism/gpu/<nó>`, em ms), se existir.
+    /// Also publishes to Bevy's `DiagnosticsStore` (`prism/gpu/<node>`, in ms), if present.
     pub diagnostics: bool,
 }
 
-/// Tempo de GPU de um nó num frame.
+/// GPU time of one node in one frame.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NodeTiming {
-    /// Nome do nó (como no `PrismGraph`).
+    /// Node name (as in `PrismGraph`).
     pub name: String,
-    /// Estágio.
+    /// Stage.
     pub stage: GpuStage,
-    /// Tempo de GPU somado de todas as execuções no frame (por câmera, nos estágios por view),
-    /// em milissegundos.
+    /// GPU time summed over all runs in the frame (per camera, in per-view stages),
+    /// in milliseconds.
     pub gpu_ms: f64,
-    /// Execuções medidas no frame.
+    /// Runs measured in the frame.
     pub runs: u32,
 }
 
-/// Timings de GPU mais recentes (main world). Chegam com alguns frames de atraso (map assíncrono).
+/// Most recent GPU timings (main world). They arrive a few frames late (asynchronous map).
 #[derive(Resource, Clone, Debug, Default)]
 pub struct PrismTimings {
-    /// `None` antes de o render world reportar; `Some(false)` sem `TIMESTAMP_QUERY`.
+    /// `None` before the render world reports; `Some(false)` without `TIMESTAMP_QUERY`.
     pub supported: Option<bool>,
-    /// O device mede também dentro de encoders (sistemas de render do usuário).
+    /// The device also measures inside encoders (the user's render systems).
     pub inside_encoders: bool,
-    /// Nós medidos no último frame resolvido, na ordem de execução.
+    /// Nodes measured in the last resolved frame, in execution order.
     pub nodes: Vec<NodeTiming>,
-    /// Frames resolvidos até agora.
+    /// Frames resolved so far.
     pub frames: u64,
 }
 
 impl PrismTimings {
-    /// Tempo do nó `name` no último frame resolvido.
+    /// Time of node `name` in the last resolved frame.
     pub fn get(&self, name: &str) -> Option<&NodeTiming> {
         self.nodes.iter().find(|n| n.name == name)
     }
 
-    /// Soma de todos os nós, em ms.
+    /// Sum of all nodes, in ms.
     pub fn total_ms(&self) -> f64 {
         self.nodes.iter().map(|n| n.gpu_ms).sum()
     }
@@ -75,7 +75,7 @@ struct SharedInner {
     latest: Option<Vec<NodeTiming>>,
 }
 
-/// Canal render world → main world.
+/// Render world → main world channel.
 #[derive(Resource, Clone, Default)]
 pub(crate) struct TimingShared(Arc<Mutex<SharedInner>>);
 
@@ -90,7 +90,7 @@ const SLOTS: usize = 3;
 
 enum SlotState {
     Free,
-    /// Resolvido e copiado no frame; falta mapear (depois do submit).
+    /// Resolved and copied in the frame; still needs mapping (after submit).
     Pending,
     Mapping(Arc<AtomicBool>),
 }
@@ -102,7 +102,7 @@ struct Slot {
     spans: Vec<(String, GpuStage)>,
 }
 
-/// Estado do medidor no render world. Recriado no `RenderStartup` (recovery).
+/// Timer state in the render world. Recreated in `RenderStartup` (recovery).
 #[derive(Resource)]
 pub(crate) struct GpuTimer {
     supported: bool,
@@ -171,7 +171,7 @@ impl FromWorld for GpuTimer {
 }
 
 impl GpuTimer {
-    /// Os timings estão ativos neste frame.
+    /// Timings are active this frame.
     pub fn active(&self) -> bool {
         self.active.is_some()
     }
@@ -180,7 +180,7 @@ impl GpuTimer {
         self.inside_encoders && self.active()
     }
 
-    /// Reserva um par de queries (início, fim) para `name`.
+    /// Reserves a pair of queries (begin, end) for `name`.
     pub fn span(&mut self, name: &str, stage: GpuStage) -> Option<(&QuerySet, u32)> {
         self.active?;
         let k = self.spans.len() as u32;
@@ -196,7 +196,7 @@ impl GpuTimer {
     }
 }
 
-/// Extração: liga/desliga.
+/// Extraction: on/off.
 pub(crate) fn extract_timing_settings(
     settings: Extract<Option<Res<PrismTimingSettings>>>,
     mut timer: Option<ResMut<GpuTimer>>,
@@ -206,7 +206,7 @@ pub(crate) fn extract_timing_settings(
     }
 }
 
-/// Começo do frame: lê os slots mapeados e escolhe um slot livre.
+/// Start of frame: reads the mapped slots and picks a free slot.
 pub(crate) fn begin_timing(
     timer: Option<ResMut<GpuTimer>>,
     device: Res<RenderDevice>,
@@ -277,7 +277,7 @@ pub(crate) fn begin_timing(
     }
 }
 
-/// Fim dos executores (RenderGraph, depois do `FrameEnd`): resolve as queries no slot ativo.
+/// End of the executors (RenderGraph, after `FrameEnd`): resolves the queries into the active slot.
 pub(crate) fn resolve_timing(mut ctx: RenderContext, timer: Option<ResMut<GpuTimer>>) {
     let Some(mut timer) = timer else { return };
     let timer = &mut *timer;
@@ -297,7 +297,7 @@ pub(crate) fn resolve_timing(mut ctx: RenderContext, timer: Option<ResMut<GpuTim
     slot.state = SlotState::Pending;
 }
 
-/// Depois do submit (`RenderSystems::Cleanup`): mapeia os slots resolvidos.
+/// After submit (`RenderSystems::Cleanup`): maps the resolved slots.
 pub(crate) fn map_timing(timer: Option<ResMut<GpuTimer>>) {
     let Some(mut timer) = timer else { return };
     for slot in &mut timer.slots {
@@ -316,7 +316,7 @@ pub(crate) fn map_timing(timer: Option<ResMut<GpuTimer>>) {
     }
 }
 
-/// Main world (`PreUpdate`): aplica os timings e publica no `DiagnosticsStore`.
+/// Main world (`PreUpdate`): applies the timings and publishes to the `DiagnosticsStore`.
 pub(crate) fn apply_timings(
     shared: Res<TimingShared>,
     settings: Option<Res<PrismTimingSettings>>,

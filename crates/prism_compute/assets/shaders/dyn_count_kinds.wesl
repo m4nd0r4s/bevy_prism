@@ -1,6 +1,6 @@
-// ComputeJob (reflection) com recursos por view no @group(1) (prism-aov.44): o mesmo contador do
-// `count_kinds.wesl` (kernel tipado `#[view(info)]`), com os bindings declarados no shader.
-// counter[kind] += 1 e seen[slot] = kind + 1; `view` (a view uniform) só confere a viewport.
+// ComputeJob (reflection) with per-view resources in @group(1) (prism-aov.44): the same counter as
+// `count_kinds.wesl` (typed `#[view(info)]` kernel), with the bindings declared in the shader.
+// counter[kind] += 1 and seen[slot] = kind + 1; `view` (the view uniform) only checks the viewport.
 import bevy_render::view::View;
 
 struct PrismViewInfo {

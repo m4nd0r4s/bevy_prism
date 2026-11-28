@@ -1,4 +1,4 @@
-//! Testes do `PrismShaderPlugin`: import faltante → `ShaderError` e espelho em disco.
+//! `PrismShaderPlugin` tests: missing import → `ShaderError`, and the on-disk mirror.
 
 use bevy::asset::AssetPlugin;
 use bevy::prelude::*;
@@ -44,7 +44,7 @@ fn missing_import_reported_after_grace_then_resolves() {
     }
     assert!(
         app.world().resource::<Collected>().0.is_empty(),
-        "ainda no período de carência"
+        "still in the grace period"
     );
     assert!(matches!(
         app.world().resource::<ShaderWatch>().status(&h, &[]),
@@ -55,17 +55,17 @@ fn missing_import_reported_after_grace_then_resolves() {
         app.update();
     }
     let errs = &app.world().resource::<Collected>().0;
-    assert_eq!(errs.len(), 1, "emitido uma única vez");
+    assert_eq!(errs.len(), 1, "emitted only once");
     assert_eq!(errs[0].code.as_deref(), Some(MISSING_IMPORT));
     assert_eq!(errs[0].file.as_deref(), Some("shaders/late.wesl"));
     assert_eq!(errs[0].line, Some(1));
     println!("{}", errs[0]);
 
-    // O módulo aparece: o shader passa a compor e a reflection fica em cache.
+    // The module shows up: the shader now composes and the reflection gets cached.
     app.register_wesl_module("game::late", "const VALUE: u32 = 7u;");
     app.update();
     let watch = app.world().resource::<ShaderWatch>();
-    let r = watch.reflection(&h, &[]).expect("reflection em cache");
+    let r = watch.reflection(&h, &[]).expect("cached reflection");
     assert_eq!(r.binding("out").unwrap().stride, Some(4));
     assert_eq!(app.world().resource::<Collected>().0.len(), 1);
 }
@@ -119,7 +119,7 @@ fn plugin_applies_mirror_dir() {
     );
     assert!(dir.join("game/wesl.toml").exists());
 
-    // Mudar o diretório em runtime reescreve os módulos já registrados.
+    // Changing the directory at runtime rewrites the already registered modules.
     let dir2 = dir.join("moved");
     app.world_mut()
         .resource_mut::<PrismShaderSettings>()

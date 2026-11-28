@@ -1,13 +1,13 @@
-//! Quantas vezes cada job roda no frame (bead E2_RUN): [`RunEvery`], [`RunOnChange`],
-//! [`RunManual`] e [`RunOnce`]. A decisão é tomada no main world (`PostUpdate`,
-//! [`PrismComputeSystems::Runs`](crate::PrismComputeSystems::Runs)) e guardada no componente
-//! interno [`JobRuns`]; o render world só a executa.
+//! How many times each job runs in the frame (bead E2_RUN): [`RunEvery`], [`RunOnChange`],
+//! [`RunManual`] and [`RunOnce`]. The decision is made in the main world (`PostUpdate`,
+//! [`PrismComputeSystems::Runs`](crate::PrismComputeSystems::Runs)) and stored in the internal
+//! component [`JobRuns`]; the render world only executes it.
 //!
-//! - **Por frame** (`Frame`, `FixedHz`, `Fixed`): um número de execuções deste frame. Se o
-//!   pipeline não está pronto, elas se perdem (são por tempo).
-//! - **Por pedido** (`RunOnChange`, `RunManual`): um contador monotônico de pedidos. O render world
-//!   guarda, por entidade, até que pedido já executou (o mesmo canal do `RunOnce`), então um
-//!   pedido nunca roda duas vezes nem se perde com o atraso do pipelined rendering.
+//! - **Per frame** (`Frame`, `FixedHz`, `Fixed`): a number of runs for this frame. If the
+//!   pipeline is not ready, they are lost (they are time-based).
+//! - **Per request** (`RunOnChange`, `RunManual`): a monotonic request counter. The render world
+//!   records, per entity, up to which request it has executed (the same channel as `RunOnce`), so
+//!   a request never runs twice nor gets lost with the pipelined rendering delay.
 
 use bevy::asset::AssetEvent;
 use bevy::platform::collections::HashSet;
@@ -19,19 +19,19 @@ use crate::commands::GpuCommandQueue;
 use crate::job::{Paused, RunEvery, RunManual, RunOnChange, RunOnce};
 use crate::plugin::{FeedbackInner, JobFeedback, RunOnceGen};
 
-/// Máximo de execuções por frame de `RunEvery::FixedHz`/`Fixed` e de pedidos atendidos por frame.
+/// Maximum runs per frame for `RunEvery::FixedHz`/`Fixed` and of requests served per frame.
 pub(crate) const MAX_RUNS_PER_FRAME: u32 = 16;
 
-/// Decisão de execução de um job (componente interno, obrigatório nos jobs).
+/// A job's run decision (internal component, required on jobs).
 #[derive(Component, Clone, Debug, PartialEq)]
 pub(crate) struct JobRuns {
-    /// Decisão deste frame.
+    /// This frame's decision.
     pub mode: RunMode,
-    /// Pedidos (`RunManual`/`RunOnChange`) feitos até agora.
+    /// Requests (`RunManual`/`RunOnChange`) made so far.
     pub requested: u64,
-    /// Acumulador de tempo do `FixedHz` (segundos).
+    /// `FixedHz` time accumulator (seconds).
     pub acc: f64,
-    /// O componente do job mudou desde o último plano (marcado pelo plano de cada tipo de job).
+    /// The job component changed since the last plan (set by each job type's plan).
     pub changed: bool,
 }
 
@@ -46,30 +46,30 @@ impl Default for JobRuns {
     }
 }
 
-/// Modo de execução decidido no main world.
+/// Run mode decided in the main world.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RunMode {
-    /// `n` execuções neste frame.
+    /// `n` runs this frame.
     PerFrame(u32),
-    /// Executar até o pedido `n` (inclusive).
+    /// Execute up to request `n` (inclusive).
     Requested(u64),
-    /// `RunOnce` (geração em `RunOnceGen`).
+    /// `RunOnce` (generation in `RunOnceGen`).
     Once,
 }
 
-/// Execuções pedidas, como vão para o render world.
+/// Requested runs, as sent to the render world.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ExtractedRuns {
-    /// `n` execuções neste frame.
+    /// `n` runs this frame.
     PerFrame(u32),
-    /// Até o pedido `n` da entidade.
+    /// Up to the entity's request `n`.
     Requested(Entity, u64),
-    /// `RunOnce` com a geração dada.
+    /// `RunOnce` with the given generation.
     Once(Entity, u64),
 }
 
 impl ExtractedRuns {
-    /// Quantas execuções fazer agora.
+    /// How many runs to do now.
     pub fn count(self, fb: &FeedbackInner) -> u32 {
         match self {
             ExtractedRuns::PerFrame(n) => n,
@@ -83,7 +83,7 @@ impl ExtractedRuns {
         }
     }
 
-    /// O que registrar no canal quando a execução for gravada.
+    /// What to record in the channel when the run is recorded.
     pub fn completion(self, count: u32) -> Option<Completion> {
         match self {
             ExtractedRuns::PerFrame(_) => None,
@@ -93,12 +93,12 @@ impl ExtractedRuns {
     }
 }
 
-/// Registro de execução (render world → canal partilhado).
+/// Run record (render world → shared channel).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Completion {
-    /// `RunOnce` executado (entidade, geração).
+    /// `RunOnce` executed (entity, generation).
     Once(Entity, u64),
-    /// `n` pedidos atendidos.
+    /// `n` requests served.
     Requested(Entity, u32),
 }
 
@@ -116,7 +116,7 @@ impl Completion {
     }
 }
 
-/// Execuções a extrair para um job (`None` = não extrair neste frame).
+/// Runs to extract for a job (`None` = do not extract this frame).
 pub(crate) fn extract_runs(
     entity: Entity,
     runs: &JobRuns,
@@ -125,7 +125,7 @@ pub(crate) fn extract_runs(
     fb: &FeedbackInner,
 ) -> Option<ExtractedRuns> {
     if run_once || runs.mode == RunMode::Once {
-        // Sem geração ainda (observer não aplicado): espera o próximo frame.
+        // No generation yet (observer not applied): wait for the next frame.
         let g = generation?;
         if fb.ledger.contains(&g.0) {
             return None;
@@ -139,11 +139,11 @@ pub(crate) fn extract_runs(
     })
 }
 
-/// Quantas vezes o `FixedMain` rodou neste frame.
+/// How many times `FixedMain` ran this frame.
 #[derive(Resource, Default, Debug)]
 pub(crate) struct FixedRunsThisFrame(pub u32);
 
-/// Recursos modificados na CPU neste frame (`AssetEvent::Modified`).
+/// Resources modified on the CPU this frame (`AssetEvent::Modified`).
 #[derive(Resource, Default, Debug)]
 pub(crate) struct ChangedAssets(pub HashSet<GpuResource>);
 
@@ -183,7 +183,7 @@ type RunQuery<'a> = (
     Has<RunOnChange>,
 );
 
-/// Decide as execuções de cada job neste frame.
+/// Decides each job's runs this frame.
 pub(crate) fn decide_runs(
     time: Res<Time>,
     fixed: Res<FixedRunsThisFrame>,
@@ -199,13 +199,13 @@ pub(crate) fn decide_runs(
             Ok(_) => {
                 if warned.insert(e) {
                     warn!(
-                        "GpuCommands::trigger({e}): o job não tem RunManual; o disparo foi \
-                         ignorado"
+                        "GpuCommands::trigger({e}): the job has no RunManual; the trigger was \
+                         ignored"
                     );
                 }
             }
-            // Pausado ou não é um job: o disparo se perde.
-            Err(_) => debug!("GpuCommands::trigger({e}): entidade não é um job ativo"),
+            // Paused or not a job: the trigger is lost.
+            Err(_) => debug!("GpuCommands::trigger({e}): entity is not an active job"),
         }
     }
     let executed = {
@@ -224,7 +224,7 @@ pub(crate) fn decide_runs(
             let assets =
                 accesses.is_some_and(|a| a.accesses.iter().any(|(r, _)| changed.0.contains(r)));
             let done = executed.get(&e).copied().unwrap_or(0);
-            // Coalesce: só um pedido pendente por vez.
+            // Coalesce: only one pending request at a time.
             if (changed_now || assets) && runs.requested <= done {
                 runs.requested = done + 1;
             }
@@ -253,7 +253,7 @@ pub(crate) fn decide_runs(
     }
 }
 
-/// Esquece o registro de execuções de jobs despawnados.
+/// Forgets the run records of despawned jobs.
 fn forget_job(ev: On<Remove<JobRuns>>, feedback: Res<JobFeedback>) {
     feedback.lock().executed.remove(&ev.entity);
 }

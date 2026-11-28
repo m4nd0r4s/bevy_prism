@@ -1,5 +1,5 @@
-// Kernel do golden de ruído (tests/lib_noise.rs): uma imagem 128×128 em quatro quadrantes
-// (fbm3, simplex2, worley2 F1, ridged2), valor em [0, 1] por pixel.
+// Noise golden kernel (tests/lib_noise.rs): a 128×128 image in four quadrants
+// (fbm3, simplex2, worley2 F1, ridged2), value in [0, 1] per pixel.
 import prism_generated::lib_noise_image::pixels;
 import bevy_prism::noise::{fbm3, simplex2, worley2, ridged2};
 

@@ -1,11 +1,12 @@
-//! Inspetor de thread, lado do compute (`docs/phase-4-design.md` §4.4; só com a feature `debug`).
+//! Thread inspector, compute side (`docs/phase-4-design.md` §4.4; only with the `debug` feature).
 //!
-//! - O job escolhido em [`prism_debug::DebugSelection::Thread`] roda a variante de debug
-//!   (`@group(3)` com o buffer de debug, defs `PRISM_DEBUG*`; `render.rs`).
-//! - "Bindings lidos" sem instrumentar o shader: cada `var<storage>` do `@group(0)` do job ganha um
-//!   [`CpuMirror`] enquanto a thread está escolhida; o elemento `linear(gid)` é copiado de cada
-//!   leitura. `before` = a leitura do frame anterior, `after` = a do frame (o buffer no fim do
-//!   frame: se outro job escreve o mesmo buffer depois, `after` já inclui isso).
+//! - The job selected in [`prism_debug::DebugSelection::Thread`] runs the debug variant
+//!   (`@group(3)` with the debug buffer, `PRISM_DEBUG*` defs; `render.rs`).
+//! - "Read bindings" without instrumenting the shader: each `var<storage>` in the job's
+//!   `@group(0)` gets a [`CpuMirror`] while the thread is selected; element `linear(gid)` is copied
+//!   from each readback. `before` = the previous frame's readback, `after` = this frame's (the
+//!   buffer at the end of the frame: if another job writes the same buffer later, `after` already
+//!   includes that).
 
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
@@ -18,10 +19,10 @@ use crate::kernel::{KERNEL_BIND_GROUP, Kernel, KernelBinding, KernelBindingKind,
 use crate::plugin::JobPlan;
 use crate::step::ErasedPlan;
 
-/// Uma leitura do elemento: `(frame, bytes)`.
+/// One readback of the element: `(frame, bytes)`.
 type Reading = (u32, Vec<u8>);
 
-/// Um buffer do job escolhido.
+/// A buffer of the selected job.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct TargetBuffer {
     name: String,
@@ -31,19 +32,19 @@ pub(crate) struct TargetBuffer {
     fields: Vec<(String, u32, String)>,
 }
 
-/// Os buffers do job escolhido e o índice do elemento (preenchido pelos sistemas por tipo).
+/// The selected job's buffers and the element index (filled by the per-type systems).
 #[derive(Resource, Default, Debug)]
 pub(crate) struct ThreadTarget {
     job: Option<Entity>,
     index: u64,
     buffers: Vec<TargetBuffer>,
-    /// Espelhos (`CpuMirror<DebugWord>`) por buffer.
+    /// Mirrors (`CpuMirror<DebugWord>`) per buffer.
     mirrors: HashMap<AssetId<ShaderBuffer>, Entity>,
-    /// Últimas duas leituras do elemento por buffer: `(frame, bytes)`.
+    /// Last two readbacks of the element per buffer: `(frame, bytes)`.
     history: HashMap<AssetId<ShaderBuffer>, [Option<Reading>; 2]>,
 }
 
-/// Largura/altura (em threads) do dispatch, para o índice linear.
+/// Width/height (in threads) of the dispatch, for the linear index.
 fn dispatch_extent(
     d: &Dispatch,
     wg: [u32; 3],
@@ -92,15 +93,15 @@ fn target_buffers(bindings: &[KernelBinding], resources: &[KernelResource]) -> V
                 wgsl_type: element_type(&b.wgsl_type),
                 elem_size: b.elem_size?,
                 id: *id,
-                // Campos por struct (prism-sjr.29): as declarações do `GpuType` (tipado) ou as
-                // do buffer criado pelo `GpuAssets` (o `ComputeJob` de reflection não as tem).
+                // Per-struct fields (prism-sjr.29): the `GpuType` declarations (typed) or those of
+                // the buffer created by `GpuAssets` (the reflection `ComputeJob` has none).
                 fields: element_fields(b, *id),
             })
         })
         .collect()
 }
 
-/// `(nome, offset, tipo WGSL)` de cada campo do elemento, se for um struct conhecido.
+/// `(name, offset, WGSL type)` of each field of the element, if it is a known struct.
 fn element_fields(b: &KernelBinding, id: AssetId<ShaderBuffer>) -> Vec<(String, u32, String)> {
     let ty = element_type(&b.wgsl_type);
     let mut defs: String = b
@@ -123,11 +124,11 @@ fn element_fields(b: &KernelBinding, id: AssetId<ShaderBuffer>) -> Vec<(String, 
         .unwrap_or_default()
 }
 
-/// `array<T>` / `array<T, N>` (reflection do `ComputeJob`) → `T`; o resto fica igual.
+/// `array<T>` / `array<T, N>` (`ComputeJob` reflection) → `T`; anything else stays the same.
 fn element_type(ty: &str) -> String {
     match ty.strip_prefix("array<").and_then(|t| t.strip_suffix('>')) {
         Some(inner) => {
-            // `atomic<u32>, 4` → `atomic<u32>`: a última vírgula fora de `<>`.
+            // `atomic<u32>, 4` → `atomic<u32>`: the last comma outside `<>`.
             let mut depth = 0;
             let mut cut = inner.len();
             for (i, c) in inner.char_indices() {
@@ -160,7 +161,7 @@ fn set_target(target: &mut ThreadTarget, job: Entity, index: u64, buffers: Vec<T
     target.buffers = buffers;
 }
 
-/// Kernels tipados: os buffers do job escolhido (se for um `K`).
+/// Typed kernels: the selected job's buffers (if it is a `K`).
 pub(crate) fn collect_typed<K: Kernel>(
     sel: Res<DebugSelection>,
     jobs: Query<(&K, &Dispatch, &JobPlan, Option<&DebugWatch>)>,
@@ -189,7 +190,7 @@ pub(crate) fn collect_typed<K: Kernel>(
     );
 }
 
-/// `ComputeJob` e outros jobs apagados: os buffers do primeiro passo.
+/// `ComputeJob` and other type-erased jobs: the first step's buffers.
 pub(crate) fn collect_erased(
     sel: Res<DebugSelection>,
     jobs: Query<(&ErasedPlan, &JobPlan, Option<&DebugWatch>)>,
@@ -224,7 +225,7 @@ pub(crate) fn collect_erased(
     );
 }
 
-/// Mantém os espelhos dos buffers do job escolhido e publica os elementos em
+/// Maintains the mirrors of the selected job's buffers and publishes the elements to
 /// [`DebugReports::thread_bindings`].
 pub(crate) fn update_mirrors(
     mut commands: Commands,
@@ -236,7 +237,7 @@ pub(crate) fn update_mirrors(
 ) {
     let target = &mut *target;
     if selected(&sel).map(|(j, _)| j) != target.job || target.job.is_none() {
-        // Seleção mudou (ou acabou): solta tudo.
+        // Selection changed (or ended): release everything.
         for (_, e) in target.mirrors.drain() {
             commands.entity(e).try_despawn();
         }
@@ -246,7 +247,7 @@ pub(crate) fn update_mirrors(
         reports.thread_bindings.clear();
         return;
     }
-    // Espelhos: um por buffer atual.
+    // Mirrors: one per current buffer.
     let wanted: Vec<AssetId<ShaderBuffer>> = target.buffers.iter().map(|b| b.id).collect();
     target.mirrors.retain(|id, e| {
         let keep = wanted.contains(id);
@@ -292,7 +293,7 @@ pub(crate) fn update_mirrors(
         let Some((frame, after)) = h[1].clone() else {
             continue;
         };
-        // `before` só vale se for a leitura do frame imediatamente anterior.
+        // `before` only counts if it is the readback from the immediately previous frame.
         let before = h[0]
             .as_ref()
             .filter(|(f, _)| f + 1 == frame)
@@ -310,7 +311,7 @@ pub(crate) fn update_mirrors(
     reports.thread_bindings = out;
 }
 
-/// Registra os sistemas comuns (uma vez).
+/// Registers the common systems (once).
 pub(crate) fn install(app: &mut App) {
     prism_debug::install(app);
     if !prism_debug::ENABLED || app.world().contains_resource::<ThreadTarget>() {
@@ -324,7 +325,7 @@ pub(crate) fn install(app: &mut App) {
     );
 }
 
-/// Registra a coleta dos buffers dos jobs de `K`.
+/// Registers the buffer collection for `K`'s jobs.
 pub(crate) fn install_kernel<K: Kernel>(app: &mut App) {
     if !prism_debug::ENABLED || !app.world().contains_resource::<ThreadTarget>() {
         return;

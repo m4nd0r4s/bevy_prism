@@ -1,8 +1,8 @@
-//! Testes de GPU da API de jobs (Fase 2, leva 2): `ComputeJob` dinâmico, `GpuCommands` +
-//! `GpuAlgorithm`, `DoubleBuffer` (`#[storage(ping_pong)]`), `ComputeSequence` e os modos de
-//! execução (`RunEvery::FixedHz`/`Fixed`, `RunOnChange`, `RunManual` + `trigger`).
+//! GPU tests of the jobs API (Phase 2, wave 2): dynamic `ComputeJob`, `GpuCommands` +
+//! `GpuAlgorithm`, `DoubleBuffer` (`#[storage(ping_pong)]`), `ComputeSequence` and the run modes
+//! (`RunEvery::FixedHz`/`Fixed`, `RunOnChange`, `RunManual` + `trigger`).
 //!
-//! Sem adapter de GPU (ou com `PRISM_SKIP_GPU=1`) cada teste imprime `SKIP` e passa.
+//! Without a GPU adapter (or with `PRISM_SKIP_GPU=1`) each test prints `SKIP` and passes.
 //!
 //!   cargo test -p prism_compute --test jobs_api -- --nocapture
 
@@ -83,8 +83,8 @@ fn tick(gpu: &mut GpuTestContext) -> (Tick, GpuBuffer<u32>) {
     )
 }
 
-/// E2_JOB: kernel dinâmico por nome (bind/set de uniform, membro e override) e nomes errados →
-/// `ShaderError` com "você quis dizer".
+/// E2_JOB: dynamic kernel by name (bind/set of a uniform, member and override) and wrong names →
+/// `ShaderError` with "did you mean".
 #[prism_test]
 fn dynamic_job_by_name(gpu: &mut GpuTestContext) {
     let errors: Arc<Mutex<Vec<String>>> = Arc::default();
@@ -112,7 +112,7 @@ fn dynamic_job_by_name(gpu: &mut GpuTestContext) {
         RunOnce,
         PipelinePolicy::BlockOnFirstUse,
     ));
-    gpu.update_until("o ComputeJob", 600, |w| {
+    gpu.update_until("the ComputeJob", 600, |w| {
         let e = w.entity(job);
         assert!(
             !e.get::<JobStatus>().unwrap().is_error(),
@@ -124,9 +124,9 @@ fn dynamic_job_by_name(gpu: &mut GpuTestContext) {
     let got = gpu.read(&out);
     let want: Vec<f32> = input.iter().map(|x| x * 3.0 + 1.0).collect();
     assert_eq!(got, want);
-    println!("PASS ComputeJob dinâmico: bind/set por nome (uniform, membro, override)");
+    println!("PASS dynamic ComputeJob: bind/set by name (uniform, member, override)");
 
-    // Nomes errados: binding e valor.
+    // Wrong names: binding and value.
     let bad_bind = gpu.spawn((
         ComputeJob::new(scale.clone())
             .bind("input", &a)
@@ -141,7 +141,7 @@ fn dynamic_job_by_name(gpu: &mut GpuTestContext) {
             .set("factr", JobValue::from(1.0f32)),
         Dispatch::per_element(&a),
     ));
-    gpu.update_until("os erros", 120, |w| {
+    gpu.update_until("the errors", 120, |w| {
         [bad_bind, bad_set]
             .iter()
             .all(|&e| w.entity(e).get::<JobStatus>().unwrap().is_error())
@@ -150,15 +150,15 @@ fn dynamic_job_by_name(gpu: &mut GpuTestContext) {
     let errs = errors.lock().unwrap().clone();
     assert!(
         errs.iter()
-            .any(|e| e.contains("ouptut") && e.contains("você quis dizer `output`?")),
+            .any(|e| e.contains("ouptut") && e.contains("did you mean `output`?")),
         "{errs:#?}"
     );
     assert!(
         errs.iter()
-            .any(|e| e.contains("factr") && e.contains("você quis dizer `factor`?")),
+            .any(|e| e.contains("factr") && e.contains("did you mean `factor`?")),
         "{errs:#?}"
     );
-    println!("PASS ComputeJob: nome errado → ShaderError com \"você quis dizer\"");
+    println!("PASS ComputeJob: wrong name → ShaderError with \"did you mean\"");
 }
 
 #[derive(Resource)]
@@ -167,7 +167,7 @@ struct Log {
     frames: u32,
 }
 
-/// Dois dispatches gravados por um `GpuAlgorithm`.
+/// Two dispatches recorded by a `GpuAlgorithm`.
 struct TwoTags {
     log: GpuBuffer<u32>,
 }
@@ -209,13 +209,13 @@ fn sys_b(mut gpu: GpuCommands, log: Option<ResMut<Log>>) {
     }
 }
 
-/// E2_CMD: comandos gravados por dois sistemas (um via `GpuAlgorithm`) rodam na ordem de
-/// gravação, um frame cada.
+/// E2_CMD: commands recorded by two systems (one via `GpuAlgorithm`) run in recording order, one
+/// frame each.
 #[prism_test]
 fn gpu_commands_order_across_systems(gpu: &mut GpuTestContext) {
     gpu.app().add_gpu_algorithm::<TwoTags>();
     gpu.add_kernel::<Append>();
-    // Aquece o pipeline (e a validação) do kernel.
+    // Warms up the kernel's pipeline (and validation).
     let warm = gpu.buffer(vec![0u32; 2]);
     gpu.run(
         Append {
@@ -235,13 +235,13 @@ fn gpu_commands_order_across_systems(gpu: &mut GpuTestContext) {
     assert_eq!(log[0], 9, "{log:?}");
     assert_eq!(&log[1..10], &[1, 2, 3, 1, 2, 3, 1, 2, 3], "{log:?}");
     println!(
-        "PASS GpuCommands: ordem de gravação entre dois sistemas ({:?})",
+        "PASS GpuCommands: recording order across two systems ({:?})",
         &log[1..10]
     );
 }
 
-/// E2_DBL: `#[storage(ping_pong)]` com auto-swap ao longo de N frames, troca explícita, e várias
-/// execuções no mesmo frame (`RunManual` + 3 disparos) trocando entre elas.
+/// E2_DBL: `#[storage(ping_pong)]` with auto-swap over N frames, explicit swap, and several runs in
+/// the same frame (`RunManual` + 3 triggers) swapping between them.
 #[prism_test]
 fn ping_pong_counter(gpu: &mut GpuTestContext) {
     gpu.add_kernel::<PpInc>();
@@ -260,29 +260,26 @@ fn ping_pong_counter(gpu: &mut GpuTestContext) {
     gpu.world_mut().entity_mut(job).insert(Paused);
     gpu.update_n(3);
     let r = gpu.read(&runs)[0];
-    assert!(r >= 30, "rodou só {r} vezes");
+    assert!(r >= 30, "ran only {r} times");
     assert_eq!(gpu.read(c.front()), vec![r; 300]);
     assert_eq!(gpu.read(c.back()), vec![r - 1; 300]);
-    println!(
-        "PASS DoubleBuffer: {r} execuções, frente = {r}, trás = {}",
-        r - 1
-    );
+    println!("PASS DoubleBuffer: {r} runs, front = {r}, back = {}", r - 1);
 
-    // Troca explícita: a frente passa a ser o lado com r - 1.
+    // Explicit swap: the front becomes the side holding r - 1.
     c.swap();
     gpu.update_n(2);
     assert_eq!(gpu.read(c.front()), vec![r - 1; 300]);
     c.swap();
     gpu.update_n(2);
 
-    // RunManual: 3 disparos → 3 dispatches no mesmo frame, com troca entre eles.
+    // RunManual: 3 triggers → 3 dispatches in the same frame, swapping between them.
     gpu.world_mut()
         .entity_mut(job)
         .remove::<(Paused, RunEvery)>()
         .insert(RunManual);
     wait_ready(gpu, job, "PpInc manual");
     gpu.update_n(5);
-    assert_eq!(gpu.read(&runs)[0], r, "RunManual rodou sem disparo");
+    assert_eq!(gpu.read(&runs)[0], r, "RunManual ran without a trigger");
     for _ in 0..3 {
         trigger(gpu, job);
     }
@@ -290,12 +287,12 @@ fn ping_pong_counter(gpu: &mut GpuTestContext) {
     assert_eq!(gpu.read(&runs)[0], r + 3);
     assert_eq!(gpu.read(c.front()), vec![r + 3; 300]);
     println!(
-        "PASS DoubleBuffer: troca explícita e 3 execuções no mesmo frame (frente = {})",
+        "PASS DoubleBuffer: explicit swap and 3 runs in the same frame (front = {})",
         r + 3
     );
 }
 
-/// E2_SEQ: Jacobi 1D (passo dinâmico de inicialização + 40 iterações com `.swap`) igual à CPU.
+/// E2_SEQ: 1D Jacobi (dynamic init step + 40 iterations with `.swap`) matches the CPU.
 #[prism_test]
 fn sequence_jacobi_matches_cpu(gpu: &mut GpuTestContext) {
     const N: usize = 256;
@@ -324,11 +321,11 @@ fn sequence_jacobi_matches_cpu(gpu: &mut GpuTestContext) {
         });
     assert_eq!(seq.len(), ITERS as usize + 1);
     let e = gpu.spawn((seq, RunManual, PipelinePolicy::BlockOnFirstUse));
-    wait_ready(gpu, e, "a sequência");
+    wait_ready(gpu, e, "the sequence");
     trigger(gpu, e);
-    // 41 trocas: a frente muda para o lado 1.
+    // 41 swaps: the front moves to side 1.
     let xs = x.clone();
-    gpu.update_until("a sequência rodar", 300, move |_| {
+    gpu.update_until("the sequence to run", 300, move |_| {
         xs.swap_state().front_index() == 1
     });
     let got = gpu.read(x.front());
@@ -349,10 +346,10 @@ fn sequence_jacobi_matches_cpu(gpu: &mut GpuTestContext) {
         .zip(&cur)
         .map(|(a, b)| (a - b).abs())
         .fold(0.0f32, f32::max);
-    assert!(max_err < 1e-4, "erro máximo {max_err}");
-    println!("PASS ComputeSequence: Jacobi {ITERS} iterações == CPU (erro máx. {max_err:e})");
+    assert!(max_err < 1e-4, "max error {max_err}");
+    println!("PASS ComputeSequence: Jacobi {ITERS} iterations == CPU (max error {max_err:e})");
 
-    // Timings por passo (se o device suportar timestamp queries).
+    // Per-step timings (if the device supports timestamp queries).
     gpu.world_mut()
         .entity_mut(e)
         .remove::<RunManual>()
@@ -373,9 +370,9 @@ fn sequence_jacobi_matches_cpu(gpu: &mut GpuTestContext) {
     match timing {
         Some(runs) => {
             assert_eq!(runs, ITERS);
-            println!("PASS ComputeSequence: timings por passo (jacobi/jacobi × {runs})");
+            println!("PASS ComputeSequence: per-step timings (jacobi/jacobi × {runs})");
         }
-        None => println!("SKIP timings por passo: sem TIMESTAMP_QUERY"),
+        None => println!("SKIP per-step timings: no TIMESTAMP_QUERY"),
     }
 }
 
@@ -386,7 +383,7 @@ fn elapsed(gpu: &GpuTestContext) -> f64 {
 #[derive(Resource, Default)]
 struct FixedCount(u32);
 
-/// E2_RUN: `FixedHz(30)` roda ~30×/s; `Fixed` acompanha o `FixedUpdate`.
+/// E2_RUN: `FixedHz(30)` runs ~30×/s; `Fixed` follows `FixedUpdate`.
 #[prism_test]
 fn fixed_hz_and_fixed(gpu: &mut GpuTestContext) {
     let (k, n) = tick(gpu);
@@ -407,7 +404,7 @@ fn fixed_hz_and_fixed(gpu: &mut GpuTestContext) {
     let t1 = elapsed(gpu);
     let rate = f64::from(c1 - c0) / (t1 - t0);
     assert!((22.0..=38.0).contains(&rate), "FixedHz(30): {rate:.1} Hz");
-    println!("PASS RunEvery::FixedHz(30): {rate:.1} execuções/s");
+    println!("PASS RunEvery::FixedHz(30): {rate:.1} runs/s");
 
     gpu.world_mut().entity_mut(job).insert(RunEvery::Fixed);
     gpu.world_mut().init_resource::<FixedCount>();
@@ -426,13 +423,13 @@ fn fixed_hz_and_fixed(gpu: &mut GpuTestContext) {
     let (gpu_runs, fixed_runs) = (c1 - c0, f1 - f0);
     assert!(
         gpu_runs.abs_diff(fixed_runs) <= 4 && fixed_runs > 30,
-        "Fixed: {gpu_runs} execuções para {fixed_runs} FixedUpdate"
+        "Fixed: {gpu_runs} runs for {fixed_runs} FixedUpdate"
     );
-    println!("PASS RunEvery::Fixed: {gpu_runs} execuções para {fixed_runs} FixedUpdate");
+    println!("PASS RunEvery::Fixed: {gpu_runs} runs for {fixed_runs} FixedUpdate");
 }
 
-/// E2_RUN: `RunOnChange` roda na criação, quando o componente muda e quando um buffer ligado é
-/// modificado na CPU — e só então.
+/// E2_RUN: `RunOnChange` runs on creation, when the component changes and when a bound buffer is
+/// modified on the CPU — and only then.
 #[prism_test]
 fn run_on_change_only_on_change(gpu: &mut GpuTestContext) {
     let (k, n) = tick(gpu);
@@ -445,19 +442,19 @@ fn run_on_change_only_on_change(gpu: &mut GpuTestContext) {
     ));
     wait_ready(gpu, job, "RunOnChange");
     gpu.update_n(20);
-    assert_eq!(gpu.read(&n)[0], 1, "deveria rodar só na criação");
+    assert_eq!(gpu.read(&n)[0], 1, "should run only on creation");
     gpu.world_mut().get_mut::<Tick>(job).unwrap().v = UVec4::ONE;
     gpu.update_n(20);
-    assert_eq!(gpu.read(&n)[0], 2, "mudança do componente");
+    assert_eq!(gpu.read(&n)[0], 2, "component change");
     gpu.assets(|g: &mut GpuAssets| g.write_range(&input, 0, &[7u32]));
     gpu.update_n(20);
-    assert_eq!(gpu.read(&n)[0], 3, "mudança do buffer ligado");
+    assert_eq!(gpu.read(&n)[0], 3, "bound buffer change");
     gpu.update_n(20);
-    assert_eq!(gpu.read(&n)[0], 3, "sem mudança não roda");
-    println!("PASS RunOnChange: 3 execuções (criação, componente, buffer) em 80+ frames");
+    assert_eq!(gpu.read(&n)[0], 3, "no change, no run");
+    println!("PASS RunOnChange: 3 runs (creation, component, buffer) in 80+ frames");
 }
 
-/// E2_RUN: `RunManual` só roda com `GpuCommands::trigger`, uma vez por disparo.
+/// E2_RUN: `RunManual` only runs with `GpuCommands::trigger`, once per trigger.
 #[prism_test]
 fn run_manual_trigger(gpu: &mut GpuTestContext) {
     let (k, n) = tick(gpu);
@@ -479,12 +476,12 @@ fn run_manual_trigger(gpu: &mut GpuTestContext) {
     trigger(gpu, job);
     gpu.update_n(5);
     assert_eq!(gpu.read(&n)[0], 3);
-    println!("PASS RunManual: só roda com trigger (2 + 1 disparos → 3 execuções)");
+    println!("PASS RunManual: only runs on trigger (2 + 1 triggers → 3 runs)");
 }
 
-/// Correção da leva 3 (prism_std): um `GpuAlgorithm` gravado antes de o shader carregar era
-/// descartado (ou, com vários kernels, rodava só em parte). Agora o algoritmo inteiro é adiado
-/// até ficar pronto e roda uma vez, atômico, na ordem de gravação.
+/// Wave 3 fix (prism_std): a `GpuAlgorithm` recorded before the shader loaded was dropped (or, with
+/// several kernels, ran only partially). Now the whole algorithm is deferred until it is ready and
+/// runs once, atomically, in recording order.
 #[prism_test]
 fn gpu_algorithm_deferred_until_shader_ready(gpu: &mut GpuTestContext) {
     gpu.app().add_gpu_algorithm::<TwoTags>();
@@ -493,7 +490,7 @@ fn gpu_algorithm_deferred_until_shader_ready(gpu: &mut GpuTestContext) {
         let w = gpu.world_mut();
         let mut st = SystemState::<GpuCommands>::new(w);
         let mut cmds = st.get_mut(w).expect("GpuCommands");
-        // Sem aquecimento: o shader `append.wesl` ainda não carregou.
+        // No warm-up: the `append.wesl` shader has not loaded yet.
         cmds.run(TwoTags { log: buf.clone() });
         cmds.dispatch(Append {
             log: buf.clone(),
@@ -502,10 +499,10 @@ fn gpu_algorithm_deferred_until_shader_ready(gpu: &mut GpuTestContext) {
         .threads(1);
         st.apply(w);
     }
-    let frames = gpu.update_until("os comandos adiados", 600, |w| {
+    let frames = gpu.update_until("the deferred commands", 600, |w| {
         w.resource::<GpuCommandQueue>().is_empty()
     });
     let log = gpu.read(&buf);
     assert_eq!(&log[..4], &[3, 1, 2, 3], "{log:?}");
-    println!("PASS GpuAlgorithm adiado {frames} frames até o shader carregar: {log:?}");
+    println!("PASS GpuAlgorithm deferred {frames} frames until the shader loaded: {log:?}");
 }

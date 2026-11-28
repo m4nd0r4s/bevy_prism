@@ -1,4 +1,4 @@
-// O wesl acusa o identificador sem span (só "na declaração `run`"); o Prism procura a linha.
+// wesl reports the identifier without a span (only "in declaration `run`"); Prism finds the line.
 @if(!SECOND)
 fn run() -> u32 {
     return 1u;

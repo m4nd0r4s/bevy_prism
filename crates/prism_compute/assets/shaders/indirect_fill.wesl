@@ -1,4 +1,4 @@
-// Despachado indiretamente: um workgroup (de 1 thread) por valor par contado.
+// Dispatched indirectly: one workgroup (of 1 thread) per counted even value.
 import prism_generated::indirect_fill::{out, tick};
 
 @compute @workgroup_size(1)

@@ -1,16 +1,16 @@
-//! Diagnósticos de shader no estilo do rustc (proposta §5.5).
+//! rustc-style shader diagnostics (proposal §5.5).
 
 use std::fmt;
 
 use bevy::prelude::*;
 
-/// Gravidade de um [`ShaderDiagnostic`].
+/// Severity of a [`ShaderDiagnostic`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum ShaderSeverity {
-    /// Erro: o shader não compila ou não é compatível com o lado Rust.
+    /// Error: the shader does not compile or is not compatible with the Rust side.
     #[default]
     Error,
-    /// Aviso: o shader funciona, mas algo provavelmente está errado.
+    /// Warning: the shader works, but something is probably wrong.
     Warning,
 }
 
@@ -23,22 +23,22 @@ impl fmt::Display for ShaderSeverity {
     }
 }
 
-/// Posição num arquivo de shader **original** (`.wesl`/`.wgsl`), não no WGSL composto.
+/// Position in an **original** shader file (`.wesl`/`.wgsl`), not in the composed WGSL.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct SourceLocation {
-    /// Nome de exibição do arquivo (o `Shader::path`, ex.: `shaders/boids.wesl`).
+    /// Display name of the file (the `Shader::path`, e.g. `shaders/boids.wesl`).
     pub file: String,
-    /// Linha, começando em 1.
+    /// Line, starting at 1.
     pub line: u32,
-    /// Coluna, começando em 1. `None` quando só a linha (ou a declaração) é conhecida.
+    /// Column, starting at 1. `None` when only the line (or the declaration) is known.
     pub column: Option<u32>,
-    /// Texto da linha apontada, para o trecho do diagnóstico.
+    /// Text of the pointed-at line, for the diagnostic snippet.
     pub snippet: Option<String>,
 }
 
-/// Diagnóstico de shader com arquivo:linha:coluna do arquivo original.
+/// Shader diagnostic with file:line:column of the original file.
 ///
-/// O [`Display`](fmt::Display) segue o formato do rustc:
+/// The [`Display`](fmt::Display) impl follows the rustc format:
 ///
 /// ```text
 /// error: automatic conversions cannot convert `f32` to `u32`
@@ -51,30 +51,30 @@ pub struct SourceLocation {
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct ShaderDiagnostic {
-    /// Gravidade.
+    /// Severity.
     pub severity: ShaderSeverity,
-    /// Código opcional, exibido como `error[código]` (ex.: `prism::binding`).
+    /// Optional code, shown as `error[code]` (e.g. `prism::binding`).
     pub code: Option<String>,
-    /// Mensagem principal.
+    /// Main message.
     pub message: String,
-    /// Arquivo original (nome de exibição do shader).
+    /// Original file (shader display name).
     pub file: Option<String>,
-    /// Linha no arquivo original (1-based).
+    /// Line in the original file (1-based).
     pub line: Option<u32>,
-    /// Coluna no arquivo original (1-based).
+    /// Column in the original file (1-based).
     pub column: Option<u32>,
-    /// Texto da linha apontada.
+    /// Text of the pointed-at line.
     pub snippet: Option<String>,
-    /// Rótulo exibido ao lado do `^` no trecho.
+    /// Label shown next to the `^` in the snippet.
     pub label: Option<String>,
-    /// Notas (`= note: ...`).
+    /// Notes (`= note: ...`).
     pub notes: Vec<String>,
-    /// Sugestões (`= help: ...`).
+    /// Suggestions (`= help: ...`).
     pub help: Vec<String>,
 }
 
 impl ShaderDiagnostic {
-    /// Cria um erro só com a mensagem.
+    /// Creates an error with just the message.
     pub fn error(message: impl Into<String>) -> Self {
         Self {
             severity: ShaderSeverity::Error,
@@ -83,7 +83,7 @@ impl ShaderDiagnostic {
         }
     }
 
-    /// Cria um aviso só com a mensagem.
+    /// Creates a warning with just the message.
     pub fn warning(message: impl Into<String>) -> Self {
         Self {
             severity: ShaderSeverity::Warning,
@@ -92,13 +92,13 @@ impl ShaderDiagnostic {
         }
     }
 
-    /// Define o código (`error[código]`).
+    /// Sets the code (`error[code]`).
     pub fn with_code(mut self, code: impl Into<String>) -> Self {
         self.code = Some(code.into());
         self
     }
 
-    /// Define arquivo, linha, coluna e trecho a partir de uma [`SourceLocation`].
+    /// Sets file, line, column and snippet from a [`SourceLocation`].
     pub fn with_location(mut self, loc: Option<SourceLocation>) -> Self {
         if let Some(loc) = loc {
             self.file = Some(loc.file);
@@ -109,31 +109,31 @@ impl ShaderDiagnostic {
         self
     }
 
-    /// Define só o arquivo (quando a linha é desconhecida).
+    /// Sets only the file (when the line is unknown).
     pub fn with_file(mut self, file: impl Into<String>) -> Self {
         self.file = Some(file.into());
         self
     }
 
-    /// Define o rótulo do `^`.
+    /// Sets the `^` label.
     pub fn with_label(mut self, label: impl Into<String>) -> Self {
         self.label = Some(label.into());
         self
     }
 
-    /// Acrescenta uma nota.
+    /// Adds a note.
     pub fn with_note(mut self, note: impl Into<String>) -> Self {
         self.notes.push(note.into());
         self
     }
 
-    /// Acrescenta uma sugestão.
+    /// Adds a suggestion.
     pub fn with_help(mut self, help: impl Into<String>) -> Self {
         self.help.push(help.into());
         self
     }
 
-    /// A posição original, se houver arquivo e linha.
+    /// The original position, if there is a file and a line.
     pub fn location(&self) -> Option<SourceLocation> {
         Some(SourceLocation {
             file: self.file.clone()?,
@@ -143,7 +143,7 @@ impl ShaderDiagnostic {
         })
     }
 
-    /// `true` se for [`ShaderSeverity::Error`].
+    /// `true` if this is a [`ShaderSeverity::Error`].
     pub fn is_error(&self) -> bool {
         self.severity == ShaderSeverity::Error
     }
@@ -202,12 +202,12 @@ impl fmt::Display for ShaderDiagnostic {
 
 impl std::error::Error for ShaderDiagnostic {}
 
-/// Mensagem emitida quando um shader observado pelo Prism falha (composição, validação do naga,
-/// import faltante ou incompatibilidade Rust↔shader).
+/// Message emitted when a shader watched by Prism fails (composition, naga validation, missing
+/// import or Rust↔shader mismatch).
 #[derive(Message, Clone, Debug)]
 pub struct ShaderError(pub ShaderDiagnostic);
 
-/// Distância de edição (Levenshtein) entre `a` e `b`.
+/// Edit distance (Levenshtein) between `a` and `b`.
 pub fn edit_distance(a: &str, b: &str) -> usize {
     let b: Vec<char> = b.chars().collect();
     let mut prev: Vec<usize> = (0..=b.len()).collect();
@@ -223,8 +223,8 @@ pub fn edit_distance(a: &str, b: &str) -> usize {
     prev[b.len()]
 }
 
-/// Candidato mais próximo de `name` (estilo "did you mean" do rustc): distância de edição
-/// até `max(1, len/3)`, ou diferença só de maiúsculas/minúsculas.
+/// Closest candidate to `name` (rustc-style "did you mean"): edit distance up to
+/// `max(1, len/3)`, or a difference in letter case only.
 pub fn did_you_mean<'a>(
     name: &str,
     candidates: impl IntoIterator<Item = &'a str>,
@@ -266,7 +266,7 @@ mod tests {
 
     #[test]
     fn display_rustc_style() {
-        let d = ShaderDiagnostic::error("tipo incompatível")
+        let d = ShaderDiagnostic::error("incompatible type")
             .with_code("prism::binding")
             .with_location(Some(SourceLocation {
                 file: "shaders/a.wesl".into(),
@@ -274,14 +274,14 @@ mod tests {
                 column: Some(5),
                 snippet: Some("    b.flags = MAGIC;".into()),
             }))
-            .with_label("aqui")
-            .with_note("uma nota")
-            .with_help("uma ajuda");
+            .with_label("here")
+            .with_note("a note")
+            .with_help("a help");
         let s = d.to_string();
-        let expected = "error[prism::binding]: tipo incompatível\n  \
+        let expected = "error[prism::binding]: incompatible type\n  \
                         --> shaders/a.wesl:11:5\n   |\n\
-                        11 |     b.flags = MAGIC;\n   |     ^ aqui\n   \
-                        = note: uma nota\n   = help: uma ajuda\n";
+                        11 |     b.flags = MAGIC;\n   |     ^ here\n   \
+                        = note: a note\n   = help: a help\n";
         assert_eq!(s, expected);
     }
 }

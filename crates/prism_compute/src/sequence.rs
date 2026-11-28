@@ -1,5 +1,5 @@
-//! [`ComputeSequence`]: vários dispatches em ordem, com trocas de recursos duplos entre eles, como
-//! um único nó do grafo da GPU (proposta §7.5, bead E2_SEQ).
+//! [`ComputeSequence`]: several dispatches in order, with double-resource swaps between them, as
+//! a single node of the GPU graph (proposal §7.5, bead E2_SEQ).
 
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -16,8 +16,8 @@ use crate::plugin::JobPlan;
 use crate::runs::JobRuns;
 use crate::step::{ComputeStep, ErasedItem, ErasedPlan, IntoComputeStep};
 
-/// Uma sequência de dispatches (de kernels tipados e/ou [`ComputeJob`](crate::ComputeJob)s)
-/// executada em ordem, num único estágio, como **um nó** do grafo da GPU.
+/// A sequence of dispatches (of typed kernels and/or [`ComputeJob`](crate::ComputeJob)s)
+/// executed in order, in a single stage, as **one node** of the GPU graph.
 ///
 /// ```no_run
 /// use bevy::prelude::*;
@@ -42,18 +42,19 @@ use crate::step::{ComputeStep, ErasedItem, ErasedPlan, IntoComputeStep};
 /// }
 /// ```
 ///
-/// - **Um nó**: os acessos de todos os passos são unidos; o grafo põe a sequência inteira num
-///   estágio (o `GpuStage` da entidade, ou inferido) e os passos rodam seguidos, no mesmo compute
-///   pass, na ordem dada. `RunEvery`/`RunOnce`/`RunOnChange`/`RunManual`, [`Paused`](crate::Paused),
-///   `JobOrder`, `GpuOrder`, `GpuLabel` e `PipelinePolicy` valem para a sequência toda.
-/// - **Trocas**: `.swap(&x)` troca os lados de `x` naquele ponto (na hora em que os comandos são
-///   gravados). Dentro de uma sequência **não há auto-swap**: as trocas são as que você escreveu.
-/// - **Tudo ou nada**: a sequência só roda num frame em que todos os passos estão prontos
-///   (pipelines compilados e recursos na GPU); o [`JobStatus`] é o pior entre os passos.
-/// - **Timings**: cada passo é medido com o nome `"<sequência>/<kernel>"` (as repetições somam em
-///   [`PrismTimings`](crate::PrismTimings), com `runs` = número de execuções).
-/// - Kernels com `#[view]` não são aceitos (erro no `JobStatus`). Todo kernel tipado usado tem de
-///   ser registrado com `add_kernel`.
+/// - **One node**: the accesses of all steps are merged; the graph puts the whole sequence in one
+///   stage (the entity's `GpuStage`, or inferred) and the steps run back to back, in the same
+///   compute pass, in the given order. `RunEvery`/`RunOnce`/`RunOnChange`/`RunManual`,
+///   [`Paused`](crate::Paused), `JobOrder`, `GpuOrder`, `GpuLabel` and `PipelinePolicy` apply to
+///   the whole sequence.
+/// - **Swaps**: `.swap(&x)` swaps the sides of `x` at that point (when the commands are
+///   recorded). Inside a sequence **there is no auto-swap**: the swaps are the ones you wrote.
+/// - **All or nothing**: the sequence only runs in a frame where all steps are ready
+///   (pipelines compiled and resources on the GPU); the [`JobStatus`] is the worst among the steps.
+/// - **Timings**: each step is measured under the name `"<sequence>/<kernel>"` (repetitions add up
+///   in [`PrismTimings`](crate::PrismTimings), with `runs` = number of executions).
+/// - Kernels with `#[view]` are not accepted (error in `JobStatus`). Every typed kernel used must
+///   be registered with `add_kernel`.
 #[derive(Component, Clone)]
 #[component(on_add = add_label)]
 #[require(
@@ -105,7 +106,7 @@ fn add_label(mut world: DeferredWorld, ctx: HookContext) {
 }
 
 impl ComputeSequence {
-    /// Sequência vazia com o nome `name` (vira o `GpuLabel` do nó se a entidade não tiver um).
+    /// Empty sequence named `name` (becomes the node's `GpuLabel` if the entity has none).
     pub fn new(name: impl Into<Cow<'static, str>>) -> Self {
         Self {
             name: name.into(),
@@ -113,12 +114,12 @@ impl ComputeSequence {
         }
     }
 
-    /// Nome da sequência.
+    /// The sequence name.
     pub fn name(&self) -> &str {
         &self.name
     }
 
-    /// Número de passos (sem contar as trocas).
+    /// Number of steps (not counting swaps).
     pub fn len(&self) -> usize {
         self.items
             .iter()
@@ -126,7 +127,7 @@ impl ComputeSequence {
             .count()
     }
 
-    /// `true` sem passos.
+    /// `true` with no steps.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
@@ -136,7 +137,7 @@ impl ComputeSequence {
         self
     }
 
-    /// Acrescenta um dispatch de `kernel` (tipado ou `ComputeJob`).
+    /// Appends a dispatch of `kernel` (typed or `ComputeJob`).
     pub fn step(self, kernel: impl IntoComputeStep, dispatch: Dispatch) -> Self {
         self.push(SeqItem::Step {
             kernel: kernel.into_compute_step(),
@@ -145,7 +146,7 @@ impl ComputeSequence {
         })
     }
 
-    /// Como [`Self::step`], com um nome próprio para o passo (debug groups e timings).
+    /// Like [`Self::step`], with a custom name for the step (debug groups and timings).
     pub fn step_labeled(
         self,
         label: impl Into<String>,
@@ -159,13 +160,13 @@ impl ComputeSequence {
         })
     }
 
-    /// Troca os lados de um [`DoubleBuffer`](crate::DoubleBuffer)/[`DoubleTexture`](crate::DoubleTexture)
-    /// neste ponto da sequência.
+    /// Swaps the sides of a [`DoubleBuffer`](crate::DoubleBuffer)/[`DoubleTexture`](crate::DoubleTexture)
+    /// at this point of the sequence.
     pub fn swap(self, double: &impl Swappable) -> Self {
         self.push(SeqItem::Swap(double.swap_state().clone()))
     }
 
-    /// Repete `n` vezes: `f(sequência, i)` acrescenta os itens da iteração `i`.
+    /// Repeats `n` times: `f(sequence, i)` appends the items of iteration `i`.
     pub fn repeat(mut self, n: u32, mut f: impl FnMut(Self, u32) -> Self) -> Self {
         for i in 0..n {
             self = f(self, i);

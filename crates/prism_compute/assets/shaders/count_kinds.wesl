@@ -1,5 +1,5 @@
-// Conta execuções de um kernel `#[view(info)]` por tipo de view (v0.3.2, prism-aov.41):
-// counter[kind] += 1 e marca o slot visto em seen[slot] = kind + 1.
+// Counts runs of a `#[view(info)]` kernel per view kind (v0.3.2, prism-aov.41):
+// counter[kind] += 1 and marks the seen slot with seen[slot] = kind + 1.
 import prism_generated::count_kinds::{counter, seen, info};
 
 @compute @workgroup_size(1)

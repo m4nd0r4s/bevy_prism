@@ -1,14 +1,14 @@
-//! Campos de um struct a partir de declarações WGSL soltas (sem composição): o layout dos
-//! elementos de buffers (`GpuType::wgsl_definitions`) para o inspector e o inspetor de thread.
+//! Fields of a struct from standalone WGSL declarations (no composition): the layout of buffer
+//! elements (`GpuType::wgsl_definitions`) for the inspector and the thread inspector.
 
 use prism_bevy_compat::shader::naga;
 use prism_bevy_compat::shader::naga::{ScalarKind, TypeInner, VectorSize};
 
 use crate::reflection::MemberInfo;
 
-/// Os membros (primeiro nível, com offset e tamanho) do struct `ty` declarado em `wgsl`, ou
-/// `None` se `wgsl` não parseia ou não declara `ty` como struct. O tamanho de um membro é o
-/// natural do tipo (`vec3<f32>` = 12), não o espaço até o próximo.
+/// The members (top level, with offset and size) of the struct `ty` declared in `wgsl`, or
+/// `None` if `wgsl` does not parse or does not declare `ty` as a struct. A member's size is the
+/// type's natural size (`vec3<f32>` = 12), not the space up to the next member.
 pub fn struct_members_wgsl(ty: &str, wgsl: &str) -> Option<Vec<MemberInfo>> {
     if wgsl.trim().is_empty() {
         return None;
@@ -56,7 +56,7 @@ fn natural_size(t: &TypeInner) -> Option<u64> {
             rows,
             scalar,
         } => {
-            // Colunas alinhadas a vec4 quando `rows` = 3.
+            // Columns aligned to vec4 when `rows` = 3.
             let r = if *rows == VectorSize::Tri {
                 4
             } else {

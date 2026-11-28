@@ -1,4 +1,4 @@
-// Kernel com 9 storage buffers (tests/storage_limit.rs, R5): roda com o limite do device.
+// Kernel with 9 storage buffers (tests/storage_limit.rs, R5): runs with the device limit.
 import prism_generated::many_storage_native;
 
 @compute @workgroup_size(1)

@@ -1,6 +1,6 @@
-//! Componentes de execução de um job de compute (decisão D2): [`Dispatch`], [`RunEvery`],
-//! [`RunOnChange`], [`RunManual`], [`RunOnce`], [`Paused`], [`GpuStage`] (definido no `prism_graph`), [`PipelinePolicy`],
-//! [`JobOrder`] e [`JobStatus`].
+//! Execution components of a compute job (decision D2): [`Dispatch`], [`RunEvery`],
+//! [`RunOnChange`], [`RunManual`], [`RunOnce`], [`Paused`], [`GpuStage`] (defined in `prism_graph`), [`PipelinePolicy`],
+//! [`JobOrder`] and [`JobStatus`].
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -8,13 +8,13 @@ use bevy::prelude::*;
 use prism_bevy_compat::render::ShaderBuffer;
 use prism_gpu::{GpuBuffer, GpuTexture, GpuType};
 
-/// Quantas invocações (threads) ou workgroups um job despacha.
+/// How many invocations (threads) or workgroups a job dispatches.
 ///
-/// O número de workgroups é `ceil(threads / @workgroup_size)` por eixo, com o
-/// `@workgroup_size` lido da reflection do shader (incluindo constantes `override`).
+/// The workgroup count is `ceil(threads / @workgroup_size)` per axis, with the
+/// `@workgroup_size` read from the shader reflection (including `override` constants).
 ///
-/// Vai na mesma entidade do kernel, junto com [`RunEvery`]/[`RunOnce`] e, opcionalmente,
-/// [`GpuStage`], [`JobOrder`], [`Paused`] e [`PipelinePolicy`]:
+/// It goes on the same entity as the kernel, together with [`RunEvery`]/[`RunOnce`] and,
+/// optionally, [`GpuStage`], [`JobOrder`], [`Paused`] and [`PipelinePolicy`]:
 ///
 /// ```no_run
 /// use bevy::prelude::*;
@@ -34,9 +34,9 @@ use prism_gpu::{GpuBuffer, GpuTexture, GpuType};
 ///     let dst = gpu.storage_texture_2d((512, 512), TextureFormat::Rgba8Unorm);
 ///     let histogram = gpu.buffer(vec![0u32; 256]);
 ///     let blur = Blur { src, dst: dst.clone(), histogram: histogram.clone() };
-///     // Uma thread por pixel de `dst`, todo frame, depois do main pass de cada câmera.
+///     // One thread per pixel of `dst`, every frame, after each camera's main pass.
 ///     commands.spawn((blur.clone(), Dispatch::per_pixel(&dst), RunEvery::Frame, GpuStage::AfterMainPass));
-///     // Uma thread por elemento, uma única vez (depois vira `Paused`).
+///     // One thread per element, a single time (then it becomes `Paused`).
 ///     commands.spawn((blur, Dispatch::per_element(&histogram), RunOnce));
 ///     # let _ = Dispatch::threads(64);
 ///     # let _ = Dispatch::workgroups(UVec3::new(8, 8, 1));
@@ -44,53 +44,53 @@ use prism_gpu::{GpuBuffer, GpuTexture, GpuType};
 /// ```
 #[derive(Component, Clone, Debug, PartialEq)]
 pub enum Dispatch {
-    /// Número fixo de threads por eixo.
+    /// Fixed number of threads per axis.
     Threads(UVec3),
-    /// Número fixo de workgroups por eixo (ignora o `@workgroup_size`).
+    /// Fixed number of workgroups per axis (ignores `@workgroup_size`).
     Workgroups(UVec3),
-    /// Uma thread por elemento do buffer; acompanha o tamanho **atual** do buffer na GPU
-    /// (depois de um `resize`, o dispatch muda sozinho).
+    /// One thread per buffer element; follows the buffer's **current** size on the GPU
+    /// (after a `resize`, the dispatch changes by itself).
     PerElement {
-        /// O buffer.
+        /// The buffer.
         buffer: Handle<ShaderBuffer>,
-        /// Bytes por elemento (`T::SIZE`).
+        /// Bytes per element (`T::SIZE`).
         elem_size: u64,
     },
-    /// Uma thread por pixel (texel) da imagem; acompanha o tamanho atual da imagem.
+    /// One thread per image pixel (texel); follows the image's current size.
     PerPixel(Handle<Image>),
-    /// Número de **workgroups** lido pela GPU de `buffer` no byte `offset`
-    /// (`dispatch_workgroups_indirect`; três `u32`: x, y, z, como em [`DispatchIndirectArgs`]).
+    /// Number of **workgroups** read by the GPU from `buffer` at byte `offset`
+    /// (`dispatch_workgroups_indirect`; three `u32`s: x, y, z, as in [`DispatchIndirectArgs`]).
     ///
-    /// O buffer precisa de `BufferUsages::INDIRECT` (use
-    /// [`IndirectAssetsExt`](crate::IndirectAssetsExt)) e conta como **leitura** no grafo: um
-    /// kernel que escreve os argumentos roda antes, no mesmo frame.
+    /// The buffer needs `BufferUsages::INDIRECT` (use
+    /// [`IndirectAssetsExt`](crate::IndirectAssetsExt)) and counts as a **read** in the graph: a
+    /// kernel that writes the arguments runs before, in the same frame.
     ///
     /// [`DispatchIndirectArgs`]: crate::DispatchIndirectArgs
     Indirect {
-        /// Buffer com os argumentos.
+        /// Buffer with the arguments.
         buffer: Handle<ShaderBuffer>,
-        /// Offset em bytes (múltiplo de 4).
+        /// Offset in bytes (multiple of 4).
         offset: u64,
     },
 }
 
 impl Dispatch {
-    /// `n` threads em X.
+    /// `n` threads in X.
     pub fn threads(n: u32) -> Self {
         Self::Threads(UVec3::new(n, 1, 1))
     }
 
-    /// Threads em 3D.
+    /// Threads in 3D.
     pub fn threads_3d(v: UVec3) -> Self {
         Self::Threads(v)
     }
 
-    /// Workgroups fixos.
+    /// Fixed workgroups.
     pub fn workgroups(v: UVec3) -> Self {
         Self::Workgroups(v)
     }
 
-    /// Uma thread por elemento de `buffer`.
+    /// One thread per element of `buffer`.
     pub fn per_element<T: GpuType>(buffer: &GpuBuffer<T>) -> Self {
         Self::PerElement {
             buffer: buffer.handle().clone(),
@@ -98,12 +98,12 @@ impl Dispatch {
         }
     }
 
-    /// Uma thread por pixel de `image` (aceita `&Handle<Image>` ou `&GpuTexture`).
+    /// One thread per pixel of `image` (accepts `&Handle<Image>` or `&GpuTexture`).
     pub fn per_pixel(image: impl AsImageHandle) -> Self {
         Self::PerPixel(image.image_handle())
     }
 
-    /// Workgroups lidos pela GPU de `args` no byte `offset` (ver [`Dispatch::Indirect`]).
+    /// Workgroups read by the GPU from `args` at byte `offset` (see [`Dispatch::Indirect`]).
     pub fn indirect<T: GpuType>(args: &GpuBuffer<T>, offset: u64) -> Self {
         Self::Indirect {
             buffer: args.handle().clone(),
@@ -112,15 +112,15 @@ impl Dispatch {
     }
 }
 
-/// Ajusta `workgroups` ao limite por dimensão (`max_compute_workgroups_per_dimension`, 65535
-/// por padrão). Aplicado a `Dispatch::threads*`, `per_element` e `per_pixel`;
-/// `Dispatch::workgroups` é passado como está.
+/// Fits `workgroups` to the per-dimension limit (`max_compute_workgroups_per_dimension`, 65535
+/// by default). Applied to `Dispatch::threads*`, `per_element` and `per_pixel`;
+/// `Dispatch::workgroups` is passed as is.
 ///
-/// Um dispatch **1D** (`y == z == 1`) maior que o limite é dobrado em Y:
-/// `y = ceil(x / max)`, `x = ceil(x / y)`. O shader tem de linearizar o índice com
-/// `@builtin(num_workgroups)`, por exemplo com `bevy_prism::dispatch::linear_index` (módulo
-/// registrado pelo `PrismComputePlugin`), e testar o limite (`if i < n`), porque podem sobrar
-/// threads. Um dispatch 2D/3D acima do limite é erro.
+/// A **1D** dispatch (`y == z == 1`) larger than the limit is folded into Y:
+/// `y = ceil(x / max)`, `x = ceil(x / y)`. The shader must linearize the index with
+/// `@builtin(num_workgroups)`, for example with `bevy_prism::dispatch::linear_index` (a module
+/// registered by `PrismComputePlugin`), and test the bound (`if i < n`), because there may be
+/// leftover threads. A 2D/3D dispatch above the limit is an error.
 ///
 /// ```
 /// use bevy::math::UVec3;
@@ -141,14 +141,14 @@ pub fn fold_workgroups(workgroups: UVec3, max: u32) -> Result<UVec3, String> {
         }
     }
     Err(format!(
-        "dispatch de {workgroups} workgroups excede o limite de {max} por dimensão \
-         (max_compute_workgroups_per_dimension); só dispatches 1D são dobrados em Y"
+        "dispatch of {workgroups} workgroups exceeds the limit of {max} per dimension \
+         (max_compute_workgroups_per_dimension); only 1D dispatches are folded into Y"
     ))
 }
 
-/// Algo que dá um `Handle<Image>` (para [`Dispatch::per_pixel`]).
+/// Something that yields a `Handle<Image>` (for [`Dispatch::per_pixel`]).
 pub trait AsImageHandle {
-    /// O handle.
+    /// The handle.
     fn image_handle(&self) -> Handle<Image>;
 }
 
@@ -164,7 +164,7 @@ impl AsImageHandle for &GpuTexture {
     }
 }
 
-/// Número de workgroups para `threads` com `workgroup_size` (`ceil` por eixo).
+/// Number of workgroups for `threads` with `workgroup_size` (`ceil` per axis).
 ///
 /// ```
 /// use bevy::math::UVec3;
@@ -181,103 +181,103 @@ pub fn workgroup_count(threads: UVec3, workgroup_size: [u32; 3]) -> UVec3 {
     )
 }
 
-/// Com que frequência o job roda (bead E2_RUN). Na falta de `RunEvery` e dos outros modos, o job
-/// roda todo frame.
+/// How often the job runs (bead E2_RUN). Without `RunEvery` or one of the other modes, the job
+/// runs every frame.
 ///
-/// | Componente | Execuções por frame |
+/// | Component | Runs per frame |
 /// |---|---|
-/// | `RunEvery::Frame` (padrão) | 1 |
-/// | `RunEvery::FixedHz(f)` | `f` vezes por segundo do `Time` virtual (0..n por frame, até 16) |
-/// | `RunEvery::Fixed` | uma por execução do `FixedMain` neste frame (0..n) |
-/// | [`RunOnce`] | 1, uma única vez (depois vira [`Paused`]) |
-/// | [`RunOnChange`] | 1 quando o componente do job ou um recurso ligado mudou |
-/// | [`RunManual`] | uma por `GpuCommands::trigger(entidade)` |
+/// | `RunEvery::Frame` (default) | 1 |
+/// | `RunEvery::FixedHz(f)` | `f` times per second of virtual `Time` (0..n per frame, up to 16) |
+/// | `RunEvery::Fixed` | one per `FixedMain` run this frame (0..n) |
+/// | [`RunOnce`] | 1, a single time (then it becomes [`Paused`]) |
+/// | [`RunOnChange`] | 1 when the job component or a bound resource changed |
+/// | [`RunManual`] | one per `GpuCommands::trigger(entity)` |
 ///
-/// Prioridade se houver mais de um: `RunOnce` > `RunManual` > `RunOnChange` > `RunEvery`. As
-/// várias execuções de um frame são dispatches seguidos do mesmo nó (com auto-swap dos
-/// `ping_pong` entre eles). Com o pipeline ainda compilando, as execuções por tempo
-/// (`Frame`/`FixedHz`/`Fixed`) daquele frame são perdidas; as de `RunOnChange`/`RunManual`
-/// esperam o pipeline.
+/// Priority if there is more than one: `RunOnce` > `RunManual` > `RunOnChange` > `RunEvery`. The
+/// several runs of a frame are back-to-back dispatches of the same node (with auto-swap of the
+/// `ping_pong`s between them). While the pipeline is still compiling, that frame's time-based
+/// runs (`Frame`/`FixedHz`/`Fixed`) are lost; the `RunOnChange`/`RunManual` ones wait for the
+/// pipeline.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
 pub enum RunEvery {
-    /// Todo frame.
+    /// Every frame.
     #[default]
     Frame,
-    /// `f` vezes por segundo (tempo virtual do Bevy): acumula o `delta` e roda `floor(acc * f)`
-    /// vezes no frame (no máximo 16; o excesso é descartado).
+    /// `f` times per second (Bevy's virtual time): accumulates `delta` and runs `floor(acc * f)`
+    /// times in the frame (at most 16; the excess is dropped).
     FixedHz(f32),
-    /// Acompanha o `FixedUpdate`: roda tantas vezes quanto o `FixedMain` rodou neste frame
-    /// (0, 1 ou mais).
+    /// Follows `FixedUpdate`: runs as many times as `FixedMain` ran this frame
+    /// (0, 1 or more).
     Fixed,
 }
 
-/// Roda o job uma vez quando ele é criado e de novo sempre que **mudar**: o componente do job
-/// (kernel, `ComputeJob` ou `ComputeSequence`, por `Changed`) ou um recurso ligado
-/// (`AssetEvent::Modified` do `ShaderBuffer`/`Image`, ex.: `GpuAssets::write_range`). Escritas
-/// feitas pela própria GPU não contam. Várias mudanças antes de o job rodar viram uma execução.
+/// Runs the job once when it is created and again whenever something **changes**: the job
+/// component (kernel, `ComputeJob` or `ComputeSequence`, via `Changed`) or a bound resource
+/// (`AssetEvent::Modified` of the `ShaderBuffer`/`Image`, e.g. `GpuAssets::write_range`). Writes
+/// made by the GPU itself do not count. Several changes before the job runs become one run.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RunOnChange;
 
-/// Só roda quando disparado com `GpuCommands::trigger(entidade)`: cada disparo é uma execução
-/// (vários disparos no mesmo frame viram dispatches seguidos no frame seguinte). O pipeline é
-/// preparado antes do primeiro disparo; um disparo feito enquanto ele compila espera.
+/// Only runs when triggered with `GpuCommands::trigger(entity)`: each trigger is one run
+/// (several triggers in the same frame become back-to-back dispatches in the next frame). The
+/// pipeline is prepared before the first trigger; a trigger made while it compiles waits.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RunManual;
 
-/// Roda o job **uma vez**, assim que o pipeline estiver pronto e os recursos existirem.
+/// Runs the job **once**, as soon as the pipeline is ready and the resources exist.
 ///
-/// Depois da execução, o Prism remove o `RunOnce` e insere [`Paused`] no main world. Para rodar
-/// de novo: `commands.entity(e).remove::<Paused>().insert(RunOnce)`. Mesmo com o atraso do
-/// pipelined rendering, o render world garante que o job não roda duas vezes. Num estágio por
-/// view, a execução única roda em todas as câmeras daquele frame.
+/// After the run, Prism removes `RunOnce` and inserts [`Paused`] in the main world. To run it
+/// again: `commands.entity(e).remove::<Paused>().insert(RunOnce)`. Even with the pipelined
+/// rendering delay, the render world guarantees the job does not run twice. In a per-view stage,
+/// the single run runs in every camera of that frame.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RunOnce;
 
-/// Marcador: o job não roda enquanto existir.
+/// Marker: the job does not run while it is present.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Paused;
 
 pub use prism_graph::GpuStage;
 
-/// O que fazer enquanto o pipeline do job ainda compila.
+/// What to do while the job's pipeline is still compiling.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PipelinePolicy {
-    /// Não despacha até o pipeline ficar pronto (padrão; não bloqueia o frame).
+    /// Does not dispatch until the pipeline is ready (default; does not block the frame).
     #[default]
     SkipUntilReady,
-    /// No primeiro uso, **bloqueia o frame de render** até o pipeline compilar (se o shader já
-    /// está carregado e validado). Útil para jobs `RunOnce` de inicialização que outros jobs do
-    /// mesmo frame consomem. (`Fallback(kernel)`: Fase 2.)
+    /// On first use, **blocks the render frame** until the pipeline compiles (if the shader is
+    /// already loaded and validated). Useful for initialization `RunOnce` jobs that other jobs in
+    /// the same frame consume. (`Fallback(kernel)`: Phase 2.)
     BlockOnFirstUse,
 }
 
-/// Ordem explícita: menor roda antes. É uma **preferência** do grafo da GPU: decide a direção
-/// das dependências de dados entre jobs que tocam o mesmo recurso e desempata jobs
-/// independentes do mesmo estágio. Empates (e jobs sem `JobOrder`, que valem `0`) seguem a ordem
-/// de spawn. Para restrições duras, use [`GpuOrder`](prism_graph::GpuOrder).
+/// Explicit order: lower runs first. It is a **preference** of the GPU graph: it decides the
+/// direction of data dependencies between jobs that touch the same resource and breaks ties
+/// between independent jobs in the same stage. Ties (and jobs without `JobOrder`, which count as
+/// `0`) follow spawn order. For hard constraints, use [`GpuOrder`](prism_graph::GpuOrder).
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct JobOrder(pub i32);
 
-/// Estado do job, sincronizado do render world para o main world.
+/// Job state, synced from the render world to the main world.
 #[derive(Component, Clone, Debug, Default, PartialEq, Eq)]
 pub enum JobStatus {
-    /// Shader carregando, pipeline compilando ou recursos ainda não enviados.
+    /// Shader loading, pipeline compiling or resources not yet uploaded.
     #[default]
     Pending,
-    /// Pipeline pronto; o job roda.
+    /// Pipeline ready; the job runs.
     Ready,
-    /// Erro (shader, validação Rust↔shader ou pipeline). O job não roda; a mensagem completa saiu
-    /// como `ShaderError`.
+    /// Error (shader, Rust↔shader validation or pipeline). The job does not run; the full
+    /// message was emitted as a `ShaderError`.
     Error(String),
 }
 
 impl JobStatus {
-    /// `true` se for `Ready`.
+    /// `true` if `Ready`.
     pub fn is_ready(&self) -> bool {
         matches!(self, JobStatus::Ready)
     }
 
-    /// `true` se for `Error`.
+    /// `true` if `Error`.
     pub fn is_error(&self) -> bool {
         matches!(self, JobStatus::Error(_))
     }
@@ -285,7 +285,7 @@ impl JobStatus {
 
 static NEXT_SEQ: AtomicU64 = AtomicU64::new(0);
 
-/// Número de submissão (ordem de spawn) do job; componente obrigatório dos kernels.
+/// The job's submission number (spawn order); a required component of kernels.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct JobSeq(pub u64);
 
@@ -317,7 +317,7 @@ mod tests {
             workgroup_count(UVec3::new(10, 10, 10), [4, 4, 4]),
             UVec3::new(3, 3, 3)
         );
-        // workgroup_size 0 (não resolvido) não divide por zero.
+        // workgroup_size 0 (unresolved) does not divide by zero.
         assert_eq!(
             workgroup_count(UVec3::new(10, 1, 1), [0, 1, 1]),
             UVec3::new(10, 1, 1)

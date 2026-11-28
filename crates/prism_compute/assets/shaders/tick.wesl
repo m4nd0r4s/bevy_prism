@@ -1,4 +1,4 @@
-// Conta execuções (thread 0) e lê `input`/`v` para que mudanças neles contem (RunOnChange).
+// Counts runs (thread 0) and reads `input`/`v` so that changes to them count (RunOnChange).
 import prism_generated::tick::{n, input, v};
 
 @compute @workgroup_size(1)

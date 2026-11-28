@@ -1,7 +1,7 @@
-//! Cenários do `gpu_kernels.rs` (Fase 1) reescritos com `#[prism_test]` (bead E2_TEST): o mesmo
-//! que lá exige ~100 linhas de `App`, estado e sistema de verificação cabe em poucas linhas.
+//! Scenarios from `gpu_kernels.rs` (Phase 1) rewritten with `#[prism_test]` (bead E2_TEST): what
+//! there takes ~100 lines of `App`, state and checking system fits here in a few lines.
 //!
-//! Sem adapter de GPU (ou com `PRISM_SKIP_GPU=1`) cada teste imprime `SKIP` e passa.
+//! Without a GPU adapter (or with `PRISM_SKIP_GPU=1`) each test prints `SKIP` and passes.
 //!
 //!   cargo test -p prism_compute --test prism_test_kernels
 
@@ -56,19 +56,19 @@ struct Consume {
     tick: UVec4,
 }
 
-/// Cenário 2 do `gpu_kernels.rs`: `RunOnce` com `override WG` (padrão 16, kernel 64) cobre o
-/// buffer inteiro exatamente uma vez.
+/// Scenario 2 of `gpu_kernels.rs`: `RunOnce` with `override WG` (default 16, kernel 64) covers the
+/// whole buffer exactly once.
 #[prism_test]
 fn run_once_with_override_constant(gpu: &mut GpuTestContext) {
     let data = gpu.buffer(vec![0u32; 1000]);
     gpu.run(Fill { data: data.clone() }, Dispatch::per_element(&data));
     assert_eq!(gpu.read(&data), vec![1u32; 1000]);
-    // De novo: soma mais 1 (o `RunOnce` roda uma vez por pedido).
+    // Again: adds 1 more (`RunOnce` runs once per request).
     gpu.run(Fill { data: data.clone() }, Dispatch::per_element(&data));
     assert_eq!(gpu.read(&data), vec![2u32; 1000]);
 }
 
-/// Cenário 4: `#[variant]` (bool + enum `GpuType`) escolhe o pipeline.
+/// Scenario 4: `#[variant]` (bool + `GpuType` enum) selects the pipeline.
 #[prism_test]
 fn variants_select_pipeline(gpu: &mut GpuTestContext) {
     gpu.app().register_gpu_enum::<Mode>();
@@ -84,13 +84,13 @@ fn variants_select_pipeline(gpu: &mut GpuTestContext) {
     assert_eq!(gpu.read(&out), [205, 7, 5]);
 }
 
-/// Cenário 1: `Consume` lê, no mesmo estágio, o que `Produce` escreveu, mesmo spawnado antes
-/// (o `JobOrder` manda). Com `shuffle_seeds`, a ordem dos sistemas varia a cada execução e o
-/// resultado tem de ser o mesmo (com a feature `prism_test/shuffle`; sem ela roda uma vez).
+/// Scenario 1: `Consume` reads, in the same stage, what `Produce` wrote, even when spawned first
+/// (`JobOrder` decides). With `shuffle_seeds`, the system order varies on each run and the result
+/// must be the same (with the `prism_test/shuffle` feature; without it, it runs once).
 #[prism_test(shuffle_seeds = 4)]
 fn produce_consume_order_is_schedule_independent(gpu: &mut GpuTestContext) {
     const N: u64 = 1000;
-    // Aquece os dois pipelines, para o par abaixo rodar no mesmo frame.
+    // Warms up both pipelines, so the pair below runs in the same frame.
     let (wa, wo) = (gpu.buffer_uninit::<u32>(1), gpu.buffer_uninit::<u32>(2));
     gpu.run(
         Produce {
@@ -128,8 +128,8 @@ fn produce_consume_order_is_schedule_independent(gpu: &mut GpuTestContext) {
         RunOnce,
         PipelinePolicy::BlockOnFirstUse,
     ));
-    // Os dois têm de rodar no mesmo frame: só então `out` = [42; 2N].
-    gpu.update_until("os dois jobs", 600, |w| {
+    // Both must run in the same frame: only then is `out` = [42; 2N].
+    gpu.update_until("both jobs", 600, |w| {
         [consume, produce]
             .iter()
             .all(|&e| w.entity(e).contains::<Paused>())

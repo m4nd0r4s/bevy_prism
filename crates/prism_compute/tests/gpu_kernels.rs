@@ -1,20 +1,20 @@
-//! Testes de GPU do `prism_compute` (um único `App` headless com vários cenários):
+//! GPU tests of `prism_compute` (a single headless `App` with several scenarios):
 //!
-//! 1. **ordem**: dois kernels em `FrameStart`, `Consume` lê o que `Produce` escreveu no mesmo
-//!    frame (tick do uniform, atualizado todo frame). Par 1 pela ordem de spawn; par 2 com
-//!    `JobOrder` invertendo a ordem de spawn.
-//! 2. **per_element + RunOnce + Paused**: `RunOnce` roda exatamente uma vez (e vira `Paused`),
-//!    um job `Paused` nunca roda, e `per_element` acompanha um `resize` do buffer. O kernel usa
-//!    `override WG` com padrão 16 e `constants(WG = 64)`.
-//! 3. **per-view**: um job `AfterPrepass` sem `#[view]` + `RunOnce` roda uma vez por frame, não por
-//!    câmera (2 câmeras → 1; prism-aov.37), e um `FrameEnd` + `RunOnce` roda 1×, contados com
+//! 1. **order**: two kernels in `FrameStart`, `Consume` reads what `Produce` wrote in the same
+//!    frame (uniform tick, updated every frame). Pair 1 by spawn order; pair 2 with `JobOrder`
+//!    reversing the spawn order.
+//! 2. **per_element + RunOnce + Paused**: `RunOnce` runs exactly once (and becomes `Paused`), a
+//!    `Paused` job never runs, and `per_element` follows a buffer `resize`. The kernel uses
+//!    `override WG` with default 16 and `constants(WG = 64)`.
+//! 3. **per-view**: an `AfterPrepass` job without `#[view]` + `RunOnce` runs once per frame, not
+//!    per camera (2 cameras → 1; prism-aov.37), and a `FrameEnd` + `RunOnce` runs 1×, counted with
 //!    `atomicAdd`.
-//! 4. **variante**: `#[variant] double: bool` + `#[variant] mode: Mode` (enum `GpuType`); mudar o
-//!    componente troca o pipeline e o resultado.
-//! 5. **mismatch**: bindings declarados à mão com stride errado → `ShaderError` + `JobStatus::Error`
-//!    sem pânico, e os outros jobs continuam.
+//! 4. **variant**: `#[variant] double: bool` + `#[variant] mode: Mode` (`GpuType` enum); changing
+//!    the component switches the pipeline and the result.
+//! 5. **mismatch**: hand-declared bindings with the wrong stride → `ShaderError` +
+//!    `JobStatus::Error` without panicking, and the other jobs keep going.
 //!
-//! Sem adapter de GPU (ou com `PRISM_SKIP_GPU=1`) imprime `SKIP` e passa.
+//! Without a GPU adapter (or with `PRISM_SKIP_GPU=1`) it prints `SKIP` and passes.
 //!
 //!   cargo test -p prism_compute --test gpu_kernels
 
@@ -101,7 +101,7 @@ struct Mismatch {
 }
 
 // ---------------------------------------------------------------------------
-// Estado do teste
+// Test state
 // ---------------------------------------------------------------------------
 
 #[derive(Component)]
@@ -144,7 +144,7 @@ struct Progress {
 }
 
 fn setup(mut commands: Commands, mut gpu: GpuAssets) {
-    // 1. ordem
+    // 1. order
     let mk_pair = |gpu: &mut GpuAssets| {
         (
             gpu.buffer_uninit::<u32>(N as u64),
@@ -173,7 +173,7 @@ fn setup(mut commands: Commands, mut gpu: GpuAssets) {
     commands.spawn((CpuMirror::new(&out1), Tag::Order1));
 
     let (a2, out2) = mk_pair(&mut gpu);
-    // Spawn invertido; o JobOrder põe o Produce antes.
+    // Reversed spawn order; JobOrder puts Produce first.
     commands.spawn((
         Consume {
             a: a2.clone(),
@@ -262,7 +262,7 @@ fn setup(mut commands: Commands, mut gpu: GpuAssets) {
         ));
     }
 
-    // 4. variante
+    // 4. variant
     let vout = gpu.buffer(vec![0u32; 3]);
     let variant_job = commands
         .spawn((
@@ -298,7 +298,7 @@ fn setup(mut commands: Commands, mut gpu: GpuAssets) {
     });
 }
 
-/// Atualiza o tick (uniform) de todos os Produce/Consume: muda o componente todo frame.
+/// Updates the tick (uniform) of every Produce/Consume: changes the component every frame.
 fn tick(mut frame: Local<u32>, mut p: Query<&mut Produce>, mut c: Query<&mut Consume>) {
     *frame += 1;
     let t = UVec4::new(*frame, 0, 0, 0);
@@ -330,7 +330,7 @@ fn check(
     *frame += 1;
     let f = *frame;
     if device.is_none() && f > 300 {
-        println!("SKIP (sem RenderDevice depois de 300 frames)");
+        println!("SKIP (no RenderDevice after 300 frames)");
         exit.write(AppExit::Success);
         return;
     }
@@ -360,7 +360,7 @@ fn check(
                         p.once_ok = true;
                     }
                 } else if p.once_since.is_some() {
-                    println!("FAIL: RunOnce rodou de novo / dados mudaram: {:?}", &v[..4]);
+                    println!("FAIL: RunOnce ran again / data changed: {:?}", &v[..4]);
                     p.once_since = None;
                     p.once_ok = false;
                 }
@@ -403,7 +403,7 @@ fn check(
         let since = *p.views_since.get_or_insert(f);
         p.views_ok = f >= since + 30;
     } else if view.is_some_and(|v| v > 1) || end.is_some_and(|v| v > 1) {
-        println!("FAIL: contagem por view {view:?}, FrameEnd {end:?}");
+        println!("FAIL: per-view count {view:?}, FrameEnd {end:?}");
         p.views_since = None;
         p.views_ok = false;
     }
@@ -412,27 +412,27 @@ fn check(
         .get(bufs.produce_job)
         .is_ok_and(|(s, _, _)| s.is_ready());
     let results = [
-        ("ordem A→B no FrameStart (ordem de spawn)", p.order1),
+        ("order A→B in FrameStart (spawn order)", p.order1),
         (
-            "ordem A→B no FrameStart (JobOrder contra a ordem de spawn)",
+            "order A→B in FrameStart (JobOrder against the spawn order)",
             p.order2,
         ),
         (
-            "JobStatus::Ready sincronizado do render world",
+            "JobStatus::Ready synced from the render world",
             produce_ready,
         ),
         (
-            "per_element + RunOnce roda exatamente 1× (e vira Paused)",
+            "per_element + RunOnce runs exactly 1× (and becomes Paused)",
             p.once_ok,
         ),
-        ("Paused não roda", p.paused_zero && p.once_ok),
-        ("per_element acompanha resize (100 → 300)", p.resize_ok),
+        ("Paused does not run", p.paused_zero && p.once_ok),
+        ("per_element follows resize (100 → 300)", p.resize_ok),
         (
-            "estágio por view sem #[view]: 2 câmeras → 1 execução; FrameEnd → 1",
+            "per-view stage without #[view]: 2 cameras → 1 run; FrameEnd → 1",
             p.views_ok,
         ),
         (
-            "#[variant] bool + enum GpuType troca o pipeline",
+            "#[variant] bool + GpuType enum switches the pipeline",
             p.variant_ok,
         ),
         (
@@ -447,13 +447,13 @@ fn check(
             println!("{} {name}", if ok { "PASS" } else { "FAIL" });
         }
         if let Some(e) = &p.mismatch_error {
-            println!("\n--- ShaderError do mismatch ---\n{e}");
+            println!("\n--- mismatch ShaderError ---\n{e}");
         }
         if all {
             println!("PASS (frame {f})");
             exit.write(AppExit::Success);
         } else {
-            println!("FAIL (timeout no frame {f})");
+            println!("FAIL (timeout at frame {f})");
             exit.write(AppExit::error());
         }
     }
@@ -475,7 +475,7 @@ fn main() {
         Ok(AppExit::Success) => {}
         Ok(AppExit::Error(code)) => std::process::exit(code.get().into()),
         Err(_) if !RENDERER_READY.load(Ordering::SeqCst) => {
-            println!("SKIP (sem adapter de GPU)");
+            println!("SKIP (no GPU adapter)");
         }
         Err(e) => std::panic::resume_unwind(e),
     }
@@ -510,7 +510,7 @@ fn run() -> AppExit {
         .get_sub_app(prism_bevy_compat::schedule::RenderApp)
         .is_none()
     {
-        println!("SKIP (sem RenderApp)");
+        println!("SKIP (no RenderApp)");
         return AppExit::Success;
     }
     let (module, src) = <Consume as Kernel>::generated_module();

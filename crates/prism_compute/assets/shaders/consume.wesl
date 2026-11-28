@@ -1,4 +1,4 @@
-// Lê `a` (escrito pelo `produce` no mesmo estágio) e grava junto o próprio tick.
+// Reads `a` (written by `produce` in the same stage) and also writes its own tick.
 import prism_generated::consume;
 
 @compute @workgroup_size(64)

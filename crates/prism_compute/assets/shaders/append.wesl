@@ -1,4 +1,4 @@
-// Acrescenta `tag.x` a um log: log[0] = contador, log[1..] = tags na ordem de execução.
+// Appends `tag.x` to a log: log[0] = counter, log[1..] = tags in execution order.
 import prism_generated::append::{log, tag};
 
 @compute @workgroup_size(1)

@@ -1,34 +1,34 @@
-//! Portão de validação de shaders com rollback (`docs/phase-4-design.md` §3.2, prism-sjr.20).
+//! Shader validation gate with rollback (`docs/phase-4-design.md` §3.2, prism-sjr.20).
 //!
-//! No Bevy 0.20.1 um `Shader` modificado re-enfileira os pipelines dependentes **no mesmo id**;
-//! se a fonte nova não compila, o pipeline vira `Err` e o material some até a próxima mudança
-//! (B2, spike S3c). O portão impede isso: quando chega um `AssetEvent<Shader>::Modified` de um
-//! shader que pertence ao fechamento de imports de algum pipeline do Prism (label `prism_*`), ele
-//! recompõe na CPU **todos** os pipelines dependentes, com os `shader_defs` de cada variante já
-//! vista (a mesma composição do `ShaderCache`, [`crate::reflect_with`]), valida no naga e roda os
-//! validadores extras (o `prism_material` registra a validação de bindings do módulo do
-//! usuário).
+//! In Bevy 0.20.1 a modified `Shader` re-queues the dependent pipelines **under the same id**;
+//! if the new source does not compile, the pipeline becomes `Err` and the material disappears
+//! until the next change (B2, spike S3c). The gate prevents this: when an
+//! `AssetEvent<Shader>::Modified` arrives for a shader that belongs to the import closure of some
+//! Prism pipeline (label `prism_*`), it recomposes **all** dependent pipelines on the CPU, with
+//! the `shader_defs` of every variant seen so far (the same composition as the `ShaderCache`,
+//! [`crate::reflect_with`]), validates with naga and runs the extra validators (`prism_material`
+//! registers the binding validation of the user module).
 //!
-//! - **Válido:** a fonte vira a nova "última boa".
-//! - **Inválido:** a última boa volta para o `Assets<Shader>` **no mesmo frame**, antes do
-//!   extract. O extract do Bevy clona do `Assets` no evento (`pipeline_cache.rs:947-990`), então o
-//!   render world só vê a fonte boa: nenhum frame sem desenho. Os erros saem como [`ShaderError`]
-//!   com arquivo:linha e no log. A fonte rejeitada fica guardada e é **re-tentada** quando outro
-//!   shader do mesmo fechamento é aceito (ex.: o `.wesl` usa um param que o `.mat.ron` ainda não
-//!   declarou; quando o módulo gerado muda, o `.wesl` entra).
+//! - **Valid:** the source becomes the new "last good" one.
+//! - **Invalid:** the last good one goes back into `Assets<Shader>` **in the same frame**, before
+//!   extract. Bevy's extract clones from `Assets` on the event (`pipeline_cache.rs:947-990`), so
+//!   the render world only sees the good source: no frame without a draw. The errors come out as
+//!   [`ShaderError`] with file:line and in the log. The rejected source is kept and **retried**
+//!   when another shader in the same closure is accepted (e.g. the `.wesl` uses a param that the
+//!   `.mat.ron` has not declared yet; when the generated module changes, the `.wesl` goes in).
 //!
-//! **Shaders derivados:** quando a fonte nova muda shaders gerados a partir dela (os templates de
-//! um surface material dependem do hook `vertex()`/`Varyings` do módulo do usuário), um
-//! [`GatePreview`] devolve as versões regeneradas; a validação compõe com elas no lugar das
-//! atuais (trocadas sem evento e devolvidas logo depois). Assim, remover o `vertex()` é
-//! validado contra os templates novos, não contra os antigos que ainda chamam `user::vertex`
-//! (prism-sjr.23). Quem aplica os derivados de verdade continua sendo o dono deles, depois do
-//! portão aceitar.
+//! **Derived shaders:** when the new source changes shaders generated from it (a surface
+//! material's templates depend on the user module's `vertex()`/`Varyings` hook), a
+//! [`GatePreview`] returns the regenerated versions; validation composes with them in place of
+//! the current ones (swapped without an event and swapped back right after). So removing
+//! `vertex()` is validated against the new templates, not the old ones that still call
+//! `user::vertex` (prism-sjr.23). Actually applying the derived shaders is still up to their
+//! owner, after the gate accepts.
 //!
-//! Custo: nenhum sem `Modified` de shader; com um, a composição de cada variante dependente
-//! (milissegundos). Os pipelines vistos vêm do render world por um
-//! [`PipelineShaders`] (estágios dos pipelines
-//! `prism_*` e os defs globais do `PipelineCache`).
+//! Cost: none without a shader `Modified`; with one, the composition of each dependent variant
+//! (milliseconds). The seen pipelines come from the render world through a
+//! [`PipelineShaders`] (stages of the `prism_*` pipelines and the `PipelineCache` global
+//! defs).
 
 use bevy::asset::AssetId;
 use bevy::platform::collections::{HashMap, HashSet};
@@ -40,66 +40,66 @@ use crate::diagnostic::{ShaderDiagnostic, ShaderError, ShaderSeverity};
 use crate::reflection::reflect_with;
 use crate::watch::ShaderWatch;
 
-/// Prefixo dos labels dos pipelines protegidos pelo portão (`prism_material_*`,
+/// Label prefix of the pipelines protected by the gate (`prism_material_*`,
 /// `prism_kernel_*`, ...).
 pub const GATE_LABEL_PREFIX: &str = "prism_";
 
-/// Validador extra: recebe o world, o shader modificado e a fonte nova; devolve diagnósticos
-/// (só os de severidade `Error` rejeitam).
+/// Extra validator: takes the world, the modified shader and the new source; returns diagnostics
+/// (only those with `Error` severity reject).
 pub type GateValidator =
     Box<dyn Fn(&World, AssetId<Shader>, &Shader) -> Vec<ShaderDiagnostic> + Send + Sync>;
 
-/// Prévia de shaders derivados: recebe o world, o shader modificado e a fonte nova; devolve os
-/// shaders (id, fonte) que o dono regeraria se a fonte for aceita. Vazio = nada muda.
+/// Derived-shader preview: takes the world, the modified shader and the new source; returns the
+/// shaders (id, source) the owner would regenerate if the source is accepted. Empty = no change.
 pub type GatePreview =
     Box<dyn Fn(&World, AssetId<Shader>, &Shader) -> Vec<(AssetId<Shader>, Shader)> + Send + Sync>;
 
-/// Conjunto do sistema do portão (`PostUpdate`, depois de `AssetEventSystems`). Quem lê
-/// `Assets<Shader>` reagindo a `AssetEvent<Shader>` deve rodar depois dele.
+/// System set of the gate (`PostUpdate`, after `AssetEventSystems`). Anything that reads
+/// `Assets<Shader>` in response to `AssetEvent<Shader>` must run after it.
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ShaderGateSystems;
 
-/// Contadores do portão.
+/// Gate counters.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GateStats {
-    /// Mudanças verificadas.
+    /// Changes checked.
     pub checked: u64,
-    /// Aceitas.
+    /// Accepted.
     pub accepted: u64,
-    /// Rejeitadas (rollback feito).
+    /// Rejected (rolled back).
     pub rejected: u64,
-    /// Fontes rejeitadas re-tentadas depois de outra mudança aceita.
+    /// Rejected sources retried after another accepted change.
     pub retried: u64,
 }
 
-/// Resultado da última verificação.
+/// Result of the last check.
 #[derive(Clone, Debug)]
 pub struct GateReport {
-    /// Shader modificado.
+    /// Modified shader.
     pub shader: AssetId<Shader>,
-    /// Caminho do shader (`Shader::path`).
+    /// Shader path (`Shader::path`).
     pub path: String,
-    /// Pipelines (label) cujo shader raiz depende do modificado; só estes foram recompostos.
+    /// Pipelines (label) whose root shader depends on the modified one; only these were recomposed.
     pub pipelines: Vec<String>,
-    /// Composições validadas (raízes × variantes).
+    /// Compositions validated (roots × variants).
     pub compositions: usize,
-    /// `true` = aceito.
+    /// `true` = accepted.
     pub accepted: bool,
-    /// Erros (vazio se aceito).
+    /// Errors (empty if accepted).
     pub diagnostics: Vec<ShaderDiagnostic>,
 }
 
-/// O portão (recurso do main world). Ver o [módulo](self).
+/// The gate (a main world resource). See the [module](self).
 #[derive(Resource)]
 pub struct ShaderGate {
-    /// Liga/desliga (padrão: ligado). Desligado, um shader inválido chega ao `PipelineCache`,
-    /// como no Bevy puro.
+    /// On/off (default: on). When off, an invalid shader reaches the `PipelineCache`, as in
+    /// plain Bevy.
     pub enabled: bool,
     roots: HashMap<AssetId<Shader>, Vec<Vec<ShaderDefVal>>>,
     labels: HashMap<AssetId<Shader>, Vec<String>>,
     last_good: HashMap<AssetId<Shader>, Shader>,
     rejected: HashMap<AssetId<Shader>, Shader>,
-    /// Original → cópias usadas como raiz de pipelines (kernels dinâmicos).
+    /// Original → copies used as pipeline roots (dynamic kernels).
     aliases: HashMap<AssetId<Shader>, Vec<AssetId<Shader>>>,
     alias_pending: Vec<AssetId<Shader>>,
     validators: Vec<GateValidator>,
@@ -127,20 +127,20 @@ impl Default for ShaderGate {
 }
 
 impl ShaderGate {
-    /// Acrescenta um validador extra.
+    /// Adds an extra validator.
     pub fn add_validator(&mut self, v: GateValidator) {
         self.validators.push(v);
     }
 
-    /// Acrescenta uma prévia de shaders derivados (ver o [módulo](self)).
+    /// Adds a derived-shader preview (see the [module](self)).
     pub fn add_preview(&mut self, p: GatePreview) {
         self.previews.push(p);
     }
 
-    /// `copy` é uma cópia de `original` usada como raiz de pipelines (o `prism_compute` faz uma
-    /// cópia por layout para os `ComputeJob`): um `Modified` de `original` é validado compondo
-    /// `original` com os defs das variantes vistas de `copy`, e rejeitado volta para a última
-    /// fonte boa como qualquer shader protegido.
+    /// `copy` is a copy of `original` used as a pipeline root (`prism_compute` makes one copy
+    /// per layout for `ComputeJob`s): a `Modified` of `original` is validated by composing
+    /// `original` with the defs of the seen variants of `copy`, and if rejected it rolls back to
+    /// the last good source like any protected shader.
     pub fn alias(&mut self, original: AssetId<Shader>, copy: AssetId<Shader>) {
         let v = self.aliases.entry(original).or_default();
         if !v.contains(&copy) {
@@ -149,8 +149,8 @@ impl ShaderGate {
         self.alias_pending.push(original);
     }
 
-    /// Esquece um shader que deixou de existir (a cópia de um `ComputeJob` solta,
-    /// prism-3xc.12): alias, variantes vistas, última fonte boa e fonte rejeitada.
+    /// Forgets a shader that no longer exists (the copy of a released `ComputeJob`,
+    /// prism-3xc.12): alias, seen variants, last good source and rejected source.
     pub fn forget(&mut self, shader: AssetId<Shader>) {
         for copies in self.aliases.values_mut() {
             copies.retain(|c| *c != shader);
@@ -162,28 +162,28 @@ impl ShaderGate {
         self.rejected.remove(&shader);
     }
 
-    /// Contadores.
+    /// Counters.
     pub fn stats(&self) -> GateStats {
         self.stats
     }
 
-    /// Relatórios das verificações, do mais antigo para o mais novo (até 64).
+    /// Reports of the checks, oldest to newest (up to 64).
     pub fn reports(&self) -> &[GateReport] {
         &self.reports
     }
 
-    /// `true` se `shader` pertence ao fechamento de algum pipeline protegido (tem uma última
-    /// fonte boa guardada).
+    /// `true` if `shader` belongs to the closure of some protected pipeline (has a last good
+    /// source stored).
     pub fn protects(&self, shader: impl Into<AssetId<Shader>>) -> bool {
         self.last_good.contains_key(&shader.into())
     }
 
-    /// Shaders raiz conhecidos (estágios de pipelines `prism_*`) e quantas variantes de cada.
+    /// Known root shaders (stages of `prism_*` pipelines) and how many variants of each.
     pub fn roots(&self) -> impl Iterator<Item = (AssetId<Shader>, usize)> + '_ {
         self.roots.iter().map(|(id, v)| (*id, v.len()))
     }
 
-    /// `true` se há uma fonte rejeitada esperando para `shader`.
+    /// `true` if there is a rejected source pending for `shader`.
     pub fn has_rejected(&self, shader: impl Into<AssetId<Shader>>) -> bool {
         self.rejected.contains_key(&shader.into())
     }
@@ -195,7 +195,7 @@ impl ShaderGate {
         self.reports.push(r);
     }
 
-    /// Fechamento de imports de `root` (composto com os defs da primeira variante vista).
+    /// Import closure of `root` (composed with the defs of the first seen variant).
     fn closure(
         &self,
         shaders: &Assets<Shader>,
@@ -209,7 +209,8 @@ impl ShaderGate {
         import_closure(shaders, root, &defs)
     }
 
-    /// Absorve os estágios novos do tap e guarda a fonte atual do fechamento de cada raiz nova.
+    /// Absorbs the new stages from the tap and stores the current source of each new root's
+    /// closure.
     fn absorb(&mut self, shaders: &Assets<Shader>, tap: &PipelineShaders) {
         let globals = tap.global_defs().unwrap_or_default();
         let mut new_roots = HashSet::new();
@@ -252,8 +253,8 @@ impl ShaderGate {
     }
 }
 
-/// Troca as fontes de `shaders` no `Assets<Shader>` sem `AssetEvent` e devolve as que estavam
-/// lá (para desfazer com outra chamada).
+/// Swaps the sources of `shaders` in `Assets<Shader>` without an `AssetEvent` and returns the
+/// ones that were there (to undo with another call).
 fn swap_untracked(
     world: &mut World,
     shaders: Vec<(AssetId<Shader>, Shader)>,
@@ -272,7 +273,7 @@ fn same_source(a: &Shader, b: &Shader) -> bool {
     a.source.as_str() == b.source.as_str() && a.shader_defs == b.shader_defs
 }
 
-/// Registra o portão: recurso, tap no render world e o sistema. Chamado pelo
+/// Registers the gate: resource, render world tap and the system. Called by
 /// [`PrismShaderPlugin`](crate::PrismShaderPlugin).
 pub(crate) fn install(app: &mut App) {
     app.init_resource::<ShaderGate>();
@@ -281,7 +282,7 @@ pub(crate) fn install(app: &mut App) {
     }
 }
 
-/// Sistema do portão (exclusivo; `PostUpdate`, [`ShaderGateSystems`]).
+/// The gate system (exclusive; `PostUpdate`, [`ShaderGateSystems`]).
 pub fn gate_shader_changes(
     world: &mut World,
     mut cursor: Local<bevy::ecs::message::MessageCursor<AssetEvent<Shader>>>,
@@ -319,7 +320,7 @@ fn run_gate(
         seen
     };
     if modified.is_empty() || !gate.enabled {
-        // Desligado: segue a fonte nova como "boa" para não reverter ao religar.
+        // Disabled: track the new source as "good" so re-enabling does not revert it.
         if !gate.enabled {
             let shaders = world.resource::<Assets<Shader>>();
             for id in modified {
@@ -348,11 +349,12 @@ fn run_gate(
             continue;
         };
         if same_source(good, &current) {
-            // O eco do próprio rollback (ou um reload sem mudança).
+            // The echo of our own rollback (or a reload with no change).
             continue;
         }
         gate.stats.checked += 1;
-        // Derivados regenerados para a fonte nova, no lugar dos atuais só durante a validação.
+        // Derived shaders regenerated for the new source, replacing the current ones only
+        // during validation.
         let derived: Vec<(AssetId<Shader>, Shader)> = gate
             .previews
             .iter()
@@ -360,7 +362,7 @@ fn run_gate(
             .collect();
         let swapped = swap_untracked(world, derived);
         let shaders = world.resource::<Assets<Shader>>();
-        // Raízes afetadas: as que têm `id` no fechamento (ou são cópias de `id`).
+        // Affected roots: those with `id` in their closure (or that are copies of `id`).
         let copies = gate.aliases.get(&id).cloned().unwrap_or_default();
         let affected: Vec<AssetId<Shader>> = gate
             .roots
@@ -384,7 +386,7 @@ fn run_gate(
                     if !diagnostics.contains(&d) {
                         diagnostics.push(d);
                     }
-                    // Uma variante inválida basta para esta raiz.
+                    // One invalid variant is enough for this root.
                     break;
                 }
             }
@@ -400,20 +402,21 @@ fn run_gate(
             .iter()
             .flat_map(|r| gate.labels.get(r).cloned().unwrap_or_default())
             .collect();
-        // Os derivados voltam ao que eram (o dono aplica os novos se a fonte for aceita).
+        // The derived shaders go back to what they were (the owner applies the new ones if
+        // accepted).
         swap_untracked(world, swapped);
         let path = current.path.clone();
         if diagnostics.is_empty() {
             gate.stats.accepted += 1;
             gate.last_good.insert(id, current);
             gate.rejected.remove(&id);
-            // O fechamento pode ter crescido (import novo).
+            // The closure may have grown (new import).
             let shaders = world.resource::<Assets<Shader>>();
             for root in &affected {
                 gate.snapshot_closure(shaders, *root, &globals);
             }
-            // Re-tenta fontes rejeitadas do mesmo fechamento: entram pelo caminho normal no
-            // próximo frame (o `insert` gera um `Modified`).
+            // Retry rejected sources from the same closure: they go through the normal path on
+            // the next frame (the `insert` produces a `Modified`).
             let retry: Vec<AssetId<Shader>> = gate
                 .rejected
                 .keys()
@@ -428,7 +431,7 @@ fn run_gate(
                 if let Some(src) = gate.rejected.remove(&r) {
                     gate.stats.retried += 1;
                     info!(
-                        "prism: portão de shaders: re-tentando `{}` depois da mudança em `{path}`",
+                        "prism: shader gate: retrying `{}` after the change in `{path}`",
                         src.path
                     );
                     let _ = world.resource_mut::<Assets<Shader>>().insert(r, src);
@@ -447,8 +450,8 @@ fn run_gate(
             let good = gate.last_good[&id].clone();
             let _ = world.resource_mut::<Assets<Shader>>().insert(id, good);
             warn!(
-                "prism: `{path}` não compila; mantendo a última versão boa (portão de shaders, \
-                 {} pipeline(s) protegidos)",
+                "prism: `{path}` does not compile; keeping the last good version (shader gate, \
+                 {} protected pipeline(s))",
                 pipelines.len()
             );
             if let Some(mut errors) = world.get_resource_mut::<Messages<ShaderError>>() {

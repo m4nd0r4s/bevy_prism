@@ -1,5 +1,5 @@
-//! Reflection do módulo **composto** (WESL → WGSL → naga) e mapeamento de erros para o `.wesl`
-//! original (spike H, `docs/phase-1-design.md` §3).
+//! Reflection of the **composed** module (WESL → WGSL → naga) and mapping of errors back to the
+//! original `.wesl` (spike H, `docs/phase-1-design.md` §3).
 
 use std::ops::Range;
 
@@ -13,59 +13,59 @@ use wesl::syntax::{DeclarationKind, GlobalDeclaration, ModulePath, TranslationUn
 
 use crate::diagnostic::{ShaderDiagnostic, SourceLocation, did_you_mean};
 
-/// Código dos diagnósticos de import de módulo inexistente.
+/// Code of the diagnostics for imports of a nonexistent module.
 pub const MISSING_IMPORT: &str = "prism::missing_import";
-/// Código dos diagnósticos de incompatibilidade Rust↔shader num binding.
+/// Code of the diagnostics for a Rust↔shader mismatch in a binding.
 pub const BINDING_MISMATCH: &str = "prism::binding";
 
-/// Resultado da reflection de um shader composto com um conjunto de `shader_defs`.
+/// Result of reflecting a shader composed with a set of `shader_defs`.
 ///
-/// Reflete o que o pipeline **de fato usa**: a composição do Bevy remove (strip) o que não é
-/// alcançável a partir dos entry points, então bindings e overrides não usados não aparecem
-/// aqui (ver [`ShaderReflection::stripped_bindings`]).
+/// Reflects what the pipeline **actually uses**: Bevy's composition strips whatever is not
+/// reachable from the entry points, so unused bindings and overrides do not show up here (see
+/// [`ShaderReflection::stripped_bindings`]).
 #[derive(Clone, Debug, Default)]
 pub struct ShaderReflection {
-    /// Bindings de recursos (`@group/@binding`).
+    /// Resource bindings (`@group/@binding`).
     pub bindings: Vec<BindingInfo>,
     /// Entry points.
     pub entry_points: Vec<EntryPointInfo>,
-    /// Constantes `override`.
+    /// `override` constants.
     pub overrides: Vec<OverrideInfo>,
-    /// Structs, com offsets e tamanhos dos membros (layout do naga).
+    /// Structs, with member offsets and sizes (naga layout).
     pub structs: Vec<StructInfo>,
-    /// Nomes de `var`s com `@binding` declarados nos módulos compostos mas removidos pelo strip.
+    /// Names of `@binding` `var`s declared in the composed modules but removed by the strip.
     pub stripped_bindings: Vec<String>,
-    /// WGSL composto (o mesmo que o Bevy entrega ao wgpu).
+    /// Composed WGSL (the same one Bevy hands to wgpu).
     pub wgsl: String,
 }
 
-/// Um binding de recurso.
+/// A resource binding.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BindingInfo {
-    /// Grupo (`@group`), já resolvido (inclui `constants::X`).
+    /// Group (`@group`), already resolved (includes `constants::X`).
     pub group: u32,
     /// Slot (`@binding`).
     pub binding: u32,
-    /// Nome original (desmangled), ex.: `boids`.
+    /// Original (demangled) name, e.g. `boids`.
     pub name: String,
-    /// Módulo de origem, ex.: `Some("game::bindings")`; `None` para o shader raiz.
+    /// Source module, e.g. `Some("game::bindings")`; `None` for the root shader.
     pub module: Option<String>,
-    /// Nome no WGSL composto, ex.: `game_bindings_boids`.
+    /// Name in the composed WGSL, e.g. `game_bindings_boids`.
     pub composed_name: String,
-    /// Tipo de recurso.
+    /// Resource kind.
     pub kind: BindingKind,
-    /// Tipo WGSL com nomes desmangled, ex.: `array<Boid>`.
+    /// WGSL type with demangled names, e.g. `array<Boid>`.
     pub ty: String,
-    /// Tamanho em bytes do tipo (`None` para arrays de tamanho dinâmico e recursos opacos).
-    /// Para um struct terminado em array dinâmico, é o tamanho mínimo.
+    /// Size of the type in bytes (`None` for dynamically sized arrays and opaque resources).
+    /// For a struct ending in a dynamic array, it is the minimum size.
     pub size: Option<u64>,
-    /// Stride do array (de topo, ou do array dinâmico final de um struct).
+    /// Array stride (top-level, or of a struct's trailing dynamic array).
     pub stride: Option<u64>,
-    /// Posição da declaração no arquivo original.
+    /// Position of the declaration in the original file.
     pub location: Option<SourceLocation>,
 }
 
-/// Tipo de recurso de um binding.
+/// Resource kind of a binding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum BindingKind {
@@ -73,37 +73,37 @@ pub enum BindingKind {
     Uniform,
     /// `var<storage, ...>`.
     Storage {
-        /// `true` para `var<storage, read>`.
+        /// `true` for `var<storage, read>`.
         read_only: bool,
     },
     /// `texture_storage_*`.
     StorageTexture {
-        /// Formato dos texels.
+        /// Texel format.
         format: TextureFormat,
-        /// Acesso declarado.
+        /// Declared access.
         access: StorageAccess,
-        /// Dimensão.
+        /// Dimension.
         dim: Dim,
     },
-    /// Textura amostrada (`texture_2d<f32>`, `texture_depth_2d`, ...).
+    /// Sampled texture (`texture_2d<f32>`, `texture_depth_2d`, ...).
     Texture {
-        /// Dimensão.
+        /// Dimension.
         dim: Dim,
-        /// Tipo de amostra.
+        /// Sample kind.
         sample: SampleKind,
-        /// Textura multisample.
+        /// Multisampled texture.
         multisampled: bool,
     },
     /// `sampler`.
     Sampler {
-        /// `true` para `sampler_comparison`.
+        /// `true` for `sampler_comparison`.
         comparison: bool,
     },
-    /// Outro recurso (ex.: acceleration structure, textura externa).
+    /// Other resource (e.g. acceleration structure, external texture).
     Other,
 }
 
-/// Acesso de uma storage texture.
+/// Access of a storage texture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StorageAccess {
     /// `read`.
@@ -116,24 +116,24 @@ pub enum StorageAccess {
     Atomic,
 }
 
-/// Dimensão de uma textura.
+/// Dimension of a texture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dim {
     /// 1D.
     D1,
     /// 2D.
     D2,
-    /// Array 2D.
+    /// 2D array.
     D2Array,
     /// 3D.
     D3,
     /// Cube map.
     Cube,
-    /// Array de cube maps.
+    /// Array of cube maps.
     CubeArray,
 }
 
-/// Tipo das amostras de uma textura amostrada.
+/// Sample type of a sampled texture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SampleKind {
     /// `f32`.
@@ -142,11 +142,11 @@ pub enum SampleKind {
     Sint,
     /// `u32`.
     Uint,
-    /// Textura de profundidade.
+    /// Depth texture.
     Depth,
 }
 
-/// Estágio de um entry point.
+/// Stage of an entry point.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Stage {
@@ -160,31 +160,31 @@ pub enum Stage {
     Task,
     /// `@mesh`.
     Mesh,
-    /// Outros estágios (ray tracing).
+    /// Other stages (ray tracing).
     Other,
 }
 
-/// Um entry point.
+/// An entry point.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EntryPointInfo {
-    /// Nome da função.
+    /// Function name.
     pub name: String,
-    /// Estágio.
+    /// Stage.
     pub stage: Stage,
-    /// `@workgroup_size` (`[0, 0, 0]` fora de compute/task/mesh). Uma dimensão dada por uma
-    /// constante `override` aparece como `0` aqui; ver [`Self::workgroup_size_overrides`].
+    /// `@workgroup_size` (`[0, 0, 0]` outside compute/task/mesh). A dimension given by an
+    /// `override` constant shows up as `0` here; see [`Self::workgroup_size_overrides`].
     pub workgroup_size: [u32; 3],
-    /// Para cada dimensão de `@workgroup_size` dada por uma constante `override`, o nome dela
-    /// (ex.: `@workgroup_size(WG)` → `[Some("WG"), None, None]`). Uma expressão mais complexa
-    /// que uma referência direta aparece como `Some("?")`.
+    /// For each `@workgroup_size` dimension given by an `override` constant, its name
+    /// (e.g. `@workgroup_size(WG)` → `[Some("WG"), None, None]`). An expression more complex
+    /// than a direct reference shows up as `Some("?")`.
     pub workgroup_size_overrides: [Option<String>; 3],
 }
 
 impl EntryPointInfo {
-    /// Resolve o `@workgroup_size` com os valores das constantes `override` dados (os do
-    /// pipeline) e, na falta deles, com os padrões declarados em `overrides`.
+    /// Resolves `@workgroup_size` with the given `override` constant values (the pipeline's)
+    /// and, failing those, with the defaults declared in `overrides`.
     ///
-    /// Devolve `Err` com a mensagem se alguma dimensão não puder ser resolvida.
+    /// Returns `Err` with the message if some dimension cannot be resolved.
     pub fn resolve_workgroup_size(
         &self,
         constants: &[(String, f64)],
@@ -209,14 +209,14 @@ impl EntryPointInfo {
                 }
                 Some(v) => {
                     return Err(format!(
-                        "`@workgroup_size` de `{}`: valor inválido {v} para `{name}`",
+                        "`@workgroup_size` of `{}`: invalid value {v} for `{name}`",
                         self.name
                     ));
                 }
                 None => {
                     return Err(format!(
-                        "`@workgroup_size` de `{}`: não consigo resolver `{name}` (dê um valor à \
-                         constante override ou use um literal)",
+                        "`@workgroup_size` of `{}`: cannot resolve `{name}` (give the override \
+                         constant a value or use a literal)",
                         self.name
                     ));
                 }
@@ -226,116 +226,116 @@ impl EntryPointInfo {
     }
 }
 
-/// Uma constante `override`.
+/// An `override` constant.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OverrideInfo {
-    /// Nome original.
+    /// Original name.
     pub name: String,
-    /// `@id(N)`, se houver.
+    /// `@id(N)`, if any.
     pub id: Option<u16>,
-    /// Tipo WGSL.
+    /// WGSL type.
     pub ty: String,
-    /// `true` se tem valor padrão.
+    /// `true` if it has a default value.
     pub has_default: bool,
-    /// Valor padrão, se for um literal (ou uma referência a outra constante com literal).
+    /// Default value, if it is a literal (or a reference to another constant with a literal).
     pub default: Option<f64>,
 }
 
-/// Um struct e o seu layout.
+/// A struct and its layout.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StructInfo {
-    /// Nome original (desmangled).
+    /// Original (demangled) name.
     pub name: String,
-    /// Módulo de origem (`None` para o shader raiz).
+    /// Source module (`None` for the root shader).
     pub module: Option<String>,
-    /// Tamanho em bytes.
+    /// Size in bytes.
     pub size: u64,
-    /// Alinhamento em bytes.
+    /// Alignment in bytes.
     pub align: u64,
-    /// Membros.
+    /// Members.
     pub members: Vec<MemberInfo>,
 }
 
-/// Um membro de struct.
+/// A struct member.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MemberInfo {
-    /// Nome.
+    /// Name.
     pub name: String,
-    /// Tipo WGSL (desmangled).
+    /// WGSL type (demangled).
     pub ty: String,
-    /// Offset em bytes.
+    /// Offset in bytes.
     pub offset: u64,
-    /// Tamanho em bytes.
+    /// Size in bytes.
     pub size: u64,
-    /// Alinhamento em bytes.
+    /// Alignment in bytes.
     pub align: u64,
 }
 
 impl ShaderReflection {
-    /// Binding pelo nome original (`boids`) ou pelo nome composto (`game_bindings_boids`).
+    /// Binding by original name (`boids`) or by composed name (`game_bindings_boids`).
     pub fn binding(&self, name: &str) -> Option<&BindingInfo> {
         self.bindings
             .iter()
             .find(|b| b.name == name || b.composed_name == name)
     }
 
-    /// Binding em `(group, binding)`.
+    /// Binding at `(group, binding)`.
     pub fn binding_at(&self, group: u32, binding: u32) -> Option<&BindingInfo> {
         self.bindings
             .iter()
             .find(|b| b.group == group && b.binding == binding)
     }
 
-    /// Entry point pelo nome.
+    /// Entry point by name.
     pub fn entry_point(&self, name: &str) -> Option<&EntryPointInfo> {
         self.entry_points.iter().find(|e| e.name == name)
     }
 
-    /// Struct pelo nome original.
+    /// Struct by original name.
     pub fn struct_named(&self, name: &str) -> Option<&StructInfo> {
         self.structs.iter().find(|s| s.name == name)
     }
 
-    /// Como [`binding`](Self::binding), mas devolve um diagnóstico quando o nome não existe:
-    /// um **aviso** se o binding foi declarado e removido pelo strip (não usado pelo shader),
-    /// senão um **erro** com sugestão "você quis dizer" (distância de edição).
+    /// Like [`binding`](Self::binding), but returns a diagnostic when the name does not exist:
+    /// a **warning** if the binding was declared and removed by the strip (unused by the
+    /// shader), otherwise an **error** with a "did you mean" suggestion (edit distance).
     pub fn require_binding(&self, name: &str) -> Result<&BindingInfo, ShaderDiagnostic> {
         if let Some(b) = self.binding(name) {
             return Ok(b);
         }
         if self.stripped_bindings.iter().any(|s| s == name) {
             return Err(ShaderDiagnostic::warning(format!(
-                "o binding `{name}` é declarado mas não é usado por nenhum entry point"
+                "binding `{name}` is declared but not used by any entry point"
             ))
             .with_code(BINDING_MISMATCH)
-            .with_note("a composição do Bevy remove (strip) declarações não alcançáveis")
-            .with_help("use o binding no shader ou remova-o do lado Rust"));
+            .with_note("Bevy's composition strips unreachable declarations")
+            .with_help("use the binding in the shader or remove it from the Rust side"));
         }
-        let mut d = ShaderDiagnostic::error(format!("o shader não tem binding `{name}`"))
+        let mut d = ShaderDiagnostic::error(format!("the shader has no binding `{name}`"))
             .with_code(BINDING_MISMATCH);
         let names = self.bindings.iter().map(|b| b.name.as_str());
         if let Some(s) = did_you_mean(
             name,
             names.chain(self.stripped_bindings.iter().map(String::as_str)),
         ) {
-            d = d.with_help(format!("você quis dizer `{s}`?"));
+            d = d.with_help(format!("did you mean `{s}`?"));
         } else if !self.bindings.is_empty() {
             let list: Vec<_> = self
                 .bindings
                 .iter()
                 .map(|b| format!("`{}`", b.name))
                 .collect();
-            d = d.with_note(format!("bindings do shader: {}", list.join(", ")));
+            d = d.with_note(format!("shader bindings: {}", list.join(", ")));
         }
         Err(d)
     }
 }
 
-/// Opções de [`reflect_with`].
+/// Options for [`reflect_with`].
 #[derive(Clone, Debug)]
 pub struct ReflectOptions {
-    /// Capacidades usadas na validação do naga. Para rejeitar o mesmo que o device, use as
-    /// capacidades derivadas das features do `RenderDevice`. Padrão: todas.
+    /// Capabilities used in naga validation. To reject the same things as the device, use the
+    /// capabilities derived from the `RenderDevice` features. Default: all.
     pub capabilities: naga::valid::Capabilities,
 }
 
@@ -347,10 +347,10 @@ impl Default for ReflectOptions {
     }
 }
 
-/// Compõe o shader (mesmo resolver e opções do Bevy) com os `shader_defs` dados, valida com o
-/// naga e extrai a reflection.
+/// Composes the shader (same resolver and options as Bevy) with the given `shader_defs`,
+/// validates it with naga and extracts the reflection.
 ///
-/// Os erros vêm como [`ShaderDiagnostic`] apontando para o arquivo/linha **originais**.
+/// Errors come as a [`ShaderDiagnostic`] pointing at the **original** file/line.
 pub fn reflect(
     shaders: &Assets<Shader>,
     shader: &Handle<Shader>,
@@ -364,7 +364,7 @@ pub fn reflect(
     )
 }
 
-/// Variante de [`reflect`] com `AssetId` e [`ReflectOptions`].
+/// Variant of [`reflect`] with an `AssetId` and [`ReflectOptions`].
 pub fn reflect_with(
     shaders: &Assets<Shader>,
     id: AssetId<Shader>,
@@ -376,7 +376,7 @@ pub fn reflect_with(
     reflect_composition(&composition, options)
 }
 
-/// Reflection a partir de uma composição já feita.
+/// Reflection from an already-made composition.
 pub fn reflect_composition(
     composition: &Composition,
     options: &ReflectOptions,
@@ -389,7 +389,7 @@ pub fn reflect_composition(
         .map_err(|e| mapper.validation_error(&e))?;
     let mut layouter = naga::proc::Layouter::default();
     layouter.update(module.to_ctx()).map_err(|e| {
-        ShaderDiagnostic::error(format!("falha no layout do naga: {e}"))
+        ShaderDiagnostic::error(format!("naga layout failed: {e}"))
             .with_file(composition.main_display.clone())
     })?;
     Ok(extract(&module, &layouter, &mapper, wgsl.clone()))
@@ -539,7 +539,7 @@ fn extract(
     }
 }
 
-/// Avalia uma expressão global simples (literal, constante, override com padrão) como `f64`.
+/// Evaluates a simple global expression (literal, constant, override with default) as `f64`.
 fn const_f64(module: &naga::Module, h: naga::Handle<naga::Expression>, depth: u32) -> Option<f64> {
     if depth > 8 {
         return None;
@@ -633,9 +633,9 @@ fn binding_kind(
 }
 
 // --------------------------------------------------------------------------------------------
-// Mapeamento WGSL composto → `.wesl` original (spike H, `prism_map`).
+// Composed WGSL → original `.wesl` mapping (spike H, `prism_map`).
 
-/// Linha (1-based), coluna (1-based, em caracteres) e texto da linha de `offset` em `src`.
+/// Line (1-based), column (1-based, in characters) and line text of `offset` in `src`.
 pub(crate) fn line_col(src: &str, offset: usize) -> (u32, u32, String) {
     let offset = offset.min(src.len());
     let start = src[..offset].rfind('\n').map_or(0, |i| i + 1);
@@ -672,7 +672,7 @@ impl<'a> Mapper<'a> {
         }
     }
 
-    /// `(módulo, nome original)`; módulo `None` = shader raiz (que não é mangled).
+    /// `(module, original name)`; module `None` = root shader (which is not mangled).
     fn origin(&self, composed: &str) -> (Option<ModulePath>, String) {
         match self.sm.and_then(|sm| sm.item(composed)) {
             Some(e) if e.path != self.comp.main_path => (Some(e.path.clone()), e.name.clone()),
@@ -703,7 +703,7 @@ impl<'a> Mapper<'a> {
         }
     }
 
-    /// Substitui identificadores mangled pelo nome original.
+    /// Replaces mangled identifiers with the original name.
     fn demangle(&self, text: &str) -> String {
         let Some(sm) = self.sm else {
             return text.to_string();
@@ -728,7 +728,7 @@ impl<'a> Mapper<'a> {
         out
     }
 
-    /// Posição da declaração global `name` do módulo `path` no arquivo original.
+    /// Position of the global declaration `name` of module `path` in the original file.
     fn decl_location(&self, path: Option<&ModulePath>, name: &str) -> Option<SourceLocation> {
         let src = self.source(path)?;
         let tu: TranslationUnit = src.parse().ok()?;
@@ -745,7 +745,7 @@ impl<'a> Mapper<'a> {
         })
     }
 
-    /// Nomes originais de todas as `var`s com `@binding` nos módulos compostos.
+    /// Original names of all `@binding` `var`s in the composed modules.
     fn declared_binding_vars(&self) -> Vec<String> {
         let Some(result) = &self.comp.result else {
             return Vec::new();
@@ -775,13 +775,14 @@ impl<'a> Mapper<'a> {
         out
     }
 
-    /// Mapeia um span do WGSL composto para o arquivo original: acha a declaração global que o
-    /// contém, traduz o nome pelo sourcemap e alinha a linha (tokens desmangled) dentro da
-    /// mesma declaração no original. Se a linha não bater, cai no nível de declaração.
+    /// Maps a span of the composed WGSL to the original file: finds the global declaration that
+    /// contains it, translates the name through the sourcemap and matches the line (demangled
+    /// tokens) within the same declaration in the original. If no line matches, falls back to
+    /// the declaration level.
     fn map_span(&self, span: Range<usize>) -> Option<SourceLocation> {
         let out = &self.comp.wgsl;
         if self.comp.result.is_none() {
-            // WGSL puro: o arquivo é o próprio composto.
+            // Plain WGSL: the file is the composed output itself.
             let (line, col, snippet) = line_col(out, span.start);
             return Some(SourceLocation {
                 file: self.comp.main_display.clone(),
@@ -798,8 +799,8 @@ impl<'a> Mapper<'a> {
         let (path, orig_name) = self.origin(&decl_name(node)?);
         let orig_src = self.source(path.as_ref())?;
         let orig_tu: TranslationUnit = orig_src.parse().ok()?;
-        // Pode haver várias declarações com o mesmo nome no original (alternativas `@if`): a
-        // linha é procurada em todas, e a primeira só serve de reserva.
+        // There may be several declarations with the same name in the original (`@if`
+        // alternatives): the line is searched in all of them, and the first is only a fallback.
         let candidates: Vec<Range<usize>> = orig_tu
             .global_declarations
             .iter()
@@ -831,9 +832,9 @@ impl<'a> Mapper<'a> {
         };
         let composed_line = &out[line_start..line_end];
         let needle = norm(composed_line);
-        // Coluna: tokens antes do span, desmangled, comparados com o original.
+        // Column: tokens before the span, demangled, compared with the original.
         let prefix_tokens = norm(&composed_line[..span.start - line_start]);
-        // Primeiro caractere (desmangled) do span, para escolher a coluna certa.
+        // First (demangled) character of the span, to pick the right column.
         let target = match out[span.start..].chars().next() {
             Some(c) if c.is_alphanumeric() || c == '_' => {
                 norm(&out[span.start..line_end]).chars().next()
@@ -925,8 +926,8 @@ impl<'a> Mapper<'a> {
     }
 }
 
-/// Coluna (1-based) em `line` do primeiro caractere não-branco depois dos tokens `prefix`
-/// (já normalizados/desmangled).
+/// Column (1-based) in `line` of the first non-whitespace character after the `prefix` tokens
+/// (already normalized/demangled).
 fn column_for_prefix(
     line: &str,
     prefix: &str,
@@ -950,7 +951,7 @@ fn column_for_prefix(
 }
 
 // --------------------------------------------------------------------------------------------
-// Erros de composição (wesl) → diagnóstico.
+// Composition (wesl) errors → diagnostic.
 
 fn innermost(e: &wesl::Error) -> &wesl::Error {
     match e {
@@ -959,7 +960,7 @@ fn innermost(e: &wesl::Error) -> &wesl::Error {
     }
 }
 
-/// Todos os caminhos de módulo WESL registrados em `Assets<Shader>`.
+/// All WESL module paths registered in `Assets<Shader>`.
 fn known_modules(shaders: &Assets<Shader>) -> Vec<String> {
     let mut v: Vec<String> = shaders
         .iter()
@@ -970,14 +971,14 @@ fn known_modules(shaders: &Assets<Shader>) -> Vec<String> {
     v
 }
 
-/// Procura `needle` nas fontes (linhas de `import` primeiro) e devolve a posição.
+/// Searches for `needle` in the sources (`import` lines first) and returns the position.
 fn find_in_sources(
     sources: &bevy::platform::collections::HashMap<ModulePath, (String, String)>,
     main_display: &str,
     needle: &str,
 ) -> Option<SourceLocation> {
     let mut entries: Vec<_> = sources.values().collect();
-    // O shader raiz primeiro; depois ordem estável.
+    // The root shader first; then a stable order.
     entries.sort_by_key(|(display, _)| (display != main_display, display.clone()));
     for pass in 0..2 {
         for (display, src) in &entries {
@@ -1004,11 +1005,11 @@ fn find_in_sources(
     None
 }
 
-/// Converte um [`ComposeError`] em diagnóstico com arquivo/linha originais.
+/// Converts a [`ComposeError`] into a diagnostic with the original file/line.
 pub(crate) fn compose_diagnostic(err: ComposeError, shaders: &Assets<Shader>) -> ShaderDiagnostic {
     match err {
         ComposeError::NotLoaded(id) => {
-            ShaderDiagnostic::error(format!("o shader {id:?} ainda não está carregado"))
+            ShaderDiagnostic::error(format!("shader {id:?} is not loaded yet"))
         }
         ComposeError::Unsupported(m) | ComposeError::MalformedImportPath(m) => {
             ShaderDiagnostic::error(m)
@@ -1055,7 +1056,7 @@ pub(crate) fn compose_diagnostic(err: ComposeError, shaders: &Assets<Shader>) ->
                 _ => {}
             }
             if let Some(decl) = &detail.declaration {
-                d = d.with_note(format!("na declaração `{decl}`"));
+                d = d.with_note(format!("in declaration `{decl}`"));
             }
             if let Some((module, name)) = item_not_found {
                 if d.line.is_none() {
@@ -1070,15 +1071,15 @@ pub(crate) fn compose_diagnostic(err: ComposeError, shaders: &Assets<Shader>) ->
                         .filter_map(|n| decl_name(n))
                         .collect();
                     if let Some(s) = did_you_mean(&name, names.iter().map(String::as_str)) {
-                        d = d.with_help(format!("você quis dizer `{module}::{s}`?"));
+                        d = d.with_help(format!("did you mean `{module}::{s}`?"));
                     }
                 }
             }
             if d.line.is_none()
                 && let Some(name) = first_backticked(&d.message).map(str::to_owned)
             {
-                // Sem span (ex.: identificador não encontrado numa alternativa `@if`): aponta
-                // a primeira ocorrência fora de comentários.
+                // No span (e.g. identifier not found in an `@if` alternative): point at the
+                // first occurrence outside comments.
                 d = d.with_location(find_in_sources(&sources, &main_display, &name));
             }
             if d.file.is_none() {
@@ -1089,7 +1090,7 @@ pub(crate) fn compose_diagnostic(err: ComposeError, shaders: &Assets<Shader>) ->
     }
 }
 
-/// O primeiro trecho entre crases de uma mensagem (`cannot find declaration of `X``).
+/// The first backticked fragment of a message (`cannot find declaration of `X``).
 fn first_backticked(msg: &str) -> Option<&str> {
     let start = msg.find('`')? + 1;
     let len = msg[start..].find('`')?;
@@ -1111,20 +1112,20 @@ fn missing_import_diagnostic(
             .and_then(|last| find_in_sources(sources, main_display, last))
     });
     let mut d = ShaderDiagnostic::error(format!(
-        "import não resolvido: o módulo `{missing_s}` não existe"
+        "unresolved import: module `{missing_s}` does not exist"
     ))
     .with_code(MISSING_IMPORT)
     .with_location(loc)
-    .with_label("módulo inexistente")
+    .with_label("nonexistent module")
     .with_note(
-        "o Bevy deixaria este shader em `ShaderImportNotYetAvailable` para sempre, sem erro",
+        "Bevy would leave this shader in `ShaderImportNotYetAvailable` forever, with no error",
     );
     if d.file.is_none() {
         d = d.with_file(main_display.to_string());
     }
     let known = known_modules(shaders);
     if let Some(s) = did_you_mean(&missing_s, known.iter().map(String::as_str)) {
-        d = d.with_help(format!("você quis dizer `{s}`?"));
+        d = d.with_help(format!("did you mean `{s}`?"));
     } else {
         let pkg = missing_s.split("::").next().unwrap_or_default();
         let same: Vec<_> = known
@@ -1134,13 +1135,13 @@ fn missing_import_diagnostic(
             .collect();
         if !same.is_empty() {
             d = d.with_note(format!(
-                "módulos registrados em `{pkg}`: {}",
+                "modules registered in `{pkg}`: {}",
                 same.join(", ")
             ));
         }
     }
     d.with_help(
-        "registre o módulo com `GeneratedModules::register`/`register_wesl_module` \
-         ou carregue o arquivo com `AssetServer::load`",
+        "register the module with `GeneratedModules::register`/`register_wesl_module` \
+         or load the file with `AssetServer::load`",
     )
 }

@@ -1,16 +1,17 @@
-//! Recursos duplos (ping-pong): [`DoubleBuffer`] e [`DoubleTexture`] (bead E2_DBL).
+//! Double resources (ping-pong): [`DoubleBuffer`] and [`DoubleTexture`] (bead E2_DBL).
 //!
-//! Um recurso duplo são dois recursos de GPU e uma **paridade** partilhada ([`SwapState`]). Um
-//! campo `#[storage(ping_pong)] x: DoubleBuffer<T>` de um `#[derive(Kernel)]` gera dois bindings:
-//! `x_in` (`var<storage, read>`, o lado da frente) e `x_out` (`var<storage, read_write>`, o lado
-//! de trás). Depois de cada execução do job, o Prism **troca** os lados (auto-swap): o que acabou
-//! de ser escrito vira a entrada da próxima execução.
+//! A double resource is two GPU resources and a shared **parity** ([`SwapState`]). A
+//! `#[storage(ping_pong)] x: DoubleBuffer<T>` field of a `#[derive(Kernel)]` generates two
+//! bindings: `x_in` (`var<storage, read>`, the front side) and `x_out` (`var<storage, read_write>`,
+//! the back side). After each run of the job, Prism **swaps** the sides (auto-swap): what was just
+//! written becomes the input of the next run.
 //!
-//! A paridade vive no **render world**: é lida quando o dispatch é gravado no command buffer e
-//! trocada logo depois. Por isso a troca é exata mesmo com pipelined rendering, com vários
-//! dispatches do mesmo recurso no frame (`RunEvery::FixedHz`, `GpuCommands`) e entre os passos de
-//! uma `ComputeSequence` (`.swap(&x)`). No main world, [`DoubleBuffer::front`] mostra a paridade
-//! mais recente conhecida (com o atraso do pipelined rendering, se ligado).
+//! The parity lives in the **render world**: it is read when the dispatch is recorded into the
+//! command buffer and flipped right after. That is why the swap is exact even with pipelined
+//! rendering, with several dispatches of the same resource in a frame (`RunEvery::FixedHz`,
+//! `GpuCommands`) and between the steps of a `ComputeSequence` (`.swap(&x)`). In the main world,
+//! [`DoubleBuffer::front`] shows the most recent known parity (with the pipelined rendering delay,
+//! if enabled).
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -26,24 +27,24 @@ use crate::kernel::KernelResource;
 
 #[derive(Debug, Default)]
 struct SwapInner {
-    /// Paridade no render world (fonte da verdade): `false` → frente = lado 0.
+    /// Parity in the render world (source of truth): `false` → front = side 0.
     parity: AtomicBool,
-    /// Trocas pedidas no main world ([`SwapState::swap`]).
+    /// Swaps requested in the main world ([`SwapState::swap`]).
     requested: AtomicU64,
-    /// Trocas do main world já aplicadas pelo render world.
+    /// Main-world swaps already applied by the render world.
     applied: AtomicU64,
 }
 
-/// Paridade partilhada de um recurso duplo (o mesmo `Arc` em todas as cópias e nos dois mundos).
+/// Shared parity of a double resource (the same `Arc` in all copies and in both worlds).
 ///
-/// Igualdade e hash são por identidade (duas cópias do mesmo `DoubleBuffer` são o mesmo estado).
+/// Equality and hash are by identity (two copies of the same `DoubleBuffer` are the same state).
 #[derive(Clone, Debug)]
 pub struct SwapState(Arc<SwapInner>);
 
 static REGISTRY: Mutex<Vec<Weak<SwapInner>>> = Mutex::new(Vec::new());
 
 impl SwapState {
-    /// Estado novo (frente = lado 0), registrado para receber as trocas do main world.
+    /// New state (front = side 0), registered to receive the main world's swaps.
     pub fn new() -> Self {
         let inner = Arc::new(SwapInner::default());
         let mut reg = REGISTRY.lock().unwrap_or_else(PoisonError::into_inner);
@@ -52,8 +53,8 @@ impl SwapState {
         Self(inner)
     }
 
-    /// Lado da frente (o mais recente) visto pelo main world: a paridade do render world mais as
-    /// trocas pedidas e ainda não aplicadas. `0` ou `1`.
+    /// Front side (the most recent) as seen by the main world: the render world's parity plus the
+    /// swaps requested and not yet applied. `0` or `1`.
     pub fn front_index(&self) -> usize {
         let pending = self
             .0
@@ -63,18 +64,18 @@ impl SwapState {
         usize::from(self.0.parity.load(Ordering::Acquire) ^ (pending & 1 == 1))
     }
 
-    /// Pede uma troca (main world). Aplicada pelo render world na próxima extração, antes de
-    /// qualquer dispatch daquele frame.
+    /// Requests a swap (main world). Applied by the render world at the next extraction, before
+    /// any dispatch of that frame.
     pub fn swap(&self) {
         self.0.requested.fetch_add(1, Ordering::AcqRel);
     }
 
-    /// Paridade atual no render world (usada ao gravar um dispatch).
+    /// Current parity in the render world (used when recording a dispatch).
     pub(crate) fn render_parity(&self) -> bool {
         self.0.parity.load(Ordering::Acquire)
     }
 
-    /// Troca no render world (depois de um dispatch ou num `.swap()` de sequência/comando).
+    /// Flip in the render world (after a dispatch or at a sequence/command `.swap()`).
     pub(crate) fn render_flip(&self) {
         self.0.parity.fetch_xor(true, Ordering::AcqRel);
     }
@@ -108,8 +109,9 @@ impl std::hash::Hash for SwapState {
     }
 }
 
-/// Render world (`ExtractSchedule`): aplica as trocas pedidas no main world desde a extração
-/// anterior. Roda com o main world parado, então não há corrida com [`SwapState::swap`].
+/// Render world (`ExtractSchedule`): applies the swaps requested in the main world since the
+/// previous extraction. Runs while the main world is stopped, so there is no race with
+/// [`SwapState::swap`].
 pub(crate) fn apply_main_world_swaps() {
     let mut reg = REGISTRY.lock().unwrap_or_else(PoisonError::into_inner);
     reg.retain(|w| match w.upgrade() {
@@ -121,17 +123,17 @@ pub(crate) fn apply_main_world_swaps() {
     });
 }
 
-/// Lado de um recurso duplo ligado a um binding.
+/// Side of a double resource bound to a binding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PingPongSide {
-    /// `<nome>_in`: o lado da frente (lido).
+    /// `<name>_in`: the front side (read).
     In,
-    /// `<nome>_out`: o lado de trás (escrito).
+    /// `<name>_out`: the back side (written).
     Out,
 }
 
 impl PingPongSide {
-    /// Índice (0/1) do recurso deste lado com a paridade `parity`.
+    /// Index (0/1) of this side's resource with parity `parity`.
     pub fn index(self, parity: bool) -> usize {
         match self {
             PingPongSide::In => usize::from(parity),
@@ -140,21 +142,22 @@ impl PingPongSide {
     }
 }
 
-/// Dois `GpuBuffer<T>` com troca automática (ping-pong).
+/// Two `GpuBuffer<T>`s with automatic swapping (ping-pong).
 ///
-/// Recursos duplos (ping-pong): [`DoubleBuffer`] e [`DoubleTexture`] (bead E2_DBL).
+/// Double resources (ping-pong): [`DoubleBuffer`] and [`DoubleTexture`] (bead E2_DBL).
 ///
-/// Um recurso duplo são dois recursos de GPU e uma **paridade** partilhada ([`SwapState`]). Um
-/// campo `#[storage(ping_pong)] x: DoubleBuffer<T>` de um `#[derive(Kernel)]` gera dois bindings:
-/// `x_in` (`var<storage, read>`, o lado da frente) e `x_out` (`var<storage, read_write>`, o lado
-/// de trás). Depois de cada execução do job, o Prism **troca** os lados (auto-swap): o que acabou
-/// de ser escrito vira a entrada da próxima execução.
+/// A double resource is two GPU resources and a shared **parity** ([`SwapState`]). A
+/// `#[storage(ping_pong)] x: DoubleBuffer<T>` field of a `#[derive(Kernel)]` generates two
+/// bindings: `x_in` (`var<storage, read>`, the front side) and `x_out` (`var<storage, read_write>`,
+/// the back side). After each run of the job, Prism **swaps** the sides (auto-swap): what was just
+/// written becomes the input of the next run.
 ///
-/// A paridade vive no **render world**: é lida quando o dispatch é gravado no command buffer e
-/// trocada logo depois. Por isso a troca é exata mesmo com pipelined rendering, com vários
-/// dispatches do mesmo recurso no frame (`RunEvery::FixedHz`, `GpuCommands`) e entre os passos de
-/// uma `ComputeSequence` (`.swap(&x)`). No main world, [`DoubleBuffer::front`] mostra a paridade
-/// mais recente conhecida (com o atraso do pipelined rendering, se ligado).
+/// The parity lives in the **render world**: it is read when the dispatch is recorded into the
+/// command buffer and flipped right after. That is why the swap is exact even with pipelined
+/// rendering, with several dispatches of the same resource in a frame (`RunEvery::FixedHz`,
+/// `GpuCommands`) and between the steps of a `ComputeSequence` (`.swap(&x)`). In the main world,
+/// [`DoubleBuffer::front`] shows the most recent known parity (with the pipelined rendering delay,
+/// if enabled).
 ///
 /// ```no_run
 /// use bevy::prelude::*;
@@ -164,7 +167,7 @@ impl PingPongSide {
 /// #[derive(Kernel, Clone)]
 /// #[kernel(shader = "shaders/step.wesl")]
 /// struct Step {
-///     // Gera `state_in` (read) e `state_out` (read_write) em `prism_generated::step`.
+///     // Generates `state_in` (read) and `state_out` (read_write) in `prism_generated::step`.
 ///     #[storage(ping_pong)] state: DoubleBuffer<f32>,
 /// }
 ///
@@ -174,8 +177,8 @@ impl PingPongSide {
 /// }
 /// ```
 ///
-/// Clonar um `DoubleBuffer` dá outra referência ao **mesmo** recurso (mesma paridade). Se dois
-/// jobs ligam o mesmo `DoubleBuffer` com `ping_pong`, cada execução de cada um troca os lados.
+/// Cloning a `DoubleBuffer` gives another reference to the **same** resource (same parity). If two
+/// jobs bind the same `DoubleBuffer` with `ping_pong`, each run of each of them swaps the sides.
 pub struct DoubleBuffer<T: GpuType> {
     buffers: [GpuBuffer<T>; 2],
     swap: SwapState,
@@ -215,7 +218,7 @@ impl<T: GpuType> std::hash::Hash for DoubleBuffer<T> {
 }
 
 impl<T: GpuType> DoubleBuffer<T> {
-    /// A partir de dois buffers do mesmo tamanho (`a` começa na frente).
+    /// From two buffers of the same size (`a` starts at the front).
     pub fn new(a: GpuBuffer<T>, b: GpuBuffer<T>) -> Self {
         Self {
             buffers: [a, b],
@@ -223,32 +226,32 @@ impl<T: GpuType> DoubleBuffer<T> {
         }
     }
 
-    /// O buffer da frente: o resultado da última execução (e a entrada da próxima).
+    /// The front buffer: the result of the last run (and the input of the next).
     pub fn front(&self) -> &GpuBuffer<T> {
         &self.buffers[self.swap.front_index()]
     }
 
-    /// O buffer de trás (o que a próxima execução escreve).
+    /// The back buffer (the one the next run writes).
     pub fn back(&self) -> &GpuBuffer<T> {
         &self.buffers[1 - self.swap.front_index()]
     }
 
-    /// Os dois buffers (lado 0, lado 1).
+    /// Both buffers (side 0, side 1).
     pub fn buffers(&self) -> [&GpuBuffer<T>; 2] {
         [&self.buffers[0], &self.buffers[1]]
     }
 
-    /// Troca os lados explicitamente (aplicado antes dos dispatches do próximo frame).
+    /// Swaps the sides explicitly (applied before the next frame's dispatches).
     pub fn swap(&self) {
         self.swap.swap();
     }
 
-    /// A paridade partilhada.
+    /// The shared parity.
     pub fn swap_state(&self) -> &SwapState {
         &self.swap
     }
 
-    /// Os dois recursos, para declarar acessos no grafo.
+    /// Both resources, to declare accesses in the graph.
     pub fn resources(&self) -> [GpuResource; 2] {
         [
             GpuResource::Buffer(self.buffers[0].id()),
@@ -256,7 +259,7 @@ impl<T: GpuType> DoubleBuffer<T> {
         ]
     }
 
-    /// Recurso de um binding `ping_pong` (usado pelo código gerado).
+    /// Resource of a `ping_pong` binding (used by generated code).
     #[doc(hidden)]
     pub fn kernel_resource(&self, side: PingPongSide) -> KernelResource {
         KernelResource::DoubleBuffer {
@@ -267,10 +270,10 @@ impl<T: GpuType> DoubleBuffer<T> {
     }
 }
 
-/// Duas `GpuTexture`s com troca automática. Num `#[derive(Kernel)]`,
-/// `#[storage_texture(ping_pong, format = "rgba8unorm")] x: DoubleTexture` gera `x_in`
-/// (`texture_2d<f32>`, lido com `textureLoad`, portável) e `x_out`
-/// (`texture_storage_2d<formato, write>`).
+/// Two `GpuTexture`s with automatic swapping. In a `#[derive(Kernel)]`,
+/// `#[storage_texture(ping_pong, format = "rgba8unorm")] x: DoubleTexture` generates `x_in`
+/// (`texture_2d<f32>`, read with `textureLoad`, portable) and `x_out`
+/// (`texture_storage_2d<format, write>`).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct DoubleTexture {
     textures: [GpuTexture; 2],
@@ -278,7 +281,7 @@ pub struct DoubleTexture {
 }
 
 impl DoubleTexture {
-    /// A partir de duas texturas do mesmo tamanho e formato (`a` começa na frente).
+    /// From two textures of the same size and format (`a` starts at the front).
     pub fn new(a: GpuTexture, b: GpuTexture) -> Self {
         Self {
             textures: [a, b],
@@ -286,32 +289,32 @@ impl DoubleTexture {
         }
     }
 
-    /// A textura da frente (resultado da última execução).
+    /// The front texture (result of the last run).
     pub fn front(&self) -> &GpuTexture {
         &self.textures[self.swap.front_index()]
     }
 
-    /// A textura de trás.
+    /// The back texture.
     pub fn back(&self) -> &GpuTexture {
         &self.textures[1 - self.swap.front_index()]
     }
 
-    /// As duas texturas.
+    /// Both textures.
     pub fn textures(&self) -> [&GpuTexture; 2] {
         [&self.textures[0], &self.textures[1]]
     }
 
-    /// Troca os lados explicitamente.
+    /// Swaps the sides explicitly.
     pub fn swap(&self) {
         self.swap.swap();
     }
 
-    /// A paridade partilhada.
+    /// The shared parity.
     pub fn swap_state(&self) -> &SwapState {
         &self.swap
     }
 
-    /// Os dois recursos, para declarar acessos no grafo.
+    /// Both resources, to declare accesses in the graph.
     pub fn resources(&self) -> [GpuResource; 2] {
         [
             GpuResource::Image(self.textures[0].0.id()),
@@ -319,7 +322,7 @@ impl DoubleTexture {
         ]
     }
 
-    /// Recurso de um binding `ping_pong` (usado pelo código gerado).
+    /// Resource of a `ping_pong` binding (used by generated code).
     #[doc(hidden)]
     pub fn kernel_resource(&self, side: PingPongSide) -> KernelResource {
         let ids: [AssetId<Image>; 2] = [self.textures[0].0.id(), self.textures[1].0.id()];
@@ -331,9 +334,9 @@ impl DoubleTexture {
     }
 }
 
-/// Algo que tem uma paridade de troca (para `.swap(..)` em sequências e comandos).
+/// Something that has a swap parity (for `.swap(..)` in sequences and commands).
 pub trait Swappable {
-    /// A paridade.
+    /// The parity.
     fn swap_state(&self) -> &SwapState;
 }
 
@@ -355,16 +358,16 @@ impl Swappable for SwapState {
     }
 }
 
-/// Criação de recursos duplos pelo [`GpuAssets`].
+/// Creation of double resources through [`GpuAssets`].
 pub trait DoubleAssetsExt {
-    /// Dois buffers com os mesmos dados iniciais.
+    /// Two buffers with the same initial data.
     fn double_buffer<T: GpuType>(&mut self, data: Vec<T>) -> DoubleBuffer<T>;
-    /// Dois buffers só-GPU de `len` elementos.
+    /// Two GPU-only buffers of `len` elements.
     fn double_buffer_uninit<T: GpuType>(&mut self, len: u64) -> DoubleBuffer<T>;
-    /// Duas storage textures 2D.
+    /// Two 2D storage textures.
     fn double_texture_2d(&mut self, size: impl Into<UVec2>, format: TextureFormat)
     -> DoubleTexture;
-    /// Duas storage textures 3D.
+    /// Two 3D storage textures.
     fn double_texture_3d(&mut self, size: impl Into<UVec3>, format: TextureFormat)
     -> DoubleTexture;
 }
@@ -415,14 +418,14 @@ mod tests {
         assert_eq!(s.front_index(), 0);
         s.render_flip();
         assert_eq!(s.front_index(), 1);
-        // Troca pedida no main world: visível já no main world, aplicada na extração.
+        // Swap requested in the main world: visible there right away, applied at extraction.
         s.swap();
         assert_eq!(s.front_index(), 0);
         assert!(s.render_parity());
         apply_main_world_swaps();
         assert!(!s.render_parity());
         assert_eq!(s.front_index(), 0);
-        // Duas trocas pedidas = nenhuma.
+        // Two requested swaps = none.
         s.swap();
         s.swap();
         apply_main_world_swaps();

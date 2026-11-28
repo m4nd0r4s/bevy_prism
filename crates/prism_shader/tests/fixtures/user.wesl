@@ -1,4 +1,4 @@
-// Shader do usuário: importa tipos e bindings de módulos gerados pelo Rust.
+// User shader: imports types and bindings from modules generated from Rust.
 import game::boids::{Boid, FLAG_ALIVE};
 import game::bindings::{boids, params};
 

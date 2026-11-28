@@ -1,5 +1,5 @@
-// Passo dinâmico de uma ComputeSequence: escreve o lado de trás de um DoubleBuffer
-// (`bind_double("x", ..)` liga `x_in`/`x_out`).
+// Dynamic step of a ComputeSequence: writes the back side of a DoubleBuffer
+// (`bind_double("x", ..)` binds `x_in`/`x_out`).
 @group(0) @binding(0) var<storage, read> b: array<f32>;
 @group(0) @binding(1) var<storage, read> x_in: array<f32>;
 @group(0) @binding(2) var<storage, read_write> x_out: array<f32>;

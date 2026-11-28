@@ -1,27 +1,27 @@
-//! Render world: extração dos jobs, pipelines especializados por variante, bind groups em cache
-//! e os executores por estágio, que rodam os nós do grafo da GPU na ordem topológica
-//! (phase-0 §3.2; proposta §8.5).
+//! Render world: job extraction, pipelines specialized per variant, cached bind groups and the
+//! per-stage executors, which run the GPU graph nodes in topological order
+//! (phase-0 §3.2; proposal §8.5).
 //!
-//! - Cada estágio tem **um** executor (sistema exclusivo) registrado no schedule certo com arestas
-//!   fortes (`RenderGraph` antes/depois do `camera_driver`; `Core3d`/`Core2d` entre os sets do
-//!   Bevy). O executor percorre os nós do estágio na ordem do [`PrismGraph`](prism_graph::PrismGraph):
-//!   cada lote de dispatches vira um compute pass (sistema one-shot com `RenderContext`) e cada
-//!   sistema de render do usuário roda como one-shot entre eles. Os buffers `Deferred` dos
-//!   one-shots são aplicados logo após cada execução, então a ordem dos command buffers é a ordem
-//!   do grafo, independente do scheduler do Bevy.
-//! - Debug groups/labels: o pass tem o nome do estágio e do lote (ou do nó), cada dispatch fica
-//!   num `push_debug_group(nome do nó)` (RenderDoc/Xcode).
-//! - Dois caminhos de preparação partilham o mesmo núcleo ([`PipelineCore`]): os jobs tipados
-//!   (`prepare_jobs::<K>`, um sistema por kernel) e os nós "apagados" (`ComputeJob`,
-//!   `ComputeSequence` e `GpuCommands`), preparados por um sistema exclusivo que chama, para cada
-//!   passo, a função do tipo de kernel dele.
-//! - Ping-pong: os bind groups de um dispatch com recursos duplos são preparados para todas as
-//!   combinações de paridade; a combinação certa é escolhida quando o dispatch é **gravado**, e as
-//!   paridades são trocadas logo depois (auto-swap e `.swap()`).
+//! - Each stage has **one** executor (exclusive system) registered in the right schedule with hard
+//!   edges (`RenderGraph` before/after `camera_driver`; `Core3d`/`Core2d` between Bevy's sets).
+//!   The executor walks the stage's nodes in [`PrismGraph`](prism_graph::PrismGraph) order: each
+//!   batch of dispatches becomes a compute pass (one-shot system with `RenderContext`) and each
+//!   user render system runs as a one-shot between them. The one-shots' `Deferred` buffers are
+//!   applied right after each run, so the order of the command buffers is the graph order,
+//!   independent of Bevy's scheduler.
+//! - Debug groups/labels: the pass is named after the stage and the batch (or the node); each
+//!   dispatch sits in a `push_debug_group(node name)` (RenderDoc/Xcode).
+//! - Two preparation paths share the same core ([`PipelineCore`]): typed jobs
+//!   (`prepare_jobs::<K>`, one system per kernel) and the "type-erased" nodes (`ComputeJob`,
+//!   `ComputeSequence` and `GpuCommands`), prepared by an exclusive system that calls, for each
+//!   step, the function of its kernel type.
+//! - Ping-pong: the bind groups of a dispatch with double resources are prepared for every parity
+//!   combination; the right combination is chosen when the dispatch is **recorded**, and the
+//!   parities are flipped right after (auto-swap and `.swap()`).
 //!
-//! Regras de recovery (phase-0 §3.4): o cache de pipelines/bind groups de cada kernel e o medidor
-//! de timings são recursos `init_gpu_resource` (recriados no `RenderStartup` depois de um
-//! recover) e os bind groups são revalidados por frame contra os ids dos recursos de GPU atuais.
+//! Recovery rules (phase-0 §3.4): each kernel's pipeline/bind group cache and the timing meter
+//! are `init_gpu_resource` resources (recreated at `RenderStartup` after a recover) and the bind
+//! groups are revalidated every frame against the ids of the current GPU resources.
 
 use std::borrow::Cow;
 use std::marker::PhantomData;
@@ -67,30 +67,30 @@ use crate::runs::{Completion, ExtractedRuns, JobRuns, extract_runs};
 use crate::step::{ErasedNode, ExtractedErased};
 use crate::timing::{self, GpuTimer, TimingShared};
 
-/// Conjuntos de sistemas do compute no render world (dentro de
-/// `RenderSystems::PrepareBindGroups`, nesta ordem).
+/// Compute system sets in the render world (inside `RenderSystems::PrepareBindGroups`, in this
+/// order).
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub enum PrismRenderSystems {
-    /// Limpa a lista de nós do frame.
+    /// Clears the frame's node list.
     Begin,
-    /// Um sistema por kernel: pipelines, bind groups e dispatches; também os sistemas de render
-    /// e os nós de `ComputeJob`/`ComputeSequence`/`GpuCommands`.
+    /// One system per kernel: pipelines, bind groups and dispatches; also the render systems
+    /// and the `ComputeJob`/`ComputeSequence`/`GpuCommands` nodes.
     Prepare,
-    /// Ordena os nós de cada estágio pela posição no grafo.
+    /// Sorts each stage's nodes by their position in the graph.
     Sort,
 }
 
-/// Tempo máximo de espera do [`PipelinePolicy::BlockOnFirstUse`].
+/// Maximum wait time of [`PipelinePolicy::BlockOnFirstUse`].
 const BLOCK_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Máximo de recursos duplos distintos num dispatch (2^N bind groups por dispatch).
+/// Maximum number of distinct double resources in a dispatch (2^N bind groups per dispatch).
 const MAX_SWAP_STATES: usize = 4;
 
-/// Contador de frames do render world (coleta de lixo dos caches).
+/// Render-world frame counter (cache garbage collection).
 #[derive(Resource, Default)]
 pub(crate) struct PrismRenderFrame(pub u64);
 
-/// Avisos já emitidos pela preparação (um por mensagem).
+/// Warnings already emitted by preparation (one per message).
 #[derive(Resource, Default)]
 pub(crate) struct PrepWarnings(pub HashSet<String>);
 
@@ -120,14 +120,14 @@ pub(crate) fn build_render_app(
             )
                 .chain()
                 .in_set(RenderSystems::PrepareBindGroups)
-                // prism-3xc.9: sem trabalho recente no main world, nada roda.
+                // prism-3xc.9: with no recent work in the main world, nothing runs.
                 .run_if(render_compute_active),
         )
         .add_systems(
             ExtractSchedule,
             (extract_no_view_jobs, crate::dynamic::sync_dynamic_cores),
         )
-        // v0.3.2: slots de view do frame (depois de o Bevy criar as views de sombra).
+        // v0.3.2: the frame's view slots (after Bevy creates the shadow views).
         .add_systems(
             Render,
             crate::views::prepare_view_slots.in_set(RenderSystems::PrepareViews),
@@ -139,7 +139,7 @@ pub(crate) fn build_render_app(
                 timing::extract_timing_settings,
                 apply_main_world_swaps,
                 crate::step::extract_erased,
-                // `extract_jobs::<K>` de cada kernel tipado com jobs (ver `registry`).
+                // `extract_jobs::<K>` of each typed kernel with jobs (see `registry`).
                 registry::run_phase::<ExtractPhase>,
             )
                 .run_if(render_compute_active),
@@ -148,8 +148,8 @@ pub(crate) fn build_render_app(
             Render,
             (
                 (begin_frame, timing::begin_timing).in_set(PrismRenderSystems::Begin),
-                // `prepare_erased` também roda o `prepare_jobs::<K>` de cada kernel tipado com
-                // jobs extraídos (ver `registry`).
+                // `prepare_erased` also runs `prepare_jobs::<K>` of each typed kernel with
+                // extracted jobs (see `registry`).
                 (prepare_render_systems, crate::step::prepare_erased)
                     .in_set(PrismRenderSystems::Prepare),
                 sort_jobs.in_set(PrismRenderSystems::Sort),
@@ -158,7 +158,7 @@ pub(crate) fn build_render_app(
                     .run_if(render_compute_active),
             ),
         )
-        // Executores globais (RenderGraph).
+        // Global executors (RenderGraph).
         .add_systems(
             RenderGraph,
             (
@@ -170,11 +170,12 @@ pub(crate) fn build_render_app(
             )
                 .run_if(render_compute_active),
         )
-        // Executores por view (uma vez por câmera).
+        // Per-view executors (once per camera).
         .add_systems(
             Core3d,
             (
-                // A9: também antes dos shadow passes (que o Bevy não ordena contra o prepass).
+                // A9: also before the shadow passes (which Bevy does not order against the
+                // prepass).
                 before_shadow_passes(
                     (exec_stage::<1>, flush_stage::<1>)
                         .chain()
@@ -245,48 +246,49 @@ fn has_extracted<K: Kernel>(world: &World) -> bool {
         .is_some_and(|e| !e.jobs.is_empty())
 }
 
-/// Extrai se há jobs `K` no main world ou se a lista do frame anterior precisa ser esvaziada.
+/// Extracts if there are `K` jobs in the main world or if the previous frame's list must be
+/// emptied.
 fn extract_gate<K: Kernel>(world: &World, live: &LiveJobs) -> bool {
     live.any() || has_extracted::<K>(world)
 }
 
-/// Prepara só se a extração deixou jobs.
+/// Prepares only if extraction left jobs.
 fn prepare_gate<K: Kernel>(world: &World, _: &LiveJobs) -> bool {
     has_extracted::<K>(world)
 }
 
 // ---------------------------------------------------------------------------
-// Extração
+// Extraction
 // ---------------------------------------------------------------------------
 
-/// Prepara um passo apagado (`ComputeJob`, passo de sequência, comando) no render world.
+/// Prepares a type-erased step (`ComputeJob`, sequence step, command) in the render world.
 pub(crate) type PrepareFn =
     fn(&mut World, &ExtractedStep, &mut PrepCtx<'_>) -> (JobStatus, Option<PreparedDispatch>);
 
-/// Contexto partilhado pela preparação dos passos apagados.
+/// Context shared by the preparation of type-erased steps.
 pub(crate) struct PrepCtx<'a> {
     pub cache: &'a mut PipelineCache,
     pub frame: u64,
     pub warned: &'a mut HashSet<String>,
 }
 
-/// Layout de um kernel descoberto pela reflection (`ComputeJob`).
+/// Layout of a kernel discovered through reflection (`ComputeJob`).
 #[derive(Debug)]
 pub(crate) struct DynLayout {
-    /// Chave do núcleo de pipelines (shader, entry point e layout).
+    /// Key of the pipeline core (shader, entry point and layout).
     pub key: u64,
-    /// Rótulo do pipeline.
+    /// Pipeline label.
     pub label: &'static str,
-    /// Bindings do `@group(0)` e, depois, os por view do `@group(1)` (prism-aov.44).
+    /// `@group(0)` bindings followed by the per-view `@group(1)` ones (prism-aov.44).
     pub bindings: Vec<KernelBinding>,
 }
 
-/// Um dispatch extraído (de um job tipado ou de um passo apagado).
+/// An extracted dispatch (from a typed job or a type-erased step).
 #[derive(Clone)]
 pub(crate) struct ExtractedStep {
-    /// Nome exibido (debug groups, timings).
+    /// Display name (debug groups, timings).
     pub name: String,
-    /// Chave do cache de bind groups dentro do núcleo do kernel.
+    /// Bind group cache key inside the kernel's core.
     pub cache_key: u64,
     pub shader: Handle<Shader>,
     pub entry: Cow<'static, str>,
@@ -297,21 +299,21 @@ pub(crate) struct ExtractedStep {
     pub shader_defs: Vec<ShaderDefVal>,
     pub constants: Vec<(String, f64)>,
     pub workgroup_size: [u32; 3],
-    /// Troca os recursos duplos do dispatch depois de cada execução.
+    /// Flips the dispatch's double resources after each run.
     pub auto_swap: bool,
-    /// `.swap()` antes/depois deste dispatch (sequências e comandos).
+    /// `.swap()` before/after this dispatch (sequences and commands).
     pub swaps_before: Vec<SwapState>,
     pub swaps_after: Vec<SwapState>,
-    /// Layout dinâmico (`ComputeJob`); `None` nos kernels tipados.
+    /// Dynamic layout (`ComputeJob`); `None` for typed kernels.
     pub layout: Option<Arc<DynLayout>>,
-    /// Job escolhido no inspetor de thread (feature `debug`): pipeline com o `@group(3)` de
-    /// debug e os defs `PRISM_DEBUG*` (`docs/phase-4-design.md` §4.1).
+    /// Job selected in the thread inspector (`debug` feature): pipeline with the debug
+    /// `@group(3)` and the `PRISM_DEBUG*` defs (`docs/phase-4-design.md` §4.1).
     pub debug: bool,
-    /// Preparação no render world (passos apagados).
+    /// Preparation in the render world (type-erased steps).
     pub prepare: PrepareFn,
 }
 
-/// `PrepareFn` dos jobs tipados (não usada: eles têm sistema próprio).
+/// `PrepareFn` of typed jobs (unused: they have their own system).
 pub(crate) fn prepare_unused(
     _: &mut World,
     _: &ExtractedStep,
@@ -358,8 +360,8 @@ fn extract_jobs<K: Kernel>(
     feedback: Res<JobFeedback>,
     existing: Option<ResMut<ExtractedJobs<K>>>,
 ) {
-    // Custo fixo por kernel registrado (o `prism_std` registra ~20): sem jobs, nada de lock,
-    // nada de comandos; o recurso do frame anterior é reaproveitado (Vec limpo no lugar).
+    // Fixed cost per registered kernel (`prism_std` registers ~20): with no jobs, no lock and no
+    // commands; the previous frame's resource is reused (Vec cleared in place).
     let mut existing = existing;
     let mut out = match existing.as_deref_mut() {
         Some(ex) => {
@@ -375,8 +377,8 @@ fn extract_jobs<K: Kernel>(
     let shader = shader.as_ref().and_then(|s| s.handle.clone());
     let debug_job = debug_job(debug.as_deref());
     if let Some(shader) = shader.filter(|_| !jobs.is_empty()) {
-        // O ledger guarda as gerações de `RunOnce` já executadas (u64 globais e únicos; cresce
-        // uma entrada por execução, o que é desprezível).
+        // The ledger keeps the `RunOnce` generations already executed (global, unique u64s; it
+        // grows by one entry per run, which is negligible).
         let fb = feedback.lock();
         for (entity, k, dispatch, plan, sched, runs, policy, gen_, run_once, shadow_views) in &jobs
         {
@@ -435,7 +437,7 @@ fn extract_system_schedule(
 }
 
 // ---------------------------------------------------------------------------
-// Preparação
+// Preparation
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -472,16 +474,16 @@ impl std::hash::Hash for PipelineKey {
     }
 }
 
-/// Núcleo de cache de um kernel (tipado ou dinâmico): layouts, pipelines especializados (por
-/// variante + entry point + constantes), bind groups por (chave, combinação de paridades) e bind
-/// groups de view (`#[view]`) por câmera.
+/// Cache core of a kernel (typed or dynamic): layouts, specialized pipelines (per variant +
+/// entry point + constants), bind groups per (key, parity combination) and view bind groups
+/// (`#[view]`) per camera.
 pub(crate) struct PipelineCore {
     label: Cow<'static, str>,
     layout: BindGroupLayoutDescriptor,
     view_layout: Option<BindGroupLayoutDescriptor>,
-    /// Bindings do `@group(0)` (alinhados com os recursos).
+    /// `@group(0)` bindings (aligned with the resources).
     bindings: Vec<KernelBinding>,
-    /// Bindings do `@group(1)` (`#[view]`).
+    /// `@group(1)` bindings (`#[view]`).
     view_bindings: Vec<KernelBinding>,
     pipelines: HashMap<PipelineKey, CachedComputePipelineId>,
     bind_groups: HashMap<(u64, u32), CachedBindGroup>,
@@ -508,7 +510,7 @@ impl PipelineCore {
         }
     }
 
-    /// No primeiro uso de cada frame, descarta os bind groups não usados no frame anterior.
+    /// On the first use in each frame, drops the bind groups not used in the previous frame.
     fn touch(&mut self, frame: u64) {
         if self.frame != frame {
             self.bind_groups
@@ -518,7 +520,7 @@ impl PipelineCore {
     }
 }
 
-/// Cache por kernel tipado. Recriado no `RenderStartup` (recovery).
+/// Per typed kernel cache. Recreated at `RenderStartup` (recovery).
 #[derive(Resource)]
 pub(crate) struct KernelPipelines<K> {
     pub(crate) core: PipelineCore,
@@ -534,29 +536,29 @@ impl<K: Kernel> FromWorld for KernelPipelines<K> {
     }
 }
 
-/// Bind groups de view por câmera: `(câmera, bind group, offset dinâmico da view uniform)`.
+/// View bind groups per camera: `(camera, bind group, dynamic offset of the view uniform)`.
 type ViewGroups = Arc<Vec<(Entity, BindGroup, Option<u32>)>>;
 
-/// Tamanho do dispatch resolvido.
+/// Resolved dispatch size.
 #[derive(Clone)]
 pub(crate) enum DispatchSize {
     Direct(UVec3),
     Indirect(Buffer, u64),
 }
 
-/// Um dispatch pronto para gravar.
+/// A dispatch ready to record.
 #[derive(Clone)]
 pub(crate) struct PreparedDispatch {
     pipeline: CachedComputePipelineId,
-    /// Bind groups do `@group(0)` por combinação de paridades (índice = máscara de `states`).
+    /// `@group(0)` bind groups per parity combination (index = mask of `states`).
     bind_groups: Arc<[BindGroup]>,
-    /// Recursos duplos do dispatch (bit `i` da máscara = paridade de `states[i]`).
+    /// Double resources of the dispatch (bit `i` of the mask = parity of `states[i]`).
     states: Arc<[SwapState]>,
     view_groups: Option<ViewGroups>,
-    /// Inspetor de thread: os bind groups dos grupos 1 (vazio, se o kernel não tem `#[view]`),
-    /// 2 (vazio) e 3 (buffer de debug).
+    /// Thread inspector: the bind groups of groups 1 (empty, if the kernel has no `#[view]`),
+    /// 2 (empty) and 3 (debug buffer).
     debug_groups: Option<Arc<DebugGroups>>,
-    /// Também nas views de sombra (`RunInShadowViews`, v0.3.2).
+    /// Also in the shadow views (`RunInShadowViews`, v0.3.2).
     pub(crate) shadow_views: bool,
     size: DispatchSize,
     auto_swap: bool,
@@ -575,10 +577,10 @@ impl PreparedDispatch {
     }
 }
 
-/// Um nó executável preparado.
+/// A prepared executable node.
 pub(crate) enum PreparedKind {
     Dispatch(PreparedDispatch),
-    /// Índice no `RenderSystemIds`.
+    /// Index into `RenderSystemIds`.
     System(usize),
 }
 
@@ -587,25 +589,25 @@ pub(crate) struct PreparedNode {
     batch: u32,
     name: String,
     kind: PreparedKind,
-    /// Sistema de render que roda também nas views auxiliares de sombra (v0.3.2).
+    /// Render system that also runs in the auxiliary shadow views (v0.3.2).
     shadow_views: bool,
 }
 
-/// Nós do frame, por estágio, na ordem do grafo.
+/// The frame's nodes, per stage, in graph order.
 #[derive(Resource, Default)]
 pub(crate) struct PreparedJobs {
     stages: [Vec<PreparedNode>; 6],
-    /// Nos estágios por view: os nós globais (sem `#[view]`) já rodaram neste frame
-    /// (prism-aov.37). Zerado no [`begin_frame`].
+    /// In the per-view stages: the global nodes (without `#[view]`) already ran this frame
+    /// (prism-aov.37). Reset in [`begin_frame`].
     global_done: [bool; 6],
 }
 
-/// Trecho do estágio executado de uma vez.
+/// Stretch of a stage executed in one go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Segment {
-    /// Dispatches `a..b` (um lote = um compute pass).
+    /// Dispatches `a..b` (one batch = one compute pass).
     Batch(usize, usize),
-    /// Sistema de render do usuário (índice do nó, índice do sistema).
+    /// User render system (node index, system index).
     System(usize, usize),
 }
 
@@ -637,7 +639,7 @@ impl PreparedJobs {
         out
     }
 
-    /// Acrescenta `count` execuções de um dispatch (a primeira leva o registro de conclusão).
+    /// Adds `count` runs of a dispatch (the first one carries the completion record).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn push_runs(
         &mut self,
@@ -673,8 +675,8 @@ fn begin_frame(mut prepared: ResMut<PreparedJobs>, mut frame: ResMut<PrismRender
 
 fn sort_jobs(mut prepared: ResMut<PreparedJobs>) {
     for s in &mut prepared.stages {
-        // Estável: as execuções repetidas e os passos de uma sequência (mesmo `rank`) ficam na
-        // ordem em que foram acrescentados.
+        // Stable: repeated runs and the steps of a sequence (same `rank`) keep the order in
+        // which they were added.
         s.sort_by_key(|d| d.rank);
     }
 }
@@ -712,8 +714,8 @@ fn pipeline_status(state: &CachedPipelineState) -> JobStatus {
     }
 }
 
-/// `PipelinePolicy::BlockOnFirstUse`: processa a fila do `PipelineCache` até o pipeline sair de
-/// `Queued`/`Creating` (ou até [`BLOCK_TIMEOUT`]).
+/// `PipelinePolicy::BlockOnFirstUse`: processes the `PipelineCache` queue until the pipeline
+/// leaves `Queued`/`Creating` (or until [`BLOCK_TIMEOUT`]).
 fn block_on_pipeline(cache: &mut PipelineCache, id: CachedComputePipelineId) {
     let start = Instant::now();
     loop {
@@ -722,7 +724,7 @@ fn block_on_pipeline(cache: &mut PipelineCache, id: CachedComputePipelineId) {
             _ => {}
         }
         if start.elapsed() > BLOCK_TIMEOUT {
-            warn!("BlockOnFirstUse: pipeline {id:?} não ficou pronto em {BLOCK_TIMEOUT:?}");
+            warn!("BlockOnFirstUse: pipeline {id:?} was not ready within {BLOCK_TIMEOUT:?}");
             return;
         }
         cache.process_queue();
@@ -735,7 +737,7 @@ fn block_on_pipeline(cache: &mut PipelineCache, id: CachedComputePipelineId) {
     }
 }
 
-/// O pior de dois estados (`Error` > `Pending` > `Ready`).
+/// The worse of two states (`Error` > `Pending` > `Ready`).
 pub(crate) fn worst_status(a: JobStatus, b: JobStatus) -> JobStatus {
     match (&a, &b) {
         (JobStatus::Error(_), _) => a,
@@ -745,7 +747,7 @@ pub(crate) fn worst_status(a: JobStatus, b: JobStatus) -> JobStatus {
     }
 }
 
-/// Recursos do render world usados pela preparação.
+/// Render-world resources used by preparation.
 pub(crate) struct PrepEnv<'a> {
     pub cache: &'a mut PipelineCache,
     pub device: &'a RenderDevice,
@@ -756,8 +758,8 @@ pub(crate) struct PrepEnv<'a> {
     pub warned: &'a mut HashSet<String>,
 }
 
-/// Prepara um dispatch: pipeline (enfileirado/em cache), estado, tamanho e bind groups.
-/// Devolve o estado do job e, se tudo estiver pronto, o dispatch.
+/// Prepares a dispatch: pipeline (queued/cached), state, size and bind groups.
+/// Returns the job state and, if everything is ready, the dispatch.
 pub(crate) fn prepare_dispatch(
     core: &mut PipelineCore,
     step: &ExtractedStep,
@@ -784,7 +786,7 @@ pub(crate) fn prepare_dispatch(
             }
             let mut shader_defs = step.shader_defs.clone();
             if step.debug {
-                // Inspetor de thread: grupos 1 e 2 vazios (se faltarem) e o buffer no 3.
+                // Thread inspector: empty groups 1 and 2 (if missing) and the buffer in 3.
                 while layouts.len() < prism_debug::KERNEL_DEBUG_GROUP as usize {
                     layouts.push(empty_layout());
                 }
@@ -830,7 +832,7 @@ pub(crate) fn prepare_dispatch(
     let states = swap_states(&step.resources);
     if states.len() > MAX_SWAP_STATES {
         let msg = format!(
-            "{} recursos duplos (ping_pong) distintos num dispatch; o máximo é {MAX_SWAP_STATES}",
+            "{} distinct double (ping_pong) resources in a dispatch; the maximum is {MAX_SWAP_STATES}",
             states.len()
         );
         if env.warned.insert(format!("{}:{msg}", step.name)) {
@@ -940,7 +942,7 @@ fn prepare_jobs<K: Kernel>(
     feedback.lock().statuses.extend(statuses);
 }
 
-/// Tamanho do dispatch: `Ok(None)` = recurso ainda não está na GPU (tenta no próximo frame).
+/// Dispatch size: `Ok(None)` = resource not on the GPU yet (retried next frame).
 fn resolve_size(
     step: &ExtractedStep,
     buffers: &RenderAssets<GpuShaderBuffer>,
@@ -954,15 +956,15 @@ fn resolve_size(
             };
             if !b.buffer.usage().contains(BufferUsages::INDIRECT) {
                 return Err(
-                    "o buffer de Dispatch::indirect não tem BufferUsages::INDIRECT (crie com \
-                     IndirectAssetsExt::indirect_buffer/indirect_counter)"
+                    "the Dispatch::indirect buffer does not have BufferUsages::INDIRECT (create \
+                     it with IndirectAssetsExt::indirect_buffer/indirect_counter)"
                         .into(),
                 );
             }
             if offset % 4 != 0 || offset + 12 > b.buffer.size() {
                 return Err(format!(
-                    "Dispatch::indirect: offset {offset} inválido (múltiplo de 4 e cabendo 12 \
-                     bytes num buffer de {} bytes)",
+                    "Dispatch::indirect: invalid offset {offset} (must be a multiple of 4 with \
+                     12 bytes fitting in a buffer of {} bytes)",
                     b.buffer.size()
                 ));
             }
@@ -984,8 +986,8 @@ fn resolve_size(
             UVec3::new(s.width, s.height, s.depth_or_array_layers)
         }
     };
-    // `Dispatch::Workgroups` é passado como está (o usuário pediu contagens exatas; acima do
-    // limite, o wgpu acusa o erro de validação). Os dispatches por threads são dobrados.
+    // `Dispatch::Workgroups` is passed through as is (the user asked for exact counts; above the
+    // limit, wgpu reports the validation error). Thread-based dispatches are folded.
     if let Dispatch::Workgroups(w) = &step.dispatch {
         return Ok((w.min_element() > 0).then_some(DispatchSize::Direct(*w)));
     }
@@ -996,7 +998,7 @@ fn resolve_size(
     fold_workgroups(wg, max_wg).map(|w| Some(DispatchSize::Direct(w)))
 }
 
-/// Bind groups do `@group(1)` (`#[view]`) para cada câmera com os recursos pedidos.
+/// `@group(1)` (`#[view]`) bind groups for each camera with the requested resources.
 fn prepare_view_groups<'v>(
     core: &mut PipelineCore,
     cache: &PipelineCache,
@@ -1047,8 +1049,8 @@ fn prepare_view_groups<'v>(
                     if samples.unwrap_or(1) != 1 {
                         if warned.insert(format!("msaa:{entity}")) {
                             warn!(
-                                "kernel com #[view(depth/normal)]: a câmera {entity} usa MSAA; o \
-                                 job não roda nela (use Msaa::Off)"
+                                "kernel with #[view(depth/normal)]: camera {entity} uses MSAA; \
+                                 the job does not run on it (use Msaa::Off)"
                             );
                         }
                         continue 'views;
@@ -1057,7 +1059,7 @@ fn prepare_view_groups<'v>(
                     view.into_binding()
                 }
                 ViewResource::Info => {
-                    // Só views com slot (câmeras sem `NoPrismViewJobs` e as sombras).
+                    // Only views with a slot (cameras without `NoPrismViewJobs`, and the shadows).
                     let Some(slot) = slots.slot(entity) else {
                         continue 'views;
                     };
@@ -1091,7 +1093,7 @@ fn prepare_view_groups<'v>(
     out
 }
 
-/// Recurso concreto de um binding com a combinação de paridades `mask`.
+/// Concrete resource of a binding with the parity combination `mask`.
 enum Concrete<'r> {
     Buffer(AssetId<ShaderBuffer>),
     Image(AssetId<Image>),
@@ -1118,8 +1120,8 @@ fn concrete<'r>(r: &'r KernelResource, states: &[SwapState], mask: u32) -> Concr
     }
 }
 
-/// Bind group do dispatch para a combinação `mask`: reaproveitado enquanto os recursos de GPU
-/// forem os mesmos (ids do wgpu); uniforms são reescritos só quando os bytes mudam.
+/// Dispatch bind group for combination `mask`: reused while the GPU resources stay the same
+/// (wgpu ids); uniforms are rewritten only when the bytes change.
 fn prepare_bind_group(
     core: &mut PipelineCore,
     step: &ExtractedStep,
@@ -1129,7 +1131,7 @@ fn prepare_bind_group(
 ) -> Option<BindGroup> {
     if step.resources.len() != core.bindings.len() {
         error!(
-            "kernel `{}`: {} recursos para {} bindings (bug no derive)",
+            "kernel `{}`: {} resources for {} bindings (bug in the derive)",
             core.label,
             step.resources.len(),
             core.bindings.len()
@@ -1224,7 +1226,7 @@ fn prepare_bind_group(
 
 const K_LABEL: &str = "prism_kernel_bind_group";
 
-/// Prepara um passo de kernel tipado `K` (comandos e sequências) com o núcleo do kernel.
+/// Prepares a step of typed kernel `K` (commands and sequences) with the kernel's core.
 pub(crate) fn prepare_typed_step<K: Kernel>(
     world: &mut World,
     step: &ExtractedStep,
@@ -1233,7 +1235,7 @@ pub(crate) fn prepare_typed_step<K: Kernel>(
     let Some(mut kp) = world.remove_resource::<KernelPipelines<K>>() else {
         return (
             JobStatus::Error(format!(
-                "o kernel `{}` não foi registrado no render world (app.add_kernel::<..>())",
+                "kernel `{}` was not registered in the render world (app.add_kernel::<..>())",
                 K::NAME
             )),
             None,
@@ -1244,7 +1246,7 @@ pub(crate) fn prepare_typed_step<K: Kernel>(
     r
 }
 
-/// Prepara um passo com um núcleo já fora do world.
+/// Prepares a step with a core already taken out of the world.
 pub(crate) fn prepare_with_core(
     world: &World,
     core: &mut PipelineCore,
@@ -1268,9 +1270,9 @@ pub(crate) fn prepare_with_core(
         frame: ctx.frame,
         warned: ctx.warned,
     };
-    // `ComputeJob` com bindings por view (prism-aov.44): os bind groups do `@group(1)` de cada
-    // view, como nos jobs tipados (`prepare_jobs`).
-    // (A consulta das views só é criada para esses jobs.)
+    // `ComputeJob` with per-view bindings (prism-aov.44): the `@group(1)` bind groups of each
+    // view, as in typed jobs (`prepare_jobs`).
+    // (The view query is only created for these jobs.)
     let view_groups = if core.view_layout.is_none() {
         None
     } else {
@@ -1294,7 +1296,7 @@ pub(crate) fn prepare_with_core(
     prepare_dispatch(core, step, &mut env, view_groups)
 }
 
-/// Acrescenta um nó apagado preparado (todos os passos, `count` vezes).
+/// Adds a prepared type-erased node (all steps, `count` times).
 pub(crate) fn push_erased(
     prepared: &mut PreparedJobs,
     node: &ErasedNode,
@@ -1310,7 +1312,7 @@ pub(crate) fn push_erased(
     }
 }
 
-/// O job escolhido no inspetor de thread (só com a feature `debug`).
+/// The job selected in the thread inspector (only with the `debug` feature).
 pub(crate) fn debug_job(sel: Option<&prism_debug::DebugSelection>) -> Option<Entity> {
     match sel {
         Some(prism_debug::DebugSelection::Thread { job, .. }) if prism_debug::ENABLED => Some(*job),
@@ -1318,7 +1320,7 @@ pub(crate) fn debug_job(sel: Option<&prism_debug::DebugSelection>) -> Option<Ent
     }
 }
 
-/// Bind groups extras de um dispatch em debug.
+/// Extra bind groups of a dispatch in debug.
 pub(crate) struct DebugGroups {
     empty: BindGroup,
     debug: BindGroup,
@@ -1338,7 +1340,7 @@ fn debug_layout() -> BindGroupLayoutDescriptor {
     )
 }
 
-/// Os bind groups do debug (o buffer de debug tem de estar na GPU).
+/// The debug bind groups (the debug buffer must be on the GPU).
 fn debug_groups(core: &PipelineCore, env: &mut PrepEnv<'_>) -> Option<Arc<DebugGroups>> {
     let buf = env.buffers.get(prism_debug::debug_buffer_handle().id())?;
     let empty = env.device.create_bind_group(
@@ -1358,7 +1360,7 @@ fn debug_groups(core: &PipelineCore, env: &mut PrepEnv<'_>) -> Option<Arc<DebugG
 }
 
 // ---------------------------------------------------------------------------
-// Executores
+// Executors
 // ---------------------------------------------------------------------------
 
 const STAGE_LABELS: [&str; 6] = [
@@ -1370,16 +1372,18 @@ const STAGE_LABELS: [&str; 6] = [
     "prism_frame_end",
 ];
 
-/// Executor de um estágio (exclusivo): percorre os segmentos na ordem do grafo. Nos estágios
-/// por view, roda uma vez por câmera (`CurrentView`).
-/// Comandos gravados pelo executor de um estágio por view, esperando o [`flush_stage`] (que os
-/// devolve à fila do frame na posição topológica; ver `prism_bevy_compat::render::submit`).
+/// Executor of a stage (exclusive): walks the segments in graph order. In the per-view stages,
+/// runs once per camera (`CurrentView`).
+/// Commands recorded by the executor of a per-view stage, waiting for [`flush_stage`] (which
+/// returns them to the frame queue at the topological position; see
+/// `prism_bevy_compat::render::submit`).
 #[derive(Resource, Default)]
 struct StageCommands<const S: usize>(CapturedCommands);
 
-/// Executor de um estágio. Nos estágios por view (dentro do `Core3d`/`Core2d`), os comandos
-/// gravados são capturados e só voltam à fila no [`flush_stage`] seguinte: senão entrariam na
-/// fila **antes** de todos os passes do Bevy da câmera (que só entram no fim do schedule).
+/// Executor of a stage. In the per-view stages (inside `Core3d`/`Core2d`), the recorded commands
+/// are captured and only go back to the queue at the following [`flush_stage`]: otherwise they
+/// would enter the queue **before** all of the camera's Bevy passes (which only enter at the end
+/// of the schedule).
 fn exec_stage<const S: usize>(world: &mut World) {
     if GpuStage::ALL[S].is_per_view() {
         let ((), mut cmds) = capture_commands(world, exec_stage_inner::<S>);
@@ -1394,8 +1398,8 @@ fn exec_stage<const S: usize>(world: &mut World) {
     }
 }
 
-/// Devolve à fila do frame, na posição deste sistema no schedule, os comandos que o
-/// [`exec_stage`] do mesmo estágio gravou.
+/// Returns to the frame queue, at this system's position in the schedule, the commands that the
+/// [`exec_stage`] of the same stage recorded.
 fn flush_stage<const S: usize>(
     pending: Option<ResMut<StageCommands<S>>>,
     mut out: Deferred<DeferredCommands>,
@@ -1405,16 +1409,16 @@ fn flush_stage<const S: usize>(
     }
 }
 
-/// Câmera em que o Prism não roda nada dos estágios por view: nem jobs (com ou sem `#[view]`),
-/// nem sistemas de render. Para câmeras auxiliares (apresentação, depuração, UI) que não devem
-/// repetir o trabalho de compute da câmera principal: um job `#[view]` de culling, por exemplo,
-/// rodaria de novo com o frustum dela.
+/// Camera on which Prism runs nothing from the per-view stages: neither jobs (with or without
+/// `#[view]`) nor render systems. For auxiliary cameras (presentation, debugging, UI) that must not
+/// repeat the main camera's compute work: a `#[view]` culling job, for example, would run again
+/// with that camera's frustum.
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub struct NoPrismViewJobs;
 
 type CameraSkip = (RenderEntity, Has<NoPrismViewJobs>);
 
-/// Copia o [`NoPrismViewJobs`] das câmeras para o render world.
+/// Copies the cameras' [`NoPrismViewJobs`] to the render world.
 fn extract_no_view_jobs(
     mut commands: Commands,
     cameras: Extract<Query<CameraSkip, With<Camera>>>,
@@ -1429,23 +1433,23 @@ fn extract_no_view_jobs(
     }
 }
 
-/// Quem roda numa execução de um estágio por view (prism-aov.37).
+/// What runs in one execution of a per-view stage (prism-aov.37).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ViewRun {
-    /// Os nós globais (sem `#[view]`) rodam nesta execução.
+    /// The global nodes (without `#[view]`) run in this execution.
     globals: bool,
-    /// Os nós `#[view]` e os sistemas de render do usuário rodam nesta execução (só nas
-    /// câmeras).
+    /// The `#[view]` nodes and the user render systems run in this execution (cameras
+    /// only).
     per_camera: bool,
 }
 
-/// Decide o que roda numa execução de um estágio por view. Os nós globais rodam **uma vez por
-/// frame**, qualquer que seja o número de câmeras e de views auxiliares: na primeira câmera ou,
-/// no `BeforePrepass`, na primeira view raiz (pode ser a view auxiliar de uma sombra pontual/spot,
-/// que roda antes das câmeras: assim o job alimenta também essas sombras no mesmo frame). Nos
-/// outros estágios uma view auxiliar não tem os passes da câmera (não há "depois do main pass"),
-/// então nada roda nela. Nós com `#[view]` e sistemas de render rodam por câmera, nunca nas
-/// views auxiliares.
+/// Decides what runs in one execution of a per-view stage. The global nodes run **once per
+/// frame**, whatever the number of cameras and auxiliary views: on the first camera or, in
+/// `BeforePrepass`, on the first root view (which may be the auxiliary view of a point/spot
+/// shadow, which runs before the cameras: this way the job also feeds those shadows in the same
+/// frame). In the other stages an auxiliary view does not have the camera passes (there is no
+/// "after the main pass"), so nothing runs on it. Nodes with `#[view]` and render systems run per
+/// camera, never in the auxiliary views.
 fn view_run(stage: GpuStage, auxiliary: bool, globals_done: bool) -> ViewRun {
     let globals_here = !auxiliary || stage == GpuStage::BeforePrepass;
     ViewRun {
@@ -1481,9 +1485,9 @@ fn exec_stage_inner<const S: usize>(world: &mut World) {
             },
         )
     };
-    // Views dos nós `#[view]` nesta execução (v0.3.2): numa câmera, ela; com
-    // `RunInShadowViews`, também as cascatas direcionais dela (só no `BeforePrepass`). Numa view
-    // auxiliar de sombra (pontual/spot), só os nós com `RunInShadowViews`, com a própria view.
+    // Views of the `#[view]` nodes in this execution (v0.3.2): on a camera, the camera itself;
+    // with `RunInShadowViews`, also its directional cascades (only in `BeforePrepass`). On an
+    // auxiliary shadow view (point/spot), only the nodes with `RunInShadowViews`, with that view.
     let views = if !run.per_camera {
         BatchViews {
             camera: None,
@@ -1513,7 +1517,7 @@ fn exec_stage_inner<const S: usize>(world: &mut World) {
                 if let Err(e) = world
                     .run_system_cached_with(record_batch, (S, a, b, views.clone(), run.globals))
                 {
-                    warn!("prism: executor do estágio {}: {e}", STAGE_LABELS[S]);
+                    warn!("prism: executor of stage {}: {e}", STAGE_LABELS[S]);
                 }
             }
             Segment::System(node, _)
@@ -1535,9 +1539,9 @@ fn exec_stage_inner<const S: usize>(world: &mut World) {
                 if timed {
                     let _ = world.run_system_cached_with(stamp, (S, node, true));
                 }
-                // `Skipped` (ex.: `ViewQuery` que não casa com a câmera) não é erro.
+                // `Skipped` (e.g. a `ViewQuery` that does not match the camera) is not an error.
                 if let Err(e) = world.run_system(id) {
-                    debug!("prism: sistema de render pulado: {e}");
+                    debug!("prism: render system skipped: {e}");
                 }
                 if timed {
                     let _ = world.run_system_cached_with(stamp, (S, node, false));
@@ -1547,7 +1551,7 @@ fn exec_stage_inner<const S: usize>(world: &mut World) {
     }
 }
 
-/// Timestamp no encoder antes/depois de um sistema de render do usuário.
+/// Timestamp in the encoder before/after a user render system.
 fn stamp(
     In((stage, node, begin)): In<(usize, usize, bool)>,
     mut ctx: RenderContext,
@@ -1566,21 +1570,21 @@ fn stamp(
     }
 }
 
-/// Views dos nós `#[view]` de uma execução (ver `exec_stage_inner`).
+/// Views of the `#[view]` nodes of an execution (see `exec_stage_inner`).
 #[derive(Clone)]
 struct BatchViews {
-    /// A câmera (todos os nós `#[view]`).
+    /// The camera (all `#[view]` nodes).
     camera: Option<Entity>,
-    /// Views de sombra (só os nós com `RunInShadowViews`).
+    /// Shadow views (only the nodes with `RunInShadowViews`).
     shadows: Arc<[Entity]>,
 }
 
-/// `(estágio, início, fim, views, nós globais rodam)`.
+/// `(stage, start, end, views, global nodes run)`.
 type BatchInput = (usize, usize, usize, BatchViews, bool);
 
-/// Grava os dispatches `a..b` do estágio num compute pass (ou um pass por dispatch, com os
-/// timings ligados). A combinação de paridades de cada dispatch é lida aqui, na hora de gravar,
-/// e as trocas (`.swap()`, auto-swap) são aplicadas na ordem de gravação.
+/// Records the stage's dispatches `a..b` in one compute pass (or one pass per dispatch, with
+/// timings on). Each dispatch's parity combination is read here, at record time, and the flips
+/// (`.swap()`, auto-swap) are applied in recording order.
 fn record_batch(
     In((stage, a, b, views, globals)): In<BatchInput>,
     mut ctx: RenderContext,
@@ -1596,7 +1600,7 @@ fn record_batch(
         let PreparedKind::Dispatch(d) = &node.kind else {
             continue;
         };
-        // Um hot reload pode ter devolvido o pipeline para a fila: pula este frame.
+        // A hot reload may have sent the pipeline back to the queue: skip this frame.
         let Some(pipeline) = cache.get_compute_pipeline(d.pipeline) else {
             continue;
         };
@@ -1638,7 +1642,7 @@ fn record_batch(
         let label = if group.len() == 1 {
             format!("{}/{}", STAGE_LABELS[stage], group[0].0.name)
         } else {
-            format!("{}/lote{}", STAGE_LABELS[stage], group[0].0.batch)
+            format!("{}/batch{}", STAGE_LABELS[stage], group[0].0.batch)
         };
         let span = match timer.as_deref_mut() {
             Some(t) if per_node => t
@@ -1661,7 +1665,7 @@ fn record_batch(
                 s.render_flip();
             }
             pass.push_debug_group(&node.name);
-            // Atribuição de erros de dispatch pelos workgroups (§4.6).
+            // Dispatch error attribution by workgroups (§4.6).
             if let (Some(r), DispatchSize::Direct(w)) = (&recent, &d.size) {
                 r.record(&node.name, w.to_array());
             }
@@ -1684,7 +1688,7 @@ fn record_batch(
             if vg.is_empty() {
                 dispatch(&mut pass);
             }
-            // Uma vez por view (a câmera e, com `RunInShadowViews`, as sombras).
+            // Once per view (the camera and, with `RunInShadowViews`, the shadows).
             for (bg, off) in vg {
                 match off {
                     Some(o) => pass.set_bind_group(1, *bg, &[*o]),
@@ -1723,10 +1727,10 @@ mod tests {
     fn globals_run_once_per_frame_never_after_main_pass_in_auxiliary_views() {
         use GpuStage::*;
         for stage in [BeforePrepass, AfterPrepass, AfterMainPass, PostProcess] {
-            // Já rodou neste frame: nunca de novo.
+            // Already ran this frame: never again.
             assert!(!view_run(stage, false, true).globals);
             assert!(!view_run(stage, true, true).globals);
-            // Câmera: roda os globais (se ainda não rodaram) e os sistemas.
+            // Camera: runs the globals (if they have not run yet) and the systems.
             assert_eq!(
                 view_run(stage, false, false),
                 ViewRun {
@@ -1734,7 +1738,7 @@ mod tests {
                     per_camera: true
                 }
             );
-            // View auxiliar: só o `BeforePrepass` roda os globais; `#[view]` e sistemas nunca.
+            // Auxiliary view: only `BeforePrepass` runs the globals; `#[view]` and systems never.
             let aux = view_run(stage, true, false);
             assert_eq!(aux.globals, stage == BeforePrepass, "{stage:?}");
             assert!(!aux.per_camera);
@@ -1749,7 +1753,7 @@ mod tests {
 
     #[test]
     fn asset_id_key() {
-        // `KernelResource` é hashable (usado nas chaves de cache).
+        // `KernelResource` is hashable (used in cache keys).
         let mut s = HashSet::new();
         s.insert(KernelResource::Image(AssetId::<Image>::default()));
         assert_eq!(s.len(), 1);

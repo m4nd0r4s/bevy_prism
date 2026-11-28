@@ -1,12 +1,12 @@
-//! Ganchos de robustez do compute (Fase 2, leva 1 — ver `prism_gpu::recovery` e
+//! Compute robustness hooks (Phase 2, wave 1 — see `prism_gpu::recovery` and
 //! `prism_gpu::capabilities`):
 //!
-//! - [`RerunOnRecovery`]: um job `RunOnce` já executado (que virou `Paused`) roda de novo depois de
-//!   um recover do device (`GpuStateLost`), porque os buffers só-GPU que ele preencheu voltam
-//!   zerados.
-//! - `ComputeDisabled` (política `ComputeFallback::Disable`): pausa todos os jobs.
-//! - [`init_kernel_render_resources`]: inicializa os recursos de render de um kernel registrado
-//!   **depois** do `RenderStartup` (usado pelo `prism_test`, que registra kernels sob demanda).
+//! - [`RerunOnRecovery`]: an already-executed `RunOnce` job (which became `Paused`) runs again
+//!   after a device recover (`GpuStateLost`), because the GPU-only buffers it filled come back
+//!   zeroed.
+//! - `ComputeDisabled` (policy `ComputeFallback::Disable`): pauses all jobs.
+//! - [`init_kernel_render_resources`]: initializes the render resources of a kernel registered
+//!   **after** `RenderStartup` (used by `prism_test`, which registers kernels on demand).
 
 use bevy::prelude::*;
 use prism_bevy_compat::schedule::RenderApp;
@@ -18,12 +18,13 @@ use crate::kernel::Kernel;
 use crate::plugin::PrismComputeSystems;
 use crate::render::KernelPipelines;
 
-/// Marca um job `RunOnce` para rodar de novo depois de um recover do device (`docs/proposal.md`
+/// Marks a `RunOnce` job to run again after a device recover (`docs/proposal.md`
 /// §6.4: `rerun_on_recovery`).
 ///
-/// Quando chega um `GpuStateLost`, todo job com este componente que já rodou (está `Paused` sem
-/// `RunOnce`) é re-armado: `Paused` sai e `RunOnce` entra. Use em jobs que inicializam buffers
-/// só-GPU (`keep_cpu_copy = false`), que o recover devolve zerados.
+/// When a `GpuStateLost` arrives, every job with this component that has already run (it is
+/// `Paused` without `RunOnce`) is re-armed: `Paused` is removed and `RunOnce` is inserted. Use it
+/// on jobs that initialize GPU-only buffers (`keep_cpu_copy = false`), which the recover returns
+/// zeroed.
 ///
 /// ```no_run
 /// # use bevy::prelude::*;
@@ -39,10 +40,10 @@ use crate::render::KernelPipelines;
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub struct RerunOnRecovery;
 
-/// Jobs `RerunOnRecovery` que já rodaram (`RunOnce` consumido → `Paused`).
+/// `RerunOnRecovery` jobs that have already run (`RunOnce` consumed → `Paused`).
 type RanRerunnable = (With<RerunOnRecovery>, With<Paused>, Without<RunOnce>);
 
-/// Re-arma os jobs `RerunOnRecovery` já executados.
+/// Re-arms the already-executed `RerunOnRecovery` jobs.
 fn rerun_after_recovery(
     mut lost: MessageReader<GpuStateLost>,
     jobs: Query<Entity, RanRerunnable>,
@@ -56,11 +57,11 @@ fn rerun_after_recovery(
     }
 }
 
-/// Marca os jobs pausados pela política de fallback (para não despausar os do usuário).
+/// Marks jobs paused by the fallback policy (so the user's own paused jobs are not unpaused).
 #[derive(Component)]
 struct PausedByFallback;
 
-/// `ComputeDisabled` presente → pausa todos os jobs; ausente → despausa os que pausou.
+/// `ComputeDisabled` present → pauses all jobs; absent → unpauses the ones it paused.
 fn apply_compute_disabled(
     disabled: Option<Res<ComputeDisabled>>,
     active: Query<Entity, (With<JobStatus>, Without<Paused>)>,
@@ -73,7 +74,7 @@ fn apply_compute_disabled(
                 commands.entity(e).insert((
                     Paused,
                     PausedByFallback,
-                    JobStatus::Error(format!("compute desligado: {}", d.reason)),
+                    JobStatus::Error(format!("compute disabled: {}", d.reason)),
                 ));
             }
         }
@@ -88,16 +89,16 @@ fn apply_compute_disabled(
     }
 }
 
-/// Job em **quarentena** (`docs/phase-4-design.md` §4.6): um erro de validação da GPU foi
-/// atribuído ao pipeline dele (`prism_kernel_<nome>`) com a [`GpuErrorQuarantine`] ligada. O job
-/// fica `Paused` com `JobStatus::Error("quarentena: ..")` até alguém tirar este componente e o
-/// `Paused` (o inspector faz isso no "Resume").
+/// Job in **quarantine** (`docs/phase-4-design.md` §4.6): a GPU validation error was attributed
+/// to its pipeline (`prism_kernel_<name>`) with [`GpuErrorQuarantine`] enabled. The job stays
+/// `Paused` with `JobStatus::Error("quarantine: ..")` until someone removes this component and the
+/// `Paused` (the inspector does that on "Resume").
 ///
 /// [`GpuErrorQuarantine`]: prism_gpu::GpuErrorQuarantine
 #[derive(Component, Clone, Debug, PartialEq, Eq)]
 pub struct Quarantined(pub String);
 
-/// Põe em quarentena os jobs dos erros novos do [`GpuErrorLog`] marcados como `quarantined`.
+/// Quarantines the jobs of new [`GpuErrorLog`] errors marked as `quarantined`.
 fn quarantine_jobs(
     log: Option<Res<GpuErrorLog>>,
     jobs: Query<(Entity, &GpuAccesses, Option<&crate::graph::JobSchedule>), Without<Quarantined>>,
@@ -114,7 +115,7 @@ fn quarantine_jobs(
         let Some(owner) = rec.owner.as_deref().filter(|_| rec.quarantined) else {
             continue;
         };
-        // `prism_kernel_<tipo>`: todos os jobs do kernel; `prism_job_<nome>`: o job do nó.
+        // `prism_kernel_<type>`: all jobs of the kernel; `prism_job_<name>`: the node's job.
         let (kind, job) = match (
             owner.strip_prefix("prism_kernel_"),
             owner.strip_prefix("prism_job_"),
@@ -128,8 +129,8 @@ fn quarantine_jobs(
                 || job.is_some_and(|j| schedule.is_some_and(|s| s.name == j));
             if hit {
                 let name = owner;
-                let why = format!("quarentena: {:?} na GPU: {}", rec.ty, rec.description);
-                warn!("prism: job {e} (`{name}`) em quarentena");
+                let why = format!("quarantine: {:?} on the GPU: {}", rec.ty, rec.description);
+                warn!("prism: job {e} (`{name}`) quarantined");
                 commands.entity(e).insert((
                     Paused,
                     Quarantined(why.clone()),
@@ -140,9 +141,9 @@ fn quarantine_jobs(
     }
 }
 
-/// Inicializa no render world os recursos do kernel `K` que normalmente nascem no
-/// `RenderStartup` (pipelines e cache de bind groups). Necessário só quando `add_kernel::<K>()`
-/// é chamado depois de o app ter começado a rodar (o `RenderStartup` já passou); idempotente.
+/// Initializes in the render world the resources of kernel `K` that are normally created in
+/// `RenderStartup` (pipelines and bind group cache). Only needed when `add_kernel::<K>()` is
+/// called after the app has started running (`RenderStartup` has already passed); idempotent.
 #[doc(hidden)]
 pub fn init_kernel_render_resources<K: Kernel>(app: &mut App) {
     if let Some(render_app) = app.get_sub_app_mut(RenderApp) {

@@ -1,4 +1,4 @@
-// Kernel de teste da bevy_prism::noise (tests/lib_noise.rs): 24 saídas por entrada.
+// Test kernel for bevy_prism::noise (tests/lib_noise.rs): 24 outputs per input.
 import prism_generated::lib_noise::{input, out};
 import bevy_prism::noise::{
     value2, value3, perlin2, perlin3, simplex2, simplex3, worley2, worley3, fbm2, fbm3, ridged2,

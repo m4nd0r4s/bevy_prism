@@ -1,4 +1,4 @@
-// Opt-out da decisão D4: bindings declarados à mão, com o tipo errado (stride 8 ≠ 4 do Rust).
+// Opt-out of decision D4: hand-declared bindings with the wrong type (stride 8 ≠ Rust's 4).
 @group(0) @binding(0) var<storage, read> data: array<vec2<f32>>;
 @group(0) @binding(1) var<storage, read_write> out: array<u32>;
 

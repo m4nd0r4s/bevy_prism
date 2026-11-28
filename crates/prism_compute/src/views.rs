@@ -1,29 +1,29 @@
-//! Slots de view por frame e jobs `#[view]` nas views de sombra (v0.3.2, prism-aov.26 e
+//! Per-frame view slots and `#[view]` jobs in shadow views (v0.3.2, prism-aov.26 and
 //! prism-aov.41).
 //!
-//! Todo frame o Prism numera as views em que um job `#[view]` pode rodar:
+//! Every frame Prism numbers the views a `#[view]` job can run in:
 //!
-//! 1. as **câmeras** (sem [`NoPrismViewJobs`]), em ordem de
-//!    `Camera::order` e depois de entidade: slots `0..câmeras`;
-//! 2. as **cascatas de sombra direcional** de cada câmera, na mesma ordem de câmeras e na ordem
-//!    das cascatas (`ViewLightEntities` do Bevy);
-//! 3. as **faces de sombra das luzes pontuais e spot** (views auxiliares raiz), em ordem de luz
-//!    e de face.
+//! 1. the **cameras** (without [`NoPrismViewJobs`]), in `Camera::order` order and then by
+//!    entity: slots `0..cameras`;
+//! 2. each camera's **directional shadow cascades**, in the same camera order and in cascade
+//!    order (Bevy's `ViewLightEntities`);
+//! 3. the **shadow faces of point and spot lights** (root auxiliary views), in light order and
+//!    face order.
 //!
-//! O shader recebe o slot por `#[view(info)]` (`PrismViewInfo`) e pode escrever resultados por
-//! view (um buffer de culling por câmera, por exemplo). O desenho instanciado por view
-//! (`GpuInstances::per_view`, `prism_instances`) lê a contagem do mesmo slot.
+//! The shader receives the slot through `#[view(info)]` (`PrismViewInfo`) and can write per-view
+//! results (a culling buffer per camera, for example). Per-view instanced drawing
+//! (`GpuInstances::per_view`, `prism_instances`) reads the count from the same slot.
 //!
-//! Por padrão um job `#[view]` só roda nas câmeras. [`RunInShadowViews`] no job o faz rodar
-//! também em cada view de sombra (as cascatas da câmera dentro da execução do `BeforePrepass`
-//! dela; as faces pontuais/spot na execução da view auxiliar), antes dos shadow passes: o
-//! culling por face de sombra.
+//! By default a `#[view]` job only runs in cameras. [`RunInShadowViews`] on the job makes it also
+//! run in each shadow view (the camera's cascades within that camera's `BeforePrepass` execution;
+//! the point/spot faces in the auxiliary view's execution), before the shadow passes:
+//! culling per shadow face.
 //!
 //! ```wesl
 //! import prism_generated::cull::{info, view, counts};
-//! // info.slot: o slot desta view; info.kind: 0 câmera, 1 cascata direcional, 2 face pontual,
-//! // 3 spot; info.camera_slot: a câmera dona (0xffffffff sem câmera);
-//! // info.camera_position: a posição da câmera dona (LOD também nas sombras).
+//! // info.slot: this view's slot; info.kind: 0 camera, 1 directional cascade, 2 point face,
+//! // 3 spot; info.camera_slot: the owner camera (0xffffffff without a camera);
+//! // info.camera_position: the owner camera's position (LOD in shadows too).
 //! ```
 
 use bevy::platform::collections::HashMap;
@@ -36,42 +36,42 @@ use prism_bevy_compat::render::{
 
 use crate::NoPrismViewJobs;
 
-/// Tamanho do uniform `PrismViewInfo` (bytes).
+/// Size of the `PrismViewInfo` uniform (bytes).
 pub const VIEW_INFO_SIZE: u64 = 32;
 
-/// Declaração WGSL do uniform de `#[view(info)]` (posta no módulo gerado do kernel).
-pub const VIEW_INFO_WGSL: &str = "// Slot da view no frame (prism_compute::PrismViewSlots).
+/// WGSL declaration of the `#[view(info)]` uniform (placed in the kernel's generated module).
+pub const VIEW_INFO_WGSL: &str = "// The view's slot in the frame (prism_compute::PrismViewSlots).
 struct PrismViewInfo {
     slot: u32,
-    // 0 câmera, 1 cascata direcional, 2 face de luz pontual, 3 spot.
+    // 0 camera, 1 directional cascade, 2 point light face, 3 spot.
     kind: u32,
-    // Slot da câmera dona (= slot numa câmera; 0xffffffff numa sombra pontual/spot).
+    // Slot of the owner camera (= slot on a camera; 0xffffffff on a point/spot shadow).
     camera_slot: u32,
-    // Número de slots neste frame.
+    // Number of slots this frame.
     view_count: u32,
-    // Posição da câmera dona (pontual/spot: a da primeira câmera); w = 1.
+    // Position of the owner camera (point/spot: the first camera's); w = 1.
     camera_position: vec4<f32>,
 };
 ";
 
-/// `PrismViewInfo.camera_slot` sem câmera dona.
+/// `PrismViewInfo.camera_slot` with no owner camera.
 pub const NO_CAMERA_SLOT: u32 = u32::MAX;
 
-/// Tipo de uma view com slot.
+/// Kind of a slotted view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ViewKind {
-    /// Câmera.
+    /// Camera.
     Camera,
-    /// Cascata da sombra de uma luz direcional (dentro da execução da câmera dona).
+    /// Shadow cascade of a directional light (within the owner camera's execution).
     DirectionalCascade,
-    /// Face da sombra de uma luz pontual (view auxiliar raiz).
+    /// Shadow face of a point light (root auxiliary view).
     PointFace,
-    /// Sombra de uma luz spot (view auxiliar raiz).
+    /// Shadow of a spot light (root auxiliary view).
     Spot,
 }
 
 impl ViewKind {
-    /// Valor de `PrismViewInfo.kind`.
+    /// Value of `PrismViewInfo.kind`.
     pub fn code(self) -> u32 {
         match self {
             Self::Camera => 0,
@@ -81,68 +81,68 @@ impl ViewKind {
         }
     }
 
-    /// View de sombra?
+    /// Is it a shadow view?
     pub fn is_shadow(self) -> bool {
         self != Self::Camera
     }
 }
 
-/// Uma view com slot.
+/// A slotted view.
 #[derive(Clone, Copy, Debug)]
 pub struct ViewSlot {
-    /// A entidade da view no render world.
+    /// The view entity in the render world.
     pub entity: Entity,
-    /// Tipo.
+    /// Kind.
     pub kind: ViewKind,
-    /// Slot da câmera dona (a própria numa câmera; `None` nas sombras pontuais/spot).
+    /// Slot of the owner camera (its own on a camera; `None` on point/spot shadows).
     pub camera_slot: Option<u32>,
-    /// Posição da câmera dona (sombras pontuais/spot: a da primeira câmera).
+    /// Position of the owner camera (point/spot shadows: the first camera's).
     pub camera_position: Vec3,
 }
 
-/// Os slots de view do frame (render world). Ver o [módulo](self).
+/// The frame's view slots (render world). See the [module](self).
 #[derive(Resource, Default)]
 pub struct PrismViewSlots {
     slots: Vec<ViewSlot>,
     by_entity: HashMap<Entity, u32>,
-    /// Cascatas de cada câmera com slot (na ordem de slot).
+    /// Cascades of each slotted camera (in slot order).
     cascades: HashMap<Entity, Vec<Entity>>,
     buffer: Option<Buffer>,
     stride: u64,
 }
 
 impl PrismViewSlots {
-    /// O slot da view `entity` neste frame.
+    /// The slot of view `entity` this frame.
     pub fn slot(&self, entity: Entity) -> Option<u32> {
         self.by_entity.get(&entity).copied()
     }
 
-    /// A view do slot `slot`.
+    /// The view in slot `slot`.
     pub fn get(&self, slot: u32) -> Option<&ViewSlot> {
         self.slots.get(slot as usize)
     }
 
-    /// Número de slots.
+    /// Number of slots.
     pub fn len(&self) -> usize {
         self.slots.len()
     }
 
-    /// Sem views?
+    /// No views?
     pub fn is_empty(&self) -> bool {
         self.slots.is_empty()
     }
 
-    /// As views, em ordem de slot.
+    /// The views, in slot order.
     pub fn iter(&self) -> impl Iterator<Item = &ViewSlot> {
         self.slots.iter()
     }
 
-    /// As cascatas de sombra (com slot) da câmera `camera`.
+    /// The (slotted) shadow cascades of camera `camera`.
     pub fn cascades_of(&self, camera: Entity) -> &[Entity] {
         self.cascades.get(&camera).map_or(&[], Vec::as_slice)
     }
 
-    /// O `PrismViewInfo` do slot `slot` (para o bind group de `#[view(info)]`).
+    /// The `PrismViewInfo` of slot `slot` (for the `#[view(info)]` bind group).
     pub(crate) fn info_binding(&self, slot: u32) -> Option<(BindingResource<'_>, Buffer)> {
         let buffer = self.buffer.as_ref()?;
         if slot as usize >= self.slots.len() {
@@ -157,10 +157,10 @@ impl PrismViewSlots {
     }
 }
 
-/// Marca um job `#[view]` para rodar **também** nas views de sombra (cascatas direcionais das
-/// câmeras e faces de luzes pontuais/spot), antes dos shadow passes, com a view da sombra no
-/// `#[view]`. Sem ela, um job `#[view]` só roda nas câmeras. Só vale no `BeforePrepass` (o único
-/// estágio antes das sombras). O slot de cada view vem de `#[view(info)]`.
+/// Marks a `#[view]` job to run **also** in the shadow views (the cameras' directional cascades
+/// and point/spot light faces), before the shadow passes, with the shadow view in the `#[view]`.
+/// Without it, a `#[view]` job only runs in cameras. Only applies in `BeforePrepass` (the only
+/// stage before shadows). Each view's slot comes from `#[view(info)]`.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RunInShadowViews;
 
@@ -171,8 +171,8 @@ type CameraItem<'a> = (
     Option<&'a ViewLightEntities>,
 );
 
-/// Numera as views do frame (depois de o Bevy criar as views de sombra) e escreve o buffer de
-/// `PrismViewInfo`.
+/// Numbers the frame's views (after Bevy creates the shadow views) and writes the
+/// `PrismViewInfo` buffer.
 pub(crate) fn prepare_view_slots(
     mut slots: ResMut<PrismViewSlots>,
     device: Res<RenderDevice>,

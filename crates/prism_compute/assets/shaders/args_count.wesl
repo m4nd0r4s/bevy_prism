@@ -1,4 +1,4 @@
-// Conta os valores pares de `input` em args[0] (workgroups do dispatch indireto).
+// Counts the even values of `input` into args[0] (workgroups of the indirect dispatch).
 import prism_generated::args_count::{input, args};
 
 @compute @workgroup_size(64)

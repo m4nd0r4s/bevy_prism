@@ -1,4 +1,4 @@
-// Ordem dentro do estágio: escreve o tick do frame em `a`.
+// Order within the stage: writes the frame tick into `a`.
 import prism_generated::produce::{a, tick};
 
 @compute @workgroup_size(64)

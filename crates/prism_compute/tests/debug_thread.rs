@@ -1,13 +1,14 @@
-//! Debug nos kernels (prism-sjr.9, prism-sjr.11; `docs/phase-4-design.md` §4.1, §4.4). Roda com
-//! e sem a feature `debug`:
+//! Kernel debugging (prism-sjr.9, prism-sjr.11; `docs/phase-4-design.md` §4.1, §4.4). Runs with
+//! and without the `debug` feature:
 //!
 //!   cargo test -p prism_compute --test debug_thread
 //!   cargo test -p prism_compute --features debug --test debug_thread
 //!
-//! - `debug_watch_kernel`: um `ComputeJob` (reflection) escolhido no inspetor de thread grava os
-//!   `debug::watch_*` da thread e o inspetor lê os elementos `input[i]`/`output[i]`.
-//! - `kernel_debug_group_only_with_feature`: sem a feature (ou sem seleção), o pipeline do kernel
-//!   não tem `@group(3)` nem os defs `PRISM_DEBUG`; com a feature e o job escolhido, tem.
+//! - `debug_watch_kernel`: a `ComputeJob` (reflection) selected in the thread inspector records the
+//!   thread's `debug::watch_*` and the inspector reads the elements `input[i]`/`output[i]`.
+//! - `kernel_debug_group_only_with_feature`: without the feature (or without a selection), the
+//!   kernel pipeline has neither `@group(3)` nor the `PRISM_DEBUG` defs; with the feature and the
+//!   job selected, it has both.
 
 use bevy::prelude::*;
 use bevy::render::RenderApp;
@@ -16,11 +17,11 @@ use prism_compute::prelude::*;
 use prism_debug::{DebugReports, DebugSelection, DebugWatch, ThreadBinding, WatchValue};
 use prism_test::{GpuTestContext, prism_test};
 
-/// `(algum pipeline prism_kernel_main tem @group(3), algum tem o def PRISM_DEBUG)`.
+/// `(some prism_kernel_main pipeline has @group(3), some has the PRISM_DEBUG def)`.
 fn kernel_debug(gpu: &mut GpuTestContext) -> (bool, bool) {
     let render = gpu.app().get_sub_app(RenderApp).unwrap().world();
     let (pipes, _) = prism_bevy_compat::pipelines::details(render, "prism_kernel_main");
-    assert!(!pipes.is_empty(), "pipeline do kernel");
+    assert!(!pipes.is_empty(), "kernel pipeline");
     let group3 = pipes.iter().any(|p| p.layout.len() > 3);
     let def = pipes.iter().any(|p| {
         p.stages.iter().any(|s| {
@@ -44,7 +45,7 @@ fn spawn_job(gpu: &mut GpuTestContext) -> (Entity, Vec<f32>) {
         Dispatch::per_element(&a),
         DebugWatch::labels(["v", "i"]).log(),
     ));
-    gpu.update_until("o ComputeJob", 600, |w| {
+    gpu.update_until("the ComputeJob", 600, |w| {
         w.entity(job)
             .get::<JobStatus>()
             .is_some_and(|s| s.is_ready())
@@ -59,7 +60,7 @@ fn kernel_debug_group_only_with_feature(gpu: &mut GpuTestContext) {
     assert_eq!(
         kernel_debug(gpu),
         (false, false),
-        "sem seleção: sem grupo de debug"
+        "no selection: no debug group"
     );
     gpu.world_mut().insert_resource(DebugSelection::Thread {
         job,
@@ -77,14 +78,14 @@ fn kernel_debug_group_only_with_feature(gpu: &mut GpuTestContext) {
 #[prism_test]
 fn debug_watch_kernel(gpu: &mut GpuTestContext) {
     if !prism_debug::ENABLED {
-        println!("SKIP debug_watch_kernel: sem a feature `debug`");
+        println!("SKIP debug_watch_kernel: without the `debug` feature");
         return;
     }
     let (job, input) = spawn_job(gpu);
     let gid = UVec3::new(37, 0, 0);
     gpu.world_mut()
         .insert_resource(DebugSelection::Thread { job, gid });
-    gpu.update_until("o relatório da thread", 120, |w| {
+    gpu.update_until("the thread report", 120, |w| {
         let r = w.resource::<DebugReports>();
         r.thread.as_ref().is_some_and(|t| t.watch.len() == 2)
             && r.thread_bindings.len() == 2

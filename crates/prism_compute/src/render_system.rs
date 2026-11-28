@@ -1,10 +1,10 @@
-//! Nível 4 (proposta §7.6): sistemas de render normais do Bevy integrados ao grafo da GPU.
+//! Level 4 (proposal §7.6): regular Bevy render systems integrated into the GPU graph.
 //!
-//! O usuário escreve um sistema com `RenderContext` (e, nos estágios por câmera, `ViewQuery`),
-//! declara o que ele acessa na GPU e o registra com
-//! [`PrismRenderSystemAppExt::add_prism_render_system`]. O Prism o põe no grafo como um nó e o
-//! **executa na posição topológica**, de dentro do executor do estágio, entre os dispatches dos
-//! jobs: a ordem dos comandos na GPU sai do grafo, não do scheduler do Bevy.
+//! The user writes a system with `RenderContext` (and, in per-camera stages, `ViewQuery`),
+//! declares what it accesses on the GPU and registers it with
+//! [`PrismRenderSystemAppExt::add_prism_render_system`]. Prism puts it in the graph as a node and
+//! **runs it at its topological position**, from inside the stage executor, between the job
+//! dispatches: the order of the GPU commands comes from the graph, not from Bevy's scheduler.
 
 use std::any::type_name;
 
@@ -19,111 +19,111 @@ use prism_graph::{Access, GpuOrder, GpuResource, GpuStage, Scope};
 
 use crate::job::JobSeq;
 
-/// Descrição de um sistema de render do Prism (acessos, estágio, ordem). Pode ser alterada em
-/// tempo de execução pelo [`RenderSystemRegistry`] (ex.: trocar os buffers acessados).
+/// Description of a Prism render system (accesses, stage, order). Can be changed at runtime
+/// through the [`RenderSystemRegistry`] (e.g. swapping the accessed buffers).
 #[derive(Clone, Debug)]
 pub struct RenderSystemDesc {
-    /// Nome (diagnósticos, DOT, timings, debug groups); também aceito por `GpuOrder`.
+    /// Name (diagnostics, DOT, timings, debug groups); also accepted by `GpuOrder`.
     pub name: String,
-    /// Estágio explícito; `None` = inferido pelo grafo (escopo `Global` → `FrameStart`/`FrameEnd`).
+    /// Explicit stage; `None` = inferred by the graph (`Global` scope → `FrameStart`/`FrameEnd`).
     pub stage: Option<GpuStage>,
-    /// Escopo para a inferência (padrão `Global`; um estágio por câmera explícito roda o sistema
-    /// uma vez por câmera de qualquer forma).
+    /// Scope for the inference (default `Global`; an explicit per-camera stage runs the system
+    /// once per camera regardless).
     pub scope: Scope,
-    /// Recursos acessados.
+    /// Accessed resources.
     pub accesses: Vec<(GpuResource, Access)>,
-    /// Ordem explícita (como o `JobOrder`).
+    /// Explicit order (like `JobOrder`).
     pub order: i32,
-    /// Restrições por rótulo.
+    /// Label constraints.
     pub gpu_order: GpuOrder,
-    /// Rótulos extras.
+    /// Extra labels.
     pub labels: Vec<String>,
-    /// Ordem de registro (desempate).
+    /// Registration order (tie-breaker).
     pub seq: u64,
-    /// `false` tira o sistema do grafo (não roda).
+    /// `false` removes the system from the graph (it does not run).
     pub enabled: bool,
-    /// Roda também nas views auxiliares de sombra (pontual/spot) do `BeforePrepass`, como um
-    /// job com `RunInShadowViews` (v0.3.2). Padrão: só nas câmeras.
+    /// Also runs in the auxiliary shadow views (point/spot) of `BeforePrepass`, like a job with
+    /// `RunInShadowViews` (v0.3.2). Default: cameras only.
     pub shadow_views: bool,
 }
 
-/// Um sistema de render com os acessos de GPU declarados (ver [`IntoPrismRenderSystem`]).
+/// A render system with its GPU accesses declared (see [`IntoPrismRenderSystem`]).
 pub struct PrismRenderSystem {
     system: BoxedSystem,
     desc: RenderSystemDesc,
 }
 
 impl PrismRenderSystem {
-    /// Declara leitura de um recurso (`&GpuBuffer<T>`, `&GpuTexture`, `&Handle<Image>`, ..).
+    /// Declares a read of a resource (`&GpuBuffer<T>`, `&GpuTexture`, `&Handle<Image>`, ..).
     pub fn gpu_reads(mut self, r: impl Into<GpuResource>) -> Self {
         self.desc.accesses.push((r.into(), Access::Read));
         self
     }
 
-    /// Declara escrita (sobrescrita) de um recurso.
+    /// Declares a write (overwrite) of a resource.
     pub fn gpu_writes(mut self, r: impl Into<GpuResource>) -> Self {
         self.desc.accesses.push((r.into(), Access::Write));
         self
     }
 
-    /// Declara leitura e escrita de um recurso.
+    /// Declares a read and write of a resource.
     pub fn gpu_read_writes(mut self, r: impl Into<GpuResource>) -> Self {
         self.desc.accesses.push((r.into(), Access::ReadWrite));
         self
     }
 
-    /// Estágio explícito.
+    /// Explicit stage.
     pub fn gpu_stage(mut self, stage: GpuStage) -> Self {
         self.desc.stage = Some(stage);
         self
     }
 
-    /// Escopo por câmera para a inferência de estágio.
+    /// Per-camera scope for stage inference.
     pub fn per_view(mut self) -> Self {
         self.desc.scope = Scope::PerView;
         self
     }
 
-    /// Nome/rótulo do nó (padrão: o nome da função).
+    /// Name/label of the node (default: the function name).
     pub fn gpu_label(mut self, name: impl Into<String>) -> Self {
         self.desc.name = name.into();
         self
     }
 
-    /// Roda depois dos nós com o rótulo `label`.
+    /// Runs after the nodes labeled `label`.
     pub fn gpu_after(mut self, label: impl Into<String>) -> Self {
         self.desc.gpu_order.after.push(label.into());
         self
     }
 
-    /// Roda antes dos nós com o rótulo `label`.
+    /// Runs before the nodes labeled `label`.
     pub fn gpu_before(mut self, label: impl Into<String>) -> Self {
         self.desc.gpu_order.before.push(label.into());
         self
     }
 
-    /// Ordem explícita (como o `JobOrder`).
+    /// Explicit order (like `JobOrder`).
     pub fn gpu_order(mut self, order: i32) -> Self {
         self.desc.order = order;
         self
     }
 
-    /// Roda também nas execuções do `BeforePrepass` das views auxiliares de sombra (luzes
-    /// pontuais/spot, que rodam antes das câmeras), além das câmeras (v0.3.2). Para sistemas que
-    /// preparam dados de desenho das sombras (ex.: a cópia das contagens do `prism_instances`).
+    /// Also runs in the `BeforePrepass` executions of the auxiliary shadow views (point/spot
+    /// lights, which run before the cameras), in addition to the cameras (v0.3.2). For systems
+    /// that prepare shadow draw data (e.g. the `prism_instances` count copy).
     pub fn in_shadow_views(mut self) -> Self {
         self.desc.shadow_views = true;
         self
     }
 
-    /// A descrição.
+    /// The description.
     pub fn desc(&self) -> &RenderSystemDesc {
         &self.desc
     }
 }
 
-/// Converte um sistema `fn(..)` (sem entrada nem saída) num [`PrismRenderSystem`]; os métodos
-/// declaram os acessos de GPU:
+/// Converts a `fn(..)` system (no input or output) into a [`PrismRenderSystem`]; the methods
+/// declare the GPU accesses:
 ///
 /// ```no_run
 /// use bevy::prelude::*;
@@ -145,34 +145,34 @@ impl PrismRenderSystem {
 /// }
 /// ```
 pub trait IntoPrismRenderSystem<M>: Sized {
-    /// A conversão.
+    /// The conversion.
     fn into_prism_render_system(self) -> PrismRenderSystem;
 
-    /// Ver [`PrismRenderSystem::gpu_reads`].
+    /// See [`PrismRenderSystem::gpu_reads`].
     fn gpu_reads(self, r: impl Into<GpuResource>) -> PrismRenderSystem {
         self.into_prism_render_system().gpu_reads(r)
     }
-    /// Ver [`PrismRenderSystem::gpu_writes`].
+    /// See [`PrismRenderSystem::gpu_writes`].
     fn gpu_writes(self, r: impl Into<GpuResource>) -> PrismRenderSystem {
         self.into_prism_render_system().gpu_writes(r)
     }
-    /// Ver [`PrismRenderSystem::gpu_read_writes`].
+    /// See [`PrismRenderSystem::gpu_read_writes`].
     fn gpu_read_writes(self, r: impl Into<GpuResource>) -> PrismRenderSystem {
         self.into_prism_render_system().gpu_read_writes(r)
     }
-    /// Ver [`PrismRenderSystem::gpu_stage`].
+    /// See [`PrismRenderSystem::gpu_stage`].
     fn gpu_stage(self, stage: GpuStage) -> PrismRenderSystem {
         self.into_prism_render_system().gpu_stage(stage)
     }
-    /// Ver [`PrismRenderSystem::gpu_label`].
+    /// See [`PrismRenderSystem::gpu_label`].
     fn gpu_label(self, name: impl Into<String>) -> PrismRenderSystem {
         self.into_prism_render_system().gpu_label(name)
     }
-    /// Ver [`PrismRenderSystem::gpu_after`].
+    /// See [`PrismRenderSystem::gpu_after`].
     fn gpu_after(self, label: impl Into<String>) -> PrismRenderSystem {
         self.into_prism_render_system().gpu_after(label)
     }
-    /// Ver [`PrismRenderSystem::gpu_before`].
+    /// See [`PrismRenderSystem::gpu_before`].
     fn gpu_before(self, label: impl Into<String>) -> PrismRenderSystem {
         self.into_prism_render_system().gpu_before(label)
     }
@@ -203,7 +203,7 @@ impl<M, S: IntoSystem<(), (), M>> IntoPrismRenderSystem<M> for S {
     }
 }
 
-/// Marcador de [`IntoPrismRenderSystem`] para o próprio [`PrismRenderSystem`].
+/// [`IntoPrismRenderSystem`] marker for [`PrismRenderSystem`] itself.
 #[doc(hidden)]
 pub struct PrismRenderSystemMarker;
 
@@ -213,36 +213,36 @@ impl IntoPrismRenderSystem<PrismRenderSystemMarker> for PrismRenderSystem {
     }
 }
 
-/// Registro (main world) dos sistemas de render do Prism, na ordem de registro.
+/// Registry (main world) of the Prism render systems, in registration order.
 #[derive(Resource, Default)]
 pub struct RenderSystemRegistry {
     pub(crate) systems: Vec<RenderSystemDesc>,
 }
 
 impl RenderSystemRegistry {
-    /// Os sistemas registrados.
+    /// The registered systems.
     pub fn iter(&self) -> impl Iterator<Item = &RenderSystemDesc> {
         self.systems.iter()
     }
 
-    /// O sistema com o nome `name`, para alterar acessos/estágio/ordem em tempo de execução.
+    /// The system named `name`, to change accesses/stage/order at runtime.
     pub fn get_mut(&mut self, name: &str) -> Option<&mut RenderSystemDesc> {
         self.systems.iter_mut().find(|s| s.name == name)
     }
 }
 
-/// Ids (render world) dos sistemas registrados, na mesma ordem do [`RenderSystemRegistry`].
+/// Ids (render world) of the registered systems, in the same order as [`RenderSystemRegistry`].
 #[derive(Resource, Default)]
 pub(crate) struct RenderSystemIds(pub Vec<SystemId>);
 
-/// Registro de sistemas de render no grafo da GPU.
+/// Registration of render systems in the GPU graph.
 pub trait PrismRenderSystemAppExt {
-    /// Registra um sistema de render (com `RenderContext`, `PrismResources`, `ViewQuery`, ..)
-    /// como um nó do grafo da GPU. O Prism o executa no estágio (explícito ou inferido) e na
-    /// posição topológica dada pelos acessos declarados; num estágio por câmera, roda uma vez
-    /// por câmera (com o `CurrentView`/`ViewQuery` daquela câmera).
+    /// Registers a render system (with `RenderContext`, `PrismResources`, `ViewQuery`, ..) as a
+    /// node of the GPU graph. Prism runs it in the stage (explicit or inferred) and at the
+    /// topological position given by the declared accesses; in a per-camera stage, it runs once
+    /// per camera (with that camera's `CurrentView`/`ViewQuery`).
     ///
-    /// Adiciona o `PrismComputePlugin` se faltar.
+    /// Adds the `PrismComputePlugin` if missing.
     fn add_prism_render_system<M>(&mut self, system: impl IntoPrismRenderSystem<M>) -> &mut Self;
 }
 
@@ -254,7 +254,7 @@ impl PrismRenderSystemAppExt for App {
         let PrismRenderSystem { system, desc } = system.into_prism_render_system();
         let Some(render_app) = self.get_sub_app_mut(RenderApp) else {
             warn!(
-                "add_prism_render_system(`{}`): sem RenderApp; o sistema não vai rodar",
+                "add_prism_render_system(`{}`): no RenderApp; the system will not run",
                 desc.name
             );
             return self;
@@ -273,7 +273,7 @@ impl PrismRenderSystemAppExt for App {
     }
 }
 
-/// `SystemParam` do render world que resolve os recursos do Prism para os objetos do wgpu.
+/// Render-world `SystemParam` that resolves Prism resources to wgpu objects.
 #[derive(SystemParam)]
 pub struct PrismResources<'w> {
     buffers: Res<'w, RenderAssets<GpuShaderBuffer>>,
@@ -281,27 +281,27 @@ pub struct PrismResources<'w> {
 }
 
 impl PrismResources<'_> {
-    /// O `wgpu::Buffer` atual do `GpuBuffer<T>` (`None` enquanto não foi enviado à GPU).
+    /// The current `wgpu::Buffer` of the `GpuBuffer<T>` (`None` until uploaded to the GPU).
     pub fn buffer<T: GpuType>(&self, b: &GpuBuffer<T>) -> Option<&Buffer> {
         self.buffer_by_id(b.id())
     }
 
-    /// O buffer pelo id do asset.
+    /// The buffer by asset id.
     pub fn buffer_by_id(&self, id: AssetId<ShaderBuffer>) -> Option<&Buffer> {
         self.buffers.get(id).map(|b| &b.buffer)
     }
 
-    /// A `GpuImage` (textura, view, sampler, tamanho) de uma `GpuTexture`/`Handle<Image>`.
+    /// The `GpuImage` (texture, view, sampler, size) of a `GpuTexture`/`Handle<Image>`.
     pub fn image(&self, t: impl Into<AssetId<Image>>) -> Option<&GpuImage> {
         self.images.get(t.into())
     }
 
-    /// A `TextureView` padrão da textura.
+    /// The texture's default `TextureView`.
     pub fn texture_view(&self, t: &GpuTexture) -> Option<&TextureView> {
         self.image(t.0.id()).map(|i| &i.texture_view)
     }
 
-    /// A `Texture` do wgpu.
+    /// The wgpu `Texture`.
     pub fn texture(&self, t: &GpuTexture) -> Option<&Texture> {
         self.image(t.0.id()).map(|i| &i.texture)
     }

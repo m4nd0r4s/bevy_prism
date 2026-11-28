@@ -1,6 +1,6 @@
-//! Main world: monta o [`PrismGraph`] do frame a partir dos jobs válidos, dos consumidores
-//! ([`GpuConsumer`]) e dos sistemas `add_prism_render_system`, e grava o plano de cada nó
-//! (estágio, posição, lote) para a extração.
+//! Main world: builds the frame's [`PrismGraph`] from the valid jobs, the consumers
+//! ([`GpuConsumer`]) and the `add_prism_render_system` systems, and records each node's plan
+//! (stage, position, batch) for extraction.
 
 use bevy::platform::collections::HashSet;
 use bevy::prelude::*;
@@ -14,29 +14,29 @@ use crate::job::{JobOrder, JobSeq, Paused};
 use crate::plugin::JobPlan;
 use crate::render_system::RenderSystemRegistry;
 
-/// Plano de um job no grafo do frame (estágio, posição global, lote) e o nome exibido (o mesmo
-/// do [`PrismTimings`](crate::PrismTimings) e do label `prism_kernel_*`). Só leitura: o
-/// `prism_compute` reescreve todo frame (o inspector lê daqui).
+/// A job's plan in the frame graph (stage, global position, batch) and its display name (the same
+/// as in [`PrismTimings`](crate::PrismTimings) and the `prism_kernel_*` label). Read-only:
+/// `prism_compute` rewrites it every frame (the inspector reads from here).
 #[derive(Component, Clone, Debug, Default, PartialEq)]
 pub struct JobSchedule {
-    /// Estágio (explícito ou inferido).
+    /// Stage (explicit or inferred).
     pub stage: GpuStage,
-    /// Posição na ordem global de execução.
+    /// Position in the global execution order.
     pub rank: u32,
-    /// Lote (compute pass) dentro do estágio.
+    /// Batch (compute pass) within the stage.
     pub batch: u32,
-    /// Nome exibido: o `GpuLabel` ou `<kernel>#<entidade>`.
+    /// Display name: the `GpuLabel` or `<kernel>#<entity>`.
     pub name: String,
-    /// O nó entrou no grafo deste frame (um job pausado ou inválido fica com `false`).
+    /// The node entered this frame's graph (a paused or invalid job gets `false`).
     pub scheduled: bool,
 }
 
-/// Plano dos sistemas de render do usuário (índice = ordem de registro), extraído para o
+/// Plan of the user's render systems (index = registration order), extracted to the
 /// render world.
 #[derive(Resource, Clone, Debug, Default)]
 pub(crate) struct RenderSystemSchedule(pub Vec<Option<PlannedSystem>>);
 
-/// Plano de um sistema de render: `(estágio, rank, lote, nome, roda nas views de sombra)`.
+/// Plan of a render system: `(stage, rank, batch, name, runs in shadow views)`.
 pub(crate) type PlannedSystem = (GpuStage, u32, u32, String, bool);
 
 type NodeQuery<'a> = (
@@ -51,7 +51,7 @@ type NodeQuery<'a> = (
     &'a mut JobSchedule,
 );
 
-/// Nome exibido de um job: o `GpuLabel` ou `<kernel>#<entidade>`.
+/// Display name of a job: the `GpuLabel` or `<kernel>#<entity>`.
 fn job_name(e: Entity, acc: &GpuAccesses, label: Option<&GpuLabel>) -> String {
     match label {
         Some(l) => l.0.to_string(),
@@ -140,9 +140,9 @@ pub(crate) fn build_graph(
         nodes.push(n);
     }
 
-    // O grafo só muda quando a entrada muda: com os mesmos nós (e as mesmas configurações) do
-    // frame anterior, reaproveita o `PrismGraph` (custo fixo de CPU por frame, ver
-    // docs/perf/overhead.md). Comandos gravados todo frame mudam a entrada (seq novo).
+    // The graph only changes when the input changes: with the same nodes (and the same settings) as
+    // the previous frame, it reuses the `PrismGraph` (fixed CPU cost per frame, see
+    // docs/perf/overhead.md). Commands recorded every frame change the input (new seq).
     let reuse = !settings.is_changed() && last_input.as_ref() == Some(&nodes);
     let g = if reuse {
         std::mem::take(graph.bypass_change_detection())
@@ -160,7 +160,7 @@ pub(crate) fn build_graph(
         }
     }
 
-    // Plano dos jobs.
+    // Job plan.
     let mut planned = HashSet::new();
     for (k, &e) in job_entities.iter().enumerate() {
         let p = g.plan(k);
@@ -180,7 +180,7 @@ pub(crate) fn build_graph(
             sched.scheduled = false;
         }
     }
-    // Plano dos sistemas.
+    // System plan.
     let mut out = vec![None; registry.systems.len()];
     for (k, &i) in sys_indices.iter().enumerate() {
         let node = n_jobs + k;
@@ -194,13 +194,13 @@ pub(crate) fn build_graph(
         ));
     }
     sys_schedule.0 = out;
-    // Plano dos comandos.
+    // Command plan.
     for (k, c) in commands.cmds.iter_mut().enumerate() {
         let p = g.plan(n_before_cmds + k);
         c.schedule = Some((p.stage, p.rank, p.batch));
     }
     if reuse {
-        // Devolve sem marcar mudança.
+        // Put it back without marking a change.
         *graph.bypass_change_detection() = g;
     } else {
         *graph = g;

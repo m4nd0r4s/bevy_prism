@@ -1,5 +1,5 @@
-//! `bevy_prism::random` na GPU (kernel `assets/shaders/lib_random.wesl`) contra uma referência
-//! na CPU: hashes iguais bit a bit; amostragem (trigonometria) com erro ≤ 1e-5.
+//! `bevy_prism::random` on the GPU (kernel `assets/shaders/lib_random.wesl`) against a CPU
+//! reference: bit-identical hashes; sampling (trigonometry) with error ≤ 1e-5.
 //!
 //!   cargo test -p prism_shader --test lib_random
 
@@ -90,7 +90,7 @@ fn bits(v: Vec3) -> [u32; 3] {
     v.to_array().map(f32::to_bits)
 }
 
-/// Saídas do kernel calculadas na CPU.
+/// Kernel outputs computed on the CPU.
 fn reference(i: u32, p: Vec4) -> [u32; K] {
     let mut o = [0u32; K];
     o[0] = pcg(i);
@@ -135,14 +135,14 @@ fn reference(i: u32, p: Vec4) -> [u32; K] {
     o
 }
 
-/// Saídas com trigonometria/`sqrt` (comparadas como f32 com tolerância).
+/// Outputs with trigonometry/`sqrt` (compared as f32 with a tolerance).
 const APPROX: std::ops::Range<usize> = 18..26;
 
 #[test]
 fn unit_range_and_spread() {
     assert!((0..10_000).all(|i| (0.0..1.0).contains(&unit(pcg(i)))));
     let mean = (0..10_000).map(|i| unit(pcg(i))).sum::<f32>() / 10_000.0;
-    assert!((mean - 0.5).abs() < 0.02, "média {mean}");
+    assert!((mean - 0.5).abs() < 0.02, "mean {mean}");
     assert_ne!(xxhash32(0), xxhash32(1));
 }
 
@@ -172,10 +172,10 @@ fn random_matches_cpu(gpu: &mut GpuTestContext) {
             if APPROX.contains(&j) {
                 worst = worst.max((f32::from_bits(g) - f32::from_bits(*w)).abs());
             } else {
-                assert_eq!(g, *w, "entrada {i}, saída {j}: GPU {g:#x} ≠ CPU {w:#x}");
+                assert_eq!(g, *w, "input {i}, output {j}: GPU {g:#x} ≠ CPU {w:#x}");
             }
         }
     }
-    println!("lib_random: hashes iguais bit a bit; amostragem com erro máximo {worst:e}");
-    assert!(worst <= 1e-5, "amostragem: erro {worst:e} > 1e-5");
+    println!("lib_random: bit-identical hashes; sampling with max error {worst:e}");
+    assert!(worst <= 1e-5, "sampling: error {worst:e} > 1e-5");
 }

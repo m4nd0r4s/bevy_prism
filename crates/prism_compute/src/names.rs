@@ -1,5 +1,5 @@
-//! [`GpuResourceNames`]: recursos de GPU registrados por nome, para ligar jobs descritos em
-//! arquivo (`.kernel.ron`, `docs/phase-4-design.md` §2.6) aos buffers e imagens criados em código.
+//! [`GpuResourceNames`]: GPU resources registered by name, to connect jobs described in files
+//! (`.kernel.ron`, `docs/phase-4-design.md` §2.6) to buffers and images created in code.
 //!
 //! ```no_run
 //! use bevy::prelude::*;
@@ -19,7 +19,7 @@ use prism_gpu::{GpuBuffer, GpuTexture, GpuType};
 use crate::dynamic::JobResource;
 use crate::job::Dispatch;
 
-/// Um recurso registrado: o que liga a um binding e o dispatch "um por elemento/pixel".
+/// A registered resource: what binds to a binding, and the "one per element/pixel" dispatch.
 #[derive(Clone, Debug)]
 pub struct NamedGpuResource {
     resource: JobResource,
@@ -27,12 +27,12 @@ pub struct NamedGpuResource {
 }
 
 impl NamedGpuResource {
-    /// O recurso para `ComputeJob::bind`.
+    /// The resource for `ComputeJob::bind`.
     pub fn resource(&self) -> &JobResource {
         &self.resource
     }
 
-    /// `Dispatch::per_element` (buffer) ou `Dispatch::per_pixel` (imagem).
+    /// `Dispatch::per_element` (buffer) or `Dispatch::per_pixel` (image).
     pub fn dispatch(&self) -> Dispatch {
         self.per.clone()
     }
@@ -65,30 +65,30 @@ impl From<&Handle<Image>> for NamedGpuResource {
     }
 }
 
-/// Recursos de GPU por nome (recurso do main world; o `PrismComputePlugin` o inicializa).
-/// Mudar o registro (inserir/remover) faz os jobs de arquivo re-resolverem os nomes.
+/// GPU resources by name (a main-world resource; `PrismComputePlugin` initializes it).
+/// Changing the registry (insert/remove) makes file jobs re-resolve the names.
 #[derive(Resource, Default, Debug)]
 pub struct GpuResourceNames {
     map: HashMap<String, NamedGpuResource>,
 }
 
 impl GpuResourceNames {
-    /// Registra (ou substitui) `name`.
+    /// Registers (or replaces) `name`.
     pub fn insert(&mut self, name: impl Into<String>, resource: impl Into<NamedGpuResource>) {
         self.map.insert(name.into(), resource.into());
     }
 
-    /// Esquece `name`.
+    /// Forgets `name`.
     pub fn remove(&mut self, name: &str) -> Option<NamedGpuResource> {
         self.map.remove(name)
     }
 
-    /// O recurso `name`.
+    /// The resource `name`.
     pub fn get(&self, name: &str) -> Option<&NamedGpuResource> {
         self.map.get(name)
     }
 
-    /// Os nomes registrados.
+    /// The registered names.
     pub fn names(&self) -> impl Iterator<Item = &str> {
         self.map.keys().map(String::as_str)
     }

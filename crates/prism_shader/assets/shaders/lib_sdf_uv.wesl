@@ -1,5 +1,5 @@
-// Kernel de teste da bevy_prism::{sdf, uv} (tests/lib_sdf_uv.rs): 36 saídas por entrada.
-// As funções do uv que amostram textura são testadas num material (prism_material,
+// Test kernel for bevy_prism::{sdf, uv} (tests/lib_sdf_uv.rs): 36 outputs per input.
+// The uv functions that sample textures are tested in a material (prism_material,
 // tests/surface_library.rs).
 import prism_generated::lib_sdf_uv::{input, out};
 import bevy_prism::sdf::{

@@ -1,4 +1,4 @@
-// Kernel com 9 storage buffers (tests/storage_limit.rs, R5): acima do limite do WebGPU (8).
+// Kernel with 9 storage buffers (tests/storage_limit.rs, R5): above the WebGPU limit (8).
 import prism_generated::many_storage;
 
 @compute @workgroup_size(1)

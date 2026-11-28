@@ -1,18 +1,18 @@
-//! Valores Rust que viram `shader_defs` (usado pelo `#[variant]` do `#[derive(Kernel)]` e pelos
-//! enums `#[derive(GpuType)]`).
+//! Rust values that become `shader_defs` (used by `#[variant]` in `#[derive(Kernel)]` and by
+//! `#[derive(GpuType)]` enums).
 
 use prism_bevy_compat::shader::ShaderDefVal;
 
-/// Tipo que pode ser convertido em `shader_defs` para um nome dado.
+/// A type that can be converted into `shader_defs` for a given name.
 ///
-/// - `bool` → `ShaderDefVal::Bool(NOME, v)`: use `@if(NOME)` no WESL.
-/// - `u32`/`i32` → `ShaderDefVal::UInt/Int(NOME, v)`: use `constants::NOME` (e `@if(NOME)`
-///   é verdadeiro).
-/// - enums `#[derive(GpuType)]` → `UInt(NOME, discriminante)` + um `Bool(NOME_VARIANTE, ..)`
-///   por variante (só a atual é `true`): use `@if(NOME_VARIANTE)` ou
-///   `constants::NOME == Enum_Variante`.
+/// - `bool` → `ShaderDefVal::Bool(NAME, v)`: use `@if(NAME)` in WESL.
+/// - `u32`/`i32` → `ShaderDefVal::UInt/Int(NAME, v)`: use `constants::NAME` (and `@if(NAME)`
+///   is true).
+/// - `#[derive(GpuType)]` enums → `UInt(NAME, discriminant)` + one `Bool(NAME_VARIANT, ..)`
+///   per variant (only the current one is `true`): use `@if(NAME_VARIANT)` or
+///   `constants::NAME == Enum_Variant`.
 pub trait ShaderDefSource {
-    /// Acrescenta a `out` os defs deste valor com o nome `name` (já em maiúsculas).
+    /// Appends this value's defs to `out` under the name `name` (already uppercase).
     fn push_shader_defs(&self, name: &str, out: &mut Vec<ShaderDefVal>);
 }
 
@@ -34,7 +34,7 @@ impl ShaderDefSource for i32 {
     }
 }
 
-/// Converte `snake_case`/`CamelCase` em `UPPER_SNAKE_CASE` (nome de shader def).
+/// Converts `snake_case`/`CamelCase` to `UPPER_SNAKE_CASE` (a shader def name).
 pub fn shader_def_name(name: &str) -> String {
     let mut out = String::with_capacity(name.len() + 4);
     let mut prev_lower = false;

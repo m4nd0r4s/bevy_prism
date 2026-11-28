@@ -1,5 +1,5 @@
-// bevy_prism::color — biblioteca v1 (docs/phase-3-design.md §5.2). Cores em RGB linear salvo
-// indicação; Oklab de Björn Ottosson (2020).
+// bevy_prism::color — library v1 (docs/phase-3-design.md §5.2). Colors in linear RGB unless
+// stated otherwise; Oklab by Björn Ottosson (2020).
 
 fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
     let lo = c / 12.92;
@@ -45,7 +45,7 @@ fn oklab_to_linear(lab: vec3<f32>) -> vec3<f32> {
     );
 }
 
-// Oklab (L, a, b) → Oklch (L, C, h), h em radianos (-π, π].
+// Oklab (L, a, b) → Oklch (L, C, h), h in radians (-π, π].
 fn oklab_to_oklch(lab: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(lab.x, length(lab.yz), atan2(lab.z, lab.y));
 }
@@ -54,7 +54,7 @@ fn oklch_to_oklab(lch: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(lch.x, lch.y * cos(lch.z), lch.y * sin(lch.z));
 }
 
-// HSV com h, s, v em [0, 1].
+// HSV with h, s, v in [0, 1].
 fn rgb_to_hsv(c: vec3<f32>) -> vec3<f32> {
     let mx = max(c.r, max(c.g, c.b));
     let mn = min(c.r, min(c.g, c.b));
@@ -84,13 +84,13 @@ fn hsv_to_rgb(hsv: vec3<f32>) -> vec3<f32> {
     return hsv.z - hsv.z * hsv.y * t;
 }
 
-// Luminância relativa (Rec. 709) de uma cor linear.
+// Relative luminance (Rec. 709) of a linear color.
 fn luminance(c: vec3<f32>) -> f32 {
     return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
 }
 
-// Cor (linear, normalizada) de um corpo negro a `kelvin` K (1000–40000); aproximação analítica
-// de Tanner Helland sobre o sRGB.
+// Color (linear, normalized) of a black body at `kelvin` K (1000–40000); Tanner Helland's
+// analytic approximation over sRGB.
 fn blackbody(kelvin: f32) -> vec3<f32> {
     let t = clamp(kelvin, 1000.0, 40000.0) / 100.0;
     var c: vec3<f32>;

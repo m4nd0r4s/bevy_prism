@@ -1,5 +1,5 @@
-//! `bevy_prism::math` na GPU (kernel `assets/shaders/lib_math.wesl`) contra uma referência na
-//! CPU: erro absoluto ≤ 1e-5 (`docs/phase-3-design.md` §6.3).
+//! `bevy_prism::math` on the GPU (kernel `assets/shaders/lib_math.wesl`) against a CPU
+//! reference: absolute error ≤ 1e-5 (`docs/phase-3-design.md` §6.3).
 //!
 //!   cargo test -p prism_shader --test lib_math
 
@@ -22,7 +22,7 @@ struct LibMath {
     out: GpuBuffer<f32>,
 }
 
-/// Entradas determinísticas: xyz em [-1, 1], w em [-π, π].
+/// Deterministic inputs: xyz in [-1, 1], w in [-π, π].
 fn inputs() -> Vec<Vec4> {
     let mut s = 0x1234_5678u32;
     let mut next = || {
@@ -77,7 +77,7 @@ fn quat_rotate(q: Vec4, v: Vec3) -> Vec3 {
     v + q.w * t + q.truncate().cross(t)
 }
 
-/// A referência na CPU de cada saída do kernel.
+/// The CPU reference of each kernel output.
 fn reference(v: Vec4) -> [f32; K] {
     let mut o = [0.0f32; K];
     let put3 = |o: &mut [f32; K], at: usize, p: Vec3| o[at..at + 3].copy_from_slice(&p.to_array());
@@ -113,7 +113,7 @@ fn reference(v: Vec4) -> [f32; K] {
 
 #[test]
 fn cpu_reference_matches_glam() {
-    // As convenções (quaternion xyzw, rotate_y mão direita) são as do glam.
+    // The conventions (xyzw quaternion, right-handed rotate_y) are glam's.
     for v in inputs().into_iter().take(32) {
         let axis = (v.truncate() + Vec3::new(0.1, 0.2, 2.0)).normalize();
         let q = Quat::from_axis_angle(axis, v.w);
@@ -147,12 +147,12 @@ fn math_matches_cpu(gpu: &mut GpuTestContext) {
         }
     }
     println!(
-        "lib_math: erro máximo {:e} (entrada {}, saída {})",
+        "lib_math: max error {:e} (input {}, output {})",
         worst.0, worst.1, worst.2
     );
     assert!(
         worst.0 <= 1e-5,
-        "bevy_prism::math: erro {:e} > 1e-5",
+        "bevy_prism::math: error {:e} > 1e-5",
         worst.0
     );
 }

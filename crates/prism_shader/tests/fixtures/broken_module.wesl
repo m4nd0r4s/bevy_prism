@@ -1,4 +1,4 @@
-// Import de MÓDULO inexistente (o Bevy deixaria o shader pendente para sempre).
+// Import of a nonexistent MODULE (Bevy would leave the shader pending forever).
 import game::nope::Thing;
 
 @compute @workgroup_size(64)

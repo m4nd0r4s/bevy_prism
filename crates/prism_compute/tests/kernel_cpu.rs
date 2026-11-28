@@ -1,5 +1,5 @@
-//! Testes só de CPU do `#[derive(Kernel)]`: texto do módulo gerado, bindings, layout, `shader_defs`
-//! dos `#[variant]` e validação Rust↔shader com a reflection (sem GPU).
+//! CPU-only tests of `#[derive(Kernel)]`: generated module text, bindings, layout, `shader_defs`
+//! of the `#[variant]`s and Rust↔shader validation with reflection (no GPU).
 
 use bevy::asset::{Assets, Handle};
 use bevy::math::{UVec3, Vec4};
@@ -19,7 +19,7 @@ pub struct Boid {
     pub velocity: bevy::math::Vec3,
 }
 
-/// Sem módulo: declarado inline no módulo gerado.
+/// No module: declared inline in the generated module.
 #[gpu_type(auto_pad, uniform)]
 #[derive(Clone, Copy, Debug)]
 pub struct Params {
@@ -131,7 +131,7 @@ fn bindings_and_resources() {
     assert_eq!(r.len(), b.len());
     assert!(matches!(&r[2], KernelResource::Uniform(bytes) if bytes.len() == 8));
     assert!(matches!(r[5], KernelResource::Sampler(_)));
-    // O layout tem uma entrada por binding.
+    // The layout has one entry per binding.
     let layout = prism_compute::bind_group_layout("t", &b);
     assert_eq!(layout.entries.len(), 7);
 }
@@ -151,7 +151,7 @@ fn generated_module_text() {
 ";
     assert!(src.ends_with(expected_tail), "{src}");
     assert!(src.contains("import kc::boids::Boid;\n"), "{src}");
-    // `Params` não tem módulo: declarado inline.
+    // `Params` has no module: declared inline.
     assert!(src.contains("struct Params {"), "{src}");
     assert_eq!(
         src,
@@ -183,7 +183,7 @@ fn workgroup_math() {
 }
 
 // ---------------------------------------------------------------------------
-// Validação com reflection (composição WESL na CPU)
+// Validation with reflection (WESL composition on the CPU)
 // ---------------------------------------------------------------------------
 
 #[derive(Kernel, Clone)]
@@ -203,7 +203,7 @@ fn reflect_small(user: &str) -> prism_shader::ShaderReflection {
         prism_shader::module_asset_path(module),
     ));
     let h = shaders.add(Shader::from_wesl(user.to_string(), "kc/user.wesl"));
-    reflect(&shaders, &h, &[]).expect("compõe")
+    reflect(&shaders, &h, &[]).expect("composes")
 }
 
 #[test]
@@ -222,7 +222,7 @@ fn validates_generated_bindings_and_resolves_override_workgroup() {
         &Small::bindings(),
         &refl,
     )
-    .expect("válido");
+    .expect("valid");
     assert_eq!(v.entry.workgroup_size_overrides[0].as_deref(), Some("WG"));
     assert_eq!(
         v.entry
@@ -230,7 +230,7 @@ fn validates_generated_bindings_and_resolves_override_workgroup() {
             .unwrap(),
         [64, 2, 1]
     );
-    // Sem valor do pipeline: usa o padrão do shader.
+    // No pipeline value: uses the shader default.
     assert_eq!(
         v.entry.resolve_workgroup_size(&[], &v.overrides).unwrap(),
         [16, 2, 1]
@@ -239,7 +239,7 @@ fn validates_generated_bindings_and_resolves_override_workgroup() {
 
 #[test]
 fn mismatch_and_unknown_bindings_are_errors() {
-    // Acesso: Rust diz read, shader escreve.
+    // Access: Rust says read, the shader writes.
     let refl = reflect_small(
         "@group(0) @binding(0) var<storage, read_write> input: array<u32>;\n\
          @group(0) @binding(1) var<storage, read_write> output: array<u32>;\n\
@@ -253,9 +253,9 @@ fn mismatch_and_unknown_bindings_are_errors() {
         &refl,
     )
     .unwrap_err();
-    assert!(e.message.contains("acesso incompatível"), "{e}");
+    assert!(e.message.contains("access mismatch"), "{e}");
 
-    // Binding desconhecido com sugestão.
+    // Unknown binding with a suggestion.
     let refl = reflect_small(
         "@group(0) @binding(0) var<storage, read> inpu: array<u32>;\n\
          @group(0) @binding(1) var<storage, read_write> output: array<u32>;\n\
@@ -272,7 +272,7 @@ fn mismatch_and_unknown_bindings_are_errors() {
     assert!(e.message.contains("`inpu`"), "{e}");
     assert!(e.help.iter().any(|h| h.contains("`input`")), "{e}");
 
-    // Slot errado.
+    // Wrong slot.
     let refl = reflect_small(
         "@group(0) @binding(1) var<storage, read> input: array<u32>;\n\
          @group(0) @binding(0) var<storage, read_write> output: array<u32>;\n\
@@ -288,7 +288,7 @@ fn mismatch_and_unknown_bindings_are_errors() {
     .unwrap_err();
     assert!(e.message.contains("@binding(1)"), "{e}");
 
-    // Entry point com erro de digitação.
+    // Entry point with a typo.
     let refl = reflect_small(
         "import prism_generated::small::output;\n\
          @compute @workgroup_size(1) fn mainn() { output[0] = 1u; }\n",
@@ -305,7 +305,7 @@ fn mismatch_and_unknown_bindings_are_errors() {
 }
 
 // ---------------------------------------------------------------------------
-// Fase 2, leva 2: ping_pong e ComputeJob dinâmico
+// Phase 2, wave 2: ping_pong and dynamic ComputeJob
 // ---------------------------------------------------------------------------
 
 #[derive(Kernel, Clone)]
@@ -349,7 +349,7 @@ fn ping_pong_generates_in_out_bindings() {
 fn reflect_user(user: &str) -> prism_shader::ShaderReflection {
     let mut shaders = Assets::<Shader>::default();
     let h = shaders.add(Shader::from_wesl(user.to_string(), "kc/dyn.wesl"));
-    reflect(&shaders, &h, &[]).expect("compõe")
+    reflect(&shaders, &h, &[]).expect("composes")
 }
 
 #[test]
@@ -380,7 +380,7 @@ fn compute_job_resolution_by_name() {
         panic!("uniform")
     };
     assert_eq!(&bytes[..8], bytemuck::cast_slice::<f32, u8>(&[2.0, 1.0]));
-    // Acessos: src só leitura, dst leitura e escrita.
+    // Access: src read-only, dst read-write.
     assert_eq!(
         r.bindings[0].kind,
         KernelBindingKind::Storage {
@@ -401,13 +401,13 @@ fn compute_job_resolution_by_name() {
         .bind("dstt", &buf);
     let e = resolve_compute_job("t", "run", &typo, &refl).unwrap_err();
     assert!(
-        e.help.iter().any(|h| h.contains("você quis dizer `dst`?")),
+        e.help.iter().any(|h| h.contains("did you mean `dst`?")),
         "{e}"
     );
     let missing = ComputeJob::new(h.clone()).bind("src", &buf);
     let e = resolve_compute_job("t", "run", &missing, &refl).unwrap_err();
     assert!(
-        e.message.contains("`dst`") && e.message.contains("não foi ligado"),
+        e.message.contains("`dst`") && e.message.contains("is not bound"),
         "{e}"
     );
     let wrong_type = ComputeJob::new(h.clone())

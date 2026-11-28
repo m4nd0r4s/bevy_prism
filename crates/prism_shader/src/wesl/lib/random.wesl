@@ -1,10 +1,10 @@
-// bevy_prism::random — biblioteca v1 (docs/phase-3-design.md §5.2). Hashes inteiros
-// determinísticos (iguais bit a bit na CPU: prism_shader/tests/lib_random.rs) e amostragem.
-// Referências: Jarzynski & Olano, "Hash Functions for GPU Rendering" (JCGT 2020).
+// bevy_prism::random — library v1 (docs/phase-3-design.md §5.2). Deterministic integer
+// hashes (bit-identical on the CPU: prism_shader/tests/lib_random.rs) and sampling.
+// References: Jarzynski & Olano, "Hash Functions for GPU Rendering" (JCGT 2020).
 
 import bevy_prism::math::TAU;
 
-// PCG (RXS-M-XS 32) de um estado.
+// PCG (RXS-M-XS 32) of a state.
 fn pcg(v: u32) -> u32 {
     let state = v * 747796405u + 2891336453u;
     let word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
@@ -54,23 +54,23 @@ fn xxhash32_2(p: vec2<u32>) -> u32 {
     return xxh_finalize(p.y + XXH_PRIME32_5 + p.x * XXH_PRIME32_3);
 }
 
-// u32 → [0, 1) com 24 bits.
+// u32 → [0, 1) with 24 bits.
 fn u32_to_unit(v: u32) -> f32 {
     return f32(v >> 8u) * (1.0 / 16777216.0);
 }
 
-// Hash de um inteiro em [0, 1).
+// Hash of an integer in [0, 1).
 fn hash_f32(v: u32) -> f32 {
     return u32_to_unit(pcg(v));
 }
 
-// Avança o estado e devolve um número em [0, 1).
+// Advances the state and returns a number in [0, 1).
 fn rand_f32(seed: ptr<function, u32>) -> f32 {
     *seed = pcg(*seed);
     return u32_to_unit(*seed);
 }
 
-// Hashes de coordenadas f32 (pelos bits): [0, 1).
+// Hashes of f32 coordinates (by their bits): [0, 1).
 fn hash21(p: vec2<f32>) -> f32 {
     return u32_to_unit(xxhash32_2(bitcast<vec2<u32>>(p)));
 }
@@ -85,7 +85,7 @@ fn hash33(p: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(u32_to_unit(h.x), u32_to_unit(h.y), u32_to_unit(h.z));
 }
 
-// Direção uniforme na esfera unitária (superfície).
+// Uniform direction on the unit sphere (surface).
 fn rand_unit_sphere(seed: ptr<function, u32>) -> vec3<f32> {
     let z = rand_f32(seed) * 2.0 - 1.0;
     let a = rand_f32(seed) * TAU;
@@ -93,18 +93,18 @@ fn rand_unit_sphere(seed: ptr<function, u32>) -> vec3<f32> {
     return vec3<f32>(r * cos(a), r * sin(a), z);
 }
 
-// Ponto uniforme no disco unitário.
+// Uniform point in the unit disk.
 fn rand_unit_disk(seed: ptr<function, u32>) -> vec2<f32> {
     let r = sqrt(rand_f32(seed));
     let a = rand_f32(seed) * TAU;
     return vec2<f32>(r * cos(a), r * sin(a));
 }
 
-// Direção com distribuição de cosseno em torno de `n` (normalizado).
+// Cosine-distributed direction around `n` (normalized).
 fn rand_cosine_hemisphere(n: vec3<f32>, seed: ptr<function, u32>) -> vec3<f32> {
     let d = rand_unit_disk(seed);
     let z = sqrt(max(0.0, 1.0 - dot(d, d)));
-    // Base ortonormal de Duff et al. 2017.
+    // Orthonormal basis from Duff et al. 2017.
     let s = select(-1.0, 1.0, n.z >= 0.0);
     let a = -1.0 / (s + n.z);
     let b = n.x * n.y * a;

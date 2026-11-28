@@ -1,4 +1,4 @@
-// Uma iteração de Jacobi 1D: x'[i] = 0.5 * (x[i-1] + x[i+1] + b[i]), com x[-1] = x[n] = 0.
+// One 1D Jacobi iteration: x'[i] = 0.5 * (x[i-1] + x[i+1] + b[i]), with x[-1] = x[n] = 0.
 import prism_generated::jacobi::{x_in, x_out, b};
 
 @compute @workgroup_size(64)

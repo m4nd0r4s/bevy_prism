@@ -1,5 +1,5 @@
-// Kernel de teste da bevy_prism::random (tests/lib_random.rs): 32 u32 por entrada (floats
-// como bits).
+// Test kernel for bevy_prism::random (tests/lib_random.rs): 32 u32 per input (floats
+// as bits).
 import prism_generated::lib_random::{input, out};
 import bevy_prism::random::{
     pcg, pcg2d, pcg3d, xxhash32, xxhash32_2, hash_f32, rand_f32, hash21, hash22, hash33,
@@ -46,7 +46,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     putf(o + 13u, f2.x);
     putf(o + 14u, f2.y);
     put3f(o + 15u, hash33(p.xyz));
-    // Amostragem (trigonometria: comparada com tolerância).
+    // Sampling (trigonometry: compared with a tolerance).
     var s = i * 9781u + 1u;
     put3f(o + 18u, rand_unit_sphere(&s));
     let d = rand_unit_disk(&s);

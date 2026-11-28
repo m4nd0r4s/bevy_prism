@@ -1,4 +1,4 @@
-// Import de ITEM inexistente num módulo que existe (falha no compositor WESL).
+// Import of a nonexistent ITEM from a module that exists (fails in the WESL composer).
 import game::boids::{Boid, Bpid};
 import game::bindings::{boids, params};
 

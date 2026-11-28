@@ -1,6 +1,6 @@
-//! Nível 1 (proposta §7.1, bead E2_JOB): kernels **dinâmicos**, por nome. O shader declara os
-//! próprios bindings (`@group(0) @binding(N)`), o Prism lê a reflection e liga os recursos e os
-//! valores pelos nomes dados em Rust.
+//! Level 1 (proposal §7.1, bead E2_JOB): **dynamic** kernels, by name. The shader declares its
+//! own bindings (`@group(0) @binding(N)`); Prism reads the reflection and binds the resources and
+//! values by the names given in Rust.
 //!
 //! ```no_run
 //! use bevy::prelude::*;
@@ -15,35 +15,35 @@
 //!         ComputeJob::new(blur)
 //!             .bind("src", &a)
 //!             .bind("dst", &b)
-//!             .set("radius", 4.0_f32),      // membro de uniform, uniform inteiro ou override
+//!             .set("radius", 4.0_f32),      // uniform member, whole uniform or override
 //!         Dispatch::per_pixel(&a),
 //!         RunEvery::Frame,
 //!     ));
 //! }
 //! ```
 //!
-//! Resolução (main world, a cada frame, com a reflection do `ShaderWatch`):
+//! Resolution (main world, every frame, with the reflection from `ShaderWatch`):
 //!
-//! - cada binding do shader (só `@group(0)`) precisa de um `.bind(nome, ..)` do tipo certo
-//!   (storage ↔ `GpuBuffer`, textura/storage texture ↔ imagem, sampler ↔ `.bind_sampler`), com o
-//!   stride do buffer igual ao do array; os uniforms são montados a partir dos `.set(..)` (os
-//!   membros não dados ficam zerados);
-//! - `.set(nome, valor)` procura, nesta ordem: constante `override`, uniform inteiro (`var<uniform>
-//!   nome`), membro `uniform.membro` ou membro único `membro` de algum uniform; o tipo WGSL tem de
-//!   casar;
-//! - nomes que não existem viram `ShaderError` com "você quis dizer"; o job fica com
-//!   [`JobStatus::Error`](crate::JobStatus) e não roda;
-//! - os acessos do grafo saem da reflection: `var<storage, read>` = leitura, `read_write` =
-//!   leitura e escrita, storage texture pelo acesso declarado, textura amostrada = leitura;
-//! - **recursos por view** (v0.4, prism-aov.44): os bindings do `@group(1)` são os de um
-//!   `#[view(..)]` tipado, reconhecidos pelo tipo e sem `.bind`: `var<uniform> x: View`
-//!   (`bevy_render::view::View`), `var<uniform> x: PrismViewInfo` (o struct de 32 bytes de
-//!   [`PrismViewSlots`](crate::PrismViewSlots), declarado no próprio shader),
-//!   `texture_depth_2d` (depth do prepass) e `texture_2d<f32>` (normais do prepass). Com algum
-//!   deles, um `ComputeJob` spawnado como entidade roda por câmera (sem `GpuStage`, vai para o
-//!   `BeforePrepass`, ou o `AfterPrepass` se lê o prepass) e, com
-//!   [`RunInShadowViews`](crate::RunInShadowViews), também nas views de sombra. Em
-//!   `ComputeSequence`/`GpuCommands` continua não suportado.
+//! - each shader binding (only `@group(0)`) needs a `.bind(name, ..)` of the right kind
+//!   (storage ↔ `GpuBuffer`, texture/storage texture ↔ image, sampler ↔ `.bind_sampler`), with
+//!   the buffer stride equal to the array's; uniforms are assembled from the `.set(..)` calls
+//!   (members not given are zeroed);
+//! - `.set(name, value)` looks up, in this order: `override` constant, whole uniform
+//!   (`var<uniform> name`), member `uniform.member` or unique member `member` of some uniform; the
+//!   WGSL type must match;
+//! - names that do not exist become a `ShaderError` with "did you mean"; the job gets
+//!   [`JobStatus::Error`](crate::JobStatus) and does not run;
+//! - the graph accesses come from the reflection: `var<storage, read>` = read, `read_write` =
+//!   read and write, storage texture by its declared access, sampled texture = read;
+//! - **per-view resources** (v0.4, prism-aov.44): the `@group(1)` bindings are those of a typed
+//!   `#[view(..)]`, recognized by type and without `.bind`: `var<uniform> x: View`
+//!   (`bevy_render::view::View`), `var<uniform> x: PrismViewInfo` (the 32-byte struct of
+//!   [`PrismViewSlots`](crate::PrismViewSlots), declared in the shader itself),
+//!   `texture_depth_2d` (prepass depth) and `texture_2d<f32>` (prepass normals). With any of
+//!   them, a `ComputeJob` spawned as an entity runs per camera (without a `GpuStage`, it goes to
+//!   `BeforePrepass`, or `AfterPrepass` if it reads the prepass) and, with
+//!   [`RunInShadowViews`](crate::RunInShadowViews), also in the shadow views. In
+//!   `ComputeSequence`/`GpuCommands` it is still not supported.
 
 use std::borrow::Cow;
 
@@ -75,22 +75,22 @@ use crate::render::{
 use crate::runs::JobRuns;
 use crate::step::{ErasedPlan, ReadyStep, StepKernel, StepPlan, hash_key};
 
-/// Um kernel dinâmico: um shader e o nome do entry point `@compute`.
+/// A dynamic kernel: a shader and the name of the `@compute` entry point.
 ///
-/// Crie com [`KernelAssets::load`] (`"shaders/x.wesl#entry"`) ou [`KernelAsset::new`] +
+/// Create it with [`KernelAssets::load`] (`"shaders/x.wesl#entry"`) or [`KernelAsset::new`] +
 /// `Assets<KernelAsset>::add`.
 #[derive(Asset, TypePath, Clone, Debug)]
 pub struct KernelAsset {
-    /// O shader (WESL/WGSL).
+    /// The shader (WESL/WGSL).
     pub shader: Handle<Shader>,
-    /// O entry point `@compute`.
+    /// The `@compute` entry point.
     pub entry: String,
-    /// Caminho de origem (`"shaders/x.wesl#entry"`), se veio de [`KernelAssets::load`].
+    /// Source path (`"shaders/x.wesl#entry"`), if it came from [`KernelAssets::load`].
     pub path: Option<String>,
 }
 
 impl KernelAsset {
-    /// Kernel com o shader e o entry point dados.
+    /// Kernel with the given shader and entry point.
     pub fn new(shader: Handle<Shader>, entry: impl Into<String>) -> Self {
         Self {
             shader,
@@ -100,16 +100,16 @@ impl KernelAsset {
     }
 }
 
-/// Handles já criados por [`KernelAssets::load`], por caminho.
+/// Handles already created by [`KernelAssets::load`], by path.
 #[derive(Resource, Default, Debug)]
 pub struct KernelAssetPaths(HashMap<String, Handle<KernelAsset>>);
 
-/// `SystemParam` para carregar kernels dinâmicos.
+/// `SystemParam` for loading dynamic kernels.
 ///
-/// **Desvio da proposta §7.1:** não é `asset_server.load::<Kernel>("x.wesl#entry")`. Com um rótulo
-/// (`#entry`) no caminho, o Bevy 0.20 escolhe o loader pela extensão e não pelo tipo, o que
-/// colidiria com o `ShaderLoader` do `.wesl`. O `load` daqui carrega o `Shader` pelo
-/// `AssetServer` e cria o [`KernelAsset`] na hora (o mesmo caminho dá o mesmo handle).
+/// **Deviation from proposal §7.1:** it is not `asset_server.load::<Kernel>("x.wesl#entry")`. With
+/// a label (`#entry`) in the path, Bevy 0.20 picks the loader by extension and not by type, which
+/// would collide with the `.wesl` `ShaderLoader`. This `load` loads the `Shader` through the
+/// `AssetServer` and creates the [`KernelAsset`] right away (the same path gives the same handle).
 #[derive(SystemParam)]
 pub struct KernelAssets<'w> {
     server: Res<'w, AssetServer>,
@@ -118,7 +118,7 @@ pub struct KernelAssets<'w> {
 }
 
 impl KernelAssets<'_> {
-    /// Kernel de `"caminho/do/shader.wesl#entry"` (sem `#entry`: `main`).
+    /// Kernel from `"path/to/shader.wesl#entry"` (without `#entry`: `main`).
     pub fn load(&mut self, path: impl Into<String>) -> Handle<KernelAsset> {
         let path = path.into();
         if let Some(h) = self.paths.0.get(&path) {
@@ -135,18 +135,18 @@ impl KernelAssets<'_> {
         h
     }
 
-    /// Acrescenta um kernel.
+    /// Adds a kernel.
     pub fn add(&mut self, kernel: KernelAsset) -> Handle<KernelAsset> {
         self.assets.add(kernel)
     }
 
-    /// O kernel.
+    /// The kernel.
     pub fn get(&self, handle: &Handle<KernelAsset>) -> Option<&KernelAsset> {
         self.assets.get(handle)
     }
 }
 
-/// [`KernelAssets::load`] fora de um sistema (ex.: testes).
+/// [`KernelAssets::load`] outside a system (e.g. tests).
 pub fn load_kernel_asset(world: &mut World, path: &str) -> Handle<KernelAsset> {
     let mut state = SystemState::<KernelAssets>::new(world);
     let mut k = state
@@ -157,7 +157,7 @@ pub fn load_kernel_asset(world: &mut World, path: &str) -> Handle<KernelAsset> {
     h
 }
 
-/// Recurso ligado por nome a um binding de um [`ComputeJob`].
+/// Resource bound by name to a binding of a [`ComputeJob`].
 #[derive(Clone, Debug)]
 pub struct JobResource {
     resource: KernelResource,
@@ -166,7 +166,7 @@ pub struct JobResource {
 }
 
 impl JobResource {
-    /// O sampler de uma imagem (para um binding `sampler`).
+    /// The sampler of an image (for a `sampler` binding).
     pub fn sampler(image: impl Into<JobResource>) -> Self {
         let mut r = image.into();
         if let KernelResource::Image(id) = r.resource {
@@ -224,8 +224,8 @@ impl From<Handle<Image>> for JobResource {
     }
 }
 
-/// Valor dado por nome a um [`ComputeJob`] (`.set`): membro de uniform, uniform inteiro ou
-/// constante `override`.
+/// Value given by name to a [`ComputeJob`] (`.set`): uniform member, whole uniform or `override`
+/// constant.
 #[derive(Clone, Debug, PartialEq)]
 pub struct JobValue {
     bytes: Vec<u8>,
@@ -234,7 +234,7 @@ pub struct JobValue {
 }
 
 impl JobValue {
-    /// Um valor `GpuType` qualquer (struct, vetor, ..), com o tipo WGSL do `GpuType`.
+    /// Any `GpuType` value (struct, vector, ..), with the `GpuType`'s WGSL type.
     pub fn gpu<T: GpuType>(value: &T) -> Self {
         Self {
             bytes: bytemuck::bytes_of(value).to_vec(),
@@ -243,7 +243,7 @@ impl JobValue {
         }
     }
 
-    /// Tipo WGSL do valor.
+    /// WGSL type of the value.
     pub fn wgsl_type(&self) -> &str {
         &self.wgsl
     }
@@ -306,14 +306,14 @@ vector_values! {
     Mat4 => "mat4x4<f32>",
 }
 
-/// Um job de compute **dinâmico** (regras em [`resolve_compute_job`]): o kernel ([`KernelAsset`]) mais os
-/// recursos e valores por nome. Vai numa entidade com [`Dispatch`] (e `RunEvery`, `GpuStage`, ..),
-/// ou em [`GpuCommands::dispatch`](crate::GpuCommands::dispatch) e
+/// A **dynamic** compute job (rules in [`resolve_compute_job`]): the kernel ([`KernelAsset`]) plus
+/// the resources and values by name. Goes on an entity with [`Dispatch`] (and `RunEvery`,
+/// `GpuStage`, ..), or into [`GpuCommands::dispatch`](crate::GpuCommands::dispatch) and
 /// [`ComputeSequence::step`](crate::ComputeSequence::step).
 ///
-/// Nível 1 (proposta §7.1, bead E2_JOB): kernels **dinâmicos**, por nome. O shader declara os
-/// próprios bindings (`@group(0) @binding(N)`), o Prism lê a reflection e liga os recursos e os
-/// valores pelos nomes dados em Rust.
+/// Level 1 (proposal §7.1, bead E2_JOB): **dynamic** kernels, by name. The shader declares its
+/// own bindings (`@group(0) @binding(N)`); Prism reads the reflection and binds the resources and
+/// values by the names given in Rust.
 ///
 /// ```no_run
 /// use bevy::prelude::*;
@@ -328,7 +328,7 @@ vector_values! {
 ///         ComputeJob::new(blur)
 ///             .bind("src", &a)
 ///             .bind("dst", &b)
-///             .set("radius", 4.0_f32),      // membro de uniform, uniform inteiro ou override
+///             .set("radius", 4.0_f32),      // uniform member, whole uniform or override
 ///         Dispatch::per_pixel(&a),
 ///         RunEvery::Frame,
 ///     ));
@@ -353,7 +353,7 @@ pub struct ComputeJob {
 }
 
 impl ComputeJob {
-    /// Job do kernel `kernel`, sem recursos.
+    /// Job of kernel `kernel`, with no resources.
     pub fn new(kernel: Handle<KernelAsset>) -> Self {
         Self {
             kernel,
@@ -364,8 +364,9 @@ impl ComputeJob {
         }
     }
 
-    /// Liga `resource` (`&GpuBuffer<T>`, `&GpuTexture`, `&Handle<Image>`, [`JobResource::sampler`])
-    /// ao binding `name` do shader. Ligar o mesmo nome de novo substitui.
+    /// Binds `resource` (`&GpuBuffer<T>`, `&GpuTexture`, `&Handle<Image>`,
+    /// [`JobResource::sampler`]) to the shader binding `name`. Binding the same name again
+    /// replaces it.
     pub fn bind(mut self, name: impl Into<String>, resource: impl Into<JobResource>) -> Self {
         let name = name.into();
         let r = resource.into();
@@ -376,13 +377,13 @@ impl ComputeJob {
         self
     }
 
-    /// Liga o sampler da imagem ao binding `sampler` chamado `name`.
+    /// Binds the image's sampler to the `sampler` binding named `name`.
     pub fn bind_sampler(self, name: impl Into<String>, image: impl Into<JobResource>) -> Self {
         self.bind(name, JobResource::sampler(image))
     }
 
-    /// Liga um [`DoubleBuffer`] a `<name>_in` (frente) e `<name>_out` (trás), com auto-swap
-    /// depois de cada execução.
+    /// Binds a [`DoubleBuffer`] to `<name>_in` (front) and `<name>_out` (back), with auto-swap
+    /// after each run.
     pub fn bind_double<T: GpuType>(self, name: &str, double: &DoubleBuffer<T>) -> Self {
         let keep: Vec<UntypedHandle> = double
             .buffers()
@@ -399,7 +400,7 @@ impl ComputeJob {
             .bind(format!("{name}_out"), b)
     }
 
-    /// Liga uma [`DoubleTexture`] a `<name>_in` e `<name>_out`.
+    /// Binds a [`DoubleTexture`] to `<name>_in` and `<name>_out`.
     pub fn bind_double_texture(self, name: &str, double: &DoubleTexture) -> Self {
         let keep: Vec<UntypedHandle> = double
             .textures()
@@ -416,8 +417,8 @@ impl ComputeJob {
             .bind(format!("{name}_out"), b)
     }
 
-    /// Dá o valor `value` a `name`: constante `override`, uniform inteiro, `uniform.membro` ou
-    /// membro único de um uniform.
+    /// Gives `name` the value `value`: `override` constant, whole uniform, `uniform.member` or
+    /// unique member of a uniform.
     pub fn set(mut self, name: impl Into<String>, value: impl Into<JobValue>) -> Self {
         let name = name.into();
         let v = value.into();
@@ -428,49 +429,49 @@ impl ComputeJob {
         self
     }
 
-    /// Como [`Self::set`] com um `GpuType` qualquer (ex.: o struct inteiro do uniform).
+    /// Like [`Self::set`] with any `GpuType` (e.g. the whole uniform struct).
     pub fn set_uniform<T: GpuType>(self, name: impl Into<String>, value: &T) -> Self {
         self.set(name, JobValue::gpu(value))
     }
 
-    /// Acrescenta um shader def (`@if(NOME)`) à composição do shader.
+    /// Adds a shader def (`@if(NAME)`) to the shader composition.
     pub fn shader_def(mut self, def: ShaderDefVal) -> Self {
         self.defs.push(def);
         self
     }
 
-    /// Nome exibido (diagnósticos, debug groups, timings).
+    /// Display name (diagnostics, debug groups, timings).
     pub fn named(mut self, name: impl Into<Cow<'static, str>>) -> Self {
         self.name = Some(name.into());
         self
     }
 
-    /// O kernel.
+    /// The kernel.
     pub fn kernel(&self) -> &Handle<KernelAsset> {
         &self.kernel
     }
 
-    /// Nome exibido.
+    /// Display name.
     pub fn display_name(&self) -> String {
         self.name.as_deref().unwrap_or("compute_job").to_string()
     }
 }
 
-/// Resultado da resolução de um [`ComputeJob`] contra a reflection.
+/// Result of resolving a [`ComputeJob`] against the reflection.
 #[derive(Clone, Debug)]
 pub struct ResolvedJob {
-    /// Bindings do `@group(0)`, na ordem da reflection.
+    /// `@group(0)` bindings, in reflection order.
     pub bindings: Vec<KernelBinding>,
-    /// Recursos, alinhados com `bindings`.
+    /// Resources, aligned with `bindings`.
     pub resources: Vec<KernelResource>,
-    /// Bindings por view do `@group(1)` (v0.4, prism-aov.44), reconhecidos pelo tipo (ver
-    /// [`ComputeJob`]): o recurso vem da view em que o job roda.
+    /// Per-view `@group(1)` bindings (v0.4, prism-aov.44), recognized by type (see
+    /// [`ComputeJob`]): the resource comes from the view the job runs in.
     pub view_bindings: Vec<KernelBinding>,
-    /// Constantes `override` dadas.
+    /// Given `override` constants.
     pub constants: Vec<(String, f64)>,
-    /// `@workgroup_size` resolvido.
+    /// Resolved `@workgroup_size`.
     pub workgroup_size: [u32; 3],
-    /// Avisos (ex.: binding ligado que o shader declara mas não usa).
+    /// Warnings (e.g. a bound binding that the shader declares but does not use).
     pub warnings: Vec<ShaderDiagnostic>,
 }
 
@@ -503,16 +504,16 @@ fn kind_text(k: &BindingKind) -> &'static str {
         BindingKind::Uniform => "var<uniform>",
         BindingKind::Storage { .. } => "var<storage>",
         BindingKind::StorageTexture { .. } => "storage texture",
-        BindingKind::Texture { .. } => "textura",
+        BindingKind::Texture { .. } => "texture",
         BindingKind::Sampler { .. } => "sampler",
-        _ => "recurso",
+        _ => "resource",
     }
 }
 
 fn synth_binding(job: &str, b: &BindingInfo) -> Result<KernelBinding, ShaderDiagnostic> {
     let unsupported = |what: &str| {
         err(format!(
-            "ComputeJob `{job}`: o binding `{}` ({what}) não é suportado em jobs dinâmicos",
+            "ComputeJob `{job}`: binding `{}` ({what}) is not supported in dynamic jobs",
             b.name
         ))
         .with_location(b.location.clone())
@@ -536,12 +537,12 @@ fn synth_binding(job: &str, b: &BindingInfo) -> Result<KernelBinding, ShaderDiag
                 StorageAccess::ReadOnly => Access::Read,
                 StorageAccess::WriteOnly => Access::Write,
                 StorageAccess::ReadWrite => Access::ReadWrite,
-                StorageAccess::Atomic => return Err(unsupported("storage texture atômica")),
+                StorageAccess::Atomic => return Err(unsupported("atomic storage texture")),
             };
             let d3 = match dim {
                 Dim::D2 => false,
                 Dim::D3 => true,
-                _ => return Err(unsupported("dimensão diferente de 2d/3d")),
+                _ => return Err(unsupported("dimension other than 2d/3d")),
             };
             KernelBindingKind::StorageTexture {
                 access,
@@ -555,12 +556,14 @@ fn synth_binding(job: &str, b: &BindingInfo) -> Result<KernelBinding, ShaderDiag
             multisampled,
         } => {
             if *multisampled || *sample != SampleKind::Float {
-                return Err(unsupported("só texturas `f32` filtráveis, sem multisample"));
+                return Err(unsupported(
+                    "only filterable `f32` textures, without multisampling",
+                ));
             }
             let d3 = match dim {
                 Dim::D2 => false,
                 Dim::D3 => true,
-                _ => return Err(unsupported("dimensão diferente de 2d/3d")),
+                _ => return Err(unsupported("dimension other than 2d/3d")),
             };
             KernelBindingKind::Texture { d3 }
         }
@@ -582,18 +585,18 @@ fn synth_binding(job: &str, b: &BindingInfo) -> Result<KernelBinding, ShaderDiag
     })
 }
 
-/// Um binding do `@group(1)` de um `ComputeJob`: o recurso por view, reconhecido pelo tipo
-/// (prism-aov.44). `var<uniform> x: View` (`bevy_render::view::View`) = a view uniform;
-/// `var<uniform> x: PrismViewInfo` (32 bytes, o mesmo struct do `#[view(info)]`) = o slot da
-/// view; `texture_depth_2d` = depth do prepass; `texture_2d<f32>` = normais do prepass.
+/// A `@group(1)` binding of a `ComputeJob`: the per-view resource, recognized by type
+/// (prism-aov.44). `var<uniform> x: View` (`bevy_render::view::View`) = the view uniform;
+/// `var<uniform> x: PrismViewInfo` (32 bytes, the same struct as `#[view(info)]`) = the view's
+/// slot; `texture_depth_2d` = prepass depth; `texture_2d<f32>` = prepass normals.
 fn synth_view_binding(job: &str, b: &BindingInfo) -> Result<KernelBinding, ShaderDiagnostic> {
     let resource = match &b.kind {
         BindingKind::Uniform if b.ty == "View" => ViewResource::Uniform,
         BindingKind::Uniform if b.ty == "PrismViewInfo" => {
             if b.size != Some(crate::views::VIEW_INFO_SIZE) {
                 return Err(err(format!(
-                    "ComputeJob `{job}`: o uniform por view `{}: PrismViewInfo` tem {} bytes; o \
-                     `PrismViewInfo` do Prism tem {}",
+                    "ComputeJob `{job}`: the per-view uniform `{}: PrismViewInfo` has {} bytes; \
+                     Prism's `PrismViewInfo` has {}",
                     b.name,
                     b.size.unwrap_or(0),
                     crate::views::VIEW_INFO_SIZE
@@ -614,17 +617,17 @@ fn synth_view_binding(job: &str, b: &BindingInfo) -> Result<KernelBinding, Shade
         } => ViewResource::Normal,
         _ => {
             return Err(err(format!(
-                "ComputeJob `{job}`: o binding `{}` ({}: {}) está em @group(1), o grupo por \
-                 view, mas não é um recurso de view",
+                "ComputeJob `{job}`: binding `{}` ({}: {}) is in @group(1), the per-view \
+                 group, but is not a view resource",
                 b.name,
                 kind_text(&b.kind),
                 b.ty
             ))
             .with_location(b.location.clone())
             .with_note(
-                "no @group(1) um ComputeJob aceita `var<uniform> x: View`, `var<uniform> x: \
-                 PrismViewInfo`, `texture_depth_2d` (depth do prepass) e `texture_2d<f32>` \
-                 (normais do prepass)",
+                "in @group(1) a ComputeJob accepts `var<uniform> x: View`, `var<uniform> x: \
+                 PrismViewInfo`, `texture_depth_2d` (prepass depth) and `texture_2d<f32>` \
+                 (prepass normals)",
             ));
         }
     };
@@ -635,21 +638,21 @@ fn synth_view_binding(job: &str, b: &BindingInfo) -> Result<KernelBinding, Shade
     Ok(kb)
 }
 
-/// Resolve os nomes de `job` contra a reflection do shader composto.
+/// Resolves the names of `job` against the reflection of the composed shader.
 ///
-/// Resolução (main world, a cada frame, com a reflection do `ShaderWatch`):
+/// Resolution (main world, every frame, with the reflection from `ShaderWatch`):
 ///
-/// - cada binding do shader (só `@group(0)`) precisa de um `.bind(nome, ..)` do tipo certo
-///   (storage ↔ `GpuBuffer`, textura/storage texture ↔ imagem, sampler ↔ `.bind_sampler`), com o
-///   stride do buffer igual ao do array; os uniforms são montados a partir dos `.set(..)` (os
-///   membros não dados ficam zerados);
-/// - `.set(nome, valor)` procura, nesta ordem: constante `override`, uniform inteiro (`var<uniform>
-///   nome`), membro `uniform.membro` ou membro único `membro` de algum uniform; o tipo WGSL tem de
-///   casar;
-/// - nomes que não existem viram `ShaderError` com "você quis dizer"; o job fica com
-///   [`JobStatus::Error`](crate::JobStatus) e não roda;
-/// - os acessos do grafo saem da reflection: `var<storage, read>` = leitura, `read_write` =
-///   leitura e escrita, storage texture pelo acesso declarado, textura amostrada = leitura.
+/// - each shader binding (only `@group(0)`) needs a `.bind(name, ..)` of the right kind
+///   (storage ↔ `GpuBuffer`, texture/storage texture ↔ image, sampler ↔ `.bind_sampler`), with
+///   the buffer stride equal to the array's; uniforms are assembled from the `.set(..)` calls
+///   (members not given are zeroed);
+/// - `.set(name, value)` looks up, in this order: `override` constant, whole uniform
+///   (`var<uniform> name`), member `uniform.member` or unique member `member` of some uniform; the
+///   WGSL type must match;
+/// - names that do not exist become a `ShaderError` with "did you mean"; the job gets
+///   [`JobStatus::Error`](crate::JobStatus) and does not run;
+/// - the graph accesses come from the reflection: `var<storage, read>` = read, `read_write` =
+///   read and write, storage texture by its declared access, sampled texture = read.
 pub fn resolve_compute_job(
     job_name: &str,
     entry: &str,
@@ -659,7 +662,7 @@ pub fn resolve_compute_job(
     let entry_info = check_entry_point(job_name, entry, refl)?;
     let mut warnings = Vec::new();
 
-    // Nomes ligados que o shader não tem.
+    // Bound names the shader does not have.
     for (name, _) in &job.binds {
         if refl.binding(name).is_some() {
             continue;
@@ -667,7 +670,7 @@ pub fn resolve_compute_job(
         if refl.stripped_bindings.iter().any(|s| s == name) {
             warnings.push(
                 ShaderDiagnostic::warning(format!(
-                    "ComputeJob `{job_name}`: o binding `{name}` é declarado mas não é usado pelo \
+                    "ComputeJob `{job_name}`: binding `{name}` is declared but not used by the \
                      shader"
                 ))
                 .with_code(BINDING_MISMATCH),
@@ -675,30 +678,30 @@ pub fn resolve_compute_job(
             continue;
         }
         let mut d = err(format!(
-            "ComputeJob `{job_name}`: o shader não tem o binding `{name}` (.bind(\"{name}\", ..))"
+            "ComputeJob `{job_name}`: the shader has no binding `{name}` (.bind(\"{name}\", ..))"
         ));
         let names = refl.bindings.iter().map(|b| b.name.as_str());
         if let Some(s) = did_you_mean(name, names) {
-            d = d.with_help(format!("você quis dizer `{s}`?"));
+            d = d.with_help(format!("did you mean `{s}`?"));
         } else if !refl.bindings.is_empty() {
             let list: Vec<_> = refl
                 .bindings
                 .iter()
                 .map(|b| format!("`{}`", b.name))
                 .collect();
-            d = d.with_note(format!("bindings do shader: {}", list.join(", ")));
+            d = d.with_note(format!("shader bindings: {}", list.join(", ")));
         }
         return Err(d);
     }
 
-    // Valores: override, uniform inteiro, membro.
+    // Values: override, whole uniform, member.
     let mut constants = Vec::new();
     let mut uniform_sets: HashMap<String, Vec<(u64, &JobValue)>> = HashMap::default();
     for (name, value) in &job.values {
         if let Some(o) = refl.overrides.iter().find(|o| o.name == *name) {
             let Some(v) = value.scalar else {
                 return Err(err(format!(
-                    "ComputeJob `{job_name}`: a constante override `{name}: {}` recebeu um `{}`",
+                    "ComputeJob `{job_name}`: override constant `{name}: {}` received a `{}`",
                     o.ty, value.wgsl
                 )));
             };
@@ -709,7 +712,7 @@ pub fn resolve_compute_job(
             };
             if !ok {
                 return Err(err(format!(
-                    "ComputeJob `{job_name}`: valor {v} inválido para a constante override \
+                    "ComputeJob `{job_name}`: invalid value {v} for override constant \
                      `{name}: {}`",
                     o.ty
                 )));
@@ -747,7 +750,7 @@ pub fn resolve_compute_job(
                 .collect();
             if hits.len() > 1 {
                 return Err(err(format!(
-                    "ComputeJob `{job_name}`: `{name}` é membro de mais de um uniform; use \
+                    "ComputeJob `{job_name}`: `{name}` is a member of more than one uniform; use \
                      `uniform.{name}`"
                 )));
             }
@@ -770,20 +773,20 @@ pub fn resolve_compute_job(
                 }
             }
             let mut d = err(format!(
-                "ComputeJob `{job_name}`: `{name}` não é constante override nem uniform (ou \
-                 membro de uniform) do shader (.set(\"{name}\", ..))"
+                "ComputeJob `{job_name}`: `{name}` is not an override constant or a uniform (or \
+                 uniform member) of the shader (.set(\"{name}\", ..))"
             ));
             if let Some(s) = did_you_mean(name, candidates.iter().map(String::as_str)) {
-                d = d.with_help(format!("você quis dizer `{s}`?"));
+                d = d.with_help(format!("did you mean `{s}`?"));
             } else if !candidates.is_empty() {
-                d = d.with_note(format!("nomes aceitos: {}", candidates.join(", ")));
+                d = d.with_note(format!("accepted names: {}", candidates.join(", ")));
             }
             return Err(d);
         };
         if normalize_wgsl(&value.wgsl) != normalize_wgsl(&ty) || value.bytes.len() as u64 != size {
             return Err(err(format!(
-                "ComputeJob `{job_name}`: `{name}` é `{ty}` ({size} bytes) no shader, mas recebeu \
-                 `{}` ({} bytes)",
+                "ComputeJob `{job_name}`: `{name}` is `{ty}` ({size} bytes) in the shader, but \
+                 received `{}` ({} bytes)",
                 value.wgsl,
                 value.bytes.len()
             ))
@@ -795,7 +798,7 @@ pub fn resolve_compute_job(
             .push((offset, value));
     }
 
-    // Bindings do shader.
+    // Shader bindings.
     let mut bindings = Vec::new();
     let mut resources = Vec::new();
     let mut view_bindings = Vec::new();
@@ -803,8 +806,8 @@ pub fn resolve_compute_job(
         if b.group == VIEW_BIND_GROUP {
             if job.binds.iter().any(|(n, _)| *n == b.name) {
                 return Err(err(format!(
-                    "ComputeJob `{job_name}`: o binding `{}` está em @group(1) (por view): o \
-                     recurso vem da view em que o job roda e não é ligado com .bind",
+                    "ComputeJob `{job_name}`: binding `{}` is in @group(1) (per view): the \
+                     resource comes from the view the job runs in and is not bound with .bind",
                     b.name
                 ))
                 .with_location(b.location.clone()));
@@ -814,8 +817,8 @@ pub fn resolve_compute_job(
         }
         if b.group != KERNEL_BIND_GROUP {
             return Err(err(format!(
-                "ComputeJob `{job_name}`: o binding `{}` está em @group({}); jobs dinâmicos só \
-                 usam @group(0) (e @group(1) para os recursos por view)",
+                "ComputeJob `{job_name}`: binding `{}` is in @group({}); dynamic jobs only \
+                 use @group(0) (and @group(1) for the per-view resources)",
                 b.name, b.group
             ))
             .with_location(b.location.clone()));
@@ -830,7 +833,7 @@ pub fn resolve_compute_job(
             }
             if bytes.is_empty() {
                 return Err(err(format!(
-                    "ComputeJob `{job_name}`: tamanho desconhecido do uniform `{}`",
+                    "ComputeJob `{job_name}`: unknown size of uniform `{}`",
                     b.name
                 )));
             }
@@ -838,7 +841,7 @@ pub fn resolve_compute_job(
         } else {
             let Some((_, r)) = job.binds.iter().find(|(n, _)| *n == b.name) else {
                 return Err(err(format!(
-                    "ComputeJob `{job_name}`: o binding `{}` ({}: {}) não foi ligado",
+                    "ComputeJob `{job_name}`: binding `{}` ({}: {}) is not bound",
                     b.name,
                     kind_text(&b.kind),
                     b.ty
@@ -852,7 +855,7 @@ pub fn resolve_compute_job(
         resources.push(res);
     }
 
-    // R5: limites por estágio (prism-aov.28, prism-aov.38).
+    // R5: per-stage limits (prism-aov.28, prism-aov.38).
     let all: Vec<KernelBinding> = bindings.iter().chain(&view_bindings).cloned().collect();
     crate::kernel::check_stage_limits(&format!("ComputeJob {job_name}"), &all)?;
     let workgroup_size = entry_info
@@ -875,7 +878,7 @@ fn check_resource(
 ) -> Result<KernelResource, ShaderDiagnostic> {
     let mismatch = |got: &str| {
         err(format!(
-            "ComputeJob `{job}`: o binding `{}` é {} (`{}`), mas recebeu {got}",
+            "ComputeJob `{job}`: binding `{}` is a {} (`{}`), but received {got}",
             b.name,
             kind_text(&b.kind),
             b.ty
@@ -890,7 +893,7 @@ fn check_resource(
                 && stride != elem
             {
                 return Err(mismatch(&format!(
-                    "um buffer com elementos de {elem} bytes (o array do shader tem stride \
+                    "a buffer with {elem}-byte elements (the shader array has stride \
                      {stride})"
                 )));
             }
@@ -905,14 +908,14 @@ fn check_resource(
             Ok(KernelResource::Sampler(*id))
         }
         (_, KernelResource::Buffer(_) | KernelResource::DoubleBuffer { .. }) => {
-            Err(mismatch("um buffer"))
+            Err(mismatch("a buffer"))
         }
-        (_, KernelResource::Sampler(_)) => Err(mismatch("um sampler")),
-        _ => Err(mismatch("uma imagem")),
+        (_, KernelResource::Sampler(_)) => Err(mismatch("a sampler")),
+        _ => Err(mismatch("an image")),
     }
 }
 
-/// Diagnósticos de jobs dinâmicos já reportados (main world).
+/// Dynamic job diagnostics already reported (main world).
 #[derive(Resource, Default)]
 pub(crate) struct DynamicReports(HashSet<String>);
 
@@ -946,7 +949,8 @@ impl StepKernel for ComputeJob {
             watch.watch(&kernel.shader, self.defs.clone());
             match watch.status(kernel.shader.id(), &self.defs) {
                 None | Some(WatchStatus::Pending) => Err(None),
-                // O `ShaderWatch` já reportou (um import faltante vira erro depois da carência).
+                // `ShaderWatch` already reported it (a missing import becomes an error after the
+                // grace period).
                 Some(WatchStatus::Err(d)) if d.code.as_deref() == Some(MISSING_IMPORT) => Err(None),
                 Some(WatchStatus::Err(d)) => Err(Some((d.message.clone(), None))),
                 Some(WatchStatus::Ok(refl)) => {
@@ -991,10 +995,10 @@ impl StepKernel for ComputeJob {
                 let mut layout_bindings = r.bindings;
                 layout_bindings.extend(r.view_bindings);
                 let key = hash_key((kernel.shader.id(), &kernel.entry, &layout_text));
-                // Sem o hash do WGSL (prism-3xc.12): uma edição de corpo atualiza a cópia do
-                // mesmo layout e o Bevy recompila o pipeline no mesmo id (B2), como num kernel
-                // tipado; com o hash, cada edição criava um pipeline a mais, e cada edição
-                // seguinte recompilava todos os anteriores (todos usam a mesma cópia).
+                // Without the WGSL hash (prism-3xc.12): a body edit updates the copy of the
+                // same layout and Bevy recompiles the pipeline under the same id (B2), as with a
+                // typed kernel; with the hash, each edit created one more pipeline, and each
+                // following edit recompiled all the previous ones (they all use the same copy).
                 let variant_key = hash_key(&self.defs);
                 let shader = kernel_shader_copy(world, &kernel.shader, key);
                 StepPlan::Ready(Box::new(ReadyStep {
@@ -1030,31 +1034,30 @@ impl StepKernel for ComputeJob {
     }
 }
 
-/// Cópias versionadas dos shaders dos kernels dinâmicos, uma por `(shader, layout)`
-/// (`docs/phase-4-design.md` §3.1, linha "Layout / bindings").
+/// Versioned copies of the dynamic kernels' shaders, one per `(shader, layout)`
+/// (`docs/phase-4-design.md` §3.1, row "Layout / bindings").
 ///
-/// No Bevy 0.20.1, um `Shader` modificado re-enfileira **no mesmo id** todo pipeline que o usa
-/// (B2). Se o hot reload de um `.wesl` acrescenta um binding, o pipeline antigo do `ComputeJob`
-/// (com o layout antigo) seria recompilado com a fonte nova e o wgpu acusaria "Error matching
-/// shader requirements against the pipeline" (erro de validação, que derruba o app). Por isso o
-/// pipeline de um `ComputeJob` usa uma **cópia** do shader por layout: mudar só o corpo atualiza
-/// a cópia do mesmo layout (o Bevy recompila no lugar); mudar o layout cria outra cópia, e o
-/// pipeline antigo continua com a fonte antiga, válido. A cópia tem um caminho de módulo irmão do
-/// original (`.../x__prism_l<layout>`), então imports relativos continuam valendo; o portão de
-/// shaders valida o original com os defs da cópia ([`prism_shader::ShaderGate::alias`]).
+/// In Bevy 0.20.1, a modified `Shader` re-queues **under the same id** every pipeline that uses it
+/// (B2). If a hot reload of a `.wesl` adds a binding, the `ComputeJob`'s old pipeline (with the
+/// old layout) would be recompiled with the new source and wgpu would report "Error matching
+/// shader requirements against the pipeline" (a validation error, which brings the app down). So
+/// a `ComputeJob`'s pipeline uses one shader **copy** per layout: changing only the body updates
+/// the copy of the same layout (Bevy recompiles in place); changing the layout creates another
+/// copy, and the old pipeline keeps the old source, still valid. The copy has a module path that
+/// is a sibling of the original (`.../x__prism_l<layout>`), so relative imports keep working; the
+/// shader gate validates the original with the copy's defs ([`prism_shader::ShaderGate::alias`]).
 ///
-/// **Liberação (prism-3xc.12):** uma cópia que nenhum job usou por
-/// [`ComputeJobCache::keep_frames`] frames é solta (o handle cai, o portão esquece o alias) e o
-/// núcleo de pipelines do mesmo layout no render world sai junto ([`sync_dynamic_cores`]). A cópia
-/// sai do `Assets<Shader>` explicitamente (os descritores do `PipelineCache` guardam handles
-/// fortes). Os pipelines dela ficam no `PipelineCache` do Bevy 0.20.1 (que não remove
-/// pipelines), mas o shader removido os devolve à fila (`PipelineCache::remove_shader`), o que
-/// solta o pipeline do wgpu; a entrada fica esperando o shader, sem compilar (uma consulta por
-/// frame).
+/// **Release (prism-3xc.12):** a copy that no job has used for [`ComputeJobCache::keep_frames`]
+/// frames is released (the handle is dropped, the gate forgets the alias) and the pipeline core of
+/// the same layout in the render world goes with it ([`sync_dynamic_cores`]). The copy is removed
+/// from `Assets<Shader>` explicitly (the `PipelineCache` descriptors hold strong handles). Its
+/// pipelines stay in Bevy 0.20.1's `PipelineCache` (which does not remove pipelines), but the
+/// removed shader sends them back to the queue (`PipelineCache::remove_shader`), which releases
+/// the wgpu pipeline; the entry waits for the shader without compiling (one lookup per frame).
 #[derive(Resource, Default)]
 pub(crate) struct KernelShaderCopies {
     copies: HashMap<(AssetId<Shader>, u64), ShaderCopy>,
-    /// Layouts com cópia viva (os núcleos do render world fora daqui são soltos).
+    /// Layouts with a live copy (render-world cores not in here are released).
     live_layouts: HashSet<u64>,
     frame: u64,
 }
@@ -1065,11 +1068,11 @@ struct ShaderCopy {
     last_used: u64,
 }
 
-/// Quanto tempo uma cópia de shader de `ComputeJob` (e o núcleo de pipelines do layout dela)
-/// sobrevive sem nenhum job (prism-3xc.12). Recurso opcional do main world.
+/// How long a `ComputeJob` shader copy (and the pipeline core of its layout) survives without
+/// any job (prism-3xc.12). Optional main-world resource.
 #[derive(Resource, Clone, Copy, Debug)]
 pub struct ComputeJobCache {
-    /// Frames sem uso até soltar (padrão: 120).
+    /// Unused frames before release (default: 120).
     pub keep_frames: u64,
 }
 
@@ -1079,21 +1082,21 @@ impl Default for ComputeJobCache {
     }
 }
 
-/// Cópias de shader por layout vivas (main world; diagnóstico e testes).
+/// Live per-layout shader copies (main world; diagnostics and tests).
 pub fn compute_job_shader_copies(world: &World) -> usize {
     world
         .get_resource::<KernelShaderCopies>()
         .map_or(0, |c| c.copies.len())
 }
 
-/// Núcleos de pipelines de `ComputeJob` vivos (render world; diagnóstico e testes).
+/// Live `ComputeJob` pipeline cores (render world; diagnostics and tests).
 pub fn compute_job_pipeline_cores(render_world: &World) -> usize {
     render_world
         .get_resource::<DynamicPipelines>()
         .map_or(0, |d| d.cores.len())
 }
 
-/// Main world, todo frame: solta as cópias sem uso há mais de `keep_frames`.
+/// Main world, every frame: releases the copies unused for more than `keep_frames`.
 pub(crate) fn sweep_kernel_shader_copies(world: &mut World) {
     let keep = world
         .get_resource::<ComputeJobCache>()
@@ -1126,12 +1129,12 @@ pub(crate) fn sweep_kernel_shader_copies(world: &mut World) {
     let live: HashSet<u64> = copies.copies.keys().map(|(_, l)| *l).collect();
     copies.live_layouts = live;
     debug!(
-        "prism: {} cópia(s) de shader de ComputeJob sem uso por {keep} frames soltas",
+        "prism: released {} ComputeJob shader copy(ies) unused for {keep} frames",
         freed.len()
     );
-    // Remoção explícita: os descritores no `PipelineCache` guardam handles fortes da cópia, então
-    // soltar o nosso não basta. Com o `AssetEvent::Removed`, o Bevy chama `remove_shader`, que
-    // devolve os pipelines da cópia à fila (o pipeline do wgpu é solto).
+    // Explicit removal: the descriptors in the `PipelineCache` hold strong handles to the copy,
+    // so dropping ours is not enough. On `AssetEvent::Removed`, Bevy calls `remove_shader`, which
+    // sends the copy's pipelines back to the queue (the wgpu pipeline is released).
     if let Some(mut shaders) = world.get_resource_mut::<Assets<Shader>>() {
         for id in &freed {
             let _ = shaders.remove(*id);
@@ -1144,7 +1147,7 @@ pub(crate) fn sweep_kernel_shader_copies(world: &mut World) {
     }
 }
 
-/// Extract: solta os núcleos de pipelines cujo layout não tem mais cópia viva no main world.
+/// Extract: releases the pipeline cores whose layout no longer has a live copy in the main world.
 pub(crate) fn sync_dynamic_cores(
     copies: prism_bevy_compat::render::Extract<Option<Res<KernelShaderCopies>>>,
     dp: Option<ResMut<DynamicPipelines>>,
@@ -1161,7 +1164,7 @@ fn source_hash(s: &Shader) -> u64 {
     hash_key((s.source.as_str(), &s.shader_defs))
 }
 
-/// A cópia de `original` para o layout `layout_key` (criada ou atualizada para a fonte atual).
+/// The copy of `original` for layout `layout_key` (created or updated to the current source).
 fn kernel_shader_copy(
     world: &mut World,
     original: &Handle<Shader>,
@@ -1225,8 +1228,8 @@ fn kernel_shader_copy(
     handle
 }
 
-/// Núcleos de pipelines dos kernels dinâmicos (render world), por shader + entry + layout.
-/// Recriado no `RenderStartup` (recovery).
+/// Pipeline cores of the dynamic kernels (render world), by shader + entry + layout.
+/// Recreated at `RenderStartup` (recovery).
 #[derive(Resource, Default)]
 pub(crate) struct DynamicPipelines {
     cores: HashMap<u64, PipelineCore>,
@@ -1238,7 +1241,7 @@ fn prepare_dynamic_step(
     ctx: &mut PrepCtx<'_>,
 ) -> (JobStatus, Option<PreparedDispatch>) {
     let Some(layout) = step.layout.clone() else {
-        return (JobStatus::Error("ComputeJob sem layout".into()), None);
+        return (JobStatus::Error("ComputeJob without layout".into()), None);
     };
     let Some(mut dp) = world.remove_resource::<DynamicPipelines>() else {
         return (JobStatus::Pending, None);

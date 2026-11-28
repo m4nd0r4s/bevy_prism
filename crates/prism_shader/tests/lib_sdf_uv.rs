@@ -1,7 +1,7 @@
-//! `bevy_prism::sdf` e a parte sem textura do `bevy_prism::uv` na GPU (kernel
-//! `assets/shaders/lib_sdf_uv.wesl`) contra uma referência na CPU: erro absoluto ≤ 1e-4
-//! (`docs/phase-3-design.md` §6.3). As funções que amostram textura (`triplanar_sample`,
-//! `triplanar_normal`, `parallax_occlusion`, `flipbook_blend`) são testadas num material
+//! `bevy_prism::sdf` and the texture-free part of `bevy_prism::uv` on the GPU (kernel
+//! `assets/shaders/lib_sdf_uv.wesl`) against a CPU reference: absolute error ≤ 1e-4
+//! (`docs/phase-3-design.md` §6.3). The functions that sample textures (`triplanar_sample`,
+//! `triplanar_normal`, `parallax_occlusion`, `flipbook_blend`) are tested in a material
 //! (`prism_material/tests/surface_library.rs`).
 //!
 //!   cargo test -p prism_shader --test lib_sdf_uv
@@ -125,7 +125,7 @@ fn reference(v: Vec4) -> [f32; K] {
     o
 }
 
-/// xyz em [-2, 2], w em [0, τ).
+/// xyz in [-2, 2], w in [0, τ).
 fn inputs() -> Vec<Vec4> {
     let mut s = 0x2545_f491u32;
     let mut next = || {
@@ -148,14 +148,14 @@ fn inputs() -> Vec<Vec4> {
 
 #[test]
 fn cpu_reference_is_sane() {
-    // Sinais: dentro < 0, fora > 0; normal da caixa unitária.
+    // Signs: inside < 0, outside > 0; normal of the unit box.
     let r = reference(Vec4::ZERO);
     assert!(r[4] < 0.0 && r[5] < 0.0 && r[0] < 0.0);
     let r = reference(Vec4::new(1.9, 1.9, 1.9, 0.0));
     assert!(r[4] > 0.0 && r[5] > 0.0 && r[8] > 0.0);
     let r = reference(Vec4::new(1.5, 0.0, 0.0, 0.0));
     assert!((Vec3::new(r[19], r[20], r[21]) - Vec3::X).length() < 1e-4);
-    // flipbook: quadro 5 de 4×3 = coluna 1, linha 1.
+    // flipbook: frame 5 of 4×3 = column 1, row 1.
     let uv = Vec2::splat(0.5);
     let f = 5u32;
     let cell = Vec2::new((f % 4) as f32, (f / 4) as f32);
@@ -179,7 +179,7 @@ fn sdf_and_uv_match_cpu(gpu: &mut GpuTestContext) {
     for (i, v) in data.iter().enumerate() {
         for (j, w) in reference(*v).iter().enumerate() {
             let mut e = (got[i * K + j] - w).abs();
-            // polar: o ângulo é cíclico em [0, 1).
+            // polar: the angle wraps in [0, 1).
             if j == 30 {
                 e = e.min((e - 1.0).abs());
             }
@@ -189,12 +189,12 @@ fn sdf_and_uv_match_cpu(gpu: &mut GpuTestContext) {
         }
     }
     println!(
-        "lib_sdf_uv: erro máximo {:e} (entrada {}, saída {})",
+        "lib_sdf_uv: max error {:e} (input {}, output {})",
         worst.0, worst.1, worst.2
     );
     assert!(
         worst.0 <= 1e-4,
-        "bevy_prism::{{sdf, uv}}: erro {:e} > 1e-4 (entrada {}, saída {})",
+        "bevy_prism::{{sdf, uv}}: error {:e} > 1e-4 (input {}, output {})",
         worst.0,
         worst.1,
         worst.2

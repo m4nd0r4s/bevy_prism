@@ -1,5 +1,5 @@
-// Conta execuções por elemento. O padrão do override (16) é diferente do valor do kernel (64):
-// se o Prism não passar a constante ao pipeline, o dispatch não cobre o buffer inteiro.
+// Counts runs per element. The override default (16) differs from the kernel's value (64):
+// if Prism does not pass the constant to the pipeline, the dispatch does not cover the whole buffer.
 import prism_generated::fill::data;
 
 override WG: u32 = 16;

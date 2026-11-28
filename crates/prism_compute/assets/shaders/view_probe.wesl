@@ -1,4 +1,4 @@
-// Por câmera: grava a largura do viewport (view uniform) e a largura da depth do prepass.
+// Per camera: writes the viewport width (view uniform) and the prepass depth width.
 import prism_generated::view_probe::{out, view, depth};
 
 @compute @workgroup_size(1)

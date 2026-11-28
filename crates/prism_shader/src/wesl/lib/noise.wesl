@@ -1,15 +1,15 @@
-// bevy_prism::noise — biblioteca v1 (docs/phase-3-design.md §5.2). Ruído procedural
-// determinístico, sem textura: o hash das células é o pcg2d/pcg3d do bevy_prism::random sobre
-// as coordenadas inteiras da célula (igual na CPU: prism_shader/tests/lib_noise.rs).
+// bevy_prism::noise — library v1 (docs/phase-3-design.md §5.2). Deterministic procedural
+// noise, no textures: the cell hash is bevy_prism::random's pcg2d/pcg3d over the cell's
+// integer coordinates (same on the CPU: prism_shader/tests/lib_noise.rs).
 //
-// Faixas: value/perlin/simplex em ~[-1, 1]; worley -> (F1, F2) >= 0 (distância às duas
-// sementes mais próximas, células unitárias); fbm em ~[-1, 1] (normalizado pela soma das
-// amplitudes); ridged em [0, 1]. Tudo f32; sem bool em structs.
-// Fora do v1: perlin4/simplex4 (ver docs/phase-3-design.md, "Desvios (Leva 2–3)").
+// Ranges: value/perlin/simplex in ~[-1, 1]; worley -> (F1, F2) >= 0 (distance to the two
+// nearest seeds, unit cells); fbm in ~[-1, 1] (normalized by the sum of the
+// amplitudes); ridged in [0, 1]. All f32; no bool in structs.
+// Not in v1: perlin4/simplex4 (see docs/phase-3-design.md, "Deviations (Wave 2–3)").
 
 import bevy_prism::random::{pcg2d, pcg3d, u32_to_unit};
 
-// ---- hash das células ----
+// ---- cell hash ----
 
 fn cell_hash2(c: vec2<i32>) -> vec2<u32> {
     return pcg2d(bitcast<vec2<u32>>(c));
@@ -19,7 +19,7 @@ fn cell_hash3(c: vec3<i32>) -> vec3<u32> {
     return pcg3d(bitcast<vec3<u32>>(c));
 }
 
-// Gradiente unitário de uma célula 2D (8 direções).
+// Unit gradient of a 2D cell (8 directions).
 fn cell_grad2(c: vec2<i32>) -> vec2<f32> {
     var dirs = array<vec2<f32>, 8>(
         vec2<f32>(1.0, 0.0), vec2<f32>(-1.0, 0.0), vec2<f32>(0.0, 1.0), vec2<f32>(0.0, -1.0),
@@ -29,7 +29,7 @@ fn cell_grad2(c: vec2<i32>) -> vec2<f32> {
     return dirs[cell_hash2(c).x & 7u];
 }
 
-// Gradiente de uma célula 3D (as 12 arestas do cubo + 4 repetidas, Perlin 2002).
+// Gradient of a 3D cell (the 12 cube edges + 4 repeated, Perlin 2002).
 fn cell_grad3(c: vec3<i32>) -> vec3<f32> {
     var dirs = array<vec3<f32>, 16>(
         vec3<f32>(1.0, 1.0, 0.0), vec3<f32>(-1.0, 1.0, 0.0), vec3<f32>(1.0, -1.0, 0.0), vec3<f32>(-1.0, -1.0, 0.0),
@@ -76,7 +76,7 @@ fn value3(p: vec3<f32>) -> f32 {
     return mix(z0, z1, u.z) * 2.0 - 1.0;
 }
 
-// ---- perlin (gradiente, interpolação quíntica) ----
+// ---- perlin (gradient, quintic interpolation) ----
 
 fn perlin2(p: vec2<f32>) -> f32 {
     let i = vec2<i32>(floor(p));
@@ -142,7 +142,7 @@ fn simplex3(p: vec3<f32>) -> f32 {
     let i = floor(p + vec3<f32>(s));
     let t = (i.x + i.y + i.z) * G3;
     let x0 = p - (i - vec3<f32>(t));
-    // Ordem dos eixos (qual simplex do cubo).
+    // Axis order (which simplex of the cube).
     let ge = step(x0.yzx, x0.xyz);      // x>=y, y>=z, z>=x
     let lt = vec3<f32>(1.0) - ge.zxy;   // x<z, y<x, z<y
     let o1 = min(ge, lt);
@@ -217,7 +217,7 @@ fn worley3(p: vec3<f32>) -> vec2<f32> {
     return vec2<f32>(f1, f2);
 }
 
-// ---- fractais (sobre o perlin) ----
+// ---- fractals (on top of perlin) ----
 
 fn fbm2(p: vec2<f32>, octaves: i32, lacunarity: f32, gain: f32) -> f32 {
     var sum = 0.0;
@@ -247,7 +247,7 @@ fn fbm3(p: vec3<f32>, octaves: i32, lacunarity: f32, gain: f32) -> f32 {
     return sum / max(norm, 1e-6);
 }
 
-// Ridged multifractal simples: soma de (1 - |perlin|)^2, em [0, 1].
+// Simple ridged multifractal: sum of (1 - |perlin|)^2, in [0, 1].
 fn ridged2(p: vec2<f32>, octaves: i32, lacunarity: f32, gain: f32) -> f32 {
     var sum = 0.0;
     var norm = 0.0;
@@ -278,11 +278,11 @@ fn ridged3(p: vec3<f32>, octaves: i32, lacunarity: f32, gain: f32) -> f32 {
     return sum / max(norm, 1e-6);
 }
 
-// ---- campos derivados (diferenças centrais, eps = 0.05: o campo é suave na escala da célula) ----
+// ---- derived fields (central differences, eps = 0.05: the field is smooth at the cell scale) ----
 
 const CURL_EPS: f32 = 0.05;
 
-// Rotacional de um potencial escalar (perlin2): campo 2D sem divergência.
+// Curl of a scalar potential (perlin2): divergence-free 2D field.
 fn curl2(p: vec2<f32>) -> vec2<f32> {
     let e = CURL_EPS;
     let dx = perlin2(p + vec2<f32>(e, 0.0)) - perlin2(p - vec2<f32>(e, 0.0));
@@ -290,7 +290,7 @@ fn curl2(p: vec2<f32>) -> vec2<f32> {
     return vec2<f32>(dy, -dx) / (2.0 * e);
 }
 
-// Rotacional de um potencial vetorial (três perlin3 deslocados): campo 3D sem divergência.
+// Curl of a vector potential (three offset perlin3): divergence-free 3D field.
 fn curl_potential(p: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(
         perlin3(p),
@@ -307,7 +307,7 @@ fn curl3(p: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(py.z - pz.y, pz.x - px.z, px.y - py.x) / (2.0 * e);
 }
 
-// Deforma o domínio com dois perlin2 deslocados.
+// Warps the domain with two offset perlin2.
 fn domain_warp2(p: vec2<f32>, amount: f32) -> vec2<f32> {
     let w = vec2<f32>(perlin2(p + vec2<f32>(17.13, -3.71)), perlin2(p + vec2<f32>(-8.29, 41.57)));
     return p + amount * w;

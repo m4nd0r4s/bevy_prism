@@ -1,5 +1,5 @@
-//! Nível 3 (proposta §7.4): [`GpuCommands`], dispatches imperativos gravados por qualquer sistema
-//! do main world, e [`GpuAlgorithm`], a base dos algoritmos de várias etapas (`prism_std`).
+//! Level 3 (proposal §7.4): [`GpuCommands`], imperative dispatches recorded by any main-world
+//! system, and [`GpuAlgorithm`], the basis of multi-pass algorithms (`prism_std`).
 
 use bevy::ecs::system::SystemParam;
 use bevy::platform::collections::{HashMap, HashSet};
@@ -12,7 +12,7 @@ use crate::job::{AsImageHandle, Dispatch, JobSeq, PipelinePolicy};
 use crate::render::ExtractedStep;
 use crate::step::{ComputeStep, IntoComputeStep, StepOptions, hash_key, plan_step};
 
-/// Um comando gravado.
+/// A recorded command.
 pub(crate) struct RecordedCommand {
     kernel: ComputeStep,
     dispatch: Option<Dispatch>,
@@ -24,15 +24,15 @@ pub(crate) struct RecordedCommand {
     order: i32,
     policy: PipelinePolicy,
     seq: u64,
-    /// Grupo atômico (`GpuCommands::run`); 0 = comando avulso.
+    /// Atomic group (`GpuCommands::run`); 0 = standalone command.
     group: u64,
-    /// Frames em que o comando já foi adiado (shader/variante ainda carregando).
+    /// Frames the command has already been deferred (shader/variant still loading).
     deferred: u32,
 }
 
 pub(crate) enum QueueItem {
     Dispatch(Box<RecordedCommand>),
-    /// Troca de um recurso duplo (e o grupo atômico a que pertence; 0 = avulsa).
+    /// Swap of a double resource (and the atomic group it belongs to; 0 = standalone).
     Swap(SwapState, u64),
 }
 
@@ -52,10 +52,10 @@ impl QueueItem {
     }
 }
 
-/// Frames que um comando pode ficar adiado (shader ainda carregando) antes de ser descartado.
+/// Frames a command may stay deferred (shader still loading) before it is dropped.
 pub const MAX_COMMAND_DEFER_FRAMES: u32 = 600;
 
-/// Comandos gravados neste frame (main world), na ordem de gravação.
+/// Commands recorded this frame (main world), in recording order.
 #[derive(Resource, Default)]
 pub struct GpuCommandQueue {
     items: Vec<QueueItem>,
@@ -64,26 +64,25 @@ pub struct GpuCommandQueue {
 }
 
 impl GpuCommandQueue {
-    /// Número de itens gravados ainda não planejados (dispatches e trocas), incluindo os
-    /// adiados de frames anteriores porque um shader ainda estava carregando. Depois do
-    /// `PostUpdate`, `is_empty()` quer dizer que tudo o que foi gravado foi planejado e roda
-    /// neste frame.
+    /// Number of recorded items not yet planned (dispatches and swaps), including those deferred
+    /// from previous frames because a shader was still loading. After `PostUpdate`, `is_empty()`
+    /// means everything recorded was planned and runs this frame.
     pub fn len(&self) -> usize {
         self.items.len()
     }
 
-    /// `true` se não há comandos pendentes.
+    /// `true` if there are no pending commands.
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
     }
 
-    /// Há itens ou disparos a planejar (atividade do compute, [`crate::activity`]).
+    /// There are items or triggers to plan (compute activity, [`crate::activity`]).
     pub(crate) fn has_work(&self) -> bool {
         !self.items.is_empty() || !self.triggers.is_empty()
     }
 }
 
-/// `SystemParam` para gravar dispatches de compute de qualquer sistema do main world.
+/// `SystemParam` to record compute dispatches from any main-world system.
 ///
 /// ```no_run
 /// use bevy::prelude::*;
@@ -112,22 +111,22 @@ impl GpuCommandQueue {
 /// }
 /// ```
 ///
-/// - Os comandos de um frame são planejados no `PostUpdate` ([`PrismComputeSystems::PlanDynamic`]),
-///   viram nós do grafo da GPU (acessos tirados do kernel) e rodam **uma vez**, naquele frame.
-///   Grave em `Update` (ou antes do `PrismComputeSystems::PlanDynamic`); o que for gravado depois
-///   roda no frame seguinte.
-/// - **Ordem**: dentro do mesmo estágio (explícito ou inferido), os comandos rodam na ordem de
-///   gravação (restrição dura, mesmo entre sistemas diferentes: vale a ordem em que os sistemas
-///   rodaram). Os dados ainda ordenam os comandos em relação aos jobs.
-/// - **Pipeline**: por padrão `PipelinePolicy::BlockOnFirstUse` (um comando é um evento: no
-///   primeiro uso o frame espera o pipeline compilar). Um comando cujo shader (ou variante)
-///   ainda não carregou é **adiado** para o frame seguinte, junto com tudo o que foi gravado
-///   depois dele (a fila é FIFO: a ordem de gravação se mantém); depois de
-///   [`MAX_COMMAND_DEFER_FRAMES`] frames é descartado com aviso. Um comando com erro é
-///   descartado (com log). Os comandos de um [`GpuAlgorithm`] são atômicos ([`Self::run`]).
-/// - Recursos duplos (`ping_pong`) trocam depois de cada comando (auto-swap); [`Self::swap`]
-///   troca explicitamente entre dois comandos.
-/// - Kernels tipados têm de estar registrados (`add_kernel`); `#[view]` não é aceito.
+/// - A frame's commands are planned in `PostUpdate` ([`PrismComputeSystems::PlanDynamic`]),
+///   become GPU graph nodes (accesses taken from the kernel) and run **once**, in that frame.
+///   Record in `Update` (or before `PrismComputeSystems::PlanDynamic`); anything recorded later
+///   runs in the next frame.
+/// - **Order**: within the same stage (explicit or inferred), commands run in recording order
+///   (a hard constraint, even across different systems: the order in which the systems ran
+///   applies). Data still orders the commands relative to jobs.
+/// - **Pipeline**: `PipelinePolicy::BlockOnFirstUse` by default (a command is an event: on first
+///   use the frame waits for the pipeline to compile). A command whose shader (or variant) has
+///   not loaded yet is **deferred** to the next frame, together with everything recorded after
+///   it (the queue is FIFO: recording order is preserved); after [`MAX_COMMAND_DEFER_FRAMES`]
+///   frames it is dropped with a warning. A command with an error is dropped (with a log). The
+///   commands of a [`GpuAlgorithm`] are atomic ([`Self::run`]).
+/// - Double resources (`ping_pong`) swap after each command (auto-swap); [`Self::swap`] swaps
+///   explicitly between two commands.
+/// - Typed kernels must be registered (`add_kernel`); `#[view]` is not accepted.
 ///
 /// [`PrismComputeSystems::PlanDynamic`]: crate::PrismComputeSystems::PlanDynamic
 #[derive(SystemParam)]
@@ -136,9 +135,9 @@ pub struct GpuCommands<'w> {
 }
 
 impl GpuCommands<'_> {
-    /// Grava um dispatch de `kernel` (um `#[derive(Kernel)]` ou um `ComputeJob`). Diga o tamanho
-    /// com `.threads(n)`, `.workgroups(..)`, `.per_element(..)`, `.per_pixel(..)`,
-    /// `.indirect(..)` ou `.with(Dispatch)`.
+    /// Records a dispatch of `kernel` (a `#[derive(Kernel)]` or a `ComputeJob`). Give the size
+    /// with `.threads(n)`, `.workgroups(..)`, `.per_element(..)`, `.per_pixel(..)`,
+    /// `.indirect(..)` or `.with(Dispatch)`.
     pub fn dispatch(&mut self, kernel: impl IntoComputeStep) -> DispatchBuilder<'_> {
         self.queue
             .items
@@ -162,19 +161,19 @@ impl GpuCommands<'_> {
         DispatchBuilder { cmd }
     }
 
-    /// Troca os lados de um recurso duplo entre o comando anterior e o próximo.
+    /// Swaps the sides of a double resource between the previous command and the next.
     pub fn swap(&mut self, double: &impl Swappable) {
         self.queue
             .items
             .push(QueueItem::Swap(double.swap_state().clone(), 0));
     }
 
-    /// Grava um algoritmo (um ou mais dispatches). O [`RecordedRange`] devolvido aplica estágio,
-    /// rótulo e ordem a todos os comandos que o algoritmo gravou.
+    /// Records an algorithm (one or more dispatches). The returned [`RecordedRange`] applies stage,
+    /// label and order to all the commands the algorithm recorded.
     ///
-    /// Os comandos de um algoritmo são **atômicos**: rodam todos no mesmo frame ou nenhum. Se
-    /// um deles ainda espera o shader (ou uma variante nova) carregar, o algoritmo inteiro é
-    /// adiado para o frame seguinte (ver [`GpuCommands`]); se um deles tem erro, nenhum roda.
+    /// An algorithm's commands are **atomic**: either all run in the same frame or none do. If
+    /// one of them is still waiting for its shader (or a new variant) to load, the whole algorithm
+    /// is deferred to the next frame (see [`GpuCommands`]); if one of them has an error, none runs.
     pub fn run(&mut self, algorithm: impl GpuAlgorithm) -> RecordedRange<'_> {
         let start = self.queue.items.len();
         algorithm.record(self);
@@ -188,17 +187,17 @@ impl GpuCommands<'_> {
         }
     }
 
-    /// Comandos ainda na fila: os adiados de frames anteriores (shader ou variante ainda
-    /// carregando) mais os gravados neste frame. Um sistema que grava o mesmo trabalho todo
-    /// frame pode esperar `pending() == 0` antes de gravar, para não empilhar cópias enquanto
-    /// os shaders carregam (elas rodariam todas juntas no primeiro frame pronto).
+    /// Commands still in the queue: those deferred from previous frames (shader or variant still
+    /// loading) plus those recorded this frame. A system that records the same work every frame
+    /// can wait for `pending() == 0` before recording, so it does not pile up copies while the
+    /// shaders load (they would all run together on the first ready frame).
     ///
     /// ```no_run
     /// # use bevy::prelude::*;
     /// # use prism_compute::prelude::*;
     /// fn every_frame(mut gpu: GpuCommands) {
     ///     if gpu.pending() > 0 {
-    ///         return; // o trabalho do frame anterior ainda não rodou
+    ///         return; // the previous frame's work has not run yet
     ///     }
     ///     // gpu.run(..);
     /// }
@@ -207,93 +206,93 @@ impl GpuCommands<'_> {
         self.queue.len()
     }
 
-    /// Dispara um job com [`RunManual`](crate::RunManual) (ou uma `ComputeSequence` com ele):
-    /// uma execução por disparo, no próximo frame em que o pipeline estiver pronto.
+    /// Triggers a job with [`RunManual`](crate::RunManual) (or a `ComputeSequence` with it):
+    /// one run per trigger, in the next frame in which the pipeline is ready.
     pub fn trigger(&mut self, entity: Entity) {
         self.queue.triggers.push(entity);
     }
 }
 
-/// Configura o último dispatch gravado por [`GpuCommands::dispatch`].
+/// Configures the last dispatch recorded by [`GpuCommands::dispatch`].
 pub struct DispatchBuilder<'a> {
     cmd: &'a mut RecordedCommand,
 }
 
 impl DispatchBuilder<'_> {
-    /// Tamanho do dispatch.
+    /// Dispatch size.
     pub fn with(self, dispatch: Dispatch) -> Self {
         self.cmd.dispatch = Some(dispatch);
         self
     }
 
-    /// `n` threads em X.
+    /// `n` threads in X.
     pub fn threads(self, n: u32) -> Self {
         self.with(Dispatch::threads(n))
     }
 
-    /// Threads em 3D.
+    /// Threads in 3D.
     pub fn threads_3d(self, v: UVec3) -> Self {
         self.with(Dispatch::threads_3d(v))
     }
 
-    /// Workgroups fixos.
+    /// Fixed workgroups.
     pub fn workgroups(self, v: UVec3) -> Self {
         self.with(Dispatch::workgroups(v))
     }
 
-    /// Uma thread por elemento de `buffer`.
+    /// One thread per element of `buffer`.
     pub fn per_element<T: GpuType>(self, buffer: &GpuBuffer<T>) -> Self {
         self.with(Dispatch::per_element(buffer))
     }
 
-    /// Uma thread por pixel de `image`.
+    /// One thread per pixel of `image`.
     pub fn per_pixel(self, image: impl AsImageHandle) -> Self {
         self.with(Dispatch::per_pixel(image))
     }
 
-    /// Workgroups lidos pela GPU de `args` no byte `offset`.
+    /// Workgroups read by the GPU from `args` at byte `offset`.
     pub fn indirect<T: GpuType>(self, args: &GpuBuffer<T>, offset: u64) -> Self {
         self.with(Dispatch::indirect(args, offset))
     }
 
-    /// Estágio explícito (sem ele, inferido pelo grafo).
+    /// Explicit stage (without it, inferred by the graph).
     pub fn stage(self, stage: GpuStage) -> Self {
         self.cmd.stage = Some(stage);
         self
     }
 
-    /// Nome do nó (diagnósticos, timings, `GpuOrder`).
+    /// Node name (diagnostics, timings, `GpuOrder`).
     pub fn label(self, label: impl Into<String>) -> Self {
         self.cmd.label = Some(label.into());
         self
     }
 
-    /// Roda depois dos nós com o rótulo `label`.
+    /// Runs after the nodes labeled `label`.
     pub fn after(self, label: impl Into<String>) -> Self {
         self.cmd.after.push(label.into());
         self
     }
 
-    /// Roda antes dos nós com o rótulo `label`.
+    /// Runs before the nodes labeled `label`.
     pub fn before(self, label: impl Into<String>) -> Self {
         self.cmd.before.push(label.into());
         self
     }
 
-    /// Ordem explícita (como o `JobOrder`).
+    /// Explicit order (like `JobOrder`).
     pub fn order(self, order: i32) -> Self {
         self.cmd.order = order;
         self
     }
 
-    /// Política de pipeline (padrão: `BlockOnFirstUse`).
+    /// Pipeline policy (default: `BlockOnFirstUse`).
     pub fn policy(self, policy: PipelinePolicy) -> Self {
         self.cmd.policy = policy;
         self
     }
 }
 
-/// Os comandos gravados por um [`GpuAlgorithm`] (ver [`GpuCommands::run`]).
+/// The commands recorded by a [`GpuAlgorithm`] (see [`GpuCommands::run`]).
 pub struct RecordedRange<'a> {
     items: &'a mut [QueueItem],
 }
@@ -308,30 +307,30 @@ impl RecordedRange<'_> {
         self
     }
 
-    /// Estágio de todos os comandos do algoritmo.
+    /// Stage of all of the algorithm's commands.
     pub fn stage(self, stage: GpuStage) -> Self {
         self.each(|c| c.stage = Some(stage))
     }
 
-    /// Rótulo extra em todos os comandos (para `GpuOrder`/`.after(..)` de outros nós).
+    /// Extra label on all commands (for other nodes' `GpuOrder`/`.after(..)`).
     pub fn label(self, label: impl Into<String>) -> Self {
         let l = label.into();
         self.each(|c| c.labels.push(l.clone()))
     }
 
-    /// Todos os comandos rodam depois dos nós com o rótulo `label`.
+    /// All commands run after the nodes labeled `label`.
     pub fn after(self, label: impl Into<String>) -> Self {
         let l = label.into();
         self.each(|c| c.after.push(l.clone()))
     }
 
-    /// Todos os comandos rodam antes dos nós com o rótulo `label`.
+    /// All commands run before the nodes labeled `label`.
     pub fn before(self, label: impl Into<String>) -> Self {
         let l = label.into();
         self.each(|c| c.before.push(l.clone()))
     }
 
-    /// Número de dispatches gravados.
+    /// Number of recorded dispatches.
     pub fn len(&self) -> usize {
         self.items
             .iter()
@@ -339,13 +338,13 @@ impl RecordedRange<'_> {
             .count()
     }
 
-    /// `true` se o algoritmo não gravou dispatches.
+    /// `true` if the algorithm recorded no dispatches.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 }
 
-/// Um algoritmo de GPU que grava um ou mais dispatches (ex.: scan, sort, reduce do `prism_std`).
+/// A GPU algorithm that records one or more dispatches (e.g. `prism_std`'s scan, sort, reduce).
 ///
 /// ```no_run
 /// use bevy::prelude::*;
@@ -356,13 +355,13 @@ impl RecordedRange<'_> {
 /// #[kernel(shader = "shaders/pass_step.wesl")]
 /// struct PassStep { #[storage(ping_pong)] data: DoubleBuffer<u32>, #[uniform] step: UVec4 }
 ///
-/// /// `n` passes sobre `data`, cada um lendo o resultado do anterior.
+/// /// `n` passes over `data`, each reading the previous one's result.
 /// struct Passes { data: DoubleBuffer<u32>, n: u32 }
 ///
 /// impl GpuAlgorithm for Passes {
 ///     fn record(self, gpu: &mut GpuCommands) {
 ///         for i in 0..self.n {
-///             // Cada dispatch troca `data` (auto-swap): o próximo lê o que este escreveu.
+///             // Each dispatch swaps `data` (auto-swap): the next one reads what this one wrote.
 ///             gpu.dispatch(PassStep { data: self.data.clone(), step: UVec4::splat(i) })
 ///                 .per_element(self.data.front());
 ///         }
@@ -380,10 +379,10 @@ impl RecordedRange<'_> {
 /// // App::new().add_gpu_algorithm::<Passes>()
 /// ```
 pub trait GpuAlgorithm {
-    /// Grava os dispatches (e trocas) do algoritmo.
+    /// Records the algorithm's dispatches (and swaps).
     fn record(self, gpu: &mut GpuCommands);
 
-    /// Registra o que o algoritmo precisa (kernels, módulos). Chamado por
+    /// Registers what the algorithm needs (kernels, modules). Called by
     /// [`GpuAlgorithmAppExt::add_gpu_algorithm`].
     fn register(_app: &mut App)
     where
@@ -392,9 +391,9 @@ pub trait GpuAlgorithm {
     }
 }
 
-/// Registro de algoritmos.
+/// Algorithm registration.
 pub trait GpuAlgorithmAppExt {
-    /// Chama `A::register(app)` (registra os kernels do algoritmo).
+    /// Calls `A::register(app)` (registers the algorithm's kernels).
     fn add_gpu_algorithm<A: GpuAlgorithm>(&mut self) -> &mut Self;
 }
 
@@ -406,10 +405,10 @@ impl GpuAlgorithmAppExt for App {
 }
 
 // ---------------------------------------------------------------------------
-// Plano (main world)
+// Plan (main world)
 // ---------------------------------------------------------------------------
 
-/// Um comando planejado: o nó do grafo e o passo a extrair.
+/// A planned command: the graph node and the step to extract.
 pub(crate) struct PlannedCommand {
     pub name: String,
     pub step: ExtractedStep,
@@ -420,21 +419,21 @@ pub(crate) struct PlannedCommand {
     pub labels: Vec<String>,
     pub after: Vec<String>,
     pub before: Vec<String>,
-    /// `(estágio, posição, lote)` do grafo deste frame.
+    /// `(stage, position, batch)` from this frame's graph.
     pub schedule: Option<(GpuStage, u32, u32)>,
 }
 
-/// Comandos do frame planejados (main world; lidos pela extração).
+/// The frame's planned commands (main world; read by extraction).
 #[derive(Resource, Default)]
 pub(crate) struct PlannedCommands {
     pub cmds: Vec<PlannedCommand>,
 }
 
-/// Erros de comandos já reportados.
+/// Command errors already reported.
 #[derive(Resource, Default)]
 pub(crate) struct CommandErrors(HashSet<String>);
 
-/// Resultado do plano de um comando antes de ser confirmado.
+/// Result of planning a command before it is committed.
 struct TentativeCommand {
     cmd: RecordedCommand,
     name: String,
@@ -442,12 +441,12 @@ struct TentativeCommand {
     accesses: Vec<(GpuResource, Access)>,
 }
 
-/// Main world (exclusivo): planeja os comandos gravados.
+/// Main world (exclusive): plans the recorded commands.
 ///
-/// Os itens são processados em blocos: um grupo atômico (`GpuCommands::run`) ou um item avulso.
-/// Se algum comando do bloco está pendente (shader/variante carregando), o bloco e tudo o que
-/// vem depois voltam para a fila (frame seguinte). Se algum tem erro, o bloco inteiro é
-/// descartado. Senão, o bloco é confirmado.
+/// Items are processed in blocks: an atomic group (`GpuCommands::run`) or a standalone item.
+/// If any command in the block is pending (shader/variant loading), the block and everything
+/// after it go back to the queue (next frame). If any has an error, the whole block is dropped.
+/// Otherwise, the block is committed.
 pub(crate) fn plan_commands(world: &mut World) {
     let items = std::mem::take(&mut world.resource_mut::<GpuCommandQueue>().items);
     let mut planned: Vec<PlannedCommand> = Vec::new();
@@ -459,12 +458,12 @@ pub(crate) fn plan_commands(world: &mut World) {
     let mut warnings = Vec::new();
     let mut pending_before: Vec<SwapState> = Vec::new();
     let mut nth: HashMap<String, u32> = HashMap::default();
-    // Rótulo oculto do comando anterior com o mesmo estágio (ordem de gravação).
+    // Hidden label of the previous command with the same stage (recording order).
     let mut prev_by_stage: HashMap<Option<GpuStage>, String> = HashMap::default();
     let mut deferred: Vec<QueueItem> = Vec::new();
     let mut iter = items.into_iter().peekable();
     'blocks: while let Some(first) = iter.next() {
-        // Monta o bloco: um grupo atômico inteiro ou um item avulso.
+        // Build the block: a whole atomic group or a standalone item.
         let group = first.group();
         let mut block = vec![first];
         if group != 0 {
@@ -472,7 +471,7 @@ pub(crate) fn plan_commands(world: &mut World) {
                 block.extend(iter.next());
             }
         }
-        // Planeja o bloco sem confirmar.
+        // Plan the block without committing.
         let mut tentative: Vec<Option<TentativeCommand>> = Vec::with_capacity(block.len());
         let mut block_error = false;
         let mut block_pending = false;
@@ -485,8 +484,8 @@ pub(crate) fn plan_commands(world: &mut World) {
             let name = cmd.label.clone().unwrap_or_else(|| kind.to_string());
             let Some(dispatch) = &cmd.dispatch else {
                 errors.push(format!(
-                    "GpuCommands::dispatch(`{name}`): falta o tamanho (.threads(n), \
-                     .workgroups(..), .per_element(..), .per_pixel(..), .indirect(..) ou \
+                    "GpuCommands::dispatch(`{name}`): missing the size (.threads(n), \
+                     .workgroups(..), .per_element(..), .per_pixel(..), .indirect(..) or \
                      .with(Dispatch))"
                 ));
                 block_error = true;
@@ -525,8 +524,8 @@ pub(crate) fn plan_commands(world: &mut World) {
                 Err(None) => {
                     if cmd.deferred >= MAX_COMMAND_DEFER_FRAMES {
                         warnings.push(format!(
-                            "GpuCommands: `{name}` descartado (shader ainda carregando depois \
-                             de {MAX_COMMAND_DEFER_FRAMES} frames)"
+                            "GpuCommands: `{name}` dropped (shader still loading after \
+                             {MAX_COMMAND_DEFER_FRAMES} frames)"
                         ));
                         block_error = true;
                     } else {
@@ -540,14 +539,14 @@ pub(crate) fn plan_commands(world: &mut World) {
                     break;
                 }
                 Err(Some((m, false))) => {
-                    debug!("GpuCommands: `{name}` descartado: {m}");
+                    debug!("GpuCommands: `{name}` dropped: {m}");
                     block_error = true;
                     break;
                 }
             }
         }
         if block_pending {
-            // O bloco e tudo o que vem depois esperam o próximo frame (ordem FIFO).
+            // The block and everything after it wait for the next frame (FIFO order).
             for mut item in block.into_iter().chain(iter) {
                 if let QueueItem::Dispatch(c) = &mut item {
                     c.deferred += 1;
@@ -558,11 +557,11 @@ pub(crate) fn plan_commands(world: &mut World) {
         }
         if block_error {
             if group != 0 {
-                debug!("GpuCommands: algoritmo descartado inteiro (um comando falhou)");
+                debug!("GpuCommands: whole algorithm dropped (one command failed)");
             }
             continue;
         }
-        // Confirma o bloco.
+        // Commit the block.
         for (item, t) in block.into_iter().zip(tentative) {
             match (item, t) {
                 (QueueItem::Swap(s, _), _) => match planned.last_mut() {
@@ -603,7 +602,7 @@ pub(crate) fn plan_commands(world: &mut World) {
                         schedule: None,
                     });
                 }
-                (QueueItem::Dispatch(_), None) => unreachable!("comando sem plano num bloco ok"),
+                (QueueItem::Dispatch(_), None) => unreachable!("unplanned command in an ok block"),
             }
         }
     }
@@ -620,7 +619,7 @@ pub(crate) fn plan_commands(world: &mut World) {
     }
     if !deferred.is_empty() {
         let mut queue = world.resource_mut::<GpuCommandQueue>();
-        // O que foi gravado depois do plano (ex.: em `Last`) fica atrás dos adiados.
+        // What was recorded after planning (e.g. in `Last`) goes behind the deferred ones.
         deferred.append(&mut queue.items);
         queue.items = deferred;
     }

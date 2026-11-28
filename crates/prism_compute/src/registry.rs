@@ -1,15 +1,16 @@
-//! Registro apagado dos sistemas por kernel tipado.
+//! Type-erased registry of the per-typed-kernel systems.
 //!
-//! Cada `add_kernel::<K>()` registrava os próprios sistemas (`mark_changed::<K>`,
-//! `plan_jobs::<K>`, `extract_jobs::<K>`, `prepare_jobs::<K>`). Com os ~20 kernels do
-//! `prism_std`, isso somava ~80 sistemas por frame, quase todos sem trabalho (kernels sem jobs), e
-//! o custo do executor do Bevy por sistema dominava o custo fixo de CPU do Prism
+//! Each `add_kernel::<K>()` used to register its own systems (`mark_changed::<K>`,
+//! `plan_jobs::<K>`, `extract_jobs::<K>`, `prepare_jobs::<K>`). With the ~20 kernels of
+//! `prism_std`, that added up to ~80 systems per frame, almost all with no work (kernels with no
+//! jobs), and Bevy's per-system executor cost dominated Prism's fixed CPU cost
 //! (`docs/perf/overhead.md`).
 //!
-//! Agora cada fase tem **um** sistema exclusivo ([`run_phase`]) que percorre um registro
-//! ([`KernelPhase`]) com os sistemas de cada kernel já inicializados (`BoxedSystem`) e um
-//! portão (`fn`) que decide, sem tocar no executor, se o kernel tem trabalho neste frame. Um
-//! kernel sem jobs custa uma leitura atômica (main world) ou a busca de um recurso (render world).
+//! Now each phase has **one** exclusive system ([`run_phase`]) that walks a registry
+//! ([`KernelPhase`]) holding each kernel's already-initialized systems (`BoxedSystem`) and a
+//! gate (`fn`) that decides, without touching the executor, whether the kernel has work this
+//! frame. A kernel with no jobs costs one atomic load (main world) or one resource lookup (render
+//! world).
 
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -20,24 +21,24 @@ use bevy::ecs::lifecycle::{Add, Remove};
 use bevy::ecs::system::{BoxedSystem, RunSystemError};
 use bevy::prelude::*;
 
-/// Fase do main world: `mark_changed::<K>` + `plan_jobs::<K>` (`PrismComputeSystems::Plan`).
+/// Main-world phase: `mark_changed::<K>` + `plan_jobs::<K>` (`PrismComputeSystems::Plan`).
 pub(crate) struct PlanPhase;
-/// Fase do render world: `extract_jobs::<K>` (`ExtractSchedule`).
+/// Render-world phase: `extract_jobs::<K>` (`ExtractSchedule`).
 pub(crate) struct ExtractPhase;
-/// Fase do render world: `prepare_jobs::<K>` (`PrismRenderSystems::Prepare`).
+/// Render-world phase: `prepare_jobs::<K>` (`PrismRenderSystems::Prepare`).
 pub(crate) struct PreparePhase;
 
-/// Número de entidades vivas com o componente do job (mantido por observers no main world e lido
-/// também pela extração).
+/// Number of live entities with the job component (maintained by observers in the main world and
+/// also read by extraction).
 #[derive(Clone, Default)]
 pub(crate) struct LiveJobs(Arc<AtomicUsize>);
 
 impl LiveJobs {
-    /// Cria o contador de `C` e os observers que o mantêm.
+    /// Creates the counter for `C` and the observers that maintain it.
     pub(crate) fn observe<C: Component>(app: &mut App) -> Self {
         let live = Self::default();
         let (a, r) = (live.clone(), live.clone());
-        // Também a contagem de todos os jobs (atividade do compute, `crate::activity`).
+        // Also the count of all jobs (compute activity, `crate::activity`).
         let total = app
             .world_mut()
             .get_resource_or_init::<crate::activity::ComputeActivity>()
@@ -59,15 +60,15 @@ impl LiveJobs {
     }
 }
 
-/// Decide se os sistemas do kernel rodam neste frame.
+/// Decides whether the kernel's systems run this frame.
 pub(crate) type Gate = fn(&World, &LiveJobs) -> bool;
 
-/// Portão do main world: o kernel tem jobs.
+/// Main-world gate: the kernel has jobs.
 pub(crate) fn has_live_jobs(_: &World, live: &LiveJobs) -> bool {
     live.any()
 }
 
-/// Os sistemas de um kernel numa fase.
+/// The systems of one kernel in one phase.
 pub(crate) struct KernelSystems {
     live: LiveJobs,
     gate: Gate,
@@ -89,8 +90,8 @@ impl KernelSystems {
         if !(self.gate)(world, &self.live) {
             return;
         }
-        // Inicialização preguiçosa: os sistemas de extração precisam do `MainWorld`, que só
-        // existe durante o `ExtractSchedule`.
+        // Lazy initialization: the extraction systems need the `MainWorld`, which only
+        // exists during `ExtractSchedule`.
         if !self.initialized {
             for s in &mut self.systems {
                 s.initialize(world);
@@ -98,7 +99,7 @@ impl KernelSystems {
             self.initialized = true;
         }
         for s in &mut self.systems {
-            // `Skipped` = parâmetro ausente (ex.: recurso ainda não criado), como no executor.
+            // `Skipped` = missing parameter (e.g. resource not created yet), as in the executor.
             if let Err(RunSystemError::Failed(e)) = s.run((), world) {
                 error!("{}: {e}", s.name());
             }
@@ -106,7 +107,7 @@ impl KernelSystems {
     }
 }
 
-/// Registro de uma fase: os sistemas de cada kernel registrado.
+/// Registry of one phase: the systems of each registered kernel.
 #[derive(Resource)]
 pub(crate) struct KernelPhase<P> {
     kernels: Vec<KernelSystems>,
@@ -122,12 +123,12 @@ impl<P> Default for KernelPhase<P> {
     }
 }
 
-/// Acrescenta os sistemas de um kernel à fase `P` do `world` (cria o registro e o observer de
-/// ticks na primeira vez).
+/// Adds a kernel's systems to phase `P` of `world` (creates the registry and the tick observer
+/// the first time).
 pub(crate) fn register<P: Send + Sync + 'static>(world: &mut World, k: KernelSystems) {
     if !world.contains_resource::<KernelPhase<P>>() {
         world.init_resource::<KernelPhase<P>>();
-        // Os sistemas fora de um schedule não passam pelo `check_change_ticks` do Bevy.
+        // Systems outside a schedule do not go through Bevy's `check_change_ticks`.
         world.add_observer(|c: On<CheckChangeTicks>, mut reg: ResMut<KernelPhase<P>>| {
             let c = *c;
             for k in &mut reg.bypass_change_detection().kernels {
@@ -144,7 +145,7 @@ pub(crate) fn register<P: Send + Sync + 'static>(world: &mut World, k: KernelSys
         .push(k);
 }
 
-/// Sistema único da fase `P`: roda os sistemas de cada kernel cujo portão passa.
+/// The single system of phase `P`: runs the systems of each kernel whose gate passes.
 pub(crate) fn run_phase<P: Send + Sync + 'static>(world: &mut World) {
     let mut kernels = match world.get_resource_mut::<KernelPhase<P>>() {
         Some(mut reg) if !reg.kernels.is_empty() => {

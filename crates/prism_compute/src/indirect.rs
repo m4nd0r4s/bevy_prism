@@ -1,27 +1,27 @@
-//! Dispatch/draw indireto: os tipos dos argumentos ([`DispatchIndirectArgs`],
-//! [`DrawIndirectArgs`], [`DrawIndexedIndirectArgs`]), buffers com `INDIRECT`
-//! ([`IndirectAssetsExt`]) e o módulo WESL `bevy_prism::dispatch` (índice linear de um dispatch
-//! dobrado em Y, ver [`fold_workgroups`](crate::fold_workgroups)).
+//! Indirect dispatch/draw: the argument types ([`DispatchIndirectArgs`],
+//! [`DrawIndirectArgs`], [`DrawIndexedIndirectArgs`]), buffers with `INDIRECT`
+//! ([`IndirectAssetsExt`]) and the WESL module `bevy_prism::dispatch` (linear index of a dispatch
+//! folded into Y, see [`fold_workgroups`](crate::fold_workgroups)).
 
 use bevy::prelude::*;
 use prism_bevy_compat::render::BufferUsages;
 use prism_gpu::{GpuAssets, GpuBuffer, GpuBufferDesc, GpuType};
 
-/// Argumentos de `dispatch_workgroups_indirect` (módulo WESL `bevy_prism::indirect`).
+/// Arguments of `dispatch_workgroups_indirect` (WESL module `bevy_prism::indirect`).
 ///
-/// Num kernel que **escreve** os argumentos com atômicos, declare o buffer como `u32`
-/// (`#[storage(read_write, atomic)] args: GpuBuffer<u32>`, três elementos) e despache o outro
-/// kernel com [`Dispatch::indirect`](crate::Dispatch::indirect)`(&args, 0)`; o grafo ordena os
-/// dois pelo acesso ao buffer.
+/// In a kernel that **writes** the arguments with atomics, declare the buffer as `u32`
+/// (`#[storage(read_write, atomic)] args: GpuBuffer<u32>`, three elements) and dispatch the other
+/// kernel with [`Dispatch::indirect`](crate::Dispatch::indirect)`(&args, 0)`; the graph orders the
+/// two by their access to the buffer.
 #[derive(GpuType, Clone, Copy, Debug, PartialEq, Eq)]
 #[gpu(module = "bevy_prism::indirect")]
 #[repr(C)]
 pub struct DispatchIndirectArgs {
-    /// Workgroups em X.
+    /// Workgroups in X.
     pub x: u32,
-    /// Workgroups em Y.
+    /// Workgroups in Y.
     pub y: u32,
-    /// Workgroups em Z.
+    /// Workgroups in Z.
     pub z: u32,
 }
 
@@ -32,39 +32,39 @@ impl DispatchIndirectArgs {
     }
 }
 
-/// Argumentos de `draw_indirect` (módulo WESL `bevy_prism::indirect`).
+/// Arguments of `draw_indirect` (WESL module `bevy_prism::indirect`).
 #[derive(GpuType, Clone, Copy, Debug, PartialEq, Eq)]
 #[gpu(module = "bevy_prism::indirect")]
 #[repr(C)]
 pub struct DrawIndirectArgs {
-    /// Vértices por instância.
+    /// Vertices per instance.
     pub vertex_count: u32,
-    /// Instâncias.
+    /// Instances.
     pub instance_count: u32,
-    /// Primeiro vértice.
+    /// First vertex.
     pub first_vertex: u32,
-    /// Primeira instância.
+    /// First instance.
     pub first_instance: u32,
 }
 
-/// Argumentos de `draw_indexed_indirect` (módulo WESL `bevy_prism::indirect`).
+/// Arguments of `draw_indexed_indirect` (WESL module `bevy_prism::indirect`).
 #[derive(GpuType, Clone, Copy, Debug, PartialEq, Eq)]
 #[gpu(module = "bevy_prism::indirect")]
 #[repr(C)]
 pub struct DrawIndexedIndirectArgs {
-    /// Índices por instância.
+    /// Indices per instance.
     pub index_count: u32,
-    /// Instâncias.
+    /// Instances.
     pub instance_count: u32,
-    /// Primeiro índice.
+    /// First index.
     pub first_index: u32,
-    /// Somado a cada índice.
+    /// Added to each index.
     pub base_vertex: i32,
-    /// Primeira instância.
+    /// First instance.
     pub first_instance: u32,
 }
 
-/// Criação de buffers de argumentos indiretos e contadores atômicos.
+/// Creation of indirect-argument buffers and atomic counters.
 ///
 /// ```no_run
 /// use bevy::prelude::*;
@@ -72,25 +72,25 @@ pub struct DrawIndexedIndirectArgs {
 /// use prism_gpu::prelude::*;
 ///
 /// fn setup(mut gpu: GpuAssets) {
-///     // Três u32 (x, y, z) = (0, 1, 1): um kernel soma em x com atomicAdd, outro é despachado
-///     // com Dispatch::indirect(&args, 0).
+///     // Three u32 (x, y, z) = (0, 1, 1): one kernel adds to x with atomicAdd, another is
+///     // dispatched with Dispatch::indirect(&args, 0).
 ///     let args: GpuBuffer<u32> = gpu.indirect_counter();
 ///     let typed = gpu.indirect_dispatch_args(DispatchIndirectArgs::new(4, 1, 1));
 ///     # let _ = (args, typed);
 /// }
 /// ```
 pub trait IndirectAssetsExt {
-    /// Buffer com `[args]` e usos `STORAGE | INDIRECT | COPY_*`.
+    /// Buffer with `[args]` and usages `STORAGE | INDIRECT | COPY_*`.
     fn indirect_dispatch_args(
         &mut self,
         args: DispatchIndirectArgs,
     ) -> GpuBuffer<DispatchIndirectArgs>;
-    /// Buffer com `[args]` para `draw_indirect`.
+    /// Buffer with `[args]` for `draw_indirect`.
     fn indirect_draw_args(&mut self, args: DrawIndirectArgs) -> GpuBuffer<DrawIndirectArgs>;
-    /// Contador atômico usável como argumentos de dispatch: `[0, 1, 1]` (`u32`), com `INDIRECT`.
-    /// No shader: `#[storage(read_write, atomic)]` e `atomicAdd(&args[0], 1u)`.
+    /// Atomic counter usable as dispatch arguments: `[0, 1, 1]` (`u32`), with `INDIRECT`.
+    /// In the shader: `#[storage(read_write, atomic)]` and `atomicAdd(&args[0], 1u)`.
     fn indirect_counter(&mut self) -> GpuBuffer<u32>;
-    /// Buffer qualquer com o uso `INDIRECT` acrescentado.
+    /// Any buffer with the `INDIRECT` usage added.
     fn indirect_buffer<T: GpuType>(&mut self, data: Vec<T>) -> GpuBuffer<T>;
 }
 
@@ -115,20 +115,20 @@ impl IndirectAssetsExt for GpuAssets<'_> {
     }
 }
 
-/// Módulo WESL `bevy_prism::dispatch` (registrado pelo `PrismComputePlugin`).
+/// WESL module `bevy_prism::dispatch` (registered by `PrismComputePlugin`).
 pub(crate) const DISPATCH_MODULE: &str = "bevy_prism::dispatch";
 
-/// Fonte do módulo `bevy_prism::dispatch`.
+/// Source of the `bevy_prism::dispatch` module.
 pub(crate) const DISPATCH_MODULE_SOURCE: &str = "\
-// Gerado pelo Prism. Não edite.
-// Índice linear de uma thread num dispatch 1D possivelmente dobrado em Y (ver fold_workgroups).
-// `workgroup_size_x` = @workgroup_size em X.
+// Generated by Prism. Do not edit.
+// Linear index of a thread in a 1D dispatch possibly folded into Y (see fold_workgroups).
+// `workgroup_size_x` = @workgroup_size in X.
 fn linear_index(global_id: vec3<u32>, num_workgroups: vec3<u32>, workgroup_size_x: u32) -> u32 {
     return global_id.x + global_id.y * num_workgroups.x * workgroup_size_x;
 }
 ";
 
-/// Registra os tipos e módulos WESL do indireto/dispatch.
+/// Registers the indirect/dispatch types and WESL modules.
 pub(crate) fn register(app: &mut App) {
     use prism_gpu::GpuTypeAppExt;
     use prism_shader::GeneratedModulesAppExt;

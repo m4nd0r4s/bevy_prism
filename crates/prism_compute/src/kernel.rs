@@ -1,6 +1,6 @@
-//! O trait [`Kernel`] (implementado por `#[derive(Kernel)]`), a descrição dos bindings
-//! ([`KernelBinding`]), o gerador do módulo `prism_generated::<nome>` (decisão D4) e a validação
-//! Rust↔shader.
+//! The [`Kernel`] trait (implemented by `#[derive(Kernel)]`), the binding description
+//! ([`KernelBinding`]), the generator of the `prism_generated::<name>` module (decision D4) and the
+//! Rust↔shader validation.
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -30,106 +30,109 @@ use prism_shader::{
     validate_binding,
 };
 
-/// Grupo de bind dos recursos do kernel (`#[storage]`, `#[uniform]`, texturas): `@group(0)`.
+/// Bind group of the kernel resources (`#[storage]`, `#[uniform]`, textures): `@group(0)`.
 pub const KERNEL_BIND_GROUP: u32 = 0;
 
 pub use prism_graph::Access;
 
-/// Grupo de bind dos bindings por view (`#[view]`): `@group(1)`.
+/// Bind group of the per-view bindings (`#[view]`): `@group(1)`.
 pub const VIEW_BIND_GROUP: u32 = 1;
 
-/// Marcador para os campos `#[view]` de um kernel (não guarda dados): o recurso vem da câmera
-/// em que o job roda.
+/// Marker for the `#[view]` fields of a kernel (holds no data): the resource comes from the camera
+/// the job runs in.
 ///
-/// | Anotação | WESL gerado (`@group(1)`) |
+/// | Annotation | Generated WESL (`@group(1)`) |
 /// |---|---|
-/// | `#[view]` ou `#[view(uniform)]` | `var<uniform> nome: View;` (`bevy_render::view::View`) |
-/// | `#[view(depth)]` | `var nome: texture_depth_2d;` (depth do prepass; `DepthPrepass` + `Msaa::Off`) |
-/// | `#[view(normal)]` | `var nome: texture_2d<f32>;` (normais do prepass; `NormalPrepass` + `Msaa::Off`) |
-/// | `#[view(info)]` | `var<uniform> nome: PrismViewInfo;` (slot da view no frame, tipo, câmera dona; ver [`PrismViewSlots`](crate::PrismViewSlots)) |
+/// | `#[view]` or `#[view(uniform)]` | `var<uniform> name: View;` (`bevy_render::view::View`) |
+/// | `#[view(depth)]` | `var name: texture_depth_2d;` (prepass depth; `DepthPrepass` + `Msaa::Off`) |
+/// | `#[view(normal)]` | `var name: texture_2d<f32>;` (prepass normals; `NormalPrepass` + `Msaa::Off`) |
+/// | `#[view(info)]` | `var<uniform> name: PrismViewInfo;` (view slot in the frame, kind, owner camera; see [`PrismViewSlots`](crate::PrismViewSlots)) |
 ///
-/// Um kernel com `#[view]` tem escopo por câmera: sem `GpuStage`, vai para `BeforePrepass`
-/// (ou `AfterPrepass` se usa depth/normal). Numa câmera sem a textura pedida o job não roda.
+/// A kernel with `#[view]` has per-camera scope: without a `GpuStage`, it goes to `BeforePrepass`
+/// (or `AfterPrepass` if it uses depth/normal). On a camera without the requested texture the job
+/// does not run.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct ViewBinding;
 
-/// Recurso por view de um binding `#[view(..)]`.
+/// Per-view resource of a `#[view(..)]` binding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ViewResource {
-    /// A view uniform da câmera (offset dinâmico no buffer `ViewUniforms`).
+    /// The camera's view uniform (dynamic offset into the `ViewUniforms` buffer).
     Uniform,
-    /// Depth do prepass (`texture_depth_2d`).
+    /// Prepass depth (`texture_depth_2d`).
     Depth,
-    /// Normais do prepass (`texture_2d<f32>`).
+    /// Prepass normals (`texture_2d<f32>`).
     Normal,
-    /// `PrismViewInfo` (v0.3.2): o slot da view no frame, o tipo (câmera ou sombra), o slot e a
-    /// posição da câmera dona. Para escrever resultados por view (um buffer de culling por
-    /// câmera e por cascata de sombra).
+    /// `PrismViewInfo` (v0.3.2): the view's slot in the frame, the kind (camera or shadow), and
+    /// the owner camera's slot and position. For writing per-view results (one culling buffer per
+    /// camera and per shadow cascade).
     Info,
 }
 
-/// Tipo de recurso de um binding de kernel.
+/// Resource kind of a kernel binding.
 #[derive(Clone, Debug, PartialEq)]
 pub enum KernelBindingKind {
-    /// `GpuBuffer<T>` → `var<storage, ..> nome: array<T>` (ou `array<atomic<T>>`).
+    /// `GpuBuffer<T>` → `var<storage, ..> name: array<T>` (or `array<atomic<T>>`).
     Storage {
-        /// Acesso.
+        /// Access.
         access: Access,
-        /// `array<atomic<T>>` (só para `u32`/`i32`).
+        /// `array<atomic<T>>` (only for `u32`/`i32`).
         atomic: bool,
     },
-    /// `T: GpuType` → `var<uniform> nome: T`.
+    /// `T: GpuType` → `var<uniform> name: T`.
     Uniform,
-    /// `Handle<Image>`/`GpuTexture` → `texture_storage_{2d,3d}<formato, acesso>`.
+    /// `Handle<Image>`/`GpuTexture` → `texture_storage_{2d,3d}<format, access>`.
     StorageTexture {
-        /// Acesso.
+        /// Access.
         access: Access,
-        /// Formato dos texels.
+        /// Texel format.
         format: TextureFormat,
-        /// `true` para 3D.
+        /// `true` for 3D.
         d3: bool,
     },
-    /// `Handle<Image>`/`GpuTexture` → `texture_{2d,3d}<f32>` (amostrável, filtrável).
+    /// `Handle<Image>`/`GpuTexture` → `texture_{2d,3d}<f32>` (sampleable, filterable).
     Texture {
-        /// `true` para 3D.
+        /// `true` for 3D.
         d3: bool,
     },
-    /// Sampler da imagem do campo `#[texture(sampler)]` (filtrável).
+    /// Sampler of the image of the `#[texture(sampler)]` field (filtering).
     Sampler,
-    /// Recurso da câmera (`#[view(..)]`), em `@group(1)`.
+    /// Camera resource (`#[view(..)]`), in `@group(1)`.
     View(ViewResource),
 }
 
-/// Um binding declarado em Rust (gerado por `#[derive(Kernel)]`).
+/// A binding declared in Rust (generated by `#[derive(Kernel)]`).
 #[derive(Clone, Debug)]
 pub struct KernelBinding {
-    /// Nome da `var` no módulo gerado (= nome do campo).
+    /// Name of the `var` in the generated module (= field name).
     pub name: &'static str,
-    /// `@group(N)`: [`KERNEL_BIND_GROUP`] ou, para `#[view]`, [`VIEW_BIND_GROUP`].
+    /// `@group(N)`: [`KERNEL_BIND_GROUP`] or, for `#[view]`, [`VIEW_BIND_GROUP`].
     pub group: u32,
-    /// `@binding(N)` atribuído pelo Prism (ordem dos campos, por grupo).
+    /// `@binding(N)` assigned by Prism (field order, per group).
     pub binding: u32,
-    /// Tipo de recurso.
+    /// Resource kind.
     pub kind: KernelBindingKind,
-    /// Tipo WGSL do elemento (storage) ou do uniform (`Boid`, `vec4<f32>`); vazio para texturas.
+    /// WGSL type of the element (storage) or of the uniform (`Boid`, `vec4<f32>`); empty for
+    /// textures.
     pub wgsl_type: String,
-    /// Bytes por elemento (storage).
+    /// Bytes per element (storage).
     pub elem_size: Option<u64>,
-    /// Tamanho do uniform.
+    /// Uniform size.
     pub size: Option<u64>,
-    /// Tipo Rust do campo, para as mensagens.
+    /// Rust type of the field, for messages.
     pub rust_type: &'static str,
-    /// Posição do campo no código Rust (`arquivo:linha`).
+    /// Position of the field in the Rust code (`file:line`).
     pub rust_location: &'static str,
-    /// Structs de que o tipo depende (importados do módulo do `GpuType` ou declarados inline).
+    /// Structs the type depends on (imported from the `GpuType`'s module or declared inline).
     pub structs: Vec<StructDef>,
-    /// Declarado fora do módulo gerado (os `MaterialGlobals` de `#[kernel(globals(..))]`, em
-    /// `bevy_prism::globals::<nome>`): entra no layout, mas não em `prism_generated::<kernel>`.
+    /// Declared outside the generated module (the `MaterialGlobals` of `#[kernel(globals(..))]`,
+    /// in `bevy_prism::globals::<name>`): part of the layout, but not of
+    /// `prism_generated::<kernel>`.
     pub external: bool,
 }
 
 impl KernelBinding {
-    /// `#[storage(..)] campo: GpuBuffer<T>`.
+    /// `#[storage(..)] field: GpuBuffer<T>`.
     pub fn storage<T: GpuType>(
         name: &'static str,
         binding: u32,
@@ -155,7 +158,7 @@ impl KernelBinding {
         }
     }
 
-    /// `#[uniform] campo: T`.
+    /// `#[uniform] field: T`.
     pub fn uniform<T: GpuType>(
         name: &'static str,
         binding: u32,
@@ -179,11 +182,11 @@ impl KernelBinding {
         }
     }
 
-    /// `#[storage_texture(acesso, format = "..", dim = "2d|3d")]`.
+    /// `#[storage_texture(access, format = "..", dim = "2d|3d")]`.
     ///
     /// # Panics
     ///
-    /// Se `format` não for um formato de storage texture do WGSL (o derive já valida).
+    /// If `format` is not a WGSL storage texture format (the derive already validates it).
     pub fn storage_texture(
         name: &'static str,
         binding: u32,
@@ -194,7 +197,7 @@ impl KernelBinding {
         rust_location: &'static str,
     ) -> Self {
         let format = parse_storage_format(format)
-            .unwrap_or_else(|| panic!("formato de storage texture desconhecido: `{format}`"));
+            .unwrap_or_else(|| panic!("unknown storage texture format: `{format}`"));
         Self::opaque(
             name,
             binding,
@@ -221,7 +224,7 @@ impl KernelBinding {
         )
     }
 
-    /// Sampler de um `#[texture(sampler)]`.
+    /// Sampler of a `#[texture(sampler)]`.
     pub fn sampler(
         name: &'static str,
         binding: u32,
@@ -237,7 +240,7 @@ impl KernelBinding {
         )
     }
 
-    /// `#[view(uniform|depth|normal)]` (em `@group(1)`).
+    /// `#[view(uniform|depth|normal)]` (in `@group(1)`).
     pub fn view(
         name: &'static str,
         binding: u32,
@@ -264,10 +267,10 @@ impl KernelBinding {
         b
     }
 
-    /// Um `MaterialGlobals` de `#[kernel(globals(G))]` no `@group(0) @binding(binding)`: o
-    /// shader o importa de `bevy_prism::globals::<nome>` (com os defs
-    /// [`globals_shader_defs`](prism_gpu::globals::globals_shader_defs)) e o recurso é o buffer
-    /// partilhado [`globals_handle`](prism_gpu::globals::globals_handle).
+    /// A `MaterialGlobals` of `#[kernel(globals(G))]` at `@group(0) @binding(binding)`: the
+    /// shader imports it from `bevy_prism::globals::<name>` (with the defs
+    /// [`globals_shader_defs`](prism_gpu::globals::globals_shader_defs)) and the resource is the
+    /// shared buffer [`globals_handle`](prism_gpu::globals::globals_handle).
     pub fn global<G: prism_gpu::MaterialGlobals>(
         binding: u32,
         rust_type: &'static str,
@@ -288,7 +291,7 @@ impl KernelBinding {
         b
     }
 
-    /// `true` para `#[view(..)]`.
+    /// `true` for `#[view(..)]`.
     pub fn is_view(&self) -> bool {
         matches!(self.kind, KernelBindingKind::View(_))
     }
@@ -315,7 +318,7 @@ impl KernelBinding {
         }
     }
 
-    /// Declaração WESL da `var` (sem imports).
+    /// WESL declaration of the `var` (without imports).
     pub fn wgsl_declaration(&self) -> String {
         let head = format!("@group({}) @binding({})", self.group, self.binding);
         let n = self.name;
@@ -363,7 +366,7 @@ impl KernelBinding {
         }
     }
 
-    /// Entrada do layout do bind group (visibilidade `COMPUTE`).
+    /// Bind group layout entry (`COMPUTE` visibility).
     pub fn layout_entry(&self) -> BindGroupLayoutEntry {
         let builder = match &self.kind {
             KernelBindingKind::Storage {
@@ -403,7 +406,7 @@ impl KernelBinding {
         builder.build(self.binding, ShaderStages::COMPUTE)
     }
 
-    /// O que o Rust fornece, para [`validate_binding`].
+    /// What Rust provides, for [`validate_binding`].
     pub fn expected(&self) -> ExpectedBinding {
         let e = match &self.kind {
             KernelBindingKind::Storage { access, .. } => ExpectedBinding::storage(
@@ -439,46 +442,46 @@ impl KernelBinding {
     }
 }
 
-/// Recurso de uma instância do kernel para um binding do `@group(0)` (na ordem de
-/// [`Kernel::bindings`], sem os `#[view]`).
+/// Resource of a kernel instance for a `@group(0)` binding (in [`Kernel::bindings`] order,
+/// without the `#[view]` ones).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum KernelResource {
     /// Storage buffer.
     Buffer(AssetId<ShaderBuffer>),
-    /// Bytes de um uniform (cópia do `GpuType`).
+    /// Bytes of a uniform (copy of the `GpuType`).
     Uniform(Vec<u8>),
-    /// Textura (amostrada ou storage).
+    /// Texture (sampled or storage).
     Image(AssetId<Image>),
-    /// Sampler da imagem.
+    /// Image sampler.
     Sampler(AssetId<Image>),
-    /// Um lado de um [`DoubleBuffer`](crate::DoubleBuffer) (`#[storage(ping_pong)]`): o buffer
-    /// é escolhido pela paridade no momento em que o dispatch é gravado.
+    /// One side of a [`DoubleBuffer`](crate::DoubleBuffer) (`#[storage(ping_pong)]`): the buffer
+    /// is chosen by the parity at the moment the dispatch is recorded.
     DoubleBuffer {
-        /// Os dois buffers (lado 0, lado 1).
+        /// The two buffers (side 0, side 1).
         ids: [AssetId<ShaderBuffer>; 2],
-        /// Paridade partilhada.
+        /// Shared parity.
         swap: SwapState,
-        /// Lado ligado a este binding.
+        /// Side bound to this binding.
         side: PingPongSide,
     },
-    /// Um lado de uma [`DoubleTexture`](crate::DoubleTexture).
+    /// One side of a [`DoubleTexture`](crate::DoubleTexture).
     DoubleImage {
-        /// As duas texturas.
+        /// The two textures.
         ids: [AssetId<Image>; 2],
-        /// Paridade partilhada.
+        /// Shared parity.
         swap: SwapState,
-        /// Lado ligado a este binding.
+        /// Side bound to this binding.
         side: PingPongSide,
     },
 }
 
 impl KernelResource {
-    /// Bytes de um uniform `GpuType`.
+    /// Bytes of a `GpuType` uniform.
     pub fn uniform<T: GpuType>(value: &T) -> Self {
         Self::Uniform(bytemuck::bytes_of(value).to_vec())
     }
 
-    /// Paridade de um recurso duplo.
+    /// Parity of a double resource.
     pub fn swap_state(&self) -> Option<&SwapState> {
         match self {
             Self::DoubleBuffer { swap, .. } | Self::DoubleImage { swap, .. } => Some(swap),
@@ -487,7 +490,7 @@ impl KernelResource {
     }
 }
 
-/// Paridades distintas usadas por `resources`, na ordem da primeira aparição.
+/// Distinct parities used by `resources`, in order of first appearance.
 pub(crate) fn swap_states(resources: &[KernelResource]) -> Vec<SwapState> {
     let mut out: Vec<SwapState> = Vec::new();
     for s in resources.iter().filter_map(KernelResource::swap_state) {
@@ -498,8 +501,8 @@ pub(crate) fn swap_states(resources: &[KernelResource]) -> Vec<SwapState> {
     out
 }
 
-/// Nome `&'static` para um binding descoberto em tempo de execução (`ComputeJob`). Os nomes são
-/// internados (um por nome distinto no processo), o que mantém [`KernelBinding::name`] estático.
+/// `&'static` name for a binding discovered at runtime (`ComputeJob`). Names are interned (one
+/// per distinct name in the process), which keeps [`KernelBinding::name`] static.
 pub(crate) fn intern(name: &str) -> &'static str {
     use std::collections::HashSet;
     use std::sync::{Mutex, PoisonError};
@@ -514,9 +517,9 @@ pub(crate) fn intern(name: &str) -> &'static str {
     leaked
 }
 
-/// Tipos aceitos em `#[storage_texture]`/`#[texture]`.
+/// Types accepted in `#[storage_texture]`/`#[texture]`.
 pub trait KernelImage {
-    /// Id da imagem.
+    /// Image id.
     fn image_id(&self) -> AssetId<Image>;
 }
 
@@ -532,11 +535,12 @@ impl KernelImage for GpuTexture {
     }
 }
 
-/// Definição tipada de um kernel de compute (decisão D2: definição; a execução é o componente
-/// [`Dispatch`](crate::Dispatch) + [`RunEvery`](crate::RunEvery)/[`RunOnce`](crate::RunOnce)).
+/// Typed definition of a compute kernel (decision D2: definition; execution is the
+/// [`Dispatch`](crate::Dispatch) component +
+/// [`RunEvery`](crate::RunEvery)/[`RunOnce`](crate::RunOnce)).
 ///
-/// Implementado por `#[derive(Kernel)]`, que também implementa `Component` (não derive
-/// `Component` junto):
+/// Implemented by `#[derive(Kernel)]`, which also implements `Component` (do not derive
+/// `Component` as well):
 ///
 /// ```no_run
 /// use bevy::prelude::*;
@@ -560,16 +564,16 @@ impl KernelImage for GpuTexture {
 ///     #[storage_texture(write, format = "rgba32float")] canvas: GpuTexture,
 ///     #[texture(sampler)] flow: Handle<Image>,
 ///     #[variant] use_obstacles: bool,      // shader def USE_OBSTACLES → @if(USE_OBSTACLES)
-///     not_a_binding: f32,                 // campos sem anotação são ignorados
+///     not_a_binding: f32,                 // fields without annotations are ignored
 /// }
 ///
 /// App::new()
 ///     .add_plugins((DefaultPlugins, PrismComputePlugin))
-///     .add_kernel::<SimulateBoids>() // registra o módulo `prism_generated::simulate_boids`
+///     .add_kernel::<SimulateBoids>() // registers the `prism_generated::simulate_boids` module
 ///     .run();
 /// ```
 ///
-/// O shader importa os bindings do módulo gerado (sem números):
+/// The shader imports the bindings from the generated module (no numbers):
 ///
 /// ```wesl
 /// import prism_generated::simulate_boids::{boids, count, params};
@@ -577,57 +581,57 @@ impl KernelImage for GpuTexture {
 /// @compute @workgroup_size(WG) fn simulate(@builtin(global_invocation_id) id: vec3<u32>) { .. }
 /// ```
 ///
-/// Anotações de campo:
+/// Field annotations:
 ///
-/// | Anotação | Tipo do campo | WESL gerado |
+/// | Annotation | Field type | Generated WESL |
 /// |---|---|---|
 /// | `#[storage(read\|write\|read_write)]` (+ `atomic`) | `GpuBuffer<T>` | `var<storage, read\|read_write> x: array<T>` |
 /// | `#[storage(ping_pong)]` | [`DoubleBuffer<T>`](crate::DoubleBuffer) | `x_in: array<T>` (read) + `x_out: array<T>` (read_write), auto-swap |
-/// | `#[uniform]` | `T: GpuType` (válido em uniform) | `var<uniform> x: T` |
-/// | `#[storage_texture(acesso, format = "..", dim = "2d\|3d")]` | `Handle<Image>`/`GpuTexture` | `texture_storage_2d<fmt, acesso>` |
+/// | `#[uniform]` | `T: GpuType` (valid in uniform) | `var<uniform> x: T` |
+/// | `#[storage_texture(access, format = "..", dim = "2d\|3d")]` | `Handle<Image>`/`GpuTexture` | `texture_storage_2d<fmt, access>` |
 /// | `#[storage_texture(ping_pong, format = "..")]` | [`DoubleTexture`](crate::DoubleTexture) | `x_in: texture_2d<f32>` + `x_out: texture_storage_2d<fmt, write>` |
 /// | `#[texture(sampler, dim = "..")]` | `Handle<Image>`/`GpuTexture` | `texture_2d<f32>` (+ `x_sampler: sampler`) |
-/// | `#[variant]` | `bool`, `u32`, `i32`, enum `GpuType` | shader def `CAMPO` (ver [`prism_shader::ShaderDefSource`]) |
+/// | `#[variant]` | `bool`, `u32`, `i32`, enum `GpuType` | shader def `FIELD` (see [`prism_shader::ShaderDefSource`]) |
 pub trait Kernel: Component + Clone + Send + Sync + 'static {
-    /// Nome do kernel em snake_case (`simulate_boids`).
+    /// Kernel name in snake_case (`simulate_boids`).
     const NAME: &'static str;
-    /// Caminho do módulo de bindings gerado (`prism_generated::simulate_boids`).
+    /// Path of the generated bindings module (`prism_generated::simulate_boids`).
     const MODULE: &'static str;
 
-    /// O shader do kernel.
+    /// The kernel's shader.
     fn shader() -> ShaderRef;
-    /// Nome do entry point `@compute`.
+    /// Name of the `@compute` entry point.
     fn entry_point() -> &'static str;
-    /// Bindings declarados em Rust, na ordem dos slots.
+    /// Bindings declared in Rust, in slot order.
     fn bindings() -> Vec<KernelBinding>;
-    /// Recursos desta instância, na ordem de [`Self::bindings`] (só os do `@group(0)`).
+    /// Resources of this instance, in [`Self::bindings`] order (only the `@group(0)` ones).
     fn resources(&self) -> Vec<KernelResource>;
-    /// Constantes `override` do pipeline (`constants(WG = 64)`).
+    /// Pipeline `override` constants (`constants(WG = 64)`).
     fn constants(&self) -> Vec<(String, f64)> {
         Vec::new()
     }
-    /// `shader_defs` dos campos `#[variant]`.
+    /// `shader_defs` of the `#[variant]` fields.
     fn shader_defs(&self) -> Vec<ShaderDefVal> {
         Vec::new()
     }
-    /// Chave do pipeline especializado (hash dos `shader_defs`).
+    /// Key of the specialized pipeline (hash of the `shader_defs`).
     fn variant_key(&self) -> u64 {
         let mut h = DefaultHasher::new();
         self.shader_defs().hash(&mut h);
         h.finish()
     }
-    /// `(módulo, fonte WESL)` do módulo de bindings gerado (decisão D4).
+    /// `(module, WESL source)` of the generated bindings module (decision D4).
     fn generated_module() -> (&'static str, String) {
         (
             Self::MODULE,
             generate_module_source(Self::NAME, &Self::bindings()),
         )
     }
-    /// Publica os módulos dos `GpuType` usados nos bindings (`register_gpu_type`).
+    /// Publishes the modules of the `GpuType`s used in the bindings (`register_gpu_type`).
     fn register_types(_app: &mut App) {}
 }
 
-/// Layout do bind group derivado das anotações Rust (as mesmas que geram o módulo).
+/// Bind group layout derived from the Rust annotations (the same ones that generate the module).
 pub fn bind_group_layout(
     label: &'static str,
     bindings: &[KernelBinding],
@@ -640,7 +644,7 @@ pub fn bind_group_layout(
     BindGroupLayoutDescriptor::new(label, &entries)
 }
 
-/// Layout do `@group(1)` (bindings `#[view]`), se o kernel tiver algum.
+/// Layout of `@group(1)` (`#[view]` bindings), if the kernel has any.
 pub fn view_bind_group_layout(
     label: &'static str,
     bindings: &[KernelBinding],
@@ -653,9 +657,9 @@ pub fn view_bind_group_layout(
     (!entries.is_empty()).then(|| BindGroupLayoutDescriptor::new(label, &entries))
 }
 
-/// Acessos de GPU de uma instância (para o grafo): storage buffers e storage textures com o
-/// acesso declarado, texturas amostradas como leitura. Uniforms (cópias), samplers e bindings
-/// `#[view]` não entram.
+/// GPU accesses of an instance (for the graph): storage buffers and storage textures with the
+/// declared access, sampled textures as reads. Uniforms (copies), samplers and `#[view]` bindings
+/// are left out.
 pub fn kernel_accesses(
     bindings: &[KernelBinding],
     resources: &[KernelResource],
@@ -680,8 +684,8 @@ pub fn kernel_accesses(
             (KernelBindingKind::Texture { .. }, KernelResource::Image(id)) => {
                 push(GpuResource::Image(*id), Access::Read);
             }
-            // Ping-pong: a paridade muda a cada execução, então os dois lados contam como
-            // leitura e escrita.
+            // Ping-pong: the parity changes on every run, so both sides count as read and
+            // write.
             (KernelBindingKind::Storage { .. }, KernelResource::DoubleBuffer { ids, .. }) => {
                 for id in ids {
                     push(GpuResource::Buffer(*id), Access::ReadWrite);
@@ -701,16 +705,16 @@ pub fn kernel_accesses(
     out
 }
 
-/// Gera a fonte do módulo `prism_generated::<name>`:
+/// Generates the source of the `prism_generated::<name>` module:
 ///
 /// ```text
-/// // Gerado pelo Prism a partir de `#[derive(Kernel)]` (kernel `simulate_boids`). Não edite.
+/// // Generated by Prism from `#[derive(Kernel)]` (kernel `simulate_boids`). Do not edit.
 /// import game::boids::Boid;
 ///
 /// @group(0) @binding(0) var<storage, read_write> boids: array<Boid>;
 /// ```
 ///
-/// Structs de `GpuType`s com `module` são importados; os sem módulo são declarados aqui.
+/// Structs of `GpuType`s with a `module` are imported; those without one are declared here.
 pub fn generate_module_source(name: &str, bindings: &[KernelBinding]) -> String {
     let mut imports: Vec<String> = Vec::new();
     let mut inline: Vec<&StructDef> = Vec::new();
@@ -737,9 +741,8 @@ pub fn generate_module_source(name: &str, bindings: &[KernelBinding]) -> String 
             }
         }
     }
-    let mut s = format!(
-        "// Gerado pelo Prism a partir de `#[derive(Kernel)]` (kernel `{name}`). Não edite.\n"
-    );
+    let mut s =
+        format!("// Generated by Prism from `#[derive(Kernel)]` (kernel `{name}`). Do not edit.\n");
     for i in &imports {
         s.push_str(i);
         s.push('\n');
@@ -763,22 +766,22 @@ pub fn generate_module_source(name: &str, bindings: &[KernelBinding]) -> String 
     s
 }
 
-/// Resultado da validação de uma variante contra a reflection.
+/// Result of validating a variant against the reflection.
 #[derive(Clone, Debug)]
 pub struct ValidatedVariant {
-    /// Entry point refletido.
+    /// Reflected entry point.
     pub entry: EntryPointInfo,
-    /// Overrides do shader composto.
+    /// Overrides of the composed shader.
     pub overrides: Vec<OverrideInfo>,
-    /// Avisos (ex.: binding Rust não usado pelo shader).
+    /// Warnings (e.g. a Rust binding not used by the shader).
     pub warnings: Vec<ShaderDiagnostic>,
 }
 
-/// Valida os bindings Rust e o entry point contra a reflection do shader composto.
+/// Validates the Rust bindings and the entry point against the reflection of the composed shader.
 ///
-/// Erros: entry point inexistente/não `@compute`; binding do shader que o Rust não declara;
-/// binding no grupo/slot errado; tipo/acesso/stride/formato incompatível ([`validate_binding`]).
-/// Bindings Rust que o shader não usa não são erro (o layout pode ter entradas a mais).
+/// Errors: entry point missing/not `@compute`; shader binding that Rust does not declare; binding
+/// in the wrong group/slot; incompatible type/access/stride/format ([`validate_binding`]).
+/// Rust bindings the shader does not use are not an error (the layout may have extra entries).
 pub fn validate_kernel(
     kernel_name: &str,
     module: &str,
@@ -795,14 +798,14 @@ pub fn validate_kernel(
         };
         if r.group != b.group || r.binding != b.binding {
             return Err(ShaderDiagnostic::error(format!(
-                "o binding `{}` está em @group({}) @binding({}), mas o kernel `{kernel_name}` o \
-                 declara em @group({}) @binding({})",
+                "binding `{}` is at @group({}) @binding({}), but kernel `{kernel_name}` \
+                 declares it at @group({}) @binding({})",
                 r.name, r.group, r.binding, b.group, b.binding
             ))
             .with_code(BINDING_MISMATCH)
             .with_location(r.location.clone())
             .with_help(format!(
-                "importe o binding do módulo gerado: `import {module}::{};`",
+                "import the binding from the generated module: `import {module}::{};`",
                 r.name
             )));
         }
@@ -812,7 +815,7 @@ pub fn validate_kernel(
         if refl.binding(b.name).is_none() {
             warnings.push(
                 ShaderDiagnostic::warning(format!(
-                    "o binding `{}` do kernel `{kernel_name}` não é usado pelo shader",
+                    "binding `{}` of kernel `{kernel_name}` is not used by the shader",
                     b.name
                 ))
                 .with_code(BINDING_MISMATCH),
@@ -826,7 +829,7 @@ pub fn validate_kernel(
     })
 }
 
-/// Descrição de um binding de kernel para as mensagens de limite.
+/// Description of a kernel binding for the limit messages.
 fn describe_binding(b: &KernelBinding, default_ty: &str) -> String {
     format!(
         "@group({}) @binding({}) `{}`: {}{}",
@@ -846,8 +849,8 @@ fn describe_binding(b: &KernelBinding, default_ty: &str) -> String {
     )
 }
 
-/// R5: os storage buffers do kernel (no estágio compute, todos os grupos, inclusive globals)
-/// cabem em `limit` (`max_storage_buffers_per_shader_stage`)? O erro lista os bindings.
+/// R5: do the kernel's storage buffers (in the compute stage, all groups, globals included) fit
+/// in `limit` (`max_storage_buffers_per_shader_stage`)? The error lists the bindings.
 pub fn check_storage_buffer_limit(
     kernel_name: &str,
     bindings: &[KernelBinding],
@@ -861,7 +864,7 @@ pub fn check_storage_buffer_limit(
     )
 }
 
-/// Os bindings do kernel que contam contra o limite `kind` no estágio compute.
+/// The kernel bindings that count against the `kind` limit in the compute stage.
 fn bindings_of_kind(
     bindings: &[KernelBinding],
     kind: prism_gpu::capabilities::StageResource,
@@ -886,8 +889,8 @@ fn bindings_of_kind(
         .collect()
 }
 
-/// R5 (prism-aov.38): os recursos `kind` do kernel cabem em `limit` no estágio compute? O erro
-/// lista os bindings.
+/// R5 (prism-aov.38): do the kernel's `kind` resources fit in `limit` in the compute stage? The
+/// error lists the bindings.
 pub fn check_stage_limit(
     kernel_name: &str,
     bindings: &[KernelBinding],
@@ -906,8 +909,8 @@ pub fn check_stage_limit(
     }
 }
 
-/// R5: os três limites por estágio (storage buffers, storage textures e uniform buffers) com os
-/// limites atuais do device ([`prism_gpu::capabilities::stage_limit`]).
+/// R5: the three per-stage limits (storage buffers, storage textures and uniform buffers) with
+/// the device's current limits ([`prism_gpu::capabilities::stage_limit`]).
 pub fn check_stage_limits(
     kernel_name: &str,
     bindings: &[KernelBinding],
@@ -920,7 +923,7 @@ pub fn check_stage_limits(
     Ok(())
 }
 
-/// O entry point `entry_point` existe e é `@compute` (erro com "você quis dizer").
+/// The `entry_point` entry point exists and is `@compute` (error with "did you mean").
 pub(crate) fn check_entry_point(
     kernel_name: &str,
     entry_point: &str,
@@ -929,7 +932,7 @@ pub(crate) fn check_entry_point(
     match refl.entry_point(entry_point) {
         Some(e) if e.stage == Stage::Compute => Ok(e.clone()),
         Some(_) => Err(ShaderDiagnostic::error(format!(
-            "o entry point `{entry_point}` do kernel `{kernel_name}` não é `@compute`"
+            "entry point `{entry_point}` of kernel `{kernel_name}` is not `@compute`"
         ))
         .with_code(BINDING_MISMATCH)),
         None => {
@@ -940,11 +943,11 @@ pub(crate) fn check_entry_point(
                 .map(|e| e.name.as_str())
                 .collect();
             let mut d = ShaderDiagnostic::error(format!(
-                "o shader do kernel `{kernel_name}` não tem o entry point `@compute fn {entry_point}`"
+                "the shader of kernel `{kernel_name}` has no entry point `@compute fn {entry_point}`"
             ))
             .with_code(BINDING_MISMATCH);
             if let Some(s) = did_you_mean(entry_point, names.iter().copied()) {
-                d = d.with_help(format!("você quis dizer `{s}`?"));
+                d = d.with_help(format!("did you mean `{s}`?"));
             } else if !names.is_empty() {
                 d = d.with_note(format!("entry points @compute: {}", names.join(", ")));
             }
@@ -960,22 +963,22 @@ fn unknown_binding(
     r: &BindingInfo,
 ) -> ShaderDiagnostic {
     let mut d = ShaderDiagnostic::error(format!(
-        "o shader usa o binding `{}` (@group({}) @binding({})), que o kernel `{kernel_name}` não declara",
+        "the shader uses binding `{}` (@group({}) @binding({})), which kernel `{kernel_name}` does not declare",
         r.name, r.group, r.binding
     ))
     .with_code(BINDING_MISMATCH)
     .with_location(r.location.clone());
     if let Some(s) = did_you_mean(&r.name, bindings.iter().map(|b| b.name)) {
-        d = d.with_help(format!("você quis dizer `{s}`? (bindings em `{module}`)"));
+        d = d.with_help(format!("did you mean `{s}`? (bindings in `{module}`)"));
     } else {
         d = d.with_help(format!(
-            "declare o campo no struct do kernel ou use só bindings de `{module}`"
+            "declare the field in the kernel struct or use only bindings from `{module}`"
         ));
     }
     d
 }
 
-/// Formato de storage texture pelo nome WGSL (`"rgba32float"`).
+/// Storage texture format by WGSL name (`"rgba32float"`).
 pub fn parse_storage_format(name: &str) -> Option<TextureFormat> {
     STORAGE_FORMATS
         .iter()
@@ -983,7 +986,7 @@ pub fn parse_storage_format(name: &str) -> Option<TextureFormat> {
         .map(|(_, f)| *f)
 }
 
-/// Nome WGSL de um formato de storage texture.
+/// WGSL name of a storage texture format.
 pub fn storage_format_name(format: TextureFormat) -> Option<&'static str> {
     STORAGE_FORMATS
         .iter()

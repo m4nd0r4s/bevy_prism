@@ -1,9 +1,9 @@
-//! `bevy_prism::color` na GPU (kernel `assets/shaders/lib_color.wesl`) contra uma referência
-//! na CPU: erro absoluto ≤ 1e-5 (`docs/phase-3-design.md` §6.3).
+//! `bevy_prism::color` on the GPU (kernel `assets/shaders/lib_color.wesl`) against a CPU
+//! reference: absolute error ≤ 1e-5 (`docs/phase-3-design.md` §6.3).
 //!
 //!   cargo test -p prism_shader --test lib_color
 
-#![allow(clippy::excessive_precision)] // constantes copiadas do WESL
+#![allow(clippy::excessive_precision)] // constants copied from the WESL
 
 use bevy::color::{ColorToComponents, Hsva, LinearRgba, Oklaba, Srgba};
 use bevy::math::{Vec3, Vec4};
@@ -34,7 +34,7 @@ fn inputs() -> Vec<Vec4> {
     let mut v: Vec<Vec4> = (0..N - 4)
         .map(|_| Vec4::new(next(), next(), next(), next()))
         .collect();
-    // Casos de borda: preto, branco, cinza (s = 0) e um primário.
+    // Edge cases: black, white, gray (s = 0) and a primary.
     v.extend([
         Vec4::new(0.0, 0.0, 0.0, 0.0),
         Vec4::new(1.0, 1.0, 1.0, 1.0),
@@ -164,7 +164,7 @@ fn reference(v: Vec4) -> [f32; K] {
 
 #[test]
 fn reference_agrees_with_bevy_color() {
-    // As referências da CPU usam as mesmas convenções do `bevy_color`.
+    // The CPU references use the same conventions as `bevy_color`.
     for v in inputs() {
         let c = v.truncate();
         let lin = LinearRgba::from(Srgba::new(c.x, c.y, c.z, 1.0)).to_vec3();
@@ -211,8 +211,8 @@ fn color_matches_cpu(gpu: &mut GpuTestContext) {
         let want = reference(*v);
         for (j, w) in want.iter().enumerate() {
             let mut e = (got[i * K + j] - w).abs();
-            // Matiz do Oklch: periódico em ±π e mal condicionado com pouco croma (indefinido
-            // nos cinzas); compara o comprimento de arco C·Δh, que é o erro no plano (a, b).
+            // Oklch hue: periodic at ±π and ill-conditioned at low chroma (undefined for
+            // grays); compare the arc length C·Δh, which is the error in the (a, b) plane.
             if j == 14 {
                 e = e.min(std::f32::consts::TAU - e) * want[13];
             }
@@ -222,12 +222,12 @@ fn color_matches_cpu(gpu: &mut GpuTestContext) {
         }
     }
     println!(
-        "lib_color: erro máximo {:e} (entrada {}, saída {})",
+        "lib_color: max error {:e} (input {}, output {})",
         worst.0, worst.1, worst.2
     );
     assert!(
         worst.0 <= 1e-5,
-        "bevy_prism::color: erro {:e} > 1e-5",
+        "bevy_prism::color: error {:e} > 1e-5",
         worst.0
     );
 }

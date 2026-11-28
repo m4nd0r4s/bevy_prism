@@ -1,12 +1,13 @@
-//! Passos "apagados": um dispatch de qualquer kernel (tipado `K: Kernel` ou dinâmico
-//! [`ComputeJob`]) guardado sem o tipo, usado por [`ComputeSequence`](crate::ComputeSequence),
-//! [`GpuCommands`](crate::GpuCommands) e pelos `ComputeJob` spawnados como entidade.
+//! Type-erased steps: a dispatch of any kernel (typed `K: Kernel` or dynamic [`ComputeJob`])
+//! stored without its type, used by [`ComputeSequence`](crate::ComputeSequence),
+//! [`GpuCommands`](crate::GpuCommands) and by `ComputeJob`s spawned as entities.
 //!
-//! - **Main world**: cada passo valida a própria variante (a mesma validação dos jobs tipados, ou
-//!   a resolução por nome do `ComputeJob`) e devolve um modelo do que vai para o render world.
-//! - **Render world**: cada passo leva a função que o prepara com o núcleo de pipelines do seu
-//!   kernel; o sistema exclusivo [`prepare_erased`] chama-a e acrescenta os dispatches na posição
-//!   do nó no grafo.
+//! - **Main world**: each step validates its own variant (the same validation as typed jobs, or
+//!   the `ComputeJob`'s by-name resolution) and returns a template of what goes to the render
+//!   world.
+//! - **Render world**: each step carries the function that prepares it with its kernel's pipeline
+//!   core; the exclusive system [`prepare_erased`] calls it and appends the dispatches at the
+//!   node's position in the graph.
 
 use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
@@ -32,38 +33,38 @@ use crate::render::{
 use crate::runs::{ExtractedRuns, JobRuns, extract_runs};
 use crate::sequence::ComputeSequence;
 
-/// Resultado do plano de um passo no main world.
+/// Result of planning a step in the main world.
 pub(crate) enum StepPlan {
-    /// Shader carregando.
+    /// Shader loading.
     Pending,
-    /// Erro (já reportado como `ShaderError`/log).
+    /// Error (already reported as `ShaderError`/log).
     Error(String),
-    /// Erro ainda não reportado (ex.: kernel não registrado): o contêiner loga uma vez.
+    /// Error not yet reported (e.g. kernel not registered): the container logs it once.
     Unreported(String),
-    /// Pronto: o modelo do passo (sem dispatch/política/trocas) e os acessos.
+    /// Ready: the step template (without dispatch/policy/swaps) and the accesses.
     Ready(Box<ReadyStep>),
 }
 
 pub(crate) struct ReadyStep {
     pub accesses: Vec<(GpuResource, Access)>,
     pub has_view: bool,
-    /// Lê o depth/normal do prepass (`#[view(depth|normal)]`): estágio mínimo `AfterPrepass`.
+    /// Reads the prepass depth/normal (`#[view(depth|normal)]`): minimum stage `AfterPrepass`.
     pub needs_prepass: bool,
     pub template: ExtractedStep,
 }
 
-/// Um kernel sem o tipo.
+/// A kernel without its type.
 pub(crate) trait StepKernel: Send + Sync + 'static {
-    /// Nome do tipo de kernel (`K::NAME`, ou o nome do `ComputeJob`).
+    /// Kernel type name (`K::NAME`, or the `ComputeJob`'s name).
     fn kind_name(&self) -> Cow<'static, str>;
-    /// Cópia.
+    /// Clone.
     fn clone_box(&self) -> Box<dyn StepKernel>;
-    /// Valida e planeja no main world (sistema exclusivo).
+    /// Validates and plans in the main world (exclusive system).
     fn plan(&self, world: &mut World) -> StepPlan;
 }
 
-/// Um dispatch de qualquer kernel, sem o tipo: o que [`GpuCommands::dispatch`] e
-/// [`ComputeSequence::step`] aceitam (via [`IntoComputeStep`]).
+/// A dispatch of any kernel, without its type: what [`GpuCommands::dispatch`] and
+/// [`ComputeSequence::step`] accept (via [`IntoComputeStep`]).
 ///
 /// [`GpuCommands::dispatch`]: crate::GpuCommands::dispatch
 pub struct ComputeStep(pub(crate) Box<dyn StepKernel>);
@@ -83,15 +84,15 @@ impl std::fmt::Debug for ComputeStep {
 }
 
 impl ComputeStep {
-    /// Nome do tipo de kernel.
+    /// Kernel type name.
     pub fn kind_name(&self) -> Cow<'static, str> {
         self.0.kind_name()
     }
 }
 
-/// Converte um kernel (qualquer `#[derive(Kernel)]` ou um [`ComputeJob`]) num [`ComputeStep`].
+/// Converts a kernel (any `#[derive(Kernel)]` or a [`ComputeJob`]) into a [`ComputeStep`].
 pub trait IntoComputeStep {
-    /// A conversão.
+    /// The conversion.
     fn into_compute_step(self) -> ComputeStep;
 }
 
@@ -128,8 +129,8 @@ impl<K: Kernel> StepKernel for K {
             .and_then(|s| s.handle.clone())
         else {
             return StepPlan::Unreported(format!(
-                "o kernel `{}` não foi registrado: chame app.add_kernel::<..>() (necessário \
-                 também para GpuCommands e ComputeSequence)",
+                "kernel `{}` is not registered: call app.add_kernel::<..>() (also required \
+                 for GpuCommands and ComputeSequence)",
                 K::NAME
             ));
         };
@@ -194,21 +195,22 @@ impl<K: Kernel> StepKernel for K {
     }
 }
 
-/// Um passo planejado, completo para a extração.
+/// A planned step, complete for extraction.
 pub(crate) struct PlannedStep {
     pub step: ExtractedStep,
     pub accesses: Vec<(GpuResource, Access)>,
-    /// Tem bindings por view (`@group(1)`); só um `ComputeJob` spawnado como entidade aceita.
+    /// Has per-view bindings (`@group(1)`); only a `ComputeJob` spawned as an entity accepts them.
     pub has_view: bool,
-    /// Lê o depth/normal do prepass.
+    /// Reads the prepass depth/normal.
     pub needs_prepass: bool,
 }
 
-/// Erro do plano de um passo: `None` = pendente; `Some((mensagem, nova))`, onde `nova` diz se a
-/// mensagem ainda não foi reportada (os erros de shader/validação já saem como `ShaderError`).
+/// Error from planning a step: `None` = pending; `Some((message, new))`, where `new` says whether
+/// the message has not been reported yet (shader/validation errors are already emitted as
+/// `ShaderError`).
 pub(crate) type StepError = Option<(String, bool)>;
 
-/// Opções de um passo dentro do contêiner (sequência, comando, entidade).
+/// Options of a step within its container (sequence, command, entity).
 pub(crate) struct StepOptions<'a> {
     pub name: String,
     pub dispatch: &'a Dispatch,
@@ -217,12 +219,12 @@ pub(crate) struct StepOptions<'a> {
     pub auto_swap: bool,
     pub swaps_before: Vec<SwapState>,
     pub swaps_after: Vec<SwapState>,
-    /// Aceita bindings por view (`@group(1)`): só num `ComputeJob` spawnado como entidade
-    /// (prism-aov.44), que roda por view como um job tipado `#[view]`.
+    /// Accepts per-view bindings (`@group(1)`): only in a `ComputeJob` spawned as an entity
+    /// (prism-aov.44), which runs per view like a typed `#[view]` job.
     pub allow_view: bool,
 }
 
-/// Planeja um passo e completa o modelo com as opções do contêiner.
+/// Plans a step and completes the template with the container's options.
 pub(crate) fn plan_step(
     world: &mut World,
     kernel: &ComputeStep,
@@ -230,15 +232,15 @@ pub(crate) fn plan_step(
 ) -> Result<PlannedStep, StepError> {
     match kernel.0.plan(world) {
         StepPlan::Pending => Err(None),
-        // Já reportado pelo kernel (`ShaderError`/log).
+        // Already reported by the kernel (`ShaderError`/log).
         StepPlan::Error(m) => Err(Some((m, false))),
         StepPlan::Unreported(m) => Err(Some((m, true))),
         StepPlan::Ready(r) => {
             if r.has_view && !opts.allow_view {
                 return Err(Some((
                     format!(
-                        "o kernel `{}` usa #[view]; kernels com bindings por câmera não são \
-                     suportados em ComputeSequence/GpuCommands (spawne-o como job)",
+                        "kernel `{}` uses #[view]; kernels with per-camera bindings are not \
+                     supported in ComputeSequence/GpuCommands (spawn it as a job)",
                         kernel.kind_name()
                     ),
                     true,
@@ -272,7 +274,7 @@ pub(crate) fn plan_step(
     }
 }
 
-/// Junta acessos (união por recurso).
+/// Merges accesses (union per resource).
 pub(crate) fn merge_accesses(
     into: &mut Vec<(GpuResource, Access)>,
     from: &[(GpuResource, Access)],
@@ -292,16 +294,16 @@ pub(crate) fn hash_key(parts: impl Hash) -> u64 {
 }
 
 // ---------------------------------------------------------------------------
-// Entidades: ComputeJob e ComputeSequence
+// Entities: ComputeJob and ComputeSequence
 // ---------------------------------------------------------------------------
 
-/// Passos planejados de uma entidade `ComputeJob`/`ComputeSequence` (componente interno).
+/// Planned steps of a `ComputeJob`/`ComputeSequence` entity (internal component).
 #[derive(Component, Default)]
 pub(crate) struct ErasedPlan {
     pub steps: Vec<ExtractedStep>,
 }
 
-/// Itens de um contêiner apagado: passos e trocas.
+/// Items of a type-erased container: steps and swaps.
 pub(crate) enum ErasedItem {
     Step {
         kernel: ComputeStep,
@@ -311,11 +313,11 @@ pub(crate) enum ErasedItem {
     Swap(SwapState),
 }
 
-/// Passos planejados de um contêiner, a união dos acessos e se algum passo é por view
-/// (`(tem view, lê o prepass)`; só num `ComputeJob` entidade).
+/// Planned steps of a container, the union of accesses and whether any step is per view
+/// (`(has view, reads the prepass)`; only in an entity `ComputeJob`).
 pub(crate) type PlannedItems = (Vec<ExtractedStep>, Vec<(GpuResource, Access)>, (bool, bool));
 
-/// Trabalho de plano de uma entidade: (entidade, nome, itens, política, auto-swap, tipo).
+/// Plan work for one entity: (entity, name, items, policy, auto-swap, kind).
 type EntityWork = (
     Entity,
     String,
@@ -325,7 +327,7 @@ type EntityWork = (
     &'static str,
 );
 
-/// Planeja uma lista de itens (passos e trocas), devolvendo os passos completos e os acessos.
+/// Plans a list of items (steps and swaps), returning the complete steps and the accesses.
 pub(crate) fn plan_items(
     world: &mut World,
     owner: &str,
@@ -359,10 +361,7 @@ pub(crate) fn plan_items(
             } => {
                 let Some(dispatch) = dispatch else {
                     first_error.get_or_insert((
-                        format!(
-                            "`{owner}`: o passo `{}` não tem Dispatch",
-                            kernel.kind_name()
-                        ),
+                        format!("`{owner}`: step `{}` has no Dispatch", kernel.kind_name()),
                         true,
                     ));
                     continue;
@@ -407,12 +406,12 @@ pub(crate) fn plan_items(
         return Err(None);
     }
     if steps.is_empty() {
-        return Err(Some((format!("`{owner}`: nenhum passo de compute"), true)));
+        return Err(Some((format!("`{owner}`: no compute steps"), true)));
     }
     Ok((steps, accesses, view))
 }
 
-/// Aplica o resultado de um plano ao `JobPlan`/`JobStatus` (mesma lógica dos jobs tipados).
+/// Applies a plan result to `JobPlan`/`JobStatus` (same logic as typed jobs).
 pub(crate) fn apply_plan_result(
     plan: &mut JobPlan,
     status: &mut JobStatus,
@@ -459,12 +458,12 @@ type ErasedEntityQuery<'a> = (
     Option<&'a PipelinePolicy>,
 );
 
-/// Main world (exclusivo): planeja os `ComputeJob` e `ComputeSequence` spawnados.
+/// Main world (exclusive): plans the spawned `ComputeJob`s and `ComputeSequence`s.
 type ErasedEntityState =
     QueryState<ErasedEntityQuery<'static>, Or<(With<ComputeJob>, With<ComputeSequence>)>>;
 
 pub(crate) fn plan_erased_entities(world: &mut World, q: &mut ErasedEntityState) {
-    // `QueryState` em cache (criar um por frame custava mais que o resto do sistema sem jobs).
+    // Cached `QueryState` (creating one per frame cost more than the rest of the jobless system).
     if q.iter(world).next().is_none() {
         return;
     }
@@ -482,7 +481,7 @@ pub(crate) fn plan_erased_entities(world: &mut World, q: &mut ErasedEntityState)
                     "compute_sequence",
                 )
             } else {
-                let job = job.expect("filtro");
+                let job = job.expect("filter");
                 (
                     e,
                     job.display_name(),
@@ -517,13 +516,13 @@ pub(crate) fn plan_erased_entities(world: &mut World, q: &mut ErasedEntityState)
             Ok((s, a, v)) => (Ok(()), s, a, v),
             Err(m) => (Err(m), Vec::new(), Vec::new(), (false, false)),
         };
-        // Um `ComputeJob` com bindings por view (prism-aov.44) roda por view, como um job tipado
-        // `#[view]`: só nos estágios por câmera.
+        // A `ComputeJob` with per-view bindings (prism-aov.44) runs per view, like a typed
+        // `#[view]` job: only in per-camera stages.
         if has_view && let Some(stage) = ent.get::<GpuStage>().filter(|s| !s.is_per_view()) {
             result = Err(Some((
                 format!(
-                    "o ComputeJob `{name}` tem bindings por view (@group(1)), mas o job está num \
-                     estágio global ({stage:?}); use um estágio por câmera"
+                    "ComputeJob `{name}` has per-view bindings (@group(1)), but the job is in a \
+                     global stage ({stage:?}); use a per-camera stage"
                 ),
                 true,
             )));
@@ -539,9 +538,7 @@ pub(crate) fn plan_erased_entities(world: &mut World, q: &mut ErasedEntityState)
             }
         }
         {
-            let mut acc = ent
-                .get_mut::<GpuAccesses>()
-                .expect("componente obrigatório");
+            let mut acc = ent.get_mut::<GpuAccesses>().expect("required component");
             let new = GpuAccesses {
                 accesses,
                 scope: if has_view {
@@ -557,7 +554,7 @@ pub(crate) fn plan_erased_entities(world: &mut World, q: &mut ErasedEntityState)
             }
         }
         ent.get_mut::<ErasedPlan>()
-            .expect("componente obrigatório")
+            .expect("required component")
             .steps = steps;
         let mut plan = ent.get::<JobPlan>().cloned().unwrap_or_default();
         let mut status = ent.get::<JobStatus>().cloned().unwrap_or_default();
@@ -579,7 +576,7 @@ pub(crate) fn plan_erased_entities(world: &mut World, q: &mut ErasedEntityState)
     }
 }
 
-/// Marca `JobRuns::changed` quando o componente `C` do job muda (para `RunOnChange`).
+/// Sets `JobRuns::changed` when the job's `C` component changes (for `RunOnChange`).
 pub(crate) fn mark_changed<C: Component>(mut q: Query<&mut JobRuns, Changed<C>>) {
     for mut r in &mut q {
         r.changed = true;
@@ -590,10 +587,10 @@ pub(crate) fn mark_changed<C: Component>(mut q: Query<&mut JobRuns, Changed<C>>)
 // Render world
 // ---------------------------------------------------------------------------
 
-/// Um nó apagado extraído (entidade ou comando).
+/// An extracted type-erased node (entity or command).
 pub(crate) struct ErasedNode {
     pub owner: Option<Entity>,
-    /// `RunInShadowViews` num `ComputeJob` com bindings por view (prism-aov.44).
+    /// `RunInShadowViews` on a `ComputeJob` with per-view bindings (prism-aov.44).
     pub shadow_views: bool,
     pub stage: GpuStage,
     pub rank: u32,
@@ -602,7 +599,7 @@ pub(crate) struct ErasedNode {
     pub runs: ExtractedRuns,
 }
 
-/// Nós apagados do frame.
+/// The frame's type-erased nodes.
 #[derive(Resource, Default)]
 pub(crate) struct ExtractedErased {
     pub nodes: Vec<ErasedNode>,
@@ -643,7 +640,7 @@ pub(crate) fn extract_erased(
             rank: sched.rank,
             batch: sched.batch,
             steps: if debug_job == Some(e) {
-                // Inspetor de thread: este job roda com o `@group(3)` de debug.
+                // Thread inspector: this job runs with the debug `@group(3)`.
                 ep.steps
                     .iter()
                     .map(|s| ExtractedStep {
@@ -675,9 +672,9 @@ pub(crate) fn extract_erased(
     }
 }
 
-/// Render world (exclusivo): prepara os nós apagados.
-/// Prepara os nós apagados e depois os jobs tipados (`prepare_jobs::<K>` de cada kernel com
-/// jobs extraídos, pelo registro): um sistema exclusivo só para os dois.
+/// Render world (exclusive): prepares the type-erased nodes.
+/// Prepares the type-erased nodes and then the typed jobs (`prepare_jobs::<K>` of each kernel with
+/// extracted jobs, through the registry): a single exclusive system for both.
 pub(crate) fn prepare_erased(world: &mut World) {
     prepare_erased_nodes(world);
     crate::registry::run_phase::<crate::registry::PreparePhase>(world);

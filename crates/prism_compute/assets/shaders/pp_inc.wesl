@@ -1,4 +1,4 @@
-// Ping-pong: c_out = c_in + 1; conta as execuções em runs[0].
+// Ping-pong: c_out = c_in + 1; counts the runs in runs[0].
 import prism_generated::pp_inc::{c_in, c_out, runs};
 
 @compute @workgroup_size(64)

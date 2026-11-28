@@ -16,9 +16,9 @@ prism_macros.workspace = true
 prism_graph.workspace = true
 prism_debug.workspace = true
 
-# Testes com `#[prism_test]` (dependência de desenvolvimento cíclica, permitida pelo Cargo).
+# Tests with `#[prism_test]` (cyclic dev-dependency, allowed by Cargo).
 [features]
-# Inspetor de thread: o job escolhido roda com `@group(3)` de debug (`docs/phase-4-design.md` §4.1).
+# Thread inspector: the selected job runs with the debug `@group(3)` (`docs/phase-4-design.md` §4.1).
 debug = ["prism_debug/debug"]
 
 [dev-dependencies]

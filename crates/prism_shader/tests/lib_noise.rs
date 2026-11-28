@@ -1,9 +1,9 @@
-//! `bevy_prism::noise` na GPU (kernel `assets/shaders/lib_noise.wesl`) contra uma referência na
-//! CPU: erro absoluto ≤ 1e-4 (`docs/phase-3-design.md` §6.3). O hash das células é o mesmo
-//! (`pcg2d`/`pcg3d` bit a bit); a diferença vem só da aritmética de ponto flutuante.
+//! `bevy_prism::noise` on the GPU (kernel `assets/shaders/lib_noise.wesl`) against a CPU
+//! reference: absolute error ≤ 1e-4 (`docs/phase-3-design.md` §6.3). The cell hash is the same
+//! (`pcg2d`/`pcg3d`, bit-identical); the difference comes only from floating-point arithmetic.
 //!
-//! E um golden de ruído (`lib_noise_image.wesl`): imagem 128×128 com fbm3, simplex2, worley2 e
-//! ridged2, igual à da CPU (≤ 1/255) e ao arquivo em `tests/golden/<adapter>/`.
+//! Plus a noise golden (`lib_noise_image.wesl`): a 128×128 image with fbm3, simplex2, worley2
+//! and ridged2, equal to the CPU one (≤ 1/255) and to the file in `tests/golden/<adapter>/`.
 //!
 //!   cargo test -p prism_shader --test lib_noise
 
@@ -34,7 +34,7 @@ struct LibNoiseImage {
 }
 
 // ---------------------------------------------------------------------------
-// Referência na CPU (mesmas operações, na mesma ordem, do noise.wesl)
+// CPU reference (the same operations, in the same order, as noise.wesl)
 // ---------------------------------------------------------------------------
 
 fn pcg2d(p: UVec2) -> UVec2 {
@@ -352,7 +352,7 @@ fn reference(v: Vec4) -> [f32; K] {
     o
 }
 
-/// Entradas determinísticas: xyz em [-8, 8] (inclui células negativas).
+/// Deterministic inputs: xyz in [-8, 8] (includes negative cells).
 fn inputs() -> Vec<Vec4> {
     let mut s = 0x9e37_79b9u32;
     let mut next = || {
@@ -399,7 +399,7 @@ const NAMES: [&str; 21] = [
 
 #[test]
 fn cpu_reference_is_sane() {
-    // Faixas documentadas e funções não constantes (o teste da GPU não pode passar com zeros).
+    // Documented ranges and non-constant functions (the GPU test must not pass with zeros).
     let data = inputs();
     let refs: Vec<[f32; K]> = data.iter().map(|v| reference(*v)).collect();
     for (j, name) in NAMES.iter().enumerate().take(6) {
@@ -409,18 +409,18 @@ fn cpu_reference_is_sane() {
             .fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(*v), b.max(*v)));
         let mean = vals.iter().sum::<f32>() / vals.len() as f32;
         let var = vals.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / vals.len() as f32;
-        println!("{name}: [{lo:.3}, {hi:.3}], desvio {:.3}", var.sqrt());
+        println!("{name}: [{lo:.3}, {hi:.3}], std dev {:.3}", var.sqrt());
         assert!(
             lo >= -1.05 && hi <= 1.05,
-            "{name} fora de [-1, 1]: [{lo}, {hi}]"
+            "{name} outside [-1, 1]: [{lo}, {hi}]"
         );
-        assert!(var.sqrt() > 0.1, "{name} quase constante");
+        assert!(var.sqrt() > 0.1, "{name} nearly constant");
     }
     for r in &refs {
         assert!(r[6] <= r[7] && r[8] <= r[9], "worley: F1 ≤ F2");
         assert!((0.0..=1.0).contains(&r[12]) && (0.0..=1.0).contains(&r[13]));
     }
-    // Continuidade nas bordas das células (o hash é por célula inteira).
+    // Continuity at cell borders (the hash is per integer cell).
     for x in [-2.0f32, 0.0, 3.0] {
         let a = perlin2(Vec2::new(x - 1e-4, 0.37));
         let b = perlin2(Vec2::new(x + 1e-4, 0.37));
@@ -448,10 +448,10 @@ fn noise_matches_cpu(gpu: &mut GpuTestContext) {
         }
     }
     for (name, e) in NAMES.iter().zip(&worst) {
-        println!("lib_noise: {name}: erro máximo {e:e}");
+        println!("lib_noise: {name}: max error {e:e}");
     }
     let max = worst.iter().cloned().fold(0.0, f32::max);
-    assert!(max <= 1e-4, "bevy_prism::noise: erro {max:e} > 1e-4");
+    assert!(max <= 1e-4, "bevy_prism::noise: error {max:e} > 1e-4");
 }
 
 const SIZE: u32 = 128;

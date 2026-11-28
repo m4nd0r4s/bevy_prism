@@ -10,8 +10,8 @@ publish = false
 bevy.workspace = true
 prism_bevy_compat.workspace = true
 
-# Testes da biblioteca WESL (`tests/lib_*.rs`) com `#[prism_test]`: dependências de
-# desenvolvimento cíclicas, permitidas pelo Cargo (só os testes de integração as usam).
+# WESL library tests (`tests/lib_*.rs`) with `#[prism_test]`: cyclic dev-dependencies,
+# allowed by Cargo (only the integration tests use them).
 [dev-dependencies]
 prism_compute = { path = "../prism_compute" }
 prism_gpu = { path = "../prism_gpu" }

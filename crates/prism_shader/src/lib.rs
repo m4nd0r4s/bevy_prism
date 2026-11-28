@@ -1,21 +1,21 @@
-//! Camada de linguagem do Prism: módulos WESL gerados, reflection (naga), biblioteca
-//! `bevy_prism::*` e mapeamento de erros. Ver `docs/phase-1-design.md` §3.
+//! Prism's language layer: generated WESL modules, reflection (naga), the `bevy_prism::*`
+//! library and error mapping. See `docs/phase-1-design.md` §3.
 //!
-//! - [`GeneratedModules`]: registro dos módulos WESL gerados a partir do Rust.
-//! - [`reflect`]: compõe um shader como o Bevy (mesmo `ShaderResolver`, mesmas opções) e extrai
-//!   bindings, entry points, overrides e layouts de structs com o naga.
-//! - [`ShaderDiagnostic`]: erros no formato do rustc, com arquivo:linha:coluna do `.wesl`
-//!   original (mapeamento por declaração do spike H).
-//! - [`validate_binding`]: validação Rust↔shader de um binding.
-//! - [`library`]: a biblioteca WESL `bevy_prism::{math, random, color, noise, sdf, uv}`.
-//! - [`ShaderWatch`]: observa shaders, mantém a reflection em cache e emite [`ShaderError`],
-//!   inclusive para imports de módulos inexistentes.
-//! - [`ShaderGate`]: portão de validação com rollback no hot reload (Fase 4 §3.2): um shader
-//!   inválido nunca chega ao `PipelineCache`.
+//! - [`GeneratedModules`]: registry of the WESL modules generated from Rust.
+//! - [`reflect`]: composes a shader the way Bevy does (same `ShaderResolver`, same options) and
+//!   extracts bindings, entry points, overrides and struct layouts with naga.
+//! - [`ShaderDiagnostic`]: errors in rustc format, with file:line:column of the original `.wesl`
+//!   (per-declaration mapping from spike H).
+//! - [`validate_binding`]: Rust↔shader validation of a binding.
+//! - [`library`]: the WESL library `bevy_prism::{math, random, color, noise, sdf, uv}`.
+//! - [`ShaderWatch`]: watches shaders, keeps the reflection cached and emits [`ShaderError`],
+//!   including for imports of nonexistent modules.
+//! - [`ShaderGate`]: validation gate with rollback on hot reload (Phase 4 §3.2): an invalid
+//!   shader never reaches the `PipelineCache`.
 
 #![warn(missing_docs)]
-// O contrato (§3) usa `ShaderDiagnostic` como tipo de erro; ele é grande, mas os caminhos de
-// erro são frios (composição/validação de shader), então não vale encaixotar.
+// The contract (§3) uses `ShaderDiagnostic` as the error type; it is large, but the error paths
+// are cold (shader composition/validation), so boxing is not worth it.
 #![allow(clippy::result_large_err)]
 
 pub mod defs;
@@ -48,11 +48,11 @@ pub use watch::{ShaderWatch, ShaderWatchAppExt, WatchStatus, check_watched_shade
 
 use bevy::prelude::*;
 
-/// Plugin da camada de shader do Prism.
+/// Prism's shader layer plugin.
 ///
-/// Adiciona [`GeneratedModules`], [`PrismShaderSettings`] (aplicando o `mirror_dir` ao registro,
-/// inclusive quando muda em runtime), [`ShaderWatch`], o [`ShaderGate`] e a mensagem
-/// [`ShaderError`].
+/// Adds [`GeneratedModules`], [`PrismShaderSettings`] (applying `mirror_dir` to the registry,
+/// including when it changes at runtime), [`ShaderWatch`], the [`ShaderGate`] and the
+/// [`ShaderError`] message.
 pub struct PrismShaderPlugin;
 
 impl Plugin for PrismShaderPlugin {
@@ -88,7 +88,7 @@ fn apply_settings(world: &mut World) {
     }
 }
 
-/// Aplica mudanças de [`PrismShaderSettings`] ao [`GeneratedModules`].
+/// Applies [`PrismShaderSettings`] changes to [`GeneratedModules`].
 fn apply_shader_settings(
     settings: Res<PrismShaderSettings>,
     mut modules: ResMut<GeneratedModules>,
