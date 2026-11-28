@@ -739,3 +739,45 @@ A colisão do `prism_vfx` (`collide.wesl`) usa `bevy_prism::scene::math::{uv_fro
 Nada bloqueia. A demo `vfx` (prism-0cz.12) já existe como exemplo com roteiro (fogos com sub-emissor + faíscas com colisão); a leva 6 pode polir a cena e reaproveitar o roteiro. O `toon_scene` e o `sprite_game` usam o que as levas 2–4 entregaram; os roteiros devem usar o tamanho pedido da janela (o `PrismExamplePlugin` cuida da imagem offscreen).
 
 ## Desvios (Leva 6 e v0.5.0)
+
+Feito em 2026-11-28 (commits b520d2e..HEAD): prism-0cz.12 (as três demos) e prism-0cz.48 (guias, com o `materiais.md` §10 que restava do prism-0cz.3), os dois fechados; CHANGELOG `[0.5.0]`, README e capturas. O marco prism-0cz.13 fica pronto (todas as dependências fechadas); a tag local `v0.5.0` é do autor. Bead novo: prism-0cz.49 (`resolve()` no `light@1.x`, marco v0.5.1).
+
+**Portão** (só o código versionado, como nas levas 1–5; os `n_body*` do autor não compilam):
+- fmt: `rustfmt --edition 2024 --check` nos `crates/*.rs` versionados (sem os exemplos) e nos exemplos versionados com o `rustfmt.toml` deles: limpo.
+- clippy: `cargo clippy --workspace --lib --tests --benches --example <cada exemplo versionado> -- -D warnings`, sem feature, com `bevy_prism/debug`, com `bevy_prism/inspector` (+ `material_lab`) e com `bevy_prism/2d,prism_test/2d` (+ `material2d`, `sprite_game`): limpo.
+- testes (`cargo test --workspace --lib --tests`): sem feature **79 suítes, 383 testes**; com `bevy_prism/debug` **84, 394**; com `bevy_prism/inspector` **85, 395**; com `bevy_prism/2d,prism_test/2d` **82, 398** (iguais aos da leva 5: a leva 6 não mexeu nas crates); `--doc` **81** (com `bevy_prism/2d`: **84**). Nenhum SKIP, nenhuma falha; nenhum golden mudou. (Atenção ao rodar o portão: `BEVY_ASSET_ROOT` exportado para os exemplos quebra os testes do `prism_asset`, que leem os próprios assets; só nos exemplos.)
+- doc: `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps`, sem feature, com `inspector` e com `2d`: limpo.
+- Exemplos (build debug, `BEVY_ASSET_ROOT=crates/bevy_prism`, `PRISM_EXIT_AFTER=200`; 600 no `rock`, `grass` e `material_lab`; 640 no `grass` com `PRISM_INSPECTOR_CHECK=1`): com `--features inspector` os **15 que verificam desde a leva 5 + `toon_scene` (16) imprimem PASS** (`boids`, `fluid`, `game_of_life`, `grass` e o roteiro do inspector, `headless_sum`, `instances`, `particles`, `post_effects`, `readback_bench`, `rock`, `shading_models`, `surface_basic`, `vfx`, `water`, `material_lab`); sem feature, os mesmos menos o `material_lab`; com `--features 2d`, `material2d` e `sprite_game` PASS; `bench_raw_vs_prism` e `std_bench` saem 0. Nenhum "unresolved import" em nenhum log.
+- Disco: 10 GB livres no início (`target/debug` com 69 GB); o `target/debug/examples` foi apagado três vezes no portão (6/6/5 GB → 9 GB); 9,5 GB no fim.
+
+### Demo `toon_scene` (prism-0cz.12)
+
+- **Cena:** três personagens (corpo e cabeça esféricos, chapéu listrado, nariz) e dois objetos (toro, cubo), todos `model = Toon` (`ToonPaint`, `assets/materials/toon_scene.wesl`, 3 bandas em `Surface.custom.x`); chão `StandardMaterial`; direcional e pontual com sombra; o `Outline` e a vinheta do usuário com os mesmos `assets/post/{outline,vignette}.wesl` do `post_effects`. Fora do roteiro os personagens balançam e a pontual dá a volta na cena; Espaço liga e desliga o pós (`PostWeight`).
+- **Vinheta preta**, não a cor do `post_effects`: no `AfterTonemap` a cor da vinheta é misturada na saída, e (0,05, 0,02, 0,08) linear clareava o contorno perto das bordas até ~0,1 em sRGB, o que confundia a contagem de pixels pretos.
+- **Roteiro:** captura só com a direcional, sem o pós (frame 50; a pontual começa apagada sob o roteiro); liga a pontual; captura sem o pós (90, o controle); liga o pós; captura com ele (140). As silhuetas são as das seis esferas (corpos e cabeças) projetadas com `world_to_capture`. PASS: **menor razão pixels pretos no anel da silhueta / perímetro 2,7** com o pós e **0 pixels pretos** sem ele; picos do histograma da luminância dentro de 0,8 r de cada corpo: **[4, 4, 4] só com a direcional** (critério: 2 ≤ picos ≤ bandas + 2 = 5) e **[5, 6, 6] com as duas luzes** (só informado).
+- **Bandas por luz (P3) — desvio do critério:** o §7 pede ≤ bandas + 2 picos "nos objetos toon"; com a direcional e a pontual dá 5–6, porque o `Toon` quantiza por luz e as faixas das duas se somam (com a atenuação da pontual variando dentro de uma faixa). Como decidido na P3, o `light@1` não mudou: o roteiro exige o limite sob uma luz (o que o contrato garante) e informa o caso de duas; o `resolve()` depois da soma virou o **prism-0cz.49** (v0.5.1). O guia `iluminacao.md` documenta o efeito.
+- Captura: `docs/img/fase-5/toon_scene.png` (1200×640, frame 200, as duas luzes e o pós).
+
+### Demo `sprite_game` (prism-0cz.12, feature `2d`)
+
+- **Cena:** `Camera2d` (`ScalingMode::AutoMin` 1200×640, `Msaa::Off`); cinco inimigos em pixel art 12×9 (`Sprite` tingido + `SpriteMaterial<EnemySkin>`, um asset por inimigo: flash e dissolve independentes); o jogador e os tiros são `Sprite` comuns; céu `Sky2d` (`SurfaceMaterial2d` sem textura: gradiente, faixas que descem e três camadas de estrelas por hash, animado pelo `in.time`); pós 2D `Crt` (`core = "2d"`, `AfterTonemap`, **sem `reads`**: linhas de varredura de 2 px a 0,7 e um tom). Fora do roteiro o jogador atira, cada inimigo morre com três golpes e renasce.
+- **Roteiro sem tiros** (determinístico): o roteiro dá os golpes no inimigo 0 nos frames 70, 80 e 90; sob o roteiro o flash e o dissolve contam em frames (dissolve de 0 a 1,05 em 40 frames). Capturas: 60 (antes), 71 (flash), 140 (dissolve terminado), 152 (`PostWeight(0)`). PASS: **20 000 pixels do inimigo 0 (tom magenta) → 0** em 40 frames, o vizinho 19 940 → 19 940; **20 042 pixels brancos** na caixa no golpe; o céu muda 0,019 numa região sem sprites; razão de luminância linhas escuras/claras **0,83–0,84 com o pós e 1,00 sem**.
+- **R5 (custo de `SpriteExt<M>`):** o tipo do Bevy é privado e não foi contado; o roteiro informa os assets do usuário (5 `EnemySkin`). O comportamento está documentado no `2d.md`; um asset só por tipo, com `#[instance]` no sprite, continua no prism-0cz.44.
+- Captura: `docs/img/fase-5/sprite_game.png` (`PRISM_EXIT_AFTER=112`: o inimigo 0 no meio do dissolve, com a borda acesa; o roteiro ainda não terminou nesse frame, então essa execução imprime FAIL "esperando as capturas" — só serve para a imagem).
+
+### Demo `vfx` (prism-0cz.12)
+
+- O exemplo da leva 5 já tinha a cena pedida (foguetes com sub-emissor e faíscas com colisão). O roteiro passou a cobrir a §5.3 inteira: além de ordem (0 inversões), colisão (0 túnel) e sub-emissor (nascimentos = 160 × mortes), **nascidos = pedidos** nos dois emissores por taxa (`ParticleEffectStats::born` contra `VfxRuntime::spawned_until(frame)`, o "taxa × tempo" do `vfx_spawn_count`) e **foguetes vivos = nascidos − mortos** (cada foguete morre no fim da vida, o `vfx_burst_death` num emissor contínuo). PASS: 196 leituras, erro 0 em 392 conferências, conservação sempre exata. A captura `vfx.png` da leva 5 continua valendo.
+
+### Guias (prism-0cz.48)
+
+- Novos: `docs/guia/iluminacao.md` (`model = Custom`, `LightInput`/`AmbientInput`, `light_std`, modelos prontos, bandas por luz, restrições), `pos.md` (`PostProcessMaterial`, atributos, `reads` e MSAA, pós 2D), `2d.md` (`SurfaceMaterial2d`, `#[instance]`, `vertex2d()`, `SpriteSurface`) e `vfx.md` (`prism_vfx`: módulo, nascimentos e sub-emissores, colisão, desenho com `VfxMaterial`, contadores, custo, limites).
+- `materiais.md` §10 reescrito para o `bevy_prism::scene` completo (tabela das funções, requisitos, `reads_scene_color`, `scene::math`); §5 lista os modelos novos; links para os guias da Fase 5.
+- `compute-avancado.md`: os exemplos de código não citam mais `shaders/particles/{collide.wesl,draw.wgsl}` (apagados na leva 5); a colisão aponta para `crates/prism_vfx/src/wesl/collide.wesl` e o guia de partículas.
+
+### Regra de marcos
+
+- **Desvios das levas 1–6 → beads** (todos com marco): leva 1 prism-0cz.36; leva 2 prism-0cz.37, .38; leva 3 prism-0cz.39, .40, .41; leva 4 prism-0cz.42, .43, .44 (e a .45, fechada na leva 5); leva 5 prism-0cz.46, .47 (e a .48, fechada aqui); leva 6 prism-0cz.49. Todos dependências do prism-0cz.32 (v0.5.1).
+- **Marco v0.5.1 (prism-0cz.32), revisado:** 0cz.15, .16, .19, .20, .21, .22, .24, .25, .27, .30, .36, .37, .38, .39, .40, .41, .42, .43, .44, .46, .47, .49, prism-aov.43, prism-sjr.27, prism-sjr.28.
+- **Marco v0.5.2 (prism-0cz.33), revisado sem mudança:** 0cz.7, .8, .9, .11, .14 (e depende do 0cz.32).
+- Todo bead aberto do épico prism-0cz está num dos três marcos. O épico Transversal (prism-3xc: .4, .5, .9, .10, .11, .13, prism-aov.46) foi revisado e nada muda.

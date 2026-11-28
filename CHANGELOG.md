@@ -2,10 +2,37 @@
 
 Todas as mudanças relevantes do Prism. O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/), e o projeto usa [versionamento semântico](https://semver.org/lang/pt-BR/). Antes da 1.0, mudanças incompatíveis podem acontecer em versões menores.
 
-## [Unreleased]
+## [0.5.0] — Fase 5: Expansão (luz, pós, 2D e VFX)
+
+Marco prism-0cz.13: luz própria (`light()`/`ambient()`) com modelos prontos, `bevy_prism::scene` completo, `PostProcessMaterial`, materiais 2D e sprites, partículas na GPU (`prism_vfx`) e quarentena de material, com três demos (`toon_scene`, `sprite_game`, `vfx`). Desenho, desvios de cada leva e números em [`docs/fase-5-design.md`](docs/fase-5-design.md); guias novos em [`docs/guia/iluminacao.md`](docs/guia/iluminacao.md), [`docs/guia/pos.md`](docs/guia/pos.md), [`docs/guia/2d.md`](docs/guia/2d.md) e [`docs/guia/vfx.md`](docs/guia/vfx.md); `bevy_prism::scene` em [`docs/guia/materiais.md`](docs/guia/materiais.md) §10.
+
+### Adicionado
+
+- **Luz própria** (`#[material(model = Custom)]`, contrato `bevy_prism::light@1`, [`docs/surface-contract.md`](docs/surface-contract.md) §7): o fragment gerado troca o `apply_pbr_lighting` do Bevy por um loop próprio que chama o `fn light(l: LightInput, s: Surface)` do módulo por luz (direcional, pontual, spot, rect) e o `fn ambient(a: AmbientInput, s: Surface)` opcional. Helpers `bevy_prism::light_std` (`standard`, `standard_diffuse`, `standard_ambient`, `lambert`, `half_lambert`, `specular_ggx`, `fresnel_schlick`): `standard` + `standard_ambient` = `StandardMaterial` em 0/255 com spot, rect e env map (`light_custom_equals_standard`). Assinatura errada: erro `prism::light` com arquivo:linha (log, `SurfaceDiagnostics`, portão do hot reload). Funciona no caminho instanciado; o inspector mostra o modelo.
+- **Modelos prontos** `model = Toon | Foliage | Cloth` (`bevy_prism::shading::{toon, foliage, cloth, brdf}`), com parâmetros em `Surface.custom` (0 = padrão); BRDFs conferidas contra a CPU (≤ 5,8e-5) e um golden por modelo.
+- Feature **`area_lights`** do `bevy_prism` (liga `bevy/area_light_luts` pela compat): `RectLight` no `StandardMaterial` e no loop próprio.
+- **`bevy_prism::scene` completo** (material e pós, a mesma API): `has_depth`/`depth_raw`/`depth_linear`/`fragment_depth_linear`, `has_normal`/`normal`, `has_motion`/`motion`, `has_color`/`color`, `world_position`, `screen_uv`, `camera_position`/`camera_right`/`camera_up`/`camera_forward`; `#[material(reads_scene_color)]`; `bevy_prism::scene::math` (funções puras para kernels: `ndc_from_uv`, `uv_from_ndc`, `perspective_near`, `linear_depth`, `world_position`, `project`). Contra a CPU: depth 2,5e-5 m, posição 2,6e-5 m.
+- **`PostProcessMaterial`** (`#[derive(PostProcessMaterial, Component)]`, `app.add_post_process_material::<T>()`): `fn post(in: PostInput) -> vec4<f32>` em WESL, executor próprio na compat com os estágios `Early`/`BeforeTonemap`/`AfterTonemap`, câmeras 3D e 2D (`core = "3d" | "2d" | "both"`), `reads(depth, normal, motion)` do prepass (sem o prepass ou com MSAA: um aviso e o efeito pulado), `#[param]`/`#[texture]`/`#[variant]`, `#[weight]`/`#[order]` por efeito e `PostWeight` por câmera; `PostPipelineCount`. A vinheta escrita pelo usuário = `Vignette` do Bevy em 0/255.
+- **2D** (feature **`2d`** do `bevy_prism`): `SurfaceMaterial2d` (`impl Material2d` direto, contrato `bevy_prism::surface2d@1`, `fn surface2d()`, `vertex2d()` opcional, `blend = Opaque | Masked(c) | AlphaBlend`, `#[instance]` pelo `MeshTag` com um desenho, `#[storage(read)]`), igual ao `ColorMaterial` em 0/255; `SpriteSurface` sobre o `SpriteMaterial<M>` do Bevy (`fn sprite()`, `bevy_prism::sprite::{sprite_texture, sprite_texture_at, sprite_final}`: atlas, flip e tint do `Sprite` valem, 0/255 contra o Bevy).
+- **`prism_vfx` v1** (feature `vfx`, padrão; só a API pública do Prism): `#[derive(VfxModule)]` com `spawn()`/`update()` em WESL, `ParticleEffect` (`spawn_rate`, `burst`, `on_death_of(pai, n)` no mesmo frame, `sort(VfxSort::BackToFront)`, `collision(VfxCollision)` com a depth do prepass, `with_stats()` → `ParticleEffectStats`), desenho por `VfxRender::billboard` com um `SurfaceMaterial` do usuário (`VfxMaterial`, `bevy_prism::vfx::draw::billboard`). O `particles` reescrito sobre ele: 166 linhas, GPU 3,68 ms contra 3,62–3,66 ms da v0.4.0.
+- **Quarentena de material** (feature `debug`): um erro de GPU atribuído a `prism_material_<nome>_<pass>` troca as entidades pelo `ErrorMaterial` (xadrez magenta) até o material ou o módulo mudar, ou o botão **Voltar** do painel Errors (`InspectorCommand::RestoreMaterials`).
+- **Demos de aceitação** com roteiro `PRISM_EXIT_AFTER`: `toon_scene` (Toon com sombras de direcional e pontual, `Outline` + vinheta), `sprite_game` (`--features 2d`: flash e dissolve por `SpriteSurface`, céu `SurfaceMaterial2d`, pós 2D) e `vfx` (fogos com sub-emissor e faíscas com colisão, com as verificações de contagem, ordem, colisão e sub-emissor). Também os exemplos `shading_models`, `post_effects` e `material2d`. Capturas em `docs/img/fase-5/`.
+- **`prism_test`**: preview 2D (`render_preview_2d`, `PreviewScene2d`, feature `2d`), pós na câmera do preview (`PreviewSettings::post`), `PrepassSet::DEPTH_NORMAL_MOTION` e captura de avisos do log (`GpuTestContext::logs`).
+- `prism_asset::MaterialReloaded` e `unsaved_fields` (o `*` do inspector some quando o arquivo recarregado iguala o valor em memória).
+
+### Mudado
+
+- A imagem offscreen dos exemplos (sob `PRISM_EXIT_AFTER`) tem o tamanho **pedido** pelo exemplo, não o da janela: os roteiros não dependem do gerenciador de janelas (prism-0cz.45).
+- `InstancedMaterial`: labels `prism_material_<nome>_instanced_<main|prepass|deferred>` (o painel Materials, o contador de pipelines e a atribuição de erros acham o dono).
+- Os templates gerados só entram no `Assets<Shader>` depois de o módulo do usuário (e os módulos do Bevy que importam) carregar (`PendingTemplates`).
+- O painel Buffers do inspector só lê da GPU com a aba visível.
+- `particles` usa o `prism_vfx`; os shaders `assets/shaders/particles/*` foram apagados.
 
 ### Corrigido
 
+- "unresolved import" no arranque (tipado e dinâmico) quando um pipeline compilava antes de o `.wesl` do usuário carregar (prism-0cz.31).
+- O `*` (não salvo) do inspector continuava depois de o `.mat.ron` ser recarregado do disco (prism-0cz.28).
+- O painel Buffers lia da GPU com outro painel aberto (prism-0cz.29).
 - **Inspector, painel Textures** (prism-sjr.32): a captura `inspector_textures.jpg` mostrava só o xadrez e glifos minúsculos num canto. O visualizador estava certo. A textura escolhida de início (`Image#10` no `grass`) é uma página do atlas de fonte do Bevy (`FontAtlasSet`, 512×512): glifos brancos com a cobertura no alfa, com 0,9% dos pixels com alfa > 0, e o resto transparente. Agora:
   - `TextureEntry::font_atlas` marca essas páginas. A lista mostra "(fonte)", o detalhe explica o conteúdo, e a escolha padrão (`default_texture`) pula os atlas.
   - Um alvo de render ou de storage não diz mais ter cópia na CPU (`cpu_data` falso), porque essa cópia é só o preenchimento inicial. O `ReadTexel` dele devolve "só GPU" em vez de zeros.
@@ -16,8 +43,18 @@ Todas as mudanças relevantes do Prism. O formato segue o [Keep a Changelog](htt
 
 ### Testes
 
+- Suítes novas: `light_custom`, `shading_brdf`, `shading_models`, `surface_instances_custom`, `inspector_custom`, `scene_material`, `lib_scene_math`, `post_process`, `material2d`, `sprite_surface`, `golden_2d`, `startup_imports`, `buffers_hidden`, `material_quarantine`, `instanced_labels` (unitário da compat), `prism_vfx` (`vfx`, `boundary`). Nenhum golden anterior mudou.
 - `widget_texture_view_color_alpha_and_checker`: textura 2×2 com cores conhecidas e alfa 255/0/128. Cada pixel dos dois visualizadores, com e sem o A, bate com a conta do shader (desvio máximo 0,5/255). O xadrez aparece só onde o alfa é menor que 1.
 - `inspector_core_textures_atlas_and_render_target` (atlas marcado, alvo de render "só GPU", texel da CPU) e `default_texture_skips_3d_and_font_atlases`.
+
+### Limitações conhecidas
+
+- O `Toon` quantiza por luz: com duas luzes, mais degraus que as bandas (a `toon_scene` mede 5–6 picos de luminância com 3 bandas; 4 sob uma luz). `resolve()` depois da soma: prism-0cz.49.
+- Rect lights no `light()` por um ponto no centro (erro médio 0,16/255; prism-0cz.37); o `.mat.ron` com `model: Custom` sem teste (prism-0cz.38) e sem `reads_scene_color` (prism-0cz.36).
+- Pós: ordem contra os efeitos do Bevy não garantida (prism-0cz.40), sem MSAA com `reads` (prism-0cz.41), sem `#[storage]` (prism-0cz.39), sem inspector/`.mat.ron`.
+- 2D: sem debug (prism-0cz.42), sem inspector/`.mat.ron` (prism-0cz.43), sem `Varyings`/`#[instance]` no sprite (prism-0cz.44).
+- Quarentena só para `MeshMaterial3d<M>`; instanciado, 2D, sprite e pós ainda não trocam (prism-0cz.46).
+- `prism_vfx`: uma câmera para a ordem e a colisão; sem material de billboard pronto (prism-0cz.47); `Particle` fixo.
 
 ## [0.4.0] — Fase 4: Assets e ferramentas
 

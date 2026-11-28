@@ -2,10 +2,11 @@
 
 Materiais e compute shaders de primeira classe para o **Bevy 0.20**. O objetivo é que sejam tão fáceis de usar quanto no Godot ou no Unity, e tão poderosos quanto no Unreal.
 
-> **Fase 4 concluída** (assets e ferramentas, v0.4.0) contra o Bevy 0.20.1: materiais e kernels como dados (`.mat.ron` tipado com herança, `DynamicSurfaceMaterial` sem tipo Rust, save-back que preserva comentários, `.kernel.ron`), hot reload completo com portão de shaders (um `.wesl` inválido nunca derruba o material), pre-warm de pipelines, remapeamento de glTF, debug nos shaders (inspetores de pixel e de thread, 12 modos de visualização, detector de NaN/Inf) e o inspector em Feathers (F12). Antes: Fase 3 (surface materials, v0.3.0–v0.3.2). Próximo passo: Fase 5 (expansão). Ver o [CHANGELOG](CHANGELOG.md).
+> **Fase 5 concluída** (expansão, v0.5.0) contra o Bevy 0.20.1: luz própria nos surface materials (`light()`/`ambient()` do usuário, contrato `light@1`) com os modelos prontos `Toon`, `Foliage` e `Cloth`; `bevy_prism::scene` completo (depth, normal, motion, cor e posição da cena, em materiais e no pós); `PostProcessMaterial` com executor próprio (3D e 2D, lendo o prepass); materiais 2D (`SurfaceMaterial2d`) e sprites (`SpriteSurface`, feature `2d`); partículas na GPU com sub-emissores e colisão (`prism_vfx`); quarentena de material num erro de GPU; e três demos (`toon_scene`, `sprite_game`, `vfx`). Antes: Fase 4 (assets e ferramentas, v0.4.0). Próximo passo: v0.5.1 (ferramentas e pendências da Fase 5). Ver o [CHANGELOG](CHANGELOG.md).
 
 - **Proposta completa:** [docs/proposta.md](docs/proposta.md)
-- **Guias:** [primeiro kernel, do zero aos boids](docs/guia/primeiro-kernel.md) · [surface materials, do primeiro `surface()` à grama (e `.mat.ron`, hot reload, glTF)](docs/guia/materiais.md) · [compute avançado (grafo, comandos, sequências, views, instâncias, prism_std, recovery, testes)](docs/guia/compute-avancado.md) · [debug nos shaders](docs/guia/debug.md) · [inspector](docs/guia/inspector.md) · [editor (wgsl-analyzer)](docs/guia/editor-wgsl-analyzer.md)
+- **Guias:** [primeiro kernel, do zero aos boids](docs/guia/primeiro-kernel.md) · [surface materials, do primeiro `surface()` à grama (e `.mat.ron`, hot reload, glTF)](docs/guia/materiais.md) · [compute avançado (grafo, comandos, sequências, views, instâncias, prism_std, recovery, testes)](docs/guia/compute-avancado.md) · [iluminação própria e modelos prontos](docs/guia/iluminacao.md) · [pós-processamento](docs/guia/pos.md) · [2D e sprites](docs/guia/2d.md) · [partículas (`prism_vfx`)](docs/guia/vfx.md) · [debug nos shaders](docs/guia/debug.md) · [inspector](docs/guia/inspector.md) · [editor (wgsl-analyzer)](docs/guia/editor-wgsl-analyzer.md)
+- **Fase 5 (expansão: luz, pós, 2D e VFX):** [docs/fase-5-design.md](docs/fase-5-design.md) · contrato de luz em [docs/surface-contract.md](docs/surface-contract.md) §7
 - **Fase 4 (assets e ferramentas):** [docs/fase-4-design.md](docs/fase-4-design.md)
 - **Fase 3 (surface materials):** [docs/fase-3-design.md](docs/fase-3-design.md) · contrato em [docs/surface-contract.md](docs/surface-contract.md)
 - **Fase 2 (compute completo):** [docs/fase-2-design.md](docs/fase-2-design.md) · desempenho: [prism_std](docs/perf/prism_std.md), [custo de CPU contra código à mão](docs/perf/overhead.md)
@@ -91,12 +92,18 @@ O passo a passo completo está no [guia](docs/guia/primeiro-kernel.md). Exemplos
 | `boids` | 100k boids, `#[variant]`, contagem via `CpuMirror` | `cargo run -p bevy_prism --example boids` |
 | `instances` | 100k cubos animados por kernel, `GpuInstances` | `cargo run -p bevy_prism --example instances` |
 | `fluid` | fluido 2D 512² numa `ComputeSequence` (≈ 50 dispatches, `DoubleBuffer`/`DoubleTexture`, multigrid), mouse | `cargo run --release -p bevy_prism --example fluid` |
-| `particles` | 1M partículas: colisão com a depth (`#[view(depth)]`), `Compact` + `RadixSort` de trás para frente, `GpuInstances` indireto com mistura alfa | `cargo run --release -p bevy_prism --example particles` |
+| `particles` | 1M partículas com o `prism_vfx`: colisão com a depth do prepass, `Compact` + `RadixSort` de trás para frente, desenho instanciado com mistura alfa | `cargo run --release -p bevy_prism --example particles` |
 | `surface_basic` | um surface material derivado: `#[param]`, `#[texture]` pintada por kernel, `#[variant]` | `cargo run --release -p bevy_prism --example surface_basic` |
 | `rock` | rochas com musgo: triplanar, musgo como `#[variant]`, umidade por `#[instance]` (frente de chuva) | `cargo run --release -p bevy_prism --example rock` |
 | `water` | água: ondas no `vertex()`, transmissão, depth fade (`bevy_prism::scene`), espuma | `cargo run --release -p bevy_prism --example water` |
 | `grass` | 1M lâminas: culling por view num kernel (câmeras e cascatas de sombra, `RunInShadowViews`) → `GpuInstances::per_view` + `InstancedMaterial`, vento por `MaterialGlobals`; a grama projeta sombra e recebe a das árvores; `PRISM_GRASS_CAMERAS=2` divide a tela. M4 Pro, v0.3.1 sem sombra da grama: ≈ 160–166 fps a 1280×720 px e ≈ 122 fps a 2560×1440 px; v0.3.2: culling das cascatas ≈ +0,9 ms de GPU (fps não medido: tela bloqueada) ([números](docs/perf/grass.md)) | `cargo run --release -p bevy_prism --example grass` |
 | `material_lab` | demo da Fase 4: editar um `.mat.ron` ao vivo no inspector e salvar (uma linha muda), `rocks.glb` com os materiais remapeados, uma lava dinâmica com NaN achado por F6/F7 | `cargo run -p bevy_prism --example material_lab --features inspector` |
+| `shading_models` | os modelos `Lit`, `Custom` (`light()` do usuário), `Toon`, `Foliage` e `Cloth` com o mesmo `surface()` | `cargo run -p bevy_prism --example shading_models` |
+| `post_effects` | `PostProcessMaterial`: contorno por depth + normal do prepass e uma vinheta escrita pelo usuário | `cargo run -p bevy_prism --example post_effects` |
+| `material2d` | `SurfaceMaterial2d` (água animada, ladrilhos com `#[instance]`, vidro com `vertex2d()`) e sprites com `SpriteSurface` | `cargo run -p bevy_prism --features 2d --example material2d` |
+| `toon_scene` | demo da Fase 5: personagens `model = Toon` com sombras de direcional e pontual, `Outline` e vinheta | `cargo run -p bevy_prism --example toon_scene` |
+| `sprite_game` | demo da Fase 5: `Camera2d`, inimigos com flash e dissolve (`SpriteSurface`), céu `SurfaceMaterial2d`, pós 2D | `cargo run -p bevy_prism --features 2d --example sprite_game` |
+| `vfx` | demo da Fase 5: fogos com sub-emissor e faíscas que quicam na cena (`prism_vfx`) | `cargo run --release -p bevy_prism --example vfx` |
 | `headless_sum` | 100M números somados sem janela (`PrismHeadlessPlugin`) | `cargo run --release -p bevy_prism --example headless_sum` |
 | `std_bench` | tempos de GPU do `prism_std` | `cargo run --release -p bevy_prism --example std_bench` |
 | `readback_bench` | custo do readback | `PRISM_NO_VSYNC=1 PRISM_EXIT_AFTER=2000 cargo run --release -p bevy_prism --example readback_bench` |
@@ -129,6 +136,14 @@ PRISM_SCALE_FACTOR=1 PRISM_NO_VSYNC=1 PRISM_EXIT_AFTER=900 cargo run --release -
 |---|---|
 | ![material_lab](docs/img/fase-4/material_lab_3_saved.jpg) | ![material_lab NaN](docs/img/fase-4/material_lab_5_nan.jpg) |
 
+| `toon_scene` | `sprite_game` |
+|---|---|
+| ![toon_scene](docs/img/fase-5/toon_scene.png) | ![sprite_game](docs/img/fase-5/sprite_game.png) |
+
+| `vfx` | `shading_models` |
+|---|---|
+| ![vfx](docs/img/fase-5/vfx.png) | ![shading_models](docs/img/fase-5/shading_models.png) |
+
 ## Ideias centrais
 
 1. **Uma única fonte de verdade:** os tipos Rust (`#[derive(GpuType)]`) geram módulos WESL, e a reflection do shader gera os layouts.
@@ -146,7 +161,7 @@ PRISM_SCALE_FACTOR=1 PRISM_NO_VSYNC=1 PRISM_EXIT_AFTER=900 cargo run --release -
 | 2 | Compute completo ✅ (v0.2.0) |
 | 3 | Surface materials ✅ (v0.3.0, v0.3.1, v0.3.2) |
 | 4 | Assets e ferramentas ✅ (v0.4.0) |
-| 5 | Expansão (custom lighting, post, 2D, VFX) |
+| 5 | Expansão (custom lighting, post, 2D, VFX) ✅ (v0.5.0) |
 | 6 | Shader graph |
 | 7 | Upstream para o Bevy |
 
