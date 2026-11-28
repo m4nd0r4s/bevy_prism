@@ -9,3 +9,6 @@ target/
 .beads-credential-key
 .beads/proxieddb/
 *.gate.lock*
+
+# Cópia de trabalho do roteiro do exemplo material_lab (apagada no fim da execução).
+crates/bevy_prism/assets/materials/lab/rock_check.mat.ron

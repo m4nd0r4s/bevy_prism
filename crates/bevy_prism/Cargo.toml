@@ -64,3 +64,8 @@ prism_test.workspace = true
 [[test]]
 name = "thread_inspector_boids"
 required-features = ["debug"]
+
+# Demo de aceitação da Fase 4 (inspector, glTF, NaN).
+[[example]]
+name = "material_lab"
+required-features = ["inspector"]

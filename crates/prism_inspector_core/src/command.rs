@@ -411,10 +411,19 @@ fn apply(world: &mut World, state: &mut InspectorState, c: InspectorCommand) {
         }
         InspectorCommand::ReadBuffer { buffer, rows } => {
             let stride = buffer_element(buffer).map_or(4, |e| e.size.max(1));
-            let Some(handle) = world
-                .resource_mut::<Assets<ShaderBuffer>>()
-                .get_strong_handle(buffer)
-            else {
+            // Um asset de UUID (o buffer de debug, por exemplo) não tem handle forte no
+            // `Assets`, mas o handle de UUID vale enquanto o asset existir.
+            let handle = match buffer {
+                AssetId::Uuid { uuid }
+                    if world.resource::<Assets<ShaderBuffer>>().contains(buffer) =>
+                {
+                    Some(Handle::Uuid(uuid, std::marker::PhantomData))
+                }
+                _ => world
+                    .resource_mut::<Assets<ShaderBuffer>>()
+                    .get_strong_handle(buffer),
+            };
+            let Some(handle) = handle else {
                 outcome(state, Err(format!("buffer {buffer:?} não existe")));
                 return;
             };

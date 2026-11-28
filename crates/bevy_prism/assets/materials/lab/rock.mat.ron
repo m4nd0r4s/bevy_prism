@@ -1,0 +1,11 @@
+// Rocha da demo material_lab (`Rock`, tipo Rust no exemplo): edite o `moss_amount` no inspector
+// (F12 → Materials) e use o Save — só a linha do campo muda, estes comentários ficam.
+(
+    type: "rock",                              // o nome do material (ou o caminho Rust do tipo)
+    params: (
+        tint: Srgba(0.55, 0.52, 0.48, 1.0),    // cor da pedra
+        moss_tint: Srgba(0.22, 0.42, 0.12, 1.0),
+        moss_amount: 0.3,                      // 0 = pedra limpa, 1 = coberta de musgo
+        scale: 2.0,
+    ),
+)
