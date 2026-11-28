@@ -44,13 +44,15 @@ use prism_bevy_compat::material::{
 use prism_gpu::GpuLayout;
 use prism_gpu::layout::{FieldInfo, StructDef, WgslField, struct_decl, struct_layout_dyn};
 use prism_material::codegen::{
-    SurfaceTemplateSpec, SurfaceUserModules, TemplatePass, insert_templates, template_handle,
+    SurfaceTemplateSpec, SurfaceUserModules, TemplatePass, generate, template_handle,
 };
 use prism_material::material::{
     Blend, Cull, MaterialBinding, MaterialBindingKind, ShadingModel, SurfaceMaterialInfo,
     generate_material_module,
 };
-use prism_material::plugin::{SurfaceHooks, SurfaceValidation, UserModuleLayout, user_hooks};
+use prism_material::plugin::{
+    SurfaceHooks, SurfaceValidation, UserModuleLayout, register_templates,
+};
 use prism_material::specialize::{SurfaceRenderState, specialize_surface_material};
 use prism_shader::GeneratedModules;
 
@@ -814,31 +816,18 @@ pub fn register_def(world: &mut World, def: &DynamicSurfaceDef) {
             .any(|(s, _)| s.name == spec.name && s.user_asset == spec.user_asset)
     });
     if !already {
-        // Hooks já conhecidos se o módulo do usuário já carregou; senão o `sync_vertex_hooks`
-        // do `prism_material` os aplica quando ele carregar.
-        let src = world
-            .resource::<Assets<Shader>>()
-            .get(user.id())
-            .map(|s| s.source.as_str().to_owned());
-        let spec = match src.as_deref().map(user_hooks) {
-            Some(Ok(h)) | Some(Err((h, _))) => spec.with_hooks(&h),
-            None => spec,
-        };
-        {
-            let mut shaders = world.resource_mut::<Assets<Shader>>();
-            if let Err(e) = insert_templates(&mut shaders, &spec) {
-                error!("material dinâmico `{}`: {e}", def.name);
-                return;
-            }
+        // Falha cedo (marcador, caminho inválido): sem templates, o material não desenha.
+        if let Err(e) = generate(&spec) {
+            error!("material dinâmico `{}`: {e}", def.name);
+            return;
         }
         world
             .get_resource_or_init::<SurfaceUserModules>()
             .0
             .push(user.clone());
-        world
-            .get_resource_or_init::<SurfaceHooks>()
-            .0
-            .push((spec, user.clone()));
+        // Os templates entram quando o módulo do usuário carregar (prism-0cz.31), com os hooks
+        // lidos da fonte; já, se ele já estiver carregado.
+        register_templates(world, spec, user.clone());
     }
     let mut validation = world.get_resource_or_init::<SurfaceValidation>();
     validation.0.retain(|l| l.material != def.info.name);

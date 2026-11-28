@@ -4,6 +4,7 @@
 
 use std::hash::Hash;
 
+use bevy::asset::RecursiveDependencyLoadState;
 use bevy::prelude::*;
 use prism_bevy_compat::material::{Material, MaterialPlugin};
 use prism_shader::GeneratedModulesAppExt;
@@ -73,11 +74,9 @@ impl SurfaceMaterialAppExt for App {
         let (module, source) = M::generated_module();
         self.register_wesl_module(&module, source);
         let spec = M::info().template_spec();
+        // Falha cedo (marcador de template, caminho inválido), mesmo com a inserção adiada.
+        crate::codegen::generate(&spec).unwrap_or_else(|e| panic!("{e}"));
         let world = self.world_mut();
-        {
-            let mut shaders = world.resource_mut::<Assets<Shader>>();
-            insert_templates(&mut shaders, &spec).unwrap_or_else(|e| panic!("{e}"));
-        }
         let user = world
             .resource::<AssetServer>()
             .load::<Shader>(spec.user_asset.clone());
@@ -95,12 +94,102 @@ impl SurfaceMaterialAppExt for App {
                 bindings: M::bindings(),
                 globals: M::globals(),
             });
-        world
-            .get_resource_or_init::<SurfaceHooks>()
-            .0
-            .push((spec, user));
+        register_templates(world, spec, user);
         self
     }
+}
+
+/// Materiais (nomes em [`SurfaceHooks`]) cujos templates esperam o módulo do usuário carregar
+/// (prism-0cz.31, `docs/fase-5-design.md` §5.7). Um template no `Assets<Shader>` antes do módulo
+/// que ele importa faz o `ShaderCache` do Bevy logar "unresolved import" se um pipeline compilar
+/// nesse intervalo; com o template ausente, o pipeline só espera o shader (sem aviso).
+#[derive(Resource, Default, Debug)]
+pub struct PendingTemplates(pub Vec<String>);
+
+/// O módulo do usuário e as dependências dele carregaram (ou o load falhou: aí os templates
+/// entram para o erro aparecer). Um shader posto direto no `Assets<Shader>` (fora do
+/// `AssetServer`) conta como carregado.
+pub fn user_module_ready(world: &World, user: &Handle<Shader>) -> bool {
+    match world
+        .resource::<AssetServer>()
+        .get_recursive_dependency_load_state(user.id())
+    {
+        Some(RecursiveDependencyLoadState::Loaded | RecursiveDependencyLoadState::Failed(_)) => {
+            true
+        }
+        Some(_) => false,
+        None => world.resource::<Assets<Shader>>().contains(user.id()),
+    }
+}
+
+/// Registra `spec` (com o módulo do usuário `user`) em [`SurfaceHooks`] e insere os templates:
+/// já, se o módulo carregou ([`user_module_ready`], com os hooks lidos da fonte); senão quando
+/// ele carregar ([`PendingTemplates`], `flush_pending_templates`). Usado pelo tipado e pelo
+/// `DynamicSurfaceMaterial` (e pelos templates novos da Fase 5).
+pub fn register_templates(world: &mut World, spec: SurfaceTemplateSpec, user: Handle<Shader>) {
+    let name = spec.name.clone();
+    world
+        .get_resource_or_init::<SurfaceHooks>()
+        .0
+        .push((spec, user));
+    let mut pending = world.get_resource_or_init::<PendingTemplates>();
+    if !pending.0.contains(&name) {
+        pending.0.push(name);
+    }
+    flush_pending_templates(world);
+}
+
+/// Insere os templates pendentes cujo módulo do usuário já carregou, com os hooks (`vertex()`,
+/// `Varyings`) lidos da fonte.
+pub(crate) fn flush_pending_templates(world: &mut World) {
+    let Some(pending) = world.get_resource::<PendingTemplates>() else {
+        return;
+    };
+    if pending.0.is_empty() {
+        return;
+    }
+    let names = pending.0.clone();
+    let mut done = Vec::new();
+    for name in names {
+        let Some((spec, user)) = world
+            .get_resource::<SurfaceHooks>()
+            .and_then(|h| h.0.iter().find(|(s, _)| s.name == name).cloned())
+        else {
+            done.push(name);
+            continue;
+        };
+        if !user_module_ready(world, &user) {
+            continue;
+        }
+        let src = world
+            .resource::<Assets<Shader>>()
+            .get(user.id())
+            .map(|s| s.source.as_str().to_owned());
+        let spec = match src.as_deref().map(user_hooks) {
+            Some(Ok(h)) => spec.with_hooks(&h),
+            Some(Err((h, e))) => {
+                error!(
+                    "surface material `{}` ({}): {e}",
+                    spec.name, spec.user_asset
+                );
+                spec.with_hooks(&h)
+            }
+            None => spec,
+        };
+        if let Err(e) = insert_templates(&mut world.resource_mut::<Assets<Shader>>(), &spec) {
+            error!("{e}");
+        }
+        if let Some(mut hooks) = world.get_resource_mut::<SurfaceHooks>()
+            && let Some(entry) = hooks.0.iter_mut().find(|(s, _)| s.name == name)
+        {
+            entry.0 = spec;
+        }
+        done.push(name);
+    }
+    world
+        .resource_mut::<PendingTemplates>()
+        .0
+        .retain(|n| !done.contains(n));
 }
 
 /// O `check_material_lag` já foi instalado (um para todos os tipos de material).
@@ -298,6 +387,7 @@ pub fn declares_vertex_hook(source: &str) -> bool {
 pub(crate) fn sync_vertex_hooks(
     mut events: MessageReader<AssetEvent<Shader>>,
     hooks: Option<ResMut<SurfaceHooks>>,
+    pending: Option<Res<PendingTemplates>>,
     mut shaders: ResMut<Assets<Shader>>,
 ) {
     let Some(mut hooks) = hooks else {
@@ -318,6 +408,10 @@ pub(crate) fn sync_vertex_hooks(
     }
     for (spec, user) in hooks.0.iter_mut() {
         if !changed.contains(&user.id()) {
+            continue;
+        }
+        // Ainda pendente: o `flush_pending_templates` insere com os hooks quando carregar.
+        if pending.as_ref().is_some_and(|p| p.0.contains(&spec.name)) {
             continue;
         }
         let Some(src) = shaders.get(user.id()).map(|s| s.source.as_str().to_owned()) else {

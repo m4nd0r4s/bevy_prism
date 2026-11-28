@@ -91,11 +91,19 @@ impl Plugin for PrismMaterialPlugin {
                 prism_debug::DEBUG_SURFACE_WESL,
             )
             .init_resource::<plugin::SurfaceHooks>()
+            .init_resource::<plugin::PendingTemplates>()
             .init_resource::<plugin::SurfaceDiagnostics>()
             .add_systems(
                 PostUpdate,
                 (plugin::sync_vertex_hooks, plugin::validate_user_modules)
                     .after(prism_shader::ShaderGateSystems),
+            )
+            // prism-0cz.31: templates só depois do módulo do usuário carregar.
+            .add_systems(
+                PostUpdate,
+                plugin::flush_pending_templates
+                    .after(prism_shader::ShaderGateSystems)
+                    .before(plugin::sync_vertex_hooks),
             );
             // Modo `Complexity` (prism-sjr.30): mede o WGSL composto das variantes vistas.
             #[cfg(feature = "debug")]

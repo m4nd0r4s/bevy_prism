@@ -70,12 +70,14 @@ pub use prism_macros::prism_test;
 
 pub mod golden;
 pub mod hot;
+pub mod logs;
 pub mod preview;
 #[cfg(feature = "2d")]
 pub mod preview2d;
 
 pub use golden::{ImageDiff, Rgba8Image, Tolerance};
 pub use hot::HotAssets;
+pub use logs::CapturedLog;
 pub use preview::{
     PrepassSet, PreviewAnchors, PreviewPost, PreviewScene, PreviewSession, PreviewSettings,
     row_materials,
@@ -117,6 +119,7 @@ pub struct GpuTestContext {
     shuffle_seed: Option<u64>,
     frame_budget: u32,
     hot: Option<HotAssets>,
+    log_mark: usize,
     _lock: MutexGuard<'static, ()>,
 }
 
@@ -133,6 +136,7 @@ impl GpuTestContext {
             return None;
         }
         let lock = GPU_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let log_mark = logs::log_mark();
         let adapter = prism_bevy_compat::error::probe_adapter()?;
         let mut plugins = DefaultPlugins
             .set(WindowPlugin {
@@ -147,6 +151,12 @@ impl GpuTestContext {
         }
         if LOG_INIT.swap(true, Ordering::SeqCst) {
             plugins = plugins.disable::<LogPlugin>();
+        } else {
+            // Avisos e erros capturados para `GpuTestContext::logs` (Fase 5 §5.7).
+            plugins = plugins.set(LogPlugin {
+                custom_layer: logs::capture_layer,
+                ..default()
+            });
         }
         if config.hot_reload {
             plugins = plugins.set(AssetPlugin {
@@ -169,6 +179,7 @@ impl GpuTestContext {
             shuffle_seed: config.shuffle_seed,
             frame_budget: DEFAULT_FRAME_BUDGET,
             hot,
+            log_mark,
             _lock: lock,
         })
     }
