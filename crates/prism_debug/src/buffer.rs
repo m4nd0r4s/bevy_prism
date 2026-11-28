@@ -5,7 +5,7 @@
 //!   `nan_first = 0xffff_ffff`) enquanto algo de debug está ligado. O `ShaderBuffer` tem
 //!   `COPY_DST`, então o Bevy reaproveita o buffer da GPU (`write_buffer`) e os bind groups dos
 //!   materiais continuam válidos.
-//! - Um [`CpuMirror<u32>`] lê o buffer todo frame (readback do Prism, tolerante a recovery).
+//! - Um [`CpuMirror`] (de [`crate::DebugWord`]) lê o buffer todo frame (readback do Prism, tolerante a recovery).
 //! - `PreUpdate`: decodifica a leitura mais nova em [`DebugReports`] e loga os `watch_*` de quem
 //!   tem [`DebugWatch::log`].
 
@@ -20,7 +20,9 @@ use crate::pixel::{PixelReport, decode_record, pick_visible};
 use crate::thread::ThreadReport;
 use crate::view_modes::{DebugView, NanReport};
 use crate::watch::{DebugWatch, decode_watch};
-use crate::{DebugMaterialNames, DebugReports, DebugSelection, DebugSettings, debug_buffer_handle};
+use crate::{
+    DebugMaterialNames, DebugReports, DebugSelection, DebugSettings, DebugWord, debug_buffer_handle,
+};
 
 /// A entidade com o [`CpuMirror`] do buffer de debug (só enquanto algo está ligado).
 #[derive(Resource, Default)]
@@ -72,7 +74,7 @@ pub(crate) fn write_header(
     sel: Res<DebugSelection>,
     settings: Res<DebugSettings>,
     cameras: Query<&Camera>,
-    alive: Query<(), With<CpuMirror<u32>>>,
+    alive: Query<(), With<CpuMirror<DebugWord>>>,
     frame: Option<Res<FrameCount>>,
 ) {
     // A entidade do espelho pode ter sido despawnada por fora (ex.: fim de uma cena de teste).
@@ -126,7 +128,7 @@ pub(crate) fn write_header(
     mirror.last_flags = flags;
     match (flags != 0, mirror.entity) {
         (true, None) => {
-            let buffer = GpuBuffer::<u32>::from_handle(debug_buffer_handle());
+            let buffer = GpuBuffer::<DebugWord>::from_handle(debug_buffer_handle());
             mirror.entity = Some(commands.spawn(CpuMirror::new(&buffer)).id());
         }
         (false, Some(e)) => {
@@ -141,7 +143,7 @@ pub(crate) fn write_header(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn decode(
     mut mirror: ResMut<DebugMirror>,
-    mirrors: Query<&CpuMirror<u32>>,
+    mirrors: Query<&CpuMirror<DebugWord>>,
     sel: Res<DebugSelection>,
     names: Res<DebugMaterialNames>,
     mut reports: ResMut<DebugReports>,
@@ -153,6 +155,7 @@ pub(crate) fn decode(
     let Some(w) = mirrors.get(entity).ok().and_then(CpuMirror::latest) else {
         return;
     };
+    let w = crate::words(w);
     if w.len() < layout::BUFFER_WORDS {
         return;
     }

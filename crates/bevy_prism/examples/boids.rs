@@ -5,6 +5,10 @@
 //!
 //!   cargo run -p bevy_prism --example boids
 //!   PRISM_EXIT_AFTER=300 cargo run -p bevy_prism --example boids   # sai e imprime PASS
+//!
+//! Com `--features debug`, o inspetor de thread acompanha a thread 10 do passo `Simulate`: o
+//! `boids.wesl` marca a thread com `debug::select_thread` e grava os vizinhos e o vetor para o
+//! centro (`debug::watch_*`), que saem no log (`DebugWatch::log`); o PASS exige o relatório.
 use bevy::prelude::*;
 use bevy_prism::example::{ExampleCheck, PrismExamplePlugin};
 use bevy_prism::prelude::*;
@@ -71,7 +75,17 @@ fn setup(mut commands: Commands, mut gpu: GpuAssets) {
     commands.spawn((k.clone(), Dispatch::per_element(&boids), RunOnce));
     commands.spawn((Boids { pass: Pass::Clear, ..k.clone() }, Dispatch::per_pixel(&image)));
     commands.spawn((Boids { pass: Pass::Bin, ..k.clone() }, Dispatch::per_element(&boids)));
-    commands.spawn((Boids { pass: Pass::Simulate, ..k }, Dispatch::per_element(&boids)));
+    let sim = commands
+        .spawn((
+            Boids { pass: Pass::Simulate, ..k },
+            Dispatch::per_element(&boids),
+            // Nomes dos `debug::watch_*` do boids.wesl (só valem com a feature `debug`).
+            DebugWatch::labels(["vizinhos", "para_o_centro"]).log(),
+        ))
+        .id();
+    if bevy_prism::debug::ENABLED {
+        commands.insert_resource(DebugSelection::Thread { job: sim, gid: UVec3::new(10, 0, 0) });
+    }
     commands.spawn(CpuMirror::new(&inside));
     commands.spawn(Camera2d);
     commands.spawn(Sprite { custom_size: Some(Vec2::splat(720.0)), ..Sprite::from_image(image.0) });
@@ -87,10 +101,23 @@ fn report(
     mut window: Single<&mut Window>,
     mut check: ResMut<ExampleCheck>,
     mut first: Local<Option<u32>>,
+    debug: Res<DebugReports>,
 ) {
     let Some(&[inside]) = mirror.latest().filter(|v| v[0] > 0) else { return };
     window.title = format!("Prism boids: {N} boids, {inside} na metade esquerda");
     let first = *first.get_or_insert(inside);
     let ok = (N / 5..N * 4 / 5).contains(&inside) && inside != first;
-    check.set(ok, format!("{inside} de {N} boids na metade esquerda (1ª leitura: {first})"));
+    let mut msg = format!("{inside} de {N} boids na metade esquerda (1ª leitura: {first})");
+    // Com a feature `debug`: a thread 10 chegou com os dois `watch` e o boids[10] lido.
+    let thread = debug.thread.as_ref().filter(|t| t.watch.len() == 2 && !t.bindings.is_empty());
+    if bevy_prism::debug::ENABLED {
+        match thread {
+            Some(t) => {
+                msg +=
+                    &format!("; thread 10: {} watch, {} bindings", t.watch.len(), t.bindings.len())
+            }
+            None => msg += "; thread 10: sem relatório ainda",
+        }
+    }
+    check.set(ok && (!bevy_prism::debug::ENABLED || thread.is_some()), msg);
 }

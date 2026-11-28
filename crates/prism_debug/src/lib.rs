@@ -206,6 +206,20 @@ pub fn debug_buffer_handle() -> Handle<ShaderBuffer> {
     )
 }
 
+/// Palavra de 32 bits dos espelhos internos do debug (`CpuMirror<DebugWord>`): um tipo próprio
+/// para os espelhos do Prism não aparecerem nas consultas `CpuMirror<u32>` do usuário.
+#[derive(prism_gpu::GpuType, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(C)]
+pub struct DebugWord {
+    /// O valor.
+    pub w: u32,
+}
+
+/// As palavras de um espelho interno como `u32`.
+pub fn words(v: &[DebugWord]) -> &[u32] {
+    bytemuck::cast_slice(v)
+}
+
 /// O que o inspetor está olhando.
 #[derive(Resource, Clone, Debug, Default, PartialEq, Eq)]
 pub enum DebugSelection {

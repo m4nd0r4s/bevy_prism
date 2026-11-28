@@ -10,7 +10,7 @@
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use prism_bevy_compat::render::ShaderBuffer;
-use prism_debug::{DebugReports, DebugSelection, DebugWatch, ThreadBinding};
+use prism_debug::{DebugReports, DebugSelection, DebugWatch, DebugWord, ThreadBinding};
 use prism_gpu::{CpuMirror, GpuBuffer};
 
 use crate::job::{Dispatch, workgroup_count};
@@ -37,7 +37,7 @@ pub(crate) struct ThreadTarget {
     job: Option<Entity>,
     index: u64,
     buffers: Vec<TargetBuffer>,
-    /// Espelhos (`CpuMirror<u32>`) por buffer.
+    /// Espelhos (`CpuMirror<DebugWord>`) por buffer.
     mirrors: HashMap<AssetId<ShaderBuffer>, Entity>,
     /// Últimas duas leituras do elemento por buffer: `(frame, bytes)`.
     history: HashMap<AssetId<ShaderBuffer>, [Option<Reading>; 2]>,
@@ -207,7 +207,7 @@ pub(crate) fn update_mirrors(
     sel: Res<DebugSelection>,
     mut target: ResMut<ThreadTarget>,
     mut assets: ResMut<Assets<ShaderBuffer>>,
-    mirrors: Query<&CpuMirror<u32>>,
+    mirrors: Query<&CpuMirror<DebugWord>>,
     mut reports: ResMut<DebugReports>,
 ) {
     let target = &mut *target;
@@ -240,7 +240,7 @@ pub(crate) fn update_mirrors(
         };
         let e = commands
             .spawn((
-                CpuMirror::new(&GpuBuffer::<u32>::from_handle(handle)),
+                CpuMirror::new(&GpuBuffer::<DebugWord>::from_handle(handle)),
                 Name::new("prism_debug_thread_mirror"),
             ))
             .id();
@@ -255,7 +255,7 @@ pub(crate) fn update_mirrors(
         if let Some(words) = m.latest()
             && h[1].as_ref().is_none_or(|(f, _)| *f != m.frame())
         {
-            let bytes: &[u8] = bytemuck::cast_slice(words);
+            let bytes: &[u8] = bytemuck::cast_slice(prism_debug::words(words));
             let start = (target.index * b.elem_size) as usize;
             let elem = bytes
                 .get(start..start + b.elem_size as usize)
