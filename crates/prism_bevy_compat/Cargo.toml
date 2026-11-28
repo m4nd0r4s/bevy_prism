@@ -20,4 +20,4 @@ bytemuck = "1"
 [features]
 # Overlay de profundidade/motion vectors/deferred do `bevy_dev_tools` (`debug_overlay`,
 # prism-sjr.31); ligado pela feature `inspector` do `bevy_prism` (puxa `bevy_ui`/texto).
-dev_tools = ["bevy/bevy_dev_tools"]
+dev_tools = ["bevy/bevy_dev_tools", "bevy/render_dev_tools"]

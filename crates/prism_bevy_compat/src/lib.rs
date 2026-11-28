@@ -4,6 +4,8 @@
 //! Ao migrar para uma nova versão do Bevy, esta é a crate a reescrever.
 //! Ver `docs/fase-1-design.md` §1.
 
+#[cfg(feature = "dev_tools")]
+pub mod debug_overlay;
 pub mod dynamic_material;
 pub mod error;
 pub mod instance_array;

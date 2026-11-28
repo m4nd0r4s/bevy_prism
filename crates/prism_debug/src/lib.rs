@@ -331,6 +331,11 @@ pub enum DebugCommand {
     ClearSelection,
 }
 
+/// Presente: o `F5` é tratado por outra crate (o inspector, que cicla também os modos do
+/// overlay do `bevy_dev_tools`), não pelo `prism_debug`.
+#[derive(Resource, Clone, Copy, Debug, Default)]
+pub struct ExternalViewCycle;
+
 /// Registra o tipo de material `name` no debug: o nome do id e a função que toca os assets.
 /// Idempotente por nome. Chamado pelo `add_surface_material`.
 pub fn register_material(app: &mut App, name: &str, touch: fn(&mut World)) {
@@ -412,11 +417,12 @@ fn keys(
     keys: Option<Res<ButtonInput<KeyCode>>>,
     mut out: MessageWriter<DebugCommand>,
     settings: Res<DebugSettings>,
+    external: Option<Res<ExternalViewCycle>>,
 ) {
     let Some(keys) = keys else {
         return;
     };
-    if keys.just_pressed(KeyCode::F5) {
+    if keys.just_pressed(KeyCode::F5) && external.is_none() {
         out.write(DebugCommand::ViewMode(settings.view.next()));
     }
     if keys.just_pressed(KeyCode::F6) {
