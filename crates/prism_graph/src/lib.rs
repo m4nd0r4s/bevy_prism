@@ -1,26 +1,26 @@
-//! Grafo de dependências da GPU (proposta §8): a ordem dos trabalhos de GPU de um frame é
-//! derivada dos **recursos** que cada nó lê e escreve, e não da ordem acidental do scheduler.
+//! GPU dependency graph (proposal §8): the order of a frame's GPU work is derived from the
+//! **resources** each node reads and writes, not from the scheduler's incidental order.
 //!
-//! Esta crate é lógica pura (sem GPU), testável na CPU:
+//! This crate is pure logic (no GPU), testable on the CPU:
 //!
-//! - [`GpuNode`]: um nó (dispatch de kernel, sistema de render do usuário, consumidor) com os
-//!   acessos declarados ([`GpuResource`] + [`Access`]), estágio explícito ou inferido
-//!   ([`GpuStage`]), [`Scope`], ordem explícita e restrições por rótulo ([`GpuOrder`]).
-//! - [`PrismGraph::build`]: arestas RAW/WAR/WAW por recurso, inferência de estágio ("o mais tarde
-//!   possível antes do primeiro consumidor"), ordem topológica por estágio (empates: `JobOrder`,
-//!   depois ordem de spawn), agrupamento de dispatches independentes num mesmo compute pass,
-//!   diagnósticos de ciclo/ambiguidade com o caminho completo ([`GraphDiagnostic`]) e dump em DOT
+//! - [`GpuNode`]: a node (kernel dispatch, user render system, consumer) with its declared
+//!   accesses ([`GpuResource`] + [`Access`]), explicit or inferred stage ([`GpuStage`]),
+//!   [`Scope`], explicit order and label constraints ([`GpuOrder`]).
+//! - [`PrismGraph::build`]: per-resource RAW/WAR/WAW edges, stage inference ("as late as possible
+//!   before the first consumer"), topological order per stage (ties: `JobOrder`, then spawn
+//!   order), grouping of independent dispatches into one compute pass, cycle/ambiguity
+//!   diagnostics with the full path ([`GraphDiagnostic`]) and a DOT dump
 //!   ([`PrismGraph::to_dot`]).
 //!
-//! O `prism_compute` monta os nós a partir dos jobs e dos sistemas `add_prism_render_system`
-//! todo frame, guarda o resultado como o recurso [`PrismGraph`] no main world (para o inspector)
-//! e executa a ordem calculada no render world.
+//! Every frame, `prism_compute` builds the nodes from the jobs and the `add_prism_render_system`
+//! systems, stores the result as the [`PrismGraph`] resource in the main world (for the
+//! inspector) and executes the computed order in the render world.
 //!
 //! ```
 //! use prism_graph::*;
 //! # use bevy::asset::AssetId;
 //! # let a = GpuResource::Buffer(AssetId::default());
-//! // O consumidor foi criado antes do produtor, mas lê o que ele escreve.
+//! // The consumer was created before the producer, but reads what it writes.
 //! let nodes = vec![
 //!     GpuNode::new("consume", NodeKind::Dispatch).seq(0).reads(a),
 //!     GpuNode::new("produce", NodeKind::Dispatch).seq(1).writes(a),
@@ -47,47 +47,47 @@ pub use graph::{
     AmbiguityPolicy, EdgeKind, GpuNode, GraphEdge, GraphSettings, NodeKind, NodePlan, PrismGraph,
 };
 
-/// Código dos diagnósticos de ciclo.
+/// Code of cycle diagnostics.
 pub const GPU_CYCLE: &str = "prism::gpu_cycle";
-/// Código dos diagnósticos de escrita ambígua.
+/// Code of ambiguous-write diagnostics.
 pub const GPU_AMBIGUITY: &str = "prism::gpu_ambiguity";
-/// Código dos diagnósticos de rótulo desconhecido em [`GpuOrder`].
+/// Code of unknown-label diagnostics in [`GpuOrder`].
 pub const GPU_UNKNOWN_LABEL: &str = "prism::gpu_unknown_label";
-/// Código dos diagnósticos de estágio (ex.: nó global sem estágio válido).
+/// Code of stage diagnostics (e.g. a global node with no valid stage).
 pub const GPU_STAGE: &str = "prism::gpu_stage";
 
-/// Onde, no frame de render, um nó roda (mapeamento da `docs/phase-0.md` §3.2).
+/// Where in the render frame a node runs (mapping from `docs/phase-0.md` §3.2).
 ///
-/// | Estágio | Schedule | Ordenação (arestas fortes) | Execuções |
+/// | Stage | Schedule | Ordering (strong edges) | Runs |
 /// |---|---|---|---|
 /// | `FrameStart` | `RenderGraph` | `.before(camera_driver)` | 1×/frame |
-/// | `BeforePrepass` | `Core3d`/`Core2d` | `.before(Prepass)` | 1×/câmera |
-/// | `AfterPrepass` | `Core3d`/`Core2d` | `.after(Prepass).before(MainPass)` | 1×/câmera |
-/// | `AfterMainPass` | `Core3d`/`Core2d` | `.after(MainPass).before(EarlyPostProcess)` | 1×/câmera |
-/// | `PostProcess` | `Core3d`/`Core2d` | `.in_set(PostProcess).before(tonemapping)` | 1×/câmera |
+/// | `BeforePrepass` | `Core3d`/`Core2d` | `.before(Prepass)` | 1×/camera |
+/// | `AfterPrepass` | `Core3d`/`Core2d` | `.after(Prepass).before(MainPass)` | 1×/camera |
+/// | `AfterMainPass` | `Core3d`/`Core2d` | `.after(MainPass).before(EarlyPostProcess)` | 1×/camera |
+/// | `PostProcess` | `Core3d`/`Core2d` | `.in_set(PostProcess).before(tonemapping)` | 1×/camera |
 /// | `FrameEnd` | `RenderGraph` | `.after(camera_driver).in_set(Render)` | 1×/frame |
 ///
-/// Sem o componente, o estágio é **inferido** pelo grafo: o mais tarde possível antes do
-/// primeiro consumidor (ver [`PrismGraph::build`]); sem consumidor, `FrameStart`.
+/// Without the component, the stage is **inferred** by the graph: as late as possible before the
+/// first consumer (see [`PrismGraph::build`]); with no consumer, `FrameStart`.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum GpuStage {
-    /// Antes de todas as câmeras.
+    /// Before all cameras.
     #[default]
     FrameStart,
-    /// Por câmera, antes do prepass.
+    /// Per camera, before the prepass.
     BeforePrepass,
-    /// Por câmera, entre o prepass e o main pass.
+    /// Per camera, between the prepass and the main pass.
     AfterPrepass,
-    /// Por câmera, entre o main pass e o pós-processamento.
+    /// Per camera, between the main pass and post-processing.
     AfterMainPass,
-    /// Por câmera, no pós-processamento (antes do tonemapping).
+    /// Per camera, in post-processing (before tonemapping).
     PostProcess,
-    /// Depois de todas as câmeras, antes do submit.
+    /// After all cameras, before the submit.
     FrameEnd,
 }
 
 impl GpuStage {
-    /// Todos os estágios, na ordem do frame.
+    /// All stages, in frame order.
     pub const ALL: [GpuStage; 6] = [
         GpuStage::FrameStart,
         GpuStage::BeforePrepass,
@@ -97,22 +97,22 @@ impl GpuStage {
         GpuStage::FrameEnd,
     ];
 
-    /// `true` para os estágios que rodam uma vez por câmera.
+    /// `true` for the stages that run once per camera.
     pub fn is_per_view(self) -> bool {
         !matches!(self, GpuStage::FrameStart | GpuStage::FrameEnd)
     }
 
-    /// Posição no frame (`0..6`).
+    /// Position in the frame (`0..6`).
     pub fn index(self) -> usize {
         self as usize
     }
 
-    /// Estágio pela posição.
+    /// Stage by position.
     pub fn from_index(i: usize) -> Option<Self> {
         Self::ALL.get(i).copied()
     }
 
-    /// Nome do estágio (`"FrameStart"`).
+    /// Stage name (`"FrameStart"`).
     pub fn name(self) -> &'static str {
         match self {
             GpuStage::FrameStart => "FrameStart",
@@ -125,41 +125,41 @@ impl GpuStage {
     }
 }
 
-/// Quantas vezes por frame um nó roda (proposta §7.3). Só é usado na **inferência** de estágio:
-/// um nó `Global` sem estágio vai para `FrameStart`/`FrameEnd`, um `PerView` para um estágio por
-/// câmera. Um estágio explícito sempre vale.
+/// How many times per frame a node runs (proposal §7.3). Only used for stage **inference**: a
+/// `Global` node without a stage goes to `FrameStart`/`FrameEnd`, a `PerView` one to a per-camera
+/// stage. An explicit stage always wins.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Scope {
-    /// Uma vez por frame.
+    /// Once per frame.
     #[default]
     Global,
-    /// Uma vez por câmera (o nó recebe a view; ex.: kernels com `#[view]`).
+    /// Once per camera (the node receives the view; e.g. kernels with `#[view]`).
     PerView,
 }
 
-/// Acesso declarado a um recurso da GPU.
+/// Declared access to a GPU resource.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Access {
-    /// Só leitura.
+    /// Read only.
     Read,
-    /// Só escrita (sobrescreve sem ler).
+    /// Write only (overwrites without reading).
     Write,
-    /// Leitura e escrita.
+    /// Read and write.
     ReadWrite,
 }
 
 impl Access {
-    /// Lê o recurso.
+    /// Reads the resource.
     pub fn reads(self) -> bool {
         !matches!(self, Access::Write)
     }
 
-    /// Escreve o recurso.
+    /// Writes the resource.
     pub fn writes(self) -> bool {
         !matches!(self, Access::Read)
     }
 
-    /// União de dois acessos ao mesmo recurso.
+    /// Union of two accesses to the same resource.
     pub fn union(self, other: Access) -> Access {
         if self == other {
             self
@@ -173,18 +173,18 @@ impl Access {
     }
 }
 
-/// Um recurso da GPU rastreado pelo grafo: buffers por `AssetId<ShaderBuffer>`, imagens por
+/// A GPU resource tracked by the graph: buffers by `AssetId<ShaderBuffer>`, images by
 /// `AssetId<Image>`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum GpuResource {
     /// Buffer (`GpuBuffer<T>`/`ShaderBuffer`).
     Buffer(AssetId<ShaderBuffer>),
-    /// Imagem/textura (`GpuTexture`/`Handle<Image>`).
+    /// Image/texture (`GpuTexture`/`Handle<Image>`).
     Image(AssetId<Image>),
 }
 
 impl GpuResource {
-    /// Nome curto para diagnósticos e DOT (`buf3`, `img7v1`).
+    /// Short name for diagnostics and DOT (`buf3`, `img7v1`).
     pub fn short_name(&self) -> String {
         let (prefix, dbg) = match self {
             GpuResource::Buffer(id) => ("buf", format!("{id:?}")),
@@ -202,7 +202,7 @@ impl GpuResource {
             (Some(i), Some(0)) => format!("{prefix}{i}"),
             (Some(i), Some(g)) => format!("{prefix}{i}v{g}"),
             _ => {
-                // AssetId::Uuid: primeiros 8 dígitos hexadecimais.
+                // AssetId::Uuid: first 8 hex digits.
                 let hex: Vec<char> = dbg.chars().filter(char::is_ascii_hexdigit).collect();
                 let hex: String = hex[hex.len().saturating_sub(8)..].iter().collect();
                 format!("{prefix}:{hex}")
@@ -247,23 +247,23 @@ impl From<AssetId<Image>> for GpuResource {
     }
 }
 
-/// Rótulo de um nó da GPU, usado por [`GpuOrder`], nos diagnósticos, no DOT, nos debug groups e
-/// nos timings. Vários nós podem partilhar o mesmo rótulo (a restrição vale para todos).
+/// Label of a GPU node, used by [`GpuOrder`], in diagnostics, in the DOT, in debug groups and in
+/// timings. Several nodes may share the same label (the constraint applies to all of them).
 ///
-/// Sem `GpuLabel`, um job de kernel também casa pelo nome do kernel (`Kernel::NAME`).
+/// Without `GpuLabel`, a kernel job also matches by the kernel name (`Kernel::NAME`).
 #[derive(Component, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct GpuLabel(pub Cow<'static, str>);
 
 impl GpuLabel {
-    /// Rótulo `name`.
+    /// Label `name`.
     pub fn new(name: impl Into<Cow<'static, str>>) -> Self {
         Self(name.into())
     }
 }
 
-/// Restrições explícitas de ordem por rótulo ([`GpuLabel`] ou nome do kernel): **arestas
-/// duras** do grafo, que prevalecem sobre as arestas de dados. Um ciclo entre restrições duras
-/// (inclusive com estágios explícitos) é um erro [`GPU_CYCLE`] com o caminho completo.
+/// Explicit order constraints by label ([`GpuLabel`] or kernel name): **hard edges** of the
+/// graph, which take precedence over data edges. A cycle between hard constraints (including
+/// explicit stages) is a [`GPU_CYCLE`] error with the full path.
 ///
 /// ```
 /// use prism_graph::GpuOrder;
@@ -273,40 +273,40 @@ impl GpuLabel {
 /// ```
 #[derive(Component, Clone, Debug, Default, PartialEq, Eq)]
 pub struct GpuOrder {
-    /// Rótulos que rodam antes deste nó.
+    /// Labels that run before this node.
     pub after: Vec<String>,
-    /// Rótulos que rodam depois deste nó.
+    /// Labels that run after this node.
     pub before: Vec<String>,
 }
 
 impl GpuOrder {
-    /// Roda depois dos nós com o rótulo `label`.
+    /// Runs after the nodes labeled `label`.
     pub fn after(label: impl Into<String>) -> Self {
         Self::default().and_after(label)
     }
 
-    /// Roda antes dos nós com o rótulo `label`.
+    /// Runs before the nodes labeled `label`.
     pub fn before(label: impl Into<String>) -> Self {
         Self::default().and_before(label)
     }
 
-    /// Acrescenta "depois de `label`".
+    /// Adds "after `label`".
     pub fn and_after(mut self, label: impl Into<String>) -> Self {
         self.after.push(label.into());
         self
     }
 
-    /// Acrescenta "antes de `label`".
+    /// Adds "before `label`".
     pub fn and_before(mut self, label: impl Into<String>) -> Self {
         self.before.push(label.into());
         self
     }
 }
 
-/// Um **consumidor** de recursos da GPU que não é executado pelo Prism (ex.: um material ou um
-/// `GpuInstances` da Fase 3, que leem buffers no prepass/main pass). Entra no grafo só para a
-/// inferência de estágio: um job sem [`GpuStage`] que escreve o que o consumidor lê vai para o
-/// último estágio antes dele.
+/// A **consumer** of GPU resources that Prism does not execute (e.g. a material or a Phase 3
+/// `GpuInstances`, which read buffers in the prepass/main pass). It enters the graph only for
+/// stage inference: a job without a [`GpuStage`] that writes what the consumer reads goes to the
+/// last stage before it.
 ///
 /// ```
 /// use prism_graph::{GpuConsumer, GpuStage};
@@ -317,14 +317,14 @@ impl GpuOrder {
 /// ```
 #[derive(Component, Clone, Debug, PartialEq, Eq)]
 pub struct GpuConsumer {
-    /// Estágio em que o consumo acontece (o consumidor é tratado como um nó nesse estágio).
+    /// Stage in which the consumption happens (the consumer is treated as a node in that stage).
     pub stage: GpuStage,
-    /// Recursos lidos.
+    /// Resources read.
     pub reads: Vec<GpuResource>,
 }
 
 impl GpuConsumer {
-    /// Consumidor no estágio `stage`.
+    /// Consumer in stage `stage`.
     pub fn new(stage: GpuStage) -> Self {
         Self {
             stage,
@@ -332,24 +332,24 @@ impl GpuConsumer {
         }
     }
 
-    /// Acrescenta um recurso lido.
+    /// Adds a resource read.
     pub fn reads(mut self, r: impl Into<GpuResource>) -> Self {
         self.reads.push(r.into());
         self
     }
 }
 
-/// Acessos declarados de um nó executável (preenchido pelo Prism; por exemplo, o
-/// `prism_compute` deriva os de um kernel dos bindings `#[storage]`/`#[texture]`/.. e do
-/// `Dispatch::indirect`). Genérico para qualquer tipo de nó (jobs, sequências, comandos).
+/// Declared accesses of an executable node (filled in by Prism; for example, `prism_compute`
+/// derives a kernel's from the `#[storage]`/`#[texture]`/.. bindings and from
+/// `Dispatch::indirect`). Generic over any node kind (jobs, sequences, commands).
 #[derive(Component, Clone, Debug, Default, PartialEq, Eq)]
 pub struct GpuAccesses {
-    /// Recursos e acessos.
+    /// Resources and accesses.
     pub accesses: Vec<(GpuResource, Access)>,
-    /// Escopo (para a inferência de estágio).
+    /// Scope (for stage inference).
     pub scope: Scope,
-    /// Estágio mínimo (ex.: `AfterPrepass` para quem lê a depth do prepass).
+    /// Minimum stage (e.g. `AfterPrepass` for nodes that read the prepass depth).
     pub min_stage: Option<GpuStage>,
-    /// Nome do tipo do nó (ex.: o `Kernel::NAME`), também aceito por [`GpuOrder`].
+    /// Name of the node type (e.g. the `Kernel::NAME`), also accepted by [`GpuOrder`].
     pub kind_name: &'static str,
 }

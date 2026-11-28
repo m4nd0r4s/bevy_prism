@@ -1,37 +1,37 @@
-//! Diagnósticos do grafo no formato do rustc.
+//! Graph diagnostics in rustc format.
 
 use std::fmt;
 
-/// Gravidade de um [`GraphDiagnostic`].
+/// Severity of a [`GraphDiagnostic`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum GraphSeverity {
-    /// Erro (ex.: ciclo entre restrições explícitas).
+    /// Error (e.g. a cycle between explicit constraints).
     Error,
-    /// Aviso (ex.: escrita ambígua resolvida pela ordem de spawn).
+    /// Warning (e.g. an ambiguous write resolved by spawn order).
     Warning,
 }
 
-/// Diagnóstico do grafo, exibido no estilo do rustc:
+/// Graph diagnostic, displayed rustc-style:
 ///
 /// ```text
-/// error[prism::gpu_cycle]: ciclo nas dependências da GPU
-///   --> caminho: a → b → ‹fim de FrameStart› → … → a
-///    = nota: `a` → `b`: GpuOrder::after("a")
-///    = ajuda: remova uma das restrições ou mude o GpuStage
+/// error[prism::gpu_cycle]: cycle in GPU dependencies
+///   --> path: a → b → ‹start of BeforePrepass› → … → a
+///    = note: `a` → `b`: GpuOrder::after("a")
+///    = help: remove one of the constraints or change the GpuStage
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct GraphDiagnostic {
-    /// Gravidade.
+    /// Severity.
     pub severity: GraphSeverity,
-    /// Código (`prism::gpu_cycle`, ..).
+    /// Code (`prism::gpu_cycle`, ..).
     pub code: &'static str,
-    /// Mensagem principal.
+    /// Main message.
     pub message: String,
-    /// Caminho completo (nomes dos nós), quando houver.
+    /// Full path (node names), if any.
     pub path: Vec<String>,
-    /// Notas.
+    /// Notes.
     pub notes: Vec<String>,
-    /// Sugestões.
+    /// Suggestions.
     pub help: Vec<String>,
 }
 
@@ -47,7 +47,7 @@ impl GraphDiagnostic {
         }
     }
 
-    /// `true` se for erro.
+    /// `true` if it is an error.
     pub fn is_error(&self) -> bool {
         self.severity == GraphSeverity::Error
     }
@@ -61,13 +61,13 @@ impl fmt::Display for GraphDiagnostic {
         };
         write!(f, "{sev}[{}]: {}", self.code, self.message)?;
         if !self.path.is_empty() {
-            write!(f, "\n  --> caminho: {}", self.path.join(" → "))?;
+            write!(f, "\n  --> path: {}", self.path.join(" → "))?;
         }
         for n in &self.notes {
-            write!(f, "\n   = nota: {n}")?;
+            write!(f, "\n   = note: {n}")?;
         }
         for h in &self.help {
-            write!(f, "\n   = ajuda: {h}")?;
+            write!(f, "\n   = help: {h}")?;
         }
         Ok(())
     }

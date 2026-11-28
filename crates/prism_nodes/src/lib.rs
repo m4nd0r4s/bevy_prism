@@ -1,3 +1,3 @@
-//! Shader graph: .pgraph compilado para WESL.
+//! Shader graph: .pgraph compiled to WESL.
 //!
-//! Ver `docs/proposal.md` na raiz do repositório.
+//! See `docs/proposal.md` at the repository root.

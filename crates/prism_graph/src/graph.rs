@@ -1,4 +1,4 @@
-//! Construção do DAG por recurso, inferência de estágio, ordem topológica, lotes e DOT.
+//! Per-resource DAG construction, stage inference, topological order, batches and DOT.
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
@@ -11,60 +11,60 @@ use crate::{
     Access, GPU_AMBIGUITY, GPU_CYCLE, GPU_STAGE, GPU_UNKNOWN_LABEL, GpuResource, GpuStage, Scope,
 };
 
-/// Tipo de nó.
+/// Node kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum NodeKind {
-    /// Um dispatch de compute (agrupável com outros dispatches no mesmo compute pass).
+    /// A compute dispatch (can be grouped with other dispatches in the same compute pass).
     Dispatch,
-    /// Um sistema de render do usuário (`add_prism_render_system`); sempre isolado.
+    /// A user render system (`add_prism_render_system`); always isolated.
     RenderSystem,
-    /// Consumidor não executado ([`GpuConsumer`](crate::GpuConsumer)); só restringe o grafo.
+    /// Non-executed consumer ([`GpuConsumer`](crate::GpuConsumer)); only constrains the graph.
     Consumer,
-    /// Outro tipo de nó executado isoladamente (extensões futuras).
+    /// Another node kind executed in isolation (future extensions).
     Other(&'static str),
 }
 
 impl NodeKind {
-    /// O Prism executa este nó.
+    /// Prism executes this node.
     pub fn executes(self) -> bool {
         !matches!(self, NodeKind::Consumer)
     }
 
-    /// Pode partilhar um compute pass com outros dispatches.
+    /// Can share a compute pass with other dispatches.
     pub fn batchable(self) -> bool {
         matches!(self, NodeKind::Dispatch)
     }
 }
 
-/// Um nó do grafo da GPU.
+/// A node of the GPU graph.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GpuNode {
-    /// Nome exibido (diagnósticos, DOT, timings). Deve identificar o nó.
+    /// Display name (diagnostics, DOT, timings). Should identify the node.
     pub name: String,
-    /// Rótulos aceitos por [`GpuOrder`](crate::GpuOrder) (além de `name`).
+    /// Labels accepted by [`GpuOrder`](crate::GpuOrder) (besides `name`).
     pub labels: Vec<String>,
-    /// Tipo.
+    /// Kind.
     pub kind: NodeKind,
-    /// Escopo (inferência de estágio).
+    /// Scope (stage inference).
     pub scope: Scope,
-    /// Estágio explícito; `None` = inferido.
+    /// Explicit stage; `None` = inferred.
     pub stage: Option<GpuStage>,
-    /// Estágio mínimo para a inferência.
+    /// Minimum stage for inference.
     pub min_stage: Option<GpuStage>,
-    /// Ordem explícita (`JobOrder`): menor primeiro.
+    /// Explicit order (`JobOrder`): lowest first.
     pub order: i32,
-    /// Ordem de spawn/registro (desempate final).
+    /// Spawn/registration order (final tie-breaker).
     pub seq: u64,
-    /// Recursos acessados.
+    /// Accessed resources.
     pub accesses: Vec<(GpuResource, Access)>,
-    /// Rótulos que devem rodar antes.
+    /// Labels that must run before.
     pub after: Vec<String>,
-    /// Rótulos que devem rodar depois.
+    /// Labels that must run after.
     pub before: Vec<String>,
 }
 
 impl GpuNode {
-    /// Nó `name` do tipo `kind`, sem acessos, estágio inferido.
+    /// Node `name` of kind `kind`, with no accesses and an inferred stage.
     pub fn new(name: impl Into<String>, kind: NodeKind) -> Self {
         Self {
             name: name.into(),
@@ -81,70 +81,70 @@ impl GpuNode {
         }
     }
 
-    /// Estágio explícito.
+    /// Explicit stage.
     pub fn stage(mut self, s: GpuStage) -> Self {
         self.stage = Some(s);
         self
     }
 
-    /// Escopo.
+    /// Scope.
     pub fn scope(mut self, s: Scope) -> Self {
         self.scope = s;
         self
     }
 
-    /// Estágio mínimo.
+    /// Minimum stage.
     pub fn min_stage(mut self, s: GpuStage) -> Self {
         self.min_stage = Some(s);
         self
     }
 
-    /// Ordem explícita.
+    /// Explicit order.
     pub fn order(mut self, o: i32) -> Self {
         self.order = o;
         self
     }
 
-    /// Ordem de spawn.
+    /// Spawn order.
     pub fn seq(mut self, s: u64) -> Self {
         self.seq = s;
         self
     }
 
-    /// Rótulo extra.
+    /// Extra label.
     pub fn label(mut self, l: impl Into<String>) -> Self {
         self.labels.push(l.into());
         self
     }
 
-    /// Acesso a um recurso.
+    /// Access to a resource.
     pub fn access(mut self, r: impl Into<GpuResource>, a: Access) -> Self {
         self.accesses.push((r.into(), a));
         self
     }
 
-    /// Leitura.
+    /// Read.
     pub fn reads(self, r: impl Into<GpuResource>) -> Self {
         self.access(r, Access::Read)
     }
 
-    /// Escrita.
+    /// Write.
     pub fn writes(self, r: impl Into<GpuResource>) -> Self {
         self.access(r, Access::Write)
     }
 
-    /// Leitura e escrita.
+    /// Read and write.
     pub fn read_writes(self, r: impl Into<GpuResource>) -> Self {
         self.access(r, Access::ReadWrite)
     }
 
-    /// Roda depois dos nós com o rótulo `l`.
+    /// Runs after the nodes labeled `l`.
     pub fn after(mut self, l: impl Into<String>) -> Self {
         self.after.push(l.into());
         self
     }
 
-    /// Roda antes dos nós com o rótulo `l`.
+    /// Runs before the nodes labeled `l`.
     pub fn before(mut self, l: impl Into<String>) -> Self {
         self.before.push(l.into());
         self
@@ -155,16 +155,16 @@ impl GpuNode {
     }
 }
 
-/// Por que uma aresta existe.
+/// Why an edge exists.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum EdgeKind {
-    /// Leitura depois de escrita (o destino lê o que a origem escreveu).
+    /// Read after write (the target reads what the source wrote).
     ReadAfterWrite(GpuResource),
-    /// Escrita depois de leitura (a origem lê o valor antigo antes de o destino sobrescrever).
+    /// Write after read (the source reads the old value before the target overwrites it).
     WriteAfterRead(GpuResource),
-    /// Duas escritas, na ordem de submissão.
+    /// Two writes, in submission order.
     WriteAfterWrite(GpuResource),
-    /// Restrição explícita ([`GpuOrder`](crate::GpuOrder)) pelo rótulo dado.
+    /// Explicit constraint ([`GpuOrder`](crate::GpuOrder)) by the given label.
     Order(String),
 }
 
@@ -179,49 +179,49 @@ impl EdgeKind {
     }
 }
 
-/// Uma aresta `from → to` (índices em [`PrismGraph::nodes`]).
+/// An edge `from → to` (indices into [`PrismGraph::nodes`]).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct GraphEdge {
-    /// Origem (roda antes).
+    /// Source (runs first).
     pub from: usize,
-    /// Destino (roda depois).
+    /// Target (runs after).
     pub to: usize,
-    /// Motivo.
+    /// Reason.
     pub kind: EdgeKind,
 }
 
-/// Plano calculado para um nó.
+/// Computed plan for a node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct NodePlan {
-    /// Estágio (explícito ou inferido).
+    /// Stage (explicit or inferred).
     pub stage: GpuStage,
-    /// Posição na ordem global de execução (única).
+    /// Position in the global execution order (unique).
     pub rank: u32,
-    /// Lote (compute pass) dentro do estágio; nós com o mesmo `batch` partilham um pass.
+    /// Batch (compute pass) within the stage; nodes with the same `batch` share a pass.
     pub batch: u32,
-    /// O estágio foi inferido.
+    /// The stage was inferred.
     pub inferred: bool,
 }
 
-/// O que fazer com escritas ambíguas (duas escritas no mesmo recurso cuja ordem só é decidida
-/// pela ordem de spawn).
+/// What to do with ambiguous writes (two writes to the same resource whose order is decided only
+/// by spawn order).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum AmbiguityPolicy {
-    /// Não reporta.
+    /// Not reported.
     Ignore,
-    /// Diagnóstico de aviso (padrão).
+    /// Warning diagnostic (default).
     #[default]
     Warn,
-    /// Diagnóstico de erro (a ordem de spawn ainda é usada).
+    /// Error diagnostic (spawn order is still used).
     Deny,
 }
 
-/// Configuração da construção do grafo (recurso do main world).
+/// Graph construction settings (main world resource).
 #[derive(Resource, Clone, Debug, PartialEq, Eq)]
 pub struct GraphSettings {
-    /// Política para escritas ambíguas.
+    /// Policy for ambiguous writes.
     pub ambiguity: AmbiguityPolicy,
-    /// Agrupa dispatches consecutivos e independentes num único compute pass (padrão `true`).
+    /// Groups consecutive, independent dispatches into a single compute pass (default `true`).
     pub batching: bool,
 }
 
@@ -234,10 +234,10 @@ impl Default for GraphSettings {
     }
 }
 
-/// O grafo da GPU de um frame: nós, arestas, plano (estágio, posição, lote) e diagnósticos.
+/// A frame's GPU graph: nodes, edges, plan (stage, position, batch) and diagnostics.
 ///
-/// No app, é um recurso do main world reconstruído todo frame pelo `prism_compute`
-/// (para o inspector e para depuração: [`PrismGraph::to_dot`]).
+/// In the app, it is a main world resource rebuilt every frame by `prism_compute`
+/// (for the inspector and for debugging: [`PrismGraph::to_dot`]).
 #[derive(Resource, Clone, Debug, Default)]
 pub struct PrismGraph {
     nodes: Vec<GpuNode>,
@@ -249,7 +249,7 @@ pub struct PrismGraph {
 
 const NB: usize = 7;
 
-/// DAG com 7 nós-barreira extras: `B_s → nó → B_{s+1}` para um nó no estágio `s`.
+/// DAG with 7 extra barrier nodes: `B_s → node → B_{s+1}` for a node in stage `s`.
 struct Dag {
     n: usize,
     adj: Vec<Vec<usize>>,
@@ -284,7 +284,7 @@ impl Dag {
         self.adj[u].contains(&v)
     }
 
-    /// Caminho `from ⇝ to` (inclusive), se existir; `skip` ignora uma aresta.
+    /// Path `from ⇝ to` (inclusive), if any; `skip` ignores one edge.
     fn path(&self, from: usize, to: usize, skip: Option<(usize, usize)>) -> Option<Vec<usize>> {
         let mut parent: Vec<Option<usize>> = vec![None; self.adj.len()];
         let mut seen = vec![false; self.adj.len()];
@@ -314,7 +314,7 @@ impl Dag {
         None
     }
 
-    /// Acrescenta `u → v` se não fechar um ciclo; senão devolve o caminho `v ⇝ u`.
+    /// Adds `u → v` if it does not close a cycle; otherwise returns the path `v ⇝ u`.
     fn try_add(&mut self, u: usize, v: usize) -> Result<bool, Vec<usize>> {
         if u == v {
             return Err(vec![u]);
@@ -345,7 +345,7 @@ impl Dag {
         seen
     }
 
-    /// Ordem topológica (Kahn) de todos os nós, incluindo barreiras.
+    /// Topological order (Kahn) of all nodes, including barriers.
     fn topo_all(&self) -> Vec<usize> {
         let total = self.adj.len();
         let mut indeg: Vec<usize> = self.radj.iter().map(Vec::len).collect();
@@ -366,25 +366,25 @@ impl Dag {
 }
 
 impl PrismGraph {
-    /// Monta o grafo de um frame.
+    /// Builds a frame's graph.
     ///
-    /// 1. **Restrições duras:** estágios explícitos (`B_s → nó → B_{s+1}`, com barreiras entre
-    ///    estágios) e [`GpuOrder`](crate::GpuOrder). Um ciclo aqui é erro [`GPU_CYCLE`] com o
-    ///    caminho completo (a restrição que fecha o ciclo é ignorada).
-    /// 2. **Arestas de dados**, por recurso, com a ordem de submissão `(JobOrder, spawn)`:
-    ///    escritores em sequência (WAW); cada leitor depois do último escritor anterior (RAW) e
-    ///    antes do próximo (WAR). Um leitor que vem antes de **todos** os escritores lê o
-    ///    resultado deste frame (RAW de cada escritor), a não ser que isso feche um ciclo (ex.:
-    ///    ping-pong), caso em que lê o valor anterior (WAR). Arestas de dados que contradizem
-    ///    restrições duras são descartadas (leitura do frame anterior).
-    /// 3. **Inferência de estágio** (nós sem estágio, dos consumidores para os produtores): o
-    ///    estágio mais tarde possível antes do primeiro consumidor, respeitando o escopo
-    ///    (`Global` → `FrameStart`/`FrameEnd`; `PerView` → os estágios por câmera) e o
-    ///    `min_stage`; sem consumidor, o mais cedo possível (`FrameStart` para `Global`).
-    /// 4. **Escritas ambíguas**: dois escritores com a mesma ordem explícita, pelo menos um só
-    ///    escrevendo (`Access::Write`), sem outro caminho entre eles → [`GPU_AMBIGUITY`].
-    /// 5. **Ordem**: topológica, com desempate por estágio, `JobOrder` e spawn.
-    /// 6. **Lotes**: dispatches consecutivos sem aresta entre si partilham um compute pass.
+    /// 1. **Hard constraints:** explicit stages (`B_s → node → B_{s+1}`, with barriers between
+    ///    stages) and [`GpuOrder`](crate::GpuOrder). A cycle here is a [`GPU_CYCLE`] error with
+    ///    the full path (the constraint that closes the cycle is ignored).
+    /// 2. **Data edges**, per resource, in submission order `(JobOrder, spawn)`: writers in
+    ///    sequence (WAW); each reader after the last preceding writer (RAW) and before the next
+    ///    one (WAR). A reader that comes before **all** writers reads this frame's result (RAW
+    ///    from each writer), unless that closes a cycle (e.g. ping-pong), in which case it reads
+    ///    the previous value (WAR). Data edges that contradict hard constraints are dropped
+    ///    (previous-frame read).
+    /// 3. **Stage inference** (nodes without a stage, from consumers to producers): the latest
+    ///    possible stage before the first consumer, respecting the scope (`Global` →
+    ///    `FrameStart`/`FrameEnd`; `PerView` → the per-camera stages) and `min_stage`; with no
+    ///    consumer, the earliest possible (`FrameStart` for `Global`).
+    /// 4. **Ambiguous writes**: two writers with the same explicit order, at least one
+    ///    write-only (`Access::Write`), with no other path between them → [`GPU_AMBIGUITY`].
+    /// 5. **Order**: topological, with ties broken by stage, `JobOrder` and spawn.
+    /// 6. **Batches**: consecutive dispatches with no edge between them share a compute pass.
     pub fn build(nodes: Vec<GpuNode>, settings: &GraphSettings) -> Self {
         let n = nodes.len();
         let mut dag = Dag::new(n);
@@ -398,7 +398,7 @@ impl PrismGraph {
             }
         };
 
-        // 1a. Estágios explícitos e mínimos.
+        // 1a. Explicit and minimum stages.
         for (i, node) in nodes.iter().enumerate() {
             if let Some(s) = node.stage {
                 let s = s.index();
@@ -409,14 +409,14 @@ impl PrismGraph {
                         GraphSeverity::Error,
                         GPU_STAGE,
                         format!(
-                            "`{}` precisa da view (escopo por câmera), mas está no estágio global \
+                            "`{}` needs the view (per-camera scope), but is in the global stage \
                              `{}`",
                             node.name,
                             GpuStage::ALL[s].name()
                         ),
                     );
                     d.help.push(
-                        "use um estágio por câmera (BeforePrepass, AfterPrepass, AfterMainPass ou \
+                        "use a per-camera stage (BeforePrepass, AfterPrepass, AfterMainPass or \
                          PostProcess)"
                             .into(),
                     );
@@ -450,14 +450,14 @@ impl PrismGraph {
                         GraphSeverity::Warning,
                         GPU_UNKNOWN_LABEL,
                         format!(
-                            "`{}` pede para rodar {} de \"{label}\", mas nenhum nó tem esse rótulo \
-                             neste frame",
+                            "`{}` asks to run {} \"{label}\", but no node has that label in this \
+                             frame",
                             node.name,
-                            if after { "depois" } else { "antes" }
+                            if after { "after" } else { "before" }
                         ),
                     );
                     if let Some(s) = closest(label, by_label.keys().copied()) {
-                        d.help.push(format!("você quis dizer \"{s}\"?"));
+                        d.help.push(format!("did you mean \"{s}\"?"));
                     }
                     diags.push(d);
                     continue;
@@ -475,15 +475,15 @@ impl PrismGraph {
                             kind,
                         }),
                         Err(path) => {
-                            // `path` = v ⇝ u; o ciclo é u → v ⇝ u.
+                            // `path` = v ⇝ u; the cycle is u → v ⇝ u.
                             let mut cycle = vec![u];
                             cycle.extend(path);
                             let mut d = GraphDiagnostic::new(
                                 GraphSeverity::Error,
                                 GPU_CYCLE,
                                 format!(
-                                    "ciclo nas dependências da GPU: `{}` → `{}` ({}) contradiz a \
-                                     ordem já existente",
+                                    "cycle in GPU dependencies: `{}` → `{}` ({}) contradicts the \
+                                     existing order",
                                     nodes[u].name,
                                     nodes[v].name,
                                     kind.describe()
@@ -499,8 +499,8 @@ impl PrismGraph {
                                 ));
                             }
                             d.help.push(
-                                "remova uma das restrições `GpuOrder` ou ajuste o `GpuStage`; a \
-                                 restrição que fecha o ciclo foi ignorada"
+                                "remove one of the `GpuOrder` constraints or adjust the \
+                                 `GpuStage`; the constraint that closes the cycle was ignored"
                                     .into(),
                             );
                             diags.push(d);
@@ -510,7 +510,7 @@ impl PrismGraph {
             }
         }
 
-        // 2. Arestas de dados.
+        // 2. Data edges.
         let mut resources: Vec<GpuResource> = Vec::new();
         let mut accessors: HashMap<GpuResource, Vec<(usize, Access)>> = HashMap::new();
         for (i, node) in nodes.iter().enumerate() {
@@ -561,8 +561,8 @@ impl PrismGraph {
                 .collect();
             writers.sort_by_key(|&i| key(i));
             for w in writers.windows(2) {
-                // Só a aresta criada aqui pode ser um empate (uma restrição dura já existente
-                // ordena os dois explicitamente).
+                // Only an edge created here can be a tie (an existing hard constraint orders the
+                // two explicitly).
                 let fresh = !dag.has_edge(w[0], w[1]);
                 if add(
                     &mut dag,
@@ -588,10 +588,10 @@ impl PrismGraph {
                                 add(&mut dag, &mut edges, rd, nx, EdgeKind::WriteAfterRead(r));
                             }
                         } else {
-                            // O escritor anterior (na ordem de spawn) não pode vir antes do
-                            // leitor (estágio ou ordem explícita): trata como leitor antes de
-                            // todos os escritores (ex.: um consumidor `BeforePrepass` e um
-                            // escritor `FrameEnd` criado depois de outro sem estágio).
+                            // The preceding writer (in spawn order) cannot come before the
+                            // reader (stage or explicit order): treat it as a reader before all
+                            // writers (e.g. a `BeforePrepass` consumer and a `FrameEnd` writer
+                            // created after another one without a stage).
                             backward.push((r, rd));
                         }
                     }
@@ -600,7 +600,7 @@ impl PrismGraph {
                 }
             }
         }
-        // Leitores antes de todos os escritores: lêem o resultado deste frame se possível.
+        // Readers before all writers: read this frame's result if possible.
         for (r, rd) in backward {
             let mut writers: Vec<usize> = accessors[&r]
                 .iter()
@@ -615,7 +615,7 @@ impl PrismGraph {
             }
         }
 
-        // 3. Inferência de estágio, dos consumidores para os produtores.
+        // 3. Stage inference, from consumers to producers.
         let mut stages: Vec<Option<(GpuStage, bool)>> = nodes
             .iter()
             .map(|nd| nd.stage.map(|s| (s, false)))
@@ -647,10 +647,10 @@ impl PrismGraph {
                         GraphSeverity::Warning,
                         GPU_STAGE,
                         format!(
-                            "não há estágio {} para `{}` entre {} e {}; usando {}",
+                            "no {} stage for `{}` between {} and {}; using {}",
                             match nodes[i].scope {
                                 Scope::Global => "global (FrameStart/FrameEnd)",
-                                Scope::PerView => "por câmera",
+                                Scope::PerView => "per-camera",
                             },
                             nodes[i].name,
                             GpuStage::ALL[lb].name(),
@@ -659,7 +659,7 @@ impl PrismGraph {
                         ),
                     );
                     d.help
-                        .push("dê um `GpuStage` explícito ao nó ou aos seus vizinhos".into());
+                        .push("give the node or its neighbors an explicit `GpuStage`".into());
                     diags.push(d);
                     s.min(5)
                 }
@@ -669,7 +669,7 @@ impl PrismGraph {
             stages[i] = Some((GpuStage::ALL[s], true));
         }
 
-        // 4. Escritas ambíguas.
+        // 4. Ambiguous writes.
         if settings.ambiguity != AmbiguityPolicy::Ignore {
             let mut seen_pairs = HashSet::new();
             for &(u, v, r) in &waw {
@@ -697,8 +697,8 @@ impl PrismGraph {
                     sev,
                     GPU_AMBIGUITY,
                     format!(
-                        "escritas ambíguas em `{}`: `{}` e `{}` escrevem o recurso e só a ordem de \
-                         spawn decide quem vem primeiro",
+                        "ambiguous writes to `{}`: `{}` and `{}` write the resource and only spawn \
+                         order decides which comes first",
                         r.short_name(),
                         nodes[u].name,
                         nodes[v].name
@@ -706,7 +706,7 @@ impl PrismGraph {
                 );
                 d.path = vec![nodes[u].name.clone(), nodes[v].name.clone()];
                 d.help.push(format!(
-                    "torne a ordem explícita: `GpuOrder::after(\"{}\")` em `{}`, `JobOrder` ou \
+                    "make the order explicit: `GpuOrder::after(\"{}\")` on `{}`, `JobOrder` or \
                      `GpuStage`",
                     nodes[u].name, nodes[v].name
                 ));
@@ -714,7 +714,7 @@ impl PrismGraph {
             }
         }
 
-        // 5. Ordem topológica entre os nós reais.
+        // 5. Topological order among the real nodes.
         let stage_of = |i: usize| stages[i].map_or(GpuStage::FrameStart, |(s, _)| s);
         let mut indeg = vec![0usize; n];
         for u in 0..n {
@@ -738,13 +738,13 @@ impl PrismGraph {
                 }
             }
         }
-        debug_assert_eq!(emitted.len(), n, "o DAG deveria ser acíclico");
+        debug_assert_eq!(emitted.len(), n, "the DAG should be acyclic");
         let mut rank = vec![0u32; n];
         for (r, &i) in emitted.iter().enumerate() {
             rank[i] = r as u32;
         }
 
-        // 6. Ordem por estágio e lotes.
+        // 6. Per-stage order and batches.
         let mut order: [Vec<usize>; 6] = Default::default();
         for &i in &emitted {
             if nodes[i].kind.executes() {
@@ -788,32 +788,32 @@ impl PrismGraph {
         }
     }
 
-    /// Os nós, na ordem de entrada.
+    /// The nodes, in input order.
     pub fn nodes(&self) -> &[GpuNode] {
         &self.nodes
     }
 
-    /// As arestas (ordenadas pela posição de execução).
+    /// The edges (sorted by execution position).
     pub fn edges(&self) -> &[GraphEdge] {
         &self.edges
     }
 
-    /// Plano do nó `i`.
+    /// Plan of node `i`.
     pub fn plan(&self, i: usize) -> NodePlan {
         self.plans[i]
     }
 
-    /// Planos de todos os nós (mesma ordem de [`Self::nodes`]).
+    /// Plans of all nodes (same order as [`Self::nodes`]).
     pub fn plans(&self) -> &[NodePlan] {
         &self.plans
     }
 
-    /// Nós executados no estágio, na ordem de execução.
+    /// Nodes executed in the stage, in execution order.
     pub fn stage_order(&self, stage: GpuStage) -> &[usize] {
         &self.order[stage.index()]
     }
 
-    /// Lotes (compute passes) do estágio, na ordem de execução.
+    /// Batches (compute passes) of the stage, in execution order.
     pub fn batches(&self, stage: GpuStage) -> Vec<Vec<usize>> {
         let mut out: Vec<Vec<usize>> = Vec::new();
         let mut last = None;
@@ -823,27 +823,28 @@ impl PrismGraph {
                 out.push(Vec::new());
                 last = Some(b);
             }
-            out.last_mut().expect("lote").push(i);
+            out.last_mut().expect("batch").push(i);
         }
         out
     }
 
-    /// Diagnósticos (ciclos, ambiguidades, rótulos desconhecidos, estágios).
+    /// Diagnostics (cycles, ambiguities, unknown labels, stages).
     pub fn diagnostics(&self) -> &[GraphDiagnostic] {
         &self.diagnostics
     }
 
-    /// `true` se houver diagnóstico de erro.
+    /// `true` if there is an error diagnostic.
     pub fn has_errors(&self) -> bool {
         self.diagnostics.iter().any(GraphDiagnostic::is_error)
     }
 
-    /// Índice do primeiro nó com o nome ou rótulo `label`.
+    /// Index of the first node with the name or label `label`.
     pub fn find(&self, label: &str) -> Option<usize> {
         self.nodes.iter().position(|nd| nd.matches(label))
     }
 
-    /// Existe caminho de `from` até `to` (só arestas entre nós; o estágio não conta).
+    /// Whether there is a path from `from` to `to` (only edges between nodes; the stage does not
+    /// count).
     pub fn depends_on(&self, to: usize, from: usize) -> bool {
         let mut seen = vec![false; self.nodes.len()];
         let mut stack = vec![from];
@@ -861,8 +862,8 @@ impl PrismGraph {
         false
     }
 
-    /// Dump em Graphviz DOT: um cluster por estágio (nós na ordem de execução, com a posição e o
-    /// lote), arestas com o motivo (`RAW buf3`, `GpuOrder "x"`). Consumidores em tracejado.
+    /// Graphviz DOT dump: one cluster per stage (nodes in execution order, with position and
+    /// batch), edges with their reason (`RAW buf3`, `GpuOrder "x"`). Consumers are dashed.
     ///
     /// ```
     /// # use prism_graph::*;
@@ -884,7 +885,7 @@ impl PrismGraph {
                 st.index(),
                 st.name(),
                 if st.is_per_view() {
-                    " (por câmera)"
+                    " (per camera)"
                 } else {
                     ""
                 }
@@ -901,11 +902,11 @@ impl PrismGraph {
                 };
                 let _ = writeln!(
                     s,
-                    "    n{i} [label=\"{}\\n#{} lote {}{}\"{style}];",
+                    "    n{i} [label=\"{}\\n#{} batch {}{}\"{style}];",
                     escape(&nd.name),
                     p.rank,
                     p.batch,
-                    if p.inferred { " (inferido)" } else { "" }
+                    if p.inferred { " (inferred)" } else { "" }
                 );
             }
             s.push_str("  }\n");
@@ -930,17 +931,17 @@ fn escape(s: &str) -> String {
 
 fn barrier_name(i: usize) -> String {
     match GpuStage::from_index(i) {
-        Some(s) => format!("‹início de {}›", s.name()),
-        None => "‹fim do frame›".into(),
+        Some(s) => format!("‹start of {}›", s.name()),
+        None => "‹end of frame›".into(),
     }
 }
 
 fn edge_reason(edges: &[GraphEdge], n: usize, u: usize, v: usize, closing: &EdgeKind) -> String {
     if u >= n && v >= n {
-        return "ordem dos estágios".into();
+        return "stage order".into();
     }
     if u >= n || v >= n {
-        return "estágio do nó".into();
+        return "node stage".into();
     }
     let reasons: Vec<String> = edges
         .iter()
