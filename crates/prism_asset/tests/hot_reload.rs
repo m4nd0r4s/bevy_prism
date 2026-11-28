@@ -845,3 +845,105 @@ fn hot_save_ignored() {
     assert_eq!(st.own_saves_ignored, 1);
     assert_eq!(st.external_after_save, 1);
 }
+
+// ---------------------------------------------------------------------------
+// Hook `vertex()`/`Varyings` removido no hot reload (prism-sjr.23)
+// ---------------------------------------------------------------------------
+
+/// `rock.wesl` com `vertex()` (esfera 15 % maior) e `Varyings` (um fator na cor).
+const ROCK_WITH_VERTEX: &str = r#"// rock.wesl com hook vertex() e Varyings (tests/hot_reload.rs, hot_vertex_hook_removed).
+import bevy_prism::surface::{SurfaceInput, Surface, VertexInput, VertexOut, default_surface, default_vertex, local_to_world};
+import prism_generated::rock;
+
+struct Varyings {
+    lift: f32,
+}
+
+fn vertex(in: VertexInput, v: ptr<function, Varyings>) -> VertexOut {
+    var out = default_vertex(in);
+    out.world_position = local_to_world(in, in.local_position * 1.15);
+    (*v).lift = 0.5;
+    return out;
+}
+
+fn surface(in: SurfaceInput, v: Varyings) -> Surface {
+    var s = default_surface();
+    s.base_color = rock::params.tint.rgb * v.lift;
+    s.roughness = 0.6;
+    return s;
+}
+"#;
+
+/// Remover o `vertex()` e os `Varyings` é validado contra os templates regenerados (não contra os
+/// antigos, que chamam `user::vertex`): o portão aceita, sem `ShaderError`, e os pixels ficam
+/// iguais aos do `rock.wesl` sem hook; pôr o hook de volta dá os pixels do começo.
+#[test]
+fn hot_vertex_hook_removed() {
+    // Referência: o `rock.wesl` do crate (sem hook).
+    let Some((mut gpu, fs)) = hot("hot_vertex_hook_removed") else {
+        return;
+    };
+    let plain_src = fs.read("materials/rock.wesl").unwrap();
+    let rock = load::<Rock>(&mut gpu, "materials/rock.mat.ron");
+    let (s, plain) = sphere(&mut gpu, &rock);
+    gpu.preview_end(s);
+    drop(gpu);
+
+    let Some((mut gpu, fs)) = hot_with("hot_vertex_hook_removed", |fs| {
+        fs.write("materials/rock.wesl", ROCK_WITH_VERTEX);
+    }) else {
+        return;
+    };
+    let rock = load::<Rock>(&mut gpu, "materials/rock.mat.ron");
+    let (s, hooked) = sphere(&mut gpu, &rock);
+    assert_ne!(hooked, plain, "o hook muda os pixels");
+
+    // Remove `vertex()` e `Varyings`.
+    fs.modify("materials/rock.wesl", &plain_src);
+    gpu.update_until("o portão decidir", 300, |w| {
+        let st = w.resource::<ShaderGate>().stats();
+        st.accepted + st.rejected >= 1
+    });
+    let st = gate(&gpu).stats();
+    let r = gate(&gpu).reports().first().unwrap().clone();
+    println!(
+        "hot_vertex_hook_removed: remoção {} ({} composições, pipelines {:?}); {:?}",
+        if r.accepted { "aceita" } else { "rejeitada" },
+        r.compositions,
+        r.pipelines,
+        r.diagnostics.first().map(|d| d.to_string())
+    );
+    assert!(
+        r.accepted,
+        "remover o vertex() foi rejeitado: {:?}",
+        r.diagnostics
+    );
+    assert_eq!(st.rejected, 0);
+    // Os templates novos entram no frame do aceite (sync_vertex_hooks); alguns frames para o
+    // Bevy recompilar.
+    gpu.update_n(5);
+    let removed = gpu.preview_capture(&s);
+    assert_eq!(removed, plain, "sem o hook = o rock.wesl sem hook (Exact)");
+    assert!(ids_ok(&mut gpu, "prism_material_rock_").len() >= 3);
+
+    // Pôr o hook de volta.
+    fs.modify("materials/rock.wesl", ROCK_WITH_VERTEX);
+    gpu.update_until("o portão aceitar o hook de volta", 300, |w| {
+        w.resource::<ShaderGate>()
+            .reports()
+            .iter()
+            .filter(|r| r.path == "materials/rock.wesl" && r.accepted)
+            .count()
+            >= 2
+    });
+    gpu.update_n(5);
+    let again = gpu.preview_capture(&s);
+    assert_eq!(again, hooked, "o hook de volta = o começo (Exact)");
+    assert_eq!(gate(&gpu).stats().rejected, 0);
+    assert!(
+        gpu.world().resource::<Errors>().0.is_empty(),
+        "{:?}",
+        gpu.world().resource::<Errors>().0
+    );
+    gpu.preview_end(s);
+}

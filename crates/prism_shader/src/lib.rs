@@ -32,7 +32,7 @@ pub use defs::{ShaderDefSource, shader_def_name};
 pub use diagnostic::{
     ShaderDiagnostic, ShaderError, ShaderSeverity, SourceLocation, did_you_mean, edit_distance,
 };
-pub use gate::{GateReport, GateStats, ShaderGate, ShaderGateSystems};
+pub use gate::{GatePreview, GateReport, GateStats, GateValidator, ShaderGate, ShaderGateSystems};
 pub use modules::{
     GeneratedModules, GeneratedModulesAppExt, PrismShaderSettings, module_asset_path,
 };

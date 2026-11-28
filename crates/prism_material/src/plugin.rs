@@ -210,6 +210,45 @@ pub(crate) fn install_gate_validator(app: &mut App) {
                 })
                 .collect()
         }));
+    install_gate_preview(app);
+}
+
+/// Registra no [`ShaderGate`](prism_shader::ShaderGate) a prévia dos templates (prism-sjr.23):
+/// quando o módulo do usuário muda o hook `vertex()` ou os `Varyings`, o portão valida a fonte
+/// nova contra os templates regenerados pela spec nova (os mesmos que o [`sync_vertex_hooks`]
+/// insere depois, se a fonte for aceita), não contra os antigos.
+fn install_gate_preview(app: &mut App) {
+    app.world_mut()
+        .get_resource_or_init::<prism_shader::ShaderGate>()
+        .add_preview(Box::new(|world, id, shader| {
+            let Some(hooks) = world.get_resource::<SurfaceHooks>() else {
+                return Vec::new();
+            };
+            let Ok(new_hooks) = user_hooks(shader.source.as_str()) else {
+                // Não analisável: o compilador vai acusar o erro com os templates atuais.
+                return Vec::new();
+            };
+            let mut out = Vec::new();
+            for (spec, _) in hooks.0.iter().filter(|(_, u)| u.id() == id) {
+                if new_hooks == spec.hooks() {
+                    continue;
+                }
+                let spec = spec.clone().with_hooks(&new_hooks);
+                let Ok(generated) = crate::codegen::generate(&spec) else {
+                    continue;
+                };
+                for pass in crate::codegen::TemplatePass::ALL {
+                    out.push((
+                        crate::codegen::template_handle(&spec.name, pass).id(),
+                        Shader::from_wesl(
+                            generated.get(pass).to_string(),
+                            crate::codegen::template_asset_path(&spec.name, pass),
+                        ),
+                    ));
+                }
+            }
+            out
+        }));
 }
 
 /// Hooks do módulo do usuário: a reflection pela AST ([`reflect_user_module`]); se o módulo não

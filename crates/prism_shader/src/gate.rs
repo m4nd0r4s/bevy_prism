@@ -17,6 +17,14 @@
 //!   shader do mesmo fechamento é aceito (ex.: o `.wesl` usa um param que o `.mat.ron` ainda não
 //!   declarou; quando o módulo gerado muda, o `.wesl` entra).
 //!
+//! **Shaders derivados:** quando a fonte nova muda shaders gerados a partir dela (os templates de
+//! um surface material dependem do hook `vertex()`/`Varyings` do módulo do usuário), um
+//! [`GatePreview`] devolve as versões regeneradas; a validação compõe com elas no lugar das
+//! atuais (trocadas sem evento e devolvidas logo depois). Assim, remover o `vertex()` é
+//! validado contra os templates novos, não contra os antigos que ainda chamam `user::vertex`
+//! (prism-sjr.23). Quem aplica os derivados de verdade continua sendo o dono deles, depois do
+//! portão aceitar.
+//!
 //! Custo: nenhum sem `Modified` de shader; com um, a composição de cada variante dependente
 //! (milissegundos). Os pipelines vistos vêm do render world por um
 //! [`PipelineShaders`] (estágios dos pipelines
@@ -40,6 +48,11 @@ pub const GATE_LABEL_PREFIX: &str = "prism_";
 /// (só os de severidade `Error` rejeitam).
 pub type GateValidator =
     Box<dyn Fn(&World, AssetId<Shader>, &Shader) -> Vec<ShaderDiagnostic> + Send + Sync>;
+
+/// Prévia de shaders derivados: recebe o world, o shader modificado e a fonte nova; devolve os
+/// shaders (id, fonte) que o dono regeraria se a fonte for aceita. Vazio = nada muda.
+pub type GatePreview =
+    Box<dyn Fn(&World, AssetId<Shader>, &Shader) -> Vec<(AssetId<Shader>, Shader)> + Send + Sync>;
 
 /// Conjunto do sistema do portão (`PostUpdate`, depois de `AssetEventSystems`). Quem lê
 /// `Assets<Shader>` reagindo a `AssetEvent<Shader>` deve rodar depois dele.
@@ -90,6 +103,7 @@ pub struct ShaderGate {
     aliases: HashMap<AssetId<Shader>, Vec<AssetId<Shader>>>,
     alias_pending: Vec<AssetId<Shader>>,
     validators: Vec<GateValidator>,
+    previews: Vec<GatePreview>,
     stats: GateStats,
     reports: Vec<GateReport>,
 }
@@ -105,6 +119,7 @@ impl Default for ShaderGate {
             aliases: HashMap::default(),
             alias_pending: Vec::new(),
             validators: Vec::new(),
+            previews: Vec::new(),
             stats: GateStats::default(),
             reports: Vec::new(),
         }
@@ -115,6 +130,11 @@ impl ShaderGate {
     /// Acrescenta um validador extra.
     pub fn add_validator(&mut self, v: GateValidator) {
         self.validators.push(v);
+    }
+
+    /// Acrescenta uma prévia de shaders derivados (ver o [módulo](self)).
+    pub fn add_preview(&mut self, p: GatePreview) {
+        self.previews.push(p);
     }
 
     /// `copy` é uma cópia de `original` usada como raiz de pipelines (o `prism_compute` faz uma
@@ -219,6 +239,22 @@ impl ShaderGate {
     }
 }
 
+/// Troca as fontes de `shaders` no `Assets<Shader>` sem `AssetEvent` e devolve as que estavam
+/// lá (para desfazer com outra chamada).
+fn swap_untracked(
+    world: &mut World,
+    shaders: Vec<(AssetId<Shader>, Shader)>,
+) -> Vec<(AssetId<Shader>, Shader)> {
+    let mut assets = world.resource_mut::<Assets<Shader>>();
+    shaders
+        .into_iter()
+        .filter_map(|(id, s)| {
+            let slot = assets.get_mut_untracked(id)?;
+            Some((id, std::mem::replace(slot, s)))
+        })
+        .collect()
+}
+
 fn same_source(a: &Shader, b: &Shader) -> bool {
     a.source.as_str() == b.source.as_str() && a.shader_defs == b.shader_defs
 }
@@ -303,6 +339,14 @@ fn run_gate(
             continue;
         }
         gate.stats.checked += 1;
+        // Derivados regenerados para a fonte nova, no lugar dos atuais só durante a validação.
+        let derived: Vec<(AssetId<Shader>, Shader)> = gate
+            .previews
+            .iter()
+            .flat_map(|p| p(world, id, &current))
+            .collect();
+        let swapped = swap_untracked(world, derived);
+        let shaders = world.resource::<Assets<Shader>>();
         // Raízes afetadas: as que têm `id` no fechamento (ou são cópias de `id`).
         let copies = gate.aliases.get(&id).cloned().unwrap_or_default();
         let affected: Vec<AssetId<Shader>> = gate
@@ -343,6 +387,8 @@ fn run_gate(
             .iter()
             .flat_map(|r| gate.labels.get(r).cloned().unwrap_or_default())
             .collect();
+        // Os derivados voltam ao que eram (o dono aplica os novos se a fonte for aceita).
+        swap_untracked(world, swapped);
         let path = current.path.clone();
         if diagnostics.is_empty() {
             gate.stats.accepted += 1;
