@@ -1,6 +1,6 @@
-//! Painel Textures: as `Image` vivas (tamanho, formato, quem usa) e, para a escolhida, o
-//! visualizador (canais, mip, exposição) e o valor sob o cursor (`InspectorCommand::ReadTexel`,
-//! da cópia na CPU; texturas só de GPU mostram "só GPU").
+//! Textures panel: the live `Image`s (size, format, users) and, for the selected one, the
+//! viewer (channels, mip, exposure) and the value under the cursor (`InspectorCommand::ReadTexel`,
+//! from the CPU copy; GPU-only textures show "GPU only").
 
 use bevy::picking::events::PointerMove;
 use bevy::prelude::*;
@@ -15,15 +15,15 @@ use crate::widgets::style::{InspectorFonts, TextStyle, row, text};
 use crate::widgets::texture_view::{TextureView, spawn_texture_view, texel_at};
 use crate::widgets::{VirtualTable, VirtualTableData};
 
-/// O texto do valor sob o cursor.
+/// The text of the value under the cursor.
 #[derive(Component)]
 pub struct TexelText;
 
-/// Um controle do visualizador (`0..4` canais, `4` mip, `5` exposição).
+/// A viewer control (`0..4` channels, `4` mip, `5` exposure).
 #[derive(Component, Clone, Copy)]
 pub struct ViewControl(pub usize);
 
-/// Formatos que o visualizador amostra (2D, filtráveis, `texture_2d<f32>`).
+/// Formats the viewer samples (2D, filterable, `texture_2d<f32>`).
 pub fn viewable(t: &TextureEntry) -> bool {
     use TextureFormat as F;
     let ok = [
@@ -40,9 +40,9 @@ pub fn viewable(t: &TextureEntry) -> bool {
     ok && t.size.z == 1
 }
 
-/// A textura mostrada quando nada foi escolhido: a primeira visualizável que não é atlas de
-/// fonte (o atlas é quase todo transparente: no visualizador vira xadrez com glifos num canto),
-/// depois qualquer visualizável, depois a primeira.
+/// The texture shown when nothing was selected: the first viewable one that is not a font atlas
+/// (the atlas is almost all transparent: in the viewer it becomes a checkerboard with glyphs in a
+/// corner), then any viewable one, then the first.
 pub fn default_texture(textures: &[TextureEntry]) -> Option<AssetId<Image>> {
     textures
         .iter()
@@ -74,7 +74,7 @@ pub(crate) fn update(
         .map(|t| {
             vec![
                 if t.font_atlas {
-                    format!("{} (fonte)", t.name)
+                    format!("{} (font)", t.name)
                 } else {
                     t.name.clone()
                 },
@@ -115,7 +115,7 @@ pub(crate) fn update(
                 "({}, {}) = {:.4} {:.4} {:.4} {:.4}",
                 v.pos.x, v.pos.y, c.red, c.green, c.blue, c.alpha
             ),
-            None => format!("({}, {}) = só GPU (sem cópia na CPU)", v.pos.x, v.pos.y),
+            None => format!("({}, {}) = GPU only (no CPU copy)", v.pos.x, v.pos.y),
         };
         if txt.0 != s {
             txt.0 = s;
@@ -138,36 +138,40 @@ fn build_detail(
         commands,
         fonts,
         parent,
-        "formato",
+        "format",
         format!(
             "{} · {} mip(s){}{}",
             t.format,
             t.mips,
-            if t.cpu_data { " · CPU" } else { " · só GPU" },
+            if t.cpu_data {
+                " · CPU"
+            } else {
+                " · GPU only"
+            },
             if t.gpu_written {
-                " · escrita na GPU"
+                " · written on the GPU"
             } else {
                 ""
             }
         ),
     );
     if !t.consumers.is_empty() {
-        kv(commands, fonts, parent, "usada por", t.consumers.join(", "));
+        kv(commands, fonts, parent, "used by", t.consumers.join(", "));
     }
     if t.font_atlas {
         kv(
             commands,
             fonts,
             parent,
-            "atlas de fonte",
-            "glifos brancos no alfa, o resto transparente (desmarque A para ver o RGB opaco)",
+            "font atlas",
+            "white glyphs in alpha, the rest transparent (uncheck A to see opaque RGB)",
         );
     }
     let Some(handle) = handle.filter(|_| viewable(t)) else {
         commands.spawn((
             text(
                 fonts,
-                "(formato/dimensão sem visualizador: só 2D filtrável)",
+                "(no viewer for this format/dimension: filterable 2D only)",
                 TextStyle::Dim,
             ),
             ChildOf(parent),
@@ -185,7 +189,7 @@ fn build_detail(
         .insert(ViewControl(4))
         .observe(on_mip);
     let exp = commands.spawn((row(6.0), ChildOf(parent))).id();
-    commands.spawn((text(fonts, "exposição (EV)", TextStyle::Dim), ChildOf(exp)));
+    commands.spawn((text(fonts, "exposure (EV)", TextStyle::Dim), ChildOf(exp)));
     slider(commands, exp, -8.0, 8.0, 0.0)
         .insert(ViewControl(5))
         .observe(on_exposure);
@@ -198,7 +202,7 @@ fn build_detail(
     let view = spawn_texture_view(commands, parent, TextureView::new(handle), w, h);
     commands.entity(view).observe(on_hover);
     commands.spawn((
-        text(fonts, "(passe o cursor na imagem)", TextStyle::Mono),
+        text(fonts, "(hover over the image)", TextStyle::Mono),
         TexelText,
         ChildOf(parent),
     ));
@@ -238,7 +242,7 @@ fn on_exposure(ev: On<ValueChange<f32>>, mut q: Query<&mut TextureView>, mut com
     }
 }
 
-/// Cursor sobre o visualizador: pede o texel (posição relativa ao nó, em pixels físicos).
+/// Cursor over the viewer: requests the texel (position relative to the node, in physical pixels).
 fn on_hover(
     ev: On<PointerMove>,
     nodes: Query<(&ComputedNode, &UiGlobalTransform, &TextureView)>,
@@ -285,8 +289,8 @@ mod tests {
         }
     }
 
-    /// Como no `grass`: LUTs 3D, páginas de atlas de fonte e um alvo 2D. A escolha padrão pula
-    /// o 3D (sem visualizador) e o atlas (quase todo transparente).
+    /// As in `grass`: 3D LUTs, font atlas pages and a 2D target. The default choice skips
+    /// the 3D one (no viewer) and the atlas (almost all transparent).
     #[test]
     fn default_texture_skips_3d_and_font_atlases() {
         let lut = entry(1, "Image#0", UVec3::splat(64), "Rgba16Float", false);
@@ -300,12 +304,12 @@ mod tests {
         let scene = entry(3, "Image#8", UVec3::new(64, 32, 1), "Rgba8UnormSrgb", false);
         let all = [lut.clone(), atlas.clone(), scene.clone()];
         assert_eq!(default_texture(&all), Some(scene.id));
-        // Só atlas: ele mesmo (é visualizável).
+        // Only the atlas: the atlas itself (it is viewable).
         assert_eq!(
             default_texture(&[lut.clone(), atlas.clone()]),
             Some(atlas.id)
         );
-        // Nada visualizável: a primeira.
+        // Nothing viewable: the first one.
         assert_eq!(default_texture(std::slice::from_ref(&lut)), Some(lut.id));
         assert_eq!(default_texture(&[]), None);
     }

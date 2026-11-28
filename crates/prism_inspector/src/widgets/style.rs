@@ -1,4 +1,4 @@
-//! Tokens, fontes e helpers de texto partilhados pelos widgets e painéis (tema do Feathers).
+//! Tokens, fonts and text helpers shared by the widgets and panels (Feathers theme).
 
 use bevy::feathers::constants::fonts;
 use bevy::feathers::theme::{ThemeBackgroundColor, ThemeBorderColor, ThemeTextColor, ThemeToken};
@@ -6,14 +6,14 @@ use bevy::feathers::tokens;
 use bevy::prelude::*;
 use bevy::text::{FontSize, FontSource};
 
-/// As fontes do Feathers (FiraSans e FiraMono embutidas).
+/// The Feathers fonts (embedded FiraSans and FiraMono).
 #[derive(Resource, Clone)]
 pub struct InspectorFonts {
     /// FiraSans Regular.
     pub regular: Handle<Font>,
     /// FiraSans Bold.
     pub bold: Handle<Font>,
-    /// FiraMono Medium (valores, erros, tabelas).
+    /// FiraMono Medium (values, errors, tables).
     pub mono: Handle<Font>,
 }
 
@@ -28,34 +28,34 @@ impl FromWorld for InspectorFonts {
     }
 }
 
-/// Tamanhos de fonte do inspector.
+/// Inspector font sizes.
 pub mod size {
-    /// Texto normal.
+    /// Normal text.
     pub const TEXT: f32 = 13.0;
-    /// Pequeno (rótulos de campo, tabelas).
+    /// Small (field labels, tables).
     pub const SMALL: f32 = 11.5;
-    /// Cabeçalhos.
+    /// Headers.
     pub const HEADER: f32 = 15.0;
-    /// Altura de uma linha de tabela/lista (px).
+    /// Height of a table/list row (px).
     pub const ROW: f32 = 20.0;
 }
 
-/// Estilo de um texto.
+/// Text style.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextStyle {
-    /// FiraSans, cor principal.
+    /// FiraSans, primary color.
     Normal,
-    /// FiraSans, cor apagada.
+    /// FiraSans, dim color.
     Dim,
-    /// FiraSans Bold, cabeçalho.
+    /// FiraSans Bold, header.
     Header,
-    /// FiraMono, cor principal.
+    /// FiraMono, primary color.
     Mono,
-    /// FiraMono pequeno, cor apagada.
+    /// Small FiraMono, dim color.
     MonoDim,
 }
 
-/// Um `Text` com o estilo pedido (fonte e cor do tema).
+/// A `Text` with the requested style (theme font and color).
 pub fn text(fonts: &InspectorFonts, s: impl Into<String>, style: TextStyle) -> impl Bundle {
     let (font, px, token) = match style {
         TextStyle::Normal => (&fonts.regular, size::TEXT, tokens::TEXT_MAIN),
@@ -79,17 +79,17 @@ pub fn text(fonts: &InspectorFonts, s: impl Into<String>, style: TextStyle) -> i
     )
 }
 
-/// Fundo por token do tema.
+/// Background by theme token.
 pub fn bg(token: ThemeToken) -> ThemeBackgroundColor {
     ThemeBackgroundColor(token)
 }
 
-/// Borda por token do tema.
+/// Border by theme token.
 pub fn border(token: ThemeToken) -> ThemeBorderColor {
     ThemeBorderColor(token)
 }
 
-/// Uma linha (flex row) com espaçamento `gap`.
+/// A row (flex row) with `gap` spacing.
 pub fn row(gap: f32) -> Node {
     Node {
         flex_direction: FlexDirection::Row,
@@ -99,7 +99,7 @@ pub fn row(gap: f32) -> Node {
     }
 }
 
-/// Uma coluna (flex column) com espaçamento `gap`.
+/// A column (flex column) with `gap` spacing.
 pub fn column(gap: f32) -> Node {
     Node {
         flex_direction: FlexDirection::Column,

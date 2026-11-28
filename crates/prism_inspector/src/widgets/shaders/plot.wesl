@@ -1,8 +1,8 @@
-// prism_inspector: gráfico de linhas ou barras (widget `plot`). Até 128 amostras num uniform.
+// prism_inspector: line or bar chart (`plot` widget). Up to 128 samples in a uniform.
 import bevy_ui_render::ui_vertex_output::UiVertexOutput;
 
 struct PlotUniform {
-    // x = amostras, y = min, z = max, w = modo (0 linhas, 1 barras)
+    // x = samples, y = min, z = max, w = mode (0 lines, 1 bars)
     params: vec4<f32>,
     color: vec4<f32>,
     background: vec4<f32>,
@@ -30,7 +30,7 @@ fn fragment(in: UiVertexOutput) -> @location(0) vec4<f32> {
     if n < 1.0 {
         return out;
     }
-    // y para cima.
+    // y up.
     let y = 1.0 - in.uv.y;
     let px = 1.0 / max(in.size.y, 1.0);
     if plot.params.w > 0.5 {

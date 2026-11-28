@@ -1,7 +1,7 @@
-//! Barra Debug: modo de visualização (o ciclo do `F5`, com o overlay do `bevy_dev_tools`),
-//! detector de NaN, "primeiro NaN", seleção de pixel por **clique na cena** (ignora cliques
-//! sobre a UI; o cursor vira pixel físico do alvo da câmera) e o resumo dos relatórios de pixel
-//! e de NaN.
+//! Debug bar: view mode (the `F5` cycle, with the `bevy_dev_tools` overlay), NaN detector,
+//! "1st NaN", pixel selection by **clicking on the scene** (ignores clicks on the UI; the cursor
+//! becomes a physical pixel of the camera's target) and the summary of the pixel and NaN
+//! reports.
 
 use bevy::camera::RenderTarget;
 use bevy::feathers::tokens;
@@ -18,15 +18,15 @@ use crate::view::{CurrentView, ViewCommand};
 use crate::widgets::controls::button;
 use crate::widgets::style::{InspectorFonts, TextStyle, bg, column, row, text};
 
-/// O texto do modo atual.
+/// The current mode text.
 #[derive(Component)]
 pub struct ModeText;
 
-/// O texto do resumo de pixel/NaN.
+/// The pixel/NaN summary text.
 #[derive(Component)]
 pub struct ReportText;
 
-/// Spawna a barra como filha de `parent`.
+/// Spawns the bar as a child of `parent`.
 pub(crate) fn spawn(commands: &mut Commands, fonts: &InspectorFonts, parent: Entity) -> Entity {
     let bar = commands
         .spawn((
@@ -36,17 +36,17 @@ pub(crate) fn spawn(commands: &mut Commands, fonts: &InspectorFonts, parent: Ent
             },
             bg(tokens::PANE_HEADER_BG),
             ChildOf(parent),
-            Name::new("prism_inspector: barra Debug"),
+            Name::new("prism_inspector: Debug bar"),
         ))
         .id();
     let r = commands.spawn((row(6.0), ChildOf(bar))).id();
     commands.spawn((text(fonts, "Debug", TextStyle::Normal), ChildOf(r)));
     commands.spawn((
-        text(fonts, "modo lit", TextStyle::Mono),
+        text(fonts, "mode lit", TextStyle::Mono),
         ModeText,
         ChildOf(r),
     ));
-    button(commands, r, "Modo >", false).observe(
+    button(commands, r, "Mode >", false).observe(
         |_: On<Activate>, mut out: MessageWriter<ViewCommand>| {
             out.write(ViewCommand::Cycle);
         },
@@ -56,7 +56,7 @@ pub(crate) fn spawn(commands: &mut Commands, fonts: &InspectorFonts, parent: Ent
             out.write(InspectorCommand::NanDetector(!s.nan_detector));
         },
     );
-    button(commands, r, "1º NaN", false).observe(
+    button(commands, r, "1st NaN", false).observe(
         |_: On<Activate>, mut out: MessageWriter<InspectorCommand>| {
             out.write(InspectorCommand::SelectFirstNan);
         },
@@ -69,7 +69,7 @@ pub(crate) fn spawn(commands: &mut Commands, fonts: &InspectorFonts, parent: Ent
     commands.spawn((
         text(
             fonts,
-            "clique na cena: inspetor de pixel",
+            "click on the scene: pixel inspector",
             TextStyle::MonoDim,
         ),
         ReportText,
@@ -78,9 +78,9 @@ pub(crate) fn spawn(commands: &mut Commands, fonts: &InspectorFonts, parent: Ent
     bar
 }
 
-/// Pixel físico **no alvo** da câmera sob o cursor (posição lógica na janela). O alvo pode ser a
-/// janela ou a imagem offscreen mostrada em tela cheia (a escala sai do tamanho do alvo). `None`
-/// fora do viewport da câmera.
+/// Physical pixel **in the camera's target** under the cursor (logical position in the window).
+/// The target can be the window or the offscreen image shown fullscreen (the scale comes from the
+/// target size). `None` outside the camera's viewport.
 pub fn cursor_to_pixel(
     window_logical: Vec2,
     target_physical: UVec2,
@@ -99,7 +99,7 @@ pub fn cursor_to_pixel(
     (p.x >= vp.min.x && p.y >= vp.min.y && p.x < vp.max.x && p.y < vp.max.y).then_some(p)
 }
 
-/// Clique esquerdo na cena (não na UI) → `SelectPixel` na câmera 3D sob o cursor.
+/// Left click on the scene (not on the UI) → `SelectPixel` on the 3D camera under the cursor.
 fn click_to_select(
     mouse: Option<Res<ButtonInput<MouseButton>>>,
     windows: Query<&Window, With<PrimaryWindow>>,
@@ -116,7 +116,7 @@ fn click_to_select(
     let Some(cursor) = window.cursor_position() else {
         return;
     };
-    // Sobre a UI do inspector: não é um clique na cena.
+    // Over the inspector UI: not a click on the scene.
     if let Some(h) = hover
         && h.get(&PointerId::Mouse)
             .is_some_and(|m| m.keys().any(|e| nodes.contains(*e)))
@@ -146,7 +146,7 @@ pub(crate) fn update(
 ) {
     if let Ok(mut t) = mode.single_mut() {
         let s = format!(
-            "modo {}{}",
+            "mode {}{}",
             current.0.name(),
             if settings.nan_detector {
                 " · NaN on"
@@ -163,7 +163,7 @@ pub(crate) fn update(
             Some(p) => match p.visible_record() {
                 Some(r) => {
                     format!(
-                        "pixel {:?}: {} fragmento(s); visível {} (instância {}), base {:.3} {:.3} {:.3}, rough {:.3}{}",
+                        "pixel {:?}: {} fragment(s); visible {} (instance {}), base {:.3} {:.3} {:.3}, rough {:.3}{}",
                         p.pos,
                         p.fragments,
                         r.material_name.as_deref().unwrap_or("?"),
@@ -174,23 +174,23 @@ pub(crate) fn update(
                         r.surface.roughness,
                         match r.lit {
                             Some(l) => format!(", lit {:.3} {:.3} {:.3}", l.x, l.y, l.z),
-                            None => ", lit n/d".into(),
+                            None => ", lit n/a".into(),
                         }
                     ) + &match r.surface.bad_fields() {
                         b if b.is_empty() => String::new(),
-                        b => format!("\nNaN/Inf no Surface: {}", b.join(", ")),
+                        b => format!("\nNaN/Inf in Surface: {}", b.join(", ")),
                     }
                 }
-                None => format!("pixel {:?}: {} fragmento(s) Prism", p.pos, p.fragments),
+                None => format!("pixel {:?}: {} Prism fragment(s)", p.pos, p.fragments),
             },
-            None => "clique na cena: inspetor de pixel".into(),
+            None => "click on the scene: pixel inspector".into(),
         };
         if let Some(n) = inspector.nan() {
             s.push_str(&format!(
-                "\nNaN/Inf: {} fragmento(s){}",
+                "\nNaN/Inf: {} fragment(s){}",
                 n.count,
                 n.first
-                    .map(|f| format!(", primeiro em ({}, {})", f.x, f.y))
+                    .map(|f| format!(", first at ({}, {})", f.x, f.y))
                     .unwrap_or_default()
             ));
         }
@@ -210,7 +210,7 @@ mod tests {
 
     #[test]
     fn cursor_maps_to_target_pixels() {
-        // Janela 1280×720 lógicos, alvo (janela Retina ou imagem offscreen) 2560×1440.
+        // 1280×720 logical window, target (Retina window or offscreen image) 2560×1440.
         let t = UVec2::new(2560, 1440);
         let w = Vec2::new(1280.0, 720.0);
         assert_eq!(
@@ -221,7 +221,7 @@ mod tests {
             cursor_to_pixel(w, t, None, Vec2::new(1279.9, 719.9)),
             Some(UVec2::new(2559, 1439))
         );
-        // Tela dividida: a câmera da direita só aceita a metade dela.
+        // Split screen: the right camera only accepts its half.
         let right = URect::new(1280, 0, 2560, 1440);
         assert_eq!(
             cursor_to_pixel(w, t, Some(right), Vec2::new(100.0, 10.0)),

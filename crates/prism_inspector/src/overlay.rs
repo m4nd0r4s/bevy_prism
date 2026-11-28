@@ -1,9 +1,9 @@
-//! Overlay de erros no jogo (`docs/phase-4-design.md` §5.4, prism-sjr.15): com o inspector
-//! fechado, uma pilha de até [`MAX_TOASTS`] avisos no canto superior esquerdo (tokens do
-//! Feathers, sem foco de teclado), com dono ("material rock", "kernel cull_grass"),
-//! arquivo:linha, mensagem curta e contagem; cada aviso some [`TOAST_SECS`] s depois da última
-//! vez que o erro apareceu. Clique abre o painel Errors nesse erro. Lê o
-//! `ErrorLog` do `prism_inspector_core`, coletado mesmo com o inspector fechado.
+//! In-game error overlay (`docs/phase-4-design.md` §5.4, prism-sjr.15): with the inspector
+//! closed, a stack of up to [`MAX_TOASTS`] toasts in the top-left corner (Feathers tokens, no
+//! keyboard focus), with owner ("material rock", "kernel cull_grass"), file:line, short message
+//! and count; each toast disappears [`TOAST_SECS`] s after the last time the error appeared.
+//! Clicking opens the Errors panel on that error. Reads the `ErrorLog` from
+//! `prism_inspector_core`, collected even with the inspector closed.
 
 use std::collections::HashMap;
 
@@ -15,20 +15,20 @@ use prism_inspector_core::{ErrorEntry, ErrorLog};
 use crate::panels::{InspectorUi, InspectorUiCommand, Panel};
 use crate::widgets::style::{InspectorFonts, TextStyle, bg, border, column, text};
 
-/// Avisos visíveis ao mesmo tempo.
+/// Toasts visible at the same time.
 pub const MAX_TOASTS: usize = 5;
-/// Segundos que um aviso fica depois da última ocorrência.
+/// Seconds a toast stays after the last occurrence.
 pub const TOAST_SECS: f32 = 10.0;
 
-/// A raiz do overlay.
+/// The overlay root.
 #[derive(Component)]
 pub struct ErrorOverlay;
 
-/// Um aviso (o índice do erro no [`ErrorLog`]).
+/// A toast (the error's index in the [`ErrorLog`]).
 #[derive(Component, Clone, Copy, Debug)]
 pub struct ErrorToast(pub usize);
 
-/// Estado: quando cada erro (índice no log) apareceu pela última vez e o que está na tela.
+/// State: when each error (index in the log) last appeared and what is on screen.
 #[derive(Resource, Default)]
 pub struct OverlayState {
     seen: HashMap<usize, (u32, f32)>,
@@ -37,7 +37,7 @@ pub struct OverlayState {
 }
 
 impl OverlayState {
-    /// Os erros (índices no [`ErrorLog`]) na tela agora, do mais novo ao mais velho.
+    /// The errors (indices in the [`ErrorLog`]) on screen now, newest to oldest.
     pub fn shown(&self) -> Vec<usize> {
         self.shown.iter().map(|(i, _)| *i).collect()
     }
@@ -82,7 +82,7 @@ fn update_overlay(
         }
         state.seen.retain(|i, _| *i < log.entries().len());
     }
-    // Com o inspector aberto, o painel Errors mostra tudo: o overlay fica vazio.
+    // With the inspector open, the Errors panel shows everything: the overlay stays empty.
     let mut want: Vec<(usize, u32)> = if ui.open {
         Vec::new()
     } else {
@@ -123,7 +123,7 @@ fn update_overlay(
                 },
                 GlobalZIndex(2000),
                 ErrorOverlay,
-                Name::new("prism_inspector: overlay de erros"),
+                Name::new("prism_inspector: error overlay"),
             ))
             .id(),
     };
@@ -176,7 +176,7 @@ mod tests {
         let e = ErrorEntry {
             source: ErrorSource::Shader,
             owner: "material grass".into(),
-            message: "nome desconhecido `rugosidade`".into(),
+            message: "unknown name `unknown_roughness`".into(),
             detail: String::new(),
             file: Some("materials/grass.wesl".into()),
             line: Some(18),

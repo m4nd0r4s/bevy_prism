@@ -1,6 +1,6 @@
-//! `graph_view`: o DAG do `PrismGraph` somente leitura (base do editor da Fase 6, prism-c9z.7):
-//! camadas (de cima para baixo) pelo caminho mais longo desde as fontes, caixas = nós, linhas = arestas (nós finos
-//! girados com `UiTransform`); arrastar move, a roda aproxima.
+//! `graph_view`: the read-only `PrismGraph` DAG (basis of the Phase 6 editor, prism-c9z.7):
+//! layers (top to bottom) by the longest path from the sources, boxes = nodes, lines = edges (thin nodes
+//! rotated with `UiTransform`); dragging pans, the wheel zooms.
 
 use bevy::feathers::tokens;
 use bevy::input::mouse::MouseScrollUnit;
@@ -10,19 +10,19 @@ use prism_inspector_core::GraphSnapshot;
 
 use super::style::{InspectorFonts, TextStyle, bg, border, text};
 
-/// Largura de uma caixa (px).
+/// Box width (px).
 pub const BOX_W: f32 = 140.0;
-/// Altura de uma caixa (px).
+/// Box height (px).
 pub const BOX_H: f32 = 34.0;
 const GAP_X: f32 = 10.0;
 const GAP_Y: f32 = 36.0;
 
-/// O visualizador (o grafo a mostrar; trocar reconstrói as caixas).
+/// The viewer (the graph to show; swapping it rebuilds the boxes).
 #[derive(Component, Clone, Debug, Default)]
 pub struct GraphView {
-    /// O grafo.
+    /// The graph.
     pub graph: GraphSnapshot,
-    /// Deslocamento (pan), px.
+    /// Offset (pan), px.
     pub offset: Vec2,
     /// Zoom.
     pub zoom: f32,
@@ -30,26 +30,26 @@ pub struct GraphView {
     built: Option<(Vec<String>, Vec<(usize, usize)>)>,
 }
 
-/// Uma caixa (nó do grafo).
+/// A box (graph node).
 #[derive(Component, Clone, Copy, Debug)]
 pub struct GraphBox {
-    /// Índice em `GraphSnapshot::nodes`.
+    /// Index into `GraphSnapshot::nodes`.
     pub node: usize,
-    /// Camada (coluna).
+    /// Layer (column).
     pub layer: usize,
 }
 
-/// Uma linha (aresta).
+/// A line (edge).
 #[derive(Component, Clone, Copy, Debug)]
 pub struct GraphLine {
-    /// Origem.
+    /// Source.
     pub from: usize,
-    /// Destino.
+    /// Destination.
     pub to: usize,
 }
 
-/// Camada de cada nó: o maior número de arestas desde uma fonte (os nós sem arestas ficam na
-/// camada pela ordem de execução do estágio).
+/// Layer of each node: the largest number of edges from a source (nodes without edges go in the
+/// layer given by the stage's execution order).
 pub fn layers(g: &GraphSnapshot) -> Vec<usize> {
     let n = g.nodes.len();
     let mut layer = vec![0usize; n];
@@ -68,7 +68,7 @@ pub fn layers(g: &GraphSnapshot) -> Vec<usize> {
     layer
 }
 
-/// Posição (canto superior esquerdo, px) de cada nó.
+/// Position (top-left corner, px) of each node.
 pub fn positions(g: &GraphSnapshot) -> Vec<Vec2> {
     let l = layers(g);
     let mut count = vec![0usize; l.iter().copied().max().map_or(0, |m| m + 1)];
@@ -78,7 +78,7 @@ pub fn positions(g: &GraphSnapshot) -> Vec<Vec2> {
     for i in order {
         let k = count[l[i]];
         count[l[i]] += 1;
-        // Camadas de cima para baixo (o painel é estreito).
+        // Layers top to bottom (the panel is narrow).
         pos[i] = Vec2::new(
             10.0 + k as f32 * (BOX_W + GAP_X),
             10.0 + l[i] as f32 * (BOX_H + GAP_Y),
@@ -87,7 +87,7 @@ pub fn positions(g: &GraphSnapshot) -> Vec<Vec2> {
     pos
 }
 
-/// Spawna o visualizador (área `w`×`h`, recorta o que sai) como filho de `parent`.
+/// Spawns the viewer (`w`×`h` area, clips what goes outside) as a child of `parent`.
 pub fn spawn_graph_view(commands: &mut Commands, parent: Entity, w: Val, h: Val) -> Entity {
     let view = commands
         .spawn((
@@ -103,7 +103,7 @@ pub fn spawn_graph_view(commands: &mut Commands, parent: Entity, w: Val, h: Val)
             },
             bg(tokens::SUBPANE_BODY_BG),
             ChildOf(parent),
-            Name::new("prism_inspector: grafo"),
+            Name::new("prism_inspector: graph"),
         ))
         .observe(on_drag)
         .observe(on_scroll)
@@ -146,7 +146,7 @@ fn on_scroll(mut ev: On<PointerScroll>, mut views: Query<&mut GraphView>) {
     }
 }
 
-/// Reconstrói as caixas quando o grafo muda e aplica pan/zoom.
+/// Rebuilds the boxes when the graph changes and applies pan/zoom.
 pub(crate) fn sync_graph_views(
     mut commands: Commands,
     fonts: Res<InspectorFonts>,

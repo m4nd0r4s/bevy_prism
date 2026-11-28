@@ -1,8 +1,8 @@
-//! Painel Buffers: os `ShaderBuffer` de storage (nome, tipo do elemento, tamanho, quem usa) e, para
-//! o escolhido, a tabela **por campo** (pela declaração WGSL do `GpuType`), virtualizada (só as
-//! linhas visíveis são lidas da GPU, com `InspectorCommand::ReadBuffer`), a contagem de NaN/Inf
-//! nas linhas lidas e um gráfico de barras do primeiro campo `f32`. A leitura só existe com a
-//! aba Buffers visível: escondê-la (ou fechar o inspector) manda `StopReadBuffer` (prism-0cz.29).
+//! Buffers panel: the storage `ShaderBuffer`s (name, element type, size, users) and, for the
+//! selected one, the **per-field** table (from the `GpuType`'s WGSL declaration), virtualized (only
+//! the visible rows are read from the GPU, with `InspectorCommand::ReadBuffer`), the NaN/Inf count
+//! in the rows read and a bar chart of the first `f32` field. The read only exists while the
+//! Buffers tab is visible: hiding it (or closing the inspector) sends `StopReadBuffer` (prism-0cz.29).
 
 use bevy::prelude::*;
 use prism_bevy_compat::render::ShaderBuffer;
@@ -15,18 +15,18 @@ use crate::widgets::style::{InspectorFonts, TextStyle, text};
 use crate::widgets::virtual_table::{TableScrolled, spawn_virtual_table};
 use crate::widgets::{VirtualTable, VirtualTableData};
 
-/// Linhas visíveis da tabela de um buffer.
+/// Visible rows of a buffer table.
 pub const BUFFER_ROWS: usize = 16;
 
-/// A tabela do buffer escolhido.
+/// The table of the selected buffer.
 #[derive(Component)]
 pub struct BufferTable(pub AssetId<ShaderBuffer>);
 
-/// O texto de NaN/estado da leitura.
+/// The NaN/read-state text.
 #[derive(Component)]
 pub struct BufferInfoText;
 
-/// O gráfico do primeiro campo `f32`.
+/// The chart of the first `f32` field.
 #[derive(Component)]
 pub struct BufferPlot;
 
@@ -97,7 +97,7 @@ pub(crate) fn update(
         ui.buffer_read = Some(b.id);
         return;
     }
-    // Células da janela lida.
+    // Cells of the window that was read.
     let Some((table, _)) = buffer_tables.iter().find(|(_, t)| t.0 == b.id) else {
         return;
     };
@@ -141,7 +141,7 @@ pub(crate) fn update(
     }
     if let Ok(mut t) = info.single_mut() {
         let s = format!(
-            "linhas {}..{} de {} · frame {} · NaN/Inf nas linhas lidas: {}",
+            "rows {}..{} of {} · frame {} · NaN/Inf in the rows read: {}",
             view.rows.start, view.rows.end, b.len, view.frame, view.nan_count
         );
         if t.0 != s {
@@ -150,8 +150,8 @@ pub(crate) fn update(
     }
 }
 
-/// Aba Buffers escondida ou inspector fechado: para a leitura (o detalhe é remontado, com um
-/// `ReadBuffer` novo, quando a aba volta).
+/// Buffers tab hidden or inspector closed: stops the read (the detail is rebuilt, with a new
+/// `ReadBuffer`, when the tab comes back).
 pub(crate) fn stop_when_hidden(
     mut ui: ResMut<InspectorUi>,
     mut out: MessageWriter<InspectorCommand>,
@@ -173,9 +173,9 @@ fn build_detail(commands: &mut Commands, fonts: &InspectorFonts, parent: Entity,
         commands,
         fonts,
         parent,
-        "elemento",
+        "element",
         b.element.as_ref().map_or_else(
-            || "desconhecido (buffer fora do GpuAssets)".into(),
+            || "unknown (buffer outside GpuAssets)".into(),
             |e| format!("{} ({} B)", e.wgsl, e.size),
         ),
     );
@@ -183,12 +183,12 @@ fn build_detail(commands: &mut Commands, fonts: &InspectorFonts, parent: Entity,
         commands,
         fonts,
         parent,
-        "tamanho",
+        "size",
         format!(
-            "{} · {} elementos{}",
+            "{} · {} elements{}",
             human(b.size),
             b.len,
-            if b.cpu_copy { " · cópia na CPU" } else { "" }
+            if b.cpu_copy { " · CPU copy" } else { "" }
         ),
     );
     commands.spawn((

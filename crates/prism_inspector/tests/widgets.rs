@@ -1,6 +1,6 @@
-//! Widgets próprios do inspector (prism-sjr.21, `docs/phase-4-design.md` §5.2): cada um spawnado
-//! headless, conferido por query; o `plot` e o `texture_view` também renderizados (UI numa
-//! imagem) para provar que os shaders compilam e desenham.
+//! The inspector's custom widgets (prism-sjr.21, `docs/phase-4-design.md` §5.2): each one spawned
+//! headless, checked by query; `plot` and `texture_view` are also rendered (UI into an
+//! image) to prove that the shaders compile and draw.
 //!
 //!   cargo test -p prism_inspector --test widgets
 
@@ -18,7 +18,7 @@ use prism_test::GpuTestContext;
 
 fn ctx(name: &str) -> Option<GpuTestContext> {
     let Some(mut gpu) = GpuTestContext::new() else {
-        println!("SKIP {name}: sem adapter de GPU");
+        println!("SKIP {name}: no GPU adapter");
         return None;
     };
     gpu.app()
@@ -130,12 +130,12 @@ fn widget_virtual_table_million_rows() {
     gpu.app().init_resource::<Seen>();
     let r = root(&mut gpu);
     let table = with_commands(&mut gpu, |c, f| {
-        spawn_virtual_table(c, f, r, &["#", "valor"], &[80.0], 1_000_000, 20)
+        spawn_virtual_table(c, f, r, &["#", "value"], &[80.0], 1_000_000, 20)
     });
     gpu.world_mut()
         .entity_mut(table)
         .observe(|ev: On<RowActivated>, mut seen: ResMut<Seen>| {
-            seen.0.push(format!("linha {}", ev.row))
+            seen.0.push(format!("row {}", ev.row))
         });
     gpu.update_n(2);
     let (rows, cells) = {
@@ -144,12 +144,12 @@ fn widget_virtual_table_million_rows() {
         let cells = w.query::<&TableCell>().iter(w).count();
         (rows, cells)
     };
-    // Só as linhas visíveis existem.
+    // Only the visible rows exist.
     assert_eq!((rows, cells), (20, 40));
     virtual_table::scroll_to(gpu.world_mut(), table, 500_000);
     let t = gpu.world().get::<VirtualTable>(table).unwrap().clone();
     assert_eq!(t.window(), 500_000..500_020);
-    // O dono preenche a janela.
+    // The owner fills the window.
     let cells: Vec<Vec<String>> = t
         .window()
         .map(|i| vec![i.to_string(), format!("{}", i * 2)])
@@ -176,13 +176,13 @@ fn widget_virtual_table_million_rows() {
     };
     assert_eq!(get(0, 0), "500000");
     assert_eq!(get(19, 1), "1000038");
-    // Fim da tabela: corta em max_first.
+    // End of the table: clamps at max_first.
     virtual_table::scroll_to(gpu.world_mut(), table, 5_000_000);
     assert_eq!(
         gpu.world().get::<VirtualTable>(table).unwrap().first,
         999_980
     );
-    // Clique numa linha: índice absoluto.
+    // Click on a row: absolute index.
     let row3 = {
         let w = gpu.world_mut();
         let mut q = w.query::<(Entity, &TableRow)>();
@@ -190,7 +190,7 @@ fn widget_virtual_table_million_rows() {
     };
     gpu.world_mut().trigger(Activate { entity: row3 });
     gpu.update();
-    assert_eq!(gpu.world().resource::<Seen>().0, ["linha 999983"]);
+    assert_eq!(gpu.world().resource::<Seen>().0, ["row 999983"]);
 }
 
 #[test]
@@ -337,14 +337,14 @@ fn widget_plot_and_texture_view_render() {
         spawn_texture_view(c, r, TextureView::new(red), 128.0, 128.0);
     });
     let img = gpu.capture_target(&target);
-    // Barra cheia (verde) à esquerda; textura vermelha à direita.
+    // Full bar (green) on the left; red texture on the right.
     let p = img.pixel(5, 64);
     assert!(p[1] > 200 && p[0] < 40, "plot: {p:?}");
     let t = img.pixel(192, 64);
     assert!(t[0] > 200 && t[1] < 40, "texture_view: {t:?}");
 }
 
-/// sRGB (byte) de um valor linear, como o alvo `Rgba8UnormSrgb` grava.
+/// sRGB (byte) of a linear value, as the `Rgba8UnormSrgb` target stores it.
 fn to_srgb8(l: f32) -> f32 {
     let l = l.clamp(0.0, 1.0);
     let s = if l <= 0.003_130_8 {
@@ -355,10 +355,10 @@ fn to_srgb8(l: f32) -> f32 {
     s * 255.0
 }
 
-/// O visualizador mostra a cor da textura, com o xadrez só onde alfa < 1, e com o canal A
-/// desmarcado ignora o alfa (RGB opaco). Textura 2×2 (amostragem `nearest`): vermelho opaco,
-/// verde opaco, branco com alfa 0 (como um atlas de fonte fora dos glifos) e azul com alfa 128.
-/// Cada pixel dos dois visualizadores é conferido contra a conta do shader, com tolerância.
+/// The viewer shows the texture color, with the checkerboard only where alpha < 1, and with the A
+/// channel unchecked it ignores alpha (opaque RGB). 2×2 texture (`nearest` sampling): opaque red,
+/// opaque green, white with alpha 0 (like a font atlas outside the glyphs) and blue with alpha 128.
+/// Each pixel of both viewers is checked against the shader's math, with a tolerance.
 #[test]
 fn widget_texture_view_color_alpha_and_checker() {
     let Some(mut gpu) = ctx("widget_texture_view_color_alpha_and_checker") else {
@@ -373,7 +373,7 @@ fn widget_texture_view_color_alpha_and_checker() {
             TextureFormat::Rgba8UnormSrgb,
             None,
         ));
-    // Linhas de cima para baixo: [vermelho, verde], [branco a=0, azul a=128].
+    // Rows top to bottom: [red, green], [white a=0, blue a=128].
     let texels: [[u8; 4]; 4] = [
         [255, 0, 0, 255],
         [0, 255, 0, 255],
@@ -417,7 +417,7 @@ fn widget_texture_view_color_alpha_and_checker() {
     });
     let img = gpu.capture_target(&target);
 
-    // A conta do shader (`texture_view.wesl`), em linear: xadrez 0,18/0,28 em casas de 16 px.
+    // The shader's math (`texture_view.wesl`), in linear: checkerboard 0.18/0.28 in 16 px squares.
     let srgb_to_linear = |b: u8| {
         let s = b as f32 / 255.0;
         if s <= 0.04045 {
@@ -442,7 +442,7 @@ fn widget_texture_view_color_alpha_and_checker() {
     for (ox, use_alpha) in [(0u32, true), (128u32, false)] {
         for y in 0..128u32 {
             for x in 0..128u32 {
-                // Fora das bordas entre texels.
+                // Away from the edges between texels.
                 if (60..68).contains(&x) || (60..68).contains(&y) {
                     continue;
                 }
@@ -453,11 +453,11 @@ fn widget_texture_view_color_alpha_and_checker() {
                     worst = worst.max(d);
                     assert!(
                         d <= 3.0,
-                        "pixel ({}, {y}) com alfa={use_alpha}: {p:?}, esperado {e:?}",
+                        "pixel ({}, {y}) with alpha={use_alpha}: {p:?}, expected {e:?}",
                         ox + x
                     );
                 }
-                // Onde o alfa é 0 (só com A ligado) o pixel é o xadrez: as duas casas aparecem.
+                // Where alpha is 0 (only with A on) the pixel is the checkerboard: both squares show up.
                 if use_alpha && x < 60 && y >= 68 {
                     checker_px[usize::from(p[0] > 130)] += 1;
                 }
@@ -466,7 +466,9 @@ fn widget_texture_view_color_alpha_and_checker() {
     }
     assert!(
         checker_px[0] > 500 && checker_px[1] > 500,
-        "xadrez sob alfa 0: {checker_px:?}"
+        "checkerboard under alpha 0: {checker_px:?}"
     );
-    println!("texture_view: maior desvio {worst:.1} (0..255), casas do xadrez {checker_px:?}");
+    println!(
+        "texture_view: largest deviation {worst:.1} (0..255), checkerboard squares {checker_px:?}"
+    );
 }

@@ -1,5 +1,5 @@
-//! Atalhos para spawnar os controles do Feathers (cenas `bsn!`) como filhos de uma entidade, a
-//! partir de `Commands` comuns (os painéis montam a árvore em Rust e só os controles em `bsn!`).
+//! Shortcuts to spawn Feathers controls (`bsn!` scenes) as children of an entity, from
+//! plain `Commands` (the panels build the tree in Rust and only the controls in `bsn!`).
 
 use bevy::feathers::controls::{
     ButtonVariant, FeathersButton, FeathersCheckbox, FeathersNumberInput, FeathersSlider,
@@ -10,7 +10,7 @@ use bevy::prelude::*;
 use bevy::ui::Checked;
 use bevy::ui_widgets::{SliderPrecision, SliderValue};
 
-/// Um `FeathersButton` com o texto `label`, filho de `parent`.
+/// A `FeathersButton` with the text `label`, child of `parent`.
 pub fn button<'a>(
     commands: &'a mut Commands,
     parent: Entity,
@@ -33,7 +33,7 @@ pub fn button<'a>(
     e
 }
 
-/// Um `FeathersCheckbox` com `label`, marcado ou não, filho de `parent`.
+/// A `FeathersCheckbox` with `label`, checked or not, child of `parent`.
 pub fn checkbox<'a>(
     commands: &'a mut Commands,
     parent: Entity,
@@ -53,7 +53,7 @@ pub fn checkbox<'a>(
     e
 }
 
-/// Um `FeathersSlider` em `[min, max]` com `value`, filho de `parent`.
+/// A `FeathersSlider` in `[min, max]` with `value`, child of `parent`.
 pub fn slider<'a>(
     commands: &'a mut Commands,
     parent: Entity,
@@ -69,7 +69,7 @@ pub fn slider<'a>(
     e
 }
 
-/// Um `FeathersNumberInput` com `value`, filho de `parent`.
+/// A `FeathersNumberInput` with `value`, child of `parent`.
 pub fn number<'a>(commands: &'a mut Commands, parent: Entity, value: f32) -> EntityCommands<'a> {
     let mut e = commands.spawn_scene(bsn! {
         @FeathersNumberInput

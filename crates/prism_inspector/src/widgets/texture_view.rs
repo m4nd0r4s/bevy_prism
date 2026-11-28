@@ -1,5 +1,5 @@
-//! `texture_view`: mostra uma textura 2D num `UiMaterial` com canais, mip (`textureSampleLevel`)
-//! e exposição; o valor sob o cursor vem do `InspectorCommand::ReadTexel` (do core).
+//! `texture_view`: shows a 2D texture in a `UiMaterial` with channels, mip (`textureSampleLevel`)
+//! and exposure; the value under the cursor comes from `InspectorCommand::ReadTexel` (in core).
 
 use bevy::prelude::*;
 use bevy::shader::ShaderRef;
@@ -12,7 +12,7 @@ struct ViewParams {
     settings: Vec4,
 }
 
-/// O material do visualizador.
+/// The viewer material.
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
 pub struct TextureViewMaterial {
     #[uniform(0)]
@@ -28,23 +28,23 @@ impl UiMaterial for TextureViewMaterial {
     }
 }
 
-/// O visualizador (componente do nó). Mude os campos e o material acompanha.
+/// The viewer (node component). Change the fields and the material follows.
 #[derive(Component, Clone, Debug)]
 pub struct TextureView {
-    /// A imagem (2D).
+    /// The image (2D).
     pub image: Handle<Image>,
-    /// Canais (r, g, b, a).
+    /// Channels (r, g, b, a).
     pub channels: [bool; 4],
     /// Mip.
     pub mip: u32,
-    /// Exposição em EV (0 = como está).
+    /// Exposure in EV (0 = as is).
     pub exposure: f32,
-    /// Mostra o alfa em cinza.
+    /// Shows alpha in gray.
     pub alpha_only: bool,
 }
 
 impl TextureView {
-    /// Visualizador de `image` com todos os canais, mip 0, exposição 0.
+    /// Viewer of `image` with all channels, mip 0, exposure 0.
     pub fn new(image: Handle<Image>) -> Self {
         Self {
             image,
@@ -69,7 +69,7 @@ impl TextureView {
     }
 }
 
-/// Spawna um visualizador `w`×`h` px como filho de `parent`.
+/// Spawns a `w`×`h` px viewer as a child of `parent`.
 pub fn spawn_texture_view(
     commands: &mut Commands,
     parent: Entity,
@@ -90,7 +90,7 @@ pub fn spawn_texture_view(
         .id()
 }
 
-/// Pixel da textura sob uma posição relativa ao nó (`rel` em 0..1).
+/// Texture pixel under a position relative to the node (`rel` in 0..1).
 pub fn texel_at(image: &Image, rel: Vec2, mip: u32) -> UVec2 {
     let w = (image.width() >> mip).max(1);
     let h = (image.height() >> mip).max(1);
@@ -100,7 +100,7 @@ pub fn texel_at(image: &Image, rel: Vec2, mip: u32) -> UVec2 {
     )
 }
 
-/// Cria/atualiza o material de cada [`TextureView`] mudado.
+/// Creates/updates the material of each changed [`TextureView`].
 pub(crate) fn sync_texture_views(
     mut commands: Commands,
     views: Query<

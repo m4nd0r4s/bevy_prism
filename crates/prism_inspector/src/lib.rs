@@ -1,7 +1,7 @@
-//! UI do inspector em Feathers (`docs/phase-4-design.md` §5.2–5.4): widgets próprios
-//! ([`widgets`], prism-sjr.21), painéis ([`panels`], prism-sjr.14), o ciclo de modos de
-//! visualização com o overlay do `bevy_dev_tools` ([`view`], prism-sjr.31) e o overlay de erros
-//! ([`overlay`], prism-sjr.15). O modelo e os comandos são do `prism_inspector_core` (sem UI).
+//! The inspector UI in Feathers (`docs/phase-4-design.md` §5.2–5.4): custom widgets
+//! ([`widgets`], prism-sjr.21), panels ([`panels`], prism-sjr.14), the view-mode cycle with the
+//! `bevy_dev_tools` overlay ([`view`], prism-sjr.31) and the error overlay
+//! ([`overlay`], prism-sjr.15). The model and the commands live in `prism_inspector_core` (no UI).
 //!
 //! ```no_run
 //! use bevy::prelude::*;
@@ -10,11 +10,11 @@
 //! App::new()
 //!     .add_plugins((DefaultPlugins, InspectorPlugin))
 //!     .run();
-//! // F12 abre/fecha o inspector; F5 cicla os modos; F6/F7: NaN.
+//! // F12 opens/closes the inspector; F5 cycles the modes; F6/F7: NaN.
 //! ```
 
 #![warn(missing_docs)]
-// Queries do Bevy com filtros e `Option` são a regra numa crate de UI.
+// Bevy queries with filters and `Option` are the norm in a UI crate.
 #![allow(clippy::type_complexity)]
 
 pub mod overlay;
@@ -32,14 +32,14 @@ pub use panels::{InspectorUi, InspectorUiCommand, Panel};
 pub use view::{CurrentView, ViewCommand, ViewSelection};
 pub use widgets::InspectorWidgetsPlugin;
 
-/// O inspector completo: Feathers (se faltar), o modelo ([`InspectorCorePlugin`]), os widgets,
-/// os painéis, o ciclo de modos e o overlay de erros.
+/// The complete inspector: Feathers (if missing), the model ([`InspectorCorePlugin`]), the widgets,
+/// the panels, the mode cycle and the error overlay.
 pub struct InspectorPlugin;
 
 impl Plugin for InspectorPlugin {
     fn build(&self, app: &mut App) {
-        // O tema antes do Feathers: o `FeathersCorePlugin` faz `init_resource::<UiTheme>()` com um
-        // tema vazio (tudo magenta) se não houver um.
+        // The theme before Feathers: `FeathersCorePlugin` does `init_resource::<UiTheme>()` with an
+        // empty theme (all magenta) if there is none.
         if !app.world().contains_resource::<UiTheme>() {
             app.insert_resource(UiTheme(create_dark_theme()));
         }

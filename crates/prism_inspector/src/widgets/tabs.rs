@@ -1,5 +1,5 @@
-//! `tabs`: barra de abas com os tokens do tema (o `bevy_ui_widgets::tabs` do Bevy 0.20 não tem
-//! estilo, B13). Clique (`Activate`) numa aba seleciona-a e dispara [`TabChanged`] na barra.
+//! `tabs`: a tab bar with the theme tokens (Bevy 0.20's `bevy_ui_widgets::tabs` has no
+//! styling, B13). A click (`Activate`) on a tab selects it and triggers [`TabChanged`] on the bar.
 
 use bevy::feathers::tokens;
 use bevy::prelude::*;
@@ -7,32 +7,32 @@ use bevy::ui_widgets::{Activate, Button};
 
 use super::style::{InspectorFonts, TextStyle, bg, row, text};
 
-/// A barra de abas.
+/// The tab bar.
 #[derive(Component, Clone, Debug, Default)]
 pub struct TabBar {
-    /// A aba selecionada.
+    /// The selected tab.
     pub selected: usize,
 }
 
-/// Uma aba (filha da [`TabBar`]).
+/// A tab (child of the [`TabBar`]).
 #[derive(Component, Clone, Copy, Debug)]
 pub struct Tab {
-    /// A barra.
+    /// The bar.
     pub bar: Entity,
-    /// Índice na barra.
+    /// Index in the bar.
     pub index: usize,
 }
 
-/// Disparado na [`TabBar`] quando a aba selecionada muda.
+/// Triggered on the [`TabBar`] when the selected tab changes.
 #[derive(EntityEvent, Clone, Copy, Debug)]
 pub struct TabChanged {
-    /// A barra.
+    /// The bar.
     pub entity: Entity,
-    /// A aba nova.
+    /// The new tab.
     pub index: usize,
 }
 
-/// Spawna uma barra com `labels` como filha de `parent`; devolve a barra.
+/// Spawns a bar with `labels` as a child of `parent`; returns the bar.
 pub fn spawn_tabs(
     commands: &mut Commands,
     fonts: &InspectorFonts,
@@ -49,7 +49,7 @@ pub fn spawn_tabs(
             },
             bg(tokens::PANE_HEADER_BG),
             ChildOf(parent),
-            Name::new("prism_inspector: abas"),
+            Name::new("prism_inspector: tabs"),
         ))
         .id();
     for (index, label) in labels.iter().enumerate() {
@@ -118,7 +118,7 @@ fn select_tab(
     commands.trigger(TabChanged { entity: bar, index });
 }
 
-/// Atualiza o estilo das abas quando a seleção muda.
+/// Updates the tab style when the selection changes.
 pub(crate) fn style_tabs(
     bars: Query<(Entity, &TabBar), Changed<TabBar>>,
     tabs: Query<(Entity, &Tab)>,
@@ -132,7 +132,7 @@ pub(crate) fn style_tabs(
     }
 }
 
-/// Seleciona a aba `index` de `bar` (o mesmo que clicar nela; para roteiros e atalhos).
+/// Selects tab `index` of `bar` (the same as clicking it; for scripts and shortcuts).
 pub fn select(world: &mut World, bar: Entity, index: usize) {
     let Some(mut b) = world.get_mut::<TabBar>(bar) else {
         return;

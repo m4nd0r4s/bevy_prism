@@ -1,21 +1,21 @@
-//! `plot`: gráfico de linhas ou de barras (timings, histogramas) num `UiMaterial` com as
-//! amostras num uniform (até [`PLOT_SAMPLES`]).
+//! `plot`: a line or bar chart (timings, histograms) in a `UiMaterial` with the
+//! samples in a uniform (up to [`PLOT_SAMPLES`]).
 
 use bevy::prelude::*;
 use bevy::shader::ShaderRef;
 use bevy::ui_render::prelude::{MaterialNode, UiMaterial};
 use prism_bevy_compat::material::{AsBindGroup, ShaderType};
 
-/// Amostras máximas de um gráfico.
+/// Maximum samples in a chart.
 pub const PLOT_SAMPLES: usize = 128;
 
-/// Linhas ou barras.
+/// Lines or bars.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PlotMode {
-    /// Linha com área preenchida.
+    /// Line with a filled area.
     #[default]
     Lines,
-    /// Barras (histograma).
+    /// Bars (histogram).
     Bars,
 }
 
@@ -27,7 +27,7 @@ struct PlotUniform {
     samples: [Vec4; PLOT_SAMPLES / 4],
 }
 
-/// O material do gráfico.
+/// The chart material.
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
 pub struct PlotMaterial {
     #[uniform(0)]
@@ -40,16 +40,16 @@ impl UiMaterial for PlotMaterial {
     }
 }
 
-/// Um gráfico (componente do nó). Mude `samples`/`range`/`mode` e o material acompanha.
+/// A chart (node component). Change `samples`/`range`/`mode` and the material follows.
 #[derive(Component, Clone, Debug)]
 pub struct Plot {
-    /// Amostras (as últimas [`PLOT_SAMPLES`] são desenhadas).
+    /// Samples (the last [`PLOT_SAMPLES`] are drawn).
     pub samples: Vec<f32>,
-    /// Faixa vertical; `None` = de 0 ao máximo das amostras.
+    /// Vertical range; `None` = from 0 to the maximum of the samples.
     pub range: Option<(f32, f32)>,
-    /// Linhas ou barras.
+    /// Lines or bars.
     pub mode: PlotMode,
-    /// Cor.
+    /// Color.
     pub color: LinearRgba,
 }
 
@@ -65,7 +65,7 @@ impl Default for Plot {
 }
 
 impl Plot {
-    /// A faixa efetiva (min, max).
+    /// The effective range (min, max).
     pub fn effective_range(&self) -> (f32, f32) {
         self.range.unwrap_or_else(|| {
             let max = self.samples.iter().copied().fold(0.0f32, f32::max);
@@ -98,7 +98,7 @@ impl Plot {
     }
 }
 
-/// Spawna um gráfico `w`×`h` px como filho de `parent`.
+/// Spawns a `w`×`h` px chart as a child of `parent`.
 pub fn spawn_plot(commands: &mut Commands, parent: Entity, plot: Plot, w: f32, h: f32) -> Entity {
     commands
         .spawn((
@@ -113,7 +113,7 @@ pub fn spawn_plot(commands: &mut Commands, parent: Entity, plot: Plot, w: f32, h
         .id()
 }
 
-/// Cria/atualiza o material de cada [`Plot`] mudado.
+/// Creates/updates the material of each changed [`Plot`].
 pub(crate) fn sync_plots(
     mut commands: Commands,
     plots: Query<(Entity, &Plot, Option<&MaterialNode<PlotMaterial>>), Changed<Plot>>,

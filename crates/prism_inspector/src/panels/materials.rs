@@ -1,8 +1,8 @@
-//! Painel Materials: lista (tipados e dinâmicos, com caminho e `*` = não salvo) e, para o
-//! escolhido, os params com o widget pelo tipo (`f32` com faixa → slider; cor → 4 sliders
-//! R/G/B/A; `vecN` → `vec_input`; `bool` → checkbox), a origem de cada valor (arquivo, herdado,
-//! padrão, código) com "herdar" para voltar ao herdado, as texturas, os pipelines e o **Save** (o
-//! save-back do `.mat.ron`; num material de código, "salvar como" um `.mat.ron` novo).
+//! Materials panel: the list (typed and dynamic, with path and `*` = unsaved) and, for the
+//! selected one, the params with a widget by type (`f32` with a range → slider; color → 4 R/G/B/A
+//! sliders; `vecN` → `vec_input`; `bool` → checkbox), the source of each value (file, inherited,
+//! default, code) with "inherit" to go back to the inherited value, the textures, the pipelines and
+//! **Save** (the `.mat.ron` save-back; for a material created in code, "Save as" a new `.mat.ron`).
 
 use bevy::asset::UntypedAssetId;
 use bevy::prelude::*;
@@ -19,45 +19,45 @@ use crate::widgets::style::{InspectorFonts, TextStyle, column, row, text};
 use crate::widgets::vec_input::{VecChange, spawn_vec_input};
 use crate::widgets::{VirtualTable, VirtualTableData};
 
-/// Um controle de um campo do material escolhido.
+/// A control for a field of the selected material.
 #[derive(Component, Clone, Debug)]
 pub struct ParamWidget {
-    /// O material.
+    /// The material.
     pub material: UntypedAssetId,
-    /// O campo.
+    /// The field.
     pub name: String,
-    /// Que parte do valor o controle edita.
+    /// Which part of the value the control edits.
     pub part: Part,
 }
 
-/// Que parte do valor um controle edita.
+/// Which part of the value a control edits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {
-    /// O valor inteiro (`f32`, `bool`, `vecN`).
+    /// The whole value (`f32`, `bool`, `vecN`).
     Whole,
-    /// Um canal de uma cor (0 = R).
+    /// One channel of a color (0 = R).
     Channel(usize),
 }
 
-/// O botão Save (ou "salvar como") do material escolhido.
+/// The Save (or "Save as") button of the selected material.
 #[derive(Component, Clone, Debug)]
 pub struct SaveButton {
-    /// O material.
+    /// The material.
     pub material: UntypedAssetId,
-    /// `Some(caminho)` = "salvar como".
+    /// `Some(path)` = "Save as".
     pub save_as: Option<String>,
 }
 
-/// O texto do resultado do último comando (save, erro).
+/// The text with the result of the last command (save, error).
 #[derive(Component)]
 pub struct OutcomeText;
 
 fn source_tag(s: &ValueSource) -> String {
     match s {
-        ValueSource::File => "arquivo".into(),
-        ValueSource::Inherited(p) => format!("herdado de {p}"),
-        ValueSource::Default => "padrão".into(),
-        ValueSource::Code => "código".into(),
+        ValueSource::File => "file".into(),
+        ValueSource::Inherited(p) => format!("inherited from {p}"),
+        ValueSource::Default => "default".into(),
+        ValueSource::Code => "code".into(),
     }
 }
 
@@ -65,7 +65,7 @@ fn file_of(m: &MaterialEntry) -> String {
     let star = if m.unsaved { "* " } else { "" };
     match &m.path {
         Some(p) => format!("{star}{p}"),
-        None => format!("{star}(código)"),
+        None => format!("{star}(code)"),
     }
 }
 
@@ -125,7 +125,7 @@ pub(crate) fn update(
         *built = Some(key);
         return;
     }
-    // Valores do modelo → controles (sem brigar com um arraste em curso).
+    // Model values → controls (without fighting a drag in progress).
     for (e, w, slider, pressed) in &widgets {
         if w.material != m.id || pressed {
             continue;
@@ -145,7 +145,7 @@ pub(crate) fn update(
     if let Some(o) = state.last_outcome()
         && let Ok(mut t) = outcome.single_mut()
     {
-        let s = format!("{} {}", if o.ok { "ok:" } else { "erro:" }, o.message);
+        let s = format!("{} {}", if o.ok { "ok:" } else { "error:" }, o.message);
         if t.0 != s {
             t.0 = s;
         }
@@ -164,14 +164,14 @@ fn build_detail(
         ChildOf(head),
     ));
     commands.spawn((text(fonts, file_of(m), TextStyle::MonoDim), ChildOf(head)));
-    kv(commands, fonts, parent, "tipo", m.type_name);
+    kv(commands, fonts, parent, "type", m.type_name);
     kv(commands, fonts, parent, "shader", m.shader.clone());
     if let Some(model) = m.model {
-        kv(commands, fonts, parent, "modelo", model.name());
+        kv(commands, fonts, parent, "model", model.name());
     }
-    // Save / salvar como (o `StandardMaterial` não tem `.mat.ron`).
-    // Quebra de linha: com o resultado do último save ao lado, o botão "Salvar como <caminho>"
-    // encolhia e o texto dele vazava por cima das linhas vizinhas.
+    // Save / Save as (`StandardMaterial` has no `.mat.ron`).
+    // Line wrap: with the result of the last save next to it, the "Save as <path>" button
+    // shrank and its text spilled over the neighboring rows.
     let actions = commands
         .spawn((
             Node {
@@ -184,11 +184,7 @@ fn build_detail(
         .id();
     if m.type_name == "StandardMaterial" {
         commands.spawn((
-            text(
-                fonts,
-                "material do Bevy: editável, sem save",
-                TextStyle::Dim,
-            ),
+            text(fonts, "Bevy material: editable, no save", TextStyle::Dim),
             ChildOf(actions),
         ));
         commands.spawn((
@@ -203,7 +199,7 @@ fn build_detail(
             .is_none()
             .then(|| format!("materials/{}_inspector.mat.ron", m.name));
         let label = match &save_as {
-            Some(p) => format!("Salvar como {p}"),
+            Some(p) => format!("Save as {p}"),
             None => "Save".into(),
         };
         button(commands, actions, &label, true)
@@ -223,13 +219,13 @@ fn build_detail(
         field(commands, fonts, parent, m.id, p);
     }
     if !m.textures.is_empty() {
-        section(commands, fonts, parent, "texturas");
+        section(commands, fonts, parent, "textures");
         for p in &m.textures {
             field(commands, fonts, parent, m.id, p);
         }
     }
     if !m.variants.is_empty() {
-        section(commands, fonts, parent, "variantes");
+        section(commands, fonts, parent, "variants");
         for p in &m.variants {
             field(commands, fonts, parent, m.id, p);
         }
@@ -239,7 +235,7 @@ fn build_detail(
         commands.spawn((
             text(
                 fonts,
-                "(nenhum: o material ainda não foi desenhado)",
+                "(none: the material has not been drawn yet)",
                 TextStyle::Dim,
             ),
             ChildOf(parent),
@@ -248,8 +244,8 @@ fn build_detail(
     for p in &m.pipelines {
         let st = match &p.state {
             PipelineStatus::Ok => "ok".to_string(),
-            PipelineStatus::Pending => "compilando".to_string(),
-            PipelineStatus::Err(e) => format!("erro: {}", e.lines().next().unwrap_or_default()),
+            PipelineStatus::Pending => "compiling".to_string(),
+            PipelineStatus::Err(e) => format!("error: {}", e.lines().next().unwrap_or_default()),
         };
         kv(commands, fonts, parent, &p.label, st);
     }
@@ -358,7 +354,7 @@ fn field(
                     .path()
                     .map(ToString::to_string)
                     .unwrap_or_else(|| format!("{:?}", h.id())),
-                None => "(sem textura)".into(),
+                None => "(no texture)".into(),
             };
             commands.spawn((text(fonts, s, TextStyle::Mono), ChildOf(value)));
         }
@@ -371,7 +367,7 @@ fn field(
     }
     if matches!(p.source, ValueSource::File | ValueSource::Code) && !p.name.is_empty() {
         let name = p.name.clone();
-        button(commands, line, "herdar", false).observe(
+        button(commands, line, "inherit", false).observe(
             move |_: On<Activate>, mut out: MessageWriter<InspectorCommand>| {
                 out.write(InspectorCommand::ResetParam {
                     material,

@@ -1,5 +1,5 @@
-//! Painel Compute: jobs (estado, estágio, tempo médio de GPU) e, para o escolhido, o gráfico dos
-//! tempos, pausa/continua, um frame de cada vez e o inspetor de thread (`SelectThread`).
+//! Compute panel: jobs (state, stage, mean GPU time) and, for the selected one, the timings
+//! chart, pause/resume, one frame at a time and the thread inspector (`SelectThread`).
 
 use bevy::prelude::*;
 use bevy::ui_widgets::{Activate, ValueChange};
@@ -12,33 +12,33 @@ use crate::widgets::plot::{Plot, PlotMode, spawn_plot};
 use crate::widgets::style::{InspectorFonts, TextStyle, row, text};
 use crate::widgets::{VirtualTable, VirtualTableData};
 
-/// O gráfico de tempos do job escolhido.
+/// The timings chart of the selected job.
 #[derive(Component)]
 pub struct JobPlot(pub Entity);
 
-/// O texto de estado/tempo do job escolhido.
+/// The state/time text of the selected job.
 #[derive(Component)]
 pub struct JobStatusText(pub Entity);
 
-/// O texto do relatório do inspetor de thread.
+/// The thread inspector report text.
 #[derive(Component)]
 pub struct ThreadReportText;
 
-/// A thread pedida (`gid.x`) do job escolhido.
+/// The requested thread (`gid.x`) of the selected job.
 #[derive(Component)]
 pub struct ThreadGid(pub Entity, pub u32);
 
 fn status(j: &JobEntry) -> String {
     if j.quarantined {
-        return "quarentena".into();
+        return "quarantine".into();
     }
     if j.paused {
-        return "pausado".into();
+        return "paused".into();
     }
     match &j.status {
-        JobStatus::Pending => "pendente".into(),
+        JobStatus::Pending => "pending".into(),
         JobStatus::Ready => "ok".into(),
-        JobStatus::Error(_) => "erro".into(),
+        JobStatus::Error(_) => "error".into(),
     }
 }
 
@@ -102,7 +102,7 @@ pub(crate) fn update(
     for (t, mut text) in &mut texts {
         if t.0 == j.entity {
             let s = format!(
-                "{} · último {} ms · média {} ms{}",
+                "{} · last {} ms · mean {} ms{}",
                 status(j),
                 ms(j.gpu_ms),
                 ms(j.mean_ms),
@@ -126,17 +126,17 @@ pub(crate) fn update(
                 for b in &r.bindings {
                     s.push_str(&format!("\n{}[{}] ({})", b.name, b.index, b.element_type));
                     s.push_str(&format!(
-                        "\n  antes:  {}",
+                        "\n  before: {}",
                         binding_text(b, b.before.as_ref())
                     ));
                     s.push_str(&format!(
-                        "\n  depois: {}",
+                        "\n  after:  {}",
                         binding_text(b, b.after.as_ref())
                     ));
                 }
                 s
             }
-            None => "(nenhuma thread escolhida)".into(),
+            None => "(no thread selected)".into(),
         };
         if t.0 != s {
             t.0 = s;
@@ -144,7 +144,7 @@ pub(crate) fn update(
     }
 }
 
-/// Um elemento lido pelo inspetor de thread, por campo quando o struct é conhecido.
+/// An element read by the thread inspector, per field when the struct is known.
 pub fn binding_text(b: &prism_debug::ThreadBinding, bytes: Option<&Vec<u8>>) -> String {
     let Some(bytes) = bytes else {
         return "—".into();
@@ -194,10 +194,10 @@ fn build_detail(commands: &mut Commands, fonts: &InspectorFonts, parent: Entity,
         commands,
         fonts,
         parent,
-        "escopo",
-        if j.per_view { "por view" } else { "global" },
+        "scope",
+        if j.per_view { "per view" } else { "global" },
     );
-    kv(commands, fonts, parent, "recursos", j.resources.join(", "));
+    kv(commands, fonts, parent, "resources", j.resources.join(", "));
     commands.spawn((
         text(fonts, "", TextStyle::Mono),
         JobStatusText(e),
@@ -216,12 +216,12 @@ fn build_detail(commands: &mut Commands, fonts: &InspectorFonts, parent: Entity,
     );
     commands.entity(p).insert(JobPlot(e));
     let actions = commands.spawn((row(6.0), ChildOf(parent))).id();
-    button(commands, actions, "Pausar", false).observe(
+    button(commands, actions, "Pause", false).observe(
         move |_: On<Activate>, mut out: MessageWriter<InspectorCommand>| {
             out.write(InspectorCommand::PauseJob(e));
         },
     );
-    button(commands, actions, "Continuar", false).observe(
+    button(commands, actions, "Resume", false).observe(
         move |_: On<Activate>, mut out: MessageWriter<InspectorCommand>| {
             out.write(InspectorCommand::ResumeJob(e));
         },
@@ -240,7 +240,7 @@ fn build_detail(commands: &mut Commands, fonts: &InspectorFonts, parent: Entity,
                 g.1 = ev.value.max(0.0) as u32;
             }
         });
-    button(commands, thread, "Inspecionar thread", true).observe(
+    button(commands, thread, "Inspect thread", true).observe(
         move |_: On<Activate>,
               gids: Query<&ThreadGid>,
               mut out: MessageWriter<InspectorCommand>| {

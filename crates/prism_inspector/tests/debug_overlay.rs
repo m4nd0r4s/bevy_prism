@@ -1,6 +1,6 @@
-//! Overlay do `bevy_dev_tools` no ciclo de modos (prism-sjr.31, `docs/phase-4-design.md` §4.5):
-//! depois do último modo do Prism (`NanInf`), o `F5` passa pelos modos do overlay que a câmera
-//! suporta e volta ao `Lit`; golden do `Depth`.
+//! The `bevy_dev_tools` overlay in the mode cycle (prism-sjr.31, `docs/phase-4-design.md` §4.5):
+//! after Prism's last mode (`NanInf`), `F5` goes through the overlay modes the camera
+//! supports and back to `Lit`; golden of `Depth`.
 //!
 //!   cargo test -p prism_inspector --test debug_overlay
 
@@ -16,7 +16,7 @@ use prism_test::{GpuTestContext, Tolerance};
 #[test]
 fn debug_overlay_in_view_cycle() {
     let Some(mut gpu) = GpuTestContext::new() else {
-        println!("SKIP: sem adapter de GPU");
+        println!("SKIP (no GPU adapter)");
         return;
     };
     gpu.app().add_plugins(InspectorPlugin);
@@ -59,11 +59,11 @@ fn debug_overlay_in_view_cycle() {
         gpu.update();
         gpu.world().resource::<CurrentView>().0
     };
-    // Os 11 modos do Prism depois do Lit.
+    // Prism's 11 modes after Lit.
     for v in DebugView::ALL.into_iter().skip(1) {
         assert_eq!(cycle(&mut gpu), ViewSelection::Prism(v));
     }
-    // Só a profundidade: a câmera não tem prepass de normais nem de motion vectors.
+    // Depth only: the camera has no normal or motion vector prepass.
     assert_eq!(cycle(&mut gpu), ViewSelection::Overlay(OverlayMode::Depth));
     assert_eq!(
         gpu.world().resource::<CurrentOverlay>().0,
@@ -72,7 +72,7 @@ fn debug_overlay_in_view_cycle() {
     let depth = gpu.capture_target(&target);
     gpu.assert_images_differ("overlay_depth_vs_lit", &lit, &depth);
     gpu.assert_golden("debug_overlay_depth", &depth, Tolerance::Exact);
-    // E volta ao Lit (o overlay desliga).
+    // And back to Lit (the overlay turns off).
     assert_eq!(cycle(&mut gpu), ViewSelection::Prism(DebugView::Lit));
     assert_eq!(gpu.world().resource::<CurrentOverlay>().0, None);
     let back = gpu.capture_target(&target);

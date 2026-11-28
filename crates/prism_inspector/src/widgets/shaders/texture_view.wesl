@@ -1,10 +1,10 @@
-// prism_inspector: visualizador de textura (widget `texture_view`): canais, mip e exposição.
+// prism_inspector: texture viewer (`texture_view` widget): channels, mip and exposure.
 import bevy_ui_render::ui_vertex_output::UiVertexOutput;
 
 struct ViewParams {
-    // canais mostrados (1 = sim): r, g, b, a
+    // channels shown (1 = yes): r, g, b, a
     channels: vec4<f32>,
-    // x = mip, y = exposição (EV), z = 1 mostra o alfa como cinza, w = xadrez atrás
+    // x = mip, y = exposure (EV), z = 1 shows alpha as gray, w = checkerboard behind
     settings: vec4<f32>,
 }
 
@@ -17,7 +17,7 @@ fn fragment(in: UiVertexOutput) -> @location(0) vec4<f32> {
     var c = textureSampleLevel(image, image_sampler, in.uv, view.settings.x);
     let k = exp2(view.settings.y);
     var rgb = c.rgb * k * view.channels.rgb;
-    // Um canal só: em cinza.
+    // A single channel: in gray.
     let n = view.channels.r + view.channels.g + view.channels.b;
     if n == 1.0 {
         let v = dot(c.rgb * k, view.channels.rgb);

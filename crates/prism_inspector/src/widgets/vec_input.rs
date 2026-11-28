@@ -1,5 +1,5 @@
-//! `vec_input`: uma linha de N `FeathersNumberInput` (rótulos x/y/z/w com as cores dos eixos)
-//! para `vec2/3/4`. Cada mudança de um componente dispara [`VecChange`] na linha.
+//! `vec_input`: a row of N `FeathersNumberInput`s (x/y/z/w labels with the axis colors)
+//! for `vec2/3/4`. Each change of a component triggers [`VecChange`] on the row.
 
 use bevy::feathers::controls::{FeathersNumberInput, NumberInputPrecision, NumberInputValue};
 use bevy::feathers::tokens;
@@ -8,38 +8,38 @@ use bevy::ui_widgets::ValueChange;
 
 use super::style::row;
 
-/// A linha (o valor atual e quantos componentes).
+/// The row (the current value and how many components).
 #[derive(Component, Clone, Copy, Debug)]
 pub struct VecInput {
-    /// O valor (componentes além de `n` ficam em 0).
+    /// The value (components beyond `n` stay at 0).
     pub value: Vec4,
-    /// Componentes (2, 3 ou 4).
+    /// Components (2, 3 or 4).
     pub n: usize,
 }
 
-/// Um componente da linha.
+/// A component of the row.
 #[derive(Component, Clone, Copy, Debug)]
 pub struct VecComponent {
-    /// A linha.
+    /// The row.
     pub row: Entity,
-    /// Índice (0 = x).
+    /// Index (0 = x).
     pub index: usize,
 }
 
-/// Disparado na linha quando um componente muda.
+/// Triggered on the row when a component changes.
 #[derive(EntityEvent, Clone, Copy, Debug)]
 pub struct VecChange {
-    /// A linha.
+    /// The row.
     pub entity: Entity,
-    /// O valor novo (inteiro).
+    /// The new value (whole vector).
     pub value: Vec4,
-    /// A interação terminou (como o `ValueChange::is_final`).
+    /// The interaction ended (like `ValueChange::is_final`).
     pub is_final: bool,
 }
 
 const AXES: [&str; 4] = ["X", "Y", "Z", "W"];
 
-/// Spawna a linha com `n` componentes de `value` como filha de `parent`.
+/// Spawns the row with `n` components of `value` as a child of `parent`.
 pub fn spawn_vec_input(commands: &mut Commands, parent: Entity, value: Vec4, n: usize) -> Entity {
     let n = n.clamp(1, 4);
     let row_e = commands

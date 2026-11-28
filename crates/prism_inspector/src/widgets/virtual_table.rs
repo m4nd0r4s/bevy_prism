@@ -1,9 +1,9 @@
-//! `virtual_table` (e `virtual_list`, uma tabela de uma coluna): altura de linha fixa e **só as
-//! linhas visíveis spawnadas** (o `listview` do Feathers instancia todas, B13). Navega 1M de
-//! linhas: a rolagem só muda o índice da primeira linha e o texto das células.
+//! `virtual_table` (and `virtual_list`, a single-column table): fixed row height and **only the
+//! visible rows spawned** (Feathers' `listview` instantiates all of them, B13). Navigates 1M
+//! rows: scrolling only changes the index of the first row and the cell text.
 //!
-//! O dono preenche as células: lê [`VirtualTable::first`]/[`VirtualTable::visible`] (ou observa
-//! [`TableScrolled`]) e escreve [`VirtualTableData`] com as linhas da janela visível.
+//! The owner fills the cells: it reads [`VirtualTable::first`]/[`VirtualTable::visible`] (or observes
+//! [`TableScrolled`]) and writes [`VirtualTableData`] with the rows of the visible window.
 
 use bevy::feathers::tokens;
 use bevy::input::mouse::MouseScrollUnit;
@@ -13,77 +13,77 @@ use bevy::ui_widgets::{Activate, Button};
 
 use super::style::{InspectorFonts, TextStyle, bg, column, row, size, text};
 
-/// A tabela.
+/// The table.
 #[derive(Component, Clone, Debug)]
 pub struct VirtualTable {
-    /// Total de linhas.
+    /// Total rows.
     pub rows: u64,
-    /// Índice da primeira linha visível.
+    /// Index of the first visible row.
     pub first: u64,
-    /// Linhas spawnadas (as visíveis).
+    /// Spawned rows (the visible ones).
     pub visible: usize,
-    /// Títulos das colunas (vazio: sem cabeçalho).
+    /// Column titles (empty: no header).
     pub columns: Vec<String>,
-    /// Largura de cada coluna (px); a última estica.
+    /// Width of each column (px); the last one stretches.
     pub widths: Vec<f32>,
 }
 
 impl VirtualTable {
-    /// A faixa de linhas visíveis.
+    /// The range of visible rows.
     pub fn window(&self) -> std::ops::Range<u64> {
         self.first..(self.first + self.visible as u64).min(self.rows)
     }
 
-    /// Maior `first` possível.
+    /// Largest possible `first`.
     pub fn max_first(&self) -> u64 {
         self.rows.saturating_sub(self.visible as u64)
     }
 }
 
-/// Os textos das células da janela visível (linha × coluna), escritos pelo dono.
+/// The cell texts of the visible window (row × column), written by the owner.
 #[derive(Component, Clone, Debug, Default, PartialEq)]
 pub struct VirtualTableData {
-    /// Índice da primeira linha a que `cells` corresponde.
+    /// Index of the first row that `cells` corresponds to.
     pub first: u64,
-    /// Células.
+    /// Cells.
     pub cells: Vec<Vec<String>>,
 }
 
-/// Uma linha spawnada (a `slot`-ésima linha visível).
+/// A spawned row (the `slot`-th visible row).
 #[derive(Component, Clone, Copy, Debug)]
 pub struct TableRow {
-    /// A tabela.
+    /// The table.
     pub table: Entity,
-    /// Posição na janela.
+    /// Position in the window.
     pub slot: usize,
 }
 
-/// Uma célula.
+/// A cell.
 #[derive(Component, Clone, Copy, Debug)]
 pub struct TableCell {
-    /// A tabela.
+    /// The table.
     pub table: Entity,
-    /// Posição na janela.
+    /// Position in the window.
     pub slot: usize,
-    /// Coluna.
+    /// Column.
     pub column: usize,
 }
 
-/// Disparado na tabela quando a janela visível muda.
+/// Triggered on the table when the visible window changes.
 #[derive(EntityEvent, Clone, Copy, Debug)]
 pub struct TableScrolled {
-    /// A tabela.
+    /// The table.
     pub entity: Entity,
-    /// Primeira linha visível.
+    /// First visible row.
     pub first: u64,
 }
 
-/// Disparado na tabela quando uma linha é ativada (clique).
+/// Triggered on the table when a row is activated (click).
 #[derive(EntityEvent, Clone, Copy, Debug)]
 pub struct RowActivated {
-    /// A tabela.
+    /// The table.
     pub entity: Entity,
-    /// Índice da linha (absoluto, não a posição na janela).
+    /// Row index (absolute, not the position in the window).
     pub row: u64,
 }
 
@@ -104,7 +104,7 @@ fn on_row_activate(
     }
 }
 
-/// Spawna uma tabela de `rows` linhas, `visible` visíveis, como filha de `parent`.
+/// Spawns a table of `rows` rows, `visible` of them visible, as a child of `parent`.
 pub fn spawn_virtual_table(
     commands: &mut Commands,
     fonts: &InspectorFonts,
@@ -131,7 +131,7 @@ pub fn spawn_virtual_table(
             },
             bg(tokens::SUBPANE_BODY_BG),
             ChildOf(parent),
-            Name::new("prism_inspector: tabela virtual"),
+            Name::new("prism_inspector: virtual table"),
         ))
         .observe(on_scroll)
         .id();
@@ -190,7 +190,7 @@ fn cell_node(widths: &[f32], c: usize, n: usize) -> Node {
     Node {
         width: if c + 1 == n { Val::Auto } else { Val::Px(w) },
         flex_grow: if c + 1 == n { 1.0 } else { 0.0 },
-        // Colunas fixas não encolhem quando a última tem texto longo.
+        // Fixed columns do not shrink when the last one has long text.
         flex_shrink: if c + 1 == n { 1.0 } else { 0.0 },
         min_width: Val::Px(0.0),
         padding: UiRect::horizontal(Val::Px(4.0)),
@@ -199,7 +199,7 @@ fn cell_node(widths: &[f32], c: usize, n: usize) -> Node {
     }
 }
 
-/// Rola a tabela para que `first` seja a primeira linha (cortado na faixa válida).
+/// Scrolls the table so that `first` is the first row (clamped to the valid range).
 pub fn scroll_to(world: &mut World, table: Entity, first: u64) {
     let Some(mut t) = world.get_mut::<VirtualTable>(table) else {
         return;
@@ -227,7 +227,7 @@ fn on_scroll(
         MouseScrollUnit::Line => -ev.y * 3.0,
         MouseScrollUnit::Pixel => -ev.y / size::ROW,
     };
-    // Rolagem rápida em tabelas enormes: acelera com o tamanho.
+    // Fast scrolling in huge tables: accelerates with the size.
     let speed = if t.rows > 100_000 { 50.0 } else { 1.0 };
     let delta = (lines * speed).round() as i64;
     let first = (t.first as i64 + delta).clamp(0, t.max_first() as i64) as u64;
@@ -240,7 +240,7 @@ fn on_scroll(
     }
 }
 
-/// Copia os textos de [`VirtualTableData`] para as células (só as que mudaram).
+/// Copies the texts from [`VirtualTableData`] to the cells (only those that changed).
 pub(crate) fn fill_cells(
     tables: Query<(Entity, &VirtualTable, &VirtualTableData), Changed<VirtualTableData>>,
     mut cells: Query<(&TableCell, &mut Text)>,
@@ -261,7 +261,7 @@ pub(crate) fn fill_cells(
     }
 }
 
-/// `virtual_list`: uma tabela de uma coluna, sem cabeçalho.
+/// `virtual_list`: a single-column table, without a header.
 pub fn spawn_virtual_list(
     commands: &mut Commands,
     fonts: &InspectorFonts,

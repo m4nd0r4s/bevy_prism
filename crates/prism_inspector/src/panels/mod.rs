@@ -1,11 +1,11 @@
-//! Painéis do inspector (`docs/phase-4-design.md` §5.3, prism-sjr.14): Materials, Compute,
-//! Buffers, Textures, Graph e Errors, mais a barra Debug. `F12` mostra/esconde.
+//! Inspector panels (`docs/phase-4-design.md` §5.3, prism-sjr.14): Materials, Compute,
+//! Buffers, Textures, Graph and Errors, plus the Debug bar. `F12` shows/hides.
 //!
-//! A UI é uma árvore de entidades atualizada a partir do modelo do `prism_inspector_core`
-//! (nunca do render world): listas em [`VirtualTable`](crate::widgets::VirtualTable) (só as
-//! linhas visíveis existem) e um painel de detalhes do item escolhido, refeito quando a escolha
-//! muda. Os controles mandam `InspectorCommand`s; os testes e os roteiros dos exemplos usam o
-//! mesmo caminho ([`InspectorUiCommand`] para abrir painéis e escolher itens).
+//! The UI is an entity tree updated from the `prism_inspector_core` model (never from the render
+//! world): lists in a [`VirtualTable`](crate::widgets::VirtualTable) (only the visible rows
+//! exist) and a details pane for the selected item, rebuilt when the selection changes. The
+//! controls send `InspectorCommand`s; the tests and the example scripts use the same path
+//! ([`InspectorUiCommand`] to open panels and select items).
 
 pub mod buffers;
 pub mod compute;
@@ -25,31 +25,31 @@ use crate::widgets::style::{InspectorFonts, TextStyle, bg, column, row, text};
 use crate::widgets::tabs::{self, TabChanged};
 use crate::widgets::virtual_table::{RowActivated, spawn_virtual_table};
 
-/// Largura do inspector (px lógicos).
+/// Inspector width (logical px).
 pub const WIDTH: f32 = 480.0;
-/// Linhas visíveis das listas.
+/// Visible rows of the lists.
 pub const LIST_ROWS: usize = 8;
 
-/// Um painel.
+/// A panel.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Panel {
-    /// Materiais (params, texturas, variantes, pipelines, save).
+    /// Materials (params, textures, variants, pipelines, save).
     #[default]
     Materials,
-    /// Jobs de compute (estado, timings, pausa, thread).
+    /// Compute jobs (state, timings, pause, thread).
     Compute,
-    /// Buffers (tabela por campo, NaN, histograma).
+    /// Buffers (per-field table, NaN, histogram).
     Buffers,
-    /// Texturas (canais, mip, exposição, valor sob o cursor).
+    /// Textures (channels, mip, exposure, value under the cursor).
     Textures,
-    /// O grafo da GPU.
+    /// The GPU graph.
     Graph,
-    /// Erros (shader, pipeline, GPU, jobs).
+    /// Errors (shader, pipeline, GPU, jobs).
     Errors,
 }
 
 impl Panel {
-    /// Todos, na ordem das abas.
+    /// All of them, in tab order.
     pub const ALL: [Self; 6] = [
         Self::Materials,
         Self::Compute,
@@ -59,7 +59,7 @@ impl Panel {
         Self::Errors,
     ];
 
-    /// Título da aba.
+    /// Tab title.
     pub fn title(self) -> &'static str {
         match self {
             Self::Materials => "Materials",
@@ -76,31 +76,31 @@ impl Panel {
     }
 }
 
-/// Estado da UI (o que está aberto e escolhido).
+/// UI state (what is open and selected).
 #[derive(Resource, Debug, Default)]
 pub struct InspectorUi {
-    /// O inspector está visível.
+    /// The inspector is visible.
     pub open: bool,
-    /// O painel da aba escolhida.
+    /// The panel of the selected tab.
     pub panel: Panel,
-    /// Material escolhido.
+    /// Selected material.
     pub material: Option<UntypedAssetId>,
-    /// Job escolhido.
+    /// Selected job.
     pub job: Option<Entity>,
-    /// Buffer escolhido.
+    /// Selected buffer.
     pub buffer: Option<AssetId<ShaderBuffer>>,
-    /// Textura escolhida.
+    /// Selected texture.
     pub texture: Option<AssetId<Image>>,
-    /// Erro escolhido (índice na lista do modelo).
+    /// Selected error (index in the model's list).
     pub error: Option<usize>,
-    /// Entidades da UI (montada na primeira abertura).
+    /// UI entities (built on first open).
     pub(crate) ui: Option<UiEntities>,
-    /// Buffer com leitura pedida (`ReadBuffer`) pelo painel Buffers e o detalhe montado; `None`
-    /// com o painel escondido (prism-0cz.29).
+    /// Buffer whose read (`ReadBuffer`) was requested by the Buffers panel, with the detail built;
+    /// `None` with the panel hidden (prism-0cz.29).
     pub(crate) buffer_read: Option<AssetId<ShaderBuffer>>,
 }
 
-/// Entidades fixas da UI.
+/// Fixed UI entities.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct UiEntities {
     pub root: Entity,
@@ -112,55 +112,55 @@ pub(crate) struct UiEntities {
 }
 
 impl InspectorUi {
-    /// A raiz da UI (depois da primeira abertura).
+    /// The UI root (after the first open).
     pub fn root(&self) -> Option<Entity> {
         self.ui.map(|u| u.root)
     }
 
-    /// A barra Debug.
+    /// The Debug bar.
     pub fn debug_bar(&self) -> Option<Entity> {
         self.ui.map(|u| u.debug_bar)
     }
 
-    /// A barra de abas.
+    /// The tab bar.
     pub fn tabs(&self) -> Option<Entity> {
         self.ui.map(|u| u.tabs)
     }
 
-    /// A lista (tabela virtual) do painel `p`.
+    /// The list (virtual table) of panel `p`.
     pub fn list(&self, p: Panel) -> Option<Entity> {
         self.ui.map(|u| u.lists[p.index()])
     }
 
-    /// O contêiner de detalhes do painel `p`.
+    /// The details container of panel `p`.
     pub fn details(&self, p: Panel) -> Option<Entity> {
         self.ui.map(|u| u.details[p.index()])
     }
 
-    /// O corpo do painel `p`.
+    /// The body of panel `p`.
     pub fn body(&self, p: Panel) -> Option<Entity> {
         self.ui.map(|u| u.bodies[p.index()])
     }
 }
 
-/// Pedidos à UI (atalhos, roteiros de teste).
+/// Requests to the UI (shortcuts, test scripts).
 #[derive(Message, Clone, Debug, PartialEq)]
 pub enum InspectorUiCommand {
-    /// Abre/fecha.
+    /// Opens/closes.
     Open(bool),
-    /// Alterna (o `F12`).
+    /// Toggles (`F12`).
     Toggle,
-    /// Mostra um painel.
+    /// Shows a panel.
     Show(Panel),
-    /// Escolhe um material.
+    /// Selects a material.
     SelectMaterial(UntypedAssetId),
-    /// Escolhe um job.
+    /// Selects a job.
     SelectJob(Entity),
-    /// Escolhe um buffer.
+    /// Selects a buffer.
     SelectBuffer(AssetId<ShaderBuffer>),
-    /// Escolhe uma textura.
+    /// Selects a texture.
     SelectTexture(AssetId<Image>),
-    /// Escolhe um erro.
+    /// Selects an error.
     SelectError(usize),
 }
 
@@ -243,22 +243,22 @@ fn on_tab_changed(ev: On<TabChanged>, mut commands: Commands) {
     commands.queue(move |w: &mut World| show_panel(w, p));
 }
 
-/// Colunas e larguras da lista de cada painel.
+/// Columns and widths of each panel's list.
 fn list_columns(p: Panel) -> (&'static [&'static str], &'static [f32]) {
     match p {
-        Panel::Materials => (&["material", "tipo", "arquivo"], &[110.0, 120.0]),
-        Panel::Compute => (&["job", "estado", "estágio", "ms"], &[150.0, 70.0, 110.0]),
+        Panel::Materials => (&["material", "type", "file"], &[110.0, 120.0]),
+        Panel::Compute => (&["job", "state", "stage", "ms"], &[150.0, 70.0, 110.0]),
         Panel::Buffers => (
-            &["buffer", "elemento", "len", "usado por"],
+            &["buffer", "element", "len", "used by"],
             &[110.0, 80.0, 70.0],
         ),
-        Panel::Textures => (&["textura", "tamanho", "formato"], &[170.0, 90.0]),
-        Panel::Graph => (&["nó", "tipo", "estágio", "#"], &[170.0, 70.0, 110.0]),
-        Panel::Errors => (&["origem", "dono", "mensagem", "n"], &[60.0, 110.0, 220.0]),
+        Panel::Textures => (&["texture", "size", "format"], &[170.0, 90.0]),
+        Panel::Graph => (&["node", "kind", "stage", "#"], &[170.0, 70.0, 110.0]),
+        Panel::Errors => (&["source", "owner", "message", "n"], &[60.0, 110.0, 220.0]),
     }
 }
 
-/// Monta a UI (na primeira abertura).
+/// Builds the UI (on first open).
 fn build_ui(world: &mut World) {
     let fonts = world.resource::<InspectorFonts>().clone();
     let mut queue = bevy::ecs::world::CommandQueue::default();
@@ -277,7 +277,7 @@ fn build_ui(world: &mut World) {
                 },
                 bg(tokens::WINDOW_BG),
                 GlobalZIndex(1000),
-                Name::new("prism_inspector: raiz"),
+                Name::new("prism_inspector: root"),
             ))
             .id();
         let header = c
@@ -296,7 +296,7 @@ fn build_ui(world: &mut World) {
             ChildOf(header),
         ));
         c.spawn((
-            text(&fonts, "F12 fecha · F5 modo", TextStyle::Dim),
+            text(&fonts, "F12 close · F5 mode", TextStyle::Dim),
             ChildOf(header),
         ));
         let titles: Vec<&str> = Panel::ALL.iter().map(|p| p.title()).collect();
@@ -326,7 +326,7 @@ fn build_ui(world: &mut World) {
                         ..column(6.0)
                     },
                     ChildOf(main),
-                    Name::new(format!("prism_inspector: painel {}", p.title())),
+                    Name::new(format!("prism_inspector: panel {}", p.title())),
                 ))
                 .id();
             let (cols, widths) = list_columns(*p);
@@ -367,7 +367,7 @@ fn build_ui(world: &mut World) {
     graph::attach(world);
 }
 
-/// Linha `row` da lista do painel `p` ativada: escolhe o item.
+/// Row `row` of panel `p`'s list activated: selects the item.
 fn select_row(world: &mut World, p: Panel, row: u64) {
     let model = world.resource::<prism_inspector_core::InspectorModel>();
     let i = row as usize;
@@ -419,7 +419,7 @@ pub(crate) fn build(app: &mut App) {
                 .after(apply_ui_commands)
                 .run_if(|ui: Res<InspectorUi>| ui.open && ui.ui.is_some()),
         )
-        // prism-0cz.29: sem leitura de buffer com a aba Buffers escondida (ou o inspector fechado).
+        // prism-0cz.29: no buffer read with the Buffers tab hidden (or the inspector closed).
         .add_systems(
             Update,
             buffers::stop_when_hidden
@@ -428,7 +428,7 @@ pub(crate) fn build(app: &mut App) {
         );
     debug_bar::build(app);
     textures::build(app);
-    // `PRISM_INSPECTOR=1` (ou `=<painel>`) abre o inspector no começo.
+    // `PRISM_INSPECTOR=1` (or `=<panel>`) opens the inspector at startup.
     if let Ok(v) = std::env::var("PRISM_INSPECTOR") {
         app.add_systems(
             Startup,
@@ -445,7 +445,7 @@ pub(crate) fn build(app: &mut App) {
     }
 }
 
-/// Escreve as linhas da lista do painel `p` (só a janela visível).
+/// Writes the rows of panel `p`'s list (only the visible window).
 pub(crate) fn fill_list(
     tables: &mut Query<(
         &mut crate::widgets::VirtualTable,
@@ -479,7 +479,7 @@ pub(crate) fn fill_list(
     }
 }
 
-/// Apaga os filhos de `e`.
+/// Despawns the children of `e`.
 pub(crate) fn clear(commands: &mut Commands, children: &Query<&Children>, e: Entity) {
     if let Ok(kids) = children.get(e) {
         for k in kids.iter() {
@@ -488,7 +488,7 @@ pub(crate) fn clear(commands: &mut Commands, children: &Query<&Children>, e: Ent
     }
 }
 
-/// Um rótulo seguido de um valor, numa linha, filho de `parent`.
+/// A label followed by a value, in a row, child of `parent`.
 pub(crate) fn kv(
     commands: &mut Commands,
     fonts: &InspectorFonts,

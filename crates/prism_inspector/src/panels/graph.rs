@@ -1,5 +1,5 @@
-//! Painel Graph: o DAG do `prism_graph` (jobs, sistemas de render e materiais consumidores),
-//! na ordem final, com o `graph_view` (pan/zoom) e os diagnósticos do grafo.
+//! Graph panel: the `prism_graph` DAG (jobs, render systems and consumer materials), in final
+//! order, with the `graph_view` (pan/zoom) and the graph diagnostics.
 
 use bevy::prelude::*;
 use prism_inspector_core::InspectorModel;
@@ -9,11 +9,11 @@ use crate::widgets::graph_view::{GraphView, spawn_graph_view};
 use crate::widgets::style::{InspectorFonts, TextStyle, text};
 use crate::widgets::{VirtualTable, VirtualTableData};
 
-/// O texto dos diagnósticos do grafo.
+/// The graph diagnostics text.
 #[derive(Component)]
 pub struct GraphDiagnosticsText;
 
-/// Monta o visualizador no painel (uma vez, com a UI).
+/// Builds the viewer in the panel (once, with the UI).
 pub(crate) fn attach(world: &mut World) {
     let Some(detail) = world.resource::<InspectorUi>().details(Panel::Graph) else {
         return;
@@ -66,7 +66,7 @@ pub(crate) fn update(
     if let Ok(mut t) = diag.single_mut() {
         let s = if g.diagnostics.is_empty() {
             format!(
-                "{} nós, {} arestas · sem diagnósticos (* = estágio inferido)",
+                "{} nodes, {} edges · no diagnostics (* = inferred stage)",
                 g.nodes.len(),
                 g.edges.len()
             )

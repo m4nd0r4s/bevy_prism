@@ -1,23 +1,22 @@
-//! Modo de visualização da barra Debug e do `F5` (`docs/phase-4-design.md` §4.5, prism-sjr.31):
-//! os modos do Prism (`DebugView`, só nos materiais Prism) seguidos dos modos do overlay do
-//! `bevy_dev_tools` que alguma câmera suporta (profundidade, normais, motion vectors, deferred),
-//! e de volta ao `Lit`.
+//! View mode of the Debug bar and `F5` (`docs/phase-4-design.md` §4.5, prism-sjr.31):
+//! Prism's modes (`DebugView`, only on Prism materials) followed by the `bevy_dev_tools` overlay
+//! modes that some camera supports (depth, normals, motion vectors, deferred), and back to `Lit`.
 
 use bevy::prelude::*;
 use prism_bevy_compat::debug_overlay::{self, OverlayMode};
 use prism_debug::{DebugCommand, DebugView};
 
-/// Um modo da barra: do Prism ou do overlay.
+/// A bar mode: Prism's or the overlay's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ViewSelection {
-    /// Modo dos materiais Prism.
+    /// Prism material mode.
     Prism(DebugView),
-    /// Overlay de buffers do renderer (as cenas desenham normal por baixo).
+    /// Renderer buffer overlay (the scenes draw normally underneath).
     Overlay(OverlayMode),
 }
 
 impl ViewSelection {
-    /// Nome curto.
+    /// Short name.
     pub fn name(self) -> &'static str {
         match self {
             Self::Prism(v) => v.name(),
@@ -32,20 +31,20 @@ impl Default for ViewSelection {
     }
 }
 
-/// O modo atual.
+/// The current mode.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CurrentView(pub ViewSelection);
 
-/// Pedidos de troca de modo (a barra Debug, o `F5`, roteiros).
+/// Mode change requests (the Debug bar, `F5`, scripts).
 #[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ViewCommand {
-    /// Próximo modo do ciclo.
+    /// Next mode in the cycle.
     Cycle,
-    /// Um modo específico.
+    /// A specific mode.
     Set(ViewSelection),
 }
 
-/// A lista do ciclo: os modos do Prism e os do overlay suportados agora.
+/// The cycle list: Prism's modes and the overlay modes currently supported.
 pub fn cycle_list(world: &mut World) -> Vec<ViewSelection> {
     let mut v: Vec<ViewSelection> = DebugView::ALL
         .into_iter()
@@ -67,7 +66,7 @@ fn apply(world: &mut World, sel: ViewSelection) {
     world.write_message(DebugCommand::ViewMode(prism));
     debug_overlay::set_overlay(world, overlay);
     world.insert_resource(CurrentView(sel));
-    info!("prism_inspector: modo {}", sel.name());
+    info!("prism_inspector: mode {}", sel.name());
 }
 
 pub(crate) fn apply_view_commands(world: &mut World) {
@@ -95,7 +94,7 @@ pub(crate) fn f5(keys: Option<Res<ButtonInput<KeyCode>>>, mut out: MessageWriter
     }
 }
 
-/// Registra o ciclo (e o overlay do `bevy_dev_tools`).
+/// Registers the cycle (and the `bevy_dev_tools` overlay).
 pub(crate) fn build(app: &mut App) {
     app.add_plugins(debug_overlay::PrismDebugOverlayPlugin)
         .insert_resource(prism_debug::ExternalViewCycle)

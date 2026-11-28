@@ -1,24 +1,24 @@
-//! `tree`: árvore por composição (structs aninhados do inspetor de pixel/thread): cada nó é uma
-//! linha com um marcador `+`/`-` que mostra/esconde os filhos.
+//! `tree`: a tree by composition (nested structs of the pixel/thread inspector): each node is a
+//! row with a `+`/`-` marker that shows/hides the children.
 
 use bevy::prelude::*;
 use bevy::ui_widgets::{Activate, Button};
 
 use super::style::{InspectorFonts, TextStyle, column, row, text};
 
-/// Um item da árvore (para montar com [`spawn_tree`]).
+/// A tree item (to build with [`spawn_tree`]).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TreeItem {
-    /// Texto da linha.
+    /// Row text.
     pub label: String,
-    /// Valor (à direita, monoespaçado).
+    /// Value (on the right, monospaced).
     pub value: String,
-    /// Filhos.
+    /// Children.
     pub children: Vec<TreeItem>,
 }
 
 impl TreeItem {
-    /// Folha `label = value`.
+    /// Leaf `label = value`.
     pub fn leaf(label: impl Into<String>, value: impl Into<String>) -> Self {
         Self {
             label: label.into(),
@@ -27,7 +27,7 @@ impl TreeItem {
         }
     }
 
-    /// Nó com filhos.
+    /// Node with children.
     pub fn node(label: impl Into<String>, children: Vec<TreeItem>) -> Self {
         Self {
             label: label.into(),
@@ -37,18 +37,18 @@ impl TreeItem {
     }
 }
 
-/// Um nó com filhos.
+/// A node with children.
 #[derive(Component, Clone, Copy, Debug)]
 pub struct TreeNode {
-    /// Aberto.
+    /// Expanded.
     pub expanded: bool,
-    /// O contêiner dos filhos.
+    /// The children container.
     pub children: Entity,
-    /// O texto do marcador.
+    /// The marker text.
     pub marker: Entity,
 }
 
-/// Spawna a árvore de `items` como filha de `parent` (nós fechados, salvo `expanded`).
+/// Spawns the tree of `items` as a child of `parent` (nodes collapsed, unless `expanded`).
 pub fn spawn_tree(
     commands: &mut Commands,
     fonts: &InspectorFonts,

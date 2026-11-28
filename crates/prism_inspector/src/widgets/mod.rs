@@ -1,15 +1,15 @@
-//! Widgets próprios sobre o Feathers (`docs/phase-4-design.md` §5.2, prism-sjr.21): o que o
-//! Feathers 0.20.1 não tem (B13). Todos usam os tokens do tema ([`style`]).
+//! Custom widgets on top of Feathers (`docs/phase-4-design.md` §5.2, prism-sjr.21): what
+//! Feathers 0.20.1 lacks (B13). All of them use the theme tokens ([`style`]).
 //!
-//! | Widget | Uso |
+//! | Widget | Use |
 //! |---|---|
-//! | [`tabs`] | abas dos painéis |
+//! | [`tabs`] | panel tabs |
 //! | [`vec_input`] | `vec2/3/4` (N `FeathersNumberInput`) |
-//! | [`virtual_table`] | tabela/lista virtualizada (só as linhas visíveis existem) |
-//! | [`tree`] | árvore (structs aninhados) |
-//! | [`plot`] | gráfico de linhas/barras (`UiMaterial`) |
-//! | [`texture_view`] | textura com canais, mip e exposição (`UiMaterial`) |
-//! | [`graph_view`] | DAG somente leitura com pan/zoom |
+//! | [`virtual_table`] | virtualized table/list (only the visible rows exist) |
+//! | [`tree`] | tree (nested structs) |
+//! | [`plot`] | line/bar chart (`UiMaterial`) |
+//! | [`texture_view`] | texture with channels, mip and exposure (`UiMaterial`) |
+//! | [`graph_view`] | read-only DAG with pan/zoom |
 
 pub mod controls;
 pub mod graph_view;
@@ -36,7 +36,7 @@ pub use virtual_table::{
     spawn_virtual_list, spawn_virtual_table,
 };
 
-/// Registra os widgets (materiais, shaders embutidos e sistemas). Precisa do `FeathersPlugins`.
+/// Registers the widgets (materials, embedded shaders and systems). Requires `FeathersPlugins`.
 pub struct InspectorWidgetsPlugin;
 
 impl Plugin for InspectorWidgetsPlugin {
