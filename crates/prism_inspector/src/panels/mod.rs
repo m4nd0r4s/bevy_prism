@@ -16,8 +16,11 @@ pub mod materials;
 pub mod textures;
 
 use bevy::asset::UntypedAssetId;
+use bevy::ecs::template::EntityTemplate;
+use bevy::feathers::controls::FeathersScrollbar;
 use bevy::feathers::tokens;
 use bevy::prelude::*;
+use bevy::ui_widgets::{ControlOrientation, ScrollArea};
 use prism_bevy_compat::render::ShaderBuffer;
 use prism_inspector_core::InspectorEnabled;
 
@@ -105,7 +108,10 @@ pub struct InspectorUi {
 pub(crate) struct UiEntities {
     pub root: Entity,
     pub tabs: Entity,
+    /// Per-panel container (shown/hidden): the scroll area plus its scrollbar.
     pub bodies: [Entity; 6],
+    /// Per-panel scroll area (list + details), the target of the wheel and of the scrollbar.
+    pub scrolls: [Entity; 6],
     pub lists: [Entity; 6],
     pub details: [Entity; 6],
     pub debug_bar: Entity,
@@ -137,9 +143,15 @@ impl InspectorUi {
         self.ui.map(|u| u.details[p.index()])
     }
 
-    /// The body of panel `p`.
+    /// The body of panel `p` (the container shown/hidden by the tabs).
     pub fn body(&self, p: Panel) -> Option<Entity> {
         self.ui.map(|u| u.bodies[p.index()])
+    }
+
+    /// The vertical scroll area of panel `p` (its list and details; `ScrollPosition` scrolls it,
+    /// prism-0cz.53).
+    pub fn scroll_area(&self, p: Panel) -> Option<Entity> {
+        self.ui.map(|u| u.scrolls[p.index()])
     }
 }
 
@@ -306,6 +318,9 @@ fn build_ui(world: &mut World) {
             .spawn((
                 Node {
                     flex_grow: 1.0,
+                    // Bounded by the root (which is the window's height): without an explicit
+                    // 0 the flex minimum is the content's height and the panel grows past it.
+                    min_height: Val::Px(0.0),
                     overflow: Overflow::clip(),
                     ..column(0.0)
                 },
@@ -313,6 +328,7 @@ fn build_ui(world: &mut World) {
             ))
             .id();
         let mut bodies = [Entity::PLACEHOLDER; 6];
+        let mut scrolls = [Entity::PLACEHOLDER; 6];
         let mut lists = [Entity::PLACEHOLDER; 6];
         let mut details = [Entity::PLACEHOLDER; 6];
         for (i, p) in Panel::ALL.iter().enumerate() {
@@ -321,17 +337,50 @@ fn build_ui(world: &mut World) {
                     Node {
                         display: if i == 0 { Display::Flex } else { Display::None },
                         flex_grow: 1.0,
-                        padding: UiRect::all(Val::Px(6.0)),
-                        overflow: Overflow::clip(),
-                        ..column(6.0)
+                        min_height: Val::Px(0.0),
+                        // `row()` centers: the scroll area must stretch to the body's height.
+                        align_items: AlignItems::Stretch,
+                        ..row(2.0)
                     },
                     ChildOf(main),
                     Name::new(format!("prism_inspector: panel {}", p.title())),
                 ))
                 .id();
+            // Wheel/trackpad scroll (`ScrollArea`) and a Feathers scrollbar (prism-0cz.53).
+            let scroll = c
+                .spawn((
+                    Node {
+                        flex_grow: 1.0,
+                        min_width: Val::Px(0.0),
+                        min_height: Val::Px(0.0),
+                        padding: UiRect::all(Val::Px(6.0)),
+                        overflow: Overflow::scroll_y(),
+                        align_items: AlignItems::Stretch,
+                        ..column(6.0)
+                    },
+                    ScrollArea,
+                    ChildOf(body),
+                    Name::new(format!("prism_inspector: scroll {}", p.title())),
+                ))
+                .id();
+            c.spawn_scene(bsn! {
+                @FeathersScrollbar {
+                    @target: {EntityTemplate::from(scroll)},
+                    @orientation: {ControlOrientation::Vertical},
+                    @auto_hide: {true},
+                }
+            })
+            .insert((
+                Node {
+                    width: Val::Px(8.0),
+                    border_radius: BorderRadius::all(Val::Px(3.0)),
+                    ..default()
+                },
+                ChildOf(body),
+            ));
             let (cols, widths) = list_columns(*p);
             let rows = if *p == Panel::Graph { 4 } else { LIST_ROWS };
-            let list = spawn_virtual_table(&mut c, &fonts, body, cols, widths, 0, rows);
+            let list = spawn_virtual_table(&mut c, &fonts, scroll, cols, widths, 0, rows);
             let panel = *p;
             c.entity(list)
                 .observe(move |ev: On<RowActivated>, mut commands: Commands| {
@@ -342,13 +391,15 @@ fn build_ui(world: &mut World) {
                 .spawn((
                     Node {
                         flex_grow: 1.0,
-                        overflow: Overflow::scroll_y(),
+                        // Natural height: the scroll area scrolls when it does not fit.
+                        flex_shrink: 0.0,
                         ..column(4.0)
                     },
-                    ChildOf(body),
+                    ChildOf(scroll),
                 ))
                 .id();
             bodies[i] = body;
+            scrolls[i] = scroll;
             lists[i] = list;
             details[i] = detail;
         }
@@ -357,6 +408,7 @@ fn build_ui(world: &mut World) {
             root,
             tabs,
             bodies,
+            scrolls,
             lists,
             details,
             debug_bar,

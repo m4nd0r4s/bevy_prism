@@ -126,6 +126,8 @@ pub fn spawn_virtual_table(
             VirtualTableData::default(),
             Node {
                 width: Val::Percent(100.0),
+                // Fixed height (rows): the panel's scroll area scrolls instead of squeezing it.
+                flex_shrink: 0.0,
                 overflow: Overflow::clip(),
                 ..column(0.0)
             },
