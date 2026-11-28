@@ -39,6 +39,10 @@ debug = [
     "prism_instances/debug",
     "prism_asset?/debug",
 ]
+# Luzes de área (`RectLight`) no `StandardMaterial` e nos modelos de luz do Prism (light@1,
+# `docs/fase-5-design.md` §2, achado C12): liga a feature `area_light_luts` do Bevy (LUTs do LTC
+# embutidas no binário). Opt-in: sem ela, `RectLight` não ilumina (o Bevy avisa no log).
+area_lights = ["prism_material/area_lights"]
 # Inspector (`docs/fase-4-design.md` §5): painéis em Feathers (F12), overlay de erros no jogo e
 # o overlay de profundidade/motion vectors/deferred do `bevy_dev_tools` no F5. Puxa `bevy/ui` e
 # `bevy/bevy_feathers`; implica `debug` e `assets`.

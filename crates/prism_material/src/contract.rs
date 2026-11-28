@@ -18,12 +18,23 @@ pub const SURFACE_MODULE: &str = "bevy_prism::surface";
 /// Fonte WESL do contrato `surface@1`.
 pub const SURFACE_WESL: &str = include_str!("wesl/surface.wesl");
 
-/// Registra `bevy_prism::surface` (asset `embedded://bevy_prism/surface.wesl`) via
+/// Versão do contrato de luz (`LIGHT_CONTRACT_VERSION` no WESL).
+pub const LIGHT_CONTRACT_VERSION: u32 = 1;
+
+/// Caminho WESL do contrato de luz `light@1` (`LightInput`, `AmbientInput`, `LIGHT_KIND_*`).
+pub const LIGHT_MODULE: &str = "bevy_prism::light";
+
+/// Fonte WESL do contrato `light@1` (`docs/surface-contract.md` §7). Não importa nada do Bevy.
+pub const LIGHT_WESL: &str = include_str!("wesl/light.wesl");
+
+/// Registra `bevy_prism::surface` (asset `embedded://bevy_prism/surface.wesl`) e
+/// `bevy_prism::light` (`embedded://bevy_prism/light.wesl`) via
 /// [`GeneratedModules`](prism_shader::GeneratedModules). Idempotente. Não faz nada sem
 /// `Assets<Shader>` (app sem render).
 pub fn register_surface_contract(app: &mut App) {
     if app.world().contains_resource::<Assets<Shader>>() {
-        app.register_wesl_module(SURFACE_MODULE, SURFACE_WESL);
+        app.register_wesl_module(SURFACE_MODULE, SURFACE_WESL)
+            .register_wesl_module(LIGHT_MODULE, LIGHT_WESL);
     }
 }
 
@@ -35,5 +46,11 @@ mod tests {
     fn wesl_declares_the_same_version() {
         let line = format!("const SURFACE_CONTRACT_VERSION: u32 = {SURFACE_CONTRACT_VERSION}u;");
         assert!(SURFACE_WESL.contains(&line), "surface.wesl sem `{line}`");
+        let line = format!("const LIGHT_CONTRACT_VERSION: u32 = {LIGHT_CONTRACT_VERSION}u;");
+        assert!(LIGHT_WESL.contains(&line), "light.wesl sem `{line}`");
+        assert!(
+            !LIGHT_WESL.contains("import bevy_"),
+            "light@1 não importa o Bevy"
+        );
     }
 }

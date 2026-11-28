@@ -41,7 +41,10 @@ pub mod types;
 /// poderem usá-los.
 pub use prism_gpu::globals;
 
-pub use contract::{SURFACE_CONTRACT_VERSION, SURFACE_MODULE, SURFACE_WESL};
+pub use contract::{
+    LIGHT_CONTRACT_VERSION, LIGHT_MODULE, LIGHT_WESL, SURFACE_CONTRACT_VERSION, SURFACE_MODULE,
+    SURFACE_WESL,
+};
 pub use material::{
     Blend, Cull, RenderMethod, ShadingModel, SurfaceFeatures, SurfaceMaterial, SurfaceMaterialInfo,
 };
@@ -57,8 +60,10 @@ pub const MATERIAL_BIND_GROUP: u32 = 3;
 /// Primeiro `@binding` dos globals no grupo do material (§4.2: 110–125).
 pub const GLOBALS_FIRST_BINDING: u32 = 110;
 
-/// Plugin dos surface materials: registra os módulos WESL `bevy_prism::surface` (contrato),
-/// `bevy_prism::compat` (mapeamento para o PBR do Bevy), `bevy_prism::scene` (profundidade da
+/// Plugin dos surface materials: registra os módulos WESL `bevy_prism::surface` e
+/// `bevy_prism::light` (contratos), `bevy_prism::light_std` (helpers de luz),
+/// `bevy_prism::shading::*` (modelos prontos), `bevy_prism::compat` (mapeamento para o PBR do
+/// Bevy), `bevy_prism::scene` (profundidade da
 /// cena, parte mínima) e a detecção do hook `vertex()`.
 /// Adicione depois dos `DefaultPlugins`.
 pub struct PrismMaterialPlugin;
@@ -85,6 +90,10 @@ impl Plugin for PrismMaterialPlugin {
             .register_wesl_module(
                 prism_bevy_compat::material::SCENE_MODULE,
                 prism_bevy_compat::material::SCENE_WESL,
+            )
+            .register_wesl_module(
+                prism_bevy_compat::material::LIGHT_STD_MODULE,
+                prism_bevy_compat::material::LIGHT_STD_WESL,
             )
             .register_wesl_module(
                 prism_debug::DEBUG_SURFACE_MODULE,

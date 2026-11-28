@@ -1,0 +1,154 @@
+// Loop de luz dos modelos `Custom`/`Toon`/`Foliage`/`Cloth` (light@1, docs/fase-5-design.md §2.3),
+// inserido no fragment gerado por prism_material::codegen. Cópia de apply_pbr_lighting
+// (bevy_pbr/render/pbr_functions.wesl:325-863, Bevy 0.20.1) só com o direto (pontual, spot,
+// direcional, rect), chamando {{LIGHT_FN}} por luz e {{AMBIENT_FN}} uma vez. Sem transmissão,
+// clearcoat, anisotropia e lightmap (o derive recusa as features). Validado pelo teste
+// light_custom_equals_standard (prism_material): light_std::standard = StandardMaterial em 0/255.
+@if(!PREPASS_PIPELINE)
+fn custom_lighting(p: pbr_types::PbrInput, s: Surface) -> vec4<f32> {
+    let receiver = (p.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u;
+    var direct = vec3<f32>(0.0);
+    var l: LightInput;
+    l.N = p.N;
+    l.V = p.V;
+    l.world_position = p.world_position.xyz;
+
+    let view_z = dot(vec4<f32>(
+        view_bindings::view.view_from_world[0].z,
+        view_bindings::view.view_from_world[1].z,
+        view_bindings::view.view_from_world[2].z,
+        view_bindings::view.view_from_world[3].z
+    ), p.world_position);
+    let cluster_index = clustering::view_fragment_cluster_index(p.frag_coord.xy, view_z, p.is_orthographic);
+    var ranges = clustering::unpack_clusterable_object_index_ranges(cluster_index);
+
+    @if(CONTACT_SHADOWS)
+    let contact_shadow_steps = view_bindings::contact_shadows_settings.linear_steps;
+    @if(CONTACT_SHADOWS)
+    let contact_shadow_enabled = contact_shadow_steps > 0u;
+
+    // Pontuais
+    for (var i: u32 = ranges.first_point_light_index_offset; i < ranges.first_spot_light_index_offset; i = i + 1u) {
+        let id = clustering::get_clusterable_object_id(i);
+        let light = &view_bindings::clustered_lights.data[id];
+        let to_light = (*light).position_radius.xyz - p.world_position.xyz;
+        l.kind = LIGHT_KIND_POINT;
+        l.index = id;
+        l.L = normalize(to_light);
+        l.radiance = (*light).color_inverse_square_range.rgb
+            * getDistanceAttenuation(dot(to_light, to_light), (*light).color_inverse_square_range.w);
+        var shadow = 1.0;
+        if receiver && ((*light).flags & mesh_view_types::POINT_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u {
+            shadow = shadows::fetch_point_shadow(id, p.world_position, p.world_normal, p.frag_coord.xy);
+        }
+        @if(CONTACT_SHADOWS && DEPTH_PREPASS)
+        if contact_shadow_enabled && receiver && shadow > 0.0
+                && ((*light).flags & mesh_view_types::POINT_LIGHT_FLAGS_CONTACT_SHADOWS_ENABLED_BIT) != 0u {
+            shadow *= pbr_functions::calculate_contact_shadow(p.world_position.xyz, p.frag_coord.xy, l.L, contact_shadow_steps);
+        }
+        l.shadow = shadow;
+        direct += {{LIGHT_FN}}(l, s);
+    }
+
+    // Spots (cone como pbr_lighting::spot_light, sem light texture)
+    for (var i: u32 = ranges.first_spot_light_index_offset; i < ranges.first_rect_light_index_offset; i = i + 1u) {
+        let id = clustering::get_clusterable_object_id(i);
+        let light = &view_bindings::clustered_lights.data[id];
+        let to_light = (*light).position_radius.xyz - p.world_position.xyz;
+        var spot_dir = vec3<f32>((*light).light_custom_data.x, 0.0, (*light).light_custom_data.y);
+        spot_dir.y = sqrt(max(0.0, 1.0 - spot_dir.x * spot_dir.x - spot_dir.z * spot_dir.z));
+        if ((*light).flags & mesh_view_types::POINT_LIGHT_FLAGS_SPOT_LIGHT_Y_NEGATIVE) != 0u {
+            spot_dir.y = -spot_dir.y;
+        }
+        let cone = saturate(dot(-spot_dir, normalize(to_light)) * (*light).light_custom_data.z + (*light).light_custom_data.w);
+        l.kind = LIGHT_KIND_SPOT;
+        l.index = id;
+        l.L = normalize(to_light);
+        l.radiance = (*light).color_inverse_square_range.rgb
+            * getDistanceAttenuation(dot(to_light, to_light), (*light).color_inverse_square_range.w) * cone * cone;
+        var shadow = 1.0;
+        if receiver && ((*light).flags & mesh_view_types::POINT_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u {
+            shadow = shadows::fetch_spot_shadow(id, p.world_position, p.world_normal, (*light).shadow_map_near_z, p.frag_coord.xy);
+        }
+        @if(CONTACT_SHADOWS && DEPTH_PREPASS)
+        if contact_shadow_enabled && receiver && shadow > 0.0
+                && ((*light).flags & mesh_view_types::POINT_LIGHT_FLAGS_CONTACT_SHADOWS_ENABLED_BIT) != 0u {
+            shadow *= pbr_functions::calculate_contact_shadow(p.world_position.xyz, p.frag_coord.xy, l.L, contact_shadow_steps);
+        }
+        l.shadow = shadow;
+        direct += {{LIGHT_FN}}(l, s);
+    }
+
+    // Direcionais
+    let n_dir = view_bindings::lights.n_directional_lights;
+    for (var i: u32 = 0u; i < n_dir; i = i + 1u) {
+        let light = &view_bindings::lights.directional_lights[i];
+        l.kind = LIGHT_KIND_DIRECTIONAL;
+        l.index = i;
+        l.L = (*light).direction_to_light;
+        l.radiance = (*light).color.rgb;
+        var shadow = 1.0;
+        if receiver && ((*light).flags & mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u {
+            shadow = shadows::fetch_directional_shadow(i, p.world_position, p.world_normal, view_z, p.frag_coord.xy)
+                * p.directional_shadow_factor;
+        }
+        @if(CONTACT_SHADOWS && DEPTH_PREPASS)
+        if contact_shadow_enabled && receiver && shadow > 0.0
+                && ((*light).flags & mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_CONTACT_SHADOWS_ENABLED_BIT) != 0u {
+            shadow *= pbr_functions::calculate_contact_shadow(p.world_position.xyz, p.frag_coord.xy, l.L, contact_shadow_steps);
+        }
+        l.shadow = shadow;
+        direct += {{LIGHT_FN}}(l, s);
+    }
+
+    // Rect (sem sombra no Bevy; só com a feature `area_lights`). L/radiance aproximados pelo
+    // centro: fonte pequena = cor × área × cos(θ_luz) / d² × falloff (o light_std::standard usa o
+    // LTC exato pelo `index`; o erro da aproximação está medido em docs/fase-5-design.md).
+@if(AREA_LIGHT_LUTS) {
+@if(AVAILABLE_STORAGE_BUFFER_BINDINGS__GE_3)
+    let rect_start = ranges.first_rect_light_index_offset;
+@if(AVAILABLE_STORAGE_BUFFER_BINDINGS__GE_3)
+    let rect_end = ranges.first_reflection_probe_index_offset;
+@if(!AVAILABLE_STORAGE_BUFFER_BINDINGS__GE_3)
+    let rect_start = 0u;
+@if(!AVAILABLE_STORAGE_BUFFER_BINDINGS__GE_3)
+    let rect_end = view_bindings::lights.n_rect_lights;
+    for (var i: u32 = rect_start; i < rect_end; i = i + 1u) {
+@if(AVAILABLE_STORAGE_BUFFER_BINDINGS__GE_3)
+        let id = clustering::get_clusterable_object_id(i);
+@if(!AVAILABLE_STORAGE_BUFFER_BINDINGS__GE_3)
+        let id = i;
+@if(AVAILABLE_STORAGE_BUFFER_BINDINGS__GE_3)
+        var rl = lighting::unpack_clustered_rect_light(id);
+@if(!AVAILABLE_STORAGE_BUFFER_BINDINGS__GE_3)
+        var rl = view_bindings::lights.rect_lights[id];
+        let to_light = rl.position - p.world_position.xyz;
+        let d2 = max(dot(to_light, to_light), 0.0001);
+        let light_normal = cross(rl.up, rl.right);
+        let cos_light = max(dot(light_normal, -to_light) * inverseSqrt(d2), 0.0);
+        let falloff = getRangeFalloff(d2, 1.0 / max(rl.range * rl.range, 0.0001));
+        l.kind = LIGHT_KIND_RECT;
+        l.index = id;
+        l.L = normalize(to_light);
+        l.radiance = rl.color.rgb * (rl.width * rl.height * cos_light / d2) * falloff;
+        l.shadow = 1.0;
+        direct += {{LIGHT_FN}}(l, s);
+    }
+}
+
+    // Indireto (uma vez)
+    var a: AmbientInput;
+    a.N = p.N;
+    a.V = p.V;
+    a.world_position = p.world_position.xyz;
+    a.diffuse_occlusion = p.diffuse_occlusion;
+    a.specular_occlusion = p.specular_occlusion;
+    a.screen_uv = (p.frag_coord.xy - view_bindings::view.viewport.xy) / view_bindings::view.viewport.zw;
+    let indirect = {{AMBIENT_FN}}(a, s);
+
+    var emissive = p.material.emissive.rgb * p.material.base_color.a;
+    emissive = emissive * mix(1.0, view_bindings::view.exposure, p.material.emissive.a);
+    var color = vec4<f32>(view_bindings::view.exposure * (direct + indirect) + emissive, p.material.base_color.a);
+    color = clustering::cluster_debug_visualization(color, view_z, p.is_orthographic, ranges, cluster_index);
+    return color;
+}

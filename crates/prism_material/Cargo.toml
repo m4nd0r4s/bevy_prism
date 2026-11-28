@@ -22,6 +22,10 @@ wesl.workspace = true
 [features]
 # Variante de debug dos surface materials (binding 127 só fragment, `docs/fase-4-design.md` §4.1).
 debug = ["prism_debug/debug"]
+# `RectLight` no StandardMaterial e no loop de luz do light@1 (C12, `docs/fase-5-design.md`):
+# liga a feature `area_light_luts` do Bevy pela compat. O caso `rect` do
+# `light_custom_equals_standard` só roda com ela.
+area_lights = ["prism_bevy_compat/area_lights"]
 
 [dev-dependencies]
 prism_shader.workspace = true

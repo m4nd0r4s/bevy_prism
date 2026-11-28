@@ -21,3 +21,8 @@ bytemuck = "1"
 # Overlay de profundidade/motion vectors/deferred do `bevy_dev_tools` (`debug_overlay`,
 # prism-sjr.31); ligado pela feature `inspector` do `bevy_prism` (puxa `bevy_ui`/texto).
 dev_tools = ["bevy/bevy_dev_tools", "bevy/render_dev_tools"]
+# `RectLight` (luzes de área por LTC): o Bevy só desenha com as LUTs da feature
+# `area_light_luts` (achado C12, `docs/fase-5-design.md`); ligada pela `area_lights` do
+# `bevy_prism`/`prism_material`. Sem ela o loop de luz do light@1 pula as rect lights, como o
+# `StandardMaterial`.
+area_lights = ["bevy/area_light_luts"]

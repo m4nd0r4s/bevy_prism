@@ -567,6 +567,120 @@ fn unknown_item(d: ShaderDiagnostic, item: &str, generated: &[String]) -> Shader
     }
 }
 
+/// Tipo WGSL normalizado de uma assinatura (`vec3f` → `vec3<f32>`, `light::LightInput` →
+/// `LightInput`).
+fn signature_type(ty: &str) -> String {
+    let t = compact(ty);
+    let t = match t.as_str() {
+        "vec3f" => "vec3<f32>".to_string(),
+        _ => t,
+    };
+    if t.contains('<') {
+        t
+    } else {
+        t.rsplit("::").next().unwrap_or(&t).to_string()
+    }
+}
+
+/// Assinaturas do `light@1` (`docs/surface-contract.md` §7) no módulo do usuário de um material
+/// `model = Custom`: `fn light(l: LightInput, s: Surface) -> vec3<f32>` (obrigatória) e
+/// `fn ambient(a: AmbientInput, s: Surface) -> vec3<f32>` (opcional). Erros com `arquivo:linha`
+/// (código `prism::light`). Um módulo não analisável devolve vazio (o erro de sintaxe é do
+/// compilador).
+///
+/// ```
+/// use prism_material::codegen::validate::validate_light_functions;
+///
+/// let src = "fn surface(in: SurfaceInput) -> Surface { return default_surface(); }\n\
+///            fn light(l: LightInput) -> vec3<f32> { return l.radiance; }";
+/// let d = validate_light_functions(src, "materials/toon.wesl", "toon");
+/// assert_eq!(d.len(), 1);
+/// assert_eq!(d[0].line, Some(2));
+/// assert!(d[0].message.contains("fn light(l: LightInput, s: Surface) -> vec3<f32>"));
+/// ```
+pub fn validate_light_functions(source: &str, file: &str, material: &str) -> Vec<ShaderDiagnostic> {
+    let Ok(unit) = TranslationUnit::from_str(source) else {
+        return Vec::new();
+    };
+    let code = strip_comments(source);
+    let diag = |msg: String, offset: usize| {
+        ShaderDiagnostic::error(msg)
+            .with_code(LIGHT_SIGNATURE)
+            .with_location(Some(location(source, file, offset)))
+    };
+    let mut out = Vec::new();
+    let mut found_light = false;
+    let mut fn_names: Vec<String> = Vec::new();
+    for decl in &unit.global_declarations {
+        let GlobalDeclaration::Function(f) = &**decl else {
+            continue;
+        };
+        let name = f.ident.name().to_string();
+        fn_names.push(name.clone());
+        let (expected_params, input): (&[&str], &str) = match name.as_str() {
+            "light" => (&["LightInput", "Surface"], "l: LightInput"),
+            "ambient" => (&["AmbientInput", "Surface"], "a: AmbientInput"),
+            _ => continue,
+        };
+        found_light |= name == "light";
+        let params: Vec<String> = f
+            .parameters
+            .iter()
+            .map(|p| signature_type(&p.ty.to_string()))
+            .collect();
+        let ret = f
+            .return_type
+            .as_ref()
+            .map(|t| signature_type(&t.to_string()))
+            .unwrap_or_else(|| "()".into());
+        if params == expected_params && ret == "vec3<f32>" {
+            continue;
+        }
+        // O span da declaração começa nos atributos; aponta para o `fn`.
+        let start = decl.span().start;
+        let offset = code[start..].find("fn").map_or(start, |p| start + p);
+        let expected = format!("fn {name}({input}, s: Surface) -> vec3<f32>");
+        let found = format!("fn {name}({}) -> {ret}", params.join(", "));
+        out.push(
+            diag(
+                format!(
+                    "`fn {name}` do material `{material}` (model = Custom) tem a assinatura \
+                     errada: o light@1 espera `{expected}`"
+                ),
+                offset,
+            )
+            .with_label(format!("o shader declara `{found}`"))
+            .with_help(format!(
+                "`{expected}` (importe `bevy_prism::light::{{LightInput, AmbientInput}}` e \
+                 `bevy_prism::surface::Surface`)"
+            )),
+        );
+    }
+    if !found_light {
+        let offset = code.find("fn surface").unwrap_or(0);
+        let mut d = diag(
+            format!(
+                "o material `{material}` tem model = Custom, mas o módulo não declara \
+                 `fn light(l: LightInput, s: Surface) -> vec3<f32>` (obrigatória)"
+            ),
+            offset,
+        );
+        if let Some(s) = did_you_mean("light", fn_names.iter().map(String::as_str)) {
+            d = d.with_help(format!("você quis dizer `{s}`? renomeie para `light`"));
+        } else {
+            d = d.with_help(
+                "declare `fn light(l: LightInput, s: Surface) -> vec3<f32>` (por exemplo, \
+                 `return bevy_prism::light_std::standard(l, s);`)",
+            );
+        }
+        out.push(d);
+    }
+    out
+}
+
+/// Código dos diagnósticos de assinatura do `light@1`.
+pub const LIGHT_SIGNATURE: &str = "prism::light";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -580,6 +694,38 @@ mod tests {
     }
 
     const SURF: &str = "fn surface(in: SurfaceInput) -> Surface { return default_surface(); }";
+
+    #[test]
+    fn light_signatures() {
+        let ok = format!(
+            "{SURF}\nfn light(l: LightInput, s: Surface) -> vec3<f32> {{ return l.radiance; }}\n\
+             fn ambient(a: light::AmbientInput, s: Surface) -> vec3f {{ return vec3(0.0); }}"
+        );
+        assert!(validate_light_functions(&ok, "m.wesl", "m").is_empty());
+        // Sem light: erro com "você quis dizer".
+        let missing = format!(
+            "{SURF}\nfn lights(l: LightInput, s: Surface) -> vec3<f32> {{ return l.radiance; }}"
+        );
+        let d = validate_light_functions(&missing, "m.wesl", "m");
+        assert_eq!(d.len(), 1);
+        assert!(d[0].help.join(" ").contains("`lights`"), "{d:?}");
+        // Retorno errado, na linha do fn.
+        let bad = format!(
+            "{SURF}\n\n// comentário\n@must_use\nfn light(l: LightInput, s: Surface) -> vec4<f32> {{ return vec4(0.0); }}"
+        );
+        let d = validate_light_functions(&bad, "m.wesl", "m");
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].line, Some(5));
+        assert_eq!(d[0].code.as_deref(), Some(LIGHT_SIGNATURE));
+        // ambient com parâmetros errados.
+        let bad = format!(
+            "{SURF}\nfn light(l: LightInput, s: Surface) -> vec3<f32> {{ return l.radiance; }}\n\
+             fn ambient(a: AmbientInput) -> vec3<f32> {{ return vec3(0.0); }}"
+        );
+        let d = validate_light_functions(&bad, "m.wesl", "m");
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].line, Some(3));
+    }
 
     #[test]
     fn generated_usage_is_clean() {

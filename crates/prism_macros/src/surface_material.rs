@@ -54,6 +54,53 @@ const BOOL_ARGS: &[&str] = &[
 ];
 const FEATURES: &[&str] = &["clearcoat", "anisotropy", "transmission", "subsurface"];
 
+/// Modelos com o loop de luz do `light@1` (`ShadingModel::custom_light`).
+const LIGHT_MODELS: &[&str] = &["Custom", "Toon", "Foliage", "Cloth"];
+
+/// Último identificador de uma expressão de caminho (`Custom`, `ShadingModel::Toon`).
+fn path_tail(e: &Expr) -> Option<String> {
+    match e {
+        Expr::Path(p) => p.path.segments.last().map(|s| s.ident.to_string()),
+        Expr::Paren(p) => path_tail(&p.expr),
+        Expr::Group(g) => path_tail(&g.expr),
+        _ => None,
+    }
+}
+
+/// Restrições da v0.5 para `model = Custom | Toon | Foliage | Cloth` (`docs/fase-5-design.md`
+/// §2.3): sem `features(..)` (o loop de luz não tem clearcoat, anisotropia, transmissão nem
+/// subsurface) e sem `render_method = Deferred` (o pass de luz do deferred é do Bevy).
+fn check_light_model(args: &MaterialArgs) -> syn::Result<()> {
+    let Some(model) = args.model.as_ref().and_then(path_tail) else {
+        return Ok(());
+    };
+    if !LIGHT_MODELS.contains(&model.as_str()) {
+        return Ok(());
+    }
+    if let Some(f) = args.features.first() {
+        return Err(syn::Error::new(
+            f.span(),
+            format!(
+                "SurfaceMaterial: model = {model} não suporta `features({f})` na v0.5: o loop de \
+                 luz do light@1 não tem clearcoat, anisotropia, transmissão nem subsurface \
+                 (docs/fase-5-design.md §2.3); use model = Lit para essas features"
+            ),
+        ));
+    }
+    if let Some(rm) = &args.render_method
+        && path_tail(rm).as_deref() == Some("Deferred")
+    {
+        return Err(syn::Error::new(
+            rm.span(),
+            format!(
+                "SurfaceMaterial: model = {model} é sempre forward (o pass de luz do deferred é \
+                 do Bevy); tire `render_method = Deferred`"
+            ),
+        ));
+    }
+    Ok(())
+}
+
 fn parse_material_args(input: &DeriveInput) -> syn::Result<MaterialArgs> {
     let mut a = MaterialArgs::default();
     for attr in input.attrs.iter().filter(|a| a.path().is_ident("material")) {
@@ -380,6 +427,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
         ));
     }
     let args = parse_material_args(&input)?;
+    check_light_model(&args)?;
     let shader = args.shader.clone().ok_or_else(|| {
         syn::Error::new(
             ident.span(),

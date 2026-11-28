@@ -43,12 +43,24 @@ pub const SCENE_MODULE: &str = "bevy_prism::scene";
 /// `has_scene_depth`; usa a depth do prepass do Bevy).
 pub const SCENE_WESL: &str = include_str!("wesl/scene.wesl");
 
+/// Caminho WESL dos helpers de luz (`bevy_prism::light_std`, Fase 5 §2.2).
+pub const LIGHT_STD_MODULE: &str = "bevy_prism::light_std";
+
+/// Fonte WESL de `bevy_prism::light_std`: `standard`, `standard_diffuse`, `standard_ambient`,
+/// `lambert`, `half_lambert`, `specular_ggx`, `fresnel_schlick` sobre os tipos do contrato
+/// `bevy_prism::light@1` (o PBR do Bevy 0.20.1 por baixo).
+pub const LIGHT_STD_WESL: &str = include_str!("wesl/light_std.wesl");
+
 /// Templates por pass (texto com marcadores; ver `prism_material::codegen`).
 ///
 /// Marcadores: `{{MATERIAL_NAME}}`, `{{USER_MODULE}}` (caminho WESL do módulo do usuário, por
 /// exemplo `package::materials::rock`), `{{GEN_MODULE}}` (`prism_generated::rock`, que tem de
 /// exportar `params.flags: u32` e `params.alpha_cutoff: f32`), `{{HAS_VERTEX_HOOK}}` e as
 /// seções `{{#VERTEX_HOOK}}…{{/VERTEX_HOOK}}` / `{{^VERTEX_HOOK}}…{{/VERTEX_HOOK}}`.
+///
+/// Luz própria (light@1): seções `{{#CUSTOM_LIGHT}}`/`{{^CUSTOM_LIGHT}}` no fragment, o
+/// marcador `{{CUSTOM_LIGHTING}}` (o texto de [`LIGHT`](templates::LIGHT)) e, dentro dele,
+/// `{{LIGHT_FN}}`/`{{AMBIENT_FN}}` (caminhos WESL completos das funções).
 ///
 /// Varyings do usuário (`struct Varyings`): `{{PRISM_IO}}` (o [`IO`](templates::IO) preenchido,
 /// ou vazio), `{{VERTEX_OUTPUT}}` (`PrismVertexOutput` ou `VertexOutput`), `{{FRAGMENT_INPUT}}`
@@ -65,6 +77,11 @@ pub mod templates {
     /// `PrismVertexOutput` (campos do Bevy nas mesmas locations + varyings a partir da 10) e
     /// `prism_to_vertex_output`, inseridos nos três templates quando há `Varyings`.
     pub const IO: &str = include_str!("wesl/templates/io.wesl.in");
+    /// `fn custom_lighting(p: PbrInput, s: Surface) -> vec4<f32>` (light@1, Fase 5 §2.3):
+    /// inserido no [`FRAGMENT`] (marcador `{{CUSTOM_LIGHTING}}`, seção `{{#CUSTOM_LIGHT}}`) dos
+    /// materiais `Custom`/`Toon`/`Foliage`/`Cloth`; chama `{{LIGHT_FN}}` por luz e
+    /// `{{AMBIENT_FN}}` uma vez.
+    pub const LIGHT: &str = include_str!("wesl/templates/light.wesl.in");
 }
 
 /// No prepass só-de-profundidade e nas sombras (`PREPASS_PIPELINE` sem

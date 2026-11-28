@@ -62,6 +62,8 @@ pub struct UserHooks {
     pub vertex_hook: bool,
     /// Campos de `struct Varyings` (vazio sem `Varyings`).
     pub varyings: Vec<Varying>,
+    /// Tem `fn ambient(..)` (o `ambient()` do light@1; só usado com `model = Custom`).
+    pub ambient_hook: bool,
 }
 
 fn compact(s: &str) -> String {
@@ -101,6 +103,7 @@ pub fn reflect_user_module(source: &str) -> Result<UserHooks, CodegenError> {
     let mut varyings: Option<Vec<Varying>> = None;
     let mut vertex: Option<Vec<String>> = None;
     let mut surface: Option<Vec<String>> = None;
+    let mut ambient_hook = false;
     for decl in &unit.global_declarations {
         match &**decl {
             GlobalDeclaration::Struct(s) if *s.ident.name() == "Varyings" => {
@@ -139,6 +142,7 @@ pub fn reflect_user_module(source: &str) -> Result<UserHooks, CodegenError> {
                 match f.ident.name().as_str() {
                     "vertex" if vertex.is_none() => vertex = Some(params().collect()),
                     "surface" if surface.is_none() => surface = Some(params().collect()),
+                    "ambient" => ambient_hook = true,
                     _ => {}
                 }
             }
@@ -193,6 +197,7 @@ pub fn reflect_user_module(source: &str) -> Result<UserHooks, CodegenError> {
     Ok(UserHooks {
         vertex_hook: vertex.is_some(),
         varyings: varyings.unwrap_or_default(),
+        ambient_hook,
     })
 }
 
@@ -216,6 +221,11 @@ mod tests {
         );
         let h = reflect_user_module(&src).unwrap();
         assert!(h.vertex_hook && h.varyings.is_empty());
+        assert!(!h.ambient_hook);
+        let src = format!(
+            "fn ambient(a: AmbientInput, s: Surface) -> vec3<f32> {{ return vec3(0.0); }}\n{SURF}"
+        );
+        assert!(reflect_user_module(&src).unwrap().ambient_hook);
     }
 
     #[test]

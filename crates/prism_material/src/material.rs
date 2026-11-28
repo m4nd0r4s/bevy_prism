@@ -44,7 +44,7 @@
 //! | Atributo | Padrão | Efeito |
 //! |---|---|---|
 //! | `shader = "materials/x.wesl"` | obrigatório | módulo do usuário (asset) com `surface()` (e `vertex()` opcional, detectado) |
-//! | `model = Lit \| Unlit` | `Lit` | [`ShadingModel`] |
+//! | `model = Lit \| Unlit \| Custom \| Toon \| Foliage \| Cloth` | `Lit` | [`ShadingModel`]; os quatro últimos usam o loop de luz do `light@1` (`light()`/`ambient()`), forçam `Forward` e não aceitam `features(..)` |
 //! | `blend = Opaque \| Masked(0.5) \| AlphaBlend \| Premultiplied \| Additive \| Multiply \| AlphaToCoverage` | `Opaque` | [`Blend`] do tipo |
 //! | `cull = Back \| Front \| None` | `Back` | [`Cull`] em todos os passes |
 //! | `double_sided`, `fog` | `false`, `true` | flags do `StandardMaterial` |
@@ -84,6 +84,11 @@ use crate::specialize::SurfaceRenderState;
 pub use prism_macros::SurfaceMaterial;
 
 /// Modelo de shading (`#[material(model = ..)]`).
+///
+/// `Custom`, `Toon`, `Foliage` e `Cloth` trocam o `apply_pbr_lighting` do Bevy pelo loop de luz
+/// do Prism (contrato `bevy_prism::light@1`, `docs/surface-contract.md` §7): o `light()` de um
+/// módulo é chamado por luz e o `ambient()` uma vez. Eles **forçam `Forward`** (o pass de luz do
+/// deferred é do Bevy) e não aceitam `features(..)` (erro do derive).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ShadingModel {
     /// PBR do Bevy (`apply_pbr_lighting`).
@@ -91,6 +96,64 @@ pub enum ShadingModel {
     Lit,
     /// Sem luz: cor = `base_color + emissive` (como `StandardMaterial { unlit: true }`).
     Unlit,
+    /// Luz do usuário: `fn light(l: LightInput, s: Surface) -> vec3<f32>` (obrigatória) e
+    /// `fn ambient(a: AmbientInput, s: Surface) -> vec3<f32>` (opcional; sem ela,
+    /// `bevy_prism::light_std::standard_ambient`) no módulo do `surface()`.
+    Custom,
+    /// Toon pronto (`bevy_prism::shading::toon`): bandas, sombra binarizada, highlight duro, rim.
+    Toon,
+    /// Folhagem pronta (`bevy_prism::shading::foliage`): wrap lighting + translucidez por trás.
+    Foliage,
+    /// Tecido pronto (`bevy_prism::shading::cloth`): sheen de Charlie + Lambert.
+    Cloth,
+}
+
+impl ShadingModel {
+    /// Os seis modelos.
+    pub const ALL: [Self; 6] = [
+        Self::Lit,
+        Self::Unlit,
+        Self::Custom,
+        Self::Toon,
+        Self::Foliage,
+        Self::Cloth,
+    ];
+
+    /// Usa o loop de luz do Prism (`light@1`) no lugar do `apply_pbr_lighting`.
+    pub fn custom_light(self) -> bool {
+        matches!(
+            self,
+            Self::Custom | Self::Toon | Self::Foliage | Self::Cloth
+        )
+    }
+
+    /// Módulo WESL de um modelo pronto (`bevy_prism::shading::toon`, ..), com `light()` e
+    /// `ambient()`.
+    pub fn builtin_module(self) -> Option<&'static str> {
+        match self {
+            Self::Toon => Some("bevy_prism::shading::toon"),
+            Self::Foliage => Some("bevy_prism::shading::foliage"),
+            Self::Cloth => Some("bevy_prism::shading::cloth"),
+            _ => None,
+        }
+    }
+
+    /// Nome (o do atributo `model = ..`).
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Lit => "Lit",
+            Self::Unlit => "Unlit",
+            Self::Custom => "Custom",
+            Self::Toon => "Toon",
+            Self::Foliage => "Foliage",
+            Self::Cloth => "Cloth",
+        }
+    }
+
+    /// Pelo nome (`"Toon"`), como no `#[material(model = ..)]` e no `.mat.ron`.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|m| m.name() == name)
+    }
 }
 
 /// Mistura (`#[material(blend = ..)]` ou um campo `#[blend]`).
@@ -316,9 +379,12 @@ impl SurfaceMaterialInfo {
     }
 
     /// `Material::opaque_render_method` (A12: features que o G-buffer não guarda forçam
-    /// `Forward` no `Auto`).
+    /// `Forward` no `Auto`; os modelos com luz própria são sempre `Forward`).
     pub fn opaque_render_method(&self) -> OpaqueRendererMethod {
         let f = self.features;
+        if self.model.custom_light() {
+            return OpaqueRendererMethod::Forward;
+        }
         match self.render_method {
             RenderMethod::Forward => OpaqueRendererMethod::Forward,
             RenderMethod::Deferred => OpaqueRendererMethod::Deferred,
@@ -331,7 +397,9 @@ impl SurfaceMaterialInfo {
 
     /// Spec dos templates (o hook `vertex()` é detectado no módulo do usuário pelo plugin).
     pub fn template_spec(&self) -> SurfaceTemplateSpec {
-        SurfaceTemplateSpec::new(self.name, self.shader)
+        let mut spec = SurfaceTemplateSpec::new(self.name, self.shader);
+        spec.model = self.model;
+        spec
     }
 }
 
@@ -578,6 +646,22 @@ mod tests {
         assert_eq!(info.opaque_render_method(), OpaqueRendererMethod::Forward);
         info.render_method = RenderMethod::Deferred;
         assert_eq!(info.opaque_render_method(), OpaqueRendererMethod::Deferred);
+        // Luz própria: sempre forward.
+        info.model = ShadingModel::Toon;
+        assert_eq!(info.opaque_render_method(), OpaqueRendererMethod::Forward);
+        assert_eq!(info.template_spec().model, ShadingModel::Toon);
+    }
+
+    #[test]
+    fn shading_model_names() {
+        for m in ShadingModel::ALL {
+            assert_eq!(ShadingModel::from_name(m.name()), Some(m));
+            assert_eq!(
+                m.builtin_module().is_some(),
+                m.custom_light() && m != ShadingModel::Custom
+            );
+        }
+        assert_eq!(ShadingModel::from_name("toon"), None);
     }
 
     #[test]

@@ -101,6 +101,7 @@ impl SurfaceMaterialAppExt for App {
                 file: spec.user_asset.clone(),
                 bindings: M::bindings(),
                 globals: M::globals(),
+                model: M::info().model,
             });
         register_templates(world, spec, user);
         self
@@ -226,6 +227,32 @@ pub struct UserModuleLayout {
     pub bindings: Vec<crate::material::MaterialBinding>,
     /// Nomes dos `MaterialGlobals`.
     pub globals: Vec<&'static str>,
+    /// Modelo de shading (`Custom` valida as assinaturas de `light()`/`ambient()`).
+    pub model: crate::material::ShadingModel,
+}
+
+impl UserModuleLayout {
+    /// Os diagnósticos do módulo do usuário `source` contra este layout: bindings
+    /// ([`validate_user_module`](crate::codegen::validate::validate_user_module)) e, com
+    /// `model = Custom`, as assinaturas do light@1
+    /// ([`validate_light_functions`](crate::codegen::validate::validate_light_functions)).
+    pub fn validate(&self, source: &str) -> Vec<prism_shader::ShaderDiagnostic> {
+        let mut out = crate::codegen::validate::validate_user_module(
+            source,
+            &self.file,
+            self.material,
+            &self.bindings,
+            &self.globals,
+        );
+        if self.model == crate::material::ShadingModel::Custom {
+            out.extend(crate::codegen::validate::validate_light_functions(
+                source,
+                &self.file,
+                self.material,
+            ));
+        }
+        out
+    }
 }
 
 /// Diagnósticos da última validação do módulo do usuário de cada material (por nome; vazio =
@@ -262,13 +289,7 @@ pub(crate) fn validate_user_modules(
         let Some(src) = shaders.get(l.user).map(|s| s.source.as_str()) else {
             continue;
         };
-        let found = crate::codegen::validate::validate_user_module(
-            src,
-            &l.file,
-            l.material,
-            &l.bindings,
-            &l.globals,
-        );
+        let found = l.validate(src);
         if diagnostics.0.get(l.material) == Some(&found) {
             continue;
         }
@@ -296,15 +317,7 @@ pub(crate) fn install_gate_validator(app: &mut App) {
                 .0
                 .iter()
                 .filter(|l| l.user == id)
-                .flat_map(|l| {
-                    crate::codegen::validate::validate_user_module(
-                        shader.source.as_str(),
-                        &l.file,
-                        l.material,
-                        &l.bindings,
-                        &l.globals,
-                    )
-                })
+                .flat_map(|l| l.validate(shader.source.as_str()))
                 .collect()
         }));
     install_gate_preview(app);
@@ -357,6 +370,7 @@ pub fn user_hooks(source: &str) -> Result<UserHooks, (UserHooks, String)> {
             UserHooks {
                 vertex_hook: declares_vertex_hook(source),
                 varyings: Vec::new(),
+                ambient_hook: false,
             },
             e.to_string(),
         )

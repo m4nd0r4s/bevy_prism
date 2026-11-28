@@ -33,6 +33,8 @@ use bevy::asset::uuid::Uuid;
 use bevy::prelude::*;
 use prism_bevy_compat::material::templates;
 
+use crate::material::ShadingModel;
+
 pub use varyings::{UserHooks, Varying, reflect_user_module};
 
 /// Pass de um template.
@@ -114,6 +116,12 @@ pub struct SurfaceTemplateSpec {
     /// atravessa para o fragment num varying `flat` na location 8). [`generate`] liga isto
     /// sozinho para os passes instanciados.
     pub gpu_instances: bool,
+    /// Modelo de shading: com luz própria ([`ShadingModel::custom_light`]) o fragment troca o
+    /// `apply_pbr_lighting` pelo loop do `light@1` (`custom_lighting`, Fase 5 §2.3).
+    pub model: ShadingModel,
+    /// O módulo do usuário tem `fn ambient(a: AmbientInput, s: Surface) -> vec3<f32>` (só vale
+    /// com `model = Custom`; sem ela, `bevy_prism::light_std::standard_ambient`).
+    pub ambient_hook: bool,
 }
 
 impl SurfaceTemplateSpec {
@@ -127,6 +135,8 @@ impl SurfaceTemplateSpec {
             vertex_hook: false,
             varyings: Vec::new(),
             gpu_instances: false,
+            model: ShadingModel::Lit,
+            ambient_hook: false,
         }
     }
 
@@ -134,6 +144,7 @@ impl SurfaceTemplateSpec {
     pub fn with_hooks(mut self, hooks: &UserHooks) -> Self {
         self.vertex_hook = hooks.vertex_hook;
         self.varyings = hooks.varyings.clone();
+        self.ambient_hook = hooks.ambient_hook;
         self
     }
 
@@ -142,7 +153,34 @@ impl SurfaceTemplateSpec {
         UserHooks {
             vertex_hook: self.vertex_hook,
             varyings: self.varyings.clone(),
+            ambient_hook: self.ambient_hook,
         }
+    }
+
+    /// Com o modelo `model`.
+    pub fn with_model(mut self, model: ShadingModel) -> Self {
+        self.model = model;
+        self
+    }
+
+    /// `(light, ambient)`: caminhos WESL completos das funções chamadas pelo loop de luz, ou
+    /// `None` sem luz própria.
+    pub fn light_functions(&self) -> Option<(String, String)> {
+        if !self.model.custom_light() {
+            return None;
+        }
+        if let Some(m) = self.model.builtin_module() {
+            return Some((format!("{m}::light"), format!("{m}::ambient")));
+        }
+        let ambient = if self.ambient_hook {
+            format!("{}::ambient", self.user_module)
+        } else {
+            format!(
+                "{}::standard_ambient",
+                prism_bevy_compat::material::LIGHT_STD_MODULE
+            )
+        };
+        Some((format!("{}::light", self.user_module), ambient))
     }
 
     /// Liga o hook `vertex()` do usuário.
@@ -396,6 +434,17 @@ pub fn fill(template: &str, spec: &SurfaceTemplateSpec) -> Result<String, Codege
     check_ident_path("módulo do usuário", &spec.user_module)?;
     check_ident_path("módulo gerado", &spec.gen_module)?;
     let mut out = sections(template, "VERTEX_HOOK", spec.vertex_hook)?;
+    // Luz própria (light@1): o loop entra no fragment; os caminhos das funções depois.
+    let light = spec.light_functions();
+    out = sections(&out, "CUSTOM_LIGHT", light.is_some())?;
+    if let Some((light_fn, ambient_fn)) = &light {
+        check_ident_path("função light", light_fn)?;
+        check_ident_path("função ambient", ambient_fn)?;
+        out = out
+            .replace("{{CUSTOM_LIGHTING}}", templates::LIGHT)
+            .replace("{{LIGHT_FN}}", light_fn)
+            .replace("{{AMBIENT_FN}}", ambient_fn);
+    }
     // O IO entra primeiro: ele mesmo tem marcadores.
     for (marker, text) in varyings_markers(spec)? {
         out = out.replace(marker, &text);
@@ -582,6 +631,7 @@ mod tests {
                     flat: true,
                 },
             ],
+            ambient_hook: false,
         };
         let spec = SurfaceTemplateSpec::new("grass", "materials/grass.wesl").with_hooks(&hooks);
         let t = generate(&spec).unwrap();
@@ -645,6 +695,62 @@ mod tests {
             template_handle("grass", TemplatePass::InstancedVertex),
             template_handle("grass", TemplatePass::Vertex)
         );
+    }
+
+    #[test]
+    fn custom_light_replaces_apply_pbr_lighting() {
+        let lit = generate(&SurfaceTemplateSpec::new("rock", "materials/rock.wesl")).unwrap();
+        assert!(
+            lit.fragment
+                .contains("out.color = apply_pbr_lighting(pbr_input);")
+        );
+        assert!(!lit.fragment.contains("custom_lighting"));
+        assert!(!lit.fragment.contains("bevy_prism::light"));
+        let custom = SurfaceTemplateSpec::new("toon_rock", "materials/toon_rock.wesl")
+            .with_model(ShadingModel::Custom);
+        let t = generate(&custom).unwrap();
+        for src in [&t.fragment, &t.instanced_fragment] {
+            assert!(src.contains("out.color = custom_lighting(pbr_input, s);"));
+            assert!(!src.contains("out.color = apply_pbr_lighting"));
+            assert!(src.contains("fn custom_lighting(p: pbr_types::PbrInput, s: Surface)"));
+            assert!(src.contains("direct += package::materials::toon_rock::light(l, s);"));
+            assert!(src.contains("bevy_prism::light_std::standard_ambient(a, s)"));
+        }
+        // O vertex e o prepass não mudam.
+        assert_eq!(
+            t.vertex,
+            generate(&SurfaceTemplateSpec::new(
+                "toon_rock",
+                "materials/toon_rock.wesl"
+            ))
+            .unwrap()
+            .vertex
+        );
+        assert!(!t.prepass.contains("custom_lighting"));
+        // ambient() do usuário.
+        let mut with_ambient = custom.clone();
+        with_ambient.ambient_hook = true;
+        let t = generate(&with_ambient).unwrap();
+        assert!(
+            t.fragment
+                .contains("package::materials::toon_rock::ambient(a, s)")
+        );
+        // Modelo pronto.
+        let toon =
+            SurfaceTemplateSpec::new("hero", "materials/hero.wesl").with_model(ShadingModel::Toon);
+        let t = generate(&toon).unwrap();
+        assert!(
+            t.fragment
+                .contains("bevy_prism::shading::toon::light(l, s)")
+        );
+        assert!(
+            t.fragment
+                .contains("bevy_prism::shading::toon::ambient(a, s)")
+        );
+        // `ambient_hook` só conta no Custom.
+        let mut toon2 = toon.clone();
+        toon2.ambient_hook = true;
+        assert_eq!(generate(&toon2).unwrap(), t);
     }
 
     #[test]

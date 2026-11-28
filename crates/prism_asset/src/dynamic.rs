@@ -807,7 +807,7 @@ pub fn register_def(world: &mut World, def: &DynamicSurfaceDef) {
         let mut shaders = world.resource_mut::<Assets<Shader>>();
         modules.register(&mut shaders, &module, source);
     });
-    let spec = SurfaceTemplateSpec::new(&def.name, &def.shader);
+    let spec = SurfaceTemplateSpec::new(&def.name, &def.shader).with_model(def.info.model);
     let user = world
         .resource::<AssetServer>()
         .load::<Shader>(spec.user_asset.clone());
@@ -837,6 +837,7 @@ pub fn register_def(world: &mut World, def: &DynamicSurfaceDef) {
         file: def.shader.clone(),
         bindings: def.bindings(),
         globals: Vec::new(),
+        model: def.info.model,
     });
 }
 
@@ -1002,10 +1003,10 @@ impl AssetLoader for DynamicMatLoader {
 
 fn model(l: &Lit) -> Result<ShadingModel, String> {
     match l {
-        Lit::Ident(i) if i == "Lit" => Ok(ShadingModel::Lit),
-        Lit::Ident(i) if i == "Unlit" => Ok(ShadingModel::Unlit),
-        _ => Err("`model`: esperado Lit ou Unlit".into()),
+        Lit::Ident(i) => ShadingModel::from_name(i).ok_or(()),
+        _ => Err(()),
     }
+    .map_err(|_| "`model`: esperado Lit, Unlit, Custom, Toon, Foliage ou Cloth".into())
 }
 
 fn cull(l: &Lit) -> Result<Cull, String> {
