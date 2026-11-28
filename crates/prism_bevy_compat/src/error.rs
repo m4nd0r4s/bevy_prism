@@ -1,13 +1,13 @@
-//! Device: erros, recovery e capacidades (ver `docs/spikes/spike-f-recovery.md` e
-//! `docs/phase-2-design.md`, "Leva 1 — Robustez").
+//! Device: errors, recovery and capabilities (see `docs/spikes/spike-f-recovery.md` and
+//! `docs/phase-2-design.md`, "Wave 1 — Robustness").
 //!
-//! O [`RenderErrorHandler`] é um ponteiro de função sem captura: o estado do wrapper do Prism
-//! tem de vir de recursos dos mundos.
+//! [`RenderErrorHandler`] is a non-capturing function pointer: the state of Prism's wrapper has
+//! to come from world resources.
 //!
-//! Também ficam aqui os tipos de adapter/device usados pelas capacidades (`GpuCapabilities`)
-//! e as operações de device que o Prism precisa fora do render graph: `poll` por frame
-//! (regra 3 da phase-0 §3.4), sondar se existe adapter (testes que fazem `SKIP`) e destruir o
-//! device (testes de recovery com um `DeviceLost` real).
+//! This module also holds the adapter/device types used by the capabilities
+//! (`GpuCapabilities`) and the device operations Prism needs outside the render graph: per-frame
+//! `poll` (rule 3 of phase-0 §3.4), probing for an adapter (tests that `SKIP`) and destroying
+//! the device (recovery tests with a real `DeviceLost`).
 
 pub use bevy::render::error_handler::{
     ErrorType, RenderError, RenderErrorHandler, RenderErrorPolicy,
@@ -19,28 +19,28 @@ pub use bevy::render::render_resource::{
     DownlevelFlags, TextureFormatFeatureFlags, WgpuAdapterInfo, WgpuFeatures, WgpuLimits,
 };
 
-/// Capacidades "downlevel" do adapter (WebGL2/GLES não têm compute, por exemplo).
+/// The adapter's "downlevel" capabilities (WebGL2/GLES have no compute, for example).
 pub use wgpu::DownlevelCapabilities;
 
-/// Faz um `poll` **não bloqueante** do device: entrega callbacks de `map_async` e, sobretudo,
-/// o callback de `DeviceLost` (sem isso o Bevy só percebe a perda ~140 frames depois; spike F,
-/// regra 3). Erros do `poll` são ignorados (o `DeviceErrorHandler` do Bevy já os reporta).
+/// Does a **non-blocking** device `poll`: delivers `map_async` callbacks and, above all, the
+/// `DeviceLost` callback (without it Bevy only notices the loss ~140 frames later; spike F,
+/// rule 3). `poll` errors are ignored (Bevy's `DeviceErrorHandler` already reports them).
 pub fn poll_device(device: &RenderDevice) {
     let _ = device.poll(bevy::render::render_resource::PollType::Poll);
 }
 
-/// Destrói o device de verdade (`wgpu::Device::destroy`), provocando um
-/// [`ErrorType::DeviceLost`] real. **Só para testes de recovery.**
+/// Really destroys the device (`wgpu::Device::destroy`), triggering a real
+/// [`ErrorType::DeviceLost`]. **Recovery tests only.**
 pub fn destroy_device(device: &RenderDevice) {
     device.wgpu_device().destroy();
 }
 
-/// Capacidades downlevel do adapter em uso.
+/// Downlevel capabilities of the adapter in use.
 pub fn downlevel_capabilities(adapter: &RenderAdapter) -> DownlevelCapabilities {
     adapter.get_downlevel_capabilities()
 }
 
-/// Flags de suporte do `format` neste adapter (`STORAGE_READ_WRITE`, ...) e os usos permitidos.
+/// Support flags of `format` on this adapter (`STORAGE_READ_WRITE`, ...) and the allowed usages.
 pub fn texture_format_features(
     adapter: &RenderAdapter,
     format: bevy::render::render_resource::TextureFormat,
@@ -48,11 +48,11 @@ pub fn texture_format_features(
     adapter.get_texture_format_features(format)
 }
 
-/// Sonda (sem criar device) se existe um adapter de GPU com os backends padrão do Bevy.
-/// Devolve o nome e o backend do adapter, ou `None`.
+/// Probes (without creating a device) whether a GPU adapter exists with Bevy's default
+/// backends. Returns the adapter's name and backend, or `None`.
 ///
-/// Usado pelo `prism_test` para imprimir `SKIP` em máquinas sem GPU em vez de entrar em pânico
-/// dentro do `RenderPlugin`.
+/// Used by `prism_test` to print `SKIP` on machines without a GPU instead of panicking inside
+/// `RenderPlugin`.
 pub fn probe_adapter() -> Option<String> {
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());

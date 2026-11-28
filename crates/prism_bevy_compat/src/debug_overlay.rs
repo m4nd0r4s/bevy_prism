@@ -1,7 +1,7 @@
-//! Overlay de buffers do renderer do `bevy_dev_tools` (`RenderDebugOverlayPlugin`, B14):
-//! profundidade, normais, motion vectors e G-buffer do deferred, por cima dos modos de
-//! visualização do Prism (`docs/phase-4-design.md` §4.5, prism-sjr.31). Só com a feature
-//! `dev_tools` (puxa `bevy_ui`/texto; ligada pela feature `inspector` do `bevy_prism`).
+//! Renderer buffer overlay from `bevy_dev_tools` (`RenderDebugOverlayPlugin`, B14): depth,
+//! normals, motion vectors and the deferred G-buffer, on top of Prism's view modes
+//! (`docs/phase-4-design.md` §4.5, prism-sjr.31). Only with the `dev_tools` feature (pulls in
+//! `bevy_ui`/text; enabled by the `inspector` feature of `bevy_prism`).
 
 use bevy::core_pipeline::prepass::{
     DeferredPrepass, DepthPrepass, MotionVectorPrepass, NormalPrepass,
@@ -11,27 +11,27 @@ use bevy::dev_tools::render_debug::{
 };
 use bevy::prelude::*;
 
-/// Um modo do overlay (o tipo do Prism; o do Bevy fica aqui dentro).
+/// An overlay mode (Prism's type; Bevy's stays inside this module).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum OverlayMode {
-    /// Profundidade (prepass ou deferred).
+    /// Depth (prepass or deferred).
     Depth,
-    /// Normais da view (prepass de normais ou deferred).
+    /// View-space normals (normal prepass or deferred).
     Normal,
     /// Motion vectors.
     MotionVectors,
-    /// G-buffer do deferred.
+    /// Deferred G-buffer.
     Deferred,
-    /// Cor base do deferred.
+    /// Deferred base color.
     DeferredBaseColor,
-    /// Emissivo do deferred.
+    /// Deferred emissive.
     DeferredEmissive,
-    /// Metálico/rugosidade do deferred.
+    /// Deferred metallic/roughness.
     DeferredMetallicRoughness,
 }
 
 impl OverlayMode {
-    /// Todos, na ordem do ciclo.
+    /// All of them, in cycle order.
     pub const ALL: [Self; 7] = [
         Self::Depth,
         Self::Normal,
@@ -42,7 +42,7 @@ impl OverlayMode {
         Self::DeferredMetallicRoughness,
     ];
 
-    /// Nome curto.
+    /// Short name.
     pub fn name(self) -> &'static str {
         match self {
             Self::Depth => "depth",
@@ -67,7 +67,7 @@ impl OverlayMode {
         }
     }
 
-    /// A câmera tem o prepass que o modo precisa?
+    /// Does the camera have the prepass this mode needs?
     fn supported(self, depth: bool, normal: bool, motion: bool, deferred: bool) -> bool {
         match self {
             Self::Depth => depth || deferred,
@@ -78,11 +78,11 @@ impl OverlayMode {
     }
 }
 
-/// O overlay ligado agora (`None` = desligado). Mude com [`set_overlay`].
+/// The overlay currently on (`None` = off). Change it with [`set_overlay`].
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CurrentOverlay(pub Option<OverlayMode>);
 
-/// Registra o `RenderDebugOverlayPlugin` do Bevy (sem as teclas F1/F2 dele).
+/// Registers Bevy's `RenderDebugOverlayPlugin` (without its F1/F2 keys).
 pub struct PrismDebugOverlayPlugin;
 
 impl Plugin for PrismDebugOverlayPlugin {
@@ -104,7 +104,7 @@ type CameraPrepasses = (
     Has<DeferredPrepass>,
 );
 
-/// Os modos que alguma câmera suporta (pelos prepasses dela), na ordem do ciclo.
+/// The modes some camera supports (by its prepasses), in cycle order.
 pub fn supported_modes(world: &mut World) -> Vec<OverlayMode> {
     let mut q = world.query_filtered::<CameraPrepasses, With<Camera>>();
     let cams: Vec<_> = q.iter(world).map(|c| (c.2, c.3, c.4, c.5)).collect();
@@ -114,12 +114,12 @@ pub fn supported_modes(world: &mut World) -> Vec<OverlayMode> {
         .collect()
 }
 
-/// Liga o overlay em `mode` (`None` desliga). Vale para as câmeras com o prepass do modo.
+/// Turns the overlay on in `mode` (`None` turns it off). Applies to cameras with the mode's prepass.
 pub fn set_overlay(world: &mut World, mode: Option<OverlayMode>) {
     world.insert_resource(CurrentOverlay(mode));
 }
 
-/// Põe o `RenderDebugOverlay` nas câmeras quando o modo muda (e nas câmeras novas).
+/// Puts `RenderDebugOverlay` on the cameras when the mode changes (and on new cameras).
 fn apply_overlay(
     current: Res<CurrentOverlay>,
     mut global: ResMut<GlobalRenderDebugOverlay>,

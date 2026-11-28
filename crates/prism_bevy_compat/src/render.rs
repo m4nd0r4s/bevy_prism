@@ -1,10 +1,10 @@
-//! Tipos de baixo nível do render do Bevy usados pelo Prism (ver `docs/phase-1-design.md` §1).
+//! Low-level Bevy render types used by Prism (see `docs/phase-1-design.md` §1).
 //!
-//! As outras crates importam daqui em vez de `bevy::render::{render_resource, renderer, ..}`.
-//! A regra é verificada por `tests/boundary.rs`.
+//! The other crates import from here instead of `bevy::render::{render_resource, renderer, ..}`.
+//! The rule is checked by `tests/boundary.rs`.
 
-/// Reexport completo de `bevy::render::render_resource` (pipelines, bind groups, buffers,
-/// texturas e os tipos do wgpu).
+/// Full reexport of `bevy::render::render_resource` (pipelines, bind groups, buffers,
+/// textures and the wgpu types).
 pub mod render_resource {
     pub use bevy::render::render_resource::*;
 }
@@ -26,32 +26,32 @@ pub use bevy::render::texture::GpuImage;
 pub use bevy::render::view::ViewUniformOffset;
 pub use bevy::render::{GpuResourceAppExt, init_gpu_resource};
 
-// Fase 2 (grafo, bindings por view, timings).
+// Phase 2 (graph, per-view bindings, timings).
 pub use bevy::core_pipeline::prepass::ViewPrepassTextures;
-/// Marca as views raiz que não são câmeras (as views auxiliares das sombras de luzes pontuais e
-/// spot, no Bevy 0.20.1): o `camera_driver` roda o `Core3d` delas **antes** das câmeras, com o
-/// [`CurrentView`] apontando para a view auxiliar.
+/// Marks the root views that are not cameras (the auxiliary views for point and spot light
+/// shadows, in Bevy 0.20.1): `camera_driver` runs their `Core3d` **before** the cameras, with
+/// [`CurrentView`] pointing at the auxiliary view.
 pub use bevy::core_pipeline::schedule::RootNonCameraView;
 pub use bevy::render::renderer::CurrentView;
-/// A entidade do render world de uma entidade do main world (câmeras, por exemplo).
+/// The render-world entity of a main-world entity (cameras, for example).
 pub use bevy::render::sync_world::RenderEntity;
 pub use bevy::render::view::{ViewUniform, ViewUniforms};
-/// Tipos do wgpu sem reexport no Bevy (timestamp queries).
+/// wgpu types that Bevy doesn't reexport (timestamp queries).
 pub mod wgpu_extra {
     pub use wgpu::{ComputePassTimestampWrites, QuerySet, QuerySetDescriptor, QueryType};
 }
 
-/// Ordem de submissão dos command buffers dentro de um schedule de câmera (`Core3d`/`Core2d`).
+/// Submission order of command buffers inside a camera schedule (`Core3d`/`Core2d`).
 ///
-/// Os sistemas de render do Bevy 0.20.1 gravam num `RenderContext`, cujo buffer (`SystemBuffer`)
-/// só entra na fila do frame (`PendingCommandBuffers`) quando o schedule aplica os buffers, e o
-/// `Core3d`/`Core2d` desligam os sync points automáticos (`auto_insert_apply_deferred: false`): os
-/// buffers de **todos** os passes de uma câmera entram no fim do schedule, na ordem topológica.
-/// Um sistema exclusivo (o executor do Prism) que roda sistemas com `RenderContext` por dentro
-/// empurra os comandos **na hora** — antes de todos os passes do Bevy daquela câmera, qualquer
-/// que seja a ordem no schedule. [`capture_commands`](submit::capture_commands) tira da fila o
-/// que o executor gravou, e [`DeferredCommands`](submit::DeferredCommands) (num sistema
-/// `Deferred` logo depois dele) devolve na posição topológica.
+/// Bevy 0.20.1 render systems record into a `RenderContext`, whose buffer (`SystemBuffer`) only
+/// enters the frame queue (`PendingCommandBuffers`) when the schedule applies buffers, and
+/// `Core3d`/`Core2d` disable automatic sync points (`auto_insert_apply_deferred: false`): the
+/// buffers of **all** of a camera's passes enter at the end of the schedule, in topological
+/// order. An exclusive system (Prism's executor) that runs `RenderContext` systems internally
+/// pushes its commands **immediately** — before all of Bevy's passes for that camera, whatever
+/// the schedule order. [`capture_commands`](submit::capture_commands) pulls what the executor
+/// recorded out of the queue, and [`DeferredCommands`](submit::DeferredCommands) (in a
+/// `Deferred` system right after it) puts it back at the topological position.
 pub mod submit {
     use bevy::ecs::system::{SystemBuffer, SystemMeta};
     use bevy::ecs::world::DeferredWorld;
@@ -59,24 +59,24 @@ pub mod submit {
     use bevy::render::renderer::PendingCommandBuffers;
     use wgpu::CommandBuffer;
 
-    /// Command buffers já finalizados, fora da fila do frame.
+    /// Already-finished command buffers, outside the frame queue.
     #[derive(Default)]
     pub struct CapturedCommands(Vec<CommandBuffer>);
 
     impl CapturedCommands {
-        /// Sem comandos?
+        /// No commands?
         pub fn is_empty(&self) -> bool {
             self.0.is_empty()
         }
 
-        /// Move os comandos de `other` para o fim destes.
+        /// Moves the commands of `other` to the end of these.
         pub fn append(&mut self, other: &mut CapturedCommands) {
             self.0.append(&mut other.0);
         }
     }
 
-    /// Roda `f` e devolve (fora da fila do frame) os command buffers que ele empurrou para a
-    /// `PendingCommandBuffers`. A fila anterior fica intacta.
+    /// Runs `f` and returns (outside the frame queue) the command buffers it pushed to
+    /// `PendingCommandBuffers`. The previous queue is left intact.
     pub fn capture_commands<R>(
         world: &mut World,
         f: impl FnOnce(&mut World) -> R,
@@ -96,8 +96,8 @@ pub mod submit {
         (r, CapturedCommands(cmds))
     }
 
-    /// `SystemBuffer` (use como `Deferred<DeferredCommands>`) que põe os comandos na fila do
-    /// frame quando o schedule aplica os buffers: na posição topológica do sistema dono.
+    /// `SystemBuffer` (use as `Deferred<DeferredCommands>`) that puts the commands in the frame
+    /// queue when the schedule applies buffers: at the owner system's topological position.
     #[derive(Default)]
     pub struct DeferredCommands(pub CapturedCommands);
 
@@ -112,10 +112,10 @@ pub mod submit {
     }
 }
 
-// v0.3.2 (prism-aov.41/.26): views de sombra e slots por view.
-/// Views das cascatas de sombra direcional de uma câmera (render world; `lights` são as views).
+// v0.3.2 (prism-aov.41/.26): shadow views and per-view slots.
+/// Views of a camera's directional shadow cascades (render world; `lights` are the views).
 pub use bevy::pbr::{LightEntity, ViewLightEntities};
-/// A câmera extraída (ordem, alvo).
+/// The extracted camera (order, target).
 pub use bevy::render::camera::ExtractedCamera;
-/// View extraída (matrizes, `retained_view_entity`).
+/// Extracted view (matrices, `retained_view_entity`).
 pub use bevy::render::view::ExtractedView;

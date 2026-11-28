@@ -1,12 +1,13 @@
-//! Reexports de `shader` e réplica da composição WESL do Bevy (ver `docs/phase-1-design.md` §1 e §3).
+//! `shader` reexports and a replica of Bevy's WESL composition (see `docs/phase-1-design.md`
+//! §1 and §3).
 //!
-//! O Bevy 0.20.1 não expõe o módulo composto que entrega ao wgpu (spike H). Este módulo
-//! reproduz `ShaderCache::get` (`bevy_shader-0.20.1/src/shader_cache.rs:209-330`) com o
-//! **mesmo** [`ShaderResolver`], as **mesmas** `wesl::CompileOptions` e o mesmo módulo virtual
-//! `constants`, de modo que o WGSL produzido é byte a byte o que o Bevy compila.
+//! Bevy 0.20.1 doesn't expose the composed module it hands to wgpu (spike H). This module
+//! reproduces `ShaderCache::get` (`bevy_shader-0.20.1/src/shader_cache.rs:209-330`) with the
+//! **same** [`ShaderResolver`], the **same** `wesl::CompileOptions` and the same virtual
+//! `constants` module, so the WGSL produced is byte-for-byte what Bevy compiles.
 //!
-//! Tudo o que depende de detalhes internos do Bevy (caminho de módulo, fechamento de
-//! `shader_defs`, detecção de módulo inexistente) vive aqui e deve ser revisto a cada release.
+//! Everything that depends on Bevy internals (module path, `shader_defs` closure, missing-module
+//! detection) lives here and must be reviewed on every release.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
@@ -24,10 +25,10 @@ pub use wesl;
 
 use wesl::syntax::{ModulePath, PathOrigin};
 
-/// Réplica de `bevy_shader::shader_cache::wesl_module_path` (que é `pub(crate)`).
+/// Replica of `bevy_shader::shader_cache::wesl_module_path` (which is `pub(crate)`).
 ///
-/// Converte o `import_path` de um [`Shader`] no caminho de módulo WESL pelo qual ele é
-/// importável (`ShaderImport::Custom("game::boids")` → `game::boids`;
+/// Converts a [`Shader`]'s `import_path` into the WESL module path it can be imported by
+/// (`ShaderImport::Custom("game::boids")` → `game::boids`;
 /// `ShaderImport::AssetPath("/shaders/a")` → `package::shaders::a`).
 pub fn wesl_module_path(import_path: &ShaderImport) -> Option<ModulePath> {
     match import_path {
@@ -56,10 +57,10 @@ pub fn wesl_module_path(import_path: &ShaderImport) -> Option<ModulePath> {
     }
 }
 
-/// Se o erro do wesl for "módulo não encontrado", devolve o caminho do módulo que falta.
+/// If the wesl error is "module not found", returns the path of the missing module.
 ///
-/// É a mesma condição que faz o Bevy devolver `ShaderCacheError::ShaderImportNotYetAvailable`
-/// (e deixar o pipeline pendente para sempre, se o módulo nunca aparecer).
+/// It is the same condition that makes Bevy return `ShaderCacheError::ShaderImportNotYetAvailable`
+/// (and leave the pipeline pending forever if the module never shows up).
 pub fn missing_module(error: &wesl::Error) -> Option<&ModulePath> {
     use wesl::error::{ImportError, ResolveError};
     match error {
@@ -73,8 +74,8 @@ pub fn missing_module(error: &wesl::Error) -> Option<&ModulePath> {
     }
 }
 
-/// As `CompileOptions` que o Bevy usa (`shader_cache.rs:223-228`), já com as flags de features
-/// derivadas dos `shader_defs`.
+/// The `CompileOptions` Bevy uses (`shader_cache.rs:223-228`), with the feature flags derived
+/// from the `shader_defs`.
 fn bevy_compile_options() -> wesl::CompileOptions {
     wesl::CompileOptions {
         imports: true,
@@ -84,41 +85,41 @@ fn bevy_compile_options() -> wesl::CompileOptions {
     }
 }
 
-/// Resultado de [`compose`]: o WGSL final e tudo o que é preciso para mapear erros.
+/// Result of [`compose`]: the final WGSL and everything needed to map errors.
 pub struct Composition {
-    /// Caminho de módulo do shader raiz.
+    /// Module path of the root shader.
     pub main_path: ModulePath,
-    /// Nome de exibição do shader raiz (o `Shader::path`, ex.: `shaders/boids.wesl`).
+    /// Display name of the root shader (its `Shader::path`, e.g. `shaders/boids.wesl`).
     pub main_display: String,
-    /// WGSL composto, exatamente o que o Bevy entrega ao wgpu.
+    /// Composed WGSL, exactly what Bevy hands to wgpu.
     pub wgsl: String,
-    /// Resultado completo do wesl (`None` para shaders WGSL puros, que não são compostos).
+    /// Full wesl result (`None` for plain WGSL shaders, which aren't composed).
     pub result: Option<wesl::CompileResult>,
-    /// Fonte do `constants` virtual usado na composição.
+    /// Source of the virtual `constants` module used in the composition.
     pub constants_source: String,
 }
 
-/// Erro de [`compose`].
+/// Error from [`compose`].
 pub enum ComposeError {
-    /// O shader (ou um import dele) ainda não está em `Assets<Shader>`.
+    /// The shader (or one of its imports) is not in `Assets<Shader>` yet.
     NotLoaded(AssetId<Shader>),
-    /// O shader não é WGSL/WESL (ex.: SPIR-V).
+    /// The shader is not WGSL/WESL (e.g. SPIR-V).
     Unsupported(String),
-    /// O caminho de import do shader raiz não é um caminho de módulo WESL válido.
+    /// The root shader's import path is not a valid WESL module path.
     MalformedImportPath(String),
-    /// Erro do compositor WESL (sintaxe, import inexistente, etc.).
+    /// WESL compositor error (syntax, missing import, etc.).
     Wesl {
-        /// Erro original do wesl.
+        /// The original wesl error.
         error: Box<wesl::Error>,
-        /// Nome de exibição do shader raiz.
+        /// Display name of the root shader.
         main_display: String,
-        /// Fontes conhecidas por caminho de módulo: `(nome de exibição, fonte)`.
+        /// Known sources by module path: `(display name, source)`.
         sources: HashMap<ModulePath, (String, String)>,
     },
 }
 
-/// Resolver que delega ao [`ShaderResolver`] do Bevy e acrescenta nomes de exibição
-/// (o `Shader::path`) para que os diagnósticos do wesl e o sourcemap tragam o arquivo.
+/// Resolver that delegates to Bevy's [`ShaderResolver`] and adds display names (the
+/// `Shader::path`) so wesl diagnostics and the sourcemap carry the file.
 struct DisplayResolver<'a> {
     inner: ShaderResolver<'a>,
     paths: &'a HashMap<ModulePath, AssetId<Shader>>,
@@ -142,11 +143,11 @@ impl wesl::Resolver for DisplayResolver<'_> {
     }
 }
 
-/// Índices sobre `Assets<Shader>` equivalentes aos do `ShaderCache` do Bevy.
+/// Indices over `Assets<Shader>` equivalent to those of Bevy's `ShaderCache`.
 struct Index {
-    /// `import_path_shaders` do Bevy.
+    /// Bevy's `import_path_shaders`.
     by_import: HashMap<ShaderImport, AssetId<Shader>>,
-    /// `module_path_to_asset_id` do Bevy (só shaders WESL).
+    /// Bevy's `module_path_to_asset_id` (WESL shaders only).
     by_module: HashMap<ModulePath, AssetId<Shader>>,
 }
 
@@ -169,8 +170,8 @@ impl Index {
     }
 }
 
-/// Copia para `out` o shader `root` e o fechamento transitivo dos seus imports.
-/// Devolve os `shader_defs` dos dependentes (`closure_defs` do Bevy, sem o próprio `root`).
+/// Copies the `root` shader and the transitive closure of its imports into `out`.
+/// Returns the dependencies' `shader_defs` (Bevy's `closure_defs`, without `root` itself).
 fn collect_closure(
     shaders: &Assets<Shader>,
     index: &Index,
@@ -200,10 +201,10 @@ fn collect_closure(
     closure_defs
 }
 
-/// Compõe `id` com os `shader_defs` dados exatamente como o `ShaderCache` do Bevy 0.20.1.
+/// Composes `id` with the given `shader_defs` exactly like Bevy 0.20.1's `ShaderCache`.
 ///
-/// Custo: um índice sobre `Assets<Shader>` (sem clonar fontes) e a cópia só dos shaders
-/// alcançáveis pelos imports do shader raiz.
+/// Cost: an index over `Assets<Shader>` (without cloning sources) and a copy of only the
+/// shaders reachable through the root shader's imports.
 pub fn compose(
     shaders: &Assets<Shader>,
     id: AssetId<Shader>,
@@ -212,12 +213,12 @@ pub fn compose(
     compose_inner(shaders, id, shader_defs).0
 }
 
-/// O fechamento de imports de `root` (inclusive ele mesmo) composto com `shader_defs`, como o
-/// `ShaderCache` do Bevy o vê depois de compilar: os shaders dos quais um pipeline com `root`
-/// depende (B2), **inclusive** módulos referenciados só por caminho qualificado no corpo (como
-/// os templates do Prism chamam o módulo do usuário), que a varredura de imports do Bevy não vê.
-/// Também quando a composição falha (o que foi alcançado até o erro). Usado pelo portão de
-/// validação do `prism_shader`.
+/// The import closure of `root` (including itself) composed with `shader_defs`, as Bevy's
+/// `ShaderCache` sees it after compiling: the shaders a pipeline with `root` depends on (B2),
+/// **including** modules referenced only by a qualified path in the body (the way Prism's
+/// templates call the user's module), which Bevy's import scan doesn't see. Also returned when
+/// composition fails (whatever was reached before the error). Used by the `prism_shader`
+/// validation gate.
 pub fn import_closure(
     shaders: &Assets<Shader>,
     root: AssetId<Shader>,
@@ -251,7 +252,7 @@ fn compose_inner(
         Source::SpirV(_) => {
             return (
                 Err(ComposeError::Unsupported(format!(
-                    "shader `{main_display}` é SPIR-V; só WGSL/WESL são suportados"
+                    "shader `{main_display}` is SPIR-V; only WGSL/WESL are supported"
                 ))),
                 vec![id],
             );
@@ -272,7 +273,7 @@ fn compose_inner(
     let mut closure = HashMap::default();
     let closure_defs = collect_closure(shaders, &index, id, &mut closure);
 
-    // Fonte do `constants` e flags, como em `shader_cache.rs:249-281`.
+    // `constants` source and flags, as in `shader_cache.rs:249-281`.
     let mut options = bevy_compile_options();
     let mut constants = BTreeMap::new();
     for def in closure_defs
@@ -302,8 +303,8 @@ fn compose_inner(
         .map(|(name, value)| format!("const {name} = {value};\n"))
         .collect();
 
-    // O `imports` do Bevy é uma varredura textual; se algum módulo existente ficou fora do
-    // fechamento (ex.: caminho qualificado inline), acrescenta-o e tenta de novo.
+    // Bevy's `imports` is a textual scan; if some existing module was left out of the
+    // closure (e.g. an inline qualified path), add it and try again.
     let mut attempts = 0;
     loop {
         let result = {
@@ -372,7 +373,7 @@ fn canonical(path: &ModulePath) -> ModulePath {
     }
 }
 
-/// Converte o formato de storage texture do naga no [`TextureFormat`] do wgpu usado pelo Bevy.
+/// Converts naga's storage texture format into the wgpu [`TextureFormat`] Bevy uses.
 pub fn storage_format_to_texture_format(format: naga::StorageFormat) -> TextureFormat {
     wgpu_naga_bridge::map_storage_format_from_naga(format)
 }
@@ -403,7 +404,7 @@ mod tests {
             "shaders/main.wesl",
         ));
         let Ok(c) = compose(&shaders, main.id(), &[ShaderDefVal::UInt("G".into(), 3)]) else {
-            panic!("composição falhou")
+            panic!("composition failed")
         };
         assert!(c.wgsl.contains("const constants_G = 3;"), "{}", c.wgsl);
         assert_eq!(c.main_display, "shaders/main.wesl");
@@ -420,7 +421,7 @@ mod tests {
             Err(ComposeError::Wesl { error, .. }) => {
                 assert_eq!(missing_module(&error).unwrap().to_string(), "game::nope");
             }
-            _ => panic!("esperava ModuleNotFound"),
+            _ => panic!("expected ModuleNotFound"),
         }
     }
 }

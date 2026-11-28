@@ -1,8 +1,8 @@
-//! Única crate que toca APIs internas/instáveis do Bevy (alvo: **Bevy 0.20.1**).
+//! The only crate that touches Bevy's internal/unstable APIs (target: **Bevy 0.20.1**).
 //!
-//! Todas as outras crates do Prism acessam o Bevy de baixo nível só através destes módulos.
-//! Ao migrar para uma nova versão do Bevy, esta é a crate a reescrever.
-//! Ver `docs/phase-1-design.md` §1.
+//! Every other Prism crate reaches low-level Bevy only through these modules.
+//! When migrating to a new Bevy release, this is the crate to rewrite.
+//! See `docs/phase-1-design.md` §1.
 
 #[cfg(feature = "dev_tools")]
 pub mod debug_overlay;

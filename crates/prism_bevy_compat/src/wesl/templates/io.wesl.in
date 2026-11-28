@@ -1,7 +1,7 @@
-// ---- IO próprio do Prism (só materiais com `struct Varyings`; docs/phase-3-design.md §2.1) ----
-// Os campos do Bevy 0.20.1 nas MESMAS locations do VertexOutput (forward_io.wesl e
-// prepass/io.wesl), mais os varyings do usuário a partir da location 10 (spike P3).
-// `prism_to_vertex_output` reconstrói o VertexOutput do Bevy para o compat/PBR.
+// ---- Prism's own IO (only materials with `struct Varyings`; docs/phase-3-design.md §2.1) ----
+// Bevy 0.20.1's fields at the SAME locations as VertexOutput (forward_io.wesl and
+// prepass/io.wesl), plus the user's varyings from location 10 on (spike P3).
+// `prism_to_vertex_output` rebuilds Bevy's VertexOutput for compat/PBR.
 
 @if(PREPASS_PIPELINE)
 struct PrismVertexOutput {
@@ -14,7 +14,7 @@ struct PrismVertexOutput {
     @if(MOTION_VECTOR_PREPASS) @location(5) previous_world_position: vec4<f32>,
     @if(UNCLIPPED_DEPTH_ORTHO_EMULATION) @location(6) unclipped_depth: f32,
     @if(VERTEX_OUTPUT_INSTANCE_INDEX && !PRISM_GPU_INSTANCES) @location(7) @interpolate(flat) instance_index: u32,
-    // Caminho instanciado: a instância do desenho no lugar do índice do mesh[] (que é sempre 0).
+    // Instanced path: the draw's instance instead of the mesh[] index (which is always 0).
     @if(PRISM_GPU_INSTANCES) @location(7) @interpolate(flat) prism_instance: u32,
     @if(VERTEX_COLORS) @location(8) color: vec4<f32>,
     @if(VISIBILITY_RANGE_DITHER) @location(9) @interpolate(flat) visibility_range_dither: i32,

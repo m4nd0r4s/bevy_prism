@@ -1,10 +1,10 @@
-//! Fronteira de acesso ao Bevy (`docs/phase-1-design.md` §0): só a `prism_bevy_compat` pode
-//! importar módulos internos ou instáveis do Bevy. Este teste varre `crates/*/src/**/*.rs`
-//! das outras crates e falha se encontrar um caminho proibido fora da allowlist.
+//! Bevy access boundary (`docs/phase-1-design.md` §0): only `prism_bevy_compat` may import
+//! Bevy's internal or unstable modules. This test scans `crates/*/src/**/*.rs` of the other
+//! crates and fails if it finds a forbidden path outside the allowlist.
 
 use std::path::{Path, PathBuf};
 
-/// Prefixos de caminho proibidos fora da `prism_bevy_compat`.
+/// Path prefixes forbidden outside `prism_bevy_compat`.
 const FORBIDDEN: &[&str] = &[
     "bevy::render::render_resource",
     "bevy::render::renderer",
@@ -17,13 +17,13 @@ const FORBIDDEN: &[&str] = &[
     "bevy::render::pipelined_rendering",
     "bevy::core_pipeline::schedule",
     "bevy::shader::ShaderResolver",
-    // Fase 3 (docs/phase-3-design.md §1): internals do pipeline de material.
+    // Phase 3 (docs/phase-3-design.md §1): material pipeline internals.
     "bevy::pbr::MaterialPipeline",
     "bevy::pbr::MaterialPipelineKey",
     "bevy::pbr::MeshPipelineKey",
     "bevy::pbr::StandardMaterialFlags",
     "bevy::render::gpu_component_array_buffer",
-    // Fase 4 (docs/phase-4-design.md §1): material apagado, pre-warm, glTF interno, overlay.
+    // Phase 4 (docs/phase-4-design.md §1): type-erased material, pre-warm, glTF internals, overlay.
     "bevy::pbr::SpecializedMaterialPipelineCache",
     "bevy::pbr::SpecializedPrepassMaterialPipelineCache",
     "bevy::pbr::SpecializedShadowMaterialPipelineCache",
@@ -41,7 +41,7 @@ const FORBIDDEN: &[&str] = &[
     "bevy::render::camera::DirtySpecializations",
     "bevy::gltf::extensions",
     "bevy::dev_tools::render_debug",
-    // Fase 5 (docs/phase-5-design.md §1): executor de pós-processamento.
+    // Phase 5 (docs/phase-5-design.md §1): post-processing executor.
     "bevy::core_pipeline::FullscreenShader",
     "bevy::core_pipeline::prepass::ViewPrepassTextures",
     "bevy::core_pipeline::tonemapping::tonemapping",
@@ -51,8 +51,8 @@ const FORBIDDEN: &[&str] = &[
     "bevy::render::view::ViewDepthStencilTexture",
     "bevy::render::globals",
     "bevy::post_process::bloom::bloom",
-    // Fase 5 (docs/phase-5-design.md §1): material 2D e sprite (os componentes `Sprite`,
-    // `SpriteMaterial`, `Mesh2d`, `MeshMaterial2d` e `Camera2d` continuam livres).
+    // Phase 5 (docs/phase-5-design.md §1): 2D material and sprite (the `Sprite`,
+    // `SpriteMaterial`, `Mesh2d`, `MeshMaterial2d` and `Camera2d` components remain free).
     "bevy::sprite_render::Material2d",
     "bevy::sprite_render::Material2dKey",
     "bevy::sprite_render::Material2dPipeline",
@@ -63,13 +63,13 @@ const FORBIDDEN: &[&str] = &[
     "bevy::core_pipeline::core_2d::Opaque2d",
 ];
 
-/// Pacotes WESL do Bevy que só o WESL da `prism_bevy_compat` pode importar ou referenciar.
+/// Bevy WESL packages that only `prism_bevy_compat`'s WESL may import or reference.
 const FORBIDDEN_WESL: &[&str] = &["bevy_pbr::", "bevy_core_pipeline::", "bevy_sprite_render::"];
 
-/// Exceções explícitas: `(caminho relativo do arquivo, prefixo proibido)`.
+/// Explicit exceptions: `(relative file path, forbidden prefix)`.
 const ALLOWLIST: &[(&str, &str)] = &[];
 
-/// Expande uma árvore de `use` (sem o `use` e sem o `;`) em caminhos completos.
+/// Expands a `use` tree (without `use` and `;`) into full paths.
 fn expand_use_tree(tree: &str) -> Vec<String> {
     let tree: String = tree.chars().filter(|c| !c.is_whitespace()).collect();
     let mut out = Vec::new();
@@ -117,7 +117,7 @@ fn split_top_level(s: &str) -> Vec<&str> {
     parts
 }
 
-/// Caminhos citados num arquivo: árvores de `use` expandidas + caminhos `bevy::..` em linha.
+/// Paths mentioned in a file: expanded `use` trees + inline `bevy::..` paths.
 fn paths_in_source(src: &str) -> Vec<(usize, String)> {
     let mut out = Vec::new();
     let code: Vec<(usize, &str)> = src
@@ -125,7 +125,7 @@ fn paths_in_source(src: &str) -> Vec<(usize, String)> {
         .enumerate()
         .filter(|(_, l)| !l.trim_start().starts_with("//"))
         .collect();
-    // Junta as linhas para poder ler `use` multilinha.
+    // Join lines so multi-line `use` can be read.
     let mut i = 0;
     while i < code.len() {
         let (lineno, line) = code[i];
@@ -179,7 +179,7 @@ fn files_with(dir: &Path, exts: &[&str], out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Linhas (1-based) de um WESL que citam um pacote proibido fora de comentários.
+/// Lines (1-based) of a WESL file that mention a forbidden package outside comments.
 fn forbidden_wesl_lines(src: &str) -> Vec<(usize, String)> {
     src.lines()
         .enumerate()
@@ -203,8 +203,8 @@ fn detects_forbidden_wesl() {
     assert_eq!(got, [3, 4]);
 }
 
-/// WESL fora da compat (`src/`, `assets/`, `tests/` de cada crate) não importa `bevy_pbr`,
-/// `bevy_core_pipeline` nem `bevy_sprite_render` (`docs/phase-3-design.md` §1, Fase 5 §1).
+/// WESL outside compat (`src/`, `assets/`, `tests/` of each crate) doesn't import `bevy_pbr`,
+/// `bevy_core_pipeline` or `bevy_sprite_render` (`docs/phase-3-design.md` §1, Phase 5 §1).
 #[test]
 fn no_bevy_pbr_wesl_outside_compat() {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -234,15 +234,15 @@ fn no_bevy_pbr_wesl_outside_compat() {
                     .display()
                     .to_string();
                 violations.push(format!(
-                    "{rel}:{line}: `{pkg}` (só no WESL da prism_bevy_compat)"
+                    "{rel}:{line}: `{pkg}` (only in prism_bevy_compat WESL)"
                 ));
             }
         }
     }
-    assert!(scanned > 0, "nenhum WESL varrido em {crates:?}");
+    assert!(scanned > 0, "no WESL scanned in {crates:?}");
     assert!(
         violations.is_empty(),
-        "WESL fora da compat importa o PBR do Bevy:\n{}",
+        "WESL outside compat imports Bevy's PBR:\n{}",
         violations.join("\n")
     );
 }
@@ -300,7 +300,7 @@ fn no_low_level_bevy_imports_outside_compat() {
     let mut violations = Vec::new();
     let mut scanned = 0;
     let Ok(entries) = std::fs::read_dir(crates) else {
-        panic!("não consegui ler {crates:?}")
+        panic!("could not read {crates:?}")
     };
     for krate in entries.flatten() {
         let name = krate.file_name().to_string_lossy().into_owned();
@@ -327,10 +327,10 @@ fn no_low_level_bevy_imports_outside_compat() {
             }
         }
     }
-    assert!(scanned > 0, "nenhum arquivo varrido em {crates:?}");
+    assert!(scanned > 0, "no file scanned in {crates:?}");
     assert!(
         violations.is_empty(),
-        "imports de baixo nível do Bevy fora da prism_bevy_compat:\n{}",
+        "low-level Bevy imports outside prism_bevy_compat:\n{}",
         violations.join("\n")
     );
 }

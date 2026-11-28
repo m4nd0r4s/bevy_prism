@@ -1,17 +1,18 @@
-//! Material apagado com layout **por asset** (`docs/phase-4-design.md` §2.4, spike P4a): o
-//! backend do `DynamicSurfaceMaterial` do `prism_asset`, pelo mesmo caminho do exemplo
-//! `shader_advanced/manual_material.rs` do Bevy 0.20.1 (sem `impl Material`).
+//! Type-erased material with a **per-asset** layout (`docs/phase-4-design.md` §2.4, spike P4a):
+//! the backend of `prism_asset`'s `DynamicSurfaceMaterial`, following the same path as Bevy
+//! 0.20.1's `shader_advanced/manual_material.rs` example (no `impl Material`).
 //!
-//! O `prism_asset` descreve cada asset ([`ErasedSurfaceSource::describe`]: layout exato, recursos,
-//! shaders, estado de render e chave) e a especialização ([`ErasedSurfaceSource::specialize`]); esta
-//! crate monta o `PreparedMaterial` com `MaterialProperties` por asset, como o `prepare_asset` do
-//! `MaterialPlugin<M>` (`bevy_pbr/material.rs:1673-1790`): as 11 draw functions (main, prepass,
-//! deferred e sombra), o `base_specialize` do Bevy e um `prepass_specialize` igual ao privado do
-//! Bevy (`bevy_pbr/material.rs:1565-1590`). A extração para `RenderMaterialInstances` e as
-//! specializations sujas seguem `extract_mesh_materials`/`check_entities_needing_specialization`.
+//! `prism_asset` describes each asset ([`ErasedSurfaceSource::describe`]: exact layout,
+//! resources, shaders, render state and key) and the specialization
+//! ([`ErasedSurfaceSource::specialize`]); this crate builds the `PreparedMaterial` with per-asset
+//! `MaterialProperties`, like the `prepare_asset` of `MaterialPlugin<M>`
+//! (`bevy_pbr/material.rs:1673-1790`): the 11 draw functions (main, prepass, deferred and
+//! shadow), Bevy's `base_specialize` and a `prepass_specialize` identical to Bevy's private one
+//! (`bevy_pbr/material.rs:1565-1590`). The extraction into `RenderMaterialInstances` and the
+//! dirty specializations follow `extract_mesh_materials`/`check_entities_needing_specialization`.
 //!
-//! Frágil a mudanças do Bevy (R2 da Fase 4): é o motivo de os testes `dynamic_*` compararem o
-//! dinâmico com o material tipado (golden `Exact`) em todos os passes.
+//! Fragile to Bevy changes (Phase 4 R2): that is why the `dynamic_*` tests compare the dynamic
+//! material with the typed one (golden `Exact`) in every pass.
 
 use std::any::{Any, TypeId};
 use std::hash::Hash;
@@ -68,7 +69,7 @@ use bevy::utils::Parallel;
 
 pub use bevy::material::{AlphaMode, OpaqueRendererMethod};
 
-/// Dimensão de uma textura do material (`#[texture(dim = ..)]`).
+/// Dimension of a material texture (`#[texture(dim = ..)]`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum SurfaceTextureDim {
     /// `texture_2d<f32>`.
@@ -92,7 +93,7 @@ impl SurfaceTextureDim {
         }
     }
 
-    /// Nome WGSL da dimensão (`2d`, `cube`, `3d`, `2d_array`).
+    /// WGSL name of the dimension (`2d`, `cube`, `3d`, `2d_array`).
     pub fn wgsl(self) -> &'static str {
         match self {
             Self::D2 => "2d",
@@ -102,7 +103,7 @@ impl SurfaceTextureDim {
         }
     }
 
-    /// Inverso de [`Self::wgsl`].
+    /// Inverse of [`Self::wgsl`].
     pub fn from_wgsl(s: &str) -> Option<Self> {
         Some(match s {
             "2d" => Self::D2,
@@ -114,37 +115,37 @@ impl SurfaceTextureDim {
     }
 }
 
-/// Um binding do grupo do material de um asset apagado.
+/// A binding in the material group of a type-erased asset.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ErasedBinding {
-    /// `var<uniform>` com os bytes já no layout WGSL.
+    /// `var<uniform>` with the bytes already in WGSL layout.
     Uniform {
         /// `@binding`.
         binding: u32,
-        /// Bytes do uniform (layout `uniform`).
+        /// Uniform bytes (`uniform` layout).
         bytes: Vec<u8>,
     },
-    /// Textura amostrada (`binding`) + o sampler da imagem (`binding + 1`), como o
-    /// `#[texture(N)] #[sampler(N + 1)]` do `AsBindGroup`. `None` → `FallbackImage`.
+    /// Sampled texture (`binding`) + the image's sampler (`binding + 1`), like `AsBindGroup`'s
+    /// `#[texture(N)] #[sampler(N + 1)]`. `None` → `FallbackImage`.
     Texture {
-        /// `@binding` da textura (o sampler fica em `binding + 1`).
+        /// `@binding` of the texture (the sampler goes at `binding + 1`).
         binding: u32,
-        /// Dimensão.
+        /// Dimension.
         dim: SurfaceTextureDim,
-        /// Imagem (`None` → fallback).
+        /// Image (`None` → fallback).
         image: Option<AssetId<Image>>,
     },
-    /// `var<storage, read_write>` só no fragment (o buffer de debug da Fase 4, §4.1).
+    /// `var<storage, read_write>` in the fragment stage only (the Phase 4 debug buffer, §4.1).
     FragmentStorage {
         /// `@binding`.
         binding: u32,
-        /// O buffer (tem de estar na GPU; senão o prepare tenta no próximo frame).
+        /// The buffer (must be on the GPU; otherwise prepare retries next frame).
         buffer: AssetId<ShaderBuffer>,
     },
 }
 
-/// Layout exato do grupo do material para `bindings` (mesmas visibilidades e tipos que o
-/// `#[derive(AsBindGroup)]` gera para `#[uniform]`, `#[texture]` e `#[sampler]`).
+/// Exact material group layout for `bindings` (same visibilities and types that
+/// `#[derive(AsBindGroup)]` generates for `#[uniform]`, `#[texture]` and `#[sampler]`).
 pub fn layout_for(label: &str, bindings: &[ErasedBinding]) -> BindGroupLayoutDescriptor {
     let mut entries = Vec::new();
     for b in bindings {
@@ -192,20 +193,20 @@ pub fn layout_for(label: &str, bindings: &[ErasedBinding]) -> BindGroupLayoutDes
     BindGroupLayoutDescriptor::new(label.to_string(), &entries)
 }
 
-/// Descrição de um asset apagado ([`ErasedSurfaceSource::describe`]).
+/// Description of a type-erased asset ([`ErasedSurfaceSource::describe`]).
 #[derive(Clone, Debug)]
 pub struct ErasedSurfaceDesc<K> {
-    /// Rótulo do layout (`<nome>_material`).
+    /// Layout label (`<name>_material`).
     pub label: String,
-    /// Bindings, na ordem do layout.
+    /// Bindings, in layout order.
     pub bindings: Vec<ErasedBinding>,
-    /// `AlphaMode` desta instância.
+    /// `AlphaMode` of this instance.
     pub alpha_mode: AlphaMode,
-    /// Caminho dos opacos (`Auto` → `DefaultOpaqueRendererMethod`).
+    /// Path for opaque objects (`Auto` → `DefaultOpaqueRendererMethod`).
     pub opaque_render_method: OpaqueRendererMethod,
-    /// `Material::depth_bias` (ordem dos transparentes).
+    /// `Material::depth_bias` (transparent sort order).
     pub depth_bias: f32,
-    /// Lê a `ViewTransmissionTexture` (fase `Transmissive3d`).
+    /// Reads the `ViewTransmissionTexture` (`Transmissive3d` phase).
     pub reads_view_transmission_texture: bool,
     /// `Material::enable_prepass`.
     pub prepass: bool,
@@ -213,25 +214,25 @@ pub struct ErasedSurfaceDesc<K> {
     pub shadows: bool,
     /// `Material::enable_oit`.
     pub oit: bool,
-    /// Vertex (main, prepass, deferred e sombras).
+    /// Vertex shader (main, prepass, deferred and shadows).
     pub vertex_shader: Handle<Shader>,
-    /// Fragment do main pass e do G-buffer.
+    /// Fragment shader of the main pass and the G-buffer.
     pub fragment_shader: Handle<Shader>,
-    /// Fragment do prepass e das sombras.
+    /// Fragment shader of the prepass and shadows.
     pub prepass_fragment_shader: Handle<Shader>,
-    /// Chave do pipeline (entra no `ErasedMaterialKey`; inclua o id da definição).
+    /// Pipeline key (goes into the `ErasedMaterialKey`; include the definition id).
     pub key: K,
 }
 
-/// Um tipo de asset desenhado pelo caminho apagado. Implementado pelo `prism_asset`.
+/// An asset type drawn through the type-erased path. Implemented by `prism_asset`.
 pub trait ErasedSurfaceSource: Asset + Clone {
-    /// Chave do pipeline.
+    /// Pipeline key.
     type Key: Clone + Hash + PartialEq + Eq + Send + Sync + 'static;
-    /// Rótulo do alocador de bind groups.
+    /// Label of the bind group allocator.
     const ALLOCATOR_LABEL: &'static str;
-    /// Descrição deste asset (chamada a cada `prepare_asset`).
+    /// Description of this asset (called on every `prepare_asset`).
     fn describe(&self) -> ErasedSurfaceDesc<Self::Key>;
-    /// Especialização do pipeline (o `Material::specialize` do tipado), em todos os passes.
+    /// Pipeline specialization (the typed material's `Material::specialize`), in every pass.
     fn specialize(
         descriptor: &mut RenderPipelineDescriptor,
         layout: &MeshVertexBufferLayoutRef,
@@ -240,8 +241,8 @@ pub trait ErasedSurfaceSource: Asset + Clone {
     ) -> Result<(), SpecializedMeshPipelineError>;
 }
 
-/// Marcador do `ErasedRenderAsset` (a regra do órfão impede o impl direto no tipo do usuário,
-/// como o `MeshMaterial3d<M>` do Bevy).
+/// Marker for the `ErasedRenderAsset` (the orphan rule prevents implementing it directly on the
+/// user's type, like Bevy's `MeshMaterial3d<M>`).
 pub struct ErasedSurface<T>(PhantomData<T>);
 
 fn user_specialize<T: ErasedSurfaceSource>(
@@ -254,7 +255,7 @@ fn user_specialize<T: ErasedSurfaceSource>(
     T::specialize(descriptor, layout, key.mesh_key.downcast(), &k)
 }
 
-/// Igual ao `prepass_specialize` privado do `bevy_pbr` 0.20.1 (`material.rs:1565-1590`).
+/// Identical to the private `prepass_specialize` of `bevy_pbr` 0.20.1 (`material.rs:1565-1590`).
 fn prepass_specialize(
     world: &mut World,
     key: &ErasedMaterialPipelineKey,
@@ -316,7 +317,7 @@ impl<T: ErasedSurfaceSource> ErasedRenderAsset for ErasedSurface<T> {
         let desc = source.describe();
         let layout = layout_for(&desc.label, &desc.bindings);
 
-        // Recursos (o que o `build_bind_group` do `AsBindGroup` faria).
+        // Resources (what `AsBindGroup`'s `build_bind_group` would do).
         let mut resources = Vec::new();
         for b in &desc.bindings {
             match b {
@@ -444,7 +445,7 @@ impl<T: ErasedSurfaceSource> ErasedRenderAsset for ErasedSurface<T> {
         let render_method = match desc.opaque_render_method {
             OpaqueRendererMethod::Forward => OpaqueRendererMethod::Forward,
             OpaqueRendererMethod::Deferred => OpaqueRendererMethod::Deferred,
-            // O campo do `DefaultOpaqueRendererMethod` é privado; o valor sai pela reflection.
+            // The `DefaultOpaqueRendererMethod` field is private; the value comes out through reflection.
             OpaqueRendererMethod::Auto => {
                 bevy::reflect::tuple_struct::TupleStruct::field(&**default_method, 0)
                     .and_then(|f| f.try_downcast_ref::<OpaqueRendererMethod>())
@@ -480,7 +481,7 @@ impl<T: ErasedSurfaceSource> ErasedRenderAsset for ErasedSurface<T> {
             prepass_enabled: desc.prepass,
             oit_enabled: desc.oit,
         };
-        // Os mesmos seis shaders que o `Material` do tipado devolve.
+        // The same six shaders the typed `Material` returns.
         properties.add_shader(MaterialVertexShader, desc.vertex_shader.clone());
         properties.add_shader(MaterialFragmentShader, desc.fragment_shader.clone());
         properties.add_shader(PrepassVertexShader, desc.vertex_shader.clone());
@@ -508,8 +509,7 @@ impl<T: ErasedSurfaceSource> ErasedRenderAsset for ErasedSurface<T> {
     }
 }
 
-/// Entidades a re-especializar (o `EntitiesNeedingSpecialization<M>` do Bevy, para o componente
-/// `C`).
+/// Entities to re-specialize (Bevy's `EntitiesNeedingSpecialization<M>`, for component `C`).
 #[derive(Resource)]
 struct NeedsSpecialization<C> {
     changed: Vec<Entity>,
@@ -527,8 +527,8 @@ impl<C> Default for NeedsSpecialization<C> {
     }
 }
 
-/// Plugin do caminho apagado para o asset `T`, desenhado pelas entidades com `Mesh3d` + `C`.
-/// O asset `T` tem de estar registrado (`init_asset`).
+/// Type-erased path plugin for asset `T`, drawn by entities with `Mesh3d` + `C`.
+/// Asset `T` must be registered (`init_asset`).
 pub struct ErasedSurfacePlugin<T, C>(PhantomData<(T, C)>);
 
 impl<T, C> Default for ErasedSurfacePlugin<T, C> {
@@ -576,8 +576,8 @@ fn add_allocator<T: ErasedSurfaceSource>(
     device: Res<RenderDevice>,
     mut allocators: ResMut<MaterialBindGroupAllocators>,
 ) {
-    // Não-bindless: o layout de cada alocação é o do asset (`allocate_unprepared`); o passado
-    // aqui só existe na assinatura.
+    // Non-bindless: each allocation's layout is the asset's (`allocate_unprepared`); the one
+    // passed here only exists to satisfy the signature.
     allocators.insert(
         TypeId::of::<T>(),
         MaterialBindGroupAllocator::new(

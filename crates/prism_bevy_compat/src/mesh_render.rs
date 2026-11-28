@@ -1,6 +1,6 @@
-//! Tipos do render de meshes do Bevy usados pelo desenho instanciado do Prism
-//! (`prism_instances`, Fase 2 leva 2): fases de render, comandos de desenho, mesh allocator,
-//! pipelines especializados por mesh e sincronização de entidades com o render world.
+//! Bevy mesh-rendering types used by Prism's instanced drawing (`prism_instances`, Phase 2
+//! wave 2): render phases, draw commands, mesh allocator, per-mesh specialized pipelines and
+//! entity sync with the render world.
 
 pub use bevy::core_pipeline::core_3d::{
     CORE_3D_DEPTH_FORMAT, Transparent3d, TransparentSortingInfo3d,
@@ -19,9 +19,9 @@ pub use bevy::render::render_resource::{
 pub use bevy::render::sync_world::{MainEntity, RenderEntity, SyncToRenderWorld};
 pub use bevy::render::view::ExtractedView;
 
-/// Onde a mesh `mesh` está no mesh allocator do `render_world`: o id do buffer do slab de
-/// vértices e o primeiro vértice. Muda quando o slab é realocado (cresce) ou a mesh muda de slab
-/// (usado nos testes do `GpuMesh`, R9).
+/// Where `mesh` lives in the `render_world` mesh allocator: the id of the vertex slab's buffer
+/// and the first vertex. Changes when the slab is reallocated (grows) or the mesh moves to
+/// another slab (used by the `GpuMesh` tests, R9).
 pub fn mesh_vertex_location(
     render_world: &bevy::prelude::World,
     mesh: bevy::asset::AssetId<bevy::mesh::Mesh>,
@@ -32,7 +32,7 @@ pub fn mesh_vertex_location(
     Some((slice.buffer.id(), slice.range.start))
 }
 
-// v0.3.2 (prism-aov.22): fases binned de profundidade para o caminho instanciado.
+// v0.3.2 (prism-aov.22): binned depth phases for the instanced path.
 pub use bevy::core_pipeline::deferred::{AlphaMask3dDeferred, Opaque3dDeferred};
 pub use bevy::core_pipeline::prepass::{
     AlphaMask3dPrepass, DeferredPrepass, Opaque3dPrepass, OpaqueNoLightmap3dBatchSetKey,

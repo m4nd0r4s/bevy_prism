@@ -8,26 +8,26 @@ publish = false
 
 [dependencies]
 bevy.workspace = true
-# `shader`: mesmas versões que o Bevy 0.20.1 usa (wgpu 30).
+# `shader`: same versions Bevy 0.20.1 uses (wgpu 30).
 wesl.workspace = true
 naga.workspace = true
 wgpu-naga-bridge = "30.0.2"
-# `error`: sondagem de adapter e capacidades downlevel (mesma versão do Bevy 0.20.1).
+# `error`: adapter probing and downlevel capabilities (same version as Bevy 0.20.1).
 wgpu = { version = "30.0.2", default-features = false }
-# `instance_array`: bytes dos componentes `#[instance]` (mesma versão que o Bevy usa).
+# `instance_array`: bytes of the `#[instance]` components (same version Bevy uses).
 bytemuck = "1"
 
 [features]
-# Overlay de profundidade/motion vectors/deferred do `bevy_dev_tools` (`debug_overlay`,
-# prism-sjr.31); ligado pela feature `inspector` do `bevy_prism` (puxa `bevy_ui`/texto).
+# Depth/motion vectors/deferred overlay from `bevy_dev_tools` (`debug_overlay`,
+# prism-sjr.31); enabled by the `inspector` feature of `bevy_prism` (pulls in `bevy_ui`/text).
 dev_tools = ["bevy/bevy_dev_tools", "bevy/render_dev_tools"]
-# `RectLight` (luzes de área por LTC): o Bevy só desenha com as LUTs da feature
-# `area_light_luts` (achado C12, `docs/phase-5-design.md`); ligada pela `area_lights` do
-# `bevy_prism`/`prism_material`. Sem ela o loop de luz do light@1 pula as rect lights, como o
-# `StandardMaterial`.
+# `RectLight` (LTC area lights): Bevy only draws them with the LUTs from the
+# `area_light_luts` feature (finding C12, `docs/phase-5-design.md`); enabled by the `area_lights`
+# feature of `bevy_prism`/`prism_material`. Without it the light@1 light loop skips rect lights,
+# like `StandardMaterial`.
 area_lights = ["bevy/area_light_luts"]
-# 2D (`material2d`, Fase 5 §4): `Material2d`, `MaterialExtension2d`, `SpriteMaterialPlugin` e os
-# templates/módulos WESL que importam `bevy_sprite_render`. Liga o `bevy_sprite` e o
-# `bevy_sprite_render` do Bevy (recompila o `bevy_internal`); ligada pela `2d` do
+# 2D (`material2d`, Phase 5 §4): `Material2d`, `MaterialExtension2d`, `SpriteMaterialPlugin` and
+# the WESL templates/modules that import `bevy_sprite_render`. Enables Bevy's `bevy_sprite` and
+# `bevy_sprite_render` (recompiles `bevy_internal`); enabled by the `2d` feature of
 # `prism_material`/`bevy_prism`.
 2d = ["bevy/bevy_sprite", "bevy/bevy_sprite_render"]

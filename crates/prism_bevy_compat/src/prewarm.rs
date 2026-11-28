@@ -1,18 +1,19 @@
-//! Pre-warm de pipelines de material (`docs/phase-4-design.md` §3.4, B3).
+//! Material pipeline pre-warm (`docs/phase-4-design.md` §3.4, B3).
 //!
-//! No Mac a compilação de pipelines é síncrona (B1): a primeira aparição de um material (ou de
-//! uma variante) custa um engasgo no frame. O pre-warm reproduz a especialização **pelo mesmo
-//! caminho do Bevy** (`base_specialize`/`prepass_specialize` das `MaterialProperties` do asset,
-//! que entram no mesmo `SpecializedMeshPipelines`), com a chave e o layout de vértice gravados
-//! de uma execução anterior; a primeira aparição real acha o pipeline pronto.
+//! On the Mac pipeline compilation is synchronous (B1): the first appearance of a material (or
+//! of a variant) costs a frame hitch. Pre-warm replays the specialization **through the same
+//! path Bevy uses** (`base_specialize`/`prepass_specialize` of the asset's
+//! `MaterialProperties`, which feed the same `SpecializedMeshPipelines`), with the key and vertex
+//! layout recorded from a previous run; the first real appearance finds the pipeline ready.
 //!
-//! - [`LayoutSpec`]: o `MeshVertexBufferLayout` em forma serializável (ids e nomes dos
-//!   atributos, formatos, offsets, stride), e a volta pelo `MeshVertexBufferLayouts` do render
-//!   world (que deduplica por valor, então o layout reconstruído é o **mesmo** `Arc`).
-//! - [`material_key_hash`]: o hash da chave apagada do material (`ErasedMaterialKey`), estável
-//!   entre execuções do mesmo binário; é o que liga uma entrada gravada a um asset preparado.
-//! - [`PrewarmQueue`]: pedidos do main world (asset + entradas) atendidos no render world,
-//!   depois de `PrepareAssets` e antes de `Specialize`, quando o `PreparedMaterial` existe.
+//! - [`LayoutSpec`]: the `MeshVertexBufferLayout` in serializable form (attribute ids and names,
+//!   formats, offsets, stride), and the way back through the render world's
+//!   `MeshVertexBufferLayouts` (which dedups by value, so the rebuilt layout is the **same**
+//!   `Arc`).
+//! - [`material_key_hash`]: the hash of the material's type-erased key (`ErasedMaterialKey`),
+//!   stable across runs of the same binary; it is what links a recorded entry to a prepared asset.
+//! - [`PrewarmQueue`]: requests from the main world (asset + entries) served in the render world,
+//!   after `PrepareAssets` and before `Specialize`, once the `PreparedMaterial` exists.
 
 use std::any::TypeId;
 use std::hash::{BuildHasher, Hash};
@@ -31,52 +32,52 @@ use bevy::prelude::*;
 use bevy::render::erased_render_asset::ErasedRenderAssets;
 use bevy::render::render_resource::{VertexAttribute, VertexStepMode};
 
-/// Pass de uma entrada: o pipeline do main pass (`base_specialize`) ou o de prepass, que cobre
-/// também as sombras e o G-buffer do deferred (`prepass_specialize`).
+/// Pass of an entry: the main pass pipeline (`base_specialize`) or the prepass one, which also
+/// covers shadows and the deferred G-buffer (`prepass_specialize`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PrewarmPass {
-    /// Main pass (forward/transparente).
+    /// Main pass (forward/transparent).
     Main,
-    /// Prepass, sombras e deferred.
+    /// Prepass, shadows and deferred.
     Prepass,
 }
 
-/// Um atributo de vértice gravado.
+/// A recorded vertex attribute.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct AttributeSpec {
-    /// Id do `MeshVertexAttribute` (`Mesh::ATTRIBUTE_POSITION` = 0, ...).
+    /// Id of the `MeshVertexAttribute` (`Mesh::ATTRIBUTE_POSITION` = 0, ...).
     pub id: u64,
-    /// Nome legível (`Position`, `Normal`, `Uv0`, ...; o id para atributos próprios).
+    /// Readable name (`Position`, `Normal`, `Uv0`, ...; the id for custom attributes).
     pub name: String,
-    /// Formato (`Float32x3`, ...).
+    /// Format (`Float32x3`, ...).
     pub format: String,
-    /// Offset em bytes.
+    /// Offset in bytes.
     pub offset: u64,
-    /// `@location` no shader.
+    /// `@location` in the shader.
     pub location: u32,
 }
 
-/// Um `MeshVertexBufferLayout` em forma serializável.
+/// A `MeshVertexBufferLayout` in serializable form.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct LayoutSpec {
-    /// Stride em bytes.
+    /// Stride in bytes.
     pub stride: u64,
     /// `true` = `VertexStepMode::Instance`.
     pub per_instance: bool,
-    /// Atributos, na ordem do layout.
+    /// Attributes, in layout order.
     pub attributes: Vec<AttributeSpec>,
     /// `MeshAttributeCompressionFlags` (bits).
     pub compression: u8,
 }
 
-/// Uma especialização gravada.
+/// A recorded specialization.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct PrewarmEntry {
-    /// [`material_key_hash`] do `bind_group_data` do material.
+    /// [`material_key_hash`] of the material's `bind_group_data`.
     pub key_hash: u64,
-    /// Bits do `MeshPipelineKey`.
+    /// Bits of the `MeshPipelineKey`.
     pub mesh_key: u64,
-    /// Layout de vértice.
+    /// Vertex layout.
     pub layout: LayoutSpec,
     /// Pass.
     pub pass: PrewarmPass,
@@ -141,7 +142,7 @@ const FORMATS: &[VertexFormat] = &[
     VertexFormat::Unorm8x4Bgra,
 ];
 
-/// O `u64` de um `MeshVertexAttributeId` (o campo é privado; o `Debug` é `MeshVertexAttributeId(n)`).
+/// The `u64` of a `MeshVertexAttributeId` (the field is private; its `Debug` is `MeshVertexAttributeId(n)`).
 fn attribute_id_u64(id: MeshVertexAttributeId) -> Option<u64> {
     let s = format!("{id:?}");
     s.strip_prefix("MeshVertexAttributeId(")?
@@ -155,7 +156,7 @@ fn attribute_id(id: u64) -> MeshVertexAttributeId {
 }
 
 impl LayoutSpec {
-    /// Forma serializável de `layout` (`None` com um id de atributo ilegível).
+    /// Serializable form of `layout` (`None` with an unreadable attribute id).
     pub fn from_layout(layout: &MeshVertexBufferLayoutRef) -> Option<Self> {
         let l = &layout.0;
         let vb = l.layout();
@@ -182,7 +183,7 @@ impl LayoutSpec {
         })
     }
 
-    /// O layout de volta, internado em `layouts` (o mesmo `Arc` que as meshes usam).
+    /// The layout back, interned in `layouts` (the same `Arc` the meshes use).
     pub fn to_layout(
         &self,
         layouts: &mut MeshVertexBufferLayouts,
@@ -215,8 +216,8 @@ impl LayoutSpec {
     }
 }
 
-/// Hash da chave apagada (`ErasedMaterialKey::new(data)`) de um material: o mesmo valor que
-/// o pre-warm calcula para o asset preparado com esse `bind_group_data`.
+/// Hash of a material's type-erased key (`ErasedMaterialKey::new(data)`): the same value the
+/// pre-warm computes for the asset prepared with that `bind_group_data`.
 pub fn material_key_hash<T>(data: &T) -> u64
 where
     T: Clone + Hash + PartialEq + Send + Sync + 'static,
@@ -228,21 +229,21 @@ fn prepared_key_hash(key: &ErasedMaterialKey) -> u64 {
     FixedHasher.hash_one(key)
 }
 
-/// Estado do pre-warm de um asset.
+/// Pre-warm state of an asset.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PrewarmStats {
-    /// Especializações reproduzidas.
+    /// Specializations replayed.
     pub specialized: u64,
-    /// Entradas descartadas (layout ilegível, erro do specialize).
+    /// Entries dropped (unreadable layout, specialize error).
     pub failed: u64,
-    /// Pedidos atendidos (assets).
+    /// Requests served (assets).
     pub assets: u64,
 }
 
 struct Request {
     asset: UntypedAssetId,
     entries: Vec<PrewarmEntry>,
-    /// Sem entrada com a chave exata, usa as do tipo com a chave do próprio asset.
+    /// With no entry for the exact key, uses the type's entries with the asset's own key.
     any_key: bool,
     age: u32,
 }
@@ -253,7 +254,7 @@ struct QueueInner {
     stats: PrewarmStats,
 }
 
-/// Fila de pedidos de pre-warm, partilhada pelos dois mundos ([`install_prewarm`]).
+/// Queue of pre-warm requests, shared by both worlds ([`install_prewarm`]).
 #[derive(Resource, Clone, Default)]
 pub struct PrewarmQueue(Arc<Mutex<QueueInner>>);
 
@@ -262,9 +263,9 @@ impl PrewarmQueue {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Pede o pre-warm de `asset` com `entries`. Com `any_key = false` só as entradas com a
-    /// chave do asset ([`material_key_hash`]) são reproduzidas; com `true`, se nenhuma tiver,
-    /// todas as entradas (do tipo) são reproduzidas com a chave do asset.
+    /// Requests the pre-warm of `asset` with `entries`. With `any_key = false` only the entries
+    /// with the asset's key ([`material_key_hash`]) are replayed; with `true`, if none has it,
+    /// every entry (of the type) is replayed with the asset's key.
     pub fn request(&self, asset: UntypedAssetId, entries: Vec<PrewarmEntry>, any_key: bool) {
         if entries.is_empty() {
             return;
@@ -277,18 +278,18 @@ impl PrewarmQueue {
         });
     }
 
-    /// Pedidos ainda na fila (o material ainda não foi preparado).
+    /// Requests still queued (the material hasn't been prepared yet).
     pub fn pending(&self) -> usize {
         self.lock().requests.len()
     }
 
-    /// Contadores.
+    /// Counters.
     pub fn stats(&self) -> PrewarmStats {
         self.lock().stats
     }
 }
 
-/// Registra a fila nos dois mundos e o sistema do render world. Idempotente.
+/// Registers the queue in both worlds and the render-world system. Idempotent.
 pub fn install_prewarm(app: &mut App) -> PrewarmQueue {
     if let Some(q) = app.world().get_resource::<PrewarmQueue>() {
         return q.clone();
@@ -307,7 +308,7 @@ pub fn install_prewarm(app: &mut App) -> PrewarmQueue {
     q
 }
 
-/// Quantos frames um pedido espera o `PreparedMaterial` antes de ser descartado.
+/// How many frames a request waits for the `PreparedMaterial` before being dropped.
 const MAX_AGE: u32 = 600;
 
 fn run_prewarm(world: &mut World) {
@@ -363,7 +364,7 @@ fn run_prewarm(world: &mut World) {
             match result {
                 Some(Ok(_)) => stats.specialized += 1,
                 Some(Err(err)) => {
-                    warn!("prism: pre-warm de {:?}: {err}", r.asset);
+                    warn!("prism: pre-warm of {:?}: {err}", r.asset);
                     stats.failed += 1;
                 }
                 None => stats.failed += 1,

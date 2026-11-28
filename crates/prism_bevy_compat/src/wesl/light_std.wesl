@@ -1,7 +1,7 @@
-// bevy_prism::light_std — helpers de luz do lado compat (docs/phase-5-design.md §2.2).
-// Registrado como `embedded://bevy_prism/light_std.wesl` pelo `prism_material`. Importa o
-// bevy_pbr 0.20.1 (muda com o Bevy); o usuário só chama as funções, com os tipos do light@1.
-// Origem: spike P5b (prism-0cz.34), 0/255 contra o StandardMaterial.
+// bevy_prism::light_std — compat-side lighting helpers (docs/phase-5-design.md §2.2).
+// Registered as `embedded://bevy_prism/light_std.wesl` by `prism_material`. Imports
+// bevy_pbr 0.20.1 (changes with Bevy); the user only calls the functions, with the light@1 types.
+// Origin: spike P5b (prism-0cz.34), 0/255 against StandardMaterial.
 
 import bevy_pbr::render::{
     pbr_functions,
@@ -20,7 +20,7 @@ import bevy_prism::surface::Surface;
 
 const PI: f32 = 3.141592653589793;
 
-// O LightingInput do Bevy para um fragmento (camada base; sem clearcoat/anisotropia).
+// Bevy's LightingInput for a fragment (base layer; no clearcoat/anisotropy).
 fn lighting_input(N: vec3<f32>, V: vec3<f32>, P: vec3<f32>, s: Surface) -> lighting::LightingInput {
     let NdotV = max(dot(N, V), 0.0001);
     var li: lighting::LightingInput;
@@ -39,7 +39,7 @@ fn lighting_input(N: vec3<f32>, V: vec3<f32>, P: vec3<f32>, s: Surface) -> light
     return li;
 }
 
-// O que o Bevy devolve para a luz `l` (BRDF × cor × atenuação × N·L, sem a sombra).
+// What Bevy returns for light `l` (BRDF × color × attenuation × N·L, without the shadow).
 fn bevy_light(l: LightInput, li: ptr<function, lighting::LightingInput>, enable_diffuse: bool) -> vec3<f32> {
     var c = vec3<f32>(0.0);
     if l.kind == LIGHT_KIND_POINT {
@@ -61,13 +61,13 @@ fn bevy_light(l: LightInput, li: ptr<function, lighting::LightingInput>, enable_
     return c;
 }
 
-// BRDF do StandardMaterial para uma luz (com l.shadow). Rect pelo LTC exato (pelo `index`).
+// StandardMaterial BRDF for one light (with l.shadow). Rect lights via the exact LTC (by `index`).
 fn standard(l: LightInput, s: Surface) -> vec3<f32> {
     var li = lighting_input(l.N, l.V, l.world_position, s);
     return bevy_light(l, &li, true) * l.shadow;
 }
 
-// Só o difuso do `standard` (Burley; rect: Lambert integrado por LTC, como o Bevy), com l.shadow.
+// Only the diffuse part of `standard` (Burley; rect: LTC-integrated Lambert, like Bevy), with l.shadow.
 fn standard_diffuse(l: LightInput, s: Surface) -> vec3<f32> {
     var li = lighting_input(l.N, l.V, l.world_position, s);
     let full = bevy_light(l, &li, true);
@@ -75,22 +75,22 @@ fn standard_diffuse(l: LightInput, s: Surface) -> vec3<f32> {
     return (full - spec) * l.shadow;
 }
 
-// Difuso de Lambert com a radiância do LightInput: cor_difusa / π × radiance × N·L × sombra.
+// Lambert diffuse with the LightInput radiance: diffuse_color / π × radiance × N·L × shadow.
 fn lambert(l: LightInput, s: Surface) -> vec3<f32> {
     let diffuse_color = pbr_functions::calculate_diffuse_color(s.base_color, s.metallic, s.transmission, s.subsurface);
     let NdotL = saturate(dot(l.N, l.L));
     return diffuse_color * (1.0 / PI) * l.radiance * NdotL * l.shadow;
 }
 
-// Half-Lambert (Valve): (N·L × 0,5 + 0,5)² no lugar de N·L; ilumina o lado de trás.
+// Half-Lambert (Valve): (N·L × 0.5 + 0.5)² instead of N·L; lights the back side.
 fn half_lambert(l: LightInput, s: Surface) -> vec3<f32> {
     let diffuse_color = pbr_functions::calculate_diffuse_color(s.base_color, s.metallic, s.transmission, s.subsurface);
     let h = dot(l.N, l.L) * 0.5 + 0.5;
     return diffuse_color * (1.0 / PI) * l.radiance * (h * h) * l.shadow;
 }
 
-// Só o lóbulo especular do `standard` (GGX + Smith correlacionado + Fresnel com multiscatter),
-// com a radiância do LightInput: spec × radiance × N·L × sombra.
+// Only the specular lobe of `standard` (GGX + height-correlated Smith + Fresnel with
+// multiscatter), with the LightInput radiance: spec × radiance × N·L × shadow.
 fn specular_ggx(l: LightInput, s: Surface) -> vec3<f32> {
     var li = lighting_input(l.N, l.V, l.world_position, s);
     var d = lighting::derive_lighting_input(l.N, l.V, l.L);
@@ -98,13 +98,13 @@ fn specular_ggx(l: LightInput, s: Surface) -> vec3<f32> {
     return spec * l.radiance * d.NdotL * l.shadow;
 }
 
-// Fresnel de Schlick com f90 = 1.
+// Schlick Fresnel with f90 = 1.
 fn fresnel_schlick(f0: vec3<f32>, VdotH: f32) -> vec3<f32> {
     return lighting::F_Schlick_vec(f0, 1.0, VdotH);
 }
 
-// O indireto do apply_pbr_lighting (pbr_functions.wesl:683-760, sem lightmap): irradiance volume >
-// env map (o especular fica com o SSR quando ele vale para a rugosidade) e o ambiente.
+// The indirect part of apply_pbr_lighting (pbr_functions.wesl:683-760, no lightmap): irradiance
+// volume > env map (specular is left to SSR when it applies to the roughness) and ambient.
 fn standard_ambient(a: AmbientInput, s: Surface) -> vec3<f32> {
     var li = lighting_input(a.N, a.V, a.world_position, s);
     let NdotV = li.layers[LAYER_BASE].NdotV;
@@ -112,8 +112,8 @@ fn standard_ambient(a: AmbientInput, s: Surface) -> vec3<f32> {
     let F0 = pbr_functions::calculate_F0(s.base_color, s.metallic, vec3<f32>(s.reflectance));
     let wp = vec4<f32>(a.world_position, 1.0);
 
-    // Cluster do fragmento: o AmbientInput não tem frag_coord; o centro do pixel sai do screen_uv
-    // (nunca cai numa fronteira de cluster).
+    // The fragment's cluster: AmbientInput has no frag_coord; the pixel center comes from
+    // screen_uv (it never lands on a cluster boundary).
     let frag_xy = a.screen_uv * view_bindings::view.viewport.zw + view_bindings::view.viewport.xy;
     let is_orthographic = view_bindings::view.clip_from_view[3].w == 1.0;
     let view_z = dot(vec4<f32>(

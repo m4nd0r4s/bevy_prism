@@ -1,17 +1,17 @@
-//! Buffer de componentes por entidade indexado pelo `MeshTag` (base do `#[instance]` dos
-//! surface materials, prism-aov.13).
+//! Per-entity component buffer indexed by `MeshTag` (the basis of surface materials'
+//! `#[instance]`, prism-aov.13).
 //!
-//! Porte do `GpuComponentArrayBufferPlugin` do Bevy 0.20.1
-//! (`bevy_render/gpu_component_array_buffer.rs`), com o **mesmo** contrato (o trait
-//! [`GpuComponentArrayBuffer`], um `ShaderBuffer` partilhado, `MeshTag` = índice no array,
-//! remoção por swap) e duas diferenças:
+//! Port of Bevy 0.20.1's `GpuComponentArrayBufferPlugin`
+//! (`bevy_render/gpu_component_array_buffer.rs`), with the **same** contract (the
+//! [`GpuComponentArrayBuffer`] trait, a shared `ShaderBuffer`, `MeshTag` = index into the array,
+//! swap removal) and two differences:
 //!
-//! - **Remoção tolerante:** no Bevy, despachar no mesmo frame várias entidades com o componente
-//!   faz o `update_components` enfileirar `insert(MeshTag)` numa entidade "deslocada" que também
-//!   foi despachada, e o comando entra em pânico ("Entity despawned"). Aqui os `MeshTag` usam
-//!   `try_insert` e uma entidade removida que nunca entrou no array é ignorada.
-//! - **Handle dado por quem registra** ([`PrismComponentArrayPlugin::new`]): o `AsBindGroup` do
-//!   material (sem acesso ao `World`) liga um handle estável.
+//! - **Tolerant removal:** in Bevy, despawning several entities with the component in the same
+//!   frame makes `update_components` queue `insert(MeshTag)` on a "moved" entity that was also
+//!   despawned, and the command panics ("Entity despawned"). Here the `MeshTag`s use
+//!   `try_insert`, and a removed entity that never entered the array is ignored.
+//! - **Handle supplied by the registrant** ([`PrismComponentArrayPlugin::new`]): the material's
+//!   `AsBindGroup` (which has no `World` access) binds a stable handle.
 
 use std::marker::PhantomData;
 
@@ -23,14 +23,14 @@ use bevy::prelude::*;
 use bevy::render::gpu_component_array_buffer::GpuComponentArrayBuffer;
 use bevy::render::storage::{ShaderBuffer, ShaderBufferData};
 
-/// Plugin que mantém o [`PrismComponentArray<C>`] no `PostUpdate`.
+/// Plugin that maintains [`PrismComponentArray<C>`] in `PostUpdate`.
 pub struct PrismComponentArrayPlugin<C: GpuComponentArrayBuffer> {
     buffer: Handle<ShaderBuffer>,
     _m: PhantomData<fn() -> C>,
 }
 
 impl<C: GpuComponentArrayBuffer> PrismComponentArrayPlugin<C> {
-    /// O array de `C` no `ShaderBuffer` de `buffer` (criado/substituído no `build`).
+    /// The array of `C` in the `ShaderBuffer` of `buffer` (created/replaced in `build`).
     pub fn new(buffer: Handle<ShaderBuffer>) -> Self {
         Self {
             buffer,
@@ -39,12 +39,12 @@ impl<C: GpuComponentArrayBuffer> PrismComponentArrayPlugin<C> {
     }
 }
 
-/// Os dados de `C` de todas as entidades, na ordem dos `MeshTag`.
+/// The `C` data of every entity, in `MeshTag` order.
 #[derive(Resource)]
 pub struct PrismComponentArray<C: GpuComponentArrayBuffer> {
-    /// O buffer ligado pelos materiais.
+    /// The buffer bound by the materials.
     pub buffer: Handle<ShaderBuffer>,
-    /// Bytes dos `C::Out`, na ordem dos tags.
+    /// Bytes of the `C::Out` values, in tag order.
     data: Vec<u8>,
     entity_to_tag: EntityHashMap<u32>,
     tag_to_entity: Vec<Entity>,
@@ -52,17 +52,17 @@ pub struct PrismComponentArray<C: GpuComponentArrayBuffer> {
 }
 
 impl<C: GpuComponentArrayBuffer> PrismComponentArray<C> {
-    /// Número de entidades no array.
+    /// Number of entities in the array.
     pub fn len(&self) -> usize {
         self.tag_to_entity.len()
     }
 
-    /// Sem entidades?
+    /// No entities?
     pub fn is_empty(&self) -> bool {
         self.tag_to_entity.is_empty()
     }
 
-    /// `MeshTag` (índice) de `entity`.
+    /// `MeshTag` (index) of `entity`.
     pub fn tag(&self, entity: Entity) -> Option<u32> {
         self.entity_to_tag.get(&entity).copied()
     }
@@ -81,8 +81,8 @@ impl<C: GpuComponentArrayBuffer> PrismComponentArray<C> {
         tag
     }
 
-    /// Remove `entity` trocando o último elemento para o lugar dele; devolve a entidade
-    /// deslocada e o novo tag dela.
+    /// Removes `entity` by swapping the last element into its slot; returns the moved entity
+    /// and its new tag.
     fn remove(&mut self, entity: Entity) -> Option<(Entity, u32)> {
         let tag = self.entity_to_tag.remove(&entity)?;
         let last = self.tag_to_entity.len() as u32 - 1;
@@ -133,14 +133,14 @@ impl<C: GpuComponentArrayBuffer> Plugin for PrismComponentArrayPlugin<C> {
             .resource_mut::<Assets<ShaderBuffer>>()
             .insert(self.buffer.id(), buffer);
         if let Err(e) = inserted {
-            error!("prism: buffer de instâncias não criado: {e}");
+            error!("prism: instance buffer not created: {e}");
         }
         app.insert_resource(array)
             .add_systems(PostUpdate, update_component_array::<C>);
     }
 }
 
-/// Entidades com `C` alterado (e o `MeshTag` atual delas).
+/// Entities whose `C` changed (and their current `MeshTag`).
 type ChangedComponents<'w, 's, C> = Query<
     'w,
     's,
@@ -182,8 +182,8 @@ fn update_component_array<C: GpuComponentArrayBuffer>(
                 } else {
                     if maybe_tag.is_some() {
                         warn!(
-                            "prism: a entidade {entity:?} já tinha um `MeshTag`; o `#[instance]` \
-                             o substituiu"
+                            "prism: entity {entity:?} already had a `MeshTag`; `#[instance]` \
+                             replaced it"
                         );
                     }
                     let t = array.push(entity, data);
