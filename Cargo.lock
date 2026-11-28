@@ -1456,6 +1456,7 @@ dependencies = [
  "prism_shader",
  "prism_std",
  "prism_test",
+ "prism_vfx",
 ]
 
 [[package]]
@@ -4790,6 +4791,18 @@ dependencies = [
 [[package]]
 name = "prism_vfx"
 version = "0.0.0"
+dependencies = [
+ "bevy",
+ "bytemuck",
+ "prism_compute",
+ "prism_gpu",
+ "prism_instances",
+ "prism_macros",
+ "prism_material",
+ "prism_shader",
+ "prism_std",
+ "prism_test",
+]
 
 [[package]]
 name = "proc-macro-crate"

@@ -16,6 +16,7 @@ mod prism_test;
 mod sprite_surface;
 mod surface_material;
 mod surface_material_2d;
+mod vfx_module;
 mod wgsl_names;
 
 /// Deriva `GpuType` para um struct `#[repr(C)]`; ver `prism_gpu::GpuType`.
@@ -110,6 +111,13 @@ pub fn derive_sprite_surface(input: TokenStream) -> TokenStream {
 )]
 pub fn derive_post_process_material(input: TokenStream) -> TokenStream {
     post_material::derive(input.into()).into()
+}
+
+/// Deriva `VfxModule` (um tipo de efeito do `prism_vfx`): `#[vfx(shader, capacity, collide, name)]`
+/// e campos `#[param]`; ver `prism_vfx`.
+#[proc_macro_derive(VfxModule, attributes(vfx, param))]
+pub fn derive_vfx_module(input: TokenStream) -> TokenStream {
+    vfx_module::derive(input.into()).into()
 }
 
 /// Teste de GPU headless: `#[prism_test] fn t(gpu: &mut GpuTestContext) { .. }`, com `SKIP`

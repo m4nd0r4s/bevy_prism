@@ -14,6 +14,7 @@
 // | has_color(), color(uv) | view_transmission_texture (ScreenSpaceTransmission na câmera; o material precisa de #[material(reads_scene_color)] para desenhar depois dos opacos) | a imagem de origem do efeito (sempre) | false, (0, 0, 0) |
 // | world_position(frag) | view.world_from_clip × (ndc, depth do prepass) | idem, com a `view` do pós | ponto do raio do pixel a SCENE_DEPTH_NONE |
 // | screen_uv(frag) | (frag.xy − viewport.xy) / viewport.zw | idem | — |
+// | camera_position(), camera_right(), camera_up(), camera_forward() | `view` do material | `view` do pós | — |
 //
 // `frag` é o @builtin(position) do fragmento (`SurfaceInput.frag_coord`, `PostInput.frag_coord`).
 // No pós, a câmera sem o prepass que o efeito declara em `reads(..)` não roda o efeito (aviso);
@@ -178,6 +179,25 @@ fn post_view_z(ndc_depth: f32) -> f32 {
         return -(p[3][2] - ndc_depth) / p[2][2];
     }
     return -p[3][2] / ndc_depth;
+}
+
+// Câmera da view (as duas backends): posição e eixos no mundo (`world_from_view`). Usáveis no
+// `vertex()` de um material (billboards do prism_vfx, `bevy_prism::vfx::draw`).
+fn camera_position() -> vec3<f32> {
+    return view.world_position;
+}
+
+fn camera_right() -> vec3<f32> {
+    return normalize(view.world_from_view[0].xyz);
+}
+
+fn camera_up() -> vec3<f32> {
+    return normalize(view.world_from_view[1].xyz);
+}
+
+// Para onde a câmera olha (−z da view).
+fn camera_forward() -> vec3<f32> {
+    return -normalize(view.world_from_view[2].xyz);
 }
 
 // --- Nomes da Fase 3 (exemplo water) ---

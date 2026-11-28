@@ -20,11 +20,16 @@ prism_asset = { workspace = true, optional = true }
 # Fase 4: inspector (modelo sem UI + painéis em Feathers; feature `inspector`).
 prism_inspector_core = { workspace = true, optional = true }
 prism_inspector = { workspace = true, optional = true }
+# Fase 5: partículas (`prism_vfx`, feature `vfx`, padrão).
+prism_vfx = { workspace = true, optional = true }
 
 [features]
-default = ["assets"]
+default = ["assets", "vfx"]
 # Materiais como dados (`prism_asset`, `docs/fase-4-design.md` §2).
 assets = ["dep:prism_asset"]
+# Partículas na GPU (`prism_vfx`, `docs/fase-5-design.md` §5; decisão P8: padrão ligada, só usa
+# compute + instâncias).
+vfx = ["dep:prism_vfx"]
 # Hot reload pelo sistema de arquivos (`bevy/file_watcher`, `docs/fase-4-design.md` §3): o
 # watcher do Bevy recarrega `.mat.ron`, `.wesl` e imagens editados em disco. O portão de shaders
 # e o resto do hot reload do Prism funcionam sem ela (com qualquer fonte que avise mudanças).

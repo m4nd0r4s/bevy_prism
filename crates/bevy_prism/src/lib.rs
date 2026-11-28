@@ -58,14 +58,17 @@ pub use prism_shader as shader;
 /// Algoritmos prontos (`prism_std`): scan, reduce, sort, compact, histograma, imagem. O nome
 /// evita confundir com o `std` do Rust: `bevy_prism::std_algos::scan::ExclusiveSum`.
 pub use prism_std as std_algos;
+/// Partículas na GPU (`prism_vfx`, feature `vfx`): `ParticleEffect`, `#[derive(VfxModule)]`.
+#[cfg(feature = "vfx")]
+pub use prism_vfx as vfx;
 
 /// Os plugins do Prism: [`PrismShaderPlugin`](prism_shader::PrismShaderPlugin),
 /// [`PrismGpuPlugin`](prism_gpu::PrismGpuPlugin) e
 /// [`PrismComputePlugin`](prism_compute::PrismComputePlugin),
 /// [`PrismInstancesPlugin`](prism_instances::PrismInstancesPlugin),
 /// [`PrismStdPlugin`](prism_std::PrismStdPlugin) e
-/// [`PrismMaterialPlugin`](prism_material::PrismMaterialPlugin); com a feature `inspector`, também
-/// o `InspectorPlugin` (`F12`). Adicione depois dos `DefaultPlugins`.
+/// [`PrismMaterialPlugin`](prism_material::PrismMaterialPlugin); com a feature `vfx` (padrão), o
+/// `PrismVfxPlugin`; com a feature `inspector`, também o `InspectorPlugin` (`F12`). Adicione depois dos `DefaultPlugins`.
 ///
 /// ```no_run
 /// use bevy::prelude::*;
@@ -88,6 +91,8 @@ impl PluginGroup for PrismPlugins {
             .add(prism_instances::PrismInstancesPlugin)
             .add(prism_std::PrismStdPlugin)
             .add(prism_material::PrismMaterialPlugin);
+        #[cfg(feature = "vfx")]
+        let g = g.add(prism_vfx::PrismVfxPlugin);
         // Feature `inspector`: painéis (F12), overlay de erros e ciclo de modos (F5).
         #[cfg(feature = "inspector")]
         let g = g.add(prism_inspector::InspectorPlugin);
@@ -109,6 +114,8 @@ pub mod prelude {
     pub use prism_shader::{
         GeneratedModulesAppExt, PrismShaderPlugin, ShaderDiagnostic, ShaderError, ShaderWatchAppExt,
     };
+    #[cfg(feature = "vfx")]
+    pub use prism_vfx::prelude::*;
 }
 
 /// Caminhos usados pelo código gerado pelas macros do Prism (`prism_macros`). Não é API pública.
@@ -130,4 +137,6 @@ pub mod __private {
     pub use prism_gpu as gpu;
     pub use prism_material as material;
     pub use prism_shader as shader;
+    #[cfg(feature = "vfx")]
+    pub use prism_vfx as vfx;
 }
