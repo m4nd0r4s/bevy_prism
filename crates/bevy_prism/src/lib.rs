@@ -45,6 +45,12 @@ pub use prism_compute as compute;
 /// thread, modos de visualização e detector de NaN/Inf. O que custa GPU só com a feature `debug`.
 pub use prism_debug as debug;
 pub use prism_gpu as gpu;
+/// Inspector (feature `inspector`): painéis em Feathers, overlay de erros, modelo sem UI.
+#[cfg(feature = "inspector")]
+pub use prism_inspector as inspector;
+/// Modelo do inspector sem UI (feature `inspector`): o mesmo caminho da UI, para testes.
+#[cfg(feature = "inspector")]
+pub use prism_inspector_core as inspector_core;
 pub use prism_instances as instances;
 /// Surface materials (`prism_material`): contrato `bevy_prism::surface@1` e templates.
 pub use prism_material as material;

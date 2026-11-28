@@ -17,6 +17,9 @@ prism_material.workspace = true
 prism_debug.workspace = true
 # Fase 4: `.mat.ron`, material dinâmico e save-back (feature `assets`, padrão).
 prism_asset = { workspace = true, optional = true }
+# Fase 4: inspector (modelo sem UI + painéis em Feathers; feature `inspector`).
+prism_inspector_core = { workspace = true, optional = true }
+prism_inspector = { workspace = true, optional = true }
 
 [features]
 default = ["assets"]
@@ -35,6 +38,19 @@ debug = [
     "prism_compute/debug",
     "prism_instances/debug",
     "prism_asset?/debug",
+]
+# Inspector (`docs/fase-4-design.md` §5): painéis em Feathers (F12), overlay de erros no jogo e
+# o overlay de profundidade/motion vectors/deferred do `bevy_dev_tools` no F5. Puxa `bevy/ui` e
+# `bevy/bevy_feathers`; implica `debug` e `assets`.
+inspector = [
+    "debug",
+    "assets",
+    "bevy/ui",
+    "bevy/bevy_feathers",
+    "dep:prism_inspector_core",
+    "dep:prism_inspector",
+    "prism_inspector_core/debug",
+    "prism_inspector/debug",
 ]
 
 # Os exemplos exibem texturas num `Sprite` (feature `2d` do Bevy).

@@ -61,8 +61,11 @@ use std::num::NonZeroU8;
 use std::path::PathBuf;
 
 use bevy::asset::io::file::FileAssetReader;
+#[cfg(not(feature = "inspector"))]
+use bevy::camera::ScalingMode;
+#[cfg(not(feature = "inspector"))]
 use bevy::camera::visibility::RenderLayers;
-use bevy::camera::{ImageRenderTarget, RenderTarget, ScalingMode};
+use bevy::camera::{ImageRenderTarget, RenderTarget};
 use bevy::image::TextureFormatPixelInfo;
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
@@ -74,6 +77,7 @@ use prism_gpu::TextureFormat;
 pub const SKIP_EXIT_CODE: u8 = 77;
 
 /// Camada de render da câmera de apresentação da imagem offscreen.
+#[cfg(not(feature = "inspector"))]
 const PRESENT_LAYER: usize = 31;
 
 /// Resultado da verificação de um exemplo, atualizado pelo próprio exemplo com
@@ -218,12 +222,6 @@ fn is_blank(image: &Image) -> bool {
 /// [`ExampleCaptures`] (ver o [módulo](self)).
 #[derive(Component, Debug, Default, Clone, Copy)]
 pub struct ExampleCaptureCamera;
-
-/// O material do quad que mostra a imagem offscreen na janela.
-#[derive(Resource)]
-struct Offscreen {
-    quad_material: Handle<StandardMaterial>,
-}
 
 /// Cor média (linear) dos pixels de `image` num disco de raio `radius` em torno de `center`
 /// (coordenadas em pixels da imagem; fora da imagem é ignorado). Preto se o disco cair fora.
@@ -394,9 +392,134 @@ fn scale_factor(mut windows: Query<&mut Window, With<PrimaryWindow>>) {
     }
 }
 
+/// O que a apresentação offscreen criou.
+#[derive(Resource)]
+struct Offscreen {
+    /// O material do quad (apresentação 3D, sem a feature `inspector`).
+    quad_material: Option<Handle<StandardMaterial>>,
+    /// A imagem com a cena **e a UI** (apresentação 2D com a feature `inspector`): o
+    /// `PRISM_SCREENSHOT` lê esta.
+    present: Option<Handle<Image>>,
+}
+
+/// Marca a câmera de apresentação da imagem offscreen (ver [`spawn_presentation_camera`]).
+#[derive(Component, Debug, Clone, Copy)]
+pub struct PresentationCamera;
+
+/// Spawna a câmera que mostra `image` (a imagem offscreen da cena) no alvo `target`, com
+/// `order`, e devolve-a (prism-aov.47).
+///
+/// - Com a feature `inspector`: uma `Camera2d` com um `ImageNode` de tela cheia (UI). Uma câmera
+///   2D não ganha views de sombra no render world (o `prepare_lights` do Bevy só olha `Camera3d`),
+///   e é a câmera padrão da UI (`IsDefaultUiCamera`): o inspector desenha nela.
+/// - Sem ela (sem `bevy_ui`): uma `Camera3d` ortográfica olhando um quad sem luz numa camada
+///   própria ([`PRESENT_LAYER`](self)); a luz direcional fica na camada 0, então o Bevy também
+///   não cria cascatas para esta view.
+pub fn spawn_presentation_camera(
+    world: &mut World,
+    image: Handle<Image>,
+    order: isize,
+    target: RenderTarget,
+) -> Entity {
+    present_impl(world, image, order, target).0
+}
+
+/// A câmera e o material do quad (só na apresentação 3D).
+type Presented = (Entity, Option<Handle<StandardMaterial>>);
+
+#[cfg(feature = "inspector")]
+fn present_impl(
+    world: &mut World,
+    image: Handle<Image>,
+    order: isize,
+    target: RenderTarget,
+) -> Presented {
+    let cam = world
+        .spawn((
+            Camera2d,
+            Camera {
+                order,
+                clear_color: ClearColorConfig::Custom(Color::BLACK),
+                ..default()
+            },
+            target,
+            Msaa::Off,
+            Tonemapping::None,
+            DebandDither::Disabled,
+            prism_compute::NoPrismViewJobs,
+            bevy::ui::IsDefaultUiCamera,
+            PresentationCamera,
+            Name::new("prism: apresentação da captura offscreen (2D + UI)"),
+        ))
+        .id();
+    world.spawn((
+        Node {
+            position_type: PositionType::Absolute,
+            width: Val::Percent(100.0),
+            height: Val::Percent(100.0),
+            ..default()
+        },
+        ImageNode::new(image),
+        bevy::ui::UiTargetCamera(cam),
+        GlobalZIndex(i32::MIN + 1),
+        Pickable::IGNORE,
+        Name::new("prism: imagem offscreen"),
+    ));
+    (cam, None)
+}
+
+#[cfg(not(feature = "inspector"))]
+fn present_impl(
+    world: &mut World,
+    image: Handle<Image>,
+    order: isize,
+    target: RenderTarget,
+) -> Presented {
+    let layer = RenderLayers::layer(PRESENT_LAYER);
+    let quad_material = world
+        .resource_mut::<Assets<StandardMaterial>>()
+        .add(StandardMaterial {
+            base_color_texture: Some(image),
+            unlit: true,
+            ..default()
+        });
+    let quad = world
+        .resource_mut::<Assets<Mesh>>()
+        .add(Rectangle::new(1.0, 1.0));
+    world.spawn((
+        Mesh3d(quad),
+        MeshMaterial3d(quad_material.clone()),
+        layer.clone(),
+    ));
+    let cam = world
+        .spawn((
+            Camera3d::default(),
+            Camera { order, ..default() },
+            target,
+            Projection::Orthographic(OrthographicProjection {
+                scaling_mode: ScalingMode::Fixed {
+                    width: 1.0,
+                    height: 1.0,
+                },
+                ..OrthographicProjection::default_3d()
+            }),
+            // Não repete o compute por view da câmera principal (ex.: culling `#[view]`).
+            prism_compute::NoPrismViewJobs,
+            Tonemapping::None,
+            DebandDither::Disabled,
+            Msaa::Off,
+            Transform::from_xyz(0.0, 0.0, 1.0),
+            layer,
+            PresentationCamera,
+            Name::new("prism: apresentação da captura offscreen"),
+        ))
+        .id();
+    (cam, Some(quad_material))
+}
+
 /// Sob o modo offscreen, manda a [`ExampleCaptureCamera`] para uma imagem do tamanho físico da
 /// janela (com o mesmo fator de escala) e mostra essa imagem na janela com uma câmera de
-/// apresentação (um quad sem luz numa camada própria).
+/// apresentação ([`spawn_presentation_camera`]).
 #[allow(clippy::too_many_arguments)]
 fn redirect_capture_camera(
     mut commands: Commands,
@@ -405,17 +528,16 @@ fn redirect_capture_camera(
     mut cameras: Query<(&mut RenderTarget, &Camera), Added<ExampleCaptureCamera>>,
     windows: Query<&Window, With<PrimaryWindow>>,
     mut images: ResMut<Assets<Image>>,
-    meshes: Option<ResMut<Assets<Mesh>>>,
-    materials: Option<ResMut<Assets<StandardMaterial>>>,
+    has_pbr: Option<Res<Assets<StandardMaterial>>>,
     existing: Option<Res<Offscreen>>,
 ) {
     if !harness.offscreen || existing.is_some() {
         return;
     }
     // Sem o `PbrPlugin` não há como apresentar a imagem: fica a captura da janela.
-    let (Some(mut meshes), Some(mut materials)) = (meshes, materials) else {
+    if has_pbr.is_none() {
         return;
-    };
+    }
     let Ok(window) = windows.single() else { return };
     let Some((mut target, camera)) = cameras.iter_mut().next() else {
         return;
@@ -427,12 +549,15 @@ fn redirect_capture_camera(
         window.resolution.physical_width().max(1),
         window.resolution.physical_height().max(1),
     );
-    let image = images.add(Image::new_target_texture(
-        w,
-        h,
-        TextureFormat::Rgba8UnormSrgb,
-        None,
-    ));
+    let new_target = |images: &mut Assets<Image>| {
+        images.add(Image::new_target_texture(
+            w,
+            h,
+            TextureFormat::Rgba8UnormSrgb,
+            None,
+        ))
+    };
+    let image = new_target(&mut images);
     // Fator de escala 1: com outro valor o Bevy 0.20.1 entrega a imagem toda preta (verificado
     // com uma câmera mínima). As coordenadas de `world_to_viewport` ficam em pixels da imagem;
     // o `world_to_capture` lê a escala do alvo.
@@ -441,43 +566,61 @@ fn redirect_capture_camera(
         scale_factor: 1.0,
     });
     caps.offscreen = Some(image.clone());
-    let layer = RenderLayers::layer(PRESENT_LAYER);
-    let quad_material = materials.add(StandardMaterial {
-        base_color_texture: Some(image),
-        unlit: true,
-        ..default()
+    let order = camera.order + 1000;
+    // Com a UI (feature `inspector`): a apresentação (cena + UI) vai para uma segunda imagem,
+    // que o `PRISM_SCREENSHOT` lê (com a tela bloqueada a janela volta preta), e uma câmera 2D
+    // mínima a mostra na janela.
+    #[cfg(feature = "inspector")]
+    let present = Some(new_target(&mut images));
+    #[cfg(not(feature = "inspector"))]
+    let present: Option<Handle<Image>> = None;
+    let present2 = present.clone();
+    commands.queue(move |world: &mut World| {
+        let target = match &present2 {
+            Some(p) => RenderTarget::Image(ImageRenderTarget {
+                handle: p.clone(),
+                scale_factor: 1.0,
+            }),
+            None => RenderTarget::Window(WindowRef::Primary),
+        };
+        let (_, quad_material) = present_impl(world, image, order, target);
+        #[cfg(feature = "inspector")]
+        if let Some(p) = present2.clone() {
+            let cam = world
+                .spawn((
+                    Camera2d,
+                    Camera {
+                        order: order + 1,
+                        ..default()
+                    },
+                    Msaa::Off,
+                    Tonemapping::None,
+                    DebandDither::Disabled,
+                    prism_compute::NoPrismViewJobs,
+                    Name::new("prism: janela (mostra a apresentação)"),
+                ))
+                .id();
+            world.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    width: Val::Percent(100.0),
+                    height: Val::Percent(100.0),
+                    ..default()
+                },
+                ImageNode::new(p),
+                bevy::ui::UiTargetCamera(cam),
+                Pickable::IGNORE,
+            ));
+        }
+        world.insert_resource(Offscreen {
+            quad_material,
+            present: present2,
+        });
     });
-    commands.spawn((
-        Mesh3d(meshes.add(Rectangle::new(1.0, 1.0))),
-        MeshMaterial3d(quad_material.clone()),
-        layer.clone(),
-    ));
-    commands.spawn((
-        Camera3d::default(),
-        Camera {
-            order: camera.order + 1000,
-            ..default()
-        },
-        Projection::Orthographic(OrthographicProjection {
-            scaling_mode: ScalingMode::Fixed {
-                width: 1.0,
-                height: 1.0,
-            },
-            ..OrthographicProjection::default_3d()
-        }),
-        // Não repete o compute por view da câmera principal (ex.: culling `#[view]`).
-        prism_compute::NoPrismViewJobs,
-        Tonemapping::None,
-        DebandDither::Disabled,
-        Msaa::Off,
-        Transform::from_xyz(0.0, 0.0, 1.0),
-        layer,
-        Name::new("prism: apresentação da captura offscreen"),
-    ));
-    commands.insert_resource(Offscreen { quad_material });
+    let _ = present;
 }
 
-/// Mantém a imagem offscreen do tamanho físico da janela.
+/// Mantém as imagens offscreen do tamanho físico da janela.
 fn sync_offscreen_size(
     offscreen: Option<Res<Offscreen>>,
     caps: Res<ExampleCaptures>,
@@ -485,9 +628,7 @@ fn sync_offscreen_size(
     mut images: ResMut<Assets<Image>>,
     materials: Option<ResMut<Assets<StandardMaterial>>>,
 ) {
-    let (Some(offscreen), Some(handle), Some(mut materials)) =
-        (offscreen, &caps.offscreen, materials)
-    else {
+    let (Some(offscreen), Some(handle)) = (offscreen, &caps.offscreen) else {
         return;
     };
     let Ok(window) = windows.single() else { return };
@@ -495,16 +636,22 @@ fn sync_offscreen_size(
         window.resolution.physical_width().max(1),
         window.resolution.physical_height().max(1),
     );
-    let resized = images
-        .get(handle)
-        .is_some_and(|img| img.width() != w || img.height() != h);
-    if resized && let Some(mut img) = images.get_mut(handle) {
-        let mut size = img.texture_descriptor.size;
-        size.width = w;
-        size.height = h;
-        img.resize(size);
-        // Avisa o material do quad (o bind group da textura muda).
-        let _ = materials.get_mut(&offscreen.quad_material);
+    let mut any = false;
+    for h_img in std::iter::once(handle).chain(offscreen.present.as_ref()) {
+        let resized = images
+            .get(h_img)
+            .is_some_and(|img| img.width() != w || img.height() != h);
+        if resized && let Some(mut img) = images.get_mut(h_img) {
+            let mut size = img.texture_descriptor.size;
+            size.width = w;
+            size.height = h;
+            img.resize(size);
+            any = true;
+        }
+    }
+    // Avisa o material do quad (o bind group da textura muda).
+    if any && let (Some(q), Some(mut materials)) = (&offscreen.quad_material, materials) {
+        let _ = materials.get_mut(q);
     }
 }
 
@@ -516,10 +663,12 @@ fn no_vsync(mut windows: Query<&mut Window, With<PrimaryWindow>>) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn count_frames(
     mut harness: ResMut<Harness>,
     check: Res<ExampleCheck>,
     captures: Res<ExampleCaptures>,
+    offscreen: Option<Res<Offscreen>>,
     time: Res<Time<Real>>,
     windows: Query<&Window, With<PrimaryWindow>>,
     mut commands: Commands,
@@ -540,9 +689,13 @@ fn count_frames(
         && !windows.is_empty()
     {
         h.screenshot_state = ShotState::Requested;
-        let shot = match &captures.offscreen {
-            Some(img) => Screenshot::image(img.clone()),
-            None => Screenshot::primary_window(),
+        let shot = match (
+            offscreen.as_ref().and_then(|o| o.present.clone()),
+            &captures.offscreen,
+        ) {
+            (Some(present), _) => Screenshot::image(present),
+            (None, Some(img)) => Screenshot::image(img.clone()),
+            (None, None) => Screenshot::primary_window(),
         };
         commands.spawn(shot).observe(save_to_disk(path)).observe(
             |_: On<ScreenshotCaptured>, mut h: ResMut<Harness>| {
