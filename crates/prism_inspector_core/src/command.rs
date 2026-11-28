@@ -189,6 +189,9 @@ pub fn set_field(
         }
         return m.set(name, value.clone()).map_err(|e| e.to_string());
     }
+    if let Ok(id) = id.try_typed::<StandardMaterial>() {
+        return crate::standard::set(world, id, name, value);
+    }
     let set = world
         .get_resource::<SurfaceMaterialTypes>()
         .and_then(|t| t.by_id(id))

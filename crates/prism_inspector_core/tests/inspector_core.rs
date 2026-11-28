@@ -194,8 +194,19 @@ fn inspector_core_model() {
     });
     let m = model(&mut gpu);
 
-    // Materiais: o de arquivo, o filho (herança) e o de código.
-    assert_eq!(m.materials.len(), 3, "{:#?}", m.materials);
+    // Materiais Prism: o de arquivo, o filho (herança) e o de código (os `StandardMaterial` da
+    // cena do preview também aparecem, como materiais do Bevy).
+    let prism = m
+        .materials
+        .iter()
+        .filter(|e| e.type_name != "StandardMaterial")
+        .count();
+    assert_eq!(prism, 3, "{:#?}", m.materials);
+    assert!(
+        m.materials
+            .iter()
+            .any(|e| e.type_name == "StandardMaterial")
+    );
     let by = |id: AssetId<Rock>| {
         m.materials
             .iter()
@@ -400,7 +411,12 @@ fn inspector_core_save() {
             value: 0.85f32.into(),
         },
     );
-    assert!(model(&mut gpu).materials[0].unsaved);
+    assert!(
+        model(&mut gpu)
+            .materials
+            .iter()
+            .any(|e| e.id == h.id().untyped() && e.unsaved)
+    );
     send(
         &mut gpu,
         InspectorCommand::Save {
@@ -423,7 +439,12 @@ fn inspector_core_save() {
         .cloned()
         .unwrap();
     assert!(out.ok, "{out:?}");
-    assert!(!model(&mut gpu).materials[0].unsaved);
+    assert!(
+        !model(&mut gpu)
+            .materials
+            .iter()
+            .any(|e| e.id == h.id().untyped() && e.unsaved)
+    );
 
     // Volta ao herdado/padrão (o arquivo não tem pai: o `Default` do tipo).
     send(
@@ -434,10 +455,12 @@ fn inspector_core_save() {
         },
     );
     let m = model(&mut gpu);
-    assert_eq!(
-        m.materials[0].field("moss_amount").unwrap().value,
-        0.0f32.into()
-    );
+    let e = m
+        .materials
+        .iter()
+        .find(|e| e.id == h.id().untyped())
+        .unwrap();
+    assert_eq!(e.field("moss_amount").unwrap().value, 0.0f32.into());
 
     // Material de código: "salvar como" (decisão P2).
     let code = gpu.world_mut().resource_mut::<Assets<Rock>>().add(Rock {

@@ -1,5 +1,5 @@
 //! `tree`: árvore por composição (structs aninhados do inspetor de pixel/thread): cada nó é uma
-//! linha com um marcador `▸/▾` que mostra/esconde os filhos.
+//! linha com um marcador `+`/`-` que mostra/esconde os filhos.
 
 use bevy::prelude::*;
 use bevy::ui_widgets::{Activate, Button};
@@ -91,7 +91,7 @@ fn spawn_item(
     }
     let marker = commands
         .spawn((
-            text(fonts, if expanded { "▾" } else { "▸" }, TextStyle::Mono),
+            text(fonts, if expanded { "-" } else { "+" }, TextStyle::Mono),
             ChildOf(line),
         ))
         .id();
@@ -144,6 +144,6 @@ fn on_toggle(
         };
     }
     if let Ok(mut t) = texts.get_mut(n.marker) {
-        t.0 = if n.expanded { "▾" } else { "▸" }.into();
+        t.0 = if n.expanded { "-" } else { "+" }.into();
     }
 }

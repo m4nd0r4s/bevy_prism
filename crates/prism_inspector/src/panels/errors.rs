@@ -51,7 +51,7 @@ pub(crate) fn update(
         .collect();
     fill_list(&mut tables, list, rows);
     if ui.error.is_none_or(|i| i >= model.errors.len()) {
-        ui.error = (!model.errors.is_empty()).then_some(model.errors.len() - 1);
+        ui.error = model.errors.len().checked_sub(1);
     }
     let key = ui.error.and_then(|i| {
         model

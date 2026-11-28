@@ -43,6 +43,11 @@ use bevy_prism::example::{
 };
 use bevy_prism::prelude::*;
 
+// Roteiro do inspector (`--features inspector`, `PRISM_INSPECTOR_CHECK=1`).
+#[cfg(feature = "inspector")]
+#[path = "support/grass_inspector.rs"]
+mod grass_inspector;
+
 /// Lâminas: uma grade 1000×1000 com jitter.
 const GRID: u32 = 1000;
 const N: u32 = GRID * GRID;
@@ -161,6 +166,9 @@ struct Grass {
 struct Bufs {
     counts: GpuBuffer<u32>,
     stats: GpuBuffer<u32>,
+    /// As 1M lâminas (o roteiro do inspector navega a tabela delas).
+    #[cfg_attr(not(feature = "inspector"), allow(dead_code))]
+    all: GpuBuffer<Blade>,
 }
 
 /// Como a grama entra nas sombras (`PRISM_GRASS_SHADOWS`).
@@ -213,42 +221,69 @@ struct SceneClock {
 }
 
 fn main() -> AppExit {
-    App::new()
-        .add_plugins((
-            DefaultPlugins.set(WindowPlugin {
-                primary_window: Some(Window {
-                    title: "Prism — grass (1M lâminas)".into(),
-                    resolution: (1280, 720).into(),
-                    resizable: false,
-                    ..default()
-                }),
+    let mut app = App::new();
+    app.add_plugins((
+        DefaultPlugins.set(WindowPlugin {
+            primary_window: Some(Window {
+                title: "Prism — grass (1M lâminas)".into(),
+                resolution: (1280, 720).into(),
+                resizable: false,
                 ..default()
             }),
-            PrismPlugins,
-            PrismExamplePlugin,
-        ))
-        .add_surface_material::<Grass>()
-        .add_kernel::<SeedGrass>()
-        .add_kernel::<CullReset>()
-        .add_kernel::<CullGrass>()
-        .add_kernel::<AuditGrass>()
-        .insert_resource(ClearColor(SKY))
-        .insert_resource(GlobalAmbientLight {
-            color: Color::srgb(0.7, 0.8, 1.0),
-            brightness: 600.0,
             ..default()
-        })
-        .insert_resource(Verifying(std::env::var("PRISM_EXIT_AFTER").is_ok()))
-        .insert_resource(GrassShadows::from_env())
-        .insert_resource(Cameras(if std::env::var("PRISM_GRASS_CAMERAS").as_deref() == Ok("2") {
-            2
-        } else {
-            1
-        }))
-        .init_resource::<SceneClock>()
-        .add_systems(Startup, setup)
-        .add_systems(Update, (tick, fly, split_viewports, verify).chain())
-        .run()
+        }),
+        PrismPlugins,
+        PrismExamplePlugin,
+    ))
+    .add_surface_material::<Grass>()
+    .add_kernel::<SeedGrass>()
+    .add_kernel::<CullReset>()
+    .add_kernel::<CullGrass>()
+    .add_kernel::<AuditGrass>()
+    .insert_resource(ClearColor(SKY))
+    .insert_resource(GlobalAmbientLight {
+        color: Color::srgb(0.7, 0.8, 1.0),
+        brightness: 600.0,
+        ..default()
+    })
+    .insert_resource(Verifying(std::env::var("PRISM_EXIT_AFTER").is_ok()))
+    .insert_resource(GrassShadows::from_env())
+    .insert_resource(Cameras(if std::env::var("PRISM_GRASS_CAMERAS").as_deref() == Ok("2") {
+        2
+    } else {
+        1
+    }))
+    .init_resource::<SceneClock>()
+    .add_systems(Startup, setup)
+    .add_systems(Update, (tick, fly, split_viewports, verify).chain());
+    #[cfg(feature = "inspector")]
+    app.insert_resource(grass_inspector::InspectorScript::from_env())
+        .add_systems(Update, inspector_script.after(verify));
+    app.run()
+}
+
+/// O roteiro do inspector, com a cena parada e sem vento (capturas comparáveis).
+#[cfg(feature = "inspector")]
+fn inspector_script(world: &mut World) {
+    let frame = world.resource::<FrameCount>().0;
+    if frame == grass_inspector::START
+        && world.resource::<grass_inspector::InspectorScript>().enabled
+    {
+        let mut clock = world.resource_mut::<SceneClock>();
+        clock.paused = true;
+        clock.wind_override = Some(0.0);
+    }
+    let blades = world.resource::<Bufs>().all.id();
+    grass_inspector::run(world, frame, &grass_inspector::GrassRefs { blades });
+    // O veredito do roteiro entra no da verificação (`verify` roda antes, no mesmo frame).
+    let script = world.resource::<grass_inspector::InspectorScript>();
+    if script.enabled {
+        let (sok, text) = script.verdict();
+        let mut check = world.resource_mut::<ExampleCheck>();
+        if let Some((ok, detail)) = check.verdict().map(|(o, d)| (o, d.to_string())) {
+            check.set(ok && sok, format!("{detail} | {text}"));
+        }
+    }
 }
 
 const SKY: Color = Color::srgb(0.62, 0.72, 0.84);
@@ -340,7 +375,7 @@ fn setup(
     }
     let grass_id = g.id();
     commands.insert_resource(GrassEntity(grass_id));
-    commands.insert_resource(Bufs { counts, stats });
+    commands.insert_resource(Bufs { counts, stats, all: all.clone() });
 
     commands.spawn((
         Mesh3d(meshes.add(terrain_mesh())),

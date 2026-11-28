@@ -13,7 +13,7 @@ use prism_compute::{JobSchedule, JobStatus, Paused, PrismTimings, Quarantined};
 use prism_gpu::{GpuBytesMirror, buffer_element};
 use prism_graph::{GpuAccesses, GpuResource, NodeKind, PrismGraph, Scope};
 use prism_material::SurfaceMaterialTypes;
-use prism_material::fields::{MatType, Section};
+use prism_material::fields::{MatType, MatValue, Section};
 
 use crate::layout::{count_non_finite, element_fields};
 use crate::model::*;
@@ -225,6 +225,59 @@ fn materials(world: &World, state: &mut InspectorState) -> Vec<MaterialEntry> {
                             UiHint::Auto
                         },
                         source,
+                    },
+                );
+            }
+            out.push(e);
+        }
+    }
+    if let Some(std) = world.get_resource::<Assets<StandardMaterial>>() {
+        for (id, m) in std.iter() {
+            let id = id.untyped();
+            let path = path_of(id);
+            let source = if path.is_some() {
+                ValueSource::File
+            } else {
+                ValueSource::Code
+            };
+            let mut e = MaterialEntry {
+                id,
+                type_name: "StandardMaterial",
+                name: path
+                    .as_ref()
+                    .map(|p| p.to_string())
+                    .unwrap_or_else(|| "StandardMaterial".into()),
+                path: None,
+                shader: String::new(),
+                dynamic: false,
+                params: Vec::new(),
+                textures: Vec::new(),
+                variants: Vec::new(),
+                pipelines: Vec::new(),
+                unsaved: state.unsaved.contains(&id),
+            };
+            for (name, value) in crate::standard::read(m) {
+                let (ty, range) = match &value {
+                    MatValue::F32(_) => (MatType::F32, Some((0.0, 1.0))),
+                    MatValue::Bool(_) => (MatType::Bool, None),
+                    MatValue::Texture(_) => (MatType::Texture { optional: true }, None),
+                    v => (v.natural_type(), None),
+                };
+                let section = match ty {
+                    MatType::Bool => Section::Variants,
+                    MatType::Texture { .. } => Section::Textures,
+                    _ => Section::Params,
+                };
+                push_field(
+                    &mut e,
+                    ParamInfo {
+                        name: name.to_string(),
+                        section,
+                        ty,
+                        value,
+                        range,
+                        ui: UiHint::Auto,
+                        source: source.clone(),
                     },
                 );
             }

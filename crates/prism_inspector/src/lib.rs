@@ -38,11 +38,13 @@ pub struct InspectorPlugin;
 
 impl Plugin for InspectorPlugin {
     fn build(&self, app: &mut App) {
-        if !app.is_plugin_added::<bevy::feathers::FeathersCorePlugin>() {
-            app.add_plugins(FeathersPlugins);
-        }
+        // O tema antes do Feathers: o `FeathersCorePlugin` faz `init_resource::<UiTheme>()` com um
+        // tema vazio (tudo magenta) se não houver um.
         if !app.world().contains_resource::<UiTheme>() {
             app.insert_resource(UiTheme(create_dark_theme()));
+        }
+        if !app.is_plugin_added::<bevy::feathers::FeathersCorePlugin>() {
+            app.add_plugins(FeathersPlugins);
         }
         if !app.is_plugin_added::<InspectorCorePlugin>() {
             app.add_plugins(InspectorCorePlugin);

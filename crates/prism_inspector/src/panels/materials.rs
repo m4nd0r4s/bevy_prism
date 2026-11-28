@@ -1,7 +1,7 @@
 //! Painel Materials: lista (tipados e dinâmicos, com caminho e `*` = não salvo) e, para o
 //! escolhido, os params com o widget pelo tipo (`f32` com faixa → slider; cor → 4 sliders
 //! R/G/B/A; `vecN` → `vec_input`; `bool` → checkbox), a origem de cada valor (arquivo, herdado,
-//! padrão, código) com "↺" para voltar ao herdado, as texturas, os pipelines e o **Save** (o
+//! padrão, código) com "herdar" para voltar ao herdado, as texturas, os pipelines e o **Save** (o
 //! save-back do `.mat.ron`; num material de código, "salvar como" um `.mat.ron` novo).
 
 use bevy::asset::UntypedAssetId;
@@ -145,7 +145,7 @@ pub(crate) fn update(
     if let Some(o) = state.last_outcome()
         && let Ok(mut t) = outcome.single_mut()
     {
-        let s = format!("{} {}", if o.ok { "✓" } else { "✗" }, o.message);
+        let s = format!("{} {}", if o.ok { "ok:" } else { "erro:" }, o.message);
         if t.0 != s {
             t.0 = s;
         }
@@ -166,27 +166,44 @@ fn build_detail(
     commands.spawn((text(fonts, file_of(m), TextStyle::MonoDim), ChildOf(head)));
     kv(commands, fonts, parent, "tipo", m.type_name);
     kv(commands, fonts, parent, "shader", m.shader.clone());
-    // Save / salvar como.
+    // Save / salvar como (o `StandardMaterial` não tem `.mat.ron`).
     let actions = commands.spawn((row(8.0), ChildOf(parent))).id();
-    let save_as = m
-        .path
-        .is_none()
-        .then(|| format!("materials/{}_inspector.mat.ron", m.name));
-    let label = match &save_as {
-        Some(p) => format!("Salvar como {p}"),
-        None => "Save".into(),
-    };
-    button(commands, actions, &label, true)
-        .insert(SaveButton {
-            material: m.id,
-            save_as,
-        })
-        .observe(on_save);
-    commands.spawn((
-        text(fonts, "", TextStyle::MonoDim),
-        OutcomeText,
-        ChildOf(actions),
-    ));
+    if m.type_name == "StandardMaterial" {
+        commands.spawn((
+            text(
+                fonts,
+                "material do Bevy: editável, sem save",
+                TextStyle::Dim,
+            ),
+            ChildOf(actions),
+        ));
+        commands.spawn((
+            text(fonts, "", TextStyle::MonoDim),
+            OutcomeText,
+            ChildOf(actions),
+        ));
+    }
+    if m.type_name != "StandardMaterial" {
+        let save_as = m
+            .path
+            .is_none()
+            .then(|| format!("materials/{}_inspector.mat.ron", m.name));
+        let label = match &save_as {
+            Some(p) => format!("Salvar como {p}"),
+            None => "Save".into(),
+        };
+        button(commands, actions, &label, true)
+            .insert(SaveButton {
+                material: m.id,
+                save_as,
+            })
+            .observe(on_save);
+        commands.spawn((
+            text(fonts, "", TextStyle::MonoDim),
+            OutcomeText,
+            ChildOf(actions),
+        ));
+    }
     section(commands, fonts, parent, "params");
     for p in &m.params {
         field(commands, fonts, parent, m.id, p);
@@ -340,7 +357,7 @@ fn field(
     }
     if matches!(p.source, ValueSource::File | ValueSource::Code) && !p.name.is_empty() {
         let name = p.name.clone();
-        button(commands, line, "↺", false).observe(
+        button(commands, line, "herdar", false).observe(
             move |_: On<Activate>, mut out: MessageWriter<InspectorCommand>| {
                 out.write(InspectorCommand::ResetParam {
                     material,

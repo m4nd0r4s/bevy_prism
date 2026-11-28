@@ -46,7 +46,7 @@ pub(crate) fn spawn(commands: &mut Commands, fonts: &InspectorFonts, parent: Ent
         ModeText,
         ChildOf(r),
     ));
-    button(commands, r, "Modo ▸", false).observe(
+    button(commands, r, "Modo >", false).observe(
         |_: On<Activate>, mut out: MessageWriter<ViewCommand>| {
             out.write(ViewCommand::Cycle);
         },

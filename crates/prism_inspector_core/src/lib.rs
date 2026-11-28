@@ -36,6 +36,7 @@ pub mod layout;
 pub mod model;
 pub mod pipelines;
 mod refresh;
+pub mod standard;
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;

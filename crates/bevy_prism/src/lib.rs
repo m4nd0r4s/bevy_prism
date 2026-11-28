@@ -64,8 +64,8 @@ pub use prism_std as std_algos;
 /// [`PrismComputePlugin`](prism_compute::PrismComputePlugin),
 /// [`PrismInstancesPlugin`](prism_instances::PrismInstancesPlugin),
 /// [`PrismStdPlugin`](prism_std::PrismStdPlugin) e
-/// [`PrismMaterialPlugin`](prism_material::PrismMaterialPlugin). Adicione depois dos
-/// `DefaultPlugins`.
+/// [`PrismMaterialPlugin`](prism_material::PrismMaterialPlugin); com a feature `inspector`, também
+/// o `InspectorPlugin` (`F12`). Adicione depois dos `DefaultPlugins`.
 ///
 /// ```no_run
 /// use bevy::prelude::*;
@@ -81,13 +81,17 @@ pub struct PrismPlugins;
 
 impl PluginGroup for PrismPlugins {
     fn build(self) -> PluginGroupBuilder {
-        PluginGroupBuilder::start::<Self>()
+        let g = PluginGroupBuilder::start::<Self>()
             .add(prism_shader::PrismShaderPlugin)
             .add(prism_gpu::PrismGpuPlugin)
             .add(prism_compute::PrismComputePlugin)
             .add(prism_instances::PrismInstancesPlugin)
             .add(prism_std::PrismStdPlugin)
-            .add(prism_material::PrismMaterialPlugin)
+            .add(prism_material::PrismMaterialPlugin);
+        // Feature `inspector`: painéis (F12), overlay de erros e ciclo de modos (F5).
+        #[cfg(feature = "inspector")]
+        let g = g.add(prism_inspector::InspectorPlugin);
+        g
     }
 }
 

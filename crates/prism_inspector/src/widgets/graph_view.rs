@@ -1,5 +1,5 @@
 //! `graph_view`: o DAG do `PrismGraph` somente leitura (base do editor da Fase 6, prism-c9z.7):
-//! camadas pelo caminho mais longo desde as fontes, caixas = nós, linhas = arestas (nós finos
+//! camadas (de cima para baixo) pelo caminho mais longo desde as fontes, caixas = nós, linhas = arestas (nós finos
 //! girados com `UiTransform`); arrastar move, a roda aproxima.
 
 use bevy::feathers::tokens;
@@ -11,11 +11,11 @@ use prism_inspector_core::GraphSnapshot;
 use super::style::{InspectorFonts, TextStyle, bg, border, text};
 
 /// Largura de uma caixa (px).
-pub const BOX_W: f32 = 170.0;
+pub const BOX_W: f32 = 140.0;
 /// Altura de uma caixa (px).
 pub const BOX_H: f32 = 34.0;
-const GAP_X: f32 = 60.0;
-const GAP_Y: f32 = 14.0;
+const GAP_X: f32 = 10.0;
+const GAP_Y: f32 = 36.0;
 
 /// O visualizador (o grafo a mostrar; trocar reconstrói as caixas).
 #[derive(Component, Clone, Debug, Default)]
@@ -78,9 +78,10 @@ pub fn positions(g: &GraphSnapshot) -> Vec<Vec2> {
     for i in order {
         let k = count[l[i]];
         count[l[i]] += 1;
+        // Camadas de cima para baixo (o painel é estreito).
         pos[i] = Vec2::new(
-            10.0 + l[i] as f32 * (BOX_W + GAP_X),
-            10.0 + k as f32 * (BOX_H + GAP_Y),
+            10.0 + k as f32 * (BOX_W + GAP_X),
+            10.0 + l[i] as f32 * (BOX_H + GAP_Y),
         );
     }
     pos
@@ -192,8 +193,8 @@ pub(crate) fn sync_graph_views(
             if a >= pos.len() || b >= pos.len() {
                 continue;
             }
-            let p0 = pos[a] + Vec2::new(BOX_W, BOX_H * 0.5);
-            let p1 = pos[b] + Vec2::new(0.0, BOX_H * 0.5);
+            let p0 = pos[a] + Vec2::new(BOX_W * 0.5, BOX_H);
+            let p1 = pos[b] + Vec2::new(BOX_W * 0.5, 0.0);
             let d = p1 - p0;
             let len = d.length().max(1.0);
             let mid = (p0 + p1) * 0.5;

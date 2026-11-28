@@ -134,6 +134,8 @@ pub struct ExampleCaptures {
     images: std::collections::HashMap<String, Image>,
     /// Imagem offscreen da [`ExampleCaptureCamera`], quando ativa.
     offscreen: Option<Handle<Image>>,
+    /// Imagem da apresentação (cena + UI), com a feature `inspector`.
+    present: Option<Handle<Image>>,
     /// Pedidas e ainda não recebidas.
     pending: HashSet<String>,
     /// Recebidas, mas todas pretas (RGB = 0 em todos os pixels).
@@ -162,6 +164,17 @@ impl ExampleCaptures {
                 caps.images.insert(name.clone(), ev.image.clone());
             },
         );
+    }
+
+    /// A imagem com a cena **e a UI** da apresentação offscreen (feature `inspector`), para
+    /// screenshots dos painéis com a tela bloqueada.
+    pub fn presentation(&self) -> Option<&Handle<Image>> {
+        self.present.as_ref()
+    }
+
+    /// A imagem offscreen da cena (a da [`ExampleCaptureCamera`]), se ativa.
+    pub fn offscreen_image(&self) -> Option<&Handle<Image>> {
+        self.offscreen.as_ref()
     }
 
     /// A captura `name`, se já chegou.
@@ -574,6 +587,7 @@ fn redirect_capture_camera(
     let present = Some(new_target(&mut images));
     #[cfg(not(feature = "inspector"))]
     let present: Option<Handle<Image>> = None;
+    caps.present.clone_from(&present);
     let present2 = present.clone();
     commands.queue(move |world: &mut World| {
         let target = match &present2 {

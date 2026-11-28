@@ -190,6 +190,9 @@ fn cell_node(widths: &[f32], c: usize, n: usize) -> Node {
     Node {
         width: if c + 1 == n { Val::Auto } else { Val::Px(w) },
         flex_grow: if c + 1 == n { 1.0 } else { 0.0 },
+        // Colunas fixas não encolhem quando a última tem texto longo.
+        flex_shrink: if c + 1 == n { 1.0 } else { 0.0 },
+        min_width: Val::Px(0.0),
         padding: UiRect::horizontal(Val::Px(4.0)),
         overflow: Overflow::clip(),
         ..default()
