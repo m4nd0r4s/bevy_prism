@@ -1,6 +1,6 @@
-//! Coleta dos erros (`docs/phase-4-design.md` §4.6): `ShaderError` do Prism, pipelines em `Err`,
-//! erros de GPU do handler (`GpuErrorLog`) e `JobStatus::Error`. Roda sempre (mesmo com o
-//! inspector fechado): o overlay de erros lê daqui.
+//! Error collection (`docs/phase-4-design.md` §4.6): Prism's `ShaderError`, pipelines in `Err`,
+//! GPU errors from the handler (`GpuErrorLog`) and `JobStatus::Error`. Always runs (even with the
+//! inspector closed): the error overlay reads from here.
 
 use bevy::diagnostic::FrameCount;
 use bevy::prelude::*;
@@ -12,21 +12,21 @@ use prism_shader::ShaderError;
 use crate::model::{ErrorEntry, ErrorSource, PipelineStatus};
 use crate::pipelines::PrismPipelines;
 
-/// Todos os erros vistos, agrupados por (origem, dono, mensagem). Só leitura para a UI.
+/// All errors seen, grouped by (source, owner, message). Read-only for the UI.
 #[derive(Resource, Default, Debug, Clone)]
 pub struct ErrorLog {
     entries: Vec<ErrorEntry>,
-    /// Muda a cada erro novo ou repetido (a UI e o overlay reagem a isto).
+    /// Changes on every new or repeated error (the UI and the overlay react to this).
     pub generation: u64,
 }
 
 impl ErrorLog {
-    /// Os erros, do mais antigo ao mais novo (pela primeira vez visto).
+    /// The errors, oldest to newest (by first sighting).
     pub fn entries(&self) -> &[ErrorEntry] {
         &self.entries
     }
 
-    /// Acrescenta (ou conta de novo) um erro.
+    /// Appends (or counts again) an error.
     pub fn push(&mut self, mut e: ErrorEntry) {
         self.generation += 1;
         if let Some(old) = self
@@ -46,7 +46,7 @@ impl ErrorLog {
         self.entries.push(e);
     }
 
-    /// Esquece todos (botão "limpar" do painel Errors).
+    /// Forgets them all (the "clear" button of the Errors panel).
     pub fn clear(&mut self) {
         self.entries.clear();
         self.generation += 1;
@@ -75,7 +75,7 @@ fn entry(source: ErrorSource, owner: String, message: &str, frame: u32) -> Error
     }
 }
 
-/// Dono legível de um label de pipeline (`prism_material_rock_main` → `material rock`).
+/// Readable owner of a pipeline label (`prism_material_rock_main` → `material rock`).
 pub fn owner_of_label(label: &str, types: Option<&SurfaceMaterialTypes>) -> String {
     if let Some(k) = label.strip_prefix("prism_kernel_") {
         return format!("kernel {k}");
@@ -84,7 +84,7 @@ pub fn owner_of_label(label: &str, types: Option<&SurfaceMaterialTypes>) -> Stri
         return format!("job {j}");
     }
     if let Some(m) = label.strip_prefix("prism_material_") {
-        // O nome do material pode ter `_`: casa com os tipos registrados, senão tira o pass.
+        // The material name may contain `_`: match against the registered types, otherwise strip the pass.
         let name = types
             .and_then(|t| {
                 t.iter()
@@ -94,7 +94,7 @@ pub fn owner_of_label(label: &str, types: Option<&SurfaceMaterialTypes>) -> Stri
             })
             .unwrap_or_else(|| {
                 let n = m.rsplit_once('_').map_or(m, |(a, _)| a);
-                // Caminho instanciado: `prism_material_<nome>_instanced_<pass>` (prism-0cz.26).
+                // Instanced path: `prism_material_<name>_instanced_<pass>` (prism-0cz.26).
                 n.strip_suffix("_instanced").unwrap_or(n).to_string()
             });
         return format!("material {name}");
@@ -128,7 +128,7 @@ pub(crate) fn collect_errors(
         if d.severity != prism_shader::ShaderSeverity::Error {
             continue;
         }
-        // Dono: o material cujo módulo do usuário é o arquivo; senão o próprio arquivo.
+        // Owner: the material whose user module is the file; otherwise the file itself.
         let owner = d
             .file
             .as_deref()
@@ -140,7 +140,7 @@ pub(crate) fn collect_errors(
                 })
             })
             .or_else(|| d.file.as_ref().map(|f| format!("shader {f}")))
-            .unwrap_or_else(|| "sem dono".into());
+            .unwrap_or_else(|| "no owner".into());
         let mut e = entry(ErrorSource::Shader, owner, &d.message, frame);
         e.detail = d.to_string();
         e.file = d.file.clone();
@@ -157,7 +157,7 @@ pub(crate) fn collect_errors(
             let owner = r
                 .owner
                 .as_deref()
-                .map_or_else(|| "sem dono".to_string(), |l| owner_of_label(l, types));
+                .map_or_else(|| "no owner".to_string(), |l| owner_of_label(l, types));
             let mut e = entry(
                 ErrorSource::Gpu,
                 owner,

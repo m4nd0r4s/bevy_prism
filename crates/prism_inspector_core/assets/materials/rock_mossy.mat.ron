@@ -1,2 +1,2 @@
-// Herda de rock.mat.ron e só troca o musgo.
+// Inherits from rock.mat.ron and only changes the moss.
 ( parent: "materials/rock.mat.ron", params: ( moss_amount: 0.9 ) )

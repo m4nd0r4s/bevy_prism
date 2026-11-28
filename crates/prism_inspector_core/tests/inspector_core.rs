@@ -1,6 +1,6 @@
-//! `inspector_core_*` (prism-sjr.13, `docs/phase-4-design.md` §5.1): o modelo do inspector sem UI
-//! e sem janela, num cenário "grama reduzida" (um material de arquivo com herança, um de
-//! código e dois kernels que partilham um buffer de lâminas).
+//! `inspector_core_*` (prism-sjr.13, `docs/phase-4-design.md` §5.1): the inspector model without UI
+//! and without a window, in a "reduced grass" scenario (a file material with inheritance, one
+//! from code, and two kernels sharing a blade buffer).
 //!
 //!   cargo test -p prism_inspector_core --test inspector_core
 
@@ -81,7 +81,7 @@ impl MatStore for MemStore {
     fn read(&self, path: &AssetPath<'_>) -> Result<String, String> {
         self.0
             .read(&path.path().to_string_lossy())
-            .ok_or_else(|| format!("{path}: não existe"))
+            .ok_or_else(|| format!("{path}: does not exist"))
     }
     fn write(&self, path: &AssetPath<'_>, text: &str) -> Result<(), String> {
         self.0.write(&path.path().to_string_lossy(), text);
@@ -94,7 +94,7 @@ fn setup(name: &str) -> Option<(GpuTestContext, HotAssets)> {
         hot_reload: true,
         ..Default::default()
     }) else {
-        println!("SKIP {name}: sem adapter de GPU");
+        println!("SKIP {name}: no GPU adapter");
         return None;
     };
     let fs = gpu.hot_assets().expect("hot_reload").clone();
@@ -110,7 +110,7 @@ fn setup(name: &str) -> Option<(GpuTestContext, HotAssets)> {
 fn load<A: Asset>(gpu: &mut GpuTestContext, path: &str) -> Handle<A> {
     let h: Handle<A> = gpu.world().resource::<AssetServer>().load(path.to_string());
     let id = h.id().untyped();
-    gpu.update_until(&format!("carregar {path}"), 600, |w| {
+    gpu.update_until(&format!("load {path}"), 600, |w| {
         let s = w.resource::<AssetServer>();
         if let LoadState::Failed(e) = s.load_state(id) {
             panic!("{path}: {e}");
@@ -130,7 +130,7 @@ fn blades() -> Vec<Blade> {
         .collect()
 }
 
-/// Spawna os dois kernels sobre o mesmo buffer; devolve o buffer.
+/// Spawns the two kernels over the same buffer; returns the buffer.
 fn spawn_jobs(gpu: &mut GpuTestContext) -> GpuBuffer<Blade> {
     let b = gpu.buffer(blades());
     let total = gpu.buffer(vec![0u32]);
@@ -168,7 +168,7 @@ fn inspector_core_model() {
         .resource_mut::<Assets<Rock>>()
         .add(Rock::default());
     let buf = spawn_jobs(&mut gpu);
-    // Uma câmera (o preview) para os pipelines dos materiais existirem.
+    // A camera (the preview) so the material pipelines exist.
     let hs = [rock.clone(), mossy.clone(), code.clone()];
     let session = gpu.preview_begin(
         PreviewScene::Sphere,
@@ -184,7 +184,7 @@ fn inspector_core_model() {
         },
     );
     gpu.preview_capture(&session);
-    gpu.update_until("jobs prontos e com timings", 300, |w| {
+    gpu.update_until("jobs ready and with timings", 300, |w| {
         let m = w.resource::<InspectorModel>();
         m.jobs.len() == 2
             && m.jobs.iter().all(|j| j.status.is_ready())
@@ -194,8 +194,8 @@ fn inspector_core_model() {
     });
     let m = model(&mut gpu);
 
-    // Materiais Prism: o de arquivo, o filho (herança) e o de código (os `StandardMaterial` da
-    // cena do preview também aparecem, como materiais do Bevy).
+    // Prism materials: the file one, the child (inheritance) and the code one (the preview
+    // scene's `StandardMaterial`s also show up, as Bevy materials).
     let prism = m
         .materials
         .iter()
@@ -211,7 +211,7 @@ fn inspector_core_model() {
         m.materials
             .iter()
             .find(|e| e.id == id.untyped())
-            .expect("material no modelo")
+            .expect("material in the model")
     };
     let r = by(rock.id());
     assert_eq!(r.name, "rock");
@@ -265,15 +265,15 @@ fn inspector_core_model() {
                 .collect::<Vec<_>>()
         );
     } else {
-        println!("sem timestamp queries: timings não conferidos");
+        println!("no timestamp queries: timings not checked");
     }
 
-    // Buffers: o das lâminas, por campo.
+    // Buffers: the blade buffer, per field.
     let b = m
         .buffers
         .iter()
         .find(|b| b.id == buf.id())
-        .expect("buffer das lâminas");
+        .expect("blade buffer");
     assert_eq!(b.len, u64::from(N));
     let fields: Vec<&str> = b.fields.iter().map(|f| f.name.as_str()).collect();
     assert_eq!(
@@ -282,7 +282,7 @@ fn inspector_core_model() {
     );
     assert_eq!(b.consumers.len(), 2, "{:?}", b.consumers);
 
-    // Leitura de uma faixa (as linhas visíveis da tabela).
+    // Reading a range (the visible rows of the table).
     send(
         &mut gpu,
         InspectorCommand::ReadBuffer {
@@ -290,7 +290,7 @@ fn inspector_core_model() {
             rows: 10..20,
         },
     );
-    gpu.update_until("leitura da faixa", 60, |w| {
+    gpu.update_until("range read", 60, |w| {
         refresh_now(w);
         w.resource::<InspectorModel>()
             .buffers
@@ -307,13 +307,13 @@ fn inspector_core_model() {
         let f = b.fields.iter().find(|x| x.name == f).unwrap();
         prism_inspector_core::layout::format_field(bytes, i * stride, f)
     };
-    // Linha 0 da faixa = lâmina 10.
+    // Row 0 of the range = blade 10.
     assert_eq!(row(0, "position"), "10, 0, -10");
     assert_eq!(row(0, "sway"), "5");
     assert_eq!(row(9, "sway"), "9.5");
     assert_eq!(v.nan_count, 0);
 
-    // Grafo: os dois nós e a aresta RAW pelo buffer.
+    // Graph: the two nodes and the RAW edge through the buffer.
     let g = &m.graph;
     let sway = g
         .nodes
@@ -377,7 +377,7 @@ fn inspector_core_set_param_changes_pixels() {
         e.field("tint").unwrap().value,
         LinearRgba::new(0.9, 0.1, 0.1, 1.0).into()
     );
-    // Campo inexistente: erro com "você quis dizer", sem pânico.
+    // Nonexistent field: error with "did you mean", no panic.
     send(
         &mut gpu,
         InspectorCommand::SetParam {
@@ -391,7 +391,7 @@ fn inspector_core_set_param_changes_pixels() {
         .resource::<InspectorState>()
         .last_outcome()
         .cloned();
-    let out = out.expect("resultado");
+    let out = out.expect("outcome");
     assert!(!out.ok && out.message.contains("tint"), "{out:?}");
 }
 
@@ -431,7 +431,7 @@ fn inspector_core_save() {
         .count();
     assert_eq!(changed, 1, "{saved}");
     assert!(saved.contains("moss_amount: 0.85,"), "{saved}");
-    assert!(saved.contains("// cor da pedra"), "{saved}");
+    assert!(saved.contains("// stone color"), "{saved}");
     let out = gpu
         .world()
         .resource::<InspectorState>()
@@ -446,7 +446,7 @@ fn inspector_core_save() {
             .any(|e| e.id == h.id().untyped() && e.unsaved)
     );
 
-    // Volta ao herdado/padrão (o arquivo não tem pai: o `Default` do tipo).
+    // Back to inherited/default (the file has no parent: the type's `Default`).
     send(
         &mut gpu,
         InspectorCommand::ResetParam {
@@ -462,7 +462,7 @@ fn inspector_core_save() {
         .unwrap();
     assert_eq!(e.field("moss_amount").unwrap().value, 0.0f32.into());
 
-    // Material de código: "salvar como" (decisão P2).
+    // Material from code: "Save as" (decision P2).
     let code = gpu.world_mut().resource_mut::<Assets<Rock>>().add(Rock {
         moss_amount: 0.25,
         ..default()
@@ -471,12 +471,12 @@ fn inspector_core_save() {
         &mut gpu,
         InspectorCommand::SaveAs {
             material: code.id().untyped(),
-            path: "materials/novo.mat.ron".into(),
+            path: "materials/new.mat.ron".into(),
         },
     );
-    let novo = fs.read("materials/novo.mat.ron").expect("arquivo novo");
-    assert!(novo.contains("moss_amount: 0.25"), "{novo}");
-    assert!(novo.contains("type:"), "{novo}");
+    let new_file = fs.read("materials/new.mat.ron").expect("new file");
+    assert!(new_file.contains("moss_amount: 0.25"), "{new_file}");
+    assert!(new_file.contains("type:"), "{new_file}");
 }
 
 #[test]
@@ -485,7 +485,7 @@ fn inspector_core_shader_error() {
         return;
     };
     let h = load::<Rock>(&mut gpu, "materials/rock.mat.ron");
-    // Com câmera: o portão só conhece as variantes que chegaram ao `PipelineCache`.
+    // With a camera: the gate only knows the variants that reached the `PipelineCache`.
     let session = gpu.preview_begin(
         PreviewScene::Sphere,
         &PreviewSettings::default(),
@@ -500,14 +500,14 @@ fn inspector_core_shader_error() {
     let before = gpu.preview_capture(&session);
     assert!(model(&mut gpu).errors.is_empty());
     let good = fs.read("materials/rock.wesl").unwrap();
-    let bad = good.replace("s.roughness = 0.6;", "s.roughness = rugosidade;");
+    let bad = good.replace("s.roughness = 0.6;", "s.roughness = unknown_roughness;");
     assert_ne!(good, bad);
     fs.modify("materials/rock.wesl", &bad);
-    gpu.update_until("erro de shader no modelo", 300, |w| {
+    gpu.update_until("shader error in the model", 300, |w| {
         refresh_now(w);
         !w.resource::<InspectorModel>().errors.is_empty()
     });
-    // O portão segura a fonte boa: a rocha continua igual.
+    // The gate keeps the good source: the rock stays the same.
     let after = gpu.preview_capture(&session);
     gpu.preview_end(session);
     gpu.assert_images_match(
@@ -531,13 +531,13 @@ fn inspector_core_shader_error() {
     assert!(e.location().unwrap().starts_with("materials/rock.wesl:"));
 }
 
-/// Textures: a página de um atlas de fonte sai marcada (`font_atlas`); um alvo de render não
-/// diz ter cópia na CPU (ela é só o preenchimento inicial) e o `ReadTexel` dele é "só GPU";
-/// uma imagem comum lê o texel da CPU.
+/// Textures: a font atlas page is flagged (`font_atlas`); a render target does not claim a
+/// CPU copy (it is only the initial fill) and its `ReadTexel` is "GPU only"; a plain image
+/// reads the texel from the CPU.
 #[test]
 fn inspector_core_textures_atlas_and_render_target() {
     let Some(mut gpu) = GpuTestContext::new() else {
-        println!("SKIP inspector_core_textures_atlas_and_render_target: sem adapter de GPU");
+        println!("SKIP inspector_core_textures_atlas_and_render_target: no GPU adapter");
         return;
     };
     gpu.app().add_plugins(InspectorCorePlugin);
@@ -566,7 +566,7 @@ fn inspector_core_textures_atlas_and_render_target() {
         prism_gpu::TextureFormat::Rgba8UnormSrgb,
         bevy::asset::RenderAssetUsages::default(),
     ));
-    // Os `Handle` ficam vivos até o fim (sem eles o asset sai de `Assets<Image>`).
+    // The `Handle`s stay alive until the end (without them the asset leaves `Assets<Image>`).
     let (target_h, plain_h) = (target, plain);
     let (target, plain) = (target_h.id(), plain_h.id());
     let key = bevy::text::FontAtlasKey {
@@ -580,7 +580,7 @@ fn inspector_core_textures_atlas_and_render_target() {
     w.get_resource_or_init::<bevy::text::FontAtlasSet>()
         .insert(key, vec![atlas]);
     let m = model(&mut gpu);
-    let by = |id| m.textures.iter().find(|t| t.id == id).expect("textura");
+    let by = |id| m.textures.iter().find(|t| t.id == id).expect("texture");
     let (a, t, p) = (by(atlas_id), by(target), by(plain));
     assert!(a.font_atlas && a.cpu_data && !a.gpu_written, "{a:?}");
     assert!(!t.font_atlas && !t.cpu_data && t.gpu_written, "{t:?}");
@@ -603,13 +603,13 @@ fn inspector_core_textures_atlas_and_render_target() {
             .expect("texel")
     };
     assert_eq!(texel(&mut gpu, target).value, None);
-    let v = texel(&mut gpu, plain).value.expect("cópia na CPU");
+    let v = texel(&mut gpu, plain).value.expect("CPU copy");
     assert!((v.red - 1.0).abs() < 1e-3 && v.green.abs() < 1e-3, "{v:?}");
 }
 
-/// prism-0cz.28 (`docs/phase-5-design.md` §5.5): recarregar o `.mat.ron` de um material editado
-/// e não salvo limpa o `*` (o valor em memória volta a ser o do arquivo); o reload de **outro**
-/// arquivo não limpa.
+/// prism-0cz.28 (`docs/phase-5-design.md` §5.5): reloading the `.mat.ron` of an edited, unsaved
+/// material clears the `*` (the in-memory value matches the file again); reloading **another**
+/// file does not.
 #[test]
 fn inspector_core_unsaved_cleared_on_reload() {
     let Some((mut gpu, fs)) = setup("inspector_core_unsaved_cleared_on_reload") else {
@@ -644,16 +644,16 @@ fn inspector_core_unsaved_cleared_on_reload() {
         },
     );
     assert_eq!(unsaved(&mut gpu), Some(true));
-    // Controle: recarregar outro arquivo não mexe no `*` deste.
+    // Control: reloading another file does not touch this one's `*`.
     let mossy = fs.read("materials/rock_mossy.mat.ron").unwrap();
     fs.modify("materials/rock_mossy.mat.ron", &mossy);
     gpu.update_n(30);
     assert!(gpu.world().resource::<Assets<Rock>>().get(&other).is_some());
     assert_eq!(unsaved(&mut gpu), Some(true));
     assert_eq!(moss(&mut gpu), 0.85);
-    // Recarregar o arquivo (mesmo texto) devolve o valor do disco e limpa o `*`.
+    // Reloading the file (same text) restores the value from disk and clears the `*`.
     fs.modify(path, &original);
-    gpu.update_until("o reload do rock.mat.ron", 600, |w| {
+    gpu.update_until("the rock.mat.ron reload", 600, |w| {
         w.resource::<Assets<Rock>>().get(&h).unwrap().moss_amount == file_moss
     });
     gpu.update_n(2);

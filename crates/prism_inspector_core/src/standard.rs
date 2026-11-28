@@ -1,10 +1,10 @@
-//! O `StandardMaterial` do Bevy no inspector: os campos mais usados, lidos e escritos por nome
-//! (sem save-back: não há `.mat.ron` de `StandardMaterial`).
+//! Bevy's `StandardMaterial` in the inspector: the most used fields, read and written by name
+//! (no save-back: there is no `.mat.ron` for `StandardMaterial`).
 
 use bevy::prelude::*;
 use prism_material::fields::{Changed, MatValue};
 
-/// Os campos editáveis, na ordem do painel.
+/// The editable fields, in panel order.
 pub const FIELDS: [&str; 7] = [
     "base_color",
     "perceptual_roughness",
@@ -15,7 +15,7 @@ pub const FIELDS: [&str; 7] = [
     "unlit",
 ];
 
-/// Os valores atuais.
+/// The current values.
 pub fn read(m: &StandardMaterial) -> Vec<(&'static str, MatValue)> {
     vec![
         ("base_color", MatValue::Color(m.base_color.to_linear())),
@@ -34,7 +34,7 @@ pub fn read(m: &StandardMaterial) -> Vec<(&'static str, MatValue)> {
     ]
 }
 
-/// Escreve um campo (compara antes: valor igual → [`Changed::No`] sem `Modified`).
+/// Writes a field (compares first: same value → [`Changed::No`] without `Modified`).
 pub fn set(
     world: &mut World,
     id: AssetId<StandardMaterial>,
@@ -42,11 +42,11 @@ pub fn set(
     value: &MatValue,
 ) -> Result<Changed, String> {
     let mut assets = world.resource_mut::<Assets<StandardMaterial>>();
-    let current = assets.get(id).ok_or("asset não existe")?;
+    let current = assets.get(id).ok_or("asset does not exist")?;
     if read(current).iter().any(|(n, v)| *n == name && v == value) {
         return Ok(Changed::No);
     }
-    let mut m = assets.get_mut(id).ok_or("asset não existe")?;
+    let mut m = assets.get_mut(id).ok_or("asset does not exist")?;
     match (name, value) {
         ("base_color", MatValue::Color(c)) => m.base_color = Color::LinearRgba(*c),
         ("perceptual_roughness", MatValue::F32(v)) => m.perceptual_roughness = *v,
@@ -57,10 +57,10 @@ pub fn set(
         ("unlit", MatValue::Bool(b)) => m.unlit = *b,
         _ => {
             let hint = prism_shader::did_you_mean(name, FIELDS.iter().copied())
-                .map(|s| format!(" (você quis dizer `{s}`?)"))
+                .map(|s| format!(" (did you mean `{s}`?)"))
                 .unwrap_or_default();
             return Err(format!(
-                "StandardMaterial: campo `{name}` desconhecido ou de outro tipo{hint}"
+                "StandardMaterial: unknown field `{name}` or wrong type{hint}"
             ));
         }
     }

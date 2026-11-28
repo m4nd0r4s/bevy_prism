@@ -1,4 +1,4 @@
-//! Tipos do modelo do inspector (`docs/phase-4-design.md` §5.1): o que a UI e os testes leem.
+//! Inspector model types (`docs/phase-4-design.md` §5.1): what the UI and the tests read.
 
 use std::ops::Range;
 
@@ -9,37 +9,37 @@ use prism_compute::{GpuStage, JobStatus};
 use prism_gpu::BufferElement;
 use prism_material::fields::{MatType, MatValue, Section};
 
-/// Um material (tipado ou dinâmico) vivo no app.
+/// A (typed or dynamic) material alive in the app.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MaterialEntry {
-    /// O asset.
+    /// The asset.
     pub id: UntypedAssetId,
-    /// Caminho Rust do tipo (`game::Rock`) ou `DynamicSurfaceMaterial`.
+    /// Rust path of the type (`game::Rock`) or `DynamicSurfaceMaterial`.
     pub type_name: &'static str,
-    /// Nome do material (`rock`).
+    /// Material name (`rock`).
     pub name: String,
-    /// O `.mat.ron` de onde veio (`None` = criado em código: o "Save" vira "salvar como").
+    /// The `.mat.ron` it came from (`None` = created in code: "Save" becomes "Save as").
     pub path: Option<AssetPath<'static>>,
-    /// Módulo WESL do usuário (`materials/rock.wesl`).
+    /// The user's WESL module (`materials/rock.wesl`).
     pub shader: String,
-    /// Modelo de shading (`Lit`, `Custom`, `Toon`, ..; `None` no `StandardMaterial`).
+    /// Shading model (`Lit`, `Custom`, `Toon`, ..; `None` for `StandardMaterial`).
     pub model: Option<prism_material::ShadingModel>,
-    /// `true` para o [`DynamicSurfaceMaterial`](prism_asset::DynamicSurfaceMaterial).
+    /// `true` for the [`DynamicSurfaceMaterial`](prism_asset::DynamicSurfaceMaterial).
     pub dynamic: bool,
     /// Params (`params: ( .. )`).
     pub params: Vec<ParamInfo>,
-    /// Texturas.
+    /// Textures.
     pub textures: Vec<ParamInfo>,
-    /// Variantes (e o `blend`).
+    /// Variants (and the `blend`).
     pub variants: Vec<ParamInfo>,
-    /// Pipelines `prism_material_<nome>_*` (passes e estado).
+    /// `prism_material_<name>_*` pipelines (passes and state).
     pub pipelines: Vec<PipelineInfo>,
-    /// Editado pelo inspector depois do último save.
+    /// Edited by the inspector since the last save.
     pub unsaved: bool,
 }
 
 impl MaterialEntry {
-    /// Um campo (param, textura ou variante) pelo nome.
+    /// A field (param, texture or variant) by name.
     pub fn field(&self, name: &str) -> Option<&ParamInfo> {
         self.params
             .iter()
@@ -49,40 +49,40 @@ impl MaterialEntry {
     }
 }
 
-/// Um campo editável de um material.
+/// An editable field of a material.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ParamInfo {
-    /// Nome.
+    /// Name.
     pub name: String,
-    /// Seção no `.mat.ron`.
+    /// Section in the `.mat.ron`.
     pub section: Section,
-    /// Tipo.
+    /// Type.
     pub ty: MatType,
-    /// Valor atual.
+    /// Current value.
     pub value: MatValue,
-    /// `#[param(range = a..=b)]` (ou `ui: ( x: Range(a, b) )` no dinâmico).
+    /// `#[param(range = a..=b)]` (or `ui: ( x: Range(a, b) )` for the dynamic one).
     pub range: Option<(f64, f64)>,
-    /// Dica de UI (`#[param(ui = "..")]`): `slider`, `color`, ...
+    /// UI hint (`#[param(ui = "..")]`): `slider`, `color`, ...
     pub ui: UiHint,
-    /// De onde vem o valor.
+    /// Where the value comes from.
     pub source: ValueSource,
 }
 
-/// Que widget usar para um campo.
+/// Which widget to use for a field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UiHint {
-    /// Pelo tipo: `f32` com faixa → slider, sem faixa → número, cor → cor, `vecN` → `vec_input`.
+    /// By type: `f32` with a range → slider, without a range → number, color → color, `vecN` → `vec_input`.
     Auto,
-    /// Slider (exige faixa).
+    /// Slider (requires a range).
     Slider,
-    /// Campo numérico.
+    /// Numeric field.
     Number,
-    /// Seletor de cor.
+    /// Color picker.
     Color,
 }
 
 impl UiHint {
-    /// A partir do `ui = ".."` do derive.
+    /// From the derive's `ui = ".."`.
     pub fn parse(s: Option<&str>) -> Self {
         match s {
             Some("slider") => Self::Slider,
@@ -93,236 +93,236 @@ impl UiHint {
     }
 }
 
-/// De onde vem o valor de um campo de um material com arquivo.
+/// Where the value of a field of a file-backed material comes from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ValueSource {
-    /// Escrito no próprio `.mat.ron`.
+    /// Written in the `.mat.ron` itself.
     File,
-    /// Herdado de um pai (o caminho do arquivo que define o valor).
+    /// Inherited from a parent (the path of the file that defines the value).
     Inherited(AssetPath<'static>),
-    /// O `Default` do tipo (ou o padrão do dinâmico).
+    /// The type's `Default` (or the dynamic material's default).
     Default,
-    /// Material sem arquivo (criado em código).
+    /// Material without a file (created in code).
     Code,
 }
 
-/// Um pipeline de render ou de compute do Prism.
+/// A Prism render or compute pipeline.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PipelineInfo {
     /// Label (`prism_material_rock_main`, `prism_kernel_cull`).
     pub label: String,
-    /// Estado.
+    /// State.
     pub state: PipelineStatus,
 }
 
-/// Estado de um pipeline no `PipelineCache`.
+/// State of a pipeline in the `PipelineCache`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PipelineStatus {
-    /// Na fila ou compilando.
+    /// Queued or compiling.
     Pending,
-    /// Pronto.
+    /// Ready.
     Ok,
-    /// Erro (a mensagem do Bevy/wgpu).
+    /// Error (the Bevy/wgpu message).
     Err(String),
 }
 
-/// Um job de compute (kernel tipado, `ComputeJob` ou passo de sequência com entidade).
+/// A compute job (typed kernel, `ComputeJob` or sequence step with an entity).
 #[derive(Clone, Debug, PartialEq)]
 pub struct JobEntry {
-    /// A entidade.
+    /// The entity.
     pub entity: Entity,
-    /// Nome exibido (o mesmo dos timings e do label `prism_kernel_*`).
+    /// Display name (the same as in the timings and the `prism_kernel_*` label).
     pub name: String,
-    /// Tipo do kernel (`CullGrass`, `ComputeJob(erosion)`).
+    /// Kernel type (`CullGrass`, `ComputeJob(erosion)`).
     pub kind: String,
-    /// Estado.
+    /// State.
     pub status: JobStatus,
-    /// Estágio (explícito ou inferido) no grafo deste frame.
+    /// Stage (explicit or inferred) in this frame's graph.
     pub stage: Option<GpuStage>,
-    /// Por view (`#[view]`) ou global.
+    /// Per view (`#[view]`) or global.
     pub per_view: bool,
-    /// Pausado (`Paused`), pelo usuário ou pelo inspector.
+    /// Paused (`Paused`), by the user or by the inspector.
     pub paused: bool,
-    /// Em quarentena por um erro de GPU atribuído a ele (§4.6).
+    /// In quarantine because of a GPU error attributed to it (§4.6).
     pub quarantined: bool,
-    /// Tempo de GPU do último frame resolvido (ms), com os timings ligados.
+    /// GPU time of the last resolved frame (ms), with timings enabled.
     pub gpu_ms: Option<f64>,
-    /// Média dos últimos tempos (ms).
+    /// Mean of the recent times (ms).
     pub mean_ms: Option<f64>,
-    /// Histórico recente dos tempos (ms), do mais antigo ao mais novo (para o gráfico).
+    /// Recent time history (ms), oldest to newest (for the chart).
     pub history: Vec<f32>,
-    /// Recursos lidos/escritos (nomes curtos do grafo).
+    /// Resources read/written (short graph names).
     pub resources: Vec<String>,
 }
 
-/// Um buffer (`ShaderBuffer`) vivo.
+/// A live buffer (`ShaderBuffer`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct BufferEntry {
-    /// O asset.
+    /// The asset.
     pub id: AssetId<ShaderBuffer>,
-    /// Nome: o do `GpuResourceNames`, senão o label do buffer.
+    /// Name: the one from `GpuResourceNames`, otherwise the buffer's label.
     pub name: String,
-    /// Tamanho em bytes.
+    /// Size in bytes.
     pub size: u64,
-    /// Tipo do elemento (se criado pelo `GpuAssets`).
+    /// Element type (if created by `GpuAssets`).
     pub element: Option<BufferElement>,
-    /// Campos do elemento (struct-aware, pela reflection da declaração WGSL).
+    /// Element fields (struct-aware, via reflection of the WGSL declaration).
     pub fields: Vec<FieldLayout>,
-    /// Número de elementos (`size / stride`).
+    /// Number of elements (`size / stride`).
     pub len: u64,
-    /// Tem cópia na CPU (`keep_cpu_copy`).
+    /// Has a CPU copy (`keep_cpu_copy`).
     pub cpu_copy: bool,
-    /// Jobs/sistemas que leem ou escrevem (nós do grafo).
+    /// Jobs/systems that read or write it (graph nodes).
     pub consumers: Vec<String>,
-    /// A última leitura pedida com [`InspectorCommand::ReadBuffer`](crate::InspectorCommand).
+    /// The last read requested with [`InspectorCommand::ReadBuffer`](crate::InspectorCommand).
     pub view: Option<BufferView>,
 }
 
-/// Um campo do elemento de um buffer (ou de um struct de shader).
+/// A field of a buffer element (or of a shader struct).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FieldLayout {
-    /// Nome (`position`, `velocity.x` não: só o primeiro nível).
+    /// Name (`position`, not `velocity.x`: top level only).
     pub name: String,
-    /// Tipo WGSL (`vec3<f32>`).
+    /// WGSL type (`vec3<f32>`).
     pub ty: String,
-    /// Offset em bytes dentro do elemento.
+    /// Byte offset inside the element.
     pub offset: u64,
-    /// Tamanho em bytes.
+    /// Size in bytes.
     pub size: u64,
 }
 
-/// Linhas lidas de um buffer.
+/// Rows read from a buffer.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BufferView {
-    /// Elementos pedidos.
+    /// Requested elements.
     pub rows: Range<u64>,
-    /// Bytes do primeiro elemento pedido em diante (`None` até chegar a primeira leitura).
+    /// Bytes from the first requested element onwards (`None` until the first read arrives).
     pub bytes: Option<Vec<u8>>,
-    /// Frame (`FrameCount`) cujo estado está em `bytes`.
+    /// Frame (`FrameCount`) whose state is in `bytes`.
     pub frame: u32,
-    /// Valores `f32` com NaN/Inf nas linhas lidas.
+    /// `f32` values with NaN/Inf in the rows read.
     pub nan_count: u32,
 }
 
-/// Uma textura (`Image`) viva.
+/// A live texture (`Image`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextureEntry {
-    /// O asset.
+    /// The asset.
     pub id: AssetId<Image>,
-    /// Caminho de asset ou `Image#<índice>`.
+    /// Asset path or `Image#<index>`.
     pub name: String,
-    /// Largura, altura, camadas/profundidade.
+    /// Width, height, layers/depth.
     pub size: UVec3,
-    /// Formato (`Rgba8UnormSrgb`).
+    /// Format (`Rgba8UnormSrgb`).
     pub format: String,
-    /// Níveis de mip.
+    /// Mip levels.
     pub mips: u32,
-    /// Tem os dados na CPU (o valor sob o cursor sai da CPU). Falso num alvo de render ou de
-    /// storage: a cópia na CPU é só o preenchimento inicial e não acompanha a GPU.
+    /// Has the data on the CPU (the value under the cursor comes from the CPU). False for a render
+    /// or storage target: the CPU copy is only the initial fill and does not track the GPU.
     pub cpu_data: bool,
-    /// Alvo de render ou de escrita em storage (só GPU).
+    /// Render target or storage write target (GPU only).
     pub gpu_written: bool,
-    /// Página de um atlas de glifos do texto (`bevy::text::FontAtlasSet`): glifos brancos com a
-    /// cobertura no alfa, o resto transparente. No visualizador quase tudo é xadrez.
+    /// A page of a text glyph atlas (`bevy::text::FontAtlasSet`): white glyphs with coverage in
+    /// alpha, the rest transparent. In the viewer it is almost all checkerboard.
     pub font_atlas: bool,
-    /// Nós do grafo que leem/escrevem.
+    /// Graph nodes that read/write it.
     pub consumers: Vec<String>,
 }
 
-/// Valor de um texel lido com [`InspectorCommand::ReadTexel`](crate::InspectorCommand).
+/// Value of a texel read with [`InspectorCommand::ReadTexel`](crate::InspectorCommand).
 #[derive(Clone, Debug, PartialEq)]
 pub struct TexelValue {
-    /// A imagem.
+    /// The image.
     pub image: AssetId<Image>,
     /// Pixel.
     pub pos: UVec2,
-    /// Mip e camada pedidos.
+    /// Requested mip.
     pub mip: u32,
-    /// Camada.
+    /// Layer.
     pub layer: u32,
-    /// Valor (linear), `None` se a textura não tem dados na CPU.
+    /// Value (linear), `None` if the texture has no CPU data.
     pub value: Option<LinearRgba>,
 }
 
-/// O grafo da GPU do frame (`PrismGraph`), para o painel Graph.
+/// The frame's GPU graph (`PrismGraph`), for the Graph panel.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct GraphSnapshot {
-    /// Nós, na ordem do `PrismGraph`.
+    /// Nodes, in `PrismGraph` order.
     pub nodes: Vec<GraphNodeInfo>,
-    /// Arestas `(de, para, motivo)` (índices em `nodes`).
+    /// Edges `(from, to, reason)` (indices into `nodes`).
     pub edges: Vec<(usize, usize, String)>,
-    /// Diagnósticos do grafo (texto).
+    /// Graph diagnostics (text).
     pub diagnostics: Vec<String>,
 }
 
 impl GraphSnapshot {
-    /// Índice do nó `name`.
+    /// Index of the node `name`.
     pub fn find(&self, name: &str) -> Option<usize> {
         self.nodes.iter().position(|n| n.name == name)
     }
 }
 
-/// Um nó do grafo.
+/// A graph node.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GraphNodeInfo {
-    /// Nome exibido.
+    /// Display name.
     pub name: String,
-    /// Tipo (`dispatch`, `render`, `consumer`).
+    /// Kind (`dispatch`, `render`, `consumer`).
     pub kind: String,
-    /// Estágio.
+    /// Stage.
     pub stage: GpuStage,
-    /// Posição global de execução.
+    /// Global execution position.
     pub rank: u32,
-    /// Lote (compute pass) no estágio.
+    /// Batch (compute pass) within the stage.
     pub batch: u32,
-    /// Estágio inferido (não explícito).
+    /// Inferred stage (not explicit).
     pub inferred: bool,
 }
 
-/// De onde veio um erro.
+/// Where an error came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ErrorSource {
-    /// `ShaderError` do Prism (portão, reflection, validação de bindings).
+    /// Prism's `ShaderError` (gate, reflection, binding validation).
     Shader,
-    /// Pipeline em `Err` no `PipelineCache`.
+    /// Pipeline in `Err` in the `PipelineCache`.
     Pipeline,
-    /// Erro do wgpu (`RenderError`) entregue ao handler do Prism.
+    /// wgpu error (`RenderError`) delivered to Prism's handler.
     Gpu,
-    /// `JobStatus::Error` de um job.
+    /// A job's `JobStatus::Error`.
     Job,
-    /// Falha de carga de asset (`.mat.ron`, `.kernel.ron`).
+    /// Asset load failure (`.mat.ron`, `.kernel.ron`).
     Asset,
 }
 
-/// Um erro (agrupado por dono + mensagem).
+/// An error (grouped by owner + message).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ErrorEntry {
-    /// Origem.
+    /// Source.
     pub source: ErrorSource,
-    /// Dono: `material rock`, `job grass_cull`, `kernel cull`, ou `sem dono`.
+    /// Owner: `material rock`, `job grass_cull`, `kernel cull`, or `no owner`.
     pub owner: String,
-    /// Mensagem (primeira linha).
+    /// Message (first line).
     pub message: String,
-    /// Texto completo (diagnóstico do rustc, descrição do wgpu).
+    /// Full text (rustc-style diagnostic, wgpu description).
     pub detail: String,
-    /// Arquivo (caminho de asset).
+    /// File (asset path).
     pub file: Option<String>,
-    /// Linha (1-based).
+    /// Line (1-based).
     pub line: Option<u32>,
-    /// Coluna (1-based).
+    /// Column (1-based).
     pub column: Option<u32>,
-    /// Quantas vezes apareceu.
+    /// How many times it appeared.
     pub count: u32,
-    /// Frame da primeira e da última vez.
+    /// Frame of the first occurrence.
     pub first_frame: u32,
-    /// Frame da última vez.
+    /// Frame of the last occurrence.
     pub last_frame: u32,
-    /// O dono foi posto em quarentena (§4.6).
+    /// The owner was put in quarantine (§4.6).
     pub quarantined: bool,
 }
 
 impl ErrorEntry {
-    /// `arquivo:linha:coluna` (o que houver).
+    /// `file:line:column` (whatever is available).
     pub fn location(&self) -> Option<String> {
         let f = self.file.as_ref()?;
         Some(match (self.line, self.column) {

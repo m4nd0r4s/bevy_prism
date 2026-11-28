@@ -1,9 +1,9 @@
-//! `material_quarantine` (prism-0cz.23, `docs/phase-5-design.md` §5.6): um material cujo
-//! `specialize` (hook do usuário) declara um alvo de cor a mais que o fragment não escreve gera um
-//! erro **real** do wgpu na criação do pipeline. O handler do Prism acha o dono pelo label
-//! (`prism_material_<nome>_<pass>`), devolve `Ignore`, as entidades com o material passam para o
-//! material de erro (xadrez magenta) e o app continua; a correção (o material editado) devolve o
-//! material.
+//! `material_quarantine` (prism-0cz.23, `docs/phase-5-design.md` §5.6): a material whose
+//! `specialize` (user hook) declares an extra color target that the fragment does not write produces
+//! a **real** wgpu error when the pipeline is created. Prism's handler finds the owner by the label
+//! (`prism_material_<name>_<pass>`), returns `Ignore`, the entities with the material switch to the
+//! error material (magenta checkerboard) and the app keeps going; the fix (the edited material)
+//! restores the material.
 //!
 //!   cargo test -p prism_inspector_core --test material_quarantine
 
@@ -36,7 +36,7 @@ struct BrokenTarget {
     broken: bool,
 }
 
-/// Com `broken`, um segundo alvo de cor que o fragment não escreve.
+/// With `broken`, a second color target that the fragment does not write.
 fn extra_target(
     _p: &MaterialPipeline,
     d: &mut RenderPipelineDescriptor,
@@ -58,7 +58,7 @@ fn extra_target(
 #[test]
 fn material_quarantine() {
     let Some(mut gpu) = GpuTestContext::new() else {
-        println!("SKIP: sem adapter de GPU");
+        println!("SKIP (no GPU adapter)");
         return;
     };
     gpu.app()
@@ -102,7 +102,7 @@ fn material_quarantine() {
         })
         .collect();
 
-    gpu.update_until("a quarentena do material", 300, |w| {
+    gpu.update_until("the material quarantine", 300, |w| {
         w.get::<MaterialQuarantine>(cubes[0]).is_some()
     });
     let log = gpu.world().resource::<GpuErrorLog>().clone();
@@ -110,14 +110,14 @@ fn material_quarantine() {
         .entries
         .iter()
         .find(|r| r.quarantined)
-        .expect("erro em quarentena");
-    println!("erro do wgpu: {:?}: {}", rec.ty, rec.description);
+        .expect("error in quarantine");
+    println!("wgpu error: {:?}: {}", rec.ty, rec.description);
     let owner = rec.owner.clone().unwrap_or_default();
     assert!(
         owner.starts_with("prism_material_broken_target_"),
-        "dono: {owner}"
+        "owner: {owner}"
     );
-    // As duas entidades com o material de erro (xadrez magenta).
+    // The two entities with the error material (magenta checkerboard).
     let error = gpu.world().resource::<ErrorMaterial>().0.clone();
     for &c in &cubes {
         let w = gpu.world();
@@ -129,32 +129,32 @@ fn material_quarantine() {
         );
         assert!(w.get::<MaterialQuarantine>(c).is_some());
     }
-    // O app continua: 30 frames sem erros novos.
+    // The app keeps going: 30 frames without new errors.
     let before = gpu.world().resource::<GpuErrorLog>().total;
     gpu.update_n(30);
-    assert!(gpu.app().should_exit().is_none(), "o app pediu para sair");
+    assert!(gpu.app().should_exit().is_none(), "the app asked to exit");
     let after = gpu.world().resource::<GpuErrorLog>().total;
     assert!(
         after - before <= 2,
-        "erros novos depois da quarentena: {}",
+        "new errors after the quarantine: {}",
         after - before
     );
-    // O modelo do inspector: um erro de GPU do material, em quarentena.
+    // The inspector model: a GPU error from the material, in quarantine.
     refresh_now(gpu.world_mut());
     let m = gpu.world().resource::<InspectorModel>().clone();
     let e = m
         .errors
         .iter()
         .find(|e| e.source == ErrorSource::Gpu && e.owner == "material broken_target")
-        .expect("ErrorEntry do material");
+        .expect("material ErrorEntry");
     assert!(e.quarantined);
-    // A correção: o material editado (sem o alvo a mais) volta para as entidades.
+    // The fix: the edited material (without the extra target) goes back to the entities.
     gpu.world_mut()
         .resource_mut::<Assets<BrokenTarget>>()
         .get_mut(&mat)
         .unwrap()
         .broken = false;
-    gpu.update_until("o material de volta", 120, |w| {
+    gpu.update_until("the material back", 120, |w| {
         w.get::<MeshMaterial3d<BrokenTarget>>(cubes[0]).is_some()
     });
     gpu.update_n(30);
@@ -171,24 +171,24 @@ fn material_quarantine() {
     assert_eq!(
         gpu.world().resource::<GpuErrorLog>().total,
         total,
-        "erros depois da correção"
+        "errors after the fix"
     );
-    // De novo quebrado: a quarentena volta; o "voltar" do painel Errors devolve o material
-    // (que volta à quarentena quando o erro reaparece).
+    // Broken again: the quarantine comes back; the Errors panel's "Restore" returns the material
+    // (which goes back into quarantine when the error reappears).
     gpu.world_mut()
         .resource_mut::<Assets<BrokenTarget>>()
         .get_mut(&mat)
         .unwrap()
         .broken = true;
-    gpu.update_until("a quarentena de novo", 300, |w| {
+    gpu.update_until("the quarantine again", 300, |w| {
         w.get::<MaterialQuarantine>(cubes[1]).is_some()
     });
     gpu.world_mut()
         .write_message(InspectorCommand::RestoreMaterials(Some(
             "broken_target".into(),
         )));
-    gpu.update_until("o voltar do painel", 10, |w| {
+    gpu.update_until("the panel's Restore", 10, |w| {
         w.get::<MeshMaterial3d<BrokenTarget>>(cubes[1]).is_some()
     });
-    println!("material_quarantine: dono {owner}; 2 entidades no xadrez e de volta");
+    println!("material_quarantine: owner {owner}; 2 entities on the checkerboard and back");
 }

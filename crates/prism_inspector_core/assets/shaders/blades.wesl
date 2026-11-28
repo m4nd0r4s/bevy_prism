@@ -1,4 +1,4 @@
-// "Grama reduzida" dos testes do inspector: `SwayBlades` escreve a rajada de cada lâmina.
+// "Reduced grass" for the inspector tests: `SwayBlades` writes each blade's gust.
 import prism_generated::sway_blades::blades;
 
 @compute @workgroup_size(64)

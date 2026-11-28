@@ -1,4 +1,4 @@
-// Kernel de teste do `gpu_error_attribution`: trivial; o erro vem do dispatch grande demais.
+// Test kernel for `gpu_error_attribution`: trivial; the error comes from the oversized dispatch.
 import prism_generated::boom_kernel::out;
 
 @compute @workgroup_size(64)

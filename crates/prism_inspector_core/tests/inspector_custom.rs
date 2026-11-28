@@ -1,6 +1,6 @@
-//! Inspector e `model = Custom` (prism-0cz.1, `docs/phase-5-design.md` §7, leva 2): o material
-//! aparece no modelo do inspector com o modelo de shading, e o inspetor de pixel registra o `lit`
-//! do loop de luz próprio (luz direta nula + ambiente constante: `lit` = ambiente × exposição).
+//! Inspector and `model = Custom` (prism-0cz.1, `docs/phase-5-design.md` §7, wave 2): the material
+//! shows up in the inspector model with its shading model, and the pixel inspector records the `lit`
+//! of the custom lighting loop (zero direct light + constant ambient: `lit` = ambient × exposure).
 //!
 //!   cargo test -p prism_inspector_core --features debug --test inspector_custom
 
@@ -18,7 +18,7 @@ struct ToonProbe {
     ambient: Vec4,
 }
 
-/// Alvo de `lit` (linear, depois da exposição).
+/// Target `lit` (linear, after exposure).
 const TARGET: Vec3 = Vec3::new(0.4, 0.2, 0.1);
 const CENTER: UVec2 = UVec2::new(128, 128);
 
@@ -37,7 +37,7 @@ fn inspector_shows_custom_model_and_lit(gpu: &mut GpuTestContext) {
                 .iter(world)
                 .next()
                 .map(|e| e.copied().unwrap_or_default().exposure())
-                .expect("câmera do preview");
+                .expect("preview camera");
             let h = world.resource_mut::<Assets<ToonProbe>>().add(ToonProbe {
                 ambient: (TARGET / e).extend(0.0),
             });
@@ -54,14 +54,14 @@ fn inspector_shows_custom_model_and_lit(gpu: &mut GpuTestContext) {
             .query_filtered::<Entity, With<Camera3d>>()
             .iter(world)
             .next()
-            .expect("câmera")
+            .expect("camera")
     };
     gpu.world_mut().insert_resource(DebugSelection::Pixel {
         camera: cam,
         pos: CENTER,
     });
     let start = gpu.world().resource::<DebugReports>().updates;
-    gpu.update_until("o relatório do inspetor de pixel", 300, |w| {
+    gpu.update_until("the pixel inspector report", 300, |w| {
         let r = w.resource::<DebugReports>();
         r.updates > start + 2
             && r.pixel
@@ -77,19 +77,19 @@ fn inspector_shows_custom_model_and_lit(gpu: &mut GpuTestContext) {
     let rec = report.visible_record().unwrap();
     assert_eq!(rec.material_name.as_deref(), Some("toon_probe"));
     assert_eq!(rec.pass, RecordPass::Forward);
-    let lit = rec.lit.expect("lit no forward");
-    println!("lit do pixel {CENTER}: {lit:?} (esperado {TARGET:?})");
+    let lit = rec.lit.expect("lit in forward");
+    println!("lit of pixel {CENTER}: {lit:?} (expected {TARGET:?})");
     assert!(
         (lit.truncate() - TARGET).abs().max_element() <= 1e-4,
-        "lit {lit:?} ≠ ambiente × exposição {TARGET:?}"
+        "lit {lit:?} ≠ ambient × exposure {TARGET:?}"
     );
-    // O modelo do inspector mostra o material com o modelo de shading.
+    // The inspector model shows the material with its shading model.
     let m = gpu.world().resource::<InspectorModel>().clone();
     let entry = m
         .materials
         .iter()
         .find(|e| e.name == "toon_probe")
-        .unwrap_or_else(|| panic!("toon_probe fora do modelo: {:#?}", m.materials));
+        .unwrap_or_else(|| panic!("toon_probe missing from the model: {:#?}", m.materials));
     assert_eq!(entry.model, Some(ShadingModel::Custom));
     assert!(
         m.materials

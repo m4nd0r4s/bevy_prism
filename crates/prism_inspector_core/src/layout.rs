@@ -1,10 +1,10 @@
-//! Campos de um elemento de buffer a partir da declaração WGSL do `GpuType` (naga), e a
-//! formatação dos bytes de cada campo para a tabela.
+//! Fields of a buffer element from the `GpuType`'s WGSL declaration (naga), and the
+//! formatting of each field's bytes for the table.
 
 use crate::model::FieldLayout;
 
-/// Os campos (primeiro nível) do tipo `ty` declarado em `definitions` (structs WGSL). Para um
-/// tipo básico (`u32`, `vec4<f32>`), um campo só chamado `valor`.
+/// The (top-level) fields of the type `ty` declared in `definitions` (WGSL structs). For a
+/// basic type (`u32`, `vec4<f32>`), a single field called `value`.
 pub fn element_fields(ty: &str, definitions: &str, size: u64) -> Vec<FieldLayout> {
     match prism_shader::struct_members_wgsl(ty, definitions) {
         Some(members) => members
@@ -17,7 +17,7 @@ pub fn element_fields(ty: &str, definitions: &str, size: u64) -> Vec<FieldLayout
             })
             .collect(),
         None => vec![FieldLayout {
-            name: "valor".into(),
+            name: "value".into(),
             ty: ty.to_string(),
             offset: 0,
             size,
@@ -25,7 +25,7 @@ pub fn element_fields(ty: &str, definitions: &str, size: u64) -> Vec<FieldLayout
     }
 }
 
-/// Componentes e tipo escalar de um tipo WGSL simples (`f32`, `vec3<f32>`, `atomic<u32>`).
+/// Components and scalar type of a simple WGSL type (`f32`, `vec3<f32>`, `atomic<u32>`).
 fn components(ty: &str) -> Option<(usize, char)> {
     let t = ty.trim();
     let t = t
@@ -51,8 +51,8 @@ fn word(bytes: &[u8], at: usize) -> Option<[u8; 4]> {
     bytes.get(at..at + 4)?.try_into().ok()
 }
 
-/// O valor do campo `f` no elemento que começa em `bytes[base..]`, como texto (`1.5, 0, 2`).
-/// `?` se faltam bytes; o tipo bruto em hexa se o tipo não é escalar/vetor.
+/// The value of field `f` in the element starting at `bytes[base..]`, as text (`1.5, 0, 2`).
+/// `?` if bytes are missing; the raw bytes in hex if the type is not a scalar/vector.
 pub fn format_field(bytes: &[u8], base: usize, f: &FieldLayout) -> String {
     let at = base + f.offset as usize;
     match components(&f.ty) {
@@ -99,7 +99,7 @@ pub fn format_field(bytes: &[u8], base: usize, f: &FieldLayout) -> String {
     }
 }
 
-/// Quantos `f32` (dos campos `f32`/`vecN<f32>`) são NaN/Inf nos elementos de `bytes`.
+/// How many `f32`s (of the `f32`/`vecN<f32>` fields) are NaN/Inf in the elements of `bytes`.
 pub fn count_non_finite(bytes: &[u8], stride: u64, fields: &[FieldLayout]) -> u32 {
     if stride == 0 {
         return 0;

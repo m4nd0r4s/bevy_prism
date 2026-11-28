@@ -1,4 +1,4 @@
-// Conta as lâminas com rajada > 0: lê o que `blades.wesl` escreveu (aresta RAW no grafo).
+// Counts the blades with gust > 0: reads what `blades.wesl` wrote (RAW edge in the graph).
 import prism_generated::count_blades::{blades, total};
 
 @compute @workgroup_size(64)

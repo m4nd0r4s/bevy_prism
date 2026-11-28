@@ -1,6 +1,6 @@
-//! [`InspectorCommand`]: o caminho único da UI e dos testes para mudar o app
-//! (`docs/phase-4-design.md` §5.1). Aplicado no `Update` (antes do `PostUpdate`, onde o Bevy
-//! decide a especialização: trocar o material de uma entidade ali derruba o app, prism-sjr.24).
+//! [`InspectorCommand`]: the single path for the UI and the tests to change the app
+//! (`docs/phase-4-design.md` §5.1). Applied in `Update` (before `PostUpdate`, where Bevy
+//! decides specialization: swapping an entity's material there crashes the app, prism-sjr.24).
 
 use std::ops::Range;
 use std::path::PathBuf;
@@ -19,139 +19,139 @@ use prism_material::fields::{Changed, MatValue};
 use crate::model::TexelValue;
 use crate::{ErrorLog, InspectorState};
 
-/// Um pedido ao app (ver o [módulo](self)).
+/// A request to the app (see the [module](self)).
 #[derive(Message, Clone, Debug)]
 pub enum InspectorCommand {
-    /// Muda um param (por nome) de um material tipado ou dinâmico.
+    /// Changes a param (by name) of a typed or dynamic material.
     SetParam {
-        /// O material.
+        /// The material.
         material: UntypedAssetId,
-        /// O campo.
+        /// The field.
         name: String,
-        /// O valor.
+        /// The value.
         value: MatValue,
     },
-    /// Muda uma variante (`bool`/enum) ou o `blend`.
+    /// Changes a variant (`bool`/enum) or the `blend`.
     SetVariant {
-        /// O material.
+        /// The material.
         material: UntypedAssetId,
-        /// O campo.
+        /// The field.
         name: String,
-        /// O valor.
+        /// The value.
         value: MatValue,
     },
-    /// Troca uma textura (`None` tira a textura de um campo opcional).
+    /// Swaps a texture (`None` removes the texture from an optional field).
     SetTexture {
-        /// O material.
+        /// The material.
         material: UntypedAssetId,
-        /// O campo.
+        /// The field.
         name: String,
-        /// A imagem.
+        /// The image.
         image: Option<Handle<Image>>,
     },
-    /// Volta o campo ao valor herdado (pai) ou ao `Default` do tipo.
+    /// Resets the field to the inherited (parent) value or to the type's `Default`.
     ResetParam {
-        /// O material.
+        /// The material.
         material: UntypedAssetId,
-        /// O campo.
+        /// The field.
         name: String,
     },
-    /// Grava o material no `.mat.ron` de onde veio (save-back, §2.5).
+    /// Writes the material to the `.mat.ron` it came from (save-back, §2.5).
     Save {
-        /// O material.
+        /// The material.
         material: UntypedAssetId,
     },
-    /// Grava o material num `.mat.ron` novo (decisão P2: o "Save" de um material de código).
+    /// Writes the material to a new `.mat.ron` (decision P2: "Save" for a material created in code).
     SaveAs {
-        /// O material.
+        /// The material.
         material: UntypedAssetId,
-        /// Caminho de asset do arquivo novo.
+        /// Asset path of the new file.
         path: String,
     },
-    /// Troca o material de uma entidade (no `Update`, prism-sjr.24): tira os
-    /// `MeshMaterial3d` conhecidos e põe o do `material`.
+    /// Swaps an entity's material (in `Update`, prism-sjr.24): removes the known
+    /// `MeshMaterial3d`s and inserts the one for `material`.
     AssignMaterial {
-        /// A entidade.
+        /// The entity.
         entity: Entity,
-        /// O material novo (`StandardMaterial`, um surface material com `.mat.ron` ou dinâmico).
+        /// The new material (`StandardMaterial`, a surface material with a `.mat.ron`, or dynamic).
         material: UntypedHandle,
     },
-    /// Pausa um job (`Paused`).
+    /// Pauses a job (`Paused`).
     PauseJob(Entity),
-    /// Despausa um job (também tira a quarentena).
+    /// Unpauses a job (also lifts the quarantine).
     ResumeJob(Entity),
-    /// Devolve os materiais em quarentena (`Some(nome)`: só os desse material; Fase 5 §5.6).
+    /// Restores the materials in quarantine (`Some(name)`: only that material's; Phase 5 §5.6).
     RestoreMaterials(Option<String>),
-    /// Roda por um frame os jobs pausados pelo inspector.
+    /// Runs the jobs paused by the inspector for one frame.
     StepFrame,
-    /// Seleciona um pixel (físico, no alvo da câmera) no inspetor de pixel.
+    /// Selects a pixel (physical, in the camera's target) in the pixel inspector.
     SelectPixel {
-        /// A câmera.
+        /// The camera.
         camera: Entity,
-        /// O pixel.
+        /// The pixel.
         pos: UVec2,
     },
-    /// Seleciona uma thread de um job no inspetor de thread.
+    /// Selects a thread of a job in the thread inspector.
     SelectThread {
-        /// O job.
+        /// The job.
         job: Entity,
-        /// A thread.
+        /// The thread.
         gid: UVec3,
     },
-    /// Limpa a seleção de pixel/thread.
+    /// Clears the pixel/thread selection.
     ClearSelection,
-    /// Modo de visualização dos materiais Prism.
+    /// View mode of the Prism materials.
     ViewMode(DebugView),
-    /// Liga/desliga o detector de NaN/Inf.
+    /// Turns the NaN/Inf detector on/off.
     NanDetector(bool),
-    /// Leva o inspetor de pixel ao primeiro NaN.
+    /// Moves the pixel inspector to the first NaN.
     SelectFirstNan,
-    /// Lê (todo frame) os elementos `rows` de um buffer (a tabela do painel Buffers).
+    /// Reads (every frame) the `rows` elements of a buffer (the Buffers panel table).
     ReadBuffer {
-        /// O buffer.
+        /// The buffer.
         buffer: AssetId<ShaderBuffer>,
-        /// Elementos (índices), não bytes.
+        /// Elements (indices), not bytes.
         rows: Range<u64>,
     },
-    /// Para de ler um buffer.
+    /// Stops reading a buffer.
     StopReadBuffer {
-        /// O buffer.
+        /// The buffer.
         buffer: AssetId<ShaderBuffer>,
     },
-    /// Lê um texel (da cópia na CPU da imagem).
+    /// Reads a texel (from the image's CPU copy).
     ReadTexel {
-        /// A imagem.
+        /// The image.
         image: AssetId<Image>,
-        /// O texel.
+        /// The texel.
         pos: UVec2,
-        /// Mip (só 0 na cópia da CPU).
+        /// Mip (only 0 in the CPU copy).
         mip: u32,
-        /// Camada/fatia.
+        /// Layer/slice.
         layer: u32,
     },
-    /// Abre `file:line:col` no editor (`$PRISM_EDITOR`, padrão `code -g {file}:{line}:{col}`).
+    /// Opens `file:line:col` in the editor (`$PRISM_EDITOR`, default `code -g {file}:{line}:{col}`).
     OpenInEditor {
-        /// Arquivo (caminho de asset ou absoluto).
+        /// File (asset path or absolute).
         file: PathBuf,
-        /// Linha.
+        /// Line.
         line: u32,
-        /// Coluna.
+        /// Column.
         col: u32,
     },
-    /// Esquece os erros listados.
+    /// Forgets the listed errors.
     ClearErrors,
 }
 
-/// Resultado do último comando que pode falhar (save, set, troca de material).
+/// Result of the last command that can fail (save, set, material swap).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommandOutcome {
-    /// Deu certo.
+    /// It succeeded.
     pub ok: bool,
-    /// Mensagem curta (o arquivo gravado, o erro).
+    /// Short message (the written file, the error).
     pub message: String,
 }
 
-/// Marca os jobs pausados pelo inspector (o `StepFrame` só mexe nestes).
+/// Marks the jobs paused by the inspector (`StepFrame` only touches these).
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub struct InspectorPaused;
 
@@ -166,7 +166,7 @@ fn outcome(state: &mut InspectorState, r: Result<String, String>) {
     });
 }
 
-/// Escreve um campo de um material tipado (qualquer tipo registrado) ou dinâmico.
+/// Writes a field of a typed (any registered type) or dynamic material.
 pub fn set_field(
     world: &mut World,
     id: UntypedAssetId,
@@ -180,11 +180,11 @@ pub fn set_field(
         let mut assets = world.resource_mut::<Assets<DynamicSurfaceMaterial>>();
         let current = assets
             .get(id)
-            .ok_or_else(|| format!("{id:?}: asset não existe"))?;
+            .ok_or_else(|| format!("{id:?}: asset does not exist"))?;
         if current.get(name).as_ref() == Some(value) {
             return Ok(Changed::No);
         }
-        let mut m = assets.get_mut(id).expect("existe");
+        let mut m = assets.get_mut(id).expect("exists");
         if name == "blend"
             && let MatValue::Blend(b) = value
         {
@@ -199,11 +199,11 @@ pub fn set_field(
         .get_resource::<SurfaceMaterialTypes>()
         .and_then(|t| t.by_id(id))
         .map(|t| t.set)
-        .ok_or_else(|| format!("{id:?}: tipo de material não registrado"))?;
+        .ok_or_else(|| format!("{id:?}: material type not registered"))?;
     set(world, id, name, value).map_err(|e| e.to_string())
 }
 
-/// O valor herdado (pai) ou padrão de um campo.
+/// The inherited (parent) or default value of a field.
 fn inherited_value(world: &World, id: UntypedAssetId, name: &str) -> Result<MatValue, String> {
     let server = world.resource::<AssetServer>().clone();
     if id.type_id() == std::any::TypeId::of::<DynamicSurfaceMaterial>() {
@@ -213,17 +213,17 @@ fn inherited_value(world: &World, id: UntypedAssetId, name: &str) -> Result<MatV
                 id.try_typed::<DynamicSurfaceMaterial>()
                     .map_err(|e| e.to_string())?,
             )
-            .ok_or("asset não existe")?;
+            .ok_or("asset does not exist")?;
         let fresh = DynamicSurfaceMaterial::new((**m.def()).clone()).map_err(|e| e.to_string())?;
         return fresh
             .get(name)
             .or_else(|| (name == "blend").then(|| MatValue::Blend(fresh.blend())))
-            .ok_or_else(|| format!("campo `{name}` desconhecido"));
+            .ok_or_else(|| format!("unknown field `{name}`"));
     }
     let entry = world
         .get_resource::<SurfaceMaterialRegistry>()
         .and_then(|r| r.by_id(id).cloned())
-        .ok_or("o tipo não tem `.mat.ron` (add_surface_material_asset): sem valor padrão")?;
+        .ok_or("the type has no `.mat.ron` (add_surface_material_asset): no default value")?;
     let values = match server.get_path(id).map(|p| p.into_owned()) {
         Some(path) => {
             let store = world
@@ -247,11 +247,11 @@ fn inherited_value(world: &World, id: UntypedAssetId, name: &str) -> Result<MatV
         .into_iter()
         .find(|(n, _)| *n == name)
         .map(|(_, v)| v)
-        .ok_or_else(|| format!("campo `{name}` desconhecido"))
+        .ok_or_else(|| format!("unknown field `{name}`"))
 }
 
-/// O comando de editor para `file:line:col` (`$PRISM_EDITOR` com `{file}`, `{line}`, `{col}`;
-/// padrão `code -g {file}:{line}:{col}`).
+/// The editor command for `file:line:col` (`$PRISM_EDITOR` with `{file}`, `{line}`, `{col}`;
+/// default `code -g {file}:{line}:{col}`).
 pub fn editor_command(file: &std::path::Path, line: u32, col: u32) -> Vec<String> {
     let template =
         std::env::var("PRISM_EDITOR").unwrap_or_else(|_| "code -g {file}:{line}:{col}".into());
@@ -265,7 +265,7 @@ pub fn editor_command(file: &std::path::Path, line: u32, col: u32) -> Vec<String
         .collect()
 }
 
-/// Caminho no disco de um caminho de asset (relativo à pasta `assets/`).
+/// Disk path of an asset path (relative to the `assets/` folder).
 fn disk_path(file: &std::path::Path) -> PathBuf {
     if file.is_absolute() {
         return file.to_path_buf();
@@ -275,12 +275,12 @@ fn disk_path(file: &std::path::Path) -> PathBuf {
         .join(file)
 }
 
-/// Aplica os comandos pendentes (sistema exclusivo do `Update`).
+/// Applies the pending commands (exclusive `Update` system).
 pub(crate) fn apply_commands(world: &mut World) {
     let mut state = world
         .remove_resource::<InspectorState>()
         .unwrap_or_default();
-    // O `StepFrame` do frame anterior: volta a pausar.
+    // The previous frame's `StepFrame`: pause again.
     for e in std::mem::take(&mut state.stepping) {
         if let Ok(mut ent) = world.get_entity_mut(e) {
             ent.insert(Paused);
@@ -296,9 +296,9 @@ pub(crate) fn apply_commands(world: &mut World) {
     world.insert_resource(state);
 }
 
-/// `Last`: um material com edições não salvas cujo `.mat.ron` foi recarregado
-/// ([`prism_asset::MaterialReloaded`]) deixa de ser "não salvo" quando o valor em memória volta a
-/// ser o do arquivo (a mesma comparação do save: [`prism_asset::unsaved_fields`] vazio).
+/// `Last`: a material with unsaved edits whose `.mat.ron` was reloaded
+/// ([`prism_asset::MaterialReloaded`]) stops being "unsaved" when the in-memory value matches
+/// the file again (the same comparison as save: [`prism_asset::unsaved_fields`] empty).
 pub(crate) fn clear_unsaved_on_reload(
     world: &mut World,
     mut cursor: Local<MessageCursor<prism_asset::MaterialReloaded>>,
@@ -374,7 +374,7 @@ fn apply(world: &mut World, state: &mut InspectorState, c: InspectorCommand) {
                 state,
                 r.map(|rep| {
                     format!(
-                        "salvo {} ({} campo(s): {})",
+                        "saved {} ({} field(s): {})",
                         rep.path,
                         rep.written.len(),
                         rep.written.join(", ")
@@ -390,13 +390,13 @@ fn apply(world: &mut World, state: &mut InspectorState, c: InspectorCommand) {
             }
             outcome(
                 state,
-                r.map(|rep| format!("salvo como {}", rep.path))
+                r.map(|rep| format!("saved as {}", rep.path))
                     .map_err(|e| e.to_string()),
             );
         }
         InspectorCommand::AssignMaterial { entity, material } => {
             let r = prism_asset::registry::swap_mesh_material(world, entity, material)
-                .map(|()| format!("material da entidade {entity} trocado"))
+                .map(|()| format!("material of entity {entity} swapped"))
                 .map_err(|e| e.to_string());
             outcome(state, r);
         }
@@ -445,8 +445,8 @@ fn apply(world: &mut World, state: &mut InspectorState, c: InspectorCommand) {
         }
         InspectorCommand::ReadBuffer { buffer, rows } => {
             let stride = buffer_element(buffer).map_or(4, |e| e.size.max(1));
-            // Um asset de UUID (o buffer de debug, por exemplo) não tem handle forte no
-            // `Assets`, mas o handle de UUID vale enquanto o asset existir.
+            // A UUID asset (the debug buffer, for example) has no strong handle in
+            // `Assets`, but the UUID handle is valid while the asset exists.
             let handle = match buffer {
                 AssetId::Uuid { uuid }
                     if world.resource::<Assets<ShaderBuffer>>().contains(buffer) =>
@@ -458,7 +458,7 @@ fn apply(world: &mut World, state: &mut InspectorState, c: InspectorCommand) {
                     .get_strong_handle(buffer),
             };
             let Some(handle) = handle else {
-                outcome(state, Err(format!("buffer {buffer:?} não existe")));
+                outcome(state, Err(format!("buffer {buffer:?} does not exist")));
                 return;
             };
             let bytes = rows.start * stride..rows.end * stride;
@@ -475,7 +475,7 @@ fn apply(world: &mut World, state: &mut InspectorState, c: InspectorCommand) {
                     let mirror = world
                         .spawn((
                             GpuBytesMirror::new(handle, bytes),
-                            Name::new("prism_inspector: leitura de buffer"),
+                            Name::new("prism_inspector: buffer read"),
                         ))
                         .id();
                     state.reads.insert(buffer, (rows, mirror));
@@ -499,7 +499,7 @@ fn apply(world: &mut World, state: &mut InspectorState, c: InspectorCommand) {
                 .resource::<Assets<Image>>()
                 .get(image)
                 .filter(|_| mip == 0)
-                // Alvo de render/storage: a cópia na CPU não acompanha a GPU ("só GPU").
+                // Render/storage target: the CPU copy does not track the GPU ("GPU only").
                 .filter(|img| !crate::refresh::gpu_written(img))
                 .and_then(|img| {
                     if layer == 0 {
@@ -522,12 +522,12 @@ fn apply(world: &mut World, state: &mut InspectorState, c: InspectorCommand) {
             let cmd = editor_command(&path, line, col);
             let r = cmd
                 .split_first()
-                .ok_or_else(|| "PRISM_EDITOR vazio".to_string())
+                .ok_or_else(|| "PRISM_EDITOR is empty".to_string())
                 .and_then(|(bin, args)| {
                     std::process::Command::new(bin)
                         .args(args)
                         .spawn()
-                        .map(|_| format!("aberto: {}", cmd.join(" ")))
+                        .map(|_| format!("opened: {}", cmd.join(" ")))
                         .map_err(|e| format!("{}: {e}", cmd.join(" ")))
                 });
             outcome(state, r);

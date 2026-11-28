@@ -1,15 +1,15 @@
-//! Modelo de dados do inspector, sem UI (`docs/phase-4-design.md` §5.1, prism-sjr.13).
+//! Inspector data model, without UI (`docs/phase-4-design.md` §5.1, prism-sjr.13).
 //!
-//! - [`InspectorCorePlugin`]: registra o modelo, os comandos e a coleta de erros. Sem UI, sem
-//!   Feathers, sem janela: os testes usam o mesmo caminho que a UI.
-//! - [`Inspector`]: `SystemParam` de leitura (materiais, jobs, buffers, texturas, grafo, erros e
-//!   os relatórios de pixel/thread/NaN do `prism_debug`).
-//! - [`InspectorCommand`]: os pedidos da UI e dos testes (set/save de materiais, pausa de jobs,
-//!   seleção de pixel/thread, leitura de buffer, ..), aplicados no `Update`.
+//! - [`InspectorCorePlugin`]: registers the model, the commands and error collection. No UI, no
+//!   Feathers, no window: the tests use the same path as the UI.
+//! - [`Inspector`]: read-only `SystemParam` (materials, jobs, buffers, textures, graph, errors and
+//!   the pixel/thread/NaN reports from `prism_debug`).
+//! - [`InspectorCommand`]: the requests from the UI and the tests (material set/save, job pause,
+//!   pixel/thread selection, buffer read, ..), applied in `Update`.
 //!
-//! O modelo é atualizado no `Last` só com o inspector ligado ([`InspectorEnabled`]) ou quando um
-//! teste pede ([`refresh_now`]). Os erros são coletados sempre ([`ErrorLog`]): o overlay de erros
-//! do `prism_inspector` lê daqui com o inspector fechado.
+//! The model is updated in `Last` only with the inspector enabled ([`InspectorEnabled`]) or when a
+//! test asks for it ([`refresh_now`]). Errors are always collected ([`ErrorLog`]): the error overlay
+//! of `prism_inspector` reads from here with the inspector closed.
 //!
 //! ```no_run
 //! use bevy::prelude::*;
@@ -17,7 +17,7 @@
 //!
 //! fn report(inspector: Inspector) {
 //!     for m in inspector.materials() {
-//!         info!("{} ({} params, salvo: {})", m.name, m.params.len(), !m.unsaved);
+//!         info!("{} ({} params, saved: {})", m.name, m.params.len(), !m.unsaved);
 //!     }
 //! }
 //!
@@ -53,42 +53,42 @@ pub use model::*;
 pub use pipelines::PrismPipelines;
 pub use refresh::HISTORY;
 
-/// Liga o inspector: o modelo é atualizado todo frame, os timings de GPU do Prism ficam ligados
-/// e os pipelines são copiados do render world todo frame.
+/// Enables the inspector: the model is updated every frame, Prism's GPU timings stay enabled
+/// and the pipelines are copied from the render world every frame.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct InspectorEnabled(pub bool);
 
-/// Conjuntos de sistemas do inspector.
+/// The inspector's system sets.
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum InspectorSystems {
-    /// `Update`: aplica os [`InspectorCommand`].
+    /// `Update`: applies the [`InspectorCommand`]s.
     Commands,
-    /// `Last`: coleta erros e atualiza o modelo.
+    /// `Last`: collects errors and updates the model.
     Refresh,
 }
 
-/// O modelo (ver o [módulo](self)); leia pelo [`Inspector`].
+/// The model (see the [module](self)); read it through [`Inspector`].
 #[derive(Resource, Default, Debug, Clone)]
 pub struct InspectorModel {
-    /// Materiais.
+    /// Materials.
     pub materials: Vec<MaterialEntry>,
     /// Jobs.
     pub jobs: Vec<JobEntry>,
     /// Buffers.
     pub buffers: Vec<BufferEntry>,
-    /// Texturas.
+    /// Textures.
     pub textures: Vec<TextureEntry>,
-    /// Grafo.
+    /// Graph.
     pub graph: GraphSnapshot,
-    /// Erros (cópia do [`ErrorLog`]).
+    /// Errors (copy of the [`ErrorLog`]).
     pub errors: Vec<ErrorEntry>,
-    /// `FrameCount` da última atualização.
+    /// `FrameCount` of the last update.
     pub frame: u32,
-    /// Cresce a cada atualização.
+    /// Grows on every update.
     pub generation: u64,
 }
 
-/// Estado interno dos comandos (edições não salvas, leituras de buffer, ..).
+/// Internal command state (unsaved edits, buffer reads, ..).
 #[derive(Resource, Default)]
 pub struct InspectorState {
     unsaved: HashSet<UntypedAssetId>,
@@ -102,18 +102,18 @@ pub struct InspectorState {
 }
 
 impl InspectorState {
-    /// Resultado do último comando que pode falhar.
+    /// Result of the last command that can fail.
     pub fn last_outcome(&self) -> Option<&CommandOutcome> {
         self.last.as_ref()
     }
 
-    /// O último texel lido.
+    /// The last texel read.
     pub fn texel(&self) -> Option<&TexelValue> {
         self.texel.as_ref()
     }
 }
 
-/// Leitura do modelo do inspector (ver o [módulo](self)).
+/// Read access to the inspector model (see the [module](self)).
 #[derive(SystemParam)]
 pub struct Inspector<'w> {
     model: Res<'w, InspectorModel>,
@@ -122,78 +122,78 @@ pub struct Inspector<'w> {
 }
 
 impl Inspector<'_> {
-    /// Materiais (tipados e dinâmicos).
+    /// Materials (typed and dynamic).
     pub fn materials(&self) -> impl Iterator<Item = &MaterialEntry> + '_ {
         self.model.materials.iter()
     }
 
-    /// Um material pelo id.
+    /// A material by id.
     pub fn material(&self, id: UntypedAssetId) -> Option<&MaterialEntry> {
         self.model.materials.iter().find(|m| m.id == id)
     }
 
-    /// Jobs de compute.
+    /// Compute jobs.
     pub fn jobs(&self) -> impl Iterator<Item = &JobEntry> + '_ {
         self.model.jobs.iter()
     }
 
-    /// Buffers (`ShaderBuffer` com `STORAGE`).
+    /// Buffers (`ShaderBuffer` with `STORAGE`).
     pub fn buffers(&self) -> impl Iterator<Item = &BufferEntry> + '_ {
         self.model.buffers.iter()
     }
 
-    /// Texturas.
+    /// Textures.
     pub fn textures(&self) -> impl Iterator<Item = &TextureEntry> + '_ {
         self.model.textures.iter()
     }
 
-    /// O grafo da GPU do frame.
+    /// The frame's GPU graph.
     pub fn graph(&self) -> &GraphSnapshot {
         &self.model.graph
     }
 
-    /// Erros.
+    /// Errors.
     pub fn errors(&self) -> impl Iterator<Item = &ErrorEntry> + '_ {
         self.model.errors.iter()
     }
 
-    /// Relatório do inspetor de pixel.
+    /// Pixel inspector report.
     pub fn pixel(&self) -> Option<&PixelReport> {
         self.reports.as_ref()?.pixel.as_ref()
     }
 
-    /// Relatório do inspetor de thread.
+    /// Thread inspector report.
     pub fn thread(&self) -> Option<&ThreadReport> {
         self.reports.as_ref()?.thread.as_ref()
     }
 
-    /// Relatório do detector de NaN/Inf.
+    /// NaN/Inf detector report.
     pub fn nan(&self) -> Option<&NanReport> {
         self.reports.as_ref()?.nan.as_ref()
     }
 
-    /// O último texel lido ([`InspectorCommand::ReadTexel`]).
+    /// The last texel read ([`InspectorCommand::ReadTexel`]).
     pub fn texel(&self) -> Option<&TexelValue> {
         self.state.texel()
     }
 
-    /// Resultado do último comando que pode falhar (save, set, troca).
+    /// Result of the last command that can fail (save, set, swap).
     pub fn last_outcome(&self) -> Option<&CommandOutcome> {
         self.state.last_outcome()
     }
 
-    /// O modelo inteiro.
+    /// The whole model.
     pub fn model(&self) -> &InspectorModel {
         &self.model
     }
 }
 
-/// Atualiza o modelo agora (testes; a UI usa o `Last` com o [`InspectorEnabled`]).
+/// Updates the model now (tests; the UI uses `Last` with [`InspectorEnabled`]).
 pub fn refresh_now(world: &mut World) {
     refresh::refresh(world);
 }
 
-/// Plugin do modelo (ver o [módulo](self)). Adicione depois dos plugins do Prism.
+/// The model plugin (see the [module](self)). Add it after the Prism plugins.
 pub struct InspectorCorePlugin;
 
 impl Plugin for InspectorCorePlugin {
@@ -211,7 +211,7 @@ impl Plugin for InspectorCorePlugin {
                 Update,
                 command::apply_commands.in_set(InspectorSystems::Commands),
             )
-            // prism-0cz.28: o `*` sai quando o arquivo recarregado iguala o valor em memória.
+            // prism-0cz.28: the `*` clears when the reloaded file equals the in-memory value.
             .add_systems(
                 Last,
                 command::clear_unsaved_on_reload.before(InspectorSystems::Refresh),
@@ -227,13 +227,13 @@ impl Plugin for InspectorCorePlugin {
                     .in_set(InspectorSystems::Refresh),
             );
         pipelines::build(app);
-        // §4.6: a quarentena só com a feature `debug`.
+        // §4.6: quarantine only with the `debug` feature.
         #[cfg(feature = "debug")]
         app.insert_resource(prism_gpu::GpuErrorQuarantine { enabled: true });
     }
 }
 
-/// Liga/desliga o que custa só com o inspector aberto (timings de GPU, cópia dos pipelines).
+/// Turns on/off what only costs with the inspector open (GPU timings, pipeline copy).
 fn sync_enabled(
     enabled: Res<InspectorEnabled>,
     pipelines: Res<PrismPipelines>,

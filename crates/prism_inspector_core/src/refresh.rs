@@ -1,4 +1,4 @@
-//! Monta o [`InspectorModel`](crate::InspectorModel) a partir do main world (`Last`).
+//! Builds the [`InspectorModel`](crate::InspectorModel) from the main world (`Last`).
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -21,7 +21,7 @@ use crate::model::*;
 use crate::pipelines::PrismPipelines;
 use crate::{InspectorModel, InspectorState};
 
-/// Quantos tempos de GPU cada job guarda para o gráfico.
+/// How many GPU times each job keeps for the chart.
 pub const HISTORY: usize = 120;
 
 pub(crate) fn refresh(world: &mut World) {
@@ -63,7 +63,7 @@ fn pipelines_of(world: &World, name: &str) -> Vec<PipelineInfo> {
         .unwrap_or_default()
 }
 
-/// Onde cada campo está escrito na cadeia de `.mat.ron` de `path` (cache por caminho).
+/// Where each field is written in the `.mat.ron` chain of `path` (cached per path).
 fn sources(
     world: &World,
     state: &mut InspectorState,
@@ -329,7 +329,7 @@ fn graph(world: &World) -> GraphSnapshot {
                 prism_graph::EdgeKind::ReadAfterWrite(r) => format!("RAW {}", r.short_name()),
                 prism_graph::EdgeKind::WriteAfterRead(r) => format!("WAR {}", r.short_name()),
                 prism_graph::EdgeKind::WriteAfterWrite(r) => format!("WAW {}", r.short_name()),
-                prism_graph::EdgeKind::Order(l) => format!("ordem {l}"),
+                prism_graph::EdgeKind::Order(l) => format!("order {l}"),
             };
             (e.from, e.to, why)
         })
@@ -406,7 +406,7 @@ fn jobs(world: &mut World, state: &mut InspectorState) -> Vec<JobEntry> {
     out
 }
 
-/// Nós do grafo que tocam `r`.
+/// Graph nodes that touch `r`.
 fn consumers_of(world: &World, r: &GpuResource) -> Vec<String> {
     world
         .get_resource::<PrismGraph>()
@@ -443,7 +443,7 @@ fn buffers(world: &World, state: &InspectorState) -> Vec<BufferEntry> {
             let view = state.reads.get(&id).map(|(rows, mirror)| {
                 let m = world.get::<GpuBytesMirror>(*mirror);
                 let bytes = m.and_then(|m| m.latest()).map(|b| {
-                    // A cópia começa em `start & !3`; o elemento pode começar depois.
+                    // The copy starts at `start & !3`; the element may start later.
                     let start = rows.start * stride;
                     let skip = (start - (start & !3)) as usize;
                     b.get(skip..).unwrap_or_default().to_vec()
@@ -471,7 +471,7 @@ fn buffers(world: &World, state: &InspectorState) -> Vec<BufferEntry> {
             }
         })
         .collect();
-    // Os usados pelo grafo primeiro, depois por nome.
+    // Those used by the graph first, then by name.
     out.sort_by(|a, b| {
         b.consumers
             .is_empty()
@@ -536,13 +536,13 @@ fn textures(world: &World) -> Vec<TextureEntry> {
     out
 }
 
-/// Alvo de render ou de storage: a GPU escreve, a cópia na CPU (se houver) fica parada no
-/// preenchimento inicial.
+/// Render or storage target: the GPU writes it, the CPU copy (if any) stays frozen at the
+/// initial fill.
 pub(crate) fn gpu_written(img: &Image) -> bool {
     let usage = img.texture_descriptor.usage;
     usage.contains(TextureUsages::RENDER_ATTACHMENT)
         || usage.contains(TextureUsages::STORAGE_BINDING)
 }
 
-/// Histórico de tempos por job.
+/// Per-job time history.
 pub(crate) type History = HashMap<Entity, VecDeque<f32>>;

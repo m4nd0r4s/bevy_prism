@@ -1,8 +1,8 @@
-// Rocha dos testes do inspector (tests/inspector_core.rs).
+// Rock for the inspector tests (tests/inspector_core.rs).
 (
     type: "rock",
     params: (
-        tint: Srgba(0.62, 0.58, 0.52, 1.0),    // cor da pedra
+        tint: Srgba(0.62, 0.58, 0.52, 1.0),    // stone color
         moss_amount: 0.6,
         uv_scale: (3.0, 2.0),
     ),

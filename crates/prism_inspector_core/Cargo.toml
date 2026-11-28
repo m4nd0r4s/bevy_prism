@@ -19,7 +19,7 @@ prism_debug.workspace = true
 prism_asset.workspace = true
 
 [features]
-# Repassa a feature `debug` (inspetores de pixel/thread, modos, NaN).
+# Forwards the `debug` feature (pixel/thread inspectors, modes, NaN).
 debug = [
     "prism_debug/debug",
     "prism_material/debug",

@@ -1,6 +1,6 @@
-// Módulo do USUÁRIO de `ToonProbe` (tests/inspector_custom.rs; model = Custom): luz direta nula e
-// ambiente constante (`params.ambient`, antes da exposição) — a cor iluminada do pixel é então
-// exatamente ambiente × exposição, e só pode ter vindo do loop de luz próprio.
+// USER module of `ToonProbe` (tests/inspector_custom.rs; model = Custom): zero direct light and
+// constant ambient (`params.ambient`, before exposure) — the pixel's lit color is then exactly
+// ambient × exposure, and can only have come from the custom lighting loop.
 import bevy_prism::surface::{SurfaceInput, Surface, default_surface};
 import bevy_prism::light::{LightInput, AmbientInput};
 import prism_generated::toon_probe;

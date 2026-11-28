@@ -1,6 +1,6 @@
-// Módulo do USUÁRIO de `BrokenTarget` (tests/material_quarantine.rs): uma cor fixa. O erro não está
-// aqui: o `specialize` do material declara um alvo de cor a mais (com `#[variant] broken`), que o
-// fragment não escreve — o naga aceita, o wgpu recusa na criação do pipeline.
+// USER module of `BrokenTarget` (tests/material_quarantine.rs): a fixed color. The error is not
+// here: the material's `specialize` declares an extra color target (with `#[variant] broken`) that
+// the fragment does not write — naga accepts it, wgpu rejects it when creating the pipeline.
 import bevy_prism::surface::{SurfaceInput, Surface, default_surface};
 import prism_generated::broken_target;
 
