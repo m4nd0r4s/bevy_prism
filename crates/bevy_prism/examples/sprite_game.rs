@@ -166,13 +166,14 @@ fn noise_image() -> Image {
     img
 }
 
-/// Pixel art (`#` = branco opaco, o resto transparente), tingida pelo `Sprite::color`.
-fn pixel_art(art: &[&str]) -> Image {
-    let (w, h) = (art[0].len() as u32, art.len() as u32);
+/// Sprite branco desenhado por uma SDF (`sdf(p)` em texels, negativa dentro, `p` com y para
+/// baixo), com a borda suavizada no alfa; o `Sprite::color` tinge.
+fn sdf_sprite(w: u32, h: u32, sdf: impl Fn(Vec2) -> f32) -> Image {
     let mut texels = Vec::with_capacity((w * h * 4) as usize);
-    for row in art {
-        for ch in row.chars() {
-            texels.extend_from_slice(if ch == '#' { &[255, 255, 255, 255] } else { &[0, 0, 0, 0] });
+    for y in 0..h {
+        for x in 0..w {
+            let a = (0.5 - sdf(Vec2::new(x as f32 + 0.5, y as f32 + 0.5))).clamp(0.0, 1.0);
+            texels.extend_from_slice(&[255, 255, 255, (a * 255.0).round() as u8]);
         }
     }
     let mut img = Image::new(
@@ -182,23 +183,59 @@ fn pixel_art(art: &[&str]) -> Image {
         TextureFormat::Rgba8UnormSrgb,
         RenderAssetUsages::RENDER_WORLD,
     );
-    img.sampler = ImageSampler::nearest();
+    img.sampler = ImageSampler::linear();
     img
 }
 
-const INVADER: [&str; 9] = [
-    "..#......#..",
-    "...#....#...",
-    "..########..",
-    ".##.####.##.",
-    "############",
-    "#.########.#",
-    "#.#......#.#",
-    "...##..##...",
-    "............",
-];
-const SHIP: [&str; 6] =
-    [".....#.....", "....###....", "....###....", ".#########.", "###########", "###########"];
+fn circle(p: Vec2, c: Vec2, r: f32) -> f32 {
+    (p - c).length() - r
+}
+
+/// Distância aproximada a uma elipse (boa perto da borda, que é o que o alfa usa).
+fn ellipse(p: Vec2, c: Vec2, r: Vec2) -> f32 {
+    (((p - c) / r).length() - 1.0) * r.min_element()
+}
+
+/// União suave (raio `k`).
+fn smin(a: f32, b: f32, k: f32) -> f32 {
+    let h = (0.5 + 0.5 * (b - a) / k).clamp(0.0, 1.0);
+    b + (a - b) * h - k * h * (1.0 - h)
+}
+
+/// Inimigo (96×72): uma água-viva de um olho só — sino em cúpula com a barra em lóbulos, um olho
+/// grande com pupila no meio e três tentáculos ondulados que afinam.
+fn jelly(p: Vec2) -> f32 {
+    let bell = ellipse(p, Vec2::new(48.0, 32.0), Vec2::new(38.0, 27.0)).max(p.y - 40.0);
+    let hem = [18.0, 33.0, 48.0, 63.0, 78.0]
+        .into_iter()
+        .map(|x| circle(p, Vec2::new(x, 40.0), 7.5))
+        .fold(f32::MAX, f32::min);
+    let body = smin(bell, hem, 3.0);
+    let eye = circle(p, Vec2::new(48.0, 27.0), 10.0);
+    let pupil = circle(p, Vec2::new(50.0, 29.0), 4.5);
+    let body = body.max(-eye).min(pupil);
+    let tentacles = [(30.0, 0.0), (48.0, 2.1), (66.0, 4.2)]
+        .into_iter()
+        .map(|(x, phase)| {
+            let t = ((p.y - 44.0) / 26.0).clamp(0.0, 1.0);
+            let cx = x + 4.0 * t * (t * std::f32::consts::TAU * 1.2 + phase).sin();
+            let width = 5.0 + (1.5 - 5.0) * t;
+            ((p.x - cx).abs() - width).max(44.0 - p.y).max(p.y - 70.0)
+        })
+        .fold(f32::MAX, f32::min);
+    smin(body, tentacles, 2.5)
+}
+
+/// Jogador (88×48): um planador em crescente — asa em arco com as pontas para baixo e uma cápsula
+/// alongada no meio, com a janela da cabine vazada.
+fn glider(p: Vec2) -> f32 {
+    let wing = circle(p, Vec2::new(44.0, 52.0), 40.0)
+        .max(-circle(p, Vec2::new(44.0, 66.0), 40.0))
+        .max(p.y - 46.0);
+    let pod = ellipse(p, Vec2::new(44.0, 25.0), Vec2::new(9.0, 21.0));
+    let cockpit = ellipse(p, Vec2::new(44.0, 20.0), Vec2::new(3.5, 6.0));
+    smin(wing, pod, 4.0).max(-cockpit)
+}
 
 fn setup(
     mut commands: Commands,
@@ -208,7 +245,7 @@ fn setup(
     mut sky: ResMut<Assets<Sky2d>>,
 ) {
     let noise = images.add(noise_image());
-    let invader = images.add(pixel_art(&INVADER));
+    let jelly_image = images.add(sdf_sprite(96, 72, jelly));
     commands.spawn((
         Camera2d,
         ExampleCaptureCamera,
@@ -241,7 +278,7 @@ fn setup(
         });
         commands.spawn((
             Sprite {
-                image: invader.clone(),
+                image: jelly_image.clone(),
                 color: ENEMY_TINT,
                 custom_size: Some(ENEMY_SIZE),
                 ..default()
@@ -253,9 +290,9 @@ fn setup(
     }
     commands.spawn((
         Sprite {
-            image: images.add(pixel_art(&SHIP)),
+            image: images.add(sdf_sprite(88, 48, glider)),
             color: Color::srgb(0.3, 0.95, 0.5),
-            custom_size: Some(Vec2::new(77.0, 42.0)),
+            custom_size: Some(Vec2::new(88.0, 48.0)),
             ..default()
         },
         Transform::from_xyz(0.0, -250.0, 2.0),
