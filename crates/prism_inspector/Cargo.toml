@@ -1,6 +1,6 @@
 [package]
 name = "prism_inspector"
-description = "UI do inspector (Feathers / bevy_ui): widgets próprios, painéis, overlay de erros."
+description = "Inspector UI (Feathers / bevy_ui): custom widgets, panels, in-game error overlay."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

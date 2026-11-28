@@ -1,6 +1,6 @@
 [package]
 name = "prism_material"
-description = "Surface materials: contrato surface@1, SurfaceMaterial, globals, params por instância, post, 2D."
+description = "Surface materials: surface@1 contract, SurfaceMaterial, globals, per-instance params, post-processing, 2D."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

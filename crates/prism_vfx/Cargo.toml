@@ -1,6 +1,6 @@
 [package]
 name = "prism_vfx"
-description = "Partículas GPU construídas só com a API pública do Prism (dogfooding): módulos de efeito em WESL, sub-emissores, colisão com a depth e desenho por InstancedMaterial."
+description = "GPU particles built only on Prism's public API (dogfooding): effect modules in WESL, sub-emitters, depth collision and drawing via InstancedMaterial."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

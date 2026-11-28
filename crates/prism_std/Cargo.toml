@@ -1,6 +1,6 @@
 [package]
 name = "prism_std"
-description = "Algoritmos GPU prontos: scan, sort, reduce, compact, histogram, operações de imagem."
+description = "Ready-made GPU algorithms: scan, sort, reduce, compact, histogram, image operations."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

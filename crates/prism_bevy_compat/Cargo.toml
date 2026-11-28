@@ -1,6 +1,6 @@
 [package]
 name = "prism_bevy_compat"
-description = "Única crate que toca APIs internas/instáveis do Bevy; reescrita a cada release do Bevy."
+description = "The only crate that touches Bevy's internal/unstable APIs; rewritten for every Bevy release."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

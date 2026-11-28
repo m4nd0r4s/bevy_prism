@@ -1,6 +1,6 @@
 [package]
 name = "prism_graph"
-description = "Grafo de dependências da GPU: ordenação por recurso materializada em sistemas de render do Bevy."
+description = "GPU dependency graph: per-resource ordering materialized as Bevy render systems."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

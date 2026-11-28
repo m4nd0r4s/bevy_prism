@@ -1,6 +1,6 @@
 [package]
 name = "prism_inspector_core"
-description = "Modelo de dados do inspector, sem UI: materiais, jobs, buffers, texturas, grafo, erros e InspectorCommand."
+description = "Inspector data model, without UI: materials, jobs, buffers, textures, graph, errors and InspectorCommand."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

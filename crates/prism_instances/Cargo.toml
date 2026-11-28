@@ -1,6 +1,6 @@
 [package]
 name = "prism_instances"
-description = "GpuInstances: desenha uma Mesh N vezes com dados por instância vindos de um GpuBuffer escrito por compute (contagem fixa ou indireta)."
+description = "GpuInstances: draws a Mesh N times with per-instance data from a GpuBuffer written by compute (fixed or indirect count)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -1,6 +1,6 @@
 [package]
 name = "prism_nodes"
-description = "Shader graph: .pgraph compilado para WESL."
+description = "Shader graph: .pgraph compiled to WESL."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

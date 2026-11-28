@@ -1,6 +1,6 @@
 [package]
 name = "prism_macros"
-description = "Macros procedurais do Prism: GpuType, gpu_type e Kernel."
+description = "Prism procedural macros: GpuType, gpu_type and Kernel."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -1,6 +1,6 @@
 [package]
 name = "prism_test"
-description = "Harness de testes headless: kernels, golden images e shuffle de schedule."
+description = "Headless test harness: kernels, golden images and schedule shuffling."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

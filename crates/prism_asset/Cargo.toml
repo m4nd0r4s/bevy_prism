@@ -1,6 +1,6 @@
 [package]
 name = "prism_asset"
-description = "Materiais e kernels como dados: .mat.ron, herança, material dinâmico, remapeamento de glTF, hot reload."
+description = "Materials and kernels as data: .mat.ron, inheritance, dynamic materials, glTF remapping, hot reload."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
