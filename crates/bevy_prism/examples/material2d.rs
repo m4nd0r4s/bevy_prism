@@ -1,0 +1,400 @@
+//! Materiais 2D (Fase 5, feature `2d`): `SurfaceMaterial2d` num fundo de água animado
+//! (textura de ruído, variante `FOAM`), ladrilhos com **um** material e a cor de cada um por
+//! `#[instance]`, um painel de vidro transparente que balança pelo hook `vertex2d()`, e sprites
+//! com `SpriteSurface` (dissolve por ruído) sobre o `SpriteMaterial<M>` do Bevy, com flip e tint.
+//!
+//!   cargo run -p bevy_prism --features 2d --example material2d
+//!   PRISM_EXIT_AFTER=200 cargo run -p bevy_prism --features 2d --example material2d   # PASS
+use bevy::asset::RenderAssetUsages;
+use bevy::camera::ScalingMode;
+use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
+use bevy::prelude::*;
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bevy::sprite_render::SpriteMaterial;
+use bevy::window::PrimaryWindow;
+use bevy_prism::example::{
+    ExampleCaptureCamera, ExampleCaptures, ExampleCheck, PrismExamplePlugin, mean_color,
+    world_to_capture,
+};
+use bevy_prism::prelude::*;
+
+/// Fundo: água por ruído, animada pelo `in.time` do contrato.
+#[derive(SurfaceMaterial2d, Asset, TypePath, Clone)]
+#[material2d(shader = "materials/water2d.wesl")]
+struct Water2d {
+    #[param]
+    shallow: LinearRgba,
+    #[param]
+    deep: LinearRgba,
+    #[param(range = 0.0..=4.0)]
+    speed: f32,
+    #[texture]
+    noise: Handle<Image>,
+    #[variant]
+    foam: bool,
+}
+
+/// Ladrilhos: um material para todos; a cor vem do componente `Tile2dInstance` de cada um.
+#[derive(SurfaceMaterial2d, Asset, TypePath, Clone)]
+#[material2d(shader = "materials/tile2d.wesl", blend = Masked(0.5))]
+struct Tile2d {
+    #[param]
+    border: f32,
+    #[instance]
+    color: Vec4,
+}
+
+/// Vidro: transparência e o hook `vertex2d()`.
+#[derive(SurfaceMaterial2d, Asset, TypePath, Clone)]
+#[material2d(shader = "materials/glass2d.wesl", blend = AlphaBlend, depth_bias = 1.0)]
+struct Glass2d {
+    #[param]
+    tint: LinearRgba,
+    #[param]
+    bob: f32,
+}
+
+/// Sprite que se dissolve (`assets/sprites/dissolve.wesl`).
+#[derive(SpriteSurface, Asset, TypePath, Clone)]
+#[sprite(shader = "sprites/dissolve.wesl")]
+struct Dissolve {
+    #[param(range = 0.0..=1.0)]
+    amount: f32,
+    #[param]
+    edge: LinearRgba,
+    #[param]
+    edge_width: f32,
+    #[texture]
+    noise: Handle<Image>,
+}
+
+/// Altura visível do mundo (unidades); a largura segue a janela.
+const VIEW_HEIGHT: f32 = 640.0;
+const TILE_COLORS: [Vec4; 5] = [
+    Vec4::new(0.9, 0.3, 0.2, 1.0),
+    Vec4::new(0.95, 0.75, 0.2, 1.0),
+    Vec4::new(0.3, 0.8, 0.35, 1.0),
+    Vec4::new(0.25, 0.55, 0.95, 1.0),
+    Vec4::new(0.7, 0.35, 0.9, 1.0),
+];
+const SPRITE_X: [f32; 3] = [-330.0, 0.0, 330.0];
+/// Frames do roteiro: captura "a", começo do dissolve do sprite 0, captura "b".
+const CAPTURE_A: u32 = 60;
+const DISSOLVE_AT: u32 = 70;
+const CAPTURE_B: u32 = 130;
+
+fn main() -> AppExit {
+    App::new()
+        .add_plugins((
+            DefaultPlugins.set(WindowPlugin {
+                primary_window: Some(Window {
+                    title: "Prism — material2d".into(),
+                    resolution: (1200, 640).into(),
+                    ..default()
+                }),
+                ..default()
+            }),
+            PrismPlugins,
+            PrismExamplePlugin,
+        ))
+        .add_surface_material_2d::<Water2d>()
+        .add_surface_material_2d::<Tile2d>()
+        .add_surface_material_2d::<Glass2d>()
+        .add_sprite_surface::<Dissolve>()
+        .add_systems(Startup, setup)
+        .add_systems(Update, (animate, verify))
+        .run()
+}
+
+fn scripted() -> bool {
+    std::env::var_os("PRISM_EXIT_AFTER").is_some()
+}
+
+/// Hash inteiro → [0, 1).
+fn hash(x: u32, y: u32) -> f32 {
+    let mut h = x.wrapping_mul(374_761_393) ^ y.wrapping_mul(668_265_263);
+    h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
+    (h ^ (h >> 16)) as f32 / u32::MAX as f32
+}
+
+/// Ruído de valor periódico (128×128, 3 oitavas), `R8`→`Rgba8Unorm` linear, repetível.
+fn noise_image() -> Image {
+    const N: u32 = 128;
+    let value = |x: f32, y: f32, period: u32| {
+        let (xi, yi) = (x.floor() as u32, y.floor() as u32);
+        let (fx, fy) = (x - x.floor(), y - y.floor());
+        let s = |t: f32| t * t * (3.0 - 2.0 * t);
+        let g = |a: u32, b: u32| hash(a % period, b % period);
+        let top = g(xi, yi) + (g(xi + 1, yi) - g(xi, yi)) * s(fx);
+        let bottom = g(xi, yi + 1) + (g(xi + 1, yi + 1) - g(xi, yi + 1)) * s(fx);
+        top + (bottom - top) * s(fy)
+    };
+    let mut texels = Vec::with_capacity((N * N * 4) as usize);
+    for y in 0..N {
+        for x in 0..N {
+            let mut v = 0.0;
+            let mut amp = 0.5;
+            for o in 0..3 {
+                let period = 8 << o;
+                let k = period as f32 / N as f32;
+                v += value(x as f32 * k, y as f32 * k, period) * amp;
+                amp *= 0.5;
+            }
+            let b = (v / 0.875 * 255.0).clamp(0.0, 255.0) as u8;
+            texels.extend_from_slice(&[b, b, b, 255]);
+        }
+    }
+    let mut img = Image::new(
+        Extent3d { width: N, height: N, depth_or_array_layers: 1 },
+        TextureDimension::D2,
+        texels,
+        TextureFormat::Rgba8Unorm,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    img.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        address_mode_v: ImageAddressMode::Repeat,
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        ..default()
+    });
+    img
+}
+
+/// Uma "gema" 64×64: disco com sombreado, contorno escuro e fundo transparente (sRGB).
+fn gem_image() -> Image {
+    const N: u32 = 64;
+    let mut texels = Vec::with_capacity((N * N * 4) as usize);
+    for y in 0..N {
+        for x in 0..N {
+            let p = Vec2::new(x as f32 + 0.5, y as f32 + 0.5) / N as f32 * 2.0 - Vec2::ONE;
+            let r = p.length();
+            let c = if r > 0.95 {
+                [0, 0, 0, 0]
+            } else if r > 0.85 {
+                [30, 25, 40, 255]
+            } else {
+                let light = (1.0 - (p - Vec2::new(-0.35, -0.35)).length() * 0.8).clamp(0.2, 1.0);
+                let v = (light * 255.0) as u8;
+                [v, v, v, 255]
+            };
+            texels.extend_from_slice(&c);
+        }
+    }
+    Image::new(
+        Extent3d { width: N, height: N, depth_or_array_layers: 1 },
+        TextureDimension::D2,
+        texels,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+}
+
+#[derive(Component)]
+struct DissolveSprite(usize);
+
+#[derive(Component)]
+struct Tile(usize);
+
+#[allow(clippy::too_many_arguments)]
+fn setup(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut images: ResMut<Assets<Image>>,
+    mut water: ResMut<Assets<Water2d>>,
+    mut tiles: ResMut<Assets<Tile2d>>,
+    mut glass: ResMut<Assets<Glass2d>>,
+    mut dissolves: ResMut<Assets<Dissolve>>,
+) {
+    let noise = images.add(noise_image());
+    let gem = images.add(gem_image());
+    commands.spawn((
+        Camera2d,
+        ExampleCaptureCamera,
+        Projection::Orthographic(OrthographicProjection {
+            scaling_mode: ScalingMode::FixedVertical { viewport_height: VIEW_HEIGHT },
+            ..OrthographicProjection::default_2d()
+        }),
+        Msaa::Off,
+    ));
+    // Fundo: um retângulo maior que a vista.
+    commands.spawn((
+        Mesh2d(meshes.add(Rectangle::new(2600.0, 700.0))),
+        MeshMaterial2d(water.add(Water2d {
+            shallow: LinearRgba::rgb(0.1, 0.45, 0.55),
+            deep: LinearRgba::rgb(0.02, 0.08, 0.2),
+            speed: 1.0,
+            noise: noise.clone(),
+            foam: true,
+        })),
+        Transform::from_xyz(0.0, 0.0, -10.0),
+    ));
+    // Ladrilhos: um asset de material, cinco cores.
+    let tile = tiles.add(Tile2d { border: 0.12, color: Vec4::ONE });
+    let quad = meshes.add(Rectangle::new(110.0, 110.0));
+    for (i, c) in TILE_COLORS.iter().enumerate() {
+        commands.spawn((
+            Mesh2d(quad.clone()),
+            MeshMaterial2d(tile.clone()),
+            Tile2dInstance { color: *c },
+            Transform::from_xyz((i as f32 - 2.0) * 140.0, -210.0, 0.0),
+            Tile(i),
+        ));
+    }
+    // Vidro por cima dos ladrilhos do meio.
+    commands.spawn((
+        Mesh2d(meshes.add(Rectangle::new(360.0, 150.0))),
+        MeshMaterial2d(glass.add(Glass2d {
+            tint: LinearRgba::new(0.75, 0.9, 1.0, 0.35),
+            bob: if scripted() { 0.0 } else { 14.0 },
+        })),
+        Transform::from_xyz(0.0, -190.0, 5.0),
+    ));
+    // Sprites: um material por sprite (o dissolve de cada um anima separado).
+    let tints =
+        [Color::srgb(1.0, 0.55, 0.35), Color::srgb(0.55, 1.0, 0.6), Color::srgb(0.55, 0.7, 1.0)];
+    for (i, (x, tint)) in SPRITE_X.iter().zip(tints).enumerate() {
+        let m = dissolves.add(Dissolve {
+            amount: 0.0,
+            edge: LinearRgba::rgb(4.0, 1.6, 0.4),
+            edge_width: 0.06,
+            noise: noise.clone(),
+        });
+        commands.spawn((
+            Sprite {
+                image: gem.clone(),
+                color: tint,
+                custom_size: Some(Vec2::splat(220.0)),
+                flip_x: i == 2,
+                ..default()
+            },
+            SpriteMaterial(m),
+            Transform::from_xyz(*x, 90.0, 1.0),
+            DissolveSprite(i),
+        ));
+    }
+}
+
+/// Fora do roteiro, os sprites se dissolvem e voltam em ondas defasadas. Sob o roteiro, só o
+/// sprite 0 dissolve (a partir de `DISSOLVE_AT`), até a metade.
+fn animate(
+    time: Res<Time>,
+    sprites: Query<(&DissolveSprite, &SpriteMaterial<Dissolve>)>,
+    mut dissolves: ResMut<Assets<Dissolve>>,
+    mut frame: Local<u32>,
+) {
+    *frame += 1;
+    for (s, m) in &sprites {
+        let amount = if scripted() {
+            if s.0 == 0 && *frame >= DISSOLVE_AT { 0.5 } else { 0.0 }
+        } else {
+            let t = time.elapsed_secs() * 0.6 + s.0 as f32 * 1.1;
+            (t.sin() * 0.5 + 0.5).powf(1.5) * 1.05
+        };
+        if let Some(mut d) = dissolves.get_mut(&m.0)
+            && d.amount != amount
+        {
+            d.amount = amount;
+        }
+    }
+}
+
+/// PASS: a água anima entre as capturas; os cinco ladrilhos (um asset de material) têm as cores
+/// do `#[instance]`; o sprite 0 se dissolve (muitos pixels mudam na caixa dele) e o sprite 2,
+/// parado, não muda no centro.
+#[allow(clippy::too_many_arguments)]
+fn verify(
+    mut commands: Commands,
+    mut caps: ResMut<ExampleCaptures>,
+    mut check: ResMut<ExampleCheck>,
+    camera: Single<(&Camera, &GlobalTransform), With<ExampleCaptureCamera>>,
+    window: Single<&Window, With<PrimaryWindow>>,
+    tiles: Query<(&Tile, &GlobalTransform)>,
+    tile_assets: Res<Assets<Tile2d>>,
+    mut frame: Local<u32>,
+) {
+    if !scripted() {
+        return;
+    }
+    *frame += 1;
+    match *frame {
+        CAPTURE_A => caps.request(&mut commands, "a"),
+        CAPTURE_B => caps.request(&mut commands, "b"),
+        _ => {}
+    }
+    let (Some(a), Some(b)) = (caps.get("a"), caps.get("b")) else {
+        check.set(false, "esperando as capturas");
+        return;
+    };
+    let cam = (camera.0, camera.1);
+    let px = |img: &Image, p: Vec3| world_to_capture(cam, &window, img, p);
+    let scale = a.height() as f32 / VIEW_HEIGHT;
+    let diff = |x: LinearRgba, y: LinearRgba| {
+        (x.red - y.red).abs().max((x.green - y.green).abs()).max((x.blue - y.blue).abs())
+    };
+
+    // 1. Água: uma região do fundo muda entre as capturas.
+    let Some(bg) = px(a, Vec3::new(-500.0, -60.0, 0.0)) else {
+        check.set(false, "câmera");
+        return;
+    };
+    let water_change = diff(mean_color(a, bg, 30.0 * scale), mean_color(b, bg, 30.0 * scale));
+
+    // 2. Ladrilhos: cada centro tem a cor do `#[instance]` (sRGB do material = a cor linear).
+    let mut tile_err = 0.0f32;
+    for (t, gt) in &tiles {
+        if t.0 == 1 || t.0 == 2 || t.0 == 3 {
+            continue; // atrás do vidro
+        }
+        let Some(p) = px(a, gt.translation()) else {
+            continue;
+        };
+        let got = mean_color(a, p, 20.0 * scale);
+        let want = TILE_COLORS[t.0];
+        tile_err = tile_err.max(diff(got, LinearRgba::rgb(want.x, want.y, want.z)));
+    }
+    let one_tile_asset = tile_assets.len() == 1;
+
+    // 3. Sprites: o 0 se dissolve (pixels mudam na caixa dele); o 2 não muda no centro.
+    let changed_in_box = |center: Vec3| -> f32 {
+        let Some(c) = px(a, center) else { return 0.0 };
+        let half = 90.0 * scale;
+        let (mut n, mut changed) = (0u32, 0u32);
+        let mut y = c.y - half;
+        while y < c.y + half {
+            let mut x = c.x - half;
+            while x < c.x + half {
+                if let (Ok(p), Ok(q)) =
+                    (a.get_color_at(x as u32, y as u32), b.get_color_at(x as u32, y as u32))
+                {
+                    n += 1;
+                    if diff(p.to_linear(), q.to_linear()) > 0.08 {
+                        changed += 1;
+                    }
+                }
+                x += 2.0;
+            }
+            y += 2.0;
+        }
+        changed as f32 / n.max(1) as f32
+    };
+    let dissolved = changed_in_box(Vec3::new(SPRITE_X[0], 90.0, 0.0));
+    let still = px(a, Vec3::new(SPRITE_X[2], 90.0, 0.0))
+        .map_or(1.0, |p| diff(mean_color(a, p, 25.0 * scale), mean_color(b, p, 25.0 * scale)));
+
+    let ok = water_change > 0.004
+        && tile_err < 0.03
+        && one_tile_asset
+        && dissolved > 0.2
+        && still < 0.002;
+    check.set(
+        ok,
+        format!(
+            "água muda {water_change:.4} entre as capturas; ladrilhos: erro {tile_err:.4} contra \
+             o #[instance] ({} asset de material); sprite 0: {:.0}% da caixa mudou com o \
+             dissolve; sprite 2 parado: {still:.4}",
+            tile_assets.len(),
+            dissolved * 100.0
+        ),
+    );
+}

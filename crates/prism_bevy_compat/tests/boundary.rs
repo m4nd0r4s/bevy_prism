@@ -51,10 +51,20 @@ const FORBIDDEN: &[&str] = &[
     "bevy::render::view::ViewDepthStencilTexture",
     "bevy::render::globals",
     "bevy::post_process::bloom::bloom",
+    // Fase 5 (docs/fase-5-design.md §1): material 2D e sprite (os componentes `Sprite`,
+    // `SpriteMaterial`, `Mesh2d`, `MeshMaterial2d` e `Camera2d` continuam livres).
+    "bevy::sprite_render::Material2d",
+    "bevy::sprite_render::Material2dKey",
+    "bevy::sprite_render::Material2dPipeline",
+    "bevy::sprite_render::Material2dPlugin",
+    "bevy::sprite_render::MaterialExtension2d",
+    "bevy::sprite_render::AlphaMode2d",
+    "bevy::sprite_render::SpriteMaterialPlugin",
+    "bevy::core_pipeline::core_2d::Opaque2d",
 ];
 
 /// Pacotes WESL do Bevy que só o WESL da `prism_bevy_compat` pode importar ou referenciar.
-const FORBIDDEN_WESL: &[&str] = &["bevy_pbr::", "bevy_core_pipeline::"];
+const FORBIDDEN_WESL: &[&str] = &["bevy_pbr::", "bevy_core_pipeline::", "bevy_sprite_render::"];
 
 /// Exceções explícitas: `(caminho relativo do arquivo, prefixo proibido)`.
 const ALLOWLIST: &[(&str, &str)] = &[];
@@ -193,8 +203,8 @@ fn detects_forbidden_wesl() {
     assert_eq!(got, [3, 4]);
 }
 
-/// WESL fora da compat (`src/`, `assets/`, `tests/` de cada crate) não importa `bevy_pbr` nem
-/// `bevy_core_pipeline` (`docs/fase-3-design.md` §1).
+/// WESL fora da compat (`src/`, `assets/`, `tests/` de cada crate) não importa `bevy_pbr`,
+/// `bevy_core_pipeline` nem `bevy_sprite_render` (`docs/fase-3-design.md` §1, Fase 5 §1).
 #[test]
 fn no_bevy_pbr_wesl_outside_compat() {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR"))

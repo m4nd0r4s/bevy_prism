@@ -43,6 +43,11 @@ debug = [
 # `docs/fase-5-design.md` §2, achado C12): liga a feature `area_light_luts` do Bevy (LUTs do LTC
 # embutidas no binário). Opt-in: sem ela, `RectLight` não ilumina (o Bevy avisa no log).
 area_lights = ["prism_material/area_lights"]
+# 2D (`docs/fase-5-design.md` §4): `SurfaceMaterial2d` (`Mesh2d`) e `SpriteSurface`
+# (`SpriteMaterial<M>`), com os módulos `bevy_prism::surface2d` e `bevy_prism::sprite`. Liga o
+# `bevy_sprite`/`bevy_sprite_render` do Bevy pela compat (recompila o `bevy_internal`). Sem ela,
+# nada de 2D do Prism é compilado.
+2d = ["prism_material/2d"]
 # Inspector (`docs/fase-4-design.md` §5): painéis em Feathers (F12), overlay de erros no jogo e
 # o overlay de profundidade/motion vectors/deferred do `bevy_dev_tools` no F5. Puxa `bevy/ui` e
 # `bevy/bevy_feathers`; implica `debug` e `assets`.
@@ -73,3 +78,8 @@ required-features = ["debug"]
 [[example]]
 name = "material_lab"
 required-features = ["inspector"]
+
+# Fase 5: materiais 2D e sprites.
+[[example]]
+name = "material2d"
+required-features = ["2d"]
