@@ -14,6 +14,7 @@
 //! - [`hot`]: hot reload (toque dos materiais quando uma imagem muda, o próprio save ignorado);
 //!   o portão de shaders é do `prism_shader` ([`prism_shader::ShaderGate`]).
 //! - [`pipelines_file`]: pre-warm de pipelines e `prism_pipelines.ron`.
+//! - [`gltf`]: remapeamento de materiais de glTF para materiais Prism.
 //!
 //! ```no_run
 //! use bevy::prelude::*;
@@ -46,6 +47,7 @@ pub mod chain;
 pub mod doc;
 pub mod dynamic;
 pub mod error;
+pub mod gltf;
 pub mod hot;
 pub mod loader;
 pub mod pipelines_file;
@@ -73,6 +75,7 @@ pub mod prelude {
     pub use crate::dynamic::{
         DynamicMaterial3d, DynamicSurfaceDef, DynamicSurfaceMaterial, DynamicSurfaceMaterialPlugin,
     };
+    pub use crate::gltf::{GltfRemap, GltfRemapAppExt, GltfRemapped, GltfTex, MaterialRef};
     pub use crate::pipelines_file::{PipelineRecord, PrewarmCommandsExt};
     pub use crate::registry::SurfaceMaterialAssetExt;
     pub use crate::value::{MatFields, MatValue};

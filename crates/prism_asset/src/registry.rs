@@ -46,6 +46,10 @@ pub struct RegistryEntry {
     pub restore_asset: fn(&mut World, UntypedAssetId, Box<dyn Any + Send + Sync>),
     /// Toca os assets que usam a imagem (B10); devolve quantos.
     pub touch_image_users: fn(&mut World, AssetId<Image>) -> usize,
+    /// Tira `MeshMaterial3d<M>` da entidade.
+    pub remove_mesh_material: fn(&mut EntityWorldMut),
+    /// Acrescenta como asset novo uma cópia feita por `clone_asset`.
+    pub add_asset: fn(&mut World, Box<dyn Any + Send + Sync>) -> Option<UntypedHandle>,
 }
 
 /// Registro dos surface materials que têm `.mat.ron` (preenchido por
@@ -147,6 +151,11 @@ fn restore_asset<M: Asset>(world: &mut World, id: UntypedAssetId, v: Box<dyn Any
     }
 }
 
+fn add_asset<M: Asset>(world: &mut World, v: Box<dyn Any + Send + Sync>) -> Option<UntypedHandle> {
+    let v = v.downcast::<M>().ok()?;
+    Some(world.resource_mut::<Assets<M>>().add(*v).untyped())
+}
+
 fn touch_image_users<M: Asset + MatFields>(world: &mut World, image: AssetId<Image>) -> usize {
     let Some(mut assets) = world.get_resource_mut::<Assets<M>>() else {
         return 0;
@@ -221,6 +230,10 @@ impl SurfaceMaterialAssetExt for App {
             clone_asset: clone_asset::<M>,
             restore_asset: restore_asset::<M>,
             touch_image_users: touch_image_users::<M>,
+            remove_mesh_material: |e| {
+                e.remove::<MeshMaterial3d<M>>();
+            },
+            add_asset: add_asset::<M>,
         };
         self.world_mut()
             .resource_mut::<SurfaceMaterialRegistry>()

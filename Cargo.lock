@@ -4596,6 +4596,7 @@ dependencies = [
  "prism_test",
  "ron",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
