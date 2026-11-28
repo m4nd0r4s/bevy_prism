@@ -1,16 +1,16 @@
-//! Recursos de GPU do Prism: [`GpuType`], [`GpuBuffer<T>`] (sobre o `ShaderBuffer` do Bevy),
-//! [`GpuTexture`], o `SystemParam` [`GpuAssets`] e o readback tipado ([`GpuRead<T>`],
-//! [`CpuMirror<T>`]). Ver `docs/phase-1-design.md` §4.
+//! Prism's GPU resources: [`GpuType`], [`GpuBuffer<T>`] (over Bevy's `ShaderBuffer`),
+//! [`GpuTexture`], the [`GpuAssets`] `SystemParam` and typed readback ([`GpuRead<T>`],
+//! [`CpuMirror<T>`]). See `docs/phase-1-design.md` §4.
 //!
 //! # `GpuType`
 //!
-//! Um `GpuType` é um struct cujo layout Rust (`#[repr(C)]`) é **idêntico** ao layout WGSL, de
-//! modo que um `Vec<T>` vai para a GPU com uma cópia de bytes (`bytemuck`). Há duas formas:
+//! A `GpuType` is a struct whose Rust layout (`#[repr(C)]`) is **identical** to the WGSL layout,
+//! so a `Vec<T>` goes to the GPU with a byte copy (`bytemuck`). There are two forms:
 //!
-//! - `#[derive(GpuType)]` + `#[repr(C)]`: só valida. Se o layout não bater, o erro de compilação
-//!   aponta o campo, os offsets e sugere correções.
-//! - `#[gpu_type(module = "game::boids", auto_pad)]`: reescreve o struct, insere os campos de
-//!   padding (`_padN`) e gera um `const fn new(..)`.
+//! - `#[derive(GpuType)]` + `#[repr(C)]`: only validates. If the layout doesn't match, the
+//!   compile error points at the field, the offsets and suggests fixes.
+//! - `#[gpu_type(module = "game::boids", auto_pad)]`: rewrites the struct, inserts the padding
+//!   fields (`_padN`) and generates a `const fn new(..)`.
 //!
 //! ```
 //! use bevy::math::Vec3;
@@ -31,7 +31,7 @@
 //! # let _ = b;
 //! ```
 //!
-//! Layout errado sem `auto_pad` é erro de compilação:
+//! A wrong layout without `auto_pad` is a compile error:
 //!
 //! ```compile_fail
 //! use bevy::math::Vec3;
@@ -42,7 +42,7 @@
 //! struct Boid { position: Vec3, velocity: Vec3, flags: u32 } // velocity: offset 12 ≠ 16
 //! ```
 //!
-//! `glam::Mat3` (36 B) não tem equivalente em WGSL (`mat3x3<f32>` tem 48 B):
+//! `glam::Mat3` (36 B) has no WGSL equivalent (`mat3x3<f32>` is 48 B):
 //!
 //! ```compile_fail
 //! use bevy::math::Mat3;
@@ -51,7 +51,7 @@
 //! struct Xform { basis: Mat3 }
 //! ```
 //!
-//! `[Vec3; N]` tem stride 12 em Rust e 16 em WGSL:
+//! `[Vec3; N]` has stride 12 in Rust and 16 in WGSL:
 //!
 //! ```compile_fail
 //! use bevy::math::Vec3;
@@ -60,7 +60,7 @@
 //! struct Pts { p: [Vec3; 4] }
 //! ```
 //!
-//! Em `uniform`, arrays precisam de stride múltiplo de 16:
+//! In a `uniform`, arrays need a stride that is a multiple of 16:
 //!
 //! ```compile_fail
 //! #[prism_gpu::gpu_type(auto_pad, uniform)]
@@ -68,7 +68,7 @@
 //! struct Cfg { a: f32, weights: [f32; 4] }
 //! ```
 //!
-//! Tipos sem layout WGSL (`f64`, `bool`, ...) também são rejeitados:
+//! Types without a WGSL layout (`f64`, `bool`, ...) are rejected too:
 //!
 //! ```compile_fail
 //! #[derive(prism_gpu::GpuType, Clone, Copy)]
@@ -76,17 +76,17 @@
 //! struct S { x: f64 }
 //! ```
 //!
-//! Nomes de campo que são palavras reservadas do WGSL/WESL (`active`, `patch`, `filter`,
-//! `loop`, ...) são erro de compilação, com a sugestão de renomear (por exemplo, `active_` ou
-//! `is_active`); sem isso o shader só quebraria em runtime. O mesmo vale para os campos de
-//! `#[derive(Kernel)]`, `#[derive(MaterialGlobals)]` e `#[derive(SurfaceMaterial)]`:
+//! Field names that are WGSL/WESL reserved words (`active`, `patch`, `filter`, `loop`, ...)
+//! are a compile error, with a suggestion to rename (e.g. `active_` or `is_active`); without
+//! this the shader would only break at runtime. The same applies to the fields of
+//! `#[derive(Kernel)]`, `#[derive(MaterialGlobals)]` and `#[derive(SurfaceMaterial)]`:
 //!
 //! ```compile_fail
 //! #[prism_gpu::gpu_type(auto_pad)]
 //! #[derive(Clone, Copy)]
 //! struct Cell { active: u32, density: f32 }
-//! // error: o campo `active` vai para o shader, mas é uma palavra reservada do WGSL/WESL;
-//! //        renomeie (por exemplo, `active_` ou `is_active`)
+//! // error: the field `active` goes to the shader, but it is a WGSL/WESL reserved word;
+//! //        rename it (e.g. `active_` or `is_active`)
 //! ```
 //!
 //! ```
@@ -97,8 +97,8 @@
 //!
 //! # Uniforms (`AsBindGroup`)
 //!
-//! O derive gera também `encase::ShaderType`/`ShaderSize`/`WriteInto`/`ReadFrom`/`CreateFrom`
-//! por cópia de bytes, então um `GpuType` pode ser usado em `#[uniform]` de um `AsBindGroup`.
+//! The derive also generates `encase::ShaderType`/`ShaderSize`/`WriteInto`/`ReadFrom`/`CreateFrom`
+//! via byte copy, so a `GpuType` can be used in an `AsBindGroup`'s `#[uniform]`.
 
 #![warn(missing_docs)]
 
@@ -128,12 +128,12 @@ pub use recovery::{
 pub use register::{GpuTypeAppExt, GpuTypeModules};
 pub use types::{GpuEnum, GpuLayout, GpuType};
 
-/// Formato de textura (do wgpu), para [`GpuAssets::storage_texture_2d`]/`_3d`.
+/// Texture format (from wgpu), for [`GpuAssets::storage_texture_2d`]/`_3d`.
 pub use prism_bevy_compat::render::TextureFormat;
 
 use bevy::prelude::*;
 
-/// Tudo o que é preciso para usar o `prism_gpu`.
+/// Everything needed to use `prism_gpu`.
 pub mod prelude {
     pub use crate::{
         ComputeFallback, CpuMirror, GpuAssets, GpuBuffer, GpuBufferDesc, GpuCapabilities, GpuEnum,
@@ -150,12 +150,12 @@ pub mod __private {
     pub use prism_shader as shader;
 }
 
-/// Plugin dos recursos de GPU do Prism.
+/// Plugin for Prism's GPU resources.
 ///
-/// - [`GpuTypeModules`] (módulos WESL dos `GpuType`);
-/// - readback ([`ReadbackBackend`], [`ReadbackLatency`]; caminho próprio tolerante a recovery);
-/// - [`recovery`]: wrapper do `RenderErrorHandler`, [`GpuStateLost`], `poll` por frame;
-/// - [`capabilities`]: [`GpuCapabilities`] e a política [`ComputeFallback`].
+/// - [`GpuTypeModules`] (WESL modules of the `GpuType`s);
+/// - readback ([`ReadbackBackend`], [`ReadbackLatency`]; Prism's own recovery-tolerant path);
+/// - [`recovery`]: `RenderErrorHandler` wrapper, [`GpuStateLost`], per-frame `poll`;
+/// - [`capabilities`]: [`GpuCapabilities`] and the [`ComputeFallback`] policy.
 pub struct PrismGpuPlugin;
 
 impl Plugin for PrismGpuPlugin {
@@ -168,13 +168,13 @@ impl Plugin for PrismGpuPlugin {
     }
 
     fn finish(&self, app: &mut App) {
-        // Estimativa inicial; o caminho do Prism substitui-a pela idade medida.
+        // Initial estimate; Prism's path replaces it with the measured age.
         let bevy_backend = app
             .world()
             .get_resource::<ReadbackBackend>()
             .is_some_and(|b| *b == ReadbackBackend::Bevy);
-        // Medido (tests/readback_latency.rs do prism_test): o caminho do Bevy entrega com 3
-        // frames de idade com e sem pipelined rendering; o do Prism, 2 (3 se a GPU atrasa).
+        // Measured (prism_test's tests/readback_latency.rs): Bevy's path delivers 3 frames old
+        // with and without pipelined rendering; Prism's, 2 (3 if the GPU lags).
         let estimate = if bevy_backend { 3 } else { 2 };
         app.insert_resource(ReadbackLatency(estimate));
         recovery::finish(app);

@@ -1,4 +1,4 @@
-//! Traits `GpuLayout` e `GpuType` e os impls para os tipos básicos (escalares, glam, cores).
+//! The `GpuLayout` and `GpuType` traits and the impls for the basic types (scalars, glam, colors).
 
 use std::borrow::Cow;
 
@@ -9,27 +9,27 @@ use bevy::math::{
 
 use crate::layout::{GpuKind, StructDef, round_up};
 
-/// Layout WGSL de um tipo host-shareable.
+/// WGSL layout of a host-shareable type.
 ///
-/// Implementado para `f32`/`u32`/`i32`, `Vec2`/`Vec3`/`Vec4`, `Vec3A`, `UVec*`/`IVec*`, `Mat2`,
-/// `Mat3A`, `Mat4`, `LinearRgba` (como `vec4<f32>`), `[T; N]` e para structs com
+/// Implemented for `f32`/`u32`/`i32`, `Vec2`/`Vec3`/`Vec4`, `Vec3A`, `UVec*`/`IVec*`, `Mat2`,
+/// `Mat3A`, `Mat4`, `LinearRgba` (as `vec4<f32>`), `[T; N]` and for structs with
 /// `#[derive(GpuType)]`/`#[gpu_type]`.
 ///
-/// Os consts escondidos (`WGSL_SIZE`, `KIND`, ...) alimentam o cálculo de layout em `const` do
-/// derive; não é preciso implementá-los à mão fora deste crate.
+/// The hidden consts (`WGSL_SIZE`, `KIND`, ...) feed the derive's `const` layout computation;
+/// there is no need to implement them by hand outside this crate.
 #[diagnostic::on_unimplemented(
-    message = "`{Self}` não implementa GpuLayout (não tem layout WGSL conhecido)",
-    note = "suportados: f32/u32/i32, Vec2/Vec3/Vec4, Vec3A, UVec*/IVec*, Mat2, Mat3A, Mat4, LinearRgba, [T; N] e structs com #[derive(GpuType)]",
-    note = "glam::Mat3 tem 36 bytes (3×Vec3 compactos) mas mat3x3<f32> em WGSL tem 48 (colunas com stride 16): use Mat3A"
+    message = "`{Self}` does not implement GpuLayout (it has no known WGSL layout)",
+    note = "supported: f32/u32/i32, Vec2/Vec3/Vec4, Vec3A, UVec*/IVec*, Mat2, Mat3A, Mat4, LinearRgba, [T; N] and structs with #[derive(GpuType)]",
+    note = "glam::Mat3 is 36 bytes (3×packed Vec3) but mat3x3<f32> in WGSL is 48 (columns with stride 16): use Mat3A"
 )]
 pub trait GpuLayout: bytemuck::Pod + 'static {
-    /// Bytes ocupados (`== size_of::<Self>()`, verificado em `const`).
+    /// Bytes occupied (`== size_of::<Self>()`, checked in `const`).
     const SIZE: u64;
-    /// `AlignOf` WGSL no address space `storage`.
+    /// WGSL `AlignOf` in the `storage` address space.
     const ALIGN: u64;
-    /// `AlignOf` WGSL quando o tipo é membro de um struct em `uniform` (16 para structs/arrays).
+    /// WGSL `AlignOf` when the type is a member of a struct in `uniform` (16 for structs/arrays).
     const UNIFORM_ALIGN: u64;
-    /// Nome do tipo em WGSL (`"vec3<f32>"`, `"array<Boid, 4>"`, `"Boid"`).
+    /// The type's name in WGSL (`"vec3<f32>"`, `"array<Boid, 4>"`, `"Boid"`).
     fn wgsl_type() -> Cow<'static, str>;
 
     #[doc(hidden)]
@@ -40,25 +40,25 @@ pub trait GpuLayout: bytemuck::Pod + 'static {
     const UNIFORM_OK: bool;
     #[doc(hidden)]
     const ARRAY_STRIDE: u64 = 0;
-    /// Junta as declarações `struct` de que o tipo depende (dependências primeiro, sem duplicar).
+    /// Collects the `struct` declarations the type depends on (dependencies first, no duplicates).
     #[doc(hidden)]
     fn collect_structs(_out: &mut Vec<StructDef>) {}
 }
 
-/// Tipo que pode ir para um buffer de GPU tal como está na memória (layout Rust == layout WGSL).
+/// A type that can go into a GPU buffer exactly as it is in memory (Rust layout == WGSL layout).
 ///
-/// Implementado por `#[derive(GpuType)]`/`#[gpu_type(..)]` e, sem módulo, pelos tipos básicos
-/// (`u32`, `Vec4`, ...) e arrays deles.
+/// Implemented by `#[derive(GpuType)]`/`#[gpu_type(..)]` and, without a module, by the basic
+/// types (`u32`, `Vec4`, ...) and arrays of them.
 ///
 /// # Safety
 ///
-/// O layout `#[repr(C)]` do tipo tem de ser idêntico ao layout WGSL descrito por [`GpuLayout`]
-/// (offsets, tamanho e ausência de padding implícito). O derive verifica isso em `const`.
+/// The type's `#[repr(C)]` layout must be identical to the WGSL layout described by
+/// [`GpuLayout`] (offsets, size and no implicit padding). The derive checks this in `const`.
 pub unsafe trait GpuType: GpuLayout + bytemuck::Pod + Send + Sync {
-    /// Módulo WESL onde o tipo é publicado (ex.: `Some("game::boids")`), se houver.
+    /// WESL module where the type is published (e.g. `Some("game::boids")`), if any.
     const MODULE: Option<&'static str>;
 
-    /// Declarações WGSL dos structs (dependências primeiro, sem duplicados).
+    /// WGSL declarations of the structs (dependencies first, no duplicates).
     fn wgsl_definitions() -> String {
         let mut out = Vec::new();
         Self::collect_structs(&mut out);
@@ -82,7 +82,7 @@ macro_rules! prim {
                 Cow::Borrowed($name)
             }
         }
-        // SAFETY: tamanho e alinhamento conferidos em `const` logo abaixo.
+        // SAFETY: size and alignment checked in `const` right below.
         unsafe impl GpuType for $t {
             const MODULE: Option<&'static str> = None;
         }
@@ -91,11 +91,11 @@ macro_rules! prim {
                 core::mem::size_of::<$t>() as u64 == $size,
                 concat!("size_of::<", stringify!($t), "> != SIZE")
             );
-            // `Mat2` é a exceção: em glam com SIMD tem align 16 (WGSL: 8). Isso não afeta a
-            // soundness: um offset diferente num struct é apanhado por `check_layout`.
+            // `Mat2` is the exception: in glam with SIMD it has align 16 (WGSL: 8). This doesn't
+            // affect soundness: a different offset in a struct is caught by `check_layout`.
             assert!(
                 core::mem::align_of::<$t>() as u64 <= $align || $size == 16 && $align == 8,
-                concat!("align_of::<", stringify!($t), "> > ALIGN WGSL")
+                concat!("align_of::<", stringify!($t), "> > WGSL ALIGN")
             );
         };
     };
@@ -127,11 +127,11 @@ where
         let stride = round_up(T::ALIGN, T::SIZE);
         assert!(
             core::mem::size_of::<T>() as u64 == stride,
-            "GpuType: [T; N] com stride Rust (size_of::<T>()) diferente do stride WGSL \
-             roundUp(AlignOf(T), SizeOf(T)). Ex.: [Vec3; N] tem stride 12 em Rust e 16 em WGSL. \
-             Use [Vec3A; N] ou [Vec4; N]."
+            "GpuType: [T; N] with a Rust stride (size_of::<T>()) different from the WGSL stride \
+             roundUp(AlignOf(T), SizeOf(T)). E.g.: [Vec3; N] has stride 12 in Rust and 16 in WGSL. \
+             Use [Vec3A; N] or [Vec4; N]."
         );
-        assert!(N > 0, "GpuType: arrays de tamanho 0 não existem em WGSL");
+        assert!(N > 0, "GpuType: zero-sized arrays don't exist in WGSL");
         N as u64 * stride
     };
     const ALIGN: u64 = T::ALIGN;
@@ -147,7 +147,7 @@ where
     }
 }
 
-// SAFETY: o layout de `[T; N]` é verificado no const `SIZE` (stride Rust == stride WGSL).
+// SAFETY: the layout of `[T; N]` is checked in the `SIZE` const (Rust stride == WGSL stride).
 unsafe impl<T: GpuType, const N: usize> GpuType for [T; N]
 where
     [T; N]: bytemuck::Pod,
@@ -155,8 +155,8 @@ where
     const MODULE: Option<&'static str> = T::MODULE;
 }
 
-/// Enum sem campos `#[repr(u32)]` com `#[derive(GpuType)]`: vira constantes `u32` no WESL
-/// (proposta §5.1).
+/// Fieldless `#[repr(u32)]` enum with `#[derive(GpuType)]`: becomes `u32` constants in WESL
+/// (proposal §5.1).
 ///
 /// ```
 /// use prism_gpu::{GpuEnum, GpuType};
@@ -173,24 +173,24 @@ where
 /// );
 /// ```
 ///
-/// Um enum não é `Pod` (nem todo `u32` é um discriminante válido), então não pode ser campo de
-/// um `GpuType`: guarde `u32` no struct e use [`GpuEnum::to_gpu`]/`u32::from`. Publique as
-/// constantes com `app.register_gpu_enum::<E>()`. O enum também pode ser um `#[variant]` de um
-/// kernel (via `prism_shader::ShaderDefSource`).
+/// An enum is not `Pod` (not every `u32` is a valid discriminant), so it can't be a field of a
+/// `GpuType`: store a `u32` in the struct and use [`GpuEnum::to_gpu`]/`u32::from`. Publish the
+/// constants with `app.register_gpu_enum::<E>()`. The enum can also be a kernel's `#[variant]`
+/// (via `prism_shader::ShaderDefSource`).
 pub trait GpuEnum: Copy + Send + Sync + 'static {
-    /// Módulo WESL onde as constantes são publicadas.
+    /// WESL module where the constants are published.
     const MODULE: Option<&'static str>;
-    /// Nome do enum.
+    /// The enum's name.
     const NAME: &'static str;
-    /// `(variante, valor)` na ordem de declaração.
+    /// `(variant, value)` in declaration order.
     const VARIANTS: &'static [(&'static str, u32)];
-    /// Valor `u32` da variante.
+    /// The variant's `u32` value.
     fn to_gpu(self) -> u32;
-    /// Nome da variante.
+    /// The variant's name.
     fn variant_name(self) -> &'static str;
-    /// A variante com o valor `v` (inverso de [`Self::to_gpu`]), se existir.
+    /// The variant with value `v` (inverse of [`Self::to_gpu`]), if it exists.
     fn from_gpu(v: u32) -> Option<Self>;
-    /// Declarações `const <Enum>_<Variante>: u32 = Nu;`.
+    /// `const <Enum>_<Variant>: u32 = Nu;` declarations.
     fn wgsl_definitions() -> String {
         Self::VARIANTS
             .iter()

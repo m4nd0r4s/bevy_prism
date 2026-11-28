@@ -1,5 +1,5 @@
-//! Testes (sem GPU) de `GpuType`: layout, WESL gerado, encase (bead GTENC) e registro de
-//! módulos.
+//! `GpuType` tests (no GPU): layout, generated WESL, encase (bead GTENC) and module
+//! registration.
 
 use bevy::color::LinearRgba;
 use bevy::math::*;
@@ -69,7 +69,7 @@ pub struct UniCfg {
     pub arr: [Vec4; 2],
 }
 
-/// Sem módulo, só validação.
+/// No module, validation only.
 #[derive(GpuType, Clone, Copy, Debug, PartialEq)]
 #[repr(C)]
 pub struct Plain {
@@ -116,9 +116,9 @@ fn generated_wesl() {
         "{boid}"
     );
     let flock = Flock::wgsl_definitions();
-    let bi = flock.find("struct Boid").expect("Boid incluído");
+    let bi = flock.find("struct Boid").expect("Boid included");
     let fi = flock.find("struct Flock").expect("Flock");
-    assert!(bi < fi, "dependências primeiro:\n{flock}");
+    assert!(bi < fi, "dependencies first:\n{flock}");
     assert_eq!(flock.matches("struct Boid").count(), 1);
     let mixed = Mixed::wgsl_definitions();
     assert!(
@@ -133,7 +133,7 @@ fn generated_wesl() {
     assert!(<u32 as GpuType>::wgsl_definitions().is_empty());
 }
 
-// ---- Bead GTENC: encase por cópia de bytes ----
+// ---- Bead GTENC: encase via byte copy ----
 
 #[derive(ShaderType)]
 struct BoidEncase {
@@ -157,7 +157,7 @@ struct UniCfgEncase {
     arr: [Vec4; 2],
 }
 
-/// Um struct encase que contém um `GpuType` como campo.
+/// An encase struct that contains a `GpuType` as a field.
 #[derive(ShaderType)]
 struct Outer {
     a: f32,
@@ -199,7 +199,7 @@ fn encase_bytes_identical() {
     assert_eq!(a, b);
     assert_eq!(b, bytemuck::bytes_of(&uc));
 
-    // Leitura de volta (ReadFrom/CreateFrom).
+    // Reading back (ReadFrom/CreateFrom).
     let back: UniCfg = encase::UniformBuffer::new(b.as_slice()).create().unwrap();
     assert_eq!(bytemuck::bytes_of(&back), bytemuck::bytes_of(&uc));
     let mut into = UniCfg::new(0.0, Small::new(0.0), 0.0, [Vec4::ZERO; 2]);
@@ -208,7 +208,7 @@ fn encase_bytes_identical() {
         .unwrap();
     assert_eq!(bytemuck::bytes_of(&into), bytemuck::bytes_of(&uc));
 
-    // Aninhado num struct encase: o Boid fica no offset 16 (AlignOf 16).
+    // Nested in an encase struct: the Boid sits at offset 16 (AlignOf 16).
     let mut o = encase::StorageBuffer::new(Vec::<u8>::new());
     o.write(&Outer { a: 9.0, boid: bd }).unwrap();
     let o = o.into_inner();
@@ -218,7 +218,7 @@ fn encase_bytes_identical() {
 
 #[test]
 fn storage_struct_that_is_uniform_compatible() {
-    // Boid não foi marcado `uniform`, mas o layout é igual nos dois address spaces.
+    // Boid wasn't marked `uniform`, but the layout is the same in both address spaces.
     <Boid as ShaderType>::assert_uniform_compat();
     let mut u = encase::UniformBuffer::new(Vec::<u8>::new());
     u.write(&Boid::new(Vec3::ONE, Vec3::ONE, 1)).unwrap();
@@ -235,7 +235,7 @@ fn storage_struct_not_uniform_compatible_panics() {
     <Weights as ShaderType>::assert_uniform_compat();
 }
 
-/// Um `GpuType` em `#[uniform]` de `AsBindGroup` (só precisa compilar).
+/// A `GpuType` in an `AsBindGroup`'s `#[uniform]` (only needs to compile).
 #[derive(AsBindGroup, Clone)]
 #[allow(dead_code)]
 struct MyMaterialData {
@@ -245,7 +245,7 @@ struct MyMaterialData {
     boid: Boid,
 }
 
-// ---- Registro de módulos ----
+// ---- Module registration ----
 
 fn app() -> App {
     let mut app = App::new();
@@ -279,6 +279,6 @@ fn register_gpu_type_publishes_modules() {
             .as_deref(),
         Some(g)
     );
-    // Plain não tem módulo: nada é publicado.
+    // Plain has no module: nothing is published.
     app.register_gpu_type::<Plain>();
 }

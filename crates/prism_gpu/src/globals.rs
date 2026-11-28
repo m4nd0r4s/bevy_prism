@@ -1,6 +1,6 @@
-//! `MaterialGlobals` (`docs/phase-3-design.md` §5.1): um `Resource` do usuário publicado na GPU
-//! como **um** storage buffer partilhado, lido por materiais (`#[material(globals(G))]`) e
-//! kernels (`#[kernel(globals(G))]`) a partir do módulo WESL `bevy_prism::globals::<nome>`.
+//! `MaterialGlobals` (`docs/phase-3-design.md` §5.1): a user `Resource` published to the GPU as
+//! **one** shared storage buffer, read by materials (`#[material(globals(G))]`) and kernels
+//! (`#[kernel(globals(G))]`) from the WESL module `bevy_prism::globals::<name>`.
 //!
 //! ```no_run
 //! use bevy::prelude::*;
@@ -14,22 +14,23 @@
 //! }
 //! ```
 //!
-//! O derive declara o struct GPU num módulo filho (`use super::*`): os tipos dos campos têm de
-//! ser nomeáveis no módulo do tipo (o tipo não pode ser declarado dentro de uma função).
+//! The derive declares the GPU struct in a child module (`use super::*`): the field types must
+//! be nameable in the type's module (the type can't be declared inside a function).
 //!
 //! ```wesl
 //! import bevy_prism::globals::weather::weather;
 //! // weather.wind_dir, weather.wind_strength
 //! ```
 //!
-//! O módulo declara
+//! The module declares
 //! `@group(constants::PRISM_GLOBALS_GROUP) @binding(constants::PRISM_GLOBAL_WEATHER) var<storage, read> weather: Weather;`
-//! e quem liga o buffer (o `specialize` do material, o pipeline do kernel) põe os dois shader
-//! defs `UInt`. O buffer é um `ShaderBuffer` num handle estável derivado do nome
-//! ([`globals_handle`]), então materiais e kernels o ligam sem acesso ao `World`.
+//! and whoever binds the buffer (the material's `specialize`, the kernel's pipeline) sets the
+//! two `UInt` shader defs. The buffer is a `ShaderBuffer` at a stable handle derived from the
+//! name ([`globals_handle`]), so materials and kernels bind it without access to the `World`.
 //!
-//! O upload é feito no `PostUpdate` quando o recurso muda (`is_changed`, com comparação de bytes
-//! para não reenviar à toa). `#[globals(immutable)]` envia uma vez e não observa mudanças.
+//! The upload happens in `PostUpdate` when the resource changes (`is_changed`, with a byte
+//! comparison to avoid pointless re-uploads). `#[globals(immutable)]` uploads once and doesn't
+//! watch for changes.
 
 use std::any::type_name;
 use std::marker::PhantomData;
@@ -44,41 +45,42 @@ use crate::{GpuBuffer, GpuLayout, GpuType};
 
 pub use prism_macros::MaterialGlobals;
 
-/// Shader def com o `@group` dos globals (`constants::PRISM_GLOBALS_GROUP`).
+/// Shader def with the globals' `@group` (`constants::PRISM_GLOBALS_GROUP`).
 pub const GLOBALS_GROUP_DEF: &str = "PRISM_GLOBALS_GROUP";
 
-/// Um recurso global publicado na GPU. Implementado por `#[derive(MaterialGlobals)]`, que gera o
-/// struct GPU (`Gpu`, com o mesmo nome no WGSL e `auto_pad`) e [`MaterialGlobals::to_gpu`].
+/// A global resource published to the GPU. Implemented by `#[derive(MaterialGlobals)]`, which
+/// generates the GPU struct (`Gpu`, with the same name in WGSL and `auto_pad`) and
+/// [`MaterialGlobals::to_gpu`].
 ///
-/// | Atributo | Efeito |
+/// | Attribute | Effect |
 /// |---|---|
-/// | `#[globals(name = "weather")]` | nome do módulo/variável (padrão: `snake_case` do tipo) |
-/// | `#[globals(immutable)]` | envia uma vez (não observa mudanças do recurso) |
+/// | `#[globals(name = "weather")]` | module/variable name (default: the type's `snake_case`) |
+/// | `#[globals(immutable)]` | uploads once (doesn't watch the resource for changes) |
 ///
-/// Todos os campos vão para a GPU e têm de ser `GpuLayout` (`f32`, `Vec2..4`, `u32`, ...).
+/// Every field goes to the GPU and must be `GpuLayout` (`f32`, `Vec2..4`, `u32`, ...).
 pub trait MaterialGlobals: Resource + Clone + Default {
-    /// Nome (`"weather"`): módulo `bevy_prism::globals::weather`, variável `weather`, def
+    /// Name (`"weather"`): module `bevy_prism::globals::weather`, variable `weather`, def
     /// `PRISM_GLOBAL_WEATHER`.
     const NAME: &'static str;
-    /// Envio único (sem observar mudanças).
+    /// Upload once (without watching for changes).
     const IMMUTABLE: bool = false;
-    /// Struct com o layout WGSL.
+    /// Struct with the WGSL layout.
     type Gpu: GpuType;
-    /// O valor na GPU.
+    /// The value on the GPU.
     fn to_gpu(&self) -> Self::Gpu;
 }
 
-/// `bevy_prism::globals::<nome>`.
+/// `bevy_prism::globals::<name>`.
 pub fn globals_module<G: MaterialGlobals>() -> String {
     format!("bevy_prism::globals::{}", G::NAME)
 }
 
-/// Nome do def com o slot do global (`PRISM_GLOBAL_WEATHER`).
+/// Name of the def with the global's slot (`PRISM_GLOBAL_WEATHER`).
 pub fn globals_slot_def<G: MaterialGlobals>() -> String {
     format!("PRISM_GLOBAL_{}", G::NAME.to_ascii_uppercase())
 }
 
-/// Os dois defs `UInt` que ligam `G` em `@group(group) @binding(slot)`.
+/// The two `UInt` defs that bind `G` at `@group(group) @binding(slot)`.
 pub fn globals_shader_defs<G: MaterialGlobals>(group: u32, slot: u32) -> [ShaderDefVal; 2] {
     [
         ShaderDefVal::UInt(GLOBALS_GROUP_DEF.into(), group),
@@ -86,12 +88,12 @@ pub fn globals_shader_defs<G: MaterialGlobals>(group: u32, slot: u32) -> [Shader
     ]
 }
 
-/// Fonte WESL de `bevy_prism::globals::<nome>`.
+/// WESL source of `bevy_prism::globals::<name>`.
 pub fn globals_module_source<G: MaterialGlobals>() -> String {
     let mut defs = Vec::new();
     G::Gpu::collect_structs(&mut defs);
     let mut s = format!(
-        "// Gerado pelo Prism a partir de `#[derive(MaterialGlobals)]` ({}). Não edite.\n",
+        "// Generated by Prism from `#[derive(MaterialGlobals)]` ({}). Do not edit.\n",
         type_name::<G>()
     );
     for d in defs.iter().filter_map(|d| d.module.map(|m| (m, d.name))) {
@@ -111,7 +113,7 @@ pub fn globals_module_source<G: MaterialGlobals>() -> String {
     s
 }
 
-/// Handle estável (UUID derivado do nome) do `ShaderBuffer` de `G`.
+/// Stable handle (UUID derived from the name) of `G`'s `ShaderBuffer`.
 pub fn globals_handle<G: MaterialGlobals>() -> Handle<ShaderBuffer> {
     fn fnv(seed: u64, bytes: &[u8]) -> u64 {
         let mut h = seed;
@@ -130,14 +132,14 @@ pub fn globals_handle<G: MaterialGlobals>() -> Handle<ShaderBuffer> {
     )
 }
 
-/// O buffer de `G` (um `ShaderBuffer` com um elemento `G::Gpu`).
+/// `G`'s buffer (a `ShaderBuffer` with one `G::Gpu` element).
 #[derive(Resource)]
 pub struct GlobalsBuffer<G: MaterialGlobals> {
-    /// O buffer (handle estável, [`globals_handle`]).
+    /// The buffer (stable handle, [`globals_handle`]).
     pub buffer: GpuBuffer<G::Gpu>,
 }
 
-/// Bytes enviados por último (para não reenviar valores iguais).
+/// Last uploaded bytes (to avoid re-uploading equal values).
 #[derive(Resource)]
 struct GlobalsSent<G: MaterialGlobals> {
     bytes: Vec<u8>,
@@ -151,11 +153,11 @@ fn shader_buffer<G: MaterialGlobals>(value: &G) -> ShaderBuffer {
     sb
 }
 
-/// Extensão do [`App`] para publicar [`MaterialGlobals`].
+/// [`App`] extension to publish [`MaterialGlobals`].
 pub trait MaterialGlobalsAppExt {
-    /// Insere `G::default()` (se faltar), cria o buffer, registra o módulo
-    /// `bevy_prism::globals::<nome>` e o sistema de upload. Idempotente. Sem render
-    /// (`Assets<ShaderBuffer>`), só insere o recurso.
+    /// Inserts `G::default()` (if missing), creates the buffer, registers the module
+    /// `bevy_prism::globals::<name>` and the upload system. Idempotent. Without rendering
+    /// (`Assets<ShaderBuffer>`), only inserts the resource.
     fn add_material_globals<G: MaterialGlobals>(&mut self) -> &mut Self;
 }
 
@@ -195,7 +197,7 @@ impl MaterialGlobalsAppExt for App {
     }
 }
 
-/// Copia `G` para o buffer quando o recurso muda (e os bytes também).
+/// Copies `G` into the buffer when the resource changes (and its bytes changed too).
 fn upload_globals<G: MaterialGlobals>(
     value: Res<G>,
     mut sent: ResMut<GlobalsSent<G>>,

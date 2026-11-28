@@ -1,17 +1,17 @@
-//! Capacidades da GPU (bead E2_CAP, `docs/proposal.md` §6.4) e política para plataformas sem
+//! GPU capabilities (bead E2_CAP, `docs/proposal.md` §6.4) and the policy for platforms without
 //! compute ([`ComputeFallback`]).
 //!
-//! [`GpuCapabilities`] é um recurso do **main world**, calculado a partir do `RenderDevice`
-//! (features e limites), do `RenderAdapter` (capacidades downlevel e formatos) e do
-//! `RenderAdapterInfo`. É recalculado quando o device muda (recover). Sem render (nenhum
-//! adapter), vale [`GpuCapabilities::none`].
+//! [`GpuCapabilities`] is a **main world** resource, computed from the `RenderDevice` (features
+//! and limits), the `RenderAdapter` (downlevel capabilities and formats) and the
+//! `RenderAdapterInfo`. It is recomputed when the device changes (recover). Without rendering
+//! (no adapter), it is [`GpuCapabilities::none`].
 //!
 //! ```no_run
 //! # use bevy::prelude::*;
 //! # use prism_gpu::capabilities::GpuCapabilities;
 //! fn pick_path(caps: Res<GpuCapabilities>) {
 //!     if caps.subgroups {
-//!         info!("redução com subgroups ({}..{})", caps.subgroup_min_size, caps.subgroup_max_size);
+//!         info!("reduction with subgroups ({}..{})", caps.subgroup_min_size, caps.subgroup_max_size);
 //!     }
 //! }
 //! ```
@@ -24,7 +24,7 @@ use prism_bevy_compat::error::{
 };
 use prism_bevy_compat::render::{TextureFormat, TextureUsages};
 
-/// Formatos consultados para [`GpuCapabilities::storage_formats`].
+/// Formats queried for [`GpuCapabilities::storage_formats`].
 pub const STORAGE_FORMAT_CANDIDATES: &[TextureFormat] = &[
     TextureFormat::R32Float,
     TextureFormat::R32Uint,
@@ -44,71 +44,70 @@ pub const STORAGE_FORMAT_CANDIDATES: &[TextureFormat] = &[
     TextureFormat::Rg11b10Ufloat,
 ];
 
-/// Suporte a um formato como storage texture.
+/// Support for a format as a storage texture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StorageFormatSupport {
-    /// O formato.
+    /// The format.
     pub format: TextureFormat,
-    /// `texture_storage_*<.., read_write>` (além de `write`).
+    /// `texture_storage_*<.., read_write>` (besides `write`).
     pub read_write: bool,
     /// `texture_storage_*<.., read>`.
     pub read_only: bool,
 }
 
-/// O que a GPU atual suporta (main world). Ver o [módulo](self).
+/// What the current GPU supports (main world). See the [module](self).
 #[derive(Resource, Clone, Debug, PartialEq)]
 pub struct GpuCapabilities {
-    /// Existe um device de render.
+    /// A render device exists.
     pub has_device: bool,
-    /// Nome do adapter (ex. "Apple M4 Pro").
+    /// Adapter name (e.g. "Apple M4 Pro").
     pub adapter_name: String,
-    /// Backend (`Metal`, `Vulkan`, `Dx12`, `Gl`, `BrowserWebGpu`), como texto.
+    /// Backend (`Metal`, `Vulkan`, `Dx12`, `Gl`, `BrowserWebGpu`), as text.
     pub backend: String,
-    /// Compute shaders disponíveis (falso em WebGL2/GLES sem compute).
+    /// Compute shaders available (false on WebGL2/GLES without compute).
     pub compute: bool,
-    /// `Features::SUBGROUP` (operações `subgroup*` em compute).
+    /// `Features::SUBGROUP` (`subgroup*` operations in compute).
     pub subgroups: bool,
-    /// Menor tamanho de subgroup possível (0 se `!subgroups`).
+    /// Smallest possible subgroup size (0 if `!subgroups`).
     pub subgroup_min_size: u32,
-    /// Maior tamanho de subgroup possível (0 se `!subgroups`).
+    /// Largest possible subgroup size (0 if `!subgroups`).
     pub subgroup_max_size: u32,
-    /// Mesh shaders (`EXPERIMENTAL_MESH_SHADER`; nunca na web).
+    /// Mesh shaders (`EXPERIMENTAL_MESH_SHADER`; never on the web).
     pub mesh_shaders: bool,
-    /// Timestamp queries entre passes (`TIMESTAMP_QUERY`).
+    /// Timestamp queries between passes (`TIMESTAMP_QUERY`).
     pub timestamps: bool,
-    /// Timestamp queries dentro de passes (`TIMESTAMP_QUERY_INSIDE_PASSES`).
+    /// Timestamp queries inside passes (`TIMESTAMP_QUERY_INSIDE_PASSES`).
     pub timestamps_inside_passes: bool,
     /// `binding_array<texture_*>` (`TEXTURE_BINDING_ARRAY`).
     pub texture_binding_arrays: bool,
     /// `binding_array<buffer>` (`BUFFER_BINDING_ARRAY`).
     pub buffer_binding_arrays: bool,
-    /// Binding arrays de storage (`STORAGE_RESOURCE_BINDING_ARRAY`).
+    /// Storage binding arrays (`STORAGE_RESOURCE_BINDING_ARRAY`).
     pub storage_binding_arrays: bool,
-    /// Máximo de elementos em binding arrays por estágio (limite relevante para o bindless no
-    /// Metal).
+    /// Max elements in binding arrays per stage (the relevant limit for bindless on Metal).
     pub max_binding_array_elements: u32,
-    /// Máximo de workgroups por dimensão num dispatch.
+    /// Max workgroups per dimension in a dispatch.
     pub max_workgroups_per_dimension: u32,
-    /// Máximo de invocações por workgroup (`x * y * z`).
+    /// Max invocations per workgroup (`x * y * z`).
     pub max_invocations_per_workgroup: u32,
-    /// `@workgroup_size` máximo por eixo.
+    /// Max `@workgroup_size` per axis.
     pub max_workgroup_size: UVec3,
-    /// Memória `var<workgroup>` máxima, em bytes.
+    /// Max `var<workgroup>` memory, in bytes.
     pub max_workgroup_storage_bytes: u32,
-    /// Tamanho máximo de um binding de storage buffer, em bytes.
+    /// Max size of a storage buffer binding, in bytes.
     pub max_storage_buffer_binding_size: u64,
-    /// Storage buffers por estágio.
+    /// Storage buffers per stage.
     pub max_storage_buffers_per_stage: u32,
-    /// Storage textures por estágio (prism-aov.38).
+    /// Storage textures per stage (prism-aov.38).
     pub max_storage_textures_per_stage: u32,
-    /// Uniform buffers por estágio (prism-aov.38).
+    /// Uniform buffers per stage (prism-aov.38).
     pub max_uniform_buffers_per_stage: u32,
-    /// Formatos usáveis como storage texture (dos [`STORAGE_FORMAT_CANDIDATES`]).
+    /// Formats usable as storage textures (out of [`STORAGE_FORMAT_CANDIDATES`]).
     pub storage_formats: Vec<StorageFormatSupport>,
 }
 
 impl GpuCapabilities {
-    /// Sem device (nenhum adapter, ou o render não foi adicionado).
+    /// No device (no adapter, or rendering wasn't added).
     pub fn none() -> Self {
         Self {
             has_device: false,
@@ -137,7 +136,7 @@ impl GpuCapabilities {
         }
     }
 
-    /// Monta as capacidades a partir das partes do wgpu (testável sem GPU).
+    /// Builds the capabilities from the wgpu parts (testable without a GPU).
     pub fn from_parts(
         adapter_name: impl Into<String>,
         backend: impl Into<String>,
@@ -183,7 +182,7 @@ impl GpuCapabilities {
         }
     }
 
-    /// Lê do device/adapter em uso.
+    /// Reads from the device/adapter in use.
     pub fn from_device(
         device: &RenderDevice,
         adapter: Option<&RenderAdapter>,
@@ -222,7 +221,7 @@ impl GpuCapabilities {
         )
     }
 
-    /// Suporte ao `format` como storage texture, se suportado.
+    /// Support for `format` as a storage texture, if supported.
     pub fn storage_format(&self, format: TextureFormat) -> Option<StorageFormatSupport> {
         self.storage_formats
             .iter()
@@ -237,45 +236,45 @@ impl Default for GpuCapabilities {
     }
 }
 
-/// O que fazer quando a plataforma não tem compute shaders (WebGL2, GPUs antigas, sem GPU).
+/// What to do when the platform has no compute shaders (WebGL2, old GPUs, no GPU).
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ComputeFallback {
-    /// Loga um erro e sai do app (`AppExit::error()`).
+    /// Logs an error and exits the app (`AppExit::error()`).
     Error,
-    /// Loga um aviso uma vez e continua; os kernels ficam sem rodar (padrão).
+    /// Logs a warning once and continues; kernels don't run (default).
     #[default]
     Warn,
-    /// Desliga o compute: insere [`ComputeDisabled`] (o `prism_compute` pausa todos os jobs) e
-    /// loga um aviso. Use quando o jogo tem um caminho alternativo na CPU.
+    /// Disables compute: inserts [`ComputeDisabled`] (`prism_compute` pauses every job) and
+    /// logs a warning. Use it when the game has an alternative CPU path.
     Disable,
 }
 
-/// Decisão da política para as capacidades dadas.
+/// The policy's decision for the given capabilities.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FallbackAction {
-    /// Compute disponível: nada a fazer.
+    /// Compute available: nothing to do.
     None,
-    /// Sair do app com erro.
+    /// Exit the app with an error.
     Exit(String),
-    /// Só avisar.
+    /// Only warn.
     Warn(String),
-    /// Desligar o compute (inserir [`ComputeDisabled`]).
+    /// Disable compute (insert [`ComputeDisabled`]).
     Disable(String),
 }
 
 impl ComputeFallback {
-    /// Decide o que fazer (lógica pura, testada sem GPU).
+    /// Decides what to do (pure logic, tested without a GPU).
     pub fn decide(self, caps: &GpuCapabilities) -> FallbackAction {
         if caps.compute {
             return FallbackAction::None;
         }
         let why = if caps.has_device {
             format!(
-                "o adapter '{}' ({}) não suporta compute shaders",
+                "adapter '{}' ({}) does not support compute shaders",
                 caps.adapter_name, caps.backend
             )
         } else {
-            "não há device de GPU".to_string()
+            "there is no GPU device".to_string()
         };
         match self {
             ComputeFallback::Error => FallbackAction::Exit(why),
@@ -285,16 +284,16 @@ impl ComputeFallback {
     }
 }
 
-/// Inserido pela política [`ComputeFallback::Disable`] quando não há compute. Enquanto existir,
-/// o `prism_compute` mantém todos os jobs pausados.
+/// Inserted by the [`ComputeFallback::Disable`] policy when there is no compute. While it
+/// exists, `prism_compute` keeps every job paused.
 #[derive(Resource, Clone, Debug)]
 pub struct ComputeDisabled {
-    /// Motivo.
+    /// Reason.
     pub reason: String,
 }
 
-/// Recalcula [`GpuCapabilities`] quando o `RenderDevice` do main world muda (inicialização e
-/// recover).
+/// Recomputes [`GpuCapabilities`] when the main world's `RenderDevice` changes (initialization
+/// and recover).
 fn update_capabilities(
     device: Option<Res<RenderDevice>>,
     adapter: Option<Res<RenderAdapter>>,
@@ -313,7 +312,7 @@ fn update_capabilities(
     publish_stage_limits(&caps);
 }
 
-/// Aplica a [`ComputeFallback`] quando as capacidades mudam.
+/// Applies the [`ComputeFallback`] when the capabilities change.
 fn apply_fallback(
     caps: Res<GpuCapabilities>,
     policy: Res<ComputeFallback>,
@@ -333,14 +332,14 @@ fn apply_fallback(
             commands.remove_resource::<ComputeDisabled>();
         }
         FallbackAction::Exit(why) => {
-            error!("prism: {why}; saindo (ComputeFallback::Error)");
+            error!("prism: {why}; exiting (ComputeFallback::Error)");
             exit.write(AppExit::error());
         }
         FallbackAction::Warn(why) => {
-            warn!("prism: {why}; os kernels não vão rodar (ComputeFallback::Warn)");
+            warn!("prism: {why}; kernels won't run (ComputeFallback::Warn)");
         }
         FallbackAction::Disable(why) => {
-            warn!("prism: {why}; compute desligado (ComputeFallback::Disable)");
+            warn!("prism: {why}; compute disabled (ComputeFallback::Disable)");
             commands.insert_resource(ComputeDisabled {
                 reason: why.clone(),
             });
@@ -355,7 +354,7 @@ pub(crate) fn build(app: &mut App) {
         .add_systems(First, (update_capabilities, apply_fallback).chain());
 }
 
-/// Calcula as capacidades já no `finish`, para estarem certas no `Startup`.
+/// Computes the capabilities already in `finish`, so they are correct in `Startup`.
 pub(crate) fn finish(app: &mut App) {
     let world = app.world();
     let caps = world.get_resource::<RenderDevice>().map(|d| {
@@ -371,16 +370,16 @@ pub(crate) fn finish(app: &mut App) {
     }
 }
 
-/// Limite do WebGPU para storage buffers por estágio (`maxStorageBuffersPerShaderStage`, o
-/// mínimo garantido). Partilhado entre `#[storage]`, instâncias, globals e os buffers do próprio
-/// Bevy (luzes clusterizadas, `mesh[]`, OIT) no mesmo estágio.
+/// WebGPU limit for storage buffers per stage (`maxStorageBuffersPerShaderStage`, the
+/// guaranteed minimum). Shared between `#[storage]`, instances, globals and Bevy's own buffers
+/// (clustered lights, `mesh[]`, OIT) in the same stage.
 pub const WEBGPU_MAX_STORAGE_BUFFERS_PER_STAGE: u32 = 8;
-/// Limite do WebGPU para storage textures por estágio (`maxStorageTexturesPerShaderStage`).
+/// WebGPU limit for storage textures per stage (`maxStorageTexturesPerShaderStage`).
 pub const WEBGPU_MAX_STORAGE_TEXTURES_PER_STAGE: u32 = 4;
-/// Limite do WebGPU para uniform buffers por estágio (`maxUniformBuffersPerShaderStage`).
+/// WebGPU limit for uniform buffers per stage (`maxUniformBuffersPerShaderStage`).
 pub const WEBGPU_MAX_UNIFORM_BUFFERS_PER_STAGE: u32 = 12;
 
-/// Recurso contado por estágio contra um limite do device (R5, prism-aov.28 e prism-aov.38).
+/// A resource counted per stage against a device limit (R5, prism-aov.28 and prism-aov.38).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum StageResource {
     /// Storage buffers (`max_storage_buffers_per_shader_stage`).
@@ -392,7 +391,7 @@ pub enum StageResource {
 }
 
 impl StageResource {
-    /// Os três recursos.
+    /// The three resources.
     pub const ALL: [Self; 3] = [
         Self::StorageBuffers,
         Self::StorageTextures,
@@ -407,7 +406,7 @@ impl StageResource {
         }
     }
 
-    /// Nome no plural ("storage buffers").
+    /// Plural name ("storage buffers").
     pub fn label(self) -> &'static str {
         match self {
             Self::StorageBuffers => "storage buffers",
@@ -416,7 +415,7 @@ impl StageResource {
         }
     }
 
-    /// O mínimo garantido pelo WebGPU.
+    /// The minimum guaranteed by WebGPU.
     pub fn webgpu_limit(self) -> u32 {
         match self {
             Self::StorageBuffers => WEBGPU_MAX_STORAGE_BUFFERS_PER_STAGE,
@@ -428,16 +427,16 @@ impl StageResource {
     fn help(self) -> &'static str {
         match self {
             Self::StorageBuffers => {
-                "junte buffers (um `GpuBuffer` de struct no lugar de vários), troque um \
-                 `#[storage]` por `#[texture]`/`#[param]`, ou use menos globals"
+                "merge buffers (one struct `GpuBuffer` instead of several), replace a \
+                 `#[storage]` with `#[texture]`/`#[param]`, or use fewer globals"
             }
             Self::StorageTextures => {
-                "junte as imagens numa textura maior (ou 3D), ou leia com `#[texture]` \
-                 (amostrável) em vez de `#[storage_texture]`"
+                "merge the images into a larger (or 3D) texture, or read with `#[texture]` \
+                 (sampleable) instead of `#[storage_texture]`"
             }
             Self::UniformBuffers => {
-                "junte os uniforms num só `#[uniform]` de struct (os `#[param]` de um material já \
-                 são um só)"
+                "merge the uniforms into a single struct `#[uniform]` (a material's `#[param]`s \
+                 are already a single one)"
             }
         }
     }
@@ -454,11 +453,11 @@ fn publish_stage_limits(caps: &GpuCapabilities) {
     DEVICE_LIMITS[2].store(caps.max_uniform_buffers_per_stage, Relaxed);
 }
 
-/// Limite por estágio de `kind` usado nas validações do Prism (kernels e o `specialize` dos
-/// surface materials): o do device ou o de [`set_stage_limit_override`]. `None` antes de haver
-/// device.
+/// Per-stage limit of `kind` used in Prism's validations (kernels and the surface materials'
+/// `specialize`): the device's or the one from [`set_stage_limit_override`]. `None` before
+/// there is a device.
 ///
-/// É global ao processo (o `specialize` de um material não tem acesso ao `World`).
+/// It is process-global (a material's `specialize` has no access to the `World`).
 pub fn stage_limit(kind: StageResource) -> Option<u32> {
     match OVERRIDE_LIMITS[kind.index()].load(Relaxed) {
         0 => Some(DEVICE_LIMITS[kind.index()].load(Relaxed)).filter(|l| *l > 0),
@@ -466,25 +465,24 @@ pub fn stage_limit(kind: StageResource) -> Option<u32> {
     }
 }
 
-/// Força o limite de [`stage_limit`] para `kind` (por exemplo, o
-/// [`StageResource::webgpu_limit`], para validar no desktop o que vai rodar na web); `None` volta
-/// ao do device. Global ao processo.
+/// Forces the [`stage_limit`] for `kind` (for example, to [`StageResource::webgpu_limit`], to
+/// validate on desktop what will run on the web); `None` goes back to the device's. Process-global.
 pub fn set_stage_limit_override(kind: StageResource, limit: Option<u32>) {
     OVERRIDE_LIMITS[kind.index()].store(limit.unwrap_or(0), Relaxed);
 }
 
-/// [`stage_limit`] de storage buffers (R5).
+/// [`stage_limit`] for storage buffers (R5).
 pub fn storage_buffer_limit() -> Option<u32> {
     stage_limit(StageResource::StorageBuffers)
 }
 
-/// [`set_stage_limit_override`] de storage buffers.
+/// [`set_stage_limit_override`] for storage buffers.
 pub fn set_storage_buffer_limit_override(limit: Option<u32>) {
     set_stage_limit_override(StageResource::StorageBuffers, limit);
 }
 
-/// Mensagem de erro (com a lista) quando `bindings` (descrições, uma por storage buffer de
-/// `stage`) passam de `limit`. `owner` é o kernel ou material.
+/// Error message (with the list) when `bindings` (descriptions, one per storage buffer of
+/// `stage`) exceed `limit`. `owner` is the kernel or material.
 pub fn storage_buffer_limit_message(
     owner: &str,
     stage: &str,
@@ -494,8 +492,8 @@ pub fn storage_buffer_limit_message(
     stage_limit_message(owner, stage, StageResource::StorageBuffers, bindings, limit)
 }
 
-/// Mensagem de erro (com a lista) quando `bindings` (descrições, uma por recurso `kind` de
-/// `stage`) passam de `limit`. `owner` é o kernel ou material.
+/// Error message (with the list) when `bindings` (descriptions, one per `kind` resource of
+/// `stage`) exceed `limit`. `owner` is the kernel or material.
 pub fn stage_limit_message(
     owner: &str,
     stage: &str,
@@ -507,7 +505,7 @@ pub fn stage_limit_message(
         return None;
     }
     let mut s = format!(
-        "{owner}: {} {} no estágio {stage}, acima do limite ({limit} por estágio):",
+        "{owner}: {} {} in the {stage} stage, above the limit ({limit} per stage):",
         bindings.len(),
         kind.label()
     );
@@ -516,7 +514,7 @@ pub fn stage_limit_message(
         s.push_str(b);
     }
     s.push_str(&format!(
-        "\n  = help: {}; o WebGPU garante só {} {} por estágio",
+        "\n  = help: {}; WebGPU only guarantees {} {} per stage",
         kind.help(),
         kind.webgpu_limit(),
         kind.label()
@@ -529,8 +527,8 @@ mod tests {
     use super::*;
 
     fn webgl2() -> GpuCapabilities {
-        // Perfil típico de WebGL2: limites `downlevel_webgl2_defaults` (compute = 0) e sem a flag
-        // `COMPUTE_SHADERS`.
+        // Typical WebGL2 profile: `downlevel_webgl2_defaults` limits (compute = 0) and no
+        // `COMPUTE_SHADERS` flag.
         GpuCapabilities::from_parts(
             "ANGLE (WebGL2)",
             "Gl",
@@ -593,7 +591,7 @@ mod tests {
             FallbackAction::Warn(_)
         ));
         assert!(
-            matches!(ComputeFallback::Disable.decide(&none), FallbackAction::Disable(m) if m.contains("não há device"))
+            matches!(ComputeFallback::Disable.decide(&none), FallbackAction::Disable(m) if m.contains("no GPU device"))
         );
     }
 
@@ -617,7 +615,7 @@ mod tests {
                 "{policy:?}"
             );
             assert_eq!(app.world().resource::<Messages<AppExit>>().len(), exits);
-            // Compute volta (ex.: outro device): o recurso sai.
+            // Compute comes back (e.g. another device): the resource is removed.
             app.insert_resource(desktop());
             app.update();
             assert!(!app.world().contains_resource::<ComputeDisabled>());

@@ -1,12 +1,12 @@
-//! Round-trip na GPU de vários `GpuType` (spike G sobre a API do `prism_gpu`).
+//! GPU round-trip of several `GpuType`s (spike G over the `prism_gpu` API).
 //!
-//! Para cada caso: `GpuAssets::buffer(Vec<T>)` → compute shader que **importa o módulo WESL
-//! gerado** (`register_gpu_type`) e copia `src[i]` para `dst[i]`, escrevendo também campos
-//! calculados em `extra` → readback com a API nova (`commands.readback(..).every_frame()`,
-//! `CpuMirror<u32>` e `.once()`) → comparação byte a byte.
+//! For each case: `GpuAssets::buffer(Vec<T>)` → compute shader that **imports the generated
+//! WESL module** (`register_gpu_type`) and copies `src[i]` to `dst[i]`, also writing computed
+//! fields into `extra` → readback with the new API (`commands.readback(..).every_frame()`,
+//! `CpuMirror<u32>` and `.once()`) → byte-by-byte comparison.
 //!
-//! Como ainda não existe `prism_compute`, o dispatch é feito com código de render à mão.
-//! Sem adapter de GPU (ou com `PRISM_SKIP_GPU=1`) imprime `SKIP` e passa.
+//! Since `prism_compute` doesn't exist yet, the dispatch is done with hand-written render code.
+//! Without a GPU adapter (or with `PRISM_SKIP_GPU=1`) it prints `SKIP` and passes.
 //!
 //!   cargo test -p prism_gpu --test gpu_roundtrip
 
@@ -29,7 +29,7 @@ use prism_bevy_compat::schedule::{Render, RenderApp, RenderGraph, RenderSystems,
 use prism_gpu::prelude::*;
 
 // ---------------------------------------------------------------------------
-// Tipos
+// Types
 // ---------------------------------------------------------------------------
 
 #[derive(GpuType, Clone, Copy, Debug, PartialEq)]
@@ -56,7 +56,7 @@ pub struct Xform {
     pub tint: LinearRgba,
 }
 
-/// Depende de `Boid`, que está noutro módulo: o módulo gerado importa-o.
+/// Depends on `Boid`, which is in another module: the generated module imports it.
 #[gpu_type(module = "rt::types", auto_pad)]
 #[derive(Clone, Copy, Debug)]
 pub struct Flock {
@@ -107,7 +107,7 @@ fn b(f: f32) -> u32 {
 }
 
 // ---------------------------------------------------------------------------
-// Casos
+// Cases
 // ---------------------------------------------------------------------------
 
 const MARKER: u32 = 0xC0FFEE;
@@ -154,7 +154,7 @@ struct OnceState {
 }
 
 fn kernel_source<T: GpuType>(k: usize, extra: &[&str], uniform: bool) -> String {
-    let module = T::MODULE.expect("caso sem módulo");
+    let module = T::MODULE.expect("case without a module");
     let ty = T::wgsl_type();
     let (src_decl, load) = if uniform {
         (
@@ -191,7 +191,7 @@ fn kernel_source<T: GpuType>(k: usize, extra: &[&str], uniform: bool) -> String 
     )
 }
 
-/// Cria os buffers, o shader e os readbacks de um caso.
+/// Creates a case's buffers, shader and readbacks.
 #[allow(clippy::too_many_arguments)]
 fn add_case<T: GpuType>(
     name: &'static str,
@@ -223,12 +223,9 @@ fn add_case<T: GpuType>(
     let dst = gpu.buffer_uninit::<T>(n as u64);
     let extra_buf = gpu.buffer_uninit::<u32>((n * k + 1) as u64);
     assert_eq!(gpu.len(&dst), Some(n as u64));
-    assert!(
-        gpu.read(&dst).is_none(),
-        "buffer_uninit não tem cópia na CPU"
-    );
+    assert!(gpu.read(&dst).is_none(), "buffer_uninit has no CPU copy");
 
-    // Readback contínuo tipado de `dst`.
+    // Continuous typed readback of `dst`.
     commands.readback(&dst).every_frame().observe(
         move |ev: On<GpuRead<T>>, mut r: ResMut<DstResults>| {
             r.0.insert(ci, (bytemuck::cast_slice(ev.data()).to_vec(), ev.frame_age));
@@ -342,7 +339,7 @@ fn setup(
     );
 
     add_case(
-        "Flock {u32,Boid,f32,Vec2} (aninhado, import)",
+        "Flock {u32,Boid,f32,Vec2} (nested, import)",
         boids
             .iter()
             .enumerate()
@@ -452,7 +449,7 @@ fn setup(
         &mut h,
     );
 
-    // API de CPU: read / write_range / resize / len / counter.
+    // CPU API: read / write_range / resize / len / counter.
     let cpu = g.buffer(vec![1u32, 2, 3, 4]);
     g.write_range(&cpu, 1, &[20, 30]);
     assert_eq!(g.read(&cpu), Some(&[1u32, 20, 30, 4][..]));
@@ -483,12 +480,12 @@ fn check(
 ) {
     *frame += 1;
     if device.is_none() && *frame > 300 {
-        println!("SKIP (sem RenderDevice depois de 300 frames)");
+        println!("SKIP (no RenderDevice after 300 frames)");
         exit.write(AppExit::Success);
         return;
     }
     if *frame > 900 {
-        println!("FAIL: timeout à espera dos readbacks");
+        println!("FAIL: timed out waiting for the readbacks");
         exit.write(AppExit::error());
         return;
     }
@@ -509,7 +506,7 @@ fn check(
     if *frame < ra + 3 {
         return;
     }
-    // Pede um readback `.once()` depois de os dados estarem prontos.
+    // Request a `.once()` readback after the data is ready.
     if once.requested.is_none() {
         let e = commands
             .readback(&first_dst.0)
@@ -525,14 +522,14 @@ fn check(
         once.requested = Some(e);
         return;
     }
-    let once_entity = once.requested.expect("pedido");
+    let once_entity = once.requested.expect("requested");
     if once.received == 0 || entities.contains(once_entity) {
         return;
     }
 
     println!(
         "\n{:<46} {:>3} {:>10} {:>10} {:>5} {:>6}",
-        "caso", "n", "dst bytes", "extra", "age", "res"
+        "case", "n", "dst bytes", "extra", "age", "res"
     );
     let mut all_ok = true;
     for (ci, s) in specs.0.iter().enumerate() {
@@ -546,15 +543,15 @@ fn check(
             "{:<46} {:>3} {:>10} {:>10} {:>5} {:>6}",
             s.name,
             s.n,
-            if dst_ok { "igual" } else { "≠" },
-            if extra_ok { "igual" } else { "≠" },
+            if dst_ok { "equal" } else { "≠" },
+            if extra_ok { "equal" } else { "≠" },
             age,
-            if ok { "OK" } else { "FALHA" }
+            if ok { "OK" } else { "FAIL" }
         );
     }
     let once_ok = once.received == 1 && once.data_ok;
     println!(
-        "readback .once(): recebido {}×, bytes iguais: {}, entidade despawnada: true",
+        "readback .once(): received {}×, bytes equal: {}, entity despawned: true",
         once.received, once.data_ok
     );
     all_ok &= once_ok;
@@ -569,7 +566,7 @@ fn check(
 }
 
 // ---------------------------------------------------------------------------
-// Render world (dispatch à mão; substituído pelo prism_compute no passo 4)
+// Render world (hand-written dispatch; replaced by prism_compute in step 4)
 // ---------------------------------------------------------------------------
 
 struct GpuCasesPlugin;
@@ -580,8 +577,8 @@ impl Plugin for GpuCasesPlugin {
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
-        // Regra 1/2 de recovery: ids de pipeline num recurso reiniciado no RenderStartup e bind
-        // groups recriados todo frame.
+        // Recovery rules 1/2: pipeline ids in a resource reset in RenderStartup and bind groups
+        // recreated every frame.
         render_app
             .init_gpu_resource::<CasePipelines>()
             .add_systems(Render, prepare.in_set(RenderSystems::PrepareBindGroups))
@@ -670,7 +667,7 @@ fn dispatch(
         });
     for ((_, id, n), bg) in pipes.pipelines.iter().zip(&pipes.bind_groups) {
         if let CachedPipelineState::Err(e) = pipeline_cache.get_compute_pipeline_state(*id) {
-            panic!("FAIL: pipeline com erro: {e}");
+            panic!("FAIL: pipeline error: {e}");
         }
         let (Some(pipeline), Some(bg)) = (pipeline_cache.get_compute_pipeline(*id), bg) else {
             continue;
@@ -697,7 +694,7 @@ fn main() {
         Ok(AppExit::Success) => {}
         Ok(AppExit::Error(code)) => std::process::exit(code.get().into()),
         Err(_) if !RENDERER_READY.load(Ordering::SeqCst) => {
-            println!("SKIP (sem adapter de GPU)");
+            println!("SKIP (no GPU adapter)");
         }
         Err(e) => std::panic::resume_unwind(e),
     }
@@ -732,12 +729,12 @@ fn run() -> AppExit {
     .add_systems(Startup, setup)
     .add_systems(Update, check);
     if app.get_sub_app(RenderApp).is_none() {
-        println!("SKIP (sem RenderApp)");
+        println!("SKIP (no RenderApp)");
         return AppExit::Success;
     }
     let rt = app.world().resource::<prism_gpu::GpuTypeModules>();
     println!(
-        "==== módulo rt::types gerado ====\n{}",
+        "==== generated rt::types module ====\n{}",
         rt.source("rt::types").unwrap_or_default()
     );
     app.run()

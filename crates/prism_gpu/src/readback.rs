@@ -1,39 +1,39 @@
-//! Readback tipado: `commands.readback(&buf).once()/.every_frame()` → [`GpuRead<T>`] e o
-//! componente [`CpuMirror<T>`].
+//! Typed readback: `commands.readback(&buf).once()/.every_frame()` → [`GpuRead<T>`] and the
+//! [`CpuMirror<T>`] component.
 //!
-//! # Caminho próprio do Prism (padrão, bead RBREC)
+//! # Prism's own path (default, bead RBREC)
 //!
-//! O `Readback` do Bevy 0.20 não sobrevive a um recover do device (spike F, regra 5): o pool de
-//! staging guarda buffers do device antigo e o callback do `map_async` entra em pânico em
-//! `DeviceLost`. Por isso o Prism tem um readback próprio ([`ReadbackBackend::Prism`]):
+//! Bevy 0.20's `Readback` doesn't survive a device recover (spike F, rule 5): the staging pool
+//! keeps buffers from the old device and the `map_async` callback panics on `DeviceLost`. That's
+//! why Prism has its own readback ([`ReadbackBackend::Prism`]):
 //!
-//! 1. **Extract:** os pedidos (entidades com o componente interno de readback) vão para o render
+//! 1. **Extract:** the requests (entities with the internal readback component) go to the render
 //!    world.
-//! 2. **`RenderSystems::Cleanup`** (depois do `render_system` ter submetido o frame): para cada
-//!    pedido, `copy_buffer_to_buffer` do `GpuShaderBuffer` para um staging `MAP_READ` livre do
-//!    **ring** do pedido (até [`READBACK_RING_SLOTS`] por pedido), um `submit` próprio e
-//!    `map_async`. O ring é um recurso `init_gpu_resource`: nasce de novo no `RenderStartup`
-//!    depois de um recover, e os stagings do device antigo são simplesmente descartados.
-//! 3. **Extract do frame seguinte:** `poll` não bloqueante do device; cada staging já mapeado é
-//!    copiado **direto** para o destino no main world (o `Vec<T>` do `CpuMirror<T>` é
-//!    reaproveitado; o `GpuRead<T>` é disparado no `PreUpdate`) e desmapeado. O callback do
-//!    `map_async` só grava um estado atômico: nunca chama `get_mapped_range`, então um
-//!    `DeviceLost` vira um "falhou" silencioso, não um pânico.
+//! 2. **`RenderSystems::Cleanup`** (after `render_system` has submitted the frame): for each
+//!    request, `copy_buffer_to_buffer` from the `GpuShaderBuffer` to a free `MAP_READ` staging
+//!    buffer in the request's **ring** (up to [`READBACK_RING_SLOTS`] per request), a separate
+//!    `submit` and `map_async`. The ring is an `init_gpu_resource` resource: it is recreated in
+//!    `RenderStartup` after a recover, and the old device's staging buffers are simply dropped.
+//! 3. **Next frame's extract:** non-blocking device `poll`; each staging buffer already mapped
+//!    is copied **directly** to its destination in the main world (the `CpuMirror<T>`'s `Vec<T>`
+//!    is reused; the `GpuRead<T>` is triggered in `PreUpdate`) and unmapped. The `map_async`
+//!    callback only stores an atomic state: it never calls `get_mapped_range`, so a
+//!    `DeviceLost` becomes a silent "failed", not a panic.
 //!
-//! # Latência medida (`frame_age`)
+//! # Measured latency (`frame_age`)
 //!
-//! Cada cópia é etiquetada com o frame do main world cujo estado foi renderizado (o
-//! `FrameCount` extraído para o render world, menos 1). Na entrega,
-//! `frame_age = FrameCount do main world que vê os dados − frame etiquetado`. É a idade **real**
-//! (bug prism-qzi.25: a estimativa fixa de 2 frames do Bevy era 3 na prática). Com o caminho
-//! do Prism, a idade típica é 2 com ou sem pipelined rendering (3 se a GPU ainda não terminou a
-//! cópia quando o frame seguinte é extraído). O recurso [`ReadbackLatency`] guarda a última idade
-//! medida.
+//! Each copy is tagged with the main world frame whose state was rendered (the `FrameCount`
+//! extracted to the render world, minus 1). On delivery,
+//! `frame_age = FrameCount of the main world that sees the data − tagged frame`. It is the
+//! **real** age (bug prism-qzi.25: Bevy's fixed 2-frame estimate was 3 in practice). With
+//! Prism's path, the typical age is 2 with or without pipelined rendering (3 if the GPU hasn't
+//! finished the copy yet when the next frame is extracted). The [`ReadbackLatency`] resource
+//! holds the last measured age.
 //!
-//! # Caminho do Bevy ([`ReadbackBackend::Bevy`])
+//! # Bevy's path ([`ReadbackBackend::Bevy`])
 //!
-//! Continua disponível para comparação: usa `Readback`/`ReadbackOnce` do Bevy e o `frame_age`
-//! é só a estimativa do [`ReadbackLatency`]. Não sobrevive a recover.
+//! Still available for comparison: it uses Bevy's `Readback`/`ReadbackOnce` and `frame_age` is
+//! only the [`ReadbackLatency`] estimate. It doesn't survive a recover.
 
 use std::any::TypeId;
 use std::marker::PhantomData;
@@ -59,14 +59,14 @@ use prism_bevy_compat::schedule::{ExtractSchedule, Render, RenderApp, RenderSyst
 
 use crate::{GpuBuffer, GpuType};
 
-/// Stagings por pedido de readback no ring do Prism. Com todos em voo, o pedido pula a cópia
-/// daquele frame (a GPU está atrasada; o próximo frame tenta de novo).
+/// Staging buffers per readback request in Prism's ring. With all of them in flight, the
+/// request skips that frame's copy (the GPU is behind; the next frame tries again).
 pub const READBACK_RING_SLOTS: usize = 3;
 
-/// Idade, em frames do main world, do último readback entregue (medida no caminho do Prism;
-/// estimativa no caminho do Bevy: 3, medida com e sem pipelined rendering).
+/// Age, in main world frames, of the last delivered readback (measured on Prism's path; an
+/// estimate on Bevy's path: 3, measured with and without pipelined rendering).
 ///
-/// Inicializado pelo [`PrismGpuPlugin`](crate::PrismGpuPlugin) em `finish`.
+/// Initialized by [`PrismGpuPlugin`](crate::PrismGpuPlugin) in `finish`.
 #[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReadbackLatency(pub u32);
 
@@ -76,87 +76,87 @@ impl Default for ReadbackLatency {
     }
 }
 
-/// Qual implementação de readback o `GpuRead`/`CpuMirror` usam. Lido quando o readback é
-/// criado (mudar o recurso não afeta readbacks já existentes).
+/// Which readback implementation `GpuRead`/`CpuMirror` use. Read when the readback is created
+/// (changing the resource doesn't affect existing readbacks).
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ReadbackBackend {
-    /// Ring de staging próprio, tolerante a recovery, com `frame_age` medido (padrão).
+    /// Prism's own staging ring, recovery-tolerant, with measured `frame_age` (default).
     #[default]
     Prism,
-    /// `Readback` do Bevy (para comparação). Não sobrevive a um recover do device; o
-    /// `frame_age` é só a estimativa do [`ReadbackLatency`].
+    /// Bevy's `Readback` (for comparison). Doesn't survive a device recover; `frame_age` is
+    /// only the [`ReadbackLatency`] estimate.
     Bevy,
 }
 
-/// Evento de entidade com o conteúdo de um [`GpuBuffer<T>`] lido da GPU.
+/// Entity event with the contents of a [`GpuBuffer<T>`] read from the GPU.
 ///
-/// Disparado na entidade criada por `commands.readback(&buf)`. Observe-o com
+/// Triggered on the entity created by `commands.readback(&buf)`. Observe it with
 /// `.observe(|ev: On<GpuRead<T>>| ..)`.
 #[derive(EntityEvent, Debug)]
 pub struct GpuRead<T: GpuType> {
-    /// Entidade de readback.
+    /// Readback entity.
     pub entity: Entity,
     data: Vec<T>,
-    /// Quantos frames do main world se passaram desde o frame cujo estado a GPU leu:
-    /// `FrameCount` atual − [`Self::frame`]. Medido no caminho do Prism; estimativa
-    /// ([`ReadbackLatency`]) no do Bevy.
+    /// How many main world frames have passed since the frame whose state the GPU read:
+    /// current `FrameCount` − [`Self::frame`]. Measured on Prism's path; an estimate
+    /// ([`ReadbackLatency`]) on Bevy's.
     pub frame_age: u32,
-    /// `FrameCount` do frame do main world cujos dados foram lidos (no caminho do Bevy,
-    /// estimado a partir do `frame_age`).
+    /// `FrameCount` of the main world frame whose data was read (on Bevy's path, estimated
+    /// from `frame_age`).
     pub frame: u32,
 }
 
 impl<T: GpuType> GpuRead<T> {
-    /// Os elementos lidos.
+    /// The elements read.
     pub fn data(&self) -> &[T] {
         &self.data
     }
 
-    /// Consome o evento e devolve os elementos.
+    /// Consumes the event and returns the elements.
     pub fn into_data(self) -> Vec<T> {
         self.data
     }
 }
 
-/// Copia os bytes para um `Vec<T>` alinhado (o `Vec<u8>` do Bevy não garante o alinhamento de
-/// `T`). Bytes que sobram no fim (menos que `T::SIZE`) são ignorados.
+/// Copies the bytes into an aligned `Vec<T>` (Bevy's `Vec<u8>` doesn't guarantee `T`'s
+/// alignment). Leftover bytes at the end (fewer than `T::SIZE`) are ignored.
 fn bytes_to_vec<T: GpuType>(bytes: &[u8]) -> Vec<T> {
     let mut out = Vec::new();
     copy_into(&mut out, bytes);
     out
 }
 
-/// Copia `bytes` para `out` (redimensionado, reaproveitando a alocação).
+/// Copies `bytes` into `out` (resized, reusing the allocation).
 fn copy_into<T: GpuType>(out: &mut Vec<T>, bytes: &[u8]) {
     let n = bytes.len() / size_of::<T>();
     out.resize(n, <T as bytemuck::Zeroable>::zeroed());
     bytemuck::cast_slice_mut::<T, u8>(out).copy_from_slice(&bytes[..n * size_of::<T>()]);
 }
 
-/// Idade de dados etiquetados com `produced` vistos no frame `now` (`FrameCount`).
+/// Age of data tagged with `produced` seen at frame `now` (`FrameCount`).
 fn age(now: u32, produced: u32) -> u32 {
     now.saturating_sub(produced)
 }
 
 // ---------------------------------------------------------------------------
-// Caminho do Prism: main world
+// Prism's path: main world
 // ---------------------------------------------------------------------------
 
-/// Entrega os bytes de um readback ao destino no main world: `(world, entidade, bytes, frame
-/// etiquetado)`. Um `fn` por tipo/destino (monomorfizado), guardado no pedido.
+/// Delivers a readback's bytes to its destination in the main world: `(world, entity, bytes,
+/// tagged frame)`. One `fn` per type/destination (monomorphized), stored in the request.
 type Sink = fn(&mut World, Entity, &[u8], u32);
 
-/// Pedido de readback do caminho do Prism (componente interno, extraído para o render world).
+/// Readback request on Prism's path (internal component, extracted to the render world).
 #[derive(Component, Clone)]
 struct PrismReadback {
     buffer: Handle<ShaderBuffer>,
     once: bool,
     sink: Sink,
-    /// Faixa em bytes (`None` = o buffer inteiro).
+    /// Byte range (`None` = the whole buffer).
     range: Option<(u64, u64)>,
 }
 
-/// `GpuRead<T>` recebidos no extract, disparados no `PreUpdate`.
+/// `GpuRead<T>`s received in extract, triggered in `PreUpdate`.
 #[derive(Resource, Default)]
 struct PendingReads(Vec<PendingRead>);
 
@@ -205,7 +205,7 @@ fn mirror_sink<T: GpuType>(world: &mut World, entity: Entity, bytes: &[u8], prod
     }
 }
 
-/// `PreUpdate`: dispara os `GpuRead<T>` recebidos no extract.
+/// `PreUpdate`: triggers the `GpuRead<T>`s received in extract.
 fn deliver_pending_reads(world: &mut World) {
     let Some(mut pending) = world.get_resource_mut::<PendingReads>() else {
         return;
@@ -219,7 +219,7 @@ fn deliver_pending_reads(world: &mut World) {
 }
 
 // ---------------------------------------------------------------------------
-// Caminho do Prism: render world
+// Prism's path: render world
 // ---------------------------------------------------------------------------
 
 const IDLE: u8 = 0;
@@ -227,10 +227,10 @@ const PENDING: u8 = 1;
 const READY: u8 = 2;
 const FAILED: u8 = 3;
 
-/// Um pedido extraído: `(entidade do main world, buffer, once, faixa em bytes)`.
+/// An extracted request: `(main world entity, buffer, once, byte range)`.
 type ExtractedReadback = (Entity, AssetId<ShaderBuffer>, bool, Option<(u64, u64)>);
 
-/// Pedidos extraídos neste frame.
+/// Requests extracted this frame.
 #[derive(Resource, Default)]
 struct ExtractedReadbacks(Vec<ExtractedReadback>);
 
@@ -247,8 +247,9 @@ struct Stream {
     once_done: bool,
 }
 
-/// Ring de staging por pedido. `init_gpu_resource` (via `Default`): recriado (vazio) no `RenderStartup` depois
-/// de um recover, então nenhum staging do device antigo é reutilizado (regra 1 da phase-0 §3.4).
+/// Per-request staging ring. `init_gpu_resource` (via `Default`): recreated (empty) in
+/// `RenderStartup` after a recover, so no staging buffer from the old device is reused (rule 1
+/// of phase-0 §3.4).
 #[derive(Resource, Default)]
 struct ReadbackRing {
     streams: HashMap<Entity, Stream>,
@@ -266,7 +267,8 @@ fn extract_readbacks(
     );
 }
 
-/// `ExtractSchedule`: `poll` não bloqueante e entrega dos stagings já mapeados ao main world.
+/// `ExtractSchedule`: non-blocking `poll` and delivery of the already-mapped staging buffers to
+/// the main world.
 fn deliver_readbacks(
     mut main_world: ResMut<MainWorld>,
     ring: Option<ResMut<ReadbackRing>>,
@@ -284,16 +286,16 @@ fn deliver_readbacks(
         stream
             .slots
             .retain(|s| s.state.load(Ordering::Acquire) != FAILED);
-        // Entrega na ordem de produção (o `CpuMirror` fica com o mais recente).
+        // Deliver in production order (the `CpuMirror` ends up with the most recent).
         stream.slots.sort_by_key(|s| s.produced);
         for slot in &mut stream.slots {
             if slot.state.load(Ordering::Acquire) != READY {
                 continue;
             }
             let sink = world.get::<PrismReadback>(entity).map(|r| r.sink);
-            // Se o device foi perdido entre o callback e aqui, `get_mapped_range` devolve erro
-            // (ou, no pior caso, entra em pânico: contido). O staging é então descartado
-            // (phase-0 §3.4, regra 5).
+            // If the device was lost between the callback and here, `get_mapped_range` returns
+            // an error (or, in the worst case, panics: contained). The staging buffer is then
+            // dropped (phase-0 §3.4, rule 5).
             let ok = catch_unwind(AssertUnwindSafe(|| {
                 let mapped = match slot.buffer.slice(..).get_mapped_range() {
                     Ok(view) => {
@@ -315,7 +317,7 @@ fn deliver_readbacks(
     }
 }
 
-/// `RenderSystems::Cleanup` (depois do submit do frame): cópias para o ring e `map_async`.
+/// `RenderSystems::Cleanup` (after the frame's submit): copies into the ring and `map_async`.
 fn copy_readbacks(
     extracted: Res<ExtractedReadbacks>,
     mut ring: ResMut<ReadbackRing>,
@@ -326,8 +328,8 @@ fn copy_readbacks(
 ) {
     let live: HashSet<Entity> = extracted.0.iter().map(|(e, ..)| *e).collect();
     ring.streams.retain(|e, _| live.contains(e));
-    // O render world renderiza o estado do frame `FrameCount − 1` do main world (o `FrameCount`
-    // é incrementado no `Last`, antes do extract).
+    // The render world renders the state of main world frame `FrameCount − 1` (`FrameCount` is
+    // incremented in `Last`, before extract).
     let produced = frame.map_or(0, |f| f.0.saturating_sub(1));
     let mut encoder = None;
     let mut to_map = Vec::new();
@@ -348,7 +350,7 @@ fn copy_readbacks(
             continue;
         }
         let Some(gpu) = buffers.get(id) else { continue };
-        // Cópias têm de ser múltiplas de 4 bytes (`COPY_BUFFER_ALIGNMENT`).
+        // Copies must be multiples of 4 bytes (`COPY_BUFFER_ALIGNMENT`).
         let full = gpu.buffer.size() & !3;
         let (offset, size) = match range {
             None => (0, full),
@@ -410,7 +412,7 @@ fn copy_readbacks(
     }
 }
 
-/// Registra o caminho do Prism (main e render world). Chamado pelo `PrismGpuPlugin`.
+/// Registers Prism's path (main and render world). Called by `PrismGpuPlugin`.
 pub(crate) fn build(app: &mut App) {
     app.init_resource::<ReadbackBackend>()
         .init_resource::<PendingReads>()
@@ -435,21 +437,22 @@ fn backend(world: &World) -> ReadbackBackend {
 }
 
 // ---------------------------------------------------------------------------
-// Caminho do Bevy
+// Bevy's path
 // ---------------------------------------------------------------------------
 
-/// Marca uma entidade de readback do caminho do Bevy.
+/// Marks a readback entity on Bevy's path.
 #[derive(Component)]
 struct ReadbackTarget<T: GpuType> {
     once: bool,
     _m: PhantomData<fn() -> T>,
 }
 
-/// Tipos `T` para os quais o observer global do caminho do Bevy já foi registrado.
+/// `T` types for which Bevy's path global observer has already been registered.
 #[derive(Resource, Default)]
 struct RegisteredReadbacks(HashSet<(TypeId, bool)>);
 
-/// Registra (uma vez por tipo) um observer global que traduz `ReadbackComplete` em algo tipado.
+/// Registers (once per type) a global observer that turns `ReadbackComplete` into something
+/// typed.
 fn ensure_bevy_observer<T: GpuType>(world: &mut World, mirror: bool) {
     let mut reg = world.get_resource_or_init::<RegisteredReadbacks>();
     if !reg.0.insert((TypeId::of::<T>(), mirror)) {
@@ -509,7 +512,7 @@ fn update_mirror_bevy<T: GpuType>(
 // API
 // ---------------------------------------------------------------------------
 
-/// Construtor devolvido por [`GpuReadbackCommandsExt::readback`].
+/// Builder returned by [`GpuReadbackCommandsExt::readback`].
 pub struct ReadbackBuilder<'w, 's, 'a, T: GpuType> {
     commands: &'a mut Commands<'w, 's>,
     buffer: GpuBuffer<T>,
@@ -548,28 +551,28 @@ impl<'w, 's, 'a, T: GpuType> ReadbackBuilder<'w, 's, 'a, T> {
         ec
     }
 
-    /// Lê o buffer uma vez. A entidade é despawnada depois de disparar o [`GpuRead<T>`].
+    /// Reads the buffer once. The entity is despawned after triggering the [`GpuRead<T>`].
     pub fn once(self) -> EntityCommands<'a> {
         self.spawn(true)
     }
 
-    /// Lê o buffer todo frame, até a entidade ser despawnada.
+    /// Reads the buffer every frame, until the entity is despawned.
     pub fn every_frame(self) -> EntityCommands<'a> {
         self.spawn(false)
     }
 }
 
-/// Extensão de [`Commands`] para ler buffers de volta da GPU.
+/// [`Commands`] extension to read buffers back from the GPU.
 pub trait GpuReadbackCommandsExt<'w, 's> {
-    /// Começa um readback de `buffer`; termine com `.once()` ou `.every_frame()` e observe
-    /// [`GpuRead<T>`] na entidade devolvida.
+    /// Starts a readback of `buffer`; finish with `.once()` or `.every_frame()` and observe
+    /// [`GpuRead<T>`] on the returned entity.
     ///
     /// ```no_run
     /// # use bevy::prelude::*;
     /// # use prism_gpu::*;
     /// fn read(mut commands: Commands, buf: Res<MyBuf>) {
     ///     commands.readback(&buf.0).once().observe(|ev: On<GpuRead<u32>>| {
-    ///         info!("contador = {} ({} frames atrás)", ev.data()[0], ev.frame_age);
+    ///         info!("counter = {} ({} frames ago)", ev.data()[0], ev.frame_age);
     ///     });
     /// }
     /// # #[derive(Resource)] struct MyBuf(GpuBuffer<u32>);
@@ -592,12 +595,12 @@ impl<'w, 's> GpuReadbackCommandsExt<'w, 's> for Commands<'w, 's> {
     }
 }
 
-/// Componente que mantém uma cópia na CPU, atualizada todo frame, do conteúdo de um
+/// Component that keeps a CPU copy, updated every frame, of the contents of a
 /// [`GpuBuffer<T>`].
 ///
-/// Ao ser inserido, cria o pedido de readback contínuo na mesma entidade (caminho do
-/// [`ReadbackBackend`] atual); ao ser removido, remove-o. No caminho do Prism, a memória de
-/// [`Self::latest`] é reaproveitada entre atualizações.
+/// When inserted, it creates the continuous readback request on the same entity (on the
+/// current [`ReadbackBackend`]'s path); when removed, it removes it. On Prism's path, the memory
+/// of [`Self::latest`] is reused between updates.
 ///
 /// ```no_run
 /// # use bevy::prelude::*;
@@ -609,7 +612,7 @@ impl<'w, 's> GpuReadbackCommandsExt<'w, 's> for Commands<'w, 's> {
 /// fn show(q: Query<&CpuMirror<u32>>) {
 ///     for m in &q {
 ///         if let Some(v) = m.latest() {
-///             info!("contador = {} (idade {} frames)", v[0], m.frame_age());
+///             info!("counter = {} (age {} frames)", v[0], m.frame_age());
 ///         }
 ///     }
 /// }
@@ -625,7 +628,7 @@ pub struct CpuMirror<T: GpuType> {
 }
 
 impl<T: GpuType> CpuMirror<T> {
-    /// Espelho de `buffer` (ainda sem dados).
+    /// Mirror of `buffer` (no data yet).
     pub fn new(buffer: &GpuBuffer<T>) -> Self {
         Self {
             buffer: buffer.clone(),
@@ -636,28 +639,28 @@ impl<T: GpuType> CpuMirror<T> {
         }
     }
 
-    /// O buffer espelhado.
+    /// The mirrored buffer.
     pub fn buffer(&self) -> &GpuBuffer<T> {
         &self.buffer
     }
 
-    /// O conteúdo mais recente recebido, se já chegou algum.
+    /// The most recent contents received, if any has arrived.
     pub fn latest(&self) -> Option<&[T]> {
         self.latest.as_deref()
     }
 
-    /// Idade, em frames do main world, dos dados de [`Self::latest`] no frame em que chegaram
-    /// (`FrameCount` da chegada − [`Self::frame`]). Medida no caminho do Prism.
+    /// Age, in main world frames, of the data in [`Self::latest`] at the frame it arrived
+    /// (arrival `FrameCount` − [`Self::frame`]). Measured on Prism's path.
     pub fn frame_age(&self) -> u32 {
         self.frame_age
     }
 
-    /// `FrameCount` do frame do main world cujo estado está em [`Self::latest`].
+    /// `FrameCount` of the main world frame whose state is in [`Self::latest`].
     pub fn frame(&self) -> u32 {
         self.frame
     }
 
-    /// Quantas atualizações já chegaram.
+    /// How many updates have arrived.
     pub fn updates(&self) -> u64 {
         self.updates
     }
@@ -694,9 +697,9 @@ impl<T: GpuType> CpuMirror<T> {
     }
 }
 
-/// Espelho **sem tipo** de uma faixa de um buffer (bytes), atualizado todo frame pelo caminho do
-/// Prism: para quem não conhece o `T` do buffer (o inspector lê só as linhas visíveis de uma
-/// tabela de 1M elementos). Com o [`ReadbackBackend::Bevy`] não faz nada.
+/// **Untyped** mirror of a byte range of a buffer, updated every frame by Prism's path: for
+/// code that doesn't know the buffer's `T` (the inspector reads only the visible rows of a
+/// 1M-element table). With [`ReadbackBackend::Bevy`] it does nothing.
 #[derive(Component)]
 #[component(on_insert, on_remove)]
 pub struct GpuBytesMirror {
@@ -708,8 +711,8 @@ pub struct GpuBytesMirror {
 }
 
 impl GpuBytesMirror {
-    /// Espelho dos bytes `range` de `buffer` (a faixa é cortada no tamanho do buffer e alinhada a
-    /// 4 bytes: o início para baixo, o tamanho para cima).
+    /// Mirror of bytes `range` of `buffer` (the range is clamped to the buffer size and aligned
+    /// to 4 bytes: the start down, the size up).
     pub fn new(buffer: Handle<ShaderBuffer>, range: std::ops::Range<u64>) -> Self {
         Self {
             buffer,
@@ -720,27 +723,27 @@ impl GpuBytesMirror {
         }
     }
 
-    /// O buffer.
+    /// The buffer.
     pub fn buffer(&self) -> &Handle<ShaderBuffer> {
         &self.buffer
     }
 
-    /// A faixa pedida (bytes).
+    /// The requested range (bytes).
     pub fn range(&self) -> std::ops::Range<u64> {
         self.range.clone()
     }
 
-    /// Os bytes mais recentes (a partir de `range.start & !3`).
+    /// The most recent bytes (starting at `range.start & !3`).
     pub fn latest(&self) -> Option<&[u8]> {
         self.latest.as_deref()
     }
 
-    /// `FrameCount` do frame cujo estado está em [`Self::latest`].
+    /// `FrameCount` of the frame whose state is in [`Self::latest`].
     pub fn frame(&self) -> u32 {
         self.frame
     }
 
-    /// Quantas atualizações já chegaram.
+    /// How many updates have arrived.
     pub fn updates(&self) -> u64 {
         self.updates
     }
@@ -792,7 +795,7 @@ mod tests {
         let mut bytes = vec![0u8; 1];
         bytes.extend_from_slice(bytemuck::cast_slice(&src));
         bytes.push(9);
-        // Começa num offset ímpar para forçar desalinhamento.
+        // Starts at an odd offset to force misalignment.
         let v: Vec<Vec4> = bytes_to_vec(&bytes[1..]);
         assert_eq!(v, src);
     }

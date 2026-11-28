@@ -1,4 +1,4 @@
-//! `GpuBuffer<T>` (sobre o `ShaderBuffer` do Bevy), `GpuTexture` e o `SystemParam` `GpuAssets`.
+//! `GpuBuffer<T>` (over Bevy's `ShaderBuffer`), `GpuTexture` and the `GpuAssets` `SystemParam`.
 
 use std::any::type_name;
 use std::borrow::Cow;
@@ -16,18 +16,18 @@ use prism_bevy_compat::render::{
 
 use crate::GpuType;
 
-/// Buffer de GPU tipado: um `Handle<ShaderBuffer>` cujo conteúdo é um array de `T`.
+/// Typed GPU buffer: a `Handle<ShaderBuffer>` whose contents are an array of `T`.
 ///
-/// É só um handle: clonar é barato e as cópias apontam para o mesmo buffer. O buffer em si é um
-/// asset `ShaderBuffer` do Bevy, então é recriado automaticamente depois de um recover do device
-/// (com os dados, se tiver cópia na CPU; ver [`GpuBufferDesc::keep_cpu_copy`]).
+/// It's just a handle: cloning is cheap and the clones point to the same buffer. The buffer
+/// itself is a Bevy `ShaderBuffer` asset, so it is recreated automatically after a device
+/// recover (with the data, if it has a CPU copy; see [`GpuBufferDesc::keep_cpu_copy`]).
 pub struct GpuBuffer<T: GpuType> {
     handle: Handle<ShaderBuffer>,
     _m: PhantomData<fn() -> T>,
 }
 
 impl<T: GpuType> GpuBuffer<T> {
-    /// Envolve um handle existente. O conteúdo do buffer tem de ser um array de `T`.
+    /// Wraps an existing handle. The buffer's contents must be an array of `T`.
     pub fn from_handle(handle: Handle<ShaderBuffer>) -> Self {
         Self {
             handle,
@@ -35,17 +35,17 @@ impl<T: GpuType> GpuBuffer<T> {
         }
     }
 
-    /// O handle do `ShaderBuffer` subjacente.
+    /// The underlying `ShaderBuffer` handle.
     pub fn handle(&self) -> &Handle<ShaderBuffer> {
         &self.handle
     }
 
-    /// O id do asset subjacente.
+    /// The underlying asset id.
     pub fn id(&self) -> AssetId<ShaderBuffer> {
         self.handle.id()
     }
 
-    /// Consome o `GpuBuffer` e devolve o handle.
+    /// Consumes the `GpuBuffer` and returns the handle.
     pub fn into_handle(self) -> Handle<ShaderBuffer> {
         self.handle
     }
@@ -86,32 +86,32 @@ impl<T: GpuType> From<GpuBuffer<T>> for Handle<ShaderBuffer> {
     }
 }
 
-/// Descrição completa de um [`GpuBuffer`], para [`GpuAssets::buffer_desc`].
+/// Full description of a [`GpuBuffer`], for [`GpuAssets::buffer_desc`].
 #[derive(Clone, Debug)]
 pub struct GpuBufferDesc<T: GpuType> {
-    /// Dados iniciais. `None` cria um buffer de `len` elementos (zerado pelo wgpu).
+    /// Initial data. `None` creates a buffer of `len` elements (zeroed by wgpu).
     pub data: Option<Vec<T>>,
-    /// Número de elementos quando `data` é `None` (ignorado quando há dados).
+    /// Element count when `data` is `None` (ignored when there is data).
     pub len: u64,
-    /// Usos do buffer. Padrão: `STORAGE | COPY_SRC | COPY_DST`. Junte `UNIFORM` para
-    /// `var<uniform>` ou `INDIRECT` para dispatch indireto.
+    /// Buffer usages. Default: `STORAGE | COPY_SRC | COPY_DST`. Add `UNIFORM` for
+    /// `var<uniform>` or `INDIRECT` for indirect dispatch.
     pub usage: BufferUsages,
-    /// Mantém uma cópia dos dados na CPU (`RenderAssetUsages::default()`, ou seja,
+    /// Keeps a copy of the data on the CPU (`RenderAssetUsages::default()`, i.e.
     /// `MAIN_WORLD | RENDER_WORLD`).
     ///
-    /// Com cópia, [`GpuAssets::read`] e [`GpuAssets::write_range`] funcionam e o conteúdo volta
-    /// depois de um recover do device. Sem cópia (`RENDER_WORLD`), os dados iniciais são enviados
-    /// uma vez e descartados no main world, e o buffer volta **zerado** depois de um recover
+    /// With a copy, [`GpuAssets::read`] and [`GpuAssets::write_range`] work and the contents come
+    /// back after a device recover. Without a copy (`RENDER_WORLD`), the initial data is uploaded
+    /// once and discarded in the main world, and the buffer comes back **zeroed** after a recover
     /// (phase-0 §3.4).
     ///
-    /// Padrão: `true` quando há dados iniciais, `false` quando não há.
+    /// Default: `true` when there is initial data, `false` when there isn't.
     pub keep_cpu_copy: bool,
-    /// Rótulo do buffer para debuggers. Padrão: o nome do tipo `T`.
+    /// Buffer label for debuggers. Default: the name of type `T`.
     pub label: Option<Cow<'static, str>>,
 }
 
 impl<T: GpuType> GpuBufferDesc<T> {
-    /// Buffer com os dados dados (com cópia na CPU por padrão).
+    /// Buffer with the given data (with a CPU copy by default).
     pub fn from_data(data: Vec<T>) -> Self {
         Self {
             len: data.len() as u64,
@@ -122,7 +122,7 @@ impl<T: GpuType> GpuBufferDesc<T> {
         }
     }
 
-    /// Buffer de `len` elementos sem dados iniciais (sem cópia na CPU por padrão).
+    /// Buffer of `len` elements without initial data (no CPU copy by default).
     pub fn uninit(len: u64) -> Self {
         Self {
             data: None,
@@ -133,25 +133,25 @@ impl<T: GpuType> GpuBufferDesc<T> {
         }
     }
 
-    /// Substitui os usos do buffer.
+    /// Replaces the buffer's usages.
     pub fn usage(mut self, usage: BufferUsages) -> Self {
         self.usage = usage;
         self
     }
 
-    /// Acrescenta usos aos atuais (ex.: `BufferUsages::UNIFORM`).
+    /// Adds usages to the current ones (e.g. `BufferUsages::UNIFORM`).
     pub fn add_usage(mut self, usage: BufferUsages) -> Self {
         self.usage |= usage;
         self
     }
 
-    /// Define se o buffer mantém cópia na CPU (ver [`Self::keep_cpu_copy`](GpuBufferDesc#structfield.keep_cpu_copy)).
+    /// Sets whether the buffer keeps a CPU copy (see [`Self::keep_cpu_copy`](GpuBufferDesc#structfield.keep_cpu_copy)).
     pub fn keep_cpu_copy(mut self, keep: bool) -> Self {
         self.keep_cpu_copy = keep;
         self
     }
 
-    /// Define o rótulo do buffer.
+    /// Sets the buffer's label.
     pub fn label(mut self, label: impl Into<Cow<'static, str>>) -> Self {
         self.label = Some(label.into());
         self
@@ -165,13 +165,13 @@ impl<T: GpuType> GpuBufferDesc<T> {
         };
         let mut sb = match self.data {
             Some(data) => ShaderBuffer::new(data, asset_usage),
-            // Com cópia na CPU e sem dados: começa zerado na CPU para `read`/`write_range`.
+            // With a CPU copy and no data: starts zeroed on the CPU for `read`/`write_range`.
             None if self.keep_cpu_copy => {
                 ShaderBuffer::new(vec![T::zeroed(); self.len as usize], asset_usage)
             }
             None => {
                 let mut sb = ShaderBuffer::with_size(self.len * T::SIZE, asset_usage);
-                // Sem cópia na CPU: preserva o conteúdo da GPU num `resize`.
+                // No CPU copy: preserve the GPU contents on `resize`.
                 sb.copy_on_resize = true;
                 sb
             }
@@ -193,10 +193,10 @@ fn short_type_name<T>() -> &'static str {
     &full[start..]
 }
 
-/// Textura de GPU (handle de `Image`) criada por [`GpuAssets::storage_texture_2d`]/`_3d`.
+/// GPU texture (an `Image` handle) created by [`GpuAssets::storage_texture_2d`]/`_3d`.
 ///
-/// Tem `STORAGE_BINDING | TEXTURE_BINDING | COPY_SRC | COPY_DST`, então pode ser escrita por um
-/// kernel e exibida num `Sprite`/material.
+/// Has `STORAGE_BINDING | TEXTURE_BINDING | COPY_SRC | COPY_DST`, so it can be written by a
+/// kernel and displayed in a `Sprite`/material.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Deref, DerefMut)]
 pub struct GpuTexture(pub Handle<Image>);
 
@@ -212,7 +212,7 @@ impl From<&GpuTexture> for AssetId<Image> {
     }
 }
 
-/// `SystemParam` para criar e editar recursos de GPU do Prism no main world.
+/// `SystemParam` to create and edit Prism GPU resources in the main world.
 ///
 /// ```no_run
 /// # use bevy::prelude::*;
@@ -231,56 +231,56 @@ pub struct GpuAssets<'w> {
 }
 
 impl GpuAssets<'_> {
-    /// Cria um buffer com os dados dados, com cópia na CPU (`RenderAssetUsages::default()`).
+    /// Creates a buffer with the given data, with a CPU copy (`RenderAssetUsages::default()`).
     pub fn buffer<T: GpuType>(&mut self, data: Vec<T>) -> GpuBuffer<T> {
         self.buffer_desc(GpuBufferDesc::from_data(data))
     }
 
-    /// Cria um buffer de `len` elementos só na GPU (`ShaderBufferData::Uninitialized`, zerado
-    /// pelo wgpu, `RENDER_WORLD`).
+    /// Creates a GPU-only buffer of `len` elements (`ShaderBufferData::Uninitialized`, zeroed
+    /// by wgpu, `RENDER_WORLD`).
     pub fn buffer_uninit<T: GpuType>(&mut self, len: u64) -> GpuBuffer<T> {
         self.buffer_desc(GpuBufferDesc::uninit(len))
     }
 
-    /// Cria um buffer a partir de uma descrição completa.
+    /// Creates a buffer from a full description.
     pub fn buffer_desc<T: GpuType>(&mut self, desc: GpuBufferDesc<T>) -> GpuBuffer<T> {
         let b = GpuBuffer::from_handle(self.buffers.add(desc.into_shader_buffer()));
         record_element::<T>(b.id());
         b
     }
 
-    /// Cria um contador atômico (`array<atomic<u32>>` de 1 elemento, começa em 0).
+    /// Creates an atomic counter (1-element `array<atomic<u32>>`, starts at 0).
     pub fn counter(&mut self) -> GpuBuffer<u32> {
         self.buffer(vec![0u32])
     }
 
-    /// A cópia na CPU do conteúdo do buffer, se existir.
+    /// The CPU copy of the buffer's contents, if any.
     ///
-    /// Devolve `None` para buffers sem cópia na CPU. Não reflete o que a GPU escreveu: para isso
-    /// use o readback (`commands.readback(&buf)` ou [`CpuMirror`](crate::CpuMirror)).
+    /// Returns `None` for buffers without a CPU copy. Doesn't reflect what the GPU wrote: for
+    /// that, use readback (`commands.readback(&buf)` or [`CpuMirror`](crate::CpuMirror)).
     pub fn read<T: GpuType>(&self, buffer: &GpuBuffer<T>) -> Option<&[T]> {
         self.buffers.get(buffer.id())?.cast_slice::<T>()
     }
 
-    /// Escreve `data` a partir do elemento `offset` na cópia da CPU e reenvia o buffer.
+    /// Writes `data` starting at element `offset` in the CPU copy and re-uploads the buffer.
     ///
-    /// ⚠️ O buffer **inteiro** é reenviado a partir da cópia da CPU: o que a GPU escreveu nele é
-    /// sobrescrito. Buffers sem cópia na CPU não podem ser escritos assim (um aviso é emitido).
+    /// ⚠️ The **whole** buffer is re-uploaded from the CPU copy: whatever the GPU wrote to it is
+    /// overwritten. Buffers without a CPU copy can't be written this way (a warning is emitted).
     ///
     /// # Panics
     ///
-    /// Se `offset + data.len()` passar do fim do buffer.
+    /// If `offset + data.len()` goes past the end of the buffer.
     pub fn write_range<T: GpuType>(&mut self, buffer: &GpuBuffer<T>, offset: u64, data: &[T]) {
         let Some(mut sb) = self.buffers.get_mut(buffer.id()) else {
             warn!(
-                "GpuAssets::write_range: buffer {:?} não existe",
+                "GpuAssets::write_range: buffer {:?} does not exist",
                 buffer.id()
             );
             return;
         };
         let Some(slice) = sb.cast_slice_mut::<T>() else {
             warn!(
-                "GpuAssets::write_range: o buffer {:?} não tem cópia na CPU (crie-o com keep_cpu_copy)",
+                "GpuAssets::write_range: buffer {:?} has no CPU copy (create it with keep_cpu_copy)",
                 buffer.id()
             );
             return;
@@ -289,23 +289,23 @@ impl GpuAssets<'_> {
         let end = start + data.len();
         assert!(
             end <= slice.len(),
-            "GpuAssets::write_range: intervalo {start}..{end} fora do buffer de {} elementos",
+            "GpuAssets::write_range: range {start}..{end} out of bounds for a buffer of {} elements",
             slice.len()
         );
         slice[start..end].copy_from_slice(data);
     }
 
-    /// Redimensiona o buffer para `len` elementos.
+    /// Resizes the buffer to `len` elements.
     ///
-    /// Com cópia na CPU, os dados são truncados ou completados com zeros e reenviados. Sem cópia,
-    /// o buffer da GPU é realocado e o conteúdo antigo é copiado (`copy_on_resize`).
+    /// With a CPU copy, the data is truncated or zero-padded and re-uploaded. Without a copy, the
+    /// GPU buffer is reallocated and the old contents are copied (`copy_on_resize`).
     pub fn resize<T: GpuType>(&mut self, buffer: &GpuBuffer<T>, len: u64) {
         if let Some(mut sb) = self.buffers.get_mut(buffer.id()) {
             sb.resize(len * T::SIZE);
         }
     }
 
-    /// Número de elementos do buffer (tamanho do buffer na GPU / `T::SIZE`).
+    /// The buffer's element count (GPU buffer size / `T::SIZE`).
     pub fn len<T: GpuType>(&self, buffer: &GpuBuffer<T>) -> Option<u64> {
         let sb = self.buffers.get(buffer.id())?;
         let bytes = match &sb.data {
@@ -315,7 +315,7 @@ impl GpuAssets<'_> {
         Some(bytes / T::SIZE)
     }
 
-    /// Cria uma textura 2D de storage (zerada, só na GPU). `size` aceita `UVec2`, `(w, h)` ou
+    /// Creates a 2D storage texture (zeroed, GPU only). `size` accepts `UVec2`, `(w, h)` or
     /// `[w, h]`.
     pub fn storage_texture_2d(
         &mut self,
@@ -334,7 +334,7 @@ impl GpuAssets<'_> {
         )
     }
 
-    /// Cria uma textura 3D de storage (zerada, só na GPU). `size` aceita `UVec3`, `(w, h, d)` ou
+    /// Creates a 3D storage texture (zeroed, GPU only). `size` accepts `UVec3`, `(w, h, d)` or
     /// `[w, h, d]`.
     pub fn storage_texture_3d(
         &mut self,
@@ -367,12 +367,12 @@ impl GpuAssets<'_> {
         GpuTexture(self.images.add(image))
     }
 
-    /// Acesso direto aos `ShaderBuffer`s (escape hatch).
+    /// Direct access to the `ShaderBuffer`s (escape hatch).
     pub fn shader_buffers(&mut self) -> &mut Assets<ShaderBuffer> {
         &mut self.buffers
     }
 
-    /// Acesso direto às `Image`s (escape hatch).
+    /// Direct access to the `Image`s (escape hatch).
     pub fn images(&mut self) -> &mut Assets<Image> {
         &mut self.images
     }
@@ -390,17 +390,17 @@ mod tests {
     }
 }
 
-/// O tipo do elemento de um buffer criado pelo [`GpuAssets`] (para quem só tem o id: o
-/// inspector mostra a tabela do buffer por campo).
+/// The element type of a buffer created by [`GpuAssets`] (for code that only has the id: the
+/// inspector shows the buffer's table per field).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BufferElement {
-    /// Nome curto do tipo Rust (`Blade`, `u32`).
+    /// Short name of the Rust type (`Blade`, `u32`).
     pub type_name: &'static str,
-    /// Tipo WGSL do elemento (`Blade`, `vec4<f32>`).
+    /// WGSL type of the element (`Blade`, `vec4<f32>`).
     pub wgsl: Cow<'static, str>,
-    /// Declarações WGSL dos structs usados (dependências primeiro; vazio para tipos básicos).
+    /// WGSL declarations of the structs used (dependencies first; empty for basic types).
     pub definitions: String,
-    /// Tamanho do elemento (stride do `array<T>`), em bytes.
+    /// Element size (stride of the `array<T>`), in bytes.
     pub size: u64,
 }
 
@@ -420,8 +420,8 @@ fn record_element<T: GpuType>(id: AssetId<ShaderBuffer>) {
     }
 }
 
-/// O tipo do elemento do buffer `id`, se ele foi criado pelo [`GpuAssets`] (registro global do
-/// processo: ids de buffers já liberados podem continuar aqui).
+/// The element type of buffer `id`, if it was created by [`GpuAssets`] (process-wide global
+/// registry: ids of buffers already freed may remain here).
 pub fn buffer_element(id: AssetId<ShaderBuffer>) -> Option<BufferElement> {
     ELEMENTS.lock().ok()?.get(&id).cloned()
 }

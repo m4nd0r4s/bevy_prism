@@ -111,13 +111,10 @@ fn storage_buffer_limit_lists_the_bindings(gpu: &mut GpuTestContext) {
     let reports = storage_limit_reports();
     let report = reports
         .iter()
-        .find(|r| r.contains("`storage_many` (main pass)") && r.contains("estágio fragment"))
+        .find(|r| r.contains("`storage_many` (main pass)") && r.contains("fragment stage"))
         .unwrap_or_else(|| panic!("sem relatório do fragment: {reports:#?}"));
     println!("{report}");
-    assert!(
-        report.contains("acima do limite (8 por estágio)"),
-        "{report}"
-    );
+    assert!(report.contains("above the limit (8 per stage)"), "{report}");
     for i in 0..9 {
         assert!(
             report.contains(&format!("`s{i}` (material `storage_many`)")),
@@ -208,7 +205,7 @@ fn storage_texture_limit_lists_the_bindings(gpu: &mut GpuTestContext) {
     );
     let report = report_with(&[
         "`storage_tex_many` (main pass)",
-        "storage textures no estágio fragment",
+        "storage textures in the fragment stage",
     ]);
     println!("{report}");
     assert!(report.contains("5 storage textures"), "{report}");
@@ -248,7 +245,7 @@ fn uniform_buffer_limit_counts_bevy_and_material(gpu: &mut GpuTestContext) {
     );
     let report = report_with(&[
         "`storage_few` (main pass)",
-        "uniform buffers no estágio fragment",
+        "uniform buffers in the fragment stage",
     ]);
     println!("{report}");
     assert!(
@@ -306,7 +303,7 @@ fn oit_adds_bevy_storage_buffers_to_the_count(gpu: &mut GpuTestContext) {
         );
         let report = report_with(&[
             "`storage_oit` (main pass)",
-            "storage buffers no estágio fragment",
+            "storage buffers in the fragment stage",
         ]);
         println!("{report}");
         assert!(
@@ -321,7 +318,7 @@ fn oit_adds_bevy_storage_buffers_to_the_count(gpu: &mut GpuTestContext) {
     // O relatório com OIT é o de mais buffers do Bevy (com `debug` há também o sem OIT).
     let report = storage_limit_reports()
         .into_iter()
-        .filter(|r| r.contains("`storage_oit` (main pass)") && r.contains("estágio fragment"))
+        .filter(|r| r.contains("`storage_oit` (main pass)") && r.contains("fragment stage"))
         .max_by_key(|r| r.matches("Bevy (").count())
         .expect("relatório do storage_oit");
     println!("{report}");

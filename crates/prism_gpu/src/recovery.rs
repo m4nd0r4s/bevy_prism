@@ -1,26 +1,28 @@
-//! Recovery do device (bead E2_REC; spike F e phase-0 §3.4).
+//! Device recovery (bead E2_REC; spike F and phase-0 §3.4).
 //!
-//! O [`PrismGpuPlugin`](crate::PrismGpuPlugin) instala um **wrapper** sobre o
-//! `RenderErrorHandler` do Bevy:
+//! [`PrismGpuPlugin`](crate::PrismGpuPlugin) installs a **wrapper** over Bevy's
+//! `RenderErrorHandler`:
 //!
-//! - o handler que estava instalado (o do usuário, ou o padrão do Bevy, que sai do app) fica no
-//!   recurso [`UserRenderErrorHandler`] e continua a decidir a política. Se o usuário inserir um
-//!   `RenderErrorHandler` novo depois (por exemplo no `Startup`), o Prism move-o para lá e volta a
-//!   instalar o wrapper no frame seguinte;
-//! - quando a decisão é `Recover`, o Prism emite [`GpuStateLost`] no main world (com a lista dos
-//!   buffers só-GPU, que voltam vazios), conta a recuperação em [`GpuRecoveryState`] e abre uma
-//!   janela de tolerância: erros **residuais** do device antigo entregues logo depois (regra 4)
-//!   viram outro `Recover` silencioso, em vez de parar o app;
-//! - um `poll` não bloqueante do device por frame (regra 3) faz o `DeviceLost` ser percebido no
-//!   frame seguinte, e não ~140 frames depois.
+//! - the handler that was installed (the user's, or Bevy's default, which exits the app) moves
+//!   to the [`UserRenderErrorHandler`] resource and keeps deciding the policy. If the user
+//!   inserts a new `RenderErrorHandler` later (for example in `Startup`), Prism moves it there
+//!   and reinstalls the wrapper on the next frame;
+//! - when the decision is `Recover`, Prism emits [`GpuStateLost`] in the main world (with the
+//!   list of GPU-only buffers, which come back empty), counts the recovery in
+//!   [`GpuRecoveryState`] and opens a tolerance window: **residual** errors from the old device
+//!   delivered right after (rule 4) become another silent `Recover`, instead of stopping the
+//!   app;
+//! - a non-blocking device `poll` per frame (rule 3) makes the `DeviceLost` noticed on the next
+//!   frame, not ~140 frames later.
 //!
-//! O que volta sozinho depois do recover: todo recurso `init_gpu_resource` do Prism (pipelines e
-//! bind groups dos kernels, o ring de readback), e os `GpuBuffer` com `keep_cpu_copy` (o Bevy
-//! re-envia os `ShaderBuffer` com `RenderAssetUsages::MAIN_WORLD`). Buffers só-GPU voltam
-//! zerados: jobs `RunOnce` marcados com `RerunOnRecovery` (no `prism_compute`) rodam de novo.
+//! What comes back on its own after the recover: every Prism `init_gpu_resource` resource
+//! (kernel pipelines and bind groups, the readback ring), and `GpuBuffer`s with `keep_cpu_copy`
+//! (Bevy re-uploads `ShaderBuffer`s with `RenderAssetUsages::MAIN_WORLD`). GPU-only buffers
+//! come back zeroed: `RunOnce` jobs marked with `RerunOnRecovery` (in `prism_compute`) run
+//! again.
 //!
-//! Para recuperar, o handler do usuário tem de devolver `Recover`. Há dois prontos:
-//! [`recover_on_device_lost`] e [`always_recover`].
+//! To recover, the user's handler must return `Recover`. There are two ready-made ones:
+//! [`recover_on_device_lost`] and [`always_recover`].
 //!
 //! ```no_run
 //! use bevy::prelude::*;
@@ -32,7 +34,7 @@
 //!     .insert_resource(RenderErrorHandler(recover_on_device_lost))
 //!     .add_systems(Update, |mut lost: MessageReader<GpuStateLost>| {
 //!         for ev in lost.read() {
-//!             warn!("GPU perdida ({:?}); {} buffers só-GPU zerados", ev.error, ev.gpu_only_buffers.len());
+//!             warn!("GPU lost ({:?}); {} GPU-only buffers zeroed", ev.error, ev.gpu_only_buffers.len());
 //!         }
 //!     })
 //!     .run();
@@ -45,7 +47,7 @@ use bevy::app::AppExit;
 use bevy::asset::RenderAssetUsages;
 use bevy::diagnostic::FrameCount;
 use bevy::prelude::*;
-/// Tipos do tratamento de erros do Bevy (reexportados da `prism_bevy_compat`).
+/// Bevy's error handling types (re-exported from `prism_bevy_compat`).
 pub use prism_bevy_compat::error::{
     ErrorType, RenderCreation, RenderError, RenderErrorHandler, RenderErrorPolicy, WgpuSettings,
 };
@@ -53,23 +55,22 @@ use prism_bevy_compat::error::{RenderDevice, poll_device};
 use prism_bevy_compat::render::ShaderBuffer;
 use prism_bevy_compat::schedule::{Render, RenderApp, RenderStartup, RenderSystems};
 
-/// Assinatura de um `RenderErrorHandler` do Bevy (`(erro, main world, render world)`).
+/// Signature of a Bevy `RenderErrorHandler` (`(error, main world, render world)`).
 pub type RenderErrorHandlerFn =
     for<'a> fn(&'a RenderError, &'a mut World, &'a mut World) -> RenderErrorPolicy;
 
-/// Configuração do recovery (main world).
+/// Recovery settings (main world).
 #[derive(Resource, Clone)]
 pub struct GpuRecoverySettings {
-    /// Frames, depois de concluído um recover, em que um novo erro ainda é tratado como
-    /// residual do device antigo (regra 4). Erros enquanto o recover ainda não terminou são
-    /// sempre residuais. Padrão: 3.
+    /// Frames, after a recover completes, during which a new error is still treated as
+    /// residual from the old device (rule 4). Errors while the recover hasn't finished are
+    /// always residual. Default: 3.
     pub residual_window_frames: u32,
-    /// Máximo de recuperações (não conta residuais). Acima disso o wrapper devolve
-    /// `StopRendering` e envia `AppExit::error()`, para não ficar em laço com um erro
-    /// persistente. Padrão: 8.
+    /// Max recoveries (residuals don't count). Above that the wrapper returns `StopRendering`
+    /// and sends `AppExit::error()`, so as not to loop on a persistent error. Default: 8.
     pub max_recoveries: u32,
-    /// Configuração do device novo usada por [`recover_on_device_lost`], [`always_recover`] e
-    /// pelos `Recover` residuais. Padrão: `WgpuSettings::default()`.
+    /// New device settings used by [`recover_on_device_lost`], [`always_recover`] and the
+    /// residual `Recover`s. Default: `WgpuSettings::default()`.
     pub wgpu_settings: WgpuSettings,
 }
 
@@ -83,28 +84,28 @@ impl Default for GpuRecoverySettings {
     }
 }
 
-/// O handler "de verdade" (do usuário ou o padrão do Bevy), chamado pelo wrapper do Prism.
+/// The "real" handler (the user's or Bevy's default), called by Prism's wrapper.
 #[derive(Resource, Clone, Copy)]
 pub struct UserRenderErrorHandler(pub RenderErrorHandlerFn);
 
-/// Mensagem (main world): o device foi perdido e vai ser recriado (`Recover`).
+/// Message (main world): the device was lost and will be recreated (`Recover`).
 ///
-/// Escrita no extract em que o Prism decidiu recuperar, antes do device novo existir; o
-/// `RenderStartup` roda de novo antes do próximo frame renderizado.
+/// Written in the extract in which Prism decided to recover, before the new device exists;
+/// `RenderStartup` runs again before the next rendered frame.
 #[derive(Message, Debug, Clone)]
 pub struct GpuStateLost {
-    /// Tipo do erro que causou a perda.
+    /// Type of the error that caused the loss.
     pub error: ErrorType,
-    /// Descrição do wgpu.
+    /// wgpu's description.
     pub description: String,
-    /// Número desta recuperação (1, 2, ...).
+    /// Number of this recovery (1, 2, ...).
     pub recovery: u32,
-    /// `ShaderBuffer`s sem cópia na CPU (`RenderAssetUsages` sem `MAIN_WORLD`): voltam **zerados**
-    /// do recover e têm de ser recalculados (ex.: jobs com `RerunOnRecovery`).
+    /// `ShaderBuffer`s without a CPU copy (`RenderAssetUsages` without `MAIN_WORLD`): they come
+    /// back **zeroed** from the recover and must be recomputed (e.g. jobs with `RerunOnRecovery`).
     pub gpu_only_buffers: Vec<AssetId<ShaderBuffer>>,
 }
 
-/// Estado do recovery (main world). Só leitura para o usuário.
+/// Recovery state (main world). Read-only for the user.
 #[derive(Resource, Debug, Default, Clone)]
 pub struct GpuRecoveryState {
     recoveries: u32,
@@ -115,29 +116,29 @@ pub struct GpuRecoveryState {
 }
 
 impl GpuRecoveryState {
-    /// Recuperações pedidas até agora (sem contar residuais).
+    /// Recoveries requested so far (not counting residuals).
     pub fn recoveries(&self) -> u32 {
         self.recoveries
     }
 
-    /// Erros residuais absorvidos (regra 4).
+    /// Residual errors absorbed (rule 4).
     pub fn residual_errors(&self) -> u32 {
         self.residual
     }
 
-    /// `true` entre o `Recover` e o fim do `RenderStartup` com o device novo.
+    /// `true` between the `Recover` and the end of `RenderStartup` with the new device.
     pub fn is_recovering(&self) -> bool {
         self.pending
     }
 }
 
-/// Geração do device: incrementada a cada execução do `RenderStartup` (1 na inicialização,
-/// +1 a cada recover concluído). O mesmo contador nos dois mundos.
+/// Device generation: incremented on every `RenderStartup` run (1 at initialization, +1 per
+/// completed recover). The same counter in both worlds.
 #[derive(Resource, Clone, Default, Debug)]
 pub struct GpuDeviceGeneration(Arc<AtomicU64>);
 
 impl GpuDeviceGeneration {
-    /// Geração atual.
+    /// Current generation.
     pub fn get(&self) -> u64 {
         self.0.load(Ordering::Acquire)
     }
@@ -147,13 +148,13 @@ fn bump_generation(generation: Res<GpuDeviceGeneration>) {
     generation.0.fetch_add(1, Ordering::AcqRel);
 }
 
-/// `poll` não bloqueante por frame (regra 3 da phase-0 §3.4).
+/// Non-blocking `poll` per frame (rule 3 of phase-0 §3.4).
 fn poll_every_frame(device: Res<RenderDevice>) {
     poll_device(&device);
 }
 
-/// Handler pronto: `Recover` em `DeviceLost`; para os outros erros, o comportamento padrão do
-/// Bevy (loga e sai do app).
+/// Ready-made handler: `Recover` on `DeviceLost`; for other errors, Bevy's default behavior
+/// (logs and exits the app).
 pub fn recover_on_device_lost(
     error: &RenderError,
     main_world: &mut World,
@@ -166,9 +167,9 @@ pub fn recover_on_device_lost(
     }
 }
 
-/// Handler pronto: `Recover` para qualquer erro (`DeviceLost`, `Validation`, `OutOfMemory`,
-/// `Internal`). Útil em testes e em apps que preferem continuar a qualquer custo; o
-/// [`GpuRecoverySettings::max_recoveries`] evita um laço infinito.
+/// Ready-made handler: `Recover` for any error (`DeviceLost`, `Validation`, `OutOfMemory`,
+/// `Internal`). Useful in tests and in apps that prefer to keep going at any cost;
+/// [`GpuRecoverySettings::max_recoveries`] prevents an infinite loop.
 pub fn always_recover(
     _error: &RenderError,
     main_world: &mut World,
@@ -185,57 +186,59 @@ fn creation(main_world: &World) -> RenderCreation {
     RenderCreation::Automatic(Box::new(settings))
 }
 
-/// Um erro de GPU visto pelo handler do Prism (`docs/phase-4-design.md` §4.6).
+/// A GPU error seen by Prism's handler (`docs/phase-4-design.md` §4.6).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GpuErrorRecord {
-    /// Tipo.
+    /// Type.
     pub ty: ErrorType,
-    /// Descrição do wgpu.
+    /// wgpu's description.
     pub description: String,
-    /// Dono pelo label: `prism_kernel_<nome>`, `prism_material_<nome>_<pass>`, `prism_job_..`;
-    /// `None` = sem dono (erro do Bevy ou sem label).
+    /// Owner by label: `prism_kernel_<name>`, `prism_material_<name>_<pass>`, `prism_job_..`;
+    /// `None` = no owner (a Bevy error or no label).
     pub owner: Option<String>,
-    /// `FrameCount` do main world.
+    /// Main world `FrameCount`.
     pub frame: u32,
-    /// O dono foi posto em quarentena e o erro ignorado (o app segue sem recriar o device).
+    /// The owner was quarantined and the error ignored (the app keeps going without recreating
+    /// the device).
     pub quarantined: bool,
 }
 
-/// Erros de GPU vistos pelo handler (main world). O inspector e o overlay de erros leem daqui;
-/// guarda os últimos 256.
+/// GPU errors seen by the handler (main world). The inspector and the error overlay read from
+/// here; it keeps the last 256.
 #[derive(Resource, Default, Debug, Clone)]
 pub struct GpuErrorLog {
-    /// Do mais antigo ao mais novo.
+    /// From oldest to newest.
     pub entries: Vec<GpuErrorRecord>,
-    /// Total desde o início (inclusive os descartados).
+    /// Total since the start (including the discarded ones).
     pub total: u64,
 }
 
-/// Quarentena (§4.6, só com a feature `debug` ou o inspector): um erro de **validação** cujo
-/// dono é achado pelo label é ignorado (`RenderErrorPolicy::Ignore`) em vez de ir para a
-/// política do usuário, e o dono é desligado pelo `prism_compute` (job: `Paused` + erro). Sem
-/// isto, a política continua a da Fase 2.
+/// Quarantine (§4.6, only with the `debug` feature or the inspector): a **validation** error
+/// whose owner is found by label is ignored (`RenderErrorPolicy::Ignore`) instead of going to
+/// the user's policy, and the owner is disabled by `prism_compute` (job: `Paused` + error).
+/// Without this, the policy stays Phase 2's.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GpuErrorQuarantine {
-    /// Liga a quarentena.
+    /// Enables quarantine.
     pub enabled: bool,
 }
 
-/// Os últimos dispatches gravados pelo Prism (`(nome do nó, workgroups)`), partilhados entre o
-/// render world (que grava) e o handler de erros (que lê): o wgpu 30 sem a feature `debug` não
-/// põe labels nas mensagens de validação de um dispatch (`<Enable the debug feature to see the
-/// name>`), mas põe os workgroups (`[70000, 2, 1]`). É o plano B da atribuição (§4.6, R7).
+/// The last dispatches recorded by Prism (`(node name, workgroups)`), shared between the render
+/// world (which records) and the error handler (which reads): wgpu 30 without the `debug`
+/// feature doesn't put labels in a dispatch's validation messages (`<Enable the debug feature
+/// to see the name>`), but it does put the workgroups (`[70000, 2, 1]`). It is the attribution
+/// fallback plan (§4.6, R7).
 #[derive(Resource, Clone, Default)]
 pub struct RecentDispatches(Arc<std::sync::Mutex<std::collections::VecDeque<DispatchRecord>>>);
 
-/// `(nome do nó, workgroups)`.
+/// `(node name, workgroups)`.
 type DispatchRecord = (String, [u32; 3]);
 
 impl RecentDispatches {
-    /// Quantos guarda (os mais novos).
+    /// How many it keeps (the newest).
     pub const CAP: usize = 512;
 
-    /// Registra um dispatch direto do nó `name`.
+    /// Records a direct dispatch of node `name`.
     pub fn record(&self, name: &str, workgroups: [u32; 3]) {
         if let Ok(mut v) = self.0.lock() {
             if v.back().is_some_and(|(n, w)| n == name && *w == workgroups) {
@@ -248,7 +251,7 @@ impl RecentDispatches {
         }
     }
 
-    /// O nó do dispatch mais recente com `workgroups`.
+    /// The node of the most recent dispatch with `workgroups`.
     pub fn find(&self, workgroups: [u32; 3]) -> Option<String> {
         let v = self.0.lock().ok()?;
         v.iter()
@@ -258,7 +261,7 @@ impl RecentDispatches {
     }
 }
 
-/// Os workgroups `[x, y, z]` citados numa mensagem do wgpu ("dimension ([70000, 2, 1])").
+/// The `[x, y, z]` workgroups quoted in a wgpu message ("dimension ([70000, 2, 1])").
 pub fn workgroups_in(description: &str) -> Option<[u32; 3]> {
     let mut rest = description;
     while let Some(p) = rest.find('[') {
@@ -277,10 +280,10 @@ pub fn workgroups_in(description: &str) -> Option<[u32; 3]> {
     None
 }
 
-/// O dono de um erro pelo label na descrição do wgpu: o primeiro
-/// `prism_(material|kernel|job)_[a-z0-9_]+` (labels auxiliares como `prism_kernel_bind_group`,
-/// `prism_kernel_uniform`, `prism_kernel_empty`, `prism_kernel_debug_*` e
-/// `prism_kernel_view_bind_group` não contam como dono).
+/// An error's owner by the label in wgpu's description: the first
+/// `prism_(material|kernel|job)_[a-z0-9_]+` (auxiliary labels such as `prism_kernel_bind_group`,
+/// `prism_kernel_uniform`, `prism_kernel_empty`, `prism_kernel_debug_*` and
+/// `prism_kernel_view_bind_group` don't count as owners).
 pub fn attribute_owner(description: &str) -> Option<String> {
     const AUX: &[&str] = &[
         "prism_kernel_bind_group",
@@ -309,16 +312,16 @@ pub fn attribute_owner(description: &str) -> Option<String> {
     None
 }
 
-/// O `RenderErrorHandler` que o Prism instala. Lê o estado dos recursos (o handler é um `fn`
-/// sem captura).
+/// The `RenderErrorHandler` Prism installs. Reads its state from resources (the handler is a
+/// non-capturing `fn`).
 pub fn prism_error_handler(
     error: &RenderError,
     main_world: &mut World,
     render_world: &mut World,
 ) -> RenderErrorPolicy {
     let frame = main_world.get_resource::<FrameCount>().map_or(0, |f| f.0);
-    // §4.6: atribuição pelo label e quarentena (antes da política do usuário).
-    // Pelo label; sem label, pelos workgroups de um dispatch gravado pelo Prism.
+    // §4.6: attribution by label and quarantine (before the user's policy).
+    // By label; without a label, by the workgroups of a dispatch recorded by Prism.
     let owner = attribute_owner(&error.description).or_else(|| {
         let w = workgroups_in(&error.description)?;
         let name = main_world.get_resource::<RecentDispatches>()?.find(w)?;
@@ -345,7 +348,7 @@ pub fn prism_error_handler(
     }
     if quarantine {
         warn!(
-            "prism: erro de GPU atribuído a `{}` ({:?}); quarentena, o app continua",
+            "prism: GPU error attributed to `{}` ({:?}); quarantined, the app keeps running",
             owner.as_deref().unwrap_or_default(),
             error.ty
         );
@@ -366,7 +369,7 @@ pub fn prism_error_handler(
     if residual && state.recoveries > 0 {
         state.residual += 1;
         warn!(
-            "prism: erro residual do device anterior ignorado ({:?}: {}); recriando o device",
+            "prism: residual error from the previous device ignored ({:?}: {}); recreating the device",
             error.ty, error.description
         );
         state.pending = true;
@@ -382,7 +385,7 @@ pub fn prism_error_handler(
     if let RenderErrorPolicy::Recover(_) = &policy {
         if state.recoveries >= settings.max_recoveries {
             error!(
-                "prism: {} recuperações do device; desistindo ({:?}: {})",
+                "prism: {} device recoveries; giving up ({:?}: {})",
                 state.recoveries, error.ty, error.description
             );
             main_world.write_message(AppExit::error());
@@ -401,7 +404,7 @@ pub fn prism_error_handler(
             })
             .unwrap_or_default();
         warn!(
-            "prism: recuperando o device (#{}) depois de {:?}",
+            "prism: recovering the device (#{}) after {:?}",
             state.recoveries, error.ty
         );
         main_world.write_message(GpuStateLost {
@@ -419,7 +422,7 @@ fn is_prism_handler(f: RenderErrorHandlerFn) -> bool {
     f as usize == prism_error_handler as RenderErrorHandlerFn as usize
 }
 
-/// Move o handler atual para [`UserRenderErrorHandler`] e instala o wrapper.
+/// Moves the current handler to [`UserRenderErrorHandler`] and installs the wrapper.
 fn install(world: &mut World) {
     let Some(current) = world.get_resource::<RenderErrorHandler>().map(|h| h.0) else {
         return;
@@ -431,8 +434,8 @@ fn install(world: &mut World) {
     world.insert_resource(RenderErrorHandler(prism_error_handler));
 }
 
-/// `First`: reinstala o wrapper se o usuário trocou o `RenderErrorHandler`; marca o fim de um
-/// recover quando a geração do device avança.
+/// `First`: reinstalls the wrapper if the user swapped the `RenderErrorHandler`; marks the end
+/// of a recover when the device generation advances.
 fn maintain(world: &mut World) {
     if world
         .get_resource_ref::<RenderErrorHandler>()
@@ -453,7 +456,7 @@ fn maintain(world: &mut World) {
         if state.pending {
             state.pending = false;
             state.last_completed_frame = Some(frame);
-            info!("prism: device recriado (geração {generation})");
+            info!("prism: device recreated (generation {generation})");
         } else if !first {
             state.last_completed_frame = Some(frame);
         }
@@ -501,7 +504,7 @@ mod tests {
         let user = w.resource::<UserRenderErrorHandler>().0;
         assert!(!is_prism_handler(user));
         assert_eq!(user as usize, user_stop as RenderErrorHandlerFn as usize);
-        // Idempotente: não embrulha o próprio wrapper.
+        // Idempotent: doesn't wrap its own wrapper.
         install(&mut w);
         assert_eq!(
             w.resource::<UserRenderErrorHandler>().0 as usize,
@@ -512,7 +515,7 @@ mod tests {
     fn err(ty: ErrorType) -> RenderError {
         RenderError {
             ty,
-            description: "teste".into(),
+            description: "test".into(),
             source: None,
         }
     }
@@ -549,7 +552,7 @@ mod tests {
         assert_eq!(msgs[0].gpu_only_buffers, vec![gpu_only.id()]);
         assert!(main.resource::<GpuRecoveryState>().is_recovering());
 
-        // 2º erro antes de o recover terminar: residual, sem nova mensagem.
+        // 2nd error before the recover finishes: residual, no new message.
         let p = prism_error_handler(&err(ErrorType::Validation), &mut main, &mut render);
         assert!(matches!(p, RenderErrorPolicy::Recover(_)));
         assert_eq!(main.resource::<Messages<GpuStateLost>>().len(), 0);
@@ -609,7 +612,7 @@ mod tests {
         assert_eq!(log.entries.len(), 1);
         assert_eq!(log.entries[0].owner.as_deref(), Some("prism_kernel_boom"));
         assert!(log.entries[0].quarantined);
-        // Sem dono: vai para a política do usuário.
+        // No owner: goes to the user's policy.
         let p = prism_error_handler(&err(ErrorType::Validation), &mut main, &mut render);
         assert!(matches!(p, RenderErrorPolicy::StopRendering));
     }
