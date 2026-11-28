@@ -548,6 +548,14 @@ fn script(world: &mut World) {
         Step::Gltf => {
             if t == 1 {
                 world.write_message(InspectorUiCommand::Show(Panel::Materials));
+                // O glTF já entra remapeado desde o início (a cena é a mesma da captura 2): a
+                // captura mostra no painel o `Rock` derivado do `rock_a`, com o albedo do glTF.
+                let mut q = world.query::<(&GltfMaterialName, &MeshMaterial3d<Rock>)>();
+                let rock_a =
+                    q.iter(world).find(|(n, _)| n.0 == "rock_a").map(|(_, m)| m.0.id().untyped());
+                if let Some(id) = rock_a {
+                    world.write_message(InspectorUiCommand::SelectMaterial(id));
+                }
             }
             if t == 10 {
                 let report = gltf_report(world);

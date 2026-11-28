@@ -1,11 +1,12 @@
 //! Monta o [`InspectorModel`](crate::InspectorModel) a partir do main world (`Last`).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use bevy::asset::RenderAssetUsages;
 use bevy::asset::{AssetPath, UntypedAssetId};
 use bevy::diagnostic::FrameCount;
 use bevy::prelude::*;
+use bevy::text::FontAtlasSet;
 use prism_asset::doc::MatDoc;
 use prism_asset::{DynamicSurfaceMaterial, MatStore};
 use prism_bevy_compat::render::{BufferUsages, ShaderBuffer, ShaderBufferData, TextureUsages};
@@ -483,11 +484,18 @@ fn textures(world: &World) -> Vec<TextureEntry> {
         return Vec::new();
     };
     let server = world.get_resource::<AssetServer>();
+    let atlases: HashSet<AssetId<Image>> = world
+        .get_resource::<FontAtlasSet>()
+        .map(|s| {
+            s.values()
+                .flat_map(|v| v.iter().map(|a| a.texture.id()))
+                .collect()
+        })
+        .unwrap_or_default();
     let mut out: Vec<TextureEntry> = images
         .iter()
         .map(|(id, img)| {
             let d = &img.texture_descriptor;
-            let usage = d.usage;
             let name = server
                 .and_then(|s| s.get_path(id))
                 .map(|p| p.to_string())
@@ -502,15 +510,16 @@ fn textures(world: &World) -> Vec<TextureEntry> {
                         .to_string();
                     format!("Image#{n}")
                 });
+            let gpu_written = gpu_written(img);
             TextureEntry {
                 id,
                 name,
                 size: UVec3::new(d.size.width, d.size.height, d.size.depth_or_array_layers),
                 format: format!("{:?}", d.format),
                 mips: d.mip_level_count,
-                cpu_data: img.data.is_some(),
-                gpu_written: usage.contains(TextureUsages::RENDER_ATTACHMENT)
-                    || usage.contains(TextureUsages::STORAGE_BINDING),
+                cpu_data: img.data.is_some() && !gpu_written,
+                gpu_written,
+                font_atlas: atlases.contains(&id),
                 consumers: consumers_of(world, &GpuResource::Image(id)),
             }
         })
@@ -522,6 +531,14 @@ fn textures(world: &World) -> Vec<TextureEntry> {
             .then_with(|| a.name.cmp(&b.name))
     });
     out
+}
+
+/// Alvo de render ou de storage: a GPU escreve, a cópia na CPU (se houver) fica parada no
+/// preenchimento inicial.
+pub(crate) fn gpu_written(img: &Image) -> bool {
+    let usage = img.texture_descriptor.usage;
+    usage.contains(TextureUsages::RENDER_ATTACHMENT)
+        || usage.contains(TextureUsages::STORAGE_BINDING)
 }
 
 /// Histórico de tempos por job.

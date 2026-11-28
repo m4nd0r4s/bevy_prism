@@ -78,7 +78,13 @@ A tabela é virtual: só as linhas visíveis existem, e só elas são lidas da G
 
 ### Textures
 
-O painel lista as `Image` vivas e mostra a escolhida com canais (R/G/B/A), mip e exposição. Com o cursor sobre a imagem, ele mostra o valor do texel. Esse valor sai da cópia na CPU; uma textura que só existe na GPU mostra "só GPU". O visualizador aceita só texturas 2D filtráveis (`Rgba8`, `Bgra8`, `Rgba16Float`, `R8`, `Rg8`).
+O painel lista as `Image` vivas e mostra a escolhida com canais (R/G/B/A), mip e exposição. Com o cursor sobre a imagem, ele mostra o valor do texel. Esse valor sai da cópia na CPU. Uma textura que só existe na GPU mostra "só GPU". Um alvo de render ou de storage também, porque a cópia na CPU dele é só o preenchimento inicial. O visualizador aceita só texturas 2D filtráveis (`Rgba8`, `Bgra8`, `Rgba16Float`, `R8`, `Rg8`).
+
+Com o A marcado, o alfa compõe a cor sobre um xadrez: onde o alfa é 0 só se vê o xadrez. Desmarque o A para ignorar o alfa e ver o RGB opaco.
+
+Toda app com texto tem páginas de atlas de fonte (`FontAtlasSet` do Bevy, 512×512 `Rgba8UnormSrgb`). Elas aparecem na lista com "(fonte)". Uma página dessas tem glifos brancos com a cobertura no alfa, e o resto é transparente. No visualizador ela fica quase toda xadrez, com glifos minúsculos num canto. Por isso a textura escolhida de início é a primeira 2D que não é atlas.
+
+![Textures: a imagem offscreen da cena no grass](../img/fase-4/inspector_textures.jpg)
 
 ### Graph
 
@@ -176,7 +182,7 @@ BEVY_ASSET_ROOT=crates/bevy_prism cargo run -p bevy_prism --example material_lab
 ```
 
 1. **Editar e salvar.** O inspector abre em Materials com a `rock` (`materials/lab/rock.mat.ron`). Mova o slider `moss_amount`: o musgo muda no frame seguinte. O **Save** grava o arquivo mudando só a linha do campo; os comentários ficam.
-2. **glTF.** O `models/rocks.glb` entra com as regras de `models/gltf_material_map.ron`: os materiais `rock_a`/`rock_b` viram `Rock` com o albedo tirado da textura base do glTF; o `grass` fica com o `StandardMaterial`. A lista do painel mostra os dois `Rock` derivados como "(código)".
+2. **glTF.** O `models/rocks.glb` entra com as regras de `models/gltf_material_map.ron`: os materiais `rock_a`/`rock_b` viram `Rock` com o albedo tirado da textura base do glTF; o `grass` fica com o `StandardMaterial`. A lista do painel mostra os dois `Rock` derivados como "(código)". A cena já começa remapeada; na captura 4 o painel mostra o `Rock` do `rock_a`, com o albedo `textures/moss.png` tirado do glTF.
 3. **NaN.** `F6` liga o detector (a barra Debug mostra a contagem), `F7` leva o inspetor de pixel ao primeiro NaN e a barra mostra `NaN/Inf no Surface: emissive`. Escolha a `lava` na lista e desmarque `broken`: o detector volta a 0.
 
 | Slider | Save (1 linha) | glTF remapeado |
@@ -203,5 +209,5 @@ Ele confere que o arquivo salvo tem uma linha alterada e os mesmos comentários,
 - O preview do material (esfera num `ViewportNode`) não existe; o material é visto na própria cena.
 - Variantes enum e `blend` aparecem só como texto. O "salvar como" usa um caminho fixo (`materials/<nome>_inspector.mat.ron`), sem diálogo (prism-0cz.25).
 - O `*` (não salvo) só sai com o Save, não com um reload do arquivo (prism-0cz.28).
-- A textura sob o cursor só é lida da cópia na CPU.
+- A textura sob o cursor só é lida da cópia na CPU. Um alvo de render mostra "só GPU" (prism-0cz.24).
 - O overlay de erros é só sobre o Feathers (decisão P4). Com só a feature `debug`, os erros vão para o log.

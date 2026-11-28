@@ -167,7 +167,18 @@ fn build_detail(
     kv(commands, fonts, parent, "tipo", m.type_name);
     kv(commands, fonts, parent, "shader", m.shader.clone());
     // Save / salvar como (o `StandardMaterial` não tem `.mat.ron`).
-    let actions = commands.spawn((row(8.0), ChildOf(parent))).id();
+    // Quebra de linha: com o resultado do último save ao lado, o botão "Salvar como <caminho>"
+    // encolhia e o texto dele vazava por cima das linhas vizinhas.
+    let actions = commands
+        .spawn((
+            Node {
+                flex_wrap: FlexWrap::Wrap,
+                row_gap: Val::Px(4.0),
+                ..row(8.0)
+            },
+            ChildOf(parent),
+        ))
+        .id();
     if m.type_name == "StandardMaterial" {
         commands.spawn((
             text(

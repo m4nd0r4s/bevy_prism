@@ -237,6 +237,25 @@ pub fn run(world: &mut World, frame: u32, refs: &GrassRefs) {
             world.resource_mut::<InspectorScript>().ok(ok, note);
             world.write_message(InspectorUiCommand::Show(Panel::Textures));
         }
+        165 => {
+            // A escolha padrão não cai num atlas de fonte (quase todo transparente: no
+            // visualizador só o xadrez e glifos num canto). Depois o roteiro escolhe a imagem
+            // offscreen da cena, para a captura mostrar uma textura com conteúdo.
+            let model = world.resource::<InspectorModel>();
+            let atlases = model.textures.iter().filter(|t| t.font_atlas).count();
+            let chosen = world.resource::<InspectorUi>().texture;
+            let default_atlas = chosen
+                .and_then(|id| model.textures.iter().find(|t| t.id == id))
+                .is_some_and(|t| t.font_atlas);
+            world.resource_mut::<InspectorScript>().ok(
+                atlases >= 1 && chosen.is_some() && !default_atlas,
+                format!("Textures: {atlases} atlas de fonte marcados, padrão fora deles"),
+            );
+            let scene = world.resource::<ExampleCaptures>().offscreen_image().map(Handle::id);
+            if let Some(id) = scene {
+                world.write_message(InspectorUiCommand::SelectTexture(id));
+            }
+        }
         175 => {
             let n = world.resource::<InspectorModel>().textures.len();
             let rows = filled_rows(world, Panel::Textures);

@@ -465,6 +465,8 @@ fn apply(world: &mut World, state: &mut InspectorState, c: InspectorCommand) {
                 .resource::<Assets<Image>>()
                 .get(image)
                 .filter(|_| mip == 0)
+                // Alvo de render/storage: a cópia na CPU não acompanha a GPU ("só GPU").
+                .filter(|img| !crate::refresh::gpu_written(img))
                 .and_then(|img| {
                     if layer == 0 {
                         img.get_color_at(pos.x, pos.y).ok()

@@ -2,6 +2,23 @@
 
 Todas as mudanças relevantes do Prism. O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/), e o projeto usa [versionamento semântico](https://semver.org/lang/pt-BR/). Antes da 1.0, mudanças incompatíveis podem acontecer em versões menores.
 
+## [Unreleased]
+
+### Corrigido
+
+- **Inspector, painel Textures** (prism-sjr.32): a captura `inspector_textures.jpg` mostrava só o xadrez e glifos minúsculos num canto. O visualizador estava certo. A textura escolhida de início (`Image#10` no `grass`) é uma página do atlas de fonte do Bevy (`FontAtlasSet`, 512×512): glifos brancos com a cobertura no alfa, com 0,9% dos pixels com alfa > 0, e o resto transparente. Agora:
+  - `TextureEntry::font_atlas` marca essas páginas. A lista mostra "(fonte)", o detalhe explica o conteúdo, e a escolha padrão (`default_texture`) pula os atlas.
+  - Um alvo de render ou de storage não diz mais ter cópia na CPU (`cpu_data` falso), porque essa cópia é só o preenchimento inicial. O `ReadTexel` dele devolve "só GPU" em vez de zeros.
+  - O roteiro do `grass` confere a escolha padrão e escolhe a imagem offscreen da cena para a captura, refeita com conteúdo visível.
+  - Desmarcar o A já mostra o RGB opaco (ignorar o alfa). O guia agora diz isso.
+- **Inspector, painel Materials**: com o resultado do último save ao lado, o botão "Salvar como <caminho>" encolhia e o texto dele vazava por cima das linhas vizinhas. A linha de ações agora quebra.
+- **`material_lab`**: a captura 4 (glTF) era igual à 2, porque a cena já começa remapeada. Agora o passo do glTF escolhe o `Rock` derivado do `rock_a` no painel, que mostra o albedo `textures/moss.png`. Capturas 3 a 7 refeitas.
+
+### Testes
+
+- `widget_texture_view_color_alpha_and_checker`: textura 2×2 com cores conhecidas e alfa 255/0/128. Cada pixel dos dois visualizadores, com e sem o A, bate com a conta do shader (desvio máximo 0,5/255). O xadrez aparece só onde o alfa é menor que 1.
+- `inspector_core_textures_atlas_and_render_target` (atlas marcado, alvo de render "só GPU", texel da CPU) e `default_texture_skips_3d_and_font_atlases`.
+
 ## [0.4.0] — Fase 4: Assets e ferramentas
 
 Marco prism-sjr.17: materiais e kernels como dados, hot reload com portão de validação, pre-warm, remapeamento de glTF, debug nos shaders (inspetores de pixel e de thread, modos de visualização, detector de NaN/Inf) e o inspector em Feathers. Desenho, desvios de cada leva e números em [`docs/fase-4-design.md`](docs/fase-4-design.md); guias em [`docs/guia/materiais.md`](docs/guia/materiais.md) §12, [`docs/guia/debug.md`](docs/guia/debug.md) e [`docs/guia/inspector.md`](docs/guia/inspector.md).

@@ -40,6 +40,18 @@ pub fn viewable(t: &TextureEntry) -> bool {
     ok && t.size.z == 1
 }
 
+/// A textura mostrada quando nada foi escolhido: a primeira visualizável que não é atlas de
+/// fonte (o atlas é quase todo transparente: no visualizador vira xadrez com glifos num canto),
+/// depois qualquer visualizável, depois a primeira.
+pub fn default_texture(textures: &[TextureEntry]) -> Option<AssetId<Image>> {
+    textures
+        .iter()
+        .find(|t| viewable(t) && !t.font_atlas)
+        .or_else(|| textures.iter().find(|t| viewable(t)))
+        .or(textures.first())
+        .map(|t| t.id)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn update(
     mut commands: Commands,
@@ -61,7 +73,11 @@ pub(crate) fn update(
         .iter()
         .map(|t| {
             vec![
-                t.name.clone(),
+                if t.font_atlas {
+                    format!("{} (fonte)", t.name)
+                } else {
+                    t.name.clone()
+                },
                 if t.size.z > 1 {
                     format!("{}×{}×{}", t.size.x, t.size.y, t.size.z)
                 } else {
@@ -76,12 +92,7 @@ pub(crate) fn update(
         .texture
         .is_none_or(|id| !model.textures.iter().any(|t| t.id == id))
     {
-        ui.texture = model
-            .textures
-            .iter()
-            .find(|t| viewable(t))
-            .or(model.textures.first())
-            .map(|t| t.id);
+        ui.texture = default_texture(&model.textures);
     }
     let Some(t) = ui
         .texture
@@ -142,6 +153,15 @@ fn build_detail(
     );
     if !t.consumers.is_empty() {
         kv(commands, fonts, parent, "usada por", t.consumers.join(", "));
+    }
+    if t.font_atlas {
+        kv(
+            commands,
+            fonts,
+            parent,
+            "atlas de fonte",
+            "glifos brancos no alfa, o resto transparente (desmarque A para ver o RGB opaco)",
+        );
     }
     let Some(handle) = handle.filter(|_| viewable(t)) else {
         commands.spawn((
@@ -245,3 +265,48 @@ fn on_hover(
 }
 
 pub(crate) fn build(_app: &mut App) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::asset::uuid::Uuid;
+
+    fn entry(n: u128, name: &str, size: UVec3, format: &str, font_atlas: bool) -> TextureEntry {
+        TextureEntry {
+            id: AssetId::from(Uuid::from_u128(n)),
+            name: name.into(),
+            size,
+            format: format.into(),
+            mips: 1,
+            cpu_data: true,
+            gpu_written: false,
+            font_atlas,
+            consumers: Vec::new(),
+        }
+    }
+
+    /// Como no `grass`: LUTs 3D, páginas de atlas de fonte e um alvo 2D. A escolha padrão pula
+    /// o 3D (sem visualizador) e o atlas (quase todo transparente).
+    #[test]
+    fn default_texture_skips_3d_and_font_atlases() {
+        let lut = entry(1, "Image#0", UVec3::splat(64), "Rgba16Float", false);
+        let atlas = entry(
+            2,
+            "Image#10",
+            UVec3::new(512, 512, 1),
+            "Rgba8UnormSrgb",
+            true,
+        );
+        let scene = entry(3, "Image#8", UVec3::new(64, 32, 1), "Rgba8UnormSrgb", false);
+        let all = [lut.clone(), atlas.clone(), scene.clone()];
+        assert_eq!(default_texture(&all), Some(scene.id));
+        // Só atlas: ele mesmo (é visualizável).
+        assert_eq!(
+            default_texture(&[lut.clone(), atlas.clone()]),
+            Some(atlas.id)
+        );
+        // Nada visualizável: a primeira.
+        assert_eq!(default_texture(std::slice::from_ref(&lut)), Some(lut.id));
+        assert_eq!(default_texture(&[]), None);
+    }
+}

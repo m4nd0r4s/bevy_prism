@@ -530,3 +530,79 @@ fn inspector_core_shader_error() {
     assert_eq!(e.line, Some(line), "{}", e.detail);
     assert!(e.location().unwrap().starts_with("materials/rock.wesl:"));
 }
+
+/// Textures: a página de um atlas de fonte sai marcada (`font_atlas`); um alvo de render não
+/// diz ter cópia na CPU (ela é só o preenchimento inicial) e o `ReadTexel` dele é "só GPU";
+/// uma imagem comum lê o texel da CPU.
+#[test]
+fn inspector_core_textures_atlas_and_render_target() {
+    let Some(mut gpu) = GpuTestContext::new() else {
+        println!("SKIP inspector_core_textures_atlas_and_render_target: sem adapter de GPU");
+        return;
+    };
+    gpu.app().add_plugins(InspectorCorePlugin);
+    let w = gpu.world_mut();
+    let mut images = w.resource_mut::<Assets<Image>>();
+    let atlas = bevy::text::FontAtlas::new(
+        &mut images,
+        UVec2::splat(64),
+        bevy::text::FontSmoothing::AntiAliased,
+    );
+    let atlas_id = atlas.texture.id();
+    let target = images.add(Image::new_target_texture(
+        8,
+        8,
+        prism_gpu::TextureFormat::Rgba8UnormSrgb,
+        None,
+    ));
+    let plain = images.add(Image::new_fill(
+        bevy::render::render_resource::Extent3d {
+            width: 2,
+            height: 2,
+            depth_or_array_layers: 1,
+        },
+        bevy::render::render_resource::TextureDimension::D2,
+        &[255, 0, 0, 255],
+        prism_gpu::TextureFormat::Rgba8UnormSrgb,
+        bevy::asset::RenderAssetUsages::default(),
+    ));
+    // Os `Handle` ficam vivos até o fim (sem eles o asset sai de `Assets<Image>`).
+    let (target_h, plain_h) = (target, plain);
+    let (target, plain) = (target_h.id(), plain_h.id());
+    let key = bevy::text::FontAtlasKey {
+        id: 0,
+        index: 0,
+        font_size_bits: 12f32.to_bits(),
+        variations_hash: 0,
+        hinting: bevy::text::FontHinting::Disabled,
+        font_smoothing: bevy::text::FontSmoothing::AntiAliased,
+    };
+    w.get_resource_or_init::<bevy::text::FontAtlasSet>()
+        .insert(key, vec![atlas]);
+    let m = model(&mut gpu);
+    let by = |id| m.textures.iter().find(|t| t.id == id).expect("textura");
+    let (a, t, p) = (by(atlas_id), by(target), by(plain));
+    assert!(a.font_atlas && a.cpu_data && !a.gpu_written, "{a:?}");
+    assert!(!t.font_atlas && !t.cpu_data && t.gpu_written, "{t:?}");
+    assert!(!p.font_atlas && p.cpu_data && !p.gpu_written, "{p:?}");
+
+    let texel = |gpu: &mut GpuTestContext, image| {
+        send(
+            gpu,
+            InspectorCommand::ReadTexel {
+                image,
+                pos: UVec2::new(1, 1),
+                mip: 0,
+                layer: 0,
+            },
+        );
+        gpu.world()
+            .resource::<InspectorState>()
+            .texel()
+            .cloned()
+            .expect("texel")
+    };
+    assert_eq!(texel(&mut gpu, target).value, None);
+    let v = texel(&mut gpu, plain).value.expect("cópia na CPU");
+    assert!((v.red - 1.0).abs() < 1e-3 && v.green.abs() < 1e-3, "{v:?}");
+}

@@ -215,10 +215,14 @@ pub struct TextureEntry {
     pub format: String,
     /// Níveis de mip.
     pub mips: u32,
-    /// Tem os dados na CPU (o valor sob o cursor sai da CPU).
+    /// Tem os dados na CPU (o valor sob o cursor sai da CPU). Falso num alvo de render ou de
+    /// storage: a cópia na CPU é só o preenchimento inicial e não acompanha a GPU.
     pub cpu_data: bool,
     /// Alvo de render ou de escrita em storage (só GPU).
     pub gpu_written: bool,
+    /// Página de um atlas de glifos do texto (`bevy::text::FontAtlasSet`): glifos brancos com a
+    /// cobertura no alfa, o resto transparente. No visualizador quase tudo é xadrez.
+    pub font_atlas: bool,
     /// Nós do grafo que leem/escrevem.
     pub consumers: Vec<String>,
 }

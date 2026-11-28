@@ -343,3 +343,130 @@ fn widget_plot_and_texture_view_render() {
     let t = img.pixel(192, 64);
     assert!(t[0] > 200 && t[1] < 40, "texture_view: {t:?}");
 }
+
+/// sRGB (byte) de um valor linear, como o alvo `Rgba8UnormSrgb` grava.
+fn to_srgb8(l: f32) -> f32 {
+    let l = l.clamp(0.0, 1.0);
+    let s = if l <= 0.003_130_8 {
+        l * 12.92
+    } else {
+        1.055 * l.powf(1.0 / 2.4) - 0.055
+    };
+    s * 255.0
+}
+
+/// O visualizador mostra a cor da textura, com o xadrez só onde alfa < 1, e com o canal A
+/// desmarcado ignora o alfa (RGB opaco). Textura 2×2 (amostragem `nearest`): vermelho opaco,
+/// verde opaco, branco com alfa 0 (como um atlas de fonte fora dos glifos) e azul com alfa 128.
+/// Cada pixel dos dois visualizadores é conferido contra a conta do shader, com tolerância.
+#[test]
+fn widget_texture_view_color_alpha_and_checker() {
+    let Some(mut gpu) = ctx("widget_texture_view_color_alpha_and_checker") else {
+        return;
+    };
+    let target = gpu
+        .world_mut()
+        .resource_mut::<Assets<Image>>()
+        .add(Image::new_target_texture(
+            256,
+            128,
+            TextureFormat::Rgba8UnormSrgb,
+            None,
+        ));
+    // Linhas de cima para baixo: [vermelho, verde], [branco a=0, azul a=128].
+    let texels: [[u8; 4]; 4] = [
+        [255, 0, 0, 255],
+        [0, 255, 0, 255],
+        [255, 255, 255, 0],
+        [0, 0, 255, 128],
+    ];
+    let mut image = Image::new(
+        bevy::render::render_resource::Extent3d {
+            width: 2,
+            height: 2,
+            depth_or_array_layers: 1,
+        },
+        bevy::render::render_resource::TextureDimension::D2,
+        texels.concat(),
+        TextureFormat::Rgba8UnormSrgb,
+        bevy::asset::RenderAssetUsages::default(),
+    );
+    image.sampler = bevy::image::ImageSampler::nearest();
+    let quad = gpu.world_mut().resource_mut::<Assets<Image>>().add(image);
+    let cam = gpu.spawn((
+        Camera2d,
+        RenderTarget::Image(ImageRenderTarget {
+            handle: target.clone(),
+            scale_factor: 1.0,
+        }),
+    ));
+    let r = gpu.spawn((
+        Node {
+            width: Val::Px(256.0),
+            height: Val::Px(128.0),
+            flex_direction: FlexDirection::Row,
+            ..default()
+        },
+        UiTargetCamera(cam),
+    ));
+    with_commands(&mut gpu, |c, _| {
+        spawn_texture_view(c, r, TextureView::new(quad.clone()), 128.0, 128.0);
+        let mut opaque = TextureView::new(quad.clone());
+        opaque.channels[3] = false;
+        spawn_texture_view(c, r, opaque, 128.0, 128.0);
+    });
+    let img = gpu.capture_target(&target);
+
+    // A conta do shader (`texture_view.wesl`), em linear: xadrez 0,18/0,28 em casas de 16 px.
+    let srgb_to_linear = |b: u8| {
+        let s = b as f32 / 255.0;
+        if s <= 0.04045 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let expected = |x: u32, y: u32, use_alpha: bool| -> [f32; 3] {
+        let t = texels[((y / 64) * 2 + x / 64) as usize];
+        let rgb = [t[0], t[1], t[2]].map(srgb_to_linear);
+        let a = if use_alpha { t[3] as f32 / 255.0 } else { 1.0 };
+        let check = if ((x % 16) < 8) != ((y % 16) < 8) {
+            0.28
+        } else {
+            0.18
+        };
+        rgb.map(|c| to_srgb8(check * (1.0 - a) + c * a))
+    };
+    let mut worst = 0.0f32;
+    let mut checker_px = [0usize; 2];
+    for (ox, use_alpha) in [(0u32, true), (128u32, false)] {
+        for y in 0..128u32 {
+            for x in 0..128u32 {
+                // Fora das bordas entre texels.
+                if (60..68).contains(&x) || (60..68).contains(&y) {
+                    continue;
+                }
+                let p = img.pixel(ox + x, y);
+                let e = expected(x, y, use_alpha);
+                for k in 0..3 {
+                    let d = (p[k] as f32 - e[k]).abs();
+                    worst = worst.max(d);
+                    assert!(
+                        d <= 3.0,
+                        "pixel ({}, {y}) com alfa={use_alpha}: {p:?}, esperado {e:?}",
+                        ox + x
+                    );
+                }
+                // Onde o alfa é 0 (só com A ligado) o pixel é o xadrez: as duas casas aparecem.
+                if use_alpha && x < 60 && y >= 68 {
+                    checker_px[usize::from(p[0] > 130)] += 1;
+                }
+            }
+        }
+    }
+    assert!(
+        checker_px[0] > 500 && checker_px[1] > 500,
+        "xadrez sob alfa 0: {checker_px:?}"
+    );
+    println!("texture_view: maior desvio {worst:.1} (0..255), casas do xadrez {checker_px:?}");
+}
