@@ -39,10 +39,13 @@
 //!
 //! Com a tela do Mac bloqueada (ou sem compositor), a captura da janela volta preta. Por isso,
 //! sob `PRISM_EXIT_AFTER`, a câmera marcada com [`ExampleCaptureCamera`] renderiza numa imagem
-//! (`RenderTarget::Image`, do tamanho físico da janela, com fator de escala 1: use
-//! [`world_to_capture`] para converter posições), e uma câmera de apresentação mostra essa imagem
-//! na janela. As
-//! capturas e o `PRISM_SCREENSHOT` leem a imagem, que não depende da janela nem da tela.
+//! (`RenderTarget::Image`, com fator de escala 1: use [`world_to_capture`] para converter
+//! posições), e uma câmera de apresentação mostra essa imagem na janela. A imagem tem o tamanho
+//! **pedido** pelo exemplo (`WindowPlugin::primary_window.resolution` × o fator de escala da tela),
+//! não o tamanho real da janela: o gerenciador de janelas pode abrir a janela com outro tamanho
+//! (num ecrã pequeno, 864×957 no lugar de 1200×640) e os roteiros não devem depender disso
+//! (prism-0cz.45). Na janela, a imagem aparece inteira, com faixas pretas se a proporção diferir.
+//! As capturas e o `PRISM_SCREENSHOT` leem a imagem, que não depende da janela nem da tela.
 //! Consequência: há **duas** câmeras; as consultas do exemplo devem filtrar pela marca
 //! (`Single<&Camera, With<ExampleCaptureCamera>>`).
 //!
@@ -288,6 +291,9 @@ struct Harness {
     exit_after: Option<u32>,
     /// Capturas da [`ExampleCaptureCamera`] numa imagem offscreen.
     offscreen: bool,
+    /// Tamanho lógico pedido para a janela principal (o da imagem offscreen, vezes o fator de
+    /// escala), lido do `WindowPlugin` no `finish`.
+    requested: Option<Vec2>,
     /// Erro de configuração detectado no `build` (ex.: pasta de assets inexistente).
     setup_error: Option<String>,
     screenshot: Option<PathBuf>,
@@ -381,6 +387,30 @@ impl Plugin for PrismExamplePlugin {
                 diagnostics: false,
             });
         }
+    }
+
+    fn finish(&self, app: &mut App) {
+        let requested = app
+            .get_added_plugins::<bevy::window::WindowPlugin>()
+            .first()
+            .and_then(|p| p.primary_window.as_ref())
+            .map(|w| Vec2::new(w.resolution.width(), w.resolution.height()));
+        app.world_mut().resource_mut::<Harness>().requested = requested;
+    }
+}
+
+/// Tamanho (px) da imagem offscreen: o tamanho lógico pedido pelo exemplo vezes o fator de escala
+/// da janela; sem o pedido, o tamanho físico da janela.
+fn offscreen_size(harness: &Harness, window: &Window) -> (u32, u32) {
+    match harness.requested {
+        Some(r) => {
+            let p = (r * window.resolution.scale_factor()).round();
+            ((p.x as u32).max(1), (p.y as u32).max(1))
+        }
+        None => (
+            window.resolution.physical_width().max(1),
+            window.resolution.physical_height().max(1),
+        ),
     }
 }
 
@@ -505,6 +535,11 @@ fn present_impl(
     target: RenderTarget,
 ) -> Presented {
     let layer = RenderLayers::layer(PRESENT_LAYER);
+    // A imagem inteira na janela, com a proporção dela (faixas pretas se a janela diferir).
+    let aspect = world
+        .resource::<Assets<Image>>()
+        .get(&image)
+        .map_or(1.0, |i| i.width() as f32 / i.height().max(1) as f32);
     let quad_material = world
         .resource_mut::<Assets<StandardMaterial>>()
         .add(StandardMaterial {
@@ -514,7 +549,7 @@ fn present_impl(
         });
     let quad = world
         .resource_mut::<Assets<Mesh>>()
-        .add(Rectangle::new(1.0, 1.0));
+        .add(Rectangle::new(aspect, 1.0));
     world.spawn((
         Mesh3d(quad),
         MeshMaterial3d(quad_material.clone()),
@@ -523,12 +558,16 @@ fn present_impl(
     let cam = world
         .spawn((
             Camera3d::default(),
-            Camera { order, ..default() },
+            Camera {
+                order,
+                clear_color: ClearColorConfig::Custom(Color::BLACK),
+                ..default()
+            },
             target,
             Projection::Orthographic(OrthographicProjection {
-                scaling_mode: ScalingMode::Fixed {
-                    width: 1.0,
-                    height: 1.0,
+                scaling_mode: ScalingMode::AutoMin {
+                    min_width: aspect,
+                    min_height: 1.0,
                 },
                 ..OrthographicProjection::default_3d()
             }),
@@ -546,8 +585,8 @@ fn present_impl(
     (cam, Some(quad_material))
 }
 
-/// Sob o modo offscreen, manda a [`ExampleCaptureCamera`] para uma imagem do tamanho físico da
-/// janela (com o mesmo fator de escala) e mostra essa imagem na janela com uma câmera de
+/// Sob o modo offscreen, manda a [`ExampleCaptureCamera`] para uma imagem do tamanho pedido pelo
+/// exemplo ([`offscreen_size`]) e mostra essa imagem na janela com uma câmera de
 /// apresentação ([`spawn_presentation_camera`]).
 #[allow(clippy::too_many_arguments)]
 fn redirect_capture_camera(
@@ -574,10 +613,7 @@ fn redirect_capture_camera(
     if !matches!(*target, RenderTarget::Window(WindowRef::Primary)) {
         return;
     }
-    let (w, h) = (
-        window.resolution.physical_width().max(1),
-        window.resolution.physical_height().max(1),
-    );
+    let (w, h) = offscreen_size(&harness, window);
     let new_target = |images: &mut Assets<Image>| {
         images.add(Image::new_target_texture(
             w,
@@ -650,8 +686,10 @@ fn redirect_capture_camera(
     let _ = present;
 }
 
-/// Mantém as imagens offscreen do tamanho físico da janela.
+/// Mantém as imagens offscreen do tamanho de [`offscreen_size`] (o fator de escala da janela só é
+/// conhecido depois de ela abrir).
 fn sync_offscreen_size(
+    harness: Res<Harness>,
     offscreen: Option<Res<Offscreen>>,
     caps: Res<ExampleCaptures>,
     windows: Query<&Window, With<PrimaryWindow>>,
@@ -662,10 +700,7 @@ fn sync_offscreen_size(
         return;
     };
     let Ok(window) = windows.single() else { return };
-    let (w, h) = (
-        window.resolution.physical_width().max(1),
-        window.resolution.physical_height().max(1),
-    );
+    let (w, h) = offscreen_size(&harness, window);
     let mut any = false;
     for h_img in std::iter::once(handle).chain(offscreen.present.as_ref()) {
         let resized = images
@@ -778,8 +813,11 @@ fn count_frames(
     {
         println!("screenshot: {}", p.display());
     }
-    if captures.is_offscreen() {
-        println!("capturas: imagem offscreen (independe da janela e da tela)");
+    if let Ok(w) = windows.single()
+        && captures.is_offscreen()
+    {
+        let (iw, ih) = offscreen_size(h, w);
+        println!("capturas: imagem offscreen {iw}x{ih} px (independe da janela e da tela)");
     }
     let skip = |reason: &str| {
         println!("SKIP ({reason})");

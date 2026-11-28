@@ -486,20 +486,18 @@ fn spawn_trees(
     }
 }
 
-/// Tela dividida: cada câmera na sua metade da janela (no alvo dela: a janela ou a imagem
-/// offscreen da verificação).
+/// Tela dividida: cada câmera na sua metade do próprio alvo (a janela ou a imagem offscreen da
+/// verificação, que pode ter outro tamanho que a janela).
 fn split_viewports(
     cameras: Res<Cameras>,
-    windows: Query<&Window>,
     mut q: Query<(&mut Camera, Has<SecondCamera>), SceneCamera>,
 ) {
     if cameras.0 < 2 {
         return;
     }
-    let Some(w) = windows.iter().next() else { return };
-    let size = UVec2::new(w.resolution.physical_width(), w.resolution.physical_height());
-    let half = UVec2::new(size.x / 2, size.y);
     for (mut cam, second) in &mut q {
+        let Some(size) = cam.physical_target_size() else { continue };
+        let half = UVec2::new(size.x / 2, size.y);
         let pos = if second { UVec2::new(size.x / 2, 0) } else { UVec2::ZERO };
         let vp = Viewport { physical_position: pos, physical_size: half, ..default() };
         if cam
