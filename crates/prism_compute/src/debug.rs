@@ -92,11 +92,35 @@ fn target_buffers(bindings: &[KernelBinding], resources: &[KernelResource]) -> V
                 wgsl_type: element_type(&b.wgsl_type),
                 elem_size: b.elem_size?,
                 id: *id,
-                // O `StructDef` só tem a fonte: campos com offsets ficam para depois (prism-sjr.29).
-                fields: Vec::new(),
+                // Campos por struct (prism-sjr.29): as declarações do `GpuType` (tipado) ou as
+                // do buffer criado pelo `GpuAssets` (o `ComputeJob` de reflection não as tem).
+                fields: element_fields(b, *id),
             })
         })
         .collect()
+}
+
+/// `(nome, offset, tipo WGSL)` de cada campo do elemento, se for um struct conhecido.
+fn element_fields(b: &KernelBinding, id: AssetId<ShaderBuffer>) -> Vec<(String, u32, String)> {
+    let ty = element_type(&b.wgsl_type);
+    let mut defs: String = b
+        .structs
+        .iter()
+        .map(|d| d.source.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    if defs.is_empty()
+        && let Some(e) = prism_gpu::buffer_element(id)
+    {
+        defs = e.definitions;
+    }
+    prism_shader::struct_members_wgsl(&ty, &defs)
+        .map(|m| {
+            m.into_iter()
+                .map(|m| (m.name, m.offset as u32, m.ty))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// `array<T>` / `array<T, N>` (reflection do `ComputeJob`) → `T`; o resto fica igual.

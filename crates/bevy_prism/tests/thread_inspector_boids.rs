@@ -163,6 +163,19 @@ fn thread_inspector_boids(gpu: &mut GpuTestContext) {
     assert_eq!(t.hits, 1, "uma invocação é a thread escolhida");
     assert_eq!(b.index, 10);
     assert_eq!(b.element_type, "Boid");
+    // Struct-aware (prism-sjr.29): os campos do `Boid` com os offsets da declaração WGSL.
+    assert_eq!(
+        b.fields,
+        [
+            ("pos".to_string(), 0, "vec2<f32>".to_string()),
+            ("vel".to_string(), 8, "vec2<f32>".to_string())
+        ]
+    );
+    let field = |bytes: Option<&Vec<u8>>, off: usize| -> Vec2 {
+        let b = bytes.expect("bytes");
+        let f = |i: usize| f32::from_le_bytes(b[i..i + 4].try_into().unwrap());
+        Vec2::new(f(off), f(off + 4))
+    };
     let names: Vec<&str> = t.bindings.iter().map(|b| b.name.as_str()).collect();
     println!("bindings lidos: {names:?}");
     let (before, after) = (boid(b.before.as_ref()), boid(b.after.as_ref()));
@@ -182,6 +195,10 @@ fn thread_inspector_boids(gpu: &mut GpuTestContext) {
         "depois = readback completo do frame"
     );
     assert_ne!(before.pos, after.pos, "o Simulate move o boid");
+    // Lido pelo offset de cada campo = o elemento inteiro.
+    let vel_off = b.fields[1].1 as usize;
+    assert_eq!(field(b.after.as_ref(), 0), after.pos);
+    assert_eq!(field(b.after.as_ref(), vel_off), after.vel);
     let prev = &history[&(t.frame - 1)];
     println!("frame {}: watch {:?}", t.frame, t.watch);
     // Os watch batem com a mesma thread calculada na CPU.

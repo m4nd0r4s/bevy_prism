@@ -4691,7 +4691,6 @@ version = "0.0.0"
 dependencies = [
  "bevy",
  "bytemuck",
- "naga",
  "prism_asset",
  "prism_bevy_compat",
  "prism_compute",

@@ -24,6 +24,7 @@ pub mod gate;
 pub mod library;
 pub mod modules;
 pub mod reflection;
+pub mod struct_layout;
 pub mod validate;
 pub mod watch;
 
@@ -41,6 +42,7 @@ pub use reflection::{
     OverrideInfo, ReflectOptions, SampleKind, ShaderReflection, Stage, StorageAccess, StructInfo,
     reflect, reflect_composition, reflect_with,
 };
+pub use struct_layout::struct_members_wgsl;
 pub use validate::{ExpectedBinding, ExpectedKind, validate_binding};
 pub use watch::{ShaderWatch, ShaderWatchAppExt, WatchStatus, check_watched_shaders};
 
