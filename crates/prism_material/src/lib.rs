@@ -34,6 +34,7 @@ pub mod instance;
 pub mod material;
 pub mod plugin;
 pub mod record;
+pub mod shading;
 pub mod specialize;
 pub mod types;
 
@@ -83,6 +84,9 @@ impl Plugin for PrismMaterialPlugin {
             );
         }
         if app.world().contains_resource::<Assets<Shader>>() {
+            for (module, source) in shading::SHADING_MODULES {
+                app.register_wesl_module(module, source);
+            }
             app.register_wesl_module(
                 prism_bevy_compat::material::COMPAT_MODULE,
                 prism_bevy_compat::material::COMPAT_WESL,
