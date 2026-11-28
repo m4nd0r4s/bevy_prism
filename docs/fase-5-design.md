@@ -491,6 +491,16 @@ O código não foi versionado (regra da tarefa). Para refazer (≥ 4 GB livres):
 
 ## Desvios (Leva 1)
 
+Feito em 2026-11-28 (commits c97929b..HEAD): perguntas da §8.1 decididas (respostas sugeridas aceitas), prism-0cz.34 (spike P5b, PASS exato, sem plano B), prism-0cz.35 (harness), prism-0cz.31, prism-0cz.28, prism-0cz.29, prism-0cz.26 (correções) e o backend de material + `scene::math` da prism-0cz.3 (o bead continua aberto pelo backend de pós, leva 3). Bead novo: prism-0cz.36 (`reads_scene_color` no `.mat.ron`, marco v0.5.1).
+
+**Portão** (só o código versionado, como nas levas 3–5 da Fase 4; os `n_body*` do autor não compilam):
+- fmt: `rustfmt --edition 2024 --check` nos `crates/*.rs` versionados (sem os exemplos) e nos exemplos versionados com o `rustfmt.toml` deles: limpo.
+- clippy: `cargo clippy --workspace --lib --tests --benches --example <cada exemplo versionado> -- -D warnings`, sem feature, com `bevy_prism/debug` e com `bevy_prism/inspector` (+ `material_lab`); `cargo clippy -p prism_test --all-targets --features 2d`: limpo.
+- testes (`cargo test --workspace --lib --tests`): sem feature **71 suítes, 348 testes**; com `bevy_prism/debug` **76 suítes, 359**; com `bevy_prism/inspector` **76 suítes, 359**; `--doc` **75**; `prism_test --features 2d` **5 suítes, 21**. Nenhum SKIP, nenhuma falha; nenhum golden existente mudou. Novos: `golden_2d` (4), `std_row_post_vignette_golden`, `std_row_prepass_motion_golden`, `startup_imports` (3), `inspector_core_unsaved_cleared_on_reload`, `buffers_panel_reads_only_when_visible`, `instanced_labels`, `scene_material` (3), `lib_scene_math` (2).
+- doc: `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps`, sem feature e com `inspector`: limpo.
+- Exemplos (build debug, `BEVY_ASSET_ROOT=crates/bevy_prism`, `PRISM_EXIT_AFTER=200`; 600 no `rock`, `grass` e `material_lab`; 640 no `grass` com `PRISM_INSPECTOR_CHECK=1`; captura offscreen): com `--features inspector` os **12 que verificam imprimem PASS** (o `grass` com o roteiro do inspector); sem feature, os 11 (o `material_lab` exige `inspector`); `bench_raw_vs_prism` e `std_bench` saem 0. Nenhum "unresolved import" em nenhum log.
+- Disco: o `target/debug` (71 GB) foi apagado no meio da leva (livre caiu para 5 GB); o rebuild deixou ~66 GB livres.
+
 ### Spike P5b (prism-0cz.34)
 
 - **Resultado:** PASS exato (0/255 em todos os casos, §0.2); o **plano B não foi aplicado**: rect lights e o indireto (env map gerado, ambiente) passam pelo `light()`/`ambient()` do usuário como no §2.1, com `light_std::standard` usando o LTC exato pelo `index` (`unpack_clustered_rect_light` + `rect_light`) e `light_std::standard_ambient` chamando `environment_map::environment_map_light` e `irradiance_volume::irradiance_volume_light` do Bevy.
