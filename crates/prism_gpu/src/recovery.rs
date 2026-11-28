@@ -223,8 +223,8 @@ pub struct GpuErrorQuarantine {
 
 /// Os últimos dispatches gravados pelo Prism (`(nome do nó, workgroups)`), partilhados entre o
 /// render world (que grava) e o handler de erros (que lê): o wgpu 30 sem a feature `debug` não
-/// põe labels nas mensagens de validação de um dispatch ("<Enable the debug feature to see the
-/// name>"), mas põe os workgroups (`[70000, 2, 1]`). É o plano B da atribuição (§4.6, R7).
+/// põe labels nas mensagens de validação de um dispatch (`<Enable the debug feature to see the
+/// name>`), mas põe os workgroups (`[70000, 2, 1]`). É o plano B da atribuição (§4.6, R7).
 #[derive(Resource, Clone, Default)]
 pub struct RecentDispatches(Arc<std::sync::Mutex<std::collections::VecDeque<DispatchRecord>>>);
 

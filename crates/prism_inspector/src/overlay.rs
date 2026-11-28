@@ -3,7 +3,7 @@
 //! Feathers, sem foco de teclado), com dono ("material rock", "kernel cull_grass"),
 //! arquivo:linha, mensagem curta e contagem; cada aviso some [`TOAST_SECS`] s depois da última
 //! vez que o erro apareceu. Clique abre o painel Errors nesse erro. Lê o
-//! [`ErrorLog`](prism_inspector_core::ErrorLog), coletado mesmo com o inspector fechado.
+//! `ErrorLog` do `prism_inspector_core`, coletado mesmo com o inspector fechado.
 
 use std::collections::HashMap;
 
