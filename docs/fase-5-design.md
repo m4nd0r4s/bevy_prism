@@ -1,0 +1,499 @@
+# Fase 5 — Desenho e plano (Expansão: luz, pós, 2D e VFX)
+
+> Contrato de implementação da Fase 5. A implementação deve seguir estas APIs. Mudanças são permitidas desde que fiquem registradas aqui, numa seção **"Desvios (Leva N)"** por leva (como nas Fases 2–4).
+> Base: v0.4.0 + a3b8e8d (Fase 4) e Bevy **0.20.1**. Visão: `docs/proposta.md` §5.4 (`bevy_prism::scene`), §9.3 (shading models), §9.9 (outros tipos de material), §9.10 (mesh shaders), §16 (`prism_vfx`), §19 (roadmap) e §20 (riscos). Contrato de superfície: `docs/fase-3-design.md` §2–§3 e `docs/surface-contract.md`. Achados de Bevy já registrados (B1–B15 e os "Desvios") em `docs/fase-4-design.md`; o loop de luz do spike D em `docs/spikes/spike-d-light.md`.
+> Convenção: caminhos `bevy_pbr/…`, `bevy_core_pipeline/…`, `bevy_sprite_render/…` etc. são relativos a `~/.cargo/registry/src/index.crates.io-*/<crate>-0.20.1/src/`. Tudo o que não foi confirmado no código ou em execução está marcado **não verificado**.
+
+## 0. Resumo e o que muda em relação à proposta
+
+### 0.1 Achados no código do Bevy 0.20.1
+
+| # | Achado | Evidência | Consequência |
+|---|---|---|---|
+| C1 | **`apply_pbr_lighting` é monolítico e sem hook por luz.** Numa função só: monta o `LightingInput`, roda os laços diretos (pontual, spot, direcional, rect), soma o indireto (lightmap, irradiance volume, env map com o desvio do SSR, ambiente), o emissivo, a transmissão e a exposição. Cada laço chama `lighting::{point_light, spot_light, directional_light, rect_light}` direto. | `bevy_pbr/render/pbr_functions.wesl:325-863` (laços `:462`, `:516`, `:583`, `:644`; indireto `:694-760`; emissivo `:821`; total `:848`); `render/pbr_lighting.wesl:633`, `:795`, `:842`, `:1042` | `light()` e `ambient()` do usuário exigem o loop **reimplementado no template** (como no spike D), não um def ou um import trocado. Não há como "desligar só o direto" do `apply_pbr_lighting`. |
+| C2 | Desde o spike D (Fase 0) o loop ganhou **rect lights** (`AREA_LIGHT_LUTS`, LTC, `RectLight` em `bevy_light/rect_light.rs:21`) e o `point_light` ganhou o 4º argumento `enable_texture`. O `LightingInput` muda de forma com `STANDARD_MATERIAL_CLEARCOAT`/`_ANISOTROPY`. | `pbr_functions.wesl:643-681`; `pbr_lighting.wesl:633-638`, `:48-110` | O spike D precisa ser refeito contra a 0.20.1 com spot, rect e env map antes da leva de luz (spike P5b, prism-0cz.34). Clearcoat/anisotropia/transmissão ficam fora do modelo `Custom` na v0.5 (§2.3). |
+| C3 | **`FullscreenMaterial` tem layout fixo:** grupo 0 = textura da tela + sampler + o próprio componente como uniform dinâmico. O specializer só troca o formato do alvo; não há shader defs, `view`, globals nem texturas do prepass. O componente é `Copy + ShaderType` (sem `Handle<Image>`). `schedule()`/`schedule_configs()` existem (padrão: `Core3dSystems::PostProcess`, antes do `tonemapping`). | `bevy_core_pipeline/fullscreen_material.rs:80-101`, `:118-135`, `:143-153`, `:310` | O `PostProcessMaterial` **não** pode ser construído sobre o `FullscreenMaterial` (o outline precisa de depth e normais). O Prism tem um executor próprio, com o mesmo padrão dos efeitos do Bevy (§3.3). Aproveita-se a ideia de `schedule_configs` e o `post_process_write()`. |
+| C4 | Os efeitos do próprio Bevy leem o prepass no pós: o motion blur roda em `Core3dSystems::PostProcess` com `ViewQuery<(&ViewTarget, &ViewPrepassTextures, &ViewDepthStencilTexture, ..)>` e liga a textura numa bind group criada no próprio sistema; para ler a depth principal, acrescenta `TEXTURE_BINDING` em `Camera3d::depth_texture_usages`. | `bevy_post_process/motion_blur/mod.rs:179-260`, `:271-277`; `bevy_core_pipeline/prepass/mod.rs:126-151` | Caminho do executor do Prism (§3.3), validado no spike P5 (a). |
+| C5 | **Ordem do pós:** `Core3d`/`Core2d` têm os conjuntos `Prepass → MainPass → EarlyPostProcess → PostProcess` (`chain_weak`); o `tonemapping` está em `PostProcess` e o `upscaling` depois dele. Bloom, DoF, motion blur e a pilha de efeitos (`ChromaticAberration`, `LensDistortion`, `Vignette`) estão em `PostProcess` antes do `tonemapping`. | `bevy_core_pipeline/schedule.rs:50-69`, `:89-108`; `core_3d/mod.rs:165-166`; `core_2d/mod.rs:87-88`; `bevy_post_process/effect_stack/mod.rs:170-172`, `effect_stack/vignette.rs:31` | Estágios do Prism: `Early` (em `EarlyPostProcess`), `BeforeTonemap` (depois da pilha de efeitos do Bevy, antes do `tonemapping`) e `AfterTonemap` (depois do `tonemapping`, antes do `upscaling`). A `Vignette` do Bevy vira referência diferencial para uma vinheta do usuário (§6). |
+| C6 | **Cor da cena para materiais** = `view_transmission_texture` (binding 24 do grupo 0), que só existe com `ScreenSpaceTransmission` na câmera (o `VIEW_TRANSMISSION_TEXTURE` da chave) e só é lida por materiais com `reads_view_transmission_texture()`, desenhados na fase `Transmissive3d` (depois dos opacos). Depth/normal/motion do prepass são os bindings 20–22 (com variante multisampled); `prepass_utils::{prepass_depth, prepass_normal, prepass_motion_vector}` leem um texel. | `bevy_pbr/render/mesh_view_bindings.wesl:66-85`; `render/mesh.rs:501-503`; `material.rs:1744-1750`; `transmission/mod.rs:30-56`; `prepass/utils.wesl:3-28` | `bevy_prism::scene::color()` num material exige `#[material(reads_scene_color)]` (vai para a `Transmissive3d`) e a câmera com `ScreenSpaceTransmission`; sem isso, `has_scene_color() = false` e cai num fallback (§3.1). |
+| C7 | **2D:** `Material2d` é um trait direto (vertex/fragment, `alpha_mode: AlphaMode2d`, `depth_bias`, `specialize`), material no `@group(2)` com o def `MATERIAL_BIND_GROUP`. As bindings de view do 2D são só `view`, `globals` e a LUT de tonemapping: **sem luzes e sem prepass**. `Mesh2d` tem `tag` (`mesh2d::functions::get_tag`). `ExtendedMaterial2d<B, E>` só soma as bindings de base e extensão. | `bevy_sprite_render/mesh2d/material.rs:148-187`, `:217`, `:326`, `:519`; `mesh2d/view_bindings.wesl:4-9`; `mesh2d/functions.wesl:46`; `mesh2d/extended_material.rs:21`, `:77-138` | O derive 2D gera `impl Material2d` direto (§4.1), como o 3D gera `impl Material`. O contrato `surface2d` não tem luz. `#[instance]` funciona pelo `MeshTag` como no 3D. |
+| C8 | **Sprites com material:** o caminho da 0.20 é `SpriteMaterial<M>` (componente) + `SpriteMaterialPlugin<M>` com `M: Asset + MaterialExtension2d`; o Bevy embrulha em `ExtendedMaterial2d<SpriteMeshMaterial, SpriteMaterialExtension<M>>` (`SpriteExt<M>`), com cache por sprite. As bindings do `SpriteMeshMaterial` são 0–2 (não-bindless) e 10 (bindless): as do usuário começam mais alto (o exemplo do Bevy usa 20). As funções públicas são `bevy_sprite_render::sprite_mesh::functions::{sample_sprite_texture, get_final_color, sample_final_color}`. | `bevy_sprite_render/sprite_mesh/sprite_extended_material.rs:40-75`, `:160-221`, `:295-330`; `sprite_mesh/bindings.wesl`; `sprite_mesh/functions.wesl`; `sprite_mesh/mod.rs:37-80` | `SpriteSurface` = derive que gera `impl MaterialExtension2d` com bindings a partir de **100** e um template que chama `sprite()` do usuário (§4.3). Validado no spike P5 (b). |
+| C9 | **Features de cargo:** o workspace usa `bevy = { default-features = false, features = ["3d"] }`. O 2D precisa de `bevy_sprite` + `bevy_sprite_render` (parte de `2d_api`/`2d_bevy_render`); os dois já estão no `Cargo.lock` (vêm pelo `ui` do Feathers). | `bevy/Cargo.toml:2706-2753`; `Cargo.toml` do workspace | Feature `2d` opt-in no `bevy_prism` (§1). Ligá-la recompila o `bevy_internal` e o que depende dele (spike P5: build frio do Bevy com 3d + 2d em 2 min 00 s, 1,7 GB, offline). |
+| C10 | **Erros de criação de pipeline não são capturados:** o `PipelineCache` só abre um error scope em volta do `create_shader_module`; `create_render_pipeline`/`create_compute_pipeline` vão para o handler de erros não capturados (o `RenderErrorHandler`). O texto `<Enable the debug feature to see the name>` do R7 da Fase 4 é o `DebugName` do Bevy (feature `bevy/debug`), não do wgpu. | `bevy_render/render_resource/pipeline_cache.rs:152-166`, `:640-656`, `:700-716`; `bevy_utils/debug_info.rs:11` | A quarentena de material (prism-0cz.23) atribui pelo **label do descritor** do pipeline (`prism_material_<nome>_<pass>`), que o wgpu põe na mensagem de `create_render_pipeline` (**não verificado**: o teste provoca um erro real, §5.7). |
+| C11 | **Mesh shaders, UI, decals e céu existem, mas nada os liga a materiais:** `PipelineDescriptor::MeshPipelineDescriptor` + `draw_mesh_tasks(_indirect)` sem integração com `Material`; `UiMaterial`; `ForwardDecal` (= `ExtendedMaterial<B, ForwardDecalMaterialExt>`) e `ClusteredDecal`; skybox e atmosfera com pipelines próprios. Nenhuma demo de aceitação da Fase 5 precisa deles. | `bevy_material/descriptor.rs:136-150`; `bevy_render/render_phase/draw_state.rs:288`, `:314`; `bevy_ui_render/ui_material.rs:103`; `bevy_pbr/decal/forward.rs:60-75`; `bevy_light/cluster/mod.rs:235`; `bevy_core_pipeline/skybox/`, `bevy_pbr/atmosphere/` | Vão para o marco v0.5.2 (§0.3, §7.1). |
+
+### 0.2 Spikes (rodados em 2026-11-28, M4 Pro, Metal)
+
+O código dos spikes **não está no repositório** (fica no scratchpad da sessão); §9 traz o essencial para refazê-los. Build: crate solta com o `Cargo.lock` do Prism, `--offline`, `CARGO_TARGET_DIR` próprio (frio: **2 min 00 s, 1,7 GB**), Bevy 0.20.1 com `features = ["3d", "bevy_sprite", "bevy_sprite_render"]`, headless (sem winit e sem pipelined rendering), alvo `Image` 128×128 `Rgba8UnormSrgb`, `Tonemapping::None`, `Msaa::Off`, captura por `Screenshot::image`.
+
+| Spike | Pergunta | Resultado |
+|---|---|---|
+| **P5 (a)** `post` | Um pós-processamento próprio (não o `FullscreenMaterial`) em `Core3dSystems::PostProcess` `.before(tonemapping)` lê a depth e as normais do prepass (`ViewPrepassTextures::depth_only_view()` + `normal.texture.default_view`) e escreve por `post_process_write()`? | **PASS.** Cubo unlit cinza num fundo branco, `DepthPrepass` + `NormalPrepass`; outline por descontinuidade de depth (> 0,002) e de normal (dot < 0,8) em 4 vizinhos. Controle sem o efeito: preto 0, cinza 4531, branco 11 853; com o efeito: **preto 724**, cinza 4048, branco 11 612. Pipeline pelo `PipelineCache::queue_render_pipeline` com `FullscreenShader::to_vertex_state()`, layout `texture_2d` filtrável + sampler + `texture_depth_2d` + `texture_2d` não filtrável; bind group criada no sistema a cada frame (como o motion blur). |
+| **P5 (b)** `sprite` | Com `bevy_sprite` + `bevy_sprite_render` (offline, lockfile do Prism), um `SpriteMaterial<M>` (`M: MaterialExtension2d`, `#[uniform(100)]`) com WESL que importa `bevy_sprite_render::sprite_mesh::functions::{sample_sprite_texture, get_final_color}` desenha e descarta? | **PASS.** Sprite branco 128×128 tingido por `(1, 0,5, 0,25)` cobrindo a câmera 2D; limiar 0: 16 384 pixels tingidos, 0 outros; limiar 0,5: **8192 pretos e 8192 tingidos**, primeiro tingido da linha do meio em x = 64, 0 pixels fora das duas classes. O caminho clássico do sprite não desenha por baixo (a metade descartada fica com a cor de fundo). O def `MATERIAL_BIND_GROUP` e o módulo `bevy_sprite_render::mesh2d::vertex_output` resolvem no WESL. |
+
+O spike de luz (P5b: spot, rect e env map contra o `StandardMaterial`) **não** foi rodado aqui: abre a leva 1 (prism-0cz.34, §7), como o P4a abriu a Fase 4.
+
+### 0.3 Escopo do v0.5.0
+
+O épico tinha 34 beads abertos. A barra de qualidade do Prism (golden diferencial, guia, demo com `PRISM_EXIT_AFTER`) torna isso grande demais para um marco. O critério foi **valor para as três demos de aceitação** (cena toon com outline, jogo 2D com sprites, partículas; proposta §19) e **risco**: tudo o que a demo exige entra, e também o que é correção de algo já publicado e barata. O resto vai para dois marcos de patch dentro do épico, como o v0.3.1/v0.3.2 da Fase 3.
+
+| Marco | Beads | Por quê |
+|---|---|---|
+| **v0.5.0** (prism-0cz.13) | 0cz.1 luz, 0cz.2 Toon/Foliage/Cloth, 0cz.3 `scene` (absorve a 0cz.17), 0cz.4 pós, 0cz.5 `SurfaceMaterial2d`, 0cz.6 `SpriteSurface`, 0cz.10 `prism_vfx` v1, 0cz.12 demos; correções 0cz.31 (aviso no arranque), 0cz.28 (`*` depois do reload), 0cz.29 (Buffers lendo com outra aba), 0cz.23 (quarentena de material), 0cz.26 (labels do caminho instanciado); novos 0cz.34 (spike P5b) e 0cz.35 (preview 2D e com pós no `prism_test`) | As demos precisam de luz + pós + `scene` (toon), 2D + sprite (jogo 2D) e `prism_vfx` (partículas). A 0cz.31 afeta os templates novos (registro antes do load). A 0cz.26 entra porque o `prism_vfx` desenha pelo `InstancedMaterial` e a quarentena (0cz.23) e o contador de pipelines precisam dos labels dele. 0cz.28/0cz.29 são erros visíveis no inspector publicado. |
+| **v0.5.1** (prism-0cz.32, novo) | 0cz.19, 0cz.20, 0cz.21, 0cz.22, 0cz.24, 0cz.25, 0cz.27, 0cz.30, 0cz.15, 0cz.16, prism-aov.43, prism-sjr.27, prism-sjr.28 | Refinam o que existe (inspector, debug, desempenho do `grass`, ruído 4D, anisotropia com a feature do Bevy). Nenhuma demo depende deles. |
+| **v0.5.2** (prism-0cz.33, novo) | 0cz.7 UI, 0cz.8 decal, 0cz.9 céu, 0cz.11 mesh shaders, 0cz.14 `GpuMesh` direto no alocador | Prioridade P4 (ou experimento); C11: nada no Bevy os liga a materiais, cada um é um backend novo. A 0cz.14 vai junto do experimento de mesh shaders (os dois escrevem geometria a partir de compute). |
+| **pré-v1** (prism-blr.6) | 0cz.18 (hold do pipeline em plataformas assíncronas), reparentado para o épico da Fase 7 | Já não bloqueava o 0cz.13 (decisão P5 da Fase 4); agora o pai também é o da validação Linux/Windows. |
+
+Desafio à sugestão inicial: a sugestão tirava a 0cz.26 do v0.5.0 como "nicety do inspector". Ela fica, pelo motivo acima. O resto da sugestão foi mantido.
+
+### 0.4 Desvios em relação à proposta
+
+1. **`PostProcessMaterial` não é "sobre `FullscreenMaterial`"** (C3): é um executor próprio na compat. A API (`#[post(stage, ..)]`, `weight`) continua a da proposta §9.9.
+2. **`SurfaceMaterial2d` não é "sobre `ExtendedMaterial2d<ColorMaterial>`"** (C7): é `impl Material2d` direto. Estender o `ColorMaterial` só traria as bindings 0–2 dele, que o `surface2d()` não usa.
+3. **`SpriteSurface` é sobre `SpriteMaterial<M>`** (C8), o nome real da 0.20.1; a proposta falava em `SpriteMeshMaterial`, que é a **base** da extensão.
+4. **Modelos prontos não vão para o `prism_std`** (crate de algoritmos de compute): moram no WESL do `prism_material` (`bevy_prism::shading::*`, §2.4) e são escolhidos por `#[material(model = Toon)]`.
+5. **`bevy_prism::scene` em kernels** são funções puras (projeção, depth linear, posição no mundo) que recebem os bindings `#[view]`/`#[view(depth)]` do kernel como argumento; o WGSL aceita texturas como parâmetro. Os nomes dos bindings de kernel são do usuário (`prism_generated::<kernel>::depth`), então não dá para o módulo lê-los sozinho.
+6. **UI, decal, céu e mesh shaders** saem da Fase 5 principal (v0.5.2, §0.3).
+
+## 1. Regras gerais (as mesmas das Fases 1–4, mais estas)
+
+- **Crates da Fase 5:** `prism_material` (modelo `Custom`, modelos prontos, `SurfaceMaterial2d`, `SpriteSurface`, `PostProcessMaterial` no lado do derive e do WESL), `prism_macros` (atributos novos), `prism_bevy_compat` (módulos novos `post` e `material2d`; templates `light.wesl.in`, `fragment2d.wesl.in`, `sprite.wesl.in`, `post.wesl.in`; `light_std.wesl`, `scene.wesl` completo), `prism_vfx` (crate nova de verdade), `prism_test` (preview 2D e com pós), `prism_asset` (0cz.31, 0cz.28), `prism_inspector_core`/`prism_inspector` (0cz.26, 0cz.28, 0cz.29), `prism_gpu` (0cz.23), `bevy_prism` (umbrella, features, exemplos).
+- **Fronteira (`tests/boundary.rs`, prefixos novos só na compat):** `bevy::core_pipeline::{FullscreenShader, prepass::ViewPrepassTextures, tonemapping::tonemapping, Core3dSystems, Core2dSystems, schedule}`, `bevy::render::view::{ViewTarget, ViewUniforms, ViewUniformOffset, ViewDepthStencilTexture}`, `bevy::render::renderer::{RenderContext, ViewQuery}`, `bevy::sprite_render::{Material2d, Material2dKey, Material2dPipeline, MaterialExtension2d, AlphaMode2d, Material2dPlugin, SpriteMaterialPlugin}`. A API pública de componentes (`Sprite`, `SpriteMaterial`, `Mesh2d`, `MeshMaterial2d`, `Camera2d`, `ScreenSpaceTransmission`, `DepthPrepass`/`NormalPrepass`/`MotionVectorPrepass`) pode ser usada fora da compat. Todo WESL que importa `bevy_pbr::*`, `bevy_core_pipeline::*` ou `bevy_sprite_render::*` fica em `prism_bevy_compat/src/wesl/` (a verificação de `.wesl` da Fase 3 ganha o `bevy_sprite_render`).
+- **`prism_vfx` é dogfooding:** só depende de crates públicas do Prism (`prism_compute`, `prism_gpu`, `prism_std`, `prism_instances`, `prism_material`), **nunca** da compat; um teste de fronteira próprio confere o `Cargo.toml` e os `use`.
+- **Features (cargo) do `bevy_prism`:** `2d` (nova: `bevy/bevy_sprite` + `bevy/bevy_sprite_render` + as features `2d` de `prism_material`/`prism_bevy_compat`; sem ela, nada de 2D é compilado e o build 3D não muda); `vfx` (nova: o `prism_vfx`; padrão ligada, porque só usa compute + instâncias). O pós e a luz não têm feature (vêm com o `prism_material`).
+- **Recovery:** como antes, nenhum handle de GPU entre frames. As bind groups do pós são recriadas por frame (spike P5) ou guardadas por `TextureViewId` (o `PostProcessBindGroupCache` do Bevy), nunca fora do render world.
+- **Disco:** `CARGO_INCREMENTAL=0`, nunca `cargo clean`, parar com menos de 3 GB livres, sem commits de spikes. O `target/` do workspace passa de 58 GB: ligar a feature `2d` acrescenta uma segunda árvore do `bevy_internal`; se faltar espaço, apagar `target/debug` (com o aviso do hook), nunca o `target/spikes*` de uma leva em curso. Testes de GPU imprimem `SKIP` sem adapter.
+- **Idioma:** rustdoc, WESL e UI em português; identificadores em inglês.
+- **Arquivos do autor:** `crates/bevy_prism/examples/n_body*.rs`, `crates/bevy_prism/assets/shaders/n_body*.wesl`, `website/` e `.obsidian/` não são do Prism: nunca formatar, stagear nem commitar; o `check.sh` roda como nas levas 3–5 da Fase 4 (só o código versionado) enquanto eles não compilarem.
+- `./scripts/check.sh` (ou os mesmos passos sobre o código versionado) verde no fim de cada leva, sem feature, com `debug`, com `inspector` e com `2d`.
+
+## 2. Luz customizada (`light@1`) e modelos prontos
+
+### 2.1 Contrato `bevy_prism::light@1`
+
+Registrado como `embedded://bevy_prism/light.wesl` pelo `prism_material`. **Não** importa nada do Bevy (como o `surface@1`). Consolida o spike D (`docs/spikes/spike-d-light.md` Q3) com o ambiente.
+
+```wesl
+// bevy_prism::light — contrato light@1
+const LIGHT_CONTRACT_VERSION: u32 = 1u;
+const LIGHT_KIND_DIRECTIONAL: u32 = 0u;
+const LIGHT_KIND_POINT: u32 = 1u;
+const LIGHT_KIND_SPOT: u32 = 2u;
+const LIGHT_KIND_RECT: u32 = 3u;
+
+struct LightInput {
+    kind: u32,
+    index: u32,                 // opaco: índice nos buffers do Bevy (só para os helpers do light_std)
+    L: vec3<f32>,               // direção para a luz (rect: para o centro do retângulo)
+    radiance: vec3<f32>,        // cor × intensidade × atenuação (× cone no spot), antes da exposição
+    shadow: f32,                // visibilidade [0,1] do shadow map (× contact shadows, × directional_shadow_factor)
+    N: vec3<f32>, V: vec3<f32>, world_position: vec3<f32>,
+}
+
+struct AmbientInput {
+    N: vec3<f32>, V: vec3<f32>, world_position: vec3<f32>,
+    diffuse_occlusion: vec3<f32>, specular_occlusion: f32,   // occlusion do Surface × SSAO (já combinados como no Bevy)
+    screen_uv: vec2<f32>,
+}
+
+// Funções do usuário (no mesmo módulo do surface()), com #[material(model = Custom)]:
+fn light(l: LightInput, s: Surface) -> vec3<f32>;      // obrigatória: radiância refletida por esta luz
+fn ambient(a: AmbientInput, s: Surface) -> vec3<f32>;  // opcional: sem ela, light_std::standard_ambient
+```
+
+- **A sombra vai crua para o usuário** (spike D, Q4: o toon binariza `l.shadow`).
+- **Exposição, emissivo, neblina, tonemapping e OIT** continuam com o template: `cor = view.exposure × (Σ light + ambient) + emissive × mix(1, exposure, emissive.a)`, depois `main_pass_post_lighting_processing` (`pbr_functions.wesl:821-863`, `:978-1010`). As unidades são as do `StandardMaterial`.
+- **Rect lights:** `kind = LIGHT_KIND_RECT`, `L`/`radiance` aproximados pelo centro do retângulo (o Bevy integra por LTC, `pbr_lighting.wesl:1042`); `light_std::standard` usa o LTC exato pelo `index`. A aproximação é **não verificada** e fica documentada.
+- **Compatibilidade:** mesma política do `surface@1` (`docs/fase-3-design.md` §2.4): campos novos com default num v1.x; criar `LightInput` só pelo template. `docs/surface-contract.md` ganha a seção `light@1`.
+
+### 2.2 Helpers `bevy_prism::light_std` (lado compat)
+
+`prism_bevy_compat/src/wesl/light_std.wesl` (importa `bevy_pbr`; o usuário só o chama):
+
+```wesl
+fn standard(l: LightInput, s: Surface) -> vec3<f32>;            // BRDF do StandardMaterial para uma luz (com l.shadow); rect por LTC
+fn standard_ambient(a: AmbientInput, s: Surface) -> vec3<f32>;  // o indireto do apply_pbr_lighting: irradiance volume, env map (+ SSR), ambiente
+fn lambert(l: LightInput, s: Surface) -> vec3<f32>;             // difuso puro
+fn half_lambert(l: LightInput, s: Surface) -> vec3<f32>;
+fn specular_ggx(l: LightInput, s: Surface) -> vec3<f32>;        // só o lóbulo especular do standard
+fn fresnel_schlick(f0: vec3<f32>, VdotH: f32) -> vec3<f32>;
+```
+
+`standard_ambient` é a cópia do bloco `pbr_functions.wesl:683-760` (lightmap fora, §2.3), com a mesma prioridade "lightmap > irradiance volume > env map". O critério da P5b (prism-0cz.34) é `light = standard` + `ambient = standard_ambient` = `StandardMaterial` em ≤ 1/255.
+
+### 2.3 Codegen do modelo `Custom`
+
+```rust
+#[derive(SurfaceMaterial, Asset, TypePath, Clone)]
+#[material(shader = "materials/toon_rock.wesl", model = Custom)]
+struct ToonRock { #[param] tint: LinearRgba, #[param(range = 1.0..=5.0)] bands: f32 }
+```
+
+- **Onde vive o loop:** no template gerado por material (o WESL não tem ponteiro de função; spike D Q1). `prism_bevy_compat/src/wesl/templates/light.wesl.in` gera `prism_gen/<nome>_light.wesl` com `fn custom_lighting(p: PbrInput, s: Surface) -> vec4<f32>`: os laços pontual/spot (clusters), direcional e rect, com sombras e contact shadows (`CONTACT_SHADOWS && DEPTH_PREPASS`, cópia de `pbr_functions.wesl:288-323`), chamando `{{LIGHT_FN}}(l, s)` por luz e `{{AMBIENT_FN}}(a, s)` uma vez. `{{LIGHT_FN}}` = `package::<módulo>::light` no `Custom`, `bevy_prism::shading::toon::light` no `Toon` etc.
+- **Fragment:** o `fragment.wesl.in` troca `apply_pbr_lighting(pbr_input)` por `custom_lighting(pbr_input, s)` numa seção `{{#CUSTOM_LIGHT}}`. O resto (alpha discard, decals, OIT, debug) fica igual.
+- **Reflection** (como o `vertex()`, `SurfaceHooks`): `light` obrigatória com a assinatura exata; `ambient` opcional; erros com arquivo:linha e "você quis dizer".
+- **Restrições v0.5 (erro de compilação do derive):** `model = Custom` (e os prontos) **força `render_method = Forward`** (o pass de luz do deferred é do Bevy); com `features(clearcoat | anisotropy | transmission | subsurface)` é erro ("model = Custom não suporta …"); meshes com `Lightmap` usam o mesmo loop sem o `enable_diffuse` por luz (documentado). Prepass, sombras e o caminho instanciado (`GpuInstances`) não mudam: o template instanciado usa o mesmo `fragment.wesl.in`.
+- **Custo:** o loop é o mesmo do Bevy; a variante `Custom` é um pipeline por material como hoje.
+- **Quantização depois da soma** (`fn resolve(acc, s)`, ideia do spike D): fora do v1 (pergunta P3, §8.1).
+
+### 2.4 Modelos prontos (`bevy_prism::shading`)
+
+`model = Toon | Foliage | Cloth` = `Custom` com `light()`/`ambient()` do módulo `bevy_prism::shading::<modelo>` (WESL em `prism_material/src/wesl/shading/`, sem import do Bevy). Parâmetros por fragmento em `Surface.custom` (o campo do contrato já reservado para isso, `docs/fase-3-design.md` §2.1):
+
+| Modelo | `light()` | `ambient()` | `Surface.custom` |
+|---|---|---|---|
+| `Toon` | difuso em `bands` degraus com aresta suavizada por `fwidth`, sombra binarizada (`step(0,5, l.shadow)`), highlight duro, rim na direcional | `standard_ambient` com a cor quantizada em 2 níveis | `x` = bandas (padrão 3), `y` = tamanho do highlight, `z` = força do rim, `w` = suavidade da aresta |
+| `Foliage` | wrap lighting (`(N·L + w)/(1 + w)`) + translucidez por trás (`saturate(-N·L)` × `base_color` × `thickness`) com a sombra | `standard_ambient` | `x` = wrap, `y` = translucidez, `z` = força do especular |
+| `Cloth` | Charlie sheen (Estevez & Kulla) + Lambert, visibilidade de Neubelt; o Bevy 0.20.1 não tem sheen (busca por `sheen` em `bevy_pbr`: nada) | `standard_ambient` + termo de sheen aproximado | `rgb` = cor do sheen, `w` = rugosidade do sheen |
+
+Sem `Surface.custom` escrito (zero), cada modelo usa os padrões da tabela. **Critério (prism-0cz.2):** golden de cada um na `SpheresRow` (direcional + pontual com sombra), BRDFs avaliadas por um kernel de teste contra a mesma conta na CPU em 64 direções (≤ 1e-4), exemplo `shading_models`.
+
+## 3. Cena e pós-processamento
+
+### 3.1 `bevy_prism::scene` completo (prism-0cz.3, absorve a 0cz.17)
+
+`prism_bevy_compat/src/wesl/scene.wesl` cresce a partir do módulo mínimo da água (`has_scene_depth`, `scene_depth_linear`, `fragment_depth_linear`). Três "backends" pelo def do pipeline; a mesma API para o usuário:
+
+| Função | Material (main pass) | Pós (`PRISM_POST`) | Fallback |
+|---|---|---|---|
+| `has_depth()`, `depth_raw(frag)`, `depth_linear(frag)` | `prepass_utils::prepass_depth` (exige `DepthPrepass`, `prepass = false` no material, sem MSAA) | binding de depth do pós | `SCENE_DEPTH_NONE` (1e9) |
+| `fragment_depth_linear(frag)` | `frag.z` → view z | — | 0 |
+| `has_normal()`, `normal(frag)` (mundo) | `prepass_utils::prepass_normal` (`NormalPrepass`) | binding de normal do pós | `(0, 0, 0)` |
+| `has_motion()`, `motion(frag)` (uv/frame) | `prepass_utils::prepass_motion_vector` | binding de motion do pós | `(0, 0)` |
+| `has_color()`, `color(uv)` | `view_transmission_texture` (C6; `#[material(reads_scene_color)]` + `ScreenSpaceTransmission`) | a textura de origem do pós | `(0, 0, 0)` |
+| `world_position(frag)` | `view.world_from_clip` × (ndc, depth) | `view` do pós | posição no plano distante |
+| `screen_uv(frag)` | `(frag.xy − viewport.xy) / viewport.zw` | idem | — |
+
+- `#[material(reads_scene_color)]` liga `reads_view_transmission_texture()` (o material vai para a `Transmissive3d`, `material.rs:1744-1750`) e, como a água, deve desligar o prepass do material (senão a depth lida é a dele). O derive avisa quando `reads_scene_color` e `prepass = true` estão juntos.
+- **Kernels (funções puras, §0.4 item 5):** `scene::math::{ndc_from_uv, uv_from_ndc, linear_depth(ndc_z, near), world_position(world_from_clip, uv, ndc_z), project(clip_from_world, p) -> vec3}`. O `particles::collide` e o `prism_vfx` (§5.3) passam a usá-las com o `view` e a `depth` do `#[view]`.
+- O guia `docs/guia/materiais.md` §10 é reescrito para o módulo completo.
+
+### 3.2 `PostProcessMaterial`: API
+
+```rust
+#[derive(PostProcessMaterial, Component, Clone)]
+#[post(shader = "post/outline.wesl", stage = BeforeTonemap, reads(depth, normal))]
+struct Outline {
+    #[param] color: LinearRgba,
+    #[param(range = 0.5..=4.0)] thickness: f32,
+    #[param] depth_threshold: f32,
+    #[texture] paper: Option<Handle<Image>>,      // None → @if(HAS_PAPER) = false
+    #[variant] use_normals: bool,
+}
+app.add_post_process_material::<Outline>();
+commands.spawn((Camera3d::default(), DepthPrepass, NormalPrepass, Msaa::Off,
+                Outline { .. }, PostWeight(1.0), PostOrder(10)));
+```
+
+```wesl
+// assets/post/outline.wesl
+import bevy_prism::post::PostInput;
+import bevy_prism::scene;
+import prism_generated::outline;
+
+fn post(in: PostInput) -> vec4<f32> {               // in.uv, in.frag_coord, in.color (= scene::color(in.uv)), in.time
+    let d = scene::depth_linear(in.frag_coord);
+    // ... 4 vizinhos, scene::normal(..) se USE_NORMALS
+    return select(in.color, outline::params.color, edge);
+}
+```
+
+- **Por câmera, como componente** (como o `Bloom` e o `FullscreenMaterial`), não asset: os parâmetros mudam por câmera. `Handle<Image>` é permitido (o componente é `Clone`, não `Copy`).
+- **`stage`:** `Early` (`EarlyPostProcess`), `BeforeTonemap` (padrão; depois da pilha de efeitos do Bevy, `.after(post_processing).before(tonemapping)`), `AfterTonemap` (`.after(tonemapping).before(upscaling)`; a cor já está no espaço de saída). Vale para `Core3d` e `Core2d` (`#[post(core = 2d)]` ou os dois).
+- **`reads(depth, normal, motion)`** põe os defs `PRISM_POST_DEPTH`/`_NORMAL`/`_MOTION` e as bindings; a câmera sem o prepass correspondente: o efeito é pulado com um aviso por câmera (não quebra o frame). `reads(..)` com `Msaa` ≠ `Off`: aviso e pulado na v0.5 (a variante multisampled fica para depois; pergunta P4).
+- **`PostWeight(f32)`** (componente opcional, padrão 1): o template devolve `mix(in.color, post(in), weight)`; 0 = sem efeito (e o sistema nem desenha). **`PostOrder(i32)`**: a ordem entre efeitos Prism do mesmo estágio na mesma câmera (empate: nome do tipo).
+- **Inspector e `.mat.ron`:** fora da v0.5 (pergunta P5).
+
+### 3.3 Executor (compat, `prism_bevy_compat::post`)
+
+- **Um sistema por estágio** (`Core3d`/`Core2d`), não um por tipo: `post_executor::<Stage>` com `ViewQuery<(&ViewTarget, Option<&ViewPrepassTextures>, &ViewUniformOffset, &PrismPostStack)>`; o `PrismPostStack` (extraído) lista os efeitos da câmera em ordem (`PostOrder`), cada um com o pipeline especializado, a bind group do material e o peso. Os efeitos rodam em sequência, cada um com `post_process_write()` (ping-pong do `ViewTarget`, C3/C4).
+- **Grupos:** `@group(0)` = do Prism para a view: textura de origem, sampler linear, `view` (uniform dinâmico do `ViewUniforms`), `globals`, e as texturas do prepass pedidas (depth `texture_depth_2d`, normal/motion `texture_2d` não filtrável), como no spike P5 (a). `@group(1)` = o material (o `AsBindGroup` gerado pelo derive, mesma geração do surface: uniform `params` + texturas + `#[storage]` + globals).
+- **Pipeline:** um `SpecializedRenderPipelines` por tipo, chave = (formato do alvo, defs de `reads`, HDR, variantes). Label `prism_post_<nome>` (atribuição de erros, contador de pipelines, inspector).
+- **Template:** `post.wesl.in` → `prism_gen/<nome>_post.wesl` com o `@fragment` que monta o `PostInput`, chama `{{USER_MODULE}}::post(in)` e aplica o peso; `fullscreen_vertex_shader` do Bevy no vertex.
+- **Profundidade principal × prepass:** o pós lê a depth **do prepass** (`ViewPrepassTextures`), não a `ViewDepthStencilTexture` (que exigiria `TEXTURE_BINDING` nos usos da depth da câmera, C4). Documentado: `reads(depth)` exige `DepthPrepass`.
+- **Grafo do Prism:** um `PostProcessMaterial` com `#[storage]` (ex.: histograma de um job) é um `GpuConsumer` no estágio `AfterMainPass`, como um material (Fase 3 §3.7).
+
+### 3.4 Exemplos de pós da v0.5
+
+- `outline` (depth + normal, para a demo toon) e `vignette` (escrita pelo usuário, com a mesma fórmula da `Vignette` do Bevy em `bevy_post_process/effect_stack/vignette.wesl`, para o teste diferencial).
+- Um efeito 2D (`pixelate` ou `crt`) no `sprite_game` (§4.4), para provar o `Core2d`.
+
+### 3.5 Critérios (prism-0cz.3, prism-0cz.4)
+
+- `post_vignette_matches_bevy`: vinheta Prism (`AfterTonemap` desligado; `BeforeTonemap` sobre a cena do preview) = `Vignette` do Bevy com os mesmos parâmetros, ≤ 1/255 (a ordem dentro do `PostProcess` difere só no que o Bevy faz depois dela).
+- `post_outline_edges`: a contagem e a posição das bordas sobre a cena `SpheresRow` com `DepthPrepass` + `NormalPrepass` (golden) e controle sem o efeito (0 pixels de borda), como no spike P5 (a).
+- `post_weight_zero` = sem efeito, 0/255; `post_order` (dois efeitos não comutativos: ordem A,B ≠ B,A, e cada uma igual ao golden).
+- `post_core2d`: um efeito numa `Camera2d` (feature `2d`).
+- `scene_*`: cada função contra a CPU (depth linear e `world_position` de uma esfera ≤ 1e-4 em m; normal ≤ 1e-3; motion de um quad movido conhecido), em material **e** em pós; `scene_color_water`: água com `reads_scene_color` + `ScreenSpaceTransmission` mostra a boia distorcida (golden) e o controle sem o componente difere (é o diferencial que a Fase 3 deixou pendente).
+
+## 4. 2D: `SurfaceMaterial2d` e `SpriteSurface` (feature `2d`)
+
+### 4.1 Contrato `bevy_prism::surface2d@1`
+
+```wesl
+struct Surface2dInput {
+    world_position: vec2<f32>, uv: vec2<f32>, color: vec4<f32>,   // cor de vértice (1,1,1,1 sem)
+    screen_uv: vec2<f32>, frag_coord: vec4<f32>,
+    instance_index: u32, tag: u32, time: f32,
+}
+struct Surface2d { color: vec3<f32>, alpha: f32, emissive: vec3<f32>, custom: vec4<f32> }
+fn default_surface2d() -> Surface2d;           // branco opaco
+fn surface2d(in: Surface2dInput) -> Surface2d; // do usuário
+// opcional, como no 3D: fn vertex2d(in: Vertex2dInput) -> Vertex2dOut (mundo 2D), Varyings
+```
+
+Sem luz (C7: o 2D do Bevy não tem luzes); `emissive` só soma (útil com bloom 2D). Saída = `vec4(color + emissive, alpha)`, com o tonemapping/sRGB do `mesh2d` quando o def pede (`TONEMAP_IN_SHADER`, como no `sprite_material.wesl`).
+
+### 4.2 `SurfaceMaterial2d`
+
+```rust
+#[derive(SurfaceMaterial2d, Asset, TypePath, Clone)]
+#[material2d(shader = "materials/water2d.wesl", blend = AlphaBlend)]
+struct Water2d { #[param] tint: LinearRgba, #[texture] noise: Handle<Image>, #[variant] foam: bool }
+app.add_surface_material_2d::<Water2d>();
+commands.spawn((Mesh2d(quad), MeshMaterial2d(mats.add(Water2d { .. }))));
+```
+
+- O derive gera `impl Material2d` (C7) + o struct-sombra `AsBindGroup` no `@group(2)` (mesma geração do 3D, com `MATERIAL_BIND_GROUP`), `bind_group_data` com as variantes e o `specialize` (defs, `cull`, blend → `AlphaMode2d`: `Opaque`, `Mask(c)`, `Blend`).
+- `#[instance]` pelo `MeshTag` (`mesh2d::functions::get_tag`), `MaterialGlobals`, `#[storage]` (grafo da GPU) e `MatFields` (inspector, `.mat.ron`) como no 3D. **Fora da v0.5:** `DynamicSurfaceMaterial` 2D, debug/inspetor de pixel no 2D (o template não tem o bloco `PRISM_DEBUG`; pergunta P6).
+- Templates: `vertex2d.wesl.in` (ou o vertex do `mesh2d` sem hook) e `fragment2d.wesl.in` em `prism_bevy_compat/src/wesl/templates/`.
+
+### 4.3 `SpriteSurface`
+
+```rust
+#[derive(SpriteSurface, Asset, TypePath, Clone)]
+#[sprite(shader = "sprites/dissolve.wesl")]
+struct Dissolve { #[param] amount: f32, #[param] edge: LinearRgba, #[texture] noise: Handle<Image> }
+app.add_sprite_surface::<Dissolve>();         // = SpriteMaterialPlugin::<Dissolve> (C8) + registro do Prism
+commands.spawn((Sprite::from_image(img), SpriteMaterial(dissolves.add(Dissolve { .. }))));
+```
+
+```wesl
+import bevy_prism::sprite::{SpriteInput, sprite_texture, sprite_final};   // envolve sample_sprite_texture/get_final_color
+import prism_generated::dissolve;
+fn sprite(in: SpriteInput) -> vec4<f32> {
+    let n = textureSample(dissolve::noise, dissolve::noise_sampler, in.uv).r;
+    if n < dissolve::params.amount { discard; }
+    return sprite_final(in, sprite_texture(in));       // atlas, flip, slicing, tint e alpha do Sprite
+}
+```
+
+- O derive gera `impl MaterialExtension2d` com **todas** as bindings a partir de 100 (C8; o Bevy usa 0–2 e 10). `bevy_prism::sprite` (compat) reexporta as funções do `bevy_sprite_render::sprite_mesh::functions` com o `instance_index` embutido no `SpriteInput`.
+- O cache do Bevy cria um `SpriteExt<M>` por combinação (imagem, atlas, cor, flip, tamanho…) × material: muitos sprites diferentes com o mesmo `SpriteSurface` são muitos assets de material (comportamento do Bevy; documentado).
+- `#[variant]` passa pelo `bind_group_data` da extensão (`SpriteMaterialExtension::data`, `sprite_extended_material.rs:295-330`).
+
+### 4.4 Critérios (prism-0cz.5, prism-0cz.6)
+
+- `material2d_golden` (variante ligada/desligada, textura, `#[instance]` com 3 entidades e um draw), `material2d_blend` (opaco/máscara/alfa) contra a cena 2D do preview (prism-0cz.35).
+- `sprite_dissolve`: como o spike P5 (b) com textura de ruído: limiar 0 = sprite inteiro, limiar 1 = nada, golden no meio; `sprite_atlas_flip`: um atlas 2×2 com `flip_x` dá o quadro esperado (as funções do Bevy continuam valendo).
+- Sem a feature `2d`: `cargo tree -e features` do `bevy_prism` não tem `bevy_sprite_render` vindo do Prism, e os goldens 3D não mudam.
+
+## 5. `prism_vfx` v1 e robustez
+
+### 5.1 O que o `prism_vfx` reaproveita
+
+O exemplo `particles` da Fase 2 (`crates/bevy_prism/examples/particles.rs`, 357 linhas) já faz o pipeline inteiro em código de usuário: `Simulate` (job global) → `Collide` (job `#[view]` com `#[view(depth)]` e `#[view(normal)]`, `AfterPrepass`) → `GpuCommands` com `Compact` → `Split` → `RadixSort` → `ArgsFromCount` → `Gather` indireto → `GpuInstances::indirect_at(&draw, &count, 0)` com `InstanceBlend::Alpha`. O `prism_vfx` empacota isso:
+
+| Peça | Do Prism (API pública) |
+|---|---|
+| spawn/update/colisão | kernels tipados (`derive(Kernel)`), `#[view]`/`#[view(depth)]` (Fase 2), `scene::math` (§3.1) |
+| vivas, sort, args | `prism_std::{Compact, RadixSort + SortScratch, ArgsFromCount, ExclusiveSum}` (`prism_std/src/{compact,sort,indirect,scan}.rs`) |
+| ordem na GPU | `ComputeSequence`/`GpuCommands` + o grafo por recurso (estágios inferidos) |
+| desenho | `GpuInstances::indirect_at` + **`InstancedMaterial`** com um `SurfaceMaterial` (`prism_instances/src/surface.rs:113`), não o shader próprio do exemplo: o `vertex()` faz o billboard e o `surface()` a cor (dogfooding do caminho instanciado; fase `Transparent3d`, ordenada pela GPU) |
+| leitura na CPU | `CpuMirror` (contagens para os testes e o inspector) |
+
+### 5.2 API
+
+```rust
+#[derive(VfxModule, Asset, TypePath, Clone)]
+#[vfx(shader = "vfx/sparks.wesl", capacity = 65_536, collide = Depth)]
+struct Sparks { #[param] gravity: Vec3, #[param] drag: f32, #[param] bounce: f32 }
+
+commands.spawn((
+    ParticleEffect::new(effects.add(Sparks { .. }))
+        .spawn_rate(2_000.0)                                  // ou .burst(500) / .on_death_of(parent, n)
+        .render(VfxRender::Billboard { material: spark_mat }) // um SurfaceMaterial (Unlit, Additive/AlphaBlend)
+        .sort(VfxSort::BackToFront),                          // None para aditivo
+    Transform::from_xyz(0.0, 1.0, 0.0),
+));
+```
+
+```wesl
+// assets/vfx/sparks.wesl
+import bevy_prism::vfx::{Particle, SpawnInput, UpdateInput, random3};
+import prism_generated::sparks;
+fn spawn(in: SpawnInput) -> Particle { var p = in.particle; p.vel = random3(in.seed) * 4.0; p.life = 1.5; return p; }
+fn update(in: UpdateInput, p: Particle) -> Particle { var q = p; q.vel += sparks::params.gravity * in.dt; return q; }
+```
+
+- `Particle` fixo na v1 (`pos`, `age`, `vel`, `life`, `color: vec4`, `size`, `custom: vec4`), um `GpuType` do `prism_vfx`; atributos do usuário em `custom`.
+- **Pipeline por efeito** (uma `ComputeSequence` gerada por tipo): `spawn` (indireto, a partir do contador de nascimentos) → `update` (+ colisão por view se `collide = Depth`: o mesmo kernel `#[view]` do `particles`) → marca vivas e eventos → `Compact` → (`RadixSort` por profundidade se `BackToFront`) → `ArgsFromCount` → desenho.
+- **Sub-emissores (fogos):** `on_death_of(parent, n)`: o `update` do pai faz `append` (contador atômico) da posição/velocidade de cada morte num buffer de eventos; o `spawn` do filho lê `n` partículas por evento por dispatch indireto (`ArgsFromCount` sobre o contador). Tudo no mesmo frame, ordenado pelo grafo (o filho lê o buffer que o pai escreve).
+- **Escopo:** sem trilhas/ribbons, sem malhas por partícula, sem LOD por distância, sem física entre partículas na v1.
+
+### 5.3 Critérios (prism-0cz.10)
+
+- `vfx_spawn_count`: taxa × tempo = vivas (CpuMirror, ±1 frame); `vfx_burst_death`: um burst de N morre em `life` e o contador volta a 0.
+- `vfx_sub_emitter`: cada morte do pai gera `n` filhos no frame seguinte (contagem exata).
+- `vfx_sort`: nenhuma inversão de profundidade na lista desenhada (como a verificação do `particles`).
+- `vfx_collide_depth`: 0 partículas atravessando o chão visto (a `tunnel` do `particles`).
+- `particles` reescrito sobre o `prism_vfx`: mesmas verificações PASS e linhas de Rust do exemplo ≤ metade das 357 atuais.
+- Fronteira: `prism_vfx` sem `prism_bevy_compat` no `Cargo.toml` nem nos `use`.
+
+### 5.4 Labels do caminho instanciado (prism-0cz.26)
+
+O `InstancedMaterial` passa a pôr `prism_material_<nome>_instanced_<main|prepass|deferred>` nos descritores (`prism_bevy_compat/src/instanced_material.rs`). Assim o painel Materials do `grass` lista os passes, o contador `+N/+0` vale para o `prism_vfx` e a quarentena (§5.6) acha o dono. **Critério:** o roteiro do `grass` (`PRISM_INSPECTOR_CHECK=1`) exige os passes do `Grass` com estado `Ok`.
+
+### 5.5 Inspector: `*` depois do reload e Buffers com outra aba (prism-0cz.28, prism-0cz.29)
+
+- **0cz.28:** o `InspectorState.unsaved` é limpo quando um `AssetEvent::Modified` de um material vem de um load (o `LoadLog` do hot reload, Fase 4 leva 2) e o valor em memória volta a ser o do arquivo (mesma comparação do save, `MatSnapshot`). Teste `inspector_core_unsaved_cleared_on_reload`.
+- **0cz.29:** `panels::buffers::update` só pede `ReadBuffer` com a aba Buffers visível; a troca de aba manda `StopReadBuffer`. Teste: com a aba Materials, zero leituras por 30 frames; o roteiro do `grass` continua PASS.
+
+### 5.6 Quarentena de material (prism-0cz.23)
+
+- **Fontes atribuíveis:** (1) erro de `create_render_pipeline` (C10) com o label `prism_material_<nome>_<pass>` ou `prism_post_<nome>` na descrição; (2) pipeline Prism em `CachedPipelineState::Err` (já lido pelo tap de pipelines). Erros de passe sem label continuam "sem dono" (política da Fase 2).
+- **Ação (só com a feature `debug`, como a de job):** o handler devolve `Ignore`; as entidades com o material trocam para o `ErrorMaterial` (xadrez magenta, Unlit, `prism_material`) pela `MaterialSwaps` (troca no `Update`, Fase 4 sjr.24); o próximo `Modified` do material ou do módulo do usuário desfaz a troca. Pós em quarentena = efeito desligado na câmera. O painel Errors mostra "quarentena" e o botão "voltar".
+- **Teste `material_quarantine`:** um material de teste cujo `specialize` (hook do usuário) declara um alvo de cor a mais que o fragment não escreve — o naga aceita, o wgpu recusa na criação do pipeline; espera-se o `ErrorEntry` com dono `prism_material_<nome>`, as entidades em xadrez, app vivo por 30 frames, e a correção (hot reload do módulo) devolvendo o material. **Não verificado:** que a descrição traga o label; se não trouxer, o plano B é o estado `Err` do pipeline do mesmo label (fonte 2), que já é determinístico.
+
+### 5.7 Aviso de import no arranque (prism-0cz.31)
+
+`prism_asset::dynamic::register_def` (`crates/prism_asset/src/dynamic.rs:791-850`) insere os templates no `Assets<Shader>` mesmo quando o `.wesl` do usuário ainda não carregou; o `ShaderCache` do Bevy loga "unresolved import" até ele chegar. Correção: guardar a spec num `PendingTemplates` e inserir os templates quando o módulo do usuário estiver em `Assets<Shader>` (o `sync_vertex_hooks` já reage a esse load). O mesmo vale para os templates novos (luz, 2D, sprite, pós): todos passam por esse caminho. **Teste:** captura do log (`tracing` com um layer de teste) no `material_lab` reduzido e nos testes do dinâmico e de um tipado: nenhum "unresolved import" nos 60 primeiros frames.
+
+## 6. Testes
+
+### 6.1 Preview 2D e com pós (prism-0cz.35)
+
+- `GpuTestContext::render_preview_2d(scene: PreviewScene2d, spawn)` com `PreviewScene2d::{Quad, SpriteRow, Atlas}` numa `Camera2d` offscreen (128×128 ou 256×256, `Tonemapping::None`, `Msaa::Off`), feature `2d` do `prism_test`.
+- `PreviewSettings::post(..)`: insere componentes de pós na câmera do preview; `PreviewSettings::prepass` ganha `motion`.
+- Goldens em `crates/<crate>/tests/golden/apple_m4_pro_metal/`, `PRISM_UPDATE_GOLDEN=1` como antes.
+
+### 6.2 Tolerâncias
+
+| Teste | Tolerância |
+|---|---|
+| `Custom(standard)` vs `StandardMaterial` (P5b, §2.2) | ≤ 1/255, 0 px > 2 (a do spike D) |
+| vinheta Prism vs `Vignette` do Bevy | ≤ 1/255 |
+| goldens novos (modelos, pós, 2D, sprite, vfx) | `Exact` em reexecução |
+| `scene` contra a CPU | 1e-4 (depth, posição), 1e-3 (normal 10 bits do prepass) |
+| BRDFs dos modelos prontos contra a CPU | 1e-4 |
+
+### 6.3 Exemplos e roteiros
+
+Exemplos novos com `PRISM_EXIT_AFTER` → PASS/FAIL e capturas offscreen (`docs/img/fase-5/`): `shading_models`, `post_effects`, `material2d`, `vfx` e as demos (§7, leva 6). O `particles` passa a usar o `prism_vfx` (§5.3).
+
+## 7. Levas de implementação
+
+Princípio (o mesmo das Fases 3–4): donos por **crate/arquivo**; arquivos partilhados (`lib.rs`, `plugin.rs`, `Cargo.toml`) recebem uma linha por dono, combinada no fim da leva. **Um agente por vez** (pedido do autor): a coluna "Agente" é a ordem dentro da leva, não paralelismo. A ordem segue risco: o spike de luz e a infraestrutura de teste primeiro; 2D e pós não dependem da luz.
+
+| Leva | Agente | Beads | Arquivos (dono) | Depende de |
+|---|---|---|---|---|
+| **1** | Spike P5b | prism-0cz.34 | `spikes/` local (não versionado) → resultado nesta doc | — |
+| 1 | Harness | prism-0cz.35 | `prism_test/src/{preview.rs, preview2d.rs}` | — |
+| 1 | Correções | prism-0cz.31, prism-0cz.28, prism-0cz.29, prism-0cz.26 | `prism_asset/src/dynamic.rs`, `prism_material/src/codegen/mod.rs`; `prism_inspector_core/src/{model.rs, refresh.rs}`; `prism_inspector/src/panels/buffers.rs`; `prism_bevy_compat/src/instanced_material.rs` | — |
+| 1 | `scene` | prism-0cz.3 (backend de material + `scene::math`) | `prism_bevy_compat/src/wesl/scene.wesl`; `prism_macros` (`reads_scene_color`); testes `prism_material/tests/scene_*.rs` | Harness |
+| **2** | Luz | prism-0cz.1 | `prism_material/src/wesl/light.wesl`; `prism_bevy_compat/src/wesl/{light_std.wesl, templates/light.wesl.in, templates/fragment.wesl.in}`; `prism_material/src/{codegen, material.rs, specialize.rs}`; `prism_macros/src/surface_material.rs`; `docs/surface-contract.md` | P5b |
+| 2 | Modelos | prism-0cz.2 | `prism_material/src/wesl/shading/{toon,foliage,cloth}.wesl`; exemplo `shading_models` | Luz |
+| **3** | Pós | prism-0cz.4 (+ backend de pós da 0cz.3) | `prism_bevy_compat/src/post.rs` + `wesl/templates/post.wesl.in`; `prism_material/src/post.rs`; `prism_macros/src/post_material.rs`; exemplo `post_effects` | Leva 1 (`scene`, harness) |
+| **4** | 2D | prism-0cz.5 | `prism_bevy_compat/src/material2d.rs` + `wesl/templates/{vertex2d,fragment2d}.wesl.in`; `prism_material/src/{material2d.rs, wesl/surface2d.wesl}`; `prism_macros/src/surface_material_2d.rs`; feature `2d`; exemplo `material2d` | Harness |
+| 4 | Sprite | prism-0cz.6 | `prism_bevy_compat/src/wesl/{sprite.wesl, templates/sprite.wesl.in}`; `prism_material/src/sprite.rs`; `prism_macros/src/sprite_surface.rs` | 2D |
+| **5** | VFX | prism-0cz.10 | `prism_vfx/src/*` + `wesl/vfx.wesl`; `prism_macros/src/vfx_module.rs`; exemplos `vfx`, `particles` (reescrito) | `scene::math`, labels (0cz.26) |
+| 5 | Quarentena | prism-0cz.23 | `prism_gpu/src/recovery.rs`; `prism_material/src/error_material.rs`; `prism_inspector_core/src/errors.rs` | labels (0cz.26) |
+| **6** | Demos | prism-0cz.12 | `bevy_prism/examples/{toon_scene, sprite_game, vfx}.rs` + assets | Levas 1–5 |
+| 6 | Marco | prism-0cz.13 | `CHANGELOG`, README, `docs/guia/{iluminacao.md, pos.md, 2d.md, vfx.md}` e `materiais.md` §10; tag local `v0.5.0` pelo autor | tudo |
+
+### Critérios de aceite por leva
+
+**Leva 1 — Fundações.**
+- *P5b (spike, primeiro dia):* o loop do spike D portado para os templates atuais, com `light = light_std::standard` e `ambient = light_std::standard_ambient`, = `StandardMaterial` ≤ 1/255 (0 px > 2) numa cena com direcional + pontual + spot com sombras, uma `RectLight` e `GeneratedEnvironmentMapLight` (cubemap procedural em código, `bevy_light/probe.rs:269`); controle (sombra ignorada) difere. **Plano B** se o rect ou o env map não baterem: rect lights e o indireto saem do `light()`/`ambient()` e entram pelo caminho exato do Bevy (`light_std` chamado pelo template, não pelo usuário), registrado nesta doc.
+- `render_preview_2d` e o preview com pós (0cz.35): goldens novos 0/255 em reexecução; nenhum golden existente muda.
+- 0cz.31: nenhum "unresolved import" nos 60 primeiros frames (dinâmico e tipado). 0cz.28 e 0cz.29 com os testes da §5.5. 0cz.26: roteiro do `grass` com os passes do `Grass`.
+- `scene_*` de material (§3.5), inclusive `scene_color_water` com e sem `ScreenSpaceTransmission`.
+- Os 12 exemplos PASS como na v0.4.0.
+
+**Leva 2 — Luz.**
+- `light_custom_equals_standard` (o teste da P5b, agora na suíte) e `light_ambient_user` (um `ambient()` constante muda só o indireto: com todas as luzes desligadas, cor = ambiente × exposição).
+- Erros do derive: `Custom` + `features(transmission)`; `light` com assinatura errada (arquivo:linha).
+- `Custom` no caminho instanciado (`GpuInstances`) = N entidades (0/255).
+- Modelos: um golden por modelo + BRDF contra a CPU; `shading_models` PASS.
+- Inspector: um material `Custom` aparece com o modelo e o inspetor de pixel registra o `lit` do loop próprio.
+
+**Leva 3 — Pós.**
+- Os testes da §3.5 de pós (`post_vignette_matches_bevy`, `post_outline_edges`, `post_weight_zero`, `post_order`) e `scene_*` no backend de pós.
+- `post_missing_prepass`: câmera sem `NormalPrepass` com `reads(normal)`: um aviso, efeito pulado, frame normal.
+- `post_effects` PASS; contador de pipelines `prism_post_*` `+0` ao mudar só parâmetros.
+
+**Leva 4 — 2D.**
+- §4.4 inteira, com e sem a feature `2d` (sem ela, os goldens 3D iguais e `bevy_sprite_render` ausente do `cargo tree` vindo do Prism).
+- `material2d` PASS.
+
+**Leva 5 — VFX e quarentena.**
+- §5.3 inteira; `vfx` e `particles` PASS; o custo de GPU do `particles` (`PRISM_GPU_TIMINGS=1`) não piora mais de 10 % contra a v0.4.0.
+- `material_quarantine` (§5.6) e o `gpu_error_attribution` da Fase 4 continuam PASS.
+
+**Leva 6 — Demos e marco.**
+- `toon_scene` (prism-0cz.12): personagens/objetos `model = Toon` com sombras de direcional + pontual, `Outline` + vinheta do usuário; roteiro `PRISM_EXIT_AFTER`: bordas presentes (contagem > limiar nas silhuetas conhecidas), bandas (histograma da luminância com ≤ bandas+2 picos nos objetos toon), controle sem o pós sem bordas.
+- `sprite_game` (prism-0cz.12): `Camera2d`, sprites com `SpriteSurface` (dissolve ao morrer, flash ao levar dano), fundo com `SurfaceMaterial2d` animado e um pós 2D; roteiro: um inimigo dissolve em N frames (pixels do sprite → 0), o fundo muda entre capturas, o pós 2D aplicado.
+- `vfx` (prism-0cz.12): fogos (sub-emissor) + faíscas com colisão; roteiro: as verificações da §5.3 num exemplo com janela.
+- Marco (prism-0cz.13): regra de marcos (Desvios viram beads com marco; v0.5.1/v0.5.2 revisados), guias, CHANGELOG `[0.5.0]`, README, capturas; tag local `v0.5.0` pelo autor.
+
+**Grafo de beads (conferido com `bd dep list`, depois das mudanças da §7.1):** 0cz.34 → 0cz.1 → 0cz.2 → 0cz.12; 0cz.35 → {0cz.4, 0cz.5}; 0cz.3 → {0cz.4, 0cz.10}; 0cz.5 → 0cz.6 → 0cz.12; 0cz.4 → 0cz.12; 0cz.10 → 0cz.12; 0cz.26 → 0cz.23; {0cz.1, .2, .3, .4, .5, .6, .10, .12, .23, .26, .28, .29, .31, .34, .35} → 0cz.13 → 0cz.32 (v0.5.1) → 0cz.33 (v0.5.2). As levas respeitam essas arestas.
+
+### 7.1 Mudanças nos beads feitas com este desenho
+
+- **Fechado como duplicado:** prism-0cz.17 (→ prism-0cz.3, que recebeu o critério de água/vidro com cor e normal da cena).
+- **Novos (filhos de prism-0cz):** prism-0cz.32 (marco v0.5.1), prism-0cz.33 (marco v0.5.2), prism-0cz.34 (spike P5b, v0.5.0), prism-0cz.35 (preview 2D e com pós, v0.5.0).
+- **Marco v0.5.0 (`bd dep list prism-0cz.13`):** 0cz.1, .2, .3, .4, .5, .6, .10, .12, .23, .26, .28, .29, .31, .34, .35. Saíram dele: 0cz.7, .8, .9, .11 (→ v0.5.2).
+- **Marco v0.5.1 (depende do 0cz.13):** 0cz.15, .16, .19, .20, .21, .22, .24, .25, .27, .30, prism-aov.43, prism-sjr.27, prism-sjr.28.
+- **Marco v0.5.2 (depende do 0cz.32):** 0cz.7, .8, .9, .11, .14.
+- **Reparentado:** prism-0cz.18 → prism-blr (bloqueia o prism-blr.6; não bloqueia o 0cz.13).
+- **Arestas novas:** 0cz.1 ← 0cz.34; 0cz.4 ← 0cz.35; 0cz.5 ← 0cz.35; 0cz.23 ← 0cz.26; 0cz.10 ← 0cz.3.
+- **Atualizados (título/descrição/aceite apontando para esta doc):** 0cz.1, .2, .3, .4 (título: executor próprio), .5 (título: `impl Material2d` direto), .6 (título: `SpriteMaterial<M>`), .10, .12, .13, .23, .31.
+
+## 8. Riscos e perguntas em aberto
+
+| # | Risco / pergunta | Impacto | Recomendação |
+|---|---|---|---|
+| R1 | **Loop de luz copiado** (~250 linhas com o indireto) fica fora de sincronia com o `apply_pbr_lighting` a cada Bevy (C1, C2). | Alto | Golden `light_custom_equals_standard` com spot, rect e env map como rede de segurança (prism-0cz.34); toda atualização do Bevy roda esse teste primeiro. O hook oficial continua no RFC prism-blr.4. |
+| R2 | Rect lights no `light()` por aproximação no centro (§2.1). | Médio | Plano B da P5b: rect pelo caminho exato, fora do `light()`. |
+| R3 | **Executor de pós próprio** (bind groups do `ViewTarget`, ping-pong, MSAA, HDR) é mais código na compat que um `FullscreenMaterial`. | Médio | Spike P5 (a) provou o caminho; usar o `PostProcessBindGroupCache` do Bevy; MSAA fora da v0.5. |
+| R4 | **Feature `2d`** recompila o `bevy_internal` e dobra parte do `target/` (58 GB hoje, 19 GB livres). | Médio | Feature opt-in; testes 2D só com `--features 2d`; apagar `target/debug` antes da leva 4 se faltar disco. |
+| R5 | `SpriteMaterial<M>` cria um asset de material por combinação de sprite (C8); muitos sprites distintos = muitos bind groups. | Baixo | Comportamento do Bevy; documentar e medir no `sprite_game` (contagem de `SpriteExt<M>`). |
+| R6 | `prism_vfx` só com API pública pode expor lacunas (o objetivo do dogfooding). | Médio | Cada lacuna vira bead no épico certo, não um atalho pela compat; o teste de fronteira impede o atalho. |
+| R7 | A descrição do erro de `create_render_pipeline` pode não trazer o label (C10, não verificado). | Baixo | Plano B: estado `Err` do pipeline (§5.6). |
+| R8 | `Custom` força `Forward`: uma cena deferred com materiais toon mistura caminhos. | Baixo | Igual ao que o Bevy faz com transmissão; documentado no guia. |
+| R9 | Escopo da Fase 5 ainda grande (15 beads, 6 levas). | Médio | Cortes possíveis sem perder as demos, nesta ordem: `Cloth` e `Foliage` (só o `Toon` é da demo) → `Core2d` no pós → sub-emissores (fogos viram dois emissores independentes). Qualquer corte vira desvio com bead no v0.5.1. |
+
+### 8.1 Perguntas para o autor (com a resposta sugerida)
+
+| # | Pergunta | Sugestão |
+|---|---|---|
+| P1 | Os dois marcos de patch (v0.5.1 ferramentas, v0.5.2 expansão II) estão certos, ou UI/decal/céu/mesh shaders deveriam ir para depois da Fase 6? | **v0.5.1 logo depois do v0.5.0; v0.5.2 decidido no fechamento do v0.5.1.** Se o shader graph for prioridade, o v0.5.2 roda depois da Fase 6 sem mudar o grafo (o 0cz.33 não bloqueia o épico da Fase 6). |
+| P2 | Os modelos prontos (`Toon`, `Foliage`, `Cloth`) entram todos no v0.5.0? | **Sim**, são ~40 linhas de WESL cada depois do `light()` e validam o contrato em três BRDFs diferentes; são o primeiro corte se a fase apertar (R9). |
+| P3 | `fn resolve(acc, s)` (quantizar depois da soma das luzes) entra no `light@1`? | **Não** no v1: o `Toon` quantiza por luz, como no spike D. Entra num v1.x se a demo mostrar faixas demais. |
+| P4 | Pós com MSAA (`reads(depth)` com prepass multisampled)? | **Não na v0.5:** aviso e efeito pulado. As demos usam `Msaa::Off` (o SSAO e o OIT já exigem). |
+| P5 | `PostProcessMaterial` no inspector e em `.mat.ron`? | **Não na v0.5.** Bead no v0.5.1 se for útil para a demo toon. |
+| P6 | Debug (inspetor de pixel, modos) no 2D? | **Não na v0.5**; bead no v0.5.1. |
+| P7 | `prism_vfx` com `Particle` fixo (atributos extras em `custom`) ou layout do usuário (`GpuType` próprio)? | **Fixo na v1:** o sort, a compactação e o desenho ficam com um tipo conhecido; layout do usuário num v2. |
+| P8 | A feature `vfx` ligada por padrão no `bevy_prism`? | **Sim:** não puxa nada do Bevy além do que o compute já usa. |
+
+## 9. Como reproduzir os spikes
+
+O código não foi versionado (regra da tarefa). Para refazer (≥ 4 GB livres):
+
+- **Crate:** `[package] spike_p5`, `[workspace]` vazio, `bevy = { version = "0.20.1", default-features = false, features = ["3d", "bevy_sprite", "bevy_sprite_render"] }`, `[profile.dev] debug = false` e `[profile.dev.package."*"] opt-level = 2`; copiar o `Cargo.lock` do Prism; `CARGO_INCREMENTAL=0 CARGO_TARGET_DIR=<scratch>/target cargo build --offline`.
+- **App headless:** `DefaultPlugins` com `WindowPlugin { primary_window: None, exit_condition: DontExit, close_when_requested: false }`, `AssetPlugin { file_path: <crate>/assets }`, `.disable::<WinitPlugin>().disable::<PipelinedRenderingPlugin>()`; esperar `plugins_state()` sair de `Adding`, `finish()`, `cleanup()`, 30 `update()`; capturar com `Screenshot::image(target)` + observer `On<ScreenshotCaptured>`.
+- **(a) `post`:** `Image::new_target_texture(128, 128, Rgba8UnormSrgb)`; cubo unitário `StandardMaterial { unlit: true, base_color: 0,5 }` girado (`EulerRot::YXZ, 0,6, 0,5, 0`); `Camera3d` a z = 3, `clear_color` branco, `Tonemapping::None`, `Msaa::Off`, `DepthPrepass`, `NormalPrepass` e um componente marcador extraído (`ExtractComponent`). No render app: `RenderStartup` cria o layout (`texture_2d(Float{filterable:true})`, `sampler(Filtering)`, `texture_depth_2d()`, `texture_2d(Float{filterable:false})`) e `queue_render_pipeline` com `FullscreenShader::to_vertex_state()`; sistema em `Core3d` `.in_set(Core3dSystems::PostProcess).before(tonemapping)` com `ViewQuery<(&ViewTarget, &ViewPrepassTextures), With<Marcador>>`, bind group (`post_process_write().source`, sampler, `depth_only_view()`, `normal.texture.default_view`) e `draw(0..3)`. WESL: `import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput`; borda se |Δdepth| > 0,002 ou dot das normais < 0,8 nos 4 vizinhos. Conta pixels pretos/cinza/brancos com e sem o marcador.
+- **(b) `sprite`:** `SpriteMaterialPlugin::<Dissolve>`, `#[derive(AsBindGroup, Asset, Reflect, Clone)] struct Dissolve { #[uniform(100)] params: Vec4 }`, `impl MaterialExtension2d` com `fragment_shader() = "shaders/dissolve.wesl"`; `Camera2d` no alvo 128×128, fundo preto, `Tonemapping::None`; `Sprite { image: <branco 4×4>, custom_size: 128×128 }` + `SpriteMaterial(handle)`. WESL: `import bevy_sprite_render::mesh2d::vertex_output::VertexOutput; import bevy_sprite_render::sprite_mesh::functions::{sample_sprite_texture, get_final_color};` binding `@group(constants::MATERIAL_BIND_GROUP) @binding(100)`, `discard` se `uv.x < params.x`, cor × `(1, 0,5, 0,25)`. Limiar 0 e 0,5; conta pretos/tingidos e o primeiro tingido da linha do meio.
+- Imprime `PASS spike_p5 post` e `PASS spike_p5 sprite`.
+
+## Desvios (Leva 1)
+
+## Desvios (Leva 2)
+
+## Desvios (Leva 3)
+
+## Desvios (Leva 4)
+
+## Desvios (Leva 5)
+
+## Desvios (Leva 6 e v0.5.0)
