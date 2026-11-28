@@ -87,8 +87,10 @@ fn globals_buffer_is_readable() {
     assert_eq!(v.error, None);
     let bytes = v.bytes.expect("bytes");
     let f: Vec<f32> = bytes
-        .chunks_exact(4)
-        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| f32::from_le_bytes(*c))
         .collect();
     assert_eq!(f[..4], [1.0, 2.0, 3.0, 4.0]);
     assert_no_render_error(&gpu);

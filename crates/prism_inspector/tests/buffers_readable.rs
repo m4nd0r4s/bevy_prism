@@ -30,9 +30,17 @@ impl Default for Weather {
     }
 }
 
+/// Opens the Buffers panel, waits for the model to list `id` (with `debug` there is also the
+/// debug buffer, which sorts first and is the default pick) and selects it.
 fn select(gpu: &mut GpuTestContext, id: AssetId<ShaderBuffer>) {
     gpu.world_mut()
         .write_message(InspectorUiCommand::Show(Panel::Buffers));
+    gpu.update_until("the buffer in the model", 60, |w| {
+        w.resource::<InspectorModel>()
+            .buffers
+            .iter()
+            .any(|b| b.id == id)
+    });
     gpu.world_mut()
         .write_message(InspectorUiCommand::SelectBuffer(id));
     gpu.update();
@@ -85,8 +93,10 @@ fn buffers_panel_reads_globals_buffer() {
         .unwrap();
     assert_eq!(v.error, None);
     let f: Vec<f32> = v.bytes.unwrap()[..16]
-        .chunks_exact(4)
-        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| f32::from_le_bytes(*c))
         .collect();
     assert_eq!(f, [1.0, 2.0, 3.0, 4.0]);
     gpu.update_n(5);
