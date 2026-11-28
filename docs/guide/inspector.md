@@ -1,14 +1,14 @@
-# Inspector: painéis, overlay de erros e o modelo sem UI
+# Inspector: panels, error overlay and the headless model
 
-Este guia mostra como abrir o inspector do Prism num jogo, o que cada painel faz, como editar e salvar um material ao vivo, e como usar o mesmo modelo em testes, sem UI. O desenho e os desvios ficam em [`docs/phase-4-design.md`](../phase-4-design.md) (§5 e "Desvios (Leva 4)").
+This guide shows how to open the Prism inspector in a game, what each panel does, how to edit and save a material live, and how to use the same model in tests, without UI. The design and the deviations are in [`docs/phase-4-design.md`](../phase-4-design.md) (§5 and "Deviations (Wave 4)").
 
-> Base: Bevy **0.20.1** e Prism 0.4.0 (Fase 4). A UI usa o Feathers do Bevy, que ainda é novo; o modelo (`prism_inspector_core`) não depende dele.
+> Baseline: Bevy **0.20.1** and Prism 0.4.0 (Phase 4). The UI uses Bevy's Feathers, which is still new; the model (`prism_inspector_core`) does not depend on it.
 
-Este guia supõe o [guia de materiais](materials.md) e o [guia de debug](debug.md).
+This guide assumes the [materials guide](materials.md) and the [debug guide](debug.md).
 
-![O painel Materials no exemplo grass](../img/phase-4/inspector_materials.jpg)
+![The Materials panel in the grass example](../img/phase-4/inspector_materials.jpg)
 
-## 1. Ligar: a feature `inspector`
+## 1. Enabling: the `inspector` feature
 
 ```toml
 [dependencies]
@@ -19,119 +19,119 @@ bevy_prism = { path = "…", features = ["inspector"] }
 cargo run -p bevy_prism --example grass --features inspector
 ```
 
-A feature puxa `bevy/ui` e `bevy/bevy_feathers` e liga também `debug` e `assets`. Com ela, o `PrismPlugins` já inclui o `InspectorPlugin`: não há nada a registrar.
+The feature pulls in `bevy/ui` and `bevy/bevy_feathers` and also enables `debug` and `assets`. With it, `PrismPlugins` already includes `InspectorPlugin`: there is nothing to register.
 
-| Tecla | Efeito |
+| Key | Effect |
 |---|---|
-| `F12` | mostra/esconde o inspector |
-| `F5` | próximo modo de visualização (os do Prism, depois os do overlay do `bevy_dev_tools`, e volta ao `Lit`) |
-| `F6` | liga/desliga o detector de NaN/Inf |
-| `F7` | leva o inspetor de pixel ao primeiro NaN |
-| clique na cena | inspetor de pixel no pixel clicado (cliques sobre a UI não contam) |
+| `F12` | shows/hides the inspector |
+| `F5` | next view mode (Prism's, then those of the `bevy_dev_tools` overlay, and back to `Lit`) |
+| `F6` | toggles the NaN/Inf detector |
+| `F7` | moves the pixel inspector to the first NaN |
+| click on the scene | pixel inspector on the clicked pixel (clicks on the UI don't count) |
 
-`PRISM_INSPECTOR=1` abre o inspector no começo; `PRISM_INSPECTOR=Buffers` (ou outro painel) abre direto nele.
+`PRISM_INSPECTOR=1` opens the inspector at startup; `PRISM_INSPECTOR=Buffers` (or another panel) opens straight into it.
 
-**Custo.** Fechado, o inspector só coleta erros (para o overlay). Aberto, no `grass` em release, o tempo de CPU do main world vai de 1,5 ms para 2,2–2,4 ms por frame. Os timings de GPU por job ficam ligados enquanto ele está aberto, o que custa um compute pass por dispatch.
+**Cost.** When closed, the inspector only collects errors (for the overlay). When open, in `grass` in release, the main world CPU time goes from 1.5 ms to 2.2–2.4 ms per frame. Per-job GPU timings stay enabled while it is open, which costs one compute pass per dispatch.
 
-## 2. Os painéis
+## 2. The panels
 
 ### Materials
 
-O painel lista os materiais tipados, os dinâmicos e os `StandardMaterial` do Bevy. Cada linha mostra o tipo e o arquivo; um `*` marca edições não salvas.
+The panel lists typed materials, dynamic ones and Bevy's `StandardMaterial`s. Each row shows the type and the file; a `*` marks unsaved edits.
 
-Para o material escolhido, cada campo tem um widget pelo tipo:
+For the selected material, each field has a widget based on its type:
 
-| Tipo | Widget |
+| Type | Widget |
 |---|---|
-| `f32` com faixa (`#[param(range = a..=b)]`) | slider |
-| `f32` sem faixa | campo numérico |
-| cor | quatro sliders R/G/B/A |
-| `vec2/3/4` | `vec_input` (campos x/y/z/w) |
+| `f32` with a range (`#[param(range = a..=b)]`) | slider |
+| `f32` without a range | numeric field |
+| color | four R/G/B/A sliders |
+| `vec2/3/4` | `vec_input` (x/y/z/w fields) |
 | `bool` | checkbox |
-| textura | o caminho (só leitura) |
+| texture | the path (read-only) |
 
-Ao lado de cada campo aparece a origem do valor: `arquivo`, `herdado de <pai>`, `padrão` ou `código`. O botão "herdar" volta o campo ao valor do pai, ou ao `Default` do tipo.
+Next to each field is the source of the value: `file`, `inherited from <parent>`, `default` or `code`. The "inherit" button resets the field to the parent's value, or to the type's `Default`.
 
 **Save.**
-- Num material que veio de um `.mat.ron`, o botão usa o save-back: só as linhas que mudaram são reescritas, e os comentários ficam ([guia de materiais](materials.md)).
-- Num material criado em código, o botão vira "Salvar como `materials/<nome>_inspector.mat.ron`" (decisão P2). O arquivo novo tem todos os campos e o `type:`.
-- O `StandardMaterial` é editável, mas não tem save.
+- On a material that came from a `.mat.ron`, the button uses save-back: only the changed lines are rewritten, and the comments are kept ([materials guide](materials.md)).
+- On a material created in code, the button becomes "Save as `materials/<name>_inspector.mat.ron`" (decision P2). The new file has all the fields and the `type:`.
+- `StandardMaterial` is editable, but cannot be saved.
 
-A seção "pipelines" mostra os passes `prism_material_<nome>_*` e o estado de cada um.
+The "pipelines" section shows the `prism_material_<name>_*` passes and the state of each one.
 
 ### Compute
 
-O painel lista os jobs com o estado (`ok`, `pendente`, `pausado`, `quarentena`, `erro`), o estágio e o tempo médio de GPU. Para o job escolhido, ele mostra:
-- o gráfico dos últimos 120 tempos;
-- Pausar, Continuar e "1 frame" (roda uma vez os jobs pausados pelo inspector);
-- o inspetor de thread: escolha o `gid.x` e clique em "Inspecionar thread". O relatório mostra os `watch_*` e os elementos lidos antes e depois do dispatch, campo a campo quando o elemento é um struct.
+The panel lists the jobs with their state (`ok`, `pending`, `paused`, `quarantine`, `error`), stage and average GPU time. For the selected job, it shows:
+- a chart of the last 120 timings;
+- Pause, Resume and "1 frame" (runs the jobs paused by the inspector once);
+- the thread inspector: pick the `gid.x` and click "Inspect thread". The report shows the `watch_*` values and the elements read before and after the dispatch, field by field when the element is a struct.
 
 ![Compute](../img/phase-4/inspector_compute.jpg)
 
 ### Buffers
 
-O painel lista os buffers de storage, com o tipo do elemento, o número de elementos e os jobs que os usam. O buffer escolhido aparece numa tabela por campo, com colunas pela declaração WGSL do `GpuType`.
+The panel lists the storage buffers, with the element type, the element count and the jobs that use them. The selected buffer is shown in a per-field table, with columns from the `GpuType`'s WGSL declaration.
 
-A tabela é virtual: só as linhas visíveis existem, e só elas são lidas da GPU (uma leitura de faixa). Ela navega as 1M lâminas do `grass` sem custo visível; use a roda do mouse. Abaixo da tabela ficam a contagem de NaN/Inf nas linhas lidas e um gráfico de barras do primeiro campo `f32`.
+The table is virtual: only the visible rows exist, and only they are read from the GPU (a range read). It scrolls through the 1M blades of `grass` with no visible cost; use the mouse wheel. Below the table are the NaN/Inf count in the rows read and a bar chart of the first `f32` field.
 
 ![Buffers](../img/phase-4/inspector_buffers.jpg)
 
 ### Textures
 
-O painel lista as `Image` vivas e mostra a escolhida com canais (R/G/B/A), mip e exposição. Com o cursor sobre a imagem, ele mostra o valor do texel. Esse valor sai da cópia na CPU. Uma textura que só existe na GPU mostra "só GPU". Um alvo de render ou de storage também, porque a cópia na CPU dele é só o preenchimento inicial. O visualizador aceita só texturas 2D filtráveis (`Rgba8`, `Bgra8`, `Rgba16Float`, `R8`, `Rg8`).
+The panel lists the live `Image`s and shows the selected one with channels (R/G/B/A), mip and exposure. With the cursor over the image, it shows the texel value. That value comes from the CPU copy. A texture that only exists on the GPU shows "GPU only". So does a render or storage target, because its CPU copy is only the initial fill. The viewer only accepts filterable 2D textures (`Rgba8`, `Bgra8`, `Rgba16Float`, `R8`, `Rg8`).
 
-Com o A marcado, o alfa compõe a cor sobre um xadrez: onde o alfa é 0 só se vê o xadrez. Desmarque o A para ignorar o alfa e ver o RGB opaco.
+With A checked, alpha composites the color over a checkerboard: where alpha is 0 you only see the checkerboard. Uncheck A to ignore alpha and see opaque RGB.
 
-Toda app com texto tem páginas de atlas de fonte (`FontAtlasSet` do Bevy, 512×512 `Rgba8UnormSrgb`). Elas aparecem na lista com "(fonte)". Uma página dessas tem glifos brancos com a cobertura no alfa, e o resto é transparente. No visualizador ela fica quase toda xadrez, com glifos minúsculos num canto. Por isso a textura escolhida de início é a primeira 2D que não é atlas.
+Every app with text has font atlas pages (Bevy's `FontAtlasSet`, 512×512 `Rgba8UnormSrgb`). They appear in the list with "(font)". Such a page has white glyphs with coverage in alpha, and the rest is transparent. In the viewer it is almost all checkerboard, with tiny glyphs in a corner. That is why the initially selected texture is the first 2D one that is not an atlas.
 
-![Textures: a imagem offscreen da cena no grass](../img/phase-4/inspector_textures.jpg)
+![Textures: the scene's offscreen image in grass](../img/phase-4/inspector_textures.jpg)
 
 ### Graph
 
-O painel mostra o DAG do `prism_graph` na ordem final: jobs, sistemas de render e materiais consumidores, com o estágio (`*` = inferido) e as arestas (RAW/WAR/WAW). Arraste para mover a vista e use a roda para aproximar.
+The panel shows the `prism_graph` DAG in final order: jobs, render systems and consumer materials, with the stage (`*` = inferred) and the edges (RAW/WAR/WAW). Drag to pan the view and use the wheel to zoom.
 
 ![Graph](../img/phase-4/inspector_graph.jpg)
 
 ### Errors
 
-O painel lista os erros com origem, dono e contagem:
+The panel lists the errors with source, owner and count:
 
-| Origem | De onde vem |
+| Source | Where it comes from |
 |---|---|
-| shader | o portão e a validação (arquivo:linha:coluna) |
-| pipeline | pipelines em `Err` no `PipelineCache` |
-| GPU | erros do wgpu entregues ao handler do Prism |
+| shader | the gate and validation (file:line:column) |
+| pipeline | pipelines in `Err` in the `PipelineCache` |
+| GPU | wgpu errors delivered to Prism's handler |
 | job | `JobStatus::Error` |
 
-"Abrir …" chama o editor: `$PRISM_EDITOR`, com `{file}`, `{line}` e `{col}`. O padrão é `code -g {file}:{line}:{col}`.
+"Open …" invokes the editor: `$PRISM_EDITOR`, with `{file}`, `{line}` and `{col}`. The default is `code -g {file}:{line}:{col}`.
 
-### Barra Debug
+### Debug bar
 
-A barra mostra o modo atual e tem os botões Modo, NaN, "1º NaN" e "×", que limpa a seleção. Ela também resume o inspetor de pixel: o número de fragmentos e, para o fragmento visível, o material, a instância, `base_color`, `roughness` e `lit`.
+The bar shows the current mode and has the Mode, NaN, "1st NaN" and "×" buttons, the last of which clears the selection. It also summarizes the pixel inspector: the number of fragments and, for the visible fragment, the material, the instance, `base_color`, `roughness` and `lit`.
 
 ![Pixel](../img/phase-4/inspector_pixel.jpg)
 
-## 3. Overlay de erros
+## 3. Error overlay
 
-Com o inspector fechado, um erro novo aparece como aviso no canto superior esquerdo:
-- cada aviso mostra o dono, `arquivo:linha`, a mensagem e a contagem;
-- a pilha guarda até 5 avisos, e cada um some 10 s depois da última ocorrência;
-- clicar num aviso abre o painel Errors nesse erro.
+With the inspector closed, a new error appears as a toast in the top-left corner:
+- each toast shows the owner, `file:line`, the message and the count;
+- the stack holds up to 5 toasts, and each one disappears 10 s after its last occurrence;
+- clicking a toast opens the Errors panel on that error.
 
-Exemplo: salve um `.wesl` inválido com o jogo rodando. O portão rejeita a fonte, o material continua com a última fonte boa, e o aviso diz onde está o erro.
+Example: save an invalid `.wesl` while the game is running. The gate rejects the source, the material keeps the last good source, and the toast says where the error is.
 
 ![Overlay](../img/phase-4/inspector_error_overlay.jpg)
 
-**Quarentena.** Com a feature `debug`, um erro de validação da GPU com dono é tratado assim:
-- o handler devolve `Ignore`, então o app não fecha;
-- o job ganha `Paused` + `Quarantined` e `JobStatus::Error("quarentena: …")`;
-- "Continuar", no painel Compute, tira a quarentena.
+**Quarantine.** With the `debug` feature, a GPU validation error that has an owner is handled like this:
+- the handler returns `Ignore`, so the app does not close;
+- the job gets `Paused` + `Quarantined` and `JobStatus::Error("quarantine: …")`;
+- "Resume", in the Compute panel, lifts the quarantine.
 
-Sem dono, vale a política de recover da Fase 2. O dono sai do label `prism_kernel_*` na mensagem do wgpu e, sem label (o wgpu 30 não os põe nos erros de dispatch), dos workgroups do dispatch que o Prism gravou.
+Without an owner, Phase 2's recover policy applies. The owner comes from the `prism_kernel_*` label in the wgpu message and, when there is no label (wgpu 30 does not put them in dispatch errors), from the dispatch workgroups that Prism recorded.
 
-## 4. O modelo sem UI (testes, ferramentas)
+## 4. The headless model (tests, tools)
 
-O `prism_inspector_core` é o mesmo modelo que a UI lê, sem Feathers e sem janela:
+`prism_inspector_core` is the same model the UI reads, without Feathers and without a window:
 
 ```rust
 use bevy::prelude::*;
@@ -152,62 +152,62 @@ fn bump(inspector: Inspector, mut out: MessageWriter<InspectorCommand>) {
 }
 ```
 
-- `InspectorEnabled(true)` atualiza o modelo todo frame (no `Last`). Num teste, `refresh_now(world)` atualiza na hora.
-- Os comandos são aplicados no `Update`. Trocar o material de uma entidade (`AssignMaterial`) também acontece lá, antes de o Bevy decidir a especialização (prism-sjr.24). De outro schedule, use `MaterialSwaps::queue`.
-- `ReadBuffer { buffer, rows }` lê só uma faixa de elementos e mantém a leitura todo frame (`StopReadBuffer` para). `layout::format_field` formata um campo.
-- Os erros ficam no `ErrorLog`, que é coletado mesmo com o inspector fechado.
+- `InspectorEnabled(true)` updates the model every frame (in `Last`). In a test, `refresh_now(world)` updates it immediately.
+- Commands are applied in `Update`. Swapping an entity's material (`AssignMaterial`) also happens there, before Bevy decides on specialization (prism-sjr.24). From another schedule, use `MaterialSwaps::queue`.
+- `ReadBuffer { buffer, rows }` reads only a range of elements and keeps reading every frame (`StopReadBuffer` stops it). `layout::format_field` formats a field.
+- Errors live in the `ErrorLog`, which is collected even with the inspector closed.
 
-## 5. Roteiro de checagem (`PRISM_INSPECTOR_CHECK`)
+## 5. Check script (`PRISM_INSPECTOR_CHECK`)
 
 ```sh
 BEVY_ASSET_ROOT=crates/bevy_prism PRISM_EXIT_AFTER=640 PRISM_INSPECTOR_CHECK=1 \
   cargo run -p bevy_prism --features inspector --example grass
 ```
 
-Depois das capturas normais do `grass`, o roteiro:
-1. abre os seis painéis e confere que foram populados;
-2. manda um `ValueChange` real ao slider R da cor `tip` e confere que os pixels mudam;
-3. rola a tabela das 1M lâminas;
-4. seleciona um pixel sobre a grama;
-5. com o inspector fechado, injeta um `grass.wesl` inválido e confere o overlay e a grama visível.
+After the normal `grass` captures, the script:
+1. opens the six panels and checks that they were populated;
+2. sends a real `ValueChange` to the R slider of the `tip` color and checks that the pixels change;
+3. scrolls the table of 1M blades;
+4. selects a pixel on the grass;
+5. with the inspector closed, injects an invalid `grass.wesl` and checks the overlay and that the grass is still visible.
 
-O resultado entra no `PASS`/`FAIL` do exemplo. `PRISM_INSPECTOR_SHOTS=<pasta>` grava um PNG de cada painel. Esse PNG sai da imagem de apresentação, com a cena e a UI, e funciona com a tela bloqueada.
+The result feeds into the example's `PASS`/`FAIL`. `PRISM_INSPECTOR_SHOTS=<folder>` saves a PNG of each panel. That PNG comes from the presentation image, with the scene and the UI, and works with the screen locked.
 
-## 6. A demo `material_lab`
+## 6. The `material_lab` demo
 
-O exemplo `material_lab` junta a Fase 4 numa cena: uma rocha de `.mat.ron`, o `rocks.glb` com os materiais remapeados e uma lava dinâmica com um NaN plantado.
+The `material_lab` example brings Phase 4 together in one scene: a rock from a `.mat.ron`, `rocks.glb` with its materials remapped, and a dynamic lava with a planted NaN.
 
 ```sh
 BEVY_ASSET_ROOT=crates/bevy_prism cargo run -p bevy_prism --example material_lab --features inspector
 ```
 
-1. **Editar e salvar.** O inspector abre em Materials com a `rock` (`materials/lab/rock.mat.ron`). Mova o slider `moss_amount`: o musgo muda no frame seguinte. O **Save** grava o arquivo mudando só a linha do campo; os comentários ficam.
-2. **glTF.** O `models/rocks.glb` entra com as regras de `models/gltf_material_map.ron`: os materiais `rock_a`/`rock_b` viram `Rock` com o albedo tirado da textura base do glTF; o `grass` fica com o `StandardMaterial`. A lista do painel mostra os dois `Rock` derivados como "(código)". A cena já começa remapeada; na captura 4 o painel mostra o `Rock` do `rock_a`, com o albedo `textures/moss.png` tirado do glTF.
-3. **NaN.** `F6` liga o detector (a barra Debug mostra a contagem), `F7` leva o inspetor de pixel ao primeiro NaN e a barra mostra `NaN/Inf no Surface: emissive`. Escolha a `lava` na lista e desmarque `broken`: o detector volta a 0.
+1. **Edit and save.** The inspector opens in Materials with the `rock` (`materials/lab/rock.mat.ron`). Move the `moss_amount` slider: the moss changes on the next frame. **Save** writes the file changing only that field's line; the comments are kept.
+2. **glTF.** `models/rocks.glb` is loaded with the rules from `models/gltf_material_map.ron`: the `rock_a`/`rock_b` materials become `Rock` with the albedo taken from the glTF base texture; `grass` stays a `StandardMaterial`. The panel list shows the two derived `Rock`s as "(code)". The scene starts already remapped; in capture 4 the panel shows `rock_a`'s `Rock`, with the albedo `textures/moss.png` taken from the glTF.
+3. **NaN.** `F6` enables the detector (the Debug bar shows the count), `F7` moves the pixel inspector to the first NaN and the bar shows `NaN/Inf in Surface: emissive`. Select `lava` in the list and uncheck `broken`: the detector goes back to 0.
 
-| Slider | Save (1 linha) | glTF remapeado |
+| Slider | Save (1 line) | Remapped glTF |
 |---|---|---|
 | ![slider](../img/phase-4/material_lab_2_slider.jpg) | ![save](../img/phase-4/material_lab_3_saved.jpg) | ![glTF](../img/phase-4/material_lab_4_gltf.jpg) |
 
-| F6 + modo NanInf | F7: o campo com NaN | `broken` desligada |
+| F6 + NanInf mode | F7: the field with NaN | `broken` turned off |
 |---|---|---|
 | ![nan](../img/phase-4/material_lab_5_nan.jpg) | ![pixel](../img/phase-4/material_lab_6_pixel.jpg) | ![fixed](../img/phase-4/material_lab_7_fixed.jpg) |
 
-![A barra Debug no primeiro NaN](../img/phase-4/material_lab_6_pixel_bar.jpg)
+![The Debug bar at the first NaN](../img/phase-4/material_lab_6_pixel_bar.jpg)
 
-Com `PRISM_EXIT_AFTER`, o exemplo faz a mesma sequência por código, com os eventos reais dos widgets (`ValueChange` no slider e no checkbox, `Activate` no Save) e das teclas (`KeyboardInput` F6/F7), e imprime `PASS`/`FAIL`/`SKIP`:
+With `PRISM_EXIT_AFTER`, the example runs the same sequence in code, with real widget events (`ValueChange` on the slider and the checkbox, `Activate` on Save) and key events (`KeyboardInput` F6/F7), and prints `PASS`/`FAIL`/`SKIP`:
 
 ```sh
 BEVY_ASSET_ROOT=crates/bevy_prism PRISM_EXIT_AFTER=600 PRISM_INSPECTOR_SHOTS=/tmp/lab \
   cargo run -p bevy_prism --example material_lab --features inspector
 ```
 
-Ele confere que o arquivo salvo tem uma linha alterada e os mesmos comentários, que recarregar o arquivo dá o mesmo frame da edição (0 bytes de diferença, com um controle), o remapeamento e o albedo de cada rocha do glTF, o campo `emissive` no primeiro NaN e o detector em 0 depois da correção. Para não mexer no arquivo versionado, o roteiro trabalha numa cópia (`rock_check.mat.ron`, apagada no fim).
+It checks that the saved file has one changed line and the same comments, that reloading the file gives the same frame as the edit (0 bytes of difference, with a control), the remapping and the albedo of each glTF rock, the `emissive` field at the first NaN, and the detector at 0 after the fix. To avoid touching the versioned file, the script works on a copy (`rock_check.mat.ron`, deleted at the end).
 
-## 7. Limites (v0.4)
+## 7. Limits (v0.4)
 
-- O preview do material (esfera num `ViewportNode`) não existe; o material é visto na própria cena.
-- Variantes enum e `blend` aparecem só como texto. O "salvar como" usa um caminho fixo (`materials/<nome>_inspector.mat.ron`), sem diálogo (prism-0cz.25).
-- O `*` (não salvo) só sai com o Save, não com um reload do arquivo (prism-0cz.28).
-- A textura sob o cursor só é lida da cópia na CPU. Um alvo de render mostra "só GPU" (prism-0cz.24).
-- O overlay de erros é só sobre o Feathers (decisão P4). Com só a feature `debug`, os erros vão para o log.
+- There is no material preview (a sphere in a `ViewportNode`); the material is seen in the scene itself.
+- Enum variants and `blend` appear only as text. "Save as" uses a fixed path (`materials/<name>_inspector.mat.ron`), with no dialog (prism-0cz.25).
+- The `*` (unsaved) only clears with Save, not with a file reload (prism-0cz.28).
+- The texture under the cursor is only read from the CPU copy. A render target shows "GPU only" (prism-0cz.24).
+- The error overlay is Feathers-only (decision P4). With only the `debug` feature, errors go to the log.

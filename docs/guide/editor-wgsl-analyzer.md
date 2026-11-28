@@ -1,35 +1,35 @@
-# Editor: wgsl-analyzer com módulos gerados pelo Prism
+# Editor: wgsl-analyzer with Prism-generated modules
 
-> **Status: verificado em 2026-11-25 (prism-r9i.16)** com o servidor `wgsl-analyzer 0.11.538-standalone` (release `2026-11-02`, binário `wgsl-analyzer-aarch64-apple-darwin`), dirigido por um cliente LSP em script (não pela extensão do VS Code). Detalhes em [Como foi verificado](#como-foi-verificado).
+> **Status: verified on 2026-11-25 (prism-r9i.16)** with the `wgsl-analyzer 0.11.538-standalone` server (release `2026-11-02`, binary `wgsl-analyzer-aarch64-apple-darwin`), driven by a scripted LSP client (not by the VS Code extension). Details in [How it was verified](#how-it-was-verified).
 
-## O que o Prism escreve em disco
+## What Prism writes to disk
 
-Os módulos WESL gerados a partir do Rust (`GeneratedModules::register`, `register_wesl_module`, `register_gpu_type`, `#[derive(Kernel)]`, `#[derive(SurfaceMaterial)]`, `MaterialGlobals`, a biblioteca `bevy_prism::*`) só existem em memória para o Bevy. Para o editor, o `PrismShaderPlugin` espelha cada módulo em `PrismShaderSettings::mirror_dir` (padrão: `target/prism/wesl`, relativo ao diretório de trabalho do processo), um pacote por primeiro segmento do caminho, cada um com o seu `wesl.toml`:
+The WESL modules generated from Rust (`GeneratedModules::register`, `register_wesl_module`, `register_gpu_type`, `#[derive(Kernel)]`, `#[derive(SurfaceMaterial)]`, `MaterialGlobals`, the `bevy_prism::*` library) only exist in memory for Bevy. For the editor, `PrismShaderPlugin` mirrors each module into `PrismShaderSettings::mirror_dir` (default: `target/prism/wesl`, relative to the process's working directory), one package per first path segment, each with its own `wesl.toml`:
 
 ```
 target/prism/wesl/
-  bevy_prism/        # surface, math, random, color, noise, sdf, uv, scene, globals/<nome>, ...
+  bevy_prism/        # surface, math, random, color, noise, sdf, uv, scene, globals/<name>, ...
     wesl.toml        # edition = "2026_pre", root = "."
-  prism_generated/   # um arquivo por kernel e por surface material (rock.wesl, boids.wesl, ...)
+  prism_generated/   # one file per kernel and per surface material (rock.wesl, boids.wesl, ...)
     wesl.toml
-  game/              # GpuTypes com #[gpu_type(module = "game::...")]
+  game/              # GpuTypes with #[gpu_type(module = "game::...")]
     wesl.toml
 ```
 
-- O espelho é escrito ao registrar/atualizar o módulo (hot reload incluso) e reescrito por inteiro quando `mirror_dir` muda em runtime.
-- `mirror_dir: None` desliga o espelho (ex.: builds de release ou testes).
-- Para os caminhos baterem com o `Cargo.toml`, rode o jogo uma vez a partir da raiz do workspace (o padrão do `cargo run`).
+- The mirror is written when the module is registered/updated (hot reload included) and fully rewritten when `mirror_dir` changes at runtime.
+- `mirror_dir: None` disables the mirror (e.g. release builds or tests).
+- For the paths to match the `Cargo.toml`, run the game once from the workspace root (the `cargo run` default).
 
-## Configuração
+## Configuration
 
-No `Cargo.toml` do pacote com os shaders (o wgsl-analyzer lê o `[package.metadata.wgsl-analyzer]` como um `wesl.toml`; o pacote precisa de um alvo, `src/lib.rs` ou `src/main.rs`, porque a descoberta passa pelo `cargo metadata`):
+In the `Cargo.toml` of the package holding the shaders (wgsl-analyzer reads `[package.metadata.wgsl-analyzer]` as a `wesl.toml`; the package needs a target, `src/lib.rs` or `src/main.rs`, because discovery goes through `cargo metadata`):
 
 ```toml
 [package.metadata.wgsl-analyzer]
 edition = "2026_pre"
-root = "assets"                          # onde ficam os seus .wesl
+root = "assets"                          # where your .wesl files live
 
-# Um item por pacote gerado: o primeiro segmento do caminho do módulo
+# One entry per generated package: the first segment of the module path
 # (`prism_generated::rock` → `prism_generated`; `game::boids` → `game`).
 [package.metadata.wgsl-analyzer.dependencies]
 prism_generated = { path = "target/prism/wesl/prism_generated" }
@@ -37,9 +37,9 @@ bevy_prism = { path = "target/prism/wesl/bevy_prism" }
 game = { path = "target/prism/wesl/game" }
 ```
 
-Num workspace, os caminhos são relativos ao `Cargo.toml` do pacote (ex.: `../../target/prism/wesl/...`); caminhos absolutos também funcionam.
+In a workspace, the paths are relative to the package's `Cargo.toml` (e.g. `../../target/prism/wesl/...`); absolute paths also work.
 
-Shaders do usuário importam os módulos normalmente:
+User shaders import the modules as usual:
 
 ```wgsl
 import bevy_prism::uv::triplanar_sample;
@@ -47,31 +47,31 @@ import prism_generated::rock;
 // rock::params.scale, rock::albedo, ...
 ```
 
-## O que funciona (verificado)
+## What works (verified)
 
-| Recurso | Resultado |
+| Feature | Result |
 |---|---|
-| Go to definition num item de módulo gerado (`rock::params` em `materials/rock.wesl`) | abre `target/prism/wesl/prism_generated/rock.wesl:16` (a `var<uniform> params`) |
-| Go to definition numa função da biblioteca (`triplanar_sample`) | abre `target/prism/wesl/bevy_prism/uv.wesl:20` |
-| Go to definition num kernel (`boids[i]`, `Boid` em `shaders/boids.wesl`) | `prism_generated/boids.wesl:4` e `boids/types.wesl:2` |
-| Autocomplete de membro (`rock::params.`) | os 6 campos do `RockParams` gerado (`tint`, `moss_tint`, `scale`, `moss_amount`, `alpha_cutoff`, `flags`) |
-| Diagnóstico de item inexistente (`rock::parms`) | `` `parms` not found in other file `` na linha certa |
-| Diagnósticos no `rock.wesl` do usuário e no módulo gerado | nenhum (o `constants::MATERIAL_BIND_GROUP` dos módulos gerados não gera erro, então **não** é preciso um stub `constants`) |
+| Go to definition on a generated-module item (`rock::params` in `materials/rock.wesl`) | opens `target/prism/wesl/prism_generated/rock.wesl:16` (the `var<uniform> params`) |
+| Go to definition on a library function (`triplanar_sample`) | opens `target/prism/wesl/bevy_prism/uv.wesl:20` |
+| Go to definition on a kernel (`boids[i]`, `Boid` in `shaders/boids.wesl`) | `prism_generated/boids.wesl:4` and `boids/types.wesl:2` |
+| Member autocomplete (`rock::params.`) | the 6 fields of the generated `RockParams` (`tint`, `moss_tint`, `scale`, `moss_amount`, `alpha_cutoff`, `flags`) |
+| Diagnostic for a nonexistent item (`rock::parms`) | `` `parms` not found in other file `` on the right line |
+| Diagnostics in the user's `rock.wesl` and in the generated module | none (the generated modules' `constants::MATERIAL_BIND_GROUP` does not produce an error, so a `constants` stub is **not** needed) |
 
-## Limitações (verificado)
+## Limitations (verified)
 
-- **Autocomplete depois de `rock::`** não lista os itens do módulo (`params`, `albedo`, ...): devolve os nomes do escopo (builtins, imports). Só o autocomplete de membro (`rock::params.`) usa o módulo gerado.
-- **Hover** não devolveu nada (nem em itens locais) nesta versão.
-- Os módulos espelhados só existem depois de rodar o jogo uma vez, e ficam desatualizados até a próxima execução depois de mudar o Rust.
-- Não verificado: a extensão do VS Code em si (só o servidor, pelo protocolo LSP), outros editores, e shaders que importam `bevy_pbr::*` (só a `prism_bevy_compat` faz isso).
+- **Autocomplete after `rock::`** does not list the module's items (`params`, `albedo`, ...): it returns the names in scope (builtins, imports). Only member autocomplete (`rock::params.`) uses the generated module.
+- **Hover** returned nothing (not even on local items) in this version.
+- The mirrored modules only exist after running the game once, and stay stale until the next run after the Rust changes.
+- Not verified: the VS Code extension itself (only the server, over the LSP protocol), other editors, and shaders that import `bevy_pbr::*` (only `prism_bevy_compat` does that).
 
-## Como foi verificado
+## How it was verified
 
-1. Binário `wgsl-analyzer-aarch64-apple-darwin.gz` da release `2026-11-02` do repositório `wgsl-analyzer/wgsl-analyzer` (`wgsl-analyzer --version` → `0.11.538-standalone`).
-2. `target/prism/wesl/` gerado pelos exemplos do repositório.
-3. Um pacote mínimo com o `Cargo.toml` acima (`root = "assets"`, `materials/rock.wesl` e `shaders/boids.wesl` do `bevy_prism`), com as dependências apontando para cópias do espelho e, numa segunda rodada, para o próprio `target/prism/wesl` por caminho absoluto (mesmo resultado).
-4. Um cliente LSP em Python: `initialize` → `didOpen` → `textDocument/definition`, `textDocument/completion`, `textDocument/hover` em posições fixas, e as `publishDiagnostics`.
+1. Binary `wgsl-analyzer-aarch64-apple-darwin.gz` from release `2026-11-02` of the `wgsl-analyzer/wgsl-analyzer` repository (`wgsl-analyzer --version` → `0.11.538-standalone`).
+2. `target/prism/wesl/` generated by the repository's examples.
+3. A minimal package with the `Cargo.toml` above (`root = "assets"`, `materials/rock.wesl` and `shaders/boids.wesl` from `bevy_prism`), with the dependencies pointing at copies of the mirror and, in a second run, at `target/prism/wesl` itself via an absolute path (same result).
+4. A Python LSP client: `initialize` → `didOpen` → `textDocument/definition`, `textDocument/completion`, `textDocument/hover` at fixed positions, plus the `publishDiagnostics`.
 
-## Erros em runtime
+## Runtime errors
 
-Mesmo sem o LSP, o Prism valida os shaders: kernels contra o Rust (`ShaderWatch`) e o módulo do usuário dos surface materials contra o layout gerado (`prism_material::codegen::validate`), no formato do rustc, com arquivo:linha:coluna do `.wesl` original.
+Even without the LSP, Prism validates the shaders: kernels against the Rust (`ShaderWatch`) and the user module of surface materials against the generated layout (`prism_material::codegen::validate`), in rustc's format, with file:line:column of the original `.wesl`.

@@ -1,12 +1,12 @@
-# Partículas na GPU: `prism_vfx`
+# GPU particles: `prism_vfx`
 
-O `prism_vfx` empacota o pipeline de partículas que o exemplo `particles` da Fase 2 montava à mão: nascimento, simulação, colisão com a cena, compactação, ordenação e desenho instanciado, tudo na GPU. Você escreve um **módulo de efeito** em WESL com `spawn()` e `update()` e spawna um `ParticleEffect`. Os exemplos são o [`vfx.rs`](../../crates/bevy_prism/examples/vfx.rs) (fogos com sub-emissor e faíscas que quicam) e o [`particles.rs`](../../crates/bevy_prism/examples/particles.rs) (1M de partículas, 166 linhas).
+`prism_vfx` packages the particle pipeline that Phase 2's `particles` example assembled by hand: spawning, simulation, scene collision, compaction, sorting and instanced drawing, all on the GPU. You write an **effect module** in WESL with `spawn()` and `update()` and spawn a `ParticleEffect`. The examples are [`vfx.rs`](../../crates/bevy_prism/examples/vfx.rs) (fireworks with a sub-emitter and bouncing sparks) and [`particles.rs`](../../crates/bevy_prism/examples/particles.rs) (1M particles, 166 lines).
 
 ![vfx](../img/phase-5/vfx.png)
 
-> Base: Bevy **0.20.1** e Prism 0.5.0 (Fase 5). A feature `vfx` do `bevy_prism` é padrão, e o `PrismPlugins` já inclui o `PrismVfxPlugin`. Desenho e desvios em [`docs/phase-5-design.md`](../phase-5-design.md) §5 e "Desvios (Leva 5)". O `prism_vfx` só usa a API pública do Prism (compute, `prism_std`, instâncias, surface materials): é também um exemplo grande de como juntar as peças do [compute avançado](advanced-compute.md).
+> Baseline: Bevy **0.20.1** and Prism 0.5.0 (Phase 5). The `vfx` feature of `bevy_prism` is on by default, and `PrismPlugins` already includes `PrismVfxPlugin`. Design and deviations in [`docs/phase-5-design.md`](../phase-5-design.md) §5 and "Deviations (Wave 5)". `prism_vfx` only uses Prism's public API (compute, `prism_std`, instances, surface materials): it is also a large example of how to put together the pieces of [advanced compute](advanced-compute.md).
 
-## 1. Um efeito
+## 1. An effect
 
 ```rust
 #[derive(VfxModule, Asset, TypePath, Clone)]
@@ -19,9 +19,9 @@ struct Sparks {
 app.add_vfx_module::<Sparks>();
 commands.spawn((
     ParticleEffect::new(effects.add(Sparks { speed: 9.0, gravity: 9.8 }))
-        .spawn_rate(6_000.0)                       // ou .burst(500), ou .on_death_of(pai, n)
+        .spawn_rate(6_000.0)                       // or .burst(500), or .on_death_of(parent, n)
         .render(VfxRender::billboard(spark_material))
-        .sort(VfxSort::BackToFront)                // VfxSort::None para aditivo
+        .sort(VfxSort::BackToFront)                // VfxSort::None for additive
         .collision(VfxCollision { bounce: 0.45, friction: 0.2, floor: Some(0.0), ..default() }),
     Transform::from_xyz(-6.0, 1.2, 1.5),
 ));
@@ -33,7 +33,7 @@ import bevy_prism::vfx::{Particle, SpawnInput, UpdateInput, random, random_direc
 import prism_generated::sparks;
 
 fn spawn(in: SpawnInput) -> Particle {
-    var p = in.particle;                           // na origem do emissor, parada, vida 1 s
+    var p = in.particle;                           // at the emitter origin, at rest, 1 s life
     p.vel = random_direction(in.seed) * sparks::params.speed;
     p.life = 0.8 + 0.6 * random(in.seed ^ 0x9u);
     p.color = vec4<f32>(1.0, 0.7, 0.3, 1.0);
@@ -47,28 +47,28 @@ fn update(in: UpdateInput, p: Particle) -> Particle {
 }
 ```
 
-O `prism_vfx` integra `pos += vel * dt`, envelhece a partícula e a mata quando `age >= life`, **depois** do seu `update()`.
+`prism_vfx` integrates `pos += vel * dt`, ages the particle and kills it when `age >= life`, **after** your `update()`.
 
-| `Particle` (fixo na v1) | |
+| `Particle` (fixed in v1) | |
 |---|---|
-| `pos`, `vel` | `vec3<f32>`, no mundo |
-| `age`, `life` | segundos |
-| `color` | `vec4<f32>` (o desenho lê) |
-| `size` | lado do billboard, em metros |
-| `custom` | `vec4<f32>` livre (atributos seus; o filho de um sub-emissor lê o do pai) |
+| `pos`, `vel` | `vec3<f32>`, in world space |
+| `age`, `life` | seconds |
+| `color` | `vec4<f32>` (read by the draw) |
+| `size` | billboard side, in meters |
+| `custom` | free `vec4<f32>` (your own attributes; a sub-emitter's child reads the parent's) |
 
-`SpawnInput` traz `particle` (o padrão), `index`, `seed`, `time`, `dt`, `origin` e `world_from_local` (o `GlobalTransform` do emissor) e, num sub-emissor, `from_event` e `parent` (a partícula do pai no instante da morte). `UpdateInput` traz `index`, `seed`, `time`, `dt` e `origin`. Funções: `random`, `random3`, `random_direction`, `random_in_sphere`, `hash_seed`, `life01(p)` (idade de 0 a 1).
+`SpawnInput` carries `particle` (the default), `index`, `seed`, `time`, `dt`, `origin` and `world_from_local` (the emitter's `GlobalTransform`) and, in a sub-emitter, `from_event` and `parent` (the parent particle at the moment of death). `UpdateInput` carries `index`, `seed`, `time`, `dt` and `origin`. Functions: `random`, `random3`, `random_direction`, `random_in_sphere`, `hash_seed`, `life01(p)` (age from 0 to 1).
 
 | `#[vfx(..)]` | |
 |---|---|
-| `shader = ".."` | o módulo do efeito |
-| `capacity = N` | partículas no máximo (os buffers são criados com esse tamanho) |
-| `collide = Depth` | colisão com a depth e as normais do prepass da câmera |
+| `shader = ".."` | the effect module |
+| `capacity = N` | maximum particles (buffers are created with this size) |
+| `collide = Depth` | collision with the camera's prepass depth and normals |
 
-## 2. Nascimentos: taxa, burst e sub-emissores
+## 2. Spawning: rate, burst and sub-emitters
 
-- `.spawn_rate(r)`: `r` por segundo (acumulado entre frames); `.burst(n)`: `n` de uma vez. Os nascimentos ocupam slots de uma lista de partículas mortas mantida na GPU.
-- **Sub-emissores:** `.on_death_of(pai, n)` faz nascer `n` partículas onde cada partícula do efeito `pai` morre, **no mesmo frame**. No `vfx`, cada foguete que morre vira 160 faíscas com a cor dele:
+- `.spawn_rate(r)`: `r` per second (accumulated across frames); `.burst(n)`: `n` at once. Spawns take slots from a dead-particle list kept on the GPU.
+- **Sub-emitters:** `.on_death_of(parent, n)` spawns `n` particles wherever each particle of the `parent` effect dies, **in the same frame**. In `vfx`, each rocket that dies turns into 160 sparks with its color:
 
 ```rust
 let rockets = commands.spawn(ParticleEffect::new(rocket).spawn_rate(2.5).render(..)).id();
@@ -85,22 +85,22 @@ fn spawn(in: SpawnInput) -> Particle {
 }
 ```
 
-## 3. Colisão com a cena
+## 3. Scene collision
 
-Com `collide = Depth`, um kernel por câmera (`#[view]` com a depth e a normal do prepass, a mesma técnica do [compute avançado](advanced-compute.md) §5, com as contas do `bevy_prism::scene::math`) faz a partícula quicar no que a câmera vê. A câmera precisa de `DepthPrepass`, `NormalPrepass` e `Msaa::Off`. A resposta é do efeito, `VfxCollision`:
+With `collide = Depth`, a per-camera kernel (`#[view]` with the prepass depth and normal, the same technique as in [advanced compute](advanced-compute.md) §5, with the math from `bevy_prism::scene::math`) makes particles bounce off what the camera sees. The camera needs `DepthPrepass`, `NormalPrepass` and `Msaa::Off`. The response belongs to the effect, `VfxCollision`:
 
-| Campo | |
+| Field | |
 |---|---|
-| `bounce` | fração da velocidade normal devolvida |
-| `friction` | fração da velocidade tangencial perdida |
-| `thickness` | espessura mínima atrás da superfície que ainda conta como "acabou de atravessar" (cresce com o deslocamento do frame) |
-| `floor: Some(y)` | o chão da cena: abaixo dele, onde a depth não vê nada (fora da tela, atrás de um objeto), a partícula morre |
+| `bounce` | fraction of the normal velocity returned |
+| `friction` | fraction of the tangential velocity lost |
+| `thickness` | minimum thickness behind the surface that still counts as "just crossed" (grows with the frame's displacement) |
+| `floor: Some(y)` | the scene floor: below it, where the depth sees nothing (off-screen, behind an object), the particle dies |
 
-Colisão em espaço de tela só vê o que a câmera vê: uma partícula atrás de um objeto não colide com o que está escondido.
+Screen-space collision only sees what the camera sees: a particle behind an object does not collide with what is hidden.
 
-## 4. Desenho
+## 4. Drawing
 
-`VfxRender::billboard(material)` desenha cada partícula viva como um quad virado para a câmera, com um `SurfaceMaterial` **seu** pelo `InstancedMaterial` (forward, transparente, ordenado pela GPU com `VfxSort::BackToFront`). O material implementa `VfxMaterial` (recebe o buffer de instâncias) e lê a instância num `#[storage(read)]`:
+`VfxRender::billboard(material)` draws each live particle as a camera-facing quad, with a `SurfaceMaterial` **of your own** through `InstancedMaterial` (forward, transparent, sorted on the GPU with `VfxSort::BackToFront`). The material implements `VfxMaterial` (it receives the instance buffer) and reads the instance from a `#[storage(read)]`:
 
 ```rust
 #[derive(SurfaceMaterial, Asset, TypePath, Clone)]
@@ -113,7 +113,7 @@ struct Spark {
 impl VfxMaterial for Spark {
     fn set_instances(&mut self, instances: GpuBuffer<InstanceTransform>) { self.instances = instances; }
 }
-// um asset de material por efeito:
+// one material asset per effect:
 VfxRender::billboard(sparks.add(Spark { intensity: 1.0, instances: gpu.buffer_uninit(1) }))
 ```
 
@@ -123,12 +123,12 @@ import bevy_prism::vfx::draw::billboard;
 import prism_generated::spark;
 
 fn vertex(in: VertexInput) -> VertexOut {
-    return billboard(in, spark::instances[in.instance_index]);   // usa scene::camera_right/up
+    return billboard(in, spark::instances[in.instance_index]);   // uses scene::camera_right/up
 }
 
 fn surface(in: SurfaceInput) -> Surface {
     var s = default_surface();
-    let color = spark::instances[in.instance_index].color;        // a cor da partícula
+    let color = spark::instances[in.instance_index].color;        // the particle color
     let a = color.a * (1.0 - smoothstep(0.4, 1.0, length(in.uv * 2.0 - 1.0)));
     if a < 0.004 { discard; }
     s.base_color = color.rgb * spark::params.intensity;
@@ -137,26 +137,26 @@ fn surface(in: SurfaceInput) -> Surface {
 }
 ```
 
-## 5. Contadores na CPU
+## 5. CPU-side counters
 
-`.with_stats()` lê da GPU, por efeito, um `ParticleEffectStats { frame, alive, inversions, tunnel, born, deaths }` (todos do mesmo frame): vivas, inversões na ordem desenhada, partículas abaixo do chão visto, nascimentos e mortes acumulados (`deaths` só num efeito com filhos). O `VfxRuntime` do efeito diz quantos nascimentos a CPU pediu até um frame (`spawned_until(frame)`). O roteiro do `vfx` confere com eles as verificações da §5.3 do desenho numa cena com janela: nascidos = pedidos nos emissores por taxa (0 de erro), foguetes vivos = nascidos − mortos, 0 inversões, 0 partículas atravessando o chão e nascimentos da explosão = 160 × mortes de foguetes.
+`.with_stats()` reads back from the GPU, per effect, a `ParticleEffectStats { frame, alive, inversions, tunnel, born, deaths }` (all from the same frame): alive particles, inversions in draw order, particles below the visible floor, and accumulated spawns and deaths (`deaths` only on an effect with children). The effect's `VfxRuntime` says how many spawns the CPU requested up to a given frame (`spawned_until(frame)`). The `vfx` script uses them to run the checks from §5.3 of the design in a windowed scene: spawned = requested by rate emitters (0 error), live rockets = spawned − dead, 0 inversions, 0 particles tunneling through the floor, and burst spawns = 160 × rocket deaths.
 
-## 6. Por frame
+## 6. Per frame
 
-1. `FrameStart`: contadores, nascimentos (taxa e burst), `update()` (que reconstrói a lista de mortos e grava os eventos de morte), nascimentos dos sub-emissores.
-2. Por câmera (`AfterPrepass`), com colisão ou ordem: colisão e chave de profundidade.
-3. `Compact` das vivas → `RadixSort` (se ordenado) → `ArgsFromCount` → montagem das instâncias → desenho indireto (`GpuInstances::indirect_at` + `InstancedMaterial`).
+1. `FrameStart`: counters, spawns (rate and burst), `update()` (which rebuilds the dead list and records death events), sub-emitter spawns.
+2. Per camera (`AfterPrepass`), with collision or sorting: collision and depth key.
+3. `Compact` of the live particles → `RadixSort` (if sorted) → `ArgsFromCount` → instance assembly → indirect draw (`GpuInstances::indirect_at` + `InstancedMaterial`).
 
-Custo, no `particles` (1M, ordenado, com colisão; M4 Pro): 3,68 ms de GPU por frame, contra 3,62–3,66 ms da versão escrita à mão da v0.4.0. A partícula vive em dois buffers (o núcleo de 32 B que a colisão e a ordem leem, e a aparência, gravada só quando muda).
+Cost, in `particles` (1M, sorted, with collision; M4 Pro): 3.68 ms of GPU per frame, versus 3.62–3.66 ms for the hand-written v0.4.0 version. A particle lives in two buffers (the 32 B core that collision and sorting read, and the appearance, written only when it changes).
 
-## 7. Limites da v1
+## 7. v1 limits
 
-- Um tipo de partícula fixo (atributos seus em `custom`); layout do usuário fica para a v2.
-- A ordem e a colisão supõem **uma** câmera; vários pontos de vista e um material de billboard pronto (sem escrever o `surface()`) são o prism-0cz.47.
-- Sem trilhas, sem malha por partícula, sem LOD por distância, sem física entre partículas.
-- A simulação usa 8 storage buffers (o limite padrão do WebGPU).
+- A fixed particle type (your own attributes go in `custom`); a user-defined layout is left for v2.
+- Sorting and collision assume **one** camera; multiple viewpoints and a built-in billboard material (without writing `surface()`) are prism-0cz.47.
+- No trails, no per-particle mesh, no distance LOD, no particle-particle physics.
+- The simulation uses 8 storage buffers (the WebGPU default limit).
 
-## 8. Rodando
+## 8. Running
 
 ```sh
 cargo run --release -p bevy_prism --example vfx

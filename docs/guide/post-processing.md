@@ -1,14 +1,14 @@
-# Pós-processamento: `PostProcessMaterial`
+# Post-processing: `PostProcessMaterial`
 
-Um efeito de pós no Prism é um **componente da câmera** com um módulo WESL que escreve `fn post(in: PostInput) -> vec4<f32>`. O derive gera os bindings (como nos surface materials) e o Prism roda o efeito no estágio pedido, em câmeras 3D e 2D, lendo a depth, as normais e o movimento do prepass quando o efeito pede. Os exemplos são o [`post_effects.rs`](../../crates/bevy_prism/examples/post_effects.rs) (contorno + vinheta), a demo [`toon_scene.rs`](../../crates/bevy_prism/examples/toon_scene.rs) e o pós 2D da demo [`sprite_game.rs`](../../crates/bevy_prism/examples/sprite_game.rs).
+A post-processing effect in Prism is a **camera component** with a WESL module that writes `fn post(in: PostInput) -> vec4<f32>`. The derive generates the bindings (as with surface materials) and Prism runs the effect at the requested stage, on 3D and 2D cameras, reading the prepass depth, normals and motion when the effect asks for them. The examples are [`post_effects.rs`](../../crates/bevy_prism/examples/post_effects.rs) (outline + vignette), the [`toon_scene.rs`](../../crates/bevy_prism/examples/toon_scene.rs) demo and the 2D post-processing in the [`sprite_game.rs`](../../crates/bevy_prism/examples/sprite_game.rs) demo.
 
-| `post_effects`: `Outline` (depth + normal) e vinheta | `sprite_game`: linhas de varredura numa `Camera2d` |
+| `post_effects`: `Outline` (depth + normal) and vignette | `sprite_game`: scanlines on a `Camera2d` |
 |---|---|
 | ![post_effects](../img/phase-5/post_effects.png) | ![sprite_game](../img/phase-5/sprite_game.png) |
 
-> Base: Bevy **0.20.1** e Prism 0.5.0 (Fase 5). Desenho e desvios em [`docs/phase-5-design.md`](../phase-5-design.md) §3 e "Desvios (Leva 3)".
+> Baseline: Bevy **0.20.1** and Prism 0.5.0 (Phase 5). Design and deviations in [`docs/phase-5-design.md`](../phase-5-design.md) §3 and "Deviations (Wave 3)".
 
-## 1. Um efeito
+## 1. An effect
 
 ```rust
 #[derive(PostProcessMaterial, Component, Clone)]
@@ -23,7 +23,7 @@ struct Outline {
 app.add_post_process_material::<Outline>();
 commands.spawn((
     Camera3d::default(),
-    DepthPrepass, NormalPrepass, Msaa::Off,      // o que reads(..) pede
+    DepthPrepass, NormalPrepass, Msaa::Off,      // what reads(..) requires
     Outline { color: LinearRgba::BLACK, thickness: 1.5, depth_threshold: 0.04, normal_threshold: 0.6 },
 ));
 ```
@@ -49,32 +49,32 @@ fn post(in: PostInput) -> vec4<f32> {
 }
 ```
 
-O `PostInput` traz `uv`, `frag_coord`, `size` (o tamanho do alvo em pixels), `time` e `color` (a imagem antes deste efeito, no pixel). `bevy_prism::post::{sample_source(uv), load_source(p)}` leem a origem em outros pontos (blur, distorção). O `bevy_prism::scene` ([materiais](materials.md) §10) funciona igual no pós: `depth_linear`, `normal`, `motion`, `world_position`, `color(uv)` (= a origem) e os eixos da câmera.
+`PostInput` carries `uv`, `frag_coord`, `size` (the target size in pixels), `time` and `color` (the image before this effect, at the pixel). `bevy_prism::post::{sample_source(uv), load_source(p)}` read the source at other points (blur, distortion). `bevy_prism::scene` ([materials](materials.md) §10) works the same way in post-processing: `depth_linear`, `normal`, `motion`, `world_position`, `color(uv)` (= the source) and the camera axes.
 
-## 2. Atributos
+## 2. Attributes
 
 | `#[post(..)]` | |
 |---|---|
-| `shader = "..."` | o módulo do usuário |
-| `stage = Early \| BeforeTonemap \| AfterTonemap` | `Early` (antes da pilha de efeitos do Bevy), `BeforeTonemap` (padrão; cor em HDR linear) ou `AfterTonemap` (cor já no espaço de saída) |
-| `core = "3d" \| "2d" \| "both"` | em que câmeras o efeito roda (padrão `3d`) |
-| `reads(depth, normal, motion)` | texturas do prepass que o efeito lê |
-| `order = N` | ordem padrão do tipo entre os efeitos Prism do mesmo estágio |
-| `name = "..."` | o nome do módulo gerado (`prism_generated::<nome>`) e do label do pipeline |
+| `shader = "..."` | the user module |
+| `stage = Early \| BeforeTonemap \| AfterTonemap` | `Early` (before Bevy's effect stack), `BeforeTonemap` (default; color in linear HDR) or `AfterTonemap` (color already in output space) |
+| `core = "3d" \| "2d" \| "both"` | which cameras the effect runs on (default `3d`) |
+| `reads(depth, normal, motion)` | prepass textures the effect reads |
+| `order = N` | default order of the type among Prism effects in the same stage |
+| `name = "..."` | the name of the generated module (`prism_generated::<name>`) and of the pipeline label |
 
-Campos: `#[param]` (uniform `params`), `#[texture]` (com `Option<Handle<Image>>` e o def `HAS_<CAMPO>`), `#[variant]` (defs, outro pipeline), `#[weight]` (`f32`, mistura com a imagem de entrada: 0 = sem efeito, 1 = o efeito inteiro) e `#[order]` (`i32`, a ordem desta instância). Mudar um `#[param]` não cria pipeline (o exemplo `post_effects` confere com o `PostPipelineCount`).
+Fields: `#[param]` (`params` uniform), `#[texture]` (with `Option<Handle<Image>>` and the `HAS_<FIELD>` def), `#[variant]` (defs, another pipeline), `#[weight]` (`f32`, blend with the input image: 0 = no effect, 1 = full effect) and `#[order]` (`i32`, the order of this instance). Changing a `#[param]` does not create a pipeline (the `post_effects` example checks this with `PostPipelineCount`).
 
-**`PostWeight(f32)`** na câmera multiplica o peso de todos os efeitos Prism dela: `PostWeight(0.0)` desliga o pós (o efeito nem entra na pilha). As demos ligam e desligam o pós com ele, e os roteiros usam a captura com peso 0 como controle.
+**`PostWeight(f32)`** on the camera multiplies the weight of all of its Prism effects: `PostWeight(0.0)` turns post-processing off (the effect does not even enter the stack). The demos toggle post-processing with it, and the scripts use the capture at weight 0 as the control.
 
-## 3. `reads(..)`, prepass e MSAA
+## 3. `reads(..)`, prepass and MSAA
 
-- `reads(depth)` lê a depth **do prepass** (`DepthPrepass`), não a do main pass; `reads(normal)` e `reads(motion)` pedem `NormalPrepass` e `MotionVectorPrepass`.
-- Sem o prepass pedido, ou com `Msaa` ≠ `Off`, o efeito é **pulado** naquela câmera, com **um** aviso por (câmera, efeito, motivo) que diz o que falta. O frame segue normal. A variante multisampled é o prism-0cz.41.
-- Efeitos sem `reads` rodam com MSAA (leem a imagem resolvida).
+- `reads(depth)` reads the depth **from the prepass** (`DepthPrepass`), not the main pass one; `reads(normal)` and `reads(motion)` require `NormalPrepass` and `MotionVectorPrepass`.
+- Without the requested prepass, or with `Msaa` ≠ `Off`, the effect is **skipped** on that camera, with **one** warning per (camera, effect, reason) saying what is missing. The frame proceeds normally. The multisampled variant is prism-0cz.41.
+- Effects without `reads` run with MSAA (they read the resolved image).
 
-## 4. Pós 2D
+## 4. 2D post-processing
 
-Uma `Camera2d` não tem prepass: o efeito 2D não declara `reads`. O `sprite_game` põe linhas de varredura depois do tonemapping:
+A `Camera2d` has no prepass: a 2D effect does not declare `reads`. `sprite_game` adds scanlines after tonemapping:
 
 ```rust
 #[derive(PostProcessMaterial, Component, Clone)]
@@ -95,19 +95,19 @@ fn post(in: PostInput) -> vec4<f32> {
 }
 ```
 
-O roteiro mede a razão de luminância entre as linhas escuras e as claras: 0,83–0,84 com o efeito e 1,00 com `PostWeight(0)`.
+The script measures the luminance ratio between the dark and the bright lines: 0.83–0.84 with the effect and 1.00 with `PostWeight(0)`.
 
-## 5. Limites da v0.5
+## 5. v0.5 limits
 
-- A ordem contra os efeitos do próprio Bevy no mesmo estágio (vinheta/aberração do `post_processing`, `depth_of_field`, FXAA/SMAA/CAS) não é garantida: os sistemas do Bevy são privados na 0.20.1 (prism-0cz.40).
-- Sem `#[storage]` no pós (um histograma de um job, por exemplo) e sem a validação do módulo do usuário contra o layout gerado (prism-0cz.39).
-- Sem painel no inspector e sem `.mat.ron` para efeitos (decisão P5 da Fase 5). A quarentena de material ainda não desliga um efeito com erro de GPU (prism-0cz.46).
-- Os números (vinheta do usuário = `Vignette` do Bevy em 0/255, contorno com golden, peso e ordem) estão nos testes `crates/prism_material/tests/post_process.rs`.
+- Ordering relative to Bevy's own effects in the same stage (vignette/aberration from `post_processing`, `depth_of_field`, FXAA/SMAA/CAS) is not guaranteed: Bevy's systems are private in 0.20.1 (prism-0cz.40).
+- No `#[storage]` in post-processing (a histogram from a job, for example) and no validation of the user module against the generated layout (prism-0cz.39).
+- No inspector panel and no `.mat.ron` for effects (decision P5 of Phase 5). Material quarantine does not yet disable an effect with a GPU error (prism-0cz.46).
+- The numbers (user vignette = Bevy's `Vignette` at 0/255, outline with a golden, weight and order) are in the tests `crates/prism_material/tests/post_process.rs`.
 
-## 6. Rodando
+## 6. Running
 
 ```sh
-cargo run -p bevy_prism --example post_effects        # Espaço liga e desliga o pós
+cargo run -p bevy_prism --example post_effects        # Space toggles post-processing
 cargo run -p bevy_prism --example toon_scene
 cargo run -p bevy_prism --features 2d --example sprite_game
 PRISM_EXIT_AFTER=200 cargo run -p bevy_prism --example post_effects   # PASS/FAIL

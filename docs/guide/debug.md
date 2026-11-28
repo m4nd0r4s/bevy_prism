@@ -1,14 +1,14 @@
-# Debug nos shaders: `watch`, inspetores de pixel e de thread, modos e NaN
+# Shader debugging: `watch`, pixel and thread inspectors, view modes and NaN
 
-Este guia mostra como ver, de dentro de um material ou kernel, os valores que o shader calculou. Ele cobre o `debug::watch_*`, o inspetor de pixel, o inspetor de thread, os modos de visualização e o detector de NaN/Inf. O desenho e os desvios ficam em [`docs/phase-4-design.md`](../phase-4-design.md) (§4 e "Desvios (Leva 3)").
+This guide shows how to see, from inside a material or kernel, the values the shader computed. It covers `debug::watch_*`, the pixel inspector, the thread inspector, the view modes and the NaN/Inf detector. The design and the deviations are in [`docs/phase-4-design.md`](../phase-4-design.md) (§4 and "Deviations (Wave 3)").
 
-> Base: Bevy **0.20.1** e Prism 0.4.0 (Fase 4). Aqui tudo é lido pelos recursos `DebugSelection`, `DebugSettings` e `DebugReports`, pelo log e por teclas. Com a feature `inspector` (leva 4), a barra Debug e os painéis mostram o mesmo: ver o [guia do inspector](inspector.md).
+> Baseline: Bevy **0.20.1** and Prism 0.4.0 (Phase 4). Here everything is read through the `DebugSelection`, `DebugSettings` and `DebugReports` resources, the log and keys. With the `inspector` feature (wave 4), the Debug bar and the panels show the same thing: see the [inspector guide](inspector.md).
 
-Este guia supõe o [guia de materiais](materials.md) e o [compute avançado](advanced-compute.md).
+This guide assumes the [materials guide](materials.md) and [advanced compute](advanced-compute.md).
 
-## 1. Ligar: a feature `debug`
+## 1. Enabling: the `debug` feature
 
-O debug é opt-in (decisão P3): ligue a feature `debug` do `bevy_prism`.
+Debugging is opt-in (decision P3): enable the `debug` feature of `bevy_prism`.
 
 ```toml
 [dependencies]
@@ -19,25 +19,25 @@ bevy_prism = { path = "…", features = ["debug"] }
 cargo run -p bevy_prism --example boids --features debug
 ```
 
-| | Sem a feature | Com a feature, nada escolhido | Com a feature, algo escolhido |
+| | Without the feature | With the feature, nothing selected | With the feature, something selected |
 |---|---|---|---|
-| Layout do material | igual ao de antes | + `@group(3) @binding(127)` (storage, só fragment) | idem |
-| Shader do material | igual ao de antes | igual ao de antes | variante de debug (defs `PRISM_DEBUG*`) no fragment do main pass e do G-buffer |
-| Kernels | igual ao de antes | igual ao de antes | só o job escolhido ganha o `@group(3)` |
-| CPU por frame | nada | uma comparação | reescreve o buffer de debug (11 KB) e lê de volta |
+| Material layout | same as before | + `@group(3) @binding(127)` (storage, fragment only) | same |
+| Material shader | same as before | same as before | debug variant (`PRISM_DEBUG*` defs) in the fragment of the main pass and the G-buffer |
+| Kernels | same as before | same as before | only the selected job gets `@group(3)` |
+| CPU per frame | nothing | one comparison | rewrites the debug buffer (11 KB) and reads it back |
 
-`import bevy_prism::debug;` compila sempre. Sem a variante de debug, as funções são no-op e o código do usuário não muda entre debug e release.
+`import bevy_prism::debug;` always compiles. Without the debug variant, the functions are no-ops and user code does not change between debug and release.
 
-Ligar ou desligar a variante (escolher um pixel, trocar de modo, ligar o detector) re-especializa os materiais Prism uma vez. No Mac isso é um engasgo de um frame.
+Turning the variant on or off (selecting a pixel, switching modes, enabling the detector) re-specializes the Prism materials once. On a Mac this is a one-frame hitch.
 
 ## 2. `debug::watch_*`
 
-WGSL não tem sobrecarga, então há uma função por tipo: `watch_f32`, `watch_vec2`, `watch_vec3`, `watch_vec4`, `watch_u32` e `watch_i32`. O primeiro argumento é o slot (0–15).
+WGSL has no overloading, so there is one function per type: `watch_f32`, `watch_vec2`, `watch_vec3`, `watch_vec4`, `watch_u32` and `watch_i32`. The first argument is the slot (0–15).
 
 ```wesl
 import bevy_prism::debug;
 
-// material: o template já marcou o fragmento do pixel escolhido
+// material: the template has already flagged the fragment of the selected pixel
 fn surface(in: SurfaceInput) -> Surface {
     var s = default_surface();
     // ...
@@ -48,17 +48,17 @@ fn surface(in: SurfaceInput) -> Surface {
     return s;
 }
 
-// kernel: a thread se marca com o próprio gid
+// kernel: the thread flags itself with its own gid
 @compute @workgroup_size(64)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     if debug::select_thread(gid) {
         debug::watch_vec2(0u, velocity);
     }
-    debug::watch_f32(1u, dist);   // fora do if: só grava na thread escolhida
+    debug::watch_f32(1u, dist);   // outside the if: only writes on the selected thread
 }
 ```
 
-Os nomes dos slots e o log ficam no componente `DebugWatch`. Ponha-o na entidade do job (inspetor de thread) ou da câmera (inspetor de pixel):
+Slot names and logging live in the `DebugWatch` component. Put it on the job entity (thread inspector) or the camera entity (pixel inspector):
 
 ```rust
 use bevy_prism::debug::{DebugWatch, DebugSelection};
@@ -67,9 +67,9 @@ commands.entity(job).insert(DebugWatch::labels(["velocity", "dist"]).log());
 // log: "prism_debug: thread [10, 0, 0]: velocity = (75.1, -20.6), dist = 3"
 ```
 
-O log só sai quando os valores mudam.
+The log is only emitted when the values change.
 
-## 3. Inspetor de pixel
+## 3. Pixel inspector
 
 ```rust
 commands.insert_resource(DebugSelection::Pixel { camera, pos: UVec2::new(640, 360) });
@@ -83,96 +83,96 @@ fn show(reports: Res<DebugReports>) {
 }
 ```
 
-- `pos` é o pixel **físico** no alvo da câmera. O shader compara também o viewport da view, então duas câmeras em tela dividida não se misturam.
-- Cada fragmento que cai no pixel vira um `PixelRecord` (até 16). O registro tem o `SurfaceInput` (posição, normal, UVs, `instance_index`, `tag`, ...), o `Surface` devolvido pelo `surface()`, os `N`/`V`/oclusão que a luz usou, a cor iluminada (`lit`), a cor final (`out`) e os `watch` daquele fragmento.
-- `records` vem ordenado do mais perto (maior z, Z invertido) para o mais longe. `visible` aponta o primeiro completo e opaco. Fragmentos escondidos também aparecem: isso mostra o overdraw.
-- `complete = false` quer dizer que o fragmento foi descartado (alpha mask) depois do `surface()`.
-- **Deferred:** o registro vem do G-buffer, e `lit` e `out` são `None`. A luz sai no pass do Bevy.
-- **`GpuInstances`:** o mesmo registro; `input.instance_index` é a instância do desenho.
-- **`DynamicSurfaceMaterial`:** também é registrado (o nome do registro é o da definição).
-- Materiais que não são do Prism (`StandardMaterial`) não aparecem.
+- `pos` is the **physical** pixel in the camera's target. The shader also compares the view's viewport, so two split-screen cameras don't get mixed up.
+- Each fragment that lands on the pixel becomes a `PixelRecord` (up to 16). The record has the `SurfaceInput` (position, normal, UVs, `instance_index`, `tag`, ...), the `Surface` returned by `surface()`, the `N`/`V`/occlusion the lighting used, the lit color (`lit`), the final color (`out`) and that fragment's `watch` values.
+- `records` is sorted from nearest (largest z, reversed Z) to farthest. `visible` points to the first complete, opaque one. Hidden fragments also show up: this reveals overdraw.
+- `complete = false` means the fragment was discarded (alpha mask) after `surface()`.
+- **Deferred:** the record comes from the G-buffer, and `lit` and `out` are `None`. Lighting happens in Bevy's pass.
+- **`GpuInstances`:** the same record; `input.instance_index` is the instance of the draw.
+- **`DynamicSurfaceMaterial`:** also recorded (the record's name is the definition's name).
+- Non-Prism materials (`StandardMaterial`) do not show up.
 
-O relatório chega 2–3 frames depois do pedido (é um readback).
+The report arrives 2–3 frames after the request (it is a readback).
 
-## 4. Inspetor de thread
+## 4. Thread inspector
 
 ```rust
 commands.insert_resource(DebugSelection::Thread { job, gid: UVec3::new(10, 0, 0) });
 ```
 
-- Só o job escolhido roda a variante de debug, com o buffer no `@group(3)`. Os outros não mudam.
-- `reports.thread` traz os `watch` da thread e `hits` (quantas invocações se reconheceram; 1 no caso normal, 0 se o kernel não chama `select_thread`).
-- **Bindings lidos sem instrumentar o shader:** cada `var<storage>` do `@group(0)` do job é lido inteiro, e o elemento `linear(gid)` aparece em `ThreadBinding` com `before` (leitura do frame anterior) e `after` (deste frame). O índice padrão é `gid.x + gid.y * largura + gid.z * largura * altura`, com largura/altura do dispatch em threads; troque com `DebugWatch::index(|gid| ..)`.
-- `ThreadBinding::read::<T>(b.after.as_ref())` devolve o elemento como um `T` (`#[gpu_type]`).
-- Vale para kernels tipados (`#[derive(Kernel)]`) e para `ComputeJob`. Passos de `ComputeSequence`/`GpuCommands` ainda não entram (prism-0cz.21).
+- Only the selected job runs the debug variant, with the buffer at `@group(3)`. The others do not change.
+- `reports.thread` carries the thread's `watch` values and `hits` (how many invocations recognized themselves; 1 normally, 0 if the kernel does not call `select_thread`).
+- **Bindings read without instrumenting the shader:** each `var<storage>` in the job's `@group(0)` is read in full, and the element `linear(gid)` appears in `ThreadBinding` with `before` (read from the previous frame) and `after` (this frame). The default index is `gid.x + gid.y * width + gid.z * width * height`, with the dispatch width/height in threads; change it with `DebugWatch::index(|gid| ..)`.
+- `ThreadBinding::read::<T>(b.after.as_ref())` returns the element as a `T` (`#[gpu_type]`).
+- Works for typed kernels (`#[derive(Kernel)]`) and for `ComputeJob`. `ComputeSequence`/`GpuCommands` steps are not covered yet (prism-0cz.21).
 
-O exemplo `boids` com `--features debug` acompanha a thread 10 do passo `Simulate`: vizinhos e vetor para o centro no log, e o PASS exige o relatório.
+The `boids` example with `--features debug` follows thread 10 of the `Simulate` step: neighbors and vector to the center in the log, and the PASS requires the report.
 
-## 5. Modos de visualização
+## 5. View modes
 
 ```rust
 commands.insert_resource(DebugSettings { view: DebugView::Roughness, ..default() });
 ```
 
-| Modo | Saída (só materiais Prism; o resto desenha normal) |
+| Mode | Output (Prism materials only; everything else draws normally) |
 |---|---|
 | `Lit` | normal |
-| `BaseColor`, `Normal` (mundo, `N*0.5+0.5`), `Roughness`, `Metallic`, `Occlusion`, `Emissive`, `Alpha` | o canal do `Surface`, sem luz |
-| `MaterialId`, `VariantId` | cor por hash do id do material (por tipo) / da chave de variante |
-| `Overdraw` | aditivo, 0,1 por fragmento, sem teste de profundidade |
-| `NanInf` | magenta onde há NaN/Inf; o resto em cinza |
-| `Complexity` (12) | cor pelo tamanho do WGSL composto do fragment da variante: azul ≤ 32 KB, vermelho ≥ 256 KB (escala log2); cinza escuro até a medida chegar |
+| `BaseColor`, `Normal` (world, `N*0.5+0.5`), `Roughness`, `Metallic`, `Occlusion`, `Emissive`, `Alpha` | the `Surface` channel, unlit |
+| `MaterialId`, `VariantId` | color by hash of the material id (per type) / of the variant key |
+| `Overdraw` | additive, 0.1 per fragment, no depth test |
+| `NanInf` | magenta where there is NaN/Inf; everything else in gray |
+| `Complexity` (12) | color by the size of the variant's composed fragment WGSL: blue ≤ 32 KB, red ≥ 256 KB (log2 scale); dark gray until the measurement arrives |
 
-O `Complexity` mede no main world: no modo, cada pipeline `prism_material_*_main` novo tem o fragment composto na CPU com os defs da variante, e o tamanho vai para `prism_debug::complexity`. O `specialize` lê a tabela; uma medida nova re-especializa os materiais uma vez, então o primeiro frame no modo sai cinza e o seguinte já colorido. Um material típico fica perto de 75 KB (ciano); bibliotecas e variantes grandes puxam para o amarelo e o vermelho.
+`Complexity` measures in the main world: in this mode, each new `prism_material_*_main` pipeline has its fragment composed on the CPU with the variant's defs, and the size goes to `prism_debug::complexity`. `specialize` reads the table; a new measurement re-specializes the materials once, so the first frame in the mode comes out gray and the next one already colored. A typical material sits around 75 KB (cyan); libraries and large variants push toward yellow and red.
 
-Os modos valem no forward (main pass). No deferred, a cor ainda sai iluminada (prism-0cz.19). Profundidade, normais da view e motion vectors serão do overlay do `bevy_dev_tools` na leva 4 (prism-sjr.31).
+The modes apply to forward (main pass). In deferred, the color still comes out lit (prism-0cz.19). Depth, view normals and motion vectors will come from the `bevy_dev_tools` overlay in wave 4 (prism-sjr.31).
 
-## 6. Detector de NaN/Inf
+## 6. NaN/Inf detector
 
 ```rust
 commands.insert_resource(DebugSettings { nan_detector: true, ..default() });
 
 fn nan(reports: Res<DebugReports>) {
     if let Some(n) = &reports.nan && n.count > 0 {
-        warn!("{} fragmentos com NaN/Inf, o primeiro em {:?}", n.count, n.first);
+        warn!("{} fragments with NaN/Inf, the first at {:?}", n.count, n.first);
     }
 }
 ```
 
-- O teste é pelos bits do expoente (`(bitcast<u32>(x) & 0x7f800000u) == 0x7f800000u`), que o compilador não dobra como dobraria `x != x`.
-- Ele olha os campos do `Surface`, a cor iluminada e a saída de cada fragmento de material Prism. `count` conta fragmentos: com sobreposição, um pixel pode contar mais de uma vez.
-- `first` é o primeiro pixel (menor y, depois menor x).
-- O modo `NanInf` liga o detector sozinho.
-- Um NaN no `Surface` nem sempre chega à cor: o PBR do Bevy limita a rugosidade, então um `roughness = NaN` pode sair com uma cor finita. Por isso o detector olha o `Surface` também.
+- The test uses the exponent bits (`(bitcast<u32>(x) & 0x7f800000u) == 0x7f800000u`), which the compiler does not fold the way it would fold `x != x`.
+- It checks the `Surface` fields, the lit color and the output of every Prism material fragment. `count` counts fragments: with overlap, a pixel can count more than once.
+- `first` is the first pixel (smallest y, then smallest x).
+- The `NanInf` mode enables the detector on its own.
+- A NaN in `Surface` does not always reach the color: Bevy's PBR clamps roughness, so a `roughness = NaN` can come out as a finite color. That is why the detector checks `Surface` too.
 
-## 7. Teclas e comandos
+## 7. Keys and commands
 
-| Tecla | Efeito |
+| Key | Effect |
 |---|---|
-| `F5` | próximo modo de visualização |
-| `F6` | liga/desliga o detector de NaN |
-| `F7` | escolhe no inspetor de pixel o primeiro pixel com NaN (o registro mostra `surface.bad_fields()`) |
+| `F5` | next view mode |
+| `F6` | toggles the NaN detector |
+| `F7` | selects the first NaN pixel in the pixel inspector (the record shows `surface.bad_fields()`) |
 
-As teclas mandam `DebugCommand` (`ViewMode`, `NanDetector`, `SelectFirstNan`, `SelectPixel`, `SelectThread`, `ClearSelection`). Testes e o inspector usam a mesma mensagem.
+The keys send `DebugCommand` (`ViewMode`, `NanDetector`, `SelectFirstNan`, `SelectPixel`, `SelectThread`, `ClearSelection`). Tests and the inspector use the same message.
 
-Roteiro para achar um NaN: ligue o `F6`; se `reports.nan.count > 0`, aperte `F7`; o `reports.pixel` passa a ser o do primeiro NaN, e `visible_record().surface.bad_fields()` diz qual campo do `Surface` estourou.
+Workflow for finding a NaN: press `F6`; if `reports.nan.count > 0`, press `F7`; `reports.pixel` becomes the first NaN pixel, and `visible_record().surface.bad_fields()` tells you which `Surface` field blew up.
 
-O exemplo `material_lab` (feature `inspector`) faz esse roteiro numa `lava` com um `sqrt` de negativo plantado: o `F6` acusa os fragmentos, o `F7` leva ao primeiro, e a barra Debug mostra `emissive`. Ver o [guia do inspector](inspector.md#6-a-demo-material_lab).
+The `material_lab` example (`inspector` feature) runs this workflow on a `lava` material with a planted `sqrt` of a negative number: `F6` flags the fragments, `F7` jumps to the first one, and the Debug bar shows `emissive`. See the [inspector guide](inspector.md#6-the-material_lab-demo).
 
-## 8. Limites e custo
+## 8. Limits and cost
 
-- **R5:** o buffer de debug ocupa um storage buffer do fragment em todo material Prism. Se o material já está no limite por estágio, o pipeline é recusado com a lista dos bindings e a dica "desligue a feature `debug` ou reduza os `#[storage]`".
-- O id de material é por tipo (o nome), não por asset (prism-0cz.20).
-- Os espelhos internos do debug são `CpuMirror<DebugWord>`, então não aparecem numa consulta `Single<&CpuMirror<u32>>`.
+- **R5:** the debug buffer takes one fragment storage buffer in every Prism material. If the material is already at the per-stage limit, the pipeline is rejected with the list of bindings and the hint "disable the `debug` feature or reduce the `#[storage]` fields".
+- The material id is per type (the name), not per asset (prism-0cz.20).
+- The debug's internal mirrors are `CpuMirror<DebugWord>`, so they don't show up in a `Single<&CpuMirror<u32>>` query.
 
-## 9. Testes
+## 9. Tests
 
-| Teste | O quê |
+| Test | What |
 |---|---|
-| `prism_material --features debug --test debug_inspector` | `watch`, campos do pixel, dois quads, deferred |
-| `prism_material --test debug_binding` (com e sem a feature) | sem a feature, nada de debug no layout nem no shader |
-| `prism_material --features debug --test debug_views` | goldens dos modos (inclusive `Complexity`), NaN num quadrante, F5/F6/F7 |
-| `prism_compute --test debug_thread` (com e sem a feature) | `ComputeJob` em debug; sem a feature, nada de `@group(3)` |
-| `bevy_prism --features debug --test thread_inspector_boids` | inspetor de thread no boids |
-| `prism_instances --features debug --test debug_instanced` | pixel no caminho instanciado |
-| `prism_asset --features debug --test debug_dynamic` | pixel num material dinâmico |
+| `prism_material --features debug --test debug_inspector` | `watch`, pixel fields, two quads, deferred |
+| `prism_material --test debug_binding` (with and without the feature) | without the feature, nothing debug-related in the layout or the shader |
+| `prism_material --features debug --test debug_views` | mode goldens (including `Complexity`), NaN in a quadrant, F5/F6/F7 |
+| `prism_compute --test debug_thread` (with and without the feature) | `ComputeJob` in debug; without the feature, no `@group(3)` |
+| `bevy_prism --features debug --test thread_inspector_boids` | thread inspector on boids |
+| `prism_instances --features debug --test debug_instanced` | pixel on the instanced path |
+| `prism_asset --features debug --test debug_dynamic` | pixel on a dynamic material |

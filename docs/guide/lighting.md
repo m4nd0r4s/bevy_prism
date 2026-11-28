@@ -1,14 +1,14 @@
-# Iluminação própria: `light()`, `ambient()` e os modelos prontos
+# Custom lighting: `light()`, `ambient()` and the built-in shading models
 
-Este guia continua o de [surface materials](materials.md). Com `model = Custom`, o seu módulo WESL escreve, além do `surface()`, a resposta a **cada luz** (`light()`) e ao **indireto** (`ambient()`). O Prism gera o loop de luz (direcionais, pontuais, spots, rect lights, sombras, clusters, env map) e chama as suas funções. Os modelos prontos `Toon`, `Foliage` e `Cloth` são a mesma coisa com o `light()` já escrito. Os exemplos são o [`shading_models.rs`](../../crates/bevy_prism/examples/shading_models.rs) (os cinco modelos com o mesmo `surface()`) e a demo [`toon_scene.rs`](../../crates/bevy_prism/examples/toon_scene.rs).
+This guide continues the [surface materials](materials.md) one. With `model = Custom`, your WESL module writes, in addition to `surface()`, the response to **each light** (`light()`) and to **indirect** light (`ambient()`). Prism generates the light loop (directional, point, spot and rect lights, shadows, clusters, env map) and calls your functions. The built-in shading models `Toon`, `Foliage` and `Cloth` are the same thing with `light()` already written. The examples are [`shading_models.rs`](../../crates/bevy_prism/examples/shading_models.rs) (all five models with the same `surface()`) and the [`toon_scene.rs`](../../crates/bevy_prism/examples/toon_scene.rs) demo.
 
-| `shading_models`: Lit, Custom, Toon, Foliage, Cloth | `toon_scene`: Toon + `Outline` + vinheta |
+| `shading_models`: Lit, Custom, Toon, Foliage, Cloth | `toon_scene`: Toon + `Outline` + vignette |
 |---|---|
 | ![shading_models](../img/phase-5/shading_models.png) | ![toon_scene](../img/phase-5/toon_scene.png) |
 
-> Base: Bevy **0.20.1** e Prism 0.5.0 (Fase 5). O contrato `bevy_prism::light@1` está em [`docs/surface-contract.md`](../surface-contract.md) §7; os desvios e os números, em [`docs/phase-5-design.md`](../phase-5-design.md) ("Desvios (Leva 2)").
+> Baseline: Bevy **0.20.1** and Prism 0.5.0 (Phase 5). The `bevy_prism::light@1` contract is in [`docs/surface-contract.md`](../surface-contract.md) §7; the deviations and the numbers are in [`docs/phase-5-design.md`](../phase-5-design.md) ("Deviations (Wave 2)").
 
-## 1. Um modelo `Custom`
+## 1. A `Custom` model
 
 ```rust
 #[derive(SurfaceMaterial, Asset, TypePath, Clone)]
@@ -32,82 +32,82 @@ fn surface(in: SurfaceInput) -> Surface {
     return s;
 }
 
-// Chamada uma vez por luz: a radiância que esta luz reflete para a câmera.
+// Called once per light: the radiance this light reflects toward the camera.
 fn light(l: LightInput, s: Surface) -> vec3<f32> {
     var l2 = l;
-    l2.shadow = step(0.5, l.shadow);                     // sombra binarizada
+    l2.shadow = step(0.5, l.shadow);                     // binarized shadow
     let bands = floor(saturate(dot(l.N, l.L)) * 3.0 + 0.5) / 3.0;
     return lambert(l2, s) * bands / max(dot(l.N, l.L), 1e-4);
 }
 
-// Opcional: o indireto (sem ela, `standard_ambient`).
+// Optional: indirect light (without it, `standard_ambient`).
 fn ambient(a: AmbientInput, s: Surface) -> vec3<f32> {
     return standard_ambient(a, s) * 0.5;
 }
 ```
 
-A cor final é a do `StandardMaterial`: `exposição × (Σ light + ambient) + emissivo`, depois neblina, tonemapping e OIT. Uma assinatura errada (ou um `light()` ausente) é um erro `prism::light` com `arquivo:linha` quando o módulo carrega, no log, no `SurfaceDiagnostics` e no portão do hot reload (a última versão boa continua desenhando).
+The final color is the same as `StandardMaterial`'s: `exposure × (Σ light + ambient) + emissive`, followed by fog, tonemapping and OIT. A wrong signature (or a missing `light()`) is a `prism::light` error with `file:line` when the module loads, reported in the log, in `SurfaceDiagnostics` and in the hot reload gate (the last good version keeps drawing).
 
-## 2. O que chega em `light()` e `ambient()`
+## 2. What `light()` and `ambient()` receive
 
 | `LightInput` | |
 |---|---|
 | `kind` | `LIGHT_KIND_DIRECTIONAL`, `LIGHT_KIND_POINT`, `LIGHT_KIND_SPOT`, `LIGHT_KIND_RECT` |
-| `L`, `N`, `V`, `world_position` | direção para a luz, normal de shading (com o normal map), direção para a câmera, posição |
-| `radiance` | cor × intensidade × atenuação (× cone no spot), antes da exposição. Na convenção do Bevy, `light()` multiplica pela BRDF e por `N·L` |
-| `shadow` | visibilidade do shadow map em `[0, 1]`, **crua**: você decide (`step(0.5, shadow)` dá a sombra dura do toon) |
-| `index` | opaco, só para os helpers do `light_std` |
+| `L`, `N`, `V`, `world_position` | direction to the light, shading normal (with the normal map applied), direction to the camera, position |
+| `radiance` | color × intensity × attenuation (× cone for spots), before exposure. Following Bevy's convention, `light()` multiplies by the BRDF and by `N·L` |
+| `shadow` | shadow map visibility in `[0, 1]`, **raw**: you decide (`step(0.5, shadow)` gives the hard toon shadow) |
+| `index` | opaque, only for the `light_std` helpers |
 
-O `AmbientInput` traz `N`, `V`, `world_position`, `diffuse_occlusion` (oclusão do material × SSAO), `specular_occlusion` e `screen_uv`.
+`AmbientInput` carries `N`, `V`, `world_position`, `diffuse_occlusion` (material occlusion × SSAO), `specular_occlusion` and `screen_uv`.
 
-Os helpers `bevy_prism::light_std` fazem o trabalho pesado quando você quer partir do PBR:
+The `bevy_prism::light_std` helpers do the heavy lifting when you want to start from PBR:
 
-| Função | |
+| Function | |
 |---|---|
-| `standard(l, s)`, `standard_ambient(a, s)` | a luz e o indireto do `StandardMaterial`. `light = standard` + `ambient = standard_ambient` = `StandardMaterial` em 0/255 (teste `light_custom_equals_standard`, com spot, rect e env map) |
-| `standard_diffuse(l, s)`, `specular_ggx(l, s)` | só o difuso, só o lóbulo especular |
-| `lambert(l, s)`, `half_lambert(l, s)`, `fresnel_schlick(f0, VdotH)` | termos simples |
+| `standard(l, s)`, `standard_ambient(a, s)` | the `StandardMaterial` light and indirect terms. `light = standard` + `ambient = standard_ambient` = `StandardMaterial` at 0/255 (test `light_custom_equals_standard`, with spot, rect and env map) |
+| `standard_diffuse(l, s)`, `specular_ggx(l, s)` | diffuse only, specular lobe only |
+| `lambert(l, s)`, `half_lambert(l, s)`, `fresnel_schlick(f0, VdotH)` | simple terms |
 
-Os termos puros dos modelos prontos (GGX, Charlie, Neubelt, os degraus do toon) ficam em `bevy_prism::shading::brdf`, sem nada do Bevy.
+The pure terms of the built-in models (GGX, Charlie, Neubelt, the toon steps) live in `bevy_prism::shading::brdf`, with no Bevy dependency.
 
-## 3. Modelos prontos: `Toon`, `Foliage`, `Cloth`
+## 3. Built-in models: `Toon`, `Foliage`, `Cloth`
 
-`#[material(model = Toon)]` (ou `Foliage`, `Cloth`): o módulo só escreve o `surface()`, e os parâmetros vão em `Surface.custom` (**0 = padrão**; para desligar um termo, use um valor ínfimo como `1e-6`):
+`#[material(model = Toon)]` (or `Foliage`, `Cloth`): the module only writes `surface()`, and the parameters go in `Surface.custom` (**0 = default**; to turn a term off, use a tiny value such as `1e-6`):
 
-| Modelo | O que faz | `Surface.custom` (padrão) |
+| Model | What it does | `Surface.custom` (default) |
 |---|---|---|
-| `Toon` | difuso em degraus, sombra binarizada, highlight duro, rim na direcional; o ambiente em 2 níveis | `x` bandas (3), `y` tamanho do highlight (0,04), `z` rim (0,5), `w` suavidade da aresta (0,08) |
-| `Foliage` | wrap lighting + translucidez por trás (dividida por `Surface.thickness`) + especular | `x` wrap (0,5), `y` translucidez (0,6), `z` especular (0,3) |
-| `Cloth` | Lambert + sheen de Charlie com a visibilidade de Neubelt | `rgb` cor do sheen (√base), `w` rugosidade do sheen (0,5) |
+| `Toon` | stepped diffuse, binarized shadow, hard highlight, rim on the directional light; 2-level ambient | `x` bands (3), `y` highlight size (0.04), `z` rim (0.5), `w` edge softness (0.08) |
+| `Foliage` | wrap lighting + back translucency (divided by `Surface.thickness`) + specular | `x` wrap (0.5), `y` translucency (0.6), `z` specular (0.3) |
+| `Cloth` | Lambert + Charlie sheen with Neubelt visibility | `rgb` sheen color (√base), `w` sheen roughness (0.5) |
 
 ```wesl
 fn surface(in: SurfaceInput) -> Surface {
     var s = default_surface();
     s.base_color = toon_paint::params.tint.rgb;
-    s.custom = vec4<f32>(3.0, 0.03, 0.5, 0.08);   // Toon: 3 bandas, highlight pequeno
+    s.custom = vec4<f32>(3.0, 0.03, 0.5, 0.08);   // Toon: 3 bands, small highlight
     return s;
 }
 ```
 
-Cada BRDF é conferida contra a mesma conta na CPU (erro ≤ 6e-5) e tem um golden.
+Each BRDF is checked against the same computation on the CPU (error ≤ 6e-5) and has a golden.
 
-**Bandas e várias luzes.** O `Toon` quantiza **por luz** (o `light()` vê uma luz de cada vez). Sob uma luz, o histograma da luminância de uma esfera tem os degraus esperados (a demo `toon_scene` mede 4 picos com 3 bandas); com uma direcional e uma pontual, as faixas das duas se somam e aparecem mais degraus (5–6 picos na mesma esfera). Um `resolve()` que quantize depois da soma das luzes está previsto para um `light@1.x` (prism-0cz.49). Até lá, para um toon "limpo", deixe uma luz dominante e as outras fracas.
+**Bands and multiple lights.** `Toon` quantizes **per light** (`light()` sees one light at a time). Under a single light, the luminance histogram of a sphere has the expected steps (the `toon_scene` demo measures 4 peaks with 3 bands); with a directional and a point light, the bands of both add up and more steps appear (5–6 peaks on the same sphere). A `resolve()` that quantizes after summing the lights is planned for a `light@1.x` (prism-0cz.49). Until then, for a "clean" toon look, keep one dominant light and the others weak.
 
-## 4. Restrições
+## 4. Restrictions
 
-- `model = Custom | Toon | Foliage | Cloth` **força o forward**: `render_method = Deferred` é erro do derive (numa cena deferred, esses materiais vão pelo forward, como a transmissão no Bevy). `features(clearcoat | anisotropy | transmission | subsurface)` também é erro.
-- Prepass, sombras e o caminho instanciado (`GpuInstances` + `InstancedMaterial`) funcionam como no `Lit`; o loop de luz vem junto.
-- **Rect lights** (`RectLight`) precisam da feature `area_lights` do `bevy_prism` (liga as LUTs do LTC do Bevy; sem ela, nem o `StandardMaterial` desenha a rect). No `light()`, a rect chega como uma fonte pequena no centro do retângulo (erro médio 0,16/255 contra o LTC; o `light_std::standard` usa o LTC exato). Um ponto representativo melhor é o prism-0cz.37.
-- O `.mat.ron` aceita `model: Custom` e os prontos (sem teste ainda: prism-0cz.38).
-- O inspector mostra o modelo do material no painel Materials, e o inspetor de pixel registra a cor iluminada do loop próprio (feature `debug`).
+- `model = Custom | Toon | Foliage | Cloth` **forces forward**: `render_method = Deferred` is a derive error (in a deferred scene, these materials go through forward, like transmission in Bevy). `features(clearcoat | anisotropy | transmission | subsurface)` is also an error.
+- Prepass, shadows and the instanced path (`GpuInstances` + `InstancedMaterial`) work as with `Lit`; the light loop comes along.
+- **Rect lights** (`RectLight`) need the `area_lights` feature of `bevy_prism` (it enables Bevy's LTC LUTs; without it, not even `StandardMaterial` draws the rect light). In `light()`, the rect light arrives as a small source at the center of the rectangle (mean error 0.16/255 against LTC; `light_std::standard` uses the exact LTC). A better representative point is prism-0cz.37.
+- `.mat.ron` accepts `model: Custom` and the built-in models (not yet tested: prism-0cz.38).
+- The inspector shows the material's model in the Materials panel, and the pixel inspector records the lit color from the custom loop (`debug` feature).
 
-## 5. Rodando
+## 5. Running
 
 ```sh
 cargo run -p bevy_prism --example shading_models
-cargo run -p bevy_prism --example toon_scene      # Espaço liga e desliga o pós
+cargo run -p bevy_prism --example toon_scene      # Space toggles post-processing
 cargo run -p bevy_prism --example shading_models --features area_lights
 PRISM_EXIT_AFTER=200 cargo run -p bevy_prism --example toon_scene   # PASS/FAIL
 ```
 
-O roteiro do `toon_scene` captura a cena só com a direcional, com as duas luzes sem o pós e com o pós: confere o contorno na silhueta de cada corpo e cabeça (e nenhum pixel preto sem o pós) e os picos do histograma de cada corpo (de 2 a `bandas + 2` sob uma luz; com as duas, só informa).
+The `toon_scene` script captures the scene with only the directional light, with both lights without post-processing, and with post-processing: it checks the outline on the silhouette of each body and head (and no black pixels without post-processing) and the histogram peaks of each body (from 2 to `bands + 2` under one light; with both, it only reports).

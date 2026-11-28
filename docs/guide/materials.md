@@ -1,6 +1,6 @@
-# Surface materials: do primeiro `surface()` à grama de 1 milhão de lâminas
+# Surface materials: from the first `surface()` to 1-million-blade grass
 
-Este guia mostra como escrever materiais com o Prism. Você escreve uma função `surface()` em WESL e um struct Rust com `#[derive(SurfaceMaterial)]`. O resto é gerado: os bindings, o forward, o deferred, o prepass, as sombras e o OIT. O guia começa num material de uma cor e termina nos exemplos [`rock.rs`](../../crates/bevy_prism/examples/rock.rs), [`water.rs`](../../crates/bevy_prism/examples/water.rs) e [`grass.rs`](../../crates/bevy_prism/examples/grass.rs).
+This guide shows how to write materials with Prism. You write a `surface()` function in WESL and a Rust struct with `#[derive(SurfaceMaterial)]`. The rest is generated: the bindings, forward, deferred, prepass, shadows and OIT. The guide starts with a single-color material and ends with the [`rock.rs`](../../crates/bevy_prism/examples/rock.rs), [`water.rs`](../../crates/bevy_prism/examples/water.rs) and [`grass.rs`](../../crates/bevy_prism/examples/grass.rs) examples.
 
 | `rock` | `water` |
 |---|---|
@@ -8,11 +8,11 @@ Este guia mostra como escrever materiais com o Prism. Você escreve uma função
 
 ![grass](../img/phase-3/grass.jpg)
 
-> Base: Bevy **0.20.1** e Prism 0.5.0 (Fase 3, surface materials; Fase 4, materiais em arquivo; Fase 5, `bevy_prism::scene` completo e luz própria). O contrato `bevy_prism::surface@1` é estável dentro da 1.x. O resto da API ainda pode mudar até a 1.0. Os desvios ficam em [`docs/phase-3-design.md`](../phase-3-design.md) e no `CHANGELOG.md`. O contrato completo está em [`docs/surface-contract.md`](../surface-contract.md).
+> Baseline: Bevy **0.20.1** and Prism 0.5.0 (Phase 3, surface materials; Phase 4, file-based materials; Phase 5, full `bevy_prism::scene` and custom lighting). The `bevy_prism::surface@1` contract is stable within 1.x. The rest of the API may still change before 1.0. Deviations are recorded in [`docs/phase-3-design.md`](../phase-3-design.md) and in `CHANGELOG.md`. The full contract is in [`docs/surface-contract.md`](../surface-contract.md).
 
-Este guia supõe o [primeiro kernel](first-kernel.md) (o `Cargo.toml`, `#[gpu_type]`, kernels). As seções 9 e 10 usam o [compute avançado](advanced-compute.md) (`#[view]`, `GpuInstances`).
+This guide assumes the [first kernel](first-kernel.md) (the `Cargo.toml`, `#[gpu_type]`, kernels). Sections 9 and 10 use [advanced compute](advanced-compute.md) (`#[view]`, `GpuInstances`).
 
-## 1. O primeiro material
+## 1. The first material
 
 ```rust
 use bevy::prelude::*;
@@ -28,7 +28,7 @@ struct Paint {
 fn main() {
     App::new()
         .add_plugins((DefaultPlugins, PrismPlugins))
-        .add_surface_material::<Paint>()          // depois dos DefaultPlugins
+        .add_surface_material::<Paint>()          // after DefaultPlugins
         .add_systems(Startup, setup)
         .run();
 }
@@ -38,14 +38,14 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut paints: R
         Mesh3d(meshes.add(Sphere::new(1.0))),
         MeshMaterial3d(paints.add(Paint { color: LinearRgba::rgb(0.8, 0.2, 0.1), roughness: 0.4 })),
     ));
-    // + uma luz e uma Camera3d
+    // + a light and a Camera3d
 }
 ```
 
 ```wesl
 // assets/materials/paint.wesl
 import bevy_prism::surface::{SurfaceInput, Surface, default_surface};
-import prism_generated::paint;      // gerado a partir do struct: params, texturas, buffers
+import prism_generated::paint;      // generated from the struct: params, textures, buffers
 
 fn surface(in: SurfaceInput) -> Surface {
     var s = default_surface();
@@ -55,34 +55,34 @@ fn surface(in: SurfaceInput) -> Surface {
 }
 ```
 
-- O material é um `MeshMaterial3d` comum: entra no batching, nas sombras, no prepass, no SSAO, no deferred e no OIT do Bevy.
-- O módulo gerado se chama `prism_generated::<nome>`, com o nome em `snake_case` do tipo (`Paint` → `paint`). Para outro nome, use `#[material(name = "x")]`. Os `#[param]` ficam em `<nome>::params` (um uniform). O Prism espelha o módulo em `target/prism/wesl/` para o editor.
-- Crie `Surface` sempre por `default_surface()`. Os padrões são os do `StandardMaterial`, e campos novos num 1.x não quebram o seu shader.
+- The material is an ordinary `MeshMaterial3d`: it takes part in Bevy's batching, shadows, prepass, SSAO, deferred and OIT.
+- The generated module is called `prism_generated::<name>`, with the type's name in `snake_case` (`Paint` → `paint`). For a different name, use `#[material(name = "x")]`. The `#[param]`s live in `<name>::params` (a uniform). Prism mirrors the module into `target/prism/wesl/` for the editor.
+- Always create `Surface` via `default_surface()`. The defaults are those of `StandardMaterial`, and new fields in a 1.x release won't break your shader.
 
-## 2. O contrato `surface@1`
+## 2. The `surface@1` contract
 
-`SurfaceInput` é o fragmento em espaço do mundo:
+`SurfaceInput` is the fragment in world space:
 
-| Campo | Conteúdo |
+| Field | Contents |
 |---|---|
-| `world_position`, `world_normal`, `world_tangent` | geometria (a normal já corrigida para double-sided) |
-| `uv`, `uv_b`, `color` | atributos da mesh (`(0,0)`/branco quando faltam) |
-| `view_dir`, `screen_uv`, `frag_coord`, `is_front_facing` | câmera e tela |
-| `instance_index`, `tag` | instância do `GpuInstances` (§9) e `MeshTag`/slot do `#[instance]` (§7) |
-| `time` | o tempo do Bevy |
+| `world_position`, `world_normal`, `world_tangent` | geometry (the normal already corrected for double-sided) |
+| `uv`, `uv_b`, `color` | mesh attributes (`(0,0)`/white when missing) |
+| `view_dir`, `screen_uv`, `frag_coord`, `is_front_facing` | camera and screen |
+| `instance_index`, `tag` | `GpuInstances` instance (§9) and `MeshTag`/`#[instance]` slot (§7) |
+| `time` | Bevy's time |
 
-`Surface` tem os parâmetros PBR com a semântica do `StandardMaterial`: `base_color`, `alpha`, `metallic`, `roughness` (perceptual), `reflectance`, `normal` + `normal_space`, `emissive`, `occlusion`, as features (`clearcoat`, `anisotropy`, `transmission`/`thickness`/`ior`, `subsurface`) e `custom`.
+`Surface` has the PBR parameters with `StandardMaterial` semantics: `base_color`, `alpha`, `metallic`, `roughness` (perceptual), `reflectance`, `normal` + `normal_space`, `emissive`, `occlusion`, the features (`clearcoat`, `anisotropy`, `transmission`/`thickness`/`ior`, `subsurface`) and `custom`.
 
-`normal` está em espaço tangente por padrão (`(0,0,1)` = sem perturbação). Para devolver uma normal no espaço do mundo, como a do triplanar, use `s.normal_space = NORMAL_SPACE_WORLD`.
+`normal` is in tangent space by default (`(0,0,1)` = no perturbation). To return a world-space normal, like the triplanar one, use `s.normal_space = NORMAL_SPACE_WORLD`.
 
-## 3. Texturas
+## 3. Textures
 
 ```rust
 #[texture] albedo: Handle<Image>,
-#[texture(normal_map)] normal: Option<Handle<Image>>,   // None → HAS_NORMAL desligado
+#[texture(normal_map)] normal: Option<Handle<Image>>,   // None → HAS_NORMAL off
 ```
 
-Cada `#[texture]` gera `<nome>::albedo` e `<nome>::albedo_sampler`. Com `Option`, o binding existe sempre (o Bevy liga a `FallbackImage`). O def `HAS_<CAMPO>` diz ao shader se há imagem:
+Each `#[texture]` generates `<name>::albedo` and `<name>::albedo_sampler`. With `Option`, the binding always exists (Bevy binds the `FallbackImage`). The `HAS_<FIELD>` def tells the shader whether there is an image:
 
 ```wesl
 @if(HAS_NORMAL) {
@@ -90,16 +90,16 @@ Cada `#[texture]` gera `<nome>::albedo` e `<nome>::albedo_sampler`. Com `Option`
 }
 ```
 
-Uma textura pode vir de um kernel: `GpuAssets::storage_texture_2d` dá uma `GpuTexture` que um kernel escreve (`#[storage_texture(write, ..)]`) e um material amostra (`#[texture]` com o `Handle<Image>` dela). O grafo põe o kernel antes do material. O `rock` pinta assim as suas três texturas (albedo, normal map e musgo), uma vez, com `RunOnce`. O sampler vem da `Image`: para repetir a textura, troque o `sampler` da imagem logo depois de criá-la (ver `repeat_sampler` no `rock.rs`).
+A texture can come from a kernel: `GpuAssets::storage_texture_2d` gives a `GpuTexture` that a kernel writes (`#[storage_texture(write, ..)]`) and a material samples (`#[texture]` with its `Handle<Image>`). The graph puts the kernel before the material. That's how `rock` paints its three textures (albedo, normal map and moss), once, with `RunOnce`. The sampler comes from the `Image`: to tile the texture, swap the image's `sampler` right after creating it (see `repeat_sampler` in `rock.rs`).
 
-## 4. Variantes: `#[variant]`
+## 4. Variants: `#[variant]`
 
 ```rust
 #[variant] triplanar: bool,      // def TRIPLANAR
 #[variant] mossy: bool,          // def MOSSY
 ```
 
-Cada combinação de variantes é um pipeline próprio, especializado e guardado em cache. O shader usa `@if`:
+Each combination of variants is its own pipeline, specialized and cached. The shader uses `@if`:
 
 ```wesl
 @if(TRIPLANAR) {
@@ -110,38 +110,38 @@ Cada combinação de variantes é um pipeline próprio, especializado e guardado
 }
 ```
 
-Os tipos aceitos são `bool`, `u32` e enums `GpuType` (`#[repr(u32)]`). Use variantes para o que muda o código. Para o que muda só valores, use `#[param]`: materiais com os mesmos defs partilham o pipeline. No `rock`, as rochas com e sem musgo são dois assets do mesmo tipo com `mossy` diferente. O chão usa `triplanar: false`.
+The accepted types are `bool`, `u32` and `GpuType` enums (`#[repr(u32)]`). Use variants for what changes the code. For what only changes values, use `#[param]`: materials with the same defs share the pipeline. In `rock`, the rocks with and without moss are two assets of the same type with a different `mossy`. The ground uses `triplanar: false`.
 
-## 5. Estado de render e modelos
+## 5. Render state and models
 
 ```rust
 #[material(
     shader = "materials/x.wesl",
-    model = Lit,                     // Lit | Unlit (cor = base_color + emissive) | Custom | Toon | Foliage | Cloth
+    model = Lit,                     // Lit | Unlit (color = base_color + emissive) | Custom | Toon | Foliage | Cloth
     blend = Opaque,                  // Opaque | Masked(0.5) | AlphaBlend | Premultiplied | Additive | Multiply | AlphaToCoverage
     cull = Back, double_sided = false,
-    prepass = true, shadows = true,  // por tipo
-    features(clearcoat, transmission, subsurface),   // liga os caminhos do PBR (custo)
+    prepass = true, shadows = true,  // per type
+    features(clearcoat, transmission, subsurface),   // enables the PBR paths (cost)
 )]
 ```
 
-`Custom` troca a luz do PBR pelo `light()`/`ambient()` do seu módulo, e `Toon`, `Foliage` e `Cloth` são modelos prontos com a mesma ideia: ver o guia de [iluminação](lighting.md). As features só valem quando ligadas: `s.transmission` sem `features(transmission)` é ignorado. A transmissão especular (água, vidro) ainda depende de a câmera ter `ScreenSpaceTransmission`. Sem ele, o Bevy refrata só o environment map, e a água sai escura (§10).
+`Custom` replaces the PBR lighting with your module's `light()`/`ambient()`, and `Toon`, `Foliage` and `Cloth` are built-in shading models based on the same idea: see the [lighting](lighting.md) guide. Features only apply when enabled: `s.transmission` without `features(transmission)` is ignored. Specular transmission (water, glass) also requires the camera to have `ScreenSpaceTransmission`. Without it, Bevy only refracts the environment map, and the water comes out dark (§10).
 
-## 6. `vertex()` e `Varyings`
+## 6. `vertex()` and `Varyings`
 
-Um `fn vertex` no mesmo módulo é chamado em **todos** os passes (main, prepass, sombras, deferred e motion vectors), e a sombra acompanha a geometria deslocada.
+An `fn vertex` in the same module is called in **every** pass (main, prepass, shadows, deferred and motion vectors), and the shadow follows the displaced geometry.
 
 ```wesl
 import bevy_prism::surface::{SurfaceInput, Surface, VertexInput, VertexOut, default_surface, default_vertex};
 
 fn vertex(in: VertexInput) -> VertexOut {
-    var out = default_vertex(in);                  // local → mundo, como o Bevy faria
+    var out = default_vertex(in);                  // local → world, as Bevy would do it
     out.world_position.y += sin(out.world_position.x + in.time) * 0.1;
     return out;
 }
 ```
 
-Para passar dados do vértice ao fragmento, declare `struct Varyings` (até 6 campos escalares/vetores; inteiros são `flat`) e use as assinaturas com o ponteiro:
+To pass data from the vertex to the fragment, declare `struct Varyings` (up to 6 scalar/vector fields; integers are `flat`) and use the pointer signatures:
 
 ```wesl
 struct Varyings { height01: f32, tint: f32 }
@@ -150,38 +150,38 @@ fn vertex(in: VertexInput, v: ptr<function, Varyings>) -> VertexOut { (*v).heigh
 fn surface(in: SurfaceInput, v: Varyings) -> Surface { ... v.height01 ... }
 ```
 
-A água ([`water.wesl`](../../crates/bevy_prism/assets/materials/water.wesl)) soma três ondas no `vertex()` e calcula a normal analítica pelas derivadas parciais.
+The water ([`water.wesl`](../../crates/bevy_prism/assets/materials/water.wesl)) sums three waves in `vertex()` and computes the analytic normal from the partial derivatives.
 
-## 7. Por entidade: `#[instance]`
+## 7. Per entity: `#[instance]`
 
 ```rust
 #[instance] wetness: f32,
 ```
 
-O derive gera o componente `RockInstance { wetness }`. Cada entidade com o mesmo asset de material pode ter o seu valor, e todas continuam **no mesmo lote** (um buffer por tipo, indexado pelo `MeshTag` que o Prism atribui):
+The derive generates the `RockInstance { wetness }` component. Each entity with the same material asset can have its own value, and they all stay **in the same batch** (one buffer per type, indexed by the `MeshTag` Prism assigns):
 
 ```rust
 let rock = Rock { /* .. */ wetness: 0.0 };
-let dry = rock.default_instance();            // os valores #[instance] do material
+let dry = rock.default_instance();            // the material's #[instance] values
 let handle = rocks.add(rock);
 commands.spawn((Mesh3d(mesh), MeshMaterial3d(handle), dry, Transform::default()));
-// depois: q.single_mut().wetness = 1.0;   // só esta entidade muda
+// later: q.single_mut().wetness = 1.0;   // only this entity changes
 ```
 
 ```wesl
 let wet = rock::instance_at(in.tag).wetness;
 ```
 
-Mudar um valor reenvia o buffer inteiro do tipo. Isso serve para centenas ou milhares de entidades que mudam de vez em quando (a frente de chuva do `rock` muda a umidade de 11 rochas todo frame). Para milhões de valores que mudam todo frame, use um `#[storage]` escrito por um kernel (§9).
+Changing a value re-uploads the type's whole buffer. That's fine for hundreds or thousands of entities that change occasionally (the rain front in `rock` changes the wetness of 11 rocks every frame). For millions of values that change every frame, use a `#[storage]` written by a kernel (§9).
 
-## 8. Parâmetros globais: `MaterialGlobals`
+## 8. Global parameters: `MaterialGlobals`
 
 ```rust
 #[derive(MaterialGlobals, Resource, Default, Clone)]
 struct Weather { wind_dir: Vec2, wind_strength: f32, time: f32 }
 
-#[material(shader = "materials/grass.wesl", globals(Weather))]  // num material
-#[kernel(shader = "shaders/grass/cull.wesl", globals(Weather))] // e/ou num kernel
+#[material(shader = "materials/grass.wesl", globals(Weather))]  // on a material
+#[kernel(shader = "shaders/grass/cull.wesl", globals(Weather))] // and/or on a kernel
 ```
 
 ```wesl
@@ -189,103 +189,103 @@ import bevy_prism::globals::weather::weather;
 let bend = weather.wind_strength * ...;
 ```
 
-O recurso `Weather` é a fonte: mude-o num sistema comum (`ResMut<Weather>`) e materiais e kernels veem o valor novo no mesmo frame. `add_surface_material`/`add_kernel` registram o global sozinhos. Na grama, o kernel de culling e o `vertex()` do material leem o mesmo `Weather`. A verificação do exemplo confere que o valor ecoado pelo kernel é o que a CPU acabou de pôr.
+The `Weather` resource is the source: change it in an ordinary system (`ResMut<Weather>`) and materials and kernels see the new value in the same frame. `add_surface_material`/`add_kernel` register the global by themselves. In the grass, the culling kernel and the material's `vertex()` read the same `Weather`. The example's check confirms that the value echoed by the kernel is the one the CPU just set.
 
-## 9. Do compute ao material
+## 9. From compute to material
 
-**Um buffer lido pelo material.** `#[storage(read)] blades: GpuBuffer<Blade>` liga um buffer escrito por kernels (`var<storage, read>`). O material vira um consumidor no grafo da GPU, então o kernel que escreve o buffer roda antes, no mesmo frame. Se o escritor estiver num estágio que não pode vir antes (por exemplo, `AfterMainPass`), o Prism avisa no log e registra em `MaterialGraphReport`: o material veria o frame anterior.
+**A buffer read by the material.** `#[storage(read)] blades: GpuBuffer<Blade>` binds a buffer written by kernels (`var<storage, read>`). The material becomes a consumer in the GPU graph, so the kernel that writes the buffer runs first, in the same frame. If the writer is in a stage that can't come before (for example, `AfterMainPass`), Prism warns in the log and records it in `MaterialGraphReport`: the material would see the previous frame.
 
-**Uma storage texture lida pelo material.** `#[storage_texture(read, format = "rgba16float")] field: GpuTexture` liga uma textura escrita por kernels como `texture_storage_2d<rgba16float, read>` (`dim = "3d"` para 3D). Sem sampler: leia com `textureLoad(material::field, texel)`. Como o `#[storage(read)]`, o material vira consumidor no grafo e o kernel que escreve roda antes, no mesmo frame. O formato precisa de suporte a storage só leitura no device (`GpuCapabilities::storage_formats`). Para amostrar com filtro, use `#[texture]` sobre a mesma `GpuTexture`.
+**A storage texture read by the material.** `#[storage_texture(read, format = "rgba16float")] field: GpuTexture` binds a texture written by kernels as `texture_storage_2d<rgba16float, read>` (`dim = "3d"` for 3D). No sampler: read it with `textureLoad(material::field, texel)`. As with `#[storage(read)]`, the material becomes a consumer in the graph and the writing kernel runs first, in the same frame. The format needs read-only storage support on the device (`GpuCapabilities::storage_formats`). To sample with filtering, use `#[texture]` on the same `GpuTexture`.
 
-**Limites por estágio (storage buffers, storage textures, uniform buffers).** `#[storage]`, `#[instance]` e cada global ocupam um storage buffer no vertex e no fragment, junto com os do Bevy (no main pass, 4 no fragment: luzes clusterizadas e `mesh[]`; com OIT na câmera, 7). No WebGPU o limite é 8 por estágio, então sobram ≈ 4 para o material (≈ 1 com OIT). `#[storage_texture]` conta contra o limite de storage textures (4 no WebGPU) e os uniforms (os `#[param]` são um só, `params`) contra o de uniform buffers (12; o Bevy usa 4 no fragment do main pass). Acima do limite do device, o pipeline falha com a lista dos bindings no log (`error[prism::binding]`); para validar no desktop o que vai rodar na web, chame `prism_gpu::capabilities::set_stage_limit_override(StageResource::StorageBuffers, Some(8))` (ou `StorageTextures`/`UniformBuffers`). Kernels têm a mesma verificação.
+**Per-stage limits (storage buffers, storage textures, uniform buffers).** `#[storage]`, `#[instance]` and each global take up a storage buffer in the vertex and fragment stages, alongside Bevy's own (in the main pass, 4 in the fragment: clustered lights and `mesh[]`; with OIT on the camera, 7). On WebGPU the limit is 8 per stage, so ≈ 4 are left for the material (≈ 1 with OIT). `#[storage_texture]` counts against the storage texture limit (4 on WebGPU) and uniforms (the `#[param]`s are a single one, `params`) against the uniform buffer limit (12; Bevy uses 4 in the main pass fragment). Above the device limit, the pipeline fails with the list of bindings in the log (`error[prism::binding]`); to validate on desktop what will run on the web, call `prism_gpu::capabilities::set_stage_limit_override(StageResource::StorageBuffers, Some(8))` (or `StorageTextures`/`UniformBuffers`). Kernels get the same check.
 
-**Muitas instâncias: `GpuInstances` + `InstancedMaterial`.** Para desenhar N cópias de uma mesh com dados vindos da GPU:
+**Many instances: `GpuInstances` + `InstancedMaterial`.** To draw N copies of a mesh with data coming from the GPU:
 
 ```rust
 let visible = gpu.buffer_uninit::<Blade>(1_000_000);
-let args = gpu.buffer(vec![0u32; 5]);                 // um kernel escreve args[1] = instance_count
+let args = gpu.buffer(vec![0u32; 5]);                 // a kernel writes args[1] = instance_count
 let material = grass.add(Grass { /* .. */ blades: visible.clone() });
 commands.spawn((
     Mesh3d(meshes.add(blade_mesh())),
     GpuInstances::indirect(&visible, &args),
-    InstancedMaterial::new(material),                 // não MeshMaterial3d
+    InstancedMaterial::new(material),                 // not MeshMaterial3d
 ));
 ```
 
 ```wesl
 fn vertex(in: VertexInput, v: ptr<function, Varyings>) -> VertexOut {
-    let b = grass::blades[in.instance_index];         // a instância deste desenho
+    let b = grass::blades[in.instance_index];         // this draw's instance
     var out = default_vertex(in);
     out.world_position = b.position + rotate_y(in.local_position * vec3(b.width, b.height, 1.0), b.facing);
     return out;
 }
 ```
 
-O `world_from_local` é o da entidade, igual para todas as instâncias; é o `vertex()` que posiciona cada uma. O mesmo `surface()`/`vertex()` serve a uma mesh comum (`instance_index = 0`) e ao caminho instanciado (def `PRISM_GPU_INSTANCES`).
+`world_from_local` is the entity's, the same for every instance; it's `vertex()` that places each one. The same `surface()`/`vertex()` serves both a regular mesh (`instance_index = 0`) and the instanced path (def `PRISM_GPU_INSTANCES`).
 
-**Passes** (v0.3.2, prism-aov.22): as instâncias entram no main pass, no prepass (depth, normal, motion: SSAO e TAA as veem), no G-buffer (material deferred numa câmera deferred) e **projetam sombra** (cascatas direcionais e faces de luzes pontuais/spot), como uma mesh comum; `NotShadowCaster` na entidade desliga a sombra, e `#[material(prepass = false, shadows = false)]` tira o material desses passes. Os testes comparam N instâncias com N entidades comuns: 0/255 com sombras, com prepass + SSAO e no deferred. Elas não passam pelo frustum culling do Bevy: o culling é trabalho de um kernel.
+**Passes** (v0.3.2, prism-aov.22): instances take part in the main pass, the prepass (depth, normal, motion: SSAO and TAA see them), the G-buffer (deferred material on a deferred camera) and **cast shadows** (directional cascades and point/spot light faces), just like a regular mesh; `NotShadowCaster` on the entity disables the shadow, and `#[material(prepass = false, shadows = false)]` removes the material from those passes. The tests compare N instances against N regular entities: 0/255 with shadows, with prepass + SSAO and in deferred. They don't go through Bevy's frustum culling: culling is a kernel's job.
 
-**Uma lista por view** (v0.3.2): com várias câmeras, ou para fazer o culling também nas sombras, use `GpuInstances::per_view(&visible, &counts, CAP)`. O Prism numera as views do frame (`PrismViewSlots`: câmeras, depois as cascatas de cada câmera, depois as faces de luzes pontuais/spot); a view de slot `s` desenha `counts[s]` instâncias a partir de `visible[s * CAP]`. O kernel de culling recebe o slot por `#[view(info)] info: ViewBinding` (`info.slot`, `info.kind`, `info.camera_slot`, `info.camera_position`) e escreve a lista daquele slot. Por padrão um job `#[view]` só roda nas câmeras; `RunInShadowViews` no job o faz rodar também em cada view de sombra, antes dos shadow passes. Sem culling por sombra, `.with_shadow_slots(ShadowSlots::Camera)` desenha nas cascatas a lista da câmera dona (só projeta sombra o que a câmera vê).
+**One list per view** (v0.3.2): with several cameras, or to also cull in the shadows, use `GpuInstances::per_view(&visible, &counts, CAP)`. Prism numbers the frame's views (`PrismViewSlots`: cameras, then each camera's cascades, then the point/spot light faces); the view in slot `s` draws `counts[s]` instances starting at `visible[s * CAP]`. The culling kernel receives the slot through `#[view(info)] info: ViewBinding` (`info.slot`, `info.kind`, `info.camera_slot`, `info.camera_position`) and writes that slot's list. By default a `#[view]` job only runs on cameras; `RunInShadowViews` on the job makes it also run in each shadow view, before the shadow passes. Without per-shadow culling, `.with_shadow_slots(ShadowSlots::Camera)` draws the owning camera's list in the cascades (only what the camera sees casts a shadow).
 
-**A grama, inteira** ([`grass.rs`](../../crates/bevy_prism/examples/grass.rs)):
+**The grass, end to end** ([`grass.rs`](../../crates/bevy_prism/examples/grass.rs)):
 
-1. `SeedGrass` (`RunOnce`) gera 1M lâminas sobre o terreno.
-2. `CullReset` (`FrameStart`) zera as contagens por view.
-3. `CullGrass` roda **por view** (`#[view] view` + `#[view(info)] info`, `GpuStage::BeforePrepass`, `RunInShadowViews`): em cada câmera e em cada cascata da sombra. Testa cada lâmina contra os planos do frustum (`view.clip_from_world`; numa cascata, só os laterais) e rareia as distantes pela distância à câmera (`info.camera_position`; nas sombras, mais), alargando as que ficam. Calcula a rajada de vento com `weather` e compacta as visíveis na lista do slot com `atomicAdd(&counts[info.slot], 1u)`.
-4. `GpuInstances::per_view` + `InstancedMaterial<Grass>` desenham a lista de cada view. O `vertex()` curva cada lâmina, e o `surface()` dá a cor, a oclusão na raiz e a transmissão difusa (`features(subsurface)`). A grama projeta sombra nela mesma e no terreno, e recebe a das árvores.
+1. `SeedGrass` (`RunOnce`) generates 1M blades over the terrain.
+2. `CullReset` (`FrameStart`) zeroes the per-view counts.
+3. `CullGrass` runs **per view** (`#[view] view` + `#[view(info)] info`, `GpuStage::BeforePrepass`, `RunInShadowViews`): on each camera and on each shadow cascade. It tests each blade against the frustum planes (`view.clip_from_world`; in a cascade, only the side planes) and thins out distant ones by distance to the camera (`info.camera_position`; more so in the shadows), widening the ones that remain. It computes the wind gust with `weather` and compacts the visible ones into the slot's list with `atomicAdd(&counts[info.slot], 1u)`.
+4. `GpuInstances::per_view` + `InstancedMaterial<Grass>` draw each view's list. `vertex()` bends each blade, and `surface()` provides the color, the occlusion at the root and the diffuse transmission (`features(subsurface)`). The grass casts shadows on itself and on the terrain, and receives the trees' shadows.
 
-Como o material entra nas sombras, o consumidor dele fica no `BeforePrepass`, no mesmo estágio do culling (o grafo põe o culling antes). Com `PRISM_GRASS_CAMERAS=2` o exemplo divide a tela em duas câmeras, cada uma com a própria lista.
+Because the material takes part in the shadows, its consumer sits in `BeforePrepass`, the same stage as the culling (the graph puts the culling first). With `PRISM_GRASS_CAMERAS=2` the example splits the screen into two cameras, each with its own list.
 
-## 10. O que a cena já desenhou: `bevy_prism::scene`
+## 10. What the scene already drew: `bevy_prism::scene`
 
-O módulo `bevy_prism::scene` lê o que a câmera já desenhou: a profundidade, a normal e o movimento do prepass, a cor da cena e a posição no mundo atrás do fragmento. A mesma API vale num material (main pass) e num `PostProcessMaterial` ([pós-processamento](post-processing.md)); só a fonte muda. A água do exemplo `water` usa a profundidade para o depth fade:
+The `bevy_prism::scene` module reads what the camera has already drawn: the prepass depth, normal and motion, the scene color and the world position behind the fragment. The same API works in a material (main pass) and in a `PostProcessMaterial` ([post-processing](post-processing.md)); only the source changes. The water in the `water` example uses depth for the depth fade:
 
 ```wesl
 import bevy_prism::scene;
 
-let depth = scene::depth_linear(in.frag_coord) - scene::fragment_depth_linear(in.frag_coord); // metros de água
+let depth = scene::depth_linear(in.frag_coord) - scene::fragment_depth_linear(in.frag_coord); // meters of water
 let fade = saturate(depth / water::params.fade_distance);
 ```
 
-| Função | Num material | Sem a fonte |
+| Function | In a material | Without the source |
 |---|---|---|
-| `has_depth()`, `depth_raw(frag)`, `depth_linear(frag)` | depth do prepass (`DepthPrepass`); `depth_raw` em NDC (Z invertido), `depth_linear` em metros ao longo da view | `false`, 0, `SCENE_DEPTH_NONE` (1e9) |
-| `fragment_depth_linear(frag)` | a mesma distância para o próprio fragmento | — |
-| `has_normal()`, `normal(frag)` | normal do prepass no mundo (`NormalPrepass`) | `false`, `(0, 0, 0)` |
-| `has_motion()`, `motion(frag)` | movimento na tela, uv deste frame − uv do anterior (`MotionVectorPrepass`) | `false`, `(0, 0)` |
-| `has_color()`, `color(uv)` | cor dos opacos (`ScreenSpaceTransmission` na câmera e `#[material(reads_scene_color)]`) | `false`, `(0, 0, 0)` |
-| `world_position(frag)` | posição da superfície opaca atrás do fragmento | o ponto do raio do pixel a `SCENE_DEPTH_NONE` m |
-| `screen_uv(frag)` | `[0, 1]` na viewport | — |
-| `camera_position()`, `camera_right()`, `camera_up()`, `camera_forward()` | eixos da câmera no mundo (também no `vertex()`, para billboards) | — |
+| `has_depth()`, `depth_raw(frag)`, `depth_linear(frag)` | prepass depth (`DepthPrepass`); `depth_raw` in NDC (reversed Z), `depth_linear` in meters along the view | `false`, 0, `SCENE_DEPTH_NONE` (1e9) |
+| `fragment_depth_linear(frag)` | the same distance for the fragment itself | — |
+| `has_normal()`, `normal(frag)` | prepass world-space normal (`NormalPrepass`) | `false`, `(0, 0, 0)` |
+| `has_motion()`, `motion(frag)` | screen-space motion, this frame's uv − the previous one's (`MotionVectorPrepass`) | `false`, `(0, 0)` |
+| `has_color()`, `color(uv)` | color of the opaques (`ScreenSpaceTransmission` on the camera and `#[material(reads_scene_color)]`) | `false`, `(0, 0, 0)` |
+| `world_position(frag)` | position of the opaque surface behind the fragment | the point on the pixel's ray at `SCENE_DEPTH_NONE` m |
+| `screen_uv(frag)` | `[0, 1]` in the viewport | — |
+| `camera_position()`, `camera_right()`, `camera_up()`, `camera_forward()` | camera axes in world space (also in `vertex()`, for billboards) | — |
 
-`frag` é o `in.frag_coord` do `SurfaceInput`. Os nomes da Fase 3 (`has_scene_depth`, `scene_depth_linear`) continuam valendo.
+`frag` is the `in.frag_coord` from `SurfaceInput`. The Phase 3 names (`has_scene_depth`, `scene_depth_linear`) still work.
 
-Requisitos:
+Requirements:
 
-- Na câmera: o prepass que a função lê (`DepthPrepass`, `NormalPrepass`, `MotionVectorPrepass`) e `Msaa::Off` (uma textura multisampled não serve).
-- No material: `prepass = false`. A depth lida tem de ser a do fundo, não a do próprio material. O `add_surface_material` avisa quando `reads_scene_color` e `prepass = true` estão juntos.
-- Para `color(uv)`: `#[material(reads_scene_color)]` põe o material na fase transmissiva (desenhado depois da cópia dos opacos), e a câmera precisa de `ScreenSpaceTransmission`. Sem o atributo, o material desenha antes da cópia e lê lixo; o `has_color()` vem da câmera, não do material. O `.mat.ron` ainda não tem a opção (prism-0cz.36).
+- On the camera: the prepass the function reads (`DepthPrepass`, `NormalPrepass`, `MotionVectorPrepass`) and `Msaa::Off` (a multisampled texture won't do).
+- On the material: `prepass = false`. The depth being read must be the background's, not the material's own. `add_surface_material` warns when `reads_scene_color` and `prepass = true` are combined.
+- For `color(uv)`: `#[material(reads_scene_color)]` puts the material in the transmissive phase (drawn after the opaque copy), and the camera needs `ScreenSpaceTransmission`. Without the attribute, the material draws before the copy and reads garbage; `has_color()` comes from the camera, not from the material. `.mat.ron` doesn't have the option yet (prism-0cz.36).
 
-Para kernels, as contas puras estão em `bevy_prism::scene::math` (biblioteca do `prism_shader`, sem nada do Bevy): `ndc_from_uv`, `uv_from_ndc`, `perspective_near(clip_from_view)`, `linear_depth(ndc_z, near)`, `world_position(world_from_clip, uv, ndc_z)` e `project(clip_from_world, p)`. É com elas que a colisão do `prism_vfx` usa o `view` e a `depth` de um kernel `#[view]` ([partículas](vfx.md)).
+For kernels, the pure math lives in `bevy_prism::scene::math` (a `prism_shader` library, with nothing from Bevy): `ndc_from_uv`, `uv_from_ndc`, `perspective_near(clip_from_view)`, `linear_depth(ndc_z, near)`, `world_position(world_from_clip, uv, ndc_z)` and `project(clip_from_world, p)`. That's what the `prism_vfx` collision uses with the `view` and `depth` of a `#[view]` kernel ([particles](vfx.md)).
 
-Os números contra a CPU (depth 2,5e-5 m, posição 2,6e-5 m, normal dentro de um passo do `Rgb10a2`) estão em [`docs/phase-5-design.md`](../phase-5-design.md), "Desvios (Leva 1)".
+The numbers checked against the CPU (depth 2.5e-5 m, position 2.6e-5 m, normal within one `Rgb10a2` step) are in [`docs/phase-5-design.md`](../phase-5-design.md), "Deviations (Wave 1)".
 
-## 11. A biblioteca WESL
+## 11. The WESL library
 
-| Módulo | Conteúdo |
+| Module | Contents |
 |---|---|
 | `bevy_prism::math` | `PI`, `TAU`, `remap`, `saturate3`, `rotate_x/y/z`, `rotate2`, quaternions, `look_at` |
-| `bevy_prism::random` | `pcg*`, `xxhash32*`, `hash21/22/33`, `rand_f32`, amostragem de esfera/disco/hemisfério |
+| `bevy_prism::random` | `pcg*`, `xxhash32*`, `hash21/22/33`, `rand_f32`, sphere/disk/hemisphere sampling |
 | `bevy_prism::color` | sRGB ↔ linear, Oklab/Oklch, HSV, `luminance`, `blackbody` |
-| `bevy_prism::noise` | value/perlin/simplex 2D e 3D, worley, `fbm*`, `ridged*`, `curl*`, `domain_warp2` |
-| `bevy_prism::sdf` | primitivas 2D/3D e operações (`op_smooth_union`, ...) |
+| `bevy_prism::noise` | 2D and 3D value/perlin/simplex, worley, `fbm*`, `ridged*`, `curl*`, `domain_warp2` |
+| `bevy_prism::sdf` | 2D/3D primitives and operations (`op_smooth_union`, ...) |
 | `bevy_prism::uv` | `triplanar_sample`/`triplanar_normal`, parallax, flipbook, `polar`, `rotate_uv` |
 
-Todas servem em kernels e em materiais. As funções com textura (`uv`) só funcionam em materiais, porque os kernels não têm sampler.
+They all work in kernels and in materials. The texture functions (`uv`) only work in materials, because kernels have no sampler.
 
-## 12. Materiais em arquivo: `.mat.ron`
+## 12. File-based materials: `.mat.ron`
 
-Com o `prism_asset` (Fase 4), um surface material também pode vir de um arquivo. O tipo Rust continua dizendo o layout; o arquivo só dá os valores.
+With `prism_asset` (Phase 4), a surface material can also come from a file. The Rust type still defines the layout; the file only provides the values.
 
 ```rust
 use prism_asset::prelude::*;
@@ -300,83 +300,83 @@ struct Rock {
     #[blend] blend: Blend,
 }
 
-app.add_surface_material_asset::<Rock>();   // também faz o add_surface_material
+app.add_surface_material_asset::<Rock>();   // also does add_surface_material
 let rock: Handle<Rock> = asset_server.load("materials/rock.mat.ron");
 ```
 
 ```ron
 // assets/materials/rock.mat.ron
 (
-    type: "rock",                            // o nome do material ou o caminho Rust (game::Rock)
+    type: "rock",                            // the material name or the Rust path (game::Rock)
     params: (
-        tint: Srgba(0.62, 0.58, 0.52, 1.0),  // Rgba(..) linear, Srgba(..), Srgb(..), Hex("#9e9485")
+        tint: Srgba(0.62, 0.58, 0.52, 1.0),  // linear Rgba(..), Srgba(..), Srgb(..), Hex("#9e9485")
         moss_amount: 0.6,
     ),
-    textures: ( moss: "textures/moss.png" ), // None num Option
+    textures: ( moss: "textures/moss.png" ), // None for an Option
     variants: ( triplanar: true ),
-    blend: Masked(0.5),                      // só com um campo #[blend]
+    blend: Masked(0.5),                      // only with a #[blend] field
 )
 
-// assets/materials/rock_mossy.mat.ron: herda tudo e troca o musgo
+// assets/materials/rock_mossy.mat.ron: inherits everything and changes the moss
 ( parent: "materials/rock.mat.ron", params: ( moss_amount: 0.9 ) )
 ```
 
-- `type:` aceita o nome curto do material (`"rock"`, o `#[material(name)]` ou o nome derivado do tipo) e o caminho Rust (`"game::Rock"`). **Prefira o nome curto**: ele é portável; o caminho Rust (`TypePath`) muda se o tipo trocar de crate ou de módulo. O "salvar como" escreve o caminho Rust; troque à mão se quiser.
-- As seções são structs anônimos `( nome: valor )`, não mapas `{ .. }`.
-- Campos ausentes vêm do pai e, por último, do `Default` do tipo. Um campo desconhecido é erro com arquivo:linha:coluna e "você quis dizer". Um ciclo de `parent` (`a → b → a`) falha o carregamento com a cadeia na mensagem.
-- Variantes iguais às do pai = o mesmo pipeline (o `rock_mossy` não compila nada novo).
-- Campos de GPU (`#[storage]`, `#[storage_texture]`, `#[instance]`, params que são structs `GpuType`) não vêm do arquivo: ficam com o `Default`.
+- `type:` accepts the material's short name (`"rock"`, the `#[material(name)]` or the name derived from the type) and the Rust path (`"game::Rock"`). **Prefer the short name**: it's portable; the Rust path (`TypePath`) changes if the type moves to another crate or module. "Save as" writes the Rust path; change it by hand if you want.
+- Sections are anonymous structs `( name: value )`, not maps `{ .. }`.
+- Missing fields come from the parent and, last, from the type's `Default`. An unknown field is an error with file:line:column and a "did you mean" hint. A `parent` cycle (`a → b → a`) fails the load with the chain in the message.
+- Variants identical to the parent's = the same pipeline (`rock_mossy` compiles nothing new).
+- GPU fields (`#[storage]`, `#[storage_texture]`, `#[instance]`, params that are `GpuType` structs) don't come from the file: they keep their `Default`.
 
-**Sem tipo Rust:** com `shader:` no lugar de `type:`, o arquivo vira um `DynamicSurfaceMaterial` (plugin `DynamicSurfaceMaterialPlugin`, componente `DynamicMaterial3d`). Os tipos dos params saem do literal (`2.0` é `f32`, `(1.0, 2.0)` é `vec2`, `Rgba(..)` é cor; inteiros são `U32(8)`/`I32(-1)`), e o módulo `prism_generated::<nome>` (nome = `name:` ou o nome do arquivo do shader) é gerado igual ao do derive. Em runtime, `material.set("moss_amount", 0.9)` muda o valor sem pipeline novo. O módulo gerado é um por nome: dois dinâmicos vivos com o mesmo nome e definições diferentes dão um aviso com os dois arquivos (`DynamicDefs::conflicts`), e o segundo desenha com o layout do primeiro; dê um `name:` diferente a um deles.
+**Without a Rust type:** with `shader:` instead of `type:`, the file becomes a `DynamicSurfaceMaterial` (plugin `DynamicSurfaceMaterialPlugin`, component `DynamicMaterial3d`). The param types come from the literal (`2.0` is `f32`, `(1.0, 2.0)` is `vec2`, `Rgba(..)` is a color; integers are `U32(8)`/`I32(-1)`), and the `prism_generated::<name>` module (name = `name:` or the shader's file name) is generated just like the derive's. At runtime, `material.set("moss_amount", 0.9)` changes the value without a new pipeline. There is one generated module per name: two live dynamic materials with the same name and different definitions produce a warning listing both files (`DynamicDefs::conflicts`), and the second one draws with the first one's layout; give one of them a different `name:`.
 
-**Salvar:** `prism_asset::save_material(world, id)` grava no arquivo só o que difere do pai, editando o texto no lugar: comentários, ordem e formatação ficam, e uma edição muda uma linha. Para um material criado em código, `save_material_as(world, id, "materials/novo.mat.ron")` gera um arquivo novo.
+**Saving:** `prism_asset::save_material(world, id)` writes only what differs from the parent to the file, editing the text in place: comments, order and formatting are preserved, and one edit changes one line. For a material created in code, `save_material_as(world, id, "materials/new.mat.ron")` generates a new file.
 
 ### Hot reload
 
-Com a feature `hot_reload` do `bevy_prism` (o watcher de arquivos do Bevy; a primeira compilação baixa o `notify`), editar um arquivo com o jogo rodando atualiza no frame seguinte:
+With `bevy_prism`'s `hot_reload` feature (Bevy's file watcher; the first build downloads `notify`), editing a file while the game runs updates it on the next frame:
 
-| Mudança | O que acontece | Pipeline novo? |
+| Change | What happens | New pipeline? |
 |---|---|---|
-| valor em `params`, caminho em `textures` | o material é re-preparado | não |
-| conteúdo de uma imagem | a textura é atualizada; se o tamanho mudar, o Prism toca os materiais que a usam | não |
-| `variants` | especializa de novo | só na primeira vez que a variante aparece |
-| corpo de um `.wesl` (ou de um módulo importado) | recompila só os pipelines que dependem dele | não (mesmo id) |
-| `.wesl` inválido | o **portão de shaders** mantém a última versão boa e mostra o erro com arquivo:linha; o material continua visível | não |
-| `vertex()`/`Varyings` acrescentados ou removidos | os templates são regerados; o portão valida o `.wesl` contra os templates novos | não (mesmo id) |
-| `parent` | os filhos recarregam | não |
-| param novo num material dinâmico, binding novo num `ComputeJob` | layout novo | sim |
+| value in `params`, path in `textures` | the material is re-prepared | no |
+| contents of an image | the texture is updated; if the size changes, Prism touches the materials that use it | no |
+| `variants` | specializes again | only the first time the variant appears |
+| body of a `.wesl` (or of an imported module) | recompiles only the pipelines that depend on it | no (same id) |
+| invalid `.wesl` | the **shader gate** keeps the last good version and shows the error with file:line; the material stays visible | no |
+| `vertex()`/`Varyings` added or removed | the templates are regenerated; the gate validates the `.wesl` against the new templates | no (same id) |
+| `parent` | the children reload | no |
+| new param on a dynamic material, new binding on a `ComputeJob` | new layout | yes |
 
 ```sh
 BEVY_ASSET_ROOT=$PWD/crates/bevy_prism cargo run -p bevy_prism --example rock --features hot_reload
 ```
 
-O `BEVY_ASSET_ROOT` precisa ser absoluto com o watcher. Um `.wesl` rejeitado fica guardado e é tentado de novo quando outro arquivo do mesmo material muda (por exemplo, você usou `params.boost` antes de declarar `boost` no `.mat.ron`). O reload que o próprio `save_material` provoca é ignorado: edições feitas no meio não se perdem.
+`BEVY_ASSET_ROOT` must be absolute with the watcher. A rejected `.wesl` is kept and retried when another file of the same material changes (for example, you used `params.boost` before declaring `boost` in the `.mat.ron`). The reload triggered by `save_material` itself is ignored: edits made in the meantime are not lost.
 
-No macOS a troca é síncrona: custa um engasgo no frame, nunca um frame sem desenho. Em Linux e Windows o pipeline novo compila em segundo plano e o material pode sumir por alguns frames (validado antes da v1, prism-blr.6).
+On macOS the swap is synchronous: it costs a hitch in the frame, never a frame without drawing. On Linux and Windows the new pipeline compiles in the background and the material may disappear for a few frames (validated before v1, prism-blr.6).
 
-### Pre-warm de pipelines
+### Pipeline pre-warm
 
-O primeiro frame em que um material (ou uma variante) aparece compila os pipelines dele: no Mac, um engasgo. Para tirar o engasgo, grave as especializações uma vez e reproduza-as na próxima execução:
+The first frame in which a material (or a variant) appears compiles its pipelines: on the Mac, a hitch. To remove the hitch, record the specializations once and replay them on the next run:
 
 ```rust
 use prism_asset::prelude::*;
 
-app.insert_resource(PipelineRecord::file("prism_pipelines.ron"));   // grava e relê
-commands.prewarm(&[rock.untyped()]);                                // sob demanda (tela de carregamento)
+app.insert_resource(PipelineRecord::file("prism_pipelines.ron"));   // records and rereads
+commands.prewarm(&[rock.untyped()]);                                // on demand (loading screen)
 ```
 
-Com o arquivo, cada material (tipado ou dinâmico) é pré-aquecido quando aparece como asset, antes de ter entidades: o spawn não compila nada. O arquivo é gravado no `AppExit` (ou com `save_pipeline_record(world)`) e carimbado com as versões do Bevy e do Prism e o adapter; um arquivo de outra combinação é ignorado com um aviso. Versione-o com o jogo. No teste `prewarm_no_hitch` (3 materiais × 2 variantes, 18 pipelines), o frame do spawn caiu de ~240 ms para ~5 ms.
+With the file, each material (typed or dynamic) is pre-warmed when it appears as an asset, before it has entities: spawning compiles nothing. The file is written on `AppExit` (or with `save_pipeline_record(world)`) and stamped with the Bevy and Prism versions and the adapter; a file from a different combination is ignored with a warning. Version it with the game. In the `prewarm_no_hitch` test (3 materials × 2 variants, 18 pipelines), the spawn frame dropped from ~240 ms to ~5 ms.
 
-### Materiais de glTF
+### glTF materials
 
-Os materiais de um `.glb`/`.gltf` chegam como `StandardMaterial`. Com regras, o Prism troca pelos seus:
+Materials from a `.glb`/`.gltf` arrive as `StandardMaterial`. With rules, Prism swaps them for yours:
 
 ```rust
 app.add_gltf_material_remap(GltfRemap::new()
     .by_name("rock*", MaterialRef::of::<Rock>("materials/rock.mat.ron")
-        .texture_from_gltf("albedo", GltfTex::BaseColor))     // a textura vem do glTF
+        .texture_from_gltf("albedo", GltfTex::BaseColor))     // the texture comes from the glTF
     .by_extras("prism_material", MaterialRef::path)            // extras: { "prism_material": "materials/x.mat.ron" }
-    .file("gltf_material_map.ron"));                           // regras em arquivo (recarregam)
+    .file("gltf_material_map.ron"));                           // rules in a file (they reload)
 ```
 
 ```ron
@@ -387,44 +387,44 @@ app.add_gltf_material_remap(GltfRemap::new()
 ] )
 ```
 
-A primeira regra que casa vence. Sem regra, ou enquanto o material Prism carrega, fica o `StandardMaterial` do glTF. Com texturas do glTF, o Prism cria um material por material do glTF, partilhado por todas as entidades da cena. A entidade trocada ganha `GltfRemapped`, com o `StandardMaterial` original. O exemplo `material_lab` usa as regras em `assets/models/gltf_material_map.ron` com o `assets/models/rocks.glb`.
+The first matching rule wins. With no rule, or while the Prism material is loading, the glTF's `StandardMaterial` stays. With glTF textures, Prism creates one material per glTF material, shared by all entities in the scene. The swapped entity gets `GltfRemapped`, holding the original `StandardMaterial`. The `material_lab` example uses the rules in `assets/models/gltf_material_map.ron` with `assets/models/rocks.glb`.
 
-## 13. Rodando os exemplos
+## 13. Running the examples
 
 ```sh
 cargo run --release -p bevy_prism --example surface_basic
 cargo run --release -p bevy_prism --example rock
 cargo run --release -p bevy_prism --example water
 cargo run --release -p bevy_prism --example grass
-cargo run --release -p bevy_prism --example material_lab --features inspector   # .mat.ron, glTF e NaN no inspector
-# teste de fumaça com verificação e screenshot
+cargo run --release -p bevy_prism --example material_lab --features inspector   # .mat.ron, glTF and NaN in the inspector
+# smoke test with verification and screenshot
 PRISM_SCREENSHOT=grass.png PRISM_EXIT_AFTER=300 cargo run --release -p bevy_prism --example grass
 ```
 
-Com `PRISM_EXIT_AFTER`, cada exemplo verifica algo de verdade e imprime `PASS`/`FAIL`. O `rock` captura a janela com o musgo ligado e desligado e com a rocha molhada. O `water` mede as ondas, o depth fade e a boia vista através da água. O `grass` faz uma auditoria na GPU das lâminas visíveis, confere o eco do vento e compara capturas com e sem vento.
+With `PRISM_EXIT_AFTER`, each example actually checks something and prints `PASS`/`FAIL`. `rock` captures the window with the moss on and off and with the rock wet. `water` measures the waves, the depth fade and the buoy seen through the water. `grass` runs a GPU audit of the visible blades, checks the wind echo and compares screenshots with and without wind.
 
 ## 14. Troubleshooting
 
-| Sintoma | Causa provável |
+| Symptom | Likely cause |
 |---|---|
-| `module not found: package::materials::x` | O `.wesl` do usuário não foi achado. Procure `Path not found` no log; fora do `cargo run`, defina `BEVY_ASSET_ROOT`. |
-| `use of a reserved word` | O WGSL reserva muitas palavras (`patch`, `filter`, `target`, ...). Nomes de campo dos derives já são verificados em tempo de compilação; o erro restante vem de identificadores escritos no próprio `.wesl`. |
-| `error[prism::binding]: binding incompatível ...` ou `` `prism_generated::x` não declara `y` `` | O módulo do usuário declara à mão um binding diferente do gerado, importa `bevy_prism::globals::x` sem `globals(X)` ou usa um item que o material não tem. A mensagem aponta arquivo:linha; prefira `import prism_generated::<nome>;` a declarar bindings. |
-| `... storage buffers no estágio fragment, acima do limite` (ou storage textures, uniform buffers) | Ver "Limites por estágio" (§9). |
-| `` `x::params` é um `XParams`, que não tem o campo `y` `` | O módulo usa um campo que o struct gerado não tem (os `#[param]` em snake_case); a mensagem aponta arquivo:linha e sugere o nome. |
-| Material transmissivo preto ou escuro | Falta `ScreenSpaceTransmission` na câmera, ou `features(transmission)` no material. |
-| Depth fade sempre "fundo" | Falta `DepthPrepass`, há MSAA, ou o material não tem `prepass = false`. |
-| `scene::color(uv)` lê lixo ou preto | Falta `#[material(reads_scene_color)]` no material ou `ScreenSpaceTransmission` na câmera (§10). |
-| As instâncias do `GpuInstances` não projetam sombra | `NotShadowCaster` na entidade, `shadows = false` no material, ou (com `per_view`) o job de culling sem `RunInShadowViews` e sem `ShadowSlots::Camera`. |
-| Com `per_view`, uma câmera não desenha nada | O buffer de instâncias não cabe tantos slots (`slots × CAP`; aviso no log), ou a câmera tem `NoPrismViewJobs` (sem slot). |
-| `.mat.ron`: `type: "x"`, mas o asset foi pedido como ... | O `type:` do arquivo não é o tipo do `Handle` pedido. Aceitos: o caminho Rust do tipo e o `#[material(name)]`. |
-| `.mat.ron`: inteiro nu é ambíguo num material dinâmico | Num `DynamicSurfaceMaterial` escreva `8.0` (f32), `U32(8)` ou `I32(8)`. |
-| Aviso "material lê ... antes de ... escrever" | O kernel que escreve o `#[storage]` está num estágio depois do consumidor; mova-o para antes ou aceite o atraso de um frame. |
+| `module not found: package::materials::x` | The user's `.wesl` wasn't found. Look for `Path not found` in the log; outside `cargo run`, set `BEVY_ASSET_ROOT`. |
+| `use of a reserved word` | WGSL reserves many words (`patch`, `filter`, `target`, ...). Derive field names are already checked at compile time; the remaining error comes from identifiers written in the `.wesl` itself. |
+| `error[prism::binding]: incompatible binding ...` or `` `prism_generated::x` does not declare `y` `` | The user module hand-declares a binding different from the generated one, imports `bevy_prism::globals::x` without `globals(X)`, or uses an item the material doesn't have. The message points at file:line; prefer `import prism_generated::<name>;` over declaring bindings. |
+| `... storage buffers in the fragment stage, above the limit` (or storage textures, uniform buffers) | See "Per-stage limits" (§9). |
+| `` `x::params` is an `XParams`, which has no field `y` `` | The module uses a field the generated struct doesn't have (the `#[param]`s in snake_case); the message points at file:line and suggests the name. |
+| Transmissive material black or dark | `ScreenSpaceTransmission` is missing on the camera, or `features(transmission)` on the material. |
+| Depth fade always "deep" | `DepthPrepass` is missing, MSAA is on, or the material doesn't have `prepass = false`. |
+| `scene::color(uv)` reads garbage or black | `#[material(reads_scene_color)]` is missing on the material or `ScreenSpaceTransmission` on the camera (§10). |
+| `GpuInstances` instances don't cast shadows | `NotShadowCaster` on the entity, `shadows = false` on the material, or (with `per_view`) the culling job without `RunInShadowViews` and without `ShadowSlots::Camera`. |
+| With `per_view`, a camera draws nothing | The instance buffer doesn't fit that many slots (`slots × CAP`; warning in the log), or the camera has `NoPrismViewJobs` (no slot). |
+| `.mat.ron`: `type: "x"`, but the asset was requested as ... | The file's `type:` is not the type of the requested `Handle`. Accepted: the type's Rust path and the `#[material(name)]`. |
+| `.mat.ron`: bare integer is ambiguous in a dynamic material | In a `DynamicSurfaceMaterial` write `8.0` (f32), `U32(8)` or `I32(8)`. |
+| Warning "material reads ... before ... writes" | The kernel that writes the `#[storage]` is in a stage after the consumer; move it earlier or accept the one-frame delay. |
 
-## Próximos passos
+## Next steps
 
-- O desenho, as decisões e os desvios da Fase 3 estão em [`docs/phase-3-design.md`](../phase-3-design.md); os da Fase 4 (`.mat.ron`, material dinâmico, save-back), em [`docs/phase-4-design.md`](../phase-4-design.md).
-- O contrato está em [`docs/surface-contract.md`](../surface-contract.md).
-- Fase 5: [iluminação própria e modelos prontos](lighting.md), [pós-processamento](post-processing.md), [materiais 2D e sprites](2d.md) e [partículas](vfx.md); desenho e desvios em [`docs/phase-5-design.md`](../phase-5-design.md).
-- Para ver os valores do `surface()` num pixel, os canais do `Surface` na tela e onde há NaN: [debug nos shaders](debug.md).
-- A referência completa da API está no rustdoc: `cargo doc -p bevy_prism --open`.
+- The Phase 3 design, decisions and deviations are in [`docs/phase-3-design.md`](../phase-3-design.md); Phase 4's (`.mat.ron`, dynamic material, save-back) are in [`docs/phase-4-design.md`](../phase-4-design.md).
+- The contract is in [`docs/surface-contract.md`](../surface-contract.md).
+- Phase 5: [custom lighting and built-in shading models](lighting.md), [post-processing](post-processing.md), [2D materials and sprites](2d.md) and [particles](vfx.md); design and deviations in [`docs/phase-5-design.md`](../phase-5-design.md).
+- To see the `surface()` values at a pixel, the `Surface` channels on screen and where there are NaNs: [shader debugging](debug.md).
+- The full API reference is in the rustdoc: `cargo doc -p bevy_prism --open`.
