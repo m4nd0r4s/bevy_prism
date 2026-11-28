@@ -110,11 +110,9 @@ fn setup(
     mut commands: Commands,
     mut gpu: GpuAssets,
     mut sparks: ResMut<Assets<Spark>>,
-    (mut rockets, mut bursts, mut grinders): (
-        ResMut<Assets<Rocket>>,
-        ResMut<Assets<Burst>>,
-        ResMut<Assets<Sparks>>,
-    ),
+    mut rockets: ResMut<Assets<Rocket>>,
+    mut bursts: ResMut<Assets<Burst>>,
+    mut grinders: ResMut<Assets<Sparks>>,
 ) {
     let mut material = |intensity: f32| {
         VfxRender::billboard(sparks.add(Spark { intensity, instances: gpu.buffer_uninit(1) }))
