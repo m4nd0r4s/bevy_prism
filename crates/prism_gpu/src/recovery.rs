@@ -226,7 +226,10 @@ pub struct GpuErrorQuarantine {
 /// põe labels nas mensagens de validação de um dispatch ("<Enable the debug feature to see the
 /// name>"), mas põe os workgroups (`[70000, 2, 1]`). É o plano B da atribuição (§4.6, R7).
 #[derive(Resource, Clone, Default)]
-pub struct RecentDispatches(Arc<std::sync::Mutex<std::collections::VecDeque<(String, [u32; 3])>>>);
+pub struct RecentDispatches(Arc<std::sync::Mutex<std::collections::VecDeque<DispatchRecord>>>);
+
+/// `(nome do nó, workgroups)`.
+type DispatchRecord = (String, [u32; 3]);
 
 impl RecentDispatches {
     /// Quantos guarda (os mais novos).
