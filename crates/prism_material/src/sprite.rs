@@ -47,7 +47,8 @@
 //! - **`#[sprite(..)]`:** `shader` (obrigatório), `name` (padrão: o tipo em `snake_case`).
 //! - **Campos:** `#[param]` (uniform `params` no binding 100), `#[texture]` (101.., com
 //!   `HAS_<CAMPO>` para `Option`) e `#[variant]` (def por valor, pelo `bind_group_data` da
-//!   extensão). Sem `#[instance]`, `#[storage]` nem globals na v0.5.
+//!   extensão; o tipo tem de ser `Copy`, porque o `CombinedBindGroupData` do Bevy é
+//!   `repr(packed)`). Sem `#[instance]`, `#[storage]` nem globals na v0.5.
 //! - **Cache do Bevy:** o `SpriteMaterial<M>` cria um material (`SpriteExt<M>`) por combinação
 //!   (imagem, atlas, cor, flip, tamanho, âncora…) × asset `M`: muitos sprites diferentes com o
 //!   mesmo `SpriteSurface` são muitos materiais e bind groups (comportamento do Bevy; R5).

@@ -206,8 +206,9 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                 #(#shadow_fields,)*
             }
 
-            /// `Reflect` opaco: o `SpriteMaterialExtension<M>` do Bevy reflete o `M::Data`.
-            #[derive(Clone, PartialEq, Eq, Hash, #p::Reflect)]
+            /// `Copy` (o `CombinedBindGroupData` do Bevy é `repr(packed)`) e `Reflect` opaco (o
+            /// `SpriteMaterialExtension<M>` reflete o `M::Data`): os `#[variant]` têm de ser `Copy`.
+            #[derive(Clone, Copy, PartialEq, Eq, Hash, #p::Reflect)]
             #[reflect(opaque, Clone)]
             pub struct Key {
                 pub has: u32,
