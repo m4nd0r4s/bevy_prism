@@ -10,12 +10,13 @@ fn vertex(in: VertexInput) -> VertexOut {
 
 fn surface(in: SurfaceInput) -> Surface {
     var s = default_surface();
+    let color = spark::instances[in.instance_index].color;
     let d = length(in.uv * 2.0 - 1.0);
-    let a = in.color.a * (1.0 - smoothstep(0.4, 1.0, d));
+    let a = color.a * (1.0 - smoothstep(0.4, 1.0, d));
     if a < 0.004 {
         discard;
     }
-    s.base_color = in.color.rgb * spark::params.intensity;
+    s.base_color = color.rgb * spark::params.intensity;
     s.alpha = a;
     return s;
 }

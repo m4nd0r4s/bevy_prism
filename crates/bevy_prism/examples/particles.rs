@@ -15,7 +15,7 @@
 //!   PRISM_EXIT_AFTER=300 cargo run -p bevy_prism --example particles   # sai e imprime PASS
 use bevy::core_pipeline::prepass::{DepthPrepass, NormalPrepass};
 use bevy::prelude::*;
-use bevy_prism::example::{ExampleCheck, PrismExamplePlugin};
+use bevy_prism::example::{ExampleCaptureCamera, ExampleCheck, PrismExamplePlugin};
 use bevy_prism::prelude::*;
 
 const N: u32 = 1 << 20;
@@ -111,6 +111,7 @@ fn scene(
     ));
     commands.spawn((
         Camera3d::default(),
+        ExampleCaptureCamera,
         Transform::from_xyz(0.0, 9.0, 17.0).looking_at(Vec3::new(0.0, 1.2, 0.0), Vec3::Y),
         Msaa::Off, // a depth/normal do prepass multisampled não serve à colisão
         DepthPrepass,
