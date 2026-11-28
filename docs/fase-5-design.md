@@ -465,16 +465,18 @@ Princípio (o mesmo das Fases 3–4): donos por **crate/arquivo**; arquivos part
 
 ### 8.1 Perguntas para o autor (com a resposta sugerida)
 
+**Decidido (2026-11-28):** o autor aceitou as respostas sugeridas das oito perguntas (P1–P8); elas valem como decisão da Fase 5.
+
 | # | Pergunta | Sugestão |
 |---|---|---|
-| P1 | Os dois marcos de patch (v0.5.1 ferramentas, v0.5.2 expansão II) estão certos, ou UI/decal/céu/mesh shaders deveriam ir para depois da Fase 6? | **v0.5.1 logo depois do v0.5.0; v0.5.2 decidido no fechamento do v0.5.1.** Se o shader graph for prioridade, o v0.5.2 roda depois da Fase 6 sem mudar o grafo (o 0cz.33 não bloqueia o épico da Fase 6). |
-| P2 | Os modelos prontos (`Toon`, `Foliage`, `Cloth`) entram todos no v0.5.0? | **Sim**, são ~40 linhas de WESL cada depois do `light()` e validam o contrato em três BRDFs diferentes; são o primeiro corte se a fase apertar (R9). |
-| P3 | `fn resolve(acc, s)` (quantizar depois da soma das luzes) entra no `light@1`? | **Não** no v1: o `Toon` quantiza por luz, como no spike D. Entra num v1.x se a demo mostrar faixas demais. |
-| P4 | Pós com MSAA (`reads(depth)` com prepass multisampled)? | **Não na v0.5:** aviso e efeito pulado. As demos usam `Msaa::Off` (o SSAO e o OIT já exigem). |
-| P5 | `PostProcessMaterial` no inspector e em `.mat.ron`? | **Não na v0.5.** Bead no v0.5.1 se for útil para a demo toon. |
-| P6 | Debug (inspetor de pixel, modos) no 2D? | **Não na v0.5**; bead no v0.5.1. |
-| P7 | `prism_vfx` com `Particle` fixo (atributos extras em `custom`) ou layout do usuário (`GpuType` próprio)? | **Fixo na v1:** o sort, a compactação e o desenho ficam com um tipo conhecido; layout do usuário num v2. |
-| P8 | A feature `vfx` ligada por padrão no `bevy_prism`? | **Sim:** não puxa nada do Bevy além do que o compute já usa. |
+| P1 | Os dois marcos de patch (v0.5.1 ferramentas, v0.5.2 expansão II) estão certos, ou UI/decal/céu/mesh shaders deveriam ir para depois da Fase 6? | **v0.5.1 logo depois do v0.5.0; v0.5.2 decidido no fechamento do v0.5.1.** Se o shader graph for prioridade, o v0.5.2 roda depois da Fase 6 sem mudar o grafo (o 0cz.33 não bloqueia o épico da Fase 6). *Decidido (2026-11-28): resposta sugerida aceita.* |
+| P2 | Os modelos prontos (`Toon`, `Foliage`, `Cloth`) entram todos no v0.5.0? | **Sim**, são ~40 linhas de WESL cada depois do `light()` e validam o contrato em três BRDFs diferentes; são o primeiro corte se a fase apertar (R9). *Decidido (2026-11-28): resposta sugerida aceita.* |
+| P3 | `fn resolve(acc, s)` (quantizar depois da soma das luzes) entra no `light@1`? | **Não** no v1: o `Toon` quantiza por luz, como no spike D. Entra num v1.x se a demo mostrar faixas demais. *Decidido (2026-11-28): resposta sugerida aceita.* |
+| P4 | Pós com MSAA (`reads(depth)` com prepass multisampled)? | **Não na v0.5:** aviso e efeito pulado. As demos usam `Msaa::Off` (o SSAO e o OIT já exigem). *Decidido (2026-11-28): resposta sugerida aceita.* |
+| P5 | `PostProcessMaterial` no inspector e em `.mat.ron`? | **Não na v0.5.** Bead no v0.5.1 se for útil para a demo toon. *Decidido (2026-11-28): resposta sugerida aceita.* |
+| P6 | Debug (inspetor de pixel, modos) no 2D? | **Não na v0.5**; bead no v0.5.1. *Decidido (2026-11-28): resposta sugerida aceita.* |
+| P7 | `prism_vfx` com `Particle` fixo (atributos extras em `custom`) ou layout do usuário (`GpuType` próprio)? | **Fixo na v1:** o sort, a compactação e o desenho ficam com um tipo conhecido; layout do usuário num v2. *Decidido (2026-11-28): resposta sugerida aceita.* |
+| P8 | A feature `vfx` ligada por padrão no `bevy_prism`? | **Sim:** não puxa nada do Bevy além do que o compute já usa. *Decidido (2026-11-28): resposta sugerida aceita.* |
 
 ## 9. Como reproduzir os spikes
 
