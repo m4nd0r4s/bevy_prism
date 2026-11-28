@@ -13,6 +13,7 @@
 //! | `PRISM_CAPTURE=window` | with `PRISM_EXIT_AFTER`, captures the window instead of the offscreen image (see below) |
 //! | `PRISM_NO_VSYNC=1` | `PresentMode::AutoNoVsync` (for performance measurements) |
 //! | `PRISM_SCALE_FACTOR=f` | fixes the window's scale factor (e.g. `1` = 1 physical pixel per logical pixel on a Retina display; to measure performance independently of the display) |
+//! | `PRISM_EXIT_AFTER` (time) | the examples with a time-based check call [`fixed_step_under_check`]: `Time` advances a fixed step per frame, so the result does not depend on the fps |
 //! | `F11` (key) | toggles borderless fullscreen (the example windows are resizable) |
 //! | `PRISM_GPU_TIMINGS=1` | enables the [`PrismTimings`](prism_compute::PrismTimings) and prints the mean GPU time per frame in the output (sum of Prism's nodes; with timings enabled, one compute pass per dispatch) |
 //!
@@ -308,6 +309,9 @@ struct Harness {
     /// Main world CPU time per frame (from `First` to the end of `Last`), ms.
     cpu_ms: Vec<f32>,
     cpu_start: Option<std::time::Instant>,
+    /// Wall-clock instant of the previous frame's end (the frame time does not use `Time`, which
+    /// [`fixed_step_under_check`] makes constant).
+    last_frame: Option<std::time::Instant>,
     gpu_frame: u64,
 }
 
@@ -328,6 +332,17 @@ fn exit_after_from_env() -> Option<u32> {
         .map(|w| w[1].clone());
     arg.or_else(|| std::env::var("PRISM_EXIT_AFTER").ok())
         .and_then(|v| v.trim().parse().ok())
+}
+
+/// Under `PRISM_EXIT_AFTER` (or `--frames N`), makes [`Time`] advance exactly `step` per frame
+/// (`TimeUpdateStrategy::ManualDuration`), so a check that mixes frame counts with time-based
+/// simulation (spawn rates, lifetimes, `in.time` animation) gives the same result at 60 or 240 fps
+/// (prism-0cz.51). Without a check, nothing changes: real time. Call it before adding the
+/// plugins (`app.insert_resource(TimeUpdateStrategy::..)` wins if inserted later).
+pub fn fixed_step_under_check(app: &mut App, step: std::time::Duration) {
+    if exit_after_from_env().is_some() {
+        app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(step));
+    }
 }
 
 /// Checks that the [`AssetPlugin`]'s assets folder exists; otherwise, the error message (with
@@ -755,17 +770,21 @@ fn count_frames(
     check: Res<ExampleCheck>,
     captures: Res<ExampleCaptures>,
     offscreen: Option<Res<Offscreen>>,
-    time: Res<Time<Real>>,
     windows: Query<&Window, With<PrimaryWindow>>,
     mut commands: Commands,
     mut exit: MessageWriter<AppExit>,
 ) {
     let h = &mut *harness;
     h.frame += 1;
+    let now = std::time::Instant::now();
+    let wall_ms = h
+        .last_frame
+        .replace(now)
+        .map_or(0.0, |t| (now - t).as_secs_f32() * 1000.0);
     // Without PRISM_EXIT_AFTER there is nothing to measure (or store).
     let Some(n) = h.exit_after else { return };
     if h.frame <= n {
-        h.frame_ms.push(time.delta_secs() * 1000.0);
+        h.frame_ms.push(wall_ms);
     }
     if h.frame < n {
         return;

@@ -13,8 +13,12 @@
 //!   cargo run -p bevy_prism --example particles --release
 //!   PRISM_EXIT_AFTER=300 cargo run -p bevy_prism --example particles   # exits and prints PASS
 use bevy::core_pipeline::prepass::{DepthPrepass, NormalPrepass};
+use std::time::Duration;
+
 use bevy::prelude::*;
-use bevy_prism::example::{ExampleCaptureCamera, ExampleCheck, PrismExamplePlugin};
+use bevy_prism::example::{
+    ExampleCaptureCamera, ExampleCheck, PrismExamplePlugin, fixed_step_under_check,
+};
 use bevy_prism::prelude::*;
 
 const N: u32 = 1 << 20;
@@ -50,8 +54,11 @@ impl VfxMaterial for Spark {
 }
 
 fn main() -> AppExit {
-    App::new()
-        .add_plugins((DefaultPlugins, PrismPlugins, PrismExamplePlugin))
+    let mut app = App::new();
+    // Under the check, time advances 1/60 s per frame: the fountain fills (and the frames counted)
+    // at the same frame at 60 or 240 fps.
+    fixed_step_under_check(&mut app, Duration::from_secs_f64(1.0 / 60.0));
+    app.add_plugins((DefaultPlugins, PrismPlugins, PrismExamplePlugin))
         .add_vfx_module::<Fountain>()
         .add_surface_material::<Spark>()
         .add_systems(Startup, (setup, scene))

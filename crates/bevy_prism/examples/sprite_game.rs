@@ -10,6 +10,8 @@
 //!
 //!   cargo run -p bevy_prism --features 2d --example sprite_game
 //!   PRISM_EXIT_AFTER=200 cargo run -p bevy_prism --features 2d --example sprite_game   # PASS
+use std::time::Duration;
+
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::ScalingMode;
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
@@ -18,8 +20,8 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::sprite_render::SpriteMaterial;
 use bevy::window::PrimaryWindow;
 use bevy_prism::example::{
-    ExampleCaptureCamera, ExampleCaptures, ExampleCheck, PrismExamplePlugin, mean_color,
-    world_to_capture,
+    ExampleCaptureCamera, ExampleCaptures, ExampleCheck, PrismExamplePlugin,
+    fixed_step_under_check, mean_color, world_to_capture,
 };
 use bevy_prism::prelude::*;
 
@@ -83,25 +85,28 @@ const POST_OFF: u32 = CAPTURE_B + 2;
 const CAPTURE_PLAIN: u32 = CAPTURE_B + 12;
 
 fn main() -> AppExit {
-    App::new()
-        .add_plugins((
-            DefaultPlugins.set(WindowPlugin {
-                primary_window: Some(Window {
-                    title: "Prism — sprite_game".into(),
-                    resolution: (1200, 640).into(),
-                    ..default()
-                }),
+    let mut app = App::new();
+    // Under the script, time advances 1/60 s per frame: the sky (`in.time`) changes the same amount
+    // between the captures at 60 or 240 fps.
+    fixed_step_under_check(&mut app, Duration::from_secs_f64(1.0 / 60.0));
+    app.add_plugins((
+        DefaultPlugins.set(WindowPlugin {
+            primary_window: Some(Window {
+                title: "Prism — sprite_game".into(),
+                resolution: (1200, 640).into(),
                 ..default()
             }),
-            PrismPlugins,
-            PrismExamplePlugin,
-        ))
-        .add_sprite_surface::<EnemySkin>()
-        .add_surface_material_2d::<Sky2d>()
-        .add_post_process_material::<Crt>()
-        .add_systems(Startup, setup)
-        .add_systems(Update, (play, bullets, enemies, verify).chain())
-        .run()
+            ..default()
+        }),
+        PrismPlugins,
+        PrismExamplePlugin,
+    ))
+    .add_sprite_surface::<EnemySkin>()
+    .add_surface_material_2d::<Sky2d>()
+    .add_post_process_material::<Crt>()
+    .add_systems(Startup, setup)
+    .add_systems(Update, (play, bullets, enemies, verify).chain())
+    .run()
 }
 
 fn scripted() -> bool {

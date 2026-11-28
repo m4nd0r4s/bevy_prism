@@ -19,8 +19,12 @@
 //!   cargo run -p bevy_prism --example vfx --release
 //!   PRISM_EXIT_AFTER=200 cargo run -p bevy_prism --example vfx   # exits and prints PASS
 use bevy::core_pipeline::prepass::{DepthPrepass, NormalPrepass};
+use std::time::Duration;
+
 use bevy::prelude::*;
-use bevy_prism::example::{ExampleCaptureCamera, ExampleCheck, PrismExamplePlugin};
+use bevy_prism::example::{
+    ExampleCaptureCamera, ExampleCheck, PrismExamplePlugin, fixed_step_under_check,
+};
 use bevy_prism::prelude::*;
 use bevy_prism::vfx::VfxRuntime;
 
@@ -87,27 +91,30 @@ enum Role {
 }
 
 fn main() -> AppExit {
-    App::new()
-        .add_plugins((
-            DefaultPlugins.set(WindowPlugin {
-                primary_window: Some(Window {
-                    title: "Prism — vfx (fireworks and sparks)".into(),
-                    resolution: (1200, 640).into(),
-                    ..default()
-                }),
+    let mut app = App::new();
+    // Under the check, time advances 1/60 s per frame: rockets die (rate × time, lifetimes) at the
+    // same frame at 60 or 240 fps.
+    fixed_step_under_check(&mut app, Duration::from_secs_f64(1.0 / 60.0));
+    app.add_plugins((
+        DefaultPlugins.set(WindowPlugin {
+            primary_window: Some(Window {
+                title: "Prism — vfx (fireworks and sparks)".into(),
+                resolution: (1200, 640).into(),
                 ..default()
             }),
-            PrismPlugins,
-            PrismExamplePlugin,
-        ))
-        .insert_resource(ClearColor(Color::srgb(0.02, 0.025, 0.05)))
-        .add_vfx_module::<Rocket>()
-        .add_vfx_module::<Burst>()
-        .add_vfx_module::<Sparks>()
-        .add_surface_material::<Spark>()
-        .add_systems(Startup, (setup, scene))
-        .add_systems(Update, verify)
-        .run()
+            ..default()
+        }),
+        PrismPlugins,
+        PrismExamplePlugin,
+    ))
+    .insert_resource(ClearColor(Color::srgb(0.02, 0.025, 0.05)))
+    .add_vfx_module::<Rocket>()
+    .add_vfx_module::<Burst>()
+    .add_vfx_module::<Sparks>()
+    .add_surface_material::<Spark>()
+    .add_systems(Startup, (setup, scene))
+    .add_systems(Update, verify)
+    .run()
 }
 
 fn setup(
