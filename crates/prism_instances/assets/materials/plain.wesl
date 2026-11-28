@@ -1,5 +1,5 @@
-// Módulo do USUÁRIO de `PlainMat` (tests/gpu_mesh.rs): cor e rugosidade dos params, com um
-// realce pela UV (para a comparação ver a UV gerada na GPU).
+// USER module of `PlainMat` (tests/gpu_mesh.rs): color and roughness from the params, with a
+// UV-based highlight (so the comparison sees the UV generated on the GPU).
 import bevy_prism::surface::{SurfaceInput, Surface, default_surface};
 import prism_generated::plain_mat;
 

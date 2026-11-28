@@ -1,5 +1,5 @@
-//! `GpuInstances` desenhadas com um surface material (prism-aov.21, `docs/phase-3-design.md`
-//! §3.8): o caminho instanciado próprio do Prism, no main pass, no prepass e nas sombras.
+//! `GpuInstances` drawn with a surface material (prism-aov.21, `docs/phase-3-design.md`
+//! §3.8): Prism's own instanced path, in the main pass, the prepass and shadows.
 //!
 //! ```no_run
 //! # use bevy::prelude::*;
@@ -14,18 +14,18 @@
 //! #[material(shader = "materials/grass.wesl", cull = None, double_sided = true)]
 //! struct Grass {
 //!     #[param] base: Vec4,
-//!     #[storage(read)] blades: GpuBuffer<Blade>, // o MESMO buffer do GpuInstances
+//!     #[storage(read)] blades: GpuBuffer<Blade>, // the SAME buffer as the GpuInstances
 //! }
 //!
 //! fn setup(mut commands: Commands, mut gpu: GpuAssets, mut grass: ResMut<Assets<Grass>>,
 //!          mut meshes: ResMut<Assets<Mesh>>) {
 //!     let visible = gpu.buffer_uninit::<Blade>(100_000);
-//!     let args = gpu.buffer(vec![0u32; 5]); // um kernel de culling escreve args[1]
+//!     let args = gpu.buffer(vec![0u32; 5]); // a culling kernel writes args[1]
 //!     let material = grass.add(Grass { base: Vec4::new(0.2, 0.6, 0.1, 1.0), blades: visible.clone() });
 //!     commands.spawn((
 //!         Mesh3d(meshes.add(Cuboid::new(0.02, 0.5, 0.02))),
 //!         GpuInstances::indirect(&visible, &args),
-//!         InstancedMaterial::new(material), // não MeshMaterial3d: o Bevy desenharia 1 cópia
+//!         InstancedMaterial::new(material), // not MeshMaterial3d: Bevy would draw 1 copy
 //!     ));
 //! }
 //! // app.add_surface_material::<Grass>() + PrismInstancesPlugin
@@ -33,49 +33,51 @@
 //! ```
 //!
 //! ```wesl
-//! // assets/materials/grass.wesl: o mesmo surface()/vertex() de uma mesh comum
+//! // assets/materials/grass.wesl: the same surface()/vertex() as a regular mesh
 //! fn vertex(in: VertexInput) -> VertexOut {
-//!     let b = grass::blades[in.instance_index];   // instância do desenho (mesh comum: 0)
+//!     let b = grass::blades[in.instance_index];   // instance of the draw (regular mesh: 0)
 //!     var out = default_vertex(in);
 //!     out.world_position += b.position;
 //!     return out;
 //! }
 //! ```
 //!
-//! # Contrato
+//! # Contract
 //!
-//! - `VertexInput.instance_index` e `SurfaceInput.instance_index` = índice da instância no
-//!   desenho (`0..instance_count`); numa mesh comum, 0. Os dados da instância vêm de um
-//!   `#[storage(read)]` do material ligado ao mesmo `GpuBuffer` do [`GpuInstances`].
-//! - `world_from_local` é o transform da **entidade** (igual para todas as instâncias): é o
-//!   `vertex()` que posiciona cada instância. Sem `vertex()`, todas se sobrepõem.
-//! - `tag` = 0 (sem `MeshTag`/`#[instance]` por instância).
-//! - Def `PRISM_GPU_INSTANCES` nos dois estágios (contrato §2.3).
+//! - `VertexInput.instance_index` and `SurfaceInput.instance_index` = index of the instance in
+//!   the draw (`0..instance_count`); on a regular mesh, 0. The instance data comes from a
+//!   material `#[storage(read)]` bound to the same `GpuBuffer` as the [`GpuInstances`].
+//! - `world_from_local` is the **entity's** transform (the same for all instances): `vertex()`
+//!   is what positions each instance. Without `vertex()`, they all overlap.
+//! - `tag` = 0 (no per-instance `MeshTag`/`#[instance]`).
+//! - Def `PRISM_GPU_INSTANCES` in both stages (contract §2.3).
 //!
 //! # Passes (v0.3.2, prism-aov.22)
 //!
-//! - **Main pass** (forward), na fase `Transparent3d` (ordenada pelo centro da entidade), depois
-//!   dos opacos, com escrita de profundidade e sem mistura para materiais opacos. Um material
-//!   deferred numa câmera deferred não entra aqui (o G-buffer cuida dele).
-//! - **Prepass** (depth, normal, motion) e **G-buffer** (deferred), nas fases binned
-//!   `Opaque3dPrepass`/`AlphaMask3dPrepass`/`Opaque3dDeferred`/`AlphaMask3dDeferred`, se o
-//!   material tem `prepass` (padrão) e a câmera tem o prepass: SSAO e TAA veem as instâncias.
-//! - **Sombras** (cascatas direcionais e faces de luzes pontuais/spot), na fase `Shadow`, se o
-//!   material tem `shadows` (padrão) e a entidade não tem `NotShadowCaster`.
-//! - A contagem indireta é copiada no `BeforePrepass` (antes das sombras e do prepass) quando o
-//!   material entra em algum deles; senão no `AfterPrepass`, como na v0.3.
-//! - Culling por view (câmera e sombra): [`GpuInstances::per_view`] + um job `#[view]` com
-//!   `#[view(info)]` (e `RunInShadowViews` para as sombras); ver `prism_compute::views`.
+//! - **Main pass** (forward), in the `Transparent3d` phase (sorted by the entity's center), after
+//!   the opaque ones, with depth writes and no blending for opaque materials. A deferred
+//!   material on a deferred camera does not enter here (the G-buffer handles it).
+//! - **Prepass** (depth, normal, motion) and **G-buffer** (deferred), in the binned phases
+//!   `Opaque3dPrepass`/`AlphaMask3dPrepass`/`Opaque3dDeferred`/`AlphaMask3dDeferred`, if the
+//!   material has `prepass` (default) and the camera has the prepass: SSAO and TAA see the
+//!   instances.
+//! - **Shadows** (directional cascades and point/spot light faces), in the `Shadow` phase, if
+//!   the material has `shadows` (default) and the entity has no `NotShadowCaster`.
+//! - The indirect count is copied in `BeforePrepass` (before shadows and the prepass) when the
+//!   material enters any of them; otherwise in `AfterPrepass`, as in v0.3.
+//! - Per-view culling (camera and shadow): [`GpuInstances::per_view`] + a `#[view]` job with
+//!   `#[view(info)]` (and `RunInShadowViews` for shadows); see `prism_compute::views`.
 //!
-//! # Limitações
+//! # Limitations
 //!
-//! - Motion vectors (v0.4, prism-aov.45): o `previous_world_from_local` é o transform da
-//!   entidade no frame anterior (o `PreviousGlobalTransform` do Bevy), então o movimento da
-//!   entidade entra, como numa mesh comum; o do `vertex()` também. O movimento de cada instância
-//!   que só existe no buffer (um kernel que move as instâncias) não tem "frame anterior": fica de
-//!   fora, como num `vertex()` que lê um buffer de compute (R8 da Fase 3).
-//! - Meshes com morph targets ou skinning não são suportadas (erro no log).
-//! - Sem frustum culling do Bevy (`NoFrustumCulling`): culling é trabalho de um kernel.
+//! - Motion vectors (v0.4, prism-aov.45): `previous_world_from_local` is the entity's transform
+//!   in the previous frame (Bevy's `PreviousGlobalTransform`), so the entity's motion is
+//!   included, as on a regular mesh; so is the motion from `vertex()`. The motion of each
+//!   instance that only exists in the buffer (a kernel that moves the instances) has no
+//!   "previous frame": it is left out, as in a `vertex()` that reads a compute buffer (Phase 3
+//!   R8).
+//! - Meshes with morph targets or skinning are not supported (error in the log).
+//! - No Bevy frustum culling (`NoFrustumCulling`): culling is a kernel's job.
 
 use bevy::asset::UntypedHandle;
 use bevy::ecs::system::SystemParamItem;
@@ -107,19 +109,19 @@ use prism_material::codegen::SurfaceShaders;
 use crate::GpuInstances;
 use crate::render::{ExtractedCount, PreparedArgs, draw_args};
 
-/// O surface material de um [`GpuInstances`] (no lugar do `MeshMaterial3d`, que faria o Bevy
-/// desenhar a entidade uma vez pelo caminho comum). Ver o [módulo](self).
+/// The surface material of a [`GpuInstances`] (instead of `MeshMaterial3d`, which would make
+/// Bevy draw the entity once through the regular path). See the [module](self).
 #[derive(Component, Clone, Debug)]
 pub struct InstancedMaterial {
     material: UntypedHandle,
     name: &'static str,
     shaders: InstancedShaders,
-    /// O material entra no prepass ou nas sombras (`#[material(prepass, shadows)]`).
+    /// The material enters the prepass or shadows (`#[material(prepass, shadows)]`).
     depth_passes: bool,
 }
 
 impl InstancedMaterial {
-    /// Desenha as instâncias com `material` (registrado com `add_surface_material::<M>()`).
+    /// Draws the instances with `material` (registered with `add_surface_material::<M>()`).
     pub fn new<M: SurfaceMaterial>(material: Handle<M>) -> Self {
         let shaders = SurfaceShaders::of(M::NAME);
         let info = M::info();
@@ -135,18 +137,18 @@ impl InstancedMaterial {
         }
     }
 
-    /// O asset do material.
+    /// The material asset.
     pub fn material(&self) -> &UntypedHandle {
         &self.material
     }
 
-    /// Nome do material (`SurfaceMaterial::NAME`).
+    /// Name of the material (`SurfaceMaterial::NAME`).
     pub fn name(&self) -> &'static str {
         self.name
     }
 
-    /// O material entra no prepass ou nas sombras: a contagem e o culling têm de estar prontos
-    /// no `BeforePrepass`.
+    /// The material enters the prepass or shadows: the count and the culling must be ready in
+    /// `BeforePrepass`.
     pub fn depth_passes(&self) -> bool {
         self.depth_passes
     }
@@ -184,7 +186,7 @@ pub(crate) fn build_render_app(render_app: &mut SubApp) {
                 queue_surface_instances_depth.in_set(RenderSystems::QueueMeshes),
             );
     } else {
-        warn!("InstancedMaterial: sem o PbrPlugin/prepass do Bevy; só main pass");
+        warn!("InstancedMaterial: no Bevy PbrPlugin/prepass; main pass only");
     }
 }
 
@@ -192,7 +194,7 @@ use prism_bevy_compat::mesh_render::AddRenderCommand;
 use prism_bevy_compat::schedule::{ExtractSchedule, Render, RenderSystems};
 
 // ---------------------------------------------------------------------------
-// Extração
+// Extraction
 // ---------------------------------------------------------------------------
 
 struct SurfaceItem {
@@ -203,7 +205,7 @@ struct SurfaceItem {
     instances: AssetId<prism_bevy_compat::render::ShaderBuffer>,
     count: ExtractedCount,
     transform: GlobalTransform,
-    /// O transform do frame anterior (motion vectors; prism-aov.45).
+    /// The previous frame's transform (motion vectors; prism-aov.45).
     previous: Option<PreviousGlobalTransform>,
     shadow_receiver: bool,
     shadow_caster: bool,
@@ -266,7 +268,7 @@ fn extract_surface_instances(
 }
 
 // ---------------------------------------------------------------------------
-// Fila
+// Queue
 // ---------------------------------------------------------------------------
 
 fn report(reported: &mut bool, e: impl std::fmt::Display) {
@@ -331,12 +333,12 @@ fn queue_surface_instances(
     }
 }
 
-/// Itens já postos nas fases binned (que são retidas entre frames): tirados e repostos a cada
-/// frame.
+/// Items already put into the binned phases (which are retained across frames): removed and
+/// re-added every frame.
 #[derive(Default)]
 struct QueuedDepth(Vec<(DepthPhase, RetainedViewEntity, MainEntity)>);
 
-/// As fases binned de profundidade.
+/// The binned depth phases.
 #[derive(bevy::ecs::system::SystemParam)]
 struct DepthPhases<'w> {
     shadow: ResMut<'w, ViewBinnedRenderPhases<Shadow>>,
@@ -441,8 +443,8 @@ impl DepthPhases<'_> {
     }
 }
 
-/// Põe os desenhos instanciados nas fases de profundidade: sombras (toda view com
-/// `LightEntity`) e prepass/G-buffer (câmeras com prepass).
+/// Puts the instanced draws into the depth phases: shadows (every view with `LightEntity`) and
+/// prepass/G-buffer (cameras with a prepass).
 #[allow(clippy::too_many_arguments)]
 fn queue_surface_instances_depth(
     mut pipelines: InstancedMaterialPipelines,
@@ -467,7 +469,7 @@ fn queue_surface_instances_depth(
         .chain(cameras.iter().map(|(v, d)| (v, Some(d))));
     for (view, deferred) in views {
         for item in &extracted.0 {
-            // `deferred == None`: view de sombra.
+            // `deferred == None`: shadow view.
             if deferred.is_none() && !item.shadow_caster {
                 continue;
             }
@@ -511,7 +513,7 @@ fn queue_surface_instances_depth(
 }
 
 // ---------------------------------------------------------------------------
-// Preparação
+// Preparation
 // ---------------------------------------------------------------------------
 
 pub(crate) struct PreparedSurfaceItem {
@@ -519,11 +521,11 @@ pub(crate) struct PreparedSurfaceItem {
     material: bevy::asset::UntypedAssetId,
     mesh_bind_group: BindGroup,
     pub(crate) args: PreparedArgs,
-    /// Entra no prepass ou nas sombras: a contagem é copiada no `BeforePrepass`.
+    /// Enters the prepass or shadows: the count is copied in `BeforePrepass`.
     pub(crate) depth_passes: bool,
 }
 
-/// Recursos de GPU do frame do caminho instanciado com material, por entidade do render world.
+/// The frame's GPU resources for the instanced material path, per render world entity.
 #[derive(Resource, Default)]
 pub(crate) struct PreparedSurfaceInstances {
     pub(crate) items: HashMap<Entity, PreparedSurfaceItem>,
@@ -579,7 +581,7 @@ fn prepare_surface_instances(
 }
 
 // ---------------------------------------------------------------------------
-// Desenho
+// Draw
 // ---------------------------------------------------------------------------
 
 type DrawSurfaceInstances = (
@@ -589,7 +591,7 @@ type DrawSurfaceInstances = (
     DrawSurfaceInstancesCommand,
 );
 
-/// Prepass, G-buffer e sombras: os grupos de view do prepass do Bevy.
+/// Prepass, G-buffer and shadows: Bevy's prepass view groups.
 type DrawSurfaceInstancesDepth = (
     SetItemPipeline,
     SetPrepassViewBindGroup<0>,

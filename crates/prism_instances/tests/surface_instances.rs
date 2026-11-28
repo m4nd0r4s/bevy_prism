@@ -1,19 +1,19 @@
-//! `GpuInstances` + surface material (prism-aov.21, prism-aov.22): o caminho instanciado
-//! próprio do Prism no main pass, no prepass, no G-buffer e nas sombras.
+//! `GpuInstances` + surface material (prism-aov.21, prism-aov.22): Prism's own instanced path
+//! in the main pass, the prepass, the G-buffer and shadows.
 //!
-//! - **Diferencial:** N instâncias de um `GpuInstances` com `InstancedMaterial` = as mesmas N
-//!   esferas como N entidades comuns com o **mesmo** asset de material (cada uma com
-//!   `MeshTag(i)`; o módulo do usuário indexa por `instance_index + tag`), **projetando
-//!   sombra** (luz direcional com cascatas e luz pontual) no chão e na parede. Controle:
-//!   `NotShadowCaster` na entidade instanciada tira as sombras e a imagem difere.
-//! - **Prepass/SSAO e deferred:** o mesmo diferencial com depth + normal prepass + SSAO e com
-//!   `DeferredPrepass` (G-buffer).
-//! - **Contagem na GPU:** um kernel escreve `instance_count = 3` num buffer de 5; a imagem é a
-//!   das 3 primeiras entidades (com sombras: a cópia da contagem roda antes das sombras), e
-//!   difere da das 5.
-//! - **Por view (prism-aov.26/.41):** `GpuInstances::per_view` + um kernel `#[view(info)]` que
-//!   escreve a lista do slot de cada view. Com `RunInShadowViews` = 5 entidades com sombras;
-//!   sem ele, as sombras somem (só a câmera tem lista).
+//! - **Differential:** N instances of a `GpuInstances` with `InstancedMaterial` = the same N
+//!   spheres as N regular entities with the **same** material asset (each with `MeshTag(i)`;
+//!   the user module indexes by `instance_index + tag`), **casting shadows** (directional light
+//!   with cascades and a point light) on the floor and the wall. Control: `NotShadowCaster` on
+//!   the instanced entity removes the shadows and the image differs.
+//! - **Prepass/SSAO and deferred:** the same differential with depth + normal prepass + SSAO and
+//!   with `DeferredPrepass` (G-buffer).
+//! - **Count on the GPU:** a kernel writes `instance_count = 3` into a buffer of 5; the image is
+//!   that of the first 3 entities (with shadows: the count copy runs before the shadows), and
+//!   differs from that of all 5.
+//! - **Per view (prism-aov.26/.41):** `GpuInstances::per_view` + a `#[view(info)]` kernel that
+//!   writes the list of each view's slot. With `RunInShadowViews` = 5 entities with shadows;
+//!   without it, the shadows disappear (only the camera has a list).
 //!
 //!   cargo test -p prism_instances --test surface_instances
 
@@ -34,14 +34,14 @@ use prism_test::{
 struct InstancedMat {
     #[param]
     roughness: f32,
-    /// Deslocamento de cada instância (`xyz`); é também o buffer do `GpuInstances`.
+    /// Offset of each instance (`xyz`); also the `GpuInstances` buffer.
     #[storage(read)]
     placements: GpuBuffer<Vec4>,
     #[storage(read)]
     colors: GpuBuffer<Vec4>,
 }
 
-/// Copia as instâncias para a lista do slot de cada view (`GpuInstances::per_view`).
+/// Copies the instances into the list of each view's slot (`GpuInstances::per_view`).
 #[derive(Kernel, Clone)]
 #[kernel(shader = "shaders/fill_slots.wesl")]
 struct FillSlots {
@@ -59,9 +59,9 @@ struct FillSlots {
     info: ViewBinding,
 }
 
-/// Instâncias por slot (`fill_slots.wesl`).
+/// Instances per slot (`fill_slots.wesl`).
 const CAP: usize = 8;
-/// Slots reservados (1 câmera + 4 cascatas + 6 faces da luz pontual e folga).
+/// Reserved slots (1 camera + 4 cascades + 6 point light faces, plus headroom).
 const SLOTS: usize = 16;
 
 #[derive(Kernel, Clone)]
@@ -89,18 +89,18 @@ const COLORS: [Vec4; 5] = [
     Vec4::new(0.7, 0.3, 0.8, 1.0),
 ];
 
-/// Como desenhar as esferas.
+/// How to draw the spheres.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Draw {
-    /// `n` entidades comuns (`MeshMaterial3d` + `MeshTag(i)`), com ou sem `NotShadowCaster`.
+    /// `n` regular entities (`MeshMaterial3d` + `MeshTag(i)`), with or without `NotShadowCaster`.
     Entities { n: usize, casters: bool },
-    /// Um `GpuInstances::count(&placements, 5)`.
+    /// One `GpuInstances::count(&placements, 5)`.
     Fixed,
-    /// `GpuInstances::indirect`, com o `instance_count` escrito por um kernel.
+    /// `GpuInstances::indirect`, with the `instance_count` written by a kernel.
     Indirect(u32),
-    /// Como `Fixed`, com `NotShadowCaster` na entidade instanciada.
+    /// Like `Fixed`, with `NotShadowCaster` on the instanced entity.
     FixedNoShadow,
-    /// `GpuInstances::per_view` + `FillSlots` (com ou sem `RunInShadowViews`).
+    /// `GpuInstances::per_view` + `FillSlots` (with or without `RunInShadowViews`).
     PerView { shadow_views: bool },
 }
 
@@ -225,18 +225,18 @@ fn instanced_matches_separate_entities(gpu: &mut GpuTestContext) {
         Tolerance::PRISM_VS_STANDARD,
     );
     println!(
-        "GpuInstances + material vs 5 entidades (com sombras): max {} / 255, mean {:.4}",
+        "GpuInstances + material vs 5 entities (with shadows): max {} / 255, mean {:.4}",
         d.max, d.mean
     );
     gpu.assert_golden("instanced_surface", &instanced, Tolerance::GOLDEN_FILE);
-    // Controle: sem sombra projetada pelas instâncias a imagem muda.
+    // Control: without shadows cast by the instances the image changes.
     let no_shadow = render(gpu, Draw::FixedNoShadow);
     let c = gpu.assert_images_differ("instanced_shadow_control", &reference, &no_shadow);
     println!(
-        "controle (instâncias com NotShadowCaster): {:.2} % > 8",
+        "control (instances with NotShadowCaster): {:.2} % > 8",
         100.0 * c.fraction_over(8)
     );
-    // Sem sombra dos dois lados, iguais (o main pass da v0.3 continua o mesmo).
+    // Without shadows on both sides, equal (the v0.3 main pass is unchanged).
     let reference_ns = render(
         gpu,
         Draw::Entities {
@@ -280,7 +280,7 @@ fn instanced_prepass_ssao_and_deferred_match_entities(gpu: &mut GpuTestContext) 
             Tolerance::PRISM_VS_STANDARD,
         );
         println!(
-            "{name}: GpuInstances vs 5 entidades: max {} / 255, mean {:.4}",
+            "{name}: GpuInstances vs 5 entities: max {} / 255, mean {:.4}",
             d.max, d.mean
         );
         gpu.assert_golden(
@@ -289,18 +289,19 @@ fn instanced_prepass_ssao_and_deferred_match_entities(gpu: &mut GpuTestContext) 
             Tolerance::GOLDEN_FILE,
         );
     }
-    // Controle: o SSAO tem efeito nesta cena (sutil: > 1 % dos pixels acima de 2/255). Se as
-    // instâncias não estivessem no depth/normal prepass, o SSAO e o `LOAD_PREPASS_NORMALS` do
-    // main pass leriam o chão atrás delas e o diferencial acima não daria 0.
+    // Control: SSAO has an effect in this scene (subtle: > 1 % of the pixels above 2/255). If the
+    // instances were not in the depth/normal prepass, SSAO and the main pass's
+    // `LOAD_PREPASS_NORMALS` would read the floor behind them and the differential above would
+    // not give 0.
     let plain = render_with(gpu, Draw::Fixed, &PreviewSettings::default());
     let with_ssao = render_with(gpu, Draw::Fixed, &ssao);
     let c = ImageDiff::compute(&plain, &with_ssao);
     println!(
-        "controle (sem prepass/SSAO): {:.2} % > 2, max {} / 255",
+        "control (without prepass/SSAO): {:.2} % > 2, max {} / 255",
         100.0 * c.fraction_over(2),
         c.max
     );
-    assert!(c.fraction_over(2) > 0.01, "o SSAO não mudou a imagem");
+    assert!(c.fraction_over(2) > 0.01, "SSAO did not change the image");
 }
 
 #[prism_test]
@@ -321,10 +322,11 @@ fn per_view_lists_feed_cameras_and_shadow_views(gpu: &mut GpuTestContext) {
         Tolerance::PRISM_VS_STANDARD,
     );
     println!(
-        "GpuInstances::per_view + RunInShadowViews vs 5 entidades: max {} / 255",
+        "GpuInstances::per_view + RunInShadowViews vs 5 entities: max {} / 255",
         d.max
     );
-    // Sem `RunInShadowViews`, só a câmera tem lista: a imagem é a das instâncias sem sombra.
+    // Without `RunInShadowViews`, only the camera has a list: the image is that of the instances
+    // without shadows.
     let camera_only = render(
         gpu,
         Draw::PerView {
@@ -340,7 +342,7 @@ fn per_view_lists_feed_cameras_and_shadow_views(gpu: &mut GpuTestContext) {
     );
     let c = gpu.assert_images_differ("per_view_shadow_control", &reference, &camera_only);
     println!(
-        "controle (job só na câmera): {:.2} % > 8",
+        "control (job on the camera only): {:.2} % > 8",
         100.0 * c.fraction_over(8)
     );
 }
@@ -370,7 +372,7 @@ fn gpu_written_count_is_respected(gpu: &mut GpuTestContext) {
         Tolerance::PRISM_VS_STANDARD,
     );
     println!(
-        "instance_count = 3 escrito na GPU vs 3 entidades: max {} / 255",
+        "instance_count = 3 written on the GPU vs 3 entities: max {} / 255",
         d.max
     );
     gpu.assert_images_differ("instanced_indirect_not_5", &five, &indirect);

@@ -1,4 +1,4 @@
-// Zera o instance_count dos argumentos de desenho (layout DrawIndexedIndirectArgs em u32).
+// Resets the instance_count of the draw args to zero (DrawIndexedIndirectArgs layout as u32).
 import prism_generated::cull_reset::args;
 
 @compute @workgroup_size(1)

@@ -1,6 +1,6 @@
-// Copia as instâncias para a lista do slot desta view (tests/surface_instances.rs, v0.3.2):
-// `dst[slot * CAP + i] = src[i]` e `counts[slot] = len(src)`. Com `RunInShadowViews`, roda
-// também nas cascatas e nas faces de sombra.
+// Copies the instances into the list of this view's slot (tests/surface_instances.rs, v0.3.2):
+// `dst[slot * CAP + i] = src[i]` and `counts[slot] = len(src)`. With `RunInShadowViews`, it also
+// runs on the shadow cascades and faces.
 import prism_generated::fill_slots::{src_p, src_c, dst_p, dst_c, counts, info};
 
 const CAP: u32 = 8u;

@@ -1,6 +1,7 @@
-//! Inspetor de pixel no caminho instanciado (prism-sjr.10, `docs/phase-4-design.md` §4.3): um
-//! `GpuInstances` de 5 esferas com `InstancedMaterial`; o pixel no centro da instância 1 dá um
-//! registro com `SurfaceInput.instance_index = 1` e a cor dela. Exige a feature `debug`:
+//! Pixel inspector on the instanced path (prism-sjr.10, `docs/phase-4-design.md` §4.3): a
+//! `GpuInstances` of 5 spheres with `InstancedMaterial`; the pixel at the center of instance 1
+//! yields a record with `SurfaceInput.instance_index = 1` and its color. Requires the `debug`
+//! feature:
 //!
 //!   cargo test -p prism_instances --features debug --test debug_instanced
 
@@ -69,14 +70,14 @@ fn pixel_inspector_instanced(gpu: &mut GpuTestContext) {
     let (cam, pos) = {
         let mut q = world.query_filtered::<(Entity, &Camera, &GlobalTransform), With<Camera3d>>();
         let (e, camera, gt) = q.iter(world).next().unwrap();
-        // Ponto da esfera 1 mais perto da câmera (centro + raio na direção dela).
+        // Point of sphere 1 closest to the camera (center + radius towards it).
         let c = PLACEMENTS[1].truncate();
         let p = c + (gt.translation() - c).normalize() * 0.6;
         (e, camera.world_to_viewport(gt, p).unwrap().as_uvec2())
     };
     world.insert_resource(DebugSelection::Pixel { camera: cam, pos });
     let start = gpu.world().resource::<DebugReports>().updates;
-    gpu.update_until("o relatório do pixel instanciado", 120, |w| {
+    gpu.update_until("the instanced pixel report", 120, |w| {
         let r = w.resource::<DebugReports>();
         r.updates > start + 2 && r.pixel.as_ref().is_some_and(|p| p.visible.is_some())
     });
@@ -88,11 +89,11 @@ fn pixel_inspector_instanced(gpu: &mut GpuTestContext) {
         .unwrap();
     let rec = report.visible_record().unwrap();
     println!(
-        "pixel {pos}: {} fragmento(s), instance_index {}, base_color {}",
+        "pixel {pos}: {} fragment(s), instance_index {}, base_color {}",
         report.fragments, rec.input.instance_index, rec.surface.base_color
     );
     assert_eq!(rec.pass, RecordPass::Forward);
-    assert_eq!(rec.input.instance_index, 1, "a instância do desenho");
+    assert_eq!(rec.input.instance_index, 1, "the instance of the draw");
     assert!(
         (rec.surface.base_color - COLORS[1].truncate())
             .abs()

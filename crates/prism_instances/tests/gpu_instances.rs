@@ -1,21 +1,21 @@
-//! Testes de GPU do `GpuInstances` (Fase 2, leva 2), num único `App` headless com quatro câmeras
-//! que renderizam em imagens fora da tela; a verificação é por pixels dos screenshots.
+//! GPU tests for `GpuInstances` (Phase 2, wave 2), in a single headless `App` with four cameras
+//! rendering to offscreen images; verification is done on the screenshots' pixels.
 //!
-//! 1. **Culling na GPU + indireto:** 10 000 instâncias numa grade 100×100; `CullReset` zera o
-//!    `instance_count`, `Cull` (com `GpuOrder::after("reset")`) copia para `visible` só as da
-//!    metade esquerda (x < 0) e conta-as com `atomicAdd`. O desenho usa
-//!    `GpuInstances::indirect(&visible, &args)`. Espera: `instance_count == 5000` (lido de
-//!    volta) e, no screenshot 256×256, a metade esquerda coberta e a direita vazia.
-//! 2. **Contagem fixa:** buffer com 5 instâncias, `GpuInstances::count(&buf, 4)`: as 4 verdes
-//!    aparecem, a 5ª (azul, no centro) não.
-//! 3. **Shader próprio** (`GpuInstanceMaterial::with_shader`) com instâncias `Vec4`: pinta de
+//! 1. **GPU culling + indirect:** 10 000 instances in a 100×100 grid; `CullReset` zeroes the
+//!    `instance_count`, `Cull` (with `GpuOrder::after("reset")`) copies into `visible` only those
+//!    in the left half (x < 0) and counts them with `atomicAdd`. The draw uses
+//!    `GpuInstances::indirect(&visible, &args)`. Expected: `instance_count == 5000` (read back)
+//!    and, in the 256×256 screenshot, the left half covered and the right half empty.
+//! 2. **Fixed count:** buffer with 5 instances, `GpuInstances::count(&buf, 4)`: the 4 green ones
+//!    appear, the 5th (blue, in the center) does not.
+//! 3. **Custom shader** (`GpuInstanceMaterial::with_shader`) with `Vec4` instances: paints
 //!    magenta.
-//! 4. **Mistura alfa** (`InstanceBlend::Alpha`): duas instâncias sobrepostas, verde opaca atrás
-//!    e vermelha com alfa 0,5 na frente, desenhadas nessa ordem: o centro fica com metade de cada.
-//! 5. **Grafo:** `cull` e `reset` vão para um estágio antes do desenho, e o sistema de cópia
-//!    `prism_instances::count` depende do `cull`.
+//! 4. **Alpha blending** (`InstanceBlend::Alpha`): two overlapping instances, opaque green behind
+//!    and red with alpha 0.5 in front, drawn in that order: the center gets half of each.
+//! 5. **Graph:** `cull` and `reset` go to a stage before the draw, and the copy system
+//!    `prism_instances::count` depends on `cull`.
 //!
-//! Sem adapter de GPU (ou com `PRISM_SKIP_GPU=1`) imprime `SKIP` e passa.
+//! Without a GPU adapter (or with `PRISM_SKIP_GPU=1`) it prints `SKIP` and passes.
 //!
 //!   cargo test -p prism_instances --test gpu_instances
 
@@ -99,7 +99,7 @@ fn main() {
     match catch_unwind(AssertUnwindSafe(run)) {
         Ok(AppExit::Success) => {}
         Ok(AppExit::Error(code)) => std::process::exit(code.get().into()),
-        Err(_) if !RENDERER_READY.load(Ordering::SeqCst) => println!("SKIP (sem adapter de GPU)"),
+        Err(_) if !RENDERER_READY.load(Ordering::SeqCst) => println!("SKIP (no GPU adapter)"),
         Err(e) => std::panic::resume_unwind(e),
     }
 }
@@ -129,7 +129,7 @@ fn run() -> AppExit {
         .get_sub_app(prism_bevy_compat::schedule::RenderApp)
         .is_none()
     {
-        println!("SKIP (sem RenderApp)");
+        println!("SKIP (no RenderApp)");
         return AppExit::Success;
     }
     app.run()
@@ -180,7 +180,7 @@ fn setup(
 ) {
     let cube = meshes.add(Cuboid::from_length(1.0));
 
-    // 1. Culling + indireto.
+    // 1. Culling + indirect.
     let all: Vec<InstanceTransform> = (0..N)
         .map(|i| {
             let (gx, gy) = ((i % GRID) as f32, (i / GRID) as f32);
@@ -191,7 +191,7 @@ fn setup(
     let all = gpu.buffer(all);
     let visible = gpu.buffer_uninit::<InstanceTransform>(N as u64);
     let args = gpu.indirect_buffer(vec![0u32; 5]);
-    // Spawn invertido (desenho, cull, reset): a ordem vem do grafo.
+    // Reversed spawn order (draw, cull, reset): the order comes from the graph.
     commands.spawn((
         Mesh3d(cube.clone()),
         GpuInstances::indirect(&visible, &args),
@@ -218,7 +218,7 @@ fn setup(
     let c = camera(&mut gpu, BIG, 0.0, 100.0, Scene::Cull, 0);
     commands.spawn(c);
 
-    // 2. Contagem fixa: 4 de 5.
+    // 2. Fixed count: 4 of 5.
     let q = 12.5;
     let five = gpu.buffer(vec![
         InstanceTransform::new(Vec3::new(-q, -q, 0.0), 20.0, LinearRgba::GREEN),
@@ -236,7 +236,7 @@ fn setup(
     let c = camera(&mut gpu, SMALL, 1000.0, 50.0, Scene::Count, 1);
     commands.spawn(c);
 
-    // 3. Shader próprio, instâncias Vec4.
+    // 3. Custom shader, Vec4 instances.
     let custom = shaders.add(Shader::from_wgsl(
         CUSTOM_SHADER,
         "tests/custom_instances.wgsl",
@@ -251,8 +251,8 @@ fn setup(
     let c = camera(&mut gpu, SMALL, 2000.0, 50.0, Scene::Custom, 2);
     commands.spawn(c);
 
-    // 4. Mistura alfa: verde opaca atrás (z = -5), vermelha com alfa 0,5 na frente (z = 5),
-    // desenhadas na ordem do buffer.
+    // 4. Alpha blending: opaque green behind (z = -5), red with alpha 0.5 in front (z = 5),
+    // drawn in buffer order.
     let pair = gpu.buffer(vec![
         InstanceTransform::new(Vec3::new(0.0, 0.0, -5.0), 20.0, LinearRgba::GREEN),
         InstanceTransform::new(
@@ -281,7 +281,7 @@ fn is_red(p: [u8; 4]) -> bool {
     p[0] > 200 && p[1] < 50 && p[2] < 50
 }
 
-/// Verifica as quatro imagens; `Err` com a primeira falha.
+/// Checks the four images; `Err` with the first failure.
 fn verify(images: &[(Scene, Image)], count: Option<u32>) -> Vec<(bool, String)> {
     let mut out = Vec::new();
     let get = |s: Scene| images.iter().find(|(k, _)| *k == s).map(|(_, i)| i);
@@ -304,8 +304,8 @@ fn verify(images: &[(Scene, Image)], count: Option<u32>) -> Vec<(bool, String)> 
         out.push((
             ok,
             format!(
-                "culling na GPU + GpuInstances::indirect: instance_count = {count:?} (esperado {}), \
-                 metade esquerda {:.1}% coberta, metade direita {right} px",
+                "GPU culling + GpuInstances::indirect: instance_count = {count:?} (expected {}), \
+                 left half {:.1}% covered, right half {right} px",
                 N / 2,
                 frac * 100.0
             ),
@@ -319,20 +319,18 @@ fn verify(images: &[(Scene, Image)], count: Option<u32>) -> Vec<(bool, String)> 
         let ok = green && center[..3] == [0, 0, 0];
         out.push((
             ok,
-            format!("GpuInstances::count(&buf, 4): 4 quadrantes verdes {green}, centro {center:?} (5ª instância não desenhada)"),
+            format!("GpuInstances::count(&buf, 4): 4 green quadrants {green}, center {center:?} (5th instance not drawn)"),
         ));
     }
     if let Some(img) = get(Scene::Blend) {
-        // 0,5 vermelho + 0,5 verde (linear) → ≈ 188 em sRGB nos dois canais.
+        // 0.5 red + 0.5 green (linear) → ≈ 188 in sRGB on both channels.
         let c = srgb(img, SMALL / 2, SMALL / 2);
         let corner = srgb(img, 1, 1);
         let half = |v: u8| (170..=205).contains(&v);
         let ok = half(c[0]) && half(c[1]) && c[2] < 20 && corner[..3] == [0, 0, 0];
         out.push((
             ok,
-            format!(
-                "InstanceBlend::Alpha (vermelha 50% sobre verde): centro {c:?}, canto {corner:?}"
-            ),
+            format!("InstanceBlend::Alpha (50% red over green): center {c:?}, corner {corner:?}"),
         ));
     }
     if let Some(img) = get(Scene::Custom) {
@@ -342,7 +340,7 @@ fn verify(images: &[(Scene, Image)], count: Option<u32>) -> Vec<(bool, String)> 
         out.push((
             ok,
             format!(
-                "GpuInstanceMaterial::with_shader (instâncias Vec4): centro {c:?}, canto {corner:?}"
+                "GpuInstanceMaterial::with_shader (Vec4 instances): center {c:?}, corner {corner:?}"
             ),
         ));
     }
@@ -363,13 +361,13 @@ fn check(
     *frame += 1;
     let f = *frame;
     if device.is_none() && f > 300 {
-        println!("SKIP (sem RenderDevice depois de 300 frames)");
+        println!("SKIP (no RenderDevice after 300 frames)");
         exit.write(AppExit::Success);
         return;
     }
     if f < 60 || shots.requested && shots.images.len() < 4 {
         if f > 2000 {
-            println!("FAIL timeout esperando screenshots");
+            println!("FAIL timeout waiting for screenshots");
             exit.write(AppExit::error());
         }
         return;
@@ -390,17 +388,17 @@ fn check(
         }
         return;
     }
-    // Quatro imagens prontas.
+    // Four images ready.
     let count = mirror.latest().map(|v| v[1]);
     let results = verify(&shots.images, count);
     shots.attempts += 1;
     let all_ok = results.len() == 4 && results.iter().all(|(ok, _)| *ok);
     if !all_ok && shots.attempts < 5 {
-        // Pipelines podem ainda estar compilando: tenta de novo.
+        // Pipelines may still be compiling: try again.
         shots.requested = false;
         return;
     }
-    // Grafo.
+    // Graph.
     let order_ok = match (
         graph.find("cull"),
         graph.find("reset"),
@@ -409,7 +407,7 @@ fn check(
         (Some(cull), Some(reset), Some(copy)) => {
             let (pc, pr, pcopy) = (graph.plan(cull), graph.plan(reset), graph.plan(copy));
             println!(
-                "plano: reset {:?}#{}, cull {:?}#{}, cópia {:?}#{}",
+                "plan: reset {:?}#{}, cull {:?}#{}, copy {:?}#{}",
                 pr.stage, pr.rank, pc.stage, pc.rank, pcopy.stage, pcopy.rank
             );
             graph.depends_on(copy, cull) && pr.rank < pc.rank && pc.rank < pcopy.rank
@@ -419,16 +417,16 @@ fn check(
     let mut failed = false;
     for (ok, msg) in results.into_iter().chain([(
         order_ok,
-        "grafo: reset → cull → cópia do instance_count (prism_instances::count)".to_string(),
+        "graph: reset → cull → instance_count copy (prism_instances::count)".to_string(),
     )]) {
         println!("{} {msg}", if ok { "PASS" } else { "FAIL" });
         failed |= !ok;
     }
     if !all_ok {
-        println!("FAIL (depois de {} tentativas, frame {f})", shots.attempts);
+        println!("FAIL (after {} attempts, frame {f})", shots.attempts);
     }
     if graph.has_errors() {
-        println!("FAIL diagnósticos do grafo: {:?}", graph.diagnostics());
+        println!("FAIL graph diagnostics: {:?}", graph.diagnostics());
         failed = true;
     }
     exit.write(if failed || !all_ok {

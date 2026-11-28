@@ -1,12 +1,12 @@
-//! [`GpuMesh`]: geometria gerada na GPU por kernels e desenhada como uma `Mesh3d` comum
+//! [`GpuMesh`]: geometry generated on the GPU by kernels and drawn as a regular `Mesh3d`
 //! (prism-qzi.26, `docs/phase-3-design.md` §3.8).
 //!
-//! Um kernel escreve vértices ([`GpuMeshVertex`]) e índices (`u32`, relativos à mesh) em
-//! `GpuBuffer`s comuns; o Prism copia (GPU → GPU, sem ida e volta pela CPU) esses buffers para a
-//! posição da mesh nos slabs do mesh allocator do Bevy, todo frame, num sistema de render do
-//! grafo (`prism_instances::gpu_mesh`, estágio `FrameStart`, depois dos kernels que escrevem os
-//! buffers). A entidade é uma `Mesh3d` comum: qualquer material (`StandardMaterial` ou surface
-//! material), prepass, deferred e sombras.
+//! A kernel writes vertices ([`GpuMeshVertex`]) and indices (`u32`, mesh-relative) into regular
+//! `GpuBuffer`s; Prism copies (GPU → GPU, no round trip through the CPU) those buffers to the
+//! mesh's position in the slabs of Bevy's mesh allocator, every frame, in a graph render system
+//! (`prism_instances::gpu_mesh`, stage `FrameStart`, after the kernels that write the buffers).
+//! The entity is a regular `Mesh3d`: any material (`StandardMaterial` or surface material),
+//! prepass, deferred and shadows.
 //!
 //! ```no_run
 //! # use bevy::prelude::*;
@@ -17,7 +17,7 @@
 //!          mut mats: ResMut<Assets<StandardMaterial>>) {
 //!     let vertices = gpu.buffer_uninit::<GpuMeshVertex>(65 * 65);
 //!     let indices = gpu.buffer_uninit::<u32>(64 * 64 * 6);
-//!     // .. um kernel escreve `vertices`/`indices` (ver o WESL abaixo) ..
+//!     // .. a kernel writes `vertices`/`indices` (see the WESL below) ..
 //!     let terrain = GpuMesh::new(&mut meshes, &vertices, &indices, 65 * 65, 64 * 64 * 6);
 //!     commands.spawn((terrain.bundle(), MeshMaterial3d(mats.add(Color::WHITE))));
 //! }
@@ -26,26 +26,26 @@
 //! ```wesl
 //! import bevy_prism::mesh::GpuMeshVertex;
 //! // vertices[i] = GpuMeshVertex(array(p.x, p.y, p.z), array(n.x, n.y, n.z), array(uv.x, uv.y));
-//! // indices[k] = i;   // relativo à mesh (o Bevy soma o base_vertex no desenho)
+//! // indices[k] = i;   // mesh-relative (Bevy adds base_vertex at draw time)
 //! ```
 //!
-//! # Layout e limites
+//! # Layout and limits
 //!
-//! - Vértice: posição, normal e UV 0 (`Float32x3`, `Float32x3`, `Float32x2`, 32 bytes, nesta
-//!   ordem: a ordem do buffer intercalado do Bevy). Sem tangentes, sem compressão. Índices
-//!   `u32`, `TriangleList`.
-//! - **Contagem fixa:** `vertex_count`/`index_count` são a capacidade da mesh; a cauda não usada
-//!   deve ter triângulos degenerados (índices iguais). Contagem indireta só pelo caminho
-//!   [`GpuInstances`](crate::GpuInstances).
-//! - **Culling:** o AABB da mesh é desconhecido na CPU: o [`GpuMesh`] põe `NoFrustumCulling`
-//!   na entidade, ou o `Aabb` dado em [`with_bounds`](GpuMesh::with_bounds).
-//! - **Mesh allocator:** a mesh é `RenderAssetUsages::RENDER_WORLD` (os dados de CPU são só
-//!   zeros de reserva). Quando um slab cresce, o Bevy 0.20.1 copia o conteúdo antigo na GPU
-//!   (`SlabAllocator::reallocate_slab`), e a cópia do Prism roda **todo frame** a partir dos
-//!   buffers do kernel, resolvendo a posição atual no alocador: a geometria nunca fica perdida
-//!   nem desatualizada por realocação (verificado em `tests/gpu_mesh.rs`). Custo: uma cópia de
-//!   `32 × vertex_count + 4 × index_count` bytes por frame. Não modifique o asset `Mesh` na CPU
-//!   (o Bevy o reenviaria com os zeros de reserva até a cópia seguinte).
+//! - Vertex: position, normal and UV 0 (`Float32x3`, `Float32x3`, `Float32x2`, 32 bytes, in
+//!   this order: the order of Bevy's interleaved buffer). No tangents, no compression. `u32`
+//!   indices, `TriangleList`.
+//! - **Fixed count:** `vertex_count`/`index_count` are the mesh capacity; the unused tail must
+//!   hold degenerate triangles (equal indices). Indirect count only through the
+//!   [`GpuInstances`](crate::GpuInstances) path.
+//! - **Culling:** the mesh AABB is unknown on the CPU: [`GpuMesh`] puts `NoFrustumCulling` on
+//!   the entity, or the `Aabb` given in [`with_bounds`](GpuMesh::with_bounds).
+//! - **Mesh allocator:** the mesh is `RenderAssetUsages::RENDER_WORLD` (the CPU data is just
+//!   placeholder zeros). When a slab grows, Bevy 0.20.1 copies the old contents on the GPU
+//!   (`SlabAllocator::reallocate_slab`), and Prism's copy runs **every frame** from the kernel's
+//!   buffers, resolving the current position in the allocator: the geometry is never lost or
+//!   stale after a reallocation (verified in `tests/gpu_mesh.rs`). Cost: a copy of
+//!   `32 × vertex_count + 4 × index_count` bytes per frame. Do not modify the `Mesh` asset on
+//!   the CPU (Bevy would re-upload it with the placeholder zeros until the next copy).
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::primitives::Aabb;
@@ -60,25 +60,25 @@ use prism_compute::{GpuStage, PrismResources};
 use prism_gpu::{GpuBuffer, GpuType};
 use prism_graph::{Access, GpuResource};
 
-/// Nome (e rótulo no grafo) do sistema de render que copia os [`GpuMesh`] para o alocador.
+/// Name (and graph label) of the render system that copies the [`GpuMesh`]es to the allocator.
 pub const GPU_MESH_COPY_LABEL: &str = "prism_instances::gpu_mesh";
 
-/// Um vértice de [`GpuMesh`] (módulo WESL `bevy_prism::mesh`): 32 bytes, o layout intercalado
-/// do Bevy para posição + normal + UV 0.
+/// A [`GpuMesh`] vertex (WESL module `bevy_prism::mesh`): 32 bytes, Bevy's interleaved layout
+/// for position + normal + UV 0.
 #[derive(GpuType, Clone, Copy, Debug, Default, PartialEq)]
 #[gpu(module = "bevy_prism::mesh")]
 #[repr(C)]
 pub struct GpuMeshVertex {
-    /// Posição (espaço local).
+    /// Position (local space).
     pub position: [f32; 3],
-    /// Normal (espaço local, normalizada).
+    /// Normal (local space, normalized).
     pub normal: [f32; 3],
     /// UV 0.
     pub uv: [f32; 2],
 }
 
 impl GpuMeshVertex {
-    /// Vértice com `position`, `normal` e `uv`.
+    /// Vertex with `position`, `normal` and `uv`.
     pub fn new(position: Vec3, normal: Vec3, uv: Vec2) -> Self {
         Self {
             position: position.to_array(),
@@ -88,12 +88,12 @@ impl GpuMeshVertex {
     }
 }
 
-/// Bytes por vértice ([`GpuMeshVertex`]).
+/// Bytes per vertex ([`GpuMeshVertex`]).
 pub const GPU_MESH_VERTEX_SIZE: u64 = 32;
 
-/// Mesh cujos vértices e índices são escritos por kernels (ver o [módulo](self)).
+/// Mesh whose vertices and indices are written by kernels (see the [module](self)).
 ///
-/// Ao entrar numa entidade, põe `NoFrustumCulling` (ou o `Aabb` de
+/// When inserted on an entity, adds `NoFrustumCulling` (or the `Aabb` from
 /// [`with_bounds`](Self::with_bounds) + `NoAutoAabb`).
 #[derive(Component, Clone, Debug, PartialEq)]
 #[component(on_insert = gpu_mesh_culling)]
@@ -107,13 +107,13 @@ pub struct GpuMesh {
 }
 
 impl GpuMesh {
-    /// Cria a mesh de reserva (`vertex_count` vértices, `index_count` índices `u32`) em
-    /// `meshes` e liga-a aos buffers escritos pelos kernels. Os buffers precisam ter pelo menos
-    /// essas capacidades.
+    /// Creates the placeholder mesh (`vertex_count` vertices, `index_count` `u32` indices) in
+    /// `meshes` and binds it to the buffers written by the kernels. The buffers must have at
+    /// least those capacities.
     ///
     /// # Panics
     ///
-    /// Se `index_count` não for múltiplo de 3.
+    /// If `index_count` is not a multiple of 3.
     pub fn new(
         meshes: &mut Assets<Mesh>,
         vertices: &GpuBuffer<GpuMeshVertex>,
@@ -123,7 +123,7 @@ impl GpuMesh {
     ) -> Self {
         assert!(
             index_count.is_multiple_of(3),
-            "GpuMesh: index_count ({index_count}) tem de ser múltiplo de 3 (TriangleList)"
+            "GpuMesh: index_count ({index_count}) must be a multiple of 3 (TriangleList)"
         );
         let n = vertex_count as usize;
         let mesh = Mesh::new(
@@ -144,23 +144,23 @@ impl GpuMesh {
         }
     }
 
-    /// Caixa (espaço local) que contém toda a geometria gerada: liga o frustum culling.
+    /// Box (local space) that contains all the generated geometry: enables frustum culling.
     pub fn with_bounds(mut self, min: Vec3, max: Vec3) -> Self {
         self.bounds = Some(Aabb::from_min_max(min, max));
         self
     }
 
-    /// A mesh de reserva (para `Mesh3d`).
+    /// The placeholder mesh (for `Mesh3d`).
     pub fn mesh(&self) -> Handle<Mesh> {
         self.mesh.clone()
     }
 
-    /// Capacidade de vértices.
+    /// Vertex capacity.
     pub fn vertex_count(&self) -> u32 {
         self.vertex_count
     }
 
-    /// Capacidade de índices.
+    /// Index capacity.
     pub fn index_count(&self) -> u32 {
         self.index_count
     }
@@ -187,8 +187,8 @@ fn gpu_mesh_culling(mut world: DeferredWorld, ctx: HookContext) {
     }
 }
 
-/// O sistema de cópia lê todos os buffers dos [`GpuMesh`] (para o grafo) e só roda se houver
-/// algum.
+/// The copy system reads all the [`GpuMesh`] buffers (for the graph) and only runs if there is
+/// any.
 pub(crate) fn sync_mesh_copy(
     q: Query<&GpuMesh>,
     registry: Option<ResMut<prism_compute::RenderSystemRegistry>>,
@@ -229,7 +229,7 @@ pub(crate) struct ExtractedGpuMesh {
     index_count: u32,
 }
 
-/// Os [`GpuMesh`] do frame (render world).
+/// The frame's [`GpuMesh`]es (render world).
 #[derive(Resource, Default)]
 pub(crate) struct ExtractedGpuMeshes(Vec<ExtractedGpuMesh>);
 
@@ -243,15 +243,15 @@ pub(crate) fn extract_gpu_meshes(mut out: ResMut<ExtractedGpuMeshes>, q: Extract
             vertex_count: m.vertex_count,
             index_count: m.index_count,
         };
-        // A mesma mesh em várias entidades: copia uma vez.
+        // The same mesh on several entities: copy it once.
         if !out.0.iter().any(|e| e.mesh == item.mesh) {
             out.0.push(item);
         }
     }
 }
 
-/// Sistema de render do Prism (`prism_instances::gpu_mesh`, `FrameStart`): copia os buffers de
-/// cada [`GpuMesh`] para a posição **atual** da mesh nos slabs do mesh allocator.
+/// Prism render system (`prism_instances::gpu_mesh`, `FrameStart`): copies the buffers of each
+/// [`GpuMesh`] to the mesh's **current** position in the mesh allocator's slabs.
 fn copy_gpu_meshes(
     mut ctx: RenderContext,
     res: PrismResources,

@@ -1,10 +1,10 @@
-//! Desenho instanciado alimentado por compute (Fase 2, bead E2_INST; proposta §7.7).
+//! Compute-fed instanced drawing (Phase 2, bead E2_INST; proposal §7.7).
 //!
-//! [`GpuInstances`] desenha a [`Mesh3d`] da entidade **N vezes**; os dados de cada instância
-//! vêm de um [`GpuBuffer<T>`](prism_gpu::GpuBuffer) escrito por kernels, sem ida e volta pela
-//! CPU. O número de instâncias é fixo ([`GpuInstances::count`]) ou decidido na GPU
-//! ([`GpuInstances::indirect`]: um kernel escreve o `instance_count` de um
-//! [`DrawIndirectArgs`]/[`DrawIndexedIndirectArgs`], por exemplo depois de um culling).
+//! [`GpuInstances`] draws the entity's [`Mesh3d`] **N times**; each instance's data comes from
+//! a [`GpuBuffer<T>`](prism_gpu::GpuBuffer) written by kernels, with no round trip through the
+//! CPU. The instance count is fixed ([`GpuInstances::count`]) or decided on the GPU
+//! ([`GpuInstances::indirect`]: a kernel writes the `instance_count` of a
+//! [`DrawIndirectArgs`]/[`DrawIndexedIndirectArgs`], e.g. after culling).
 //!
 //! ```no_run
 //! use bevy::prelude::*;
@@ -14,11 +14,11 @@
 //!
 //! fn setup(mut commands: Commands, mut gpu: GpuAssets, mut meshes: ResMut<Assets<Mesh>>) {
 //!     let cubes = gpu.buffer_uninit::<InstanceTransform>(100_000);
-//!     // .. um kernel escreve `cubes` (posição + escala, cor) todo frame ..
+//!     // .. a kernel writes `cubes` (position + scale, color) every frame ..
 //!     commands.spawn((
 //!         Mesh3d(meshes.add(Cuboid::from_length(1.0))),
 //!         GpuInstances::count(&cubes, 100_000),
-//!         GpuInstanceMaterial::default(), // opcional: Lambert com uma luz direcional fixa
+//!         GpuInstanceMaterial::default(), // optional: Lambert with a fixed directional light
 //!     ));
 //! }
 //!
@@ -28,57 +28,57 @@
 //!     .run();
 //! ```
 //!
-//! # Como funciona
+//! # How it works
 //!
-//! - **Grafo da GPU:** cada entidade ganha um [`GpuConsumer`] (estágio
-//!   [`GpuStage::AfterPrepass`]) que lê o buffer de instâncias e o de argumentos. Os kernels que
-//!   escrevem esses buffers vão, pela inferência de estágio, para antes do main pass (um job
-//!   global sem `GpuStage` vai para `FrameStart`).
-//! - **Contagem indireta:** o Prism copia só o `instance_count` (4 bytes no `byte_offset` do
-//!   buffer do usuário) para um buffer de argumentos interno, que tem os campos da geometria
-//!   (`index_count`, `first_index`, `base_vertex`) certos para a posição da mesh no mesh
-//!   allocator do Bevy. A cópia é um sistema de render do Prism (`prism_instances::count`, no
-//!   `AfterPrepass`), ordenado pelo grafo depois de quem escreve os argumentos. Por isso o kernel
-//!   só precisa escrever `instance_count`; os outros campos são ignorados.
-//! - **Render:** um pipeline próprio (`SpecializedMeshPipeline`, só a posição dos vértices) e um
-//!   item na fase `Transparent3d` por câmera; o vertex shader lê `instances[instance_index]`.
-//!   Iluminação simples: Lambert com uma luz direcional fixa e normais planas (derivadas da
-//!   posição no fragment shader), ou sem luz ([`InstanceLighting::Unlit`]). As luzes da cena
-//!   não são usadas.
-//! - **Culling:** as instâncias **não** passam pelo frustum culling do Bevy (a entidade exige
-//!   `NoFrustumCulling`; o AABB da mesh não diz nada sobre onde as instâncias estão). Culling é
-//!   na GPU: um kernel do usuário compacta as instâncias visíveis e escreve o `instance_count`
-//!   (ver `tests/gpu_instances.rs`). A visibilidade da entidade (`Visibility`) é respeitada;
-//!   `RenderLayers` não.
+//! - **GPU graph:** each entity gets a [`GpuConsumer`] (stage [`GpuStage::AfterPrepass`]) that
+//!   reads the instance buffer and the args buffer. The kernels that write those buffers go,
+//!   through stage inference, before the main pass (a global job with no `GpuStage` goes to
+//!   `FrameStart`).
+//! - **Indirect count:** Prism copies only the `instance_count` (4 bytes at the `byte_offset` of
+//!   the user's buffer) into an internal args buffer, whose geometry fields (`index_count`,
+//!   `first_index`, `base_vertex`) are correct for the mesh's position in Bevy's mesh allocator.
+//!   The copy is a Prism render system (`prism_instances::count`, in `AfterPrepass`), ordered by
+//!   the graph after whoever writes the args. So the kernel only needs to write
+//!   `instance_count`; the other fields are ignored.
+//! - **Render:** a dedicated pipeline (`SpecializedMeshPipeline`, vertex positions only) and one
+//!   item in the `Transparent3d` phase per camera; the vertex shader reads
+//!   `instances[instance_index]`. Simple lighting: Lambert with a fixed directional light and
+//!   flat normals (derived from the position in the fragment shader), or unlit
+//!   ([`InstanceLighting::Unlit`]). Scene lights are not used.
+//! - **Culling:** instances do **not** go through Bevy's frustum culling (the entity requires
+//!   `NoFrustumCulling`; the mesh AABB says nothing about where the instances are). Culling
+//!   happens on the GPU: a user kernel compacts the visible instances and writes the
+//!   `instance_count` (see `tests/gpu_instances.rs`). The entity's visibility (`Visibility`) is
+//!   respected; `RenderLayers` is not.
 //!
-//! # Surface materials (Fase 3)
+//! # Surface materials (Phase 3)
 //!
-//! Com um [`InstancedMaterial`] na entidade, as instâncias são desenhadas por um
-//! `SurfaceMaterial` (`#[derive(SurfaceMaterial)]`), com o mesmo `surface()`/`vertex()` de uma
-//! mesh comum e PBR completo no main pass, no prepass, no G-buffer e nas sombras (v0.3.2): ver o
-//! módulo [`surface`]. Uma lista de instâncias por view (várias câmeras, culling por cascata de
-//! sombra): [`GpuInstances::per_view`]. Sem ele, vale o material embutido abaixo
-//! ([`GpuInstanceMaterial`]).
+//! With an [`InstancedMaterial`] on the entity, the instances are drawn by a `SurfaceMaterial`
+//! (`#[derive(SurfaceMaterial)]`), with the same `surface()`/`vertex()` as a regular mesh and
+//! full PBR in the main pass, the prepass, the G-buffer and shadows (v0.3.2): see the
+//! [`surface`] module. One instance list per view (several cameras, per-shadow-cascade
+//! culling): [`GpuInstances::per_view`]. Without it, the built-in material below
+//! ([`GpuInstanceMaterial`]) applies.
 //!
-//! Geometria gerada na GPU (vértices e índices escritos por kernels, desenhada como `Mesh3d`
-//! comum com qualquer material, prepass e sombras): [`GpuMesh`] (módulo [`mesh`]).
+//! GPU-generated geometry (vertices and indices written by kernels, drawn as a regular `Mesh3d`
+//! with any material, prepass and shadows): [`GpuMesh`] ([`mesh`] module).
 //!
-//! Contrato de bindings do material embutido:
+//! Bindings contract of the built-in material:
 //!
-//! | Binding | Conteúdo |
+//! | Binding | Contents |
 //! |---|---|
-//! | `@group(0) @binding(0)` | `var<uniform> view: View` (o `ViewUniform` do Bevy, offset dinâmico) |
-//! | `@group(1) @binding(0)` | `var<storage, read> instances: array<T>` (o buffer do [`GpuInstances`]) |
+//! | `@group(0) @binding(0)` | `var<uniform> view: View` (Bevy's `ViewUniform`, dynamic offset) |
+//! | `@group(1) @binding(0)` | `var<storage, read> instances: array<T>` (the [`GpuInstances`] buffer) |
 //! | `@group(1) @binding(1)` | `var<uniform> params: InstanceParams` (`world_from_local`, `light`, `flags`) |
-//! | `@location(0)` | posição do vértice (`vec3<f32>`) |
+//! | `@location(0)` | vertex position (`vec3<f32>`) |
 //!
-//! Entry points `vertex` e `fragment`. O shader embutido está em [`INSTANCES_SHADER_SOURCE`].
+//! Entry points `vertex` and `fragment`. The built-in shader is in [`INSTANCES_SHADER_SOURCE`].
 //!
-//! # Limitações (Fase 2)
+//! # Limitations (Phase 2)
 //!
-//! - Fase `Transparent3d` (não `Opaque3d`): os itens são ordenados por câmera, escrevem e testam a
-//!   profundidade, mas são desenhados depois dos opacos e não entram no prepass nem nas sombras
-//!   (o caminho com [`InstancedMaterial`] entra neles desde a v0.3.2).
+//! - `Transparent3d` phase (not `Opaque3d`): items are sorted per camera, write and test depth,
+//!   but are drawn after the opaque ones and do not enter the prepass or shadows (the
+//!   [`InstancedMaterial`] path enters them since v0.3.2).
 
 #![warn(missing_docs)]
 
@@ -103,18 +103,19 @@ pub use mesh::{GpuMesh, GpuMeshVertex};
 pub use render::INSTANCES_SHADER_SOURCE;
 pub use surface::InstancedMaterial;
 
-/// Handle do shader embutido (`vertex`/`fragment`) do [`GpuInstanceMaterial`].
+/// Handle of the built-in shader (`vertex`/`fragment`) of [`GpuInstanceMaterial`].
 pub const INSTANCES_SHADER: Handle<Shader> = uuid_handle!("6a0c2f8e-5b7d-4e41-9d0a-3c8b1f27e9a4");
 
-/// Nome (e rótulo no grafo) do sistema de render que copia o `instance_count` indireto.
+/// Name (and graph label) of the render system that copies the indirect `instance_count`.
 pub const COUNT_COPY_LABEL: &str = "prism_instances::count";
 
-/// Como [`COUNT_COPY_LABEL`], no `BeforePrepass`, para os desenhos com [`InstancedMaterial`]
-/// que entram no prepass ou nas sombras (v0.3.2).
+/// Like [`COUNT_COPY_LABEL`], in `BeforePrepass`, for draws with an [`InstancedMaterial`]
+/// that enter the prepass or shadows (v0.3.2).
 pub const COUNT_COPY_DEPTH_LABEL: &str = "prism_instances::count_depth";
 
-/// Convenção de dados por instância do shader embutido (módulo WESL `bevy_prism::instances`):
-/// posição no espaço local da entidade em `xyz`, escala uniforme em `w`, e a cor (linear, RGBA).
+/// Per-instance data convention of the built-in shader (WESL module `bevy_prism::instances`):
+/// position in the entity's local space in `xyz`, uniform scale in `w`, and the color (linear,
+/// RGBA).
 ///
 /// ```wesl
 /// import bevy_prism::instances::InstanceTransform;
@@ -125,14 +126,14 @@ pub const COUNT_COPY_DEPTH_LABEL: &str = "prism_instances::count_depth";
 #[gpu(module = "bevy_prism::instances")]
 #[repr(C)]
 pub struct InstanceTransform {
-    /// `xyz` = posição (espaço local da entidade), `w` = escala uniforme.
+    /// `xyz` = position (entity local space), `w` = uniform scale.
     pub position_scale: Vec4,
-    /// Cor linear RGBA (o alfa só conta com [`InstanceBlend::Alpha`]/[`InstanceBlend::Additive`]).
+    /// Linear RGBA color (alpha only matters with [`InstanceBlend::Alpha`]/[`InstanceBlend::Additive`]).
     pub color: Vec4,
 }
 
 impl InstanceTransform {
-    /// Instância em `position` com escala `scale` e cor `color`.
+    /// Instance at `position` with scale `scale` and color `color`.
     pub fn new(position: Vec3, scale: f32, color: impl Into<LinearRgba>) -> Self {
         let c: LinearRgba = color.into();
         Self {
@@ -142,14 +143,14 @@ impl InstanceTransform {
     }
 }
 
-/// Tipos de argumentos de desenho indireto aceitos por [`GpuInstances::indirect`]: dizem onde
-/// está o `instance_count` (sempre o segundo `u32`, byte 4).
+/// Indirect draw argument types accepted by [`GpuInstances::indirect`]: they say where the
+/// `instance_count` is (always the second `u32`, byte 4).
 ///
-/// `u32` serve para um buffer de argumentos escrito com atômicos
-/// (`#[storage(read_write, atomic)] args: GpuBuffer<u32>`, com o layout de
-/// [`DrawIndirectArgs`] ou [`DrawIndexedIndirectArgs`]).
+/// `u32` is for an args buffer written with atomics
+/// (`#[storage(read_write, atomic)] args: GpuBuffer<u32>`, with the layout of
+/// [`DrawIndirectArgs`] or [`DrawIndexedIndirectArgs`]).
 pub trait DrawArgs: GpuType {
-    /// Byte do `instance_count` no **primeiro** elemento do buffer.
+    /// Byte of the `instance_count` in the **first** element of the buffer.
     const INSTANCE_COUNT_OFFSET: u64 = 4;
 }
 
@@ -157,61 +158,61 @@ impl DrawArgs for DrawIndirectArgs {}
 impl DrawArgs for DrawIndexedIndirectArgs {}
 impl DrawArgs for u32 {}
 
-/// De onde vem o número de instâncias.
+/// Where the instance count comes from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InstanceCount {
-    /// Número fixo (decidido na CPU).
+    /// Fixed number (decided on the CPU).
     Fixed(u32),
-    /// Lido na GPU: o `u32` em `byte_offset` do buffer `args`, escrito por um kernel no mesmo
-    /// frame (o grafo põe o kernel antes do desenho).
+    /// Read on the GPU: the `u32` at `byte_offset` of the `args` buffer, written by a kernel in
+    /// the same frame (the graph puts the kernel before the draw).
     Indirect {
-        /// O buffer com a contagem.
+        /// The buffer holding the count.
         args: Handle<ShaderBuffer>,
-        /// Byte do `instance_count` (múltiplo de 4).
+        /// Byte of the `instance_count` (multiple of 4).
         byte_offset: u64,
     },
-    /// Uma lista e uma contagem **por view** (v0.3.2): a view de slot `s`
-    /// ([`PrismViewSlots`](prism_compute::PrismViewSlots)) desenha `counts[s]` instâncias a partir
-    /// de `instances[s * capacity]`. Ver [`GpuInstances::per_view`].
+    /// One list and one count **per view** (v0.3.2): the view in slot `s`
+    /// ([`PrismViewSlots`](prism_compute::PrismViewSlots)) draws `counts[s]` instances starting
+    /// at `instances[s * capacity]`. See [`GpuInstances::per_view`].
     PerView {
-        /// `counts[s]` = número de instâncias da view de slot `s` (`u32`, atômico no kernel).
+        /// `counts[s]` = instance count of the view in slot `s` (`u32`, atomic in the kernel).
         counts: Handle<ShaderBuffer>,
-        /// Instâncias reservadas por slot no buffer de instâncias.
+        /// Instances reserved per slot in the instance buffer.
         capacity: u32,
-        /// Que lista as views de sombra desenham.
+        /// Which list the shadow views draw.
         shadows: ShadowSlots,
     },
 }
 
-/// Que lista uma view de sombra desenha num [`InstanceCount::PerView`].
+/// Which list a shadow view draws in an [`InstanceCount::PerView`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ShadowSlots {
-    /// A do próprio slot da sombra (culling por cascata/face: um job `#[view]` com
-    /// `RunInShadowViews` a escreve). Padrão.
+    /// The shadow's own slot (per-cascade/face culling: a `#[view]` job with
+    /// `RunInShadowViews` writes it). Default.
     #[default]
     Own,
-    /// A da câmera dona da cascata (sem culling próprio: só o que a câmera vê projeta sombra; as
-    /// sombras pontuais/spot, sem câmera dona, não desenham nada).
+    /// The one of the camera that owns the cascade (no culling of its own: only what the camera
+    /// sees casts shadows; point/spot shadows, with no owner camera, draw nothing).
     Camera,
 }
 
-/// Desenha a [`Mesh3d`] da entidade uma vez por instância de um [`GpuBuffer<T>`], com a
-/// contagem fixa ou indireta (ver o [módulo](crate)).
+/// Draws the entity's [`Mesh3d`] once per instance of a [`GpuBuffer<T>`], with a fixed or
+/// indirect count (see the [module](crate)).
 ///
-/// Exige `NoFrustumCulling` e `NoAutomaticBatching` (inseridos automaticamente). O material é
-/// o [`GpuInstanceMaterial`] da entidade (ou o padrão, se faltar).
+/// Requires `NoFrustumCulling` and `NoAutomaticBatching` (inserted automatically). The material
+/// is the entity's [`GpuInstanceMaterial`] (or the default one, if missing).
 #[derive(Component, Clone, Debug, PartialEq, Eq)]
 #[require(NoFrustumCulling, NoAutomaticBatching)]
 pub struct GpuInstances {
     instances: Handle<ShaderBuffer>,
     count: InstanceCount,
     instance_type: &'static str,
-    /// Bytes por instância (para limitar os slots de [`InstanceCount::PerView`]).
+    /// Bytes per instance (to bound the slots of [`InstanceCount::PerView`]).
     instance_size: u64,
 }
 
 impl GpuInstances {
-    /// `n` instâncias lidas de `buffer` (`instances[0..n]`).
+    /// `n` instances read from `buffer` (`instances[0..n]`).
     pub fn count<T: GpuType>(buffer: &GpuBuffer<T>, n: u32) -> Self {
         Self {
             instances: buffer.handle().clone(),
@@ -221,8 +222,8 @@ impl GpuInstances {
         }
     }
 
-    /// Instâncias lidas de `buffer`, com a contagem decidida na GPU: o `instance_count` de
-    /// `args` (o primeiro elemento), escrito por um kernel no mesmo frame.
+    /// Instances read from `buffer`, with the count decided on the GPU: the `instance_count` of
+    /// `args` (the first element), written by a kernel in the same frame.
     ///
     /// ```no_run
     /// # use bevy::prelude::*;
@@ -230,7 +231,7 @@ impl GpuInstances {
     /// # use prism_gpu::prelude::*;
     /// # use prism_instances::prelude::*;
     /// # fn f(mut gpu: GpuAssets, visible: GpuBuffer<InstanceTransform>) {
-    /// let args = gpu.indirect_buffer(vec![0u32; 5]); // DrawIndexedIndirectArgs como u32 (atômicos)
+    /// let args = gpu.indirect_buffer(vec![0u32; 5]); // DrawIndexedIndirectArgs as u32 (atomics)
     /// let draw = GpuInstances::indirect(&visible, &args);
     /// # }
     /// ```
@@ -238,12 +239,12 @@ impl GpuInstances {
         Self::indirect_at(buffer, args, A::INSTANCE_COUNT_OFFSET)
     }
 
-    /// Como [`indirect`](Self::indirect), com a contagem num `u32` qualquer de `count_buffer`
-    /// (`byte_offset` múltiplo de 4), por exemplo um contador atômico (`byte_offset = 0`).
+    /// Like [`indirect`](Self::indirect), with the count in any `u32` of `count_buffer`
+    /// (`byte_offset` a multiple of 4), e.g. an atomic counter (`byte_offset = 0`).
     ///
     /// # Panics
     ///
-    /// Se `byte_offset` não for múltiplo de 4.
+    /// If `byte_offset` is not a multiple of 4.
     pub fn indirect_at<T: GpuType, A: GpuType>(
         buffer: &GpuBuffer<T>,
         count_buffer: &GpuBuffer<A>,
@@ -251,7 +252,7 @@ impl GpuInstances {
     ) -> Self {
         assert!(
             byte_offset.is_multiple_of(4),
-            "GpuInstances::indirect_at: byte_offset ({byte_offset}) tem de ser múltiplo de 4"
+            "GpuInstances::indirect_at: byte_offset ({byte_offset}) must be a multiple of 4"
         );
         Self {
             instances: buffer.handle().clone(),
@@ -264,15 +265,15 @@ impl GpuInstances {
         }
     }
 
-    /// Uma lista de instâncias **por view** (v0.3.2, prism-aov.26): a view de slot `s`
-    /// (câmeras, cascatas de sombra e faces de luzes pontuais/spot; ver
-    /// [`PrismViewSlots`](prism_compute::PrismViewSlots)) desenha `counts[s]` instâncias a
-    /// partir de `buffer[s * capacity]`. Um job `#[view]` de culling com `#[view(info)]` escreve
-    /// a lista do slot `info.slot` (e, com `RunInShadowViews`, também a das sombras). No
-    /// `vertex()`, `VertexInput.instance_index` é o índice **no buffer** (`s * capacity + i`).
+    /// One instance list **per view** (v0.3.2, prism-aov.26): the view in slot `s` (cameras,
+    /// shadow cascades and point/spot light faces; see
+    /// [`PrismViewSlots`](prism_compute::PrismViewSlots)) draws `counts[s]` instances starting at
+    /// `buffer[s * capacity]`. A `#[view]` culling job with `#[view(info)]` writes the list of
+    /// slot `info.slot` (and, with `RunInShadowViews`, the shadows' lists too). In `vertex()`,
+    /// `VertexInput.instance_index` is the index **into the buffer** (`s * capacity + i`).
     ///
-    /// Slots além de `buffer.len() / capacity` não desenham (aviso no log). Precisa da feature
-    /// `INDIRECT_FIRST_INSTANCE` do wgpu (Metal, Vulkan e DX12 têm).
+    /// Slots beyond `buffer.len() / capacity` do not draw (warning in the log). Requires wgpu's
+    /// `INDIRECT_FIRST_INSTANCE` feature (Metal, Vulkan and DX12 have it).
     ///
     /// ```no_run
     /// # use bevy::prelude::*;
@@ -280,7 +281,7 @@ impl GpuInstances {
     /// # use prism_gpu::prelude::*;
     /// # use prism_instances::prelude::*;
     /// # fn f(mut gpu: GpuAssets, all: GpuBuffer<InstanceTransform>) {
-    /// const SLOTS: u32 = 5; // 1 câmera + 4 cascatas
+    /// const SLOTS: u32 = 5; // 1 camera + 4 cascades
     /// const CAP: u32 = 100_000;
     /// let visible = gpu.buffer_uninit::<InstanceTransform>(u64::from(SLOTS * CAP));
     /// let counts = gpu.buffer(vec![0u32; SLOTS as usize]);
@@ -304,8 +305,8 @@ impl GpuInstances {
         }
     }
 
-    /// Com [`InstanceCount::PerView`], escolhe a lista das views de sombra (padrão
-    /// [`ShadowSlots::Own`]). Sem efeito nos outros modos.
+    /// With [`InstanceCount::PerView`], picks the list of the shadow views (default
+    /// [`ShadowSlots::Own`]). No effect in the other modes.
     pub fn with_shadow_slots(mut self, shadows: ShadowSlots) -> Self {
         if let InstanceCount::PerView { shadows: s, .. } = &mut self.count {
             *s = shadows;
@@ -313,33 +314,33 @@ impl GpuInstances {
         self
     }
 
-    /// Troca a contagem fixa (ou passa para fixa).
+    /// Changes the fixed count (or switches to a fixed one).
     pub fn set_count(&mut self, n: u32) {
         self.count = InstanceCount::Fixed(n);
     }
 
-    /// O buffer de instâncias.
+    /// The instance buffer.
     pub fn instances(&self) -> AssetId<ShaderBuffer> {
         self.instances.id()
     }
 
-    /// De onde vem a contagem.
+    /// Where the count comes from.
     pub fn instance_count(&self) -> &InstanceCount {
         &self.count
     }
 
-    /// Nome do tipo `T` das instâncias.
+    /// Name of the instances' type `T`.
     pub fn instance_type(&self) -> &'static str {
         self.instance_type
     }
 
-    /// O [`GpuConsumer`] equivalente (inserido automaticamente pelo plugin).
+    /// The equivalent [`GpuConsumer`] (inserted automatically by the plugin).
     pub fn consumer(&self) -> GpuConsumer {
         self.consumer_at(GpuStage::AfterPrepass)
     }
 
-    /// O [`GpuConsumer`] no estágio `stage` (`BeforePrepass` quando as instâncias entram no
-    /// prepass ou nas sombras).
+    /// The [`GpuConsumer`] at stage `stage` (`BeforePrepass` when the instances enter the
+    /// prepass or shadows).
     pub fn consumer_at(&self, stage: GpuStage) -> GpuConsumer {
         let mut c = GpuConsumer::new(stage).reads(GpuResource::Buffer(self.instances.id()));
         if let Some(id) = self.count_buffer() {
@@ -348,7 +349,7 @@ impl GpuInstances {
         c
     }
 
-    /// O buffer da contagem indireta (ou das contagens por view).
+    /// The buffer of the indirect count (or of the per-view counts).
     pub fn count_buffer(&self) -> Option<AssetId<ShaderBuffer>> {
         match &self.count {
             InstanceCount::Fixed(_) => None,
@@ -357,22 +358,22 @@ impl GpuInstances {
         }
     }
 
-    /// Bytes por instância.
+    /// Bytes per instance.
     pub fn instance_size(&self) -> u64 {
         self.instance_size
     }
 }
 
-/// Iluminação do material embutido.
+/// Lighting of the built-in material.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum InstanceLighting {
-    /// A cor da instância, sem luz (útil para verificar pixels).
+    /// The instance color, unlit (useful for checking pixels).
     Unlit,
-    /// Lambert com uma luz direcional fixa (as luzes da cena não são usadas na Fase 2).
+    /// Lambert with a fixed directional light (scene lights are not used in Phase 2).
     Lambert {
-        /// Direção em que a luz viaja (espaço do mundo).
+        /// Direction the light travels in (world space).
         direction: Vec3,
-        /// Fração de luz ambiente (`0..=1`).
+        /// Ambient light fraction (`0..=1`).
         ambient: f32,
     },
 }
@@ -386,38 +387,38 @@ impl Default for InstanceLighting {
     }
 }
 
-/// Mistura de cor do material embutido.
+/// Color blending of the built-in material.
 ///
-/// Com [`Alpha`](Self::Alpha) ou [`Additive`](Self::Additive) o desenho testa a profundidade mas
-/// **não** a escreve, e as instâncias são desenhadas na ordem do buffer (a instância 0 primeiro).
-/// Para transparência correta, ordene o buffer de trás para frente (por exemplo com o
-/// `RadixSort` do `prism_std` sobre a profundidade na view, como no exemplo `particles`).
+/// With [`Alpha`](Self::Alpha) or [`Additive`](Self::Additive) the draw tests depth but does
+/// **not** write it, and instances are drawn in buffer order (instance 0 first). For correct
+/// transparency, sort the buffer back to front (e.g. with `prism_std`'s `RadixSort` on view
+/// depth, as in the `particles` example).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum InstanceBlend {
-    /// Opaco (padrão): sem mistura, escreve a profundidade; o alfa da cor é ignorado.
+    /// Opaque (default): no blending, writes depth; the color's alpha is ignored.
     #[default]
     Opaque,
-    /// Mistura alfa clássica (`src * a + dst * (1 - a)`), com o alfa da cor da instância.
+    /// Classic alpha blending (`src * a + dst * (1 - a)`), with the instance color's alpha.
     Alpha,
-    /// Aditiva (`src * a + dst`): brilho, sem depender da ordem.
+    /// Additive (`src * a + dst`): glow, order-independent.
     Additive,
 }
 
-/// Material embutido do desenho instanciado (Fase 2). Opcional: sem ele, o padrão.
+/// Built-in material of the instanced draw (Phase 2). Optional: without it, the default.
 #[derive(Component, Clone, Debug, Default, PartialEq)]
 pub struct GpuInstanceMaterial {
-    /// Iluminação.
+    /// Lighting.
     pub lighting: InstanceLighting,
-    /// Shader próprio (entry points `vertex`/`fragment`, mesmo contrato de bindings do shader
-    /// embutido, ver o [módulo](crate)); `None` = [`INSTANCES_SHADER`]. Com um shader próprio,
-    /// o tipo `T` das instâncias é livre.
+    /// Custom shader (entry points `vertex`/`fragment`, same bindings contract as the built-in
+    /// shader, see the [module](crate)); `None` = [`INSTANCES_SHADER`]. With a custom shader,
+    /// the instances' type `T` is free.
     pub shader: Option<Handle<Shader>>,
-    /// Mistura de cor (padrão: opaco).
+    /// Color blending (default: opaque).
     pub blend: InstanceBlend,
 }
 
 impl GpuInstanceMaterial {
-    /// Sem luz.
+    /// Unlit.
     pub fn unlit() -> Self {
         Self {
             lighting: InstanceLighting::Unlit,
@@ -425,7 +426,7 @@ impl GpuInstanceMaterial {
         }
     }
 
-    /// Com um shader próprio.
+    /// With a custom shader.
     pub fn with_shader(shader: Handle<Shader>) -> Self {
         Self {
             shader: Some(shader),
@@ -433,15 +434,15 @@ impl GpuInstanceMaterial {
         }
     }
 
-    /// Troca a mistura de cor (ver [`InstanceBlend`]).
+    /// Changes the color blending (see [`InstanceBlend`]).
     pub fn with_blend(mut self, blend: InstanceBlend) -> Self {
         self.blend = blend;
         self
     }
 }
 
-/// Plugin do desenho instanciado. Adicione depois do `PrismComputePlugin` (o
-/// `bevy_prism::PrismPlugins` já o inclui).
+/// Instanced drawing plugin. Add it after `PrismComputePlugin` (`bevy_prism::PrismPlugins`
+/// already includes it).
 pub struct PrismInstancesPlugin;
 
 impl Plugin for PrismInstancesPlugin {
@@ -505,7 +506,7 @@ type ConsumerItem<'a> = (
 
 type ConsumerChanged = Or<(Changed<GpuInstances>, Changed<InstancedMaterial>)>;
 
-/// Mantém o [`GpuConsumer`] de cada [`GpuInstances`] atualizado.
+/// Keeps the [`GpuConsumer`] of each [`GpuInstances`] up to date.
 fn sync_consumers(mut commands: Commands, q: Query<ConsumerItem, ConsumerChanged>) {
     for (e, inst, material, current) in &q {
         let stage = if material.is_some_and(InstancedMaterial::depth_passes) {
@@ -526,9 +527,9 @@ fn remove_consumer(remove: On<Remove<GpuInstances>>, mut commands: Commands) {
     }
 }
 
-/// Os sistemas de cópia da contagem leem os buffers de contagem indireta dos seus desenhos (para
-/// o grafo) e só rodam se houver algum: `count_depth` (`BeforePrepass`) para os com
-/// [`InstancedMaterial`] que entram no prepass/sombras, `count` (`AfterPrepass`) para os outros.
+/// The count copy systems read the indirect count buffers of their draws (for the graph) and
+/// only run if there is any: `count_depth` (`BeforePrepass`) for those with an
+/// [`InstancedMaterial`] that enter the prepass/shadows, `count` (`AfterPrepass`) for the rest.
 fn sync_count_copy(
     q: Query<(&GpuInstances, Option<&InstancedMaterial>)>,
     registry: Option<ResMut<RenderSystemRegistry>>,
@@ -562,7 +563,7 @@ fn sync_count_copy(
     }
 }
 
-/// API de uso.
+/// Public API.
 pub mod prelude {
     pub use crate::{
         DrawArgs, GpuInstanceMaterial, GpuInstances, GpuMesh, GpuMeshVertex, InstanceBlend,

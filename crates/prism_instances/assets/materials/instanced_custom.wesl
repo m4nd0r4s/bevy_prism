@@ -1,6 +1,6 @@
-// Módulo do USUÁRIO de `InstancedCustom` (tests/surface_instances_custom.rs; model = Custom): o
-// surface()/vertex() do instanced.wesl e uma luz própria (difuso em 3 degraus + especular do
-// light_std, sombra binarizada) para o caminho instanciado (GpuInstances) usar o loop do light@1.
+// USER module of `InstancedCustom` (tests/surface_instances_custom.rs; model = Custom): the
+// surface()/vertex() of instanced.wesl and custom lighting (3-step diffuse + light_std specular,
+// binarized shadow) so the instanced path (GpuInstances) uses the light@1 loop.
 import bevy_prism::surface::{SurfaceInput, Surface, VertexInput, VertexOut, default_surface, default_vertex};
 import bevy_prism::light::{LightInput, AmbientInput};
 import bevy_prism::light_std::{lambert, specular_ggx, standard_ambient};

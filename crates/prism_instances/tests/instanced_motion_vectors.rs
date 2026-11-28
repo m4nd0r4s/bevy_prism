@@ -1,21 +1,21 @@
-//! prism-aov.45 (Fase 4, leva 3): motion vectors do movimento da entidade no caminho instanciado.
+//! prism-aov.45 (Phase 4, wave 3): motion vectors from the entity's motion on the instanced path.
 //!
-//! - **Diferencial:** um `GpuInstances` (5 instâncias, `InstancedMaterial`) cuja **entidade** se
-//!   move = as mesmas 5 esferas como 5 entidades comuns (`MeshMaterial3d` + `MeshTag`) movidas
-//!   igual, numa câmera com `MotionVectorPrepass`. Compara a textura de motion vectors do prepass
-//!   com o mapeamento do `RenderDebugMode::MotionVectors` do `bevy_dev_tools`
-//!   (`sign(v)·|v|^0,2·0,5 + 0,5`, quantizado em 8 bits): ≤ 1/255.
-//! - **Controle parado:** as mesmas cenas sem movimento (iguais entre si) e o movimento muda os
-//!   motion vectors (prova que o diferencial mede alguma coisa; antes da aov.45 o caminho
-//!   instanciado dava os motion vectors da cena parada).
+//! - **Differential:** a `GpuInstances` (5 instances, `InstancedMaterial`) whose **entity**
+//!   moves = the same 5 spheres as 5 regular entities (`MeshMaterial3d` + `MeshTag`) moved the
+//!   same way, on a camera with `MotionVectorPrepass`. Compares the prepass motion vector texture
+//!   with the mapping of `bevy_dev_tools`'s `RenderDebugMode::MotionVectors`
+//!   (`sign(v)·|v|^0.2·0.5 + 0.5`, quantized to 8 bits): ≤ 1/255.
+//! - **Still control:** the same scenes without motion (equal to each other), and the motion
+//!   changes the motion vectors (proves the differential measures something; before aov.45 the
+//!   instanced path produced the still scene's motion vectors).
 //!
-//! **Por que não o overlay do `bevy_dev_tools`:** o `RenderDebugOverlayPlugin` exige a feature
-//! `bevy_dev_tools` do Bevy, que o workspace não liga (puxa `bevy_ui_render`, `bevy_text`,
-//! `bevy_audio`, ..). O teste lê a textura de motion vectors (`ViewPrepassTextures`) com um
-//! compute próprio no render world (a textura não tem `COPY_SRC`) e aplica o mesmo mapeamento
-//! do overlay na CPU.
+//! **Why not the `bevy_dev_tools` overlay:** `RenderDebugOverlayPlugin` requires Bevy's
+//! `bevy_dev_tools` feature, which the workspace does not enable (it pulls in `bevy_ui_render`,
+//! `bevy_text`, `bevy_audio`, ..). The test reads the motion vector texture
+//! (`ViewPrepassTextures`) with its own compute pass in the render world (the texture has no
+//! `COPY_SRC`) and applies the same overlay mapping on the CPU.
 //!
-//! Sem adapter de GPU (ou com `PRISM_SKIP_GPU=1`) imprime `SKIP` e passa.
+//! Without a GPU adapter (or with `PRISM_SKIP_GPU=1`) it prints `SKIP` and passes.
 //!
 //!   cargo test -p prism_instances --test instanced_motion_vectors
 
@@ -63,23 +63,23 @@ const COLORS: [Vec4; 5] = [
     Vec4::new(0.7, 0.3, 0.8, 1.0),
 ];
 
-/// Deslocamento por frame das entidades que se movem.
+/// Per-frame displacement of the moving entities.
 const STEP: Vec3 = Vec3::new(0.06, 0.02, -0.03);
-/// Frames com movimento antes da leitura.
+/// Frames with motion before the read.
 const MOVING_FRAMES: u32 = 4;
 
-/// Entidade que o teste move.
+/// Entity the test moves.
 #[derive(Component)]
 struct Mover;
 
 // ---------------------------------------------------------------------------
-// Leitura dos motion vectors (render world)
+// Motion vector readback (render world)
 // ---------------------------------------------------------------------------
 
-/// Uma leitura: `(largura, altura, rg por pixel)`.
+/// One reading: `(width, height, rg per pixel)`.
 type MotionReading = (u32, u32, Vec<[f32; 2]>);
 
-/// A última textura de motion vectors lida.
+/// The last motion vector texture read.
 #[derive(Resource, Clone, Default)]
 struct MotionProbe(Arc<Mutex<Option<MotionReading>>>);
 
@@ -102,8 +102,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 ";
 
-/// Depois de o frame ser enviado (`Cleanup`), copia a textura de motion vectors da câmera
-/// (a única com `MotionVectorPrepass`) para um buffer e o lê de forma síncrona.
+/// After the frame is submitted (`Cleanup`), copies the camera's motion vector texture (the only
+/// one with `MotionVectorPrepass`) into a buffer and reads it synchronously.
 fn read_motion_vectors(
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
@@ -193,14 +193,14 @@ fn read_motion_vectors(
 }
 
 // ---------------------------------------------------------------------------
-// Cena
+// Scene
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Draw {
-    /// 5 entidades comuns (`MeshMaterial3d` + `MeshTag(i)`).
+    /// 5 regular entities (`MeshMaterial3d` + `MeshTag(i)`).
     Entities,
-    /// Um `GpuInstances::count(&placements, 5)`.
+    /// One `GpuInstances::count(&placements, 5)`.
     Instanced,
 }
 
@@ -215,8 +215,8 @@ fn setup(gpu: &mut GpuTestContext) -> MotionProbe {
     probe
 }
 
-/// Motion vectors depois de `MOVING_FRAMES` frames movendo a(s) entidade(s) (`moving`) ou com
-/// a cena parada, mapeados como no `RenderDebugMode::MotionVectors` (RG em 8 bits).
+/// Motion vectors after `MOVING_FRAMES` frames moving the entity(ies) (`moving`) or with the
+/// scene still, mapped as in `RenderDebugMode::MotionVectors` (RG in 8 bits).
 fn motion(gpu: &mut GpuTestContext, probe: &MotionProbe, draw: Draw, moving: bool) -> Motion {
     let placements = gpu.buffer(PLACEMENTS.to_vec());
     let colors = gpu.buffer(COLORS.to_vec());
@@ -260,7 +260,7 @@ fn motion(gpu: &mut GpuTestContext, probe: &MotionProbe, draw: Draw, moving: boo
             }
         }
     });
-    // Pipelines prontos e a cena estável (parada).
+    // Pipelines ready and the scene stable (still).
     gpu.preview_capture(&session);
     for k in 1..=MOVING_FRAMES {
         if moving {
@@ -275,7 +275,7 @@ fn motion(gpu: &mut GpuTestContext, probe: &MotionProbe, draw: Draw, moving: boo
     }
     let (w, h, raw) = probe
         .take()
-        .expect("sem leitura dos motion vectors (câmera sem MotionVectorPrepass?)");
+        .expect("no motion vector reading (camera without MotionVectorPrepass?)");
     gpu.preview_end(session);
     assert_eq!((w, h), (256, 256));
     let mapped = raw
@@ -285,19 +285,19 @@ fn motion(gpu: &mut GpuTestContext, probe: &MotionProbe, draw: Draw, moving: boo
     Motion { mapped, raw }
 }
 
-/// Motion vectors de uma captura: crus (`Rg16Float` lido como `f32`, 1,0 = a tela inteira) e no
-/// mapeamento do overlay (8 bits).
+/// Motion vectors of a capture: raw (`Rg16Float` read as `f32`, 1.0 = the whole screen) and in
+/// the overlay mapping (8 bits).
 struct Motion {
     mapped: Vec<[u8; 2]>,
     raw: Vec<[f32; 2]>,
 }
 
-/// Abaixo disto o motion vector é ruído de ponto flutuante (a cena parada dá até ~2e-7, que o
-/// `|v|^0,2` do overlay amplia para alguns /255).
+/// Below this the motion vector is floating-point noise (the still scene gives up to ~2e-7,
+/// which the overlay's `|v|^0.2` amplifies to a few /255).
 const STILL: f32 = 1e-5;
 
 impl Motion {
-    /// Pixels com movimento de verdade (`|v| > 1e-4`, ~0,03 px a 256 px).
+    /// Pixels with actual motion (`|v| > 1e-4`, ~0.03 px at 256 px).
     fn moving_pixels(&self) -> usize {
         self.raw
             .iter()
@@ -305,14 +305,14 @@ impl Motion {
             .count()
     }
 
-    /// Maior `|v|`.
+    /// Largest `|v|`.
     fn max_abs(&self) -> f32 {
         self.raw
             .iter()
             .fold(0f32, |m, v| m.max(v[0].abs()).max(v[1].abs()))
     }
 
-    /// Maior diferença crua por canal.
+    /// Largest raw difference per channel.
     fn max_raw_diff(&self, other: &Motion) -> f32 {
         self.raw.iter().zip(&other.raw).fold(0f32, |m, (a, b)| {
             m.max((a[0] - b[0]).abs()).max((a[1] - b[1]).abs())
@@ -320,13 +320,13 @@ impl Motion {
     }
 }
 
-/// O mapeamento do `RenderDebugMode::MotionVectors` (`bevy_dev_tools/render_debug`,
-/// `debug_overlay.wesl`): `sign(v) · |v|^0,2 · 0,5 + 0,5`.
+/// The mapping of `RenderDebugMode::MotionVectors` (`bevy_dev_tools/render_debug`,
+/// `debug_overlay.wesl`): `sign(v) · |v|^0.2 · 0.5 + 0.5`.
 fn overlay_map(v: f32) -> f32 {
     v.signum() * v.abs().powf(0.2) * 0.5 + 0.5
 }
 
-/// `(max diferença por canal, pixels com diferença > 1)`.
+/// `(max difference per channel, pixels with difference > 1)`.
 fn diff(a: &[[u8; 2]], b: &[[u8; 2]]) -> (u8, usize) {
     let mut max = 0;
     let mut over = 0;
@@ -351,7 +351,7 @@ fn instanced_motion_vectors(gpu: &mut GpuTestContext) {
     let pct = |n: usize| 100.0 * n as f32 / total as f32;
     let (m, n) = (entities.moving_pixels(), instanced.moving_pixels());
     println!(
-        "pixels com movimento: entidades {m} ({:.1} %, max |v| {:.4}), instanciado {n} \
+        "moving pixels: entities {m} ({:.1} %, max |v| {:.4}), instanced {n} \
          ({:.1} %, max |v| {:.4})",
         pct(m),
         entities.max_abs(),
@@ -360,46 +360,46 @@ fn instanced_motion_vectors(gpu: &mut GpuTestContext) {
     );
     let (max, over) = diff(&entities.mapped, &instanced.mapped);
     println!(
-        "em movimento, instanciado vs 5 entidades: max {max} / 255, {over} pixels > 1 \
-         (cru: max {:e})",
+        "moving, instanced vs 5 entities: max {max} / 255, {over} pixels > 1 \
+         (raw: max {:e})",
         entities.max_raw_diff(&instanced)
     );
     let (smax, sover) = diff(&entities_still.mapped, &instanced_still.mapped);
     println!(
-        "parados, instanciado vs 5 entidades: max {smax} / 255, {sover} pixels > 1 (|v| máx: \
-         {:e} e {:e})",
+        "still, instanced vs 5 entities: max {smax} / 255, {sover} pixels > 1 (max |v|: \
+         {:e} and {:e})",
         entities_still.max_abs(),
         instanced_still.max_abs()
     );
     let (cmax, cover) = diff(&entities.mapped, &entities_still.mapped);
     println!(
-        "controle (entidades em movimento vs paradas): max {cmax} / 255, {:.1} % > 1",
+        "control (moving vs still entities): max {cmax} / 255, {:.1} % > 1",
         pct(cover)
     );
     let (imax, iover) = diff(&instanced.mapped, &instanced_still.mapped);
     println!(
-        "instanciado em movimento vs parado: max {imax} / 255, {:.1} % > 1",
+        "instanced moving vs still: max {imax} / 255, {:.1} % > 1",
         pct(iover)
     );
     assert!(
         m > total / 50,
-        "poucos pixels com movimento na referência: {m}"
+        "too few moving pixels in the reference: {m}"
     );
     assert!(
         max <= 1,
         "motion vectors: max {max} / 255 ({over} pixels > 1)"
     );
-    assert!(smax <= 1, "parados: max {smax} / 255 ({sover} pixels > 1)");
+    assert!(smax <= 1, "still: max {smax} / 255 ({sover} pixels > 1)");
     assert!(
         entities_still.max_abs() < STILL && instanced_still.max_abs() < STILL,
-        "cena parada com movimento"
+        "still scene has motion"
     );
     assert!(
         cover > total / 50 && cmax > 8,
-        "o movimento não mudou os motion vectors (controle): {cover} pixels, max {cmax}"
+        "the motion did not change the motion vectors (control): {cover} pixels, max {cmax}"
     );
     assert!(
         iover > total / 50 && n == m,
-        "o movimento da entidade instanciada não entrou nos motion vectors: {iover} pixels"
+        "the instanced entity's motion did not reach the motion vectors: {iover} pixels"
     );
 }

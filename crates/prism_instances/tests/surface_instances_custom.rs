@@ -1,7 +1,7 @@
-//! `GpuInstances` + surface material com luz própria (`model = Custom`, prism-0cz.1,
-//! `docs/phase-5-design.md` §2.3): o caminho instanciado usa o mesmo `fragment.wesl.in`, então N
-//! instâncias = as mesmas N esferas como N entidades comuns (0/255), com sombras de direcional e
-//! pontual. Controle: o mesmo desenho com `model = Lit` difere (o loop próprio está ativo).
+//! `GpuInstances` + surface material with custom lighting (`model = Custom`, prism-0cz.1,
+//! `docs/phase-5-design.md` §2.3): the instanced path uses the same `fragment.wesl.in`, so N
+//! instances = the same N spheres as N regular entities (0/255), with directional and point
+//! shadows. Control: the same draw with `model = Lit` differs (the custom loop is active).
 //!
 //!   cargo test -p prism_instances --test surface_instances_custom
 
@@ -25,7 +25,7 @@ struct InstancedCustom {
     colors: GpuBuffer<Vec4>,
 }
 
-/// O mesmo material com o PBR do Bevy (controle).
+/// The same material with Bevy's PBR (control).
 #[derive(SurfaceMaterial, Asset, TypePath, Clone, Debug)]
 #[material(shader = "materials/instanced.wesl", name = "instanced_mat")]
 struct InstancedLit {
@@ -126,8 +126,8 @@ fn custom_light_instanced_matches_entities(gpu: &mut GpuTestContext) {
         &instanced,
         Tolerance::Exact,
     );
-    println!("Custom: GpuInstances vs 5 entidades: {d}");
-    // Controle: com o PBR do Bevy a imagem é outra (o loop próprio está mesmo ligado).
+    println!("Custom: GpuInstances vs 5 entities: {d}");
+    // Control: with Bevy's PBR the image is different (the custom loop really is enabled).
     let lit = render(gpu, Draw::InstancedLit);
     gpu.assert_images_differ("custom_instanced_vs_lit", &instanced, &lit);
 }

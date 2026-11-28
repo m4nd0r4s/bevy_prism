@@ -1,10 +1,10 @@
-//! Render world do [`GpuInstances`](crate::GpuInstances): extração, pipeline especializado por
-//! mesh/câmera, bind groups, a cópia do `instance_count` indireto e o comando de desenho.
+//! Render world of [`GpuInstances`](crate::GpuInstances): extraction, pipeline specialized per
+//! mesh/camera, bind groups, the copy of the indirect `instance_count` and the draw command.
 //!
-//! Regras de recovery (phase-0 §3.4): o pipeline e o cache de especializações são recursos
-//! `init_gpu_resource` (recriados no `RenderStartup` depois de um recover); os buffers de
-//! argumentos/parâmetros e os bind groups são refeitos a cada frame (são poucos bytes por
-//! entidade), então nunca apontam para objetos de um device antigo.
+//! Recovery rules (phase-0 §3.4): the pipeline and the specialization cache are
+//! `init_gpu_resource` resources (recreated in `RenderStartup` after a recover); the
+//! args/params buffers and the bind groups are rebuilt every frame (a few bytes per entity), so
+//! they never point to objects from an old device.
 
 use std::num::NonZeroU64;
 
@@ -39,8 +39,8 @@ use crate::{
     InstanceLighting, ShadowSlots,
 };
 
-/// Fonte WGSL do shader embutido ([`INSTANCES_SHADER`]).
-pub const INSTANCES_SHADER_SOURCE: &str = r#"// Prism: desenho instanciado (GpuInstances), shader embutido.
+/// WGSL source of the built-in shader ([`INSTANCES_SHADER`]).
+pub const INSTANCES_SHADER_SOURCE: &str = r#"// Prism: instanced drawing (GpuInstances), built-in shader.
 struct View {
     clip_from_world: mat4x4<f32>,
     unjittered_clip_from_world: mat4x4<f32>,
@@ -55,9 +55,9 @@ struct InstanceTransform {
 
 struct InstanceParams {
     world_from_local: mat4x4<f32>,
-    // xyz: direção *para* a luz (normalizada); w: ambiente.
+    // xyz: direction *towards* the light (normalized); w: ambient.
     light: vec4<f32>,
-    // x: 1 = sem luz; y: 1 = devolve o alfa da instância (mistura alfa/aditiva).
+    // x: 1 = unlit; y: 1 = output the instance's alpha (alpha/additive blending).
     flags: vec4<u32>,
 };
 
@@ -89,7 +89,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     if params.flags.x != 0u {
         return vec4<f32>(in.color.rgb, alpha);
     }
-    // Normal plana a partir das derivadas da posição, virada para a câmera.
+    // Flat normal from the position derivatives, facing the camera.
     var n = normalize(cross(dpdx(in.world), dpdy(in.world)));
     let to_cam = view.world_from_view[3].xyz - in.world;
     if dot(n, to_cam) < 0.0 {
@@ -106,7 +106,7 @@ pub(crate) fn build_render_app(render_app: &mut SubApp) {
         .world()
         .contains_resource::<DrawFunctions<Transparent3d>>()
     {
-        warn!("PrismInstancesPlugin: sem o pipeline 3D do Bevy (Core3d); GpuInstances não desenha");
+        warn!("PrismInstancesPlugin: no Bevy 3D pipeline (Core3d); GpuInstances does not draw");
         return;
     }
     render_app
@@ -126,10 +126,10 @@ pub(crate) fn build_render_app(render_app: &mut SubApp) {
 }
 
 // ---------------------------------------------------------------------------
-// Extração
+// Extraction
 // ---------------------------------------------------------------------------
 
-/// Uniform `InstanceParams` do shader.
+/// The shader's `InstanceParams` uniform.
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
 struct InstanceParams {
@@ -156,7 +156,7 @@ struct ExtractedItem {
 pub(crate) enum ExtractedCount {
     Fixed(u32),
     Indirect(AssetId<ShaderBuffer>, u64),
-    /// `(contagens, capacidade por slot, lista das sombras, bytes por instância)`.
+    /// `(counts, capacity per slot, shadow list, bytes per instance)`.
     PerView(AssetId<ShaderBuffer>, u32, ShadowSlots, u64),
 }
 
@@ -189,7 +189,7 @@ type ExtractQuery<'a> = (
     Option<&'a GpuInstanceMaterial>,
 );
 
-/// As entidades com `InstancedMaterial` vão pelo caminho do surface material (`surface.rs`).
+/// Entities with an `InstancedMaterial` go through the surface material path (`surface.rs`).
 type ExtractFilter = Without<crate::surface::InstancedMaterial>;
 
 fn extract_instances(
@@ -238,7 +238,7 @@ fn extract_instances(
 // Pipeline
 // ---------------------------------------------------------------------------
 
-/// Layouts e shader padrão do desenho instanciado.
+/// Layouts and default shader of the instanced draw.
 #[derive(Resource)]
 pub(crate) struct InstancesPipeline {
     view_layout: BindGroupLayoutDescriptor,
@@ -271,7 +271,7 @@ impl FromWorld for InstancesPipeline {
     }
 }
 
-/// Chave de especialização: formato/MSAA da câmera, topologia da mesh, shader e mistura.
+/// Specialization key: camera format/MSAA, mesh topology, shader and blending.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) struct InstancesKey {
     format: TextureFormat,
@@ -326,13 +326,13 @@ impl SpecializedMeshPipeline for InstancesPipeline {
             primitive: PrimitiveState {
                 topology: key.topology,
                 strip_index_format: key.strip_index_format,
-                // Sem culling de faces: o sentido dos triângulos depende da mesh e da escala.
+                // No face culling: triangle winding depends on the mesh and the scale.
                 cull_mode: None,
                 ..default()
             },
             depth_stencil: Some(DepthStencilState {
                 format: CORE_3D_DEPTH_FORMAT,
-                // Transparente: testa a profundidade dos opacos, mas não a escreve.
+                // Transparent: tests against the opaque depth, but does not write it.
                 depth_write_enabled: Some(key.blend == InstanceBlend::Opaque),
                 depth_compare: Some(CompareFunction::GreaterEqual),
                 stencil: default(),
@@ -348,7 +348,7 @@ impl SpecializedMeshPipeline for InstancesPipeline {
 }
 
 // ---------------------------------------------------------------------------
-// Fila (um item Transparent3d por entidade e câmera)
+// Queue (one Transparent3d item per entity and camera)
 // ---------------------------------------------------------------------------
 
 #[allow(clippy::too_many_arguments)]
@@ -393,7 +393,7 @@ fn queue_instances(
                 Err(e) => {
                     if !*reported {
                         *reported = true;
-                        error!("GpuInstances: mesh sem layout compatível ({e})");
+                        error!("GpuInstances: mesh without a compatible layout ({e})");
                     }
                     continue;
                 }
@@ -416,7 +416,7 @@ fn queue_instances(
 }
 
 // ---------------------------------------------------------------------------
-// Preparação
+// Preparation
 // ---------------------------------------------------------------------------
 
 struct PreparedItem {
@@ -425,7 +425,7 @@ struct PreparedItem {
     args: PreparedArgs,
 }
 
-/// Recursos de GPU do frame (render world), por entidade do render world.
+/// The frame's GPU resources (render world), per render world entity.
 #[derive(Resource, Default)]
 pub(crate) struct PreparedInstances {
     view_bind_group: Option<BindGroup>,
@@ -500,35 +500,35 @@ fn prepare_instances(
     }
 }
 
-/// Argumentos de desenho de um item, por slot de view (v0.3.2).
+/// Draw args of an item, per view slot (v0.3.2).
 pub(crate) struct PreparedArgs {
-    /// Um `DrawIndexedIndirectArgs` (20 bytes) ou `DrawIndirectArgs` (16) por entrada, com o
-    /// `instance_count` no byte 4 de cada uma.
+    /// One `DrawIndexedIndirectArgs` (20 bytes) or `DrawIndirectArgs` (16) per entry, with the
+    /// `instance_count` at byte 4 of each.
     pub(crate) buffer: Buffer,
-    /// Bytes por entrada.
+    /// Bytes per entry.
     stride: u64,
-    /// Entradas (1 fora do modo por view; nele, os slots que cabem no buffer de instâncias).
+    /// Entries (1 outside per-view mode; in it, the slots that fit in the instance buffer).
     entries: u32,
     pub(crate) indexed: Option<IndexFormat>,
-    /// De onde vêm as contagens.
+    /// Where the counts come from.
     pub(crate) src: CountSrc,
-    /// Modo por view: a lista das views de sombra.
+    /// Per-view mode: the list of the shadow views.
     per_view: Option<ShadowSlots>,
 }
 
-/// Origem das contagens copiadas na GPU.
+/// Source of the counts copied on the GPU.
 #[derive(Clone, Copy)]
 pub(crate) enum CountSrc {
-    /// Contagem fixa (nada a copiar).
+    /// Fixed count (nothing to copy).
     None,
-    /// O `u32` no byte dado.
+    /// The `u32` at the given byte.
     Single(AssetId<ShaderBuffer>, u64),
-    /// `counts[s]` para cada slot `s`.
+    /// `counts[s]` for each slot `s`.
     PerView(AssetId<ShaderBuffer>),
 }
 
 impl PreparedArgs {
-    /// Byte da entrada que a view `view` desenha (`None`: a view não desenha este item).
+    /// Byte of the entry that view `view` draws (`None`: the view does not draw this item).
     pub(crate) fn offset_for(&self, view: Entity, slots: &PrismViewSlots) -> Option<u64> {
         let Some(shadows) = self.per_view else {
             return Some(0);
@@ -543,10 +543,10 @@ impl PreparedArgs {
     }
 }
 
-/// Argumentos de desenho indireto de `mesh` na posição dela no mesh allocator, com o
-/// `instance_count` fixo ou 0 (indireto: copiado depois por [`copy_instance_counts`]). No modo
-/// por view, uma entrada por slot com `first_instance = slot * capacity`. `None` se a mesh não
-/// estiver no alocador.
+/// Indirect draw args of `mesh` at its position in the mesh allocator, with the fixed
+/// `instance_count` or 0 (indirect: copied later by [`copy_instance_counts`]). In per-view mode,
+/// one entry per slot with `first_instance = slot * capacity`. `None` if the mesh is not in the
+/// allocator.
 pub(crate) fn draw_args(
     device: &RenderDevice,
     allocator: &MeshAllocator,
@@ -568,8 +568,8 @@ pub(crate) fn draw_args(
                 prism_bevy_compat::render::render_resource::WgpuFeatures::INDIRECT_FIRST_INSTANCE,
             ) {
                 warn_once!(
-                    "GpuInstances::per_view: o device não tem INDIRECT_FIRST_INSTANCE; as views \
-                     além da primeira desenhariam a lista do slot 0 e não desenham"
+                    "GpuInstances::per_view: the device lacks INDIRECT_FIRST_INSTANCE; views \
+                     beyond the first would draw the list of slot 0, so they do not draw"
                 );
                 return None;
             }
@@ -577,8 +577,8 @@ pub(crate) fn draw_args(
             let n = (slots.len() as u64).min(fit) as u32;
             if (n as usize) < slots.len() {
                 warn_once!(
-                    "GpuInstances::per_view: {} views neste frame, mas o buffer de instâncias só \
-                     cabe {fit} slots de {capacity}; as outras não desenham",
+                    "GpuInstances::per_view: {} views this frame, but the instance buffer only \
+                     fits {fit} slots of {capacity}; the others do not draw",
                     slots.len()
                 );
             }
@@ -606,7 +606,7 @@ pub(crate) fn draw_args(
     let mut args = Vec::with_capacity(one.len() * entries.max(1) as usize);
     for s in 0..entries.max(1) {
         let mut e = one.clone();
-        // `first_instance` (último campo): o começo da lista do slot.
+        // `first_instance` (last field): the start of the slot's list.
         *e.last_mut().unwrap() = s * capacity;
         args.extend(e);
     }
@@ -625,7 +625,7 @@ pub(crate) fn draw_args(
     })
 }
 
-/// Copia as contagens de `args` (do buffer do usuário para o interno).
+/// Copies the counts of `args` (from the user's buffer to the internal one).
 fn copy_counts(ctx: &mut RenderContext, res: &PrismResources, args: &PreparedArgs) {
     let (id, pairs): (_, Vec<(u64, u64)>) = match args.src {
         CountSrc::None => return,
@@ -649,10 +649,9 @@ fn copy_counts(ctx: &mut RenderContext, res: &PrismResources, args: &PreparedArg
     }
 }
 
-/// Sistema de render do Prism (`prism_instances::count`, `AfterPrepass`): copia o
-/// `instance_count` de cada buffer indireto do usuário para o buffer de argumentos interno, para
-/// os desenhos que só entram no main pass. O grafo põe-no depois dos kernels que escrevem esses
-/// buffers.
+/// Prism render system (`prism_instances::count`, `AfterPrepass`): copies the `instance_count`
+/// of each user indirect buffer into the internal args buffer, for the draws that only enter the
+/// main pass. The graph puts it after the kernels that write those buffers.
 pub(crate) fn copy_instance_counts(
     mut ctx: RenderContext,
     res: PrismResources,
@@ -669,10 +668,10 @@ pub(crate) fn copy_instance_counts(
     }
 }
 
-/// Como [`copy_instance_counts`], no `BeforePrepass` (`prism_instances::count_depth`), para os
-/// desenhos com material que entram no prepass ou nas sombras. Roda em cada execução do
-/// `BeforePrepass` (câmeras e views auxiliares de sombra): a cópia é idempotente e cada view vê
-/// as contagens de quem já rodou antes dela.
+/// Like [`copy_instance_counts`], in `BeforePrepass` (`prism_instances::count_depth`), for the
+/// draws with a material that enter the prepass or shadows. Runs on every `BeforePrepass`
+/// execution (cameras and auxiliary shadow views): the copy is idempotent and each view sees the
+/// counts of whoever ran before it.
 pub(crate) fn copy_depth_instance_counts(
     mut ctx: RenderContext,
     res: PrismResources,
@@ -686,7 +685,7 @@ pub(crate) fn copy_depth_instance_counts(
 }
 
 // ---------------------------------------------------------------------------
-// Desenho
+// Draw
 // ---------------------------------------------------------------------------
 
 type DrawGpuInstances = (SetItemPipeline, DrawGpuInstancesCommand);

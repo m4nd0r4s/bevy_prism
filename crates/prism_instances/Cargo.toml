@@ -14,11 +14,11 @@ prism_shader.workspace = true
 prism_gpu.workspace = true
 prism_compute.workspace = true
 prism_graph.workspace = true
-# Caminho instanciado com surface material (surface.rs, prism-aov.21).
+# Instanced path with a surface material (surface.rs, prism-aov.21).
 prism_material.workspace = true
 
 [features]
-# Variante de debug dos materiais (inspetor de pixel no caminho instanciado).
+# Debug variant of the materials (pixel inspector on the instanced path).
 debug = ["prism_material/debug"]
 
 [dev-dependencies]

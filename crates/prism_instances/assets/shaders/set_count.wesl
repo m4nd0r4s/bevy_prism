@@ -1,4 +1,4 @@
-// Escreve o instance_count (args[1]) do desenho indireto na GPU.
+// Writes the instance_count (args[1]) of the indirect draw on the GPU.
 import prism_generated::set_count::{args, count};
 
 @compute @workgroup_size(64)

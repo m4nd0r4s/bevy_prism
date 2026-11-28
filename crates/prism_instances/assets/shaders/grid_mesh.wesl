@@ -1,5 +1,5 @@
-// Gera na GPU uma grade (33×33 vértices, 32×32 células) com altura polinomial (a mesma conta da
-// referência na CPU em tests/gpu_mesh.rs): posição, normal analítica, UV e índices.
+// Generates a grid on the GPU (33×33 vertices, 32×32 cells) with polynomial height (the same
+// math as the CPU reference in tests/gpu_mesh.rs): position, analytic normal, UV and indices.
 import prism_generated::grid_mesh::{vertices, indices};
 import bevy_prism::mesh::GpuMeshVertex;
 

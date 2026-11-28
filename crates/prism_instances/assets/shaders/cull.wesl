@@ -1,5 +1,5 @@
-// Culling na GPU: copia para `visible` as instâncias dentro do retângulo `bounds`
-// (min.xy, max.xy) e conta-as em args[1] (instance_count do desenho indireto).
+// GPU culling: copies into `visible` the instances inside the `bounds` rectangle
+// (min.xy, max.xy) and counts them in args[1] (instance_count of the indirect draw).
 import prism_generated::cull::{all, visible, args, bounds};
 import bevy_prism::instances::InstanceTransform;
 

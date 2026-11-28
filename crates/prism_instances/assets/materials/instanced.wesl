@@ -1,7 +1,7 @@
-// Módulo do USUÁRIO de `InstancedMat` (tests/surface_instances.rs). O MESMO surface()/vertex()
-// serve aos dois caminhos: GpuInstances (instance_index = instância do desenho, tag = 0) e
-// entidades comuns (instance_index = 0, tag = MeshTag). O índice `instance_index + tag` escolhe a
-// posição e a cor nos #[storage(read)] do material.
+// USER module of `InstancedMat` (tests/surface_instances.rs). The SAME surface()/vertex() serves
+// both paths: GpuInstances (instance_index = instance of the draw, tag = 0) and regular entities
+// (instance_index = 0, tag = MeshTag). The index `instance_index + tag` picks the position and
+// the color in the material's #[storage(read)] buffers.
 import bevy_prism::surface::{SurfaceInput, Surface, VertexInput, VertexOut, default_surface, default_vertex};
 import prism_generated::instanced_mat;
 
