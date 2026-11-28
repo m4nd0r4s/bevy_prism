@@ -95,6 +95,9 @@ pub struct InspectorUi {
     pub error: Option<usize>,
     /// Entidades da UI (montada na primeira abertura).
     pub(crate) ui: Option<UiEntities>,
+    /// Buffer com leitura pedida (`ReadBuffer`) pelo painel Buffers e o detalhe montado; `None`
+    /// com o painel escondido (prism-0cz.29).
+    pub(crate) buffer_read: Option<AssetId<ShaderBuffer>>,
 }
 
 /// Entidades fixas da UI.
@@ -415,6 +418,13 @@ pub(crate) fn build(app: &mut App) {
             )
                 .after(apply_ui_commands)
                 .run_if(|ui: Res<InspectorUi>| ui.open && ui.ui.is_some()),
+        )
+        // prism-0cz.29: sem leitura de buffer com a aba Buffers escondida (ou o inspector fechado).
+        .add_systems(
+            Update,
+            buffers::stop_when_hidden
+                .after(apply_ui_commands)
+                .before(prism_inspector_core::InspectorSystems::Commands),
         );
     debug_bar::build(app);
     textures::build(app);

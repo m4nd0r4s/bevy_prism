@@ -1,7 +1,8 @@
 //! Painel Buffers: os `ShaderBuffer` de storage (nome, tipo do elemento, tamanho, quem usa) e, para
 //! o escolhido, a tabela **por campo** (pela declaração WGSL do `GpuType`), virtualizada (só as
 //! linhas visíveis são lidas da GPU, com `InspectorCommand::ReadBuffer`), a contagem de NaN/Inf
-//! nas linhas lidas e um gráfico de barras do primeiro campo `f32`.
+//! nas linhas lidas e um gráfico de barras do primeiro campo `f32`. A leitura só existe com a
+//! aba Buffers visível: escondê-la (ou fechar o inspector) manda `StopReadBuffer` (prism-0cz.29).
 
 use bevy::prelude::*;
 use prism_bevy_compat::render::ShaderBuffer;
@@ -48,7 +49,6 @@ pub(crate) fn update(
     children: Query<&Children>,
     mut info: Query<&mut Text, With<BufferInfoText>>,
     mut plots: Query<&mut Plot, With<BufferPlot>>,
-    mut built: Local<Option<AssetId<ShaderBuffer>>>,
     mut out: MessageWriter<InspectorCommand>,
 ) {
     let (Some(list), Some(detail)) = (ui.list(Panel::Buffers), ui.details(Panel::Buffers)) else {
@@ -69,6 +69,9 @@ pub(crate) fn update(
         })
         .collect();
     fill_list(&mut tables, list, rows);
+    if ui.panel != Panel::Buffers {
+        return;
+    }
     if ui
         .buffer
         .is_none_or(|id| !model.buffers.iter().any(|b| b.id == id))
@@ -81,8 +84,8 @@ pub(crate) fn update(
     else {
         return;
     };
-    if *built != Some(b.id) {
-        if let Some(old) = *built {
+    if ui.buffer_read != Some(b.id) {
+        if let Some(old) = ui.buffer_read {
             out.write(InspectorCommand::StopReadBuffer { buffer: old });
         }
         clear(&mut commands, &children, detail);
@@ -91,7 +94,7 @@ pub(crate) fn update(
             buffer: b.id,
             rows: 0..(BUFFER_ROWS as u64).min(b.len),
         });
-        *built = Some(b.id);
+        ui.buffer_read = Some(b.id);
         return;
     }
     // Células da janela lida.
@@ -144,6 +147,20 @@ pub(crate) fn update(
         if t.0 != s {
             t.0 = s;
         }
+    }
+}
+
+/// Aba Buffers escondida ou inspector fechado: para a leitura (o detalhe é remontado, com um
+/// `ReadBuffer` novo, quando a aba volta).
+pub(crate) fn stop_when_hidden(
+    mut ui: ResMut<InspectorUi>,
+    mut out: MessageWriter<InspectorCommand>,
+) {
+    if ui.open && ui.panel == Panel::Buffers {
+        return;
+    }
+    if let Some(old) = ui.buffer_read.take() {
+        out.write(InspectorCommand::StopReadBuffer { buffer: old });
     }
 }
 
