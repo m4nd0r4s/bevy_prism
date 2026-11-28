@@ -8,7 +8,7 @@ Este guia mostra como escrever materiais com o Prism. Você escreve uma função
 
 ![grass](../img/fase-3/grass.jpg)
 
-> Base: Bevy **0.20.1** e Prism 0.3.1 (Fase 3, surface materials). O contrato `bevy_prism::surface@1` é estável dentro da 1.x. O resto da API ainda pode mudar até a 1.0. Os desvios ficam em [`docs/fase-3-design.md`](../fase-3-design.md) e no `CHANGELOG.md`. O contrato completo está em [`docs/surface-contract.md`](../surface-contract.md).
+> Base: Bevy **0.20.1** e Prism 0.4.0 (Fase 3, surface materials; Fase 4, materiais em arquivo). O contrato `bevy_prism::surface@1` é estável dentro da 1.x. O resto da API ainda pode mudar até a 1.0. Os desvios ficam em [`docs/fase-3-design.md`](../fase-3-design.md) e no `CHANGELOG.md`. O contrato completo está em [`docs/surface-contract.md`](../surface-contract.md).
 
 Este guia supõe o [primeiro kernel](primeiro-kernel.md) (o `Cargo.toml`, `#[gpu_type]`, kernels). As seções 9 e 10 usam o [compute avançado](compute-avancado.md) (`#[view]`, `GpuInstances`).
 
@@ -311,7 +311,7 @@ let rock: Handle<Rock> = asset_server.load("materials/rock.mat.ron");
 - Variantes iguais às do pai = o mesmo pipeline (o `rock_mossy` não compila nada novo).
 - Campos de GPU (`#[storage]`, `#[storage_texture]`, `#[instance]`, params que são structs `GpuType`) não vêm do arquivo: ficam com o `Default`.
 
-**Sem tipo Rust:** com `shader:` no lugar de `type:`, o arquivo vira um `DynamicSurfaceMaterial` (plugin `DynamicSurfaceMaterialPlugin`, componente `DynamicMaterial3d`). Os tipos dos params saem do literal (`2.0` é `f32`, `(1.0, 2.0)` é `vec2`, `Rgba(..)` é cor; inteiros são `U32(8)`/`I32(-1)`), e o módulo `prism_generated::<nome>` (nome = `name:` ou o nome do arquivo do shader) é gerado igual ao do derive. Em runtime, `material.set("moss_amount", 0.9)` muda o valor sem pipeline novo.
+**Sem tipo Rust:** com `shader:` no lugar de `type:`, o arquivo vira um `DynamicSurfaceMaterial` (plugin `DynamicSurfaceMaterialPlugin`, componente `DynamicMaterial3d`). Os tipos dos params saem do literal (`2.0` é `f32`, `(1.0, 2.0)` é `vec2`, `Rgba(..)` é cor; inteiros são `U32(8)`/`I32(-1)`), e o módulo `prism_generated::<nome>` (nome = `name:` ou o nome do arquivo do shader) é gerado igual ao do derive. Em runtime, `material.set("moss_amount", 0.9)` muda o valor sem pipeline novo. O módulo gerado é um por nome: dois dinâmicos vivos com o mesmo nome e definições diferentes dão um aviso com os dois arquivos (`DynamicDefs::conflicts`), e o segundo desenha com o layout do primeiro; dê um `name:` diferente a um deles.
 
 **Salvar:** `prism_asset::save_material(world, id)` grava no arquivo só o que difere do pai, editando o texto no lugar: comentários, ordem e formatação ficam, e uma edição muda uma linha. Para um material criado em código, `save_material_as(world, id, "materials/novo.mat.ron")` gera um arquivo novo.
 
@@ -326,6 +326,7 @@ Com a feature `hot_reload` do `bevy_prism` (o watcher de arquivos do Bevy; a pri
 | `variants` | especializa de novo | só na primeira vez que a variante aparece |
 | corpo de um `.wesl` (ou de um módulo importado) | recompila só os pipelines que dependem dele | não (mesmo id) |
 | `.wesl` inválido | o **portão de shaders** mantém a última versão boa e mostra o erro com arquivo:linha; o material continua visível | não |
+| `vertex()`/`Varyings` acrescentados ou removidos | os templates são regerados; o portão valida o `.wesl` contra os templates novos | não (mesmo id) |
 | `parent` | os filhos recarregam | não |
 | param novo num material dinâmico, binding novo num `ComputeJob` | layout novo | sim |
 
@@ -348,7 +349,7 @@ app.insert_resource(PipelineRecord::file("prism_pipelines.ron"));   // grava e r
 commands.prewarm(&[rock.untyped()]);                                // sob demanda (tela de carregamento)
 ```
 
-Com o arquivo, cada material é pré-aquecido quando aparece como asset, antes de ter entidades: o spawn não compila nada. O arquivo é gravado no `AppExit` (ou com `save_pipeline_record(world)`) e carimbado com as versões do Bevy e do Prism e o adapter; um arquivo de outra combinação é ignorado com um aviso. Versione-o com o jogo. No teste `prewarm_no_hitch` (3 materiais × 2 variantes, 18 pipelines), o frame do spawn caiu de ~240 ms para ~5 ms.
+Com o arquivo, cada material (tipado ou dinâmico) é pré-aquecido quando aparece como asset, antes de ter entidades: o spawn não compila nada. O arquivo é gravado no `AppExit` (ou com `save_pipeline_record(world)`) e carimbado com as versões do Bevy e do Prism e o adapter; um arquivo de outra combinação é ignorado com um aviso. Versione-o com o jogo. No teste `prewarm_no_hitch` (3 materiais × 2 variantes, 18 pipelines), o frame do spawn caiu de ~240 ms para ~5 ms.
 
 ### Materiais de glTF
 
@@ -370,7 +371,7 @@ app.add_gltf_material_remap(GltfRemap::new()
 ] )
 ```
 
-A primeira regra que casa vence. Sem regra, ou enquanto o material Prism carrega, fica o `StandardMaterial` do glTF. Com texturas do glTF, o Prism cria um material por material do glTF, partilhado por todas as entidades da cena. A entidade trocada ganha `GltfRemapped`, com o `StandardMaterial` original.
+A primeira regra que casa vence. Sem regra, ou enquanto o material Prism carrega, fica o `StandardMaterial` do glTF. Com texturas do glTF, o Prism cria um material por material do glTF, partilhado por todas as entidades da cena. A entidade trocada ganha `GltfRemapped`, com o `StandardMaterial` original. O exemplo `material_lab` usa as regras em `assets/models/gltf_material_map.ron` com o `assets/models/rocks.glb`.
 
 ## 13. Rodando os exemplos
 
@@ -379,6 +380,7 @@ cargo run --release -p bevy_prism --example surface_basic
 cargo run --release -p bevy_prism --example rock
 cargo run --release -p bevy_prism --example water
 cargo run --release -p bevy_prism --example grass
+cargo run --release -p bevy_prism --example material_lab --features inspector   # .mat.ron, glTF e NaN no inspector
 # teste de fumaça com verificação e screenshot
 PRISM_SCREENSHOT=grass.png PRISM_EXIT_AFTER=300 cargo run --release -p bevy_prism --example grass
 ```

@@ -980,4 +980,89 @@ Aberto, os timings de GPU por job ficam ligados, o que custa um compute pass por
 
 ## Desvios (Leva 5 e v0.4.0)
 
-_(vazio)_
+Feito em 2026-11-28: prism-sjr.26 (`rocks.glb` versionado), prism-sjr.25 (pre-warm do dinâmico), prism-sjr.23 (remover `vertex()`/`Varyings`), prism-sjr.22 (dinâmicos com o mesmo nome), prism-3xc.12 (cópias de shader do `ComputeJob`), prism-sjr.30 (modo `Complexity`) e prism-sjr.16 (demo `material_lab`). Commits 144e4ae..HEAD. Todos os bloqueadores do prism-sjr.17 fechados; o marco fica aberto para o autor conferir, taguear `v0.4.0` e fechar.
+
+**Decisões das perguntas da leva 4 (pelo autor):** o "salvar como" com caminho fixo (`materials/<nome>_inspector.mat.ron`) basta, o diálogo fica na prism-0cz.25; o resumo do registro na barra Debug (`NaN/Inf no Surface: <campos>`) basta, a árvore é opcional e não entrou.
+
+O `./scripts/check.sh` inteiro ainda não roda por causa dos `n_body*` não versionados do autor. Os mesmos passos das levas 3 e 4 rodaram só no código versionado:
+
+- fmt: `git ls-files 'crates/*.rs'` (sem os exemplos) com `rustfmt --edition 2024 --check`; os exemplos versionados com o `rustfmt.toml` deles.
+- clippy: `cargo clippy --workspace --lib --tests --benches --example <cada exemplo versionado> -- -D warnings`, sem feature, com `bevy_prism/debug` e com `bevy_prism/inspector` (o `material_lab` só com `inspector`).
+- testes:
+  - `cargo test --workspace --lib --tests`: 67 suítes, 332 testes;
+  - com `bevy_prism/debug`: 72 suítes, 343 testes;
+  - com `bevy_prism/inspector`: 72 suítes, 343 testes;
+  - `cargo test --workspace --doc`: 74 testes;
+  - nenhum SKIP; novos nesta leva: `rocks_glb_versioned`, `prewarm_dynamic`, `hot_vertex_hook_removed`, `dynamic_same_name_conflict`, `hot_kernel_edits_free_copies` e (com `debug`) `view_complexity`.
+- doc: `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps`, sem feature e com `inspector`.
+
+Os exemplos versionados (build debug, `BEVY_ASSET_ROOT=crates/bevy_prism`, `PRISM_EXIT_AFTER=200`; 600 no `rock`, no `grass` e no `material_lab`; captura offscreen, tela bloqueada):
+- sem feature: os 11 que verificam imprimem PASS (o `material_lab` exige `inspector`); os benchmarks `bench_raw_vs_prism` e `std_bench` saem 0 com as tabelas (não imprimem PASS, como antes);
+- com `--features inspector`: os 12 que verificam imprimem PASS, inclusive o `material_lab` e o `grass` com `PRISM_INSPECTOR_CHECK=1` (`PRISM_EXIT_AFTER=640`); os dois benchmarks saem 0;
+- `PRISM_CAPTURE=window` não foi rodado: a tela estava bloqueada (a captura da janela volta preta e vira SKIP, como na leva 4).
+
+### `rocks.glb` (prism-sjr.26)
+
+- O gerador continua no `crates/prism_asset/tests/gltf_remap.rs` (3 esferas UV de raio 0,6, materiais `rock_a`, `rock_b` e `grass`). O teste novo `rocks_glb_versioned` (sem GPU) exige que `crates/bevy_prism/assets/models/rocks.glb` seja a saída dele, byte a byte, e que as texturas citadas (`textures/moss.png`, `moss_b.png`, copiadas para `crates/bevy_prism/assets/textures/`) sejam as do `prism_asset`. `PRISM_UPDATE_GOLDEN=1` regrava. Tudo gerado por nós.
+- Por ser o mesmo gerador, as "rochas" do glTF são esferas; a rocha deformada da demo é a do `.mat.ron` (icosfera deformada na CPU).
+
+### Pre-warm do dinâmico (prism-sjr.25)
+
+- `prewarm_dynamic` (`tests/prewarm.rs`): os 6 materiais do `prewarm_no_hitch` como `DynamicSurfaceMaterial` (as mesmas definições e `.wesl`). Controle 0 → 18 pipelines, frame do spawn 240,9 ms (54× a mediana); gravação: 18 entradas `DynamicSurfaceMaterial` no arquivo; com o arquivo 18 → 18 (**+0**), 6,0 ms (1,29×), mesma imagem.
+- Achado: o registro de especializações (`prism_material::record`) é global ao processo e os testes do mesmo binário rodam em paralelo entre contextos; os três testes que o limpam ou ligam passaram a rodar um de cada vez (`RECORD_LOCK`).
+
+### Remover `vertex()`/`Varyings` (prism-sjr.23)
+
+- **Mecanismo:** `prism_shader::GatePreview` (`ShaderGate::add_preview`). Antes de validar uma fonte nova, o portão pede às prévias registradas os shaders derivados que mudariam com ela; troca-os no `Assets<Shader>` **sem evento** (`get_mut_untracked`), valida e devolve os antigos. O `prism_material` registra a prévia dos templates (a spec com os hooks novos, `generate`); quem aplica os templates de verdade continua sendo o `sync_vertex_hooks`, depois do aceite.
+- `hot_vertex_hook_removed`: sem a correção, rejeitado com ``module `package::materials::rock` has no declaration `Varyings` `` em `prism_gen/rock_vertex.wesl`; com ela, aceito, pixels = o `rock.wesl` sem hook (Exact), e o hook de volta = o começo (Exact), 0 rejeições. Com os templates novos, a remoção só recompõe o `main` (o prepass sem hook não depende mais do módulo do usuário).
+
+### Dinâmicos com o mesmo nome (prism-sjr.22)
+
+- O critério aceitava "aviso claro com os dois arquivos **ou** os dois desenham certo"; entrou o aviso. Desenhar os dois exigiria um módulo `prism_generated` por definição e uma cópia do módulo do usuário por definição (o `.wesl` importa `prism_generated::<nome>`): prism-c9z.11 (Fase 6).
+- **Achado:** com dois vivos, o "último vence" alternava o módulo registrado a cada `Modified` (o teste viu os dois avisos invertidos em frames seguidos). Agora a definição registrada antes continua valendo e a nova é ignorada (`DynamicDefs::conflicts`, `DefConflict { name, active, ignored }`, aviso uma vez por par). Só é conflito se **outro** asset vivo usa a definição antiga; a troca de layout do mesmo asset (hot reload) continua sem aviso (`hot_layout_dynamic` confere).
+- Teste `dynamic_same_name_conflict` (`glow.mat.ron` × `glow_boost.mat.ron`).
+
+### Cópias de shader do `ComputeJob` (prism-3xc.12)
+
+- `KernelShaderCopies` marca o último frame de uso de cada cópia; um sistema no `PostUpdate`, **fora** dos conjuntos com `run_if` (para soltar também depois que o último job sumiu), solta as cópias sem uso por `ComputeJobCache::keep_frames` (recurso opcional, padrão 120): sai do `Assets<Shader>` **explicitamente** (os descritores do `PipelineCache` guardam handles fortes da cópia, então soltar o handle do Prism não bastava; achado do teste), o portão esquece o alias (`ShaderGate::forget`) e o render world solta o núcleo de pipelines do layout (`sync_dynamic_cores`, no extract).
+- O `PipelineCache` do Bevy 0.20.1 não remove pipelines. Com o shader removido, o `remove_shader` devolve os pipelines da cópia à fila (`pipeline_cache.rs:527-534`), o que solta o pipeline do wgpu; a entrada fica esperando o shader (`ShaderNotLoaded` → retry, `pipeline_cache.rs:911-917`). Resto na prism-3xc.13 (transversal).
+- **Mudança além do bead:** a chave do pipeline do `ComputeJob` não inclui mais o hash do WGSL. Com o hash, cada edição de corpo criava um pipeline a mais, e cada edição seguinte recompilava todos os anteriores (usam a mesma cópia, B2). Sem o hash, a edição de corpo recompila no mesmo id, como num kernel tipado.
+- `hot_kernel_edits_free_copies` (50 edições): 25 de corpo, 1 → 1 pipeline; 25 de layout, no fim 1 cópia, 1 núcleo, 1 pipeline `Ok` (26 entradas no cache, 25 na fila sem wgpu). Controle com `keep_frames` infinito: 26 cópias, 26 núcleos, 26 pipelines `Ok`. `compute_job_shader_copies`/`compute_job_pipeline_cores` para diagnóstico.
+
+### Modo `Complexity` (prism-sjr.30)
+
+- **Caminho:** o `specialize` não compõe shaders, então a medida é no main world. Com o modo ligado, `prism_material::complexity` lê os pipelines `prism_material_*_main` novos do tap (`PipelineShaders::stages_since`, leitura que não consome: o `take_new` continua do portão), compõe o fragment com os defs da variante sem os `PRISM_DEBUG*` mais os globais do cache e grava o tamanho em `prism_debug::complexity` (chave: id do material + hash dos defs). O `specialize_debug` lê a tabela e põe o tamanho (KB) no def `PRISM_DEBUG_COMPLEXITY`. Uma medida nova avança uma época (bits 16..32 do estado de debug, na `DebugKey` só no modo 12) e toca os materiais: re-especializam uma vez. O primeiro frame no modo sai cinza escuro (sem medida).
+- Cor: rampa "jet" em `log2(KB / 32) / 3` (32 KB azul, 256 KB vermelho). Escala absoluta, não relativa à cena, para a cor de um material não depender dos outros.
+- `view_complexity` (golden `debug_view_complexity`): `DbgMat` 74 481 bytes (73 KB, ciano) e `DbgHeavy` (o mesmo Surface com ruídos, worley, curl, cor e SDF da biblioteca) 84 626 bytes (83 KB, mais quente): no centro das esferas, R − B = −162 contra −57; o golden reexecutado dá 0/255. O 74 481 é o mesmo tamanho do main pass medido na leva 3. Os goldens dos modos 1–11 não mudaram (0/255). O `view_color` ganhou um argumento; o def entra em todo fragment de debug (valor 0 fora do modo).
+- Não conferido no caminho instanciado nem com um dinâmico (o mesmo `specialize_debug`): prism-0cz.30.
+
+### Demo `material_lab` (prism-sjr.16)
+
+- `crates/bevy_prism/examples/material_lab.rs` (`required-features = ["inspector"]`), assets em `assets/materials/lab/` (`rock.mat.ron`/`.wesl`, `lava.mat.ron`/`.wesl`) e `assets/models/` (`rocks.glb`, `gltf_material_map.ron`).
+- **Roteiro** (`PRISM_EXIT_AFTER`), com os eventos reais: `ValueChange` no slider `moss_amount`, `Activate` no Save, `KeyboardInput` F6/F7, `ValueChange<bool>` no checkbox `broken`. A seleção do material e da aba é por `InspectorUiCommand` (não por clique na lista). Resultado (build debug, tela bloqueada, captura offscreen):
+  - Save: `rock_check.mat.ron`, 1 linha alterada (`moss_amount: 0.85,` com o comentário da linha), comentários iguais;
+  - slider: a imagem muda (141 749 bytes); recarregar o arquivo salvo = o frame editado, **0 bytes** de diferença (controle: o valor antigo em memória difere em 141 749);
+  - glTF: `rock_a` → `Rock` com albedo `textures/moss.png`, `rock_b` → `Rock` com `textures/moss_b.png` (o mesmo handle da textura base do `/std`), `grass` → `StandardMaterial`;
+  - F6: 127 816 fragmentos com NaN/Inf; F7: pixel (1676, 552), material `lava`, `NaN/Inf no Surface: ["emissive"]`; desligar `broken`: 127 816 → 0.
+- **Desvios do critério da §7:**
+  - "recarregar dá o mesmo frame (golden `Exact`)": a comparação é captura × captura no próprio exemplo (os exemplos não têm goldens em disco), byte a byte, com controle.
+  - O roteiro trabalha numa **cópia** (`materials/lab/rock_check.mat.ron`, no `.gitignore`, apagada no fim) para não mexer no arquivo versionado. Sem `PRISM_EXIT_AFTER`, o exemplo carrega e salva o `rock.mat.ron` de verdade.
+  - Para recarregar, o roteiro tira o hash do próprio save de `SavedHashes` antes do `AssetServer::reload`: o hot reload ignora de propósito o eco do próprio save (leva 2).
+  - A lava planta o NaN no `emissive` (`sqrt` de negativo nas fendas), não na rugosidade: um `roughness = NaN` não chega à cor (achado da leva 3), e a demo quer o NaN visível também no modo `NanInf`.
+- **Achados:**
+  - O painel Buffers pede `ReadBuffer` do primeiro buffer com o inspector aberto em qualquer aba; na demo esse buffer era o de debug (um handle de UUID), e o `get_strong_handle` devolve `None` para UUID: a barra mostrava "buffer … não existe". Corrigido no `prism_inspector_core` (handle de UUID direto); a leitura com a aba fechada fica na prism-0cz.29.
+  - O `*` (não salvo) da lista não sai quando o arquivo é recarregado (prism-0cz.28).
+  - A barra Debug mostra o modo do `CurrentView` do inspector; mudar o modo direto pelo `InspectorCommand::ViewMode` não a atualiza. A demo usa o `ViewCommand` do inspector.
+- Capturas (`PRISM_INSPECTOR_SHOTS`, conferidas a olho): `docs/img/fase-4/material_lab_{2_slider,3_saved,4_gltf,5_nan,6_pixel,6_pixel_bar,7_fixed}.jpg`.
+
+### Marco (prism-sjr.17)
+
+- Os guias que a §7 listava como `docs/guia/{assets.md, debug.md, inspector.md}`: não há `assets.md`; os materiais como dados estão no `docs/guia/materiais.md` §12 desde a leva 1 (`.mat.ron`, dinâmico, save, hot reload, pre-warm, glTF), e o `.kernel.ron` no `compute-avancado.md` §10. A demo entrou no `inspector.md` §6.
+- `CHANGELOG.md` (`[0.4.0]`), README (estado, guias, exemplo, capturas, fases) e os guias atualizados para v0.4.0.
+- Regra de marcos: todos os filhos do prism-sjr estão fechados, menos o próprio marco; as pendências das levas 1–4 já estavam em beads com marco (fase futura) e as desta leva entraram abaixo. Transversal (`prism-3xc`) revisado: prism-3xc.4, 3xc.5, 3xc.9, 3xc.10, 3xc.11 e prism-aov.46 continuam contínuos, sem mudança; entrou o 3xc.13.
+
+### O que fica (beads)
+
+- Fase 5 (prism-0cz): prism-0cz.28 (`*` depois do reload), prism-0cz.29 (painel Buffers lendo com outra aba), prism-0cz.30 (`Complexity` no instanciado e no dinâmico). Já estavam: 0cz.18–0cz.27 e sjr.27/sjr.28 (reparentados na leva 3).
+- Fase 6 (prism-c9z): prism-c9z.11 (dinâmicos com o mesmo nome desenhando certo).
+- Transversal (prism-3xc): prism-3xc.13 (pipelines das cópias soltas na fila do `PipelineCache`).

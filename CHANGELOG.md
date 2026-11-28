@@ -2,6 +2,54 @@
 
 Todas as mudanças relevantes do Prism. O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/), e o projeto usa [versionamento semântico](https://semver.org/lang/pt-BR/). Antes da 1.0, mudanças incompatíveis podem acontecer em versões menores.
 
+## [0.4.0] — Fase 4: Assets e ferramentas
+
+Marco prism-sjr.17: materiais e kernels como dados, hot reload com portão de validação, pre-warm, remapeamento de glTF, debug nos shaders (inspetores de pixel e de thread, modos de visualização, detector de NaN/Inf) e o inspector em Feathers. Desenho, desvios de cada leva e números em [`docs/fase-4-design.md`](docs/fase-4-design.md); guias em [`docs/guia/materiais.md`](docs/guia/materiais.md) §12, [`docs/guia/debug.md`](docs/guia/debug.md) e [`docs/guia/inspector.md`](docs/guia/inspector.md).
+
+### Adicionado
+
+- **`.mat.ron` tipado** (`prism_asset`, feature `assets` do `bevy_prism`, padrão): `type:` pelo nome curto ou pelo caminho Rust, `params`/`textures`/`variants`/`blend`, erros com arquivo:linha:coluna e "você quis dizer". `MatFields` gerado pelo `#[derive(SurfaceMaterial)]` (campos por nome com esquema). `add_surface_material_asset::<M>()`.
+- **Herança** (`parent:`), com ciclos detectados (`AssetLoadFailedEvent` com a cadeia) e o mesmo pipeline quando as variantes são iguais.
+- **`DynamicSurfaceMaterial`**: material sem tipo Rust (`.mat.ron` com `shader:` ou `DynamicSurfaceDef` em código), pelo caminho apagado do `prism_bevy_compat` (forward, prepass, sombras, deferred), igual ao tipado em 0/255. `set` por nome sem pipeline novo. `DynamicMaterial3d`, `DynamicSurfaceMaterialPlugin`.
+- **Save-back** que preserva formatação (`save_material`, `save_material_as`, `MatDocEdit`): só o que difere do pai, uma edição muda uma linha, comentários e ordem ficam; escrita atômica por `MatStore`.
+- **Hot reload completo** (feature `hot_reload` = watcher do Bevy): params, texturas (com o toque dos materiais quando o tamanho muda), variantes, corpo, layout, imports e `parent`; o reload do próprio save é ignorado. Harness em memória no `prism_test` (`GpuTestConfig::hot_reload`, `HotAssets`) e contador de pipelines (`prism_bevy_compat::pipelines::snapshot`).
+- **Portão de shaders com rollback** (`prism_shader::ShaderGate`): um `.wesl` modificado é recomposto com os defs de cada variante vista e validado antes de chegar ao `PipelineCache`; inválido, a última versão boa volta no mesmo frame (nenhum frame sem desenho) e o erro sai com arquivo:linha; a fonte rejeitada é re-tentada quando outro shader do fechamento é aceito. `GatePreview` valida contra os shaders derivados regenerados (remover `vertex()`/`Varyings` funciona).
+- **Pre-warm** (`PipelineRecord::file("prism_pipelines.ron")`, `commands.prewarm(..)`): especializações gravadas e reproduzidas antes do spawn, para tipados e dinâmicos (spawn de 18 pipelines: ~240 ms → ~5–6 ms, `+0`).
+- **Remapeamento de glTF** (`GltfRemap`: por nome com `*`, por extras, por arquivo `gltf_material_map.ron` que recarrega), com texturas tiradas do `GltfMaterial`.
+- **`.kernel.ron`**: presets de `ComputeJob` (`KernelPresetPlugin`, `GpuResourceNames`), bit a bit iguais ao job montado em código.
+- **Debug nos shaders** (feature `debug`, opt-in): `bevy_prism::debug` no WESL (`watch_*`, `is_selected`, `select_thread`, `report_nan`), `DebugWatch`, binding 127 só no fragment e `@group(3)` só no job escolhido; sem a feature, nada muda no layout nem no shader.
+- **Inspetor de pixel** (`SurfaceInput`, `Surface`, N/V, cor iluminada e final de cada fragmento no pixel, também instanciado, dinâmico e deferred) e **inspetor de thread** (`watch` e os elementos lidos, por campo de struct).
+- **Modos de visualização** (F5): `BaseColor`, `Normal`, `Roughness`, `Metallic`, `Occlusion`, `Emissive`, `Alpha`, `MaterialId`, `VariantId`, `Overdraw`, `NanInf` e `Complexity` (cor pelo tamanho do WGSL composto da variante); depth, motion vectors e deferred pelo overlay do `bevy_dev_tools`. **Detector de NaN/Inf** (F6) e "primeiro NaN" (F7).
+- **Inspector** (feature `inspector`, F12): `prism_inspector_core` (modelo e `InspectorCommand`, sem UI) e `prism_inspector` (Feathers): painéis Materials (edição ao vivo, Save/"salvar como", herança), Compute (timings, pausa, passo), Buffers (tabela virtualizada de 1M elementos), Textures, Graph e Errors, barra Debug com seleção de pixel por clique; widgets próprios (`virtual_table`, `plot`, `texture_view`, `graph_view`, `tabs`, `vec_input`, `tree`).
+- **Erros de GPU atribuídos** (label ou, sem label no wgpu 30, pelos últimos dispatches) e quarentena do job culpado; **overlay de erros** no jogo.
+- `RunInShadowViews` para `ComputeJob` (recursos por view reconhecidos pelo tipo no `@group(1)`); motion vectors do movimento da entidade no caminho instanciado.
+- **Exemplo `material_lab`** (demo de aceitação, `--features inspector`): editar `moss_amount` no slider e salvar (1 linha), `rocks.glb` remapeado com `gltf_material_map.ron`, lava dinâmica com NaN plantado achada com F6/F7. Com `PRISM_EXIT_AFTER`, o roteiro roda sozinho com os eventos reais dos widgets e das teclas. Capturas em `docs/img/fase-4/material_lab_*.jpg`.
+- `PRISM_INSPECTOR=<painel>` abre o inspector nos exemplos; tempo de CPU do main world na saída dos exemplos.
+
+### Mudado
+
+- Trocar o material de uma entidade (glTF, `AssignMaterial`) acontece no `Update` (`swap_mesh_material`, `MaterialSwaps`), antes do `check_entities_needing_specialization` do Bevy.
+- `ComputeJob`: uma cópia do shader por layout (hot reload de layout sem derrubar o app); cópias e núcleos de pipelines sem job por `ComputeJobCache::keep_frames` (120) são soltos; a chave do pipeline não inclui mais o hash do WGSL (edição de corpo recompila no mesmo id).
+- Com a feature `inspector`, a câmera de apresentação offscreen dos exemplos é `Camera2d` + `ImageNode` (também a câmera da UI).
+- Labels `prism_material_<nome>_<main|prepass|deferred>` e `prism_kernel_*`/`prism_job_*` nos pipelines.
+- `SurfaceMaterial: MatFields` (supertrait; o derive já gerava).
+
+### Corrigido
+
+- Kernel com binding novo num hot reload derrubava o app ("Error matching shader requirements against the pipeline").
+- Trocar `MeshMaterial3d<StandardMaterial>` por um material Prism depois do `check_entities_needing_specialization` derrubava o app (prism-sjr.24).
+- Dois `DynamicSurfaceMaterial` vivos com o mesmo nome e definições diferentes alternavam o módulo registrado a cada `Modified`; agora a primeira definição fica e há um aviso com os dois arquivos (`DynamicDefs::conflicts`).
+- Inspector: o painel Buffers acusava "buffer não existe" para buffers de UUID (o de debug).
+
+### Limitações conhecidas
+
+- Só macOS validado: lá a compilação de pipelines é síncrona (um engasgo, nunca um frame vazio); o "antigo até o novo ficar pronto" de Linux/Windows fica para antes da v1 (prism-0cz.18, prism-blr.6).
+- Os modos de visualização valem no forward; no deferred a cor sai iluminada (prism-0cz.19). O `Complexity` não foi conferido no caminho instanciado (prism-0cz.30).
+- Dois dinâmicos com o mesmo nome e definições diferentes: o segundo desenha com o layout do primeiro (aviso; prism-c9z.11).
+- Os pipelines das cópias soltas de um `ComputeJob` ficam na fila do `PipelineCache` (o Bevy 0.20.1 não remove pipelines; o pipeline do wgpu é solto) (prism-3xc.13).
+- Inspector: sem preview do material (prism-0cz.22), sem quarentena de material (prism-0cz.23), enum/`blend` só como texto e "salvar como" com caminho fixo (prism-0cz.25), `*` que não sai num reload (prism-0cz.28).
+- O `debug_id` dos materiais é por tipo, não por asset (prism-0cz.20).
+
 ## [0.3.2] — Grama com sombras e várias câmeras
 
 Patch do marco prism-aov.34: o caminho instanciado entra no prepass e nas sombras, o culling por view vale para várias câmeras e para as sombras, e o limite por estágio conta storage textures e uniforms. Desvios e números em [`docs/fase-3-design.md`](docs/fase-3-design.md) ("Desvios (v0.3.2)").

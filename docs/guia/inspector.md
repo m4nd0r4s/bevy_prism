@@ -2,7 +2,7 @@
 
 Este guia mostra como abrir o inspector do Prism num jogo, o que cada painel faz, como editar e salvar um material ao vivo, e como usar o mesmo modelo em testes, sem UI. O desenho e os desvios ficam em [`docs/fase-4-design.md`](../fase-4-design.md) (§5 e "Desvios (Leva 4)").
 
-> Base: Bevy **0.20.1** e Prism 0.4 (Fase 4, leva 4). A UI usa o Feathers do Bevy, que ainda é novo; o modelo (`prism_inspector_core`) não depende dele.
+> Base: Bevy **0.20.1** e Prism 0.4.0 (Fase 4). A UI usa o Feathers do Bevy, que ainda é novo; o modelo (`prism_inspector_core`) não depende dele.
 
 Este guia supõe o [guia de materiais](materiais.md) e o [guia de debug](debug.md).
 
@@ -167,9 +167,41 @@ Depois das capturas normais do `grass`, o roteiro:
 
 O resultado entra no `PASS`/`FAIL` do exemplo. `PRISM_INSPECTOR_SHOTS=<pasta>` grava um PNG de cada painel. Esse PNG sai da imagem de apresentação, com a cena e a UI, e funciona com a tela bloqueada.
 
-## 6. Limites (v0.4)
+## 6. A demo `material_lab`
+
+O exemplo `material_lab` junta a Fase 4 numa cena: uma rocha de `.mat.ron`, o `rocks.glb` com os materiais remapeados e uma lava dinâmica com um NaN plantado.
+
+```sh
+BEVY_ASSET_ROOT=crates/bevy_prism cargo run -p bevy_prism --example material_lab --features inspector
+```
+
+1. **Editar e salvar.** O inspector abre em Materials com a `rock` (`materials/lab/rock.mat.ron`). Mova o slider `moss_amount`: o musgo muda no frame seguinte. O **Save** grava o arquivo mudando só a linha do campo; os comentários ficam.
+2. **glTF.** O `models/rocks.glb` entra com as regras de `models/gltf_material_map.ron`: os materiais `rock_a`/`rock_b` viram `Rock` com o albedo tirado da textura base do glTF; o `grass` fica com o `StandardMaterial`. A lista do painel mostra os dois `Rock` derivados como "(código)".
+3. **NaN.** `F6` liga o detector (a barra Debug mostra a contagem), `F7` leva o inspetor de pixel ao primeiro NaN e a barra mostra `NaN/Inf no Surface: emissive`. Escolha a `lava` na lista e desmarque `broken`: o detector volta a 0.
+
+| Slider | Save (1 linha) | glTF remapeado |
+|---|---|---|
+| ![slider](../img/fase-4/material_lab_2_slider.jpg) | ![save](../img/fase-4/material_lab_3_saved.jpg) | ![glTF](../img/fase-4/material_lab_4_gltf.jpg) |
+
+| F6 + modo NanInf | F7: o campo com NaN | `broken` desligada |
+|---|---|---|
+| ![nan](../img/fase-4/material_lab_5_nan.jpg) | ![pixel](../img/fase-4/material_lab_6_pixel.jpg) | ![fixed](../img/fase-4/material_lab_7_fixed.jpg) |
+
+![A barra Debug no primeiro NaN](../img/fase-4/material_lab_6_pixel_bar.jpg)
+
+Com `PRISM_EXIT_AFTER`, o exemplo faz a mesma sequência por código, com os eventos reais dos widgets (`ValueChange` no slider e no checkbox, `Activate` no Save) e das teclas (`KeyboardInput` F6/F7), e imprime `PASS`/`FAIL`/`SKIP`:
+
+```sh
+BEVY_ASSET_ROOT=crates/bevy_prism PRISM_EXIT_AFTER=600 PRISM_INSPECTOR_SHOTS=/tmp/lab \
+  cargo run -p bevy_prism --example material_lab --features inspector
+```
+
+Ele confere que o arquivo salvo tem uma linha alterada e os mesmos comentários, que recarregar o arquivo dá o mesmo frame da edição (0 bytes de diferença, com um controle), o remapeamento e o albedo de cada rocha do glTF, o campo `emissive` no primeiro NaN e o detector em 0 depois da correção. Para não mexer no arquivo versionado, o roteiro trabalha numa cópia (`rock_check.mat.ron`, apagada no fim).
+
+## 7. Limites (v0.4)
 
 - O preview do material (esfera num `ViewportNode`) não existe; o material é visto na própria cena.
-- Variantes enum e `blend` aparecem só como texto. O "salvar como" usa um caminho fixo, sem diálogo.
+- Variantes enum e `blend` aparecem só como texto. O "salvar como" usa um caminho fixo (`materials/<nome>_inspector.mat.ron`), sem diálogo (prism-0cz.25).
+- O `*` (não salvo) só sai com o Save, não com um reload do arquivo (prism-0cz.28).
 - A textura sob o cursor só é lida da cópia na CPU.
 - O overlay de erros é só sobre o Feathers (decisão P4). Com só a feature `debug`, os erros vão para o log.

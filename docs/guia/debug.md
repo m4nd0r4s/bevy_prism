@@ -2,7 +2,7 @@
 
 Este guia mostra como ver, de dentro de um material ou kernel, os valores que o shader calculou. Ele cobre o `debug::watch_*`, o inspetor de pixel, o inspetor de thread, os modos de visualização e o detector de NaN/Inf. O desenho e os desvios ficam em [`docs/fase-4-design.md`](../fase-4-design.md) (§4 e "Desvios (Leva 3)").
 
-> Base: Bevy **0.20.1** e Prism 0.4 (Fase 4, leva 3). Aqui tudo é lido pelos recursos `DebugSelection`, `DebugSettings` e `DebugReports`, pelo log e por teclas. Com a feature `inspector` (leva 4), a barra Debug e os painéis mostram o mesmo: ver o [guia do inspector](inspector.md).
+> Base: Bevy **0.20.1** e Prism 0.4.0 (Fase 4). Aqui tudo é lido pelos recursos `DebugSelection`, `DebugSettings` e `DebugReports`, pelo log e por teclas. Com a feature `inspector` (leva 4), a barra Debug e os painéis mostram o mesmo: ver o [guia do inspector](inspector.md).
 
 Este guia supõe o [guia de materiais](materiais.md) e o [compute avançado](compute-avancado.md).
 
@@ -156,6 +156,8 @@ fn nan(reports: Res<DebugReports>) {
 As teclas mandam `DebugCommand` (`ViewMode`, `NanDetector`, `SelectFirstNan`, `SelectPixel`, `SelectThread`, `ClearSelection`). Testes e o inspector usam a mesma mensagem.
 
 Roteiro para achar um NaN: ligue o `F6`; se `reports.nan.count > 0`, aperte `F7`; o `reports.pixel` passa a ser o do primeiro NaN, e `visible_record().surface.bad_fields()` diz qual campo do `Surface` estourou.
+
+O exemplo `material_lab` (feature `inspector`) faz esse roteiro numa `lava` com um `sqrt` de negativo plantado: o `F6` acusa os fragmentos, o `F7` leva ao primeiro, e a barra Debug mostra `emissive`. Ver o [guia do inspector](inspector.md#6-a-demo-material_lab).
 
 ## 8. Limites e custo
 

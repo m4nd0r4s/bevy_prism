@@ -224,6 +224,7 @@ fn setup(mut commands: Commands, server: Res<AssetServer>, mut gpu: GpuAssets,
 - `set` segue as regras do `.set(..)` do `ComputeJob`: `0.3` é `f32`, `(x, y)` é `vec2`, inteiros são `U32(..)`/`I32(..)`.
 - Um nome que não existe (no shader ou no `GpuResourceNames`) vira um `ShaderError` com "você quis dizer" e o job fica parado com `JobStatus::Error`.
 - Com hot reload, mudar `set` só troca valores (mesmo pipeline), mudar `defs` cria um pipeline e mudar `kernel` troca o shader.
+- Hot reload do `.wesl` de um `ComputeJob`: mudar só o corpo recompila o pipeline no mesmo id; mudar os bindings (layout) cria uma cópia do shader para o layout novo, e o pipeline antigo continua válido. Uma cópia sem job por `ComputeJobCache::keep_frames` frames (padrão 120) é solta, com o núcleo de pipelines do layout (v0.4.0, `hot_kernel_edits_free_copies`).
 - O resultado é o mesmo, bit a bit, do job montado em código (`tests/kernel_preset.rs`).
 
 ## 11. Medir
