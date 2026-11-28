@@ -68,7 +68,9 @@ struct Dissolve {
     noise: Handle<Image>,
 }
 
-/// Altura visível do mundo (unidades); a largura segue a janela.
+/// Área do mundo sempre visível (unidades), qualquer que seja o tamanho da janela (um gerenciador
+/// de janelas pode mudar o tamanho pedido; o alvo offscreen segue a janela).
+const VIEW_WIDTH: f32 = 1200.0;
 const VIEW_HEIGHT: f32 = 640.0;
 const TILE_COLORS: [Vec4; 5] = [
     Vec4::new(0.9, 0.3, 0.2, 1.0),
@@ -212,7 +214,7 @@ fn setup(
         Camera2d,
         ExampleCaptureCamera,
         Projection::Orthographic(OrthographicProjection {
-            scaling_mode: ScalingMode::FixedVertical { viewport_height: VIEW_HEIGHT },
+            scaling_mode: ScalingMode::AutoMin { min_width: VIEW_WIDTH, min_height: VIEW_HEIGHT },
             ..OrthographicProjection::default_2d()
         }),
         Msaa::Off,
@@ -328,7 +330,7 @@ fn verify(
     };
     let cam = (camera.0, camera.1);
     let px = |img: &Image, p: Vec3| world_to_capture(cam, &window, img, p);
-    let scale = a.height() as f32 / VIEW_HEIGHT;
+    let scale = (a.width() as f32 / VIEW_WIDTH).min(a.height() as f32 / VIEW_HEIGHT);
     let diff = |x: LinearRgba, y: LinearRgba| {
         (x.red - y.red).abs().max((x.green - y.green).abs()).max((x.blue - y.blue).abs())
     };
