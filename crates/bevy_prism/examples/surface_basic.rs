@@ -1,12 +1,12 @@
-//! Um surface material derivado (`#[derive(SurfaceMaterial)]`): cinco esferas com o material
-//! `Glaze`, que tem `#[param]` (cor, rugosidade, frequência das faixas), `#[texture]` (uma
-//! textura procedural pintada uma vez por um kernel do Prism) e `#[variant]` (`banded`: faixas
-//! emissivas animadas, num pipeline próprio). Uma luz pontual com sombras orbita a cena.
-//! Nenhum `@binding` escrito à mão: o shader do usuário (`assets/materials/surface_basic.wesl`)
-//! importa `prism_generated::glaze` e só escreve `surface()`.
+//! A derived surface material (`#[derive(SurfaceMaterial)]`): five spheres with the `Glaze`
+//! material, which has `#[param]` (color, roughness, band frequency), `#[texture]` (a procedural
+//! texture painted once by a Prism kernel) and `#[variant]` (`banded`: animated emissive bands,
+//! in its own pipeline). A point light with shadows orbits the scene.
+//! No hand-written `@binding`: the user shader (`assets/materials/surface_basic.wesl`)
+//! imports `prism_generated::glaze` and only writes `surface()`.
 //!
 //!   cargo run -p bevy_prism --example surface_basic
-//!   PRISM_EXIT_AFTER=300 cargo run -p bevy_prism --example surface_basic   # sai e imprime PASS
+//!   PRISM_EXIT_AFTER=300 cargo run -p bevy_prism --example surface_basic   # exits and prints PASS
 use bevy::prelude::*;
 use bevy_prism::example::{ExampleCheck, PrismExamplePlugin};
 use bevy_prism::prelude::*;
@@ -119,13 +119,13 @@ fn setup(
     ));
 }
 
-/// A luz dá uma volta a cada 8 s.
+/// The light makes one full orbit every 8 s.
 fn orbit(time: Res<Time>, mut light: Single<&mut Transform, With<Orbit>>) {
     let a = time.elapsed_secs() * std::f32::consts::TAU / 8.0;
     light.translation = Vec3::new(5.0 * a.cos(), 3.5, 3.0 * a.sin());
 }
 
-/// Campo de visão horizontal fixo (~62°): as cinco esferas cabem em qualquer proporção de janela.
+/// Fixed horizontal field of view (~62°): the five spheres fit in any window aspect ratio.
 fn keep_width(mut projection: Single<&mut Projection, With<Camera3d>>) {
     if let Projection::Perspective(p) = &mut **projection {
         let fov = 2.0 * ((62f32.to_radians() / 2.0).tan() / p.aspect_ratio).atan();
@@ -135,7 +135,7 @@ fn keep_width(mut projection: Single<&mut Projection, With<Camera3d>>) {
     }
 }
 
-/// PASS: o kernel pintou a textura inteira (probe = 256²) e o módulo do usuário carregou.
+/// PASS: the kernel painted the whole texture (probe = 256²) and the user module loaded.
 fn report(
     mirror: Single<&CpuMirror<u32>>,
     assets: Res<AssetServer>,
@@ -146,5 +146,5 @@ fn report(
     let module = assets.load::<Shader>("materials/surface_basic.wesl");
     let loaded = assets.is_loaded_with_dependencies(&module);
     let ok = painted == TEX * TEX && loaded && glazes.len() == 5;
-    check.set(ok, format!("pixels pintados = {painted}, módulo do usuário carregado = {loaded}"));
+    check.set(ok, format!("pixels painted = {painted}, user module loaded = {loaded}"));
 }

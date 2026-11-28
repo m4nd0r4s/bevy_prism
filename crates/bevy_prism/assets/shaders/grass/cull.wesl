@@ -1,8 +1,8 @@
-// Exemplo grass, POR VIEW (#[view], BeforePrepass; com RunInShadowViews também nas cascatas de
-// sombra): frustum culling + rarefação por distância à câmera e a rajada de vento de cada
-// lâmina (do global `Weather`). As visíveis vão para a lista do slot desta view
-// (`visible[slot * CAP ..]`) e são contadas em `counts[slot]` (o instance_count do desenho
-// indireto por view, GpuInstances::per_view).
+// grass example, PER VIEW (#[view], BeforePrepass; with RunInShadowViews also in the shadow
+// cascades): frustum culling + thinning by distance to the camera, and each blade's wind gust
+// (from the `Weather` global). Visible blades go to this view's slot list
+// (`visible[slot * CAP ..]`) and are counted in `counts[slot]` (the instance_count of the
+// per-view indirect draw, GpuInstances::per_view).
 import prism_generated::cull_grass::{all, visible, counts, stats, cap, view, info};
 import bevy_prism::globals::weather::weather;
 import bevy_prism::noise::simplex2;
@@ -11,7 +11,7 @@ import grass::types::Blade;
 
 const FAR: f32 = 70.0;
 const THIN_FROM: f32 = 14.0;
-// Até onde a grama projeta sombra (o `maximum_distance` das cascatas no Rust).
+// How far the grass casts shadows (the cascades' `maximum_distance` in Rust).
 const SHADOW_FAR: f32 = 40.0;
 const SHADOW_THIN_FROM: f32 = 6.0;
 
@@ -19,9 +19,9 @@ fn row(m: mat4x4<f32>, i: u32) -> vec4<f32> {
     return vec4<f32>(m[0][i], m[1][i], m[2][i], m[3][i]);
 }
 
-// Esfera (c, r) dentro do frustum (Z invertido, sem plano distante). Cascata direcional
-// (kind 1, ortográfica): só os 4 planos laterais; o que está entre a luz e o plano próximo
-// também projeta sombra (o Bevy prende a profundidade).
+// Sphere (c, r) inside the frustum (reversed Z, no far plane). Directional cascade
+// (kind 1, orthographic): only the 4 side planes; whatever is between the light and the near
+// plane also casts shadows (Bevy clamps the depth).
 fn in_frustum(c: vec3<f32>, r: f32, kind: u32) -> bool {
     let m = view.clip_from_world;
     let r0 = row(m, 0u);
@@ -43,18 +43,20 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let i = id.x;
     if i >= arrayLength(&all) || info.slot >= arrayLength(&counts) { return; }
     if i == 0u && info.kind == 0u {
-        // Eco do global para a verificação na CPU.
+        // Echo of the global for the CPU-side check.
         atomicStore(&stats[0], bitcast<u32>(weather.wind_strength));
     }
     var b = all[i];
-    // Distância à câmera (nas sombras, à câmera dona da cascata): a mesma rarefação nas duas.
+    // Distance to the camera (in shadows, to the camera that owns the cascade): the same
+    // thinning in both.
     let d = distance(b.position, info.camera_position.xyz);
     let shadow = info.kind != 0u;
     if d > select(FAR, SHADOW_FAR, shadow) { return; }
-    // Longe, mantém uma fração das lâminas (estável: hash do índice) e alarga as que ficam.
+    // Far away, keep a fraction of the blades (stable: hash of the index) and widen the ones
+    // that stay.
     var keep = 1.0 - 0.88 * smoothstep(THIN_FROM, FAR, d);
-    // LOD da sombra: além de alguns metros, menos lâminas projetam sombra (as que ficam são um
-    // subconjunto das que a câmera desenha: o mesmo hash), mais largas.
+    // Shadow LOD: beyond a few meters, fewer blades cast shadows (the ones that stay are a
+    // subset of the ones the camera draws: the same hash), and wider.
     if shadow {
         keep *= 1.0 - 0.8 * smoothstep(SHADOW_THIN_FROM, SHADOW_FAR, d);
     }
@@ -66,7 +68,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     b.width = b.width * min(inverseSqrt(keep), select(2.5, 4.0, shadow));
     let k = atomicAdd(&counts[info.slot], 1u);
     if k >= cap {
-        // Lista cheia: conta o excesso (a verificação espera 0) e não escreve.
+        // List full: count the overflow (the check expects 0) and don't write.
         atomicAdd(&stats[1u + 2u * arrayLength(&counts)], 1u);
         return;
     }

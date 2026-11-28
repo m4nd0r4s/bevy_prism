@@ -1,5 +1,5 @@
-// Fluido 2D, V-cycle (subida): soma ao nível fino (n×n) a correção do nível grosso (n/2),
-// interpolada bilinearmente entre os centros das células.
+// 2D fluid, V-cycle (upward): adds the coarse level's (n/2) correction to the fine level (n×n),
+// bilinearly interpolated between cell centers.
 import prism_generated::mg_prolong::{fp_in, fp_out, cp_in, n};
 
 fn coarse(c: vec2<i32>) -> f32 {
@@ -11,7 +11,7 @@ fn coarse(c: vec2<i32>) -> f32 {
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     if id.x >= n || id.y >= n { return; }
-    // Centro da célula fina em coordenadas da grade grossa (centros grossos nos inteiros).
+    // Fine cell center in coarse-grid coordinates (coarse centers at the integers).
     let q = vec2<f32>(id.xy) * 0.5 - 0.25;
     let a = vec2<i32>(floor(q));
     let t = q - floor(q);

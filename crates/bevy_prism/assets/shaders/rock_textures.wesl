@@ -1,6 +1,6 @@
-// Kernel do exemplo rock: pinta uma vez as três texturas do material `Rock` (albedo, normal map
-// em espaço tangente e musgo), todas ladrilháveis (ruído periódico) e em cor linear. O normal
-// map vem das diferenças finitas da mesma altura que escurece as fendas do albedo.
+// Kernel for the rock example: paints the `Rock` material's three textures once (albedo,
+// tangent-space normal map and moss), all tileable (periodic noise) and in linear color. The normal
+// map comes from finite differences of the same height that darkens the albedo's cracks.
 import prism_generated::paint_rock::{albedo, normal, moss, probe};
 import bevy_prism::random::{xxhash32_2, u32_to_unit};
 
@@ -9,7 +9,7 @@ fn cell(c: vec2<i32>, period: i32, seed: u32) -> u32 {
     return xxhash32_2(vec2<u32>(w) + vec2<u32>(seed * 7919u, seed * 104729u));
 }
 
-// Ruído de valor periódico (período em células), em [0, 1].
+// Periodic value noise (period in cells), in [0, 1].
 fn pnoise(p: vec2<f32>, period: i32, seed: u32) -> f32 {
     let i = vec2<i32>(floor(p));
     let f = fract(p);
@@ -35,7 +35,7 @@ fn pfbm(uv: vec2<f32>, base: i32, octaves: i32, seed: u32) -> f32 {
     return sum / norm;
 }
 
-// Worley periódico: (F1, F2).
+// Periodic Worley: (F1, F2).
 fn pworley(uv: vec2<f32>, period: i32, seed: u32) -> vec2<f32> {
     let p = uv * f32(period);
     let i = vec2<i32>(floor(p));
@@ -58,11 +58,11 @@ fn pworley(uv: vec2<f32>, period: i32, seed: u32) -> vec2<f32> {
     return vec2<f32>(f1, f2);
 }
 
-// Altura da rocha em [0, 1]: ruído em camadas, estratos inclinados e fendas (Worley).
+// Rock height in [0, 1]: layered noise, tilted strata and cracks (Worley).
 fn rock_height(uv: vec2<f32>) -> f32 {
     let n = pfbm(uv, 4, 6, 1u);
     let strata = 0.5 + 0.5 * sin((uv.y * 6.0 + uv.x * 2.0 + n * 1.5) * 6.2831853);
-    // Fendas finas e esparsas: só onde uma máscara de ruído deixa.
+    // Thin, sparse cracks: only where a noise mask allows.
     let w = pworley(uv, 3, 3u);
     let mask = smoothstep(0.45, 0.7, pnoise(uv * 4.0, 4, 5u));
     let crack = (1.0 - smoothstep(0.0, 0.035, w.y - w.x)) * mask;
@@ -79,7 +79,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let texel = 1.0 / vec2<f32>(size);
     let uv = (vec2<f32>(id.xy) + 0.5) * texel;
 
-    // Albedo: dois tons de pedra, fendas escuras, grãos e manchas de líquen.
+    // Albedo: two stone tones, dark cracks, grain and lichen spots.
     let h = rock_height(uv);
     let tone = pfbm(uv, 2, 4, 11u);
     var c = mix(vec3<f32>(0.16, 0.15, 0.14), vec3<f32>(0.26, 0.22, 0.17), smoothstep(0.35, 0.65, tone));
@@ -91,14 +91,14 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     c = mix(c, vec3<f32>(0.42, 0.4, 0.3), spot * 0.7);
     textureStore(albedo, id.xy, vec4<f32>(c, 1.0));
 
-    // Normal map (espaço tangente, [0, 1]) pela diferença central da altura.
+    // Normal map (tangent space, [0, 1]) from the central difference of the height.
     let hx = rock_height(uv + vec2<f32>(texel.x, 0.0)) - rock_height(uv - vec2<f32>(texel.x, 0.0));
     let hy = rock_height(uv + vec2<f32>(0.0, texel.y)) - rock_height(uv - vec2<f32>(0.0, texel.y));
     let strength = 18.0;
     let n = normalize(vec3<f32>(-hx * strength, -hy * strength, 1.0));
     textureStore(normal, id.xy, vec4<f32>(n * 0.5 + 0.5, 1.0));
 
-    // Musgo: verdes em tufos, com fibras finas.
+    // Moss: tufted greens, with fine fibers.
     let tuft = pfbm(uv, 8, 5, 51u);
     let fiber = pnoise(uv * 192.0, 192, 61u);
     var m = mix(vec3<f32>(0.018, 0.04, 0.006), vec3<f32>(0.075, 0.13, 0.018), smoothstep(0.3, 0.7, tuft));

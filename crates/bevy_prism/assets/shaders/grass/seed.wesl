@@ -1,6 +1,6 @@
-// Exemplo grass: semeia uma vez as 1M lâminas numa grade 1000×1000 com jitter, sobre o terreno
-// (a mesma `terrain_height` do Rust). Altura em touceiras (simplex), direção e inclinação
-// aleatórias.
+// grass example: seeds the 1M blades once on a jittered 1000×1000 grid, over the terrain
+// (the same `terrain_height` as in Rust). Height in clumps (simplex), random facing and
+// lean.
 import prism_generated::seed_grass::{all, side};
 import bevy_prism::random::{pcg2d, u32_to_unit};
 import bevy_prism::noise::simplex2;

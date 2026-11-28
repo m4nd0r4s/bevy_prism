@@ -1,29 +1,31 @@
-//! X6: custo do Prism contra o mesmo compute escrito à mão no Bevy 0.20.
+//! X6: Prism's cost against the same compute written by hand in Bevy 0.20.
 //!
-//! O trabalho é o passo dos boids do exemplo `boids` (100 mil boids; limpar a imagem 1024² e a
-//! grade, distribuir na grade, simular), com o **mesmo** WESL (`shaders/boids.wesl`) e os mesmos
-//! tamanhos de dispatch nos dois modos:
+//! The workload is the boids step from the `boids` example (100 thousand boids; clear the 1024²
+//! image and the grid, bin into the grid, simulate), with the **same** WESL (`shaders/boids.wesl`)
+//! and the same dispatch sizes in both modes:
 //!
-//! - `raw`: a referência à mão, no estilo do `compute_shader_game_of_life.rs` do Bevy:
-//!   `RenderStartup` (layout + 4 pipelines com shader defs), `PrepareBindGroups` (bind group em
-//!   cache, uniform reescrito por frame) e um sistema no schedule `RenderGraph` antes do
-//!   `camera_driver`. O shader é o `boids.wesl` com os `import` trocados pelas declarações à mão.
-//! - `prism`: `#[derive(Kernel)]` + 4 jobs (como no exemplo `boids`).
-//! - `empty`: os mesmos plugins do `raw`, sem compute (o piso do frame).
-//! - `idle`: o `PrismHeadlessPlugin` sem nenhum job (o custo fixo dos plugins do Prism).
-//! - `nocompute`: os plugins do `empty` + `PrismShaderPlugin` + `PrismGpuPlugin` (sem o
-//!   `PrismComputePlugin` nem o `prism_std`); `idle − nocompute` é o custo do compute sem jobs.
+//! - `raw`: the hand-written reference, in the style of Bevy's `compute_shader_game_of_life.rs`:
+//!   `RenderStartup` (layout + 4 pipelines with shader defs), `PrepareBindGroups` (cached bind
+//!   group, uniform rewritten every frame) and a system in the `RenderGraph` schedule before
+//!   `camera_driver`. The shader is `boids.wesl` with the `import`s replaced by hand-written
+//!   declarations.
+//! - `prism`: `#[derive(Kernel)]` + 4 jobs (as in the `boids` example).
+//! - `empty`: the same plugins as `raw`, no compute (the frame floor).
+//! - `idle`: `PrismHeadlessPlugin` with no jobs at all (the fixed cost of Prism's plugins).
+//! - `nocompute`: the `empty` plugins + `PrismShaderPlugin` + `PrismGpuPlugin` (without
+//!   `PrismComputePlugin` or `prism_std`); `idle − nocompute` is the cost of compute with no
+//!   jobs.
 //!
-//! Sem janela (headless, sem pipelined rendering): o tempo de frame é CPU (main world + extract +
-//! render world) e a GPU não limita o ritmo. Com `PRISM_BENCH_GPU=1`, mede o tempo de GPU com
-//! timestamp queries: no `raw`, no início e no fim do compute pass (os 3 dispatches); no `prism`,
-//! pelos `PrismTimings` (soma dos nós; com os timings ligados, um pass por dispatch). Resultados
-//! em `docs/perf/overhead.md`.
+//! Windowless (headless, no pipelined rendering): the frame time is CPU (main world + extract +
+//! render world) and the GPU does not set the pace. With `PRISM_BENCH_GPU=1`, measures GPU time
+//! with timestamp queries: in `raw`, at the start and end of the compute pass (the 3 dispatches);
+//! in `prism`, through `PrismTimings` (sum of the nodes; with timings enabled, one pass per
+//! dispatch). Results in `docs/perf/overhead.md`.
 //!
-//!   cargo run --release -p bevy_prism --example bench_raw_vs_prism            # os 3 modos, 3 rodadas
-//!   cargo run --release -p bevy_prism --example bench_raw_vs_prism -- raw     # um modo só
+//!   cargo run --release -p bevy_prism --example bench_raw_vs_prism            # all modes, 3 runs
+//!   cargo run --release -p bevy_prism --example bench_raw_vs_prism -- raw     # a single mode
 //!
-//! Este exemplo usa as APIs internas do Bevy de propósito (é a referência sem Prism).
+//! This example uses Bevy's internal APIs on purpose (it is the reference without Prism).
 use std::borrow::Cow;
 use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -62,7 +64,7 @@ const FRAMES: usize = 3000;
 const WARMUP: usize = 500;
 
 // ---------------------------------------------------------------------------
-// Orquestração
+// Orchestration
 // ---------------------------------------------------------------------------
 
 fn main() {
@@ -71,14 +73,14 @@ fn main() {
             run(mode.to_string().leak())
         }
         Some(other) => {
-            eprintln!("modo desconhecido `{other}` (raw | prism | empty | idle | nocompute)")
+            eprintln!("unknown mode `{other}` (raw | prism | empty | idle | nocompute)")
         }
         None => orchestrate(),
     }
 }
 
-/// Roda cada modo num processo próprio (3 rodadas intercaladas; GPU numa rodada à parte) e
-/// imprime as medianas.
+/// Runs each mode in its own process (3 interleaved runs; GPU in a separate run) and prints the
+/// medians.
 fn orchestrate() {
     let exe = std::env::current_exe().expect("current_exe");
     let child = |mode: &str, gpu: bool| -> Option<Vec<f64>> {
@@ -99,10 +101,10 @@ fn orchestrate() {
         for (i, m) in modes.iter().enumerate() {
             match child(m, false) {
                 Some(v) => {
-                    println!("rodada {round} {m:>5}: {v:.3?}");
+                    println!("run {round} {m:>5}: {v:.3?}");
                     cpu[i].push(v);
                 }
-                None => println!("rodada {round} {m:>5}: falhou"),
+                None => println!("run {round} {m:>5}: failed"),
             }
         }
     }
@@ -111,10 +113,8 @@ fn orchestrate() {
         v.sort_by(f64::total_cmp);
         v.get(v.len() / 2).copied().unwrap_or(f64::NAN)
     };
-    println!(
-        "\nCPU (ms, medianas de {rounds} rodadas; {FRAMES} frames, sem os {WARMUP} primeiros)"
-    );
-    println!("| modo | frame média | frame p50 | Render média | Render p50 |");
+    println!("\nCPU (ms, medians of {rounds} runs; {FRAMES} frames, minus the first {WARMUP})");
+    println!("| mode | frame mean | frame p50 | Render mean | Render p50 |");
     println!("|---|---|---|---|---|");
     for (i, m) in modes.iter().enumerate() {
         println!(
@@ -128,27 +128,27 @@ fn orchestrate() {
     let (e, r, p) = (median(&cpu[0], 1), median(&cpu[1], 1), median(&cpu[4], 1));
     let (nc, idle) = (median(&cpu[2], 1), median(&cpu[3], 1));
     println!(
-        "\ncusto do compute sem jobs (idle − nocompute, p50): {:+.3} ms; plugins do Prism sem jobs (idle − empty): {:+.3} ms",
+        "\ncompute cost with no jobs (idle − nocompute, p50): {:+.3} ms; Prism plugins with no jobs (idle − empty): {:+.3} ms",
         idle - nc,
         idle - e
     );
     println!(
-        "\nfrent ao raw: frame p50 +{:.3} ms ({:+.1}%); só o compute (frame − empty): raw {:.3} ms, prism {:.3} ms",
+        "\nvs raw: frame p50 +{:.3} ms ({:+.1}%); compute only (frame − empty): raw {:.3} ms, prism {:.3} ms",
         p - r,
         (p - r) / r * 100.0,
         r - e,
         p - e
     );
-    println!("\nGPU (ms, média dos frames medidos)");
+    println!("\nGPU (ms, mean of the measured frames)");
     for m in ["raw", "prism"] {
         match child(m, true) {
-            Some(v) => println!("| {m} | {:.4} | ({} amostras) |", v[4], v[5]),
-            None => println!("| {m} | falhou | |"),
+            Some(v) => println!("| {m} | {:.4} | ({} samples) |", v[4], v[5]),
+            None => println!("| {m} | failed | |"),
         }
     }
 }
 
-/// Tempos coletados (main e render world).
+/// Collected times (main and render world).
 #[derive(Default)]
 struct Samples {
     frame_ms: Vec<f64>,
@@ -187,7 +187,7 @@ fn run(mode: &'static str) {
             .add_kernel::<Boids>()
             .add_systems(Startup, prism_setup);
         if gpu {
-            // Tempo de GPU pelos timings do próprio Prism (soma dos nós do frame).
+            // GPU time from Prism's own timings (sum of the frame's nodes).
             app.insert_resource(PrismTimingSettings { enabled: true, diagnostics: false })
                 .add_systems(Last, |t: Res<PrismTimings>, mut last: Local<u64>| {
                     if t.frames != *last && !t.nodes.is_empty() {
@@ -197,7 +197,7 @@ fn run(mode: &'static str) {
                 });
         }
     } else {
-        // Os mesmos plugins do `PrismHeadlessPlugin`, sem os do Prism.
+        // The same plugins as `PrismHeadlessPlugin`, without Prism's.
         app.add_plugins((
             WindowPlugin {
                 primary_window: None,
@@ -216,9 +216,10 @@ fn run(mode: &'static str) {
             app.add_plugins(RawBoidsPlugin);
         }
     }
-    // Rodado como binário, sem a pasta de assets o modo `prism` mediria frames sem dispatch.
+    // Run as a binary without the assets folder, the `prism` mode would measure frames with no
+    // dispatch.
     if let Some(e) = bevy_prism::example::asset_root_error(&app) {
-        eprintln!("ERRO (prism): {e}");
+        eprintln!("ERROR (prism): {e}");
         std::process::exit(1);
     }
     let frames: usize =
@@ -268,8 +269,8 @@ fn run(mode: &'static str) {
     app.run();
 }
 
-/// Número de sistemas por schedule (uma vez, no frame 10): o custo fixo do Prism é sobretudo
-/// o do executor do Bevy por sistema.
+/// Number of systems per schedule (once, on frame 10): Prism's fixed cost is mostly Bevy's
+/// per-system executor cost.
 fn count_systems(world: &mut World) {
     let frame = world.resource::<bevy::diagnostic::FrameCount>().0;
     if frame != 10 {
@@ -288,7 +289,8 @@ fn count_systems(world: &mut World) {
     println!("SYSTEMS total={total} {}", parts.join(" "));
 }
 
-/// Duração do schedule `Render` (render world, inclui o `RenderGraph` com os dispatches).
+/// Duration of the `Render` schedule (render world, includes the `RenderGraph` with the
+/// dispatches).
 #[derive(Resource)]
 struct RenderStart(Instant);
 
@@ -305,7 +307,7 @@ fn render_end(start: Option<Res<RenderStart>>, frames: Res<bevy::diagnostic::Fra
 }
 
 // ---------------------------------------------------------------------------
-// Modo `prism`
+// `prism` mode
 // ---------------------------------------------------------------------------
 
 #[gpu_type(module = "boids::types", auto_pad)]
@@ -372,12 +374,12 @@ fn prism_setup(mut commands: Commands, mut gpu: GpuAssets) {
 }
 
 // ---------------------------------------------------------------------------
-// Modo `raw`: o mesmo trabalho escrito à mão
+// `raw` mode: the same workload written by hand
 // ---------------------------------------------------------------------------
 
 const RAW_SHADER: Handle<Shader> = uuid_handle!("2f5d8c3a-7e41-4b9a-a6d2-90c1e3f4b5a7");
 
-/// O `boids.wesl` com as declarações que o Prism gera escritas à mão.
+/// `boids.wesl` with the declarations Prism generates written by hand.
 fn raw_shader_source() -> String {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/shaders/boids.wesl");
     let src = std::fs::read_to_string(path).expect("assets/shaders/boids.wesl");
@@ -497,7 +499,7 @@ fn init_raw_pipelines(
     commands.insert_resource(RawPipelines { layout, passes, dt });
 }
 
-/// Bind group em cache (refeito só se os buffers/a textura mudarem) e o uniform do frame.
+/// Cached bind group (rebuilt only if the buffers/texture change) and the frame's uniform.
 #[derive(Resource)]
 struct RawBindGroup {
     key: [BufferId; 3],
@@ -572,7 +574,7 @@ fn raw_dispatch(
             pass.dispatch_workgroups(per_boid, 1, 1);
         }
         pass.set_pipeline(ps[1]);
-        pass.dispatch_workgroups(SIZE / 64, SIZE, 1); // per_pixel com workgroup 64×1
+        pass.dispatch_workgroups(SIZE / 64, SIZE, 1); // per_pixel with a 64×1 workgroup
         pass.set_pipeline(ps[2]);
         pass.dispatch_workgroups(per_boid, 1, 1);
         pass.set_pipeline(ps[3]);
@@ -584,7 +586,7 @@ fn raw_dispatch(
 }
 
 // ---------------------------------------------------------------------------
-// Cronômetro de GPU do modo `raw` (o `prism` usa os `PrismTimings`)
+// GPU stopwatch for the `raw` mode (`prism` uses `PrismTimings`)
 // ---------------------------------------------------------------------------
 
 const SW_IDLE: u8 = 0;
@@ -592,7 +594,7 @@ const SW_COPIED: u8 = 1;
 const SW_MAPPING: u8 = 2;
 const SW_MAPPED: u8 = 3;
 
-/// Timestamps no início/fim do compute pass do modo `raw`, resolvidos e lidos de volta.
+/// Timestamps at the start/end of the `raw` mode's compute pass, resolved and read back.
 #[derive(Resource)]
 struct Stopwatch {
     queries: QuerySet,
@@ -604,7 +606,7 @@ struct Stopwatch {
 
 fn init_stopwatch(mut commands: Commands, device: Res<RenderDevice>, queue: Res<RenderQueue>) {
     if !device.features().contains(WgpuFeatures::TIMESTAMP_QUERY) {
-        eprintln!("sem TIMESTAMP_QUERY: sem tempo de GPU");
+        eprintln!("no TIMESTAMP_QUERY: no GPU time");
         return;
     }
     let buffer = |usage, label| {
@@ -629,7 +631,7 @@ fn init_stopwatch(mut commands: Commands, device: Res<RenderDevice>, queue: Res<
 }
 
 impl Stopwatch {
-    /// Timestamps no início e no fim do compute pass do trabalho.
+    /// Timestamps at the start and end of the workload's compute pass.
     fn writes(&self) -> ComputePassTimestampWrites<'_> {
         ComputePassTimestampWrites {
             query_set: &self.queries,
@@ -638,7 +640,7 @@ impl Stopwatch {
         }
     }
 
-    /// Lê a medição anterior, se o staging já foi mapeado.
+    /// Reads the previous measurement, if the staging buffer has already been mapped.
     fn collect(&mut self) {
         if self.state.load(Ordering::Acquire) != SW_MAPPED {
             return;
@@ -655,7 +657,7 @@ impl Stopwatch {
         }
     }
 
-    /// Se o staging está livre, resolve os timestamps e copia-os para ele.
+    /// If the staging buffer is free, resolves the timestamps and copies them into it.
     fn finish(&mut self, encoder: &mut CommandEncoder) {
         if self.state.load(Ordering::Acquire) == SW_IDLE {
             encoder.resolve_query_set(&self.queries, 0..2, &self.resolve, 0);
@@ -665,7 +667,7 @@ impl Stopwatch {
     }
 }
 
-/// Depois do submit: pede o mapeamento do staging copiado neste frame.
+/// After submit: requests mapping of the staging buffer copied this frame.
 fn stopwatch_map(sw: Option<Res<Stopwatch>>, device: Res<RenderDevice>) {
     let Some(sw) = sw else { return };
     if sw.state.load(Ordering::Acquire) == SW_COPIED {

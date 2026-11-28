@@ -1,5 +1,5 @@
-// Fluido 2D, passo 1: o "splat" (mouse ou roteiro) soma força à velocidade e corante à tinta,
-// com um peso gaussiano em volta de `params.pos` (a força é uma aceleração: × dt).
+// 2D fluid, step 1: the "splat" (mouse or script) adds force to the velocity and dye to the ink,
+// with a Gaussian weight around `params.pos` (the force is an acceleration: × dt).
 import prism_generated::splat::{vel_in, vel_out, dye_in, dye_out, params};
 
 const N: u32 = 512u;

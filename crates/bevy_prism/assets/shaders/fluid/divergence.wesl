@@ -1,8 +1,8 @@
-// Fluido 2D, passo 3: divergência da velocidade. Discretização "staggered" sobre a grade
-// colocada: `vel[x].x` é a face esquerda da célula x e `vel[y].y` a face de cima, então
-// div = (u[x+1] - u[x]) + (v[y+1] - v[y]). As paredes têm velocidade normal 0.
-// Também zera a pressão (`p_out`, trocada logo depois): o chute inicial do Jacobi é 0. Reusar
-// a pressão do frame anterior aplicaria de novo um gradiente que já foi descontado.
+// 2D fluid, step 3: velocity divergence. "Staggered" discretization over the collocated
+// grid: `vel[x].x` is cell x's left face and `vel[y].y` its top face, so
+// div = (u[x+1] - u[x]) + (v[y+1] - v[y]). Walls have zero normal velocity.
+// Also zeroes the pressure (`p_out`, swapped right after): Jacobi's initial guess is 0. Reusing
+// the previous frame's pressure would apply again a gradient that was already subtracted.
 import prism_generated::divergence::{vel_in, div, p_out};
 
 const N: u32 = 512u;

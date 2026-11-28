@@ -1,13 +1,13 @@
-//! Roteiro do inspector no `grass` (prism-sjr.14, prism-sjr.15; `docs/phase-4-design.md` §6.3):
-//! com `--features inspector` e `PRISM_INSPECTOR_CHECK=1`, depois das capturas da verificação
-//! normal, abre os seis painéis e confere que foram populados, move um slider **real** (um
-//! `ValueChange` no slider R da cor `tip` da grama) e confere que os pixels mudam, navega a tabela
-//! das 1M lâminas (só as linhas visíveis são lidas), seleciona um pixel sobre a grama no inspetor
-//! de pixel e, com o inspector fechado, salva um `grass.wesl` inválido: o overlay mostra o aviso
-//! com arquivo:linha, a grama continua visível (portão) e o app não fecha.
+//! Inspector script in `grass` (prism-sjr.14, prism-sjr.15; `docs/phase-4-design.md` §6.3):
+//! with `--features inspector` and `PRISM_INSPECTOR_CHECK=1`, after the normal check's captures,
+//! opens the six panels and checks they were populated, moves a **real** slider (a `ValueChange`
+//! on the R slider of the grass `tip` color) and checks that the pixels change, scrolls the table
+//! of the 1M blades (only the visible rows are read), selects a pixel on the grass in the pixel
+//! inspector and, with the inspector closed, saves an invalid `grass.wesl`: the overlay shows the
+//! warning with file:line, the grass stays visible (gate) and the app does not close.
 //!
-//! `PRISM_INSPECTOR_SHOTS=<pasta>` grava um PNG de cada painel (da imagem de apresentação, que
-//! tem a cena e a UI; funciona com a tela bloqueada).
+//! `PRISM_INSPECTOR_SHOTS=<folder>` saves a PNG of each panel (from the presentation image, which
+//! has the scene and the UI; works with the screen locked).
 
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
@@ -22,10 +22,10 @@ use bevy_prism::inspector::{InspectorUi, InspectorUiCommand, Panel};
 use bevy_prism::inspector_core::{InspectorCommand, InspectorModel, PipelineStatus};
 use bevy_prism::shader::ShaderGate;
 
-/// Primeiro frame do roteiro (depois das capturas de `verify`).
+/// First frame of the script (after `verify`'s captures).
 pub const START: u32 = 240;
 
-/// Resultado do roteiro.
+/// The script's result.
 #[derive(Resource, Default, Debug)]
 pub struct InspectorScript {
     pub enabled: bool,
@@ -53,21 +53,21 @@ impl InspectorScript {
         }
     }
 
-    /// `(passou, texto)` para o `ExampleCheck`.
+    /// `(passed, text)` for the `ExampleCheck`.
     pub fn verdict(&self) -> (bool, String) {
         if !self.done {
-            return (false, "roteiro do inspector não terminou".into());
+            return (false, "inspector script did not finish".into());
         }
         let ok = self.failures.is_empty();
         let mut s = format!("inspector: {}", self.notes.join("; "));
         if !ok {
-            s.push_str(&format!(" | FALHAS: {}", self.failures.join("; ")));
+            s.push_str(&format!(" | FAILURES: {}", self.failures.join("; ")));
         }
         (ok, s)
     }
 }
 
-/// O que o roteiro precisa do exemplo.
+/// What the script needs from the example.
 pub struct GrassRefs {
     pub blades: AssetId<bevy::render::storage::ShaderBuffer>,
 }
@@ -82,7 +82,7 @@ fn shot(commands: &mut Commands, caps: &ExampleCaptures, name: &str) {
     commands.spawn(Screenshot::image(present.clone())).observe(save_to_disk(path));
 }
 
-/// Linhas da lista do painel `p` com algum texto.
+/// Rows of panel `p`'s list with some text.
 fn filled_rows(world: &mut World, p: Panel) -> usize {
     let Some(list) = world.resource::<InspectorUi>().list(p) else { return 0 };
     let mut q = world.query::<(&TableCell, &Text)>();
@@ -96,7 +96,7 @@ fn filled_rows(world: &mut World, p: Panel) -> usize {
     slots.len()
 }
 
-/// O roteiro (sistema exclusivo, `Update`, depois do `verify`).
+/// The script (exclusive system, `Update`, after `verify`).
 pub fn run(world: &mut World, frame: u32, refs: &GrassRefs) {
     if !world.resource::<InspectorScript>().enabled || world.resource::<InspectorScript>().done {
         return;
@@ -132,7 +132,7 @@ pub fn run(world: &mut World, frame: u32, refs: &GrassRefs) {
                 let mut cmd = w.commands();
                 caps.request(&mut cmd, "insp_before");
             });
-            // prism-0cz.26: os passes do `Grass` (caminho instanciado) com estado.
+            // prism-0cz.26: the passes of `Grass` (instanced path) with their status.
             let passes: Vec<(String, PipelineStatus)> = world
                 .resource::<InspectorModel>()
                 .materials
@@ -146,10 +146,10 @@ pub fn run(world: &mut World, frame: u32, refs: &GrassRefs) {
             let all_ok = passes.iter().all(|(_, st)| *st == PipelineStatus::Ok);
             let labels: Vec<&str> = passes.iter().map(|(l, _)| l.as_str()).collect();
             let mut s = world.resource_mut::<InspectorScript>();
-            s.ok(n >= 2 && rows >= 2, format!("Materials: {n} materiais, {rows} linhas"));
+            s.ok(n >= 2 && rows >= 2, format!("Materials: {n} materials, {rows} rows"));
             s.ok(
                 main_ok && all_ok,
-                format!("Materials: passes do Grass {labels:?} (todos Ok: {all_ok})"),
+                format!("Materials: Grass passes {labels:?} (all Ok: {all_ok})"),
             );
         }
         26 => {
@@ -159,7 +159,7 @@ pub fn run(world: &mut World, frame: u32, refs: &GrassRefs) {
             });
         }
         30 => {
-            // Um `ValueChange` real no slider R da cor `tip` da grama.
+            // A real `ValueChange` on the R slider of the grass `tip` color.
             let mut q = world.query::<(Entity, &ParamWidget)>();
             let slider = q
                 .iter(world)
@@ -172,7 +172,7 @@ pub fn run(world: &mut World, frame: u32, refs: &GrassRefs) {
                 None => world
                     .resource_mut::<InspectorScript>()
                     .failures
-                    .push("slider `tip.R` não encontrado no painel Materials".into()),
+                    .push("slider `tip.R` not found in the Materials panel".into()),
             }
         }
         45 => world.resource_scope(|w, mut caps: Mut<ExampleCaptures>| {
@@ -180,7 +180,7 @@ pub fn run(world: &mut World, frame: u32, refs: &GrassRefs) {
             caps.request(&mut cmd, "insp_after");
         }),
         50 => {
-            // Devolve o R da ponta ao valor de antes (o mesmo slider, outro `ValueChange`).
+            // Returns the tip's R to its previous value (the same slider, another `ValueChange`).
             let mut q = world.query::<(Entity, &ParamWidget)>();
             let slider = q
                 .iter(world)
@@ -203,7 +203,7 @@ pub fn run(world: &mut World, frame: u32, refs: &GrassRefs) {
             });
             world.resource_mut::<InspectorScript>().ok(
                 n >= 2 && timed >= 2 && rows >= 2,
-                format!("Compute: {n} jobs, {timed} com tempo de GPU"),
+                format!("Compute: {n} jobs, {timed} with GPU time"),
             );
             world.write_message(InspectorUiCommand::SelectBuffer(refs.blades));
             world.write_message(InspectorUiCommand::Show(Panel::Buffers));
@@ -216,7 +216,7 @@ pub fn run(world: &mut World, frame: u32, refs: &GrassRefs) {
             let read =
                 b.and_then(|b| b.view.as_ref()).and_then(|v| v.bytes.as_ref()).map_or(0, Vec::len);
             let fields = b.map_or(0, |b| b.fields.len());
-            // A tabela do buffer (não a lista) com células preenchidas.
+            // The buffer's table (not the list) with filled cells.
             let mut q = world.query::<(Entity, &VirtualTable)>();
             let table = q.iter(world).find(|(_, t)| t.rows == len && len > 0).map(|(e, _)| e);
             let cells = table.map_or(0, |t| {
@@ -229,16 +229,14 @@ pub fn run(world: &mut World, frame: u32, refs: &GrassRefs) {
             let mut s = world.resource_mut::<InspectorScript>();
             s.ok(
                 len >= 1_000_000 && fields >= 6 && read > 0 && cells > 0,
-                format!(
-                    "Buffers: {len} lâminas, {fields} campos, {cells} células, {read} bytes lidos"
-                ),
+                format!("Buffers: {len} blades, {fields} fields, {cells} cells, {read} bytes read"),
             );
             if let Some(t) = table {
                 world.insert_resource(ScrollTable(t));
             }
         }
         101..=160 => {
-            // Navega a tabela de 1M linhas (uma posição nova por frame).
+            // Scrolls the 1M-row table (a new position every frame).
             if let Some(t) = world.get_resource::<ScrollTable>().map(|t| t.0) {
                 let pos = (u64::from(f) * 7_919_993) % 999_000;
                 virtual_table::scroll_to(world, t, pos);
@@ -249,15 +247,15 @@ pub fn run(world: &mut World, frame: u32, refs: &GrassRefs) {
             let s = world.resource::<InspectorScript>();
             let mean = |v: &[f32]| v.iter().sum::<f32>() / v.len().max(1) as f32;
             let (b, sc) = (mean(&s.baseline_ms), mean(&s.scroll_ms));
-            let note = format!("tabela de 1M: {sc:.2} ms/frame rolando vs {b:.2} ms parada");
+            let note = format!("1M table: {sc:.2} ms/frame scrolling vs {b:.2} ms still");
             let ok = sc <= b * 1.5 + 2.0;
             world.resource_mut::<InspectorScript>().ok(ok, note);
             world.write_message(InspectorUiCommand::Show(Panel::Textures));
         }
         165 => {
-            // A escolha padrão não cai num atlas de fonte (quase todo transparente: no
-            // visualizador só o xadrez e glifos num canto). Depois o roteiro escolhe a imagem
-            // offscreen da cena, para a captura mostrar uma textura com conteúdo.
+            // The default choice does not land on a font atlas (almost all transparent: in the
+            // viewer only the checkerboard and glyphs in a corner). Then the script picks the
+            // scene's offscreen image, so the capture shows a texture with content.
             let model = world.resource::<InspectorModel>();
             let atlases = model.textures.iter().filter(|t| t.font_atlas).count();
             let chosen = world.resource::<InspectorUi>().texture;
@@ -266,7 +264,7 @@ pub fn run(world: &mut World, frame: u32, refs: &GrassRefs) {
                 .is_some_and(|t| t.font_atlas);
             world.resource_mut::<InspectorScript>().ok(
                 atlases >= 1 && chosen.is_some() && !default_atlas,
-                format!("Textures: {atlases} atlas de fonte marcados, padrão fora deles"),
+                format!("Textures: {atlases} font atlases flagged, default outside them"),
             );
             let scene = world.resource::<ExampleCaptures>().offscreen_image().map(Handle::id);
             if let Some(id) = scene {
@@ -281,7 +279,7 @@ pub fn run(world: &mut World, frame: u32, refs: &GrassRefs) {
             });
             world
                 .resource_mut::<InspectorScript>()
-                .ok(n >= 1 && rows >= 1, format!("Textures: {n} texturas"));
+                .ok(n >= 1 && rows >= 1, format!("Textures: {n} textures"));
             world.write_message(InspectorUiCommand::Show(Panel::Graph));
         }
         190 => {
@@ -294,7 +292,7 @@ pub fn run(world: &mut World, frame: u32, refs: &GrassRefs) {
             });
             world
                 .resource_mut::<InspectorScript>()
-                .ok(cull && mat, format!("Graph: {} nós ({})", names.len(), names.join(", ")));
+                .ok(cull && mat, format!("Graph: {} nodes ({})", names.len(), names.join(", ")));
             world.write_message(InspectorUiCommand::Show(Panel::Errors));
         }
         205 => {
@@ -302,8 +300,8 @@ pub fn run(world: &mut World, frame: u32, refs: &GrassRefs) {
             world.resource_scope(|w, caps: Mut<ExampleCaptures>| {
                 shot(&mut w.commands(), &caps, "errors")
             });
-            world.resource_mut::<InspectorScript>().ok(n == 0, format!("Errors: {n} erros"));
-            // Inspetor de pixel sobre a grama (primeiro plano).
+            world.resource_mut::<InspectorScript>().ok(n == 0, format!("Errors: {n} errors"));
+            // Pixel inspector on the grass (foreground).
             let cam = {
                 let mut q = world.query_filtered::<(Entity, &Camera), With<ExampleCaptureCamera>>();
                 q.iter(world).next().map(|(e, c)| (e, c.physical_target_size()))
@@ -321,7 +319,7 @@ pub fn run(world: &mut World, frame: u32, refs: &GrassRefs) {
                 && !world.resource::<InspectorScript>().notes.iter().any(|n| n.starts_with("pixel"))
             {
                 let note = format!(
-                    "pixel {:?}: {} fragmento(s), grama instância {}",
+                    "pixel {:?}: {} fragment(s), grass instance {}",
                     p.pos, p.fragments, r.input.instance_index
                 );
                 world.resource_scope(|w, caps: Mut<ExampleCaptures>| {
@@ -335,10 +333,10 @@ pub fn run(world: &mut World, frame: u32, refs: &GrassRefs) {
                 world
                     .resource_mut::<InspectorScript>()
                     .failures
-                    .push("SelectPixel sem registro da grama".into());
+                    .push("SelectPixel without a grass record".into());
             }
             world.write_message(InspectorCommand::ClearSelection);
-            // Fecha o inspector: o overlay de erros só aparece com ele fechado.
+            // Closes the inspector: the error overlay only shows up with it closed.
             world.write_message(InspectorUiCommand::Open(false));
             world.resource_scope(|w, mut caps: Mut<ExampleCaptures>| {
                 let mut cmd = w.commands();
@@ -346,24 +344,23 @@ pub fn run(world: &mut World, frame: u32, refs: &GrassRefs) {
             });
         }
         260 => {
-            // Um `.wesl` inválido "salvo" (o mesmo `AssetEvent::Modified` do watcher).
+            // An invalid `.wesl` "saved" (the same `AssetEvent::Modified` as the watcher's).
             let h: Handle<Shader> = world.resource::<AssetServer>().load("materials/grass.wesl");
             let mut shaders = world.resource_mut::<Assets<Shader>>();
             let src = shaders.get(&h).map(|s| s.source.as_str().to_string());
             match src {
                 Some(src) if src.contains("fn surface") => {
-                    let bad =
-                        src.replacen("fn surface", "fn surface_quebrada_por_teste", 1).replacen(
-                            "var s = default_surface();",
-                            "var s = default_surface();\n    s.roughness = rugosidade_inexistente;",
-                            1,
-                        );
+                    let bad = src.replacen("fn surface", "fn surface_broken_by_test", 1).replacen(
+                        "var s = default_surface();",
+                        "var s = default_surface();\n    s.roughness = nonexistent_roughness;",
+                        1,
+                    );
                     let _ = shaders.insert(&h, Shader::from_wesl(bad, "materials/grass.wesl"));
                 }
                 _ => world
                     .resource_mut::<InspectorScript>()
                     .failures
-                    .push("grass.wesl sem `fn surface`".into()),
+                    .push("grass.wesl without `fn surface`".into()),
             }
             world.insert_resource(BrokenWesl(h));
         }
@@ -390,7 +387,7 @@ pub fn run(world: &mut World, frame: u32, refs: &GrassRefs) {
                 n_toasts >= 1 && toasts.iter().any(|t| t.contains("grass.wesl:")) && rejected >= 1;
             world.resource_mut::<InspectorScript>().ok(
                 ok,
-                format!("overlay: {n_toasts} aviso(s) {toasts:?}, portão rejeitou {rejected}"),
+                format!("overlay: {n_toasts} warning(s) {toasts:?}, gate rejected {rejected}"),
             );
         }
         300..=360
@@ -399,7 +396,7 @@ pub fn run(world: &mut World, frame: u32, refs: &GrassRefs) {
                 (c.get("wesl_after").is_some() && c.get("insp_after").is_some()) || f == 360
             } =>
         {
-            // Fonte boa de volta (o que o portão já guardou; reenvia para limpar o estado).
+            // Good source back (what the gate already kept; resend to clear the state).
             let caps = world.resource::<ExampleCaptures>();
             let pix =
                 match (caps.get("insp_before"), caps.get("insp_before2"), caps.get("insp_after")) {
@@ -418,16 +415,16 @@ pub fn run(world: &mut World, frame: u32, refs: &GrassRefs) {
             match pix {
                 Some((d, ctl)) => s.ok(
                     d > 4.0 * ctl.max(1e-4) && d > 0.002,
-                    format!("slider tip.R muda os pixels {d:.4} (controle {ctl:.5})"),
+                    format!("slider tip.R changes the pixels {d:.4} (control {ctl:.5})"),
                 ),
-                None => s.failures.push("capturas do slider não chegaram".into()),
+                None => s.failures.push("slider captures did not arrive".into()),
             }
             match vis {
                 Some((d, luma)) => s.ok(
                     d < 0.01 && luma > 0.01,
-                    format!("grama com .wesl inválido: muda {d:.5}, luma {luma:.3}"),
+                    format!("grass with invalid .wesl: changes {d:.5}, luma {luma:.3}"),
                 ),
-                None => s.failures.push("capturas do .wesl inválido não chegaram".into()),
+                None => s.failures.push("invalid .wesl captures did not arrive".into()),
             }
             s.done = true;
         }
@@ -436,10 +433,10 @@ pub fn run(world: &mut World, frame: u32, refs: &GrassRefs) {
     world.flush();
 }
 
-/// A tabela do buffer das lâminas (para rolar).
+/// The blades buffer's table (for scrolling).
 #[derive(Resource)]
 struct ScrollTable(Entity);
 
-/// O shader quebrado de propósito.
+/// The shader broken on purpose.
 #[derive(Resource)]
 struct BrokenWesl(#[allow(dead_code)] Handle<Shader>);

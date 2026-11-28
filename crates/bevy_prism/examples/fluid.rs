@@ -1,24 +1,24 @@
-//! Fluido 2D 512² ("stable fluids") inteiro na GPU, como **uma** `ComputeSequence`: splat →
-//! advecção → divergência → pressão (40 iterações de Jacobi) → projeção → advecção do corante →
-//! medição, ≈ 50 dispatches por frame num único nó do grafo. Velocidade e pressão são
-//! `DoubleBuffer`s e o corante é uma `DoubleTexture`; as trocas do ping-pong são os `.swap(..)` da
-//! sequência. O corante aparece num `Sprite`.
+//! 512² 2D fluid ("stable fluids") entirely on the GPU, as **one** `ComputeSequence`: splat →
+//! advection → divergence → pressure (40 Jacobi iterations) → projection → dye advection →
+//! measurement, ≈ 50 dispatches per frame in a single graph node. Velocity and pressure are
+//! `DoubleBuffer`s and the dye is a `DoubleTexture`; the ping-pong swaps are the sequence's
+//! `.swap(..)` calls. The dye is shown in a `Sprite`.
 //!
-//! A pressão usa as 40 iterações de Jacobi como suavizador de um V-cycle multigrid (512² → 16²,
-//! o mesmo kernel `Jacobi` em todos os níveis, montado em Rust com `ComputeSequence`). Com
-//! `PRISM_FLUID_SOLVER=jacobi`, as 40 iterações rodam só no 512², como na proposta §7.5: o
-//! Jacobi sozinho só "difunde" a divergência (≈ 97% dela sobra a cada frame, e a verificação
-//! falha de propósito).
+//! The pressure uses the 40 Jacobi iterations as the smoother of a multigrid V-cycle (512² → 16²,
+//! the same `Jacobi` kernel on every level, assembled in Rust with `ComputeSequence`). With
+//! `PRISM_FLUID_SOLVER=jacobi`, the 40 iterations run only at 512², as in proposal §7.5: Jacobi
+//! alone only "diffuses" the divergence (≈ 97% of it remains every frame, and the check fails on
+//! purpose).
 //!
-//! Arraste o mouse com o botão esquerdo para empurrar o fluido e soltar corante. Nos primeiros
-//! 150 frames, sem mouse, um roteiro de jatos roda sozinho.
+//! Drag the mouse with the left button to push the fluid and drop dye. During the first
+//! 150 frames, with no mouse, a script of jets runs on its own.
 //!
-//! Verificação (com `PRISM_EXIT_AFTER`): quatro reduções `Sum<f32>` do `prism_std` por frame
-//! (|div| antes e depois da projeção, |∂u/∂x| + |∂v/∂y| e a massa de corante), lidas com
+//! Check (with `PRISM_EXIT_AFTER`): four `prism_std` `Sum<f32>` reductions per frame
+//! (|div| before and after the projection, |∂u/∂x| + |∂v/∂y| and the dye mass), read with
 //! `CpuMirror`.
 //!
 //!   cargo run -p bevy_prism --example fluid
-//!   PRISM_EXIT_AFTER=400 cargo run -p bevy_prism --example fluid   # sai e imprime PASS
+//!   PRISM_EXIT_AFTER=400 cargo run -p bevy_prism --example fluid   # exits and prints PASS
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use bevy_prism::example::{ExampleCheck, PrismExamplePlugin};
@@ -28,7 +28,7 @@ use bevy_prism::std_algos::prelude::Sum;
 const N: u32 = 512;
 const JACOBI: u32 = 40;
 const VIEW: f32 = 720.0;
-/// Os jatos do roteiro param neste frame; a massa de corante é medida a partir daí.
+/// The script's jets stop on this frame; the dye mass is measured from then on.
 const SCRIPT_END: u32 = 150;
 
 #[gpu_type(module = "fluid::types", auto_pad)]
@@ -67,15 +67,15 @@ struct Advect {
 #[derive(Kernel, Clone)]
 #[kernel(shader = "shaders/fluid/divergence.wesl")]
 struct Divergence {
-    #[storage(ping_pong)] // só lê `vel_in` (a frente)
+    #[storage(ping_pong)] // only reads `vel_in` (the front)
     vel: DoubleBuffer<Vec2>,
     #[storage(write)]
     div: GpuBuffer<f32>,
-    #[storage(ping_pong)] // só escreve `p_out` (zera o chute inicial)
+    #[storage(ping_pong)] // only writes `p_out` (zeroes the initial guess)
     p: DoubleBuffer<f32>,
 }
 
-/// Uma iteração de Jacobi amortecido de `L p = rhs` numa grade `n×n` (todos os níveis).
+/// One damped Jacobi iteration of `L p = rhs` on an `n×n` grid (all levels).
 #[derive(Kernel, Clone)]
 #[kernel(shader = "shaders/fluid/jacobi.wesl")]
 struct Jacobi {
@@ -87,35 +87,35 @@ struct Jacobi {
     n: u32,
 }
 
-/// V-cycle, descida: resíduo do nível fino (`2n`) → lado direito do nível grosso (`n`).
+/// V-cycle, downward: fine level (`2n`) residual → coarse level (`n`) right-hand side.
 #[derive(Kernel, Clone)]
 #[kernel(shader = "shaders/fluid/mg_restrict.wesl")]
 struct MgRestrict {
-    #[storage(ping_pong)] // lê `fp_in`
+    #[storage(ping_pong)] // reads `fp_in`
     fp: DoubleBuffer<f32>,
     #[storage(read)]
     frhs: GpuBuffer<f32>,
     #[storage(write)]
     crhs: GpuBuffer<f32>,
-    #[storage(ping_pong)] // zera `cp_out`
+    #[storage(ping_pong)] // zeroes `cp_out`
     cp: DoubleBuffer<f32>,
     #[uniform]
     n: u32,
 }
 
-/// V-cycle, subida: nível fino (`n`) += correção interpolada do nível grosso (`n/2`).
+/// V-cycle, upward: fine level (`n`) += interpolated correction from the coarse level (`n/2`).
 #[derive(Kernel, Clone)]
 #[kernel(shader = "shaders/fluid/mg_prolong.wesl")]
 struct MgProlong {
     #[storage(ping_pong)]
     fp: DoubleBuffer<f32>,
-    #[storage(ping_pong)] // lê `cp_in`
+    #[storage(ping_pong)] // reads `cp_in`
     cp: DoubleBuffer<f32>,
     #[uniform]
     n: u32,
 }
 
-/// Um nível da pressão: `p` (ping-pong), lado direito e lado da grade.
+/// One pressure level: `p` (ping-pong), right-hand side and grid side.
 #[derive(Clone)]
 struct Level {
     p: DoubleBuffer<f32>,
@@ -123,7 +123,7 @@ struct Level {
     n: u32,
 }
 
-/// Iterações de Jacobi do nível `l` (cada uma troca a pressão do nível).
+/// Jacobi iterations of level `l` (each one swaps the level's pressure).
 fn smooth(seq: ComputeSequence, lv: &Level, iters: u32) -> ComputeSequence {
     let d = Dispatch::threads_3d(UVec3::new(lv.n, lv.n, 1));
     seq.repeat(iters, |s, _| {
@@ -131,8 +131,8 @@ fn smooth(seq: ComputeSequence, lv: &Level, iters: u32) -> ComputeSequence {
     })
 }
 
-/// V-cycle recursivo a partir do nível `l`: 3 Jacobi, desce, sobe, 3 Jacobi; 10 no mais grosso.
-/// Com 6 níveis (512² .. 16²) são 5 × 6 + 10 = 40 iterações de Jacobi.
+/// Recursive V-cycle from level `l`: 3 Jacobi, down, up, 3 Jacobi; 10 on the coarsest.
+/// With 6 levels (512² .. 16²) that is 5 × 6 + 10 = 40 Jacobi iterations.
 fn v_cycle(seq: ComputeSequence, levels: &[Level]) -> ComputeSequence {
     let [fine, rest @ ..] = levels else { return seq };
     let Some(coarse) = rest.first() else { return smooth(seq, fine, 10) };
@@ -162,7 +162,7 @@ fn v_cycle(seq: ComputeSequence, levels: &[Level]) -> ComputeSequence {
 struct Project {
     #[storage(ping_pong)]
     vel: DoubleBuffer<Vec2>,
-    #[storage(ping_pong)] // só lê `p_in`
+    #[storage(ping_pong)] // only reads `p_in`
     p: DoubleBuffer<f32>,
 }
 
@@ -198,7 +198,7 @@ struct Measure {
     display: GpuTexture,
 }
 
-/// Buffers por célula da medição e os totais (1 elemento cada) somados pelo `prism_std`.
+/// Per-cell measurement buffers and the totals (1 element each) summed by `prism_std`.
 #[derive(Resource)]
 struct Fluid {
     params: GpuBuffer<FluidParams>,
@@ -244,8 +244,8 @@ fn setup(mut commands: Commands, mut gpu: GpuAssets) {
         .swap(&vel)
         .step(Divergence { vel: v.clone(), div: div.clone(), p: pr.clone() }, grid.clone())
         .swap(&p);
-    // Pressão: 40 iterações de Jacobi, por padrão distribuídas num V-cycle multigrid (com
-    // `PRISM_FLUID_SOLVER=jacobi`, as 40 no nível 512², como na proposta §7.5).
+    // Pressure: 40 Jacobi iterations, by default spread over a multigrid V-cycle (with
+    // `PRISM_FLUID_SOLVER=jacobi`, all 40 at the 512² level, as in proposal §7.5).
     let level0 = Level { p: pr.clone(), rhs: div.clone(), n: N };
     let fluid = if std::env::var("PRISM_FLUID_SOLVER").is_ok_and(|v| v == "jacobi") {
         smooth(fluid, &level0, JACOBI)
@@ -290,7 +290,7 @@ fn setup(mut commands: Commands, mut gpu: GpuAssets) {
         .spawn(Sprite { custom_size: Some(Vec2::splat(VIEW)), ..Sprite::from_image(display.0) });
 }
 
-/// Parâmetros do frame: o splat do mouse (arrastar com o botão esquerdo) ou o do roteiro.
+/// The frame's parameters: the mouse splat (drag with the left button) or the script's.
 fn input(
     mut gpu: GpuAssets,
     fluid: Res<Fluid>,
@@ -322,7 +322,7 @@ fn input(
     } else {
         *last = None;
         if *frame > 10 && *frame < SCRIPT_END {
-            // Roteiro: dois jatos que giram devagar, de lados opostos.
+            // Script: two slowly rotating jets, from opposite sides.
             let t = *frame as f32 * 0.02;
             let side = if (*frame / 2).is_multiple_of(2) { 1.0 } else { -1.0 };
             let dir = Vec2::new(t.cos(), t.sin()) * side;
@@ -334,8 +334,8 @@ fn input(
     gpu.write_range(&fluid.params, 0, &[p]);
 }
 
-/// As três somas do frame (`Sum<f32>` do prism_std, via `GpuCommands`). O grafo põe-nas depois
-/// da sequência, que escreve os termos.
+/// The frame's sums (prism_std's `Sum<f32>`, via `GpuCommands`). The graph places them after
+/// the sequence, which writes the terms.
 fn reduce(mut gpu: GpuCommands, fluid: Res<Fluid>) {
     for (terms, total) in fluid.terms.iter().zip(&fluid.totals) {
         gpu.run(Sum::new(terms, total));
@@ -344,10 +344,10 @@ fn reduce(mut gpu: GpuCommands, fluid: Res<Fluid>) {
 
 #[derive(Default)]
 struct Stats {
-    /// Σ|div| depois / antes da projeção, somado nos frames com jatos.
+    /// Σ|div| after / before the projection, summed over the frames with jets.
     ratio_sum: f32,
     forced: u32,
-    /// Pior índice de incompressibilidade Σ|div| / Σ(|∂u/∂x| + |∂v/∂y|) sem jatos.
+    /// Worst incompressibility index Σ|div| / Σ(|∂u/∂x| + |∂v/∂y|) without jets.
     worst_quiet: f32,
     quiet: u32,
     mass_ref: Option<f32>,
@@ -355,12 +355,12 @@ struct Stats {
     mass_max: f32,
 }
 
-/// Verificação: (1) com jatos, a projeção remove a maior parte da divergência de cada frame;
-/// (2) sem jatos, o campo fica praticamente sem divergência (Σ|div| pequena perto de
-/// Σ(|∂u/∂x| + |∂v/∂y|), os dois termos que se cancelam num campo incompressível); (3) a massa
-/// de corante é plausível depois que os jatos param: não cresce mais que 10% e não perde mais
-/// que 30% (a advecção semi-Lagrangiana com interpolação bilinear não conserva massa; medido:
-/// ≈ -17% em 450 frames).
+/// Check: (1) with jets, the projection removes most of each frame's divergence;
+/// (2) without jets, the field is practically divergence-free (Σ|div| small compared to
+/// Σ(|∂u/∂x| + |∂v/∂y|), the two terms that cancel out in an incompressible field); (3) the dye
+/// mass is plausible after the jets stop: it grows no more than 10% and loses no more than 30%
+/// (semi-Lagrangian advection with bilinear interpolation does not conserve mass; measured:
+/// ≈ -17% over 450 frames).
 fn verify(
     mirrors: Query<&CpuMirror<f32>>,
     fluid: Res<Fluid>,
@@ -378,7 +378,7 @@ fn verify(
     };
     let frame = sums[0].1;
     if sums.iter().any(|(_, f)| *f != frame) {
-        return; // leituras de frames diferentes
+        return; // reads from different frames
     }
     let [before, after, scale, mass] = [0, 1, 2, 3].map(|i| sums[i].0);
     if scale <= 0.0 || before.is_nan() || after.is_nan() {
@@ -401,7 +401,7 @@ fn verify(
         s.mass_max = s.mass_max.max(mass / r);
     }
     window.title = format!(
-        "Prism fluid 512²: Σ|div| {after:.1} ({:.2}% de Σ|∂u/∂x|+|∂v/∂y|), corante {mass:.0}",
+        "Prism fluid 512²: Σ|div| {after:.1} ({:.2}% of Σ|∂u/∂x|+|∂v/∂y|), dye {mass:.0}",
         index * 100.0
     );
     let (Some(r), true) = (s.mass_ref, s.quiet >= 10 && s.forced >= 20) else { return };
@@ -411,8 +411,8 @@ fn verify(
     check.set(
         ok,
         format!(
-            "projeção: com jatos Σ|div| depois/antes = {:.0}% (média de {} frames); sem jatos \
-             Σ|div| ≤ {:.2}% de Σ(|∂u/∂x|+|∂v/∂y|) ({} frames); massa de corante {:.3}..{:.3} × {r:.0}",
+            "projection: with jets Σ|div| after/before = {:.0}% (mean of {} frames); without jets \
+             Σ|div| ≤ {:.2}% of Σ(|∂u/∂x|+|∂v/∂y|) ({} frames); dye mass {:.3}..{:.3} × {r:.0}",
             forced * 100.0,
             s.forced,
             s.worst_quiet * 100.0,

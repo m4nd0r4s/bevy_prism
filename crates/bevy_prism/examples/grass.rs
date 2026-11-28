@@ -1,33 +1,35 @@
-//! Campo de grama com 1 milhão de lâminas (prism-aov.17, o "tour" da proposta §3).
+//! A grass field with 1 million blades (prism-aov.17, the "tour" from proposal §3).
 //!
-//! Por frame:
-//! 1. `CullReset` (`FrameStart`) zera as contagens por view e os contadores da auditoria.
-//! 2. `CullGrass` (**por view**: `#[view]` + `#[view(info)]`, `BeforePrepass`) lê as 1M
-//!    lâminas, descarta as fora do frustum e rareia as distantes (alargando as que ficam),
-//!    calcula a rajada de vento de cada uma a partir do global `Weather` e compacta as visíveis
-//!    na lista do slot da view (`visible[slot * CAP ..]`, contadas em `counts[slot]`). Roda em
-//!    cada câmera e, com `RunInShadowViews`, em cada cascata da sombra direcional (culling por
-//!    cascata, só com os planos laterais).
-//! 3. `GpuInstances::per_view(&visible, &counts, CAP)` + `InstancedMaterial<Grass>` desenham a
-//!    lista de cada view (câmera ou cascata) com um surface material: o `vertex()` curva cada
-//!    lâmina (inclinação, rajada do kernel e tremulação, todas lidas do mesmo `Weather`) e o
-//!    `surface()` dá a cor, a oclusão na raiz e a transmissão difusa (`features(subsurface)`).
-//!    A grama projeta sombra (nela mesma e no terreno) e recebe a das árvores.
+//! Per frame:
+//! 1. `CullReset` (`FrameStart`) zeroes the per-view counts and the audit counters.
+//! 2. `CullGrass` (**per view**: `#[view]` + `#[view(info)]`, `BeforePrepass`) reads the 1M
+//!    blades, discards the ones outside the frustum and thins out the distant ones (widening the
+//!    ones that stay), computes each one's wind gust from the `Weather` global and compacts the
+//!    visible ones into the view's slot list (`visible[slot * CAP ..]`, counted in
+//!    `counts[slot]`). Runs for every camera and, with `RunInShadowViews`, for every cascade of
+//!    the directional shadow (per-cascade culling, side planes only).
+//! 3. `GpuInstances::per_view(&visible, &counts, CAP)` + `InstancedMaterial<Grass>` draw each
+//!    view's list (camera or cascade) with a surface material: `vertex()` bends each blade
+//!    (lean, the kernel's gust and flutter, all read from the same `Weather`) and `surface()`
+//!    gives the color, the occlusion at the root and the diffuse transmission
+//!    (`features(subsurface)`). The grass casts shadows (on itself and on the terrain) and
+//!    receives the trees' shadows.
 //!
-//! O vento é um `MaterialGlobals`: um único recurso do Bevy (`Weather`) que o kernel de culling e
-//! o material leem (`globals(Weather)`), atualizado pela CPU todo frame.
+//! The wind is a `MaterialGlobals`: a single Bevy resource (`Weather`) that the culling kernel
+//! and the material read (`globals(Weather)`), updated by the CPU every frame.
 //!
-//! Variáveis:
-//! - `PRISM_GRASS_CAMERAS=2`: tela dividida, duas câmeras (cada uma com a própria lista).
-//! - `PRISM_GRASS_SHADOWS=cascades|camera|off`: culling próprio por cascata (padrão), a lista da
-//!   câmera nas cascatas (`ShadowSlots::Camera`), ou grama sem sombra (`NotShadowCaster`).
+//! Variables:
+//! - `PRISM_GRASS_CAMERAS=2`: split screen, two cameras (each with its own list).
+//! - `PRISM_GRASS_SHADOWS=cascades|camera|off`: own per-cascade culling (default), the camera's
+//!   list in the cascades (`ShadowSlots::Camera`), or grass without shadows (`NotShadowCaster`).
 //!
-//! Verificação (`PRISM_EXIT_AFTER`): `AuditGrass` confere, por view, que toda lâmina da lista
-//! dela está dentro do frustum (0 fora, em cada câmera e em cada cascata); a contagem visível
-//! muda com a câmera; o kernel ecoa exatamente o vento que a CPU pôs no `Weather` no frame que
-//! a leitura etiqueta (`CpuMirror::frame`, qualquer que seja a latência); três capturas com a
-//! câmera parada (vento 0 → forte → 0) mostram que o vento muda a imagem e só ele; e uma quarta,
-//! com `NotShadowCaster` na grama, mostra que a sombra da grama escurece a cena.
+//! Check (`PRISM_EXIT_AFTER`): `AuditGrass` checks, per view, that every blade in its list is
+//! inside its frustum (0 outside, for every camera and every cascade); the visible count
+//! changes with the camera; the kernel echoes exactly the wind the CPU put in `Weather` on the
+//! frame the readback tags (`CpuMirror::frame`, whatever the latency); three captures with the
+//! camera still (wind 0 → strong → 0) show that the wind changes the image and only the wind
+//! does; and a fourth, with `NotShadowCaster` on the grass, shows that the grass shadow darkens
+//! the scene.
 //!
 //!   cargo run --release -p bevy_prism --example grass
 //!   PRISM_NO_VSYNC=1 PRISM_EXIT_AFTER=600 cargo run --release -p bevy_prism --example grass
@@ -43,27 +45,27 @@ use bevy_prism::example::{
 };
 use bevy_prism::prelude::*;
 
-// Roteiro do inspector (`--features inspector`, `PRISM_INSPECTOR_CHECK=1`).
+// Inspector script (`--features inspector`, `PRISM_INSPECTOR_CHECK=1`).
 #[cfg(feature = "inspector")]
 #[path = "support/grass_inspector.rs"]
 mod grass_inspector;
 
-/// Lâminas: uma grade 1000×1000 com jitter.
+/// Blades: a jittered 1000×1000 grid.
 const GRID: u32 = 1000;
 const N: u32 = GRID * GRID;
-/// Lado do campo (m).
+/// Field side (m).
 const SIDE: f32 = 64.0;
-/// Lâminas reservadas por view na lista compactada (a câmera vê ≈ 345 mil; a maior cascata,
-/// ≈ 440 mil).
+/// Blades reserved per view in the compacted list (the camera sees ≈ 345 thousand; the largest
+/// cascade, ≈ 440 thousand).
 const CAP: u32 = 520_000;
-/// Views com lista: até 2 câmeras + 4 cascatas de cada (o buffer reserva só as das câmeras
-/// pedidas).
+/// Views with a list: up to 2 cameras + 4 cascades each (the buffer only reserves the ones for
+/// the requested cameras).
 const SLOTS: u32 = 10;
-/// Cascatas da sombra direcional.
+/// Directional shadow cascades.
 const CASCADES: usize = 4;
-/// Até onde a grama projeta sombra (`SHADOW_FAR` em `cull.wesl`).
+/// How far the grass casts shadows (`SHADOW_FAR` in `cull.wesl`).
 const SHADOW_FAR: f32 = 40.0;
-/// `stats`: eco do vento, fora do frustum por slot, contagem auditada por slot, excesso.
+/// `stats`: wind echo, outside the frustum per slot, audited count per slot, overflow.
 const STATS: usize = 2 + 2 * SLOTS as usize;
 
 #[gpu_type(module = "grass::types", auto_pad)]
@@ -71,16 +73,16 @@ const STATS: usize = 2 + 2 * SLOTS as usize;
 struct Blade {
     position: Vec3,
     height: f32,
-    /// Rotação em torno de Y.
+    /// Rotation around Y.
     facing: f32,
-    /// Inclinação natural (ponta / altura).
+    /// Natural lean (tip / height).
     lean: f32,
     width: f32,
-    /// Rajada de vento desta lâmina, escrita pelo culling neste frame.
+    /// This blade's wind gust, written by the culling this frame.
     sway: f32,
 }
 
-/// O vento, visível no kernel de culling e no material (`bevy_prism::globals::weather`).
+/// The wind, visible in the culling kernel and in the material (`bevy_prism::globals::weather`).
 #[derive(MaterialGlobals, Resource, Default, Clone)]
 struct Weather {
     wind_dir: Vec2,
@@ -157,7 +159,7 @@ struct Grass {
     tip: LinearRgba,
     #[param]
     dry: LinearRgba,
-    /// As listas compactadas pelo culling, uma por view (o mesmo buffer do `GpuInstances`).
+    /// The lists compacted by the culling, one per view (the same buffer as `GpuInstances`).
     #[storage(read)]
     blades: GpuBuffer<Blade>,
 }
@@ -166,19 +168,19 @@ struct Grass {
 struct Bufs {
     counts: GpuBuffer<u32>,
     stats: GpuBuffer<u32>,
-    /// As 1M lâminas (o roteiro do inspector navega a tabela delas).
+    /// The 1M blades (the inspector script scrolls their table).
     #[cfg_attr(not(feature = "inspector"), allow(dead_code))]
     all: GpuBuffer<Blade>,
 }
 
-/// Como a grama entra nas sombras (`PRISM_GRASS_SHADOWS`).
+/// How the grass enters the shadows (`PRISM_GRASS_SHADOWS`).
 #[derive(Resource, Clone, Copy, PartialEq, Eq, Debug)]
 enum GrassShadows {
-    /// Culling próprio por cascata (`RunInShadowViews`).
+    /// Own per-cascade culling (`RunInShadowViews`).
     Cascades,
-    /// A lista da câmera nas cascatas (`ShadowSlots::Camera`).
+    /// The camera's list in the cascades (`ShadowSlots::Camera`).
     Camera,
-    /// Sem sombra (`NotShadowCaster`).
+    /// No shadows (`NotShadowCaster`).
     Off,
 }
 
@@ -192,31 +194,31 @@ impl GrassShadows {
     }
 }
 
-/// Número de câmeras (`PRISM_GRASS_CAMERAS=2`: tela dividida).
+/// Number of cameras (`PRISM_GRASS_CAMERAS=2`: split screen).
 #[derive(Resource, Clone, Copy)]
 struct Cameras(u32);
 
-/// A entidade da grama (a verificação tira a sombra dela por uma captura).
+/// The grass entity (the check removes its shadow for one capture).
 #[derive(Resource)]
 struct GrassEntity(Entity);
 
-/// A segunda câmera da tela dividida.
+/// The second split-screen camera.
 #[derive(Component)]
 struct SecondCamera;
 
-/// As câmeras da cena (não a de apresentação do modo offscreen).
+/// The scene cameras (not the offscreen mode's presentation camera).
 type SceneCamera = Or<(With<ExampleCaptureCamera>, With<SecondCamera>)>;
 
-/// `true` com `PRISM_EXIT_AFTER`: roda a verificação (que para a câmera por ~1,5 s).
+/// `true` with `PRISM_EXIT_AFTER`: runs the check (which stops the camera for ~1.5 s).
 #[derive(Resource)]
 struct Verifying(bool);
 
-/// Relógio da cena (câmera e vento), parado durante as capturas da verificação.
+/// Scene clock (camera and wind), stopped during the check's captures.
 #[derive(Resource, Default)]
 struct SceneClock {
     t: f32,
     paused: bool,
-    /// Vento forçado pela verificação.
+    /// Wind forced by the check.
     wind_override: Option<f32>,
 }
 
@@ -225,7 +227,7 @@ fn main() -> AppExit {
     app.add_plugins((
         DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
-                title: "Prism — grass (1M lâminas)".into(),
+                title: "Prism — grass (1M blades)".into(),
                 resolution: (1280, 720).into(),
                 resizable: false,
                 ..default()
@@ -262,7 +264,7 @@ fn main() -> AppExit {
     app.run()
 }
 
-/// O roteiro do inspector, com a cena parada e sem vento (capturas comparáveis).
+/// The inspector script, with the scene stopped and no wind (comparable captures).
 #[cfg(feature = "inspector")]
 fn inspector_script(world: &mut World) {
     let frame = world.resource::<FrameCount>().0;
@@ -275,7 +277,7 @@ fn inspector_script(world: &mut World) {
     }
     let blades = world.resource::<Bufs>().all.id();
     grass_inspector::run(world, frame, &grass_inspector::GrassRefs { blades });
-    // O veredito do roteiro entra no da verificação (`verify` roda antes, no mesmo frame).
+    // The script's verdict is merged into the check's (`verify` runs earlier, in the same frame).
     let script = world.resource::<grass_inspector::InspectorScript>();
     if script.enabled {
         let (sok, text) = script.verdict();
@@ -288,7 +290,7 @@ fn inspector_script(world: &mut World) {
 
 const SKY: Color = Color::srgb(0.62, 0.72, 0.84);
 
-/// Altura do terreno (a mesma fórmula em `shaders/grass/seed.wesl`).
+/// Terrain height (the same formula as in `shaders/grass/seed.wesl`).
 fn terrain_height(x: f32, z: f32) -> f32 {
     1.6 * (x * 0.045 + 1.3).sin() * (z * 0.05 + 0.4).sin()
         + 0.7 * (x * 0.11 - z * 0.07).sin()
@@ -306,7 +308,7 @@ fn setup(
     cameras: Res<Cameras>,
 ) {
     let all = gpu.buffer_uninit::<Blade>(u64::from(N));
-    // Uma lista de `CAP` lâminas por slot de view (câmeras e cascatas).
+    // One list of `CAP` blades per view slot (cameras and cascades).
     let slots = cameras.0 * (1 + CASCADES as u32);
     let visible = gpu.buffer_uninit::<Blade>(u64::from(slots * CAP));
     let counts = gpu.buffer(vec![0u32; slots as usize]);
@@ -338,7 +340,7 @@ fn setup(
     if *shadows == GrassShadows::Cascades {
         cull.insert(RunInShadowViews);
     }
-    // A auditoria (verificação) roda em cada view que tem lista.
+    // The audit (check) runs on every view that has a list.
     let mut audit = commands.spawn((
         AuditGrass {
             visible: visible.clone(),
@@ -380,7 +382,7 @@ fn setup(
     commands.spawn((
         Mesh3d(meshes.add(terrain_mesh())),
         MeshMaterial3d(standard.add(StandardMaterial {
-            base_color: Color::srgb(0.26, 0.33, 0.1), // de longe, o mesmo tom da grama
+            base_color: Color::srgb(0.26, 0.33, 0.1), // from afar, the same tone as the grass
             perceptual_roughness: 1.0,
             reflectance: 0.2,
             ..default()
@@ -424,8 +426,8 @@ fn setup(
     }
 }
 
-/// Algumas árvores (tronco + copa de esferas) espalhadas pelo campo: a sombra delas cai na
-/// grama.
+/// A few trees (trunk + a crown of spheres) scattered over the field: their shadows fall on the
+/// grass.
 fn spawn_trees(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
@@ -443,7 +445,7 @@ fn spawn_trees(
         perceptual_roughness: 0.85,
         ..default()
     });
-    // (posição, altura)
+    // (position, height)
     let trees = [
         (Vec2::new(2.5, 7.5), 5.2),
         (Vec2::new(-3.0, 7.0), 6.0),
@@ -453,7 +455,7 @@ fn spawn_trees(
         (Vec2::new(12.0, -14.0), 6.2),
         (Vec2::new(19.0, 11.0), 5.0),
     ];
-    // Bolotas da copa: deslocamento (em unidades da copa) e raio relativo.
+    // Crown blobs: offset (in crown units) and relative radius.
     let blobs = [
         (Vec3::new(0.0, 0.25, 0.0), 0.75),
         (Vec3::new(0.55, -0.05, 0.2), 0.55),
@@ -486,8 +488,8 @@ fn spawn_trees(
     }
 }
 
-/// Tela dividida: cada câmera na sua metade do próprio alvo (a janela ou a imagem offscreen da
-/// verificação, que pode ter outro tamanho que a janela).
+/// Split screen: each camera in its half of its own target (the window or the check's offscreen
+/// image, which may have a different size than the window).
 fn split_viewports(
     cameras: Res<Cameras>,
     mut q: Query<(&mut Camera, Has<SecondCamera>), SceneCamera>,
@@ -510,7 +512,7 @@ fn split_viewports(
     }
 }
 
-/// Relógio da cena e o vento (rajadas que crescem e somem a cada ~9 s).
+/// Scene clock and the wind (gusts that grow and fade every ~9 s).
 fn tick(time: Res<Time>, mut clock: ResMut<SceneClock>, mut weather: ResMut<Weather>) {
     if !clock.paused {
         clock.t += time.delta_secs();
@@ -521,8 +523,8 @@ fn tick(time: Res<Time>, mut clock: ResMut<SceneClock>, mut weather: ResMut<Weat
     *weather = Weather { wind_dir: dir, wind_strength: strength, time: t };
 }
 
-/// Câmeras em órbita lenta a ~2,4 m do chão, olhando para o centro do campo (a segunda, da tela
-/// dividida, do lado oposto e mais longe).
+/// Cameras in a slow orbit ~2.4 m above the ground, looking at the center of the field (the
+/// second, split-screen one, on the opposite side and farther away).
 fn fly(
     clock: Res<SceneClock>,
     mut cameras: Query<(&mut Transform, Has<SecondCamera>), SceneCamera>,
@@ -541,34 +543,34 @@ fn fly(
 const SHOT_CALM: u32 = 110;
 const SHOT_WINDY: u32 = 150;
 const SHOT_CALM2: u32 = 190;
-/// Captura com a grama sem projetar sombra (`NotShadowCaster`), vento 0.
+/// Capture with the grass not casting shadows (`NotShadowCaster`), wind 0.
 const SHOT_NOSHADOW: u32 = 230;
 
 #[derive(Default)]
 struct Seen {
     frame: u32,
-    /// Contagens de cada câmera (por slot de câmera).
+    /// Counts for each camera (per camera slot).
     counts: Vec<Vec<u32>>,
     max_outside: Vec<u32>,
-    /// Maior lista de cascata vista e o maior "fora do frustum" nas cascatas.
+    /// Largest cascade list seen and the largest "outside the frustum" in the cascades.
     max_cascade: u32,
     min_cascade: u32,
     cascade_outside: u32,
-    /// Lâminas que não couberam numa lista (`CAP`).
+    /// Blades that did not fit in a list (`CAP`).
     overflow: u32,
-    /// Vento posto pela CPU em cada frame recente (`FrameCount`, vento).
+    /// Wind set by the CPU on each recent frame (`FrameCount`, wind).
     winds: std::collections::VecDeque<(u32, f32)>,
-    /// `CpuMirror::updates` do `stats` já conferido (cada leitura é conferida uma vez).
+    /// `CpuMirror::updates` of `stats` already checked (each readback is checked once).
     stats_update: u64,
     echo_ok: u32,
     echo_bad: u32,
-    /// Maior idade (frames) de uma leitura conferida.
+    /// Largest age (frames) of a checked readback.
     echo_age: u32,
-    /// (vento muda, 0→0 muda, verde do primeiro plano, sombra da grama escurece).
+    /// (wind changes, 0→0 changes, foreground green, grass shadow darkens).
     pixels: Option<(f32, f32, f32, f32)>,
 }
 
-/// Diferença média de luminância (amostrada a cada 4 px) na metade de baixo das duas capturas.
+/// Mean luminance difference (sampled every 4 px) in the bottom half of the two captures.
 fn lower_half_diff(a: &Image, b: &Image) -> f32 {
     let (w, h) = (a.width().min(b.width()), a.height().min(b.height()));
     let (mut sum, mut n) = (0.0, 0u32);
@@ -584,7 +586,7 @@ fn lower_half_diff(a: &Image, b: &Image) -> f32 {
     sum / n.max(1) as f32
 }
 
-/// Luminância média (linear, amostrada a cada 4 px) da metade de baixo.
+/// Mean luminance (linear, sampled every 4 px) of the bottom half.
 fn lower_half_luma(a: &Image) -> f32 {
     let (w, h) = (a.width(), a.height());
     let (mut sum, mut n) = (0.0, 0u32);
@@ -626,8 +628,8 @@ fn verify(
         s.max_outside = vec![0; cams];
         s.min_cascade = u32::MAX;
     }
-    // `tick` roda antes, neste frame: este é o vento que o render deste frame (etiquetado com
-    // este `FrameCount` pelo readback) leva para a GPU.
+    // `tick` runs earlier, this frame: this is the wind that this frame's render (tagged with
+    // this `FrameCount` by the readback) takes to the GPU.
     s.winds.push_back((frame.0, weather.wind_strength));
     if s.winds.len() > 600 {
         s.winds.pop_front();
@@ -635,9 +637,9 @@ fn verify(
     let mirror = |b: &GpuBuffer<u32>| mirrors.iter().find(|m| m.buffer() == b);
     let read = |b: &GpuBuffer<u32>| mirror(b)?.latest().map(<[u32]>::to_vec);
     let (Some(counts), Some(stats)) = (read(&bufs.counts), read(&bufs.stats)) else { return };
-    let stats_mirror = mirror(&bufs.stats).expect("espelho do stats");
+    let stats_mirror = mirror(&bufs.stats).expect("stats mirror");
     let (stats_frame, stats_update) = (stats_mirror.frame(), stats_mirror.updates());
-    // Mesmo layout dos shaders: `arrayLength(&counts)` slots.
+    // Same layout as the shaders: `arrayLength(&counts)` slots.
     let slots = counts.len();
     let (outside, audited) = (&stats[1..1 + slots], &stats[1 + slots..1 + 2 * slots]);
     if counts[0] > 0 {
@@ -645,7 +647,7 @@ fn verify(
             s.counts[c].push(counts[c]);
             s.max_outside[c] = s.max_outside[c].max(outside[c]);
         }
-        // Slots das cascatas: depois das câmeras (`PrismViewSlots`).
+        // Cascade slots: after the cameras (`PrismViewSlots`).
         if *shadows == GrassShadows::Cascades {
             for slot in cams..(cams + CASCADES * cams).min(slots) {
                 s.max_cascade = s.max_cascade.max(audited[slot]);
@@ -654,10 +656,11 @@ fn verify(
             }
         }
         s.overflow = s.overflow.max(stats[1 + 2 * slots]);
-        // Eco do vento: só leituras novas (o espelho repete a última enquanto a próxima não
-        // chega) e comparado com o vento do frame etiquetado, bit a bit. Não uma janela fixa de
-        // frames recentes: a latência do readback varia (2–4 frames normalmente, até ~10 no
-        // começo sem vsync, com a CPU à frente da GPU) e uma janela curta reprovava ecos certos.
+        // Wind echo: only new readbacks (the mirror repeats the last one until the next one
+        // arrives), compared bit for bit with the wind of the tagged frame. Not a fixed window of
+        // recent frames: the readback latency varies (2–4 frames normally, up to ~10 at the
+        // start without vsync, with the CPU ahead of the GPU) and a short window failed correct
+        // echoes.
         if stats_update != s.stats_update {
             s.stats_update = stats_update;
             let echo = stats[0];
@@ -668,16 +671,16 @@ fn verify(
             } else {
                 s.echo_bad += 1;
                 warn!(
-                    "eco do vento: o kernel viu {} na leitura do frame {stats_frame}, a CPU pôs {:?}",
+                    "wind echo: the kernel saw {} in the readback of frame {stats_frame}, the CPU set {:?}",
                     f32::from_bits(echo),
                     cpu.map(f32::from_bits)
                 );
             }
         }
     }
-    window.title = format!("Prism grass: {} de {N} lâminas visíveis", counts[0]);
+    window.title = format!("Prism grass: {} of {N} blades visible", counts[0]);
 
-    // Capturas só com uma câmera (a da tela dividida não é capturada).
+    // Captures only with one camera (the split-screen one is not captured).
     let shots = verifying.0 && cams == 1;
     if shots {
         match s.frame {
@@ -731,7 +734,7 @@ fn verify(
             && distinct >= 5
             && s.max_outside[c] == 0;
         cam_text.push(format!(
-            "câmera {c}: visíveis {min}..{max} ({distinct} contagens), fora do frustum {}",
+            "camera {c}: visible {min}..{max} ({distinct} counts), outside the frustum {}",
             s.max_outside[c]
         ));
     }
@@ -743,13 +746,13 @@ fn verify(
     };
     let shadow_text = match *shadows {
         GrassShadows::Cascades => format!(
-            "; cascatas: listas {}..{} lâminas, fora do frustum {}",
+            "; cascades: lists {}..{} blades, outside the frustum {}",
             if s.min_cascade == u32::MAX { 0 } else { s.min_cascade },
             s.max_cascade,
             s.cascade_outside
         ),
-        GrassShadows::Camera => "; sombras com a lista da câmera".into(),
-        GrassShadows::Off => "; grama sem sombra".into(),
+        GrassShadows::Camera => "; shadows with the camera list".into(),
+        GrassShadows::Off => "; grass without shadows".into(),
     };
     let (pix_ok, pix) = match s.pixels {
         Some((wind, same, green, darker)) => (
@@ -758,8 +761,8 @@ fn verify(
                 && green > 0.005
                 && (*shadows == GrassShadows::Off || darker > 1.03),
             format!(
-                "; capturas: vento 0→1,2 muda {wind:.4}, 0→0 muda {same:.5}, verde do primeiro \
-                 plano {green:+.3}, sem a sombra da grama ×{darker:.3} mais claro"
+                "; captures: wind 0→1.2 changes {wind:.4}, 0→0 changes {same:.5}, foreground \
+                 green {green:+.3}, without the grass shadow ×{darker:.3} brighter"
             ),
         ),
         None => (!shots, String::new()),
@@ -775,8 +778,8 @@ fn verify(
     check.set(
         ok,
         format!(
-            "{} frames: {}{shadow_text}; excesso de lista: {}; eco do vento no kernel: {} ok, {} \
-             errado (leituras com até {} frames); materiais atrasados: {}{pix}",
+            "{} frames: {}{shadow_text}; list overflow: {}; wind echo in the kernel: {} ok, {} \
+             wrong (readbacks up to {} frames old); lagging materials: {}{pix}",
             s.counts.first().map_or(0, Vec::len),
             cam_text.join("; "),
             s.overflow,
@@ -788,8 +791,8 @@ fn verify(
     );
 }
 
-/// Uma lâmina: 4 segmentos + a ponta (9 vértices, 7 triângulos), `x ∈ [-0,5, 0,5]` afinando,
-/// `y ∈ [0, 1]`. O `vertex()` escala, curva e posiciona.
+/// A blade: 4 segments + the tip (9 vertices, 7 triangles), `x ∈ [-0.5, 0.5]` tapering,
+/// `y ∈ [0, 1]`. `vertex()` scales, bends and positions it.
 fn blade_mesh() -> Mesh {
     let ys = [0.0f32, 0.3, 0.55, 0.78];
     let mut pos = Vec::new();
@@ -814,7 +817,7 @@ fn blade_mesh() -> Mesh {
         .with_inserted_indices(Indices::U32(idx))
 }
 
-/// Terreno 200×200 m com a mesma altura do kernel que semeia a grama.
+/// 200×200 m terrain with the same height as the kernel that seeds the grass.
 fn terrain_mesh() -> Mesh {
     let mut mesh = Plane3d::default().mesh().size(200.0, 200.0).subdivisions(199).build();
     if let Some(bevy::mesh::VertexAttributeValues::Float32x3(pos)) =

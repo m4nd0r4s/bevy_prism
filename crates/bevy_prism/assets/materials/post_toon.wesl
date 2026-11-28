@@ -1,4 +1,4 @@
-// Exemplo post_effects: superfície Toon (model = Toon) sob o outline.
+// post_effects example: Toon surface (model = Toon) under the outline.
 import bevy_prism::surface::{SurfaceInput, Surface, default_surface};
 import prism_generated::post_toon;
 

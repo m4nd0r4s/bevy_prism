@@ -1,7 +1,7 @@
-// Fluido 2D, passo 7: imagem exibida (corante com tonemap) e, por célula, os termos das
-// verificações (somados com o `Sum<f32>` do prism_std): |div| antes e depois da projeção,
-// a escala |∂u/∂x| + |∂v/∂y| (os dois termos que se cancelam num campo incompressível) e a
-// "massa" de corante.
+// 2D fluid, step 7: displayed image (tonemapped dye) and, per cell, the terms of the
+// checks (summed with prism_std's `Sum<f32>`): |div| before and after the projection,
+// the scale |∂u/∂x| + |∂v/∂y| (the two terms that cancel out in an incompressible field) and the
+// dye "mass".
 import prism_generated::measure::{vel_in, dye_in, div, div_before, div_after, scale, mass, display};
 
 const N: u32 = 512u;

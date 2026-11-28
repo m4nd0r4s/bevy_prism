@@ -1,5 +1,5 @@
-// Painel de vidro do exemplo `material2d`: transparência (blend = AlphaBlend) e o hook
-// `vertex2d()` balançando o painel no mundo.
+// Glass pane of the `material2d` example: transparency (blend = AlphaBlend) and the
+// `vertex2d()` hook swaying the pane in the world.
 import bevy_prism::surface2d::{Surface2dInput, Surface2d, default_surface2d, Vertex2dInput, Vertex2dOut, default_vertex2d};
 import prism_generated::glass2d;
 

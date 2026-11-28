@@ -1,5 +1,5 @@
-// Exemplo vfx: faíscas de um esmeril — um leque de partículas rápidas e quentes que caem,
-// quicam no chão e nos blocos (colisão com a depth, do prism_vfx) e esfriam.
+// vfx example: sparks from a grinder — a fan of fast, hot particles that fall,
+// bounce off the ground and the blocks (collision against the depth, from prism_vfx) and cool down.
 import bevy_prism::vfx::{Particle, SpawnInput, UpdateInput, random, random3, life01};
 import prism_generated::sparks;
 

@@ -1,14 +1,14 @@
-//! 100 mil cubos animados por um kernel e desenhados com `GpuInstances`: os dados de cada
-//! instância (posição, escala, cor) ficam num `GpuBuffer` escrito na GPU todo frame, sem ida e
-//! volta pela CPU. O grafo põe o kernel antes do desenho (o `GpuInstances` é um consumidor).
+//! 100k cubes animated by a kernel and drawn with `GpuInstances`: each instance's data
+//! (position, scale, color) lives in a `GpuBuffer` written on the GPU every frame, with no round
+//! trip through the CPU. The graph puts the kernel before the draw (`GpuInstances` is a consumer).
 //!
 //!   cargo run -p bevy_prism --example instances
-//!   PRISM_EXIT_AFTER=300 cargo run -p bevy_prism --example instances   # sai e imprime PASS
+//!   PRISM_EXIT_AFTER=300 cargo run -p bevy_prism --example instances   # exits and prints PASS
 use bevy::prelude::*;
 use bevy_prism::example::{ExampleCheck, PrismExamplePlugin};
 use bevy_prism::prelude::*;
 
-const SIDE: u32 = 317; // 317² ≈ 100 mil
+const SIDE: u32 = 317; // 317² ≈ 100k
 const N: u32 = SIDE * SIDE;
 
 #[derive(Kernel, Clone)]
@@ -50,7 +50,8 @@ fn tick(time: Res<Time>, mut waves: Query<&mut Wave>) {
     waves.iter_mut().for_each(|mut w| w.time = time.elapsed_secs());
 }
 
-/// A altura do cubo 0, lida da GPU, tem de mudar com o tempo (o kernel anima as instâncias).
+/// The height of cube 0, read from the GPU, must change over time (the kernel animates the
+/// instances).
 fn report(
     mirror: Single<&CpuMirror<u32>>,
     graph: Res<PrismGraph>,
@@ -65,6 +66,6 @@ fn report(
     let ok = seen.len() >= 3 && !graph.has_errors();
     check.set(
         ok,
-        format!("{N} instâncias; altura do cubo 0 = {h:.2} ({} valores distintos)", seen.len()),
+        format!("{N} instances; height of cube 0 = {h:.2} ({} distinct values)", seen.len()),
     );
 }

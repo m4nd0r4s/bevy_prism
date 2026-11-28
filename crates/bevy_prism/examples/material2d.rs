@@ -1,7 +1,7 @@
-//! Materiais 2D (Fase 5, feature `2d`): `SurfaceMaterial2d` num fundo de água animado
-//! (textura de ruído, variante `FOAM`), ladrilhos com **um** material e a cor de cada um por
-//! `#[instance]`, um painel de vidro transparente que balança pelo hook `vertex2d()`, e sprites
-//! com `SpriteSurface` (dissolve por ruído) sobre o `SpriteMaterial<M>` do Bevy, com flip e tint.
+//! 2D materials (Phase 5, feature `2d`): `SurfaceMaterial2d` on an animated water background
+//! (noise texture, `FOAM` variant), tiles with **one** material and each one's color via
+//! `#[instance]`, a transparent glass pane that sways via the `vertex2d()` hook, and sprites
+//! with `SpriteSurface` (noise dissolve) over Bevy's `SpriteMaterial<M>`, with flip and tint.
 //!
 //!   cargo run -p bevy_prism --features 2d --example material2d
 //!   PRISM_EXIT_AFTER=200 cargo run -p bevy_prism --features 2d --example material2d   # PASS
@@ -18,7 +18,7 @@ use bevy_prism::example::{
 };
 use bevy_prism::prelude::*;
 
-/// Fundo: água por ruído, animada pelo `in.time` do contrato.
+/// Background: noise-based water, animated by the contract's `in.time`.
 #[derive(SurfaceMaterial2d, Asset, TypePath, Clone)]
 #[material2d(shader = "materials/water2d.wesl")]
 struct Water2d {
@@ -34,7 +34,7 @@ struct Water2d {
     foam: bool,
 }
 
-/// Ladrilhos: um material para todos; a cor vem do componente `Tile2dInstance` de cada um.
+/// Tiles: one material for all of them; the color comes from each one's `Tile2dInstance` component.
 #[derive(SurfaceMaterial2d, Asset, TypePath, Clone)]
 #[material2d(shader = "materials/tile2d.wesl", blend = Masked(0.5))]
 struct Tile2d {
@@ -44,7 +44,7 @@ struct Tile2d {
     color: Vec4,
 }
 
-/// Vidro: transparência e o hook `vertex2d()`.
+/// Glass: transparency and the `vertex2d()` hook.
 #[derive(SurfaceMaterial2d, Asset, TypePath, Clone)]
 #[material2d(shader = "materials/glass2d.wesl", blend = AlphaBlend, depth_bias = 1.0)]
 struct Glass2d {
@@ -54,7 +54,7 @@ struct Glass2d {
     bob: f32,
 }
 
-/// Sprite que se dissolve (`assets/sprites/dissolve.wesl`).
+/// A sprite that dissolves (`assets/sprites/dissolve.wesl`).
 #[derive(SpriteSurface, Asset, TypePath, Clone)]
 #[sprite(shader = "sprites/dissolve.wesl")]
 struct Dissolve {
@@ -68,8 +68,8 @@ struct Dissolve {
     noise: Handle<Image>,
 }
 
-/// Área do mundo sempre visível (unidades), qualquer que seja o tamanho da janela (um gerenciador
-/// de janelas pode mudar o tamanho pedido; o alvo offscreen segue a janela).
+/// World area that is always visible (units), whatever the window size (a window manager
+/// may change the requested size; the offscreen target follows the window).
 const VIEW_WIDTH: f32 = 1200.0;
 const VIEW_HEIGHT: f32 = 640.0;
 const TILE_COLORS: [Vec4; 5] = [
@@ -80,7 +80,7 @@ const TILE_COLORS: [Vec4; 5] = [
     Vec4::new(0.7, 0.35, 0.9, 1.0),
 ];
 const SPRITE_X: [f32; 3] = [-330.0, 0.0, 330.0];
-/// Frames do roteiro: captura "a", começo do dissolve do sprite 0, captura "b".
+/// Script frames: capture "a", start of sprite 0's dissolve, capture "b".
 const CAPTURE_A: u32 = 60;
 const DISSOLVE_AT: u32 = 70;
 const CAPTURE_B: u32 = 130;
@@ -112,14 +112,14 @@ fn scripted() -> bool {
     std::env::var_os("PRISM_EXIT_AFTER").is_some()
 }
 
-/// Hash inteiro → [0, 1).
+/// Integer hash → [0, 1).
 fn hash(x: u32, y: u32) -> f32 {
     let mut h = x.wrapping_mul(374_761_393) ^ y.wrapping_mul(668_265_263);
     h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
     (h ^ (h >> 16)) as f32 / u32::MAX as f32
 }
 
-/// Ruído de valor periódico (128×128, 3 oitavas), `R8`→`Rgba8Unorm` linear, repetível.
+/// Periodic value noise (128×128, 3 octaves), `R8`→`Rgba8Unorm` linear, tileable.
 fn noise_image() -> Image {
     const N: u32 = 128;
     let value = |x: f32, y: f32, period: u32| {
@@ -163,7 +163,7 @@ fn noise_image() -> Image {
     img
 }
 
-/// Uma "gema" 64×64: disco com sombreado, contorno escuro e fundo transparente (sRGB).
+/// A 64×64 "gem": shaded disc, dark outline and transparent background (sRGB).
 fn gem_image() -> Image {
     const N: u32 = 64;
     let mut texels = Vec::with_capacity((N * N * 4) as usize);
@@ -219,7 +219,7 @@ fn setup(
         }),
         Msaa::Off,
     ));
-    // Fundo: um retângulo maior que a vista.
+    // Background: a rectangle larger than the view.
     commands.spawn((
         Mesh2d(meshes.add(Rectangle::new(2600.0, 700.0))),
         MeshMaterial2d(water.add(Water2d {
@@ -231,7 +231,7 @@ fn setup(
         })),
         Transform::from_xyz(0.0, 0.0, -10.0),
     ));
-    // Ladrilhos: um asset de material, cinco cores.
+    // Tiles: one material asset, five colors.
     let tile = tiles.add(Tile2d { border: 0.12, color: Vec4::ONE });
     let quad = meshes.add(Rectangle::new(110.0, 110.0));
     for (i, c) in TILE_COLORS.iter().enumerate() {
@@ -243,7 +243,7 @@ fn setup(
             Tile(i),
         ));
     }
-    // Vidro por cima dos ladrilhos do meio.
+    // Glass over the middle tiles.
     commands.spawn((
         Mesh2d(meshes.add(Rectangle::new(360.0, 150.0))),
         MeshMaterial2d(glass.add(Glass2d {
@@ -252,7 +252,7 @@ fn setup(
         })),
         Transform::from_xyz(0.0, -190.0, 5.0),
     ));
-    // Sprites: um material por sprite (o dissolve de cada um anima separado).
+    // Sprites: one material per sprite (each one's dissolve animates separately).
     let tints =
         [Color::srgb(1.0, 0.55, 0.35), Color::srgb(0.55, 1.0, 0.6), Color::srgb(0.55, 0.7, 1.0)];
     for (i, (x, tint)) in SPRITE_X.iter().zip(tints).enumerate() {
@@ -277,8 +277,8 @@ fn setup(
     }
 }
 
-/// Fora do roteiro, os sprites se dissolvem e voltam em ondas defasadas. Sob o roteiro, só o
-/// sprite 0 dissolve (a partir de `DISSOLVE_AT`), até a metade.
+/// Outside the script, the sprites dissolve and come back in staggered waves. Under the script,
+/// only sprite 0 dissolves (from `DISSOLVE_AT` on), halfway.
 fn animate(
     time: Res<Time>,
     sprites: Query<(&DissolveSprite, &SpriteMaterial<Dissolve>)>,
@@ -301,9 +301,9 @@ fn animate(
     }
 }
 
-/// PASS: a água anima entre as capturas; os cinco ladrilhos (um asset de material) têm as cores
-/// do `#[instance]`; o sprite 0 se dissolve (muitos pixels mudam na caixa dele) e o sprite 2,
-/// parado, não muda no centro.
+/// PASS: the water animates between the captures; the five tiles (one material asset) have the
+/// `#[instance]` colors; sprite 0 dissolves (many pixels change in its box) and sprite 2,
+/// still, doesn't change at its center.
 #[allow(clippy::too_many_arguments)]
 fn verify(
     mut commands: Commands,
@@ -325,7 +325,7 @@ fn verify(
         _ => {}
     }
     let (Some(a), Some(b)) = (caps.get("a"), caps.get("b")) else {
-        check.set(false, "esperando as capturas");
+        check.set(false, "waiting for the captures");
         return;
     };
     let cam = (camera.0, camera.1);
@@ -335,18 +335,18 @@ fn verify(
         (x.red - y.red).abs().max((x.green - y.green).abs()).max((x.blue - y.blue).abs())
     };
 
-    // 1. Água: uma região do fundo muda entre as capturas.
+    // 1. Water: a background region changes between the captures.
     let Some(bg) = px(a, Vec3::new(-500.0, -60.0, 0.0)) else {
-        check.set(false, "câmera");
+        check.set(false, "camera");
         return;
     };
     let water_change = diff(mean_color(a, bg, 30.0 * scale), mean_color(b, bg, 30.0 * scale));
 
-    // 2. Ladrilhos: cada centro tem a cor do `#[instance]` (sRGB do material = a cor linear).
+    // 2. Tiles: each center has the `#[instance]` color (the material's sRGB = the linear color).
     let mut tile_err = 0.0f32;
     for (t, gt) in &tiles {
         if t.0 == 1 || t.0 == 2 || t.0 == 3 {
-            continue; // atrás do vidro
+            continue; // behind the glass
         }
         let Some(p) = px(a, gt.translation()) else {
             continue;
@@ -357,7 +357,7 @@ fn verify(
     }
     let one_tile_asset = tile_assets.len() == 1;
 
-    // 3. Sprites: o 0 se dissolve (pixels mudam na caixa dele); o 2 não muda no centro.
+    // 3. Sprites: 0 dissolves (pixels change in its box); 2 doesn't change at its center.
     let changed_in_box = |center: Vec3| -> f32 {
         let Some(c) = px(a, center) else { return 0.0 };
         let half = 90.0 * scale;
@@ -392,9 +392,9 @@ fn verify(
     check.set(
         ok,
         format!(
-            "água muda {water_change:.4} entre as capturas; ladrilhos: erro {tile_err:.4} contra \
-             o #[instance] ({} asset de material); sprite 0: {:.0}% da caixa mudou com o \
-             dissolve; sprite 2 parado: {still:.4}",
+            "water changes {water_change:.4} between captures; tiles: error {tile_err:.4} against \
+             the #[instance] ({} material asset); sprite 0: {:.0}% of the box changed with the \
+             dissolve; sprite 2 still: {still:.4}",
             tile_assets.len(),
             dissolved * 100.0
         ),

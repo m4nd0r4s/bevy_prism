@@ -1,4 +1,4 @@
-// Anima 100 mil cubos (GpuInstances): uma onda sobre a grade, cor pela altura.
+// Animates 100k cubes (GpuInstances): a wave over the grid, color by height.
 import prism_generated::wave::{cubes, probe, time};
 import bevy_prism::instances::InstanceTransform;
 

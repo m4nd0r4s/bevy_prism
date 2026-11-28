@@ -1,6 +1,6 @@
-// Soma de u32 por workgroup (256 threads × 16 elementos cada) com redução em `var<workgroup>`;
-// o total de 64 bits fica em `total[0]` (lo) + `total[1]` (hi), com o vai-um detectado pelo
-// valor antigo devolvido pelo `atomicAdd`.
+// Per-workgroup u32 sum (256 threads × 16 elements each) with a reduction in `var<workgroup>`;
+// the 64-bit total lives in `total[0]` (lo) + `total[1]` (hi), with the carry detected from the
+// old value returned by `atomicAdd`.
 import prism_generated::sum_chunk::{input, total};
 
 const WG: u32 = 256u;

@@ -1,7 +1,7 @@
-// Módulo do usuário do material `Rock` (exemplo rock): contrato bevy_prism::surface@1.
-// - #[variant] triplanar → TRIPLANAR: projeção pelo mundo (rochas) ou o UV da mesh (chão).
-// - #[variant] mossy → MOSSY: musgo no topo e nas fendas (a cavidade vem na cor do vértice).
-// - #[instance] wetness: por entidade, lido com rock::instance_at(in.tag).
+// User module for the `Rock` material (rock example): contract bevy_prism::surface@1.
+// - #[variant] triplanar → TRIPLANAR: world-space projection (rocks) or the mesh UV (ground).
+// - #[variant] mossy → MOSSY: moss on top and in the cracks (the cavity comes in the vertex color).
+// - #[instance] wetness: per entity, read with rock::instance_at(in.tag).
 import bevy_prism::surface::{SurfaceInput, Surface, default_surface, NORMAL_SPACE_WORLD};
 import bevy_prism::uv::{triplanar_sample, triplanar_normal};
 import bevy_prism::noise::fbm3;
@@ -10,7 +10,7 @@ import prism_generated::rock;
 fn surface(in: SurfaceInput) -> Surface {
     var s = default_surface();
     let n_geo = in.world_normal;
-    let cavity = in.color.r;   // 1 sem cor de vértice (chão)
+    let cavity = in.color.r;   // 1 without vertex color (ground)
     var base: vec3<f32>;
     var n: vec3<f32>;
 
@@ -27,7 +27,7 @@ fn surface(in: SurfaceInput) -> Surface {
     base = textureSample(rock::albedo, rock::albedo_sampler, uv).rgb;
     n = n_geo;
     @if(HAS_NORMAL) {
-        // Chão quase plano (+Y): tangente = +X, bitangente = +Z.
+        // Nearly flat ground (+Y): tangent = +X, bitangent = +Z.
         let t = textureSample(rock::normal, rock::normal_sampler, uv).xyz * 2.0 - 1.0;
         n = normalize(n_geo * t.z + vec3<f32>(1.0, 0.0, 0.0) * t.x + vec3<f32>(0.0, 0.0, 1.0) * t.y);
     }
@@ -37,7 +37,7 @@ fn surface(in: SurfaceInput) -> Surface {
     var moss = 0.0;
 
 @if(MOSSY) {
-    // Cresce para cima (pela normal com detalhe) e nas fendas, com bordas quebradas por ruído.
+    // Grows upward (by the detailed normal) and in the cracks, with noise-broken edges.
     let breakup = fbm3(in.world_position * 1.9, 4, 2.0, 0.5);
     let up = dot(n, vec3<f32>(0.0, 1.0, 0.0));
     let grow = up * 0.85 + breakup * 0.55 + (1.0 - cavity) * 0.45 - 0.2;
@@ -52,11 +52,11 @@ fn surface(in: SurfaceInput) -> Surface {
         base = mix(base, mc * rock::params.moss_tint.rgb, moss);
     }
     roughness = mix(roughness, 0.95, moss);
-    // O musgo é macio: aplaina o normal map.
+    // Moss is soft: flatten the normal map.
     n = normalize(mix(n, n_geo, moss * 0.7));
 }
 
-    // Umidade por instância: escurece (mais na pedra que no musgo) e alisa.
+    // Per-instance wetness: darkens (more on stone than on moss) and smooths.
     let wet = clamp(rock::instance_at(in.tag).wetness, 0.0, 1.0);
     base *= mix(1.0, mix(0.4, 0.75, moss), wet);
     roughness = mix(roughness, mix(0.1, 0.45, moss), wet);

@@ -1,18 +1,18 @@
-// Boids numa grade uniforme: cada passo é uma variante (`#[variant] pass: Pass`) do mesmo kernel.
-//   Seed     (RunOnce, 1 thread/boid):  posições e velocidades pseudoaleatórias
-//   Clear    (1 thread/pixel):          limpa a imagem, a grade e o contador
-//   Bin      (1 thread/boid):           soma (n, v, p) de cada boid na sua célula (atômicos)
-//   Simulate (1 thread/boid):           alinhamento + coesão + separação, move, desenha e conta os da metade esquerda
+// Boids on a uniform grid: each pass is a variant (`#[variant] pass: Pass`) of the same kernel.
+//   Seed     (RunOnce, 1 thread/boid):  pseudo-random positions and velocities
+//   Clear    (1 thread/pixel):          clears the image, the grid and the counter
+//   Bin      (1 thread/boid):           adds (n, v, p) of each boid to its cell (atomics)
+//   Simulate (1 thread/boid):           alignment + cohesion + separation, moves, draws and counts those in the left half
 import prism_generated::boids::{boids, grid, image, inside, dt};
 import boids::types::Boid;
-// Inspetor de thread (feature `debug`, Fase 4 §4.4): sem a feature, `select_thread`/`watch_*`
-// são no-op e o shader é o mesmo.
+// Thread inspector (feature `debug`, Phase 4 §4.4): without the feature, `select_thread`/`watch_*`
+// are no-ops and the shader is the same.
 import bevy_prism::debug;
 
 const SIZE: f32 = 1024.0;
 const GRID: i32 = 64;
 const CELL: f32 = 16.0;
-const FX: f32 = 16.0; // ponto fixo das somas da grade
+const FX: f32 = 16.0; // fixed point for the grid sums
 
 fn hash(x0: u32) -> u32 {
     var x = x0 * 747796405u + 2891336453u;
@@ -86,18 +86,18 @@ fn run(id: vec3<u32>) {
     }
     var v = b.vel;
     if n > 1.0 {
-        v += (sum.xy / n - v) * 1.2 * dt;          // alinhamento
-        v += (sum.zw / n - b.pos) * 1.0 * dt;      // coesão
+        v += (sum.xy / n - v) * 1.2 * dt;          // alignment
+        v += (sum.zw / n - b.pos) * 1.0 * dt;      // cohesion
         let own = f32(atomicLoad(&grid[(c.y * GRID + c.x) * 5]));
         let own_center = cell_sums(c).zw / max(own, 1.0);
-        v += (b.pos - own_center) * max(own - 20.0, 0.0) * 0.4 * dt; // separação (célula cheia)
+        v += (b.pos - own_center) * max(own - 20.0, 0.0) * 0.4 * dt; // separation (crowded cell)
     }
     let to_center = vec2(SIZE * 0.5) - b.pos;
     if debug::select_thread(id) {
-        debug::watch_f32(0u, n);            // boids nas 3×3 células em volta
-        debug::watch_vec2(1u, to_center);   // do boid para o centro
+        debug::watch_f32(0u, n);            // boids in the surrounding 3×3 cells
+        debug::watch_vec2(1u, to_center);   // from the boid to the center
     }
-    v += (vec2(-to_center.y, to_center.x) * 0.03 + to_center * 0.01) * dt; // redemoinho
+    v += (vec2(-to_center.y, to_center.x) * 0.03 + to_center * 0.01) * dt; // swirl
     let s = length(v);
     v = select(vec2(60.0, 0.0), v / s * clamp(s, 40.0, 140.0), s > 1e-3);
     let p = b.pos + v * dt;
@@ -105,7 +105,7 @@ fn run(id: vec3<u32>) {
     boids[i] = Boid(wrapped, v);
     let d = v / max(length(v), 1e-3);
     textureStore(image, vec2<u32>(wrapped), vec4(0.55 + 0.45 * d.x, 0.5 + 0.3 * d.y, 0.95, 1.0));
-    if wrapped.x < SIZE * 0.5 { // metade esquerda
+    if wrapped.x < SIZE * 0.5 { // left half
         atomicAdd(&inside[0], 1u);
     }
 }

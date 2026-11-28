@@ -1,18 +1,17 @@
-//! 1 milhão de partículas na GPU, ordenadas de trás para frente e colidindo com a cena do Bevy
-//! pela depth do prepass (demo de aceitação da Fase 2), escrito sobre o `prism_vfx` (Fase 5).
+//! 1 million particles on the GPU, sorted back to front and colliding with the Bevy scene
+//! through the prepass depth (Phase 2 acceptance demo), written on top of `prism_vfx` (Phase 5).
 //!
-//! O efeito é um módulo WESL (`assets/vfx/fountain.wesl`: `spawn()` e `update()`) e um
-//! `ParticleEffect`; o `prism_vfx` faz o resto por frame: nascimentos nos slots mortos,
-//! `update()`, colisão por câmera com a depth/normal do prepass (`collide = Depth`), `Compact`
-//! das vivas, `RadixSort` (`VfxSort::BackToFront`), argumentos indiretos e as instâncias,
-//! desenhadas pelo `SurfaceMaterial` `Spark` (`assets/materials/vfx_spark.wesl`, billboards).
+//! The effect is a WESL module (`assets/vfx/fountain.wesl`: `spawn()` and `update()`) and a
+//! `ParticleEffect`; `prism_vfx` does the rest every frame: spawns into dead slots,
+//! `update()`, per-camera collision with the prepass depth/normal (`collide = Depth`), `Compact`
+//! of the live ones, `RadixSort` (`VfxSort::BackToFront`), indirect arguments and the instances,
+//! drawn by the `Spark` `SurfaceMaterial` (`assets/materials/vfx_spark.wesl`, billboards).
 //!
-//! Verificação (`PRISM_EXIT_AFTER`): os contadores do efeito (`with_stats`) — nenhuma inversão
-//! na ordem desenhada, nenhuma partícula atravessando o chão que a câmera vê e a contagem de
-//! vivas plausível.
+//! Check (`PRISM_EXIT_AFTER`): the effect's counters (`with_stats`) — no inversions in draw
+//! order, no particle tunneling through the floor the camera sees, and a plausible live count.
 //!
 //!   cargo run -p bevy_prism --example particles --release
-//!   PRISM_EXIT_AFTER=300 cargo run -p bevy_prism --example particles   # sai e imprime PASS
+//!   PRISM_EXIT_AFTER=300 cargo run -p bevy_prism --example particles   # exits and prints PASS
 use bevy::core_pipeline::prepass::{DepthPrepass, NormalPrepass};
 use bevy::prelude::*;
 use bevy_prism::example::{ExampleCaptureCamera, ExampleCheck, PrismExamplePlugin};
@@ -27,7 +26,7 @@ struct Fountain {
     gravity: f32,
 }
 
-/// Billboards das partículas (também usado pelo exemplo `vfx`).
+/// Particle billboards (also used by the `vfx` example).
 #[derive(SurfaceMaterial, Asset, TypePath, Clone)]
 #[material(
     shader = "materials/vfx_spark.wesl",
@@ -78,7 +77,7 @@ fn setup(
     ));
 }
 
-/// A cena do Bevy (`StandardMaterial`) com que as partículas colidem pela depth.
+/// The Bevy scene (`StandardMaterial`) the particles collide with through the depth.
 fn scene(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -113,7 +112,7 @@ fn scene(
         Camera3d::default(),
         ExampleCaptureCamera,
         Transform::from_xyz(0.0, 9.0, 17.0).looking_at(Vec3::new(0.0, 1.2, 0.0), Vec3::Y),
-        Msaa::Off, // a depth/normal do prepass multisampled não serve à colisão
+        Msaa::Off, // a multisampled prepass depth/normal is no use for collision
         DepthPrepass,
         NormalPrepass,
     ));
@@ -129,8 +128,8 @@ struct Seen {
     max_alive: u32,
 }
 
-/// Verificação: 0 inversões na ordem desenhada, (quase) nenhuma partícula viva atravessando o
-/// chão visível (tolerância de 10 por frame; medido: 0) e a contagem de vivas plausível.
+/// Check: 0 inversions in draw order, (almost) no live particle tunneling through the visible
+/// floor (tolerance of 10 per frame; measured: 0) and a plausible live count.
 fn verify(
     stats: Single<&ParticleEffectStats>,
     graph: Res<PrismGraph>,
@@ -139,7 +138,7 @@ fn verify(
     mut s: Local<Seen>,
 ) {
     if stats.updates == s.last || stats.alive < N / 2 {
-        return; // nada novo, ou a fonte ainda enchendo
+        return; // nothing new, or the fountain still filling up
     }
     s.last = stats.updates;
     if s.frames == 0 {
@@ -150,7 +149,7 @@ fn verify(
     s.max_inversions = s.max_inversions.max(stats.inversions);
     s.min_alive = s.min_alive.min(stats.alive);
     s.max_alive = s.max_alive.max(stats.alive);
-    window.title = format!("Prism particles: {} vivas de {N}", stats.alive);
+    window.title = format!("Prism particles: {} alive of {N}", stats.alive);
     let ok = s.frames >= 30
         && s.max_inversions == 0
         && s.max_tunnel <= 10
@@ -159,8 +158,8 @@ fn verify(
     check.set(
         ok,
         format!(
-            "{} frames: vivas {}..{} de {N}; inversões na ordem desenhada: {}; atravessaram o \
-             chão visível: máx. {} por frame",
+            "{} frames: alive {}..{} of {N}; inversions in draw order: {}; crossed the visible \
+             floor: max {} per frame",
             s.frames, s.min_alive, s.max_alive, s.max_inversions, s.max_tunnel
         ),
     );

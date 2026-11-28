@@ -1,6 +1,6 @@
-// Módulo de efeito do exemplo particles (prism_vfx): a fonte da Fase 2 — um jato para cima,
-// aberto num cone que gira devagar, com gravidade. A colisão com a cena é do prism_vfx
-// (#[vfx(collide = Depth)]); a cor sai da velocidade e da idade.
+// Effect module of the particles example (prism_vfx): the Phase 2 fountain — an upward jet,
+// spread in a slowly rotating cone, with gravity. Collision with the scene comes from prism_vfx
+// (#[vfx(collide = Depth)]); the color comes from velocity and age.
 import bevy_prism::vfx::{Particle, SpawnInput, UpdateInput, random, life01};
 import prism_generated::fountain;
 
@@ -20,7 +20,7 @@ fn spawn(in: SpawnInput) -> Particle {
 fn update(in: UpdateInput, p: Particle) -> Particle {
     var q = p;
     q.vel.y -= fountain::params.gravity * in.dt;
-    // Caiu fora da tela ou atrás de um objeto (onde a depth não segura): morre.
+    // Fell off screen or behind an object (where the depth can't hold it): dies.
     if q.pos.y < -0.3 {
         q.life = 0.0;
     }

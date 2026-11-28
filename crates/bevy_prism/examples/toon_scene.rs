@@ -1,15 +1,15 @@
-//! Demo toon (Fase 5): personagens e objetos `model = Toon` (luz própria do `bevy_prism::shading`)
-//! sob uma direcional e uma pontual, as duas com sombra; um `Outline` (`PostProcessMaterial` que
-//! lê depth e normais do prepass, `BeforeTonemap`) e uma vinheta escrita pelo usuário
-//! (`AfterTonemap`). Espaço liga e desliga o pós.
+//! Toon demo (Phase 5): `model = Toon` characters and props (custom lighting from
+//! `bevy_prism::shading`) under a directional and a point light, both with shadows; an `Outline`
+//! (`PostProcessMaterial` that reads the prepass depth and normals, `BeforeTonemap`) and a
+//! user-written vignette (`AfterTonemap`). Space toggles post-processing.
 //!
-//! Verificação (`PRISM_EXIT_AFTER`): captura sem o pós (`PostWeight(0)`, o controle) e com ele.
-//! Com o pós há bordas na silhueta de cada corpo e cabeça (pixels pretos num anel em volta da
-//! silhueta projetada); sem ele, nenhuma. O tom dos objetos é em faixas: o histograma da
-//! luminância dentro de cada esfera tem no máximo `bandas + 2` picos.
+//! Check (`PRISM_EXIT_AFTER`): capture without post-processing (`PostWeight(0)`, the control) and
+//! with it. With post-processing there are edges on the silhouette of each body and head (black
+//! pixels in a ring around the projected silhouette); without it, none. The objects' shading is
+//! banded: the luminance histogram inside each sphere has at most `bands + 2` peaks.
 //!
 //!   cargo run -p bevy_prism --example toon_scene
-//!   PRISM_EXIT_AFTER=200 cargo run -p bevy_prism --example toon_scene   # sai e imprime PASS
+//!   PRISM_EXIT_AFTER=200 cargo run -p bevy_prism --example toon_scene   # exits and prints PASS
 use bevy::core_pipeline::prepass::{DepthPrepass, NormalPrepass};
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
@@ -18,7 +18,7 @@ use bevy_prism::example::{
 };
 use bevy_prism::prelude::*;
 
-/// Superfície dos personagens (`assets/materials/toon_scene.wesl`).
+/// Surface of the characters (`assets/materials/toon_scene.wesl`).
 #[derive(SurfaceMaterial, Asset, TypePath, Clone)]
 #[material(shader = "materials/toon_scene.wesl", model = Toon)]
 struct ToonPaint {
@@ -26,15 +26,15 @@ struct ToonPaint {
     tint: LinearRgba,
     #[param]
     accent: LinearRgba,
-    /// Listras por metro (0 = cor lisa).
+    /// Stripes per meter (0 = solid color).
     #[param]
     stripes: f32,
-    /// Degraus do difuso (`Surface.custom.x` do `Toon`).
+    /// Diffuse steps (`Surface.custom.x` of `Toon`).
     #[param]
     bands: f32,
 }
 
-/// Contorno por depth e normal (o mesmo `assets/post/outline.wesl` do `post_effects`).
+/// Outline from depth and normal (the same `assets/post/outline.wesl` as `post_effects`).
 #[derive(PostProcessMaterial, Component, Clone)]
 #[post(shader = "post/outline.wesl", stage = BeforeTonemap, reads(depth, normal))]
 struct Outline {
@@ -48,7 +48,7 @@ struct Outline {
     normal_threshold: f32,
 }
 
-/// Vinheta do usuário (`assets/post/vignette.wesl`), sobre a cor já tonemapeada.
+/// User vignette (`assets/post/vignette.wesl`), over the already tonemapped color.
 #[derive(PostProcessMaterial, Component, Clone)]
 #[post(shader = "post/vignette.wesl", stage = AfterTonemap)]
 struct Vignette {
@@ -70,10 +70,10 @@ const CHARACTERS: [(f32, f32, LinearRgba); 3] = [
     (0.0, -0.4, LinearRgba::rgb(0.25, 0.6, 0.3)),
     (2.8, 0.3, LinearRgba::rgb(0.3, 0.4, 0.85)),
 ];
-/// Intensidade da pontual (lúmens).
+/// Point light intensity (lumens).
 const POINT_LM: f32 = 250_000.0;
-/// Frames do roteiro: captura só com a direcional (sem o pós), liga a pontual, captura sem o pós
-/// (o controle), liga o pós, captura com ele.
+/// Script frames: capture with only the directional light (no post-processing), turn on the point
+/// light, capture without post-processing (the control), turn post-processing on, capture with it.
 const SINGLE: u32 = 50;
 const OFF: u32 = 90;
 const ON: u32 = 140;
@@ -104,12 +104,12 @@ fn scripted() -> bool {
     std::env::var_os("PRISM_EXIT_AFTER").is_some()
 }
 
-/// Uma esfera medida pelo roteiro: raio no mundo e se entra no histograma (os corpos: a cabeça
-/// tem o nariz por cima).
+/// A sphere measured by the script: world radius and whether it goes into the histogram (the
+/// bodies: the head has the nose on top of it).
 #[derive(Component)]
 struct Measured(f32, bool);
 
-/// Personagem que balança (parado sob o roteiro).
+/// A character that bobs (still under the script).
 #[derive(Component)]
 struct Bob(f32);
 
@@ -162,7 +162,7 @@ fn setup(
             ChildOf(root),
         ));
     }
-    // Objetos de cena, também Toon.
+    // Scene props, also Toon.
     commands.spawn((
         Mesh3d(meshes.add(Torus::new(0.25, 0.55))),
         MeshMaterial3d(paint(LinearRgba::rgb(0.85, 0.6, 0.15), cream, 0.0)),
@@ -188,7 +188,7 @@ fn setup(
     commands.spawn((
         PointLight {
             color: Color::srgb(1.0, 0.75, 0.45),
-            // Sob o roteiro, começa apagada (a primeira captura é só com a direcional).
+            // Under the script, starts off (the first capture uses only the directional light).
             intensity: if scripted() { 0.0 } else { POINT_LM },
             range: 12.0,
             shadow_maps_enabled: true,
@@ -206,7 +206,8 @@ fn setup(
         },
         Projection::Perspective(PerspectiveProjection { fov: 0.62, ..default() }),
         Transform::from_xyz(0.0, 3.6, 10.0).looking_at(Vec3::new(0.0, 1.1, 0.0), Vec3::Y),
-        // O outline lê depth e normais do prepass; com MSAA o efeito seria pulado (aviso).
+        // The outline reads the prepass depth and normals; with MSAA the effect would be skipped
+        // (warning).
         (DepthPrepass, NormalPrepass, Msaa::Off),
         Outline {
             color: LinearRgba::BLACK,
@@ -215,18 +216,18 @@ fn setup(
             normal_threshold: 0.6,
         },
         Vignette {
-            // Preto: o contorno continua preto sob a vinheta (o roteiro conta pixels pretos).
+            // Black: the outline stays black under the vignette (the script counts black pixels).
             color: LinearRgba::BLACK,
             intensity: 0.8,
             radius: 1.0,
             smoothness: 1.5,
         },
-        // Sob o roteiro, começa sem o pós (a captura "sem" é o controle).
+        // Under the script, starts without post-processing (the "off" capture is the control).
         PostWeight(if scripted() { 0.0 } else { 1.0 }),
     ));
 }
 
-/// Os personagens balançam e a pontual dá a volta na cena (tudo parado sob o roteiro).
+/// The characters bob and the point light circles the scene (everything still under the script).
 fn bob(time: Res<Time>, mut q: Query<(&mut Transform, &Bob)>) {
     if scripted() {
         return;
@@ -246,20 +247,20 @@ fn orbit_light(time: Res<Time>, mut light: Single<&mut Transform, With<Orbit>>) 
     light.translation = Vec3::new(4.5 * a.cos(), 3.0, 2.5 + 2.0 * a.sin());
 }
 
-/// Espaço liga e desliga o pós (fora do roteiro).
+/// Space toggles post-processing (outside the script).
 fn toggle(keys: Res<ButtonInput<KeyCode>>, mut weight: Single<&mut PostWeight>) {
     if keys.just_pressed(KeyCode::Space) {
         weight.0 = if weight.0 > 0.0 { 0.0 } else { 1.0 };
     }
 }
 
-/// Uma esfera na captura: centro e raio em pixels.
+/// A sphere in the capture: center and radius in pixels.
 struct Disk {
     center: Vec2,
     radius: f32,
 }
 
-/// Pixels quase pretos num anel em volta da silhueta (`[0,85 r, 1,2 r]`).
+/// Near-black pixels in a ring around the silhouette (`[0.85 r, 1.2 r]`).
 fn edge_pixels(img: &Image, d: &Disk) -> u32 {
     let mut n = 0;
     let r = d.radius * 1.2;
@@ -280,8 +281,8 @@ fn edge_pixels(img: &Image, d: &Disk) -> u32 {
     n
 }
 
-/// Picos do histograma da luminância (sRGB, 48 classes) dentro de `0,8 r`, sem os pretos do
-/// contorno: classes com ≥ 2 % dos pixels e maiores que as vizinhas.
+/// Peaks of the luminance histogram (sRGB, 48 bins) within `0.8 r`, excluding the outline's
+/// blacks: bins with ≥ 2 % of the pixels and larger than their neighbors.
 fn luminance_peaks(img: &Image, d: &Disk) -> usize {
     const BINS: usize = 48;
     let mut hist = [0u32; BINS];
@@ -312,11 +313,12 @@ fn luminance_peaks(img: &Image, d: &Disk) -> usize {
         .count()
 }
 
-/// PASS: com o pós, cada corpo e cabeça tem contorno (pixels pretos no anel da silhueta acima de
-/// metade do perímetro); sem ele, nenhum; e cada corpo toon tem de 2 a `bandas + 2` picos de
-/// luminância sob uma luz (na captura sem o pós, para o contorno e a vinheta não contarem). Os
-/// picos com as duas luzes são só informados: o `Toon` quantiza por luz (decisão P3 da Fase 5,
-/// sem `resolve()` no `light@1`), e a soma de duas luzes em faixas tem mais degraus.
+/// PASS: with post-processing, each body and head has an outline (black pixels in the silhouette
+/// ring above half the perimeter); without it, none; and each toon body has 2 to `bands + 2`
+/// luminance peaks under one light (in the capture without post-processing, so the outline and
+/// vignette don't count). The peaks with both lights are only reported: `Toon` quantizes per light
+/// (Phase 5 decision P3, no `resolve()` in `light@1`), and the sum of two banded lights has more
+/// steps.
 #[allow(clippy::too_many_arguments)]
 fn verify(
     mut commands: Commands,
@@ -348,7 +350,7 @@ fn verify(
     }
     let (Some(single), Some(off), Some(on)) = (caps.get("single"), caps.get("off"), caps.get("on"))
     else {
-        check.set(false, "esperando as capturas");
+        check.set(false, "waiting for the captures");
         return;
     };
     let cam = (camera.0, camera.1);
@@ -381,10 +383,10 @@ fn verify(
         && peaks_one.len() == 3
         && peaks_one.iter().all(|&p| (2..=max_peaks).contains(&p));
     let detail = format!(
-        "{} esferas toon; contorno: menor razão pixels pretos/perímetro {min_edge_ratio:.2} com o \
-         pós, {control_edges} pixels pretos sem ele; picos de luminância por corpo: \
-         {peaks_one:?} só com a direcional (bandas {BANDS}, máx. {max_peaks}), {peaks_two:?} \
-         com a direcional e a pontual (informativo: faixas por luz, P3)",
+        "{} toon spheres; outline: smallest black pixels/perimeter ratio {min_edge_ratio:.2} with \
+         post-processing, {control_edges} black pixels without it; luminance peaks per body: \
+         {peaks_one:?} with only the directional light (bands {BANDS}, max {max_peaks}), {peaks_two:?} \
+         with the directional and point lights (informational: bands per light, P3)",
         disks.len()
     );
     check.set(ok, detail.clone());

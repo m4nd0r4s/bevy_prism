@@ -1,6 +1,6 @@
-// Exemplo vfx: a explosão de um foguete (sub-emissor). Cada filho nasce onde o foguete morreu,
-// numa esfera de velocidades, com a cor do foguete; cai, quica no chão e nos blocos (colisão
-// com a depth do prepass, do prism_vfx) e apaga.
+// vfx example: a rocket's explosion (sub-emitter). Each child spawns where the rocket died,
+// in a sphere of velocities, with the rocket's color; it falls, bounces off the ground and the blocks
+// (collision against the prepass depth, from prism_vfx) and fades out.
 import bevy_prism::vfx::{Particle, SpawnInput, UpdateInput, random, random_direction, life01};
 import bevy_prism::color::hsv_to_rgb;
 import prism_generated::burst;

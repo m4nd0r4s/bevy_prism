@@ -1,5 +1,5 @@
-// Exemplo shading_models: módulo do material `Lit` (model = Lit). O surface() é o mesmo nos cinco;
-// só o modelo de luz muda.
+// shading_models example: module of the `Lit` material (model = Lit). The surface() is the same in all five;
+// only the lighting model changes.
 import bevy_prism::surface::{SurfaceInput, Surface, default_surface};
 import prism_generated::shading_lit;
 

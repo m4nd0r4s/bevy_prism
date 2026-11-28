@@ -1,4 +1,4 @@
-// Fluido 2D, passo 2: advecção semi-Lagrangiana da velocidade (volta no tempo e interpola).
+// 2D fluid, step 2: semi-Lagrangian advection of the velocity (trace back in time and interpolate).
 import prism_generated::advect::{vel_in, vel_out, params};
 
 const N: u32 = 512u;
@@ -7,7 +7,7 @@ fn at(c: vec2<u32>) -> vec2<f32> {
     return vel_in[c.y * N + c.x];
 }
 
-/// Velocidade interpolada (bilinear) na posição `q` em células, presa à grade.
+/// Velocity interpolated (bilinear) at position `q` in cells, clamped to the grid.
 fn sample(q0: vec2<f32>) -> vec2<f32> {
     let q = clamp(q0, vec2(0.0), vec2(f32(N - 1u)));
     let a = vec2<u32>(floor(q));

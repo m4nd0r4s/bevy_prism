@@ -1,11 +1,11 @@
-//! Modelos de shading (Fase 5, contrato `light@1`): cinco esferas com o **mesmo** `surface()` e
-//! cinco modelos de luz — `Lit` (o PBR do Bevy), `Custom` (um `light()` do usuário: half-Lambert +
-//! o especular do `light_std`) e os prontos `Toon`, `Foliage` e `Cloth`
-//! (`#[material(model = Toon)]`, parâmetros em `Surface.custom`). Uma direcional e uma pontual
-//! com sombras; a pontual orbita.
+//! Shading models (Phase 5, `light@1` contract): five spheres with the **same** `surface()` and
+//! five lighting models — `Lit` (Bevy's PBR), `Custom` (a user `light()`: half-Lambert +
+//! the `light_std` specular) and the built-in `Toon`, `Foliage` and `Cloth`
+//! (`#[material(model = Toon)]`, parameters in `Surface.custom`). A directional and a point light
+//! with shadows; the point light orbits.
 //!
 //!   cargo run -p bevy_prism --example shading_models
-//!   PRISM_EXIT_AFTER=200 cargo run -p bevy_prism --example shading_models   # sai e imprime PASS
+//!   PRISM_EXIT_AFTER=200 cargo run -p bevy_prism --example shading_models   # exits and prints PASS
 use bevy::prelude::*;
 use bevy_prism::example::{
     ExampleCaptureCamera, ExampleCaptures, ExampleCheck, PrismExamplePlugin, mean_color,
@@ -22,7 +22,7 @@ macro_rules! shading_material {
             tint: LinearRgba,
             #[param]
             roughness: f32,
-            /// `Surface.custom`: parâmetros do modelo pronto (0 = padrões).
+            /// `Surface.custom`: parameters of the built-in shading model (0 = defaults).
             #[param]
             custom: Vec4,
         }
@@ -86,7 +86,7 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, world_assets:
     spawn(1, &mut |e| {
         e.insert(MeshMaterial3d(custom.add(ShadingCustom { tint, roughness, custom: zero })));
     });
-    // Toon: 3 bandas, highlight 0,04, rim 0,6, aresta 0,08.
+    // Toon: 3 bands, highlight 0.04, rim 0.6, edge 0.08.
     let toon_params = Vec4::new(3.0, 0.04, 0.6, 0.08);
     spawn(2, &mut |e| {
         e.insert(MeshMaterial3d(toon.add(ShadingToon { tint, roughness, custom: toon_params })));
@@ -138,14 +138,15 @@ struct WorldAssets<'w> {
     standard: ResMut<'w, Assets<StandardMaterial>>,
 }
 
-/// A pontual dá uma volta a cada 10 s (parada sob `PRISM_EXIT_AFTER`, para a captura ser estável).
+/// The point light makes one full orbit every 10 s (still under `PRISM_EXIT_AFTER`, so the capture
+/// is stable).
 fn orbit(time: Res<Time>, mut light: Single<&mut Transform, With<Orbit>>) {
     let t = if std::env::var_os("PRISM_EXIT_AFTER").is_some() { 0.0 } else { time.elapsed_secs() };
     let a = t * std::f32::consts::TAU / 10.0;
     light.translation = Vec3::new(5.0 * a.cos(), 3.5, 3.0 + 2.0 * a.sin());
 }
 
-/// Cores distintas numa coluna vertical da esfera (passos de 1/255 no sRGB).
+/// Distinct colors in a vertical column of the sphere (1/255 steps in sRGB).
 fn distinct_colors(img: &Image, top: Vec2, bottom: Vec2) -> usize {
     let mut seen = std::collections::HashSet::new();
     let n = (bottom.y - top.y).abs().max(1.0) as i32;
@@ -159,8 +160,8 @@ fn distinct_colors(img: &Image, top: Vec2, bottom: Vec2) -> usize {
     seen.len()
 }
 
-/// PASS: os cinco módulos carregaram, os cinco modelos dão cores diferentes com o mesmo
-/// `surface()`, e o `Toon` tem bem menos tons que o `Lit` numa coluna da esfera (bandas).
+/// PASS: the five modules loaded, the five models give different colors with the same
+/// `surface()`, and `Toon` has far fewer tones than `Lit` in a column of the sphere (bands).
 fn verify(
     mut commands: Commands,
     mut caps: ResMut<ExampleCaptures>,
@@ -179,13 +180,13 @@ fn verify(
         caps.request(&mut commands, "models");
     }
     let Some(img) = caps.get("models") else {
-        check.set(false, format!("esperando a captura (módulos carregados = {loaded})"));
+        check.set(false, format!("waiting for the capture (modules loaded = {loaded})"));
         return;
     };
     let cam = (camera.0, camera.1);
     let px = |p: Vec3| world_to_capture(cam, &window, img, p).unwrap_or(Vec2::NAN);
     let r = img.width() as f32 * 0.012;
-    // Um ponto iluminado, à frente e acima do centro de cada esfera.
+    // A lit point, in front of and above the center of each sphere.
     let colors: Vec<LinearRgba> =
         (0..5).map(|i| mean_color(img, px(Vec3::new(x_of(i) - 0.2, R + 0.35, 0.6)), r)).collect();
     let dist = |a: LinearRgba, b: LinearRgba| {
@@ -209,8 +210,8 @@ fn verify(
     check.set(
         ok,
         format!(
-            "módulos carregados = {loaded}; menor diferença entre modelos {:.3} ({} × {}); tons \
-             numa coluna: Lit {lit_tones}, Toon {toon_tones}",
+            "modules loaded = {loaded}; smallest difference between models {:.3} ({} × {}); tones \
+             in a column: Lit {lit_tones}, Toon {toon_tones}",
             min_pair.0, MODELS[min_pair.1], MODELS[min_pair.2]
         ),
     );

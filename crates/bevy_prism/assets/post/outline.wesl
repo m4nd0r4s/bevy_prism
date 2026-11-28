@@ -1,6 +1,6 @@
-// Exemplo post_effects: outline por descontinuidade de depth e de normal (reads(depth, normal)).
-// Borda se a depth de um dos 4 vizinhos (a `thickness` pixels) difere mais que
-// `depth_threshold` (relativo) ou se as normais se afastam (dot < `normal_threshold`).
+// post_effects example: outline from depth and normal discontinuities (reads(depth, normal)).
+// Edge if the depth of one of the 4 neighbors (`thickness` pixels away) differs by more than
+// `depth_threshold` (relative) or if the normals diverge (dot < `normal_threshold`).
 import bevy_prism::post::PostInput;
 import bevy_prism::scene;
 import prism_generated::outline::params;

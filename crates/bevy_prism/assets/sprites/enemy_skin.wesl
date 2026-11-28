@@ -1,6 +1,6 @@
-// Demo `sprite_game` (SpriteSurface sobre o SpriteMaterial<M> do Bevy): o inimigo pisca em branco
-// ao levar dano (`flash`) e se dissolve por ruído ao morrer (`dissolve`), com a borda do corte
-// acesa. O atlas, o flip e o tint do Sprite valem (sprite_texture e sprite_final).
+// `sprite_game` demo (SpriteSurface over Bevy's SpriteMaterial<M>): the enemy flashes white
+// when hit (`flash`) and dissolves by noise when it dies (`dissolve`), with a glowing cutout
+// edge. The Sprite's atlas, flip and tint still apply (sprite_texture and sprite_final).
 import bevy_prism::sprite::{SpriteInput, sprite_texture, sprite_final};
 import prism_generated::enemy_skin;
 

@@ -1,12 +1,12 @@
-//! Benchmark do `prism_std` (leva 3 da Fase 2): tempo de GPU de cada algoritmo, medido pelos
-//! timestamps do Prism (`PrismTimings`, soma dos passes `prism_std::<algoritmo>/*`), para 1M e
-//! 16M elementos (imagens de 1024² e 4096² pixels). Sem janela; imprime uma tabela Markdown.
+//! `prism_std` benchmark (Phase 2, wave 3): GPU time of each algorithm, measured by Prism's
+//! timestamps (`PrismTimings`, sum of the `prism_std::<algorithm>/*` passes), for 1M and
+//! 16M elements (1024² and 4096² pixel images). Windowless; prints a Markdown table.
 //!
 //!   cargo run --release -p bevy_prism --example std_bench
-//!   PRISM_BENCH_SIZES=1 cargo run -p bevy_prism --example std_bench   # só 1M
+//!   PRISM_BENCH_SIZES=1 cargo run -p bevy_prism --example std_bench   # 1M only
 //!
-//! Resultados em `docs/perf/prism_std.md`. Cada caso grava o algoritmo em todos os frames,
-//! descarta 10 frames de aquecimento e reporta a mediana e o mínimo de 30 amostras.
+//! Results in `docs/perf/prism_std.md`. Each case records the algorithm on every frame,
+//! discards 10 warm-up frames and reports the median and minimum of 30 samples.
 
 use std::time::Duration;
 
@@ -57,8 +57,8 @@ impl Algo {
             Algo::SumU32 => "reduce::Sum (u32)",
             Algo::SumF32 => "reduce::Sum (f32)",
             Algo::MinMaxF32 => "reduce::MinMax (f32)",
-            Algo::SortKeys => "sort::RadixSort (chaves u32)",
-            Algo::SortPairs => "sort::RadixSort (chave + valor)",
+            Algo::SortKeys => "sort::RadixSort (u32 keys)",
+            Algo::SortPairs => "sort::RadixSort (key + value)",
             Algo::Compact => "compact::Compact (u32, 50%)",
             Algo::Histogram => "histogram::Histogram (256 bins)",
             Algo::Blur => "image::GaussianBlur (rgba16f, σ = 4)",
@@ -86,7 +86,7 @@ impl Algo {
     }
 }
 
-/// Recursos de um caso.
+/// Resources for one case.
 enum Data {
     U32(GpuBuffer<u32>, GpuBuffer<u32>),
     F32(GpuBuffer<f32>, GpuBuffer<f32>, GpuBuffer<Vec2>),
@@ -183,7 +183,7 @@ fn create(algo: Algo, n: u32, gpu: &mut GpuAssets) -> Data {
             Data::Mips(MipChain::new(gpu, &base, size, StdImageFormat::Rgba16Float, 0))
         }
         Algo::JumpFlood => {
-            // Sementes zeradas: o custo do JFA não depende do conteúdo.
+            // Zeroed seeds: the JFA cost does not depend on the content.
             let seeds = gpu.storage_texture_2d(size, TextureFormat::Rgba16Float);
             let out = gpu.storage_texture_2d(size, TextureFormat::R32Float);
             Data::Jfa(seeds, out, JfaScratch::new(gpu, size))
@@ -245,7 +245,7 @@ fn record(mut bench: ResMut<Bench>, mut gpu: GpuCommands, mut assets: GpuAssets)
 
 fn collect(mut bench: ResMut<Bench>, timings: Res<PrismTimings>, mut exit: MessageWriter<AppExit>) {
     if timings.supported == Some(false) {
-        eprintln!("SKIP: o device não tem TIMESTAMP_QUERY");
+        eprintln!("SKIP: the device does not have TIMESTAMP_QUERY");
         exit.write(AppExit::Success);
         return;
     }
@@ -282,7 +282,7 @@ fn collect(mut bench: ResMut<Bench>, timings: Res<PrismTimings>, mut exit: Messa
     bench.idx += 1;
     if bench.idx == bench.cases.len() {
         println!(
-            "\n| Algoritmo | Tamanho | GPU mediana (ms) | GPU mín. (ms) | Gelem/s |\n|---|---|---|---|---|"
+            "\n| Algorithm | Size | GPU median (ms) | GPU min. (ms) | Gelem/s |\n|---|---|---|---|---|"
         );
         for r in &bench.rows {
             println!("{r}");

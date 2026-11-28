@@ -1,6 +1,7 @@
-// Fluido 2D, V-cycle (descida): resíduo r = rhs - L p no nível fino (2n×2n) somado em blocos
-// 2×2 → lado direito do nível grosso (n×n). A soma (e não a média) já inclui o fator 4 do
-// laplaciano com espaçamento 2. Também zera o chute inicial do nível grosso (`cp_out`).
+// 2D fluid, V-cycle (downward): residual r = rhs - L p on the fine level (2n×2n) summed in 2×2
+// blocks → right-hand side of the coarse level (n×n). The sum (not the average) already includes
+// the factor 4 of the Laplacian with spacing 2. Also zeroes the coarse level's initial guess
+// (`cp_out`).
 import prism_generated::mg_restrict::{fp_in, frhs, crhs, cp_out, n};
 
 fn residual(x: u32, y: u32) -> f32 {

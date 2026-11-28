@@ -1,4 +1,4 @@
-// Fluido 2D, passo 6: advecção do corante (DoubleTexture) pela velocidade já projetada.
+// 2D fluid, step 6: advection of the dye (DoubleTexture) by the already-projected velocity.
 import prism_generated::advect_dye::{vel_in, dye_in, dye_out, params};
 
 const N: u32 = 512u;

@@ -1,6 +1,6 @@
-// Regras do remapeamento dos materiais do rocks.glb (demo material_lab): os materiais `rock*` do
-// glTF viram o `Rock` do .mat.ron com o albedo tirado da textura base do glTF; o resto (`grass`)
-// fica com o StandardMaterial do glTF.
+// Remapping rules for rocks.glb's materials (material_lab demo): the glTF's `rock*` materials
+// become the .mat.ron's `Rock`, with the albedo taken from the glTF's base texture; the rest
+// (`grass`) keeps the glTF's StandardMaterial.
 ( rules: [
     ( name: "rock*", material: "materials/lab/rock.mat.ron", textures: ( albedo: BaseColor ) ),
 ] )

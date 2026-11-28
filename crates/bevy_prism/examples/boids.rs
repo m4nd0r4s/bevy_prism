@@ -1,14 +1,15 @@
-//! 100 mil boids simulados na GPU e desenhados numa `GpuTexture` exibida num `Sprite`, sem código
-//! de render próprio. Um único `#[derive(Kernel)]` com `#[variant] pass` gera quatro pipelines
-//! (semear, limpar, distribuir na grade, simular+desenhar); a contagem de boids na metade
-//! esquerda volta para a CPU com `CpuMirror` e aparece no título da janela.
+//! 100k boids simulated on the GPU and drawn into a `GpuTexture` shown in a `Sprite`, with no
+//! custom render code. A single `#[derive(Kernel)]` with `#[variant] pass` generates four pipelines
+//! (seed, clear, bin into the grid, simulate+draw); the count of boids in the left half comes
+//! back to the CPU via `CpuMirror` and shows up in the window title.
 //!
 //!   cargo run -p bevy_prism --example boids
-//!   PRISM_EXIT_AFTER=300 cargo run -p bevy_prism --example boids   # sai e imprime PASS
+//!   PRISM_EXIT_AFTER=300 cargo run -p bevy_prism --example boids   # exits and prints PASS
 //!
-//! Com `--features debug`, o inspetor de thread acompanha a thread 10 do passo `Simulate`: o
-//! `boids.wesl` marca a thread com `debug::select_thread` e grava os vizinhos e o vetor para o
-//! centro (`debug::watch_*`), que saem no log (`DebugWatch::log`); o PASS exige o relatório.
+//! With `--features debug`, the thread inspector follows thread 10 of the `Simulate` pass:
+//! `boids.wesl` marks the thread with `debug::select_thread` and records the neighbors and the
+//! vector to the center (`debug::watch_*`), which go to the log (`DebugWatch::log`); PASS requires
+//! the report.
 use bevy::prelude::*;
 use bevy_prism::example::{ExampleCheck, PrismExamplePlugin};
 use bevy_prism::prelude::*;
@@ -22,7 +23,7 @@ struct Boid {
     vel: Vec2,
 }
 
-/// Qual passo o kernel executa (vira `@if(PASS_SEED)` etc. no shader).
+/// Which pass the kernel runs (becomes `@if(PASS_SEED)` etc. in the shader).
 #[derive(GpuType, Clone, Copy, PartialEq, Eq)]
 #[gpu(module = "boids::types")]
 #[repr(u32)]
@@ -65,13 +66,13 @@ fn setup(mut commands: Commands, mut gpu: GpuAssets) {
     let inside = gpu.counter();
     let k = Boids {
         boids: boids.clone(),
-        grid: gpu.buffer_uninit(64 * 64 * 5), // 64² células × (n, vx, vy, px, py) em ponto fixo
+        grid: gpu.buffer_uninit(64 * 64 * 5), // 64² cells × (n, vx, vy, px, py) in fixed point
         image: image.clone(),
         inside: inside.clone(),
         dt: 0.0,
         pass: Pass::Seed,
     };
-    // Mesmo estágio (FrameStart): rodam na ordem de spawn.
+    // Same stage (FrameStart): they run in spawn order.
     commands.spawn((k.clone(), Dispatch::per_element(&boids), RunOnce));
     commands.spawn((Boids { pass: Pass::Clear, ..k.clone() }, Dispatch::per_pixel(&image)));
     commands.spawn((Boids { pass: Pass::Bin, ..k.clone() }, Dispatch::per_element(&boids)));
@@ -79,8 +80,8 @@ fn setup(mut commands: Commands, mut gpu: GpuAssets) {
         .spawn((
             Boids { pass: Pass::Simulate, ..k },
             Dispatch::per_element(&boids),
-            // Nomes dos `debug::watch_*` do boids.wesl (só valem com a feature `debug`).
-            DebugWatch::labels(["vizinhos", "para_o_centro"]).log(),
+            // Names of boids.wesl's `debug::watch_*` (only apply with the `debug` feature).
+            DebugWatch::labels(["neighbors", "to_center"]).log(),
         ))
         .id();
     if bevy_prism::debug::ENABLED {
@@ -95,7 +96,7 @@ fn tick(time: Res<Time>, mut kernels: Query<&mut Boids>) {
     kernels.iter_mut().for_each(|mut k| k.dt = time.delta_secs().min(1.0 / 30.0));
 }
 
-/// Mostra a contagem lida da GPU e verifica que é plausível e que os boids se mexem.
+/// Shows the count read from the GPU and checks that it is plausible and that the boids move.
 fn report(
     mirror: Single<&CpuMirror<u32>>,
     mut window: Single<&mut Window>,
@@ -104,11 +105,11 @@ fn report(
     debug: Res<DebugReports>,
 ) {
     let Some(&[inside]) = mirror.latest().filter(|v| v[0] > 0) else { return };
-    window.title = format!("Prism boids: {N} boids, {inside} na metade esquerda");
+    window.title = format!("Prism boids: {N} boids, {inside} in the left half");
     let first = *first.get_or_insert(inside);
     let ok = (N / 5..N * 4 / 5).contains(&inside) && inside != first;
-    let mut msg = format!("{inside} de {N} boids na metade esquerda (1ª leitura: {first})");
-    // Com a feature `debug`: a thread 10 chegou com os dois `watch` e o boids[10] lido.
+    let mut msg = format!("{inside} of {N} boids in the left half (1st read: {first})");
+    // With the `debug` feature: thread 10 arrived with both `watch` values and boids[10] read.
     let thread = debug.thread.as_ref().filter(|t| t.watch.len() == 2 && !t.bindings.is_empty());
     if bevy_prism::debug::ENABLED {
         match thread {
@@ -116,7 +117,7 @@ fn report(
                 msg +=
                     &format!("; thread 10: {} watch, {} bindings", t.watch.len(), t.bindings.len())
             }
-            None => msg += "; thread 10: sem relatório ainda",
+            None => msg += "; thread 10: no report yet",
         }
     }
     check.set(ok && (!bevy_prism::debug::ENABLED || thread.is_some()), msg);

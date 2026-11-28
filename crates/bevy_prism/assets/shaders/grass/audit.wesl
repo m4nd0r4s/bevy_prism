@@ -1,6 +1,6 @@
-// Exemplo grass, POR VIEW, depois do culling: conta as lâminas da lista do slot desta view que
-// estão fora do frustum dela (com folga) ou com dados inválidos. A verificação espera 0.
-// stats[1 + slot]: fora do frustum; stats[1 + slots + slot]: contagem auditada.
+// grass example, PER VIEW, after culling: counts the blades in this view's slot list that are
+// outside its frustum (with slack) or have invalid data. The check expects 0.
+// stats[1 + slot]: outside the frustum; stats[1 + slots + slot]: audited count.
 import prism_generated::audit_grass::{visible, counts, stats, cap, view, info};
 import grass::types::Blade;
 
@@ -24,7 +24,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let m = view.clip_from_world;
     let planes = array<vec4<f32>, 5>(row(m, 3u) + row(m, 0u), row(m, 3u) - row(m, 0u),
         row(m, 3u) + row(m, 1u), row(m, 3u) - row(m, 1u), row(m, 3u) - row(m, 2u));
-    // Cascata direcional: só os planos laterais (como o culling).
+    // Directional cascade: only the side planes (like the culling).
     let np = select(5, 4, info.kind == 1u);
     var bad = !(b.height > 0.05 && b.height < 2.0 && b.width > 0.0 && b.width < 0.2);
     for (var k = 0; k < np; k++) {

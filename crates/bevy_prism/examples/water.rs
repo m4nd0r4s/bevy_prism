@@ -1,20 +1,20 @@
-//! Água simples (prism-aov.19): um surface material `Water` com ondas no `vertex()` (três ondas
-//! direcionais com normal analítica), transmissão especular (`features(transmission)`: o fundo e
-//! os objetos submersos aparecem refratados) e **depth fade**: a cor e a transmissão dependem
-//! de quanta água há entre a superfície e o fundo, lida da depth do prepass com o módulo mínimo
-//! `bevy_prism::scene` (`scene_depth_linear` − `fragment_depth_linear`). Onde a água é rasa
-//! (beira, em volta dos objetos) aparece espuma.
+//! Simple water (prism-aov.19): a `Water` surface material with waves in `vertex()` (three
+//! directional waves with an analytic normal), specular transmission (`features(transmission)`: the
+//! bottom and the submerged objects show up refracted) and **depth fade**: the color and the
+//! transmission depend on how much water lies between the surface and the bottom, read from the
+//! prepass depth with the minimal `bevy_prism::scene` module (`scene_depth_linear` −
+//! `fragment_depth_linear`). Foam shows up where the water is shallow (shoreline, around objects).
 //!
-//! Requisitos na câmera: `ScreenSpaceTransmission` (a refração da cena; sem ele o Bevy só refrata
-//! o environment map), `DepthPrepass` e `Msaa::Off` (depth fade); no material, `prepass = false`
-//! (a depth lida tem de ser a do fundo, não a da própria água).
+//! Camera requirements: `ScreenSpaceTransmission` (scene refraction; without it Bevy only refracts
+//! the environment map), `DepthPrepass` and `Msaa::Off` (depth fade); on the material, `prepass =
+//! false` (the depth read must be the bottom's, not the water's own).
 //!
-//! Verificação (`PRISM_EXIT_AFTER`, câmera parada): a água se move (duas capturas diferem na
-//! água e não no céu), a água rasa da beira é mais clara/verde que a funda, e a parte submersa
-//! da boia vermelha aparece vermelha através da água (transmissão).
+//! Check (`PRISM_EXIT_AFTER`, still camera): the water moves (two captures differ in the water and
+//! not in the sky), the shallow water at the shore is lighter/greener than the deep water, and the
+//! submerged part of the red buoy shows up red through the water (transmission).
 //!
 //!   cargo run --release -p bevy_prism --example water
-//!   PRISM_EXIT_AFTER=300 cargo run --release -p bevy_prism --example water   # sai e imprime PASS
+//!   PRISM_EXIT_AFTER=300 cargo run --release -p bevy_prism --example water   # exits and prints PASS
 use bevy::core_pipeline::prepass::DepthPrepass;
 use bevy::light::CascadeShadowConfigBuilder;
 use bevy::mesh::VertexAttributeValues;
@@ -44,23 +44,23 @@ struct Water {
     deep: LinearRgba,
     #[param]
     foam: LinearRgba,
-    /// Amplitude das ondas (m).
+    /// Wave amplitude (m).
     #[param]
     wave_amp: f32,
-    /// Profundidade (m) em que a água fica "funda".
+    /// Depth (m) at which the water becomes "deep".
     #[param]
     fade_distance: f32,
 }
 
 const SKY: Color = Color::srgb(0.6, 0.74, 0.9);
-/// Boia vermelha, metade submersa (centro na linha d'água).
+/// Red buoy, half submerged (center at the waterline).
 const BUOY: Vec3 = Vec3::new(-2.6, 0.0, 5.2);
 const BUOY_R: f32 = 0.9;
 
 fn main() -> AppExit {
     let mut app = App::new();
-    // Sob a verificação, o tempo avança 1/120 s por frame: a fase das ondas nas capturas não
-    // depende da taxa de quadros da tela (120 Hz desbloqueada, 60 Hz bloqueada).
+    // Under the check, time advances 1/120 s per frame: the wave phase in the captures does not
+    // depend on the screen's frame rate (120 Hz unlocked, 60 Hz locked).
     if std::env::var_os("PRISM_EXIT_AFTER").is_some() {
         app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
             1.0 / 120.0,
@@ -91,7 +91,7 @@ fn main() -> AppExit {
     .run()
 }
 
-/// Fundo do lago: uma bacia que sobe acima da água a ~13 m do centro.
+/// Lake bottom: a basin that rises above the water ~13 m from the center.
 fn ground_height(x: f32, z: f32) -> f32 {
     let r = (x * x + z * z * 1.4).sqrt();
     let t = ((r - 3.0) / 14.0).clamp(0.0, 1.0);
@@ -108,7 +108,7 @@ fn setup(
     let mut mat = |c: Color, rough: f32| {
         standard.add(StandardMaterial { base_color: c, perceptual_roughness: rough, ..default() })
     };
-    // Fundo e margens.
+    // Bottom and shores.
     let mut ground = Plane3d::default().mesh().size(90.0, 90.0).subdivisions(180).build();
     if let Some(VertexAttributeValues::Float32x3(pos)) =
         ground.attribute_mut(Mesh::ATTRIBUTE_POSITION)
@@ -117,7 +117,7 @@ fn setup(
             p[1] = ground_height(p[0], p[2]);
         }
     }
-    // Cor por altura (cor de vértice): fundo, areia da margem e grama acima.
+    // Color by height (vertex color): bottom, shore sand and grass above.
     let colors: Vec<[f32; 4]> = match ground.attribute(Mesh::ATTRIBUTE_POSITION) {
         Some(VertexAttributeValues::Float32x3(pos)) => pos
             .iter()
@@ -138,7 +138,7 @@ fn setup(
     ground.compute_normals();
     commands.spawn((Mesh3d(meshes.add(ground)), MeshMaterial3d(mat(Color::WHITE, 0.95))));
 
-    // Objetos parcialmente submersos.
+    // Partially submerged objects.
     commands.spawn((
         Mesh3d(meshes.add(Sphere::new(BUOY_R).mesh().uv(48, 24))),
         MeshMaterial3d(mat(Color::srgb(0.85, 0.1, 0.06), 0.35)),
@@ -160,7 +160,7 @@ fn setup(
             Transform::from_xyz(x, y, z).with_scale(Vec3::new(s * 1.4, s, s)),
         ));
     }
-    // Um píer de madeira saindo da margem.
+    // A wooden pier sticking out from the shore.
     let wood = mat(Color::srgb(0.38, 0.25, 0.15), 0.7);
     commands.spawn((
         Mesh3d(meshes.add(Cuboid::new(1.6, 0.15, 7.0))),
@@ -180,7 +180,7 @@ fn setup(
         }
     }
 
-    // A água: um plano subdividido (as ondas são deslocamento de vértice).
+    // The water: a subdivided plane (the waves are vertex displacement).
     commands.spawn((
         Mesh3d(meshes.add(Plane3d::default().mesh().size(48.0, 48.0).subdivisions(240))),
         MeshMaterial3d(waters.add(Water {
@@ -208,7 +208,8 @@ fn setup(
         Transform::from_xyz(-1.0, 5.5, 15.5).looking_at(Vec3::new(0.0, -0.5, 2.0), Vec3::Y),
         Msaa::Off,
         DepthPrepass,
-        // Sem isto a transmissão só refrata o environment map (nenhum aqui): a água sairia preta.
+        // Without this, transmission only refracts the environment map (none here): the water would
+        // come out black.
         ScreenSpaceTransmission::default(),
         DistanceFog {
             color: SKY,
@@ -243,7 +244,7 @@ fn verify(
     }
     let module = assets.load::<Shader>("materials/water.wesl");
     let loaded = assets.is_loaded_with_dependencies(&module);
-    check.set(false, format!("verificação em andamento (módulo carregado = {loaded})"));
+    check.set(false, format!("check in progress (module loaded = {loaded})"));
     match s.frame {
         SHOT_A => caps.request(&mut commands, "a"),
         SHOT_B => caps.request(&mut commands, "b"),
@@ -257,8 +258,8 @@ fn verify(
     let diff = |p: LinearRgba, q: LinearRgba| {
         (p.red - q.red).abs() + (p.green - q.green).abs() + (p.blue - q.blue).abs()
     };
-    // Água funda no centro, rasa perto da margem da frente, e a parte submersa da boia (vista
-    // através da água, logo abaixo da linha d'água, do lado da câmera).
+    // Deep water in the center, shallow near the front shore, and the submerged part of the buoy
+    // (seen through the water, just below the waterline, on the camera side).
     let deep = Vec3::new(0.5, 0.0, -1.0);
     let shallow = Vec3::new(-6.0, 0.0, 8.6);
     let sky_px = Vec2::new(a.width() as f32 * 0.5, a.height() as f32 * 0.04);
@@ -275,8 +276,8 @@ fn verify(
     s.result = Some((
         ok,
         format!(
-            "ondas: a água mudou {moved:.3} entre capturas (céu {sky_moved:.4}); depth fade: \
-             verde raso {:.3} vs fundo {:.3}; boia submersa (transmissão): rgb ({:.2}, {:.2}, {:.2})",
+            "waves: the water changed {moved:.3} between captures (sky {sky_moved:.4}); depth fade: \
+             shallow green {:.3} vs deep {:.3}; submerged buoy (transmission): rgb ({:.2}, {:.2}, {:.2})",
             cs.green, cd.green, cu.red, cu.green, cu.blue
         ),
     ));

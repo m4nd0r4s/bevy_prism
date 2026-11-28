@@ -1,6 +1,6 @@
-// Módulo do usuário do material `Rock` da demo material_lab (contrato bevy_prism::surface@1).
-// - albedo (opcional, HAS_ALBEDO): no glTF, a textura base do material original (remapeamento).
-// - moss_amount: musgo nas faces de cima, com bordas quebradas por ruído (o slider da demo).
+// User module for the material_lab demo's `Rock` material (contract bevy_prism::surface@1).
+// - albedo (optional, HAS_ALBEDO): in the glTF, the original material's base texture (remapping).
+// - moss_amount: moss on the upward faces, with noise-broken edges (the demo's slider).
 import bevy_prism::surface::{SurfaceInput, Surface, default_surface};
 import bevy_prism::noise::fbm3;
 import prism_generated::rock;
@@ -11,7 +11,7 @@ fn surface(in: SurfaceInput) -> Surface {
 @if(HAS_ALBEDO) {
     base *= textureSample(rock::albedo, rock::albedo_sampler, in.uv * rock::params.scale).rgb;
 }
-    // Variação da pedra e musgo para cima.
+    // Stone variation, and moss growing upward.
     let grain = fbm3(in.world_position * 4.0, 4, 2.0, 0.5);
     base *= 0.8 + 0.35 * grain;
     let up = in.world_normal.y;

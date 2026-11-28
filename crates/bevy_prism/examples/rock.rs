@@ -1,28 +1,28 @@
-//! Rochas com musgo (prism-aov.18): um surface material `Rock` com textura **triplanar**, o
-//! musgo como `#[variant]` (pipeline próprio, só para as rochas que o têm) e a umidade **por
-//! instância** (`#[instance] wetness`): todas as rochas partilham o mesmo asset de material e
-//! saem no mesmo lote; cada entidade tem o seu `RockInstance { wetness }`. Uma frente de chuva
-//! passa pela cena e molha as rochas uma a uma (o componente muda todo frame).
+//! Mossy rocks (prism-aov.18): a `Rock` surface material with a **triplanar** texture, moss as
+//! a `#[variant]` (its own pipeline, only for the rocks that have it) and **per-instance**
+//! wetness (`#[instance] wetness`): all rocks share the same material asset and go out in the
+//! same batch; each entity has its own `RockInstance { wetness }`. A rain front sweeps through
+//! the scene and wets the rocks one by one (the component changes every frame).
 //!
-//! - As texturas (albedo, normal map e musgo, 512², ladrilháveis) são pintadas uma vez por um
-//!   kernel do Prism (`assets/shaders/rock_textures.wesl`).
-//! - As rochas são icosferas cortadas por planos e deformadas por ruído na CPU; a "cavidade"
-//!   (fendas) vai na cor do vértice e decide onde o musgo cresce.
-//! - O chão usa o mesmo material com `triplanar: false` (UV da mesh): as duas variantes de cada
-//!   `#[variant]` estão na tela.
+//! - The textures (albedo, normal map and moss, 512², tileable) are painted once by a Prism
+//!   kernel (`assets/shaders/rock_textures.wesl`).
+//! - The rocks are icospheres cut by planes and deformed by noise on the CPU; the "cavity"
+//!   (cracks) goes in the vertex color and decides where the moss grows.
+//! - The ground uses the same material with `triplanar: false` (mesh UV): both variants of each
+//!   `#[variant]` are on screen.
 //!
-//! Verificação (`PRISM_EXIT_AFTER`): capturas da janela com a rocha da frente (1) com musgo,
-//! (2) trocada para o material sem musgo e (3) com `wetness = 1`. O musgo tem de deixar o topo
-//! mais verde, a umidade tem de escurecer a rocha, e outra rocha não pode mudar.
+//! Check (`PRISM_EXIT_AFTER`): window captures with the front rock (1) with moss, (2) switched
+//! to the material without moss and (3) with `wetness = 1`. The moss must make the top greener,
+//! the wetness must darken the rock, and another rock must not change.
 //!
 //!   cargo run --release -p bevy_prism --example rock
-//!   PRISM_EXIT_AFTER=300 cargo run --release -p bevy_prism --example rock   # sai e imprime PASS
+//!   PRISM_EXIT_AFTER=300 cargo run --release -p bevy_prism --example rock   # exits and prints PASS
 //!
-//! Hot reload (`docs/phase-4-design.md` §3, manual): com a feature `hot_reload` (o watcher de
-//! arquivos do Bevy; a primeira compilação baixa o `notify`), edite
-//! `crates/bevy_prism/assets/materials/rock.wesl` com o exemplo rodando: a rocha muda no frame
-//! seguinte ao save. Um erro de sintaxe não apaga a rocha: o portão de shaders mantém a última
-//! versão boa e imprime o erro com arquivo:linha.
+//! Hot reload (`docs/phase-4-design.md` §3, manual): with the `hot_reload` feature (Bevy's file
+//! watcher; the first build downloads `notify`), edit
+//! `crates/bevy_prism/assets/materials/rock.wesl` while the example runs: the rock changes on the
+//! frame after the save. A syntax error does not erase the rock: the shader gate keeps the last
+//! good version and prints the error with file:line.
 //!
 //!   BEVY_ASSET_ROOT=$PWD/crates/bevy_prism cargo run -p bevy_prism --example rock --features hot_reload
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
@@ -44,7 +44,7 @@ struct Rock {
     tint: LinearRgba,
     #[param]
     moss_tint: LinearRgba,
-    /// Repetições da textura por metro (triplanar) ou por UV (chão).
+    /// Texture repetitions per meter (triplanar) or per UV (ground).
     #[param]
     scale: f32,
     #[param(range = 0.0..=1.0, ui = "slider")]
@@ -55,13 +55,13 @@ struct Rock {
     normal: Option<Handle<Image>>,
     #[texture]
     moss_tex: Handle<Image>,
-    /// Projeção triplanar pelo mundo (`TRIPLANAR`) ou o UV da mesh.
+    /// World-space triplanar projection (`TRIPLANAR`) or the mesh UV.
     #[variant]
     triplanar: bool,
-    /// Musgo nas faces de cima e nas fendas (`MOSSY`).
+    /// Moss on the upward faces and in the cracks (`MOSSY`).
     #[variant]
     mossy: bool,
-    /// Por entidade (`RockInstance`): 0 = seca, 1 = encharcada.
+    /// Per entity (`RockInstance`): 0 = dry, 1 = soaked.
     #[instance]
     wetness: f32,
 }
@@ -79,13 +79,13 @@ struct PaintRock {
     probe: GpuBuffer<u32>,
 }
 
-/// A rocha da frente, usada na verificação (fora da chuva animada).
+/// The front rock, used by the check (outside the animated rain).
 #[derive(Component)]
 struct Probe;
-/// Uma rocha de referência que não pode mudar durante a verificação.
+/// A reference rock that must not change during the check.
 #[derive(Component)]
 struct Witness;
-/// Rochas molhadas pela frente de chuva (posição ao longo da frente).
+/// Rocks wetted by the rain front (position along the front).
 #[derive(Component)]
 struct Rain(f32);
 
@@ -172,17 +172,17 @@ fn setup(
         wetness: 0.0,
     };
     let mossy = rocks.add(rock(true, true, 0.55, 0.85));
-    // O componente das rochas: começam secas.
+    // The rocks' component: they start dry.
     let dry = RockInstance { wetness: 0.0 };
     let bare = rocks.add(rock(false, true, 0.55, 0.0));
     let ground = rocks.add(Rock {
         tint: LinearRgba::rgb(0.5, 0.42, 0.34),
-        normal: None, // sem normal map: a variante HAS_NORMAL desligada
+        normal: None, // no normal map: the HAS_NORMAL variant off
         ..rock(true, false, 18.0, 0.95)
     });
     commands.insert_resource(Materials { mossy: mossy.clone(), bare: bare.clone() });
 
-    // Chão: plano subdividido com relevo suave, UV da mesh (variante sem triplanar).
+    // Ground: subdivided plane with gentle relief, mesh UV (non-triplanar variant).
     commands.spawn((
         Mesh3d(meshes.add(ground_mesh())),
         MeshMaterial3d(ground),
@@ -190,11 +190,11 @@ fn setup(
     ));
 
     let shapes: Vec<Handle<Mesh>> = (0..4).map(|s| meshes.add(rock_mesh(s))).collect();
-    // (x, z, escala, alongamento, rotação, forma, musgo)
+    // (x, z, scale, stretch, rotation, shape, moss)
     #[rustfmt::skip]
     let placements: [(f32, f32, f32, f32, f32, usize, bool); 13] = [
-        ( 0.2,  1.6, 1.25, 1.2, 0.3, 0, true),   // a rocha da frente (Probe)
-        (-3.2, -0.6, 1.7,  1.4, 1.9, 1, true),   // testemunha (Witness)
+        ( 0.2,  1.6, 1.25, 1.2, 0.3, 0, true),   // the front rock (Probe)
+        (-3.2, -0.6, 1.7,  1.4, 1.9, 1, true),   // witness (Witness)
         ( 3.4, -1.4, 2.1,  1.1, 2.6, 2, true),
         (-1.3, -3.6, 2.6,  1.3, 0.9, 3, true),
         ( 1.6, -5.5, 3.0,  1.5, 4.1, 1, false),
@@ -250,7 +250,7 @@ fn setup(
     ));
 }
 
-/// A frente de chuva: cada rocha molha quando a frente passa e seca devagar (ciclo de 10 s).
+/// The rain front: each rock gets wet when the front passes and dries slowly (10 s cycle).
 fn rain(time: Res<Time>, mut q: Query<(&Rain, &mut RockInstance)>) {
     let front = (time.elapsed_secs() / 10.0).fract() * 14.0 - 7.0;
     for (r, mut inst) in &mut q {
@@ -262,7 +262,7 @@ fn rain(time: Res<Time>, mut q: Query<(&Rain, &mut RockInstance)>) {
     }
 }
 
-/// Etapas da verificação, em frames.
+/// Check stages, in frames.
 const SHOT_MOSSY: u32 = 90;
 const SHOT_BARE: u32 = 150;
 const SHOT_WET: u32 = 210;
@@ -273,8 +273,8 @@ struct Verify {
     result: Option<(bool, String)>,
 }
 
-/// Verificação por pixel com a câmera e a luz paradas: musgo (variante), umidade (instância) e
-/// isolamento (outra rocha igual). Os valores medidos vão para o `PASS`/`FAIL`.
+/// Per-pixel check with the camera and light still: moss (variant), wetness (instance) and
+/// isolation (another identical rock). The measured values go into the `PASS`/`FAIL` line.
 #[allow(clippy::too_many_arguments)]
 fn verify(
     mut commands: Commands,
@@ -288,7 +288,7 @@ fn verify(
     witness: Single<&Transform, (With<Witness>, Without<Probe>)>,
     mut s: Local<Verify>,
 ) {
-    // Só sob PRISM_EXIT_AFTER: a verificação troca o material da rocha da frente por ~2 s.
+    // Only under PRISM_EXIT_AFTER: the check swaps the front rock's material for ~2 s.
     if std::env::var_os("PRISM_EXIT_AFTER").is_none() {
         return;
     }
@@ -298,7 +298,7 @@ fn verify(
         check.set(*ok, detail.clone());
         return;
     }
-    check.set(false, format!("verificação em andamento (pixels pintados = {painted})"));
+    check.set(false, format!("check in progress (painted pixels = {painted})"));
     match s.frame {
         SHOT_MOSSY => caps.request(&mut commands, "mossy"),
         f if f == SHOT_MOSSY + 1 => probe.1.0 = mats.bare.clone(),
@@ -333,15 +333,15 @@ fn verify(
     s.result = Some((
         ok,
         format!(
-            "texturas: {painted} pixels; musgo (variante): verde do topo {:+.3} → {:+.3}; \
-             umidade (instância): luminância ×{darken:.2}; outra rocha: Δ {witness_diff:.4}",
+            "textures: {painted} pixels; moss (variant): top green {:+.3} → {:+.3}; \
+             wetness (instance): luminance ×{darken:.2}; other rock: Δ {witness_diff:.4}",
             green(top_bare),
             green(top_mossy),
         ),
     ));
 }
 
-// ---- geometria (CPU) ----
+// ---- geometry (CPU) ----
 
 fn hash(x: i32, y: i32, z: i32, seed: u32) -> f32 {
     let mut h = (x as u32).wrapping_mul(0x8da6_b343)
@@ -356,7 +356,7 @@ fn hash(x: i32, y: i32, z: i32, seed: u32) -> f32 {
     h as f32 / u32::MAX as f32 * 2.0 - 1.0
 }
 
-/// Ruído de valor 3D em [-1, 1].
+/// 3D value noise in [-1, 1].
 fn value3(p: Vec3, seed: u32) -> f32 {
     let i = p.floor();
     let f = p - i;
@@ -382,16 +382,16 @@ fn fbm3(p: Vec3, seed: u32, octaves: u32) -> f32 {
     sum / norm
 }
 
-/// Uma rocha: icosfera cortada por planos (faces planas), deformada por ruído e achatada em
-/// baixo. A cor do vértice guarda a cavidade (0 = fenda funda, 1 = saliência).
+/// A rock: an icosphere cut by planes (flat faces), deformed by noise and flattened at the
+/// bottom. The vertex color stores the cavity (0 = deep crack, 1 = ridge).
 fn rock_mesh(seed: u32) -> Mesh {
-    let mut mesh = Sphere::new(1.0).mesh().ico(5).expect("icosfera");
+    let mut mesh = Sphere::new(1.0).mesh().ico(5).expect("icosphere");
     let Some(VertexAttributeValues::Float32x3(pos)) =
         mesh.attribute(Mesh::ATTRIBUTE_POSITION).cloned()
     else {
         unreachable!()
     };
-    // Planos de corte (normal, distância) pseudoaleatórios.
+    // Pseudo-random cutting planes (normal, distance).
     let planes: Vec<(Vec3, f32)> = (0..7)
         .map(|k: i32| {
             let n = Vec3::new(
@@ -422,7 +422,7 @@ fn rock_mesh(seed: u32) -> Mesh {
         out.push(q);
         cavity.push((0.6 + 1.4 * fine - 0.9 * crack.powi(4)).clamp(0.0, 1.0));
     }
-    let normals = smooth_normals(&out, mesh.indices().expect("índices"));
+    let normals = smooth_normals(&out, mesh.indices().expect("indices"));
     let colors: Vec<[f32; 4]> = cavity.iter().map(|c| [*c, *c, *c, 1.0]).collect();
     mesh.insert_attribute(
         Mesh::ATTRIBUTE_POSITION,
@@ -433,7 +433,7 @@ fn rock_mesh(seed: u32) -> Mesh {
     mesh
 }
 
-/// Normais suaves somando as faces por posição (a icosfera duplica vértices na costura do UV).
+/// Smooth normals by summing faces per position (the icosphere duplicates vertices at the UV seam).
 fn smooth_normals(pos: &[Vec3], indices: &Indices) -> Vec<[f32; 3]> {
     use std::collections::HashMap;
     let key = |p: Vec3| (p * 1e4).round().as_ivec3();
@@ -449,7 +449,7 @@ fn smooth_normals(pos: &[Vec3], indices: &Indices) -> Vec<[f32; 3]> {
     pos.iter().map(|p| acc[&key(*p)].normalize_or(Vec3::Y).to_array()).collect()
 }
 
-/// Chão 40×40 m com relevo suave (normais recalculadas).
+/// 40×40 m ground with gentle relief (recomputed normals).
 fn ground_mesh() -> Mesh {
     let mut mesh = Plane3d::default().mesh().size(40.0, 40.0).subdivisions(120).build();
     let Some(VertexAttributeValues::Float32x3(pos)) =
@@ -465,7 +465,7 @@ fn ground_mesh() -> Mesh {
             Vec3::new(v.x, h - 0.08, v.z)
         })
         .collect();
-    let normals = smooth_normals(&out, mesh.indices().expect("índices"));
+    let normals = smooth_normals(&out, mesh.indices().expect("indices"));
     mesh.insert_attribute(
         Mesh::ATTRIBUTE_POSITION,
         out.iter().map(|v| v.to_array()).collect::<Vec<_>>(),

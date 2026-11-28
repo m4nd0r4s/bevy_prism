@@ -1,5 +1,5 @@
-// Exemplo shading_models: módulo do material `Custom` (model = Custom). O surface() é o mesmo nos cinco;
-// só o modelo de luz muda.
+// shading_models example: module of the `Custom` material (model = Custom). The surface() is the same in all five;
+// only the lighting model changes.
 import bevy_prism::surface::{SurfaceInput, Surface, default_surface};
 import bevy_prism::light::LightInput;
 import bevy_prism::light_std::{half_lambert, specular_ggx};
@@ -13,8 +13,8 @@ fn surface(in: SurfaceInput) -> Surface {
     return s;
 }
 
-// Luz própria (model = Custom): half-Lambert (o lado de trás não fica preto) + o especular do
-// StandardMaterial; sem ambient(), o indireto é o light_std::standard_ambient.
+// Custom lighting (model = Custom): half-Lambert (the back side doesn't go black) + the
+// StandardMaterial specular; without ambient(), the indirect term is light_std::standard_ambient.
 fn light(l: LightInput, s: Surface) -> vec3<f32> {
     return half_lambert(l, s) + specular_ggx(l, s);
 }

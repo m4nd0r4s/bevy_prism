@@ -1,8 +1,9 @@
-// Módulo do usuário da `lava` da demo material_lab: material dinâmico (sem tipo Rust; o layout vem
-// do lava.mat.ron). Crosta escura com fendas incandescentes (worley).
-// - variante `broken` (BROKEN): o bug plantado da demo — `sqrt` de um negativo nas fendas, NaN no
-//   emissivo. F6 conta os pixels, F7 leva o inspetor de pixel ao primeiro, e a barra Debug mostra
-//   `emissive` como o campo com NaN. Desligar a variante no inspector zera o detector.
+// User module for the material_lab demo's `lava`: dynamic material (no Rust type; the layout comes
+// from lava.mat.ron). Dark crust with glowing cracks (worley).
+// - variant `broken` (BROKEN): the demo's planted bug — `sqrt` of a negative in the cracks, NaN
+//   in emissive. F6 counts the pixels, F7 takes the pixel inspector to the first one, and the
+//   Debug bar shows `emissive` as the field with NaN. Turning the variant off in the inspector
+//   zeroes the detector.
 import bevy_prism::surface::{SurfaceInput, Surface, default_surface};
 import bevy_prism::noise::worley3;
 import prism_generated::lava;

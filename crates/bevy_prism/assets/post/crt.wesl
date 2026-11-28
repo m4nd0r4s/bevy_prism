@@ -1,5 +1,5 @@
-// Demo `sprite_game`: pós 2D (core = "2d", AfterTonemap, sem `reads`: a câmera 2D não tem
-// prepass). Linhas de varredura: uma faixa de `line_px` pixels escurecida a cada duas, e um tom.
+// `sprite_game` demo: 2D post-processing (core = "2d", AfterTonemap, no `reads`: the 2D camera has no
+// prepass). Scanlines: every other band of `line_px` pixels is darkened, plus a tint.
 import bevy_prism::post::PostInput;
 import prism_generated::crt::params;
 

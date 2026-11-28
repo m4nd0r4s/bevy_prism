@@ -1,11 +1,11 @@
-// Jogo da vida (B3/S23) num toro. `src` é a geração anterior; `dst`, a nova.
-// Canal r = viva; g/b = rastro que desvanece (só para a exibição).
+// Game of Life (B3/S23) on a torus. `src` is the previous generation; `dst`, the new one.
+// Channel r = alive; g/b = fading trail (display only).
 import prism_generated::life::{src, dst, stats};
 
 @if(SEED) const SEEDING: bool = true;
 @if(!SEED) const SEEDING: bool = false;
 
-// Contagem por workgroup, somada uma vez aos contadores globais (menos contenção).
+// Per-workgroup count, added once to the global counters (less contention).
 var<workgroup> wg_alive: atomic<u32>;
 var<workgroup> wg_changed: atomic<u32>;
 

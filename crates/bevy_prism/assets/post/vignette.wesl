@@ -1,4 +1,4 @@
-// Exemplo post_effects: vinheta escrita pelo usuário, depois do tonemapping (AfterTonemap).
+// post_effects example: user-written vignette, after tonemapping (AfterTonemap).
 import bevy_prism::post::PostInput;
 import prism_generated::vignette::params;
 

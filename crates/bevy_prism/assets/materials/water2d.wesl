@@ -1,5 +1,5 @@
-// Fundo do exemplo `material2d` (SurfaceMaterial2d, contrato surface2d@1): água animada por duas
-// camadas de ruído que deslizam com o tempo; a variante FOAM acrescenta espuma nas cristas.
+// Background of the `material2d` example (SurfaceMaterial2d, contract surface2d@1): water animated by two
+// noise layers sliding over time; the FOAM variant adds foam on the crests.
 import bevy_prism::surface2d::{Surface2dInput, Surface2d, default_surface2d};
 import prism_generated::water2d;
 

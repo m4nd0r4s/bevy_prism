@@ -1,5 +1,5 @@
-// Demo `toon_scene`: superfície dos personagens e objetos (model = Toon). A cor vem do material;
-// `stripes` > 0 pinta listras horizontais (o chapéu) para a mesma cor não virar uma mancha só.
+// `toon_scene` demo: surface of the characters and props (model = Toon). The color comes from the material;
+// `stripes` > 0 paints horizontal stripes (the hat) so a single color doesn't turn into one flat blob.
 import bevy_prism::surface::{SurfaceInput, Surface, default_surface};
 import prism_generated::toon_paint;
 
@@ -12,7 +12,7 @@ fn surface(in: SurfaceInput) -> Surface {
     }
     s.base_color = c;
     s.roughness = 0.5;
-    // Bandas (x), highlight (y), rim (z), suavidade da aresta (w): bevy_prism::shading::toon.
+    // Bands (x), highlight (y), rim (z), edge softness (w): bevy_prism::shading::toon.
     s.custom = vec4<f32>(toon_paint::params.bands, 0.03, 0.5, 0.08);
     return s;
 }

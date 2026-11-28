@@ -1,3 +1,3 @@
-# Exemplos: formatação compacta (cabem numa tela; o orçamento de linhas da Fase 1 conta estas linhas).
+# Examples: compact formatting (they fit on one screen; the Phase 1 line budget counts these lines).
 edition = "2024"
 use_small_heuristics = "Max"

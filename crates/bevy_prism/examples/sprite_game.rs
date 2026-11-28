@@ -1,12 +1,12 @@
-//! Demo 2D (Fase 5, feature `2d`): um shoot 'em up mínimo numa `Camera2d`. Os inimigos são
-//! sprites com `SpriteSurface` (`assets/sprites/enemy_skin.wesl`): piscam em branco ao levar dano
-//! e se dissolvem ao morrer. O céu é um `SurfaceMaterial2d` animado pelo tempo e a câmera tem um
-//! pós 2D (`PostProcessMaterial` com `core = "2d"`, sem `reads`: linhas de varredura).
+//! 2D demo (Phase 5, feature `2d`): a minimal shoot 'em up on a `Camera2d`. The enemies are
+//! sprites with `SpriteSurface` (`assets/sprites/enemy_skin.wesl`): they flash white when hit
+//! and dissolve when they die. The sky is a time-animated `SurfaceMaterial2d` and the camera has
+//! 2D post-processing (`PostProcessMaterial` with `core = "2d"`, no `reads`: scanlines).
 //!
-//! Verificação (`PRISM_EXIT_AFTER`): sem tiros (o roteiro dá o dano), o inimigo 0 leva três
-//! golpes e se dissolve em `DISSOLVE_FRAMES` frames: os pixels dele vão a 0 e os do vizinho
-//! continuam; o golpe o deixa branco; o céu muda entre as capturas; e as linhas de varredura
-//! aparecem com o pós e somem com `PostWeight(0)`.
+//! Check (`PRISM_EXIT_AFTER`): no shots (the script deals the damage), enemy 0 takes three
+//! hits and dissolves in `DISSOLVE_FRAMES` frames: its pixels go to 0 and the neighbor's
+//! remain; the hit turns it white; the sky changes between the captures; and the scanlines
+//! appear with post-processing and disappear with `PostWeight(0)`.
 //!
 //!   cargo run -p bevy_prism --features 2d --example sprite_game
 //!   PRISM_EXIT_AFTER=200 cargo run -p bevy_prism --features 2d --example sprite_game   # PASS
@@ -23,7 +23,7 @@ use bevy_prism::example::{
 };
 use bevy_prism::prelude::*;
 
-/// Pele dos inimigos: dissolve ao morrer, flash ao levar dano.
+/// Enemy skin: dissolve on death, flash when hit.
 #[derive(SpriteSurface, Asset, TypePath, Clone)]
 #[sprite(shader = "sprites/enemy_skin.wesl")]
 struct EnemySkin {
@@ -39,7 +39,7 @@ struct EnemySkin {
     noise: Handle<Image>,
 }
 
-/// Céu do fundo (`assets/materials/sky2d.wesl`).
+/// Background sky (`assets/materials/sky2d.wesl`).
 #[derive(SurfaceMaterial2d, Asset, TypePath, Clone)]
 #[material2d(shader = "materials/sky2d.wesl")]
 struct Sky2d {
@@ -51,7 +51,7 @@ struct Sky2d {
     speed: f32,
 }
 
-/// Pós 2D: linhas de varredura (`assets/post/crt.wesl`).
+/// 2D post-processing: scanlines (`assets/post/crt.wesl`).
 #[derive(PostProcessMaterial, Component, Clone)]
 #[post(shader = "post/crt.wesl", stage = AfterTonemap, core = "2d")]
 struct Crt {
@@ -63,17 +63,18 @@ struct Crt {
     line_dark: f32,
 }
 
-/// Área do mundo sempre visível (unidades).
+/// World area that is always visible (units).
 const VIEW: Vec2 = Vec2::new(1200.0, 640.0);
 const ENEMY_SIZE: Vec2 = Vec2::new(120.0, 90.0);
 const ENEMY_X: [f32; 5] = [-400.0, -200.0, 0.0, 200.0, 400.0];
 const ENEMY_Y: f32 = 150.0;
 const ENEMY_TINT: Color = Color::srgb(1.0, 0.25, 0.7);
 const HP: u32 = 3;
-/// Frames que o dissolve leva sob o roteiro (`dissolve` de 0 a 1,05).
+/// Frames the dissolve takes under the script (`dissolve` from 0 to 1.05).
 const DISSOLVE_FRAMES: u32 = 40;
-/// Roteiro: captura "a"; três golpes no inimigo 0 (o último o mata); captura logo depois do
-/// primeiro golpe ("flash"); captura "b" com o dissolve terminado; sem o pós, captura "plain".
+/// Script: capture "a"; three hits on enemy 0 (the last one kills it); capture right after the
+/// first hit ("flash"); capture "b" with the dissolve finished; without post-processing, capture
+/// "plain".
 const CAPTURE_A: u32 = 60;
 const HITS: [u32; 3] = [70, 80, 90];
 const CAPTURE_FLASH: u32 = 71;
@@ -111,7 +112,7 @@ fn scripted() -> bool {
 struct Enemy {
     index: usize,
     hp: u32,
-    /// Segundos (ou frames, sob o roteiro) desde a morte.
+    /// Seconds (or frames, under the script) since death.
     dead_for: f32,
 }
 
@@ -121,14 +122,14 @@ struct Player;
 #[derive(Component)]
 struct Bullet;
 
-/// Hash inteiro → [0, 1).
+/// Integer hash → [0, 1).
 fn hash(x: u32, y: u32) -> f32 {
     let mut h = x.wrapping_mul(374_761_393) ^ y.wrapping_mul(668_265_263);
     h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
     (h ^ (h >> 16)) as f32 / u32::MAX as f32
 }
 
-/// Ruído de valor periódico 64×64 (2 oitavas), repetível, linear.
+/// Periodic 64×64 value noise (2 octaves), tileable, linear.
 fn noise_image() -> Image {
     const N: u32 = 64;
     let value = |x: f32, y: f32, period: u32| {
@@ -166,8 +167,8 @@ fn noise_image() -> Image {
     img
 }
 
-/// Sprite branco desenhado por uma SDF (`sdf(p)` em texels, negativa dentro, `p` com y para
-/// baixo), com a borda suavizada no alfa; o `Sprite::color` tinge.
+/// White sprite drawn from an SDF (`sdf(p)` in texels, negative inside, `p` with y pointing
+/// down), with the edge smoothed in alpha; `Sprite::color` tints it.
 fn sdf_sprite(w: u32, h: u32, sdf: impl Fn(Vec2) -> f32) -> Image {
     let mut texels = Vec::with_capacity((w * h * 4) as usize);
     for y in 0..h {
@@ -191,19 +192,19 @@ fn circle(p: Vec2, c: Vec2, r: f32) -> f32 {
     (p - c).length() - r
 }
 
-/// Distância aproximada a uma elipse (boa perto da borda, que é o que o alfa usa).
+/// Approximate distance to an ellipse (good near the edge, which is what the alpha uses).
 fn ellipse(p: Vec2, c: Vec2, r: Vec2) -> f32 {
     (((p - c) / r).length() - 1.0) * r.min_element()
 }
 
-/// União suave (raio `k`).
+/// Smooth union (radius `k`).
 fn smin(a: f32, b: f32, k: f32) -> f32 {
     let h = (0.5 + 0.5 * (b - a) / k).clamp(0.0, 1.0);
     b + (a - b) * h - k * h * (1.0 - h)
 }
 
-/// Inimigo (96×72): uma água-viva de um olho só — sino em cúpula com a barra em lóbulos, um olho
-/// grande com pupila no meio e três tentáculos ondulados que afinam.
+/// Enemy (96×72): a one-eyed jellyfish — a domed bell with a lobed hem, a big eye with a pupil
+/// in the middle and three wavy, tapering tentacles.
 fn jelly(p: Vec2) -> f32 {
     let bell = ellipse(p, Vec2::new(48.0, 32.0), Vec2::new(38.0, 27.0)).max(p.y - 40.0);
     let hem = [18.0, 33.0, 48.0, 63.0, 78.0]
@@ -226,8 +227,8 @@ fn jelly(p: Vec2) -> f32 {
     smin(body, tentacles, 2.5)
 }
 
-/// Jogador (88×48): um planador em crescente — asa em arco com as pontas para baixo e uma cápsula
-/// alongada no meio, com a janela da cabine vazada.
+/// Player (88×48): a crescent glider — an arched wing with downturned tips and an elongated pod
+/// in the middle, with the cockpit window cut out.
 fn glider(p: Vec2) -> f32 {
     let wing = circle(p, Vec2::new(44.0, 52.0), 40.0)
         .max(-circle(p, Vec2::new(44.0, 66.0), 40.0))
@@ -266,8 +267,8 @@ fn setup(
         })),
         Transform::from_xyz(0.0, 0.0, -10.0),
     ));
-    // Um asset de material por inimigo: o flash e o dissolve de cada um animam separados (o Bevy
-    // ainda cria um material por combinação sprite × material, `SpriteExt<M>`).
+    // One material asset per enemy: each one's flash and dissolve animate separately (Bevy
+    // still creates one material per sprite × material combination, `SpriteExt<M>`).
     for (index, x) in ENEMY_X.into_iter().enumerate() {
         let skin = skins.add(EnemySkin {
             dissolve: 0.0,
@@ -300,7 +301,7 @@ fn setup(
     ));
 }
 
-/// O jogador vai e volta e atira (fora do roteiro).
+/// The player moves back and forth and shoots (outside the script).
 fn play(
     mut commands: Commands,
     time: Res<Time>,
@@ -325,7 +326,7 @@ fn play(
 type Shots<'w, 's> =
     Query<'w, 's, (Entity, &'static mut Transform), (With<Bullet>, Without<Enemy>)>;
 
-/// Os tiros sobem e acertam os inimigos vivos (caixas alinhadas).
+/// The shots rise and hit the live enemies (axis-aligned boxes).
 fn bullets(
     mut commands: Commands,
     time: Res<Time>,
@@ -350,7 +351,7 @@ fn bullets(
     }
 }
 
-/// Um golpe: flash cheio e um ponto de vida a menos (no último, começa a morrer).
+/// A hit: full flash and one less hit point (on the last one, it starts dying).
 fn hit(enemy: &mut Enemy, m: &SpriteMaterial<EnemySkin>, skins: &mut Assets<EnemySkin>) {
     enemy.hp = enemy.hp.saturating_sub(1);
     if enemy.hp == 0 {
@@ -361,7 +362,7 @@ fn hit(enemy: &mut Enemy, m: &SpriteMaterial<EnemySkin>, skins: &mut Assets<Enem
     }
 }
 
-/// O flash apaga, os mortos se dissolvem e (fora do roteiro) renascem; os vivos balançam.
+/// The flash fades, the dead dissolve and (outside the script) respawn; the living bob.
 fn enemies(
     time: Res<Time>,
     mut q: Query<(&mut Enemy, &mut Transform, &SpriteMaterial<EnemySkin>)>,
@@ -369,7 +370,7 @@ fn enemies(
     mut frame: Local<u32>,
 ) {
     *frame += 1;
-    // Sob o roteiro, o tempo é o frame (as capturas não dependem do fps).
+    // Under the script, time is the frame (the captures don't depend on the fps).
     let (dt, dissolve_time) =
         if scripted() { (1.0, DISSOLVE_FRAMES as f32) } else { (time.delta_secs() * 60.0, 50.0) };
     for (mut enemy, mut t, m) in &mut q {
@@ -393,14 +394,14 @@ fn enemies(
             t.translation.y = ENEMY_Y + 18.0 * s.sin();
         }
         if flash != skin.flash || dissolve != skin.dissolve {
-            let mut skin = skins.get_mut(&m.0).expect("material do inimigo");
+            let mut skin = skins.get_mut(&m.0).expect("enemy material");
             skin.flash = flash;
             skin.dissolve = dissolve;
         }
     }
 }
 
-/// Pixels do inimigo (o tom magenta do `ENEMY_TINT`) numa caixa em volta de `center`.
+/// Enemy pixels (the magenta hue of `ENEMY_TINT`) in a box around `center`.
 fn enemy_pixels(img: &Image, center: Vec2, half: Vec2, white: bool) -> u32 {
     let mut n = 0;
     for y in (center.y - half.y) as i32..(center.y + half.y) as i32 {
@@ -418,7 +419,8 @@ fn enemy_pixels(img: &Image, center: Vec2, half: Vec2, white: bool) -> u32 {
     n
 }
 
-/// Luminância média das linhas escurecidas pelo pós dividida pela das outras (faixas de 2 px).
+/// Mean luminance of the rows darkened by post-processing divided by that of the others (2 px
+/// bands).
 fn scanline_ratio(img: &Image) -> f32 {
     let (mut sum, mut count) = ([0.0f32; 2], [0u32; 2]);
     for y in 0..img.height() {
@@ -434,9 +436,9 @@ fn scanline_ratio(img: &Image) -> f32 {
     (sum[1] / count[1].max(1) as f32) / (sum[0] / count[0].max(1) as f32).max(1e-6)
 }
 
-/// PASS: o inimigo 0 pisca no golpe, se dissolve até 0 pixels em `DISSOLVE_FRAMES` frames e o
-/// vizinho continua inteiro; o céu muda entre as capturas; as linhas de varredura do pós 2D
-/// aparecem com ele e somem sem ele.
+/// PASS: enemy 0 flashes on the hit, dissolves down to 0 pixels in `DISSOLVE_FRAMES` frames and the
+/// neighbor stays whole; the sky changes between the captures; the 2D post-processing scanlines
+/// appear with it and disappear without it.
 #[allow(clippy::too_many_arguments)]
 fn verify(
     mut commands: Commands,
@@ -469,7 +471,7 @@ fn verify(
     let (Some(a), Some(flash), Some(b), Some(plain)) =
         (caps.get("a"), caps.get("flash"), caps.get("b"), caps.get("plain"))
     else {
-        check.set(false, "esperando as capturas");
+        check.set(false, "waiting for the captures");
         return;
     };
     let px = |p: Vec3| world_to_capture((cam, gt), &window, a, p);
@@ -478,7 +480,7 @@ fn verify(
         px(Vec3::new(ENEMY_X[1], ENEMY_Y, 0.0)),
         px(Vec3::new(-450.0, -80.0, 0.0)),
     ) else {
-        check.set(false, "câmera");
+        check.set(false, "camera");
         return;
     };
     let scale = (a.width() as f32 / VIEW.x).min(a.height() as f32 / VIEW.y);
@@ -499,10 +501,10 @@ fn verify(
         && lines_on < 0.85
         && lines_off > 0.95;
     let detail = format!(
-        "inimigo 0: {before} pixels → {after} em {DISSOLVE_FRAMES} frames de dissolve (vizinho \
-         {n1a} → {n1b}); flash: {white} pixels brancos no golpe; céu muda {sky_change:.3}; pós \
-         2D: linhas escuras/claras {lines_on:.2} com ele, {lines_off:.2} sem; {} materiais \
-         EnemySkin",
+        "enemy 0: {before} pixels → {after} in {DISSOLVE_FRAMES} frames of dissolve (neighbor \
+         {n1a} → {n1b}); flash: {white} white pixels on the hit; sky changes {sky_change:.3}; 2D \
+         post-processing: dark/bright lines {lines_on:.2} with it, {lines_off:.2} without; {} \
+         EnemySkin materials",
         skins.len()
     );
     check.set(ok, detail.clone());

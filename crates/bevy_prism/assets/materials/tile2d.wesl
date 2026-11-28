@@ -1,5 +1,5 @@
-// Ladrilhos do exemplo `material2d`: UM material para todos, a cor de cada um vem do
-// `#[instance]` (pelo MeshTag; um desenho). Cantos arredondados por máscara (blend = Masked).
+// Tiles of the `material2d` example: ONE material for all of them, each one's color comes from
+// the `#[instance]` (via MeshTag; one draw). Rounded corners by mask (blend = Masked).
 import bevy_prism::surface2d::{Surface2dInput, Surface2d, default_surface2d};
 import prism_generated::tile2d;
 

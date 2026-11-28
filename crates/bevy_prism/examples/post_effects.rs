@@ -1,10 +1,10 @@
-//! Pós-processamento (Fase 5, `PostProcessMaterial`): um `Outline` que lê a depth e as normais do
-//! prepass (`reads(depth, normal)`, `BeforeTonemap`) sobre objetos `model = Toon`, e uma vinheta
-//! escrita pelo usuário depois do tonemapping (`AfterTonemap`). Os parâmetros dos dois animam; o
-//! `PostWeight` da câmera liga e desliga os efeitos (Espaço).
+//! Post-processing (Phase 5, `PostProcessMaterial`): an `Outline` that reads the prepass depth and
+//! normals (`reads(depth, normal)`, `BeforeTonemap`) over `model = Toon` objects, and a
+//! user-written vignette after tonemapping (`AfterTonemap`). Both effects' parameters animate; the
+//! camera's `PostWeight` toggles the effects (Space).
 //!
 //!   cargo run -p bevy_prism --example post_effects
-//!   PRISM_EXIT_AFTER=200 cargo run -p bevy_prism --example post_effects   # sai e imprime PASS
+//!   PRISM_EXIT_AFTER=200 cargo run -p bevy_prism --example post_effects   # exits and prints PASS
 use bevy::core_pipeline::prepass::{DepthPrepass, NormalPrepass};
 use bevy::prelude::*;
 use bevy_prism::example::{
@@ -13,7 +13,7 @@ use bevy_prism::example::{
 use bevy_prism::material::post::PostPipelineCount;
 use bevy_prism::prelude::*;
 
-/// Contorno por descontinuidade de depth e de normal (`assets/post/outline.wesl`).
+/// Outline from depth and normal discontinuities (`assets/post/outline.wesl`).
 #[derive(PostProcessMaterial, Component, Clone)]
 #[post(shader = "post/outline.wesl", stage = BeforeTonemap, reads(depth, normal))]
 struct Outline {
@@ -27,7 +27,7 @@ struct Outline {
     normal_threshold: f32,
 }
 
-/// Vinheta do usuário (`assets/post/vignette.wesl`), sobre a cor já tonemapeada.
+/// User vignette (`assets/post/vignette.wesl`), over the already tonemapped color.
 #[derive(PostProcessMaterial, Component, Clone)]
 #[post(shader = "post/vignette.wesl", stage = AfterTonemap)]
 struct Vignette {
@@ -48,7 +48,7 @@ struct PostToon {
     tint: LinearRgba,
 }
 
-/// Frames do roteiro: sem efeitos, com efeitos, início e fim da animação dos parâmetros.
+/// Script frames: without effects, with effects, start and end of the parameter animation.
 const OFF: u32 = 60;
 const ON: u32 = 100;
 const ANIMATE: (u32, u32) = (110, 160);
@@ -116,7 +116,8 @@ fn setup(
         Camera { clear_color: ClearColorConfig::Custom(Color::srgb(0.55, 0.62, 0.7)), ..default() },
         Projection::Perspective(PerspectiveProjection { fov: 0.6, ..default() }),
         Transform::from_xyz(0.0, 3.2, 8.5).looking_at(Vec3::new(0.0, 0.7, 0.0), Vec3::Y),
-        // O outline lê depth e normais do prepass; com MSAA o efeito seria pulado (aviso).
+        // The outline reads the prepass depth and normals; with MSAA the effect would be skipped
+        // (warning).
         (DepthPrepass, NormalPrepass, Msaa::Off),
         Outline {
             color: LinearRgba::BLACK,
@@ -130,7 +131,7 @@ fn setup(
             radius: 0.9,
             smoothness: 1.5,
         },
-        // Sob o roteiro, começa sem efeitos (a captura "sem" é a referência).
+        // Under the script, starts without effects (the "off" capture is the reference).
         PostWeight(if scripted() { 0.0 } else { 1.0 }),
     ));
 }
@@ -139,7 +140,7 @@ fn scripted() -> bool {
     std::env::var_os("PRISM_EXIT_AFTER").is_some()
 }
 
-/// Os objetos giram devagar (parados sob o roteiro, para as capturas serem comparáveis).
+/// The objects spin slowly (still under the script, so the captures are comparable).
 fn spin(time: Res<Time>, mut q: Query<&mut Transform, With<Spin>>) {
     if scripted() {
         return;
@@ -149,8 +150,8 @@ fn spin(time: Res<Time>, mut q: Query<&mut Transform, With<Spin>>) {
     }
 }
 
-/// Anima só parâmetros (espessura do contorno, intensidade e raio da vinheta): nenhum pipeline
-/// novo. Sob o roteiro, só entre os frames `ANIMATE`, voltando aos valores iniciais.
+/// Animates parameters only (outline thickness, vignette intensity and radius): no new
+/// pipeline. Under the script, only between the `ANIMATE` frames, returning to the initial values.
 fn animate(time: Res<Time>, mut cam: Single<(&mut Outline, &mut Vignette)>, mut frame: Local<u32>) {
     *frame += 1;
     let t = if scripted() {
@@ -167,14 +168,14 @@ fn animate(time: Res<Time>, mut cam: Single<(&mut Outline, &mut Vignette)>, mut 
     vignette.radius = 0.9 + 0.1 * (t * 0.5).cos() - 0.1;
 }
 
-/// Espaço liga e desliga os efeitos (fora do roteiro).
+/// Space toggles the effects (outside the script).
 fn toggle(keys: Res<ButtonInput<KeyCode>>, mut weight: Single<&mut PostWeight>) {
     if keys.just_pressed(KeyCode::Space) {
         weight.0 = if weight.0 > 0.0 { 0.0 } else { 1.0 };
     }
 }
 
-/// Pixels quase pretos (as bordas do contorno; a cena não tem pretos sem ele).
+/// Near-black pixels (the outline edges; the scene has no blacks without it).
 fn dark_pixels(img: &Image) -> u32 {
     let mut n = 0;
     for y in 0..img.height() {
@@ -190,9 +191,9 @@ fn dark_pixels(img: &Image) -> u32 {
     n
 }
 
-/// PASS: com os efeitos há contorno (pixels pretos que a cena sem eles não tem) e os cantos
-/// escurecem (vinheta) enquanto o centro fica parecido; animar os parâmetros não cria pipeline
-/// (`prism_post_*` +0).
+/// PASS: with the effects there is an outline (black pixels the scene doesn't have without them)
+/// and the corners darken (vignette) while the center stays similar; animating the parameters
+/// creates no pipeline (`prism_post_*` +0).
 #[allow(clippy::too_many_arguments)]
 fn verify(
     mut commands: Commands,
@@ -217,7 +218,7 @@ fn verify(
         _ => {}
     }
     let (Some(off), Some(on)) = (caps.get("off"), caps.get("on")) else {
-        check.set(false, "esperando as capturas");
+        check.set(false, "waiting for the captures");
         return;
     };
     let (dark_off, dark_on) = (dark_pixels(off), dark_pixels(on));
@@ -239,9 +240,9 @@ fn verify(
     check.set(
         ok,
         format!(
-            "contorno: {dark_on} pixels pretos com os efeitos, {dark_off} sem; vinheta: canto \
-             {corner_ratio:.2}× e centro {center_ratio:.2}× da luminância sem efeitos; \
-             pipelines prism_post_*: {pipes:?} (antes, depois de animar os parâmetros)"
+            "outline: {dark_on} black pixels with the effects, {dark_off} without; vignette: corner \
+             {corner_ratio:.2}× and center {center_ratio:.2}× the luminance without effects; \
+             prism_post_* pipelines: {pipes:?} (before, after animating the parameters)"
         ),
     );
 }

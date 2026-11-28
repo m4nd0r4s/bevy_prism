@@ -1,30 +1,30 @@
-//! Partículas com o `prism_vfx` (Fase 5): fogos de artifício com sub-emissor e faíscas que
-//! quicam na cena pela depth do prepass.
+//! Particles with `prism_vfx` (Phase 5): fireworks with a sub-emitter and sparks that
+//! bounce off the scene through the prepass depth.
 //!
-//! - `Rocket` (`assets/vfx/rocket.wesl`): foguetes que sobem e morrem;
-//! - `Burst` (`assets/vfx/burst.wesl`): `on_death_of(foguetes, 160)` — 160 faíscas coloridas
-//!   nascem onde cada foguete morre, no mesmo frame, caem e quicam (`collide = Depth`);
-//! - `Sparks` (`assets/vfx/sparks.wesl`): um esmeril jogando faíscas contra os blocos.
+//! - `Rocket` (`assets/vfx/rocket.wesl`): rockets that rise and die;
+//! - `Burst` (`assets/vfx/burst.wesl`): `on_death_of(rockets, 160)` — 160 colored sparks
+//!   spawn where each rocket dies, in the same frame, fall and bounce (`collide = Depth`);
+//! - `Sparks` (`assets/vfx/sparks.wesl`): a grinder throwing sparks against the blocks.
 //!
-//! Todos desenhados pelo `SurfaceMaterial` `Spark` (billboards, `assets/materials/vfx_spark.wesl`)
-//! e ordenados de trás para frente na GPU.
+//! All drawn by the `Spark` `SurfaceMaterial` (billboards, `assets/materials/vfx_spark.wesl`)
+//! and sorted back to front on the GPU.
 //!
-//! Verificação (`PRISM_EXIT_AFTER`), pelos contadores de cada efeito (`with_stats`), as da §5.3
-//! da Fase 5 numa cena com janela: nascimentos dos emissores por taxa = taxa × tempo (os pedidos
-//! pela CPU até o frame lido, `VfxRuntime`), foguetes vivos = nascidos − mortos (cada um morre
-//! no fim da vida), nenhuma inversão na ordem desenhada, nenhuma faísca atravessando o chão que a
-//! câmera vê, as faíscas vivas plausíveis e o sub-emissor exato (nascimentos da explosão = 160 ×
-//! mortes de foguetes).
+//! Check (`PRISM_EXIT_AFTER`), via each effect's counters (`with_stats`), the §5.3 checks
+//! of Phase 5 in a windowed scene: spawns of the rate emitters = rate × time (the ones requested
+//! by the CPU up to the frame read, `VfxRuntime`), live rockets = spawned − dead (each one dies
+//! at the end of its life), no inversions in draw order, no spark tunneling through the floor the
+//! camera sees, a plausible live spark count and an exact sub-emitter (explosion spawns = 160 ×
+//! rocket deaths).
 //!
 //!   cargo run -p bevy_prism --example vfx --release
-//!   PRISM_EXIT_AFTER=200 cargo run -p bevy_prism --example vfx   # sai e imprime PASS
+//!   PRISM_EXIT_AFTER=200 cargo run -p bevy_prism --example vfx   # exits and prints PASS
 use bevy::core_pipeline::prepass::{DepthPrepass, NormalPrepass};
 use bevy::prelude::*;
 use bevy_prism::example::{ExampleCaptureCamera, ExampleCheck, PrismExamplePlugin};
 use bevy_prism::prelude::*;
 use bevy_prism::vfx::VfxRuntime;
 
-/// Faíscas por foguete.
+/// Sparks per rocket.
 const PER_ROCKET: u32 = 160;
 
 #[derive(VfxModule, Asset, TypePath, Clone)]
@@ -56,7 +56,7 @@ struct Sparks {
     gravity: f32,
 }
 
-/// Billboards das partículas (o mesmo material do exemplo `particles`).
+/// Particle billboards (the same material as the `particles` example).
 #[derive(SurfaceMaterial, Asset, TypePath, Clone)]
 #[material(
     shader = "materials/vfx_spark.wesl",
@@ -91,7 +91,7 @@ fn main() -> AppExit {
         .add_plugins((
             DefaultPlugins.set(WindowPlugin {
                 primary_window: Some(Window {
-                    title: "Prism — vfx (fogos e faíscas)".into(),
+                    title: "Prism — vfx (fireworks and sparks)".into(),
                     resolution: (1200, 640).into(),
                     ..default()
                 }),
@@ -154,7 +154,7 @@ fn setup(
     ));
 }
 
-/// Chão, alguns blocos e a câmera com o prepass que a colisão lê.
+/// Floor, a few blocks and the camera with the prepass the collision reads.
 fn scene(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -185,7 +185,7 @@ fn scene(
         Camera3d::default(),
         ExampleCaptureCamera,
         Transform::from_xyz(0.0, 3.5, 16.0).looking_at(Vec3::new(0.0, 4.2, 0.0), Vec3::Y),
-        Msaa::Off, // a colisão lê a depth/normal do prepass sem MSAA
+        Msaa::Off, // the collision reads the prepass depth/normal without MSAA
         DepthPrepass,
         NormalPrepass,
     ));
@@ -200,14 +200,14 @@ struct Seen {
     max_burst: u32,
     deaths: u32,
     exact: Option<bool>,
-    /// Maior |nascidos − pedidos| dos emissores por taxa, e as leituras conferidas.
+    /// Largest |spawned − requested| of the rate emitters, and the number of reads checked.
     spawn_err: i64,
     spawn_checked: u32,
-    /// Foguetes vivos = nascidos − mortos em todas as leituras.
+    /// Live rockets = spawned − dead in every read.
     conserved: Option<bool>,
 }
 
-/// Verificação pelos contadores dos três efeitos.
+/// Check via the counters of the three effects.
 fn verify(
     effects: Query<(&ParticleEffectStats, &Role, &VfxRuntime)>,
     graph: Res<PrismGraph>,
@@ -234,7 +234,8 @@ fn verify(
     s.max_tunnel = s.max_tunnel.max(bursts.tunnel).max(grinder.tunnel);
     s.max_grinder = s.max_grinder.max(grinder.alive);
     s.max_burst = s.max_burst.max(bursts.alive);
-    // Taxa × tempo: nascidos (GPU) = pedidos pela CPU até o frame lido, nos dois emissores por taxa.
+    // Rate × time: spawned (GPU) = requested by the CPU up to the frame read, for both rate
+    // emitters.
     for (stats, role, rt) in &effects {
         if matches!(role, Role::Explosions) {
             continue;
@@ -246,7 +247,7 @@ fn verify(
     }
     let conserved = rockets.alive + rockets.deaths == rockets.born;
     s.conserved = Some(s.conserved.unwrap_or(true) && conserved);
-    // Sub-emissor exato: os dois contadores lidos do mesmo frame.
+    // Exact sub-emitter: both counters read from the same frame.
     if rockets.frame == bursts.frame && rockets.deaths > 0 {
         s.deaths = rockets.deaths;
         let ok = bursts.born == PER_ROCKET * rockets.deaths;
@@ -265,10 +266,10 @@ fn verify(
     check.set(
         ok,
         format!(
-            "{} leituras: nascidos − pedidos (taxa × tempo) máx. {} em {} conferências; foguetes \
-             vivos = nascidos − mortos: {:?}; inversões {}; atravessaram o chão: máx. {}; faíscas \
-             vivas até {}; explosões: {} foguetes mortos, nascimentos = {PER_ROCKET} × mortes: \
-             {:?} (até {} vivas)",
+            "{} reads: spawned − requested (rate × time) max {} over {} checks; live rockets \
+             = spawned − dead: {:?}; inversions {}; crossed the floor: max {}; live sparks \
+             up to {}; explosions: {} rockets dead, spawns = {PER_ROCKET} × deaths: \
+             {:?} (up to {} alive)",
             s.reads,
             s.spawn_err,
             s.spawn_checked,

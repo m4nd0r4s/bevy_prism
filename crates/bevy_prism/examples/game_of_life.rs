@@ -1,13 +1,14 @@
-//! Jogo da vida 1024² na GPU: duas `GpuTexture`s em ping-pong (dois jobs por frame, A→B e B→A)
-//! exibidas num `Sprite`. Um terceiro job `RunOnce` semeia o tabuleiro (`#[variant] seed`).
+//! 1024² Game of Life on the GPU: two ping-pong `GpuTexture`s (two jobs per frame, A→B and B→A)
+//! shown in a `Sprite`. A third `RunOnce` job seeds the board (`#[variant] seed`).
 //!
 //!   cargo run -p bevy_prism --example game_of_life
-//!   PRISM_EXIT_AFTER=300 cargo run -p bevy_prism --example game_of_life   # sai e imprime PASS
+//!   PRISM_EXIT_AFTER=300 cargo run -p bevy_prism --example game_of_life   # exits and prints PASS
 use bevy::prelude::*;
 use bevy_prism::example::{ExampleCheck, PrismExamplePlugin};
 use bevy_prism::prelude::*;
 
-/// Uma geração: lê `src`, escreve `dst` e acumula (células vivas, células que mudaram) em `stats`.
+/// One generation: reads `src`, writes `dst` and accumulates (live cells, cells that changed) in
+/// `stats`.
 #[derive(Kernel, Clone)]
 #[kernel(shader = "shaders/game_of_life.wesl")]
 struct Life {
@@ -45,7 +46,7 @@ fn setup(mut commands: Commands, mut gpu: GpuAssets) {
     commands.spawn(Sprite { custom_size: Some(Vec2::splat(720.0)), ..Sprite::from_image(a.0) });
 }
 
-/// Os contadores são cumulativos: a cada leitura nova há células vivas e células que mudaram.
+/// The counters are cumulative: each new read must show live cells and cells that changed.
 fn verify(
     mirror: Single<Ref<CpuMirror<u32>>>,
     mut check: ResMut<ExampleCheck>,
@@ -54,5 +55,5 @@ fn verify(
     let Some(&[alive, changed]) = mirror.latest().filter(|_| mirror.is_changed()) else { return };
     let [a0, c0] = std::mem::replace(&mut *prev, [alive, changed]);
     let ok = a0 > 0 && alive != a0 && changed != c0;
-    check.set(ok, format!("Σvivas {a0}→{alive}, Σmudanças {c0}→{changed}"));
+    check.set(ok, format!("Σalive {a0}→{alive}, Σchanged {c0}→{changed}"));
 }

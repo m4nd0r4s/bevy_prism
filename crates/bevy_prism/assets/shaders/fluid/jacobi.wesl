@@ -1,7 +1,7 @@
-// Fluido 2D, pressão: uma iteração de Jacobi amortecido (ω = 0,8) de L p = rhs numa grade n×n,
-// laplaciano de 5 pontos com Neumann nas paredes (só os vizinhos dentro da grade contam).
-// O mesmo kernel serve a todos os níveis do V-cycle (n = 512, 256, .., 16). O amortecimento é
-// necessário: o Jacobi puro não amortece o modo xadrez (fator -1).
+// 2D fluid, pressure: one damped Jacobi iteration (ω = 0.8) of L p = rhs on an n×n grid,
+// 5-point Laplacian with Neumann at the walls (only neighbors inside the grid count).
+// The same kernel serves every level of the V-cycle (n = 512, 256, .., 16). The damping is
+// necessary: plain Jacobi doesn't damp the checkerboard mode (factor -1).
 import prism_generated::jacobi::{p_in, p_out, rhs, n};
 
 @compute @workgroup_size(8, 8)

@@ -1,12 +1,12 @@
-//! Medição do custo do readback (bead RBPERF): um kernel escreve 1M de `u32` por frame; com
-//! `PRISM_READBACK=1`, um `CpuMirror` lê o buffer inteiro de volta todo frame.
+//! Readback cost measurement (bead RBPERF): a kernel writes 1M `u32` per frame; with
+//! `PRISM_READBACK=1`, a `CpuMirror` reads the whole buffer back every frame.
 //!
 //!   PRISM_NO_VSYNC=1 PRISM_EXIT_AFTER=2000 cargo run --release -p bevy_prism --example readback_bench
 //!   PRISM_READBACK=1 PRISM_NO_VSYNC=1 PRISM_EXIT_AFTER=2000 cargo run --release -p bevy_prism --example readback_bench
 //!
-//! Com `PRISM_HEADLESS=1`, roda sem janela e sem limite de frames (mede o custo real, sem o
-//! ritmo do compositor). `PRISM_READBACK_BACKEND=bevy` usa o `Readback` do Bevy em vez do
-//! readback próprio do Prism. Resultados em `docs/perf/readback.md`.
+//! With `PRISM_HEADLESS=1`, runs windowless with no frame cap (measures the real cost, without
+//! the compositor's cadence). `PRISM_READBACK_BACKEND=bevy` uses Bevy's `Readback` instead of
+//! Prism's own readback. Results in `docs/perf/readback.md`.
 use std::time::Duration;
 
 use bevy::app::ScheduleRunnerPlugin;
@@ -58,7 +58,7 @@ fn setup(mut commands: Commands, mut gpu: GpuAssets, mut check: ResMut<ExampleCh
     if std::env::var("PRISM_READBACK").is_ok_and(|v| v == "1") {
         commands.spawn(CpuMirror::new(&data));
     } else {
-        check.set(true, "sem readback (linha de base)");
+        check.set(true, "no readback (baseline)");
     }
     commands.spawn(Camera2d);
 }
@@ -67,7 +67,7 @@ fn tick(mut kernels: Query<&mut Fill>) {
     kernels.iter_mut().for_each(|mut k| k.tick += 1);
 }
 
-/// `data[i] = tick + i`: confere o tamanho e a coerência do buffer lido.
+/// `data[i] = tick + i`: checks the size and consistency of the buffer that was read.
 fn verify(mirror: Option<Single<Ref<CpuMirror<u32>>>>, mut check: ResMut<ExampleCheck>) {
     let Some(m) = mirror else { return };
     let Some(v) = m.latest().filter(|_| m.is_changed()) else { return };
@@ -75,6 +75,6 @@ fn verify(mirror: Option<Single<Ref<CpuMirror<u32>>>>, mut check: ResMut<Example
         && (0..LEN).step_by(4099).all(|i| v[i as usize] == v[0].wrapping_add(i));
     check.set(
         ok && v[0] > 0,
-        format!("{} leituras de {} u32; data[0] = {}", m.updates(), v.len(), v[0]),
+        format!("{} reads of {} u32; data[0] = {}", m.updates(), v.len(), v[0]),
     );
 }

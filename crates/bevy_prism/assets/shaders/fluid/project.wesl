@@ -1,5 +1,5 @@
-// Fluido 2D, passo 5: projeção, v -= ∇p (diferença para trás, a adjunta da divergência para a
-// frente: div(∇p) é exatamente o laplaciano de 5 pontos do Jacobi). Faces da parede = 0.
+// 2D fluid, step 5: projection, v -= ∇p (backward difference, the adjoint of the forward
+// divergence: div(∇p) is exactly Jacobi's 5-point Laplacian). Wall faces = 0.
 import prism_generated::project::{vel_in, vel_out, p_in};
 
 const N: u32 = 512u;

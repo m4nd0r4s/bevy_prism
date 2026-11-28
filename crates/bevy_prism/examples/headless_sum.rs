@@ -1,10 +1,10 @@
-//! GPGPU sem janela (bead E2_HDL): soma 100 milhões de `u32` na GPU e compara com a CPU.
+//! Windowless GPGPU (bead E2_HDL): sums 100 million `u32`s on the GPU and compares with the CPU.
 //!
 //!   cargo run --release -p bevy_prism --example headless_sum [-- --len N]
 //!
-//! `MinimalPlugins` + `PrismHeadlessPlugin`; os dados vão em 4 buffers de 25M (100 MB cada,
-//! abaixo do limite de binding de storage), somados por 4 jobs `RunOnce` num contador atômico de
-//! 64 bits. Imprime o resultado e `PASS` se for igual à soma na CPU.
+//! `MinimalPlugins` + `PrismHeadlessPlugin`; the data goes into 4 buffers of 25M (100 MB each,
+//! below the storage binding limit), summed by 4 `RunOnce` jobs into a 64-bit atomic counter.
+//! Prints the result and `PASS` if it equals the CPU sum.
 use std::time::Instant;
 
 use bevy::prelude::*;
@@ -62,7 +62,7 @@ fn setup(mut commands: Commands, mut gpu: GpuAssets, mut expected: ResMut<Expect
                 v
             })
             .collect();
-        // Sem cópia na CPU: o Bevy libera o `Vec` depois do upload.
+        // No CPU copy: Bevy frees the `Vec` after the upload.
         let input = gpu
             .buffer_desc(GpuBufferDesc { keep_cpu_copy: false, ..GpuBufferDesc::from_data(data) });
         let groups = n.div_ceil(PER_WORKGROUP) as u32;
@@ -75,7 +75,7 @@ fn setup(mut commands: Commands, mut gpu: GpuAssets, mut expected: ResMut<Expect
     }
     expected.sum = sum;
     println!(
-        "{} números gerados na CPU em {:.2?} (soma esperada {sum})",
+        "{} numbers generated on the CPU in {:.2?} (expected sum {sum})",
         expected.len,
         t.elapsed()
     );
@@ -85,7 +85,7 @@ fn setup(mut commands: Commands, mut gpu: GpuAssets, mut expected: ResMut<Expect
 #[derive(Resource)]
 struct Total(GpuBuffer<u32>);
 
-/// Quando os 4 jobs rodaram (`RunOnce` → `Paused`), lê o total uma vez.
+/// Once the 4 jobs have run (`RunOnce` → `Paused`), reads the total once.
 fn read_when_done(
     jobs: Query<Has<Paused>, With<SumChunk>>,
     total: Option<Res<Total>>,
@@ -101,9 +101,9 @@ fn read_when_done(
         |ev: On<GpuRead<u32>>, expected: Res<Expected>, mut exit: MessageWriter<AppExit>| {
             let d = ev.data();
             let gpu = u64::from(d[0]) | (u64::from(d[1]) << 32);
-            println!("soma na GPU: {gpu} ({:.2?} desde o início)", expected.started.elapsed());
+            println!("sum on the GPU: {gpu} ({:.2?} since start)", expected.started.elapsed());
             if gpu == expected.sum {
-                println!("PASS: GPU == CPU ({} números)", expected.len);
+                println!("PASS: GPU == CPU ({} numbers)", expected.len);
                 exit.write(AppExit::Success);
             } else {
                 println!("FAIL: GPU {gpu} != CPU {}", expected.sum);

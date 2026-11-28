@@ -1,6 +1,6 @@
-// Sprite do exemplo `material2d` (SpriteSurface sobre o SpriteMaterial<M> do Bevy): dissolve por
-// ruído, com a borda do corte acesa. O atlas, o flip e o tint do Sprite valem (sprite_texture e
-// sprite_final do bevy_prism::sprite).
+// Sprite of the `material2d` example (SpriteSurface over Bevy's SpriteMaterial<M>): noise dissolve,
+// with a glowing cutout edge. The Sprite's atlas, flip and tint still apply (sprite_texture and
+// sprite_final from bevy_prism::sprite).
 import bevy_prism::sprite::{SpriteInput, sprite_texture, sprite_final};
 import prism_generated::dissolve;
 

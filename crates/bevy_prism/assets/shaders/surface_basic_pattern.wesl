@@ -1,5 +1,5 @@
-// Kernel do exemplo surface_basic: pinta uma vez a textura procedural que o material amostra
-// (#[texture]) e conta os pixels escritos (probe). Usa a biblioteca bevy_prism::{random, color}.
+// Kernel of the surface_basic example: paints, once, the procedural texture the material samples
+// (#[texture]) and counts the pixels written (probe). Uses the bevy_prism::{random, color} library.
 import prism_generated::paint_pattern::{canvas, probe};
 import bevy_prism::random::xxhash32_2;
 import bevy_prism::color::hsv_to_rgb;
@@ -10,7 +10,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     if id.x >= size.x || id.y >= size.y {
         return;
     }
-    // Ladrilhos 16×16 com um matiz pseudoaleatório por ladrilho e uma borda escura.
+    // 16×16 tiles with a pseudo-random hue per tile and a dark border.
     let cell = id.xy / 16u;
     let h = f32(xxhash32_2(cell) & 0xffffu) / 65535.0;
     let local = vec2<f32>(id.xy % 16u) / 15.0;

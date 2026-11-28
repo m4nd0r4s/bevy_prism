@@ -1,5 +1,5 @@
-// Módulo do usuário do material `Spark` (exemplos particles e vfx): billboards das partículas
-// do prism_vfx (instâncias em spark::instances), um disco suave com a cor da partícula.
+// User module of the `Spark` material (particles and vfx examples): billboards for the prism_vfx
+// particles (instances in spark::instances), a soft disc with the particle's color.
 import bevy_prism::surface::{SurfaceInput, Surface, VertexInput, VertexOut, default_surface};
 import bevy_prism::vfx::draw::billboard;
 import prism_generated::spark;

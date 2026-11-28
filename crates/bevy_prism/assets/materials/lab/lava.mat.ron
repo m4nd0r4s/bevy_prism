@@ -1,11 +1,11 @@
-// Lava da demo material_lab: material dinâmico (sem tipo Rust), o layout vem deste arquivo.
+// Lava for the material_lab demo: dynamic material (no Rust type), the layout comes from this file.
 (
-    shader: "materials/lab/lava.wesl",         // o nome (`prism_generated::lava`) vem do shader
+    shader: "materials/lab/lava.wesl",         // name (`prism_generated::lava`) from the shader
     params: (
-        crust: Srgba(0.07, 0.05, 0.045, 1.0),  // crosta
-        hot: Srgba(1.0, 0.32, 0.05, 1.0),      // fendas
-        glow: 6.0,                             // intensidade do emissivo
+        crust: Srgba(0.07, 0.05, 0.045, 1.0),  // crust
+        hot: Srgba(1.0, 0.32, 0.05, 1.0),      // cracks
+        glow: 6.0,                             // emissive intensity
     ),
-    variants: ( broken: true ),                // o bug plantado (NaN nas fendas)
+    variants: ( broken: true ),                // the planted bug (NaN in the cracks)
     ui: ( glow: Range(0.0, 20.0) ),
 )
