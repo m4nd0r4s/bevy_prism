@@ -150,3 +150,84 @@ Feito por `bevy_prism::compat::pbr_input_from_surface` (`crates/prism_bevy_compa
 - `VertexOut` em espaço do **mundo** (a proposta e o spike C usavam espaço local): necessário para instâncias que se posicionam sozinhas (grama) e para não esconder o skinning.
 - `subsurface_color` fora do v1 (o Bevy 0.20 não tem equivalente; a transmissão difusa usa a cor base).
 - `local_to_world_tangent` acrescentado às funções do contrato (usado por `default_vertex`).
+
+## 7. Contrato de luz `bevy_prism::light@1` (Fase 5)
+
+> Módulo WESL: `crates/prism_material/src/wesl/light.wesl`, registrado como `embedded://bevy_prism/light.wesl` (módulo `bevy_prism::light`) pelo `PrismMaterialPlugin`. Não importa nada do Bevy. Desenho: `docs/fase-5-design.md` §2. O teste `crates/prism_material/tests/contract.rs` confere a versão e os campos desta seção.
+
+```wesl
+const LIGHT_CONTRACT_VERSION: u32 = 1u;
+```
+
+Com `#[material(model = Custom)]` (ou `Toon`/`Foliage`/`Cloth`, §7.4) o fragment gerado troca o `apply_pbr_lighting` do Bevy por um loop de luz próprio (cópia do `apply_pbr_lighting` 0.20.1, no template `prism_bevy_compat/src/wesl/templates/light.wesl.in`) que chama o `light()` do módulo uma vez por luz e o `ambient()` uma vez por fragmento:
+
+```wesl
+import bevy_prism::surface::{SurfaceInput, Surface, default_surface};
+import bevy_prism::light::{LightInput, AmbientInput};
+import bevy_prism::light_std::{lambert, standard_ambient};
+
+fn surface(in: SurfaceInput) -> Surface { return default_surface(); }
+
+fn light(l: LightInput, s: Surface) -> vec3<f32> {
+    // Duas bandas de difuso, sombra binarizada.
+    var l2 = l;
+    l2.shadow = step(0.5, l.shadow);
+    return lambert(l2, s) * step(0.3, dot(l.N, l.L)) / max(dot(l.N, l.L), 1e-4);
+}
+
+fn ambient(a: AmbientInput, s: Surface) -> vec3<f32> {
+    return standard_ambient(a, s) * 0.5;
+}
+```
+
+| Assinatura | Obrigatória | Notas |
+|---|---|---|
+| `fn light(l: LightInput, s: Surface) -> vec3<f32>` | sim (`Custom`) | radiância refletida por esta luz, antes da exposição. Assinatura errada ou ausente: erro `prism::light` com `arquivo:linha` quando o módulo carrega (log, `SurfaceDiagnostics`, `ShaderError`, portão do hot reload) |
+| `fn ambient(a: AmbientInput, s: Surface) -> vec3<f32>` | não | o indireto (env map, irradiance volume, ambiente); sem ela, `bevy_prism::light_std::standard_ambient` |
+
+**Cor final** (no template, como o `StandardMaterial`): `view.exposure × (Σ light + ambient) + emissive × mix(1, exposure, emissive.a)`, depois neblina, tonemapping e OIT (`main_pass_post_lighting_processing`).
+
+### 7.1 `LightInput`
+
+| Campo | Tipo | Semântica |
+|---|---|---|
+| `kind` | `u32` | `LIGHT_KIND_DIRECTIONAL` (0), `LIGHT_KIND_POINT` (1), `LIGHT_KIND_SPOT` (2), `LIGHT_KIND_RECT` (3) |
+| `index` | `u32` | opaco: índice nos buffers do Bevy (só para os helpers do `light_std`) |
+| `L` | `vec3<f32>` | direção normalizada do fragmento para a luz (rect: para o centro do retângulo) |
+| `radiance` | `vec3<f32>` | cor × intensidade × atenuação (× cone² no spot), antes da exposição; na convenção do Bevy, `light()` multiplica pela BRDF e por `N·L` (Lambert = `cor_difusa / π × radiance × N·L`) |
+| `shadow` | `f32` | visibilidade [0,1] do shadow map (× contact shadows, × `directional_shadow_factor`); **crua** (o usuário decide, ex. `step(0.5, shadow)`) |
+| `N` | `vec3<f32>` | normal de shading no mundo (com o normal map) |
+| `V` | `vec3<f32>` | do fragmento para a câmera |
+| `world_position` | `vec3<f32>` | |
+
+**Rect lights** (`RectLight`, só com a feature `area_lights` do `bevy_prism`, achado C12): `L` e `radiance` aproximados por uma fonte pequena no centro (`cor × largura × altura × cos θ_luz / d² × falloff`); o `light_std::standard` usa o LTC exato pelo `index`. Erro medido da aproximação (difuso, cena `SpheresRow` com a rect 1,6×0,8 a ~2,2 m): max 24/255, média 0,16/255, 1,3 % dos pixels > 2, 0,26 % > 8 (a rect sozinha muda 9,5 % dos pixels > 8) — `docs/fase-5-design.md`, "Desvios (Leva 2)".
+
+### 7.2 `AmbientInput`
+
+| Campo | Tipo | Semântica |
+|---|---|---|
+| `N`, `V`, `world_position` | `vec3<f32>` | como no `LightInput` |
+| `diffuse_occlusion` | `vec3<f32>` | `Surface.occlusion` × SSAO (combinados como no Bevy) |
+| `specular_occlusion` | `f32` | |
+| `screen_uv` | `vec2<f32>` | `[0,1]` no viewport (o `standard_ambient` reconstrói o cluster a partir dele) |
+
+### 7.3 Helpers `bevy_prism::light_std` (lado compat)
+
+Importam o `bevy_pbr` (mudam com o Bevy); o usuário só os chama.
+
+| Função | O que faz |
+|---|---|
+| `standard(l, s) -> vec3<f32>` | BRDF do `StandardMaterial` para a luz (× `l.shadow`); rect pelo LTC exato. `light = standard` + `ambient = standard_ambient` = `StandardMaterial` em 0/255 (`light_custom_equals_standard`) |
+| `standard_diffuse(l, s)` | só o difuso do `standard` (Burley; rect: Lambert por LTC) |
+| `standard_ambient(a, s)` | o indireto do `apply_pbr_lighting`: irradiance volume > env map (especular cede ao SSR) + ambiente |
+| `lambert(l, s)` | `cor_difusa / π × radiance × saturate(N·L) × shadow` |
+| `half_lambert(l, s)` | Lambert com `(N·L × 0,5 + 0,5)²` |
+| `specular_ggx(l, s)` | só o lóbulo especular do `standard` (GGX, Smith correlacionado, Fresnel com multiscatter) com a radiância do `LightInput` |
+| `fresnel_schlick(f0, VdotH) -> vec3<f32>` | Schlick com f90 = 1 |
+
+### 7.4 Restrições e modelos prontos
+
+- `model = Custom | Toon | Foliage | Cloth` **força `Forward`** (`render_method = Deferred` é erro do derive) e não aceita `features(clearcoat | anisotropy | transmission | subsurface)` (erro do derive). Lightmaps: o loop ignora o `enable_diffuse` por luz do Bevy (o difuso direto soma por cima do lightmap). Prepass, sombras e o caminho instanciado (`GpuInstances`) funcionam como no `Lit`.
+- O `.mat.ron` dinâmico aceita `model: Custom` (e os prontos).
+- Modelos prontos (`bevy_prism::shading::<modelo>`, `light()` e `ambient()` prontos, parâmetros em `Surface.custom`): ver §7.5.
+- **Estabilidade:** como o `surface@1` (§5): campos novos com default num v1.x; `LightInput`/`AmbientInput` só são criados pelo template (o usuário lê, ou copia e muda um campo).

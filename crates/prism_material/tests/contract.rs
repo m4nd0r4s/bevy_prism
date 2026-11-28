@@ -101,3 +101,70 @@ fn doc_and_module_agree_on_version() {
         );
     }
 }
+
+#[test]
+fn doc_and_light_module_agree() {
+    use prism_material::{LIGHT_CONTRACT_VERSION, LIGHT_WESL};
+    let doc = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/surface-contract.md"
+    ))
+    .expect("docs/surface-contract.md");
+    let line = format!("const LIGHT_CONTRACT_VERSION: u32 = {LIGHT_CONTRACT_VERSION}u;");
+    assert!(doc.contains(&line), "a doc não declara `{line}`");
+    assert!(LIGHT_WESL.contains(&line));
+    assert!(doc.contains(&format!("light@{LIGHT_CONTRACT_VERSION}")));
+    for field in [
+        "kind",
+        "index",
+        "radiance",
+        "shadow",
+        "world_position",
+        "diffuse_occlusion",
+        "specular_occlusion",
+        "screen_uv",
+        "LIGHT_KIND_RECT",
+    ] {
+        assert!(LIGHT_WESL.contains(field), "light.wesl sem `{field}`");
+        assert!(
+            doc.contains(&format!("`{field}`")),
+            "a doc não cita `{field}`"
+        );
+    }
+}
+
+#[test]
+fn light_module_composes_and_validates() {
+    use prism_material::{LIGHT_MODULE, LIGHT_WESL};
+    let user = "
+import bevy_prism::surface::{Surface, default_surface};
+import bevy_prism::light::{LightInput, AmbientInput, LIGHT_KIND_POINT, LIGHT_CONTRACT_VERSION};
+
+fn light(l: LightInput, s: Surface) -> vec3<f32> {
+    let k = select(0.5, 1.0, l.kind == LIGHT_KIND_POINT) * f32(LIGHT_CONTRACT_VERSION);
+    return s.base_color * l.radiance * saturate(dot(l.N, l.L)) * l.shadow * k;
+}
+
+fn ambient(a: AmbientInput, s: Surface) -> vec3<f32> {
+    return s.base_color * a.diffuse_occlusion * a.specular_occlusion + vec3(a.screen_uv, 0.0);
+}
+
+@group(0) @binding(0) var<storage, read_write> out_c: array<vec4<f32>>;
+
+@compute @workgroup_size(1)
+fn main() {
+    var l: LightInput;
+    l.radiance = vec3<f32>(1.0);
+    var a: AmbientInput;
+    let s = default_surface();
+    out_c[0] = vec4<f32>(light(l, s) + ambient(a, s), 1.0);
+}
+";
+    let mut shaders = Assets::<Shader>::default();
+    let mut modules = GeneratedModules::default();
+    modules.register(&mut shaders, SURFACE_MODULE, SURFACE_WESL);
+    modules.register(&mut shaders, LIGHT_MODULE, LIGHT_WESL);
+    let user = shaders.add(Shader::from_wesl(user, "materials/light_user.wesl"));
+    let r = reflect(&shaders, &user, &[]).unwrap_or_else(|e| panic!("{e}"));
+    assert!(r.entry_points.iter().any(|e| e.name == "main"));
+}
