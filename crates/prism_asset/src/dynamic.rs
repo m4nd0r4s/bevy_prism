@@ -755,6 +755,7 @@ impl AsAssetId for DynamicMaterial3d {
 #[derive(Resource, Default)]
 pub struct DynamicDefs {
     by_name: HashMap<String, u64>,
+    conflicts: Vec<DefConflict>,
 }
 
 impl DynamicDefs {
@@ -762,6 +763,28 @@ impl DynamicDefs {
     pub fn get(&self, name: &str) -> Option<u64> {
         self.by_name.get(name).copied()
     }
+
+    /// Conflitos vistos (prism-sjr.22): dois dinâmicos vivos com o mesmo nome e definições
+    /// diferentes. O módulo `prism_generated::<nome>` e os templates são um por nome: a
+    /// definição registrada antes continua valendo (estável), a outra é ignorada e desenha com o
+    /// layout errado até um dos dois mudar de nome ou deixar de existir.
+    pub fn conflicts(&self) -> &[DefConflict] {
+        &self.conflicts
+    }
+}
+
+/// Dois [`DynamicSurfaceMaterial`] vivos com o mesmo nome e definições diferentes (ver
+/// [`DynamicDefs::conflicts`]). Uma troca de definição do mesmo asset (hot reload do layout)
+/// não é conflito.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DefConflict {
+    /// O nome (`prism_generated::<nome>`).
+    pub name: String,
+    /// O arquivo (ou `(código)`) da definição registrada antes, que continua valendo.
+    pub active: String,
+    /// O arquivo da definição que chegou depois e foi ignorada (desenha com o layout de
+    /// `active`).
+    pub ignored: String,
 }
 
 /// Registra o módulo gerado e os templates de `def` (se ainda não estiverem com este `def_id`).
@@ -828,6 +851,63 @@ pub fn register_def(world: &mut World, def: &DynamicSurfaceDef) {
     });
 }
 
+/// Arquivo de um asset (ou `(código)`).
+fn asset_file(world: &World, id: AssetId<DynamicSurfaceMaterial>) -> String {
+    world
+        .resource::<AssetServer>()
+        .get_path(id)
+        .map_or_else(|| "(código)".to_string(), |p| p.to_string())
+}
+
+/// Antes de registrar `def` (de `id`): se o nome já tem outra definição e algum **outro** asset
+/// vivo ainda a usa, é conflito (aviso com os dois arquivos, uma vez por par) e `def` não é
+/// registrada (`true`); se só o próprio `id` a usava, é a troca legítima do hot reload de layout.
+fn check_conflict(
+    world: &mut World,
+    id: AssetId<DynamicSurfaceMaterial>,
+    def: &DynamicSurfaceDef,
+) -> bool {
+    let Some(old) = world
+        .get_resource::<DynamicDefs>()
+        .and_then(|d| d.get(&def.name))
+    else {
+        return false;
+    };
+    if old == def.id {
+        return false;
+    }
+    let other = world
+        .resource::<Assets<DynamicSurfaceMaterial>>()
+        .iter()
+        .find(|(other, m)| *other != id && m.def.name == def.name && m.def.id == old)
+        .map(|(other, _)| other);
+    let Some(other) = other else {
+        return false;
+    };
+    let conflict = DefConflict {
+        name: def.name.clone(),
+        active: asset_file(world, other),
+        ignored: asset_file(world, id),
+    };
+    let mut defs = world.resource_mut::<DynamicDefs>();
+    if !defs.conflicts.contains(&conflict) {
+        warn!(
+            "material dinâmico `{}`: `{}` e `{}` têm o mesmo nome e definições diferentes \
+             (params, texturas, variantes ou configuração). O módulo `prism_generated::{}` é um \
+             por nome: continua valendo o de `{}`, e `{}` desenha com esse layout. Dê um `name:` \
+             diferente a um deles.",
+            conflict.name,
+            conflict.active,
+            conflict.ignored,
+            conflict.name,
+            conflict.active,
+            conflict.ignored,
+        );
+        defs.conflicts.push(conflict);
+    }
+    true
+}
+
 fn sync_defs(world: &mut World) {
     let events: Vec<AssetId<DynamicSurfaceMaterial>> = world
         .resource_mut::<Messages<AssetEvent<DynamicSurfaceMaterial>>>()
@@ -840,14 +920,17 @@ fn sync_defs(world: &mut World) {
     if events.is_empty() {
         return;
     }
-    let defs: Vec<Arc<DynamicSurfaceDef>> = {
+    let defs: Vec<(AssetId<DynamicSurfaceMaterial>, Arc<DynamicSurfaceDef>)> = {
         let assets = world.resource::<Assets<DynamicSurfaceMaterial>>();
         events
             .iter()
-            .filter_map(|id| assets.get(*id).map(|m| m.def.clone()))
+            .filter_map(|id| assets.get(*id).map(|m| (*id, m.def.clone())))
             .collect()
     };
-    for d in defs {
+    for (id, d) in defs {
+        if check_conflict(world, id, &d) {
+            continue;
+        }
         register_def(world, &d);
         if let Some(mut names) = world.get_resource_mut::<prism_debug::DebugMaterialNames>() {
             names.insert(&d.name);

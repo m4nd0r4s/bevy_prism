@@ -696,6 +696,88 @@ fn hot_layout_dynamic() {
     assert_ne!(after, before, "e nos pixels");
     assert!(n1 > n0, "layout novo: pipelines novos");
     let _ = ids_ok(&mut gpu, "prism_material_glow_");
+    assert!(
+        gpu.world()
+            .resource::<prism_asset::DynamicDefs>()
+            .conflicts()
+            .is_empty(),
+        "trocar o layout do mesmo arquivo não é conflito (prism-sjr.22)"
+    );
+    gpu.preview_end(s);
+}
+
+/// Dois dinâmicos vivos com o mesmo nome e layouts diferentes no mesmo frame (prism-sjr.22):
+/// aviso com os dois arquivos em `DynamicDefs::conflicts` (e no log).
+#[test]
+fn dynamic_same_name_conflict() {
+    use prism_asset::{DynamicDefs, DynamicMaterial3d, DynamicSurfaceMaterial};
+    let Some((mut gpu, _fs)) = hot_with("dynamic_same_name_conflict", |fs| {
+        fs.write("materials/glow.mat.ron", GLOW_MAT);
+        fs.write(
+            "materials/glow_boost.mat.ron",
+            &GLOW_MAT.replace(
+                "tint: Rgba(0.8, 0.5, 0.2, 1.0)",
+                "tint: Rgba(0.8, 0.5, 0.2, 1.0), boost: 0.25",
+            ),
+        );
+        fs.write("materials/glow.wesl", GLOW_WESL);
+    }) else {
+        return;
+    };
+    let (a, b): (
+        Handle<DynamicSurfaceMaterial>,
+        Handle<DynamicSurfaceMaterial>,
+    ) = {
+        let server = gpu.world().resource::<AssetServer>();
+        (
+            server.load("materials/glow.mat.ron"),
+            server.load("materials/glow_boost.mat.ron"),
+        )
+    };
+    let (ha, hb) = (a.clone(), b.clone());
+    let s = gpu.preview_begin(
+        PreviewScene::Sphere,
+        &PreviewSettings::default(),
+        move |w, x| {
+            w.spawn((
+                Mesh3d(x.sphere.clone()),
+                DynamicMaterial3d(ha),
+                x.transforms[0],
+            ));
+            w.spawn((
+                Mesh3d(x.sphere.clone()),
+                DynamicMaterial3d(hb),
+                x.transforms[0].with_translation(x.transforms[0].translation + Vec3::X * 1.5),
+            ));
+        },
+    );
+    gpu.update_until("os dois dinâmicos", 600, |w| {
+        let m = w.resource::<Assets<DynamicSurfaceMaterial>>();
+        m.contains(&a) && m.contains(&b)
+    });
+    let _ = gpu.preview_capture(&s);
+    let conflicts = gpu.world().resource::<DynamicDefs>().conflicts().to_vec();
+    println!("dynamic_same_name_conflict: {conflicts:?}");
+    assert_eq!(conflicts.len(), 1, "{conflicts:?}");
+    let c = &conflicts[0];
+    assert_eq!(c.name, "glow");
+    let mut files = [c.active.clone(), c.ignored.clone()];
+    files.sort();
+    assert_eq!(
+        files,
+        [
+            "materials/glow.mat.ron".to_string(),
+            "materials/glow_boost.mat.ron".to_string()
+        ]
+    );
+    // Estável: a definição registrada antes continua valendo nos frames seguintes.
+    let registered = gpu.world().resource::<DynamicDefs>().get("glow").unwrap();
+    gpu.update_n(10);
+    assert_eq!(
+        gpu.world().resource::<DynamicDefs>().get("glow"),
+        Some(registered)
+    );
+    assert_eq!(gpu.world().resource::<DynamicDefs>().conflicts().len(), 1);
     gpu.preview_end(s);
 }
 

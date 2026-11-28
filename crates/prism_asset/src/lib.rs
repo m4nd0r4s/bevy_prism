@@ -59,7 +59,8 @@ pub mod save;
 pub mod value;
 
 pub use dynamic::{
-    DynamicMaterial3d, DynamicSurfaceDef, DynamicSurfaceMaterial, DynamicSurfaceMaterialPlugin,
+    DefConflict, DynamicDefs, DynamicMaterial3d, DynamicSurfaceDef, DynamicSurfaceMaterial,
+    DynamicSurfaceMaterialPlugin,
 };
 pub use error::MatError;
 pub use hot::{HotReloadSettings, HotReloadStats, LoadLog, MatHotReloadPlugin, touch_image_users};
