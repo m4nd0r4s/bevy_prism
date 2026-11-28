@@ -1,91 +1,91 @@
-# Prism: materiais e compute shaders de primeira classe no Bevy
+# Prism: first-class materials and compute shaders for Bevy
 
-> **Status:** proposta v0.3 · 2026-11-24 · **Fase 0 concluída** (GO) — resultados em [`docs/phase-0.md`](phase-0.md), decisões em [`docs/decisions.md`](decisions.md)
-> **Nome:** provisório (`bevy_prism`)
-> **Base:** **Bevy 0.20** (lançado em 2026-10-08), conferido nas notas de lançamento e nos guias de migração 0.17→0.18, 0.18→0.19 e 0.19→0.20 (fontes na §23).
-> Os itens **⚠️ verificar** foram resolvidos na Fase 0 (spikes contra o código real da 0.20.1); os que restam estão registrados como beads.
-
----
-
-## 0. Resumo
-
-Prism é um conjunto de crates para o Bevy 0.20 que torna **materiais** e **compute shaders** tão fáceis quanto no Godot ou no Unity, e tão poderosos quanto no Unreal, sem esconder o wgpu de quem precisa dele.
-
-As cinco ideias centrais:
-
-1. **Uma única fonte de verdade:** os tipos Rust geram módulos **WESL**, e a reflection do shader gera os layouts. Bindings divergentes viram erro de carregamento.
-2. **Compute sem RenderApp:** um dispatch é uma entidade ou um comando no *main world*. O Prism gera os **sistemas de render** (o modelo da 0.19+), a ordenação, os bind groups e os pipelines.
-3. **Surface materials:** você escreve `fn surface(in) -> Surface`, e o Prism gera forward, deferred, prepass, shadow e OIT. O contrato é estável mesmo quando o `bevy_pbr` muda por dentro.
-4. **Dados da GPU são dados do ECS:** `GpuBuffer<T>` é um `ShaderBuffer` tipado que circula entre compute e materiais sem passar pela CPU.
-5. **Ferramentas de primeira linha:** erros com arquivo:linha, hot reload de tudo, inspector, inspeção de pixel e de thread, watch de valores no shader, timings e testes headless.
+> **Status:** proposal v0.3 · 2026-11-24 · **Phase 0 complete** (GO) — results in [`docs/phase-0.md`](phase-0.md), decisions in [`docs/decisions.md`](decisions.md)
+> **Name:** provisional (`bevy_prism`)
+> **Baseline:** **Bevy 0.20** (released 2026-10-08), checked against the release notes and the 0.17→0.18, 0.18→0.19 and 0.19→0.20 migration guides (sources in §23).
+> The **⚠️ verify** items were resolved in Phase 0 (spikes against the real 0.20.1 code); the remaining ones are tracked as beads.
 
 ---
 
-## 1. Linha de base: o que o Bevy 0.20 já oferece e o que falta
+## 0. Summary
 
-O Bevy avançou muito entre a 0.17 e a 0.20. O Prism **não reimplementa** nada disso, constrói por cima.
+Prism is a set of crates for Bevy 0.20 that makes **materials** and **compute shaders** as easy as in Godot or Unity, and as powerful as in Unreal, without hiding wgpu from those who need it.
 
-| Área | O Bevy 0.20 já tem | O que o Prism acrescenta |
+The five core ideas:
+
+1. **A single source of truth:** Rust types generate **WESL** modules, and shader reflection generates the layouts. Mismatched bindings become load errors.
+2. **Compute without RenderApp:** a dispatch is an entity or a command in the *main world*. Prism generates the **render systems** (the 0.19+ model), the ordering, the bind groups and the pipelines.
+3. **Surface materials:** you write `fn surface(in) -> Surface`, and Prism generates forward, deferred, prepass, shadow and OIT. The contract stays stable even when `bevy_pbr` changes internally.
+4. **GPU data is ECS data:** `GpuBuffer<T>` is a typed `ShaderBuffer` that flows between compute and materials without going through the CPU.
+5. **First-class tooling:** errors with file:line, hot reload of everything, inspector, pixel and thread inspection, value watches in shaders, timings and headless tests.
+
+---
+
+## 1. Baseline: what Bevy 0.20 already offers and what is missing
+
+Bevy has come a long way between 0.17 and 0.20. Prism **does not reimplement** any of that; it builds on top of it.
+
+| Area | Bevy 0.20 already has | What Prism adds |
 |---|---|---|
-| Linguagem | **WESL nativo** (`.wesl`, `import a::b;`, `@if(DEF)`, `constants::NAME`); o naga_oil e o dialeto `#import/#ifdef` foram removidos; wgsl-analyzer como LSP | Módulos WESL **gerados a partir do Rust**, biblioteca `bevy_prism::*`, validação Rust↔shader, erros mapeados |
-| Passes de render | Render graph substituído por **sistemas**: `RenderContext` como `SystemParam`, `ViewQuery<..>`, schedules `Core3d`/`Core2d` com `Core3dSystems::{Prepass, MainPass, EarlyPostProcess, PostProcess}`, schedule `RenderGraph` com `RenderGraphSystems::{Begin, Render, Submit, Finish}`; ordenação **weak** por acesso a dados (0.20) | Gerar esses sistemas automaticamente a partir de jobs declarativos, com ordenação **por recurso da GPU** (que o scheduler do ECS não enxerga) |
-| Buffers | `ShaderBuffer` (antigo `ShaderStorageBuffer`), com dados em `AlignedVec`, `bytemuck::NoUninit`, `cast_slice`, `resize`/`resize_buffer`, `ShaderBufferData::Uninitialized` | Tipagem (`GpuBuffer<T>`), layout validado contra o WGSL, padding automático, double buffers, contadores, indirect |
-| Pipelines | `BindGroupLayoutDescriptor` nos descriptors (layouts criados sob demanda e cacheados), `SpecializedComputePipelines`, `RenderStartup`, `init_gpu_resource` | Layouts **gerados pela reflection**, specialization por variantes declaradas, política para pipeline pendente |
-| Materiais | Crate `bevy_material`; `Material`/`MaterialExtension` com `enable_prepass`, `enable_shadows`, `enable_oit`; `AsBindGroup` com `BindGroupBuilder`/`build_bind_group`; bindless parcial (checa as necessidades reais de cada material) | Contrato `surface@1` (só a superfície; o resto é gerado), material como asset com herança, globals, params por instância, variantes declarativas |
-| 2D | `Material2d`, **`MaterialExtension2d`/`ExtendedMaterial2d`**, sprites sobre `Mesh2d` com **`SpriteMeshMaterial`** | `SurfaceMaterial2d` e sprites com o mesmo modelo de surface/asset/globals |
-| Post-process | **`FullscreenMaterial`** (0.18) com `schedule_configs(..)` (0.19) | `PostProcessMaterial` com acesso padronizado à cena (depth, normal, motion) e blending por peso |
-| Geometria GPU | **Mesh shaders iniciais** (`MeshPipelineDescriptor`, `draw_mesh_tasks`), sem integração com `StandardMaterial` | `GpuInstances` (instâncias e draw indirect vindos de buffers), `GpuMesh`; mesh shaders com surface material no futuro |
-| Robustez | **`RenderErrorHandler`** (`Recover`/`StopRendering`/`Ignore`); `FallbackErrorHandler` | Reconstruir os recursos do Prism depois de um `DeviceLost` (re-upload, re-run de jobs `RunOnce`) |
-| Extração | Crate `bevy_extract`, `SyncComponent<RenderApp>`, `#[extract_app(RenderApp)]` | Extração diferencial automática de jobs, params e globals |
-| glTF | `bevy_gltf` sem dependência do `bevy_pbr`; gera **`GltfMaterial`** | **Remapeamento** de `GltfMaterial` para materiais Prism na importação |
-| Readback | `bevy::render::gpu_readback::{Readback, ReadbackOnce}` (latência de 2 frames; **não** sobrevive a recover — spike E/F) | Readback tipado, `CpuMirror<T>`, latência exposta, caminho próprio tolerante a recovery |
+| Language | **Native WESL** (`.wesl`, `import a::b;`, `@if(DEF)`, `constants::NAME`); naga_oil and the `#import/#ifdef` dialect were removed; wgsl-analyzer as LSP | WESL modules **generated from Rust**, `bevy_prism::*` library, Rust↔shader validation, mapped errors |
+| Render passes | Render graph replaced by **systems**: `RenderContext` as a `SystemParam`, `ViewQuery<..>`, `Core3d`/`Core2d` schedules with `Core3dSystems::{Prepass, MainPass, EarlyPostProcess, PostProcess}`, `RenderGraph` schedule with `RenderGraphSystems::{Begin, Render, Submit, Finish}`; **weak** ordering by data access (0.20) | Generate these systems automatically from declarative jobs, with ordering **by GPU resource** (which the ECS scheduler cannot see) |
+| Buffers | `ShaderBuffer` (formerly `ShaderStorageBuffer`), with data in `AlignedVec`, `bytemuck::NoUninit`, `cast_slice`, `resize`/`resize_buffer`, `ShaderBufferData::Uninitialized` | Typing (`GpuBuffer<T>`), layout validated against the WGSL, automatic padding, double buffers, counters, indirect |
+| Pipelines | `BindGroupLayoutDescriptor` in descriptors (layouts created on demand and cached), `SpecializedComputePipelines`, `RenderStartup`, `init_gpu_resource` | Layouts **generated from reflection**, specialization by declared variants, policy for pending pipelines |
+| Materials | `bevy_material` crate; `Material`/`MaterialExtension` with `enable_prepass`, `enable_shadows`, `enable_oit`; `AsBindGroup` with `BindGroupBuilder`/`build_bind_group`; partial bindless (checks each material's actual needs) | `surface@1` contract (only the surface; the rest is generated), material as an asset with inheritance, globals, per-instance params, declarative variants |
+| 2D | `Material2d`, **`MaterialExtension2d`/`ExtendedMaterial2d`**, sprites on `Mesh2d` with **`SpriteMeshMaterial`** | `SurfaceMaterial2d` and sprites with the same surface/asset/globals model |
+| Post-process | **`FullscreenMaterial`** (0.18) with `schedule_configs(..)` (0.19) | `PostProcessMaterial` with standardized access to the scene (depth, normal, motion) and weight-based blending |
+| GPU geometry | **Early mesh shaders** (`MeshPipelineDescriptor`, `draw_mesh_tasks`), not integrated with `StandardMaterial` | `GpuInstances` (instances and indirect draws driven by buffers), `GpuMesh`; mesh shaders with surface materials in the future |
+| Robustness | **`RenderErrorHandler`** (`Recover`/`StopRendering`/`Ignore`); `FallbackErrorHandler` | Rebuild Prism's resources after a `DeviceLost` (re-upload, re-run of `RunOnce` jobs) |
+| Extraction | `bevy_extract` crate, `SyncComponent<RenderApp>`, `#[extract_app(RenderApp)]` | Automatic differential extraction of jobs, params and globals |
+| glTF | `bevy_gltf` with no dependency on `bevy_pbr`; produces **`GltfMaterial`** | **Remapping** of `GltfMaterial` to Prism materials at import time |
+| Readback | `bevy::render::gpu_readback::{Readback, ReadbackOnce}` (2-frame latency; does **not** survive a recover — spike E/F) | Typed readback, `CpuMirror<T>`, exposed latency, custom recovery-tolerant path |
 
-### As dores que continuam na 0.20
+### The pain points that remain in 0.20
 
-- **Compute ainda dá muito trabalho.** Melhorou (é um sistema, não um `Node`), mas ainda exige `RenderApp`, recursos de pipeline em `RenderStartup`, specialization, bind groups em `Prepare`, um sistema com `RenderContext` e ordenação manual. Além disso, o scheduler **não vê** dependências de GPU: dois sistemas que tocam o mesmo buffer da GPU sem conflito no ECS podem ser reordenados pela ordenação weak da 0.20.
-- **Customizar o PBR** continua a exigir `ExtendedMaterial` + funções internas, e na 0.20 todos os caminhos mudaram (por exemplo, `bevy_pbr::forward_io` virou `bevy_pbr::render::forward_io`). Esse tipo de quebra é exatamente o que o contrato `surface@1` absorve.
-- **Bindings declarados duas vezes** (o `@binding(N)` no WESL e o `#[uniform(N)]` no Rust).
-- **Faltam instâncias de material, globals, params por objeto, material como dado, shader graph e ferramentas de debug.**
-
----
-
-## 2. Princípios de design
-
-1. **Progressive disclosure, em 4 níveis:**
-   - **Dados:** `.mat.ron`, graph.
-   - **API tipada:** `derive`.
-   - **API imperativa:** `GpuCommands`.
-   - **Sistema de render normal do Bevy** com acesso declarado.
-
-   Sempre se pode descer um nível.
-2. **Main world first:** os casos comuns nunca exigem tocar no `RenderApp`.
-3. **Uma única fonte de verdade:** Rust → WESL para tipos, e WESL → layout para bindings.
-4. **Contratos estáveis e versionados:** `bevy_prism::surface@1` não muda quando o `bevy_pbr` muda.
-5. **Nativo do Bevy 0.20:** o código gerado é exatamente o que um especialista escreveria à mão: sistemas em `Core3d`/`RenderGraph`, `Material`/`MaterialExtension`, `ShaderBuffer`, `FullscreenMaterial`, WESL padrão (**sem preprocessador próprio**).
-6. **Erros no nível do compilador Rust.**
-7. **Tudo com hot reload.**
-8. **Sem custo escondido:** caches e benchmarks contra código manual equivalente.
+- **Compute is still a lot of work.** It got better (it's a system, not a `Node`), but it still requires `RenderApp`, pipeline resources in `RenderStartup`, specialization, bind groups in `Prepare`, a system with `RenderContext` and manual ordering. On top of that, the scheduler **cannot see** GPU dependencies: two systems that touch the same GPU buffer without an ECS conflict can be reordered by 0.20's weak ordering.
+- **Customizing PBR** still requires `ExtendedMaterial` + internal functions, and in 0.20 all the paths changed (for example, `bevy_pbr::forward_io` became `bevy_pbr::render::forward_io`). This kind of breakage is exactly what the `surface@1` contract absorbs.
+- **Bindings declared twice** (the `@binding(N)` in WESL and the `#[uniform(N)]` in Rust).
+- **Missing: material instances, globals, per-object params, materials as data, a shader graph and debugging tools.**
 
 ---
 
-## 3. Tour em 5 minutos (exemplo de ponta a ponta)
+## 2. Design principles
 
-Um campo com 1 milhão de lâminas de grama. Um compute faz o culling por câmera e escreve as lâminas visíveis; um material instanciado lê esse buffer; o vento vem de um parâmetro global.
+1. **Progressive disclosure, in 4 levels:**
+   - **Data:** `.mat.ron`, graph.
+   - **Typed API:** `derive`.
+   - **Imperative API:** `GpuCommands`.
+   - **Regular Bevy render system** with declared access.
+
+   You can always drop down a level.
+2. **Main world first:** common cases never require touching the `RenderApp`.
+3. **A single source of truth:** Rust → WESL for types, and WESL → layout for bindings.
+4. **Stable, versioned contracts:** `bevy_prism::surface@1` does not change when `bevy_pbr` changes.
+5. **Native to Bevy 0.20:** the generated code is exactly what an expert would write by hand: systems in `Core3d`/`RenderGraph`, `Material`/`MaterialExtension`, `ShaderBuffer`, `FullscreenMaterial`, standard WESL (**no custom preprocessor**).
+6. **Errors on par with the Rust compiler.**
+7. **Hot reload for everything.**
+8. **No hidden cost:** caches and benchmarks against equivalent hand-written code.
+
+---
+
+## 3. 5-minute tour (end-to-end example)
+
+A field with 1 million grass blades. A compute shader does per-camera culling and writes the visible blades; an instanced material reads that buffer; the wind comes from a global parameter.
 
 ```rust
 use bevy::prelude::*;
 use bevy_prism::prelude::*;
 
-// 1. Tipo partilhado Rust <-> WESL (gera o módulo `game::grass`)
-#[gpu_type(module = "game::grass", auto_pad)]   // atributo: insere padding (um derive não pode)
+// 1. Type shared Rust <-> WESL (generates the `game::grass` module)
+#[gpu_type(module = "game::grass", auto_pad)]   // attribute: inserts padding (a derive can't)
 #[derive(Clone, Copy, Default)]
 struct Blade { position: Vec3, height: f32, facing: f32, stiffness: f32 }
 
-// 2. Parâmetros globais, visíveis em TODOS os shaders e kernels
+// 2. Global parameters, visible in ALL shaders and kernels
 #[derive(MaterialGlobals, Resource, Default)]
 struct Weather { wind_dir: Vec2, wind_strength: f32 }
 
-// 3. Kernel de culling (executado POR CÂMERA)
+// 3. Culling kernel (runs PER CAMERA)
 #[derive(Kernel, Clone)]
 #[kernel(shader = "shaders/grass_cull.wesl", entry = "cull", scope = PerView)]
 struct CullGrass {
@@ -100,7 +100,7 @@ struct CullGrass {
 struct Grass {
     #[param] base: LinearRgba,
     #[param] tip: LinearRgba,
-    #[storage(read)] blades: GpuBuffer<Blade>, // alimentado pelo compute
+    #[storage(read)] blades: GpuBuffer<Blade>, // fed by the compute
 }
 
 fn setup(mut commands: Commands, mut gpu: GpuAssets, mut mats: ResMut<Assets<Grass>>,
@@ -113,7 +113,7 @@ fn setup(mut commands: Commands, mut gpu: GpuAssets, mut mats: ResMut<Assets<Gra
         CullGrass { all: all.clone(), visible: visible.clone(), args: args.clone() },
         Dispatch::per_element(&all),
         RunEvery::Frame,
-        GpuStage::AfterPrepass,        // vira um sistema em Core3d, depois de Core3dSystems::Prepass
+        GpuStage::AfterPrepass,        // becomes a system in Core3d, after Core3dSystems::Prepass
     ));
 
     commands.spawn((
@@ -135,7 +135,7 @@ import bevy_prism::globals::weather::weather;
 import bevy_prism::noise::simplex2;
 import bevy_prism::math::rotate_y;
 import game::grass::Blade;
-import prism_generated::grass::material;   // gerado: params + blades, com os @binding certos
+import prism_generated::grass::material;   // generated: params + blades, with the right @bindings
 
 fn vertex(in: VertexInput) -> VertexOut {
     let b = material::blades[in.instance_index];
@@ -155,186 +155,186 @@ fn surface(in: SurfaceInput) -> Surface {
 }
 ```
 
-O que **não** aparece em nenhum lugar: `RenderApp`, `RenderStartup`, `SpecializedComputePipelines`, `BindGroupLayoutDescriptor`, `@binding(N)`, sistemas de render, `.before/.after`, prepass, shadow pass e OIT.
+What does **not** appear anywhere: `RenderApp`, `RenderStartup`, `SpecializedComputePipelines`, `BindGroupLayoutDescriptor`, `@binding(N)`, render systems, `.before/.after`, prepass, shadow pass and OIT.
 
 ---
 
-## 4. Arquitetura
+## 4. Architecture
 
 ```
 bevy_prism            (umbrella + feature flags)
-├── prism_shader      geração de módulos WESL, reflection (naga), biblioteca bevy_prism::*, mapeamento de erros
-├── prism_gpu         GpuType, GpuBuffer<T> (sobre ShaderBuffer), GpuTexture, DoubleBuffer, readback, capabilities, recovery
+├── prism_shader      WESL module generation, reflection (naga), bevy_prism::* library, error mapping
+├── prism_gpu         GpuType, GpuBuffer<T> (on top of ShaderBuffer), GpuTexture, DoubleBuffer, readback, capabilities, recovery
 ├── prism_compute     Kernel, ComputeJob, Dispatch, RunEvery, GpuCommands, ComputeSequence, PrismRenderSystem
-├── prism_graph       grafo de dependências da GPU → sistemas + ordenação em RenderGraph/Core3d/Core2d
-├── prism_material    SurfaceMaterial (sobre Material/MaterialExtension), 2D/sprite, post (sobre FullscreenMaterial)
-├── prism_asset       .mat.ron / .kernel.ron / .pgraph, loaders, hot reload, save-back, remapeamento de glTF
-├── prism_std         algoritmos GPU prontos (scan, sort, reduce, compact, blur, mips, JFA…)
-├── prism_debug       watch de valores, inspetor de pixel/thread, modos de visualização, NaN detector
-├── prism_inspector   UI (Feathers / bevy_ui; ver §13)
-├── prism_test        harness headless: kernels, golden images, schedule shuffle
-├── prism_nodes       shader graph (fase final)
-└── prism_vfx         partículas GPU (demonstrador / dogfooding)
+├── prism_graph       GPU dependency graph → systems + ordering in RenderGraph/Core3d/Core2d
+├── prism_material    SurfaceMaterial (on top of Material/MaterialExtension), 2D/sprite, post (on top of FullscreenMaterial)
+├── prism_asset       .mat.ron / .kernel.ron / .pgraph, loaders, hot reload, save-back, glTF remapping
+├── prism_std         ready-made GPU algorithms (scan, sort, reduce, compact, blur, mips, JFA…)
+├── prism_debug       value watch, pixel/thread inspector, visualization modes, NaN detector
+├── prism_inspector   UI (Feathers / bevy_ui; see §13)
+├── prism_test        headless harness: kernels, golden images, schedule shuffle
+├── prism_nodes       shader graph (final phase)
+└── prism_vfx         GPU particles (showcase / dogfooding)
 ```
 
-Toda a interação com APIs internas do Bevy fica isolada em **`prism_bevy_compat`**, que mapeia para a 0.20 e é a única parte a reescrever a cada release do Bevy.
+All interaction with Bevy's internal APIs is isolated in **`prism_bevy_compat`**, which maps to 0.20 and is the only part that has to be rewritten for each Bevy release.
 
 ---
 
-## 5. `prism_shader`: a camada de linguagem (WESL nativo)
+## 5. `prism_shader`: the language layer (native WESL)
 
-### 5.1 `GpuType`: tipos partilhados
+### 5.1 `GpuType`: shared types
 
-Na 0.20, o `ShaderBuffer` usa **bytemuck** (`NoUninit`), não mais encase. Isso significa que o layout de memória **do Rust** é o que vai para a GPU, e precisa bater com as regras de alinhamento do WGSL. O `GpuType` cuida disso:
+In 0.20, `ShaderBuffer` uses **bytemuck** (`NoUninit`), no longer encase. That means the **Rust** memory layout is what goes to the GPU, and it has to match WGSL's alignment rules. `GpuType` takes care of that:
 
 ```rust
-#[gpu_type(module = "game::boids", auto_pad)]   // atributo: reescreve o struct com campos _padN + gera Boid::new(..)
+#[gpu_type(module = "game::boids", auto_pad)]   // attribute: rewrites the struct with _padN fields + generates Boid::new(..)
 #[derive(Clone, Copy, Default)]
-// alternativa sem reescrita: #[derive(GpuType)] + #[repr(C)] → só valida o layout
+// alternative without rewriting: #[derive(GpuType)] + #[repr(C)] → only validates the layout
 pub struct Boid {
-    pub position: Vec3,   // WGSL: vec3<f32> tem align 16 → o derive insere 4 bytes depois se necessário
+    pub position: Vec3,   // WGSL: vec3<f32> has align 16 → the derive inserts 4 bytes after it if needed
     pub velocity: Vec3,
     pub flags: u32,
 }
 ```
 
-- Gera `#[repr(C)]` e campos de padding, e implementa `bytemuck::Pod` e `NoUninit`.
-- **Sem `auto_pad`:** se o layout Rust for ilegal em WGSL, dá **erro de compilação** com sugestão (`use Vec3A`, `reordene`, ou `adicione #[gpu(auto_pad)]`).
-- Gera um **módulo WESL** a partir do layout real, usando `@size`/`@align` quando preciso para bater byte a byte:
+- Generates `#[repr(C)]` and padding fields, and implements `bytemuck::Pod` and `NoUninit`.
+- **Without `auto_pad`:** if the Rust layout is illegal in WGSL, it produces a **compile error** with a suggestion (`use Vec3A`, `reorder`, or `add #[gpu(auto_pad)]`).
+- Generates a **WESL module** from the actual layout, using `@size`/`@align` where needed to match byte for byte:
 
   ```wesl
-  // gerado: game/boids.wesl (embedded://game/boids.wesl → importável como game::boids)
+  // generated: game/boids.wesl (embedded://game/boids.wesl → importable as game::boids)
   struct Boid { position: vec3<f32>, velocity: vec3<f32>, flags: u32 }
   const BoidState_Idle: u32 = 0u;
   ```
-- Os enums `#[derive(GpuType)]` viram constantes `u32`.
-- Registro via `embedded://`. A 0.20 deixa importar shaders `embedded://crate/arquivo.wesl` como `crate::arquivo`.
-- O mesmo conteúdo é escrito em `target/prism/wesl/` para o wgsl-analyzer resolver os imports no editor.
-- Asserts em tempo de compilação (`const _: () = assert!(size_of::<Boid>() == 48)`) comparam com o tamanho calculado pelas regras WGSL.
+- `#[derive(GpuType)]` enums become `u32` constants.
+- Registered via `embedded://`. 0.20 lets you import `embedded://crate/file.wesl` shaders as `crate::file`.
+- The same content is written to `target/prism/wesl/` so wgsl-analyzer can resolve the imports in the editor.
+- Compile-time asserts (`const _: () = assert!(size_of::<Boid>() == 48)`) compare against the size computed by the WGSL rules.
 
 ### 5.2 Reflection
 
-`ShaderReflection` (cache por hash do módulo **já composto** pelo WESL) contém:
+`ShaderReflection` (cached by the hash of the module **after** WESL composition) contains:
 
-- entry points e `@workgroup_size`;
+- entry points and `@workgroup_size`;
 - `override` constants;
-- bindings (nome, grupo, slot, tipo, acesso);
+- bindings (name, group, slot, type, access);
 - structs;
 - immediates.
 
-É a base para gerar o `BindGroupLayoutDescriptor` da 0.20, validar bindings tipados e dinâmicos, inferir dispatches e montar a UI do inspector.
+It is the basis for generating 0.20's `BindGroupLayoutDescriptor`, validating typed and dynamic bindings, inferring dispatches and building the inspector UI.
 
-### 5.3 Bindings sem números (sem preprocessador)
+### 5.3 Bindings without numbers (no preprocessor)
 
-A 0.20 já resolve `constants::NAME` a partir de shader defs `UInt`, por exemplo `@binding(constants::MATERIAL_BIND_GROUP)`. O Prism aproveita isso: para cada material ou kernel, gera um **módulo de bindings** com as declarações completas.
+0.20 already resolves `constants::NAME` from `UInt` shader defs, for example `@binding(constants::MATERIAL_BIND_GROUP)`. Prism builds on that: for each material or kernel, it generates a **bindings module** with the full declarations.
 
 ```wesl
-// gerado: prism_generated/grass.wesl
+// generated: prism_generated/grass.wesl
 import game::grass::Blade;
 struct GrassParams { base: vec4<f32>, tip: vec4<f32> }
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> params: GrassParams;
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var<storage, read> blades: array<Blade>;
 ```
 
-O shader do usuário só faz `import prism_generated::grass::material;` e usa `material::params`. **Nenhum número, nenhuma declaração duplicada, e é WESL 100% padrão.** Quem preferir pode declarar à mão; o Prism então só valida.
+The user's shader just does `import prism_generated::grass::material;` and uses `material::params`. **No numbers, no duplicated declarations, and it's 100% standard WESL.** Those who prefer can declare them by hand; Prism then only validates.
 
-> ✅ **Confirmado na Fase 0 (spike A):** importar `var`s de binding de um módulo gerado funciona (`import prism_generated::grass::{params, blades};` ou `import prism_generated::grass;` + `grass::params`), e `@group(constants::...)` funciona dentro do módulo gerado. Decisão D4: bindings sempre gerados, com opt-out validado.
+> ✅ **Confirmed in Phase 0 (spike A):** importing binding `var`s from a generated module works (`import prism_generated::grass::{params, blades};` or `import prism_generated::grass;` + `grass::params`), and `@group(constants::...)` works inside the generated module. Decision D4: bindings always generated, with a validated opt-out.
 
-### 5.4 Biblioteca `bevy_prism::*`
+### 5.4 `bevy_prism::*` library
 
-| Módulo | Conteúdo |
+| Module | Contents |
 |---|---|
-| `bevy_prism::math` | remap, rotações, quat, matrizes, `rotate_y` |
+| `bevy_prism::math` | remap, rotations, quat, matrices, `rotate_y` |
 | `bevy_prism::random` | pcg, xxhash32, `rand_f32`, `rand_unit_sphere` |
 | `bevy_prism::noise` | value, perlin, simplex 2/3/4D, worley, fbm, curl, domain warp |
-| `bevy_prism::sdf` | primitivas, ops (smooth union etc.), normal a partir de SDF |
+| `bevy_prism::sdf` | primitives, ops (smooth union etc.), normal from SDF |
 | `bevy_prism::color` | srgb↔linear, oklab, hsv, luminance, blackbody |
 | `bevy_prism::uv` | triplanar, parallax, flipbook, polar |
 | `bevy_prism::surface` | `Surface`, `SurfaceInput`, `VertexInput/Out`, defaults (§9) |
-| `bevy_prism::scene` | depth, normals, motion, scene color, `world_pos_from_depth` (usa `bevy_pbr::prepass::utils` por baixo) |
-| `bevy_prism::globals::*` | gerados por `MaterialGlobals` |
-| `bevy_prism::compute` | índices, bounds check, atomics, subgroups com fallback (`@if(SUBGROUPS)`) |
+| `bevy_prism::scene` | depth, normals, motion, scene color, `world_pos_from_depth` (uses `bevy_pbr::prepass::utils` under the hood) |
+| `bevy_prism::globals::*` | generated by `MaterialGlobals` |
+| `bevy_prism::compute` | indices, bounds check, atomics, subgroups with fallback (`@if(SUBGROUPS)`) |
 | `bevy_prism::debug` | `watch`, `is_selected_pixel/thread` (§12) |
 
-O código é escrito em WESL com `@if` para as variações de plataforma, e os módulos ficam em `embedded://bevy_prism/...`.
+The code is written in WESL with `@if` for platform variations, and the modules live in `embedded://bevy_prism/...`.
 
-### 5.5 Erros
+### 5.5 Errors
 
 ```
-error[prism::binding]: tipo incompatível no binding `velocities`
+error[prism::binding]: incompatible type for binding `velocities`
   --> assets/shaders/boids.wesl:14:5
    |
 14 |     var<storage, read_write> velocities: array<vec4<f32>>;
-   |                                          ^^^^^^^^^^^^^^^^ shader espera 16 bytes/elem
+   |                                          ^^^^^^^^^^^^^^^^ shader expects 16 bytes/elem
   ::: src/boids.rs:22:5
    |
 22 |     #[storage(read_write)] velocities: GpuBuffer<Vec3>,
-   |                                        --------------- Rust fornece 12 bytes/elem (bytemuck, sem padding)
-   = help: use GpuBuffer<Vec4>/Vec3A, ou um #[derive(GpuType)] com auto_pad
+   |                                        --------------- Rust provides 12 bytes/elem (bytemuck, no padding)
+   = help: use GpuBuffer<Vec4>/Vec3A, or a #[derive(GpuType)] with auto_pad
 ```
 
-- As posições são remapeadas para o arquivo `.wesl` original **depois** da composição de módulos. O wesl 0.6 só tem source map por declaração: erros de sintaxe já apontam para o original, e os de tipo e nome (que vêm do naga) usam o mapeamento próprio do Prism (declaração + linha), prototipado no spike H.
-- **Import de módulo inexistente:** o Bevy não falha (o shader fica em `ShaderImportNotYetAvailable` para sempre). O Prism detecta e reporta como erro.
-- Saídas: terminal, evento `ShaderError`, overlay no jogo e o `FallbackErrorHandler` do Bevy, sem crash. O pipeline anterior continua ativo até o corrigido compilar.
+- Positions are remapped to the original `.wesl` file **after** module composition. wesl 0.6 only has per-declaration source maps: syntax errors already point at the original, and type and name errors (which come from naga) use Prism's own mapping (declaration + line), prototyped in spike H.
+- **Import of a nonexistent module:** Bevy doesn't fail (the shader stays in `ShaderImportNotYetAvailable` forever). Prism detects it and reports it as an error.
+- Outputs: terminal, `ShaderError` event, in-game overlay and Bevy's `FallbackErrorHandler`, with no crash. The previous pipeline stays active until the fixed one compiles.
 
 ---
 
-## 6. `prism_gpu`: recursos
+## 6. `prism_gpu`: resources
 
-### 6.1 Buffers tipados (sobre `ShaderBuffer`)
+### 6.1 Typed buffers (on top of `ShaderBuffer`)
 
 ```rust
 fn setup(mut gpu: GpuAssets) {
     let a: GpuBuffer<Boid> = gpu.buffer(vec![Boid::default(); 10_000]);     // ShaderBuffer::from(Vec<T>)
     let b: GpuBuffer<Boid> = gpu.buffer_uninit(10_000);                     // ShaderBufferData::Uninitialized
     let c: GpuBuffer<u32>  = gpu.buffer_desc(GpuBufferDesc::zeroed(1).usage(GpuUsage::STORAGE | GpuUsage::INDIRECT));
-    let counter = gpu.counter();                       // GpuBuffer<u32> com atomics no shader
+    let counter = gpu.counter();                       // GpuBuffer<u32> with atomics in the shader
     let ping    = gpu.double_buffer::<Boid>(10_000);   // DoubleBuffer<Boid>
 }
 ```
 
-- `GpuBuffer<T: GpuType>` = `Handle<ShaderBuffer>` + `PhantomData<T>`, clonável e serializável.
-- Acesso na CPU via `cast_slice::<T>()` e `cast_slice_mut::<T>()` da 0.20, **sem cópia**.
-- `resize(n)` usa o `resize` (CPU+GPU) ou o `resize_buffer` (só GPU) da 0.20.
-- `write_range(offset, &[T])` faz upload parcial. `fill` e `copy` rodam como comandos na GPU.
-- **Usos inferidos** das ligações (`buffer_usage` da 0.20). O explícito é opcional.
-- **Política de recovery:**
-  - `GpuBuffer` com `keep_cpu_copy` (padrão quando há dado inicial) é re-enviado depois de um `DeviceLost`.
-  - Buffers só-GPU disparam `GpuStateLost` para o app reinicializar.
+- `GpuBuffer<T: GpuType>` = `Handle<ShaderBuffer>` + `PhantomData<T>`, cloneable and serializable.
+- CPU access via 0.20's `cast_slice::<T>()` and `cast_slice_mut::<T>()`, **zero-copy**.
+- `resize(n)` uses 0.20's `resize` (CPU+GPU) or `resize_buffer` (GPU only).
+- `write_range(offset, &[T])` does a partial upload. `fill` and `copy` run as GPU commands.
+- **Usages inferred** from the bindings (0.20's `buffer_usage`). Explicit is optional.
+- **Recovery policy:**
+  - A `GpuBuffer` with `keep_cpu_copy` (the default when there is initial data) is re-uploaded after a `DeviceLost`.
+  - GPU-only buffers fire `GpuStateLost` so the app can reinitialize.
 
-### 6.2 Texturas
+### 6.2 Textures
 
 ```rust
 let field: GpuTexture = gpu.storage_texture_2d(UVec2::new(512, 512), TextureFormat::Rgba16Float);
 let vol:   GpuTexture = gpu.storage_texture_3d(UVec3::splat(128), TextureFormat::R32Float);
-// GpuTexture deref → Handle<Image>: usável em materiais, UI, Sprite
+// GpuTexture deref → Handle<Image>: usable in materials, UI, Sprite
 ```
 
 ### 6.3 Readback
 
 ```rust
-commands.readback(&counter).once().observe(|t: On<GpuRead<u32>>| info!("vivos: {}", t.data()[0]));
+commands.readback(&counter).once().observe(|t: On<GpuRead<u32>>| info!("alive: {}", t.data()[0]));
 commands.readback(&stats).every_frame();
 let data: Vec<Boid> = gpu_reader.read(&boids).await;
 commands.spawn(CpuMirror::<Stats>::new(&stats_buf));   // .latest(), .frame_age()
 ```
 
-> ✅ **Fase 0 (spike E):** o `Readback`/`ReadbackOnce` existe na 0.20, com latência de 2 frames (1M `u32`/frame, 340/340). O Prism começa por cima dele. ⚠️ **Spike F:** o pool de staging do Bevy não sobrevive a um `DeviceLost`, então apps com recovery usam o readback próprio do Prism (staging ring recriado em `RenderStartup`).
+> ✅ **Phase 0 (spike E):** `Readback`/`ReadbackOnce` exists in 0.20, with 2-frame latency (1M `u32`/frame, 340/340). Prism starts on top of it. ⚠️ **Spike F:** Bevy's staging pool does not survive a `DeviceLost`, so apps with recovery use Prism's own readback (staging ring recreated in `RenderStartup`).
 
-### 6.4 Capabilities e recovery
+### 6.4 Capabilities and recovery
 
-- `Res<GpuCapabilities>` informa: compute, subgroups, mesh shaders (não suportado na web), timestamp queries, limites de binding arrays (relevante para o bindless no Metal) e formatos de storage.
-- **Recovery:** o Prism instala um wrapper sobre o `RenderErrorHandler` do usuário. Num `Recover` (por exemplo `DeviceLost`):
-  - invalida os caches (layouts, pipelines, bind groups);
-  - re-envia os buffers com cópia na CPU;
-  - re-executa os jobs marcados com `rerun_on_recovery`;
-  - emite `GpuStateLost`.
+- `Res<GpuCapabilities>` reports: compute, subgroups, mesh shaders (not supported on the web), timestamp queries, binding array limits (relevant for bindless on Metal) and storage formats.
+- **Recovery:** Prism installs a wrapper around the user's `RenderErrorHandler`. On a `Recover` (for example `DeviceLost`):
+  - invalidates the caches (layouts, pipelines, bind groups);
+  - re-uploads buffers that have a CPU copy;
+  - re-runs jobs marked with `rerun_on_recovery`;
+  - emits `GpuStateLost`.
 
 ---
 
-## 7. `prism_compute`: compute de primeira classe
+## 7. `prism_compute`: first-class compute
 
-### 7.1 Nível 1: dinâmico, por nome
+### 7.1 Level 1: dynamic, by name
 
 ```rust
 let blur: Handle<Kernel> = assets.load("shaders/blur.wesl#blur_h");
@@ -343,60 +343,60 @@ commands.spawn((
     ComputeJob::new(blur)
         .bind("src", image_a.clone())
         .bind("dst", image_b.clone())
-        .set("radius", 4.0_f32),       // uniform ou override constant
+        .set("radius", 4.0_f32),       // uniform or override constant
     Dispatch::per_pixel(&image_a),
     RunEvery::Frame,
 ));
 ```
 
-### 7.2 Nível 2: tipado
+### 7.2 Level 2: typed
 
 ```rust
 #[derive(Kernel, Clone)]
 #[kernel(shader = "shaders/boids.wesl", entry = "simulate", constants(WG = 128))]
 struct SimulateBoids {
-    #[storage(ping_pong)] boids: DoubleBuffer<Boid>,   // gera `boids_in` (read) / `boids_out` (write)
+    #[storage(ping_pong)] boids: DoubleBuffer<Boid>,   // generates `boids_in` (read) / `boids_out` (write)
     #[storage(read)]      obstacles: GpuBuffer<Obstacle>,
     #[uniform]            params: BoidParams,
     #[texture(sample)]    flow_field: Handle<Image>,
-    #[variant]            use_obstacles: bool,         // shader def → `@if(USE_OBSTACLES)` no WESL
+    #[variant]            use_obstacles: bool,         // shader def → `@if(USE_OBSTACLES)` in WESL
 }
 ```
 
-- O `derive` gera:
-  - o módulo `prism_generated::simulate_boids` com os bindings (§5.3);
-  - um `impl AsBindGroup` (com `build_bind_group`/`BindGroupBuilder`, a API da 0.20);
-  - um `SpecializedComputePipeline` cuja key são os `#[variant]`;
-  - metadados de acesso para o grafo.
-- `Changed<SimulateBoids>` recria só o bind group. Mudar um `#[variant]` troca o pipeline (cacheado).
+- The `derive` generates:
+  - the `prism_generated::simulate_boids` module with the bindings (§5.3);
+  - an `impl AsBindGroup` (with `build_bind_group`/`BindGroupBuilder`, the 0.20 API);
+  - a `SpecializedComputePipeline` whose key is the `#[variant]`s;
+  - access metadata for the graph.
+- `Changed<SimulateBoids>` recreates only the bind group. Changing a `#[variant]` swaps the pipeline (cached).
 
-### 7.3 Dispatch, agendamento e escopo
+### 7.3 Dispatch, scheduling and scope
 
 ```rust
 Dispatch::threads(10_000) | ::threads_3d(..) | ::workgroups(..) | ::per_element(&buf) | ::per_pixel(&img) | ::indirect(&args, off)
 
-RunEvery::Frame | RunEvery::FixedHz(60.0) | RunEvery::Fixed     // Fixed = segue o FixedUpdate
+RunEvery::Frame | RunEvery::FixedHz(60.0) | RunEvery::Fixed     // Fixed = follows FixedUpdate
 RunOnce | RunOnChange | RunManual
-Paused                                                          // marcador
+Paused                                                          // marker
 
-// ONDE roda
-GpuStage::FrameStart        // schedule RenderGraph, .before(camera_driver)
-GpuStage::BeforePrepass     // Core3d, antes de Core3dSystems::Prepass  (por câmera)
-GpuStage::AfterPrepass      // Core3d, depois de Prepass, antes de MainPass
-GpuStage::AfterMainPass     // Core3d, entre MainPass e EarlyPostProcess
-GpuStage::PostProcess       // Core3d, em PostProcess
+// WHERE it runs
+GpuStage::FrameStart        // RenderGraph schedule, .before(camera_driver)
+GpuStage::BeforePrepass     // Core3d, before Core3dSystems::Prepass  (per camera)
+GpuStage::AfterPrepass      // Core3d, after Prepass, before MainPass
+GpuStage::AfterMainPass     // Core3d, between MainPass and EarlyPostProcess
+GpuStage::PostProcess       // Core3d, in PostProcess
 GpuStage::FrameEnd          // RenderGraph, .after(camera_driver).in_set(RenderGraphSystems::Render)
 
-// QUANTAS vezes
-Scope::Global               // uma vez por frame (padrão para FrameStart/FrameEnd)
-Scope::PerView              // uma vez por câmera; o kernel recebe a view (ViewQuery) → culling, efeitos de tela
+// HOW MANY times
+Scope::Global               // once per frame (default for FrameStart/FrameEnd)
+Scope::PerView              // once per camera; the kernel receives the view (ViewQuery) → culling, screen effects
 ```
 
-`Scope::PerView` aproveita o modelo da 0.19+: o sistema gerado roda dentro de `Core3d` (ou `Core2d`) e recebe `ViewQuery<..>`. Os bindings `#[view]` dão acesso à view uniform, à depth e às texturas de prepass dessa câmera.
+`Scope::PerView` builds on the 0.19+ model: the generated system runs inside `Core3d` (or `Core2d`) and receives `ViewQuery<..>`. `#[view]` bindings give access to that camera's view uniform, depth and prepass textures.
 
-**Política para pipeline pendente:** `SkipUntilReady` (padrão), `BlockOnFirstUse` ou `Fallback(kernel)`.
+**Pending pipeline policy:** `SkipUntilReady` (default), `BlockOnFirstUse` or `Fallback(kernel)`.
 
-### 7.4 Nível 3: imperativo (`GpuCommands`)
+### 7.4 Level 3: imperative (`GpuCommands`)
 
 ```rust
 fn explode(mut gpu: GpuCommands, q: Query<&Emitter>, keys: Res<ButtonInput<KeyCode>>) {
@@ -411,7 +411,7 @@ fn explode(mut gpu: GpuCommands, q: Query<&Emitter>, keys: Res<ButtonInput<KeyCo
 }
 ```
 
-### 7.5 Sequências multipass
+### 7.5 Multipass sequences
 
 ```rust
 let sim = ComputeSequence::new("fluid")
@@ -422,32 +422,32 @@ let sim = ComputeSequence::new("fluid")
 commands.spawn((sim, RunEvery::Frame));
 ```
 
-### 7.6 Nível 4: sistemas de render normais do Bevy, integrados ao grafo
+### 7.6 Level 4: regular Bevy render systems, integrated into the graph
 
-Na 0.20, um pass customizado **já é** um sistema com `RenderContext`. O Prism não inventa um trait novo: você escreve um sistema normal e declara o que ele acessa na GPU.
+In 0.20, a custom pass **already is** a system with `RenderContext`. Prism doesn't invent a new trait: you write a regular system and declare what it accesses on the GPU.
 
 ```rust
 fn my_pass(view: ViewQuery<&ViewTarget>, mut ctx: RenderContext, res: PrismResources) {
-    let buf = res.buffer(&MY_BUFFER);            // GpuBuffer resolvido para o wgpu::Buffer
+    let buf = res.buffer(&MY_BUFFER);            // GpuBuffer resolved to the wgpu::Buffer
     let enc = ctx.command_encoder();
-    /* ... wgpu cru ... */
+    /* ... raw wgpu ... */
 }
 
 app.add_prism_render_system(
     Core3d,
-    my_pass.gpu_reads(&input).gpu_writes(&output),  // entra no grafo de dependências do Prism
+    my_pass.gpu_reads(&input).gpu_writes(&output),  // joins Prism's dependency graph
 );
 ```
 
-### 7.7 Ponte compute → render
+### 7.7 Compute → render bridge
 
 ```rust
-GpuInstances::count(10_000)                  // o shader lê o buffer por instance_index
-GpuInstances::indirect(&draw_args)           // contagem decidida pela GPU
-GpuMesh::new(&vertices, &indices).indirect(&args)   // geometria gerada na GPU
+GpuInstances::count(10_000)                  // the shader reads the buffer by instance_index
+GpuInstances::indirect(&draw_args)           // count decided by the GPU
+GpuMesh::new(&vertices, &indices).indirect(&args)   // geometry generated on the GPU
 ```
 
-Mesh shaders (introduzidos na 0.20, sem integração com `StandardMaterial` e sem suporte na web) entram na Fase 5 como `MeshTaskKernel` + surface material (§9.10).
+Mesh shaders (introduced in 0.20, not integrated with `StandardMaterial` and not supported on the web) come in Phase 5 as `MeshTaskKernel` + surface material (§9.10).
 
 ### 7.8 Headless
 
@@ -455,33 +455,33 @@ Mesh shaders (introduzidos na 0.20, sem integração com `StandardMaterial` e se
 App::new().add_plugins((MinimalPlugins, PrismHeadlessPlugin)).add_systems(Startup, run_sim).run();
 ```
 
-Usa os feature collections da 0.18+ (`default-features = false` + render mínimo) para GPGPU sem janela.
+Uses the 0.18+ feature collections (`default-features = false` + minimal render) for windowless GPGPU.
 
 ---
 
-## 8. `prism_graph`: dependências da GPU → ordenação de sistemas
+## 8. `prism_graph`: GPU dependencies → system ordering
 
-Na 0.20, **a ordem dos sistemas de render é a ordem dos comandos na GPU**, e a ordenação weak (`chain_weak`, `before_weak`, `after_weak`) só ordena sistemas com **acesso conflitante no ECS**. Buffers da GPU não aparecem como acesso no ECS, então sem o Prism é fácil o scheduler reordenar dois dispatches que dependem um do outro.
+In 0.20, **the order of render systems is the order of commands on the GPU**, and weak ordering (`chain_weak`, `before_weak`, `after_weak`) only orders systems with **conflicting ECS access**. GPU buffers don't show up as ECS access, so without Prism it's easy for the scheduler to reorder two dispatches that depend on each other.
 
-O Prism resolve assim:
+Prism solves it like this:
 
-1. **Coleta:** junta os jobs, sequências, comandos e sistemas `add_prism_render_system`, além dos **consumidores** (materiais e `GpuInstances` que leem buffers).
-2. **Acesso por recurso:** `read`, `write` ou `read_write` para cada `GpuBuffer` e `GpuTexture`.
-3. **DAG:** writer→reader, reader→writer (WAR) e writer→writer na ordem de submissão.
-4. **Estágio:** o explícito é respeitado. Sem ele, é inferido como "o mais tarde possível antes do primeiro consumidor" (por exemplo, um compute que alimenta a geometria de um material vai para antes do `Core3dSystems::Prepass`).
-5. **Materialização:**
-   - Cada estágio vira um **sistema executor** do Prism registrado no schedule certo (`RenderGraph` ou `Core3d`/`Core2d`), com **ordenação forte** (`.after()`/`.before()`) em relação aos sistemas do Bevy (por exemplo, `.after(Core3dSystems::Prepass).before(Core3dSystems::MainPass)`).
-   - Dentro do executor, o Prism grava os dispatches em ordem topológica e agrupa os que não têm dependência num único `ComputePass`.
-   - Os sistemas de usuário (§7.6) ganham `.after()`/`.before()` gerados a partir do DAG.
-6. **Conflitos:** ciclos e escritas ambíguas geram erro com o caminho completo; `GpuOrder::after("label")` resolve.
-7. **Testes:** o `prism_test` roda com o `ScheduleBuildSettings::shuffle_seed` da 0.20 (feature `debug`) para garantir que nenhuma dependência da GPU depende de ordem acidental.
-8. **Observabilidade:** timestamps por nó, debug groups com labels, dump em DOT e visualização no inspector.
+1. **Collection:** gathers the jobs, sequences, commands and `add_prism_render_system` systems, plus the **consumers** (materials and `GpuInstances` that read buffers).
+2. **Per-resource access:** `read`, `write` or `read_write` for each `GpuBuffer` and `GpuTexture`.
+3. **DAG:** writer→reader, reader→writer (WAR) and writer→writer in submission order.
+4. **Stage:** an explicit one is respected. Without one, it is inferred as "as late as possible before the first consumer" (for example, a compute that feeds a material's geometry goes before `Core3dSystems::Prepass`).
+5. **Materialization:**
+   - Each stage becomes a Prism **executor system** registered in the right schedule (`RenderGraph` or `Core3d`/`Core2d`), with **strong ordering** (`.after()`/`.before()`) relative to Bevy's systems (for example, `.after(Core3dSystems::Prepass).before(Core3dSystems::MainPass)`).
+   - Inside the executor, Prism records the dispatches in topological order and groups the ones with no dependencies into a single `ComputePass`.
+   - User systems (§7.6) get `.after()`/`.before()` generated from the DAG.
+6. **Conflicts:** cycles and ambiguous writes produce an error with the full path; `GpuOrder::after("label")` resolves them.
+7. **Tests:** `prism_test` runs with 0.20's `ScheduleBuildSettings::shuffle_seed` (`debug` feature) to make sure no GPU dependency relies on accidental ordering.
+8. **Observability:** per-node timestamps, labeled debug groups, DOT dump and visualization in the inspector.
 
 ---
 
 ## 9. `prism_material`: surface materials
 
-### 9.1 O contrato `bevy_prism::surface@1`
+### 9.1 The `bevy_prism::surface@1` contract
 
 ```wesl
 struct SurfaceInput {
@@ -494,7 +494,7 @@ struct SurfaceInput {
 struct Surface {
     base_color: vec3<f32>, alpha: f32,
     metallic: f32, roughness: f32, reflectance: f32,
-    normal: vec3<f32>, normal_space: u32,       // tangent (padrão) | world
+    normal: vec3<f32>, normal_space: u32,       // tangent (default) | world
     emissive: vec3<f32>, occlusion: f32,
     clearcoat: f32, clearcoat_roughness: f32,
     anisotropy: f32, anisotropy_dir: vec2<f32>,
@@ -503,24 +503,24 @@ struct Surface {
     custom: vec4<f32>,
 }
 
-fn surface(in: SurfaceInput) -> Surface;          // obrigatório
-fn vertex(in: VertexInput) -> VertexOut;          // opcional
-// varyings customizados: struct `Varyings` opcional no módulo do usuário, detectado pela reflection
+fn surface(in: SurfaceInput) -> Surface;          // required
+fn vertex(in: VertexInput) -> VertexOut;          // optional
+// custom varyings: optional `Varyings` struct in the user's module, detected via reflection
 ```
 
-O Prism gera, a partir do **mesmo** `surface()`:
+From the **same** `surface()`, Prism generates:
 
-| Pass | Na 0.20 |
+| Pass | In 0.20 |
 |---|---|
-| Prepass (depth/normal/motion) | Controlado pelo `Material::enable_prepass`; só calcula `alpha` (se masked) + normal |
-| Shadow | `Material::enable_shadows`; só o `vertex()` + `alpha` |
-| Forward | Chama o PBR do Bevy via `import bevy_pbr::render::...` (caminhos da 0.20) |
-| Deferred | Empacota `Surface` no GBuffer do Bevy |
-| **OIT** | `Material::enable_oit`; o Prism faz o `@if(MATERIAL_OIT_ENABLED)` e chama `oit_draw` com cor **premultiplicada** (como a 0.20 exige), suportando `Blend`/`Premultiplied`/`Add` |
+| Prepass (depth/normal/motion) | Controlled by `Material::enable_prepass`; only computes `alpha` (if masked) + normal |
+| Shadow | `Material::enable_shadows`; only `vertex()` + `alpha` |
+| Forward | Calls Bevy's PBR via `import bevy_pbr::render::...` (0.20 paths) |
+| Deferred | Packs `Surface` into Bevy's GBuffer |
+| **OIT** | `Material::enable_oit`; Prism does the `@if(MATERIAL_OIT_ENABLED)` and calls `oit_draw` with **premultiplied** color (as 0.20 requires), supporting `Blend`/`Premultiplied`/`Add` |
 
-> **Por que é estável:** os caminhos `bevy_pbr::*` mudaram na 0.20 (por exemplo, `forward_io` passou para `bevy_pbr::render::forward_io`). Com o Prism, essa mudança fica **só** no template gerado; o `surface()` do usuário não muda. Golden tests (§14) garantem a equivalência visual.
+> **Why it's stable:** the `bevy_pbr::*` paths changed in 0.20 (for example, `forward_io` moved to `bevy_pbr::render::forward_io`). With Prism, that change lives **only** in the generated template; the user's `surface()` doesn't change. Golden tests (§14) guarantee visual equivalence.
 
-### 9.2 Declaração em Rust
+### 9.2 Declaration in Rust
 
 ```rust
 #[derive(SurfaceMaterial, Asset, TypePath, Clone)]
@@ -533,7 +533,7 @@ struct Rock {
     #[texture] moss: Handle<Image>,
     #[variant] triplanar: bool,                              // → @if(TRIPLANAR)
     #[variant] quality: Quality,                             // → @if(QUALITY_HIGH) / constants::QUALITY
-    #[instance] wetness: f32,                                // por entidade (§9.5)
+    #[instance] wetness: f32,                                // per entity (§9.5)
 }
 ```
 
@@ -558,38 +558,38 @@ fn surface(in: SurfaceInput) -> Surface {
 }
 ```
 
-> ✅ **Fase 0 (spike C):** `@if/@else` em `let`/`return` consecutivos funciona. Todos os imports (inclusive os condicionais) têm de vir antes de qualquer declaração.
+> ✅ **Phase 0 (spike C):** `@if/@else` on consecutive `let`/`return` works. All imports (including conditional ones) must come before any declaration.
 
-**Implementação:** `#[derive(SurfaceMaterial)]` gera um `impl Material` (crate `bevy_material`) com:
+**Implementation:** `#[derive(SurfaceMaterial)]` generates an `impl Material` (`bevy_material` crate) with:
 
-- os shaders gerados;
-- `enable_prepass`, `enable_shadows` e `enable_oit` derivados do `blend` e dos atributos;
-- `specialize` a partir dos `#[variant]`;
-- `AsBindGroup` (bindless quando o material cabe nos limites; a 0.20 já decide isso pelas necessidades reais do material).
+- the generated shaders;
+- `enable_prepass`, `enable_shadows` and `enable_oit` derived from `blend` and the attributes;
+- `specialize` from the `#[variant]`s;
+- `AsBindGroup` (bindless when the material fits within the limits; 0.20 already decides this based on the material's actual needs).
 
 ### 9.3 Shading models
 
 - `Lit`, `Unlit`.
-- `Custom`: `fn light(s, l: LightSample, ctx) -> vec3` e `fn ambient(s, ctx) -> vec3`. O Prism envolve o light loop clusterizado do Bevy.
+- `Custom`: `fn light(s, l: LightSample, ctx) -> vec3` and `fn ambient(s, ctx) -> vec3`. Prism wraps Bevy's clustered light loop.
 
-  > ✅ **Fase 0 (spike D):** viável **sem upstream**. O template reimplementa o loop de luzes (~90 linhas) só com funções públicas (`clustering::*`, `shadows::fetch_*_shadow`, `getDistanceAttenuation`) e chama o `light()` do usuário por luz; `light_std::standard()` reproduz o PBR com 1/255. Ainda faltam spot verificado, contact shadows, lightmaps, env maps e clearcoat.
-- Modelos prontos em `prism_std`: `Toon`, `Foliage`, `Cloth`.
+  > ✅ **Phase 0 (spike D):** feasible **without upstream changes**. The template reimplements the light loop (~90 lines) using only public functions (`clustering::*`, `shadows::fetch_*_shadow`, `getDistanceAttenuation`) and calls the user's `light()` per light; `light_std::standard()` reproduces PBR within 1/255. Still missing: verified spot lights, contact shadows, lightmaps, env maps and clearcoat.
+- Built-in shading models in `prism_std`: `Toon`, `Foliage`, `Cloth`.
 
-### 9.4 Blend e estado
+### 9.4 Blend and state
 
-`blend = Opaque | Masked(0.5) | AlphaBlend | Premultiplied | Additive | Multiply`, mapeado para o `AlphaMode` do `bevy_material`, mais `cull`, `depth_write`, `depth_test`, `sort_bias` e `oit: bool`.
+`blend = Opaque | Masked(0.5) | AlphaBlend | Premultiplied | Additive | Multiply`, mapped to `bevy_material`'s `AlphaMode`, plus `cull`, `depth_write`, `depth_test`, `sort_bias` and `oit: bool`.
 
-### 9.5 Parâmetros por instância
+### 9.5 Per-instance parameters
 
-Os campos `#[instance]` vão para um struct gerado (`RockInstance`) guardado num buffer por instância, indexado pelo `MeshTag` da 0.20 (`MeshTag::new(slot)`). O **batching não quebra**.
+`#[instance]` fields go into a generated struct (`RockInstance`) stored in a per-instance buffer, indexed by 0.20's `MeshTag` (`MeshTag::new(slot)`). **Batching is not broken.**
 
 ```rust
 commands.spawn((Mesh3d(m), MeshMaterial3d(rock.clone()), RockInstance { wetness: 0.9 }));
 ```
 
-> ⚠️ verificar se usar o `MeshTag` como índice conflita com usos do próprio usuário. A alternativa é um buffer indexado pelo índice de instância do mesh.
+> ⚠️ verify whether using `MeshTag` as the index conflicts with the user's own uses of it. The alternative is a buffer indexed by the mesh's instance index.
 
-### 9.6 Parâmetros globais
+### 9.6 Global parameters
 
 ```rust
 #[derive(MaterialGlobals, Resource, Default)]
@@ -597,39 +597,39 @@ struct Weather { wind_dir: Vec2, wind_strength: f32, wetness: f32, snow: f32 }
 app.add_material_globals::<Weather>();
 ```
 
-- Ficam em `import bevy_prism::globals::weather::weather;` em todos os materiais e kernels.
-- São extraídos via `ExtractResource`. Como a 0.19+ suporta **resources imutáveis**, um global declarado imutável é enviado uma única vez.
+- Available via `import bevy_prism::globals::weather::weather;` in every material and kernel.
+- Extracted via `ExtractResource`. Since 0.19+ supports **immutable resources**, a global declared immutable is uploaded only once.
 
-### 9.7 Variantes e pré-compilação
+### 9.7 Variants and precompilation
 
-- `#[variant]` aceita `bool`, enums e `Option<Handle>`, e vira shader def (`@if(NAME)` ou `constants::NAME`).
-- **Stripping:** só as variantes usadas são compiladas.
-- **Pre-warm:** `prism.prewarm(&handles)` + um registro persistente de variantes vistas (`prism_pipelines.ron`) + o cache de pipelines do wgpu onde existir.
+- `#[variant]` accepts `bool`, enums and `Option<Handle>`, and becomes a shader def (`@if(NAME)` or `constants::NAME`).
+- **Stripping:** only the variants in use are compiled.
+- **Pre-warm:** `prism.prewarm(&handles)` + a persistent registry of seen variants (`prism_pipelines.ron`) + wgpu's pipeline cache where available.
 
-### 9.8 Materiais lendo compute
+### 9.8 Materials reading compute output
 
-`#[storage(read)]` e `GpuBuffer`/`GpuTexture` num material funcionam como no kernel, e o grafo (§8) garante a ordem.
+`#[storage(read)]` and `GpuBuffer`/`GpuTexture` in a material work just like in a kernel, and the graph (§8) guarantees the ordering.
 
-### 9.9 Outros tipos de material
+### 9.9 Other material types
 
-| Tipo Prism | Construído sobre (0.20) | Função do usuário |
+| Prism type | Built on (0.20) | User function |
 |---|---|---|
-| `PostProcessMaterial` | **`FullscreenMaterial`** + `schedule_configs` | `fn post(in: PostInput) -> vec4` com `bevy_prism::scene::*`; `#[post(stage = BeforeTonemap \| AfterTonemap)]`, `weight` |
-| `SurfaceMaterial2d` | **`MaterialExtension2d` / `ExtendedMaterial2d`** sobre `ColorMaterial` | `fn surface2d(in) -> Surface2d` |
-| `SpriteSurface` | **`SpriteMeshMaterial`** (sprites sobre `Mesh2d`, com `Sprite::alpha_mode`) | `fn sprite(in) -> vec4`, com acesso a `sample_sprite_texture`/`get_final_color` |
+| `PostProcessMaterial` | **`FullscreenMaterial`** + `schedule_configs` | `fn post(in: PostInput) -> vec4` with `bevy_prism::scene::*`; `#[post(stage = BeforeTonemap \| AfterTonemap)]`, `weight` |
+| `SurfaceMaterial2d` | **`MaterialExtension2d` / `ExtendedMaterial2d`** on top of `ColorMaterial` | `fn surface2d(in) -> Surface2d` |
+| `SpriteSurface` | **`SpriteMeshMaterial`** (sprites on `Mesh2d`, with `Sprite::alpha_mode`) | `fn sprite(in) -> vec4`, with access to `sample_sprite_texture`/`get_final_color` |
 | `UiSurfaceMaterial` | `UiMaterial` | `fn ui(in) -> vec4` |
-| `DecalMaterial` | decals do Bevy | `fn decal(in) -> Surface` |
+| `DecalMaterial` | Bevy decals | `fn decal(in) -> Surface` |
 | `SkyMaterial` | skybox / atmosphere | `fn sky(dir) -> vec3` |
 
-### 9.10 Futuro: surface em mesh shaders
+### 9.10 Future: surface in mesh shaders
 
-Quando a geometria vier de um `MeshTaskKernel` (task + mesh shader via `MeshPipelineDescriptor`), o mesmo `surface()` é reaproveitado no fragment. Isso fica para a Fase 5+, porque a 0.20 ainda não integra mesh shaders com materiais.
+When geometry comes from a `MeshTaskKernel` (task + mesh shader via `MeshPipelineDescriptor`), the same `surface()` is reused in the fragment stage. This is deferred to Phase 5+, because 0.20 does not yet integrate mesh shaders with materials.
 
 ---
 
-## 10. `prism_asset`: materiais e kernels como dados
+## 10. `prism_asset`: materials and kernels as data
 
-### 10.1 Material base e instâncias
+### 10.1 Base material and instances
 
 ```ron
 // assets/materials/rock.mat.ron
@@ -644,47 +644,47 @@ Quando a geometria vier de um `MeshTaskKernel` (task + mesh shader via `MeshPipe
 ( parent: "materials/rock.mat.ron", params: { moss_amount: 0.9 } )
 ```
 
-- Mesmas variantes significam mesmo pipeline, e com bindless entram no mesmo batch.
-- Edição via `Assets::get_mut`, que na 0.19+ retorna `AssetMut` e só emite `Modified` quando há mudança real. O Prism compara antes de escrever para não gerar re-uploads à toa.
+- Same variants mean the same pipeline, and with bindless they go into the same batch.
+- Editing via `Assets::get_mut`, which in 0.19+ returns `AssetMut` and only emits `Modified` when there is an actual change. Prism compares before writing to avoid needless re-uploads.
 
-### 10.2 Material dinâmico
+### 10.2 Dynamic material
 
 ```rust
-let m: Handle<DynamicSurfaceMaterial> = assets.load("materials/lava.mat.ron");   // `shader: "..."` sem tipo Rust
+let m: Handle<DynamicSurfaceMaterial> = assets.load("materials/lava.mat.ron");   // `shader: "..."` with no Rust type
 dyn_mats.get_mut(&m).unwrap().set("flow_speed", 2.0)?;
 ```
 
-### 10.3 Remapeamento de glTF
+### 10.3 glTF remapping
 
-Desde a 0.19 o glTF gera um `GltfMaterial` (sem depender do PBR). O Prism registra um mapeador:
+Since 0.19, glTF produces a `GltfMaterial` (with no dependency on PBR). Prism registers a mapper:
 
 ```rust
 app.add_gltf_material_mapper(|gltf: &GltfMaterial, label: &str| -> Option<PrismMaterialRef> {
     if gltf.name.as_deref()?.starts_with("rock") { Some(load("materials/rock.mat.ron").with_texture("albedo", gltf.base_color_texture.clone()?)) }
-    else { None }   // None → cai no StandardMaterial (/std)
+    else { None }   // None → falls back to StandardMaterial (/std)
 });
 ```
 
-Dá para usar regras por nome, por extensão glTF (`extras`) ou um arquivo `gltf_material_map.ron`. É o equivalente ao "material remap" na importação do Unity e do Unreal.
+You can use rules by name, by glTF extension (`extras`) or a `gltf_material_map.ron` file. It's the equivalent of the "material remap" on import in Unity and Unreal.
 
 ### 10.4 Hot reload
 
-| Mudança | Custo |
+| Change | Cost |
 |---|---|
-| Parâmetro | Upload do uniform |
-| Textura | Rebind |
-| Variante | Troca de pipeline (cacheado) |
-| Corpo do `.wesl` | Recompila os pipelines afetados; o antigo fica ativo até o novo estar pronto |
-| Layout / bindings | Regenera o módulo `prism_generated::*`, os layouts e os bind groups, e revalida |
-| Import alterado | Grafo de dependências de módulos WESL; recompila só os dependentes |
+| Parameter | Uniform upload |
+| Texture | Rebind |
+| Variant | Pipeline swap (cached) |
+| `.wesl` body | Recompiles the affected pipelines; the old one stays active until the new one is ready |
+| Layout / bindings | Regenerates the `prism_generated::*` module, layouts and bind groups, and revalidates |
+| Changed import | WESL module dependency graph; recompiles only the dependents |
 
-Save-back: o inspector grava as edições no `.mat.ron`.
+Save-back: the inspector writes edits back to the `.mat.ron`.
 
-> **Futuro:** quando o Bevy lançar o loader de `.bsn`, materiais e kernels poderão também ser declarados em BSN, ao lado das cenas.
+> **Future:** once Bevy ships the `.bsn` loader, materials and kernels can also be declared in BSN, alongside scenes.
 
 ---
 
-## 11. `prism_std`: algoritmos prontos
+## 11. `prism_std`: ready-made algorithms
 
 ```rust
 gpu.run(prism_std::scan::ExclusiveSum::new(&counts, &offsets));
@@ -693,25 +693,25 @@ gpu.run(prism_std::reduce::Sum::new(&values, &out));
 gpu.run(prism_std::compact::Compact::new(&src, &flags, &dst, &count));
 gpu.run(prism_std::histogram::Histogram::new(&data, &bins));
 gpu.run(prism_std::image::GaussianBlur::new(&img, 4.0));
-gpu.run(prism_std::image::GenerateMips::new(&img));    // ou reaproveitar o DownsamplePipeline da 0.20
+gpu.run(prism_std::image::GenerateMips::new(&img));    // or reuse 0.20's DownsamplePipeline
 gpu.run(prism_std::image::JumpFlood::new(&seeds, &sdf_out));
 gpu.run(prism_std::indirect::ArgsFromCount::new(&count, &args, 64));
 ```
 
-Usa subgroups via `@if(SUBGROUPS)`, com fallback em shared memory. Cada algoritmo traz teste contra a CPU e benchmark.
+Uses subgroups via `@if(SUBGROUPS)`, with a shared-memory fallback. Each algorithm ships with a test against the CPU and a benchmark.
 
 ---
 
 ## 12. `prism_debug`
 
-Como o WESL agora é padrão, o Prism **não** usa preprocessador próprio. O debug é feito com funções normais.
+Since WESL is now standard, Prism does **not** use a custom preprocessor. Debugging is done with regular functions.
 
-### 12.1 Watch de valores
+### 12.1 Value watch
 
 ```wesl
 import bevy_prism::debug;
-if debug::is_selected_thread() {           // thread ou pixel escolhido no inspector
-    debug::watch(0u, b.velocity);          // até N slots: f32, vec2/3/4, u32, i32
+if debug::is_selected_thread() {           // thread or pixel picked in the inspector
+    debug::watch(0u, b.velocity);          // up to N slots: f32, vec2/3/4, u32, i32
     debug::watch(1u, d);
 }
 ```
@@ -720,41 +720,41 @@ if debug::is_selected_thread() {           // thread ou pixel escolhido no inspe
 commands.entity(job).insert(DebugWatch::labels(["velocity", "dist"]));
 ```
 
-Os valores aparecem no inspector e no log. Tudo fica dentro de `@if(PRISM_DEBUG)` e some na variante de release.
+The values show up in the inspector and in the log. Everything sits inside `@if(PRISM_DEBUG)` and disappears in the release variant.
 
-### 12.2 Inspetor de pixel e de thread
+### 12.2 Pixel and thread inspector
 
-- Um clique num pixel mostra `SurfaceInput` e `Surface` naquele pixel, mais o resultado da iluminação. Funciona por uma variante de debug que escreve os valores num buffer quando `frag_coord == selected`.
-- Para compute, escolhe-se o `global_invocation_id`.
+- Clicking a pixel shows `SurfaceInput` and `Surface` at that pixel, plus the lighting result. It works through a debug variant that writes the values to a buffer when `frag_coord == selected`.
+- For compute, you pick the `global_invocation_id`.
 
-### 12.3 Modos de visualização e outros
+### 12.3 Visualization modes and other tools
 
-- Modos: base color, normal, roughness, metallic, AO, emissive, overdraw, id do material e da variante, complexidade.
+- Modes: base color, normal, roughness, metallic, AO, emissive, overdraw, material and variant id, complexity.
 - **NaN/Inf detector.**
-- Labels/debug groups automáticos em todos os passes (RenderDoc, PIX, Xcode).
-- **Integração com o render recovery:** o painel mostra os erros de GPU tipados da 0.19+ (`ErrorType::Validation` etc.) associados ao job ou material que os causou.
+- Automatic labels/debug groups on every pass (RenderDoc, PIX, Xcode).
+- **Integration with render recovery:** the panel shows 0.19+'s typed GPU errors (`ErrorType::Validation` etc.) attributed to the job or material that caused them.
 
 ---
 
 ## 13. `prism_inspector` (UI)
 
-| Painel | Conteúdo |
+| Panel | Contents |
 |---|---|
-| Materials | Lista, parâmetros ao vivo (tipados pela reflection), variantes, preview, "Save" |
-| Compute | Jobs e sequências: estado, pausa, step de frame, timings, escopo (global/por view) |
-| Buffers | Tabela struct-aware (`GpuType`), histograma, gráfico |
-| Textures | Canais, mip, slice 3D, exposure, valor sob o cursor |
-| Graph | DAG da GPU → sistemas gerados e ordem final |
-| Errors | Erros de shader (arquivo:linha clicável) e erros de GPU |
+| Materials | List, live parameters (typed via reflection), variants, preview, "Save" |
+| Compute | Jobs and sequences: state, pause, frame step, timings, scope (global/per view) |
+| Buffers | Struct-aware table (`GpuType`), histogram, plot |
+| Textures | Channels, mip, 3D slice, exposure, value under the cursor |
+| Graph | GPU DAG → generated systems and final order |
+| Errors | Shader errors (clickable file:line) and GPU errors |
 
-**UI:** a 0.20 já tem **Feathers** maduro (color input, list views, dropdowns, menus) e `EditableText`. Recomendação: fazer o inspector em **Feathers/bevy_ui** (nativo, sem dependência de egui, e alinhado ao futuro editor do Bevy), com um núcleo sem UI (`prism_inspector_core`). O egui fica como alternativa opcional.
+**UI:** 0.20 already has a mature **Feathers** (color input, list views, dropdowns, menus) and `EditableText`. Recommendation: build the inspector in **Feathers/bevy_ui** (native, no egui dependency, and aligned with Bevy's future editor), with a UI-less core (`prism_inspector_core`). egui remains an optional alternative.
 
 ---
 
 ## 14. `prism_test`
 
 ```rust
-#[prism_test]   // skip se não houver adapter; em CI usa lavapipe/WARP
+#[prism_test]   // skipped if there is no adapter; CI uses lavapipe/WARP
 fn exclusive_sum_matches_cpu(gpu: &mut GpuTestContext) {
     let input = gpu.buffer(vec![1u32; 4096]);
     let out   = gpu.buffer_uninit::<u32>(4096);
@@ -762,8 +762,8 @@ fn exclusive_sum_matches_cpu(gpu: &mut GpuTestContext) {
     assert_eq!(gpu.read(&out), (0..4096).collect::<Vec<u32>>());
 }
 
-#[prism_test(shuffle_seeds = 16)]   // ScheduleBuildSettings::shuffle_seed da 0.20
-fn boids_order_independent(gpu: &mut GpuTestContext) { /* mesmo resultado em 16 ordens de sistemas */ }
+#[prism_test(shuffle_seeds = 16)]   // 0.20's ScheduleBuildSettings::shuffle_seed
+fn boids_order_independent(gpu: &mut GpuTestContext) { /* same result across 16 system orderings */ }
 
 #[prism_test]
 fn rock_material_golden(gpu: &mut GpuTestContext) {
@@ -776,143 +776,143 @@ fn rock_material_golden(gpu: &mut GpuTestContext) {
 
 ## 15. `prism_nodes`: shader graph
 
-- O graph é um asset (`.pgraph`) que compila para **WESL padrão** usando o contrato `surface@1`.
-- **Nós definidos por funções WESL com metadados num sidecar** (`noise.nodes.ron`) ou em comentários de documentação (`/// @node(...)`, que são só comentários e não quebram o WESL):
+- The graph is an asset (`.pgraph`) that compiles to **standard WESL** using the `surface@1` contract.
+- **Nodes defined by WESL functions with metadata in a sidecar** (`noise.nodes.ron`) or in doc comments (`/// @node(...)`, which are just comments and don't break WESL):
 
   ```wesl
   /// @node(category = "Noise", name = "FBM")
   /// @param(octaves, range = 1..8, default = 4)
   fn fbm(p: vec3<f32>, octaves: i32) -> f32 { ... }
   ```
-- Subgraphs viram funções; "Convert to code" exporta WESL; há preview por nó.
-- Graphs de compute ficam para depois.
-- **UI:** Feathers (pan/zoom, nós e conexões como widgets).
+- Subgraphs become functions; "Convert to code" exports WESL; there is a per-node preview.
+- Compute graphs come later.
+- **UI:** Feathers (pan/zoom, nodes and connections as widgets).
 
 ---
 
-## 16. `prism_vfx` (demonstrador)
+## 16. `prism_vfx` (showcase)
 
-Partículas GPU construídas **só** com a API pública: `spawn → update → compact → sort → draw (GpuInstances::indirect)`, mais colisão com a depth do prepass via `Scope::PerView`. Serve de dogfooding: se for doloroso escrevê-lo, é bug na API.
+GPU particles built **only** with the public API: `spawn → update → compact → sort → draw (GpuInstances::indirect)`, plus collision with the prepass depth via `Scope::PerView`. It serves as dogfooding: if it's painful to write, that's a bug in the API.
 
 ---
 
-## 17. Como tudo funciona num frame (Bevy 0.20)
+## 17. How it all works in a frame (Bevy 0.20)
 
 ```
 MAIN WORLD
- ├─ sistemas do usuário: componentes (Kernel, Dispatch, materiais), globals, GpuCommands
+ ├─ user systems: components (Kernel, Dispatch, materials), globals, GpuCommands
  ├─ PrismSystems::Prepare (PostUpdate)
- │    • valida bindings vs reflection (erro → evento; job marcado "Error")
- │    • change detection → bind groups/uniforms sujos; RunOnce/OnChange/FixedHz → "dispatch neste frame?"
+ │    • validates bindings vs reflection (error → event; job marked "Error")
+ │    • change detection → dirty bind groups/uniforms; RunOnce/OnChange/FixedHz → "dispatch this frame?"
  └─ ExtractSchedule (bevy_extract; SyncComponent<RenderApp>, #[extract_app(RenderApp)])
-      • extração diferencial de jobs, comandos, params, globals, readbacks
+      • differential extraction of jobs, commands, params, globals, readbacks
 
 RENDER WORLD
- ├─ RenderStartup: recursos base do Prism (init_gpu_resource), layouts dos módulos embedded
+ ├─ RenderStartup: Prism base resources (init_gpu_resource), layouts of the embedded modules
  ├─ Render schedule
  │    • RenderSystems::Specialize → pipelines (SpecializedComputePipelines / Material specialize)
- │         pendente → PipelinePolicy
- │    • RenderSystems::Prepare → bind groups (cache por layout + ids/gerações), uploads diferenciais
- │    • prism_graph: DAG por recurso → plano de execução por estágio
+ │         pending → PipelinePolicy
+ │    • RenderSystems::Prepare → bind groups (cache by layout + ids/generations), differential uploads
+ │    • prism_graph: per-resource DAG → per-stage execution plan
  ├─ RenderGraph schedule (Begin → Render → Submit → Finish)
- │    • executor FrameStart   (.before(camera_driver))
- │    • Core3d / Core2d por câmera:
+ │    • FrameStart executor   (.before(camera_driver))
+ │    • Core3d / Core2d per camera:
  │         BeforePrepass → [Core3dSystems::Prepass] → AfterPrepass → [MainPass] → AfterMainPass
  │         → [EarlyPostProcess] → [PostProcess] (+ PostProcessMaterial via FullscreenMaterial)
- │      cada executor = um sistema com RenderContext (+ ViewQuery para Scope::PerView),
- │      com ordenação FORTE contra os sistemas do Bevy
- │    • executor FrameEnd → cópias de readback (staging ring)
- └─ map assíncrono → GpuRead<T> no main world N frames depois
+ │      each executor = one system with RenderContext (+ ViewQuery for Scope::PerView),
+ │      with STRONG ordering against Bevy's systems
+ │    • FrameEnd executor → readback copies (staging ring)
+ └─ async map → GpuRead<T> in the main world N frames later
 
-ERROS
- • erro de shader → ShaderError + overlay; pipeline antigo mantido
- • erro de GPU → RenderErrorHandler (wrapper do Prism) → Recover: invalida caches, re-upload, re-run
+ERRORS
+ • shader error → ShaderError + overlay; old pipeline kept
+ • GPU error → RenderErrorHandler (Prism wrapper) → Recover: invalidate caches, re-upload, re-run
 ```
 
 ---
 
-## 18. Comparação
+## 18. Comparison
 
-| Capacidade | Bevy 0.20 | Godot | Unity | Unreal | **Prism** |
+| Capability | Bevy 0.20 | Godot | Unity | Unreal | **Prism** |
 |---|---|---|---|---|---|
-| Material só com superfície | ⚠️ ExtendedMaterial + internos | ✅ `fragment()` | ✅ Shader Graph | ✅ Material Editor | ✅ `surface()` |
-| Custom lighting | ⚠️ difícil | ✅ `light()` | ⚠️ | ⚠️ | ✅ `light()` |
-| Post-process de alto nível | ✅ `FullscreenMaterial` | ✅ | ✅ | ✅ | ✅ + acesso padronizado à cena |
-| Materiais 2D/sprite customizáveis | ✅ `MaterialExtension2d`, `SpriteMeshMaterial` | ✅ | ✅ | – | ✅ mesmo modelo do 3D |
+| Surface-only material | ⚠️ ExtendedMaterial + internals | ✅ `fragment()` | ✅ Shader Graph | ✅ Material Editor | ✅ `surface()` |
+| Custom lighting | ⚠️ hard | ✅ `light()` | ⚠️ | ⚠️ | ✅ `light()` |
+| High-level post-process | ✅ `FullscreenMaterial` | ✅ | ✅ | ✅ | ✅ + standardized scene access |
+| Customizable 2D/sprite materials | ✅ `MaterialExtension2d`, `SpriteMeshMaterial` | ✅ | ✅ | – | ✅ same model as 3D |
 | Material instances | ❌ | ⚠️ | ✅ | ✅ | ✅ `.mat.ron` + parent |
-| Params por objeto sem quebrar batch | ⚠️ manual (`MeshTag`) | ✅ | ✅ MPB | ✅ | ✅ `#[instance]` |
-| Params globais | ❌ manual | ✅ | ✅ | ✅ MPC | ✅ `MaterialGlobals` |
-| Remapeamento de materiais glTF | ⚠️ manual (`GltfExtensionHandler`) | ✅ | ✅ | ✅ | ✅ mapper/arquivo |
-| Compute em poucas linhas | ⚠️ melhor (sistema), ainda verboso | ⚠️ | ✅ | ⚠️ | ✅ |
-| Ordem compute↔render automática | ❌ (weak ordering não vê a GPU) | ❌ | ⚠️ | ✅ RDG | ✅ |
-| Tipos partilhados CPU↔GPU | ❌ | ❌ | ❌ | ⚠️ | ✅ `GpuType` (bytemuck + WESL) |
-| Linguagem com módulos | ✅ WESL | ⚠️ | ⚠️ HLSL includes | ⚠️ | ✅ WESL + `bevy_prism::*` |
-| Recuperação de device lost | ✅ `RenderErrorHandler` | ⚠️ | ✅ | ✅ | ✅ + restauração dos recursos do Prism |
-| Algoritmos GPU prontos | ❌ | ❌ | ⚠️ | ✅ | ✅ |
-| Debug de valores no shader | ❌ | ❌ | ❌ | ⚠️ | ✅ `debug::watch` |
-| Testes de shader headless | ❌ | ❌ | ⚠️ | ⚠️ | ✅ (+ shuffle de schedule) |
-| Shader graph | ❌ | ✅ | ✅ | ✅ | ✅ (fase 6) |
+| Per-object params without breaking batching | ⚠️ manual (`MeshTag`) | ✅ | ✅ MPB | ✅ | ✅ `#[instance]` |
+| Global params | ❌ manual | ✅ | ✅ | ✅ MPC | ✅ `MaterialGlobals` |
+| glTF material remapping | ⚠️ manual (`GltfExtensionHandler`) | ✅ | ✅ | ✅ | ✅ mapper/file |
+| Compute in a few lines | ⚠️ better (system), still verbose | ⚠️ | ✅ | ⚠️ | ✅ |
+| Automatic compute↔render ordering | ❌ (weak ordering can't see the GPU) | ❌ | ⚠️ | ✅ RDG | ✅ |
+| Shared CPU↔GPU types | ❌ | ❌ | ❌ | ⚠️ | ✅ `GpuType` (bytemuck + WESL) |
+| Language with modules | ✅ WESL | ⚠️ | ⚠️ HLSL includes | ⚠️ | ✅ WESL + `bevy_prism::*` |
+| Device-lost recovery | ✅ `RenderErrorHandler` | ⚠️ | ✅ | ✅ | ✅ + restoring Prism's resources |
+| Ready-made GPU algorithms | ❌ | ❌ | ⚠️ | ✅ | ✅ |
+| Value debugging in shaders | ❌ | ❌ | ❌ | ⚠️ | ✅ `debug::watch` |
+| Headless shader tests | ❌ | ❌ | ⚠️ | ⚠️ | ✅ (+ schedule shuffle) |
+| Shader graph | ❌ | ✅ | ✅ | ✅ | ✅ (phase 6) |
 
 ---
 
 ## 19. Roadmap
 
-Os tamanhos são relativos (S < M < L < XL). Cada fase tem uma **demo de aceitação**.
+Sizes are relative (S < M < L < XL). Each phase has an **acceptance demo**.
 
-| Fase | Entrega | Tam. | Demo de aceitação |
+| Phase | Deliverable | Size | Acceptance demo |
 |---|---|---|---|
-| **0. Spikes na 0.20** ✅ concluída | (a) módulo WESL gerado via `embedded://` e importável; importar `var` de binding entre módulos; (b) sistema executor em `Core3d` e em `RenderGraph`, com ordenação forte e `Scope::PerView` com `ViewQuery`; (c) `surface()` → template chamando `bevy_pbr::render::*` (forward + prepass + OIT); (d) light loop com callback `light()`; (e) existência e API do `Readback` na 0.20; (f) comportamento do `RenderErrorHandler::Recover` com recursos do Prism | S–M | 6 protótipos + relatório de viabilidade |
-| **1. Compute MVP** | `GpuType` (bytemuck + auto_pad + WESL), `GpuBuffer<T>`/`GpuTexture` sobre `ShaderBuffer`, `derive(Kernel)`, `Dispatch`, `RunEvery/Once`, `GpuStage`, readback tipado, erros mapeados | M | Game of Life + boids 100k com contagem lida na CPU, **< 80 linhas de Rust** |
-| **2. Compute completo** | `ComputeJob`, `GpuCommands`, `DoubleBuffer`, sequências, indirect, `Scope::PerView`, grafo por recurso, `add_prism_render_system`, `prism_std`, `prism_test` (+ shuffle), headless, recovery, timings | L | Fluido 2D + 1M partículas com sort e colisão com depth |
-| **3. Surface materials** | `SurfaceMaterial` (sobre `bevy_material`), `surface@1` (forward/deferred/prepass/shadow/OIT), Lit/Unlit, `vertex()`, blend, `#[instance]`, `MaterialGlobals`, variantes, `GpuInstances` | L | Campo de grama (§3) + rocha com musgo + água |
-| **4. Assets e ferramentas** | `.mat.ron`, instâncias, `DynamicSurfaceMaterial`, remapeamento de glTF, hot reload completo, inspector (Feathers), `debug::watch`, inspetor de pixel/thread, pre-warm | L | Editar um material ao vivo e salvar; importar um glTF com materiais remapeados; depurar um NaN |
-| **5. Expansão** | `light()` customizado, `PostProcessMaterial` (sobre `FullscreenMaterial`), `SurfaceMaterial2d`/`SpriteSurface`, decal/sky/UI, `prism_vfx` v1, experimento com mesh shaders | L | Cena toon com outline, um jogo 2D com sprites customizados, partículas |
-| **6. Shader graph** | `.pgraph`, nós a partir de WESL, subgraphs, preview, export para código, UI em Feathers | XL | Rocha recriada no graph com resultado igual pixel a pixel |
-| **7. Upstream** | RFCs e PRs para o Bevy: `GpuType`, ordenação por recurso da GPU, contrato de surface, API de kernels | – | Partes do Prism viram API oficial |
+| **0. Spikes on 0.20** ✅ complete | (a) WESL module generated via `embedded://` and importable; importing a binding `var` across modules; (b) executor system in `Core3d` and in `RenderGraph`, with strong ordering and `Scope::PerView` with `ViewQuery`; (c) `surface()` → template calling `bevy_pbr::render::*` (forward + prepass + OIT); (d) light loop with a `light()` callback; (e) existence and API of `Readback` in 0.20; (f) behavior of `RenderErrorHandler::Recover` with Prism resources | S–M | 6 prototypes + feasibility report |
+| **1. Compute MVP** | `GpuType` (bytemuck + auto_pad + WESL), `GpuBuffer<T>`/`GpuTexture` on top of `ShaderBuffer`, `derive(Kernel)`, `Dispatch`, `RunEvery/Once`, `GpuStage`, typed readback, mapped errors | M | Game of Life + 100k boids with the count read back on the CPU, **< 80 lines of Rust** |
+| **2. Full compute** | `ComputeJob`, `GpuCommands`, `DoubleBuffer`, sequences, indirect, `Scope::PerView`, per-resource graph, `add_prism_render_system`, `prism_std`, `prism_test` (+ shuffle), headless, recovery, timings | L | 2D fluid + 1M particles with sorting and depth collision |
+| **3. Surface materials** | `SurfaceMaterial` (on top of `bevy_material`), `surface@1` (forward/deferred/prepass/shadow/OIT), Lit/Unlit, `vertex()`, blend, `#[instance]`, `MaterialGlobals`, variants, `GpuInstances` | L | Grass field (§3) + mossy rock + water |
+| **4. Assets and tooling** | `.mat.ron`, instances, `DynamicSurfaceMaterial`, glTF remapping, full hot reload, inspector (Feathers), `debug::watch`, pixel/thread inspector, pre-warm | L | Edit a material live and save it; import a glTF with remapped materials; debug a NaN |
+| **5. Expansion** | custom `light()`, `PostProcessMaterial` (on top of `FullscreenMaterial`), `SurfaceMaterial2d`/`SpriteSurface`, decal/sky/UI, `prism_vfx` v1, mesh shader experiment | L | Toon scene with outlines, a 2D game with custom sprites, particles |
+| **6. Shader graph** | `.pgraph`, nodes from WESL, subgraphs, preview, export to code, Feathers UI | XL | Rock recreated in the graph with a pixel-identical result |
+| **7. Upstream** | RFCs and PRs to Bevy: `GpuType`, GPU-resource ordering, surface contract, kernel API | – | Parts of Prism become official API |
 
 ---
 
-## 20. Riscos e mitigação
+## 20. Risks and mitigation
 
-| Risco | Impacto | Mitigação |
+| Risk | Impact | Mitigation |
 |---|---|---|
-| A 0.21 (provavelmente no início de 2027) muda de novo as APIs de render; o ritmo é de cerca de 2 releases por ano, com renomeações grandes (render graph, ShaderBuffer, caminhos WESL) | Alto | `prism_bevy_compat`; versão do Prism pinada por versão do Bevy; CI contra a `main` do Bevy para antecipar |
-| `surface@1` depende de funções WESL internas do `bevy_pbr` | Alto | Template mantido pelo Prism + golden tests; propor upstream um "surface hook" oficial |
-| Custom lighting precisa de um hook no light loop | Baixo (era Médio) | ✅ Spike D: reimplementação do loop com funções públicas + golden test; PR upstream opcional |
-| Importar `var` de binding entre módulos WESL pode não ser suportado | ✅ Resolvido | Spike A: funciona |
-| Source maps do WESL para erros | Baixo | Spike H: mapeamento próprio por declaração + linha, já prototipado |
-| `Readback` do Bevy não sobrevive a recover | Médio | Spike F: readback próprio tolerante a recovery (bead na Fase 2) |
-| Ordenação weak da 0.20 reordenar sistemas do Prism | Médio | Executores com ordenação **forte** + testes com `shuffle_seed` |
-| Sem compute no WebGL2; sem mesh shaders na web | Baixo | `GpuCapabilities` + política configurável |
-| Bindless com `binding_array` mais lento no Metal (nota da 0.19) | Baixo | O Prism respeita a decisão de bindless do Bevy; expõe `#[material(bindless = Auto \| Off)]` |
-| Escopo enorme | Alto | Fases com demos; a Fase 1 sozinha já é publicável |
+| 0.21 (probably in early 2027) changes the render APIs again; the pace is about 2 releases a year, with large renames (render graph, ShaderBuffer, WESL paths) | High | `prism_bevy_compat`; Prism version pinned per Bevy version; CI against Bevy's `main` to get ahead of changes |
+| `surface@1` depends on internal WESL functions of `bevy_pbr` | High | Template maintained by Prism + golden tests; propose an official "surface hook" upstream |
+| Custom lighting needs a hook in the light loop | Low (was Medium) | ✅ Spike D: reimplementation of the loop using public functions + golden test; optional upstream PR |
+| Importing a binding `var` across WESL modules might not be supported | ✅ Resolved | Spike A: it works |
+| WESL source maps for errors | Low | Spike H: custom per-declaration + line mapping, already prototyped |
+| Bevy's `Readback` doesn't survive a recover | Medium | Spike F: custom recovery-tolerant readback (bead in Phase 2) |
+| 0.20's weak ordering reordering Prism's systems | Medium | Executors with **strong** ordering + tests with `shuffle_seed` |
+| No compute on WebGL2; no mesh shaders on the web | Low | `GpuCapabilities` + configurable policy |
+| Bindless with `binding_array` slower on Metal (0.19 note) | Low | Prism respects Bevy's bindless decision; exposes `#[material(bindless = Auto \| Off)]` |
+| Huge scope | High | Phases with demos; Phase 1 alone is already publishable |
 
 ---
 
-## 21. Decisões em aberto
+## 21. Open decisions
 
-1. **Nome:** Prism? Outro?
-2. **Política de versões:** suportar só a versão estável mais recente do Bevy (recomendado) ou manter duas?
-3. **Kernel:** asset, componente ou ambos? (Recomendação: definição = derive/asset; execução = componente.)
-4. **Inspector:** Feathers (recomendado) ou egui?
-5. **Formato:** `.mat.ron` agora e migrar para BSN quando o loader `.bsn` sair?
-6. **Bindings gerados (§5.3):** sempre ou opt-in?
-7. **Estratégia:** crate do ecossistema primeiro e upstream depois (recomendado).
-
----
-
-## 22. Próximos passos sugeridos
-
-1. ~~Fechar as decisões e fazer os spikes da Fase 0~~ ✅ (ver `docs/phase-0.md` e `docs/decisions.md`).
-2. Começar a Fase 1 (`bd ready`) com a demo de boids como meta.
+1. **Name:** Prism? Something else?
+2. **Versioning policy:** support only the latest stable Bevy release (recommended) or maintain two?
+3. **Kernel:** asset, component or both? (Recommendation: definition = derive/asset; execution = component.)
+4. **Inspector:** Feathers (recommended) or egui?
+5. **Format:** `.mat.ron` now and migrate to BSN when the `.bsn` loader ships?
+6. **Generated bindings (§5.3):** always or opt-in?
+7. **Strategy:** ecosystem crate first and upstream later (recommended).
 
 ---
 
-## 23. Fontes (base 0.20)
+## 22. Suggested next steps
 
-- [Bevy 0.20 (notas de lançamento)](https://bevy.org/news/bevy-0-20/): WESL nativo, mesh shaders, sprite materials, 2D material extension, Solari, weak ordering.
-- [Guia de migração 0.19 → 0.20](https://bevy.org/learn/migration-guides/0-19-to-0-20/): `.wesl`, `import ...;`, `@if`, `constants::`, caminhos `bevy_pbr::render::*`, `ShaderBuffer` com bytemuck, `BindGroupBuilder`, `enable_oit`, `SpriteMeshMaterial`, `bevy_extract`, `chain_weak`, `shuffle_seed`, `MeshTag::new`.
-- [Bevy 0.19 (notas de lançamento)](https://bevy.org/news/bevy-0-19/): render graph → sistemas, render recovery, partial bindless.
-- [Guia de migração 0.18 → 0.19](https://bevy.org/learn/migration-guides/0-18-to-0-19/): `Core3dSystems`, `RenderContext` como SystemParam, `bevy_material`, `ShaderStorageBuffer` → `ShaderBuffer`, `FullscreenMaterial::schedule_configs`, `GltfMaterial`.
-- [Bevy 0.18 (notas de lançamento)](https://bevy.org/news/bevy-0-18/): `FullscreenMaterial`.
-- [Guia de migração 0.17 → 0.18](https://bevy.org/learn/migration-guides/0-17-to-0-18/): `BindGroupLayoutDescriptor` em pipelines, `enable_prepass`/`enable_shadows`, draw functions por fase.
+1. ~~Settle the decisions and run the Phase 0 spikes~~ ✅ (see `docs/phase-0.md` and `docs/decisions.md`).
+2. Start Phase 1 (`bd ready`) with the boids demo as the goal.
+
+---
+
+## 23. Sources (0.20 baseline)
+
+- [Bevy 0.20 (release notes)](https://bevy.org/news/bevy-0-20/): native WESL, mesh shaders, sprite materials, 2D material extension, Solari, weak ordering.
+- [Migration guide 0.19 → 0.20](https://bevy.org/learn/migration-guides/0-19-to-0-20/): `.wesl`, `import ...;`, `@if`, `constants::`, `bevy_pbr::render::*` paths, `ShaderBuffer` with bytemuck, `BindGroupBuilder`, `enable_oit`, `SpriteMeshMaterial`, `bevy_extract`, `chain_weak`, `shuffle_seed`, `MeshTag::new`.
+- [Bevy 0.19 (release notes)](https://bevy.org/news/bevy-0-19/): render graph → systems, render recovery, partial bindless.
+- [Migration guide 0.18 → 0.19](https://bevy.org/learn/migration-guides/0-18-to-0-19/): `Core3dSystems`, `RenderContext` as a SystemParam, `bevy_material`, `ShaderStorageBuffer` → `ShaderBuffer`, `FullscreenMaterial::schedule_configs`, `GltfMaterial`.
+- [Bevy 0.18 (release notes)](https://bevy.org/news/bevy-0-18/): `FullscreenMaterial`.
+- [Migration guide 0.17 → 0.18](https://bevy.org/learn/migration-guides/0-17-to-0-18/): `BindGroupLayoutDescriptor` in pipelines, `enable_prepass`/`enable_shadows`, per-phase draw functions.

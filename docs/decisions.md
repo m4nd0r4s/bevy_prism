@@ -1,59 +1,59 @@
-# Decisões (ADR) — Fase 0
+# Decisions (ADR) — Phase 0
 
-Registro das decisões da Fase 0. Cada uma corresponde a um bead do tipo `decision` no épico da Fase 0.
-Data: 2026-11-24. São revogáveis: para mudar uma, edite este arquivo e reabra o bead.
+Record of the Phase 0 decisions. Each one corresponds to a bead of type `decision` in the Phase 0 epic.
+Date: 2026-11-24. They are revocable: to change one, edit this file and reopen the bead.
 
 ---
 
-## D1 — Política de versões do Bevy
+## D1 — Bevy version policy
 
-**Decisão:** suportar **só a versão estável mais recente** do Bevy, que hoje é a **0.20.x**.
+**Decision:** support **only the latest stable version** of Bevy, which today is **0.20.x**.
 
-- Cada versão minor do Prism mira uma versão do Bevy. O README terá uma tabela de compatibilidade (`prism 0.1 ↔ bevy 0.20`).
-- Toda a API interna do Bevy passa pela `prism_bevy_compat`, que é a única crate a migrar a cada release.
-- Para antecipar quebras, o projeto acompanha a `main` do Bevy (bead "Acompanhar Bevy main / 0.21").
+- Each Prism minor version targets one Bevy version. The README will have a compatibility table (`prism 0.1 ↔ bevy 0.20`).
+- All of Bevy's internal API goes through `prism_bevy_compat`, which is the only crate to migrate on each release.
+- To anticipate breakage, the project tracks Bevy's `main` (bead "Track Bevy main / 0.21").
 
-**Por quê:** o Bevy lança cerca de 2 releases por ano com mudanças grandes no render (render graph → sistemas, `ShaderBuffer`, WESL). Suportar duas versões ao mesmo tempo duplicaria a crate de compatibilidade sem benefício real para um projeto pequeno. É também o que o ecossistema do Bevy pratica.
+**Why:** Bevy ships about 2 releases a year with large rendering changes (render graph → systems, `ShaderBuffer`, WESL). Supporting two versions at once would duplicate the compat crate with no real benefit for a small project. It is also what the Bevy ecosystem does.
 
-## D2 — Kernel: definição vs execução
+## D2 — Kernel: definition vs execution
 
-**Decisão:** a **definição** de um kernel é um `#[derive(Kernel)]` (tipado) ou um `Handle<Kernel>` carregado de `shader.wesl#entry` (dinâmico). A **execução** é sempre um componente (`Dispatch` + `RunEvery`/`RunOnce`) ou um comando (`GpuCommands`).
+**Decision:** a kernel's **definition** is a `#[derive(Kernel)]` (typed) or a `Handle<Kernel>` loaded from `shader.wesl#entry` (dynamic). **Execution** is always a component (`Dispatch` + `RunEvery`/`RunOnce`) or a command (`GpuCommands`).
 
-**Por quê:** separar "o que" de "quando" permite reutilizar a mesma definição com vários agendamentos, mantém os jobs inspecionáveis como entidades e segue o modelo do `Material` (definição) + `MeshMaterial3d` (uso).
+**Why:** separating "what" from "when" lets the same definition be reused with several schedules, keeps jobs inspectable as entities, and follows the model of `Material` (definition) + `MeshMaterial3d` (usage).
 
-## D3 — UI do inspector
+## D3 — Inspector UI
 
-**Decisão:** usar **Feathers / bevy_ui** nativo, com um núcleo sem UI (`prism_inspector_core`). O egui fica fora do escopo inicial e pode entrar depois como frontend alternativo sobre o mesmo núcleo.
+**Decision:** use native **Feathers / bevy_ui**, with a UI-less core (`prism_inspector_core`). egui is out of the initial scope and may come later as an alternative frontend over the same core.
 
-**Por quê:** o `bevy_feathers` 0.20.1 já tem os widgets necessários (`listview`, `select`, `number_input`, `color_input`, `color_wheel`, `slider`, `text_input`, `dialog`, `menu`, `checkbox`, `toggle_switch`, `disclosure_toggle`, `scrollbar`). Isso evita a dependência do egui e alinha o inspector com o futuro editor oficial do Bevy.
+**Why:** `bevy_feathers` 0.20.1 already has the needed widgets (`listview`, `select`, `number_input`, `color_input`, `color_wheel`, `slider`, `text_input`, `dialog`, `menu`, `checkbox`, `toggle_switch`, `disclosure_toggle`, `scrollbar`). This avoids the egui dependency and aligns the inspector with Bevy's future official editor.
 
-## D4 — Bindings gerados (`prism_generated::*`)
+## D4 — Generated bindings (`prism_generated::*`)
 
-**Decisão:** bindings **sempre gerados** num módulo `prism_generated::<nome>`, que o shader do usuário importa (`import prism_generated::grass::{params, blades};` ou `import prism_generated::grass;` + `grass::params`). Há um **opt-out**: o usuário declara os bindings à mão e o Prism só valida contra a reflection.
+**Decision:** bindings are **always generated** in a `prism_generated::<name>` module, which the user's shader imports (`import prism_generated::grass::{params, blades};` or `import prism_generated::grass;` + `grass::params`). There is an **opt-out**: the user declares the bindings by hand and Prism only validates them against reflection.
 
-**Por quê:** o spike A provou na 0.20.1 que:
+**Why:** spike A proved on 0.20.1 that:
 
-- um módulo registrado com `Shader::from_wesl(src, "embedded://...")` é importável;
-- é possível importar `var`s de binding desse módulo;
-- `@group(constants::MATERIAL_BIND_GROUP)` funciona dentro do módulo gerado;
-- substituir o módulo recompila todos os pipelines dependentes.
+- a module registered with `Shader::from_wesl(src, "embedded://...")` is importable;
+- binding `var`s can be imported from that module;
+- `@group(constants::MATERIAL_BIND_GROUP)` works inside the generated module;
+- replacing the module recompiles all dependent pipelines.
 
-O fallback por concatenação não é necessário (ele funcionaria, mas exigiria um merge de AST).
+The concatenation fallback is not needed (it would work, but would require an AST merge).
 
-## D5 — Nome do projeto e das crates
+## D5 — Project and crate names
 
-**Decisão:** manter **Prism**.
+**Decision:** keep **Prism**.
 
-- A crate umbrella é **`bevy_prism`** (o nome estava livre no crates.io em 2026-11-24: a API devolveu 404).
-- As sub-crates têm nomes internos `prism_*`. Na publicação, saem como **`bevy_prism_*`** (por exemplo `bevy_prism_shader`), para evitar colisões com nomes genéricos `prism_*` e seguir a convenção `bevy_*` do ecossistema.
-- Até a publicação, os nomes internos continuam `prism_*`, e a renomeação dos packages entra no bead de publicação.
+- The umbrella crate is **`bevy_prism`** (the name was free on crates.io on 2026-11-24: the API returned 404).
+- Sub-crates have internal names `prism_*`. When published, they ship as **`bevy_prism_*`** (e.g. `bevy_prism_shader`), to avoid collisions with generic `prism_*` names and to follow the ecosystem's `bevy_*` convention.
+- Until publication, the internal names stay `prism_*`, and renaming the packages is part of the publication bead.
 
-## D6 — Formato dos materiais como dados
+## D6 — Format for materials as data
 
-**Decisão:** usar **`.mat.ron` agora** e reavaliar o BSN quando o Bevy lançar o loader de arquivos `.bsn`.
+**Decision:** use **`.mat.ron` now** and re-evaluate BSN when Bevy ships the `.bsn` file loader.
 
-**Por quê:** na 0.20, o BSN existe apenas como macro `bsn!`. A documentação do `bevy_scene` 0.20.1 diz que os assets `.bsn` virão "in the future", e não há `AssetLoader` de `.bsn`. O RON é o formato de dados padrão do ecossistema e tem suporte a `serde` e `Reflect`. O acompanhamento fica no bead "Acompanhar Bevy main / 0.21".
+**Why:** in 0.20, BSN exists only as the `bsn!` macro. The `bevy_scene` 0.20.1 docs say `.bsn` assets will come "in the future", and there is no `.bsn` `AssetLoader`. RON is the ecosystem's default data format and supports `serde` and `Reflect`. Tracking happens in the bead "Track Bevy main / 0.21".
 
-## D7 — Licença
+## D7 — License
 
-**Decisão:** licença dupla **MIT OR Apache-2.0**, o padrão do Bevy e do ecossistema. Os arquivos `LICENSE-MIT` e `LICENSE-APACHE` já estão na raiz, e `license = "MIT OR Apache-2.0"` está no `[workspace.package]`.
+**Decision:** dual license **MIT OR Apache-2.0**, the Bevy and ecosystem default. The `LICENSE-MIT` and `LICENSE-APACHE` files are already at the root, and `license = "MIT OR Apache-2.0"` is in `[workspace.package]`.
