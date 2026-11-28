@@ -305,6 +305,7 @@ let rock: Handle<Rock> = asset_server.load("materials/rock.mat.ron");
 ( parent: "materials/rock.mat.ron", params: ( moss_amount: 0.9 ) )
 ```
 
+- `type:` aceita o nome curto do material (`"rock"`, o `#[material(name)]` ou o nome derivado do tipo) e o caminho Rust (`"game::Rock"`). **Prefira o nome curto**: ele é portável; o caminho Rust (`TypePath`) muda se o tipo trocar de crate ou de módulo. O "salvar como" escreve o caminho Rust; troque à mão se quiser.
 - As seções são structs anônimos `( nome: valor )`, não mapas `{ .. }`.
 - Campos ausentes vêm do pai e, por último, do `Default` do tipo. Um campo desconhecido é erro com arquivo:linha:coluna e "você quis dizer". Um ciclo de `parent` (`a → b → a`) falha o carregamento com a cadeia na mensagem.
 - Variantes iguais às do pai = o mesmo pipeline (o `rock_mossy` não compila nada novo).
@@ -313,6 +314,63 @@ let rock: Handle<Rock> = asset_server.load("materials/rock.mat.ron");
 **Sem tipo Rust:** com `shader:` no lugar de `type:`, o arquivo vira um `DynamicSurfaceMaterial` (plugin `DynamicSurfaceMaterialPlugin`, componente `DynamicMaterial3d`). Os tipos dos params saem do literal (`2.0` é `f32`, `(1.0, 2.0)` é `vec2`, `Rgba(..)` é cor; inteiros são `U32(8)`/`I32(-1)`), e o módulo `prism_generated::<nome>` (nome = `name:` ou o nome do arquivo do shader) é gerado igual ao do derive. Em runtime, `material.set("moss_amount", 0.9)` muda o valor sem pipeline novo.
 
 **Salvar:** `prism_asset::save_material(world, id)` grava no arquivo só o que difere do pai, editando o texto no lugar: comentários, ordem e formatação ficam, e uma edição muda uma linha. Para um material criado em código, `save_material_as(world, id, "materials/novo.mat.ron")` gera um arquivo novo.
+
+### Hot reload
+
+Com a feature `hot_reload` do `bevy_prism` (o watcher de arquivos do Bevy; a primeira compilação baixa o `notify`), editar um arquivo com o jogo rodando atualiza no frame seguinte:
+
+| Mudança | O que acontece | Pipeline novo? |
+|---|---|---|
+| valor em `params`, caminho em `textures` | o material é re-preparado | não |
+| conteúdo de uma imagem | a textura é atualizada; se o tamanho mudar, o Prism toca os materiais que a usam | não |
+| `variants` | especializa de novo | só na primeira vez que a variante aparece |
+| corpo de um `.wesl` (ou de um módulo importado) | recompila só os pipelines que dependem dele | não (mesmo id) |
+| `.wesl` inválido | o **portão de shaders** mantém a última versão boa e mostra o erro com arquivo:linha; o material continua visível | não |
+| `parent` | os filhos recarregam | não |
+| param novo num material dinâmico, binding novo num `ComputeJob` | layout novo | sim |
+
+```sh
+BEVY_ASSET_ROOT=$PWD/crates/bevy_prism cargo run -p bevy_prism --example rock --features hot_reload
+```
+
+O `BEVY_ASSET_ROOT` precisa ser absoluto com o watcher. Um `.wesl` rejeitado fica guardado e é tentado de novo quando outro arquivo do mesmo material muda (por exemplo, você usou `params.boost` antes de declarar `boost` no `.mat.ron`). O reload que o próprio `save_material` provoca é ignorado: edições feitas no meio não se perdem.
+
+No macOS a troca é síncrona: custa um engasgo no frame, nunca um frame sem desenho. Em Linux e Windows o pipeline novo compila em segundo plano e o material pode sumir por alguns frames (validado antes da v1, prism-blr.6).
+
+### Pre-warm de pipelines
+
+O primeiro frame em que um material (ou uma variante) aparece compila os pipelines dele: no Mac, um engasgo. Para tirar o engasgo, grave as especializações uma vez e reproduza-as na próxima execução:
+
+```rust
+use prism_asset::prelude::*;
+
+app.insert_resource(PipelineRecord::file("prism_pipelines.ron"));   // grava e relê
+commands.prewarm(&[rock.untyped()]);                                // sob demanda (tela de carregamento)
+```
+
+Com o arquivo, cada material é pré-aquecido quando aparece como asset, antes de ter entidades: o spawn não compila nada. O arquivo é gravado no `AppExit` (ou com `save_pipeline_record(world)`) e carimbado com as versões do Bevy e do Prism e o adapter; um arquivo de outra combinação é ignorado com um aviso. Versione-o com o jogo. No teste `prewarm_no_hitch` (3 materiais × 2 variantes, 18 pipelines), o frame do spawn caiu de ~240 ms para ~5 ms.
+
+### Materiais de glTF
+
+Os materiais de um `.glb`/`.gltf` chegam como `StandardMaterial`. Com regras, o Prism troca pelos seus:
+
+```rust
+app.add_gltf_material_remap(GltfRemap::new()
+    .by_name("rock*", MaterialRef::of::<Rock>("materials/rock.mat.ron")
+        .texture_from_gltf("albedo", GltfTex::BaseColor))     // a textura vem do glTF
+    .by_extras("prism_material", MaterialRef::path)            // extras: { "prism_material": "materials/x.mat.ron" }
+    .file("gltf_material_map.ron"));                           // regras em arquivo (recarregam)
+```
+
+```ron
+// assets/gltf_material_map.ron
+( rules: [
+    ( name: "rock*", material: "materials/rock.mat.ron", textures: ( albedo: BaseColor ) ),
+    ( extras_key: "prism_material" ),
+] )
+```
+
+A primeira regra que casa vence. Sem regra, ou enquanto o material Prism carrega, fica o `StandardMaterial` do glTF. Com texturas do glTF, o Prism cria um material por material do glTF, partilhado por todas as entidades da cena. A entidade trocada ganha `GltfRemapped`, com o `StandardMaterial` original.
 
 ## 13. Rodando os exemplos
 

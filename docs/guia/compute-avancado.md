@@ -189,7 +189,44 @@ fn soma_dobra(gpu: &mut GpuTestContext) {
 
 Sem adapter (ou com `PRISM_SKIP_GPU=1`), o teste imprime `SKIP` e passa. `update_until(o_que, max_frames, |w| ..)` espera uma condição. `#[prism_test(shuffle_seeds = N)]` embaralha os schedules (feature `prism_test/shuffle`) para provar que a ordem vem do grafo e não do acaso.
 
-## 10. Medir
+## 10. Jobs em arquivo: `.kernel.ron`
+
+Um `ComputeJob` (o kernel por nome, sem tipo Rust) pode ser descrito num arquivo. Os buffers e imagens continuam sendo criados em código e são registrados por nome:
+
+```rust
+use prism_asset::prelude::*;
+use prism_compute::GpuResourceNames;
+
+app.add_plugins(KernelPresetPlugin);
+
+fn setup(mut commands: Commands, server: Res<AssetServer>, mut gpu: GpuAssets,
+         mut names: ResMut<GpuResourceNames>) {
+    let heights = gpu.buffer(vec![0.0f32; 64 * 64]);
+    names.insert("terrain.heights", &heights);
+    // ...
+    commands.spawn(KernelPresetJob(server.load("jobs/erosion.kernel.ron")));
+}
+```
+
+```ron
+// assets/jobs/erosion.kernel.ron
+(
+    kernel: "shaders/erosion.wesl#erode",
+    set: ( rate: 0.3, iterations: U32(50), rain: (0.01, 0.0) ),
+    bind: ( heights: "terrain.heights", water: "terrain.water", eroded: "terrain.eroded" ),
+    defs: ( HIGH_QUALITY: true ),
+    dispatch: PerElement("terrain.heights"),   // Threads(x, y, z), Workgroups(..), PerPixel("img")
+    run: Every(Frame),                         // Every(FixedHz(30.0)), Every(Fixed), Once, Manual, OnChange
+    stage: FrameStart, scope: Global,
+)
+```
+
+- `set` segue as regras do `.set(..)` do `ComputeJob`: `0.3` é `f32`, `(x, y)` é `vec2`, inteiros são `U32(..)`/`I32(..)`.
+- Um nome que não existe (no shader ou no `GpuResourceNames`) vira um `ShaderError` com "você quis dizer" e o job fica parado com `JobStatus::Error`.
+- Com hot reload, mudar `set` só troca valores (mesmo pipeline), mudar `defs` cria um pipeline e mudar `kernel` troca o shader.
+- O resultado é o mesmo, bit a bit, do job montado em código (`tests/kernel_preset.rs`).
+
+## 11. Medir
 
 - `PrismTimingSettings { enabled: true, diagnostics: true }`: tempo de GPU por nó em `Res<PrismTimings>` (e `prism/gpu/<nó>` no `DiagnosticsStore`). Com os timings ligados, os lotes são desfeitos (um pass por dispatch).
 - `PRISM_EXIT_AFTER=N PRISM_NO_VSYNC=1 cargo run --release --example ..`: tempo de frame e `PASS`/`FAIL` dos exemplos.
