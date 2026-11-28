@@ -590,6 +590,51 @@ Nada da leva 2 bloqueia o pós. O `toon_scene` (leva 6) usa `model = Toon` com o
 
 ## Desvios (Leva 3)
 
+Feito em 2026-11-28 (commits 4a0f17c..HEAD): prism-0cz.4 (`PostProcessMaterial`, fechado) e o backend de pós da prism-0cz.3 (o bead continua aberto: `particles::collide`/`prism_vfx` sobre o `scene::math` é da leva 5 e o guia `materiais.md` §10 da leva 6, sem bead próprio). Beads novos (marco v0.5.1, dependências do prism-0cz.32): prism-0cz.39 (`#[storage]`/GpuConsumer e validação do módulo do usuário no pós), prism-0cz.40 (ordem contra a pilha de efeitos/DoF/AA do Bevy), prism-0cz.41 (variante MSAA, decisão P4).
+
+**Portão** (só o código versionado, como nas levas 1–2; os `n_body*` do autor não compilam):
+- fmt: `rustfmt --edition 2024 --check` nos `crates/*.rs` versionados (sem os exemplos) e nos exemplos versionados com o `rustfmt.toml` deles: limpo.
+- clippy: `cargo clippy --workspace --lib --tests --benches --example <cada exemplo versionado> -- -D warnings`, sem feature, com `bevy_prism/debug` e com `bevy_prism/inspector` (+ `material_lab`); `cargo clippy -p prism_test --all-targets --features 2d`: limpo.
+- testes (`cargo test --workspace --lib --tests`): sem feature **76 suítes, 372 testes**; com `bevy_prism/debug` **81, 383**; com `bevy_prism/inspector` **82, 384**; `--doc` **80**. Nenhum SKIP, nenhuma falha; nenhum golden existente mudou. Novos: `post_process` (8), `scene_material` (+2: `scene_post_probe_matches_cpu`, `scene_post_probe_fallbacks_without_reads`), unitários do `prism_material::post` (2) e um doctest.
+- doc: `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps`, sem feature e com `inspector`: limpo.
+- Exemplos (build debug, `BEVY_ASSET_ROOT=crates/bevy_prism`, `PRISM_EXIT_AFTER=200`; 600 no `rock`, `grass` e `material_lab`; 640 no `grass` com `PRISM_INSPECTOR_CHECK=1`): com `--features inspector` os 13 da leva 2 + `post_effects` imprimem PASS; sem feature, os 12 + `post_effects`; `bench_raw_vs_prism` e `std_bench` saem 0. Nenhum "unresolved import". Captura: `docs/img/fase-5/post_effects.png`.
+- Disco: 20 GB livres no início, 25 GB no fim (nada apagado).
+
+### Executor (prism-0cz.4, `prism_bevy_compat::post`)
+
+- **Como no §3.3**, com estas diferenças: o `PrismPostStack` virou um recurso do render world (`PostStacks`: view → efeitos do frame), montado no `PrepareBindGroups` por um sistema por tipo (`prepare_post::<T>`) e ordenado no executor; os executores são seis instâncias de `post_executor::<CORE, STAGE>` (Core3d/Core2d × três estágios). O `@group(0)` é recriado por efeito e por frame (como o motion blur, sem o `PostProcessBindGroupCache`); o `@group(1)` fica no render world (`PreparedPost<T>`) e só é recriado quando o componente (ou o `PostWeight`) muda — ou a cada frame se o efeito tem texturas (a imagem pode ter sido trocada). `AsBindGroupError::RetryNextUpdate` (imagem ainda carregando) pula o efeito naquele frame.
+- **Estágios:** `Early` = `in_set(EarlyPostProcess)`; `BeforeTonemap` = `in_set(PostProcess).after(bloom).before(tonemapping)`; `AfterTonemap` = `in_set(PostProcess).after(tonemapping)` (o `upscaling` já roda depois do set). A ordem contra a pilha de efeitos do Bevy (`post_processing`: vinheta, aberração, distorção) e o `depth_of_field` **não** é garantida: os dois sistemas são `pub(crate)` na 0.20.1 e não dá para nomeá-los (prism-0cz.40). O mesmo vale para FXAA/SMAA/CAS no `AfterTonemap`.
+- **`core`:** `#[post(core = "3d" | "2d" | "both")]` (`PostCore`; o `3d` sem aspas também é aceito, que o Rust lê como o inteiro 3 com sufixo `d`). O `Core2d` sempre existe no `bevy_core_pipeline`, então o `post_core2d` (uma `Camera2d` só com a cor de fundo e um efeito `both`) roda sem a feature `2d`; o efeito 2D no `sprite_game` fica para a leva 4/6.
+- **Peso e ordem — desvio da API do §3.2:** `PostWeight`/`PostOrder` como componentes da câmera não distinguem dois efeitos na mesma câmera (o `post_order` precisa de ordens diferentes). Ficou: campos `#[weight]` (`f32`) e `#[order]` (`i32`) no próprio efeito, `#[post(order = N)]` como padrão do tipo, e o `PostWeight(f32)` da câmera como multiplicador de todos os efeitos Prism dela. Não há `PostOrder`. O peso vai no uniform (`params.post_weight`, reservado no derive); peso ≤ 0 = o efeito nem entra na pilha (sem `post_process_write`, sem pipeline).
+- **`reads(..)` sem o prepass, ou com MSAA (P4):** o efeito é pulado no `prepare`, com **um** `warn!` por (câmera, efeito, motivo) — a mensagem diz o que falta (`NormalPrepass`, `Msaa ≠ Off`). Efeitos sem `reads` rodam com MSAA (o `post_process_write` lê a textura resolvida).
+- **Contador de pipelines:** `PostPipelineCount` (main world, `Arc<AtomicUsize>` atualizado no `Cleanup` do render world contando os labels `prism_post_*` no `PipelineCache`): o exemplo lê sem acesso ao render world.
+- **Fronteira:** prefixos novos no `tests/boundary.rs`: `FullscreenShader`, `ViewPrepassTextures`, `tonemapping`, `ViewTarget`, `ViewUniforms`, `ViewUniformOffset`, `ViewDepthStencilTexture`, `bevy::render::globals` e `bevy::post_process::bloom::bloom`.
+
+### Derive e registro (`prism_material::post`, `prism_macros::post_material`)
+
+- **API:** `#[derive(PostProcessMaterial, Component, Clone)]` + `#[post(shader, name, stage, core, reads(..), order)]`, campos `#[param]`, `#[texture]` (com `Option` e `HAS_*`), `#[variant]`, `#[weight]`, `#[order]`; `app.add_post_process_material::<T>()`. O derive gera o struct-sombra `AsBindGroup` (uniform `params` no binding 0, texturas/samplers depois) e implementa dois traits: `prism_bevy_compat::post::PostEffect` (o que o executor usa; dá para implementar à mão, como a sonda do `scene`) e `prism_material::post::PostProcessMaterial` (nome, info, bindings do módulo gerado). O `@group(1)` usa o `constants::MATERIAL_BIND_GROUP` = 1 (def do pipeline), então `generate_material_module` serve sem mudança.
+- **Fora da v0.5:** `#[storage]`/`#[storage_texture]` (erro do derive com o motivo; GpuConsumer no grafo, §3.3) e a validação do módulo do usuário contra o layout gerado — prism-0cz.39. Inspector e `.mat.ron` (P5) como decidido.
+- **`PostInput` ganhou `size`** (tamanho do alvo em pixels; a vinheta do Bevy usa `textureDimensions` da origem). O módulo `bevy_prism::post` também expõe `sample_source(uv)` e `load_source(p)` (os nomes `sample`/`load` foram evitados por precaução com palavras reservadas do WGSL).
+- **Template:** `post.wesl.in` → `prism_gen/<nome>_post.wesl` (handle estável pelo nome); vertex = `FullscreenShader::to_vertex_state()`. Com peso ≥ 1 devolve `post(in)` direto (sem o `mix`, para a vinheta bater exata); senão `mix(in.color, post(in), peso)`. A inserção espera o módulo do usuário carregar (`PendingPostTemplates`, o mesmo critério do prism-0cz.31).
+
+### `scene` no backend de pós (prism-0cz.3)
+
+- `scene.wesl` ganhou o def `PRISM_POST`: com ele os imports do `bevy_pbr` somem e as funções leem os bindings do `bevy_prism::post` (`textureLoad` da depth/normal/motion no pixel; `color(uv)` = a origem do efeito, `has_color()` sempre verdadeiro; `fragment_depth_linear` = 0). A depth linear usa a conta do `depth_ndc_to_view_z` do Bevy com a `view` do pós (perspectiva `−near/ndc`, ortográfica pela matriz).
+- **Teste:** a sonda do Leva 1 como pós escrito à mão (`PostProbe<const READS: bool>` com `storage` de escrita; `add_post_templates` para o fragment), contra a mesma CPU: **depth 2,5e-5 m, posição 2,6e-5 m, plano 4,1e-5 m, normal 1,15e-3, motion 6e-7, `screen_uv` 0** — idêntico ao backend de material. Sem `reads`, os fallbacks (flags = só cor, `color(in.uv)` = `in.color`).
+
+### Testes e números
+
+- `post_vignette_matches_bevy`: **0/255** (max 0, nenhum pixel diferente) contra a `Vignette` do Bevy (intensidade 0,8, raio 0,6, suavidade 3, centro (0,45, 0,55), cor sRGB (0,1, 0, 0,2)). **Achado:** o Bevy 0.20.1 manda os componentes **sRGB** da cor da vinheta para o shader (`color.to_srgba().to_vec4()` em `effect_stack/mod.rs`), não os lineares; o teste converte igual.
+- `post_outline_edges`: golden exato (0/255 na repetição), 2328 pixels de borda na `SpheresRow` (depth + normal), 0 no controle, nenhum pixel mudado fora das bordas; a variante sem normais (`#[variant] use_normals`) dá menos bordas.
+- `post_weight_zero`: `#[weight] = 0` e `PostWeight(0)` = sem efeito, 0/255; peso 0,5 fica entre os dois (max 54 e 80 contra 131 entre 0 e 1).
+- `post_order`: escala × 0,5 e soma de 0,25 em ordens trocadas diferem em 100 % dos pixels (max 38); cada ordem tem golden exato; empate de ordem = pelo nome.
+- `post_missing_prepass` e `post_msaa_skipped`: 0/255 contra a câmera sem o efeito e exatamente um aviso; `post_core2d`: escala 0,5 numa `Camera2d`; `post_params_no_new_pipeline`: `prism_post_vignette_user` continua com 1 pipeline depois de mudar parâmetros (no `PipelineSnapshot` e no `PostPipelineCount`).
+- **Exemplo `post_effects`:** três objetos `model = Toon` com `Outline` (`reads(depth, normal)`, `BeforeTonemap`) e uma vinheta do usuário no `AfterTonemap`; o roteiro captura sem efeitos (`PostWeight(0)`) e com eles, e anima espessura/intensidade/raio por 50 frames. PASS: 2508 pixels pretos com os efeitos e 0 sem, canto 0,23× e centro 0,86× da luminância sem efeitos, `prism_post_*` = 2 antes e depois da animação (+0).
+
+### Para a leva 4 (2D)
+
+Nada bloqueia. O executor já roda no `Core2d` (`core = "2d" | "both"`); o efeito 2D do `sprite_game` (§3.4) só precisa de um `PostProcessMaterial` sem `reads` (a câmera 2D não tem prepass: com `reads`, aviso e efeito pulado). A Leva 4 pode trocar o `post_core2d` por um teste sobre o `render_preview_2d`.
+
 ## Desvios (Leva 4)
 
 ## Desvios (Leva 5)
