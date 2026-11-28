@@ -1,6 +1,6 @@
-//! Hot reload completo (prism-sjr.5) e portão de validação com rollback (prism-sjr.20),
-//! `docs/phase-4-design.md` §3.1-3.2: um teste por linha da tabela, no harness em memória
-//! (prism-sjr.19), com contagem de pipelines `+N`/`+0` por prefixo de label.
+//! Full hot reload (prism-sjr.5) and the validation gate with rollback (prism-sjr.20),
+//! `docs/phase-4-design.md` §3.1-3.2: one test per table row, on the in-memory harness
+//! (prism-sjr.19), with `+N`/`+0` pipeline counts by label prefix.
 //!
 //!   cargo test -p prism_asset --test hot_reload
 
@@ -17,19 +17,19 @@ use prism_test::{
     Rgba8Image,
 };
 
-/// Contexto com a fonte em memória; `None` (SKIP) sem GPU.
+/// Context with the in-memory source; `None` (SKIP) without a GPU.
 fn hot(name: &str) -> Option<(GpuTestContext, HotAssets)> {
     hot_with(name, |_| {})
 }
 
-/// Como [`hot`], com `prep` gravando arquivos **antes** do registro dos materiais (que já
-/// carrega os módulos do usuário).
+/// Like [`hot`], with `prep` writing files **before** the materials are registered (which already
+/// loads the user modules).
 fn hot_with(name: &str, prep: impl FnOnce(&HotAssets)) -> Option<(GpuTestContext, HotAssets)> {
     let Some(mut gpu) = GpuTestContext::with_config(GpuTestConfig {
         hot_reload: true,
         ..Default::default()
     }) else {
-        println!("SKIP {name}: sem adapter de GPU");
+        println!("SKIP {name} (no GPU adapter)");
         return None;
     };
     prep(gpu.hot_assets().expect("hot_reload"));
@@ -49,7 +49,7 @@ fn collect_errors(mut ev: MessageReader<ShaderError>, mut out: ResMut<Errors>) {
     out.0.extend(ev.read().map(|e| e.0.clone()));
 }
 
-/// Imagens com `AssetEvent::Modified`.
+/// Images with `AssetEvent::Modified`.
 #[derive(Resource, Default)]
 struct ImageEvents(Vec<AssetId<Image>>);
 
@@ -64,7 +64,7 @@ fn collect_images(mut ev: MessageReader<AssetEvent<Image>>, mut out: ResMut<Imag
 fn load<A: Asset>(gpu: &mut GpuTestContext, path: &str) -> Handle<A> {
     let h: Handle<A> = gpu.world().resource::<AssetServer>().load(path.to_string());
     let id = h.id().untyped();
-    gpu.update_until(&format!("carregar {path}"), 600, |w| {
+    gpu.update_until(&format!("loading {path}"), 600, |w| {
         let s = w.resource::<AssetServer>();
         match s.load_state(id) {
             LoadState::Failed(e) => panic!("{path}: {e}"),
@@ -79,19 +79,19 @@ fn snap(gpu: &mut GpuTestContext) -> PipelineSnapshot {
     pipelines::snapshot(render.world())
 }
 
-/// `(id, estado)` dos pipelines com `prefix`, todos `Ok`.
+/// Ids of the pipelines with `prefix`, all of them `Ok`.
 fn ids_ok(gpu: &mut GpuTestContext, prefix: &str) -> Vec<usize> {
     let s = snap(gpu);
     let v: Vec<_> = s.with_prefix(prefix).collect();
     assert!(
         v.iter().all(|p| p.state == PipelineState::Ok),
-        "pipelines {prefix} fora de Ok: {:?}",
+        "{prefix} pipelines not Ok: {:?}",
         s.by_label()
     );
     v.iter().map(|p| p.id).collect()
 }
 
-/// Uma esfera com `h` no centro.
+/// A sphere with `h` in the center.
 fn sphere<M: Material>(gpu: &mut GpuTestContext, h: &Handle<M>) -> (PreviewSession, Rgba8Image) {
     let h = h.clone();
     let s = gpu.preview_begin(
@@ -110,7 +110,7 @@ fn gate(gpu: &GpuTestContext) -> &ShaderGate {
 }
 
 // ---------------------------------------------------------------------------
-// Corpo do `.wesl` (portão, prism-sjr.20)
+// `.wesl` body (gate, prism-sjr.20)
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -129,21 +129,21 @@ fn hot_body_valid() {
             "s.roughness = 0.6;\n    s.base_color = vec3<f32>(0.9, 0.1, 0.1);",
         ),
     );
-    gpu.update_until("o portão aceitar o .wesl", 300, |w| {
+    gpu.update_until("the gate to accept the .wesl", 300, |w| {
         w.resource::<ShaderGate>().stats().accepted >= 1
     });
     let after = gpu.preview_capture(&s);
     let r = gate(&gpu).reports().last().unwrap().clone();
     println!(
-        "hot_body_valid: {} composições validadas, pipelines {:?}",
+        "hot_body_valid: {} compositions validated, pipelines {:?}",
         r.compositions, r.pipelines
     );
     assert!(r.accepted);
-    assert_ne!(before, after, "o corpo novo deveria mudar os pixels");
+    assert_ne!(before, after, "the new body should change the pixels");
     assert_eq!(
         ids_ok(&mut gpu, "prism_material_rock_"),
         ids,
-        "o Bevy recompila no mesmo id (B2): +0 pipelines"
+        "Bevy recompiles under the same id (B2): +0 pipelines"
     );
     assert!(gpu.world().resource::<Errors>().0.is_empty());
     gpu.preview_end(s);
@@ -167,23 +167,23 @@ fn hot_body_invalid() {
         "materials/rock.wesl",
         &src.replace("s.roughness = 0.6;", "s.roughness = ;"),
     );
-    // Uma captura por frame desde o modify até o portão rejeitar, e mais 8 frames.
+    // One capture per frame from the modify until the gate rejects, plus 8 more frames.
     let frames = gpu.preview_capture_until(&s, 300, 8, |w| {
         w.resource::<ShaderGate>().stats().rejected >= 1
     });
     for (i, f) in frames.iter().enumerate() {
         assert_eq!(
             *f, before,
-            "frame {i} depois do modify mudou (ou ficou sem desenho)"
+            "frame {i} after the modify changed (or drew nothing)"
         );
     }
     let errors = gpu.world().resource::<Errors>().0.clone();
     println!(
-        "hot_body_invalid: {} frames capturados; erro: {}",
+        "hot_body_invalid: {} frames captured; error: {}",
         frames.len(),
         errors.first().map(|e| e.to_string()).unwrap_or_default()
     );
-    assert_eq!(errors.len(), 1, "um ShaderError: {errors:#?}");
+    assert_eq!(errors.len(), 1, "one ShaderError: {errors:#?}");
     assert_eq!(errors[0].file.as_deref(), Some("materials/rock.wesl"));
     assert_eq!(errors[0].line, Some(bad_line), "{}", errors[0]);
     assert_eq!(ids_ok(&mut gpu, "prism_material_rock_"), ids);
@@ -194,7 +194,7 @@ fn hot_body_invalid() {
         .unwrap();
     assert!(gate(&gpu).has_rejected(&wesl));
 
-    // Corrigir o arquivo aplica a versão nova.
+    // Fixing the file applies the new version.
     fs.modify(
         "materials/rock.wesl",
         &src.replace(
@@ -202,7 +202,7 @@ fn hot_body_invalid() {
             "s.roughness = 0.6;\n    s.base_color = vec3<f32>(0.1, 0.1, 0.9);",
         ),
     );
-    gpu.update_until("o portão aceitar a correção", 300, |w| {
+    gpu.update_until("the gate to accept the fix", 300, |w| {
         w.resource::<ShaderGate>().stats().accepted >= 1
     });
     let fixed = gpu.preview_capture(&s);
@@ -213,7 +213,7 @@ fn hot_body_invalid() {
 
 #[test]
 fn hot_import() {
-    // `rock.wesl` importa `materials/common.wesl`; `pebble.wesl` não.
+    // `rock.wesl` imports `materials/common.wesl`; `pebble.wesl` does not.
     let Some((mut gpu, fs)) = hot_with("hot_import", |fs| {
         fs.write(
             "materials/common.wesl",
@@ -264,36 +264,39 @@ fn hot_import() {
         "materials/common.wesl",
         "fn tint_boost() -> f32 { return 0.25; }\n",
     );
-    gpu.update_until("o portão aceitar o common", 300, |w| {
+    gpu.update_until("the gate to accept common", 300, |w| {
         w.resource::<ShaderGate>().stats().accepted >= 1
     });
     let after = gpu.preview_capture(&s);
     let r = gate(&gpu).reports().last().unwrap().clone();
     println!(
-        "hot_import: common.wesl → {} composições, pipelines {:?}",
+        "hot_import: common.wesl → {} compositions, pipelines {:?}",
         r.compositions, r.pipelines
     );
     assert!(r.accepted);
-    assert_ne!(before, after, "o material que importa common deveria mudar");
+    assert_ne!(
+        before, after,
+        "the material that imports common should change"
+    );
     assert!(!r.pipelines.is_empty());
     assert!(
         r.pipelines
             .iter()
             .all(|l| l.starts_with("prism_material_rock_")),
-        "só os dependentes são recompostos: {:?}",
+        "only the dependents are recomposed: {:?}",
         r.pipelines
     );
     assert_eq!(ids_ok(&mut gpu, "prism_material_rock_"), rock_ids);
     assert_eq!(
         ids_ok(&mut gpu, "prism_material_pebble_"),
         pebble_ids,
-        "o material que não importa mantém os mesmos ids, Ok"
+        "the material that does not import it keeps the same ids, Ok"
     );
     gpu.preview_end(s);
 }
 
 // ---------------------------------------------------------------------------
-// Parâmetros, texturas, variantes, herança (prism-sjr.5)
+// Parameters, textures, variants, inheritance (prism-sjr.5)
 // ---------------------------------------------------------------------------
 
 #[derive(Resource, Default)]
@@ -328,16 +331,16 @@ fn hot_param() {
         "materials/rock.mat.ron",
         &src.replace("moss_amount: 0.6", "moss_amount: 0.1"),
     );
-    gpu.update_until("o moss_amount novo", 300, |w| {
+    gpu.update_until("the new moss_amount", 300, |w| {
         w.resource::<Assets<Rock>>().get(&rock).unwrap().moss_amount == 0.1
     });
     let after = gpu.preview_capture(&s);
-    assert_ne!(before, after, "o param novo deveria mudar os pixels");
+    assert_ne!(before, after, "the new param should change the pixels");
     let m = snap(&mut gpu).count("prism_material_rock_");
-    println!("hot_param: pipelines rock {n} → {m}");
+    println!("hot_param: rock pipelines {n} → {m}");
     assert_eq!(m, n, "+0 pipelines");
 
-    // `set` com o mesmo valor: nada muda, nenhum Modified.
+    // `set` with the same value: nothing changes, no Modified.
     gpu.update_n(2);
     gpu.world_mut().resource_mut::<RockEvents>().0.clear();
     let entry = gpu
@@ -360,7 +363,7 @@ fn hot_param() {
             .resource::<RockEvents>()
             .0
             .contains(&AssetEvent::Modified { id: rock.id() }),
-        "set com o mesmo valor não emite Modified"
+        "set with the same value does not emit Modified"
     );
     gpu.preview_end(s);
 }
@@ -377,7 +380,7 @@ fn rock_code(gpu: &GpuTestContext, moss: &str) -> Rock {
 }
 
 fn wait_images(gpu: &mut GpuTestContext) {
-    gpu.update_until("as imagens", 300, |w| {
+    gpu.update_until("the images", 300, |w| {
         let s = w.resource::<AssetServer>();
         w.resource::<Assets<Rock>>().iter().all(|(_, r)| {
             r.moss
@@ -402,7 +405,7 @@ fn hot_texture_path() {
     let (s, before) = sphere(&mut gpu, &rock);
     assert_ne!(
         before, want,
-        "as duas texturas deveriam dar pixels diferentes"
+        "the two textures should produce different pixels"
     );
     let n = snap(&mut gpu).count("prism_material_rock_");
     let src = fs.read("materials/rock.mat.ron").unwrap();
@@ -410,7 +413,7 @@ fn hot_texture_path() {
         "materials/rock.mat.ron",
         &src.replace("textures/moss.png", "textures/moss_b.png"),
     );
-    gpu.update_until("a textura nova", 300, |w| {
+    gpu.update_until("the new texture", 300, |w| {
         let m = w.resource::<Assets<Rock>>().get(&rock).unwrap();
         let s = w.resource::<AssetServer>();
         m.moss
@@ -422,10 +425,13 @@ fn hot_texture_path() {
     let after = gpu.preview_capture(&s);
     let d = prism_test::ImageDiff::compute(&after, &want);
     println!(
-        "hot_texture_path: diferença para o Rock montado com moss_b.png: máx {} (>2: {} px)",
+        "hot_texture_path: difference from the Rock built with moss_b.png: max {} (>2: {} px)",
         d.max, d.over_2
     );
-    assert_eq!(after, want, "pixels = os do material com a textura nova");
+    assert_eq!(
+        after, want,
+        "pixels = those of the material with the new texture"
+    );
     assert_eq!(
         snap(&mut gpu).count("prism_material_rock_"),
         n,
@@ -434,8 +440,8 @@ fn hot_texture_path() {
     gpu.preview_end(s);
 }
 
-/// `hot_texture_content` (com o toque) e os controles (sem): troca o conteúdo de
-/// `textures/moss.png` pelo de `new` e devolve `(antes, depois, esperado)`.
+/// `hot_texture_content` (with the touch) and the controls (without): replaces the content of
+/// `textures/moss.png` with that of `new` and returns `(before, after, expected)`.
 fn texture_content(
     name: &str,
     touch: bool,
@@ -445,7 +451,7 @@ fn texture_content(
     gpu.world_mut()
         .resource_mut::<prism_asset::HotReloadSettings>()
         .touch_materials_on_image_change = touch;
-    // O esperado: o mesmo Rock com o conteúdo novo por outro caminho.
+    // The expected result: the same Rock with the new content through another path.
     let want_mat = rock_code(&gpu, new);
     let want_h = gpu.world_mut().resource_mut::<Assets<Rock>>().add(want_mat);
     wait_images(&mut gpu);
@@ -459,7 +465,7 @@ fn texture_content(
     let new_bytes = fs.dir().get_asset(std::path::Path::new(new));
     let new_bytes = new_bytes.unwrap().value().to_vec();
     fs.modify_bytes("textures/moss.png", new_bytes);
-    gpu.update_until("o Modified da imagem", 300, |w| {
+    gpu.update_until("the image's Modified", 300, |w| {
         w.resource::<ImageEvents>().0.contains(&moss.id())
     });
     let after = gpu.preview_capture(&s);
@@ -470,15 +476,16 @@ fn texture_content(
     );
     let stats = *gpu.world().resource::<prism_asset::HotReloadStats>();
     println!(
-        "{name}: toque {touch}, materiais tocados {}",
+        "{name}: touch {touch}, materials touched {}",
         stats.touched_by_images
     );
     gpu.preview_end(s);
     Some((before, after, want))
 }
 
-/// O conteúdo muda **e o tamanho também** (16×16 → 32×32): o `GpuImage` ganha uma textura nova e
-/// o bind group do material ficaria com a antiga (B10); o toque refaz o bind group.
+/// The content changes **and so does the size** (16×16 → 32×32): the `GpuImage` gets a new
+/// texture and the material's bind group would keep the old one (B10); the touch rebuilds the
+/// bind group.
 #[test]
 fn hot_texture_content() {
     let Some((before, after, want)) =
@@ -487,11 +494,14 @@ fn hot_texture_content() {
         return;
     };
     assert_ne!(before, want);
-    assert_eq!(after, want, "com o toque, o bind group usa a imagem nova");
+    assert_eq!(
+        after, want,
+        "with the touch, the bind group uses the new image"
+    );
 }
 
-/// Controle do B10: sem o toque e com o tamanho mudando, o material continua com a textura
-/// antiga.
+/// B10 control: without the touch and with the size changing, the material keeps the old
+/// texture.
 #[test]
 fn hot_texture_content_control() {
     let Some((before, after, want)) =
@@ -501,20 +511,20 @@ fn hot_texture_content_control() {
     };
     assert_ne!(before, want);
     println!(
-        "hot_texture_content_control: depois == antigo: {}, depois == novo: {}",
+        "hot_texture_content_control: after == old: {}, after == new: {}",
         after == before,
         after == want
     );
     assert_eq!(
         after, before,
-        "sem o toque o material deveria continuar com a textura antiga (B10)"
+        "without the touch the material should keep the old texture (B10)"
     );
 }
 
-/// Controle do B10 com o **mesmo** tamanho (16×16 → 16×16): o Bevy 0.20.1 reaproveita a
-/// textura (`GpuImage::prepare_asset` faz `write_texture` na anterior,
-/// `bevy_render/texture/gpu_image.rs:70-101`) e o material mostra o conteúdo novo mesmo sem o
-/// toque.
+/// B10 control with the **same** size (16×16 → 16×16): Bevy 0.20.1 reuses the texture
+/// (`GpuImage::prepare_asset` does a `write_texture` into the previous one,
+/// `bevy_render/texture/gpu_image.rs:70-101`) and the material shows the new content even without
+/// the touch.
 #[test]
 fn hot_texture_content_same_size() {
     let Some((before, after, want)) = texture_content(
@@ -527,7 +537,7 @@ fn hot_texture_content_same_size() {
     assert_ne!(before, want);
     assert_eq!(
         after, want,
-        "mesmo tamanho: o Bevy já atualiza a textura no lugar"
+        "same size: Bevy already updates the texture in place"
     );
 }
 
@@ -544,22 +554,25 @@ fn hot_variant() {
         "materials/rock.mat.ron",
         &src.replace("triplanar: true", "triplanar: false"),
     );
-    gpu.update_until("a variante nova", 300, |w| {
+    gpu.update_until("the new variant", 300, |w| {
         !w.resource::<Assets<Rock>>().get(&rock).unwrap().triplanar
     });
     let off = gpu.preview_capture(&s);
     let n1 = snap(&mut gpu).count("prism_material_rock_");
     fs.modify("materials/rock.mat.ron", &src);
-    gpu.update_until("a variante de volta", 300, |w| {
+    gpu.update_until("the variant back", 300, |w| {
         w.resource::<Assets<Rock>>().get(&rock).unwrap().triplanar
     });
     let back = gpu.preview_capture(&s);
     let n2 = snap(&mut gpu).count("prism_material_rock_");
-    println!("hot_variant: pipelines rock {n0} → {n1} (1ª troca) → {n2} (volta)");
+    println!("hot_variant: rock pipelines {n0} → {n1} (1st swap) → {n2} (back)");
     assert_ne!(on, off);
-    assert_eq!(back, on, "voltar à variante antiga dá os mesmos pixels");
-    assert_eq!(n1, 2 * n0, "1ª troca: +N, um por pass do material ({n0})");
-    assert_eq!(n2, n1, "voltar: +0 (pipeline em cache)");
+    assert_eq!(
+        back, on,
+        "going back to the old variant gives the same pixels"
+    );
+    assert_eq!(n1, 2 * n0, "1st swap: +N, one per material pass ({n0})");
+    assert_eq!(n2, n1, "going back: +0 (cached pipeline)");
     let _ = ids_ok(&mut gpu, "prism_material_rock_");
     gpu.preview_end(s);
 }
@@ -578,15 +591,18 @@ fn hot_parent() {
         &src.replace("Srgba(0.62, 0.58, 0.52, 1.0)", "Srgba(0.2, 0.3, 0.9, 1.0)"),
     );
     let want: LinearRgba = Srgba::new(0.2, 0.3, 0.9, 1.0).into();
-    gpu.update_until("o filho herdar a cor nova", 300, |w| {
+    gpu.update_until("the child to inherit the new color", 300, |w| {
         w.resource::<Assets<Rock>>().get(&mossy).unwrap().tint == want
     });
     let after = gpu.preview_capture(&s);
-    assert_ne!(before, after, "editar o pai muda os pixels do filho");
+    assert_ne!(
+        before, after,
+        "editing the parent changes the child's pixels"
+    );
     assert_eq!(
         rock_value(&gpu, &mossy).moss_amount,
         0.9,
-        "o valor do filho fica"
+        "the child's value is kept"
     );
     assert_eq!(
         snap(&mut gpu).count("prism_material_rock_"),
@@ -597,7 +613,7 @@ fn hot_parent() {
 }
 
 // ---------------------------------------------------------------------------
-// Layout: material dinâmico e kernel dinâmico
+// Layout: dynamic material and dynamic kernel
 // ---------------------------------------------------------------------------
 
 const GLOW_MAT: &str = "\
@@ -643,8 +659,8 @@ fn hot_layout_dynamic() {
     let before = gpu.preview_capture(&s);
     let n0 = snap(&mut gpu).count("prism_material_glow_");
 
-    // (1) O `.wesl` passa a usar `boost` antes de o `.mat.ron` declarar: o portão rejeita e
-    // guarda a fonte; os pixels não mudam.
+    // (1) The `.wesl` starts using `boost` before the `.mat.ron` declares it: the gate rejects
+    // and keeps the source; the pixels do not change.
     let uses_boost = GLOW_WESL.replace(
         "glow::params.tint.rgb;",
         "glow::params.tint.rgb * glow::params.boost;",
@@ -653,13 +669,10 @@ fn hot_layout_dynamic() {
     let frames = gpu.preview_capture_until(&s, 300, 4, |w| {
         w.resource::<ShaderGate>().stats().rejected >= 1
     });
-    assert!(
-        frames.iter().all(|f| *f == before),
-        "rejeitado: pixels iguais"
-    );
+    assert!(frames.iter().all(|f| *f == before), "rejected: same pixels");
 
-    // (2) O `.mat.ron` declara `boost`: def novo (layout novo), módulo gerado novo; o portão
-    // aceita o módulo e re-tenta o `.wesl` guardado.
+    // (2) The `.mat.ron` declares `boost`: new def (new layout), new generated module; the gate
+    // accepts the module and retries the kept `.wesl`.
     fs.modify(
         "materials/glow.mat.ron",
         &GLOW_MAT.replace(
@@ -667,7 +680,7 @@ fn hot_layout_dynamic() {
             "tint: Rgba(0.8, 0.5, 0.2, 1.0), boost: 0.25",
         ),
     );
-    gpu.update_until("o .wesl re-tentado ser aceito", 600, |w| {
+    gpu.update_until("the retried .wesl to be accepted", 600, |w| {
         let g = w.resource::<ShaderGate>();
         g.stats().retried >= 1
             && g.reports()
@@ -685,29 +698,29 @@ fn hot_layout_dynamic() {
     let names: Vec<&str> = def.params.iter().map(|p| p.name.as_str()).collect();
     let n1 = snap(&mut gpu).count("prism_material_glow_");
     println!(
-        "hot_layout_dynamic: params {names:?}; pipelines glow {n0} → {n1}; gate {:?}",
+        "hot_layout_dynamic: params {names:?}; glow pipelines {n0} → {n1}; gate {:?}",
         gpu.world().resource::<ShaderGate>().stats()
     );
     assert_eq!(
         names,
         ["tint", "boost"],
-        "o param acrescentado aparece no esquema"
+        "the added param shows up in the schema"
     );
-    assert_ne!(after, before, "e nos pixels");
-    assert!(n1 > n0, "layout novo: pipelines novos");
+    assert_ne!(after, before, "and in the pixels");
+    assert!(n1 > n0, "new layout: new pipelines");
     let _ = ids_ok(&mut gpu, "prism_material_glow_");
     assert!(
         gpu.world()
             .resource::<prism_asset::DynamicDefs>()
             .conflicts()
             .is_empty(),
-        "trocar o layout do mesmo arquivo não é conflito (prism-sjr.22)"
+        "changing the layout of the same file is not a conflict (prism-sjr.22)"
     );
     gpu.preview_end(s);
 }
 
-/// Dois dinâmicos vivos com o mesmo nome e layouts diferentes no mesmo frame (prism-sjr.22):
-/// aviso com os dois arquivos em `DynamicDefs::conflicts` (e no log).
+/// Two live dynamic materials with the same name and different layouts in the same frame
+/// (prism-sjr.22): a warning with both files in `DynamicDefs::conflicts` (and in the log).
 #[test]
 fn dynamic_same_name_conflict() {
     use prism_asset::{DynamicDefs, DynamicMaterial3d, DynamicSurfaceMaterial};
@@ -751,7 +764,7 @@ fn dynamic_same_name_conflict() {
             ));
         },
     );
-    gpu.update_until("os dois dinâmicos", 600, |w| {
+    gpu.update_until("both dynamic materials", 600, |w| {
         let m = w.resource::<Assets<DynamicSurfaceMaterial>>();
         m.contains(&a) && m.contains(&b)
     });
@@ -770,7 +783,7 @@ fn dynamic_same_name_conflict() {
             "materials/glow_boost.mat.ron".to_string()
         ]
     );
-    // Estável: a definição registrada antes continua valendo nos frames seguintes.
+    // Stable: the definition registered first stays in effect in the following frames.
     let registered = gpu.world().resource::<DynamicDefs>().get("glow").unwrap();
     gpu.update_n(10);
     assert_eq!(
@@ -825,10 +838,10 @@ fn hot_layout_kernel() {
     assert_eq!(gpu.read(&out), vec![1u32; 256]);
     let n0 = snap(&mut gpu).count("prism_kernel_");
 
-    // Shader novo com um binding a mais: o job re-resolve pela reflection nova e acusa o nome
-    // que falta; ligar `extra` por nome resolve.
+    // New shader with one more binding: the job re-resolves through the new reflection and
+    // reports the missing name; binding `extra` by name fixes it.
     fs.modify("shaders/hot_k.wesl", KERNEL_V2);
-    gpu.update_until("o job acusar o binding novo", 300, |w| {
+    gpu.update_until("the job to report the new binding", 300, |w| {
         w.entity(job)
             .get::<JobStatus>()
             .is_some_and(|s| s.is_error())
@@ -839,7 +852,7 @@ fn hot_layout_kernel() {
     gpu.world_mut()
         .entity_mut(job)
         .insert(ComputeJob::new(k).bind("out", &out).bind("extra", &extra));
-    gpu.update_until("o job rodar com o binding novo", 300, |w| {
+    gpu.update_until("the job to run with the new binding", 300, |w| {
         w.entity(job)
             .get::<JobStatus>()
             .is_some_and(|s| !s.is_error())
@@ -848,12 +861,12 @@ fn hot_layout_kernel() {
     assert_eq!(gpu.read(&out), vec![2u32; 256]);
     assert_eq!(gpu.read(&extra), vec![7u32; 256]);
     let n1 = snap(&mut gpu).count("prism_kernel_");
-    println!("hot_layout_kernel: pipelines de kernel {n0} → {n1}");
-    assert!(n1 > n0, "layout novo: pipeline novo");
+    println!("hot_layout_kernel: kernel pipelines {n0} → {n1}");
+    assert!(n1 > n0, "new layout: new pipeline");
 }
 
-/// Kernel da edição `i`: escreve `i` em `out`; `extra` fica no binding `binding` (lido só para o
-/// layout existir).
+/// Kernel for edit `i`: writes `i` to `out`; `extra` sits at binding `binding` (read only so that
+/// the layout exists).
 fn kernel_edit(i: u32, binding: u32) -> String {
     format!(
         "@group(0) @binding(0) var<storage, read_write> out: array<u32>;\n\
@@ -867,12 +880,12 @@ fn kernel_edit(i: u32, binding: u32) -> String {
     )
 }
 
-/// 50 edições de um `ComputeJob` (prism-3xc.12): 25 só de corpo (mesmo layout) e 25 que mudam o
-/// layout (o binding de `extra` muda). Corpo: o pipeline é recompilado no lugar (`+0`). Layout:
-/// cada uma cria uma cópia do shader e um núcleo de pipelines; os sem uso por `keep_frames` são
-/// soltos, e no fim sobra 1 de cada, com 1 pipeline `Ok` (os soltos voltam à fila do Bevy sem
-/// pipeline do wgpu).
-/// `(pipelines antes, depois das 25 de corpo, no fim, Ok no fim, cópias, núcleos)`.
+/// 50 edits of a `ComputeJob` (prism-3xc.12): 25 body-only (same layout) and 25 that change the
+/// layout (the binding of `extra` changes). Body: the pipeline is recompiled in place (`+0`).
+/// Layout: each one creates a shader copy and a pipeline core; those unused for `keep_frames`
+/// are released, and at the end 1 of each remains, with 1 `Ok` pipeline (the released ones go
+/// back to Bevy's queue without a wgpu pipeline).
+/// `(pipelines before, after the 25 body edits, at the end, Ok at the end, copies, cores)`.
 type EditStats = (usize, usize, usize, usize, usize, usize);
 
 fn kernel_edits(name: &str, keep: u64) -> Option<EditStats> {
@@ -906,7 +919,7 @@ fn kernel_edits(name: &str, keep: u64) -> Option<EditStats> {
                 break;
             }
         }
-        assert!(ok, "{name}: edição {i}: o job não passou a escrever {i}");
+        assert!(ok, "{name}: edit {i}: the job did not start writing {i}");
         if i == 25 {
             after_body = snap(&mut gpu).count("prism_kernel_");
         }
@@ -921,40 +934,45 @@ fn kernel_edits(name: &str, keep: u64) -> Option<EditStats> {
     let copies = compute_job_shader_copies(gpu.world());
     let cores = compute_job_pipeline_cores(gpu.app().get_sub_app(RenderApp).unwrap().world());
     println!(
-        "{name}: pipelines {n0} → {after_body} (25 edições de corpo) → {total} (25 de layout), \
-         {ok_now} Ok; cópias {copies}; núcleos {cores}"
+        "{name}: pipelines {n0} → {after_body} (25 body edits) → {total} (25 layout edits), \
+         {ok_now} Ok; copies {copies}; cores {cores}"
     );
     assert_eq!(gpu.read(&out), vec![50u32; 256]);
     assert!(gpu.world().resource::<Errors>().0.is_empty());
     Some((n0, after_body, total, ok_now, copies, cores))
 }
 
-/// 50 edições de um `ComputeJob` (prism-3xc.12): 25 só de corpo (mesmo layout) e 25 que mudam o
-/// layout (o binding de `extra` muda). Corpo: o pipeline é recompilado no lugar (`+0`). Layout:
-/// cada uma cria uma cópia do shader e um núcleo de pipelines; os sem uso por `keep_frames` são
-/// soltos, e no fim sobra 1 de cada, com 1 pipeline `Ok` (os soltos voltam à fila do Bevy sem
-/// pipeline do wgpu). Controle com `keep_frames` infinito: 26 de cada.
+/// 50 edits of a `ComputeJob` (prism-3xc.12): 25 body-only (same layout) and 25 that change the
+/// layout (the binding of `extra` changes). Body: the pipeline is recompiled in place (`+0`).
+/// Layout: each one creates a shader copy and a pipeline core; those unused for `keep_frames`
+/// are released, and at the end 1 of each remains, with 1 `Ok` pipeline (the released ones go
+/// back to Bevy's queue without a wgpu pipeline). Control with infinite `keep_frames`: 26 of
+/// each.
 #[test]
 fn hot_kernel_edits_free_copies() {
     let Some((n0, body, _, ok, copies, cores)) = kernel_edits("hot_kernel_edits_free_copies", 4)
     else {
         return;
     };
-    assert_eq!(body, n0, "edições de corpo: +0 pipelines");
-    assert_eq!(copies, 1, "só a cópia do layout em uso fica");
-    assert_eq!(cores, 1, "só o núcleo do layout em uso fica");
+    assert_eq!(body, n0, "body edits: +0 pipelines");
+    assert_eq!(copies, 1, "only the copy of the layout in use remains");
+    assert_eq!(cores, 1, "only the core of the layout in use remains");
     assert_eq!(
         ok, 1,
-        "os pipelines das cópias soltas voltaram à fila (sem wgpu)"
+        "the pipelines of the released copies went back to the queue (no wgpu)"
     );
-    let Some((_, _, _, ok, copies, cores)) = kernel_edits("controle (sem soltar)", u64::MAX) else {
+    let Some((_, _, _, ok, copies, cores)) = kernel_edits("control (no release)", u64::MAX) else {
         return;
     };
-    assert_eq!((copies, cores, ok), (26, 26, 26), "controle: tudo fica");
+    assert_eq!(
+        (copies, cores, ok),
+        (26, 26, 26),
+        "control: everything remains"
+    );
 }
 
 // ---------------------------------------------------------------------------
-// O próprio save (§2.5, R9)
+// The save itself (§2.5, R9)
 // ---------------------------------------------------------------------------
 
 struct MemStore(HotAssets);
@@ -963,7 +981,7 @@ impl prism_asset::MatStore for MemStore {
     fn read(&self, path: &bevy::asset::AssetPath<'_>) -> Result<String, String> {
         self.0
             .read(&path.path().to_string_lossy())
-            .ok_or_else(|| format!("{path}: não existe"))
+            .ok_or_else(|| format!("{path}: does not exist"))
     }
     fn write(&self, path: &bevy::asset::AssetPath<'_>, text: &str) -> Result<(), String> {
         self.0.write(&path.path().to_string_lossy(), text);
@@ -992,7 +1010,7 @@ fn hot_save_ignored() {
     };
     let stats = |gpu: &GpuTestContext| *gpu.world().resource::<HotReloadStats>();
 
-    // (1) Salva 0.3, edita para 0.7 antes do reload: o reload do próprio save é ignorado.
+    // (1) Save 0.3, edit to 0.7 before the reload: the reload of our own save is ignored.
     set(&mut gpu, 0.3);
     save_material(gpu.world_mut(), id).unwrap();
     assert!(
@@ -1003,24 +1021,24 @@ fn hot_save_ignored() {
     set(&mut gpu, 0.7);
     gpu.update();
     fs.notify("materials/rock.mat.ron");
-    gpu.update_until("o reload do próprio save", 300, |w| {
+    gpu.update_until("the reload of our own save", 300, |w| {
         w.resource::<HotReloadStats>().own_saves_ignored >= 1
     });
     gpu.update_n(3);
     assert_eq!(
         rock_value(&gpu, &rock).moss_amount,
         0.7,
-        "a edição depois do save fica"
+        "the edit after the save is kept"
     );
 
-    // (2) Controle: salva e, antes do reload, outro editor grava outro texto: reload normal.
+    // (2) Control: save and, before the reload, another editor writes other text: normal reload.
     save_material(gpu.world_mut(), id).unwrap();
     let src = fs.read("materials/rock.mat.ron").unwrap();
     fs.modify(
         "materials/rock.mat.ron",
         &src.replace("moss_amount: 0.7", "moss_amount: 0.1"),
     );
-    gpu.update_until("o reload externo", 300, |w| {
+    gpu.update_until("the external reload", 300, |w| {
         w.resource::<Assets<Rock>>().get(&rock).unwrap().moss_amount == 0.1
     });
     let st = stats(&gpu);
@@ -1030,11 +1048,11 @@ fn hot_save_ignored() {
 }
 
 // ---------------------------------------------------------------------------
-// Hook `vertex()`/`Varyings` removido no hot reload (prism-sjr.23)
+// `vertex()`/`Varyings` hook removed during hot reload (prism-sjr.23)
 // ---------------------------------------------------------------------------
 
-/// `rock.wesl` com `vertex()` (esfera 15 % maior) e `Varyings` (um fator na cor).
-const ROCK_WITH_VERTEX: &str = r#"// rock.wesl com hook vertex() e Varyings (tests/hot_reload.rs, hot_vertex_hook_removed).
+/// `rock.wesl` with `vertex()` (sphere 15% larger) and `Varyings` (a factor on the color).
+const ROCK_WITH_VERTEX: &str = r#"// rock.wesl with a vertex() hook and Varyings (tests/hot_reload.rs, hot_vertex_hook_removed).
 import bevy_prism::surface::{SurfaceInput, Surface, VertexInput, VertexOut, default_surface, default_vertex, local_to_world};
 import prism_generated::rock;
 
@@ -1057,12 +1075,13 @@ fn surface(in: SurfaceInput, v: Varyings) -> Surface {
 }
 "#;
 
-/// Remover o `vertex()` e os `Varyings` é validado contra os templates regenerados (não contra os
-/// antigos, que chamam `user::vertex`): o portão aceita, sem `ShaderError`, e os pixels ficam
-/// iguais aos do `rock.wesl` sem hook; pôr o hook de volta dá os pixels do começo.
+/// Removing `vertex()` and `Varyings` is validated against the regenerated templates (not
+/// against the old ones, which call `user::vertex`): the gate accepts, with no `ShaderError`, and
+/// the pixels match those of `rock.wesl` without the hook; putting the hook back gives the
+/// original pixels.
 #[test]
 fn hot_vertex_hook_removed() {
-    // Referência: o `rock.wesl` do crate (sem hook).
+    // Reference: the crate's `rock.wesl` (no hook).
     let Some((mut gpu, fs)) = hot("hot_vertex_hook_removed") else {
         return;
     };
@@ -1079,39 +1098,42 @@ fn hot_vertex_hook_removed() {
     };
     let rock = load::<Rock>(&mut gpu, "materials/rock.mat.ron");
     let (s, hooked) = sphere(&mut gpu, &rock);
-    assert_ne!(hooked, plain, "o hook muda os pixels");
+    assert_ne!(hooked, plain, "the hook changes the pixels");
 
-    // Remove `vertex()` e `Varyings`.
+    // Remove `vertex()` and `Varyings`.
     fs.modify("materials/rock.wesl", &plain_src);
-    gpu.update_until("o portão decidir", 300, |w| {
+    gpu.update_until("the gate to decide", 300, |w| {
         let st = w.resource::<ShaderGate>().stats();
         st.accepted + st.rejected >= 1
     });
     let st = gate(&gpu).stats();
     let r = gate(&gpu).reports().first().unwrap().clone();
     println!(
-        "hot_vertex_hook_removed: remoção {} ({} composições, pipelines {:?}); {:?}",
-        if r.accepted { "aceita" } else { "rejeitada" },
+        "hot_vertex_hook_removed: removal {} ({} compositions, pipelines {:?}); {:?}",
+        if r.accepted { "accepted" } else { "rejected" },
         r.compositions,
         r.pipelines,
         r.diagnostics.first().map(|d| d.to_string())
     );
     assert!(
         r.accepted,
-        "remover o vertex() foi rejeitado: {:?}",
+        "removing vertex() was rejected: {:?}",
         r.diagnostics
     );
     assert_eq!(st.rejected, 0);
-    // Os templates novos entram no frame do aceite (sync_vertex_hooks); alguns frames para o
-    // Bevy recompilar.
+    // The new templates go in on the frame of acceptance (sync_vertex_hooks); a few frames for
+    // Bevy to recompile.
     gpu.update_n(5);
     let removed = gpu.preview_capture(&s);
-    assert_eq!(removed, plain, "sem o hook = o rock.wesl sem hook (Exact)");
+    assert_eq!(
+        removed, plain,
+        "without the hook = rock.wesl without a hook (Exact)"
+    );
     assert!(ids_ok(&mut gpu, "prism_material_rock_").len() >= 3);
 
-    // Pôr o hook de volta.
+    // Put the hook back.
     fs.modify("materials/rock.wesl", ROCK_WITH_VERTEX);
-    gpu.update_until("o portão aceitar o hook de volta", 300, |w| {
+    gpu.update_until("the gate to accept the hook back", 300, |w| {
         w.resource::<ShaderGate>()
             .reports()
             .iter()
@@ -1121,7 +1143,7 @@ fn hot_vertex_hook_removed() {
     });
     gpu.update_n(5);
     let again = gpu.preview_capture(&s);
-    assert_eq!(again, hooked, "o hook de volta = o começo (Exact)");
+    assert_eq!(again, hooked, "hook back = the start (Exact)");
     assert_eq!(gate(&gpu).stats().rejected, 0);
     assert!(
         gpu.world().resource::<Errors>().0.is_empty(),

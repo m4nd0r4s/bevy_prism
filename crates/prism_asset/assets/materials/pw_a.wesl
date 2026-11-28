@@ -1,4 +1,4 @@
-// Material do teste de pre-warm (tests/prewarm.rs): ruído para o pipeline não ser trivial.
+// Material for the pre-warm test (tests/prewarm.rs): noise so the pipeline is not trivial.
 import bevy_prism::surface::{SurfaceInput, Surface, default_surface};
 import bevy_prism::noise::perlin3;
 import prism_generated::pw_a;

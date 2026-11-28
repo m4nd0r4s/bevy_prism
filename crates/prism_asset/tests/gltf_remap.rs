@@ -1,17 +1,18 @@
-//! Remapeamento de materiais de glTF (prism-sjr.4, `docs/phase-4-design.md` §2.7).
+//! glTF material remapping (prism-sjr.4, `docs/phase-4-design.md` §2.7).
 //!
-//! `models/rocks.glb` é gerado aqui ([`rocks_glb`]) e gravado na fonte de assets em memória:
-//! 3 esferas com os materiais `rock_a` (textura `textures/moss.png`), `rock_b`
-//! (`textures/moss_b.png`) e `grass` (cor, com `extras: { "prism_material": .. }`).
+//! `models/rocks.glb` is generated here ([`rocks_glb`]) and written to the in-memory asset
+//! source: 3 spheres with the materials `rock_a` (texture `textures/moss.png`), `rock_b`
+//! (`textures/moss_b.png`) and `grass` (color, with `extras: { "prism_material": .. }`).
 //!
-//! - `gltf_remap_by_name`: `rock*` → `Rock` do `materials/rock.mat.ron` com o `moss` tirado da
-//!   textura base do glTF; `grass` continua `StandardMaterial`. Golden contra a mesma cena
-//!   montada em código (`Exact`) e golden em disco; o controle sem a regra difere.
-//! - `gltf_remap_extras`: a regra pelos extras troca só o `grass` (para um `Pebble` de arquivo).
-//! - `gltf_map_file_reload`: regras em `gltf_material_map.ron`; mudar o arquivo reaplica.
-//! - `rocks_glb_versioned` (prism-sjr.26, sem GPU): o `crates/bevy_prism/assets/models/rocks.glb`
-//!   da demo `material_lab` é a saída deste gerador, byte a byte, e as texturas que ele cita
-//!   (`textures/moss*.png`) são as deste crate. `PRISM_UPDATE_GOLDEN=1` regrava os arquivos.
+//! - `gltf_remap_by_name`: `rock*` → `Rock` from `materials/rock.mat.ron` with `moss` taken from
+//!   the glTF base texture; `grass` stays a `StandardMaterial`. Golden against the same scene
+//!   built in code (`Exact`) and an on-disk golden; the control without the rule differs.
+//! - `gltf_remap_extras`: the extras rule swaps only `grass` (for a `Pebble` from a file).
+//! - `gltf_map_file_reload`: rules in `gltf_material_map.ron`; changing the file reapplies them.
+//! - `rocks_glb_versioned` (prism-sjr.26, no GPU): the `material_lab` demo's
+//!   `crates/bevy_prism/assets/models/rocks.glb` is this generator's output, byte for byte, and
+//!   the textures it references (`textures/moss*.png`) are this crate's.
+//!   `PRISM_UPDATE_GOLDEN=1` rewrites the files.
 //!
 //!   cargo test -p prism_asset --test gltf_remap
 
@@ -27,7 +28,7 @@ use prism_test::{
 
 const POSITIONS: [[f32; 3]; 3] = [[-1.5, 0.6, 0.0], [0.0, 0.6, 0.6], [1.5, 0.6, 0.0]];
 
-/// Uma esfera UV de raio 0,6: (posições, normais, uvs, índices).
+/// A UV sphere of radius 0.6: (positions, normals, uvs, indices).
 type SphereData = (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[f32; 2]>, Vec<u16>);
 
 fn sphere() -> SphereData {
@@ -56,7 +57,7 @@ fn sphere() -> SphereData {
     (p, n, uv, idx)
 }
 
-/// `models/rocks.glb` (glTF binário): 3 nós, um por material.
+/// `models/rocks.glb` (binary glTF): 3 nodes, one per material.
 fn rocks_glb() -> Vec<u8> {
     let (p, n, uv, idx) = sphere();
     let mut bin: Vec<u8> = Vec::new();
@@ -152,7 +153,7 @@ fn hot(name: &str, remap: Option<GltfRemap>) -> Option<(GpuTestContext, HotAsset
         hot_reload: true,
         ..Default::default()
     }) else {
-        println!("SKIP {name}: sem adapter de GPU");
+        println!("SKIP {name} (no GPU adapter)");
         return None;
     };
     let fs = gpu.hot_assets().expect("hot_reload").clone();
@@ -178,7 +179,7 @@ fn rock_rule() -> GltfRemap {
     )
 }
 
-/// `(nome do material do glTF, material da entidade)` de cada entidade de glTF, por nome.
+/// `(glTF material name, entity material)` for each glTF entity, sorted by name.
 fn remapped(gpu: &mut GpuTestContext) -> Vec<(String, &'static str)> {
     let w = gpu.world_mut();
     let mut v: Vec<(String, &'static str)> = w
@@ -195,7 +196,7 @@ fn remapped(gpu: &mut GpuTestContext) -> Vec<(String, &'static str)> {
                 (true, true, false, false) => "Rock",
                 (true, false, true, false) => "Pebble",
                 (false, false, false, true) => "std",
-                _ => "inconsistente",
+                _ => "inconsistent",
             };
             (n.0.clone(), kind)
         })
@@ -208,9 +209,9 @@ fn st(v: [(&str, &'static str); 3]) -> Vec<(String, &'static str)> {
     v.iter().map(|(a, b)| (a.to_string(), *b)).collect()
 }
 
-/// Espera a cena do glTF e os remapeamentos (`want` entidades remapeadas e as outras sem regra).
+/// Waits for the glTF scene and the remaps (`want` remapped entities and the rest without a rule).
 fn wait_remap(gpu: &mut GpuTestContext, want: usize) {
-    gpu.update_until("o remapeamento do glTF", 600, |w| {
+    gpu.update_until("the glTF remap", 600, |w| {
         let total = w.query::<&bevy::gltf::GltfMaterialName>().iter(w).count();
         let done = w.query::<&GltfRemapped>().iter(w).count();
         total == 3 && done == want
@@ -226,7 +227,7 @@ fn scene_root(w: &mut World) {
 
 type Rendered = (GpuTestContext, Rgba8Image, Vec<(String, &'static str)>);
 
-/// Renderiza o glTF com as regras de `remap` (ou nenhuma); devolve a imagem e os estados.
+/// Renders the glTF with the `remap` rules (or none); returns the image and the states.
 fn render_gltf(name: &str, remap: Option<GltfRemap>, want: usize) -> Option<Rendered> {
     let (mut gpu, _) = hot(name, remap)?;
     let s = gpu.preview_begin(PreviewScene::Floor, &PreviewSettings::default(), |w, _| {
@@ -251,13 +252,13 @@ fn gltf_remap_by_name() {
         st([("grass", "std"), ("rock_a", "Rock"), ("rock_b", "Rock")])
     );
 
-    // A mesma cena montada em código: as meshes do glTF, `Rock` com o `moss` = textura base do
-    // `GltfMaterial`, o grass com o `/std` do glTF.
+    // The same scene built in code: the glTF meshes, `Rock` with `moss` = the `GltfMaterial` base
+    // texture, grass with the glTF's `/std`.
     let want = {
         let server = gpu.world().resource::<AssetServer>().clone();
         let gltf: Handle<bevy::gltf::Gltf> = server.load("models/rocks.glb");
         let id = gltf.id();
-        gpu.update_until("o glTF", 600, |w| {
+        gpu.update_until("the glTF", 600, |w| {
             w.resource::<AssetServer>().is_loaded_with_dependencies(id)
         });
         let (g_materials, g_meshes) = {
@@ -324,7 +325,7 @@ fn gltf_remap_by_name() {
         img
     };
     gpu.assert_images_match(
-        "gltf_remap_by_name (glTF × código)",
+        "gltf_remap_by_name (glTF × code)",
         &img,
         &want,
         Tolerance::Exact,
@@ -332,7 +333,7 @@ fn gltf_remap_by_name() {
     gpu.assert_golden("gltf_remap_by_name", &img, Tolerance::Exact);
     drop(gpu);
 
-    // Controle: sem a regra, as rochas ficam com o `/std` e a imagem difere.
+    // Control: without the rule, the rocks keep `/std` and the image differs.
     let Some((gpu, control, state)) = render_gltf("gltf_remap_control", None, 0) else {
         return;
     };
@@ -340,7 +341,7 @@ fn gltf_remap_by_name() {
         state,
         st([("grass", "std"), ("rock_a", "std"), ("rock_b", "std")])
     );
-    gpu.assert_images_differ("gltf sem regra × com regra", &control, &img);
+    gpu.assert_images_differ("gltf without rule × with rule", &control, &img);
 }
 
 #[test]
@@ -373,13 +374,13 @@ fn gltf_map_file_reload() {
         remapped(&mut gpu),
         st([("grass", "std"), ("rock_a", "Rock"), ("rock_b", "Rock")])
     );
-    // Só `rock_a` no arquivo novo: `rock_b` volta ao `/std`.
+    // Only `rock_a` in the new file: `rock_b` goes back to `/std`.
     fs.modify(
         "gltf_material_map.ron",
         "( rules: [ ( name: \"rock_a\", material: \"materials/rock.mat.ron\", textures: ( moss: \
          BaseColor ) ) ] )\n",
     );
-    gpu.update_until("as regras novas", 600, |w| {
+    gpu.update_until("the new rules", 600, |w| {
         w.query::<&GltfRemapped>().iter(w).count() == 1
             && w.query::<&MeshMaterial3d<Rock>>().iter(w).count() == 1
     });
@@ -390,11 +391,11 @@ fn gltf_map_file_reload() {
         state,
         st([("grass", "std"), ("rock_a", "Rock"), ("rock_b", "std")])
     );
-    assert_ne!(both, one, "rock_b voltou ao StandardMaterial");
+    assert_ne!(both, one, "rock_b went back to StandardMaterial");
     gpu.preview_end(s);
 }
 
-/// A pasta de assets do `bevy_prism` (exemplos).
+/// The `bevy_prism` assets folder (examples).
 fn examples_assets() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../bevy_prism/assets")
 }
@@ -420,19 +421,19 @@ fn rocks_glb_versioned() {
         if update {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, &want).unwrap();
-            println!("rocks_glb_versioned: regravado {}", path.display());
+            println!("rocks_glb_versioned: rewrote {}", path.display());
             continue;
         }
         let got = std::fs::read(&path).unwrap_or_else(|e| {
             panic!(
-                "{}: {e} (gere com PRISM_UPDATE_GOLDEN=1 cargo test -p prism_asset --test \
+                "{}: {e} (generate with PRISM_UPDATE_GOLDEN=1 cargo test -p prism_asset --test \
                  gltf_remap rocks_glb_versioned)",
                 path.display()
             )
         });
         assert!(
             got == want,
-            "{} difere da saída do gerador ({} × {} bytes); regrave com PRISM_UPDATE_GOLDEN=1",
+            "{} differs from the generator output ({} × {} bytes); rewrite with PRISM_UPDATE_GOLDEN=1",
             path.display(),
             got.len(),
             want.len()

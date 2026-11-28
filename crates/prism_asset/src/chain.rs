@@ -1,11 +1,11 @@
-//! Herança (`parent`) e aplicação de uma cadeia de `.mat.ron` a um material tipado
+//! Inheritance (`parent`) and applying a `.mat.ron` chain to a typed material
 //! (`docs/phase-4-design.md` §2.3).
 //!
-//! O loader lê cada pai com `LoadContext::read_asset_bytes` (vira `loader_dependency`, B6:
-//! editar o pai com o watcher ligado recarrega os filhos). Um caminho repetido é
-//! [`MatError::Cycle`] com a cadeia inteira no texto; mais de [`MAX_DEPTH`] arquivos é
-//! [`MatError::TooDeep`]. Os valores são aplicados do ancestral mais antigo para o arquivo pedido,
-//! por cima do `Default` do tipo.
+//! The loader reads each parent with `LoadContext::read_asset_bytes` (it becomes a
+//! `loader_dependency`, B6: editing the parent with the watcher enabled reloads the children). A
+//! repeated path is [`MatError::Cycle`] with the whole chain in the text; more than [`MAX_DEPTH`]
+//! files is [`MatError::TooDeep`]. Values are applied from the oldest ancestor down to the
+//! requested file, on top of the type's `Default`.
 
 use bevy::asset::{AssetPath, LoadContext};
 use bevy::prelude::*;
@@ -14,17 +14,17 @@ use crate::doc::{MAX_DEPTH, MatDoc};
 use crate::error::MatError;
 use crate::value::{self, MatFields, MatType, MatValue, Section};
 
-/// Um arquivo da cadeia.
+/// A file in the chain.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChainFile {
-    /// Caminho de asset.
+    /// Asset path.
     pub path: AssetPath<'static>,
-    /// Texto.
+    /// Text.
     pub src: String,
 }
 
-/// Resolve o caminho `p` escrito em `base`: `./x`/`../x` relativos ao diretório de `base`; o resto
-/// a partir da raiz da fonte de assets (como `asset_server.load`).
+/// Resolves the path `p` written in `base`: `./x`/`../x` relative to the directory of `base`; the
+/// rest from the root of the asset source (like `asset_server.load`).
 pub fn resolve_path(base: &AssetPath<'_>, p: &str) -> AssetPath<'static> {
     if p.starts_with("./") || p.starts_with("../") {
         let dir = base.parent().unwrap_or_else(|| base.clone_owned());
@@ -36,7 +36,7 @@ pub fn resolve_path(base: &AssetPath<'_>, p: &str) -> AssetPath<'static> {
     }
 }
 
-/// O `parent` declarado em `src` (já resolvido).
+/// The `parent` declared in `src` (already resolved).
 pub fn parent_of(path: &AssetPath<'_>, src: &str) -> Result<Option<AssetPath<'static>>, MatError> {
     let file = path.to_string();
     let doc = MatDoc::parse(src).map_err(|e| MatError::doc(&file, e))?;
@@ -55,7 +55,7 @@ fn describe(chain: &[ChainFile], extra: &AssetPath<'_>) -> String {
         .join(" → ")
 }
 
-/// Verifica o próximo pai contra a cadeia atual (ciclo e profundidade).
+/// Checks the next parent against the current chain (cycle and depth).
 fn check_next(chain: &[ChainFile], next: &AssetPath<'_>) -> Result<(), MatError> {
     if chain
         .iter()
@@ -73,7 +73,7 @@ fn check_next(chain: &[ChainFile], next: &AssetPath<'_>) -> Result<(), MatError>
     Ok(())
 }
 
-/// Cadeia de `path` (o arquivo primeiro, depois os pais), lendo os pais pelo `LoadContext`.
+/// Chain of `path` (the file first, then the parents), reading the parents via the `LoadContext`.
 pub async fn read_chain(
     ctx: &mut LoadContext<'_>,
     path: AssetPath<'static>,
@@ -81,7 +81,7 @@ pub async fn read_chain(
 ) -> Result<Vec<ChainFile>, MatError> {
     let mut chain = vec![ChainFile { path, src }];
     loop {
-        let last = chain.last().expect("não vazia");
+        let last = chain.last().expect("not empty");
         let Some(next) = parent_of(&last.path, &last.src)? else {
             return Ok(chain);
         };
@@ -91,7 +91,7 @@ pub async fn read_chain(
             .await
             .map_err(|e| MatError::Io {
                 file: next.to_string(),
-                message: format!("pai de {}: {e}", last.path),
+                message: format!("parent of {}: {e}", last.path),
             })?;
         let src = String::from_utf8(bytes).map_err(|e| MatError::Io {
             file: next.to_string(),
@@ -101,7 +101,7 @@ pub async fn read_chain(
     }
 }
 
-/// Como [`read_chain`], com uma função de leitura síncrona (save-back, testes).
+/// Like [`read_chain`], with a synchronous read function (save-back, tests).
 pub fn read_chain_with(
     path: AssetPath<'static>,
     src: String,
@@ -109,7 +109,7 @@ pub fn read_chain_with(
 ) -> Result<Vec<ChainFile>, MatError> {
     let mut chain = vec![ChainFile { path, src }];
     loop {
-        let last = chain.last().expect("não vazia");
+        let last = chain.last().expect("not empty");
         let Some(next) = parent_of(&last.path, &last.src)? else {
             return Ok(chain);
         };
@@ -122,8 +122,8 @@ pub fn read_chain_with(
     }
 }
 
-/// O `type` da cadeia: o do primeiro arquivo que o declara (filho primeiro). Tipos diferentes na
-/// mesma cadeia são erro (§2.3).
+/// The chain's `type`: the one from the first file that declares it (child first). Different types
+/// in the same chain are an error (§2.3).
 pub fn chain_type(chain: &[ChainFile]) -> Result<Option<String>, MatError> {
     let mut found: Option<(String, String)> = None;
     for c in chain {
@@ -133,12 +133,12 @@ pub fn chain_type(chain: &[ChainFile]) -> Result<Option<String>, MatError> {
             match &found {
                 None => found = Some((t, file)),
                 Some((first, first_file)) if *first != t => {
-                    let e = doc.get("type").expect("lido acima");
+                    let e = doc.get("type").expect("read above");
                     return Err(MatError::doc(
                         &file,
                         doc.error_at(
                             e.span.start,
-                            format!("`type: \"{t}\"` difere de `\"{first}\"` em {first_file}"),
+                            format!("`type: \"{t}\"` differs from `\"{first}\"` in {first_file}"),
                         ),
                     ));
                 }
@@ -149,14 +149,14 @@ pub fn chain_type(chain: &[ChainFile]) -> Result<Option<String>, MatError> {
     Ok(found.map(|(t, _)| t))
 }
 
-/// `true` se `name` (o `type:` do arquivo) designa `M`: o caminho Rust (`TypePath`) ou o nome do
-/// material (`#[material(name)]`) — decisão P1 da Fase 4.
+/// `true` if `name` (the file's `type:`) names `M`: the Rust path (`TypePath`) or the material name
+/// (`#[material(name)]`) — Phase 4 decision P1.
 pub fn type_matches(name: &str, type_path: &str, material_name: &str) -> bool {
     name == type_path || name == material_name
 }
 
-/// Aplica um arquivo (`src`, de `path`) a `m`. `load_image` resolve caminhos de textura em
-/// handles (no loader, `LoadContext::load`).
+/// Applies a file (`src`, from `path`) to `m`. `load_image` resolves texture paths into handles
+/// (in the loader, `LoadContext::load`).
 pub fn apply_file<M: MatFields>(
     m: &mut M,
     path: &AssetPath<'_>,
@@ -172,7 +172,7 @@ pub fn apply_file<M: MatFields>(
             return Err(at(
                 e.key_span.start,
                 format!(
-                    "`{key}` só vale num material dinâmico (`shader: \"..\"`); `{}` é um tipo Rust",
+                    "`{key}` is only valid in a dynamic material (`shader: \"..\"`); `{}` is a Rust type",
                     schema.type_path
                 ),
             ));
@@ -189,18 +189,18 @@ pub fn apply_file<M: MatFields>(
         for e in &sec.fields {
             let Some(f) = schema.field(e.key).filter(|f| f.section == section) else {
                 let known: Vec<&str> = schema.section(section).map(|f| f.name).collect();
-                let mut msg = format!("`{key}`: campo desconhecido `{}`", e.key);
+                let mut msg = format!("`{key}`: unknown field `{}`", e.key);
                 if let Some(s) = prism_shader::did_you_mean(e.key, known.iter().copied()) {
-                    msg.push_str(&format!(" (você quis dizer `{s}`?)"));
+                    msg.push_str(&format!(" (did you mean `{s}`?)"));
                 }
                 if let Some(other) = schema.field(e.key) {
                     msg.push_str(&format!(
-                        "; `{}` existe, mas em `{}`",
+                        "; `{}` exists, but in `{}`",
                         e.key,
                         other.section.key().unwrap_or("blend")
                     ));
                 } else if !known.is_empty() {
-                    msg.push_str(&format!("; campos: {}", known.join(", ")));
+                    msg.push_str(&format!("; fields: {}", known.join(", ")));
                 }
                 return Err(at(e.key_span.start, msg));
             };
@@ -212,7 +212,7 @@ pub fn apply_file<M: MatFields>(
                     None => {
                         return Err(at(
                             e.span.start,
-                            format!("`{}` não é `Option`: precisa de um caminho", e.key),
+                            format!("`{}` is not `Option`: it needs a path", e.key),
                         ));
                     }
                 }
@@ -229,8 +229,8 @@ pub fn apply_file<M: MatFields>(
             return Err(at(
                 e.key_span.start,
                 format!(
-                    "`blend` só vale se `{}` tiver um campo `#[blend]` (o blend do tipo vem de \
-                     #[material(blend = ..)])",
+                    "`blend` is only valid if `{}` has a `#[blend]` field (the type's blend comes \
+                     from #[material(blend = ..)])",
                     schema.type_path
                 ),
             ));
@@ -243,7 +243,7 @@ pub fn apply_file<M: MatFields>(
     Ok(())
 }
 
-/// Aplica a cadeia (filho primeiro) a `m`, do ancestral mais antigo para o arquivo.
+/// Applies the chain (child first) to `m`, from the oldest ancestor down to the file.
 pub fn apply_chain<M: MatFields>(
     m: &mut M,
     chain: &[ChainFile],

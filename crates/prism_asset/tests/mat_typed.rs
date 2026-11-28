@@ -1,11 +1,13 @@
-//! `.mat.ron` tipado (prism-sjr.1) e herança com ciclos (prism-sjr.2), `docs/phase-4-design.md`
-//! §2.2-2.3.
+//! Typed `.mat.ron` (prism-sjr.1) and inheritance with cycles (prism-sjr.2),
+//! `docs/phase-4-design.md` §2.2-2.3.
 //!
-//! - `mat_typed_equals_code`: `Rock` de `materials/rock.mat.ron` = o mesmo `Rock` montado em
-//!   Rust: `bind_group_data()`, bytes do uniform `params`, `AssetPath` da textura e golden `Exact`.
-//! - `mat_unknown_field`: campo desconhecido → erro com arquivo:linha:coluna e "você quis dizer".
-//! - `mat_parent_chain`: `rock_mossy` herda de `rock` e sobrescreve o musgo; `+0` pipelines.
-//! - `mat_parent_cycle`: `cycle_a → cycle_b → cycle_a` dá `AssetLoadFailedEvent` com a cadeia.
+//! - `mat_typed_equals_code`: `Rock` from `materials/rock.mat.ron` = the same `Rock` built in
+//!   Rust: `bind_group_data()`, `params` uniform bytes, the texture's `AssetPath` and an `Exact`
+//!   golden.
+//! - `mat_unknown_field`: unknown field → error with file:line:column and "did you mean".
+//! - `mat_parent_chain`: `rock_mossy` inherits from `rock` and overrides the moss; `+0` pipelines.
+//! - `mat_parent_cycle`: `cycle_a → cycle_b → cycle_a` yields an `AssetLoadFailedEvent` with the
+//!   chain.
 //!
 //!   cargo test -p prism_asset --test mat_typed
 
@@ -35,7 +37,7 @@ fn rock_code(server: &AssetServer) -> Rock {
 fn load<A: Asset>(gpu: &mut GpuTestContext, path: &str) -> Handle<A> {
     let h: Handle<A> = gpu.world().resource::<AssetServer>().load(path.to_string());
     let id = h.id().untyped();
-    gpu.update_until(&format!("carregar {path}"), 600, |w| {
+    gpu.update_until(&format!("loading {path}"), 600, |w| {
         let s = w.resource::<AssetServer>();
         match s.load_state(id) {
             LoadState::Failed(e) => panic!("{path}: {e}"),
@@ -48,13 +50,13 @@ fn load<A: Asset>(gpu: &mut GpuTestContext, path: &str) -> Handle<A> {
 fn load_error(gpu: &mut GpuTestContext, path: &str) -> String {
     let h: Handle<Rock> = gpu.world().resource::<AssetServer>().load(path.to_string());
     let mut msg = String::new();
-    gpu.update_until(&format!("a falha de {path}"), 600, |w| {
+    gpu.update_until(&format!("the failure of {path}"), 600, |w| {
         match w.resource::<AssetServer>().load_state(&h) {
             LoadState::Failed(e) => {
                 msg = e.to_string();
                 true
             }
-            LoadState::Loaded => panic!("{path} deveria falhar"),
+            LoadState::Loaded => panic!("{path} should fail"),
             _ => false,
         }
     });
@@ -67,7 +69,7 @@ fn pipelines_with(gpu: &mut GpuTestContext, prefix: &str) -> usize {
     assert!(
         snap.with_prefix(prefix)
             .all(|p| p.state == PipelineState::Ok),
-        "pipelines {prefix} com erro: {:?}",
+        "{prefix} pipelines with errors: {:?}",
         snap.by_label()
     );
     snap.count(prefix)
@@ -85,10 +87,10 @@ fn mat_typed_equals_code(gpu: &mut GpuTestContext) {
         .unwrap()
         .clone();
     let code = rock_code(&server);
-    // Mesma chave de pipeline, mesmos bytes do uniform, mesma textura.
+    // Same pipeline key, same uniform bytes, same texture.
     assert!(
         file.bind_group_data() == code.bind_group_data(),
-        "Key diferente"
+        "different Key"
     );
     assert_eq!(
         common::rock_uniform_bytes(&file),
@@ -99,7 +101,7 @@ fn mat_typed_equals_code(gpu: &mut GpuTestContext) {
         server.get_path(code.moss.as_ref().unwrap().id())
     );
     assert_eq!(file.mat_read(), code.mat_read());
-    // Golden diferencial `Exact`.
+    // `Exact` differential golden.
     let s = PreviewSettings::default();
     let from_file = gpu.render_preview_with(PreviewScene::Sphere, &s, |w, a| {
         w.spawn((
@@ -119,7 +121,7 @@ fn mat_unknown_field(gpu: &mut GpuTestContext) {
     let e = load_error(gpu, "materials/bad_field.mat.ron");
     println!("{e}");
     assert!(e.contains("materials/bad_field.mat.ron:3:"), "{e}");
-    assert!(e.contains("você quis dizer `moss_amount`"), "{e}");
+    assert!(e.contains("did you mean `moss_amount`"), "{e}");
 }
 
 #[prism_test]
@@ -135,14 +137,14 @@ fn mat_parent_chain(gpu: &mut GpuTestContext) {
         )
     };
     assert_eq!(m.moss_amount, 0.9);
-    assert_eq!(m.tint, r.tint, "herdado do pai");
+    assert_eq!(m.tint, r.tint, "inherited from the parent");
     assert_eq!(m.uv_scale, r.uv_scale);
     assert_eq!(m.moss, r.moss);
     assert!(
         m.bind_group_data() == r.bind_group_data(),
-        "mesmas variantes → mesma chave"
+        "same variants → same key"
     );
-    // `rock_mossy` não cria pipeline novo: só `rock` primeiro, depois os dois.
+    // `rock_mossy` creates no new pipeline: `rock` alone first, then both.
     let mut before = 0;
     let (only_rock, both) = gpu.render_preview_twice(
         PreviewScene::SpheresRow,
@@ -170,10 +172,7 @@ fn mat_parent_chain(gpu: &mut GpuTestContext) {
     let after = pipelines_with(gpu, "prism_material_rock_");
     println!("pipelines prism_material_rock_: {before} → {after}");
     assert!(before > 0);
-    assert_eq!(
-        before, after,
-        "rock_mossy deveria partilhar os pipelines do rock"
-    );
+    assert_eq!(before, after, "rock_mossy should share rock's pipelines");
     gpu.assert_images_differ("mat_parent_mossy_visible", &only_rock, &both);
 }
 
@@ -196,7 +195,7 @@ fn mat_parent_cycle(gpu: &mut GpuTestContext) {
     println!("{e}");
     let chain = "materials/cycle_a.mat.ron → materials/cycle_b.mat.ron → materials/cycle_a.mat.ron";
     assert!(e.contains(chain), "{e}");
-    gpu.update_until("o AssetLoadFailedEvent", 60, |w| {
+    gpu.update_until("the AssetLoadFailedEvent", 60, |w| {
         !w.resource::<Failed>().0.is_empty()
     });
     let ev = &gpu.world().resource::<Failed>().0;

@@ -1,4 +1,4 @@
-//! Presets de `ComputeJob` em arquivo: `.kernel.ron` (`docs/phase-4-design.md` §2.6, prism-sjr.7).
+//! `ComputeJob` presets in files: `.kernel.ron` (`docs/phase-4-design.md` §2.6, prism-sjr.7).
 //!
 //! ```ron
 //! // assets/jobs/erosion.kernel.ron
@@ -7,17 +7,17 @@
 //!     set: ( rate: 0.3, iterations: U32(50), rain: (0.01, 0.0) ),
 //!     bind: ( heights: "terrain.heights", water: "terrain.water" ),
 //!     defs: ( HIGH_QUALITY: true ),
-//!     dispatch: PerElement("terrain.heights"),    // ou Threads(1024, 1024, 1), Workgroups(..), PerPixel("img")
+//!     dispatch: PerElement("terrain.heights"),    // or Threads(1024, 1024, 1), Workgroups(..), PerPixel("img")
 //!     run: Every(Frame),                          // Every(FixedHz(30.0)), Every(Fixed), Once, Manual, OnChange
 //!     stage: FrameStart, scope: Global,
 //! )
 //! ```
 //!
-//! `commands.spawn(KernelPresetJob(server.load("jobs/erosion.kernel.ron")))` cria e mantém o
-//! `ComputeJob` (nível 1, por nome) e os componentes de execução. Os nomes de `bind` e do
-//! `dispatch` vêm do [`GpuResourceNames`]. Com hot reload, mudar `set` só troca valores (mesmo
-//! pipeline); mudar `defs` dá um pipeline novo; mudar `kernel`, outro shader. Um nome que não
-//! existe vira [`ShaderError`] com "você quis dizer" e o job fica parado com
+//! `commands.spawn(KernelPresetJob(server.load("jobs/erosion.kernel.ron")))` creates and maintains
+//! the `ComputeJob` (level 1, by name) and the run components. The `bind` and `dispatch` names
+//! come from [`GpuResourceNames`]. With hot reload, changing `set` only changes values (same
+//! pipeline); changing `defs` gives a new pipeline; changing `kernel`, another shader. A name that
+//! does not exist becomes a [`ShaderError`] with "did you mean" and the job stays stopped with
 //! `JobStatus::Error`.
 
 use bevy::asset::io::Reader;
@@ -34,20 +34,20 @@ use crate::doc::{Entry, doc_err, fields};
 use crate::error::MatError;
 use crate::value::{Lit, MatValue, infer};
 
-/// Dispatch de um preset.
+/// A preset's dispatch.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PresetDispatch {
-    /// Threads fixas.
+    /// Fixed threads.
     Threads(UVec3),
-    /// Workgroups fixos.
+    /// Fixed workgroups.
     Workgroups(UVec3),
-    /// Uma thread por elemento do buffer registrado com este nome.
+    /// One thread per element of the buffer registered under this name.
     PerElement(String),
-    /// Uma thread por pixel da imagem registrada com este nome.
+    /// One thread per pixel of the image registered under this name.
     PerPixel(String),
 }
 
-/// Quando o job roda.
+/// When the job runs.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PresetRun {
     /// `RunEvery`.
@@ -60,26 +60,26 @@ pub enum PresetRun {
     OnChange,
 }
 
-/// Um `.kernel.ron` lido.
+/// A parsed `.kernel.ron`.
 #[derive(Asset, TypePath, Clone, Debug)]
 pub struct KernelPreset {
-    /// `"caminho.wesl#entry"`.
+    /// `"path.wesl#entry"`.
     pub kernel: String,
-    /// Valores (`.set`).
+    /// Values (`.set`).
     pub set: Vec<(String, JobValue)>,
-    /// Ligações: binding do shader → nome no [`GpuResourceNames`].
+    /// Bindings: shader binding → name in [`GpuResourceNames`].
     pub bind: Vec<(String, String)>,
     /// Shader defs.
     pub defs: Vec<ShaderDefVal>,
     /// Dispatch.
     pub dispatch: PresetDispatch,
-    /// Execução.
+    /// Run condition.
     pub run: PresetRun,
-    /// Estágio.
+    /// Stage.
     pub stage: GpuStage,
-    /// Escopo declarado (conferido contra o estágio).
+    /// Declared scope (checked against the stage).
     pub scope: Option<Scope>,
-    /// Caminho do arquivo (diagnósticos).
+    /// File path (diagnostics).
     pub path: String,
 }
 
@@ -125,15 +125,15 @@ fn stage(name: &str) -> Option<GpuStage> {
     GpuStage::ALL.into_iter().find(|s| format!("{s:?}") == name)
 }
 
-/// Faz o parse de um `.kernel.ron` (`path` só para as mensagens).
+/// Parses a `.kernel.ron` (`path` is only used for messages).
 pub fn parse_kernel_preset(path: &str, src: &str) -> Result<KernelPreset, MatError> {
     let at = |off: usize, m: String| MatError::doc(path, doc_err(src, off, m));
     let root = fields(src, src).map_err(|e| MatError::doc(path, e))?;
     for e in &root {
         if !KEYS.contains(&e.key) {
-            let mut m = format!("chave desconhecida `{}`", e.key);
+            let mut m = format!("unknown key `{}`", e.key);
             if let Some(s) = did_you_mean(e.key, KEYS.iter().copied()) {
-                m.push_str(&format!(" (você quis dizer `{s}`?)"));
+                m.push_str(&format!(" (did you mean `{s}`?)"));
             }
             return Err(at(e.key_span.start, m));
         }
@@ -148,7 +148,7 @@ pub fn parse_kernel_preset(path: &str, src: &str) -> Result<KernelPreset, MatErr
             }
             Some(e) => Err(at(
                 e.span.start,
-                format!("`{k}` deve ser `( nome: valor, .. )`"),
+                format!("`{k}` must be `( name: value, .. )`"),
             )),
         }
     };
@@ -157,12 +157,12 @@ pub fn parse_kernel_preset(path: &str, src: &str) -> Result<KernelPreset, MatErr
         Some(_) => {
             return Err(at(
                 get("kernel").unwrap().span.start,
-                "`kernel` deve ser uma string".into(),
+                "`kernel` must be a string".into(),
             ));
         }
         None => {
             return Err(MatError::Other(format!(
-                "{path}: falta `kernel: \"x.wesl#entry\"`"
+                "{path}: missing `kernel: \"x.wesl#entry\"`"
             )));
         }
     };
@@ -170,7 +170,7 @@ pub fn parse_kernel_preset(path: &str, src: &str) -> Result<KernelPreset, MatErr
     for e in section("set")? {
         let v = infer(&lit(&e)?).map_err(|v| at(e.span.start, format!("`{}`: {}", e.key, v.0)))?;
         let j = to_job_value(&v)
-            .ok_or_else(|| at(e.span.start, format!("`{}`: valor não suportado", e.key)))?;
+            .ok_or_else(|| at(e.span.start, format!("`{}`: unsupported value", e.key)))?;
         set.push((e.key.to_string(), j));
     }
     let mut bind = Vec::new();
@@ -180,7 +180,7 @@ pub fn parse_kernel_preset(path: &str, src: &str) -> Result<KernelPreset, MatErr
             _ => {
                 return Err(at(
                     e.span.start,
-                    format!("`{}`: esperado o nome registrado (\"..\")", e.key),
+                    format!("`{}`: expected the registered name (\"..\")", e.key),
                 ));
             }
         }
@@ -194,25 +194,25 @@ pub fn parse_kernel_preset(path: &str, src: &str) -> Result<KernelPreset, MatErr
                 Lit::Num { value, int: true } if *value >= 0.0 => {
                     ShaderDefVal::UInt(k, *value as u32)
                 }
-                _ => return Err(at(e.span.start, "U32(n) com n inteiro ≥ 0".into())),
+                _ => return Err(at(e.span.start, "U32(n) with integer n ≥ 0".into())),
             },
             Lit::Call(n, a) if n == "I32" && a.len() == 1 => match &a[0] {
                 Lit::Num { value, int: true } => ShaderDefVal::Int(k, *value as i32),
-                _ => return Err(at(e.span.start, "I32(n) com n inteiro".into())),
+                _ => return Err(at(e.span.start, "I32(n) with integer n".into())),
             },
             _ => {
                 return Err(at(
                     e.span.start,
-                    format!("`{k}`: esperado true/false, U32(n) ou I32(n)"),
+                    format!("`{k}`: expected true/false, U32(n) or I32(n)"),
                 ));
             }
         });
     }
     let dispatch = match get("dispatch") {
-        None => return Err(MatError::Other(format!("{path}: falta `dispatch`"))),
+        None => return Err(MatError::Other(format!("{path}: missing `dispatch`"))),
         Some(e) => {
             let bad = || {
-                at(e.span.start, "`dispatch`: Threads(x[, y, z]), Workgroups(..), PerElement(\"nome\") ou PerPixel(\"nome\")".into())
+                at(e.span.start, "`dispatch`: Threads(x[, y, z]), Workgroups(..), PerElement(\"name\") or PerPixel(\"name\")".into())
             };
             match lit(e)? {
                 Lit::Call(n, a) if n == "Threads" => {
@@ -234,7 +234,7 @@ pub fn parse_kernel_preset(path: &str, src: &str) -> Result<KernelPreset, MatErr
         None => PresetRun::Every(RunEvery::Frame),
         Some(e) => {
             let bad = || {
-                at(e.span.start, "`run`: Every(Frame), Every(FixedHz(hz)), Every(Fixed), Once, Manual ou OnChange".into())
+                at(e.span.start, "`run`: Every(Frame), Every(FixedHz(hz)), Every(Fixed), Once, Manual or OnChange".into())
             };
             match lit(e)? {
                 Lit::Ident(i) if i == "Once" => PresetRun::Once,
@@ -260,16 +260,16 @@ pub fn parse_kernel_preset(path: &str, src: &str) -> Result<KernelPreset, MatErr
         Some(e) => match lit(e)? {
             Lit::Ident(i) => stage(&i).ok_or_else(|| {
                 let names: Vec<String> = GpuStage::ALL.iter().map(|s| format!("{s:?}")).collect();
-                let mut m = format!("estágio desconhecido `{i}`");
+                let mut m = format!("unknown stage `{i}`");
                 if let Some(s) = did_you_mean(&i, names.iter().map(String::as_str)) {
-                    m.push_str(&format!(" (você quis dizer `{s}`?)"));
+                    m.push_str(&format!(" (did you mean `{s}`?)"));
                 }
                 at(e.span.start, m)
             })?,
             _ => {
                 return Err(at(
                     e.span.start,
-                    "`stage`: um GpuStage (FrameStart, ..)".into(),
+                    "`stage`: a GpuStage (FrameStart, ..)".into(),
                 ));
             }
         },
@@ -280,14 +280,14 @@ pub fn parse_kernel_preset(path: &str, src: &str) -> Result<KernelPreset, MatErr
             let s = match lit(e)? {
                 Lit::Ident(i) if i == "Global" => Scope::Global,
                 Lit::Ident(i) if i == "PerView" => Scope::PerView,
-                _ => return Err(at(e.span.start, "`scope`: Global ou PerView".into())),
+                _ => return Err(at(e.span.start, "`scope`: Global or PerView".into())),
             };
             let per_view = stage.is_per_view();
             if (s == Scope::PerView) != per_view {
                 return Err(at(
                     e.span.start,
                     format!(
-                        "`scope: {s:?}` não combina com `stage: {stage:?}` (FrameStart/FrameEnd são globais; os outros, por câmera)"
+                        "`scope: {s:?}` does not match `stage: {stage:?}` (FrameStart/FrameEnd are global; the others, per camera)"
                     ),
                 ));
             }
@@ -307,7 +307,7 @@ pub fn parse_kernel_preset(path: &str, src: &str) -> Result<KernelPreset, MatErr
     })
 }
 
-/// Loader de `.kernel.ron`.
+/// `.kernel.ron` loader.
 #[derive(TypePath, Default)]
 pub struct KernelPresetLoader;
 
@@ -343,11 +343,11 @@ impl AssetLoader for KernelPresetLoader {
     }
 }
 
-/// Entidade cujo `ComputeJob` vem de um `.kernel.ron`.
+/// Entity whose `ComputeJob` comes from a `.kernel.ron`.
 #[derive(Component, Clone, Debug)]
 pub struct KernelPresetJob(pub Handle<KernelPreset>);
 
-/// Plugin dos presets (`.kernel.ron`).
+/// Presets plugin (`.kernel.ron`).
 pub struct KernelPresetPlugin;
 
 impl Plugin for KernelPresetPlugin {
@@ -359,8 +359,8 @@ impl Plugin for KernelPresetPlugin {
     }
 }
 
-/// Monta o `ComputeJob` e os componentes de execução a partir dos presets (novos, recarregados
-/// ou com o registro de nomes mudado).
+/// Builds the `ComputeJob` and the run components from the presets (new, reloaded or with the name
+/// registry changed).
 fn apply_kernel_presets(
     world: &mut World,
     mut cursor: Local<bevy::ecs::message::MessageCursor<AssetEvent<KernelPreset>>>,
@@ -386,7 +386,7 @@ fn apply_kernel_presets(
             continue;
         }
         let Some(p) = world.resource::<Assets<KernelPreset>>().get(&h).cloned() else {
-            continue; // ainda carregando: o `Added` do asset chama de novo
+            continue; // still loading: the asset's `Added` calls again
         };
         apply(world, e, &p);
     }
@@ -395,16 +395,16 @@ fn apply_kernel_presets(
 fn name_error(world: &mut World, e: Entity, p: &KernelPreset, what: &str, name: &str) {
     let names = world.resource::<GpuResourceNames>();
     let mut d = ShaderDiagnostic::error(format!(
-        "{}: {what} `{name}` não está no GpuResourceNames",
+        "{}: {what} `{name}` is not in GpuResourceNames",
         p.path
     ))
     .with_file(p.path.clone());
     if let Some(s) = did_you_mean(name, names.names()) {
-        d = d.with_help(format!("você quis dizer `{s}`?"));
+        d = d.with_help(format!("did you mean `{s}`?"));
     }
     let msg = d.message.clone();
     if matches!(world.get::<JobStatus>(e), Some(JobStatus::Error(m)) if *m == msg) {
-        return; // já reportado
+        return; // already reported
     }
     error!("{d}");
     world.write_message(ShaderError(d));
@@ -423,7 +423,7 @@ fn apply(world: &mut World, e: Entity, p: &KernelPreset) {
             .get(name)
             .map(|r| r.resource().clone())
         else {
-            return name_error(world, e, p, "recurso", name);
+            return name_error(world, e, p, "resource", name);
         };
         job = job.bind(binding.clone(), r);
     }
@@ -491,14 +491,14 @@ mod tests {
     #[test]
     fn errors_have_position_and_suggestion() {
         let e = parse_kernel_preset("j.kernel.ron", &SRC.replace("stage:", "stag:")).unwrap_err();
-        assert!(e.to_string().contains("você quis dizer `stage`"), "{e}");
+        assert!(e.to_string().contains("did you mean `stage`"), "{e}");
         assert!(e.to_string().starts_with("j.kernel.ron:"), "{e}");
         let e = parse_kernel_preset(
             "j.kernel.ron",
             &SRC.replace("scope: Global", "scope: PerView"),
         )
         .unwrap_err();
-        assert!(e.to_string().contains("não combina"), "{e}");
+        assert!(e.to_string().contains("does not match"), "{e}");
         let e = parse_kernel_preset("j.kernel.ron", &SRC.replace("FrameStart", "FrameStrat"))
             .unwrap_err();
         assert!(e.to_string().contains("FrameStart"), "{e}");

@@ -1,11 +1,12 @@
-//! Loaders do `.mat.ron` (`docs/phase-4-design.md` §2.2).
+//! `.mat.ron` loaders (`docs/phase-4-design.md` §2.2).
 //!
-//! - [`MatLoader<M>`]: um por tipo de material, **sem extensão**. O `AssetServer` escolhe o
-//!   loader primeiro pelo tipo pedido (B8), então `asset_server.load::<Rock>("x.mat.ron")` cai
-//!   aqui. Lê a cadeia `parent` ([`crate::chain`]), parte de `M::default()` e aplica do ancestral
-//!   mais antigo para o arquivo. Se `type` existir e não designar `M`, é erro.
-//! - [`MatFileLoader`]: extensão `mat.ron`, sem construir material: [`MatFile`] (tipo declarado,
-//!   cadeia e texto). Serve ao inspector, ao glTF e ao save-back.
+//! - [`MatLoader<M>`]: one per material type, **with no extension**. The `AssetServer` picks the
+//!   loader by the requested type first (B8), so `asset_server.load::<Rock>("x.mat.ron")` lands
+//!   here. Reads the `parent` chain ([`crate::chain`]), starts from `M::default()` and applies from
+//!   the oldest ancestor down to the file. If `type` is present and does not name `M`, it is an
+//!   error.
+//! - [`MatFileLoader`]: extension `mat.ron`, without building a material: [`MatFile`] (declared
+//!   type, chain and text). Used by the inspector, glTF and save-back.
 
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -41,7 +42,7 @@ async fn read_text(
     Ok((path, src))
 }
 
-/// Loader tipado de `.mat.ron` para o material `M` (sem extensão; escolhido pelo tipo).
+/// Typed `.mat.ron` loader for material `M` (no extension; picked by type).
 #[derive(TypePath)]
 pub struct MatLoader<M: TypePath>(PhantomData<fn() -> M>, Option<LoadLog>);
 
@@ -52,13 +53,13 @@ impl<M: TypePath> Default for MatLoader<M> {
 }
 
 impl<M: TypePath> MatLoader<M> {
-    /// Loader que anota os textos carregados em `log` (hot reload: ignorar o próprio save).
+    /// Loader that records the loaded texts in `log` (hot reload: ignore our own save).
     pub fn with_log(log: LoadLog) -> Self {
         Self(PhantomData, Some(log))
     }
 }
 
-/// Monta `M` a partir de uma cadeia já lida (filho primeiro), verificando o `type`.
+/// Builds `M` from an already-read chain (child first), checking the `type`.
 pub fn build_typed<M>(
     chain: &[ChainFile],
     load_image: &mut dyn FnMut(AssetPath<'static>) -> Handle<Image>,
@@ -79,7 +80,7 @@ where
                 })
                 .map(|c| (c.path.to_string(), c.src.clone()));
             let msg = format!(
-                "`type: \"{t}\"`, mas o asset foi pedido como `{}` (aceitos: \"{}\" ou \"{}\")",
+                "`type: \"{t}\"`, but the asset was requested as `{}` (accepted: \"{}\" or \"{}\")",
                 schema.type_path,
                 M::type_path(),
                 M::NAME
@@ -122,20 +123,20 @@ where
     }
 }
 
-/// Um `.mat.ron` sem construir o material (loader [`MatFileLoader`]).
+/// A `.mat.ron` without building the material (loader [`MatFileLoader`]).
 #[derive(Asset, TypePath, Clone, Debug)]
 pub struct MatFile {
-    /// O `type` declarado na cadeia (ou `None`).
+    /// The `type` declared in the chain (or `None`).
     pub type_name: Option<String>,
-    /// O `shader` declarado na cadeia (material dinâmico).
+    /// The `shader` declared in the chain (dynamic material).
     pub shader: Option<String>,
-    /// A cadeia (o arquivo primeiro, depois os pais).
+    /// The chain (the file first, then the parents).
     pub chain: Vec<AssetPath<'static>>,
-    /// O texto do arquivo.
+    /// The file's text.
     pub doc: Arc<str>,
 }
 
-/// Loader não tipado de `.mat.ron` (extensão `mat.ron`).
+/// Untyped `.mat.ron` loader (extension `mat.ron`).
 #[derive(TypePath, Default)]
 pub struct MatFileLoader;
 

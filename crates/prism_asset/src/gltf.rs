@@ -1,4 +1,4 @@
-//! Remapeamento de materiais de glTF para materiais Prism (`docs/phase-4-design.md` §2.7,
+//! Remapping glTF materials to Prism materials (`docs/phase-4-design.md` §2.7,
 //! prism-sjr.4).
 //!
 //! ```no_run
@@ -21,7 +21,7 @@
 //!                 )
 //!                 // extras: { "prism_material": "materials/x.mat.ron" }
 //!                 .by_extras("prism_material", MaterialRef::path)
-//!                 // regras em arquivo (recarregam com o hot reload)
+//!                 // rules in a file (reloaded with hot reload)
 //!                 .file("gltf_material_map.ron"),
 //!         )
 //!         .run();
@@ -36,18 +36,18 @@
 //! ] )
 //! ```
 //!
-//! **Como funciona (B11, só API pública):** o `StandardMaterial` do glTF é criado pelo
-//! `bevy_pbr` com o label `<material>/std`. Um sistema no `PostUpdate` acha as entidades com
-//! `MeshMaterial3d<StandardMaterial>` desse label, aplica as regras na ordem (nome do material
-//! com `*`, chave dos extras, arquivo) e carrega o material Prism (tipado pelo registro, ou
-//! dinâmico se o `.mat.ron` tiver `shader:`). Com texturas tiradas do glTF, cria um material
-//! derivado (o do arquivo + as texturas), um por `(material do glTF, regra)`, partilhado por todas
-//! as entidades. A entidade continua com o `/std` (fallback visível) até o material Prism estar
-//! carregado; então troca (no `Update` seguinte, antes de o Bevy marcar as especializações
-//! sujas) e ganha [`GltfRemapped`]. Sem regra que case, fica o `/std`.
+//! **How it works (B11, public API only):** the glTF's `StandardMaterial` is created by
+//! `bevy_pbr` with the label `<material>/std`. A `PostUpdate` system finds the entities with
+//! `MeshMaterial3d<StandardMaterial>` of that label, applies the rules in order (material name
+//! with `*`, extras key, file) and loads the Prism material (typed via the registry, or dynamic if
+//! the `.mat.ron` has `shader:`). With textures taken from the glTF, it creates a derived material
+//! (the file's + the textures), one per `(glTF material, rule)`, shared by all entities. The entity
+//! keeps the `/std` (visible fallback) until the Prism material is loaded; then it swaps (on the
+//! next `Update`, before Bevy marks the dirty specializations) and gets [`GltfRemapped`]. With no
+//! matching rule, the `/std` stays.
 //!
-//! Um `.file(..)` é um asset: com hot reload, mudar o arquivo desfaz os remapeamentos e reaplica
-//! as regras a todas as entidades de glTF.
+//! A `.file(..)` is an asset: with hot reload, changing the file undoes the remaps and reapplies
+//! the rules to every glTF entity.
 
 use std::any::TypeId;
 use std::collections::HashMap;
@@ -66,7 +66,7 @@ use crate::loader::MatFile;
 use crate::registry::{RegistryEntry, SurfaceMaterialRegistry};
 use crate::value::MatValue;
 
-/// Uma textura do `GltfMaterial`.
+/// A texture of the `GltfMaterial`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
 pub enum GltfTex {
     /// `base_color_texture`.
@@ -93,8 +93,8 @@ impl GltfTex {
     }
 }
 
-/// O material Prism de uma regra: um `.mat.ron` (com o tipo, ou o tipo lido do `type:`/
-/// `shader:` do arquivo) e as texturas a tirar do glTF.
+/// A rule's Prism material: a `.mat.ron` (with the type, or the type read from the file's
+/// `type:`/`shader:`) and the textures to take from the glTF.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct MaterialRef {
     path: String,
@@ -103,7 +103,7 @@ pub struct MaterialRef {
 }
 
 impl MaterialRef {
-    /// `.mat.ron` do material tipado `M`.
+    /// `.mat.ron` of the typed material `M`.
     pub fn of<M: Asset>(path: impl Into<String>) -> Self {
         Self {
             path: path.into(),
@@ -112,8 +112,8 @@ impl MaterialRef {
         }
     }
 
-    /// `.mat.ron` com o tipo declarado no arquivo (`type:` de um tipo registrado ou `shader:`,
-    /// dinâmico).
+    /// `.mat.ron` with the type declared in the file (`type:` of a registered type, or `shader:`,
+    /// dynamic).
     pub fn path(path: &str) -> Self {
         Self {
             path: path.to_string(),
@@ -122,7 +122,7 @@ impl MaterialRef {
         }
     }
 
-    /// O campo de textura `field` do material vem da textura `tex` do `GltfMaterial`.
+    /// The material's texture field `field` comes from the `GltfMaterial`'s texture `tex`.
     pub fn texture_from_gltf(mut self, field: impl Into<String>, tex: GltfTex) -> Self {
         self.textures.push((field.into(), tex));
         self
@@ -138,25 +138,25 @@ enum Rule {
     File(String),
 }
 
-/// Regras de remapeamento (aplicadas na ordem; a primeira que casa vence).
+/// Remap rules (applied in order; the first match wins).
 #[derive(Clone, Default)]
 pub struct GltfRemap {
     rules: Vec<Rule>,
 }
 
 impl GltfRemap {
-    /// Sem regras.
+    /// No rules.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Materiais do glTF com nome casando `pattern` (`*` = qualquer sequência).
+    /// glTF materials whose name matches `pattern` (`*` = any sequence).
     pub fn by_name(mut self, pattern: impl Into<String>, material: MaterialRef) -> Self {
         self.rules.push(Rule::Name(pattern.into(), material));
         self
     }
 
-    /// Materiais com a chave `key` (string) nos extras; `f` recebe o valor.
+    /// Materials with the key `key` (string) in their extras; `f` receives the value.
     pub fn by_extras(
         mut self,
         key: impl Into<String>,
@@ -166,8 +166,8 @@ impl GltfRemap {
         self
     }
 
-    /// Regras de um arquivo `gltf_material_map.ron` (asset; recarrega com o hot reload),
-    /// nesta posição da ordem.
+    /// Rules from a `gltf_material_map.ron` file (an asset; reloaded with hot reload), at this
+    /// position in the order.
     pub fn file(mut self, path: impl Into<String>) -> Self {
         self.rules.push(Rule::File(path.into()));
         self
@@ -175,10 +175,10 @@ impl GltfRemap {
 }
 
 // ---------------------------------------------------------------------------
-// Arquivo de regras
+// Rules file
 // ---------------------------------------------------------------------------
 
-/// Texturas de uma regra em arquivo: `( campo: BaseColor, .. )` (struct anônimo, B15).
+/// Textures of a rule in a file: `( field: BaseColor, .. )` (anonymous struct, B15).
 #[derive(Clone, Debug, Default, PartialEq)]
 struct TexMap(Vec<(String, GltfTex)>);
 
@@ -188,7 +188,7 @@ impl<'de> Deserialize<'de> for TexMap {
         impl<'de> Visitor<'de> for V {
             type Value = TexMap;
             fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                f.write_str("( campo: BaseColor, .. )")
+                f.write_str("( field: BaseColor, .. )")
             }
             fn visit_map<A: MapAccess<'de>>(self, mut m: A) -> Result<TexMap, A::Error> {
                 let mut out = Vec::new();
@@ -214,13 +214,13 @@ struct FileRule {
     textures: Option<TexMap>,
 }
 
-/// Um `gltf_material_map.ron` (loader [`GltfMaterialMapLoader`], escolhido pelo tipo).
+/// A `gltf_material_map.ron` (loader [`GltfMaterialMapLoader`], picked by type).
 #[derive(Asset, TypePath, Clone, Debug, Deserialize)]
 pub struct GltfMaterialMap {
     rules: Vec<FileRule>,
 }
 
-/// Loader de [`GltfMaterialMap`] (sem extensão: `server.load::<GltfMaterialMap>(..)`).
+/// [`GltfMaterialMap`] loader (no extension: `server.load::<GltfMaterialMap>(..)`).
 #[derive(TypePath, Default)]
 pub struct GltfMaterialMapLoader;
 
@@ -265,7 +265,7 @@ impl AssetLoader for GltfMaterialMapLoader {
             };
             if !ok {
                 return Err(MatError::Other(format!(
-                    "{file}: regra {i}: use `( name: .., material: .., textures: (..) )` ou \
+                    "{file}: rule {i}: use `( name: .., material: .., textures: (..) )` or \
                      `( extras_key: .. )`"
                 )));
             }
@@ -275,19 +275,19 @@ impl AssetLoader for GltfMaterialMapLoader {
 }
 
 // ---------------------------------------------------------------------------
-// Estado
+// State
 // ---------------------------------------------------------------------------
 
-/// Entidade de glTF remapeada para um material Prism.
+/// glTF entity remapped to a Prism material.
 #[derive(Component, Clone, Debug)]
 pub struct GltfRemapped {
-    /// O `StandardMaterial` original (`<material>/std`).
+    /// The original `StandardMaterial` (`<material>/std`).
     pub std: Handle<StandardMaterial>,
-    /// O material Prism (tipado ou [`DynamicSurfaceMaterial`]).
+    /// The Prism material (typed or [`DynamicSurfaceMaterial`]).
     pub material: UntypedHandle,
 }
 
-/// Uma entidade com material de glTF que o remapeamento acompanha.
+/// An entity with a glTF material that the remapping tracks.
 #[derive(Component, Clone, Debug)]
 pub struct GltfMaterialSlot {
     std: Handle<StandardMaterial>,
@@ -297,15 +297,15 @@ pub struct GltfMaterialSlot {
 
 #[derive(Clone, Debug)]
 enum SlotState {
-    /// Esperando as regras (arquivos) ou o `GltfMaterial`.
+    /// Waiting for the rules (files) or the `GltfMaterial`.
     New,
-    /// Nenhuma regra casou: fica o `/std`.
+    /// No rule matched: the `/std` stays.
     NoMatch,
-    /// Lendo o tipo do `.mat.ron`.
+    /// Reading the type from the `.mat.ron`.
     Resolving(MaterialRef, Handle<MatFile>),
-    /// Carregando o material (e criando o derivado).
+    /// Loading the material (and creating the derived one).
     Loading(MaterialRef, Kind, UntypedHandle),
-    /// Trocado.
+    /// Swapped.
     Done,
 }
 
@@ -315,7 +315,7 @@ enum Kind {
     Dynamic,
 }
 
-/// Regras e cache (recurso).
+/// Rules and cache (resource).
 #[derive(Resource, Default)]
 pub struct GltfRemapState {
     rules: Vec<Rule>,
@@ -325,18 +325,18 @@ pub struct GltfRemapState {
 }
 
 impl GltfRemapState {
-    /// Quantos materiais derivados (material de arquivo + texturas do glTF) existem.
+    /// How many derived materials (file material + glTF textures) exist.
     pub fn derived_count(&self) -> usize {
         self.derived.len()
     }
 }
 
-/// Extensão do [`App`].
+/// [`App`] extension.
 pub trait GltfRemapAppExt {
-    /// Acrescenta `remap` às regras de remapeamento de glTF (registra o sistema na primeira
-    /// vez). Os tipos usados pelas regras têm de estar registrados com
+    /// Appends `remap` to the glTF remap rules (registers the system the first time). The types
+    /// used by the rules must be registered with
     /// [`add_surface_material_asset`](crate::SurfaceMaterialAssetExt::add_surface_material_asset)
-    /// (ou o [`DynamicSurfaceMaterialPlugin`](crate::DynamicSurfaceMaterialPlugin), para
+    /// (or [`DynamicSurfaceMaterialPlugin`](crate::DynamicSurfaceMaterialPlugin), for
     /// `shader:`).
     fn add_gltf_material_remap(&mut self, remap: GltfRemap) -> &mut Self;
 }
@@ -347,10 +347,10 @@ impl GltfRemapAppExt for App {
             self.init_resource::<GltfRemapState>()
                 .init_asset::<GltfMaterialMap>()
                 .register_asset_loader(GltfMaterialMapLoader)
-                // A troca de componentes de material roda no `Update`: o Bevy marca as
-                // especializações sujas no `PostUpdate` (`check_entities_needing_specialization`);
-                // trocar depois dele deixaria um frame com o pipeline do `StandardMaterial` e o
-                // bind group do material novo (erro de validação do wgpu).
+                // The material component swap runs in `Update`: Bevy marks the dirty
+                // specializations in `PostUpdate` (`check_entities_needing_specialization`);
+                // swapping after that would leave one frame with the `StandardMaterial` pipeline
+                // and the new material's bind group (a wgpu validation error).
                 .add_systems(Update, (reset_on_map_change, advance_slots).chain())
                 .add_systems(
                     PostUpdate,
@@ -412,7 +412,7 @@ fn extras_string(extras: &str, key: &str) -> Option<String> {
     v.get(key)?.as_str().map(str::to_string)
 }
 
-/// A primeira regra que casa (ou `Err(())` se faltam arquivos de regras carregarem).
+/// The first matching rule (or `Err(())` if rule files are still loading).
 fn match_rules(
     world: &World,
     name: Option<&str>,
@@ -462,7 +462,7 @@ fn match_rules(
     Ok(None)
 }
 
-/// Entidades novas com o `/std` de um glTF ganham um [`GltfMaterialSlot`].
+/// New entities with a glTF's `/std` get a [`GltfMaterialSlot`].
 #[allow(clippy::type_complexity)]
 fn find_gltf_entities(
     mut commands: Commands,
@@ -492,8 +492,8 @@ fn find_gltf_entities(
     }
 }
 
-/// Com `PbrPlugin { gltf_enable_standard_materials: false }` não há `/std` para remapear: avisa
-/// uma vez.
+/// With `PbrPlugin { gltf_enable_standard_materials: false }` there is no `/std` to remap: warns
+/// once.
 #[allow(clippy::type_complexity)]
 fn warn_without_std(
     mut state: ResMut<GltfRemapState>,
@@ -510,13 +510,13 @@ fn warn_without_std(
     if !state.warned_no_std && !query.is_empty() {
         state.warned_no_std = true;
         warn!(
-            "prism: glTF sem StandardMaterial (`PbrPlugin {{ gltf_enable_standard_materials: \
-             false }}`?): o remapeamento de materiais do Prism precisa do `<material>/std`"
+            "prism: glTF without StandardMaterial (`PbrPlugin {{ gltf_enable_standard_materials: \
+             false }}`?): Prism's material remapping needs the `<material>/std`"
         );
     }
 }
 
-/// Mudou um arquivo de regras: desfaz os remapeamentos e reavalia todas as entidades de glTF.
+/// A rules file changed: undoes the remaps and re-evaluates every glTF entity.
 fn reset_on_map_change(
     world: &mut World,
     mut cursor: Local<bevy::ecs::message::MessageCursor<AssetEvent<GltfMaterialMap>>>,
@@ -554,7 +554,7 @@ fn kind_entry(world: &World, kind: &Kind) -> Option<RegistryEntry> {
     }
 }
 
-/// Volta a entidade para o `/std` (desfaz um remapeamento feito).
+/// Puts the entity back on the `/std` (undoes a remap).
 fn restore_std(world: &mut World, e: Entity) {
     let Some(remapped) = world.get::<GltfRemapped>(e).cloned() else {
         return;
@@ -590,7 +590,7 @@ fn advance_slots(world: &mut World) {
     }
 }
 
-/// Um passo da máquina de estados de uma entidade; `None` = continua igual.
+/// One step of an entity's state machine; `None` = unchanged.
 fn step(world: &mut World, e: Entity, slot: &GltfMaterialSlot) -> Option<SlotState> {
     match &slot.state {
         SlotState::New => {
@@ -606,7 +606,7 @@ fn step(world: &mut World, e: Entity, slot: &GltfMaterialSlot) -> Option<SlotSta
             let server = world.resource::<AssetServer>();
             if server.load_state(file).is_failed() {
                 error!(
-                    "prism: glTF: `{}` não carregou; fica o StandardMaterial",
+                    "prism: glTF: `{}` failed to load; keeping the StandardMaterial",
                     m.path
                 );
                 return Some(SlotState::NoMatch);
@@ -620,7 +620,7 @@ fn step(world: &mut World, e: Entity, slot: &GltfMaterialSlot) -> Option<SlotSta
                     Some(entry) => Kind::Typed(entry.type_id),
                     None => {
                         error!(
-                            "prism: glTF: `{}`: o tipo `{t}` não está registrado \
+                            "prism: glTF: `{}`: the type `{t}` is not registered \
                              (add_surface_material_asset)",
                             m.path
                         );
@@ -630,7 +630,7 @@ fn step(world: &mut World, e: Entity, slot: &GltfMaterialSlot) -> Option<SlotSta
                 (None, Some(_)) => Kind::Dynamic,
                 (None, None) => {
                     error!(
-                        "prism: glTF: `{}` não declara `type:` nem `shader:`",
+                        "prism: glTF: `{}` declares neither `type:` nor `shader:`",
                         m.path
                     );
                     return Some(SlotState::NoMatch);
@@ -642,7 +642,7 @@ fn step(world: &mut World, e: Entity, slot: &GltfMaterialSlot) -> Option<SlotSta
             let server = world.resource::<AssetServer>();
             if server.load_state(base.id()).is_failed() {
                 error!(
-                    "prism: glTF: `{}` não carregou; fica o StandardMaterial",
+                    "prism: glTF: `{}` failed to load; keeping the StandardMaterial",
                     m.path
                 );
                 return Some(SlotState::NoMatch);
@@ -684,7 +684,7 @@ fn load_kind(world: &mut World, m: MaterialRef, kind: Kind) -> SlotState {
             Some(entry) => (entry.load)(&server, path),
             None => {
                 error!(
-                    "prism: glTF: o tipo de `{}` não está registrado (add_surface_material_asset)",
+                    "prism: glTF: the type of `{}` is not registered (add_surface_material_asset)",
                     m.path
                 );
                 return SlotState::NoMatch;
@@ -695,8 +695,7 @@ fn load_kind(world: &mut World, m: MaterialRef, kind: Kind) -> SlotState {
     SlotState::Loading(m, kind, base)
 }
 
-/// O material derivado (o do arquivo + as texturas do glTF), em cache por (material do glTF,
-/// regra).
+/// The derived material (the file's + the glTF textures), cached per (glTF material, rule).
 fn derive(
     world: &mut World,
     slot: &GltfMaterialSlot,
@@ -774,7 +773,7 @@ fn swap(world: &mut World, e: Entity, slot: &GltfMaterialSlot, kind: &Kind, hand
     });
 }
 
-/// `true` se `id` é o material Prism de alguma entidade remapeada.
+/// `true` if `id` is the Prism material of some remapped entity.
 pub fn is_remapped_material(world: &mut World, id: UntypedAssetId) -> bool {
     world
         .query::<&GltfRemapped>()

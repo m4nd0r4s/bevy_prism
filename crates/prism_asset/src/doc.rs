@@ -1,10 +1,10 @@
-//! Parse de um `.mat.ron` com a posição de cada valor (`docs/phase-4-design.md` §2.1, spike S1).
+//! Parsing a `.mat.ron` with the position of each value (`docs/phase-4-design.md` §2.1, spike S1).
 //!
-//! O documento é um struct anônimo `( chave: valor, .. )`. Lido com `deserialize_struct`, o
-//! `ron 0.12.3` entrega as chaves e os valores como `&RawValue` **emprestados da entrada**: o
-//! offset de cada valor é o ponteiro do `RawValue::trim()` menos o da entrada. As seções
-//! `params`, `textures`, `variants` e `ui` são relidas do mesmo jeito (os trechos continuam
-//! dentro da mesma string). O save-back ([`crate::ron_doc`]) troca só esses trechos.
+//! The document is an anonymous struct `( key: value, .. )`. Read with `deserialize_struct`,
+//! `ron 0.12.3` yields keys and values as `&RawValue` **borrowed from the input**: the offset of
+//! each value is the pointer of `RawValue::trim()` minus the input's pointer. The `params`,
+//! `textures`, `variants` and `ui` sections are re-read the same way (the slices still point into
+//! the same string). Save-back ([`crate::ron_doc`]) replaces only those slices.
 
 use std::fmt;
 use std::ops::Range;
@@ -14,50 +14,50 @@ use serde::de::{Deserializer, MapAccess, Visitor};
 
 use crate::value::{Lit, ValueError};
 
-/// Chaves aceitas no topo de um `.mat.ron`.
+/// Keys accepted at the top level of a `.mat.ron`.
 pub const ROOT_KEYS: &[&str] = &[
     "type", "parent", "shader", "name", "model", "blend", "cull", "params", "textures", "variants",
     "ui",
 ];
 
-/// Profundidade máxima da cadeia `parent` (§2.3).
+/// Maximum depth of the `parent` chain (§2.3).
 pub const MAX_DEPTH: usize = 16;
 
-/// Uma entrada `chave: valor`.
+/// A `key: value` entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry<'a> {
-    /// Chave.
+    /// Key.
     pub key: &'a str,
-    /// Texto do valor (sem espaços nas pontas).
+    /// Text of the value (trimmed).
     pub value: &'a str,
-    /// Posição de [`Self::value`] no documento.
+    /// Position of [`Self::value`] in the document.
     pub span: Range<usize>,
-    /// Posição da chave no documento.
+    /// Position of the key in the document.
     pub key_span: Range<usize>,
 }
 
 impl Entry<'_> {
-    /// O valor como literal.
+    /// The value as a literal.
     pub fn lit(&self) -> Result<Lit, ValueError> {
         Lit::parse(self.value)
     }
 }
 
-/// Uma seção (`params: ( .. )`).
+/// A section (`params: ( .. )`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SectionDoc<'a> {
-    /// A entrada da seção no topo.
+    /// The section's top-level entry.
     pub entry: Entry<'a>,
-    /// As entradas de dentro.
+    /// The entries inside it.
     pub fields: Vec<Entry<'a>>,
 }
 
-/// Um `.mat.ron` lido.
+/// A parsed `.mat.ron`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MatDoc<'a> {
-    /// O texto inteiro.
+    /// The whole text.
     pub src: &'a str,
-    /// Entradas do topo, na ordem do arquivo.
+    /// Top-level entries, in file order.
     pub root: Vec<Entry<'a>>,
     /// `params`.
     pub params: Option<SectionDoc<'a>>,
@@ -69,14 +69,14 @@ pub struct MatDoc<'a> {
     pub ui: Option<SectionDoc<'a>>,
 }
 
-/// Erro de parse com linha e coluna (1-based).
+/// Parse error with line and column (1-based).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DocError {
-    /// Mensagem.
+    /// Message.
     pub message: String,
-    /// Linha.
+    /// Line.
     pub line: usize,
-    /// Coluna.
+    /// Column.
     pub col: usize,
 }
 
@@ -86,7 +86,7 @@ impl fmt::Display for DocError {
     }
 }
 
-/// Linha e coluna (1-based) do byte `offset` de `src`.
+/// Line and column (1-based) of byte `offset` in `src`.
 pub fn line_col(src: &str, offset: usize) -> (usize, usize) {
     let before = &src[..offset.min(src.len())];
     let line = before.matches('\n').count() + 1;
@@ -103,7 +103,7 @@ pub(crate) fn doc_err(src: &str, offset: usize, message: impl Into<String>) -> D
     }
 }
 
-/// `( chave: valor, .. )` com chaves e `RawValue` emprestados.
+/// `( key: value, .. )` with borrowed keys and `RawValue`s.
 struct Fields<'a>(Vec<(&'a str, &'a RawValue)>);
 
 impl<'de> serde::Deserialize<'de> for Fields<'de> {
@@ -112,7 +112,7 @@ impl<'de> serde::Deserialize<'de> for Fields<'de> {
         impl<'de> Visitor<'de> for V {
             type Value = Fields<'de>;
             fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                f.write_str("um struct anônimo `( chave: valor, .. )`")
+                f.write_str("an anonymous struct `( key: value, .. )`")
             }
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
                 let mut out = Vec::new();
@@ -131,12 +131,12 @@ fn offset(src: &str, sub: &str) -> usize {
     sub.as_ptr() as usize - src.as_ptr() as usize
 }
 
-/// Lê `text` (um trecho de `src`) como struct anônimo.
+/// Reads `text` (a slice of `src`) as an anonymous struct.
 pub(crate) fn fields<'a>(src: &'a str, text: &'a str) -> Result<Vec<Entry<'a>>, DocError> {
     let base = offset(src, text);
     let parsed: Fields<'a> = ron::Options::default().from_str(text).map_err(|e| {
         let pos = e.span.start;
-        // `Position` do ron é 1-based (linha, coluna) relativo a `text`.
+        // ron's `Position` is 1-based (line, column) relative to `text`.
         let rel = text
             .split_inclusive('\n')
             .take(pos.line.saturating_sub(1))
@@ -151,7 +151,7 @@ pub(crate) fn fields<'a>(src: &'a str, text: &'a str) -> Result<Vec<Entry<'a>>, 
         let start = offset(src, value);
         let kstart = offset(src, k);
         if out.iter().any(|e: &Entry<'_>| e.key == k) {
-            return Err(doc_err(src, kstart, format!("chave `{k}` repetida")));
+            return Err(doc_err(src, kstart, format!("duplicate key `{k}`")));
         }
         out.push(Entry {
             key: k,
@@ -164,7 +164,7 @@ pub(crate) fn fields<'a>(src: &'a str, text: &'a str) -> Result<Vec<Entry<'a>>, 
 }
 
 impl<'a> MatDoc<'a> {
-    /// Faz o parse de `src`. Chaves desconhecidas no topo são erro com "você quis dizer".
+    /// Parses `src`. Unknown top-level keys are an error with "did you mean".
     pub fn parse(src: &'a str) -> Result<Self, DocError> {
         let root = fields(src, src)?;
         let mut doc = MatDoc {
@@ -177,11 +177,11 @@ impl<'a> MatDoc<'a> {
         };
         for e in &root {
             if !ROOT_KEYS.contains(&e.key) {
-                let mut msg = format!("chave desconhecida `{}`", e.key);
+                let mut msg = format!("unknown key `{}`", e.key);
                 if let Some(s) = prism_shader::did_you_mean(e.key, ROOT_KEYS.iter().copied()) {
-                    msg.push_str(&format!(" (você quis dizer `{s}`?)"));
+                    msg.push_str(&format!(" (did you mean `{s}`?)"));
                 }
-                msg.push_str(&format!("; chaves: {}", ROOT_KEYS.join(", ")));
+                msg.push_str(&format!("; keys: {}", ROOT_KEYS.join(", ")));
                 return Err(doc_err(src, e.key_span.start, msg));
             }
             let section = |e: &Entry<'a>| -> Result<SectionDoc<'a>, DocError> {
@@ -189,7 +189,7 @@ impl<'a> MatDoc<'a> {
                     return Err(doc_err(
                         src,
                         e.span.start,
-                        format!("`{}` deve ser `( nome: valor, .. )`", e.key),
+                        format!("`{}` must be `( name: value, .. )`", e.key),
                     ));
                 }
                 Ok(SectionDoc {
@@ -209,12 +209,12 @@ impl<'a> MatDoc<'a> {
         Ok(doc)
     }
 
-    /// Entrada do topo `key`.
+    /// Top-level entry `key`.
     pub fn get(&self, key: &str) -> Option<&Entry<'a>> {
         self.root.iter().find(|e| e.key == key)
     }
 
-    /// Valor string do topo (`type`, `parent`, `shader`, `name`).
+    /// Top-level string value (`type`, `parent`, `shader`, `name`).
     pub fn string(&self, key: &str) -> Result<Option<String>, DocError> {
         let Some(e) = self.get(key) else {
             return Ok(None);
@@ -224,12 +224,12 @@ impl<'a> MatDoc<'a> {
             _ => Err(doc_err(
                 self.src,
                 e.span.start,
-                format!("`{key}` deve ser uma string (\"..\")"),
+                format!("`{key}` must be a string (\"..\")"),
             )),
         }
     }
 
-    /// A seção `section` (`params`, `textures`, `variants`, `ui`).
+    /// The section `key` (`params`, `textures`, `variants`, `ui`).
     pub fn section(&self, key: &str) -> Option<&SectionDoc<'a>> {
         match key {
             "params" => self.params.as_ref(),
@@ -240,7 +240,7 @@ impl<'a> MatDoc<'a> {
         }
     }
 
-    /// Erro posicionado em `offset`.
+    /// Error positioned at `offset`.
     pub fn error_at(&self, offset: usize, message: impl Into<String>) -> DocError {
         doc_err(self.src, offset, message)
     }
@@ -252,10 +252,10 @@ mod tests {
 
     const ROCK: &str = r#"// assets/materials/rock.mat.ron
 (
-    type: "game::Rock",                     // TypePath ou o nome
+    type: "game::Rock",                     // TypePath or the name
     params: (
-        tint: Rgba(0.6, 0.55, 0.5, 1.0),    // cor
-        moss_amount: 0.3, /* musgo */
+        tint: Rgba(0.6, 0.55, 0.5, 1.0),    // color
+        moss_amount: 0.3, /* moss */
     ),
     textures: ( albedo: "textures/rock_a.png", moss: None ),
     variants: ( triplanar: true ),
@@ -280,7 +280,7 @@ mod tests {
     #[test]
     fn unknown_root_key_suggests() {
         let e = MatDoc::parse("( parnet: \"a.mat.ron\" )").unwrap_err();
-        assert!(e.message.contains("você quis dizer `parent`"), "{e}");
+        assert!(e.message.contains("did you mean `parent`"), "{e}");
         assert_eq!((e.line, e.col), (1, 3));
     }
 

@@ -1,16 +1,16 @@
-//! [`DynamicSurfaceMaterial`]: material sem tipo Rust (`docs/phase-4-design.md` §2.4).
+//! [`DynamicSurfaceMaterial`]: a material without a Rust type (`docs/phase-4-design.md` §2.4).
 //!
-//! A definição ([`DynamicSurfaceDef`]: nome, shader, modelo/cull, params, texturas, variantes)
-//! vira o layout exato do grupo do material e o módulo `prism_generated::<nome>`, pela mesma
-//! geração do derive ([`prism_material::material::generate_material_module`] e os templates do
-//! [`prism_material::codegen`]). O desenho passa pelo caminho apagado do
-//! [`prism_bevy_compat::dynamic_material`] (spike P4a): `MaterialProperties` por asset, então
-//! dois dinâmicos com layouts diferentes convivem no mesmo frame.
+//! The definition ([`DynamicSurfaceDef`]: name, shader, model/cull, params, textures, variants)
+//! becomes the exact layout of the material group and the `prism_generated::<name>` module, through
+//! the same generation as the derive ([`prism_material::material::generate_material_module`] and
+//! the [`prism_material::codegen`] templates). Drawing goes through the type-erased path of
+//! [`prism_bevy_compat::dynamic_material`] (spike P4a): `MaterialProperties` per asset, so two
+//! dynamic materials with different layouts coexist in the same frame.
 //!
 //! ```ron
 //! // assets/materials/lava.mat.ron
 //! (
-//!     shader: "materials/lava.wesl",       // em vez de `type`
+//!     shader: "materials/lava.wesl",       // instead of `type`
 //!     model: Lit, blend: Opaque, cull: Back,
 //!     params: ( flow_speed: 2.0, tint: Rgba(1.0, 0.3, 0.05, 1.0), uv_scale: (4.0, 4.0), steps: U32(8) ),
 //!     textures: ( noise: "textures/noise.png" ),
@@ -19,12 +19,12 @@
 //! )
 //! ```
 //!
-//! - Tipos dos params inferidos do literal ([`crate::value::infer`]); inteiros explícitos.
-//! - Toda textura é opcional no shader: o def `HAS_<NOME>` diz se há imagem (sem imagem, o
-//!   `FallbackImage`). Só `texture_2d` na v0.4.
-//! - Variantes `bool`, `U32(..)`, `I32(..)` (defs como no tipado).
-//! - O nome (`prism_generated::<nome>`) é o `name:` do arquivo ou o nome do arquivo do shader.
-//! - Limites v0.4: sem `#[storage]`, `#[storage_texture]`, `#[instance]`, `globals(..)`, não
+//! - Param types are inferred from the literal ([`crate::value::infer`]); integers are explicit.
+//! - Every texture is optional in the shader: the `HAS_<NAME>` def says whether there is an image
+//!   (without one, the `FallbackImage`). Only `texture_2d` in v0.4.
+//! - `bool`, `U32(..)`, `I32(..)` variants (defs as in the typed case).
+//! - The name (`prism_generated::<name>`) is the file's `name:` or the shader's file name.
+//! - v0.4 limits: no `#[storage]`, `#[storage_texture]`, `#[instance]`, `globals(..)`, not
 //!   bindless.
 
 use std::collections::{HashMap, HashSet};
@@ -61,8 +61,8 @@ use crate::doc::MatDoc;
 use crate::error::MatError;
 use crate::value::{self, Changed, Lit, MatSetError, MatType, MatValue, Section};
 
-/// `&'static str` para nomes que vivem enquanto o app vive (o `SurfaceMaterialInfo` e o gerador
-/// de structs pedem `'static`). Cada texto é guardado uma vez.
+/// `&'static str` for names that live as long as the app (`SurfaceMaterialInfo` and the struct
+/// generator require `'static`). Each string is stored once.
 fn intern(s: &str) -> &'static str {
     static SET: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
     let mut set = SET
@@ -77,47 +77,47 @@ fn intern(s: &str) -> &'static str {
     leaked
 }
 
-/// Um param declarado.
+/// A declared param.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ParamDecl {
-    /// Nome.
+    /// Name.
     pub name: String,
-    /// Tipo (`F32`, `U32`, `I32`, `Vec2`, `Vec3`, `Vec4`, `Color`, `Mat4`).
+    /// Type (`F32`, `U32`, `I32`, `Vec2`, `Vec3`, `Vec4`, `Color`, `Mat4`).
     pub ty: MatType,
 }
 
-/// Uma textura declarada (`texture_2d<f32>` + sampler; def `HAS_<NOME>`).
+/// A declared texture (`texture_2d<f32>` + sampler; def `HAS_<NAME>`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TextureDecl {
-    /// Nome.
+    /// Name.
     pub name: String,
 }
 
-/// Uma variante declarada (`Bool`, `U32` ou `I32`).
+/// A declared variant (`Bool`, `U32` or `I32`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct VariantDecl {
-    /// Nome (o def é o nome em maiúsculas).
+    /// Name (the def is the upper-case name).
     pub name: String,
-    /// Tipo.
+    /// Type.
     pub ty: MatType,
 }
 
-/// Definição de um material dinâmico: vira o layout e o módulo gerado.
+/// Definition of a dynamic material: it becomes the layout and the generated module.
 #[derive(Clone, Debug)]
 pub struct DynamicSurfaceDef {
-    /// Nome (`prism_generated::<nome>`).
+    /// Name (`prism_generated::<name>`).
     pub name: String,
-    /// Caminho de asset do módulo do usuário.
+    /// Asset path of the user module.
     pub shader: String,
-    /// Configuração (modelo, cull, ..; o blend do tipo é o padrão das instâncias).
+    /// Configuration (model, cull, ..; the type's blend is the instances' default).
     pub info: SurfaceMaterialInfo,
-    /// Params, na ordem do uniform.
+    /// Params, in uniform order.
     pub params: Vec<ParamDecl>,
-    /// Texturas, na ordem dos bindings.
+    /// Textures, in binding order.
     pub textures: Vec<TextureDecl>,
-    /// Variantes.
+    /// Variants.
     pub variants: Vec<VariantDecl>,
-    /// Metadados do inspector (`ui: ( nome: Range(a, b) )`).
+    /// Inspector metadata (`ui: ( name: Range(a, b) )`).
     pub ui: Vec<(String, (f64, f64))>,
     id: u64,
 }
@@ -161,13 +161,13 @@ fn check_ident(what: &str, s: &str) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!(
-            "{what} `{s}` não é um identificador WESL (snake_case)"
+            "{what} `{s}` is not a WESL identifier (snake_case)"
         ))
     }
 }
 
 impl DynamicSurfaceDef {
-    /// Definição vazia de `name` com o módulo do usuário `shader` (caminho de asset).
+    /// Empty definition `name` with the user module `shader` (asset path).
     pub fn new(name: &str, shader: &str) -> Self {
         let mut d = Self {
             name: name.to_string(),
@@ -183,7 +183,7 @@ impl DynamicSurfaceDef {
         d
     }
 
-    /// Acrescenta um param.
+    /// Adds a param.
     pub fn with_param(mut self, name: &str, ty: MatType) -> Self {
         self.params.push(ParamDecl {
             name: name.to_string(),
@@ -193,7 +193,7 @@ impl DynamicSurfaceDef {
         self
     }
 
-    /// Acrescenta uma textura.
+    /// Adds a texture.
     pub fn with_texture(mut self, name: &str) -> Self {
         self.textures.push(TextureDecl {
             name: name.to_string(),
@@ -202,7 +202,7 @@ impl DynamicSurfaceDef {
         self
     }
 
-    /// Acrescenta uma variante.
+    /// Adds a variant.
     pub fn with_variant(mut self, name: &str, ty: MatType) -> Self {
         self.variants.push(VariantDecl {
             name: name.to_string(),
@@ -212,7 +212,7 @@ impl DynamicSurfaceDef {
         self
     }
 
-    /// Troca a configuração (modelo, cull, blend padrão, ...); `name`/`shader` ficam.
+    /// Changes the configuration (model, cull, default blend, ...); `name`/`shader` stay.
     pub fn with_info(mut self, f: impl FnOnce(&mut SurfaceMaterialInfo)) -> Self {
         f(&mut self.info);
         self.info.name = intern(&self.name);
@@ -221,7 +221,7 @@ impl DynamicSurfaceDef {
         self
     }
 
-    /// Hash da definição (layout, shader e configuração): o `def_id` da chave do pipeline.
+    /// Hash of the definition (layout, shader and configuration): the pipeline key's `def_id`.
     pub fn id(&self) -> u64 {
         self.id
     }
@@ -245,49 +245,49 @@ impl DynamicSurfaceDef {
         self.id = h.finish();
     }
 
-    /// Verifica nomes e tipos (identificadores WESL, tipos aceitos, nomes repetidos).
+    /// Checks names and types (WESL identifiers, accepted types, duplicate names).
     pub fn validate(&self) -> Result<(), String> {
-        check_ident("o nome do material", &self.name)?;
+        check_ident("the material name", &self.name)?;
         let mut seen = HashSet::new();
         for p in &self.params {
-            check_ident("o param", &p.name)?;
+            check_ident("the param", &p.name)?;
             if param_info(&p.ty).is_none() {
                 return Err(format!(
-                    "param `{}`: tipo {} não vai num uniform",
+                    "param `{}`: type {} cannot go in a uniform",
                     p.name,
                     p.ty.describe()
                 ));
             }
             if !seen.insert(p.name.as_str()) {
-                return Err(format!("`{}` declarado duas vezes", p.name));
+                return Err(format!("`{}` declared twice", p.name));
             }
         }
         for t in &self.textures {
-            check_ident("a textura", &t.name)?;
+            check_ident("the texture", &t.name)?;
             if !seen.insert(t.name.as_str()) {
-                return Err(format!("`{}` declarado duas vezes", t.name));
+                return Err(format!("`{}` declared twice", t.name));
             }
         }
         for v in &self.variants {
             if !matches!(v.ty, MatType::Bool | MatType::U32 | MatType::I32) {
                 return Err(format!(
-                    "variante `{}`: só bool, U32(..) ou I32(..) num material dinâmico",
+                    "variant `{}`: only bool, U32(..) or I32(..) in a dynamic material",
                     v.name
                 ));
             }
             if !seen.insert(v.name.as_str()) {
-                return Err(format!("`{}` declarado duas vezes", v.name));
+                return Err(format!("`{}` declared twice", v.name));
             }
         }
         Ok(())
     }
 
-    /// Nome do struct do uniform (`<Nome>Params`, como no derive).
+    /// Name of the uniform struct (`<Name>Params`, as in the derive).
     pub fn params_struct(&self) -> String {
         format!("{}Params", camel(&self.name))
     }
 
-    /// `(offsets, size)` do uniform (params + `alpha_cutoff` + `flags`, layout `uniform`).
+    /// `(offsets, size)` of the uniform (params + `alpha_cutoff` + `flags`, `uniform` layout).
     fn uniform_layout(&self) -> (Vec<u64>, u64) {
         let mut fields: Vec<FieldInfo> = self
             .params
@@ -300,7 +300,7 @@ impl DynamicSurfaceDef {
         (offsets, size)
     }
 
-    /// Os bindings do grupo do material (os mesmos que o derive geraria).
+    /// The material group's bindings (the same ones the derive would generate).
     pub fn bindings(&self) -> Vec<MaterialBinding> {
         let (offsets, size) = self.uniform_layout();
         let mut wfields: Vec<WgslField> = self
@@ -342,7 +342,7 @@ impl DynamicSurfaceDef {
         out
     }
 
-    /// `(módulo, fonte)` de `prism_generated::<nome>`.
+    /// `(module, source)` of `prism_generated::<name>`.
     pub fn generated_module(&self) -> (String, String) {
         (
             format!("prism_generated::{}", self.name),
@@ -350,7 +350,7 @@ impl DynamicSurfaceDef {
         )
     }
 
-    /// Bytes do uniform `params` para `values` (na ordem de [`Self::params`]).
+    /// Bytes of the `params` uniform for `values` (in the order of [`Self::params`]).
     pub fn uniform_bytes(&self, values: &[MatValue], blend: Blend) -> Vec<u8> {
         let (offsets, size) = self.uniform_layout();
         let mut out = vec![0u8; size as usize];
@@ -397,18 +397,18 @@ impl DynamicSurfaceDef {
     }
 }
 
-/// Dados da especialização que viajam na chave (o `user_specialize` do Bevy é um ponteiro de
-/// função, sem contexto).
+/// Specialization data carried in the key (Bevy's `user_specialize` is a function pointer, with
+/// no context).
 #[derive(Debug)]
 pub struct DynSpec {
     def_id: u64,
     info: SurfaceMaterialInfo,
-    /// `(def, tipo)` de cada variante (o derive usa `Bool`/`UInt`/`Int` pelo tipo).
+    /// `(def, type)` of each variant (the derive uses `Bool`/`UInt`/`Int` by type).
     variants: Vec<(String, MatType)>,
     textures: Vec<String>,
 }
 
-/// Chave do pipeline de um dinâmico: id da definição + estado + `HAS_*` + variantes.
+/// Pipeline key of a dynamic material: definition id + state + `HAS_*` + variants.
 #[derive(Clone, Debug)]
 pub struct DynKey {
     spec: Arc<DynSpec>,
@@ -438,7 +438,7 @@ impl Hash for DynKey {
     }
 }
 
-/// Material definido só por dados (arquivo, inspector, shader graph).
+/// Material defined purely by data (file, inspector, shader graph).
 #[derive(Asset, TypePath, Clone, Debug)]
 pub struct DynamicSurfaceMaterial {
     def: Arc<DynamicSurfaceDef>,
@@ -450,7 +450,7 @@ pub struct DynamicSurfaceMaterial {
 }
 
 impl DynamicSurfaceMaterial {
-    /// Material com zeros nos params, `false`/0 nas variantes, sem texturas e o blend do def.
+    /// Material with zeroed params, `false`/0 variants, no textures and the def's blend.
     pub fn new(def: DynamicSurfaceDef) -> Result<Self, MatError> {
         def.validate().map_err(MatError::Other)?;
         let (values, variants) = def.defaults();
@@ -478,17 +478,17 @@ impl DynamicSurfaceMaterial {
         })
     }
 
-    /// A definição.
+    /// The definition.
     pub fn def(&self) -> &Arc<DynamicSurfaceDef> {
         &self.def
     }
 
-    /// Blend desta instância.
+    /// This instance's blend.
     pub fn blend(&self) -> Blend {
         self.blend
     }
 
-    /// Troca o blend desta instância.
+    /// Changes this instance's blend.
     pub fn set_blend(&mut self, blend: Blend) -> Changed {
         if self.blend == blend {
             return Changed::No;
@@ -519,8 +519,8 @@ impl DynamicSurfaceMaterial {
         }
     }
 
-    /// Escreve o param, a textura ou a variante `name` (tipo checado contra a definição; valor
-    /// igual → [`Changed::No`]).
+    /// Writes the param, texture or variant `name` (type checked against the definition; same
+    /// value → [`Changed::No`]).
     pub fn set(&mut self, name: &str, v: impl Into<MatValue>) -> Result<Changed, MatSetError> {
         let v = v.into();
         if let Some(i) = self.def.params.iter().position(|p| p.name == name) {
@@ -552,7 +552,7 @@ impl DynamicSurfaceMaterial {
         Err(self.unknown(name))
     }
 
-    /// Valor atual de `name` (param, textura ou variante).
+    /// Current value of `name` (param, texture or variant).
     pub fn get(&self, name: &str) -> Option<MatValue> {
         if let Some(i) = self.def.params.iter().position(|p| p.name == name) {
             return Some(self.values[i].clone());
@@ -566,7 +566,7 @@ impl DynamicSurfaceMaterial {
         None
     }
 
-    /// Troca a textura `name`.
+    /// Changes the texture `name`.
     pub fn set_texture(
         &mut self,
         name: &str,
@@ -578,7 +578,7 @@ impl DynamicSurfaceMaterial {
         self.set(name, MatValue::Texture(h))
     }
 
-    /// Troca a variante `name` (pipeline novo na primeira vez que o valor aparece).
+    /// Changes the variant `name` (new pipeline the first time the value appears).
     pub fn set_variant(
         &mut self,
         name: &str,
@@ -597,7 +597,7 @@ impl DynamicSurfaceMaterial {
         Ok(Changed::Yes)
     }
 
-    /// Todos os valores, por nome (params, texturas, variantes e `blend`), com a seção de cada.
+    /// All values, by name (params, textures, variants and `blend`), with each one's section.
     pub fn read(&self) -> Vec<(String, Section, MatValue)> {
         let mut out = Vec::new();
         for (p, v) in self.def.params.iter().zip(&self.values) {
@@ -617,12 +617,12 @@ impl DynamicSurfaceMaterial {
         out
     }
 
-    /// `true` se alguma textura do material é `image`.
+    /// `true` if any of the material's textures is `image`.
     pub fn uses_image(&self, image: AssetId<Image>) -> bool {
         self.textures.iter().flatten().any(|h| h.id() == image)
     }
 
-    /// Bytes do uniform `params` (para comparar com o tipado).
+    /// Bytes of the `params` uniform (to compare with the typed material).
     pub fn uniform_bytes(&self) -> Vec<u8> {
         self.def.uniform_bytes(&self.values, self.blend)
     }
@@ -671,7 +671,7 @@ impl ErasedSurfaceSource for DynamicSurfaceMaterial {
             });
         }
         if prism_debug::ENABLED {
-            // Buffer de debug (Fase 4 §4.1): o mesmo binding 127 só fragment dos tipados.
+            // Debug buffer (Phase 4 §4.1): the same fragment-only binding 127 as the typed ones.
             bindings.push(ErasedBinding::FragmentStorage {
                 binding: prism_debug::MATERIAL_DEBUG_BINDING,
                 buffer: prism_debug::debug_buffer_handle().id(),
@@ -700,7 +700,7 @@ impl ErasedSurfaceSource for DynamicSurfaceMaterial {
         mesh_key: MeshPipelineKey,
         key: &DynKey,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        // Mesma ordem do `specialize` gerado: variantes, `HAS_*`, depois o comum.
+        // Same order as the generated `specialize`: variants, `HAS_*`, then the common part.
         let mut defs: Vec<ShaderDefVal> = Vec::new();
         for ((name, ty), v) in key.spec.variants.iter().zip(&key.variants) {
             defs.push(match ty {
@@ -741,7 +741,7 @@ impl ErasedSurfaceSource for DynamicSurfaceMaterial {
     }
 }
 
-/// Entidade desenhada com um [`DynamicSurfaceMaterial`] (junto com `Mesh3d`).
+/// Entity drawn with a [`DynamicSurfaceMaterial`] (together with `Mesh3d`).
 #[derive(Component, Clone, Debug, Default, PartialEq, Eq)]
 #[require(Transform, Visibility)]
 pub struct DynamicMaterial3d(pub Handle<DynamicSurfaceMaterial>);
@@ -753,7 +753,7 @@ impl AsAssetId for DynamicMaterial3d {
     }
 }
 
-/// Definições registradas (módulo e templates gerados), por nome.
+/// Registered definitions (generated module and templates), by name.
 #[derive(Resource, Default)]
 pub struct DynamicDefs {
     by_name: HashMap<String, u64>,
@@ -761,35 +761,35 @@ pub struct DynamicDefs {
 }
 
 impl DynamicDefs {
-    /// `def_id` registrado para `name`.
+    /// `def_id` registered for `name`.
     pub fn get(&self, name: &str) -> Option<u64> {
         self.by_name.get(name).copied()
     }
 
-    /// Conflitos vistos (prism-sjr.22): dois dinâmicos vivos com o mesmo nome e definições
-    /// diferentes. O módulo `prism_generated::<nome>` e os templates são um por nome: a
-    /// definição registrada antes continua valendo (estável), a outra é ignorada e desenha com o
-    /// layout errado até um dos dois mudar de nome ou deixar de existir.
+    /// Conflicts seen (prism-sjr.22): two live dynamic materials with the same name and different
+    /// definitions. The `prism_generated::<name>` module and the templates are one per name: the
+    /// definition registered first stays in effect (stable), the other is ignored and draws with
+    /// the wrong layout until one of the two is renamed or stops existing.
     pub fn conflicts(&self) -> &[DefConflict] {
         &self.conflicts
     }
 }
 
-/// Dois [`DynamicSurfaceMaterial`] vivos com o mesmo nome e definições diferentes (ver
-/// [`DynamicDefs::conflicts`]). Uma troca de definição do mesmo asset (hot reload do layout)
-/// não é conflito.
+/// Two live [`DynamicSurfaceMaterial`]s with the same name and different definitions (see
+/// [`DynamicDefs::conflicts`]). A definition change of the same asset (layout hot reload) is not
+/// a conflict.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DefConflict {
-    /// O nome (`prism_generated::<nome>`).
+    /// The name (`prism_generated::<name>`).
     pub name: String,
-    /// O arquivo (ou `(código)`) da definição registrada antes, que continua valendo.
+    /// The file (or `(code)`) of the definition registered first, which stays in effect.
     pub active: String,
-    /// O arquivo da definição que chegou depois e foi ignorada (desenha com o layout de
+    /// The file of the definition that arrived later and was ignored (it draws with the layout of
     /// `active`).
     pub ignored: String,
 }
 
-/// Registra o módulo gerado e os templates de `def` (se ainda não estiverem com este `def_id`).
+/// Registers the generated module and the templates of `def` (unless already at this `def_id`).
 pub fn register_def(world: &mut World, def: &DynamicSurfaceDef) {
     let mut defs = world.get_resource_or_init::<DynamicDefs>();
     if defs.by_name.get(&def.name) == Some(&def.id) {
@@ -797,7 +797,7 @@ pub fn register_def(world: &mut World, def: &DynamicSurfaceDef) {
     }
     if let Some(old) = defs.by_name.insert(def.name.clone(), def.id) {
         debug!(
-            "material dinâmico `{}`: definição nova (layout/config mudou; {old:x} → {:x})",
+            "dynamic material `{}`: new definition (layout/config changed; {old:x} → {:x})",
             def.name, def.id
         );
     }
@@ -816,17 +816,17 @@ pub fn register_def(world: &mut World, def: &DynamicSurfaceDef) {
             .any(|(s, _)| s.name == spec.name && s.user_asset == spec.user_asset)
     });
     if !already {
-        // Falha cedo (marcador, caminho inválido): sem templates, o material não desenha.
+        // Fail early (marker, invalid path): without templates, the material does not draw.
         if let Err(e) = generate(&spec) {
-            error!("material dinâmico `{}`: {e}", def.name);
+            error!("dynamic material `{}`: {e}", def.name);
             return;
         }
         world
             .get_resource_or_init::<SurfaceUserModules>()
             .0
             .push(user.clone());
-        // Os templates entram quando o módulo do usuário carregar (prism-0cz.31), com os hooks
-        // lidos da fonte; já, se ele já estiver carregado.
+        // The templates go in when the user module loads (prism-0cz.31), with the hooks read from
+        // the source; right away if it is already loaded.
         register_templates(world, spec, user.clone());
     }
     let mut validation = world.get_resource_or_init::<SurfaceValidation>();
@@ -841,17 +841,18 @@ pub fn register_def(world: &mut World, def: &DynamicSurfaceDef) {
     });
 }
 
-/// Arquivo de um asset (ou `(código)`).
+/// File of an asset (or `(code)`).
 fn asset_file(world: &World, id: AssetId<DynamicSurfaceMaterial>) -> String {
     world
         .resource::<AssetServer>()
         .get_path(id)
-        .map_or_else(|| "(código)".to_string(), |p| p.to_string())
+        .map_or_else(|| "(code)".to_string(), |p| p.to_string())
 }
 
-/// Antes de registrar `def` (de `id`): se o nome já tem outra definição e algum **outro** asset
-/// vivo ainda a usa, é conflito (aviso com os dois arquivos, uma vez por par) e `def` não é
-/// registrada (`true`); se só o próprio `id` a usava, é a troca legítima do hot reload de layout.
+/// Before registering `def` (from `id`): if the name already has another definition and some
+/// **other** live asset still uses it, it is a conflict (a warning with both files, once per pair)
+/// and `def` is not registered (`true`); if only `id` itself used it, it is the legitimate swap
+/// of a layout hot reload.
 fn check_conflict(
     world: &mut World,
     id: AssetId<DynamicSurfaceMaterial>,
@@ -882,10 +883,10 @@ fn check_conflict(
     let mut defs = world.resource_mut::<DynamicDefs>();
     if !defs.conflicts.contains(&conflict) {
         warn!(
-            "material dinâmico `{}`: `{}` e `{}` têm o mesmo nome e definições diferentes \
-             (params, texturas, variantes ou configuração). O módulo `prism_generated::{}` é um \
-             por nome: continua valendo o de `{}`, e `{}` desenha com esse layout. Dê um `name:` \
-             diferente a um deles.",
+            "dynamic material `{}`: `{}` and `{}` have the same name and different definitions \
+             (params, textures, variants or configuration). The `prism_generated::{}` module is \
+             one per name: the one from `{}` stays in effect, and `{}` draws with that layout. \
+             Give one of them a different `name:`.",
             conflict.name,
             conflict.active,
             conflict.ignored,
@@ -928,9 +929,9 @@ fn sync_defs(world: &mut World) {
     }
 }
 
-/// Plugin do [`DynamicSurfaceMaterial`]: asset, loader de `.mat.ron` com `shader:`, o caminho
-/// apagado do `prism_bevy_compat` e o registro das definições. Adicione depois dos
-/// `DefaultPlugins` (puxa o `PrismMaterialPlugin` se faltar).
+/// Plugin for [`DynamicSurfaceMaterial`]: the asset, the `.mat.ron` loader with `shader:`, the
+/// type-erased path of `prism_bevy_compat` and definition registration. Add it after
+/// `DefaultPlugins` (it pulls in `PrismMaterialPlugin` if missing).
 pub struct DynamicSurfaceMaterialPlugin;
 
 impl Plugin for DynamicSurfaceMaterialPlugin {
@@ -952,7 +953,7 @@ impl Plugin for DynamicSurfaceMaterialPlugin {
             .add_systems(PostUpdate, sync_defs.after(bevy::asset::AssetEventSystems));
         crate::hot::track_material::<DynamicSurfaceMaterial>(app);
         crate::pipelines_file::track_prewarm::<DynamicSurfaceMaterial>(app);
-        // Fase 4 §4.1: ligar/desligar o debug re-especializa os dinâmicos também.
+        // Phase 4 §4.1: toggling debug re-specializes the dynamic materials too.
         prism_debug::register_touch(
             app,
             prism_material::plugin::touch_materials_of::<DynamicSurfaceMaterial>,
@@ -961,11 +962,11 @@ impl Plugin for DynamicSurfaceMaterialPlugin {
 }
 
 // ---------------------------------------------------------------------------
-// `.mat.ron` dinâmico
+// Dynamic `.mat.ron`
 // ---------------------------------------------------------------------------
 
-/// Loader de `.mat.ron` com `shader:` para [`DynamicSurfaceMaterial`] (sem extensão; escolhido
-/// pelo tipo pedido, B8). O [`LoadLog`](crate::hot::LoadLog) anota os textos carregados.
+/// `.mat.ron` loader with `shader:` for [`DynamicSurfaceMaterial`] (no extension; picked by the
+/// requested type, B8). The [`LoadLog`](crate::hot::LoadLog) records the loaded texts.
 #[derive(TypePath, Default)]
 pub struct DynamicMatLoader(pub Option<crate::hot::LoadLog>);
 
@@ -1006,7 +1007,7 @@ fn model(l: &Lit) -> Result<ShadingModel, String> {
         Lit::Ident(i) => ShadingModel::from_name(i).ok_or(()),
         _ => Err(()),
     }
-    .map_err(|_| "`model`: esperado Lit, Unlit, Custom, Toon, Foliage ou Cloth".into())
+    .map_err(|_| "`model`: expected Lit, Unlit, Custom, Toon, Foliage or Cloth".into())
 }
 
 fn cull(l: &Lit) -> Result<Cull, String> {
@@ -1014,20 +1015,21 @@ fn cull(l: &Lit) -> Result<Cull, String> {
         Lit::Ident(i) if i == "Back" => Ok(Cull::Back),
         Lit::Ident(i) if i == "Front" => Ok(Cull::Front),
         Lit::Ident(i) if i == "None" => Ok(Cull::None),
-        _ => Err("`cull`: esperado Back, Front ou None".into()),
+        _ => Err("`cull`: expected Back, Front or None".into()),
     }
 }
 
-/// Monta um dinâmico a partir da cadeia (filho primeiro). Declarações vêm de todos os arquivos
-/// (o pai declara, o filho sobrescreve valores); mudar o tipo de um param no filho é erro.
+/// Builds a dynamic material from the chain (child first). Declarations come from every file (the
+/// parent declares, the child overrides values); changing a param's type in the child is an
+/// error.
 pub fn build_dynamic(
     chain: &[ChainFile],
     load_image: &mut dyn FnMut(AssetPath<'static>) -> Handle<Image>,
 ) -> Result<DynamicSurfaceMaterial, MatError> {
     if let Some(t) = chain::chain_type(chain)? {
         return Err(MatError::Other(format!(
-            "{}: `type: \"{t}\"` é de um material tipado; carregue como o tipo Rust (ou use \
-             `shader:` para um material dinâmico)",
+            "{}: `type: \"{t}\"` is for a typed material; load it as the Rust type (or use \
+             `shader:` for a dynamic material)",
             chain[0].path
         )));
     }
@@ -1036,7 +1038,7 @@ pub fn build_dynamic(
     let mut info_model = None;
     let mut info_cull = None;
     let mut blend = None;
-    // (nome, tipo, valor) na ordem de declaração do ancestral mais antigo.
+    // (name, type, value) in declaration order, starting from the oldest ancestor.
     let mut params: Vec<(String, MatType, MatValue)> = Vec::new();
     let mut textures: Vec<(String, Option<Handle<Image>>)> = Vec::new();
     let mut variants: Vec<(String, MatType, MatValue)> = Vec::new();
@@ -1075,8 +1077,8 @@ pub fn build_dynamic(
                             at(
                                 e.span.start,
                                 format!(
-                                    "`{}`: o pai declarou {} ({}); mudar o tipo no filho não é \
-                                     permitido",
+                                    "`{}`: the parent declared {} ({}); changing the type in \
+                                     the child is not allowed",
                                     e.key,
                                     p.1.describe(),
                                     v.0
@@ -1090,7 +1092,10 @@ pub fn build_dynamic(
                         if matches!(v, MatValue::Bool(_)) {
                             return Err(at(
                                 e.span.start,
-                                format!("`{}`: bool não vai no uniform; use `variants`", e.key),
+                                format!(
+                                    "`{}`: bool cannot go in the uniform; use `variants`",
+                                    e.key
+                                ),
                             ));
                         }
                         params.push((e.key.to_string(), v.natural_type(), v));
@@ -1125,7 +1130,7 @@ pub fn build_dynamic(
                         if !matches!(v, MatValue::Bool(_) | MatValue::U32(_) | MatValue::I32(_)) {
                             return Err(at(
                                 e.span.start,
-                                format!("variante `{}`: esperado bool, U32(..) ou I32(..)", e.key),
+                                format!("variant `{}`: expected bool, U32(..) or I32(..)", e.key),
                             ));
                         }
                         variants.push((e.key.to_string(), v.natural_type(), v));
@@ -1145,7 +1150,7 @@ pub fn build_dynamic(
                 } else {
                     return Err(at(
                         e.span.start,
-                        format!("`ui.{}`: esperado Range(min, max)", e.key),
+                        format!("`ui.{}`: expected Range(min, max)", e.key),
                     ));
                 }
             }
@@ -1153,8 +1158,8 @@ pub fn build_dynamic(
     }
     let Some((shader, shader_file)) = shader else {
         return Err(MatError::Other(format!(
-            "{}: falta `shader: \"materials/x.wesl\"` (material dinâmico) ou `type: \"..\"` \
-             (material tipado)",
+            "{}: missing `shader: \"materials/x.wesl\"` (dynamic material) or `type: \"..\"` \
+             (typed material)",
             chain[0].path
         )));
     };

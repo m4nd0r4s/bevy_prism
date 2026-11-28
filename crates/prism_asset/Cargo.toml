@@ -15,14 +15,14 @@ prism_gpu.workspace = true
 prism_material.workspace = true
 prism_compute.workspace = true
 prism_debug.workspace = true
-# `.mat.ron`: a mesma versão que o Bevy 0.20.1 usa (spike S1: `RawValue` emprestado da entrada).
+# `.mat.ron`: the same version Bevy 0.20.1 uses (spike S1: `RawValue` borrowed from the input).
 ron = "=0.12.3"
 serde = { version = "1", features = ["derive"] }
-# Extras de material do glTF (JSON, `gltf.rs`).
+# glTF material extras (JSON, `gltf.rs`).
 serde_json = "1"
 
 [features]
-# Variante de debug também nos materiais dinâmicos (`docs/phase-4-design.md` §4.1).
+# Debug variant for dynamic materials too (`docs/phase-4-design.md` §4.1).
 debug = ["prism_material/debug"]
 
 [dev-dependencies]

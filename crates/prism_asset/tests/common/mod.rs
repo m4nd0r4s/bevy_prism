@@ -1,11 +1,11 @@
-//! Materiais de teste partilhados pelos testes do `prism_asset`.
+//! Test materials shared by the `prism_asset` tests.
 #![allow(dead_code)]
 
 use bevy::prelude::*;
 use prism_asset::prelude::*;
 use prism_material::prelude::*;
 
-/// Rocha: 3 params + textura opcional + variante + blend por instância.
+/// Rock: 3 params + optional texture + variant + per-instance blend.
 #[derive(SurfaceMaterial, Asset, TypePath, Clone, Debug)]
 #[material(shader = "materials/rock.wesl")]
 pub struct Rock {
@@ -36,7 +36,7 @@ impl Default for Rock {
     }
 }
 
-/// Seixo: um param só (o layout "pequeno" do spike P4a).
+/// Pebble: a single param (the "small" layout from spike P4a).
 #[derive(SurfaceMaterial, Asset, TypePath, Clone, Debug, Default)]
 #[material(shader = "materials/pebble.wesl")]
 pub struct Pebble {
@@ -44,14 +44,14 @@ pub struct Pebble {
     pub tint: LinearRgba,
 }
 
-/// Registra `Rock` e `Pebble` com `.mat.ron` e o material dinâmico.
+/// Registers `Rock` and `Pebble` with `.mat.ron` support, plus the dynamic material.
 pub fn setup(app: &mut App) {
     app.add_surface_material_asset::<Rock>()
         .add_surface_material_asset::<Pebble>()
         .add_plugins(DynamicSurfaceMaterialPlugin);
 }
 
-/// A definição dinâmica equivalente a `Rock`.
+/// The dynamic definition equivalent to `Rock`.
 pub fn rock_def() -> DynamicSurfaceDef {
     use prism_asset::MatType;
     DynamicSurfaceDef::new("rock", "materials/rock.wesl")
@@ -62,13 +62,13 @@ pub fn rock_def() -> DynamicSurfaceDef {
         .with_variant("triplanar", MatType::Bool)
 }
 
-/// A definição dinâmica equivalente a `Pebble`.
+/// The dynamic definition equivalent to `Pebble`.
 pub fn pebble_def() -> DynamicSurfaceDef {
     DynamicSurfaceDef::new("pebble", "materials/pebble.wesl")
         .with_param("tint", prism_asset::MatType::Color)
 }
 
-/// `Rock` dinâmico com os mesmos valores de `r`.
+/// A dynamic `Rock` with the same values as `r`.
 pub fn rock_dynamic(r: &Rock) -> DynamicSurfaceMaterial {
     let mut d = DynamicSurfaceMaterial::new(rock_def()).unwrap();
     d.set("moss_amount", r.moss_amount).unwrap();
@@ -80,7 +80,7 @@ pub fn rock_dynamic(r: &Rock) -> DynamicSurfaceMaterial {
     d
 }
 
-/// Linhas diferentes entre dois textos.
+/// Number of lines that differ between two texts.
 pub fn changed_lines(a: &str, b: &str) -> usize {
     let (la, lb): (Vec<_>, Vec<_>) = (a.lines().collect(), b.lines().collect());
     (0..la.len().max(lb.len()))
@@ -88,7 +88,7 @@ pub fn changed_lines(a: &str, b: &str) -> usize {
         .count()
 }
 
-/// Bytes do uniform `params` de `r` (o que o `AsBindGroup` do tipado envia).
+/// Bytes of `r`'s `params` uniform (what the typed material's `AsBindGroup` uploads).
 pub fn rock_uniform_bytes(r: &Rock) -> Vec<u8> {
     bytemuck::bytes_of(&r.__prism_bindings().params).to_vec()
 }

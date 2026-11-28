@@ -1,5 +1,5 @@
-// Um passo de erosão hidráulica simplificada num heightmap 64×64 (tests/kernel_preset.rs):
-// cada célula perde para o vizinho mais baixo uma parte da diferença, limitada pela água.
+// One step of simplified hydraulic erosion on a 64×64 heightmap (tests/kernel_preset.rs):
+// each cell loses part of the difference to its lowest neighbor, limited by the water.
 struct Params {
     rate: f32,
     iterations: u32,

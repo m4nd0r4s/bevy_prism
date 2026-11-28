@@ -1,4 +1,4 @@
-// Módulo do usuário de `Pebble` (um param só): o layout "pequeno" do spike P4a.
+// User module for `Pebble` (a single param): the "small" layout from spike P4a.
 import bevy_prism::surface::{SurfaceInput, Surface, default_surface};
 import prism_generated::pebble;
 

@@ -1,6 +1,6 @@
-//! Harness de hot reload (prism-sjr.19, `docs/phase-4-design.md` §6.1-6.2): um `.mat.ron`
-//! modificado pela fonte em memória chega como `AssetEvent::Modified`, o pai recarrega o filho
-//! (dependência de loader, B6) e o contador de pipelines conta por prefixo de label.
+//! Hot reload harness (prism-sjr.19, `docs/phase-4-design.md` §6.1-6.2): a `.mat.ron` modified
+//! through the in-memory source arrives as `AssetEvent::Modified`, the parent reloads the child
+//! (loader dependency, B6) and the pipeline counter counts by label prefix.
 //!
 //!   cargo test -p prism_asset --test hot_smoke
 
@@ -47,7 +47,7 @@ fn hot_smoke() {
         hot_reload: true,
         ..Default::default()
     }) else {
-        println!("SKIP hot_smoke: sem adapter de GPU");
+        println!("SKIP hot_smoke (no GPU adapter)");
         return;
     };
     common::setup(gpu.app());
@@ -55,20 +55,20 @@ fn hot_smoke() {
         .init_resource::<Events>()
         .add_systems(PostUpdate, collect.after(bevy::asset::AssetEventSystems));
     let fs = gpu.hot_assets().expect("hot_reload").clone();
-    // Os arquivos de `assets/` foram copiados para a memória.
+    // The files in `assets/` were copied into memory.
     let rock_src = fs
         .read("materials/rock.mat.ron")
-        .expect("copiado de assets/");
+        .expect("copied from assets/");
     let rock = load(&mut gpu, "materials/rock.mat.ron");
     let mossy = load(&mut gpu, "materials/rock_mossy.mat.ron");
     gpu.world_mut().resource_mut::<Events>().0.clear();
 
-    // (1) O próprio arquivo modificado → `Modified` e o valor novo.
+    // (1) The file itself modified → `Modified` and the new value.
     fs.modify(
         "materials/rock_mossy.mat.ron",
         "( parent: \"materials/rock.mat.ron\", params: ( moss_amount: 0.4 ) )",
     );
-    gpu.update_until("o Modified do rock_mossy", 300, |w| {
+    gpu.update_until("rock_mossy's Modified", 300, |w| {
         w.resource::<Assets<Rock>>()
             .get(&mossy)
             .unwrap()
@@ -77,10 +77,10 @@ fn hot_smoke() {
     });
     assert!(
         modified(&gpu, &mossy),
-        "faltou AssetEvent::Modified do filho"
+        "missing the child's AssetEvent::Modified"
     );
 
-    // (2) O pai modificado → o filho recarrega (herda a cor nova).
+    // (2) Parent modified → the child reloads (inherits the new color).
     gpu.world_mut().resource_mut::<Events>().0.clear();
     let new_tint = "Srgba(0.2, 0.3, 0.9, 1.0)";
     fs.modify(
@@ -88,11 +88,11 @@ fn hot_smoke() {
         &rock_src.replace("Srgba(0.62, 0.58, 0.52, 1.0)", new_tint),
     );
     let want: LinearRgba = Srgba::new(0.2, 0.3, 0.9, 1.0).into();
-    gpu.update_until("o filho recarregar com o pai", 300, |w| {
+    gpu.update_until("the child to reload with the parent", 300, |w| {
         w.resource::<Assets<Rock>>().get(&mossy).unwrap().tint == want
     });
-    assert!(modified(&gpu, &rock), "faltou o Modified do pai");
-    assert!(modified(&gpu, &mossy), "o pai deveria recarregar o filho");
+    assert!(modified(&gpu, &rock), "missing the parent's Modified");
+    assert!(modified(&gpu, &mossy), "the parent should reload the child");
     assert_eq!(
         gpu.world()
             .resource::<Assets<Rock>>()
@@ -100,10 +100,10 @@ fn hot_smoke() {
             .unwrap()
             .moss_amount,
         0.4,
-        "o valor do próprio filho continua"
+        "the child's own value is kept"
     );
 
-    // (3) Contador de pipelines por prefixo.
+    // (3) Pipeline counter by prefix.
     let h = rock.clone();
     let (_, counts) = gpu.render_preview_probe(
         PreviewScene::Sphere,
@@ -117,12 +117,12 @@ fn hot_smoke() {
             (
                 snap.count("prism_material_rock_main"),
                 snap.count("prism_material_rock_prepass"),
-                snap.count("prism_material_nada_"),
+                snap.count("prism_material_nothing_"),
             )
         },
     );
     println!(
-        "pipelines rock: main {}, prepass/sombra {}",
+        "rock pipelines: main {}, prepass/shadow {}",
         counts.0, counts.1
     );
     assert!(counts.0 >= 1 && counts.1 >= 1, "{counts:?}");

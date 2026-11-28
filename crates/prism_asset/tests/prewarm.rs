@@ -1,15 +1,15 @@
-//! Pre-warm de pipelines e `prism_pipelines.ron` (prism-sjr.8, `docs/phase-4-design.md` §3.4).
+//! Pipeline pre-warm and `prism_pipelines.ron` (prism-sjr.8, `docs/phase-4-design.md` §3.4).
 //!
-//! `prewarm_no_hitch`: 3 materiais × 2 variantes. (1) Controle, sem registro: spawnar os 6
-//! depois de 60 frames cria pipelines e o frame da primeira aparição passa de 1,5× a mediana dos
-//! 30 anteriores (no Mac a compilação é síncrona, B1). (2) Uma execução grava o
-//! `prism_pipelines.ron`. (3) Com o arquivo, os mesmos materiais são pré-aquecidos quando
-//! aparecem como assets: o spawn não cria pipeline (`+0`) e o frame fica ≤ 1,5× a mediana.
+//! `prewarm_no_hitch`: 3 materials × 2 variants. (1) Control, no record: spawning the 6 after 60
+//! frames creates pipelines, and the frame of their first appearance exceeds 1.5× the median of
+//! the previous 30 (on the Mac compilation is synchronous, B1). (2) One run writes
+//! `prism_pipelines.ron`. (3) With the file, the same materials are pre-warmed when they appear
+//! as assets: the spawn creates no pipeline (`+0`) and the frame stays ≤ 1.5× the median.
 //!
-//! `prewarm_dynamic` (prism-sjr.25): o mesmo roteiro com os 6 materiais como
-//! `DynamicSurfaceMaterial` (as mesmas definições, pelos mesmos `.wesl`): o `specialize` do
-//! dinâmico grava, o arquivo tem as entradas do tipo `DynamicSurfaceMaterial`, e com ele o spawn
-//! fica em `+0`.
+//! `prewarm_dynamic` (prism-sjr.25): the same script with the 6 materials as
+//! `DynamicSurfaceMaterial` (the same definitions, from the same `.wesl` files): the dynamic
+//! material's `specialize` records, the file has `DynamicSurfaceMaterial` entries, and with it
+//! the spawn stays at `+0`.
 //!
 //!   cargo test -p prism_asset --test prewarm -- --nocapture
 
@@ -56,11 +56,11 @@ struct PwC {
 #[derive(Resource, Clone)]
 struct Sphere(Handle<Mesh>);
 
-/// O registro de especializações (`prism_material::record`) é global ao processo: os testes que
-/// o limpam ou ligam rodam um de cada vez.
+/// The specialization record (`prism_material::record`) is process-global: the tests that clear
+/// or enable it run one at a time.
 static RECORD_LOCK: Mutex<()> = Mutex::new(());
 
-/// Tipados (`PwA`/`PwB`/`PwC`) ou as mesmas definições como `DynamicSurfaceMaterial`.
+/// Typed (`PwA`/`PwB`/`PwC`) or the same definitions as `DynamicSurfaceMaterial`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Typed,
@@ -99,15 +99,15 @@ fn timed(gpu: &mut GpuTestContext) -> f64 {
     t.elapsed().as_secs_f64() * 1e3
 }
 
-/// Uma execução: cena só com o chão, 6 materiais criados como assets, 60 frames, spawn das 6
-/// esferas e o tempo do frame do spawn.
+/// One run: a floor-only scene, 6 materials created as assets, 60 frames, spawn of the 6 spheres
+/// and the spawn frame's time.
 fn run(name: &str, record: Option<&Path>, save: bool) -> Option<Measure> {
     run_kind(name, record, save, Kind::Typed)
 }
 
 fn run_kind(name: &str, record: Option<&Path>, save: bool, kind: Kind) -> Option<Measure> {
     let Some(mut gpu) = GpuTestContext::new() else {
-        println!("SKIP {name}: sem adapter de GPU");
+        println!("SKIP {name} (no GPU adapter)");
         return None;
     };
     match kind {
@@ -128,7 +128,7 @@ fn run_kind(name: &str, record: Option<&Path>, save: bool, kind: Kind) -> Option
         w.insert_resource(Sphere(a.sphere.clone()));
     });
     let _ = gpu.preview_capture(&s);
-    // Os 6 materiais aparecem como assets (o pre-warm automático age aqui, com o arquivo).
+    // The 6 materials appear as assets (the automatic pre-warm acts here, with the file).
     let tint = |r, g, b| LinearRgba::new(r, g, b, 1.0);
     let mats: Vec<UntypedHandle> = {
         let w = gpu.world_mut();
@@ -178,9 +178,9 @@ fn run_kind(name: &str, record: Option<&Path>, save: bool, kind: Kind) -> Option
         }
         v
     };
-    // Aquece o caminho de spawn que não é de pipeline (buffers de instâncias de mesh, listas de
-    // visibilidade): 6 esferas com um `StandardMaterial` por alguns frames, depois despawnadas.
-    // Assim o frame medido difere do controle só pela compilação.
+    // Warm up the non-pipeline spawn path (mesh instance buffers, visibility lists): 6 spheres
+    // with a `StandardMaterial` for a few frames, then despawned. That way the measured frame
+    // differs from the control only by compilation.
     {
         let sphere = gpu.world().resource::<Sphere>().0.clone();
         let w = gpu.world_mut();
@@ -238,13 +238,13 @@ fn run_kind(name: &str, record: Option<&Path>, save: bool, kind: Kind) -> Option
         .map(PrewarmQueue::stats)
         .unwrap_or_default();
     println!(
-        "{name}: pipelines pw {before} → {after}; frame do spawn {spawn_ms:.2} ms, mediana dos 30 \
-         anteriores {median_ms:.2} ms ({:.2}×); pre-warm {stats:?}",
+        "{name}: pw pipelines {before} → {after}; spawn frame {spawn_ms:.2} ms, median of the \
+         previous 30 {median_ms:.2} ms ({:.2}×); pre-warm {stats:?}",
         spawn_ms / median_ms
     );
     if save {
-        let n = save_pipeline_record(gpu.world()).expect("gravar prism_pipelines.ron");
-        println!("{name}: {n} especializações gravadas");
+        let n = save_pipeline_record(gpu.world()).expect("write prism_pipelines.ron");
+        println!("{name}: {n} specializations written");
     }
     gpu.preview_end(s);
     Some(Measure {
@@ -271,38 +271,34 @@ fn prewarm_no_hitch() {
     prism_material::record::set_recording(false);
     prism_material::record::clear_recorded();
 
-    // (1) Controle: sem registro.
-    let Some(control) = run("controle", None, false) else {
+    // (1) Control: no record.
+    let Some(control) = run("control", None, false) else {
         return;
     };
-    // (2) Gravação.
+    // (2) Recording.
     prism_material::record::clear_recorded();
-    let Some(rec) = run("gravação", Some(&path), true) else {
+    let Some(rec) = run("recording", Some(&path), true) else {
         return;
     };
-    let text = std::fs::read_to_string(&path).expect("prism_pipelines.ron gravado");
+    let text = std::fs::read_to_string(&path).expect("prism_pipelines.ron written");
     assert!(text.contains("bevy: \"0.20.1\""), "{text}");
     assert!(
         text.contains("Position") && text.contains("Prepass"),
         "{text}"
     );
-    // (3) Com o arquivo. O `+0` é determinístico; o tempo do frame tem ruído do sistema (o
-    // excesso típico é ~1,2-1,4× a mediana, de trabalho que não é de pipeline): até 3
-    // tentativas para a métrica de tempo.
+    // (3) With the file. The `+0` is deterministic; the frame time has system noise (the typical
+    // excess is ~1.2-1.4× the median, from non-pipeline work): up to 3 attempts for the timing
+    // metric.
     let mut warm = None;
     for attempt in 1..=3 {
         prism_material::record::clear_recorded();
-        let Some(m) = run(
-            &format!("pre-warm (tentativa {attempt})"),
-            Some(&path),
-            false,
-        ) else {
+        let Some(m) = run(&format!("pre-warm (attempt {attempt})"), Some(&path), false) else {
             return;
         };
         let ok = m.spawn_ms <= 1.5 * m.median_ms;
         assert_eq!(
             m.pipelines_after, m.pipelines_before,
-            "com o pre-warm o spawn não cria pipeline (+0)"
+            "with pre-warm the spawn creates no pipeline (+0)"
         );
         warm = Some(m);
         if ok {
@@ -313,7 +309,7 @@ fn prewarm_no_hitch() {
 
     assert!(
         control.pipelines_after > control.pipelines_before,
-        "controle: o spawn compila pipelines"
+        "control: the spawn compiles pipelines"
     );
     assert_eq!(
         rec.pipelines_after - rec.pipelines_before,
@@ -321,28 +317,31 @@ fn prewarm_no_hitch() {
     );
     assert!(
         control.spawn_ms > 1.5 * control.median_ms,
-        "controle: o frame do spawn ({:.2} ms) deveria passar de 1,5× a mediana ({:.2} ms)",
+        "control: the spawn frame ({:.2} ms) should exceed 1.5× the median ({:.2} ms)",
         control.spawn_ms,
         control.median_ms
     );
     assert_eq!(
         warm.pipelines_after, warm.pipelines_before,
-        "com o pre-warm o spawn não cria pipeline (+0)"
+        "with pre-warm the spawn creates no pipeline (+0)"
     );
     assert_eq!(
         warm.pipelines_before, control.pipelines_after,
-        "o pre-warm criou os mesmos pipelines que o spawn criaria"
+        "pre-warm created the same pipelines the spawn would create"
     );
     assert!(
         warm.spawn_ms <= 1.5 * warm.median_ms,
-        "com o pre-warm o frame do spawn ({:.2} ms) fica ≤ 1,5× a mediana ({:.2} ms)",
+        "with pre-warm the spawn frame ({:.2} ms) stays ≤ 1.5× the median ({:.2} ms)",
         warm.spawn_ms,
         warm.median_ms
     );
-    assert_eq!(warm.image, control.image, "mesma imagem com e sem pre-warm");
+    assert_eq!(
+        warm.image, control.image,
+        "same image with and without pre-warm"
+    );
 }
 
-/// Um arquivo com outro carimbo é descartado sem erro (R8).
+/// A file with a different stamp is discarded without an error (R8).
 #[test]
 fn prewarm_stamp_mismatch_is_ignored() {
     let dir = record_path().with_file_name("stamp");
@@ -354,7 +353,7 @@ fn prewarm_stamp_mismatch_is_ignored() {
     )
     .unwrap();
     let Some(mut gpu) = GpuTestContext::new() else {
-        println!("SKIP prewarm_stamp_mismatch_is_ignored: sem adapter de GPU");
+        println!("SKIP prewarm_stamp_mismatch_is_ignored (no GPU adapter)");
         return;
     };
     gpu.app().add_surface_material_asset::<PwA>();
@@ -370,14 +369,14 @@ fn prewarm_stamp_mismatch_is_ignored() {
     );
 }
 
-/// `commands.prewarm(handles)` sem arquivo: as especializações já vistas do tipo (mesh key e
-/// layout de uma variante) são reproduzidas com a chave de outra variante antes do spawn.
+/// `commands.prewarm(handles)` without a file: the type's already-seen specializations (mesh key
+/// and layout of one variant) are replayed with another variant's key before the spawn.
 #[test]
 fn prewarm_on_demand() {
     use prism_asset::PrewarmCommandsExt;
     let _serial = RECORD_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let Some(mut gpu) = GpuTestContext::new() else {
-        println!("SKIP prewarm_on_demand: sem adapter de GPU");
+        println!("SKIP prewarm_on_demand (no GPU adapter)");
         return;
     };
     prism_material::record::set_recording(true);
@@ -401,7 +400,7 @@ fn prewarm_on_demand() {
         alt: true,
     });
     gpu.world_mut().commands().prewarm(&[alt.clone().untyped()]);
-    gpu.update_until("o pre-warm sob demanda", 120, |w| {
+    gpu.update_until("the on-demand pre-warm", 120, |w| {
         w.resource::<PrewarmQueue>().stats().assets >= 1
     });
     let warmed = count(&mut gpu);
@@ -413,14 +412,14 @@ fn prewarm_on_demand() {
     ));
     let _ = gpu.preview_capture(&s);
     let after = count(&mut gpu);
-    println!("prewarm_on_demand: pipelines pw {seen} → {warmed} (pre-warm) → {after} (spawn)");
-    assert_eq!(warmed, 2 * seen, "a variante nova ganhou os mesmos passes");
-    assert_eq!(after, warmed, "o spawn não cria pipeline");
+    println!("prewarm_on_demand: pw pipelines {seen} → {warmed} (pre-warm) → {after} (spawn)");
+    assert_eq!(warmed, 2 * seen, "the new variant got the same passes");
+    assert_eq!(after, warmed, "the spawn creates no pipeline");
     gpu.preview_end(s);
 }
 
-/// O pre-warm do `DynamicSurfaceMaterial` (prism-sjr.25): grava e reproduz pelo arquivo como
-/// os tipados; o spawn com o arquivo não cria pipeline.
+/// `DynamicSurfaceMaterial` pre-warm (prism-sjr.25): records and replays through the file like
+/// the typed materials; the spawn with the file creates no pipeline.
 #[test]
 fn prewarm_dynamic() {
     let _serial = RECORD_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
@@ -431,24 +430,24 @@ fn prewarm_dynamic() {
     prism_material::record::set_recording(false);
     prism_material::record::clear_recorded();
 
-    let Some(control) = run_kind("dinâmico, controle", None, false, Kind::Dynamic) else {
+    let Some(control) = run_kind("dynamic, control", None, false, Kind::Dynamic) else {
         return;
     };
     prism_material::record::clear_recorded();
-    let Some(rec) = run_kind("dinâmico, gravação", Some(&path), true, Kind::Dynamic) else {
+    let Some(rec) = run_kind("dynamic, recording", Some(&path), true, Kind::Dynamic) else {
         return;
     };
-    let text = std::fs::read_to_string(&path).expect("prism_pipelines.ron gravado");
+    let text = std::fs::read_to_string(&path).expect("prism_pipelines.ron written");
     let dynamic_entries = text.matches("DynamicSurfaceMaterial").count();
-    println!("prewarm_dynamic: {dynamic_entries} entradas do dinâmico no arquivo");
+    println!("prewarm_dynamic: {dynamic_entries} dynamic entries in the file");
     assert!(dynamic_entries > 0, "{text}");
     prism_material::record::clear_recorded();
-    let Some(warm) = run_kind("dinâmico, pre-warm", Some(&path), false, Kind::Dynamic) else {
+    let Some(warm) = run_kind("dynamic, pre-warm", Some(&path), false, Kind::Dynamic) else {
         return;
     };
     assert!(
         control.pipelines_after > control.pipelines_before,
-        "controle: o spawn compila pipelines"
+        "control: the spawn compiles pipelines"
     );
     assert_eq!(
         rec.pipelines_after - rec.pipelines_before,
@@ -456,11 +455,14 @@ fn prewarm_dynamic() {
     );
     assert_eq!(
         warm.pipelines_after, warm.pipelines_before,
-        "com o pre-warm o spawn do dinâmico não cria pipeline (+0)"
+        "with pre-warm the dynamic material's spawn creates no pipeline (+0)"
     );
     assert_eq!(
         warm.pipelines_before, control.pipelines_after,
-        "o pre-warm criou os mesmos pipelines que o spawn criaria"
+        "pre-warm created the same pipelines the spawn would create"
     );
-    assert_eq!(warm.image, control.image, "mesma imagem com e sem pre-warm");
+    assert_eq!(
+        warm.image, control.image,
+        "same image with and without pre-warm"
+    );
 }

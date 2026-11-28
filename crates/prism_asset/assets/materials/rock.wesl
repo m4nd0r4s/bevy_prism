@@ -1,5 +1,5 @@
-// Módulo do usuário de `Rock` (tests/mat_*.rs e tests/dynamic_material.rs): o mesmo arquivo
-// serve ao material tipado e ao `DynamicSurfaceMaterial` com a mesma definição.
+// User module for `Rock` (tests/mat_*.rs and tests/dynamic_material.rs): the same file serves
+// the typed material and the `DynamicSurfaceMaterial` with the same definition.
 import bevy_prism::surface::{SurfaceInput, Surface, default_surface};
 import prism_generated::rock;
 

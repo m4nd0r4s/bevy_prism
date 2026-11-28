@@ -1,11 +1,11 @@
-//! Save-back do `.mat.ron` (prism-sjr.6, `docs/phase-4-design.md` §2.5 a–e), na fonte de assets
-//! em memória do harness de hot reload (o `MatStore` do teste grava na mesma `Dir`).
+//! `.mat.ron` save-back (prism-sjr.6, `docs/phase-4-design.md` §2.5 a–e), on the hot reload
+//! harness's in-memory asset source (the test's `MatStore` writes to the same `Dir`).
 //!
-//! (a) salvar sem edição = bytes idênticos; (b) editar um valor muda exatamente uma linha;
-//! (c) comentários e ordem preservados; (d) um campo novo acrescenta uma linha; (e) o arquivo
-//! salvo recarregado = o material editado (golden `Exact`). Também: herança (só o que difere do
-//! pai é gravado), "salvar como" de um material criado em código (decisão P2), o material
-//! dinâmico e o `type:` pelo caminho Rust (decisão P1).
+//! (a) saving without edits = identical bytes; (b) editing one value changes exactly one line;
+//! (c) comments and order are preserved; (d) a new field adds one line; (e) the saved file,
+//! reloaded = the edited material (`Exact` golden). Also: inheritance (only what differs from the
+//! parent is written), "save as" for a material created in code (decision P2), the dynamic
+//! material and `type:` as the Rust path (decision P1).
 //!
 //!   cargo test -p prism_asset --test mat_save
 
@@ -31,7 +31,7 @@ impl MatStore for MemStore {
     fn read(&self, path: &AssetPath<'_>) -> Result<String, String> {
         self.0
             .read(&path.path().to_string_lossy())
-            .ok_or_else(|| format!("{path}: não existe"))
+            .ok_or_else(|| format!("{path}: does not exist"))
     }
     fn write(&self, path: &AssetPath<'_>, text: &str) -> Result<(), String> {
         self.0.write(&path.path().to_string_lossy(), text);
@@ -44,7 +44,7 @@ fn hot() -> Option<(GpuTestContext, HotAssets)> {
         hot_reload: true,
         ..Default::default()
     }) else {
-        println!("SKIP: sem adapter de GPU");
+        println!("SKIP (no GPU adapter)");
         return None;
     };
     common::setup(gpu.app());
@@ -79,7 +79,7 @@ fn set(
         .resource::<SurfaceMaterialRegistry>()
         .by_id(id)
         .cloned()
-        .expect("registrado");
+        .expect("registered");
     (entry.set)(gpu.world_mut(), id, name, &v).unwrap();
 }
 
@@ -90,12 +90,12 @@ fn ron_doc_save_round_trip_and_one_line() {
     let original = fs.read(path).unwrap();
     let h = load::<Rock>(&mut gpu, path);
 
-    // (a) sem edição: nada escrito, bytes idênticos.
+    // (a) no edits: nothing written, identical bytes.
     let r = save_material(gpu.world_mut(), h.id().untyped()).unwrap();
     assert!(r.written.is_empty(), "{:?}", r.written);
     assert_eq!(fs.read(path).unwrap(), original);
 
-    // (b)(c) um valor: uma linha; comentários e ordem ficam.
+    // (b)(c) one value: one line; comments and order are kept.
     set(&mut gpu, h.id(), "moss_amount", MatValue::F32(0.85));
     let r = save_material(gpu.world_mut(), h.id().untyped()).unwrap();
     let saved = fs.read(path).unwrap();
@@ -103,21 +103,18 @@ fn ron_doc_save_round_trip_and_one_line() {
     assert_eq!(changed_lines(&original, &saved), 1, "{saved}");
     assert!(saved.contains("moss_amount: 0.85,"), "{saved}");
     for c in [
-        "// Rocha base",
-        "// o nome do material (ou o caminho Rust do tipo)",
-        "// cor da pedra",
+        "// Base rock",
+        "// the material name (or the Rust path of the type)",
+        "// stone color",
     ] {
-        assert!(saved.contains(c), "comentário `{c}` perdido:\n{saved}");
+        assert!(saved.contains(c), "comment `{c}` lost:\n{saved}");
     }
     let order =
         |t: &str| ["tint", "moss_amount", "uv_scale"].map(|k| t.find(&format!("{k}:")).unwrap());
     let o = order(&saved);
-    assert!(
-        o[0] < o[1] && o[1] < o[2],
-        "ordem dos campos mudou:\n{saved}"
-    );
+    assert!(o[0] < o[1] && o[1] < o[2], "field order changed:\n{saved}");
 
-    // (d) campo novo (o blend, ausente no arquivo): uma linha a mais.
+    // (d) new field (the blend, absent from the file): one more line.
     set(
         &mut gpu,
         h.id(),
@@ -135,7 +132,7 @@ fn ron_doc_save_round_trip_and_one_line() {
         with_blend.contains("    blend: Masked(0.5),\n"),
         "{with_blend}"
     );
-    // Voltar ao herdado mantém a linha (não apaga intenção), com o valor novo.
+    // Going back to the inherited value keeps the line (does not erase intent), with the new value.
     set(&mut gpu, h.id(), "blend", MatValue::Blend(Blend::Opaque));
     save_material(gpu.world_mut(), h.id().untyped()).unwrap();
     let back = fs.read(path).unwrap();
@@ -164,13 +161,13 @@ fn ron_doc_saved_file_reloads_equal() {
     let r = save_material(gpu.world_mut(), h.id().untyped()).unwrap();
     assert_eq!(r.written, ["moss_amount", "tint"]);
 
-    // (e) recarregar o arquivo salvo (como o watcher faria) = o material editado.
+    // (e) reloading the saved file (as the watcher would) = the edited material.
     fs.modify(path, &r.text);
     let reloaded: Handle<Rock> = gpu.world().resource::<AssetServer>().load(path);
     assert_eq!(reloaded.id(), h.id());
-    // Estraga o valor em memória: só o reload o traz de volta.
+    // Clobber the in-memory value: only the reload brings it back.
     set(&mut gpu, h.id(), "moss_amount", MatValue::F32(0.0));
-    gpu.update_until("o reload do arquivo salvo", 300, |w| {
+    gpu.update_until("the reload of the saved file", 300, |w| {
         w.resource::<Assets<Rock>>().get(&h).unwrap().moss_amount == 0.95
     });
     let from_file = gpu
@@ -199,13 +196,13 @@ fn save_writes_only_what_differs_from_parent() {
     let path = "materials/rock_mossy.mat.ron";
     let original = fs.read(path).unwrap();
     let h = load::<Rock>(&mut gpu, path);
-    // Igual ao herdado: nada a gravar.
+    // Equal to the inherited value: nothing to write.
     let parent_tint = gpu.world().resource::<Assets<Rock>>().get(&h).unwrap().tint;
     set(&mut gpu, h.id(), "tint", MatValue::Color(parent_tint));
     let r = save_material(gpu.world_mut(), h.id().untyped()).unwrap();
     assert!(r.written.is_empty());
     assert_eq!(fs.read(path).unwrap(), original);
-    // Diferente do pai: entra na seção do arquivo.
+    // Different from the parent: goes into the file's section.
     set(
         &mut gpu,
         h.id(),
@@ -219,7 +216,7 @@ fn save_writes_only_what_differs_from_parent() {
         saved.contains("params: ( moss_amount: 0.9, uv_scale: (5.0, 5.0) )"),
         "{saved}"
     );
-    assert!(saved.starts_with("// Herda de rock.mat.ron"));
+    assert!(saved.starts_with("// Inherits from rock.mat.ron"));
 }
 
 #[test]
@@ -238,7 +235,7 @@ fn save_as_new_file_for_code_material() {
         .world_mut()
         .resource_mut::<Assets<Rock>>()
         .add(code.clone());
-    // Sem arquivo, `save_material` recusa e indica o "salvar como".
+    // Without a file, `save_material` refuses and points to "save as".
     let e = save_material(gpu.world_mut(), h.id().untyped()).unwrap_err();
     assert!(e.to_string().contains("save_material_as"), "{e}");
     let r = save_material_as(
@@ -250,7 +247,7 @@ fn save_as_new_file_for_code_material() {
     println!("{}", r.text);
     assert!(r.text.contains(&format!("type: {:?}", Rock::type_path())));
     assert!(fs.read("materials/new_rock.mat.ron").is_some());
-    // O arquivo novo carrega como o mesmo material (o `type:` é o caminho Rust, decisão P1).
+    // The new file loads as the same material (`type:` is the Rust path, decision P1).
     let loaded = load::<Rock>(&mut gpu, "materials/new_rock.mat.ron");
     let m = gpu
         .world()
@@ -270,7 +267,7 @@ fn mat_type_wrong_type_is_an_error() {
         .resource::<AssetServer>()
         .load("materials/wrong.mat.ron");
     let mut msg = String::new();
-    gpu.update_until("a falha", 300, |w| {
+    gpu.update_until("the failure", 300, |w| {
         if let LoadState::Failed(e) = w.resource::<AssetServer>().load_state(&h) {
             msg = e.to_string();
             true

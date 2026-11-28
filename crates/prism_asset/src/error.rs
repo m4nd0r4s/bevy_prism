@@ -1,49 +1,49 @@
-//! [`MatError`]: erros de `.mat.ron` com arquivo, linha e coluna.
+//! [`MatError`]: `.mat.ron` errors with file, line and column.
 
 use std::fmt;
 
 use crate::doc::DocError;
 use crate::value::MatSetError;
 
-/// Erro de material como dados. A mensagem começa com `arquivo:linha:coluna` quando há posição.
+/// Materials-as-data error. The message starts with `file:line:column` when there is a position.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MatError {
-    /// Erro num ponto de um arquivo (sintaxe, valor, campo desconhecido, tipo).
+    /// Error at a point in a file (syntax, value, unknown field, type).
     At {
-        /// Arquivo (caminho de asset).
+        /// File (asset path).
         file: String,
-        /// Linha (1-based).
+        /// Line (1-based).
         line: usize,
-        /// Coluna (1-based).
+        /// Column (1-based).
         col: usize,
-        /// Mensagem.
+        /// Message.
         message: String,
     },
-    /// Ciclo na cadeia `parent` (`a.mat.ron → b.mat.ron → a.mat.ron`).
+    /// Cycle in the `parent` chain (`a.mat.ron → b.mat.ron → a.mat.ron`).
     Cycle {
-        /// A cadeia, com o arquivo repetido no fim.
+        /// The chain, with the repeated file at the end.
         chain: String,
     },
-    /// Cadeia `parent` com mais de [`crate::doc::MAX_DEPTH`] arquivos.
+    /// `parent` chain with more than [`crate::doc::MAX_DEPTH`] files.
     TooDeep {
-        /// A cadeia até o corte.
+        /// The chain up to the cutoff.
         chain: String,
     },
-    /// Não deu para ler um arquivo.
+    /// A file could not be read.
     Io {
-        /// Arquivo.
+        /// File.
         file: String,
-        /// Mensagem.
+        /// Message.
         message: String,
     },
-    /// `set` por nome.
+    /// `set` by name.
     Field(MatSetError),
-    /// Outro erro (sem posição).
+    /// Other error (no position).
     Other(String),
 }
 
 impl MatError {
-    /// Erro de parse de `file`.
+    /// Parse error in `file`.
     pub fn doc(file: &str, e: DocError) -> Self {
         Self::At {
             file: file.to_string(),
@@ -63,10 +63,10 @@ impl fmt::Display for MatError {
                 col,
                 message,
             } => write!(f, "{file}:{line}:{col}: {message}"),
-            Self::Cycle { chain } => write!(f, "ciclo na herança de materiais: {chain}"),
+            Self::Cycle { chain } => write!(f, "cycle in material inheritance: {chain}"),
             Self::TooDeep { chain } => write!(
                 f,
-                "herança de materiais com mais de {} níveis: {chain}",
+                "material inheritance deeper than {} levels: {chain}",
                 crate::doc::MAX_DEPTH
             ),
             Self::Io { file, message } => write!(f, "{file}: {message}"),

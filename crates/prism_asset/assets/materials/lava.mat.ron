@@ -1,6 +1,6 @@
-// Material dinâmico (sem tipo Rust): a mesma definição do `Rock`, pelo arquivo.
+// Dynamic material (no Rust type): the same definition as `Rock`, from the file.
 (
-    shader: "materials/rock.wesl",             // o nome (`prism_generated::rock`) vem do arquivo do shader
+    shader: "materials/rock.wesl",             // the name (`prism_generated::rock`) comes from the shader's file
     params: (
         moss_amount: 0.6,
         tint: Srgba(0.62, 0.58, 0.52, 1.0),

@@ -1,11 +1,11 @@
-//! Valores do `.mat.ron` (`docs/phase-4-design.md` §2.1, tabela da gramática).
+//! `.mat.ron` values (`docs/phase-4-design.md` §2.1, grammar table).
 //!
-//! O texto de cada valor (o trecho do `RawValue`, spike S1) passa por um parser pequeno
-//! ([`Lit::parse`]) em vez do `ron::Value`: o `ron::Value` descarta o nome dos structs-tupla
-//! (`Rgba(..)` e `Srgba(..)` ficariam iguais) e colapsa as chaves de structs anônimos (B15).
-//! Depois o literal vira um [`MatValue`] do tipo esperado ([`to_typed`], materiais tipados) ou
-//! do tipo inferido ([`infer`], `DynamicSurfaceMaterial`). [`write()`] faz o caminho inverso
-//! para o save-back.
+//! The text of each value (the `RawValue` slice, spike S1) goes through a small parser
+//! ([`Lit::parse`]) instead of `ron::Value`: `ron::Value` drops the name of tuple structs
+//! (`Rgba(..)` and `Srgba(..)` would look the same) and collapses the keys of anonymous structs
+//! (B15). The literal then becomes a [`MatValue`] of the expected type ([`to_typed`], typed
+//! materials) or of the inferred type ([`infer`], `DynamicSurfaceMaterial`). [`write()`] does the
+//! reverse for save-back.
 
 use std::fmt;
 
@@ -15,29 +15,29 @@ pub use prism_material::fields::{
 };
 use prism_material::material::Blend;
 
-/// Literal RON (o subconjunto usado pelo `.mat.ron`).
+/// RON literal (the subset used by `.mat.ron`).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Lit {
-    /// Número (`int` = sem ponto/expoente).
+    /// Number (`int` = no point/exponent).
     Num {
-        /// Valor.
+        /// Value.
         value: f64,
-        /// Escrito como inteiro.
+        /// Written as an integer.
         int: bool,
     },
     /// `true`/`false`.
     Bool(bool),
-    /// `"texto"`.
+    /// `"text"`.
     Str(String),
-    /// Identificador (`None`, `High`, `Opaque`).
+    /// Identifier (`None`, `High`, `Opaque`).
     Ident(String),
-    /// `Nome(args)` (`Rgba(..)`, `Masked(0.5)`, `U32(8)`, `Some(..)`).
+    /// `Name(args)` (`Rgba(..)`, `Masked(0.5)`, `U32(8)`, `Some(..)`).
     Call(String, Vec<Lit>),
     /// `(a, b, ..)`.
     Tuple(Vec<Lit>),
 }
 
-/// Erro de valor (a posição é acrescentada por quem chama).
+/// Value error (the caller adds the position).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ValueError(pub String);
 
@@ -94,7 +94,7 @@ impl P<'_> {
             match self.peek() {
                 Some(b',') => self.i += 1,
                 Some(c) if c == close => {}
-                _ => return err(format!("esperado `,` ou `{}`", close as char)),
+                _ => return err(format!("expected `,` or `{}`", close as char)),
             }
         }
     }
@@ -102,7 +102,7 @@ impl P<'_> {
     fn lit(&mut self) -> Result<Lit, ValueError> {
         self.ws();
         let Some(c) = self.peek() else {
-            return err("valor vazio");
+            return err("empty value");
         };
         if c == b'"' {
             let start = self.i + 1;
@@ -115,7 +115,7 @@ impl P<'_> {
                 j += 1;
             }
             if j >= self.s.len() {
-                return err("string sem `\"` final");
+                return err("string without a closing `\"`");
             }
             let raw =
                 std::str::from_utf8(&self.s[start..j]).map_err(|e| ValueError(e.to_string()))?;
@@ -159,7 +159,7 @@ impl P<'_> {
             let int = !t.contains(['.', 'e', 'E']) && !t.contains("inf") && !t.contains("NaN");
             let value: f64 = t
                 .parse()
-                .map_err(|_| ValueError(format!("número inválido `{t}`")))?;
+                .map_err(|_| ValueError(format!("invalid number `{t}`")))?;
             return Ok(Lit::Num { value, int });
         }
         if c.is_ascii_alphabetic() || c == b'_' {
@@ -197,12 +197,12 @@ impl P<'_> {
             }
             return Ok(Lit::Ident(id));
         }
-        err(format!("valor inesperado começando em `{}`", c as char))
+        err(format!("unexpected value starting at `{}`", c as char))
     }
 }
 
 impl Lit {
-    /// Faz o parse de um valor completo.
+    /// Parses a complete value.
     pub fn parse(text: &str) -> Result<Lit, ValueError> {
         let mut p = P {
             s: text.as_bytes(),
@@ -211,10 +211,7 @@ impl Lit {
         let l = p.lit()?;
         p.ws();
         if p.i != p.s.len() {
-            return err(format!(
-                "texto sobrando depois do valor: `{}`",
-                &text[p.i..]
-            ));
+            return err(format!("trailing text after the value: `{}`", &text[p.i..]));
         }
         Ok(l)
     }
@@ -228,32 +225,26 @@ impl Lit {
 
     fn describe(&self) -> String {
         match self {
-            Lit::Num { int: true, .. } => "inteiro".into(),
-            Lit::Num { .. } => "número".into(),
+            Lit::Num { int: true, .. } => "integer".into(),
+            Lit::Num { .. } => "number".into(),
             Lit::Bool(_) => "bool".into(),
             Lit::Str(_) => "string".into(),
             Lit::Ident(i) => format!("`{i}`"),
             Lit::Call(n, _) => format!("`{n}(..)`"),
-            Lit::Tuple(v) => format!("tupla de {}", v.len()),
+            Lit::Tuple(v) => format!("tuple of {}", v.len()),
         }
     }
 }
 
 fn floats(items: &[Lit], n: usize, what: &str) -> Result<Vec<f32>, ValueError> {
     if items.len() != n {
-        return err(format!(
-            "{what}: esperados {n} números, recebidos {}",
-            items.len()
-        ));
+        return err(format!("{what}: expected {n} numbers, got {}", items.len()));
     }
     items
         .iter()
         .map(|l| {
             l.num().map(|v| v as f32).ok_or_else(|| {
-                ValueError(format!(
-                    "{what}: esperado número, recebido {}",
-                    l.describe()
-                ))
+                ValueError(format!("{what}: expected a number, got {}", l.describe()))
             })
         })
         .collect()
@@ -265,7 +256,7 @@ fn hex_color(s: &str) -> Result<LinearRgba, ValueError> {
         .map_err(|e| ValueError(format!("Hex(\"{s}\"): {e}")))
 }
 
-/// Cor: `Rgba(r, g, b, a)` (linear), `Srgba(r, g, b, a)`, `Srgb(r, g, b)`, `Hex("#rrggbb[aa]")`.
+/// Color: `Rgba(r, g, b, a)` (linear), `Srgba(r, g, b, a)`, `Srgb(r, g, b)`, `Hex("#rrggbb[aa]")`.
 fn color(l: &Lit) -> Result<Option<LinearRgba>, ValueError> {
     let Lit::Call(name, args) = l else {
         return Ok(None);
@@ -285,7 +276,7 @@ fn color(l: &Lit) -> Result<Option<LinearRgba>, ValueError> {
         }
         "Hex" => match args.as_slice() {
             [Lit::Str(s)] => hex_color(s)?,
-            _ => return err("Hex: esperado Hex(\"#rrggbb\")"),
+            _ => return err("Hex: expected Hex(\"#rrggbb\")"),
         },
         _ => return Ok(None),
     }))
@@ -319,37 +310,31 @@ const BLENDS: &[&str] = &[
 ];
 
 fn blend_help(got: &str) -> String {
-    let mut s = format!("blend desconhecido {got}");
+    let mut s = format!("unknown blend {got}");
     if let Some(m) = prism_shader::did_you_mean(got.trim_matches('`'), BLENDS.iter().copied()) {
-        s.push_str(&format!(" (você quis dizer `{m}`?)"));
+        s.push_str(&format!(" (did you mean `{m}`?)"));
     }
-    s.push_str(&format!("; esperado: {}", BLENDS.join(", ")));
+    s.push_str(&format!("; expected: {}", BLENDS.join(", ")));
     s
 }
 
-/// Um literal de textura: o caminho (`"textures/a.png"`) ou `None`.
+/// A texture literal: the path (`"textures/a.png"`) or `None`.
 pub fn texture_path(l: &Lit) -> Result<Option<String>, ValueError> {
     match l {
         Lit::Str(s) => Ok(Some(s.clone())),
         Lit::Ident(i) if i == "None" => Ok(None),
         Lit::Call(n, a) if n == "Some" && a.len() == 1 => texture_path(&a[0]),
         other => err(format!(
-            "textura: esperado \"caminho\" ou None, recebido {}",
+            "texture: expected \"path\" or None, got {}",
             other.describe()
         )),
     }
 }
 
-/// Converte `l` para o tipo `ty` de um campo tipado. Texturas não passam por aqui (o loader
-/// resolve o caminho; ver [`texture_path`]).
+/// Converts `l` to the type `ty` of a typed field. Textures don't go through here (the loader
+/// resolves the path; see [`texture_path`]).
 pub fn to_typed(l: &Lit, ty: &MatType) -> Result<MatValue, ValueError> {
-    let mismatch = || {
-        ValueError(format!(
-            "esperado {}, recebido {}",
-            ty.describe(),
-            l.describe()
-        ))
-    };
+    let mismatch = || ValueError(format!("expected {}, got {}", ty.describe(), l.describe()));
     Ok(match ty {
         MatType::F32 => MatValue::F32(l.num().ok_or_else(mismatch)? as f32),
         MatType::U32 | MatType::I32 => {
@@ -363,12 +348,12 @@ pub fn to_typed(l: &Lit, ty: &MatType) -> Result<MatValue, ValueError> {
             };
             if *ty == MatType::U32 {
                 if !(0.0..=u32::MAX as f64).contains(&v) {
-                    return err(format!("{v} fora da faixa de u32"));
+                    return err(format!("{v} out of range for u32"));
                 }
                 MatValue::U32(v as u32)
             } else {
                 if !(i32::MIN as f64..=i32::MAX as f64).contains(&v) {
-                    return err(format!("{v} fora da faixa de i32"));
+                    return err(format!("{v} out of range for i32"));
                 }
                 MatValue::I32(v as i32)
             }
@@ -390,12 +375,12 @@ pub fn to_typed(l: &Lit, ty: &MatType) -> Result<MatValue, ValueError> {
             Some(c) => MatValue::Color(c),
             None => match l {
                 Lit::Tuple(items) => {
-                    let v = floats(items, 4, "cor")?;
+                    let v = floats(items, 4, "color")?;
                     MatValue::Color(LinearRgba::new(v[0], v[1], v[2], v[3]))
                 }
                 _ => {
                     return err(format!(
-                        "cor: esperado Rgba(r, g, b, a), Srgba(..), Srgb(r, g, b) ou Hex(\"#rrggbb\"), recebido {}",
+                        "color: expected Rgba(r, g, b, a), Srgba(..), Srgb(r, g, b) or Hex(\"#rrggbb\"), got {}",
                         l.describe()
                     ));
                 }
@@ -406,12 +391,12 @@ pub fn to_typed(l: &Lit, ty: &MatType) -> Result<MatValue, ValueError> {
                 return Err(mismatch());
             };
             if cols.len() != 4 {
-                return err("mat4: esperadas 4 colunas");
+                return err("mat4: expected 4 columns");
             }
             let mut a = [0f32; 16];
             for (i, c) in cols.iter().enumerate() {
                 let Lit::Tuple(items) = c else {
-                    return err("mat4: cada coluna é (x, y, z, w)");
+                    return err("mat4: each column is (x, y, z, w)");
                 };
                 a[i * 4..i * 4 + 4].copy_from_slice(&floats(items, 4, "mat4")?);
             }
@@ -425,12 +410,12 @@ pub fn to_typed(l: &Lit, ty: &MatType) -> Result<MatValue, ValueError> {
             Lit::Ident(i) if variants.iter().any(|(v, _)| v == i) => MatValue::Enum(i.clone()),
             Lit::Ident(i) => {
                 let names = variants.iter().map(|(v, _)| *v);
-                let mut s = format!("variante desconhecida `{i}`");
+                let mut s = format!("unknown variant `{i}`");
                 if let Some(m) = prism_shader::did_you_mean(i, names.clone()) {
-                    s.push_str(&format!(" (você quis dizer `{m}`?)"));
+                    s.push_str(&format!(" (did you mean `{m}`?)"));
                 }
                 s.push_str(&format!(
-                    "; esperado: {}",
+                    "; expected: {}",
                     names.collect::<Vec<_>>().join(", ")
                 ));
                 return err(s);
@@ -438,13 +423,13 @@ pub fn to_typed(l: &Lit, ty: &MatType) -> Result<MatValue, ValueError> {
             _ => return Err(mismatch()),
         },
         MatType::Blend => MatValue::Blend(blend(l)?),
-        MatType::Texture { .. } => return err("textura: use a seção `textures`"),
+        MatType::Texture { .. } => return err("texture: use the `textures` section"),
     })
 }
 
-/// Tipo inferido do literal (`DynamicSurfaceMaterial`, §2.4): `2.0` → `f32`, tupla de 2–4 →
-/// `vecN<f32>`, `Rgba/Srgba/Srgb/Hex` → cor, `U32(..)`/`I32(..)` explícitos (um inteiro nu é
-/// ambíguo e vira erro), `true`/`false` → bool.
+/// Type inferred from the literal (`DynamicSurfaceMaterial`, §2.4): `2.0` → `f32`, tuple of 2–4
+/// → `vecN<f32>`, `Rgba/Srgba/Srgb/Hex` → color, explicit `U32(..)`/`I32(..)` (a bare integer
+/// is ambiguous and becomes an error), `true`/`false` → bool.
 pub fn infer(l: &Lit) -> Result<MatValue, ValueError> {
     if let Some(c) = color(l)? {
         return Ok(MatValue::Color(c));
@@ -453,8 +438,8 @@ pub fn infer(l: &Lit) -> Result<MatValue, ValueError> {
         Lit::Num { int: false, value } => MatValue::F32(*value as f32),
         Lit::Num { int: true, value } => {
             return err(format!(
-                "inteiro nu `{value}` é ambíguo num material dinâmico: escreva `{value}.0` (f32), \
-                 `U32({value})` ou `I32({value})`"
+                "bare integer `{value}` is ambiguous in a dynamic material: write `{value}.0` (f32), \
+                 `U32({value})` or `I32({value})`"
             ));
         }
         Lit::Call(n, a) if n == "U32" => to_typed(&Lit::Call(n.clone(), a.clone()), &MatType::U32)?,
@@ -465,16 +450,16 @@ pub fn infer(l: &Lit) -> Result<MatValue, ValueError> {
             4 => to_typed(l, &MatType::Vec4)?,
             n => {
                 return err(format!(
-                    "tupla de {n}: esperado (x, y), (x, y, z) ou (x, y, z, w)"
+                    "tuple of {n}: expected (x, y), (x, y, z) or (x, y, z, w)"
                 ));
             }
         },
         Lit::Bool(b) => MatValue::Bool(*b),
-        other => return err(format!("não sei inferir o tipo de {}", other.describe())),
+        other => return err(format!("cannot infer the type of {}", other.describe())),
     })
 }
 
-/// `f32` no formato mais curto que relê igual, sempre com ponto (`1.0`, não `1`).
+/// `f32` in the shortest form that reads back identically, always with a point (`1.0`, not `1`).
 pub fn write_f32(x: f32) -> String {
     let s = format!("{x}");
     if s.contains(['.', 'e', 'E']) || s.contains("inf") || s.contains("NaN") {
@@ -489,8 +474,8 @@ fn tuple(xs: &[f32]) -> String {
     format!("({})", parts.join(", "))
 }
 
-/// Escreve `v` em RON (save-back). `explicit_ints` escreve `U32(..)`/`I32(..)` (material
-/// dinâmico, onde o tipo vem do literal). Texturas usam `path` (o caminho do handle).
+/// Writes `v` as RON (save-back). `explicit_ints` writes `U32(..)`/`I32(..)` (dynamic material,
+/// where the type comes from the literal). Textures use `path` (the handle's path).
 pub fn write(v: &MatValue, explicit_ints: bool, path: Option<&str>) -> String {
     match v {
         MatValue::F32(x) => write_f32(*x),

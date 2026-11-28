@@ -1,4 +1,4 @@
-//! Pre-warm de pipelines e `prism_pipelines.ron` (`docs/phase-4-design.md` §3.4, prism-sjr.8).
+//! Pipeline pre-warm and `prism_pipelines.ron` (`docs/phase-4-design.md` §3.4, prism-sjr.8).
 //!
 //! ```no_run
 //! use bevy::prelude::*;
@@ -6,31 +6,31 @@
 //!
 //! fn setup(mut commands: Commands, server: Res<AssetServer>) {
 //!     let rock: Handle<StandardMaterial> = server.load("x");
-//!     // Sob demanda (tela de carregamento): todas as especializações conhecidas do tipo.
+//!     // On demand (loading screen): every known specialization of the type.
 //!     commands.prewarm(&[rock.untyped()]);
 //! }
 //!
 //! fn main() {
 //!     App::new()
-//!         // Grava as especializações e, se o arquivo existir, reproduz as dele.
+//!         // Records the specializations and, if the file exists, replays its own.
 //!         .insert_resource(PipelineRecord::file("prism_pipelines.ron"))
 //!         .add_systems(Startup, setup)
 //!         .run();
 //! }
 //! ```
 //!
-//! - **Gravação:** com um [`PipelineRecord`] no mundo, o `specialize` gerado grava cada
-//!   especialização (`prism_material::record`); [`save_pipeline_record`] (ou o `AppExit`)
-//!   escreve o arquivo com as entradas do arquivo + as novas.
-//! - **Reprodução automática:** quando um material de arquivo ou criado em código aparece
-//!   (`AssetEvent::Added` de um tipo registrado ou do dinâmico), as entradas do arquivo com a
-//!   **mesma chave** são reproduzidas no render world (`prism_bevy_compat::prewarm`), pelo mesmo
-//!   `SpecializedMeshPipelines` do Bevy: a primeira aparição real acha o pipeline pronto.
-//! - **Sob demanda:** [`PrewarmCommandsExt::prewarm`] reproduz, para cada handle, as entradas
-//!   com a chave dele ou, se não houver, todas as do tipo (mesh keys e layouts já vistos) com a
-//!   chave dele.
-//! - **Carimbo:** versões do Bevy e do Prism e o adapter; um arquivo de outra combinação é
-//!   descartado (com aviso), nunca vira erro (R8).
+//! - **Recording:** with a [`PipelineRecord`] in the world, the generated `specialize` records
+//!   each specialization (`prism_material::record`); [`save_pipeline_record`] (or `AppExit`)
+//!   writes the file with the file's entries + the new ones.
+//! - **Automatic replay:** when a file material or one created in code appears
+//!   (`AssetEvent::Added` of a registered type or of the dynamic one), the file's entries with the
+//!   **same key** are replayed in the render world (`prism_bevy_compat::prewarm`), through Bevy's
+//!   own `SpecializedMeshPipelines`: the first real appearance finds the pipeline ready.
+//! - **On demand:** [`PrewarmCommandsExt::prewarm`] replays, for each handle, the entries with its
+//!   key or, if there are none, all of the type's (mesh keys and layouts already seen) with its
+//!   key.
+//! - **Stamp:** Bevy and Prism versions and the adapter; a file from another combination is
+//!   discarded (with a warning), never an error (R8).
 
 use std::path::{Path, PathBuf};
 
@@ -46,9 +46,9 @@ use serde::{Deserialize, Serialize};
 use crate::dynamic::DynamicSurfaceMaterial;
 use crate::registry::SurfaceMaterialRegistry;
 
-/// Versão do Bevy no carimbo.
+/// Bevy version in the stamp.
 pub const BEVY_VERSION: &str = "0.20.1";
-/// Versão do Prism no carimbo.
+/// Prism version in the stamp.
 pub const PRISM_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -157,7 +157,7 @@ fn from_file(f: &FileEntry) -> RecordedPipeline {
     }
 }
 
-/// Nome do adapter no carimbo (`apple-m4-pro-metal`).
+/// Adapter name in the stamp (`apple-m4-pro-metal`).
 pub fn adapter_stamp(info: &RenderAdapterInfo) -> String {
     let raw = format!("{} {:?}", info.name, info.backend).to_lowercase();
     let mut out = String::new();
@@ -171,8 +171,8 @@ pub fn adapter_stamp(info: &RenderAdapterInfo) -> String {
     out.trim_matches('-').to_string()
 }
 
-/// O registro de pipelines (`prism_pipelines.ron`): ligado, grava as especializações; o arquivo,
-/// se existir e tiver o carimbo certo, é reproduzido (pre-warm).
+/// The pipeline record (`prism_pipelines.ron`): when present, records the specializations; the
+/// file, if it exists and has the right stamp, is replayed (pre-warm).
 #[derive(Resource, Clone, Debug)]
 pub struct PipelineRecord {
     path: PathBuf,
@@ -182,8 +182,8 @@ pub struct PipelineRecord {
 }
 
 impl PipelineRecord {
-    /// Registro no arquivo `path` (caminho do sistema de arquivos, relativo ao diretório de
-    /// trabalho; não é um asset).
+    /// Record in the file `path` (a filesystem path, relative to the working directory; not an
+    /// asset).
     pub fn file(path: impl Into<PathBuf>) -> Self {
         Self {
             path: path.into(),
@@ -193,22 +193,22 @@ impl PipelineRecord {
         }
     }
 
-    /// O arquivo.
+    /// The file.
     pub fn path(&self) -> &Path {
         &self.path
     }
 
-    /// As entradas lidas do arquivo (vazio sem arquivo ou com carimbo diferente).
+    /// The entries read from the file (empty without a file or with a different stamp).
     pub fn entries(&self) -> &[RecordedPipeline] {
         &self.entries
     }
 
-    /// `true` depois de o arquivo ter sido lido (ou de não existir).
+    /// `true` after the file has been read (or found not to exist).
     pub fn is_loaded(&self) -> bool {
         self.loaded
     }
 
-    /// Por que o arquivo foi descartado (carimbo diferente, erro de parse), se foi.
+    /// Why the file was discarded (different stamp, parse error), if it was.
     pub fn discarded(&self) -> Option<&str> {
         self.discarded.as_deref()
     }
@@ -222,23 +222,23 @@ impl PipelineRecord {
             Ok(f) => f,
             Err(e) => {
                 let msg = format!("{}: {e}", self.path.display());
-                warn!("prism: prism_pipelines.ron descartado: {msg}");
+                warn!("prism: prism_pipelines.ron discarded: {msg}");
                 self.discarded = Some(msg);
                 return;
             }
         };
         if file.bevy != BEVY_VERSION || file.prism != PRISM_VERSION || file.adapter != adapter {
             let msg = format!(
-                "carimbo ({}, {}, {}) diferente de ({BEVY_VERSION}, {PRISM_VERSION}, {adapter})",
+                "stamp ({}, {}, {}) differs from ({BEVY_VERSION}, {PRISM_VERSION}, {adapter})",
                 file.bevy, file.prism, file.adapter
             );
-            warn!("prism: {}: descartado: {msg}", self.path.display());
+            warn!("prism: {}: discarded: {msg}", self.path.display());
             self.discarded = Some(msg);
             return;
         }
         self.entries = file.entries.iter().map(from_file).collect();
         info!(
-            "prism: {} especializações de pipeline em {}",
+            "prism: {} pipeline specializations in {}",
             self.entries.len(),
             self.path.display()
         );
@@ -253,12 +253,12 @@ impl PipelineRecord {
     }
 }
 
-/// Grava o arquivo do [`PipelineRecord`]: as entradas lidas dele + as gravadas nesta execução,
-/// sem repetição. Devolve quantas entradas foram escritas.
+/// Writes the [`PipelineRecord`] file: the entries read from it + the ones recorded in this run,
+/// without duplicates. Returns how many entries were written.
 pub fn save_pipeline_record(world: &World) -> Result<usize, String> {
     let rec = world
         .get_resource::<PipelineRecord>()
-        .ok_or("sem PipelineRecord")?;
+        .ok_or("no PipelineRecord")?;
     let adapter = world
         .get_resource::<RenderAdapterInfo>()
         .map(adapter_stamp)
@@ -278,7 +278,7 @@ pub fn save_pipeline_record(world: &World) -> Result<usize, String> {
     let text = ron::ser::to_string_pretty(&file, ron::ser::PrettyConfig::default())
         .map_err(|e| e.to_string())?;
     let text = format!(
-        "// Gerado pelo Prism (prism_asset::pipelines_file): especializações de pipeline para o \
+        "// Generated by Prism (prism_asset::pipelines_file): pipeline specializations for \
          pre-warm.\n{text}\n"
     );
     if let Some(dir) = rec.path.parent()
@@ -292,11 +292,11 @@ pub fn save_pipeline_record(world: &World) -> Result<usize, String> {
     Ok(all.len())
 }
 
-/// Pre-warm sob demanda.
+/// On-demand pre-warm.
 pub trait PrewarmCommandsExt {
-    /// Reproduz, para cada material, as especializações conhecidas (do arquivo e desta
-    /// execução) com a chave dele; se nenhuma tiver a chave dele, todas as do tipo (mesh keys e
-    /// layouts já vistos) com a chave dele.
+    /// Replays, for each material, the known specializations (from the file and from this run)
+    /// with its key; if none has its key, all of the type's (mesh keys and layouts already seen)
+    /// with its key.
     fn prewarm(&mut self, materials: &[UntypedHandle]);
 }
 
@@ -319,8 +319,8 @@ fn type_path_of(world: &World, id: UntypedAssetId) -> Option<&'static str> {
         .map(|e| e.type_path)
 }
 
-/// O que [`PrewarmCommandsExt::prewarm`] faz, direto no `World`. Devolve quantos pedidos
-/// entraram na fila.
+/// What [`PrewarmCommandsExt::prewarm`] does, directly on the `World`. Returns how many requests
+/// were queued.
 pub fn prewarm_now(world: &mut World, materials: &[UntypedAssetId]) -> usize {
     let queue = world
         .get_resource::<PrewarmQueue>()
@@ -349,8 +349,8 @@ pub fn prewarm_now(world: &mut World, materials: &[UntypedAssetId]) -> usize {
     n
 }
 
-/// Plugin do pre-warm (adicionado pelo registro dos materiais de arquivo e pelo dinâmico). Sem
-/// um [`PipelineRecord`] no mundo, não faz nada.
+/// Pre-warm plugin (added by file material registration and by the dynamic material). Without a
+/// [`PipelineRecord`] in the world, it does nothing.
 pub struct PipelinePrewarmPlugin;
 
 impl Plugin for PipelinePrewarmPlugin {
@@ -374,7 +374,7 @@ struct CollectAddedSystems;
 #[derive(Resource, Default)]
 struct AddedMaterials(Vec<UntypedAssetId>);
 
-/// Registra o pre-warm automático dos assets `A` (um por tipo de material).
+/// Registers automatic pre-warm for assets `A` (one per material type).
 pub(crate) fn track_prewarm<A: Asset>(app: &mut App) {
     if !app.is_plugin_added::<PipelinePrewarmPlugin>() {
         app.add_plugins(PipelinePrewarmPlugin);
@@ -450,7 +450,7 @@ fn save_on_exit(world: &mut World, mut exit: Local<bevy::ecs::message::MessageCu
         return;
     }
     match save_pipeline_record(world) {
-        Ok(n) => info!("prism: {n} especializações de pipeline gravadas"),
-        Err(e) => warn!("prism: não foi possível gravar o prism_pipelines.ron: {e}"),
+        Ok(n) => info!("prism: {n} pipeline specializations written"),
+        Err(e) => warn!("prism: could not write prism_pipelines.ron: {e}"),
     }
 }

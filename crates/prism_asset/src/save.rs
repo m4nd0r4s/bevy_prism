@@ -1,17 +1,18 @@
-//! Save-back de materiais (`docs/phase-4-design.md` §2.5).
+//! Material save-back (`docs/phase-4-design.md` §2.5).
 //!
-//! [`save_material`] grava no `.mat.ron` de onde o material veio **só** os campos cujo valor
-//! difere do valor efetivo do pai (ou do `Default` do tipo, sem pai), editando o texto com
-//! [`MatDocEdit`]: comentários, ordem e formatação ficam; um campo já presente no arquivo é
-//! atualizado no lugar (não é apagado, mesmo se igualar o herdado) e só é reescrito se o valor
-//! mudou. Sem edição, o arquivo fica byte a byte igual.
+//! [`save_material`] writes to the `.mat.ron` the material came from **only** the fields whose
+//! value differs from the parent's effective value (or from the type's `Default`, without a
+//! parent), editing the text with [`MatDocEdit`]: comments, order and formatting are kept; a field
+//! already present in the file is updated in place (it is not deleted, even if it equals the
+//! inherited value) and is only rewritten if the value changed. Without edits, the file stays
+//! byte-for-byte identical.
 //!
-//! [`save_material_as`] (decisão P2): para um material criado em código (sem arquivo), gera um
-//! `.mat.ron` novo com todos os campos. A UI ("Salvar como") vem na leva 4.
+//! [`save_material_as`] (decision P2): for a material created in code (no file), generates a new
+//! `.mat.ron` with every field. The UI ("Save as") comes in wave 4.
 //!
-//! A escrita passa por um [`MatStore`] (recurso [`MatSaveStore`]); o padrão ([`FileStore`])
-//! grava `<arquivo>.tmp` e renomeia, na pasta de assets. O hash do texto salvo fica em
-//! [`SavedHashes`], para o hot reload (leva 2) ignorar o `Modified` do próprio save.
+//! Writing goes through a [`MatStore`] (resource [`MatSaveStore`]); the default ([`FileStore`])
+//! writes `<file>.tmp` and renames it, in the assets folder. The hash of the saved text is kept in
+//! [`SavedHashes`], so hot reload (wave 2) ignores the `Modified` from our own save.
 
 use std::any::TypeId;
 use std::collections::HashMap;
@@ -31,23 +32,23 @@ use crate::ron_doc::MatDocEdit;
 use crate::value::{self, Lit, MatType, MatValue, Section};
 use prism_material::material::Blend;
 
-/// Onde o save-back lê e grava os `.mat.ron`.
+/// Where save-back reads and writes the `.mat.ron` files.
 pub trait MatStore: Send + Sync + 'static {
-    /// Texto de `path`.
+    /// Text of `path`.
     fn read(&self, path: &AssetPath<'_>) -> Result<String, String>;
-    /// Grava `text` em `path` (atomicamente, se der).
+    /// Writes `text` to `path` (atomically, if possible).
     fn write(&self, path: &AssetPath<'_>, text: &str) -> Result<(), String>;
 }
 
-/// Arquivos numa pasta (a raiz da fonte de assets `Default`).
+/// Files in a folder (the root of the `Default` asset source).
 #[derive(Clone, Debug)]
 pub struct FileStore {
-    /// A pasta de assets.
+    /// The assets folder.
     pub root: PathBuf,
 }
 
 impl FileStore {
-    /// A pasta `assets/` do app (a mesma base do `FileAssetReader` do Bevy).
+    /// The app's `assets/` folder (the same base as Bevy's `FileAssetReader`).
     pub fn default_assets() -> Self {
         Self {
             root: bevy::asset::io::file::FileAssetReader::get_base_path().join("assets"),
@@ -75,29 +76,29 @@ impl MatStore for FileStore {
     }
 }
 
-/// O [`MatStore`] do save-back (padrão: [`FileStore::default_assets`]).
+/// The save-back [`MatStore`] (default: [`FileStore::default_assets`]).
 #[derive(Resource, Clone)]
 pub struct MatSaveStore(pub Arc<dyn MatStore>);
 
-/// Hash do último texto salvo por arquivo (o hot reload ignora o `Modified` que o traz de volta).
+/// Hash of the last saved text per file (hot reload ignores the `Modified` that brings it back).
 #[derive(Resource, Default, Debug)]
 pub struct SavedHashes(pub HashMap<AssetPath<'static>, u64>);
 
-/// Hash de um texto salvo.
+/// Hash of a saved text.
 pub fn text_hash(text: &str) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     text.hash(&mut h);
     h.finish()
 }
 
-/// Resultado de um save.
+/// Result of a save.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SaveReport {
-    /// Arquivo gravado.
+    /// File written.
     pub path: AssetPath<'static>,
-    /// Campos escritos (vazio = nada mudou e o arquivo não foi tocado).
+    /// Fields written (empty = nothing changed and the file was not touched).
     pub written: Vec<String>,
-    /// O texto final.
+    /// The final text.
     pub text: String,
 }
 
@@ -110,7 +111,7 @@ pub(crate) fn store(world: &mut World) -> Arc<dyn MatStore> {
     s
 }
 
-/// Um campo a salvar: nome, seção, valor e o caminho de textura (se for textura).
+/// A field to save: name, section and value.
 struct Field {
     name: String,
     section: Section,
@@ -126,7 +127,7 @@ fn texture_path(
         MatValue::Texture(Some(h)) => match server.get_path(h.id()) {
             Some(p) => Ok(Some(p.to_string())),
             None => Err(MatError::Other(format!(
-                "textura `{name}`: a imagem não veio de um arquivo (sem caminho); não dá para salvar"
+                "texture `{name}`: the image did not come from a file (no path); cannot save it"
             ))),
         },
         _ => Ok(None),
@@ -138,7 +139,7 @@ fn write_value(server: &AssetServer, f: &Field, explicit_ints: bool) -> Result<S
     Ok(value::write(&f.value, explicit_ints, p.as_deref()))
 }
 
-/// O valor escrito no arquivo é o mesmo que `f.value`? (texturas pelo caminho resolvido)
+/// Is the value written in the file the same as `f.value`? (textures by resolved path)
 fn same_as_file(server: &AssetServer, file: &AssetPath<'_>, text: &str, f: &Field) -> bool {
     let Ok(lit) = Lit::parse(text) else {
         return false;
@@ -238,15 +239,14 @@ fn typed_fields(
     let registry = world
         .get_resource::<SurfaceMaterialRegistry>()
         .ok_or_else(|| {
-            MatError::Other("nenhum material registrado com add_surface_material_asset".into())
+            MatError::Other("no material registered with add_surface_material_asset".into())
         })?;
-    let entry = registry
-        .by_id(id)
-        .cloned()
-        .ok_or_else(|| MatError::Other(format!("{id:?}: tipo sem add_surface_material_asset")))?;
+    let entry = registry.by_id(id).cloned().ok_or_else(|| {
+        MatError::Other(format!("{id:?}: type without add_surface_material_asset"))
+    })?;
     let schema = (entry.schema)();
     let values = (entry.snapshot)(world, id)
-        .ok_or_else(|| MatError::Other(format!("{id:?}: asset não existe")))?;
+        .ok_or_else(|| MatError::Other(format!("{id:?}: asset does not exist")))?;
     let fields = values
         .into_iter()
         .map(|(name, value)| Field {
@@ -258,9 +258,9 @@ fn typed_fields(
     Ok((fields, entry))
 }
 
-/// Como [`typed_fields`], para qualquer surface material registrado (também os sem
-/// `add_surface_material_asset`, pelo `SurfaceMaterialTypes`): o "salvar como" de um material de
-/// código cujo tipo não tem `Default` (ex.: com `#[storage]`).
+/// Like [`typed_fields`], for any registered surface material (including those without
+/// `add_surface_material_asset`, via `SurfaceMaterialTypes`): the "save as" of a code material
+/// whose type has no `Default` (e.g. with `#[storage]`).
 fn typed_fields_any(
     world: &World,
     id: UntypedAssetId,
@@ -271,10 +271,10 @@ fn typed_fields_any(
     let t = world
         .get_resource::<prism_material::SurfaceMaterialTypes>()
         .and_then(|t| t.by_id(id).cloned())
-        .ok_or_else(|| MatError::Other(format!("{id:?}: tipo de material não registrado")))?;
+        .ok_or_else(|| MatError::Other(format!("{id:?}: material type not registered")))?;
     let schema = (t.schema)();
     let values = (t.snapshot)(world, id)
-        .ok_or_else(|| MatError::Other(format!("{id:?}: asset não existe")))?;
+        .ok_or_else(|| MatError::Other(format!("{id:?}: asset does not exist")))?;
     let fields = values
         .into_iter()
         .map(|(name, value)| Field {
@@ -307,15 +307,15 @@ fn dynamic_fields(
     Some((fields, m))
 }
 
-/// Grava o material `id` no `.mat.ron` de onde ele veio (ver o [módulo](self)).
+/// Writes material `id` to the `.mat.ron` it came from (see the [module](self)).
 pub fn save_material(world: &mut World, id: UntypedAssetId) -> Result<SaveReport, MatError> {
     let (store, path, text, new, written) = plan_save(world, id)?;
     finish(world, store.as_ref(), path, Some(&text), new, written)
 }
 
-/// Os campos que [`save_material`] escreveria agora (vazio = o valor em memória é o do
-/// arquivo), sem gravar nada. É a comparação do save: o inspector a usa para limpar o "não
-/// salvo" quando o arquivo é recarregado (prism-0cz.28).
+/// The fields [`save_material`] would write now (empty = the in-memory value is the file's),
+/// without writing anything. It is the save's comparison: the inspector uses it to clear the
+/// "unsaved" mark when the file is reloaded (prism-0cz.28).
 pub fn unsaved_fields(world: &mut World, id: UntypedAssetId) -> Result<Vec<String>, MatError> {
     plan_save(world, id).map(|(.., written)| written)
 }
@@ -328,13 +328,13 @@ type SavePlan = (
     Vec<String>,
 );
 
-/// Lê o arquivo de `id` e calcula o texto novo e os campos escritos.
+/// Reads the file of `id` and computes the new text and the written fields.
 fn plan_save(world: &mut World, id: UntypedAssetId) -> Result<SavePlan, MatError> {
     let store = store(world);
     let server = world.resource::<AssetServer>().clone();
     let Some(path) = server.get_path(id).map(|p| p.into_owned()) else {
         return Err(MatError::Other(format!(
-            "{id:?}: material criado em código (sem arquivo); use save_material_as"
+            "{id:?}: material created in code (no file); use save_material_as"
         )));
     };
     let read = |p: &AssetPath<'static>| store.read(p);
@@ -345,9 +345,10 @@ fn plan_save(world: &mut World, id: UntypedAssetId) -> Result<SavePlan, MatError
     let chain = chain::read_chain_with(path.clone(), text.clone(), read)?;
     let (new, written) = if id.type_id() == TypeId::of::<DynamicSurfaceMaterial>() {
         let (fields, _) = dynamic_fields(world, id)
-            .ok_or_else(|| MatError::Other(format!("{id:?}: asset não existe")))?;
+            .ok_or_else(|| MatError::Other(format!("{id:?}: asset does not exist")))?;
         let parent = parent_dynamic(&server, &chain)?;
-        // Sem pai, o único campo que pode faltar no arquivo é o `blend` (padrão `Opaque`).
+        // Without a parent, the only field that can be missing from the file is `blend` (default
+        // `Opaque`).
         let inherited = |n: &str| match &parent {
             Some(p) if n == "blend" => Some(MatValue::Blend(p.blend())),
             Some(p) => p.get(n),
@@ -382,12 +383,13 @@ fn parent_dynamic(
     if chain.len() < 2 {
         return Ok(None);
     }
-    // Um pai pode declarar só valores (sem `shader`): sem definição completa, nada é herdado.
+    // A parent may declare only values (no `shader`): without a full definition, nothing is
+    // inherited.
     Ok(build_dynamic(&chain[1..], &mut |p| server.load(p)).ok())
 }
 
-/// Grava o material `id` num `.mat.ron` **novo** em `path`, com todos os campos (decisão P2: o
-/// "Salvar como" de um material criado em código).
+/// Writes material `id` to a **new** `.mat.ron` at `path`, with every field (decision P2: the
+/// "Save as" of a material created in code).
 pub fn save_material_as<'a>(
     world: &mut World,
     id: UntypedAssetId,
@@ -398,7 +400,7 @@ pub fn save_material_as<'a>(
     let server = world.resource::<AssetServer>().clone();
     let (head, fields, explicit) = if id.type_id() == TypeId::of::<DynamicSurfaceMaterial>() {
         let (fields, m) = dynamic_fields(world, id)
-            .ok_or_else(|| MatError::Other(format!("{id:?}: asset não existe")))?;
+            .ok_or_else(|| MatError::Other(format!("{id:?}: asset does not exist")))?;
         let d = m.def();
         let mut head = format!("    shader: {:?},\n", d.shader);
         let default_name = std::path::Path::new(&d.shader)

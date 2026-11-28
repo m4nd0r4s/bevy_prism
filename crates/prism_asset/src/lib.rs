@@ -1,21 +1,22 @@
-//! Materiais como dados (Fase 4, `docs/phase-4-design.md` §2): `.mat.ron` tipado com herança,
-//! `DynamicSurfaceMaterial` e save-back preservando formatação.
+//! Materials as data (Phase 4, `docs/phase-4-design.md` §2): typed `.mat.ron` with inheritance,
+//! `DynamicSurfaceMaterial` and format-preserving save-back.
 //!
-//! - [`value`]: gramática dos valores e conversão para [`value::MatValue`].
-//! - [`doc`]: parse do `.mat.ron` com a posição de cada valor.
-//! - [`chain`]: herança (`parent`), ciclos e aplicação a um material tipado.
-//! - [`loader`]: [`loader::MatLoader`] (tipado, sem extensão) e [`loader::MatFileLoader`]
-//!   (`mat.ron`, não tipado).
-//! - [`registry`]: [`registry::SurfaceMaterialRegistry`] e
+//! - [`value`]: value grammar and conversion to [`value::MatValue`].
+//! - [`doc`]: `.mat.ron` parsing with the position of each value.
+//! - [`chain`]: inheritance (`parent`), cycles and application to a typed material.
+//! - [`loader`]: [`loader::MatLoader`] (typed, no extension) and [`loader::MatFileLoader`]
+//!   (`mat.ron`, untyped).
+//! - [`registry`]: [`registry::SurfaceMaterialRegistry`] and
 //!   [`registry::SurfaceMaterialAssetExt::add_surface_material_asset`].
-//! - [`dynamic`]: [`DynamicSurfaceMaterial`] (material sem tipo Rust, pelo caminho apagado).
-//! - [`ron_doc`]: [`ron_doc::MatDocEdit`] (edição que preserva comentários e ordem).
-//! - [`save`]: [`save::save_material`] e [`save::save_material_as`] (save-back).
-//! - [`hot`]: hot reload (toque dos materiais quando uma imagem muda, o próprio save ignorado);
-//!   o portão de shaders é do `prism_shader` ([`prism_shader::ShaderGate`]).
-//! - [`pipelines_file`]: pre-warm de pipelines e `prism_pipelines.ron`.
-//! - [`kernel_preset`]: presets de `ComputeJob` em `.kernel.ron`.
-//! - [`gltf`]: remapeamento de materiais de glTF para materiais Prism.
+//! - [`dynamic`]: [`DynamicSurfaceMaterial`] (material without a Rust type, via the type-erased
+//!   path).
+//! - [`ron_doc`]: [`ron_doc::MatDocEdit`] (editing that preserves comments and order).
+//! - [`save`]: [`save::save_material`] and [`save::save_material_as`] (save-back).
+//! - [`hot`]: hot reload (touches materials when an image changes, ignores our own save);
+//!   the shader gate belongs to `prism_shader` ([`prism_shader::ShaderGate`]).
+//! - [`pipelines_file`]: pipeline pre-warm and `prism_pipelines.ron`.
+//! - [`kernel_preset`]: `ComputeJob` presets in `.kernel.ron`.
+//! - [`gltf`]: remapping glTF materials to Prism materials.
 //!
 //! ```no_run
 //! use bevy::prelude::*;
@@ -81,7 +82,7 @@ pub use save::{
 };
 pub use value::{Changed, MatFields, MatSchema, MatType, MatValue, Section};
 
-/// O que é preciso para carregar materiais de arquivo.
+/// What you need to load materials from files.
 pub mod prelude {
     pub use crate::dynamic::{
         DynamicMaterial3d, DynamicSurfaceDef, DynamicSurfaceMaterial, DynamicSurfaceMaterialPlugin,

@@ -1,25 +1,25 @@
-//! Hot reload de materiais de arquivo (`docs/phase-4-design.md` §3.1, prism-sjr.5).
+//! Hot reload of file materials (`docs/phase-4-design.md` §3.1, prism-sjr.5).
 //!
-//! O grosso do hot reload é do Bevy (reload do `.mat.ron` → `AssetEvent::Modified`, o pai
-//! recarrega os filhos, B6) e do portão de shaders ([`prism_shader::ShaderGate`], §3.2). Este
-//! módulo cobre o que falta:
+//! Most of hot reload is Bevy's (reloading the `.mat.ron` → `AssetEvent::Modified`, the parent
+//! reloads the children, B6) and the shader gate's ([`prism_shader::ShaderGate`], §3.2). This
+//! module covers what is missing:
 //!
-//! - **Conteúdo de uma imagem** (B10): o Bevy 0.20.1 não refaz o bind group de um material
-//!   quando uma `Image` muda. Num `AssetEvent<Image>::Modified`, [`touch_image_users`] toca
-//!   (`AssetMut::into_inner`, B9) todos os materiais de arquivo (tipados do registro e
-//!   dinâmicos) que usam a imagem, e o Bevy re-prepara o bind group com a vista nova. Desligável
-//!   por [`HotReloadSettings::touch_materials_on_image_change`] (o controle do teste
-//!   `hot_texture_content`).
-//! - **O próprio save** (§2.5, R9): `save_material` grava o arquivo e, com o watcher ligado, o
-//!   arquivo volta como um reload. Os loaders de `.mat.ron` anotam o hash de cada texto que
-//!   carregam ([`LoadLog`]); um `Modified` cujo reload trouxe exatamente o texto que o Prism
-//!   salvou ([`SavedHashes`]) é **ignorado**: o material volta ao valor que tinha no começo do
-//!   frame do reload (edições feitas entre o save e o reload não se perdem). Um texto diferente
-//!   (outro editor mexeu no arquivo depois) é um reload normal. `Modified` sem reload (um `set`
-//!   em memória) não conta.
-//! - **Recarregado do disco** (prism-0cz.28): um `Modified` de um material cujo `.mat.ron` foi
-//!   carregado de novo (não o primeiro load) vira a mensagem [`MaterialReloaded`]; o inspector a
-//!   usa para limpar o "não salvo" quando o valor em memória volta a ser o do arquivo.
+//! - **Image contents** (B10): Bevy 0.20.1 does not rebuild a material's bind group when an
+//!   `Image` changes. On an `AssetEvent<Image>::Modified`, [`touch_image_users`] touches
+//!   (`AssetMut::into_inner`, B9) every file material (typed from the registry and dynamic) that
+//!   uses the image, and Bevy re-prepares the bind group with the new view. Can be turned off via
+//!   [`HotReloadSettings::touch_materials_on_image_change`] (the control of the
+//!   `hot_texture_content` test).
+//! - **Our own save** (§2.5, R9): `save_material` writes the file and, with the watcher enabled,
+//!   the file comes back as a reload. The `.mat.ron` loaders record the hash of each text they
+//!   load ([`LoadLog`]); a `Modified` whose reload brought back exactly the text Prism saved
+//!   ([`SavedHashes`]) is **ignored**: the material goes back to the value it had at the start of
+//!   the reload frame (edits made between the save and the reload are not lost). A different text
+//!   (another editor changed the file afterwards) is a normal reload. A `Modified` without a
+//!   reload (an in-memory `set`) does not count.
+//! - **Reloaded from disk** (prism-0cz.28): a `Modified` of a material whose `.mat.ron` was loaded
+//!   again (not the first load) becomes the [`MaterialReloaded`] message; the inspector uses it to
+//!   clear the "unsaved" mark when the in-memory value matches the file again.
 
 use std::any::{Any, TypeId};
 use std::collections::{HashMap, HashSet};
@@ -32,12 +32,12 @@ use crate::dynamic::DynamicSurfaceMaterial;
 use crate::registry::SurfaceMaterialRegistry;
 use crate::save::{SavedHashes, text_hash};
 
-/// Configuração do hot reload de materiais.
+/// Material hot reload settings.
 #[derive(Resource, Clone, Debug)]
 pub struct HotReloadSettings {
-    /// Tocar os materiais que usam uma imagem quando o conteúdo dela muda (B10). Padrão: `true`.
+    /// Touch the materials that use an image when its contents change (B10). Default: `true`.
     pub touch_materials_on_image_change: bool,
-    /// Ignorar o reload que o próprio save provoca (§2.5). Padrão: `true`.
+    /// Ignore the reload caused by our own save (§2.5). Default: `true`.
     pub ignore_own_saves: bool,
 }
 
@@ -50,20 +50,20 @@ impl Default for HotReloadSettings {
     }
 }
 
-/// Contadores do hot reload de materiais (para testes e para o inspector).
+/// Material hot reload counters (for tests and the inspector).
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HotReloadStats {
-    /// Materiais tocados por imagens modificadas.
+    /// Materials touched by modified images.
     pub touched_by_images: u64,
-    /// Reloads ignorados por serem o próprio save.
+    /// Reloads ignored because they were our own save.
     pub own_saves_ignored: u64,
-    /// Reloads de arquivos salvos que vieram com outro texto (editados por fora).
+    /// Reloads of saved files that came back with a different text (edited externally).
     pub external_after_save: u64,
 }
 
-/// Plugin do hot reload de materiais de arquivo. Adicionado por
+/// Hot reload plugin for file materials. Added by
 /// [`add_surface_material_asset`](crate::SurfaceMaterialAssetExt::add_surface_material_asset)
-/// e pelo [`DynamicSurfaceMaterialPlugin`](crate::DynamicSurfaceMaterialPlugin).
+/// and by [`DynamicSurfaceMaterialPlugin`](crate::DynamicSurfaceMaterialPlugin).
 pub struct MatHotReloadPlugin;
 
 impl Plugin for MatHotReloadPlugin {
@@ -87,7 +87,7 @@ impl Plugin for MatHotReloadPlugin {
     }
 }
 
-/// Registra a coleta de `Modified` de `A` (um por tipo de material).
+/// Registers the `Modified` collection for `A` (one per material type).
 pub(crate) fn track_material<A: Asset>(app: &mut App) {
     if !app.is_plugin_added::<MatHotReloadPlugin>() {
         app.add_plugins(MatHotReloadPlugin);
@@ -103,7 +103,7 @@ pub(crate) fn track_material<A: Asset>(app: &mut App) {
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct CollectModifiedSystems;
 
-/// Ids de materiais com `AssetEvent::Modified` neste frame.
+/// Ids of materials with `AssetEvent::Modified` this frame.
 #[derive(Resource, Default)]
 struct ModifiedMaterials(Vec<UntypedAssetId>);
 
@@ -118,12 +118,12 @@ fn collect_modified<A: Asset>(
     }
 }
 
-/// Hashes dos textos de `.mat.ron` carregados pelos loaders (partilhado com as tasks de load).
+/// Hashes of the `.mat.ron` texts loaded by the loaders (shared with the load tasks).
 #[derive(Resource, Clone, Default)]
 pub struct LoadLog(Arc<Mutex<Vec<(String, u64)>>>);
 
 impl LoadLog {
-    /// Anota que `path` foi carregado com `text`.
+    /// Records that `path` was loaded with `text`.
     pub fn push(&self, path: &AssetPath<'_>, text: &str) {
         self.0
             .lock()
@@ -140,26 +140,26 @@ fn path_key(path: &AssetPath<'_>) -> String {
     path.path().to_string_lossy().replace('\\', "/")
 }
 
-/// Um material de arquivo foi recarregado do disco (o `.mat.ron` foi lido de novo e o asset
-/// trocado; inclui o eco do próprio save, que o [`MatHotReloadPlugin`] desfaz). Escrita no
+/// A file material was reloaded from disk (the `.mat.ron` was read again and the asset replaced;
+/// includes the echo of our own save, which [`MatHotReloadPlugin`] undoes). Written in
 /// `PostUpdate`.
 #[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MaterialReloaded(pub UntypedAssetId);
 
-/// Caminhos já carregados uma vez e reloads (segundo load em diante) esperando o `Modified`:
-/// caminho → frames de idade.
+/// Paths already loaded once, and reloads (second load onwards) waiting for the `Modified`:
+/// path → age in frames.
 #[derive(Resource, Default)]
 struct ReloadTracker {
     seen: HashSet<String>,
     pending: HashMap<String, u32>,
 }
 
-/// Loads recentes de arquivos salvos, esperando o `Modified` que os aplica: caminho → (hash,
-/// frames de idade).
+/// Recent loads of saved files, waiting for the `Modified` that applies them: path → (hash,
+/// age in frames).
 #[derive(Resource, Default)]
 struct RecentLoads(HashMap<String, (u64, u32)>);
 
-/// Cópia de cada material salvo e ainda não recarregado, tirada no começo de cada frame.
+/// Copy of each saved material not yet reloaded, taken at the start of each frame.
 #[derive(Resource, Default)]
 struct PendingSaves(HashMap<UntypedAssetId, (AssetPath<'static>, Box<dyn Any + Send + Sync>)>);
 
@@ -199,8 +199,8 @@ fn restore_asset(world: &mut World, id: UntypedAssetId, value: Box<dyn Any + Sen
     }
 }
 
-/// `First`: com o watcher ligado e algum save pendente, copia o valor atual dos materiais salvos
-/// (o reload do `AssetServer` os substitui no `PreUpdate`).
+/// `First`: with the watcher enabled and a pending save, copies the current value of the saved
+/// materials (the `AssetServer` reload replaces them in `PreUpdate`).
 fn snapshot_saved_materials(world: &mut World) {
     let pending_paths: Vec<AssetPath<'static>> = match world.get_resource::<SavedHashes>() {
         Some(h) if !h.0.is_empty() => h.0.keys().cloned().collect(),
@@ -234,11 +234,12 @@ fn snapshot_saved_materials(world: &mut World) {
     world.resource_mut::<PendingSaves>().0 = snap;
 }
 
-/// `PostUpdate`: um `Modified` de um material salvo que veio de um reload com exatamente o texto
-/// salvo é o eco do próprio save: o material volta ao valor do começo do frame.
+/// `PostUpdate`: a `Modified` of a saved material that came from a reload with exactly the saved
+/// text is the echo of our own save: the material goes back to its value at the start of the
+/// frame.
 fn ignore_own_saves(world: &mut World) {
     let modified = std::mem::take(&mut world.resource_mut::<ModifiedMaterials>().0);
-    // Loads novos de arquivos salvos (os outros não interessam).
+    // New loads of saved files (the others don't matter).
     let loads = world.resource::<LoadLog>().drain();
     {
         let mut tracker = world.resource_mut::<ReloadTracker>();
@@ -302,7 +303,7 @@ fn ignore_own_saves(world: &mut World) {
         };
         let key = path_key(&path);
         let Some((loaded, _)) = world.resource_mut::<RecentLoads>().0.remove(&key) else {
-            continue; // `Modified` sem reload (um `set` em memória).
+            continue; // `Modified` without a reload (an in-memory `set`).
         };
         let saved = {
             let mut hashes = world.resource_mut::<SavedHashes>();
@@ -312,7 +313,7 @@ fn ignore_own_saves(world: &mut World) {
         let pending = world.resource_mut::<PendingSaves>().0.remove(&id);
         match (saved, pending) {
             (Some(h), Some((_, value))) if h == loaded => {
-                debug!("prism: reload de `{path}` é o próprio save; ignorado");
+                debug!("prism: reload of `{path}` is our own save; ignored");
                 restore_asset(world, id, value);
                 world.resource_mut::<HotReloadStats>().own_saves_ignored += 1;
             }
@@ -322,7 +323,7 @@ fn ignore_own_saves(world: &mut World) {
     }
 }
 
-/// `PostUpdate`: toca os materiais que usam uma imagem modificada (B10).
+/// `PostUpdate`: touches the materials that use a modified image (B10).
 fn touch_on_image_change(
     world: &mut World,
     mut cursor: Local<bevy::ecs::message::MessageCursor<AssetEvent<Image>>>,
@@ -353,8 +354,8 @@ fn touch_on_image_change(
     world.resource_mut::<HotReloadStats>().touched_by_images += n as u64;
 }
 
-/// Toca (`into_inner`, B9) todo material de arquivo (tipado registrado ou dinâmico) que usa
-/// `image`, para o Bevy refazer o bind group (B10). Devolve quantos foram tocados.
+/// Touches (`into_inner`, B9) every file material (registered typed or dynamic) that uses `image`,
+/// so Bevy rebuilds the bind group (B10). Returns how many were touched.
 pub fn touch_image_users(world: &mut World, image: AssetId<Image>) -> usize {
     let mut n = 0;
     let touchers: Vec<_> = world

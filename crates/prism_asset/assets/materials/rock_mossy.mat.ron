@@ -1,2 +1,2 @@
-// Herda de rock.mat.ron e só troca o musgo (mesmas variantes: mesmo pipeline).
+// Inherits from rock.mat.ron and only changes the moss (same variants: same pipeline).
 ( parent: "materials/rock.mat.ron", params: ( moss_amount: 0.9 ) )

@@ -1,6 +1,7 @@
-//! Troca do tipo de material de uma entidade (prism-sjr.24): pedida de qualquer schedule pela
-//! fila `MaterialSwaps`, aplicada no `Update` (antes do `check_entities_needing_specialization`
-//! do `PostUpdate`), `Rock` ↔ `StandardMaterial` ida e volta sem derrubar o app.
+//! Swapping an entity's material type (prism-sjr.24): requested from any schedule through the
+//! `MaterialSwaps` queue, applied in `Update` (before `PostUpdate`'s
+//! `check_entities_needing_specialization`), `Rock` ↔ `StandardMaterial` round trip without
+//! crashing the app.
 //!
 //!   cargo test -p prism_asset --test material_swap
 
@@ -12,11 +13,11 @@ use common::Rock;
 use prism_asset::{MaterialSwaps, swap_mesh_material};
 use prism_test::{GpuTestContext, PreviewScene, PreviewSettings, Tolerance};
 
-/// A entidade de teste (a esfera do preview).
+/// The test entity (the preview sphere).
 #[derive(Component)]
 struct Target;
 
-/// Pedido feito de um sistema do `PostUpdate` (o lugar onde trocar direto derruba o app).
+/// Request made from a `PostUpdate` system (where swapping directly crashes the app).
 #[derive(Resource, Default)]
 struct Pending(Option<UntypedHandle>);
 
@@ -33,7 +34,7 @@ fn queue_from_post_update(
 #[test]
 fn material_swap_rock_standard_round_trip() {
     let Some(mut gpu) = GpuTestContext::new() else {
-        println!("SKIP: sem adapter de GPU");
+        println!("SKIP (no GPU adapter)");
         return;
     };
     common::setup(gpu.app());
@@ -63,7 +64,7 @@ fn material_swap_rock_standard_round_trip() {
     });
     let a = gpu.preview_capture(&session);
 
-    // PostUpdate → fila → Update seguinte.
+    // PostUpdate → queue → next Update.
     gpu.world_mut().resource_mut::<Pending>().0 = Some(rock.clone().untyped());
     gpu.update_n(2);
     let target = {
@@ -80,7 +81,7 @@ fn material_swap_rock_standard_round_trip() {
     let b = gpu.preview_capture(&session);
     gpu.assert_images_differ("swap_rock", &a, &b);
 
-    // E de volta, várias vezes seguidas (cada troca num frame).
+    // And back again, several times in a row (one swap per frame).
     for i in 0..4 {
         let h = if i % 2 == 0 {
             standard.clone().untyped()
@@ -93,7 +94,7 @@ fn material_swap_rock_standard_round_trip() {
     let c = gpu.preview_capture(&session);
     gpu.assert_images_match("swap_back_rock", &b, &c, Tolerance::Exact);
 
-    // Direto (de um ponto antes do PostUpdate): volta ao StandardMaterial.
+    // Directly (from a point before PostUpdate): back to StandardMaterial.
     swap_mesh_material(gpu.world_mut(), target, standard.untyped()).unwrap();
     let d = gpu.preview_capture(&session);
     gpu.preview_end(session);

@@ -1,8 +1,8 @@
-//! `DynamicSurfaceMaterial` (prism-sjr.3) e o spike P4a (prism-sjr.18): o caminho apagado com
-//! layout por asset desenha **exatamente** o mesmo que os materiais tipados equivalentes, em
-//! forward, prepass (normal + SSAO), sombras (as duas luzes do preview têm sombra) e deferred,
-//! com dois layouts diferentes no mesmo frame (`Pebble`: 1 param; `Rock`: 3 params + textura +
-//! variante).
+//! `DynamicSurfaceMaterial` (prism-sjr.3) and spike P4a (prism-sjr.18): the type-erased path with
+//! a per-asset layout draws **exactly** the same as the equivalent typed materials, in forward,
+//! prepass (normal + SSAO), shadows (both preview lights cast shadows) and deferred, with two
+//! different layouts in the same frame (`Pebble`: 1 param; `Rock`: 3 params + texture +
+//! variant).
 //!
 //!   cargo test -p prism_asset --test dynamic_material
 
@@ -36,7 +36,7 @@ fn pebble() -> Pebble {
     }
 }
 
-/// Pebble na âncora 0, Rock (com textura) nas âncoras 1 e 2.
+/// Pebble at anchor 0, Rock (with texture) at anchors 1 and 2.
 fn render(gpu: &mut GpuTestContext, s: &PreviewSettings, dynamic: bool) -> Rgba8Image {
     gpu.render_preview_with(PreviewScene::SpheresRow, s, |world, anchors| {
         let r = rock(Some(anchors.checker.clone()));
@@ -99,7 +99,8 @@ fn material_pipelines(gpu: &mut GpuTestContext, prefix: &str) -> usize {
     pipelines::snapshot(render.world()).count(prefix)
 }
 
-/// `set` em runtime muda os pixels sem criar pipeline; o controle (`set_variant`) cria.
+/// A runtime `set` changes the pixels without creating a pipeline; the control (`set_variant`)
+/// does create one.
 #[prism_test]
 fn dynamic_set_changes_pixels_without_new_pipeline(gpu: &mut GpuTestContext) {
     common::setup(gpu.app());
@@ -134,15 +135,15 @@ fn dynamic_set_changes_pixels_without_new_pipeline(gpu: &mut GpuTestContext) {
     counts.1 = material_pipelines(gpu, "prism_material_rock_");
     gpu.assert_images_differ("dynamic_set_moss", &before, &after);
     println!(
-        "pipelines prism_material_rock_: antes {}, depois {}",
+        "prism_material_rock_ pipelines: before {}, after {}",
         counts.0, counts.1
     );
-    assert!(counts.0 > 0, "o contador deveria ver os pipelines do rock");
-    assert_eq!(counts.0, counts.1, "set de param não pode criar pipeline");
+    assert!(counts.0 > 0, "the counter should see rock's pipelines");
+    assert_eq!(counts.0, counts.1, "a param set must not create a pipeline");
 }
 
 // ---------------------------------------------------------------------------
-// Sem GPU
+// No GPU
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -178,9 +179,9 @@ fn dynamic_set_is_type_checked() {
     assert_eq!(d.set("moss_amount", 0.5).unwrap(), prism_asset::Changed::No);
     assert!(d.set("moss_amount", Vec2::ONE).is_err());
     let e = d.set("mos_amount", 0.5).unwrap_err().to_string();
-    assert!(e.contains("você quis dizer `moss_amount`"), "{e}");
+    assert!(e.contains("did you mean `moss_amount`"), "{e}");
     assert_eq!(d.get("moss_amount"), Some(MatValue::F32(0.5)));
-    // Layouts diferentes → `def_id` diferentes.
+    // Different layouts → different `def_id`s.
     assert_ne!(rock_def().id(), pebble_def().id());
     assert_ne!(
         rock_def().id(),
@@ -189,11 +190,11 @@ fn dynamic_set_is_type_checked() {
 }
 
 // ---------------------------------------------------------------------------
-// `.mat.ron` dinâmico (`shader:` em vez de `type:`)
+// Dynamic `.mat.ron` (`shader:` instead of `type:`)
 // ---------------------------------------------------------------------------
 
 fn wait_loaded(gpu: &mut GpuTestContext, id: bevy::asset::UntypedAssetId) {
-    gpu.update_until("o material carregar", 600, |w| {
+    gpu.update_until("the material to load", 600, |w| {
         let s = w.resource::<AssetServer>();
         if let bevy::asset::LoadState::Failed(e) = s.load_state(id) {
             panic!("{e}");
@@ -202,7 +203,7 @@ fn wait_loaded(gpu: &mut GpuTestContext, id: bevy::asset::UntypedAssetId) {
     });
 }
 
-/// `lava.mat.ron` (dinâmico, `shader: "materials/rock.wesl"`) = `rock.mat.ron` (tipado).
+/// `lava.mat.ron` (dynamic, `shader: "materials/rock.wesl"`) = `rock.mat.ron` (typed).
 #[prism_test]
 fn dynamic_from_file_equals_typed_file(gpu: &mut GpuTestContext) {
     common::setup(gpu.app());
@@ -238,7 +239,7 @@ fn dynamic_from_file_equals_typed_file(gpu: &mut GpuTestContext) {
         ));
     });
     gpu.assert_images_match("dynamic_file", &a, &b, Tolerance::Exact);
-    // O mesmo golden do `mat_typed_equals_code` (mesma cena, mesmo material).
+    // The same golden as `mat_typed_equals_code` (same scene, same material).
     gpu.assert_golden("mat_typed_rock", &b, Tolerance::Exact);
 }
 
@@ -256,7 +257,7 @@ fn dynamic_bare_int_is_ambiguous() {
         .to_string();
     assert!(e.contains("materials/x.mat.ron:3:22"), "{e}");
     assert!(e.contains("U32(8)"), "{e}");
-    // Pai declara, filho só sobrescreve; mudar o tipo no filho é erro.
+    // The parent declares, the child only overrides; changing the type in the child is an error.
     let chain = [
         ChainFile {
             path: AssetPath::parse("materials/c.mat.ron").into_owned(),
@@ -270,5 +271,5 @@ fn dynamic_bare_int_is_ambiguous() {
     let e = build_dynamic(&chain, &mut |_| Handle::default())
         .unwrap_err()
         .to_string();
-    assert!(e.contains("mudar o tipo no filho"), "{e}");
+    assert!(e.contains("changing the type in the child"), "{e}");
 }

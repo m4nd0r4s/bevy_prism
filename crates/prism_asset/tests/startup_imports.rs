@@ -1,7 +1,7 @@
-//! prism-0cz.31 (`docs/phase-5-design.md` §5.7): os templates gerados só entram no
-//! `Assets<Shader>` depois que o módulo do usuário carregou, então o `ShaderCache` do Bevy não
-//! loga "unresolved import" no arranque — nem no dinâmico (`.mat.ron`, como o `material_lab`)
-//! nem no tipado.
+//! prism-0cz.31 (`docs/phase-5-design.md` §5.7): the generated templates only enter
+//! `Assets<Shader>` after the user module has loaded, so Bevy's `ShaderCache` does not log
+//! "unresolved import" at startup — neither for the dynamic material (`.mat.ron`, like
+//! `material_lab`) nor for the typed one.
 //!
 //!   cargo test -p prism_asset --test startup_imports
 
@@ -15,12 +15,13 @@ use prism_material::codegen::{TemplatePass, template_handle};
 use prism_material::plugin::SurfaceHooks;
 use prism_test::{GpuTestContext, PreviewScene, PreviewSettings, prism_test};
 
-/// Frames observados (o critério da §5.7).
+/// Frames observed (the §5.7 criterion).
 const FRAMES: u32 = 60;
 
-/// Materiais cujo fragment gerado já está no `Assets<Shader>` sem o módulo do usuário (e as
-/// dependências dele) carregado: é o que faz o `ShaderCache` logar "unresolved import" quando o
-/// pipeline compila antes do load (a corrida depende do tempo; a invariante, não).
+/// Materials whose generated fragment is already in `Assets<Shader>` while the user module (and
+/// its dependencies) is not loaded yet: that is what makes `ShaderCache` log "unresolved import"
+/// when the pipeline compiles before the load (the race depends on timing; the invariant does
+/// not).
 fn templates_before_user_module(world: &World) -> Vec<String> {
     let Some(hooks) = world.get_resource::<SurfaceHooks>() else {
         return Vec::new();
@@ -41,8 +42,8 @@ fn templates_before_user_module(world: &World) -> Vec<String> {
         .collect()
 }
 
-/// Monta a cena no frame 0 com `spawn`, roda [`FRAMES`] frames (conferindo a invariante a cada
-/// frame) e devolve os avisos de import.
+/// Builds the scene on frame 0 with `spawn`, runs [`FRAMES`] frames (checking the invariant every
+/// frame) and returns the import warnings.
 fn unresolved_after_startup(
     gpu: &mut GpuTestContext,
     spawn: impl FnOnce(&mut World, &prism_test::PreviewAnchors),
@@ -52,11 +53,11 @@ fn unresolved_after_startup(
         let early = templates_before_user_module(gpu.world());
         assert!(
             early.is_empty(),
-            "frame {frame}: templates de {early:?} antes do módulo do usuário"
+            "frame {frame}: templates for {early:?} before the user module"
         );
         gpu.update();
     }
-    // A cena chegou a desenhar (os templates entraram).
+    // The scene did draw (the templates went in).
     let img = gpu.preview_capture(&session);
     gpu.preview_end(session);
     assert!(img.pixel(128, 150)[..3] != img.pixel(5, 5)[..3]);
@@ -79,7 +80,7 @@ fn dynamic_mat_ron_has_no_unresolved_import_at_startup(gpu: &mut GpuTestContext)
             a.transforms[0],
         ));
     });
-    assert!(warns.is_empty(), "avisos no arranque: {warns:#?}");
+    assert!(warns.is_empty(), "warnings at startup: {warns:#?}");
 }
 
 #[prism_test]
@@ -95,7 +96,7 @@ fn dynamic_in_code_has_no_unresolved_import_at_startup(gpu: &mut GpuTestContext)
             a.transforms[0],
         ));
     });
-    assert!(warns.is_empty(), "avisos no arranque: {warns:#?}");
+    assert!(warns.is_empty(), "warnings at startup: {warns:#?}");
 }
 
 #[prism_test]
@@ -109,5 +110,5 @@ fn typed_has_no_unresolved_import_at_startup(gpu: &mut GpuTestContext) {
             a.transforms[0],
         ));
     });
-    assert!(warns.is_empty(), "avisos no arranque: {warns:#?}");
+    assert!(warns.is_empty(), "warnings at startup: {warns:#?}");
 }

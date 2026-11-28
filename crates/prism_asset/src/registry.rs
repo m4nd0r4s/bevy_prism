@@ -1,6 +1,6 @@
-//! [`SurfaceMaterialRegistry`] e [`SurfaceMaterialAssetExt::add_surface_material_asset`]
-//! (`docs/phase-4-design.md` §2.2): a interface apagada por tipo que o inspector, o glTF, o
-//! save-back e o material dinâmico usam igualmente.
+//! [`SurfaceMaterialRegistry`] and [`SurfaceMaterialAssetExt::add_surface_material_asset`]
+//! (`docs/phase-4-design.md` §2.2): the type-erased interface that the inspector, glTF, save-back
+//! and the dynamic material all use alike.
 
 use std::any::{Any, TypeId};
 
@@ -14,51 +14,51 @@ use crate::error::MatError;
 use crate::loader::{MatFile, MatFileLoader, MatLoader};
 use crate::value::{Changed, MatFields, MatSchema, MatValue};
 
-/// Valores por nome, na ordem do esquema.
+/// Values by name, in schema order.
 pub type MatSnapshot = Vec<(&'static str, MatValue)>;
 
-/// Funções monomorfizadas de um tipo de material registrado.
+/// Monomorphized functions of a registered material type.
 #[derive(Clone)]
 pub struct RegistryEntry {
-    /// `TypeId` do asset.
+    /// The asset's `TypeId`.
     pub type_id: TypeId,
-    /// Caminho Rust do tipo (`game::Rock`).
+    /// Rust path of the type (`game::Rock`).
     pub type_path: &'static str,
-    /// Nome do material (`rock`).
+    /// Material name (`rock`).
     pub name: &'static str,
-    /// Esquema.
+    /// Schema.
     pub schema: fn() -> MatSchema,
     /// `asset_server.load::<M>(path)`.
     pub load: fn(&AssetServer, AssetPath<'static>) -> UntypedHandle,
-    /// Insere `MeshMaterial3d<M>(handle)` na entidade.
+    /// Inserts `MeshMaterial3d<M>(handle)` on the entity.
     ///
-    /// **Ordem (prism-sjr.24):** trocar o tipo de material de uma entidade tem de acontecer
-    /// **antes** do `PostUpdate` (onde o Bevy decide quem re-especializar); trocando depois, um
-    /// frame sai com o pipeline do tipo antigo e o bind group do novo, e o wgpu derruba o app.
-    /// Use [`swap_mesh_material`] num sistema do `Update` (ou antes), ou
-    /// [`MaterialSwaps::queue`], que aplica no `Update` seguinte de qualquer lugar.
+    /// **Order (prism-sjr.24):** changing an entity's material type must happen **before**
+    /// `PostUpdate` (where Bevy decides what to re-specialize); swapping later, one frame goes out
+    /// with the old type's pipeline and the new one's bind group, and wgpu crashes the app. Use
+    /// [`swap_mesh_material`] in an `Update` system (or earlier), or [`MaterialSwaps::queue`],
+    /// which applies it on the next `Update` from anywhere.
     pub insert_mesh_material: fn(&mut EntityWorldMut, UntypedHandle),
-    /// Valores atuais do asset.
+    /// Current values of the asset.
     pub snapshot: fn(&World, UntypedAssetId) -> Option<MatSnapshot>,
-    /// Escreve um campo (compara antes: valor igual → [`Changed::No`] sem `Modified`).
+    /// Writes a field (compares first: same value → [`Changed::No`] without `Modified`).
     pub set: fn(&mut World, UntypedAssetId, &str, &MatValue) -> Result<Changed, MatError>,
-    /// Valores do `Default` do tipo.
+    /// Values of the type's `Default`.
     pub defaults: fn() -> MatSnapshot,
-    /// Valores efetivos de uma cadeia (`Default` + arquivos), texturas pelo `AssetServer`.
+    /// Effective values of a chain (`Default` + files), textures via the `AssetServer`.
     pub effective: fn(&AssetServer, &[ChainFile]) -> Result<MatSnapshot, MatError>,
-    /// Cópia do asset (hot reload: ignorar o próprio save).
+    /// Copy of the asset (hot reload: ignore our own save).
     pub clone_asset: fn(&World, UntypedAssetId) -> Option<Box<dyn Any + Send + Sync>>,
-    /// Põe de volta uma cópia feita por `clone_asset`.
+    /// Puts back a copy made by `clone_asset`.
     pub restore_asset: fn(&mut World, UntypedAssetId, Box<dyn Any + Send + Sync>),
-    /// Toca os assets que usam a imagem (B10); devolve quantos.
+    /// Touches the assets that use the image (B10); returns how many.
     pub touch_image_users: fn(&mut World, AssetId<Image>) -> usize,
-    /// Tira `MeshMaterial3d<M>` da entidade.
+    /// Removes `MeshMaterial3d<M>` from the entity.
     pub remove_mesh_material: fn(&mut EntityWorldMut),
-    /// Acrescenta como asset novo uma cópia feita por `clone_asset`.
+    /// Adds a copy made by `clone_asset` as a new asset.
     pub add_asset: fn(&mut World, Box<dyn Any + Send + Sync>) -> Option<UntypedHandle>,
 }
 
-/// Registro dos surface materials que têm `.mat.ron` (preenchido por
+/// Registry of the surface materials that have a `.mat.ron` (filled by
 /// [`SurfaceMaterialAssetExt::add_surface_material_asset`]).
 #[derive(Resource, Default, Clone)]
 pub struct SurfaceMaterialRegistry {
@@ -66,33 +66,33 @@ pub struct SurfaceMaterialRegistry {
 }
 
 impl SurfaceMaterialRegistry {
-    /// Todas as entradas.
+    /// All entries.
     pub fn entries(&self) -> &[RegistryEntry] {
         &self.entries
     }
 
-    /// Pelo nome do `type:` (caminho Rust ou nome do material, decisão P1).
+    /// By the `type:` name (Rust path or material name, decision P1).
     pub fn by_name(&self, name: &str) -> Option<&RegistryEntry> {
         self.entries
             .iter()
             .find(|e| chain::type_matches(name, e.type_path, e.name))
     }
 
-    /// Pelo `TypeId` do asset.
+    /// By the asset's `TypeId`.
     pub fn by_type(&self, type_id: TypeId) -> Option<&RegistryEntry> {
         self.entries.iter().find(|e| e.type_id == type_id)
     }
 
-    /// Pelo id (apagado) de um asset.
+    /// By an asset's (type-erased) id.
     pub fn by_id(&self, id: UntypedAssetId) -> Option<&RegistryEntry> {
         self.by_type(id.type_id())
     }
 }
 
-/// Registra o `.mat.ron` de um surface material.
+/// Registers the `.mat.ron` of a surface material.
 pub trait SurfaceMaterialAssetExt {
-    /// `add_surface_material::<M>()` (se faltar) + o loader tipado [`MatLoader<M>`], o loader
-    /// não tipado [`MatFileLoader`] (uma vez) e a entrada de `M` no [`SurfaceMaterialRegistry`].
+    /// `add_surface_material::<M>()` (if missing) + the typed loader [`MatLoader<M>`], the untyped
+    /// loader [`MatFileLoader`] (once) and the entry for `M` in the [`SurfaceMaterialRegistry`].
     fn add_surface_material_asset<M>(&mut self) -> &mut Self
     where
         M: SurfaceMaterial + Material + MatFields + Default + TypePath,
@@ -118,9 +118,9 @@ fn set<M: Asset + MatFields>(
         .map_err(|e| MatError::Other(e.to_string()))?;
     let mut assets = world.resource_mut::<Assets<M>>();
     let Some(current) = assets.get(id) else {
-        return Err(MatError::Other(format!("asset {id:?} não existe")));
+        return Err(MatError::Other(format!("asset {id:?} does not exist")));
     };
-    // Compara numa cópia do campo: sem `get_mut`, nenhum `AssetEvent::Modified`.
+    // Compare on a copy of the field: without `get_mut`, no `AssetEvent::Modified`.
     let schema = M::mat_schema();
     let Some(field) = schema.field(name) else {
         return Err(crate::value::MatSetError::Unknown {
@@ -134,7 +134,7 @@ fn set<M: Asset + MatFields>(
     {
         return Ok(Changed::No);
     }
-    let mut m = assets.get_mut(id).expect("existe");
+    let mut m = assets.get_mut(id).expect("exists");
     Ok(m.mat_set(name, value)?)
 }
 
@@ -258,12 +258,12 @@ impl SurfaceMaterialAssetExt for App {
 #[derive(Resource)]
 struct MatFileLoaderInstalled;
 
-/// Troca o material de `entity` por `material` (prism-sjr.24): tira todos os
-/// `MeshMaterial3d` conhecidos (os tipos do [`SurfaceMaterialRegistry`], o `StandardMaterial`
-/// e o [`DynamicMaterial3d`](crate::DynamicMaterial3d)) e põe o do tipo de `material`.
+/// Replaces the material of `entity` with `material` (prism-sjr.24): removes every known
+/// `MeshMaterial3d` (the [`SurfaceMaterialRegistry`] types, `StandardMaterial` and
+/// [`DynamicMaterial3d`](crate::DynamicMaterial3d)) and inserts the one for `material`'s type.
 ///
-/// Chame **antes do `PostUpdate`** (ver [`RegistryEntry::insert_mesh_material`]); de outro
-/// lugar, use [`MaterialSwaps::queue`].
+/// Call it **before `PostUpdate`** (see [`RegistryEntry::insert_mesh_material`]); from anywhere
+/// else, use [`MaterialSwaps::queue`].
 pub fn swap_mesh_material(
     world: &mut World,
     entity: Entity,
@@ -280,7 +280,7 @@ pub fn swap_mesh_material(
         || ty == TypeId::of::<crate::DynamicSurfaceMaterial>();
     if !known {
         return Err(MatError::Other(format!(
-            "tipo de material sem registro ({material:?}): use add_surface_material_asset"
+            "unregistered material type ({material:?}): use add_surface_material_asset"
         )));
     }
     let mut e = world
@@ -302,19 +302,19 @@ pub fn swap_mesh_material(
     Ok(())
 }
 
-/// Fila de trocas de material aplicadas no `Update` seguinte (prism-sjr.24): para trocar de
-/// qualquer sistema (inclusive do `PostUpdate`) sem derrubar o app.
+/// Queue of material swaps applied on the next `Update` (prism-sjr.24): to swap from any system
+/// (including `PostUpdate`) without crashing the app.
 #[derive(Resource, Default)]
 pub struct MaterialSwaps(Vec<(Entity, UntypedHandle)>);
 
 impl MaterialSwaps {
-    /// Pede a troca do material de `entity` (aplicada no próximo `Update`).
+    /// Requests a material swap for `entity` (applied on the next `Update`).
     pub fn queue(&mut self, entity: Entity, material: impl Into<UntypedHandle>) {
         self.0.push((entity, material.into()));
     }
 }
 
-/// `Update`: aplica as trocas pedidas em [`MaterialSwaps`].
+/// `Update`: applies the swaps requested in [`MaterialSwaps`].
 pub(crate) fn apply_material_swaps(world: &mut World) {
     let Some(mut swaps) = world.get_resource_mut::<MaterialSwaps>() else {
         return;
@@ -324,7 +324,7 @@ pub(crate) fn apply_material_swaps(world: &mut World) {
     }
     for (entity, material) in std::mem::take(&mut swaps.0) {
         if let Err(e) = swap_mesh_material(world, entity, material) {
-            warn!("prism_asset: troca de material da entidade {entity}: {e}");
+            warn!("prism_asset: material swap for entity {entity}: {e}");
         }
     }
 }

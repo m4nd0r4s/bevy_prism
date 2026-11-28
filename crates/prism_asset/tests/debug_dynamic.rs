@@ -1,6 +1,6 @@
-//! Inspetor de pixel num `DynamicSurfaceMaterial` (Fase 4 §4.1/§4.3, base da demo `lava` da
-//! leva 5): com a feature `debug`, o caminho apagado também tem o binding 127 e a variante de
-//! debug. Exige a feature:
+//! Pixel inspector on a `DynamicSurfaceMaterial` (Phase 4 §4.1/§4.3, basis of the Wave 5 `lava`
+//! demo): with the `debug` feature, the type-erased path also has binding 127 and the debug
+//! variant. Requires the feature:
 //!
 //!   cargo test -p prism_asset --features debug --test debug_dynamic
 
@@ -46,7 +46,7 @@ fn pixel_inspector_dynamic(gpu: &mut GpuTestContext) {
         pos: UVec2::new(128, 128),
     });
     let start = gpu.world().resource::<DebugReports>().updates;
-    gpu.update_until("o relatório do pixel do dinâmico", 120, |w| {
+    gpu.update_until("the dynamic material's pixel report", 120, |w| {
         let r = w.resource::<DebugReports>();
         r.updates > start + 2 && r.pixel.as_ref().is_some_and(|p| p.visible.is_some())
     });
@@ -58,7 +58,7 @@ fn pixel_inspector_dynamic(gpu: &mut GpuTestContext) {
         .unwrap();
     let rec = report.visible_record().unwrap();
     println!(
-        "dinâmico: material {:?}, base_color {}, roughness {}",
+        "dynamic: material {:?}, base_color {}, roughness {}",
         rec.material_name, rec.surface.base_color, rec.surface.roughness
     );
     assert_eq!(rec.material_name.as_deref(), Some("pebble"));
