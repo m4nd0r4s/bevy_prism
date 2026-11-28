@@ -221,6 +221,59 @@ pub struct GpuErrorQuarantine {
     pub enabled: bool,
 }
 
+/// Os últimos dispatches gravados pelo Prism (`(nome do nó, workgroups)`), partilhados entre o
+/// render world (que grava) e o handler de erros (que lê): o wgpu 30 sem a feature `debug` não
+/// põe labels nas mensagens de validação de um dispatch ("<Enable the debug feature to see the
+/// name>"), mas põe os workgroups (`[70000, 2, 1]`). É o plano B da atribuição (§4.6, R7).
+#[derive(Resource, Clone, Default)]
+pub struct RecentDispatches(Arc<std::sync::Mutex<std::collections::VecDeque<(String, [u32; 3])>>>);
+
+impl RecentDispatches {
+    /// Quantos guarda (os mais novos).
+    pub const CAP: usize = 512;
+
+    /// Registra um dispatch direto do nó `name`.
+    pub fn record(&self, name: &str, workgroups: [u32; 3]) {
+        if let Ok(mut v) = self.0.lock() {
+            if v.back().is_some_and(|(n, w)| n == name && *w == workgroups) {
+                return;
+            }
+            if v.len() >= Self::CAP {
+                v.pop_front();
+            }
+            v.push_back((name.to_string(), workgroups));
+        }
+    }
+
+    /// O nó do dispatch mais recente com `workgroups`.
+    pub fn find(&self, workgroups: [u32; 3]) -> Option<String> {
+        let v = self.0.lock().ok()?;
+        v.iter()
+            .rev()
+            .find(|(_, w)| *w == workgroups)
+            .map(|(n, _)| n.clone())
+    }
+}
+
+/// Os workgroups `[x, y, z]` citados numa mensagem do wgpu ("dimension ([70000, 2, 1])").
+pub fn workgroups_in(description: &str) -> Option<[u32; 3]> {
+    let mut rest = description;
+    while let Some(p) = rest.find('[') {
+        let tail = &rest[p + 1..];
+        if let Some(end) = tail.find(']') {
+            let nums: Vec<u32> = tail[..end]
+                .split(',')
+                .filter_map(|n| n.trim().parse().ok())
+                .collect();
+            if nums.len() == 3 && tail[..end].split(',').count() == 3 {
+                return Some([nums[0], nums[1], nums[2]]);
+            }
+        }
+        rest = tail;
+    }
+    None
+}
+
 /// O dono de um erro pelo label na descrição do wgpu: o primeiro
 /// `prism_(material|kernel|job)_[a-z0-9_]+` (labels auxiliares como `prism_kernel_bind_group`,
 /// `prism_kernel_uniform`, `prism_kernel_empty`, `prism_kernel_debug_*` e
@@ -262,7 +315,12 @@ pub fn prism_error_handler(
 ) -> RenderErrorPolicy {
     let frame = main_world.get_resource::<FrameCount>().map_or(0, |f| f.0);
     // §4.6: atribuição pelo label e quarentena (antes da política do usuário).
-    let owner = attribute_owner(&error.description);
+    // Pelo label; sem label, pelos workgroups de um dispatch gravado pelo Prism.
+    let owner = attribute_owner(&error.description).or_else(|| {
+        let w = workgroups_in(&error.description)?;
+        let name = main_world.get_resource::<RecentDispatches>()?.find(w)?;
+        Some(format!("prism_job_{name}"))
+    });
     let quarantine = owner.is_some()
         && error.ty == ErrorType::Validation
         && main_world
@@ -404,12 +462,15 @@ pub(crate) fn build(app: &mut App) {
     app.init_resource::<GpuRecoverySettings>()
         .init_resource::<GpuRecoveryState>()
         .init_resource::<GpuErrorLog>()
+        .init_resource::<RecentDispatches>()
         .init_resource::<GpuErrorQuarantine>()
         .insert_resource(generation.clone())
         .add_message::<GpuStateLost>()
         .add_systems(First, maintain);
+    let recent = app.world().resource::<RecentDispatches>().clone();
     if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
         render_app
+            .insert_resource(recent)
             .insert_resource(generation)
             .add_systems(RenderStartup, bump_generation)
             .add_systems(Render, poll_every_frame.in_set(RenderSystems::Cleanup));
@@ -491,6 +552,19 @@ mod tests {
         assert_eq!(main.resource::<Messages<GpuStateLost>>().len(), 0);
         let s = main.resource::<GpuRecoveryState>();
         assert_eq!((s.recoveries(), s.residual_errors()), (1, 1));
+    }
+
+    #[test]
+    fn owner_by_workgroups() {
+        let d = "In a dispatch command, indirect:false\n Each current dispatch group size dimension ([70000, 2, 1]) must be less or equal to 65535";
+        assert_eq!(workgroups_in(d), Some([70000, 2, 1]));
+        assert_eq!(workgroups_in("label = '<x>' [1, 2]"), None);
+        let r = RecentDispatches::default();
+        r.record("a#1", [1, 1, 1]);
+        r.record("boom#7", [70000, 2, 1]);
+        r.record("c#2", [4, 1, 1]);
+        assert_eq!(r.find([70000, 2, 1]).as_deref(), Some("boom#7"));
+        assert_eq!(r.find([9, 9, 9]), None);
     }
 
     #[test]

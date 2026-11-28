@@ -1585,6 +1585,7 @@ fn record_batch(
     cache: Res<PipelineCache>,
     feedback: Res<JobFeedback>,
     mut timer: Option<ResMut<GpuTimer>>,
+    recent: Option<Res<prism_gpu::RecentDispatches>>,
 ) {
     let nodes = &jobs.stages[stage][a..b];
     let mut runnable = Vec::with_capacity(nodes.len());
@@ -1657,6 +1658,10 @@ fn record_batch(
                 s.render_flip();
             }
             pass.push_debug_group(&node.name);
+            // Atribuição de erros de dispatch pelos workgroups (§4.6).
+            if let (Some(r), DispatchSize::Direct(w)) = (&recent, &d.size) {
+                r.record(&node.name, w.to_array());
+            }
             pass.set_pipeline(pipeline);
             let bg = &d.bind_groups[d.mask().min(d.bind_groups.len() - 1)];
             pass.set_bind_group(0, bg, &[]);

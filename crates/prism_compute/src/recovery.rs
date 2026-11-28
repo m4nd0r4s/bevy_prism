@@ -100,7 +100,7 @@ pub struct Quarantined(pub String);
 /// Põe em quarentena os jobs dos erros novos do [`GpuErrorLog`] marcados como `quarantined`.
 fn quarantine_jobs(
     log: Option<Res<GpuErrorLog>>,
-    jobs: Query<(Entity, &GpuAccesses), Without<Quarantined>>,
+    jobs: Query<(Entity, &GpuAccesses, Option<&crate::graph::JobSchedule>), Without<Quarantined>>,
     mut seen: Local<u64>,
     mut commands: Commands,
 ) {
@@ -111,16 +111,23 @@ fn quarantine_jobs(
     let new = (log.total - *seen).min(log.entries.len() as u64) as usize;
     *seen = log.total;
     for rec in &log.entries[log.entries.len() - new..] {
-        let Some(name) = rec
-            .owner
-            .as_deref()
-            .and_then(|o| o.strip_prefix("prism_kernel_"))
-            .filter(|_| rec.quarantined)
-        else {
+        let Some(owner) = rec.owner.as_deref().filter(|_| rec.quarantined) else {
             continue;
         };
-        for (e, acc) in &jobs {
-            if acc.kind_name == name {
+        // `prism_kernel_<tipo>`: todos os jobs do kernel; `prism_job_<nome>`: o job do nó.
+        let (kind, job) = match (
+            owner.strip_prefix("prism_kernel_"),
+            owner.strip_prefix("prism_job_"),
+        ) {
+            (Some(k), _) => (Some(k), None),
+            (_, Some(j)) => (None, Some(j)),
+            _ => continue,
+        };
+        for (e, acc, schedule) in &jobs {
+            let hit = kind.is_some_and(|k| acc.kind_name == k)
+                || job.is_some_and(|j| schedule.is_some_and(|s| s.name == j));
+            if hit {
+                let name = owner;
                 let why = format!("quarentena: {:?} na GPU: {}", rec.ty, rec.description);
                 warn!("prism: job {e} (`{name}`) em quarentena");
                 commands.entity(e).insert((

@@ -123,7 +123,7 @@ pub use readback::{
 };
 pub use recovery::{
     GpuDeviceGeneration, GpuErrorLog, GpuErrorQuarantine, GpuErrorRecord, GpuRecoverySettings,
-    GpuRecoveryState, GpuStateLost,
+    GpuRecoveryState, GpuStateLost, RecentDispatches,
 };
 pub use register::{GpuTypeAppExt, GpuTypeModules};
 pub use types::{GpuEnum, GpuLayout, GpuType};
