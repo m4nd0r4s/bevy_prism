@@ -231,3 +231,15 @@ Importam o `bevy_pbr` (mudam com o Bevy); o usuário só os chama.
 - O `.mat.ron` dinâmico aceita `model: Custom` (e os prontos).
 - Modelos prontos (`bevy_prism::shading::<modelo>`, `light()` e `ambient()` prontos, parâmetros em `Surface.custom`): ver §7.5.
 - **Estabilidade:** como o `surface@1` (§5): campos novos com default num v1.x; `LightInput`/`AmbientInput` só são criados pelo template (o usuário lê, ou copia e muda um campo).
+
+### 7.5 Modelos prontos (`bevy_prism::shading::*`)
+
+`#[material(model = Toon | Foliage | Cloth)]`: o módulo do usuário só escreve `surface()`; `light()` e `ambient()` vêm de `bevy_prism::shading::<modelo>` (WESL em `crates/prism_material/src/wesl/shading/`, sem import do Bevy; os termos puros em `bevy_prism::shading::brdf`). Parâmetros por fragmento em `Surface.custom`; **componente 0 = padrão** (para desligar um termo, use um valor ínfimo, ex. `1e-6`).
+
+| Modelo | `light()` | `ambient()` | `Surface.custom` (padrão) |
+|---|---|---|---|
+| `Toon` | difuso (Lambert) com `N·L` em `bandas` degraus (aresta suavizada por `smoothstep` em fração do degrau), sombra binarizada (`step(0,5, shadow)`), highlight duro (`N·H ≥ 1 − tamanho`, cor F0), rim na direcional (`1 − N·V ≥ 0,7`) | `standard_ambient` em 2 níveis: a cor do ambiente visto de cima, inteira ou pela metade conforme a luminância do fragmento passa da metade dela | `x` bandas (3), `y` tamanho do highlight (0,04), `z` força do rim (0,5), `w` suavidade da aresta (0,08) |
+| `Foliage` | wrap `(N·L + w)/(1 + w)` + translucidez por trás (`saturate(−N·L) × base × y / thickness`) + GGX × `z`, tudo × sombra | `standard_ambient` | `x` wrap (0,5), `y` translucidez (0,6), `z` especular (0,3); `Surface.thickness` (0 → 1) |
+| `Cloth` | Lambert + sheen de Charlie (Estevez & Kulla) com a visibilidade de Neubelt | `standard_ambient` + irradiância × cor do sheen × 0,15 × (1 − rugosidade/2) | `rgb` cor do sheen (√base), `w` rugosidade do sheen (0,5) |
+
+As BRDFs são conferidas contra a CPU num kernel (`tests/shading_brdf.rs`, ≤ 1e-4) e cada modelo tem um golden (`tests/shading_models.rs`); o exemplo `shading_models` mostra os cinco modelos com o mesmo `surface()`.
