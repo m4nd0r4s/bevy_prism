@@ -1,13 +1,13 @@
-//! Comparação de imagens e golden images (`docs/phase-3-design.md` §6).
+//! Image comparison and golden images (`docs/phase-3-design.md` §6).
 //!
-//! - [`ImageDiff`]: diferença por pixel entre duas imagens RGBA8 (máximo dos canais RGB; o
-//!   alpha é ignorado), com histograma.
-//! - [`Tolerance`]: os critérios da tabela §6.3 ([`Tolerance::PRISM_VS_STANDARD`], ...).
-//! - [`GpuTestContext::assert_images_match`]: teste **diferencial** (oráculo principal).
-//! - [`GpuTestContext::assert_golden`]: teste **de arquivo**, contra
-//!   `<crate>/tests/golden/<adapter>/<nome>.png`. Sem arquivo, grava e imprime
-//!   `SKIP (golden criado)`; `PRISM_UPDATE_GOLDEN=1` regrava; `PRISM_GOLDEN_STRICT=1` faz o
-//!   arquivo ausente falhar. Em caso de falha, a imagem obtida e a diferença (×16) vão para
+//! - [`ImageDiff`]: per-pixel difference between two RGBA8 images (max of the RGB channels; alpha
+//!   is ignored), with a histogram.
+//! - [`Tolerance`]: the criteria of the §6.3 table ([`Tolerance::PRISM_VS_STANDARD`], ...).
+//! - [`GpuTestContext::assert_images_match`]: **differential** test (the main oracle).
+//! - [`GpuTestContext::assert_golden`]: **file** test, against
+//!   `<crate>/tests/golden/<adapter>/<name>.png`. Without a file, writes it and prints
+//!   `SKIP (golden created)`; `PRISM_UPDATE_GOLDEN=1` rewrites; `PRISM_GOLDEN_STRICT=1` makes a
+//!   missing file fail. On failure, the actual image and the difference (×16) go to
 //!   `target/prism/golden/<adapter>/`.
 
 use std::fmt;
@@ -18,17 +18,17 @@ use prism_bevy_compat::render::TextureFormat;
 
 use crate::GpuTestContext;
 
-/// Variável de ambiente que regrava os golden images.
+/// Environment variable that rewrites the golden images.
 pub const UPDATE_GOLDEN_ENV: &str = "PRISM_UPDATE_GOLDEN";
-/// Variável de ambiente que faz um golden ausente falhar (CI).
+/// Environment variable that makes a missing golden fail (CI).
 pub const GOLDEN_STRICT_ENV: &str = "PRISM_GOLDEN_STRICT";
 
-/// Imagem RGBA8 (sRGB) em memória, linha a linha, sem padding.
+/// In-memory RGBA8 (sRGB) image, row by row, without padding.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Rgba8Image {
-    /// Largura em pixels.
+    /// Width in pixels.
     pub width: u32,
-    /// Altura em pixels.
+    /// Height in pixels.
     pub height: u32,
     /// `width * height * 4` bytes.
     pub data: Vec<u8>,
@@ -41,20 +41,20 @@ impl fmt::Debug for Rgba8Image {
 }
 
 impl Rgba8Image {
-    /// Converte um [`Image`] do Bevy (`Rgba8*` ou `Bgra8*`, como o de um `Screenshot`).
+    /// Converts a Bevy [`Image`] (`Rgba8*` or `Bgra8*`, like a `Screenshot`'s).
     pub fn from_image(img: &Image) -> Self {
         let size = img.texture_descriptor.size;
         let (w, h) = (size.width, size.height);
-        let data = img.data.as_ref().expect("imagem sem dados na CPU");
+        let data = img.data.as_ref().expect("image without CPU data");
         let format = img.texture_descriptor.format;
         let bgra = match format {
             TextureFormat::Rgba8Unorm | TextureFormat::Rgba8UnormSrgb => false,
             TextureFormat::Bgra8Unorm | TextureFormat::Bgra8UnormSrgb => true,
-            other => panic!("formato de imagem não suportado no golden: {other:?}"),
+            other => panic!("image format not supported by golden: {other:?}"),
         };
         let row = (w * 4) as usize;
-        assert!(data.len() >= row * h as usize, "imagem com dados curtos");
-        // Tolera padding de linha (alinhamento de 256 bytes do wgpu).
+        assert!(data.len() >= row * h as usize, "image data too short");
+        // Tolerates row padding (wgpu's 256-byte alignment).
         let stride = data.len() / h as usize;
         let mut out = Vec::with_capacity(row * h as usize);
         for y in 0..h as usize {
@@ -74,7 +74,7 @@ impl Rgba8Image {
         }
     }
 
-    /// Pixel `(x, y)` como `[r, g, b, a]`.
+    /// Pixel `(x, y)` as `[r, g, b, a]`.
     pub fn pixel(&self, x: u32, y: u32) -> [u8; 4] {
         let i = ((y * self.width + x) * 4) as usize;
         [
@@ -85,7 +85,7 @@ impl Rgba8Image {
         ]
     }
 
-    /// Lê um PNG RGBA8 ou RGB8.
+    /// Reads an RGBA8 or RGB8 PNG.
     pub fn load_png(path: &Path) -> std::io::Result<Self> {
         let file = std::io::BufReader::new(std::fs::File::open(path)?);
         let decoder = png::Decoder::new(file);
@@ -94,12 +94,12 @@ impl Rgba8Image {
             0;
             reader
                 .output_buffer_size()
-                .ok_or_else(|| std::io::Error::other("PNG grande demais"))?
+                .ok_or_else(|| std::io::Error::other("PNG too large"))?
         ];
         let info = reader.next_frame(&mut buf).map_err(std::io::Error::other)?;
         buf.truncate(info.buffer_size());
         if info.bit_depth != png::BitDepth::Eight {
-            return Err(std::io::Error::other("PNG sem 8 bits por canal"));
+            return Err(std::io::Error::other("PNG without 8 bits per channel"));
         }
         let data = match info.color_type {
             png::ColorType::Rgba => buf,
@@ -118,7 +118,7 @@ impl Rgba8Image {
         })
     }
 
-    /// Grava como PNG RGBA8 (cria os diretórios).
+    /// Writes as an RGBA8 PNG (creates the directories).
     pub fn save_png(&self, path: &Path) -> std::io::Result<()> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
@@ -136,24 +136,24 @@ impl Rgba8Image {
     }
 }
 
-/// Tolerância de uma comparação de imagens (`docs/phase-3-design.md` §6.3). A diferença de um
-/// pixel é o máximo de `|a - b|` nos canais RGB (0–255).
+/// Tolerance of an image comparison (`docs/phase-3-design.md` §6.3). A pixel's difference is the
+/// max of `|a - b|` over the RGB channels (0–255).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Tolerance {
-    /// Todos os pixels iguais.
+    /// All pixels equal.
     Exact,
-    /// Diferença máxima `≤ max` **e** diferença média `≤ mean`.
+    /// Max difference `≤ max` **and** mean difference `≤ mean`.
     MaxDiff {
-        /// Diferença máxima por pixel.
+        /// Max difference per pixel.
         max: u8,
-        /// Diferença média (sobre todos os pixels).
+        /// Mean difference (over all pixels).
         mean: f32,
     },
-    /// No máximo `max_fraction` dos pixels com diferença `> threshold`.
+    /// At most `max_fraction` of the pixels with difference `> threshold`.
     Outliers {
-        /// Limiar por pixel.
+        /// Per-pixel threshold.
         threshold: u8,
-        /// Fração máxima (0–1) acima do limiar.
+        /// Max fraction (0–1) above the threshold.
         max_fraction: f32,
     },
     /// `Outliers { threshold: 8, max_fraction: p }`.
@@ -165,29 +165,29 @@ impl Tolerance {
     pub const PRISM_VS_STANDARD: Self = Self::MaxDiff { max: 3, mean: 0.05 };
     /// Prism vs `StandardMaterial`, deferred.
     pub const PRISM_VS_STANDARD_DEFERRED: Self = Self::MaxDiff { max: 1, mean: 0.01 };
-    /// Prism forward vs Prism deferred (critério do prism-aov.6).
+    /// Prism forward vs Prism deferred (prism-aov.6's criterion).
     pub const FORWARD_VS_DEFERRED: Self = Self::Outliers {
         threshold: 8,
         max_fraction: 0.005,
     };
-    /// Golden de arquivo, mesma máquina.
+    /// File golden, same machine.
     pub const GOLDEN_FILE: Self = Self::MaxDiff { max: 2, mean: 0.02 };
-    /// Fração mínima de pixels com diferença `> 8` para um **controle** contar como diferente.
+    /// Minimum fraction of pixels with difference `> 8` for a **control** to count as different.
     pub const CONTROL_MIN_FRACTION_OVER_8: f32 = 0.01;
 }
 
-/// Resultado de uma comparação de imagens.
+/// Result of an image comparison.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ImageDiff {
-    /// Diferença máxima por pixel.
+    /// Max difference per pixel.
     pub max: u8,
-    /// Diferença média por pixel.
+    /// Mean difference per pixel.
     pub mean: f32,
-    /// Pixels com diferença `> 2`.
+    /// Pixels with difference `> 2`.
     pub over_2: u32,
-    /// Pixels com diferença `> 8`.
+    /// Pixels with difference `> 8`.
     pub over_8: u32,
-    /// Total de pixels.
+    /// Total pixels.
     pub total: u32,
     histogram: Box<[u32; 256]>,
     diff: Vec<u8>,
@@ -196,12 +196,12 @@ pub struct ImageDiff {
 }
 
 impl ImageDiff {
-    /// Compara `a` com `b` (mesmo tamanho).
+    /// Compares `a` with `b` (same size).
     pub fn compute(a: &Rgba8Image, b: &Rgba8Image) -> Self {
         assert_eq!(
             (a.width, a.height),
             (b.width, b.height),
-            "imagens de tamanhos diferentes"
+            "images of different sizes"
         );
         let mut histogram = Box::new([0u32; 256]);
         let mut diff = Vec::with_capacity(a.data.len() / 4);
@@ -240,12 +240,12 @@ impl ImageDiff {
         out
     }
 
-    /// Pixels com diferença `> threshold`.
+    /// Pixels with difference `> threshold`.
     pub fn over(&self, threshold: u8) -> u32 {
         self.histogram[threshold as usize + 1..].iter().sum()
     }
 
-    /// Fração (0–1) de pixels com diferença `> threshold`.
+    /// Fraction (0–1) of pixels with difference `> threshold`.
     pub fn fraction_over(&self, threshold: u8) -> f32 {
         if self.total == 0 {
             0.0
@@ -254,7 +254,7 @@ impl ImageDiff {
         }
     }
 
-    /// `true` se a diferença cabe em `tol`.
+    /// `true` if the difference fits within `tol`.
     pub fn passes(&self, tol: Tolerance) -> bool {
         match tol {
             Tolerance::Exact => self.max == 0,
@@ -267,12 +267,12 @@ impl ImageDiff {
         }
     }
 
-    /// `true` se as imagens diferem o bastante para um **controle** (§6.3: `over_8 ≥ 1 %`).
+    /// `true` if the images differ enough for a **control** (§6.3: `over_8 ≥ 1 %`).
     pub fn differs(&self) -> bool {
         self.fraction_over(8) >= Tolerance::CONTROL_MIN_FRACTION_OVER_8
     }
 
-    /// Imagem da diferença ampliada ×16 (cinza), para depuração.
+    /// Difference image amplified ×16 (gray), for debugging.
     pub fn diff_image(&self) -> Rgba8Image {
         let data = self
             .diff
@@ -306,7 +306,7 @@ impl fmt::Display for ImageDiff {
     }
 }
 
-/// Slug de um nome de adapter: `"Apple M4 Pro (Metal)"` → `"apple_m4_pro_metal"`.
+/// Slug of an adapter name: `"Apple M4 Pro (Metal)"` → `"apple_m4_pro_metal"`.
 pub fn adapter_slug(name: &str) -> String {
     let mut out = String::new();
     for c in name.chars() {
@@ -323,7 +323,7 @@ fn env_flag(name: &str) -> bool {
     std::env::var(name).is_ok_and(|v| !v.is_empty() && v != "0")
 }
 
-/// Diretório dos golden images da crate em teste: `<CARGO_MANIFEST_DIR>/tests/golden/<adapter>`.
+/// Golden image directory of the crate under test: `<CARGO_MANIFEST_DIR>/tests/golden/<adapter>`.
 pub fn golden_dir(adapter: &str) -> PathBuf {
     let manifest = std::env::var_os("CARGO_MANIFEST_DIR")
         .map(PathBuf::from)
@@ -334,7 +334,7 @@ pub fn golden_dir(adapter: &str) -> PathBuf {
         .join(adapter_slug(adapter))
 }
 
-/// Diretório das imagens de falha: `target/prism/golden/<adapter>`.
+/// Failure image directory: `target/prism/golden/<adapter>`.
 fn failure_dir(adapter: &str) -> PathBuf {
     let target = std::env::var_os("CARGO_TARGET_DIR")
         .map(PathBuf::from)
@@ -342,7 +342,7 @@ fn failure_dir(adapter: &str) -> PathBuf {
             let manifest = std::env::var_os("CARGO_MANIFEST_DIR")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from("."));
-            // crates/<crate> → raiz do workspace.
+            // crates/<crate> → workspace root.
             manifest.join("../../target")
         });
     target
@@ -352,8 +352,8 @@ fn failure_dir(adapter: &str) -> PathBuf {
 }
 
 impl GpuTestContext {
-    /// Compara `a` com `b` e entra em pânico (gravando as imagens em `target/prism/golden/`)
-    /// se a diferença não couber em `tol`. Devolve a diferença medida.
+    /// Compares `a` with `b` and panics (writing the images to `target/prism/golden/`) if the
+    /// difference does not fit within `tol`. Returns the measured difference.
     pub fn assert_images_match(
         &self,
         name: &str,
@@ -371,42 +371,42 @@ impl GpuTestContext {
                 .diff_image()
                 .save_png(&dir.join(format!("{name}.diff.png")));
             panic!(
-                "{name}: imagens diferentes além de {tol:?}: {diff} (imagens em {})",
+                "{name}: images differ beyond {tol:?}: {diff} (images in {})",
                 dir.display()
             );
         }
         diff
     }
 
-    /// Exige que `a` e `b` **difiram** (controle de um teste diferencial, §6.2): pelo menos
-    /// 1 % dos pixels com diferença `> 8`.
+    /// Requires `a` and `b` to **differ** (control of a differential test, §6.2): at least 1 %
+    /// of the pixels with difference `> 8`.
     pub fn assert_images_differ(&self, name: &str, a: &Rgba8Image, b: &Rgba8Image) -> ImageDiff {
         let diff = ImageDiff::compute(a, b);
-        println!("controle {name}: {diff}");
+        println!("control {name}: {diff}");
         assert!(
             diff.differs(),
-            "{name}: o controle deveria diferir (≥ 1 % dos pixels > 8), mas {diff}"
+            "{name}: the control should differ (≥ 1 % of pixels > 8), but {diff}"
         );
         diff
     }
 
-    /// Compara `img` com o golden `<crate>/tests/golden/<adapter>/<name>.png`. Ver o
-    /// [módulo](self) para as variáveis de ambiente.
+    /// Compares `img` with the golden `<crate>/tests/golden/<adapter>/<name>.png`. See the
+    /// [module](self) for the environment variables.
     pub fn assert_golden(&self, name: &str, img: &Rgba8Image, tol: Tolerance) -> Option<ImageDiff> {
         let path = golden_dir(self.adapter_name()).join(format!("{name}.png"));
         if env_flag(UPDATE_GOLDEN_ENV) || !path.exists() {
             assert!(
                 path.exists() || !env_flag(GOLDEN_STRICT_ENV),
-                "golden ausente: {} ({GOLDEN_STRICT_ENV}=1)",
+                "missing golden: {} ({GOLDEN_STRICT_ENV}=1)",
                 path.display()
             );
             img.save_png(&path)
-                .unwrap_or_else(|e| panic!("não consegui gravar {}: {e}", path.display()));
-            println!("SKIP (golden criado) {}", path.display());
+                .unwrap_or_else(|e| panic!("could not write {}: {e}", path.display()));
+            println!("SKIP (golden created) {}", path.display());
             return None;
         }
         let golden = Rgba8Image::load_png(&path)
-            .unwrap_or_else(|e| panic!("não consegui ler {}: {e}", path.display()));
+            .unwrap_or_else(|e| panic!("could not read {}: {e}", path.display()));
         let diff = ImageDiff::compute(&golden, img);
         println!("golden {name}: {diff}");
         if !diff.passes(tol) {
@@ -416,8 +416,8 @@ impl GpuTestContext {
                 .diff_image()
                 .save_png(&dir.join(format!("{name}.diff.png")));
             panic!(
-                "golden {name}: diferença além de {tol:?}: {diff} (obtida e diferença em {}; \
-                 {UPDATE_GOLDEN_ENV}=1 regrava)",
+                "golden {name}: difference beyond {tol:?}: {diff} (actual and difference in {}; \
+                 {UPDATE_GOLDEN_ENV}=1 rewrites)",
                 dir.display()
             );
         }

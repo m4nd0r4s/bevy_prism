@@ -1,20 +1,20 @@
-//! Recovery do device com erros **reais** (bead E2_REC; spike F):
+//! Device recovery with **real** errors (bead E2_REC; spike F):
 //!
 //! - `device_lost`: `wgpu::Device::destroy()` → `ErrorType::DeviceLost`;
-//! - `validation`: um job `RunOnce` com 1 000 000 de workgroups (> 65535) → `ErrorType::Validation`.
+//! - `validation`: a `RunOnce` job with 1,000,000 workgroups (> 65535) → `ErrorType::Validation`.
 //!
-//! Carga estilo boids: `RecSeed` (`RunOnce` + `RerunOnRecovery`) semeia 100k partículas num
-//! buffer **só-GPU**; `RecClear` + `RecStep` rodam todo frame e contam as partículas válidas
-//! (`magic == params[0]`, onde `params` tem cópia na CPU). Um `CpuMirror` (readback do Prism)
-//! acompanha o contador. Depois do erro, o teste exige:
+//! Boids-style load: `RecSeed` (`RunOnce` + `RerunOnRecovery`) seeds 100k particles in a
+//! **GPU-only** buffer; `RecClear` + `RecStep` run every frame and count the valid particles
+//! (`magic == params[0]`, where `params` has a CPU copy). A `CpuMirror` (Prism's readback) tracks
+//! the counter. After the error, the test requires:
 //!
-//! 1. um `GpuStateLost` com o buffer das partículas em `gpu_only_buffers` (e sem `params`);
-//! 2. o device recriado (`GpuDeviceGeneration` avançou) e nenhum pânico (readback incluído);
-//! 3. o `RecSeed` rodou de novo e a contagem voltou a `N` (o que exige `params` re-enviado e as
-//!    partículas re-semeadas), com o tick a avançar: a simulação continua;
-//! 4. `params` lido de volta é igual ao original (`keep_cpu_copy`).
+//! 1. a `GpuStateLost` with the particle buffer in `gpu_only_buffers` (and without `params`);
+//! 2. the device recreated (`GpuDeviceGeneration` advanced) and no panic (readback included);
+//! 3. `RecSeed` ran again and the count went back to `N` (which requires `params` re-uploaded and
+//!    the particles re-seeded), with the tick advancing: the simulation goes on;
+//! 4. `params` read back equals the original (`keep_cpu_copy`).
 //!
-//! Sem adapter (ou com `PRISM_SKIP_GPU=1`) imprime `SKIP`.
+//! Without an adapter (or with `PRISM_SKIP_GPU=1`) it prints `SKIP`.
 //!
 //!   cargo test -p prism_test --test recovery
 
@@ -98,7 +98,7 @@ fn tick(frame: Res<FrameCount>, mut q: Query<&mut RecClear>) {
     }
 }
 
-/// `(tick, válidas)` do último readback.
+/// `(tick, valid)` from the last readback.
 fn stats(world: &mut World) -> Option<(u32, u32, u32)> {
     let mut q = world.query::<&CpuMirror<u32>>();
     let m = q.iter(world).next()?;
@@ -117,7 +117,7 @@ fn scenario(mode: Mode) -> Result<(), String> {
         Mode::Validation => "validation",
     };
     let Some(mut gpu) = GpuTestContext::new() else {
-        println!("SKIP {name}: sem adapter de GPU");
+        println!("SKIP {name}: no GPU adapter");
         return Ok(());
     };
     gpu.set_frame_budget(900);
@@ -162,23 +162,23 @@ fn scenario(mode: Mode) -> Result<(), String> {
     ));
     gpu.spawn(CpuMirror::new(&stats_buf));
 
-    // Fase A: a simulação estabiliza.
+    // Phase A: the simulation stabilizes.
     let healthy = |w: &mut World| stats(w).is_some_and(|(t, c, _)| t > 0 && c == N);
-    let f = gpu.update_until("a simulação inicial", 900, healthy);
+    let f = gpu.update_until("the initial simulation", 900, healthy);
     let (t0, _, age) = stats(gpu.world_mut()).unwrap();
     println!(
-        "[{name}] adapter {}: {N} partículas válidas no frame {f} (tick {t0}, frame_age {age})",
+        "[{name}] adapter {}: {N} valid particles at frame {f} (tick {t0}, frame_age {age})",
         gpu.adapter_name()
     );
     let gen_before = gpu.world().resource::<GpuDeviceGeneration>().get();
 
-    // Erro real.
+    // Real error.
     match mode {
         Mode::DeviceLost => {
             let device = gpu.world().resource::<RenderDevice>().clone();
             destroy_device(&device);
             println!(
-                "[{name}] wgpu::Device::destroy() no frame {}",
+                "[{name}] wgpu::Device::destroy() at frame {}",
                 gpu.world().resource::<FrameCount>().0
             );
         }
@@ -190,15 +190,15 @@ fn scenario(mode: Mode) -> Result<(), String> {
                 RunOnce,
             ));
             println!(
-                "[{name}] job com 1 000 000 de workgroups no frame {}",
+                "[{name}] job with 1,000,000 workgroups at frame {}",
                 gpu.world().resource::<FrameCount>().0
             );
         }
     }
     let lost_at = gpu.world().resource::<FrameCount>().0;
 
-    // Fase B: GpuStateLost, device novo, seed de novo e contagem completa com tick novo.
-    let frames = gpu.update_until("a recuperação", 900, |w| {
+    // Phase B: GpuStateLost, new device, seed again and full count with a new tick.
+    let frames = gpu.update_until("the recovery", 900, |w| {
         let lost = !w.resource::<Log>().lost.is_empty();
         let generation = w.resource::<GpuDeviceGeneration>().get();
         let seeds = w.resource::<Log>().seed_runs;
@@ -207,7 +207,7 @@ fn scenario(mode: Mode) -> Result<(), String> {
             && stats(w).is_some_and(|(t, c, _)| t > lost_at + 2 && c == N)
     });
     let (t1, c1, age1) = stats(gpu.world_mut()).unwrap();
-    // Mais 30 frames: continua estável.
+    // 30 more frames: still stable.
     gpu.update_n(30);
     let (t2, c2, _) = stats(gpu.world_mut()).unwrap();
 
@@ -218,8 +218,8 @@ fn scenario(mode: Mode) -> Result<(), String> {
     let st = gpu.world().resource::<GpuRecoveryState>().clone();
     let generation = gpu.world().resource::<GpuDeviceGeneration>().get();
     println!(
-        "[{name}] GpuStateLost {{ error: {:?}, recovery: {}, gpu_only_buffers: {} }} ({n_lost} mensagem(ns)); \
-         recuperações {}, residuais {}, geração do device {gen_before} → {generation}",
+        "[{name}] GpuStateLost {{ error: {:?}, recovery: {}, gpu_only_buffers: {} }} ({n_lost} message(s)); \
+         recoveries {}, residuals {}, device generation {gen_before} → {generation}",
         ev.error,
         ev.recovery,
         ev.gpu_only_buffers.len(),
@@ -227,33 +227,33 @@ fn scenario(mode: Mode) -> Result<(), String> {
         st.residual_errors(),
     );
     println!(
-        "[{name}] recuperado em {frames} frames: tick {t1}, {c1} válidas (frame_age {age1}); \
-         +30 frames: tick {t2}, {c2} válidas; RecSeed rodou {seed_runs}×"
+        "[{name}] recovered in {frames} frames: tick {t1}, {c1} valid (frame_age {age1}); \
+         +30 frames: tick {t2}, {c2} valid; RecSeed ran {seed_runs}×"
     );
     let params_back = gpu.read(&params);
 
     let mut fails = Vec::new();
     if !ev.gpu_only_buffers.contains(&particles.id()) {
-        fails.push("partículas (só-GPU) fora de gpu_only_buffers".to_string());
+        fails.push("particles (GPU-only) missing from gpu_only_buffers".to_string());
     }
     if ev.gpu_only_buffers.contains(&params.id()) {
-        fails.push("params (keep_cpu_copy) marcado como só-GPU".into());
+        fails.push("params (keep_cpu_copy) marked as GPU-only".into());
     }
     if st.recoveries() != 1 {
-        fails.push(format!("{} recuperações (esperado 1)", st.recoveries()));
+        fails.push(format!("{} recoveries (expected 1)", st.recoveries()));
     }
     if c2 != N || t2 <= t1 {
-        fails.push(format!("simulação parou: tick {t1}→{t2}, válidas {c2}"));
+        fails.push(format!("simulation stopped: tick {t1}→{t2}, valid {c2}"));
     }
     if params_back != [MAGIC, 0, 0, 0] {
-        fails.push(format!("params voltou {params_back:?}"));
+        fails.push(format!("params came back as {params_back:?}"));
     }
     if seed_runs != 2 {
-        fails.push(format!("RecSeed rodou {seed_runs}× (esperado 2)"));
+        fails.push(format!("RecSeed ran {seed_runs}× (expected 2)"));
     }
     if fails.is_empty() {
         println!(
-            "PASS {name}: recuperou de {:?} real e a carga continuou",
+            "PASS {name}: recovered from a real {:?} and the load continued",
             ev.error
         );
         Ok(())

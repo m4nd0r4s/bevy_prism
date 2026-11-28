@@ -1,4 +1,4 @@
-// Recovery: semeia as partículas (buffer só-GPU). `RunOnce` + `RerunOnRecovery`.
+// Recovery: seeds the particles (GPU-only buffer). `RunOnce` + `RerunOnRecovery`.
 import prism_generated::rec_seed::particles;
 
 @compute @workgroup_size(64)

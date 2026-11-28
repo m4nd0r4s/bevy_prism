@@ -1,11 +1,12 @@
-//! Preview 2D (feature `2d`, Fase 5 §6.1, prism-0cz.35): cenas fixas numa `Camera2d` offscreen
-//! para os goldens de `SurfaceMaterial2d`, `SpriteSurface` e do pós no `Core2d`.
+//! 2D preview (`2d` feature, Phase 5 §6.1, prism-0cz.35): fixed scenes in an offscreen `Camera2d`
+//! for the goldens of `SurfaceMaterial2d`, `SpriteSurface` and post-processing in `Core2d`.
 //!
-//! Como o [`preview`](crate::preview) 3D: [`GpuTestContext::render_preview_2d`] monta a cena,
-//! chama o `spawn` do teste com as [`PreviewAnchors2d`], espera os pipelines, captura até duas
-//! capturas seguidas serem iguais e despawna tudo. A câmera é ortográfica com 1 unidade de mundo
-//! = 1 pixel do alvo, centrada na origem, `Tonemapping::None`, `Msaa::Off` e
-//! `DebandDither::Disabled`; o fundo é [`PreviewSettings2d::clear_color`].
+//! Like the 3D [`preview`](crate::preview): [`GpuTestContext::render_preview_2d`] builds the
+//! scene, calls the test's `spawn` with the [`PreviewAnchors2d`], waits for the pipelines,
+//! captures until two consecutive captures are equal and despawns everything. The camera is
+//! orthographic with 1 world unit = 1 target pixel, centered on the origin, `Tonemapping::None`,
+//! `Msaa::Off` and `DebandDither::Disabled`; the background is
+//! [`PreviewSettings2d::clear_color`].
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::{ClearColorConfig, RenderTarget};
@@ -18,16 +19,16 @@ use crate::GpuTestContext;
 use crate::golden::Rgba8Image;
 use crate::preview::{PreviewEntity, PreviewPost, new_entities};
 
-/// Cenas fixas do preview 2D. O alvo é quadrado ([`PreviewSettings2d::size`]); as âncoras estão
-/// em pixels, com a origem no centro.
+/// Fixed 2D preview scenes. The target is square ([`PreviewSettings2d::size`]); anchors are in
+/// pixels, with the origin at the center.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PreviewScene2d {
-    /// Uma âncora no centro (o teste desenha um quad de [`PreviewAnchors2d::quad_size`]).
+    /// One anchor at the center (the test draws a quad of [`PreviewAnchors2d::quad_size`]).
     Quad,
-    /// Três âncoras lado a lado (`x = -size/3, 0, size/3`), para sprites ou quads.
+    /// Three anchors side by side (`x = -size/3, 0, size/3`), for sprites or quads.
     SpriteRow,
-    /// Uma âncora no centro; o teste usa [`PreviewAnchors2d::atlas`] (2×2 quadros de cores
-    /// diferentes) com [`PreviewAnchors2d::atlas_layout`].
+    /// One anchor at the center; the test uses [`PreviewAnchors2d::atlas`] (2×2 frames of
+    /// different colors) with [`PreviewAnchors2d::atlas_layout`].
     Atlas,
 }
 
@@ -43,18 +44,18 @@ impl PreviewScene2d {
     }
 }
 
-/// Configuração do preview 2D.
+/// Configuration of the 2D preview.
 #[derive(Clone, Debug)]
 pub struct PreviewSettings2d {
-    /// Tamanho do alvo (padrão 128×128).
+    /// Target size (default 128×128).
     pub size: UVec2,
-    /// Cor de fundo (padrão cinza-escuro `srgb(0.1, 0.1, 0.12)`).
+    /// Background color (default dark gray `srgb(0.1, 0.1, 0.12)`).
     pub clear_color: Color,
-    /// Tonemapping (padrão `None`).
+    /// Tonemapping (default `None`).
     pub tonemapping: Tonemapping,
-    /// Frames extras depois de os pipelines estarem prontos.
+    /// Extra frames after the pipelines are ready.
     pub frames: u32,
-    /// Componentes de pós-processamento na `Camera2d` ([`Self::post`]).
+    /// Post-processing components on the `Camera2d` ([`Self::post`]).
     pub post: PreviewPost,
 }
 
@@ -71,34 +72,34 @@ impl Default for PreviewSettings2d {
 }
 
 impl PreviewSettings2d {
-    /// Acrescenta `bundle` à câmera 2D do preview (efeitos de pós-processamento).
+    /// Adds `bundle` to the preview's 2D camera (post-processing effects).
     pub fn post<B: Bundle + Clone>(mut self, bundle: B) -> Self {
         self.post.push(bundle);
         self
     }
 }
 
-/// O que o `spawn` de [`GpuTestContext::render_preview_2d_with`] recebe.
+/// What the `spawn` of [`GpuTestContext::render_preview_2d_with`] receives.
 #[derive(Clone, Debug)]
 pub struct PreviewAnchors2d {
-    /// Onde pôr os objetos de teste (dependem da [`PreviewScene2d`]).
+    /// Where to put the test objects (depends on the [`PreviewScene2d`]).
     pub transforms: Vec<Transform>,
-    /// Lado sugerido de um quad/sprite (um quarto do alvo).
+    /// Suggested side of a quad/sprite (a quarter of the target).
     pub quad_size: f32,
-    /// `Rectangle` de lado [`Self::quad_size`] para `Mesh2d` (com UVs).
+    /// `Rectangle` of side [`Self::quad_size`] for `Mesh2d` (with UVs).
     pub quad: Handle<Mesh>,
-    /// Imagem branca 4×4 (sRGB, nearest), para sprites tingidos.
+    /// 4×4 white image (sRGB, nearest), for tinted sprites.
     pub white: Handle<Image>,
-    /// Atlas 32×32 com 2×2 quadros de 16×16 (nearest): 0 vermelho, 1 verde, 2 azul, 3 amarelo
-    /// (ordem de leitura, de cima para baixo); cada quadro tem o texel do canto superior
-    /// esquerdo branco, para o `flip` ser visível.
+    /// 32×32 atlas with 2×2 frames of 16×16 (nearest): 0 red, 1 green, 2 blue, 3 yellow
+    /// (reading order, top to bottom); each frame has its top-left texel white, so `flip` is
+    /// visible.
     pub atlas: Handle<Image>,
-    /// Layout 2×2 de [`Self::atlas`].
+    /// 2×2 layout of [`Self::atlas`].
     pub atlas_layout: Handle<TextureAtlasLayout>,
 }
 
 impl GpuTestContext {
-    /// Renderiza `scene` com [`PreviewSettings2d::default`]; `spawn` põe os objetos de teste.
+    /// Renders `scene` with [`PreviewSettings2d::default`]; `spawn` places the test objects.
     pub fn render_preview_2d(
         &mut self,
         scene: PreviewScene2d,
@@ -107,8 +108,8 @@ impl GpuTestContext {
         self.render_preview_2d_with(scene, &PreviewSettings2d::default(), spawn)
     }
 
-    /// Renderiza `scene` com `settings`; tudo o que `spawn` criar é despawnado no fim. Entra em
-    /// pânico se algum pipeline falhar ou se a cena não estabilizar.
+    /// Renders `scene` with `settings`; everything `spawn` creates is despawned at the end.
+    /// Panics if any pipeline fails or if the scene does not stabilize.
     pub fn render_preview_2d_with(
         &mut self,
         scene: PreviewScene2d,
@@ -121,8 +122,8 @@ impl GpuTestContext {
         image
     }
 
-    /// Como [`Self::render_preview_2d_with`], e roda `probe` com a cena ainda montada (para ler
-    /// o render world, por exemplo os lotes da fase 2D).
+    /// Like [`Self::render_preview_2d_with`], and runs `probe` with the scene still built (to
+    /// read the render world, e.g. the 2D phase's batches).
     pub fn render_preview_2d_probe<R>(
         &mut self,
         scene: PreviewScene2d,
@@ -225,7 +226,7 @@ fn solid_image(n: u32, rgba: [u8; 4]) -> Image {
     rgba_image(n, n, rgba.repeat((n * n) as usize))
 }
 
-/// 32×32, quadros 16×16: vermelho, verde / azul, amarelo; o texel (0,0) de cada quadro é branco.
+/// 32×32, 16×16 frames: red, green / blue, yellow; texel (0,0) of each frame is white.
 fn atlas_image() -> Image {
     const COLORS: [[u8; 4]; 4] = [
         [220, 40, 40, 255],

@@ -1,14 +1,15 @@
-//! Harness de hot reload (`docs/phase-4-design.md` §6.1, B7).
+//! Hot reload harness (`docs/phase-4-design.md` §6.1, B7).
 //!
-//! Com [`GpuTestConfig::hot_reload`](crate::GpuTestConfig::hot_reload), a fonte de assets
-//! `Default` do [`GpuTestContext`](crate::GpuTestContext) vira uma pasta **em memória** (`MemoryAssetReader` + `Dir`)
-//! com um watcher falso que entrega o `Sender<AssetSourceEvent>` do Bevy — o mesmo padrão dos
-//! testes do `bevy_asset` (`lib.rs:2590-2625`), sem a feature `file_watcher` (o `notify` não está
-//! no lockfile). O caminho até o `AssetServer` é o do watcher real (`queue_ancestors` incluído):
-//! um `.mat.ron` modificado recarrega os filhos que o leram com `read_asset_bytes`.
+//! With [`GpuTestConfig::hot_reload`](crate::GpuTestConfig::hot_reload), the `Default` asset
+//! source of the [`GpuTestContext`](crate::GpuTestContext) becomes an **in-memory** folder
+//! (`MemoryAssetReader` + `Dir`) with a fake watcher that hands out Bevy's
+//! `Sender<AssetSourceEvent>` — the same pattern as `bevy_asset`'s tests (`lib.rs:2590-2625`),
+//! without the `file_watcher` feature (`notify` is not in the lockfile). The path to the
+//! `AssetServer` is the real watcher's (`queue_ancestors` included): a modified `.mat.ron`
+//! reloads the children that read it with `read_asset_bytes`.
 //!
-//! Os arquivos de `<crate>/assets/` são copiados para a memória na criação; os módulos embutidos
-//! (`embedded://`) continuam na fonte `embedded`.
+//! The files in `<crate>/assets/` are copied into memory on creation; built-in modules
+//! (`embedded://`) stay in the `embedded` source.
 //!
 //! ```no_run
 //! use prism_test::{GpuTestConfig, GpuTestContext};
@@ -16,7 +17,7 @@
 //! let mut gpu = GpuTestContext::with_config(GpuTestConfig { hot_reload: true, ..Default::default() }).unwrap();
 //! let fs = gpu.hot_assets().unwrap().clone();
 //! fs.write("materials/rock.mat.ron", "( params: ( moss_amount: 0.3 ) )");
-//! // ... carregar, avançar frames ...
+//! // ... load, advance frames ...
 //! fs.modify("materials/rock.mat.ron", "( params: ( moss_amount: 0.9 ) )");
 //! ```
 
@@ -29,7 +30,7 @@ use bevy::prelude::*;
 
 type Send_ = Arc<dyn Fn(AssetSourceEvent) + Send + Sync>;
 
-/// A pasta de assets em memória de um [`GpuTestContext`](crate::GpuTestContext) com hot reload.
+/// The in-memory assets folder of a [`GpuTestContext`](crate::GpuTestContext) with hot reload.
 #[derive(Clone)]
 pub struct HotAssets {
     dir: Dir,
@@ -40,7 +41,7 @@ struct FakeWatcher;
 impl AssetWatcher for FakeWatcher {}
 
 impl HotAssets {
-    /// Registra a fonte `Default` em memória em `app` (antes do `AssetPlugin`).
+    /// Registers the in-memory `Default` source in `app` (before the `AssetPlugin`).
     pub(crate) fn install(app: &mut App) -> Self {
         let dir = Dir::default();
         let reader = MemoryAssetReader { root: dir.clone() };
@@ -87,53 +88,55 @@ impl HotAssets {
         match s {
             Some(f) => f(e),
             None => {
-                panic!("prism_test: o watcher falso não foi criado (hot_reload sem AssetPlugin?)")
+                panic!(
+                    "prism_test: the fake watcher was not created (hot_reload without AssetPlugin?)"
+                )
             }
         }
     }
 
-    /// Grava `path` sem avisar o watcher (estado inicial, antes de carregar).
+    /// Writes `path` without notifying the watcher (initial state, before loading).
     pub fn write(&self, path: &str, text: &str) {
         self.dir.insert_asset_text(Path::new(path), text);
     }
 
-    /// Grava bytes sem avisar o watcher.
+    /// Writes bytes without notifying the watcher.
     pub fn write_bytes(&self, path: &str, bytes: Vec<u8>) {
         self.dir.insert_asset(Path::new(path), bytes);
     }
 
-    /// Grava `path` e manda `AssetSourceEvent::ModifiedAsset` (como o watcher real).
+    /// Writes `path` and sends `AssetSourceEvent::ModifiedAsset` (like the real watcher).
     pub fn modify(&self, path: &str, text: &str) {
         self.write(path, text);
         self.send(AssetSourceEvent::ModifiedAsset(PathBuf::from(path)));
     }
 
-    /// Manda `AssetSourceEvent::ModifiedAsset` sem gravar (o arquivo já foi gravado por outro
-    /// caminho, ex.: o save-back do `prism_asset` com um `MatStore` sobre a [`Self::dir`]).
+    /// Sends `AssetSourceEvent::ModifiedAsset` without writing (the file was already written some
+    /// other way, e.g. `prism_asset`'s save-back with a `MatStore` over [`Self::dir`]).
     pub fn notify(&self, path: &str) {
         self.send(AssetSourceEvent::ModifiedAsset(PathBuf::from(path)));
     }
 
-    /// Como [`Self::modify`], com bytes.
+    /// Like [`Self::modify`], with bytes.
     pub fn modify_bytes(&self, path: &str, bytes: Vec<u8>) {
         self.write_bytes(path, bytes);
         self.send(AssetSourceEvent::ModifiedAsset(PathBuf::from(path)));
     }
 
-    /// Conteúdo atual de `path` como texto.
+    /// Current contents of `path` as text.
     pub fn read(&self, path: &str) -> Option<String> {
         self.dir
             .get_asset(Path::new(path))
             .map(|d| String::from_utf8_lossy(d.value()).into_owned())
     }
 
-    /// Remove `path` e manda `AssetSourceEvent::RemovedAsset`.
+    /// Removes `path` and sends `AssetSourceEvent::RemovedAsset`.
     pub fn remove(&self, path: &str) {
         self.dir.remove_asset(Path::new(path));
         self.send(AssetSourceEvent::RemovedAsset(PathBuf::from(path)));
     }
 
-    /// A `Dir` em memória.
+    /// The in-memory `Dir`.
     pub fn dir(&self) -> &Dir {
         &self.dir
     }

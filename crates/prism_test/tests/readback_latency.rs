@@ -1,10 +1,11 @@
-//! Bug prism-qzi.25: o `frame_age` do readback tem de ser a idade **real** dos dados.
+//! Bug prism-qzi.25: the readback's `frame_age` must be the **real** age of the data.
 //!
-//! Um kernel grava, todo frame, o `FrameCount` do main world (uniform atualizado no `Update`)
-//! num buffer de 256k `u32`. Um `CpuMirror` e um `commands.readback(..).every_frame()` leem-no de
-//! volta; em cada chegada, a idade real é `FrameCount atual − valor gravado pela GPU`, que tem de
-//! ser igual ao `frame_age` reportado. Roda com e sem pipelined rendering. O caminho do Bevy
-//! (`ReadbackBackend::Bevy`, só estimativa) é medido e impresso para comparação, sem assert.
+//! Every frame, a kernel writes the main world's `FrameCount` (a uniform updated in `Update`)
+//! into a buffer of 256k `u32`. A `CpuMirror` and a `commands.readback(..).every_frame()` read it
+//! back; on each arrival, the real age is `current FrameCount − value written by the GPU`, which
+//! must equal the reported `frame_age`. Runs with and without pipelined rendering. Bevy's path
+//! (`ReadbackBackend::Bevy`, an estimate only) is measured and printed for comparison, without
+//! asserting.
 
 use std::collections::BTreeMap;
 
@@ -25,7 +26,7 @@ struct Stamp {
     tick: u32,
 }
 
-/// `(frame_age reportado, idade real)` → ocorrências, por origem.
+/// `(reported frame_age, real age)` → occurrences, per source.
 #[derive(Resource, Default)]
 struct Ages {
     mirror: BTreeMap<(u32, u32), u32>,
@@ -44,7 +45,7 @@ fn check_mirror(frame: Res<FrameCount>, q: Query<Ref<CpuMirror<u32>>>, mut ages:
         let Some(v) = m.latest().filter(|_| m.is_changed()) else {
             continue;
         };
-        // Quadros ainda não escritos (tick 0) não contam.
+        // Frames not yet written (tick 0) do not count.
         if v[0] == 0 {
             continue;
         }
@@ -105,7 +106,7 @@ fn measure(pipelined: bool, backend: ReadbackBackend) -> Option<Ages> {
 fn report(label: &str, ages: &Ages) -> (u32, u32) {
     let fmt = |m: &BTreeMap<(u32, u32), u32>| {
         m.iter()
-            .map(|((rep, real), n)| format!("reportado {rep}/real {real}: {n}"))
+            .map(|((rep, real), n)| format!("reported {rep}/real {real}: {n}"))
             .collect::<Vec<_>>()
             .join(", ")
     };
@@ -129,17 +130,17 @@ fn prism_path_is_truthful(pipelined: bool) {
     let label = if pipelined {
         "prism, pipelined"
     } else {
-        "prism, sem pipelined"
+        "prism, not pipelined"
     };
     let Some(ages) = measure(pipelined, ReadbackBackend::Prism) else {
-        println!("SKIP {label}: sem adapter de GPU");
+        println!("SKIP {label}: no GPU adapter");
         return;
     };
     let (total, wrong) = report(label, &ages);
-    assert!(total > 400, "[{label}] poucas chegadas: {total}");
-    assert_eq!(wrong, 0, "[{label}] frame_age diferente da idade real");
-    assert_eq!(ages.incoherent, 0, "[{label}] dados incoerentes");
-    println!("PASS {label}: {total} chegadas, frame_age == idade real em todas");
+    assert!(total > 400, "[{label}] too few arrivals: {total}");
+    assert_eq!(wrong, 0, "[{label}] frame_age differs from the real age");
+    assert_eq!(ages.incoherent, 0, "[{label}] incoherent data");
+    println!("PASS {label}: {total} arrivals, frame_age == real age in all of them");
 }
 
 #[test]
@@ -152,16 +153,16 @@ fn frame_age_matches_gpu_stamp_with_pipelining() {
     prism_path_is_truthful(true);
 }
 
-/// Só mede (o caminho do Bevy reporta uma estimativa).
+/// Measures only (Bevy's path reports an estimate).
 #[test]
 fn bevy_backend_estimate_for_comparison() {
     for pipelined in [false, true] {
         let label = format!("bevy, pipelined={pipelined}");
         let Some(ages) = measure(pipelined, ReadbackBackend::Bevy) else {
-            println!("SKIP {label}: sem adapter de GPU");
+            println!("SKIP {label}: no GPU adapter");
             return;
         };
         let (total, wrong) = report(&label, &ages);
-        println!("[{label}] {total} chegadas, {wrong} com frame_age ≠ idade real (estimativa)");
+        println!("[{label}] {total} arrivals, {wrong} with frame_age ≠ real age (estimate)");
     }
 }

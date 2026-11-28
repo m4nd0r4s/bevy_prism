@@ -1,5 +1,5 @@
-//! Preview 2D (Fase 5 §6.1, prism-0cz.35; feature `2d`): goldens exatos de quad (`Mesh2d` +
-//! `ColorMaterial`), fileira de sprites, atlas com `flip_x` e pós numa `Camera2d`.
+//! 2D preview (Phase 5 §6.1, prism-0cz.35; `2d` feature): exact goldens of a quad (`Mesh2d` +
+//! `ColorMaterial`), a row of sprites, an atlas with `flip_x` and post-processing on a `Camera2d`.
 //!
 //! `cargo test -p prism_test --features 2d --test golden_2d`.
 
@@ -25,7 +25,7 @@ fn preview2d_quad_golden(gpu: &mut GpuTestContext) {
     gpu.assert_golden("preview2d_quad", &a, Tolerance::Exact);
     let b = quad(gpu, &s);
     gpu.assert_images_match("preview2d_quad_repeat", &a, &b, Tolerance::Exact);
-    // O quad laranja de 32×32 no centro do alvo 128×128, fundo cinza-escuro.
+    // The 32×32 orange quad at the center of the 128×128 target, dark gray background.
     let near = |p: [u8; 4], c: [u8; 3]| (0..3).all(|i| p[i].abs_diff(c[i]) <= 1);
     assert!(
         near(a.pixel(64, 64), [230, 128, 51]),
@@ -79,12 +79,12 @@ fn preview2d_atlas_flip_golden(gpu: &mut GpuTestContext) {
     let plain = atlas(gpu, 1, false);
     let flipped = atlas(gpu, 1, true);
     gpu.assert_golden("preview2d_atlas_1_flip", &flipped, Tolerance::Exact);
-    // Quadro 1 = verde; o texel branco do canto vai da esquerda (sem flip) para a direita.
+    // Frame 1 = green; the white corner texel moves from the left (no flip) to the right.
     assert_eq!(plain.pixel(64, 64)[..3], [40, 200, 60]);
     assert_eq!(plain.pixel(33, 33)[..3], [255, 255, 255]);
     assert_eq!(flipped.pixel(33, 33)[..3], [40, 200, 60]);
     assert_eq!(flipped.pixel(94, 33)[..3], [255, 255, 255]);
-    // Controle: só o bloco 4×4 do texel branco muda de lado (16 + 16 pixels).
+    // Control: only the white texel's 4×4 block switches sides (16 + 16 pixels).
     let d = prism_test::ImageDiff::compute(&plain, &flipped);
     assert_eq!(d.over_8, 32, "{d}");
 }

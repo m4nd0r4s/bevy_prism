@@ -1,8 +1,8 @@
-//! Harness de golden images (prism-aov.24) com cenas `StandardMaterial`: cada modo de render
-//! que os testes de surface material usam (forward, MSAA, prepass+SSAO, masked, deferred, OIT)
-//! tem um golden de arquivo, e um controle prova que a comparação enxerga a sombra.
+//! Golden image harness (prism-aov.24) with `StandardMaterial` scenes: each render mode the
+//! surface material tests use (forward, MSAA, prepass+SSAO, masked, deferred, OIT) has a file
+//! golden, and a control proves the comparison sees the shadow.
 //!
-//! Golden images: `tests/golden/<adapter>/*.png`; `PRISM_UPDATE_GOLDEN=1` regrava.
+//! Golden images: `tests/golden/<adapter>/*.png`; `PRISM_UPDATE_GOLDEN=1` rewrites them.
 
 use bevy::light::NotShadowCaster;
 use bevy::post_process::effect_stack::Vignette;
@@ -12,7 +12,7 @@ use prism_test::{
     row_materials,
 };
 
-/// As três esferas de referência, opcionalmente sem projetar sombra.
+/// The three reference spheres, optionally without casting shadows.
 fn row(
     gpu: &mut GpuTestContext,
     scene: PreviewScene,
@@ -64,7 +64,7 @@ fn std_row_forward_golden_and_shadow_control(gpu: &mut GpuTestContext) {
         true,
     );
     gpu.assert_golden("std_row_forward", &a, Tolerance::GOLDEN_FILE);
-    // Determinismo dentro do mesmo processo: a mesma cena de novo é idêntica.
+    // Determinism within the same process: the same scene again is identical.
     let b = row(
         gpu,
         PreviewScene::SpheresRow,
@@ -75,7 +75,7 @@ fn std_row_forward_golden_and_shadow_control(gpu: &mut GpuTestContext) {
         true,
     );
     gpu.assert_images_match("std_row_forward_repeat", &a, &b, Tolerance::Exact);
-    // Controle: sem sombra das esferas a imagem TEM de diferir.
+    // Control: without the spheres' shadows the image MUST differ.
     let c = row(
         gpu,
         PreviewScene::SpheresRow,
@@ -160,9 +160,9 @@ fn std_oit_golden(gpu: &mut GpuTestContext) {
     gpu.assert_golden("std_oit_blend", &a, Tolerance::GOLDEN_FILE);
 }
 
-/// Preview com pós (Fase 5 §6.1, prism-0cz.35): a `Vignette` do Bevy na câmera do preview por
-/// [`PreviewSettings::post`]. Golden exato (reexecução 0/255), repetição idêntica e controle sem
-/// o efeito.
+/// Preview with post-processing (Phase 5 §6.1, prism-0cz.35): Bevy's `Vignette` on the preview
+/// camera via [`PreviewSettings::post`]. Exact golden (rerun 0/255), identical repetition and a
+/// control without the effect.
 #[prism_test]
 fn std_row_post_vignette_golden(gpu: &mut GpuTestContext) {
     let plain = PreviewSettings::default();
@@ -190,9 +190,9 @@ fn std_row_post_vignette_golden(gpu: &mut GpuTestContext) {
     gpu.assert_images_differ("std_row_post_vignette_control", &a, &c);
 }
 
-/// Depth + normal + motion vectors (o que o `bevy_prism::scene` lê). Golden exato; contra o
-/// forward sem prepass só difere pela normal quantizada que o main pass relê do prepass
-/// (`LOAD_PREPASS_NORMALS`): poucos pixels > 2.
+/// Depth + normal + motion vectors (what `bevy_prism::scene` reads). Exact golden; against
+/// forward without prepass it only differs by the quantized normal the main pass rereads from the
+/// prepass (`LOAD_PREPASS_NORMALS`): few pixels > 2.
 #[prism_test]
 fn std_row_prepass_motion_golden(gpu: &mut GpuTestContext) {
     let s = PreviewSettings {

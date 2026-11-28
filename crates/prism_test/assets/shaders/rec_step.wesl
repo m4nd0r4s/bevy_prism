@@ -1,5 +1,5 @@
-// Recovery: integra as partículas (estilo boids, sem vizinhança) e conta as válidas, isto é,
-// com `magic` igual a `params[0]` (buffer com cópia na CPU, re-enviado pelo Bevy no recover).
+// Recovery: integrates the particles (boids-style, without neighbors) and counts the valid ones,
+// i.e. those with `magic` equal to `params[0]` (buffer with a CPU copy, re-uploaded by Bevy on recovery).
 import prism_generated::rec_step::{particles, params, stats};
 
 @compute @workgroup_size(64)

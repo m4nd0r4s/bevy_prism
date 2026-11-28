@@ -7,13 +7,13 @@ license.workspace = true
 publish = false
 
 [features]
-# Liga `ScheduleBuildSettings::shuffle_seed` (feature `debug` do Bevy, que liga a do `bevy_ecs`).
-# ⚠️ Recompila o `bevy_ecs` e tudo o que depende dele (o Bevy inteiro) num conjunto separado de
-# artefatos. (Uma dependência direta `bevy_ecs` quebraria os derives do Bevy nesta crate.) Ver
-# `docs/phase-2-design.md`, "Leva 1 — Robustez". Uso: `cargo test -p <crate> --features prism_test/shuffle`.
+# Enables `ScheduleBuildSettings::shuffle_seed` (Bevy's `debug` feature, which enables `bevy_ecs`'s).
+# ⚠️ Recompiles `bevy_ecs` and everything that depends on it (all of Bevy) into a separate set of
+# artifacts. (A direct `bevy_ecs` dependency would break Bevy's derives in this crate.) See
+# `docs/phase-2-design.md`, "Wave 1 — Robustness". Usage: `cargo test -p <crate> --features prism_test/shuffle`.
 shuffle = ["bevy/debug"]
-# Preview 2D (`preview2d`: `Camera2d`, sprites, `Mesh2d`; Fase 5 §6.1). Liga o `bevy_sprite` e o
-# `bevy_sprite_render` do Bevy: ⚠️ recompila o `bevy_internal` (outra árvore de artefatos).
+# 2D preview (`preview2d`: `Camera2d`, sprites, `Mesh2d`; Phase 5 §6.1). Enables Bevy's
+# `bevy_sprite` and `bevy_sprite_render`: ⚠️ recompiles `bevy_internal` (another artifact tree).
 2d = ["bevy/bevy_sprite", "bevy/bevy_sprite_render"]
 
 [dependencies]
@@ -24,7 +24,7 @@ prism_shader.workspace = true
 prism_gpu.workspace = true
 prism_compute.workspace = true
 prism_macros.workspace = true
-# Golden images (PNG). O `png` direto evita ligar a feature `png` do `image` (recompilaria o Bevy).
+# Golden images (PNG). Depending on `png` directly avoids enabling `image`'s `png` feature (it would recompile Bevy).
 png = "0.18.1"
 
 [[test]]

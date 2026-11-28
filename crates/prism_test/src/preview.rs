@@ -1,18 +1,18 @@
-//! Render headless de cenas fixas para golden tests de materiais (`docs/phase-3-design.md` §6.1).
+//! Headless rendering of fixed scenes for material golden tests (`docs/phase-3-design.md` §6.1).
 //!
-//! [`GpuTestContext::render_preview_with`] monta uma [`PreviewScene`] (chão, caixa ao fundo,
-//! luz direcional e luz pontual, ambas com sombra), chama o `spawn` do teste com as
-//! [`PreviewAnchors`] (onde pôr os objetos de teste), espera os pipelines ficarem prontos,
-//! captura a imagem (`Screenshot` de um `RenderTarget::Image`) e despawna tudo, para o mesmo
-//! contexto poder renderizar a variante seguinte (teste diferencial).
+//! [`GpuTestContext::render_preview_with`] builds a [`PreviewScene`] (floor, box in the
+//! background, directional light and point light, both with shadows), calls the test's `spawn`
+//! with the [`PreviewAnchors`] (where to put the test objects), waits for the pipelines to be
+//! ready, captures the image (`Screenshot` of a `RenderTarget::Image`) and despawns everything,
+//! so the same context can render the next variant (differential test).
 //!
-//! A espera não usa tempo fixo: roda frames até não haver pipelines na fila do `PipelineCache`
-//! por vários frames seguidos, mais [`PreviewSettings::frames`], e só aceita a captura quando
-//! duas capturas seguidas são iguais.
+//! The wait does not use a fixed time: it runs frames until there are no pipelines queued in the
+//! `PipelineCache` for several frames in a row, plus [`PreviewSettings::frames`], and only
+//! accepts the capture when two consecutive captures are equal.
 //!
-//! Pós-processamento (Fase 5 §6.1): [`PreviewSettings::post`] insere componentes na câmera do
-//! preview (um efeito do Bevy como `Vignette`, ou um `PostProcessMaterial` do Prism); a cena 2D
-//! fica em `preview2d` (feature `2d`).
+//! Post-processing (Phase 5 §6.1): [`PreviewSettings::post`] inserts components on the preview
+//! camera (a Bevy effect such as `Vignette`, or a Prism `PostProcessMaterial`); the 2D scene
+//! lives in `preview2d` (`2d` feature).
 
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -37,20 +37,20 @@ use prism_bevy_compat::schedule::RenderApp;
 use crate::GpuTestContext;
 use crate::golden::Rgba8Image;
 
-/// Cenas fixas de preview. Todas têm o mesmo cenário (chão 12×12 cinza, caixa verde ao fundo,
-/// luz direcional + luz pontual laranja, ambas com sombra, câmera perspectiva olhando para a
-/// origem); mudam as âncoras.
+/// Fixed preview scenes. All share the same set (12×12 gray floor, green box in the background,
+/// directional light + orange point light, both with shadows, perspective camera looking at the
+/// origin); only the anchors change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PreviewScene {
-    /// Uma âncora no centro, `y = 0.6`.
+    /// One anchor at the center, `y = 0.6`.
     Sphere,
-    /// Três âncoras lado a lado (`x = -1.5, 0, 1.5`; a do meio mais à frente).
+    /// Three anchors side by side (`x = -1.5, 0, 1.5`; the middle one further forward).
     SpheresRow,
-    /// Como [`Self::SpheresRow`]; o teste usa [`PreviewAnchors::checker`] como máscara de alpha.
+    /// Like [`Self::SpheresRow`]; the test uses [`PreviewAnchors::checker`] as an alpha mask.
     MaskedChecker,
-    /// Três âncoras que se sobrepõem na vista (para transparência/OIT).
+    /// Three anchors that overlap in view (for transparency/OIT).
     OitStack,
-    /// Nenhuma âncora: só o cenário.
+    /// No anchors: just the set.
     Floor,
 }
 
@@ -68,7 +68,7 @@ impl PreviewScene {
     }
 }
 
-/// Prepasses da câmera do preview.
+/// Prepasses of the preview camera.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PrepassSet {
     /// `DepthPrepass`.
@@ -77,27 +77,27 @@ pub struct PrepassSet {
     pub normal: bool,
     /// `MotionVectorPrepass`.
     pub motion_vector: bool,
-    /// `ScreenSpaceAmbientOcclusion` (exige depth + normal e `Msaa::Off`).
+    /// `ScreenSpaceAmbientOcclusion` (requires depth + normal and `Msaa::Off`).
     pub ssao: bool,
 }
 
 impl PrepassSet {
-    /// Sem prepass.
+    /// No prepass.
     pub const NONE: Self = Self {
         depth: false,
         normal: false,
         motion_vector: false,
         ssao: false,
     };
-    /// Depth + normal prepass + SSAO (o modo `forward` do spike C).
+    /// Depth + normal prepass + SSAO (spike C's `forward` mode).
     pub const DEPTH_NORMAL_SSAO: Self = Self {
         depth: true,
         normal: true,
         motion_vector: false,
         ssao: true,
     };
-    /// Depth + normal + motion vectors, sem SSAO (o que o `bevy_prism::scene` e o pós leem;
-    /// Fase 5 §3.1).
+    /// Depth + normal + motion vectors, without SSAO (what `bevy_prism::scene` and
+    /// post-processing read; Phase 5 §3.1).
     pub const DEPTH_NORMAL_MOTION: Self = Self {
         depth: true,
         normal: true,
@@ -108,25 +108,25 @@ impl PrepassSet {
 
 type CameraInsert = Arc<dyn Fn(&mut EntityWorldMut) + Send + Sync>;
 
-/// Componentes inseridos na câmera do preview depois dela ser montada (pós-processamento:
-/// `Vignette`, `Bloom`, um `PostProcessMaterial`, ..). Montado por [`PreviewSettings::post`].
+/// Components inserted on the preview camera after it is built (post-processing: `Vignette`,
+/// `Bloom`, a `PostProcessMaterial`, ..). Built by [`PreviewSettings::post`].
 #[derive(Clone, Default)]
 pub struct PreviewPost(Vec<CameraInsert>);
 
 impl PreviewPost {
-    /// Nenhum componente.
+    /// No components.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
-    /// Insere os componentes em `camera`, na ordem em que foram pedidos.
+    /// Inserts the components on `camera`, in the order they were requested.
     pub fn apply(&self, camera: &mut EntityWorldMut) {
         for f in &self.0 {
             f(camera);
         }
     }
 
-    /// Acrescenta `bundle` (clonado a cada preview).
+    /// Appends `bundle` (cloned for each preview).
     pub fn push<B: Bundle + Clone>(&mut self, bundle: B) {
         self.0.push(Arc::new(move |e: &mut EntityWorldMut| {
             e.insert(bundle.clone());
@@ -136,38 +136,38 @@ impl PreviewPost {
 
 impl fmt::Debug for PreviewPost {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "PreviewPost({} inserções)", self.0.len())
+        write!(f, "PreviewPost({} inserts)", self.0.len())
     }
 }
 
-/// Configuração do render de preview.
+/// Configuration of the preview render.
 #[derive(Clone, Debug)]
 pub struct PreviewSettings {
-    /// Tamanho da imagem (padrão 256×256).
+    /// Image size (default 256×256).
     pub size: UVec2,
-    /// MSAA da câmera (padrão `Off`).
+    /// Camera MSAA (default `Off`).
     pub msaa: Msaa,
-    /// Prepasses da câmera.
+    /// Camera prepasses.
     pub prepass: PrepassSet,
-    /// Deferred: `DepthPrepass` + `DeferredPrepass` na câmera e
+    /// Deferred: `DepthPrepass` + `DeferredPrepass` on the camera and
     /// `DefaultOpaqueRendererMethod::deferred()`.
     pub deferred: bool,
-    /// `OrderIndependentTransparencySettings` na câmera (exige `Msaa::Off`).
+    /// `OrderIndependentTransparencySettings` on the camera (requires `Msaa::Off`).
     pub oit: bool,
-    /// `ScreenSpaceTransmission` na câmera: a transmissão especular refrata a cena (sem ele, só
-    /// o environment map).
+    /// `ScreenSpaceTransmission` on the camera: specular transmission refracts the scene (without
+    /// it, only the environment map).
     pub transmission: bool,
-    /// Tonemapping (padrão `None`, para a comparação não depender das LUTs).
+    /// Tonemapping (default `None`, so the comparison does not depend on the LUTs).
     pub tonemapping: Tonemapping,
-    /// Frames extras depois de os pipelines estarem prontos (sombras e SSAO estáveis).
+    /// Extra frames after the pipelines are ready (stable shadows and SSAO).
     pub frames: u32,
-    /// Componentes de pós-processamento na câmera ([`Self::post`]).
+    /// Post-processing components on the camera ([`Self::post`]).
     pub post: PreviewPost,
 }
 
 impl PreviewSettings {
-    /// Acrescenta `bundle` à câmera do preview (efeitos de pós-processamento). Pode ser chamado
-    /// várias vezes; os componentes são inseridos na ordem das chamadas.
+    /// Adds `bundle` to the preview camera (post-processing effects). Can be called several
+    /// times; components are inserted in call order.
     ///
     /// ```no_run
     /// use bevy::post_process::effect_stack::Vignette;
@@ -198,28 +198,28 @@ impl Default for PreviewSettings {
     }
 }
 
-/// O que o `spawn` de [`GpuTestContext::render_preview_with`] recebe.
+/// What the `spawn` of [`GpuTestContext::render_preview_with`] receives.
 #[derive(Clone, Debug)]
 pub struct PreviewAnchors {
-    /// Onde pôr os objetos de teste (dependem da [`PreviewScene`]).
+    /// Where to put the test objects (depends on the [`PreviewScene`]).
     pub transforms: Vec<Transform>,
-    /// Esfera UV de raio 0.6 (64×40).
+    /// UV sphere of radius 0.6 (64×40).
     pub sphere: Handle<Mesh>,
-    /// Textura 8×8 RGBA8 sRGB (filtro nearest): branco com alpha em xadrez (0/255).
+    /// 8×8 RGBA8 sRGB texture (nearest filter): white with checkerboard alpha (0/255).
     pub checker: Handle<Image>,
 }
 
-/// Marca as entidades de um preview (despawnadas no fim).
+/// Marks a preview's entities (despawned at the end).
 #[derive(Component)]
 pub(crate) struct PreviewEntity;
 
-/// Frames seguidos sem pipelines na fila para considerar a cena pronta.
+/// Consecutive frames with no queued pipelines to consider the scene ready.
 const READY_STREAK: u32 = 4;
-/// Frames mínimos antes de testar a fila (o material precisa ser preparado e especializado).
+/// Minimum frames before checking the queue (the material must be prepared and specialized).
 const MIN_FRAMES: u32 = 6;
-/// Limite de frames de um preview.
+/// Frame limit of a preview.
 const MAX_FRAMES: u32 = 900;
-/// Uma sessão de preview aberta por [`GpuTestContext::preview_begin`].
+/// A preview session opened by [`GpuTestContext::preview_begin`].
 pub struct PreviewSession {
     target: Handle<Image>,
     frames: u32,
@@ -227,19 +227,19 @@ pub struct PreviewSession {
 }
 
 impl PreviewSession {
-    /// A imagem alvo da câmera do preview.
+    /// The preview camera's target image.
     pub fn target(&self) -> &Handle<Image> {
         &self.target
     }
 }
 
-/// Capturas extras até duas seguidas serem iguais.
+/// Extra captures until two consecutive ones are equal.
 const MAX_CAPTURES: u32 = 6;
 
 impl GpuTestContext {
-    /// Renderiza `mat` em cada âncora de `scene` (uma esfera por âncora, o **mesmo** material)
-    /// com [`PreviewSettings::default`]. O `MaterialPlugin<M>` tem de estar registrado
-    /// (`StandardMaterial` já está).
+    /// Renders `mat` at each anchor of `scene` (one sphere per anchor, the **same** material)
+    /// with [`PreviewSettings::default`]. The `MaterialPlugin<M>` must be registered
+    /// (`StandardMaterial` already is).
     pub fn render_material_preview<M: Material>(
         &mut self,
         mat: M,
@@ -257,9 +257,9 @@ impl GpuTestContext {
         })
     }
 
-    /// Renderiza `scene` com `settings`; `spawn` põe os objetos de teste (tudo o que ele
-    /// spawnar é despawnado no fim). Entra em pânico se algum pipeline falhar ou se a cena não
-    /// estabilizar.
+    /// Renders `scene` with `settings`; `spawn` places the test objects (everything it spawns is
+    /// despawned at the end). Panics if any pipeline fails or if the scene does not
+    /// stabilize.
     pub fn render_preview_with(
         &mut self,
         scene: PreviewScene,
@@ -272,8 +272,8 @@ impl GpuTestContext {
         image
     }
 
-    /// Como [`Self::render_preview_with`], mas roda `probe` com a cena ainda montada, depois da
-    /// captura (para inspecionar o render world, ex.: contar lotes de desenho).
+    /// Like [`Self::render_preview_with`], but runs `probe` with the scene still built, after the
+    /// capture (to inspect the render world, e.g. count draw batches).
     pub fn render_preview_probe<R>(
         &mut self,
         scene: PreviewScene,
@@ -288,9 +288,9 @@ impl GpuTestContext {
         (image, r)
     }
 
-    /// Como [`Self::render_preview_with`], com duas capturas: a primeira com a cena montada por
-    /// `spawn`; depois `between` roda (pode mexer na cena, por exemplo spawnar mais objetos;
-    /// tudo o que spawnar é despawnado no fim) e a cena é capturada de novo, quando estabilizar.
+    /// Like [`Self::render_preview_with`], with two captures: the first with the scene built by
+    /// `spawn`; then `between` runs (it may change the scene, e.g. spawn more objects; everything
+    /// it spawns is despawned at the end) and the scene is captured again once it stabilizes.
     pub fn render_preview_twice(
         &mut self,
         scene: PreviewScene,
@@ -314,10 +314,10 @@ impl GpuTestContext {
         (first, second)
     }
 
-    /// Abre uma sessão de preview: monta `scene` como [`Self::render_preview_with`], mas deixa
-    /// a cena montada para o teste capturar várias vezes ([`Self::preview_capture`],
-    /// [`Self::preview_capture_frames`]) enquanto mexe em assets (hot reload, Fase 4). Feche com
-    /// [`Self::preview_end`], que despawna a cena e tudo o que foi spawnado depois de aberta.
+    /// Opens a preview session: builds `scene` like [`Self::render_preview_with`], but leaves the
+    /// scene built so the test can capture several times ([`Self::preview_capture`],
+    /// [`Self::preview_capture_frames`]) while changing assets (hot reload, Phase 4). Close it with
+    /// [`Self::preview_end`], which despawns the scene and everything spawned after it opened.
     pub fn preview_begin(
         &mut self,
         scene: PreviewScene,
@@ -334,15 +334,15 @@ impl GpuTestContext {
         }
     }
 
-    /// Captura estável da sessão (espera os pipelines e duas capturas iguais; entra em pânico
-    /// se algum pipeline estiver com erro).
+    /// Stable capture of the session (waits for the pipelines and two equal captures; panics if
+    /// any pipeline is in error).
     pub fn preview_capture(&mut self, session: &PreviewSession) -> Rgba8Image {
         self.capture_stable(&session.target, session.frames)
     }
 
-    /// Uma captura **por frame**, durante `frames` frames seguidos (sem esperar estabilizar):
-    /// para afirmar que nenhum frame ficou sem desenho. Entra em pânico se um pipeline ficar
-    /// com erro em algum desses frames.
+    /// One capture **per frame**, for `frames` consecutive frames (without waiting to stabilize):
+    /// to assert that no frame went undrawn. Panics if a pipeline is in error in any of those
+    /// frames.
     pub fn preview_capture_frames(
         &mut self,
         session: &PreviewSession,
@@ -355,9 +355,9 @@ impl GpuTestContext {
         })
     }
 
-    /// Uma captura por frame até `done(world)` (verificado depois de cada frame) e mais
-    /// `extra` frames; no máximo `max_frames`. Entra em pânico se um pipeline ficar com erro
-    /// ou se `done` não acontecer.
+    /// One capture per frame until `done(world)` (checked after each frame) plus `extra`
+    /// frames; at most `max_frames`. Panics if a pipeline ends up in error or if `done` never
+    /// happens.
     pub fn preview_capture_until(
         &mut self,
         session: &PreviewSession,
@@ -391,11 +391,11 @@ impl GpuTestContext {
                 Some(r) => *r -= 1,
                 None => assert!(
                     frames < max_frames,
-                    "prism_test: a condição das capturas por frame não aconteceu em {max_frames} frames"
+                    "prism_test: the per-frame capture condition did not happen in {max_frames} frames"
                 ),
             }
         }
-        self.update_until("as capturas por frame do preview", 240, |_| {
+        self.update_until("the preview's per-frame captures", 240, |_| {
             slots
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -406,11 +406,11 @@ impl GpuTestContext {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .iter()
-            .map(|i| Rgba8Image::from_image(i.as_ref().expect("captura")))
+            .map(|i| Rgba8Image::from_image(i.as_ref().expect("capture")))
             .collect()
     }
 
-    /// Fecha a sessão: despawna a cena e tudo o que foi spawnado depois de
+    /// Closes the session: despawns the scene and everything spawned after
     /// [`Self::preview_begin`].
     pub fn preview_end(&mut self, session: PreviewSession) {
         let world = self.world_mut();
@@ -537,7 +537,7 @@ impl GpuTestContext {
             sphere,
             checker,
         };
-        // Tudo o que o `spawn` do teste criar também é do preview.
+        // Everything the test's `spawn` creates also belongs to the preview.
         let before: std::collections::HashSet<Entity> =
             world.iter_entities().map(|e| e.id()).collect();
         spawn(world, &anchors);
@@ -560,16 +560,16 @@ impl GpuTestContext {
                 e.despawn();
             }
         }
-        // Um frame para o render world esquecer as entidades.
+        // One frame for the render world to forget the entities.
         self.update();
     }
 
-    /// Pipelines na fila do `PipelineCache` (e erros, que entram em pânico).
+    /// Pipelines queued in the `PipelineCache` (errors panic).
     fn waiting_pipelines(&mut self) -> usize {
         let render = self
             .app()
             .get_sub_app(RenderApp)
-            .expect("GpuTestContext sem render world");
+            .expect("GpuTestContext without a render world");
         let cache = render.world().resource::<PipelineCache>();
         let errors: Vec<String> = cache
             .pipelines()
@@ -580,15 +580,15 @@ impl GpuTestContext {
             .collect();
         assert!(
             errors.is_empty(),
-            "prism_test: pipeline com erro no preview:\n{}",
+            "prism_test: pipeline error in the preview:\n{}",
             errors.join("\n---\n")
         );
         cache.waiting_pipelines().count()
     }
 
-    /// Captura estável de qualquer imagem alvo de câmera (espera os pipelines e duas capturas
-    /// iguais; entra em pânico se algum pipeline estiver com erro). Para câmeras montadas pelo
-    /// próprio teste (ex.: UI num `RenderTarget::Image`).
+    /// Stable capture of any camera target image (waits for the pipelines and two equal
+    /// captures; panics if any pipeline is in error). For cameras built by the test itself (e.g.
+    /// UI into a `RenderTarget::Image`).
     pub fn capture_target(&mut self, target: &Handle<Image>) -> Rgba8Image {
         self.capture_stable(target, 2)
     }
@@ -601,7 +601,7 @@ impl GpuTestContext {
             .observe(move |ev: On<ScreenshotCaptured>| {
                 *sink.lock().unwrap_or_else(PoisonError::into_inner) = Some(ev.image.clone());
             });
-        self.update_until("o screenshot do preview", 120, |_| {
+        self.update_until("the preview screenshot", 120, |_| {
             slot.lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .is_some()
@@ -626,7 +626,7 @@ impl GpuTestContext {
             frames += 1;
             assert!(
                 frames < MAX_FRAMES,
-                "prism_test: o preview não estabilizou (pipelines na fila depois de {MAX_FRAMES} frames)"
+                "prism_test: the preview did not stabilize (pipelines still queued after {MAX_FRAMES} frames)"
             );
             if frames >= MIN_FRAMES && self.waiting_pipelines() == 0 {
                 streak += 1;
@@ -644,12 +644,12 @@ impl GpuTestContext {
             }
             last = next;
         }
-        panic!("prism_test: o preview não estabilizou ({MAX_CAPTURES} capturas diferentes)");
+        panic!("prism_test: the preview did not stabilize ({MAX_CAPTURES} different captures)");
     }
 }
 
-/// Entidades que não estão em `before`, sem as entidades de recurso (no Bevy 0.20 os recursos
-/// são entidades; um recurso inserido durante o preview não é da cena).
+/// Entities not in `before`, excluding resource entities (in Bevy 0.20 resources are entities; a
+/// resource inserted during the preview is not part of the scene).
 pub(crate) fn new_entities(
     world: &World,
     before: &std::collections::HashSet<Entity>,
@@ -662,9 +662,9 @@ pub(crate) fn new_entities(
         .collect()
 }
 
-/// Os três `StandardMaterial` de referência das cenas [`PreviewScene::SpheresRow`],
-/// [`PreviewScene::MaskedChecker`] e [`PreviewScene::OitStack`] (os do spike C): vermelho
-/// dielétrico, dourado metálico e azul áspero com emissivo. `alpha` multiplica a cor base.
+/// The three reference `StandardMaterial`s of the [`PreviewScene::SpheresRow`],
+/// [`PreviewScene::MaskedChecker`] and [`PreviewScene::OitStack`] scenes (spike C's): dielectric
+/// red, metallic gold and rough blue with emissive. `alpha` multiplies the base color.
 pub fn row_materials(
     alpha_mode: AlphaMode,
     alpha: f32,
@@ -699,7 +699,7 @@ pub fn row_materials(
     ]
 }
 
-/// Textura 8×8 branca com alpha em xadrez (0/255), nearest.
+/// 8×8 white texture with checkerboard alpha (0/255), nearest.
 fn checker_image() -> Image {
     let mut texels = Vec::with_capacity(8 * 8 * 4);
     for y in 0..8u32 {

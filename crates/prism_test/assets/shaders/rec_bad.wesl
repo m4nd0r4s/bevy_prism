@@ -1,4 +1,4 @@
-// Recovery: kernel trivial disparado com 1 000 000 de workgroups (> 65535) → erro de validação.
+// Recovery: trivial kernel dispatched with 1,000,000 workgroups (> 65535) → validation error.
 import prism_generated::rec_bad::sink;
 
 @compute @workgroup_size(1)

@@ -1,15 +1,15 @@
-//! Harness de testes de GPU headless do Prism (bead E2_TEST, `docs/proposal.md` §14).
+//! Prism's headless GPU test harness (bead E2_TEST, `docs/proposal.md` §14).
 //!
-//! - [`GpuTestContext`]: um `App` do Bevy **sem janela**, com os plugins do Prism, que o teste
-//!   avança frame a frame. Cria buffers ([`GpuTestContext::buffer`],
-//!   [`GpuTestContext::buffer_uninit`]), roda um kernel até ele ter executado uma vez
-//!   ([`GpuTestContext::run`]) e lê buffers de volta ([`GpuTestContext::read`]).
-//! - `#[prism_test]`: transforma `fn t(gpu: &mut GpuTestContext)` num `#[test]` que imprime
-//!   `SKIP` e passa quando não há adapter de GPU (ou com `PRISM_SKIP_GPU=1`).
-//! - `#[prism_test(shuffle_seeds = N)]`: roda o teste N vezes, cada uma com um contexto novo e
-//!   uma semente de `ScheduleBuildSettings::shuffle_seed` diferente em **todos** os schedules
-//!   (main e render world). Exige a feature `shuffle` (que liga a feature `debug` do
-//!   `bevy_ecs` e recompila o Bevy; ver `docs/phase-2-design.md`). Sem ela, roda uma vez e avisa.
+//! - [`GpuTestContext`]: a Bevy `App` **without a window**, with Prism's plugins, that the test
+//!   advances frame by frame. It creates buffers ([`GpuTestContext::buffer`],
+//!   [`GpuTestContext::buffer_uninit`]), runs a kernel until it has executed once
+//!   ([`GpuTestContext::run`]) and reads buffers back ([`GpuTestContext::read`]).
+//! - `#[prism_test]`: turns `fn t(gpu: &mut GpuTestContext)` into a `#[test]` that prints
+//!   `SKIP` and passes when there is no GPU adapter (or with `PRISM_SKIP_GPU=1`).
+//! - `#[prism_test(shuffle_seeds = N)]`: runs the test N times, each with a new context and a
+//!   different `ScheduleBuildSettings::shuffle_seed` seed in **all** schedules (main and render
+//!   world). Requires the `shuffle` feature (which enables `bevy_ecs`'s `debug` feature and
+//!   recompiles Bevy; see `docs/phase-2-design.md`). Without it, runs once and warns.
 //!
 //! ```no_run
 //! use prism_compute::prelude::*;
@@ -32,16 +32,16 @@
 //! }
 //! ```
 //!
-//! Os testes do mesmo binário são serializados (um `App` de GPU por vez). Os shaders são
-//! carregados de `<crate>/assets/` (o `CARGO_MANIFEST_DIR` da crate testada).
+//! Tests in the same binary are serialized (one GPU `App` at a time). Shaders are loaded from
+//! `<crate>/assets/` (the `CARGO_MANIFEST_DIR` of the crate under test).
 //!
-//! Golden images (Fase 3, `docs/phase-3-design.md` §6): [`preview`] renderiza cenas fixas sem
-//! janela ([`GpuTestContext::render_material_preview`],
-//! [`GpuTestContext::render_preview_with`]) e [`golden`] compara imagens
-//! ([`GpuTestContext::assert_images_match`], [`GpuTestContext::assert_golden`]) com as
-//! tolerâncias [`Tolerance`]. Com a feature `2d`, `preview2d` faz o mesmo numa `Camera2d`
-//! (`GpuTestContext::render_preview_2d`); [`PreviewSettings::post`] põe efeitos de
-//! pós-processamento na câmera do preview (Fase 5 §6.1).
+//! Golden images (Phase 3, `docs/phase-3-design.md` §6): [`preview`] renders fixed scenes without
+//! a window ([`GpuTestContext::render_material_preview`],
+//! [`GpuTestContext::render_preview_with`]) and [`golden`] compares images
+//! ([`GpuTestContext::assert_images_match`], [`GpuTestContext::assert_golden`]) with
+//! [`Tolerance`] tolerances. With the `2d` feature, `preview2d` does the same with a `Camera2d`
+//! (`GpuTestContext::render_preview_2d`); [`PreviewSettings::post`] puts post-processing effects
+//! on the preview camera (Phase 5 §6.1).
 
 #![warn(missing_docs)]
 
@@ -85,33 +85,33 @@ pub use preview::{
 #[cfg(feature = "2d")]
 pub use preview2d::{PreviewAnchors2d, PreviewScene2d, PreviewSettings2d};
 
-/// Frames máximos que [`GpuTestContext::run`]/[`GpuTestContext::read`] esperam por padrão.
+/// Maximum frames [`GpuTestContext::run`]/[`GpuTestContext::read`] wait by default.
 pub const DEFAULT_FRAME_BUDGET: u32 = 600;
 
-/// Tempo máximo (real) que uma espera aguarda, além do limite de frames.
+/// Maximum (real) time a wait lasts, in addition to the frame limit.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Configuração do [`GpuTestContext`].
+/// Configuration of the [`GpuTestContext`].
 #[derive(Clone, Debug, Default)]
 pub struct GpuTestConfig {
-    /// Mantém o `PipelinedRenderingPlugin` (padrão: desligado, para o render de cada
-    /// `update()` terminar dentro dele e a latência ser mínima e determinística).
+    /// Keeps the `PipelinedRenderingPlugin` (default: off, so each `update()`'s rendering
+    /// finishes inside it and latency is minimal and deterministic).
     pub pipelined: bool,
-    /// Semente de `ScheduleBuildSettings::shuffle_seed` para todos os schedules (só com a
-    /// feature `shuffle`; sem ela é ignorada).
+    /// `ScheduleBuildSettings::shuffle_seed` seed for all schedules (only with the `shuffle`
+    /// feature; ignored without it).
     pub shuffle_seed: Option<u64>,
-    /// Fonte de assets `Default` em memória com watcher falso ([`hot`], Fase 4 §6.1): os
-    /// arquivos de `<crate>/assets/` são copiados para a memória e
-    /// [`GpuTestContext::hot_assets`] os modifica como um editor.
+    /// In-memory `Default` asset source with a fake watcher ([`hot`], Phase 4 §6.1): the files in
+    /// `<crate>/assets/` are copied into memory and [`GpuTestContext::hot_assets`] modifies them
+    /// like an editor.
     pub hot_reload: bool,
 }
 
-/// Um teste de GPU por vez no mesmo processo.
+/// One GPU test at a time in the same process.
 static GPU_LOCK: Mutex<()> = Mutex::new(());
-/// O `LogPlugin` só pode ser inicializado uma vez por processo.
+/// The `LogPlugin` can only be initialized once per process.
 static LOG_INIT: AtomicBool = AtomicBool::new(false);
 
-/// Contexto de teste de GPU headless (sem janela). Ver o [módulo](self).
+/// Headless (windowless) GPU test context. See the [module](self).
 pub struct GpuTestContext {
     app: App,
     started: bool,
@@ -124,13 +124,13 @@ pub struct GpuTestContext {
 }
 
 impl GpuTestContext {
-    /// Contexto com a configuração padrão, ou `None` sem adapter de GPU (ou com
+    /// Context with the default configuration, or `None` without a GPU adapter (or with
     /// `PRISM_SKIP_GPU`).
     pub fn new() -> Option<Self> {
         Self::with_config(GpuTestConfig::default())
     }
 
-    /// Contexto com `config`, ou `None` sem adapter de GPU (ou com `PRISM_SKIP_GPU`).
+    /// Context with `config`, or `None` without a GPU adapter (or with `PRISM_SKIP_GPU`).
     pub fn with_config(config: GpuTestConfig) -> Option<Self> {
         if std::env::var_os("PRISM_SKIP_GPU").is_some() {
             return None;
@@ -152,7 +152,7 @@ impl GpuTestContext {
         if LOG_INIT.swap(true, Ordering::SeqCst) {
             plugins = plugins.disable::<LogPlugin>();
         } else {
-            // Avisos e erros capturados para `GpuTestContext::logs` (Fase 5 §5.7).
+            // Warnings and errors captured for `GpuTestContext::logs` (Phase 5 §5.7).
             plugins = plugins.set(LogPlugin {
                 custom_layer: logs::capture_layer,
                 ..default()
@@ -170,7 +170,7 @@ impl GpuTestContext {
         app.add_plugins(plugins)
             .insert_resource(PrismShaderSettings { mirror_dir: None })
             .add_plugins((PrismShaderPlugin, PrismGpuPlugin, PrismComputePlugin));
-        // Sem render world (o `RenderPlugin` não achou backend): trata como sem GPU.
+        // No render world (the `RenderPlugin` found no backend): treat as no GPU.
         app.get_sub_app(RenderApp)?;
         Some(Self {
             app,
@@ -184,17 +184,17 @@ impl GpuTestContext {
         })
     }
 
-    /// A pasta de assets em memória (só com [`GpuTestConfig::hot_reload`]).
+    /// The in-memory assets folder (only with [`GpuTestConfig::hot_reload`]).
     pub fn hot_assets(&self) -> Option<&HotAssets> {
         self.hot.as_ref()
     }
 
-    /// Nome e backend do adapter em uso.
+    /// Name and backend of the adapter in use.
     pub fn adapter_name(&self) -> &str {
         &self.adapter
     }
 
-    /// Semente de shuffle aplicada (só com a feature `shuffle`).
+    /// Shuffle seed applied (only with the `shuffle` feature).
     pub fn shuffle_seed(&self) -> Option<u64> {
         if cfg!(feature = "shuffle") {
             self.shuffle_seed
@@ -203,30 +203,30 @@ impl GpuTestContext {
         }
     }
 
-    /// O `App` (para adicionar sistemas, recursos e plugins; plugins só antes do primeiro
+    /// The `App` (to add systems, resources and plugins; plugins only before the first
     /// frame).
     pub fn app(&mut self) -> &mut App {
         &mut self.app
     }
 
-    /// O main world.
+    /// The main world.
     pub fn world(&self) -> &World {
         self.app.world()
     }
 
-    /// O main world (mutável).
+    /// The main world (mutable).
     pub fn world_mut(&mut self) -> &mut World {
         self.app.world_mut()
     }
 
-    /// Frames máximos das esperas de [`Self::run`]/[`Self::read`] (padrão
+    /// Maximum frames for the waits of [`Self::run`]/[`Self::read`] (default
     /// [`DEFAULT_FRAME_BUDGET`]).
     pub fn set_frame_budget(&mut self, frames: u32) {
         self.frame_budget = frames;
     }
 
-    /// Registra o kernel `K` (idempotente). [`Self::run`] já faz isso; chame antes quando o
-    /// kernel for spawnado à mão. Funciona também depois do primeiro frame.
+    /// Registers the kernel `K` (idempotent). [`Self::run`] already does this; call it first when
+    /// the kernel is spawned by hand. Also works after the first frame.
     pub fn add_kernel<K: Kernel>(&mut self) -> &mut Self {
         self.app.add_kernel::<K>();
         if self.started {
@@ -235,34 +235,34 @@ impl GpuTestContext {
         self
     }
 
-    /// Acesso ao `SystemParam` [`GpuAssets`].
+    /// Access to the [`GpuAssets`] `SystemParam`.
     pub fn assets<R>(&mut self, f: impl FnOnce(&mut GpuAssets) -> R) -> R {
         let world = self.app.world_mut();
         let mut state = SystemState::<GpuAssets>::new(world);
         let mut gpu = state
             .get_mut(world)
-            .expect("GpuAssets: faltam Assets<ShaderBuffer>/Assets<Image>");
+            .expect("GpuAssets: missing Assets<ShaderBuffer>/Assets<Image>");
         let r = f(&mut gpu);
         state.apply(world);
         r
     }
 
-    /// Buffer com dados iniciais (com cópia na CPU).
+    /// Buffer with initial data (with a CPU copy).
     pub fn buffer<T: GpuType>(&mut self, data: Vec<T>) -> GpuBuffer<T> {
         self.assets(|g| g.buffer(data))
     }
 
-    /// Buffer só-GPU de `len` elementos, sem dados iniciais.
+    /// GPU-only buffer of `len` elements, without initial data.
     pub fn buffer_uninit<T: GpuType>(&mut self, len: u64) -> GpuBuffer<T> {
         self.assets(|g| g.buffer_uninit::<T>(len))
     }
 
-    /// Buffer a partir de um [`GpuBufferDesc`].
+    /// Buffer from a [`GpuBufferDesc`].
     pub fn buffer_desc<T: GpuType>(&mut self, desc: GpuBufferDesc<T>) -> GpuBuffer<T> {
         self.assets(|g| g.buffer_desc(desc))
     }
 
-    /// Spawna uma entidade no main world.
+    /// Spawns an entity in the main world.
     pub fn spawn(&mut self, bundle: impl Bundle) -> Entity {
         self.app.world_mut().spawn(bundle).id()
     }
@@ -283,21 +283,21 @@ impl GpuTestContext {
         self.started = true;
     }
 
-    /// Roda um frame (inicializa o app no primeiro).
+    /// Runs one frame (initializes the app on the first).
     pub fn update(&mut self) {
         self.ensure_started();
         self.app.update();
     }
 
-    /// Roda `n` frames.
+    /// Runs `n` frames.
     pub fn update_n(&mut self, n: u32) {
         for _ in 0..n {
             self.update();
         }
     }
 
-    /// Roda frames até `done(world)` (verificado depois de cada frame) ou entra em pânico
-    /// depois de `max_frames` frames (ou [`DEFAULT_TIMEOUT`]). Devolve quantos frames rodou.
+    /// Runs frames until `done(world)` (checked after each frame), or panics after `max_frames`
+    /// frames (or [`DEFAULT_TIMEOUT`]). Returns how many frames it ran.
     pub fn update_until(
         &mut self,
         what: &str,
@@ -312,8 +312,8 @@ impl GpuTestContext {
             }
             if let Some(exit) = self.app.should_exit() {
                 panic!(
-                    "prism_test: o app pediu para sair ({exit:?}) esperando {what}; em geral é um \
-                     erro de render (ver o log `Caught rendering error`)"
+                    "prism_test: the app requested exit ({exit:?}) while waiting for {what}; usually a \
+                     render error (see the `Caught rendering error` log)"
                 );
             }
             if start.elapsed() > DEFAULT_TIMEOUT {
@@ -321,20 +321,20 @@ impl GpuTestContext {
             }
         }
         panic!(
-            "prism_test: timeout esperando {what} ({max_frames} frames / {:?})",
+            "prism_test: timeout waiting for {what} ({max_frames} frames / {:?})",
             DEFAULT_TIMEOUT
         );
     }
 
-    /// Roda `kernel` uma vez com `dispatch` (`RunOnce` + `PipelinePolicy::BlockOnFirstUse`) e
-    /// espera até o dispatch ter executado. Entra em pânico com a mensagem do `JobStatus` se o
-    /// kernel falhar a validação ou a criação do pipeline.
+    /// Runs `kernel` once with `dispatch` (`RunOnce` + `PipelinePolicy::BlockOnFirstUse`) and
+    /// waits until the dispatch has executed. Panics with the `JobStatus` message if the kernel
+    /// fails validation or pipeline creation.
     pub fn run<K: Kernel>(&mut self, kernel: K, dispatch: Dispatch) {
         self.add_kernel::<K>();
         let job = self.spawn((kernel, dispatch, RunOnce, PipelinePolicy::BlockOnFirstUse));
         let mut error = None;
         let budget = self.frame_budget;
-        self.update_until(&format!("o kernel {}", K::NAME), budget, |w| {
+        self.update_until(&format!("kernel {}", K::NAME), budget, |w| {
             let e = w.entity(job);
             if let Some(JobStatus::Error(msg)) = e.get::<JobStatus>() {
                 error = Some(msg.clone());
@@ -344,11 +344,11 @@ impl GpuTestContext {
         });
         self.app.world_mut().despawn(job);
         if let Some(msg) = error {
-            panic!("prism_test: o kernel {} falhou: {msg}", K::NAME);
+            panic!("prism_test: kernel {} failed: {msg}", K::NAME);
         }
     }
 
-    /// Lê `buffer` de volta da GPU (readback do Prism) e devolve o conteúdo.
+    /// Reads `buffer` back from the GPU (Prism's readback) and returns its contents.
     pub fn read<T: GpuType>(&mut self, buffer: &GpuBuffer<T>) -> Vec<T> {
         let slot: Arc<Mutex<Option<Vec<T>>>> = Arc::default();
         let sink = slot.clone();
@@ -365,7 +365,7 @@ impl GpuTestContext {
             world.flush();
         }
         let budget = self.frame_budget;
-        self.update_until("o readback", budget, |_| {
+        self.update_until("the readback", budget, |_| {
             slot.lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .is_some()
@@ -375,7 +375,7 @@ impl GpuTestContext {
     }
 }
 
-/// Aplica a semente de shuffle a todos os schedules do main e do render world.
+/// Applies the shuffle seed to every schedule in the main and render worlds.
 #[cfg(feature = "shuffle")]
 fn apply_shuffle_seed(app: &mut App, seed: u64) {
     fn apply(world: &mut World, seed: u64) {
@@ -393,14 +393,14 @@ fn apply_shuffle_seed(app: &mut App, seed: u64) {
     }
 }
 
-/// Caminhos usados pelo código gerado por `#[prism_test]`. Não é API pública.
+/// Paths used by the code generated by `#[prism_test]`. Not public API.
 #[doc(hidden)]
 pub mod __private {
     use super::*;
 
-    /// Resultado aceito no corpo de um `#[prism_test]`: `()` ou `Result<(), E: Debug>`.
+    /// Result accepted in the body of a `#[prism_test]`: `()` or `Result<(), E: Debug>`.
     pub trait IntoTestResult {
-        /// Converte para `Result<(), String>`.
+        /// Converts to `Result<(), String>`.
         fn into_test_result(self) -> Result<(), String>;
     }
 
@@ -416,16 +416,16 @@ pub mod __private {
         }
     }
 
-    /// Primeira semente de shuffle (as seguintes são consecutivas).
+    /// First shuffle seed (the following ones are consecutive).
     pub const SHUFFLE_SEED_BASE: u64 = 0x5052_4953_4d00;
 
-    /// Executa um `#[prism_test]`: `seeds == 0` → uma vez sem shuffle.
+    /// Runs a `#[prism_test]`: `seeds == 0` → once without shuffle.
     pub fn run(name: &str, seeds: u64, body: impl Fn(&mut GpuTestContext) -> Result<(), String>) {
         let shuffle = cfg!(feature = "shuffle");
         let runs = if seeds > 0 && !shuffle {
             println!(
-                "prism_test {name}: shuffle_seeds = {seeds} ignorado (feature `shuffle` do \
-                 prism_test desligada); rodando 1 vez"
+                "prism_test {name}: shuffle_seeds = {seeds} ignored (prism_test's `shuffle` \
+                 feature is off); running once"
             );
             1
         } else {
@@ -438,14 +438,14 @@ pub mod __private {
                 ..default()
             };
             let Some(mut gpu) = GpuTestContext::with_config(config) else {
-                println!("SKIP {name}: sem adapter de GPU (ou PRISM_SKIP_GPU)");
+                println!("SKIP {name}: no GPU adapter (or PRISM_SKIP_GPU)");
                 return;
             };
             if let Err(e) = body(&mut gpu) {
                 panic!("{name} (shuffle_seed {seed:?}): {e}");
             }
             if let Some(s) = seed {
-                println!("prism_test {name}: ok com shuffle_seed {s:#x}");
+                println!("prism_test {name}: ok with shuffle_seed {s:#x}");
             }
         }
     }

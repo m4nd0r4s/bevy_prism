@@ -1,9 +1,9 @@
-//! Captura dos avisos e erros do log (`tracing`) durante os testes (Fase 5 §5.7, prism-0cz.31).
+//! Capture of log (`tracing`) warnings and errors during tests (Phase 5 §5.7, prism-0cz.31).
 //!
-//! O `GpuTestContext` instala um [`Layer`] no `LogPlugin` (pelo `custom_layer`) que guarda os
-//! eventos `WARN` e `ERROR` do processo inteiro. O `LogPlugin` só é inicializado uma vez por
-//! processo; como os testes de GPU de um binário são serializados, cada contexto lê só o que foi
-//! logado depois de ele ser criado ([`GpuTestContext::logs`]).
+//! `GpuTestContext` installs a [`Layer`] in the `LogPlugin` (via `custom_layer`) that stores the
+//! `WARN` and `ERROR` events of the whole process. The `LogPlugin` is only initialized once per
+//! process; since a binary's GPU tests are serialized, each context reads only what was logged
+//! after it was created ([`GpuTestContext::logs`]).
 
 use std::sync::{Mutex, PoisonError};
 
@@ -16,20 +16,20 @@ use bevy::prelude::*;
 
 use crate::GpuTestContext;
 
-/// Um aviso ou erro logado.
+/// A logged warning or error.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CapturedLog {
-    /// `WARN` ou `ERROR`.
+    /// `WARN` or `ERROR`.
     pub level: Level,
-    /// Alvo do evento (o módulo que logou, ex.: `bevy_shader::shader_cache`).
+    /// Event target (the module that logged it, e.g. `bevy_shader::shader_cache`).
     pub target: String,
-    /// Mensagem (o campo `message`, com os outros campos em `nome=valor` depois).
+    /// Message (the `message` field, followed by the other fields as `name=value`).
     pub message: String,
 }
 
 static CAPTURED: Mutex<Vec<CapturedLog>> = Mutex::new(Vec::new());
 
-/// Quantos eventos já foram capturados no processo (marca para [`logs_since`]).
+/// How many events have been captured in the process so far (a mark for [`logs_since`]).
 pub fn log_mark() -> usize {
     CAPTURED
         .lock()
@@ -37,7 +37,7 @@ pub fn log_mark() -> usize {
         .len()
 }
 
-/// Os eventos capturados desde `mark` ([`log_mark`]).
+/// The events captured since `mark` ([`log_mark`]).
 pub fn logs_since(mark: usize) -> Vec<CapturedLog> {
     let logs = CAPTURED.lock().unwrap_or_else(PoisonError::into_inner);
     logs.get(mark..).map(<[_]>::to_vec).unwrap_or_default()
@@ -85,18 +85,18 @@ impl<S: Subscriber> Layer<S> for CaptureLayer {
     }
 }
 
-/// O `custom_layer` do `LogPlugin` do `GpuTestContext`.
+/// The `custom_layer` of the `GpuTestContext`'s `LogPlugin`.
 pub(crate) fn capture_layer(_app: &mut App) -> Option<BoxedLayer> {
     Some(Box::new(CaptureLayer))
 }
 
 impl GpuTestContext {
-    /// Avisos e erros logados desde que este contexto foi criado.
+    /// Warnings and errors logged since this context was created.
     pub fn logs(&self) -> Vec<CapturedLog> {
         logs_since(self.log_mark)
     }
 
-    /// Avisos e erros logados desde a criação deste contexto cujo texto contém `needle`.
+    /// Warnings and errors logged since this context was created whose text contains `needle`.
     pub fn logs_containing(&self, needle: &str) -> Vec<CapturedLog> {
         self.logs()
             .into_iter()
