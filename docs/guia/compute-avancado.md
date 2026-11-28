@@ -114,7 +114,7 @@ Valem para jobs e para sequências. `PipelinePolicy::BlockOnFirstUse` faz o prim
 
 ```rust
 #[derive(Kernel, Clone)]
-#[kernel(shader = "shaders/particles/collide.wesl")]
+#[kernel(shader = "shaders/collide.wesl")]
 struct Collide {
     #[storage(read_write)] particles: GpuBuffer<Particle>,
     #[view] view: ViewBinding,                 // var<uniform> view: View (bevy_render::view::View)
@@ -127,7 +127,7 @@ commands.spawn((Camera3d::default(), Msaa::Off, DepthPrepass, NormalPrepass));
 
 - O job roda **uma vez por câmera**, em `@group(1)`; nunca nas views auxiliares das sombras de luzes pontuais/spot, nem numa câmera com `NoPrismViewJobs` (câmeras de apresentação/depuração que não devem repetir o compute). A câmera precisa de `DepthPrepass`/`NormalPrepass` e de `Msaa::Off`: uma textura multisampled não serve. Sem isso, o job não roda naquela câmera (com um aviso, uma vez).
 - A depth é com Z invertido e perspectiva infinita: a distância na view é `view.clip_from_view[3][2] / depth`.
-- Colisão em espaço de tela só vê o que a câmera vê. No [`particles.rs`](../../crates/bevy_prism/examples/particles.rs), a espessura do teste cresce com o deslocamento do frame. Uma partícula abaixo do chão onde a depth não sabe nada (fora da tela, atrás de um objeto) morre.
+- Colisão em espaço de tela só vê o que a câmera vê. Na colisão do `prism_vfx` ([`crates/prism_vfx/src/wesl/collide.wesl`](../../crates/prism_vfx/src/wesl/collide.wesl), um kernel `#[view]` como este, com `bevy_prism::scene::math`), a espessura do teste cresce com o deslocamento do frame, e uma partícula abaixo do chão onde a depth não sabe nada (fora da tela, atrás de um objeto) morre. Desde a v0.5.0 o exemplo [`particles.rs`](../../crates/bevy_prism/examples/particles.rs) usa o `prism_vfx` em vez de kernels próprios; o guia de [partículas](vfx.md) mostra a API.
 - Comandos e sequências **não** aceitam kernels com `#[view]`: spawne-os como job.
 
 ## 6. Do compute ao desenho: `GpuInstances`
@@ -136,14 +136,14 @@ commands.spawn((Camera3d::default(), Msaa::Off, DepthPrepass, NormalPrepass));
 commands.spawn((
     Mesh3d(meshes.add(Rectangle::new(1.0, 1.0))),
     GpuInstances::indirect_at(&draw, &count, 0),          // contagem = count[0], escrita na GPU
-    GpuInstanceMaterial::with_shader(assets.load("shaders/particles/draw.wgsl"))
+    GpuInstanceMaterial::with_shader(assets.load("shaders/draw.wgsl"))
         .with_blend(InstanceBlend::Alpha),
 ));
 ```
 
 - `GpuInstances::count(&buf, n)` usa uma contagem fixa; `indirect(&buf, &args)` lê o `instance_count` de argumentos de desenho; `indirect_at(&buf, &contador, byte)` lê qualquer `u32`.
 - O `GpuInstances` é um **consumidor** do grafo: os kernels que escrevem o buffer de instâncias e a contagem rodam antes do desenho.
-- O material embutido é Lambert ou `unlit`. `with_shader(..)` troca o shader e mantém o contrato de bindings (tabela no rustdoc do `prism_instances`). `InstanceBlend::{Opaque, Alpha, Additive}` controla a mistura: com `Alpha`/`Additive`, a profundidade é testada mas não escrita, e as instâncias são desenhadas **na ordem do buffer**. Para transparência correta, ordene de trás para frente com o `RadixSort`.
+- O material embutido é Lambert ou `unlit`. Para desenhar as instâncias com um surface material (sombras, prepass, os modelos de luz), use o `InstancedMaterial` ([materiais](materiais.md) §9); é o que o `prism_vfx` faz. `with_shader(..)` troca o shader e mantém o contrato de bindings (tabela no rustdoc do `prism_instances`). `InstanceBlend::{Opaque, Alpha, Additive}` controla a mistura: com `Alpha`/`Additive`, a profundidade é testada mas não escrita, e as instâncias são desenhadas **na ordem do buffer**. Para transparência correta, ordene de trás para frente com o `RadixSort`.
 
 ## 7. Algoritmos prontos: `prism_std`
 
@@ -159,7 +159,7 @@ fn frame(mut gpu: GpuCommands, b: Res<Bufs>) {
 }
 ```
 
-Também há `Histogram`, `GaussianBlur`, `GenerateMips` e `JumpFlood`. Os algoritmos 1D leem o tamanho do buffer na GPU (`arrayLength`) e operam no buffer **inteiro**. Temporários O(n) são seus (`SortScratch::new(&mut gpu, n, true)`). Para ler um resultado na CPU, use `CpuMirror::new(&b.total)`. É assim que os exemplos `fluid` e `particles` verificam a divergência, a ordenação e a colisão. Tempos em [`docs/perf/prism_std.md`](../perf/prism_std.md).
+Também há `Histogram`, `GaussianBlur`, `GenerateMips` e `JumpFlood`. Os algoritmos 1D leem o tamanho do buffer na GPU (`arrayLength`) e operam no buffer **inteiro**. Temporários O(n) são seus (`SortScratch::new(&mut gpu, n, true)`). Para ler um resultado na CPU, use `CpuMirror::new(&b.total)`. É assim que o exemplo `fluid` verifica a divergência e o `prism_vfx` conta as partículas vivas, as inversões de ordem e as que atravessaram o chão (`ParticleEffectStats`). Tempos em [`docs/perf/prism_std.md`](../perf/prism_std.md).
 
 ## 8. Recovery
 

@@ -8,7 +8,7 @@ Este guia mostra como escrever materiais com o Prism. Você escreve uma função
 
 ![grass](../img/fase-3/grass.jpg)
 
-> Base: Bevy **0.20.1** e Prism 0.4.0 (Fase 3, surface materials; Fase 4, materiais em arquivo). O contrato `bevy_prism::surface@1` é estável dentro da 1.x. O resto da API ainda pode mudar até a 1.0. Os desvios ficam em [`docs/fase-3-design.md`](../fase-3-design.md) e no `CHANGELOG.md`. O contrato completo está em [`docs/surface-contract.md`](../surface-contract.md).
+> Base: Bevy **0.20.1** e Prism 0.5.0 (Fase 3, surface materials; Fase 4, materiais em arquivo; Fase 5, `bevy_prism::scene` completo e luz própria). O contrato `bevy_prism::surface@1` é estável dentro da 1.x. O resto da API ainda pode mudar até a 1.0. Os desvios ficam em [`docs/fase-3-design.md`](../fase-3-design.md) e no `CHANGELOG.md`. O contrato completo está em [`docs/surface-contract.md`](../surface-contract.md).
 
 Este guia supõe o [primeiro kernel](primeiro-kernel.md) (o `Cargo.toml`, `#[gpu_type]`, kernels). As seções 9 e 10 usam o [compute avançado](compute-avancado.md) (`#[view]`, `GpuInstances`).
 
@@ -117,7 +117,7 @@ Os tipos aceitos são `bool`, `u32` e enums `GpuType` (`#[repr(u32)]`). Use vari
 ```rust
 #[material(
     shader = "materials/x.wesl",
-    model = Lit,                     // Lit | Unlit (cor = base_color + emissive)
+    model = Lit,                     // Lit | Unlit (cor = base_color + emissive) | Custom | Toon | Foliage | Cloth
     blend = Opaque,                  // Opaque | Masked(0.5) | AlphaBlend | Premultiplied | Additive | Multiply | AlphaToCoverage
     cull = Back, double_sided = false,
     prepass = true, shadows = true,  // por tipo
@@ -125,7 +125,7 @@ Os tipos aceitos são `bool`, `u32` e enums `GpuType` (`#[repr(u32)]`). Use vari
 )]
 ```
 
-As features só valem quando ligadas: `s.transmission` sem `features(transmission)` é ignorado. A transmissão especular (água, vidro) ainda depende de a câmera ter `ScreenSpaceTransmission`. Sem ele, o Bevy refrata só o environment map, e a água sai escura (§10).
+`Custom` troca a luz do PBR pelo `light()`/`ambient()` do seu módulo, e `Toon`, `Foliage` e `Cloth` são modelos prontos com a mesma ideia: ver o guia de [iluminação](iluminacao.md). As features só valem quando ligadas: `s.transmission` sem `features(transmission)` é ignorado. A transmissão especular (água, vidro) ainda depende de a câmera ter `ScreenSpaceTransmission`. Sem ele, o Bevy refrata só o environment map, e a água sai escura (§10).
 
 ## 6. `vertex()` e `Varyings`
 
@@ -236,23 +236,39 @@ O `world_from_local` é o da entidade, igual para todas as instâncias; é o `ve
 
 Como o material entra nas sombras, o consumidor dele fica no `BeforePrepass`, no mesmo estágio do culling (o grafo põe o culling antes). Com `PRISM_GRASS_CAMERAS=2` o exemplo divide a tela em duas câmeras, cada uma com a própria lista.
 
-## 10. Profundidade da cena: `bevy_prism::scene`
+## 10. O que a cena já desenhou: `bevy_prism::scene`
 
-A parte mínima do módulo `bevy_prism::scene` (o completo é o prism-0cz.3) dá a profundidade da cena no main pass:
+O módulo `bevy_prism::scene` lê o que a câmera já desenhou: a profundidade, a normal e o movimento do prepass, a cor da cena e a posição no mundo atrás do fragmento. A mesma API vale num material (main pass) e num `PostProcessMaterial` ([pós-processamento](pos.md)); só a fonte muda. A água do exemplo `water` usa a profundidade para o depth fade:
 
 ```wesl
-import bevy_prism::scene::{scene_depth_linear, fragment_depth_linear};
+import bevy_prism::scene;
 
-let depth = scene_depth_linear(in.frag_coord) - fragment_depth_linear(in.frag_coord); // metros de água
+let depth = scene::depth_linear(in.frag_coord) - scene::fragment_depth_linear(in.frag_coord); // metros de água
 let fade = saturate(depth / water::params.fade_distance);
 ```
 
+| Função | Num material | Sem a fonte |
+|---|---|---|
+| `has_depth()`, `depth_raw(frag)`, `depth_linear(frag)` | depth do prepass (`DepthPrepass`); `depth_raw` em NDC (Z invertido), `depth_linear` em metros ao longo da view | `false`, 0, `SCENE_DEPTH_NONE` (1e9) |
+| `fragment_depth_linear(frag)` | a mesma distância para o próprio fragmento | — |
+| `has_normal()`, `normal(frag)` | normal do prepass no mundo (`NormalPrepass`) | `false`, `(0, 0, 0)` |
+| `has_motion()`, `motion(frag)` | movimento na tela, uv deste frame − uv do anterior (`MotionVectorPrepass`) | `false`, `(0, 0)` |
+| `has_color()`, `color(uv)` | cor dos opacos (`ScreenSpaceTransmission` na câmera e `#[material(reads_scene_color)]`) | `false`, `(0, 0, 0)` |
+| `world_position(frag)` | posição da superfície opaca atrás do fragmento | o ponto do raio do pixel a `SCENE_DEPTH_NONE` m |
+| `screen_uv(frag)` | `[0, 1]` na viewport | — |
+| `camera_position()`, `camera_right()`, `camera_up()`, `camera_forward()` | eixos da câmera no mundo (também no `vertex()`, para billboards) | — |
+
+`frag` é o `in.frag_coord` do `SurfaceInput`. Os nomes da Fase 3 (`has_scene_depth`, `scene_depth_linear`) continuam valendo.
+
 Requisitos:
 
-- Na câmera: `DepthPrepass` e `Msaa::Off`. Para a água refratar a cena, também `ScreenSpaceTransmission::default()`.
-- No material: `prepass = false`. A depth lida tem de ser a do fundo, não a do próprio material.
+- Na câmera: o prepass que a função lê (`DepthPrepass`, `NormalPrepass`, `MotionVectorPrepass`) e `Msaa::Off` (uma textura multisampled não serve).
+- No material: `prepass = false`. A depth lida tem de ser a do fundo, não a do próprio material. O `add_surface_material` avisa quando `reads_scene_color` e `prepass = true` estão juntos.
+- Para `color(uv)`: `#[material(reads_scene_color)]` põe o material na fase transmissiva (desenhado depois da cópia dos opacos), e a câmera precisa de `ScreenSpaceTransmission`. Sem o atributo, o material desenha antes da cópia e lê lixo; o `has_color()` vem da câmera, não do material. O `.mat.ron` ainda não tem a opção (prism-0cz.36).
 
-Sem depth do prepass, `scene_depth_linear` devolve `SCENE_DEPTH_NONE` (1e9); `has_scene_depth()` diz qual é o caso.
+Para kernels, as contas puras estão em `bevy_prism::scene::math` (biblioteca do `prism_shader`, sem nada do Bevy): `ndc_from_uv`, `uv_from_ndc`, `perspective_near(clip_from_view)`, `linear_depth(ndc_z, near)`, `world_position(world_from_clip, uv, ndc_z)` e `project(clip_from_world, p)`. É com elas que a colisão do `prism_vfx` usa o `view` e a `depth` de um kernel `#[view]` ([partículas](vfx.md)).
+
+Os números contra a CPU (depth 2,5e-5 m, posição 2,6e-5 m, normal dentro de um passo do `Rgb10a2`) estão em [`docs/fase-5-design.md`](../fase-5-design.md), "Desvios (Leva 1)".
 
 ## 11. A biblioteca WESL
 
@@ -398,6 +414,7 @@ Com `PRISM_EXIT_AFTER`, cada exemplo verifica algo de verdade e imprime `PASS`/`
 | `` `x::params` é um `XParams`, que não tem o campo `y` `` | O módulo usa um campo que o struct gerado não tem (os `#[param]` em snake_case); a mensagem aponta arquivo:linha e sugere o nome. |
 | Material transmissivo preto ou escuro | Falta `ScreenSpaceTransmission` na câmera, ou `features(transmission)` no material. |
 | Depth fade sempre "fundo" | Falta `DepthPrepass`, há MSAA, ou o material não tem `prepass = false`. |
+| `scene::color(uv)` lê lixo ou preto | Falta `#[material(reads_scene_color)]` no material ou `ScreenSpaceTransmission` na câmera (§10). |
 | As instâncias do `GpuInstances` não projetam sombra | `NotShadowCaster` na entidade, `shadows = false` no material, ou (com `per_view`) o job de culling sem `RunInShadowViews` e sem `ShadowSlots::Camera`. |
 | Com `per_view`, uma câmera não desenha nada | O buffer de instâncias não cabe tantos slots (`slots × CAP`; aviso no log), ou a câmera tem `NoPrismViewJobs` (sem slot). |
 | `.mat.ron`: `type: "x"`, mas o asset foi pedido como ... | O `type:` do arquivo não é o tipo do `Handle` pedido. Aceitos: o caminho Rust do tipo e o `#[material(name)]`. |
@@ -408,5 +425,6 @@ Com `PRISM_EXIT_AFTER`, cada exemplo verifica algo de verdade e imprime `PASS`/`
 
 - O desenho, as decisões e os desvios da Fase 3 estão em [`docs/fase-3-design.md`](../fase-3-design.md); os da Fase 4 (`.mat.ron`, material dinâmico, save-back), em [`docs/fase-4-design.md`](../fase-4-design.md).
 - O contrato está em [`docs/surface-contract.md`](../surface-contract.md).
+- Fase 5: [iluminação própria e modelos prontos](iluminacao.md), [pós-processamento](pos.md), [materiais 2D e sprites](2d.md) e [partículas](vfx.md); desenho e desvios em [`docs/fase-5-design.md`](../fase-5-design.md).
 - Para ver os valores do `surface()` num pixel, os canais do `Surface` na tela e onde há NaN: [debug nos shaders](debug.md).
 - A referência completa da API está no rustdoc: `cargo doc -p bevy_prism --open`.
