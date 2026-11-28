@@ -1,6 +1,6 @@
-// Módulo do USUÁRIO de `DbgMat` (tests/debug_inspector.rs): valores conhecidos no Surface e
-// três `debug::watch_*` no pixel escolhido. `mode = 1` planta NaN no quadrante x < 0, y > 0 do
-// UV (detector de NaN/Inf).
+// USER module of `DbgMat` (tests/debug_inspector.rs): known values in the Surface and
+// three `debug::watch_*` at the selected pixel. `mode = 1` plants a NaN in the x < 0, y > 0 quadrant of
+// the UV (NaN/Inf detector).
 import bevy_prism::surface::{SurfaceInput, Surface, default_surface};
 import bevy_prism::debug;
 import prism_generated::dbg_mat;
@@ -14,7 +14,7 @@ fn surface(in: SurfaceInput) -> Surface {
     s.normal = dbg_mat::params.normal_ts;
     s.custom = vec4<f32>(f32(in.instance_index), 0.0, 0.0, 0.0);
     if dbg_mat::params.mode == 1u && in.uv.x < 0.5 && in.uv.y < 0.5 {
-        // sqrt de negativo: NaN só neste quadrante.
+        // sqrt of a negative: NaN only in this quadrant.
         s.roughness = sqrt(dbg_mat::params.roughness - 2.0);
     }
     if debug::is_selected() {

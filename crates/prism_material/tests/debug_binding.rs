@@ -1,13 +1,13 @@
-//! O binding de debug dos materiais existe só com a feature `debug` (prism-sjr.9,
-//! `docs/phase-4-design.md` §4.1). Roda com e sem a feature:
+//! The materials' debug binding exists only with the `debug` feature (prism-sjr.9,
+//! `docs/phase-4-design.md` §4.1). Runs with and without the feature:
 //!
-//!   cargo test -p prism_material --test debug_binding                    # sem: nada de debug
-//!   cargo test -p prism_material --features debug --test debug_binding   # com
+//!   cargo test -p prism_material --test debug_binding                    # without: no debug at all
+//!   cargo test -p prism_material --features debug --test debug_binding   # with
 //!
-//! Sem a feature: o layout do material (grupo 3) não tem o binding 127, o fragment composto não
-//! tem o buffer de debug (reflection) e nenhum def `PRISM_DEBUG`. Com a feature e a variante
-//! desligada: o layout tem o 127, mas o shader não o declara (sem custo no shader); com a
-//! variante ligada, a reflection do fragment tem `@group(3) @binding(127)`.
+//! Without the feature: the material layout (group 3) has no binding 127, the composed fragment
+//! has no debug buffer (reflection) and no `PRISM_DEBUG` def. With the feature and the variant
+//! off: the layout has 127, but the shader does not declare it (no shader cost); with the
+//! variant on, the fragment reflection has `@group(3) @binding(127)`.
 
 use bevy::prelude::*;
 use bevy::render::RenderApp;
@@ -31,13 +31,13 @@ struct DbgMat {
     mode: u32,
 }
 
-/// `(layout do grupo 3 tem o 127, reflection do fragment tem o 127, defs têm PRISM_DEBUG)` do
-/// pipeline `prism_material_dbg_mat_main`.
+/// `(group 3 layout has 127, fragment reflection has 127, defs have PRISM_DEBUG)` of the
+/// `prism_material_dbg_mat_main` pipeline.
 fn main_pipeline(gpu: &mut GpuTestContext) -> (bool, bool, bool) {
     let render = gpu.app().get_sub_app(RenderApp).unwrap().world();
     let (pipes, globals) =
         prism_bevy_compat::pipelines::details(render, "prism_material_dbg_mat_main");
-    let last = pipes.last().expect("pipeline do main pass").clone();
+    let last = pipes.last().expect("main pass pipeline").clone();
     let layout = last.layout.iter().any(|(g, b)| *g == 3 && b.contains(&127));
     let frag = last.stages.last().unwrap().clone();
     let mut defs = frag.defs.clone();
@@ -49,7 +49,7 @@ fn main_pipeline(gpu: &mut GpuTestContext) -> (bool, bool, bool) {
         &defs,
         &prism_shader::ReflectOptions::default(),
     )
-    .unwrap_or_else(|e| panic!("reflection do fragment: {e}"));
+    .unwrap_or_else(|e| panic!("fragment reflection: {e}"));
     let def = frag
         .defs
         .iter()
@@ -85,20 +85,20 @@ fn debug_binding_only_with_feature(gpu: &mut GpuTestContext) {
     render(gpu);
     let (layout, reflected, def) = main_pipeline(gpu);
     println!(
-        "feature debug = {}: layout com 127 = {layout}, reflection com 127 = {reflected}, PRISM_DEBUG = {def}",
+        "feature debug = {}: layout with 127 = {layout}, reflection with 127 = {reflected}, PRISM_DEBUG = {def}",
         prism_debug::ENABLED
     );
     assert_eq!(
         layout,
         prism_debug::ENABLED,
-        "binding 127 no layout só com a feature"
+        "binding 127 in the layout only with the feature"
     );
     assert!(
         !reflected && !def,
-        "variante desligada: o shader não declara o buffer"
+        "variant off: the shader does not declare the buffer"
     );
     if prism_debug::ENABLED {
-        // Variante ligada (sem seleção, só `keep_variant`): o fragment declara o buffer.
+        // Variant on (no selection, only `keep_variant`): the fragment declares the buffer.
         gpu.world_mut()
             .resource_mut::<prism_debug::DebugSettings>()
             .keep_variant = true;
@@ -106,7 +106,7 @@ fn debug_binding_only_with_feature(gpu: &mut GpuTestContext) {
         let (layout, reflected, def) = main_pipeline(gpu);
         assert!(
             layout && reflected && def,
-            "variante ligada: {layout} {reflected} {def}"
+            "variant on: {layout} {reflected} {def}"
         );
     }
 }

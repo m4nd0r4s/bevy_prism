@@ -1,5 +1,5 @@
-// Módulo do USUÁRIO de `DerivedTex` (tests/surface_derive.rs): #[texture], Option<..> (HAS_*),
-// #[variant] (TEXTURED) e o hook vertex() detectado (identidade).
+// USER module of `DerivedTex` (tests/surface_derive.rs): #[texture], Option<..> (HAS_*),
+// #[variant] (TEXTURED) and the detected vertex() hook (identity).
 import bevy_prism::surface::{SurfaceInput, Surface, VertexInput, VertexOut, default_surface, default_vertex};
 import prism_generated::derived_tex;
 

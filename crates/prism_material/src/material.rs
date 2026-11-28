@@ -1,6 +1,6 @@
-//! O trait [`SurfaceMaterial`] (implementado por `#[derive(SurfaceMaterial)]`), a configuração
-//! por tipo ([`SurfaceMaterialInfo`]), o estado por instância ([`Blend`]) e o gerador do módulo
-//! `prism_generated::<nome>` (`docs/phase-3-design.md` §4).
+//! The [`SurfaceMaterial`] trait (implemented by `#[derive(SurfaceMaterial)]`), the per-type
+//! configuration ([`SurfaceMaterialInfo`]), the per-instance state ([`Blend`]) and the generator
+//! of the `prism_generated::<name>` module (`docs/phase-3-design.md` §4).
 //!
 //! ```no_run
 //! use bevy::prelude::*;
@@ -12,10 +12,10 @@
 //!     #[param] tint: LinearRgba,
 //!     #[param] roughness: f32,
 //!     #[texture] albedo: Handle<Image>,
-//!     #[texture] normal: Option<Handle<Image>>,   // def HAS_NORMAL; sem imagem → FallbackImage
-//!     #[variant] triplanar: bool,                 // def TRIPLANAR (@if) → pipeline próprio
-//!     #[blend] blend: Blend,                      // sobrescreve o `blend` do tipo
-//!     cpu_only: u32,                              // sem atributo: ignorado pela GPU
+//!     #[texture] normal: Option<Handle<Image>>,   // def HAS_NORMAL; no image → FallbackImage
+//!     #[variant] triplanar: bool,                 // def TRIPLANAR (@if) → its own pipeline
+//!     #[blend] blend: Blend,                      // overrides the type's `blend`
+//!     cpu_only: u32,                              // no attribute: ignored by the GPU
 //! }
 //!
 //! fn main() {
@@ -39,30 +39,30 @@
 //! }
 //! ```
 //!
-//! # Atributos de tipo: `#[material(..)]`
+//! # Type attributes: `#[material(..)]`
 //!
-//! | Atributo | Padrão | Efeito |
+//! | Attribute | Default | Effect |
 //! |---|---|---|
-//! | `shader = "materials/x.wesl"` | obrigatório | módulo do usuário (asset) com `surface()` (e `vertex()` opcional, detectado) |
-//! | `model = Lit \| Unlit \| Custom \| Toon \| Foliage \| Cloth` | `Lit` | [`ShadingModel`]; os quatro últimos usam o loop de luz do `light@1` (`light()`/`ambient()`), forçam `Forward` e não aceitam `features(..)` |
-//! | `blend = Opaque \| Masked(0.5) \| AlphaBlend \| Premultiplied \| Additive \| Multiply \| AlphaToCoverage` | `Opaque` | [`Blend`] do tipo |
-//! | `cull = Back \| Front \| None` | `Back` | [`Cull`] em todos os passes |
-//! | `double_sided`, `fog` | `false`, `true` | flags do `StandardMaterial` |
+//! | `shader = "materials/x.wesl"` | required | user module (asset) with `surface()` (and an optional `vertex()`, detected) |
+//! | `model = Lit \| Unlit \| Custom \| Toon \| Foliage \| Cloth` | `Lit` | [`ShadingModel`]; the last four use the `light@1` light loop (`light()`/`ambient()`), force `Forward` and do not accept `features(..)` |
+//! | `blend = Opaque \| Masked(0.5) \| AlphaBlend \| Premultiplied \| Additive \| Multiply \| AlphaToCoverage` | `Opaque` | the type's [`Blend`] |
+//! | `cull = Back \| Front \| None` | `Back` | [`Cull`] in every pass |
+//! | `double_sided`, `fog` | `false`, `true` | `StandardMaterial` flags |
 //! | `depth_write`, `depth_test` | `true`, `true` | `depth_test = false` → `CompareFunction::Always` |
 //! | `depth_bias` | `0.0` | `DepthBiasState::constant` |
-//! | `sort_bias` | `0.0` | `Material::depth_bias` (ordem de desenho dos transparentes) |
-//! | `prepass`, `shadows`, `oit` | `true` | `Material::enable_*` (por tipo; A2) |
-//! | `reads_scene_color` | `false` | `Material::reads_view_transmission_texture`: o material vai para a fase `Transmissive3d` e `bevy_prism::scene::color()` lê a cor da cena (exige `ScreenSpaceTransmission` na câmera; Fase 5 §3.1). Peça junto `prepass = false` (senão a depth lida é a do próprio material; aviso no registro) |
+//! | `sort_bias` | `0.0` | `Material::depth_bias` (draw order of transparent objects) |
+//! | `prepass`, `shadows`, `oit` | `true` | `Material::enable_*` (per type; A2) |
+//! | `reads_scene_color` | `false` | `Material::reads_view_transmission_texture`: the material goes to the `Transmissive3d` phase and `bevy_prism::scene::color()` reads the scene color (requires `ScreenSpaceTransmission` on the camera; Phase 5 §3.1). Ask for `prepass = false` as well (otherwise the depth read is the material's own; warning at registration) |
 //! | `render_method = Auto \| Forward \| Deferred` | `Auto` | [`RenderMethod`] |
-//! | `features(clearcoat, anisotropy, transmission, subsurface)` | — | defs `STANDARD_MATERIAL_*` |
-//! | `globals(Weather, ..)` | — | [`MaterialGlobals`](crate::globals::MaterialGlobals) nos bindings 110.. |
-//! | `name = "rock"` | `snake_case` do tipo | `prism_generated::rock` |
-//! | `specialize = minha_fn` | — | `fn(&MaterialPipeline, &mut RenderPipelineDescriptor, &MeshVertexBufferLayoutRef, MaterialPipelineKey<Self>) -> Result<(), SpecializedMeshPipelineError>`, chamada por último |
+//! | `features(clearcoat, anisotropy, transmission, subsurface)` | — | `STANDARD_MATERIAL_*` defs |
+//! | `globals(Weather, ..)` | — | [`MaterialGlobals`](crate::globals::MaterialGlobals) at bindings 110.. |
+//! | `name = "rock"` | the type's `snake_case` | `prism_generated::rock` |
+//! | `specialize = my_fn` | — | `fn(&MaterialPipeline, &mut RenderPipelineDescriptor, &MeshVertexBufferLayoutRef, MaterialPipelineKey<Self>) -> Result<(), SpecializedMeshPipelineError>`, called last |
 //!
-//! # Luz própria (`model = Custom`, Fase 5)
+//! # Custom lighting (`model = Custom`, Phase 5)
 //!
-//! O módulo do usuário declara `fn light(l: LightInput, s: Surface) -> vec3<f32>` (obrigatória;
-//! assinatura conferida com `arquivo:linha` quando o módulo carrega) e, opcionalmente,
+//! The user module declares `fn light(l: LightInput, s: Surface) -> vec3<f32>` (required;
+//! signature checked with `file:line` when the module loads) and, optionally,
 //! `fn ambient(a: AmbientInput, s: Surface) -> vec3<f32>` (`docs/surface-contract.md` §7):
 //!
 //! ```wesl
@@ -74,8 +74,8 @@
 //! fn light(l: LightInput, s: Surface) -> vec3<f32> { return lambert(l, s); }
 //! ```
 //!
-//! O loop de luz não tem clearcoat, anisotropia, transmissão nem subsurface: `features(..)` com
-//! um modelo de luz própria é erro de compilação:
+//! The light loop has no clearcoat, anisotropy, transmission or subsurface: `features(..)` with
+//! a custom lighting model is a compile error:
 //!
 //! ```compile_fail
 //! use bevy::prelude::*;
@@ -85,10 +85,10 @@
 //! #[material(shader = "materials/glass.wesl", model = Custom, features(transmission))]
 //! struct Glass { #[param] tint: Vec4 }
 //! # fn main() {}
-//! // error: SurfaceMaterial: model = Custom não suporta `features(transmission)` na v0.5 ..
+//! // error: SurfaceMaterial: model = Custom does not support `features(transmission)` in v0.5 ..
 //! ```
 //!
-//! E os modelos de luz própria são sempre forward:
+//! And custom lighting models are always forward:
 //!
 //! ```compile_fail
 //! use bevy::prelude::*;
@@ -98,7 +98,7 @@
 //! #[material(shader = "materials/hero.wesl", model = Toon, render_method = Deferred)]
 //! struct Hero { #[param] tint: Vec4 }
 //! # fn main() {}
-//! // error: SurfaceMaterial: model = Toon é sempre forward ..
+//! // error: SurfaceMaterial: model = Toon is always forward ..
 //! ```
 //!
 //! ```
@@ -114,18 +114,18 @@
 //! }
 //! ```
 //!
-//! # Atributos de campo
+//! # Field attributes
 //!
-//! | Atributo | Tipo | Gera |
+//! | Attribute | Type | Generates |
 //! |---|---|---|
-//! | `#[param]` (`range`/`ui` aceitos, para o inspetor) | `GpuLayout` válido em uniform (`f32`, `Vec2..4`, `LinearRgba`, `u32`, `Mat4`, `GpuType`) | campo de `<Nome>Params` (`@binding(0)`, `params`) |
-//! | `#[texture]` (`dim = "2d" \| "cube" \| "3d" \| "2d_array"`; `srgb`/`normal_map` aceitos) | `Handle<Image>` / `Option<Handle<Image>>` / `GpuTexture` | `var <campo>: texture_*<f32>` + `<campo>_sampler`; `Option` → def `HAS_<CAMPO>`; `GpuTexture` (escrita por um kernel) → consumidor no grafo |
-//! | `#[storage(read)]` | `GpuBuffer<T>` | `var<storage, read> <campo>: array<T>`; o material vira consumidor do buffer no grafo ([`crate::consumer`]) |
-//! | `#[storage_texture(read, format = "rgba8unorm")]` (`dim = "2d" \| "3d"`) | `GpuTexture` / `Handle<Image>` | `var <campo>: texture_storage_2d<rgba8unorm, read>` (lida com `textureLoad`, sem sampler); `GpuTexture` → consumidor no grafo. O formato precisa de suporte a storage só leitura (`GpuCapabilities::storage_formats`) |
-//! | `#[variant]` | `bool`, `u32`, `i32`, enum `GpuType` (`Clone + Eq + Hash`) | shader def `<CAMPO>` (`@if`/`constants::`), um pipeline por valor |
-//! | `#[blend]` | [`Blend`] | blend por instância |
+//! | `#[param]` (`range`/`ui` accepted, for the inspector) | `GpuLayout` valid in uniform (`f32`, `Vec2..4`, `LinearRgba`, `u32`, `Mat4`, `GpuType`) | field of `<Name>Params` (`@binding(0)`, `params`) |
+//! | `#[texture]` (`dim = "2d" \| "cube" \| "3d" \| "2d_array"`; `srgb`/`normal_map` accepted) | `Handle<Image>` / `Option<Handle<Image>>` / `GpuTexture` | `var <field>: texture_*<f32>` + `<field>_sampler`; `Option` → def `HAS_<FIELD>`; `GpuTexture` (written by a kernel) → consumer in the graph |
+//! | `#[storage(read)]` | `GpuBuffer<T>` | `var<storage, read> <field>: array<T>`; the material becomes a consumer of the buffer in the graph ([`crate::consumer`]) |
+//! | `#[storage_texture(read, format = "rgba8unorm")]` (`dim = "2d" \| "3d"`) | `GpuTexture` / `Handle<Image>` | `var <field>: texture_storage_2d<rgba8unorm, read>` (read with `textureLoad`, no sampler); `GpuTexture` → consumer in the graph. The format needs read-only storage support (`GpuCapabilities::storage_formats`) |
+//! | `#[variant]` | `bool`, `u32`, `i32`, `GpuType` enum (`Clone + Eq + Hash`) | shader def `<FIELD>` (`@if`/`constants::`), one pipeline per value |
+//! | `#[blend]` | [`Blend`] | per-instance blend |
 //!
-//! | `#[instance]` | `GpuLayout` válido em storage | campo do componente `<Tipo>Instance` (ver [`crate::instance`]); no shader, `<nome>::instance_at(in.tag)` |
+//! | `#[instance]` | `GpuLayout` valid in storage | field of the `<Type>Instance` component (see [`crate::instance`]); in the shader, `<name>::instance_at(in.tag)` |
 
 use bevy::prelude::*;
 use prism_bevy_compat::material::{
@@ -138,33 +138,33 @@ use crate::codegen::SurfaceTemplateSpec;
 use crate::specialize::SurfaceRenderState;
 pub use prism_macros::SurfaceMaterial;
 
-/// Modelo de shading (`#[material(model = ..)]`).
+/// Shading model (`#[material(model = ..)]`).
 ///
-/// `Custom`, `Toon`, `Foliage` e `Cloth` trocam o `apply_pbr_lighting` do Bevy pelo loop de luz
-/// do Prism (contrato `bevy_prism::light@1`, `docs/surface-contract.md` §7): o `light()` de um
-/// módulo é chamado por luz e o `ambient()` uma vez. Eles **forçam `Forward`** (o pass de luz do
-/// deferred é do Bevy) e não aceitam `features(..)` (erro do derive).
+/// `Custom`, `Toon`, `Foliage` and `Cloth` replace Bevy's `apply_pbr_lighting` with Prism's light
+/// loop (contract `bevy_prism::light@1`, `docs/surface-contract.md` §7): a module's `light()` is
+/// called per light and `ambient()` once. They **force `Forward`** (the deferred lighting pass
+/// belongs to Bevy) and do not accept `features(..)` (derive error).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ShadingModel {
-    /// PBR do Bevy (`apply_pbr_lighting`).
+    /// Bevy's PBR (`apply_pbr_lighting`).
     #[default]
     Lit,
-    /// Sem luz: cor = `base_color + emissive` (como `StandardMaterial { unlit: true }`).
+    /// No lighting: color = `base_color + emissive` (like `StandardMaterial { unlit: true }`).
     Unlit,
-    /// Luz do usuário: `fn light(l: LightInput, s: Surface) -> vec3<f32>` (obrigatória) e
-    /// `fn ambient(a: AmbientInput, s: Surface) -> vec3<f32>` (opcional; sem ela,
-    /// `bevy_prism::light_std::standard_ambient`) no módulo do `surface()`.
+    /// User lighting: `fn light(l: LightInput, s: Surface) -> vec3<f32>` (required) and
+    /// `fn ambient(a: AmbientInput, s: Surface) -> vec3<f32>` (optional; without it,
+    /// `bevy_prism::light_std::standard_ambient`) in the `surface()` module.
     Custom,
-    /// Toon pronto (`bevy_prism::shading::toon`): bandas, sombra binarizada, highlight duro, rim.
+    /// Built-in toon (`bevy_prism::shading::toon`): bands, binarized shadow, hard highlight, rim.
     Toon,
-    /// Folhagem pronta (`bevy_prism::shading::foliage`): wrap lighting + translucidez por trás.
+    /// Built-in foliage (`bevy_prism::shading::foliage`): wrap lighting + back translucency.
     Foliage,
-    /// Tecido pronto (`bevy_prism::shading::cloth`): sheen de Charlie + Lambert.
+    /// Built-in cloth (`bevy_prism::shading::cloth`): Charlie sheen + Lambert.
     Cloth,
 }
 
 impl ShadingModel {
-    /// Os seis modelos.
+    /// All six models.
     pub const ALL: [Self; 6] = [
         Self::Lit,
         Self::Unlit,
@@ -174,7 +174,7 @@ impl ShadingModel {
         Self::Cloth,
     ];
 
-    /// Usa o loop de luz do Prism (`light@1`) no lugar do `apply_pbr_lighting`.
+    /// Uses Prism's light loop (`light@1`) instead of `apply_pbr_lighting`.
     pub fn custom_light(self) -> bool {
         matches!(
             self,
@@ -182,7 +182,7 @@ impl ShadingModel {
         )
     }
 
-    /// Módulo WESL de um modelo pronto (`bevy_prism::shading::toon`, ..), com `light()` e
+    /// WESL module of a built-in model (`bevy_prism::shading::toon`, ..), with `light()` and
     /// `ambient()`.
     pub fn builtin_module(self) -> Option<&'static str> {
         match self {
@@ -193,7 +193,7 @@ impl ShadingModel {
         }
     }
 
-    /// Nome (o do atributo `model = ..`).
+    /// Name (the one used in the `model = ..` attribute).
     pub fn name(self) -> &'static str {
         match self {
             Self::Lit => "Lit",
@@ -205,34 +205,34 @@ impl ShadingModel {
         }
     }
 
-    /// Pelo nome (`"Toon"`), como no `#[material(model = ..)]` e no `.mat.ron`.
+    /// By name (`"Toon"`), as in `#[material(model = ..)]` and in `.mat.ron`.
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|m| m.name() == name)
     }
 }
 
-/// Mistura (`#[material(blend = ..)]` ou um campo `#[blend]`).
+/// Blending (`#[material(blend = ..)]` or a `#[blend]` field).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Blend {
-    /// Opaco.
+    /// Opaque.
     #[default]
     Opaque,
-    /// Recorte: descarta onde `alpha < cutoff` (também no prepass e nas sombras).
+    /// Cutout: discards where `alpha < cutoff` (also in the prepass and shadows).
     Masked(f32),
-    /// Transparência com alpha (OIT se a câmera tiver).
+    /// Alpha transparency (OIT if the camera has it).
     AlphaBlend,
-    /// Alpha premultiplicado (OIT se a câmera tiver).
+    /// Premultiplied alpha (OIT if the camera has it).
     Premultiplied,
-    /// Aditivo (OIT se a câmera tiver).
+    /// Additive (OIT if the camera has it).
     Additive,
-    /// Multiplicativo (sempre ordenado).
+    /// Multiplicative (always sorted).
     Multiply,
-    /// Alpha to coverage (com MSAA).
+    /// Alpha to coverage (with MSAA).
     AlphaToCoverage,
 }
 
 impl Blend {
-    /// O `AlphaMode` do Bevy.
+    /// Bevy's `AlphaMode`.
     pub fn alpha_mode(self) -> AlphaMode {
         match self {
             Blend::Opaque => AlphaMode::Opaque,
@@ -245,7 +245,7 @@ impl Blend {
         }
     }
 
-    /// `alpha_cutoff` do uniform (0,5 fora do `Masked`, como o `StandardMaterial`).
+    /// The uniform's `alpha_cutoff` (0.5 outside `Masked`, like `StandardMaterial`).
     pub fn alpha_cutoff(self) -> f32 {
         match self {
             Blend::Masked(c) => c,
@@ -280,20 +280,20 @@ impl From<AlphaMode> for Blend {
     }
 }
 
-/// Face descartada (`#[material(cull = ..)]`).
+/// Culled face (`#[material(cull = ..)]`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Cull {
-    /// Faces de trás.
+    /// Back faces.
     #[default]
     Back,
-    /// Faces da frente.
+    /// Front faces.
     Front,
-    /// Nenhuma.
+    /// None.
     None,
 }
 
 impl Cull {
-    /// O `Option<Face>` do wgpu.
+    /// wgpu's `Option<Face>`.
     pub fn face(self) -> Option<Face> {
         match self {
             Cull::Back => Some(Face::Back),
@@ -303,56 +303,56 @@ impl Cull {
     }
 }
 
-/// Caminho dos opacos (`#[material(render_method = ..)]`).
+/// Opaque render path (`#[material(render_method = ..)]`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum RenderMethod {
-    /// Respeita o `DefaultOpaqueRendererMethod` (vira `Forward` com transmissão, subsurface ou
-    /// anisotropia: o G-buffer não as guarda; A12).
+    /// Follows `DefaultOpaqueRendererMethod` (becomes `Forward` with transmission, subsurface or
+    /// anisotropy: the G-buffer does not store them; A12).
     #[default]
     Auto,
-    /// Sempre forward.
+    /// Always forward.
     Forward,
-    /// Deferred (se a câmera tiver).
+    /// Deferred (if the camera has it).
     Deferred,
 }
 
-/// Features caras do PBR (`#[material(features(..))]`): ligam os defs `STANDARD_MATERIAL_*`.
+/// Expensive PBR features (`#[material(features(..))]`): enable the `STANDARD_MATERIAL_*` defs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct SurfaceFeatures {
     /// `Surface.clearcoat`/`clearcoat_roughness`.
     pub clearcoat: bool,
     /// `Surface.anisotropy`/`anisotropy_dir`.
     pub anisotropy: bool,
-    /// `Surface.transmission`/`thickness`/`ior` (transmissão especular).
+    /// `Surface.transmission`/`thickness`/`ior` (specular transmission).
     pub transmission: bool,
-    /// `Surface.subsurface` (transmissão difusa).
+    /// `Surface.subsurface` (diffuse transmission).
     pub subsurface: bool,
 }
 
-/// Configuração por tipo de um surface material (os `#[material(..)]`).
+/// Per-type configuration of a surface material (the `#[material(..)]` attributes).
 #[derive(Clone, Debug, PartialEq)]
 pub struct SurfaceMaterialInfo {
-    /// Nome (`prism_generated::<nome>`).
+    /// Name (`prism_generated::<name>`).
     pub name: &'static str,
-    /// Caminho de asset do módulo do usuário.
+    /// Asset path of the user module.
     pub shader: &'static str,
-    /// Modelo de shading.
+    /// Shading model.
     pub model: ShadingModel,
-    /// Blend do tipo (um campo `#[blend]` sobrescreve por instância).
+    /// The type's blend (a `#[blend]` field overrides it per instance).
     pub blend: Blend,
-    /// Face descartada.
+    /// Culled face.
     pub cull: Cull,
-    /// Dupla face (corrige a normal das faces de trás).
+    /// Double-sided (flips the normal of back faces).
     pub double_sided: bool,
-    /// Neblina.
+    /// Fog.
     pub fog: bool,
-    /// Escreve a profundidade.
+    /// Writes depth.
     pub depth_write: bool,
-    /// Testa a profundidade (`false` → `Always`).
+    /// Tests depth (`false` → `Always`).
     pub depth_test: bool,
     /// `DepthBiasState::constant`.
     pub depth_bias: f32,
-    /// `Material::depth_bias` (ordem dos transparentes).
+    /// `Material::depth_bias` (order of transparent objects).
     pub sort_bias: f32,
     /// `Material::enable_prepass`.
     pub prepass: bool,
@@ -360,19 +360,19 @@ pub struct SurfaceMaterialInfo {
     pub shadows: bool,
     /// `Material::enable_oit`.
     pub oit: bool,
-    /// `#[material(reads_scene_color)]`: lê a cor da cena (`bevy_prism::scene::color`, Fase 5
-    /// §3.1); liga `Material::reads_view_transmission_texture`.
+    /// `#[material(reads_scene_color)]`: reads the scene color (`bevy_prism::scene::color`,
+    /// Phase 5 §3.1); enables `Material::reads_view_transmission_texture`.
     pub reads_scene_color: bool,
-    /// Caminho dos opacos.
+    /// Opaque render path.
     pub render_method: RenderMethod,
-    /// Features do PBR.
+    /// PBR features.
     pub features: SurfaceFeatures,
-    /// Versão do contrato (só `1`).
+    /// Contract version (only `1`).
     pub contract: u32,
 }
 
 impl SurfaceMaterialInfo {
-    /// Os padrões da tabela do [módulo](self) para `name`/`shader`.
+    /// The defaults from the [module](self) table for `name`/`shader`.
     pub const fn new(name: &'static str, shader: &'static str) -> Self {
         Self {
             name,
@@ -401,8 +401,8 @@ impl SurfaceMaterialInfo {
         }
     }
 
-    /// `StandardMaterialFlags` + `alpha_cutoff` do uniform para `blend` (o do tipo ou o da
-    /// instância).
+    /// `StandardMaterialFlags` + the uniform's `alpha_cutoff` for `blend` (the type's or the
+    /// instance's).
     pub fn flags(&self, blend: Blend) -> (u32, f32) {
         let mut f = blend.flags();
         if self.fog {
@@ -417,13 +417,13 @@ impl SurfaceMaterialInfo {
         (f.bits(), blend.alpha_cutoff())
     }
 
-    /// `Material::reads_view_transmission_texture`: transmissão especular ou
-    /// `reads_scene_color` (o material desenha na `Transmissive3d`, depois dos opacos).
+    /// `Material::reads_view_transmission_texture`: specular transmission or
+    /// `reads_scene_color` (the material draws in `Transmissive3d`, after the opaques).
     pub fn reads_view_transmission_texture(&self) -> bool {
         self.features.transmission || self.reads_scene_color
     }
 
-    /// Estado de render que entra na chave do pipeline.
+    /// Render state that goes into the pipeline key.
     pub fn render_state(&self) -> SurfaceRenderState {
         SurfaceRenderState {
             cull: self.cull.face(),
@@ -433,8 +433,8 @@ impl SurfaceMaterialInfo {
         }
     }
 
-    /// `Material::opaque_render_method` (A12: features que o G-buffer não guarda forçam
-    /// `Forward` no `Auto`; os modelos com luz própria são sempre `Forward`).
+    /// `Material::opaque_render_method` (A12: features the G-buffer does not store force
+    /// `Forward` under `Auto`; custom lighting models are always `Forward`).
     pub fn opaque_render_method(&self) -> OpaqueRendererMethod {
         let f = self.features;
         if self.model.custom_light() {
@@ -450,7 +450,7 @@ impl SurfaceMaterialInfo {
         }
     }
 
-    /// Spec dos templates (o hook `vertex()` é detectado no módulo do usuário pelo plugin).
+    /// Template spec (the `vertex()` hook is detected in the user module by the plugin).
     pub fn template_spec(&self) -> SurfaceTemplateSpec {
         let mut spec = SurfaceTemplateSpec::new(self.name, self.shader);
         spec.model = self.model;
@@ -458,46 +458,46 @@ impl SurfaceMaterialInfo {
     }
 }
 
-/// Recurso de um binding do grupo do material, para o módulo gerado.
+/// Resource of a binding in the material group, for the generated module.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MaterialBindingKind {
-    /// `var<uniform> <nome>: <tipo>`.
+    /// `var<uniform> <name>: <type>`.
     Uniform,
-    /// `var <nome>: texture_<dim><f32>` (`dim`: `2d`, `cube`, `3d`, `2d_array`).
+    /// `var <name>: texture_<dim><f32>` (`dim`: `2d`, `cube`, `3d`, `2d_array`).
     Texture {
-        /// Dimensão WGSL.
+        /// WGSL dimension.
         dim: &'static str,
     },
-    /// `var <nome>: sampler`.
+    /// `var <name>: sampler`.
     Sampler,
-    /// `var<storage, read> <nome>: array<tipo>`.
+    /// `var<storage, read> <name>: array<type>`.
     StorageRead,
-    /// `var <nome>: texture_storage_<dim><formato, read>` (`#[storage_texture(read, ..)]`).
+    /// `var <name>: texture_storage_<dim><format, read>` (`#[storage_texture(read, ..)]`).
     StorageTexture {
-        /// Formato WGSL (`rgba8unorm`, ...).
+        /// WGSL format (`rgba8unorm`, ...).
         format: &'static str,
-        /// Dimensão WGSL (`2d`, `3d`).
+        /// WGSL dimension (`2d`, `3d`).
         dim: &'static str,
     },
 }
 
-/// Um binding do grupo do material declarado no módulo gerado.
+/// A material-group binding declared in the generated module.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MaterialBinding {
-    /// Nome da `var`.
+    /// Name of the `var`.
     pub name: String,
     /// `@binding(N)`.
     pub binding: u32,
-    /// Recurso.
+    /// Resource.
     pub kind: MaterialBindingKind,
-    /// Tipo WGSL (uniform/storage).
+    /// WGSL type (uniform/storage).
     pub wgsl_type: String,
-    /// Structs de que o tipo depende (`module: None` → declarados no módulo gerado).
+    /// Structs the type depends on (`module: None` → declared in the generated module).
     pub structs: Vec<StructDef>,
 }
 
 impl MaterialBinding {
-    /// Uniform de tipo `T`.
+    /// Uniform of type `T`.
     pub fn uniform<T: prism_gpu::GpuType>(name: &str, binding: u32) -> Self {
         let mut structs = Vec::new();
         T::collect_structs(&mut structs);
@@ -510,7 +510,7 @@ impl MaterialBinding {
         }
     }
 
-    /// Textura (`dim`) + o sampler em `binding + 1`.
+    /// Texture (`dim`) + its sampler at `binding + 1`.
     pub fn texture(name: &str, binding: u32, dim: &'static str) -> [Self; 2] {
         [
             Self {
@@ -530,7 +530,7 @@ impl MaterialBinding {
         ]
     }
 
-    /// Storage texture só leitura (`format` WGSL, `dim` `2d`/`3d`).
+    /// Read-only storage texture (WGSL `format`, `dim` `2d`/`3d`).
     pub fn storage_texture(
         name: &str,
         binding: u32,
@@ -546,14 +546,14 @@ impl MaterialBinding {
         }
     }
 
-    /// Storage só leitura de `T`.
+    /// Read-only storage of `T`.
     pub fn storage<T: prism_gpu::GpuType>(name: &str, binding: u32) -> Self {
         let mut b = Self::uniform::<T>(name, binding);
         b.kind = MaterialBindingKind::StorageRead;
         b
     }
 
-    /// Declaração WESL.
+    /// WESL declaration.
     pub fn declaration(&self) -> String {
         let head = format!(
             "@group(constants::MATERIAL_BIND_GROUP) @binding({})",
@@ -579,8 +579,8 @@ impl MaterialBinding {
     }
 }
 
-/// Fonte de `prism_generated::<name>`: imports dos `GpuType` de outros módulos, structs
-/// inline e as `var`s.
+/// Source of `prism_generated::<name>`: imports of `GpuType`s from other modules, inline
+/// structs and the `var`s.
 pub fn generate_material_module(name: &str, bindings: &[MaterialBinding]) -> String {
     let mut imports: Vec<String> = Vec::new();
     let mut inline: Vec<&StructDef> = Vec::new();
@@ -600,8 +600,8 @@ pub fn generate_material_module(name: &str, bindings: &[MaterialBinding]) -> Str
         }
     }
     let mut s = format!(
-        "// GERADO pelo Prism a partir de `#[derive(SurfaceMaterial)]` (material `{name}`). \
-         Não edite.\n"
+        "// Generated by Prism from `#[derive(SurfaceMaterial)]` (material `{name}`). \
+         Do not edit.\n"
     );
     for i in &imports {
         s.push_str(i);
@@ -616,7 +616,7 @@ pub fn generate_material_module(name: &str, bindings: &[MaterialBinding]) -> Str
         s.push_str(&b.declaration());
         s.push('\n');
     }
-    // `#[instance]`: acessor pelo `MeshTag` (`SurfaceInput.tag`/`VertexInput.tag`).
+    // `#[instance]`: accessor by `MeshTag` (`SurfaceInput.tag`/`VertexInput.tag`).
     if let Some(b) = bindings.iter().find(|b| {
         b.binding == crate::instance::INSTANCE_BINDING && b.kind == MaterialBindingKind::StorageRead
     }) {
@@ -629,36 +629,36 @@ pub fn generate_material_module(name: &str, bindings: &[MaterialBinding]) -> Str
     s
 }
 
-/// Um surface material: implementado por `#[derive(SurfaceMaterial)]` junto com
-/// `bevy::pbr::Material` e `AsBindGroup` (ver o [módulo](self)). Registre com
+/// A surface material: implemented by `#[derive(SurfaceMaterial)]` together with
+/// `bevy::pbr::Material` and `AsBindGroup` (see the [module](self)). Register it with
 /// [`add_surface_material`](crate::plugin::SurfaceMaterialAppExt::add_surface_material).
 pub trait SurfaceMaterial: Asset + Clone + crate::fields::MatFields {
-    /// Nome (`prism_generated::<nome>`).
+    /// Name (`prism_generated::<name>`).
     const NAME: &'static str;
-    /// Configuração por tipo.
+    /// Per-type configuration.
     fn info() -> SurfaceMaterialInfo;
-    /// Bindings do grupo do material declarados em `prism_generated::<nome>`.
+    /// Material-group bindings declared in `prism_generated::<name>`.
     fn bindings() -> Vec<MaterialBinding>;
-    /// `(módulo, fonte)` de `prism_generated::<nome>`.
+    /// `(module, source)` of `prism_generated::<name>`.
     fn generated_module() -> (String, String) {
         (
             format!("prism_generated::{}", Self::NAME),
             generate_material_module(Self::NAME, &Self::bindings()),
         )
     }
-    /// Blend desta instância (o do tipo, ou o campo `#[blend]`).
+    /// This instance's blend (the type's, or the `#[blend]` field).
     fn blend(&self) -> Blend {
         Self::info().blend
     }
-    /// Nomes dos `MaterialGlobals` de `#[material(globals(..))]`, na ordem dos bindings 110..
-    /// (usados na validação do módulo do usuário, [`crate::codegen::validate`]).
+    /// Names of the `MaterialGlobals` from `#[material(globals(..))]`, in binding order 110..
+    /// (used when validating the user module, [`crate::codegen::validate`]).
     fn globals() -> Vec<&'static str> {
         Vec::new()
     }
-    /// Publica os `GpuType`/globals usados (chamado por `add_surface_material`).
+    /// Publishes the `GpuType`s/globals used (called by `add_surface_material`).
     fn register_types(_app: &mut App) {}
-    /// Recursos de compute que esta instância lê (`#[storage(read)]` e `#[texture]` sobre
-    /// `GpuTexture`): o consumidor dela no grafo ([`crate::consumer`]).
+    /// Compute resources this instance reads (`#[storage(read)]` and `#[texture]` on
+    /// `GpuTexture`): its consumer in the graph ([`crate::consumer`]).
     fn gpu_reads(&self) -> Vec<prism_graph::GpuResource> {
         Vec::new()
     }
@@ -701,7 +701,7 @@ mod tests {
         assert_eq!(info.opaque_render_method(), OpaqueRendererMethod::Forward);
         info.render_method = RenderMethod::Deferred;
         assert_eq!(info.opaque_render_method(), OpaqueRendererMethod::Deferred);
-        // Luz própria: sempre forward.
+        // Custom lighting: always forward.
         info.model = ShadingModel::Toon;
         assert_eq!(info.opaque_render_method(), OpaqueRendererMethod::Forward);
         assert_eq!(info.template_spec().model, ShadingModel::Toon);

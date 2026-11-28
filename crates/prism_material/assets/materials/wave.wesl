@@ -1,6 +1,6 @@
-// Módulo do USUÁRIO de tests/surface_vertex.rs (`WaveMat`): hook vertex() NÃO identidade.
-// Desloca cada vértice ao longo da NORMAL local (onda em y). No prepass só-de-profundidade e nas
-// sombras a normal só existe com PRISM_PREPASS_NORMALS (§3.3); sem ela a sombra sairia errada.
+// USER module of tests/surface_vertex.rs (`WaveMat`): NON-identity vertex() hook.
+// Displaces each vertex along the local NORMAL (wave in y). In the depth-only prepass and in
+// shadows the normal only exists with PRISM_PREPASS_NORMALS (§3.3); without it the shadow would be wrong.
 import bevy_prism::surface::{SurfaceInput, Surface, VertexInput, VertexOut, default_surface, default_vertex, local_to_world};
 import prism_generated::wave_mat;
 

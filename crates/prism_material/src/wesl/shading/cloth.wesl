@@ -1,7 +1,7 @@
-// bevy_prism::shading::cloth — modelo pronto `Cloth` (#[material(model = Cloth)],
-// docs/phase-5-design.md §2.4). Sheen de Charlie (Estevez & Kulla 2017) com a visibilidade de
-// Neubelt + Lambert (o Bevy 0.20.1 não tem sheen). `Surface.custom`: rgb = cor do sheen (padrão
-// √base_color), w = rugosidade do sheen (padrão 0,5). Componente 0 = padrão.
+// bevy_prism::shading::cloth — built-in `Cloth` model (#[material(model = Cloth)],
+// docs/phase-5-design.md §2.4). Charlie sheen (Estevez & Kulla 2017) with Neubelt visibility
+// + Lambert (Bevy 0.20.1 has no sheen). `Surface.custom`: rgb = sheen color (default
+// √base_color), w = sheen roughness (default 0.5). Component 0 = default.
 import bevy_prism::surface::Surface;
 import bevy_prism::light::{LightInput, AmbientInput};
 import bevy_prism::light_std::standard_ambient;
@@ -26,9 +26,9 @@ fn light(l: LightInput, s: Surface) -> vec3<f32> {
     return (diffuse + sheen) * l.radiance * NdotL * l.shadow;
 }
 
-// O indireto do StandardMaterial + um sheen aproximado: a irradiância difusa (ambiente de um
-// material branco) × cor do sheen × 0,15 × (1 − rugosidade/2) (a integral do Charlie com Neubelt
-// fica entre ~0,08 e ~0,2; Filament, "Cloth model").
+// StandardMaterial's indirect light + an approximate sheen: the diffuse irradiance (ambient of a
+// white material) × sheen color × 0.15 × (1 − roughness/2) (the Charlie integral with Neubelt
+// lies between ~0.08 and ~0.2; Filament, "Cloth model").
 fn ambient(a: AmbientInput, s: Surface) -> vec3<f32> {
     var white = s;
     white.base_color = vec3<f32>(1.0);

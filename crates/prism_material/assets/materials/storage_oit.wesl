@@ -1,5 +1,5 @@
-// Módulo do USUÁRIO de `StorageOit` (tests/storage_limit.rs, prism-aov.38): transparente (OIT na
-// câmera) com quatro `#[storage(read)]`.
+// USER module of `StorageOit` (tests/storage_limit.rs, prism-aov.38): transparent (OIT on the
+// camera) with four `#[storage(read)]`.
 import bevy_prism::surface::{SurfaceInput, Surface, default_surface};
 import prism_generated::storage_oit;
 

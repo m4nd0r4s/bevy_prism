@@ -1,10 +1,10 @@
-//! [`SurfaceMaterialTypes`]: os tipos de surface material registrados no app, com funções
-//! apagadas por tipo para ler e escrever os campos por nome (Fase 4, inspector).
+//! [`SurfaceMaterialTypes`]: the surface material types registered in the app, with type-erased
+//! functions to read and write fields by name (Phase 4, inspector).
 //!
-//! Preenchido por [`add_surface_material`](crate::SurfaceMaterialAppExt::add_surface_material)
-//! para **todo** tipo, inclusive os sem `.mat.ron` (ex.: um material com `#[storage]`, que não
-//! tem `Default`). O registro do `prism_asset` (`SurfaceMaterialRegistry`) acrescenta o que
-//! depende do arquivo (loader, herança, save-back).
+//! Filled by [`add_surface_material`](crate::SurfaceMaterialAppExt::add_surface_material)
+//! for **every** type, including those without a `.mat.ron` (e.g. a material with `#[storage]`,
+//! which has no `Default`). The `prism_asset` registry (`SurfaceMaterialRegistry`) adds what
+//! depends on the file (loader, inheritance, save-back).
 
 use std::any::TypeId;
 
@@ -14,55 +14,55 @@ use bevy::prelude::*;
 use crate::fields::{Changed, MatFields, MatSchema, MatSetError, MatValue};
 use crate::material::SurfaceMaterial;
 
-/// Valores por nome, na ordem do esquema.
+/// Values by name, in schema order.
 pub type Values = Vec<(&'static str, MatValue)>;
 
-/// Funções monomorfizadas de um tipo de surface material.
+/// Monomorphized functions of a surface material type.
 #[derive(Clone, Debug)]
 pub struct SurfaceMaterialType {
-    /// `TypeId` do asset.
+    /// `TypeId` of the asset.
     pub type_id: TypeId,
-    /// Caminho Rust do tipo (`game::Rock`).
+    /// Rust path of the type (`game::Rock`).
     pub type_path: &'static str,
-    /// Nome do material (`rock`).
+    /// Material name (`rock`).
     pub name: &'static str,
-    /// Caminho de asset do módulo WESL do usuário (`materials/rock.wesl`).
+    /// Asset path of the user's WESL module (`materials/rock.wesl`).
     pub shader: String,
-    /// Modelo de shading (`#[material(model = ..)]`).
+    /// Shading model (`#[material(model = ..)]`).
     pub model: crate::material::ShadingModel,
-    /// Esquema dos campos editáveis.
+    /// Schema of the editable fields.
     pub schema: fn() -> MatSchema,
-    /// Ids dos assets vivos deste tipo.
+    /// Ids of the live assets of this type.
     pub ids: fn(&World) -> Vec<UntypedAssetId>,
-    /// Valores atuais de um asset, na ordem do esquema.
+    /// Current values of an asset, in schema order.
     pub snapshot: fn(&World, UntypedAssetId) -> Option<Values>,
-    /// Escreve um campo; valor igual → [`Changed::No`] sem `AssetEvent::Modified`.
+    /// Writes a field; an equal value → [`Changed::No`] without `AssetEvent::Modified`.
     pub set: fn(&mut World, UntypedAssetId, &str, &MatValue) -> Result<Changed, MatSetError>,
-    /// Entidades com `MeshMaterial3d<M>` deste asset (o caminho instanciado não entra).
+    /// Entities with `MeshMaterial3d<M>` of this asset (the instanced path is not included).
     pub users: fn(&mut World, UntypedAssetId) -> Vec<Entity>,
 }
 
-/// Os tipos de surface material registrados (ver o [módulo](self)).
+/// The registered surface material types (see the [module](self)).
 #[derive(Resource, Default, Clone, Debug)]
 pub struct SurfaceMaterialTypes(Vec<SurfaceMaterialType>);
 
 impl SurfaceMaterialTypes {
-    /// Todos, na ordem de registro.
+    /// All of them, in registration order.
     pub fn iter(&self) -> impl Iterator<Item = &SurfaceMaterialType> {
         self.0.iter()
     }
 
-    /// Pelo `TypeId` do asset.
+    /// By the asset's `TypeId`.
     pub fn by_type(&self, type_id: TypeId) -> Option<&SurfaceMaterialType> {
         self.0.iter().find(|t| t.type_id == type_id)
     }
 
-    /// Pelo id (apagado) de um asset.
+    /// By an asset's (untyped) id.
     pub fn by_id(&self, id: UntypedAssetId) -> Option<&SurfaceMaterialType> {
         self.by_type(id.type_id())
     }
 
-    /// Pelo nome do material.
+    /// By material name.
     pub fn by_name(&self, name: &str) -> Option<&SurfaceMaterialType> {
         self.0.iter().find(|t| t.name == name)
     }
@@ -104,7 +104,7 @@ fn set<M: Asset + MatFields>(
     let Some(current) = assets.get(id) else {
         return Err(unknown());
     };
-    // Compara numa cópia: sem `get_mut`, nenhum `AssetEvent::Modified`.
+    // Compare on a copy: no `get_mut`, so no `AssetEvent::Modified`.
     let schema = M::mat_schema();
     let Some(field) = schema.field(name) else {
         return Err(MatSetError::Unknown {
@@ -117,7 +117,7 @@ fn set<M: Asset + MatFields>(
     {
         return Ok(Changed::No);
     }
-    let mut m = assets.get_mut(id).expect("existe");
+    let mut m = assets.get_mut(id).expect("exists");
     m.mat_set(name, value)
 }
 
@@ -135,7 +135,7 @@ fn users<M: SurfaceMaterial + prism_bevy_compat::material::Material>(
     out
 }
 
-/// A entrada de `M` (chamado pelo `add_surface_material`).
+/// The entry for `M` (called by `add_surface_material`).
 pub(crate) fn entry_of<M>(shader: String) -> SurfaceMaterialType
 where
     M: SurfaceMaterial + prism_bevy_compat::material::Material,

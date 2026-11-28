@@ -1,6 +1,6 @@
-// Módulo do USUÁRIO da sonda do `bevy_prism::scene` (tests/scene_material.rs): no centro de cada
-// célula `grid`×`grid` da tela, grava o que o `scene` devolve (4 vec4 por célula). Material
-// transparente (alpha 0), sem prepass e sem sombra.
+// USER module of the `bevy_prism::scene` probe (tests/scene_material.rs): at the center of each
+// `grid`×`grid` cell of the screen, records what `scene` returns (4 vec4 per cell). Transparent
+// material (alpha 0), no prepass and no shadow.
 import bevy_prism::surface::{SurfaceInput, Surface, default_surface};
 import bevy_prism::scene;
 import prism_generated::scene_probe::{params, probes};

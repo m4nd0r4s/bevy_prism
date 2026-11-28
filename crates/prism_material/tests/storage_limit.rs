@@ -1,19 +1,19 @@
-//! R5 (prism-aov.28, prism-aov.38): limites por estágio. Com o limite do WebGPU forçado
+//! R5 (prism-aov.28, prism-aov.38): per-stage limits. With the WebGPU limit forced
 //! ([`set_stage_limit_override`]):
 //!
-//! - um material com 9 `#[storage(read)]` é recusado no `specialize` com a lista dos bindings
-//!   (log + `storage_limit_reports`), e o pipeline falha no `PipelineCache` do Bevy (não no
-//!   wgpu); um material com 1 `#[storage]` cabe, junto com os storage buffers do próprio Bevy;
-//! - **storage textures** (4 no WebGPU): 5 `#[storage_texture]` são recusadas;
-//! - **uniform buffers**: os do Bevy (view, luzes, fog, ...) e o `params` do material entram
-//!   na conta (limite forçado abaixo do que o main pass usa);
-//! - **OIT**: a câmera com `OrderIndependentTransparencySettings` acrescenta storage buffers do
-//!   Bevy no fragment; um material transparente com 4 `#[storage]` cabe sem OIT e não cabe com.
+//! - a material with 9 `#[storage(read)]` is rejected in `specialize` with the list of bindings
+//!   (log + `storage_limit_reports`), and the pipeline fails in Bevy's `PipelineCache` (not in
+//!   wgpu); a material with 1 `#[storage]` fits, together with Bevy's own storage buffers;
+//! - **storage textures** (4 on WebGPU): 5 `#[storage_texture]` are rejected;
+//! - **uniform buffers**: Bevy's (view, lights, fog, ...) and the material's `params` count
+//!   (limit forced below what the main pass uses);
+//! - **OIT**: a camera with `OrderIndependentTransparencySettings` adds Bevy storage buffers in
+//!   the fragment; a transparent material with 4 `#[storage]` fits without OIT and does not with it.
 //!
-//! Binário próprio: o limite forçado é global ao processo.
+//! Separate binary: the forced limit is process-global.
 //!
-//! - **debug** (Fase 4 §4.1): com a feature `debug`, o buffer de debug entra na conta do fragment
-//!   e a mensagem sugere desligar a feature.
+//! - **debug** (Phase 4 §4.1): with the `debug` feature, the debug buffer counts toward the
+//!   fragment and the message suggests turning the feature off.
 //!
 //!   cargo test -p prism_material --test storage_limit
 //!   cargo test -p prism_material --features debug --test storage_limit
@@ -68,10 +68,10 @@ fn storage_buffer_limit_lists_the_bindings(gpu: &mut GpuTestContext) {
         .add_surface_material::<StorageFew>()
         .add_surface_material::<StorageMany>();
 
-    // Cabe: 1 do material + os do Bevy.
+    // Fits: 1 from the material + Bevy's.
     let b = gpu.buffer(vec![0.0f32; 4]);
     gpu.render_material_preview(StorageFew { s0: b.clone() }, PreviewScene::Sphere);
-    // (os relatórios são do processo: outro teste pode ter recusado o `storage_few` por
+    // (the reports are process-wide: another test may have rejected `storage_few` for
     // uniform buffers)
     assert!(
         !storage_limit_reports()
@@ -81,7 +81,7 @@ fn storage_buffer_limit_lists_the_bindings(gpu: &mut GpuTestContext) {
         storage_limit_reports()
     );
 
-    // Não cabe: 9 do material.
+    // Does not fit: 9 from the material.
     let m = StorageMany {
         s0: b.clone(),
         s1: b.clone(),
@@ -97,22 +97,22 @@ fn storage_buffer_limit_lists_the_bindings(gpu: &mut GpuTestContext) {
         gpu.render_material_preview(m, PreviewScene::Sphere);
     }));
     set_storage_buffer_limit_override(None);
-    // O harness entra em pânico com a mensagem do pipeline em `Err` (o shader de erro do Prism,
-    // não um erro de validação do wgpu nem um pânico do Bevy).
+    // The harness panics with the message of the pipeline in `Err` (Prism's error shader, not a
+    // wgpu validation error nor a Bevy panic).
     let msg = r
-        .expect_err("o pipeline acima do limite deveria falhar")
+        .expect_err("the pipeline above the limit should fail")
         .downcast::<String>()
         .map(|s| *s)
         .unwrap_or_default();
     assert!(
         msg.contains("prism_storage_buffer_limit_exceeded_see_log"),
-        "pânico inesperado: {msg}"
+        "unexpected panic: {msg}"
     );
     let reports = storage_limit_reports();
     let report = reports
         .iter()
         .find(|r| r.contains("`storage_many` (main pass)") && r.contains("fragment stage"))
-        .unwrap_or_else(|| panic!("sem relatório do fragment: {reports:#?}"));
+        .unwrap_or_else(|| panic!("no fragment report: {reports:#?}"));
     println!("{report}");
     assert!(report.contains("above the limit (8 per stage)"), "{report}");
     for i in 0..9 {
@@ -121,10 +121,10 @@ fn storage_buffer_limit_lists_the_bindings(gpu: &mut GpuTestContext) {
             "s{i}: {report}"
         );
     }
-    // Os do Bevy entram na conta e na lista: no main pass deste preview (luzes clusterizadas +
-    // `mesh[]`), 4 no fragment; sobram 4 para o material no limite do WebGPU.
+    // Bevy's count and are listed: in this preview's main pass (clustered lights + `mesh[]`),
+    // 4 in the fragment; 4 remain for the material at the WebGPU limit.
     let bevy = report.matches("Bevy (").count();
-    println!("storage buffers do Bevy no fragment deste pipeline: {bevy}");
+    println!("Bevy storage buffers in this pipeline's fragment: {bevy}");
     assert!(bevy >= 1, "{report}");
 }
 
@@ -156,12 +156,12 @@ struct StorageOit {
     s3: GpuBuffer<f32>,
 }
 
-/// Renderiza e devolve a mensagem do pânico (o pipeline recusado), ou `None` se passou.
+/// Renders and returns the panic message (the rejected pipeline), or `None` if it passed.
 fn render_panics(f: impl FnOnce()) -> Option<String> {
     catch_unwind(AssertUnwindSafe(f)).err().map(|e| {
         e.downcast::<String>()
             .map(|s| *s)
-            .unwrap_or_else(|_| "pânico sem mensagem".into())
+            .unwrap_or_else(|_| "panic without a message".into())
     })
 }
 
@@ -171,7 +171,7 @@ fn report_with(needle: &[&str]) -> String {
         .iter()
         .find(|r| needle.iter().all(|n| r.contains(n)))
         .cloned()
-        .unwrap_or_else(|| panic!("sem relatório com {needle:?}: {reports:#?}"))
+        .unwrap_or_else(|| panic!("no report with {needle:?}: {reports:#?}"))
 }
 
 #[prism_test]
@@ -198,10 +198,10 @@ fn storage_texture_limit_lists_the_bindings(gpu: &mut GpuTestContext) {
         gpu.render_material_preview(m, PreviewScene::Sphere);
     });
     set_stage_limit_override(StageResource::StorageTextures, None);
-    let msg = msg.expect("5 storage textures deveriam passar do limite do WebGPU (4)");
+    let msg = msg.expect("5 storage textures should exceed the WebGPU limit (4)");
     assert!(
         msg.contains("prism_storage_buffer_limit_exceeded_see_log"),
-        "pânico inesperado: {msg}"
+        "unexpected panic: {msg}"
     );
     let report = report_with(&[
         "`storage_tex_many` (main pass)",
@@ -221,13 +221,13 @@ fn storage_texture_limit_lists_the_bindings(gpu: &mut GpuTestContext) {
 fn uniform_buffer_limit_counts_bevy_and_material(gpu: &mut GpuTestContext) {
     gpu.app().add_surface_material::<StorageFew>();
     let b = gpu.buffer(vec![0.0f32; 4]);
-    // Com o limite do device, cabe. (Antes de forçar: o pipeline recusado fica no cache de
-    // especialização do Bevy deste `App`.)
+    // With the device limit, it fits. (Before forcing: the rejected pipeline stays in this
+    // `App`'s Bevy specialization cache.)
     gpu.render_material_preview(StorageFew { s0: b.clone() }, PreviewScene::Sphere);
-    // Limite forçado em 2: o main pass usa mais (view, luzes, ... e o `params` do material).
+    // Limit forced to 2: the main pass uses more (view, lights, ... and the material's `params`).
     set_stage_limit_override(StageResource::UniformBuffers, Some(2));
     let msg = render_panics(|| {
-        // MSAA 4x: outra chave de pipeline (a do MSAA desligado já está no cache, boa).
+        // MSAA 4x: another pipeline key (the MSAA-off one is already cached as a valid one).
         let s = PreviewSettings {
             msaa: Msaa::Sample4,
             ..Default::default()
@@ -241,7 +241,7 @@ fn uniform_buffer_limit_counts_bevy_and_material(gpu: &mut GpuTestContext) {
     set_stage_limit_override(StageResource::UniformBuffers, None);
     assert!(
         msg.is_some(),
-        "o limite de uniforms (2) deveria recusar o pipeline"
+        "the uniform limit (2) should reject the pipeline"
     );
     let report = report_with(&[
         "`storage_few` (main pass)",
@@ -253,7 +253,7 @@ fn uniform_buffer_limit_counts_bevy_and_material(gpu: &mut GpuTestContext) {
         "{report}"
     );
     let bevy = report.matches("Bevy (").count();
-    println!("uniform buffers do Bevy no fragment do main pass: {bevy}");
+    println!("Bevy uniform buffers in the main pass fragment: {bevy}");
     assert!(bevy >= 2, "{report}");
 }
 
@@ -268,7 +268,7 @@ fn oit_adds_bevy_storage_buffers_to_the_count(gpu: &mut GpuTestContext) {
         s3: b.clone(),
     };
     set_storage_buffer_limit_override(Some(WEBGPU_MAX_STORAGE_BUFFERS_PER_STAGE));
-    // Sem OIT: 4 do material + os do Bevy cabem em 8.
+    // Without OIT: 4 from the material + Bevy's fit in 8.
     let plain = render_panics(|| {
         let m = mat();
         gpu.render_preview_with(
@@ -280,7 +280,7 @@ fn oit_adds_bevy_storage_buffers_to_the_count(gpu: &mut GpuTestContext) {
             },
         );
     });
-    // Com OIT na câmera: os buffers do OIT entram no fragment e passam de 8.
+    // With OIT on the camera: the OIT buffers enter the fragment and exceed 8.
     let oit = render_panics(|| {
         let m = mat();
         let s = PreviewSettings {
@@ -294,12 +294,12 @@ fn oit_adds_bevy_storage_buffers_to_the_count(gpu: &mut GpuTestContext) {
     });
     set_storage_buffer_limit_override(None);
     if prism_debug::ENABLED {
-        // Com a feature `debug`, o buffer de debug (`@binding(127)`, só fragment) também conta:
-        // os 4 do material + os do Bevy + o de debug já passam de 8 sem OIT, e a mensagem diz
-        // como sair (Fase 4 §4.1).
+        // With the `debug` feature, the debug buffer (`@binding(127)`, fragment only) also
+        // counts: the material's 4 + Bevy's + the debug one already exceed 8 without OIT, and
+        // the message says how to get out (Phase 4 §4.1).
         assert!(
             plain.is_some(),
-            "com a feature debug, sem OIT já passa do limite"
+            "with the debug feature, it already exceeds the limit without OIT"
         );
         let report = report_with(&[
             "`storage_oit` (main pass)",
@@ -310,19 +310,20 @@ fn oit_adds_bevy_storage_buffers_to_the_count(gpu: &mut GpuTestContext) {
             report.contains("@binding(127): `debug (feature `debug`)`"),
             "{report}"
         );
-        assert!(report.contains("desligue a feature `debug`"), "{report}");
+        assert!(report.contains("turn off the `debug` feature"), "{report}");
     } else {
-        assert!(plain.is_none(), "sem OIT deveria caber: {plain:?}");
+        assert!(plain.is_none(), "without OIT it should fit: {plain:?}");
     }
-    assert!(oit.is_some(), "com OIT deveria passar do limite");
-    // O relatório com OIT é o de mais buffers do Bevy (com `debug` há também o sem OIT).
+    assert!(oit.is_some(), "with OIT it should exceed the limit");
+    // The OIT report is the one with the most Bevy buffers (with `debug` there is also the
+    // no-OIT one).
     let report = storage_limit_reports()
         .into_iter()
         .filter(|r| r.contains("`storage_oit` (main pass)") && r.contains("fragment stage"))
         .max_by_key(|r| r.matches("Bevy (").count())
-        .expect("relatório do storage_oit");
+        .expect("storage_oit report");
     println!("{report}");
     let bevy = report.matches("Bevy (").count();
-    println!("storage buffers do Bevy no fragment com OIT: {bevy}");
+    println!("Bevy storage buffers in the fragment with OIT: {bevy}");
     assert!(bevy >= 5, "{report}");
 }

@@ -1,5 +1,5 @@
-// SpriteSurface de teste (tests/sprite_surface.rs): dissolve por textura de ruído; com a variante
-// GLOW, a borda do corte fica na cor `edge`.
+// Test SpriteSurface (tests/sprite_surface.rs): dissolve by a noise texture; with the
+// GLOW variant, the edge of the cut takes the `edge` color.
 import bevy_prism::sprite::{SpriteInput, sprite_texture, sprite_final};
 import prism_generated::dissolve;
 

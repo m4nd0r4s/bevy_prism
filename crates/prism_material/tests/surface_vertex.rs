@@ -1,15 +1,15 @@
-//! Hook `vertex()` **não identidade** e `Varyings` (prism-aov.11), contra o deslocamento feito
-//! na CPU (`docs/phase-3-design.md` §6.3: `vertex()` vs CPU).
+//! **Non-identity** `vertex()` hook and `Varyings` (prism-aov.11), against the displacement done
+//! on the CPU (`docs/phase-3-design.md` §6.3: `vertex()` vs CPU).
 //!
-//! - `WaveMat` (`materials/wave.wesl`): desloca cada vértice ao longo da normal local
-//!   (`amp · sin(freq · y)`). A referência é um `StandardMaterial` numa cópia da esfera com as
-//!   posições deslocadas na CPU (normais iguais). Main pass, sombras (direcional + pontual),
-//!   prepass só-de-profundidade, prepass depth+normal+motion com SSAO e deferred.
-//!   Nas sombras e no prepass só-de-profundidade o Bevy não passa a normal: sem o
-//!   `PRISM_PREPASS_NORMALS` (§3.3) o hook receberia `(0,1,0)` e a sombra sairia errada.
-//! - `WaveVary` (`materials/wave_vary.wesl`): a mesma onda + `struct Varyings { tint: vec3<f32>,
-//!   band: u32 }` (interpolado + flat). Referência: `StandardMaterial` branco na mesh deslocada
-//!   com a cor de vértice `0.5 + 0.5·n`.
+//! - `WaveMat` (`materials/wave.wesl`): displaces each vertex along the local normal
+//!   (`amp · sin(freq · y)`). The reference is a `StandardMaterial` on a copy of the sphere with
+//!   the positions displaced on the CPU (same normals). Main pass, shadows (directional + point),
+//!   depth-only prepass, depth+normal+motion prepass with SSAO, and deferred.
+//!   In shadows and the depth-only prepass Bevy does not pass the normal: without
+//!   `PRISM_PREPASS_NORMALS` (§3.3) the hook would get `(0,1,0)` and the shadow would be wrong.
+//! - `WaveVary` (`materials/wave_vary.wesl`): the same wave + `struct Varyings { tint: vec3<f32>,
+//!   band: u32 }` (interpolated + flat). Reference: a white `StandardMaterial` on the displaced
+//!   mesh with vertex color `0.5 + 0.5·n`.
 //!
 //!   cargo test -p prism_material --test surface_vertex
 
@@ -67,18 +67,18 @@ fn setup(gpu: &mut GpuTestContext) {
         .add_surface_material::<WaveVary>();
 }
 
-/// O mesmo deslocamento do `wave.wesl`, na CPU. `tint`: a cor de vértice do `wave_vary.wesl`.
+/// The same displacement as `wave.wesl`, on the CPU. `tint`: the vertex color of `wave_vary.wesl`.
 fn displaced(mesh: &Mesh, tint: bool) -> Mesh {
     let mut m = mesh.clone();
     let Some(VertexAttributeValues::Float32x3(normals)) =
         m.attribute(Mesh::ATTRIBUTE_NORMAL).cloned()
     else {
-        panic!("esfera sem normais");
+        panic!("sphere without normals");
     };
     let Some(VertexAttributeValues::Float32x3(positions)) =
         m.attribute_mut(Mesh::ATTRIBUTE_POSITION)
     else {
-        panic!("esfera sem posições");
+        panic!("sphere without positions");
     };
     for (p, n) in positions.iter_mut().zip(&normals) {
         let d = AMP * (FREQ * p[1]).sin();
@@ -98,11 +98,11 @@ fn displaced(mesh: &Mesh, tint: bool) -> Mesh {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
-    /// `StandardMaterial` na esfera deslocada na CPU.
+    /// `StandardMaterial` on the sphere displaced on the CPU.
     StdCpu,
-    /// `StandardMaterial` na esfera original (controle).
+    /// `StandardMaterial` on the original sphere (control).
     StdFlat,
-    /// `WaveMat`/`WaveVary` (deslocamento no `vertex()`) na esfera original.
+    /// `WaveMat`/`WaveVary` (displacement in `vertex()`) on the original sphere.
     Prism,
 }
 
@@ -118,7 +118,7 @@ fn render(
             .resource::<Assets<Mesh>>()
             .get(&anchors.sphere)
             .cloned()
-            .expect("esfera do preview");
+            .expect("preview sphere");
         let cpu = world
             .resource_mut::<Assets<Mesh>>()
             .add(displaced(&sphere, varyings));
@@ -168,7 +168,7 @@ fn render(
     })
 }
 
-/// §6.3, `vertex()` vs CPU: nenhum pixel com diferença > 8 e no máximo 0,01 % > 2.
+/// §6.3, `vertex()` vs CPU: no pixel with a difference > 8 and at most 0.01 % > 2.
 fn assert_vertex_matches_cpu(
     gpu: &GpuTestContext,
     name: &str,
@@ -186,7 +186,7 @@ fn assert_vertex_matches_cpu(
     );
     assert!(
         d.fraction_over(2) <= 0.0001,
-        "{name}: {:.4} % dos pixels > 2 (máx. 0,01 %): {d}",
+        "{name}: {:.4} % of pixels > 2 (max 0.01 %): {d}",
         d.fraction_over(2) * 100.0
     );
     d
@@ -263,14 +263,14 @@ fn wave_vertex_matches_cpu_in_all_passes(gpu: &mut GpuTestContext) {
         );
         if label == "forward" {
             gpu.assert_golden("wave_forward", &prism, Tolerance::GOLDEN_FILE);
-            // Controles: a onda aparece (vs esfera lisa) e as sombras estão no quadro.
+            // Controls: the wave shows (vs a smooth sphere) and the shadows are in frame.
             let flat = render(gpu, &s, Kind::StdFlat, false, true);
             gpu.assert_images_differ("wave_vs_flat", &prism, &flat);
             let no_shadow = render(gpu, &s, Kind::Prism, false, false);
             gpu.assert_images_differ("wave_vs_wave_no_shadow", &prism, &no_shadow);
         }
     }
-    // O hook foi detectado pela reflection (templates com hook).
+    // The hook was detected by reflection (templates with the hook).
     let hooks = gpu.world_mut().resource::<SurfaceHooks>();
     assert!(
         hooks

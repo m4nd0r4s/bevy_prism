@@ -1,12 +1,13 @@
-//! `#[instance]` (prism-aov.13): parâmetros por entidade sem quebrar o batching.
+//! `#[instance]` (prism-aov.13): per-entity parameters without breaking batching.
 //!
-//! - Três esferas com o **mesmo** `InstMat` e cores diferentes no componente gerado
-//!   `InstMatInstance` = três `StandardMaterial` com essas cores (`PRISM_VS_STANDARD`); golden de
-//!   arquivo; mudar o componente de uma entidade muda só ela (filtro `Changed`).
-//! - Batching: 1000 entidades com o mesmo material, o mesmo mesh e 1000 valores de instância
-//!   acrescentam **uma** chamada de desenho à fase `Opaque3d` (contada no render world por
-//!   `prism_bevy_compat::material::opaque_3d_batches`). Controle: 3 assets de material diferentes
-//!   acrescentam 3.
+//! - Three spheres with the **same** `InstMat` and different colors in the generated
+//!   `InstMatInstance` component = three `StandardMaterial`s with those colors
+//!   (`PRISM_VS_STANDARD`); file golden; changing one entity's component changes only that
+//!   entity (`Changed` filter).
+//! - Batching: 1000 entities with the same material, the same mesh and 1000 instance values add
+//!   **one** draw call to the `Opaque3d` phase (counted in the render world by
+//!   `prism_bevy_compat::material::opaque_3d_batches`). Control: 3 different material assets
+//!   add 3.
 //!
 //!   cargo test -p prism_material --test surface_instance
 
@@ -23,7 +24,7 @@ use prism_test::{
 struct InstMat {
     #[param]
     roughness: f32,
-    /// Na GPU vale o componente `InstMatInstance` de cada entidade; este é o padrão
+    /// On the GPU each entity's `InstMatInstance` component applies; this is the default
     /// (`default_instance()`).
     #[instance]
     color: Vec4,
@@ -52,7 +53,7 @@ fn instance_component_and_module() {
         rough_scale: 2.0,
     };
     assert_eq!(i.rough_scale, 2.0);
-    // Os campos `#[instance]` do material são o componente padrão.
+    // The material's `#[instance]` fields are the default component.
     let d = material().default_instance();
     assert_eq!((d.color, d.rough_scale), (Vec4::ONE, 1.0));
     let (_, src) = InstMat::generated_module();
@@ -61,7 +62,7 @@ fn instance_component_and_module() {
         "@group(constants::MATERIAL_BIND_GROUP) @binding(100) var<storage, read> instances: array<InstMatInstance>;",
         "fn instance_at(tag: u32) -> InstMatInstance {",
     ] {
-        assert!(src.contains(line), "falta `{line}` em:\n{src}");
+        assert!(src.contains(line), "missing `{line}` in:\n{src}");
     }
 }
 
@@ -115,12 +116,12 @@ fn per_entity_values_match_standard(gpu: &mut GpuTestContext) {
     );
     println!("#[instance] vs 3 StandardMaterial: max {} / 255", d.max);
     gpu.assert_golden("instance_row", &prism, Tolerance::GOLDEN_FILE);
-    // Uma entidade com outro valor: a imagem muda (e só por causa dela).
+    // One entity with another value: the image changes (and only because of it).
     let changed = render_row(gpu, true, Some(Vec4::new(0.9, 0.9, 0.1, 1.0)));
     gpu.assert_images_differ("instance_value_changes_entity", &prism, &changed);
 }
 
-/// Batches da fase `Opaque3d` com `spawn` na cena `Floor` (só chão e parede).
+/// `Opaque3d` phase batches with `spawn` in the `Floor` scene (only floor and wall).
 fn batches(gpu: &mut GpuTestContext, spawn: impl FnOnce(&mut World, Handle<Mesh>)) -> PhaseBatches {
     let (_, b) = gpu.render_preview_probe(
         PreviewScene::Floor,
@@ -134,7 +135,7 @@ fn batches(gpu: &mut GpuTestContext, spawn: impl FnOnce(&mut World, Handle<Mesh>
 #[prism_test]
 fn thousand_instances_share_one_draw(gpu: &mut GpuTestContext) {
     gpu.app().add_surface_material::<InstMat>();
-    // 40×25 esferas pequenas no centro do quadro (todas dentro do frustum).
+    // 40×25 small spheres at the center of the frame (all inside the frustum).
     let at = |i: usize| {
         let (x, z) = ((i % 40) as f32, (i / 40) as f32);
         Transform::from_xyz(-1.95 + x * 0.1, 0.05, -0.6 + z * 0.1).with_scale(Vec3::splat(0.08))
@@ -169,22 +170,22 @@ fn thousand_instances_share_one_draw(gpu: &mut GpuTestContext) {
             ));
         }
     });
-    println!("Opaque3d: cenário {base:?}");
-    println!("Opaque3d: 1000 entidades, 1 material: {shared:?}");
-    println!("Opaque3d: 3 entidades, 3 materiais: {separate:?}");
+    println!("Opaque3d: set {base:?}");
+    println!("Opaque3d: 1000 entities, 1 material: {shared:?}");
+    println!("Opaque3d: 3 entities, 3 materials: {separate:?}");
     assert_eq!(base.views, 1);
     assert_eq!(
         shared.draw_calls(),
         base.draw_calls() + 1,
-        "1000 entidades com o mesmo material e #[instance] diferentes devem sair num lote"
+        "1000 entities with the same material and different #[instance] values must come out in one batch"
     );
     assert_eq!(
         shared.unbatchable_entities, base.unbatchable_entities,
-        "nenhuma entidade fora de lote"
+        "no entity outside a batch"
     );
     assert_eq!(
         separate.draw_calls(),
         base.draw_calls() + 3,
-        "controle: materiais diferentes (sem bindless) são lotes diferentes"
+        "control: different materials (no bindless) are different batches"
     );
 }

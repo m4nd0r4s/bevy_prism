@@ -1,4 +1,4 @@
-// Módulo do USUÁRIO de `DerivedUnlit` (tests/surface_derive.rs): `model = Unlit`.
+// USER module of `DerivedUnlit` (tests/surface_derive.rs): `model = Unlit`.
 import bevy_prism::surface::{SurfaceInput, Surface, default_surface};
 import prism_generated::derived_unlit;
 

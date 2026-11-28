@@ -1,18 +1,18 @@
-//! `bevy_prism::scene` nos backends de material e de pós (Fase 5 §3.1/§3.5, prism-0cz.3).
+//! `bevy_prism::scene` in the material and post-processing backends (Phase 5 §3.1/§3.5, prism-0cz.3).
 //!
-//! - `scene_probe_*`: um material de sonda escrito à mão (como o `surface_reference.rs`, com um
-//!   `storage` de escrita que o derive não permite) grava, no centro de cada célula 16×16 da
-//!   tela, o que `bevy_prism::scene` devolve; a CPU refaz o raio de cada pixel contra os
-//!   triângulos das meshes da cena (as mesmas que o prepass desenhou) e compara: depth linear e
-//!   posição no mundo ≤ 1e-4 m (fora dos ângulos rasantes, |n·v| ≥ 0,5, onde o snapping de
-//!   vértices do rasterizador passa disso; em todas as células, a distância ao plano tangente
-//!   ≤ 1e-4 m), normal ≤ um passo de 10 bits (2/1023, o formato do prepass), motion de um plano
-//!   movido ≤ 1e-4 (uv/frame), `screen_uv` e `fragment_depth_linear`; sem prepass, os fallbacks.
-//! - `scene_post_probe_*`: a mesma sonda como `PostProcessMaterial` (escrito à mão, com o
-//!   `storage` de escrita) com `reads(depth, normal, motion)`: as mesmas tolerâncias, mais
-//!   `has_color()` e `color(uv)` = a imagem de origem; sem `reads(..)`, os fallbacks.
-//! - `scene_color_water`: água `#[material(reads_scene_color)]` com `ScreenSpaceTransmission`
-//!   mostra as esferas distorcidas (golden exato) e o controle sem o componente difere.
+//! - `scene_probe_*`: a hand-written probe material (like `surface_reference.rs`, with a
+//!   writable `storage` that the derive does not allow) records, at the center of each 16×16
+//!   screen cell, what `bevy_prism::scene` returns; the CPU recasts each pixel's ray against the
+//!   triangles of the scene meshes (the same ones the prepass drew) and compares: linear depth
+//!   and world position ≤ 1e-4 m (outside grazing angles, |n·v| ≥ 0.5, where the rasterizer's
+//!   vertex snapping exceeds that; in every cell, the distance to the tangent plane ≤ 1e-4 m),
+//!   normal ≤ one 10-bit step (2/1023, the prepass format), motion of a moving plane ≤ 1e-4
+//!   (uv/frame), `screen_uv` and `fragment_depth_linear`; without a prepass, the fallbacks.
+//! - `scene_post_probe_*`: the same probe as a `PostProcessMaterial` (hand-written, with the
+//!   writable `storage`) with `reads(depth, normal, motion)`: the same tolerances, plus
+//!   `has_color()` and `color(uv)` = the source image; without `reads(..)`, the fallbacks.
+//! - `scene_color_water`: `#[material(reads_scene_color)]` water with `ScreenSpaceTransmission`
+//!   shows the distorted spheres (exact golden) and the control without the component differs.
 //!
 //!   cargo test -p prism_material --test scene_material
 
@@ -39,14 +39,14 @@ use prism_test::{
 };
 
 // ---------------------------------------------------------------------------
-// Sonda (escrita à mão)
+// Probe (hand-written)
 // ---------------------------------------------------------------------------
 
 const SIZE: u32 = 256;
 const GRID: u32 = 16;
 const CELLS: u32 = SIZE / GRID;
 
-const GEN_MODULE: &str = "// GERADO (à mão no teste) — prism_generated::scene_probe
+const GEN_MODULE: &str = "// GENERATED (by hand in the test) — prism_generated::scene_probe
 struct ProbeParams {
     grid: u32,
     cells: u32,
@@ -118,10 +118,11 @@ impl Material for Probe {
 }
 
 // ---------------------------------------------------------------------------
-// Sonda no backend de pós (escrita à mão: o derive não deixa um pós escrever `storage`)
+// Probe in the post-processing backend (hand-written: the derive does not let a post effect
+// write to `storage`)
 // ---------------------------------------------------------------------------
 
-const POST_GEN_MODULE: &str = "// GERADO (à mão no teste) — prism_generated::scene_post_probe
+const POST_GEN_MODULE: &str = "// GENERATED (by hand in the test) — prism_generated::scene_post_probe
 struct PostProbeParams {
     grid: u32,
     cells: u32,
@@ -146,7 +147,7 @@ struct PostProbeBindings {
     probes: Handle<ShaderBuffer>,
 }
 
-/// A sonda como pós; `READS` liga `reads(depth, normal, motion)` (sem: os fallbacks).
+/// The probe as a post effect; `READS` turns on `reads(depth, normal, motion)` (off: the fallbacks).
 #[derive(Component, Clone)]
 struct PostProbe<const READS: bool> {
     probes: Handle<ShaderBuffer>,
@@ -189,16 +190,16 @@ impl<const READS: bool> PostEffect for PostProbe<READS> {
     }
 }
 
-/// Onde a sonda roda.
+/// Where the probe runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Backend {
-    /// Quad com o material de sonda.
+    /// Quad with the probe material.
     Material,
-    /// `PostProcessMaterial` na câmera; `reads` = depth + normal + motion.
+    /// `PostProcessMaterial` on the camera; `reads` = depth + normal + motion.
     Post { reads: bool },
 }
 
-/// Água que lê a cor da cena (derive).
+/// Water that reads the scene color (derive).
 #[derive(SurfaceMaterial, Asset, TypePath, Clone, Debug)]
 #[material(
     shader = "materials/scene_water.wesl",
@@ -237,8 +238,8 @@ fn setup(gpu: &mut GpuTestContext) {
     }
 }
 
-/// Plano de fundo que desliza no próprio plano (x += `STEP` por frame): os pixels cobertos não
-/// mudam, só o motion vector.
+/// Background plane that slides within its own plane (x += `STEP` per frame): the covered pixels
+/// do not change, only the motion vector.
 #[derive(Component)]
 struct Slide;
 
@@ -250,7 +251,7 @@ fn slide(mut q: Query<&mut Transform, With<Slide>>) {
     }
 }
 
-/// O que a sonda gravou numa célula.
+/// What the probe recorded in a cell.
 #[derive(Clone, Copy, Debug)]
 struct Cell {
     px: Vec2,
@@ -265,7 +266,7 @@ struct Cell {
     color_delta: f32,
 }
 
-/// Triângulos (mundo) de uma mesh, com as normais (mundo) dos vértices.
+/// A mesh's triangles (world space), with the vertex normals (world space).
 struct Tris {
     slide: bool,
     tris: Vec<[(Vec3, Vec3); 3]>,
@@ -274,10 +275,10 @@ struct Tris {
 fn triangles(mesh: &Mesh, t: &GlobalTransform, slide: bool) -> Tris {
     let Some(VertexAttributeValues::Float32x3(pos)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION)
     else {
-        panic!("mesh sem posições");
+        panic!("mesh without positions");
     };
     let Some(VertexAttributeValues::Float32x3(nor)) = mesh.attribute(Mesh::ATTRIBUTE_NORMAL) else {
-        panic!("mesh sem normais");
+        panic!("mesh without normals");
     };
     let m = t.affine();
     let nm = Mat3::from(m.matrix3).inverse().transpose();
@@ -298,7 +299,7 @@ fn triangles(mesh: &Mesh, t: &GlobalTransform, slide: bool) -> Tris {
     }
 }
 
-/// Möller–Trumbore: (t, normal interpolada).
+/// Möller–Trumbore: (t, interpolated normal).
 fn hit(o: Vec3, d: Vec3, tri: &[(Vec3, Vec3); 3]) -> Option<(f32, Vec3)> {
     let (a, b, c) = (tri[0].0, tri[1].0, tri[2].0);
     let (e1, e2) = (b - a, c - a);
@@ -322,7 +323,7 @@ fn hit(o: Vec3, d: Vec3, tri: &[(Vec3, Vec3); 3]) -> Option<(f32, Vec3)> {
     })
 }
 
-/// O que a CPU espera num pixel: (ponto, normal, desliza?) da primeira superfície.
+/// What the CPU expects at a pixel: (point, normal, sliding?) of the first surface.
 fn raycast(o: Vec3, d: Vec3, meshes: &[Tris]) -> Option<(Vec3, Vec3, bool)> {
     let mut best: Option<(f32, Vec3, bool)> = None;
     for m in meshes {
@@ -378,7 +379,7 @@ fn run_probe(gpu: &mut GpuTestContext, prepass: PrepassSet, backend: Backend) ->
                 let h = world.resource_mut::<Assets<StandardMaterial>>().add(m);
                 world.spawn((Mesh3d(anchors.sphere.clone()), MeshMaterial3d(h), *t));
             }
-            // Fundo que desliza (cobre o céu acima do chão).
+            // Sliding background (covers the sky above the ground).
             let (plane, plane_mat) = (
                 world
                     .resource_mut::<Assets<Mesh>>()
@@ -396,7 +397,7 @@ fn run_probe(gpu: &mut GpuTestContext, prepass: PrepassSet, backend: Backend) ->
                 NotShadowReceiver,
             ));
             if backend == Backend::Material {
-                // A sonda: um quad a 0,5 m da câmera, cobrindo a vista.
+                // The probe: a quad 0.5 m from the camera, covering the view.
                 let cam = Transform::from_xyz(0.0, 2.6, 6.0).looking_at(Vec3::new(0.0, 0.5, 0.0), Vec3::Y);
                 let quad = world
                     .resource_mut::<Assets<Mesh>>()
@@ -427,7 +428,7 @@ fn run_probe(gpu: &mut GpuTestContext, prepass: PrepassSet, backend: Backend) ->
                 .map(|(t, p)| (*t, p.clone()))
                 .unwrap();
             let Projection::Perspective(p) = proj else {
-                panic!("câmera do preview sem perspectiva");
+                panic!("preview camera without perspective");
             };
             let clip_from_view = p.get_clip_from_view();
             let world_from_view = cam_t.to_matrix();
@@ -500,8 +501,8 @@ fn scene_probe_matches_cpu(gpu: &mut GpuTestContext) {
     check_against_cpu("scene_probe", &run, Backend::Material);
 }
 
-/// O mesmo contra a CPU no backend de pós (`PostProcessMaterial` com `reads(depth, normal,
-/// motion)`): os bindings do pós no lugar do prepass do material.
+/// The same against the CPU in the post-processing backend (`PostProcessMaterial` with
+/// `reads(depth, normal, motion)`): the post bindings instead of the material's prepass.
 #[prism_test]
 fn scene_post_probe_matches_cpu(gpu: &mut GpuTestContext) {
     setup(gpu);
@@ -512,7 +513,7 @@ fn scene_post_probe_matches_cpu(gpu: &mut GpuTestContext) {
 }
 
 fn check_against_cpu(label: &str, run: &ProbeRun, backend: Backend) {
-    // flags: depth | normal | motion; cor só no pós (câmera sem ScreenSpaceTransmission).
+    // flags: depth | normal | motion; color only in post (camera without ScreenSpaceTransmission).
     let (flags, frag_depth) = match backend {
         Backend::Material => (0b0111, 0.5),
         Backend::Post { .. } => (0b1111, 0.0),
@@ -528,13 +529,13 @@ fn check_against_cpu(label: &str, run: &ProbeRun, backend: Backend) {
         let dir = (run.world_from_clip.project_point3(ndc) - run.camera).normalize();
         let Some((p, n, slides)) = raycast(run.camera, dir, &run.meshes) else {
             sky += 1;
-            assert!(c.depth >= 1.0e9 && c.raw == 0.0, "céu: {c:?}");
+            assert!(c.depth >= 1.0e9 && c.raw == 0.0, "sky: {c:?}");
             continue;
         };
         checked += 1;
         let view_z = -run.view_from_world.transform_point3(p).z;
-        // Distância do ponto da GPU ao plano tangente da superfície (vale também em ângulo
-        // rasante, onde o snapping de vértices do rasterizador desloca o ponto ao longo do raio).
+        // Distance from the GPU point to the surface's tangent plane (also holds at grazing
+        // angles, where the rasterizer's vertex snapping shifts the point along the ray).
         w.plane = w.plane.max((c.world - p).dot(n).abs());
         if n.dot(-dir).abs() < 0.5 {
             grazing += 1;
@@ -552,18 +553,18 @@ fn check_against_cpu(label: &str, run: &ProbeRun, backend: Backend) {
         w.motion = w.motion.max((c.motion - expected).abs().max_element());
     }
     println!(
-        "{label}: {checked} células com superfície ({sliding} no plano que desliza, {grazing} \
-         rasantes), {sky} céu; erros {w:?}"
+        "{label}: {checked} cells with a surface ({sliding} on the sliding plane, {grazing} \
+         grazing), {sky} sky; errors {w:?}"
     );
-    assert!(checked > 150 && sliding > 20, "cena pouco coberta");
+    assert!(checked > 150 && sliding > 20, "scene barely covered");
     assert!(w.depth <= 1e-4, "depth_linear: {}", w.depth);
     assert!(w.world <= 1e-4, "world_position: {}", w.world);
     assert!(
         w.plane <= 1e-4,
-        "world_position (distância ao plano): {}",
+        "world_position (distance to the plane): {}",
         w.plane
     );
-    // Um passo de 10 bits (o prepass guarda a normal em Rgb10a2: 0 nem é representável).
+    // One 10-bit step (the prepass stores the normal in Rgb10a2: 0 is not even representable).
     assert!(w.normal <= 2.0 / 1023.0, "normal: {}", w.normal);
     assert!(w.motion <= 1e-4, "motion: {}", w.motion);
     assert!(w.uv <= 1e-6, "screen_uv: {}", w.uv);
@@ -581,7 +582,8 @@ fn scene_probe_fallbacks_without_prepass(gpu: &mut GpuTestContext) {
     check_fallbacks(&run, Backend::Material);
 }
 
-/// Pós sem `reads(..)` (com o prepass na câmera): as funções devolvem os fallbacks; a cor existe.
+/// Post effect without `reads(..)` (with the prepass on the camera): the functions return the
+/// fallbacks; the color exists.
 #[prism_test]
 fn scene_post_probe_fallbacks_without_reads(gpu: &mut GpuTestContext) {
     setup(gpu);
@@ -601,17 +603,17 @@ fn check_fallbacks(run: &ProbeRun, backend: Backend) {
         assert_eq!(c.raw, 0.0);
         assert_eq!(c.normal, Vec3::ZERO);
         assert_eq!(c.motion, Vec2::ZERO);
-        // Sem depth: o ponto do raio do pixel a SCENE_DEPTH_NONE ao longo da view.
+        // No depth: the point on the pixel's ray at SCENE_DEPTH_NONE along the view.
         let view_z = -run.view_from_world.transform_point3(c.world).z;
         assert!((view_z / 1.0e9 - 1.0).abs() < 1e-3, "{c:?} view_z {view_z}");
         assert!((c.frag_depth - frag_depth).abs() <= 1e-4);
-        // `scene::color(in.uv)` = `in.color` no pós (0 no material: a sonda grava 0).
+        // `scene::color(in.uv)` = `in.color` in post (0 in the material: the probe records 0).
         assert_eq!(c.color_delta, 0.0, "{c:?}");
     }
 }
 
 // ---------------------------------------------------------------------------
-// Cor da cena
+// Scene color
 // ---------------------------------------------------------------------------
 
 fn water(gpu: &mut GpuTestContext, transmission: bool) -> prism_test::Rgba8Image {
@@ -656,10 +658,10 @@ fn scene_color_water(gpu: &mut GpuTestContext) {
     gpu.assert_golden("scene_color_water", &with, Tolerance::Exact);
     let again = water(gpu, true);
     gpu.assert_images_match("scene_color_water_repeat", &with, &again, Tolerance::Exact);
-    // Controle: sem ScreenSpaceTransmission, `has_color()` é falso e a água é só o tom.
+    // Control: without ScreenSpaceTransmission, `has_color()` is false and the water is just the tint.
     let without = water(gpu, false);
     gpu.assert_images_differ("scene_color_water_control", &with, &without);
-    // Sem a cor da cena, o centro da água é o tom de fallback (sRGB de (0,05, 0,2, 0,35)).
+    // Without the scene color, the water's center is the fallback tint (sRGB of (0.05, 0.2, 0.35)).
     let c = without.pixel(128, 150);
     let fallback = Color::LinearRgba(LinearRgba::rgb(0.05, 0.2, 0.35)).to_srgba();
     let near = |a: u8, b: f32| (a as f32 - b * 255.0).abs() <= 1.5;
@@ -667,7 +669,7 @@ fn scene_color_water(gpu: &mut GpuTestContext) {
         near(c[0], fallback.red) && near(c[1], fallback.green) && near(c[2], fallback.blue),
         "{c:?}"
     );
-    // Com ela, a água mostra a esfera do meio (dourada) por baixo: não é o tom.
+    // With it, the water shows the middle (golden) sphere underneath: it is not the tint.
     let d = with.pixel(128, 150);
     assert_ne!(d[..3], c[..3]);
 }

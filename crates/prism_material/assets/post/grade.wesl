@@ -1,4 +1,4 @@
-// Dois efeitos não comutativos (tests/post_process.rs, `post_order`): escala e soma.
+// Two non-commutative effects (tests/post_process.rs, `post_order`): scale and add.
 import bevy_prism::post::PostInput;
 import prism_generated::grade_scale;
 

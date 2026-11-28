@@ -1,20 +1,21 @@
-//! Materiais que leem compute no mesmo frame (prism-aov.23 e prism-aov.15).
+//! Materials that read compute output in the same frame (prism-aov.23 and prism-aov.15).
 //!
-//! O `OffsetMat` desloca a esfera por `offsets[0].xyz` no `vertex()`, em **todos** os passes
-//! (main, prepass e sombras). Um job `FrameEnd` "estraga" o buffer no fim de cada frame (`BAD`);
-//! um job que escreve `GOOD` tem de rodar antes de cada leitura do frame seguinte. A imagem tem de
-//! ser **bit a bit** igual à do mesmo material com o buffer constante em `GOOD`.
+//! `OffsetMat` offsets the sphere by `offsets[0].xyz` in `vertex()`, in **every** pass (main,
+//! prepass and shadows). A `FrameEnd` job "spoils" the buffer at the end of each frame (`BAD`);
+//! a job that writes `GOOD` must run before every read in the next frame. The image must be
+//! **bit for bit** equal to that of the same material with the buffer held at `GOOD`.
 //!
-//! - **aov.23 (A9):** o escritor em `BeforePrepass` alimenta as sombras do mesmo frame. As luzes
-//!   são testadas separadas: os jobs sem `#[view]` dos estágios por view rodam uma vez por view
-//!   raiz, inclusive nas views auxiliares das luzes pontuais (que rodam antes da câmera); com as
-//!   duas luzes, as faces da pontual escreveriam o buffer antes da sombra direcional e
-//!   esconderiam a ordem dela. Controle: o escritor em `AfterMainPass` é visto tarde (prova que a
-//!   comparação enxerga a ordem e que os comandos de cada estágio entram na fila na posição do
-//!   estágio, `prism_bevy_compat::render::submit`).
-//! - **aov.15:** o material é consumidor no grafo; o escritor **sem** `GpuStage` é inferido antes
-//!   dele (`FrameStart`) e alimenta main, prepass (depth + normal + motion + SSAO) e sombras no
-//!   mesmo frame. Um escritor explícito depois da leitura aparece no `MaterialGraphReport`.
+//! - **aov.23 (A9):** the writer at `BeforePrepass` feeds the same frame's shadows. The lights
+//!   are tested separately: jobs without `#[view]` in per-view stages run once per root view,
+//!   including the auxiliary views of point lights (which run before the camera); with both
+//!   lights, the point light's faces would write the buffer before the directional shadow and
+//!   hide its ordering. Control: the writer at `AfterMainPass` is seen late (proves that the
+//!   comparison sees the ordering and that each stage's commands are queued at the stage's
+//!   position, `prism_bevy_compat::render::submit`).
+//! - **aov.15:** the material is a consumer in the graph; the writer **without** a `GpuStage`
+//!   is inferred before it (`FrameStart`) and feeds main, prepass (depth + normal + motion +
+//!   SSAO) and shadows in the same frame. An explicit writer after the read shows up in the
+//!   `MaterialGraphReport`.
 //!
 //!   cargo test -p prism_material --test surface_graph
 
@@ -47,7 +48,7 @@ struct OffsetMat {
     offsets: GpuBuffer<Vec4>,
 }
 
-/// Só main pass, com uma textura escrita por um kernel: consumidor em `AfterPrepass`.
+/// Main pass only, with a texture written by a kernel: consumer at `AfterPrepass`.
 #[derive(SurfaceMaterial, Asset, TypePath, Clone, Debug)]
 #[material(shader = "materials/none.wesl", prepass = false, shadows = false)]
 struct MainOnly {
@@ -60,22 +61,22 @@ struct MainOnly {
 }
 
 const GOOD: Vec4 = Vec4::ZERO;
-/// Desloca a esfera para o lado: a sombra (e a própria esfera) mudam de lugar.
+/// Offsets the sphere sideways: the shadow (and the sphere itself) move.
 const BAD: Vec4 = Vec4::new(0.9, 0.0, -0.4, 0.0);
 
-/// Qual luz do preview projeta sombra.
+/// Which preview light casts a shadow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Shadows {
-    /// As duas (padrão do preview).
+    /// Both (the preview default).
     Both,
-    /// `per_view_shadow_pass` (no `Core3d` da câmera).
+    /// `per_view_shadow_pass` (in the camera's `Core3d`).
     Directional,
-    /// `shared_shadow_pass` (no `Core3d` das views auxiliares).
+    /// `shared_shadow_pass` (in the auxiliary views' `Core3d`).
     Point,
 }
 
-/// Quando o job que escreve `GOOD` roda (`None`: sem jobs; o buffer fica com o valor inicial;
-/// `Some(None)`: estágio inferido pelo grafo).
+/// When the job that writes `GOOD` runs (`None`: no jobs; the buffer keeps its initial value;
+/// `Some(None)`: stage inferred by the graph).
 type Writer = Option<Option<GpuStage>>;
 
 fn spawn_jobs(world: &mut World, buf: &GpuBuffer<Vec4>, stage: Option<GpuStage>) {
@@ -160,7 +161,7 @@ fn setup(gpu: &mut GpuTestContext) {
 fn consumer_stage_follows_passes() {
     assert_eq!(consumer_stage(&OffsetMat::info()), GpuStage::BeforePrepass);
     assert_eq!(consumer_stage(&MainOnly::info()), GpuStage::AfterPrepass);
-    // `gpu_reads` = o buffer e a textura de compute.
+    // `gpu_reads` = the buffer and the compute texture.
     let m = MainOnly {
         k: 0.0,
         field: GpuTexture(Handle::default()),
@@ -189,12 +190,15 @@ fn before_prepass_job_feeds_shadow_passes_same_frame(gpu: &mut GpuTestContext) {
             &fed,
             Tolerance::Exact,
         );
-        // Controles: a sombra está no quadro (a pontual é fraca: > 2 em ≥ 1 %)...
+        // Controls: the shadow is in frame (the point one is faint: > 2 in ≥ 1 %)...
         let no_shadow = render(gpu, &s, sh, GOOD, None, false);
         let d = ImageDiff::compute(&reference, &no_shadow);
-        println!("controle {label}_shadow_visible: {d}");
-        assert!(d.fraction_over(2) >= 0.01, "{label}: sombra invisível: {d}");
-        // ... e um escritor que roda depois de todos os passes é visto tarde.
+        println!("control {label}_shadow_visible: {d}");
+        assert!(
+            d.fraction_over(2) >= 0.01,
+            "{label}: shadow not visible: {d}"
+        );
+        // ... and a writer that runs after all passes is seen late.
         let late = render(gpu, &s, sh, BAD, Some(Some(GpuStage::AfterMainPass)), true);
         gpu.assert_images_differ(
             &format!("{label}_after_main_pass_is_late"),
@@ -218,7 +222,7 @@ fn material_reads_compute_output_same_frame(gpu: &mut GpuTestContext) {
         },
         ..default()
     };
-    // O grafo: um nó consumidor por asset, o escritor inferido antes dele, sem atraso.
+    // The graph: one consumer node per asset, the writer inferred before it, no lag.
     let buf = gpu.buffer(vec![BAD]);
     let mat = gpu
         .world_mut()
@@ -237,24 +241,24 @@ fn material_reads_compute_output_same_frame(gpu: &mut GpuTestContext) {
             .filter(|c| c.asset == mat.id().untyped())
             .cloned()
             .collect();
-        assert_eq!(found.len(), 1, "um consumidor por asset de material");
+        assert_eq!(found.len(), 1, "one consumer per material asset");
         found[0].label.clone()
     };
     {
         let graph = gpu.world().resource::<PrismGraph>();
         println!("{}", graph.to_dot());
-        let c = graph.find(&label).expect("consumidor no grafo");
-        let w = graph.find("write_good").expect("escritor no grafo");
+        let c = graph.find(&label).expect("consumer in the graph");
+        let w = graph.find("write_good").expect("writer in the graph");
         assert_eq!(graph.plan(c).stage, GpuStage::BeforePrepass);
         let wp = graph.plan(w);
         assert!(wp.inferred && wp.stage == GpuStage::FrameStart, "{wp:?}");
-        assert!(graph.depends_on(c, w), "o consumidor depende do escritor");
+        assert!(graph.depends_on(c, w), "the consumer depends on the writer");
         let report = gpu.world().resource::<MaterialGraphReport>();
         assert!(report.lagging.is_empty(), "{report:?}");
     }
 
     despawn_jobs(gpu);
-    // Escritor sem estágio: o grafo o põe antes do consumidor.
+    // Writer without a stage: the graph puts it before the consumer.
     let reference = render(gpu, &s, Shadows::Both, GOOD, None, true);
     let fed = render(gpu, &s, Shadows::Both, BAD, Some(None), true);
     gpu.assert_images_match(
@@ -264,7 +268,7 @@ fn material_reads_compute_output_same_frame(gpu: &mut GpuTestContext) {
         Tolerance::Exact,
     );
 
-    // Escritor explícito depois da leitura: atraso de um frame, detectado e visível.
+    // Explicit writer after the read: one frame of lag, detected and visible.
     despawn_jobs(gpu);
     spawn_jobs(gpu.world_mut(), &buf, Some(GpuStage::AfterMainPass));
     gpu.update_n(3);
@@ -277,7 +281,8 @@ fn material_reads_compute_output_same_frame(gpu: &mut GpuTestContext) {
         "{report:?}"
     );
     despawn_jobs(gpu);
-    // Só a luz direcional: com a pontual, as views auxiliares rodariam o job antes da câmera.
+    // Directional light only: with the point light, the auxiliary views would run the job
+    // before the camera.
     let reference = render(gpu, &s, Shadows::Directional, GOOD, None, true);
     let late = render(
         gpu,

@@ -1,4 +1,4 @@
-// Material 2D de teste (tests/material2d.rs): tint × textura opcional, listras por variante.
+// Test 2D material (tests/material2d.rs): tint × optional texture, stripes per variant.
 import bevy_prism::surface2d::{Surface2dInput, Surface2d, default_surface2d};
 import prism_generated::paint2d;
 

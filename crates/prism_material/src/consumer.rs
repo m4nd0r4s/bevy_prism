@@ -1,20 +1,21 @@
-//! Surface materials que leem compute entram no grafo da GPU do Prism (prism-aov.15,
+//! Surface materials that read compute outputs join Prism's GPU graph (prism-aov.15,
 //! `docs/phase-3-design.md` §3.7).
 //!
-//! Cada **asset** de material com `#[storage(read)]` (`GpuBuffer`) ou `#[texture]` sobre um
-//! `GpuTexture` ganha uma entidade oculta com [`MaterialConsumer`] + [`GpuConsumer`] (uma por
-//! `AssetId`, não por mesh: mil rochas com o mesmo material são um nó). O estágio do consumidor é
-//! [`consumer_stage`]: `BeforePrepass` se o material roda no prepass ou nas sombras (o `vertex()`
-//! e o `surface()` leem o buffer lá), senão `AfterPrepass` (só o main pass).
+//! Each material **asset** with `#[storage(read)]` (`GpuBuffer`) or `#[texture]` over a
+//! `GpuTexture` gets a hidden entity with [`MaterialConsumer`] + [`GpuConsumer`] (one per
+//! `AssetId`, not per mesh: a thousand rocks with the same material are one node). The consumer's
+//! stage is [`consumer_stage`]: `BeforePrepass` if the material runs in the prepass or in shadows
+//! (`vertex()` and `surface()` read the buffer there), otherwise `AfterPrepass` (main pass only).
 //!
-//! Com isso, um job **sem** `GpuStage` que escreve o que o material lê é inferido antes dele (um
-//! job global vai para `FrameStart`), e o grafo mostra a dependência (DOT/inspetor). Se um job
-//! com estágio explícito escreve o recurso **depois** da leitura (o material veria o valor do
-//! frame anterior), o sistema `check_material_lag` avisa uma vez e registra em [`MaterialGraphReport`].
+//! With this, a job **without** a `GpuStage` that writes what the material reads is inferred
+//! before it (a global job goes to `FrameStart`), and the graph shows the dependency
+//! (DOT/inspector). If a job with an explicit stage writes the resource **after** the read (the
+//! material would see the previous frame's value), the `check_material_lag` system warns once
+//! and records it in [`MaterialGraphReport`].
 //!
-//! A ordem real na GPU vem do executor: `BeforePrepass` roda antes do prepass e dos shadow
-//! passes (A9, `prism_bevy_compat::schedule::before_shadow_passes`) e os comandos de cada estágio
-//! entram na fila na posição do estágio (`prism_bevy_compat::render::submit`).
+//! The actual order on the GPU comes from the executor: `BeforePrepass` runs before the prepass
+//! and the shadow passes (A9, `prism_bevy_compat::schedule::before_shadow_passes`) and each
+//! stage's commands are queued at the stage's position (`prism_bevy_compat::render::submit`).
 
 use std::collections::{HashMap, HashSet};
 use std::marker::PhantomData;
@@ -26,7 +27,7 @@ use prism_graph::{EdgeKind, GpuStage};
 
 use crate::material::{SurfaceMaterial, SurfaceMaterialInfo};
 
-/// Estágio do consumidor de um material: `BeforePrepass` com prepass ou sombras, senão
+/// Consumer stage of a material: `BeforePrepass` with prepass or shadows, otherwise
 /// `AfterPrepass`.
 pub fn consumer_stage(info: &SurfaceMaterialInfo) -> GpuStage {
     if info.prepass || info.shadows {
@@ -36,18 +37,18 @@ pub fn consumer_stage(info: &SurfaceMaterialInfo) -> GpuStage {
     }
 }
 
-/// A entidade oculta que representa um asset de material no grafo.
+/// The hidden entity that represents a material asset in the graph.
 #[derive(Component, Clone, Debug, PartialEq, Eq)]
 pub struct MaterialConsumer {
     /// `SurfaceMaterial::NAME`.
     pub material: &'static str,
-    /// O asset.
+    /// The asset.
     pub asset: UntypedAssetId,
-    /// Rótulo do nó no grafo (`material:<nome>#<n>`), também o `GpuLabel` da entidade.
+    /// Label of the graph node (`material:<name>#<n>`), also the entity's `GpuLabel`.
     pub label: String,
 }
 
-/// Entidade do consumidor de cada asset de `M`.
+/// Consumer entity of each asset of `M`.
 #[derive(Resource)]
 pub(crate) struct MaterialConsumers<M: Asset> {
     map: HashMap<AssetId<M>, Entity>,
@@ -65,7 +66,7 @@ impl<M: Asset> Default for MaterialConsumers<M> {
     }
 }
 
-/// Cria, atualiza e remove a entidade consumidora de cada asset de `M` (no `PostUpdate`, antes de
+/// Creates, updates and removes the consumer entity of each asset of `M` (in `PostUpdate`, before
 /// `PrismComputeSystems::Graph`).
 pub(crate) fn sync_material_consumers<M: SurfaceMaterial>(
     commands: Commands,
@@ -86,8 +87,8 @@ pub(crate) fn sync_material_consumers<M: SurfaceMaterial>(
     );
 }
 
-/// O corpo de [`sync_material_consumers`] para qualquer tipo de material (o 2D usa também):
-/// `name` no rótulo, `stage` do consumidor e `reads` de cada asset.
+/// The body of [`sync_material_consumers`] for any material type (2D uses it too):
+/// `name` in the label, the consumer's `stage` and the `reads` of each asset.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sync_consumers<M: Asset>(
     mut commands: Commands,
@@ -151,16 +152,16 @@ pub(crate) fn sync_consumers<M: Asset>(
     }
 }
 
-/// Materiais que, no último grafo, leem algum recurso **antes** de um job escrevê-lo no mesmo
-/// frame (veem o valor do frame anterior).
+/// Materials that, in the last graph, read some resource **before** a job writes it in the same
+/// frame (they see the previous frame's value).
 #[derive(Resource, Default, Debug, Clone)]
 pub struct MaterialGraphReport {
-    /// `(rótulo do consumidor, nome do job que escreve depois)`.
+    /// `(consumer label, name of the job that writes afterwards)`.
     pub lagging: Vec<(String, String)>,
 }
 
-/// Depois do grafo: um consumidor de material com uma aresta WAR para um escritor e sem RAW de
-/// nenhum escritor do mesmo recurso lê o frame anterior. Avisa uma vez por par.
+/// After the graph: a material consumer with a WAR edge to a writer and no RAW from any writer
+/// of the same resource reads the previous frame. Warns once per pair.
 pub(crate) fn check_material_lag(
     graph: Option<Res<PrismGraph>>,
     consumers: Query<&MaterialConsumer>,
@@ -188,9 +189,9 @@ pub(crate) fn check_material_lag(
             let key = (mc.label.clone(), writer.clone());
             if warned.insert(key.clone()) {
                 warn!(
-                    "prism: o material `{}` ({}) lê `{}` antes de `{writer}` escrevê-lo: vê o \
-                     valor do frame anterior. Tire o `GpuStage` do job (o grafo o põe antes do \
-                     material) ou use um estágio até {}.",
+                    "prism: material `{}` ({}) reads `{}` before `{writer}` writes it: it sees \
+                     the previous frame's value. Remove the job's `GpuStage` (the graph places \
+                     it before the material) or use a stage up to {}.",
                     mc.material,
                     mc.label,
                     r.short_name(),

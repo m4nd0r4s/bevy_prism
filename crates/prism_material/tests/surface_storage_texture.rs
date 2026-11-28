@@ -1,11 +1,11 @@
-//! `#[storage_texture(read, format = ..)]` em surface materials (prism-aov.29): o material lê,
-//! com `textureLoad`, uma storage texture escrita por um kernel **no mesmo frame**.
+//! `#[storage_texture(read, format = ..)]` in surface materials (prism-aov.29): the material
+//! reads, with `textureLoad`, a storage texture written by a kernel **in the same frame**.
 //!
-//! Como em `surface_graph.rs`: um job `FrameEnd` "estraga" a textura no fim de cada frame (`BAD`)
-//! e o job que escreve `GOOD` (estágio inferido pelo grafo) tem de rodar antes da leitura do
-//! frame seguinte. A imagem tem de ser igual (0/255) à do `StandardMaterial` com a cor `GOOD`
-//! (cores exatas em 8 bits). Controle: o escritor em `AfterMainPass` é visto tarde (a esfera sai
-//! com `BAD`).
+//! As in `surface_graph.rs`: a `FrameEnd` job "spoils" the texture at the end of each frame
+//! (`BAD`) and the job that writes `GOOD` (stage inferred by the graph) must run before the read
+//! in the next frame. The image must equal (0/255) that of a `StandardMaterial` with the `GOOD`
+//! color (colors exact in 8 bits). Control: the writer at `AfterMainPass` is seen late (the
+//! sphere comes out `BAD`).
 //!
 //!   cargo test -p prism_material --test surface_storage_texture
 
@@ -36,7 +36,7 @@ struct StorageTexMat {
     field: GpuTexture,
 }
 
-/// Valores exatos em 8 bits (204, 51, 102)/255.
+/// Values exact in 8 bits (204, 51, 102)/255.
 const GOOD: Vec4 = Vec4::new(0.8, 0.2, 0.4, 1.0);
 const BAD: Vec4 = Vec4::new(0.0, 1.0, 0.0, 1.0);
 
@@ -65,8 +65,8 @@ fn render(gpu: &mut GpuTestContext, writer: Option<GpuStage>) -> Rgba8Image {
         PreviewScene::Sphere,
         &PreviewSettings::default(),
         |world, anchors| {
-            // Sem sombra da luz pontual: as views auxiliares dela rodam antes da câmera e
-            // executariam o escritor `AfterMainPass` antes do main pass (ver surface_graph.rs).
+            // No point light shadow: its auxiliary views run before the camera and would run the
+            // `AfterMainPass` writer before the main pass (see surface_graph.rs).
             let mut q = world.query::<&mut PointLight>();
             for mut l in q.iter_mut(world) {
                 l.shadow_maps_enabled = false;
@@ -151,7 +151,7 @@ fn storage_texture_written_by_kernel_same_frame(gpu: &mut GpuTestContext) {
             .resource::<MaterialGraphReport>()
             .lagging
             .is_empty(),
-        "o escritor inferido não pode ficar atrasado: {:?}",
+        "the inferred writer must not lag: {:?}",
         gpu.world().resource::<MaterialGraphReport>().lagging
     );
     gpu.assert_golden(
@@ -159,11 +159,11 @@ fn storage_texture_written_by_kernel_same_frame(gpu: &mut GpuTestContext) {
         &same_frame,
         Tolerance::GOLDEN_FILE,
     );
-    // Controle: escrito depois do main pass, o material vê o `BAD` do frame anterior.
+    // Control: written after the main pass, the material sees the previous frame's `BAD`.
     let late = render(gpu, Some(GpuStage::AfterMainPass));
     let c = ImageDiff::compute(&same_frame, &late);
     println!(
-        "storage_texture: controle (escritor AfterMainPass) {:.2} % > 8",
+        "storage_texture: control (AfterMainPass writer) {:.2} % > 8",
         100.0 * c.fraction_over(8)
     );
     assert!(c.fraction_over(8) >= 0.01, "{c:?}");

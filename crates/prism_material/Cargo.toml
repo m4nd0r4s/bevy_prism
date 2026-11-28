@@ -12,24 +12,24 @@ prism_bevy_compat.workspace = true
 prism_shader.workspace = true
 prism_gpu.workspace = true
 prism_macros.workspace = true
-# Materiais que leem compute viram consumidores no grafo (consumer.rs, prism-aov.15).
+# Materials that read compute outputs become consumers in the graph (consumer.rs, prism-aov.15).
 prism_compute.workspace = true
 prism_graph.workspace = true
 prism_debug.workspace = true
-# Reflection do módulo do usuário pela AST (codegen::varyings); mesma versão do Bevy 0.20.1.
+# Reflection of the user module through the AST (codegen::varyings); same version as Bevy 0.20.1.
 wesl.workspace = true
 
 [features]
-# Variante de debug dos surface materials (binding 127 só fragment, `docs/phase-4-design.md` §4.1).
+# Debug variant of surface materials (binding 127, fragment only, `docs/phase-4-design.md` §4.1).
 debug = ["prism_debug/debug"]
-# `RectLight` no StandardMaterial e no loop de luz do light@1 (C12, `docs/phase-5-design.md`):
-# liga a feature `area_light_luts` do Bevy pela compat. O caso `rect` do
-# `light_custom_equals_standard` só roda com ela.
+# `RectLight` in StandardMaterial and in the light@1 light loop (C12, `docs/phase-5-design.md`):
+# enables Bevy's `area_light_luts` feature through the compat crate. The `rect` case of
+# `light_custom_equals_standard` only runs with it.
 area_lights = ["prism_bevy_compat/area_lights"]
 # 2D (`docs/phase-5-design.md` §4): `SurfaceMaterial2d` (`impl Material2d`), `SpriteSurface`
-# (`SpriteMaterial<M>`) e os módulos `bevy_prism::surface2d`/`bevy_prism::sprite`. Liga o
-# `bevy_sprite_render` do Bevy pela compat (recompila o `bevy_internal`). Os testes 2D pedem
-# também o preview 2D do `prism_test`: `cargo test -p prism_material --features 2d,prism_test/2d`.
+# (`SpriteMaterial<M>`) and the `bevy_prism::surface2d`/`bevy_prism::sprite` modules. Enables
+# Bevy's `bevy_sprite_render` through the compat crate (recompiles `bevy_internal`). The 2D tests
+# also need `prism_test`'s 2D preview: `cargo test -p prism_material --features 2d,prism_test/2d`.
 2d = ["prism_bevy_compat/2d"]
 
 [dev-dependencies]

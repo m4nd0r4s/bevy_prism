@@ -1,6 +1,6 @@
-//! `#[derive(MaterialGlobals)]` (prism-aov.14, `docs/phase-3-design.md` §5.1): o mesmo recurso
-//! `Weather` lido por um kernel (`#[kernel(globals(Weather))]`) e atualizado quando o recurso
-//! muda. O lado do material está em `tests/surface_derive.rs` (`globals_reach_material`).
+//! `#[derive(MaterialGlobals)]` (prism-aov.14, `docs/phase-3-design.md` §5.1): the same
+//! `Weather` resource read by a kernel (`#[kernel(globals(Weather))]`) and updated when the
+//! resource changes. The material side is in `tests/surface_derive.rs` (`globals_reach_material`).
 //!
 //!   cargo test -p prism_material --test globals
 
@@ -48,7 +48,7 @@ fn generated_module_and_defs() {
         ),
         "{src}"
     );
-    // Vec3 + f32 = 16 bytes; o auto_pad do Weather fecha em 16 (vec2 + f32 + f32).
+    // Vec3 + f32 = 16 bytes; Weather's auto_pad closes at 16 (vec2 + f32 + f32).
     assert_eq!(
         <<Sun as MaterialGlobals>::Gpu as prism_gpu::GpuLayout>::SIZE,
         16
@@ -56,7 +56,7 @@ fn generated_module_and_defs() {
     let defs = globals_shader_defs::<Weather>(3, 110);
     assert_eq!(format!("{defs:?}").matches("UInt").count(), 2);
     assert_ne!(globals_handle::<Weather>(), globals_handle::<Sun>());
-    // O kernel ganha o binding depois dos campos e não o declara no módulo gerado.
+    // The kernel gets the binding after the fields and does not declare it in the generated module.
     let b = ReadWeather::bindings();
     assert_eq!(b.len(), 2);
     assert_eq!(
@@ -80,36 +80,36 @@ fn kernel_reads_globals_and_follows_changes(gpu: &mut GpuTestContext) {
     assert_eq!(gpu.read(&out), vec![0.25, -0.5, 3.0, 0.125]);
     assert!(gpu.world().contains_resource::<GlobalsBuffer<Weather>>());
 
-    // Mudar o recurso reenvia o buffer no próximo frame.
+    // Changing the resource re-uploads the buffer on the next frame.
     gpu.world_mut().resource_mut::<Weather>().wind_strength = 7.5;
     gpu.update_n(2);
     gpu.run(k, Dispatch::threads(1));
     assert_eq!(gpu.read(&out), vec![0.25, -0.5, 7.5, 0.125]);
 }
 
-/// prism-aov.42 (grass falhando sem vsync): o global mudado **todo frame** chega ao kernel no
-/// mesmo frame em que a CPU o pôs. O `CpuMirror` etiqueta cada leitura com o frame do main world
-/// renderizado (`frame()`); o valor ecoado pelo kernel tem de ser exatamente o daquele frame
-/// (nem um frame atrasado, nem adiantado), com e sem pipelined rendering. Headless = sem vsync.
+/// prism-aov.42 (grass failing without vsync): a global changed **every frame** reaches the
+/// kernel in the same frame the CPU set it. `CpuMirror` tags each readback with the rendered main
+/// world frame (`frame()`); the value echoed by the kernel must be exactly that frame's (neither
+/// one frame late nor early), with and without pipelined rendering. Headless = no vsync.
 fn globals_arrive_on_their_frame(pipelined: bool) {
     use bevy::diagnostic::FrameCount;
     use prism_gpu::CpuMirror;
     use prism_test::GpuTestConfig;
 
-    // O vento codifica o frame em que foi posto (exato em f32 até 2^24).
+    // The wind encodes the frame it was set in (exact in f32 up to 2^24).
     fn tick(frame: Res<FrameCount>, mut w: ResMut<Weather>) {
         w.wind_strength = frame.0 as f32 + 1.0;
     }
     let label = if pipelined {
         "pipelined"
     } else {
-        "sem pipelined"
+        "no pipelined"
     };
     let Some(mut gpu) = GpuTestContext::with_config(GpuTestConfig {
         pipelined,
         ..default()
     }) else {
-        println!("SKIP {label}: sem adapter de GPU");
+        println!("SKIP {label}: no GPU adapter");
         return;
     };
     gpu.app().add_systems(Update, tick);
@@ -127,19 +127,19 @@ fn globals_arrive_on_their_frame(pipelined: bool) {
         last = m.updates();
         let echo = m.latest().unwrap()[2];
         if echo == 0.0 {
-            continue; // o kernel ainda não rodou (pipeline compilando)
+            continue; // the kernel has not run yet (pipeline compiling)
         }
         assert_eq!(
             echo,
             m.frame() as f32 + 1.0,
-            "[{label}] o kernel viu o Weather do frame {} na leitura do frame {}",
+            "[{label}] the kernel saw the Weather of frame {} in the readback of frame {}",
             echo - 1.0,
             m.frame()
         );
         seen += 1;
     }
-    assert!(seen > 100, "[{label}] poucas leituras: {seen}");
-    println!("PASS {label}: {seen} leituras, o global de cada frame chegou naquele frame");
+    assert!(seen > 100, "[{label}] too few readbacks: {seen}");
+    println!("PASS {label}: {seen} readbacks, each frame's global arrived in that frame");
 }
 
 #[test]

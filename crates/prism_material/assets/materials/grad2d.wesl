@@ -1,4 +1,4 @@
-// Material 2D de teste (tests/material2d.rs): alfa = uv.x, para os modos de blend.
+// Test 2D material (tests/material2d.rs): alpha = uv.x, for the blend modes.
 import bevy_prism::surface2d::{Surface2dInput, Surface2d, default_surface2d};
 import prism_generated::grad2d;
 

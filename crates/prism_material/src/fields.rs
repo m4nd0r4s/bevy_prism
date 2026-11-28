@@ -1,21 +1,21 @@
-//! Campos de um surface material por nome (`docs/phase-4-design.md` §2.1-2.2): o que o
-//! `.mat.ron`, o inspector e o save-back leem e escrevem.
+//! Fields of a surface material by name (`docs/phase-4-design.md` §2.1-2.2): what the
+//! `.mat.ron`, the inspector and save-back read and write.
 //!
-//! `#[derive(SurfaceMaterial)]` implementa [`MatFields`] para todo material: o esquema
-//! ([`MatFields::mat_schema`]: nomes, tipos, faixa/ui de `#[param(range, ui)]`), a leitura
-//! ([`MatFields::mat_read`]) e a escrita com comparação ([`MatFields::mat_set`], que devolve
-//! [`Changed::No`] sem tocar no campo quando o valor é o mesmo). Entram:
+//! `#[derive(SurfaceMaterial)]` implements [`MatFields`] for every material: the schema
+//! ([`MatFields::mat_schema`]: names, types, range/ui from `#[param(range, ui)]`), reading
+//! ([`MatFields::mat_read`]) and writing with comparison ([`MatFields::mat_set`], which returns
+//! [`Changed::No`] without touching the field when the value is the same). Included:
 //!
-//! | Atributo | Tipos aceitos | [`MatType`] |
+//! | Attribute | Accepted types | [`MatType`] |
 //! |---|---|---|
-//! | `#[param]` | `f32`, `u32`, `i32`, `Vec2`, `Vec3`, `Vec4`, `LinearRgba`, `Mat4` | o do tipo |
+//! | `#[param]` | `f32`, `u32`, `i32`, `Vec2`, `Vec3`, `Vec4`, `LinearRgba`, `Mat4` | the type's own |
 //! | `#[texture]` | `Handle<Image>`, `Option<Handle<Image>>` | [`MatType::Texture`] |
-//! | `#[variant]` | `bool`, `u32`, `i32`, enum `GpuType` | o do tipo / [`MatType::Enum`] |
+//! | `#[variant]` | `bool`, `u32`, `i32`, enum `GpuType` | the type's own / [`MatType::Enum`] |
 //! | `#[blend]` | [`Blend`] | [`MatType::Blend`] |
 //!
-//! Campos com outros tipos (um `#[param]` struct `GpuType`, uma textura `GpuTexture`,
-//! `#[storage]`, `#[instance]`) ficam fora do esquema: vêm do `Default` do tipo (desvio 6 da
-//! §0.3).
+//! Fields of other types (a `#[param]` `GpuType` struct, a `GpuTexture` texture,
+//! `#[storage]`, `#[instance]`) are left out of the schema: they come from the type's `Default`
+//! (deviation 6 of §0.3).
 
 use std::fmt;
 
@@ -23,7 +23,7 @@ use bevy::prelude::*;
 
 use crate::material::Blend;
 
-/// Tipo de um campo editável por nome.
+/// Type of a field editable by name.
 #[derive(Clone, Debug, PartialEq)]
 pub enum MatType {
     /// `f32`.
@@ -38,17 +38,17 @@ pub enum MatType {
     Vec3,
     /// `vec4<f32>`.
     Vec4,
-    /// Cor linear (`LinearRgba`, `vec4<f32>` no shader).
+    /// Linear color (`LinearRgba`, `vec4<f32>` in the shader).
     Color,
-    /// `mat4x4<f32>` (por colunas).
+    /// `mat4x4<f32>` (column-major).
     Mat4,
-    /// Variante booleana.
+    /// Boolean variant.
     Bool,
-    /// Enum `GpuType` (variante pelo nome).
+    /// `GpuType` enum (variant by name).
     Enum(&'static [(&'static str, u32)]),
-    /// Textura (`Option<Handle<Image>>` se `optional`).
+    /// Texture (`Option<Handle<Image>>` if `optional`).
     Texture {
-        /// Aceita `None`.
+        /// Accepts `None`.
         optional: bool,
     },
     /// [`Blend`].
@@ -56,7 +56,7 @@ pub enum MatType {
 }
 
 impl MatType {
-    /// Nome curto para mensagens de erro.
+    /// Short name for error messages.
     pub fn describe(&self) -> &'static str {
         match self {
             Self::F32 => "f32",
@@ -65,17 +65,17 @@ impl MatType {
             Self::Vec2 => "vec2",
             Self::Vec3 => "vec3",
             Self::Vec4 => "vec4",
-            Self::Color => "cor",
+            Self::Color => "color",
             Self::Mat4 => "mat4",
             Self::Bool => "bool",
             Self::Enum(_) => "enum",
-            Self::Texture { .. } => "textura",
+            Self::Texture { .. } => "texture",
             Self::Blend => "blend",
         }
     }
 }
 
-/// Valor de um campo.
+/// Value of a field.
 #[derive(Clone, Debug, PartialEq)]
 pub enum MatValue {
     /// `f32`.
@@ -90,15 +90,15 @@ pub enum MatValue {
     Vec3(Vec3),
     /// `vec4<f32>`.
     Vec4(Vec4),
-    /// Cor linear.
+    /// Linear color.
     Color(LinearRgba),
     /// `mat4x4<f32>`.
     Mat4(Mat4),
-    /// Variante booleana.
+    /// Boolean variant.
     Bool(bool),
-    /// Variante de enum, pelo nome.
+    /// Enum variant, by name.
     Enum(String),
-    /// Textura (`None` = sem textura, só em campos `Option`).
+    /// Texture (`None` = no texture, only in `Option` fields).
     Texture(Option<Handle<Image>>),
     /// Blend.
     Blend(Blend),
@@ -137,7 +137,7 @@ impl From<&str> for MatValue {
 }
 
 impl MatValue {
-    /// O [`MatType`] natural deste valor (enums sem a lista de variantes).
+    /// The natural [`MatType`] of this value (enums without the variant list).
     pub fn natural_type(&self) -> MatType {
         match self {
             Self::F32(_) => MatType::F32,
@@ -155,8 +155,8 @@ impl MatValue {
         }
     }
 
-    /// Converte para o tipo `ty` quando a conversão não perde informação: inteiros literais para
-    /// `f32`, `Vec4` ↔ cor, inteiro não negativo entre `u32` e `i32`.
+    /// Converts to type `ty` when the conversion loses no information: integer literals to
+    /// `f32`, `Vec4` ↔ color, non-negative integers between `u32` and `i32`.
     pub fn coerce(&self, ty: &MatType) -> Option<MatValue> {
         Some(match (ty, self) {
             (MatType::F32, Self::F32(x)) => Self::F32(*x),
@@ -188,7 +188,7 @@ impl MatValue {
     }
 }
 
-/// Seção do `.mat.ron` onde um campo mora.
+/// Section of the `.mat.ron` where a field lives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Section {
     /// `params: ( .. )`.
@@ -197,12 +197,12 @@ pub enum Section {
     Textures,
     /// `variants: ( .. )`.
     Variants,
-    /// Campos do topo (`blend: ..`).
+    /// Top-level fields (`blend: ..`).
     Root,
 }
 
 impl Section {
-    /// Nome no arquivo (`params`, `textures`, `variants`; `Root` não tem).
+    /// Name in the file (`params`, `textures`, `variants`; `Root` has none).
     pub fn key(self) -> Option<&'static str> {
         match self {
             Self::Params => Some("params"),
@@ -213,14 +213,14 @@ impl Section {
     }
 }
 
-/// Esquema de um campo.
+/// Schema of a field.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FieldSchema {
-    /// Nome (o do campo Rust).
+    /// Name (the Rust field's).
     pub name: &'static str,
-    /// Seção no `.mat.ron`.
+    /// Section in the `.mat.ron`.
     pub section: Section,
-    /// Tipo.
+    /// Type.
     pub ty: MatType,
     /// `#[param(range = a..=b)]`.
     pub range: Option<(f64, f64)>,
@@ -228,55 +228,55 @@ pub struct FieldSchema {
     pub ui: Option<&'static str>,
 }
 
-/// Esquema de um material (os campos editáveis por nome).
+/// Schema of a material (the fields editable by name).
 #[derive(Clone, Debug, PartialEq)]
 pub struct MatSchema {
-    /// `prism_generated::<nome>` (o `#[material(name)]`).
+    /// `prism_generated::<name>` (the `#[material(name)]`).
     pub name: &'static str,
-    /// `std::any::type_name` do tipo Rust (`game::Rock`).
+    /// `std::any::type_name` of the Rust type (`game::Rock`).
     pub type_path: &'static str,
-    /// Campos, na ordem de declaração.
+    /// Fields, in declaration order.
     pub fields: Vec<FieldSchema>,
 }
 
 impl MatSchema {
-    /// O campo `name`.
+    /// The field `name`.
     pub fn field(&self, name: &str) -> Option<&FieldSchema> {
         self.fields.iter().find(|f| f.name == name)
     }
 
-    /// Os campos de `section`.
+    /// The fields of `section`.
     pub fn section(&self, section: Section) -> impl Iterator<Item = &FieldSchema> {
         self.fields.iter().filter(move |f| f.section == section)
     }
 }
 
-/// Resultado de uma escrita.
+/// Result of a write.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Changed {
-    /// O valor mudou.
+    /// The value changed.
     Yes,
-    /// O valor já era esse; nada foi escrito.
+    /// The value was already that; nothing was written.
     No,
 }
 
-/// Erro de escrita por nome.
+/// Error writing by name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MatSetError {
-    /// Nenhum campo editável com esse nome (`known`: os nomes do esquema, para "você quis dizer").
+    /// No editable field with that name (`known`: the schema's names, for "did you mean").
     Unknown {
-        /// Nome pedido.
+        /// Requested name.
         name: String,
-        /// Nomes conhecidos.
+        /// Known names.
         known: Vec<String>,
     },
-    /// Tipo incompatível.
+    /// Incompatible type.
     Type {
-        /// Campo.
+        /// Field.
         name: String,
-        /// Tipo esperado.
+        /// Expected type.
         expected: String,
-        /// Valor recebido.
+        /// Received value.
         got: String,
     },
 }
@@ -285,13 +285,13 @@ impl fmt::Display for MatSetError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Unknown { name, known } => {
-                write!(f, "campo desconhecido `{name}`")?;
+                write!(f, "unknown field `{name}`")?;
                 if let Some(s) = prism_shader::did_you_mean(name, known.iter().map(String::as_str))
                 {
-                    write!(f, " (você quis dizer `{s}`?)")?;
+                    write!(f, " (did you mean `{s}`?)")?;
                 }
                 if !known.is_empty() {
-                    write!(f, "; campos: {}", known.join(", "))?;
+                    write!(f, "; fields: {}", known.join(", "))?;
                 }
                 Ok(())
             }
@@ -299,22 +299,22 @@ impl fmt::Display for MatSetError {
                 name,
                 expected,
                 got,
-            } => write!(f, "campo `{name}`: esperado {expected}, recebido {got}"),
+            } => write!(f, "field `{name}`: expected {expected}, got {got}"),
         }
     }
 }
 
 impl std::error::Error for MatSetError {}
 
-/// Campos editáveis por nome. Implementado por `#[derive(SurfaceMaterial)]`.
+/// Fields editable by name. Implemented by `#[derive(SurfaceMaterial)]`.
 pub trait MatFields {
-    /// Esquema (nomes, tipos, faixa/ui).
+    /// Schema (names, types, range/ui).
     fn mat_schema() -> MatSchema;
-    /// Valor atual de `name`.
+    /// Current value of `name`.
     fn mat_get(&self, name: &str) -> Option<MatValue>;
-    /// Escreve `value` em `name` se for diferente do atual.
+    /// Writes `value` to `name` if it differs from the current one.
     fn mat_set(&mut self, name: &str, value: &MatValue) -> Result<Changed, MatSetError>;
-    /// Todos os valores atuais, na ordem do esquema.
+    /// All current values, in schema order.
     fn mat_read(&self) -> Vec<(&'static str, MatValue)> {
         Self::mat_schema()
             .fields
@@ -324,12 +324,12 @@ pub trait MatFields {
     }
 }
 
-/// Funções usadas pelo código gerado (não é API pública).
+/// Functions used by generated code (not public API).
 #[doc(hidden)]
 pub mod __private {
     use super::*;
 
-    /// Campo desconhecido.
+    /// Unknown field.
     pub fn unknown<M: MatFields>(name: &str) -> MatSetError {
         MatSetError::Unknown {
             name: name.to_string(),
@@ -349,7 +349,7 @@ pub mod __private {
         }
     }
 
-    /// Escreve `v` (convertido para `ty`) em `slot` se for diferente.
+    /// Writes `v` (converted to `ty`) into `slot` if it differs.
     pub fn set_plain<T>(
         slot: &mut T,
         name: &str,
@@ -439,7 +439,7 @@ pub mod __private {
             _ => None,
         }
     }
-    /// `Handle<Image>` obrigatório.
+    /// Required `Handle<Image>`.
     pub fn as_image(v: MatValue) -> Option<Handle<Image>> {
         match v {
             MatValue::Texture(h) => h,
@@ -454,12 +454,12 @@ pub mod __private {
         }
     }
 
-    /// Enum `GpuType` → valor.
+    /// `GpuType` enum → value.
     pub fn enum_get<E: prism_gpu::GpuEnum>(e: E) -> MatValue {
         MatValue::Enum(e.variant_name().to_string())
     }
 
-    /// Valor → enum `GpuType`.
+    /// Value → `GpuType` enum.
     pub fn as_enum<E: prism_gpu::GpuEnum>(v: MatValue) -> Option<E> {
         match v {
             MatValue::Enum(n) => E::VARIANTS
@@ -470,7 +470,7 @@ pub mod __private {
         }
     }
 
-    /// Tipo de um enum `GpuType`.
+    /// Type of a `GpuType` enum.
     pub fn enum_type<E: prism_gpu::GpuEnum>() -> MatType {
         MatType::Enum(E::VARIANTS)
     }
@@ -504,9 +504,6 @@ mod tests {
             name: "mos_amount".into(),
             known: vec!["tint".into(), "moss_amount".into()],
         };
-        assert!(
-            e.to_string().contains("você quis dizer `moss_amount`"),
-            "{e}"
-        );
+        assert!(e.to_string().contains("did you mean `moss_amount`"), "{e}");
     }
 }

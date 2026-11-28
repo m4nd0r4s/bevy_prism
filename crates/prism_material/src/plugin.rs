@@ -1,6 +1,6 @@
-//! Registro de surface materials: [`SurfaceMaterialAppExt::add_surface_material`]
-//! (`docs/phase-3-design.md` §4.2) e a detecção do hook `vertex()` e dos `Varyings` no módulo do
-//! usuário, pela AST do WESL ([`reflect_user_module`]).
+//! Surface material registration: [`SurfaceMaterialAppExt::add_surface_material`]
+//! (`docs/phase-3-design.md` §4.2) and detection of the `vertex()` hook and the `Varyings` in the
+//! user module, through the WESL AST ([`reflect_user_module`]).
 
 use std::hash::Hash;
 
@@ -19,12 +19,12 @@ use crate::consumer::{
 use crate::material::SurfaceMaterial;
 use prism_compute::PrismComputeSystems;
 
-/// Extensão do [`App`] para registrar um surface material.
+/// [`App`] extension to register a surface material.
 pub trait SurfaceMaterialAppExt {
-    /// Registra `M` (implementado por `#[derive(SurfaceMaterial)]`): o
-    /// [`PrismMaterialPlugin`] (se faltar), o `MaterialPlugin<M>`, os `GpuType`/globals usados,
-    /// o módulo `prism_generated::<nome>`, os três shaders gerados e o módulo do usuário (com o
-    /// hook `vertex()` detectado quando ele carrega ou muda). Chame depois dos `DefaultPlugins`.
+    /// Registers `M` (implemented by `#[derive(SurfaceMaterial)]`): the
+    /// [`PrismMaterialPlugin`] (if missing), the `MaterialPlugin<M>`, the `GpuType`s/globals used,
+    /// the module `prism_generated::<name>`, the three generated shaders and the user module (with
+    /// the `vertex()` hook detected when it loads or changes). Call it after `DefaultPlugins`.
     fn add_surface_material<M>(&mut self) -> &mut Self
     where
         M: SurfaceMaterial + Material,
@@ -45,16 +45,17 @@ impl SurfaceMaterialAppExt for App {
         }
         self.add_plugins(MaterialPlugin::<M>::default());
         M::register_types(self);
-        // Fase 4 (inspector): leitura/escrita por nome de todo tipo registrado.
+        // Phase 4 (inspector): read/write by name for every registered type.
         let shader = M::info().template_spec().user_asset.to_string();
         self.world_mut()
             .get_resource_or_init::<crate::types::SurfaceMaterialTypes>()
             .push(crate::types::entry_of::<M>(shader));
-        // Fase 5 §5.6: quarentena (erro de GPU atribuído ao material → material de erro).
+        // Phase 5 §5.6: quarantine (GPU error attributed to the material → error material).
         crate::error_material::add::<M>(self);
-        // Fase 4 §4.1: nome do id de debug e o "toque" que re-especializa ao ligar o debug.
+        // Phase 4 §4.1: name of the debug id and the "touch" that re-specializes when debug is
+        // turned on.
         prism_debug::register_material(self, M::NAME, touch_materials::<M>);
-        // Grafo (prism-aov.15): consumidor por asset e aviso de atraso de um frame.
+        // Graph (prism-aov.15): one consumer per asset and the one-frame-lag warning.
         self.init_resource::<MaterialConsumers<M>>()
             .init_resource::<MaterialGraphReport>()
             .add_systems(
@@ -78,13 +79,14 @@ impl SurfaceMaterialAppExt for App {
         let spec = M::info().template_spec();
         if M::info().reads_scene_color && M::info().prepass {
             warn!(
-                "surface material `{}`: `reads_scene_color` com `prepass = true`: o material entra \
-                 no prepass e `bevy_prism::scene::depth*`/`normal` leem a própria superfície; use \
-                 #[material(reads_scene_color, prepass = false)] (docs/phase-5-design.md §3.1)",
+                "surface material `{}`: `reads_scene_color` with `prepass = true`: the material \
+                 goes into the prepass and `bevy_prism::scene::depth*`/`normal` read its own \
+                 surface; use #[material(reads_scene_color, prepass = false)] \
+                 (docs/phase-5-design.md §3.1)",
                 M::NAME
             );
         }
-        // Falha cedo (marcador de template, caminho inválido), mesmo com a inserção adiada.
+        // Fail early (template marker, invalid path), even though the insertion is deferred.
         crate::codegen::generate(&spec).unwrap_or_else(|e| panic!("{e}"));
         let world = self.world_mut();
         let user = world
@@ -110,16 +112,16 @@ impl SurfaceMaterialAppExt for App {
     }
 }
 
-/// Materiais (nomes em [`SurfaceHooks`]) cujos templates esperam o módulo do usuário carregar
-/// (prism-0cz.31, `docs/phase-5-design.md` §5.7). Um template no `Assets<Shader>` antes do módulo
-/// que ele importa faz o `ShaderCache` do Bevy logar "unresolved import" se um pipeline compilar
-/// nesse intervalo; com o template ausente, o pipeline só espera o shader (sem aviso).
+/// Materials (names in [`SurfaceHooks`]) whose templates wait for the user module to load
+/// (prism-0cz.31, `docs/phase-5-design.md` §5.7). A template in `Assets<Shader>` before the module
+/// it imports makes Bevy's `ShaderCache` log "unresolved import" if a pipeline compiles in that
+/// window; with the template absent, the pipeline just waits for the shader (no warning).
 #[derive(Resource, Default, Debug)]
 pub struct PendingTemplates(pub Vec<String>);
 
-/// O módulo do usuário e as dependências dele carregaram (ou o load falhou: aí os templates
-/// entram para o erro aparecer). Um shader posto direto no `Assets<Shader>` (fora do
-/// `AssetServer`) conta como carregado.
+/// The user module and its dependencies have loaded (or the load failed: then the templates go
+/// in so the error shows up). A shader put directly into `Assets<Shader>` (outside the
+/// `AssetServer`) counts as loaded.
 pub fn user_module_ready(world: &World, user: &Handle<Shader>) -> bool {
     match world
         .resource::<AssetServer>()
@@ -133,10 +135,10 @@ pub fn user_module_ready(world: &World, user: &Handle<Shader>) -> bool {
     }
 }
 
-/// Registra `spec` (com o módulo do usuário `user`) em [`SurfaceHooks`] e insere os templates:
-/// já, se o módulo carregou ([`user_module_ready`], com os hooks lidos da fonte); senão quando
-/// ele carregar ([`PendingTemplates`], `flush_pending_templates`). Usado pelo tipado e pelo
-/// `DynamicSurfaceMaterial` (e pelos templates novos da Fase 5).
+/// Registers `spec` (with the user module `user`) in [`SurfaceHooks`] and inserts the templates:
+/// right away if the module has loaded ([`user_module_ready`], with the hooks read from the
+/// source); otherwise once it loads ([`PendingTemplates`], `flush_pending_templates`). Used by
+/// the typed material and by `DynamicSurfaceMaterial` (and by the new Phase 5 templates).
 pub fn register_templates(world: &mut World, spec: SurfaceTemplateSpec, user: Handle<Shader>) {
     let name = spec.name.clone();
     world
@@ -150,8 +152,8 @@ pub fn register_templates(world: &mut World, spec: SurfaceTemplateSpec, user: Ha
     flush_pending_templates(world);
 }
 
-/// Insere os templates pendentes cujo módulo do usuário já carregou, com os hooks (`vertex()`,
-/// `Varyings`) lidos da fonte.
+/// Inserts the pending templates whose user module has already loaded, with the hooks
+/// (`vertex()`, `Varyings`) read from the source.
 pub(crate) fn flush_pending_templates(world: &mut World) {
     let Some(pending) = world.get_resource::<PendingTemplates>() else {
         return;
@@ -203,40 +205,40 @@ pub(crate) fn flush_pending_templates(world: &mut World) {
         .retain(|n| !done.contains(n));
 }
 
-/// O `check_material_lag` já foi instalado (um para todos os tipos de material).
+/// `check_material_lag` has already been installed (one for all material types).
 #[derive(Resource)]
 pub(crate) struct MaterialLagCheckInstalled;
 
-/// Specs dos templates de cada surface material registrado, com o módulo do usuário.
+/// Template specs of each registered surface material, with the user module.
 #[derive(Resource, Default, Debug)]
 pub struct SurfaceHooks(pub Vec<(SurfaceTemplateSpec, Handle<Shader>)>);
 
-/// O layout gerado de cada surface material registrado, para validar o módulo do usuário quando
-/// ele carrega ou muda ([`crate::codegen::validate`], prism-aov.27).
+/// The generated layout of each registered surface material, to validate the user module when
+/// it loads or changes ([`crate::codegen::validate`], prism-aov.27).
 #[derive(Resource, Default, Debug)]
 pub struct SurfaceValidation(pub Vec<UserModuleLayout>);
 
-/// O layout gerado de um material (uma entrada de [`SurfaceValidation`]).
+/// The generated layout of a material (an entry of [`SurfaceValidation`]).
 #[derive(Clone, Debug)]
 pub struct UserModuleLayout {
-    /// O módulo do usuário.
+    /// The user module.
     pub user: AssetId<Shader>,
-    /// Nome do material (`prism_generated::<nome>`).
+    /// Material name (`prism_generated::<name>`).
     pub material: &'static str,
-    /// Caminho de asset do módulo do usuário (o arquivo dos diagnósticos).
+    /// Asset path of the user module (the file in the diagnostics).
     pub file: String,
-    /// Bindings gerados.
+    /// Generated bindings.
     pub bindings: Vec<crate::material::MaterialBinding>,
-    /// Nomes dos `MaterialGlobals`.
+    /// Names of the `MaterialGlobals`.
     pub globals: Vec<&'static str>,
-    /// Modelo de shading (`Custom` valida as assinaturas de `light()`/`ambient()`).
+    /// Shading model (`Custom` validates the `light()`/`ambient()` signatures).
     pub model: crate::material::ShadingModel,
 }
 
 impl UserModuleLayout {
-    /// Os diagnósticos do módulo do usuário `source` contra este layout: bindings
-    /// ([`validate_user_module`](crate::codegen::validate::validate_user_module)) e, com
-    /// `model = Custom`, as assinaturas do light@1
+    /// The diagnostics of the user module `source` against this layout: bindings
+    /// ([`validate_user_module`](crate::codegen::validate::validate_user_module)) and, with
+    /// `model = Custom`, the light@1 signatures
     /// ([`validate_light_functions`](crate::codegen::validate::validate_light_functions)).
     pub fn validate(&self, source: &str) -> Vec<prism_shader::ShaderDiagnostic> {
         let mut out = crate::codegen::validate::validate_user_module(
@@ -257,15 +259,15 @@ impl UserModuleLayout {
     }
 }
 
-/// Diagnósticos da última validação do módulo do usuário de cada material (por nome; vazio =
-/// ok). Também vão para o log (`error!`) e, com o `PrismShaderPlugin`, para a mensagem
-/// [`ShaderError`](prism_shader::ShaderError).
+/// Diagnostics from the last validation of each material's user module (by name; empty =
+/// ok). They also go to the log (`error!`) and, with `PrismShaderPlugin`, to the
+/// [`ShaderError`](prism_shader::ShaderError) message.
 #[derive(Resource, Default, Debug)]
 pub struct SurfaceDiagnostics(
     pub std::collections::HashMap<&'static str, Vec<prism_shader::ShaderDiagnostic>>,
 );
 
-/// Valida os módulos de usuário que carregaram ou mudaram contra o layout gerado.
+/// Validates the user modules that loaded or changed against the generated layout.
 pub(crate) fn validate_user_modules(
     mut events: MessageReader<AssetEvent<Shader>>,
     layouts: Option<Res<SurfaceValidation>>,
@@ -305,9 +307,10 @@ pub(crate) fn validate_user_modules(
     }
 }
 
-/// Registra no [`ShaderGate`](prism_shader::ShaderGate) a validação de bindings do módulo do
-/// usuário ([`crate::codegen::validate::validate_user_module`]): um `.wesl` que compila mas não
-/// casa com o layout gerado também é rejeitado no hot reload (`docs/phase-4-design.md` §3.2).
+/// Registers the user module binding validation
+/// ([`crate::codegen::validate::validate_user_module`]) with the
+/// [`ShaderGate`](prism_shader::ShaderGate): a `.wesl` that compiles but does not match the
+/// generated layout is also rejected on hot reload (`docs/phase-4-design.md` §3.2).
 pub(crate) fn install_gate_validator(app: &mut App) {
     app.world_mut()
         .get_resource_or_init::<prism_shader::ShaderGate>()
@@ -325,10 +328,11 @@ pub(crate) fn install_gate_validator(app: &mut App) {
     install_gate_preview(app);
 }
 
-/// Registra no [`ShaderGate`](prism_shader::ShaderGate) a prévia dos templates (prism-sjr.23):
-/// quando o módulo do usuário muda o hook `vertex()` ou os `Varyings`, o portão valida a fonte
-/// nova contra os templates regenerados pela spec nova (os mesmos que o [`sync_vertex_hooks`]
-/// insere depois, se a fonte for aceita), não contra os antigos.
+/// Registers the template preview (prism-sjr.23) with the
+/// [`ShaderGate`](prism_shader::ShaderGate): when the user module changes the `vertex()` hook or
+/// the `Varyings`, the gate validates the new source against the templates regenerated from the
+/// new spec (the same ones [`sync_vertex_hooks`] inserts afterwards, if the source is accepted),
+/// not against the old ones.
 fn install_gate_preview(app: &mut App) {
     app.world_mut()
         .get_resource_or_init::<prism_shader::ShaderGate>()
@@ -337,7 +341,7 @@ fn install_gate_preview(app: &mut App) {
                 return Vec::new();
             };
             let Ok(new_hooks) = user_hooks(shader.source.as_str()) else {
-                // Não analisável: o compilador vai acusar o erro com os templates atuais.
+                // Not parseable: the compiler will report the error with the current templates.
                 return Vec::new();
             };
             let mut out = Vec::new();
@@ -363,9 +367,9 @@ fn install_gate_preview(app: &mut App) {
         }));
 }
 
-/// Hooks do módulo do usuário: a reflection pela AST ([`reflect_user_module`]); se o módulo não
-/// for analisável (erro de sintaxe, que o compilador do Bevy vai acusar com arquivo e linha),
-/// cai na varredura de texto ([`declares_vertex_hook`]) sem varyings.
+/// Hooks of the user module: reflection through the AST ([`reflect_user_module`]); if the module
+/// cannot be parsed (a syntax error, which Bevy's compiler will report with file and line), it
+/// falls back to the text scan ([`declares_vertex_hook`]) without varyings.
 pub fn user_hooks(source: &str) -> Result<UserHooks, (UserHooks, String)> {
     reflect_user_module(source).map_err(|e| {
         (
@@ -379,8 +383,8 @@ pub fn user_hooks(source: &str) -> Result<UserHooks, (UserHooks, String)> {
     })
 }
 
-/// `true` se a fonte WESL declara `fn vertex(` fora de comentários de linha (varredura de texto;
-/// só o fallback de [`user_hooks`]).
+/// `true` if the WESL source declares `fn vertex(` outside line comments (text scan; only the
+/// fallback of [`user_hooks`]).
 pub fn declares_vertex_hook(source: &str) -> bool {
     source.lines().any(|line| {
         let code = line.split("//").next().unwrap_or("");
@@ -406,8 +410,8 @@ pub fn declares_vertex_hook(source: &str) -> bool {
     })
 }
 
-/// Quando um módulo de usuário carrega ou muda, regera os templates se o hook `vertex()` ou os
-/// `Varyings` mudaram (o Bevy recompila os pipelines que dependem deles).
+/// When a user module loads or changes, regenerates the templates if the `vertex()` hook or the
+/// `Varyings` changed (Bevy recompiles the pipelines that depend on them).
 pub(crate) fn sync_vertex_hooks(
     mut events: MessageReader<AssetEvent<Shader>>,
     hooks: Option<ResMut<SurfaceHooks>>,
@@ -434,7 +438,7 @@ pub(crate) fn sync_vertex_hooks(
         if !changed.contains(&user.id()) {
             continue;
         }
-        // Ainda pendente: o `flush_pending_templates` insere com os hooks quando carregar.
+        // Still pending: `flush_pending_templates` inserts it with the hooks once it loads.
         if pending.as_ref().is_some_and(|p| p.0.contains(&spec.name)) {
             continue;
         }
@@ -460,13 +464,13 @@ pub(crate) fn sync_vertex_hooks(
     }
 }
 
-/// Marca todos os assets `M` como modificados (`AssetMut::into_inner`, B9): o Bevy relê o
-/// `bind_group_data()` (com a `DebugKey` nova) e re-especializa.
+/// Marks all `M` assets as modified (`AssetMut::into_inner`, B9): Bevy re-reads
+/// `bind_group_data()` (with the new `DebugKey`) and re-specializes.
 pub fn touch_materials<M: Material>(world: &mut World) {
     touch_materials_of::<M>(world);
 }
 
-/// Como [`touch_materials`], para qualquer asset (o material dinâmico do `prism_asset`).
+/// Like [`touch_materials`], for any asset (the dynamic material of `prism_asset`).
 pub fn touch_materials_of<A: Asset>(world: &mut World) {
     let Some(mut assets) = world.get_resource_mut::<Assets<A>>() else {
         return;

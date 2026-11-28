@@ -1,6 +1,6 @@
-// Módulo do USUÁRIO de `SceneWater` (tests/scene_material.rs, `scene_color_water`): água unlit
-// que mostra a cena atrás dela (`bevy_prism::scene::color`) distorcida por ondas; sem a cor da
-// cena (câmera sem `ScreenSpaceTransmission`), só o tom de fallback.
+// USER module of `SceneWater` (tests/scene_material.rs, `scene_color_water`): unlit water
+// that shows the scene behind it (`bevy_prism::scene::color`) distorted by waves; without the scene
+// color (camera without `ScreenSpaceTransmission`), only the fallback tint.
 import bevy_prism::surface::{SurfaceInput, Surface, default_surface};
 import bevy_prism::scene;
 import prism_generated::scene_water;

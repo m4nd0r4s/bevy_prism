@@ -1,7 +1,7 @@
-// Módulo do USUÁRIO com um binding escrito à mão errado (tests/surface_validation.rs,
-// prism-aov.27): o material declara `tint: Vec4` no uniform `params` e `albedo` 2D, mas este
-// shader declara `albedo` como textura 3D, lê um item que o módulo gerado não tem e um campo que
-// o struct de `params` não tem (prism-aov.39).
+// USER module with a wrong hand-written binding (tests/surface_validation.rs,
+// prism-aov.27): the material declares `tint: Vec4` in the `params` uniform and a 2D `albedo`, but this
+// shader declares `albedo` as a 3D texture, reads an item the generated module does not have and a field
+// the `params` struct does not have (prism-aov.39).
 import bevy_prism::surface::{SurfaceInput, Surface, default_surface};
 import prism_generated::bad_binding;
 

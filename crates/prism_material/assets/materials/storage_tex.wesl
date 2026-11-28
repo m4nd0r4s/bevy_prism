@@ -1,5 +1,5 @@
-// Módulo do USUÁRIO de `StorageTexMat` (tests/surface_storage_texture.rs, prism-aov.29): a cor
-// base vem de uma storage texture escrita por um kernel (`textureLoad`, sem sampler).
+// USER module of `StorageTexMat` (tests/surface_storage_texture.rs, prism-aov.29): the base
+// color comes from a storage texture written by a kernel (`textureLoad`, no sampler).
 import bevy_prism::surface::{SurfaceInput, Surface, default_surface};
 import prism_generated::storage_tex_mat;
 

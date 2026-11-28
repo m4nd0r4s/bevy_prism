@@ -1,6 +1,6 @@
-// Módulo do USUÁRIO de `ShadingToon` (tests/shading_models.rs; model = Toon): só o surface();
-// light()/ambient() vêm de bevy_prism::shading::toon. `params.custom` vai para `Surface.custom`
-// (0 = os padrões do modelo).
+// USER module of `ShadingToon` (tests/shading_models.rs; model = Toon): only surface();
+// light()/ambient() come from bevy_prism::shading::toon. `params.custom` goes to `Surface.custom`
+// (0 = the model's defaults).
 import bevy_prism::surface::{SurfaceInput, Surface, default_surface};
 import prism_generated::shading_toon;
 

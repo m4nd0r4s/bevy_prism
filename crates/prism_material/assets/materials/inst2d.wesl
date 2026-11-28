@@ -1,4 +1,4 @@
-// Material 2D de teste (tests/material2d.rs): cor por entidade (`#[instance]`, pelo MeshTag).
+// Test 2D material (tests/material2d.rs): per-entity color (`#[instance]`, via the MeshTag).
 import bevy_prism::surface2d::{Surface2dInput, Surface2d, default_surface2d};
 import prism_generated::inst2d;
 

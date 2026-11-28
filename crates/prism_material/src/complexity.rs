@@ -1,7 +1,8 @@
-//! Medida do modo `Complexity` (prism-sjr.30; ver [`prism_debug::complexity`]): no modo, cada
-//! pipeline `prism_material_*_main` novo tem o fragment composto na CPU com os defs da variante
-//! (sem os `PRISM_DEBUG*`, mais os globais do `PipelineCache`), e o tamanho do WGSL vai para a
-//! tabela. Uma medida nova re-especializa os materiais uma vez. Fora do modo, nada roda.
+//! Measurement for the `Complexity` mode (prism-sjr.30; see [`prism_debug::complexity`]): in this
+//! mode, each new `prism_material_*_main` pipeline has its fragment composed on the CPU with the
+//! variant's defs (without the `PRISM_DEBUG*` ones, plus the `PipelineCache` globals), and the WGSL
+//! size goes into the table. A new measurement re-specializes the materials once. Outside the
+//! mode, nothing runs.
 
 use bevy::prelude::*;
 use prism_bevy_compat::pipelines::PipelineShaders;
@@ -17,7 +18,7 @@ fn uint_def(defs: &[ShaderDefVal], name: &str) -> Option<u32> {
     })
 }
 
-/// `PostUpdate`: mede os pipelines novos do main pass no modo `Complexity`.
+/// `PostUpdate`: measures the new main-pass pipelines in `Complexity` mode.
 pub(crate) fn measure_complexity(world: &mut World, mut cursor: Local<usize>) {
     let Some(tap) = world.get_resource::<PipelineShaders>().cloned() else {
         return;
@@ -33,7 +34,7 @@ pub(crate) fn measure_complexity(world: &mut World, mut cursor: Local<usize>) {
         if !st.label.starts_with("prism_material_") || !st.label.ends_with("_main") {
             continue;
         }
-        // Só o fragment da variante de debug tem os defs `PRISM_DEBUG*`.
+        // Only the debug variant's fragment has the `PRISM_DEBUG*` defs.
         let (Some(material), Some(view)) = (
             uint_def(&st.defs, "PRISM_DEBUG_MATERIAL"),
             uint_def(&st.defs, "PRISM_DEBUG_VIEW"),
@@ -59,7 +60,7 @@ pub(crate) fn measure_complexity(world: &mut World, mut cursor: Local<usize>) {
             continue;
         };
         debug!(
-            "prism: complexidade de `{}`: {} bytes de WGSL",
+            "prism: complexity of `{}`: {} bytes of WGSL",
             st.label,
             c.wgsl.len()
         );

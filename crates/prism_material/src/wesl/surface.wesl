@@ -1,34 +1,34 @@
-// bevy_prism::surface — contrato surface@1 (docs/surface-contract.md).
+// bevy_prism::surface — surface@1 contract (docs/surface-contract.md).
 //
-// Biblioteca estável do Prism, registrada como `embedded://bevy_prism/surface.wesl`.
-// NÃO importa nada do Bevy: é isto que o módulo `surface()`/`vertex()` do usuário importa.
-// Regra para o usuário: criar `Surface`/`VertexOut` sempre por `default_surface()`/
-// `default_vertex()`; construtor literal não é suportado e quebra entre minors (§2.4).
+// Stable Prism library, registered as `embedded://bevy_prism/surface.wesl`.
+// It imports NOTHING from Bevy: this is what the user's `surface()`/`vertex()` module imports.
+// Rule for the user: always create `Surface`/`VertexOut` via `default_surface()`/
+// `default_vertex()`; literal constructors are not supported and break between minors (§2.4).
 
 const SURFACE_CONTRACT_VERSION: u32 = 1u;
 
-// Espaço de `Surface.normal`.
-const NORMAL_SPACE_TANGENT: u32 = 0u;   // padrão: normal map em espaço tangente, (0,0,1) = sem perturbação
+// Space of `Surface.normal`.
+const NORMAL_SPACE_TANGENT: u32 = 0u;   // default: tangent-space normal map, (0,0,1) = no perturbation
 const NORMAL_SPACE_WORLD: u32 = 1u;
 
-// Entrada de `surface()`: o fragmento, em espaço do mundo.
+// Input of `surface()`: the fragment, in world space.
 struct SurfaceInput {
     world_position: vec3<f32>,
-    world_normal: vec3<f32>,      // geométrica, normalizada, já corrigida para double-sided/back face
-    world_tangent: vec4<f32>,     // (1,0,0,1) sem tangentes
-    uv: vec2<f32>,                // (0,0) sem UV_0
-    uv_b: vec2<f32>,              // = uv sem UV_1
-    color: vec4<f32>,             // (1,1,1,1) sem cor de vértice
-    view_dir: vec3<f32>,          // do fragmento para a câmera (V do Bevy)
-    screen_uv: vec2<f32>,         // [0,1] no viewport
+    world_normal: vec3<f32>,      // geometric, normalized, already corrected for double-sided/back face
+    world_tangent: vec4<f32>,     // (1,0,0,1) without tangents
+    uv: vec2<f32>,                // (0,0) without UV_0
+    uv_b: vec2<f32>,              // = uv without UV_1
+    color: vec4<f32>,             // (1,1,1,1) without vertex color
+    view_dir: vec3<f32>,          // from the fragment to the camera (Bevy's V)
+    screen_uv: vec2<f32>,         // [0,1] in the viewport
     frag_coord: vec4<f32>,        // @builtin(position)
     is_front_facing: bool,
-    instance_index: u32,          // índice da instância do USUÁRIO: GpuInstances → instância; mesh comum → 0
-    tag: u32,                     // MeshTag (ou slot do #[instance])
-    time: f32,                    // globals.time do Bevy
+    instance_index: u32,          // the USER's instance index: GpuInstances → instance; plain mesh → 0
+    tag: u32,                     // MeshTag (or the #[instance] slot)
+    time: f32,                    // Bevy's globals.time
 }
 
-// Saída de `surface()`: parâmetros PBR (mesma semântica do StandardMaterial).
+// Output of `surface()`: PBR parameters (same semantics as StandardMaterial).
 struct Surface {
     base_color: vec3<f32>,
     alpha: f32,
@@ -47,10 +47,10 @@ struct Surface {
     thickness: f32,
     ior: f32,
     subsurface: f32,              // feature `subsurface` (= diffuse transmission)
-    custom: vec4<f32>,            // livre: lido pelo light() (Fase 5) e pelo inspetor; ignorado pelo Lit
+    custom: vec4<f32>,            // free: read by light() (Phase 5) and by the inspector; ignored by Lit
 }
 
-// Mesmos defaults do StandardMaterial (pbr_types::standard_material_new, Bevy 0.20.1).
+// Same defaults as StandardMaterial (pbr_types::standard_material_new, Bevy 0.20.1).
 fn default_surface() -> Surface {
     var s: Surface;
     s.base_color = vec3<f32>(1.0);
@@ -74,22 +74,22 @@ fn default_surface() -> Surface {
     return s;
 }
 
-// Entrada de `vertex()`: o vértice em espaço local + as matrizes da mesh.
+// Input of `vertex()`: the vertex in local space + the mesh matrices.
 struct VertexInput {
     local_position: vec3<f32>,
-    local_normal: vec3<f32>,      // (0,1,0) se a mesh não tiver normais
-    local_tangent: vec4<f32>,     // (1,0,0,1) sem tangentes
+    local_normal: vec3<f32>,      // (0,1,0) if the mesh has no normals
+    local_tangent: vec4<f32>,     // (1,0,0,1) without tangents
     uv: vec2<f32>,
     uv_b: vec2<f32>,
     color: vec4<f32>,
-    world_from_local: mat4x4<f32>,     // já com skinning, se houver
-    normal_from_local: mat3x3<f32>,    // inversa-transposta (com escala não uniforme)
-    instance_index: u32,               // mesmo significado do SurfaceInput
+    world_from_local: mat4x4<f32>,     // already skinned, if applicable
+    normal_from_local: mat3x3<f32>,    // inverse-transpose (with non-uniform scale)
+    instance_index: u32,               // same meaning as in SurfaceInput
     tag: u32,
-    time: f32,                         // no motion-vector prepass: tempo do frame anterior
+    time: f32,                         // in the motion-vector prepass: previous frame's time
 }
 
-// Saída de `vertex()`: em espaço do MUNDO.
+// Output of `vertex()`: in WORLD space.
 struct VertexOut {
     world_position: vec3<f32>,
     world_normal: vec3<f32>,
@@ -103,7 +103,7 @@ fn local_to_world(in: VertexInput, p: vec3<f32>) -> vec3<f32> {
     return (in.world_from_local * vec4<f32>(p, 1.0)).xyz;
 }
 
-// Normal local → mundo (normalizada; uma normal nula continua nula, como no Bevy).
+// Normal local → world (normalized; a zero normal stays zero, as in Bevy).
 fn local_to_world_normal(in: VertexInput, n: vec3<f32>) -> vec3<f32> {
     if all(n == vec3<f32>(0.0)) {
         return n;
@@ -111,7 +111,7 @@ fn local_to_world_normal(in: VertexInput, n: vec3<f32>) -> vec3<f32> {
     return normalize(in.normal_from_local * n);
 }
 
-// Tangente local → mundo (w preservado; o sinal do determinante é aplicado pelo template).
+// Tangent local → world (w preserved; the determinant sign is applied by the template).
 fn local_to_world_tangent(in: VertexInput, t: vec4<f32>) -> vec4<f32> {
     if all(t == vec4<f32>(0.0)) {
         return t;
@@ -120,7 +120,7 @@ fn local_to_world_tangent(in: VertexInput, t: vec4<f32>) -> vec4<f32> {
     return vec4<f32>(normalize(m * t.xyz), t.w);
 }
 
-// Transforma local → mundo com as matrizes do input (o que o Bevy faria sem hook).
+// Transforms local → world with the input's matrices (what Bevy would do without a hook).
 fn default_vertex(in: VertexInput) -> VertexOut {
     var o: VertexOut;
     o.world_position = local_to_world(in, in.local_position);

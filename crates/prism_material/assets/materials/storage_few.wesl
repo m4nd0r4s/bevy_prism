@@ -1,5 +1,5 @@
-// Módulo do USUÁRIO dos materiais de tests/storage_limit.rs (R5, prism-aov.28): lê o primeiro
-// `#[storage(read)]` (os outros só entram no layout, que é o que o limite conta).
+// USER module of the materials in tests/storage_limit.rs (R5, prism-aov.28): reads the first
+// `#[storage(read)]` (the others only enter the layout, which is what the limit counts).
 import bevy_prism::surface::{SurfaceInput, Surface, default_surface};
 import prism_generated::storage_few;
 

@@ -1,11 +1,11 @@
-//! `bevy_prism::uv` num surface material (prism-aov.2): golden do triplanar.
+//! `bevy_prism::uv` in a surface material (prism-aov.2): triplanar golden.
 //!
-//! - O triplanar projeta pela posição do mundo: a imagem com a esfera **sem UV útil** (UV
-//!   zerado) tem de ser bit a bit igual à da esfera original (`Tolerance::Exact`); o controle
-//!   (`UV_MAPPED`, o mesmo albedo pelo UV) tem de diferir.
-//! - `EXTRAS` exercita `triplanar_normal`, `parallax_occlusion` e `flipbook_blend` no fragment
-//!   (compilam, rodam e são determinísticos).
-//! - Golden de arquivo das duas variantes.
+//! - Triplanar projects by world position: the image with the sphere **without usable UVs**
+//!   (zeroed UVs) must be bit for bit equal to the original sphere's (`Tolerance::Exact`); the
+//!   control (`UV_MAPPED`, the same albedo via UV) must differ.
+//! - `EXTRAS` exercises `triplanar_normal`, `parallax_occlusion` and `flipbook_blend` in the
+//!   fragment (they compile, run and are deterministic).
+//! - File golden for both variants.
 //!
 //!   cargo test -p prism_material --test surface_library
 
@@ -32,7 +32,7 @@ struct TriMat {
     extras: bool,
 }
 
-/// 64×64: xadrez 8×8 em duas cores por quadrante (repetível).
+/// 64×64: 8×8 checkerboard in two colors per quadrant (repeatable).
 fn albedo() -> Image {
     let n = 64u32;
     let mut data = Vec::with_capacity((n * n * 4) as usize);
@@ -90,7 +90,7 @@ fn render(gpu: &mut GpuTestContext, uv_mapped: bool, extras: bool, zero_uv: bool
                 let Some(VertexAttributeValues::Float32x2(uvs)) =
                     m.attribute_mut(Mesh::ATTRIBUTE_UV_0)
                 else {
-                    panic!("esfera sem UV");
+                    panic!("sphere without UVs");
                 };
                 uvs.iter_mut().for_each(|uv| *uv = [0.0, 0.0]);
                 world.resource_mut::<Assets<Mesh>>().add(m)
@@ -108,7 +108,7 @@ fn render(gpu: &mut GpuTestContext, uv_mapped: bool, extras: bool, zero_uv: bool
 fn triplanar_golden(gpu: &mut GpuTestContext) {
     gpu.app().add_surface_material::<TriMat>();
     let tri = render(gpu, false, false, false);
-    // Projeção pelo mundo: o UV da mesh não importa.
+    // World-space projection: the mesh UVs do not matter.
     let tri_no_uv = render(gpu, false, false, true);
     gpu.assert_images_match("triplanar_ignores_uv", &tri, &tri_no_uv, Tolerance::Exact);
     let uv = render(gpu, true, false, false);

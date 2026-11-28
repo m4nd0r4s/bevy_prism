@@ -1,6 +1,6 @@
-// Módulo do USUÁRIO de tests/surface_vertex.rs (`WaveVary`): a mesma onda do wave.wesl e
-// `Varyings` próprios (um vec3 interpolado e um u32 flat) que chegam ao surface() em todos os
-// passes. Equivale a um StandardMaterial branco numa mesh deslocada na CPU com cor de vértice.
+// USER module of tests/surface_vertex.rs (`WaveVary`): the same wave as wave.wesl and
+// its own `Varyings` (an interpolated vec3 and a flat u32) that reach surface() in every
+// pass. Equivalent to a white StandardMaterial on a mesh displaced on the CPU with vertex color.
 import bevy_prism::surface::{SurfaceInput, Surface, VertexInput, VertexOut, default_surface, default_vertex, local_to_world};
 import prism_generated::wave_vary;
 

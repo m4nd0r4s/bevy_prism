@@ -1,4 +1,4 @@
-// Kernel de teste (tests/surface_storage_texture.rs): pinta toda a storage texture com `value`.
+// Test kernel (tests/surface_storage_texture.rs): fills the whole storage texture with `value`.
 import prism_generated::fill_color::{out, value};
 
 @compute @workgroup_size(8, 8)

@@ -1,19 +1,21 @@
-//! Modos de visualização e detector de NaN/Inf (prism-sjr.12, `docs/phase-4-design.md` §4.5).
-//! Exige a feature `debug`:
+//! View modes and the NaN/Inf detector (prism-sjr.12, `docs/phase-4-design.md` §4.5).
+//! Requires the `debug` feature:
 //!
 //!   cargo test -p prism_material --features debug --test debug_views
 //!
-//! - `view_mode_goldens`: um golden por modo (1–11) na cena `SpheresRow`; o modo `Lit` com a
-//!   variante de debug ligada = o render sem debug, 0/255 (a variante não muda a imagem).
-//! - `nan_detector_quadrant`: um quad com NaN (`sqrt` de negativo) no quadrante `u < 0,5, v < 0,5`
-//!   do UV: `nan_count` = os pixels do quadrante projetado na CPU (± a borda) e = os pixels
-//!   magenta do modo `NanInf`; `nan_first` = o primeiro deles (menor y, depois menor x); sem
-//!   NaN, `nan_count = 0`.
-//! - `view_complexity` (prism-sjr.30): modo 12 com `DbgMat` (WGSL menor) e `DbgHeavy` (o mesmo
-//!   Surface com várias funções da biblioteca): o tamanho medido de cada variante vai para a
-//!   tabela, e a esfera do material maior sai mais quente (golden `debug_view_complexity`).
-//! - `debug_keys`: F5 cicla o modo, F6 liga o detector, F7 seleciona o primeiro NaN no inspetor
-//!   de pixel, que mostra `roughness` como o campo com NaN.
+//! - `view_mode_goldens`: one golden per mode (1–11) in the `SpheresRow` scene; the `Lit` mode
+//!   with the debug variant on = the render without debug, 0/255 (the variant does not change
+//!   the image).
+//! - `nan_detector_quadrant`: a quad with NaN (`sqrt` of a negative) in the UV quadrant
+//!   `u < 0.5, v < 0.5`: `nan_count` = the pixels of the quadrant projected on the CPU (± the
+//!   border) and = the magenta pixels of the `NanInf` mode; `nan_first` = the first of them
+//!   (smallest y, then smallest x); without NaN, `nan_count = 0`.
+//! - `view_complexity` (prism-sjr.30): mode 12 with `DbgMat` (smaller WGSL) and `DbgHeavy` (the
+//!   same Surface with several library functions): the measured size of each variant goes into
+//!   the table, and the sphere with the bigger material comes out hotter (golden
+//!   `debug_view_complexity`).
+//! - `debug_keys`: F5 cycles the mode, F6 turns the detector on, F7 selects the first NaN in the
+//!   pixel inspector, which shows `roughness` as the field with NaN.
 
 use bevy::input::ButtonState;
 use bevy::input::keyboard::{Key, KeyboardInput};
@@ -41,7 +43,7 @@ struct DbgMat {
     mode: u32,
 }
 
-/// Mesmo Surface do `DbgMat`, WGSL maior (modo `Complexity`).
+/// Same Surface as `DbgMat`, bigger WGSL (`Complexity` mode).
 #[derive(SurfaceMaterial, Asset, TypePath, Clone, Debug)]
 #[material(shader = "materials/dbg_heavy.wesl")]
 struct DbgHeavy {
@@ -70,15 +72,15 @@ fn set_view(gpu: &mut GpuTestContext, view: DebugView, keep: bool) {
 fn view_mode_goldens(gpu: &mut GpuTestContext) {
     gpu.app().add_surface_material::<DbgMat>();
     let plain = gpu.render_material_preview(material(0), PreviewScene::SpheresRow);
-    // Variante ligada, modo Lit: a mesma imagem.
+    // Variant on, Lit mode: the same image.
     set_view(gpu, DebugView::Lit, true);
     let lit = gpu.render_material_preview(material(0), PreviewScene::SpheresRow);
-    assert!(prism_debug::debug_state().0, "variante ligada");
+    assert!(prism_debug::debug_state().0, "variant on");
     let d = gpu.assert_images_match("debug_lit_equals_plain", &plain, &lit, Tolerance::Exact);
-    println!("Lit com a variante de debug vs sem: max {} / 255", d.max);
+    println!("Lit with the debug variant vs without: max {} / 255", d.max);
     let mut images: Vec<(DebugView, Rgba8Image)> = Vec::new();
-    // O `Complexity` (12) tem o teste próprio (`view_complexity`): precisa da medida no main
-    // world antes da imagem.
+    // `Complexity` (12) has its own test (`view_complexity`): it needs the measurement in the
+    // main world before the image.
     for view in DebugView::ALL.into_iter().skip(1).take(11) {
         set_view(gpu, view, false);
         let img = gpu.render_material_preview(material(0), PreviewScene::SpheresRow);
@@ -87,14 +89,15 @@ fn view_mode_goldens(gpu: &mut GpuTestContext) {
             &img,
             Tolerance::GOLDEN_FILE,
         );
-        // Cada modo muda a imagem em relação ao Lit.
+        // Each mode changes the image relative to Lit.
         gpu.assert_images_differ(&format!("debug_view_{}_vs_lit", view.name()), &lit, &img);
         images.push((view, img));
     }
-    // BaseColor: as esferas saem com a cor do material (sem luz), exata no centro da do meio.
+    // BaseColor: the spheres come out with the material color (unlit), exact at the center of
+    // the middle one.
     let base = &images[0].1;
     let px = base.pixel(128, 150);
-    println!("BaseColor no centro: {px:?}");
+    println!("BaseColor at the center: {px:?}");
     set_view(gpu, DebugView::Lit, false);
 }
 
@@ -125,15 +128,15 @@ fn view_complexity(gpu: &mut GpuTestContext) {
     );
     let lit = gpu.preview_capture(&s);
     set_view(gpu, DebugView::Complexity, false);
-    // A 1ª especialização no modo sai sem medida (cinza); a medida re-especializa.
-    gpu.update_until("as medidas de complexidade", 120, |_| {
+    // The 1st specialization in the mode has no measurement (gray); the measurement re-specializes.
+    gpu.update_until("the complexity measurements", 120, |_| {
         prism_debug::complexity::len() >= 2
     });
     gpu.update_n(3);
     let img = gpu.preview_capture(&s);
     gpu.assert_golden("debug_view_complexity", &img, Tolerance::GOLDEN_FILE);
     gpu.assert_images_differ("debug_view_complexity_vs_lit", &lit, &img);
-    // Centro das esferas da esquerda (leve) e da direita (pesada) na imagem 256×256.
+    // Center of the left (light) and right (heavy) spheres in the 256×256 image.
     let (cam, gt) = {
         let w = gpu.world_mut();
         let mut q = w.query::<(&Camera, &GlobalTransform)>();
@@ -144,28 +147,28 @@ fn view_complexity(gpu: &mut GpuTestContext) {
         let p = cam.world_to_viewport(&gt, t).unwrap();
         img.pixel(p.x as u32, p.y as u32)
     };
-    // As âncoras 0 e 2 da `SpheresRow`.
+    // Anchors 0 and 2 of `SpheresRow`.
     let (l, h) = (px(Vec3::new(-1.5, 0.6, 0.0)), px(Vec3::new(1.5, 0.6, 0.0)));
     let heat = |c: [u8; 4]| c[0] as i32 - c[2] as i32;
     println!(
-        "view_complexity: leve {l:?} (calor {}), pesada {h:?} (calor {}); {} medidas",
+        "view_complexity: light {l:?} (heat {}), heavy {h:?} (heat {}); {} measurements",
         heat(l),
         heat(h),
         prism_debug::complexity::len()
     );
     assert!(
         l != [20, 20, 20, 255] && h != [20, 20, 20, 255],
-        "sem medida (cinza)"
+        "no measurement (gray)"
     );
     assert!(
         heat(h) > heat(l),
-        "o material com WGSL maior sai mais quente"
+        "the material with bigger WGSL comes out hotter"
     );
     set_view(gpu, DebugView::Lit, false);
     gpu.preview_end(s);
 }
 
-/// Quad de 2×2 de frente para a câmera, com NaN no quadrante `u < 0,5, v < 0,5` (`mode = 1`).
+/// 2×2 quad facing the camera, with NaN in the quadrant `u < 0.5, v < 0.5` (`mode = 1`).
 fn quad_transform() -> Transform {
     Transform::from_xyz(0.0, 0.8, 1.0).looking_at(Vec3::new(0.0, 2.6, 6.0), Vec3::Y)
         * Transform::from_rotation(Quat::from_rotation_y(std::f32::consts::PI))
@@ -181,9 +184,9 @@ fn spawn_quad(mode: u32) -> impl FnOnce(&mut World, &prism_test::PreviewAnchors)
     }
 }
 
-/// Pixels (centros) dentro do quadrante projetado e o comprimento da borda em pixels.
+/// Pixels (centers) inside the projected quadrant and the border length in pixels.
 fn quadrant_on_screen(camera: &Camera, gt: &GlobalTransform) -> (u32, f32, Vec<Vec2>) {
-    // `Rectangle`: posição (x, y) com uv = (x / 2 + 0,5, 0,5 - y / 2) para lado 2.
+    // `Rectangle`: position (x, y) with uv = (x / 2 + 0.5, 0.5 - y / 2) for side 2.
     let t = quad_transform();
     let local = |u: f32, v: f32| Vec3::new(u * 2.0 - 1.0, 1.0 - v * 2.0, 0.0);
     let corners: Vec<Vec2> = [(0.0, 0.0), (0.5, 0.0), (0.5, 0.5), (0.0, 0.5)]
@@ -224,7 +227,7 @@ fn quadrant_on_screen(camera: &Camera, gt: &GlobalTransform) -> (u32, f32, Vec<V
 
 fn wait_nan(gpu: &mut GpuTestContext) -> prism_debug::NanReport {
     let start = gpu.world().resource::<DebugReports>().updates;
-    gpu.update_until("o relatório de NaN", 120, |w| {
+    gpu.update_until("the NaN report", 120, |w| {
         let r = w.resource::<DebugReports>();
         r.updates > start + 3 && r.nan.is_some()
     });
@@ -249,7 +252,7 @@ fn nan_detector_quadrant(gpu: &mut GpuTestContext) {
         .next()
         .unwrap();
     let (expected, perimeter, corners) = quadrant_on_screen(camera, gt);
-    // Pixels magenta na imagem do modo NanInf.
+    // Magenta pixels in the NanInf mode image.
     let mut magenta = 0;
     let mut first: Option<UVec2> = None;
     for y in 0..img.height {
@@ -263,22 +266,19 @@ fn nan_detector_quadrant(gpu: &mut GpuTestContext) {
     }
     println!(
         "NaN: nan_count {} (CPU {expected} ± {perimeter:.0}, magenta {magenta}), nan_first {:?} \
-         (magenta {first:?}); cantos {corners:?}",
+         (magenta {first:?}); corners {corners:?}",
         nan.count, nan.first
     );
     gpu.assert_golden("debug_nan_quadrant", &img, Tolerance::GOLDEN_FILE);
-    assert!(expected > 1000, "o quadrante cobre uma área razoável");
+    assert!(expected > 1000, "the quadrant covers a reasonable area");
     assert!(
         (nan.count as f32 - expected as f32).abs() <= perimeter,
-        "nan_count {} longe dos {expected} pixels do quadrante (borda {perimeter})",
+        "nan_count {} far from the quadrant's {expected} pixels (border {perimeter})",
         nan.count
     );
-    assert_eq!(
-        nan.count, magenta,
-        "um fragmento por pixel (sem sobreposição)"
-    );
-    assert_eq!(nan.first, first, "o primeiro pixel com NaN");
-    // O canto esperado: o primeiro pixel está perto do canto de menor y do quadrante.
+    assert_eq!(nan.count, magenta, "one fragment per pixel (no overlap)");
+    assert_eq!(nan.first, first, "the first pixel with NaN");
+    // The expected corner: the first pixel is near the quadrant's smallest-y corner.
     let top = corners
         .iter()
         .min_by(|a, b| a.y.total_cmp(&b.y))
@@ -287,7 +287,7 @@ fn nan_detector_quadrant(gpu: &mut GpuTestContext) {
     assert!(nan.first.unwrap().as_vec2().distance(top) < 2.5, "{top}");
     gpu.preview_end(session);
 
-    // Controle: sem NaN, contagem zero.
+    // Control: without NaN, zero count.
     let session = gpu.preview_begin(
         PreviewScene::Floor,
         &PreviewSettings::default(),
@@ -295,7 +295,7 @@ fn nan_detector_quadrant(gpu: &mut GpuTestContext) {
     );
     gpu.preview_capture(&session);
     let nan = wait_nan(gpu);
-    println!("sem NaN: {nan:?}");
+    println!("without NaN: {nan:?}");
     assert_eq!(nan.count, 0);
     assert_eq!(nan.first, None);
     gpu.preview_end(session);
@@ -337,20 +337,20 @@ fn debug_keys(gpu: &mut GpuTestContext) {
         DebugView::Normal
     );
     set_view(gpu, DebugView::Lit, false);
-    // F6: detector ligado → relatório com NaN.
+    // F6: detector on → report with NaN.
     press(gpu, KeyCode::F6, Key::F6);
     assert!(gpu.world().resource::<DebugSettings>().nan_detector);
     let nan = wait_nan(gpu);
     assert!(nan.count > 0);
-    // F7: o primeiro NaN vira o pixel do inspetor, que acusa `roughness`.
+    // F7: the first NaN becomes the inspector pixel, which flags `roughness`.
     press(gpu, KeyCode::F7, Key::F7);
     let sel = gpu.world().resource::<DebugSelection>().clone();
     let DebugSelection::Pixel { pos, .. } = sel else {
-        panic!("F7 deveria selecionar um pixel: {sel:?}");
+        panic!("F7 should select a pixel: {sel:?}");
     };
-    println!("F7: primeiro NaN {pos} (relatório {:?})", nan.first);
+    println!("F7: first NaN {pos} (report {:?})", nan.first);
     let start = gpu.world().resource::<DebugReports>().updates;
-    gpu.update_until("o pixel do NaN", 120, |w| {
+    gpu.update_until("the NaN pixel", 120, |w| {
         let r = w.resource::<DebugReports>();
         r.updates > start + 2
             && r.pixel
@@ -365,7 +365,7 @@ fn debug_keys(gpu: &mut GpuTestContext) {
         .unwrap();
     let rec = report.visible_record().unwrap();
     let bad = rec.surface.bad_fields();
-    println!("campos com NaN no pixel {pos}: {bad:?}");
+    println!("fields with NaN at pixel {pos}: {bad:?}");
     assert_eq!(bad, ["roughness"]);
     println!("lit {:?}, out {:?}", rec.lit, rec.out);
     gpu.preview_end(session);

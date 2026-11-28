@@ -1,15 +1,15 @@
-//! `SurfaceMaterial2d` (Fase 5 §4.2 e §4.4, prism-0cz.5; feature `2d`) contra o preview 2D.
+//! `SurfaceMaterial2d` (Phase 5 §4.2 and §4.4, prism-0cz.5; `2d` feature) against the 2D preview.
 //!
-//! - `material2d_matches_color_material`: um `surface2d()` que devolve uma cor = o
-//!   `ColorMaterial` do Bevy com a mesma cor (0/255): o fragment gerado faz o que o do Bevy faz.
-//! - `material2d_golden`: fileira com o material liso, com a variante `STRIPES` e com textura
-//!   (`HAS_PATTERN`); golden exato e repetição 0/255; cada variação difere da lisa.
-//! - `material2d_instance`: três quads com o **mesmo** material e `#[instance]` de cores
-//!   diferentes = três materiais com essas cores (0/255) e **um** desenho a mais na `Opaque2d`
-//!   (controle: três assets = três desenhos).
-//! - `material2d_blend`: alfa = uv.x com `Opaque` (cor cheia), `Masked(0.5)` (metade esquerda
-//!   descartada, direita cheia) e `AlphaBlend` (gradiente sobre o fundo).
-//! - `material2d_vertex_hook`: um `vertex2d()` que desloca o quad = o mesmo quad movido pelo
+//! - `material2d_matches_color_material`: a `surface2d()` that returns a color = Bevy's
+//!   `ColorMaterial` with the same color (0/255): the generated fragment does what Bevy's does.
+//! - `material2d_golden`: a row with the plain material, with the `STRIPES` variant and with a
+//!   texture (`HAS_PATTERN`); exact golden and 0/255 repeat; each variation differs from the plain one.
+//! - `material2d_instance`: three quads with the **same** material and `#[instance]` with
+//!   different colors = three materials with those colors (0/255) and **one** extra draw in
+//!   `Opaque2d` (control: three assets = three draws).
+//! - `material2d_blend`: alpha = uv.x with `Opaque` (full color), `Masked(0.5)` (left half
+//!   discarded, right half full) and `AlphaBlend` (gradient over the background).
+//! - `material2d_vertex_hook`: a `vertex2d()` that offsets the quad = the same quad moved by its
 //!   `Transform` (0/255).
 //!
 //!   cargo test -p prism_material --features 2d,prism_test/2d --test material2d
@@ -98,15 +98,15 @@ fn material2d_matches_color_material(gpu: &mut GpuTestContext) {
         &prism,
         Tolerance::Exact,
     );
-    // O quad laranja de 32×32 no centro (como o golden `preview2d_quad` do prism_test).
+    // The 32×32 orange quad at the center (like prism_test's `preview2d_quad` golden).
     assert_eq!(&prism.pixel(64, 64)[..3], &[229, 127, 51]);
     let bg = one_quad(gpu, paint(Color::BLACK));
     gpu.assert_images_differ("material2d_control", &prism, &bg);
     no_unresolved_import(gpu);
 }
 
-/// Os templates 2D só entram depois do módulo do usuário e dos módulos do `bevy_sprite_render`
-/// (prism-0cz.31): nenhum "unresolved import" no log.
+/// The 2D templates come only after the user module and the `bevy_sprite_render` modules
+/// (prism-0cz.31): no "unresolved import" in the log.
 fn no_unresolved_import(gpu: &GpuTestContext) {
     let logs = gpu.logs_containing("unresolved import");
     assert!(logs.is_empty(), "{logs:?}");
@@ -132,7 +132,7 @@ fn row(gpu: &mut GpuTestContext) -> Rgba8Image {
     })
 }
 
-/// Pixels diferentes entre `a` e `b` na faixa `x0..x1` (linhas do quad).
+/// Pixels that differ between `a` and `b` in the `x0..x1` band (the quad's rows).
 fn changed_in(a: &Rgba8Image, b: &Rgba8Image, x0: u32, x1: u32) -> usize {
     let mut n = 0;
     for y in 48..80 {
@@ -152,8 +152,8 @@ fn material2d_golden(gpu: &mut GpuTestContext) {
     gpu.assert_golden("material2d_row", &a, Tolerance::Exact);
     let b = row(gpu);
     gpu.assert_images_match("material2d_row_repeat", &a, &b, Tolerance::Exact);
-    // Controle: três quads lisos. As listras (centro) e a textura (direita) mudam a imagem;
-    // o da esquerda, não.
+    // Control: three plain quads. The stripes (center) and the texture (right) change the image;
+    // the left one does not.
     let plain = gpu.render_preview_2d(PreviewScene2d::SpriteRow, |world, a| {
         for (i, t) in a.transforms.iter().enumerate() {
             let tint = if i == 2 { Color::WHITE } else { ORANGE };
@@ -161,12 +161,12 @@ fn material2d_golden(gpu: &mut GpuTestContext) {
             world.spawn((Mesh2d(a.quad.clone()), MeshMaterial2d(h), *t));
         }
     });
-    assert_eq!(changed_in(&a, &plain, 0, 43), 0, "o quad liso mudou");
+    assert_eq!(changed_in(&a, &plain, 0, 43), 0, "the plain quad changed");
     let stripes = changed_in(&a, &plain, 43, 86);
     let texture = changed_in(&a, &plain, 86, 128);
     assert!(
         stripes >= 400 && texture >= 400,
-        "variante {stripes}, textura {texture}"
+        "variant {stripes}, texture {texture}"
     );
 }
 
@@ -232,7 +232,7 @@ fn material2d_instance(gpu: &mut GpuTestContext) {
     assert_eq!(
         b_shared.draw_calls(),
         1,
-        "um material, uma mesh: um desenho ({b_shared:?})"
+        "one material, one mesh: one draw ({b_shared:?})"
     );
     assert_eq!(
         b_shared.batchable_entities + b_shared.unbatchable_entities,
@@ -241,7 +241,7 @@ fn material2d_instance(gpu: &mut GpuTestContext) {
     assert_eq!(
         b_separate.draw_calls(),
         3,
-        "três assets: três desenhos ({b_separate:?})"
+        "three assets: three draws ({b_separate:?})"
     );
 }
 
@@ -265,7 +265,7 @@ fn material2d_blend(gpu: &mut GpuTestContext) {
 
     let opaque = grad(gpu, Blend::Opaque);
     for x in [49, 64, 78] {
-        assert_eq!(rgb(opaque.pixel(x, 64)), orange, "opaco em x = {x}");
+        assert_eq!(rgb(opaque.pixel(x, 64)), orange, "opaque at x = {x}");
     }
 
     let masked = grad(gpu, Blend::Masked(0.5));
@@ -275,7 +275,7 @@ fn material2d_blend(gpu: &mut GpuTestContext) {
         masked.pixel(50, 64)
     );
     assert_eq!(rgb(masked.pixel(78, 64)), orange);
-    // O corte cai no meio do quad (x = 64).
+    // The cutoff falls in the middle of the quad (x = 64).
     assert!(near(rgb(masked.pixel(63, 64)), bg));
     assert_eq!(rgb(masked.pixel(65, 64)), orange);
 
@@ -285,10 +285,10 @@ fn material2d_blend(gpu: &mut GpuTestContext) {
         rgb(blend.pixel(64, 64)),
         rgb(blend.pixel(78, 64)),
     );
-    assert!(l[0] < m[0] && m[0] < r[0], "gradiente: {l:?} {m:?} {r:?}");
+    assert!(l[0] < m[0] && m[0] < r[0], "gradient: {l:?} {m:?} {r:?}");
     assert!(
         m[0] > bg[0] + 40 && m[0] < orange[0] - 40,
-        "meio misturado: {m:?}"
+        "middle blended: {m:?}"
     );
     gpu.assert_golden("material2d_blend_alpha", &blend, Tolerance::Exact);
     no_unresolved_import(gpu);

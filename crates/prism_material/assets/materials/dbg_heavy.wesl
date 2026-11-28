@@ -1,6 +1,6 @@
-// Módulo do USUÁRIO de `DbgHeavy` (tests/debug_views.rs, modo Complexity): o mesmo Surface do
-// `dbg.wesl` mais várias funções da biblioteca (ruídos, worley, curl, cor), para o WGSL composto
-// da variante ser bem maior.
+// USER module of `DbgHeavy` (tests/debug_views.rs, Complexity mode): the same Surface as
+// `dbg.wesl` plus several library functions (noises, worley, curl, color), so the variant's
+// composed WGSL is much larger.
 import bevy_prism::surface::{SurfaceInput, Surface, default_surface};
 import bevy_prism::noise::{fbm3, ridged3, simplex3, worley3, curl3, domain_warp2, fbm2};
 import bevy_prism::color::{hsv_to_rgb, rgb_to_hsv, blackbody, luminance};

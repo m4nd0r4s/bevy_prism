@@ -1,15 +1,15 @@
-//! Quarentena de material (prism-0cz.23, `docs/phase-5-design.md` §5.6).
+//! Material quarantine (prism-0cz.23, `docs/phase-5-design.md` §5.6).
 //!
-//! Com a quarentena ligada (`prism_gpu::GpuErrorQuarantine`, feature `debug` ou o inspector), um
-//! erro de validação da GPU cujo dono é um pipeline de surface material
-//! (`prism_material_<nome>_<pass>`, inclusive `_instanced_<pass>`) é ignorado pelo handler do
-//! Prism, e as entidades com aquele material (`MeshMaterial3d<M>`) passam a desenhar com o
-//! [`ErrorMaterial`] (xadrez magenta, sem luz) e ganham [`MaterialQuarantine`]. A troca volta
-//! sozinha no próximo `Modified` do asset do material ou do módulo WESL do usuário (a correção),
-//! ou com [`RestoreQuarantined`] (o "voltar" do painel Errors). Se o erro continuar, a
-//! quarentena volta no frame em que ele reaparecer.
+//! With quarantine on (`prism_gpu::GpuErrorQuarantine`, the `debug` feature or the inspector), a
+//! GPU validation error whose owner is a surface material pipeline
+//! (`prism_material_<name>_<pass>`, including `_instanced_<pass>`) is ignored by Prism's
+//! handler, and the entities with that material (`MeshMaterial3d<M>`) start drawing with the
+//! [`ErrorMaterial`] (magenta checkerboard, unlit) and get [`MaterialQuarantine`]. The swap is
+//! undone automatically on the next `Modified` of the material asset or of the user's WESL module
+//! (the fix), or with [`RestoreQuarantined`] (the "Restore" in the Errors panel). If the error
+//! persists, the quarantine comes back on the frame in which it reappears.
 //!
-//! Erros sem dono pelo label continuam "sem dono" (política da Fase 2).
+//! Errors without an owner by label stay "unowned" (Phase 2 policy).
 
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{ImageSampler, ImageSamplerDescriptor};
@@ -19,29 +19,29 @@ use prism_gpu::GpuErrorLog;
 
 use crate::material::SurfaceMaterial;
 
-/// O material de erro: xadrez magenta e preto, sem luz (um `StandardMaterial`).
+/// The error material: magenta and black checkerboard, unlit (a `StandardMaterial`).
 #[derive(Resource, Clone, Debug)]
 pub struct ErrorMaterial(pub Handle<StandardMaterial>);
 
-/// A entidade está em quarentena: o material dela (`material`) foi trocado pelo
-/// [`ErrorMaterial`] por um erro de GPU atribuído a `owner` (o label do pipeline).
+/// The entity is quarantined: its material (`material`) was swapped for the
+/// [`ErrorMaterial`] because of a GPU error attributed to `owner` (the pipeline label).
 #[derive(Component, Clone, Debug, PartialEq, Eq)]
 pub struct MaterialQuarantine {
-    /// Label do pipeline do erro (`prism_material_<nome>_<pass>`).
+    /// Label of the erroring pipeline (`prism_material_<name>_<pass>`).
     pub owner: String,
-    /// Nome do material (`SurfaceMaterial::NAME`).
+    /// Material name (`SurfaceMaterial::NAME`).
     pub material: &'static str,
 }
 
-/// O material original de uma entidade em quarentena.
+/// The original material of a quarantined entity.
 #[derive(Component, Clone)]
 struct Quarantined<M: Asset>(Handle<M>);
 
-/// Pede a volta dos materiais em quarentena (`Some(nome)`: só os desse material).
+/// Requests restoring the quarantined materials (`Some(name)`: only those of that material).
 #[derive(Message, Clone, Debug)]
 pub struct RestoreQuarantined(pub Option<String>);
 
-/// O label `owner` é de um pipeline do material `name`?
+/// Is the label `owner` one of material `name`'s pipelines?
 pub fn owns_label(name: &str, owner: &str) -> bool {
     const PASSES: &[&str] = &[
         "main",
@@ -60,7 +60,7 @@ pub fn owns_label(name: &str, owner: &str) -> bool {
         .is_some_and(|pass| PASSES.contains(&pass))
 }
 
-/// Xadrez 8×8 (magenta/preto), amostragem nearest.
+/// 8×8 checkerboard (magenta/black), nearest sampling.
 fn checker() -> Image {
     let n = 8u32;
     let mut data = Vec::with_capacity((n * n * 4) as usize);
@@ -89,7 +89,7 @@ fn checker() -> Image {
     img
 }
 
-/// Cria o [`ErrorMaterial`] (com o `PbrPlugin`).
+/// Creates the [`ErrorMaterial`] (with the `PbrPlugin`).
 fn create_error_material(
     mut commands: Commands,
     images: Option<ResMut<Assets<Image>>>,
@@ -112,12 +112,12 @@ pub(crate) fn build(app: &mut App) {
         .add_systems(PreStartup, create_error_material);
 }
 
-/// Sistemas do tipo `M` (chamado pelo `add_surface_material::<M>()`).
+/// Systems for type `M` (called by `add_surface_material::<M>()`).
 pub(crate) fn add<M: SurfaceMaterial + Material>(app: &mut App) {
     app.add_systems(Update, (quarantine::<M>, restore::<M>).chain());
 }
 
-/// Erros novos do [`GpuErrorLog`] em quarentena com dono em `M` → entidades no xadrez.
+/// New quarantined [`GpuErrorLog`] errors owned by `M` → entities onto the checkerboard.
 fn quarantine<M: SurfaceMaterial + Material>(
     log: Option<Res<GpuErrorLog>>,
     error: Option<Res<ErrorMaterial>>,
@@ -157,14 +157,14 @@ fn quarantine<M: SurfaceMaterial + Material>(
         return;
     }
     warn!(
-        "prism: material `{}` em quarentena ({owner}); {n} entidade(s) com o material de erro até \
-         a correção (asset ou módulo modificado)",
+        "prism: material `{}` quarantined ({owner}); {n} entity(ies) use the error material until \
+         the fix (asset or module modified)",
         M::NAME
     );
 }
 
-/// A correção (o asset do material ou o módulo do usuário modificado) ou o "voltar" devolvem o
-/// material.
+/// The fix (the material asset or the user module modified) or "Restore" gives the material
+/// back.
 fn restore<M: SurfaceMaterial + Material>(
     mut materials: MessageReader<AssetEvent<M>>,
     mut shaders: MessageReader<AssetEvent<Shader>>,

@@ -1,4 +1,4 @@
-// Material 2D de teste (tests/material2d.rs): hook `vertex2d()` que desloca o quad no mundo.
+// Test 2D material (tests/material2d.rs): `vertex2d()` hook that shifts the quad in the world.
 import bevy_prism::surface2d::{Surface2dInput, Surface2d, default_surface2d, Vertex2dInput, Vertex2dOut, default_vertex2d};
 import prism_generated::shift2d;
 

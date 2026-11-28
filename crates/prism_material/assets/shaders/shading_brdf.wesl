@@ -1,8 +1,8 @@
-// Kernel de teste dos modelos prontos (tests/shading_brdf.rs): avalia o light() de
-// bevy_prism::shading::{toon, foliage, cloth} em direções sorteadas, contra a mesma conta na CPU.
+// Test kernel for the built-in shading models (tests/shading_brdf.rs): evaluates the light() of
+// bevy_prism::shading::{toon, foliage, cloth} in random directions, against the same computation on the CPU.
 // `dirs[3i..3i+3]` = N, V, L (L.w = kind); `surf` = [base_color + metallic, (roughness,
-// reflectance, thickness, shadow), custom de cada modelo (toon, foliage, cloth)].
-// Saída: out[3i + m] = light() do modelo m (0 toon, 1 foliage, 2 cloth).
+// reflectance, thickness, shadow), each model's custom (toon, foliage, cloth)].
+// Output: out[3i + m] = light() of model m (0 toon, 1 foliage, 2 cloth).
 import prism_generated::shading_brdf::{dirs, surf, out};
 import bevy_prism::surface::{Surface, default_surface};
 import bevy_prism::light::LightInput;

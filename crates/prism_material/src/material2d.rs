@@ -1,6 +1,6 @@
-//! `SurfaceMaterial2d` (feature `2d`, `docs/phase-5-design.md` §4.1–4.2): um material de
-//! `Mesh2d` escrito como `surface2d()` (contrato `bevy_prism::surface2d@1`). O derive gera
-//! `impl Material2d` direto (achado C7), como o 3D gera `impl Material`.
+//! `SurfaceMaterial2d` (feature `2d`, `docs/phase-5-design.md` §4.1–4.2): a `Mesh2d` material
+//! written as `surface2d()` (contract `bevy_prism::surface2d@1`). The derive generates
+//! `impl Material2d` directly (finding C7), just as the 3D one generates `impl Material`.
 //!
 //! ```no_run
 //! use bevy::prelude::*;
@@ -11,7 +11,7 @@
 //! struct Water2d {
 //!     #[param] tint: LinearRgba,
 //!     #[texture] noise: Handle<Image>,
-//!     #[variant] foam: bool,               // def FOAM (@if) → pipeline próprio
+//!     #[variant] foam: bool,               // def FOAM (@if) → its own pipeline
 //! }
 //!
 //! fn main() {
@@ -36,26 +36,27 @@
 //! }
 //! ```
 //!
-//! # Atributos de tipo: `#[material2d(..)]`
+//! # Type attributes: `#[material2d(..)]`
 //!
-//! | Atributo | Padrão | Efeito |
+//! | Attribute | Default | Effect |
 //! |---|---|---|
-//! | `shader = "materials/x.wesl"` | obrigatório | módulo do usuário com `surface2d()` (e `vertex2d()` opcional, detectado) |
+//! | `shader = "materials/x.wesl"` | required | user module with `surface2d()` (and an optional `vertex2d()`, detected) |
 //! | `blend = Opaque \| Masked(0.5) \| AlphaBlend` | `Opaque` | [`Blend`] → `AlphaMode2d` (`Opaque`, `Mask(c)`, `Blend`) |
-//! | `depth_bias` | `0.0` | `Material2d::depth_bias` (ordem de desenho) |
-//! | `globals(Weather, ..)` | — | [`MaterialGlobals`](crate::globals::MaterialGlobals) nos bindings 110.. |
-//! | `name = "water2d"` | `snake_case` do tipo | `prism_generated::water2d` |
-//! | `specialize = minha_fn` | — | `fn(&Material2dPipeline, &mut RenderPipelineDescriptor, &MeshVertexBufferLayoutRef, Material2dKey<Self>) -> Result<(), SpecializedMeshPipelineError>`, chamada por último |
+//! | `depth_bias` | `0.0` | `Material2d::depth_bias` (draw order) |
+//! | `globals(Weather, ..)` | — | [`MaterialGlobals`](crate::globals::MaterialGlobals) at bindings 110.. |
+//! | `name = "water2d"` | the type's `snake_case` | `prism_generated::water2d` |
+//! | `specialize = my_fn` | — | `fn(&Material2dPipeline, &mut RenderPipelineDescriptor, &MeshVertexBufferLayoutRef, Material2dKey<Self>) -> Result<(), SpecializedMeshPipelineError>`, called last |
 //!
-//! # Atributos de campo
+//! # Field attributes
 //!
-//! Os do `SurfaceMaterial` ([`crate::material`]): `#[param]`, `#[texture]`, `#[storage(read)]`
-//! (o material vira consumidor no grafo da GPU), `#[variant]`, `#[blend]` (só `Opaque`,
-//! `Masked(c)` e `AlphaBlend` existem no 2D; os outros viram `AlphaBlend`) e `#[instance]` (pelo
-//! `MeshTag`: `<nome>::instance_at(in.tag)`). O tipo ganha `MatFields` (campos por nome).
+//! The same as `SurfaceMaterial` ([`crate::material`]): `#[param]`, `#[texture]`,
+//! `#[storage(read)]` (the material becomes a consumer in the GPU graph), `#[variant]`,
+//! `#[blend]` (only `Opaque`, `Masked(c)` and `AlphaBlend` exist in 2D; the others become
+//! `AlphaBlend`) and `#[instance]` (via `MeshTag`: `<name>::instance_at(in.tag)`). The type gets
+//! `MatFields` (fields by name).
 //!
-//! **Fora da v0.5** (decisão P6 e Desvios da leva 4): debug/inspetor de pixel no 2D,
-//! `DynamicSurfaceMaterial` 2D, painel do inspector e `.mat.ron` 2D, `Varyings` do `vertex2d()`.
+//! **Out of v0.5** (decision P6 and wave 4 Deviations): 2D debug/pixel inspector, 2D
+//! `DynamicSurfaceMaterial`, inspector panel and 2D `.mat.ron`, `vertex2d()` `Varyings`.
 
 use bevy::asset::uuid::Uuid;
 use bevy::prelude::*;
@@ -75,19 +76,19 @@ use crate::plugin::{SurfaceValidation, UserModuleLayout, user_module_ready};
 
 pub use prism_macros::SurfaceMaterial2d;
 
-/// Versão do contrato 2D (`SURFACE2D_CONTRACT_VERSION` no WESL).
+/// 2D contract version (`SURFACE2D_CONTRACT_VERSION` in WESL).
 pub const SURFACE2D_CONTRACT_VERSION: u32 = 1;
 
-/// Caminho WESL do contrato `surface2d@1`.
+/// WESL path of the `surface2d@1` contract.
 pub const SURFACE2D_MODULE: &str = "bevy_prism::surface2d";
 
-/// Fonte WESL do contrato `surface2d@1` (não importa nada do Bevy).
+/// WESL source of the `surface2d@1` contract (imports nothing from Bevy).
 pub const SURFACE2D_WESL: &str = include_str!("wesl/surface2d.wesl");
 
 impl Blend {
-    /// O `AlphaMode2d` do Bevy: `Opaque`, `Masked(c)` → `Mask(c)`; os modos de transparência
+    /// Bevy's `AlphaMode2d`: `Opaque`, `Masked(c)` → `Mask(c)`; the transparency modes
     /// (`AlphaBlend`, `Premultiplied`, `Additive`, `Multiply`, `AlphaToCoverage`) → `Blend`
-    /// (o 2D do Bevy só tem esses três).
+    /// (Bevy's 2D only has these three).
     pub fn alpha_mode_2d(self) -> AlphaMode2d {
         match self {
             Blend::Opaque => AlphaMode2d::Opaque,
@@ -97,23 +98,23 @@ impl Blend {
     }
 }
 
-/// Configuração por tipo de um material 2D (os `#[material2d(..)]`).
+/// Per-type configuration of a 2D material (the `#[material2d(..)]` attributes).
 #[derive(Clone, Debug, PartialEq)]
 pub struct SurfaceMaterial2dInfo {
-    /// Nome (`prism_generated::<nome>`).
+    /// Name (`prism_generated::<name>`).
     pub name: &'static str,
-    /// Caminho de asset do módulo do usuário.
+    /// Asset path of the user module.
     pub shader: &'static str,
-    /// Blend do tipo (um campo `#[blend]` sobrescreve por instância).
+    /// The type's blend (a `#[blend]` field overrides it per instance).
     pub blend: Blend,
     /// `Material2d::depth_bias`.
     pub depth_bias: f32,
-    /// Versão do contrato (só `1`).
+    /// Contract version (only `1`).
     pub contract: u32,
 }
 
 impl SurfaceMaterial2dInfo {
-    /// Os padrões da tabela do [módulo](self).
+    /// The defaults from the [module](self) table.
     pub const fn new(name: &'static str, shader: &'static str) -> Self {
         Self {
             name,
@@ -124,67 +125,67 @@ impl SurfaceMaterial2dInfo {
         }
     }
 
-    /// `(flags, alpha_cutoff)` do uniform para `blend` (o modo de alfa nos bits 0–1).
+    /// The uniform's `(flags, alpha_cutoff)` for `blend` (the alpha mode in bits 0–1).
     pub fn flags(&self, blend: Blend) -> (u32, f32) {
         alpha_mode_flags(blend.alpha_mode_2d())
     }
 
-    /// Spec dos templates (o hook `vertex2d()` é detectado quando o módulo carrega).
+    /// Template spec (the `vertex2d()` hook is detected when the module loads).
     pub fn template_spec(&self) -> Template2dSpec {
         Template2dSpec::new(Template2dKind::Mesh, self.name, self.shader)
     }
 }
 
-/// Um material 2D: implementado por `#[derive(SurfaceMaterial2d)]` junto com `Material2d` e
-/// `AsBindGroup` (ver o [módulo](self)). Registre com
+/// A 2D material: implemented by `#[derive(SurfaceMaterial2d)]` together with `Material2d` and
+/// `AsBindGroup` (see the [module](self)). Register it with
 /// [`add_surface_material_2d`](SurfaceMaterial2dAppExt::add_surface_material_2d).
 pub trait SurfaceMaterial2d: Asset + Clone + crate::fields::MatFields {
-    /// Nome (`prism_generated::<nome>`).
+    /// Name (`prism_generated::<name>`).
     const NAME: &'static str;
-    /// Configuração por tipo.
+    /// Per-type configuration.
     fn info() -> SurfaceMaterial2dInfo;
-    /// Bindings do grupo do material (`@group(2)`) declarados em `prism_generated::<nome>`.
+    /// Material-group bindings (`@group(2)`) declared in `prism_generated::<name>`.
     fn bindings() -> Vec<MaterialBinding>;
-    /// `(módulo, fonte)` de `prism_generated::<nome>`.
+    /// `(module, source)` of `prism_generated::<name>`.
     fn generated_module() -> (String, String) {
         (
             format!("prism_generated::{}", Self::NAME),
             generate_material_module(Self::NAME, &Self::bindings()),
         )
     }
-    /// Blend desta instância.
+    /// This instance's blend.
     fn blend(&self) -> Blend {
         Self::info().blend
     }
-    /// Nomes dos `MaterialGlobals` (bindings 110..).
+    /// Names of the `MaterialGlobals` (bindings 110..).
     fn globals() -> Vec<&'static str> {
         Vec::new()
     }
-    /// Publica os `GpuType`/globals usados.
+    /// Publishes the `GpuType`s/globals used.
     fn register_types(_app: &mut App) {}
-    /// Recursos de compute lidos (consumidor no grafo, como no 3D).
+    /// Compute resources read (consumer in the graph, as in 3D).
     fn gpu_reads(&self) -> Vec<prism_graph::GpuResource> {
         Vec::new()
     }
 }
 
-/// Que template 2D.
+/// Which 2D template.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Template2dKind {
     /// `SurfaceMaterial2d`: `vertex2d` + `fragment2d`.
     Mesh,
-    /// `SpriteSurface`: só o fragment `sprite` (o vertex é o do sprite do Bevy).
+    /// `SpriteSurface`: only the `sprite` fragment (the vertex is Bevy's sprite vertex).
     Sprite,
 }
 
-/// Um shader gerado 2D.
+/// A generated 2D shader.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Template2dPass {
-    /// Vertex do material 2D.
+    /// 2D material vertex.
     Vertex,
-    /// Fragment do material 2D.
+    /// 2D material fragment.
     Fragment,
-    /// Fragment do sprite.
+    /// Sprite fragment.
     Sprite,
 }
 
@@ -207,7 +208,7 @@ impl Template2dPass {
 }
 
 impl Template2dKind {
-    /// Os shaders gerados deste tipo.
+    /// The generated shaders of this kind.
     pub fn passes(self) -> &'static [Template2dPass] {
         match self {
             Self::Mesh => &[Template2dPass::Vertex, Template2dPass::Fragment],
@@ -215,7 +216,7 @@ impl Template2dKind {
         }
     }
 
-    /// Nome da função do hook de vértice (só o material 2D tem).
+    /// Name of the vertex hook function (only the 2D material has one).
     fn vertex_hook(self) -> Option<&'static str> {
         match self {
             Self::Mesh => Some("vertex2d"),
@@ -224,25 +225,25 @@ impl Template2dKind {
     }
 }
 
-/// O que um material 2D ou um sprite precisa para gerar os templates.
+/// What a 2D material or a sprite needs to generate its templates.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Template2dSpec {
-    /// Material 2D ou sprite.
+    /// 2D material or sprite.
     pub kind: Template2dKind,
-    /// Nome (`prism_generated::<nome>`, `prism_gen/<nome>_<pass>.wesl`).
+    /// Name (`prism_generated::<name>`, `prism_gen/<name>_<pass>.wesl`).
     pub name: String,
-    /// Caminho de asset do módulo do usuário.
+    /// Asset path of the user module.
     pub user_asset: String,
-    /// Caminho WESL do módulo do usuário (`package::materials::water2d`).
+    /// WESL path of the user module (`package::materials::water2d`).
     pub user_module: String,
-    /// Caminho WESL do módulo gerado.
+    /// WESL path of the generated module.
     pub gen_module: String,
-    /// O módulo do usuário tem `fn vertex2d(in: Vertex2dInput) -> Vertex2dOut`.
+    /// The user module has `fn vertex2d(in: Vertex2dInput) -> Vertex2dOut`.
     pub vertex_hook: bool,
 }
 
 impl Template2dSpec {
-    /// Spec com `gen_module = prism_generated::<name>`, sem hook.
+    /// Spec with `gen_module = prism_generated::<name>`, no hook.
     pub fn new(kind: Template2dKind, name: &str, user_asset: &str) -> Self {
         Self {
             kind,
@@ -254,13 +255,13 @@ impl Template2dSpec {
         }
     }
 
-    /// Com o hook `vertex2d()` ligado ou não.
+    /// With the `vertex2d()` hook on or off.
     pub fn with_vertex_hook(mut self, on: bool) -> Self {
         self.vertex_hook = on && self.kind.vertex_hook().is_some();
         self
     }
 
-    /// Lê o hook da fonte do módulo do usuário.
+    /// Reads the hook from the user module's source.
     pub fn with_source(self, source: &str) -> Self {
         let on = self
             .kind
@@ -270,7 +271,7 @@ impl Template2dSpec {
     }
 }
 
-/// `true` se a fonte WESL declara `fn <name>(` fora de comentários de linha.
+/// `true` if the WESL source declares `fn <name>(` outside line comments.
 pub fn declares_fn(source: &str, name: &str) -> bool {
     source.lines().any(|line| {
         let code = line.split("//").next().unwrap_or("");
@@ -295,7 +296,7 @@ pub fn declares_fn(source: &str, name: &str) -> bool {
     })
 }
 
-/// Preenche o template de `pass` com `spec`. Falha se sobrar algum marcador `{{…}}`.
+/// Fills the template of `pass` with `spec`. Fails if any `{{…}}` marker is left over.
 ///
 /// ```
 /// use prism_material::material2d::{Template2dKind, Template2dPass, Template2dSpec, fill_2d};
@@ -305,32 +306,29 @@ pub fn declares_fn(source: &str, name: &str) -> bool {
 /// assert!(src.contains("package::materials::water2d::surface2d(sin)"));
 /// ```
 pub fn fill_2d(pass: Template2dPass, spec: &Template2dSpec) -> Result<String, CodegenError> {
-    check_ident_path("módulo do usuário", &spec.user_module)?;
-    check_ident_path("módulo gerado", &spec.gen_module)?;
+    check_ident_path("user module", &spec.user_module)?;
+    check_ident_path("generated module", &spec.gen_module)?;
     let out = sections(pass.template(), "VERTEX_HOOK", spec.vertex_hook)?
         .replace("{{MATERIAL_NAME}}", &spec.name)
         .replace("{{USER_MODULE}}", &spec.user_module)
         .replace("{{GEN_MODULE}}", &spec.gen_module)
         .replace(
             "{{HAS_VERTEX_HOOK}}",
-            if spec.vertex_hook { "sim" } else { "não" },
+            if spec.vertex_hook { "yes" } else { "no" },
         );
     if let Some(p) = out.find("{{") {
         let end = out[p..].find("}}").map_or(out.len(), |e| p + e + 2);
-        return Err(CodegenError(format!(
-            "marcador não preenchido: `{}`",
-            &out[p..end]
-        )));
+        return Err(CodegenError(format!("unfilled marker: `{}`", &out[p..end])));
     }
     Ok(out)
 }
 
-/// Caminho de asset do shader 2D gerado de `name` para `pass`.
+/// Asset path of the generated 2D shader of `name` for `pass`.
 pub fn template_2d_asset_path(name: &str, pass: Template2dPass) -> String {
     format!("prism_gen/{name}_{}.wesl", pass.suffix())
 }
 
-/// Handle estável (UUID derivado de `name` + `pass`) do shader 2D gerado.
+/// Stable handle (UUID derived from `name` + `pass`) of the generated 2D shader.
 pub fn template_2d_handle(name: &str, pass: Template2dPass) -> Handle<Shader> {
     fn fnv(seed: u64, bytes: &[u8]) -> u64 {
         let mut h = seed;
@@ -349,7 +347,7 @@ pub fn template_2d_handle(name: &str, pass: Template2dPass) -> Handle<Shader> {
     )
 }
 
-/// Insere os shaders gerados de `spec` nos handles estáveis.
+/// Inserts the generated shaders of `spec` at the stable handles.
 pub fn insert_templates_2d(
     shaders: &mut Assets<Shader>,
     spec: &Template2dSpec,
@@ -361,21 +359,21 @@ pub fn insert_templates_2d(
                 template_2d_handle(&spec.name, pass).id(),
                 Shader::from_wesl(src, template_2d_asset_path(&spec.name, pass)),
             )
-            .map_err(|e| CodegenError(format!("inserir {}: {e}", pass.suffix())))?;
+            .map_err(|e| CodegenError(format!("inserting {}: {e}", pass.suffix())))?;
     }
     Ok(())
 }
 
-/// Os materiais 2D e sprites registrados (spec + módulo do usuário), para o hot reload do hook.
+/// The registered 2D materials and sprites (spec + user module), for hot reload of the hook.
 #[derive(Resource, Default, Debug)]
 pub struct Surface2dHooks(pub Vec<(Template2dSpec, Handle<Shader>)>);
 
-/// Nomes cujos templates esperam o módulo do usuário carregar (como o `PendingTemplates` do 3D,
-/// prism-0cz.31: sem "unresolved import" no arranque).
+/// Names whose templates wait for the user module to load (like the 3D `PendingTemplates`,
+/// prism-0cz.31: no "unresolved import" at startup).
 #[derive(Resource, Default, Debug)]
 pub struct Pending2dTemplates(pub Vec<String>);
 
-/// Registra `spec` e insere os templates quando o módulo do usuário carregar.
+/// Registers `spec` and inserts the templates once the user module loads.
 pub fn register_templates_2d(world: &mut World, spec: Template2dSpec, user: Handle<Shader>) {
     let name = spec.name.clone();
     world
@@ -389,7 +387,8 @@ pub fn register_templates_2d(world: &mut World, spec: Template2dSpec, user: Hand
     flush_pending_2d_templates(world);
 }
 
-/// Insere os templates pendentes cujo módulo do usuário já carregou (com o hook lido da fonte).
+/// Inserts the pending templates whose user module has loaded (with the hook read from the
+/// source).
 pub(crate) fn flush_pending_2d_templates(world: &mut World) {
     let Some(pending) = world.get_resource::<Pending2dTemplates>() else {
         return;
@@ -436,7 +435,7 @@ pub(crate) fn flush_pending_2d_templates(world: &mut World) {
         .retain(|n| !done.contains(n));
 }
 
-/// Quando um módulo de usuário 2D muda, regera os templates se o hook `vertex2d()` mudou.
+/// When a 2D user module changes, regenerates the templates if the `vertex2d()` hook changed.
 pub(crate) fn sync_2d_hooks(
     mut events: MessageReader<AssetEvent<Shader>>,
     hooks: Option<ResMut<Surface2dHooks>>,
@@ -478,14 +477,14 @@ pub(crate) fn sync_2d_hooks(
     }
 }
 
-/// Label dos pipelines de um material 2D: `prism_material_<nome>_2d` (contador de pipelines e
-/// atribuição de erros, como o `prism_material_<nome>_<pass>` do 3D).
+/// Pipeline label of a 2D material: `prism_material_<name>_2d` (pipeline counter and error
+/// attribution, like the 3D `prism_material_<name>_<pass>`).
 pub fn pipeline_label_2d(name: &str) -> String {
     format!("prism_material_{name}_2d")
 }
 
-/// `Material2d::specialize` comum: os defs (variantes, `HAS_*`, globals; vertex e fragment),
-/// sem cull e o label `prism_material_<nome>_2d`.
+/// Shared `Material2d::specialize`: the defs (variants, `HAS_*`, globals; vertex and fragment),
+/// no culling and the `prism_material_<name>_2d` label.
 pub fn specialize_material_2d(
     descriptor: &mut RenderPipelineDescriptor,
     _layout: &MeshVertexBufferLayoutRef,
@@ -495,26 +494,26 @@ pub fn specialize_material_2d(
     let mut all = vec![ShaderDefVal::from("PRISM_2D")];
     all.extend(defs.iter().cloned());
     push_defs_2d(descriptor, &all);
-    // O 2D do Bevy já não faz cull; quads virados (escala negativa) continuam visíveis.
+    // Bevy's 2D already does not cull; flipped quads (negative scale) stay visible.
     descriptor.primitive.cull_mode = None;
     set_label_2d(descriptor, pipeline_label_2d(name));
     Ok(())
 }
 
-/// Extensão do [`App`] para registrar um material 2D.
+/// [`App`] extension to register a 2D material.
 pub trait SurfaceMaterial2dAppExt {
-    /// Registra `M` (implementado por `#[derive(SurfaceMaterial2d)]`): o [`PrismMaterialPlugin`]
-    /// (se faltar), o `Material2dPlugin<M>`, os `GpuType`/globals usados, o módulo
-    /// `prism_generated::<nome>`, os shaders gerados (quando o módulo do usuário carregar) e a
-    /// validação dos bindings do módulo do usuário. Exige o 2D do Bevy (`DefaultPlugins` com a
-    /// feature `2d`). Chame depois dos `DefaultPlugins`.
+    /// Registers `M` (implemented by `#[derive(SurfaceMaterial2d)]`): the [`PrismMaterialPlugin`]
+    /// (if missing), the `Material2dPlugin<M>`, the `GpuType`s/globals used, the
+    /// `prism_generated::<name>` module, the generated shaders (once the user module loads) and
+    /// the validation of the user module's bindings. Requires Bevy's 2D (`DefaultPlugins` with
+    /// the `2d` feature). Call it after `DefaultPlugins`.
     fn add_surface_material_2d<M>(&mut self) -> &mut Self
     where
         M: SurfaceMaterial2d + Material2d,
         M::Data: PartialEq + Eq + std::hash::Hash + Clone;
 }
 
-/// Entidade do consumidor de cada asset 2D (o mesmo do 3D).
+/// Consumer entity of each 2D asset (the same as in 3D).
 fn sync_material2d_consumers<M: SurfaceMaterial2d>(
     commands: Commands,
     events: MessageReader<AssetEvent<M>>,
@@ -529,7 +528,7 @@ fn sync_material2d_consumers<M: SurfaceMaterial2d>(
         consumers,
         current,
         M::NAME,
-        // Sem prepass no 2D: só o main pass lê.
+        // No prepass in 2D: only the main pass reads.
         prism_graph::GpuStage::AfterPrepass,
         |m: &M| m.gpu_reads(),
     );
@@ -580,8 +579,8 @@ impl SurfaceMaterial2dAppExt for App {
     }
 }
 
-/// Carrega o módulo do usuário de `spec`, registra a validação dos bindings e os templates
-/// (material 2D e sprite).
+/// Loads the user module of `spec`, registers the binding validation and the templates
+/// (2D material and sprite).
 pub(crate) fn register_user_module(
     world: &mut World,
     spec: Template2dSpec,
@@ -610,8 +609,8 @@ pub(crate) fn register_user_module(
     register_templates_2d(world, spec, user);
 }
 
-/// Registra os módulos WESL 2D (`bevy_prism::surface2d`, `bevy_prism::sprite`) e os sistemas de
-/// templates (chamado pelo [`PrismMaterialPlugin`]).
+/// Registers the 2D WESL modules (`bevy_prism::surface2d`, `bevy_prism::sprite`) and the
+/// template systems (called by [`PrismMaterialPlugin`]).
 pub(crate) fn install(app: &mut App) {
     app.register_wesl_module(SURFACE2D_MODULE, SURFACE2D_WESL)
         .register_wesl_module(
@@ -645,7 +644,7 @@ mod tests {
         }
         let sprite = Template2dSpec::new(Template2dKind::Sprite, "dissolve", "sprites/d.wesl")
             .with_vertex_hook(true);
-        assert!(!sprite.vertex_hook, "sprite não tem hook de vértice");
+        assert!(!sprite.vertex_hook, "a sprite has no vertex hook");
         let s = fill_2d(Template2dPass::Sprite, &sprite).unwrap();
         assert!(s.contains("package::sprites::d::sprite(in)"));
         assert_ne!(

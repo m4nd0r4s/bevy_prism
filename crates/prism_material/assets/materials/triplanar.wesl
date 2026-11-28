@@ -1,7 +1,7 @@
-// Módulo do USUÁRIO de tests/surface_library.rs (`TriMat`): bevy_prism::uv num material.
-// Padrão: triplanar_sample (projeção pelo mundo, ignora o UV da mesh).
-// UV_MAPPED: o mesmo albedo pelo UV (controle). EXTRAS: triplanar_normal, parallax_occlusion e
-// flipbook_blend (compilam e rodam no fragment).
+// USER module of tests/surface_library.rs (`TriMat`): bevy_prism::uv in a material.
+// Default: triplanar_sample (world-space projection, ignores the mesh UV).
+// UV_MAPPED: the same albedo via UV (control). EXTRAS: triplanar_normal, parallax_occlusion and
+// flipbook_blend (they compile and run in the fragment).
 import bevy_prism::surface::{SurfaceInput, Surface, default_surface, NORMAL_SPACE_WORLD};
 import bevy_prism::uv::{triplanar_sample, triplanar_normal, parallax_occlusion, flipbook_blend};
 import prism_generated::tri_mat;

@@ -1,5 +1,5 @@
-// Módulo do USUÁRIO de `TransmissionMat` (tests/surface_features.rs): feature `transmission`
-// (transmissão especular: Transmissive3d, lê a textura de transmissão da view).
+// USER module of `TransmissionMat` (tests/surface_features.rs): feature `transmission`
+// (specular transmission: Transmissive3d, reads the view's transmission texture).
 import bevy_prism::surface::{SurfaceInput, Surface, default_surface};
 import prism_generated::transmission_mat;
 

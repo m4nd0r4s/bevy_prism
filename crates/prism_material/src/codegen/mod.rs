@@ -1,18 +1,18 @@
-//! Preenchimento dos templates por pass (`docs/phase-3-design.md` §3.1).
+//! Per-pass template filling (`docs/phase-3-design.md` §3.1).
 //!
-//! Os templates vivem no `prism_bevy_compat` (`src/wesl/templates/*.wesl.in`, os únicos com
-//! `import bevy_pbr`); aqui eles viram três shaders por material:
+//! The templates live in `prism_bevy_compat` (`src/wesl/templates/*.wesl.in`, the only files
+//! with `import bevy_pbr`); here they become three shaders per material:
 //!
-//! | Pass | Caminho de asset | Uso no `Material` |
+//! | Pass | Asset path | Use in `Material` |
 //! |---|---|---|
-//! | vertex | `prism_gen/<nome>_vertex.wesl` | `vertex_shader`, `prepass_vertex_shader`, `deferred_vertex_shader` |
-//! | fragment | `prism_gen/<nome>_fragment.wesl` | `fragment_shader`, `deferred_fragment_shader` |
-//! | prepass | `prism_gen/<nome>_prepass.wesl` | `prepass_fragment_shader` |
+//! | vertex | `prism_gen/<name>_vertex.wesl` | `vertex_shader`, `prepass_vertex_shader`, `deferred_vertex_shader` |
+//! | fragment | `prism_gen/<name>_fragment.wesl` | `fragment_shader`, `deferred_fragment_shader` |
+//! | prepass | `prism_gen/<name>_prepass.wesl` | `prepass_fragment_shader` |
 //!
-//! O caminho "de asset" (origem absoluta, módulo `package::prism_gen::<nome>_<pass>`) é o que
-//! permite ao template referenciar o módulo do usuário, que também é um asset
-//! (`package::materials::rock`; spike C, Q5). Os handles são UUIDs estáveis derivados do nome
-//! ([`template_handle`]), para o `Material::vertex_shader()` (sem `&self`) poder devolvê-los.
+//! The "asset" path (absolute origin, module `package::prism_gen::<name>_<pass>`) is what lets
+//! the template reference the user module, which is also an asset (`package::materials::rock`;
+//! spike C, Q5). The handles are stable UUIDs derived from the name ([`template_handle`]), so
+//! that `Material::vertex_shader()` (which has no `&self`) can return them.
 //!
 //! ```
 //! use prism_material::codegen::{SurfaceTemplateSpec, generate};
@@ -37,26 +37,26 @@ use crate::material::ShadingModel;
 
 pub use varyings::{UserHooks, Varying, reflect_user_module};
 
-/// Pass de um template.
+/// A template's pass.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TemplatePass {
-    /// Vertex shader único (main pass, prepass, deferred e sombras).
+    /// Single vertex shader (main pass, prepass, deferred and shadows).
     Vertex,
-    /// Fragment do main pass e do G-buffer.
+    /// Fragment for the main pass and the G-buffer.
     Fragment,
-    /// Fragment do prepass e das sombras.
+    /// Fragment for the prepass and shadows.
     Prepass,
-    /// Vertex do caminho instanciado (`GpuInstances` + material; só main pass, com
-    /// `PRISM_GPU_INSTANCES`): o mesmo template, com a instância do desenho no contrato.
+    /// Vertex for the instanced path (`GpuInstances` + material; main pass only, with
+    /// `PRISM_GPU_INSTANCES`): the same template, with the draw instance in the contract.
     InstancedVertex,
-    /// Fragment do caminho instanciado.
+    /// Fragment for the instanced path.
     InstancedFragment,
-    /// Fragment do prepass e das sombras do caminho instanciado (v0.3.2).
+    /// Fragment for the prepass and shadows of the instanced path (v0.3.2).
     InstancedPrepass,
 }
 
 impl TemplatePass {
-    /// Os seis shaders gerados.
+    /// The six generated shaders.
     pub const ALL: [Self; 6] = [
         Self::Vertex,
         Self::Fragment,
@@ -85,7 +85,7 @@ impl TemplatePass {
         }
     }
 
-    /// Shader do caminho instanciado?
+    /// Is this a shader of the instanced path?
     pub fn instanced(self) -> bool {
         matches!(
             self,
@@ -94,38 +94,38 @@ impl TemplatePass {
     }
 }
 
-/// O que um material precisa para gerar os templates.
+/// What a material needs to generate its templates.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SurfaceTemplateSpec {
-    /// Nome do material (`snake_case`): `prism_generated::<nome>` e `prism_gen/<nome>_*.wesl`.
+    /// Material name (`snake_case`): `prism_generated::<name>` and `prism_gen/<name>_*.wesl`.
     pub name: String,
-    /// Caminho de asset do módulo do usuário (`materials/rock.wesl`).
+    /// Asset path of the user module (`materials/rock.wesl`).
     pub user_asset: String,
-    /// Caminho WESL do módulo do usuário (`package::materials::rock`).
+    /// WESL path of the user module (`package::materials::rock`).
     pub user_module: String,
-    /// Caminho WESL do módulo gerado (`prism_generated::rock`); tem de exportar
-    /// `params.flags: u32` e `params.alpha_cutoff: f32`.
+    /// WESL path of the generated module (`prism_generated::rock`); must export
+    /// `params.flags: u32` and `params.alpha_cutoff: f32`.
     pub gen_module: String,
-    /// O módulo do usuário tem `fn vertex(in: VertexInput) -> VertexOut`.
+    /// The user module has `fn vertex(in: VertexInput) -> VertexOut`.
     pub vertex_hook: bool,
-    /// Campos de `struct Varyings` do módulo do usuário (vazio: sem varyings). Exige
-    /// `vertex_hook` (ver [`varyings`]).
+    /// Fields of the user module's `struct Varyings` (empty: no varyings). Requires
+    /// `vertex_hook` (see [`varyings`]).
     pub varyings: Vec<Varying>,
-    /// Gera a variante do caminho instanciado (`GpuInstances`): `mesh[0]`, a instância do
-    /// desenho em `VertexInput`/`SurfaceInput.instance_index` e o IO próprio sempre ligado (ela
-    /// atravessa para o fragment num varying `flat` na location 8). [`generate`] liga isto
-    /// sozinho para os passes instanciados.
+    /// Generates the instanced-path variant (`GpuInstances`): `mesh[0]`, the draw instance in
+    /// `VertexInput`/`SurfaceInput.instance_index` and the custom IO always on (the instance
+    /// crosses to the fragment in a `flat` varying at location 8). [`generate`] turns this on
+    /// by itself for the instanced passes.
     pub gpu_instances: bool,
-    /// Modelo de shading: com luz própria ([`ShadingModel::custom_light`]) o fragment troca o
-    /// `apply_pbr_lighting` pelo loop do `light@1` (`custom_lighting`, Fase 5 §2.3).
+    /// Shading model: with custom lighting ([`ShadingModel::custom_light`]) the fragment
+    /// replaces `apply_pbr_lighting` with the `light@1` loop (`custom_lighting`, Phase 5 §2.3).
     pub model: ShadingModel,
-    /// O módulo do usuário tem `fn ambient(a: AmbientInput, s: Surface) -> vec3<f32>` (só vale
-    /// com `model = Custom`; sem ela, `bevy_prism::light_std::standard_ambient`).
+    /// The user module has `fn ambient(a: AmbientInput, s: Surface) -> vec3<f32>` (only applies
+    /// with `model = Custom`; without it, `bevy_prism::light_std::standard_ambient`).
     pub ambient_hook: bool,
 }
 
 impl SurfaceTemplateSpec {
-    /// Spec com `gen_module = prism_generated::<name>` e sem hook de vértice.
+    /// Spec with `gen_module = prism_generated::<name>` and no vertex hook.
     pub fn new(name: &str, user_asset: &str) -> Self {
         Self {
             name: name.to_string(),
@@ -140,7 +140,7 @@ impl SurfaceTemplateSpec {
         }
     }
 
-    /// Aplica o resultado da reflection do módulo do usuário ([`reflect_user_module`]).
+    /// Applies the result of reflecting the user module ([`reflect_user_module`]).
     pub fn with_hooks(mut self, hooks: &UserHooks) -> Self {
         self.vertex_hook = hooks.vertex_hook;
         self.varyings = hooks.varyings.clone();
@@ -148,7 +148,7 @@ impl SurfaceTemplateSpec {
         self
     }
 
-    /// Os hooks atuais deste spec.
+    /// This spec's current hooks.
     pub fn hooks(&self) -> UserHooks {
         UserHooks {
             vertex_hook: self.vertex_hook,
@@ -157,14 +157,14 @@ impl SurfaceTemplateSpec {
         }
     }
 
-    /// Com o modelo `model`.
+    /// With model `model`.
     pub fn with_model(mut self, model: ShadingModel) -> Self {
         self.model = model;
         self
     }
 
-    /// `(light, ambient)`: caminhos WESL completos das funções chamadas pelo loop de luz, ou
-    /// `None` sem luz própria.
+    /// `(light, ambient)`: full WESL paths of the functions called by the light loop, or
+    /// `None` without custom lighting.
     pub fn light_functions(&self) -> Option<(String, String)> {
         if !self.model.custom_light() {
             return None;
@@ -183,15 +183,15 @@ impl SurfaceTemplateSpec {
         Some((format!("{}::light", self.user_module), ambient))
     }
 
-    /// Liga o hook `vertex()` do usuário.
+    /// Turns the user's `vertex()` hook on or off.
     pub fn with_vertex_hook(mut self, on: bool) -> Self {
         self.vertex_hook = on;
         self
     }
 }
 
-/// `materials/rock.wesl` → `package::materials::rock` (o caminho WESL de um shader carregado
-/// pelo `AssetServer`, como o `wesl_module_path` do Bevy).
+/// `materials/rock.wesl` → `package::materials::rock` (the WESL path of a shader loaded by the
+/// `AssetServer`, like Bevy's `wesl_module_path`).
 pub fn user_module_path(asset_path: &str) -> String {
     let p = asset_path.trim_start_matches('/');
     let p = p
@@ -202,14 +202,14 @@ pub fn user_module_path(asset_path: &str) -> String {
     format!("package::{}", parts.join("::"))
 }
 
-/// Caminho de asset do shader gerado de `name` para `pass`.
+/// Asset path of the generated shader of `name` for `pass`.
 pub fn template_asset_path(name: &str, pass: TemplatePass) -> String {
     format!("prism_gen/{name}_{}.wesl", pass.suffix())
 }
 
-/// Handle estável (UUID derivado de `name` + `pass`) do shader gerado.
+/// Stable handle (UUID derived from `name` + `pass`) of the generated shader.
 pub fn template_handle(name: &str, pass: TemplatePass) -> Handle<Shader> {
-    // FNV-1a 64 bits, duas sementes → 128 bits; prefixo fixo do Prism.
+    // FNV-1a 64-bit, two seeds → 128 bits; fixed Prism prefix.
     fn fnv(seed: u64, bytes: &[u8]) -> u64 {
         let mut h = seed;
         for b in bytes {
@@ -227,37 +227,37 @@ pub fn template_handle(name: &str, pass: TemplatePass) -> Handle<Shader> {
     )
 }
 
-/// Erro de preenchimento de template.
+/// Template filling error.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CodegenError(pub String);
 
 impl fmt::Display for CodegenError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "codegen de surface material: {}", self.0)
+        write!(f, "surface material codegen: {}", self.0)
     }
 }
 
 impl std::error::Error for CodegenError {}
 
-/// As fontes geradas de um material.
+/// A material's generated sources.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GeneratedTemplates {
-    /// `prism_gen/<nome>_vertex.wesl`.
+    /// `prism_gen/<name>_vertex.wesl`.
     pub vertex: String,
-    /// `prism_gen/<nome>_fragment.wesl`.
+    /// `prism_gen/<name>_fragment.wesl`.
     pub fragment: String,
-    /// `prism_gen/<nome>_prepass.wesl`.
+    /// `prism_gen/<name>_prepass.wesl`.
     pub prepass: String,
-    /// `prism_gen/<nome>_instanced_vertex.wesl` (caminho `GpuInstances`).
+    /// `prism_gen/<name>_instanced_vertex.wesl` (`GpuInstances` path).
     pub instanced_vertex: String,
-    /// `prism_gen/<nome>_instanced_fragment.wesl`.
+    /// `prism_gen/<name>_instanced_fragment.wesl`.
     pub instanced_fragment: String,
-    /// `prism_gen/<nome>_instanced_prepass.wesl`.
+    /// `prism_gen/<name>_instanced_prepass.wesl`.
     pub instanced_prepass: String,
 }
 
 impl GeneratedTemplates {
-    /// Fonte de `pass`.
+    /// Source of `pass`.
     pub fn get(&self, pass: TemplatePass) -> &str {
         match pass {
             TemplatePass::Vertex => &self.vertex,
@@ -280,12 +280,12 @@ pub(crate) fn check_ident_path(what: &str, path: &str) -> Result<(), CodegenErro
     if ok {
         Ok(())
     } else {
-        Err(CodegenError(format!("{what} inválido: `{path}`")))
+        Err(CodegenError(format!("invalid {what}: `{path}`")))
     }
 }
 
-/// Resolve as seções `{{#NOME}}…{{/NOME}}` (mantidas se `on`) e `{{^NOME}}…{{/NOME}}`
-/// (mantidas se `!on`).
+/// Resolves the `{{#NAME}}…{{/NAME}}` sections (kept if `on`) and `{{^NAME}}…{{/NAME}}`
+/// (kept if `!on`).
 pub(crate) fn sections(src: &str, name: &str, on: bool) -> Result<String, CodegenError> {
     let mut out = String::with_capacity(src.len());
     let mut rest = src;
@@ -304,7 +304,7 @@ pub(crate) fn sections(src: &str, name: &str, on: bool) -> Result<String, Codege
         out.push_str(&rest[..start]);
         let body_start = start + open_pos.len();
         let Some(end) = rest[body_start..].find(&close) else {
-            return Err(CodegenError(format!("seção `{name}` sem `{close}`")));
+            return Err(CodegenError(format!("section `{name}` without `{close}`")));
         };
         let body = &rest[body_start..body_start + end];
         if positive == on {
@@ -316,8 +316,8 @@ pub(crate) fn sections(src: &str, name: &str, on: bool) -> Result<String, Codege
     Ok(out)
 }
 
-/// Texto dos marcadores de varyings e do caminho instanciado (`{{PRISM_IO}}`, `{{VARYINGS_*}}`,
-/// `{{INSTANCE_*}}`, `{{MESH_INDEX}}`, `{{USER_INSTANCE}}`, ..) para `spec`.
+/// Text of the varyings and instanced-path markers (`{{PRISM_IO}}`, `{{VARYINGS_*}}`,
+/// `{{INSTANCE_*}}`, `{{MESH_INDEX}}`, `{{USER_INSTANCE}}`, ..) for `spec`.
 fn varyings_markers(
     spec: &SurfaceTemplateSpec,
 ) -> Result<Vec<(&'static str, String)>, CodegenError> {
@@ -371,12 +371,12 @@ fn varyings_markers(
     }
     if !spec.varyings.is_empty() && !spec.vertex_hook {
         return Err(CodegenError(
-            "`Varyings` sem o hook `vertex()` (ninguém os escreveria)".into(),
+            "`Varyings` without the `vertex()` hook (nothing would write them)".into(),
         ));
     }
     if spec.varyings.len() > varyings::MAX_VARYINGS {
         return Err(CodegenError(format!(
-            "mais de {} varyings",
+            "more than {} varyings",
             varyings::MAX_VARYINGS
         )));
     }
@@ -425,27 +425,27 @@ fn varyings_markers(
     Ok(out)
 }
 
-/// Location do varying `flat` com a instância do desenho no caminho instanciado (livre no
-/// `VertexOutput` do forward do Bevy 0.20.1, que usa 0–7; os varyings do usuário começam na 10).
+/// Location of the `flat` varying carrying the draw instance in the instanced path (free in
+/// Bevy 0.20.1's forward `VertexOutput`, which uses 0–7; user varyings start at 10).
 pub const INSTANCE_LOCATION: u32 = 8;
 
-/// Preenche um template com `spec`. Falha se sobrar algum marcador `{{…}}`.
+/// Fills a template with `spec`. Fails if any `{{…}}` marker is left over.
 pub fn fill(template: &str, spec: &SurfaceTemplateSpec) -> Result<String, CodegenError> {
-    check_ident_path("módulo do usuário", &spec.user_module)?;
-    check_ident_path("módulo gerado", &spec.gen_module)?;
+    check_ident_path("user module", &spec.user_module)?;
+    check_ident_path("generated module", &spec.gen_module)?;
     let mut out = sections(template, "VERTEX_HOOK", spec.vertex_hook)?;
-    // Luz própria (light@1): o loop entra no fragment; os caminhos das funções depois.
+    // Custom lighting (light@1): the loop goes into the fragment; the function paths after.
     let light = spec.light_functions();
     out = sections(&out, "CUSTOM_LIGHT", light.is_some())?;
     if let Some((light_fn, ambient_fn)) = &light {
-        check_ident_path("função light", light_fn)?;
-        check_ident_path("função ambient", ambient_fn)?;
+        check_ident_path("light function", light_fn)?;
+        check_ident_path("ambient function", ambient_fn)?;
         out = out
             .replace("{{CUSTOM_LIGHTING}}", templates::LIGHT)
             .replace("{{LIGHT_FN}}", light_fn)
             .replace("{{AMBIENT_FN}}", ambient_fn);
     }
-    // O IO entra primeiro: ele mesmo tem marcadores.
+    // The IO goes in first: it has markers of its own.
     for (marker, text) in varyings_markers(spec)? {
         out = out.replace(marker, &text);
     }
@@ -455,19 +455,16 @@ pub fn fill(template: &str, spec: &SurfaceTemplateSpec) -> Result<String, Codege
         .replace("{{GEN_MODULE}}", &spec.gen_module)
         .replace(
             "{{HAS_VERTEX_HOOK}}",
-            if spec.vertex_hook { "sim" } else { "não" },
+            if spec.vertex_hook { "yes" } else { "no" },
         );
     if let Some(p) = out.find("{{") {
         let end = out[p..].find("}}").map_or(out.len(), |e| p + e + 2);
-        return Err(CodegenError(format!(
-            "marcador não preenchido: `{}`",
-            &out[p..end]
-        )));
+        return Err(CodegenError(format!("unfilled marker: `{}`", &out[p..end])));
     }
     Ok(out)
 }
 
-/// Gera as fontes de um material (as instanciadas com `gpu_instances` ligado).
+/// Generates a material's sources (the instanced ones with `gpu_instances` on).
 pub fn generate(spec: &SurfaceTemplateSpec) -> Result<GeneratedTemplates, CodegenError> {
     let mut plain = spec.clone();
     plain.gpu_instances = false;
@@ -483,25 +480,25 @@ pub fn generate(spec: &SurfaceTemplateSpec) -> Result<GeneratedTemplates, Codege
     })
 }
 
-/// Handles dos shaders gerados de um material.
+/// Handles of a material's generated shaders.
 #[derive(Clone, Debug)]
 pub struct SurfaceShaders {
-    /// Vertex (todos os passes).
+    /// Vertex (all passes).
     pub vertex: Handle<Shader>,
-    /// Fragment (forward e deferred).
+    /// Fragment (forward and deferred).
     pub fragment: Handle<Shader>,
-    /// Fragment do prepass e das sombras.
+    /// Fragment for the prepass and shadows.
     pub prepass: Handle<Shader>,
-    /// Vertex do caminho instanciado (`GpuInstances`).
+    /// Vertex for the instanced path (`GpuInstances`).
     pub instanced_vertex: Handle<Shader>,
-    /// Fragment do caminho instanciado.
+    /// Fragment for the instanced path.
     pub instanced_fragment: Handle<Shader>,
-    /// Fragment do prepass/sombras do caminho instanciado.
+    /// Fragment for the prepass/shadows of the instanced path.
     pub instanced_prepass: Handle<Shader>,
 }
 
 impl SurfaceShaders {
-    /// Os handles estáveis de `name` ([`template_handle`]).
+    /// The stable handles of `name` ([`template_handle`]).
     pub fn of(name: &str) -> Self {
         Self {
             vertex: template_handle(name, TemplatePass::Vertex),
@@ -514,12 +511,12 @@ impl SurfaceShaders {
     }
 }
 
-/// Módulos de usuário carregados pelos surface materials (mantidos vivos; um shader em
-/// memória não dispara o load das dependências de asset).
+/// User modules loaded by the surface materials (kept alive; an in-memory shader does not
+/// trigger loading of its asset dependencies).
 #[derive(Resource, Default, Debug)]
 pub struct SurfaceUserModules(pub Vec<Handle<Shader>>);
 
-/// Insere em `shaders` as fontes geradas de `spec` nos handles estáveis.
+/// Inserts the generated sources of `spec` into `shaders` at the stable handles.
 pub fn insert_templates(
     shaders: &mut Assets<Shader>,
     spec: &SurfaceTemplateSpec,
@@ -533,16 +530,16 @@ pub fn insert_templates(
         );
         shaders
             .insert(handle.id(), shader)
-            .map_err(|e| CodegenError(format!("inserir {}: {e}", pass.suffix())))?;
+            .map_err(|e| CodegenError(format!("inserting {}: {e}", pass.suffix())))?;
     }
     Ok(SurfaceShaders::of(&spec.name))
 }
 
-/// Extensão do [`App`] para registrar os shaders gerados de um surface material.
+/// [`App`] extension to register a surface material's generated shaders.
 pub trait SurfaceTemplatesAppExt {
-    /// Gera e insere os três shaders de `spec` e carrega o módulo do usuário pelo
-    /// `AssetServer`. Exige o [`PrismMaterialPlugin`](crate::PrismMaterialPlugin) (módulos
-    /// `bevy_prism::surface`/`bevy_prism::compat`). Entra em pânico se a geração falhar.
+    /// Generates and inserts the three shaders of `spec` and loads the user module through the
+    /// `AssetServer`. Requires the [`PrismMaterialPlugin`](crate::PrismMaterialPlugin) (modules
+    /// `bevy_prism::surface`/`bevy_prism::compat`). Panics if generation fails.
     fn add_surface_templates(&mut self, spec: &SurfaceTemplateSpec) -> &mut Self;
 }
 
@@ -605,7 +602,7 @@ mod tests {
             let t = generate(&spec).unwrap();
             for pass in TemplatePass::ALL {
                 let src = t.get(pass);
-                assert!(!src.contains("{{"), "{pass:?} com marcador");
+                assert!(!src.contains("{{"), "{pass:?} has a marker");
                 assert!(
                     src.contains("prism_generated::rock")
                         || matches!(pass, TemplatePass::Vertex | TemplatePass::InstancedVertex)
@@ -637,7 +634,7 @@ mod tests {
         let t = generate(&spec).unwrap();
         for pass in TemplatePass::ALL {
             let src = t.get(pass);
-            assert!(!src.contains("{{"), "{pass:?} com marcador");
+            assert!(!src.contains("{{"), "{pass:?} has a marker");
             assert!(src.contains("@location(10) v_h: f32,"), "{pass:?}");
             assert!(src.contains("@location(11) @interpolate(flat) v_id: u32,"));
         }
@@ -651,7 +648,7 @@ mod tests {
         assert!(t.fragment.contains("fn fragment(pin: PrismVertexOutput,"));
         assert!(t.fragment.contains("vary.h = pin.v_h;"));
         assert!(t.prepass.contains("::surface(sin, vary);"));
-        // Varyings sem hook é erro.
+        // Varyings without a hook are an error.
         let mut bad = spec.clone();
         bad.vertex_hook = false;
         assert!(generate(&bad).is_err());
@@ -661,14 +658,14 @@ mod tests {
     fn instanced_variant_reads_the_draw_instance() {
         let spec = SurfaceTemplateSpec::new("grass", "materials/grass.wesl").with_vertex_hook(true);
         let t = generate(&spec).unwrap();
-        // Mesh comum: mesh[instance_index] e instância 0; sem IO próprio.
+        // Regular mesh: mesh[instance_index] and instance 0; no custom IO.
         assert!(
             t.vertex
                 .contains("let ii = vertex_no_morph.instance_index;")
         );
         assert!(t.vertex.contains("let prism_instance = 0u;"));
         assert!(!t.vertex.contains("PrismVertexOutput"));
-        // Instanciado: mesh[0], a instância do desenho vai ao fragment na location 8.
+        // Instanced: mesh[0], the draw instance goes to the fragment at location 8.
         assert!(t.instanced_vertex.contains("let ii = 0u;"));
         assert!(
             t.instanced_vertex
@@ -716,7 +713,7 @@ mod tests {
             assert!(src.contains("direct += package::materials::toon_rock::light(l, s);"));
             assert!(src.contains("bevy_prism::light_std::standard_ambient(a, s)"));
         }
-        // O vertex e o prepass não mudam.
+        // The vertex and prepass do not change.
         assert_eq!(
             t.vertex,
             generate(&SurfaceTemplateSpec::new(
@@ -727,7 +724,7 @@ mod tests {
             .vertex
         );
         assert!(!t.prepass.contains("custom_lighting"));
-        // ambient() do usuário.
+        // User ambient().
         let mut with_ambient = custom.clone();
         with_ambient.ambient_hook = true;
         let t = generate(&with_ambient).unwrap();
@@ -735,7 +732,7 @@ mod tests {
             t.fragment
                 .contains("package::materials::toon_rock::ambient(a, s)")
         );
-        // Modelo pronto.
+        // Built-in model.
         let toon =
             SurfaceTemplateSpec::new("hero", "materials/hero.wesl").with_model(ShadingModel::Toon);
         let t = generate(&toon).unwrap();
@@ -747,7 +744,7 @@ mod tests {
             t.fragment
                 .contains("bevy_prism::shading::toon::ambient(a, s)")
         );
-        // `ambient_hook` só conta no Custom.
+        // `ambient_hook` only counts for Custom.
         let mut toon2 = toon.clone();
         toon2.ambient_hook = true;
         assert_eq!(generate(&toon2).unwrap(), t);

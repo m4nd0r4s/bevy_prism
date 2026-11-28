@@ -1,4 +1,4 @@
-// Módulo do USUÁRIO de `DerivedFront` (tests/surface_derive.rs): `cull = Front`.
+// USER module of `DerivedFront` (tests/surface_derive.rs): `cull = Front`.
 import bevy_prism::surface::{SurfaceInput, Surface, default_surface};
 import prism_generated::derived_front;
 

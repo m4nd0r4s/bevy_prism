@@ -1,5 +1,5 @@
-// Vinheta escrita pelo usuário (tests/post_process.rs): a mesma fórmula da `Vignette` do Bevy
-// 0.20.1 (bevy_post_process/effect_stack/vignette.wesl), para o teste diferencial
+// User-written vignette (tests/post_process.rs): the same formula as Bevy
+// 0.20.1's `Vignette` (bevy_post_process/effect_stack/vignette.wesl), for the differential test
 // `post_vignette_matches_bevy`.
 import bevy_prism::post::PostInput;
 import prism_generated::vignette_user::params;

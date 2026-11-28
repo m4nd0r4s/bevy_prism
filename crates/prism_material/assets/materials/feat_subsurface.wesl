@@ -1,5 +1,5 @@
-// Módulo do USUÁRIO de `SubsurfaceMat` (tests/surface_features.rs): feature `subsurface`
-// (transmissão difusa).
+// USER module of `SubsurfaceMat` (tests/surface_features.rs): feature `subsurface`
+// (diffuse transmission).
 import bevy_prism::surface::{SurfaceInput, Surface, default_surface};
 import prism_generated::subsurface_mat;
 

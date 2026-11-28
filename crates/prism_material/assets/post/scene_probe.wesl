@@ -1,6 +1,6 @@
-// Módulo do USUÁRIO da sonda do `bevy_prism::scene` no backend de PÓS (tests/scene_material.rs):
-// no centro de cada célula `grid`×`grid` da tela, grava o que o `scene` devolve (4 vec4 por
-// célula), como a sonda de material. Devolve a cor sem mudar.
+// USER module of the `bevy_prism::scene` probe on the POST backend (tests/scene_material.rs):
+// at the center of each `grid`×`grid` cell of the screen, records what `scene` returns (4 vec4 per
+// cell), like the material probe. Returns the color unchanged.
 import bevy_prism::post::PostInput;
 import bevy_prism::scene;
 import prism_generated::scene_post_probe::{params, probes};

@@ -1,4 +1,4 @@
-// Kernel de teste (tests/globals.rs): copia o global `Weather` para `out`.
+// Test kernel (tests/globals.rs): copies the `Weather` global to `out`.
 import prism_generated::read_weather::out;
 import bevy_prism::globals::weather::weather;
 

@@ -1,5 +1,5 @@
-// Módulo do USUÁRIO de `InstMat` (tests/surface_instance.rs): a cor vem do #[instance] da
-// entidade (GpuComponentArrayBuffer + MeshTag), o resto do material é partilhado.
+// USER module of `InstMat` (tests/surface_instance.rs): the color comes from the entity's
+// #[instance] (GpuComponentArrayBuffer + MeshTag), the rest of the material is shared.
 import bevy_prism::surface::{SurfaceInput, Surface, default_surface};
 import prism_generated::inst_mat;
 

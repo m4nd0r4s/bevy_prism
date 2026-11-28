@@ -1,10 +1,10 @@
-//! Contrato `surface@1` (só CPU): o módulo compõe e valida no naga, e a doc concorda com ele.
+//! `surface@1` contract (CPU only): the module composes and validates in naga, and the doc agrees with it.
 
 use bevy::prelude::*;
 use prism_material::{SURFACE_CONTRACT_VERSION, SURFACE_MODULE, SURFACE_WESL};
 use prism_shader::{GeneratedModules, reflect};
 
-/// Um módulo de usuário mínimo que usa todo o contrato.
+/// A minimal user module that uses the whole contract.
 const USER: &str = "
 import bevy_prism::surface::{SurfaceInput, Surface, VertexInput, VertexOut, default_surface,
     default_vertex, local_to_world, local_to_world_normal, NORMAL_SPACE_WORLD, SURFACE_CONTRACT_VERSION};
@@ -59,10 +59,10 @@ fn doc_and_module_agree_on_version() {
     ))
     .expect("docs/surface-contract.md");
     let line = format!("const SURFACE_CONTRACT_VERSION: u32 = {SURFACE_CONTRACT_VERSION}u;");
-    assert!(doc.contains(&line), "a doc não declara `{line}`");
+    assert!(doc.contains(&line), "the doc does not declare `{line}`");
     assert!(SURFACE_WESL.contains(&line));
     assert!(doc.contains(&format!("surface@{SURFACE_CONTRACT_VERSION}")));
-    // Todo campo dos structs do contrato aparece na doc.
+    // Every field of the contract structs appears in the doc.
     for field in [
         "world_position",
         "world_normal",
@@ -94,10 +94,10 @@ fn doc_and_module_agree_on_version() {
         "world_from_local",
         "normal_from_local",
     ] {
-        assert!(doc.contains(field), "campo `{field}` ausente da doc");
+        assert!(doc.contains(field), "field `{field}` missing from the doc");
         assert!(
             SURFACE_WESL.contains(field),
-            "campo `{field}` ausente do módulo"
+            "field `{field}` missing from the module"
         );
     }
 }
@@ -111,7 +111,7 @@ fn doc_and_light_module_agree() {
     ))
     .expect("docs/surface-contract.md");
     let line = format!("const LIGHT_CONTRACT_VERSION: u32 = {LIGHT_CONTRACT_VERSION}u;");
-    assert!(doc.contains(&line), "a doc não declara `{line}`");
+    assert!(doc.contains(&line), "the doc does not declare `{line}`");
     assert!(LIGHT_WESL.contains(&line));
     assert!(doc.contains(&format!("light@{LIGHT_CONTRACT_VERSION}")));
     for field in [
@@ -125,10 +125,10 @@ fn doc_and_light_module_agree() {
         "screen_uv",
         "LIGHT_KIND_RECT",
     ] {
-        assert!(LIGHT_WESL.contains(field), "light.wesl sem `{field}`");
+        assert!(LIGHT_WESL.contains(field), "light.wesl lacks `{field}`");
         assert!(
             doc.contains(&format!("`{field}`")),
-            "a doc não cita `{field}`"
+            "the doc does not mention `{field}`"
         );
     }
 }

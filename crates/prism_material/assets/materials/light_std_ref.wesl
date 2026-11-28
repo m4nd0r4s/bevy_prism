@@ -1,8 +1,8 @@
-// Módulo do USUÁRIO de `LightStdRef` (tests/light_custom.rs; model = Custom): surface() igual ao
-// derived_ref.wesl e light()/ambient() pelos helpers do light_std. `mode` escolhe a variante:
-// 0: = StandardMaterial; 1: controle (sombra ignorada); 2: sem indireto; 3: sem rect;
-// 4: rect só com o difuso exato (LTC); 5: rect pelo difuso de Lambert com a radiância aproximada
-// pelo centro (4 vs 5 mede a aproximação do `l.radiance` da rect).
+// USER module of `LightStdRef` (tests/light_custom.rs; model = Custom): surface() equal to
+// derived_ref.wesl and light()/ambient() through the light_std helpers. `mode` picks the variant:
+// 0: = StandardMaterial; 1: control (shadow ignored); 2: no indirect light; 3: no rect;
+// 4: rect with the exact diffuse only (LTC); 5: rect via Lambert diffuse with the radiance approximated
+// at the center (4 vs 5 measures the approximation of the rect's `l.radiance`).
 import bevy_prism::surface::{SurfaceInput, Surface, default_surface};
 import bevy_prism::light::{LightInput, AmbientInput, LIGHT_KIND_RECT};
 import bevy_prism::light_std::{standard, standard_diffuse, standard_ambient, lambert};

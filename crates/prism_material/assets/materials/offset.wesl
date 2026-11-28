@@ -1,6 +1,6 @@
-// Módulo do USUÁRIO de `OffsetMat` (tests/surface_graph.rs): o vertex() lê um buffer escrito por
-// um kernel (#[storage(read)]) e desloca a geometria por offsets[0].xyz, em TODOS os passes
-// (main, prepass e sombras). Se uma sombra ler o buffer antes do kernel, ela sai deslocada.
+// USER module of `OffsetMat` (tests/surface_graph.rs): vertex() reads a buffer written by
+// a kernel (#[storage(read)]) and displaces the geometry by offsets[0].xyz, in ALL passes
+// (main, prepass and shadows). If a shadow reads the buffer before the kernel, it comes out displaced.
 import bevy_prism::surface::{SurfaceInput, Surface, VertexInput, VertexOut, default_surface, default_vertex};
 import prism_generated::offset_mat;
 

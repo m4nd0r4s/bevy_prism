@@ -1,11 +1,11 @@
-//! Modelos prontos (prism-0cz.2, `docs/phase-5-design.md` §2.4): um golden por modelo (`Toon`,
-//! `Foliage`, `Cloth`) na `SpheresRow` (direcional + pontual com sombra), com as cores do
-//! `row_materials` e `Surface.custom = 0` (os padrões), mais o `Toon` com um `SpotLight` com
-//! sombra (aceite da prism-0cz.1). Cada golden é exato na reexecução e difere do
-//! `StandardMaterial` (o modelo está mesmo ligado).
+//! Built-in shading models (prism-0cz.2, `docs/phase-5-design.md` §2.4): one golden per model
+//! (`Toon`, `Foliage`, `Cloth`) in `SpheresRow` (directional + point with shadow), with the
+//! `row_materials` colors and `Surface.custom = 0` (the defaults), plus `Toon` with a shadowed
+//! `SpotLight` (acceptance of prism-0cz.1). Each golden is exact on rerun and differs from
+//! `StandardMaterial` (the model really is on).
 //!
 //!   cargo test -p prism_material --test shading_models
-//!   PRISM_UPDATE_GOLDEN=1 cargo test -p prism_material --test shading_models   # goldens novos
+//!   PRISM_UPDATE_GOLDEN=1 cargo test -p prism_material --test shading_models   # new goldens
 
 use bevy::prelude::*;
 use prism_material::prelude::*;

@@ -1,4 +1,4 @@
-// Módulo do USUÁRIO de `StorageMany` (tests/storage_limit.rs, R5): nove `#[storage(read)]`.
+// USER module of `StorageMany` (tests/storage_limit.rs, R5): nine `#[storage(read)]`.
 import bevy_prism::surface::{SurfaceInput, Surface, default_surface};
 import prism_generated::storage_many;
 

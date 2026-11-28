@@ -1,5 +1,5 @@
-// Módulo do USUÁRIO de `DerivedGlobals` (tests/surface_derive.rs): um MaterialGlobals
-// (`globals(Tint)`, binding 110) e um #[storage(read)].
+// USER module of `DerivedGlobals` (tests/surface_derive.rs): a MaterialGlobals
+// (`globals(Tint)`, binding 110) and a #[storage(read)].
 import bevy_prism::surface::{SurfaceInput, Surface, default_surface};
 import bevy_prism::globals::tint::tint;
 import prism_generated::derived_globals;

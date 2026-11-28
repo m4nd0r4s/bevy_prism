@@ -1,5 +1,5 @@
-// Módulo do USUÁRIO de `AnisoMat` (tests/surface_features.rs): feature `anisotropy` (a mesh
-// precisa de tangentes).
+// USER module of `AnisoMat` (tests/surface_features.rs): feature `anisotropy` (the mesh
+// needs tangents).
 import bevy_prism::surface::{SurfaceInput, Surface, default_surface};
 import prism_generated::aniso_mat;
 

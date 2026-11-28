@@ -1,4 +1,4 @@
-// Soma uma constante (tests/post_process.rs, `post_order`).
+// Adds a constant (tests/post_process.rs, `post_order`).
 import bevy_prism::post::PostInput;
 import prism_generated::grade_lift;
 

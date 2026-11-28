@@ -1,12 +1,12 @@
-//! Material de referência **escrito à mão** (sem derive; o derive é a leva 2) sobre os templates
-//! do `prism_bevy_compat`, comparado com o `StandardMaterial` equivalente na mesma cena
-//! (`docs/phase-3-design.md` §6.2: teste diferencial + controle que tem de falhar + golden de
-//! arquivo). Um binário só para os beads prism-aov.4 (forward), .5 (prepass/sombra/masked),
-//! .6 (deferred) e .7 (OIT).
+//! **Hand-written** reference material (no derive; the derive is wave 2) on top of the
+//! `prism_bevy_compat` templates, compared with the equivalent `StandardMaterial` in the same
+//! scene (`docs/phase-3-design.md` §6.2: differential test + a control that must fail + file
+//! golden). A single binary for beads prism-aov.4 (forward), .5 (prepass/shadow/masked),
+//! .6 (deferred) and .7 (OIT).
 //!
-//! O que o derive vai gerar está aqui à mão: o uniform `RefParams` (+ `flags`/`alpha_cutoff`
-//! ocultos), o módulo `prism_generated::ref_mat`, o `impl Material` (shaders gerados,
-//! `alpha_mode`, `opaque_render_method`, `specialize`).
+//! What the derive will generate is written here by hand: the `RefParams` uniform (+ hidden
+//! `flags`/`alpha_cutoff`), the `prism_generated::ref_mat` module, the `impl Material`
+//! (generated shaders, `alpha_mode`, `opaque_render_method`, `specialize`).
 
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
@@ -25,11 +25,11 @@ use prism_test::{
 };
 
 // ---------------------------------------------------------------------------
-// O que o derive geraria
+// What the derive would generate
 // ---------------------------------------------------------------------------
 
-/// `prism_generated::ref_mat` (o derive geraria a partir dos `#[param]`).
-const GEN_MODULE: &str = "// GERADO (à mão no teste) — prism_generated::ref_mat
+/// `prism_generated::ref_mat` (the derive would generate it from the `#[param]`s).
+const GEN_MODULE: &str = "// GENERATED (by hand in the test) — prism_generated::ref_mat
 struct RefParams {
     base_color: vec4<f32>,
     emissive: vec4<f32>,
@@ -58,7 +58,7 @@ struct RefParams {
 }
 
 impl RefParams {
-    /// Os parâmetros de um `StandardMaterial` (+ `mode` do módulo do usuário).
+    /// The parameters of a `StandardMaterial` (+ the user module's `mode`).
     fn from_standard(m: &StandardMaterial, mode: u32) -> Self {
         let mut flags = StandardMaterialFlags::empty();
         if m.fog_enabled {
@@ -96,13 +96,13 @@ impl RefParams {
     }
 }
 
-/// Chave de pipeline (o derive põe aqui cull, depth bias e `#[variant]`s).
+/// Pipeline key (the derive puts cull, depth bias and `#[variant]`s here).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct RefKey {
     state: SurfaceRenderState,
 }
 
-/// Material de referência (sem hook de vértice).
+/// Reference material (no vertex hook).
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
 #[bind_group_data(RefKey)]
 struct RefMat {
@@ -136,7 +136,7 @@ impl RefMat {
     }
 }
 
-/// O `impl Material` que o derive geraria, para um material de nome `$name`.
+/// The `impl Material` the derive would generate, for a material named `$name`.
 macro_rules! surface_material_impl {
     ($ty:ty, $name:literal) => {
         impl Material for $ty {
@@ -179,8 +179,8 @@ macro_rules! surface_material_impl {
 
 surface_material_impl!(RefMat, "ref_mat");
 
-/// O mesmo material, mas com o hook `vertex()` do usuário ligado (identidade via
-/// `default_vertex`): prova o caminho do `VertexInput` do template.
+/// The same material, but with the user's `vertex()` hook on (identity via `default_vertex`):
+/// exercises the template's `VertexInput` path.
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
 #[bind_group_data(RefKey)]
 struct RefMatHook {
@@ -205,7 +205,8 @@ impl From<&RefMatHook> for RefKey {
 
 surface_material_impl!(RefMatHook, "ref_mat_hook");
 
-/// Registra os plugins, o módulo gerado e os templates (o que `add_surface_material` fará).
+/// Registers the plugins, the generated module and the templates (what `add_surface_material`
+/// will do).
 fn setup(gpu: &mut GpuTestContext) {
     let app = gpu.app();
     app.add_plugins((
@@ -221,25 +222,25 @@ fn setup(gpu: &mut GpuTestContext) {
 }
 
 // ---------------------------------------------------------------------------
-// Cenas
+// Scenes
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Variant {
-    /// `StandardMaterial` (referência).
+    /// `StandardMaterial` (reference).
     Std,
-    /// Surface material de referência.
+    /// Reference surface material.
     Prism,
-    /// Surface material com hook `vertex()`.
+    /// Surface material with a `vertex()` hook.
     PrismHook,
-    /// Prism sem projetar sombra: TEM de diferir da referência.
+    /// Prism without casting shadows: MUST differ from the reference.
     Control,
-    /// Prism forçado a forward (para comparar com o deferred).
+    /// Prism forced to forward (to compare with deferred).
     PrismForward,
 }
 
-/// Três esferas (`row_materials`) com `variant`. `masked` usa o xadrez (textura no Std, `mode 1`
-/// no Prism).
+/// Three spheres (`row_materials`) with `variant`. `masked` uses the checkerboard (texture in
+/// Std, `mode 1` in Prism).
 fn render(
     gpu: &mut GpuTestContext,
     scene: PreviewScene,
@@ -305,7 +306,7 @@ fn opaque(gpu: &mut GpuTestContext, s: &PreviewSettings, v: Variant) -> Rgba8Ima
 // prism-aov.4 — forward
 // ---------------------------------------------------------------------------
 
-/// Forward sem prepass: Prism = Standard; o controle sem sombra difere; golden de arquivo.
+/// Forward without prepass: Prism = Standard; the shadowless control differs; file golden.
 #[prism_test]
 fn forward_matches_standard(gpu: &mut GpuTestContext) {
     setup(gpu);
@@ -318,7 +319,7 @@ fn forward_matches_standard(gpu: &mut GpuTestContext) {
     gpu.assert_golden("prism_forward", &prism, Tolerance::GOLDEN_FILE);
 }
 
-/// Forward com MSAA 4x.
+/// Forward with MSAA 4x.
 #[prism_test]
 fn forward_msaa_matches_standard(gpu: &mut GpuTestContext) {
     setup(gpu);
@@ -331,7 +332,7 @@ fn forward_msaa_matches_standard(gpu: &mut GpuTestContext) {
     gpu.assert_images_match("forward_msaa4", &std, &prism, Tolerance::PRISM_VS_STANDARD);
 }
 
-/// O caminho do hook `vertex()` (VertexInput → default_vertex) = sem hook = Standard.
+/// The `vertex()` hook path (VertexInput → default_vertex) = no hook = Standard.
 #[prism_test]
 fn vertex_hook_identity_matches_standard(gpu: &mut GpuTestContext) {
     setup(gpu);
@@ -350,11 +351,11 @@ fn vertex_hook_identity_matches_standard(gpu: &mut GpuTestContext) {
 }
 
 // ---------------------------------------------------------------------------
-// prism-aov.5 — prepass e sombras
+// prism-aov.5 — prepass and shadows
 // ---------------------------------------------------------------------------
 
-/// Opaco com depth + normal prepass + SSAO (o main pass lê a normal escrita pelo prepass do
-/// Prism) e com motion vectors.
+/// Opaque with depth + normal prepass + SSAO (the main pass reads the normal written by Prism's
+/// prepass) and with motion vectors.
 #[prism_test]
 fn prepass_ssao_matches_standard(gpu: &mut GpuTestContext) {
     setup(gpu);
@@ -373,8 +374,9 @@ fn prepass_ssao_matches_standard(gpu: &mut GpuTestContext) {
     gpu.assert_golden("prism_prepass_ssao", &prism, Tolerance::GOLDEN_FILE);
 }
 
-/// Masked (xadrez): o discard roda no main pass, no prepass e nas sombras (o chão recebe a
-/// sombra furada); sem prepass na câmera, só as sombras usam o template de prepass.
+/// Masked (checkerboard): the discard runs in the main pass, the prepass and the shadows (the
+/// floor gets the holed shadow); without a prepass on the camera, only the shadows use the
+/// prepass template.
 #[prism_test]
 fn masked_shadows_match_standard(gpu: &mut GpuTestContext) {
     setup(gpu);
@@ -399,7 +401,7 @@ fn masked_shadows_match_standard(gpu: &mut GpuTestContext) {
         true,
     );
     gpu.assert_images_match("masked_shadows", &std, &prism, Tolerance::PRISM_VS_STANDARD);
-    // Controle: o mesmo material opaco (sem máscara) tem de diferir.
+    // Control: the same material opaque (no mask) must differ.
     let solid = render(
         gpu,
         PreviewScene::MaskedChecker,
@@ -413,7 +415,7 @@ fn masked_shadows_match_standard(gpu: &mut GpuTestContext) {
     gpu.assert_golden("prism_masked_shadows", &prism, Tolerance::GOLDEN_FILE);
 }
 
-/// Masked com depth + normal prepass + SSAO.
+/// Masked with depth + normal prepass + SSAO.
 #[prism_test]
 fn masked_prepass_ssao_matches_standard(gpu: &mut GpuTestContext) {
     setup(gpu);
@@ -453,8 +455,8 @@ fn masked_prepass_ssao_matches_standard(gpu: &mut GpuTestContext) {
 // prism-aov.6 — deferred
 // ---------------------------------------------------------------------------
 
-/// Deferred Prism = deferred Standard (≤ 1/255); Prism forward vs Prism deferred na mesma
-/// câmera dentro de `Outliers(8, 0,5 %)` (quantização do G-buffer).
+/// Deferred Prism = deferred Standard (≤ 1/255); Prism forward vs Prism deferred on the same
+/// camera within `Outliers(8, 0.5 %)` (G-buffer quantization).
 #[prism_test]
 fn deferred_matches_standard_and_forward(gpu: &mut GpuTestContext) {
     setup(gpu);
@@ -482,7 +484,7 @@ fn deferred_matches_standard_and_forward(gpu: &mut GpuTestContext) {
     gpu.assert_golden("prism_deferred", &prism, Tolerance::GOLDEN_FILE);
 }
 
-/// Deferred com material masked (o fragment de G-buffer faz o discard).
+/// Deferred with a masked material (the G-buffer fragment does the discard).
 #[prism_test]
 fn deferred_masked_matches_standard(gpu: &mut GpuTestContext) {
     setup(gpu);
@@ -528,7 +530,7 @@ fn oit_settings() -> PreviewSettings {
     }
 }
 
-/// Três esferas transparentes sobrepostas com OIT, em `Blend` e em `Premultiplied`.
+/// Three overlapping transparent spheres with OIT, in `Blend` and in `Premultiplied`.
 #[prism_test]
 fn oit_matches_standard(gpu: &mut GpuTestContext) {
     setup(gpu);
@@ -559,7 +561,7 @@ fn oit_matches_standard(gpu: &mut GpuTestContext) {
         gpu.assert_images_match(label, &std, &prism, Tolerance::PRISM_VS_STANDARD);
         gpu.assert_golden(&format!("prism_{label}"), &prism, Tolerance::GOLDEN_FILE);
     }
-    // Controle: outra opacidade tem de diferir.
+    // Control: another opacity must differ.
     let std = render(
         gpu,
         PreviewScene::OitStack,
@@ -579,8 +581,8 @@ fn oit_matches_standard(gpu: &mut GpuTestContext) {
         false,
     );
     gpu.assert_images_differ("oit_control", &std, &thin);
-    // Controle do caminho OIT: o Prism SEM OIT (transparência ordenada) difere do Standard com
-    // OIT; logo, a igualdade acima passou pelo `oit_draw` do template.
+    // OIT path control: Prism WITHOUT OIT (sorted transparency) differs from Standard with OIT;
+    // so the equality above went through the template's `oit_draw`.
     let sorted = PreviewSettings::default();
     let prism_sorted = render(
         gpu,
@@ -594,7 +596,7 @@ fn oit_matches_standard(gpu: &mut GpuTestContext) {
     gpu.assert_images_differ("oit_vs_sorted_control", &std, &prism_sorted);
 }
 
-/// Blend e Premultiplied misturados na mesma cena com OIT (as camadas se intercalam).
+/// Blend and Premultiplied mixed in the same scene with OIT (the layers interleave).
 #[prism_test]
 fn oit_mixed_modes_match_standard(gpu: &mut GpuTestContext) {
     setup(gpu);

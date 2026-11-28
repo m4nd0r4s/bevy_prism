@@ -1,8 +1,8 @@
-//! BRDFs dos modelos prontos (prism-0cz.2, `docs/phase-5-design.md` §2.4/§6.2): o `light()` de
-//! `bevy_prism::shading::{toon, foliage, cloth}` avaliado num kernel (`shaders/shading_brdf.wesl`)
-//! em 64 direções sorteadas, contra a mesma conta na CPU: erro ≤ 1e-4 × max(1, |ref|). Duas
-//! superfícies: uma com `Surface.custom = 0` (os padrões) e uma com parâmetros explícitos.
-//! Amostras a menos de 1e-3 de um degrau do `Toon` (`step`) ficam fora.
+//! BRDFs of the built-in shading models (prism-0cz.2, `docs/phase-5-design.md` §2.4/§6.2): the
+//! `light()` of `bevy_prism::shading::{toon, foliage, cloth}` evaluated in a kernel
+//! (`shaders/shading_brdf.wesl`) over 64 random directions, against the same math on the CPU:
+//! error ≤ 1e-4 × max(1, |ref|). Two surfaces: one with `Surface.custom = 0` (the defaults) and
+//! one with explicit parameters. Samples closer than 1e-3 to a `Toon` step (`step`) are left out.
 //!
 //!   cargo test -p prism_material --test shading_brdf
 
@@ -97,7 +97,7 @@ fn toon_steps(x01: f32, bands: f32, soft: f32) -> f32 {
     (x.floor() + smoothstep(1.0 - w, 1.0, fract(x))) / bands
 }
 
-/// `None` = perto demais de um degrau (`step`) para comparar.
+/// `None` = too close to a step (`step`) to compare.
 fn toon(d: &Dir, s: &Surf, c: Vec4) -> Option<Vec3> {
     let bands = param(c.x, 3.0).round().max(1.0);
     let highlight = param(c.y, 0.04);
@@ -202,7 +202,7 @@ fn dirs() -> Vec<Dir> {
                     break v;
                 }
             };
-            // Três em quatro na frente (o resto testa o lado de trás: translucidez, cortes).
+            // Three in four on the front (the rest test the back side: translucency, cutoffs).
             let l = loop {
                 let l = unit();
                 if (i % 4 == 3) == (n.dot(l) < 0.0) {
@@ -287,19 +287,19 @@ fn shading_brdfs_match_cpu(gpu: &mut GpuTestContext) {
                 worst[m] = worst[m].max(e);
                 assert!(
                     e <= 1e-4,
-                    "{} (superfície {si}, direção {i}): GPU {g} vs CPU {r} (erro {e:e})",
+                    "{} (surface {si}, direction {i}): GPU {g} vs CPU {r} (error {e:e})",
                     names[m]
                 );
             }
         }
         println!(
-            "superfície {si}: erro relativo máximo toon {:e}, foliage {:e}, cloth {:e}",
+            "surface {si}: max relative error toon {:e}, foliage {:e}, cloth {:e}",
             worst[0], worst[1], worst[2]
         );
     }
-    println!("amostras comparadas (toon, foliage, cloth): {compared:?}");
+    println!("samples compared (toon, foliage, cloth): {compared:?}");
     assert!(
         compared[0] >= 2 * N - 8,
-        "degraus demais pulados: {compared:?}"
+        "too many steps skipped: {compared:?}"
     );
 }

@@ -1,17 +1,17 @@
-//! Validação do módulo do **usuário** contra o layout gerado do material (prism-aov.27).
+//! Validation of the **user** module against the material's generated layout (prism-aov.27).
 //!
-//! O módulo do usuário não tem entry point e não passa pelo naga (ver [`super::varyings`]); aqui
-//! ele é analisado pela AST do WESL e comparado com o que o `#[derive(SurfaceMaterial)]` gera
-//! ([`MaterialBinding`]s, globals). Sem isso, um binding escrito à mão com o tipo errado só
-//! falhava na criação do pipeline, com um erro do wgpu sem arquivo nem linha.
+//! The user module has no entry point and does not go through naga (see [`super::varyings`]);
+//! here it is parsed with the WESL AST and compared with what `#[derive(SurfaceMaterial)]`
+//! generates ([`MaterialBinding`]s, globals). Without this, a hand-written binding with the wrong
+//! type only failed at pipeline creation, with a wgpu error with no file or line.
 //!
-//! | Caso | Diagnóstico (`prism::binding`, com `arquivo:linha`) |
+//! | Case | Diagnostic (`prism::binding`, with `file:line`) |
 //! |---|---|
-//! | `@group(3) @binding(N) var ..` escrito à mão com nome, tipo de recurso ou tipo WGSL diferentes do gerado | erro, com o que o Rust declara e "importe `prism_generated::<nome>`" |
-//! | `@binding(N)` que o material não tem, ou `@group` ≠ 3 | erro |
-//! | `import bevy_prism::globals::x` sem `#[material(globals(X))]` | erro, com a sugestão do atributo |
-//! | `<nome>::campo` (ou `prism_generated::<nome>::campo`) que o módulo gerado não declara | erro com "você quis dizer" |
-//! | `<nome>::params.campo` (ou `<nome>::buf[i].campo`) com um campo que o struct gerado não tem (prism-aov.39) | erro com "você quis dizer" e os campos do struct |
+//! | hand-written `@group(3) @binding(N) var ..` whose name, resource kind or WGSL type differs from the generated one | error, with what Rust declares and "import `prism_generated::<name>`" |
+//! | `@binding(N)` the material does not have, or `@group` ≠ 3 | error |
+//! | `import bevy_prism::globals::x` without `#[material(globals(X))]` | error, suggesting the attribute |
+//! | `<name>::field` (or `prism_generated::<name>::field`) that the generated module does not declare | error with "did you mean" |
+//! | `<name>::params.field` (or `<name>::buf[i].field`) with a field the generated struct does not have (prism-aov.39) | error with "did you mean" and the struct's fields |
 //!
 //! ```
 //! use prism_material::codegen::validate::validate_user_module;
@@ -42,7 +42,7 @@ fn compact(s: &str) -> String {
     s.chars().filter(|c| !c.is_whitespace()).collect()
 }
 
-/// Posição (`arquivo:linha:coluna` + trecho) do byte `offset` de `source`.
+/// Position (`file:line:column` + snippet) of byte `offset` in `source`.
 fn location(source: &str, file: &str, offset: usize) -> SourceLocation {
     let offset = offset.min(source.len());
     let before = &source[..offset];
@@ -62,7 +62,7 @@ fn location(source: &str, file: &str, offset: usize) -> SourceLocation {
     }
 }
 
-/// `source` com comentários (`//` e `/* */`) trocados por espaços (offsets preservados).
+/// `source` with comments (`//` and `/* */`) replaced by spaces (offsets preserved).
 fn strip_comments(source: &str) -> String {
     let b = source.as_bytes();
     let mut out = b.to_vec();
@@ -93,7 +93,7 @@ fn strip_comments(source: &str) -> String {
     String::from_utf8(out).unwrap_or_else(|_| source.to_string())
 }
 
-/// Um import achatado: caminho completo e o nome local.
+/// A flattened import: full path and local name.
 struct FlatImport {
     path: Vec<String>,
     local: String,
@@ -137,7 +137,7 @@ fn flatten_imports(unit: &TranslationUnit) -> Vec<FlatImport> {
     out
 }
 
-/// `u32` de uma expressão de `@group`/`@binding` (`3`, `3u`, `constants::MATERIAL_BIND_GROUP`).
+/// `u32` of a `@group`/`@binding` expression (`3`, `3u`, `constants::MATERIAL_BIND_GROUP`).
 fn attr_u32(expr: &str) -> Option<u32> {
     let e = compact(expr);
     if e.ends_with("MATERIAL_BIND_GROUP") {
@@ -163,7 +163,7 @@ fn expected_desc(b: &MaterialBinding) -> String {
     }
 }
 
-/// O que um `var` escrito à mão declara, comparado com o binding gerado. `None` = compatível.
+/// What a hand-written `var` declares, compared with the generated binding. `None` = compatible.
 fn binding_problem(
     b: &MaterialBinding,
     name: &str,
@@ -175,7 +175,7 @@ fn binding_problem(
         (MaterialBindingKind::StorageRead, Some((AddressSpace::Storage, access))) => {
             if matches!(access, Some(AccessMode::ReadWrite | AccessMode::Write)) {
                 return Some(
-                    "materiais só leem storage (`var<storage, read>`); escreva o buffer num kernel"
+                    "materials only read storage (`var<storage, read>`); write the buffer in a kernel"
                         .into(),
                 );
             }
@@ -190,7 +190,7 @@ fn binding_problem(
         _ => false,
     };
     if !kind_ok {
-        return Some("tipo de recurso diferente".into());
+        return Some("different resource kind".into());
     }
     let type_ok = match &b.kind {
         MaterialBindingKind::Uniform => b.wgsl_type.is_empty() || ty == compact(&b.wgsl_type),
@@ -204,18 +204,19 @@ fn binding_problem(
         }
     };
     if !type_ok {
-        return Some(format!("tipo `{ty}` diferente"));
+        return Some(format!("different type `{ty}`"));
     }
     if name != b.name {
-        return Some(format!("nome `{name}` diferente de `{}`", b.name));
+        return Some(format!("name `{name}` differs from `{}`", b.name));
     }
     None
 }
 
-/// Valida o módulo do usuário `source` (arquivo `file`) do material `material` contra o layout
-/// gerado (`bindings` + `globals`, os nomes dos `MaterialGlobals` de `globals(..)` na ordem,
-/// nos bindings 110..). Devolve os diagnósticos (vazio = ok). Um módulo não analisável devolve
-/// vazio: o erro de sintaxe é do compilador do Bevy, com arquivo e linha.
+/// Validates the user module `source` (file `file`) of material `material` against the
+/// generated layout (`bindings` + `globals`, the names of the `MaterialGlobals` from
+/// `globals(..)` in order, at bindings 110..). Returns the diagnostics (empty = ok). A module
+/// that cannot be parsed returns nothing: the syntax error belongs to Bevy's compiler, with file
+/// and line.
 pub fn validate_user_module(
     source: &str,
     file: &str,
@@ -245,7 +246,7 @@ pub fn validate_user_module(
             .with_location(Some(location(source, file, offset)))
     };
 
-    // 1. Bindings escritos à mão.
+    // 1. Hand-written bindings.
     for decl in &unit.global_declarations {
         let GlobalDeclaration::Declaration(d) = &**decl else {
             continue;
@@ -272,8 +273,8 @@ pub fn validate_user_module(
                 .unwrap_or_default();
         let offset = decl.span().start;
         let import_help = format!(
-            "não declare os bindings do material à mão: `import {module};` e use \
-             `{material}::<campo>`"
+            "do not declare the material's bindings by hand: `import {module};` and use \
+             `{material}::<field>`"
         );
         if let Some(g) = attr_u32(&group)
             && g != MATERIAL_BIND_GROUP
@@ -281,9 +282,9 @@ pub fn validate_user_module(
             out.push(
                 diag(
                     format!(
-                        "o binding `{name}` está em @group({g}), mas o grupo do material é \
-                         @group({MATERIAL_BIND_GROUP}) (`constants::MATERIAL_BIND_GROUP`); os \
-                         grupos 0–2 são do Bevy"
+                        "binding `{name}` is in @group({g}), but the material group is \
+                         @group({MATERIAL_BIND_GROUP}) (`constants::MATERIAL_BIND_GROUP`); \
+                         groups 0–2 belong to Bevy"
                     ),
                     offset,
                 )
@@ -298,21 +299,21 @@ pub fn validate_user_module(
             None => {
                 let mut d = diag(
                     format!(
-                        "o shader declara `{name}` em @binding({slot}), que o material \
-                         `{material}` não tem"
+                        "the shader declares `{name}` at @binding({slot}), which material \
+                         `{material}` does not have"
                     ),
                     offset,
                 );
                 if let Some(s) = did_you_mean(&name, layout.iter().map(|b| b.name.as_str())) {
-                    let b = layout.iter().find(|b| b.name == s).expect("candidato");
+                    let b = layout.iter().find(|b| b.name == s).expect("candidate");
                     d = d.with_help(format!(
-                        "você quis dizer `{s}` (@binding({}))? {import_help}",
+                        "did you mean `{s}` (@binding({}))? {import_help}",
                         b.binding
                     ));
                 } else {
                     d = d.with_help(format!(
-                        "declare o campo no struct do material (`#[param]`, `#[texture]`, \
-                         `#[storage(read)]`, ..) ou {import_help}"
+                        "declare the field in the material struct (`#[param]`, `#[texture]`, \
+                         `#[storage(read)]`, ..) or {import_help}"
                     ));
                 }
                 out.push(d);
@@ -322,13 +323,13 @@ pub fn validate_user_module(
                     out.push(
                         diag(
                             format!(
-                                "binding incompatível em @binding({slot}) do material \
+                                "mismatch in binding @binding({slot}) of material \
                                  `{material}`: {problem}"
                             ),
                             offset,
                         )
-                        .with_label(format!("o shader declara `{name}: {ty}`"))
-                        .with_note(format!("o material gera `{}`", expected_desc(b)))
+                        .with_label(format!("the shader declares `{name}: {ty}`"))
+                        .with_note(format!("the material generates `{}`", expected_desc(b)))
                         .with_help(import_help),
                     );
                 }
@@ -336,7 +337,7 @@ pub fn validate_user_module(
         }
     }
 
-    // 2. Imports: globals não declarados e itens inexistentes do módulo gerado.
+    // 2. Imports: undeclared globals and nonexistent items of the generated module.
     let generated: Vec<String> = {
         let mut v: Vec<String> = layout.iter().map(|b| b.name.clone()).collect();
         v.extend(
@@ -385,14 +386,14 @@ pub fn validate_user_module(
                 out.push(
                     diag(
                         format!(
-                            "o shader importa `bevy_prism::globals::{g}`, mas o material \
-                             `{material}` não declara esses globals: o binding não estaria no \
-                             layout do pipeline"
+                            "the shader imports `bevy_prism::globals::{g}`, but material \
+                             `{material}` does not declare those globals: the binding would not \
+                             be in the pipeline layout"
                         ),
                         offset,
                     )
                     .with_help(format!(
-                        "acrescente `globals({ty})` (o tipo com `#[derive(MaterialGlobals)]`) em \
+                        "add `globals({ty})` (the type with `#[derive(MaterialGlobals)]`) to \
                          `#[material(..)]`"
                     )),
                 );
@@ -402,7 +403,7 @@ pub fn validate_user_module(
                 if *m == material && !generated.iter().any(|g| g == item) =>
             {
                 out.push(unknown_item(
-                    diag(format!("`{module}` não declara `{item}`"), offset),
+                    diag(format!("`{module}` does not declare `{item}`"), offset),
                     item,
                     &generated,
                 ));
@@ -411,7 +412,7 @@ pub fn validate_user_module(
         }
     }
 
-    // 3. `alias::item` / `prism_generated::<nome>::item` no código.
+    // 3. `alias::item` / `prism_generated::<name>::item` in the code.
     let mut prefixes: Vec<String> = aliases.iter().map(|a| format!("{a}::")).collect();
     prefixes.push(format!("{module}::"));
     let is_id = |c: char| c.is_ascii_alphanumeric() || c == '_';
@@ -433,7 +434,7 @@ pub fn validate_user_module(
             if item.is_empty() || rest[item.len()..].starts_with("::") {
                 continue;
             }
-            // prism-aov.39: `params.campo` / `buf[i].campo` com um campo que o struct não tem.
+            // prism-aov.39: `params.field` / `buf[i].field` with a field the struct does not have.
             if let Some(b) = layout.iter().find(|b| b.name == item) {
                 if let (Some((ty, fields)), Some((field, at))) = (
                     binding_struct_fields(b),
@@ -447,17 +448,17 @@ pub fn validate_user_module(
                         reported.push(key);
                         let mut d = diag(
                             format!(
-                                "`{material}::{item}` é um `{ty}`, que não tem o campo `{field}`"
+                                "`{material}::{item}` is a `{ty}`, which has no field `{field}`"
                             ),
                             offset,
                         )
-                        .with_note(format!("os campos de `{ty}`: {}", fields.join(", ")));
+                        .with_note(format!("the fields of `{ty}`: {}", fields.join(", ")));
                         if let Some(s) = did_you_mean(&field, fields.iter().map(String::as_str)) {
-                            d = d.with_help(format!("você quis dizer `{s}`?"));
+                            d = d.with_help(format!("did you mean `{s}`?"));
                         } else if b.kind == MaterialBindingKind::Uniform {
                             d = d.with_help(
-                                "os campos de `params` são os `#[param]` do material (em \
-                                 snake_case, como no Rust)",
+                                "the fields of `params` are the material's `#[param]` fields (in \
+                                 snake_case, as in Rust)",
                             );
                         }
                         out.push(d);
@@ -468,14 +469,14 @@ pub fn validate_user_module(
             if generated.contains(&item) || reported.contains(&item) {
                 continue;
             }
-            // A linha do `import` já foi tratada acima.
+            // The `import` line was already handled above.
             let line_start = code[..at].rfind('\n').map_or(0, |i| i + 1);
             if code[line_start..at].trim_start().starts_with("import") {
                 continue;
             }
             reported.push(item.clone());
             out.push(unknown_item(
-                diag(format!("`{module}` não declara `{item}`"), from),
+                diag(format!("`{module}` does not declare `{item}`"), from),
                 &item,
                 &generated,
             ));
@@ -484,8 +485,8 @@ pub fn validate_user_module(
     out
 }
 
-/// Os campos de `struct Nome { .. }` (a declaração de um [`StructDef`](prism_gpu::StructDef)),
-/// sem os atributos (`@align`, `@size`).
+/// The fields of `struct Name { .. }` (the declaration of a [`StructDef`](prism_gpu::StructDef)),
+/// without the attributes (`@align`, `@size`).
 fn struct_fields(source: &str) -> Vec<String> {
     let (Some(open), Some(close)) = (source.find('{'), source.rfind('}')) else {
         return Vec::new();
@@ -494,7 +495,7 @@ fn struct_fields(source: &str) -> Vec<String> {
     body.split([',', ';'])
         .filter_map(|part| {
             let mut p = part.trim();
-            // Atributos: `@nome` ou `@nome(..)`.
+            // Attributes: `@name` or `@name(..)`.
             while let Some(rest) = p.strip_prefix('@') {
                 let name_end = rest
                     .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
@@ -511,21 +512,21 @@ fn struct_fields(source: &str) -> Vec<String> {
         .collect()
 }
 
-/// Os campos do struct `wgsl_type` (o tipo de um uniform, ou o elemento de um storage) do
-/// binding `b`, se for um struct conhecido.
+/// The fields of the `wgsl_type` struct (a uniform's type, or a storage's element) of binding
+/// `b`, if it is a known struct.
 fn binding_struct_fields(b: &MaterialBinding) -> Option<(String, Vec<String>)> {
     let ty = compact(&b.wgsl_type);
     let def = b.structs.iter().find(|s| s.name == ty)?;
     Some((def.name.to_string(), struct_fields(&def.source)))
 }
 
-/// O campo acessado depois de `item` em `rest` (`.campo` ou `[..].campo`): `(campo, offset do
-/// campo em rest)`.
+/// The field accessed after `item` in `rest` (`.field` or `[..].field`): `(field, offset of the
+/// field in rest)`.
 fn accessed_field(rest: &str) -> Option<(String, usize)> {
     let is_id = |c: char| c.is_ascii_alphanumeric() || c == '_';
     let mut i = 0;
     let b = rest.as_bytes();
-    // `[..]` (balanceado), espaços permitidos.
+    // `[..]` (balanced), whitespace allowed.
     while i < b.len() && b[i].is_ascii_whitespace() {
         i += 1;
     }
@@ -562,12 +563,15 @@ fn accessed_field(rest: &str) -> Option<(String, usize)> {
 
 fn unknown_item(d: ShaderDiagnostic, item: &str, generated: &[String]) -> ShaderDiagnostic {
     match did_you_mean(item, generated.iter().map(String::as_str)) {
-        Some(s) => d.with_help(format!("você quis dizer `{s}`?")),
-        None => d.with_note(format!("o módulo gerado declara: {}", generated.join(", "))),
+        Some(s) => d.with_help(format!("did you mean `{s}`?")),
+        None => d.with_note(format!(
+            "the generated module declares: {}",
+            generated.join(", ")
+        )),
     }
 }
 
-/// Tipo WGSL normalizado de uma assinatura (`vec3f` → `vec3<f32>`, `light::LightInput` →
+/// Normalized WGSL type of a signature (`vec3f` → `vec3<f32>`, `light::LightInput` →
 /// `LightInput`).
 fn signature_type(ty: &str) -> String {
     let t = compact(ty);
@@ -582,11 +586,11 @@ fn signature_type(ty: &str) -> String {
     }
 }
 
-/// Assinaturas do `light@1` (`docs/surface-contract.md` §7) no módulo do usuário de um material
-/// `model = Custom`: `fn light(l: LightInput, s: Surface) -> vec3<f32>` (obrigatória) e
-/// `fn ambient(a: AmbientInput, s: Surface) -> vec3<f32>` (opcional). Erros com `arquivo:linha`
-/// (código `prism::light`). Um módulo não analisável devolve vazio (o erro de sintaxe é do
-/// compilador).
+/// `light@1` signatures (`docs/surface-contract.md` §7) in the user module of a
+/// `model = Custom` material: `fn light(l: LightInput, s: Surface) -> vec3<f32>` (required) and
+/// `fn ambient(a: AmbientInput, s: Surface) -> vec3<f32>` (optional). Errors with `file:line`
+/// (code `prism::light`). A module that cannot be parsed returns nothing (the syntax error
+/// belongs to the compiler).
 ///
 /// ```
 /// use prism_material::codegen::validate::validate_light_functions;
@@ -636,7 +640,7 @@ pub fn validate_light_functions(source: &str, file: &str, material: &str) -> Vec
         if params == expected_params && ret == "vec3<f32>" {
             continue;
         }
-        // O span da declaração começa nos atributos; aponta para o `fn`.
+        // The declaration span starts at the attributes; point at the `fn`.
         let start = decl.span().start;
         let offset = code[start..].find("fn").map_or(start, |p| start + p);
         let expected = format!("fn {name}({input}, s: Surface) -> vec3<f32>");
@@ -644,14 +648,14 @@ pub fn validate_light_functions(source: &str, file: &str, material: &str) -> Vec
         out.push(
             diag(
                 format!(
-                    "`fn {name}` do material `{material}` (model = Custom) tem a assinatura \
-                     errada: o light@1 espera `{expected}`"
+                    "`fn {name}` of material `{material}` (model = Custom) has the wrong \
+                     signature: light@1 expects `{expected}`"
                 ),
                 offset,
             )
-            .with_label(format!("o shader declara `{found}`"))
+            .with_label(format!("the shader declares `{found}`"))
             .with_help(format!(
-                "`{expected}` (importe `bevy_prism::light::{{LightInput, AmbientInput}}` e \
+                "`{expected}` (import `bevy_prism::light::{{LightInput, AmbientInput}}` and \
                  `bevy_prism::surface::Surface`)"
             )),
         );
@@ -660,16 +664,16 @@ pub fn validate_light_functions(source: &str, file: &str, material: &str) -> Vec
         let offset = code.find("fn surface").unwrap_or(0);
         let mut d = diag(
             format!(
-                "o material `{material}` tem model = Custom, mas o módulo não declara \
-                 `fn light(l: LightInput, s: Surface) -> vec3<f32>` (obrigatória)"
+                "material `{material}` has model = Custom, but the module does not declare \
+                 `fn light(l: LightInput, s: Surface) -> vec3<f32>` (required)"
             ),
             offset,
         );
         if let Some(s) = did_you_mean("light", fn_names.iter().map(String::as_str)) {
-            d = d.with_help(format!("você quis dizer `{s}`? renomeie para `light`"));
+            d = d.with_help(format!("did you mean `{s}`? rename it to `light`"));
         } else {
             d = d.with_help(
-                "declare `fn light(l: LightInput, s: Surface) -> vec3<f32>` (por exemplo, \
+                "declare `fn light(l: LightInput, s: Surface) -> vec3<f32>` (for example, \
                  `return bevy_prism::light_std::standard(l, s);`)",
             );
         }
@@ -678,7 +682,7 @@ pub fn validate_light_functions(source: &str, file: &str, material: &str) -> Vec
     out
 }
 
-/// Código dos diagnósticos de assinatura do `light@1`.
+/// Code of the `light@1` signature diagnostics.
 pub const LIGHT_SIGNATURE: &str = "prism::light";
 
 #[cfg(test)]
@@ -702,22 +706,22 @@ mod tests {
              fn ambient(a: light::AmbientInput, s: Surface) -> vec3f {{ return vec3(0.0); }}"
         );
         assert!(validate_light_functions(&ok, "m.wesl", "m").is_empty());
-        // Sem light: erro com "você quis dizer".
+        // No light: error with "did you mean".
         let missing = format!(
             "{SURF}\nfn lights(l: LightInput, s: Surface) -> vec3<f32> {{ return l.radiance; }}"
         );
         let d = validate_light_functions(&missing, "m.wesl", "m");
         assert_eq!(d.len(), 1);
         assert!(d[0].help.join(" ").contains("`lights`"), "{d:?}");
-        // Retorno errado, na linha do fn.
+        // Wrong return type, on the fn's line.
         let bad = format!(
-            "{SURF}\n\n// comentário\n@must_use\nfn light(l: LightInput, s: Surface) -> vec4<f32> {{ return vec4(0.0); }}"
+            "{SURF}\n\n// comment\n@must_use\nfn light(l: LightInput, s: Surface) -> vec4<f32> {{ return vec4(0.0); }}"
         );
         let d = validate_light_functions(&bad, "m.wesl", "m");
         assert_eq!(d.len(), 1);
         assert_eq!(d[0].line, Some(5));
         assert_eq!(d[0].code.as_deref(), Some(LIGHT_SIGNATURE));
-        // ambient com parâmetros errados.
+        // ambient with wrong parameters.
         let bad = format!(
             "{SURF}\nfn light(l: LightInput, s: Surface) -> vec3<f32> {{ return l.radiance; }}\n\
              fn ambient(a: AmbientInput) -> vec3<f32> {{ return vec3(0.0); }}"
@@ -733,13 +737,13 @@ mod tests {
             "import bevy_prism::surface::{{SurfaceInput, Surface, default_surface}};
 import prism_generated::rock;
 import bevy_prism::globals::weather::weather;
-// rock::nao_existe num comentário não conta
+// rock::does_not_exist in a comment does not count
 fn f() -> f32 {{ return rock::params.x + f32(rock::cells[0]) + weather.wind; }}
 {SURF}"
         );
         let d = validate_user_module(&src, "materials/rock.wesl", "rock", &layout(), &["weather"]);
         assert!(d.is_empty(), "{d:?}");
-        // Bindings escritos à mão iguais aos gerados também são aceitos.
+        // Hand-written bindings identical to the generated ones are accepted too.
         let src = format!(
             "@group(3) @binding(1) var albedo: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(3) var<storage, read> cells: array<u32>;
@@ -769,14 +773,14 @@ fn f() -> f32 {{ return rock::params.x + f32(rock::cells[0]) + weather.wind; }}
             assert_eq!(x.file.as_deref(), Some("materials/rock.wesl"));
             assert_eq!(x.code.as_deref(), Some(BINDING_MISMATCH));
         }
-        assert!(d[0].message.contains("tipo `texture_3d<f32>`"), "{}", d[0]);
-        assert!(d[1].message.contains("nome `cels`"), "{}", d[1]);
+        assert!(d[0].message.contains("type `texture_3d<f32>`"), "{}", d[0]);
+        assert!(d[1].message.contains("name `cels`"), "{}", d[1]);
         assert!(d[2].message.contains("array<f32>"), "{}", d[2]);
         assert!(d[2].notes[0].contains("array<u32>"), "{}", d[2]);
         assert!(d[3].help[0].contains("`albedo`"), "{}", d[3]);
         assert!(d[4].message.contains("@group(2)"), "{}", d[4]);
-        assert!(d[5].message.contains("só leem"), "{}", d[5]);
-        // O formato do rustc, com arquivo:linha.
+        assert!(d[5].message.contains("only read"), "{}", d[5]);
+        // The rustc format, with file:line.
         let text = d[0].to_string();
         assert!(text.contains("materials/rock.wesl:3:1"), "{text}");
     }
@@ -815,11 +819,7 @@ fn f(i: u32) -> f32 {{
         let d = validate_user_module(&src, "materials/rock.wesl", "rock", &layout, &[]);
         let lines: Vec<u32> = d.iter().map(|d| d.line.unwrap()).collect();
         assert_eq!(lines, [4, 5, 5], "{d:#?}");
-        assert!(
-            d[0].message.contains("não tem o campo `wetnes`"),
-            "{}",
-            d[0]
-        );
+        assert!(d[0].message.contains("has no field `wetnes`"), "{}", d[0]);
         assert!(d[0].help[0].contains("`wetness`"), "{}", d[0]);
         assert!(
             d[0].notes[0].contains("roughness, wetness, tint"),

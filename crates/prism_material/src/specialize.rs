@@ -1,15 +1,15 @@
-//! `Material::specialize` comum dos surface materials (`docs/phase-3-design.md` §3.6).
+//! Shared `Material::specialize` of the surface materials (`docs/phase-3-design.md` §3.6).
 //!
-//! O prepass e as sombras do Bevy usam `PrimitiveState::default()` (sem cull; A3) e chamam o
-//! `specialize` do material; só o `StandardMaterial` põe o `cull_mode` em todos os passes. Um
-//! surface material tem de fazer o mesmo, senão um material masked mostra as faces de trás pelos
-//! buracos e as sombras mudam.
+//! Bevy's prepass and shadows use `PrimitiveState::default()` (no culling; A3) and call the
+//! material's `specialize`; only `StandardMaterial` sets `cull_mode` in every pass. A surface
+//! material has to do the same, otherwise a masked material shows its back faces through the
+//! holes and the shadows change.
 //!
-//! Ordem de [`specialize_surface_material`] (§3.6): (1) defs `PRISM_*` do pass; (2) defs
-//! `STANDARD_MATERIAL_*` das features; (3) defs dos `#[variant]`, `HAS_*` e globals (vindos da
-//! chave); (4) `cull_mode`; (5) `depth_stencil` (escrita, comparação, bias); (6) layout de vértice:
-//! `ATTRIBUTE_NORMAL` no prepass só-de-profundidade e nas sombras ([`prepass_normals`]). O hook do
-//! usuário roda depois, no código gerado.
+//! Order of [`specialize_surface_material`] (§3.6): (1) the pass's `PRISM_*` defs; (2) the
+//! features' `STANDARD_MATERIAL_*` defs; (3) the `#[variant]`, `HAS_*` and globals defs (from the
+//! key); (4) `cull_mode`; (5) `depth_stencil` (write, compare, bias); (6) vertex layout:
+//! `ATTRIBUTE_NORMAL` in the depth-only prepass and in shadows ([`prepass_normals`]). The user
+//! hook runs afterwards, in the generated code.
 
 use prism_bevy_compat::material::{
     BlendComponent, BlendFactor, BlendOperation, BlendState, CompareFunction, Face,
@@ -19,16 +19,16 @@ use prism_bevy_compat::material::{
 
 use crate::material::SurfaceMaterialInfo;
 
-/// Estado de render por material que muda o pipeline.
+/// Per-material render state that changes the pipeline.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SurfaceRenderState {
-    /// Face descartada (`None` = sem cull).
+    /// Culled face (`None` = no culling).
     pub cull: Option<Face>,
-    /// `DepthBiasState::constant` (o `depth_bias` do `StandardMaterial`).
+    /// `DepthBiasState::constant` (the `StandardMaterial`'s `depth_bias`).
     pub depth_bias: i32,
-    /// `false` desliga a escrita de profundidade (o Bevy já a desliga nos transparentes).
+    /// `false` turns off depth writes (Bevy already turns them off for transparent objects).
     pub depth_write: bool,
-    /// Substitui a comparação de profundidade (`Some(Always)` com `depth_test = false`).
+    /// Overrides the depth comparison (`Some(Always)` with `depth_test = false`).
     pub depth_compare: Option<CompareFunction>,
 }
 
@@ -43,7 +43,7 @@ impl Default for SurfaceRenderState {
     }
 }
 
-/// Defs `PRISM_*` do pass (contrato §2.3) presentes nos defs do vertex de `descriptor`.
+/// The pass's `PRISM_*` defs (contract §2.3) present in the vertex defs of `descriptor`.
 pub fn pass_defs(descriptor: &RenderPipelineDescriptor) -> Vec<ShaderDefVal> {
     let vdefs = &descriptor.vertex.shader_defs;
     let mut out = Vec::new();
@@ -64,7 +64,7 @@ pub fn pass_defs(descriptor: &RenderPipelineDescriptor) -> Vec<ShaderDefVal> {
     out
 }
 
-/// Acrescenta `defs` ao vertex e ao fragment.
+/// Appends `defs` to the vertex and fragment.
 pub fn push_defs(descriptor: &mut RenderPipelineDescriptor, defs: &[ShaderDefVal]) {
     descriptor.vertex.shader_defs.extend(defs.iter().cloned());
     if let Some(f) = descriptor.fragment.as_mut() {
@@ -72,9 +72,9 @@ pub fn push_defs(descriptor: &mut RenderPipelineDescriptor, defs: &[ShaderDefVal
     }
 }
 
-/// Aplica a `descriptor`, em qualquer pass: os defs `PRISM_*` (vertex e fragment), o
-/// `cull_mode` (invertido com `MeshPipelineKey::INVERT_CULLING`, como o `StandardMaterial`) e o
-/// `depth_stencil` de `state`.
+/// Applies to `descriptor`, in any pass: the `PRISM_*` defs (vertex and fragment), the
+/// `cull_mode` (inverted with `MeshPipelineKey::INVERT_CULLING`, like `StandardMaterial`) and the
+/// `depth_stencil` of `state`.
 pub fn specialize_surface(
     descriptor: &mut RenderPipelineDescriptor,
     mesh_key: MeshPipelineKey,
@@ -100,9 +100,9 @@ pub fn specialize_surface(
     }
 }
 
-/// Defs `STANDARD_MATERIAL_*` das features de `info` (só no fragment, como o
-/// `StandardMaterial`). A transmissão especular só vale com `VIEW_TRANSMISSION_TEXTURE`; com ela,
-/// o `LOAD_PREPASS_NORMALS` sai (`pbr_material.rs`).
+/// `STANDARD_MATERIAL_*` defs for the features of `info` (fragment only, like
+/// `StandardMaterial`). Specular transmission only applies with `VIEW_TRANSMISSION_TEXTURE`; with
+/// it, `LOAD_PREPASS_NORMALS` is removed (`pbr_material.rs`).
 pub fn feature_defs(
     descriptor: &mut RenderPipelineDescriptor,
     mesh_key: MeshPipelineKey,
@@ -127,18 +127,17 @@ pub fn feature_defs(
         defs.push("STANDARD_MATERIAL_SPECULAR_TRANSMISSION".into());
         defs.retain(|d| d != &ShaderDefVal::from("LOAD_PREPASS_NORMALS"));
     }
-    // Como o `StandardMaterial`: este def não depende da textura de transmissão da view.
+    // Like `StandardMaterial`: this def does not depend on the view's transmission texture.
     if f.subsurface || f.transmission {
         defs.push("STANDARD_MATERIAL_DIFFUSE_OR_SPECULAR_TRANSMISSION".into());
     }
 }
 
-/// Passo (6): no prepass só-de-profundidade e nas sombras, acrescenta a normal da mesh ao layout
-/// de vértice (def `PRISM_PREPASS_NORMALS`), para o hook `vertex()` receber a normal real em
-/// todos os passes (§3.3). Feito **sempre**, com ou sem hook: o hook é detectado quando o módulo
-/// do usuário carrega, e o Bevy recompila um pipeline que já existe com o descriptor antigo
-/// quando o shader muda (sem chamar o `specialize` de novo). Custo: um atributo a mais lido nas
-/// sombras.
+/// Step (6): in the depth-only prepass and in shadows, adds the mesh normal to the vertex layout
+/// (def `PRISM_PREPASS_NORMALS`), so the `vertex()` hook receives the real normal in every pass
+/// (§3.3). Done **always**, with or without a hook: the hook is detected when the user module
+/// loads, and Bevy recompiles an existing pipeline with the old descriptor when the shader
+/// changes (without calling `specialize` again). Cost: one extra attribute read in shadows.
 pub fn prepass_normals(
     descriptor: &mut RenderPipelineDescriptor,
     layout: &MeshVertexBufferLayoutRef,
@@ -146,9 +145,9 @@ pub fn prepass_normals(
     add_prepass_normal_attribute(descriptor, layout).map(|_| ())
 }
 
-/// O `specialize` gerado por `#[derive(SurfaceMaterial)]`: o label [`pipeline_label`] +
+/// The `specialize` generated by `#[derive(SurfaceMaterial)]`: the [`pipeline_label`] label +
 /// [`specialize_surface`] +
-/// [`feature_defs`] + `extra` (defs dos `#[variant]`, `HAS_*` e globals) no vertex e no
+/// [`feature_defs`] + `extra` (the `#[variant]`, `HAS_*` and globals defs) in the vertex and
 /// fragment + [`prepass_normals`].
 pub fn specialize_surface_material(
     descriptor: &mut RenderPipelineDescriptor,
@@ -165,11 +164,11 @@ pub fn specialize_surface_material(
     prepass_normals(descriptor, layout)
 }
 
-/// Variante de debug (`docs/phase-4-design.md` §4.1, só com a feature `debug` e a variante
-/// ligada): no fragment do main pass e do G-buffer do deferred, os defs `PRISM_DEBUG*` de
-/// [`prism_debug::material_defs`]. O vertex, o prepass e as sombras não mudam (o binding 127 é
-/// só fragment e lá `bevy_prism::debug` é no-op). No modo `Overdraw`, o main pass soma (blend
-/// aditivo) e não testa profundidade.
+/// Debug variant (`docs/phase-4-design.md` §4.1, only with the `debug` feature and the variant
+/// on): in the fragment of the main pass and of the deferred G-buffer, the `PRISM_DEBUG*` defs
+/// from [`prism_debug::material_defs`]. The vertex, prepass and shadows do not change (binding
+/// 127 is fragment-only and `bevy_prism::debug` is a no-op there). In `Overdraw` mode, the main
+/// pass accumulates (additive blend) and does not test depth.
 pub fn specialize_debug(
     descriptor: &mut RenderPipelineDescriptor,
     debug: &prism_debug::DebugKey,
@@ -188,8 +187,8 @@ pub fn specialize_debug(
     let Some(frag) = descriptor.fragment.as_mut() else {
         return;
     };
-    // Modo `Complexity` (prism-sjr.30): o tamanho medido do WGSL desta variante, pela chave dos
-    // defs antes dos `PRISM_DEBUG*` (os mesmos que o main world vê no descritor).
+    // `Complexity` mode (prism-sjr.30): the measured WGSL size of this variant, keyed by the
+    // defs before the `PRISM_DEBUG*` ones (the same ones the main world sees in the descriptor).
     let complexity = (main && debug.view() == prism_debug::DebugView::Complexity).then(|| {
         let key = prism_debug::complexity::key(prism_debug::name_id(material), &frag.shader_defs);
         prism_debug::complexity::kb(prism_debug::complexity::bytes(key))
@@ -224,16 +223,16 @@ pub fn specialize_debug(
     }
 }
 
-/// Id da variante (modo `VariantId` e registros do inspetor): hash de 32 bits da chave.
+/// Variant id (`VariantId` mode and inspector records): 32-bit hash of the key.
 pub fn variant_id<K: std::hash::Hash>(key: &K) -> u32 {
     use std::hash::BuildHasher;
     let v = bevy::platform::hash::FixedHasher.hash_one(key);
     ((v >> 32) as u32 ^ v as u32).max(1)
 }
 
-/// Label dos pipelines de surface material: `prism_material_<nome>_<pass>` (`main`, `prepass`
-/// (inclui as sombras) ou `deferred`), para o contador de pipelines por prefixo
-/// (`docs/phase-4-design.md` §6.2) e a atribuição de erros de GPU (§4.6).
+/// Label of surface material pipelines: `prism_material_<name>_<pass>` (`main`, `prepass`
+/// (includes shadows) or `deferred`), for the per-prefix pipeline counter
+/// (`docs/phase-4-design.md` §6.2) and GPU error attribution (§4.6).
 pub fn pipeline_label(name: &str, descriptor: &RenderPipelineDescriptor) -> String {
     let vdefs = &descriptor.vertex.shader_defs;
     let pass = if has_def(vdefs, "DEFERRED_PREPASS") {
@@ -246,12 +245,12 @@ pub fn pipeline_label(name: &str, descriptor: &RenderPipelineDescriptor) -> Stri
     format!("prism_material_{name}_{pass}")
 }
 
-/// Shader que não compila, posto no lugar dos shaders de um pipeline que passa do limite de
-/// storage buffers (R5): o `PipelineCache` do Bevy marca o pipeline como erro (sem chegar ao
-/// wgpu, que derrubaria o app) e a mensagem completa sai no log.
+/// Shader that does not compile, put in place of the shaders of a pipeline that exceeds the
+/// storage buffer limit (R5): Bevy's `PipelineCache` marks the pipeline as an error (without
+/// reaching wgpu, which would crash the app) and the full message goes to the log.
 pub const STORAGE_LIMIT_SHADER_SOURCE: &str = "\
-// Prism: este pipeline passa do limite de storage buffers por estágio (R5).
-// A lista dos bindings está no log (`error[prism::binding]`) e em
+// Prism: this pipeline exceeds the per-stage storage buffer limit (R5).
+// The list of bindings is in the log (`error[prism::binding]`) and in
 // `prism_material::specialize::storage_limit_reports()`.
 @vertex
 fn vertex() -> @builtin(position) vec4<f32> {
@@ -263,7 +262,7 @@ fn fragment() -> @location(0) vec4<f32> {
 }
 ";
 
-/// Handle estável do [`STORAGE_LIMIT_SHADER_SOURCE`] (registrado pelo `PrismMaterialPlugin`).
+/// Stable handle of [`STORAGE_LIMIT_SHADER_SOURCE`] (registered by `PrismMaterialPlugin`).
 pub fn storage_limit_shader() -> bevy::prelude::Handle<bevy::prelude::Shader> {
     bevy::prelude::Handle::Uuid(
         bevy::asset::uuid::Uuid::from_u128(0x5052_4953_4d5f_5235_0000_0000_0000_0001),
@@ -273,9 +272,9 @@ pub fn storage_limit_shader() -> bevy::prelude::Handle<bevy::prelude::Shader> {
 
 static STORAGE_LIMIT_REPORTS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
-/// Mensagens dos pipelines de surface material recusados por passar do limite de storage
-/// buffers por estágio (uma por material/estágio/conjunto de bindings), na ordem em que
-/// apareceram. Também saem no log.
+/// Messages of the surface material pipelines rejected for exceeding the per-stage storage
+/// buffer limit (one per material/stage/set of bindings), in the order they appeared. They also
+/// go to the log.
 pub fn storage_limit_reports() -> Vec<String> {
     STORAGE_LIMIT_REPORTS
         .lock()
@@ -283,13 +282,13 @@ pub fn storage_limit_reports() -> Vec<String> {
         .clone()
 }
 
-/// R5 (prism-aov.28, prism-aov.38): conta, por estágio (vertex/fragment), os storage buffers,
-/// as storage textures e os uniform buffers do `descriptor` completo (grupos do Bevy + o do
-/// material: `#[storage]`, `#[storage_texture]`, `#[uniform]`/params, instâncias e globals) e
-/// compara com [`prism_gpu::capabilities::stage_limit`]. Acima de um limite, registra a lista
-/// (log + [`storage_limit_reports`]) e troca os shaders pelo [`storage_limit_shader`], para o
-/// pipeline falhar no `PipelineCache` em vez de no wgpu. Chamado pelo `specialize` gerado,
-/// depois de [`specialize_surface_material`].
+/// R5 (prism-aov.28, prism-aov.38): counts, per stage (vertex/fragment), the storage buffers,
+/// storage textures and uniform buffers of the full `descriptor` (Bevy's groups + the
+/// material's: `#[storage]`, `#[storage_texture]`, `#[uniform]`/params, instances and globals)
+/// and compares them with [`prism_gpu::capabilities::stage_limit`]. Above a limit, it records
+/// the list (log + [`storage_limit_reports`]) and swaps the shaders for
+/// [`storage_limit_shader`], so the pipeline fails in the `PipelineCache` instead of in wgpu.
+/// Called by the generated `specialize`, after [`specialize_surface_material`].
 pub fn check_stage_limits<M: crate::material::SurfaceMaterial>(
     descriptor: &mut RenderPipelineDescriptor,
 ) {
@@ -297,7 +296,7 @@ pub fn check_stage_limits<M: crate::material::SurfaceMaterial>(
     use prism_bevy_compat::material::LayoutResourceKind;
     use prism_gpu::capabilities::StageResource;
     let pass = if has_def(&descriptor.vertex.shader_defs, "PREPASS_PIPELINE") {
-        "prepass/sombra/deferred"
+        "prepass/shadow/deferred"
     } else {
         "main pass"
     };
@@ -365,11 +364,11 @@ pub fn check_stage_limits<M: crate::material::SurfaceMaterial>(
                 &lines,
                 limit,
             ) {
-                // R5 com o binding de debug (`docs/phase-4-design.md` §4.1).
+                // R5 with the debug binding (`docs/phase-4-design.md` §4.1).
                 let msg = if lines.iter().any(|l| l.contains("feature `debug`")) {
                     format!(
-                        "{msg}\n  = help: desligue a feature `debug` ou reduza os `#[storage]` \
-                         (o buffer de debug ocupa um storage buffer do fragment)"
+                        "{msg}\n  = help: turn off the `debug` feature or reduce the `#[storage]` \
+                         fields (the debug buffer takes one fragment storage buffer)"
                     )
                 } else {
                     msg
@@ -389,17 +388,17 @@ pub fn check_stage_limits<M: crate::material::SurfaceMaterial>(
         let shader = storage_limit_shader();
         descriptor.vertex.shader = shader.clone();
         descriptor.vertex.entry_point = Some("vertex".into());
-        // `vertex.buffers` fica: o `SpecializedMeshPipelines` do Bevy indexa `buffers[0]`.
+        // `vertex.buffers` stays: Bevy's `SpecializedMeshPipelines` indexes `buffers[0]`.
         if let Some(f) = descriptor.fragment.as_mut() {
             f.shader = shader;
             f.entry_point = Some("fragment".into());
         }
-        // Os bind group layouts são criados antes da compilação: sem eles, nada chega ao wgpu.
+        // Bind group layouts are created before compilation: without them, nothing reaches wgpu.
         descriptor.layout.clear();
     }
 }
 
-/// Nome antigo de [`check_stage_limits`] (que agora também conta storage textures e uniform
+/// Old name of [`check_stage_limits`] (which now also counts storage textures and uniform
 /// buffers).
 pub fn check_storage_buffer_limit<M: crate::material::SurfaceMaterial>(
     descriptor: &mut RenderPipelineDescriptor,
@@ -443,7 +442,7 @@ mod tests {
         assert_eq!(ds.depth_compare, Some(CompareFunction::Always));
         assert_eq!(d.primitive.cull_mode, Some(Face::Front));
         assert!(has_def(&d.vertex.shader_defs, "PRISM_FORWARD"));
-        // INVERT_CULLING troca a face; o padrão não mexe na escrita/comparação.
+        // INVERT_CULLING flips the face; the default leaves write/compare untouched.
         let mut d = descriptor();
         specialize_surface(
             &mut d,

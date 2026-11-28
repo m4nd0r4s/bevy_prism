@@ -1,16 +1,16 @@
-//! `PostProcessMaterial` (Fase 5 §3.2–3.5, prism-0cz.4): o executor de pós do Prism.
+//! `PostProcessMaterial` (Phase 5 §3.2–3.5, prism-0cz.4): Prism's post-processing executor.
 //!
-//! - `post_vignette_matches_bevy`: uma vinheta escrita pelo usuário (a fórmula da `Vignette` do
-//!   Bevy) no `BeforeTonemap` = a `Vignette` do Bevy com os mesmos parâmetros, ≤ 1/255.
-//! - `post_outline_edges`: outline por depth + normal na `SpheresRow` (golden); bordas nas
-//!   silhuetas das esferas; controle sem o efeito com 0 pixels de borda.
-//! - `post_weight_zero`: peso 0 (campo `#[weight]` ou `PostWeight` da câmera) = sem efeito (0/255);
-//!   peso 0,5 fica entre os dois.
-//! - `post_order`: dois efeitos não comutativos (escala e soma): A,B ≠ B,A, cada ordem = golden.
-//! - `post_missing_prepass`: `reads(normal)` numa câmera sem `NormalPrepass`: um aviso, efeito
-//!   pulado, frame normal. `post_msaa_skipped`: `reads(..)` com MSAA (decisão P4): idem.
-//! - `post_core2d`: um efeito numa `Camera2d` (`core = "both"`).
-//! - `post_params_no_new_pipeline`: mudar só parâmetros não cria pipeline (`prism_post_*` +0).
+//! - `post_vignette_matches_bevy`: a user-written vignette (the formula of Bevy's `Vignette`)
+//!   at `BeforeTonemap` = Bevy's `Vignette` with the same parameters, ≤ 1/255.
+//! - `post_outline_edges`: depth + normal outline on `SpheresRow` (golden); edges on the spheres'
+//!   silhouettes; control without the effect has 0 edge pixels.
+//! - `post_weight_zero`: weight 0 (`#[weight]` field or the camera's `PostWeight`) = no effect
+//!   (0/255); weight 0.5 lands between the two.
+//! - `post_order`: two non-commutative effects (scale and add): A,B ≠ B,A, each order = golden.
+//! - `post_missing_prepass`: `reads(normal)` on a camera without `NormalPrepass`: one warning,
+//!   effect skipped, normal frame. `post_msaa_skipped`: `reads(..)` with MSAA (decision P4): same.
+//! - `post_core2d`: an effect on a `Camera2d` (`core = "both"`).
+//! - `post_params_no_new_pipeline`: changing only parameters creates no pipeline (`prism_post_*` +0).
 //!
 //!   cargo test -p prism_material --test post_process
 
@@ -26,7 +26,7 @@ use prism_test::{
     prism_test, row_materials,
 };
 
-/// A `Vignette` do Bevy, escrita pelo usuário (`assets/post/vignette.wesl`).
+/// Bevy's `Vignette`, written by the user (`assets/post/vignette.wesl`).
 #[derive(PostProcessMaterial, Component, Clone, Debug)]
 #[post(shader = "post/vignette.wesl", name = "vignette_user", stage = BeforeTonemap)]
 struct VignetteUser {
@@ -57,8 +57,8 @@ impl VignetteUser {
             roundness: v.roundness,
             center: v.center,
             edge_compensation: v.edge_compensation,
-            // O Bevy 0.20.1 manda os componentes **sRGB** da cor para o shader
-            // (`color.to_srgba().to_vec4()`, effect_stack/mod.rs), não os lineares.
+            // Bevy 0.20.1 sends the color's **sRGB** components to the shader
+            // (`color.to_srgba().to_vec4()`, effect_stack/mod.rs), not the linear ones.
             color: {
                 let c = v.color.to_srgba();
                 LinearRgba::new(c.red, c.green, c.blue, c.alpha)
@@ -68,7 +68,7 @@ impl VignetteUser {
     }
 }
 
-/// Outline por depth + normal (`assets/post/outline.wesl`).
+/// Depth + normal outline (`assets/post/outline.wesl`).
 #[derive(PostProcessMaterial, Component, Clone, Debug)]
 #[post(shader = "post/outline.wesl", reads(depth, normal))]
 struct Outline {
@@ -168,7 +168,7 @@ fn post_vignette_matches_bevy(gpu: &mut GpuTestContext) {
     gpu.assert_images_differ("post_vignette_control", &prism, &plain);
 }
 
-/// Pixels exatamente da cor da borda (magenta).
+/// Pixels exactly the edge color (magenta).
 fn edge_pixels(img: &Rgba8Image) -> Vec<(u32, u32)> {
     let mut out = Vec::new();
     for y in 0..img.height {
@@ -201,20 +201,20 @@ fn post_outline_edges(gpu: &mut GpuTestContext) {
     gpu.assert_images_match("post_outline_repeat", &with, &again, Tolerance::Exact);
     let plain = spheres(gpu, &depth_normal());
     let edges = edge_pixels(&with);
-    assert_eq!(edge_pixels(&plain).len(), 0, "controle sem bordas");
-    // A linha do meio da imagem atravessa as três esferas: bordas nas silhuetas, não dentro.
+    assert_eq!(edge_pixels(&plain).len(), 0, "control has no edges");
+    // The middle row of the image crosses the three spheres: edges on the silhouettes, not inside.
     let row: Vec<u32> = edges
         .iter()
         .filter(|(_, y)| *y == 150)
         .map(|(x, _)| *x)
         .collect();
     println!(
-        "post_outline_edges: {} pixels de borda; na linha 150: {row:?}",
+        "post_outline_edges: {} edge pixels; on row 150: {row:?}",
         edges.len()
     );
-    assert!(edges.len() > 400, "poucas bordas: {}", edges.len());
-    assert!(row.len() >= 4, "silhuetas na linha 150: {row:?}");
-    // Fora das bordas, a imagem é a mesma.
+    assert!(edges.len() > 400, "too few edges: {}", edges.len());
+    assert!(row.len() >= 4, "silhouettes on row 150: {row:?}");
+    // Outside the edges, the image is the same.
     let mut outside = 0;
     for y in 0..with.height {
         for x in 0..with.width {
@@ -224,8 +224,8 @@ fn post_outline_edges(gpu: &mut GpuTestContext) {
             }
         }
     }
-    assert_eq!(outside, 0, "pixels mudados fora das bordas");
-    // Só depth (sem a variante das normais): menos bordas, outro pipeline.
+    assert_eq!(outside, 0, "pixels changed outside the edges");
+    // Depth only (without the normals variant): fewer edges, another pipeline.
     let depth_only = spheres(
         gpu,
         &depth_normal().post(Outline {
@@ -234,7 +234,11 @@ fn post_outline_edges(gpu: &mut GpuTestContext) {
         }),
     );
     let n = edge_pixels(&depth_only).len();
-    assert!(n > 0 && n < edges.len(), "só depth: {n} vs {}", edges.len());
+    assert!(
+        n > 0 && n < edges.len(),
+        "depth only: {n} vs {}",
+        edges.len()
+    );
 }
 
 #[prism_test]
@@ -270,7 +274,7 @@ fn post_weight_zero(gpu: &mut GpuTestContext) {
         ImageDiff::compute(&half, &full),
     );
     let full_plain = ImageDiff::compute(&full, &plain);
-    println!("peso 0,5: até o sem efeito {to_plain}; até o peso 1 {to_full}; 1 × 0: {full_plain}");
+    println!("weight 0.5: to no-effect {to_plain}; to weight 1 {to_full}; 1 × 0: {full_plain}");
     assert!(to_plain.max > 0 && to_full.max > 0);
     assert!(to_plain.max < full_plain.max && to_full.max < full_plain.max);
 }
@@ -296,7 +300,7 @@ fn post_order(gpu: &mut GpuTestContext) {
     gpu.assert_golden("post_order_scale_lift", &scale_then_lift, Tolerance::Exact);
     gpu.assert_golden("post_order_lift_scale", &lift_then_scale, Tolerance::Exact);
     gpu.assert_images_differ("post_order_ab_ba", &scale_then_lift, &lift_then_scale);
-    // Empate de ordem: pelo nome (`grade_lift` < `grade_scale`) = soma, depois escala.
+    // Order tie: by name (`grade_lift` < `grade_scale`) = add, then scale.
     let tie = spheres(gpu, &grades(0, 0));
     gpu.assert_images_match("post_order_tie", &tie, &lift_then_scale, Tolerance::Exact);
 }
@@ -314,8 +318,8 @@ fn post_missing_prepass(gpu: &mut GpuTestContext) {
     let plain = spheres(gpu, &depth_only);
     let with = spheres(gpu, &depth_only.clone().post(Outline::default()));
     gpu.assert_images_match("post_missing_prepass", &plain, &with, Tolerance::Exact);
-    let warnings = gpu.logs_containing("pós-processamento `outline` pulado");
-    assert_eq!(warnings.len(), 1, "um aviso por câmera: {warnings:?}");
+    let warnings = gpu.logs_containing("post-processing `outline` skipped");
+    assert_eq!(warnings.len(), 1, "one warning per camera: {warnings:?}");
     assert!(
         warnings[0].message.contains("NormalPrepass"),
         "{:?}",
@@ -333,10 +337,10 @@ fn post_msaa_skipped(gpu: &mut GpuTestContext) {
     let plain = spheres(gpu, &msaa);
     let with = spheres(gpu, &msaa.clone().post(Outline::default()));
     gpu.assert_images_match("post_msaa_skipped", &plain, &with, Tolerance::Exact);
-    let warnings = gpu.logs_containing("pós-processamento `outline` pulado");
+    let warnings = gpu.logs_containing("post-processing `outline` skipped");
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(warnings[0].message.contains("Msaa"), "{:?}", warnings[0]);
-    // Sem `reads(..)`, o pós roda com MSAA.
+    // Without `reads(..)`, the post-processing runs with MSAA.
     let lifted = spheres(
         gpu,
         &msaa.clone().post(GradeLift {
@@ -389,7 +393,7 @@ fn post_core2d(gpu: &mut GpuTestContext) {
         let expected = to_lin(a[c]) * 0.5;
         assert!(
             (to_lin(b[c]) - expected).abs() < 0.01,
-            "canal {c}: {a:?} → {b:?}"
+            "channel {c}: {a:?} → {b:?}"
         );
     }
 }
@@ -412,10 +416,14 @@ fn post_params_no_new_pipeline(gpu: &mut GpuTestContext) {
     v.radius = 0.9;
     let b = spheres(gpu, &PreviewSettings::default().post(v));
     gpu.assert_images_differ("post_params_changed", &a, &b);
-    assert_eq!(count(gpu), before, "+0 pipelines ao mudar só parâmetros");
+    assert_eq!(
+        count(gpu),
+        before,
+        "+0 pipelines when changing only parameters"
+    );
     assert_eq!(
         gpu.world().resource::<PostPipelineCount>().get(),
         before,
-        "contador do main world"
+        "main world counter"
     );
 }

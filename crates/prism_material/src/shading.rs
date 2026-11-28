@@ -1,9 +1,9 @@
-//! Modelos de shading prontos (`bevy_prism::shading::*`, `docs/phase-5-design.md` §2.4): `light()`
-//! e `ambient()` do contrato `light@1` para `#[material(model = Toon | Foliage | Cloth)]`.
-//! WESL sem import do Bevy (só `bevy_prism::light_std` no `ambient()`); os termos de BRDF puros
-//! ficam em `bevy_prism::shading::brdf`.
+//! Built-in shading models (`bevy_prism::shading::*`, `docs/phase-5-design.md` §2.4): `light()`
+//! and `ambient()` from the `light@1` contract for `#[material(model = Toon | Foliage | Cloth)]`.
+//! WESL without Bevy imports (only `bevy_prism::light_std` in `ambient()`); the pure BRDF terms
+//! live in `bevy_prism::shading::brdf`.
 
-/// `(módulo, fonte)` dos módulos WESL dos modelos prontos, na ordem de registro.
+/// `(module, source)` of the built-in shading models' WESL modules, in registration order.
 pub const SHADING_MODULES: [(&str, &str); 4] = [
     (
         "bevy_prism::shading::brdf",
@@ -37,12 +37,15 @@ mod tests {
             let (_, src) = SHADING_MODULES
                 .iter()
                 .find(|(p, _)| *p == path)
-                .unwrap_or_else(|| panic!("{path} não registrado"));
+                .unwrap_or_else(|| panic!("{path} not registered"));
             assert!(src.contains("fn light(l: LightInput, s: Surface) -> vec3<f32>"));
             assert!(src.contains("fn ambient(a: AmbientInput, s: Surface) -> vec3<f32>"));
         }
         for (_, src) in SHADING_MODULES {
-            assert!(!src.contains("bevy_pbr"), "modelo pronto importa o Bevy");
+            assert!(
+                !src.contains("bevy_pbr"),
+                "built-in shading model imports Bevy"
+            );
         }
     }
 }

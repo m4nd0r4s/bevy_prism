@@ -1,6 +1,6 @@
-// Módulo do USUÁRIO de `AmbientUser` (tests/light_custom.rs; model = Custom): luz direta do
-// StandardMaterial e um ambient() constante (`params.ambient`, já em unidades do Bevy, antes da
-// exposição).
+// USER module of `AmbientUser` (tests/light_custom.rs; model = Custom): StandardMaterial's direct
+// light and a constant ambient() (`params.ambient`, already in Bevy units, before
+// exposure).
 import bevy_prism::surface::{SurfaceInput, Surface, default_surface};
 import bevy_prism::light::{LightInput, AmbientInput};
 import bevy_prism::light_std::standard;

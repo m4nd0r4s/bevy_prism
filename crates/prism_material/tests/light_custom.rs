@@ -1,15 +1,15 @@
-//! Luz própria (`light@1`, prism-0cz.1, `docs/phase-5-design.md` §2): `#[material(model = Custom)]`.
+//! Custom lighting (`light@1`, prism-0cz.1, `docs/phase-5-design.md` §2): `#[material(model = Custom)]`.
 //!
-//! - `light_custom_equals_standard` (o teste do spike P5b na suíte): `light = light_std::standard`
-//!   e `ambient = light_std::standard_ambient` = `StandardMaterial` em ≤ 1/255 (0 px > 2) na
-//!   `SpheresRow` (direcional + pontual com sombra), mais um `SpotLight` com sombra, um
-//!   `GeneratedEnvironmentMapLight` e (com a feature `area_lights`, achado C12) uma `RectLight`.
-//!   Controles herdados do P5b: sombra ignorada (≥ 0,5 % > 8), sem `ambient()` e sem a rect
-//!   (`assert_images_differ`).
-//! - `rect_radiance_approximation` (feature `area_lights`): o `l.radiance` da rect aproximado pelo
-//!   centro contra o difuso exato (LTC) do Bevy; imprime o erro (registrado na doc).
-//! - `light_ambient_user`: um `ambient()` constante muda só o indireto (sem luzes: cor = ambiente ×
-//!   exposição; com luzes: a diferença para `ambient() = 0` é o ambiente × exposição).
+//! - `light_custom_equals_standard` (the P5b spike test in the suite): `light = light_std::standard`
+//!   and `ambient = light_std::standard_ambient` = `StandardMaterial` within ≤ 1/255 (0 px > 2) in
+//!   `SpheresRow` (directional + point with shadow), plus a `SpotLight` with shadow, a
+//!   `GeneratedEnvironmentMapLight` and (with the `area_lights` feature, finding C12) a `RectLight`.
+//!   Controls inherited from P5b: shadow ignored (≥ 0.5 % > 8), without `ambient()` and without
+//!   the rect (`assert_images_differ`).
+//! - `rect_radiance_approximation` (`area_lights` feature): the rect's `l.radiance` approximated
+//!   from its center against Bevy's exact diffuse (LTC); prints the error (recorded in the doc).
+//! - `light_ambient_user`: a constant `ambient()` changes only the indirect term (no lights:
+//!   color = ambient × exposure; with lights: the difference to `ambient() = 0` is ambient × exposure).
 //!
 //!   cargo test -p prism_material --test light_custom
 //!   cargo test -p prism_material --features area_lights --test light_custom
@@ -44,7 +44,7 @@ struct LightStdRef {
     roughness: f32,
     #[param]
     reflectance: f32,
-    /// Ver `light_std_ref.wesl`.
+    /// See `light_std_ref.wesl`.
     #[param]
     mode: u32,
 }
@@ -67,7 +67,7 @@ impl LightStdRef {
 struct AmbientUser {
     #[param]
     base_color: Vec4,
-    /// `ambient()` devolve isto (antes da exposição).
+    /// `ambient()` returns this (before exposure).
     #[param]
     ambient: Vec4,
 }
@@ -78,8 +78,8 @@ fn setup(gpu: &mut GpuTestContext) {
         .add_surface_material::<AmbientUser>();
 }
 
-/// Cubemap procedural 64×64×6 (uma cor por face + gradiente), para o
-/// `GeneratedEnvironmentMapLight` (o mesmo do spike P5b).
+/// Procedural 64×64×6 cubemap (one color per face + gradient), for the
+/// `GeneratedEnvironmentMapLight` (the same as in the P5b spike).
 fn sky_cubemap() -> Image {
     let n = 64u32;
     let faces: [[f32; 3]; 6] = [
@@ -120,7 +120,7 @@ fn sky_cubemap() -> Image {
     img
 }
 
-/// `None` = `StandardMaterial`; `Some(mode)` = `LightStdRef` com esse `mode`.
+/// `None` = `StandardMaterial`; `Some(mode)` = `LightStdRef` with that `mode`.
 type Variant = Option<u32>;
 
 #[derive(Clone, Copy, Debug)]
@@ -207,13 +207,13 @@ fn case(gpu: &mut GpuTestContext, name: &str, x: Extras) {
     );
     println!("light {name}: Custom(standard) vs StandardMaterial: {d}");
     assert_eq!(d.over_2, 0, "{name}: pixels > 2/255");
-    // Controle: a sombra chega ao light() (ignorá-la muda a imagem).
+    // Control: the shadow reaches light() (ignoring it changes the image).
     let control = render(gpu, Some(1), x);
     let c = ImageDiff::compute(&std, &control);
-    println!("light {name}: controle (sombra ignorada): {c}");
+    println!("light {name}: control (shadow ignored): {c}");
     assert!(
         c.fraction_over(8) >= 0.005,
-        "controle de sombra de {name} não difere: {c}"
+        "shadow control for {name} does not differ: {c}"
     );
     if x.env {
         let na = render(gpu, Some(2), x);
@@ -239,7 +239,7 @@ fn light_custom_equals_standard(gpu: &mut GpuTestContext) {
         ("spot", Extras { spot: true, ..NONE }),
         ("env", Extras { env: true, ..NONE }),
     ];
-    // C12: sem `area_light_luts` o Bevy não desenha `RectLight` (nem o StandardMaterial).
+    // C12: without `area_light_luts` Bevy does not draw `RectLight` (not even StandardMaterial).
     if cfg!(feature = "area_lights") {
         cases.push(("rect", Extras { rect: true, ..NONE }));
         cases.push((
@@ -251,7 +251,7 @@ fn light_custom_equals_standard(gpu: &mut GpuTestContext) {
             },
         ));
     } else {
-        println!("light: casos rect/full pulados (sem a feature `area_lights`)");
+        println!("light: rect/full cases skipped (no `area_lights` feature)");
         cases.push((
             "spot_env",
             Extras {
@@ -266,8 +266,8 @@ fn light_custom_equals_standard(gpu: &mut GpuTestContext) {
     }
 }
 
-/// O `l.radiance` da rect (aproximação de fonte pequena pelo centro) contra o difuso exato do
-/// Bevy (Lambert integrado por LTC). Só o difuso da rect muda entre as duas imagens.
+/// The rect's `l.radiance` (small-source approximation from its center) against Bevy's exact
+/// diffuse (Lambert integrated via LTC). Only the rect's diffuse changes between the two images.
 #[cfg(feature = "area_lights")]
 #[prism_test]
 fn rect_radiance_approximation(gpu: &mut GpuTestContext) {
@@ -277,24 +277,25 @@ fn rect_radiance_approximation(gpu: &mut GpuTestContext) {
     let approx = render(gpu, Some(5), x);
     let d = ImageDiff::compute(&exact, &approx);
     println!(
-        "rect: radiância pelo centro vs LTC (só difuso): max {} / 255, mean {:.4}, > 2: {:.2} %, \
+        "rect: center radiance vs LTC (diffuse only): max {} / 255, mean {:.4}, > 2: {:.2} %, \
          > 8: {:.2} %",
         d.max,
         d.mean,
         100.0 * d.fraction_over(2),
         100.0 * d.fraction_over(8)
     );
-    // Sanidade: a aproximação ilumina (sem rect a imagem é outra) e fica perto do exato.
+    // Sanity: the approximation lights the scene (without the rect the image differs) and stays
+    // close to the exact one.
     let none = render(gpu, Some(3), x);
     let c = ImageDiff::compute(&exact, &none);
-    println!("rect: exato vs sem rect: {c}");
+    println!("rect: exact vs no rect: {c}");
     assert!(
         c.fraction_over(8) > d.fraction_over(8),
-        "a aproximação não ilumina: {d} / {c}"
+        "the approximation does not light: {d} / {c}"
     );
     assert!(
         d.mean < 1.0 && d.fraction_over(8) < 0.01,
-        "aproximação longe do LTC: {d}"
+        "approximation far from LTC: {d}"
     );
 }
 
@@ -317,7 +318,7 @@ fn linear_to_srgb(c: f32) -> f32 {
         }
 }
 
-/// Alvo do ambiente em linear depois da exposição.
+/// Ambient target in linear space after exposure.
 const TARGET: Vec3 = Vec3::new(0.3, 0.2, 0.1);
 
 fn render_ambient(gpu: &mut GpuTestContext, ambient_on: bool, lights: bool) -> (Rgba8Image, f32) {
@@ -331,7 +332,7 @@ fn render_ambient(gpu: &mut GpuTestContext, ambient_on: bool, lights: bool) -> (
                 .iter(world)
                 .next()
                 .map(|e| e.copied().unwrap_or_default().exposure())
-                .expect("câmera do preview");
+                .expect("preview camera");
             exposure.set(e);
             if !lights {
                 let ids: Vec<Entity> = world
@@ -364,10 +365,10 @@ fn render_ambient(gpu: &mut GpuTestContext, ambient_on: bool, lights: bool) -> (
 #[prism_test]
 fn light_ambient_user(gpu: &mut GpuTestContext) {
     setup(gpu);
-    // Sem luzes: as esferas (os pixels que o ambiente muda) são exatamente ambiente × exposição.
+    // No lights: the spheres (the pixels the ambient changes) are exactly ambient × exposure.
     let (dark, e) = render_ambient(gpu, false, false);
     let (lit_by_ambient, _) = render_ambient(gpu, true, false);
-    println!("exposição da câmera do preview: {e}");
+    println!("preview camera exposure: {e}");
     let expected = TARGET.to_array().map(linear_to_srgb);
     let mut sphere_px = 0;
     let mut worst = 0.0f32;
@@ -384,14 +385,14 @@ fn light_ambient_user(gpu: &mut GpuTestContext) {
         }
     }
     println!(
-        "sem luzes: {sphere_px} px das esferas; pior canal vs ambiente × exposição: {worst:.2} / 255"
+        "no lights: {sphere_px} sphere px; worst channel vs ambient × exposure: {worst:.2} / 255"
     );
-    assert!(sphere_px > 3000, "poucos pixels de esfera: {sphere_px}");
+    assert!(sphere_px > 3000, "too few sphere pixels: {sphere_px}");
     assert!(
         worst <= 1.0,
-        "cor sem luzes ≠ ambiente × exposição ({worst} / 255)"
+        "color without lights ≠ ambient × exposure ({worst} / 255)"
     );
-    // Com luzes: o ambiente soma ambiente × exposição ao direto, que não muda.
+    // With lights: the ambient adds ambient × exposure to the direct term, which does not change.
     let (direct, _) = render_ambient(gpu, false, true);
     let (both, _) = render_ambient(gpu, true, true);
     let mut checked = 0;
@@ -399,9 +400,9 @@ fn light_ambient_user(gpu: &mut GpuTestContext) {
     for y in 0..direct.height {
         for x in 0..direct.width {
             let (d, b) = (direct.pixel(x, y), both.pixel(x, y));
-            // Só os pixels das esferas (o cenário é StandardMaterial e não muda).
+            // Only the sphere pixels (the set is StandardMaterial and does not change).
             if dark.pixel(x, y)[..3] == lit_by_ambient.pixel(x, y)[..3] {
-                assert_eq!(d, b, "pixel fora das esferas mudou em ({x}, {y})");
+                assert_eq!(d, b, "pixel outside the spheres changed at ({x}, {y})");
                 continue;
             }
             for ch in 0..3 {
@@ -416,10 +417,10 @@ fn light_ambient_user(gpu: &mut GpuTestContext) {
             }
         }
     }
-    println!("com luzes: {checked} canais conferidos, {bad} fora de ±2/255");
+    println!("with lights: {checked} channels checked, {bad} outside ±2/255");
     assert!(checked > 3000);
     assert!(
         (bad as f32) <= 0.001 * checked as f32,
-        "o ambiente mudou o direto: {bad} de {checked}"
+        "the ambient changed the direct term: {bad} of {checked}"
     );
 }

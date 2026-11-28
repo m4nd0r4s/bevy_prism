@@ -1,12 +1,13 @@
-//! `SpriteSurface` (Fase 5 §4.3–4.4, prism-0cz.6; feature `2d`) sobre o `SpriteMaterial<M>` do
-//! Bevy, contra o preview 2D.
+//! `SpriteSurface` (Phase 5 §4.3–4.4, prism-0cz.6; `2d` feature) on top of Bevy's
+//! `SpriteMaterial<M>`, against the 2D preview.
 //!
-//! - `sprite_dissolve`: como o spike P5 (b), com textura de ruído (gradiente horizontal): limiar
-//!   0 = o sprite inteiro (0/255 contra o `Sprite` sem material), limiar acima de 1 = nada (0/255
-//!   contra o fundo), golden no meio (metade esquerda cortada); a variante `GLOW` pinta a borda.
-//! - `sprite_atlas_flip`: um `sprite()` que só chama `sprite_final(in, sprite_texture(in))` com
-//!   o atlas 2×2, `flip_x` e tint = o `Sprite` do Bevy sem material (0/255): o atlas, o flip e o
-//!   tint continuam valendo dentro do `sprite()`.
+//! - `sprite_dissolve`: like spike P5 (b), with a noise texture (horizontal gradient): threshold
+//!   0 = the whole sprite (0/255 against the `Sprite` without a material), threshold above 1 =
+//!   nothing (0/255 against the background), golden in the middle (left half cut away); the
+//!   `GLOW` variant paints the edge.
+//! - `sprite_atlas_flip`: a `sprite()` that only calls `sprite_final(in, sprite_texture(in))`
+//!   with the 2×2 atlas, `flip_x` and tint = Bevy's `Sprite` without a material (0/255): the
+//!   atlas, the flip and the tint still apply inside `sprite()`.
 //!
 //!   cargo test -p prism_material --features 2d,prism_test/2d --test sprite_surface
 
@@ -33,7 +34,7 @@ struct Dissolve {
     glow: bool,
 }
 
-/// Sem campos: o uniform ganha um campo de enchimento.
+/// No fields: the uniform gets a padding field.
 #[derive(SpriteSurface, Asset, TypePath, Clone, Debug)]
 #[sprite(shader = "sprites/passthrough.wesl")]
 struct Passthrough;
@@ -45,7 +46,7 @@ fn setup(gpu: &mut GpuTestContext) {
         .add_sprite_surface::<Passthrough>();
 }
 
-/// 16×1, valor = (x + 0,5) / 16 no vermelho (linear, nearest): o ruído é a coordenada x.
+/// 16×1, value = (x + 0.5) / 16 in red (linear, nearest): the noise is the x coordinate.
 fn gradient(world: &mut World) -> Handle<Image> {
     let mut texels = Vec::new();
     for x in 0..16u32 {
@@ -89,7 +90,7 @@ fn dissolve(gpu: &mut GpuTestContext, amount: f32, glow: bool) -> Rgba8Image {
     })
 }
 
-/// Pixels diferentes do fundo do preview.
+/// Pixels that differ from the preview background.
 fn covered(img: &Rgba8Image, bg: [u8; 4]) -> usize {
     let mut n = 0;
     for y in 0..img.height {
@@ -110,7 +111,7 @@ fn sprite_dissolve(gpu: &mut GpuTestContext) {
     });
     let empty = gpu.render_preview_2d(PreviewScene2d::Quad, |_, _| {});
     let bg = empty.pixel(0, 0);
-    assert_eq!(covered(&plain, bg), 64 * 64, "o sprite cobre 64×64");
+    assert_eq!(covered(&plain, bg), 64 * 64, "the sprite covers 64×64");
 
     let whole = dissolve(gpu, 0.0, false);
     gpu.assert_images_match("sprite_dissolve_0", &plain, &whole, Tolerance::Exact);
@@ -126,7 +127,7 @@ fn sprite_dissolve(gpu: &mut GpuTestContext) {
         &again,
         Tolerance::Exact,
     );
-    // Metade esquerda cortada: 32 colunas × 64 linhas, só pixels do sprite ou do fundo.
+    // Left half cut away: 32 columns × 64 rows, only sprite or background pixels.
     assert_eq!(covered(&half, bg), 32 * 64);
     for y in 32..96 {
         for x in 32..96 {
@@ -135,7 +136,7 @@ fn sprite_dissolve(gpu: &mut GpuTestContext) {
         }
     }
 
-    // Variante GLOW (outro pipeline): a faixa logo depois do corte na cor `edge`.
+    // GLOW variant (another pipeline): the band right after the cut in the `edge` color.
     let glow = dissolve(gpu, 0.5, true);
     assert_eq!(covered(&glow, bg), 32 * 64);
     assert_eq!(&glow.pixel(65, 64)[..3], &[0, 255, 255]);
@@ -170,11 +171,11 @@ fn sprite_atlas_flip(gpu: &mut GpuTestContext) {
     let bevy = atlas(gpu, false);
     let prism = atlas(gpu, true);
     gpu.assert_images_match("sprite_atlas_flip", &bevy, &prism, Tolerance::Exact);
-    // O quadro 1 (verde) com o texel branco do canto no lado direito (flip_x).
+    // Frame 1 (green) with the white corner texel on the right side (flip_x).
     let corner = prism.pixel(32 + 60, 34);
     let body = prism.pixel(64, 64);
     assert!(
         corner[0] > 180 && body[1] > body[0] + 60,
-        "canto {corner:?}, quadro {body:?}"
+        "corner {corner:?}, frame {body:?}"
     );
 }

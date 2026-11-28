@@ -1,5 +1,5 @@
-// Módulo do USUÁRIO de `LightBad` (tests/surface_validation.rs; model = Custom): light() com a
-// assinatura errada (sem o Surface e devolvendo vec4) — erro `prism::light` com arquivo:linha.
+// USER module of `LightBad` (tests/surface_validation.rs; model = Custom): light() with the
+// wrong signature (no Surface and returning vec4) — `prism::light` error with file:line.
 import bevy_prism::surface::{SurfaceInput, Surface, default_surface};
 import bevy_prism::light::LightInput;
 

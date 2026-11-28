@@ -1,4 +1,4 @@
-// Módulo do USUÁRIO de `ClearcoatMat` (tests/surface_features.rs): feature `clearcoat`.
+// USER module of `ClearcoatMat` (tests/surface_features.rs): feature `clearcoat`.
 import bevy_prism::surface::{SurfaceInput, Surface, default_surface};
 import prism_generated::clearcoat_mat;
 

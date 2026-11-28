@@ -1,15 +1,16 @@
-//! Debug nos shaders, lado dos materiais (Fase 4 leva 3, `docs/phase-4-design.md` §4.2–§4.5).
-//! Exige a feature `debug`:
+//! Shader debugging, materials side (Phase 4 wave 3, `docs/phase-4-design.md` §4.2–§4.5).
+//! Requires the `debug` feature:
 //!
 //!   cargo test -p prism_material --features debug --test debug_inspector
 //!
-//! - `debug_watch_material` (prism-sjr.9): os `debug::watch_*` do pixel escolhido chegam ao
-//!   `DebugReports` (e ao log com `DebugWatch::log()`).
-//! - `pixel_inspector_fields` (prism-sjr.10): o registro do pixel central da esfera tem os campos
-//!   do `Surface` postos (≤ 1e-5) e `world_position` = interseção raio-esfera na CPU (≤ 1e-3).
-//! - `pixel_inspector_two_quads`: dois quads sobrepostos dão 2 registros; o visível é o de
-//!   maior z.
-//! - `pixel_inspector_deferred`: no deferred o registro vem do G-buffer, com `lit = n/d`.
+//! - `debug_watch_material` (prism-sjr.9): the `debug::watch_*` calls of the chosen pixel reach
+//!   `DebugReports` (and the log with `DebugWatch::log()`).
+//! - `pixel_inspector_fields` (prism-sjr.10): the record of the sphere's center pixel has the
+//!   `Surface` fields that were set (≤ 1e-5) and `world_position` = the ray-sphere intersection
+//!   on the CPU (≤ 1e-3).
+//! - `pixel_inspector_two_quads`: two overlapping quads give 2 records; the visible one is the
+//!   one with the larger z.
+//! - `pixel_inspector_deferred`: in deferred the record comes from the G-buffer, with `lit = n/a`.
 
 use bevy::prelude::*;
 use prism_debug::{DebugReports, DebugSelection, DebugWatch, RecordPass, WatchValue};
@@ -51,13 +52,13 @@ fn camera(world: &mut World) -> Entity {
         .query_filtered::<Entity, With<Camera3d>>()
         .iter(world)
         .next()
-        .expect("câmera do preview")
+        .expect("preview camera")
 }
 
-/// Espera um relatório de pixel novo com um registro visível completo.
+/// Waits for a new pixel report with a complete visible record.
 fn wait_pixel(gpu: &mut GpuTestContext) -> prism_debug::PixelReport {
     let start = gpu.world().resource::<DebugReports>().updates;
-    gpu.update_until("o relatório do inspetor de pixel", 120, |w| {
+    gpu.update_until("the pixel inspector report", 120, |w| {
         let r = w.resource::<DebugReports>();
         r.updates > start + 2
             && r.pixel
@@ -68,7 +69,7 @@ fn wait_pixel(gpu: &mut GpuTestContext) -> prism_debug::PixelReport {
         .resource::<DebugReports>()
         .pixel
         .clone()
-        .expect("relatório de pixel")
+        .expect("pixel report")
 }
 
 fn select(gpu: &mut GpuTestContext, pos: UVec2) -> Entity {
@@ -101,8 +102,8 @@ fn debug_watch_material(gpu: &mut GpuTestContext) {
         .insert(DebugWatch::labels(["n", "rough2", "seven", "minus3"]).log());
     let report = wait_pixel(gpu);
     let rec = report.visible_record().unwrap();
-    println!("watch do pixel {CENTER}: {:?}", rec.watch);
-    assert_eq!(rec.watch.len(), 4, "os quatro slots escritos");
+    println!("watch of pixel {CENTER}: {:?}", rec.watch);
+    assert_eq!(rec.watch.len(), 4, "the four slots written");
     let n = match rec.watch[0] {
         (0, WatchValue::Vec3(n)) => n,
         other => panic!("slot 0: {other:?}"),
@@ -123,7 +124,7 @@ fn debug_watch_material(gpu: &mut GpuTestContext) {
     gpu.update_n(3);
     assert!(
         !prism_debug::debug_state().0,
-        "a variante desliga sem seleção"
+        "the variant turns off without a selection"
     );
 }
 
@@ -148,7 +149,7 @@ fn pixel_inspector_fields(gpu: &mut GpuTestContext) {
     assert_eq!(rec.material_name.as_deref(), Some("dbg_mat"));
     assert_eq!(rec.pass, RecordPass::Forward);
     assert!(rec.lit.is_some() && rec.out.is_some());
-    // Interseção raio-esfera na CPU, no centro do pixel.
+    // Ray-sphere intersection on the CPU, at the pixel center.
     let world = gpu.world_mut();
     let (camera, gt) = world
         .query::<(&Camera, &GlobalTransform)>()
@@ -164,11 +165,14 @@ fn pixel_inspector_fields(gpu: &mut GpuTestContext) {
     let hit = ray.origin + *ray.direction * t;
     let err = (rec.input.world_position - hit).abs().max_element();
     println!(
-        "pixel {CENTER}: world_position {} vs CPU {hit} (erro {err:.2e}); {} fragmento(s)",
+        "pixel {CENTER}: world_position {} vs CPU {hit} (error {err:.2e}); {} fragment(s)",
         rec.input.world_position, report.fragments
     );
-    assert!(err <= 1e-3, "world_position longe da interseção: {err}");
-    // A normal geométrica bate com a da esfera (a malha UV aproxima a esfera).
+    assert!(
+        err <= 1e-3,
+        "world_position far from the intersection: {err}"
+    );
+    // The geometric normal matches the sphere's (the UV mesh approximates the sphere).
     let n_err = (rec.input.world_normal - (hit - c).normalize()).length();
     assert!(n_err < 2e-2, "normal: {n_err}");
     assert_eq!(
@@ -189,7 +193,7 @@ fn pixel_inspector_two_quads(gpu: &mut GpuTestContext) {
                 .resource_mut::<Assets<Mesh>>()
                 .add(Rectangle::new(1.0, 1.0));
             let h = world.resource_mut::<Assets<DbgMat>>().add(material());
-            // Virados para a câmera (em (0, 2.6, 6)), um atrás do outro.
+            // Facing the camera (at (0, 2.6, 6)), one behind the other.
             for z in [0.0, 1.0] {
                 world.spawn((
                     Mesh3d(quad.clone()),
@@ -200,7 +204,7 @@ fn pixel_inspector_two_quads(gpu: &mut GpuTestContext) {
             }
         },
     );
-    // O ponto (0, 0.6, 1) projetado: o centro dos dois quads (na mesma linha de visão).
+    // The point (0, 0.6, 1) projected: the center of both quads (on the same line of sight).
     gpu.update_n(3);
     let cam = camera(gpu.world_mut());
     let pos = {
@@ -218,18 +222,18 @@ fn pixel_inspector_two_quads(gpu: &mut GpuTestContext) {
     let report = wait_pixel(gpu);
     let zs: Vec<f32> = report.records.iter().map(|r| r.frag_coord.z).collect();
     println!(
-        "pixel {pos}: {} fragmentos, z = {zs:?}, visível = {:?}",
+        "pixel {pos}: {} fragments, z = {zs:?}, visible = {:?}",
         report.fragments, report.visible
     );
-    assert_eq!(report.fragments, 2, "os dois quads gravam o pixel");
+    assert_eq!(report.fragments, 2, "both quads write the pixel");
     assert_eq!(report.records.len(), 2);
     assert_eq!(
         report.visible,
         Some(0),
-        "o visível é o de maior z (Z invertido)"
+        "the visible one has the larger z (reversed Z)"
     );
     assert!(zs[0] > zs[1]);
-    // O mais perto é o de z = 1 no mundo.
+    // The nearest is the one at z = 1 in world space.
     let near = &report.records[0].input.world_position;
     assert!((near.z - 1.0).abs() < 0.05, "{near}");
     gpu.preview_end(session);
@@ -247,7 +251,7 @@ fn pixel_inspector_deferred(gpu: &mut GpuTestContext) {
     let report = wait_pixel(gpu);
     let rec = report.visible_record().unwrap();
     assert_eq!(rec.pass, RecordPass::Deferred);
-    assert_eq!(rec.lit, None, "lit = n/d no deferred");
+    assert_eq!(rec.lit, None, "lit = n/a in deferred");
     assert!(
         (rec.surface.base_color - material().tint.truncate())
             .abs()
@@ -255,7 +259,7 @@ fn pixel_inspector_deferred(gpu: &mut GpuTestContext) {
             <= 1e-5
     );
     println!(
-        "deferred: {} registro(s), base_color {}",
+        "deferred: {} record(s), base_color {}",
         report.records.len(),
         rec.surface.base_color
     );

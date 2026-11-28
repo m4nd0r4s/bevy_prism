@@ -1,11 +1,11 @@
-//! `#[derive(SurfaceMaterial)]` (prism-aov.8/.9/.10/.12/.14) contra o `StandardMaterial` e
-//! contra os goldens do material **escrito à mão** (`tests/surface_reference.rs`).
+//! `#[derive(SurfaceMaterial)]` (prism-aov.8/.9/.10/.12/.14) against `StandardMaterial` and
+//! against the goldens of the **hand-written** material (`tests/surface_reference.rs`).
 //!
-//! - `DerivedRef` é o equivalente derivado do `RefMat` da referência (mesmos params, mesmo
-//!   `surface()`): a imagem tem de ser a MESMA dos goldens da referência (`Tolerance::Exact`) e
-//!   igual à do `StandardMaterial` (§6.3).
-//! - `DerivedTex`: `#[texture]`, `Option<Handle<Image>>` (`HAS_*`), `#[variant]` e o hook
-//!   `vertex()` detectado no módulo do usuário.
+//! - `DerivedRef` is the derived equivalent of the reference's `RefMat` (same params, same
+//!   `surface()`): the image must be the SAME as the reference goldens (`Tolerance::Exact`) and
+//!   match `StandardMaterial`'s (§6.3).
+//! - `DerivedTex`: `#[texture]`, `Option<Handle<Image>>` (`HAS_*`), `#[variant]` and the
+//!   `vertex()` hook detected in the user module.
 //! - `DerivedUnlit` (`model = Unlit`), `DerivedFront` (`cull = Front`), `DerivedGlobals`
 //!   (`globals(Tint)` + `#[storage(read)]`).
 //!
@@ -23,10 +23,10 @@ use prism_test::{
 };
 
 // ---------------------------------------------------------------------------
-// Materiais
+// Materials
 // ---------------------------------------------------------------------------
 
-/// O `RefMat` da referência, agora derivado: nenhum `@binding` escrito à mão.
+/// The reference's `RefMat`, now derived: no hand-written `@binding`.
 #[derive(SurfaceMaterial, Asset, TypePath, Clone, Debug)]
 #[material(shader = "materials/derived_ref.wesl")]
 struct DerivedRef {
@@ -81,7 +81,7 @@ struct DerivedTex {
     textured: bool,
     #[blend]
     blend: Blend,
-    /// Sem atributo: só CPU.
+    /// No attribute: CPU only.
     #[allow(dead_code)]
     note: &'static str,
 }
@@ -132,7 +132,7 @@ struct DerivedGlobals {
     colors: GpuBuffer<Vec4>,
 }
 
-/// Só compila e confere a leitura dos atributos (sem shader real).
+/// Only compiles and checks how the attributes are read (no real shader).
 #[derive(SurfaceMaterial, Asset, TypePath, Clone, Debug)]
 #[material(
     shader = "materials/none.wesl",
@@ -181,7 +181,7 @@ fn setup(gpu: &mut GpuTestContext) {
 }
 
 // ---------------------------------------------------------------------------
-// O que o derive gera (sem GPU)
+// What the derive generates (no GPU)
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -198,7 +198,7 @@ fn generated_module_has_no_manual_bindings() {
         "alpha_cutoff: f32,",
         "flags: u32,",
     ] {
-        assert!(src.contains(line), "falta `{line}` em:\n{src}");
+        assert!(src.contains(line), "missing `{line}` in:\n{src}");
     }
     let b = DerivedGlobals::bindings();
     assert_eq!(b.last().unwrap().kind, MaterialBindingKind::StorageRead);
@@ -256,17 +256,17 @@ fn variants_and_options_change_the_key() {
     let a = m(true, None).bind_group_data();
     assert!(
         a == m(true, None).bind_group_data(),
-        "mesma variante → mesma chave (cache)"
+        "same variant → same key (cache)"
     );
     assert!(
         a != m(false, None).bind_group_data(),
-        "variante nova → pipeline novo"
+        "new variant → new pipeline"
     );
     assert!(
         a != m(true, Some(Handle::default())).bind_group_data(),
-        "HAS_DETAIL na chave"
+        "HAS_DETAIL in the key"
     );
-    // O blend por instância não entra na chave (o Bevy já o põe na do mesh).
+    // The per-instance blend is not part of the key (Bevy already puts it in the mesh key).
     let mut b = m(true, None);
     b.blend = Blend::AlphaBlend;
     assert!(a == b.bind_group_data());
@@ -274,7 +274,7 @@ fn variants_and_options_change_the_key() {
 }
 
 // ---------------------------------------------------------------------------
-// Cenas
+// Scenes
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -327,7 +327,7 @@ fn opaque(gpu: &mut GpuTestContext, s: &PreviewSettings, v: Variant) -> Rgba8Ima
     )
 }
 
-/// Igual ao `StandardMaterial` e **bit a bit** igual ao golden do material escrito à mão.
+/// Equal to `StandardMaterial` and **bit for bit** equal to the hand-written material's golden.
 fn check_against_reference(
     gpu: &mut GpuTestContext,
     label: &str,
@@ -337,21 +337,21 @@ fn check_against_reference(
 ) {
     let d = gpu.assert_images_match(label, std, derived, Tolerance::PRISM_VS_STANDARD);
     println!(
-        "{label}: derivado vs Standard: max {} / 255, média {:.4}",
+        "{label}: derived vs Standard: max {} / 255, mean {:.4}",
         d.max, d.mean
     );
     if let Some(name) = reference_golden
         && let Some(g) = gpu.assert_golden(name, derived, Tolerance::Exact)
     {
         println!(
-            "{label}: derivado vs golden da referência `{name}`: max {} / 255",
+            "{label}: derived vs reference golden `{name}`: max {} / 255",
             g.max
         );
     }
 }
 
 // ---------------------------------------------------------------------------
-// prism-aov.8 — o derivado = a referência à mão = Standard
+// prism-aov.8 — derived = hand-written reference = Standard
 // ---------------------------------------------------------------------------
 
 #[prism_test]
@@ -494,10 +494,10 @@ fn derived_oit_matches_reference(gpu: &mut GpuTestContext) {
 }
 
 // ---------------------------------------------------------------------------
-// prism-aov.10 — blend e estado de render
+// prism-aov.10 — blend and render state
 // ---------------------------------------------------------------------------
 
-/// Todos os `Blend` (transparência ordenada, sem OIT; `AlphaToCoverage` com MSAA 4x) = Standard.
+/// All `Blend` modes (sorted transparency, no OIT; `AlphaToCoverage` with MSAA 4x) = Standard.
 #[prism_test]
 fn all_blend_modes_match_standard(gpu: &mut GpuTestContext) {
     setup(gpu);
@@ -535,12 +535,12 @@ fn all_blend_modes_match_standard(gpu: &mut GpuTestContext) {
         check_against_reference(gpu, label, &std, &derived, None);
         images.push(derived);
     }
-    // Controle: os modos produzem imagens diferentes entre si.
+    // Control: the modes produce images that differ from each other.
     gpu.assert_images_differ("blend_alpha_vs_add", &images[0], &images[2]);
     gpu.assert_images_differ("blend_alpha_vs_multiply", &images[0], &images[3]);
 }
 
-/// `cull = Front` em todos os passes = `StandardMaterial { cull_mode: Some(Front) }`.
+/// `cull = Front` in every pass = `StandardMaterial { cull_mode: Some(Front) }`.
 #[prism_test]
 fn cull_front_matches_standard(gpu: &mut GpuTestContext) {
     setup(gpu);
@@ -619,7 +619,7 @@ fn render_tex(
                     detail: None,
                     textured,
                     blend: r.blend,
-                    note: "só CPU",
+                    note: "CPU only",
                 };
                 let h = world.resource_mut::<Assets<DerivedTex>>().add(mat);
                 world.spawn((mesh, MeshMaterial3d(h), *t));
@@ -631,8 +631,8 @@ fn render_tex(
     })
 }
 
-/// A textura (masked pelo alpha do xadrez, nas sombras e no prepass) e as duas variantes: cada
-/// uma = a sua referência Standard, e as duas diferem.
+/// The texture (masked by the checkerboard alpha, in shadows and in the prepass) and both
+/// variants: each one = its Standard reference, and the two differ.
 #[prism_test]
 fn texture_and_variants_match_standard(gpu: &mut GpuTestContext) {
     setup(gpu);
@@ -645,11 +645,11 @@ fn texture_and_variants_match_standard(gpu: &mut GpuTestContext) {
     let plain = render_tex(gpu, true, false, mask);
     check_against_reference(gpu, "variant_untextured", &std_plain, &plain, None);
     gpu.assert_images_differ("variant_textured_vs_untextured", &tex, &plain);
-    // Volta à primeira variante (pipeline em cache): mesma imagem.
+    // Back to the first variant (cached pipeline): same image.
     let again = render_tex(gpu, true, true, mask);
     gpu.assert_images_match("variant_cached", &tex, &again, Tolerance::Exact);
-    // O hook `vertex()` de derived_tex.wesl foi detectado (templates regerados com o hook);
-    // derived_ref.wesl não tem `vertex()`.
+    // The `vertex()` hook of derived_tex.wesl was detected (templates regenerated with the hook);
+    // derived_ref.wesl has no `vertex()`.
     let hooks = &gpu.world().resource::<SurfaceHooks>().0;
     let hook = |n: &str| {
         hooks
@@ -689,8 +689,8 @@ fn unlit_matches_standard_unlit(gpu: &mut GpuTestContext) {
                             });
                         world.spawn((mesh, MeshMaterial3d(h), *t));
                     } else {
-                        // Contrato §2.2: Unlit = `base_color + emissive` (o `StandardMaterial`
-                        // unlit ignora o emissivo no forward); a referência recebe a soma.
+                        // Contract §2.2: Unlit = `base_color + emissive` (an unlit
+                        // `StandardMaterial` ignores emissive in forward); the reference gets the sum.
                         let base = LinearRgba::from(m.base_color).to_vec4();
                         let sum = base.truncate() + m.emissive.to_vec3();
                         m.base_color = Color::LinearRgba(LinearRgba::from_vec4(sum.extend(base.w)));
@@ -705,13 +705,13 @@ fn unlit_matches_standard_unlit(gpu: &mut GpuTestContext) {
     }
     check_against_reference(gpu, "unlit", &imgs[0], &imgs[1], None);
     gpu.assert_golden("derived_unlit", &imgs[1], Tolerance::GOLDEN_FILE);
-    // Controle: o mesmo material com luz difere.
+    // Control: the same material with lighting differs.
     let lit = opaque(gpu, &s, Variant::Derived);
     gpu.assert_images_differ("unlit_vs_lit", &imgs[1], &lit);
 }
 
 // ---------------------------------------------------------------------------
-// prism-aov.14 — MaterialGlobals num material
+// prism-aov.14 — MaterialGlobals in a material
 // ---------------------------------------------------------------------------
 
 #[prism_test]
@@ -721,7 +721,7 @@ fn globals_reach_material(gpu: &mut GpuTestContext) {
         color: Vec4::new(0.5, 0.5, 0.5, 1.0),
     });
     let rows = row_materials(AlphaMode::Opaque, 1.0, None);
-    // O storage guarda 2× a cor; o global multiplica por 0,5 (exato em ponto flutuante).
+    // The storage holds 2× the color; the global multiplies by 0.5 (exact in floating point).
     let colors: Vec<Vec4> = rows
         .iter()
         .map(|m| {
@@ -757,7 +757,7 @@ fn globals_reach_material(gpu: &mut GpuTestContext) {
     };
     let derived = scene(gpu);
     check_against_reference(gpu, "globals_material", &std, &derived, None);
-    // Mudar o recurso muda o render (upload no PostUpdate).
+    // Changing the resource changes the render (upload in PostUpdate).
     gpu.world_mut().resource_mut::<Tint>().color = Vec4::ONE;
     let brighter = scene(gpu);
     gpu.assert_images_differ("globals_follow_resource", &derived, &brighter);

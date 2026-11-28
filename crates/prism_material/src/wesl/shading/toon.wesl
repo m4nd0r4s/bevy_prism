@@ -1,13 +1,13 @@
-// bevy_prism::shading::toon — modelo pronto `Toon` (#[material(model = Toon)], docs/phase-5-design.md §2.4).
-// `Surface.custom`: x = bandas (padrão 3), y = tamanho do highlight em 1 − N·H (padrão 0,04),
-// z = força do rim (padrão 0,5), w = suavidade da aresta das bandas, em fração do degrau
-// (padrão 0,08). Componente 0 = padrão.
+// bevy_prism::shading::toon — built-in `Toon` model (#[material(model = Toon)], docs/phase-5-design.md §2.4).
+// `Surface.custom`: x = bands (default 3), y = highlight size in 1 − N·H (default 0.04),
+// z = rim strength (default 0.5), w = softness of the band edges, as a fraction of a step
+// (default 0.08). Component 0 = default.
 import bevy_prism::surface::Surface;
 import bevy_prism::light::{LightInput, AmbientInput, LIGHT_KIND_DIRECTIONAL};
 import bevy_prism::light_std::standard_ambient;
 import bevy_prism::shading::brdf::{PI, param, diffuse_color, f0, toon_steps};
 
-// Difuso em degraus, sombra binarizada, highlight duro e rim (só na direcional).
+// Stepped diffuse, binarized shadow, hard highlight and rim (directional light only).
 fn light(l: LightInput, s: Surface) -> vec3<f32> {
     let bands = max(round(param(s.custom.x, 3.0)), 1.0);
     let highlight = param(s.custom.y, 0.04);
@@ -17,12 +17,12 @@ fn light(l: LightInput, s: Surface) -> vec3<f32> {
     let NdotL = dot(l.N, l.L);
     let lit = toon_steps(NdotL, bands, soft) * shadow;
     var c = diffuse_color(s) * (1.0 / PI) * lit;
-    // Highlight duro: N·H acima de 1 − tamanho, com a cor especular do material.
+    // Hard highlight: N·H above 1 − size, with the material's specular color.
     let H = normalize(l.L + l.V);
     let NdotH = dot(l.N, H);
     let spec = step(1.0 - highlight, NdotH) * step(0.0, NdotL) * shadow;
     c += f0(s) * spec * (4.0 / PI);
-    // Rim: borda da silhueta voltada para a direcional.
+    // Rim: the silhouette edge facing the directional light.
     if l.kind == LIGHT_KIND_DIRECTIONAL {
         let fresnel = 1.0 - saturate(dot(l.N, l.V));
         let rim = step(0.7, fresnel) * step(0.0, NdotL) * rim_strength * shadow;
@@ -31,8 +31,8 @@ fn light(l: LightInput, s: Surface) -> vec3<f32> {
     return c * l.radiance;
 }
 
-// O indireto do StandardMaterial em 2 níveis: a cor do ambiente visto de cima, inteira onde o
-// ambiente do fragmento passa da metade dela e pela metade no resto.
+// StandardMaterial's indirect light in 2 levels: the ambient color seen from above, in full where
+// the fragment's ambient exceeds half of it, and at half elsewhere.
 fn ambient(a: AmbientInput, s: Surface) -> vec3<f32> {
     let amb = standard_ambient(a, s);
     var up = a;

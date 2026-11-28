@@ -1,5 +1,5 @@
-// Módulo do USUÁRIO de `StorageTexMany` (tests/storage_limit.rs, prism-aov.38): cinco
-// `#[storage_texture(read)]` (o WebGPU garante 4 por estágio).
+// USER module of `StorageTexMany` (tests/storage_limit.rs, prism-aov.38): five
+// `#[storage_texture(read)]` (WebGPU guarantees 4 per stage).
 import bevy_prism::surface::{SurfaceInput, Surface, default_surface};
 import prism_generated::storage_tex_many;
 

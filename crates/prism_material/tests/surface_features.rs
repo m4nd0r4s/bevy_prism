@@ -1,14 +1,14 @@
-//! Features do PBR (`#[material(features(..))]`, prism-aov.16 parte 2, matriz §6.4): cada uma
-//! contra o `StandardMaterial` equivalente (`PRISM_VS_STANDARD`), com um controle que tem de
-//! diferir (a feature desligada, valor 0).
+//! PBR features (`#[material(features(..))]`, prism-aov.16 part 2, matrix §6.4): each one
+//! against the equivalent `StandardMaterial` (`PRISM_VS_STANDARD`), with a control that must
+//! differ (the feature off, value 0).
 //!
-//! - `clearcoat` (forward, depth + normal prepass + SSAO e deferred, prism-aov.30);
-//! - `anisotropy` (esferas com tangentes geradas). Só igualdade: o Bevy deste workspace não liga a
-//!   feature de cargo `pbr_anisotropy_texture`, sem a qual a anisotropia é compilada fora nos
-//!   dois materiais (o controle não pode diferir);
-//! - `transmission` (transmissão especular: fase `Transmissive3d`, textura da view), sem e com
-//!   `ScreenSpaceTransmission` na câmera (refração da cena, prism-aov.25);
-//! - `subsurface` (transmissão difusa).
+//! - `clearcoat` (forward, depth + normal prepass + SSAO and deferred, prism-aov.30);
+//! - `anisotropy` (spheres with generated tangents). Equality only: this workspace's Bevy does
+//!   not enable the `pbr_anisotropy_texture` cargo feature, without which anisotropy is compiled
+//!   out of both materials (the control cannot differ);
+//! - `transmission` (specular transmission: `Transmissive3d` phase, view texture), without and
+//!   with `ScreenSpaceTransmission` on the camera (scene refraction, prism-aov.25);
+//! - `subsurface` (diffuse transmission).
 //!
 //!   cargo test -p prism_material --test surface_features
 
@@ -87,7 +87,7 @@ fn linear(c: Vec4) -> Color {
     Color::LinearRgba(LinearRgba::from_vec4(c))
 }
 
-/// Uma esfera por âncora da `SpheresRow`; `make(i)` dá o material da esfera `i`.
+/// One sphere per `SpheresRow` anchor; `make(i)` gives the material of sphere `i`.
 fn render_row<M: Material>(
     gpu: &mut GpuTestContext,
     settings: &PreviewSettings,
@@ -100,7 +100,7 @@ fn render_row<M: Material>(
                 .mesh()
                 .uv(64, 40)
                 .with_generated_tangents()
-                .expect("tangentes da esfera");
+                .expect("sphere tangents");
             world.resource_mut::<Assets<Mesh>>().add(m)
         } else {
             anchors.sphere.clone()
@@ -112,8 +112,8 @@ fn render_row<M: Material>(
     })
 }
 
-/// Prism vs Standard (tem de bater) e Prism com a feature vs sem (tem de diferir em pelo menos
-/// 1 % dos pixels acima de `threshold`/255).
+/// Prism vs Standard (must match) and Prism with the feature vs without (must differ in at least
+/// 1 % of the pixels above `threshold`/255).
 fn check(
     gpu: &mut GpuTestContext,
     name: &str,
@@ -125,13 +125,13 @@ fn check(
     let d = gpu.assert_images_match(name, standard, prism, Tolerance::PRISM_VS_STANDARD);
     let c = ImageDiff::compute(prism, prism_off);
     println!(
-        "{name}: vs Standard max {} / 255; controle (feature = 0) {:.2} % > {threshold}",
+        "{name}: vs Standard max {} / 255; control (feature = 0) {:.2} % > {threshold}",
         d.max,
         100.0 * c.fraction_over(threshold)
     );
     assert!(
         c.fraction_over(threshold) >= 0.01,
-        "{name}: o controle (feature = 0) deveria diferir: {c:?}"
+        "{name}: the control (feature = 0) should differ: {c:?}"
     );
     gpu.assert_golden(name, prism, Tolerance::GOLDEN_FILE);
 }
@@ -148,7 +148,7 @@ fn clearcoat_matches_standard(gpu: &mut GpuTestContext) {
                 ..default()
             },
         ),
-        // prism-aov.30: o G-buffer guarda clearcoat e a rugosidade dele (fora do WebGL2).
+        // prism-aov.30: the G-buffer stores clearcoat and its roughness (outside WebGL2).
         (
             "feature_clearcoat_deferred",
             PreviewSettings {
@@ -185,18 +185,18 @@ fn clearcoat_matches_standard(gpu: &mut GpuTestContext) {
         };
         let prism = render_row(gpu, settings, false, prism_with(1.0));
         let off = render_row(gpu, settings, false, prism_with(0.0));
-        // O clearcoat só muda os realces (com rugosidade 0,1): poucos pixels passam de 8/255.
+        // Clearcoat only changes the highlights (with roughness 0.1): few pixels exceed 8/255.
         if settings.deferred {
-            // O deferred foi mesmo usado: o G-buffer quantiza (≠ forward, mas perto).
-            let fwd = forward.as_ref().expect("o caso forward vem primeiro");
+            // Deferred really was used: the G-buffer quantizes (≠ forward, but close).
+            let fwd = forward.as_ref().expect("the forward case comes first");
             let fd = ImageDiff::compute(fwd, &prism);
             println!("{name}: forward vs deferred max {} / 255", fd.max);
             assert!(
                 fd.max > 0,
-                "a câmera deferred deveria quantizar pelo G-buffer"
+                "the deferred camera should quantize through the G-buffer"
             );
             assert!(fd.passes(Tolerance::FORWARD_VS_DEFERRED), "{fd:?}");
-            // Deferred: critério do prism-aov.30 (≤ 1/255 contra o Standard deferred).
+            // Deferred: prism-aov.30 criterion (≤ 1/255 against deferred Standard).
             gpu.assert_images_match(
                 &format!("{name}_strict"),
                 &std,
@@ -235,9 +235,9 @@ fn anisotropy_matches_standard(gpu: &mut GpuTestContext) {
     };
     let prism = render_row(gpu, &settings, true, prism_with(0.8));
     let off = render_row(gpu, &settings, true, prism_with(0.0));
-    // O Bevy 0.20.1 só compila a anisotropia com a feature de cargo `pbr_anisotropy_texture`
-    // (def `PBR_ANISOTROPY_TEXTURE_SUPPORTED`), desligada neste workspace: nos dois materiais
-    // ela some. O teste garante a igualdade e registra que o controle não difere.
+    // Bevy 0.20.1 only compiles anisotropy with the `pbr_anisotropy_texture` cargo feature
+    // (def `PBR_ANISOTROPY_TEXTURE_SUPPORTED`), off in this workspace: it disappears from both
+    // materials. The test ensures equality and records that the control does not differ.
     let d = gpu.assert_images_match(
         "feature_anisotropy",
         &std,
@@ -246,8 +246,8 @@ fn anisotropy_matches_standard(gpu: &mut GpuTestContext) {
     );
     let c = ImageDiff::compute(&prism, &off);
     println!(
-        "feature_anisotropy: vs Standard max {} / 255; controle {:.2} % > 2 (sem a feature \
-         pbr_anisotropy_texture do Bevy, esperado 0)",
+        "feature_anisotropy: vs Standard max {} / 255; control {:.2} % > 2 (without Bevy's \
+         pbr_anisotropy_texture feature, expected 0)",
         d.max,
         100.0 * c.fraction_over(2)
     );
@@ -304,8 +304,8 @@ fn subsurface_matches_standard(gpu: &mut GpuTestContext) {
     check(gpu, "feature_subsurface", &std, &prism, &off, 8);
 }
 
-/// Fundo opaco atrás das esferas (para a refração da cena ter o que mostrar): três barras
-/// coloridas verticais.
+/// Opaque background behind the spheres (so the scene refraction has something to show): three
+/// vertical colored bars.
 fn spawn_backdrop(world: &mut World) {
     let mesh = world
         .resource_mut::<Assets<Mesh>>()
@@ -329,9 +329,9 @@ fn spawn_backdrop(world: &mut World) {
     }
 }
 
-/// prism-aov.25: com `ScreenSpaceTransmission` na câmera, a transmissão especular refrata a
-/// cena (aqui, barras coloridas atrás das esferas). Prism = Standard (≤ 1/255); controles: o
-/// mesmo Prism sem `ScreenSpaceTransmission` (só o environment map) e sem transmissão.
+/// prism-aov.25: with `ScreenSpaceTransmission` on the camera, specular transmission refracts
+/// the scene (here, colored bars behind the spheres). Prism = Standard (≤ 1/255); controls: the
+/// same Prism without `ScreenSpaceTransmission` (environment map only) and without transmission.
 #[prism_test]
 fn transmission_with_screen_space_matches_standard(gpu: &mut GpuTestContext) {
     gpu.app().add_surface_material::<TransmissionMat>();
@@ -386,24 +386,24 @@ fn transmission_with_screen_space_matches_standard(gpu: &mut GpuTestContext) {
     );
     let c = ImageDiff::compute(&prism, &prism_env_only);
     println!(
-        "feature_transmission_screen_space: vs Standard max {} / 255; controle (sem \
+        "feature_transmission_screen_space: vs Standard max {} / 255; control (without \
          ScreenSpaceTransmission) {:.2} % > 8",
         d.max,
         100.0 * c.fraction_over(8)
     );
     assert!(
         c.fraction_over(8) >= 0.01,
-        "sem ScreenSpaceTransmission a imagem deveria diferir (a cena não é refratada): {c:?}"
+        "without ScreenSpaceTransmission the image should differ (the scene is not refracted): {c:?}"
     );
     let off = row(gpu, &with_sst, Some(0.0));
     let c2 = ImageDiff::compute(&prism, &off);
     println!(
-        "feature_transmission_screen_space: controle (transmission = 0) {:.2} % > 8",
+        "feature_transmission_screen_space: control (transmission = 0) {:.2} % > 8",
         100.0 * c2.fraction_over(8)
     );
     assert!(
         c2.fraction_over(8) >= 0.01,
-        "transmission = 0 deveria diferir: {c2:?}"
+        "transmission = 0 should differ: {c2:?}"
     );
     gpu.assert_golden(
         "feature_transmission_screen_space",
