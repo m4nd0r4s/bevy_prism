@@ -1,15 +1,15 @@
 //! `#[derive(SpriteSurface)]` (`docs/phase-5-design.md` §4.3, prism-0cz.6).
 //!
-//! Para um tipo `Dissolve` (nome `dissolve`), gera num módulo oculto `__prism_sprite_dissolve`:
+//! For a type `Dissolve` (name `dissolve`), generates in a hidden module `__prism_sprite_dissolve`:
 //!
-//! - `DissolveParams`: `#[gpu_type(auto_pad, uniform)]` com os `#[param]` (ou um `_pad: u32` sem
-//!   nenhum);
-//! - `Bindings`: struct-sombra `AsBindGroup` com **todas** as bindings a partir de 100 (uniform
-//!   no 100, texturas/samplers depois): o `SpriteMeshMaterial` usa 0–2 e 10 (achado C8);
-//! - `Key`: bits `HAS_*` e os valores dos `#[variant]` (o `bind_group_data` da extensão).
+//! - `DissolveParams`: `#[gpu_type(auto_pad, uniform)]` with the `#[param]` fields (or a
+//!   `_pad: u32` when there are none);
+//! - `Bindings`: an `AsBindGroup` shadow struct with **all** bindings from 100 up (uniform at
+//!   100, textures/samplers after it): `SpriteMeshMaterial` uses 0–2 and 10 (finding C8);
+//! - `Key`: the `HAS_*` bits and the `#[variant]` values (the extension's `bind_group_data`).
 //!
-//! E os impls `AsBindGroup`, `MaterialExtension2d` (fragment gerado, `specialize`) e
-//! `prism_material::sprite::SpriteSurface`.
+//! Plus the `AsBindGroup`, `MaterialExtension2d` (generated fragment, `specialize`) and
+//! `prism_material::sprite::SpriteSurface` impls.
 
 use proc_macro2::{Span, TokenStream};
 use quote::{format_ident, quote};
@@ -41,8 +41,8 @@ fn parse_args(input: &DeriveInput) -> syn::Result<Args> {
                 a.specialize = Some(m.value()?.parse()?);
             } else {
                 return Err(m.error(
-                    "SpriteSurface: argumento desconhecido em #[sprite(..)] (esperado: shader, \
-                     name, specialize)",
+                    "SpriteSurface: unknown argument in #[sprite(..)] (expected: shader, name, \
+                     specialize)",
                 ));
             }
             Ok(())
@@ -66,7 +66,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
     let shader = args.shader.clone().ok_or_else(|| {
         syn::Error::new(
             ident.span(),
-            "SpriteSurface: falta #[sprite(shader = \"sprites/x.wesl\")]",
+            "SpriteSurface: missing #[sprite(shader = \"sprites/x.wesl\")]",
         )
     })?;
     let name = args
@@ -74,7 +74,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
         .as_ref()
         .map(LitStr::value)
         .unwrap_or_else(|| snake_case(&ident.to_string()));
-    crate::wgsl_names::check_wgsl_name(&name, ident.span(), "o nome do sprite")?;
+    crate::wgsl_names::check_wgsl_name(&name, ident.span(), "the sprite name")?;
 
     let m = paths::material();
     let p = quote!(#m::__private);
@@ -94,18 +94,18 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
     let mut variant_fields = Vec::new();
     let mut variant_values = Vec::new();
     let mut variant_defs = Vec::new();
-    // Uniform no 100; o resto a partir do 101.
+    // Uniform at 100; the rest from 101 up.
     let mut slot: u32 = 101;
 
     for f in &fields {
-        let fname = f.ident.clone().expect("campos nomeados");
+        let fname = f.ident.clone().expect("named fields");
         let fstr = fname.to_string();
         let ty = &f.ty;
         let Some(kind) = parse_field_kind(f)? else {
             continue;
         };
         if !matches!(kind, FieldKind::Variant) {
-            crate::wgsl_names::check_wgsl_name(&fstr, fname.span(), "o campo")?;
+            crate::wgsl_names::check_wgsl_name(&fstr, fname.span(), "the field")?;
         }
         match kind {
             FieldKind::Param => {
@@ -150,8 +150,8 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
             | FieldKind::Blend => {
                 return Err(syn::Error::new(
                     f.span(),
-                    "SpriteSurface: na v0.5 só #[param], #[texture] e #[variant] (o alfa é o do \
-                     Sprite; #[instance]/#[storage] num sprite ficam para depois)",
+                    "SpriteSurface: in v0.5 only #[param], #[texture] and #[variant] (alpha comes \
+                     from the Sprite; #[instance]/#[storage] on a sprite are left for later)",
                 ));
             }
         }
@@ -159,11 +159,11 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
     if slot > 127 {
         return Err(syn::Error::new(
             ident.span(),
-            "SpriteSurface: bindings passam de 127",
+            "SpriteSurface: bindings go past 127",
         ));
     }
 
-    // Um uniform vazio não existe no WGSL: sem `#[param]`, um campo de enchimento.
+    // An empty uniform does not exist in WGSL: without `#[param]`, add a filler field.
     let pad = param_names.is_empty().then(|| quote!(pub _prism_pad: u32,));
     let pad_value = param_names.is_empty().then(|| quote!(0u32,));
     let has_values: Vec<TokenStream> = has_bits
@@ -191,7 +191,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
             #[allow(unused_imports)]
             use super::*;
 
-            /// Uniform de um sprite (gerado por `#[derive(SpriteSurface)]`).
+            /// A sprite's uniform (generated by `#[derive(SpriteSurface)]`).
             #[#g::gpu_type(auto_pad, uniform)]
             #[derive(Clone, Copy, Debug)]
             pub struct #params_ident {
@@ -206,8 +206,8 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                 #(#shadow_fields,)*
             }
 
-            /// `Copy` (o `CombinedBindGroupData` do Bevy é `repr(packed)`) e `Reflect` opaco (o
-            /// `SpriteMaterialExtension<M>` reflete o `M::Data`): os `#[variant]` têm de ser `Copy`.
+            /// `Copy` (Bevy's `CombinedBindGroupData` is `repr(packed)`) and opaque `Reflect`
+            /// (`SpriteMaterialExtension<M>` reflects `M::Data`): `#[variant]` fields must be `Copy`.
             #[derive(Clone, Copy, PartialEq, Eq, Hash, #p::Reflect)]
             #[reflect(opaque, Clone)]
             pub struct Key {

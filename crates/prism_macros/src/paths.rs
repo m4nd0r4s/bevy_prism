@@ -1,24 +1,24 @@
-//! Resolução dos caminhos das crates do Prism no código gerado (`proc-macro-crate`).
+//! Resolves the paths of the Prism crates in generated code (`proc-macro-crate`).
 //!
-//! Se a crate do usuário depende de `bevy_prism`, o código gerado usa
-//! `::bevy_prism::__private::<sub>`; senão usa a sub-crate direta (`::prism_gpu`, ...).
+//! If the user's crate depends on `bevy_prism`, the generated code uses
+//! `::bevy_prism::__private::<sub>`; otherwise it uses the sub-crate directly (`::prism_gpu`, ...).
 
 use proc_macro_crate::{FoundCrate, crate_name};
 use proc_macro2::{Span, TokenStream};
 use quote::quote;
 use syn::Ident;
 
-/// Caminho da crate `prism_gpu` (ou do reexport em `bevy_prism`).
+/// Path of the `prism_gpu` crate (or of its reexport in `bevy_prism`).
 pub fn gpu() -> TokenStream {
     resolve("prism_gpu", "gpu")
 }
 
-/// Caminho da crate `prism_compute` (ou do reexport em `bevy_prism`).
+/// Path of the `prism_compute` crate (or of its reexport in `bevy_prism`).
 pub fn compute() -> TokenStream {
     resolve("prism_compute", "compute")
 }
 
-/// Caminho da crate `prism_material` (ou do reexport em `bevy_prism`).
+/// Path of the `prism_material` crate (or of its reexport in `bevy_prism`).
 pub fn material() -> TokenStream {
     resolve("prism_material", "material")
 }
@@ -35,8 +35,8 @@ fn resolve(direct: &str, umbrella_mod: &str) -> TokenStream {
         };
     }
     let name = match crate_name(direct) {
-        // Dentro da própria crate (testes, exemplos, doctests) usamos o nome absoluto; a crate
-        // declara `extern crate self as <nome>;`.
+        // Inside the crate itself (tests, examples, doctests) we use the absolute name; the
+        // crate declares `extern crate self as <name>;`.
         Ok(FoundCrate::Itself) | Err(_) => direct.to_string(),
         Ok(FoundCrate::Name(n)) => n,
     };

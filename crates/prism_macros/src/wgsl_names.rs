@@ -1,12 +1,12 @@
-//! Identificadores que viram nomes no WGSL/WESL (campos de `GpuType`, bindings de kernels e
-//! materiais, nomes de módulos) não podem ser palavras reservadas (prism-3xc.8).
+//! Identifiers that become names in WGSL/WESL (`GpuType` fields, kernel and material bindings,
+//! module names) cannot be reserved words (prism-3xc.8).
 //!
-//! Sem esta verificação, um campo `active` compila no Rust e só quebra o shader em runtime
-//! (Fase 2: o fluido; Fase 3: `patch` na grama).
+//! Without this check, an `active` field compiles in Rust and only breaks the shader at runtime
+//! (Phase 2: the fluid; Phase 3: `patch` in the grass).
 
 use proc_macro2::Span;
 
-/// Palavras-chave do WGSL (spec WGSL, "Keyword Summary").
+/// WGSL keywords (WGSL spec, "Keyword Summary").
 const KEYWORDS: &[&str] = &[
     "alias",
     "break",
@@ -36,8 +36,8 @@ const KEYWORDS: &[&str] = &[
     "while",
 ];
 
-/// Palavras reservadas do WGSL (spec WGSL, "Reserved Words") e as do WESL (`import`, `as`,
-/// `package`, `super`, `self`, já incluídas).
+/// WGSL reserved words (WGSL spec, "Reserved Words") plus WESL's (`import`, `as`, `package`,
+/// `super`, `self`, already included).
 const RESERVED: &[&str] = &[
     "NULL",
     "Self",
@@ -186,24 +186,24 @@ const RESERVED: &[&str] = &[
     "yield",
 ];
 
-/// Por que `name` não serve como identificador WGSL, se não serve.
+/// Why `name` cannot be used as a WGSL identifier, if it cannot.
 pub fn wgsl_name_problem(name: &str) -> Option<&'static str> {
     let name = name.strip_prefix("r#").unwrap_or(name);
     if KEYWORDS.contains(&name) {
-        Some("é uma palavra-chave do WGSL")
+        Some("it is a WGSL keyword")
     } else if RESERVED.contains(&name) {
-        Some("é uma palavra reservada do WGSL/WESL")
+        Some("it is a WGSL/WESL reserved word")
     } else if name.starts_with("__") {
-        Some("começa com `__`, o que o WGSL proíbe")
+        Some("it starts with `__`, which WGSL forbids")
     } else if name == "_" {
-        Some("`_` não é um identificador WGSL")
+        Some("`_` is not a WGSL identifier")
     } else {
         None
     }
 }
 
-/// Erro de compilação se `name` (um nome que vai para o shader) não for um identificador WGSL
-/// válido. `what` descreve o nome nas mensagens (ex.: "o campo", "o nome do kernel").
+/// Compile error if `name` (a name that goes to the shader) is not a valid WGSL identifier.
+/// `what` describes the name in messages (e.g. "the field", "the kernel name").
 pub fn check_wgsl_name(name: &str, span: Span, what: &str) -> syn::Result<()> {
     let Some(problem) = wgsl_name_problem(name) else {
         return Ok(());
@@ -215,8 +215,8 @@ pub fn check_wgsl_name(name: &str, span: Span, what: &str) -> syn::Result<()> {
     Err(syn::Error::new(
         span,
         format!(
-            "{what} `{name}` vai para o shader, mas {problem}; renomeie (por exemplo, \
-             `{bare}_` ou `is_{bare}`)"
+            "{what} `{name}` goes to the shader, but {problem}; rename it (e.g. `{bare}_` or \
+             `is_{bare}`)"
         ),
     ))
 }
@@ -240,10 +240,13 @@ mod tests {
         ] {
             assert!(wgsl_name_problem(ok).is_none(), "{ok}");
         }
-        let e = check_wgsl_name("active", Span::call_site(), "o campo").unwrap_err();
+        let e = check_wgsl_name("active", Span::call_site(), "the field").unwrap_err();
         let msg = e.to_string();
-        assert!(msg.contains("palavra reservada"), "{msg}");
-        assert!(msg.contains("renomeie"), "{msg}");
+        assert_eq!(
+            msg,
+            "the field `active` goes to the shader, but it is a WGSL/WESL reserved word; \
+             rename it (e.g. `active_` or `is_active`)"
+        );
         assert!(msg.contains("`active_`"), "{msg}");
     }
 }

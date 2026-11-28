@@ -1,20 +1,20 @@
 //! `#[derive(SurfaceMaterial)]` (`docs/phase-3-design.md` §4).
 //!
-//! Para um tipo `Rock` (nome `rock`), gera num módulo oculto `__prism_surface_rock`
+//! For a type `Rock` (name `rock`), generates in a hidden module `__prism_surface_rock`
 //! (`use super::*`):
 //!
-//! - `RockParams`: `#[gpu_type(auto_pad, uniform)]` com os `#[param]` + `alpha_cutoff: f32` +
-//!   `flags: u32` (o nome WGSL é o nome Rust);
-//! - `Bindings`: struct-sombra com `#[derive(AsBindGroup)]` do Bevy (uniform no binding 0,
-//!   texturas/samplers/storage na ordem dos campos, globals em 110..) — o `AsBindGroup` do
-//!   material delega para ele (spike P3);
-//! - `Key`: a chave do pipeline (`AsBindGroup::Data`): estado de render, bits `HAS_*` e os
-//!   valores dos `#[variant]`.
+//! - `RockParams`: `#[gpu_type(auto_pad, uniform)]` with the `#[param]` fields +
+//!   `alpha_cutoff: f32` + `flags: u32` (the WGSL name is the Rust name);
+//! - `Bindings`: a shadow struct with Bevy's `#[derive(AsBindGroup)]` (uniform at binding 0,
+//!   textures/samplers/storage in field order, globals at 110..); the material's `AsBindGroup`
+//!   delegates to it (spike P3);
+//! - `Key`: the pipeline key (`AsBindGroup::Data`): render state, the `HAS_*` bits and the
+//!   `#[variant]` values.
 //!
-//! E os impls `AsBindGroup`, `bevy::pbr::Material` (shaders gerados, `alpha_mode`,
-//! `opaque_render_method`, `depth_bias`, `enable_*`, `specialize`) e
-//! `prism_material::SurfaceMaterial`. O texto do módulo WESL, os templates e o `specialize`
-//! comum ficam no `prism_material`, em código normal.
+//! Plus the `AsBindGroup`, `bevy::pbr::Material` (generated shaders, `alpha_mode`,
+//! `opaque_render_method`, `depth_bias`, `enable_*`, `specialize`) and
+//! `prism_material::SurfaceMaterial` impls. The WESL module text, the templates and the shared
+//! `specialize` live in `prism_material`, as ordinary code.
 
 use proc_macro2::{Span, TokenStream};
 use quote::{format_ident, quote};
@@ -54,10 +54,10 @@ const BOOL_ARGS: &[&str] = &[
 ];
 const FEATURES: &[&str] = &["clearcoat", "anisotropy", "transmission", "subsurface"];
 
-/// Modelos com o loop de luz do `light@1` (`ShadingModel::custom_light`).
+/// Models with the `light@1` lighting loop (`ShadingModel::custom_light`).
 const LIGHT_MODELS: &[&str] = &["Custom", "Toon", "Foliage", "Cloth"];
 
-/// Último identificador de uma expressão de caminho (`Custom`, `ShadingModel::Toon`).
+/// Last identifier of a path expression (`Custom`, `ShadingModel::Toon`).
 pub(crate) fn path_tail(e: &Expr) -> Option<String> {
     match e {
         Expr::Path(p) => p.path.segments.last().map(|s| s.ident.to_string()),
@@ -67,9 +67,9 @@ pub(crate) fn path_tail(e: &Expr) -> Option<String> {
     }
 }
 
-/// Restrições da v0.5 para `model = Custom | Toon | Foliage | Cloth` (`docs/phase-5-design.md`
-/// §2.3): sem `features(..)` (o loop de luz não tem clearcoat, anisotropia, transmissão nem
-/// subsurface) e sem `render_method = Deferred` (o pass de luz do deferred é do Bevy).
+/// v0.5 restrictions for `model = Custom | Toon | Foliage | Cloth` (`docs/phase-5-design.md`
+/// §2.3): no `features(..)` (the lighting loop has no clearcoat, anisotropy, transmission or
+/// subsurface) and no `render_method = Deferred` (the deferred lighting pass belongs to Bevy).
 fn check_light_model(args: &MaterialArgs) -> syn::Result<()> {
     let Some(model) = args.model.as_ref().and_then(path_tail) else {
         return Ok(());
@@ -81,9 +81,9 @@ fn check_light_model(args: &MaterialArgs) -> syn::Result<()> {
         return Err(syn::Error::new(
             f.span(),
             format!(
-                "SurfaceMaterial: model = {model} não suporta `features({f})` na v0.5: o loop de \
-                 luz do light@1 não tem clearcoat, anisotropia, transmissão nem subsurface \
-                 (docs/phase-5-design.md §2.3); use model = Lit para essas features"
+                "SurfaceMaterial: model = {model} does not support `features({f})` in v0.5: the \
+                 light@1 lighting loop has no clearcoat, anisotropy, transmission or subsurface \
+                 (docs/phase-5-design.md §2.3); use model = Lit for these features"
             ),
         ));
     }
@@ -93,8 +93,8 @@ fn check_light_model(args: &MaterialArgs) -> syn::Result<()> {
         return Err(syn::Error::new(
             rm.span(),
             format!(
-                "SurfaceMaterial: model = {model} é sempre forward (o pass de luz do deferred é \
-                 do Bevy); tire `render_method = Deferred`"
+                "SurfaceMaterial: model = {model} is always forward (the deferred lighting pass \
+                 belongs to Bevy); remove `render_method = Deferred`"
             ),
         ));
     }
@@ -121,7 +121,7 @@ fn parse_material_args(input: &DeriveInput) -> syn::Result<MaterialArgs> {
                     {
                         return Err(syn::Error::new(
                             lit.span(),
-                            "SurfaceMaterial: `name` deve ser um identificador WESL (snake_case)",
+                            "SurfaceMaterial: `name` must be a WESL identifier (snake_case)",
                         ));
                     }
                     a.name = Some(lit);
@@ -137,7 +137,7 @@ fn parse_material_args(input: &DeriveInput) -> syn::Result<MaterialArgs> {
                     if lit.base10_parse::<u32>()? != 1 {
                         return Err(syn::Error::new(
                             lit.span(),
-                            "SurfaceMaterial: só o contrato `surface@1` existe (contract = 1)",
+                            "SurfaceMaterial: only the `surface@1` contract exists (contract = 1)",
                         ));
                     }
                 }
@@ -149,7 +149,7 @@ fn parse_material_args(input: &DeriveInput) -> syn::Result<MaterialArgs> {
                         .unwrap_or_default();
                     if !FEATURES.contains(&name.as_str()) {
                         return Err(f.error(format!(
-                            "SurfaceMaterial: feature desconhecida (esperado: {})",
+                            "SurfaceMaterial: unknown feature (expected: {})",
                             FEATURES.join(", ")
                         )));
                     }
@@ -170,8 +170,8 @@ fn parse_material_args(input: &DeriveInput) -> syn::Result<MaterialArgs> {
                 }
                 _ => {
                     return Err(m.error(
-                        "SurfaceMaterial: argumento desconhecido em #[material(..)] (veja a \
-                         documentação de prism_material::material)",
+                        "SurfaceMaterial: unknown argument in #[material(..)] (see the \
+                         documentation of prism_material::material)",
                     ));
                 }
             }
@@ -202,7 +202,7 @@ pub(crate) fn parse_field_kind(f: &syn::Field) -> syn::Result<Option<FieldKind>>
     for attr in &f.attrs {
         let p = attr.path();
         let kind = if p.is_ident("param") {
-            // `range`/`ui`: metadados do inspetor (Fase 4), aceitos e ignorados aqui.
+            // `range`/`ui`: inspector metadata (Phase 4), accepted and ignored here.
             if matches!(attr.meta, syn::Meta::List(_)) {
                 attr.parse_nested_meta(|m| {
                     if m.path.is_ident("range") || m.path.is_ident("ui") {
@@ -210,7 +210,7 @@ pub(crate) fn parse_field_kind(f: &syn::Field) -> syn::Result<Option<FieldKind>>
                         Ok(())
                     } else {
                         Err(m.error(
-                            "SurfaceMaterial: esperado #[param(range = a..=b, ui = \"..\")]",
+                            "SurfaceMaterial: expected #[param(range = a..=b, ui = \"..\")]",
                         ))
                     }
                 })?;
@@ -226,17 +226,17 @@ pub(crate) fn parse_field_kind(f: &syn::Field) -> syn::Result<Option<FieldKind>>
                         if !["2d", "cube", "3d", "2d_array"].contains(&v.as_str()) {
                             return Err(syn::Error::new(
                                 lit.span(),
-                                "SurfaceMaterial: `dim` deve ser \"2d\", \"cube\", \"3d\" ou \"2d_array\"",
+                                "SurfaceMaterial: `dim` must be \"2d\", \"cube\", \"3d\" or \"2d_array\"",
                             ));
                         }
                         dim = v;
                     } else if m.path.is_ident("srgb") || m.path.is_ident("normal_map") {
-                        // Só validação de formato (aviso) no desenho; aceito e ignorado.
+                        // Only format validation (a warning) in the design; accepted and ignored.
                     } else if m.path.is_ident("sampler") {
                         let _: LitStr = m.value()?.parse()?;
                     } else {
                         return Err(m.error(
-                            "SurfaceMaterial: esperado #[texture(dim = \"..\", srgb, normal_map)]",
+                            "SurfaceMaterial: expected #[texture(dim = \"..\", srgb, normal_map)]",
                         ));
                     }
                     Ok(())
@@ -251,18 +251,18 @@ pub(crate) fn parse_field_kind(f: &syn::Field) -> syn::Result<Option<FieldKind>>
                     Ok(())
                 } else if m.path.is_ident("read_write") || m.path.is_ident("write") {
                     Err(m.error(
-                        "SurfaceMaterial: materiais só leem storage na v0.3 (escrita no \
-                         vertex/fragment exige features e quebra o batching); use \
-                         #[storage(read)] e escreva o buffer num kernel",
+                        "SurfaceMaterial: materials only read storage in v0.3 (writing from \
+                         vertex/fragment requires features and breaks batching); use \
+                         #[storage(read)] and write the buffer in a kernel",
                     ))
                 } else {
-                    Err(m.error("SurfaceMaterial: esperado #[storage(read)]"))
+                    Err(m.error("SurfaceMaterial: expected #[storage(read)]"))
                 }
             })?;
             if !ok {
                 return Err(syn::Error::new(
                     attr.span(),
-                    "SurfaceMaterial: esperado #[storage(read)]",
+                    "SurfaceMaterial: expected #[storage(read)]",
                 ));
             }
             FieldKind::Storage
@@ -275,9 +275,9 @@ pub(crate) fn parse_field_kind(f: &syn::Field) -> syn::Result<Option<FieldKind>>
                     read = true;
                 } else if m.path.is_ident("write") || m.path.is_ident("read_write") {
                     return Err(m.error(
-                        "SurfaceMaterial: materiais só leem storage textures (escrita no \
-                         vertex/fragment não é suportada); use #[storage_texture(read, format = \
-                         \"..\")] e escreva a textura num kernel",
+                        "SurfaceMaterial: materials only read storage textures (writing from \
+                         vertex/fragment is not supported); use #[storage_texture(read, format = \
+                         \"..\")] and write the texture in a kernel",
                     ));
                 } else if m.path.is_ident("format") {
                     format = Some(m.value()?.parse()?);
@@ -286,13 +286,13 @@ pub(crate) fn parse_field_kind(f: &syn::Field) -> syn::Result<Option<FieldKind>>
                     if !["2d", "3d"].contains(&lit.value().as_str()) {
                         return Err(syn::Error::new(
                             lit.span(),
-                            "SurfaceMaterial: `dim` de storage texture deve ser \"2d\" ou \"3d\"",
+                            "SurfaceMaterial: a storage texture's `dim` must be \"2d\" or \"3d\"",
                         ));
                     }
                     dim = lit.value();
                 } else {
                     return Err(m.error(
-                        "SurfaceMaterial: esperado #[storage_texture(read, format = \"rgba8unorm\")]",
+                        "SurfaceMaterial: expected #[storage_texture(read, format = \"rgba8unorm\")]",
                     ));
                 }
                 Ok(())
@@ -300,20 +300,20 @@ pub(crate) fn parse_field_kind(f: &syn::Field) -> syn::Result<Option<FieldKind>>
             if !read {
                 return Err(syn::Error::new(
                     attr.span(),
-                    "SurfaceMaterial: diga o acesso: #[storage_texture(read, format = \"..\")]",
+                    "SurfaceMaterial: specify the access mode: #[storage_texture(read, format = \"..\")]",
                 ));
             }
             let Some(format) = format else {
                 return Err(syn::Error::new(
                     attr.span(),
-                    "SurfaceMaterial: falta o formato: #[storage_texture(read, format = \"rgba8unorm\")]",
+                    "SurfaceMaterial: missing format: #[storage_texture(read, format = \"rgba8unorm\")]",
                 ));
             };
             if storage_format_variant(&format.value()).is_none() {
                 return Err(syn::Error::new(
                     format.span(),
                     format!(
-                        "SurfaceMaterial: formato de storage texture desconhecido (esperado: {})",
+                        "SurfaceMaterial: unknown storage texture format (expected: {})",
                         STORAGE_FORMATS
                             .iter()
                             .map(|(n, _)| *n)
@@ -338,8 +338,8 @@ pub(crate) fn parse_field_kind(f: &syn::Field) -> syn::Result<Option<FieldKind>>
         if out.is_some() {
             return Err(syn::Error::new(
                 f.span(),
-                "SurfaceMaterial: um campo só pode ter uma anotação (param, texture, storage, \
-                 variant, instance ou blend)",
+                "SurfaceMaterial: a field can only have one annotation (param, texture, storage, \
+                 variant, instance or blend)",
             ));
         }
         out = Some(kind);
@@ -347,7 +347,7 @@ pub(crate) fn parse_field_kind(f: &syn::Field) -> syn::Result<Option<FieldKind>>
     Ok(out)
 }
 
-/// Formatos de storage texture (nome WGSL → variante de `TextureFormat`).
+/// Storage texture formats (WGSL name → `TextureFormat` variant).
 const STORAGE_FORMATS: &[(&str, &str)] = &[
     ("rgba8unorm", "Rgba8Unorm"),
     ("rgba8snorm", "Rgba8Snorm"),
@@ -380,7 +380,7 @@ pub(crate) fn is_option(ty: &Type) -> bool {
     matches!(ty, Type::Path(p) if p.path.segments.last().is_some_and(|s| s.ident == "Option"))
 }
 
-/// `GpuTexture` (textura escrita por um kernel)?
+/// `GpuTexture` (a texture written by a kernel)?
 pub(crate) fn is_gpu_texture(ty: &Type) -> bool {
     matches!(ty, Type::Path(p) if p.path.segments.last().is_some_and(|s| s.ident == "GpuTexture"))
 }
@@ -401,7 +401,7 @@ pub(crate) fn buffer_elem(ty: &Type) -> Option<&Type> {
     }
 }
 
-/// Literal inteiro sem sufixo (os atributos do `AsBindGroup` do Bevy esperam `1`, não `1u32`).
+/// Unsuffixed integer literal (Bevy's `AsBindGroup` attributes expect `1`, not `1u32`).
 pub(crate) fn lit(v: u32) -> proc_macro2::Literal {
     proc_macro2::Literal::u32_unsuffixed(v)
 }
@@ -423,7 +423,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
     if !input.generics.params.is_empty() {
         return Err(syn::Error::new(
             input.generics.span(),
-            "SurfaceMaterial: structs genéricos não são suportados",
+            "SurfaceMaterial: generic structs are not supported",
         ));
     }
     let args = parse_material_args(&input)?;
@@ -431,7 +431,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
     let shader = args.shader.clone().ok_or_else(|| {
         syn::Error::new(
             ident.span(),
-            "SurfaceMaterial: falta #[material(shader = \"materials/x.wesl\")]",
+            "SurfaceMaterial: missing #[material(shader = \"materials/x.wesl\")]",
         )
     })?;
     let name = args
@@ -439,11 +439,11 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
         .as_ref()
         .map(LitStr::value)
         .unwrap_or_else(|| snake_case(&ident.to_string()));
-    crate::wgsl_names::check_wgsl_name(&name, ident.span(), "o nome do material")?;
+    crate::wgsl_names::check_wgsl_name(&name, ident.span(), "the material name")?;
     let Data::Struct(data) = &input.data else {
         return Err(syn::Error::new(
             ident.span(),
-            "SurfaceMaterial: só structs são suportados",
+            "SurfaceMaterial: only structs are supported",
         ));
     };
     let fields: Vec<&syn::Field> = match &data.fields {
@@ -452,7 +452,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
         Fields::Unnamed(_) => {
             return Err(syn::Error::new(
                 ident.span(),
-                "SurfaceMaterial: só structs com campos nomeados são suportados",
+                "SurfaceMaterial: only structs with named fields are supported",
             ));
         }
     };
@@ -465,10 +465,10 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
 
     let mut param_names = Vec::new();
     let mut param_tys = Vec::new();
-    // Struct-sombra (`AsBindGroup`): declarações, valores e descrição para o módulo WESL.
+    // Shadow struct (`AsBindGroup`): declarations, values and the description for the WESL module.
     let mut shadow_fields = Vec::new();
     let mut shadow_values = Vec::new();
-    // Nomes dos campos do struct-sombra (para o gêmeo com o binding de debug).
+    // Field names of the shadow struct (for the twin with the debug binding).
     let mut shadow_names: Vec<Ident> = Vec::new();
     let mut binding_descs = Vec::new();
     let mut registers = Vec::new();
@@ -484,14 +484,14 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
     let mut mat_list = Vec::new();
 
     for f in &fields {
-        let fname = f.ident.clone().expect("campos nomeados");
+        let fname = f.ident.clone().expect("named fields");
         let fstr = fname.to_string();
         let ty = &f.ty;
         let Some(kind) = parse_field_kind(f)? else {
             continue;
         };
         if !matches!(kind, FieldKind::Variant | FieldKind::Blend) {
-            crate::wgsl_names::check_wgsl_name(&fstr, fname.span(), "o campo")?;
+            crate::wgsl_names::check_wgsl_name(&fstr, fname.span(), "the field")?;
         }
         if let Some(k) = match kind {
             FieldKind::Param => Some(crate::mat_fields::MatKind::Param),
@@ -518,7 +518,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                 let slot_v = slot;
                 let dim_attr = (dim != "2d").then(|| quote!(, dimension = #dim));
                 if is_gpu_texture(ty) {
-                    // Textura escrita por um kernel: amostrada aqui, consumidor no grafo.
+                    // Texture written by a kernel: sampled here, a consumer in the graph.
                     shadow_fields.push(quote! {
                         #[texture(#tex #dim_attr)]
                         #[sampler(#smp)]
@@ -549,7 +549,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                 let elem = buffer_elem(ty).ok_or_else(|| {
                     syn::Error::new(
                         ty.span(),
-                        "SurfaceMaterial: #[storage(read)] espera um campo `GpuBuffer<T>`",
+                        "SurfaceMaterial: #[storage(read)] expects a `GpuBuffer<T>` field",
                     )
                 })?;
                 let slot_l = lit(slot);
@@ -571,7 +571,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                 let slot_l = lit(slot);
                 let slot_v = slot;
                 let variant = Ident::new(
-                    storage_format_variant(&format).expect("validado no parse"),
+                    storage_format_variant(&format).expect("validated during parsing"),
                     Span::call_site(),
                 );
                 let fmt = format.to_ascii_lowercase();
@@ -617,7 +617,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                 if blend_field.is_some() {
                     return Err(syn::Error::new(
                         f.span(),
-                        "SurfaceMaterial: só um campo #[blend]",
+                        "SurfaceMaterial: only one #[blend] field is allowed",
                     ));
                 }
                 blend_field = Some(fname.clone());
@@ -627,11 +627,11 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
     if slot > 100 {
         return Err(syn::Error::new(
             ident.span(),
-            "SurfaceMaterial: bindings do usuário passam de 99 (faixa 0–99)",
+            "SurfaceMaterial: user bindings go past 99 (range 0–99)",
         ));
     }
 
-    // `#[instance]`: componente `<Tipo>Instance` + `GpuComponentArrayBuffer` no binding 100.
+    // `#[instance]`: a `<Type>Instance` component + a `GpuComponentArrayBuffer` at binding 100.
     let vis = &input.vis;
     let inst_ident = format_ident!("{}Instance", ident, span = Span::call_site());
     let instance_items = if inst_names.is_empty() {
@@ -653,13 +653,13 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
         registers.push(quote!(#g::GpuTypeAppExt::register_gpu_type::<#module::#inst_ident>(app);));
         registers.push(quote!(#m::instance::add_instance_buffer::<#inst_ident>(app, #name);));
         let doc = format!(
-            "Parâmetros por entidade de [`{ident}`] (`#[instance]`): ponha este componente na \
-             entidade do mesh; no shader, `{name}::instance_at(in.tag)`. Gerado por \
+            "Per-entity parameters of [`{ident}`] (`#[instance]`): put this component on the \
+             mesh entity; in the shader, `{name}::instance_at(in.tag)`. Generated by \
              `#[derive(SurfaceMaterial)]`."
         );
         let label = format!("{name} instances");
-        // O componente do usuário não tem padding (construtor literal); o `Out` é o gêmeo com
-        // `auto_pad` (mesmo nome no WGSL) no módulo oculto.
+        // The user's component has no padding (literal constructor); `Out` is the `auto_pad`
+        // twin (same WGSL name) in the hidden module.
         Some(quote! {
             #[doc = #doc]
             #[derive(#p::Component, Clone, Copy, Debug)]
@@ -690,7 +690,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
 
     let inst_gpu = (!inst_names.is_empty()).then(|| {
         quote! {
-            /// Layout de GPU (storage, `auto_pad`) do componente `#[instance]`.
+            /// GPU layout (storage, `auto_pad`) of the `#[instance]` component.
             #[#g::gpu_type(auto_pad)]
             #[derive(Clone, Copy, Debug)]
             pub struct #inst_ident {
@@ -699,7 +699,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
         }
     });
 
-    // Globals: bindings 110.. (na ordem de `globals(..)`).
+    // Globals: bindings 110.. (in `globals(..)` order).
     let mut global_defs = Vec::new();
     let mut global_names = Vec::new();
     for (i, gty) in args.globals.iter().enumerate() {
@@ -707,7 +707,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
         if b > 125 {
             return Err(syn::Error::new(
                 gty.span(),
-                "SurfaceMaterial: no máximo 16 globals",
+                "SurfaceMaterial: at most 16 globals",
             ));
         }
         let field = format_ident!("__global_{}", i);
@@ -733,7 +733,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
         }
     });
 
-    // Configuração por tipo.
+    // Per-type configuration.
     let mut info_sets = Vec::new();
     let mm = quote!(#m::material);
     if let Some(e) = &args.model {
@@ -800,8 +800,8 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
     let label = format!("{name}_material");
     let default_instance = (!inst_names.is_empty()).then(|| {
         let doc = format!(
-            "O componente [`{inst_ident}`] com os valores `#[instance]` deste material (o padrão \
-             para pôr nas entidades)."
+            "The [`{inst_ident}`] component with this material's `#[instance]` values (the \
+             default to put on entities)."
         );
         quote! {
             #[doc = #doc]
@@ -813,7 +813,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
         }
     });
 
-    // Fase 4: campos por nome (`.mat.ron`, inspector, save-back).
+    // Phase 4: fields by name (`.mat.ron`, inspector, save-back).
     let mat_fields = crate::mat_fields::generate(ident, &name, &mat_list, &m);
 
     Ok(quote! {
@@ -827,7 +827,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
             #[allow(unused_imports)]
             use super::*;
 
-            /// Uniform de um surface material (gerado por `#[derive(SurfaceMaterial)]`).
+            /// A surface material's uniform (generated by `#[derive(SurfaceMaterial)]`).
             #[#g::gpu_type(auto_pad, uniform)]
             #[derive(Clone, Copy, Debug)]
             pub struct #params_ident {
@@ -843,7 +843,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                 #(#shadow_fields,)*
             }
 
-            /// `Bindings` + o buffer de debug (`@binding(127)`, só fragment; Fase 4 §4.1).
+            /// `Bindings` + the debug buffer (`@binding(127)`, fragment only; Phase 4 §4.1).
             #[derive(#p::AsBindGroup)]
             pub struct BindingsDebug {
                 #[uniform(0)]
@@ -863,7 +863,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                 }
             }
 
-            /// O struct de bind group em uso: com o binding de debug só com a feature `debug`.
+            /// The bind group struct in use: with the debug binding only under the `debug` feature.
             pub type Active = #p::debug::Pick<Bindings, BindingsDebug>;
 
             #inst_gpu
@@ -881,9 +881,9 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
             #default_instance
 
             fn __prism_bindings(&self) -> #module::Bindings {
-                // Os campos `#[instance]` não vão para o bind group (vão para o componente
-                // `<Tipo>Instance`); lidos aqui para o rustc não acusar `field never read` num
-                // binário que não chama `default_instance()` (prism-aov.31).
+                // The `#[instance]` fields do not go into the bind group (they go into the
+                // `<Type>Instance` component); they are read here so rustc does not report
+                // `field never read` in a binary that never calls `default_instance()` (prism-aov.31).
                 #( let _ = &self.#inst_names; )*
                 let (flags, alpha_cutoff) =
                     <Self as #mm::SurfaceMaterial>::info().flags(#blend_expr);
@@ -1045,14 +1045,14 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                     &<Self as #mm::SurfaceMaterial>::info(),
                     &defs,
                 )?;
-                // Variante de debug (Fase 4 §4.1): defs só no fragment do main pass/deferred.
+                // Debug variant (Phase 4 §4.1): defs only in the main pass/deferred fragment.
                 #m::specialize::specialize_debug(
                     descriptor,
                     &k.debug,
                     <Self as #mm::SurfaceMaterial>::NAME,
                     #m::specialize::variant_id(k),
                 );
-                // Pre-warm (Fase 4 §3.4): grava a especialização se a gravação estiver ligada.
+                // Pre-warm (Phase 4 §3.4): records the specialization if recording is on.
                 #m::record::record_pipeline(
                     <Self as #p::TypePath>::type_path(),
                     <Self as #mm::SurfaceMaterial>::NAME,
@@ -1061,7 +1061,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                     key.mesh_key,
                     k,
                 );
-                // R5: limite de storage buffers por estágio (prism-aov.28).
+                // R5: per-stage storage buffer limit (prism-aov.28).
                 #m::specialize::check_stage_limits::<Self>(descriptor);
                 #hook
                 ::core::result::Result::Ok(())

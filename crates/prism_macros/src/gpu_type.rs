@@ -1,15 +1,15 @@
-//! `#[derive(GpuType)]` e `#[gpu_type(..)]` (portado do spike G).
+//! `#[derive(GpuType)]` and `#[gpu_type(..)]` (ported from spike G).
 //!
-//! - `#[derive(GpuType)]` + helper `#[gpu(module = "...", uniform)]`: **não** altera o struct
-//!   (um derive não pode). Valida em `const` que o layout `#[repr(C)]` é igual ao layout WGSL e
-//!   implementa `GpuLayout`, `GpuType`, `bytemuck::{Pod, Zeroable}` e os traits do encase
-//!   (`ShaderType`, `ShaderSize`, `WriteInto`, `ReadFrom`, `CreateFrom`) por cópia de bytes.
-//! - `#[gpu_type(module = "...", auto_pad, uniform)]`: atributo que reescreve o struct (adiciona
-//!   `#[repr(C)]` e, com `auto_pad`, campos `_padN: [u32; K]`, com `K` calculado em `const` a
-//!   partir do layout WGSL) e depois aplica `#[derive(GpuType)]`.
+//! - `#[derive(GpuType)]` + helper `#[gpu(module = "...", uniform)]`: does **not** change the
+//!   struct (a derive cannot). Checks in `const` that the `#[repr(C)]` layout equals the WGSL
+//!   layout and implements `GpuLayout`, `GpuType`, `bytemuck::{Pod, Zeroable}` and the encase
+//!   traits (`ShaderType`, `ShaderSize`, `WriteInto`, `ReadFrom`, `CreateFrom`) by byte copy.
+//! - `#[gpu_type(module = "...", auto_pad, uniform)]`: an attribute that rewrites the struct
+//!   (adds `#[repr(C)]` and, with `auto_pad`, `_padN: [u32; K]` fields, with `K` computed in
+//!   `const` from the WGSL layout) and then applies `#[derive(GpuType)]`.
 //!
-//! O macro não sabe o tamanho de `Vec3` etc.: toda a aritmética de layout é feita em `const`
-//! pelas funções de `prism_gpu::layout`, alimentadas pelos consts de `GpuLayout`.
+//! The macro does not know the size of `Vec3` etc.: all layout arithmetic is done in `const` by
+//! the functions in `prism_gpu::layout`, fed by the `GpuLayout` consts.
 
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
@@ -44,7 +44,7 @@ fn parse_args(tokens: TokenStream, allow_pad: bool) -> syn::Result<GpuArgs> {
             args.pad = true;
         } else {
             return Err(meta.error(
-                "argumento desconhecido (esperado: module = \"pkg::mod\", auto_pad, uniform, storage)",
+                "unknown argument (expected: module = \"pkg::mod\", auto_pad, uniform, storage)",
             ));
         }
         Ok(())
@@ -57,7 +57,9 @@ fn parse_args(tokens: TokenStream, allow_pad: bool) -> syn::Result<GpuArgs> {
         if !ok {
             return Err(syn::Error::new(
                 proc_macro2::Span::call_site(),
-                format!("GpuType: módulo WESL inválido `{m}` (esperado algo como \"game::boids\")"),
+                format!(
+                    "GpuType: invalid WESL module `{m}` (expected something like \"game::boids\")"
+                ),
             ));
         }
     }
@@ -86,8 +88,8 @@ fn has_repr_c(attrs: &[Attribute]) -> bool {
     })
 }
 
-/// Rejeita tipos sabidamente incompatíveis com uma mensagem dirigida (o resto cai no
-/// `#[diagnostic::on_unimplemented]` de `GpuLayout`).
+/// Rejects known-incompatible types with a targeted message (the rest falls through to
+/// `GpuLayout`'s `#[diagnostic::on_unimplemented]`).
 fn reject_known_bad(ty: &Type) -> syn::Result<()> {
     match ty {
         Type::Array(a) => reject_known_bad(&a.elem),
@@ -97,12 +99,12 @@ fn reject_known_bad(ty: &Type) -> syn::Result<()> {
             };
             let msg = match seg.ident.to_string().as_str() {
                 "Mat3" => {
-                    "GpuType: glam::Mat3 tem 36 bytes (3×vec3 compactos), mas mat3x3<f32> em WGSL \
-                     tem 48 (cada coluna é vec3 com stride 16). Use Mat3A."
+                    "GpuType: glam::Mat3 is 36 bytes (3×packed vec3), but mat3x3<f32> in WGSL is \
+                     48 (each column is a vec3 with stride 16). Use Mat3A."
                 }
-                "bool" => "GpuType: bool não é host-shareable em WGSL. Use u32 (0/1) ou bitflags.",
+                "bool" => "GpuType: bool is not host-shareable in WGSL. Use u32 (0/1) or bitflags.",
                 "f64" | "u64" | "i64" | "DVec2" | "DVec3" | "DVec4" => {
-                    "GpuType: tipos de 64 bits não são host-shareable em WGSL. Use f32/u32/i32."
+                    "GpuType: 64-bit types are not host-shareable in WGSL. Use f32/u32/i32."
                 }
                 _ => return Ok(()),
             };
@@ -129,14 +131,14 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
     if args.auto_pad {
         return Err(syn::Error::new(
             input.ident.span(),
-            "GpuType: auto_pad precisa reescrever o struct, o que um derive não pode fazer. \
-             Use o atributo #[gpu_type(auto_pad, ..)] no lugar de #[derive(GpuType)].",
+            "GpuType: auto_pad needs to rewrite the struct, which a derive cannot do. \
+             Use the #[gpu_type(auto_pad, ..)] attribute instead of #[derive(GpuType)].",
         ));
     }
     if !input.generics.params.is_empty() {
         return Err(syn::Error::new(
             input.generics.span(),
-            "GpuType: structs genéricos não são suportados",
+            "GpuType: generic structs are not supported",
         ));
     }
     if let Data::Enum(data) = &input.data {
@@ -145,25 +147,25 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
     if !has_repr_c(&input.attrs) {
         return Err(syn::Error::new(
             input.ident.span(),
-            "GpuType: o struct precisa de #[repr(C)] (ou use #[gpu_type(..)], que o adiciona)",
+            "GpuType: the struct needs #[repr(C)] (or use #[gpu_type(..)], which adds it)",
         ));
     }
     let Data::Struct(data) = &input.data else {
         return Err(syn::Error::new(
             input.ident.span(),
-            "GpuType: só structs são suportados",
+            "GpuType: only structs are supported",
         ));
     };
     let Fields::Named(named) = &data.fields else {
         return Err(syn::Error::new(
             input.ident.span(),
-            "GpuType: só structs com campos nomeados são suportados",
+            "GpuType: only structs with named fields are supported",
         ));
     };
     if named.named.is_empty() {
         return Err(syn::Error::new(
             input.ident.span(),
-            "GpuType: structs vazios não existem em WGSL",
+            "GpuType: empty structs do not exist in WGSL",
         ));
     }
 
@@ -185,8 +187,8 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
             continue;
         }
         reject_known_bad(&f.ty)?;
-        let fi = f.ident.clone().expect("campos nomeados");
-        crate::wgsl_names::check_wgsl_name(&fi.to_string(), fi.span(), "o campo")?;
+        let fi = f.ident.clone().expect("named fields");
+        crate::wgsl_names::check_wgsl_name(&fi.to_string(), fi.span(), "the field")?;
         real_names.push(fi);
         real_tys.push(f.ty.clone());
     }
@@ -198,8 +200,9 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
     let enc = quote!(#g::__private::encase);
     let bm = quote!(#g::__private::bytemuck);
     let not_uniform_msg = format!(
-        "GpuType `{name_str}` não é válido no address space uniform (layout uniform difere do \
-         layout storage ou há arrays com stride ≠ múltiplo de 16). Use #[gpu_type(auto_pad, uniform)]."
+        "GpuType `{name_str}` is not valid in the uniform address space (the uniform layout \
+         differs from the storage layout, or there are arrays whose stride is not a multiple of \
+         16). Use #[gpu_type(auto_pad, uniform)]."
     );
 
     Ok(quote! {
@@ -222,8 +225,8 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
             }
             const UNIFORM_OK: bool = #uniform || #l::uniform_compatible(FIELDS, &LAYOUT);
 
-            // SAFETY: `#[repr(C)]`, todos os campos são `Pod` (supertrait de `GpuLayout`; os
-            // pads são `[u32; K]`) e `check_layout` verificou que não há padding implícito.
+            // SAFETY: `#[repr(C)]`, every field is `Pod` (a supertrait of `GpuLayout`; the
+            // pads are `[u32; K]`) and `check_layout` verified there is no implicit padding.
             unsafe impl #bm::Zeroable for #ident {}
             unsafe impl #bm::Pod for #ident {}
 
@@ -253,12 +256,12 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                 }
             }
 
-            // SAFETY: o layout Rust foi verificado em `const` contra o layout WGSL acima.
+            // SAFETY: the Rust layout was checked in `const` against the WGSL layout above.
             unsafe impl #g::GpuType for #ident {
                 const MODULE: ::core::option::Option<&'static str> = #module;
             }
 
-            // Bead GTENC: encase por cópia de bytes (para `#[uniform]` do `AsBindGroup`).
+            // Bead GTENC: encase by byte copy (for `AsBindGroup`'s `#[uniform]`).
             impl #enc::ShaderType for #ident {
                 type ExtraMetadata = ();
                 const METADATA: #enc::private::Metadata<()> = {
@@ -293,13 +296,13 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
         };
 
         impl #ident {
-            /// Layout WGSL calculado em `const` (offsets dos campos reais, sem os pads).
+            /// WGSL layout computed in `const` (offsets of the real fields, without the pads).
             #[allow(dead_code)]
             pub const GPU_LAYOUT: #l::StructLayout<#n> = #l::struct_layout(
                 [#(#l::FieldInfo::of::<#real_tys>()),*],
                 #uniform,
             );
-            /// Nomes dos campos reais, na ordem de [`Self::GPU_LAYOUT`].
+            /// Names of the real fields, in [`Self::GPU_LAYOUT`] order.
             #[allow(dead_code)]
             pub const GPU_FIELD_NAMES: [&'static str; #n] = [#(#name_lits),*];
         }
@@ -307,7 +310,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
 }
 
 // ---------------------------------------------------------------------------
-// derive(GpuType) em enums sem campos → constantes u32 (proposta §5.1)
+// derive(GpuType) on fieldless enums → u32 constants (proposal §5.1)
 // ---------------------------------------------------------------------------
 
 fn has_repr_u32(attrs: &[Attribute]) -> bool {
@@ -328,17 +331,20 @@ fn derive_enum(
     if !has_repr_u32(&input.attrs) {
         return Err(syn::Error::new(
             ident.span(),
-            "GpuType: enums precisam de #[repr(u32)] (viram constantes u32 no WESL)",
+            "GpuType: enums need #[repr(u32)] (they become u32 constants in WESL)",
         ));
     }
     if args.uniform {
         return Err(syn::Error::new(
             ident.span(),
-            "GpuType: `uniform` não se aplica a enums",
+            "GpuType: `uniform` does not apply to enums",
         ));
     }
     if data.variants.is_empty() {
-        return Err(syn::Error::new(ident.span(), "GpuType: enum sem variantes"));
+        return Err(syn::Error::new(
+            ident.span(),
+            "GpuType: enum without variants",
+        ));
     }
     let mut next: u64 = 0;
     let mut names = Vec::new();
@@ -348,7 +354,7 @@ fn derive_enum(
         if !matches!(v.fields, Fields::Unit) {
             return Err(syn::Error::new(
                 v.span(),
-                "GpuType: só enums sem campos são suportados",
+                "GpuType: only fieldless enums are supported",
             ));
         }
         if let Some((_, expr)) = &v.discriminant {
@@ -359,7 +365,7 @@ fn derive_enum(
             else {
                 return Err(syn::Error::new(
                     expr.span(),
-                    "GpuType: use um discriminante literal (ex.: `= 4`)",
+                    "GpuType: use a literal discriminant (e.g. `= 4`)",
                 ));
             };
             next = lit.base10_parse::<u64>()?;
@@ -407,8 +413,8 @@ fn derive_enum(
             fn push_shader_defs(&self, name: &str, out: &mut ::std::vec::Vec<#sh::ShaderDefVal>) {
                 let v = <#ident as #g::GpuEnum>::to_gpu(*self);
                 out.push(#sh::ShaderDefVal::UInt(name.to_string().into(), v));
-                // Uma flag por variante (só a atual é `true`), para `@if(!NOME_VARIANTE)` não
-                // depender de como o compositor trata flags indefinidas.
+                // One flag per variant (only the current one is `true`), so `@if(!NAME_VARIANT)`
+                // does not depend on how the composer treats undefined flags.
                 for (variant, value) in <#ident as #g::GpuEnum>::VARIANTS {
                     out.push(#sh::ShaderDefVal::Bool(
                         ::std::format!("{}_{}", name, #sh::shader_def_name(variant)).into(),
@@ -443,7 +449,7 @@ fn attribute_impl(args: GpuArgs, mut item: ItemStruct) -> syn::Result<TokenStrea
     if !item.generics.params.is_empty() {
         return Err(syn::Error::new(
             item.generics.span(),
-            "gpu_type: structs genéricos não são suportados",
+            "gpu_type: generic structs are not supported",
         ));
     }
     let module_arg = args.module.as_ref().map(|m| quote!(module = #m,));
@@ -467,14 +473,14 @@ fn attribute_impl(args: GpuArgs, mut item: ItemStruct) -> syn::Result<TokenStrea
     let Fields::Named(named) = &mut item.fields else {
         return Err(syn::Error::new(
             ident.span(),
-            "gpu_type: só structs com campos nomeados são suportados",
+            "gpu_type: only structs with named fields are supported",
         ));
     };
     let fields: Vec<syn::Field> = named.named.iter().cloned().collect();
     for f in &fields {
         reject_known_bad(&f.ty)?;
         if let Some(fi) = &f.ident {
-            crate::wgsl_names::check_wgsl_name(&fi.to_string(), fi.span(), "o campo")?;
+            crate::wgsl_names::check_wgsl_name(&fi.to_string(), fi.span(), "the field")?;
         }
     }
     let n = fields.len();
@@ -492,7 +498,7 @@ fn attribute_impl(args: GpuArgs, mut item: ItemStruct) -> syn::Result<TokenStrea
             new_fields.push(syn::parse_quote!(#[gpu(pad)] #pad: [u32; #len]));
             ctor_inits.push(quote!(#pad: [0u32; #len]));
         }
-        let fname = f.ident.clone().expect("campos nomeados");
+        let fname = f.ident.clone().expect("named fields");
         let fty = f.ty.clone();
         ctor_params.push(quote!(#fname: #fty));
         ctor_inits.push(quote!(#fname));
@@ -511,7 +517,7 @@ fn attribute_impl(args: GpuArgs, mut item: ItemStruct) -> syn::Result<TokenStrea
             let l = #l::struct_layout([#(#l::FieldInfo::of::<#tys>()),*], #uniform);
             let mut i = 0;
             while i < #n {
-                ::core::assert!(l.pad_before[i] % 4 == 0, "gpu_type: padding não múltiplo de 4");
+                ::core::assert!(l.pad_before[i] % 4 == 0, "gpu_type: padding is not a multiple of 4");
                 i += 1;
             }
             l
@@ -520,8 +526,8 @@ fn attribute_impl(args: GpuArgs, mut item: ItemStruct) -> syn::Result<TokenStrea
         #item
 
         impl #ident {
-            /// Construtor gerado por `#[gpu_type(auto_pad)]` (os campos `_padN` são privados e
-            /// zerados).
+            /// Constructor generated by `#[gpu_type(auto_pad)]` (the `_padN` fields are private
+            /// and zeroed).
             #[allow(clippy::too_many_arguments, dead_code)]
             #vis const fn new(#(#ctor_params),*) -> Self {
                 Self { #(#ctor_inits),* }

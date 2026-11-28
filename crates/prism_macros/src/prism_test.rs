@@ -1,24 +1,24 @@
-//! `#[prism_test]` / `#[prism_test(shuffle_seeds = N)]`: teste de GPU com `GpuTestContext`
+//! `#[prism_test]` / `#[prism_test(shuffle_seeds = N)]`: a GPU test with `GpuTestContext`
 //! (crate `prism_test`).
 //!
 //! ```text
 //! #[prism_test]
-//! fn soma(gpu: &mut GpuTestContext) { .. }
+//! fn sum(gpu: &mut GpuTestContext) { .. }
 //! ```
 //!
-//! vira
+//! becomes
 //!
 //! ```text
 //! #[test]
-//! fn soma() {
+//! fn sum() {
 //!     fn __prism_test_body(gpu: &mut ::prism_test::GpuTestContext) { .. }
-//!     ::prism_test::__private::run("soma", 0, __prism_test_body);
+//!     ::prism_test::__private::run("sum", 0, __prism_test_body);
 //! }
 //! ```
 //!
-//! O `run` cria o contexto headless, imprime `SKIP` e retorna se não houver adapter, e com
-//! `shuffle_seeds = N` executa o corpo N vezes, cada uma com um contexto novo e uma semente de
-//! shuffle dos schedules diferente.
+//! `run` creates the headless context, prints `SKIP` and returns if there is no adapter, and with
+//! `shuffle_seeds = N` runs the body N times, each with a fresh context and a different
+//! schedule-shuffle seed.
 
 use proc_macro_crate::{FoundCrate, crate_name};
 use proc_macro2::{Span, TokenStream};
@@ -55,20 +55,20 @@ fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
                 }) => {
                     seeds = i.base10_parse()?;
                     if seeds == 0 {
-                        return Err(syn::Error::new_spanned(i, "shuffle_seeds tem de ser ≥ 1"));
+                        return Err(syn::Error::new_spanned(i, "shuffle_seeds must be ≥ 1"));
                     }
                 }
                 other => {
                     return Err(syn::Error::new_spanned(
                         other,
-                        "shuffle_seeds espera um inteiro literal",
+                        "shuffle_seeds expects an integer literal",
                     ));
                 }
             },
             _ => {
                 return Err(syn::Error::new_spanned(
                     meta,
-                    "argumento desconhecido; use `#[prism_test]` ou \
+                    "unknown argument; use `#[prism_test]` or \
                      `#[prism_test(shuffle_seeds = N)]`",
                 ));
             }
@@ -79,13 +79,13 @@ fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
     if func.sig.inputs.len() != 1 {
         return Err(syn::Error::new_spanned(
             &func.sig,
-            "um #[prism_test] recebe exatamente um argumento: `gpu: &mut GpuTestContext`",
+            "a #[prism_test] takes exactly one argument: `gpu: &mut GpuTestContext`",
         ));
     }
     if func.sig.asyncness.is_some() {
         return Err(syn::Error::new_spanned(
             func.sig.asyncness,
-            "#[prism_test] não suporta funções async",
+            "#[prism_test] does not support async functions",
         ));
     }
     let krate = crate_path();

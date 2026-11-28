@@ -1,16 +1,16 @@
 //! `#[derive(SurfaceMaterial2d)]` (`docs/phase-5-design.md` §4.2, prism-0cz.5).
 //!
-//! Para um tipo `Water2d` (nome `water2d`), gera num módulo oculto `__prism_surface2d_water2d`:
+//! For a type `Water2d` (name `water2d`), generates in a hidden module `__prism_surface2d_water2d`:
 //!
-//! - `Water2dParams`: `#[gpu_type(auto_pad, uniform)]` com os `#[param]` + `alpha_cutoff: f32` +
-//!   `flags: u32` (modo de alfa nos bits 0–1);
-//! - `Bindings`: struct-sombra `AsBindGroup` (uniform no binding 0, texturas/samplers/storage na
-//!   ordem dos campos, `#[instance]` no 100, globals em 110..) no `@group(2)` do 2D;
-//! - `Key`: a chave do pipeline (bits `HAS_*` e os valores dos `#[variant]`).
+//! - `Water2dParams`: `#[gpu_type(auto_pad, uniform)]` with the `#[param]` fields +
+//!   `alpha_cutoff: f32` + `flags: u32` (alpha mode in bits 0–1);
+//! - `Bindings`: an `AsBindGroup` shadow struct (uniform at binding 0, textures/samplers/storage in
+//!   field order, `#[instance]` at 100, globals at 110..) in the 2D `@group(2)`;
+//! - `Key`: the pipeline key (the `HAS_*` bits and the `#[variant]` values).
 //!
-//! E os impls `AsBindGroup`, `Material2d` (shaders gerados, `alpha_mode`, `depth_bias`,
-//! `specialize`), `prism_material::material2d::SurfaceMaterial2d` e `MatFields`. Os campos usam o
-//! mesmo parser do `SurfaceMaterial` (3D).
+//! Plus the `AsBindGroup`, `Material2d` (generated shaders, `alpha_mode`, `depth_bias`,
+//! `specialize`), `prism_material::material2d::SurfaceMaterial2d` and `MatFields` impls. The fields
+//! use the same parser as the (3D) `SurfaceMaterial`.
 
 use proc_macro2::{Span, TokenStream};
 use quote::{format_ident, quote};
@@ -32,7 +32,7 @@ struct Args {
     specialize: Option<Path>,
 }
 
-/// Modos de `blend` que o 2D do Bevy tem (`AlphaMode2d`).
+/// The `blend` modes Bevy's 2D has (`AlphaMode2d`).
 const BLENDS_2D: &[&str] = &["Opaque", "Masked", "AlphaBlend"];
 
 pub(crate) fn parse_name(lit: &LitStr, who: &str) -> syn::Result<()> {
@@ -43,7 +43,7 @@ pub(crate) fn parse_name(lit: &LitStr, who: &str) -> syn::Result<()> {
     {
         return Err(syn::Error::new(
             lit.span(),
-            format!("{who}: `name` deve ser um identificador WESL (snake_case)"),
+            format!("{who}: `name` must be a WESL identifier (snake_case)"),
         ));
     }
     Ok(())
@@ -78,7 +78,7 @@ fn parse_args(input: &DeriveInput) -> syn::Result<Args> {
                     if !tail.as_deref().is_some_and(|t| BLENDS_2D.contains(&t)) {
                         return Err(syn::Error::new(
                             e.span(),
-                            "SurfaceMaterial2d: o 2D do Bevy só tem `blend = Opaque | Masked(c) | \
+                            "SurfaceMaterial2d: Bevy's 2D only has `blend = Opaque | Masked(c) | \
                              AlphaBlend` (AlphaMode2d)",
                         ));
                     }
@@ -90,7 +90,7 @@ fn parse_args(input: &DeriveInput) -> syn::Result<Args> {
                     if lit.base10_parse::<u32>()? != 1 {
                         return Err(syn::Error::new(
                             lit.span(),
-                            "SurfaceMaterial2d: só o contrato `surface2d@1` existe (contract = 1)",
+                            "SurfaceMaterial2d: only the `surface2d@1` contract exists (contract = 1)",
                         ));
                     }
                 }
@@ -102,14 +102,14 @@ fn parse_args(input: &DeriveInput) -> syn::Result<Args> {
                 "model" | "cull" | "features" | "render_method" | "prepass" | "shadows" | "oit"
                 | "reads_scene_color" => {
                     return Err(m.error(format!(
-                        "SurfaceMaterial2d: `{id}` não existe no 2D (sem luz, prepass nem \
-                         sombras; docs/phase-5-design.md §4.1)"
+                        "SurfaceMaterial2d: `{id}` does not exist in 2D (no lighting, prepass or \
+                         shadows; docs/phase-5-design.md §4.1)"
                     )));
                 }
                 _ => {
                     return Err(m.error(
-                        "SurfaceMaterial2d: argumento desconhecido em #[material2d(..)] \
-                         (esperado: shader, name, blend, depth_bias, globals, specialize)",
+                        "SurfaceMaterial2d: unknown argument in #[material2d(..)] \
+                         (expected: shader, name, blend, depth_bias, globals, specialize)",
                     ));
                 }
             }
@@ -127,7 +127,7 @@ pub fn derive(input: TokenStream) -> TokenStream {
     derive_impl(input).unwrap_or_else(|e| e.to_compile_error())
 }
 
-/// Campos nomeados de um struct (ou vazio para um struct unitário).
+/// A struct's named fields (or empty for a unit struct).
 pub(crate) fn named_fields<'a>(
     input: &'a DeriveInput,
     who: &str,
@@ -136,13 +136,13 @@ pub(crate) fn named_fields<'a>(
     if !input.generics.params.is_empty() {
         return Err(syn::Error::new(
             input.generics.span(),
-            format!("{who}: structs genéricos não são suportados"),
+            format!("{who}: generic structs are not supported"),
         ));
     }
     let Data::Struct(data) = &input.data else {
         return Err(syn::Error::new(
             ident.span(),
-            format!("{who}: só structs são suportados"),
+            format!("{who}: only structs are supported"),
         ));
     };
     match &data.fields {
@@ -150,7 +150,7 @@ pub(crate) fn named_fields<'a>(
         Fields::Unit => Ok(Vec::new()),
         Fields::Unnamed(_) => Err(syn::Error::new(
             ident.span(),
-            format!("{who}: só structs com campos nomeados são suportados"),
+            format!("{who}: only structs with named fields are supported"),
         )),
     }
 }
@@ -162,7 +162,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
     let shader = args.shader.clone().ok_or_else(|| {
         syn::Error::new(
             ident.span(),
-            "SurfaceMaterial2d: falta #[material2d(shader = \"materials/x.wesl\")]",
+            "SurfaceMaterial2d: missing #[material2d(shader = \"materials/x.wesl\")]",
         )
     })?;
     let name = args
@@ -170,7 +170,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
         .as_ref()
         .map(LitStr::value)
         .unwrap_or_else(|| snake_case(&ident.to_string()));
-    crate::wgsl_names::check_wgsl_name(&name, ident.span(), "o nome do material")?;
+    crate::wgsl_names::check_wgsl_name(&name, ident.span(), "the material name")?;
 
     let m = paths::material();
     let p = quote!(#m::__private);
@@ -198,14 +198,14 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
     let mut slot: u32 = 1;
 
     for f in &fields {
-        let fname = f.ident.clone().expect("campos nomeados");
+        let fname = f.ident.clone().expect("named fields");
         let fstr = fname.to_string();
         let ty = &f.ty;
         let Some(kind) = parse_field_kind(f)? else {
             continue;
         };
         if !matches!(kind, FieldKind::Variant | FieldKind::Blend) {
-            crate::wgsl_names::check_wgsl_name(&fstr, fname.span(), "o campo")?;
+            crate::wgsl_names::check_wgsl_name(&fstr, fname.span(), "the field")?;
         }
         if let Some(k) = match kind {
             FieldKind::Param => Some(crate::mat_fields::MatKind::Param),
@@ -264,7 +264,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                 let elem = buffer_elem(ty).ok_or_else(|| {
                     syn::Error::new(
                         ty.span(),
-                        "SurfaceMaterial2d: #[storage(read)] espera um campo `GpuBuffer<T>`",
+                        "SurfaceMaterial2d: #[storage(read)] expects a `GpuBuffer<T>` field",
                     )
                 })?;
                 let slot_l = lit(slot);
@@ -284,8 +284,8 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
             FieldKind::StorageTexture { .. } => {
                 return Err(syn::Error::new(
                     f.span(),
-                    "SurfaceMaterial2d: #[storage_texture] fica fora do 2D na v0.5 (use \
-                     #[texture] sobre um GpuTexture)",
+                    "SurfaceMaterial2d: #[storage_texture] is not available in 2D in v0.5 (use \
+                     #[texture] on a GpuTexture)",
                 ));
             }
             FieldKind::Variant => {
@@ -300,7 +300,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                 if blend_field.replace(fname.clone()).is_some() {
                     return Err(syn::Error::new(
                         f.span(),
-                        "SurfaceMaterial2d: só um campo #[blend]",
+                        "SurfaceMaterial2d: only one #[blend] field is allowed",
                     ));
                 }
             }
@@ -309,11 +309,11 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
     if slot > 100 {
         return Err(syn::Error::new(
             ident.span(),
-            "SurfaceMaterial2d: bindings do usuário passam de 99 (faixa 0–99)",
+            "SurfaceMaterial2d: user bindings go past 99 (range 0–99)",
         ));
     }
 
-    // `#[instance]`: componente `<Tipo>Instance` + buffer no binding 100 (pelo `MeshTag`).
+    // `#[instance]`: a `<Type>Instance` component + a buffer at binding 100 (indexed by `MeshTag`).
     let vis = &input.vis;
     let inst_ident = format_ident!("{}Instance", ident, span = Span::call_site());
     let instance_items = if inst_names.is_empty() {
@@ -334,8 +334,8 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
         registers.push(quote!(#g::GpuTypeAppExt::register_gpu_type::<#module::#inst_ident>(app);));
         registers.push(quote!(#m::instance::add_instance_buffer::<#inst_ident>(app, #name);));
         let doc = format!(
-            "Parâmetros por entidade de [`{ident}`] (`#[instance]`): ponha este componente na \
-             entidade do `Mesh2d`; no shader, `{name}::instance_at(in.tag)`. Gerado por \
+            "Per-entity parameters of [`{ident}`] (`#[instance]`): put this component on the \
+             `Mesh2d` entity; in the shader, `{name}::instance_at(in.tag)`. Generated by \
              `#[derive(SurfaceMaterial2d)]`."
         );
         let label = format!("{name} instances");
@@ -366,7 +366,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
             }
 
             impl #ident {
-                #[doc = "O componente `#[instance]` com os valores deste material."]
+                #[doc = "The `#[instance]` component with this material's values."]
                 pub fn default_instance(&self) -> #inst_ident {
                     #inst_ident {
                         #(#inst_names: ::core::clone::Clone::clone(&self.#inst_names),)*
@@ -385,7 +385,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
         }
     });
 
-    // Globals: bindings 110.. no `@group(2)`.
+    // Globals: bindings 110.. in `@group(2)`.
     let mut global_defs = Vec::new();
     let mut global_names = Vec::new();
     for (i, gty) in args.globals.iter().enumerate() {
@@ -393,7 +393,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
         if b > 125 {
             return Err(syn::Error::new(
                 gty.span(),
-                "SurfaceMaterial2d: no máximo 16 globals",
+                "SurfaceMaterial2d: at most 16 globals",
             ));
         }
         let field = format_ident!("__global_{}", i);
@@ -474,7 +474,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
             #[allow(unused_imports)]
             use super::*;
 
-            /// Uniform de um material 2D (gerado por `#[derive(SurfaceMaterial2d)]`).
+            /// A 2D material's uniform (generated by `#[derive(SurfaceMaterial2d)]`).
             #[#g::gpu_type(auto_pad, uniform)]
             #[derive(Clone, Copy, Debug)]
             pub struct #params_ident {

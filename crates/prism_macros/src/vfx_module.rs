@@ -1,7 +1,7 @@
 //! `#[derive(VfxModule)]` (`docs/phase-5-design.md` §5.2, prism-0cz.10).
 //!
-//! Para `Sparks` (nome `sparks`), gera `SparksVfxParams` (`#[gpu_type(auto_pad, uniform)]` com os
-//! campos `#[param]`, o uniform `prism_generated::sparks::params`) e o `impl VfxModule`.
+//! For `Sparks` (name `sparks`), generates `SparksVfxParams` (`#[gpu_type(auto_pad, uniform)]` with
+//! the `#[param]` fields, the `prism_generated::sparks::params` uniform) and the `impl VfxModule`.
 
 use proc_macro2::{Span, TokenStream};
 use quote::{format_ident, quote};
@@ -56,13 +56,13 @@ fn expand(input: TokenStream) -> syn::Result<TokenStream> {
                 if id != "Depth" && id != "None" {
                     return Err(syn::Error::new(
                         id.span(),
-                        "VfxModule: `collide` aceita `None` ou `Depth`",
+                        "VfxModule: `collide` accepts `None` or `Depth`",
                     ));
                 }
                 collide = Some(id);
             } else {
                 return Err(m.error(
-                    "VfxModule: argumento desconhecido (esperado: shader, name, capacity, collide)",
+                    "VfxModule: unknown argument (expected: shader, name, capacity, collide)",
                 ));
             }
             Ok(())
@@ -71,35 +71,38 @@ fn expand(input: TokenStream) -> syn::Result<TokenStream> {
     let shader = shader.ok_or_else(|| {
         syn::Error::new(
             ident.span(),
-            "VfxModule: falta #[vfx(shader = \"vfx/<efeito>.wesl\")]",
+            "VfxModule: missing #[vfx(shader = \"vfx/<effect>.wesl\")]",
         )
     })?;
     let capacity = capacity
-        .ok_or_else(|| syn::Error::new(ident.span(), "VfxModule: falta #[vfx(capacity = N)]"))?;
+        .ok_or_else(|| syn::Error::new(ident.span(), "VfxModule: missing #[vfx(capacity = N)]"))?;
     let capacity_value: u64 = capacity.base10_parse()?;
     if capacity_value == 0 || capacity_value > u64::from(u32::MAX) {
         return Err(syn::Error::new(
             capacity.span(),
-            "VfxModule: `capacity` entre 1 e u32::MAX",
+            "VfxModule: `capacity` must be between 1 and u32::MAX",
         ));
     }
     let collide = collide.unwrap_or_else(|| Ident::new("None", Span::call_site()));
     let name = name
         .map(|l| l.value())
         .unwrap_or_else(|| snake_case(&ident.to_string()));
-    crate::wgsl_names::check_wgsl_name(&name, ident.span(), "o nome do efeito")?;
+    crate::wgsl_names::check_wgsl_name(&name, ident.span(), "the effect name")?;
     let module = format!("prism_generated::{name}");
 
     let Data::Struct(data) = &input.data else {
-        return Err(syn::Error::new(ident.span(), "VfxModule: só structs"));
+        return Err(syn::Error::new(
+            ident.span(),
+            "VfxModule: only structs are supported",
+        ));
     };
     let mut fnames = Vec::new();
     let mut ftys = Vec::new();
     if let Fields::Named(named) = &data.fields {
         for f in &named.named {
             if f.attrs.iter().any(|a| a.path().is_ident("param")) {
-                let fname = f.ident.clone().expect("campos nomeados");
-                crate::wgsl_names::check_wgsl_name(&fname.to_string(), fname.span(), "o campo")?;
+                let fname = f.ident.clone().expect("named fields");
+                crate::wgsl_names::check_wgsl_name(&fname.to_string(), fname.span(), "the field")?;
                 fnames.push(fname);
                 ftys.push(f.ty.clone());
             }
@@ -107,7 +110,7 @@ fn expand(input: TokenStream) -> syn::Result<TokenStream> {
     } else if !matches!(data.fields, Fields::Unit) {
         return Err(syn::Error::new(
             data.fields.span(),
-            "VfxModule: só structs com campos nomeados",
+            "VfxModule: only structs with named fields are supported",
         ));
     }
     let params = format_ident!("{}VfxParams", ident);
@@ -121,7 +124,7 @@ fn expand(input: TokenStream) -> syn::Result<TokenStream> {
             quote!(#(#fnames: ::core::clone::Clone::clone(&self.#fnames),)*),
         )
     };
-    let doc = format!("Parâmetros `#[param]` do efeito `{ident}` (`{module}::params`).");
+    let doc = format!("`#[param]` parameters of the `{ident}` effect (`{module}::params`).");
     Ok(quote! {
         #[doc = #doc]
         #[#g::gpu_type(auto_pad, uniform)]

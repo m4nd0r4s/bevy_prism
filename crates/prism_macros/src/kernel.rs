@@ -1,9 +1,9 @@
-//! `#[derive(Kernel)]` (phase-1-design §5, proposta §7.2).
+//! `#[derive(Kernel)]` (phase-1-design §5, proposal §7.2).
 //!
-//! O derive só traduz as anotações em dados: a lista de bindings (`KernelBinding`), os recursos
-//! de cada instância (`KernelResource`), os `shader_defs` dos `#[variant]` e as constantes
-//! `override`. O texto do módulo `prism_generated::<nome>`, o layout do bind group, a validação e
-//! a execução ficam no `prism_compute`, em código normal (testável sem proc-macro).
+//! The derive only translates the annotations into data: the list of bindings (`KernelBinding`),
+//! each instance's resources (`KernelResource`), the `#[variant]` `shader_defs` and the `override`
+//! constants. The text of the `prism_generated::<name>` module, the bind group layout, validation
+//! and execution live in `prism_compute`, as ordinary code (testable without a proc-macro).
 
 use proc_macro2::{Span, TokenStream};
 use quote::{quote, quote_spanned};
@@ -14,7 +14,7 @@ use syn::{
 
 use crate::paths;
 
-/// Formatos de storage texture aceitos (nomes do WGSL).
+/// Accepted storage texture formats (WGSL names).
 const STORAGE_FORMATS: &[&str] = &[
     "rgba8unorm",
     "rgba8snorm",
@@ -58,7 +58,7 @@ struct KernelArgs {
     entry: Option<LitStr>,
     name: Option<LitStr>,
     constants: Vec<(String, f64)>,
-    /// `globals(Weather, ..)`: tipos `MaterialGlobals`.
+    /// `globals(Weather, ..)`: `MaterialGlobals` types.
     globals: Vec<syn::Path>,
 }
 
@@ -77,7 +77,7 @@ fn parse_kernel_args(attrs: &[Attribute]) -> syn::Result<KernelArgs> {
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || c == '_')
                 {
-                    return Err(meta.error("Kernel: `name` deve ser um identificador WESL"));
+                    return Err(meta.error("Kernel: `name` must be a WESL identifier"));
                 }
                 args.name = Some(lit);
             } else if meta.path.is_ident("globals") {
@@ -90,13 +90,13 @@ fn parse_kernel_args(attrs: &[Attribute]) -> syn::Result<KernelArgs> {
                     let name = c
                         .path
                         .get_ident()
-                        .ok_or_else(|| c.error("Kernel: nome de constante inválido"))?
+                        .ok_or_else(|| c.error("Kernel: invalid constant name"))?
                         .to_string();
                     let expr: Expr = c.value()?.parse()?;
                     let v = const_value(&expr).ok_or_else(|| {
                         syn::Error::new(
                             expr.span(),
-                            "Kernel: o valor da constante deve ser um literal numérico ou bool",
+                            "Kernel: the constant's value must be a numeric or bool literal",
                         )
                     })?;
                     args.constants.push((name, v));
@@ -104,8 +104,8 @@ fn parse_kernel_args(attrs: &[Attribute]) -> syn::Result<KernelArgs> {
                 })?;
             } else {
                 return Err(meta.error(
-                    "Kernel: argumento desconhecido (esperado: shader = \"..\", entry = \"..\", \
-                     constants(NOME = valor, ..), globals(Tipo, ..), name = \"..\")",
+                    "Kernel: unknown argument (expected: shader = \"..\", entry = \"..\", \
+                     constants(NAME = value, ..), globals(Type, ..), name = \"..\")",
                 ));
             }
             Ok(())
@@ -164,11 +164,11 @@ enum FieldKind {
         d3: bool,
     },
     Variant,
-    /// `#[view]`/`#[view(uniform|depth|normal)]`: recurso da câmera em `@group(1)`.
+    /// `#[view]`/`#[view(uniform|depth|normal)]`: a camera resource in `@group(1)`.
     View(&'static str),
 }
 
-/// Lê `read`/`write`/`read_write` e flags de um atributo de campo.
+/// Reads `read`/`write`/`read_write` and flags from a field attribute.
 fn parse_field(attr: &Attribute) -> syn::Result<Option<FieldKind>> {
     let p = attr.path();
     let name = if p.is_ident("storage") {
@@ -213,7 +213,7 @@ fn parse_field(attr: &Attribute) -> syn::Result<Option<FieldKind>> {
                         return Err(syn::Error::new(
                             lit.span(),
                             format!(
-                                "Kernel: formato de storage texture desconhecido `{}` (ex.: \
+                                "Kernel: unknown storage texture format `{}` (e.g. \
                                  \"rgba32float\", \"rgba8unorm\", \"r32uint\")",
                                 lit.value()
                             ),
@@ -229,7 +229,7 @@ fn parse_field(attr: &Attribute) -> syn::Result<Option<FieldKind>> {
                         _ => {
                             return Err(syn::Error::new(
                                 lit.span(),
-                                "Kernel: `dim` deve ser \"2d\" ou \"3d\"",
+                                "Kernel: `dim` must be \"2d\" or \"3d\"",
                             ));
                         }
                     }
@@ -241,7 +241,7 @@ fn parse_field(attr: &Attribute) -> syn::Result<Option<FieldKind>> {
                 ("view", "info") => view = "Info",
                 _ => {
                     return Err(m.error(format!(
-                        "Kernel: argumento desconhecido em #[{name}(..)] (veja a documentação de \
+                        "Kernel: unknown argument in #[{name}(..)] (see the documentation of \
                          prism_compute::Kernel)"
                     )));
                 }
@@ -254,8 +254,8 @@ fn parse_field(attr: &Attribute) -> syn::Result<Option<FieldKind>> {
             if access.is_some() || atomic {
                 return Err(syn::Error::new(
                     attr.span(),
-                    "Kernel: #[storage(ping_pong)] não aceita acesso nem `atomic` (gera `<campo>_in` \
-                     read e `<campo>_out` read_write)",
+                    "Kernel: #[storage(ping_pong)] accepts neither an access mode nor `atomic` \
+                     (it generates `<field>_in` read and `<field>_out` read_write)",
                 ));
             }
             FieldKind::Storage {
@@ -268,8 +268,8 @@ fn parse_field(attr: &Attribute) -> syn::Result<Option<FieldKind>> {
             access: access.ok_or_else(|| {
                 syn::Error::new(
                     attr.span(),
-                    "Kernel: diga o acesso: #[storage(read)], #[storage(write)], \
-                     #[storage(read_write)] ou #[storage(ping_pong)]",
+                    "Kernel: specify the access mode: #[storage(read)], #[storage(write)], \
+                     #[storage(read_write)] or #[storage(ping_pong)]",
                 )
             })?,
             atomic,
@@ -280,8 +280,9 @@ fn parse_field(attr: &Attribute) -> syn::Result<Option<FieldKind>> {
             if access.is_some() {
                 return Err(syn::Error::new(
                     attr.span(),
-                    "Kernel: #[storage_texture(ping_pong, format = \"..\")] não aceita acesso \
-                     (gera `<campo>_in` texture_2d<f32> e `<campo>_out` storage texture write)",
+                    "Kernel: #[storage_texture(ping_pong, format = \"..\")] accepts no access mode \
+                     (it generates `<field>_in` texture_2d<f32> and `<field>_out` storage texture \
+                     write)",
                 ));
             }
             FieldKind::StorageTexture {
@@ -289,7 +290,7 @@ fn parse_field(attr: &Attribute) -> syn::Result<Option<FieldKind>> {
                 format: format.ok_or_else(|| {
                     syn::Error::new(
                         attr.span(),
-                        "Kernel: falta o formato: #[storage_texture(ping_pong, format = \"rgba8unorm\")]",
+                        "Kernel: missing format: #[storage_texture(ping_pong, format = \"rgba8unorm\")]",
                     )
                 })?,
                 d3,
@@ -300,13 +301,13 @@ fn parse_field(attr: &Attribute) -> syn::Result<Option<FieldKind>> {
             access: access.ok_or_else(|| {
                 syn::Error::new(
                     attr.span(),
-                    "Kernel: diga o acesso: #[storage_texture(write, format = \"rgba32float\")]",
+                    "Kernel: specify the access mode: #[storage_texture(write, format = \"rgba32float\")]",
                 )
             })?,
             format: format.ok_or_else(|| {
                 syn::Error::new(
                     attr.span(),
-                    "Kernel: falta o formato: #[storage_texture(write, format = \"rgba32float\")]",
+                    "Kernel: missing format: #[storage_texture(write, format = \"rgba32float\")]",
                 )
             })?,
             d3,
@@ -368,14 +369,14 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
     if !input.generics.params.is_empty() {
         return Err(syn::Error::new(
             input.generics.span(),
-            "Kernel: structs genéricos não são suportados",
+            "Kernel: generic structs are not supported",
         ));
     }
     let args = parse_kernel_args(&input.attrs)?;
     let shader = args.shader.ok_or_else(|| {
         syn::Error::new(
             ident.span(),
-            "Kernel: falta #[kernel(shader = \"shaders/x.wesl\", entry = \"main\")]",
+            "Kernel: missing #[kernel(shader = \"shaders/x.wesl\", entry = \"main\")]",
         )
     })?;
     let entry = args
@@ -384,7 +385,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
     let Data::Struct(data) = &input.data else {
         return Err(syn::Error::new(
             ident.span(),
-            "Kernel: só structs são suportados",
+            "Kernel: only structs are supported",
         ));
     };
     let fields: Vec<_> = match &data.fields {
@@ -393,7 +394,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
         Fields::Unnamed(_) => {
             return Err(syn::Error::new(
                 ident.span(),
-                "Kernel: só structs com campos nomeados são suportados",
+                "Kernel: only structs with named fields are supported",
             ));
         }
     };
@@ -402,7 +403,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
         .name
         .map(|l| l.value())
         .unwrap_or_else(|| snake_case(&ident.to_string()));
-    crate::wgsl_names::check_wgsl_name(&name, ident.span(), "o nome do kernel")?;
+    crate::wgsl_names::check_wgsl_name(&name, ident.span(), "the kernel name")?;
     let module = format!("prism_generated::{name}");
 
     let c = paths::compute();
@@ -420,7 +421,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
     let mut view_fields = Vec::new();
 
     for f in fields {
-        let fname = f.ident.as_ref().expect("campos nomeados");
+        let fname = f.ident.as_ref().expect("named fields");
         let fname_str = fname.to_string();
         let mut kinds = Vec::new();
         for a in &f.attrs {
@@ -431,14 +432,14 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
         if kinds.len() > 1 {
             return Err(syn::Error::new(
                 f.span(),
-                "Kernel: um campo só pode ter uma anotação (storage, uniform, storage_texture, \
-                 texture, view ou variant)",
+                "Kernel: a field can only have one annotation (storage, uniform, storage_texture, \
+                 texture, view or variant)",
             ));
         }
         let Some(kind) = kinds.pop() else { continue };
         if !matches!(kind, FieldKind::Variant) {
-            // `#[variant]` vira um def em maiúsculas, não um identificador.
-            crate::wgsl_names::check_wgsl_name(&fname_str, fname.span(), "o campo")?;
+            // `#[variant]` becomes an uppercase def, not an identifier.
+            crate::wgsl_names::check_wgsl_name(&fname_str, fname.span(), "the field")?;
         }
         let ty = &f.ty;
         let rust_ty = quote!(#ty).to_string().replace(' ', "");
@@ -450,7 +451,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                 let elem = buffer_elem(ty, "DoubleBuffer").ok_or_else(|| {
                     syn::Error::new(
                         ty.span(),
-                        "Kernel: #[storage(ping_pong)] espera um campo `DoubleBuffer<T>` (T: GpuType)",
+                        "Kernel: #[storage(ping_pong)] expects a `DoubleBuffer<T>` field (T: GpuType)",
                     )
                 })?;
                 let read = Access::Read.tokens(&c);
@@ -472,7 +473,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                 let elem = buffer_elem(ty, "GpuBuffer").ok_or_else(|| {
                     syn::Error::new(
                         ty.span(),
-                        "Kernel: #[storage] espera um campo `GpuBuffer<T>` (T: GpuType)",
+                        "Kernel: #[storage] expects a `GpuBuffer<T>` field (T: GpuType)",
                     )
                 })?;
                 let acc = access.tokens(&c);
@@ -485,7 +486,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
             }
             FieldKind::Uniform => {
                 let msg = format!(
-                    "Kernel: o tipo de `{fname_str}` não é válido em var<uniform> (use \
+                    "Kernel: the type of `{fname_str}` is not valid in var<uniform> (use \
                      #[gpu_type(auto_pad, uniform)])"
                 );
                 asserts.push(quote_spanned! {ty.span()=>
@@ -563,9 +564,9 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
         }
     }
 
-    // `globals(G, ..)`: storage só leitura no `@group(0)`, depois dos campos; o módulo
-    // `bevy_prism::globals::<nome>` declara a variável com os defs `PRISM_GLOBALS_GROUP` e
-    // `PRISM_GLOBAL_<NOME>` (docs/phase-3-design.md §5.1).
+    // `globals(G, ..)`: read-only storage in `@group(0)`, after the fields; the
+    // `bevy_prism::globals::<name>` module declares the variable with the `PRISM_GLOBALS_GROUP`
+    // and `PRISM_GLOBAL_<NAME>` defs (docs/phase-3-design.md §5.1).
     for gty in &args.globals {
         let rust_ty = quote!(#gty).to_string().replace(' ', "");
         let loc =
@@ -618,7 +619,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
             }
 
             fn resources(&self) -> ::std::vec::Vec<#c::KernelResource> {
-                // Campos `#[view]` são marcadores (o recurso vem da câmera).
+                // `#[view]` fields are markers (the resource comes from the camera).
                 #(let _ = &self.#view_fields;)*
                 ::std::vec![#(#resources),*]
             }

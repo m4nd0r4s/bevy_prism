@@ -225,7 +225,7 @@ fn storage_struct_that_is_uniform_compatible() {
 }
 
 #[test]
-#[should_panic(expected = "não é válido no address space uniform")]
+#[should_panic(expected = "is not valid in the uniform address space")]
 fn storage_struct_not_uniform_compatible_panics() {
     #[gpu_type(auto_pad)]
     #[derive(Clone, Copy)]

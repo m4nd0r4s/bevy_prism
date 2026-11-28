@@ -1,15 +1,17 @@
 //! `#[derive(PostProcessMaterial)]` (`docs/phase-5-design.md` §3.2, prism-0cz.4).
 //!
-//! Para um tipo `Outline` (nome `outline`), gera num módulo oculto `__prism_post_outline`
+//! For a type `Outline` (name `outline`), generates in a hidden module `__prism_post_outline`
 //! (`use super::*`):
 //!
-//! - `OutlineParams`: `#[gpu_type(auto_pad, uniform)]` com os `#[param]` + `post_weight: f32`;
-//! - `Bindings`: struct-sombra com `#[derive(AsBindGroup)]` do Bevy (uniform no binding 0,
-//!   texturas/samplers na ordem dos campos): o `@group(1)` do pipeline de pós;
-//! - `Key`: a chave do pipeline (bits `HAS_*` e os valores dos `#[variant]`).
+//! - `OutlineParams`: `#[gpu_type(auto_pad, uniform)]` with the `#[param]` fields +
+//!   `post_weight: f32`;
+//! - `Bindings`: a shadow struct with Bevy's `#[derive(AsBindGroup)]` (uniform at binding 0,
+//!   textures/samplers in field order): the post-processing pipeline's `@group(1)`;
+//! - `Key`: the pipeline key (the `HAS_*` bits and the `#[variant]` values).
 //!
-//! E os impls `prism_bevy_compat::post::PostEffect` (o executor) e
-//! `prism_material::post::PostProcessMaterial` (o registro e o módulo WESL gerado).
+//! Plus the `prism_bevy_compat::post::PostEffect` (the executor) and
+//! `prism_material::post::PostProcessMaterial` (the registration and the generated WESL module)
+//! impls.
 
 use proc_macro2::{Span, TokenStream};
 use quote::{format_ident, quote};
@@ -50,7 +52,7 @@ fn parse_post_args(input: &DeriveInput) -> syn::Result<PostArgs> {
                     {
                         return Err(syn::Error::new(
                             lit.span(),
-                            "PostProcessMaterial: `name` deve ser um identificador WESL (snake_case)",
+                            "PostProcessMaterial: `name` must be a WESL identifier (snake_case)",
                         ));
                     }
                     a.name = Some(lit);
@@ -58,7 +60,7 @@ fn parse_post_args(input: &DeriveInput) -> syn::Result<PostArgs> {
                 "stage" => a.stage = Some(m.value()?.parse()?),
                 "order" => a.order = Some(m.value()?.parse()?),
                 "core" => {
-                    // `core = "3d"` (ou `3d`, que o Rust lê como o inteiro 3 com sufixo `d`).
+                    // `core = "3d"` (or `3d`, which Rust reads as the integer 3 with suffix `d`).
                     let lit: Lit = m.value()?.parse()?;
                     let v = match &lit {
                         Lit::Str(s) => s.value(),
@@ -68,7 +70,7 @@ fn parse_post_args(input: &DeriveInput) -> syn::Result<PostArgs> {
                     if !["2d", "3d", "both"].contains(&v.as_str()) {
                         return Err(syn::Error::new(
                             lit.span(),
-                            "PostProcessMaterial: `core` deve ser \"3d\", \"2d\" ou \"both\"",
+                            "PostProcessMaterial: `core` must be \"3d\", \"2d\" or \"both\"",
                         ));
                     }
                     a.core = Some((v, lit.span()));
@@ -81,7 +83,7 @@ fn parse_post_args(input: &DeriveInput) -> syn::Result<PostArgs> {
                         .unwrap_or_default();
                     if !READS.contains(&name.as_str()) {
                         return Err(r.error(format!(
-                            "PostProcessMaterial: reads(..) desconhecido (esperado: {})",
+                            "PostProcessMaterial: unknown reads(..) (expected: {})",
                             READS.join(", ")
                         )));
                     }
@@ -90,7 +92,7 @@ fn parse_post_args(input: &DeriveInput) -> syn::Result<PostArgs> {
                 })?,
                 _ => {
                     return Err(m.error(
-                        "PostProcessMaterial: argumento desconhecido em #[post(..)] (esperado: \
+                        "PostProcessMaterial: unknown argument in #[post(..)] (expected: \
                          shader, name, stage, core, reads, order)",
                     ));
                 }
@@ -121,7 +123,7 @@ fn parse_field_kind(f: &syn::Field) -> syn::Result<Option<FieldKind>> {
                         Ok(())
                     } else {
                         Err(m.error(
-                            "PostProcessMaterial: esperado #[param(range = a..=b, ui = \"..\")]",
+                            "PostProcessMaterial: expected #[param(range = a..=b, ui = \"..\")]",
                         ))
                     }
                 })?;
@@ -137,13 +139,13 @@ fn parse_field_kind(f: &syn::Field) -> syn::Result<Option<FieldKind>> {
                         if !["2d", "cube", "3d", "2d_array"].contains(&v.as_str()) {
                             return Err(syn::Error::new(
                                 lit.span(),
-                                "PostProcessMaterial: `dim` deve ser \"2d\", \"cube\", \"3d\" ou \"2d_array\"",
+                                "PostProcessMaterial: `dim` must be \"2d\", \"cube\", \"3d\" or \"2d_array\"",
                             ));
                         }
                         dim = v;
                         Ok(())
                     } else {
-                        Err(m.error("PostProcessMaterial: esperado #[texture(dim = \"..\")]"))
+                        Err(m.error("PostProcessMaterial: expected #[texture(dim = \"..\")]"))
                     }
                 })?;
             }
@@ -161,9 +163,9 @@ fn parse_field_kind(f: &syn::Field) -> syn::Result<Option<FieldKind>> {
         {
             return Err(syn::Error::new(
                 attr.span(),
-                "PostProcessMaterial: na v0.5 só #[param], #[texture], #[variant], #[weight] e \
-                 #[order] (storage e storage textures num pós ficam para depois; \
-                 docs/phase-5-design.md, Desvios da leva 3)",
+                "PostProcessMaterial: in v0.5 only #[param], #[texture], #[variant], #[weight] and \
+                 #[order] (storage and storage textures in a post-processing effect are left for \
+                 later; docs/phase-5-design.md, Deviations (Wave 3))",
             ));
         } else {
             continue;
@@ -171,7 +173,7 @@ fn parse_field_kind(f: &syn::Field) -> syn::Result<Option<FieldKind>> {
         if out.is_some() {
             return Err(syn::Error::new(
                 f.span(),
-                "PostProcessMaterial: um campo só pode ter uma anotação",
+                "PostProcessMaterial: a field can only have one annotation",
             ));
         }
         out = Some(kind);
@@ -200,14 +202,14 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
     if !input.generics.params.is_empty() {
         return Err(syn::Error::new(
             input.generics.span(),
-            "PostProcessMaterial: structs genéricos não são suportados",
+            "PostProcessMaterial: generic structs are not supported",
         ));
     }
     let args = parse_post_args(&input)?;
     let shader = args.shader.clone().ok_or_else(|| {
         syn::Error::new(
             ident.span(),
-            "PostProcessMaterial: falta #[post(shader = \"post/x.wesl\")]",
+            "PostProcessMaterial: missing #[post(shader = \"post/x.wesl\")]",
         )
     })?;
     let name = args
@@ -215,11 +217,11 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
         .as_ref()
         .map(LitStr::value)
         .unwrap_or_else(|| snake_case(&ident.to_string()));
-    crate::wgsl_names::check_wgsl_name(&name, ident.span(), "o nome do pós")?;
+    crate::wgsl_names::check_wgsl_name(&name, ident.span(), "the post-processing effect name")?;
     let Data::Struct(data) = &input.data else {
         return Err(syn::Error::new(
             ident.span(),
-            "PostProcessMaterial: só structs são suportados",
+            "PostProcessMaterial: only structs are supported",
         ));
     };
     let fields: Vec<&syn::Field> = match &data.fields {
@@ -228,7 +230,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
         Fields::Unnamed(_) => {
             return Err(syn::Error::new(
                 ident.span(),
-                "PostProcessMaterial: só structs com campos nomeados são suportados",
+                "PostProcessMaterial: only structs with named fields are supported",
             ));
         }
     };
@@ -256,18 +258,18 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
     let mut slot: u32 = 1;
 
     for f in &fields {
-        let fname = f.ident.clone().expect("campos nomeados");
+        let fname = f.ident.clone().expect("named fields");
         let fstr = fname.to_string();
         let ty = &f.ty;
         let Some(kind) = parse_field_kind(f)? else {
             continue;
         };
         if matches!(kind, FieldKind::Param | FieldKind::Texture { .. }) {
-            crate::wgsl_names::check_wgsl_name(&fstr, fname.span(), "o campo")?;
+            crate::wgsl_names::check_wgsl_name(&fstr, fname.span(), "the field")?;
             if fstr == "post_weight" {
                 return Err(syn::Error::new(
                     fname.span(),
-                    "PostProcessMaterial: `post_weight` é reservado (o peso no uniform `params`)",
+                    "PostProcessMaterial: `post_weight` is reserved (the weight in the `params` uniform)",
                 ));
             }
         }
@@ -313,7 +315,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                 if weight_field.replace(fname.clone()).is_some() {
                     return Err(syn::Error::new(
                         f.span(),
-                        "PostProcessMaterial: só um campo #[weight]",
+                        "PostProcessMaterial: only one #[weight] field is allowed",
                     ));
                 }
             }
@@ -321,7 +323,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                 if order_field.replace(fname.clone()).is_some() {
                     return Err(syn::Error::new(
                         f.span(),
-                        "PostProcessMaterial: só um campo #[order]",
+                        "PostProcessMaterial: only one #[order] field is allowed",
                     ));
                 }
             }
@@ -330,7 +332,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
     if slot > 100 {
         return Err(syn::Error::new(
             ident.span(),
-            "PostProcessMaterial: bindings do usuário passam de 99",
+            "PostProcessMaterial: user bindings go past 99",
         ));
     }
 
@@ -388,8 +390,8 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
         })
         .collect();
     let name_lit = &name;
-    // Os campos `#[weight]`/`#[order]` só são lidos pelos métodos; sem `#[param]` o uniform
-    // tem só o peso.
+    // The `#[weight]`/`#[order]` fields are only read by the methods; without `#[param]` the
+    // uniform holds only the weight.
     Ok(quote! {
         #[doc(hidden)]
         #[allow(non_snake_case, clippy::all, missing_docs)]
@@ -397,7 +399,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
             #[allow(unused_imports)]
             use super::*;
 
-            /// Uniform de um pós (gerado por `#[derive(PostProcessMaterial)]`).
+            /// A post-processing effect's uniform (generated by `#[derive(PostProcessMaterial)]`).
             #[#g::gpu_type(auto_pad, uniform)]
             #[derive(Clone, Copy, Debug)]
             pub struct #params_ident {
