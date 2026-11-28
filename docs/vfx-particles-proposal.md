@@ -1,0 +1,513 @@
+# Proposal: particles and VFX as first-class features
+
+> Status: **proposal**, waiting for the author's decision (2026-11-28). Baseline: Prism 0.5.0 (`prism_vfx` v1, [`docs/guide/vfx.md`](guide/vfx.md)), Bevy 0.20.1.
+> Nothing here is implemented yet. API names are proposals and may change in the design doc of the session that implements them.
+
+## 0. Summary
+
+`prism_vfx` v1 proves the hard part: spawning, simulating, colliding, sorting and drawing a million particles on the GPU costs the same as hand-written code. What it does not have yet is the **authoring and gameplay story**. Today one effect is one emitter, one fixed `Particle` struct, one hand-written material, and one camera. There is no one-shot "play this explosion here", no curves or gradients, no trails, no mesh particles, no pooling, no timeline, no way to tweak a live effect in the inspector, and no way to talk back to gameplay.
+
+The proposal splits the feature into **two layers with two crates**:
+
+| Layer | Crate | What it is | Who uses it |
+|---|---|---|---|
+| **Particles** | `prism_particles` (new; the simulation core of today's `prism_vfx` moves here) | A GPU simulation primitive: a pool of elements with typed attributes, spawned and updated by WESL modules, optionally sorted, collided, linked to neighbours, and drawn by renderers. | VFX, but also crowds, swarms, boids, n-body, debris, foliage wind particles: any "many small things on the GPU". |
+| **VFX** | `prism_vfx` (re-scoped) | Authoring and lifecycle: an effect **system** that composes several particle emitters plus non-particle tracks (light flash, mesh flash, decal, post pulse, camera shake, gameplay events) on a timeline, with exposed parameters, pooling, LOD and inspector integration. | Gameplay and art: "play `explosion.vfx.ron` here with `color = red`". |
+
+Six principles, all of them already true for the rest of Prism:
+
+1. **Single source.** A Rust type declares layout and parameters; Prism generates the WESL module, so Rust and WESL never disagree (the same model as `GpuType`, `SurfaceMaterial` and `ComputeJob`).
+2. **Code first, data second, graph third.** Every feature is usable from code with no assets. `.vfx.ron` assets add hot reload, save-back and the inspector. The Phase 6 shader graph will generate the same WESL modules.
+3. **Pay only for what you use.** Sorting, collision, neighbours, events and ribbons are opt-in. Each one adds passes only to effects that ask for it.
+4. **Batched by type, not by instance.** 300 hit-spark instances are **one** dispatch per stage, not 300. This is the biggest architectural change from v1.
+5. **Gameplay-friendly lifecycle.** Fire-and-forget one-shots, attach to entities, stop gracefully, pool everything, zero allocations per spawn in steady state.
+6. **Observable and testable.** Live counters, per-stage GPU timings, a particle picker in the inspector, deterministic seeds, and headless tests with `prism_test`.
+
+## 1. What v1 has, and what is missing
+
+| Area | v1 (0.5.0) | Missing |
+|---|---|---|
+| Layout | fixed `Particle { pos, vel, age, life, color, size, custom }` | user attributes, rotation, per-particle mesh/flipbook index, ribbon links |
+| Logic | `spawn()` / `update()` in WESL | reusable blocks (shapes, forces, noise), curves and gradients, collision and death hooks |
+| Emission | rate, burst, sub-emitter on death | burst schedules, spawn per distance travelled, spawn on collision, spawn from CPU at arbitrary points, spawn from a mesh surface |
+| Instances | one effect = its own buffers and dispatches | arena allocation and dispatch batching across instances of the same type |
+| Lifecycle | spawn the entity, despawn it | one-shots that despawn when done, stop gracefully, pooling, prewarm, time scale |
+| Rendering | billboard with a user-written `SurfaceMaterial` | built-in material (texture, flipbook, soft particles, lit/unlit), stretched billboards, mesh particles, ribbons and trails |
+| World | screen-space depth collision, one camera | analytic colliders, force fields, multiple cameras (prism-0cz.47), bounds and culling, LOD |
+| Gameplay | `.with_stats()` counters | typed GPU→CPU events (hits, deaths), exposed parameters, attach points |
+| Tools | none specific | VFX panel in the inspector, particle picker, timeline scrubbing, live parameter editing, overdraw view |
+| Composition | none | multi-emitter systems, timelines, non-particle tracks, `.vfx.ron` |
+
+## 2. Particles (`prism_particles`)
+
+### 2.1 Concepts
+
+| Concept | Meaning |
+|---|---|
+| **Layout** | The attributes each particle carries. A Rust struct with `#[derive(ParticleLayout)]`. Generates a WESL struct and decides the GPU memory split. |
+| **Module** | The logic: WESL functions `spawn`, `update`, and optional hooks (`on_death`, `on_collide`). A Rust struct with `#[derive(ParticleModule)]` that names the layout, the shader and the parameters. |
+| **Emitter** | A module plus a spawner, a capacity, a renderer and the opt-in stages (sort, collision, neighbours, events). The unit the GPU simulates. |
+| **Instance** | One live use of an emitter in the world (an entity). Instances of the same emitter type share pipelines and dispatches. |
+| **Renderer** | How live particles become pixels: billboard, stretched billboard, mesh, ribbon, or custom. |
+
+### 2.2 Layouts
+
+v1's fixed struct stays as the **default layout**, `StdParticle`, so the simplest effect needs no layout at all. A custom layout only lists what it needs:
+
+```rust
+#[derive(ParticleLayout, Clone, Copy)]
+struct Ember {
+    #[particle(position)] pos: Vec3,      // required, exactly one
+    #[particle(velocity)] vel: Vec3,
+    #[particle(age)]      age: f32,       // required
+    #[particle(lifetime)] life: f32,      // required
+    #[particle(size)]     size: f32,
+    #[particle(color)]    color: Vec4,
+    #[particle(rotation)] spin: f32,      // used by billboards and meshes
+    heat: f32,                            // free attribute
+    #[particle(cold)] seed_offset: u32,   // read rarely: kept out of the hot buffer
+}
+```
+
+- **Roles** (`position`, `velocity`, `age`, `lifetime`, `size`, `color`, `rotation`, `axis`, `mesh_index`, `frame`, `ribbon_id`, `ribbon_order`) tell the built-in stages what to read. Role checks run at compile time: a sorted emitter with no `position`, or a ribbon renderer with no `ribbon_id`, is a derive or build error with a fix suggestion.
+- **Hot/cold split** is automatic. Attributes read by the built-in stages (position, age and lifetime, plus whatever sort and collision need) go into the hot buffer; everything else goes into the cold buffer, written only when it changes. This is the v1 32-byte `ParticleCore` + `ParticleLook` split, generalised. `#[particle(hot)]` and `#[particle(cold)]` override it.
+- **The generated WESL** is a normal module: `prism_generated::ember::Ember` with `load(i)` and `store(i, p)` helpers, so user code never sees the split.
+- **Limits are checked** against the 8-storage-buffer WebGPU default: the derive counts the buffers each stage needs and reports the stage, the count and the limit, like `GpuType` does today.
+
+### 2.3 Modules
+
+```rust
+#[derive(ParticleModule, Asset, TypePath, Clone)]
+#[particles(layout = Ember, shader = "vfx/embers.wesl", capacity = 20_000)]
+struct Embers {
+    #[param] lift: f32,
+    #[param] turbulence: f32,
+    #[curve] size_over_life: Curve<f32>,          // baked to a GPU table
+    #[gradient] color_over_life: Gradient,        // baked to a GPU table
+    #[texture] noise: Handle<Image>,              // like SurfaceMaterial textures
+}
+```
+
+```wesl
+// assets/vfx/embers.wesl
+import bevy_prism::particles::{SpawnInput, UpdateInput, random, life01};
+import bevy_prism::particles::shape::cone;
+import bevy_prism::particles::forces::{curl_noise, drag};
+import prism_generated::embers::{Ember, params};
+
+fn spawn(in: SpawnInput) -> Ember {
+    var p = in.defaults;                                   // origin, at rest, life 1 s
+    let s = cone(in.seed, 25.0, 0.2);                      // position + direction
+    p.pos = in.world_from_local * s.position;
+    p.vel = s.direction * (1.0 + random(in.seed ^ 3u));
+    p.life = 1.5 + random(in.seed ^ 7u);
+    p.heat = 1.0;
+    return p;
+}
+
+fn update(in: UpdateInput, p: Ember) -> Ember {
+    var q = p;
+    q.vel.y += params.lift * in.dt;
+    q.vel += curl_noise(q.pos * 0.5, in.time) * params.turbulence * in.dt;
+    q.vel = drag(q.vel, 0.8, in.dt);
+    q.heat = 1.0 - life01(q);
+    q.size = params.size_over_life.sample(life01(q));      // curve lookup
+    q.color = params.color_over_life.sample(life01(q));    // gradient lookup
+    return q;
+}
+```
+
+Integration (`pos += vel * dt`), ageing and death stay automatic and run **after** `update()`, as in v1. `#[particles(integrate = false)]` turns them off for modules that do their own integration (Verlet, constraints).
+
+**Curves and gradients** are the single biggest DX gain for artists: the "over life" behaviour of almost every effect is a curve. In Rust they are plain values (`Curve::linear(..)`, `Curve::keys([(0.0, 0.2), (0.3, 1.0), (1.0, 0.0)])`, `Gradient::keys([...])`), editable in the inspector with a curve widget, saved to `.vfx.ron`, and baked into a 1D table on the GPU (64 samples by default, `#[curve(samples = 256)]` to change). Changing a curve is a buffer write, never a pipeline rebuild.
+
+**Hooks** are optional functions. The derive looks for them in the WESL module and generates only the stages that exist:
+
+```wesl
+// Called once when the particle dies, before its slot is freed.
+fn on_death(in: DeathInput, p: Ember) -> DeathAction {
+    return emit_event(EmberDied { pos: p.pos, heat: p.heat });   // see §2.8
+}
+
+// Called when a collision stage detects a hit (§2.7).
+fn on_collide(in: CollideInput, p: Ember) -> Ember {
+    var q = p;
+    q.life = min(q.life, q.age + 0.2);      // embers die shortly after touching the ground
+    return q;
+}
+```
+
+### 2.4 The block library
+
+`bevy_prism::particles::*` is a WESL library of small, pure, documented functions. Blocks are plain functions, not a framework, so they compose with normal code and become **nodes** in the Phase 6 graph through `/// @node` annotations.
+
+| Module | Blocks |
+|---|---|
+| `shape` | `point`, `sphere`, `hemisphere`, `cone`, `box_volume`, `box_surface`, `circle`, `torus`, `line`, `mesh_surface` (area-weighted, needs `#[mesh_sampler]`), `skinned_mesh_surface` (later) |
+| `forces` | `gravity`, `drag`, `linear_drag`, `vortex`, `attractor`, `turbulence`, `curl_noise` (needs prism-0cz.16 `noise` 4D), `wind` (reads world force fields, §2.7) |
+| `over_life` | `fade_in_out`, `scale_in_out`, `flipbook_frame(age, fps, frames)` |
+| `orient` | `face_velocity`, `align_to_axis`, `spin` |
+| `random` | `random`, `random2/3/4`, `random_direction`, `random_in_sphere`, `random_range`, `hash_seed` (all deterministic from the seed) |
+| `math` | `remap`, `smooth_damp`, `hsv_to_rgb`, `bevy_prism::scene::math` |
+
+### 2.5 Emission
+
+```rust
+Emitter::new(embers)
+    .spawn(Spawn::rate(400.0))                                  // per second
+    .spawn(Spawn::bursts([(0.0, 200), (0.4, 80)]))              // timed bursts
+    .spawn(Spawn::per_meter(30.0))                              // follows the instance's motion: trails, tyre smoke
+    .spawn(Spawn::on_death_of("rockets", 160))                  // sub-emitter by name inside a system (§3)
+    .spawn(Spawn::on_collision_of("rain", 2))                   // splash where rain hits
+```
+
+Several spawners add up. Gameplay can also emit **from the CPU** at arbitrary points, with no entity per hit:
+
+```rust
+fn bullet_impacts(mut hits: EventReader<BulletHit>, mut vfx: VfxCommands) {
+    for hit in hits.read() {
+        // Batched: all impacts this frame go to the GPU as one small upload and one spawn dispatch.
+        vfx.emit(&IMPACT_SPARKS, hit.position, hit.normal, 24);
+    }
+}
+```
+
+`emit` writes `(position, normal, count, user u32)` records into a per-type ring buffer that `SpawnInput` exposes as `in.emit_position`, `in.emit_normal` and `in.emit_user`.
+
+### 2.6 Instances, arenas and batching
+
+v1 creates buffers and dispatches per effect entity. That is fine for ten effects and wrong for three hundred hit sparks. The proposed model:
+
+- **One arena per emitter type**: one hot buffer, one cold buffer and one dead list sized to the type's total budget (`budget = 200_000`). Instances get **slices** (`capacity` each) from a free-list allocator. Spawning a one-shot is a slice allocation, with no GPU buffer creation.
+- **One instance table per type**: a storage buffer with each live instance's transform, previous transform, parameters, time, spawn counts and slice. Spawn and update run **one dispatch per stage per type**, indexed by `(instance, local index)`.
+- **Parameters per instance** live in that table, so two explosions with different colours are still one dispatch.
+- **Exhaustion is visible**: when a type's budget is full, new instances wait or steal the oldest slice (`.on_budget_full(Steal | Skip)`), and the inspector shows the type as saturated. Never a silent failure.
+
+Expected outcome: dispatch count per frame stays proportional to the number of **emitter types** on screen, not the number of instances.
+
+### 2.7 World interaction
+
+- **Collision**, opt-in per emitter, with several sources that can be combined:
+  - `Collide::Depth`: v1's screen-space collision, now per camera (prism-0cz.47).
+  - `Collide::Colliders`: analytic shapes from the world (`ParticleCollider::plane / sphere / box / capsule` components), uploaded once per frame into a shared buffer. Works off screen.
+  - `Collide::Sdf(handle)`: a baked 3D distance field for static levels (later).
+  - The response is `CollisionResponse { bounce, friction, kill: bool, .. }`, plus the optional `on_collide` hook.
+- **Force fields** are world entities that every opted-in emitter reads: `ForceField::wind(dir, strength)`, `::vortex(..)`, `::attractor(..)`, `::turbulence(..)`, with a shape and falloff. The `forces::wind(p.pos)` block samples them. Gameplay moves a helicopter; its downwash `ForceField` pushes smoke, dust and leaves from different effects at once.
+- **Neighbours** (`.neighbors(radius)`): a spatial hash grid built per frame with `prism_std` sort and scan. `update()` gets `for_each_neighbor(p.pos, radius)`. This is what flocking, simple SPH fluids, swarms and n-body approximations need, and it is the generalisation of the hand-written grids in `boids` and `fluid`.
+- **Bounds and culling**: each instance computes its world AABB on the GPU (a `prism_std` reduction). The CPU reads it with readback latency and frustum-culls the draw. Users can set fixed bounds instead.
+
+### 2.8 Events back to gameplay
+
+Typed, batched GPU→CPU events with the same latency rules as readback (typically 1–3 frames):
+
+```rust
+#[derive(GpuType, ParticleEvent, Clone, Copy)]
+struct RaindropHit { pos: Vec3, speed: f32 }
+
+fn splash_audio(mut hits: ParticleEvents<RaindropHit>, mut audio: ResMut<SplashMixer>) {
+    for hit in hits.read() {
+        audio.add_impact(hit.pos, hit.speed);
+    }
+}
+```
+
+On the GPU, `emit_event(RaindropHit { .. })` appends to a bounded buffer (`#[events(capacity = 256)]`). Overflow is counted and reported, not silent. Events that only drive other particles (sub-emitters) never leave the GPU.
+
+### 2.9 Rendering
+
+| Renderer | For | Notes |
+|---|---|---|
+| `ParticleRender::billboard(mat)` | sparks, smoke, fire | camera-facing quad; per-view facing and sort for multiple cameras |
+| `::stretched(mat, factor)` | fast sparks, rain | stretched along the screen-space velocity |
+| `::oriented(mat, axis)` | shockwave rings, ground decals | faces a fixed or per-particle axis |
+| `::mesh(mesh, mat)` | debris, leaves, shell casings | instanced mesh with `rotation` and `size`; `mesh_index` picks from a list |
+| `::ribbon(mat)` | trails, sword swipes, lightning | strips joined by `ribbon_id` + `ribbon_order`; UV along length; width curve |
+| `::custom::<M>()` | anything | any `SurfaceMaterial` implementing `ParticleMaterial` (today's `VfxMaterial`) |
+
+A **built-in material**, `StdParticleMaterial`, covers most effects with no WESL at all:
+
+```rust
+StdParticleMaterial {
+    texture: Some(asset_server.load("vfx/smoke_8x8.png")),
+    flipbook: Some(Flipbook { columns: 8, rows: 8, fps: 24.0, blend_frames: true }),
+    blend: ParticleBlend::Alpha,           // Additive | Premultiplied | Alpha | Multiply
+    lighting: ParticleLighting::Unlit,     // or Lit { wrap: 0.5 } using light@1
+    soft_fade_distance: Some(0.3),         // soft particles via bevy_prism::scene depth
+    emissive_scale: 4.0,                   // drives bloom
+    ..default()
+}
+```
+
+Custom materials remain first-class: `ParticleMaterial` is just `SurfaceMaterial` plus access to the particle (`particle(in)` in WESL, which reads the layout's look attributes), so everything from the surface material guide still applies: variants, textures, hot reload and debug views.
+
+### 2.10 Particles without VFX
+
+`prism_particles` stands on its own. A swarm with neighbours, drawn as meshes, with no VFX system around it:
+
+```rust
+#[derive(ParticleModule, Asset, TypePath, Clone)]
+#[particles(layout = Agent, shader = "sim/swarm.wesl", capacity = 100_000,
+            integrate = true, neighbors(radius = 1.5))]
+struct Swarm { #[param] cohesion: f32, #[param] separation: f32, #[param] align: f32 }
+
+commands.spawn((
+    Emitter::new(swarms.add(Swarm { cohesion: 0.6, separation: 1.2, align: 0.8 }))
+        .spawn(Spawn::burst(100_000))
+        .lifetime(ParticleLifetime::Immortal)          // no ageing, no death
+        .render(ParticleRender::mesh(fish_mesh, fish_material)),
+    Transform::default(),
+));
+```
+
+This is also the natural home for the author's n-body experiments: an immortal emitter, a custom integrator, and either all-pairs tiles (a `ComputeJob` stage that reads the hot buffer) or the neighbour grid.
+
+## 3. VFX systems (`prism_vfx`)
+
+### 3.1 Concepts
+
+| Concept | Meaning |
+|---|---|
+| **VFX system** | An asset (`Vfx`, from code or `.vfx.ron`) that composes emitters and tracks with a duration and looping rule. |
+| **Track** | Something that happens over time: an emitter's spawn window, a light flash, a mesh flash, a decal, a post-process pulse, a camera shake, a gameplay event. |
+| **Parameter** | A named, typed input of the system (`color`, `scale`, `intensity`, `direction`) bound by gameplay per instance and routed to emitters and tracks. |
+| **VFX instance** | `VfxPlayer` component on an entity: plays a system, owns the emitter instances it spawned, and reports its state. |
+
+### 3.2 Playing effects from gameplay
+
+```rust
+// Fire and forget: plays once, despawns itself when every particle has died.
+commands.play_vfx(vfx.explosion.clone(), Transform::from_translation(pos))
+    .with_param("color", LinearRgba::rgb(1.0, 0.4, 0.1))
+    .with_param("scale", 2.0);
+
+// Attached: follows the ship's exhaust socket; stops gracefully when the engine turns off.
+let exhaust = commands.spawn((
+    VfxPlayer::new(vfx.engine_trail.clone()).looping(),
+    ChildOf(ship),
+    Transform::from_xyz(0.0, 0.0, -2.0),
+)).id();
+
+fn engine_off(mut players: Query<&mut VfxPlayer>) {
+    for mut p in &mut players {
+        p.stop(StopMode::Graceful);   // no new spawns; despawns when the last particle dies
+        // StopMode::Immediate clears all particles this frame
+    }
+}
+
+// Typed parameters, generated from the asset (optional; strings work too):
+player.params_mut::<ExplosionParams>().intensity = 3.0;
+```
+
+`VfxPlayer` exposes `state()` (`Prewarming | Playing | Stopping | Finished`), `time()`, `set_time_scale()`, `pause()`, `restart()` and `seek(t)` (for cutscenes and the inspector). `Finished` is detected without a GPU round trip when every emitter has a bounded lifetime (`stop time + max life`), and by readback otherwise.
+
+### 3.3 `.vfx.ron`
+
+A composite explosion, written as data. Every field is optional with sensible defaults; `type:` names Rust modules exactly like `.mat.ron` does:
+
+```ron
+// assets/vfx/explosion.vfx.ron
+Vfx(
+    duration: 2.5,
+    looping: false,
+    params: {
+        "color":     Color((1.0, 0.45, 0.1, 1.0)),
+        "scale":     Float(1.0),
+        "intensity": Float(1.0),
+    },
+    emitters: {
+        "flash": (
+            module: (type: "StdModule", params: (size_over_life: Keys([(0.0, 0.0), (0.1, 6.0), (0.3, 0.0)]))),
+            spawn: [Burst(at: 0.0, count: 1)],
+            render: Billboard(material: "vfx/flash.mat.ron"),
+            bind: { "color": "color", "size_scale": "scale" },
+        ),
+        "sparks": (
+            module: (type: "Sparks", params: (speed: 14.0, gravity: 9.8, drag: 0.6)),
+            capacity: 2000,
+            spawn: [Burst(at: 0.02, count: 600)],
+            collide: [Depth, Colliders],
+            response: (bounce: 0.35, friction: 0.25),
+            render: Stretched(material: "vfx/spark.mat.ron", factor: 0.04),
+            bind: { "speed": "scale" },
+        ),
+        "smoke": (
+            module: (type: "Smoke", parent: "vfx/smoke_base.vfx-module.ron"),
+            spawn: [Rate(at: 0.05, until: 0.6, per_second: 120.0)],
+            sort: BackToFront,
+            render: Billboard(material: "vfx/smoke.mat.ron"),
+        ),
+        "debris": (
+            module: (type: "Debris"),
+            spawn: [Burst(at: 0.0, count: 40)],
+            collide: [Colliders],
+            render: Mesh(meshes: ["models/rocks.glb#Mesh0", "models/rocks.glb#Mesh1"], material: "materials/rock.mat.ron"),
+            events: ["DebrisLanded"],
+        ),
+    },
+    tracks: [
+        Light(at: 0.0, color: Param("color"), intensity: Keys([(0.0, 0.0), (0.03, 80000.0), (0.5, 0.0)]), radius: 12.0),
+        CameraShake(at: 0.0, amplitude: 0.4, duration: 0.35),
+        PostPulse(at: 0.0, effect: "post/heat_haze", weight: Keys([(0.0, 1.0), (0.8, 0.0)])),
+        Decal(at: 0.1, material: "vfx/scorch.mat.ron", size: 3.0),
+        Event(at: 0.0, name: "ExplosionStarted"),
+    ],
+    lod: (cull_distance: 120.0, reduce_from: 40.0, min_spawn_scale: 0.25),
+)
+```
+
+- **Hot reload** of a `.vfx.ron` keeps live particles when layouts did not change (only spawn schedules, parameters, curves or tracks changed) and restarts the instance otherwise. The same rules table as materials, in the guide.
+- **Save-back** from the inspector reuses `prism_asset`'s span-preserving writer: only the changed values are rewritten and comments survive.
+- **Inheritance** (`parent:`) works like `.mat.ron`, so a studio can keep `smoke_base` and derive variants.
+
+### 3.4 The same system in code
+
+`.vfx.ron` is optional. The builder produces the same `Vfx` asset, so tests and procedural effects do not need files:
+
+```rust
+let explosion = Vfx::new()
+    .duration(2.5)
+    .param("color", LinearRgba::rgb(1.0, 0.45, 0.1))
+    .param("scale", 1.0)
+    .emitter("sparks", Emitter::new(sparks).capacity(2000)
+        .spawn(Spawn::burst_at(0.02, 600))
+        .collide([Collide::Depth, Collide::Colliders])
+        .render(ParticleRender::stretched(spark_mat, 0.04))
+        .bind("speed", "scale"))
+    .emitter("smoke", Emitter::new(smoke)
+        .spawn(Spawn::rate(120.0).window(0.05, 0.6))
+        .sort(Sort::BackToFront)
+        .render(ParticleRender::billboard(smoke_mat)))
+    .track(Track::light(Keys::new([(0.0, 0.0), (0.03, 80_000.0), (0.5, 0.0)])).color_param("color"))
+    .track(Track::camera_shake(0.4, 0.35));
+let handle = vfx_assets.add(explosion);
+```
+
+### 3.5 Non-particle tracks
+
+Tracks reuse what Prism and Bevy already have, so they add no new rendering paths:
+
+| Track | Built on |
+|---|---|
+| `Light` | a pooled `PointLight`/`SpotLight` with intensity and colour curves |
+| `MeshFlash` | a pooled mesh with a `SurfaceMaterial` whose params follow curves (shockwave sphere, muzzle flash) |
+| `Decal` | Bevy's decals today; `DecalMaterial` when prism-0cz.8 lands |
+| `PostPulse` | a `PostProcessMaterial` weight curve (heat haze, chromatic hit) |
+| `CameraShake` | an event with amplitude and decay; a tiny default system applies it to the active camera, replaceable by the game's own |
+| `Event` | a typed Bevy event at time `t`, for audio and gameplay |
+
+### 3.6 LOD and scalability
+
+- Per instance: `cull_distance`, `reduce_from` (spawn rate scales down linearly to `min_spawn_scale`), and an optional screen-size threshold.
+- Global: `VfxQuality { spawn_scale, max_sorted, collision: bool, soft_particles: bool }` as a resource, so a settings menu can trade quality for frame time in one place.
+- Budgets per emitter type (§2.6) are the hard cap.
+
+## 4. DX: tools, errors and tests
+
+### 4.1 Inspector: a VFX panel
+
+- **Systems and instances**: every live `VfxPlayer`, its state and time, alive particles per emitter, budget use per type, and GPU time per stage (spawn, update, collide, sort, draw).
+- **Timeline**: scrub, pause, step one frame, restart, loop a range. All instances of the selected system follow it, so an artist can iterate on one moment of an explosion.
+- **Live editing**: parameters, curves (curve and gradient widgets), spawn schedules and renderer settings, with "Save" (save-back to `.vfx.ron`) or "Save as" for code-built systems, like the Materials panel.
+- **Solo and mute** per emitter and per track.
+- **Particle picker**: click a particle in the viewport (the pixel inspector's ID buffer, extended to particle draws) to freeze it and read all its attributes, its slice and its instance. Combined with the thread inspector, this debugs `update()` on the exact particle that misbehaves.
+- **View modes**: overdraw (additive count of particle fragments per pixel), particle-only, and the existing NaN/Inf detector extended to particle attributes. A NaN position turns the particle magenta and the panel names the attribute.
+
+### 4.2 Errors
+
+- Derive errors with spans: a missing required role, a role on the wrong type, a renderer that needs an attribute the layout lacks, too many storage buffers in one stage.
+- WESL errors mapped to `file:line` through the existing shader gate; a broken module keeps the last good version running (same as materials) and the inspector shows the error.
+- Runtime problems are reported once, with the emitter name: budget full, event buffer overflow, a sub-emitter whose parent is in another system, collision requested on a camera without depth prepass.
+
+### 4.3 Tests
+
+```rust
+#[test]
+fn embers_rise_and_die() {
+    let mut sim = prism_test::ParticleSim::new::<Embers>(Embers::default())
+        .seed(42)
+        .spawn(Spawn::burst(1000));
+    sim.run_seconds(1.0, 60.0);                       // fixed 60 Hz steps, headless
+    let p = sim.read::<Ember>();                      // all live particles
+    assert!(p.iter().all(|e| e.vel.y > 0.0));
+    sim.run_seconds(3.0, 60.0);
+    assert_eq!(sim.stats().alive, 0);
+}
+
+#[prism_test]
+fn explosion_frame_golden(ctx: &mut PreviewCtx) {
+    ctx.play_vfx("vfx/explosion.vfx.ron").seek(0.15).seed(7);
+    ctx.assert_golden("explosion_t015", Tolerance::exact());
+}
+```
+
+Same seed + same `dt` sequence = bit-identical particles on the same adapter. Goldens use the same per-adapter folders as the rest of Prism.
+
+### 4.4 Performance targets (M4 Pro, release)
+
+| Scenario | Target |
+|---|---|
+| 1M particles, sorted, depth collision (`particles`) | ≤ v0.5.0 (3.68 ms GPU) |
+| 300 instances of a 64-particle hit spark | ≤ 6 dispatches per frame for the type; ≤ 0.3 ms GPU |
+| `play_vfx` one-shot in steady state | 0 GPU buffer creations, 0 pipeline compilations |
+| Empty frame (systems loaded, nothing alive) | ≤ 0.02 ms CPU, 0 dispatches |
+| Editing a curve or parameter live | 0 pipeline rebuilds |
+
+## 5. Migration from v1
+
+- `VfxModule` → `ParticleModule` with `layout = StdParticle` by default; `ParticleEffect` stays for one release as a thin wrapper around a one-emitter `VfxPlayer`, with deprecation notes.
+- `VfxMaterial` → `ParticleMaterial` (same shape).
+- WESL: `bevy_prism::vfx::*` keeps working as re-exports of `bevy_prism::particles::*` for one release.
+- The `vfx` and `particles` examples are ported in the first wave and keep their PASS checks and the 3.68 ms budget.
+
+## 6. Examples to ship
+
+| Example | Shows |
+|---|---|
+| `vfx_basics` | `play_vfx` one-shot, attached looping effect, graceful stop, `StdParticleMaterial` with flipbook, no WESL |
+| `vfx_explosion` | the `.vfx.ron` above: emitters, tracks, params, hot reload, inspector timeline |
+| `vfx_impacts` | `VfxCommands::emit` from gameplay, 300 simultaneous impacts, batching numbers on screen |
+| `vfx_trails` | ribbons: sword swipe and per-meter tyre smoke |
+| `vfx_weather` | rain with stretched billboards, collision events → splashes (GPU) and audio (CPU), wind force field |
+| `swarm` | particles without VFX: neighbours, mesh renderer, 100k agents |
+| `vfx` / `particles` | v1 examples ported, same checks |
+
+## 7. Implementation plan (as sessions)
+
+Each session follows the usual method (one agent at a time, small commits, full gate, deviations section, local tag). Sizes are rough.
+
+| Session | Content | Depends on | Size |
+|---|---|---|---|
+| **V1 Core DX** | `prism_particles` crate split, `ParticleLayout` (roles, hot/cold split), `ParticleModule`, curves and gradients, block library (shape, forces, over_life, orient, random), `StdParticleMaterial` (texture, flipbook, blend, soft fade), port of `vfx`/`particles` | prism-0cz.16 (noise 4D, for `curl_noise`) | L |
+| **V2 Instances** | arena allocator and per-type batching, `VfxPlayer` lifecycle (one-shot, looping, graceful stop, prewarm, time scale), `VfxCommands::emit`, bounds and culling, `vfx_impacts` | V1 | L |
+| **V3 Renderers** | stretched, oriented, mesh, ribbons (`ribbon_id`/`ribbon_order`, width curve), lit particles through `light@1`, multiple cameras (absorbs prism-0cz.47), `vfx_trails` | V1, V2 | L |
+| **V4 Systems** | `Vfx` asset and builder, `.vfx.ron` with inheritance, hot reload rules, tracks (light, mesh flash, decal, post pulse, camera shake, event), parameters and binding, LOD and `VfxQuality`, `vfx_explosion` | V2, V3 | L |
+| **V5 World** | analytic colliders, force fields, `on_collide`/`on_death` hooks, typed GPU→CPU events, neighbours grid, `vfx_weather`, `swarm` | V2 | M–L |
+| **V6 Tools** | VFX inspector panel (timeline, live curves, solo/mute, save-back), particle picker, overdraw view, NaN on attributes, `prism_test::ParticleSim` | V4 (and v0.5.1 sessions 1–3) | M |
+
+**Where it fits.** The tools session (V6) needs the v0.5.1 inspector, data and debug sessions. The particle and VFX modules are exactly what the Phase 6 shader graph will want to generate, so doing VFX before the graph means the graph gets a richer, stable target. Suggested order:
+
+1. v0.5.0 closing session.
+2. v0.5.1 sessions 1–3 (inspector, materials as data, debug tools).
+3. **VFX and particles sessions V1–V6 → v0.6.0 "VFX & particles"**, absorbing prism-0cz.16, prism-0cz.47 and the VFX parts of prism-0cz.46.
+4. v0.5.1 sessions 4–5 (lighting/post, 2D extras) where still relevant, or folded into later work.
+5. Shader graph → v0.7.0; publishing → Phase 7.
+
+## 8. Risks
+
+| Risk | Mitigation |
+|---|---|
+| Batching across instances makes `update()` code harder to reason about (instance index, slice offset) | The generated wrapper hides it: user code sees one particle and its instance's params, never the arena |
+| Storage-buffer limit (8) with hot/cold, events, neighbours and colliders | per-stage buffer accounting in the derive; neighbours and colliders in their own stages; packing small tables into one buffer |
+| Ribbons need ordering and stable links across deaths | ribbons get their own compaction stage keyed by `(ribbon_id, ribbon_order)`; v1 of ribbons supports emitter-ordered trails only |
+| GPU→CPU latency confuses gameplay (events arrive 1–3 frames late) | documented in the guide, frame number in every event, and the `Finished` state avoids readback when lifetimes are bounded |
+| Scope creep (this is a phase, not a session) | V1–V2 alone already give the main DX win; V3–V6 can ship incrementally as v0.6.0-rc tags |
+| Bevy API churn (decals, lights, cameras) | tracks only use public Bevy components; anything internal goes through `prism_bevy_compat` |
+
+## 9. Open questions for the author
+
+1. **Crate split**: `prism_particles` + `prism_vfx` (proposed), or one `prism_vfx` crate with `particles` and `systems` modules?
+2. **Placement**: VFX as v0.6.0 before the shader graph (proposed), or after it?
+3. **`.vfx.ron` in V4**, or code-only systems first and the file format after the inspector panel exists?
+4. **Lit particles**: through `light@1` (costly but consistent) or a cheap per-emitter ambient + one directional term by default?
+5. **Neighbours** (swarms, simple fluids) inside this phase (V5), or a later "simulation" session?
+6. **Audio**: only `Event` tracks that the game maps to sounds (proposed), or a direct `Sound` track using `bevy_audio`?
