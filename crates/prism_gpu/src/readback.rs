@@ -88,6 +88,25 @@ pub enum ReadbackBackend {
     Bevy,
 }
 
+/// Why a readback request cannot be served. Inserted (once) on the readback entity, so a
+/// `CpuMirror`/`GpuBytesMirror`/`GpuRead` consumer can show it instead of waiting forever. The
+/// readback never encodes a copy it knows would fail validation (a validation error quits the
+/// app in Bevy 0.20).
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ReadbackError {
+    /// The source buffer was created without `BufferUsages::COPY_SRC`.
+    NoCopySrc,
+}
+
+impl std::fmt::Display for ReadbackError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoCopySrc => f.write_str("not readable (no COPY_SRC)"),
+        }
+    }
+}
+
 /// Entity event with the contents of a [`GpuBuffer<T>`] read from the GPU.
 ///
 /// Triggered on the entity created by `commands.readback(&buf)`. Observe it with
@@ -245,6 +264,8 @@ struct Stream {
     source: AssetId<ShaderBuffer>,
     slots: Vec<Slot>,
     once_done: bool,
+    /// The source lacks `COPY_SRC`: nothing is encoded and the error was already reported.
+    unreadable: bool,
 }
 
 /// Per-request staging ring. `init_gpu_resource` (via `Default`): recreated (empty) in
@@ -253,6 +274,8 @@ struct Stream {
 #[derive(Resource, Default)]
 struct ReadbackRing {
     streams: HashMap<Entity, Stream>,
+    /// Errors to deliver to the main world in the next extract.
+    errors: Vec<(Entity, ReadbackError)>,
 }
 
 fn extract_readbacks(
@@ -282,6 +305,11 @@ fn deliver_readbacks(
     }
     poll_device(&device);
     let world: &mut World = &mut main_world;
+    for (entity, error) in ring.errors.drain(..) {
+        if let Ok(mut e) = world.get_entity_mut(entity) {
+            e.insert(error);
+        }
+    }
     for (&entity, stream) in ring.streams.iter_mut() {
         stream
             .slots
@@ -326,6 +354,7 @@ fn copy_readbacks(
     queue: Res<RenderQueue>,
     frame: Option<Res<FrameCount>>,
 ) {
+    let ring = &mut *ring;
     let live: HashSet<Entity> = extracted.0.iter().map(|(e, ..)| *e).collect();
     ring.streams.retain(|e, _| live.contains(e));
     // The render world renders the state of main world frame `FrameCount − 1` (`FrameCount` is
@@ -338,18 +367,33 @@ fn copy_readbacks(
             source: id,
             slots: Vec::new(),
             once_done: false,
+            unreadable: false,
         });
         if stream.source != id {
             *stream = Stream {
                 source: id,
                 slots: Vec::new(),
                 once_done: false,
+                unreadable: false,
             };
         }
         if once && stream.once_done {
             continue;
         }
         let Some(gpu) = buffers.get(id) else { continue };
+        // A copy from a buffer without `COPY_SRC` is a validation error, which quits the app:
+        // report it to the main world once and never encode it.
+        if !gpu.buffer.usage().contains(BufferUsages::COPY_SRC) {
+            if !stream.unreadable {
+                stream.unreadable = true;
+                warn!(
+                    "prism_gpu: readback of buffer {id:?} skipped: {}",
+                    ReadbackError::NoCopySrc
+                );
+                ring.errors.push((entity, ReadbackError::NoCopySrc));
+            }
+            continue;
+        }
         // Copies must be multiples of 4 bytes (`COPY_BUFFER_ALIGNMENT`).
         let full = gpu.buffer.size() & !3;
         let (offset, size) = match range {

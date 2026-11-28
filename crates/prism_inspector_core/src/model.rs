@@ -202,6 +202,8 @@ pub struct BufferView {
     pub frame: u32,
     /// `f32` values with NaN/Inf in the rows read.
     pub nan_count: u32,
+    /// The buffer cannot be read ("not readable (no COPY_SRC)"): `bytes` stays `None`.
+    pub error: Option<String>,
 }
 
 /// A live texture (`Image`).

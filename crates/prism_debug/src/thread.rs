@@ -24,6 +24,8 @@ pub struct ThreadBinding {
     pub frame: u32,
     /// Fields (`name`, byte offset, WGSL type) of the element, if it is a known struct.
     pub fields: Vec<(String, u32, String)>,
+    /// The buffer cannot be read ("not readable (no COPY_SRC)"): `before`/`after` stay `None`.
+    pub error: Option<String>,
 }
 
 impl ThreadBinding {

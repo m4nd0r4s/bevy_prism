@@ -148,7 +148,8 @@ struct GlobalsSent<G: MaterialGlobals> {
 
 fn shader_buffer<G: MaterialGlobals>(value: &G) -> ShaderBuffer {
     let mut sb = ShaderBuffer::new(vec![value.to_gpu()], RenderAssetUsages::default());
-    sb.buffer_usage = BufferUsages::STORAGE | BufferUsages::COPY_DST;
+    // `COPY_SRC`: the inspector and `watch`/readback read the globals back (prism-0cz.54).
+    sb.buffer_usage = BufferUsages::STORAGE | BufferUsages::COPY_DST | BufferUsages::COPY_SRC;
     sb.label = format!("prism_globals_{}", G::NAME).into();
     sb
 }

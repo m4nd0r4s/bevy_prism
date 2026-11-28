@@ -11,7 +11,7 @@ use prism_asset::doc::MatDoc;
 use prism_asset::{DynamicSurfaceMaterial, MatStore};
 use prism_bevy_compat::render::{BufferUsages, ShaderBuffer, ShaderBufferData, TextureUsages};
 use prism_compute::{JobSchedule, JobStatus, Paused, PrismTimings, Quarantined};
-use prism_gpu::{GpuBytesMirror, buffer_element};
+use prism_gpu::{GpuBytesMirror, ReadbackError, buffer_element};
 use prism_graph::{GpuAccesses, GpuResource, NodeKind, PrismGraph, Scope};
 use prism_material::SurfaceMaterialTypes;
 use prism_material::fields::{MatType, MatValue, Section};
@@ -456,6 +456,7 @@ fn buffers(world: &World, state: &InspectorState) -> Vec<BufferEntry> {
                     bytes,
                     frame: m.map_or(0, GpuBytesMirror::frame),
                     nan_count,
+                    error: world.get::<ReadbackError>(*mirror).map(ToString::to_string),
                 }
             });
             BufferEntry {

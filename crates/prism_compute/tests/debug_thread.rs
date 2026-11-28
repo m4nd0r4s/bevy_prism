@@ -116,3 +116,59 @@ fn debug_watch_kernel(gpu: &mut GpuTestContext) {
     );
     assert_eq!(i.element_type, "f32");
 }
+
+/// prism-0cz.54: a binding whose buffer has no `COPY_SRC` is listed with the reason instead of
+/// encoding a copy that fails validation (which quits the app); the other bindings still read.
+#[prism_test]
+fn debug_thread_binding_without_copy_src(gpu: &mut GpuTestContext) {
+    if !prism_debug::ENABLED {
+        println!("SKIP debug_thread_binding_without_copy_src: without the `debug` feature");
+        return;
+    }
+    let kernel = load_kernel_asset(gpu.world_mut(), "shaders/dbg_affine.wesl#main");
+    let a = gpu.buffer_desc(
+        prism_gpu::GpuBufferDesc::from_data((0..256).map(|i| i as f32).collect::<Vec<f32>>())
+            .usage(
+                prism_bevy_compat::render::BufferUsages::STORAGE
+                    | prism_bevy_compat::render::BufferUsages::COPY_DST,
+            ),
+    );
+    let out = gpu.buffer(vec![0.0f32; 256]);
+    let job = gpu.spawn((
+        ComputeJob::new(kernel)
+            .bind("input", &a)
+            .bind("output", &out),
+        Dispatch::per_element(&a),
+    ));
+    gpu.update_until("the ComputeJob", 600, |w| {
+        w.entity(job)
+            .get::<JobStatus>()
+            .is_some_and(|s| s.is_ready())
+    });
+    gpu.world_mut().insert_resource(DebugSelection::Thread {
+        job,
+        gid: UVec3::new(5, 0, 0),
+    });
+    gpu.update_until("the thread bindings", 120, |w| {
+        let r = w.resource::<DebugReports>();
+        r.thread_bindings.len() == 2
+            && r.thread_bindings
+                .iter()
+                .any(|b| b.name == "output" && b.after.is_some())
+    });
+    gpu.update_n(20);
+    assert!(gpu.app().should_exit().is_none(), "the app keeps running");
+    assert!(
+        gpu.logs_containing("Caught rendering error").is_empty(),
+        "{:?}",
+        gpu.logs()
+    );
+    let r = gpu.world().resource::<DebugReports>().clone();
+    let input = r
+        .thread_bindings
+        .iter()
+        .find(|b| b.name == "input")
+        .unwrap();
+    assert_eq!(input.error.as_deref(), Some("not readable (no COPY_SRC)"));
+    assert!(input.before.is_none() && input.after.is_none());
+}

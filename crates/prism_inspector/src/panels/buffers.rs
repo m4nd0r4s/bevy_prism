@@ -140,10 +140,17 @@ pub(crate) fn update(
         }
     }
     if let Ok(mut t) = info.single_mut() {
-        let s = format!(
-            "rows {}..{} of {} · frame {} · NaN/Inf in the rows read: {}",
-            view.rows.start, view.rows.end, b.len, view.frame, view.nan_count
-        );
+        let s = if let Some(error) = &view.error {
+            format!(
+                "rows {}..{} of {} · {error}",
+                view.rows.start, view.rows.end, b.len
+            )
+        } else {
+            format!(
+                "rows {}..{} of {} · frame {} · NaN/Inf in the rows read: {}",
+                view.rows.start, view.rows.end, b.len, view.frame, view.nan_count
+            )
+        };
         if t.0 != s {
             t.0 = s;
         }

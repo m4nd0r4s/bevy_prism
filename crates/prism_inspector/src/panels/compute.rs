@@ -146,6 +146,9 @@ pub(crate) fn update(
 
 /// An element read by the thread inspector, per field when the struct is known.
 pub fn binding_text(b: &prism_debug::ThreadBinding, bytes: Option<&Vec<u8>>) -> String {
+    if let Some(error) = &b.error {
+        return error.clone();
+    }
     let Some(bytes) = bytes else {
         return "—".into();
     };

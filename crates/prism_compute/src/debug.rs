@@ -12,7 +12,7 @@ use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use prism_bevy_compat::render::ShaderBuffer;
 use prism_debug::{DebugReports, DebugSelection, DebugWatch, DebugWord, ThreadBinding};
-use prism_gpu::{CpuMirror, GpuBuffer};
+use prism_gpu::{CpuMirror, GpuBuffer, ReadbackError};
 
 use crate::job::{Dispatch, workgroup_count};
 use crate::kernel::{KERNEL_BIND_GROUP, Kernel, KernelBinding, KernelBindingKind, KernelResource};
@@ -233,6 +233,7 @@ pub(crate) fn update_mirrors(
     mut target: ResMut<ThreadTarget>,
     mut assets: ResMut<Assets<ShaderBuffer>>,
     mirrors: Query<&CpuMirror<DebugWord>>,
+    errors: Query<&ReadbackError>,
     mut reports: ResMut<DebugReports>,
 ) {
     let target = &mut *target;
@@ -273,6 +274,21 @@ pub(crate) fn update_mirrors(
     }
     let mut out = Vec::with_capacity(target.buffers.len());
     for b in &target.buffers {
+        // A buffer without `COPY_SRC` is never read (it would be a validation error): the
+        // binding is listed with the reason instead.
+        if let Some(error) = target.mirrors.get(&b.id).and_then(|e| errors.get(*e).ok()) {
+            out.push(ThreadBinding {
+                name: b.name.clone(),
+                element_type: b.wgsl_type.clone(),
+                index: target.index,
+                before: None,
+                after: None,
+                frame: 0,
+                fields: b.fields.clone(),
+                error: Some(error.to_string()),
+            });
+            continue;
+        }
         let Some(m) = target.mirrors.get(&b.id).and_then(|e| mirrors.get(*e).ok()) else {
             continue;
         };
@@ -306,6 +322,7 @@ pub(crate) fn update_mirrors(
             after: Some(after),
             frame,
             fields: b.fields.clone(),
+            error: None,
         });
     }
     reports.thread_bindings = out;
