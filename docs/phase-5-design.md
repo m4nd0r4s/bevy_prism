@@ -782,3 +782,42 @@ Done on 2026-11-28 (commits b520d2e..HEAD): prism-0cz.12 (the three demos) and p
 - **Milestone v0.5.1 (prism-0cz.32), revised:** 0cz.15, .16, .19, .20, .21, .22, .24, .25, .27, .30, .36, .37, .38, .39, .40, .41, .42, .43, .44, .46, .47, .49, prism-aov.43, prism-sjr.27, prism-sjr.28.
 - **Milestone v0.5.2 (prism-0cz.33), revised with no change:** 0cz.7, .8, .9, .11, .14 (and depends on 0cz.32).
 - Every open bead in the prism-0cz epic is in one of the three milestones. The Cross-cutting epic (prism-3xc: .4, .5, .9, .10, .11, .13, prism-aov.46) was reviewed and nothing changes.
+
+## Deviations (closing session, v0.5.0)
+
+Done on 2026-11-28/29 (commits 142af64..HEAD): the four bugs that blocked prism-0cz.13, all closed — prism-0cz.54 (Buffers panel crash), prism-0cz.53 (panels do not scroll), prism-0cz.52 (windows not resizable) and prism-0cz.51 (scripts that depend on the frame rate). New bead: prism-0cz.55 (v0.5.1). The tag `v0.5.0` is still the author's.
+
+### Buffers panel crash (prism-0cz.54)
+
+- **Cause:** `MaterialGlobals` buffers (`prism_globals_*`) were created with `STORAGE | COPY_DST`; the readback encoded `copy_buffer_to_buffer` from them, and the validation error makes Bevy 0.20 quit the app.
+- **Fix, two layers:** globals buffers now also have `COPY_SRC`. (Audit: `GpuBuffer`'s default usage, the debug buffer, `GpuComponentArrayBuffer`'s default and the `prism_vfx` buffers — built with `GpuAssets` — already had it; a user who overrides `GpuBufferDesc::usage` can still drop it.) Prism's readback (`copy_readbacks`) checks `gpu.buffer.usage()` before encoding: without `COPY_SRC` it encodes nothing, logs one warning per request and the next extract inserts `prism_gpu::ReadbackError::NoCopySrc` on the request entity (`CpuMirror`, `GpuBytesMirror` or `GpuRead`). The Buffers panel (`BufferView::error`) and the thread inspector (`ThreadBinding::error`) show "not readable (no COPY_SRC)". `ReadbackError` is `#[non_exhaustive]`.
+- **Not covered:** the opt-in `ReadbackBackend::Bevy` path (Bevy's `Readback`) has no guard → prism-0cz.55. The inspector never uses it.
+- **Tests:** `prism_inspector_core/tests/buffers_readback.rs` (globals values read; a buffer without `COPY_SRC` reports the error, 30 frames with no `AppExit` and no "Caught rendering error"), `prism_inspector/tests/buffers_readable.rs` (the same through the Buffers panel, selecting the buffer; the text shows the values' header or the message) and `prism_compute/tests/debug_thread.rs::debug_thread_binding_without_copy_src`. Without the `COPY_SRC` change the globals test fails.
+
+### Panels scroll (prism-0cz.53)
+
+- **Cause, two problems:** nothing updated `ScrollPosition` (`Overflow::scroll_y()` alone does not react to the wheel), and the panel was not bounded: `main`/body had no `min-height: 0` and the body (a row with `align-items: center`) did not stretch its scroll area, so the area was as tall as its content (1192 px in a 400 px window in the test) and the Debug bar went out of sight.
+- **Fix (`panels/mod.rs`):** each panel body is a row of [scroll area, Feathers scrollbar]; the scroll area (`ScrollArea` from `bevy_ui_widgets`, `Overflow::scroll_y()`) holds the list **and** the details (so a small window can still reach the details), with `flex_shrink: 0` on the list and the details. `InspectorUi::scroll_area(panel)` exposes it. The wheel/trackpad handler is Bevy's (`ScrollAreaPlugin`, in `DefaultPlugins`); the table keeps its own wheel handler (it stops propagation). Auto-hiding `FeathersScrollbar` (8 px) next to each area. `InspectorUi::body(panel)` is still the container shown/hidden by the tabs.
+- **Test `prism_inspector/tests/panel_scroll.rs`:** a material with 24 `f32` params in a "window" of 400 px (an image target): the root and scroll area stay within 400 px, the last param's widget starts below the panel, a `PointerScroll` triggered on a deep child (it propagates up to the area) brings it inside the area's rect, scrolling back returns to 0; after resizing the image to 250 px the area follows and still scrolls to the last param; every panel has a bounded `ScrollArea`. Not tested with a real trackpad; `material_lab` (screenshot) shows the scrollbar and the Debug bar inside the window.
+
+### Resizable windows (prism-0cz.52)
+
+- `resizable: false` removed from `water`, `rock`, `grass` and `material_lab` (the only ones). `PrismExamplePlugin` toggles `WindowMode::BorderlessFullscreen(MonitorSelection::Current)` with `F11` (`toggle_fullscreen`).
+- **Checked:** unit test `offscreen_size_ignores_the_window_size` (the capture size is the requested one × scale, whatever the window's size) and a throwaway run of `water` that resized the window to 640×360 and 1500×900 and went fullscreen during the script: still `PASS`, `captures: offscreen image 2560x1440 px`. The patch to `water` was not kept. The inspector follows the window (point above).
+
+### Scripts independent of the frame rate (prism-0cz.51)
+
+- **Cause:** `particles`, `vfx` and `sprite_game` mix frame counts with time-based simulation (the fountain's fill, the rockets' lifetimes and the sky's `in.time` follow `Time`).
+- **Fix:** `bevy_prism::example::fixed_step_under_check(app, step)`: under `PRISM_EXIT_AFTER` (or `--frames`), `Time` advances exactly `step` per frame (`TimeUpdateStrategy::ManualDuration`, the mechanism `water` already used by hand); the three examples use 1/60 s. Without a check, real time. The checks and their thresholds did not change. Result at 1/60 s/frame: `particles` counts 83–98 frames (needs 30), `vfx` has 4 rockets dead and the exact sub-emitter, `sprite_game` sky change 0.017 (needs 0.01) — the same values at any fps.
+- **Side effect handled:** the harness's frame time (`PRISM_EXIT_AFTER` output) came from `Time<Real>`, which the manual step makes constant; it now uses the wall clock (`Instant`), so the fps printed is real.
+- **Verification** (3 runs each in debug and `--release`, plus 2 `--release` runs with `PRISM_NO_VSYNC=1`; wall fps 86–159): all PASS, with identical numbers where they are deterministic.
+
+### Gate
+
+Versioned code only (the author's `n_body*` files do not compile).
+- fmt: `rustfmt --edition 2024 --check` on the versioned `crates/*.rs` (without the examples) and on the versioned examples with their `rustfmt.toml`: clean.
+- clippy: `cargo clippy --workspace --lib --tests --benches --example <each versioned example> -- -D warnings`, with no feature, `bevy_prism/debug`, `bevy_prism/inspector` (+ `material_lab`) and `bevy_prism/2d,prism_test/2d` (+ `material2d`, `sprite_game`): clean.
+- tests (`cargo test --workspace --lib --tests`): with no feature **82 suites, 391 tests**; with `debug` **87, 402**; with `inspector` **88, 403**; with `2d` **85, 406**; `--doc` **81** (with `bevy_prism/2d`: **84**). No SKIP, no failures; no golden changed (+3 suites and +8 tests over v0.5.0). A first run failed in `debug` and `inspector`: `buffers_panel_reads_globals_buffer` selected the buffer before the model listed it, and with `debug` the debug buffer (sorted first) became the default pick; the test now waits for the model.
+- doc: `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps`, with no feature, `inspector` and `2d`: clean.
+- Examples (debug build, `BEVY_ASSET_ROOT=crates/bevy_prism`, `PRISM_EXIT_AFTER=200`; 600 for `rock`, `grass`, `material_lab`; 640 for `grass` with `PRISM_INSPECTOR_CHECK=1`): with `--features inspector` all 16 + `grass` (both ways) + `rock` + `material_lab` print PASS; the same with no feature (minus `material_lab`) and with `--features 2d` (+ `material2d`, `sprite_game`); `bench_raw_vs_prism` and `std_bench` exit 0; no "unresolved import".
+- Disk: 16 GB free at the start; `target/debug/examples` (13 GB) was deleted once at 6.9 GB free.

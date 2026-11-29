@@ -31,6 +31,8 @@ The feature pulls in `bevy/ui` and `bevy/bevy_feathers` and also enables `debug`
 
 `PRISM_INSPECTOR=1` opens the inspector at startup; `PRISM_INSPECTOR=Buffers` (or another panel) opens straight into it.
 
+The panel is as tall as the window (it follows a resize). Each panel scrolls vertically with the mouse wheel or trackpad and has a scrollbar when its content does not fit. The example windows are resizable, and `F11` toggles borderless fullscreen.
+
 **Cost.** When closed, the inspector only collects errors (for the overlay). When open, in `grass` in release, the main world CPU time goes from 1.5 ms to 2.2–2.4 ms per frame. Per-job GPU timings stay enabled while it is open, which costs one compute pass per dispatch.
 
 ## 2. The panels
@@ -75,6 +77,8 @@ The panel lists the storage buffers, with the element type, the element count an
 The table is virtual: only the visible rows exist, and only they are read from the GPU (a range read). It scrolls through the 1M blades of `grass` with no visible cost; use the mouse wheel. Below the table are the NaN/Inf count in the rows read and a bar chart of the first `f32` field.
 
 ![Buffers](../img/phase-4/inspector_buffers.jpg)
+
+A buffer created without `BufferUsages::COPY_SRC` cannot be read back: the panel (and the thread inspector, for a job's bindings) shows "not readable (no COPY_SRC)" instead of values, and the app keeps running. `GpuBuffer`s, `MaterialGlobals` and the instance arrays have `COPY_SRC`; add it with `GpuBufferDesc::add_usage(BufferUsages::COPY_SRC)` if you override the usage.
 
 ### Textures
 
