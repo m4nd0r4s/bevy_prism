@@ -283,6 +283,8 @@ impl PostProcessMaterialAppExt for App {
         }
         self.add_plugins(PostEffectPlugin::<T>::default());
         T::register_types(self);
+        // Quarantine (prism-0cz.46): GPU error attributed to the effect -> disabled on the camera.
+        crate::error_material::add_post::<T>(self);
         if !self.world().contains_resource::<Assets<Shader>>() {
             return self;
         }

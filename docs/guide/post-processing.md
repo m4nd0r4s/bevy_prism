@@ -101,7 +101,7 @@ The script measures the luminance ratio between the dark and the bright lines: 0
 
 - Ordering relative to Bevy's own effects in the same stage (vignette/aberration from `post_processing`, `depth_of_field`, FXAA/SMAA/CAS) is not guaranteed: Bevy's systems are private in 0.20.1 (prism-0cz.40).
 - No `#[storage]` in post-processing (a histogram from a job, for example) and no validation of the user module against the generated layout (prism-0cz.39).
-- No inspector panel and no `.mat.ron` for effects (decision P5 of Phase 5). Material quarantine does not yet disable an effect with a GPU error (prism-0cz.46).
+- No inspector panel and no `.mat.ron` for effects (decision P5 of Phase 5). A GPU error attributed to `prism_post_<name>` quarantines the effect (v0.5.1, prism-0cz.46): the effect component is taken off the camera (`PostQuarantined<T>` keeps it) and comes back when the user module is modified or with the Errors panel's Restore ([inspector guide](inspector.md) §3 (Quarantine)).
 - The numbers (user vignette = Bevy's `Vignette` at 0/255, outline with a golden, weight and order) are in the tests `crates/prism_material/tests/post_process.rs`.
 
 ## 6. Running

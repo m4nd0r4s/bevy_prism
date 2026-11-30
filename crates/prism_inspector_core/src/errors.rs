@@ -83,6 +83,9 @@ pub fn owner_of_label(label: &str, types: Option<&SurfaceMaterialTypes>) -> Stri
     if let Some(j) = label.strip_prefix("prism_job_") {
         return format!("job {j}");
     }
+    if let Some(p) = label.strip_prefix("prism_post_") {
+        return format!("post {p}");
+    }
     if let Some(m) = label.strip_prefix("prism_material_") {
         // The material name may contain `_`: match against the registered types, otherwise strip the pass.
         let name = types

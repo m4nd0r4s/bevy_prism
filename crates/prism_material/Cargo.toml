@@ -51,6 +51,10 @@ name = "debug2d"
 required-features = ["debug", "2d"]
 
 [[test]]
+name = "quarantine_2d"
+required-features = ["2d"]
+
+[[test]]
 name = "debug_binding2d"
 required-features = ["2d"]
 

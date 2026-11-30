@@ -281,7 +281,7 @@ pub fn workgroups_in(description: &str) -> Option<[u32; 3]> {
 }
 
 /// An error's owner by the label in wgpu's description: the first
-/// `prism_(material|kernel|job)_[a-z0-9_]+` (auxiliary labels such as `prism_kernel_bind_group`,
+/// `prism_(material|kernel|job|post)_[a-z0-9_]+` (auxiliary labels such as `prism_kernel_bind_group`,
 /// `prism_kernel_uniform`, `prism_kernel_empty`, `prism_kernel_debug_*` and
 /// `prism_kernel_view_bind_group` don't count as owners).
 pub fn attribute_owner(description: &str) -> Option<String> {
@@ -298,9 +298,14 @@ pub fn attribute_owner(description: &str) -> Option<String> {
             .find(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'))
             .unwrap_or(tail.len());
         let word = tail[..end].trim_end_matches('_');
-        let kind_ok = ["prism_material_", "prism_kernel_", "prism_job_"]
-            .iter()
-            .any(|k| word.starts_with(k) && word.len() > k.len());
+        let kind_ok = [
+            "prism_material_",
+            "prism_kernel_",
+            "prism_job_",
+            "prism_post_",
+        ]
+        .iter()
+        .any(|k| word.starts_with(k) && word.len() > k.len());
         if kind_ok && !AUX.contains(&word) {
             return Some(match word.strip_prefix("prism_kernel_debug_") {
                 Some(n) => format!("prism_kernel_{n}"),
@@ -593,6 +598,11 @@ mod tests {
         );
         assert_eq!(attribute_owner("Buffer 'mesh_uniforms' is invalid"), None);
         assert_eq!(attribute_owner("prism_kernel_"), None);
+        // Post-processing pipelines (prism-0cz.46).
+        assert_eq!(
+            attribute_owner("RenderPipeline 'prism_post_outline' is invalid").as_deref(),
+            Some("prism_post_outline")
+        );
     }
 
     #[test]

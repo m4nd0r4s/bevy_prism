@@ -101,7 +101,7 @@ use prism_graph::{Access, GpuResource};
 
 pub use mesh::{GpuMesh, GpuMeshVertex};
 pub use render::INSTANCES_SHADER_SOURCE;
-pub use surface::InstancedMaterial;
+pub use surface::{InstancedMaterial, InstancedQuarantined};
 
 /// Handle of the built-in shader (`vertex`/`fragment`) of [`GpuInstanceMaterial`].
 pub const INSTANCES_SHADER: Handle<Shader> = uuid_handle!("6a0c2f8e-5b7d-4e41-9d0a-3c8b1f27e9a4");
@@ -458,7 +458,13 @@ impl Plugin for PrismInstancesPlugin {
                 .resource_mut::<Assets<Shader>>()
                 .insert(INSTANCES_SHADER.id(), shader);
         }
-        app.register_required_components::<GpuInstances, SyncToRenderWorld>()
+        app.add_message::<prism_material::RestoreQuarantined>()
+            .add_message::<prism_material::MaterialFixed>()
+            .add_systems(
+                Update,
+                (surface::quarantine_instanced, surface::restore_instanced).chain(),
+            )
+            .register_required_components::<GpuInstances, SyncToRenderWorld>()
             .add_observer(remove_consumer)
             .add_systems(
                 PostUpdate,

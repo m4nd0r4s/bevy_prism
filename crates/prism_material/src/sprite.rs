@@ -167,6 +167,8 @@ impl SpriteSurfaceAppExt for App {
         }
         self.add_plugins(SpriteMaterialPlugin::<M>::default());
         M::register_types(self);
+        // Quarantine (prism-0cz.46): the sprite loses its material and turns magenta.
+        crate::error_material::add_sprite::<M>(self);
         // Debug (prism-0cz.42): see `add_surface_material_2d`.
         prism_debug::register_material(self, M::NAME, crate::plugin::touch_materials_of::<M>);
         // Inspector: read/write by name (the same table as the 3D and `Mesh2d` types).

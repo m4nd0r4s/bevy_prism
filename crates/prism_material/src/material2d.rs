@@ -551,6 +551,8 @@ impl SurfaceMaterial2dAppExt for App {
         }
         self.add_plugins(Material2dPlugin::<M>::default());
         M::register_types(self);
+        // Quarantine (prism-0cz.46): GPU error attributed to the material -> error material.
+        crate::error_material::add_2d::<M>(self);
         // Debug (prism-0cz.42): the id's name and the touch that re-specializes when the debug
         // variant turns on or the mode changes.
         prism_debug::register_material(self, M::NAME, crate::plugin::touch_materials_of::<M>);
@@ -632,6 +634,7 @@ pub(crate) fn install(app: &mut App) {
             prism_bevy_compat::material2d::SPRITE_MODULE,
             prism_bevy_compat::material2d::SPRITE_WESL,
         )
+        .add_systems(PreStartup, crate::error_material::create_error_material_2d)
         .init_resource::<Surface2dHooks>()
         .init_resource::<Pending2dTemplates>()
         .add_systems(

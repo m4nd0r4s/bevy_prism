@@ -650,3 +650,71 @@ impl<P: PhaseItem> RenderCommand<P> for DrawSurfaceInstancesCommand {
         RenderCommandResult::Success
     }
 }
+
+/// The original [`InstancedMaterial`] of a quarantined entity.
+#[derive(Component, Clone, Debug)]
+pub struct InstancedQuarantined(pub InstancedMaterial);
+
+/// Material quarantine on the instanced path (prism-0cz.46, `docs/phase-5-design.md` §5.6): a GPU
+/// error attributed to the material (`prism_material_<name>_instanced_<pass>`) takes the
+/// [`InstancedMaterial`] off the entities (the instances stop drawing; the app keeps running) and
+/// marks them with `prism_material::MaterialQuarantine`. The checkerboard of the other paths needs
+/// a mesh that draws without the material's own placements, which the instanced ones have to
+/// supply. The fix (`MaterialFixed`: the asset or the user module was modified) or a
+/// `RestoreQuarantined` puts the component back.
+pub(crate) fn quarantine_instanced(
+    log: Option<Res<prism_gpu::GpuErrorLog>>,
+    entities: Query<(Entity, &InstancedMaterial)>,
+    mut seen: Local<u64>,
+    mut commands: Commands,
+) {
+    use prism_material::error_material::{new_quarantined_owners, owns_label};
+    let Some(log) = log else {
+        return;
+    };
+    let owners = new_quarantined_owners(&log, &mut seen);
+    if owners.is_empty() {
+        return;
+    }
+    let mut hit: std::collections::BTreeSet<&'static str> = Default::default();
+    for (e, m) in &entities {
+        let Some(owner) = owners.iter().find(|o| owns_label(m.name(), o)) else {
+            continue;
+        };
+        commands.entity(e).remove::<InstancedMaterial>().insert((
+            InstancedQuarantined(m.clone()),
+            prism_material::MaterialQuarantine {
+                owner: owner.clone(),
+                material: m.name(),
+            },
+        ));
+        hit.insert(m.name());
+    }
+    for name in hit {
+        warn!(
+            "prism: instanced material `{name}` quarantined; its instances stop drawing until the \
+             fix (asset or module modified)"
+        );
+    }
+}
+
+/// The way back of [`quarantine_instanced`].
+pub(crate) fn restore_instanced(
+    mut requests: MessageReader<prism_material::RestoreQuarantined>,
+    mut fixed: MessageReader<prism_material::MaterialFixed>,
+    entities: Query<(Entity, &InstancedQuarantined)>,
+    mut commands: Commands,
+) {
+    let all: Vec<_> = requests.read().map(|r| r.0.clone()).collect();
+    let fixed: Vec<&'static str> = fixed.read().map(|f| f.0).collect();
+    for (e, q) in &entities {
+        let name = q.0.name();
+        let asked = all.iter().any(|r| r.as_deref().is_none_or(|n| n == name));
+        if asked || fixed.contains(&name) {
+            commands
+                .entity(e)
+                .remove::<(InstancedQuarantined, prism_material::MaterialQuarantine)>()
+                .insert(q.0.clone());
+        }
+    }
+}

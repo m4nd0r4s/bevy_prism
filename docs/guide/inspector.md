@@ -160,6 +160,18 @@ Example: save an invalid `.wesl` while the game is running. The gate rejects the
 - the job gets `Paused` + `Quarantined` and `JobStatus::Error("quarantine: …")`;
 - "Resume", in the Compute panel, lifts the quarantine.
 
+**Material quarantine.** The same applies to a Prism *material* pipeline (`prism_material_<name>_<pass>`) and, since v0.5.1 (prism-0cz.46), to every way a material is drawn. The entities with the material stop drawing it and get `MaterialQuarantine { owner, material }`; the app keeps running:
+
+| Drawn with | While quarantined |
+|---|---|
+| `MeshMaterial3d<M>` | the magenta/black checkerboard (`ErrorMaterial`) |
+| `InstancedMaterial` | the `InstancedMaterial` component is taken off (the instances stop drawing; the original is in `InstancedQuarantined`) |
+| `MeshMaterial2d<M>` | the checkerboard (`ErrorMaterial2d`, `2d` feature) |
+| `SpriteMaterial<M>` | the material is taken off and the sprite is tinted magenta (`2d` feature) |
+| a `PostProcessMaterial` on a camera | the effect component is taken off the camera (`PostQuarantined<T>` keeps it) |
+
+The material comes back when its asset or its user module is modified (the fix; `MaterialFixed`) or with the **Restore** button of the Errors panel (`RestoreQuarantined`); if the error persists, the quarantine returns. `prism_post_<name>` labels are attributed like the others (`prism_gpu::attribute_owner`).
+
 Without an owner, Phase 2's recover policy applies. The owner comes from the `prism_kernel_*` label in the wgpu message and, when there is no label (wgpu 30 does not put them in dispatch errors), from the dispatch workgroups that Prism recorded.
 
 ## 4. The headless model (tests, tools)

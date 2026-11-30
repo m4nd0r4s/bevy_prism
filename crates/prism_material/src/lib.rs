@@ -56,7 +56,11 @@ pub use contract::{
     LIGHT_CONTRACT_VERSION, LIGHT_MODULE, LIGHT_WESL, SURFACE_CONTRACT_VERSION, SURFACE_MODULE,
     SURFACE_WESL,
 };
-pub use error_material::{ErrorMaterial, MaterialQuarantine, RestoreQuarantined};
+#[cfg(feature = "2d")]
+pub use error_material::ErrorMaterial2d;
+pub use error_material::{
+    ErrorMaterial, MaterialFixed, MaterialQuarantine, PostQuarantined, RestoreQuarantined,
+};
 pub use material::{
     Blend, Cull, RenderMethod, ShadingModel, SurfaceFeatures, SurfaceMaterial, SurfaceMaterialInfo,
 };
