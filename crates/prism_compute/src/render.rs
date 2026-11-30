@@ -452,6 +452,7 @@ type JobQuery<'a, K> = (
     Has<crate::views::RunInShadowViews>,
 );
 
+#[allow(clippy::too_many_arguments)]
 fn extract_jobs<K: Kernel>(
     mut commands: Commands,
     shader: Extract<Option<Res<KernelShader<K>>>>,
@@ -1708,6 +1709,7 @@ type BatchInput = (usize, usize, usize, BatchViews, bool);
 /// Records the stage's dispatches `a..b` in one compute pass (or one pass per dispatch, with
 /// timings on). Each dispatch's parity combination is read here, at record time, and the flips
 /// (`.swap()`, auto-swap) are applied in recording order.
+#[allow(clippy::too_many_arguments)]
 fn record_batch(
     In((stage, a, b, views, globals)): In<BatchInput>,
     mut ctx: RenderContext,

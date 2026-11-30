@@ -17,7 +17,7 @@
 //! |---|---|
 //! | `MeshMaterial3d<M>` | [`ErrorMaterial`] (checkerboard) |
 //! | `InstancedMaterial` (`prism_instances`) | the component is taken off, so the instances stop drawing (the checkerboard needs the material's own placements) |
-//! | `MeshMaterial2d<M>` (`2d`) | [`ErrorMaterial2d`] (checkerboard `ColorMaterial`) |
+//! | `MeshMaterial2d<M>` (`2d`) | `ErrorMaterial2d` (checkerboard `ColorMaterial`) |
 //! | `SpriteMaterial<M>` (`2d`) | the component is taken off and the sprite is tinted magenta |
 //! | a `PostProcessMaterial` on a camera | the effect component is taken off the camera (the effect is disabled) |
 //!
@@ -75,6 +75,7 @@ pub fn new_quarantined_owners(log: &GpuErrorLog, seen: &mut u64) -> Vec<String> 
         .collect()
 }
 
+#[cfg(feature = "2d")]
 /// Did the asset `M` or the user module `user` (an asset path) get modified this frame?
 fn fix_arrived<M: Asset>(
     materials: &mut MessageReader<AssetEvent<M>>,
