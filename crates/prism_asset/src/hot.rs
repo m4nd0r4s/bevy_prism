@@ -28,7 +28,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use bevy::asset::{AssetPath, UntypedAssetId};
 use bevy::prelude::*;
 
-use crate::dynamic::DynamicSurfaceMaterial;
+use crate::dynamic::{DynamicAsset, DynamicSurfaceMaterial};
 use crate::registry::SurfaceMaterialRegistry;
 use crate::save::{SavedHashes, text_hash};
 
@@ -163,12 +163,36 @@ struct RecentLoads(HashMap<String, (u64, u32)>);
 #[derive(Resource, Default)]
 struct PendingSaves(HashMap<UntypedAssetId, (AssetPath<'static>, Box<dyn Any + Send + Sync>)>);
 
+fn clone_dynamic<A: DynamicAsset>(
+    world: &World,
+    id: UntypedAssetId,
+) -> Option<Box<dyn Any + Send + Sync>> {
+    let m = world
+        .get_resource::<Assets<A>>()?
+        .get(id.try_typed::<A>().ok()?)?;
+    Some(Box::new(m.clone()))
+}
+
+fn restore_dynamic<A: DynamicAsset>(
+    world: &mut World,
+    id: UntypedAssetId,
+    value: Box<dyn Any + Send + Sync>,
+) {
+    let (Ok(id), Ok(v)) = (id.try_typed::<A>(), value.downcast::<A>()) else {
+        return;
+    };
+    if let Some(mut m) = world.resource_mut::<Assets<A>>().get_mut(id) {
+        *m = *v;
+    }
+}
+
 fn clone_asset(world: &World, id: UntypedAssetId) -> Option<Box<dyn Any + Send + Sync>> {
     if id.type_id() == TypeId::of::<DynamicSurfaceMaterial>() {
-        let m = world
-            .get_resource::<Assets<DynamicSurfaceMaterial>>()?
-            .get(id.try_typed::<DynamicSurfaceMaterial>().ok()?)?;
-        return Some(Box::new(m.clone()));
+        return clone_dynamic::<DynamicSurfaceMaterial>(world, id);
+    }
+    #[cfg(feature = "2d")]
+    if id.type_id() == TypeId::of::<crate::DynamicSurfaceMaterial2d>() {
+        return clone_dynamic::<crate::DynamicSurfaceMaterial2d>(world, id);
     }
     let entry = world.get_resource::<SurfaceMaterialRegistry>()?.by_id(id)?;
     (entry.clone_asset)(world, id)
@@ -176,19 +200,11 @@ fn clone_asset(world: &World, id: UntypedAssetId) -> Option<Box<dyn Any + Send +
 
 fn restore_asset(world: &mut World, id: UntypedAssetId, value: Box<dyn Any + Send + Sync>) {
     if id.type_id() == TypeId::of::<DynamicSurfaceMaterial>() {
-        let (Ok(id), Ok(v)) = (
-            id.try_typed::<DynamicSurfaceMaterial>(),
-            value.downcast::<DynamicSurfaceMaterial>(),
-        ) else {
-            return;
-        };
-        if let Some(mut m) = world
-            .resource_mut::<Assets<DynamicSurfaceMaterial>>()
-            .get_mut(id)
-        {
-            *m = *v;
-        }
-        return;
+        return restore_dynamic::<DynamicSurfaceMaterial>(world, id, value);
+    }
+    #[cfg(feature = "2d")]
+    if id.type_id() == TypeId::of::<crate::DynamicSurfaceMaterial2d>() {
+        return restore_dynamic::<crate::DynamicSurfaceMaterial2d>(world, id, value);
     }
     let restore = world
         .get_resource::<SurfaceMaterialRegistry>()
@@ -354,6 +370,23 @@ fn touch_on_image_change(
     world.resource_mut::<HotReloadStats>().touched_by_images += n as u64;
 }
 
+fn touch_dynamic_image_users<A: DynamicAsset>(world: &mut World, image: AssetId<Image>) -> usize {
+    let Some(mut assets) = world.get_resource_mut::<Assets<A>>() else {
+        return 0;
+    };
+    let ids: Vec<_> = assets
+        .iter()
+        .filter(|(_, m)| m.material().uses_image(image))
+        .map(|(id, _)| id)
+        .collect();
+    for id in &ids {
+        if let Some(m) = assets.get_mut(*id) {
+            m.into_inner();
+        }
+    }
+    ids.len()
+}
+
 /// Touches (`into_inner`, B9) every file material (registered typed or dynamic) that uses `image`,
 /// so Bevy rebuilds the bind group (B10). Returns how many were touched.
 pub fn touch_image_users(world: &mut World, image: AssetId<Image>) -> usize {
@@ -365,18 +398,10 @@ pub fn touch_image_users(world: &mut World, image: AssetId<Image>) -> usize {
     for f in touchers {
         n += f(world, image);
     }
-    if let Some(mut assets) = world.get_resource_mut::<Assets<DynamicSurfaceMaterial>>() {
-        let ids: Vec<_> = assets
-            .iter()
-            .filter(|(_, m)| m.uses_image(image))
-            .map(|(id, _)| id)
-            .collect();
-        for id in ids {
-            if let Some(m) = assets.get_mut(id) {
-                m.into_inner();
-                n += 1;
-            }
-        }
+    n += touch_dynamic_image_users::<DynamicSurfaceMaterial>(world, image);
+    #[cfg(feature = "2d")]
+    {
+        n += touch_dynamic_image_users::<crate::DynamicSurfaceMaterial2d>(world, image);
     }
     n
 }

@@ -1,0 +1,10 @@
+// The banner of the `material2d` example: a dynamic 2D material (`shader:` instead of `type:`, no
+// Rust type). The inspector edits it like any other (prism-0cz.43).
+(
+    shader: "materials/banner2d.wesl",
+    params: (
+        left: Rgba(0.9, 0.2, 0.4, 1.0),
+        right: Rgba(0.2, 0.5, 0.95, 1.0),
+    ),
+    variants: ( stripes: false ),
+)

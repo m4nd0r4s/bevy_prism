@@ -25,11 +25,12 @@ use bevy::prelude::*;
 
 use crate::chain::{self, ChainFile};
 use crate::doc::MatDoc;
-use crate::dynamic::{DynamicSurfaceMaterial, build_dynamic};
+use crate::dynamic::{DynamicAsset, DynamicSurfaceMaterial, build_dynamic_for};
 use crate::error::MatError;
 use crate::registry::SurfaceMaterialRegistry;
 use crate::ron_doc::MatDocEdit;
 use crate::value::{self, Lit, MatType, MatValue, Section};
+use prism_material::MaterialKind;
 use prism_material::material::Blend;
 
 /// Where save-back reads and writes the `.mat.ron` files.
@@ -286,15 +287,24 @@ fn typed_fields_any(
     Ok((fields, t.type_path))
 }
 
-fn dynamic_fields(
+/// The kind of dynamic material `id` is (`None` for a typed one or `StandardMaterial`).
+fn dynamic_kind(id: UntypedAssetId) -> Option<MaterialKind> {
+    if id.type_id() == TypeId::of::<DynamicSurfaceMaterial>() {
+        return Some(MaterialKind::Mesh3d);
+    }
+    #[cfg(feature = "2d")]
+    if id.type_id() == TypeId::of::<crate::DynamicSurfaceMaterial2d>() {
+        return Some(MaterialKind::Mesh2d);
+    }
+    None
+}
+
+fn dynamic_fields_of<A: DynamicAsset>(
     world: &World,
     id: UntypedAssetId,
 ) -> Option<(Vec<Field>, DynamicSurfaceMaterial)> {
-    let id = id.try_typed::<DynamicSurfaceMaterial>().ok()?;
-    let m = world
-        .resource::<Assets<DynamicSurfaceMaterial>>()
-        .get(id)?
-        .clone();
+    let id = id.try_typed::<A>().ok()?;
+    let m = world.resource::<Assets<A>>().get(id)?.material().clone();
     let fields = m
         .read()
         .into_iter()
@@ -305,6 +315,18 @@ fn dynamic_fields(
         })
         .collect();
     Some((fields, m))
+}
+
+fn dynamic_fields(
+    world: &World,
+    id: UntypedAssetId,
+) -> Option<(Vec<Field>, DynamicSurfaceMaterial)> {
+    match dynamic_kind(id)? {
+        MaterialKind::Mesh3d => dynamic_fields_of::<DynamicSurfaceMaterial>(world, id),
+        #[cfg(feature = "2d")]
+        MaterialKind::Mesh2d => dynamic_fields_of::<crate::DynamicSurfaceMaterial2d>(world, id),
+        _ => None,
+    }
 }
 
 /// Writes material `id` to the `.mat.ron` it came from (see the [module](self)).
@@ -343,10 +365,10 @@ fn plan_save(world: &mut World, id: UntypedAssetId) -> Result<SavePlan, MatError
         message,
     })?;
     let chain = chain::read_chain_with(path.clone(), text.clone(), read)?;
-    let (new, written) = if id.type_id() == TypeId::of::<DynamicSurfaceMaterial>() {
+    let (new, written) = if let Some(kind) = dynamic_kind(id) {
         let (fields, _) = dynamic_fields(world, id)
             .ok_or_else(|| MatError::Other(format!("{id:?}: asset does not exist")))?;
-        let parent = parent_dynamic(&server, &chain)?;
+        let parent = parent_dynamic(&server, &chain, kind)?;
         // Without a parent, the only field that can be missing from the file is `blend` (default
         // `Opaque`).
         let inherited = |n: &str| match &parent {
@@ -379,13 +401,14 @@ fn parent_values(
 fn parent_dynamic(
     server: &AssetServer,
     chain: &[ChainFile],
+    kind: MaterialKind,
 ) -> Result<Option<DynamicSurfaceMaterial>, MatError> {
     if chain.len() < 2 {
         return Ok(None);
     }
     // A parent may declare only values (no `shader`): without a full definition, nothing is
     // inherited.
-    Ok(build_dynamic(&chain[1..], &mut |p| server.load(p)).ok())
+    Ok(build_dynamic_for(&chain[1..], &mut |p| server.load(p), kind).ok())
 }
 
 /// Writes material `id` to a **new** `.mat.ron` at `path`, with every field (decision P2: the
@@ -398,7 +421,7 @@ pub fn save_material_as<'a>(
     let path = path.into().into_owned();
     let store = store(world);
     let server = world.resource::<AssetServer>().clone();
-    let (head, fields, explicit) = if id.type_id() == TypeId::of::<DynamicSurfaceMaterial>() {
+    let (head, fields, explicit) = if let Some(kind) = dynamic_kind(id) {
         let (fields, m) = dynamic_fields(world, id)
             .ok_or_else(|| MatError::Other(format!("{id:?}: asset does not exist")))?;
         let d = m.def();
@@ -410,11 +433,17 @@ pub fn save_material_as<'a>(
         if d.name != default_name {
             head.push_str(&format!("    name: {:?},\n", d.name));
         }
-        head.push_str(&format!(
-            "    model: {:?}, cull: {:?},\n",
-            d.info.model, d.info.cull
-        ));
-        head.push_str(&d.info_flags_ron());
+        if kind.is_2d() {
+            if d.info.sort_bias != 0.0 {
+                head.push_str(&format!("    depth_bias: {:?},\n", d.info.sort_bias));
+            }
+        } else {
+            head.push_str(&format!(
+                "    model: {:?}, cull: {:?},\n",
+                d.info.model, d.info.cull
+            ));
+            head.push_str(&d.info_flags_ron());
+        }
         (head, fields, true)
     } else {
         let (fields, type_path) = typed_fields_any(world, id)?;

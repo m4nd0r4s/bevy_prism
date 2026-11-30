@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use bevy::asset::{UntypedAssetId, UntypedHandle};
 use bevy::ecs::message::MessageCursor;
 use bevy::prelude::*;
-use prism_asset::{DynamicSurfaceMaterial, MatError, SurfaceMaterialRegistry};
+use prism_asset::{DynamicAsset, DynamicSurfaceMaterial, MatError, SurfaceMaterialRegistry};
 use prism_bevy_compat::render::ShaderBuffer;
 use prism_compute::{JobStatus, Paused, Quarantined};
 use prism_debug::{DebugCommand, DebugView};
@@ -171,6 +171,31 @@ fn outcome(state: &mut InspectorState, r: Result<String, String>) {
     });
 }
 
+/// Writes a field of a dynamic material (3D or 2D).
+fn set_dynamic<A: DynamicAsset>(
+    world: &mut World,
+    id: UntypedAssetId,
+    name: &str,
+    value: &MatValue,
+) -> Result<Changed, String> {
+    let id = id.try_typed::<A>().map_err(|e| e.to_string())?;
+    let mut assets = world.resource_mut::<Assets<A>>();
+    let current = assets
+        .get(id)
+        .ok_or_else(|| format!("{id:?}: asset does not exist"))?;
+    if current.material().get(name).as_ref() == Some(value) {
+        return Ok(Changed::No);
+    }
+    let mut m = assets.get_mut(id).expect("exists");
+    let m = m.material_mut();
+    if name == "blend"
+        && let MatValue::Blend(b) = value
+    {
+        return Ok(m.set_blend(*b));
+    }
+    m.set(name, value.clone()).map_err(|e| e.to_string())
+}
+
 /// Writes a field of a typed (any registered type) or dynamic material.
 pub fn set_field(
     world: &mut World,
@@ -179,23 +204,11 @@ pub fn set_field(
     value: &MatValue,
 ) -> Result<Changed, String> {
     if id.type_id() == std::any::TypeId::of::<DynamicSurfaceMaterial>() {
-        let id = id
-            .try_typed::<DynamicSurfaceMaterial>()
-            .map_err(|e| e.to_string())?;
-        let mut assets = world.resource_mut::<Assets<DynamicSurfaceMaterial>>();
-        let current = assets
-            .get(id)
-            .ok_or_else(|| format!("{id:?}: asset does not exist"))?;
-        if current.get(name).as_ref() == Some(value) {
-            return Ok(Changed::No);
-        }
-        let mut m = assets.get_mut(id).expect("exists");
-        if name == "blend"
-            && let MatValue::Blend(b) = value
-        {
-            return Ok(m.set_blend(*b));
-        }
-        return m.set(name, value.clone()).map_err(|e| e.to_string());
+        return set_dynamic::<DynamicSurfaceMaterial>(world, id, name, value);
+    }
+    #[cfg(feature = "2d")]
+    if id.type_id() == std::any::TypeId::of::<prism_asset::DynamicSurfaceMaterial2d>() {
+        return set_dynamic::<prism_asset::DynamicSurfaceMaterial2d>(world, id, name, value);
     }
     if let Ok(id) = id.try_typed::<StandardMaterial>() {
         return crate::standard::set(world, id, name, value);
@@ -208,22 +221,33 @@ pub fn set_field(
     set(world, id, name, value).map_err(|e| e.to_string())
 }
 
+/// The default value of a field of a dynamic material (3D or 2D).
+fn dynamic_default<A: DynamicAsset>(
+    world: &World,
+    id: UntypedAssetId,
+    name: &str,
+) -> Result<MatValue, String> {
+    let m = world
+        .resource::<Assets<A>>()
+        .get(id.try_typed::<A>().map_err(|e| e.to_string())?)
+        .ok_or("asset does not exist")?
+        .material();
+    let fresh = DynamicSurfaceMaterial::new((**m.def()).clone()).map_err(|e| e.to_string())?;
+    fresh
+        .get(name)
+        .or_else(|| (name == "blend").then(|| MatValue::Blend(fresh.blend())))
+        .ok_or_else(|| format!("unknown field `{name}`"))
+}
+
 /// The inherited (parent) or default value of a field.
 fn inherited_value(world: &World, id: UntypedAssetId, name: &str) -> Result<MatValue, String> {
     let server = world.resource::<AssetServer>().clone();
     if id.type_id() == std::any::TypeId::of::<DynamicSurfaceMaterial>() {
-        let m = world
-            .resource::<Assets<DynamicSurfaceMaterial>>()
-            .get(
-                id.try_typed::<DynamicSurfaceMaterial>()
-                    .map_err(|e| e.to_string())?,
-            )
-            .ok_or("asset does not exist")?;
-        let fresh = DynamicSurfaceMaterial::new((**m.def()).clone()).map_err(|e| e.to_string())?;
-        return fresh
-            .get(name)
-            .or_else(|| (name == "blend").then(|| MatValue::Blend(fresh.blend())))
-            .ok_or_else(|| format!("unknown field `{name}`"));
+        return dynamic_default::<DynamicSurfaceMaterial>(world, id, name);
+    }
+    #[cfg(feature = "2d")]
+    if id.type_id() == std::any::TypeId::of::<prism_asset::DynamicSurfaceMaterial2d>() {
+        return dynamic_default::<prism_asset::DynamicSurfaceMaterial2d>(world, id, name);
     }
     let entry = world
         .get_resource::<SurfaceMaterialRegistry>()

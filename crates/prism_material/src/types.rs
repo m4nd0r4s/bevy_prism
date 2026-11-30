@@ -17,9 +17,39 @@ use crate::material::SurfaceMaterial;
 /// Values by name, in schema order.
 pub type Values = Vec<(&'static str, MatValue)>;
 
+/// Where a registered material type draws (which component carries its handle).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum MaterialKind {
+    /// `SurfaceMaterial`: `MeshMaterial3d<M>` on a `Mesh3d`.
+    #[default]
+    Mesh3d,
+    /// `SurfaceMaterial2d` (feature `2d`): `MeshMaterial2d<M>` on a `Mesh2d`.
+    Mesh2d,
+    /// `SpriteSurface` (feature `2d`): `SpriteMaterial<M>` on a `Sprite`.
+    Sprite,
+}
+
+impl MaterialKind {
+    /// Is it a 2D type (it has no shading model)?
+    pub fn is_2d(self) -> bool {
+        !matches!(self, Self::Mesh3d)
+    }
+
+    /// Short label for the inspector (`3D`, `2D`, `sprite`).
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Mesh3d => "3D",
+            Self::Mesh2d => "2D",
+            Self::Sprite => "sprite",
+        }
+    }
+}
+
 /// Monomorphized functions of a surface material type.
 #[derive(Clone, Debug)]
 pub struct SurfaceMaterialType {
+    /// Where it draws.
+    pub kind: MaterialKind,
     /// `TypeId` of the asset.
     pub type_id: TypeId,
     /// Rust path of the type (`game::Rock`).
@@ -28,7 +58,7 @@ pub struct SurfaceMaterialType {
     pub name: &'static str,
     /// Asset path of the user's WESL module (`materials/rock.wesl`).
     pub shader: String,
-    /// Shading model (`#[material(model = ..)]`).
+    /// Shading model (`#[material(model = ..)]`; `Lit` for the 2D kinds, which have none).
     pub model: crate::material::ShadingModel,
     /// Schema of the editable fields.
     pub schema: fn() -> MatSchema,
@@ -38,7 +68,8 @@ pub struct SurfaceMaterialType {
     pub snapshot: fn(&World, UntypedAssetId) -> Option<Values>,
     /// Writes a field; an equal value → [`Changed::No`] without `AssetEvent::Modified`.
     pub set: fn(&mut World, UntypedAssetId, &str, &MatValue) -> Result<Changed, MatSetError>,
-    /// Entities with `MeshMaterial3d<M>` of this asset (the instanced path is not included).
+    /// Entities with the type's component (`MeshMaterial3d<M>`, `MeshMaterial2d<M>` or
+    /// `SpriteMaterial<M>`, see [`Self::kind`]) of this asset (the instanced path is not included).
     pub users: fn(&mut World, UntypedAssetId) -> Vec<Entity>,
 }
 
@@ -141,6 +172,7 @@ where
     M: SurfaceMaterial + prism_bevy_compat::material::Material,
 {
     SurfaceMaterialType {
+        kind: MaterialKind::Mesh3d,
         type_id: TypeId::of::<M>(),
         type_path: M::mat_schema().type_path,
         name: M::NAME,
@@ -151,5 +183,75 @@ where
         snapshot: snapshot::<M>,
         set: set::<M>,
         users: users::<M>,
+    }
+}
+
+/// The entry for a `SurfaceMaterial2d` (called by `add_surface_material_2d`).
+#[cfg(feature = "2d")]
+pub(crate) fn entry_of_2d<M>(shader: String) -> SurfaceMaterialType
+where
+    M: crate::material2d::SurfaceMaterial2d + prism_bevy_compat::material2d::Material2d,
+{
+    fn users_2d<
+        M: crate::material2d::SurfaceMaterial2d + prism_bevy_compat::material2d::Material2d,
+    >(
+        world: &mut World,
+        id: UntypedAssetId,
+    ) -> Vec<Entity> {
+        let mut q = world.query::<(Entity, &bevy::sprite_render::MeshMaterial2d<M>)>();
+        q.iter(world)
+            .filter(|(_, m)| m.0.id().untyped() == id)
+            .map(|(e, _)| e)
+            .collect()
+    }
+    SurfaceMaterialType {
+        kind: MaterialKind::Mesh2d,
+        type_id: TypeId::of::<M>(),
+        type_path: M::mat_schema().type_path,
+        name: M::NAME,
+        shader,
+        model: crate::material::ShadingModel::Lit,
+        schema: M::mat_schema,
+        ids: ids::<M>,
+        snapshot: snapshot::<M>,
+        set: set::<M>,
+        users: users_2d::<M>,
+    }
+}
+
+/// The entry for a `SpriteSurface` (called by `add_sprite_surface`).
+#[cfg(feature = "2d")]
+pub(crate) fn entry_of_sprite<M>(shader: String) -> SurfaceMaterialType
+where
+    M: crate::sprite::SpriteSurface + prism_bevy_compat::material2d::MaterialExtension2d,
+    M::Data: Clone,
+{
+    fn users_sprite<
+        M: crate::sprite::SpriteSurface + prism_bevy_compat::material2d::MaterialExtension2d,
+    >(
+        world: &mut World,
+        id: UntypedAssetId,
+    ) -> Vec<Entity>
+    where
+        M::Data: Clone,
+    {
+        let mut q = world.query::<(Entity, &bevy::sprite_render::SpriteMaterial<M>)>();
+        q.iter(world)
+            .filter(|(_, m)| m.0.id().untyped() == id)
+            .map(|(e, _)| e)
+            .collect()
+    }
+    SurfaceMaterialType {
+        kind: MaterialKind::Sprite,
+        type_id: TypeId::of::<M>(),
+        type_path: M::mat_schema().type_path,
+        name: M::NAME,
+        shader,
+        model: crate::material::ShadingModel::Lit,
+        schema: M::mat_schema,
+        ids: ids::<M>,
+        snapshot: snapshot::<M>,
+        set: set::<M>,
+        users: users_sprite::<M>,
     }
 }

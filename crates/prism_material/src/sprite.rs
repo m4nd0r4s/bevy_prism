@@ -97,7 +97,7 @@ impl SpriteSurfaceInfo {
 /// `MaterialExtension2d` and `AsBindGroup`. Register it with
 /// [`add_sprite_surface`](SpriteSurfaceAppExt::add_sprite_surface) and put
 /// `SpriteMaterial(handle)` on the `Sprite` entity.
-pub trait SpriteSurface: Asset + Clone {
+pub trait SpriteSurface: Asset + Clone + crate::fields::MatFields {
     /// Name (`prism_generated::<name>`).
     const NAME: &'static str;
     /// Configuration of the type.
@@ -167,6 +167,11 @@ impl SpriteSurfaceAppExt for App {
         }
         self.add_plugins(SpriteMaterialPlugin::<M>::default());
         M::register_types(self);
+        // Inspector: read/write by name (the same table as the 3D and `Mesh2d` types).
+        let shader = M::info().template_spec().user_asset.to_string();
+        self.world_mut()
+            .get_resource_or_init::<crate::types::SurfaceMaterialTypes>()
+            .push(crate::types::entry_of_sprite::<M>(shader));
         if !self.world().contains_resource::<Assets<Shader>>() {
             return self;
         }

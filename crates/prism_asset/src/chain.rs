@@ -176,6 +176,7 @@ pub fn apply_file<M: MatFields>(
         "prepass",
         "shadows",
         "oit",
+        "depth_bias",
     ] {
         if let Some(e) = doc.get(key) {
             return Err(at(

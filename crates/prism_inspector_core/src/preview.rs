@@ -179,7 +179,11 @@ pub(crate) fn set_preview(world: &mut World, material: Option<UntypedAssetId>) {
             let current = p.material == Some(id) && p.status == PreviewStatus::Showing;
             if !current {
                 p.material = Some(id);
+                let is_2d = prism_asset::is_2d_material(world, id);
                 p.status = match prism_asset::strong_handle(world, id) {
+                    _ if is_2d => PreviewStatus::Unsupported(
+                        "no preview for 2D materials (the preview scene is 3D)".into(),
+                    ),
                     None => PreviewStatus::Unsupported(
                         "no preview: the material does not exist or its type is not registered \
                          (add_surface_material_asset)"

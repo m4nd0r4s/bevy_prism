@@ -49,7 +49,8 @@ use bevy::render::erased_render_asset::{
     ErasedRenderAsset, ErasedRenderAssetPlugin, PrepareAssetError,
 };
 use bevy::render::material_bind_groups::{
-    MaterialBindGroupAllocator, MaterialBindGroupAllocators, RenderMaterialBindings,
+    MaterialBindGroupAllocator, MaterialBindGroupAllocators, MaterialBindingId,
+    RenderMaterialBindings,
 };
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_phase::DrawFunctions;
@@ -293,6 +294,92 @@ type DrawFns = (
     SRes<DrawFunctions<Shadow>>,
 );
 
+/// Builds the material bind group of one type-erased asset in the type's allocator (what
+/// `AsBindGroup`'s `build_bind_group` would do) and returns where it is stored. A texture or
+/// buffer that is not on the GPU yet is `RetryNextUpdate(source)`. Shared with the 2D path
+/// ([`crate::dynamic_material2d`]).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn allocate_bindings<T: Asset>(
+    source: T,
+    asset_id: AssetId<T>,
+    bindings_desc: &[ErasedBinding],
+    layout: &BindGroupLayoutDescriptor,
+    device: &RenderDevice,
+    images: &RenderAssets<GpuImage>,
+    shader_buffers: &RenderAssets<GpuShaderBuffer>,
+    fallback: &FallbackImage,
+    allocators: &mut MaterialBindGroupAllocators,
+    render_bindings: &mut RenderMaterialBindings,
+) -> Result<MaterialBindingId, PrepareAssetError<T>> {
+    // Resources (what `AsBindGroup`'s `build_bind_group` would do).
+    let mut resources = Vec::new();
+    for b in bindings_desc {
+        match b {
+            ErasedBinding::Uniform { binding, bytes } => {
+                let buffer = device.create_buffer_with_data(&BufferInitDescriptor {
+                    label: None,
+                    usage: BufferUsages::UNIFORM,
+                    contents: bytes,
+                });
+                resources.push((*binding, UnpreparedBindingResource::Buffer(buffer)));
+            }
+            ErasedBinding::Texture {
+                binding,
+                dim,
+                image,
+            } => {
+                let fb = match dim {
+                    SurfaceTextureDim::D2 => &fallback.d2,
+                    SurfaceTextureDim::Cube => &fallback.cube,
+                    SurfaceTextureDim::D3 => &fallback.d3,
+                    SurfaceTextureDim::D2Array => &fallback.d2_array,
+                };
+                let (view, sampler) = match image {
+                    Some(id) => match images.get(*id) {
+                        Some(img) => (img.texture_view.clone(), img.sampler.clone()),
+                        None => return Err(PrepareAssetError::RetryNextUpdate(source)),
+                    },
+                    None => (fb.texture_view.clone(), fb.sampler.clone()),
+                };
+                resources.push((
+                    *binding,
+                    UnpreparedBindingResource::TextureView(dim.view(), view),
+                ));
+                resources.push((
+                    binding + 1,
+                    UnpreparedBindingResource::Sampler(SamplerBindingType::Filtering, sampler),
+                ));
+            }
+            ErasedBinding::FragmentStorage { binding, buffer } => {
+                let Some(b) = shader_buffers.get(*buffer) else {
+                    return Err(PrepareAssetError::RetryNextUpdate(source));
+                };
+                resources.push((
+                    *binding,
+                    UnpreparedBindingResource::Buffer(b.buffer.clone()),
+                ));
+            }
+        }
+    }
+    let mut unprepared = BindGroupBuilder {
+        binding_resources: UnpreparedBindingResources(resources),
+        data_buffer: Vec::new(),
+    };
+    let Some(allocator) = allocators.get_mut(&TypeId::of::<T>()) else {
+        return Err(PrepareAssetError::RetryNextUpdate(source));
+    };
+    let binding = match render_bindings.entry(asset_id.into()) {
+        Entry::Occupied(mut e) => {
+            allocator.free(*e.get());
+            let new = allocator.allocate_unprepared(&mut unprepared, &layout);
+            *e.get_mut() = new;
+            new
+        }
+        Entry::Vacant(e) => *e.insert(allocator.allocate_unprepared(&mut unprepared, &layout)),
+    };
+    Ok(binding)
+}
+
 impl<T: ErasedSurfaceSource> ErasedRenderAsset for ErasedSurface<T> {
     type SourceAsset = T;
     type ErasedAsset = PreparedMaterial;
@@ -316,73 +403,18 @@ impl<T: ErasedSurfaceSource> ErasedRenderAsset for ErasedSurface<T> {
     ) -> Result<Self::ErasedAsset, PrepareAssetError<Self::SourceAsset>> {
         let desc = source.describe();
         let layout = layout_for(&desc.label, &desc.bindings);
-
-        // Resources (what `AsBindGroup`'s `build_bind_group` would do).
-        let mut resources = Vec::new();
-        for b in &desc.bindings {
-            match b {
-                ErasedBinding::Uniform { binding, bytes } => {
-                    let buffer = device.create_buffer_with_data(&BufferInitDescriptor {
-                        label: None,
-                        usage: BufferUsages::UNIFORM,
-                        contents: bytes,
-                    });
-                    resources.push((*binding, UnpreparedBindingResource::Buffer(buffer)));
-                }
-                ErasedBinding::Texture {
-                    binding,
-                    dim,
-                    image,
-                } => {
-                    let fb = match dim {
-                        SurfaceTextureDim::D2 => &fallback.d2,
-                        SurfaceTextureDim::Cube => &fallback.cube,
-                        SurfaceTextureDim::D3 => &fallback.d3,
-                        SurfaceTextureDim::D2Array => &fallback.d2_array,
-                    };
-                    let (view, sampler) = match image {
-                        Some(id) => match images.get(*id) {
-                            Some(img) => (img.texture_view.clone(), img.sampler.clone()),
-                            None => return Err(PrepareAssetError::RetryNextUpdate(source)),
-                        },
-                        None => (fb.texture_view.clone(), fb.sampler.clone()),
-                    };
-                    resources.push((
-                        *binding,
-                        UnpreparedBindingResource::TextureView(dim.view(), view),
-                    ));
-                    resources.push((
-                        binding + 1,
-                        UnpreparedBindingResource::Sampler(SamplerBindingType::Filtering, sampler),
-                    ));
-                }
-                ErasedBinding::FragmentStorage { binding, buffer } => {
-                    let Some(b) = shader_buffers.get(*buffer) else {
-                        return Err(PrepareAssetError::RetryNextUpdate(source));
-                    };
-                    resources.push((
-                        *binding,
-                        UnpreparedBindingResource::Buffer(b.buffer.clone()),
-                    ));
-                }
-            }
-        }
-        let mut unprepared = BindGroupBuilder {
-            binding_resources: UnpreparedBindingResources(resources),
-            data_buffer: Vec::new(),
-        };
-        let Some(allocator) = allocators.get_mut(&TypeId::of::<T>()) else {
-            return Err(PrepareAssetError::RetryNextUpdate(source));
-        };
-        let binding = match bindings.entry(asset_id.into()) {
-            Entry::Occupied(mut e) => {
-                allocator.free(*e.get());
-                let new = allocator.allocate_unprepared(&mut unprepared, &layout);
-                *e.get_mut() = new;
-                new
-            }
-            Entry::Vacant(e) => *e.insert(allocator.allocate_unprepared(&mut unprepared, &layout)),
-        };
+        let binding = allocate_bindings(
+            source,
+            asset_id,
+            &desc.bindings,
+            &layout,
+            device,
+            images,
+            shader_buffers,
+            fallback,
+            allocators,
+            bindings,
+        )?;
 
         let (
             opaque,

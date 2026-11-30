@@ -94,6 +94,8 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
     let mut variant_fields = Vec::new();
     let mut variant_values = Vec::new();
     let mut variant_defs = Vec::new();
+    // `MatFields` (`.mat.ron`, inspector): `#[param]`, `#[texture]` and `#[variant]`.
+    let mut mat_list = Vec::new();
     // Uniform at 100; the rest from 101 up.
     let mut slot: u32 = 101;
 
@@ -106,6 +108,14 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
         };
         if !matches!(kind, FieldKind::Variant) {
             crate::wgsl_names::check_wgsl_name(&fstr, fname.span(), "the field")?;
+        }
+        if let Some(k) = match kind {
+            FieldKind::Param => Some(crate::mat_fields::MatKind::Param),
+            FieldKind::Texture { .. } => Some(crate::mat_fields::MatKind::Texture),
+            FieldKind::Variant => Some(crate::mat_fields::MatKind::Variant),
+            _ => None,
+        } {
+            mat_list.push(crate::mat_fields::MatField { field: f, kind: k });
         }
         match kind {
             FieldKind::Param => {
@@ -183,8 +193,11 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
     let name_lit = &name;
     let label = format!("{name}_sprite");
     let uniform_slot = lit(100);
+    let mat_fields = crate::mat_fields::generate(ident, &name, &mat_list, &m);
 
     Ok(quote! {
+        #mat_fields
+
         #[doc(hidden)]
         #[allow(non_snake_case, clippy::all, missing_docs)]
         mod #module {

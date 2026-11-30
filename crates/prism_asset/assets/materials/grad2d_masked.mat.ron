@@ -1,0 +1,2 @@
+// Inherits `grad2d_dyn.mat.ron` and cuts the left half (tests/mat2d.rs).
+( parent: "materials/grad2d_dyn.mat.ron", blend: Masked(0.5) )

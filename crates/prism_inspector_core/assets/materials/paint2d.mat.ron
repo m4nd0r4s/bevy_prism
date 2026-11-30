@@ -1,0 +1,7 @@
+// A `SurfaceMaterial2d` from a file (tests/inspector_2d.rs): the same `Paint2d` that the test builds in
+// Rust. `type:` is the material name (or the Rust path of the type).
+(
+    type: "paint2d",
+    params: ( tint: Srgba(0.9, 0.5, 0.2, 1.0) ),    // orange
+    variants: ( stripes: true ),
+)

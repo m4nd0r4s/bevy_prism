@@ -1,0 +1,2 @@
+// Inherits `paint2d.mat.ron` and changes the color (tests/mat2d.rs).
+( parent: "materials/paint2d.mat.ron", params: ( tint: Srgba(0.2, 0.4, 0.9, 1.0) ) )

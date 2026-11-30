@@ -22,6 +22,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [features]
+# 2D (`docs/phase-5-design.md` §4): `.mat.ron` for `SurfaceMaterial2d` and `SpriteSurface`, and the
+# dynamic 2D material. Enables Bevy's `bevy_sprite_render` (it recompiles `bevy_internal`).
+2d = ["prism_material/2d", "prism_bevy_compat/2d"]
 # Debug variant for dynamic materials too (`docs/phase-4-design.md` §4.1).
 debug = ["prism_material/debug"]
 
@@ -32,3 +35,7 @@ prism_debug.workspace = true
 [[test]]
 name = "debug_dynamic"
 required-features = ["debug"]
+
+[[test]]
+name = "mat2d"
+required-features = ["2d"]

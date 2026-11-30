@@ -61,6 +61,14 @@ const FORBIDDEN: &[&str] = &[
     "bevy::sprite_render::AlphaMode2d",
     "bevy::sprite_render::SpriteMaterialPlugin",
     "bevy::core_pipeline::core_2d::Opaque2d",
+    // v0.5.1 (prism-0cz.43): type-erased 2D material.
+    "bevy::sprite_render::PreparedMaterial2d",
+    "bevy::sprite_render::RenderMaterial2dInstances",
+    "bevy::sprite_render::Material2dVertexShader",
+    "bevy::sprite_render::Material2dFragmentShader",
+    "bevy::sprite_render::Mesh2dPipelineKey",
+    "bevy::core_pipeline::core_2d::AlphaMask2d",
+    "bevy::core_pipeline::core_2d::Transparent2d",
 ];
 
 /// Bevy WESL packages that only `prism_bevy_compat`'s WESL may import or reference.

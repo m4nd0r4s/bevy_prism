@@ -8,7 +8,7 @@ use bevy::diagnostic::FrameCount;
 use bevy::prelude::*;
 use bevy::text::FontAtlasSet;
 use prism_asset::doc::MatDoc;
-use prism_asset::{DynamicSurfaceMaterial, MatStore};
+use prism_asset::{DynamicAsset, DynamicSurfaceMaterial, MatStore};
 use prism_bevy_compat::render::{BufferUsages, ShaderBuffer, ShaderBufferData, TextureUsages};
 use prism_compute::{JobSchedule, JobStatus, Paused, PrismTimings, Quarantined};
 use prism_gpu::{GpuBytesMirror, ReadbackError, buffer_element};
@@ -135,7 +135,8 @@ fn materials(world: &World, state: &mut InspectorState) -> Vec<MaterialEntry> {
                     name: t.name.to_string(),
                     path: path.clone(),
                     shader: t.shader.clone(),
-                    model: Some(t.model),
+                    model: (!t.kind.is_2d()).then_some(t.model),
+                    kind: t.kind,
                     dynamic: false,
                     params: Vec::new(),
                     textures: Vec::new(),
@@ -168,72 +169,9 @@ fn materials(world: &World, state: &mut InspectorState) -> Vec<MaterialEntry> {
             }
         }
     }
-    if let Some(dynamics) = world.get_resource::<Assets<DynamicSurfaceMaterial>>() {
-        let ids: Vec<_> = dynamics.ids().collect();
-        for id in ids {
-            let Some(m) = dynamics.get(id) else { continue };
-            let id = id.untyped();
-            let path = path_of(id);
-            let src = path
-                .as_ref()
-                .map(|p| sources(world, state, p))
-                .unwrap_or_default();
-            let def = m.def().clone();
-            let mut e = MaterialEntry {
-                id,
-                type_name: "DynamicSurfaceMaterial",
-                name: def.name.clone(),
-                path: path.clone(),
-                shader: def.shader.clone(),
-                model: Some(def.info.model),
-                dynamic: true,
-                params: Vec::new(),
-                textures: Vec::new(),
-                variants: Vec::new(),
-                pipelines: pipelines_of(world, &def.name),
-                unsaved: state.unsaved.contains(&id),
-            };
-            for (name, section, value) in m.read() {
-                let ty = match section {
-                    Section::Params => def
-                        .params
-                        .iter()
-                        .find(|p| p.name == name)
-                        .map(|p| p.ty.clone()),
-                    Section::Variants => def
-                        .variants
-                        .iter()
-                        .find(|p| p.name == name)
-                        .map(|p| p.ty.clone()),
-                    Section::Textures => Some(MatType::Texture { optional: true }),
-                    Section::Root => Some(MatType::Blend),
-                }
-                .unwrap_or_else(|| value.natural_type());
-                let range = def.ui.iter().find(|(n, _)| *n == name).map(|(_, r)| *r);
-                let source = match &path {
-                    None => ValueSource::Code,
-                    Some(_) => src.get(&name).cloned().unwrap_or(ValueSource::Default),
-                };
-                push_field(
-                    &mut e,
-                    ParamInfo {
-                        name,
-                        section,
-                        ty,
-                        value,
-                        range,
-                        ui: if range.is_some() {
-                            UiHint::Slider
-                        } else {
-                            UiHint::Auto
-                        },
-                        source,
-                    },
-                );
-            }
-            out.push(e);
-        }
-    }
+    dynamic_entries::<DynamicSurfaceMaterial>(world, state, &mut out);
+    #[cfg(feature = "2d")]
+    dynamic_entries::<prism_asset::DynamicSurfaceMaterial2d>(world, state, &mut out);
     if let Some(std) = world.get_resource::<Assets<StandardMaterial>>() {
         for (id, m) in std.iter() {
             let id = id.untyped();
@@ -253,6 +191,7 @@ fn materials(world: &World, state: &mut InspectorState) -> Vec<MaterialEntry> {
                 path: None,
                 shader: String::new(),
                 model: None,
+                kind: prism_material::MaterialKind::Mesh3d,
                 dynamic: false,
                 params: Vec::new(),
                 textures: Vec::new(),
@@ -289,6 +228,91 @@ fn materials(world: &World, state: &mut InspectorState) -> Vec<MaterialEntry> {
         }
     }
     out
+}
+
+/// The dynamic materials of kind `A` (3D or 2D) in the model.
+fn dynamic_entries<A: DynamicAsset>(
+    world: &World,
+    state: &mut InspectorState,
+    out: &mut Vec<MaterialEntry>,
+) {
+    let Some(dynamics) = world.get_resource::<Assets<A>>() else {
+        return;
+    };
+    let server = world.get_resource::<AssetServer>();
+    let path_of = |id: UntypedAssetId| server.and_then(|s| s.get_path(id).map(|p| p.into_owned()));
+    let ids: Vec<_> = dynamics.ids().collect();
+    for id in ids {
+        let Some(asset) = dynamics.get(id) else {
+            continue;
+        };
+        let m = asset.material();
+        let id = id.untyped();
+        let path = path_of(id);
+        let src = path
+            .as_ref()
+            .map(|p| sources(world, state, p))
+            .unwrap_or_default();
+        let def = m.def().clone();
+        let mut e = MaterialEntry {
+            id,
+            type_name: if A::KIND.is_2d() {
+                "DynamicSurfaceMaterial2d"
+            } else {
+                "DynamicSurfaceMaterial"
+            },
+            name: def.name.clone(),
+            path: path.clone(),
+            shader: def.shader.clone(),
+            model: (!A::KIND.is_2d()).then_some(def.info.model),
+            kind: A::KIND,
+            dynamic: true,
+            params: Vec::new(),
+            textures: Vec::new(),
+            variants: Vec::new(),
+            pipelines: pipelines_of(world, &def.name),
+            unsaved: state.unsaved.contains(&id),
+        };
+        for (name, section, value) in m.read() {
+            let ty = match section {
+                Section::Params => def
+                    .params
+                    .iter()
+                    .find(|p| p.name == name)
+                    .map(|p| p.ty.clone()),
+                Section::Variants => def
+                    .variants
+                    .iter()
+                    .find(|p| p.name == name)
+                    .map(|p| p.ty.clone()),
+                Section::Textures => Some(MatType::Texture { optional: true }),
+                Section::Root => Some(MatType::Blend),
+            }
+            .unwrap_or_else(|| value.natural_type());
+            let range = def.ui.iter().find(|(n, _)| *n == name).map(|(_, r)| *r);
+            let source = match &path {
+                None => ValueSource::Code,
+                Some(_) => src.get(&name).cloned().unwrap_or(ValueSource::Default),
+            };
+            push_field(
+                &mut e,
+                ParamInfo {
+                    name,
+                    section,
+                    ty,
+                    value,
+                    range,
+                    ui: if range.is_some() {
+                        UiHint::Slider
+                    } else {
+                        UiHint::Auto
+                    },
+                    source,
+                },
+            );
+        }
+        out.push(e);
+    }
 }
 
 fn push_field(e: &mut MaterialEntry, p: ParamInfo) {

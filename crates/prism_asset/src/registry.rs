@@ -7,7 +7,7 @@ use std::any::{Any, TypeId};
 use bevy::asset::{AssetPath, UntypedAssetId};
 use bevy::prelude::*;
 use prism_bevy_compat::material::Material;
-use prism_material::{SurfaceMaterial, SurfaceMaterialAppExt};
+use prism_material::{MaterialKind, SurfaceMaterial, SurfaceMaterialAppExt};
 
 use crate::chain::{self, ChainFile};
 use crate::error::MatError;
@@ -20,6 +20,8 @@ pub type MatSnapshot = Vec<(&'static str, MatValue)>;
 /// Monomorphized functions of a registered material type.
 #[derive(Clone)]
 pub struct RegistryEntry {
+    /// Where it draws: `MeshMaterial3d`, `MeshMaterial2d` or `SpriteMaterial`.
+    pub kind: MaterialKind,
     /// The asset's `TypeId`.
     pub type_id: TypeId,
     /// Rust path of the type (`game::Rock`).
@@ -30,7 +32,8 @@ pub struct RegistryEntry {
     pub schema: fn() -> MatSchema,
     /// `asset_server.load::<M>(path)`.
     pub load: fn(&AssetServer, AssetPath<'static>) -> UntypedHandle,
-    /// Inserts `MeshMaterial3d<M>(handle)` on the entity.
+    /// Inserts the type's component (`MeshMaterial3d<M>`, `MeshMaterial2d<M>` or
+    /// `SpriteMaterial<M>`, see [`Self::kind`]) on the entity.
     ///
     /// **Order (prism-sjr.24):** changing an entity's material type must happen **before**
     /// `PostUpdate` (where Bevy decides what to re-specialize); swapping later, one frame goes out
@@ -52,7 +55,7 @@ pub struct RegistryEntry {
     pub restore_asset: fn(&mut World, UntypedAssetId, Box<dyn Any + Send + Sync>),
     /// Touches the assets that use the image (B10); returns how many.
     pub touch_image_users: fn(&mut World, AssetId<Image>) -> usize,
-    /// Removes `MeshMaterial3d<M>` from the entity.
+    /// Removes the type's component from the entity.
     pub remove_mesh_material: fn(&mut EntityWorldMut),
     /// Adds a copy made by `clone_asset` as a new asset.
     pub add_asset: fn(&mut World, Box<dyn Any + Send + Sync>) -> Option<UntypedHandle>,
@@ -99,6 +102,32 @@ pub trait SurfaceMaterialAssetExt {
     where
         M: SurfaceMaterial + Material + MatFields + Default + TypePath,
         M::Data: PartialEq + Eq + std::hash::Hash + Clone;
+
+    /// The same for a [`SurfaceMaterial2d`](prism_material::material2d::SurfaceMaterial2d)
+    /// (feature `2d`): `add_surface_material_2d::<M>()` + the typed loader + the registry entry
+    /// (the inspector's save-back and defaults).
+    #[cfg(feature = "2d")]
+    fn add_surface_material_2d_asset<M>(&mut self) -> &mut Self
+    where
+        M: prism_material::material2d::SurfaceMaterial2d
+            + prism_bevy_compat::material2d::Material2d
+            + MatFields
+            + Default
+            + TypePath,
+        M::Data: PartialEq + Eq + std::hash::Hash + Clone;
+
+    /// The same for a [`SpriteSurface`](prism_material::sprite::SpriteSurface) (feature `2d`):
+    /// `add_sprite_surface::<M>()` + the typed loader + the registry entry.
+    #[cfg(feature = "2d")]
+    fn add_sprite_surface_asset<M>(&mut self) -> &mut Self
+    where
+        M: prism_material::sprite::SpriteSurface
+            + prism_bevy_compat::material2d::MaterialExtension2d
+            + MatFields
+            + Default
+            + TypePath,
+        M::Data: Clone + std::hash::Hash + Eq + Send + Sync,
+        prism_bevy_compat::material2d::SpriteMaterialPlugin<M>: Plugin;
 }
 
 fn snapshot<M: Asset + MatFields>(world: &World, id: UntypedAssetId) -> Option<MatSnapshot> {
@@ -193,12 +222,78 @@ fn touch_image_users<M: Asset + MatFields>(world: &mut World, image: AssetId<Ima
     ids.len()
 }
 
-fn effective<M: SurfaceMaterial + MatFields + Default>(
+fn effective<M: MatFields + Default + TypePath>(
     server: &AssetServer,
     chain: &[ChainFile],
 ) -> Result<MatSnapshot, MatError> {
     let m: M = crate::loader::build_typed(chain, &mut |p| server.load(p))?;
     Ok(m.mat_read())
+}
+
+/// Registers the `.mat.ron` loaders and the registry entry of `M` (any kind). Returns `false`
+/// if the type was already registered.
+fn register_entry<M>(
+    app: &mut App,
+    kind: MaterialKind,
+    insert: fn(&mut EntityWorldMut, UntypedHandle),
+    remove: fn(&mut EntityWorldMut),
+) -> bool
+where
+    M: Asset + Clone + MatFields + Default + TypePath,
+{
+    if !app.world().contains_resource::<AssetServer>() {
+        return false;
+    }
+    app.init_resource::<SurfaceMaterialRegistry>();
+    if app
+        .world()
+        .resource::<SurfaceMaterialRegistry>()
+        .by_type(TypeId::of::<M>())
+        .is_some()
+    {
+        return false;
+    }
+    if !app.world().contains_resource::<MatFileLoaderInstalled>() {
+        app.insert_resource(MatFileLoaderInstalled)
+            .init_asset::<MatFile>()
+            .register_asset_loader(MatFileLoader);
+    }
+    let log = app
+        .world_mut()
+        .get_resource_or_init::<crate::hot::LoadLog>()
+        .clone();
+    app.register_asset_loader(MatLoader::<M>::with_log(log));
+    let schema = M::mat_schema();
+    let entry = RegistryEntry {
+        kind,
+        type_id: TypeId::of::<M>(),
+        type_path: M::type_path(),
+        name: schema.name,
+        schema: M::mat_schema,
+        load: |server, path| server.load::<M>(path).untyped(),
+        insert_mesh_material: insert,
+        snapshot: snapshot::<M>,
+        set: set::<M>,
+        defaults: || M::default().mat_read(),
+        effective: effective::<M>,
+        clone_asset: clone_asset::<M>,
+        restore_asset: restore_asset::<M>,
+        touch_image_users: touch_image_users::<M>,
+        remove_mesh_material: remove,
+        add_asset: add_asset::<M>,
+        strong_handle: strong_handle_of::<M>,
+    };
+    app.world_mut()
+        .resource_mut::<SurfaceMaterialRegistry>()
+        .entries
+        .push(entry);
+    if !app.world().contains_resource::<MaterialSwaps>() {
+        app.init_resource::<MaterialSwaps>()
+            .add_systems(Update, apply_material_swaps);
+    }
+    crate::hot::track_material::<M>(app);
+    crate::pipelines_file::track_prewarm::<M>(app);
+    true
 }
 
 impl SurfaceMaterialAssetExt for App {
@@ -208,60 +303,67 @@ impl SurfaceMaterialAssetExt for App {
         M::Data: PartialEq + Eq + std::hash::Hash + Clone,
     {
         self.add_surface_material::<M>();
-        if !self.world().contains_resource::<AssetServer>() {
-            return self;
-        }
-        self.init_resource::<SurfaceMaterialRegistry>();
-        if self
-            .world()
-            .resource::<SurfaceMaterialRegistry>()
-            .by_type(TypeId::of::<M>())
-            .is_some()
-        {
-            return self;
-        }
-        if !self.world().contains_resource::<MatFileLoaderInstalled>() {
-            self.insert_resource(MatFileLoaderInstalled)
-                .init_asset::<MatFile>()
-                .register_asset_loader(MatFileLoader);
-        }
-        let log = self
-            .world_mut()
-            .get_resource_or_init::<crate::hot::LoadLog>()
-            .clone();
-        self.register_asset_loader(MatLoader::<M>::with_log(log));
-        let entry = RegistryEntry {
-            type_id: TypeId::of::<M>(),
-            type_path: M::type_path(),
-            name: M::NAME,
-            schema: M::mat_schema,
-            load: |server, path| server.load::<M>(path).untyped(),
-            insert_mesh_material: |e, h| {
+        register_entry::<M>(
+            self,
+            MaterialKind::Mesh3d,
+            |e, h| {
                 e.insert(MeshMaterial3d::<M>(h.typed::<M>()));
             },
-            snapshot: snapshot::<M>,
-            set: set::<M>,
-            defaults: || M::default().mat_read(),
-            effective: effective::<M>,
-            clone_asset: clone_asset::<M>,
-            restore_asset: restore_asset::<M>,
-            touch_image_users: touch_image_users::<M>,
-            remove_mesh_material: |e| {
+            |e| {
                 e.remove::<MeshMaterial3d<M>>();
             },
-            add_asset: add_asset::<M>,
-            strong_handle: strong_handle_of::<M>,
-        };
-        self.world_mut()
-            .resource_mut::<SurfaceMaterialRegistry>()
-            .entries
-            .push(entry);
-        if !self.world().contains_resource::<MaterialSwaps>() {
-            self.init_resource::<MaterialSwaps>()
-                .add_systems(Update, apply_material_swaps);
-        }
-        crate::hot::track_material::<M>(self);
-        crate::pipelines_file::track_prewarm::<M>(self);
+        );
+        self
+    }
+
+    #[cfg(feature = "2d")]
+    fn add_surface_material_2d_asset<M>(&mut self) -> &mut Self
+    where
+        M: prism_material::material2d::SurfaceMaterial2d
+            + prism_bevy_compat::material2d::Material2d
+            + MatFields
+            + Default
+            + TypePath,
+        M::Data: PartialEq + Eq + std::hash::Hash + Clone,
+    {
+        use prism_material::material2d::SurfaceMaterial2dAppExt;
+        self.add_surface_material_2d::<M>();
+        register_entry::<M>(
+            self,
+            MaterialKind::Mesh2d,
+            |e, h| {
+                e.insert(bevy::sprite_render::MeshMaterial2d::<M>(h.typed::<M>()));
+            },
+            |e| {
+                e.remove::<bevy::sprite_render::MeshMaterial2d<M>>();
+            },
+        );
+        self
+    }
+
+    #[cfg(feature = "2d")]
+    fn add_sprite_surface_asset<M>(&mut self) -> &mut Self
+    where
+        M: prism_material::sprite::SpriteSurface
+            + prism_bevy_compat::material2d::MaterialExtension2d
+            + MatFields
+            + Default
+            + TypePath,
+        M::Data: Clone + std::hash::Hash + Eq + Send + Sync,
+        prism_bevy_compat::material2d::SpriteMaterialPlugin<M>: Plugin,
+    {
+        use prism_material::sprite::SpriteSurfaceAppExt;
+        self.add_sprite_surface::<M>();
+        register_entry::<M>(
+            self,
+            MaterialKind::Sprite,
+            |e, h| {
+                e.insert(bevy::sprite_render::SpriteMaterial::<M>(h.typed::<M>()));
+            },
+            |e| {
+                e.remove::<bevy::sprite_render::SpriteMaterial<M>>();
+            },
+        );
         self
     }
 }
@@ -286,9 +388,11 @@ pub fn swap_mesh_material(
         .unwrap_or_default();
     let ty = material.type_id();
     let typed = registry.by_type(ty).cloned();
+    let is_dyn_2d = is_dynamic_2d(ty);
     let known = typed.is_some()
         || ty == TypeId::of::<StandardMaterial>()
-        || ty == TypeId::of::<crate::DynamicSurfaceMaterial>();
+        || ty == TypeId::of::<crate::DynamicSurfaceMaterial>()
+        || is_dyn_2d;
     if !known {
         return Err(MatError::Other(format!(
             "unregistered material type ({material:?}): use add_surface_material_asset"
@@ -301,16 +405,50 @@ pub fn swap_mesh_material(
         (entry.remove_mesh_material)(&mut e);
     }
     e.remove::<(MeshMaterial3d<StandardMaterial>, crate::DynamicMaterial3d)>();
+    #[cfg(feature = "2d")]
+    e.remove::<crate::DynamicMaterial2d>();
     match typed {
         Some(entry) => (entry.insert_mesh_material)(&mut e, material),
         None if ty == TypeId::of::<StandardMaterial>() => {
             e.insert(MeshMaterial3d::<StandardMaterial>(material.typed()));
+        }
+        #[cfg(feature = "2d")]
+        None if is_dyn_2d => {
+            e.insert(crate::DynamicMaterial2d(material.typed()));
         }
         None => {
             e.insert(crate::DynamicMaterial3d(material.typed()));
         }
     }
     Ok(())
+}
+
+/// Does the material asset `id` draw in 2D (a registered `SurfaceMaterial2d` or `SpriteSurface`,
+/// or the `DynamicSurfaceMaterial2d`)? The 3D preview and `swap_mesh_material` cannot draw it on
+/// a `Mesh3d`.
+pub fn is_2d_material(world: &World, id: UntypedAssetId) -> bool {
+    is_dynamic_2d(id.type_id())
+        || world
+            .get_resource::<prism_material::SurfaceMaterialTypes>()
+            .and_then(|t| t.by_id(id))
+            .is_some_and(|t| t.kind.is_2d())
+        || world
+            .get_resource::<SurfaceMaterialRegistry>()
+            .and_then(|r| r.by_id(id))
+            .is_some_and(|e| e.kind.is_2d())
+}
+
+/// Is `ty` the `DynamicSurfaceMaterial2d` asset (always `false` without the `2d` feature)?
+fn is_dynamic_2d(ty: TypeId) -> bool {
+    #[cfg(feature = "2d")]
+    {
+        ty == TypeId::of::<crate::DynamicSurfaceMaterial2d>()
+    }
+    #[cfg(not(feature = "2d"))]
+    {
+        let _ = ty;
+        false
+    }
 }
 
 /// A strong handle to the live material asset `id` (the same asset, not a copy): for the
@@ -330,6 +468,10 @@ pub fn strong_handle(world: &mut World, id: UntypedAssetId) -> Option<UntypedHan
     }
     if ty == TypeId::of::<crate::DynamicSurfaceMaterial>() {
         return strong_handle_of::<crate::DynamicSurfaceMaterial>(world, id);
+    }
+    #[cfg(feature = "2d")]
+    if is_dynamic_2d(ty) {
+        return strong_handle_of::<crate::DynamicSurfaceMaterial2d>(world, id);
     }
     None
 }

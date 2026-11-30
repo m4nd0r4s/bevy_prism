@@ -19,6 +19,8 @@ prism_debug.workspace = true
 prism_asset.workspace = true
 
 [features]
+# 2D materials in the model (`SurfaceMaterial2d`, `SpriteSurface` and the dynamic 2D material).
+2d = ["prism_asset/2d", "prism_material/2d"]
 # Forwards the `debug` feature (pixel/thread inspectors, modes, NaN).
 debug = [
     "prism_debug/debug",
@@ -34,3 +36,7 @@ naga.workspace = true
 [[test]]
 name = "inspector_custom"
 required-features = ["debug"]
+
+[[test]]
+name = "inspector_2d"
+required-features = ["2d"]

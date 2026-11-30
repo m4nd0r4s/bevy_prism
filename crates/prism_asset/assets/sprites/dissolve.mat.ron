@@ -1,0 +1,7 @@
+// A `SpriteSurface` from a file (tests/mat2d.rs): the same `Dissolve` that the test builds in
+// Rust (the noise texture is assigned in code).
+(
+    type: "dissolve",
+    params: ( amount: 0.5, edge: Rgba(0.0, 1.0, 1.0, 1.0) ),
+    variants: ( glow: true ),
+)

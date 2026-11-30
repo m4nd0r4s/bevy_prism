@@ -2,9 +2,15 @@
 //! (noise texture, `FOAM` variant), tiles with **one** material and each one's color via
 //! `#[instance]`, a transparent glass pane that sways via the `vertex2d()` hook, and sprites
 //! with `SpriteSurface` (noise dissolve) over Bevy's `SpriteMaterial<M>`, with flip and tint.
+//! The glass is loaded from `materials/glass2d.mat.ron` (a typed `.mat.ron`) and the banner at the
+//! top is a **dynamic** 2D material (`materials/banner2d.mat.ron`, no Rust type; prism-0cz.43).
 //!
 //!   cargo run -p bevy_prism --features 2d --example material2d
 //!   PRISM_EXIT_AFTER=200 cargo run -p bevy_prism --features 2d --example material2d   # PASS
+//!
+//! With `--features 2d,inspector` and `PRISM_INSPECTOR_CHECK=1` (`PRISM_EXIT_AFTER=360`), a script
+//! then opens the Materials panel on the 2D materials, moves a real slider of the banner and checks
+//! that its pixels change (`PRISM_INSPECTOR_SHOTS=<folder>` saves the panel screenshots).
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::ScalingMode;
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
@@ -17,6 +23,11 @@ use bevy_prism::example::{
     world_to_capture,
 };
 use bevy_prism::prelude::*;
+
+// Inspector script (`--features inspector`, `PRISM_INSPECTOR_CHECK=1`).
+#[cfg(feature = "inspector")]
+#[path = "support/material2d_inspector.rs"]
+mod material2d_inspector;
 
 /// Background: noise-based water, animated by the contract's `in.time`.
 #[derive(SurfaceMaterial2d, Asset, TypePath, Clone)]
@@ -44,8 +55,8 @@ struct Tile2d {
     color: Vec4,
 }
 
-/// Glass: transparency and the `vertex2d()` hook.
-#[derive(SurfaceMaterial2d, Asset, TypePath, Clone)]
+/// Glass: transparency and the `vertex2d()` hook. Loaded from `materials/glass2d.mat.ron`.
+#[derive(SurfaceMaterial2d, Asset, TypePath, Clone, Default)]
 #[material2d(shader = "materials/glass2d.wesl", blend = AlphaBlend, depth_bias = 1.0)]
 struct Glass2d {
     #[param]
@@ -80,33 +91,86 @@ const TILE_COLORS: [Vec4; 5] = [
     Vec4::new(0.7, 0.35, 0.9, 1.0),
 ];
 const SPRITE_X: [f32; 3] = [-330.0, 0.0, 330.0];
+/// The banner (a dynamic 2D material): world center, size, and the gradient's end colors
+/// (`materials/banner2d.mat.ron`; linear).
+const BANNER: Vec3 = Vec3::new(0.0, 275.0, 3.0);
+const BANNER_SIZE: Vec2 = Vec2::new(900.0, 60.0);
+const BANNER_LEFT: Vec3 = Vec3::new(0.9, 0.2, 0.4);
+const BANNER_RIGHT: Vec3 = Vec3::new(0.2, 0.5, 0.95);
 /// Script frames: capture "a", start of sprite 0's dissolve, capture "b".
 const CAPTURE_A: u32 = 60;
 const DISSOLVE_AT: u32 = 70;
 const CAPTURE_B: u32 = 130;
+/// Where the check's captures end (the inspector script starts after it).
+#[cfg(feature = "inspector")]
+const SCRIPT_START: u32 = 160;
 
 fn main() -> AppExit {
-    App::new()
-        .add_plugins((
-            DefaultPlugins.set(WindowPlugin {
-                primary_window: Some(Window {
-                    title: "Prism — material2d".into(),
-                    resolution: (1200, 640).into(),
-                    ..default()
-                }),
+    let mut app = App::new();
+    app.add_plugins((
+        DefaultPlugins.set(WindowPlugin {
+            primary_window: Some(Window {
+                title: "Prism — material2d".into(),
+                resolution: (1200, 640).into(),
                 ..default()
             }),
-            PrismPlugins,
-            PrismExamplePlugin,
-        ))
-        .add_surface_material_2d::<Water2d>()
-        .add_surface_material_2d::<Tile2d>()
-        .add_surface_material_2d::<Glass2d>()
-        .add_sprite_surface::<Dissolve>()
-        .add_systems(Startup, setup)
-        .add_systems(Update, (animate, verify))
-        .run()
+            ..default()
+        }),
+        PrismPlugins,
+        PrismExamplePlugin,
+    ))
+    .add_surface_material_2d::<Water2d>()
+    .add_surface_material_2d::<Tile2d>()
+    .add_surface_material_2d_asset::<Glass2d>()
+    .add_sprite_surface::<Dissolve>()
+    .add_plugins(DynamicSurfaceMaterial2dPlugin)
+    .add_systems(Startup, setup)
+    .add_systems(Update, (animate, still_glass, verify).chain());
+    #[cfg(feature = "inspector")]
+    app.insert_resource(material2d_inspector::InspectorScript::from_env())
+        .add_systems(Update, inspector_script.after(verify));
+    app.run()
 }
+
+/// The inspector script's verdict is merged into the check's (`verify` runs earlier, in the same
+/// frame).
+#[cfg(feature = "inspector")]
+fn inspector_script(world: &mut World) {
+    let frame = world.resource::<bevy::diagnostic::FrameCount>().0;
+    let banner = world.resource::<Banner>().0.clone();
+    material2d_inspector::run(world, frame, SCRIPT_START, &banner);
+    let script = world.resource::<material2d_inspector::InspectorScript>();
+    if script.enabled {
+        let (sok, text) = script.verdict();
+        let mut check = world.resource_mut::<ExampleCheck>();
+        if let Some((ok, detail)) = check.verdict().map(|(o, d)| (o, d.to_string())) {
+            check.set(ok && sok, format!("{detail} | {text}"));
+        }
+    }
+}
+
+/// The banner's material (a dynamic 2D asset, loaded from a file).
+#[derive(Resource)]
+struct Banner(#[allow(dead_code)] Handle<DynamicSurfaceMaterial2d>);
+
+/// The glass is loaded from a file; under the script, no sway (deterministic captures).
+fn still_glass(
+    mut glass: ResMut<Assets<Glass2d>>,
+    mut done: Local<bool>,
+    handle: Option<Res<GlassHandle>>,
+) {
+    if !scripted() || *done {
+        return;
+    }
+    let Some(handle) = handle else { return };
+    if let Some(mut g) = glass.get_mut(&handle.0) {
+        g.bob = 0.0;
+        *done = true;
+    }
+}
+
+#[derive(Resource)]
+struct GlassHandle(Handle<Glass2d>);
 
 fn scripted() -> bool {
     std::env::var_os("PRISM_EXIT_AFTER").is_some()
@@ -205,7 +269,7 @@ fn setup(
     mut images: ResMut<Assets<Image>>,
     mut water: ResMut<Assets<Water2d>>,
     mut tiles: ResMut<Assets<Tile2d>>,
-    mut glass: ResMut<Assets<Glass2d>>,
+    assets: Res<AssetServer>,
     mut dissolves: ResMut<Assets<Dissolve>>,
 ) {
     let noise = images.add(noise_image());
@@ -243,14 +307,22 @@ fn setup(
             Tile(i),
         ));
     }
-    // Glass over the middle tiles.
+    // Glass over the middle tiles, from a typed `.mat.ron` (`still_glass` stops its sway under
+    // the script).
+    let glass: Handle<Glass2d> = assets.load("materials/glass2d.mat.ron");
+    commands.insert_resource(GlassHandle(glass.clone()));
     commands.spawn((
         Mesh2d(meshes.add(Rectangle::new(360.0, 150.0))),
-        MeshMaterial2d(glass.add(Glass2d {
-            tint: LinearRgba::new(0.75, 0.9, 1.0, 0.35),
-            bob: if scripted() { 0.0 } else { 14.0 },
-        })),
+        MeshMaterial2d(glass),
         Transform::from_xyz(0.0, -190.0, 5.0),
+    ));
+    // Banner: a dynamic 2D material (no Rust type), a gradient between two colors.
+    let banner: Handle<DynamicSurfaceMaterial2d> = assets.load("materials/banner2d.mat.ron");
+    commands.insert_resource(Banner(banner.clone()));
+    commands.spawn((
+        Mesh2d(meshes.add(Rectangle::new(BANNER_SIZE.x, BANNER_SIZE.y))),
+        DynamicMaterial2d(banner),
+        Transform::from_translation(BANNER),
     ));
     // Sprites: one material per sprite (each one's dissolve animates separately).
     let tints =
@@ -384,17 +456,27 @@ fn verify(
     let still = px(a, Vec3::new(SPRITE_X[2], 90.0, 0.0))
         .map_or(1.0, |p| diff(mean_color(a, p, 25.0 * scale), mean_color(b, p, 25.0 * scale)));
 
+    // 4. Banner (dynamic 2D material from a file): the gradient's ends have the file's colors.
+    let banner_err = [0.1f32, 0.9].iter().fold(0.0f32, |worst, t| {
+        let at = Vec3::new(BANNER.x + (t - 0.5) * BANNER_SIZE.x, BANNER.y, 0.0);
+        let Some(p) = px(a, at) else { return 1.0 };
+        let want = BANNER_LEFT.lerp(BANNER_RIGHT, *t);
+        worst.max(diff(mean_color(a, p, 6.0 * scale), LinearRgba::rgb(want.x, want.y, want.z)))
+    });
+
     let ok = water_change > 0.004
         && tile_err < 0.03
         && one_tile_asset
         && dissolved > 0.2
-        && still < 0.002;
+        && still < 0.002
+        && banner_err < 0.03;
     check.set(
         ok,
         format!(
             "water changes {water_change:.4} between captures; tiles: error {tile_err:.4} against \
              the #[instance] ({} material asset); sprite 0: {:.0}% of the box changed with the \
-             dissolve; sprite 2 still: {still:.4}",
+             dissolve; sprite 2 still: {still:.4}; dynamic banner from a file: error \
+             {banner_err:.4} at the gradient's ends",
             tile_assets.len(),
             dissolved * 100.0
         ),

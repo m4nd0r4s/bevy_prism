@@ -1,0 +1,7 @@
+// A dynamic 2D material with `blend` and `depth_bias` (tests/inspector_2d.rs): alpha = uv.x.
+(
+    shader: "materials/grad2d.wesl",
+    blend: AlphaBlend,
+    depth_bias: 2.0,
+    params: ( tint: Srgba(0.9, 0.5, 0.2, 1.0) ),
+)

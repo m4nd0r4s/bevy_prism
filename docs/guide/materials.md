@@ -343,6 +343,8 @@ let rock: Handle<Rock> = asset_server.load("materials/rock.mat.ron");
 
 The flags are part of the definition (a different one is another pipeline family), and a child file can override its parent's. A dynamic material with `reads_scene_color: true` and `prepass: true` logs the same warning as the derive. These keys are an error in a typed file (the type's attributes decide). There is one generated module per name: two live dynamic materials with the same name and different definitions produce a warning listing both files (`DynamicDefs::conflicts`), and the second one draws with the first one's layout; give one of them a different `name:`.
 
+**2D:** the same files exist for `SurfaceMaterial2d`, `SpriteSurface` and a dynamic 2D material (`DynamicSurfaceMaterial2d`, `DynamicMaterial2d`): see the [2D guide](2d.md) §4.
+
 **Saving:** `prism_asset::save_material(world, id)` writes only what differs from the parent to the file, editing the text in place: comments, order and formatting are preserved, and one edit changes one line. For a material created in code, `save_material_as(world, id, "materials/new.mat.ron")` generates a new file.
 
 ### Hot reload

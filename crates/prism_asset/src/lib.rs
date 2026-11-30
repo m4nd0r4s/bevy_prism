@@ -9,7 +9,7 @@
 //! - [`registry`]: [`registry::SurfaceMaterialRegistry`] and
 //!   [`registry::SurfaceMaterialAssetExt::add_surface_material_asset`].
 //! - [`dynamic`]: [`DynamicSurfaceMaterial`] (material without a Rust type, via the type-erased
-//!   path).
+//!   path); with the `2d` feature, `dynamic2d`: `DynamicSurfaceMaterial2d` for `Mesh2d`.
 //! - [`ron_doc`]: [`ron_doc::MatDocEdit`] (editing that preserves comments and order).
 //! - [`save`]: [`save::save_material`] and [`save::save_material_as`] (save-back).
 //! - [`hot`]: hot reload (touches materials when an image changes, ignores our own save);
@@ -48,6 +48,8 @@
 pub mod chain;
 pub mod doc;
 pub mod dynamic;
+#[cfg(feature = "2d")]
+pub mod dynamic2d;
 pub mod error;
 pub mod gltf;
 pub mod hot;
@@ -60,8 +62,12 @@ pub mod save;
 pub mod value;
 
 pub use dynamic::{
-    DefConflict, DynamicDefs, DynamicMaterial3d, DynamicSurfaceDef, DynamicSurfaceMaterial,
-    DynamicSurfaceMaterialPlugin,
+    DefConflict, DynamicAsset, DynamicDefs, DynamicMaterial3d, DynamicSurfaceDef,
+    DynamicSurfaceMaterial, DynamicSurfaceMaterialPlugin,
+};
+#[cfg(feature = "2d")]
+pub use dynamic2d::{
+    DynamicDefs2d, DynamicMaterial2d, DynamicSurfaceMaterial2d, DynamicSurfaceMaterial2dPlugin,
 };
 pub use error::MatError;
 pub use hot::{
@@ -74,7 +80,7 @@ pub use pipelines_file::{
     PipelinePrewarmPlugin, PipelineRecord, PrewarmCommandsExt, prewarm_now, save_pipeline_record,
 };
 pub use registry::{
-    MaterialSwaps, SurfaceMaterialAssetExt, SurfaceMaterialRegistry, strong_handle,
+    MaterialSwaps, SurfaceMaterialAssetExt, SurfaceMaterialRegistry, is_2d_material, strong_handle,
     swap_mesh_material,
 };
 pub use ron_doc::MatDocEdit;
@@ -87,6 +93,10 @@ pub use value::{Changed, MatFields, MatSchema, MatType, MatValue, Section};
 pub mod prelude {
     pub use crate::dynamic::{
         DynamicMaterial3d, DynamicSurfaceDef, DynamicSurfaceMaterial, DynamicSurfaceMaterialPlugin,
+    };
+    #[cfg(feature = "2d")]
+    pub use crate::dynamic2d::{
+        DynamicMaterial2d, DynamicSurfaceMaterial2d, DynamicSurfaceMaterial2dPlugin,
     };
     pub use crate::gltf::{GltfRemap, GltfRemapAppExt, GltfRemapped, GltfTex, MaterialRef};
     pub use crate::kernel_preset::{KernelPresetJob, KernelPresetPlugin};

@@ -53,7 +53,7 @@ area_lights = ["prism_material/area_lights"]
 # (`SpriteMaterial<M>`), with the `bevy_prism::surface2d` and `bevy_prism::sprite` modules.
 # Enables Bevy's `bevy_sprite`/`bevy_sprite_render` through the compat crate (recompiles
 # `bevy_internal`). Without it, none of Prism's 2D code is compiled.
-2d = ["prism_material/2d"]
+2d = ["prism_material/2d", "prism_asset?/2d", "prism_inspector_core?/2d"]
 # Inspector (`docs/phase-4-design.md` §5): Feathers panels (F12), in-game error overlay and
 # `bevy_dev_tools`' depth/motion vectors/deferred overlay on F5. Pulls in `bevy/ui` and
 # `bevy/bevy_feathers`; implies `debug` and `assets`.
@@ -88,7 +88,7 @@ required-features = ["inspector"]
 # Phase 5: 2D materials and sprites.
 [[example]]
 name = "material2d"
-required-features = ["2d"]
+required-features = ["2d", "assets"]
 
 # Phase 5: 2D demo (sprites, background and 2D post-processing).
 [[example]]

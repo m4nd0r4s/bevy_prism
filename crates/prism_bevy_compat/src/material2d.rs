@@ -11,7 +11,7 @@
 
 pub use bevy::sprite_render::{
     AlphaMode2d, Material2d, Material2dKey, Material2dPipeline, Material2dPlugin,
-    MaterialExtension2d, SpriteMaterialPlugin,
+    MaterialExtension2d, Mesh2dPipelineKey, SpriteMaterialPlugin,
 };
 
 use crate::material::{RenderPipelineDescriptor, ShaderDefVal};

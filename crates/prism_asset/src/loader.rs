@@ -14,7 +14,6 @@ use std::sync::Arc;
 use bevy::asset::io::Reader;
 use bevy::asset::{AssetLoader, AssetPath, LoadContext};
 use bevy::prelude::*;
-use prism_material::SurfaceMaterial;
 
 use crate::chain::{self, ChainFile};
 use crate::doc::MatDoc;
@@ -42,7 +41,8 @@ async fn read_text(
     Ok((path, src))
 }
 
-/// Typed `.mat.ron` loader for material `M` (no extension; picked by type).
+/// Typed `.mat.ron` loader for material `M` (no extension; picked by type). `M` is any
+/// registered material type: a `SurfaceMaterial`, a `SurfaceMaterial2d` or a `SpriteSurface`.
 #[derive(TypePath)]
 pub struct MatLoader<M: TypePath>(PhantomData<fn() -> M>, Option<LoadLog>);
 
@@ -59,17 +59,18 @@ impl<M: TypePath> MatLoader<M> {
     }
 }
 
-/// Builds `M` from an already-read chain (child first), checking the `type`.
+/// Builds `M` from an already-read chain (child first), checking the `type` (the Rust path or
+/// the material's name).
 pub fn build_typed<M>(
     chain: &[ChainFile],
     load_image: &mut dyn FnMut(AssetPath<'static>) -> Handle<Image>,
 ) -> Result<M, MatError>
 where
-    M: SurfaceMaterial + MatFields + Default,
+    M: MatFields + Default + TypePath,
 {
     if let Some(t) = chain::chain_type(chain)? {
         let schema = M::mat_schema();
-        if !chain::type_matches(&t, M::type_path(), M::NAME) {
+        if !chain::type_matches(&t, M::type_path(), schema.name) {
             let file = chain
                 .iter()
                 .find(|c| {
@@ -83,7 +84,7 @@ where
                 "`type: \"{t}\"`, but the asset was requested as `{}` (accepted: \"{}\" or \"{}\")",
                 schema.type_path,
                 M::type_path(),
-                M::NAME
+                schema.name
             );
             return Err(match file {
                 Some((f, src)) => {
@@ -102,7 +103,7 @@ where
 
 impl<M> AssetLoader for MatLoader<M>
 where
-    M: SurfaceMaterial + MatFields + Default + TypePath,
+    M: Asset + MatFields + Default + TypePath,
 {
     type Asset = M;
     type Settings = ();

@@ -61,7 +61,7 @@ pub use material::{
     Blend, Cull, RenderMethod, ShadingModel, SurfaceFeatures, SurfaceMaterial, SurfaceMaterialInfo,
 };
 pub use plugin::SurfaceMaterialAppExt;
-pub use types::{SurfaceMaterialType, SurfaceMaterialTypes};
+pub use types::{MaterialKind, SurfaceMaterialType, SurfaceMaterialTypes};
 
 use bevy::prelude::*;
 use prism_shader::GeneratedModulesAppExt;

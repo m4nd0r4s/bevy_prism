@@ -49,6 +49,7 @@ use prism_bevy_compat::material::{
 };
 use prism_gpu::GpuLayout;
 use prism_gpu::layout::{FieldInfo, StructDef, WgslField, struct_decl, struct_layout_dyn};
+use prism_material::MaterialKind;
 use prism_material::codegen::{
     SurfaceTemplateSpec, SurfaceUserModules, TemplatePass, generate, template_handle,
 };
@@ -377,6 +378,18 @@ impl DynamicSurfaceDef {
 
     /// Bytes of the `params` uniform for `values` (in the order of [`Self::params`]).
     pub fn uniform_bytes(&self, values: &[MatValue], blend: Blend) -> Vec<u8> {
+        let (flags, cutoff) = self.info.flags(blend);
+        self.uniform_bytes_with(values, flags, cutoff)
+    }
+
+    /// Like [`Self::uniform_bytes`], with the uniform's `flags` and `alpha_cutoff` already
+    /// computed (the 2D material's alpha mode in bits 0-1, [`Self::uniform_bytes`] otherwise).
+    pub(crate) fn uniform_bytes_with(
+        &self,
+        values: &[MatValue],
+        flags: u32,
+        cutoff: f32,
+    ) -> Vec<u8> {
         let (offsets, size) = self.uniform_layout();
         let mut out = vec![0u8; size as usize];
         let mut put = |off: u64, b: &[u8]| {
@@ -396,7 +409,6 @@ impl DynamicSurfaceDef {
                 _ => {}
             }
         }
-        let (flags, cutoff) = self.info.flags(blend);
         let n = values.len();
         put(offsets[n], bytemuck::bytes_of(&cutoff));
         put(offsets[n + 1], bytemuck::bytes_of(&flags));
@@ -441,6 +453,34 @@ pub struct DynKey {
     has: u64,
     variants: Vec<u32>,
     debug: prism_debug::DebugKey,
+}
+
+impl DynKey {
+    /// The shader defs of the key, in the order of the generated `specialize`: variants, then
+    /// `HAS_*`.
+    pub(crate) fn shader_defs(&self) -> Vec<ShaderDefVal> {
+        let mut defs: Vec<ShaderDefVal> = Vec::new();
+        for ((name, ty), v) in self.spec.variants.iter().zip(&self.variants) {
+            defs.push(match ty {
+                MatType::U32 => ShaderDefVal::UInt(name.clone().into(), *v),
+                MatType::I32 => ShaderDefVal::Int(name.clone().into(), *v as i32),
+                _ => ShaderDefVal::Bool(name.clone().into(), *v != 0),
+            });
+        }
+        for (i, name) in self.spec.textures.iter().enumerate() {
+            defs.push(ShaderDefVal::Bool(
+                name.clone().into(),
+                self.has & (1 << i) != 0,
+            ));
+        }
+        defs
+    }
+
+    /// The material's name (`prism_generated::<name>`).
+    #[cfg(feature = "2d")]
+    pub(crate) fn name(&self) -> &'static str {
+        self.spec.info.name
+    }
 }
 
 impl PartialEq for DynKey {
@@ -647,12 +687,25 @@ impl DynamicSurfaceMaterial {
         self.textures.iter().flatten().any(|h| h.id() == image)
     }
 
+    /// Bytes of the `params` uniform with the given `flags` and `alpha_cutoff` (the 2D material's
+    /// alpha mode lives in bits 0-1 of `flags`).
+    #[cfg(feature = "2d")]
+    pub(crate) fn uniform_bytes_with_flags(&self, flags: u32, cutoff: f32) -> Vec<u8> {
+        self.def.uniform_bytes_with(&self.values, flags, cutoff)
+    }
+
+    /// The image of each texture, in binding order (`None` → the fallback).
+    #[cfg(feature = "2d")]
+    pub(crate) fn texture_ids(&self) -> impl Iterator<Item = Option<AssetId<Image>>> + '_ {
+        self.textures.iter().map(|t| t.as_ref().map(Handle::id))
+    }
+
     /// Bytes of the `params` uniform (to compare with the typed material).
     pub fn uniform_bytes(&self) -> Vec<u8> {
         self.def.uniform_bytes(&self.values, self.blend)
     }
 
-    fn key(&self) -> DynKey {
+    pub(crate) fn key(&self) -> DynKey {
         let mut has = 0u64;
         for (i, t) in self.textures.iter().enumerate() {
             if t.is_some() {
@@ -725,21 +778,7 @@ impl ErasedSurfaceSource for DynamicSurfaceMaterial {
         mesh_key: MeshPipelineKey,
         key: &DynKey,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        // Same order as the generated `specialize`: variants, `HAS_*`, then the common part.
-        let mut defs: Vec<ShaderDefVal> = Vec::new();
-        for ((name, ty), v) in key.spec.variants.iter().zip(&key.variants) {
-            defs.push(match ty {
-                MatType::U32 => ShaderDefVal::UInt(name.clone().into(), *v),
-                MatType::I32 => ShaderDefVal::Int(name.clone().into(), *v as i32),
-                _ => ShaderDefVal::Bool(name.clone().into(), *v != 0),
-            });
-        }
-        for (i, name) in key.spec.textures.iter().enumerate() {
-            defs.push(ShaderDefVal::Bool(
-                name.clone().into(),
-                key.has & (1 << i) != 0,
-            ));
-        }
+        let defs = key.shader_defs();
         specialize_surface_material(
             descriptor,
             layout,
@@ -766,6 +805,41 @@ impl ErasedSurfaceSource for DynamicSurfaceMaterial {
     }
 }
 
+/// A dynamic material asset: [`DynamicSurfaceMaterial`] (`Mesh3d`) or, with the `2d` feature,
+/// `DynamicSurfaceMaterial2d` (`Mesh2d`). Both wrap the same definition and values; the code that
+/// is the same for the two (definition registry, hot reload, save-back, the inspector) is
+/// generic over this trait.
+pub trait DynamicAsset: Asset + Clone {
+    /// Where it draws.
+    const KIND: MaterialKind;
+    /// The shared definition and values.
+    fn material(&self) -> &DynamicSurfaceMaterial;
+    /// The shared definition and values, mutably.
+    fn material_mut(&mut self) -> &mut DynamicSurfaceMaterial;
+    /// Registers the generated module, the templates and the validation of `def`.
+    #[doc(hidden)]
+    fn register_def(world: &mut World, def: &DynamicSurfaceDef);
+    /// The registry of definitions of this kind.
+    #[doc(hidden)]
+    fn defs(world: &mut World) -> Mut<'_, DynamicDefs>;
+}
+
+impl DynamicAsset for DynamicSurfaceMaterial {
+    const KIND: MaterialKind = MaterialKind::Mesh3d;
+    fn material(&self) -> &DynamicSurfaceMaterial {
+        self
+    }
+    fn material_mut(&mut self) -> &mut DynamicSurfaceMaterial {
+        self
+    }
+    fn register_def(world: &mut World, def: &DynamicSurfaceDef) {
+        register_def(world, def);
+    }
+    fn defs(world: &mut World) -> Mut<'_, DynamicDefs> {
+        world.get_resource_or_init::<DynamicDefs>()
+    }
+}
+
 /// Entity drawn with a [`DynamicSurfaceMaterial`] (together with `Mesh3d`).
 #[derive(Component, Clone, Debug, Default, PartialEq, Eq)]
 #[require(Transform, Visibility)]
@@ -781,8 +855,8 @@ impl AsAssetId for DynamicMaterial3d {
 /// Registered definitions (generated module and templates), by name.
 #[derive(Resource, Default)]
 pub struct DynamicDefs {
-    by_name: HashMap<String, u64>,
-    conflicts: Vec<DefConflict>,
+    pub(crate) by_name: HashMap<String, u64>,
+    pub(crate) conflicts: Vec<DefConflict>,
 }
 
 impl DynamicDefs {
@@ -875,7 +949,7 @@ pub fn register_def(world: &mut World, def: &DynamicSurfaceDef) {
 }
 
 /// File of an asset (or `(code)`).
-fn asset_file(world: &World, id: AssetId<DynamicSurfaceMaterial>) -> String {
+pub(crate) fn asset_file<A: Asset>(world: &World, id: AssetId<A>) -> String {
     world
         .resource::<AssetServer>()
         .get_path(id)
@@ -886,24 +960,24 @@ fn asset_file(world: &World, id: AssetId<DynamicSurfaceMaterial>) -> String {
 /// **other** live asset still uses it, it is a conflict (a warning with both files, once per pair)
 /// and `def` is not registered (`true`); if only `id` itself used it, it is the legitimate swap
 /// of a layout hot reload.
-fn check_conflict(
+fn check_conflict<A: DynamicAsset>(
     world: &mut World,
-    id: AssetId<DynamicSurfaceMaterial>,
+    id: AssetId<A>,
     def: &DynamicSurfaceDef,
 ) -> bool {
-    let Some(old) = world
-        .get_resource::<DynamicDefs>()
-        .and_then(|d| d.get(&def.name))
-    else {
+    let Some(old) = A::defs(world).get(&def.name) else {
         return false;
     };
     if old == def.id {
         return false;
     }
     let other = world
-        .resource::<Assets<DynamicSurfaceMaterial>>()
+        .resource::<Assets<A>>()
         .iter()
-        .find(|(other, m)| *other != id && m.def.name == def.name && m.def.id == old)
+        .find(|(other, m)| {
+            let d = &m.material().def;
+            *other != id && d.name == def.name && d.id == old
+        })
         .map(|(other, _)| other);
     let Some(other) = other else {
         return false;
@@ -913,7 +987,7 @@ fn check_conflict(
         active: asset_file(world, other),
         ignored: asset_file(world, id),
     };
-    let mut defs = world.resource_mut::<DynamicDefs>();
+    let mut defs = A::defs(world);
     if !defs.conflicts.contains(&conflict) {
         warn!(
             "dynamic material `{}`: `{}` and `{}` have the same name and different definitions \
@@ -932,9 +1006,9 @@ fn check_conflict(
     true
 }
 
-fn sync_defs(world: &mut World) {
-    let events: Vec<AssetId<DynamicSurfaceMaterial>> = world
-        .resource_mut::<Messages<AssetEvent<DynamicSurfaceMaterial>>>()
+pub(crate) fn sync_defs<A: DynamicAsset>(world: &mut World) {
+    let events: Vec<AssetId<A>> = world
+        .resource_mut::<Messages<AssetEvent<A>>>()
         .iter_current_update_messages()
         .filter_map(|e| match e {
             AssetEvent::Added { id } | AssetEvent::Modified { id } => Some(*id),
@@ -944,18 +1018,18 @@ fn sync_defs(world: &mut World) {
     if events.is_empty() {
         return;
     }
-    let defs: Vec<(AssetId<DynamicSurfaceMaterial>, Arc<DynamicSurfaceDef>)> = {
-        let assets = world.resource::<Assets<DynamicSurfaceMaterial>>();
+    let defs: Vec<(AssetId<A>, Arc<DynamicSurfaceDef>)> = {
+        let assets = world.resource::<Assets<A>>();
         events
             .iter()
-            .filter_map(|id| assets.get(*id).map(|m| (*id, m.def.clone())))
+            .filter_map(|id| assets.get(*id).map(|m| (*id, m.material().def.clone())))
             .collect()
     };
     for (id, d) in defs {
-        if check_conflict(world, id, &d) {
+        if check_conflict::<A>(world, id, &d) {
             continue;
         }
-        register_def(world, &d);
+        A::register_def(world, &d);
         if let Some(mut names) = world.get_resource_mut::<prism_debug::DebugMaterialNames>() {
             names.insert(&d.name);
         }
@@ -983,7 +1057,10 @@ impl Plugin for DynamicSurfaceMaterialPlugin {
                 DynamicSurfaceMaterial,
                 DynamicMaterial3d,
             >::default())
-            .add_systems(PostUpdate, sync_defs.after(bevy::asset::AssetEventSystems));
+            .add_systems(
+                PostUpdate,
+                sync_defs::<DynamicSurfaceMaterial>.after(bevy::asset::AssetEventSystems),
+            );
         crate::hot::track_material::<DynamicSurfaceMaterial>(app);
         crate::pipelines_file::track_prewarm::<DynamicSurfaceMaterial>(app);
         // Phase 4 §4.1: toggling debug re-specializes the dynamic materials too.
@@ -1063,6 +1140,19 @@ pub fn build_dynamic(
     chain: &[ChainFile],
     load_image: &mut dyn FnMut(AssetPath<'static>) -> Handle<Image>,
 ) -> Result<DynamicSurfaceMaterial, MatError> {
+    build_dynamic_for(chain, load_image, MaterialKind::Mesh3d)
+}
+
+/// [`build_dynamic`] for `kind`: [`MaterialKind::Mesh3d`] (a [`DynamicSurfaceMaterial`]) or
+/// [`MaterialKind::Mesh2d`] (the material inside a `DynamicSurfaceMaterial2d`, which has no
+/// `model`, `cull`, `reads_scene_color`, `prepass`, `shadows` or `oit`, takes `depth_bias`, and
+/// only has the `Opaque`, `Masked(c)` and `AlphaBlend` blends).
+pub fn build_dynamic_for(
+    chain: &[ChainFile],
+    load_image: &mut dyn FnMut(AssetPath<'static>) -> Handle<Image>,
+    kind: MaterialKind,
+) -> Result<DynamicSurfaceMaterial, MatError> {
+    let is_2d = kind.is_2d();
     if let Some(t) = chain::chain_type(chain)? {
         return Err(MatError::Other(format!(
             "{}: `type: \"{t}\"` is for a typed material; load it as the Rust type (or use \
@@ -1075,6 +1165,7 @@ pub fn build_dynamic(
     let mut info_model = None;
     let mut info_cull = None;
     let mut blend = None;
+    let mut depth_bias: Option<f32> = None;
     // `reads_scene_color`, `prepass`, `shadows`, `oit` (child overrides parent).
     let mut flags: [Option<bool>; 4] = [None; 4];
     // (name, type, value) in declaration order, starting from the oldest ancestor.
@@ -1092,6 +1183,30 @@ pub fn build_dynamic(
         if let Some(n) = doc.string("name").map_err(|e| MatError::doc(&file, e))? {
             name = Some(n);
         }
+        // The keys of the other kind.
+        for key in ["model", "cull"].into_iter().chain(INFO_FLAGS) {
+            if is_2d && let Some(e) = doc.get(key) {
+                return Err(at(
+                    e.key_span.start,
+                    format!(
+                        "`{key}` is not valid in a 2D material (no lighting model, culling, \
+                         scene color or prepass; see the 3D `DynamicSurfaceMaterial`)"
+                    ),
+                ));
+            }
+        }
+        if let Some(e) = doc.get("depth_bias") {
+            if !is_2d {
+                return Err(at(
+                    e.key_span.start,
+                    "`depth_bias` is only valid in a 2D material".into(),
+                ));
+            }
+            match e.lit() {
+                Ok(Lit::Num { value, .. }) => depth_bias = Some(value as f32),
+                _ => return Err(at(e.span.start, "`depth_bias`: expected a number".into())),
+            }
+        }
         for (key, slot) in [("model", 0), ("cull", 1), ("blend", 2)] {
             let Some(e) = doc.get(key) else { continue };
             let lit = e.lit().map_err(|v| at(e.span.start, v.0))?;
@@ -1099,11 +1214,19 @@ pub fn build_dynamic(
                 0 => info_model = Some(model(&lit).map_err(|m| at(e.span.start, m))?),
                 1 => info_cull = Some(cull(&lit).map_err(|m| at(e.span.start, m))?),
                 _ => {
-                    blend = Some(match value::to_typed(&lit, &MatType::Blend) {
+                    let b = match value::to_typed(&lit, &MatType::Blend) {
                         Ok(MatValue::Blend(b)) => b,
                         Ok(_) => unreachable!(),
                         Err(v) => return Err(at(e.span.start, v.0)),
-                    })
+                    };
+                    if is_2d && !matches!(b, Blend::Opaque | Blend::Masked(_) | Blend::AlphaBlend) {
+                        return Err(at(
+                            e.span.start,
+                            "`blend`: a 2D material only has Opaque, Masked(c) and AlphaBlend"
+                                .into(),
+                        ));
+                    }
+                    blend = Some(b);
                 }
             }
         }
@@ -1223,6 +1346,9 @@ pub fn build_dynamic(
         }
         if let Some(c) = info_cull {
             i.cull = c;
+        }
+        if let Some(b) = depth_bias {
+            i.sort_bias = b;
         }
         let [reads_scene_color, prepass, shadows, oit] = flags;
         i.reads_scene_color = reads_scene_color.unwrap_or(i.reads_scene_color);

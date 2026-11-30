@@ -314,6 +314,9 @@ fn build_detail(
     if let Some(model) = m.model {
         kv(commands, fonts, parent, "model", model.name());
     }
+    if m.kind.is_2d() {
+        kv(commands, fonts, parent, "draws as", m.kind.label());
+    }
     build_preview(commands, fonts, parent, m, preview);
     // Save / Save as (`StandardMaterial` has no `.mat.ron`).
     // Line wrap: with the result of the last save next to it, the "Save as <path>" button

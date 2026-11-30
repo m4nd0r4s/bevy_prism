@@ -7,6 +7,8 @@
 #[cfg(feature = "dev_tools")]
 pub mod debug_overlay;
 pub mod dynamic_material;
+#[cfg(feature = "2d")]
+pub mod dynamic_material2d;
 pub mod error;
 pub mod instance_array;
 pub mod instanced_material;

@@ -55,8 +55,9 @@
 //! `AlphaBlend`) and `#[instance]` (via `MeshTag`: `<name>::instance_at(in.tag)`). The type gets
 //! `MatFields` (fields by name).
 //!
-//! **Out of v0.5** (decision P6 and wave 4 Deviations): 2D debug/pixel inspector, 2D
-//! `DynamicSurfaceMaterial`, inspector panel and 2D `.mat.ron`, `vertex2d()` `Varyings`.
+//! **Out of v0.5** (decision P6 and wave 4 Deviations): 2D debug/pixel inspector and
+//! `vertex2d()` `Varyings`. The 2D `.mat.ron`, the dynamic 2D material and the inspector's
+//! Materials panel came in v0.5.1 (prism-0cz.43; `prism_asset`).
 
 use bevy::asset::uuid::Uuid;
 use bevy::prelude::*;
@@ -548,6 +549,11 @@ impl SurfaceMaterial2dAppExt for App {
         }
         self.add_plugins(Material2dPlugin::<M>::default());
         M::register_types(self);
+        // Inspector: read/write by name (the same table as the 3D types).
+        let shader = M::info().template_spec().user_asset.to_string();
+        self.world_mut()
+            .get_resource_or_init::<crate::types::SurfaceMaterialTypes>()
+            .push(crate::types::entry_of_2d::<M>(shader));
         self.init_resource::<crate::consumer::MaterialConsumers<M>>()
             .init_resource::<crate::consumer::MaterialGraphReport>()
             .add_systems(

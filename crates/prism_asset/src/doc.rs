@@ -27,6 +27,7 @@ pub const ROOT_KEYS: &[&str] = &[
     "prepass",
     "shadows",
     "oit",
+    "depth_bias",
     "params",
     "textures",
     "variants",
