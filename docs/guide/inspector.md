@@ -47,7 +47,7 @@ For the selected material, each field has a widget based on its type:
 |---|---|
 | `f32` with a range (`#[param(range = a..=b)]`) | slider |
 | `f32` without a range | numeric field |
-| color | four R/G/B/A sliders |
+| color (and `vec4` with `ui = "color"`) | color picker (below) |
 | `vec2/3/4` | `vec_input` (x/y/z/w fields) |
 | `bool` | checkbox |
 | enum (`#[variant]` with a `GpuType` enum) | drop-down with the variant names |
@@ -55,6 +55,15 @@ For the selected material, each field has a widget based on its type:
 | texture | the path (read-only) |
 
 The drop-downs are Feathers `FeathersSelect`s; their popup opens above the panels.
+
+**Color picker.** A color param shows a small swatch, an editable hex field and a **linear** button.
+- Clicking the swatch opens the Feathers color popup (`FeathersColorInput`): a wheel, an R/G plane or an H/S plane, RGB and HSL sliders with numbers, alpha, a hex field and the recent colors. `Esc` or a click outside closes it. Edits go through `SetParam` like any other control, so the preview, the scene, "inherit" and Save / Save as work the same.
+- The hex field takes `#RGB`, `#RGBA`, `#RRGGBB` or `#RRGGBBAA` (the `#` is optional) and applies on `Enter` or when you leave the field; a hex without alpha keeps the current alpha, and a bad one goes back to the current color. `#RRGGBBAA` is shown only when alpha is not 1.
+- **linear** unfolds four unbounded number inputs (R, G, B, A) for precise values and **HDR values above 1** (an emissive of `5.0`).
+- **Color space.** Params are **linear**; the swatch, the popup and the hex field are **sRGB** (gamma-encoded), converted with the exact sRGB transfer function. The linear row shows the param's own values. The popup and the hex field cannot represent a value above 1 (the hex shows it clamped), so edit HDR values in the linear row; opening the popup or tabbing through the hex field never rewrites a value.
+- Feathers 0.20.1 has HSL (wheel and H/S plane), not HSV; the popup's mode (wheel, RGB or HSL) is remembered across pickers.
+- The panel does not rebuild itself while a color popup is open (the first edit would change the field's source tag and close it); it catches up when the popup closes.
+- In code: `bevy_prism::inspector::widgets::color_picker` (`spawn_color_picker`, the `ColorChange` event, `to_hex` / `parse_hex`). The linear number inputs carry `ParamWidget { part: Part::Channel(i) }`.
 
 **Preview.** Above the params, the selected material is drawn on a sphere (180 px). A camera of its own renders a UV sphere with one directional light on its own render layer (`PREVIEW_LAYER`, 30), into an image that a `ViewportNode` shows. The sphere holds the **same** material asset the panel edits, so a slider (or any `SetParam`) shows in the preview on the next frame. The scene is built the first time the Materials panel is open and its camera is inactive whenever that panel (or the inspector) is not visible, so it costs nothing otherwise. A material that cannot be previewed (a type not registered with `add_surface_material_asset`, or one that no longer exists) shows the reason instead. In the headless model: `InspectorCommand::PreviewMaterial(Some(id))` / `None`, and the `MaterialPreview` resource (camera, mesh, target image, status).
 

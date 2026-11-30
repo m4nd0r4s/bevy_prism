@@ -5,12 +5,14 @@
 //! |---|---|
 //! | [`tabs`] | panel tabs |
 //! | [`vec_input`] | `vec2/3/4` (N `FeathersNumberInput`) |
+//! | [`color_picker`] | color: swatch + Feathers picker popup, hex field, linear (HDR) numbers |
 //! | [`virtual_table`] | virtualized table/list (only the visible rows exist) |
 //! | [`tree`] | tree (nested structs) |
 //! | [`plot`] | line/bar chart (`UiMaterial`) |
 //! | [`texture_view`] | texture (2D, non-filterable, array, 3D) with channels, mip and exposure (`UiMaterial`) |
 //! | [`graph_view`] | read-only DAG with pan/zoom |
 
+pub mod color_picker;
 pub mod controls;
 pub mod graph_view;
 pub mod plot;
@@ -24,6 +26,7 @@ pub mod virtual_table;
 use bevy::prelude::*;
 use bevy::ui_render::prelude::UiMaterialPlugin;
 
+pub use color_picker::{ColorChange, ColorPicker, ColorPickerIds, ColorPopups, spawn_color_picker};
 pub use graph_view::{GraphBox, GraphLine, GraphView, spawn_graph_view};
 pub use plot::{Plot, PlotMaterial, PlotMode, spawn_plot};
 pub use style::{InspectorFonts, TextStyle, text};
@@ -68,6 +71,7 @@ impl Plugin for InspectorWidgetsPlugin {
                     texture_view::sync_view_materials::<TextureViewArrayMaterial>,
                     texture_view::sync_view_materials::<TextureViewVolumeMaterial>,
                     graph_view::sync_graph_views,
+                    color_picker::refresh,
                 )
                     .before(bevy::ui::UiSystems::Prepare),
             );

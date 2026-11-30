@@ -1,7 +1,7 @@
 //! Materials panel: the list (typed and dynamic, with path and `*` = unsaved) and, for the
-//! selected one, the params with a widget by type (`f32` with a range → slider; color → 4 R/G/B/A
-//! sliders; `vecN` → `vec_input`; `bool` → checkbox; enum and `blend` → drop-down, with a cutoff
-//! slider for `Masked`), the source of each value (file, inherited, default, code) with "inherit"
+//! selected one, the params with a widget by type (`f32` with a range → slider; color → a color
+//! picker ([`crate::widgets::color_picker`]); `vecN` → `vec_input`; `bool` → checkbox; enum and
+//! `blend` → drop-down, with a cutoff slider for `Masked`), the source of each value (file, inherited, default, code) with "inherit"
 //! to go back to the inherited value, the textures, the pipelines and **Save** (the `.mat.ron`
 //! save-back; for a material created in code, "Save as…" opens a path dialog,
 //! [`save_as`]).
@@ -21,6 +21,7 @@ use prism_material::Blend;
 use prism_material::fields::{MatType, MatValue};
 
 use super::{InspectorUi, Panel, clear, fill_list, kv, save_as};
+use crate::widgets::color_picker::{ColorChange, ColorPicker, ColorPopups, spawn_color_picker};
 use crate::widgets::controls::{button, checkbox, number, select, selected_index, slider};
 use crate::widgets::style::{InspectorFonts, TextStyle, border, column, row, text};
 use crate::widgets::vec_input::{VecChange, spawn_vec_input};
@@ -40,9 +41,9 @@ pub struct ParamWidget {
 /// Which part of the value a control edits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {
-    /// The whole value (`f32`, `bool`, `vecN`).
+    /// The whole value (`f32`, `bool`, `vecN`, a color).
     Whole,
-    /// One channel of a color (0 = R).
+    /// One linear channel of a color (0 = R): the number inputs of the color picker's linear row.
     Channel(usize),
     /// The kind of a `Blend` (the drop-down; the options are [`BLEND_NAMES`]).
     BlendKind,
@@ -143,6 +144,8 @@ pub(crate) fn update(
     children: Query<&Children>,
     mut built: Local<Option<(UntypedAssetId, Vec<String>, Option<String>)>>,
     widgets: Query<(Entity, &ParamWidget, Option<&SliderValue>, Has<Pressed>)>,
+    mut pickers: Query<(Entity, &ParamWidget, &mut ColorPicker)>,
+    popups: ColorPopups,
     mut outcome: Query<&mut Text, With<OutcomeText>>,
     state: Res<prism_inspector_core::InspectorState>,
     preview: Res<MaterialPreview>,
@@ -202,7 +205,10 @@ pub(crate) fn update(
     let mut names = names;
     names.push(preview_key);
     let key = (m.id, names, m.path.as_ref().map(ToString::to_string));
-    if built.as_ref() != Some(&key) {
+    // A rebuild would close an open color popup (the first edit changes a field's source tag),
+    // so it waits for the popup to close.
+    let popup_pending = built.as_ref().is_some_and(|b| b.0 == m.id) && popups.is_open();
+    if built.as_ref() != Some(&key) && !popup_pending {
         clear(&mut commands, &children, detail);
         build_detail(&mut commands, &fonts, detail, m, &preview);
         *built = Some(key);
@@ -217,13 +223,19 @@ pub(crate) fn update(
         if let Some(s) = slider {
             let v = match (&p.value, w.part) {
                 (MatValue::F32(v), Part::Whole) => *v,
-                (MatValue::Color(c), Part::Channel(i)) => c.to_f32_array()[i],
                 (MatValue::Blend(Blend::Masked(c)), Part::BlendCutoff) => *c,
                 _ => continue,
             };
             if (s.0 - v).abs() > 1e-6 {
                 commands.entity(e).insert(SliderValue(v));
             }
+        }
+    }
+    for (e, w, mut picker) in &mut pickers {
+        if w.material == m.id
+            && let Some(c) = m.field(&w.name).and_then(|p| color_of(&p.value))
+        {
+            picker.sync(&mut commands, e, c);
         }
     }
     if let Some(o) = state.last_outcome()
@@ -472,13 +484,18 @@ fn field(
                     .observe(on_number);
             }
         },
-        (MatType::Color, MatValue::Color(c)) => {
-            for (i, ch) in ["R", "G", "B", "A"].iter().enumerate() {
-                let r = commands.spawn((row(4.0), ChildOf(value))).id();
-                commands.spawn((text(fonts, *ch, TextStyle::MonoDim), ChildOf(r)));
-                slider(commands, r, 0.0, 1.0, c.to_f32_array()[i])
-                    .insert(w(Part::Channel(i)))
-                    .observe(on_slider);
+        (MatType::Color, MatValue::Color(_)) | (MatType::Vec4, MatValue::Vec4(_))
+            if p.ty == MatType::Color || p.ui == UiHint::Color =>
+        {
+            let c = color_of(&p.value).unwrap_or(LinearRgba::BLACK);
+            let ids = spawn_color_picker(commands, fonts, value, c);
+            commands
+                .entity(ids.root)
+                .insert(w(Part::Whole))
+                .observe(on_color);
+            // The linear number inputs are findable by field and channel (like the old sliders).
+            for (i, e) in ids.channels.into_iter().enumerate() {
+                commands.entity(e).insert(w(Part::Channel(i)));
             }
         }
         (MatType::Vec2 | MatType::Vec3 | MatType::Vec4, v) => {
@@ -569,7 +586,6 @@ fn send(out: &mut MessageWriter<InspectorCommand>, w: &ParamWidget, value: MatVa
 fn on_slider(
     ev: On<ValueChange<f32>>,
     widgets: Query<&ParamWidget>,
-    model: Res<InspectorModel>,
     mut out: MessageWriter<InspectorCommand>,
     mut commands: Commands,
 ) {
@@ -579,22 +595,42 @@ fn on_slider(
     commands.entity(ev.source).insert(SliderValue(ev.value));
     let value = match w.part {
         Part::Whole => MatValue::F32(ev.value),
-        Part::Channel(i) => {
-            let Some(MatValue::Color(c)) = model
-                .materials
-                .iter()
-                .find(|m| m.id == w.material)
-                .and_then(|m| m.field(&w.name))
-                .map(|p| p.value.clone())
-            else {
-                return;
-            };
-            let mut a = c.to_f32_array();
-            a[i] = ev.value;
-            MatValue::Color(LinearRgba::from_f32_array(a))
-        }
         Part::BlendCutoff => MatValue::Blend(Blend::Masked(ev.value)),
-        Part::BlendKind => return,
+        // The channels are number inputs (the color picker handles them), the kind a drop-down.
+        Part::Channel(_) | Part::BlendKind => return,
+    };
+    send(&mut out, w, value);
+}
+
+/// The linear color a `Color` param (or a `vec4` with `ui = "color"`) holds.
+fn color_of(v: &MatValue) -> Option<LinearRgba> {
+    match v {
+        MatValue::Color(c) => Some(*c),
+        MatValue::Vec4(v) => Some(LinearRgba::from_vec4(*v)),
+        _ => None,
+    }
+}
+
+/// The color picker changed: sets the param (linear, like every param).
+fn on_color(
+    ev: On<ColorChange>,
+    widgets: Query<&ParamWidget>,
+    model: Res<InspectorModel>,
+    mut out: MessageWriter<InspectorCommand>,
+) {
+    let Ok(w) = widgets.get(ev.entity) else {
+        return;
+    };
+    let is_vec4 = model
+        .materials
+        .iter()
+        .find(|m| m.id == w.material)
+        .and_then(|m| m.field(&w.name))
+        .is_some_and(|p| p.ty == MatType::Vec4);
+    let value = if is_vec4 {
+        MatValue::Vec4(ev.value.to_vec4())
+    } else {
+        MatValue::Color(ev.value)
     };
     send(&mut out, w, value);
 }

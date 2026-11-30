@@ -27,10 +27,13 @@
 
 use std::path::{Path, PathBuf};
 
-use bevy::feathers::controls::{FeathersMenuButton, OptionIndex};
+use bevy::feathers::controls::{
+    FeathersMenuButton, FeathersMenuPopup, FeathersMenuToolButton, OptionIndex,
+};
 use bevy::gltf::{GltfAssetLabel, GltfMaterialName};
 use bevy::input::ButtonState;
 use bevy::input::keyboard::{Key, KeyboardInput};
+use bevy::input_focus::FocusLost;
 use bevy::light::CascadeShadowConfigBuilder;
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
@@ -48,6 +51,7 @@ use bevy_prism::inspector::panels::materials::{ParamSelect, ParamWidget, Part, S
 use bevy_prism::inspector::panels::save_as::{
     SaveAsConfirm, SaveAsDialog, SavePathInput, SavePathStatus,
 };
+use bevy_prism::inspector::widgets::color_picker::{ColorPicker, parse_hex};
 use bevy_prism::inspector::{InspectorUiCommand, Panel, ViewCommand, ViewSelection};
 use bevy_prism::inspector_core::{
     InspectorCommand, InspectorState, MaterialPreview, PREVIEW_LAYER, PreviewStatus, TexelSource,
@@ -260,6 +264,9 @@ enum Step {
     SaveAs,
     /// prism-0cz.22: the material preview in the Materials panel (a sphere in a `ViewportNode`).
     Preview,
+    /// The color picker on the rock's `tint`: opens, hex sets the param and the preview, `Esc`
+    /// closes, the linear row takes HDR values.
+    ColorPicker,
     /// The preview camera is inactive while the panel is hidden.
     PreviewHidden,
     Done,
@@ -406,6 +413,7 @@ fn script(world: &mut World) {
             Step::Fix | Step::WaitFixed => Step::Blend,
             Step::Blend => Step::SaveAs,
             Step::SaveAs => Step::Preview,
+            Step::Preview | Step::ColorPicker => Step::PreviewHidden,
             _ => Step::Done,
         };
         s.go(next);
@@ -687,6 +695,7 @@ fn script(world: &mut World) {
         Step::Blend => blend_step(world, t),
         Step::SaveAs => save_as_step(world, t),
         Step::Preview => preview_step(world, t),
+        Step::ColorPicker => color_picker_step(world, t),
         Step::PreviewHidden => {
             if t == 6 {
                 let cam = world.resource::<MaterialPreview>().camera();
@@ -939,10 +948,8 @@ fn preview_step(world: &mut World, t: u32) {
             ),
         );
         shot(world, "lab_12_preview_red");
-        // Another panel: the preview camera goes inactive (it costs nothing while hidden).
-        world.write_message(InspectorUiCommand::Show(Panel::Compute));
         world.insert_resource(probe);
-        world.resource_mut::<Script>().go(Step::PreviewHidden);
+        world.resource_mut::<Script>().go(Step::ColorPicker);
         return;
     }
     if t > 400 {
@@ -954,6 +961,210 @@ fn preview_step(world: &mut World, t: u32) {
         s.go(Step::Done);
     }
     world.insert_resource(probe);
+}
+
+/// State of the color picker step.
+#[derive(Resource, Default)]
+struct ColorStep {
+    phase: u8,
+    /// Frame of the step when the phase started.
+    mark: u32,
+    /// The color the hex field was given (linear), and the preview center before it.
+    want: Option<LinearRgba>,
+    before: Option<LinearRgba>,
+}
+
+/// The `ColorPicker` of the rock's `tint` in the Materials panel: `(root, picker)`.
+fn tint_picker(world: &mut World) -> Option<(Entity, ColorPicker)> {
+    let id = world.resource::<Lab>().rock.id().untyped();
+    let mut q = world.query::<(Entity, &ParamWidget, &ColorPicker)>();
+    q.iter(world)
+        .find(|(_, w, _)| w.material == id && w.name == "tint" && w.part == Part::Whole)
+        .map(|(e, _, p)| (e, p.clone()))
+}
+
+fn model_tint(world: &World) -> Option<LinearRgba> {
+    let id = world.resource::<Lab>().rock.id().untyped();
+    world
+        .resource::<bevy_prism::inspector_core::InspectorModel>()
+        .materials
+        .iter()
+        .find(|m| m.id == id)
+        .and_then(|m| m.field("tint"))
+        .and_then(|p| match p.value {
+            MatValue::Color(c) => Some(c),
+            _ => None,
+        })
+}
+
+/// The popup (a `FeathersMenuPopup`) of the picker's color input, if open.
+fn color_popup(world: &mut World, input: Entity) -> Option<Entity> {
+    let mut q = world.query_filtered::<(Entity, &ChildOf), With<FeathersMenuPopup>>();
+    q.iter(world).find(|(_, c)| c.parent() == input).map(|(e, _)| e)
+}
+
+fn first_descendant<C: Component>(world: &World, root: Entity) -> Option<Entity> {
+    let mut stack = vec![root];
+    while let Some(e) = stack.pop() {
+        if world.get::<C>(e).is_some() {
+            return Some(e);
+        }
+        if let Some(c) = world.get::<Children>(e) {
+            stack.extend(c.iter());
+        }
+    }
+    None
+}
+
+fn color_close(a: LinearRgba, b: LinearRgba, eps: f32) -> bool {
+    a.to_f32_array().iter().zip(b.to_f32_array()).all(|(x, y)| (x - y).abs() <= eps)
+}
+
+/// The color picker on the rock's `tint`, through real widget events: the swatch button opens the
+/// popup (above the inspector), the hex field (`#2040FF`, committed as a focus loss does) sets
+/// the material param and the preview's center pixel turns blue (read back from the GPU like the
+/// preview step), `Esc` closes the popup, and a linear channel takes an HDR value above 1.
+fn color_picker_step(world: &mut World, t: u32) {
+    if t == 1 {
+        world.init_resource::<ColorStep>();
+        world.init_resource::<PreviewProbe>();
+        let id = world.resource::<Lab>().rock.id().untyped();
+        world.write_message(InspectorUiCommand::SelectMaterial(id));
+        world.write_message(InspectorUiCommand::Show(Panel::Materials));
+        return;
+    }
+    let mut st = world.remove_resource::<ColorStep>().unwrap_or_default();
+    let fail = |world: &mut World, what: String| {
+        let mut s = world.resource_mut::<Script>();
+        s.failures.push(what);
+        s.go(Step::PreviewHidden);
+    };
+    let Some((root, picker)) = tint_picker(world) else {
+        if t > 120 {
+            fail(world, "no color picker on `tint` in the Materials panel".into());
+        } else {
+            world.insert_resource(st);
+        }
+        return;
+    };
+    let _ = root;
+    let since = t - st.mark;
+    match st.phase {
+        // Open the popup with the swatch button, as a click would.
+        0 => {
+            let button = first_descendant::<FeathersMenuToolButton>(world, picker.input());
+            match button {
+                Some(b) => world.trigger(Activate { entity: b }),
+                None => return fail(world, "color input has no swatch button".into()),
+            }
+            st.phase = 1;
+            st.mark = t;
+        }
+        // The popup exists and sits above the inspector root (1000).
+        1 if since == 8 => {
+            let popup = color_popup(world, picker.input());
+            let z = popup.and_then(|p| world.get::<GlobalZIndex>(p)).map(|z| z.0);
+            world.resource_mut::<Script>().ok(
+                popup.is_some() && z.is_some_and(|z| z > 1000),
+                format!("Color picker: swatch opens the popup (z-index {z:?} above the inspector)"),
+            );
+            shot(world, "lab_13_color_picker");
+            // Type a hex in the field.
+            let want = parse_hex("#2040FF", 1.0).expect("hex");
+            st.want = Some(want);
+            if let Some(mut text) = world.get_mut::<EditableText>(picker.hex_input()) {
+                text.queue_edit(TextEdit::SelectAll);
+                text.queue_edit(TextEdit::Insert("#2040FF".into()));
+            }
+            st.phase = 2;
+            st.mark = t;
+        }
+        // Commit it as leaving the field does.
+        2 if since == 3 => {
+            let typed =
+                world.get::<EditableText>(picker.hex_input()).map(|t| t.value().to_string());
+            world.resource_mut::<Script>().ok(
+                typed.as_deref() == Some("#2040FF"),
+                format!("Color picker: hex field holds {typed:?}"),
+            );
+            // The preview before the edit (the red tint of the preview step).
+            let mut probe = world.remove_resource::<PreviewProbe>().unwrap_or_default();
+            st.before = probe.center;
+            probe.center = None;
+            world.insert_resource(probe);
+            world.trigger(FocusLost { entity: picker.hex_input() });
+            st.phase = 3;
+            st.mark = t;
+        }
+        // The param changed (linear), and the preview center turned blue.
+        3 => {
+            if since == 4 {
+                let want = st.want.expect("set in phase 1");
+                let got = model_tint(world);
+                world.resource_mut::<Script>().ok(
+                    got.is_some_and(|g| color_close(g, want, 1e-4)),
+                    format!(
+                        "Color picker: hex #2040FF sets `tint` to linear {want:?} (model {got:?})"
+                    ),
+                );
+            }
+            if since >= 4 && since.is_multiple_of(3) {
+                let mut probe = world.remove_resource::<PreviewProbe>().unwrap_or_default();
+                sample_preview(world, &mut probe);
+                let center = probe.center;
+                world.insert_resource(probe);
+                if let Some(c) = center
+                    && c.blue > c.red * 2.0
+                    && c.blue > 0.05
+                {
+                    let before = st.before;
+                    world.resource_mut::<Script>().ok(
+                        before.is_none_or(|b| b.red > b.blue),
+                        format!("Color picker: preview center was {before:?}, now blue {c:?}"),
+                    );
+                    shot(world, "lab_14_color_picker_blue");
+                    key(world, KeyCode::Escape, Key::Escape, ButtonState::Pressed);
+                    st.phase = 4;
+                    st.mark = t;
+                }
+            }
+            if since > 200 {
+                return fail(world, "color picker: the preview never turned blue".into());
+            }
+        }
+        // `Esc` closes the popup.
+        4 if since == 1 => {
+            key(world, KeyCode::Escape, Key::Escape, ButtonState::Released);
+        }
+        4 if since == 8 => {
+            let open = color_popup(world, picker.input()).is_some();
+            world.resource_mut::<Script>().ok(!open, "Color picker: Esc closes the popup");
+            st.phase = 5;
+            st.mark = t;
+        }
+        // The linear row takes an HDR value (a slider could not).
+        5 if since == 12 => {
+            // The panel rebuilt itself after the popup closed: `picker` is the new one.
+            world.trigger(Activate { entity: picker.toggle() }); // unfold the linear row
+            world.trigger(ValueChange { source: picker.channel(0), value: 3.0f32, is_final: true });
+            st.phase = 6;
+            st.mark = t;
+        }
+        6 if since == 6 => {
+            let got = model_tint(world);
+            world.resource_mut::<Script>().ok(
+                got.is_some_and(|g| (g.red - 3.0).abs() < 1e-4 && g.blue > 0.0),
+                format!("Color picker: linear R = 3.0 (HDR) reaches the model ({got:?})"),
+            );
+            shot(world, "lab_15_color_picker_hdr");
+            // Another panel: the preview camera goes inactive (it costs nothing while hidden).
+            world.write_message(InspectorUiCommand::Show(Panel::Compute));
+            world.resource_mut::<Script>().go(Step::PreviewHidden);
+            return;
+        }
+        _ => {}
+    }
+    world.insert_resource(st);
 }
 
 /// The default path the "Save as…" button offered.
