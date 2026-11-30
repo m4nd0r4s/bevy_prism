@@ -98,7 +98,7 @@ Each BRDF is checked against the same computation on the CPU (error ≤ 6e-5) an
 - `model = Custom | Toon | Foliage | Cloth` **forces forward**: `render_method = Deferred` is a derive error (in a deferred scene, these materials go through forward, like transmission in Bevy). `features(clearcoat | anisotropy | transmission | subsurface)` is also an error.
 - Prepass, shadows and the instanced path (`GpuInstances` + `InstancedMaterial`) work as with `Lit`; the light loop comes along.
 - **Rect lights** (`RectLight`) need the `area_lights` feature of `bevy_prism` (it enables Bevy's LTC LUTs; without it, not even `StandardMaterial` draws the rect light). In `light()`, the rect light arrives as a small source at the center of the rectangle (mean error 0.16/255 against LTC; `light_std::standard` uses the exact LTC). A better representative point is prism-0cz.37.
-- `.mat.ron` accepts `model: Custom` and the built-in models (not yet tested: prism-0cz.38).
+- A dynamic `.mat.ron` takes `model: Custom | Toon | Foliage | Cloth` too (`model: Toon` draws the same pixels as the derive's `shading_toon` golden, 0/255; a `light()` with the wrong signature is the same `prism::light` error with `file:line`). See [materials](materials.md) §12.
 - The inspector shows the material's model in the Materials panel, and the pixel inspector records the lit color from the custom loop (`debug` feature).
 
 ## 5. Running

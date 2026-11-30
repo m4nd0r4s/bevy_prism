@@ -1,0 +1,7 @@
+// `model: Custom` with a `light()` of the wrong signature (tests/dynamic_model.rs): the
+// `prism::light` error with file:line, as in the typed case.
+(
+    shader: "materials/light_bad.wesl",
+    model: Custom,
+    params: ( tint: (1.0, 1.0, 1.0, 1.0) ),
+)

@@ -414,6 +414,7 @@ pub fn save_material_as<'a>(
             "    model: {:?}, cull: {:?},\n",
             d.info.model, d.info.cull
         ));
+        head.push_str(&d.info_flags_ron());
         (head, fields, true)
     } else {
         let (fields, type_path) = typed_fields_any(world, id)?;

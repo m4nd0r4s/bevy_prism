@@ -12,6 +12,7 @@
 //! (
 //!     shader: "materials/lava.wesl",       // instead of `type`
 //!     model: Lit, blend: Opaque, cull: Back,
+//!     reads_scene_color: false, prepass: true, shadows: true, oit: true,
 //!     params: ( flow_speed: 2.0, tint: Rgba(1.0, 0.3, 0.05, 1.0), uv_scale: (4.0, 4.0), steps: U32(8) ),
 //!     textures: ( noise: "textures/noise.png" ),
 //!     variants: ( hot: true ),
@@ -24,6 +25,11 @@
 //!   (without one, the `FallbackImage`). Only `texture_2d` in v0.4.
 //! - `bool`, `U32(..)`, `I32(..)` variants (defs as in the typed case).
 //! - The name (`prism_generated::<name>`) is the file's `name:` or the shader's file name.
+//! - `model: Lit | Unlit | Custom | Toon | Foliage | Cloth` (`Custom` needs a `light()` in the
+//!   module; a wrong signature is the `prism::light` error with `file:line`), and the booleans
+//!   `reads_scene_color`, `prepass`, `shadows`, `oit` are the `#[material(..)]` attributes of the
+//!   same name (prism-0cz.36, prism-0cz.38). `reads_scene_color: true` puts the material in the
+//!   `Transmissive3d` phase and wants `prepass: false` (a warning at registration otherwise).
 //! - v0.4 limits: no `#[storage]`, `#[storage_texture]`, `#[instance]`, `globals(..)`, not
 //!   bindless.
 
@@ -280,6 +286,25 @@ impl DynamicSurfaceDef {
             }
         }
         Ok(())
+    }
+
+    /// The `.mat.ron` root lines (indented, one per key) for the configuration that differs from
+    /// the defaults (`reads_scene_color`, `prepass`, `shadows`, `oit`), for "Save as".
+    pub fn info_flags_ron(&self) -> String {
+        let d = SurfaceMaterialInfo::new("", "");
+        let now = [
+            self.info.reads_scene_color,
+            self.info.prepass,
+            self.info.shadows,
+            self.info.oit,
+        ];
+        let was = [d.reads_scene_color, d.prepass, d.shadows, d.oit];
+        INFO_FLAGS
+            .iter()
+            .zip(now.iter().zip(was))
+            .filter(|(_, (n, w))| **n != *w)
+            .map(|(k, (n, _))| format!("    {k}: {n},\n"))
+            .collect()
     }
 
     /// Name of the uniform struct (`<Name>Params`, as in the derive).
@@ -801,6 +826,14 @@ pub fn register_def(world: &mut World, def: &DynamicSurfaceDef) {
             def.name, def.id
         );
     }
+    if def.info.reads_scene_color && def.info.prepass {
+        warn!(
+            "dynamic material `{}`: `reads_scene_color` with `prepass` on: the material goes into \
+             the prepass and `bevy_prism::scene::depth*`/`normal` read its own surface; use \
+             `reads_scene_color: true, prepass: false` (docs/phase-5-design.md §3.1)",
+            def.name
+        );
+    }
     let (module, source) = def.generated_module();
     world.init_resource::<GeneratedModules>();
     world.resource_scope(|world, mut modules: Mut<GeneratedModules>| {
@@ -1010,6 +1043,10 @@ fn model(l: &Lit) -> Result<ShadingModel, String> {
     .map_err(|_| "`model`: expected Lit, Unlit, Custom, Toon, Foliage or Cloth".into())
 }
 
+/// The boolean `SurfaceMaterialInfo` keys of a `.mat.ron`, in the order [`build_dynamic`] reads
+/// them (`reads_scene_color`, `prepass`, `shadows`, `oit`).
+pub const INFO_FLAGS: [&str; 4] = ["reads_scene_color", "prepass", "shadows", "oit"];
+
 fn cull(l: &Lit) -> Result<Cull, String> {
     match l {
         Lit::Ident(i) if i == "Back" => Ok(Cull::Back),
@@ -1038,6 +1075,8 @@ pub fn build_dynamic(
     let mut info_model = None;
     let mut info_cull = None;
     let mut blend = None;
+    // `reads_scene_color`, `prepass`, `shadows`, `oit` (child overrides parent).
+    let mut flags: [Option<bool>; 4] = [None; 4];
     // (name, type, value) in declaration order, starting from the oldest ancestor.
     let mut params: Vec<(String, MatType, MatValue)> = Vec::new();
     let mut textures: Vec<(String, Option<Handle<Image>>)> = Vec::new();
@@ -1066,6 +1105,13 @@ pub fn build_dynamic(
                         Err(v) => return Err(at(e.span.start, v.0)),
                     })
                 }
+            }
+        }
+        for (slot, key) in INFO_FLAGS.iter().enumerate() {
+            let Some(e) = doc.get(key) else { continue };
+            match e.lit() {
+                Ok(Lit::Bool(b)) => flags[slot] = Some(b),
+                _ => return Err(at(e.span.start, format!("`{key}`: expected true or false"))),
             }
         }
         if let Some(sec) = doc.params.as_ref() {
@@ -1178,6 +1224,11 @@ pub fn build_dynamic(
         if let Some(c) = info_cull {
             i.cull = c;
         }
+        let [reads_scene_color, prepass, shadows, oit] = flags;
+        i.reads_scene_color = reads_scene_color.unwrap_or(i.reads_scene_color);
+        i.prepass = prepass.unwrap_or(i.prepass);
+        i.shadows = shadows.unwrap_or(i.shadows);
+        i.oit = oit.unwrap_or(i.oit);
     });
     for (n, ty, _) in &params {
         def = def.with_param(n, ty.clone());

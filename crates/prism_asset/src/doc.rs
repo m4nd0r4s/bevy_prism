@@ -16,7 +16,20 @@ use crate::value::{Lit, ValueError};
 
 /// Keys accepted at the top level of a `.mat.ron`.
 pub const ROOT_KEYS: &[&str] = &[
-    "type", "parent", "shader", "name", "model", "blend", "cull", "params", "textures", "variants",
+    "type",
+    "parent",
+    "shader",
+    "name",
+    "model",
+    "blend",
+    "cull",
+    "reads_scene_color",
+    "prepass",
+    "shadows",
+    "oit",
+    "params",
+    "textures",
+    "variants",
     "ui",
 ];
 

@@ -864,3 +864,13 @@ Measured on 2026-11-30 (Apple M4 Pro, Metal, `--release`, `grass`, `PRISM_NO_VSY
 - **The window baseline hides how fast the scene really is:** with `PRISM_NO_VSYNC=1` macOS still paces the window at the display's 120 Hz (p50 8.1 ms), so "window vs offscreen" understates the offscreen cost. That is why the v0.3.2 figure (162 -> 135 fps) and this one (118 -> 83 fps) differ.
 - **Cut: none.** The presentation pass is a single full-screen quad (3D) or `ImageNode` (2D + UI) with no MSAA, tonemapping or deband, no shadow views and no Prism per-view jobs (`NoPrismViewJobs`); nothing left to remove. The scene renders into an image instead of a swapchain image in this mode by design (captures work with the screen locked).
 - **Documented instead:** `bevy_prism::example` module docs say that `PRISM_EXIT_AFTER`'s offscreen mode is for checks, not for performance (use `PRISM_CAPTURE=window`, or `PRISM_GPU_TIMINGS=1` for Prism's own GPU time), with these numbers. New test `presentation_camera_cascade_cost_is_negligible` in `bevy_prism/tests/presentation_camera.rs` (fails if the extra view ever costs more than 50 us per frame).
+
+## Deviations (v0.5.1 session 2)
+
+Materials as data: prism-0cz.36, .38, .43 and .20, in this order.
+
+### Dynamic `.mat.ron`: `reads_scene_color` and `model` (prism-0cz.36, prism-0cz.38)
+
+- **Beyond the bead text:** `reads_scene_color: true` alone cannot reproduce `scene_color_water`: the water also needs `prepass = false` (otherwise `scene::depth*` reads its own surface), so the file also takes `prepass`, `shadows` and `oit` (the other boolean `#[material(..)]` attributes that have no GPU-layout effect). `blend`, `cull` and `model` were already there. The `fog`, `double_sided`, `depth_*`, `sort_bias`, `render_method` and `features(..)` attributes are still derive-only.
+- **Same warning as the derive:** `register_def` logs it when a dynamic material has `reads_scene_color` and `prepass` on (it lives in `register_def`, because `add_surface_material` is not on this path).
+- **Acceptance:** the dynamic `scene_water.mat.ron` renders the typed `scene_color_water` golden of `prism_material` at 0/255 (the test compares with that file when the adapter has it, and keeps its own golden); `model: Toon | Foliage | Cloth` equal the typed `shading_*` goldens at 0/255 (also with their own goldens and a `StandardMaterial` control); `model: Custom` with `standard` + `standard_ambient` = `StandardMaterial` (0 px > 2, control with the shadow ignored). The wrong-signature `light()` is the same `prism::light` diagnostic as the derive's (`materials/light_bad.wesl:10`).

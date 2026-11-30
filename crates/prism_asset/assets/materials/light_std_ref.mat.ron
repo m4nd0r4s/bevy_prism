@@ -1,0 +1,14 @@
+// `model: Custom` from a `.mat.ron` (tests/dynamic_model.rs): `light()` and `ambient()` through the
+// `light_std` helpers; `mode: U32(0)` = StandardMaterial (see light_std_ref.wesl).
+(
+    shader: "materials/light_std_ref.wesl",
+    model: Custom,
+    params: (
+        base_color: Rgba(0.8, 0.1, 0.08, 1.0),
+        emissive: (0.0, 0.0, 0.0, 0.0),
+        metallic: 0.0,
+        roughness: 0.5,
+        reflectance: 0.5,
+        mode: U32(0),
+    ),
+)

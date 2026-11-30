@@ -167,7 +167,16 @@ pub fn apply_file<M: MatFields>(
     let doc = MatDoc::parse(src).map_err(|e| MatError::doc(&file, e))?;
     let schema = M::mat_schema();
     let at = |off: usize, msg: String| MatError::doc(&file, doc.error_at(off, msg));
-    for key in ["shader", "model", "cull", "name"] {
+    for key in [
+        "shader",
+        "model",
+        "cull",
+        "name",
+        "reads_scene_color",
+        "prepass",
+        "shadows",
+        "oit",
+    ] {
         if let Some(e) = doc.get(key) {
             return Err(at(
                 e.key_span.start,

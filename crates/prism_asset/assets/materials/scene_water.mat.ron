@@ -1,0 +1,14 @@
+// Dynamic water that reads the scene color (tests/dynamic_model.rs): the `.mat.ron` twin of the
+// typed `SceneWater` (prism_material/tests/scene_material.rs).
+(
+    shader: "materials/scene_water.wesl",
+    model: Unlit,
+    reads_scene_color: true,    // goes to Transmissive3d; needs ScreenSpaceTransmission on the camera
+    prepass: false,             // the depth being read must be the background's, not its own
+    shadows: false,
+    params: (
+        tint: Rgba(0.7, 0.9, 1.0, 1.0),
+        fallback: Rgba(0.05, 0.2, 0.35, 1.0),
+        distortion: 0.015,
+    ),
+)

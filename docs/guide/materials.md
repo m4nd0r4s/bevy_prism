@@ -264,7 +264,7 @@ Requirements:
 
 - On the camera: the prepass the function reads (`DepthPrepass`, `NormalPrepass`, `MotionVectorPrepass`) and `Msaa::Off` (a multisampled texture won't do).
 - On the material: `prepass = false`. The depth being read must be the background's, not the material's own. `add_surface_material` warns when `reads_scene_color` and `prepass = true` are combined.
-- For `color(uv)`: `#[material(reads_scene_color)]` puts the material in the transmissive phase (drawn after the opaque copy), and the camera needs `ScreenSpaceTransmission`. Without the attribute, the material draws before the copy and reads garbage; `has_color()` comes from the camera, not from the material. `.mat.ron` doesn't have the option yet (prism-0cz.36).
+- For `color(uv)`: `#[material(reads_scene_color)]` puts the material in the transmissive phase (drawn after the opaque copy), and the camera needs `ScreenSpaceTransmission`. Without the attribute, the material draws before the copy and reads garbage; `has_color()` comes from the camera, not from the material. In a dynamic `.mat.ron`, write `reads_scene_color: true, prepass: false` (§12).
 
 For kernels, the pure math lives in `bevy_prism::scene::math` (a `prism_shader` library, with nothing from Bevy): `ndc_from_uv`, `uv_from_ndc`, `perspective_near(clip_from_view)`, `linear_depth(ndc_z, near)`, `world_position(world_from_clip, uv, ndc_z)` and `project(clip_from_world, p)`. That's what the `prism_vfx` collision uses with the `view` and `depth` of a `#[view]` kernel ([particles](vfx.md)).
 
@@ -327,7 +327,21 @@ let rock: Handle<Rock> = asset_server.load("materials/rock.mat.ron");
 - Variants identical to the parent's = the same pipeline (`rock_mossy` compiles nothing new).
 - GPU fields (`#[storage]`, `#[storage_texture]`, `#[instance]`, params that are `GpuType` structs) don't come from the file: they keep their `Default`.
 
-**Without a Rust type:** with `shader:` instead of `type:`, the file becomes a `DynamicSurfaceMaterial` (plugin `DynamicSurfaceMaterialPlugin`, component `DynamicMaterial3d`). The param types come from the literal (`2.0` is `f32`, `(1.0, 2.0)` is `vec2`, `Rgba(..)` is a color; integers are `U32(8)`/`I32(-1)`), and the `prism_generated::<name>` module (name = `name:` or the shader's file name) is generated just like the derive's. At runtime, `material.set("moss_amount", 0.9)` changes the value without a new pipeline. There is one generated module per name: two live dynamic materials with the same name and different definitions produce a warning listing both files (`DynamicDefs::conflicts`), and the second one draws with the first one's layout; give one of them a different `name:`.
+**Without a Rust type:** with `shader:` instead of `type:`, the file becomes a `DynamicSurfaceMaterial` (plugin `DynamicSurfaceMaterialPlugin`, component `DynamicMaterial3d`). The param types come from the literal (`2.0` is `f32`, `(1.0, 2.0)` is `vec2`, `Rgba(..)` is a color; integers are `U32(8)`/`I32(-1)`), and the `prism_generated::<name>` module (name = `name:` or the shader's file name) is generated just like the derive's. At runtime, `material.set("moss_amount", 0.9)` changes the value without a new pipeline. The root of a dynamic file also takes `model: Lit | Unlit | Custom | Toon | Foliage | Cloth` (see [lighting](lighting.md)), `cull`, `blend` and the booleans `reads_scene_color`, `prepass`, `shadows` and `oit`, the same as the `#[material(..)]` attributes. For example, a water that reads the scene color:
+
+```ron
+// assets/materials/scene_water.mat.ron
+(
+    shader: "materials/scene_water.wesl",
+    model: Unlit,
+    reads_scene_color: true,   // Transmissive3d; the camera needs ScreenSpaceTransmission
+    prepass: false,            // the depth being read must be the background's, not its own
+    shadows: false,
+    params: ( tint: Rgba(0.7, 0.9, 1.0, 1.0), fallback: Rgba(0.05, 0.2, 0.35, 1.0), distortion: 0.015 ),
+)
+```
+
+The flags are part of the definition (a different one is another pipeline family), and a child file can override its parent's. A dynamic material with `reads_scene_color: true` and `prepass: true` logs the same warning as the derive. These keys are an error in a typed file (the type's attributes decide). There is one generated module per name: two live dynamic materials with the same name and different definitions produce a warning listing both files (`DynamicDefs::conflicts`), and the second one draws with the first one's layout; give one of them a different `name:`.
 
 **Saving:** `prism_asset::save_material(world, id)` writes only what differs from the parent to the file, editing the text in place: comments, order and formatting are preserved, and one edit changes one line. For a material created in code, `save_material_as(world, id, "materials/new.mat.ron")` generates a new file.
 

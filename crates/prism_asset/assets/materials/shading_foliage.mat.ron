@@ -1,0 +1,12 @@
+// `model: Foliage` from a `.mat.ron` (tests/dynamic_model.rs): the twin of the typed `ShadingFoliage`
+// (prism_material/tests/shading_models.rs). `custom` is `Surface.custom` (0 = the defaults).
+(
+    shader: "materials/shading_foliage.wesl",
+    model: Foliage,
+    params: (
+        base_color: Rgba(0.8, 0.1, 0.08, 1.0),
+        metallic: 0.0,
+        roughness: 0.5,
+        custom: (0.0, 0.0, 0.0, 0.0),
+    ),
+)
