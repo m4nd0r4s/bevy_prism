@@ -15,6 +15,10 @@
 //!   the table, and the sphere with the bigger material comes out hotter (golden
 //!   `debug_view_complexity`; with `area_lights` it is `debug_view_complexity_area_lights`, see
 //!   [`COMPLEXITY_GOLDEN`]).
+//! - `view_modes_deferred` (prism-0cz.19): on a deferred camera the modes draw like on a forward
+//!   one (`BaseColor` and `NanInf` against the forward images and the forward goldens): the color
+//!   of a mode is written by the main pass's fragment, so while a mode is on the Prism materials
+//!   draw as `Forward` (`prism_debug::forces_forward`); in `Lit` they stay deferred.
 //! - `complexity_with_specialize_hook` (prism-0cz.30): a material whose `specialize` hook adds a
 //!   fragment def. The table key is the fragment's defs, so the debug defs must be added after
 //!   the hook, otherwise the measurement (which sees the final descriptor) never matches and the
@@ -58,6 +62,60 @@ struct DbgMat {
 struct DbgHeavy {
     #[param]
     tint: Vec4,
+}
+
+/// Deferred vs forward: the spheres (Prism, forward in a mode) are identical; the only difference
+/// is the floor, a lit `StandardMaterial` that the deferred lighting pass rounds by 1/255.
+const DEFERRED_FLOOR: Tolerance = Tolerance::MaxDiff { max: 1, mean: 0.25 };
+
+#[prism_test]
+fn view_modes_deferred(gpu: &mut GpuTestContext) {
+    gpu.app().add_surface_material::<DbgMat>();
+    let forward = PreviewSettings::default();
+    let deferred = PreviewSettings {
+        deferred: true,
+        ..default()
+    };
+    let draw = |gpu: &mut GpuTestContext, settings: &PreviewSettings, view: DebugView| {
+        set_view(gpu, view, false);
+        gpu.render_preview_with(PreviewScene::SpheresRow, settings, |world, anchors| {
+            let h = world.resource_mut::<Assets<DbgMat>>().add(material(0));
+            for t in &anchors.transforms {
+                world.spawn((
+                    Mesh3d(anchors.sphere.clone()),
+                    MeshMaterial3d(h.clone()),
+                    *t,
+                ));
+            }
+        })
+    };
+    // `Lit` stays deferred: the same image as the forward render within the usual deferred
+    // tolerance is not what this test checks (that is `deferred_*` in `surface_reference`); here
+    // the point is that the modes below differ from it.
+    let lit_deferred = draw(gpu, &deferred, DebugView::Lit);
+    for view in [DebugView::BaseColor, DebugView::NanInf] {
+        let f = draw(gpu, &forward, view);
+        let d = draw(gpu, &deferred, view);
+        let diff = gpu.assert_images_match(
+            &format!("debug_view_{}_deferred_vs_forward", view.name()),
+            &f,
+            &d,
+            DEFERRED_FLOOR,
+        );
+        println!(
+            "{}: deferred vs forward max {} / 255",
+            view.name(),
+            diff.max
+        );
+        // And the forward golden of the mode (the same file `view_mode_goldens` checks).
+        gpu.assert_golden(&format!("debug_view_{}", view.name()), &d, DEFERRED_FLOOR);
+        gpu.assert_images_differ(
+            &format!("debug_view_{}_deferred_vs_lit", view.name()),
+            &lit_deferred,
+            &d,
+        );
+    }
+    set_view(gpu, DebugView::Lit, false);
 }
 
 /// A plain material with a `specialize` hook that adds a fragment def after the derive's own

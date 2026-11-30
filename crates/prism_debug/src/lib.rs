@@ -150,6 +150,18 @@ pub fn debug_state() -> (bool, DebugView) {
     )
 }
 
+/// Does the debug variant need the opaque materials in the **forward** main pass? The view modes
+/// (`DebugView::BaseColor` .. `Complexity`) replace the fragment's color, which only the main
+/// pass's fragment can do; in deferred the color comes out of Bevy's lighting pass, which reads
+/// the G-buffer. So while a mode is on, Prism materials draw as `Forward` even on a deferred
+/// camera (prism-0cz.19), and the image equals the forward one. Always `false` without the
+/// `debug` feature, and in `Lit` mode (the pixel inspector and the NaN detector still read the
+/// G-buffer in deferred).
+pub fn forces_forward() -> bool {
+    let (on, view) = debug_state();
+    on && view != DebugView::Lit
+}
+
 #[cfg(feature = "debug")]
 fn set_debug_state(on: bool, view: DebugView) -> bool {
     let old = DEBUG_STATE.load(Ordering::Relaxed);

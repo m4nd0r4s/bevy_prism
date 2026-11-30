@@ -129,7 +129,7 @@ The size includes Bevy's lighting code, so it depends on the Cargo features of t
 
 `Complexity` works on the instanced path (`InstancedMaterial`, label `prism_material_<name>_instanced_main`), on dynamic materials and on materials whose `specialize` hook adds defs: the derive and the dynamic path add the `PRISM_DEBUG*` defs **after** the hook (prism-0cz.30), because the table is keyed by the fragment's defs and the measurement sees the final descriptor. Before this, a hook that added a def left the material dark gray forever.
 
-The modes apply to forward (main pass). In deferred, the color still comes out lit (prism-0cz.19). Depth, view normals and motion vectors will come from the `bevy_dev_tools` overlay in wave 4 (prism-sjr.31).
+**Deferred cameras (prism-0cz.19).** A mode's color is written by the fragment of the main pass; in deferred the color comes out of Bevy's lighting pass, which only reads the G-buffer. So while a mode other than `Lit` is on, Prism materials draw as `Forward` even on a deferred camera (`prism_debug::forces_forward`, read by `SurfaceMaterialInfo::opaque_render_method`, and the touch that turns the variant on makes Bevy re-prepare the materials): `BaseColor` and `NanInf` on a deferred camera are the forward images (only the lit `StandardMaterial` floor of the test scene differs, by 1/255). The cost is that the modes do not show how a material behaves in the G-buffer; in `Lit` the pixel inspector and the NaN detector still read the G-buffer record as before. Depth, view normals and motion vectors will come from the `bevy_dev_tools` overlay in wave 4 (prism-sjr.31).
 
 ## 6. NaN/Inf detector
 
@@ -175,7 +175,7 @@ The `material_lab` example (`inspector` feature) runs this workflow on a `lava` 
 |---|---|
 | `prism_material --features debug --test debug_inspector` | `watch`, pixel fields, two quads, deferred |
 | `prism_material --test debug_binding` (with and without the feature) | without the feature, nothing debug-related in the layout or the shader |
-| `prism_material --features debug --test debug_views` | mode goldens (including `Complexity` and a `specialize` hook that adds a def), NaN in a quadrant, F5/F6/F7 |
+| `prism_material --features debug --test debug_views` | mode goldens (including `Complexity` and a `specialize` hook that adds a def), `BaseColor`/`NanInf` on a deferred camera = forward, NaN in a quadrant, F5/F6/F7 |
 | `prism_compute --test debug_thread` (with and without the feature) | `ComputeJob` in debug; without the feature, no `@group(3)` |
 | `bevy_prism --features debug --test thread_inspector_boids` | thread inspector on boids |
 | `prism_instances --features debug --test debug_instanced` | pixel and `Complexity` on the instanced path |

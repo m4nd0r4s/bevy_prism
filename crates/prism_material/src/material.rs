@@ -434,10 +434,11 @@ impl SurfaceMaterialInfo {
     }
 
     /// `Material::opaque_render_method` (A12: features the G-buffer does not store force
-    /// `Forward` under `Auto`; custom lighting models are always `Forward`).
+    /// `Forward` under `Auto`; custom lighting models are always `Forward`; a debug view mode
+    /// forces `Forward`, prism-0cz.19, see [`prism_debug::forces_forward`]).
     pub fn opaque_render_method(&self) -> OpaqueRendererMethod {
         let f = self.features;
-        if self.model.custom_light() {
+        if self.model.custom_light() || prism_debug::forces_forward() {
             return OpaqueRendererMethod::Forward;
         }
         match self.render_method {
