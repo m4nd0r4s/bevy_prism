@@ -31,7 +31,13 @@ pub(crate) fn measure_complexity(world: &mut World, mut cursor: Local<usize>) {
     let globals = tap.global_defs().unwrap_or_default();
     let mut changed = false;
     for st in stages {
-        if !st.label.starts_with("prism_material_") || !st.label.ends_with("_main") {
+        // `_main` (3D, also `_instanced_main`), `_2d` (`SurfaceMaterial2d`) and `_sprite`: the
+        // main passes. Prepass, deferred and shadow variants have no debug fragment.
+        if !st.label.starts_with("prism_material_")
+            || !["_main", "_2d", "_sprite"]
+                .iter()
+                .any(|suffix| st.label.ends_with(suffix))
+        {
             continue;
         }
         // Only the debug variant's fragment has the `PRISM_DEBUG*` defs.

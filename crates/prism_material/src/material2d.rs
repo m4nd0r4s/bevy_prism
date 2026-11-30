@@ -55,9 +55,11 @@
 //! `AlphaBlend`) and `#[instance]` (via `MeshTag`: `<name>::instance_at(in.tag)`). The type gets
 //! `MatFields` (fields by name).
 //!
-//! **Out of v0.5** (decision P6 and wave 4 Deviations): 2D debug/pixel inspector and
-//! `vertex2d()` `Varyings`. The 2D `.mat.ron`, the dynamic 2D material and the inspector's
-//! Materials panel came in v0.5.1 (prism-0cz.43; `prism_asset`).
+//! **Out of v0.5** (decision P6 and wave 4 Deviations): `vertex2d()` `Varyings`. The 2D
+//! `.mat.ron`, the dynamic 2D material and the inspector's Materials panel came in v0.5.1
+//! (prism-0cz.43; `prism_asset`), and so did debugging (prism-0cz.42): with the `debug` feature the
+//! material has the debug binding at `@group(2) @binding(127)`, the pixel inspector, the view
+//! modes and the NaN detector work (see `docs/guide/debug.md` §8).
 
 use bevy::asset::uuid::Uuid;
 use bevy::prelude::*;
@@ -549,6 +551,9 @@ impl SurfaceMaterial2dAppExt for App {
         }
         self.add_plugins(Material2dPlugin::<M>::default());
         M::register_types(self);
+        // Debug (prism-0cz.42): the id's name and the touch that re-specializes when the debug
+        // variant turns on or the mode changes.
+        prism_debug::register_material(self, M::NAME, crate::plugin::touch_materials_of::<M>);
         // Inspector: read/write by name (the same table as the 3D types).
         let shader = M::info().template_spec().user_asset.to_string();
         self.world_mut()
@@ -619,6 +624,10 @@ pub(crate) fn register_user_module(
 /// template systems (called by [`PrismMaterialPlugin`]).
 pub(crate) fn install(app: &mut App) {
     app.register_wesl_module(SURFACE2D_MODULE, SURFACE2D_WESL)
+        .register_wesl_module(
+            prism_debug::DEBUG_SURFACE2D_MODULE,
+            prism_debug::DEBUG_SURFACE2D_WESL,
+        )
         .register_wesl_module(
             prism_bevy_compat::material2d::SPRITE_MODULE,
             prism_bevy_compat::material2d::SPRITE_WESL,

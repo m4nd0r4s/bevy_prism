@@ -8,6 +8,11 @@
 //!   cargo run -p bevy_prism --features 2d --example material2d
 //!   PRISM_EXIT_AFTER=200 cargo run -p bevy_prism --features 2d --example material2d   # PASS
 //!
+//! With `--features 2d,debug` the script also drives the pixel inspector over the four kinds of 2D
+//! drawable (water and tile `SurfaceMaterial2d`, the dynamic banner and a `SpriteSurface` sprite)
+//! after the captures, requires each report to name the material, and checks that the NaN detector
+//! sees none (prism-0cz.42).
+//!
 //! With `--features 2d,inspector` and `PRISM_INSPECTOR_CHECK=1` (`PRISM_EXIT_AFTER=360`), a script
 //! then opens the Materials panel on the 2D materials, moves a real slider of the banner and checks
 //! that its pixels change (`PRISM_INSPECTOR_SHOTS=<folder>` saves the panel screenshots).
@@ -97,6 +102,9 @@ const BANNER: Vec3 = Vec3::new(0.0, 275.0, 3.0);
 const BANNER_SIZE: Vec2 = Vec2::new(900.0, 60.0);
 const BANNER_LEFT: Vec3 = Vec3::new(0.9, 0.2, 0.4);
 const BANNER_RIGHT: Vec3 = Vec3::new(0.2, 0.5, 0.95);
+/// Frame where the debug script (`--features debug`) starts, after capture "b".
+#[cfg(feature = "debug")]
+const DEBUG_START: u32 = 140;
 /// Script frames: capture "a", start of sprite 0's dissolve, capture "b".
 const CAPTURE_A: u32 = 60;
 const DISSOLVE_AT: u32 = 70;
@@ -126,6 +134,17 @@ fn main() -> AppExit {
     .add_plugins(DynamicSurfaceMaterial2dPlugin)
     .add_systems(Startup, setup)
     .add_systems(Update, (animate, still_glass, verify).chain());
+    #[cfg(feature = "debug")]
+    app.init_resource::<DebugScript>().add_systems(Update, debug_script.after(verify));
+    // `PRISM_DEBUG_VIEW=<mode name>` starts in a view mode (screenshots; the check's captures then
+    // show the mode, so the script's verdict is not meaningful).
+    #[cfg(feature = "debug")]
+    if let Some(v) = std::env::var("PRISM_DEBUG_VIEW")
+        .ok()
+        .and_then(|n| bevy_prism::debug::DebugView::ALL.into_iter().find(|v| v.name() == n))
+    {
+        app.insert_resource(bevy_prism::debug::DebugSettings { view: v, ..default() });
+    }
     #[cfg(feature = "inspector")]
     app.insert_resource(material2d_inspector::InspectorScript::from_env())
         .add_systems(Update, inspector_script.after(verify));
@@ -146,6 +165,86 @@ fn inspector_script(world: &mut World) {
         if let Some((ok, detail)) = check.verdict().map(|(o, d)| (o, d.to_string())) {
             check.set(ok && sok, format!("{detail} | {text}"));
         }
+    }
+}
+
+/// Debug script state: which pixel is selected, and what each report said.
+#[cfg(feature = "debug")]
+#[derive(Resource, Default)]
+struct DebugScript {
+    step: usize,
+    waited: u32,
+    names: Vec<String>,
+    nan: Option<u32>,
+}
+
+/// `(label, world position, expected material name)` of the pixels the debug script selects.
+#[cfg(feature = "debug")]
+const DEBUG_PROBES: [(&str, Vec3, &str); 4] = [
+    ("water", Vec3::new(-500.0, -60.0, 0.0), "water2d"),
+    ("tile", Vec3::new(-280.0, -210.0, 0.0), "tile2d"),
+    ("banner", Vec3::new(0.0, 275.0, 3.0), "banner2d"),
+    ("sprite", Vec3::new(0.0, 90.0, 1.0), "dissolve"),
+];
+
+/// Selects each probe pixel in turn (`DebugSelection::Pixel` on the capture camera), waits for the
+/// report and requires the material's name in it; then reads the NaN detector. The verdict is
+/// merged into the check's (`verify` runs earlier in the frame).
+#[cfg(feature = "debug")]
+#[allow(clippy::too_many_arguments)]
+fn debug_script(
+    mut script: ResMut<DebugScript>,
+    mut check: ResMut<ExampleCheck>,
+    mut selection: ResMut<bevy_prism::debug::DebugSelection>,
+    mut settings: ResMut<bevy_prism::debug::DebugSettings>,
+    reports: Res<bevy_prism::debug::DebugReports>,
+    camera: Single<(Entity, &Camera, &GlobalTransform), With<ExampleCaptureCamera>>,
+    window: Single<&Window, With<PrimaryWindow>>,
+    caps: Res<ExampleCaptures>,
+    frame: Res<bevy::diagnostic::FrameCount>,
+) {
+    if !scripted() || frame.0 < DEBUG_START {
+        return;
+    }
+    let Some(img) = caps.get("b") else { return };
+    let (entity, cam, gt) = *camera;
+    let step = script.step;
+    if step < DEBUG_PROBES.len() {
+        let (label, at, want) = DEBUG_PROBES[step];
+        let Some(pos) = world_to_capture((cam, gt), &window, img, at) else { return };
+        let pos = pos.as_uvec2();
+        if script.waited == 0 {
+            *selection = bevy_prism::debug::DebugSelection::Pixel { camera: entity, pos };
+            settings.nan_detector = true;
+        }
+        script.waited += 1;
+        let report = reports.pixel.as_ref().filter(|p| p.pos == pos && !p.records.is_empty());
+        if let Some(p) = report.filter(|_| script.waited > 6) {
+            let names: Vec<_> = p.records.iter().filter_map(|r| r.material_name.clone()).collect();
+            let found = names.iter().any(|n| n == want);
+            script.names.push(format!("{label}: {want} {}", if found { "ok" } else { "MISSING" }));
+            if !found {
+                script.names.push(format!("(saw {names:?})"));
+            }
+            script.step += 1;
+            script.waited = 0;
+        } else if script.waited > 60 {
+            script.names.push(format!("{label}: no report"));
+            script.step += 1;
+            script.waited = 0;
+        }
+    } else if script.nan.is_none() {
+        script.nan = reports.nan.as_ref().map(|n| n.count);
+        if script.nan.is_some() {
+            *selection = bevy_prism::debug::DebugSelection::None;
+            settings.nan_detector = false;
+        }
+    }
+    let done = script.step >= DEBUG_PROBES.len() && script.nan.is_some();
+    let ok = done && script.names.iter().all(|n| n.ends_with(" ok")) && script.nan == Some(0);
+    if let Some((was_ok, detail)) = check.verdict().map(|(o, d)| (o, d.to_string())) {
+        let text = format!("debug: {}; NaN count {:?}", script.names.join(", "), script.nan);
+        check.set(was_ok && ok, format!("{detail} | {text}"));
     }
 }
 

@@ -157,6 +157,14 @@ impl ErasedSurface2dSource for DynamicSurfaceMaterial2d {
                 image,
             });
         }
+        if prism_debug::ENABLED {
+            // Debug buffer (prism-0cz.42): the same fragment-only binding 127 as the typed 2D
+            // materials, in the 2D material group.
+            bindings.push(ErasedBinding::FragmentStorage {
+                binding: prism_debug::MATERIAL_DEBUG_BINDING,
+                buffer: prism_debug::debug_buffer_handle().id(),
+            });
+        }
         ErasedSurface2dDesc {
             label: format!("{}_material2d", def.name),
             bindings,
@@ -174,7 +182,15 @@ impl ErasedSurface2dSource for DynamicSurfaceMaterial2d {
         _mesh_key: Mesh2dPipelineKey,
         key: &DynKey,
     ) -> Result<(), prism_bevy_compat::material::SpecializedMeshPipelineError> {
-        specialize_material_2d(descriptor, layout, key.name(), &key.shader_defs())
+        specialize_material_2d(descriptor, layout, key.name(), &key.shader_defs())?;
+        // Debug variant (prism-0cz.42): the same as the typed 2D materials.
+        prism_material::specialize::specialize_debug_2d(
+            descriptor,
+            &key.debug(),
+            key.name(),
+            prism_material::specialize::variant_id(key),
+        );
+        Ok(())
     }
 }
 
@@ -256,6 +272,11 @@ impl Plugin for DynamicSurfaceMaterial2dPlugin {
                 sync_defs::<DynamicSurfaceMaterial2d>.after(bevy::asset::AssetEventSystems),
             );
         crate::hot::track_material::<DynamicSurfaceMaterial2d>(app);
+        // Debug (prism-0cz.42): toggling it re-specializes the dynamic 2D materials too.
+        prism_debug::register_touch(
+            app,
+            prism_material::plugin::touch_materials_of::<DynamicSurfaceMaterial2d>,
+        );
     }
 }
 

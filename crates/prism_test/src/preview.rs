@@ -227,6 +227,22 @@ pub struct PreviewSession {
 }
 
 impl PreviewSession {
+    /// A session over `target` (2D preview, `preview2d`).
+    #[cfg(feature = "2d")]
+    pub(crate) fn new(
+        target: Handle<Image>,
+        frames: u32,
+        before: std::collections::HashSet<Entity>,
+    ) -> Self {
+        Self {
+            target,
+            frames,
+            before,
+        }
+    }
+}
+
+impl PreviewSession {
     /// The preview camera's target image.
     pub fn target(&self) -> &Handle<Image> {
         &self.target

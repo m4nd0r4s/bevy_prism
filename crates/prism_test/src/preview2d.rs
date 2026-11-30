@@ -138,6 +138,21 @@ impl GpuTestContext {
         (image, r)
     }
 
+    /// Builds `scene` like [`Self::render_preview_2d_with`] and keeps it: capture with
+    /// [`Self::preview_capture`] (also while changing assets, reading debug reports, ...) and
+    /// close it with [`Self::preview_end`]. The 2D camera is the only `Camera2d`.
+    pub fn preview_begin_2d(
+        &mut self,
+        scene: PreviewScene2d,
+        settings: &PreviewSettings2d,
+        spawn: impl FnOnce(&mut World, &PreviewAnchors2d),
+    ) -> crate::PreviewSession {
+        let before: std::collections::HashSet<Entity> =
+            self.world().iter_entities().map(|e| e.id()).collect();
+        let target = self.setup_preview_2d(scene, settings, spawn);
+        crate::PreviewSession::new(target, settings.frames, before)
+    }
+
     fn setup_preview_2d(
         &mut self,
         scene: PreviewScene2d,

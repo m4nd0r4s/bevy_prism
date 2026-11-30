@@ -90,6 +90,7 @@ fn show(reports: Res<DebugReports>) {
 - **Deferred:** the record comes from the G-buffer, and `lit` and `out` are `None`. Lighting happens in Bevy's pass.
 - **`GpuInstances`:** the same record; `input.instance_index` is the instance of the draw.
 - **`DynamicSurfaceMaterial`:** also recorded (the record's name is the definition's name).
+- **2D:** `SurfaceMaterial2d`, `SpriteSurface` and the dynamic 2D material are recorded too, with `pass` = `Mesh2d`/`Sprite` (section 8).
 - Non-Prism materials (`StandardMaterial`) do not show up.
 
 The report arrives 2–3 frames after the request (it is a readback).
@@ -163,13 +164,23 @@ Workflow for finding a NaN: press `F6`; if `reports.nan.count > 0`, press `F7`; 
 
 The `material_lab` example (`inspector` feature) runs this workflow on a `lava` material with a planted `sqrt` of a negative number: `F6` flags the fragments, `F7` jumps to the first one, and the Debug bar shows `emissive`. See the [inspector guide](inspector.md#6-the-material_lab-demo).
 
-## 8. Limits and cost
+## 8. 2D materials and sprites (v0.5.1)
+
+`SurfaceMaterial2d`, `SpriteSurface` and the dynamic 2D material (`2d` feature) are covered too (prism-0cz.42). The debug buffer is bound at **`@group(2) @binding(127)`**, fragment only (`prism_debug::MATERIAL_2D_DEBUG_GROUP`; the 3D materials use group 3), the debug variant is the same `PRISM_DEBUG*` defs (`prism_material::specialize::specialize_debug_2d`, called after the user's `specialize` hook), and `import bevy_prism::debug;` works in `surface2d()` and `sprite()`. Labels are `prism_material_<name>_2d` and `_sprite`.
+
+- **Pixel inspector:** select a pixel of the `Camera2d`. The records have `pass` = `RecordPass::Mesh2d` / `RecordPass::Sprite` (`RecordPass::is_2d()`); the same offsets as 3D, so only what 2D has is filled: `surface.base_color`/`alpha`/`emissive`/`custom` (`Surface2d`; for a sprite, the color `sprite()` returned in `base_color` and `alpha`), `input` (world position with z = 0, uv, vertex color, screen uv, frag coord, `instance_index`, `tag` = `MeshTag`, time), `lit` (the color before tonemapping), `out` (final) and `watch`. `n`, `v`, `diffuse_occlusion` and the other `Surface` fields are zero. `visible` is the nearest fragment with alpha 1.
+- **View modes:** `BaseColor` (`Surface2d.color`), `Normal` (flat +Z), `Emissive`, `Alpha`, `MaterialId`, `VariantId`, `Overdraw` (additive, no depth test), `NanInf`, `Complexity`. `Roughness`, `Metallic` and `Occlusion` do not exist in 2D and draw like `Lit`. `Complexity` uses its own scale (2 KB blue, 16 KB red; a composed 2D fragment is 5-13 KB, a sprite is heavier because of Bevy's sprite functions).
+- **NaN/Inf:** the `Surface2d` (or the sprite color), the lit color and the output; the pixel inspector's `surface.bad_fields()` names the field (`base_color` for a NaN in `color`).
+- The debug bar shows "(2D)" and the alpha instead of the roughness for these records.
+- Tests: `prism_material --features debug,2d,prism_test/2d --test debug2d` (pixel, sprite, modes, `Complexity`, NaN), `--test debug_binding2d` (with and without `debug`), `prism_asset --features debug,2d,prism_test/2d --test debug_dynamic2d`; the `material2d` example with `2d,debug` checks the inspector on the water, a tile, the dynamic banner and a sprite.
+
+## 9. Limits and cost
 
 - **R5:** the debug buffer takes one fragment storage buffer in every Prism material. If the material is already at the per-stage limit, the pipeline is rejected with the list of bindings and the hint "disable the `debug` feature or reduce the `#[storage]` fields".
 - The material id is per type (the name), not per asset (prism-0cz.20).
 - The debug's internal mirrors are `CpuMirror<DebugWord>`, so they don't show up in a `Single<&CpuMirror<u32>>` query.
 
-## 9. Tests
+## 10. Tests
 
 | Test | What |
 |---|---|
@@ -180,3 +191,6 @@ The `material_lab` example (`inspector` feature) runs this workflow on a `lava` 
 | `bevy_prism --features debug --test thread_inspector_boids` | thread inspector on boids |
 | `prism_instances --features debug --test debug_instanced` | pixel and `Complexity` on the instanced path |
 | `prism_asset --features debug --test debug_dynamic` | pixel and `Complexity` on a dynamic material |
+| `prism_material --features debug,2d,prism_test/2d --test debug2d` | pixel (mesh and sprite), view modes, `Complexity`, NaN in 2D |
+| `prism_material --features 2d,prism_test/2d --test debug_binding2d` (with and without `debug`) | binding 127 in `@group(2)` only with the feature |
+| `prism_asset --features debug,2d,prism_test/2d --test debug_dynamic2d` | pixel, mode and `Complexity` on a dynamic 2D material |

@@ -104,6 +104,20 @@ pub enum RecordPass {
     Forward,
     /// Deferred G-buffer: lighting happens in Bevy's lighting pass (`lit = n/a`).
     Deferred,
+    /// A `SurfaceMaterial2d` (`Mesh2d`): `surface.base_color`/`alpha`/`emissive`/`custom` are the
+    /// `Surface2d`; `lit` is `color + emissive` before tonemapping, `out` the final color. The
+    /// other `Surface` fields, `n`, `v` and `diffuse_occlusion` are zero (no lighting in 2D).
+    Mesh2d,
+    /// A `SpriteSurface`: `surface.base_color` and `alpha` are the color `sprite()` returned
+    /// (before tonemapping, which is `lit`); the other fields are zero.
+    Sprite,
+}
+
+impl RecordPass {
+    /// Is it a 2D fragment (`Mesh2d` or `Sprite`)?
+    pub fn is_2d(self) -> bool {
+        matches!(self, Self::Mesh2d | Self::Sprite)
+    }
 }
 
 /// A fragment of the selected pixel.
@@ -185,18 +199,20 @@ pub fn decode_record(w: &[u32], names: &crate::DebugMaterialNames) -> Option<Pix
     let i = record::INPUT;
     let s = record::SURFACE;
     let flags = w[record::FLAGS];
-    let deferred = w[record::PASS] == 1;
+    let pass = match w[record::PASS] {
+        1 => RecordPass::Deferred,
+        2 => RecordPass::Mesh2d,
+        3 => RecordPass::Sprite,
+        _ => RecordPass::Forward,
+    };
+    let deferred = pass == RecordPass::Deferred;
     let complete = state == 2;
     let lit_valid = complete && flags & 2 != 0;
     Some(PixelRecord {
         material: w[record::MATERIAL],
         material_name: names.get(w[record::MATERIAL]).map(str::to_string),
         variant: w[record::VARIANT],
-        pass: if deferred {
-            RecordPass::Deferred
-        } else {
-            RecordPass::Forward
-        },
+        pass,
         complete,
         frag_coord: v4(w, record::FRAG_COORD),
         input: SurfaceInputValues {

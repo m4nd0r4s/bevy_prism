@@ -481,6 +481,12 @@ impl DynKey {
     pub(crate) fn name(&self) -> &'static str {
         self.spec.info.name
     }
+
+    /// The debug part of the key (the 2D path adds the debug defs itself).
+    #[cfg(feature = "2d")]
+    pub(crate) fn debug(&self) -> prism_debug::DebugKey {
+        self.debug
+    }
 }
 
 impl PartialEq for DynKey {

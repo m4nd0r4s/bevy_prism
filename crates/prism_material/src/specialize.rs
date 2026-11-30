@@ -184,6 +184,51 @@ pub fn specialize_debug(
     if !main && !deferred {
         return;
     }
+    apply_debug(
+        descriptor,
+        prism_debug::MATERIAL_DEBUG_GROUP,
+        debug,
+        material,
+        variant,
+        main,
+    );
+}
+
+/// The debug variant of a 2D material or sprite (`2d` feature, prism-0cz.42): the same fragment
+/// defs as [`specialize_debug`], with the debug buffer in the 2D material group
+/// ([`prism_debug::MATERIAL_2D_DEBUG_GROUP`]). Every 2D pipeline is a main pass, so there is no
+/// prepass/deferred filter. Call it **after** the user's `specialize` hook (the `Complexity`
+/// table is keyed by the fragment defs).
+pub fn specialize_debug_2d(
+    descriptor: &mut RenderPipelineDescriptor,
+    debug: &prism_debug::DebugKey,
+    material: &str,
+    variant: u32,
+) {
+    if !debug.is_on() {
+        return;
+    }
+    apply_debug(
+        descriptor,
+        prism_debug::MATERIAL_2D_DEBUG_GROUP,
+        debug,
+        material,
+        variant,
+        true,
+    );
+}
+
+/// Shared by [`specialize_debug`] and [`specialize_debug_2d`]: adds the `PRISM_DEBUG*` defs to
+/// the fragment (`main`: the main pass, which also gets the `Complexity` size and the `Overdraw`
+/// blend and depth state).
+fn apply_debug(
+    descriptor: &mut RenderPipelineDescriptor,
+    group: u32,
+    debug: &prism_debug::DebugKey,
+    material: &str,
+    variant: u32,
+    main: bool,
+) {
     let Some(frag) = descriptor.fragment.as_mut() else {
         return;
     };
@@ -193,8 +238,9 @@ pub fn specialize_debug(
         let key = prism_debug::complexity::key(prism_debug::name_id(material), &frag.shader_defs);
         prism_debug::complexity::kb(prism_debug::complexity::bytes(key))
     });
-    frag.shader_defs
-        .extend(prism_debug::material_defs(debug, material, variant));
+    frag.shader_defs.extend(prism_debug::material_defs_in(
+        group, debug, material, variant,
+    ));
     if let Some(kb) = complexity {
         for d in frag.shader_defs.iter_mut() {
             if let ShaderDefVal::UInt(n, v) = d

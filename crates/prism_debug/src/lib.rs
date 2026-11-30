@@ -10,7 +10,8 @@
 //! |---|---|
 //! | module `bevy_prism::debug` | [`DEBUG_WESL`], registered by [`install`] |
 //! | module `bevy_prism::debug_surface` (templates) | [`DEBUG_SURFACE_WESL`], registered by `prism_material` |
-//! | binding in materials | `@group(3) @binding(127)`, fragment only ([`MATERIAL_DEBUG_BINDING`]) |
+//! | module `bevy_prism::debug_surface2d` (2D templates) | [`DEBUG_SURFACE2D_WESL`], registered by `prism_material` (`2d`) |
+//! | binding in materials | `@group(3) @binding(127)` (2D: `@group(2)`), fragment only ([`MATERIAL_DEBUG_BINDING`]) |
 //! | binding in kernels | `@group(3) @binding(0)`, only in the selected job ([`KERNEL_DEBUG_GROUP`]) |
 //! | material debug variant | [`DebugKey`] in the pipeline key, defs from [`material_defs`] |
 //! | selection | [`DebugSelection`] and [`DebugSettings`] (resources) |
@@ -62,8 +63,15 @@ pub const DEBUG_SURFACE_MODULE: &str = "bevy_prism::debug_surface";
 /// Source of `bevy_prism::debug_surface` (imports `bevy_prism::surface`).
 pub const DEBUG_SURFACE_WESL: &str = include_str!("wesl/debug_surface.wesl");
 
+/// Path of the WESL module used by the 2D fragment templates (`SurfaceMaterial2d`, `SpriteSurface`).
+pub const DEBUG_SURFACE2D_MODULE: &str = "bevy_prism::debug_surface2d";
+/// Source of `bevy_prism::debug_surface2d` (imports `bevy_prism::surface2d`).
+pub const DEBUG_SURFACE2D_WESL: &str = include_str!("wesl/debug_surface2d.wesl");
+
 /// `@group` of the debug binding in materials (the material group in Bevy 0.20).
 pub const MATERIAL_DEBUG_GROUP: u32 = 3;
+/// `@group` of the debug binding in 2D materials and sprites (their material group is 2).
+pub const MATERIAL_2D_DEBUG_GROUP: u32 = 2;
 /// `@binding` of the debug buffer in materials (outside the ranges for user bindings 0–99,
 /// instances 100 and globals 110–125).
 pub const MATERIAL_DEBUG_BINDING: u32 = 127;
@@ -219,12 +227,23 @@ pub fn name_id(name: &str) -> u32 {
 /// Main-pass fragment defs (and deferred G-buffer defs) of a material in the debug variant:
 /// `PRISM_DEBUG`, group/binding, the mode and the ids. Empty when the variant is off.
 pub fn material_defs(key: &DebugKey, material: &str, variant: u32) -> Vec<ShaderDefVal> {
+    material_defs_in(MATERIAL_DEBUG_GROUP, key, material, variant)
+}
+
+/// Like [`material_defs`], for a material whose bind group is `group` (3D: [`MATERIAL_DEBUG_GROUP`],
+/// 2D and sprites: [`MATERIAL_2D_DEBUG_GROUP`]).
+pub fn material_defs_in(
+    group: u32,
+    key: &DebugKey,
+    material: &str,
+    variant: u32,
+) -> Vec<ShaderDefVal> {
     if !key.is_on() {
         return Vec::new();
     }
     vec![
         ShaderDefVal::Bool("PRISM_DEBUG".into(), true),
-        ShaderDefVal::UInt("PRISM_DEBUG_GROUP".into(), MATERIAL_DEBUG_GROUP),
+        ShaderDefVal::UInt("PRISM_DEBUG_GROUP".into(), group),
         ShaderDefVal::UInt("PRISM_DEBUG_BINDING".into(), MATERIAL_DEBUG_BINDING),
         ShaderDefVal::UInt("PRISM_DEBUG_VIEW".into(), key.view() as u32),
         ShaderDefVal::UInt("PRISM_DEBUG_MATERIAL".into(), name_id(material)),

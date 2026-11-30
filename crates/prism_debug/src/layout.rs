@@ -55,7 +55,7 @@ pub mod record {
     pub const STATE: usize = 0;
     /// Material id (`prism_debug::name_id` of the name).
     pub const MATERIAL: usize = 1;
-    /// 0 forward, 1 deferred (G-buffer).
+    /// 0 forward, 1 deferred (G-buffer), 2 `SurfaceMaterial2d`, 3 `SpriteSurface`.
     pub const PASS: usize = 2;
     /// Bit 0: front-facing; bit 1: `lit` valid.
     pub const FLAGS: usize = 3;
@@ -114,6 +114,23 @@ mod tests {
         const { assert!(RECORD_WATCH + WATCH_SLOTS * WATCH_WORDS <= RECORD_WORDS) };
         const { assert!(record::OUT + 4 <= RECORD_WATCH) };
         let s = crate::DEBUG_SURFACE_WESL;
+        // The 2D fragments write the same record (`debug_surface2d.wesl`).
+        let s2 = crate::DEBUG_SURFACE2D_WESL;
+        for (off, what) in [
+            (record::INPUT, "vec3<f32>(world_position"),
+            (record::INPUT + 30, "time);"),
+            (record::SURFACE, "color);"),
+            (record::SURFACE + 3, "alpha);"),
+            (record::SURFACE + 11, "emissive);"),
+            (record::SURFACE + 24, "custom);"),
+            (record::LIT, "lit);"),
+            (record::OUT, "out);"),
+        ] {
+            assert!(
+                s2.contains(&format!("(b + {off}u, {what}")),
+                "offset {off} of `{what}` does not match debug_surface2d.wesl"
+            );
+        }
         for (off, what) in [
             (record::INPUT, "sin.world_position"),
             (record::INPUT + 30, "sin.time"),

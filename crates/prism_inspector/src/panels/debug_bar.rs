@@ -162,16 +162,25 @@ pub(crate) fn update(
         let mut s = match inspector.pixel() {
             Some(p) => match p.visible_record() {
                 Some(r) => {
+                    // 2D fragments (`SurfaceMaterial2d`, `SpriteSurface`) have an alpha instead
+                    // of a roughness (prism-0cz.42).
+                    let (channel, value) = if r.pass.is_2d() {
+                        ("alpha", r.surface.alpha)
+                    } else {
+                        ("rough", r.surface.roughness)
+                    };
                     format!(
-                        "pixel {:?}: {} fragment(s); visible {} (instance {}), base {:.3} {:.3} {:.3}, rough {:.3}{}",
+                        "pixel {:?}: {} fragment(s); visible {}{} (instance {}), base {:.3} {:.3} {:.3}, {} {:.3}{}",
                         p.pos,
                         p.fragments,
                         r.material_name.as_deref().unwrap_or("?"),
+                        if r.pass.is_2d() { " (2D)" } else { "" },
                         r.input.instance_index,
                         r.surface.base_color.x,
                         r.surface.base_color.y,
                         r.surface.base_color.z,
-                        r.surface.roughness,
+                        channel,
+                        value,
                         match r.lit {
                             Some(l) => format!(", lit {:.3} {:.3} {:.3}", l.x, l.y, l.z),
                             None => ", lit n/a".into(),

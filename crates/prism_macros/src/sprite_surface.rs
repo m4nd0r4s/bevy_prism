@@ -190,6 +190,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
         .specialize
         .as_ref()
         .map(|h| quote!(#h(pipeline, descriptor, layout, key)?;));
+    let shadow_names = crate::surface_material_2d::shadow_field_names(&shadow_fields);
     let name_lit = &name;
     let label = format!("{name}_sprite");
     let uniform_slot = lit(100);
@@ -219,12 +220,37 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                 #(#shadow_fields,)*
             }
 
+            /// `Bindings` + the debug buffer (`@group(2) @binding(127)`, fragment only;
+            /// prism-0cz.42).
+            #[derive(#p::AsBindGroup)]
+            pub struct BindingsDebug {
+                #[uniform(#uniform_slot)]
+                pub params: #params_ident,
+                #(#shadow_fields,)*
+                #[storage(127, visibility(fragment))]
+                pub __prism_debug: #p::Handle<#p::ShaderBuffer>,
+            }
+
+            impl ::core::convert::From<Bindings> for BindingsDebug {
+                fn from(b: Bindings) -> Self {
+                    Self {
+                        params: b.params,
+                        #(#shadow_names: b.#shadow_names,)*
+                        __prism_debug: #p::debug::debug_buffer_handle(),
+                    }
+                }
+            }
+
+            /// The bind group struct in use: with the debug binding only under the `debug` feature.
+            pub type Active = #p::debug::Pick<Bindings, BindingsDebug>;
+
             /// `Copy` (Bevy's `CombinedBindGroupData` is `repr(packed)`) and opaque `Reflect`
             /// (`SpriteMaterialExtension<M>` reflects `M::Data`): `#[variant]` fields must be `Copy`.
             #[derive(Clone, Copy, PartialEq, Eq, Hash, #p::Reflect)]
             #[reflect(opaque, Clone)]
             pub struct Key {
                 pub has: u32,
+                pub debug: #p::debug::DebugKey,
                 #(#variant_fields,)*
             }
         }
@@ -266,7 +292,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
         #[automatically_derived]
         impl #p::AsBindGroup for #ident {
             type Data = #module::Key;
-            type Param = <#module::Bindings as #p::AsBindGroup>::Param;
+            type Param = <#module::Active as #p::AsBindGroup>::Param;
 
             fn label() -> &'static str {
                 #label
@@ -278,6 +304,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                 #(#has_values)*
                 #module::Key {
                     has,
+                    debug: #p::debug::DebugKey::current(),
                     #(#variant_values,)*
                 }
             }
@@ -290,8 +317,10 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                 force_no_bindless: bool,
                 output: &mut #p::BindGroupBuilder,
             ) -> ::core::result::Result<(), #p::AsBindGroupError> {
-                <#module::Bindings as #p::AsBindGroup>::build_bind_group(
-                    &self.__prism_bindings(),
+                <#module::Active as #p::AsBindGroup>::build_bind_group(
+                    &<#module::Active as ::core::convert::From<#module::Bindings>>::from(
+                        self.__prism_bindings(),
+                    ),
                     layout,
                     render_device,
                     param,
@@ -304,7 +333,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                 render_device: &#p::RenderDevice,
                 force_no_bindless: bool,
             ) -> ::std::vec::Vec<#p::BindGroupLayoutEntry> {
-                <#module::Bindings as #p::AsBindGroup>::bind_group_layout_entries(
+                <#module::Active as #p::AsBindGroup>::bind_group_layout_entries(
                     render_device,
                     force_no_bindless,
                 )
@@ -333,7 +362,17 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                     <Self as #ms::SpriteSurface>::NAME,
                     &defs,
                 )?;
+                // The hook takes `key` by value.
+                let debug_key = k.debug;
+                let debug_variant = #m::specialize::variant_id(k);
                 #hook
+                // Debug variant (prism-0cz.42): after the user hook (see the 3D derive).
+                #m::specialize::specialize_debug_2d(
+                    descriptor,
+                    &debug_key,
+                    <Self as #ms::SpriteSurface>::NAME,
+                    debug_variant,
+                );
                 ::core::result::Result::Ok(())
             }
         }

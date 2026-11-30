@@ -37,5 +37,9 @@ name = "debug_dynamic"
 required-features = ["debug"]
 
 [[test]]
+name = "debug_dynamic2d"
+required-features = ["debug", "2d"]
+
+[[test]]
 name = "mat2d"
 required-features = ["2d"]

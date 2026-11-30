@@ -11,6 +11,10 @@ import bevy_sprite_render::mesh2d::{
 };
 import bevy_prism::sprite::SpriteInput;
 
+// Debug (v0.5.1 session 3, prism-0cz.42): only in the debug variant.
+@if(PRISM_DEBUG)
+import bevy_prism::{debug, debug_surface2d};
+
 @if(TONEMAP_IN_SHADER)
 import bevy_core_pipeline::tonemapping;
 @if(SRGB_OUTPUT)
@@ -27,8 +31,12 @@ fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
     in.screen_uv = (mesh.position.xy - view.viewport.xy) / view.viewport.zw;
     in.instance_index = mesh.instance_index;
     in.time = globals.time;
+@if(PRISM_DEBUG)
+    debug::begin_fragment(mesh.position, view.viewport, constants::PRISM_DEBUG_MATERIAL, constants::PRISM_DEBUG_VARIANT, 3u);
 
     var color = {{USER_MODULE}}::sprite(in);
+@if(PRISM_DEBUG)
+    let prism_lit = color;
 
 @if(TONEMAP_IN_SHADER)
     color = tonemapping::tone_mapping(color, view.color_grading);
@@ -36,5 +44,13 @@ fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
     color = vec4(linear_to_srgb(color.rgb), color.a);
 @if(OKLAB_OUTPUT)
     color = vec4(linear_rgb_to_oklab(color.rgb), color.a);
+@if(PRISM_DEBUG) {
+    debug_surface2d::record_fragment2d(in.world_position, in.uv, vec4<f32>(1.0), in.screen_uv, in.frag_coord, in.instance_index, 0u, in.time, prism_lit.rgb, prism_lit.a, vec3<f32>(0.0), vec4<f32>(0.0), prism_lit, color);
+    let prism_bad = debug::is_bad_vec4(prism_lit) || debug::is_bad_vec4(color);
+    if prism_bad && debug::nan_detector_on() {
+        debug::report_nan(mesh.position);
+    }
+    color = debug_surface2d::view_color2d(constants::PRISM_DEBUG_VIEW, color, prism_lit.rgb, prism_lit.a, vec3<f32>(0.0), constants::PRISM_DEBUG_MATERIAL, constants::PRISM_DEBUG_VARIANT, prism_bad, constants::PRISM_DEBUG_COMPLEXITY);
+}
     return color;
 }

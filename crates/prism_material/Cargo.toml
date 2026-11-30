@@ -47,6 +47,14 @@ name = "debug_views"
 required-features = ["debug"]
 
 [[test]]
+name = "debug2d"
+required-features = ["debug", "2d"]
+
+[[test]]
+name = "debug_binding2d"
+required-features = ["2d"]
+
+[[test]]
 name = "material2d"
 required-features = ["2d"]
 

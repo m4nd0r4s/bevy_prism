@@ -167,6 +167,8 @@ impl SpriteSurfaceAppExt for App {
         }
         self.add_plugins(SpriteMaterialPlugin::<M>::default());
         M::register_types(self);
+        // Debug (prism-0cz.42): see `add_surface_material_2d`.
+        prism_debug::register_material(self, M::NAME, crate::plugin::touch_materials_of::<M>);
         // Inspector: read/write by name (the same table as the 3D and `Mesh2d` types).
         let shader = M::info().template_spec().user_asset.to_string();
         self.world_mut()

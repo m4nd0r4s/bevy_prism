@@ -12,6 +12,11 @@ import bevy_sprite_render::mesh2d::{
 };
 import bevy_prism::surface2d::Surface2dInput;
 
+// Debug (v0.5.1 session 3, prism-0cz.42): only in the debug variant (`debug` feature +
+// inspector/mode/NaN).
+@if(PRISM_DEBUG)
+import bevy_prism::{debug, debug_surface2d};
+
 @if(TONEMAP_IN_SHADER)
 import bevy_core_pipeline::tonemapping;
 @if(SRGB_OUTPUT)
@@ -32,6 +37,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     sin.instance_index = 0u;
     sin.tag = mesh_functions::get_tag(in.instance_index);
     sin.time = globals.time;
+@if(PRISM_DEBUG)
+    debug::begin_fragment(in.position, view.viewport, constants::PRISM_DEBUG_MATERIAL, constants::PRISM_DEBUG_VARIANT, 2u);
 
     let s = {{USER_MODULE}}::surface2d(sin);
     var color = vec4<f32>(s.color + s.emissive, s.alpha);
@@ -48,11 +55,21 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         color.a = 1.0;
     }
 
+@if(PRISM_DEBUG)
+    let prism_lit = color;
 @if(TONEMAP_IN_SHADER)
     color = tonemapping::tone_mapping(color, view.color_grading);
 @if(SRGB_OUTPUT)
     color = vec4(linear_to_srgb(color.rgb), color.a);
 @if(OKLAB_OUTPUT)
     color = vec4(linear_rgb_to_oklab(color.rgb), color.a);
+@if(PRISM_DEBUG) {
+    debug_surface2d::record_mesh2d(sin, s, prism_lit, color);
+    let prism_bad = debug_surface2d::surface2d_is_bad(s) || debug::is_bad_vec4(prism_lit) || debug::is_bad_vec4(color);
+    if prism_bad && debug::nan_detector_on() {
+        debug::report_nan(in.position);
+    }
+    color = debug_surface2d::view_color2d(constants::PRISM_DEBUG_VIEW, color, s.color, s.alpha, s.emissive, constants::PRISM_DEBUG_MATERIAL, constants::PRISM_DEBUG_VARIANT, prism_bad, constants::PRISM_DEBUG_COMPLEXITY);
+}
     return color;
 }
