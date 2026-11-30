@@ -469,7 +469,13 @@ pub(crate) fn build(app: &mut App) {
                 .chain()
                 .before(prism_inspector_core::InspectorSystems::Commands),
         )
-        .add_systems(Update, raise_popups)
+        .add_systems(
+            Update,
+            (
+                raise_popups,
+                materials::preview_sync.after(apply_ui_commands),
+            ),
+        )
         .add_systems(
             Update,
             (

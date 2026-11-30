@@ -56,6 +56,10 @@ For the selected material, each field has a widget based on its type:
 
 The drop-downs are Feathers `FeathersSelect`s; their popup opens above the panels.
 
+**Preview.** Above the params, the selected material is drawn on a sphere (180 px). A camera of its own renders a UV sphere with one directional light on its own render layer (`PREVIEW_LAYER`, 30), into an image that a `ViewportNode` shows. The sphere holds the **same** material asset the panel edits, so a slider (or any `SetParam`) shows in the preview on the next frame. The scene is built the first time the Materials panel is open and its camera is inactive whenever that panel (or the inspector) is not visible, so it costs nothing otherwise. A material that cannot be previewed (a type not registered with `add_surface_material_asset`, or one that no longer exists) shows the reason instead. In the headless model: `InspectorCommand::PreviewMaterial(Some(id))` / `None`, and the `MaterialPreview` resource (camera, mesh, target image, status).
+
+Note: once opened, the preview adds a second `Camera3d` to the app (inactive when hidden). Systems that use `Single<&Camera>` should filter by their own marker, as the examples do.
+
 Next to each field is the source of the value: `file`, `inherited from <parent>`, `default` or `code`. The "inherit" button resets the field to the parent's value, or to the type's `Default`.
 
 **Save.**
@@ -224,7 +228,7 @@ It checks that the saved file has one changed line and the same comments, that r
 
 ## 7. Limits (v0.4)
 
-- There is no material preview (a sphere in a `ViewportNode`); the material is seen in the scene itself.
+- The preview is a single sphere with a fixed light: no choice of mesh or environment, and no preview for materials that need instance data (`#[instance]`) or scene color.
 - The `*` (unsaved) only clears with Save, not with a file reload (prism-0cz.28).
 - No viewer for cube maps, 1D, integer, depth and compressed formats (the readout works for integer and depth). Multisampled textures are not read.
 - The error overlay is Feathers-only (decision P4). With only the `debug` feature, errors go to the log.

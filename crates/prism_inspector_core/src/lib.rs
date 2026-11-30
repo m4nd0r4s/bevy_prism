@@ -35,6 +35,7 @@ pub mod errors;
 pub mod layout;
 pub mod model;
 pub mod pipelines;
+pub mod preview;
 mod refresh;
 pub mod standard;
 pub mod texel;
@@ -52,6 +53,7 @@ pub use command::{CommandOutcome, InspectorCommand, InspectorPaused, editor_comm
 pub use errors::{ErrorLog, owner_of_label};
 pub use model::*;
 pub use pipelines::PrismPipelines;
+pub use preview::{MaterialPreview, PREVIEW_LAYER, PreviewScene, PreviewStatus};
 pub use refresh::HISTORY;
 
 /// Enables the inspector: the model is updated every frame, Prism's GPU timings stay enabled
@@ -205,6 +207,7 @@ impl Plugin for InspectorCorePlugin {
         app.init_resource::<InspectorModel>()
             .init_resource::<InspectorEnabled>()
             .init_resource::<InspectorState>()
+            .init_resource::<MaterialPreview>()
             .init_resource::<ErrorLog>()
             .init_resource::<prism_compute::PrismTimingSettings>()
             .add_message::<InspectorCommand>()

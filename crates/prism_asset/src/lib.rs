@@ -74,7 +74,8 @@ pub use pipelines_file::{
     PipelinePrewarmPlugin, PipelineRecord, PrewarmCommandsExt, prewarm_now, save_pipeline_record,
 };
 pub use registry::{
-    MaterialSwaps, SurfaceMaterialAssetExt, SurfaceMaterialRegistry, swap_mesh_material,
+    MaterialSwaps, SurfaceMaterialAssetExt, SurfaceMaterialRegistry, strong_handle,
+    swap_mesh_material,
 };
 pub use ron_doc::MatDocEdit;
 pub use save::{

@@ -56,6 +56,8 @@ pub struct RegistryEntry {
     pub remove_mesh_material: fn(&mut EntityWorldMut),
     /// Adds a copy made by `clone_asset` as a new asset.
     pub add_asset: fn(&mut World, Box<dyn Any + Send + Sync>) -> Option<UntypedHandle>,
+    /// A strong handle to the live asset `id` (the same asset, not a copy), if it exists.
+    pub strong_handle: fn(&mut World, UntypedAssetId) -> Option<UntypedHandle>,
 }
 
 /// Registry of the surface materials that have a `.mat.ron` (filled by
@@ -162,6 +164,14 @@ fn add_asset<M: Asset>(world: &mut World, v: Box<dyn Any + Send + Sync>) -> Opti
     Some(world.resource_mut::<Assets<M>>().add(*v).untyped())
 }
 
+fn strong_handle_of<M: Asset>(world: &mut World, id: UntypedAssetId) -> Option<UntypedHandle> {
+    let id = id.try_typed::<M>().ok()?;
+    world
+        .get_resource_mut::<Assets<M>>()?
+        .get_strong_handle(id)
+        .map(Handle::untyped)
+}
+
 fn touch_image_users<M: Asset + MatFields>(world: &mut World, image: AssetId<Image>) -> usize {
     let Some(mut assets) = world.get_resource_mut::<Assets<M>>() else {
         return 0;
@@ -240,6 +250,7 @@ impl SurfaceMaterialAssetExt for App {
                 e.remove::<MeshMaterial3d<M>>();
             },
             add_asset: add_asset::<M>,
+            strong_handle: strong_handle_of::<M>,
         };
         self.world_mut()
             .resource_mut::<SurfaceMaterialRegistry>()
@@ -300,6 +311,27 @@ pub fn swap_mesh_material(
         }
     }
     Ok(())
+}
+
+/// A strong handle to the live material asset `id` (the same asset, not a copy): for the
+/// [`SurfaceMaterialRegistry`] types, `StandardMaterial` and the dynamic material. `None` if the
+/// asset does not exist or its type is not one of those (then
+/// [`swap_mesh_material`] would not accept it either).
+pub fn strong_handle(world: &mut World, id: UntypedAssetId) -> Option<UntypedHandle> {
+    let ty = id.type_id();
+    let typed = world
+        .get_resource::<SurfaceMaterialRegistry>()
+        .and_then(|r| r.by_type(ty).cloned());
+    if let Some(entry) = typed {
+        return (entry.strong_handle)(world, id);
+    }
+    if ty == TypeId::of::<StandardMaterial>() {
+        return strong_handle_of::<StandardMaterial>(world, id);
+    }
+    if ty == TypeId::of::<crate::DynamicSurfaceMaterial>() {
+        return strong_handle_of::<crate::DynamicSurfaceMaterial>(world, id);
+    }
+    None
 }
 
 /// Queue of material swaps applied on the next `Update` (prism-sjr.24): to swap from any system

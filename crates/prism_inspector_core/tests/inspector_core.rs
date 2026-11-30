@@ -677,3 +677,135 @@ fn inspector_core_unsaved_cleared_on_reload() {
     gpu.update_n(2);
     assert_eq!(unsaved(&mut gpu), Some(false));
 }
+
+/// prism-0cz.22: `PreviewMaterial` draws the material on a sphere on its own render layer, with a
+/// camera that is inactive until requested; `SetParam` changes the preview's pixels. The pixels
+/// are read from the preview image with the GPU texel readout (prism-0cz.24).
+#[test]
+fn inspector_core_preview_follows_set_param() {
+    let Some((mut gpu, _fs)) = setup("inspector_core_preview_follows_set_param") else {
+        return;
+    };
+    let h = gpu
+        .world_mut()
+        .resource_mut::<Assets<Rock>>()
+        .add(Rock::default());
+    let id = h.id().untyped();
+    gpu.update_n(2);
+
+    // Nothing is built or drawn until the first request.
+    assert!(gpu.world().resource::<MaterialPreview>().camera().is_none());
+    send(&mut gpu, InspectorCommand::PreviewMaterial(Some(id)));
+    let (camera, mesh, target) = {
+        let p = gpu.world().resource::<MaterialPreview>();
+        assert_eq!(p.status, PreviewStatus::Showing, "{:?}", p.status);
+        (
+            p.camera().expect("camera"),
+            p.mesh().expect("mesh"),
+            p.target().expect("target").id(),
+        )
+    };
+    // The scene is on its own layer, the mesh holds the SAME asset, the camera is active.
+    let layer = bevy::camera::visibility::RenderLayers::layer(PREVIEW_LAYER);
+    assert_eq!(
+        gpu.world()
+            .get::<bevy::camera::visibility::RenderLayers>(camera),
+        Some(&layer)
+    );
+    assert_eq!(
+        gpu.world()
+            .get::<bevy::camera::visibility::RenderLayers>(mesh),
+        Some(&layer)
+    );
+    assert_eq!(
+        gpu.world()
+            .get::<MeshMaterial3d<Rock>>(mesh)
+            .map(|m| m.0.id()),
+        Some(h.id())
+    );
+    assert!(gpu.world().get::<Camera>(camera).unwrap().is_active);
+
+    // The center pixel (sphere) and a corner (background), from the GPU.
+    let px = |gpu: &mut GpuTestContext, pos: UVec2| -> LinearRgba {
+        gpu.world_mut().write_message(InspectorCommand::ReadTexel {
+            image: target,
+            pos,
+            mip: 0,
+            layer: 0,
+        });
+        gpu.update();
+        gpu.update_until("the preview texel", 240, |w| {
+            w.resource::<InspectorState>()
+                .texel()
+                .is_some_and(|t| t.source != TexelSource::Pending)
+        });
+        gpu.world()
+            .resource::<InspectorState>()
+            .texel()
+            .and_then(|t| t.value)
+            .expect("texel value")
+    };
+    let center = UVec2::splat(preview::PREVIEW_SIZE / 2);
+    let corner = UVec2::new(2, 2);
+    // Pipelines compile over the first frames: wait until the sphere shows (differs from the
+    // background).
+    let mut drawn = None;
+    for _ in 0..120 {
+        gpu.update_n(2);
+        let (c, bg) = (px(&mut gpu, center), px(&mut gpu, corner));
+        if (c.red - bg.red).abs() + (c.green - bg.green).abs() + (c.blue - bg.blue).abs() > 0.05 {
+            drawn = Some((c, bg));
+            break;
+        }
+    }
+    let (before, bg) = drawn.expect("the sphere never showed in the preview");
+    assert!(before.red + before.green + before.blue > 0.0, "{before:?}");
+
+    // SetParam (a red tint) changes the preview; the background does not change.
+    send(
+        &mut gpu,
+        InspectorCommand::SetParam {
+            material: id,
+            name: "tint".into(),
+            value: LinearRgba::new(1.0, 0.05, 0.05, 1.0).into(),
+        },
+    );
+    let mut after = before;
+    for _ in 0..60 {
+        gpu.update_n(2);
+        after = px(&mut gpu, center);
+        if (after.red - before.red).abs() > 0.05 {
+            break;
+        }
+    }
+    assert!(
+        after.red > before.red + 0.05 && after.red > after.green * 2.0,
+        "the red tint did not reach the preview: before {before:?}, after {after:?}"
+    );
+    let bg_after = px(&mut gpu, corner);
+    assert!((bg_after.red - bg.red).abs() < 0.01, "{bg:?} {bg_after:?}");
+
+    // Hidden again: the camera goes inactive; a type that is not registered says why.
+    send(&mut gpu, InspectorCommand::PreviewMaterial(None));
+    assert!(!gpu.world().get::<Camera>(camera).unwrap().is_active);
+    assert_eq!(
+        gpu.world().resource::<MaterialPreview>().status,
+        PreviewStatus::Hidden
+    );
+    let other = gpu
+        .world_mut()
+        .resource_mut::<Assets<Mesh>>()
+        .add(Cuboid::default())
+        .id()
+        .untyped();
+    send(&mut gpu, InspectorCommand::PreviewMaterial(Some(other)));
+    assert!(
+        matches!(
+            &gpu.world().resource::<MaterialPreview>().status,
+            PreviewStatus::Unsupported(w) if w.contains("no preview")
+        ),
+        "{:?}",
+        gpu.world().resource::<MaterialPreview>().status
+    );
+    assert!(!gpu.world().get::<Camera>(camera).unwrap().is_active);
+}

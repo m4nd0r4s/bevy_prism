@@ -76,6 +76,9 @@ pub enum InspectorCommand {
         /// The new material (`StandardMaterial`, a surface material with a `.mat.ron`, or dynamic).
         material: UntypedHandle,
     },
+    /// Previews a material on a sphere ([`MaterialPreview`](crate::MaterialPreview)); `None` hides
+    /// the preview (its camera goes inactive).
+    PreviewMaterial(Option<UntypedAssetId>),
     /// Pauses a job (`Paused`).
     PauseJob(Entity),
     /// Unpauses a job (also lifts the quarantine).
@@ -462,6 +465,7 @@ fn apply(world: &mut World, state: &mut InspectorState, c: InspectorCommand) {
                 .map_err(|e| e.to_string());
             outcome(state, r);
         }
+        InspectorCommand::PreviewMaterial(m) => crate::preview::set_preview(world, m),
         InspectorCommand::PauseJob(e) => {
             if let Ok(mut ent) = world.get_entity_mut(e) {
                 ent.insert((Paused, InspectorPaused));

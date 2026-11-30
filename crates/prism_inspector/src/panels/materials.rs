@@ -8,18 +8,21 @@
 
 use bevy::asset::UntypedAssetId;
 use bevy::feathers::controls::OptionIndex;
+use bevy::feathers::tokens;
 use bevy::prelude::*;
+use bevy::ui::widget::ViewportNode;
 use bevy::ui::{Checked, Pressed};
 use bevy::ui_widgets::{Activate, SliderValue, ValueChange};
 use prism_inspector_core::{
-    InspectorCommand, InspectorModel, MaterialEntry, ParamInfo, PipelineStatus, UiHint, ValueSource,
+    InspectorCommand, InspectorModel, MaterialEntry, MaterialPreview, ParamInfo, PipelineStatus,
+    PreviewStatus, UiHint, ValueSource,
 };
 use prism_material::Blend;
 use prism_material::fields::{MatType, MatValue};
 
 use super::{InspectorUi, Panel, clear, fill_list, kv, save_as};
 use crate::widgets::controls::{button, checkbox, number, select, selected_index, slider};
-use crate::widgets::style::{InspectorFonts, TextStyle, column, row, text};
+use crate::widgets::style::{InspectorFonts, TextStyle, border, column, row, text};
 use crate::widgets::vec_input::{VecChange, spawn_vec_input};
 use crate::widgets::{VirtualTable, VirtualTableData};
 
@@ -142,6 +145,7 @@ pub(crate) fn update(
     widgets: Query<(Entity, &ParamWidget, Option<&SliderValue>, Has<Pressed>)>,
     mut outcome: Query<&mut Text, With<OutcomeText>>,
     state: Res<prism_inspector_core::InspectorState>,
+    preview: Res<MaterialPreview>,
 ) {
     let (Some(list), Some(detail)) = (ui.list(Panel::Materials), ui.details(Panel::Materials))
     else {
@@ -184,10 +188,23 @@ pub(crate) fn update(
             format!("{}={}{choice}", p.name, source_tag(&p.source))
         })
         .collect();
+    // The preview node needs the preview camera; the detail is rebuilt when it appears, or when
+    // the preview becomes (un)supported for this material.
+    let preview_key = match (
+        preview.material == Some(m.id),
+        &preview.status,
+        preview.camera(),
+    ) {
+        (true, PreviewStatus::Showing, Some(c)) => format!("preview:{c}"),
+        (true, PreviewStatus::Unsupported(w), _) => format!("preview:{w}"),
+        _ => "preview:none".to_string(),
+    };
+    let mut names = names;
+    names.push(preview_key);
     let key = (m.id, names, m.path.as_ref().map(ToString::to_string));
     if built.as_ref() != Some(&key) {
         clear(&mut commands, &children, detail);
-        build_detail(&mut commands, &fonts, detail, m);
+        build_detail(&mut commands, &fonts, detail, m, &preview);
         *built = Some(key);
         return;
     }
@@ -219,11 +236,72 @@ pub(crate) fn update(
     }
 }
 
+/// Side (logical px) of the preview.
+pub const PREVIEW_PX: f32 = 180.0;
+
+/// The preview of `m`: the preview camera's image in a `ViewportNode`, or why there is none.
+fn build_preview(
+    commands: &mut Commands,
+    fonts: &InspectorFonts,
+    parent: Entity,
+    m: &MaterialEntry,
+    preview: &MaterialPreview,
+) {
+    if preview.material != Some(m.id) {
+        return;
+    }
+    match (&preview.status, preview.camera()) {
+        (PreviewStatus::Showing, Some(camera)) => {
+            commands.spawn((
+                Node {
+                    width: Val::Px(PREVIEW_PX),
+                    height: Val::Px(PREVIEW_PX),
+                    border: UiRect::all(Val::Px(1.0)),
+                    ..default()
+                },
+                ViewportNode::new(camera),
+                border(tokens::FOCUS_RING),
+                PreviewNode,
+                Name::new("prism_inspector: material preview"),
+                ChildOf(parent),
+            ));
+        }
+        (PreviewStatus::Unsupported(why), _) => {
+            commands.spawn((text(fonts, why.clone(), TextStyle::Dim), ChildOf(parent)));
+        }
+        _ => {}
+    }
+}
+
+/// The `ViewportNode` that shows the material preview.
+#[derive(Component)]
+pub struct PreviewNode;
+
+/// Keeps the preview on the material selected in the Materials panel, and hides it (the camera
+/// goes inactive, so it costs nothing) when the panel or the inspector is not visible.
+pub(crate) fn preview_sync(
+    ui: Res<InspectorUi>,
+    model: Res<InspectorModel>,
+    mut sent: Local<Option<Option<UntypedAssetId>>>,
+    mut out: MessageWriter<InspectorCommand>,
+) {
+    let want = (ui.open && ui.panel == Panel::Materials)
+        .then_some(ui.material)
+        .flatten()
+        // Only a material the model lists (the selection can outlive the asset).
+        .filter(|id| model.materials.iter().any(|m| m.id == *id));
+    if *sent != Some(want) {
+        *sent = Some(want);
+        out.write(InspectorCommand::PreviewMaterial(want));
+    }
+}
+
 fn build_detail(
     commands: &mut Commands,
     fonts: &InspectorFonts,
     parent: Entity,
     m: &MaterialEntry,
+    preview: &MaterialPreview,
 ) {
     let head = commands.spawn((row(8.0), ChildOf(parent))).id();
     commands.spawn((
@@ -236,6 +314,7 @@ fn build_detail(
     if let Some(model) = m.model {
         kv(commands, fonts, parent, "model", model.name());
     }
+    build_preview(commands, fonts, parent, m, preview);
     // Save / Save as (`StandardMaterial` has no `.mat.ron`).
     // Line wrap: with the result of the last save next to it, the "Save as <path>" button
     // shrank and its text spilled over the neighboring rows.

@@ -43,12 +43,15 @@ use bevy_prism::debug::{DebugReports, DebugView};
 use bevy_prism::example::{
     ExampleCaptureCamera, ExampleCaptures, ExampleCheck, PrismExamplePlugin,
 };
+use bevy_prism::inspector::panels::materials::PreviewNode;
 use bevy_prism::inspector::panels::materials::{ParamSelect, ParamWidget, Part, SaveButton};
 use bevy_prism::inspector::panels::save_as::{
     SaveAsConfirm, SaveAsDialog, SavePathInput, SavePathStatus,
 };
 use bevy_prism::inspector::{InspectorUiCommand, Panel, ViewCommand, ViewSelection};
-use bevy_prism::inspector_core::{InspectorCommand, InspectorState};
+use bevy_prism::inspector_core::{
+    InspectorCommand, InspectorState, MaterialPreview, PREVIEW_LAYER, PreviewStatus, TexelSource,
+};
 use bevy_prism::material::fields::MatValue;
 use bevy_prism::prelude::*;
 
@@ -88,6 +91,8 @@ const LAVA_FILE: &str = "materials/lab/lava.mat.ron";
 /// Where the script's "Save as" dialog writes (typed without the extension; deleted at the end).
 const SAVE_AS_TYPED: &str = "materials/lab/rock_a_check";
 const SAVE_AS_FILE: &str = "materials/lab/rock_a_check.mat.ron";
+/// The tint the script gives the previewed rock (a strong red).
+const PREVIEW_TINT: LinearRgba = LinearRgba::new(0.95, 0.05, 0.05, 1.0);
 /// The `moss_amount` value the script sets through the slider.
 const EDITED_MOSS: f32 = 0.85;
 
@@ -253,6 +258,10 @@ enum Step {
     /// prism-0cz.25: the drop-downs (the lava's `blend`) and the "Save as…" path dialog.
     Blend,
     SaveAs,
+    /// prism-0cz.22: the material preview in the Materials panel (a sphere in a `ViewportNode`).
+    Preview,
+    /// The preview camera is inactive while the panel is hidden.
+    PreviewHidden,
     Done,
 }
 
@@ -396,6 +405,7 @@ fn script(world: &mut World) {
             Step::Gltf | Step::F6 | Step::WaitNan | Step::F7 | Step::WaitPixel => Step::Fix,
             Step::Fix | Step::WaitFixed => Step::Blend,
             Step::Blend => Step::SaveAs,
+            Step::SaveAs => Step::Preview,
             _ => Step::Done,
         };
         s.go(next);
@@ -676,6 +686,19 @@ fn script(world: &mut World) {
         }
         Step::Blend => blend_step(world, t),
         Step::SaveAs => save_as_step(world, t),
+        Step::Preview => preview_step(world, t),
+        Step::PreviewHidden => {
+            if t == 6 {
+                let cam = world.resource::<MaterialPreview>().camera();
+                let active = cam.and_then(|c| world.get::<Camera>(c)).map(|c| c.is_active);
+                world.resource_mut::<Script>().ok(
+                    active == Some(false),
+                    format!("Preview: camera inactive with the panel hidden ({active:?})"),
+                );
+                world.write_message(InspectorUiCommand::Show(Panel::Materials));
+                world.resource_mut::<Script>().go(Step::Done);
+            }
+        }
         Step::Done => {
             let s = world.resource::<Script>();
             let (ok, text) = verdict(s);
@@ -806,6 +829,133 @@ fn blend_step(world: &mut World, t: u32) {
     }
 }
 
+/// The preview step's samples of the preview image (read from the GPU).
+#[derive(Resource, Default)]
+struct PreviewProbe {
+    center: Option<LinearRgba>,
+    corner: Option<LinearRgba>,
+    drawn: Option<LinearRgba>,
+    tinted: bool,
+    want_center: bool,
+    asked: Option<UVec2>,
+}
+
+/// Records the texel the last request returned (if it arrived) and asks for the next one,
+/// alternating the center of the preview image (the sphere) and a corner (the background).
+fn sample_preview(world: &mut World, probe: &mut PreviewProbe) {
+    let Some(target) = world.resource::<MaterialPreview>().target().map(Handle::id) else {
+        return;
+    };
+    let Some(size) = world.resource::<Assets<Image>>().get(target).map(|i| i.size()) else {
+        return;
+    };
+    let center = size / 2;
+    let corner = UVec2::new(2, 2);
+    if let Some(t) = world.resource::<InspectorState>().texel().cloned()
+        && t.image == target
+        && t.source == TexelSource::Gpu
+        && Some(t.pos) == probe.asked
+    {
+        if t.pos == center {
+            probe.center = t.value;
+        } else {
+            probe.corner = t.value;
+        }
+    }
+    probe.want_center = !probe.want_center;
+    let pos = if probe.want_center { center } else { corner };
+    probe.asked = Some(pos);
+    world.write_message(InspectorCommand::ReadTexel { image: target, pos, mip: 0, layer: 0 });
+}
+
+/// The preview of the hero rock in the Materials panel: the node shows up, the sphere is drawn on
+/// its own render layer (the center of the preview image differs from the background and is not
+/// black, read back from the GPU), a red tint through `SetParam` reaches the preview, and the
+/// camera goes inactive once the panel is not visible.
+fn preview_step(world: &mut World, t: u32) {
+    let id = world.resource::<Lab>().rock.id().untyped();
+    if t == 1 {
+        world.init_resource::<PreviewProbe>();
+        world.write_message(InspectorUiCommand::SelectMaterial(id));
+        world.write_message(InspectorUiCommand::Show(Panel::Materials));
+        return;
+    }
+    let nodes = world.query::<&PreviewNode>().iter(world).count();
+    let status = world.resource::<MaterialPreview>().status.clone();
+    if nodes == 0 {
+        if t > 120 {
+            let mut s = world.resource_mut::<Script>();
+            s.failures.push(format!("no preview node in the Materials panel ({status:?})"));
+            s.go(Step::Done);
+        }
+        return;
+    }
+    // One sample every 3 frames (a GPU readback takes 2-3 frames to arrive).
+    if t % 3 != 0 {
+        return;
+    }
+    let mut probe = world.remove_resource::<PreviewProbe>().unwrap_or_default();
+    sample_preview(world, &mut probe);
+    let sum = |c: LinearRgba| c.red + c.green + c.blue;
+    if probe.drawn.is_none() {
+        if let (Some(c), Some(bg)) = (probe.center, probe.corner)
+            && (sum(c) - sum(bg)).abs() > 0.05
+            && sum(c) > 0.0
+        {
+            probe.drawn = Some(c);
+            let layer_ok = world
+                .resource::<MaterialPreview>()
+                .camera()
+                .and_then(|e| world.get::<bevy::camera::visibility::RenderLayers>(e))
+                .is_some_and(|l| {
+                    l.intersects(&bevy::camera::visibility::RenderLayers::layer(PREVIEW_LAYER))
+                });
+            world.resource_mut::<Script>().ok(
+                status == PreviewStatus::Showing && layer_ok,
+                format!(
+                    "Preview: sphere on layer {PREVIEW_LAYER}, center {c:?} vs background {bg:?}"
+                ),
+            );
+            shot(world, "lab_11_preview");
+            // A red tint through the inspector's own command.
+            world.write_message(InspectorCommand::SetParam {
+                material: id,
+                name: "tint".into(),
+                value: MatValue::Color(PREVIEW_TINT),
+            });
+            probe.tinted = true;
+            probe.center = None;
+        }
+    } else if probe.tinted
+        && let (Some(before), Some(now)) = (probe.drawn, probe.center)
+        && now.red > before.red + 0.05
+        && now.red > now.green * 2.0
+    {
+        world.resource_mut::<Script>().ok(
+            true,
+            format!(
+                "Preview: SetParam tint red reaches the preview, red {:.3} → {:.3}",
+                before.red, now.red
+            ),
+        );
+        shot(world, "lab_12_preview_red");
+        // Another panel: the preview camera goes inactive (it costs nothing while hidden).
+        world.write_message(InspectorUiCommand::Show(Panel::Compute));
+        world.insert_resource(probe);
+        world.resource_mut::<Script>().go(Step::PreviewHidden);
+        return;
+    }
+    if t > 400 {
+        let mut s = world.resource_mut::<Script>();
+        s.failures.push(format!(
+            "preview samples: drawn {:?}, center {:?}, corner {:?}",
+            probe.drawn, probe.center, probe.corner
+        ));
+        s.go(Step::Done);
+    }
+    world.insert_resource(probe);
+}
+
 /// The default path the "Save as…" button offered.
 #[derive(Resource)]
 struct SaveAsDefault(String);
@@ -819,7 +969,7 @@ fn save_as_step(world: &mut World, t: u32) {
     };
     let Some(id) = rock_a else {
         world.resource_mut::<Script>().failures.push("rock_a's Rock not found".into());
-        world.resource_mut::<Script>().go(Step::Done);
+        world.resource_mut::<Script>().go(Step::Preview);
         return;
     };
     match t {
@@ -845,7 +995,7 @@ fn save_as_step(world: &mut World, t: u32) {
                         .resource_mut::<Script>()
                         .failures
                         .push(format!("Save as button: {other:?}"));
-                    world.resource_mut::<Script>().go(Step::Done);
+                    world.resource_mut::<Script>().go(Step::Preview);
                 }
             }
         }
@@ -906,7 +1056,7 @@ fn save_as_step(world: &mut World, t: u32) {
                     outcome.map(|o| o.message)
                 ),
             );
-            world.resource_mut::<Script>().go(Step::Done);
+            world.resource_mut::<Script>().go(Step::Preview);
         }
         _ => {}
     }
