@@ -227,8 +227,27 @@ pub struct TextureEntry {
     /// A page of a text glyph atlas (`bevy::text::FontAtlasSet`): white glyphs with coverage in
     /// alpha, the rest transparent. In the viewer it is almost all checkerboard.
     pub font_atlas: bool,
+    /// How a shader views it (2D, array, 3D, cube).
+    pub view: ViewDimension,
+    /// How a shader samples its format.
+    pub sample: SampleKind,
+    /// How many channels the format has (1 to 4).
+    pub channels: u8,
     /// Graph nodes that read/write it.
     pub consumers: Vec<String>,
+}
+
+/// Where a [`TexelValue`] came from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TexelSource {
+    /// The image's CPU copy (immediate).
+    Cpu,
+    /// A one-texel readback from the GPU.
+    Gpu,
+    /// A GPU readback was requested and has not arrived yet (2-3 frames).
+    Pending,
+    /// The texel cannot be read; the text says why (no `COPY_SRC`, out of range, format, ..).
+    Unavailable(String),
 }
 
 /// Value of a texel read with [`InspectorCommand::ReadTexel`](crate::InspectorCommand).
@@ -240,10 +259,89 @@ pub struct TexelValue {
     pub pos: UVec2,
     /// Requested mip.
     pub mip: u32,
-    /// Layer.
+    /// Layer (array texture) or slice (3D texture).
     pub layer: u32,
-    /// Value (linear), `None` if the texture has no CPU data.
+    /// Value (linear; channels the format lacks are 0 for green and blue and 1 for alpha).
+    /// `None` until the value is available.
     pub value: Option<LinearRgba>,
+    /// Where the value comes from.
+    pub source: TexelSource,
+    /// How many channels the format has (1 to 4): only those are meaningful.
+    pub channels: u8,
+    /// Integer format: the value is an exact integer.
+    pub integer: bool,
+}
+
+impl TexelValue {
+    /// The readout text: `(x, y[, layer z]) = r g b a` with only the channels the format has,
+    /// or the reason there is no value.
+    pub fn describe(&self) -> String {
+        let at = if self.layer > 0 {
+            format!("({}, {}, layer {})", self.pos.x, self.pos.y, self.layer)
+        } else {
+            format!("({}, {})", self.pos.x, self.pos.y)
+        };
+        match (&self.source, self.value) {
+            (TexelSource::Unavailable(why), _) => format!("{at} = {why}"),
+            (TexelSource::Pending, _) | (_, None) => format!("{at} = reading from the GPU..."),
+            (src, Some(c)) => {
+                let all = [c.red, c.green, c.blue, c.alpha];
+                let vals: Vec<String> = all
+                    .iter()
+                    .take(usize::from(self.channels).clamp(1, 4))
+                    .map(|v| {
+                        if self.integer {
+                            format!("{v:.0}")
+                        } else {
+                            format!("{v:.4}")
+                        }
+                    })
+                    .collect();
+                let tag = if *src == TexelSource::Gpu {
+                    " (GPU)"
+                } else {
+                    ""
+                };
+                format!("{at} = {}{tag}", vals.join(" "))
+            }
+        }
+    }
+}
+
+/// How an image is viewed by a shader (the texture view's dimension).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ViewDimension {
+    /// `texture_1d`.
+    D1,
+    /// `texture_2d`.
+    #[default]
+    D2,
+    /// `texture_2d_array` (more than one layer).
+    D2Array,
+    /// `texture_3d`.
+    D3,
+    /// `texture_cube`.
+    Cube,
+    /// `texture_cube_array`.
+    CubeArray,
+}
+
+/// How a shader samples the format.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SampleKind {
+    /// Float, filterable (`textureSample`).
+    #[default]
+    FilterableFloat,
+    /// Float, not filterable (`R32Float`, `Rgba32Float`: `textureLoad` only).
+    UnfilterableFloat,
+    /// Unsigned integer.
+    Uint,
+    /// Signed integer.
+    Sint,
+    /// Depth.
+    Depth,
+    /// Compressed or multi-planar: no viewer.
+    Other,
 }
 
 /// The frame's GPU graph (`PrismGraph`), for the Graph panel.

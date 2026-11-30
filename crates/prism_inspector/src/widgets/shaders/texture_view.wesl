@@ -6,6 +6,8 @@ struct ViewParams {
     channels: vec4<f32>,
     // x = mip, y = exposure (EV), z = 1 shows alpha as gray, w = checkerboard behind
     settings: vec4<f32>,
+    // x = layer or slice (array and 3D viewers), y = channels the format has (1 = gray)
+    extra: vec4<f32>,
 }
 
 @group(1) @binding(0) var<uniform> view: ViewParams;
@@ -15,6 +17,10 @@ struct ViewParams {
 @fragment
 fn fragment(in: UiVertexOutput) -> @location(0) vec4<f32> {
     var c = textureSampleLevel(image, image_sampler, in.uv, view.settings.x);
+    // A single-channel format (R32Float, R8, ...): gray.
+    if view.extra.y < 1.5 {
+        c = vec4<f32>(c.r, c.r, c.r, 1.0);
+    }
     let k = exp2(view.settings.y);
     var rgb = c.rgb * k * view.channels.rgb;
     // A single channel: in gray.

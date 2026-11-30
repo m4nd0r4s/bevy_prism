@@ -86,7 +86,17 @@ A buffer created without `BufferUsages::COPY_SRC` cannot be read back: the panel
 
 ### Textures
 
-The panel lists the live `Image`s and shows the selected one with channels (R/G/B/A), mip and exposure. With the cursor over the image, it shows the texel value. That value comes from the CPU copy. A texture that only exists on the GPU shows "GPU only". So does a render or storage target, because its CPU copy is only the initial fill. The viewer only accepts filterable 2D textures (`Rgba8`, `Bgra8`, `Rgba16Float`, `R8`, `Rg8`).
+The panel lists the live `Image`s and shows the selected one with channels (R/G/B/A), mip and exposure. The viewer draws:
+- 2D textures with a sampler (`Rgba8`, `Rgba16Float`, `R8`, ..);
+- 2D textures a sampler cannot filter (`R32Float`, `Rgba32Float`), with `textureLoad`; a single-channel format is drawn gray;
+- 2D **array** textures and **3D** textures, one **layer** or **slice** at a time (the number field next to `mip`).
+
+Integer and depth formats, cube maps and 1D textures have no viewer ("no viewer: ..." says why), but the readout below still works.
+
+**Texel readout.** With the cursor over the image, or with the manual row (x, y, layer or slice, mip, **Read**), the panel shows the texel value:
+- an image with a CPU copy that tracks the GPU (loaded from a file, filled by code) is read from the CPU, immediately;
+- everything else is read **from the GPU**: render targets and storage textures (their CPU copy is only the initial fill), any `mip > 0`, images without CPU data, formats `Image::get_color_at` does not know. A one-thread compute pass `textureLoad`s the texel into a 16-byte buffer, which is mapped without blocking, so the value arrives 2-3 frames later (`reading from the GPU...` until then, `(GPU)` after). It needs `TEXTURE_BINDING` in the image's usage (a render target always has it) and not `COPY_SRC`; 2D, 2D array and 3D textures of float, integer and depth formats are supported. Only the channels the format has are shown (`R32Float` shows one value, integer formats show exact integers).
+- When it cannot read the texel, the readout says why (out of range, no `TEXTURE_BINDING`, cube map, multisampled, ..) instead of failing.
 
 With A checked, alpha composites the color over a checkerboard: where alpha is 0 you only see the checkerboard. Uncheck A to ignore alpha and see opaque RGB.
 
@@ -216,5 +226,5 @@ It checks that the saved file has one changed line and the same comments, that r
 
 - There is no material preview (a sphere in a `ViewportNode`); the material is seen in the scene itself.
 - The `*` (unsaved) only clears with Save, not with a file reload (prism-0cz.28).
-- The texture under the cursor is only read from the CPU copy. A render target shows "GPU only" (prism-0cz.24).
+- No viewer for cube maps, 1D, integer, depth and compressed formats (the readout works for integer and depth). Multisampled textures are not read.
 - The error overlay is Feathers-only (decision P4). With only the `debug` feature, errors go to the log.

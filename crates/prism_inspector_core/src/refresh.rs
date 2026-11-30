@@ -524,6 +524,9 @@ fn textures(world: &World) -> Vec<TextureEntry> {
                 cpu_data: img.data.is_some() && !gpu_written,
                 gpu_written,
                 font_atlas: atlases.contains(&id),
+                view: view_dimension(img),
+                sample: sample_kind(d.format),
+                channels: crate::texel::channels_of(d.format),
                 consumers: consumers_of(world, &GpuResource::Image(id)),
             }
         })
@@ -535,6 +538,43 @@ fn textures(world: &World) -> Vec<TextureEntry> {
             .then_with(|| a.name.cmp(&b.name))
     });
     out
+}
+
+/// The dimension a shader sees the image with: the image's explicit view descriptor, otherwise
+/// what wgpu infers (a 2D texture with more than one layer is a `texture_2d_array`).
+fn view_dimension(img: &Image) -> ViewDimension {
+    use prism_bevy_compat::render::render_resource::{TextureDimension, TextureViewDimension as V};
+    let d = &img.texture_descriptor;
+    let explicit = img
+        .texture_view_descriptor
+        .as_ref()
+        .and_then(|v| v.dimension);
+    match explicit {
+        Some(V::D1) => ViewDimension::D1,
+        Some(V::D2) => ViewDimension::D2,
+        Some(V::D2Array) => ViewDimension::D2Array,
+        Some(V::D3) => ViewDimension::D3,
+        Some(V::Cube) => ViewDimension::Cube,
+        Some(V::CubeArray) => ViewDimension::CubeArray,
+        None => match d.dimension {
+            TextureDimension::D1 => ViewDimension::D1,
+            TextureDimension::D3 => ViewDimension::D3,
+            TextureDimension::D2 if d.size.depth_or_array_layers > 1 => ViewDimension::D2Array,
+            TextureDimension::D2 => ViewDimension::D2,
+        },
+    }
+}
+
+fn sample_kind(format: prism_gpu::TextureFormat) -> SampleKind {
+    use prism_bevy_compat::render::render_resource::TextureSampleType as T;
+    match format.sample_type(None, None) {
+        Some(T::Float { filterable: true }) => SampleKind::FilterableFloat,
+        Some(T::Float { filterable: false }) => SampleKind::UnfilterableFloat,
+        Some(T::Uint) => SampleKind::Uint,
+        Some(T::Sint) => SampleKind::Sint,
+        Some(T::Depth) => SampleKind::Depth,
+        None => SampleKind::Other,
+    }
 }
 
 /// Render or storage target: the GPU writes it, the CPU copy (if any) stays frozen at the

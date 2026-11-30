@@ -602,7 +602,25 @@ fn inspector_core_textures_atlas_and_render_target() {
             .cloned()
             .expect("texel")
     };
-    assert_eq!(texel(&mut gpu, target).value, None);
+    // A render target has no valid CPU copy: the texel comes from a GPU readback (prism-0cz.24),
+    // pending for a few frames, then a value (the target was never drawn: zeros).
+    let t = texel(&mut gpu, target);
+    assert_eq!(t.source, TexelSource::Pending, "{t:?}");
+    gpu.update_until("the GPU texel", 240, |w| {
+        w.resource::<InspectorState>()
+            .texel()
+            .is_some_and(|t| t.source == TexelSource::Gpu)
+    });
+    let t = gpu
+        .world()
+        .resource::<InspectorState>()
+        .texel()
+        .cloned()
+        .unwrap();
+    assert!(
+        t.value.is_some_and(|c| c.red == 0.0 && c.alpha == 0.0),
+        "{t:?}"
+    );
     let v = texel(&mut gpu, plain).value.expect("CPU copy");
     assert!((v.red - 1.0).abs() < 1e-3 && v.green.abs() < 1e-3, "{v:?}");
 }

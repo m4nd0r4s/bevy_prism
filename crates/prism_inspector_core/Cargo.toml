@@ -29,6 +29,7 @@ debug = [
 
 [dev-dependencies]
 prism_test.workspace = true
+naga.workspace = true
 
 [[test]]
 name = "inspector_custom"

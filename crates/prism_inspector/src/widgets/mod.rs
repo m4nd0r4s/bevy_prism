@@ -8,7 +8,7 @@
 //! | [`virtual_table`] | virtualized table/list (only the visible rows exist) |
 //! | [`tree`] | tree (nested structs) |
 //! | [`plot`] | line/bar chart (`UiMaterial`) |
-//! | [`texture_view`] | texture with channels, mip and exposure (`UiMaterial`) |
+//! | [`texture_view`] | texture (2D, non-filterable, array, 3D) with channels, mip and exposure (`UiMaterial`) |
 //! | [`graph_view`] | read-only DAG with pan/zoom |
 
 pub mod controls;
@@ -28,7 +28,10 @@ pub use graph_view::{GraphBox, GraphLine, GraphView, spawn_graph_view};
 pub use plot::{Plot, PlotMaterial, PlotMode, spawn_plot};
 pub use style::{InspectorFonts, TextStyle, text};
 pub use tabs::{Tab, TabBar, TabChanged, spawn_tabs};
-pub use texture_view::{TextureView, TextureViewMaterial, spawn_texture_view};
+pub use texture_view::{
+    TextureView, TextureViewArrayMaterial, TextureViewLoadMaterial, TextureViewMaterial,
+    TextureViewVolumeMaterial, ViewKind, spawn_texture_view,
+};
 pub use tree::{TreeItem, TreeNode, spawn_tree};
 pub use vec_input::{VecChange, VecComponent, VecInput, spawn_vec_input};
 pub use virtual_table::{
@@ -43,10 +46,16 @@ impl Plugin for InspectorWidgetsPlugin {
     fn build(&self, app: &mut App) {
         bevy::asset::embedded_asset!(app, "shaders/plot.wesl");
         bevy::asset::embedded_asset!(app, "shaders/texture_view.wesl");
+        bevy::asset::embedded_asset!(app, "shaders/texture_view_load.wesl");
+        bevy::asset::embedded_asset!(app, "shaders/texture_view_array.wesl");
+        bevy::asset::embedded_asset!(app, "shaders/texture_view_volume.wesl");
         app.init_resource::<InspectorFonts>()
             .add_plugins((
                 UiMaterialPlugin::<PlotMaterial>::default(),
                 UiMaterialPlugin::<TextureViewMaterial>::default(),
+                UiMaterialPlugin::<TextureViewLoadMaterial>::default(),
+                UiMaterialPlugin::<TextureViewArrayMaterial>::default(),
+                UiMaterialPlugin::<TextureViewVolumeMaterial>::default(),
             ))
             .add_systems(
                 PostUpdate,
@@ -54,7 +63,10 @@ impl Plugin for InspectorWidgetsPlugin {
                     tabs::style_tabs,
                     virtual_table::fill_cells,
                     plot::sync_plots,
-                    texture_view::sync_texture_views,
+                    texture_view::sync_view_materials::<TextureViewMaterial>,
+                    texture_view::sync_view_materials::<TextureViewLoadMaterial>,
+                    texture_view::sync_view_materials::<TextureViewArrayMaterial>,
+                    texture_view::sync_view_materials::<TextureViewVolumeMaterial>,
                     graph_view::sync_graph_views,
                 )
                     .before(bevy::ui::UiSystems::Prepare),

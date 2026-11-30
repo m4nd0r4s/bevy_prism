@@ -16,7 +16,7 @@ use prism_gpu::{GpuBytesMirror, buffer_element};
 use prism_material::SurfaceMaterialTypes;
 use prism_material::fields::{Changed, MatValue};
 
-use crate::model::TexelValue;
+use crate::model::{TexelSource, TexelValue};
 use crate::{ErrorLog, InspectorState};
 
 /// A request to the app (see the [module](self)).
@@ -118,15 +118,17 @@ pub enum InspectorCommand {
         /// The buffer.
         buffer: AssetId<ShaderBuffer>,
     },
-    /// Reads a texel (from the image's CPU copy).
+    /// Reads a texel: from the image's CPU copy when it has one that tracks the GPU (immediate),
+    /// otherwise (render or storage target, `mip > 0`, no CPU data) by a one-texel GPU readback
+    /// that arrives 2-3 frames later ([`TexelSource`](crate::TexelSource), prism-0cz.24).
     ReadTexel {
         /// The image.
         image: AssetId<Image>,
         /// The texel.
         pos: UVec2,
-        /// Mip (only 0 in the CPU copy).
+        /// Mip level.
         mip: u32,
-        /// Layer/slice.
+        /// Layer (array texture) or slice (3D texture).
         layer: u32,
     },
     /// Opens `file:line:col` in the editor (`$PRISM_EDITOR`, default `code -g {file}:{line}:{col}`).
@@ -324,6 +326,66 @@ pub(crate) fn clear_unsaved_on_reload(
     }
 }
 
+/// [`InspectorCommand::ReadTexel`]: the CPU copy when it is valid, otherwise a GPU readback.
+fn read_texel(
+    world: &mut World,
+    state: &mut InspectorState,
+    image: AssetId<Image>,
+    pos: UVec2,
+    mip: u32,
+    layer: u32,
+) {
+    let mut v = TexelValue {
+        image,
+        pos,
+        mip,
+        layer,
+        value: None,
+        source: TexelSource::Cpu,
+        channels: 4,
+        integer: false,
+    };
+    let Some(img) = world.resource::<Assets<Image>>().get(image) else {
+        v.source = TexelSource::Unavailable("the image does not exist".into());
+        state.texel = Some(v);
+        return;
+    };
+    let format = img.texture_descriptor.format;
+    v.channels = crate::texel::channels_of(format);
+    v.integer = crate::texel::is_integer(format);
+    // The CPU copy tracks the GPU only for a plain image (not a render/storage target), at mip 0.
+    let cpu = (mip == 0 && !crate::refresh::gpu_written(img))
+        .then(|| {
+            if layer == 0 {
+                img.get_color_at(pos.x, pos.y).ok()
+            } else {
+                img.get_color_at_3d(pos.x, pos.y, layer).ok()
+            }
+        })
+        .flatten();
+    if let Some(c) = cpu {
+        v.value = Some(c.to_linear());
+        state.texel = Some(v);
+        return;
+    }
+    // The GPU: one request in flight, the newest wins.
+    match world.get_resource::<crate::texel::TexelProbe>() {
+        Some(probe) => {
+            state.texel_serial += 1;
+            probe.request(crate::texel::TexelRequest {
+                image,
+                pos,
+                mip,
+                layer,
+                serial: state.texel_serial,
+            });
+            v.source = TexelSource::Pending;
+        }
+        None => v.source = TexelSource::Unavailable("no render world".into()),
+    }
+    state.texel = Some(v);
+}
+
 fn apply(world: &mut World, state: &mut InspectorState, c: InspectorCommand) {
     match c {
         InspectorCommand::SetParam {
@@ -494,29 +556,7 @@ fn apply(world: &mut World, state: &mut InspectorState, c: InspectorCommand) {
             pos,
             mip,
             layer,
-        } => {
-            let value = world
-                .resource::<Assets<Image>>()
-                .get(image)
-                .filter(|_| mip == 0)
-                // Render/storage target: the CPU copy does not track the GPU ("GPU only").
-                .filter(|img| !crate::refresh::gpu_written(img))
-                .and_then(|img| {
-                    if layer == 0 {
-                        img.get_color_at(pos.x, pos.y).ok()
-                    } else {
-                        img.get_color_at_3d(pos.x, pos.y, layer).ok()
-                    }
-                })
-                .map(|c| c.to_linear());
-            state.texel = Some(TexelValue {
-                image,
-                pos,
-                mip,
-                layer,
-                value,
-            });
-        }
+        } => read_texel(world, state, image, pos, mip, layer),
         InspectorCommand::OpenInEditor { file, line, col } => {
             let path = disk_path(&file);
             let cmd = editor_command(&path, line, col);

@@ -37,6 +37,7 @@ pub mod model;
 pub mod pipelines;
 mod refresh;
 pub mod standard;
+pub mod texel;
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -98,6 +99,8 @@ pub struct InspectorState {
     history: refresh::History,
     timing_frame: u64,
     texel: Option<TexelValue>,
+    /// Serial of the last texel request (an older GPU answer is dropped).
+    texel_serial: u64,
     last: Option<CommandOutcome>,
 }
 
@@ -221,12 +224,14 @@ impl Plugin for InspectorCorePlugin {
                 (
                     sync_enabled,
                     errors::collect_errors,
+                    texel::deliver,
                     refresh::refresh.run_if(|e: Res<InspectorEnabled>| e.0),
                 )
                     .chain()
                     .in_set(InspectorSystems::Refresh),
             );
         pipelines::build(app);
+        texel::build(app);
         // §4.6: quarantine only with the `debug` feature.
         #[cfg(feature = "debug")]
         app.insert_resource(prism_gpu::GpuErrorQuarantine { enabled: true });

@@ -280,9 +280,86 @@ pub fn run(world: &mut World, frame: u32, refs: &GrassRefs) {
             world
                 .resource_mut::<InspectorScript>()
                 .ok(n >= 1 && rows >= 1, format!("Textures: {n} textures"));
-            world.write_message(InspectorUiCommand::Show(Panel::Graph));
+            // prism-0cz.24: the scene's offscreen image is a render target with no CPU copy: its
+            // texel comes from a one-texel GPU readback (a pixel of the grass, near the bottom).
+            let scene = world.resource::<ExampleCaptures>().offscreen_image().map(Handle::id);
+            if let Some(image) = scene {
+                let size = world.resource::<Assets<Image>>().get(image).map(|i| i.size());
+                if let Some(size) = size {
+                    world.write_message(InspectorCommand::ReadTexel {
+                        image,
+                        pos: UVec2::new(size.x / 2, size.y * 85 / 100),
+                        mip: 0,
+                        layer: 0,
+                    });
+                }
+            }
+        }
+        181 => {
+            let t = world.resource::<bevy_prism::inspector_core::InspectorState>().texel().cloned();
+            let (ok, text) = match &t {
+                Some(t) => (
+                    t.source == bevy_prism::inspector_core::TexelSource::Gpu
+                        && t.value.is_some_and(|c| c.red + c.green + c.blue > 0.0),
+                    format!("Textures: render target texel {}", t.describe()),
+                ),
+                None => (false, "Textures: no texel readout for the render target".into()),
+            };
+            world.resource_mut::<InspectorScript>().ok(ok, text);
+            // A 3D texture (Bevy's tonemapping LUT): the volume viewer, one slice at a time.
+            let lut = world
+                .resource::<InspectorModel>()
+                .textures
+                .iter()
+                .find(|t| t.view == bevy_prism::inspector_core::ViewDimension::D3)
+                .map(|t| t.id);
+            match lut {
+                Some(id) => {
+                    world.write_message(InspectorUiCommand::SelectTexture(id));
+                }
+                None => world
+                    .resource_mut::<InspectorScript>()
+                    .failures
+                    .push("Textures: no 3D texture in the list".into()),
+            }
+        }
+        185 => {
+            let kinds: Vec<_> = {
+                let mut q = world.query::<&bevy_prism::inspector::widgets::TextureView>();
+                q.iter(world).map(|v| v.kind).collect()
+            };
+            world.resource_mut::<InspectorScript>().ok(
+                kinds == [bevy_prism::inspector::widgets::ViewKind::Volume],
+                format!("Textures: 3D texture drawn with {kinds:?}"),
+            );
+            world.resource_scope(|w, caps: Mut<ExampleCaptures>| {
+                shot(&mut w.commands(), &caps, "textures_3d")
+            });
+            let id = world.resource::<InspectorUi>().texture;
+            if let Some(image) = id {
+                world.write_message(InspectorCommand::ReadTexel {
+                    image,
+                    pos: UVec2::new(3, 3),
+                    mip: 0,
+                    layer: 2,
+                });
+            }
+        }
+        189 => {
+            let t = world.resource::<bevy_prism::inspector_core::InspectorState>().texel().cloned();
+            let (ok, text) = match &t {
+                Some(t) => (
+                    t.layer == 2 && t.value.is_some() && t.describe().contains("layer 2"),
+                    format!("Textures: 3D slice texel {}", t.describe()),
+                ),
+                None => (false, "Textures: no 3D texel".into()),
+            };
+            world.resource_mut::<InspectorScript>().ok(ok, text);
         }
         190 => {
+            world.write_message(InspectorUiCommand::Show(Panel::Graph));
+        }
+        198 => {
             let g = world.resource::<InspectorModel>().graph.clone();
             let cull = g.nodes.iter().any(|n| n.name.starts_with("cull_grass"));
             let mat = g.nodes.iter().any(|n| n.kind == "consumer" && n.name.contains("grass"));
