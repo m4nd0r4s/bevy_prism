@@ -306,6 +306,26 @@ pub enum DebugSelection {
     },
 }
 
+/// Which dispatch of the selected thread's job the thread inspector looks at (prism-0cz.21). The
+/// default is "the job's first dispatch, every view", which is what a plain
+/// [`DebugSelection::Thread`] has always meant.
+///
+/// - [`step`](Self::step): the n-th dispatch of a `ComputeSequence` or `ComputeJob` (counting the
+///   repetitions of `.repeat(..)`, in order).
+/// - [`command`](Self::command): a `GpuCommands` dispatch by its label (it has
+///   no entity: select it with `job: Entity::PLACEHOLDER`).
+/// - [`view`](Self::view): for a `#[view]` job (`PerView`), only the dispatch of that view slot
+///   (`PrismViewSlots`); otherwise every view's dispatch records itself.
+#[derive(Resource, Clone, Debug, Default, PartialEq, Eq)]
+pub struct DebugThreadScope {
+    /// Index of the dispatch inside the job.
+    pub step: Option<u32>,
+    /// Label of a `GpuCommands` dispatch.
+    pub command: Option<String>,
+    /// View slot of a `#[view]` job.
+    pub view: Option<u32>,
+}
+
 /// Visualization mode and NaN detector.
 #[derive(Resource, Clone, Debug, Default, PartialEq, Eq)]
 pub struct DebugSettings {
@@ -391,6 +411,15 @@ pub enum DebugCommand {
         /// Thread.
         gid: UVec3,
     },
+    /// Selects a thread of one dispatch of a job (a sequence step, a command, a view slot).
+    SelectThreadIn {
+        /// Job (`Entity::PLACEHOLDER` for a `GpuCommands` dispatch).
+        job: Entity,
+        /// Thread.
+        gid: UVec3,
+        /// Which dispatch.
+        scope: DebugThreadScope,
+    },
     /// Clears the selection.
     ClearSelection,
 }
@@ -429,6 +458,7 @@ pub fn install(app: &mut App) {
     app.init_resource::<DebugTouch>()
         .init_resource::<DebugMaterialNames>()
         .init_resource::<DebugSelection>()
+        .init_resource::<DebugThreadScope>()
         .init_resource::<DebugSettings>()
         .init_resource::<DebugReports>()
         .add_message::<DebugCommand>();
@@ -503,6 +533,7 @@ fn apply_commands(
     mut commands: MessageReader<DebugCommand>,
     mut settings: ResMut<DebugSettings>,
     mut sel: ResMut<DebugSelection>,
+    mut scope: ResMut<DebugThreadScope>,
     reports: Res<DebugReports>,
     cameras: Query<Entity, With<Camera>>,
 ) {
@@ -533,12 +564,23 @@ fn apply_commands(
                 }
             }
             DebugCommand::SelectThread { job, gid } => {
+                *scope = DebugThreadScope::default();
                 *sel = DebugSelection::Thread {
                     job: *job,
                     gid: *gid,
                 }
             }
-            DebugCommand::ClearSelection => *sel = DebugSelection::None,
+            DebugCommand::SelectThreadIn { job, gid, scope: s } => {
+                *scope = s.clone();
+                *sel = DebugSelection::Thread {
+                    job: *job,
+                    gid: *gid,
+                }
+            }
+            DebugCommand::ClearSelection => {
+                *scope = DebugThreadScope::default();
+                *sel = DebugSelection::None
+            }
         }
     }
 }
@@ -546,7 +588,8 @@ fn apply_commands(
 /// The most commonly used debug types.
 pub mod prelude {
     pub use crate::{
-        DebugCommand, DebugReports, DebugSelection, DebugSettings, DebugView, DebugWatch,
+        DebugCommand, DebugReports, DebugSelection, DebugSettings, DebugThreadScope, DebugView,
+        DebugWatch,
     };
 }
 

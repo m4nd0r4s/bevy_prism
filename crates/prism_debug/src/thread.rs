@@ -7,7 +7,9 @@ use bevy::prelude::*;
 
 use crate::watch::WatchValue;
 
-/// Element `linear(gid)` of one of the job's `var<storage>`s, read before and after the dispatch.
+/// Element `linear(gid)` of one of the job's `var<storage>`s, read right before and right after
+/// the selected dispatch (a band copied around the dispatch inside the same command stream, so
+/// another job that writes the same buffer earlier or later does not show up).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ThreadBinding {
     /// Binding name in the shader.
@@ -16,11 +18,12 @@ pub struct ThreadBinding {
     pub element_type: String,
     /// Index of the element read.
     pub index: u64,
-    /// Element bytes in the frame before the dispatch (`None`: not read yet).
+    /// Element bytes right before the dispatch (`None`: not read yet).
     pub before: Option<Vec<u8>>,
-    /// Element bytes after the dispatch (the whole buffer read at the end of frame `frame`).
+    /// Element bytes right after the dispatch.
     pub after: Option<Vec<u8>>,
-    /// Main-world frame of the `after` readback (`before` is the readback preceding it).
+    /// Main-world frame of the readback of the band (`before` and `after` are from the same
+    /// frame, the last one in which the dispatch ran).
     pub frame: u32,
     /// Fields (`name`, byte offset, WGSL type) of the element, if it is a known struct.
     pub fields: Vec<(String, u32, String)>,

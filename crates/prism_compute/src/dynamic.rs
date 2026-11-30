@@ -1026,6 +1026,9 @@ impl StepKernel for ComputeJob {
                             bindings: layout_bindings,
                         })),
                         debug: false,
+                        bindings_fn: None,
+                        band: None,
+                        view_slot: None,
                         prepare: prepare_dynamic_step,
                     },
                 }))

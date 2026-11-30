@@ -309,8 +309,108 @@ pub(crate) struct ExtractedStep {
     /// Job selected in the thread inspector (`debug` feature): pipeline with the debug
     /// `@group(3)` and the `PRISM_DEBUG*` defs (`docs/phase-4-design.md` §4.1).
     pub debug: bool,
+    /// The kernel's bindings, when known without a [`DynLayout`] (typed kernels): what the thread
+    /// inspector reads (`debug.rs`).
+    pub bindings_fn: Option<fn() -> Vec<KernelBinding>>,
+    /// Thread inspector: the band copied right before and right after this dispatch
+    /// ([`BandSpec`]), only on the selected dispatch.
+    pub band: Option<Arc<BandSpec>>,
+    /// Thread inspector: a `#[view]` dispatch only runs in this view slot.
+    pub view_slot: Option<u32>,
     /// Preparation in the render world (type-erased steps).
     pub prepare: PrepareFn,
+}
+
+/// The element of each readable `var<storage>` of the selected dispatch, copied right before and
+/// right after it into the band buffer (prism-0cz.21, `docs/phase-4-design.md` §4.4).
+#[derive(Debug, PartialEq)]
+pub(crate) struct BandSpec {
+    /// The band buffer (`COPY_DST | COPY_SRC`, read back every frame by a `CpuMirror`). Its first
+    /// word is the stamp: the debug buffer's `FRAME` word, copied when the dispatch ran (0 =
+    /// the dispatch has not run yet, the elements are not valid).
+    pub dst: AssetId<ShaderBuffer>,
+    pub entries: Vec<BandEntry>,
+}
+
+/// Byte offset of the stamp in the band, and of the first element.
+pub(crate) const BAND_STAMP_BYTES: u64 = 4;
+
+/// One binding's element: `size` bytes at `src_offset` of `src`, to `before`/`after` in the band.
+#[derive(Debug, PartialEq)]
+pub(crate) struct BandEntry {
+    pub src: AssetId<ShaderBuffer>,
+    pub src_offset: u64,
+    pub size: u64,
+    pub before: u64,
+    pub after: u64,
+}
+
+/// A [`BandSpec`] resolved to GPU buffers.
+pub(crate) struct PreparedBand {
+    dst: Buffer,
+    /// The debug buffer, for the stamp.
+    stamp: Option<Buffer>,
+    copies: Vec<(Buffer, BandEntry)>,
+}
+
+impl PreparedBand {
+    /// Copies the element of every binding to its `before` (or `after`) slot of the band.
+    fn copy(
+        &self,
+        encoder: &mut prism_bevy_compat::render::render_resource::CommandEncoder,
+        after: bool,
+    ) {
+        for (src, e) in &self.copies {
+            let at = if after { e.after } else { e.before };
+            encoder.copy_buffer_to_buffer(src, e.src_offset, &self.dst, at, e.size);
+        }
+        if after && let Some(stamp) = &self.stamp {
+            let frame = prism_debug::layout::header::FRAME as u64 * 4;
+            encoder.copy_buffer_to_buffer(stamp, frame, &self.dst, 0, BAND_STAMP_BYTES);
+        }
+    }
+}
+
+/// Resolves `spec` (skips an entry whose buffer is not on the GPU, lacks `COPY_SRC` or is shorter
+/// than the element; `None` while the band buffer itself is not on the GPU yet).
+fn prepare_band(
+    spec: &BandSpec,
+    buffers: &RenderAssets<GpuShaderBuffer>,
+) -> Option<Arc<PreparedBand>> {
+    let dst = buffers.get(spec.dst)?;
+    if !dst.buffer.usage().contains(BufferUsages::COPY_DST) {
+        return None;
+    }
+    let mut copies = Vec::new();
+    for e in &spec.entries {
+        let Some(src) = buffers.get(e.src) else {
+            continue;
+        };
+        if !src.buffer.usage().contains(BufferUsages::COPY_SRC)
+            || e.src_offset + e.size > src.buffer.size()
+        {
+            continue;
+        }
+        copies.push((
+            src.buffer.clone(),
+            BandEntry {
+                src: e.src,
+                src_offset: e.src_offset,
+                size: e.size,
+                before: e.before,
+                after: e.after,
+            },
+        ));
+    }
+    let stamp = buffers
+        .get(prism_debug::debug_buffer_handle().id())
+        .map(|b| b.buffer.clone())
+        .filter(|b| b.usage().contains(BufferUsages::COPY_SRC));
+    Some(Arc::new(PreparedBand {
+        dst: dst.buffer.clone(),
+        stamp,
+        copies,
+    }))
 }
 
 /// `PrepareFn` of typed jobs (unused: they have their own system).
@@ -356,6 +456,8 @@ fn extract_jobs<K: Kernel>(
     mut commands: Commands,
     shader: Extract<Option<Res<KernelShader<K>>>>,
     debug: Extract<Option<Res<prism_debug::DebugSelection>>>,
+    scope: Extract<Option<Res<prism_debug::DebugThreadScope>>>,
+    target: Extract<Option<Res<crate::debug::ThreadTarget>>>,
     jobs: Extract<Query<JobQuery<K>, Without<Paused>>>,
     feedback: Res<JobFeedback>,
     existing: Option<ResMut<ExtractedJobs<K>>>,
@@ -376,6 +478,7 @@ fn extract_jobs<K: Kernel>(
     };
     let shader = shader.as_ref().and_then(|s| s.handle.clone());
     let debug_job = debug_job(debug.as_deref());
+    let band = debug_job.and_then(|j| target.as_deref().and_then(|t| t.band_for_job(j, 0)));
     if let Some(shader) = shader.filter(|_| !jobs.is_empty()) {
         // The ledger keeps the `RunOnce` generations already executed (global, unique u64s; it
         // grows by one entry per run, which is negligible).
@@ -412,6 +515,17 @@ fn extract_jobs<K: Kernel>(
                     swaps_after: Vec::new(),
                     layout: None,
                     debug: debug_job == Some(entity),
+                    bindings_fn: Some(K::bindings),
+                    band: if debug_job == Some(entity) {
+                        band.clone()
+                    } else {
+                        None
+                    },
+                    view_slot: if debug_job == Some(entity) {
+                        scope.as_deref().and_then(|s| s.view)
+                    } else {
+                        None
+                    },
                     prepare: prepare_unused,
                 },
             });
@@ -558,6 +672,10 @@ pub(crate) struct PreparedDispatch {
     /// Thread inspector: the bind groups of groups 1 (empty, if the kernel has no `#[view]`),
     /// 2 (empty) and 3 (debug buffer).
     debug_groups: Option<Arc<DebugGroups>>,
+    /// Thread inspector: the band around this dispatch.
+    band: Option<Arc<PreparedBand>>,
+    /// Thread inspector: only this view slot (`#[view]` jobs).
+    view_slot: Option<u32>,
     /// Also in the shadow views (`RunInShadowViews`, v0.3.2).
     pub(crate) shadow_views: bool,
     size: DispatchSize,
@@ -861,6 +979,11 @@ pub(crate) fn prepare_dispatch(
         states: states.into(),
         view_groups,
         debug_groups,
+        band: step
+            .band
+            .as_deref()
+            .and_then(|b| prepare_band(b, env.buffers)),
+        view_slot: step.view_slot,
         shadow_views: false,
         size,
         auto_swap: step.auto_swap,
@@ -1593,6 +1716,7 @@ fn record_batch(
     feedback: Res<JobFeedback>,
     mut timer: Option<ResMut<GpuTimer>>,
     recent: Option<Res<prism_gpu::RecentDispatches>>,
+    slots: Option<Res<crate::views::PrismViewSlots>>,
 ) {
     let nodes = &jobs.stages[stage][a..b];
     let mut runnable = Vec::with_capacity(nodes.len());
@@ -1617,8 +1741,14 @@ fn record_batch(
                         groups
                             .iter()
                             .find(|(e, ..)| e == v)
-                            .map(|(_, bg, off)| (bg, *off))
+                            .map(|(_, bg, off)| (bg, *off, *v))
                     })
+                    // Thread inspector: only the selected view slot.
+                    .filter(|(_, _, v)| match (d.view_slot, &slots) {
+                        (Some(s), Some(slots)) => slots.slot(*v) == Some(s),
+                        _ => true,
+                    })
+                    .map(|(bg, off, _)| (bg, off))
                     .collect();
                 if list.is_empty() {
                     continue;
@@ -1632,10 +1762,26 @@ fn record_batch(
         return;
     }
     let per_node = timer.as_ref().is_some_and(|t| t.active());
+    // The selected thread-inspector dispatch (with a band) is recorded alone, between two copies
+    // of its elements (copies cannot happen inside a compute pass).
     let groups: Vec<&[_]> = if per_node {
         runnable.chunks(1).collect()
     } else {
-        vec![&runnable[..]]
+        let mut groups = Vec::new();
+        let mut start = 0;
+        for (i, r) in runnable.iter().enumerate() {
+            if r.1.band.is_some() {
+                if i > start {
+                    groups.push(&runnable[start..i]);
+                }
+                groups.push(&runnable[i..=i]);
+                start = i + 1;
+            }
+        }
+        if start < runnable.len() {
+            groups.push(&runnable[start..]);
+        }
+        groups
     };
     let mut done = Vec::new();
     for group in groups {
@@ -1650,6 +1796,17 @@ fn record_batch(
                 .map(|(qs, i)| (qs.clone(), i)),
             _ => None,
         };
+        // A band dispatch: the flips before it happen here (the copies and the dispatch see the
+        // same state), and the copy of the "before" elements goes in before the pass.
+        let band = (group.len() == 1)
+            .then(|| group[0].1.band.clone())
+            .flatten();
+        if let Some(b) = &band {
+            for s in group[0].1.swaps_before.iter() {
+                s.render_flip();
+            }
+            b.copy(ctx.command_encoder(), false);
+        }
         let mut pass = ctx
             .command_encoder()
             .begin_compute_pass(&ComputePassDescriptor {
@@ -1661,8 +1818,10 @@ fn record_batch(
                 }),
             });
         for (node, d, pipeline, vg) in group {
-            for s in d.swaps_before.iter() {
-                s.render_flip();
+            if band.is_none() {
+                for s in d.swaps_before.iter() {
+                    s.render_flip();
+                }
             }
             pass.push_debug_group(&node.name);
             // Dispatch error attribution by workgroups (§4.6).
@@ -1708,6 +1867,10 @@ fn record_batch(
             if let Some(c) = d.completion {
                 done.push(c);
             }
+        }
+        if let Some(b) = &band {
+            drop(pass);
+            b.copy(ctx.command_encoder(), true);
         }
     }
     if !done.is_empty() {

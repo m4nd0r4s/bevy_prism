@@ -32,3 +32,7 @@ harness = false
 [[test]]
 name = "gpu_graph"
 harness = false
+
+[[test]]
+name = "debug_thread_scope"
+required-features = ["debug"]

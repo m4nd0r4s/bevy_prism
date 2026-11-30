@@ -188,6 +188,9 @@ impl<K: Kernel> StepKernel for K {
                     swaps_after: Vec::new(),
                     layout: None,
                     debug: false,
+                    bindings_fn: Some(K::bindings),
+                    band: None,
+                    view_slot: None,
                     prepare: prepare_typed_step::<K>,
                 },
             })),
@@ -620,12 +623,18 @@ pub(crate) fn extract_erased(
     jobs: Extract<Query<ErasedExtractQuery, Without<Paused>>>,
     commands: Extract<Option<Res<crate::commands::PlannedCommands>>>,
     debug: Extract<Option<Res<prism_debug::DebugSelection>>>,
+    scope: Extract<Option<Res<prism_debug::DebugThreadScope>>>,
+    target: Extract<Option<Res<crate::debug::ThreadTarget>>>,
     feedback: Res<JobFeedback>,
     mut out: ResMut<ExtractedErased>,
 ) {
     out.nodes.clear();
     let fb = feedback.lock();
     let debug_job = crate::render::debug_job(debug.as_deref());
+    let scope = scope.as_deref().cloned().unwrap_or_default();
+    // The dispatch the thread inspector looks at: `scope.step` of the job (default: the first;
+    // without a scope, every dispatch of the job runs the debug variant as before).
+    let step_scope = scope.step;
     for (e, ep, plan, sched, runs, gen_, once, shadow_views) in &jobs {
         if !plan.valid || !sched.scheduled || ep.steps.is_empty() {
             continue;
@@ -640,11 +649,18 @@ pub(crate) fn extract_erased(
             rank: sched.rank,
             batch: sched.batch,
             steps: if debug_job == Some(e) {
-                // Thread inspector: this job runs with the debug `@group(3)`.
+                // Thread inspector: this job runs with the debug `@group(3)` (only the selected
+                // dispatch, if the scope names one) and the selected dispatch gets its band.
+                let picked = step_scope.unwrap_or(0) as usize;
                 ep.steps
                     .iter()
-                    .map(|s| ExtractedStep {
-                        debug: true,
+                    .enumerate()
+                    .map(|(i, s)| ExtractedStep {
+                        debug: step_scope.is_none_or(|n| n as usize == i),
+                        band: (i == picked)
+                            .then(|| target.as_deref().and_then(|t| t.band_for_job(e, i as u32)))
+                            .flatten(),
+                        view_slot: (i == picked).then_some(scope.view).flatten(),
                         ..s.clone()
                     })
                     .collect()
@@ -659,13 +675,27 @@ pub(crate) fn extract_erased(
             let Some((stage, rank, batch)) = c.schedule else {
                 continue;
             };
+            // Thread inspector: a `GpuCommands` dispatch selected by its label.
+            let step = if debug_job.is_some()
+                && scope.command.as_deref().is_some_and(|n| n == c.step.name)
+            {
+                ExtractedStep {
+                    debug: true,
+                    band: target
+                        .as_deref()
+                        .and_then(|t| t.band_for_command(&c.step.name)),
+                    ..c.step.clone()
+                }
+            } else {
+                c.step.clone()
+            };
             out.nodes.push(ErasedNode {
                 owner: None,
                 shadow_views: false,
                 stage,
                 rank,
                 batch,
-                steps: vec![c.step.clone()],
+                steps: vec![step],
                 runs: ExtractedRuns::PerFrame(1),
             });
         }

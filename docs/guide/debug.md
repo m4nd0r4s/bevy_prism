@@ -103,9 +103,23 @@ commands.insert_resource(DebugSelection::Thread { job, gid: UVec3::new(10, 0, 0)
 
 - Only the selected job runs the debug variant, with the buffer at `@group(3)`. The others do not change.
 - `reports.thread` carries the thread's `watch` values and `hits` (how many invocations recognized themselves; 1 normally, 0 if the kernel does not call `select_thread`).
-- **Bindings read without instrumenting the shader:** each `var<storage>` in the job's `@group(0)` is read in full, and the element `linear(gid)` appears in `ThreadBinding` with `before` (read from the previous frame) and `after` (this frame). The default index is `gid.x + gid.y * width + gid.z * width * height`, with the dispatch width/height in threads; change it with `DebugWatch::index(|gid| ..)`.
+- **Bindings read without instrumenting the shader:** for each `var<storage>` in the dispatch's `@group(0)`, the element `linear(gid)` appears in `ThreadBinding` with `before` and `after`: **right before and right after the selected dispatch**, copied inside the same command stream into a small band buffer (prism-0cz.21), so another job that writes the same buffer earlier or later in the frame does not leak into `after`, and `before` and `after` come from the same frame (`ThreadBinding::frame`). A binding without `COPY_SRC` is listed with `error: "not readable (no COPY_SRC)"`. The default index is `gid.x + gid.y * width + gid.z * width * height`, with the dispatch width/height in threads; change it with `DebugWatch::index(|gid| ..)`.
 - `ThreadBinding::read::<T>(b.after.as_ref())` returns the element as a `T` (`#[gpu_type]`).
-- Works for typed kernels (`#[derive(Kernel)]`) and for `ComputeJob`. `ComputeSequence`/`GpuCommands` steps are not covered yet (prism-0cz.21).
+- Works for typed kernels (`#[derive(Kernel)]`), `ComputeJob`, the steps of a `ComputeSequence`, `GpuCommands` dispatches and `#[view]` jobs. Which dispatch is chosen by **`DebugThreadScope`** (a resource next to `DebugSelection::Thread`; `DebugCommand::SelectThreadIn { job, gid, scope }` sets both):
+
+```rust
+// step n of a ComputeSequence (counting `.repeat(..)`): only that step runs the debug variant
+commands.insert_resource(DebugThreadScope { step: Some(1), ..default() });
+commands.insert_resource(DebugSelection::Thread { job: sequence, gid });
+// a GpuCommands dispatch by its label (it has no entity)
+commands.insert_resource(DebugThreadScope { command: Some("scale_cmd".into()), ..default() });
+commands.insert_resource(DebugSelection::Thread { job: Entity::PLACEHOLDER, gid });
+// a #[view] job: only the dispatch of view slot 1 (PrismViewSlots); without it every view's
+// dispatch is "the selected thread" and `hits` counts them
+commands.insert_resource(DebugThreadScope { view: Some(1), ..default() });
+```
+
+A command is only readable in the frames in which it is recorded. The inspector's Compute panel selects whole jobs (`DebugThreadScope::default()`).
 
 The `boids` example with `--features debug` follows thread 10 of the `Simulate` step: neighbors and vector to the center in the log, and the PASS requires the report.
 
@@ -188,6 +202,7 @@ The `material_lab` example (`inspector` feature) runs this workflow on a `lava` 
 | `prism_material --test debug_binding` (with and without the feature) | without the feature, nothing debug-related in the layout or the shader |
 | `prism_material --features debug --test debug_views` | mode goldens (including `Complexity` and a `specialize` hook that adds a def), `BaseColor`/`NanInf` on a deferred camera = forward, NaN in a quadrant, F5/F6/F7 |
 | `prism_compute --test debug_thread` (with and without the feature) | `ComputeJob` in debug; without the feature, no `@group(3)` |
+| `prism_compute --features debug --test debug_thread_scope` | band around the chosen dispatch (two jobs on one buffer), sequence step, `GpuCommands` label, `#[view]` slot |
 | `bevy_prism --features debug --test thread_inspector_boids` | thread inspector on boids |
 | `prism_instances --features debug --test debug_instanced` | pixel and `Complexity` on the instanced path |
 | `prism_asset --features debug --test debug_dynamic` | pixel and `Complexity` on a dynamic material |
