@@ -81,7 +81,9 @@ impl DynamicSurfaceMaterial2d {
         DynamicSurfaceMaterial::new(def).map(Self)
     }
 
-    /// `Material2d::depth_bias` (draw order of transparent objects).
+    /// `Material2d::depth_bias` (draw order of transparent objects); stored in `info.sort_bias`,
+    /// the field of the 3D `Material::depth_bias`.
+    #[allow(clippy::misnamed_getters)]
     pub fn depth_bias(&self) -> f32 {
         self.0.def().info.sort_bias
     }

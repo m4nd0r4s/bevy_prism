@@ -371,11 +371,11 @@ pub(crate) fn allocate_bindings<T: Asset>(
     let binding = match render_bindings.entry(asset_id.into()) {
         Entry::Occupied(mut e) => {
             allocator.free(*e.get());
-            let new = allocator.allocate_unprepared(&mut unprepared, &layout);
+            let new = allocator.allocate_unprepared(&mut unprepared, layout);
             *e.get_mut() = new;
             new
         }
-        Entry::Vacant(e) => *e.insert(allocator.allocate_unprepared(&mut unprepared, &layout)),
+        Entry::Vacant(e) => *e.insert(allocator.allocate_unprepared(&mut unprepared, layout)),
     };
     Ok(binding)
 }
