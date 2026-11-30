@@ -13,7 +13,8 @@
 //! - `view_complexity` (prism-sjr.30): mode 12 with `DbgMat` (smaller WGSL) and `DbgHeavy` (the
 //!   same Surface with several library functions): the measured size of each variant goes into
 //!   the table, and the sphere with the bigger material comes out hotter (golden
-//!   `debug_view_complexity`).
+//!   `debug_view_complexity`; with `area_lights` it is `debug_view_complexity_area_lights`, see
+//!   [`COMPLEXITY_GOLDEN`]).
 //! - `debug_keys`: F5 cycles the mode, F6 turns the detector on, F7 selects the first NaN in the
 //!   pixel inspector, which shows `roughness` as the field with NaN.
 
@@ -61,6 +62,18 @@ fn material(mode: u32) -> DbgMat {
         mode,
     }
 }
+
+/// Name of the `Complexity` golden. The mode colors a material by the size of its **composed**
+/// fragment WGSL, which includes Bevy's lighting code; the `area_lights` feature (prism-0cz.50)
+/// compiles the rect-light code into every lit fragment, so the measured size is legitimately
+/// larger (measured: `DbgMat` 74481 B -> 80305 B and `DbgHeavy` 84626 B -> 90450 B, both +5824 B)
+/// and the heat of every sphere shifts. The two images are different goldens; the default one
+/// is unchanged and each is checked at its own tolerance.
+const COMPLEXITY_GOLDEN: &str = if cfg!(feature = "area_lights") {
+    "debug_view_complexity_area_lights"
+} else {
+    "debug_view_complexity"
+};
 
 fn set_view(gpu: &mut GpuTestContext, view: DebugView, keep: bool) {
     let mut s = gpu.world_mut().resource_mut::<DebugSettings>();
@@ -134,7 +147,7 @@ fn view_complexity(gpu: &mut GpuTestContext) {
     });
     gpu.update_n(3);
     let img = gpu.preview_capture(&s);
-    gpu.assert_golden("debug_view_complexity", &img, Tolerance::GOLDEN_FILE);
+    gpu.assert_golden(COMPLEXITY_GOLDEN, &img, Tolerance::GOLDEN_FILE);
     gpu.assert_images_differ("debug_view_complexity_vs_lit", &lit, &img);
     // Center of the left (light) and right (heavy) spheres in the 256×256 image.
     let (cam, gt) = {

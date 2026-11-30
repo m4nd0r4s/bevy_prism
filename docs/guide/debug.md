@@ -125,6 +125,8 @@ commands.insert_resource(DebugSettings { view: DebugView::Roughness, ..default()
 
 `Complexity` measures in the main world: in this mode, each new `prism_material_*_main` pipeline has its fragment composed on the CPU with the variant's defs, and the size goes to `prism_debug::complexity`. `specialize` reads the table; a new measurement re-specializes the materials once, so the first frame in the mode comes out gray and the next one already colored. A typical material sits around 75 KB (cyan); libraries and large variants push toward yellow and red.
 
+The size includes Bevy's lighting code, so it depends on the Cargo features of the build: `area_lights` compiles the rect-light code into every lit fragment, which adds a fixed 5.8 KB (prism-0cz.50) and shifts every material a little toward warm. The numbers are comparable within one build, not across feature sets; the `Complexity` golden has one file per set (`debug_view_complexity` and `debug_view_complexity_area_lights`).
+
 The modes apply to forward (main pass). In deferred, the color still comes out lit (prism-0cz.19). Depth, view normals and motion vectors will come from the `bevy_dev_tools` overlay in wave 4 (prism-sjr.31).
 
 ## 6. NaN/Inf detector
