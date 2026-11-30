@@ -2,11 +2,13 @@
 //! plain `Commands` (the panels build the tree in Rust and only the controls in `bsn!`).
 
 use bevy::feathers::controls::{
-    ButtonVariant, FeathersButton, FeathersCheckbox, FeathersNumberInput, FeathersSlider,
-    NumberInputPrecision, NumberInputValue,
+    ButtonVariant, FeathersButton, FeathersCheckbox, FeathersNumberInput, FeathersSelect,
+    FeathersSlider, FeathersTextInput, FeathersTextInputContainer, NumberInputPrecision,
+    NumberInputValue, OptionIndex, list_rows_from_strings,
 };
 use bevy::feathers::display::caption;
 use bevy::prelude::*;
+use bevy::text::{EditableText, TextEdit};
 use bevy::ui::Checked;
 use bevy::ui_widgets::{SliderPrecision, SliderValue};
 
@@ -78,4 +80,50 @@ pub fn number<'a>(commands: &'a mut Commands, parent: Entity, value: f32) -> Ent
     });
     e.insert((ChildOf(parent), NumberInputValue::F32(value)));
     e
+}
+
+/// A `FeathersSelect` (drop-down list) with `options`, `selected` marked, child of `parent`.
+/// The change arrives as `ValueChange<Entity>` on the returned entity; read the chosen index
+/// with [`selected_index`].
+pub fn select<'a>(
+    commands: &'a mut Commands,
+    parent: Entity,
+    options: &[String],
+    selected: usize,
+) -> EntityCommands<'a> {
+    let opts: Vec<String> = options.to_vec();
+    let mut e = commands.spawn_scene(bsn! {
+        @FeathersSelect {
+            @options: {list_rows_from_strings(opts.clone(), Some(selected))},
+        }
+        Node { flex_grow: 1.0 }
+    });
+    e.insert(ChildOf(parent));
+    e
+}
+
+/// The option index of the row a `ValueChange<Entity>` from a [`select`] points to.
+pub fn selected_index(rows: &Query<&OptionIndex>, row: Entity) -> Option<usize> {
+    rows.get(row).ok().map(|i| i.0)
+}
+
+/// A single-line text field (`FeathersTextInput` in its container) with `text`, child of
+/// `parent`. Returns the **input** entity (the one with `EditableText`), whose value is read with
+/// `EditableText::value`.
+pub fn text_input(commands: &mut Commands, parent: Entity, text: &str) -> Entity {
+    let container = commands
+        .spawn_scene(bsn! { @FeathersTextInputContainer })
+        .insert(ChildOf(parent))
+        .id();
+    let initial = text.to_string();
+    commands
+        .spawn_scene(bsn! { @FeathersTextInput })
+        .insert(ChildOf(container))
+        .queue(move |mut e: EntityWorldMut| {
+            if let Some(mut t) = e.get_mut::<EditableText>() {
+                t.editor_mut().set_text(&initial);
+                t.queue_edit(TextEdit::TextEnd(false));
+            }
+        })
+        .id()
 }

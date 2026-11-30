@@ -2,11 +2,13 @@
 //! order, with the `graph_view` (pan/zoom) and the graph diagnostics.
 
 use bevy::prelude::*;
+use bevy::ui_widgets::Activate;
 use prism_inspector_core::InspectorModel;
 
 use super::{InspectorUi, Panel, fill_list};
+use crate::widgets::controls::button;
 use crate::widgets::graph_view::{GraphView, spawn_graph_view};
-use crate::widgets::style::{InspectorFonts, TextStyle, text};
+use crate::widgets::style::{InspectorFonts, TextStyle, row, text};
 use crate::widgets::{VirtualTable, VirtualTableData};
 
 /// The graph diagnostics text.
@@ -26,6 +28,22 @@ pub(crate) fn attach(world: &mut World) {
             text(&fonts, "", TextStyle::MonoDim),
             GraphDiagnosticsText,
             ChildOf(detail),
+        ));
+        let bar = c.spawn((row(8.0), ChildOf(detail))).id();
+        button(&mut c, bar, "Fit", false).observe(
+            |_: On<Activate>, mut views: Query<&mut GraphView>| {
+                for mut v in &mut views {
+                    v.refit();
+                }
+            },
+        );
+        c.spawn((
+            text(
+                &fonts,
+                "fitted to the panel · drag to pan, wheel to zoom",
+                TextStyle::MonoDim,
+            ),
+            ChildOf(bar),
         ));
         spawn_graph_view(&mut c, detail, Val::Percent(100.0), Val::Px(420.0));
     }

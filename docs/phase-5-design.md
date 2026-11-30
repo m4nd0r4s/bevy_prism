@@ -821,3 +821,14 @@ Versioned code only (the author's `n_body*` files do not compile).
 - doc: `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps`, with no feature, `inspector` and `2d`: clean.
 - Examples (debug build, `BEVY_ASSET_ROOT=crates/bevy_prism`, `PRISM_EXIT_AFTER=200`; 600 for `rock`, `grass`, `material_lab`; 640 for `grass` with `PRISM_INSPECTOR_CHECK=1`): with `--features inspector` all 16 + `grass` (both ways) + `rock` + `material_lab` print PASS; the same with no feature (minus `material_lab`) and with `--features 2d` (+ `material2d`, `sprite_game`); `bench_raw_vs_prism` and `std_bench` exit 0; no "unresolved import".
 - Disk: 16 GB free at the start; `target/debug/examples` (13 GB) was deleted once at 6.9 GB free.
+
+## Deviations (v0.5.1 session 1)
+
+Inspector beads of the v0.5.1 milestone (prism-0cz.22, .24, .25, .27), in this order.
+
+### Drop-downs, path dialog and wide graph (prism-0cz.25)
+
+- **Drop-downs:** `widgets::controls::select` (`FeathersSelect`, `ValueChange<Entity>` with the row's `OptionIndex`) for `MatType::Enum` and `MatType::Blend`. A `Masked` blend adds a cutoff slider (`Part::BlendCutoff`). A drop-down has no "set selected" path, so the detail pane is rebuilt when an enum/blend value changes (the key includes it). The Feathers popup is `GlobalZIndex(100)`, below the inspector root (1000): `raise_popups` lifts every new `FeathersMenuPopup` to 1100.
+- **Path dialog:** the bead said "a path dialog". It is a small modal built by the inspector (`panels::save_as`, a root node at `GlobalZIndex(1050)` with a Feathers text input and two buttons), **not** Feathers' `FeathersDialog`: that one needs the scene's content as a `SceneList`, and the panel needs the entities (input, buttons) to wire observers and tests. `SaveButton::save_as` now means "default path": the button opens the dialog. `Esc` closes it; Save overwrites an existing file (the status line says so).
+- **Graph:** `graph_view::fit` computes zoom (never above 1, floor 0.12) and a horizontal centering offset from the laid-out content and the view size; the viewer stops fitting when the user pans or zooms (`GraphView::user`; **Fit** resets). The offset now means `screen = zoom * p + offset`: `UiTransform` scales around the center of the (4000 px) canvas, so `canvas_transform` compensates. No automatic wrapping of a wide layer into rows: the zoom is what the bead asked for.
+- **Tests:** `prism_inspector/tests/materials_widgets.rs` (drop-downs, cutoff slider, dialog: cancel, typed path, written file), `widget_graph_view_fits_a_wide_layer`, unit tests for `fit`/`canvas_transform`/`normalize_path`; `material_lab` checks the lava's `blend` drop-down, the dialog and the written file (screenshots `lab_8..lab_10`), `grass` checks the graph fit.

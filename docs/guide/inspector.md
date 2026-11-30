@@ -50,13 +50,17 @@ For the selected material, each field has a widget based on its type:
 | color | four R/G/B/A sliders |
 | `vec2/3/4` | `vec_input` (x/y/z/w fields) |
 | `bool` | checkbox |
+| enum (`#[variant]` with a `GpuType` enum) | drop-down with the variant names |
+| `blend` | drop-down with the seven kinds; `Masked` also shows a cutoff slider |
 | texture | the path (read-only) |
+
+The drop-downs are Feathers `FeathersSelect`s; their popup opens above the panels.
 
 Next to each field is the source of the value: `file`, `inherited from <parent>`, `default` or `code`. The "inherit" button resets the field to the parent's value, or to the type's `Default`.
 
 **Save.**
 - On a material that came from a `.mat.ron`, the button uses save-back: only the changed lines are rewritten, and the comments are kept ([materials guide](materials.md)).
-- On a material created in code, the button becomes "Save as `materials/<name>_inspector.mat.ron`" (decision P2). The new file has all the fields and the `type:`.
+- On a material created in code, the button is "Save as…" (decision P2). It opens a path dialog: the field starts at `materials/<name>_inspector.mat.ron`, you type the asset path (`.mat.ron` is added if missing), a line under it says whether the file is new or already exists (Save overwrites it), and Save / Cancel (or `Esc`) closes it. The new file has all the fields and the `type:`.
 - `StandardMaterial` is editable, but cannot be saved.
 
 The "pipelines" section shows the `prism_material_<name>_*` passes and the state of each one.
@@ -92,7 +96,7 @@ Every app with text has font atlas pages (Bevy's `FontAtlasSet`, 512×512 `Rgba8
 
 ### Graph
 
-The panel shows the `prism_graph` DAG in final order: jobs, render systems and consumer materials, with the stage (`*` = inferred) and the edges (RAW/WAR/WAW). Drag to pan the view and use the wheel to zoom.
+The panel shows the `prism_graph` DAG in final order: jobs, render systems and consumer materials, with the stage (`*` = inferred) and the edges (RAW/WAR/WAW). The graph is fitted to the panel by an automatic zoom (a layer with many nodes no longer runs past the width). Drag to pan the view and use the wheel to zoom; that stops the automatic fit until you press **Fit**.
 
 ![Graph](../img/phase-4/inspector_graph.jpg)
 
@@ -211,7 +215,6 @@ It checks that the saved file has one changed line and the same comments, that r
 ## 7. Limits (v0.4)
 
 - There is no material preview (a sphere in a `ViewportNode`); the material is seen in the scene itself.
-- Enum variants and `blend` appear only as text. "Save as" uses a fixed path (`materials/<name>_inspector.mat.ron`), with no dialog (prism-0cz.25).
 - The `*` (unsaved) only clears with Save, not with a file reload (prism-0cz.28).
 - The texture under the cursor is only read from the CPU copy. A render target shows "GPU only" (prism-0cz.24).
 - The error overlay is Feathers-only (decision P4). With only the `debug` feature, errors go to the log.

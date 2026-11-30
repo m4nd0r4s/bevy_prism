@@ -1,0 +1,259 @@
+//! "Save as" path dialog (prism-0cz.25): a modal box with an editable path (a Feathers text
+//! input), a line saying whether the file already exists, and Save / Cancel. It replaces the fixed
+//! `materials/<name>_inspector.mat.ron` of v0.4: the path is only a default now.
+//!
+//! The dialog sends [`InspectorCommand::SaveAs`] with the typed path (`.mat.ron` is appended when
+//! missing) and closes. `Esc` and Cancel close it without saving. It is a root UI node above the
+//! inspector panels (`GlobalZIndex`), so it also covers the scene while open.
+
+use bevy::asset::UntypedAssetId;
+use bevy::feathers::tokens;
+use bevy::prelude::*;
+use bevy::text::EditableText;
+use bevy::ui_widgets::Activate;
+use prism_asset::MatSaveStore;
+use prism_inspector_core::InspectorCommand;
+
+use crate::widgets::controls::{button, text_input};
+use crate::widgets::style::{InspectorFonts, TextStyle, bg, border, column, row, text};
+
+/// Extension every saved material has.
+pub const MAT_EXT: &str = ".mat.ron";
+
+/// The dialog (root entity).
+#[derive(Component, Clone, Debug)]
+pub struct SaveAsDialog {
+    /// The material being saved.
+    pub material: UntypedAssetId,
+}
+
+/// The path field (the entity with `EditableText`).
+#[derive(Component, Clone, Copy, Debug)]
+pub struct SavePathInput(pub Entity);
+
+/// The line under the field (exists / will be created / error).
+#[derive(Component)]
+pub struct SavePathStatus;
+
+/// The dialog's Save button.
+#[derive(Component)]
+pub struct SaveAsConfirm;
+
+/// The dialog's Cancel button.
+#[derive(Component)]
+pub struct SaveAsCancel;
+
+/// The asset path to write for what the user typed: trimmed, `.mat.ron` appended when missing.
+/// `None` when the field is empty.
+pub fn normalize_path(typed: &str) -> Option<String> {
+    let t = typed.trim().trim_start_matches('/');
+    if t.is_empty() || t == MAT_EXT {
+        return None;
+    }
+    Some(if t.ends_with(MAT_EXT) {
+        t.to_string()
+    } else {
+        format!("{t}{MAT_EXT}")
+    })
+}
+
+/// Opens the dialog for `material` with `default_path` in the field. Only one at a time: another
+/// open dialog is replaced.
+pub fn open(
+    commands: &mut Commands,
+    fonts: &InspectorFonts,
+    existing: &Query<Entity, With<SaveAsDialog>>,
+    material: UntypedAssetId,
+    default_path: &str,
+) -> Entity {
+    for e in existing.iter() {
+        commands.entity(e).despawn();
+    }
+    let barrier = commands
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(0.0),
+                right: Val::Px(0.0),
+                top: Val::Px(0.0),
+                bottom: Val::Px(0.0),
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.55)),
+            // Above the inspector (1000) and the Feathers menu layer.
+            GlobalZIndex(1050),
+            SaveAsDialog { material },
+            Name::new("prism_inspector: save as dialog"),
+        ))
+        .id();
+    let boxed = commands
+        .spawn((
+            Node {
+                width: Val::Px(440.0),
+                padding: UiRect::all(Val::Px(10.0)),
+                border: UiRect::all(Val::Px(1.0)),
+                border_radius: BorderRadius::all(Val::Px(4.0)),
+                ..column(8.0)
+            },
+            bg(tokens::DIALOG_BG),
+            border(tokens::DIALOG_BORDER),
+            ChildOf(barrier),
+        ))
+        .id();
+    commands.spawn((
+        text(fonts, "Save material as", TextStyle::Header),
+        ChildOf(boxed),
+    ));
+    commands.spawn((
+        text(
+            fonts,
+            "Asset path (relative to assets/); `.mat.ron` is added if missing",
+            TextStyle::Dim,
+        ),
+        ChildOf(boxed),
+    ));
+    let input = text_input(commands, boxed, default_path);
+    commands.entity(barrier).insert(SavePathInput(input));
+    commands.spawn((
+        text(fonts, "", TextStyle::MonoDim),
+        SavePathStatus,
+        ChildOf(boxed),
+    ));
+    let buttons = commands
+        .spawn((
+            Node {
+                justify_content: JustifyContent::FlexEnd,
+                ..row(8.0)
+            },
+            ChildOf(boxed),
+        ))
+        .id();
+    button(commands, buttons, "Cancel", false)
+        .insert(SaveAsCancel)
+        .observe(on_cancel);
+    button(commands, buttons, "Save", true)
+        .insert(SaveAsConfirm)
+        .observe(on_confirm);
+    barrier
+}
+
+fn dialog_of(
+    mut e: Entity,
+    parents: &Query<&ChildOf>,
+    dialogs: &Query<(&SaveAsDialog, &SavePathInput)>,
+) -> Option<(Entity, SaveAsDialog, Entity)> {
+    loop {
+        if let Ok((d, i)) = dialogs.get(e) {
+            return Some((e, d.clone(), i.0));
+        }
+        e = parents.get(e).ok()?.parent();
+    }
+}
+
+fn on_cancel(
+    ev: On<Activate>,
+    parents: Query<&ChildOf>,
+    dialogs: Query<(&SaveAsDialog, &SavePathInput)>,
+    mut commands: Commands,
+) {
+    if let Some((root, ..)) = dialog_of(ev.entity, &parents, &dialogs) {
+        commands.entity(root).despawn();
+    }
+}
+
+fn on_confirm(
+    ev: On<Activate>,
+    parents: Query<&ChildOf>,
+    dialogs: Query<(&SaveAsDialog, &SavePathInput)>,
+    inputs: Query<&EditableText>,
+    mut out: MessageWriter<InspectorCommand>,
+    mut commands: Commands,
+) {
+    let Some((root, dialog, input)) = dialog_of(ev.entity, &parents, &dialogs) else {
+        return;
+    };
+    let Some(path) = inputs
+        .get(input)
+        .ok()
+        .and_then(|t| normalize_path(&t.value().to_string()))
+    else {
+        return;
+    };
+    out.write(InspectorCommand::SaveAs {
+        material: dialog.material,
+        path,
+    });
+    commands.entity(root).despawn();
+}
+
+/// Updates the status line from what is typed (does the file exist?), and closes on `Esc`.
+pub(crate) fn update(
+    mut commands: Commands,
+    keys: Option<Res<ButtonInput<KeyCode>>>,
+    dialogs: Query<(Entity, &SavePathInput)>,
+    inputs: Query<&EditableText>,
+    mut status: Query<&mut Text, With<SavePathStatus>>,
+    store: Option<Res<MatSaveStore>>,
+    mut default_store: Local<Option<std::sync::Arc<prism_asset::save::FileStore>>>,
+) {
+    let Ok((root, input)) = dialogs.single() else {
+        return;
+    };
+    if keys.is_some_and(|k| k.just_pressed(KeyCode::Escape)) {
+        commands.entity(root).despawn();
+        return;
+    }
+    let (Ok(typed), Ok(mut line)) = (inputs.get(input.0), status.single_mut()) else {
+        return;
+    };
+    let s = match normalize_path(&typed.value().to_string()) {
+        None => "type a path".to_string(),
+        Some(p) => {
+            let path = bevy::asset::AssetPath::from(p.clone());
+            let exists = match &store {
+                Some(s) => s.0.read(&path).is_ok(),
+                None => prism_asset::MatStore::read(
+                    &**default_store.get_or_insert_with(|| {
+                        std::sync::Arc::new(prism_asset::save::FileStore::default_assets())
+                    }),
+                    &path,
+                )
+                .is_ok(),
+            };
+            if exists {
+                format!("{p}: exists, Save overwrites it")
+            } else {
+                format!("{p}: new file")
+            }
+        }
+    };
+    if line.0 != s {
+        line.0 = s;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_path_appends_the_extension_and_rejects_empty() {
+        assert_eq!(normalize_path(""), None);
+        assert_eq!(normalize_path("   "), None);
+        assert_eq!(normalize_path(".mat.ron"), None);
+        assert_eq!(
+            normalize_path(" materials/rock2 "),
+            Some("materials/rock2.mat.ron".into())
+        );
+        assert_eq!(
+            normalize_path("materials/rock2.mat.ron"),
+            Some("materials/rock2.mat.ron".into())
+        );
+        assert_eq!(
+            normalize_path("/materials/x"),
+            Some("materials/x.mat.ron".into())
+        );
+    }
+}

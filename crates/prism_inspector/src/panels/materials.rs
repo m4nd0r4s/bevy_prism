@@ -1,20 +1,24 @@
 //! Materials panel: the list (typed and dynamic, with path and `*` = unsaved) and, for the
 //! selected one, the params with a widget by type (`f32` with a range → slider; color → 4 R/G/B/A
-//! sliders; `vecN` → `vec_input`; `bool` → checkbox), the source of each value (file, inherited,
-//! default, code) with "inherit" to go back to the inherited value, the textures, the pipelines and
-//! **Save** (the `.mat.ron` save-back; for a material created in code, "Save as" a new `.mat.ron`).
+//! sliders; `vecN` → `vec_input`; `bool` → checkbox; enum and `blend` → drop-down, with a cutoff
+//! slider for `Masked`), the source of each value (file, inherited, default, code) with "inherit"
+//! to go back to the inherited value, the textures, the pipelines and **Save** (the `.mat.ron`
+//! save-back; for a material created in code, "Save as…" opens a path dialog,
+//! [`save_as`](super::save_as)).
 
 use bevy::asset::UntypedAssetId;
+use bevy::feathers::controls::OptionIndex;
 use bevy::prelude::*;
 use bevy::ui::{Checked, Pressed};
 use bevy::ui_widgets::{Activate, SliderValue, ValueChange};
 use prism_inspector_core::{
     InspectorCommand, InspectorModel, MaterialEntry, ParamInfo, PipelineStatus, UiHint, ValueSource,
 };
+use prism_material::Blend;
 use prism_material::fields::{MatType, MatValue};
 
-use super::{InspectorUi, Panel, clear, fill_list, kv};
-use crate::widgets::controls::{button, checkbox, number, slider};
+use super::{InspectorUi, Panel, clear, fill_list, kv, save_as};
+use crate::widgets::controls::{button, checkbox, number, select, selected_index, slider};
 use crate::widgets::style::{InspectorFonts, TextStyle, column, row, text};
 use crate::widgets::vec_input::{VecChange, spawn_vec_input};
 use crate::widgets::{VirtualTable, VirtualTableData};
@@ -37,6 +41,58 @@ pub enum Part {
     Whole,
     /// One channel of a color (0 = R).
     Channel(usize),
+    /// The kind of a `Blend` (the drop-down; the options are [`BLEND_NAMES`]).
+    BlendKind,
+    /// The cutoff of a `Blend::Masked`.
+    BlendCutoff,
+}
+
+/// The `Blend` kinds, in the order of the drop-down.
+pub const BLEND_NAMES: [&str; 7] = [
+    "Opaque",
+    "Masked",
+    "AlphaBlend",
+    "Premultiplied",
+    "Additive",
+    "Multiply",
+    "AlphaToCoverage",
+];
+
+/// Cutoff a `Masked` blend gets when picked in the drop-down.
+pub const DEFAULT_CUTOFF: f32 = 0.5;
+
+/// Index in [`BLEND_NAMES`].
+pub fn blend_index(b: Blend) -> usize {
+    match b {
+        Blend::Opaque => 0,
+        Blend::Masked(_) => 1,
+        Blend::AlphaBlend => 2,
+        Blend::Premultiplied => 3,
+        Blend::Additive => 4,
+        Blend::Multiply => 5,
+        Blend::AlphaToCoverage => 6,
+    }
+}
+
+/// The `Blend` of drop-down option `i` (`Masked` keeps `cutoff`).
+pub fn blend_from_index(i: usize, cutoff: f32) -> Option<Blend> {
+    Some(match i {
+        0 => Blend::Opaque,
+        1 => Blend::Masked(cutoff),
+        2 => Blend::AlphaBlend,
+        3 => Blend::Premultiplied,
+        4 => Blend::Additive,
+        5 => Blend::Multiply,
+        6 => Blend::AlphaToCoverage,
+        _ => return None,
+    })
+}
+
+/// The drop-down of an enum or blend field: the option names, in order.
+#[derive(Component, Clone, Debug)]
+pub struct ParamSelect {
+    /// Option names.
+    pub options: Vec<String>,
 }
 
 /// The Save (or "Save as") button of the selected material.
@@ -44,7 +100,8 @@ pub enum Part {
 pub struct SaveButton {
     /// The material.
     pub material: UntypedAssetId,
-    /// `Some(path)` = "Save as".
+    /// `Some(default_path)` = "Save as": the button opens the path dialog
+    /// ([`save_as`](super::save_as)) with this default.
     pub save_as: Option<String>,
 }
 
@@ -116,7 +173,16 @@ pub(crate) fn update(
         .iter()
         .chain(&m.textures)
         .chain(&m.variants)
-        .map(|p| format!("{}={}", p.name, source_tag(&p.source)))
+        .map(|p| {
+            // Drop-downs and the blend cutoff are rebuilt when the value changes (a drop-down
+            // has no "set selected" path, and a `Masked` blend adds a cutoff slider).
+            let choice = match &p.value {
+                MatValue::Enum(n) => format!(" [{n}]"),
+                MatValue::Blend(b) => format!(" [{}]", blend_index(*b)),
+                _ => String::new(),
+            };
+            format!("{}={}{choice}", p.name, source_tag(&p.source))
+        })
         .collect();
     let key = (m.id, names, m.path.as_ref().map(ToString::to_string));
     if built.as_ref() != Some(&key) {
@@ -135,6 +201,7 @@ pub(crate) fn update(
             let v = match (&p.value, w.part) {
                 (MatValue::F32(v), Part::Whole) => *v,
                 (MatValue::Color(c), Part::Channel(i)) => c.to_f32_array()[i],
+                (MatValue::Blend(Blend::Masked(c)), Part::BlendCutoff) => *c,
                 _ => continue,
             };
             if (s.0 - v).abs() > 1e-6 {
@@ -199,7 +266,8 @@ fn build_detail(
             .is_none()
             .then(|| format!("materials/{}_inspector.mat.ron", m.name));
         let label = match &save_as {
-            Some(p) => format!("Save as {p}"),
+            // The path is only a default: the dialog lets the user edit it.
+            Some(_) => "Save as…".to_string(),
             None => "Save".into(),
         };
         button(commands, actions, &label, true)
@@ -343,6 +411,26 @@ fn field(
                 commands.entity(e).insert(w(Part::Whole)).observe(on_vec);
             }
         }
+        (MatType::Enum(opts), MatValue::Enum(name)) => {
+            let names: Vec<String> = opts.iter().map(|(n, _)| (*n).to_string()).collect();
+            let sel = names.iter().position(|n| n == name).unwrap_or(0);
+            select(commands, value, &names, sel)
+                .insert((w(Part::Whole), ParamSelect { options: names }))
+                .observe(on_select);
+        }
+        (MatType::Blend, MatValue::Blend(b)) => {
+            let names: Vec<String> = BLEND_NAMES.iter().map(|n| (*n).to_string()).collect();
+            select(commands, value, &names, blend_index(*b))
+                .insert((w(Part::BlendKind), ParamSelect { options: names }))
+                .observe(on_select);
+            if let Blend::Masked(c) = b {
+                let r = commands.spawn((row(4.0), ChildOf(value))).id();
+                commands.spawn((text(fonts, "cutoff", TextStyle::MonoDim), ChildOf(r)));
+                slider(commands, r, 0.0, 1.0, *c)
+                    .insert(w(Part::BlendCutoff))
+                    .observe(on_slider);
+            }
+        }
         (MatType::Bool, MatValue::Bool(b)) => {
             checkbox(commands, value, "", *b)
                 .insert(w(Part::Whole))
@@ -423,6 +511,8 @@ fn on_slider(
             a[i] = ev.value;
             MatValue::Color(LinearRgba::from_f32_array(a))
         }
+        Part::BlendCutoff => MatValue::Blend(Blend::Masked(ev.value)),
+        Part::BlendKind => return,
     };
     send(&mut out, w, value);
 }
@@ -471,21 +561,66 @@ fn on_check(
     send(&mut out, w, MatValue::Bool(ev.value));
 }
 
+/// A drop-down changed: sends the enum variant or the blend kind.
+fn on_select(
+    ev: On<ValueChange<Entity>>,
+    widgets: Query<(&ParamWidget, &ParamSelect)>,
+    rows: Query<&OptionIndex>,
+    model: Res<InspectorModel>,
+    mut out: MessageWriter<InspectorCommand>,
+) {
+    let Ok((w, sel)) = widgets.get(ev.source) else {
+        return;
+    };
+    let Some(i) = selected_index(&rows, ev.value) else {
+        return;
+    };
+    let value = match w.part {
+        Part::BlendKind => {
+            // Keep the cutoff the material already has when it stays `Masked`.
+            let cutoff = model
+                .materials
+                .iter()
+                .find(|m| m.id == w.material)
+                .and_then(|m| m.field(&w.name))
+                .and_then(|p| match p.value {
+                    MatValue::Blend(Blend::Masked(c)) => Some(c),
+                    _ => None,
+                })
+                .unwrap_or(DEFAULT_CUTOFF);
+            match blend_from_index(i, cutoff) {
+                Some(b) => MatValue::Blend(b),
+                None => return,
+            }
+        }
+        _ => match sel.options.get(i) {
+            Some(n) => MatValue::Enum(n.clone()),
+            None => return,
+        },
+    };
+    send(&mut out, w, value);
+}
+
 fn on_save(
     ev: On<Activate>,
     buttons: Query<&SaveButton>,
+    dialogs: Query<Entity, With<save_as::SaveAsDialog>>,
+    fonts: Res<InspectorFonts>,
     mut out: MessageWriter<InspectorCommand>,
+    mut commands: Commands,
 ) {
     let Ok(b) = buttons.get(ev.entity) else {
         return;
     };
-    out.write(match &b.save_as {
-        Some(path) => InspectorCommand::SaveAs {
-            material: b.material,
-            path: path.clone(),
-        },
-        None => InspectorCommand::Save {
-            material: b.material,
-        },
-    });
+    match &b.save_as {
+        // A material created in code: the path dialog (the field starts at the default path).
+        Some(default_path) => {
+            save_as::open(&mut commands, &fonts, &dialogs, b.material, default_path);
+        }
+        None => {
+            out.write(InspectorCommand::Save {
+                material: b.material,
+            });
+        }
+    }
 }

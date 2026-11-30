@@ -27,12 +27,14 @@
 
 use std::path::{Path, PathBuf};
 
+use bevy::feathers::controls::{FeathersMenuButton, OptionIndex};
 use bevy::gltf::{GltfAssetLabel, GltfMaterialName};
 use bevy::input::ButtonState;
 use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::light::CascadeShadowConfigBuilder;
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
+use bevy::text::{EditableText, TextEdit};
 use bevy::ui_widgets::{Activate, ValueChange};
 use bevy_prism::asset::gltf::{GltfRemap, GltfRemapAppExt, GltfRemapped};
 use bevy_prism::asset::save::SavedHashes;
@@ -41,7 +43,10 @@ use bevy_prism::debug::{DebugReports, DebugView};
 use bevy_prism::example::{
     ExampleCaptureCamera, ExampleCaptures, ExampleCheck, PrismExamplePlugin,
 };
-use bevy_prism::inspector::panels::materials::{ParamWidget, Part, SaveButton};
+use bevy_prism::inspector::panels::materials::{ParamSelect, ParamWidget, Part, SaveButton};
+use bevy_prism::inspector::panels::save_as::{
+    SaveAsConfirm, SaveAsDialog, SavePathInput, SavePathStatus,
+};
 use bevy_prism::inspector::{InspectorUiCommand, Panel, ViewCommand, ViewSelection};
 use bevy_prism::inspector_core::{InspectorCommand, InspectorState};
 use bevy_prism::material::fields::MatValue;
@@ -80,6 +85,9 @@ const ROCK_FILE: &str = "materials/lab/rock.mat.ron";
 /// The script's copy (not versioned).
 const ROCK_CHECK_FILE: &str = "materials/lab/rock_check.mat.ron";
 const LAVA_FILE: &str = "materials/lab/lava.mat.ron";
+/// Where the script's "Save as" dialog writes (typed without the extension; deleted at the end).
+const SAVE_AS_TYPED: &str = "materials/lab/rock_a_check";
+const SAVE_AS_FILE: &str = "materials/lab/rock_a_check.mat.ron";
 /// The `moss_amount` value the script sets through the slider.
 const EDITED_MOSS: f32 = 0.85;
 
@@ -242,6 +250,9 @@ enum Step {
     WaitPixel,
     Fix,
     WaitFixed,
+    /// prism-0cz.25: the drop-downs (the lava's `blend`) and the "Save as…" path dialog.
+    Blend,
+    SaveAs,
     Done,
 }
 
@@ -383,6 +394,8 @@ fn script(world: &mut World) {
             | Step::Reload
             | Step::WaitReloaded => Step::Gltf,
             Step::Gltf | Step::F6 | Step::WaitNan | Step::F7 | Step::WaitPixel => Step::Fix,
+            Step::Fix | Step::WaitFixed => Step::Blend,
+            Step::Blend => Step::SaveAs,
             _ => Step::Done,
         };
         s.go(next);
@@ -658,15 +671,18 @@ fn script(world: &mut World) {
                 let mut s = world.resource_mut::<Script>();
                 let before = s.nan_pixels;
                 s.ok(true, format!("broken variant turned off: detector {before} → 0"));
-                s.go(Step::Done);
+                s.go(Step::Blend);
             }
         }
+        Step::Blend => blend_step(world, t),
+        Step::SaveAs => save_as_step(world, t),
         Step::Done => {
             let s = world.resource::<Script>();
             let (ok, text) = verdict(s);
             if t == 1 {
-                // The script's copy is removed (the versioned file was never touched).
+                // The script's copies are removed (the versioned file was never touched).
                 let _ = std::fs::remove_file(assets_dir().join(ROCK_CHECK_FILE));
+                let _ = std::fs::remove_file(assets_dir().join(SAVE_AS_FILE));
             }
             world.resource_mut::<ExampleCheck>().set(ok, text);
             return;
@@ -676,6 +692,224 @@ fn script(world: &mut World) {
     world
         .resource_mut::<ExampleCheck>()
         .set(false, format!("script in progress ({step:?}): {text}"));
+}
+
+/// Picks option `i` of a drop-down, as a click on its row would (a `ValueChange<Entity>` from the
+/// select with the row that carries `OptionIndex(i)`).
+fn pick_option(world: &mut World, select: Entity, i: usize) -> bool {
+    let mut stack: Vec<Entity> =
+        world.get::<Children>(select).map(|c| c.iter().collect()).unwrap_or_default();
+    while let Some(e) = stack.pop() {
+        if world.get::<OptionIndex>(e).is_some_and(|o| o.0 == i) {
+            world.trigger(ValueChange { source: select, value: e, is_final: true });
+            return true;
+        }
+        if let Some(c) = world.get::<Children>(e) {
+            stack.extend(c.iter());
+        }
+    }
+    false
+}
+
+/// The lava's `blend` drop-down: Masked adds the cutoff slider, going back to Opaque removes it;
+/// the popup is opened once for the screenshot (it must show above the inspector).
+fn blend_step(world: &mut World, t: u32) {
+    let id = world.resource::<Lab>().lava.id().untyped();
+    let blend_select = |world: &mut World| {
+        let mut q = world.query::<(Entity, &ParamWidget, &ParamSelect)>();
+        q.iter(world)
+            .find(|(_, w, _)| w.material == id && w.name == "blend" && w.part == Part::BlendKind)
+            .map(|(e, _, sel)| (e, sel.options.len()))
+    };
+    let cutoff = |world: &mut World| {
+        let mut q = world.query::<&ParamWidget>();
+        q.iter(world).any(|w| w.material == id && w.part == Part::BlendCutoff)
+    };
+    let blend = |world: &World| {
+        world
+            .resource::<bevy_prism::inspector_core::InspectorModel>()
+            .materials
+            .iter()
+            .find(|m| m.id == id)
+            .and_then(|m| m.field("blend"))
+            .map(|p| p.value.clone())
+    };
+    match t {
+        1 => {
+            world.write_message(InspectorUiCommand::SelectMaterial(id));
+            world.write_message(InspectorUiCommand::Show(Panel::Materials));
+        }
+        10 => {
+            // Open the popup (the menu button toggles it) for the screenshot.
+            let select = blend_select(world);
+            let Some((sel, n)) = select else {
+                world.resource_mut::<Script>().failures.push("blend drop-down not found".into());
+                world.resource_mut::<Script>().go(Step::SaveAs);
+                return;
+            };
+            world.resource_mut::<Script>().ok(n == 7, format!("blend drop-down with {n} options"));
+            let button = {
+                let mut stack: Vec<Entity> =
+                    world.get::<Children>(sel).map(|c| c.iter().collect()).unwrap_or_default();
+                let mut found = None;
+                while let Some(e) = stack.pop() {
+                    if world.get::<FeathersMenuButton>(e).is_some() {
+                        found = Some(e);
+                        break;
+                    }
+                    if let Some(c) = world.get::<Children>(e) {
+                        stack.extend(c.iter());
+                    }
+                }
+                found
+            };
+            if let Some(b) = button {
+                world.trigger(Activate { entity: b });
+            }
+        }
+        16 => shot(world, "lab_8_blend_dropdown"),
+        18 => {
+            if let Some((sel, _)) = blend_select(world) {
+                pick_option(world, sel, 1); // Masked
+            }
+        }
+        24 => {
+            let masked = matches!(
+                blend(world),
+                Some(MatValue::Blend(bevy_prism::material::Blend::Masked(_)))
+            );
+            let slider = cutoff(world);
+            world.resource_mut::<Script>().ok(
+                masked && slider,
+                format!(
+                    "blend → Masked: model says Masked ({masked}), cutoff slider shown ({slider})"
+                ),
+            );
+            shot(world, "lab_9_masked");
+            if let Some((sel, _)) = blend_select(world) {
+                pick_option(world, sel, 0); // back to Opaque
+            }
+        }
+        30 => {
+            let opaque = blend(world) == Some(MatValue::Blend(bevy_prism::material::Blend::Opaque));
+            let slider = cutoff(world);
+            world.resource_mut::<Script>().ok(
+                opaque && !slider,
+                format!(
+                    "blend → Opaque: back to Opaque ({opaque}), cutoff slider gone ({})",
+                    !slider
+                ),
+            );
+            world.resource_mut::<Script>().go(Step::SaveAs);
+        }
+        _ => {}
+    }
+}
+
+/// The default path the "Save as…" button offered.
+#[derive(Resource)]
+struct SaveAsDefault(String);
+
+/// "Save as…" on a material without a file (the `Rock` derived from the glTF's `rock_a`): the
+/// button opens the path dialog, the typed path is written, and nothing is written to the default.
+fn save_as_step(world: &mut World, t: u32) {
+    let rock_a = {
+        let mut q = world.query::<(&GltfMaterialName, &MeshMaterial3d<Rock>)>();
+        q.iter(world).find(|(n, _)| n.0 == "rock_a").map(|(_, m)| m.0.id().untyped())
+    };
+    let Some(id) = rock_a else {
+        world.resource_mut::<Script>().failures.push("rock_a's Rock not found".into());
+        world.resource_mut::<Script>().go(Step::Done);
+        return;
+    };
+    match t {
+        1 => {
+            world.write_message(InspectorUiCommand::SelectMaterial(id));
+            world.write_message(InspectorUiCommand::Show(Panel::Materials));
+        }
+        8 => {
+            let mut q = world.query::<(Entity, &SaveButton)>();
+            let button =
+                q.iter(world).find(|(_, b)| b.material == id).map(|(e, b)| (e, b.save_as.clone()));
+            match button {
+                Some((e, Some(p))) => {
+                    world.resource_mut::<Script>().ok(
+                        p.ends_with("_inspector.mat.ron"),
+                        format!("\"Save as…\" for a material without a file (default {p})"),
+                    );
+                    world.insert_resource(SaveAsDefault(p));
+                    world.trigger(Activate { entity: e });
+                }
+                other => {
+                    world
+                        .resource_mut::<Script>()
+                        .failures
+                        .push(format!("Save as button: {other:?}"));
+                    world.resource_mut::<Script>().go(Step::Done);
+                }
+            }
+        }
+        14 => {
+            // Replace the default path in the field by typing.
+            let input = {
+                let mut q = world.query::<&SavePathInput>();
+                q.iter(world).next().map(|i| i.0)
+            };
+            match input.and_then(|i| world.get_mut::<EditableText>(i)) {
+                Some(mut text) => {
+                    text.queue_edit(TextEdit::SelectAll);
+                    text.queue_edit(TextEdit::Insert(SAVE_AS_TYPED.into()));
+                }
+                None => {
+                    world.resource_mut::<Script>().failures.push("path dialog did not open".into())
+                }
+            }
+        }
+        22 => {
+            let status = {
+                let mut q = world.query_filtered::<&Text, With<SavePathStatus>>();
+                q.iter(world).next().map(|t| t.0.clone()).unwrap_or_default()
+            };
+            world.resource_mut::<Script>().ok(
+                status.starts_with(SAVE_AS_FILE) && status.contains("new file"),
+                format!("path dialog: typed path normalized, status {status:?}"),
+            );
+            shot(world, "lab_10_save_as_dialog");
+        }
+        26 => {
+            let confirm = {
+                let mut q = world.query_filtered::<Entity, With<SaveAsConfirm>>();
+                q.iter(world).next()
+            };
+            if let Some(e) = confirm {
+                world.trigger(Activate { entity: e });
+            } else {
+                world.resource_mut::<Script>().failures.push("dialog Save button not found".into());
+            }
+        }
+        34 => {
+            let written = std::fs::read_to_string(assets_dir().join(SAVE_AS_FILE)).ok();
+            let default_path =
+                world.get_resource::<SaveAsDefault>().map(|d| d.0.clone()).unwrap_or_default();
+            let default_exists =
+                !default_path.is_empty() && assets_dir().join(&default_path).exists();
+            let closed = world.query::<&SaveAsDialog>().iter(world).count() == 0;
+            let outcome = world.resource::<InspectorState>().last_outcome().cloned();
+            world.resource_mut::<Script>().ok(
+                written.as_deref().is_some_and(|w| w.contains("moss_amount") && w.contains("type:"))
+                    && !default_exists
+                    && closed
+                    && outcome.as_ref().is_some_and(|o| o.ok && o.message.contains(SAVE_AS_FILE)),
+                format!(
+                    "Save as: {SAVE_AS_FILE} written ({} bytes), default path unused, dialog closed ({closed}), outcome {:?}",
+                    written.as_ref().map_or(0, String::len),
+                    outcome.map(|o| o.message)
+                ),
+            );
+            world.resource_mut::<Script>().go(Step::Done);
+        }
+        _ => {}
+    }
 }
 
 fn verdict(s: &Script) -> (bool, String) {

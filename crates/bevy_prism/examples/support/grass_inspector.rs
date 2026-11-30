@@ -293,6 +293,25 @@ pub fn run(world: &mut World, frame: u32, refs: &GrassRefs) {
             world
                 .resource_mut::<InspectorScript>()
                 .ok(cull && mat, format!("Graph: {} nodes ({})", names.len(), names.join(", ")));
+            // prism-0cz.25: the graph is fitted to the view (the content never runs past it).
+            let content = bevy_prism::inspector::widgets::graph_view::content_size(&g);
+            let mut q =
+                world.query::<(&bevy_prism::inspector::widgets::GraphView, &ComputedNode)>();
+            let fit = q.iter(world).next().map(|(v, n)| {
+                let width = n.size().x * n.inverse_scale_factor();
+                (
+                    v.zoom,
+                    v.offset.x,
+                    width,
+                    content.x * v.zoom + v.offset.x <= width + 0.5 && !v.user,
+                )
+            });
+            let text = format!(
+                "Graph view fitted: {fit:?} (zoom, offset, width, fits) for content {content:?}"
+            );
+            world
+                .resource_mut::<InspectorScript>()
+                .ok(fit.is_some_and(|f| f.3 && f.2 > 100.0), text);
             world.write_message(InspectorUiCommand::Show(Panel::Errors));
         }
         205 => {

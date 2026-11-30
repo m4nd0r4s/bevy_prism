@@ -13,6 +13,7 @@ pub mod debug_bar;
 pub mod errors;
 pub mod graph;
 pub mod materials;
+pub mod save_as;
 pub mod textures;
 
 use bevy::asset::UntypedAssetId;
@@ -174,6 +175,17 @@ pub enum InspectorUiCommand {
     SelectTexture(AssetId<Image>),
     /// Selects an error.
     SelectError(usize),
+}
+
+/// The Feathers menu layer (`GlobalZIndex(100)`) is below the inspector root (1000): a drop-down
+/// popup would open behind the panels. Lifts the popups above it (prism-0cz.25).
+fn raise_popups(
+    mut commands: Commands,
+    popups: Query<Entity, Added<bevy::feathers::controls::FeathersMenuPopup>>,
+) {
+    for e in &popups {
+        commands.entity(e).insert(GlobalZIndex(1100));
+    }
 }
 
 fn f12(keys: Option<Res<ButtonInput<KeyCode>>>, mut out: MessageWriter<InspectorUiCommand>) {
@@ -457,6 +469,7 @@ pub(crate) fn build(app: &mut App) {
                 .chain()
                 .before(prism_inspector_core::InspectorSystems::Commands),
         )
+        .add_systems(Update, raise_popups)
         .add_systems(
             Update,
             (
@@ -467,6 +480,7 @@ pub(crate) fn build(app: &mut App) {
                 graph::update,
                 errors::update,
                 debug_bar::update,
+                save_as::update,
             )
                 .after(apply_ui_commands)
                 .run_if(|ui: Res<InspectorUi>| ui.open && ui.ui.is_some()),

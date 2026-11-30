@@ -2,6 +2,17 @@
 
 All notable changes to Prism. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [semantic versioning](https://semver.org/spec/v2.0.0.html). Before 1.0, breaking changes may happen in minor versions.
 
+## [Unreleased] — v0.5.1
+
+### Added
+
+- **Inspector, Materials panel** (prism-0cz.25): enum variants and the `blend` are `FeathersSelect` drop-downs (a `Masked` blend also gets a cutoff slider); "Save as…" opens a path dialog with an editable path (default `materials/<name>_inspector.mat.ron`, `.mat.ron` added if missing, says whether the file exists) instead of writing to a fixed path (`bevy_prism::inspector::panels::save_as`).
+- **Inspector, Graph panel** (prism-0cz.25): the graph is fitted to the panel by an automatic zoom until the user pans or zooms; a **Fit** button goes back to it.
+
+### Fixed
+
+- **Inspector, Graph panel** (prism-0cz.25): a layer with many nodes ran past the width of the panel (needed a pan to see it); zoom now also scales around the canvas origin, not its center.
+
 ## [0.5.0] — Phase 5: Expansion (lighting, post-processing, 2D and VFX)
 
 Milestone prism-0cz.13: custom lighting (`light()`/`ambient()`) with built-in shading models, complete `bevy_prism::scene`, `PostProcessMaterial`, 2D materials and sprites, GPU particles (`prism_vfx`) and material quarantine, with three demos (`toon_scene`, `sprite_game`, `vfx`). Design, per-wave deviations and numbers in [`docs/phase-5-design.md`](docs/phase-5-design.md); new guides in [`docs/guide/lighting.md`](docs/guide/lighting.md), [`docs/guide/post-processing.md`](docs/guide/post-processing.md), [`docs/guide/2d.md`](docs/guide/2d.md) and [`docs/guide/vfx.md`](docs/guide/vfx.md); `bevy_prism::scene` in [`docs/guide/materials.md`](docs/guide/materials.md) §10.
