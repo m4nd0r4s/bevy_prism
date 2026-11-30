@@ -889,3 +889,44 @@ Materials as data: prism-0cz.36, .38, .43 and .20, in this order.
 
 - **Why:** the material id of the records and of the `MaterialId` mode reaches the shader as a def (`PRISM_DEBUG_MATERIAL` = `name_id(name)`), so it is per type. A per-asset id has to travel as data, and no hook gives a typed material its `AssetId` on the GPU side: Bevy's non-bindless `AsBindGroup::as_bind_group(&self)` has no asset id (`prepare_asset` has it, but only to key the allocator), `MeshUniform.material_and_lightmap_bind_group_slot` is always 0 without bindless (`bevy_render/material_bind_groups.rs`: "non-bindless materials will always have a slot of 0"), and an id in the pipeline key would compile one pipeline per asset and another on every edit of a value.
 - **Possible core, not taken:** the type-erased path (`DynamicSurfaceMaterial`) does have `asset_id` in `prepare_asset`, so a debug-only uniform at binding 126 read by the fragment template (plus a record word, so `DebugMaterialNames` keeps resolving the type) would give dynamic materials per-asset ids. It changes the debug record layout and templates for half of the acceptance (the bead's "two `Rock`" are typed), so the bead stays open in v0.5.2 with the options (debug-only mesh-instance side table, bindless, typed materials through the erased path) in its notes.
+
+## Deviations (v0.5.1 session 3)
+
+Debug in every path: prism-0cz.50, .30, .19, .42, .46 and .21, in this order. Follow-ups (v0.5.2): prism-0cz.61 (Compute panel UI for the thread scope), .62 (DoubleBuffer/texture bands), .63 (instanced checkerboard, real post error), .64 (G-buffer view modes).
+
+### `Complexity` with `debug,area_lights` (prism-0cz.50)
+
+- **Root cause:** not a bug. The mode colors by the size of the *composed* fragment WGSL, which includes Bevy's lighting code; `area_lights` compiles the rect-light code into every lit fragment, adding a fixed 5824 B (`DbgMat` 74481 → 80305 B, `DbgHeavy` 84626 → 90450 B), so the heat of every sphere legitimately shifts (max 51/255 in the golden).
+- **Fix:** one golden per feature set (`debug_view_complexity` unchanged, `debug_view_complexity_area_lights` new, chosen by `cfg!(feature = "area_lights")`); `debug` + `area_lights` is in the gate.
+
+### `Complexity` on the instanced path, dynamic material and hooked material (prism-0cz.30)
+
+- The instanced path and the dynamic material were fine (`complexity_instanced`, `complexity_dynamic`: every sphere measured, cyan like the typed one). The bead's hypothesis was right for another case: a typed material whose `specialize` **hook adds a def**. The derive called `specialize_debug` before the hook, so the table key (the fragment defs at that moment) differed from the final descriptor the measurement sees and the material stayed gray forever. The call moved after the hook (`complexity_with_specialize_hook` reproduced it first).
+- The existing test's "no gray" assertion was vacuous: it compared against `[20,20,20]`, but the unmeasured `vec3(0.08)` goes through the sRGB target as `[80,80,80]`.
+
+### View modes on a deferred camera (prism-0cz.19)
+
+- **Taken option:** force `Forward` while a mode other than `Lit` is on (`prism_debug::forces_forward`, read by `SurfaceMaterialInfo::opaque_render_method`; the touch that turns the variant on makes Bevy re-prepare the materials). The G-buffer option (write the channel in the emissive with `unlit`) was not taken: the G-buffer packs base color in 8 bits and the lighting pass tonemaps, so it would not equal the forward golden.
+- `view_modes_deferred`: `BaseColor` and `NanInf` on a deferred camera = the forward images and the forward goldens (max 1/255, mean 0.16: the lit `StandardMaterial` floor, which deferred rounds differently). In `Lit` the pixel inspector and the NaN detector still read the G-buffer record. Cost: the modes do not show G-buffer behaviour (prism-0cz.64).
+
+### 2D debug (prism-0cz.42)
+
+- **Binding:** `@group(2) @binding(127)` (2D's material group; `prism_debug::MATERIAL_2D_DEBUG_GROUP`), fragment only, through a `BindingsDebug` twin in the `SurfaceMaterial2d` and `SpriteSurface` derives (the twin's `From` is built from the shadow struct's field names, parsed from the generated tokens) and an `ErasedBinding::FragmentStorage` in the dynamic 2D path. `DebugKey` is part of the key (`Copy`, so it fits the sprite's packed `CombinedBindGroupData`).
+- **Record:** the same layout as 3D (offsets checked by `layout::tests` against `debug_surface2d.wesl`), `pass` = 2 (`RecordPass::Mesh2d`) or 3 (`Sprite`). Only what 2D has is filled: `Surface2d` → `base_color`/`alpha`/`emissive`/`custom`; a sprite's `sprite()` color → `base_color`/`alpha`; `lit` = color before tonemapping, `out` = final. `n`, `v`, `diffuse_occlusion`, roughness etc. are zero. `pick_visible` is unchanged (alpha ≥ 1).
+- **Modes:** `Normal` is the flat +Z normal; `Roughness`/`Metallic`/`Occlusion` draw like `Lit` (no 2D channel); `Complexity` has its own scale (2 KB blue, 16 KB red) because a composed 2D fragment is 5-13 KB (the 3D scale painted everything blue, screenshot checked). `measure_complexity` accepts the `_2d` and `_sprite` labels.
+- **Order:** `specialize_debug_2d` runs after the user's `specialize` hook (as in 3D, prism-0cz.30).
+- **Tests:** `debug2d` (5: pixel on a quad and a sprite, modes, `Complexity`, NaN with a golden), `debug_binding2d` (with and without `debug`), `debug_dynamic2d`, and the `material2d` example with `2d,debug` (pixel inspector on water, tile, dynamic banner and sprite; NaN count 0). `prism_test::preview_begin_2d` (a 2D `PreviewSession`) was added. Screenshots: `docs/img/v0.5.1/material2d_debug_*.png`.
+
+### Quarantine on the instanced path, 2D, sprites and post (prism-0cz.46)
+
+- **Instanced:** the `InstancedMaterial` component is taken off (`InstancedQuarantined` keeps it); the instances stop drawing instead of showing the checkerboard (it needs a surface that places the instances without the material's own placements; prism-0cz.63). **2D:** `MeshMaterial2d<M>` → `ErrorMaterial2d` (checkerboard `ColorMaterial`). **Sprite:** `SpriteMaterial<M>` taken off and the sprite tinted magenta (the original tint is restored). **Post:** the effect component is taken off the camera (`PostQuarantined<T>`).
+- **Attribution:** `prism_gpu::attribute_owner` did not know `prism_post_<name>` (the design said the labels were recognized; only the inspector's `owner_of_label` was); it does now.
+- **Way back:** a new `MaterialFixed(name)` message, sent by the per-type systems when the asset or the user module is modified, plus `RestoreQuarantined`; the instanced systems (in `prism_instances`, which do not know `M`) listen to it. The "user module `Modified`" path is tested in the three new tests by writing an `AssetEvent<Shader>::Modified` for the loaded module.
+- **Tests:** `quarantine_instanced` and `quarantine_2d` (real wgpu errors from a `specialize` hook adding a color target; fix, module `Modified` and Restore), `quarantine_post` (the error is **injected** into `GpuErrorLog`: the post fragment is generated, a user cannot make it fail at draw time; the label attribution is a `prism_gpu` unit test).
+
+### Thread inspector around the dispatch (prism-0cz.21)
+
+- **Band, not a mirror:** the selected dispatch records two `copy_buffer_to_buffer` of each readable binding's element, right before and right after it, into a small band buffer (`COPY_DST | COPY_SRC`); a `CpuMirror` reads the band. The pass is split around the dispatch (copies cannot happen in a compute pass), so the selected dispatch runs in its own pass. A stamp word (the debug buffer's `FRAME`, copied with the "after" copy) tells a dispatch that has not run (zeros) from data. The whole-buffer mirror per frame is gone. Not `Readback::buffer_range` as §4.4 said: that one copies at the end of the frame, after the other jobs.
+- **Scope:** `DebugThreadScope { step, command, view }` (a resource beside `DebugSelection::Thread`; `DebugCommand::SelectThreadIn` sets both). `step` picks a dispatch of a `ComputeJob`/`ComputeSequence` (others do not run the debug variant any more, so `hits` is one); `command` picks a `GpuCommands` dispatch by label (job `Entity::PLACEHOLDER`; readable in the frames in which it was recorded); `view` restricts a `#[view]` job to one `PrismViewSlots` slot. Typed steps carry `bindings_fn: Some(K::bindings)` in `ExtractedStep` so sequence and command steps of typed kernels have bindings.
+- **Left:** the Compute panel UI for the scope (prism-0cz.61); `DoubleBuffer` and texture bindings (prism-0cz.62; they were never read).
+- **Tests:** `debug_thread_scope` (4): two jobs on one buffer (`after` = right after the chosen one: 38 vs the end-of-frame 380; `before` of the second = the first's result), sequence step 0/1 (watch, `hits` = 1, before/after), command by label, `#[view]` slots 0 and 1 (`hits` 2 without a slot, 1 with one). `thread_inspector_boids` still passes unchanged.
