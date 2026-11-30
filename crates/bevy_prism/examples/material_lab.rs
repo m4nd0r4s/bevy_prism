@@ -891,7 +891,7 @@ fn preview_step(world: &mut World, t: u32) {
         return;
     }
     // One sample every 3 frames (a GPU readback takes 2-3 frames to arrive).
-    if t % 3 != 0 {
+    if !t.is_multiple_of(3) {
         return;
     }
     let mut probe = world.remove_resource::<PreviewProbe>().unwrap_or_default();

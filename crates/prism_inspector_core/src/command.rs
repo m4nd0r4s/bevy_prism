@@ -123,7 +123,7 @@ pub enum InspectorCommand {
     },
     /// Reads a texel: from the image's CPU copy when it has one that tracks the GPU (immediate),
     /// otherwise (render or storage target, `mip > 0`, no CPU data) by a one-texel GPU readback
-    /// that arrives 2-3 frames later ([`TexelSource`](crate::TexelSource), prism-0cz.24).
+    /// that arrives 2-3 frames later ([`TexelSource`], prism-0cz.24).
     ReadTexel {
         /// The image.
         image: AssetId<Image>,

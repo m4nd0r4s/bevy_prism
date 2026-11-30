@@ -4,7 +4,7 @@
 //! slider for `Masked`), the source of each value (file, inherited, default, code) with "inherit"
 //! to go back to the inherited value, the textures, the pipelines and **Save** (the `.mat.ron`
 //! save-back; for a material created in code, "Save as…" opens a path dialog,
-//! [`save_as`](super::save_as)).
+//! [`save_as`]).
 
 use bevy::asset::UntypedAssetId;
 use bevy::feathers::controls::OptionIndex;
@@ -104,7 +104,7 @@ pub struct SaveButton {
     /// The material.
     pub material: UntypedAssetId,
     /// `Some(default_path)` = "Save as": the button opens the path dialog
-    /// ([`save_as`](super::save_as)) with this default.
+    /// ([`save_as`]) with this default.
     pub save_as: Option<String>,
 }
 

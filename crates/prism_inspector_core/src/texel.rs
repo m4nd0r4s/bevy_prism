@@ -129,11 +129,13 @@ struct TexelAnswer {
     result: Result<(TextureFormat, Load, [u32; 4]), String>,
 }
 
+type ProbeShader = ((Dim, Load), Handle<Shader>);
+
 #[derive(Default)]
 struct Shared {
     request: Mutex<Option<TexelRequest>>,
     answer: Mutex<Option<TexelAnswer>>,
-    shaders: Mutex<Vec<((Dim, Load), Handle<Shader>)>>,
+    shaders: Mutex<Vec<ProbeShader>>,
 }
 
 /// Request/answer slot between the main world and the render world (one texel at a time).
@@ -274,8 +276,8 @@ fn probe_texel(
                 let words = staging.buffers.as_ref().and_then(|(_, _, stage)| {
                     let view = stage.slice(..).get_mapped_range().ok()?;
                     let mut w = [0u32; 4];
-                    for (i, c) in view.chunks_exact(4).take(4).enumerate() {
-                        w[i] = u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+                    for (slot, c) in w.iter_mut().zip(view.as_chunks::<4>().0) {
+                        *slot = u32::from_le_bytes(*c);
                     }
                     drop(view);
                     stage.unmap();

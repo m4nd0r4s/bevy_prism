@@ -311,7 +311,7 @@ fn widget_graph_view_fits_a_wide_layer() {
         (v.zoom, v.offset)
     };
     assert!(
-        zoom < 0.25 && zoom >= graph_view::MIN_FIT_ZOOM,
+        (graph_view::MIN_FIT_ZOOM..0.25).contains(&zoom),
         "zoom {zoom}"
     );
     assert!(

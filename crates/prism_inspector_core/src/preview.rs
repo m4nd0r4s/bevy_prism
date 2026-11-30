@@ -2,7 +2,7 @@
 //! sphere, rendered by its own camera into an image.
 //!
 //! The scene (one camera, one mesh, one directional light) lives on its own
-//! [`RenderLayers`](bevy::camera::visibility::RenderLayers) layer ([`PREVIEW_LAYER`]), so the
+//! [`RenderLayers`] layer ([`PREVIEW_LAYER`]), so the
 //! game's cameras never draw it and the preview never draws the game's entities. The mesh holds
 //! a handle to the **same** material asset the inspector edits (not a copy), so
 //! [`InspectorCommand::SetParam`](crate::InspectorCommand) shows up in the preview on the next
