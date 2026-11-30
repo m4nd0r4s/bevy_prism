@@ -127,6 +127,8 @@ commands.insert_resource(DebugSettings { view: DebugView::Roughness, ..default()
 
 The size includes Bevy's lighting code, so it depends on the Cargo features of the build: `area_lights` compiles the rect-light code into every lit fragment, which adds a fixed 5.8 KB (prism-0cz.50) and shifts every material a little toward warm. The numbers are comparable within one build, not across feature sets; the `Complexity` golden has one file per set (`debug_view_complexity` and `debug_view_complexity_area_lights`).
 
+`Complexity` works on the instanced path (`InstancedMaterial`, label `prism_material_<name>_instanced_main`), on dynamic materials and on materials whose `specialize` hook adds defs: the derive and the dynamic path add the `PRISM_DEBUG*` defs **after** the hook (prism-0cz.30), because the table is keyed by the fragment's defs and the measurement sees the final descriptor. Before this, a hook that added a def left the material dark gray forever.
+
 The modes apply to forward (main pass). In deferred, the color still comes out lit (prism-0cz.19). Depth, view normals and motion vectors will come from the `bevy_dev_tools` overlay in wave 4 (prism-sjr.31).
 
 ## 6. NaN/Inf detector
@@ -173,8 +175,8 @@ The `material_lab` example (`inspector` feature) runs this workflow on a `lava` 
 |---|---|
 | `prism_material --features debug --test debug_inspector` | `watch`, pixel fields, two quads, deferred |
 | `prism_material --test debug_binding` (with and without the feature) | without the feature, nothing debug-related in the layout or the shader |
-| `prism_material --features debug --test debug_views` | mode goldens (including `Complexity`), NaN in a quadrant, F5/F6/F7 |
+| `prism_material --features debug --test debug_views` | mode goldens (including `Complexity` and a `specialize` hook that adds a def), NaN in a quadrant, F5/F6/F7 |
 | `prism_compute --test debug_thread` (with and without the feature) | `ComputeJob` in debug; without the feature, no `@group(3)` |
 | `bevy_prism --features debug --test thread_inspector_boids` | thread inspector on boids |
-| `prism_instances --features debug --test debug_instanced` | pixel on the instanced path |
-| `prism_asset --features debug --test debug_dynamic` | pixel on a dynamic material |
+| `prism_instances --features debug --test debug_instanced` | pixel and `Complexity` on the instanced path |
+| `prism_asset --features debug --test debug_dynamic` | pixel and `Complexity` on a dynamic material |

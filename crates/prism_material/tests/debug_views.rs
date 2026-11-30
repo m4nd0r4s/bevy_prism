@@ -15,12 +15,20 @@
 //!   the table, and the sphere with the bigger material comes out hotter (golden
 //!   `debug_view_complexity`; with `area_lights` it is `debug_view_complexity_area_lights`, see
 //!   [`COMPLEXITY_GOLDEN`]).
+//! - `complexity_with_specialize_hook` (prism-0cz.30): a material whose `specialize` hook adds a
+//!   fragment def. The table key is the fragment's defs, so the debug defs must be added after
+//!   the hook, otherwise the measurement (which sees the final descriptor) never matches and the
+//!   material stays gray.
 //! - `debug_keys`: F5 cycles the mode, F6 turns the detector on, F7 selects the first NaN in the
 //!   pixel inspector, which shows `roughness` as the field with NaN.
 
 use bevy::input::ButtonState;
 use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::prelude::*;
+use prism_bevy_compat::material::{
+    MaterialPipeline, MaterialPipelineKey, MeshVertexBufferLayoutRef, RenderPipelineDescriptor,
+    SpecializedMeshPipelineError,
+};
 use prism_debug::{DebugReports, DebugSelection, DebugSettings, DebugView};
 use prism_material::prelude::*;
 use prism_test::{
@@ -52,6 +60,27 @@ struct DbgHeavy {
     tint: Vec4,
 }
 
+/// A plain material with a `specialize` hook that adds a fragment def after the derive's own
+/// steps.
+#[derive(SurfaceMaterial, Asset, TypePath, Clone, Debug)]
+#[material(shader = "materials/dbg_hooked.wesl", specialize = extra_def)]
+struct DbgHooked {
+    #[param]
+    tint: Vec4,
+}
+
+fn extra_def(
+    _p: &MaterialPipeline,
+    d: &mut RenderPipelineDescriptor,
+    _l: &MeshVertexBufferLayoutRef,
+    _key: MaterialPipelineKey<DbgHooked>,
+) -> Result<(), SpecializedMeshPipelineError> {
+    if let Some(f) = d.fragment.as_mut() {
+        f.shader_defs.push("PRISM_TEST_EXTRA".into());
+    }
+    Ok(())
+}
+
 fn material(mode: u32) -> DbgMat {
     DbgMat {
         tint: Vec4::new(0.8, 0.35, 0.1, 1.0),
@@ -74,6 +103,10 @@ const COMPLEXITY_GOLDEN: &str = if cfg!(feature = "area_lights") {
 } else {
     "debug_view_complexity"
 };
+
+/// What a fragment with no measurement yet draws in `Complexity` mode: `vec3(0.08)` (see
+/// `view_color` in `debug_surface.wesl`) through the sRGB target.
+const UNMEASURED: [u8; 4] = [80, 80, 80, 255];
 
 fn set_view(gpu: &mut GpuTestContext, view: DebugView, keep: bool) {
     let mut s = gpu.world_mut().resource_mut::<DebugSettings>();
@@ -169,13 +202,53 @@ fn view_complexity(gpu: &mut GpuTestContext) {
         heat(h),
         prism_debug::complexity::len()
     );
-    assert!(
-        l != [20, 20, 20, 255] && h != [20, 20, 20, 255],
-        "no measurement (gray)"
-    );
+    assert!(l != UNMEASURED && h != UNMEASURED, "no measurement (gray)");
     assert!(
         heat(h) > heat(l),
         "the material with bigger WGSL comes out hotter"
+    );
+    set_view(gpu, DebugView::Lit, false);
+    gpu.preview_end(s);
+}
+
+#[prism_test]
+fn complexity_with_specialize_hook(gpu: &mut GpuTestContext) {
+    gpu.app().add_surface_material::<DbgHooked>();
+    let s = gpu.preview_begin(
+        PreviewScene::SpheresRow,
+        &PreviewSettings::default(),
+        |w, a| {
+            let h = w.resource_mut::<Assets<DbgHooked>>().add(DbgHooked {
+                tint: Vec4::new(0.8, 0.35, 0.1, 1.0),
+            });
+            w.spawn((Mesh3d(a.sphere.clone()), MeshMaterial3d(h), a.transforms[1]));
+        },
+    );
+    gpu.update_n(2);
+    set_view(gpu, DebugView::Complexity, false);
+    let (cam, gt) = {
+        let w = gpu.world_mut();
+        let mut q = w.query::<(&Camera, &GlobalTransform)>();
+        let (c, g) = q.iter(w).next().unwrap();
+        (c.clone(), *g)
+    };
+    let p = cam
+        .world_to_viewport(&gt, Vec3::new(0.0, 0.6, 0.0))
+        .unwrap();
+    // The measurement arrives a frame or two after the first (gray) specialization; the table is
+    // shared with the other tests of the binary, so look at the pixel, not at its size.
+    let mut color = [0; 4];
+    for _ in 0..60 {
+        gpu.update_n(3);
+        color = gpu.preview_capture(&s).pixel(p.x as u32, p.y as u32);
+        if color != UNMEASURED {
+            break;
+        }
+    }
+    println!("complexity_with_specialize_hook: center {color:?}");
+    assert_ne!(
+        color, UNMEASURED,
+        "the material with a specialize hook stays gray"
     );
     set_view(gpu, DebugView::Lit, false);
     gpu.preview_end(s);

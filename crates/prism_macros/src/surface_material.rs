@@ -1045,13 +1045,6 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                     &<Self as #mm::SurfaceMaterial>::info(),
                     &defs,
                 )?;
-                // Debug variant (Phase 4 §4.1): defs only in the main pass/deferred fragment.
-                #m::specialize::specialize_debug(
-                    descriptor,
-                    &k.debug,
-                    <Self as #mm::SurfaceMaterial>::NAME,
-                    #m::specialize::variant_id(k),
-                );
                 // Pre-warm (Phase 4 §3.4): records the specialization if recording is on.
                 #m::record::record_pipeline(
                     <Self as #p::TypePath>::type_path(),
@@ -1063,7 +1056,19 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                 );
                 // R5: per-stage storage buffer limit (prism-aov.28).
                 #m::specialize::check_stage_limits::<Self>(descriptor);
+                // The hook takes `key` by value.
+                let debug_key = k.debug;
+                let debug_variant = #m::specialize::variant_id(k);
                 #hook
+                // Debug variant (Phase 4 §4.1): defs only in the main pass/deferred fragment.
+                // After the user hook (prism-0cz.30): the `Complexity` table is keyed by the
+                // fragment's defs, so it has to see the ones the hook adds.
+                #m::specialize::specialize_debug(
+                    descriptor,
+                    &debug_key,
+                    <Self as #mm::SurfaceMaterial>::NAME,
+                    debug_variant,
+                );
                 ::core::result::Result::Ok(())
             }
         }
