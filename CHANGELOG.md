@@ -14,6 +14,7 @@ All notable changes to Prism. The format follows [Keep a Changelog](https://keep
 
 ### Fixed
 
+- **Offscreen mode cost under `PRISM_EXIT_AFTER`** (prism-0cz.27): the hypothesis (the presentation camera's cascades in the main world, `build_directional_light_cascades`) is refuted: ~0.2 us per frame. The cost is GPU and presentation (frame time 8.4 ms in window mode, 12.0 ms offscreen in `grass`, release), not Prism's CPU; nothing left to cut, documented in `bevy_prism::example` and `docs/phase-5-design.md`. Test `presentation_camera_cascade_cost_is_negligible`.
 - **Inspector, Graph panel** (prism-0cz.25): a layer with many nodes ran past the width of the panel (needed a pan to see it); zoom now also scales around the canvas origin, not its center.
 
 ## [0.5.0] — Phase 5: Expansion (lighting, post-processing, 2D and VFX)

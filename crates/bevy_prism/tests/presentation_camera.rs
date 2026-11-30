@@ -101,3 +101,84 @@ fn presentation_camera_no_shadow_views() {
         "the presentation has no shadow views: {views:?}"
     );
 }
+
+/// prism-0cz.27: the CPU cost of the presentation camera in the main world. Bevy's
+/// `build_directional_light_cascades` computes cascades for every **active** camera, whatever its
+/// render layers, so the presentation camera adds one view to it (4 cascades of 8 frustum
+/// corners). The system is run alone, 20 000 times, with the scene camera only and with the
+/// presentation camera too. The difference per call is the whole cost of the extra view in this
+/// system: orders of magnitude under 1 % of a frame.
+#[test]
+fn presentation_camera_cascade_cost_is_negligible() {
+    let Some(mut gpu) = GpuTestContext::new() else {
+        println!("SKIP: no GPU adapter");
+        return;
+    };
+    let img = gpu
+        .world_mut()
+        .resource_mut::<Assets<Image>>()
+        .add(Image::new_target_texture(
+            160,
+            120,
+            TextureFormat::Rgba8UnormSrgb,
+            None,
+        ));
+    gpu.spawn((
+        DirectionalLight {
+            shadow_maps_enabled: true,
+            ..default()
+        },
+        Transform::from_xyz(1.0, 2.0, 1.0).looking_at(Vec3::ZERO, Vec3::Y),
+        CascadeShadowConfigBuilder {
+            num_cascades: 4,
+            maximum_distance: 200.0,
+            ..default()
+        }
+        .build(),
+    ));
+    gpu.spawn((
+        Camera3d::default(),
+        RenderTarget::Image(ImageRenderTarget {
+            handle: img.clone(),
+            scale_factor: 1.0,
+        }),
+        Transform::from_xyz(0.0, 1.0, 3.0).looking_at(Vec3::ZERO, Vec3::Y),
+    ));
+    gpu.update_n(3);
+    const RUNS: u32 = 20_000;
+    let time = |gpu: &mut GpuTestContext| {
+        let sys = gpu
+            .world_mut()
+            .register_system(bevy::light::cascade::build_directional_light_cascades);
+        let t = std::time::Instant::now();
+        for _ in 0..RUNS {
+            gpu.world_mut().run_system(sys).expect("system");
+        }
+        t.elapsed().as_secs_f64() * 1e6 / f64::from(RUNS)
+    };
+    let one = time(&mut gpu);
+    let present = spawn_presentation_camera(
+        gpu.world_mut(),
+        img.clone(),
+        1000,
+        RenderTarget::Image(ImageRenderTarget {
+            handle: img,
+            scale_factor: 1.0,
+        }),
+    );
+    gpu.update_n(3);
+    let two = time(&mut gpu);
+    // Control: the same system with the presentation camera inactive.
+    gpu.world_mut()
+        .get_mut::<Camera>(present)
+        .expect("camera")
+        .is_active = false;
+    let off = time(&mut gpu);
+    let extra = two - one.min(off);
+    println!(
+        "build_directional_light_cascades: {one:.2} us (scene camera), {two:.2} us (+ presentation), \
+         {off:.2} us (presentation inactive): the presentation camera adds ~{extra:.2} us per frame"
+    );
+    // A 60 fps frame is 16 667 us; 1 % of it is ~167 us.
+    assert!(extra < 50.0, "the extra view costs {extra:.1} us per frame");
+}

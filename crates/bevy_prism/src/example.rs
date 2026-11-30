@@ -51,6 +51,14 @@
 //! nor the display. Consequence: there are **two** cameras; the example's queries must filter by
 //! the marker (`Single<&Camera, With<ExampleCaptureCamera>>`).
 //!
+//! **Cost.** The offscreen mode is for checks, not for performance numbers: in `grass` (release,
+//! `PRISM_NO_VSYNC=1`) the frame goes from 8.4 ms in window mode to 12.0 ms offscreen. It is not
+//! the main world's CPU (the presentation camera's cascades cost ~0.2 us per frame; the harness'
+//! CPU time changes by ~0.05 ms) but the GPU and the presentation: the scene renders into an
+//! image and a second camera presents it. Measure performance with `PRISM_CAPTURE=window` (note
+//! that macOS paces a window at the display's refresh even without vsync) or read Prism's own GPU
+//! time with `PRISM_GPU_TIMINGS=1` (prism-0cz.27, `docs/phase-5-design.md`).
+//!
 //! If a capture still comes back all black, or never arrives, a failed check becomes
 //! `SKIP (capture unavailable: <reason>)`, with exit code [`SKIP_EXIT_CODE`], never a false
 //! `PASS`. An example can also skip explicitly with [`ExampleCheck::skip`].
