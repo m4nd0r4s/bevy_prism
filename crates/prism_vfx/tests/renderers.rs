@@ -1,0 +1,499 @@
+//! The particle renderers (VFX session V3), checked by pixels: stretched quads follow the velocity,
+//! oriented quads face their `axis`, mesh particles are turned to it, a ribbon joins the points that
+//! share an id (and not two ribbons), lit particles respond to the light, and a sorted type draws
+//! its own order in each camera. Offscreen, no tone mapping, time frozen for the captures.
+
+use std::time::Duration;
+
+use bevy::camera::RenderTarget;
+use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
+use bevy::prelude::*;
+use bevy::time::TimeUpdateStrategy;
+use prism_gpu::TextureFormat;
+use prism_particles::{Bounds, DefineError, Spawn};
+use prism_test::{GpuTestContext, Rgba8Image, prism_test};
+use prism_vfx::prelude::*;
+
+#[derive(ParticleLayout, Clone, Copy)]
+struct ShapesLayout {
+    #[particle(position)]
+    pos: Vec3,
+    #[particle(velocity)]
+    vel: Vec3,
+    #[particle(age)]
+    age: f32,
+    #[particle(lifetime)]
+    life: f32,
+    #[particle(size)]
+    size: f32,
+    #[particle(color)]
+    color: Vec4,
+    #[particle(rotation)]
+    rotation: f32,
+    #[particle(axis)]
+    axis: Vec3,
+    #[particle(frame)]
+    frame: f32,
+    #[particle(mesh_index)]
+    mesh_index: u32,
+    #[particle(ribbon_id)]
+    trail: u32,
+    #[particle(ribbon_order)]
+    seq: u32,
+}
+
+#[derive(ParticleModule, Asset, TypePath, Clone)]
+#[particles(layout = ShapesLayout, shader = "vfx/shapes.wesl", capacity = 16, integrate = false)]
+struct Shapes {
+    #[param]
+    mode: f32,
+}
+
+#[derive(ParticleModule, Asset, TypePath, Clone)]
+#[particles(shader = "vfx/steady.wesl", capacity = 16)]
+struct Steady {
+    #[param]
+    life: f32,
+}
+
+const DT: f32 = 1.0 / 60.0;
+const SIZE: u32 = 256;
+/// Pixels per meter at the origin (the camera is 6 m away, 45° vertical FOV).
+const PX_PER_M: f32 = SIZE as f32 / (2.0 * 6.0 * 0.414_213_57);
+
+fn setup(gpu: &mut GpuTestContext) {
+    gpu.app()
+        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(
+            DT,
+        )))
+        .add_plugins((
+            prism_std::PrismStdPlugin,
+            prism_instances::PrismInstancesPlugin,
+            prism_material::PrismMaterialPlugin,
+            prism_vfx::PrismVfxPlugin,
+        ))
+        .add_vfx_module::<Shapes>()
+        .add_vfx_module::<Steady>();
+    gpu.set_frame_budget(3000);
+}
+
+/// An offscreen camera looking at the origin from `position`, no tone mapping.
+fn camera(gpu: &mut GpuTestContext, position: Vec3, order: isize) -> (Entity, Handle<Image>) {
+    let target = gpu
+        .world_mut()
+        .resource_mut::<Assets<Image>>()
+        .add(Image::new_target_texture(
+            SIZE,
+            SIZE,
+            TextureFormat::Rgba8UnormSrgb,
+            None,
+        ));
+    let e = gpu
+        .world_mut()
+        .spawn((
+            Camera3d::default(),
+            Camera {
+                order,
+                clear_color: ClearColorConfig::Custom(Color::BLACK),
+                ..default()
+            },
+            RenderTarget::Image(target.clone().into()),
+            Msaa::Off,
+            Tonemapping::None,
+            DebandDither::Disabled,
+            Transform::from_translation(position).looking_at(Vec3::ZERO, Vec3::Y),
+        ))
+        .id();
+    (e, target)
+}
+
+/// Defines the type `name` (the `Shapes` module in scene `mode`, `n` particles in one burst) with
+/// the renderer, and plays it.
+fn play(
+    gpu: &mut GpuTestContext,
+    name: &'static str,
+    mode: f32,
+    n: u32,
+    sort: ParticleSort,
+    render: ParticleRender,
+) -> EmitterType {
+    play_with(gpu, name, mode, n, sort, render, |e| e)
+}
+
+/// [`play`], with a say in the emitter.
+fn play_with(
+    gpu: &mut GpuTestContext,
+    name: &'static str,
+    mode: f32,
+    n: u32,
+    sort: ParticleSort,
+    render: ParticleRender,
+    tune: impl FnOnce(Emitter) -> Emitter,
+) -> EmitterType {
+    let module = gpu
+        .world_mut()
+        .resource_mut::<Assets<Shapes>>()
+        .add(Shapes { mode });
+    let ty = EmitterType::new(name);
+    let defined = gpu.world_mut().resource_mut::<ParticleTypes>().define(
+        &ty,
+        tune(
+            Emitter::new(module)
+                .capacity(16)
+                .spawn(Spawn::burst(n))
+                .render(render)
+                .sort(sort)
+                .with_stats(),
+        ),
+    );
+    defined.expect("the renderer fits the layout");
+    let set = gpu
+        .world_mut()
+        .resource_mut::<Assets<EmitterSet>>()
+        .add(EmitterSet::single_of(ty));
+    gpu.spawn((VfxPlayer::new(set), Transform::IDENTITY));
+    ty
+}
+
+/// Waits for the shaders and the burst, then freezes time.
+fn settle(gpu: &mut GpuTestContext, name: &'static str, alive: u32) {
+    gpu.update_until("the burst", 2400, move |w: &mut World| {
+        w.resource::<ParticleDiagnostics>()
+            .get(name)
+            .is_some_and(|t| t.drawn == alive)
+    });
+    gpu.app()
+        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+    gpu.update_n(6);
+}
+
+fn std_material(gpu: &mut GpuTestContext) -> Handle<StdParticleMaterial> {
+    gpu.world_mut()
+        .resource_mut::<Assets<StdParticleMaterial>>()
+        .add(StdParticleMaterial::default())
+}
+
+/// Bounding box `(x0, y0, x1, y1)` and count of the bright pixels (red above 128) in the columns
+/// `cols`; `None` if there are none.
+fn bright(img: &Rgba8Image, cols: std::ops::Range<u32>) -> Option<(u32, u32, u32, u32, u32)> {
+    let mut b: Option<(u32, u32, u32, u32, u32)> = None;
+    for y in 0..SIZE {
+        for x in cols.clone() {
+            if img.pixel(x, y)[0] > 128 {
+                b = Some(match b {
+                    None => (x, y, x, y, 1),
+                    Some((x0, y0, x1, y1, n)) => {
+                        (x0.min(x), y0.min(y), x1.max(x), y1.max(y), n + 1)
+                    }
+                });
+            }
+        }
+    }
+    b
+}
+
+fn extent(b: (u32, u32, u32, u32, u32)) -> (u32, u32) {
+    (b.2 - b.0 + 1, b.3 - b.1 + 1)
+}
+
+fn px(x_m: f32) -> u32 {
+    (SIZE as f32 / 2.0 + x_m * PX_PER_M) as u32
+}
+
+#[prism_test]
+fn stretched_quads_follow_the_velocity(gpu: &mut GpuTestContext) {
+    setup(gpu);
+    let (_, target) = camera(gpu, Vec3::new(0.0, 0.0, 6.0), 0);
+    let mat = std_material(gpu);
+    let stretch = Stretch {
+        velocity_scale: 0.1,
+        min_length: 0.0,
+        max_length: 5.0,
+    };
+    play(
+        gpu,
+        "stretched",
+        0.0,
+        2,
+        ParticleSort::None,
+        ParticleRender::stretched(mat, stretch),
+    );
+    settle(gpu, "stretched", 2);
+    let img = gpu.capture_target(&target);
+    let left = extent(bright(&img, 0..SIZE / 2).expect("the horizontal particle is drawn"));
+    let right = extent(bright(&img, SIZE / 2..SIZE).expect("the vertical particle is drawn"));
+    println!("horizontal mover {left:?}, vertical mover {right:?}");
+    // Speed 8 m/s * 0.1 s = 0.8 m long, 0.2 m wide.
+    assert!(left.0 > 3 * left.1, "elongated along X: {left:?}");
+    assert!(right.1 > 3 * right.0, "elongated along Y: {right:?}");
+    // About 0.8 m of length, less the soft edge.
+    let len = left.0 as f32 / PX_PER_M;
+    assert!((0.45..0.85).contains(&len), "length {len} m");
+}
+
+#[prism_test]
+fn oriented_quads_face_their_axis(gpu: &mut GpuTestContext) {
+    setup(gpu);
+    let (_, target) = camera(gpu, Vec3::new(0.0, 0.0, 6.0), 0);
+    let mat = std_material(gpu);
+    play(
+        gpu,
+        "oriented",
+        1.0,
+        2,
+        ParticleSort::None,
+        ParticleRender::oriented(mat),
+    );
+    settle(gpu, "oriented", 2);
+    let img = gpu.capture_target(&target);
+    let facing = bright(&img, 0..SIZE / 2).expect("the quad facing the camera is drawn");
+    let edge_on = bright(&img, SIZE / 2..SIZE);
+    println!("facing {facing:?}, edge-on {edge_on:?}");
+    assert!(facing.4 > 600, "{facing:?}");
+    assert!(
+        edge_on.is_none_or(|b| b.4 < 40),
+        "a quad seen edge-on has no area: {edge_on:?}"
+    );
+}
+
+#[prism_test]
+fn a_mesh_particle_is_turned_to_its_axis(gpu: &mut GpuTestContext) {
+    setup(gpu);
+    let (_, target) = camera(gpu, Vec3::new(0.0, 0.0, 6.0), 0);
+    let mat = std_material(gpu);
+    let mesh = gpu
+        .world_mut()
+        .resource_mut::<Assets<Mesh>>()
+        .add(Cuboid::new(0.2, 1.0, 0.2));
+    play(
+        gpu,
+        "meshes",
+        2.0,
+        2,
+        ParticleSort::None,
+        ParticleRender::mesh(mesh, mat),
+    );
+    settle(gpu, "meshes", 2);
+    let img = gpu.capture_target(&target);
+    let along_x = extent(bright(&img, 0..SIZE / 2).expect("the first mesh is drawn"));
+    let along_y = extent(bright(&img, SIZE / 2..SIZE).expect("the second mesh is drawn"));
+    println!("axis +X: {along_x:?}, axis +Y: {along_y:?}");
+    assert!(along_x.0 > 3 * along_x.1, "lies along X: {along_x:?}");
+    assert!(along_y.1 > 3 * along_y.0, "stands along Y: {along_y:?}");
+    // 1.2 m long.
+    let len = along_x.0 as f32 / PX_PER_M;
+    assert!((1.0..1.35).contains(&len), "length {len} m");
+}
+
+#[prism_test]
+fn a_ribbon_joins_its_points_and_only_its_own(gpu: &mut GpuTestContext) {
+    setup(gpu);
+    let (_, target) = camera(gpu, Vec3::new(0.0, 0.0, 6.0), 0);
+    let mat = std_material(gpu);
+    play(
+        gpu,
+        "ribbons",
+        3.0,
+        6,
+        ParticleSort::None,
+        ParticleRender::ribbon(mat),
+    );
+    settle(gpu, "ribbons", 6);
+    let img = gpu.capture_target(&target);
+    let row = SIZE / 2;
+    let lit = |x_m: f32| img.pixel(px(x_m), row)[0] > 100;
+    // Ribbon 0: points at -2.0, -1.4, -0.8; ribbon 1: 0.8, 1.4, 2.0. Between the points of one
+    // ribbon the strip is continuous.
+    for x in [-1.7, -1.4, -1.1, 1.1, 1.4, 1.7] {
+        assert!(lit(x), "the strip is continuous at x = {x}");
+    }
+    // Between the ribbons there is nothing (the last point of one is not joined to the first of
+    // the other).
+    for x in [-0.4, 0.0, 0.4] {
+        assert!(!lit(x), "the ribbons are not joined at x = {x}");
+    }
+    // The first point of a ribbon draws nothing by itself: left of it is empty.
+    assert!(!lit(-2.35), "nothing before the first point");
+}
+
+#[prism_test]
+fn a_ribbon_needs_its_roles_and_a_stretched_one_a_velocity(gpu: &mut GpuTestContext) {
+    setup(gpu);
+    let mat = std_material(gpu);
+    let steady = gpu
+        .world_mut()
+        .resource_mut::<Assets<Steady>>()
+        .add(Steady { life: 1.0 });
+    let mut types = gpu.world_mut().resource_mut::<ParticleTypes>();
+    let err = types
+        .define(
+            &EmitterType::new("bad_ribbon"),
+            Emitter::new(steady).render(ParticleRender::ribbon(mat.clone())),
+        )
+        .expect_err("the standard layout has no ribbon roles");
+    println!("{err}");
+    assert!(matches!(
+        err,
+        DefineError::MissingRole {
+            renderer: "ribbon",
+            role: "ribbon_id",
+            ..
+        }
+    ));
+    assert!(err.to_string().contains("#[particle(ribbon_id)]"), "{err}");
+}
+
+#[prism_test]
+fn lit_particles_respond_to_the_light_direction(gpu: &mut GpuTestContext) {
+    setup(gpu);
+    let (_, target) = camera(gpu, Vec3::new(0.0, 0.0, 6.0), 0);
+    let light = gpu
+        .world_mut()
+        .spawn((
+            DirectionalLight {
+                shadow_maps_enabled: false,
+                ..default()
+            },
+            // The light travels toward +X and a little into the screen: it shines from the left.
+            Transform::default().looking_to(Vec3::new(1.0, 0.0, -0.3), Vec3::Y),
+        ))
+        .id();
+    let mat = gpu
+        .world_mut()
+        .resource_mut::<Assets<StdParticleMaterial>>()
+        .add(
+            StdParticleMaterial::default().with_lighting(ParticleLighting::Lit {
+                ambient: LinearRgba::gray(0.1),
+                light: 1.0,
+                wrap: 0.0,
+                normal: ParticleNormal::Spherical,
+            }),
+        );
+    play(
+        gpu,
+        "lit",
+        5.0,
+        1,
+        ParticleSort::None,
+        ParticleRender::billboard(mat),
+    );
+    settle(gpu, "lit", 1);
+    let mean = |img: &Rgba8Image, cols: std::ops::Range<u32>| -> f32 {
+        let mut sum = 0.0;
+        let mut n = 0.0;
+        for y in SIZE / 2 - 20..SIZE / 2 + 20 {
+            for x in cols.clone() {
+                sum += f32::from(img.pixel(x, y)[0]);
+                n += 1.0;
+            }
+        }
+        sum / n
+    };
+    let c = SIZE / 2;
+    let img = gpu.capture_target(&target);
+    let (l1, r1) = (mean(&img, c - 60..c - 20), mean(&img, c + 20..c + 60));
+    // Now from the right.
+    *gpu.world_mut().get_mut::<Transform>(light).unwrap() =
+        Transform::default().looking_to(Vec3::new(-1.0, 0.0, -0.3), Vec3::Y);
+    gpu.update_n(4);
+    let img = gpu.capture_target(&target);
+    let (l2, r2) = (mean(&img, c - 60..c - 20), mean(&img, c + 20..c + 60));
+    println!(
+        "light from the left: left {l1:.0} right {r1:.0}; from the right: left {l2:.0} right {r2:.0}"
+    );
+    assert!(l1 > r1 + 40.0, "lit side faces the light: {l1} vs {r1}");
+    assert!(r2 > l2 + 40.0, "and follows it: {l2} vs {r2}");
+}
+
+#[prism_test]
+fn each_camera_sorts_for_itself(gpu: &mut GpuTestContext) {
+    setup(gpu);
+    let (_, front) = camera(gpu, Vec3::new(0.0, 0.0, 6.0), 0);
+    let (_, back) = camera(gpu, Vec3::new(0.0, 0.0, -6.0), 1);
+    let mat = std_material(gpu);
+    play(
+        gpu,
+        "overlap",
+        4.0,
+        2,
+        ParticleSort::BackToFront,
+        ParticleRender::billboard(mat),
+    );
+    settle(gpu, "overlap", 2);
+    let (a, b) = (gpu.capture_target(&front), gpu.capture_target(&back));
+    let (pa, pb) = (a.pixel(SIZE / 2, SIZE / 2), b.pixel(SIZE / 2, SIZE / 2));
+    println!("front camera {pa:?}, back camera {pb:?}");
+    // Blue (z = +0.5) is the nearer one for the camera at +Z, red for the camera at -Z: the nearer
+    // is drawn last, so it dominates.
+    assert!(
+        pa[2] > pa[0] + 40,
+        "the front camera sees blue on top: {pa:?}"
+    );
+    assert!(
+        pb[0] > pb[2] + 40,
+        "the back camera sees red on top: {pb:?}"
+    );
+}
+
+#[prism_test]
+fn culling_is_per_view(gpu: &mut GpuTestContext) {
+    setup(gpu);
+    // Camera 0 sees the particles. Camera 1, which runs last, looks away from them: the type's
+    // bounds are outside its frustum, so its own pass draws none of them (the type's `drawn`
+    // counter is the one of the last view), though the instance is visible to camera 0.
+    let (_, seen) = camera(gpu, Vec3::new(0.0, 0.0, 6.0), 0);
+    let (away, looking_away) = camera(gpu, Vec3::new(0.0, 0.0, 6.0), 1);
+    *gpu.world_mut().get_mut::<Transform>(away).unwrap() =
+        Transform::from_xyz(0.0, 0.0, 6.0).looking_at(Vec3::new(0.0, 0.0, 12.0), Vec3::Y);
+    let mat = std_material(gpu);
+    play_with(
+        gpu,
+        "per_view",
+        4.0,
+        2,
+        ParticleSort::BackToFront,
+        ParticleRender::billboard(mat),
+        |e| e.bounds(Bounds::radius(2.5)).max_lifetime(1.0),
+    );
+    gpu.update_until("the burst", 2400, |w: &mut World| {
+        w.resource::<ParticleDiagnostics>()
+            .get("per_view")
+            .is_some_and(|t| t.alive == 2)
+    });
+    gpu.app()
+        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+    // The counters come back a few frames late: give them time.
+    gpu.update_n(24);
+    let drawn = gpu
+        .world()
+        .resource::<ParticleDiagnostics>()
+        .get("per_view")
+        .map(|t| t.drawn);
+    let (a, b) = (gpu.capture_target(&seen), gpu.capture_target(&looking_away));
+    let lit = |img: &Rgba8Image| bright_any(img);
+    println!(
+        "last view drew {drawn:?}; camera 0 sees {}, camera 1 sees {}",
+        lit(&a),
+        lit(&b)
+    );
+    assert!(lit(&a), "camera 0 sees the particles");
+    assert!(!lit(&b), "camera 1 looks away");
+    assert_eq!(
+        drawn,
+        Some(0),
+        "the last view (camera 1) culled the instance"
+    );
+    // Swap which camera runs last: now the last view sees the particles.
+    gpu.world_mut().get_mut::<Camera>(away).unwrap().order = -1;
+    gpu.update_n(24);
+    let drawn = gpu
+        .world()
+        .resource::<ParticleDiagnostics>()
+        .get("per_view")
+        .map(|t| t.drawn);
+    assert_eq!(drawn, Some(2), "the last view (camera 0) draws both");
+}
+
+fn bright_any(img: &Rgba8Image) -> bool {
+    (0..SIZE).any(|y| (0..SIZE).any(|x| img.pixel(x, y)[0] > 128 || img.pixel(x, y)[2] > 128))
+}

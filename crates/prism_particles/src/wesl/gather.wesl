@@ -54,6 +54,11 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) 
             extras[e + 2u] = vec4<f32>(axis, bitcast<f32>(group));
         }
     }
+    if settings.extras == 3u && k + 1u == n {
+        // The end of the list: an empty group, which no ribbon has (a ribbon's vertex hook reads
+        // the instance after its own to join the strips).
+        extras[(k + 1u) * 3u + 2u] = vec4<f32>(0.0, 0.0, 0.0, bitcast<f32>(NO_ROLE));
+    }
     if settings.stats != 0u && k + 1u < n && keys[k] > keys[k + 1u] {
         atomicAdd(&counters[T_INVERSIONS], 1u);
     }

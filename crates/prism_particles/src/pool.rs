@@ -161,6 +161,8 @@ pub struct ParticleBuffers {
     settings: ParticleGatherSettings,
     has_children: bool,
     view_job: Option<Entity>,
+    /// The graph label of the view job (the finish kernel runs after it).
+    view_label: Option<String>,
     draw_entity: Option<Entity>,
 }
 
@@ -396,9 +398,11 @@ pub(crate) fn create_buffers<M: ParticleModule>(
         scratch: keyed.then(|| SortScratch::new(gpu, n, true)),
         args: gpu.indirect_dispatch_args(DispatchIndirectArgs::new(0, 1, 1)),
         event_args: gpu.indirect_counter(),
-        draw: gpu.buffer_uninit(n),
+        // One more than the slots: the gather kernel marks the end of the list (a ribbon's
+        // vertex hook reads the instance after its own).
+        draw: gpu.buffer_uninit(n + 1),
         extras: if extras_mode > 0 {
-            gpu.buffer_uninit(n * u64::from(extras_mode))
+            gpu.buffer_uninit((n + 1) * u64::from(extras_mode))
         } else {
             gpu.buffer(vec![Vec4::ZERO])
         },
@@ -406,10 +410,12 @@ pub(crate) fn create_buffers<M: ParticleModule>(
         settings,
         has_children: false,
         view_job: None,
+        view_label: None,
         draw_entity: None,
     };
     let mut owned = Vec::new();
     if let Chain::View { sorted } = chain {
+        let label = format!("prism_particles: {} (view)", spec.name);
         let view =
             ParticleViewSettings::new(spec.stride, slots, u32::from(spec.cull), u32::from(sorted));
         let job = if collide {
@@ -429,6 +435,7 @@ pub(crate) fn create_buffers<M: ParticleModule>(
                     },
                     Dispatch::per_element(&b.particles),
                     GpuStage::AfterPrepass,
+                    GpuLabel::new(label.clone()),
                     Name::new(format!("prism_particles: {} (collision)", spec.name)),
                 ))
                 .id()
@@ -446,11 +453,13 @@ pub(crate) fn create_buffers<M: ParticleModule>(
                     },
                     Dispatch::per_element(&b.particles),
                     GpuStage::AfterPrepass,
+                    GpuLabel::new(label.clone()),
                     Name::new(format!("prism_particles: {} (keys)", spec.name)),
                 ))
                 .id()
         };
         b.view_job = Some(job);
+        b.view_label = Some(label);
         owned.push(job);
     }
     if let Some(render) = spec.render.clone() {
@@ -703,7 +712,11 @@ fn post(gpu: &mut GpuCommands, b: &ParticleBuffers, n_slots: u32, stats: bool) {
                 counters: b.counters.clone(),
                 settings: ParticleFinishSettings::new(u32::from(sorted), u32::from(stats), 256),
             };
-            let d = gpu.dispatch(finish);
+            // After the camera's keys (or collision) job, which wrote the same buffers.
+            let mut d = gpu.dispatch(finish);
+            if let Some(label) = &b.view_label {
+                d = d.after(label.clone());
+            }
             if sorted {
                 d.per_element(&b.keys).stage(st).per_camera();
                 if let Some(scratch) = &b.scratch {

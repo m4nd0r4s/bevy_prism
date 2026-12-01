@@ -559,7 +559,10 @@ fn bits_differ(a: &str, b: &str, wgsl: &str) -> String {
         "f32" => format!("bitcast<u32>({a}) != bitcast<u32>({b})"),
         "u32" | "i32" => format!("{a} != {b}"),
         "vec2<f32>" => format!("any(bitcast<vec2<u32>>({a}) != bitcast<vec2<u32>>({b}))"),
-        "vec3<f32>" => format!("any(bitcast<vec3<u32>>({a}) != bitcast<vec3<u32>>({b}))"),
+        // Component-wise: Metal cannot `as_type` a packed `float3`.
+        "vec3<f32>" => format!(
+            "(bitcast<u32>({a}.x) != bitcast<u32>({b}.x) || bitcast<u32>({a}.y) != bitcast<u32>({b}.y) || bitcast<u32>({a}.z) != bitcast<u32>({b}.z))"
+        ),
         "vec4<f32>" => format!("any(bitcast<vec4<u32>>({a}) != bitcast<vec4<u32>>({b}))"),
         "vec2<u32>" | "vec3<u32>" | "vec4<u32>" | "vec2<i32>" | "vec3<i32>" | "vec4<i32>" => {
             format!("any({a} != {b})")
