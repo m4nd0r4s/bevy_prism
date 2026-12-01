@@ -38,7 +38,7 @@ use bevy::prelude::*;
 use bevy_prism::example::{
     ExampleCaptureCamera, ExampleCheck, PrismExamplePlugin, fixed_step_under_check,
 };
-use bevy_prism::particles::{Curve, Gradient, Spawn};
+use bevy_prism::particles::{ParticleCurve, ParticleGradient, Spawn};
 use bevy_prism::prelude::*;
 
 #[path = "support/vfx_support.rs"]
@@ -78,10 +78,10 @@ struct Burst {
     drag: f32,
     /// Size multiplier over the life.
     #[curve]
-    size_over_life: Curve<f32>,
+    size_over_life: ParticleCurve<f32>,
     /// Multiplies the explosion's color (rgb, above 1 it burns white); a = alpha.
     #[gradient]
-    glow: Gradient,
+    glow: ParticleGradient,
 }
 
 #[derive(ParticleModule, Asset, TypePath, Clone)]
@@ -92,10 +92,10 @@ struct Sparks {
     #[param]
     gravity: f32,
     #[curve]
-    size_over_life: Curve<f32>,
+    size_over_life: ParticleCurve<f32>,
     /// Hot to cold: the spark's color and alpha.
     #[gradient]
-    heat: Gradient,
+    heat: ParticleGradient,
 }
 
 #[derive(ParticleModule, Asset, TypePath, Clone)]
@@ -107,10 +107,10 @@ struct Smoke {
     swirl: f32,
     /// Size over the life: puffs swell as they thin out.
     #[curve]
-    size_over_life: Curve<f32>,
+    size_over_life: ParticleCurve<f32>,
     /// Tint and alpha over the life.
     #[gradient]
-    tone: Gradient,
+    tone: ParticleGradient,
 }
 
 #[derive(Component)]
@@ -177,7 +177,7 @@ fn setup(
             .with_stats(),
     );
     // White-hot, then the rocket's color, then an ember that fades; shrinking as it burns.
-    let glow = Gradient::keys([
+    let glow = ParticleGradient::keys([
         (0.0, LinearRgba::new(2.0, 2.0, 2.0, 1.0)),
         (0.15, LinearRgba::new(1.2, 1.2, 1.2, 1.0)),
         (0.7, LinearRgba::new(0.8, 0.55, 0.45, 0.7)),
@@ -187,7 +187,7 @@ fn setup(
         speed: 5.5,
         gravity: 6.0,
         drag: 0.6,
-        size_over_life: Curve::keys([(0.0, 1.5), (0.12, 1.0), (0.7, 0.85), (1.0, 0.25)]),
+        size_over_life: ParticleCurve::keys([(0.0, 1.5), (0.12, 1.0), (0.7, 0.85), (1.0, 0.25)]),
         glow,
     };
     define(
@@ -199,7 +199,7 @@ fn setup(
             .collision(floor)
             .with_stats(),
     );
-    let heat = Gradient::keys([
+    let heat = ParticleGradient::keys([
         (0.0, LinearRgba::new(2.2, 1.9, 1.2, 1.0)),
         (0.35, LinearRgba::new(1.6, 0.7, 0.2, 1.0)),
         (1.0, LinearRgba::new(0.5, 0.08, 0.02, 0.0)),
@@ -207,7 +207,7 @@ fn setup(
     let grinder = Sparks {
         speed: 9.0,
         gravity: 9.8,
-        size_over_life: Curve::keys([(0.0, 1.0), (1.0, 0.3)]),
+        size_over_life: ParticleCurve::keys([(0.0, 1.0), (1.0, 0.3)]),
         heat,
     };
     define(
@@ -230,8 +230,8 @@ fn setup(
     let smoke = Smoke {
         rise: 1.3,
         swirl: 2.2,
-        size_over_life: Curve::keys([(0.0, 0.5), (0.3, 1.0), (1.0, 1.9)]).smooth(),
-        tone: Gradient::keys([
+        size_over_life: ParticleCurve::keys([(0.0, 0.5), (0.3, 1.0), (1.0, 1.9)]).smooth(),
+        tone: ParticleGradient::keys([
             (0.0, LinearRgba::new(0.9, 0.85, 0.8, 0.0)),
             (0.12, LinearRgba::new(0.55, 0.55, 0.58, 0.4)),
             (1.0, LinearRgba::new(0.35, 0.37, 0.42, 0.0)),

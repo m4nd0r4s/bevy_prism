@@ -13,7 +13,7 @@ use prism_inspector::panels::particles::{ParticleField, ParticleSnapshot};
 use prism_inspector::widgets::*;
 use prism_inspector::{InspectorPlugin, InspectorUi, InspectorUiCommand, Panel};
 use prism_particles::fields::ParticleModuleRegistry;
-use prism_particles::{Curve, Gradient, prelude::*};
+use prism_particles::{ParticleCurve, ParticleGradient, prelude::*};
 use prism_test::GpuTestContext;
 
 #[derive(ParticleModule, Asset, TypePath, Clone, Debug)]
@@ -28,9 +28,9 @@ struct Glow {
     #[param]
     drift: Vec3,
     #[curve]
-    size_over_life: Curve<f32>,
+    size_over_life: ParticleCurve<f32>,
     #[gradient]
-    color_over_life: Gradient,
+    color_over_life: ParticleGradient,
 }
 
 fn glow() -> Glow {
@@ -39,8 +39,8 @@ fn glow() -> Glow {
         count: 3,
         tint: LinearRgba::WHITE,
         drift: Vec3::new(0.0, 1.0, 0.0),
-        size_over_life: Curve::linear(1.0, 0.0),
-        color_over_life: Gradient::linear(LinearRgba::RED, LinearRgba::BLUE),
+        size_over_life: ParticleCurve::linear(1.0, 0.0),
+        color_over_life: ParticleGradient::linear(LinearRgba::RED, LinearRgba::BLUE),
     }
 }
 
@@ -175,13 +175,13 @@ fn the_panel_lists_modules_and_edits_assets_by_name() {
         "HDR survives"
     );
     // The curve and the gradient editors -> the asset, and the baked uniform follows.
-    let new_curve = Curve::keys([(0.0, 0.0), (0.4, 3.0), (1.0, 0.0)]).smooth();
+    let new_curve = ParticleCurve::keys([(0.0, 0.0), (0.4, 3.0), (1.0, 0.0)]).smooth();
     gpu.world_mut().trigger(CurveChange {
         entity: curve,
         curve: new_curve.clone(),
         is_final: true,
     });
-    let new_gradient = Gradient::keys([
+    let new_gradient = ParticleGradient::keys([
         (0.0, LinearRgba::GREEN),
         (0.5, LinearRgba::RED),
         (1.0, LinearRgba::new(0.0, 0.0, 0.0, 0.0)),
@@ -208,11 +208,11 @@ fn the_panel_lists_modules_and_edits_assets_by_name() {
         .resource_mut::<Assets<Glow>>()
         .get_mut(&h)
         .unwrap()
-        .size_over_life = Curve::constant(5.0);
+        .size_over_life = ParticleCurve::constant(5.0);
     gpu.update_n(14);
     assert_eq!(
         gpu.world().get::<CurveEditor>(curve).unwrap().curve,
-        Curve::constant(5.0)
+        ParticleCurve::constant(5.0)
     );
     gpu.world_mut()
         .resource_mut::<Assets<Glow>>()

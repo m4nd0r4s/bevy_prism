@@ -22,7 +22,7 @@ use prism_gpu::TextureFormat;
 use prism_inspector::widgets::curve_editor::{CurveEditorIds, KeyHandle};
 use prism_inspector::widgets::gradient_editor::StopHandle;
 use prism_inspector::widgets::*;
-use prism_particles::{Curve, Gradient, Interpolation};
+use prism_particles::{Interpolation, ParticleCurve, ParticleGradient};
 use prism_test::GpuTestContext;
 
 fn ctx(name: &str) -> Option<GpuTestContext> {
@@ -40,8 +40,8 @@ fn ctx(name: &str) -> Option<GpuTestContext> {
 
 #[derive(Resource, Default)]
 struct Changes {
-    curves: Vec<(Curve<f32>, bool)>,
-    gradients: Vec<(Gradient, bool)>,
+    curves: Vec<(ParticleCurve<f32>, bool)>,
+    gradients: Vec<(ParticleGradient, bool)>,
 }
 
 fn with_commands<R>(
@@ -154,7 +154,7 @@ fn handles(w: &mut World, plot: Entity) -> Vec<Entity> {
     v.into_iter().map(|(_, e)| e).collect()
 }
 
-fn curve_of(w: &World, root: Entity) -> Curve<f32> {
+fn curve_of(w: &World, root: Entity) -> ParticleCurve<f32> {
     w.get::<CurveEditor>(root).unwrap().curve.clone()
 }
 
@@ -170,7 +170,12 @@ fn curve_editor_edits_through_real_events() {
         ..default()
     });
     let ids = with_commands(&mut gpu, |c, f| {
-        spawn_curve_editor(c, f, r, Curve::keys([(0.0, 0.0), (0.5, 1.0), (1.0, 0.0)]))
+        spawn_curve_editor(
+            c,
+            f,
+            r,
+            ParticleCurve::keys([(0.0, 0.0), (0.5, 1.0), (1.0, 0.0)]),
+        )
     });
     let root = ids.root;
     gpu.world_mut()
@@ -360,7 +365,7 @@ fn curve_editor_edits_through_real_events() {
     );
 
     // The model follows: `sync` shows another curve once the edit's hold-off has passed.
-    let other = Curve::constant(7.0);
+    let other = ParticleCurve::constant(7.0);
     for _ in 0..12 {
         gpu.world_mut()
             .get_mut::<CurveEditor>(root)
@@ -378,7 +383,7 @@ fn the_curve_editor_folds_and_the_summary_follows() {
     };
     let r = gpu.spawn(Node::default());
     let ids: CurveEditorIds = with_commands(&mut gpu, |c, f| {
-        spawn_curve_editor(c, f, r, Curve::linear(0.0, 1.0))
+        spawn_curve_editor(c, f, r, ParticleCurve::linear(0.0, 1.0))
     });
     gpu.update_n(2);
     let body = |gpu: &GpuTestContext| gpu.world().get::<Node>(ids.body).unwrap().display;
@@ -417,7 +422,7 @@ fn gradient_editor_edits_through_real_events() {
     let red = LinearRgba::new(1.0, 0.0, 0.0, 1.0);
     let blue = LinearRgba::new(0.0, 0.0, 1.0, 1.0);
     let ids = with_commands(&mut gpu, |c, f| {
-        spawn_gradient_editor(c, f, r, Gradient::linear(red, blue))
+        spawn_gradient_editor(c, f, r, ParticleGradient::linear(red, blue))
     });
     let root = ids.root;
     gpu.world_mut()
@@ -594,14 +599,14 @@ fn the_plot_and_the_strip_render() {
         UiTargetCamera(cam),
     ));
     let curve = with_commands(&mut gpu, |c, f| {
-        spawn_curve_editor(c, f, r, Curve::linear(0.0, 1.0))
+        spawn_curve_editor(c, f, r, ParticleCurve::linear(0.0, 1.0))
     });
     let strip = with_commands(&mut gpu, |c, f| {
         spawn_gradient_editor(
             c,
             f,
             r,
-            Gradient::linear(
+            ParticleGradient::linear(
                 LinearRgba::new(1.0, 1.0, 1.0, 1.0),
                 LinearRgba::new(1.0, 1.0, 1.0, 0.0),
             ),

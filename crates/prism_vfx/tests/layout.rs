@@ -11,7 +11,7 @@ use bevy::time::TimeUpdateStrategy;
 use prism_test::{GpuTestContext, prism_test};
 use prism_vfx::prelude::*;
 use prism_vfx::types::ParticleCore;
-use prism_vfx::{Curve, Gradient};
+use prism_vfx::{ParticleCurve, ParticleGradient};
 
 /// Every role, plus three custom attributes (an `f32`, a cold `u32` and a `Vec2`).
 #[derive(ParticleLayout, Clone, Copy, Debug, PartialEq)]
@@ -42,9 +42,9 @@ struct Embers {
     #[param]
     lift: f32,
     #[curve]
-    size_over_life: Curve<f32>,
+    size_over_life: ParticleCurve<f32>,
     #[gradient]
-    color_over_life: Gradient,
+    color_over_life: ParticleGradient,
 }
 
 /// Position, age, lifetime and size: no velocity, no color, no rotation.
@@ -119,8 +119,8 @@ fn read<L: ParticleLayout>(gpu: &mut GpuTestContext, e: Entity) -> Vec<L> {
 #[prism_test]
 fn custom_layout_curves_and_gradients(gpu: &mut GpuTestContext) {
     setup(gpu);
-    let size = Curve::keys([(0.0, 0.1), (0.3, 0.5), (1.0, 0.0)]);
-    let color = Gradient::keys([
+    let size = ParticleCurve::keys([(0.0, 0.1), (0.3, 0.5), (1.0, 0.0)]);
+    let color = ParticleGradient::keys([
         (0.0, LinearRgba::new(1.0, 0.9, 0.5, 1.0)),
         (0.5, LinearRgba::new(1.0, 0.3, 0.05, 0.8)),
         (1.0, LinearRgba::new(0.1, 0.1, 0.1, 0.0)),
@@ -151,8 +151,8 @@ fn custom_layout_curves_and_gradients(gpu: &mut GpuTestContext) {
         worst_heat = worst_heat.max((p.heat - (1.0 - t)).abs());
         worst_spin = worst_spin.max((p.spin - (0.5 + 2.0 * p.age)).abs());
         // The curve and the gradient, sampled on the GPU from the baked tables.
-        worst_size = worst_size.max((p.size - Curve::sample_baked(&size_lut, t)).abs());
-        let want = Gradient::sample_baked(&color_lut, t);
+        worst_size = worst_size.max((p.size - ParticleCurve::sample_baked(&size_lut, t)).abs());
+        let want = ParticleGradient::sample_baked(&color_lut, t);
         worst_color = worst_color.max((p.color - want).abs().max_element());
         // Cold attributes that `update` never writes survive the cold writes of the others.
         assert!((1..=1000).contains(&p.tag), "tag {}", p.tag);
@@ -175,7 +175,7 @@ fn custom_layout_curves_and_gradients(gpu: &mut GpuTestContext) {
     assert!(tags.windows(2).all(|w| w[0] < w[1]), "tags are unique");
     // Changing a curve is an asset write, not a pipeline rebuild: the next frames follow the new
     // table.
-    let flat = Curve::constant(0.25);
+    let flat = ParticleCurve::constant(0.25);
     let id = gpu
         .world()
         .get::<ParticleEffect>(e)

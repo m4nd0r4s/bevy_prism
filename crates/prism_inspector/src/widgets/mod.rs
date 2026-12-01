@@ -9,8 +9,8 @@
 //! | [`virtual_table`] | virtualized table/list (only the visible rows exist) |
 //! | [`tree`] | tree (nested structs) |
 //! | [`plot`] | line/bar chart (`UiMaterial`) |
-//! | [`curve_editor`] | edits a `Curve<f32>`: sparkline, plot with grid, draggable keys, presets |
-//! | [`gradient_editor`] | edits a `Gradient`: strip over a checkerboard, stops, the color picker |
+//! | [`curve_editor`] | edits a `ParticleCurve<f32>`: sparkline, plot with grid, draggable keys, presets |
+//! | [`gradient_editor`] | edits a `ParticleGradient`: strip over a checkerboard, stops, the color picker |
 //! | [`texture_view`] | texture (2D, non-filterable, array, 3D) with channels, mip and exposure (`UiMaterial`) |
 //! | [`graph_view`] | read-only DAG with pan/zoom |
 

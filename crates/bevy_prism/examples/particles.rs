@@ -25,7 +25,7 @@ use bevy::prelude::*;
 use bevy_prism::example::{
     ExampleCaptureCamera, ExampleCheck, PrismExamplePlugin, fixed_step_under_check,
 };
-use bevy_prism::particles::{Curve, Gradient, Spawn};
+use bevy_prism::particles::{ParticleCurve, ParticleGradient, Spawn};
 use bevy_prism::prelude::*;
 
 const N: u32 = 1 << 20;
@@ -39,10 +39,10 @@ struct Fountain {
     gravity: f32,
     /// Color by speed (0 = at rest, 1 = 10 m/s): cool blue to hot orange; a = base opacity.
     #[gradient]
-    by_speed: Gradient,
+    by_speed: ParticleGradient,
     /// Opacity multiplier over the life.
     #[curve]
-    fade: Curve<f32>,
+    fade: ParticleCurve<f32>,
 }
 
 /// Particle billboards (also used by the `vfx` example).
@@ -92,12 +92,12 @@ fn setup(
     let spark = sparks.add(Spark { intensity: 1.0, instances: gpu.buffer_uninit(1) });
     let fountain = Fountain {
         gravity: 9.8,
-        by_speed: Gradient::keys([
+        by_speed: ParticleGradient::keys([
             (0.0, LinearRgba::new(0.15, 0.45, 1.0, 0.45)),
             (0.5, LinearRgba::new(0.6, 0.55, 0.7, 0.45)),
             (1.0, LinearRgba::new(1.0, 0.55, 0.15, 0.45)),
         ]),
-        fade: Curve::keys([(0.0, 1.0), (0.6, 0.85), (1.0, 0.0)]),
+        fade: ParticleCurve::keys([(0.0, 1.0), (0.6, 0.85), (1.0, 0.0)]),
     };
     types
         .define(

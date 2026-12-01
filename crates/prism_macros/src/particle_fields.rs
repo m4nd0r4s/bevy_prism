@@ -128,8 +128,8 @@ mod tests {
     fn covers_params_curves_and_gradients() {
         let speed: syn::Field = parse_quote!(#[param(range = 0.0..=2.0)] speed: f32);
         let tint: syn::Field = parse_quote!(#[param] tint: LinearRgba);
-        let size: syn::Field = parse_quote!(#[curve] size: Curve<f32>);
-        let color: syn::Field = parse_quote!(#[gradient] color: Gradient);
+        let size: syn::Field = parse_quote!(#[curve] size: ParticleCurve<f32>);
+        let color: syn::Field = parse_quote!(#[gradient] color: ParticleGradient);
         let s = out(&[
             FieldSpec::Param(&speed),
             FieldSpec::Param(&tint),

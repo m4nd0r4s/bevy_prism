@@ -10,8 +10,8 @@
 //! | Field | [`FieldType`] | [`FieldValue`] |
 //! |---|---|---|
 //! | `#[param] x: f32` (`u32`, `i32`, `Vec2/3/4`, `LinearRgba`, `Mat4`) | `Param(MatType::F32 ..)` | `Param(MatValue::F32 ..)` |
-//! | `#[curve] c: Curve<f32>` | `Curve` | `Curve(Curve<f32>)` |
-//! | `#[gradient] g: Gradient` | `Gradient` | `Gradient(Gradient)` |
+//! | `#[curve] c: ParticleCurve<f32>` | `Curve` | `Curve(ParticleCurve<f32>)` |
+//! | `#[gradient] g: ParticleGradient` | `Gradient` | `Gradient(ParticleGradient)` |
 //!
 //! A `#[param]` of another type (a `bool`, a custom `GpuType`) is left out of the schema, as in
 //! `MatFields`: it keeps the value the module was built with.
@@ -27,13 +27,13 @@
 //! ```
 //! use bevy::prelude::*;
 //! use prism_particles::fields::{FieldType, FieldValue};
-//! use prism_particles::{Curve, prelude::*};
+//! use prism_particles::prelude::*;
 //!
 //! #[derive(ParticleModule, Asset, TypePath, Clone)]
 //! #[particles(shader = "vfx/embers.wesl", capacity = 64)]
 //! struct Embers {
 //!     #[param(range = 0.0..=5.0)] lift: f32,
-//!     #[curve] size_over_life: Curve<f32>,
+//!     #[curve] size_over_life: ParticleCurve<f32>,
 //! }
 //!
 //! let fields = Embers::fields();
@@ -41,10 +41,10 @@
 //! assert_eq!(fields[0].range, Some((0.0, 5.0)));
 //! assert_eq!(fields[1].ty, FieldType::Curve);
 //!
-//! let mut e = Embers { lift: 1.0, size_over_life: Curve::linear(1.0, 0.0) };
+//! let mut e = Embers { lift: 1.0, size_over_life: ParticleCurve::linear(1.0, 0.0) };
 //! e.set_field("lift", &FieldValue::param(2.5f32)).unwrap();
 //! assert_eq!(e.get_field("lift"), Some(FieldValue::param(2.5f32)));
-//! assert!(e.set_field("lift", &FieldValue::from(Curve::constant(1.0))).is_err()); // wrong type
+//! assert!(e.set_field("lift", &FieldValue::from(ParticleCurve::constant(1.0))).is_err()); // wrong type
 //! ```
 //!
 //! Writing goes through `Assets<M>::get_mut`, so the next frame's `params()` bakes the new curve
@@ -56,7 +56,7 @@ use bevy::asset::UntypedAssetId;
 use bevy::prelude::*;
 use prism_material::fields::{Changed, MatSetError, MatType, MatValue};
 
-use crate::curve::{Curve, Gradient};
+use crate::curve::{ParticleCurve, ParticleGradient};
 use crate::module::{ParticleInfo, ParticleModule};
 
 /// Type of a field editable by name.
@@ -64,9 +64,9 @@ use crate::module::{ParticleInfo, ParticleModule};
 pub enum FieldType {
     /// A `#[param]`: a small value in the params uniform.
     Param(MatType),
-    /// A `#[curve]`: a `Curve<f32>` baked to a 64-sample table.
+    /// A `#[curve]`: a `ParticleCurve<f32>` baked to a 64-sample table.
     Curve,
-    /// A `#[gradient]`: a `Gradient` baked to a 64-sample table.
+    /// A `#[gradient]`: a `ParticleGradient` baked to a 64-sample table.
     Gradient,
 }
 
@@ -87,9 +87,9 @@ pub enum FieldValue {
     /// A `#[param]` value.
     Param(MatValue),
     /// A curve.
-    Curve(Curve<f32>),
+    Curve(ParticleCurve<f32>),
     /// A gradient.
-    Gradient(Gradient),
+    Gradient(ParticleGradient),
 }
 
 impl FieldValue {
@@ -105,14 +105,14 @@ impl From<MatValue> for FieldValue {
     }
 }
 
-impl From<Curve<f32>> for FieldValue {
-    fn from(c: Curve<f32>) -> Self {
+impl From<ParticleCurve<f32>> for FieldValue {
+    fn from(c: ParticleCurve<f32>) -> Self {
         Self::Curve(c)
     }
 }
 
-impl From<Gradient> for FieldValue {
-    fn from(g: Gradient) -> Self {
+impl From<ParticleGradient> for FieldValue {
+    fn from(g: ParticleGradient) -> Self {
         Self::Gradient(g)
     }
 }
@@ -314,7 +314,7 @@ pub mod __private {
 
     /// Writes a `#[curve]` value.
     pub fn set_curve(
-        slot: &mut Curve<f32>,
+        slot: &mut ParticleCurve<f32>,
         name: &str,
         value: &FieldValue,
     ) -> Result<Changed, MatSetError> {
@@ -330,7 +330,7 @@ pub mod __private {
 
     /// Writes a `#[gradient]` value.
     pub fn set_gradient(
-        slot: &mut Gradient,
+        slot: &mut ParticleGradient,
         name: &str,
         value: &FieldValue,
     ) -> Result<Changed, MatSetError> {

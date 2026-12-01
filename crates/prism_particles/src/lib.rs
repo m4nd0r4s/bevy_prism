@@ -7,21 +7,21 @@
 //! |---|---|
 //! | [`ParticleLayout`] | The attributes each particle carries. `#[derive(ParticleLayout)]`, the only new derive of the feature (a data derive, like `GpuType`). Decides the hot/cold split and generates the WESL struct. [`StdParticle`] is the default. |
 //! | [`ParticleModule`] | The logic: WESL `spawn()` and `update()`, `#[param]` parameters, `#[curve]` and `#[gradient]` fields. `#[derive(ParticleModule)]` (v1's `VfxModule`, renamed and extended). |
-//! | [`Curve`], [`Gradient`] | Over-life behaviour, baked to a 64-sample table on the GPU (see [`curve`]). |
+//! | [`ParticleCurve`], [`ParticleGradient`] | Over-life behaviour, baked to a 64-sample table on the GPU (see [`curve`]). |
 //! | the block library | `bevy_prism::particles::{random, math, shape, forces, over_life, orient, draw}`: small pure WESL functions. |
 //! | [`StdParticleMaterial`] | A `SurfaceMaterial` for billboards: texture, flipbook, blend modes, soft fade. |
 //! | [`Emitter`], [`ParticleTypes`] | An emitter type is a module plus how it spawns ([`Spawn`]), its budget and how it is drawn. Its **arena** (one hot buffer, one cold buffer, one free list, cut into slices) serves every instance of the type with **one dispatch per stage**; an owner (`prism_vfx`'s `VfxPlayer`, or your own system) starts instances and feeds them a clock, a step and a transform. See [`arena`]. |
 //!
 //! ```no_run
 //! use bevy::prelude::*;
-//! use prism_particles::{Curve, prelude::*};
+//! use prism_particles::prelude::*;
 //!
 //! #[derive(ParticleModule, Asset, TypePath, Clone)]
 //! #[particles(shader = "vfx/sparks.wesl", capacity = 65_536, collide = Depth)]
 //! struct Sparks {
 //!     #[param] gravity: Vec3,
 //!     #[param] drag: f32,
-//!     #[curve] size_over_life: Curve<f32>,
+//!     #[curve] size_over_life: ParticleCurve<f32>,
 //! }
 //!
 //! App::new()
@@ -93,7 +93,9 @@ pub use arena::{
     DefineError, InstanceId, InstanceInput, InstanceReport, MAX_ROWS, ParticleDiagnostics,
     ParticleTypes, StartError, TypeCounters, TypeDiagnostics,
 };
-pub use curve::{Curve, Gradient, Interpolation, LUT_SAMPLES};
+#[allow(deprecated)]
+pub use curve::{Curve, Gradient};
+pub use curve::{Interpolation, LUT_SAMPLES, ParticleCurve, ParticleGradient};
 pub use emitter::{Bounds, BudgetPolicy, Emitter, EmitterType, Spawn, SpawnKind};
 pub use kernels::{lut_functions, sim_asset_path, sim_handle, sim_source, user_module_path};
 pub use layout::{LayoutDesc, LayoutError, LayoutField, ParticleLayout, Role, StdParticle};
@@ -210,15 +212,14 @@ impl Plugin for PrismParticlesPlugin {
 pub mod prelude {
     #[allow(deprecated)]
     pub use crate::VfxMaterial;
-    // `Curve`, `Gradient` and `Spawn` are not here on purpose: `bevy::prelude` has its own `Curve`
-    // trait and `Spawn` (the ECS relationship helper), and two glob imports of one name are
-    // ambiguous. Import them explicitly (`use bevy_prism::particles::{Curve, Gradient, Spawn}`),
-    // which takes precedence over both globs.
+    // `Spawn` is not here on purpose: `bevy::prelude` has its own `Spawn` (the ECS relationship
+    // helper), and two glob imports of one name are ambiguous. Import it explicitly
+    // (`use bevy_prism::particles::Spawn`), which takes precedence over both globs.
     pub use crate::{
         Bounds, BudgetPolicy, Emitter, EmitterType, Flipbook, Interpolation, ParticleBuffers,
-        ParticleCollide, ParticleCollision, ParticleDiagnostics, ParticleLayout, ParticleMaterial,
-        ParticleModule, ParticleModuleAppExt, ParticleRender, ParticleSort, ParticleTypes,
-        PrismParticlesPlugin, StdParticle, StdParticleMaterial,
+        ParticleCollide, ParticleCollision, ParticleCurve, ParticleDiagnostics, ParticleGradient,
+        ParticleLayout, ParticleMaterial, ParticleModule, ParticleModuleAppExt, ParticleRender,
+        ParticleSort, ParticleTypes, PrismParticlesPlugin, StdParticle, StdParticleMaterial,
     };
     pub use bevy::color::LinearRgba;
 }

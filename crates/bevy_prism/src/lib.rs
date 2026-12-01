@@ -60,7 +60,7 @@ pub use prism_instances as instances;
 /// Surface materials (`prism_material`): the `bevy_prism::surface@1` contract and templates.
 pub use prism_material as material;
 /// The GPU particle simulation primitive (`prism_particles`, `vfx` feature):
-/// `#[derive(ParticleLayout)]`, `#[derive(ParticleModule)]`, `Curve`, `Gradient`, the WESL block
+/// `#[derive(ParticleLayout)]`, `#[derive(ParticleModule)]`, `ParticleCurve`, `ParticleGradient`, the WESL block
 /// library `bevy_prism::particles::*` and `StdParticleMaterial`.
 #[cfg(feature = "vfx")]
 pub use prism_particles as particles;

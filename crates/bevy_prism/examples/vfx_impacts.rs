@@ -43,7 +43,7 @@ use bevy_prism::example::{
     ExampleCaptureCamera, ExampleCheck, PrismExamplePlugin, fixed_step_under_check,
 };
 use bevy_prism::material::Blend;
-use bevy_prism::particles::{Bounds, Curve, Gradient, Spawn};
+use bevy_prism::particles::{Bounds, ParticleCurve, ParticleGradient, Spawn};
 use bevy_prism::prelude::*;
 
 #[path = "support/vfx_support.rs"]
@@ -70,7 +70,7 @@ struct ImpactSpark {
     gravity: f32,
     /// White-hot to an ember.
     #[gradient]
-    heat: Gradient,
+    heat: ParticleGradient,
 }
 
 #[derive(ParticleModule, Asset, TypePath, Clone)]
@@ -84,9 +84,9 @@ struct ImpactPuff {
     #[param]
     kinds: f32,
     #[curve]
-    size_over_life: Curve<f32>,
+    size_over_life: ParticleCurve<f32>,
     #[gradient]
-    tone: Gradient,
+    tone: ParticleGradient,
 }
 
 #[derive(Resource)]
@@ -147,24 +147,24 @@ fn hash(n: u32) -> f32 {
     ((h ^ (h >> 15)) >> 8) as f32 / (1 << 24) as f32
 }
 
-fn heat() -> Gradient {
-    Gradient::keys([
+fn heat() -> ParticleGradient {
+    ParticleGradient::keys([
         (0.0, LinearRgba::new(2.4, 2.1, 1.4, 1.0)),
         (0.4, LinearRgba::new(1.8, 0.8, 0.25, 1.0)),
         (1.0, LinearRgba::new(0.5, 0.1, 0.03, 0.0)),
     ])
 }
 
-fn smoke_tone(a: f32) -> Gradient {
-    Gradient::keys([
+fn smoke_tone(a: f32) -> ParticleGradient {
+    ParticleGradient::keys([
         (0.0, LinearRgba::new(0.9, 0.86, 0.8, 0.0)),
         (0.15, LinearRgba::new(0.7, 0.68, 0.66, 0.6 * a)),
         (1.0, LinearRgba::new(0.4, 0.4, 0.42, 0.0)),
     ])
 }
 
-fn fire_tone() -> Gradient {
-    Gradient::keys([
+fn fire_tone() -> ParticleGradient {
+    ParticleGradient::keys([
         (0.0, LinearRgba::new(1.4, 0.9, 0.35, 0.0)),
         (0.15, LinearRgba::new(1.3, 0.55, 0.12, 0.9)),
         (0.6, LinearRgba::new(0.7, 0.18, 0.04, 0.5)),
@@ -207,11 +207,12 @@ fn setup(
     let white = LinearRgba::WHITE;
     let spark = |speed: f32| ImpactSpark { speed, gravity: 9.8, heat: heat() };
     // Puffs swell from a third of their size to one and a half times it.
-    let puff = |rise: f32, life: f32, kinds: f32, size: f32, tone: Gradient| ImpactPuff {
+    let puff = |rise: f32, life: f32, kinds: f32, size: f32, tone: ParticleGradient| ImpactPuff {
         rise,
         life,
         kinds,
-        size_over_life: Curve::keys([(0.0, 0.3 * size), (0.35, size), (1.0, 1.5 * size)]).smooth(),
+        size_over_life: ParticleCurve::keys([(0.0, 0.3 * size), (0.35, size), (1.0, 1.5 * size)])
+            .smooth(),
         tone,
     };
     let mut define = |ty: &EmitterType, e: Emitter| {
@@ -286,7 +287,7 @@ fn setup(
             rise: 0.6,
             life: 2.0,
             kinds: 0.0,
-            size_over_life: Curve::linear(0.5, 1.0),
+            size_over_life: ParticleCurve::linear(0.5, 1.0),
             tone: smoke_tone(0.4),
         }))
         .capacity(256)

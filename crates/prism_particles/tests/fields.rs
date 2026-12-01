@@ -8,7 +8,7 @@ use bevy::color::LinearRgba;
 use bevy::prelude::*;
 use prism_material::fields::{Changed, MatSetError, MatType, MatValue};
 use prism_particles::fields::{FieldError, FieldType, FieldValue, ParticleModuleRegistry};
-use prism_particles::{Curve, Gradient, prelude::*};
+use prism_particles::{ParticleCurve, ParticleGradient, prelude::*};
 
 #[derive(ParticleModule, Asset, TypePath, Clone, Debug)]
 #[particles(shader = "vfx/embers.wesl", capacity = 64)]
@@ -20,9 +20,9 @@ struct Embers {
     #[param(ui = "color")]
     glow: Vec4,
     #[curve]
-    size_over_life: Curve<f32>,
+    size_over_life: ParticleCurve<f32>,
     #[gradient]
-    color_over_life: Gradient,
+    color_over_life: ParticleGradient,
     #[allow(dead_code)]
     cpu_only: u32,
 }
@@ -32,8 +32,8 @@ fn embers() -> Embers {
         lift: 1.0,
         tint: LinearRgba::WHITE,
         glow: Vec4::ONE,
-        size_over_life: Curve::linear(1.0, 0.0),
-        color_over_life: Gradient::default(),
+        size_over_life: ParticleCurve::linear(1.0, 0.0),
+        color_over_life: ParticleGradient::default(),
         cpu_only: 7,
     }
 }
@@ -75,14 +75,14 @@ fn fields_read_and_write_by_name() {
         Ok(Changed::Yes)
     );
     assert_eq!(e.tint, red);
-    let c = Curve::keys([(0.0, 0.0), (0.5, 1.0), (1.0, 0.0)]);
+    let c = ParticleCurve::keys([(0.0, 0.0), (0.5, 1.0), (1.0, 0.0)]);
     assert_eq!(
         e.set_field("size_over_life", &c.clone().into()),
         Ok(Changed::Yes)
     );
     assert_eq!(e.size_over_life, c);
     assert_eq!(e.get_field("size_over_life"), Some(FieldValue::Curve(c)));
-    let g = Gradient::linear(LinearRgba::BLACK, LinearRgba::WHITE);
+    let g = ParticleGradient::linear(LinearRgba::BLACK, LinearRgba::WHITE);
     assert_eq!(
         e.set_field("color_over_life", &g.clone().into()),
         Ok(Changed::Yes)
@@ -103,7 +103,7 @@ fn bad_names_and_types_are_errors_that_leave_the_value_alone() {
         other => panic!("{other:?}"),
     }
     assert!(matches!(
-        e.set_field("lift", &Curve::constant(1.0).into()),
+        e.set_field("lift", &ParticleCurve::constant(1.0).into()),
         Err(MatSetError::Type { .. })
     ));
     assert!(matches!(

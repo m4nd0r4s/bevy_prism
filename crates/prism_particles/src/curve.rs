@@ -1,15 +1,15 @@
-//! [`Curve`] and [`Gradient`]: the "over life" behaviour of almost every effect, as plain values
+//! [`ParticleCurve`] and [`ParticleGradient`]: the "over life" behaviour of almost every effect, as plain values
 //! in Rust and 1D lookup tables on the GPU.
 //!
 //! ```
 //! use bevy::color::LinearRgba;
-//! use prism_particles::{Curve, Gradient};
+//! use prism_particles::{ParticleCurve, ParticleGradient};
 //!
-//! let size = Curve::keys([(0.0, 0.2), (0.3, 1.0), (1.0, 0.0)]);
+//! let size = ParticleCurve::keys([(0.0, 0.2), (0.3, 1.0), (1.0, 0.0)]);
 //! assert_eq!(size.sample(0.3), 1.0);
 //! assert!((size.sample(0.65) - 0.5).abs() < 1e-6);
 //!
-//! let fire = Gradient::keys([
+//! let fire = ParticleGradient::keys([
 //!     (0.0, LinearRgba::new(1.0, 0.9, 0.5, 0.0)),
 //!     (0.2, LinearRgba::new(1.0, 0.4, 0.1, 1.0)),
 //!     (1.0, LinearRgba::new(0.1, 0.1, 0.1, 0.0)),
@@ -17,9 +17,25 @@
 //! assert_eq!(fire.sample(0.2), LinearRgba::new(1.0, 0.4, 0.1, 1.0));
 //! ```
 //!
-//! `Curve` and `Gradient` are not in the prelude: `bevy::prelude` has its own `Curve` trait and two
-//! glob imports of one name are ambiguous, so import them explicitly
-//! (`use bevy_prism::particles::{Curve, Gradient}`).
+//! Both are in the prelude: the `Particle` prefix keeps them clear of `bevy::prelude`'s own `Curve`
+//! trait and `Gradient` types. The V1 names `Curve` and `Gradient` stay for one release as
+//! deprecated type aliases (they still work, with a warning that names the new type):
+//!
+//! ```
+//! #![allow(deprecated)]
+//! use prism_particles::{Curve, Gradient, ParticleCurve, ParticleGradient};
+//!
+//! let old: Curve<f32> = Curve::constant(2.0);
+//! let new: ParticleCurve<f32> = old; // the same type
+//! assert_eq!(new.sample(0.5), 2.0);
+//! let _: ParticleGradient = Gradient::default();
+//! ```
+//!
+//! ```compile_fail
+//! #![deny(deprecated)]
+//! use prism_particles::Curve; // error: use of deprecated type alias `Curve`
+//! let _ = Curve::<f32>::constant(1.0);
+//! ```
 //!
 //! # Representation on the GPU
 //!
@@ -29,8 +45,8 @@
 //!
 //! | Field | In the uniform | Size |
 //! |---|---|---|
-//! | `#[curve] c: Curve<f32>` | `array<vec4<f32>, 16>`: four samples per `vec4`, sample `i` at `[i / 4][i % 4]` | 256 B |
-//! | `#[gradient] g: Gradient` | `array<vec4<f32>, 64>`: one RGBA sample per `vec4` | 1 KiB |
+//! | `#[curve] c: ParticleCurve<f32>` | `array<vec4<f32>, 16>`: four samples per `vec4`, sample `i` at `[i / 4][i % 4]` | 256 B |
+//! | `#[gradient] g: ParticleGradient` | `array<vec4<f32>, 64>`: one RGBA sample per `vec4` | 1 KiB |
 //!
 //! The generated WESL module (`prism_generated::<module>`) has one function per field,
 //! `<field>(t: f32) -> f32` for a curve and `<field>(t: f32) -> vec4<f32>` for a gradient, which
@@ -44,8 +60,8 @@
 //! The sample count is fixed in V1 (`#[curve(samples = N)]` is rejected with a pointer to this
 //! paragraph).
 //!
-//! The CPU functions ([`Curve::sample`], [`Gradient::sample`]) and the table ([`Curve::bake`],
-//! [`Curve::sample_baked`]) are the reference the GPU is tested against.
+//! The CPU functions ([`ParticleCurve::sample`], [`ParticleGradient::sample`]) and the table ([`ParticleCurve::bake`],
+//! [`ParticleCurve::sample_baked`]) are the reference the GPU is tested against.
 
 use bevy::color::LinearRgba;
 use bevy::math::Vec4;
@@ -53,10 +69,10 @@ use bevy::math::Vec4;
 /// Samples in a baked curve or gradient. Fixed in V1.
 pub const LUT_SAMPLES: usize = 64;
 
-/// A baked [`Curve`]: four samples per `vec4`.
+/// A baked [`ParticleCurve`]: four samples per `vec4`.
 pub type CurveLut = [Vec4; LUT_SAMPLES / 4];
 
-/// A baked [`Gradient`]: one RGBA sample per `vec4`.
+/// A baked [`ParticleGradient`]: one RGBA sample per `vec4`.
 pub type GradientLut = [Vec4; LUT_SAMPLES];
 
 /// How a curve moves between two keys.
@@ -71,15 +87,15 @@ pub enum Interpolation {
 
 /// A function of `t` in `[0, 1]` (usually the fraction of a particle's life) defined by keys.
 ///
-/// `t` outside the first and last key is clamped to their values. Only `Curve<f32>` can be baked
+/// `t` outside the first and last key is clamped to their values. Only `ParticleCurve<f32>` can be baked
 /// for the GPU in V1.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Curve<T = f32> {
+pub struct ParticleCurve<T = f32> {
     keys: Vec<(f32, T)>,
     interpolation: Interpolation,
 }
 
-impl<T> Curve<T> {
+impl<T> ParticleCurve<T> {
     /// The keys, sorted by `t`.
     pub fn key_list(&self) -> &[(f32, T)] {
         &self.keys
@@ -91,14 +107,14 @@ impl<T> Curve<T> {
     }
 }
 
-impl Default for Curve<f32> {
+impl Default for ParticleCurve<f32> {
     /// The constant 1: a curve that leaves a value unchanged when multiplied by it.
     fn default() -> Self {
         Self::constant(1.0)
     }
 }
 
-impl Curve<f32> {
+impl ParticleCurve<f32> {
     /// The same value everywhere.
     pub fn constant(value: f32) -> Self {
         Self {
@@ -119,10 +135,13 @@ impl Curve<f32> {
     /// With no keys, or a non-finite `t` or value.
     pub fn keys(keys: impl IntoIterator<Item = (f32, f32)>) -> Self {
         let mut keys: Vec<(f32, f32)> = keys.into_iter().collect();
-        assert!(!keys.is_empty(), "Curve::keys: at least one key is needed");
+        assert!(
+            !keys.is_empty(),
+            "ParticleCurve::keys: at least one key is needed"
+        );
         assert!(
             keys.iter().all(|(t, v)| t.is_finite() && v.is_finite()),
-            "Curve::keys: keys must be finite"
+            "ParticleCurve::keys: keys must be finite"
         );
         keys.sort_by(|a, b| a.0.total_cmp(&b.0));
         Self {
@@ -172,7 +191,7 @@ impl Curve<f32> {
     }
 
     /// What the GPU computes: linear interpolation of the baked table at `t`. Differs from
-    /// [`Curve::sample`] by at most the curve's variation within one sample step.
+    /// [`ParticleCurve::sample`] by at most the curve's variation within one sample step.
     pub fn sample_baked(lut: &CurveLut, t: f32) -> f32 {
         let (i0, i1, f) = lut_coord(t);
         let at = |i: usize| lut[i / 4][i % 4];
@@ -180,21 +199,29 @@ impl Curve<f32> {
     }
 }
 
+/// The V1 name of [`ParticleCurve`], for one release.
+#[deprecated(note = "renamed to `ParticleCurve` (`bevy::prelude` has its own `Curve` trait)")]
+pub type Curve<T = f32> = ParticleCurve<T>;
+
+/// The V1 name of [`ParticleGradient`], for one release.
+#[deprecated(note = "renamed to `ParticleGradient`")]
+pub type Gradient = ParticleGradient;
+
 /// A color as a function of `t` in `[0, 1]`, defined by keys; interpolated linearly in linear RGB
 /// (alpha included).
 #[derive(Clone, Debug, PartialEq)]
-pub struct Gradient {
+pub struct ParticleGradient {
     keys: Vec<(f32, LinearRgba)>,
 }
 
-impl Default for Gradient {
+impl Default for ParticleGradient {
     /// Opaque white.
     fn default() -> Self {
         Self::constant(LinearRgba::WHITE)
     }
 }
 
-impl Gradient {
+impl ParticleGradient {
     /// The same color everywhere.
     pub fn constant(color: LinearRgba) -> Self {
         Self {
@@ -216,11 +243,11 @@ impl Gradient {
         let mut keys: Vec<(f32, LinearRgba)> = keys.into_iter().collect();
         assert!(
             !keys.is_empty(),
-            "Gradient::keys: at least one key is needed"
+            "ParticleGradient::keys: at least one key is needed"
         );
         assert!(
             keys.iter().all(|(t, _)| t.is_finite()),
-            "Gradient::keys: keys must be finite"
+            "ParticleGradient::keys: keys must be finite"
         );
         keys.sort_by(|a, b| a.0.total_cmp(&b.0));
         Self { keys }
@@ -284,20 +311,20 @@ mod tests {
 
     #[test]
     fn curve_keys_and_clamping() {
-        let c = Curve::keys([(1.0, 0.0), (0.0, 0.2), (0.3, 1.0)]);
+        let c = ParticleCurve::keys([(1.0, 0.0), (0.0, 0.2), (0.3, 1.0)]);
         assert_eq!(c.key_list()[0], (0.0, 0.2));
         assert_eq!(c.sample(-1.0), 0.2);
         assert_eq!(c.sample(2.0), 0.0);
         assert_eq!(c.sample(0.3), 1.0);
         assert!((c.sample(0.15) - 0.6).abs() < 1e-6);
-        assert_eq!(Curve::constant(3.0).sample(0.7), 3.0);
-        assert_eq!(Curve::<f32>::default().sample(0.4), 1.0);
+        assert_eq!(ParticleCurve::constant(3.0).sample(0.7), 3.0);
+        assert_eq!(ParticleCurve::<f32>::default().sample(0.4), 1.0);
     }
 
     #[test]
     fn smooth_curves_ease_at_the_keys() {
-        let lin = Curve::linear(0.0, 1.0);
-        let smooth = Curve::linear(0.0, 1.0).smooth();
+        let lin = ParticleCurve::linear(0.0, 1.0);
+        let smooth = ParticleCurve::linear(0.0, 1.0).smooth();
         assert!(smooth.sample(0.1) < lin.sample(0.1));
         assert!(smooth.sample(0.9) > lin.sample(0.9));
         assert!((smooth.sample(0.5) - 0.5).abs() < 1e-6);
@@ -305,28 +332,28 @@ mod tests {
 
     #[test]
     fn bake_matches_the_curve_at_the_samples_and_close_between() {
-        let c = Curve::keys([(0.0, 0.2), (0.3, 1.0), (1.0, 0.0)]);
+        let c = ParticleCurve::keys([(0.0, 0.2), (0.3, 1.0), (1.0, 0.0)]);
         let lut = c.bake();
         for i in 0..LUT_SAMPLES {
             let t = i as f32 / (LUT_SAMPLES - 1) as f32;
             assert_eq!(lut[i / 4][i % 4], c.sample(t));
-            assert!((Curve::sample_baked(&lut, t) - c.sample(t)).abs() < 1e-6);
+            assert!((ParticleCurve::sample_baked(&lut, t) - c.sample(t)).abs() < 1e-6);
         }
         // Between samples the baked table is the chord of a piecewise-linear curve: exact except
         // across a key.
         for t in [0.01, 0.2, 0.55, 0.9] {
             assert!(
-                (Curve::sample_baked(&lut, t) - c.sample(t)).abs() < 0.02,
+                (ParticleCurve::sample_baked(&lut, t) - c.sample(t)).abs() < 0.02,
                 "{t}"
             );
         }
-        assert_eq!(Curve::sample_baked(&lut, 5.0), 0.0);
-        assert_eq!(Curve::sample_baked(&lut, -5.0), 0.2);
+        assert_eq!(ParticleCurve::sample_baked(&lut, 5.0), 0.0);
+        assert_eq!(ParticleCurve::sample_baked(&lut, -5.0), 0.2);
     }
 
     #[test]
     fn gradients_interpolate_all_four_channels() {
-        let g = Gradient::keys([
+        let g = ParticleGradient::keys([
             (1.0, LinearRgba::new(0.0, 0.0, 1.0, 0.0)),
             (0.0, LinearRgba::new(1.0, 0.0, 0.0, 1.0)),
         ]);
@@ -335,13 +362,13 @@ mod tests {
         let lut = g.bake();
         assert_eq!(lut[0], Vec4::new(1.0, 0.0, 0.0, 1.0));
         assert_eq!(lut[LUT_SAMPLES - 1], Vec4::new(0.0, 0.0, 1.0, 0.0));
-        let b = Gradient::sample_baked(&lut, 0.5);
+        let b = ParticleGradient::sample_baked(&lut, 0.5);
         assert!((b - Vec4::new(0.5, 0.0, 0.5, 0.5)).abs().max_element() < 1e-6);
     }
 
     #[test]
     #[should_panic(expected = "at least one key")]
     fn empty_curves_are_rejected() {
-        let _ = Curve::keys([]);
+        let _ = ParticleCurve::keys([]);
     }
 }

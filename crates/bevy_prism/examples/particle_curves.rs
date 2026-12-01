@@ -25,7 +25,7 @@ use bevy_prism::example::{
     ExampleCaptureCamera, ExampleCheck, PrismExamplePlugin, fixed_step_under_check,
 };
 use bevy_prism::material::Blend;
-use bevy_prism::particles::{Curve, Gradient, Spawn};
+use bevy_prism::particles::{ParticleCurve, ParticleGradient, Spawn};
 use bevy_prism::prelude::*;
 
 /// The emitter type of the glints (one arena; `ParticleTypes::counters` reads its stats).
@@ -63,10 +63,10 @@ pub struct CurveSparks {
     pub tint: LinearRgba,
     /// Size multiplier over the life.
     #[curve]
-    pub size_over_life: Curve<f32>,
+    pub size_over_life: ParticleCurve<f32>,
     /// Color over the life (linear; alpha is the glint's opacity).
     #[gradient]
-    pub color_over_life: Gradient,
+    pub color_over_life: ParticleGradient,
 }
 
 impl CurveSparks {
@@ -82,8 +82,8 @@ impl CurveSparks {
             life: LIFE,
             base_size: 0.3,
             tint: LinearRgba::WHITE,
-            size_over_life: Curve::keys([(0.0, 0.1), (0.25, 1.0), (1.0, 0.15)]),
-            color_over_life: Gradient::keys([
+            size_over_life: ParticleCurve::keys([(0.0, 0.1), (0.25, 1.0), (1.0, 0.15)]),
+            color_over_life: ParticleGradient::keys([
                 (0.0, warm(1.0, 0.85, 0.4, 0.0)),
                 (0.15, warm(1.0, 0.6, 0.15, 1.0)),
                 (1.0, warm(0.55, 0.08, 0.02, 0.0)),

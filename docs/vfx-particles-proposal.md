@@ -99,8 +99,8 @@ struct Ember {
 struct Embers {
     #[param] lift: f32,
     #[param] turbulence: f32,
-    #[curve] size_over_life: Curve<f32>,          // baked to a GPU table
-    #[gradient] color_over_life: Gradient,        // baked to a GPU table
+    #[curve] size_over_life: ParticleCurve<f32>,       // baked to a GPU table
+    #[gradient] color_over_life: ParticleGradient,     // baked to a GPU table
     #[texture] noise: Handle<Image>,              // like SurfaceMaterial textures
 }
 ```
@@ -136,7 +136,7 @@ fn update(in: UpdateInput, p: Ember) -> Ember {
 
 Integration (`pos += vel * dt`), ageing and death stay automatic and run **after** `update()`, as in v1. `#[particles(integrate = false)]` turns them off for modules that do their own integration (Verlet, constraints).
 
-**Curves and gradients** are the single biggest DX gain for artists: the "over life" behaviour of almost every effect is a curve. In Rust they are plain values (`Curve::linear(..)`, `Curve::keys([(0.0, 0.2), (0.3, 1.0), (1.0, 0.0)])`, `Gradient::keys([...])`), editable in the inspector with a curve widget, saved to `.vfx.ron`, and baked into a 1D table on the GPU (64 samples by default, `#[curve(samples = 256)]` to change). Changing a curve is a buffer write, never a pipeline rebuild.
+**Curves and gradients** are the single biggest DX gain for artists: the "over life" behaviour of almost every effect is a curve. In Rust they are plain values (`ParticleCurve::linear(..)`, `ParticleCurve::keys([(0.0, 0.2), (0.3, 1.0), (1.0, 0.0)])`, `ParticleGradient::keys([...])`), editable in the inspector with a curve widget, saved to `.vfx.ron`, and baked into a 1D table on the GPU (64 samples by default, `#[curve(samples = 256)]` to change). Changing a curve is a buffer write, never a pipeline rebuild.
 
 **Hooks** are optional functions. The derive looks for them in the WESL module and generates only the stages that exist:
 

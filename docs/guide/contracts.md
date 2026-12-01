@@ -57,8 +57,8 @@ The field attributes are one shared vocabulary; each derive accepts the subset t
 | `#[blend]` | | yes | yes | | | |
 | `#[view]` (camera resource) | yes | | | | | |
 | `#[weight]`, `#[order]` | | | | | yes | |
-| `#[curve]` (a `Curve<f32>`, baked to a 64-sample table) | | | | | | yes |
-| `#[gradient]` (a `Gradient`, baked to a 64-sample table) | | | | | | yes |
+| `#[curve]` (a `ParticleCurve<f32>`, baked to a 64-sample table) | | | | | | yes |
+| `#[gradient]` (a `ParticleGradient`, baked to a 64-sample table) | | | | | | yes |
 
 `#[curve]` and `#[gradient]` are enabled on `ParticleModule` only (they bake to a lookup table in the module's uniform, see [particles](vfx.md#3-curves-and-gradients)); on every other derive they still fail with ``#[curve]` is not supported yet on <Derive>``, so that a later release can add them without breaking anyone. `ParticleLayout` has its own field attributes (`#[particle(..)]`), described in the [particles](vfx.md#2-layouts) guide.
 

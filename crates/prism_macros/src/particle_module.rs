@@ -192,9 +192,17 @@ fn expand(input: TokenStream) -> syn::Result<TokenStream> {
                         FieldSpec::Gradient(f)
                     });
                     let (lut, table, kind_ident) = if matches!(kind, FieldKind::Curve) {
-                        (quote!(#p::curve::CurveLut), quote!(Curve::<f32>), "Curve")
+                        (
+                            quote!(#p::curve::CurveLut),
+                            quote!(ParticleCurve::<f32>),
+                            "Curve",
+                        )
                     } else {
-                        (quote!(#p::curve::GradientLut), quote!(Gradient), "Gradient")
+                        (
+                            quote!(#p::curve::GradientLut),
+                            quote!(ParticleGradient),
+                            "Gradient",
+                        )
                     };
                     let table = quote_spanned!(fty.span()=> #p::curve::#table);
                     fdecl.push(quote!(pub #fname: #lut));
@@ -293,8 +301,8 @@ mod tests {
             #[particles(layout = Ember, shader = "vfx/embers.wesl", capacity = 64, collide = Depth, integrate = false)]
             struct Embers {
                 #[param] lift: f32,
-                #[curve] size_over_life: Curve<f32>,
-                #[gradient] color_over_life: Gradient,
+                #[curve] size_over_life: ParticleCurve<f32>,
+                #[gradient] color_over_life: ParticleGradient,
                 cpu_only: u32,
             }
         }));
@@ -304,8 +312,8 @@ mod tests {
             "pub lift : f32",
             "pub size_over_life : :: prism_particles :: curve :: CurveLut",
             "pub color_over_life : :: prism_particles :: curve :: GradientLut",
-            ":: prism_particles :: curve :: Curve :: < f32 > :: bake (& self . size_over_life)",
-            ":: prism_particles :: curve :: Gradient :: bake (& self . color_over_life)",
+            ":: prism_particles :: curve :: ParticleCurve :: < f32 > :: bake (& self . size_over_life)",
+            ":: prism_particles :: curve :: ParticleGradient :: bake (& self . color_over_life)",
             "type Layout = Ember",
             "integrate : false",
             "LutKind :: Curve",
@@ -351,7 +359,7 @@ mod tests {
         assert!(e.contains("ParticleModule: unknown argument"), "{e}");
         let e = text(derive(quote! {
             #[particles(shader = "x.wesl", capacity = 8)]
-            struct E { #[curve(samples = 256)] c: Curve<f32> }
+            struct E { #[curve(samples = 256)] c: ParticleCurve<f32> }
         }));
         assert!(
             e.contains("takes no arguments") && e.contains("64-sample"),
@@ -359,7 +367,7 @@ mod tests {
         );
         let e = text(derive(quote! {
             #[particles(shader = "x.wesl", capacity = 8)]
-            struct E { #[curve] params: Curve<f32> }
+            struct E { #[curve] params: ParticleCurve<f32> }
         }));
         assert!(
             e.contains("already a name in the module's generated WESL"),

@@ -11,14 +11,14 @@ Particles are two crates. **`prism_particles`** is the simulation primitive: the
 ## 1. A module, an emitter and a player
 
 ```rust
-use bevy_prism::particles::{Curve, Spawn};   // not in the prelude: bevy::prelude has its own `Curve` and `Spawn`
+use bevy_prism::particles::Spawn;   // not in the prelude: bevy::prelude has its own `Spawn`
 
 #[derive(ParticleModule, Asset, TypePath, Clone)]
 #[particles(shader = "vfx/sparks.wesl", capacity = 65_536, collide = Depth)]
 struct Sparks {
     #[param] speed: f32,
     #[param] gravity: f32,
-    #[curve] size_over_life: Curve<f32>,       // baked to a table, sampled in WESL (section 3)
+    #[curve] size_over_life: ParticleCurve<f32>,       // baked to a table, sampled in WESL (section 3)
 }
 
 app.add_vfx_module::<Sparks>();
@@ -26,7 +26,7 @@ app.add_vfx_module::<Sparks>();
 fn setup(mut commands: Commands, mut types: ResMut<ParticleTypes>, mut sets: ResMut<Assets<EmitterSet>>,
          mut effects: ResMut<Assets<Sparks>>) {
     // An emitter *type*: the module, how it spawns, how it is drawn. It owns one arena.
-    types.define(&GRINDER, Emitter::new(effects.add(Sparks { speed: 9.0, gravity: 9.8, size_over_life: Curve::linear(1.0, 0.2) }))
+    types.define(&GRINDER, Emitter::new(effects.add(Sparks { speed: 9.0, gravity: 9.8, size_over_life: ParticleCurve::linear(1.0, 0.2) }))
         .spawn(Spawn::rate(6_000.0))               // or Spawn::bursts([(0.0, 500)]), per_meter, on_death_of
         .render(ParticleRender::billboard(spark_material))
         .sort(ParticleSort::BackToFront)           // ParticleSort::None for additive
@@ -130,12 +130,12 @@ fn update(in: UpdateInput, p: Ember) -> Ember {
 
 ## 3. Curves and gradients
 
-The "over life" behaviour of almost every effect is a curve. A `#[curve]` field (`Curve<f32>`) or `#[gradient]` field (`Gradient`) of a module is **baked into a fixed table of 64 samples** in the module's parameters uniform, and the derive generates one WESL function per field in `prism_generated::<module>`:
+The "over life" behaviour of almost every effect is a curve. A `#[curve]` field (`ParticleCurve<f32>`) or `#[gradient]` field (`ParticleGradient`) of a module is **baked into a fixed table of 64 samples** in the module's parameters uniform, and the derive generates one WESL function per field in `prism_generated::<module>`:
 
 ```rust
-Curve::keys([(0.0, 0.2), (0.3, 1.0), (1.0, 0.0)])              // linear between keys; .smooth() eases at the keys
-Curve::linear(1.0, 0.0)   Curve::constant(0.5)
-Gradient::keys([(0.0, LinearRgba::new(1.0, 0.9, 0.5, 1.0)), (1.0, LinearRgba::new(0.2, 0.05, 0.02, 0.0))])
+ParticleCurve::keys([(0.0, 0.2), (0.3, 1.0), (1.0, 0.0)])              // linear between keys; .smooth() eases at the keys
+ParticleCurve::linear(1.0, 0.0)   ParticleCurve::constant(0.5)
+ParticleGradient::keys([(0.0, LinearRgba::new(1.0, 0.9, 0.5, 1.0)), (1.0, LinearRgba::new(0.2, 0.05, 0.02, 0.0))])
 ```
 
 ```wesl
@@ -146,10 +146,10 @@ q.color = color_over_life(life01(q));
 
 | Field | In the uniform | Size |
 |---|---|---|
-| `#[curve] c: Curve<f32>` | `array<vec4<f32>, 16>`: four samples per `vec4`, sample `i` at `[i / 4][i % 4]` | 256 B |
-| `#[gradient] g: Gradient` | `array<vec4<f32>, 64>`: one RGBA sample per `vec4` | 1 KiB |
+| `#[curve] c: ParticleCurve<f32>` | `array<vec4<f32>, 16>`: four samples per `vec4`, sample `i` at `[i / 4][i % 4]` | 256 B |
+| `#[gradient] g: ParticleGradient` | `array<vec4<f32>, 64>`: one RGBA sample per `vec4` | 1 KiB |
 
-The sample `i` is at `t = i / 63`; the function clamps `t` to `[0, 1]` and interpolates linearly between the two nearest samples (`bevy_prism::particles::over_life::lut_coord`). Changing a curve (edit the asset) is a uniform write, never a pipeline rebuild. Why a uniform: the simulation kernel already uses the 8 storage buffers the WebGPU default allows, and a uniform array needs no binding. The count is fixed in V1 (`#[curve(samples = N)]` is rejected). `Curve` and `Gradient` are **not in the prelude** (`bevy::prelude` has its own `Curve` trait and two glob imports of one name are ambiguous): import them with `use bevy_prism::particles::{Curve, Gradient};`. A field named like one of the simulation's bindings (`params`, `particles`, `looks`, ...) is an error.
+The sample `i` is at `t = i / 63`; the function clamps `t` to `[0, 1]` and interpolates linearly between the two nearest samples (`bevy_prism::particles::over_life::lut_coord`). Changing a curve (edit the asset) is a uniform write, never a pipeline rebuild. Why a uniform: the simulation kernel already uses the 8 storage buffers the WebGPU default allows, and a uniform array needs no binding. The count is fixed in V1 (`#[curve(samples = N)]` is rejected). `ParticleCurve` and `ParticleGradient` are in the prelude (the V1 names `Curve` and `Gradient` clashed with `bevy::prelude`'s own `Curve` trait, so they were not; they remain for one release as deprecated type aliases). A field named like one of the simulation's bindings (`params`, `particles`, `looks`, ...) is an error.
 
 ## 4. The block library
 

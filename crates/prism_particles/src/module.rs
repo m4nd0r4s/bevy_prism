@@ -36,9 +36,9 @@ pub struct ParticleInfo {
 /// What kind of lookup table a `#[curve]` or `#[gradient]` field is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LutKind {
-    /// `Curve<f32>`: `fn <field>(t: f32) -> f32`.
+    /// `ParticleCurve<f32>`: `fn <field>(t: f32) -> f32`.
     Curve,
-    /// `Gradient`: `fn <field>(t: f32) -> vec4<f32>`.
+    /// `ParticleGradient`: `fn <field>(t: f32) -> vec4<f32>`.
     Gradient,
 }
 
@@ -48,14 +48,14 @@ pub enum LutKind {
 ///
 /// ```no_run
 /// use bevy::prelude::*;
-/// use prism_particles::{Curve, Gradient, prelude::*};
+/// use prism_particles::prelude::*;
 ///
 /// #[derive(ParticleModule, Asset, TypePath, Clone)]
 /// #[particles(shader = "vfx/embers.wesl", capacity = 20_000, collide = Depth)]
 /// struct Embers {
 ///     #[param] lift: f32,
-///     #[curve] size_over_life: Curve<f32>,
-///     #[gradient] color_over_life: Gradient,
+///     #[curve] size_over_life: ParticleCurve<f32>,
+///     #[gradient] color_over_life: ParticleGradient,
 /// }
 ///
 /// App::new()

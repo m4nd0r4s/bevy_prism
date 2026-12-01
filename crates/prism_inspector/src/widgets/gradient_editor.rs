@@ -1,4 +1,4 @@
-//! `gradient_editor`: edits a `Gradient` (the `#[gradient]` fields of a particle module).
+//! `gradient_editor`: edits a `ParticleGradient` (the `#[gradient]` fields of a particle module).
 //!
 //! **Inline**, a strip of the gradient over a checkerboard (so alpha is visible) with a one-line
 //! summary; **unfolded in place** (see [`curve_editor`](super::curve_editor) for why) it adds the
@@ -28,12 +28,12 @@
 //!
 //! # Color space
 //!
-//! Stops are **linear** `LinearRgba`, like the module's `Gradient`. The strip shader outputs the
+//! Stops are **linear** `LinearRgba`, like the module's `ParticleGradient`. The strip shader outputs the
 //! baked table's linear values (the UI target is sRGB, so the display is gamma-encoded by the
 //! hardware, the same transfer function [`color_picker`](super::color_picker) uses for its
 //! swatch); the handles' swatches go through [`linear_to_color`] of the color picker.
-//! The strip shows [`Gradient::bake`], the table the simulation samples, so what you see is what
-//! the GPU reads (and the table is [`Gradient::sample`] at its 64 sample points).
+//! The strip shows [`ParticleGradient::bake`], the table the simulation samples, so what you see is what
+//! the GPU reads (and the table is [`ParticleGradient::sample`] at its 64 sample points).
 //!
 //! # Use
 //!
@@ -56,7 +56,7 @@ use bevy::ui::{ComputedNode, InteractionDisabled};
 use bevy::ui_render::prelude::{MaterialNode, UiMaterial};
 use bevy::ui_widgets::Activate;
 use prism_bevy_compat::material::{AsBindGroup, ShaderType};
-use prism_particles::Gradient;
+use prism_particles::ParticleGradient;
 use prism_particles::curve::{GradientLut, LUT_SAMPLES};
 
 use super::color_picker::{ColorChange, ColorPicker, linear_to_color, spawn_color_picker};
@@ -77,13 +77,13 @@ const HANDLE_H: f32 = 20.0;
 // ---------------------------------------------------------------------------------------------
 
 /// The stops of `gradient`, to edit.
-pub fn stops_of(gradient: &Gradient) -> Vec<(f32, LinearRgba)> {
+pub fn stops_of(gradient: &ParticleGradient) -> Vec<(f32, LinearRgba)> {
     gradient.key_list().to_vec()
 }
 
-/// A gradient from edited stops (`Gradient::keys` sorts).
-pub fn gradient_of(stops: &[(f32, LinearRgba)]) -> Gradient {
-    Gradient::keys(stops.iter().copied())
+/// A gradient from edited stops (`ParticleGradient::keys` sorts).
+pub fn gradient_of(stops: &[(f32, LinearRgba)]) -> ParticleGradient {
+    ParticleGradient::keys(stops.iter().copied())
 }
 
 /// Inserts a stop at `t` (clamped to `[0, 1]`), after any stop with the same `t`, and returns its
@@ -123,8 +123,8 @@ pub fn reverse_stops(stops: &mut [(f32, LinearRgba)]) {
     }
 }
 
-/// The table the strip draws: [`Gradient::bake`], what the simulation samples.
-pub fn strip_samples(gradient: &Gradient) -> GradientLut {
+/// The table the strip draws: [`ParticleGradient::bake`], what the simulation samples.
+pub fn strip_samples(gradient: &ParticleGradient) -> GradientLut {
     gradient.bake()
 }
 
@@ -161,24 +161,24 @@ impl GradientPreset {
     }
 
     /// The gradient.
-    pub fn gradient(self) -> Gradient {
+    pub fn gradient(self) -> ParticleGradient {
         match self {
-            Self::Fire => Gradient::keys([
+            Self::Fire => ParticleGradient::keys([
                 (0.0, srgb(1.0, 0.95, 0.65, 0.0)),
                 (0.08, srgb(1.0, 0.9, 0.45, 1.0)),
                 (0.3, srgb(1.0, 0.5, 0.1, 1.0)),
                 (0.65, srgb(0.7, 0.12, 0.05, 0.75)),
                 (1.0, srgb(0.12, 0.1, 0.1, 0.0)),
             ]),
-            Self::Smoke => Gradient::keys([
+            Self::Smoke => ParticleGradient::keys([
                 (0.0, srgb(0.3, 0.3, 0.32, 0.0)),
                 (0.15, srgb(0.4, 0.4, 0.42, 0.6)),
                 (1.0, srgb(0.65, 0.65, 0.68, 0.0)),
             ]),
             Self::WhiteToClear => {
-                Gradient::linear(srgb(1.0, 1.0, 1.0, 1.0), srgb(1.0, 1.0, 1.0, 0.0))
+                ParticleGradient::linear(srgb(1.0, 1.0, 1.0, 1.0), srgb(1.0, 1.0, 1.0, 0.0))
             }
-            Self::Rainbow => Gradient::keys((0..=6).map(|i| {
+            Self::Rainbow => ParticleGradient::keys((0..=6).map(|i| {
                 let t = i as f32 / 6.0;
                 let c: LinearRgba = Hsla::new(t * 300.0, 1.0, 0.5, 1.0).into();
                 (t, c)
@@ -270,7 +270,7 @@ pub(crate) fn sync_strips(
 #[derive(Component, Clone, Debug)]
 pub struct GradientEditor {
     /// The gradient.
-    pub gradient: Gradient,
+    pub gradient: ParticleGradient,
     /// The selected stop.
     pub selected: usize,
     /// A marker moving along `t` (the life fraction now).
@@ -290,7 +290,7 @@ struct Drag {
 
 impl GradientEditor {
     /// A folded editor on `gradient`.
-    pub fn new(gradient: Gradient) -> Self {
+    pub fn new(gradient: ParticleGradient) -> Self {
         Self {
             gradient,
             selected: 0,
@@ -308,13 +308,13 @@ impl GradientEditor {
 
     /// Whether [`sync`](Self::sync) would change anything (or still counts down its hold-off): check
     /// it before taking the component mutably, so an idle editor is not flagged as changed.
-    pub fn is_stale(&self, gradient: &Gradient) -> bool {
+    pub fn is_stale(&self, gradient: &ParticleGradient) -> bool {
         self.hold > 0 || (self.drag.is_none() && self.gradient != *gradient)
     }
 
     /// Shows `gradient` (what the model holds) unless the user edited the widget a moment ago or
     /// is dragging. Call it every frame.
-    pub fn sync(&mut self, gradient: &Gradient) {
+    pub fn sync(&mut self, gradient: &ParticleGradient) {
         if self.hold > 0 {
             self.hold -= 1;
             return;
@@ -370,7 +370,7 @@ pub struct GradientChange {
     /// The root.
     pub entity: Entity,
     /// The new gradient.
-    pub gradient: Gradient,
+    pub gradient: ParticleGradient,
     /// The interaction ended (a drag released; every other edit is final).
     pub is_final: bool,
 }
@@ -408,7 +408,7 @@ pub fn spawn_gradient_editor(
     commands: &mut Commands,
     fonts: &InspectorFonts,
     parent: Entity,
-    gradient: Gradient,
+    gradient: ParticleGradient,
 ) -> GradientEditorIds {
     let initial = gradient.key_list()[0].1;
     let root = commands
@@ -550,7 +550,7 @@ fn commit(
     commands: &mut Commands,
     root: Entity,
     editor: &mut GradientEditor,
-    gradient: Gradient,
+    gradient: ParticleGradient,
     is_final: bool,
 ) {
     editor.gradient = gradient.clone();
@@ -871,7 +871,7 @@ fn on_color(
 // Showing the state
 // ---------------------------------------------------------------------------------------------
 
-fn summary_text(gradient: &Gradient, open: bool) -> String {
+fn summary_text(gradient: &ParticleGradient, open: bool) -> String {
     let n = gradient.key_list().len();
     let hint = if open {
         "click here to fold"
@@ -1133,15 +1133,15 @@ mod tests {
 
     #[test]
     fn the_editor_shows_the_source_unless_it_just_edited() {
-        let mut e = GradientEditor::new(Gradient::constant(RED));
-        let other = Gradient::linear(GREEN, BLUE);
+        let mut e = GradientEditor::new(ParticleGradient::constant(RED));
+        let other = ParticleGradient::linear(GREEN, BLUE);
         e.sync(&other);
         assert_eq!(e.gradient, other);
         e.hold = 1;
-        e.sync(&Gradient::constant(RED));
+        e.sync(&ParticleGradient::constant(RED));
         assert_eq!(e.gradient, other);
-        e.sync(&Gradient::constant(RED));
-        assert_eq!(e.gradient, Gradient::constant(RED));
+        e.sync(&ParticleGradient::constant(RED));
+        assert_eq!(e.gradient, ParticleGradient::constant(RED));
         e.selected = 5;
         e.sync(&other);
         assert_eq!(e.selected, 1, "the selection stays in range");
@@ -1149,13 +1149,13 @@ mod tests {
             index: 0,
             start_t: 0.0,
         });
-        e.sync(&Gradient::constant(BLUE));
+        e.sync(&ParticleGradient::constant(BLUE));
         assert_eq!(e.gradient, other, "never while dragging");
     }
 
     #[test]
     fn the_new_stop_takes_the_color_the_gradient_has_there() {
-        let g = Gradient::linear(RED, BLUE);
+        let g = ParticleGradient::linear(RED, BLUE);
         let mut s = stops_of(&g);
         let c = g.sample(0.25);
         let i = insert_stop(&mut s, 0.25, c);

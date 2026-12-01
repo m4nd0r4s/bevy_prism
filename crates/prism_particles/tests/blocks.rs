@@ -3,7 +3,7 @@
 //! within 1e-4 (the difference is only floating-point arithmetic and trigonometry), plus the
 //! properties each block promises (a shape stays on its surface, a vortex is tangential, a
 //! rotation takes +Y to the axis, ...). The lookup tables of `#[curve]`/`#[gradient]` are checked
-//! against `Curve::sample_baked` / `Gradient::sample_baked`.
+//! against `ParticleCurve::sample_baked` / `ParticleGradient::sample_baked`.
 //!
 //!   cargo test -p prism_particles --test blocks
 
@@ -13,7 +13,7 @@ use bevy::math::{IVec4, Quat, UVec2, UVec3, UVec4, Vec2, Vec3, Vec4};
 use prism_compute::prelude::*;
 use prism_gpu::GpuBuffer;
 use prism_particles::prelude::*;
-use prism_particles::{Curve, Gradient};
+use prism_particles::{ParticleCurve, ParticleGradient};
 use prism_test::{GpuTestContext, prism_test};
 
 const K: usize = 128;
@@ -736,8 +736,8 @@ fn curl_noise_is_divergence_free() {
 #[prism_test]
 fn lut_samplers_match_the_baked_tables(gpu: &mut GpuTestContext) {
     gpu.app().add_plugins(PrismParticlesPlugin);
-    let curve = Curve::keys([(0.0, 0.2), (0.3, 1.0), (0.8, 0.1), (1.0, 0.6)]).smooth();
-    let fire = Gradient::keys([
+    let curve = ParticleCurve::keys([(0.0, 0.2), (0.3, 1.0), (0.8, 0.1), (1.0, 0.6)]).smooth();
+    let fire = ParticleGradient::keys([
         (0.0, LinearRgba::new(1.0, 0.9, 0.5, 0.0)),
         (0.2, LinearRgba::new(1.0, 0.4, 0.1, 1.0)),
         (1.0, LinearRgba::new(0.1, 0.1, 0.12, 0.0)),
@@ -760,8 +760,8 @@ fn lut_samplers_match_the_baked_tables(gpu: &mut GpuTestContext) {
     let got = gpu.read(&out);
     let mut worst = 0.0f32;
     for (i, t) in ts.iter().enumerate() {
-        let c = Curve::sample_baked(&cl, *t);
-        let g = Gradient::sample_baked(&gl, *t);
+        let c = ParticleCurve::sample_baked(&cl, *t);
+        let g = ParticleGradient::sample_baked(&gl, *t);
         let row = &got[i * 5..i * 5 + 5];
         worst = worst.max((row[0] - c).abs()).max(
             (Vec4::new(row[1], row[2], row[3], row[4]) - g)
@@ -774,7 +774,7 @@ fn lut_samplers_match_the_baked_tables(gpu: &mut GpuTestContext) {
     // And the baked table follows the curve itself closely.
     for t in [0.0, 0.1, 0.45, 0.9, 1.0] {
         assert!(
-            (Curve::sample_baked(&cl, t) - curve.sample(t)).abs() < 0.02,
+            (ParticleCurve::sample_baked(&cl, t) - curve.sample(t)).abs() < 0.02,
             "t = {t}"
         );
     }

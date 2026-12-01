@@ -1,4 +1,4 @@
-//! `curve_editor`: edits a `Curve<f32>` (the `#[curve]` fields of a particle module, but the widget
+//! `curve_editor`: edits a `ParticleCurve<f32>` (the `#[curve]` fields of a particle module, but the widget
 //! only needs the curve type).
 //!
 //! **Inline**, a compact sparkline of the curve with a one-line summary; clicking it unfolds the
@@ -10,7 +10,7 @@
 //!  [~~~ sparkline ~~~]  3 keys · linear · click to edit
 //!  [Constant][Ramp up][Ramp down][Ease][Bell][Pulse]
 //!  1.0 |        ____                  <- grid every 0.25 in t, nice steps in value, zero line
-//!      |      /      \                <- the line is `Curve::sample` (the CPU reference)
+//!      |      /      \                <- the line is `ParticleCurve::sample` (the CPU reference)
 //!  0.0 |_____/        \____           <- handles: drag; Shift snaps; double-click adds on the curve
 //!       0    .25   .5   .75    1
 //!  key 2/4  t [0.300]  value [1.000]  [Delete key]    [x] smooth
@@ -55,7 +55,7 @@ use bevy::ui::{Checked, ComputedNode, InteractionDisabled};
 use bevy::ui_render::prelude::{MaterialNode, UiMaterial};
 use bevy::ui_widgets::{Activate, ValueChange};
 use prism_bevy_compat::material::{AsBindGroup, ShaderType};
-use prism_particles::{Curve, Interpolation};
+use prism_particles::{Interpolation, ParticleCurve};
 
 use super::controls::{button, checkbox, number};
 use super::style::{InspectorFonts, TextStyle, bg, border, column, row, text};
@@ -251,18 +251,18 @@ pub fn move_key(keys: &mut [(f32, f32)], i: usize, t: f32, v: f32) {
 }
 
 /// The keys of `curve`, to edit.
-pub fn keys_of(curve: &Curve<f32>) -> Vec<(f32, f32)> {
+pub fn keys_of(curve: &ParticleCurve<f32>) -> Vec<(f32, f32)> {
     curve.key_list().to_vec()
 }
 
-/// A curve from edited keys (`Curve::keys` sorts, and needs finite values).
-pub fn curve_of(keys: &[(f32, f32)], interpolation: Interpolation) -> Curve<f32> {
-    Curve::keys(keys.iter().copied()).with_interpolation(interpolation)
+/// A curve from edited keys (`ParticleCurve::keys` sorts, and needs finite values).
+pub fn curve_of(keys: &[(f32, f32)], interpolation: Interpolation) -> ParticleCurve<f32> {
+    ParticleCurve::keys(keys.iter().copied()).with_interpolation(interpolation)
 }
 
-/// The polyline the plot draws: `Curve::sample` at 96 evenly spaced `t` plus at every key's own
+/// The polyline the plot draws: `ParticleCurve::sample` at 96 evenly spaced `t` plus at every key's own
 /// `t` (so a linear curve is exact at its corners), sorted, at most [`MAX_POINTS`].
-pub fn polyline(curve: &Curve<f32>) -> Vec<(f32, f32)> {
+pub fn polyline(curve: &ParticleCurve<f32>) -> Vec<(f32, f32)> {
     let mut ts: Vec<f32> = (0..UNIFORM_POINTS)
         .map(|i| i as f32 / (UNIFORM_POINTS - 1) as f32)
         .collect();
@@ -320,14 +320,14 @@ impl CurvePreset {
     }
 
     /// The curve.
-    pub fn curve(self) -> Curve<f32> {
+    pub fn curve(self) -> ParticleCurve<f32> {
         match self {
-            Self::Constant => Curve::constant(1.0),
-            Self::RampUp => Curve::linear(0.0, 1.0),
-            Self::RampDown => Curve::linear(1.0, 0.0),
-            Self::EaseInOut => Curve::linear(0.0, 1.0).smooth(),
-            Self::Bell => Curve::keys([(0.0, 0.0), (0.5, 1.0), (1.0, 0.0)]).smooth(),
-            Self::Pulse => Curve::keys([
+            Self::Constant => ParticleCurve::constant(1.0),
+            Self::RampUp => ParticleCurve::linear(0.0, 1.0),
+            Self::RampDown => ParticleCurve::linear(1.0, 0.0),
+            Self::EaseInOut => ParticleCurve::linear(0.0, 1.0).smooth(),
+            Self::Bell => ParticleCurve::keys([(0.0, 0.0), (0.5, 1.0), (1.0, 0.0)]).smooth(),
+            Self::Pulse => ParticleCurve::keys([
                 (0.0, 0.0),
                 (0.2, 0.0),
                 (0.25, 1.0),
@@ -453,7 +453,7 @@ pub(crate) fn sync_curve_plots(
 #[derive(Component, Clone, Debug)]
 pub struct CurveEditor {
     /// The curve.
-    pub curve: Curve<f32>,
+    pub curve: ParticleCurve<f32>,
     /// The selected key.
     pub selected: usize,
     /// A manual vertical range; `None` = automatic ([`auto_range`]).
@@ -476,7 +476,7 @@ struct Drag {
 
 impl CurveEditor {
     /// A folded editor on `curve`.
-    pub fn new(curve: Curve<f32>) -> Self {
+    pub fn new(curve: ParticleCurve<f32>) -> Self {
         Self {
             curve,
             selected: 0,
@@ -503,13 +503,13 @@ impl CurveEditor {
 
     /// Whether [`sync`](Self::sync) would change anything (or still counts down its hold-off): check
     /// it before taking the component mutably, so an idle editor is not flagged as changed.
-    pub fn is_stale(&self, curve: &Curve<f32>) -> bool {
+    pub fn is_stale(&self, curve: &ParticleCurve<f32>) -> bool {
         self.hold > 0 || (self.drag.is_none() && self.curve != *curve)
     }
 
     /// Shows `curve` (what the model holds) unless the user edited the widget a moment ago.
     /// Call it every frame.
-    pub fn sync(&mut self, curve: &Curve<f32>) {
+    pub fn sync(&mut self, curve: &ParticleCurve<f32>) {
         if self.hold > 0 {
             self.hold -= 1;
             return;
@@ -579,7 +579,7 @@ pub struct CurveChange {
     /// The root.
     pub entity: Entity,
     /// The new curve.
-    pub curve: Curve<f32>,
+    pub curve: ParticleCurve<f32>,
     /// The interaction ended (a drag released; every other edit is final).
     pub is_final: bool,
 }
@@ -628,7 +628,7 @@ pub fn spawn_curve_editor(
     commands: &mut Commands,
     fonts: &InspectorFonts,
     parent: Entity,
-    curve: Curve<f32>,
+    curve: ParticleCurve<f32>,
 ) -> CurveEditorIds {
     let root = commands
         .spawn((
@@ -844,7 +844,7 @@ fn commit(
     commands: &mut Commands,
     root: Entity,
     editor: &mut CurveEditor,
-    curve: Curve<f32>,
+    curve: ParticleCurve<f32>,
     is_final: bool,
 ) {
     editor.curve = curve.clone();
@@ -1170,7 +1170,7 @@ fn on_field(
 // Showing the state
 // ---------------------------------------------------------------------------------------------
 
-fn summary_text(curve: &Curve<f32>, open: bool) -> String {
+fn summary_text(curve: &ParticleCurve<f32>, open: bool) -> String {
     let n = curve.key_list().len();
     let how = match curve.interpolation() {
         Interpolation::Linear => "linear",
@@ -1381,7 +1381,7 @@ fn round4(v: f32) -> f32 {
 mod tests {
     use super::*;
 
-    fn keys(c: &Curve<f32>) -> Vec<(f32, f32)> {
+    fn keys(c: &ParticleCurve<f32>) -> Vec<(f32, f32)> {
         keys_of(c)
     }
 
@@ -1527,9 +1527,9 @@ mod tests {
     #[test]
     fn the_drawn_line_is_curve_sample() {
         for c in [
-            Curve::keys([(0.0, 0.2), (0.3, 1.0), (1.0, 0.0)]),
-            Curve::linear(1.0, 0.0).smooth(),
-            Curve::constant(2.0),
+            ParticleCurve::keys([(0.0, 0.2), (0.3, 1.0), (1.0, 0.0)]),
+            ParticleCurve::linear(1.0, 0.0).smooth(),
+            ParticleCurve::constant(2.0),
             CurvePreset::Pulse.curve(),
         ] {
             let pts = polyline(&c);
@@ -1558,7 +1558,7 @@ mod tests {
 
     #[test]
     fn the_uniform_carries_the_polyline_and_the_range() {
-        let c = Curve::keys([(0.0, 0.0), (0.5, 2.0), (1.0, 0.0)]);
+        let c = ParticleCurve::keys([(0.0, 0.0), (0.5, 2.0), (1.0, 0.0)]);
         let plot = CurvePlot {
             points: polyline(&c),
             lo: -0.5,
@@ -1617,41 +1617,41 @@ mod tests {
 
     #[test]
     fn the_editor_shows_the_source_unless_it_just_edited() {
-        let mut e = CurveEditor::new(Curve::linear(0.0, 1.0));
-        let other = Curve::constant(3.0);
+        let mut e = CurveEditor::new(ParticleCurve::linear(0.0, 1.0));
+        let other = ParticleCurve::constant(3.0);
         e.sync(&other);
         assert_eq!(e.curve, other);
         // After an edit the source is ignored for a few frames, then followed again.
         e.hold = 2;
-        e.sync(&Curve::linear(5.0, 6.0));
-        e.sync(&Curve::linear(5.0, 6.0));
+        e.sync(&ParticleCurve::linear(5.0, 6.0));
+        e.sync(&ParticleCurve::linear(5.0, 6.0));
         assert_eq!(e.curve, other);
-        e.sync(&Curve::linear(5.0, 6.0));
-        assert_eq!(e.curve, Curve::linear(5.0, 6.0));
+        e.sync(&ParticleCurve::linear(5.0, 6.0));
+        assert_eq!(e.curve, ParticleCurve::linear(5.0, 6.0));
         // Never while dragging; the selection stays in range.
         e.drag = Some(Drag {
             index: 0,
             start: (0.0, 0.0),
             range: (0.0, 1.0),
         });
-        e.sync(&Curve::constant(9.0));
-        assert_ne!(e.curve, Curve::constant(9.0));
+        e.sync(&ParticleCurve::constant(9.0));
+        assert_ne!(e.curve, ParticleCurve::constant(9.0));
         e.drag = None;
         e.selected = 1;
-        e.sync(&Curve::constant(9.0));
+        e.sync(&ParticleCurve::constant(9.0));
         assert_eq!(e.selected, 0);
     }
 
     #[test]
     fn the_view_range_is_frozen_while_dragging() {
-        let mut e = CurveEditor::new(Curve::keys([(0.0, 0.0), (1.0, 1.0)]));
+        let mut e = CurveEditor::new(ParticleCurve::keys([(0.0, 0.0), (1.0, 1.0)]));
         let before = e.view_range();
         e.drag = Some(Drag {
             index: 1,
             start: (1.0, 1.0),
             range: before,
         });
-        e.curve = Curve::keys([(0.0, 0.0), (1.0, 50.0)]);
+        e.curve = ParticleCurve::keys([(0.0, 0.0), (1.0, 50.0)]);
         assert_eq!(e.view_range(), before);
         e.drag = None;
         assert!(e.view_range().1 > 50.0);
