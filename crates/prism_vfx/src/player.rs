@@ -66,7 +66,8 @@ struct SetEntry {
 ///
 /// ```no_run
 /// use bevy::prelude::*;
-/// use bevy_prism::prelude::*;
+/// use prism_particles::Spawn;
+/// use prism_vfx::prelude::*;
 /// # #[derive(ParticleModule, Asset, TypePath, Clone)]
 /// # #[particles(shader = "vfx/rocket.wesl", capacity = 64)]
 /// # struct Rocket { #[param] speed: f32 }
@@ -170,7 +171,7 @@ pub enum VfxState {
 ///
 /// ```no_run
 /// use bevy::prelude::*;
-/// use bevy_prism::prelude::*;
+/// use prism_vfx::prelude::*;
 /// fn engine(mut commands: Commands, ship: Single<Entity, With<Name>>, trail: Res<Trail>) {
 ///     // Attached to the ship: follows it, loops, stops gracefully when the engine turns off.
 ///     commands.spawn((
@@ -842,7 +843,7 @@ fn players(
 ///
 /// ```no_run
 /// use bevy::prelude::*;
-/// use bevy_prism::prelude::*;
+/// use prism_vfx::prelude::*;
 /// static IMPACT_SPARKS: EmitterType = EmitterType::new("impact_sparks");
 /// #[derive(Message)] struct BulletHit { position: Vec3, normal: Vec3 }
 /// fn bullet_impacts(mut hits: MessageReader<BulletHit>, mut vfx: VfxCommands) {
