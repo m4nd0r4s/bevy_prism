@@ -500,7 +500,7 @@ Each session follows the usual method (one agent at a time, small commits, full 
 |---|---|---|---|
 | **V1 Core DX** | `prism_particles` crate split, `ParticleLayout` (roles, hot/cold split; the only new derive), `ParticleModule` (`VfxModule` renamed and extended, `VfxModule` kept as a deprecated alias), curves and gradients (the `#[curve]`/`#[gradient]` attributes of the shared field model, enabled for this derive), block library (shape, forces, over_life, orient, random), `StdParticleMaterial` (texture, flipbook, blend, soft fade), port of `vfx`/`particles` | prism-0cz.16 (noise 4D, for `curl_noise`); prism-3xc.14 (shared field model, done) | L |
 | **V2 Instances** | arena allocator and per-type batching, `VfxPlayer` lifecycle (one-shot, looping, graceful stop, prewarm, time scale), `VfxCommands::emit`, bounds and culling, `vfx_impacts` | V1 | L |
-| **V3 Renderers** | stretched, oriented, mesh, ribbons (`ribbon_id`/`ribbon_order`, width curve) as particle vertex hooks for `SurfaceMaterial` (no new derive), lit particles through `light@1`, multiple cameras (absorbs prism-0cz.47), `vfx_trails` | V1, V2 | L |
+| **V3 Renderers** | stretched, oriented, mesh, ribbons (`ribbon_id`/`ribbon_order`, width curve) as particle vertex hooks for `SurfaceMaterial` (no new derive), lit particles (cheap ambient + one directional by default, `light@1` opt-in; see §9.1), multiple cameras (absorbs prism-0cz.47), `vfx_trails` | V1, V2 | L |
 | **V4 Systems** | `Vfx` asset and builder, `.vfx.ron` with inheritance (no derive), hot reload rules, tracks (light, mesh flash, decal, post pulse, camera shake, event), parameters and binding, LOD and `VfxQuality`, `vfx_explosion` | V2, V3 | L |
 | **V5 World** | analytic colliders, force fields, `on_collide`/`on_death` hooks, typed GPU→CPU events, neighbours grid, `vfx_weather`, `swarm` | V2 | M–L |
 | **V6 Tools** | VFX inspector panel (timeline, live curves, solo/mute, save-back), particle picker, overdraw view, NaN on attributes, `prism_test::ParticleSim` | V4 (and v0.5.1 sessions 1–3) | M |
@@ -532,3 +532,16 @@ Each session follows the usual method (one agent at a time, small commits, full 
 4. **Lit particles**: through `light@1` (costly but consistent) or a cheap per-emitter ambient + one directional term by default?
 5. **Neighbours** (swarms, simple fluids) inside this phase (V5), or a later "simulation" session?
 6. **Audio**: only `Event` tracks that the game maps to sounds (proposed), or a direct `Sound` track using `bevy_audio`?
+
+### 9.1 Answers (2026-12-01)
+
+The author accepted the proposed answers:
+
+1. **Two crates**: `prism_particles` (simulation primitive) and `prism_vfx` (systems and lifecycle).
+2. **Placement**: VFX and particles are **v0.6.0**, before the shader graph, which moves to **v0.7.0**.
+3. **`.vfx.ron` in V4**, together with `VfxPlayer` and the tracks.
+4. **Lit particles**: cheap by default (per-emitter ambient plus one directional term); `light@1` is opt-in per material, delivered in V3.
+5. **Neighbours grid in V5** (World).
+6. **Audio**: `Event` tracks only; the game maps them to sounds. No `Sound` track.
+
+v0.5.1 shipped after its sessions 1–3 and the API consolidation (session 3.5); sessions 4–5 moved to v0.5.2. prism-0cz.16 (4D noise) is done inside V1, and prism-0cz.47 inside V3.

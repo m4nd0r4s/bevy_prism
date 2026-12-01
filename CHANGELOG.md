@@ -2,7 +2,9 @@
 
 All notable changes to Prism. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [semantic versioning](https://semver.org/spec/v2.0.0.html). Before 1.0, breaking changes may happen in minor versions.
 
-## [Unreleased] — v0.5.1
+## [Unreleased]
+
+## [0.5.1] — Inspector, materials as data, debug in every path and API consolidation
 
 ### Added
 
