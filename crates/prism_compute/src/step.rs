@@ -595,6 +595,9 @@ pub(crate) struct ErasedNode {
     pub owner: Option<Entity>,
     /// `RunInShadowViews` on a `ComputeJob` with per-view bindings (prism-aov.44).
     pub shadow_views: bool,
+    /// A `GpuCommands` dispatch that runs in every camera's execution
+    /// (`DispatchBuilder::per_camera`).
+    pub per_camera: bool,
     pub stage: GpuStage,
     pub rank: u32,
     pub batch: u32,
@@ -645,6 +648,7 @@ pub(crate) fn extract_erased(
         out.nodes.push(ErasedNode {
             owner: Some(e),
             shadow_views,
+            per_camera: false,
             stage: sched.stage,
             rank: sched.rank,
             batch: sched.batch,
@@ -692,6 +696,7 @@ pub(crate) fn extract_erased(
             out.nodes.push(ErasedNode {
                 owner: None,
                 shadow_views: false,
+                per_camera: c.per_camera,
                 stage,
                 rank,
                 batch,
@@ -737,6 +742,7 @@ fn prepare_erased_nodes(world: &mut World) {
             status = worst_status(status, s);
             if let Some(mut d) = d {
                 d.shadow_views = node.shadow_views;
+                d.per_camera = node.per_camera;
                 steps.push(d);
             }
         }

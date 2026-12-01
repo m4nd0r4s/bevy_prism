@@ -679,6 +679,9 @@ pub(crate) struct PreparedDispatch {
     view_slot: Option<u32>,
     /// Also in the shadow views (`RunInShadowViews`, v0.3.2).
     pub(crate) shadow_views: bool,
+    /// A global command that runs in every camera's execution, not only the first
+    /// (`DispatchBuilder::per_camera`).
+    pub(crate) per_camera: bool,
     size: DispatchSize,
     auto_swap: bool,
     swaps_before: Arc<[SwapState]>,
@@ -986,6 +989,7 @@ pub(crate) fn prepare_dispatch(
             .and_then(|b| prepare_band(b, env.buffers)),
         view_slot: step.view_slot,
         shadow_views: false,
+        per_camera: false,
         size,
         auto_swap: step.auto_swap,
         swaps_before: step.swaps_before.clone().into(),
@@ -1731,7 +1735,8 @@ fn record_batch(
             continue;
         };
         let vg: Vec<(&BindGroup, Option<u32>)> = match &d.view_groups {
-            None if !globals => continue,
+            // Global nodes run once per frame; `per_camera` ones also in every other camera.
+            None if !globals && !(d.per_camera && views.camera.is_some()) => continue,
             None => Vec::new(),
             Some(groups) => {
                 let shadows: &[Entity] = if d.shadow_views { &views.shadows } else { &[] };

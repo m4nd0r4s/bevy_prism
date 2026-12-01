@@ -28,6 +28,8 @@ pub(crate) struct RecordedCommand {
     group: u64,
     /// Frames the command has already been deferred (shader/variant still loading).
     deferred: u32,
+    /// Runs in every camera's execution of its stage, not only the first (`per_camera`).
+    per_camera: bool,
 }
 
 pub(crate) enum QueueItem {
@@ -154,6 +156,7 @@ impl GpuCommands<'_> {
                 seq: JobSeq::default().0,
                 group: 0,
                 deferred: 0,
+                per_camera: false,
             })));
         let Some(QueueItem::Dispatch(cmd)) = self.queue.items.last_mut() else {
             unreachable!()
@@ -290,6 +293,17 @@ impl DispatchBuilder<'_> {
         self.cmd.policy = policy;
         self
     }
+
+    /// Runs in **every camera's** execution of its per-view stage (`BeforePrepass`,
+    /// `AfterPrepass`, ...), in the same position of the stage's order, instead of once per frame
+    /// in the first camera. For a chain that depends on the view's results (a per-camera sort
+    /// that ends in the camera's own draw): the chain's buffers are rewritten by each camera in
+    /// turn, and each camera's main pass reads what its own execution wrote. Ignored in the
+    /// stages that run once per frame, and in the auxiliary shadow views (point and spot faces).
+    pub fn per_camera(self) -> Self {
+        self.cmd.per_camera = true;
+        self
+    }
 }
 
 /// The commands recorded by a [`GpuAlgorithm`] (see [`GpuCommands::run`]).
@@ -328,6 +342,12 @@ impl RecordedRange<'_> {
     pub fn before(self, label: impl Into<String>) -> Self {
         let l = label.into();
         self.each(|c| c.before.push(l.clone()))
+    }
+
+    /// Runs all of the algorithm's commands in every camera's execution (see
+    /// [`DispatchBuilder::per_camera`]).
+    pub fn per_camera(self) -> Self {
+        self.each(|c| c.per_camera = true)
     }
 
     /// Number of recorded dispatches.
@@ -421,6 +441,8 @@ pub(crate) struct PlannedCommand {
     pub before: Vec<String>,
     /// `(stage, position, batch)` from this frame's graph.
     pub schedule: Option<(GpuStage, u32, u32)>,
+    /// See [`DispatchBuilder::per_camera`].
+    pub per_camera: bool,
 }
 
 /// The frame's planned commands (main world; read by extraction).
@@ -516,6 +538,7 @@ pub(crate) fn plan_commands(world: &mut World) {
                         seq: cmd.seq,
                         group: cmd.group,
                         deferred: cmd.deferred,
+                        per_camera: cmd.per_camera,
                     },
                     name,
                     step: p.step,
@@ -600,6 +623,7 @@ pub(crate) fn plan_commands(world: &mut World) {
                         after,
                         before: cmd.before,
                         schedule: None,
+                        per_camera: cmd.per_camera,
                     });
                 }
                 (QueueItem::Dispatch(_), None) => unreachable!("unplanned command in an ok block"),
