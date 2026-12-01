@@ -266,7 +266,7 @@ To also read the particle's rotation, life, age and id, set `const EXTRAS: bool 
 
 ### The pool without `prism_vfx`
 
-`ParticleEffect` is one owner of a pool. The primitive is public: `create_pool::<M>(..)` builds the buffers, the per-camera job and the draw entity, and a system calls `queue_step::<M>(..)` once a frame with a `StepSpec` (spawn count, `dt`, time, seed, the emitter's transform). `crates/prism_particles/tests/pool.rs` is a complete example in 60 lines (particles under gravity, no `prism_vfx`). The next sessions put an arena and batching behind this API.
+`ParticleEffect` is one owner of a pool. The primitive is public: `create_pool::<M>(..)` builds the buffers, the per-camera job and the draw entity, and a system calls `queue_step::<M>(..)` once a frame with a `StepSpec` (spawn count, `dt`, time, seed, the emitter's transform). `crates/prism_particles/tests/pool.rs` is a complete example (particles under gravity, no `prism_vfx`). The next sessions put an arena and batching behind this API.
 
 ## 9. Migrating from `VfxModule`
 
