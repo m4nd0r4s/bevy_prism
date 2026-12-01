@@ -60,6 +60,31 @@
 //! | `VfxSort`, `VfxCollision`, `VfxRender`, `VfxBuffers` | `ParticleSort`, `ParticleCollision`, `ParticleRender`, `ParticleBuffers` (the old names are aliases) |
 //! | WESL `bevy_prism::vfx::*` | unchanged for the default layout; the blocks are in `bevy_prism::particles::*` |
 //!
+//! The v1 names keep compiling and say what to use instead:
+//!
+//! ```
+//! #![allow(deprecated)]
+//! use bevy::prelude::*;
+//! use prism_vfx::prelude::*;
+//!
+//! #[derive(VfxModule, Asset, TypePath, Clone)]
+//! #[vfx(shader = "vfx/sparks.wesl", capacity = 8)]
+//! struct Old { #[param] gravity: f32 }
+//!
+//! fn registered<M: ParticleModule>() {}
+//! registered::<Old>(); // the same type, the standard layout
+//! ```
+//!
+//! ```compile_fail
+//! #![deny(deprecated)]
+//! use bevy::prelude::*;
+//! use prism_vfx::prelude::*;
+//!
+//! #[derive(VfxModule, Asset, TypePath, Clone)] // error: use of deprecated macro `VfxModule`
+//! #[vfx(shader = "vfx/sparks.wesl", capacity = 8)]
+//! struct Old { #[param] gravity: f32 }
+//! ```
+//!
 //! # Boundary
 //!
 //! Depends only on Prism's public crates, never on `prism_bevy_compat` (`tests/boundary.rs`).
@@ -70,7 +95,7 @@ extern crate self as prism_vfx;
 
 mod effect;
 
-use bevy::prelude::*;
+use bevy::prelude::{App, Plugin, Resource};
 
 pub use effect::{ParticleEffect, ParticleEffectStats, VfxRuntime};
 pub use prism_macros::VfxModule;

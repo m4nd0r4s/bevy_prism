@@ -46,7 +46,7 @@ pub enum LutKind {
 ///
 /// ```no_run
 /// use bevy::prelude::*;
-/// use prism_particles::prelude::*;
+/// use prism_particles::{Curve, Gradient, prelude::*};
 ///
 /// #[derive(ParticleModule, Asset, TypePath, Clone)]
 /// #[particles(shader = "vfx/embers.wesl", capacity = 20_000, collide = Depth)]

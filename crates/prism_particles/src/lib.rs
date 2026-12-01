@@ -14,7 +14,7 @@
 //!
 //! ```no_run
 //! use bevy::prelude::*;
-//! use prism_particles::prelude::*;
+//! use prism_particles::{Curve, prelude::*};
 //!
 //! #[derive(ParticleModule, Asset, TypePath, Clone)]
 //! #[particles(shader = "vfx/sparks.wesl", capacity = 65_536, collide = Depth)]
@@ -197,10 +197,13 @@ impl Plugin for PrismParticlesPlugin {
 pub mod prelude {
     #[allow(deprecated)]
     pub use crate::VfxMaterial;
+    // `Curve` and `Gradient` are not here on purpose: `bevy::prelude` has its own `Curve` trait, and
+    // two glob imports of one name are ambiguous. Import them explicitly (`use
+    // bevy_prism::particles::{Curve, Gradient}`), which takes precedence over both globs.
     pub use crate::{
-        Curve, Flipbook, Gradient, Interpolation, ParticleBuffers, ParticleCollide,
-        ParticleCollision, ParticleLayout, ParticleMaterial, ParticleModule, ParticleModuleAppExt,
-        ParticleRender, ParticleSort, PrismParticlesPlugin, StdParticle, StdParticleMaterial,
+        Flipbook, Interpolation, ParticleBuffers, ParticleCollide, ParticleCollision,
+        ParticleLayout, ParticleMaterial, ParticleModule, ParticleModuleAppExt, ParticleRender,
+        ParticleSort, PrismParticlesPlugin, StdParticle, StdParticleMaterial,
     };
     pub use bevy::color::LinearRgba;
 }

@@ -20,12 +20,12 @@ fn saturate(x: f32) -> f32 {
 // Moves `current` toward `target` with exponential smoothing: frame-rate independent (the same
 // result for one step of 2*dt and two of dt). `rate` is 1/s: the gap shrinks by e^-rate per
 // second.
-fn smooth_damp(current: f32, target: f32, rate: f32, dt: f32) -> f32 {
-    return target + (current - target) * exp(-rate * dt);
+fn smooth_damp(current: f32, goal: f32, rate: f32, dt: f32) -> f32 {
+    return goal + (current - goal) * exp(-rate * dt);
 }
 
-fn smooth_damp3(current: vec3<f32>, target: vec3<f32>, rate: f32, dt: f32) -> vec3<f32> {
-    return target + (current - target) * exp(-rate * dt);
+fn smooth_damp3(current: vec3<f32>, goal: vec3<f32>, rate: f32, dt: f32) -> vec3<f32> {
+    return goal + (current - goal) * exp(-rate * dt);
 }
 
 // Hue, saturation, value in [0, 1] → linear-ish RGB (the same as `bevy_prism::color`).

@@ -2,7 +2,8 @@
 //! in Rust and 1D lookup tables on the GPU.
 //!
 //! ```
-//! use prism_particles::prelude::*;
+//! use bevy::color::LinearRgba;
+//! use prism_particles::{Curve, Gradient};
 //!
 //! let size = Curve::keys([(0.0, 0.2), (0.3, 1.0), (1.0, 0.0)]);
 //! assert_eq!(size.sample(0.3), 1.0);
@@ -15,6 +16,10 @@
 //! ]);
 //! assert_eq!(fire.sample(0.2), LinearRgba::new(1.0, 0.4, 0.1, 1.0));
 //! ```
+//!
+//! `Curve` and `Gradient` are not in the prelude: `bevy::prelude` has its own `Curve` trait and two
+//! glob imports of one name are ambiguous, so import them explicitly
+//! (`use bevy_prism::particles::{Curve, Gradient}`).
 //!
 //! # Representation on the GPU
 //!

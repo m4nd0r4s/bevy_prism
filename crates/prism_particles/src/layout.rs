@@ -25,6 +25,25 @@
 //! assert!(Ember::wesl().contains("struct Ember"));
 //! ```
 //!
+//! `collide = Depth` reads the velocity, so a layout without one is a compile error:
+//!
+//! ```compile_fail
+//! use bevy::prelude::*;
+//! use prism_particles::prelude::*;
+//!
+//! #[derive(ParticleLayout, Clone, Copy)]
+//! struct Pin {
+//!     #[particle(position)] pos: Vec3,
+//!     #[particle(age)] age: f32,
+//!     #[particle(lifetime)] life: f32,
+//! }
+//!
+//! #[derive(ParticleModule, Asset, TypePath, Clone)]
+//! #[particles(layout = Pin, shader = "vfx/pins.wesl", capacity = 8, collide = Depth)]
+//! struct Pins { #[param] x: f32 }
+//! // error: Pins: `collide = Depth` needs a layout with a #[particle(velocity)] field
+//! ```
+//!
 //! # Roles
 //!
 //! | Role | Rust type | Required | Read by |
