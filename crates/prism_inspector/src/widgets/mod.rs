@@ -9,11 +9,15 @@
 //! | [`virtual_table`] | virtualized table/list (only the visible rows exist) |
 //! | [`tree`] | tree (nested structs) |
 //! | [`plot`] | line/bar chart (`UiMaterial`) |
+//! | [`curve_editor`] | edits a `Curve<f32>`: sparkline, plot with grid, draggable keys, presets |
+//! | [`gradient_editor`] | edits a `Gradient`: strip over a checkerboard, stops, the color picker |
 //! | [`texture_view`] | texture (2D, non-filterable, array, 3D) with channels, mip and exposure (`UiMaterial`) |
 //! | [`graph_view`] | read-only DAG with pan/zoom |
 
 pub mod color_picker;
 pub mod controls;
+pub mod curve_editor;
+pub mod gradient_editor;
 pub mod graph_view;
 pub mod plot;
 pub mod style;
@@ -27,6 +31,14 @@ use bevy::prelude::*;
 use bevy::ui_render::prelude::UiMaterialPlugin;
 
 pub use color_picker::{ColorChange, ColorPicker, ColorPickerIds, ColorPopups, spawn_color_picker};
+pub use curve_editor::{
+    CurveChange, CurveEditor, CurveEditorIds, CurvePlot, CurvePlotMaterial, CurvePreset, PlotMap,
+    spawn_curve_editor,
+};
+pub use gradient_editor::{
+    GradientChange, GradientEditor, GradientEditorIds, GradientPreset, GradientStripMaterial,
+    spawn_gradient_editor,
+};
 pub use graph_view::{GraphBox, GraphLine, GraphView, spawn_graph_view};
 pub use plot::{Plot, PlotMaterial, PlotMode, spawn_plot};
 pub use style::{InspectorFonts, TextStyle, text};
@@ -48,6 +60,8 @@ pub struct InspectorWidgetsPlugin;
 impl Plugin for InspectorWidgetsPlugin {
     fn build(&self, app: &mut App) {
         bevy::asset::embedded_asset!(app, "shaders/plot.wesl");
+        bevy::asset::embedded_asset!(app, "shaders/curve_plot.wesl");
+        bevy::asset::embedded_asset!(app, "shaders/gradient_strip.wesl");
         bevy::asset::embedded_asset!(app, "shaders/texture_view.wesl");
         bevy::asset::embedded_asset!(app, "shaders/texture_view_load.wesl");
         bevy::asset::embedded_asset!(app, "shaders/texture_view_array.wesl");
@@ -55,6 +69,8 @@ impl Plugin for InspectorWidgetsPlugin {
         app.init_resource::<InspectorFonts>()
             .add_plugins((
                 UiMaterialPlugin::<PlotMaterial>::default(),
+                UiMaterialPlugin::<CurvePlotMaterial>::default(),
+                UiMaterialPlugin::<GradientStripMaterial>::default(),
                 UiMaterialPlugin::<TextureViewMaterial>::default(),
                 UiMaterialPlugin::<TextureViewLoadMaterial>::default(),
                 UiMaterialPlugin::<TextureViewArrayMaterial>::default(),
@@ -63,6 +79,8 @@ impl Plugin for InspectorWidgetsPlugin {
             .add_systems(
                 PostUpdate,
                 (
+                    (curve_editor::sync_editors, curve_editor::sync_curve_plots).chain(),
+                    (gradient_editor::sync_editors, gradient_editor::sync_strips).chain(),
                     tabs::style_tabs,
                     virtual_table::fill_cells,
                     plot::sync_plots,

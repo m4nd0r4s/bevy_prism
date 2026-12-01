@@ -4683,6 +4683,7 @@ dependencies = [
  "prism_graph",
  "prism_inspector_core",
  "prism_material",
+ "prism_particles",
  "prism_shader",
  "prism_test",
 ]

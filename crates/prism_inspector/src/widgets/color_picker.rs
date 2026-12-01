@@ -87,6 +87,17 @@ impl ColorPicker {
         self.channels[i]
     }
 
+    /// Shows `value` right away, even a moment after a UI edit (for a host that switches the
+    /// color the control edits, like the gradient editor's selected stop). `root` is the entity
+    /// this component is on.
+    pub fn set(&mut self, commands: &mut Commands, root: Entity, value: LinearRgba) {
+        self.hold = 0;
+        if !same(self.value, value) {
+            self.value = value;
+            commands.entity(root).insert(Refresh::ALL);
+        }
+    }
+
     /// Shows `value` (what the model holds) unless the user edited the control a moment ago.
     /// `root` is the entity this component is on. Call it every frame.
     pub fn sync(&mut self, commands: &mut Commands, root: Entity, value: LinearRgba) {
