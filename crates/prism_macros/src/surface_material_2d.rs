@@ -16,11 +16,10 @@ use proc_macro2::{Span, TokenStream};
 use quote::{format_ident, quote};
 use syn::{Data, DeriveInput, Expr, Fields, Ident, LitInt, LitStr, Path, spanned::Spanned};
 
+use crate::fields::{Contract, FieldKind, parse_field};
 use crate::kernel::snake_case;
 use crate::paths;
-use crate::surface_material::{
-    FieldKind, buffer_elem, is_gpu_texture, is_option, lit, parse_field_kind, path_tail,
-};
+use crate::surface_material::{buffer_elem, is_gpu_texture, is_option, lit, path_tail};
 
 #[derive(Default)]
 struct Args {
@@ -201,10 +200,10 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
         let fname = f.ident.clone().expect("named fields");
         let fstr = fname.to_string();
         let ty = &f.ty;
-        let Some(kind) = parse_field_kind(f)? else {
+        let Some(kind) = parse_field(Contract::SurfaceMaterial2d, f)? else {
             continue;
         };
-        if !matches!(kind, FieldKind::Variant | FieldKind::Blend) {
+        if kind.goes_to_shader() {
             crate::wgsl_names::check_wgsl_name(&fstr, fname.span(), "the field")?;
         }
         if let Some(k) = match kind {
@@ -227,7 +226,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                 inst_tys.push(ty.clone());
                 registers.push(quote!(#g::GpuTypeAppExt::register_gpu_type::<#ty>(app);));
             }
-            FieldKind::Texture { dim } => {
+            FieldKind::Texture { dim, .. } => {
                 let (tex, smp) = (lit(slot), lit(slot + 1));
                 let slot_v = slot;
                 let dim_attr = (dim != "2d").then(|| quote!(, dimension = #dim));
@@ -260,7 +259,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                 }
                 slot += 2;
             }
-            FieldKind::Storage => {
+            FieldKind::Storage { .. } => {
                 let elem = buffer_elem(ty).ok_or_else(|| {
                     syn::Error::new(
                         ty.span(),
@@ -281,12 +280,11 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                 gpu_reads.push(quote!(#p::graph::GpuResource::Buffer(self.#fname.id())));
                 slot += 1;
             }
-            FieldKind::StorageTexture { .. } => {
-                return Err(syn::Error::new(
-                    f.span(),
-                    "SurfaceMaterial2d: #[storage_texture] is not available in 2D in v0.5 (use \
-                     #[texture] on a GpuTexture)",
-                ));
+            FieldKind::StorageTexture { .. }
+            | FieldKind::View(_)
+            | FieldKind::Weight
+            | FieldKind::Order => {
+                unreachable!("not in SurfaceMaterial2d's allow-list (fields::Contract::allowed)")
             }
             FieldKind::Variant => {
                 let def = fstr.to_ascii_uppercase();

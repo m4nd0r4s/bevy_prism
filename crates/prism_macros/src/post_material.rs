@@ -17,6 +17,7 @@ use proc_macro2::{Span, TokenStream};
 use quote::{format_ident, quote};
 use syn::{Data, DeriveInput, Expr, Fields, Ident, Lit, LitStr, Type, spanned::Spanned};
 
+use crate::fields::{Contract, FieldKind, parse_field};
 use crate::kernel::snake_case;
 use crate::paths;
 
@@ -103,84 +104,6 @@ fn parse_post_args(input: &DeriveInput) -> syn::Result<PostArgs> {
     Ok(a)
 }
 
-enum FieldKind {
-    Param,
-    Texture { dim: String },
-    Variant,
-    Weight,
-    Order,
-}
-
-fn parse_field_kind(f: &syn::Field) -> syn::Result<Option<FieldKind>> {
-    let mut out: Option<FieldKind> = None;
-    for attr in &f.attrs {
-        let p = attr.path();
-        let kind = if p.is_ident("param") {
-            if matches!(attr.meta, syn::Meta::List(_)) {
-                attr.parse_nested_meta(|m| {
-                    if m.path.is_ident("range") || m.path.is_ident("ui") {
-                        let _: Expr = m.value()?.parse()?;
-                        Ok(())
-                    } else {
-                        Err(m.error(
-                            "PostProcessMaterial: expected #[param(range = a..=b, ui = \"..\")]",
-                        ))
-                    }
-                })?;
-            }
-            FieldKind::Param
-        } else if p.is_ident("texture") {
-            let mut dim = "2d".to_string();
-            if matches!(attr.meta, syn::Meta::List(_)) {
-                attr.parse_nested_meta(|m| {
-                    if m.path.is_ident("dim") {
-                        let lit: LitStr = m.value()?.parse()?;
-                        let v = lit.value();
-                        if !["2d", "cube", "3d", "2d_array"].contains(&v.as_str()) {
-                            return Err(syn::Error::new(
-                                lit.span(),
-                                "PostProcessMaterial: `dim` must be \"2d\", \"cube\", \"3d\" or \"2d_array\"",
-                            ));
-                        }
-                        dim = v;
-                        Ok(())
-                    } else {
-                        Err(m.error("PostProcessMaterial: expected #[texture(dim = \"..\")]"))
-                    }
-                })?;
-            }
-            FieldKind::Texture { dim }
-        } else if p.is_ident("variant") {
-            FieldKind::Variant
-        } else if p.is_ident("weight") {
-            FieldKind::Weight
-        } else if p.is_ident("order") {
-            FieldKind::Order
-        } else if p.is_ident("storage")
-            || p.is_ident("storage_texture")
-            || p.is_ident("instance")
-            || p.is_ident("blend")
-        {
-            return Err(syn::Error::new(
-                attr.span(),
-                "PostProcessMaterial: in v0.5 only #[param], #[texture], #[variant], #[weight] and \
-                 #[order] (storage and storage textures in a post-processing effect are left for \
-                 later; docs/phase-5-design.md, Deviations (Wave 3))",
-            ));
-        } else {
-            continue;
-        };
-        if out.is_some() {
-            return Err(syn::Error::new(
-                f.span(),
-                "PostProcessMaterial: a field can only have one annotation",
-            ));
-        }
-        out = Some(kind);
-    }
-    Ok(out)
-}
-
 fn is_option(ty: &Type) -> bool {
     matches!(ty, Type::Path(p) if p.path.segments.last().is_some_and(|s| s.ident == "Option"))
 }
@@ -261,10 +184,10 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
         let fname = f.ident.clone().expect("named fields");
         let fstr = fname.to_string();
         let ty = &f.ty;
-        let Some(kind) = parse_field_kind(f)? else {
+        let Some(kind) = parse_field(Contract::PostProcessMaterial, f)? else {
             continue;
         };
-        if matches!(kind, FieldKind::Param | FieldKind::Texture { .. }) {
+        if kind.goes_to_shader() {
             crate::wgsl_names::check_wgsl_name(&fstr, fname.span(), "the field")?;
             if fstr == "post_weight" {
                 return Err(syn::Error::new(
@@ -279,7 +202,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                 param_tys.push(ty.clone());
                 registers.push(quote!(#g::GpuTypeAppExt::register_gpu_type::<#ty>(app);));
             }
-            FieldKind::Texture { dim } => {
+            FieldKind::Texture { dim, .. } => {
                 let (tex, smp) = (lit(slot), lit(slot + 1));
                 let slot_v = slot;
                 let dim_attr = (dim != "2d").then(|| quote!(, dimension = #dim));
@@ -326,6 +249,13 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                         "PostProcessMaterial: only one #[order] field is allowed",
                     ));
                 }
+            }
+            FieldKind::Instance
+            | FieldKind::Storage { .. }
+            | FieldKind::StorageTexture { .. }
+            | FieldKind::Blend
+            | FieldKind::View(_) => {
+                unreachable!("not in PostProcessMaterial's allow-list (fields::Contract::allowed)")
             }
         }
     }

@@ -13,11 +13,12 @@
 
 use proc_macro2::{Span, TokenStream};
 use quote::{format_ident, quote};
-use syn::{DeriveInput, Ident, LitStr, Path, spanned::Spanned};
+use syn::{DeriveInput, Ident, LitStr, Path};
 
+use crate::fields::{Contract, FieldKind, parse_field};
 use crate::kernel::snake_case;
 use crate::paths;
-use crate::surface_material::{FieldKind, is_option, lit, parse_field_kind};
+use crate::surface_material::{is_option, lit};
 use crate::surface_material_2d::{named_fields, parse_name};
 
 #[derive(Default)]
@@ -103,10 +104,10 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
         let fname = f.ident.clone().expect("named fields");
         let fstr = fname.to_string();
         let ty = &f.ty;
-        let Some(kind) = parse_field_kind(f)? else {
+        let Some(kind) = parse_field(Contract::SpriteSurface, f)? else {
             continue;
         };
-        if !matches!(kind, FieldKind::Variant) {
+        if kind.goes_to_shader() {
             crate::wgsl_names::check_wgsl_name(&fstr, fname.span(), "the field")?;
         }
         if let Some(k) = match kind {
@@ -123,7 +124,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                 param_tys.push(ty.clone());
                 registers.push(quote!(#g::GpuTypeAppExt::register_gpu_type::<#ty>(app);));
             }
-            FieldKind::Texture { dim } => {
+            FieldKind::Texture { dim, .. } => {
                 let (tex, smp) = (lit(slot), lit(slot + 1));
                 let slot_v = slot;
                 let dim_attr = (dim != "2d").then(|| quote!(, dimension = #dim));
@@ -154,16 +155,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                     #p::shader::ShaderDefSource::push_shader_defs(&k.#fname, #def, &mut defs);
                 });
             }
-            FieldKind::Instance
-            | FieldKind::Storage
-            | FieldKind::StorageTexture { .. }
-            | FieldKind::Blend => {
-                return Err(syn::Error::new(
-                    f.span(),
-                    "SpriteSurface: in v0.5 only #[param], #[texture] and #[variant] (alpha comes \
-                     from the Sprite; #[instance]/#[storage] on a sprite are left for later)",
-                ));
-            }
+            _ => unreachable!("not in SpriteSurface's allow-list (fields::Contract::allowed)"),
         }
     }
     if slot > 127 {

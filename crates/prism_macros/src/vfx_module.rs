@@ -7,6 +7,7 @@ use proc_macro2::{Span, TokenStream};
 use quote::{format_ident, quote};
 use syn::{Data, DeriveInput, Fields, Ident, LitInt, LitStr, spanned::Spanned};
 
+use crate::fields::{Contract, parse_field};
 use crate::kernel::snake_case;
 
 fn vfx_path() -> TokenStream {
@@ -100,7 +101,7 @@ fn expand(input: TokenStream) -> syn::Result<TokenStream> {
     let mut ftys = Vec::new();
     if let Fields::Named(named) = &data.fields {
         for f in &named.named {
-            if f.attrs.iter().any(|a| a.path().is_ident("param")) {
+            if parse_field(Contract::VfxModule, f)?.is_some() {
                 let fname = f.ident.clone().expect("named fields");
                 crate::wgsl_names::check_wgsl_name(&fname.to_string(), fname.span(), "the field")?;
                 fnames.push(fname);

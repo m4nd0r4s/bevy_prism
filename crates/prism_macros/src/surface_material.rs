@@ -23,6 +23,7 @@ use syn::{
     PathArguments, Type, spanned::Spanned,
 };
 
+use crate::fields::{Contract, FieldKind, parse_field, storage_format_variant};
 use crate::kernel::snake_case;
 use crate::paths;
 
@@ -181,200 +182,6 @@ fn parse_material_args(input: &DeriveInput) -> syn::Result<MaterialArgs> {
     Ok(a)
 }
 
-pub(crate) enum FieldKind {
-    Param,
-    Instance,
-    Texture {
-        dim: String,
-    },
-    Storage,
-    /// `#[storage_texture(read, format = "..")]` (prism-aov.29).
-    StorageTexture {
-        format: String,
-        dim: String,
-    },
-    Variant,
-    Blend,
-}
-
-pub(crate) fn parse_field_kind(f: &syn::Field) -> syn::Result<Option<FieldKind>> {
-    let mut out: Option<FieldKind> = None;
-    for attr in &f.attrs {
-        let p = attr.path();
-        let kind = if p.is_ident("param") {
-            // `range`/`ui`: inspector metadata (Phase 4), accepted and ignored here.
-            if matches!(attr.meta, syn::Meta::List(_)) {
-                attr.parse_nested_meta(|m| {
-                    if m.path.is_ident("range") || m.path.is_ident("ui") {
-                        let _: Expr = m.value()?.parse()?;
-                        Ok(())
-                    } else {
-                        Err(m.error(
-                            "SurfaceMaterial: expected #[param(range = a..=b, ui = \"..\")]",
-                        ))
-                    }
-                })?;
-            }
-            FieldKind::Param
-        } else if p.is_ident("texture") {
-            let mut dim = "2d".to_string();
-            if matches!(attr.meta, syn::Meta::List(_)) {
-                attr.parse_nested_meta(|m| {
-                    if m.path.is_ident("dim") {
-                        let lit: LitStr = m.value()?.parse()?;
-                        let v = lit.value();
-                        if !["2d", "cube", "3d", "2d_array"].contains(&v.as_str()) {
-                            return Err(syn::Error::new(
-                                lit.span(),
-                                "SurfaceMaterial: `dim` must be \"2d\", \"cube\", \"3d\" or \"2d_array\"",
-                            ));
-                        }
-                        dim = v;
-                    } else if m.path.is_ident("srgb") || m.path.is_ident("normal_map") {
-                        // Only format validation (a warning) in the design; accepted and ignored.
-                    } else if m.path.is_ident("sampler") {
-                        let _: LitStr = m.value()?.parse()?;
-                    } else {
-                        return Err(m.error(
-                            "SurfaceMaterial: expected #[texture(dim = \"..\", srgb, normal_map)]",
-                        ));
-                    }
-                    Ok(())
-                })?;
-            }
-            FieldKind::Texture { dim }
-        } else if p.is_ident("storage") {
-            let mut ok = false;
-            attr.parse_nested_meta(|m| {
-                if m.path.is_ident("read") {
-                    ok = true;
-                    Ok(())
-                } else if m.path.is_ident("read_write") || m.path.is_ident("write") {
-                    Err(m.error(
-                        "SurfaceMaterial: materials only read storage in v0.3 (writing from \
-                         vertex/fragment requires features and breaks batching); use \
-                         #[storage(read)] and write the buffer in a kernel",
-                    ))
-                } else {
-                    Err(m.error("SurfaceMaterial: expected #[storage(read)]"))
-                }
-            })?;
-            if !ok {
-                return Err(syn::Error::new(
-                    attr.span(),
-                    "SurfaceMaterial: expected #[storage(read)]",
-                ));
-            }
-            FieldKind::Storage
-        } else if p.is_ident("storage_texture") {
-            let mut read = false;
-            let mut format: Option<LitStr> = None;
-            let mut dim = "2d".to_string();
-            attr.parse_nested_meta(|m| {
-                if m.path.is_ident("read") {
-                    read = true;
-                } else if m.path.is_ident("write") || m.path.is_ident("read_write") {
-                    return Err(m.error(
-                        "SurfaceMaterial: materials only read storage textures (writing from \
-                         vertex/fragment is not supported); use #[storage_texture(read, format = \
-                         \"..\")] and write the texture in a kernel",
-                    ));
-                } else if m.path.is_ident("format") {
-                    format = Some(m.value()?.parse()?);
-                } else if m.path.is_ident("dim") {
-                    let lit: LitStr = m.value()?.parse()?;
-                    if !["2d", "3d"].contains(&lit.value().as_str()) {
-                        return Err(syn::Error::new(
-                            lit.span(),
-                            "SurfaceMaterial: a storage texture's `dim` must be \"2d\" or \"3d\"",
-                        ));
-                    }
-                    dim = lit.value();
-                } else {
-                    return Err(m.error(
-                        "SurfaceMaterial: expected #[storage_texture(read, format = \"rgba8unorm\")]",
-                    ));
-                }
-                Ok(())
-            })?;
-            if !read {
-                return Err(syn::Error::new(
-                    attr.span(),
-                    "SurfaceMaterial: specify the access mode: #[storage_texture(read, format = \"..\")]",
-                ));
-            }
-            let Some(format) = format else {
-                return Err(syn::Error::new(
-                    attr.span(),
-                    "SurfaceMaterial: missing format: #[storage_texture(read, format = \"rgba8unorm\")]",
-                ));
-            };
-            if storage_format_variant(&format.value()).is_none() {
-                return Err(syn::Error::new(
-                    format.span(),
-                    format!(
-                        "SurfaceMaterial: unknown storage texture format (expected: {})",
-                        STORAGE_FORMATS
-                            .iter()
-                            .map(|(n, _)| *n)
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    ),
-                ));
-            }
-            FieldKind::StorageTexture {
-                format: format.value(),
-                dim,
-            }
-        } else if p.is_ident("variant") {
-            FieldKind::Variant
-        } else if p.is_ident("blend") {
-            FieldKind::Blend
-        } else if p.is_ident("instance") {
-            FieldKind::Instance
-        } else {
-            continue;
-        };
-        if out.is_some() {
-            return Err(syn::Error::new(
-                f.span(),
-                "SurfaceMaterial: a field can only have one annotation (param, texture, storage, \
-                 variant, instance or blend)",
-            ));
-        }
-        out = Some(kind);
-    }
-    Ok(out)
-}
-
-/// Storage texture formats (WGSL name → `TextureFormat` variant).
-const STORAGE_FORMATS: &[(&str, &str)] = &[
-    ("rgba8unorm", "Rgba8Unorm"),
-    ("rgba8snorm", "Rgba8Snorm"),
-    ("rgba8uint", "Rgba8Uint"),
-    ("rgba8sint", "Rgba8Sint"),
-    ("rgba16uint", "Rgba16Uint"),
-    ("rgba16sint", "Rgba16Sint"),
-    ("rgba16float", "Rgba16Float"),
-    ("r32uint", "R32Uint"),
-    ("r32sint", "R32Sint"),
-    ("r32float", "R32Float"),
-    ("rg32uint", "Rg32Uint"),
-    ("rg32sint", "Rg32Sint"),
-    ("rg32float", "Rg32Float"),
-    ("rgba32uint", "Rgba32Uint"),
-    ("rgba32sint", "Rgba32Sint"),
-    ("rgba32float", "Rgba32Float"),
-    ("bgra8unorm", "Bgra8Unorm"),
-];
-
-fn storage_format_variant(name: &str) -> Option<&'static str> {
-    STORAGE_FORMATS
-        .iter()
-        .find(|(n, _)| n.eq_ignore_ascii_case(name))
-        .map(|(_, v)| *v)
-}
-
 /// `Option<..>`?
 pub(crate) fn is_option(ty: &Type) -> bool {
     matches!(ty, Type::Path(p) if p.path.segments.last().is_some_and(|s| s.ident == "Option"))
@@ -487,10 +294,10 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
         let fname = f.ident.clone().expect("named fields");
         let fstr = fname.to_string();
         let ty = &f.ty;
-        let Some(kind) = parse_field_kind(f)? else {
+        let Some(kind) = parse_field(Contract::SurfaceMaterial, f)? else {
             continue;
         };
-        if !matches!(kind, FieldKind::Variant | FieldKind::Blend) {
+        if kind.goes_to_shader() {
             crate::wgsl_names::check_wgsl_name(&fstr, fname.span(), "the field")?;
         }
         if let Some(k) = match kind {
@@ -513,7 +320,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                 param_tys.push(ty.clone());
                 registers.push(quote!(#g::GpuTypeAppExt::register_gpu_type::<#ty>(app);));
             }
-            FieldKind::Texture { dim } => {
+            FieldKind::Texture { dim, .. } => {
                 let (tex, smp) = (lit(slot), lit(slot + 1));
                 let slot_v = slot;
                 let dim_attr = (dim != "2d").then(|| quote!(, dimension = #dim));
@@ -545,7 +352,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                 }
                 slot += 2;
             }
-            FieldKind::Storage => {
+            FieldKind::Storage { .. } => {
                 let elem = buffer_elem(ty).ok_or_else(|| {
                     syn::Error::new(
                         ty.span(),
@@ -567,7 +374,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                 gpu_reads.push(quote!(#p::graph::GpuResource::Buffer(self.#fname.id())));
                 slot += 1;
             }
-            FieldKind::StorageTexture { format, dim } => {
+            FieldKind::StorageTexture { format, dim, .. } => {
                 let slot_l = lit(slot);
                 let slot_v = slot;
                 let variant = Ident::new(
@@ -621,6 +428,9 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                     ));
                 }
                 blend_field = Some(fname.clone());
+            }
+            FieldKind::View(_) | FieldKind::Weight | FieldKind::Order => {
+                unreachable!("not in SurfaceMaterial's allow-list (fields::Contract::allowed)")
             }
         }
     }

@@ -1,11 +1,15 @@
 //! Prism's procedural macros: `GpuType`, `gpu_type`, `Kernel`, `SurfaceMaterial`,
-//! `SurfaceMaterial2d`, `SpriteSurface`, `PostProcessMaterial` and `prism_test`.
+//! `SurfaceMaterial2d`, `SpriteSurface`, `PostProcessMaterial`, `VfxModule` and `prism_test`.
 //!
 //! This crate only wires the entry points (`#[proc_macro_*]`) to the implementation modules.
 //! The usage documentation lives on the reexports in `prism_gpu` and `prism_compute`.
 
 use proc_macro::TokenStream;
 
+// The field attribute vocabulary is shared by every derive below (`fields.rs`): each derive
+// registers all the names so that an unsupported one gets Prism's uniform error instead of
+// rustc's "cannot find attribute".
+mod fields;
 mod globals;
 mod gpu_type;
 mod kernel;
@@ -34,7 +38,22 @@ pub fn gpu_type(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// Derives `Kernel` (and `Component`) for a struct; see `prism_compute::Kernel`.
 #[proc_macro_derive(
     Kernel,
-    attributes(kernel, storage, uniform, storage_texture, texture, variant, view)
+    attributes(
+        kernel,
+        param,
+        texture,
+        storage,
+        storage_texture,
+        variant,
+        blend,
+        instance,
+        view,
+        weight,
+        order,
+        curve,
+        gradient,
+        uniform
+    )
 )]
 pub fn derive_kernel(input: TokenStream) -> TokenStream {
     kernel::derive(input.into()).into()
@@ -58,7 +77,12 @@ pub fn derive_material_globals(input: TokenStream) -> TokenStream {
         storage_texture,
         variant,
         blend,
-        instance
+        instance,
+        view,
+        weight,
+        order,
+        curve,
+        gradient
     )
 )]
 pub fn derive_surface_material(input: TokenStream) -> TokenStream {
@@ -77,7 +101,12 @@ pub fn derive_surface_material(input: TokenStream) -> TokenStream {
         storage_texture,
         variant,
         blend,
-        instance
+        instance,
+        view,
+        weight,
+        order,
+        curve,
+        gradient
     )
 )]
 pub fn derive_surface_material_2d(input: TokenStream) -> TokenStream {
@@ -92,11 +121,16 @@ pub fn derive_surface_material_2d(input: TokenStream) -> TokenStream {
         sprite,
         param,
         texture,
-        variant,
         storage,
         storage_texture,
+        variant,
         blend,
-        instance
+        instance,
+        view,
+        weight,
+        order,
+        curve,
+        gradient
     )
 )]
 pub fn derive_sprite_surface(input: TokenStream) -> TokenStream {
@@ -107,7 +141,21 @@ pub fn derive_sprite_surface(input: TokenStream) -> TokenStream {
 /// `prism_material::post`.
 #[proc_macro_derive(
     PostProcessMaterial,
-    attributes(post, param, texture, variant, weight, order)
+    attributes(
+        post,
+        param,
+        texture,
+        storage,
+        storage_texture,
+        variant,
+        blend,
+        instance,
+        view,
+        weight,
+        order,
+        curve,
+        gradient
+    )
 )]
 pub fn derive_post_process_material(input: TokenStream) -> TokenStream {
     post_material::derive(input.into()).into()
@@ -115,7 +163,24 @@ pub fn derive_post_process_material(input: TokenStream) -> TokenStream {
 
 /// Derives `VfxModule` (a `prism_vfx` effect type): `#[vfx(shader, capacity, collide, name)]`
 /// and `#[param]` fields; see `prism_vfx`.
-#[proc_macro_derive(VfxModule, attributes(vfx, param))]
+#[proc_macro_derive(
+    VfxModule,
+    attributes(
+        vfx,
+        param,
+        texture,
+        storage,
+        storage_texture,
+        variant,
+        blend,
+        instance,
+        view,
+        weight,
+        order,
+        curve,
+        gradient
+    )
+)]
 pub fn derive_vfx_module(input: TokenStream) -> TokenStream {
     vfx_module::derive(input.into()).into()
 }

@@ -12,45 +12,8 @@ use syn::{
     spanned::Spanned,
 };
 
+use crate::fields::{Access, Contract, FieldKind, parse_field};
 use crate::paths;
-
-/// Accepted storage texture formats (WGSL names).
-const STORAGE_FORMATS: &[&str] = &[
-    "rgba8unorm",
-    "rgba8snorm",
-    "rgba8uint",
-    "rgba8sint",
-    "rgba16uint",
-    "rgba16sint",
-    "rgba16float",
-    "r32uint",
-    "r32sint",
-    "r32float",
-    "rg32uint",
-    "rg32sint",
-    "rg32float",
-    "rgba32uint",
-    "rgba32sint",
-    "rgba32float",
-    "bgra8unorm",
-    "r8unorm",
-    "r8snorm",
-    "r8uint",
-    "r8sint",
-    "rg8unorm",
-    "rg8snorm",
-    "rg8uint",
-    "rg8sint",
-    "r16uint",
-    "r16sint",
-    "r16float",
-    "rg16uint",
-    "rg16sint",
-    "rg16float",
-    "rgb10a2unorm",
-    "rgb10a2uint",
-    "rg11b10ufloat",
-];
 
 #[derive(Default)]
 struct KernelArgs {
@@ -129,13 +92,6 @@ fn const_value(e: &Expr) -> Option<f64> {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Access {
-    Read,
-    Write,
-    ReadWrite,
-}
-
 impl Access {
     fn tokens(self, c: &TokenStream) -> TokenStream {
         match self {
@@ -144,179 +100,6 @@ impl Access {
             Access::ReadWrite => quote!(#c::Access::ReadWrite),
         }
     }
-}
-
-enum FieldKind {
-    Storage {
-        access: Access,
-        atomic: bool,
-        ping_pong: bool,
-    },
-    Uniform,
-    StorageTexture {
-        access: Access,
-        format: String,
-        d3: bool,
-        ping_pong: bool,
-    },
-    Texture {
-        sampler: bool,
-        d3: bool,
-    },
-    Variant,
-    /// `#[view]`/`#[view(uniform|depth|normal)]`: a camera resource in `@group(1)`.
-    View(&'static str),
-}
-
-/// Reads `read`/`write`/`read_write` and flags from a field attribute.
-fn parse_field(attr: &Attribute) -> syn::Result<Option<FieldKind>> {
-    let p = attr.path();
-    let name = if p.is_ident("storage") {
-        "storage"
-    } else if p.is_ident("uniform") {
-        "uniform"
-    } else if p.is_ident("storage_texture") {
-        "storage_texture"
-    } else if p.is_ident("texture") {
-        "texture"
-    } else if p.is_ident("variant") {
-        "variant"
-    } else if p.is_ident("view") {
-        "view"
-    } else {
-        return Ok(None);
-    };
-    let mut access = None;
-    let mut atomic = false;
-    let mut format: Option<String> = None;
-    let mut d3 = false;
-    let mut sampler = false;
-    let mut ping_pong = false;
-    let mut view = "Uniform";
-    if matches!(attr.meta, syn::Meta::List(_)) {
-        attr.parse_nested_meta(|m| {
-            let id = m
-                .path
-                .get_ident()
-                .map(|i| i.to_string())
-                .unwrap_or_default();
-            match (name, id.as_str()) {
-                ("storage" | "storage_texture", "read") => access = Some(Access::Read),
-                ("storage" | "storage_texture", "write") => access = Some(Access::Write),
-                ("storage" | "storage_texture", "read_write") => access = Some(Access::ReadWrite),
-                ("storage", "atomic") => atomic = true,
-                ("storage" | "storage_texture", "ping_pong") => ping_pong = true,
-                ("storage_texture", "format") => {
-                    let lit: LitStr = m.value()?.parse()?;
-                    let v = lit.value().to_ascii_lowercase();
-                    if !STORAGE_FORMATS.contains(&v.as_str()) {
-                        return Err(syn::Error::new(
-                            lit.span(),
-                            format!(
-                                "Kernel: unknown storage texture format `{}` (e.g. \
-                                 \"rgba32float\", \"rgba8unorm\", \"r32uint\")",
-                                lit.value()
-                            ),
-                        ));
-                    }
-                    format = Some(v);
-                }
-                ("storage_texture" | "texture", "dim") => {
-                    let lit: LitStr = m.value()?.parse()?;
-                    match lit.value().as_str() {
-                        "2d" => d3 = false,
-                        "3d" => d3 = true,
-                        _ => {
-                            return Err(syn::Error::new(
-                                lit.span(),
-                                "Kernel: `dim` must be \"2d\" or \"3d\"",
-                            ));
-                        }
-                    }
-                }
-                ("texture", "sampler") => sampler = true,
-                ("view", "uniform") => view = "Uniform",
-                ("view", "depth") => view = "Depth",
-                ("view", "normal") => view = "Normal",
-                ("view", "info") => view = "Info",
-                _ => {
-                    return Err(m.error(format!(
-                        "Kernel: unknown argument in #[{name}(..)] (see the documentation of \
-                         prism_compute::Kernel)"
-                    )));
-                }
-            }
-            Ok(())
-        })?;
-    }
-    Ok(Some(match name {
-        "storage" if ping_pong => {
-            if access.is_some() || atomic {
-                return Err(syn::Error::new(
-                    attr.span(),
-                    "Kernel: #[storage(ping_pong)] accepts neither an access mode nor `atomic` \
-                     (it generates `<field>_in` read and `<field>_out` read_write)",
-                ));
-            }
-            FieldKind::Storage {
-                access: Access::ReadWrite,
-                atomic: false,
-                ping_pong: true,
-            }
-        }
-        "storage" => FieldKind::Storage {
-            access: access.ok_or_else(|| {
-                syn::Error::new(
-                    attr.span(),
-                    "Kernel: specify the access mode: #[storage(read)], #[storage(write)], \
-                     #[storage(read_write)] or #[storage(ping_pong)]",
-                )
-            })?,
-            atomic,
-            ping_pong: false,
-        },
-        "uniform" => FieldKind::Uniform,
-        "storage_texture" if ping_pong => {
-            if access.is_some() {
-                return Err(syn::Error::new(
-                    attr.span(),
-                    "Kernel: #[storage_texture(ping_pong, format = \"..\")] accepts no access mode \
-                     (it generates `<field>_in` texture_2d<f32> and `<field>_out` storage texture \
-                     write)",
-                ));
-            }
-            FieldKind::StorageTexture {
-                access: Access::Write,
-                format: format.ok_or_else(|| {
-                    syn::Error::new(
-                        attr.span(),
-                        "Kernel: missing format: #[storage_texture(ping_pong, format = \"rgba8unorm\")]",
-                    )
-                })?,
-                d3,
-                ping_pong: true,
-            }
-        }
-        "storage_texture" => FieldKind::StorageTexture {
-            access: access.ok_or_else(|| {
-                syn::Error::new(
-                    attr.span(),
-                    "Kernel: specify the access mode: #[storage_texture(write, format = \"rgba32float\")]",
-                )
-            })?,
-            format: format.ok_or_else(|| {
-                syn::Error::new(
-                    attr.span(),
-                    "Kernel: missing format: #[storage_texture(write, format = \"rgba32float\")]",
-                )
-            })?,
-            d3,
-            ping_pong: false,
-        },
-        "texture" => FieldKind::Texture { sampler, d3 },
-        "view" => FieldKind::View(view),
-        _ => FieldKind::Variant,
-    }))
 }
 
 /// `GpuBuffer<T>`/`DoubleBuffer<T>` → `T`.
@@ -423,21 +206,10 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
     for f in fields {
         let fname = f.ident.as_ref().expect("named fields");
         let fname_str = fname.to_string();
-        let mut kinds = Vec::new();
-        for a in &f.attrs {
-            if let Some(k) = parse_field(a)? {
-                kinds.push(k);
-            }
-        }
-        if kinds.len() > 1 {
-            return Err(syn::Error::new(
-                f.span(),
-                "Kernel: a field can only have one annotation (storage, uniform, storage_texture, \
-                 texture, view or variant)",
-            ));
-        }
-        let Some(kind) = kinds.pop() else { continue };
-        if !matches!(kind, FieldKind::Variant) {
+        let Some(kind) = parse_field(Contract::Kernel, f)? else {
+            continue;
+        };
+        if kind.goes_to_shader() {
             // `#[variant]` becomes an uppercase def, not an identifier.
             crate::wgsl_names::check_wgsl_name(&fname_str, fname.span(), "the field")?;
         }
@@ -484,7 +256,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                 registers.push(quote!(#c::__private::register_gpu_type::<#elem>(app);));
                 slot += 1;
             }
-            FieldKind::Uniform => {
+            FieldKind::Param => {
                 let msg = format!(
                     "Kernel: the type of `{fname_str}` is not valid in var<uniform> (use \
                      #[gpu_type(auto_pad, uniform)])"
@@ -501,10 +273,11 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
             }
             FieldKind::StorageTexture {
                 format,
-                d3,
+                dim,
                 ping_pong: true,
                 ..
             } => {
+                let d3 = dim == "3d";
                 let write = Access::Write.tokens(&c);
                 let (n_in, n_out) = (format!("{fname_str}_in"), format!("{fname_str}_out"));
                 let slot_out = slot + 1;
@@ -519,8 +292,12 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                 slot += 2;
             }
             FieldKind::StorageTexture {
-                access, format, d3, ..
+                access,
+                format,
+                dim,
+                ..
             } => {
+                let d3 = dim == "3d";
                 let acc = access.tokens(&c);
                 bindings.push(quote! {
                     #c::KernelBinding::storage_texture(#fname_str, #slot, #acc, #format, #d3, #rust_ty, #loc)
@@ -530,7 +307,8 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                 );
                 slot += 1;
             }
-            FieldKind::Texture { sampler, d3 } => {
+            FieldKind::Texture { sampler, dim } => {
+                let d3 = dim == "3d";
                 bindings.push(quote! {
                     #c::KernelBinding::texture(#fname_str, #slot, #d3, #rust_ty, #loc)
                 });
@@ -560,6 +338,9 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                 variants.push(quote! {
                     #sh::ShaderDefSource::push_shader_defs(&self.#fname, #def, &mut out);
                 });
+            }
+            FieldKind::Instance | FieldKind::Blend | FieldKind::Weight | FieldKind::Order => {
+                unreachable!("not in Kernel's allow-list (fields::Contract::allowed)")
             }
         }
     }
