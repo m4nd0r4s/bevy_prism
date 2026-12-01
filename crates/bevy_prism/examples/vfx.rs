@@ -8,7 +8,7 @@
 //!   spawn where each rocket dies, in the same frame, on a `shape::sphere`, with `forces::drag`,
 //!   fall and bounce (`collide = Depth`); a `#[gradient]` takes them from white-hot to an ember and
 //!   a `#[curve]` shrinks them;
-//! - `Sparks` (`assets/vfx/sparks.wesl`): a grinder throwing sparks against the blocks (the
+//! - `Sparks` (`assets/vfx/sparks.wesl`): a grinder throwing sparks against the blocks, drawn as streaks along their velocity (`ParticleRender::stretched`, a custom material; the
 //!   emitter's rotation aims a `shape::cone`);
 //! - `Smoke` (`assets/vfx/smoke.wesl`): a plume from the chimney, moved by curl noise and drawn by
 //!   the built-in `StdParticleMaterial` (a flipbook generated in code, soft-faded against the
@@ -43,7 +43,7 @@ use bevy_prism::prelude::*;
 
 #[path = "support/vfx_support.rs"]
 mod vfx_support;
-use vfx_support::{Spark, smoke_flipbook};
+use vfx_support::{Spark, Streak, smoke_flipbook};
 
 /// The emitter types, named so the check can read each one's counters.
 static ROCKETS: EmitterType = EmitterType::new("rockets");
@@ -143,6 +143,7 @@ fn main() -> AppExit {
     .add_vfx_module::<Sparks>()
     .add_vfx_module::<Smoke>()
     .add_surface_material::<Spark>()
+    .add_surface_material::<Streak>()
     .add_systems(Startup, (setup, scene))
     .add_systems(Update, verify)
     .run()
@@ -155,6 +156,7 @@ fn setup(
     mut types: ResMut<ParticleTypes>,
     mut sets: ResMut<Assets<EmitterSet>>,
     mut sparks: ResMut<Assets<Spark>>,
+    mut streaks: ResMut<Assets<Streak>>,
     mut rockets: ResMut<Assets<Rocket>>,
     mut bursts: ResMut<Assets<Burst>>,
     mut grinders: ResMut<Assets<Sparks>>,
@@ -214,7 +216,17 @@ fn setup(
         &GRINDER,
         Emitter::new(grinders.add(grinder))
             .spawn(Spawn::rate(6_000.0))
-            .render(material(1.0))
+            // The grinder's sparks are streaks along their velocity (`ParticleRender::stretched`
+            // with a custom material that calls the particle hook `stretched`).
+            .render(ParticleRender::stretched(
+                streaks.add(Streak {
+                    intensity: 1.6,
+                    stretch: Vec4::new(0.03, 0.0, 1.4, 0.0),
+                    instances: gpu.buffer_uninit(1),
+                    extras: gpu.buffer_uninit(1),
+                }),
+                Stretch::default(),
+            ))
             .sort(ParticleSort::BackToFront)
             .collision(floor)
             .with_stats(),

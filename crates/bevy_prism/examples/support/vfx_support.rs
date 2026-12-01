@@ -1,6 +1,7 @@
-//! Shared by the `vfx` and `vfx_impacts` examples (`#[path = "support/vfx_support.rs"]`): the
+//! Shared by the `vfx`, `vfx_impacts` and `vfx_trails` examples (`#[path = "support/vfx_support.rs"]`): the
 //! billboard material of the sparks and a smoke flipbook generated in code, so the examples ship
 //! no art.
+#![allow(dead_code)] // each example uses some of these
 use bevy::asset::RenderAssetUsages;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
@@ -27,6 +28,39 @@ pub struct Spark {
 impl ParticleMaterial for Spark {
     fn set_instances(&mut self, instances: GpuBuffer<InstanceTransform>) {
         self.instances = instances;
+    }
+}
+
+/// The sparks' material: the particle hook `stretched` and an own `surface()`.
+#[derive(SurfaceMaterial, Asset, TypePath, Clone)]
+#[material(
+    shader = "materials/vfx_streak.wesl",
+    model = Unlit,
+    blend = Additive,
+    prepass = false,
+    shadows = false,
+    depth_write = false,
+    cull = None
+)]
+pub struct Streak {
+    #[param]
+    pub intensity: f32,
+    /// `(velocity_scale, min_length, max_length, 0)`.
+    #[param]
+    pub stretch: Vec4,
+    #[storage(read)]
+    pub instances: GpuBuffer<InstanceTransform>,
+    #[storage(read)]
+    pub extras: GpuBuffer<Vec4>,
+}
+
+impl ParticleMaterial for Streak {
+    const ATTRS: bool = true;
+    fn set_instances(&mut self, instances: GpuBuffer<InstanceTransform>) {
+        self.instances = instances;
+    }
+    fn set_extras(&mut self, extras: GpuBuffer<Vec4>) {
+        self.extras = extras;
     }
 }
 
