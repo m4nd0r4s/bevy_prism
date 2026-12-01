@@ -95,7 +95,7 @@ struct Weather {
 struct SeedGrass {
     #[storage(write)]
     all: GpuBuffer<Blade>,
-    #[uniform]
+    #[param]
     side: f32,
 }
 
@@ -119,7 +119,7 @@ struct CullGrass {
     counts: GpuBuffer<u32>,
     #[storage(read_write, atomic)]
     stats: GpuBuffer<u32>,
-    #[uniform]
+    #[param]
     cap: u32,
     #[view]
     view: ViewBinding,
@@ -136,7 +136,7 @@ struct AuditGrass {
     counts: GpuBuffer<u32>,
     #[storage(read_write, atomic)]
     stats: GpuBuffer<u32>,
-    #[uniform]
+    #[param]
     cap: u32,
     #[view]
     view: ViewBinding,

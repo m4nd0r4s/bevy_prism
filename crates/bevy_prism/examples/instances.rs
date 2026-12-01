@@ -18,7 +18,7 @@ struct Wave {
     cubes: GpuBuffer<InstanceTransform>,
     #[storage(write)]
     probe: GpuBuffer<u32>,
-    #[uniform]
+    #[param]
     time: f32,
 }
 

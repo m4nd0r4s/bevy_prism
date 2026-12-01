@@ -45,7 +45,7 @@ struct Boids {
     image: GpuTexture,
     #[storage(read_write, atomic)]
     inside: GpuBuffer<u32>,
-    #[uniform]
+    #[param]
     dt: f32,
     #[variant]
     pass: Pass,

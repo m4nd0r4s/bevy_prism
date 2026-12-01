@@ -76,6 +76,78 @@ fn kernel() -> SimulateBoids {
     }
 }
 
+/// `#[param]` and `#[uniform]` are two spellings of the same binding (prism-3xc.15).
+#[derive(Kernel, Clone)]
+#[kernel(shader = "shaders/alias.wesl", name = "alias_check")]
+pub struct WithParam {
+    #[storage(read)]
+    input: GpuBuffer<f32>,
+    #[param]
+    params: Params,
+    #[param]
+    scale: f32,
+}
+
+#[derive(Kernel, Clone)]
+#[kernel(shader = "shaders/alias.wesl", name = "alias_check")]
+pub struct WithUniform {
+    #[storage(read)]
+    input: GpuBuffer<f32>,
+    #[uniform]
+    params: Params,
+    #[uniform]
+    scale: f32,
+}
+
+#[test]
+fn param_and_uniform_generate_the_same_binding_layout() {
+    let (p, u) = (WithParam::bindings(), WithUniform::bindings());
+    assert_eq!(p.len(), 3);
+    assert_eq!(p.len(), u.len());
+    for (a, b) in p.iter().zip(&u) {
+        // Everything but the source location (a different struct, a different line).
+        assert_eq!(
+            (
+                a.name,
+                a.group,
+                a.binding,
+                format!("{:?}", a.kind),
+                &a.wgsl_type
+            ),
+            (
+                b.name,
+                b.group,
+                b.binding,
+                format!("{:?}", b.kind),
+                &b.wgsl_type
+            ),
+        );
+        assert_eq!(
+            (a.elem_size, a.size, a.rust_type),
+            (b.elem_size, b.size, b.rust_type)
+        );
+    }
+    assert!(matches!(p[1].kind, KernelBindingKind::Uniform));
+    assert!(matches!(p[2].kind, KernelBindingKind::Uniform));
+    assert_eq!(
+        generate_module_source(WithParam::NAME, &p),
+        generate_module_source(WithUniform::NAME, &u)
+    );
+
+    let with_param = WithParam {
+        input: GpuBuffer::from_handle(Handle::default()),
+        params: Params::new(0.5, 3),
+        scale: 2.0,
+    };
+    let with_uniform = WithUniform {
+        input: GpuBuffer::from_handle(Handle::default()),
+        params: Params::new(0.5, 3),
+        scale: 2.0,
+    };
+    assert_eq!(with_param.resources().len(), with_uniform.resources().len());
+    assert_eq!(with_param.shader_defs(), with_uniform.shader_defs());
+}
+
 #[test]
 fn names_and_metadata() {
     assert_eq!(SimulateBoids::NAME, "simulate_boids");

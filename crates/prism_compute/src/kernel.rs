@@ -30,7 +30,7 @@ use prism_shader::{
     validate_binding,
 };
 
-/// Bind group of the kernel resources (`#[storage]`, `#[uniform]`, textures): `@group(0)`.
+/// Bind group of the kernel resources (`#[storage]`, `#[param]`, textures): `@group(0)`.
 pub const KERNEL_BIND_GROUP: u32 = 0;
 
 pub use prism_graph::Access;
@@ -158,7 +158,7 @@ impl KernelBinding {
         }
     }
 
-    /// `#[uniform] field: T`.
+    /// `#[param] field: T` (alias: `#[uniform]`).
     pub fn uniform<T: GpuType>(
         name: &'static str,
         binding: u32,
@@ -560,7 +560,7 @@ impl KernelImage for GpuTexture {
 /// struct SimulateBoids {
 ///     #[storage(read_write)] boids: GpuBuffer<Boid>,
 ///     #[storage(read_write, atomic)] count: GpuBuffer<u32>,
-///     #[uniform] params: BoidParams,
+///     #[param] params: BoidParams,
 ///     #[storage_texture(write, format = "rgba32float")] canvas: GpuTexture,
 ///     #[texture(sampler)] flow: Handle<Image>,
 ///     #[variant] use_obstacles: bool,      // shader def USE_OBSTACLES → @if(USE_OBSTACLES)
@@ -587,7 +587,7 @@ impl KernelImage for GpuTexture {
 /// |---|---|---|
 /// | `#[storage(read\|write\|read_write)]` (+ `atomic`) | `GpuBuffer<T>` | `var<storage, read\|read_write> x: array<T>` |
 /// | `#[storage(ping_pong)]` | [`DoubleBuffer<T>`](crate::DoubleBuffer) | `x_in: array<T>` (read) + `x_out: array<T>` (read_write), auto-swap |
-/// | `#[uniform]` | `T: GpuType` (valid in uniform) | `var<uniform> x: T` |
+/// | `#[param]` (alias: `#[uniform]`) | `T: GpuType` (valid in uniform) | `var<uniform> x: T` |
 /// | `#[storage_texture(access, format = "..", dim = "2d\|3d")]` | `Handle<Image>`/`GpuTexture` | `texture_storage_2d<fmt, access>` |
 /// | `#[storage_texture(ping_pong, format = "..")]` | [`DoubleTexture`](crate::DoubleTexture) | `x_in: texture_2d<f32>` + `x_out: texture_storage_2d<fmt, write>` |
 /// | `#[texture(sampler, dim = "..")]` | `Handle<Image>`/`GpuTexture` | `texture_2d<f32>` (+ `x_sampler: sampler`) |

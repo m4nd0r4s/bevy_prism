@@ -23,7 +23,7 @@ const LEN: u32 = 1 << 20;
 struct Fill {
     #[storage(write)]
     data: GpuBuffer<u32>,
-    #[uniform]
+    #[param]
     tick: u32,
 }
 

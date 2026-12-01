@@ -57,7 +57,7 @@ struct Boid {
 
 - The Rust layout becomes **identical** to the WGSL one. With `auto_pad`, Prism inserts the required padding (for example, after a `Vec3`). Without `auto_pad`, an incompatible layout becomes a **compile error** pointing at the field and the offsets.
 - `module = "boids::types"` publishes the struct as a WESL module (`import boids::types::Boid;`). Instead of writing the struct by hand in the shader, you import it.
-- To use the type in `#[uniform]`, add `uniform`: `#[gpu_type(auto_pad, uniform)]`. The 16-byte array alignment rule is checked at compile time.
+- To use the type in `#[param]`, add `uniform`: `#[gpu_type(auto_pad, uniform)]`. The 16-byte array alignment rule is checked at compile time.
 
 Generated module (Prism mirrors it to `target/prism/wesl/boids/types.wesl` for the editor):
 
@@ -90,7 +90,7 @@ struct Boids {
     image: GpuTexture,
     #[storage(read_write, atomic)]
     inside: GpuBuffer<u32>,
-    #[uniform]
+    #[param]
     dt: f32,
     #[variant]
     pass: Pass,
@@ -102,17 +102,18 @@ The struct is the kernel's **definition**: shader, entry point and bindings. Eac
 | Annotation | Field | Generated WGSL |
 |---|---|---|
 | `#[storage(read \| write \| read_write)]` (+ `atomic`) | `GpuBuffer<T>` | `var<storage, read \| read_write> x: array<T>` (or `array<atomic<T>>`) |
-| `#[uniform]` | `T: GpuType` valid in a uniform | `var<uniform> x: T` |
+| `#[param]` (alias: `#[uniform]`) | `T: GpuType` valid in a uniform | `var<uniform> x: T` |
 | `#[storage_texture(access, format = "..", dim = "2d" \| "3d")]` | `GpuTexture` / `Handle<Image>` | `texture_storage_2d<fmt, access>` |
 | `#[texture(sampler, dim = ..)]` | `GpuTexture` / `Handle<Image>` | `texture_2d<f32>` (+ `x_sampler: sampler`) |
 | `#[variant]` | `bool`, `u32`, `i32`, `GpuType` enum | shader def: `@if(FIELD)`, `constants::FIELD`, `@if(FIELD_VARIANT)` |
 
 Other details:
 
+- `#[param]` is the same attribute the surface, post-processing and VFX contracts use for their small CPU values (see [choosing a contract](contracts.md)). `#[uniform]` is an alias with exactly the same meaning and generates the same binding; use whichever you prefer.
 - `#[derive(Kernel)]` also implements `Component`. Don't derive `Component` alongside it.
 - `#[storage(write)]` becomes `read_write` in WGSL, which has no write-only storage.
 - `override` constants are passed with `#[kernel(constants(WG = 64))]`. Even `@workgroup_size(WG)` gets resolved.
-- Changing a `#[variant]` field switches pipelines (pipelines are cached). Changing a `#[uniform]` only rewrites the buffer.
+- Changing a `#[variant]` field switches pipelines (pipelines are cached). Changing a `#[param]` only rewrites the buffer.
 
 Prism generates the `prism_generated::boids` module (the name is the struct's name in snake_case; it can be changed with `#[kernel(name = "..")]`):
 

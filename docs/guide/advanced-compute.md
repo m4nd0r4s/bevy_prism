@@ -8,6 +8,8 @@ This guide continues from the [first kernel](first-kernel.md) and covers what Ph
 
 > Baseline: Bevy **0.20.1** and Prism 0.2.0 (Phase 2). Everything shown here comes from `bevy_prism::prelude` (`prism_std` is in `bevy_prism::std_algos::prelude`).
 
+> Kernel fields use the same attribute vocabulary as the other contracts: `#[param]` for small CPU values (`#[uniform]` is an alias with the same meaning), `#[storage]`, `#[texture]`, `#[storage_texture]`, `#[variant]` and `#[view]`. [Choosing a contract](contracts.md) explains when to use `Kernel` and when a higher-level contract (`SurfaceMaterial`, `PostProcessMaterial`, `VfxModule`) is enough.
+
 ## 1. The GPU graph: what runs before what
 
 Every Prism job, command, sequence, render system and consumer (for example, a `GpuInstances`) becomes a **node** of the `PrismGraph`. Edges come from the accesses the kernel declares: `#[storage(read)]` reads, `write` writes and `read_write` does both. Spawn order does not matter:

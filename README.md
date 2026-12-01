@@ -37,7 +37,7 @@ struct Simulate {
     #[storage(read_write)] boids: GpuBuffer<Boid>,
     #[storage_texture(write, format = "rgba8unorm")] image: GpuTexture,
     #[storage(read_write, atomic)] inside: GpuBuffer<u32>,
-    #[uniform] dt: f32,
+    #[param] dt: f32,
 }
 
 fn setup(mut commands: Commands, mut gpu: GpuAssets) {

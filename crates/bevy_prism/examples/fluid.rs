@@ -83,7 +83,7 @@ struct Jacobi {
     p: DoubleBuffer<f32>,
     #[storage(read)]
     rhs: GpuBuffer<f32>,
-    #[uniform]
+    #[param]
     n: u32,
 }
 
@@ -99,7 +99,7 @@ struct MgRestrict {
     crhs: GpuBuffer<f32>,
     #[storage(ping_pong)] // zeroes `cp_out`
     cp: DoubleBuffer<f32>,
-    #[uniform]
+    #[param]
     n: u32,
 }
 
@@ -111,7 +111,7 @@ struct MgProlong {
     fp: DoubleBuffer<f32>,
     #[storage(ping_pong)] // reads `cp_in`
     cp: DoubleBuffer<f32>,
-    #[uniform]
+    #[param]
     n: u32,
 }
 
