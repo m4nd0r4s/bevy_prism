@@ -292,8 +292,14 @@ impl LayoutDesc {
         }
         // The two inputs of the hooks. `particle` is the layout's default particle.
         o.push_str(&format!(
-            "// Input of `spawn`: `particle` is the default particle (at the emitter origin, at rest,\n\
-             // 1 s lifetime), `parent` the dying parent of a sub-emitter child.\n\
+            "// Input of `spawn`: `particle` is the default particle (at the instance origin, at rest,\n\
+             // 1 s lifetime), `parent` the dying parent of a sub-emitter child. `index` counts the\n\
+             // spawns of one request (a rate or burst step, or one `emit`). The `emit_*` fields come\n\
+             // from `VfxCommands::emit` (for a rate or burst: the instance origin, +Y, the instance's\n\
+             // `user`); `spawn_t` goes from 0 to 1 over the spawns of a request (`Spawn::per_meter`\n\
+             // spreads them along the instance's motion: lerp from\n\
+             // `instance.prev_world_from_local[3].xyz` to `origin`). `instance` is the instance's\n\
+             // table row: its `params`, `time`, `user` and both transforms.\n\
              struct SpawnInput {{\n\
              \x20   particle: {s},\n\
              \x20   index: u32,\n\
@@ -304,14 +310,20 @@ impl LayoutDesc {
              \x20   world_from_local: mat4x4<f32>,\n\
              \x20   from_event: bool,\n\
              \x20   parent: types::Particle,\n\
+             \x20   emit_position: vec3<f32>,\n\
+             \x20   emit_normal: vec3<f32>,\n\
+             \x20   emit_user: u32,\n\
+             \x20   spawn_t: f32,\n\
+             \x20   instance: types::ParticleInstance,\n\
              }}\n\n\
-             // Input of `update`.\n\
+             // Input of `update`. `index` is the local index inside the instance's slice.\n\
              struct UpdateInput {{\n\
              \x20   index: u32,\n\
              \x20   seed: u32,\n\
              \x20   time: f32,\n\
              \x20   dt: f32,\n\
              \x20   origin: vec3<f32>,\n\
+             \x20   instance: types::ParticleInstance,\n\
              }}\n\n"
         ));
         // defaults

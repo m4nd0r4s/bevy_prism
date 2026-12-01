@@ -94,10 +94,16 @@
 extern crate self as prism_vfx;
 
 mod effect;
+mod player;
 
 use bevy::prelude::{App, Plugin, Resource};
 
-pub use effect::{ParticleEffect, ParticleEffectStats, VfxRuntime};
+#[allow(deprecated)]
+pub use effect::ParticleEffect;
+pub use effect::{ParticleEffectStats, VfxRuntime};
+pub use player::{
+    EmitterSet, PlayVfx, StopMode, VfxCommands, VfxPlayer, VfxPlayerSystems, VfxSource, VfxState,
+};
 pub use prism_macros::VfxModule;
 pub use prism_particles::{self as particles, *};
 
@@ -143,7 +149,6 @@ impl VfxModuleAppExt for App {
         }
         self.insert_resource(Registered::<M>(std::marker::PhantomData));
         self.add_particle_module::<M>();
-        effect::add_systems::<M>(self);
         self
     }
 }
@@ -162,6 +167,7 @@ impl Plugin for PrismVfxPlugin {
         if !app.is_plugin_added::<PrismParticlesPlugin>() {
             app.add_plugins(PrismParticlesPlugin);
         }
+        player::build(app);
         effect::build(app);
     }
 }
@@ -169,10 +175,12 @@ impl Plugin for PrismVfxPlugin {
 /// The `prism_vfx` user-facing API: everything of `prism_particles` plus the effect layer.
 pub mod prelude {
     #[allow(deprecated)]
+    pub use crate::ParticleEffect;
+    #[allow(deprecated)]
     pub use crate::VfxModule;
     pub use crate::{
-        ParticleEffect, ParticleEffectStats, PrismVfxPlugin, VfxBuffers, VfxCollide, VfxCollision,
-        VfxModuleAppExt, VfxRender, VfxSort,
+        EmitterSet, ParticleEffectStats, PlayVfx, PrismVfxPlugin, StopMode, VfxBuffers, VfxCollide,
+        VfxCollision, VfxCommands, VfxModuleAppExt, VfxPlayer, VfxRender, VfxSort, VfxState,
     };
     pub use prism_particles::prelude::*;
 }

@@ -2,6 +2,7 @@
 //! `#[derive(ParticleLayout)]` with every role and custom attributes of several types, a module
 //! with `#[curve]` and `#[gradient]` fields, a layout with no velocity, and the deprecated v1
 //! names. The particles are simulated on the GPU and read back as the layout's own Rust struct.
+#![allow(deprecated)] // these tests drive the `ParticleEffect` wrapper
 
 use std::time::Duration;
 

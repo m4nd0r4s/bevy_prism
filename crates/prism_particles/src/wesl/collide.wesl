@@ -3,18 +3,24 @@
 // depth surface by up to `thickness` meters (which grows with the frame's displacement), it moves
 // back to the surface and bounces off the prepass normal (`bounce` along the normal,
 // `1 − friction` along the tangent). With a floor (`floor`), a particle that drops below it where
-// the depth knows nothing (off screen, behind an object) dies, and `counters[5]` counts the ones
+// the depth knows nothing (off screen, behind an object) dies, and the type's `TUNNEL` counter counts the ones
 // that ended up below the floor at a pixel where the depth shows the floor (they passed through
 // what the camera sees).
-import prism_generated::particle_collide::{particles, pairs, flags, counters, settings, view, depth, normal};
+import prism_generated::particle_collide::{particles, pairs, flags, counters, instances, settings, view, depth, normal};
 import bevy_prism::particles::types::KeyId;
 import bevy_prism::scene::math;
+
+const F_ACTIVE: u32 = 1u;
+const F_VISIBLE: u32 = 8u;
+const T_TUNNEL: u32 = 1u;
 
 @compute @workgroup_size(256)
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let i = id.x;
     if i >= arrayLength(&particles) { return; }
-    let alive = particles[i].life > 0.0;
+    let f = instances[i / settings.stride].flags;
+    let drawable = (f & (F_ACTIVE | F_VISIBLE)) == (F_ACTIVE | F_VISIBLE);
+    let alive = particles[i].life > 0.0 && drawable;
     flags[i] = select(0u, 1u, alive);
     if !alive {
         pairs[i] = KeyId(0xffffffffu, i);
@@ -53,7 +59,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 }
                 let ground = has_floor && n.y > 0.9 && abs(surface.y - settings.floor) < 0.05;
                 if ground && pos.y < settings.floor - 0.05 {
-                    atomicAdd(&counters[5], 1u);
+                    atomicAdd(&counters[T_TUNNEL], 1u);
                 }
             }
         }

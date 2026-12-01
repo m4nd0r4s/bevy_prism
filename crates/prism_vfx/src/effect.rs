@@ -1,30 +1,35 @@
-//! The [`ParticleEffect`] component and the systems that drive a `prism_particles` pool from it:
-//! the spawn accumulator, the sub-emitter links, the counters read back to the CPU and the
-//! cleanup.
+//! The [`ParticleEffect`] component: a **thin deprecated wrapper** over a one-instance emitter
+//! type. Every `ParticleEffect` defines a private [`EmitterType`] (budget = the module's
+//! `capacity`, one slice) and one instance in it; the spawn accumulator, the sub-emitter links
+//! and the counters read back to the CPU live here. New code uses [`Emitter`] and
+//! [`VfxPlayer`](crate::VfxPlayer).
+#![allow(deprecated)]
 
-use std::any::TypeId;
 use std::collections::VecDeque;
 
-use bevy::asset::UntypedHandle;
-use bevy::diagnostic::FrameCount;
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
-use prism_compute::GpuCommandQueue;
-use prism_gpu::prelude::*;
-use prism_particles::types::counters as c;
 use prism_particles::{
-    ParticleBuffers, ParticleCollision, ParticleJobs, ParticleModule, ParticleRecipes,
-    ParticleRender, ParticleSort, ParticleSystems, PoolSpec, StepSpec, create_pool, link_parent,
-    queue_step,
+    Emitter, EmitterType, InstanceId, InstanceInput, ParticleCollision, ParticleModule,
+    ParticleRender, ParticleSort, ParticleSystems, ParticleTypes,
 };
 
 /// A particle emitter of a module type (`ParticleModule`). The entity's `Transform` is the
 /// emitter's (`SpawnInput.origin`/`world_from_local`); particles live in world space.
+///
+/// **Deprecated**: this is a thin wrapper over the emitter model of V2, kept for one release. It
+/// is one private [`Emitter`] type with one instance. Prefer [`Emitter`] (`Spawn::rate`,
+/// `Spawn::bursts`, `Spawn::per_meter`, `Spawn::on_death_of`) in an
+/// [`EmitterSet`](crate::EmitterSet), played by a [`VfxPlayer`](crate::VfxPlayer): instances of
+/// one type share their buffers and dispatches, a `ParticleEffect` does not.
 #[derive(Component, Clone, Debug)]
 #[require(Transform)]
+#[deprecated(
+    note = "use `Emitter` and `VfxPlayer` (instances of one type share an arena and their \
+            dispatches); `ParticleEffect` stays as a thin wrapper for one release"
+)]
 pub struct ParticleEffect {
-    module: UntypedHandle,
-    type_id: TypeId,
+    emitter: Emitter,
     /// Spawns per second.
     pub spawn_rate: f32,
     /// Spawns at once, on the first frame (reset to zero afterwards).
@@ -48,8 +53,7 @@ impl ParticleEffect {
     /// `add_particle_module::<M>()`).
     pub fn new<M: ParticleModule>(module: Handle<M>) -> Self {
         Self {
-            module: module.untyped(),
-            type_id: TypeId::of::<M>(),
+            emitter: Emitter::new(module),
             spawn_rate: 0.0,
             burst: 0,
             parent: None,
@@ -111,12 +115,25 @@ impl ParticleEffect {
     }
 
     /// The module asset.
-    pub fn module(&self) -> &UntypedHandle {
-        &self.module
+    pub fn module(&self) -> &bevy::asset::UntypedHandle {
+        self.emitter.module()
     }
 
-    pub(crate) fn is<M: 'static>(&self) -> bool {
-        self.type_id == TypeId::of::<M>()
+    /// The emitter this effect is a wrapper of, with the effect's current settings applied.
+    fn definition(&self) -> Emitter {
+        let mut e = self
+            .emitter
+            .clone()
+            .sort(self.sort)
+            .collision(self.collision);
+        e = e.seed(self.seed);
+        if let Some(r) = &self.render {
+            e = e.render(r.clone());
+        }
+        if self.stats {
+            e = e.with_stats();
+        }
+        e
     }
 }
 
@@ -144,7 +161,6 @@ pub struct ParticleEffectStats {
 #[derive(Component, Default, Debug)]
 pub struct VfxRuntime {
     acc: f32,
-    frame: u32,
     /// `(FrameCount, spawns requested up to it)`, for the last frames.
     history: VecDeque<(u32, u64)>,
     total: u64,
@@ -153,6 +169,8 @@ pub struct VfxRuntime {
 impl VfxRuntime {
     /// Spawns requested up to `FrameCount` `frame` (within the last 240 frames), for checking
     /// counts read via `CpuMirror` against their [`CpuMirror::frame`].
+    ///
+    /// [`CpuMirror::frame`]: prism_gpu::CpuMirror::frame
     pub fn spawned_until(&self, frame: u32) -> Option<u64> {
         self.history
             .iter()
@@ -167,164 +185,179 @@ impl VfxRuntime {
     }
 }
 
-/// Who owns what, for cleanup when an effect is removed.
+/// The effect's private type and instance.
+#[derive(Component)]
+struct EffectInstance {
+    ty: EmitterType,
+    id: Option<InstanceId>,
+    /// The sub-emitter link to the parent was made.
+    linked: bool,
+    /// `ParticleBuffers` was copied to the entity.
+    buffers: bool,
+}
+
+/// Who owns which private type, for cleanup when an effect is removed.
 #[derive(Resource, Default)]
-struct Owned(HashMap<Entity, Vec<Entity>>);
+struct Owned(HashMap<Entity, (EmitterType, Option<InstanceId>)>);
 
 pub(crate) fn build(app: &mut App) {
     app.init_resource::<Owned>().add_systems(
         PreUpdate,
         (
-            link_parents
-                .in_set(ParticleSystems::Init)
-                .after(init_marker),
-            init_marker.in_set(ParticleSystems::Init),
-            (read_stats, cleanup).after(ParticleSystems::Record),
+            effects.in_set(crate::VfxPlayerSystems::Players),
+            (publish, read_stats, cleanup).after(ParticleSystems::Record),
         ),
     );
 }
 
-/// Ordering point: the `init::<M>` systems run before it.
-fn init_marker() {}
+type EffectItem<'a> = (
+    Entity,
+    &'a mut ParticleEffect,
+    &'a GlobalTransform,
+    Option<&'a mut EffectInstance>,
+    Option<&'a mut VfxRuntime>,
+);
 
-pub(crate) fn add_systems<M: ParticleModule>(app: &mut App) {
-    app.add_systems(
-        PreUpdate,
-        (
-            init::<M>.in_set(ParticleSystems::Init).before(init_marker),
-            prepare::<M>.in_set(ParticleSystems::Prepare),
-        ),
-    );
-}
-
-/// Creates the pool (buffers, per-camera job, draw entity) of each new effect of type `M`.
-fn init<M: ParticleModule>(
-    mut commands: Commands,
-    mut gpu: GpuAssets,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut owned: ResMut<Owned>,
-    effects: Query<(Entity, &ParticleEffect), Without<ParticleBuffers>>,
-) {
-    for (entity, e) in &effects {
-        if !e.is::<M>() {
-            continue;
-        }
-        let spec = PoolSpec {
-            name: M::NAME,
-            sort: e.sort,
-            collision: e.collision,
-            render: e.render.clone(),
-        };
-        let (b, children) = create_pool::<M>(&mut commands, &mut gpu, &mut meshes, &spec);
-        owned.0.insert(entity, children);
-        let mut ent = commands.entity(entity);
-        if e.stats {
-            ent.insert((CpuMirror::new(b.counters()), ParticleEffectStats::default()));
-        }
-        ent.insert((b, VfxRuntime::default()));
-    }
-}
-
-/// A parent with children writes death events: an event buffer with the parent's capacity.
-fn link_parents(
-    mut gpu: GpuAssets,
-    children: Query<&ParticleEffect>,
-    mut buffers: Query<&mut ParticleBuffers>,
-) {
-    for e in &children {
-        let Some((parent, _)) = e.parent else {
-            continue;
-        };
-        let Ok(mut b) = buffers.get_mut(parent) else {
-            continue;
-        };
-        if !b.has_children() {
-            link_parent(&mut gpu, &mut b);
-        }
-    }
-}
-
-/// Prepares the frame's dispatches for effects of type `M`.
+/// Defines the private type and starts the instance of each new effect, then feeds every
+/// instance its frame: the clock, the step, the transform and the spawns of the rate accumulator.
 #[allow(clippy::too_many_arguments)]
-fn prepare<M: ParticleModule>(
+fn effects(
+    mut commands: Commands,
     time: Res<Time>,
-    frame_count: Res<FrameCount>,
-    queue: Option<Res<GpuCommandQueue>>,
-    modules: Res<Assets<M>>,
-    mut recipes: ResMut<ParticleRecipes>,
-    mut effects: Query<(
-        Entity,
-        &mut ParticleEffect,
-        &ParticleBuffers,
-        &mut VfxRuntime,
-        &GlobalTransform,
-    )>,
-    parents: Query<&ParticleBuffers>,
-    mut jobs: ParticleJobs,
+    mut types: ResMut<ParticleTypes>,
+    mut owned: ResMut<Owned>,
+    mut effects: Query<EffectItem>,
 ) {
-    // Commands from earlier frames still queued (shaders loading): don't stack another one.
-    if queue.is_some_and(|q| !q.is_empty()) {
-        return;
-    }
     let dt = time.delta_secs().min(1.0 / 30.0);
-    for (_, mut e, b, mut rt, xf) in &mut effects {
-        if !e.is::<M>() {
+    // Parents first: a child waits until its parent's type and instance exist.
+    let ready: HashMap<Entity, (EmitterType, Option<InstanceId>)> = effects
+        .iter()
+        .filter_map(|(e, _, _, inst, _)| inst.map(|i| (e, (i.ty, i.id))))
+        .collect();
+    for (entity, mut effect, xf, inst, rt) in &mut effects {
+        let Some(mut inst) = inst else {
+            // A new effect.
+            let ty = EmitterType::derived(entity.to_bits(), "effect");
+            if types.define(&ty, effect.definition()).is_err() {
+                // Not registered: say so once.
+                warn_once!(
+                    "ParticleEffect on {entity:?}: its module is not registered (call \
+                     `add_vfx_module::<M>()`)"
+                );
+                continue;
+            }
+            owned.0.insert(entity, (ty, None));
+            commands.entity(entity).insert((
+                EffectInstance {
+                    ty,
+                    id: None,
+                    linked: false,
+                    buffers: false,
+                },
+                VfxRuntime::default(),
+            ));
+            if effect.stats {
+                commands
+                    .entity(entity)
+                    .insert(ParticleEffectStats::default());
+            }
             continue;
+        };
+        let Some(mut rt) = rt else { continue };
+        types.set_collision(&inst.ty, effect.collision);
+        // The sub-emitter link, once the parent's type exists.
+        if let Some((parent, n)) = effect.parent
+            && !inst.linked
+        {
+            // The parent's type and instance both exist (the instance the child links to).
+            let Some((pty, Some(_))) = ready.get(&parent) else {
+                continue;
+            };
+            if !types.link_parent(&inst.ty, pty, n) {
+                continue;
+            }
+            inst.linked = true;
         }
-        let Some(module) = modules.get(e.module().id().typed::<M>()) else {
-            continue;
-        };
-        let params = module.params();
-        // Sub-emitter: the parent's buffers.
-        let parent = match e.parent {
-            Some((p, n)) => match parents.get(p) {
-                Ok(pb) if pb.has_children() => Some((pb, n)),
-                _ => continue,
-            },
-            None => None,
-        };
-        rt.frame += 1;
-        rt.acc += e.spawn_rate.max(0.0) * dt;
+        rt.acc += effect.spawn_rate.max(0.0) * dt;
         let mut spawn_n = rt.acc.floor() as u32;
         rt.acc -= spawn_n as f32;
-        spawn_n += std::mem::take(&mut e.burst);
-        rt.total += u64::from(spawn_n);
-        let total = rt.total;
-        rt.history.push_back((frame_count.0, total));
-        if rt.history.len() > 240 {
-            rt.history.pop_front();
-        }
-        let step = StepSpec {
-            spawn_n,
-            dt,
-            time: time.elapsed_secs(),
-            frame: rt.frame,
-            seed: e.seed,
+        spawn_n += std::mem::take(&mut effect.burst);
+        let input = InstanceInput {
             world_from_local: xf.to_matrix(),
-            collision: e.collision,
-            stats: e.stats,
+            time: time.elapsed_secs(),
+            dt,
+            paused: false,
+            spawning: true,
+            visible: true,
+            params: [Vec4::ZERO; 4],
+            user: 0,
+            seed: effect.seed,
+            extra_spawns: spawn_n,
         };
-        queue_step::<M>(&mut recipes, b, params, &step, parent, &mut jobs);
+        match inst.id {
+            Some(id) if types.is_running(id) => {
+                types.set_input(id, input);
+            }
+            Some(_) => {}
+            None => {
+                if let Ok(id) = types.start(&inst.ty, input) {
+                    inst.id = Some(id);
+                    owned.0.insert(entity, (inst.ty, Some(id)));
+                    // The instance of a parent type is the one its children link to.
+                    if let Some((parent, _)) = effect.parent
+                        && let Some((_, Some(pid))) = ready.get(&parent)
+                    {
+                        types.link_instances(*pid, id);
+                    }
+                }
+            }
+        }
     }
 }
 
-fn read_stats(mut q: Query<(&CpuMirror<u32>, &mut ParticleEffectStats), With<ParticleBuffers>>) {
-    for (m, mut s) in &mut q {
-        if m.updates() == s.updates {
-            continue;
+/// Copies the arena's buffers to the effect's entity (tests and tools read them there), and the
+/// history of requested spawns to the effect's [`VfxRuntime`].
+fn publish(
+    mut commands: Commands,
+    types: Res<ParticleTypes>,
+    mut effects: Query<(Entity, &mut EffectInstance, &mut VfxRuntime)>,
+) {
+    for (e, mut inst, mut rt) in &mut effects {
+        if !inst.buffers
+            && let Some(b) = types.buffers(&inst.ty)
+        {
+            commands.entity(e).insert(b.clone());
+            inst.buffers = true;
         }
-        let Some(v) = m.latest() else { continue };
-        if v.len() < c::LEN {
+        if let Some(id) = inst.id
+            && let Some(r) = types.report(id)
+        {
+            rt.total = r.spawned_total;
+            // The arena's history is the frames it recorded: the one the counters are read against.
+            rt.history = r.history().collect();
+        }
+    }
+}
+
+fn read_stats(
+    types: Res<ParticleTypes>,
+    mut q: Query<(&EffectInstance, &mut ParticleEffectStats)>,
+) {
+    for (inst, mut s) in &mut q {
+        let Some(c) = types.counters(&inst.ty) else {
+            continue;
+        };
+        if c.updates == s.updates || c.updates == 0 {
             continue;
         }
         *s = ParticleEffectStats {
-            frame: m.frame(),
-            updates: m.updates(),
-            alive: v[c::ALIVE],
-            inversions: v[c::INVERSIONS],
-            tunnel: v[c::TUNNEL],
-            born: v[c::BORN],
-            deaths: v[c::DEATHS],
+            frame: c.frame,
+            updates: c.updates,
+            alive: c.alive,
+            inversions: c.inversions,
+            tunnel: c.tunnel,
+            born: c.born,
+            deaths: c.deaths,
         };
     }
 }
@@ -333,12 +366,14 @@ fn cleanup(
     mut commands: Commands,
     mut removed: RemovedComponents<ParticleEffect>,
     mut owned: ResMut<Owned>,
+    mut types: ResMut<ParticleTypes>,
 ) {
     for e in removed.read() {
-        for child in owned.0.remove(&e).unwrap_or_default() {
-            if let Ok(mut c) = commands.get_entity(child) {
-                c.despawn();
+        if let Some((ty, id)) = owned.0.remove(&e) {
+            if let Some(id) = id {
+                types.release(id);
             }
+            types.remove(&ty, &mut commands);
         }
     }
 }

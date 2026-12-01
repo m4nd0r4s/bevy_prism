@@ -1,17 +1,37 @@
-// prism_particles: start of an effect's frame (one thread). What the previous frame's `update` left in
-// the `dead` list becomes what this frame's spawns may occupy, starting after what the events
-// (sub-emitter) already used; zeroes the frame counters.
-import prism_generated::particle_begin::counters;
+// prism_particles: start of a type's frame, one thread per counter row (row 0 is the type's, row
+// `1 + r` the instance of table row `r`). Zeroes what the frame accumulates. The free list of an
+// instance (`DEAD`) is rebuilt by this frame's update, so it restarts at zero, except for an
+// instance that is not simulated this frame (`SKIP`): its list and cursor stay as they were.
+import prism_generated::particle_begin::{counters, instances, settings};
 
-@compute @workgroup_size(1)
-fn main() {
-    let dead_n = atomicLoad(&counters[0]);
-    let used = min(atomicLoad(&counters[4]), dead_n);
-    atomicStore(&counters[1], dead_n);   // AVAIL
-    atomicStore(&counters[2], used);     // CURSOR (spawns start after the events)
-    atomicStore(&counters[0], 0u);       // DEAD (update rebuilds it)
-    atomicStore(&counters[3], 0u);       // EVENTS
-    atomicStore(&counters[4], 0u);       // EVENT_CURSOR
-    atomicStore(&counters[5], 0u);       // TUNNEL
-    atomicStore(&counters[7], 0u);       // INVERSIONS
+const CS: u32 = 16u;
+const T_EVENTS: u32 = 0u;
+const T_TUNNEL: u32 = 1u;
+const T_INVERSIONS: u32 = 3u;
+const T_PARENT_EVENTS: u32 = 7u;
+const I_DEAD: u32 = 0u;
+const I_CURSOR: u32 = 1u;
+const F_ACTIVE: u32 = 1u;
+const F_SKIP: u32 = 4u;
+
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let r = gid.x;
+    if r > settings.n_rows {
+        return;
+    }
+    let base = r * CS;
+    if r == 0u {
+        atomicStore(&counters[T_EVENTS], 0u);
+        atomicStore(&counters[T_INVERSIONS], 0u);
+        atomicStore(&counters[T_TUNNEL], 0u);
+        atomicStore(&counters[T_PARENT_EVENTS], 0u);
+        return;
+    }
+    let f = instances[r - 1u].flags;
+    if (f & F_ACTIVE) == 0u || (f & F_SKIP) != 0u {
+        return;
+    }
+    atomicStore(&counters[base + I_CURSOR], 0u);
+    atomicStore(&counters[base + I_DEAD], 0u);
 }

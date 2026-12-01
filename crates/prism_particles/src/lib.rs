@@ -70,7 +70,9 @@
 
 extern crate self as prism_particles;
 
+pub mod arena;
 pub mod curve;
+pub mod emitter;
 mod kernels;
 pub mod layout;
 mod library;
@@ -85,7 +87,12 @@ use std::marker::PhantomData;
 use bevy::asset::UntypedHandle;
 use bevy::prelude::*;
 
+pub use arena::{
+    DefineError, InstanceId, InstanceInput, InstanceReport, MAX_ROWS, ParticleDiagnostics,
+    ParticleTypes, StartError, TypeCounters, TypeDiagnostics,
+};
 pub use curve::{Curve, Gradient, Interpolation, LUT_SAMPLES};
+pub use emitter::{Bounds, BudgetPolicy, Emitter, EmitterType, Spawn, SpawnKind};
 pub use kernels::{lut_functions, sim_asset_path, sim_handle, sim_source, user_module_path};
 pub use layout::{LayoutDesc, LayoutError, LayoutField, ParticleLayout, Role, StdParticle};
 pub use library::LIBRARY;
@@ -93,7 +100,7 @@ pub use material::{Flipbook, StdParticleMaterial};
 pub use module::{LutKind, ParticleCollide, ParticleInfo, ParticleModule};
 pub use pool::{
     ParticleBuffers, ParticleCollision, ParticleJobs, ParticleRecipes, ParticleSort,
-    ParticleSystems, PoolSpec, StepSpec, create_pool, link_parent, queue_step,
+    ParticleSystems, slice_stride,
 };
 pub use prism_macros::{ParticleLayout, ParticleModule};
 #[allow(deprecated)]
@@ -147,6 +154,7 @@ impl ParticleModuleAppExt for App {
         self.init_asset::<M>();
         self.insert_resource(Registered::<M>(PhantomData));
         kernels::register_sim::<M>(self);
+        arena::add_systems::<M>(self);
         // The user module, loaded right away (the generated shader imports it).
         if let Some(server) = self.world().get_resource::<AssetServer>() {
             let h: Handle<Shader> = server.load(M::info().shader);
@@ -170,6 +178,7 @@ impl Plugin for PrismParticlesPlugin {
         if app.world().contains_resource::<Assets<Shader>>() {
             use prism_gpu::GpuTypeAppExt;
             app.register_gpu_type::<Particle>()
+                .register_gpu_type::<types::ParticleInstance>()
                 .register_gpu_type::<KeyId>();
             library::register(app);
             // The standard layout is `bevy_prism::vfx`.
@@ -182,6 +191,7 @@ impl Plugin for PrismParticlesPlugin {
             include_str!("wesl/std_particle.wesl"),
         );
         pool::build(app);
+        arena::build(app);
         // `StdParticleMaterial` is a `SurfaceMaterial` like any other; with the material plugin
         // present it is ready to use (no `add_surface_material` call needed).
         if app.is_plugin_added::<prism_material::PrismMaterialPlugin>()
@@ -197,13 +207,15 @@ impl Plugin for PrismParticlesPlugin {
 pub mod prelude {
     #[allow(deprecated)]
     pub use crate::VfxMaterial;
-    // `Curve` and `Gradient` are not here on purpose: `bevy::prelude` has its own `Curve` trait, and
-    // two glob imports of one name are ambiguous. Import them explicitly (`use
-    // bevy_prism::particles::{Curve, Gradient}`), which takes precedence over both globs.
+    // `Curve`, `Gradient` and `Spawn` are not here on purpose: `bevy::prelude` has its own `Curve`
+    // trait and `Spawn` (the ECS relationship helper), and two glob imports of one name are
+    // ambiguous. Import them explicitly (`use bevy_prism::particles::{Curve, Gradient, Spawn}`),
+    // which takes precedence over both globs.
     pub use crate::{
-        Flipbook, Interpolation, ParticleBuffers, ParticleCollide, ParticleCollision,
-        ParticleLayout, ParticleMaterial, ParticleModule, ParticleModuleAppExt, ParticleRender,
-        ParticleSort, PrismParticlesPlugin, StdParticle, StdParticleMaterial,
+        Bounds, BudgetPolicy, Emitter, EmitterType, Flipbook, Interpolation, ParticleBuffers,
+        ParticleCollide, ParticleCollision, ParticleDiagnostics, ParticleLayout, ParticleMaterial,
+        ParticleModule, ParticleModuleAppExt, ParticleRender, ParticleSort, ParticleTypes,
+        PrismParticlesPlugin, StdParticle, StdParticleMaterial,
     };
     pub use bevy::color::LinearRgba;
 }

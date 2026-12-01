@@ -1,5 +1,6 @@
 //! `prism_vfx` criteria (`docs/phase-5-design.md` §5.3): rate-based count, a burst that dies,
 //! sub-emitter, ordering and depth collision.
+#![allow(deprecated)] // these tests drive the `ParticleEffect` wrapper
 
 use std::time::Duration;
 

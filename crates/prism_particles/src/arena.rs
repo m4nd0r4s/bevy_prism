@@ -1,0 +1,1583 @@
+//! Instances, arenas and batching (`docs/vfx-particles-proposal.md` §2.6).
+//!
+//! Every [`Emitter`] type owns **one arena**: one hot buffer, one cold buffer and one free list,
+//! sized to the type's `budget` and cut into **slices** of `stride` slots. An **instance** (one
+//! live use of the type: a `VfxPlayer`'s emitter, a `ParticleEffect`, or the slices
+//! `VfxCommands::emit` spawns into) holds one slice and one row of the type's **instance table**:
+//! its transform, previous transform, parameters, clock and flags. Starting a one-shot is a slice
+//! allocation from a free list on the CPU: **no GPU buffer is created**.
+//!
+//! Every stage (begin, update, spawn, events, compact, sort, gather) is **one dispatch per type**,
+//! indexed by (instance, local index), so the dispatch count per frame follows the number of
+//! types on screen, not the number of instances.
+//!
+//! [`ParticleTypes`] is the resource that owns the arenas. Owners (the `VfxPlayer` and
+//! `ParticleEffect` systems of `prism_vfx`, or your own) [`start`](ParticleTypes::start) an
+//! instance, feed it an [`InstanceInput`] every frame (clock, step, transform, parameters), and
+//! read an [`InstanceReport`] back. Gameplay can [`emit`](ParticleTypes::emit) without an
+//! instance at all.
+//!
+//! # A full type is visible
+//!
+//! When an instance needs a slice and none is free, the emitter's
+//! [`BudgetPolicy`](crate::BudgetPolicy) decides (`Skip` the new one, or `Steal` the oldest's
+//! slice); spawns that find no free slot inside a slice are dropped by the GPU and counted. All of
+//! it shows in [`ParticleDiagnostics`] (`saturated`), and is logged once per episode with the
+//! type's name. It never fails silently.
+
+use std::any::TypeId;
+use std::collections::{BTreeSet, VecDeque};
+
+use bevy::camera::primitives::{Frustum, Sphere};
+use bevy::camera::visibility::RenderLayers;
+use bevy::diagnostic::FrameCount;
+use bevy::math::Vec3A;
+use bevy::platform::collections::{HashMap, HashSet};
+use bevy::prelude::*;
+use prism_compute::GpuCommandQueue;
+use prism_gpu::prelude::*;
+
+use crate::emitter::{Bounds, BudgetPolicy, Emitter, EmitterType, Spawn, SpawnKind};
+use crate::module::ParticleModule;
+use crate::pool::{
+    BufferSpec, ParentLink, ParticleBuffers, ParticleJobs, ParticleRecipes, ParticleSystems,
+    TypeStep, create_buffers, link_parent, queue_type, slice_stride,
+};
+use crate::types::{
+    ParticleInstance, SpawnRequest, counters as c,
+    instance_flags::{ACTIVE, RESET, SKIP, VISIBLE},
+};
+
+/// Most slices (rows of the instance table) an arena can have. A larger `budget / capacity` is
+/// clamped to this (and the clamp is logged).
+pub const MAX_ROWS: u32 = 4096;
+
+/// How many frames a type stays reported as saturated after the last sign of it.
+const SATURATED_FRAMES: u32 = 60;
+
+const NONE: u32 = u32::MAX;
+
+/// A running instance of an emitter type: a row of its arena. Stale (and ignored) once the
+/// instance is released or loses its slice to a steal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct InstanceId {
+    ty: EmitterType,
+    row: u32,
+    generation: u32,
+}
+
+impl InstanceId {
+    /// The type the instance belongs to.
+    pub fn emitter_type(&self) -> EmitterType {
+        self.ty
+    }
+    /// The instance's row in the type's table (its slice is `row * stride ..`).
+    pub fn row(&self) -> u32 {
+        self.row
+    }
+}
+
+/// What an owner tells the arena about an instance, every frame.
+#[derive(Clone, Debug)]
+pub struct InstanceInput {
+    /// The instance's transform (`GlobalTransform`): `SpawnInput.world_from_local`.
+    pub world_from_local: Mat4,
+    /// The instance's clock (s), advanced by the owner (so pausing, time scale, looping and
+    /// seeking are the owner's). `SpawnInput.time` and `UpdateInput.time` read it. A value that
+    /// goes **backwards** restarts the spawn schedule (a loop, a restart).
+    pub time: f32,
+    /// The simulation step this frame (s), already scaled (it may be `0`: `update()` still runs,
+    /// with `dt = 0`).
+    pub dt: f32,
+    /// Paused: nothing is simulated or spawned this frame, and the particles stay where they are
+    /// (still drawn).
+    pub paused: bool,
+    /// May the spawners run? `false` once an instance is stopping or past its duration.
+    pub spawning: bool,
+    /// Draw the instance's particles? `false` while prewarming.
+    pub visible: bool,
+    /// Per-instance parameters: `SpawnInput.instance.params` / `UpdateInput.instance.params`.
+    pub params: [Vec4; 4],
+    /// `SpawnInput.instance.user` (and `emit_user` for spawns of the rate and burst spawners).
+    pub user: u32,
+    /// The instance's seed.
+    pub seed: u32,
+    /// Spawns the owner requests, on top of the spawners (a `ParticleEffect`'s rate accumulator).
+    /// They **accumulate** until a frame is recorded, so none is lost while the shaders compile.
+    pub extra_spawns: u32,
+}
+
+impl Default for InstanceInput {
+    fn default() -> Self {
+        Self {
+            world_from_local: Mat4::IDENTITY,
+            time: 0.0,
+            dt: 0.0,
+            paused: false,
+            spawning: true,
+            visible: true,
+            params: [Vec4::ZERO; 4],
+            user: 0,
+            seed: 0,
+            extra_spawns: 0,
+        }
+    }
+}
+
+/// Why [`ParticleTypes::start`] did not give an instance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartError {
+    /// The type is not defined.
+    UnknownType,
+    /// Every slice is taken and the policy is [`BudgetPolicy::Skip`] (or there is nothing to
+    /// steal). Counted in the diagnostics.
+    BudgetFull,
+}
+
+/// Why [`ParticleTypes::define`] refused a definition.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DefineError {
+    /// A type with that name already exists.
+    AlreadyDefined(EmitterType),
+    /// The emitter's module type was not registered (`add_particle_module::<M>()` or
+    /// `add_vfx_module::<M>()`), so nothing would ever simulate it.
+    ModuleNotRegistered(&'static str),
+}
+
+impl std::fmt::Display for DefineError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            DefineError::AlreadyDefined(t) => {
+                write!(f, "emitter type `{}` is already defined", t.name())
+            }
+            DefineError::ModuleNotRegistered(m) => write!(
+                f,
+                "the module `{m}` of this emitter is not registered: call \
+                 `add_vfx_module::<..>()` (or `add_particle_module`) for it"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for DefineError {}
+
+/// What the owner can know about an instance, without a GPU round trip, and what it knows from
+/// the readback (a few frames old).
+#[derive(Clone, Debug, Default)]
+pub struct InstanceReport {
+    /// Live particles in the instance's slice, from the latest counters readback (`None` until
+    /// the first one arrives).
+    pub alive: Option<u32>,
+    /// `FrameCount` of the frame `alive` describes.
+    pub readback_frame: u32,
+    /// `FrameCount` of the last frame this instance asked for spawns in.
+    pub last_spawn_frame: u32,
+    /// Spawns requested since the start.
+    pub spawned_total: u64,
+    /// Frames the arena has processed for this instance (it skips a frame while shaders compile).
+    pub steps: u32,
+    /// The instance was outside every camera's frustum this frame.
+    pub culled: bool,
+    /// Spawns that found no free slot (readback).
+    pub dropped: u32,
+    history: VecDeque<(u32, u64)>,
+}
+
+impl InstanceReport {
+    /// `(FrameCount, spawns requested up to it)`, one per frame, for the last 240 frames.
+    pub fn history(&self) -> impl Iterator<Item = (u32, u64)> + '_ {
+        self.history.iter().copied()
+    }
+
+    /// Spawns requested up to `FrameCount` `frame` (within the last 240 frames), for checking
+    /// counts read from the GPU against their frame.
+    pub fn spawned_until(&self, frame: u32) -> Option<u64> {
+        self.history
+            .iter()
+            .rev()
+            .find(|(f, _)| *f <= frame)
+            .map(|(_, t)| *t)
+    }
+}
+
+/// A type's counters (the type row of the counters buffer), read back.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TypeCounters {
+    /// `FrameCount` of the frame read.
+    pub frame: u32,
+    /// Readbacks received.
+    pub updates: u64,
+    /// Drawn particles (with [`Emitter::with_stats`]).
+    pub alive: u32,
+    /// Inversions in the order of the drawn keys (with `with_stats`; 0 with `BackToFront`).
+    pub inversions: u32,
+    /// Particles below the visible floor after collision (with `ParticleCollision::floor`).
+    pub tunnel: u32,
+    /// Spawns since the start.
+    pub born: u32,
+    /// Deaths written as sub-emitter events since the start (only in a type with children).
+    pub deaths: u32,
+    /// Spawns that found no free slot since the start.
+    pub dropped: u32,
+}
+
+/// One `VfxCommands::emit` record.
+#[derive(Clone, Copy, Debug)]
+struct EmitRecord {
+    position: Vec3,
+    normal: Vec3,
+    count: u32,
+    user: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RowState {
+    Free,
+    Active,
+    /// Released: its slice is cleared in the next frame.
+    Releasing,
+    /// The clearing frame went out: free again from the next one.
+    Cleared,
+}
+
+struct Row {
+    state: RowState,
+    generation: u32,
+    /// Allocation order, for `Steal`.
+    started: u64,
+    /// A slice `VfxCommands::emit` spawns into (not an instance of an owner).
+    emit: bool,
+    input: InstanceInput,
+    /// Clear the slice in the next upload (a new tenant, a stolen slice, an immediate stop).
+    reset: bool,
+    /// Owner-requested spawns not yet recorded.
+    pending_extra: u32,
+    prev_matrix: Mat4,
+    have_prev: bool,
+    prev_time: f32,
+    /// `FrameCount` of the first frame the arena processed for this instance: the counters read
+    /// back before it describe the slice's previous tenant.
+    first_frame: u32,
+    /// One accumulator per spawner.
+    acc: Vec<f32>,
+    frames: u32,
+    /// Where the instance has been (time, position), for the bounds.
+    path: VecDeque<(f32, Vec3)>,
+    culled: bool,
+    spawned_total: u64,
+    last_spawn_frame: u32,
+    history: VecDeque<(u32, u64)>,
+    child_links: [u32; 4],
+    /// Particles sent to this slice by emits (balances the emit slices).
+    emit_load: u64,
+}
+
+impl Row {
+    fn free() -> Self {
+        Self {
+            state: RowState::Free,
+            generation: 0,
+            started: 0,
+            emit: false,
+            input: InstanceInput::default(),
+            reset: false,
+            pending_extra: 0,
+            prev_matrix: Mat4::IDENTITY,
+            have_prev: false,
+            prev_time: -1.0,
+            first_frame: u32::MAX,
+            acc: Vec::new(),
+            frames: 0,
+            path: VecDeque::new(),
+            culled: false,
+            spawned_total: 0,
+            last_spawn_frame: 0,
+            history: VecDeque::new(),
+            child_links: [NONE; 4],
+            emit_load: 0,
+        }
+    }
+}
+
+/// The GPU side of an arena, created by the `init` system of the type's module.
+struct ArenaGpu {
+    buffers: ParticleBuffers,
+    owned: Vec<Entity>,
+    /// The counters' CPU mirror, created when something needs the readback (see
+    /// [`Arena::wants_mirror`]): a mirror costs a command buffer per frame, so a type that nobody
+    /// reads (a `ParticleEffect`) has none.
+    mirror: Option<Entity>,
+    table_len: u32,
+    requests_len: u32,
+}
+
+/// A sub-emitter link: this type's instances spawn where the parent's particles die.
+#[derive(Clone, Copy, Debug)]
+struct ParentRef {
+    parent: EmitterType,
+    per_event: u32,
+    /// Which of the parent instance's `children` this type's rows go in.
+    slot: u32,
+}
+
+struct Arena {
+    key: EmitterType,
+    name: String,
+    def: Emitter,
+    stride: u32,
+    cap: u32,
+    rows_total: u32,
+    rows: Vec<Row>,
+    free: BTreeSet<u32>,
+    /// Rows ever used (the update covers `hw * stride` slots).
+    hw: u32,
+    emit_rows: Vec<u32>,
+    emits: Vec<EmitRecord>,
+    requests: Vec<SpawnRequest>,
+    table: Vec<ParticleInstance>,
+    frame: u32,
+    gpu: Option<ArenaGpu>,
+    parent: Option<ParentRef>,
+    children: Vec<EmitterType>,
+    started_counter: u64,
+    /// Latest counters readback.
+    latest: Vec<u32>,
+    latest_frame: u32,
+    latest_updates: u64,
+    // Saturation.
+    refused: u64,
+    stolen: u64,
+    emitted: u64,
+    emits_dropped: u64,
+    last_dropped_gpu: u32,
+    last_sign: Option<u32>,
+    warned: bool,
+    culled_rows: u32,
+    /// An owner asked for the counters (it detects the end of an instance by readback).
+    readback: bool,
+}
+
+impl Arena {
+    fn new(key: EmitterType, def: Emitter) -> Self {
+        let cap = def.instance_capacity();
+        let stride = slice_stride(cap);
+        let budget = def.budget.unwrap_or(cap).max(cap);
+        let mut rows_total = (budget / stride).max(1);
+        if rows_total > MAX_ROWS {
+            warn!(
+                "emitter type `{}`: budget {budget} / slice {stride} is {rows_total} slices; \
+                 clamped to {MAX_ROWS}",
+                key.name()
+            );
+            rows_total = MAX_ROWS;
+        }
+        let name = if key.name().is_empty() {
+            format!("{}#{:08x}", def.module_name, key.id() as u32)
+        } else {
+            key.name().to_string()
+        };
+        Self {
+            key,
+            name,
+            stride,
+            cap,
+            rows_total,
+            rows: (0..rows_total).map(|_| Row::free()).collect(),
+            free: (0..rows_total).collect(),
+            hw: 0,
+            emit_rows: Vec::new(),
+            emits: Vec::new(),
+            requests: Vec::new(),
+            table: Vec::new(),
+            frame: 0,
+            gpu: None,
+            parent: None,
+            children: Vec::new(),
+            started_counter: 0,
+            latest: Vec::new(),
+            latest_frame: 0,
+            latest_updates: 0,
+            refused: 0,
+            stolen: 0,
+            emitted: 0,
+            emits_dropped: 0,
+            last_dropped_gpu: 0,
+            last_sign: None,
+            warned: false,
+            culled_rows: 0,
+            readback: false,
+            def,
+        }
+    }
+
+    /// Does anything read this type's counters? A named type always does (saturation is reported
+    /// from them); a derived one (a set's inline emitter, a `ParticleEffect`) only with
+    /// `with_stats` or when an owner needs the readback.
+    fn wants_mirror(&self) -> bool {
+        self.def.stats || self.readback || !self.key.name().is_empty()
+    }
+
+    fn slices_used(&self) -> u32 {
+        self.rows_total - self.free.len() as u32
+    }
+
+    fn sign(&mut self, frame: u32) {
+        self.last_sign = Some(frame);
+    }
+
+    fn row_alive(&self, row: u32) -> Option<u32> {
+        let base = c::row(row as usize);
+        if self.latest.len() <= base + c::CURSOR || self.latest_updates == 0 {
+            return None;
+        }
+        // Counters read back before the instance's first frame are its slice's previous tenant's.
+        if self
+            .rows
+            .get(row as usize)
+            .is_none_or(|r| self.latest_frame < r.first_frame)
+        {
+            return None;
+        }
+        let dead = self.latest[base + c::DEAD];
+        let cursor = self.latest[base + c::CURSOR];
+        Some(self.cap.saturating_sub(dead) + cursor.min(dead))
+    }
+
+    /// Takes a free row (the lowest, to keep the high-water mark low).
+    fn alloc(&mut self) -> Option<u32> {
+        let r = self.free.pop_first()?;
+        Some(r)
+    }
+
+    fn init_row(&mut self, row: u32, input: InstanceInput, emit: bool) {
+        self.started_counter += 1;
+        let spawners = self.def.spawns.len();
+        let r = &mut self.rows[row as usize];
+        let generation = r.generation.wrapping_add(1);
+        *r = Row::free();
+        r.generation = generation;
+        r.state = RowState::Active;
+        r.started = self.started_counter;
+        r.emit = emit;
+        r.pending_extra = input.extra_spawns;
+        r.input = InstanceInput {
+            extra_spawns: 0,
+            ..input
+        };
+        r.reset = true;
+        r.acc = vec![0.0; spawners];
+        self.hw = self.hw.max(row + 1);
+    }
+}
+
+/// The emitter types of the app: their arenas, instance tables and the queue of
+/// `VfxCommands::emit` records. See the [module](self).
+#[derive(Resource, Default)]
+pub struct ParticleTypes {
+    arenas: HashMap<EmitterType, Arena>,
+    order: Vec<EmitterType>,
+    registered: HashSet<TypeId>,
+    /// `FrameCount` of the frame in progress.
+    now: u32,
+}
+
+impl ParticleTypes {
+    pub(crate) fn register_module(&mut self, module: TypeId) {
+        self.registered.insert(module);
+    }
+
+    /// Defines the emitter type `ty`. The arena's GPU buffers are created in the next
+    /// `PreUpdate` (by the system of the emitter's module).
+    pub fn define(&mut self, ty: &EmitterType, emitter: Emitter) -> Result<(), DefineError> {
+        if self.arenas.contains_key(ty) {
+            return Err(DefineError::AlreadyDefined(*ty));
+        }
+        if !self.registered.contains(&emitter.type_id) {
+            return Err(DefineError::ModuleNotRegistered(emitter.module_name));
+        }
+        self.order.push(*ty);
+        self.arenas.insert(*ty, Arena::new(*ty, emitter));
+        Ok(())
+    }
+
+    /// Is `ty` defined?
+    pub fn is_defined(&self, ty: &EmitterType) -> bool {
+        self.arenas.contains_key(ty)
+    }
+
+    /// The definition of `ty`.
+    pub fn emitter(&self, ty: &EmitterType) -> Option<&Emitter> {
+        self.arenas.get(ty).map(|a| &a.def)
+    }
+
+    /// Changes the collision response of `ty` (read every frame).
+    pub fn set_collision(&mut self, ty: &EmitterType, collision: crate::ParticleCollision) {
+        if let Some(a) = self.arenas.get_mut(ty) {
+            a.def.collision = collision;
+        }
+    }
+
+    /// Asks for the type's counters to be read back (an owner that finds the end of an instance by
+    /// readback: `VfxPlayer` does it for emitters without a `max_lifetime`). Named types and types
+    /// with `with_stats` always are.
+    pub fn require_readback(&mut self, ty: &EmitterType) {
+        if let Some(a) = self.arenas.get_mut(ty) {
+            a.readback = true;
+        }
+    }
+
+    /// The types, in the order they were defined.
+    pub fn types(&self) -> impl Iterator<Item = &EmitterType> {
+        self.order.iter()
+    }
+
+    /// Makes `child` a sub-emitter of `parent`: `per_death` particles of a `child` instance spawn
+    /// where each particle of the linked `parent` instance dies, in the same frame (link the
+    /// instances with [`link_instances`](Self::link_instances)). A parent has up to four
+    /// children types. Idempotent.
+    pub fn link_parent(
+        &mut self,
+        child: &EmitterType,
+        parent: &EmitterType,
+        per_death: u32,
+    ) -> bool {
+        if !self.arenas.contains_key(child) || !self.arenas.contains_key(parent) {
+            return false;
+        }
+        if let Some(p) = self.arenas.get(child).and_then(|a| a.parent) {
+            return p.parent == *parent;
+        }
+        let Some(pa) = self.arenas.get_mut(parent) else {
+            return false;
+        };
+        if pa.children.len() >= 4 {
+            warn!(
+                "emitter type `{}` already has four sub-emitters; `{}` was not linked",
+                pa.name,
+                child.name()
+            );
+            return false;
+        }
+        let slot = pa.children.len() as u32;
+        pa.children.push(*child);
+        if let Some(ca) = self.arenas.get_mut(child) {
+            ca.parent = Some(ParentRef {
+                parent: *parent,
+                per_event: per_death,
+                slot,
+            });
+        }
+        true
+    }
+
+    /// Links a child instance to the parent instance whose deaths it receives (they must be
+    /// instances of linked types).
+    pub fn link_instances(&mut self, parent: InstanceId, child: InstanceId) -> bool {
+        let Some(slot) = self
+            .arenas
+            .get(&child.ty)
+            .and_then(|a| a.parent)
+            .filter(|p| p.parent == parent.ty)
+            .map(|p| p.slot as usize)
+        else {
+            return false;
+        };
+        if !self.valid(child) {
+            return false;
+        }
+        let Some(pa) = self.arenas.get_mut(&parent.ty) else {
+            return false;
+        };
+        match pa.rows.get_mut(parent.row as usize) {
+            Some(r) if r.generation == parent.generation && r.state == RowState::Active => {
+                r.child_links[slot] = child.row;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn valid(&self, id: InstanceId) -> bool {
+        self.arenas
+            .get(&id.ty)
+            .and_then(|a| a.rows.get(id.row as usize))
+            .is_some_and(|r| r.generation == id.generation && r.state == RowState::Active)
+    }
+
+    /// Does `id` still name a running instance (it was not released, and did not lose its slice
+    /// to a steal)?
+    pub fn is_running(&self, id: InstanceId) -> bool {
+        self.valid(id)
+    }
+
+    /// Starts an instance of `ty`: a slice and a table row, no GPU buffer. The slice is cleared
+    /// before its first frame.
+    pub fn start(
+        &mut self,
+        ty: &EmitterType,
+        input: InstanceInput,
+    ) -> Result<InstanceId, StartError> {
+        let now = self.now;
+        let Some(a) = self.arenas.get_mut(ty) else {
+            return Err(StartError::UnknownType);
+        };
+        let row = match a.alloc() {
+            Some(r) => r,
+            None => match a.def.policy {
+                BudgetPolicy::Skip => {
+                    a.refused += 1;
+                    a.sign(now);
+                    return Err(StartError::BudgetFull);
+                }
+                BudgetPolicy::Steal => {
+                    // The oldest running instance (never an emit slice).
+                    let victim = a
+                        .rows
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, r)| r.state == RowState::Active && !r.emit)
+                        .min_by_key(|(_, r)| r.started)
+                        .map(|(i, _)| i as u32);
+                    let Some(v) = victim else {
+                        a.refused += 1;
+                        a.sign(now);
+                        return Err(StartError::BudgetFull);
+                    };
+                    a.stolen += 1;
+                    a.sign(now);
+                    v
+                }
+            },
+        };
+        a.init_row(row, input, false);
+        Ok(InstanceId {
+            ty: *ty,
+            row,
+            generation: a.rows[row as usize].generation,
+        })
+    }
+
+    /// Sets what the instance does this frame. Returns `false` if the instance is gone.
+    pub fn set_input(&mut self, id: InstanceId, input: InstanceInput) -> bool {
+        match self
+            .arenas
+            .get_mut(&id.ty)
+            .and_then(|a| a.rows.get_mut(id.row as usize))
+        {
+            Some(r) if r.generation == id.generation && r.state == RowState::Active => {
+                r.pending_extra = r.pending_extra.saturating_add(input.extra_spawns);
+                r.input = InstanceInput {
+                    extra_spawns: 0,
+                    ..input
+                };
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The input currently set on the instance.
+    pub fn input(&self, id: InstanceId) -> Option<&InstanceInput> {
+        self.arenas
+            .get(&id.ty)
+            .and_then(|a| a.rows.get(id.row as usize))
+            .filter(|r| r.generation == id.generation && r.state == RowState::Active)
+            .map(|r| &r.input)
+    }
+
+    /// Clears the instance's particles on the next frame (an immediate stop, a restart).
+    pub fn reset(&mut self, id: InstanceId) {
+        if let Some(r) = self
+            .arenas
+            .get_mut(&id.ty)
+            .and_then(|a| a.rows.get_mut(id.row as usize))
+            && r.generation == id.generation
+            && r.state == RowState::Active
+        {
+            r.reset = true;
+            r.prev_time = -1.0;
+            r.have_prev = false;
+            r.acc.iter_mut().for_each(|a| *a = 0.0);
+        }
+    }
+
+    /// Releases the instance: its particles are cleared and its slice goes back to the free list.
+    pub fn release(&mut self, id: InstanceId) {
+        let Some(a) = self.arenas.get_mut(&id.ty) else {
+            return;
+        };
+        if let Some(r) = a.rows.get_mut(id.row as usize)
+            && r.generation == id.generation
+            && r.state == RowState::Active
+        {
+            r.state = RowState::Releasing;
+        }
+    }
+
+    /// What is known about the instance.
+    pub fn report(&self, id: InstanceId) -> Option<InstanceReport> {
+        let a = self.arenas.get(&id.ty)?;
+        let r = a.rows.get(id.row as usize)?;
+        if r.generation != id.generation || r.state != RowState::Active {
+            return None;
+        }
+        let dropped = a
+            .latest
+            .get(c::row(id.row as usize) + c::INSTANCE_DROPPED)
+            .copied()
+            .unwrap_or(0);
+        Some(InstanceReport {
+            alive: a.row_alive(id.row),
+            readback_frame: a.latest_frame,
+            last_spawn_frame: r.last_spawn_frame,
+            spawned_total: r.spawned_total,
+            steps: r.frames,
+            culled: r.culled,
+            dropped,
+            history: r.history.clone(),
+        })
+    }
+
+    /// Spawns the CPU requested for the type (all its instances, emits excluded) up to
+    /// `FrameCount` `frame`, within the last 240 frames: compare with [`TypeCounters::born`] at
+    /// [`TypeCounters::frame`].
+    pub fn spawned_until(&self, ty: &EmitterType, frame: u32) -> Option<u64> {
+        let a = self.arenas.get(ty)?;
+        let mut total = 0u64;
+        let mut any = false;
+        for r in a
+            .rows
+            .iter()
+            .filter(|r| r.state == RowState::Active && !r.emit)
+        {
+            if let Some((_, t)) = r.history.iter().rev().find(|(f, _)| *f <= frame) {
+                total += *t;
+                any = true;
+            }
+        }
+        any.then_some(total)
+    }
+
+    /// Spawns the CPU requested for the type since its instances started (all running
+    /// instances, emits excluded).
+    pub fn spawned_total(&self, ty: &EmitterType) -> u64 {
+        self.arenas.get(ty).map_or(0, |a| {
+            a.rows
+                .iter()
+                .filter(|r| r.state == RowState::Active && !r.emit)
+                .map(|r| r.spawned_total)
+                .sum()
+        })
+    }
+
+    /// The type's counters from the latest readback.
+    pub fn counters(&self, ty: &EmitterType) -> Option<TypeCounters> {
+        let a = self.arenas.get(ty)?;
+        let v = &a.latest;
+        if v.len() < c::STRIDE {
+            return Some(TypeCounters::default());
+        }
+        Some(TypeCounters {
+            frame: a.latest_frame,
+            updates: a.latest_updates,
+            alive: v[c::ALIVE],
+            inversions: v[c::INVERSIONS],
+            tunnel: v[c::TUNNEL],
+            born: v[c::BORN],
+            deaths: v[c::DEATHS],
+            dropped: v[c::DROPPED],
+        })
+    }
+
+    /// The type's GPU buffers, once its arena exists.
+    pub fn buffers(&self, ty: &EmitterType) -> Option<&ParticleBuffers> {
+        self.arenas.get(ty)?.gpu.as_ref().map(|g| &g.buffers)
+    }
+
+    /// Slice size of the type, in slots (the `capacity` rounded up), and the slices it has.
+    pub fn geometry(&self, ty: &EmitterType) -> Option<(u32, u32)> {
+        self.arenas.get(ty).map(|a| (a.stride, a.rows_total))
+    }
+
+    /// Queues `count` particles at `position` for the type `ty`, with `normal` and `user` for
+    /// `SpawnInput.emit_*`. Batched: every emit of a frame is one upload and one spawn dispatch
+    /// per type. No entity is created. Returns `false` if the type is not defined or the frame's
+    /// records are full (counted in the diagnostics).
+    pub fn emit(
+        &mut self,
+        ty: &EmitterType,
+        position: Vec3,
+        normal: Vec3,
+        count: u32,
+        user: u32,
+    ) -> bool {
+        let now = self.now;
+        let Some(a) = self.arenas.get_mut(ty) else {
+            return false;
+        };
+        if count == 0 {
+            return true;
+        }
+        if a.emits.len() as u32 >= a.def.max_emits_per_frame {
+            a.emits_dropped += u64::from(count);
+            a.sign(now);
+            return false;
+        }
+        a.emits.push(EmitRecord {
+            position,
+            normal,
+            count,
+            user,
+        });
+        true
+    }
+
+    /// Removes a type and despawns what its arena created (its draw entity and jobs). For private
+    /// types whose owner went away.
+    pub fn remove(&mut self, ty: &EmitterType, commands: &mut Commands) {
+        if let Some(a) = self.arenas.remove(ty) {
+            self.order.retain(|t| t != ty);
+            if let Some(g) = a.gpu {
+                for e in g.owned.into_iter().chain(g.mirror) {
+                    if let Ok(mut c) = commands.get_entity(e) {
+                        c.despawn();
+                    }
+                }
+            }
+        }
+    }
+}
+
+// --------------------------------------------------------------------------------------------
+// Diagnostics
+// --------------------------------------------------------------------------------------------
+
+/// What one type reports (see [`ParticleDiagnostics`]).
+#[derive(Clone, Debug, Default)]
+pub struct TypeDiagnostics {
+    /// The type's name (`impact_sparks`; `<module>#<hash>` for a derived type).
+    pub name: String,
+    /// Dispatches the type recorded in the last frame (begin, update, spawns, events, compact,
+    /// sort, gather...): the same number with one instance or a thousand.
+    pub dispatches: u32,
+    /// Running instances (owner instances; the emit slices are not counted).
+    pub instances: u32,
+    /// Running instances outside every camera's frustum.
+    pub culled: u32,
+    /// Slices of the arena, and how many are taken (instances and emit slices).
+    pub slices_total: u32,
+    /// Slices taken.
+    pub slices_used: u32,
+    /// Particles in the whole arena (`slices_total * stride`).
+    pub budget: u32,
+    /// Live particles (readback, culled instances included).
+    pub alive: u32,
+    /// Drawn particles (readback, with `with_stats`).
+    pub drawn: u32,
+    /// Instances that could not start (`Skip`), since the start.
+    pub refused: u64,
+    /// Instances that lost their slice to another (`Steal`), since the start.
+    pub stolen: u64,
+    /// Spawns that found no free slot in their slice (readback), since the start.
+    pub dropped_spawns: u32,
+    /// Emits accepted, and particles of emits the frame's records could not take.
+    pub emits: u64,
+    /// Emitted particles dropped because the frame's records were full.
+    pub emits_dropped: u64,
+    /// **Saturated**: in the last 60 frames an instance was refused or stole a slice, spawns found
+    /// no free slot, or emits were dropped. The type's budget (or `capacity`) is too small for
+    /// what the game asks.
+    pub saturated: bool,
+}
+
+/// Per-type numbers for the inspector, tests and the game's own HUD: dispatches per frame, slices,
+/// live particles and **saturation**. Updated every frame after the dispatches are recorded.
+#[derive(Resource, Default, Debug)]
+pub struct ParticleDiagnostics {
+    /// Frames counted.
+    pub frame: u32,
+    /// Dispatches all types recorded in the last frame.
+    pub dispatches: u32,
+    /// Per type, in definition order.
+    pub types: Vec<TypeDiagnostics>,
+    counts: HashMap<EmitterType, u32>,
+}
+
+impl ParticleDiagnostics {
+    pub(crate) fn begin_frame(&mut self) {
+        self.counts.clear();
+        self.dispatches = 0;
+    }
+
+    pub(crate) fn add_dispatches(&mut self, ty: EmitterType, n: u32) {
+        *self.counts.entry(ty).or_default() += n;
+        self.dispatches += n;
+    }
+
+    /// The numbers of the type named `name`.
+    pub fn get(&self, name: &str) -> Option<&TypeDiagnostics> {
+        self.types.iter().find(|t| t.name == name)
+    }
+
+    /// Is any type saturated?
+    pub fn any_saturated(&self) -> bool {
+        self.types.iter().any(|t| t.saturated)
+    }
+}
+
+// --------------------------------------------------------------------------------------------
+// Systems
+// --------------------------------------------------------------------------------------------
+
+/// Ordering point: the `init::<M>` systems run before it.
+fn init_marker() {}
+
+pub(crate) fn build(app: &mut App) {
+    app.init_resource::<ParticleTypes>()
+        .init_resource::<ParticleDiagnostics>()
+        .add_systems(
+            PreUpdate,
+            (
+                tick.in_set(ParticleSystems::Tick),
+                ensure_events
+                    .in_set(ParticleSystems::Init)
+                    .after(init_marker),
+                init_marker.in_set(ParticleSystems::Init),
+                (read_counters, diagnostics)
+                    .chain()
+                    .after(ParticleSystems::Record),
+            ),
+        );
+}
+
+pub(crate) fn add_systems<M: ParticleModule>(app: &mut App) {
+    app.world_mut()
+        .resource_mut::<ParticleTypes>()
+        .register_module(TypeId::of::<M>());
+    app.add_systems(
+        PreUpdate,
+        (
+            init::<M>.in_set(ParticleSystems::Init).before(init_marker),
+            prepare::<M>.in_set(ParticleSystems::Prepare),
+        ),
+    );
+}
+
+fn tick(frame: Res<FrameCount>, mut types: ResMut<ParticleTypes>) {
+    types.now = frame.0;
+}
+
+/// Creates the GPU side of each new type of module `M`.
+fn init<M: ParticleModule>(
+    mut commands: Commands,
+    mut gpu: GpuAssets,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut types: ResMut<ParticleTypes>,
+) {
+    for a in types.arenas.values_mut() {
+        if a.gpu.is_some() || !a.def.is::<M>() {
+            continue;
+        }
+        let spec = BufferSpec {
+            name: a.name.clone(),
+            rows: a.rows_total,
+            stride: a.stride,
+            sort: a.def.sort,
+            collision: a.def.collision,
+            render: a.def.render.clone(),
+        };
+        let table_len = a.rows_total.min(16);
+        let requests_len = 64;
+        let (buffers, owned) = create_buffers::<M>(
+            &mut commands,
+            &mut gpu,
+            &mut meshes,
+            &spec,
+            table_len,
+            requests_len,
+        );
+        a.gpu = Some(ArenaGpu {
+            buffers,
+            owned,
+            mirror: None,
+            table_len,
+            requests_len,
+        });
+    }
+}
+
+/// A type with children writes death events: gives its buffers an event buffer. A type that
+/// someone reads gets its counters' mirror.
+fn ensure_events(mut commands: Commands, mut gpu: GpuAssets, mut types: ResMut<ParticleTypes>) {
+    for a in types.arenas.values_mut() {
+        if a.wants_mirror()
+            && let Some(g) = a.gpu.as_mut()
+            && g.mirror.is_none()
+        {
+            g.mirror = Some(
+                commands
+                    .spawn((
+                        CpuMirror::new(g.buffers.counters()),
+                        Name::new(format!("prism_particles: {} (counters)", a.name)),
+                    ))
+                    .id(),
+            );
+        }
+        if a.children.is_empty() {
+            continue;
+        }
+        if let Some(g) = a.gpu.as_mut() {
+            link_parent(&mut gpu, &mut g.buffers);
+        }
+    }
+}
+
+/// Copies the counters read back into the arenas.
+fn read_counters(
+    mut types: ResMut<ParticleTypes>,
+    mirrors: Query<&CpuMirror<u32>>,
+    frame: Res<FrameCount>,
+) {
+    for a in types.arenas.values_mut() {
+        let Some(g) = &a.gpu else { continue };
+        let Some(Ok(m)) = g.mirror.map(|e| mirrors.get(e)) else {
+            continue;
+        };
+        if m.updates() == a.latest_updates {
+            continue;
+        }
+        let Some(v) = m.latest() else { continue };
+        a.latest.clear();
+        a.latest.extend_from_slice(v);
+        a.latest_frame = m.frame();
+        a.latest_updates = m.updates();
+        let dropped = v.get(c::DROPPED).copied().unwrap_or(0);
+        if dropped > a.last_dropped_gpu {
+            a.sign(frame.0);
+        }
+        a.last_dropped_gpu = dropped;
+    }
+}
+
+/// Publishes [`ParticleDiagnostics`] and warns (once per episode) about a saturated type.
+fn diagnostics(
+    mut types: ResMut<ParticleTypes>,
+    mut diag: ResMut<ParticleDiagnostics>,
+    frame: Res<FrameCount>,
+) {
+    let ParticleTypes { arenas, order, .. } = &mut *types;
+    diag.frame = frame.0;
+    let mut out = Vec::with_capacity(order.len());
+    for key in order.iter() {
+        let Some(a) = arenas.get_mut(key) else {
+            continue;
+        };
+        let counts = diag.counts.get(key).copied().unwrap_or(0);
+        let saturated = a
+            .last_sign
+            .is_some_and(|f| frame.0.wrapping_sub(f) < SATURATED_FRAMES);
+        if saturated && !a.warned {
+            a.warned = true;
+            warn!(
+                "emitter type `{}` is saturated: {} instances refused, {} slices stolen, {} spawns \
+                 found no free slot, {} emitted particles dropped (budget {} particles in {} \
+                 slices): raise its `budget`/`capacity`, or lower what is played",
+                a.name,
+                a.refused,
+                a.stolen,
+                a.last_dropped_gpu,
+                a.emits_dropped,
+                a.rows_total * a.stride,
+                a.rows_total
+            );
+        } else if !saturated {
+            a.warned = false;
+        }
+        let instances = a
+            .rows
+            .iter()
+            .filter(|r| r.state == RowState::Active && !r.emit)
+            .count() as u32;
+        let alive: u32 = (0..a.hw)
+            .filter(|r| a.rows[*r as usize].state == RowState::Active)
+            .filter_map(|r| a.row_alive(r))
+            .sum();
+        out.push(TypeDiagnostics {
+            name: a.name.clone(),
+            dispatches: counts,
+            instances,
+            culled: a.culled_rows,
+            slices_total: a.rows_total,
+            slices_used: a.slices_used(),
+            budget: a.rows_total * a.stride,
+            alive,
+            drawn: a.latest.get(c::ALIVE).copied().unwrap_or(0),
+            refused: a.refused,
+            stolen: a.stolen,
+            dropped_spawns: a.last_dropped_gpu,
+            emits: a.emitted,
+            emits_dropped: a.emits_dropped,
+            saturated,
+        });
+    }
+    diag.types = out;
+}
+
+/// The per-frame schedule of a spawner set: how many particles each spawner asks for between the
+/// previous and the current clock. `prev` is the previous clock (`-1` before the first step).
+pub(crate) fn spawn_counts(
+    spawns: &[Spawn],
+    acc: &mut [f32],
+    prev: f32,
+    time: f32,
+    moved: f32,
+) -> Vec<u32> {
+    let mut out = Vec::with_capacity(spawns.len());
+    for (i, s) in spawns.iter().enumerate() {
+        // The part of (prev, time] inside the window.
+        let (w0, w1) = s.window.unwrap_or((f32::NEG_INFINITY, f32::INFINITY));
+        // The clock starts at 0: the first step covers (0, time], not (-1, time].
+        let span = (time.min(w1) - prev.max(w0).max(0.0)).max(0.0);
+        let n = match &s.kind {
+            SpawnKind::Rate(r) => {
+                acc[i] += r.max(0.0) * span;
+                take(&mut acc[i])
+            }
+            SpawnKind::PerMeter(m) => {
+                if span > 0.0 {
+                    acc[i] += m.max(0.0) * moved;
+                }
+                take(&mut acc[i])
+            }
+            SpawnKind::Bursts(b) => b
+                .iter()
+                .filter(|(t, _)| *t > prev && *t <= time)
+                .map(|(_, n)| *n)
+                .sum(),
+            SpawnKind::OnDeathOf { .. } => 0,
+        };
+        out.push(n);
+    }
+    out
+}
+
+fn take(acc: &mut f32) -> u32 {
+    let n = acc.floor().max(0.0);
+    *acc -= n;
+    n as u32
+}
+
+/// Largest step the spawners catch up in one frame (a hitch does not become a flood).
+const MAX_SPAWN_SPAN: f32 = 0.1;
+
+/// Advances the instances of the types of module `M` by one frame and queues their dispatches.
+#[allow(clippy::too_many_arguments)]
+fn prepare<M: ParticleModule>(
+    time: Res<Time>,
+    frame_count: Res<FrameCount>,
+    queue: Option<Res<GpuCommandQueue>>,
+    modules: Res<Assets<M>>,
+    mut types: ResMut<ParticleTypes>,
+    mut gpu: GpuAssets,
+    mut recipes: ResMut<ParticleRecipes>,
+    mut jobs: ParticleJobs,
+    cameras: Query<(&Frustum, &Camera, Option<&RenderLayers>)>,
+) {
+    // Commands from earlier frames still queued (shaders loading): don't stack another one.
+    if queue.is_some_and(|q| !q.is_empty()) {
+        return;
+    }
+    // The cameras that can see the draw entities (they have no `RenderLayers`: layer 0).
+    let drawn_by = RenderLayers::default();
+    let frusta: Vec<Frustum> = cameras
+        .iter()
+        .filter(|(_, c, layers)| c.is_active && layers.is_none_or(|l| l.intersects(&drawn_by)))
+        .map(|(f, _, _)| *f)
+        .collect();
+    let dt_frame = time.delta_secs().min(1.0 / 30.0);
+    let now = time.elapsed_secs();
+    let keys: Vec<EmitterType> = types
+        .arenas
+        .iter()
+        .filter(|(_, a)| a.def.is::<M>() && a.gpu.is_some())
+        .map(|(k, _)| *k)
+        .collect();
+    for key in keys {
+        // The parent's buffers (for the events phase), cloned before borrowing the child.
+        let parent_link = types.arenas.get(&key).and_then(|a| {
+            let p = a.parent?;
+            let pg = types.arenas.get(&p.parent)?.gpu.as_ref()?;
+            pg.buffers.has_children().then(|| ParentLink {
+                per_event: p.per_event,
+                slot: p.slot,
+                counters: pg.buffers.counters().clone(),
+                events: pg.buffers.events_buffer().clone(),
+                event_capacity: pg.buffers.event_capacity(),
+            })
+        });
+        let Some(a) = types.arenas.get_mut(&key) else {
+            continue;
+        };
+        let Some(module) = modules.get(a.def.module.id().typed::<M>()) else {
+            continue;
+        };
+        let params = module.params();
+        a.step(&frusta, dt_frame, now, frame_count.0, &mut gpu);
+        let Some(g) = a.gpu.as_ref() else { continue };
+        let step = TypeStep {
+            key,
+            n_rows: a.hw,
+            n_spawn: a.requests.iter().map(|r| r.count).sum(),
+            n_requests: a.requests.len() as u32,
+            frame: a.frame,
+            seed: a.def.seed,
+            stride: a.stride,
+            cap: a.cap,
+            dt: dt_frame,
+            collision: a.def.collision,
+            stats: a.def.stats,
+            parent: parent_link,
+        };
+        queue_type::<M>(&mut recipes, &g.buffers, params, &step, &mut jobs);
+    }
+}
+
+impl Arena {
+    /// One CPU frame: frees released rows, runs the spawners, the emits and the culling, builds
+    /// the requests and uploads the table and the requests.
+    fn step(
+        &mut self,
+        frusta: &[Frustum],
+        dt_frame: f32,
+        now: f32,
+        frame_count: u32,
+        gpu: &mut GpuAssets,
+    ) {
+        self.frame = self.frame.wrapping_add(1);
+        // Rows released two frames ago had their slice cleared by the frame after: free them now.
+        for (i, r) in self.rows.iter_mut().enumerate() {
+            if r.state == RowState::Cleared {
+                r.state = RowState::Free;
+                self.free.insert(i as u32);
+            }
+        }
+        // Emits: the slices they spawn into.
+        if !self.emits.is_empty() && self.emit_rows.is_empty() {
+            let wanted = self.def.emit_slices.min(self.rows_total);
+            for _ in 0..wanted {
+                let Some(row) = self.alloc() else { break };
+                let input = InstanceInput {
+                    spawning: false,
+                    seed: 0xe317 ^ row,
+                    ..default()
+                };
+                self.init_row(row, input, true);
+                self.emit_rows.push(row);
+            }
+            if self.emit_rows.is_empty() {
+                // Every slice is taken by instances: the emits cannot go anywhere.
+                let lost: u64 = self.emits.iter().map(|e| u64::from(e.count)).sum();
+                self.emits_dropped += lost;
+                self.sign(frame_count);
+                self.emits.clear();
+            }
+        }
+        for &row in &self.emit_rows {
+            let r = &mut self.rows[row as usize];
+            r.input.time = now;
+            r.input.dt = dt_frame;
+            r.input.visible = true;
+        }
+
+        self.requests.clear();
+        self.culled_rows = 0;
+        let mut first = 0u32;
+        let hw = self.hw as usize;
+        if self.table.len() < hw {
+            self.table.resize(hw, ParticleInstance::default());
+        }
+        let max_life = self.def.max_lifetime;
+        let bounds = self.def.bounds;
+        let simulate_culled = self.def.simulate_when_culled;
+        for i in 0..hw {
+            let state = self.rows[i].state;
+            let t = &mut self.table[i];
+            t.index = i as u32;
+            match state {
+                RowState::Free | RowState::Cleared => {
+                    t.flags = 0;
+                    continue;
+                }
+                RowState::Releasing => {
+                    // One more frame with the slice cleared.
+                    t.flags = ACTIVE | RESET;
+                    self.rows[i].state = RowState::Cleared;
+                    continue;
+                }
+                RowState::Active => {}
+            }
+            let r = &mut self.rows[i];
+            r.frames = r.frames.wrapping_add(1);
+            if r.frames == 1 {
+                r.first_frame = frame_count;
+            }
+            let inp = r.input.clone();
+            let pos = inp.world_from_local.w_axis.truncate();
+            // Spawn schedule (from the clock the owner gave).
+            if inp.time < r.prev_time {
+                r.prev_time = -1.0;
+                r.acc.iter_mut().for_each(|a| *a = 0.0);
+            }
+            let reset = r.reset;
+            // Culling.
+            let mut culled = false;
+            if !r.emit && bounds != Bounds::None && !frusta.is_empty() {
+                let life = max_life.unwrap_or(1.0);
+                r.path.push_back((now, pos));
+                while r.path.len() > 2 && (now - r.path[0].0 > life || r.path.len() > 256) {
+                    r.path.pop_front();
+                }
+                let (mut lo, mut hi) = (pos, pos);
+                for (_, p) in &r.path {
+                    lo = lo.min(*p);
+                    hi = hi.max(*p);
+                }
+                let reach = match bounds {
+                    Bounds::Radius(rad) => rad,
+                    Bounds::Speed(s) => s * life,
+                    Bounds::None => 0.0,
+                };
+                let sphere = Sphere {
+                    center: Vec3A::from((lo + hi) * 0.5),
+                    radius: (hi - lo).length() * 0.5 + reach,
+                };
+                culled = !frusta.iter().any(|f| f.intersects_sphere(&sphere, true));
+            }
+            r.culled = culled;
+            if culled && !r.emit {
+                self.culled_rows += 1;
+            }
+            let paused = inp.paused;
+            let skip = !reset && !r.emit && (paused || (culled && !simulate_culled));
+            let mut flags = ACTIVE;
+            if reset {
+                flags |= RESET;
+            }
+            if skip {
+                flags |= SKIP;
+            }
+            if inp.visible && !culled {
+                flags |= VISIBLE;
+            }
+            // Spawns.
+            if !skip && !r.emit {
+                let moved = if r.have_prev {
+                    pos.distance(r.prev_matrix.w_axis.truncate())
+                } else {
+                    0.0
+                };
+                let mut counts: Vec<u32> = Vec::new();
+                if inp.spawning {
+                    let prev = r.prev_time.max(inp.time - MAX_SPAWN_SPAN);
+                    counts = spawn_counts(&self.def.spawns, &mut r.acc, prev, inp.time, moved);
+                    counts.push(std::mem::take(&mut r.pending_extra));
+                }
+                for n in counts {
+                    if n == 0 {
+                        continue;
+                    }
+                    let nf = n as f32;
+                    self.requests.push(SpawnRequest::new(
+                        pos,
+                        first,
+                        Vec3::Y,
+                        n,
+                        i as u32,
+                        inp.user,
+                        0.5 / nf,
+                        1.0 - 0.5 / nf,
+                    ));
+                    first += n;
+                    r.spawned_total += u64::from(n);
+                    r.last_spawn_frame = frame_count;
+                }
+            }
+            if !skip {
+                r.prev_time = inp.time;
+            }
+            r.history.push_back((frame_count, r.spawned_total));
+            if r.history.len() > 240 {
+                r.history.pop_front();
+            }
+            let prev_matrix = if r.have_prev {
+                r.prev_matrix
+            } else {
+                inp.world_from_local
+            };
+            r.prev_matrix = inp.world_from_local;
+            r.have_prev = true;
+            r.reset = false;
+            *t = ParticleInstance::new(
+                inp.world_from_local,
+                prev_matrix,
+                inp.params,
+                UVec4::from_array(r.child_links),
+                inp.time,
+                if skip { 0.0 } else { inp.dt },
+                r.frames,
+                inp.seed,
+                flags,
+                inp.user,
+                i as u32,
+                0,
+            );
+        }
+        // Emits become requests on the emit slices (balanced by what each already took).
+        if !self.emit_rows.is_empty() {
+            let emits = std::mem::take(&mut self.emits);
+            for e in emits {
+                let row = *self
+                    .emit_rows
+                    .iter()
+                    .min_by_key(|r| self.rows[**r as usize].emit_load)
+                    .unwrap_or(&self.emit_rows[0]);
+                self.rows[row as usize].emit_load += u64::from(e.count);
+                self.requests.push(SpawnRequest::new(
+                    e.position, first, e.normal, e.count, row, e.user, 0.0, 1.0,
+                ));
+                first = first.saturating_add(e.count);
+                self.emitted += 1;
+                let r = &mut self.rows[row as usize];
+                r.spawned_total += u64::from(e.count);
+                r.last_spawn_frame = frame_count;
+            }
+        }
+        self.upload(gpu);
+    }
+
+    fn upload(&mut self, gpu: &mut GpuAssets) {
+        let Some(g) = self.gpu.as_mut() else { return };
+        let hw = self.hw.max(1);
+        if hw > g.table_len {
+            let len = hw.next_power_of_two().min(self.rows_total).max(hw);
+            gpu.resize(&g.buffers.instances, u64::from(len));
+            g.table_len = len;
+        }
+        if self.hw > 0 {
+            let n = (self.hw as usize).min(self.table.len());
+            gpu.write_range(&g.buffers.instances, 0, &self.table[..n]);
+        }
+        let n = self.requests.len() as u32;
+        if n > 0 {
+            if n > g.requests_len {
+                let len = n.next_power_of_two();
+                gpu.resize(&g.buffers.requests, u64::from(len));
+                g.requests_len = len;
+            }
+            gpu.write_range(&g.buffers.requests, 0, &self.requests);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pool::slice_stride;
+    use bevy::math::Vec4;
+    use prism_gpu::GpuLayout;
+
+    /// Steps the spawners the way an instance does: `prev` is the previous clock.
+    fn run(spawns: &[Spawn], steps: u32, dt: f32, moved: f32) -> Vec<u32> {
+        // The arena starts an instance with the previous clock at -1.
+        let mut acc = vec![0.0; spawns.len()];
+        let mut total = vec![0u32; spawns.len()];
+        let mut prev = -1.0f32;
+        let mut t = 0.0f32;
+        for _ in 0..steps {
+            t += dt;
+            let n = spawn_counts(spawns, &mut acc, prev.max(t - MAX_SPAWN_SPAN), t, moved);
+            for (a, b) in total.iter_mut().zip(n) {
+                *a += b;
+            }
+            prev = t;
+        }
+        total
+    }
+
+    #[test]
+    fn a_rate_is_rate_times_time_to_the_particle() {
+        // 400/s for 10 s at 60 Hz: 4000 (the accumulator carries the fraction).
+        let n = run(&[Spawn::rate(400.0)], 600, 1.0 / 60.0, 0.0);
+        assert!((3999..=4000).contains(&n[0]), "{n:?}");
+        // A window cuts it: 120/s between 0.05 s and 0.6 s = 66.
+        let n = run(
+            &[Spawn::rate(120.0).window(0.05, 0.6)],
+            120,
+            1.0 / 60.0,
+            0.0,
+        );
+        assert!((65..=66).contains(&n[0]), "{n:?}");
+    }
+
+    #[test]
+    fn bursts_fire_once_and_spawners_add_up() {
+        let spawns = [
+            Spawn::bursts([(0.0, 200), (0.4, 80)]),
+            Spawn::rate(60.0),
+            Spawn::on_death_of("parent", 5),
+        ];
+        let n = run(&spawns, 60, 1.0 / 60.0, 0.0);
+        // The first burst fires on the first step (clock 1/60 > 0), the second at 0.4 s.
+        assert_eq!(n[0], 280);
+        assert!((59..=60).contains(&n[1]), "{n:?}");
+        // A sub-emitter spawns nothing from the CPU.
+        assert_eq!(n[2], 0);
+        // Added up: what the instance asks for in total.
+        assert!(n.iter().sum::<u32>() >= 339);
+    }
+
+    #[test]
+    fn per_meter_follows_the_distance() {
+        // 10 per meter, 0.1 m per step, 30 steps: 3 m, 30 particles.
+        let n = run(&[Spawn::per_meter(10.0)], 30, 1.0 / 60.0, 0.1);
+        assert!((29..=30).contains(&n[0]), "{n:?}");
+        // Standing still spawns nothing.
+        assert_eq!(run(&[Spawn::per_meter(10.0)], 30, 1.0 / 60.0, 0.0)[0], 0);
+    }
+
+    #[test]
+    fn spawn_ends_are_known_when_they_exist() {
+        assert_eq!(Spawn::burst_at(0.4, 3).ends_at(), Some(0.4));
+        assert_eq!(Spawn::rate(1.0).window(0.1, 2.0).ends_at(), Some(2.0));
+        assert_eq!(Spawn::rate(1.0).ends_at(), None);
+        assert_eq!(Spawn::per_meter(1.0).ends_at(), None);
+    }
+
+    #[test]
+    fn slices_are_aligned_to_the_workgroup() {
+        // Below 256 a power of two (a workgroup holds whole slices), above a multiple of 256.
+        for (cap, stride) in [
+            (1, 16),
+            (16, 16),
+            (17, 32),
+            (64, 64),
+            (100, 128),
+            (256, 256),
+            (257, 512),
+            (2000, 2048),
+            (1_048_576, 1_048_576),
+        ] {
+            assert_eq!(slice_stride(cap), stride, "capacity {cap}");
+            assert!(256 % stride == 0 || stride % 256 == 0);
+        }
+    }
+
+    #[test]
+    fn the_instance_row_is_240_bytes() {
+        // The CPU table, the WGSL struct and the kernels agree on this.
+        assert_eq!(<ParticleInstance as GpuLayout>::SIZE, 240);
+        assert_eq!(<SpawnRequest as GpuLayout>::SIZE, 48);
+        assert_eq!(std::mem::size_of::<ParticleInstance>(), 240);
+        let _ = Vec4::ZERO;
+    }
+}

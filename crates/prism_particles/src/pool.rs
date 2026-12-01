@@ -1,12 +1,14 @@
-//! A pool: a module's particle buffers, and the per-frame recording of its spawn, update, collide,
-//! sort, compact and draw stages.
+//! The GPU side of an emitter type's arena ([`ParticleBuffers`]) and the per-frame recording of
+//! its begin, update, spawn, events, compact, sort and draw stages.
 //!
-//! The pool is the simulation primitive. Something above it (`prism_vfx`'s `ParticleEffect`
-//! today, the instance arena of the next sessions) decides **what to spawn and when**: it creates
-//! the pool with [`create_pool`], and every frame describes the step with a [`StepSpec`] and calls
-//! [`queue_step`]. The pool records, for all pools of all modules, in this order: begins, spawns,
-//! updates, events (children read what their parents wrote this frame), then the compact, sort and
-//! draw stages.
+//! An **arena** is the memory of one emitter type: one hot buffer, one cold buffer and one free
+//! list, cut into **slices** of `stride` slots, one slice per live instance (see
+//! [`crate::arena`] for the allocator and the instance table). Every stage is **one dispatch per
+//! type**, whatever the number of instances: the kernels find a slot's instance as
+//! `slot / stride` and read its transform, time and parameters from the instance table.
+//!
+//! The recording order across all types of a frame is: begins, updates, spawns, events (children
+//! read what their parents wrote this frame), then each type's compact, sort and draw stages.
 
 use std::marker::PhantomData;
 
@@ -19,16 +21,18 @@ use prism_gpu::prelude::*;
 use prism_instances::{GpuInstances, InstanceTransform};
 use prism_std::prelude::{ArgsFromCount, Compact, RadixSort, SortScratch};
 
+use crate::emitter::EmitterType;
 use crate::kernels::{
-    ParticleBegin, ParticleCollideKernel, ParticleGather, ParticleKeys, ParticleSim, ParticleSplit,
-    ParticleStats,
+    ParticleAlive, ParticleBegin, ParticleCollideKernel, ParticleEventArgs, ParticleGather,
+    ParticleKeys, ParticleSim, ParticleSplit,
 };
 use crate::layout::ParticleLayout;
 use crate::module::{ParticleCollide, ParticleModule};
 use crate::render::ParticleRender;
 use crate::types::{
-    KeyId, Particle, ParticleCollideSettings, ParticleCore, ParticleFrame, ParticleGatherSettings,
-    counters as c,
+    DeathEvent, KeyId, ParticleBeginSettings, ParticleCollideSettings, ParticleCore,
+    ParticleEventSettings, ParticleFrame, ParticleGatherSettings, ParticleInstance,
+    ParticleKeySettings, SpawnRequest, counters as c,
 };
 
 /// Particle draw order.
@@ -67,11 +71,15 @@ impl Default for ParticleCollision {
     }
 }
 
-/// What a pool needs when it is created.
+/// What the GPU side of a type needs when it is created.
 #[derive(Clone, Debug)]
-pub struct PoolSpec {
+pub struct BufferSpec {
     /// Name for entity names and labels (`embers`).
-    pub name: &'static str,
+    pub name: String,
+    /// Instance rows (slices) in the arena.
+    pub rows: u32,
+    /// Slots per slice (see [`slice_stride`]).
+    pub stride: u32,
     /// Draw order.
     pub sort: ParticleSort,
     /// Collision response (only with `collide = Depth`).
@@ -80,11 +88,25 @@ pub struct PoolSpec {
     pub render: Option<ParticleRender>,
 }
 
-/// A pool's GPU buffers (created when the pool appears). Tests and examples can read them (via
-/// `CpuMirror`).
+/// Slots per slice for a per-instance capacity: a power of two from 16 up to 256 (so a workgroup
+/// of 256 holds whole slices and aggregates each slice's free list with one atomic), or a multiple
+/// of 256 above that. The slots between `capacity` and the stride stay empty.
+pub fn slice_stride(capacity: u32) -> u32 {
+    let cap = capacity.max(1);
+    if cap <= 256 {
+        cap.next_power_of_two().max(16)
+    } else {
+        cap.div_ceil(256) * 256
+    }
+}
+
+/// A type's GPU buffers (created when the type's arena appears). Tests and examples can read
+/// them (via `CpuMirror`).
 #[derive(Component, Clone)]
 pub struct ParticleBuffers {
-    capacity: u32,
+    slots: u32,
+    stride: u32,
+    rows: u32,
     particles: GpuBuffer<ParticleCore>,
     /// The layout's cold buffer, as `vec4`s (see [`ParticleBuffers::looks_as`]).
     looks: GpuBuffer<Vec4>,
@@ -92,9 +114,11 @@ pub struct ParticleBuffers {
     iota: Option<GpuBuffer<u32>>,
     dead: GpuBuffer<u32>,
     counters: GpuBuffer<u32>,
-    events: GpuBuffer<Particle>,
-    dummy_particles: GpuBuffer<Particle>,
-    dummy_counters: GpuBuffer<u32>,
+    pub(crate) instances: GpuBuffer<ParticleInstance>,
+    pub(crate) requests: GpuBuffer<SpawnRequest>,
+    events: GpuBuffer<DeathEvent>,
+    event_capacity: u32,
+    dummy_events: GpuBuffer<DeathEvent>,
     pairs: GpuBuffer<KeyId>,
     flags: GpuBuffer<u32>,
     alive: GpuBuffer<KeyId>,
@@ -103,7 +127,7 @@ pub struct ParticleBuffers {
     vals: GpuBuffer<u32>,
     scratch: Option<SortScratch>,
     args: GpuBuffer<DispatchIndirectArgs>,
-    event_args: GpuBuffer<DispatchIndirectArgs>,
+    event_args: GpuBuffer<u32>,
     draw: GpuBuffer<InstanceTransform>,
     extras: GpuBuffer<Vec4>,
     write_extras: bool,
@@ -114,11 +138,19 @@ pub struct ParticleBuffers {
 }
 
 impl ParticleBuffers {
-    /// Capacity.
+    /// Total slots of the arena (`rows * stride`).
     pub fn capacity(&self) -> u32 {
-        self.capacity
+        self.slots
     }
-    /// Position, age, velocity and lifetime of each slot (`life <= 0` = dead).
+    /// Slots per instance slice.
+    pub fn stride(&self) -> u32 {
+        self.stride
+    }
+    /// Instance rows (slices) of the arena.
+    pub fn rows(&self) -> u32 {
+        self.rows
+    }
+    /// Position, age, velocity and lifetime of each slot (`life <= 0` = dead slot).
     pub fn particles(&self) -> &GpuBuffer<ParticleCore> {
         &self.particles
     }
@@ -131,9 +163,14 @@ impl ParticleBuffers {
     pub fn cold_stride(&self) -> u32 {
         self.cold_stride
     }
-    /// Counters (indices in [`crate::types::counters`]).
+    /// Counters (indices in [`crate::types::counters`]; row 0 is the type's, row `1 + r` the
+    /// instance of table row `r`).
     pub fn counters(&self) -> &GpuBuffer<u32> {
         &self.counters
+    }
+    /// The instance table, one row per slice.
+    pub fn instances(&self) -> &GpuBuffer<ParticleInstance> {
+        &self.instances
     }
     /// Live count from `Compact` (`[0]`), the one used for drawing.
     pub fn count(&self) -> &GpuBuffer<u32> {
@@ -156,33 +193,48 @@ impl ParticleBuffers {
     pub fn draw_entity(&self) -> Option<Entity> {
         self.draw_entity
     }
-    /// Is the pool a parent (does it record death events)?
+    /// Is the type a parent (does it record death events)?
     pub fn has_children(&self) -> bool {
         self.has_children
     }
+    pub(crate) fn events_buffer(&self) -> &GpuBuffer<DeathEvent> {
+        &self.events
+    }
+    /// Capacity of the death-event buffer (0 until the type has a child).
+    pub fn event_capacity(&self) -> u32 {
+        if self.has_children {
+            self.event_capacity
+        } else {
+            0
+        }
+    }
 }
 
-/// Pool system sets (`PreUpdate`).
+/// Pool system sets (`PreUpdate`), in this order. Owners of instances (the `VfxPlayer` systems)
+/// run between `Tick` and `Init`.
 #[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ParticleSystems {
-    /// Creates the buffers of new pools.
+    /// Publishes the frame number to [`ParticleTypes`](crate::ParticleTypes).
+    Tick,
+    /// Creates the buffers of new types.
     Init,
-    /// Prepares each pool's dispatches.
+    /// Advances the instances and prepares each type's dispatches.
     Prepare,
-    /// Records the dispatches (all phases of all pools, in order).
+    /// Records the dispatches (all phases of all types, in order).
     Record,
 }
 
 type Recipe = Box<dyn FnOnce(&mut GpuCommands) + Send + Sync>;
 
-/// The frame's dispatches, per phase (all phases of all pools, in this order).
+/// The frame's dispatches, per phase (all phases of all types, in this order). Each one remembers
+/// the type it belongs to, for the per-type dispatch count of [`crate::ParticleDiagnostics`].
 #[derive(Resource, Default)]
 pub struct ParticleRecipes {
-    begin: Vec<Recipe>,
-    spawn: Vec<Recipe>,
-    update: Vec<Recipe>,
-    events: Vec<Recipe>,
-    post: Vec<Recipe>,
+    begin: Vec<(EmitterType, Recipe)>,
+    update: Vec<(EmitterType, Recipe)>,
+    spawn: Vec<(EmitterType, Recipe)>,
+    events: Vec<(EmitterType, Recipe)>,
+    post: Vec<(EmitterType, Recipe)>,
 }
 
 pub(crate) fn build(app: &mut App) {
@@ -190,6 +242,7 @@ pub(crate) fn build(app: &mut App) {
         .configure_sets(
             PreUpdate,
             (
+                ParticleSystems::Tick,
                 ParticleSystems::Init,
                 ParticleSystems::Prepare,
                 ParticleSystems::Record,
@@ -199,13 +252,13 @@ pub(crate) fn build(app: &mut App) {
         .add_systems(PreUpdate, record.in_set(ParticleSystems::Record));
 }
 
-/// The collision jobs of the pools (to update their per-frame settings).
+/// The collision jobs of the types (to update their per-frame settings).
 #[derive(SystemParam)]
 pub struct ParticleJobs<'w, 's> {
     collide: Query<'w, 's, &'static mut ParticleCollideKernel>,
 }
 
-fn collide_settings(s: &ParticleCollision, dt: f32) -> ParticleCollideSettings {
+fn collide_settings(s: &ParticleCollision, dt: f32, stride: u32) -> ParticleCollideSettings {
     let mut v = ParticleCollideSettings::default();
     v.dt = dt;
     v.bounce = s.bounce;
@@ -213,26 +266,27 @@ fn collide_settings(s: &ParticleCollision, dt: f32) -> ParticleCollideSettings {
     v.floor = s.floor.unwrap_or(0.0);
     v.thickness = s.thickness;
     v.has_floor = u32::from(s.floor.is_some());
+    v.stride = stride;
     v
 }
 
-/// Creates the buffers, the per-camera job and the draw entity of a pool of module `M`. Returns
-/// the buffers (a component for the owner's entity) and the entities the pool created, which the
-/// owner despawns when it goes away.
-pub fn create_pool<M: ParticleModule>(
+/// Creates the buffers, the per-camera job and the draw entity of a type of module `M`. Returns
+/// the buffers and the entities the type created, which the owner despawns when it goes away.
+pub(crate) fn create_buffers<M: ParticleModule>(
     commands: &mut Commands,
     gpu: &mut GpuAssets,
     meshes: &mut Assets<Mesh>,
-    spec: &PoolSpec,
+    spec: &BufferSpec,
+    table_len: u32,
+    requests_len: u32,
 ) -> (ParticleBuffers, Vec<Entity>) {
     type Cold<M> = <<M as ParticleModule>::Layout as ParticleLayout>::Cold;
     let info = M::info();
-    let cap = info.capacity.max(1);
-    let n = u64::from(cap);
+    let rows = spec.rows.max(1);
+    let slots = rows * spec.stride;
+    let n = u64::from(slots);
     let collide = info.collide == ParticleCollide::Depth;
     let sort = spec.sort == ParticleSort::BackToFront;
-    let mut init_counters = vec![0u32; c::LEN];
-    init_counters[c::DEAD] = cap;
     let cold_size = <Cold<M> as GpuLayout>::SIZE;
     assert!(
         cold_size.is_multiple_of(16),
@@ -241,18 +295,29 @@ pub fn create_pool<M: ParticleModule>(
     );
     let cold: GpuBuffer<Cold<M>> = gpu.buffer_uninit(n);
     let write_extras = spec.render.as_ref().is_some_and(|r| r.extras);
+    let table: Vec<ParticleInstance> = (0..table_len.max(1))
+        .map(|i| {
+            let mut r = ParticleInstance::default();
+            r.index = i;
+            r
+        })
+        .collect();
     let mut b = ParticleBuffers {
-        capacity: cap,
+        slots,
+        stride: spec.stride,
+        rows,
         particles: gpu.buffer_uninit(n), // zeroed by wgpu: life = 0 → all dead
         looks: GpuBuffer::from_handle(cold.handle().clone()),
         cold_stride: (cold_size / 16) as u32,
         // No per-camera kernel: `Compact` gathers the live indices directly.
-        iota: (!(collide || sort)).then(|| gpu.buffer((0..cap).collect())),
-        dead: gpu.buffer((0..cap).collect()),
-        counters: gpu.buffer(init_counters),
-        events: gpu.buffer(vec![Particle::default()]),
-        dummy_particles: gpu.buffer(vec![Particle::default()]),
-        dummy_counters: gpu.buffer(vec![0u32; c::LEN]),
+        iota: (!(collide || sort)).then(|| gpu.buffer((0..slots).collect())),
+        dead: gpu.buffer_uninit(n),
+        counters: gpu.buffer_uninit(c::len(rows as usize) as u64),
+        instances: gpu.buffer(table),
+        requests: gpu.buffer(vec![SpawnRequest::default(); requests_len.max(1) as usize]),
+        events: gpu.buffer(vec![DeathEvent::default()]),
+        event_capacity: 0,
+        dummy_events: gpu.buffer(vec![DeathEvent::default()]),
         pairs: gpu.buffer_uninit(if collide || sort { n } else { 1 }),
         flags: gpu.buffer_uninit(n),
         alive: gpu.buffer_uninit(if collide || sort { n } else { 1 }),
@@ -261,7 +326,7 @@ pub fn create_pool<M: ParticleModule>(
         vals: gpu.buffer_uninit(n),
         scratch: sort.then(|| SortScratch::new(gpu, n, true)),
         args: gpu.indirect_dispatch_args(DispatchIndirectArgs::new(0, 1, 1)),
-        event_args: gpu.indirect_dispatch_args(DispatchIndirectArgs::new(0, 1, 1)),
+        event_args: gpu.indirect_counter(),
         draw: gpu.buffer_uninit(n),
         extras: if write_extras {
             gpu.buffer_uninit(n)
@@ -283,7 +348,8 @@ pub fn create_pool<M: ParticleModule>(
                     pairs: b.pairs.clone(),
                     flags: b.flags.clone(),
                     counters: b.counters.clone(),
-                    settings: collide_settings(&spec.collision, 0.0),
+                    instances: b.instances.clone(),
+                    settings: collide_settings(&spec.collision, 0.0, spec.stride),
                     view: ViewBinding,
                     depth: ViewBinding,
                     normal: ViewBinding,
@@ -302,6 +368,8 @@ pub fn create_pool<M: ParticleModule>(
                     particles: b.particles.clone(),
                     pairs: b.pairs.clone(),
                     flags: b.flags.clone(),
+                    instances: b.instances.clone(),
+                    settings: ParticleKeySettings::new(spec.stride),
                     view: ViewBinding,
                 },
                 Dispatch::per_element(&b.particles),
@@ -337,51 +405,67 @@ pub fn create_pool<M: ParticleModule>(
     (b, owned)
 }
 
-/// A pool with children (sub-emitters) writes death events: gives it an event buffer with its
-/// capacity. Idempotent.
-pub fn link_parent(gpu: &mut GpuAssets, parent: &mut ParticleBuffers) {
+/// A type with children (sub-emitters) writes death events: gives it an event buffer with one
+/// slot per particle. Idempotent.
+pub(crate) fn link_parent(gpu: &mut GpuAssets, parent: &mut ParticleBuffers) {
     if !parent.has_children {
         parent.has_children = true;
-        parent.events = gpu.buffer_uninit(u64::from(parent.capacity));
+        parent.event_capacity = parent.slots;
+        parent.events = gpu.buffer_uninit(u64::from(parent.slots));
     }
 }
 
-/// One frame of a pool, as its owner describes it.
-#[derive(Clone, Copy, Debug)]
-pub struct StepSpec {
-    /// Particles to spawn this frame.
-    pub spawn_n: u32,
-    /// Time step (s).
-    pub dt: f32,
-    /// Time (s).
-    pub time: f32,
-    /// Simulation frame of the pool (increments every step; seeds the hashes).
-    pub frame: u32,
-    /// Pool seed.
-    pub seed: u32,
-    /// The emitter's transform (`SpawnInput.origin`, `SpawnInput.world_from_local`).
-    pub world_from_local: Mat4,
-    /// Collision response of this frame.
-    pub collision: ParticleCollision,
-    /// Also record the stats stage (`ParticleEffectStats`).
-    pub stats: bool,
+/// A type's parent, as its child's recording needs it.
+#[derive(Clone)]
+pub(crate) struct ParentLink {
+    /// Death events per parent particle.
+    pub per_event: u32,
+    /// Which of the parent instance's `children` the child's rows are.
+    pub slot: u32,
+    pub counters: GpuBuffer<u32>,
+    pub events: GpuBuffer<DeathEvent>,
+    pub event_capacity: u32,
 }
 
-/// Queues one frame of the pool `b` of module `M` (spawns, update, children's spawns, compact,
-/// sort and draw). `parent`: the parent pool and the number of children per death
-/// (sub-emitter).
-pub fn queue_step<M: ParticleModule>(
+/// One frame of a type, as its arena describes it.
+#[derive(Clone)]
+pub(crate) struct TypeStep {
+    pub key: EmitterType,
+    /// Instance rows in use (the high-water mark of the allocator).
+    pub n_rows: u32,
+    /// Spawn threads this frame (the sum of the requests' counts) and requests.
+    pub n_spawn: u32,
+    pub n_requests: u32,
+    pub frame: u32,
+    pub seed: u32,
+    /// Slots per slice and usable particles per slice.
+    pub stride: u32,
+    pub cap: u32,
+    /// Time step, for the collision thickness.
+    pub dt: f32,
+    pub collision: ParticleCollision,
+    /// Also record the stats stage (`EmitterStats`).
+    pub stats: bool,
+    pub parent: Option<ParentLink>,
+}
+
+/// Queues one frame of the type `b` of module `M`: begin, update, spawns, children's spawns
+/// (recorded later), and the compact, sort and draw stages. Each stage is **one dispatch for the
+/// whole type**.
+pub(crate) fn queue_type<M: ParticleModule>(
     recipes: &mut ParticleRecipes,
     b: &ParticleBuffers,
     params: M::Params,
-    step: &StepSpec,
-    parent: Option<(&ParticleBuffers, u32)>,
+    step: &TypeStep,
     jobs: &mut ParticleJobs,
 ) {
+    if step.n_rows == 0 {
+        return;
+    }
     if let Some(job) = b.view_job
         && let Ok(mut k) = jobs.collide.get_mut(job)
     {
-        let s = collide_settings(&step.collision, step.dt);
+        let s = collide_settings(&step.collision, step.dt, step.stride);
         if k.settings.dt != s.dt || k.settings.bounce != s.bounce {
             k.settings = s;
         } else {
@@ -390,69 +474,96 @@ pub fn queue_step<M: ParticleModule>(
     }
     let flags = u32::from(b.has_children) | (u32::from(b.has_view) << 1);
     let mut frame = ParticleFrame::default();
-    frame.world_from_local = step.world_from_local;
-    frame.dt = step.dt;
-    frame.time = step.time;
     frame.frame = step.frame;
     frame.phase = 2;
-    frame.spawn_n = step.spawn_n;
+    frame.n_spawn = step.n_spawn;
+    frame.n_requests = step.n_requests;
+    frame.n_slots = step.n_rows * step.stride;
+    frame.stride = step.stride;
+    frame.cap = step.cap;
     frame.seed = step.seed;
-    frame.per_event = parent.map_or(0, |p| p.1);
     frame.flags = flags;
-    let (pe, pc) = parent.map_or(
-        (b.dummy_particles.clone(), b.dummy_counters.clone()),
-        |(p, _)| (p.events.clone(), p.counters.clone()),
-    );
+    let events = if b.has_children {
+        b.events.clone()
+    } else {
+        b.dummy_events.clone()
+    };
     let sim = ParticleSim::<M> {
         particles: b.particles.clone(),
         looks: b.looks_as::<M::Layout>(),
         dead: b.dead.clone(),
         counters: b.counters.clone(),
-        events: b.events.clone(),
-        parent_events: pe,
-        parent_counters: pc.clone(),
+        instances: b.instances.clone(),
+        events,
+        requests: b.requests.clone(),
         flags: b.flags.clone(),
         params,
         frame,
         _m: PhantomData,
     };
+    let key = step.key;
     let st = GpuStage::FrameStart;
-    let counters = b.counters.clone();
-    recipes.begin.push(Box::new(move |gpu| {
-        gpu.dispatch(ParticleBegin { counters })
-            .threads(1)
-            .stage(st);
-    }));
-    if step.spawn_n > 0 {
-        let mut k = sim.clone();
-        k.frame.phase = 1;
-        let n = step.spawn_n;
-        recipes.spawn.push(Box::new(move |gpu| {
-            gpu.dispatch(k).threads(n).stage(st);
-        }));
+    {
+        let k = ParticleBegin {
+            counters: b.counters.clone(),
+            instances: b.instances.clone(),
+            settings: ParticleBeginSettings::new(step.n_rows),
+        };
+        let n = step.n_rows + 1;
+        recipes.begin.push((
+            key,
+            Box::new(move |gpu| {
+                gpu.dispatch(k).threads(n).stage(st);
+            }),
+        ));
     }
     {
         let k = sim.clone();
-        let particles = b.particles.clone();
-        recipes.update.push(Box::new(move |gpu| {
-            gpu.dispatch(k).per_element(&particles).stage(st);
-        }));
+        let n = step.n_rows * step.stride;
+        recipes.update.push((
+            key,
+            Box::new(move |gpu| {
+                gpu.dispatch(k).threads(n).stage(st);
+            }),
+        ));
     }
-    if parent.is_some() {
+    if step.n_spawn > 0 {
+        let mut k = sim.clone();
+        k.frame.phase = 1;
+        let n = step.n_spawn;
+        recipes.spawn.push((
+            key,
+            Box::new(move |gpu| {
+                gpu.dispatch(k).threads(n).stage(st);
+            }),
+        ));
+    }
+    if let Some(p) = &step.parent {
         let mut k = sim.clone();
         k.frame.phase = 3;
+        k.frame.per_event = p.per_event;
+        k.frame.link_slot = p.slot;
+        k.events = p.events.clone();
         let args = b.event_args.clone();
-        recipes.events.push(Box::new(move |gpu| {
-            gpu.run(ArgsFromCount::new(&pc, &args, 256).count_index(c::EVENTS as u32))
-                .stage(st);
-            gpu.dispatch(k).indirect(&args, 0).stage(st);
-        }));
+        let ea = ParticleEventArgs {
+            counters: b.counters.clone(),
+            parent_counters: p.counters.clone(),
+            args: args.clone(),
+            settings: ParticleEventSettings::new(p.event_capacity),
+        };
+        recipes.events.push((
+            key,
+            Box::new(move |gpu| {
+                gpu.dispatch(ea).threads(1).stage(st);
+                gpu.dispatch(k).indirect(&args, 0).stage(st);
+            }),
+        ));
     }
     let b2 = b.clone();
     let stats = step.stats;
     recipes
         .post
-        .push(Box::new(move |gpu| post(gpu, &b2, stats)));
+        .push((key, Box::new(move |gpu| post(gpu, &b2, stats))));
 }
 
 /// Live → (order) → instances.
@@ -483,6 +594,8 @@ fn post(gpu: &mut GpuCommands, b: &ParticleBuffers, stats: bool) {
     }
     gpu.run(ArgsFromCount::new(&b.count, &b.args, 256))
         .stage(st);
+    // Unsorted, the "keys" are the compacted indices (ascending: 0 inversions).
+    let keys = if b.iota.is_some() { &b.vals } else { &b.keys };
     let gather = ParticleGather {
         particles: b.particles.clone(),
         looks: b.looks.clone(),
@@ -490,34 +603,44 @@ fn post(gpu: &mut GpuCommands, b: &ParticleBuffers, stats: bool) {
         count: b.count.clone(),
         draw: b.draw.clone(),
         extras: b.extras.clone(),
-        settings: ParticleGatherSettings::new(b.cold_stride, u32::from(b.write_extras)),
+        keys: keys.clone(),
+        counters: b.counters.clone(),
+        settings: ParticleGatherSettings::new(
+            b.cold_stride,
+            u32::from(b.write_extras),
+            u32::from(stats),
+        ),
     };
     gpu.dispatch(gather).indirect(&b.args, 0).stage(st);
     if stats {
-        // Unsorted, the "keys" are the compacted indices (ascending: 0 inversions).
-        let keys = if b.iota.is_some() { &b.vals } else { &b.keys };
-        let s = ParticleStats {
-            keys: keys.clone(),
+        let alive = ParticleAlive {
             count: b.count.clone(),
             counters: b.counters.clone(),
         };
-        gpu.dispatch(s).per_element(keys).stage(st);
+        gpu.dispatch(alive).threads(1).stage(st);
     }
 }
 
-/// Records all phases of all pools, in order: begins, spawns, updates, events (children read
-/// what their parents wrote this frame) and the rest.
-fn record(mut gpu: GpuCommands, mut recipes: ResMut<ParticleRecipes>) {
+/// Records all phases of all types, in order: begins, updates, spawns, events (children read
+/// what their parents wrote this frame) and the rest. Counts the dispatches each type recorded.
+fn record(
+    mut gpu: GpuCommands,
+    mut recipes: ResMut<ParticleRecipes>,
+    mut diag: ResMut<crate::arena::ParticleDiagnostics>,
+) {
     let r = &mut *recipes;
+    diag.begin_frame();
     for list in [
         &mut r.begin,
-        &mut r.spawn,
         &mut r.update,
+        &mut r.spawn,
         &mut r.events,
         &mut r.post,
     ] {
-        for f in list.drain(..) {
+        for (key, f) in list.drain(..) {
+            let before = gpu.pending();
             f(&mut gpu);
+            diag.add_dispatches(key, gpu.pending().saturating_sub(before) as u32);
         }
     }
 }

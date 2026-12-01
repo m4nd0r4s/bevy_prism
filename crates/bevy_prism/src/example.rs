@@ -15,6 +15,7 @@
 //! | `PRISM_SCALE_FACTOR=f` | fixes the window's scale factor (e.g. `1` = 1 physical pixel per logical pixel on a Retina display; to measure performance independently of the display) |
 //! | `PRISM_EXIT_AFTER` (time) | the examples with a time-based check call [`fixed_step_under_check`]: `Time` advances a fixed step per frame, so the result does not depend on the fps |
 //! | `F11` (key) | toggles borderless fullscreen (the example windows are resizable) |
+//! | `PRISM_GPU_TIMINGS_NODES=1` | with `PRISM_GPU_TIMINGS=1`, also prints the mean GPU time of each node (the dispatches of a frame, by name) |
 //! | `PRISM_GPU_TIMINGS=1` | enables the [`PrismTimings`](prism_compute::PrismTimings) and prints the mean GPU time per frame in the output (sum of Prism's nodes; with timings enabled, one compute pass per dispatch) |
 //!
 //! ```no_run
@@ -314,6 +315,8 @@ struct Harness {
     screenshot_state: ShotState,
     /// Sum of the `PrismTimings` nodes in each resolved frame (with `PRISM_GPU_TIMINGS=1`).
     gpu_ms: Vec<f64>,
+    /// Per-node GPU time of each resolved frame (only with `PRISM_GPU_TIMINGS_NODES=1`).
+    gpu_nodes: Vec<Vec<(String, f64)>>,
     /// Main world CPU time per frame (from `First` to the end of `Last`), ms.
     cpu_ms: Vec<f32>,
     cpu_start: Option<std::time::Instant>,
@@ -447,6 +450,11 @@ fn gpu_timings(timings: Option<Res<prism_compute::PrismTimings>>, mut harness: R
     if t.frames != harness.gpu_frame && !t.nodes.is_empty() {
         harness.gpu_frame = t.frames;
         harness.gpu_ms.push(t.total_ms());
+        if std::env::var("PRISM_GPU_TIMINGS_NODES").is_ok_and(|v| v == "1") {
+            harness
+                .gpu_nodes
+                .push(t.nodes.iter().map(|n| (n.name.clone(), n.gpu_ms)).collect());
+        }
     }
 }
 
@@ -855,6 +863,29 @@ fn count_frames(
             v[v.len() / 2],
             tail.len()
         );
+    }
+    if !h.gpu_nodes.is_empty() {
+        // Mean time per frame of each node (nodes with the same name, e.g. one per dispatch of a
+        // type, are summed within a frame).
+        let tail = &h.gpu_nodes[h.gpu_nodes.len() / 4..];
+        let mut sum: Vec<(String, f64)> = Vec::new();
+        for frame in tail {
+            for (name, ms) in frame {
+                match sum.iter_mut().find(|(n, _)| n == name) {
+                    Some((_, t)) => *t += ms,
+                    None => sum.push((name.clone(), *ms)),
+                }
+            }
+        }
+        if let Some(last) = tail.last() {
+            let order: Vec<String> = last.iter().map(|(n, ms)| format!("{n} {ms:.3}")).collect();
+            println!("GPU node order in the last frame: {}", order.join(" | "));
+        }
+        sum.sort_by(|a, b| b.1.total_cmp(&a.1));
+        println!("GPU per node (mean ms per frame, excluding the first 25%):");
+        for (name, t) in sum.iter().take(24) {
+            println!("  {:>7.3}  {name}", t / tail.len() as f64);
+        }
     }
     if h.screenshot_state == ShotState::Saved
         && let Some(p) = &h.screenshot

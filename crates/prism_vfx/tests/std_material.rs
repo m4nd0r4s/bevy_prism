@@ -1,6 +1,7 @@
 //! `StdParticleMaterial` (VFX session V1): a soft disc without a texture, a flipbook that plays
 //! over the particle's life, the blend modes and the soft fade against the scene depth. Rendered
 //! offscreen with time frozen, so the captures are stable.
+#![allow(deprecated)] // these tests drive the `ParticleEffect` wrapper
 
 use std::time::Duration;
 

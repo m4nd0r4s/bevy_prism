@@ -1,6 +1,6 @@
 //! The `prism_particles` kernels: the per-module simulation ([`ParticleSim`], generated from a
 //! template that calls the user's `spawn()`/`update()` through the module's layout) and the fixed
-//! steps (begin, per-camera keys/collision, split, instance gather, stats). The fixed shaders are
+//! steps (begin, per-camera keys/collision, split, instance gather, drawn count). The fixed shaders are
 //! registered as `embedded://prism_particles/k/<kernel>.wesl`; the simulation one as
 //! `prism_gen/particles_<module>.wesl` (stable handle, like the material templates).
 
@@ -19,15 +19,36 @@ use prism_instances::InstanceTransform;
 use crate::layout::ParticleLayout;
 use crate::module::{LutKind, ParticleModule};
 use crate::types::{
-    KeyId, Particle, ParticleCollideSettings, ParticleCore, ParticleFrame, ParticleGatherSettings,
+    DeathEvent, KeyId, Particle, ParticleBeginSettings, ParticleCollideSettings, ParticleCore,
+    ParticleEventSettings, ParticleFrame, ParticleGatherSettings, ParticleInstance,
+    ParticleKeySettings, SpawnRequest,
 };
 
-/// Start of an effect's frame (one thread).
+/// Start of a type's frame: one thread per counter row.
 #[derive(Kernel, Clone)]
 #[kernel(shader = "embedded://prism_particles/k/particle_begin.wesl")]
 pub(crate) struct ParticleBegin {
     #[storage(read_write, atomic)]
     pub counters: GpuBuffer<u32>,
+    #[storage(read)]
+    pub instances: GpuBuffer<ParticleInstance>,
+    #[param]
+    pub settings: ParticleBeginSettings,
+}
+
+/// Sub-emitters: the parent's event count into this type's counters, and the indirect arguments
+/// of the events phase.
+#[derive(Kernel, Clone)]
+#[kernel(shader = "embedded://prism_particles/k/particle_event_args.wesl")]
+pub(crate) struct ParticleEventArgs {
+    #[storage(read_write, atomic)]
+    pub counters: GpuBuffer<u32>,
+    #[storage(read)]
+    pub parent_counters: GpuBuffer<u32>,
+    #[storage(write)]
+    pub args: GpuBuffer<u32>,
+    #[param]
+    pub settings: ParticleEventSettings,
 }
 
 /// Per-camera key and alive flag, without collision.
@@ -40,6 +61,10 @@ pub(crate) struct ParticleKeys {
     pub pairs: GpuBuffer<KeyId>,
     #[storage(write)]
     pub flags: GpuBuffer<u32>,
+    #[storage(read)]
+    pub instances: GpuBuffer<ParticleInstance>,
+    #[param]
+    pub settings: ParticleKeySettings,
     #[view]
     pub view: ViewBinding,
 }
@@ -59,6 +84,8 @@ pub(crate) struct ParticleCollideKernel {
     pub flags: GpuBuffer<u32>,
     #[storage(read_write, atomic)]
     pub counters: GpuBuffer<u32>,
+    #[storage(read)]
+    pub instances: GpuBuffer<ParticleInstance>,
     #[uniform]
     pub settings: ParticleCollideSettings,
     #[view]
@@ -101,16 +128,20 @@ pub(crate) struct ParticleGather {
     /// Per-particle extras (`ParticleMaterial::EXTRAS`); a one-element dummy otherwise.
     #[storage(write)]
     pub extras: GpuBuffer<Vec4>,
+    /// The drawn keys, in draw order (to count inversions with `Emitter::with_stats`).
+    #[storage(read)]
+    pub keys: GpuBuffer<u32>,
+    #[storage(read_write, atomic)]
+    pub counters: GpuBuffer<u32>,
     #[param]
     pub settings: ParticleGatherSettings,
 }
 
-/// Inversions and live count for the CPU (`ParticleEffect::with_stats`).
+/// The drawn count into the type's counters (one thread; `Emitter::with_stats`). The inversions in
+/// the draw order are counted by the gather kernel.
 #[derive(Kernel, Clone)]
-#[kernel(shader = "embedded://prism_particles/k/particle_stats.wesl")]
-pub(crate) struct ParticleStats {
-    #[storage(read)]
-    pub keys: GpuBuffer<u32>,
+#[kernel(shader = "embedded://prism_particles/k/particle_alive.wesl")]
+pub(crate) struct ParticleAlive {
     #[storage(read)]
     pub count: GpuBuffer<u32>,
     #[storage(read_write, atomic)]
@@ -120,11 +151,12 @@ pub(crate) struct ParticleStats {
 /// Sources of the fixed kernels.
 const FIXED: &[(&str, &str)] = &[
     ("particle_begin", include_str!("wesl/begin.wesl")),
+    ("particle_event_args", include_str!("wesl/event_args.wesl")),
     ("particle_keys", include_str!("wesl/keys.wesl")),
     ("particle_collide", include_str!("wesl/collide.wesl")),
     ("particle_split", include_str!("wesl/split.wesl")),
     ("particle_gather", include_str!("wesl/gather.wesl")),
-    ("particle_stats", include_str!("wesl/stats.wesl")),
+    ("particle_alive", include_str!("wesl/alive.wesl")),
 ];
 
 /// Simulation template (`{{NAME}}` = effect name, `{{USER}}` = user module).
@@ -156,11 +188,12 @@ pub(crate) fn register_fixed(app: &mut App) {
         );
     }
     app.add_kernel::<ParticleBegin>()
+        .add_kernel::<ParticleEventArgs>()
         .add_kernel::<ParticleKeys>()
         .add_kernel::<ParticleCollideKernel>()
         .add_kernel::<ParticleSplit>()
         .add_kernel::<ParticleGather>()
-        .add_kernel::<ParticleStats>();
+        .add_kernel::<ParticleAlive>();
 }
 
 /// `materials/rock.wesl` → `package::materials::rock` (the WESL path of a shader loaded by the
@@ -277,18 +310,19 @@ pub fn lut_functions(luts: &[(&str, LutKind)]) -> String {
     s
 }
 
-/// Simulation kernel of a module type: spawn, update and events (`frame.phase`).
-/// The bindings module is `prism_generated::<module>` (which the user module imports to read
-/// `params`).
+/// Simulation kernel of a module type: update, spawn and events (`frame.phase`), for all the
+/// instances of the type at once. The bindings module is `prism_generated::<module>` (which the
+/// user module imports to read `params`). Eight storage buffers (the WebGPU default limit): in
+/// the events phase `events` is the *parent's* buffer (the type's own is not written then).
 #[derive(Component)]
 pub(crate) struct ParticleSim<M: ParticleModule> {
     pub particles: GpuBuffer<ParticleCore>,
     pub looks: GpuBuffer<<M::Layout as ParticleLayout>::Cold>,
     pub dead: GpuBuffer<u32>,
     pub counters: GpuBuffer<u32>,
-    pub events: GpuBuffer<Particle>,
-    pub parent_events: GpuBuffer<Particle>,
-    pub parent_counters: GpuBuffer<u32>,
+    pub instances: GpuBuffer<ParticleInstance>,
+    pub events: GpuBuffer<DeathEvent>,
+    pub requests: GpuBuffer<SpawnRequest>,
     pub flags: GpuBuffer<u32>,
     pub params: M::Params,
     pub frame: ParticleFrame,
@@ -302,9 +336,9 @@ impl<M: ParticleModule> Clone for ParticleSim<M> {
             looks: self.looks.clone(),
             dead: self.dead.clone(),
             counters: self.counters.clone(),
+            instances: self.instances.clone(),
             events: self.events.clone(),
-            parent_events: self.parent_events.clone(),
-            parent_counters: self.parent_counters.clone(),
+            requests: self.requests.clone(),
             flags: self.flags.clone(),
             params: self.params,
             frame: self.frame,
@@ -349,9 +383,9 @@ impl<M: ParticleModule> Kernel for ParticleSim<M> {
             storage::<<M::Layout as ParticleLayout>::Cold>("looks", 1, Access::ReadWrite, false),
             storage::<u32>("dead", 2, Access::ReadWrite, false),
             storage::<u32>("counters", 3, Access::ReadWrite, true),
-            storage::<Particle>("events", 4, Access::ReadWrite, false),
-            storage::<Particle>("parent_events", 5, Access::Read, false),
-            storage::<u32>("parent_counters", 6, Access::Read, false),
+            storage::<ParticleInstance>("instances", 4, Access::Read, false),
+            storage::<DeathEvent>("events", 5, Access::ReadWrite, false),
+            storage::<SpawnRequest>("requests", 6, Access::Read, false),
             storage::<u32>("flags", 7, Access::Write, false),
             KernelBinding::uniform::<M::Params>(
                 "params",
@@ -369,9 +403,9 @@ impl<M: ParticleModule> Kernel for ParticleSim<M> {
             KernelResource::Buffer(self.looks.id()),
             KernelResource::Buffer(self.dead.id()),
             KernelResource::Buffer(self.counters.id()),
+            KernelResource::Buffer(self.instances.id()),
             KernelResource::Buffer(self.events.id()),
-            KernelResource::Buffer(self.parent_events.id()),
-            KernelResource::Buffer(self.parent_counters.id()),
+            KernelResource::Buffer(self.requests.id()),
             KernelResource::Buffer(self.flags.id()),
             KernelResource::uniform(&self.params),
             KernelResource::uniform(&self.frame),
@@ -398,9 +432,60 @@ impl<M: ParticleModule> Kernel for ParticleSim<M> {
         if app.world().contains_resource::<Assets<Shader>>() {
             app.register_gpu_type::<Particle>()
                 .register_gpu_type::<ParticleCore>()
+                .register_gpu_type::<ParticleInstance>()
+                .register_gpu_type::<SpawnRequest>()
+                .register_gpu_type::<DeathEvent>()
                 .register_gpu_type::<<M::Layout as ParticleLayout>::Cold>()
                 .register_gpu_type::<M::Params>()
                 .register_gpu_type::<ParticleFrame>();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ParticleModule;
+    use prism_compute::KernelBindingKind;
+
+    /// Storage buffers a kernel binds (what WebGPU's default `maxStorageBuffersPerShaderStage`
+    /// of 8 limits).
+    fn storage<K: Kernel>() -> usize {
+        K::bindings()
+            .iter()
+            .filter(|b| matches!(b.kind, KernelBindingKind::Storage { .. }))
+            .count()
+    }
+
+    #[derive(ParticleModule, Asset, TypePath, Clone)]
+    #[particles(shader = "vfx/none.wesl", capacity = 8)]
+    struct Probe {
+        #[param]
+        x: f32,
+    }
+
+    /// The per-stage accounting of docs/guide/vfx.md: no stage of an arena binds more than the 8
+    /// storage buffers the WebGPU default allows. The simulation kernel and the gather kernel sit
+    /// exactly at the limit, so adding a binding to either needs a stage of its own.
+    #[test]
+    fn no_stage_binds_more_than_eight_storage_buffers() {
+        let stages: [(&str, usize); 8] = [
+            ("begin", storage::<ParticleBegin>()),
+            (
+                "simulation (update, spawn, events)",
+                storage::<ParticleSim<Probe>>(),
+            ),
+            ("events args", storage::<ParticleEventArgs>()),
+            ("keys", storage::<ParticleKeys>()),
+            ("collide", storage::<ParticleCollideKernel>()),
+            ("split", storage::<ParticleSplit>()),
+            ("gather", storage::<ParticleGather>()),
+            ("drawn count", storage::<ParticleAlive>()),
+        ];
+        for (name, n) in stages {
+            assert!(n <= 8, "stage `{name}` binds {n} storage buffers");
+        }
+        assert_eq!(storage::<ParticleSim<Probe>>(), 8);
+        assert_eq!(storage::<ParticleGather>(), 8);
     }
 }
