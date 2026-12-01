@@ -1,5 +1,5 @@
 //! Inspector panels (`docs/phase-4-design.md` §5.3, prism-sjr.14): Materials, Compute,
-//! Buffers, Textures, Graph and Errors, plus the Debug bar. `F12` shows/hides.
+//! Buffers, Textures, Graph, Errors and Particles, plus the Debug bar. `F12` shows/hides.
 //!
 //! The UI is an entity tree updated from the `prism_inspector_core` model (never from the render
 //! world): lists in a [`VirtualTable`](crate::widgets::VirtualTable) (only the visible rows
@@ -13,6 +13,7 @@ pub mod debug_bar;
 pub mod errors;
 pub mod graph;
 pub mod materials;
+pub mod particles;
 pub mod save_as;
 pub mod textures;
 
@@ -50,17 +51,20 @@ pub enum Panel {
     Graph,
     /// Errors (shader, pipeline, GPU, jobs).
     Errors,
+    /// Particle modules: their assets and fields, edited live ([`particles`]).
+    Particles,
 }
 
 impl Panel {
     /// All of them, in tab order.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Materials,
         Self::Compute,
         Self::Buffers,
         Self::Textures,
         Self::Graph,
         Self::Errors,
+        Self::Particles,
     ];
 
     /// Tab title.
@@ -72,6 +76,7 @@ impl Panel {
             Self::Textures => "Textures",
             Self::Graph => "Graph",
             Self::Errors => "Errors",
+            Self::Particles => "Particles",
         }
     }
 
@@ -97,6 +102,8 @@ pub struct InspectorUi {
     pub texture: Option<AssetId<Image>>,
     /// Selected error (index in the model's list).
     pub error: Option<usize>,
+    /// Selected particle module asset.
+    pub particle: Option<UntypedAssetId>,
     /// UI entities (built on first open).
     pub(crate) ui: Option<UiEntities>,
     /// Buffer whose read (`ReadBuffer`) was requested by the Buffers panel, with the detail built;
@@ -110,11 +117,11 @@ pub(crate) struct UiEntities {
     pub root: Entity,
     pub tabs: Entity,
     /// Per-panel container (shown/hidden): the scroll area plus its scrollbar.
-    pub bodies: [Entity; 6],
+    pub bodies: [Entity; 7],
     /// Per-panel scroll area (list + details), the target of the wheel and of the scrollbar.
-    pub scrolls: [Entity; 6],
-    pub lists: [Entity; 6],
-    pub details: [Entity; 6],
+    pub scrolls: [Entity; 7],
+    pub lists: [Entity; 7],
+    pub details: [Entity; 7],
     pub debug_bar: Entity,
 }
 
@@ -175,6 +182,8 @@ pub enum InspectorUiCommand {
     SelectTexture(AssetId<Image>),
     /// Selects an error.
     SelectError(usize),
+    /// Selects a particle module asset.
+    SelectParticle(UntypedAssetId),
 }
 
 /// The Feathers menu layer (`GlobalZIndex(100)`) is below the inspector root (1000): a drop-down
@@ -227,6 +236,9 @@ fn apply_ui_commands(world: &mut World) {
             InspectorUiCommand::SelectError(i) => {
                 world.resource_mut::<InspectorUi>().error = Some(i)
             }
+            InspectorUiCommand::SelectParticle(id) => {
+                world.resource_mut::<InspectorUi>().particle = Some(id)
+            }
         }
     }
 }
@@ -263,7 +275,7 @@ fn show_panel(world: &mut World, p: Panel) {
 }
 
 fn on_tab_changed(ev: On<TabChanged>, mut commands: Commands) {
-    let p = Panel::ALL[ev.index.min(5)];
+    let p = Panel::ALL[ev.index.min(Panel::ALL.len() - 1)];
     commands.queue(move |w: &mut World| show_panel(w, p));
 }
 
@@ -279,6 +291,7 @@ fn list_columns(p: Panel) -> (&'static [&'static str], &'static [f32]) {
         Panel::Textures => (&["texture", "size", "format"], &[170.0, 90.0]),
         Panel::Graph => (&["node", "kind", "stage", "#"], &[170.0, 70.0, 110.0]),
         Panel::Errors => (&["source", "owner", "message", "n"], &[60.0, 110.0, 220.0]),
+        Panel::Particles => (&["module", "type", "asset"], &[100.0, 120.0]),
     }
 }
 
@@ -339,10 +352,10 @@ fn build_ui(world: &mut World) {
                 ChildOf(root),
             ))
             .id();
-        let mut bodies = [Entity::PLACEHOLDER; 6];
-        let mut scrolls = [Entity::PLACEHOLDER; 6];
-        let mut lists = [Entity::PLACEHOLDER; 6];
-        let mut details = [Entity::PLACEHOLDER; 6];
+        let mut bodies = [Entity::PLACEHOLDER; 7];
+        let mut scrolls = [Entity::PLACEHOLDER; 7];
+        let mut lists = [Entity::PLACEHOLDER; 7];
+        let mut details = [Entity::PLACEHOLDER; 7];
         for (i, p) in Panel::ALL.iter().enumerate() {
             let body = c
                 .spawn((
@@ -391,7 +404,12 @@ fn build_ui(world: &mut World) {
                 ChildOf(body),
             ));
             let (cols, widths) = list_columns(*p);
-            let rows = if *p == Panel::Graph { 4 } else { LIST_ROWS };
+            let rows = match p {
+                Panel::Graph => 4,
+                // A handful of module assets: the fields need the room.
+                Panel::Particles => 3,
+                _ => LIST_ROWS,
+            };
             let list = spawn_virtual_table(&mut c, &fonts, scroll, cols, widths, 0, rows);
             let panel = *p;
             c.entity(list)
@@ -454,6 +472,10 @@ fn select_row(world: &mut World, p: Panel, row: u64) {
             .map(|t| InspectorUiCommand::SelectTexture(t.id)),
         Panel::Errors => (i < model.errors.len()).then_some(InspectorUiCommand::SelectError(i)),
         Panel::Graph => None,
+        Panel::Particles => {
+            particles::select_row(world, row);
+            None
+        }
     };
     if let Some(c) = cmd {
         world.write_message(c);
@@ -479,6 +501,7 @@ pub(crate) fn build(app: &mut App) {
         .add_systems(
             Update,
             (
+                (particles::collect, particles::update).chain(),
                 materials::update,
                 compute::update,
                 buffers::update,
@@ -500,6 +523,7 @@ pub(crate) fn build(app: &mut App) {
         );
     debug_bar::build(app);
     textures::build(app);
+    particles::build(app);
     // `PRISM_INSPECTOR=1` (or `=<panel>`) opens the inspector at startup.
     if let Ok(v) = std::env::var("PRISM_INSPECTOR") {
         app.add_systems(

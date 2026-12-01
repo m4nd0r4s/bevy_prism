@@ -501,6 +501,12 @@ impl CurveEditor {
         self.drag.is_some()
     }
 
+    /// Whether [`sync`](Self::sync) would change anything (or still counts down its hold-off): check
+    /// it before taking the component mutably, so an idle editor is not flagged as changed.
+    pub fn is_stale(&self, curve: &Curve<f32>) -> bool {
+        self.hold > 0 || (self.drag.is_none() && self.curve != *curve)
+    }
+
     /// Shows `curve` (what the model holds) unless the user edited the widget a moment ago.
     /// Call it every frame.
     pub fn sync(&mut self, curve: &Curve<f32>) {
@@ -783,7 +789,7 @@ pub fn spawn_curve_editor(
     commands.spawn((
         text(
             fonts,
-            "double-click adds a key · Delete or right-click removes it · Shift snaps",
+            "double-click adds · Delete or right-click removes · Shift snaps",
             TextStyle::MonoDim,
         ),
         ChildOf(body),

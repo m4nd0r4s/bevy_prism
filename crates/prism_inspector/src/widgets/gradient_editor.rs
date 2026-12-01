@@ -69,8 +69,8 @@ pub const STRIP_HEIGHT: f32 = 26.0;
 /// Frames the widget ignores [`GradientEditor::sync`] after a UI edit.
 const HOLD_FRAMES: u8 = 6;
 /// Size of a stop handle (px).
-const HANDLE_W: f32 = 12.0;
-const HANDLE_H: f32 = 16.0;
+const HANDLE_W: f32 = 14.0;
+const HANDLE_H: f32 = 20.0;
 
 // ---------------------------------------------------------------------------------------------
 // Math (pure)
@@ -306,6 +306,12 @@ impl GradientEditor {
         self.drag.is_some()
     }
 
+    /// Whether [`sync`](Self::sync) would change anything (or still counts down its hold-off): check
+    /// it before taking the component mutably, so an idle editor is not flagged as changed.
+    pub fn is_stale(&self, gradient: &Gradient) -> bool {
+        self.hold > 0 || (self.drag.is_none() && self.gradient != *gradient)
+    }
+
     /// Shows `gradient` (what the model holds) unless the user edited the widget a moment ago or
     /// is dragging. Call it every frame.
     pub fn sync(&mut self, gradient: &Gradient) {
@@ -510,7 +516,7 @@ pub fn spawn_gradient_editor(
     commands.spawn((
         text(
             fonts,
-            "click the strip adds a stop · Delete or right-click removes it · Shift snaps",
+            "click the strip adds · Delete or right-click removes · Shift snaps",
             TextStyle::MonoDim,
         ),
         ChildOf(body),
