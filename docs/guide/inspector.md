@@ -138,6 +138,29 @@ The panel lists the errors with source, owner and count:
 
 "Open …" invokes the editor: `$PRISM_EDITOR`, with `{file}`, `{line}` and `{col}`. The default is `code -g {file}:{line}:{col}`.
 
+### Particles
+
+The panel lists the registered `ParticleModule` types (`add_particle_module::<M>()` or `add_vfx_module::<M>()`) with their assets, and edits the selected asset **live**: every control writes the field by name into `Assets<M>`, so the next frame's simulation step bakes it into the module's params uniform (a uniform write, never a pipeline rebuild). Each field of the schema gets a widget by type: a slider for an `f32` with a range, a number input, the [color picker](#materials) for a `LinearRgba` (or a `vec4` with `ui = "color"`), a `vec_input`, and the two editors below. A checkbox sweeps a preview marker along `t` in them, as a particle ages. Save-back, the timeline and solo/mute come with the VFX panel (V6).
+
+![Curve editor](../img/v0.6.0/inspector_curve_editor.png)
+
+**Curve editor** (`bevy_prism::inspector::widgets::curve_editor`, for any `Curve<f32>`). Inline, a sparkline and a summary; a click unfolds the editor in place (not a popover: it needs a wide plot inside a scrolling panel). The plot has a grid (every 0.25 in `t`, a nice step in value), labels, the zero line and the curve drawn from `Curve::sample`, the CPU reference of what the GPU bakes. Drag a key (`t` stays between its neighbours and in `[0, 1]`; **Shift** snaps to the grid), double-click the plot to add a key **on the curve**, `Delete` or right-click to remove one (never the last), or type `t` and the value. There are Linear/Smooth, six presets (constant 1, ramp up, ramp down, ease in-out, bell, pulse) and an automatic vertical range you can override with `min`/`max` (frozen while dragging).
+
+![Gradient editor](../img/v0.6.0/inspector_gradient_editor.png)
+
+**Gradient editor** (`widgets::gradient_editor`, for a `Gradient`). The strip is drawn over a checkerboard, so alpha shows, from the baked 64-sample table the simulation reads. A click unfolds it; unfolded, a click on the strip adds a stop colored as the gradient is there, handles drag (passing a neighbour reorders), `Delete` removes (never the last). The selected stop's color uses the color picker: values are linear, the swatch and hex are sRGB, HDR above 1 goes in the linear row. Presets: fire, smoke, white to clear, rainbow; and Reverse.
+
+In code, `spawn_curve_editor` / `spawn_gradient_editor` build them, `CurveChange` / `GradientChange` announce edits, and `CurveEditor::sync` / `GradientEditor::sync` show a value that changed elsewhere. The `particle_curves` example has one emitter and the script that checks the edits by pixels:
+
+```sh
+BEVY_ASSET_ROOT=crates/bevy_prism PRISM_INSPECTOR=Particles \
+  cargo run -p bevy_prism --example particle_curves --features inspector
+BEVY_ASSET_ROOT=crates/bevy_prism PRISM_EXIT_AFTER=700 PRISM_INSPECTOR_CHECK=1 \
+  cargo run -p bevy_prism --example particle_curves --features inspector
+```
+
+**By-name access** (for the VFX panel and `.vfx.ron`): `#[derive(ParticleModule)]` generates `ParticleModule::fields()` (the schema: name, type, `#[param(range)]`), `get_field` and `set_field`, which share `MatType`/`MatValue` with materials, and `add_particle_module` registers the type in the `ParticleModuleRegistry` resource, whose `ModuleEntry` lists the assets and reads and writes a field of one by name without knowing `M`. It is in `prism_particles::fields`.
+
 ### Debug bar
 
 The bar shows the current mode and has the Mode, NaN, "1st NaN" and "×" buttons, the last of which clears the selection. It also summarizes the pixel inspector: the number of fragments and, for the visible fragment, the material, the instance, `base_color`, `roughness` and `lit`.
