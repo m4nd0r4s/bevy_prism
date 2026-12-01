@@ -74,6 +74,7 @@ extern crate self as prism_particles;
 pub mod arena;
 pub mod curve;
 pub mod emitter;
+pub mod fields;
 mod kernels;
 pub mod layout;
 mod library;
@@ -156,6 +157,7 @@ impl ParticleModuleAppExt for App {
         self.insert_resource(Registered::<M>(PhantomData));
         kernels::register_sim::<M>(self);
         arena::add_systems::<M>(self);
+        fields::register::<M>(self);
         // The user module, loaded right away (the generated shader imports it).
         if let Some(server) = self.world().get_resource::<AssetServer>() {
             let h: Handle<Shader> = server.load(M::info().shader);
@@ -227,4 +229,5 @@ pub mod prelude {
 pub mod __private {
     pub use bevy::math::{Vec3, Vec4};
     pub use prism_gpu as gpu;
+    pub use prism_material as material;
 }

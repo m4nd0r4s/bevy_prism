@@ -25,7 +25,7 @@ pub struct MatField<'a> {
     pub kind: MatKind,
 }
 
-fn last_ident(ty: &Type) -> Option<(String, &PathArguments)> {
+pub(crate) fn last_ident(ty: &Type) -> Option<(String, &PathArguments)> {
     let Type::Path(p) = ty else { return None };
     let seg = p.path.segments.last()?;
     Some((seg.ident.to_string(), &seg.arguments))
@@ -47,7 +47,7 @@ fn is_image_handle(ty: &Type) -> bool {
 }
 
 /// `(MatType, converter)` for a plain type.
-fn plain(ty: &Type, m: &TokenStream) -> Option<(TokenStream, TokenStream)> {
+pub(crate) fn plain(ty: &Type, m: &TokenStream) -> Option<(TokenStream, TokenStream)> {
     let (n, _) = last_ident(ty)?;
     let f = quote!(#m::__private::fields);
     let t = quote!(#m::fields::MatType);
@@ -65,7 +65,7 @@ fn plain(ty: &Type, m: &TokenStream) -> Option<(TokenStream, TokenStream)> {
     })
 }
 
-fn param_meta(field: &syn::Field) -> (TokenStream, TokenStream) {
+pub(crate) fn param_meta(field: &syn::Field) -> (TokenStream, TokenStream) {
     let mut range = quote!(::core::option::Option::None);
     let mut ui = quote!(::core::option::Option::None);
     for attr in field.attrs.iter().filter(|a| a.path().is_ident("param")) {

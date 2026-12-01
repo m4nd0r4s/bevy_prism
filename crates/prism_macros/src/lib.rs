@@ -15,6 +15,7 @@ mod globals;
 mod gpu_type;
 mod kernel;
 mod mat_fields;
+mod particle_fields;
 mod particle_layout;
 mod particle_module;
 mod paths;

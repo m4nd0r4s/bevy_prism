@@ -14,6 +14,7 @@ use syn::{Data, DeriveInput, Fields, Ident, LitInt, LitStr, spanned::Spanned};
 
 use crate::fields::{Contract, FieldKind, parse_field};
 use crate::kernel::snake_case;
+use crate::particle_fields::{FieldSpec, field_methods};
 
 /// Path of the `prism_particles` crate (or of its reexport in `bevy_prism`).
 pub(crate) fn particles_path() -> TokenStream {
@@ -168,6 +169,7 @@ fn expand(input: TokenStream) -> syn::Result<TokenStream> {
     let mut fdecl = Vec::new();
     let mut finit = Vec::new();
     let mut luts = Vec::new();
+    let mut specs = Vec::new();
     if let Fields::Named(named) = &data.fields {
         for f in &named.named {
             let Some(kind) = parse_field(Contract::ParticleModule, f)? else {
@@ -178,11 +180,17 @@ fn expand(input: TokenStream) -> syn::Result<TokenStream> {
             crate::wgsl_names::check_wgsl_name(&fname.to_string(), fname.span(), "the field")?;
             match kind {
                 FieldKind::Param => {
+                    specs.push(FieldSpec::Param(f));
                     fdecl.push(quote!(pub #fname: #fty));
                     finit.push(quote!(__p.#fname = ::core::clone::Clone::clone(&self.#fname);));
                 }
                 FieldKind::Curve | FieldKind::Gradient => {
                     check_lut_name(&fname)?;
+                    specs.push(if matches!(kind, FieldKind::Curve) {
+                        FieldSpec::Curve(f)
+                    } else {
+                        FieldSpec::Gradient(f)
+                    });
                     let (lut, table, kind_ident) = if matches!(kind, FieldKind::Curve) {
                         (quote!(#p::curve::CurveLut), quote!(Curve::<f32>), "Curve")
                     } else {
@@ -220,6 +228,7 @@ fn expand(input: TokenStream) -> syn::Result<TokenStream> {
         "`#[param]` parameters (and baked `#[curve]`/`#[gradient]` tables) of the `{ident}` module \
          (`{module}::params`)."
     );
+    let field_methods = field_methods(&specs, &p);
     let velocity_check = collide_depth.then(|| {
         let msg =
             format!("{ident}: `collide = Depth` needs a layout with a #[particle(velocity)] field");
@@ -264,6 +273,8 @@ fn expand(input: TokenStream) -> syn::Result<TokenStream> {
             fn luts() -> ::std::vec::Vec<(&'static str, #p::LutKind)> {
                 ::std::vec![#(#luts),*]
             }
+
+            #field_methods
         }
     })
 }
