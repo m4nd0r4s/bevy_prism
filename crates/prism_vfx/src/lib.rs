@@ -1,13 +1,17 @@
-//! The VFX effect layer, over [`prism_particles`]: a [`ParticleEffect`] component (spawn rate,
-//! bursts, sub-emitters, drawing, sorting, collision response and counters) that drives a
-//! particle pool, and the v1 names kept for one release.
+//! The VFX lifecycle layer, over [`prism_particles`]: [`VfxPlayer`] plays an [`EmitterSet`] (one
+//! shot, looping, attached; graceful or immediate stop; prewarm, pause, seek), [`VfxCommands`]
+//! emits impacts and plays effects from gameplay, and the deprecated [`ParticleEffect`] component
+//! is kept for one release as a thin wrapper over a one-instance emitter type, together with the
+//! v1 names.
 //!
 //! The simulation primitive (layouts, modules, curves and gradients, the block library, the
-//! pool and `StdParticleMaterial`) lives in `prism_particles` and is re-exported here, so
-//! `use prism_vfx::prelude::*` is still all a v1 effect needs.
+//! arena of each emitter type and `StdParticleMaterial`) lives in `prism_particles` and is
+//! re-exported here, so `use prism_vfx::prelude::*` is all an effect needs. Every instance of an
+//! emitter type shares one arena and one set of dispatches.
 //!
 //! ```no_run
 //! use bevy::prelude::*;
+//! use prism_particles::Spawn; // not in the prelude: `bevy::prelude` has its own `Spawn`
 //! use prism_vfx::prelude::*;
 //!
 //! #[derive(ParticleModule, Asset, TypePath, Clone)]
@@ -17,20 +21,42 @@
 //!     #[param] drag: f32,
 //! }
 //!
-//! fn setup(mut commands: Commands, mut effects: ResMut<Assets<Sparks>>) {
+//! static SPARKS: EmitterType = EmitterType::new("sparks");
+//!
+//! fn setup(
+//!     mut commands: Commands,
+//!     mut types: ResMut<ParticleTypes>,
+//!     mut sets: ResMut<Assets<EmitterSet>>,
+//!     mut effects: ResMut<Assets<Sparks>>,
+//! ) {
+//!     // An emitter type owns one arena: the module, how it spawns, how it is drawn.
+//!     types
+//!         .define(
+//!             &SPARKS,
+//!             Emitter::new(effects.add(Sparks { gravity: Vec3::Y * -9.8, drag: 0.2 }))
+//!                 .spawn(Spawn::rate(2_000.0))
+//!                 .sort(ParticleSort::BackToFront),
+//!         )
+//!         .unwrap();
+//!     // A player: the entity's transform is the instance's. `commands.play_vfx(handle,
+//!     // transform)` plays once and despawns itself when it is over.
 //!     commands.spawn((
-//!         ParticleEffect::new(effects.add(Sparks { gravity: Vec3::Y * -9.8, drag: 0.2 }))
-//!             .spawn_rate(2_000.0)
-//!             .sort(ParticleSort::BackToFront),
+//!         VfxPlayer::new(sets.add(EmitterSet::single_of(SPARKS))).looping(),
 //!         Transform::from_xyz(0.0, 1.0, 0.0),
 //!     ));
+//! }
+//!
+//! fn impacts(mut vfx: VfxCommands) {
+//!     // From gameplay, with no entity per hit: batched into one spawn dispatch per type.
+//!     vfx.emit(&SPARKS, Vec3::new(1.0, 0.0, 2.0), Vec3::Y, 24);
 //! }
 //!
 //! App::new()
 //!     .add_plugins(DefaultPlugins)
 //!     // + the Prism plugins (`bevy_prism::PrismPlugins` already includes `PrismVfxPlugin`)
 //!     .add_vfx_module::<Sparks>()
-//!     .add_systems(Startup, setup);
+//!     .add_systems(Startup, setup)
+//!     .add_systems(Update, impacts);
 //! ```
 //!
 //! ```wesl
@@ -58,6 +84,7 @@
 //! | `#[derive(VfxModule)]`, `#[vfx(..)]` | `#[derive(ParticleModule)]`, `#[particles(..)]` (the old names still compile and warn) |
 //! | `VfxMaterial` | `ParticleMaterial` (the old trait still works and warns) |
 //! | `VfxSort`, `VfxCollision`, `VfxRender`, `VfxBuffers` | `ParticleSort`, `ParticleCollision`, `ParticleRender`, `ParticleBuffers` (the old names are aliases) |
+//! | `ParticleEffect` | `Emitter` + `VfxPlayer` (`ParticleEffect` still works as a deprecated one-instance wrapper) |
 //! | WESL `bevy_prism::vfx::*` | unchanged for the default layout; the blocks are in `bevy_prism::particles::*` |
 //!
 //! The v1 names keep compiling and say what to use instead:

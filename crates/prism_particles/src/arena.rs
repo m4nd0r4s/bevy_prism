@@ -20,7 +20,7 @@
 //! # A full type is visible
 //!
 //! When an instance needs a slice and none is free, the emitter's
-//! [`BudgetPolicy`](crate::BudgetPolicy) decides (`Skip` the new one, or `Steal` the oldest's
+//! [`BudgetPolicy`] decides (`Skip` the new one, or `Steal` the oldest's
 //! slice); spawns that find no free slot inside a slice are dropped by the GPU and counted. All of
 //! it shows in [`ParticleDiagnostics`] (`saturated`), and is logged once per episode with the
 //! type's name. It never fails silently.

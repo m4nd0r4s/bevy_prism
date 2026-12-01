@@ -10,7 +10,7 @@
 //! | [`Curve`], [`Gradient`] | Over-life behaviour, baked to a 64-sample table on the GPU (see [`curve`]). |
 //! | the block library | `bevy_prism::particles::{random, math, shape, forces, over_life, orient, draw}`: small pure WESL functions. |
 //! | [`StdParticleMaterial`] | A `SurfaceMaterial` for billboards: texture, flipbook, blend modes, soft fade. |
-//! | [`pool`] | The primitive: [`create_pool`] and [`queue_step`]. Something above it (the `ParticleEffect` of `prism_vfx`) decides what to spawn and when. |
+//! | [`Emitter`], [`ParticleTypes`] | An emitter type is a module plus how it spawns ([`Spawn`]), its budget and how it is drawn. Its **arena** (one hot buffer, one cold buffer, one free list, cut into slices) serves every instance of the type with **one dispatch per stage**; an owner (`prism_vfx`'s `VfxPlayer`, or your own system) starts instances and feeds them a clock, a step and a transform. See [`arena`]. |
 //!
 //! ```no_run
 //! use bevy::prelude::*;
@@ -48,12 +48,13 @@
 //! }
 //! ```
 //!
-//! # Per frame, per pool
+//! # Per frame, per emitter type
 //!
-//! 1. `FrameStart`: begin (counters), spawns (into dead slots), `update()` on every live particle
-//!    (Prism integrates `pos += vel * dt`, ages and kills with `age >= life`, rebuilds the dead
-//!    list and writes death events if some pool is a child of this one), and the per-event
-//!    spawns of sub-emitters, in the same frame.
+//! 1. `FrameStart`: begin (counters), `update()` on every live particle of every instance
+//!    (Prism integrates `pos += vel * dt`, ages and kills with `age >= life`, rebuilds each
+//!    instance's free list and writes death events if the type has children), the spawns of the
+//!    frame's requests (rates, bursts, per-meter, emits) into free slots, and the per-event spawns
+//!    of sub-emitters, in the same frame.
 //! 2. Per camera (`AfterPrepass`), with `collide = Depth` or [`ParticleSort::BackToFront`]:
 //!    collision against the prepass depth/normal (`bevy_prism::scene::math`) and the sort key.
 //! 3. `Compact` of the live ones → split → `RadixSort` (if sorted) → `ArgsFromCount` → instance
