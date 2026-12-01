@@ -9,7 +9,7 @@
 //! | [`ParticleModule`] | The logic: WESL `spawn()` and `update()`, `#[param]` parameters, `#[curve]` and `#[gradient]` fields. `#[derive(ParticleModule)]` (v1's `VfxModule`, renamed and extended). |
 //! | [`ParticleCurve`], [`ParticleGradient`] | Over-life behaviour, baked to a 64-sample table on the GPU (see [`curve`]). |
 //! | the block library | `bevy_prism::particles::{random, math, shape, forces, over_life, orient, draw}`: small pure WESL functions. |
-//! | [`StdParticleMaterial`] | A `SurfaceMaterial` for billboards: texture, flipbook, blend modes, soft fade. |
+//! | [`StdParticleMaterial`] | A `SurfaceMaterial` for every renderer: texture, flipbook, blend modes, soft fade, cheap lighting. |
 //! | [`Emitter`], [`ParticleTypes`] | An emitter type is a module plus how it spawns ([`Spawn`]), its budget and how it is drawn. Its **arena** (one hot buffer, one cold buffer, one free list, cut into slices) serves every instance of the type with **one dispatch per stage**; an owner (`prism_vfx`'s `VfxPlayer`, or your own system) starts instances and feeds them a clock, a step and a transform. See [`arena`]. |
 //!
 //! ```no_run
@@ -55,11 +55,13 @@
 //!    instance's free list and writes death events if the type has children), the spawns of the
 //!    frame's requests (rates, bursts, per-meter, emits) into free slots, and the per-event spawns
 //!    of sub-emitters, in the same frame.
-//! 2. Per camera (`AfterPrepass`), with `collide = Depth` or [`ParticleSort::BackToFront`]:
-//!    collision against the prepass depth/normal (`bevy_prism::scene::math`) and the sort key.
-//! 3. `Compact` of the live ones → split → `RadixSort` (if sorted) → `ArgsFromCount` → instance
-//!    gather (indirect) → `GpuInstances::indirect_at` + `InstancedMaterial` with the user's
-//!    `SurfaceMaterial` ([`ParticleRender::billboard`]).
+//! 2. The draw list ([`Chain`]): an unsorted type compacts and gathers in **one** `build` dispatch
+//!    (`FrameStart`); a sorted type or one with collision does it per camera (`AfterPrepass`,
+//!    `GpuCommands::per_camera`): the keys or collision kernel compacts and keys, `finish` pads and
+//!    publishes the count, `RadixSort` (if sorted), the instance gather; ribbons collect, sort by
+//!    order, rekey by id, sort again, gather. The draw is indirect (`GpuInstances::indirect_at` +
+//!    `InstancedMaterial`) with the user's `SurfaceMaterial` ([`ParticleRender`]: billboard,
+//!    stretched, oriented, mesh, ribbon).
 //!
 //! # Boundary
 //!

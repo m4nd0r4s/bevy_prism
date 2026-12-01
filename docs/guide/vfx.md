@@ -1,12 +1,14 @@
 # GPU particles: `prism_particles` and `prism_vfx`
 
-Particles are two crates. **`prism_particles`** is the simulation primitive: the particle buffers, the generated simulation kernel (spawn, update, events), scene collision, compaction, sorting, instanced drawing, the WESL block library, a ready-made material, and the **arena** that batches every instance of an emitter type into one set of dispatches. **`prism_vfx`** is the lifecycle layer on top of it: `VfxPlayer` (play once, loop, attach, stop, prewarm, seek), `EmitterSet`, `VfxCommands` (`emit` and `play_vfx` from gameplay) and the deprecated `ParticleEffect` wrapper; it re-exports the whole primitive, so `use bevy_prism::prelude::*` is all you need. You write a **particle module** in WESL with `spawn()` and `update()`, optionally a **particle layout** for the attributes, describe an **`Emitter`** (the module plus how it spawns, how big its arena is and how it is drawn), and play it. The examples are [`vfx_impacts.rs`](../../crates/bevy_prism/examples/vfx_impacts.rs) (hundreds of impacts per second, one-shots, an attached effect, budgets, culling), [`vfx.rs`](../../crates/bevy_prism/examples/vfx.rs) (fireworks with a sub-emitter, bouncing sparks and a smoke plume) and [`particles.rs`](../../crates/bevy_prism/examples/particles.rs) (1M particles).
+Particles are two crates. **`prism_particles`** is the simulation primitive: the particle buffers, the generated simulation kernel (spawn, update, events), scene collision, compaction, sorting, instanced drawing, the WESL block library, a ready-made material, and the **arena** that batches every instance of an emitter type into one set of dispatches. **`prism_vfx`** is the lifecycle layer on top of it: `VfxPlayer` (play once, loop, attach, stop, prewarm, seek), `EmitterSet`, `VfxCommands` (`emit` and `play_vfx` from gameplay) and the deprecated `ParticleEffect` wrapper; it re-exports the whole primitive, so `use bevy_prism::prelude::*` is all you need. You write a **particle module** in WESL with `spawn()` and `update()`, optionally a **particle layout** for the attributes, describe an **`Emitter`** (the module plus how it spawns, how big its arena is and how it is drawn), and play it. The examples are [`vfx_impacts.rs`](../../crates/bevy_prism/examples/vfx_impacts.rs) (hundreds of impacts per second, one-shots, an attached effect, budgets, culling), [`vfx.rs`](../../crates/bevy_prism/examples/vfx.rs) (fireworks with a sub-emitter, bouncing sparks and a smoke plume) and [`particles.rs`](../../crates/bevy_prism/examples/particles.rs) (1M particles) and [`vfx_trails.rs`](../../crates/bevy_prism/examples/vfx_trails.rs) (ribbons, stretched sparks, mesh debris, lit smoke and a second camera).
 
 ![vfx_impacts](../img/v0.6.0/vfx_impacts.png)
 
 ![vfx](../img/v0.6.0/vfx.png)
 
-> Baseline: Bevy **0.20.1** and Prism 0.6.0 (unreleased; VFX sessions V1, "Core DX", and V2, "Instances"). The `vfx` feature of `bevy_prism` is on by default, and `PrismPlugins` already includes `PrismVfxPlugin` (which adds `PrismParticlesPlugin`). The design, the roadmap of the next sessions and the deviations of each session are in [`docs/vfx-particles-proposal.md`](../vfx-particles-proposal.md). Both crates only use Prism's public API (compute, `prism_std`, instances, surface materials): they are also a large example of how to put together the pieces of [advanced compute](advanced-compute.md). Not sure which derive you need? See [choosing a contract](contracts.md).
+![vfx_trails](../img/v0.6.0/vfx_trails.png)
+
+> Baseline: Bevy **0.20.1** and Prism 0.6.0 (unreleased; VFX sessions V1, "Core DX", V2, "Instances", and V3, "Renderers"). The `vfx` feature of `bevy_prism` is on by default, and `PrismPlugins` already includes `PrismVfxPlugin` (which adds `PrismParticlesPlugin`). The design, the roadmap of the next sessions and the deviations of each session are in [`docs/vfx-particles-proposal.md`](../vfx-particles-proposal.md). Both crates only use Prism's public API (compute, `prism_std`, instances, surface materials): they are also a large example of how to put together the pieces of [advanced compute](advanced-compute.md). Not sure which derive you need? See [choosing a contract](contracts.md).
 
 ## 1. A module, an emitter and a player
 
@@ -123,6 +125,7 @@ fn update(in: UpdateInput, p: Ember) -> Ember {
 ```
 
 - **Hot and cold.** The split is automatic. The **hot** buffer is the 32-byte core (`position`, `age`, `velocity`, `lifetime`), which collision, sorting and ageing read every frame. Everything else is **cold** (the layout's generated struct, starting with `color`, `size`, `rotation`, then your attributes): `update` only writes it when it changed, and a module never sees the split. `#[particle(hot)]` is not supported yet (error with a pointer).
+- **The renderer roles** `axis` (`Vec3`), `mesh_index` (`u32`), `frame` (`f32`), `ribbon_id` and `ribbon_order` (`u32`) are cold fields the renderers read (section 18): `#[particle(axis)] axis: Vec3`. A renderer whose role the layout lacks is an error when the type is defined, with the field to add.
 - **Roles** are checked at compile time: a missing `position`/`age`/`lifetime`, a role used twice, a field of the wrong type, `collide = Depth` on a layout without a `velocity` are all errors on the field or the struct. A layout without `velocity` simply does not integrate.
 - **Names.** The layout is `prism_generated::<name>` (snake_case of the struct, or `#[layout(name = "..")]`); its cold struct is `prism_generated::<name>_cold`. A module and its layout cannot have the same name (a panic at registration says so).
 - **What a sub-emitter child sees** of a parent with another layout is the standard particle (custom attributes are not forwarded; typed events come with the world session).
@@ -164,13 +167,34 @@ The sample `i` is at `t = i / 63`; the function clamps `t` to `[0, 1]` and inter
 | `random` | `random`, `random_range`, `random2/3/4`, `random_direction`, `random_in_sphere`, `random_in_disc`, `hash_seed` (all deterministic from the seed) |
 | `math` | `remap`, `remap_clamped`, `smooth_damp` (frame-rate independent), `hsv_to_rgb`, `rotate_around_axis` |
 
-Not in this release (listed in the proposal, filed as follow-ups): `mesh_surface`, `skinned_mesh_surface`, `wind` (it reads the world force fields of the world session). Example, a grinder whose emitter's rotation aims a cone:
+`shape` also has `triangle_point` and `triangle_normal`, the pure parts of the **mesh surface** sampler (below). Not in this release (filed as follow-ups): `skinned_mesh_surface`, `wind` (it reads the world force fields of the world session). Example, a grinder whose emitter's rotation aims a cone:
 
 ```wesl
 let s = cone(in.seed, 26.0, 0.02);
 p.pos = (in.world_from_local * vec4<f32>(s.position, 1.0)).xyz;
 p.vel = (in.world_from_local * vec4<f32>(s.direction, 0.0)).xyz * params.speed;
 ```
+
+### Emitting from a mesh's surface: `#[mesh_sampler]`
+
+```rust
+#[derive(ParticleModule, Asset, TypePath, Clone)]
+#[particles(shader = "vfx/shards.wesl", capacity = 4096)]
+struct Shards { #[param] speed: f32, #[mesh_sampler] surface: Handle<Mesh> }
+```
+
+```wesl
+import prism_generated::shards::{params, surface};   // also `mesh_surface`, the same function
+fn spawn(in: SpawnInput) -> Particle {
+    var p = in.particle;
+    let s = surface(in.seed);                        // ShapeSample in the mesh's local space
+    p.pos = (in.world_from_local * vec4<f32>(s.position, 1.0)).xyz;
+    p.vel = (in.world_from_local * vec4<f32>(s.direction, 0.0)).xyz * params.speed;
+    return p;
+}
+```
+
+The type uploads the mesh as a triangle table with cumulative areas (once the mesh is loaded, and again when it changes) and the field generates `surface(seed)`: a triangle is picked with probability proportional to its area, then a point uniformly inside it; the direction is the face normal. A box of 1 x 1 x 4 puts 1/9 of the points on its two caps, as their area says (`tests/mesh_surface.rs`). The mesh needs `RenderAssetUsages::MAIN_WORLD` (Bevy's primitives and glTF meshes have it), a triangle list and `Float32x3` positions; one `#[mesh_sampler]` per module.
 
 ## 5. Spawning: rate, bursts, per meter and sub-emitters
 
@@ -220,7 +244,7 @@ Screen-space collision only sees what the camera sees: a particle behind an obje
 
 ## 7. Drawing
 
-`ParticleRender::billboard(material)` draws each live particle as a camera-facing quad (forward, transparent, sorted on the GPU with `ParticleSort::BackToFront`). Particle renderers are **not** a new contract (decision D8): the material is an ordinary `SurfaceMaterial` whose `vertex()` places the quad.
+`ParticleRender::billboard(material)` draws each live particle as a camera-facing quad (forward, transparent, sorted on the GPU with `ParticleSort::BackToFront`); `stretched`, `oriented`, `mesh` and `ribbon` are the other renderers (section 18). Particle renderers are **not** a new contract (decision D8): the material is an ordinary `SurfaceMaterial` whose `vertex()` places the quad.
 
 ### `StdParticleMaterial`: no WESL at all
 
@@ -238,7 +262,7 @@ let smoke = materials.add(
 Emitter::new(module).render(ParticleRender::billboard(smoke)).sort(ParticleSort::BackToFront)
 ```
 
-The texture multiplies the particle's color (without one: a soft disc); the flipbook is a `columns × rows` grid read row by row from the top-left, at `fps` frames per second of the particle's age (looping) or once over its life; the soft fade makes the quad transparent over `soft_fade` meters where it meets opaque geometry. The material is **unlit** (lighting stays cheap by default; lit particles arrive with the renderers session) and reads the particle's rotation, life and age through the per-particle extras. `PrismParticlesPlugin` registers it when the material plugin is present.
+The texture multiplies the particle's color (without one: a soft disc); the flipbook is a `columns × rows` grid read row by row from the top-left, at `fps` frames per second of the particle's age (looping) or once over its life; the soft fade makes the quad transparent over `soft_fade` meters where it meets opaque geometry. The material is **unlit** by default and reads the particle's rotation, life and age through the per-particle extras; `with_lighting(ParticleLighting::lit())` turns on the cheap lighting (section 19). The same material serves every renderer (section 18). `PrismParticlesPlugin` registers it when the material plugin is present.
 
 ### Your own material
 
@@ -314,30 +338,37 @@ New: `ParticleModule` also accepts `#[curve]` and `#[gradient]` fields and `layo
 Per **emitter type** (not per instance), in this order across all types:
 
 1. `FrameStart`: **begin** (one thread per counter row: zeroes what the frame accumulates), **update** (`update()` on every live particle of every instance; rebuilds each instance's free list; writes death events if the type has children), **spawn** (one dispatch for all the frame's requests: rates, bursts, per-meter and emits), and the **events** of sub-emitters (children spawn where their parents died, in the same frame). Update runs **before** spawn, so spawns use the slots freed this frame.
-2. Per camera (`AfterPrepass`), with collision or sorting: collision against the prepass depth/normal and the sort key (an instance that is culled or hidden is not drawn).
-3. `Compact` of the live particles → `RadixSort` (if sorted) → `ArgsFromCount` → instance gather (which also counts the draw-order inversions with `with_stats`) → indirect draw (`GpuInstances::indirect_at` + `InstancedMaterial`).
+2. The draw list, one of three chains (V3 fused what V2 did in ten dispatches):
+   - **unsorted, no collision**: **one** dispatch, the *build* kernel, which compacts the live slots and writes their draw records in one go (a workgroup scans its flags and reserves its range with one atomic; the order between workgroups is free). A type is then **4 dispatches** a frame (begin, update, spawn, build; 3 without spawns), whatever the number of instances;
+   - **sorted by depth, or with collision**: per camera (`AfterPrepass`), the keys (or collision) kernel compacts and keys in one dispatch, then *finish* (pads the keys, writes the indirect arguments and the count), the `RadixSort` if sorted, and the gather. These commands are `per_camera()`: they run again in every camera's execution, so each camera draws its own order (section 20);
+   - **ribbons**: collect (keyed by `ribbon_order`), finish, `RadixSort`, rekey (by `ribbon_id`), `RadixSort` (a stable second sort gives `(ribbon, order)`), gather.
+   The draw is indirect: `GpuInstances::indirect_at` + `InstancedMaterial` read the count the build or finish kernel wrote.
 
-Cost, in `particles` (1M, sorted, with collision; M4 Pro): 3.75 to 3.81 ms of GPU per frame in this release, against 3.79 to 3.90 ms for the V1 build measured alternately (the machine state moves it by about 0.1 ms) and 3.68 ms in v0.5.0 (see the "Deviations" sections of the proposal). A particle lives in two buffers (the 32 B core that collision and sorting read, and the cold attributes, written only when they change).
+Cost, in `particles` (1M, sorted, with collision; M4 Pro, release, `PRISM_GPU_TIMINGS=1`, alternating builds on the same machine state): 3.86 to 3.89 ms of GPU per frame in V3, against 3.99 to 4.01 ms for the V2 build. The 300-instance hit-spark benchmark of `vfx_impacts` (`PRISM_IMPACTS_BENCH=arena`) went from 11 dispatches a frame to 4. See the "Deviations (V3)" section of the proposal for the dispatch table. A particle lives in two buffers (the 32 B core that collision and sorting read, and the cold attributes, written only when they change).
 
 ## 11. Limits
 
 - Slices: the arena has `budget / stride` slices, at most 4096 (`MAX_ROWS`); `stride` is `capacity` rounded up to a power of two from 16 to 256, or a multiple of 256 above that. The particles of an instance never exceed `capacity`.
 - A type has up to four sub-emitter children, and a child instance receives the deaths of exactly one parent instance.
-- Per-stage storage buffers (the WebGPU default is 8): simulation 8 (particles, cold, free list, counters, instance table, events, spawn requests, flags), gather 8 (particles, cold, order, count, draw, extras, keys, counters), keys 4, collision 5, split 4, begin 2, event args 3, drawn count 2. The simulation and gather kernels are at the limit: a new binding needs a stage of its own (`kernels::tests` checks the table).
-- Sorting and collision assume **one** camera; multiple viewpoints are prism-0cz.47. Only billboards: stretched, oriented, mesh and ribbon renderers, and lit particles, come with the renderers session.
-- `#[particle(hot)]`, the roles `axis`, `mesh_index`, `frame`, `ribbon_id`, `ribbon_order`, `#[texture]` fields on a module and `#[curve(samples = N)]` are not available yet.
-- No distance LOD, no particle-particle physics (neighbours are planned). Compaction and the update cover the arena's whole high-water mark of slices each frame.
+- Per-stage storage buffers (the WebGPU default is 8): simulation 8 (particles, cold, free list, counters, instance table, events, spawn requests, the `#[mesh_sampler]` triangle table), gather 8 (particles, cold, order, count, draw, extras, keys, counters), build 6, keys 5, collision 6, finish 5, ribbon collect 6, rekey 4, begin 3, event args 3, drawn count 2. The simulation and gather kernels are at the limit: a new binding needs a stage of its own (`kernels::tests` checks the table). One `#[mesh_sampler]` per module for that reason.
+- Several cameras: sorting, collision and culling of sorted types are per camera; unsorted types cull by the union of the cameras' frustums (section 20). A camera with `NoPrismViewJobs` draws the last list another camera built.
+- Ribbons order their points by `ribbon_order` (the instance's spawn count): emitter-ordered trails only, at most the lifetime of one `u32`; no depth sorting between ribbons and other particles, no collision on a ribbon type.
+- `mesh_index` reaches the vertex hook, but picking one of several meshes in a single draw is not built: one mesh per renderer.
+- `#[particle(hot)]`, `#[texture]` fields on a module and `#[curve(samples = N)]` are not available yet.
+- No distance LOD, no particle-particle physics (neighbours are planned). The update and the draw kernels cover the arena's whole high-water mark of slices each frame (prism-9g0.34 would make them indirect).
 
 ## 12. Running
 
 ```sh
+cargo run --release -p bevy_prism --example vfx_trails
 cargo run --release -p bevy_prism --example vfx_impacts
 cargo run --release -p bevy_prism --example vfx
 cargo run --release -p bevy_prism --example particles
 PRISM_EXIT_AFTER=200 cargo run -p bevy_prism --example vfx_impacts   # PASS/FAIL
+PRISM_EXIT_AFTER=200 cargo run -p bevy_prism --example vfx_trails    # ribbons, stretch, light, cameras, dispatches
 PRISM_GPU_TIMINGS=1 PRISM_GPU_TIMINGS_NODES=1 PRISM_EXIT_AFTER=600 cargo run --release -p bevy_prism --example particles
 PRISM_IMPACTS_BENCH=arena PRISM_GPU_TIMINGS=1 PRISM_EXIT_AFTER=500 cargo run --release -p bevy_prism --example vfx_impacts  # or =v1
-cargo test -p prism_particles -p prism_vfx                         # blocks vs CPU, layouts, the arena, players, StdParticleMaterial
+cargo test -p prism_particles -p prism_vfx                         # blocks vs CPU, layouts, the arena, players, StdParticleMaterial, renderers by pixels, the mesh sampler
 ```
 
 ## 13. Instances, arenas and budgets
@@ -445,3 +476,110 @@ M4 Pro, release, `PRISM_GPU_TIMINGS=1` (`PRISM_GPU_TIMINGS_NODES=1` for each nod
 | 322 | arena | 11 | 0.12 ms | 1.9 ms |
 
 The 1M `particles` example does not regress: 3.75 to 3.81 ms per frame (before the final A/B: 4.17 ms with the stats pass of V1, which is why the inversion count moved into the gather kernel), against 3.88 to 3.90 ms in V1, measured alternately on the same machine state.
+
+The V3 numbers (session "Renderers"): the 300-instance benchmark records **4 dispatches** a frame at 230 live one-shots (it was 11; an unsorted type is begin, update, spawn and the fused build), and the 1M `particles` example runs at 3.86 to 3.89 ms against 3.99 to 4.01 ms for the V2 build, alternating on the same machine state. The dispatches per frame by chain are in the "Deviations (V3)" section of the proposal.
+
+## 18. Renderers
+
+`Emitter::render` takes one of five [`ParticleRender`](../../crates/prism_particles/src/render.rs) constructors. Each is a **particle vertex hook** of a `SurfaceMaterial` (no new derive, decision D8): the renderer says which mesh the pool instances, what it writes per particle and how `StdParticleMaterial` specializes; the material's `vertex()` calls the matching hook of `bevy_prism::particles::draw`.
+
+| Renderer | One instance per | Mesh | Needs | Hook |
+|---|---|---|---|---|
+| `billboard(mat)` | particle | the 1x1 quad | | `billboard(in, inst)`, `billboard_rotated(in, inst, rotation)` |
+| `stretched(mat, Stretch { velocity_scale, min_length, max_length })` | particle | the quad | a layout `velocity` | `stretched(in, inst, velocity, scale, min, max)`: the quad lies in the view plane and its +Y follows the velocity as seen from the camera; the length is `speed * scale` clamped, the width the particle's `size` |
+| `oriented(mat)` | particle | the quad | | `oriented(in, inst, axis, rotation)`: the plane whose normal is the `axis` role (`+Y` without one), turned by `rotation` inside it |
+| `mesh(mesh, mat)` | particle | your mesh | | `mesh(in, inst, axis, rotation)`: `size` scales it, its +Y is turned to `axis` and spun by `rotation` |
+| `ribbon(mat)` | particle after the first of its ribbon: the segment from the previous point | the quad | the roles `ribbon_id` and `ribbon_order` | `ribbon(in, p0, p1, w0, w1, a, b, u0, u1)`: a view-facing strip, the neighbours' directions `a` and `b` make the joins crack-free |
+
+A missing role is an error when the type is defined, with the field to add (`DefineError::MissingRole`: "the `ribbon` renderer needs a `#[particle(ribbon_id)]` field in the layout `Wisp`: add `#[particle(ribbon_id)] trail: u32`").
+
+### The roles
+
+`axis` (`Vec3`), `mesh_index` (`u32`), `frame` (`f32`), `ribbon_id` (`u32`) and `ribbon_order` (`u32`) are cold fields like any custom attribute (`spawn()` and `update()` write them); the draw reads them at the offsets the derive computed. The simulation fills the ribbon roles after `spawn()`: an unset `ribbon_id` (the default, `0xffffffff`) becomes the instance's row, so **each instance is one ribbon** (two comets of one type are two ribbons); `ribbon_order` is the number of particles the instance has spawned before this one. Set `ribbon_id` yourself in `spawn()` to put several ribbons in one instance.
+
+### Ribbons
+
+```rust
+#[derive(ParticleLayout, Clone, Copy)]
+struct WispPoint {
+    #[particle(position)] pos: Vec3,   #[particle(velocity)] vel: Vec3,
+    #[particle(age)] age: f32,         #[particle(lifetime)] life: f32,
+    #[particle(size)] size: f32,       #[particle(color)] color: Vec4,
+    #[particle(ribbon_id)] trail: u32, #[particle(ribbon_order)] seq: u32,
+}
+#[derive(ParticleModule, Asset, TypePath, Clone)]
+#[particles(layout = WispPoint, shader = "vfx/trail_wisp.wesl", capacity = 768)]
+struct Wisp { #[param] width: f32, #[curve] size_over_life: ParticleCurve<f32>, #[gradient] fade: ParticleGradient }
+
+Emitter::new(wisps.add(wisp))
+    .spawn(Spawn::per_meter(28.0))                      // points along the path, not along time
+    .render(ParticleRender::ribbon(std_materials.add(
+        StdParticleMaterial::default().with_blend(Blend::Additive))));
+```
+
+In `spawn()` lay each point on the path the instance took this frame: `p.pos = mix(in.instance.prev_world_from_local[3].xyz, in.origin, in.spawn_t)` (`in.spawn_t` runs over the request's points), so the strip is continuous whatever the speed. The **width curve** is the point's `size`: set it in `update()` from a `#[curve]` over `life01`, as for any particle. The **UVs run along the length**: `uv.x` is the point's `life01` (0 at the newest point, 1 at the end of its life; `StdParticleMaterial::with_ribbon(width_scale, uv_scale)` repeats a texture), `uv.y` across. Version 1 supports emitter-ordered trails: the points of a ribbon are sorted by `(ribbon_id, ribbon_order)` with two stable radix sorts, so a ribbon type is ordered by that and not by depth, and cannot use `collide = Depth`. The first point of a ribbon draws nothing by itself.
+
+### Flipbooks and `frame`
+
+A layout with a `#[particle(frame)] frame: f32` field drives `StdParticleMaterial`'s flipbook per particle: the particle shows frame `frame` (the integer part picks it, the fraction cross-fades with `blend_frames`) instead of one derived from its age. Without the role the flipbook plays over the age or the life as before.
+
+### Your own material as a particle material
+
+Any `SurfaceMaterial` can draw particles. Implement `ParticleMaterial`, bind the pool's buffers with `#[storage(read)]` fields, and call the hook from `vertex()`:
+
+```rust
+#[derive(SurfaceMaterial, Asset, TypePath, Clone)]
+#[material(shader = "materials/vfx_streak.wesl", model = Unlit, blend = Additive,
+           prepass = false, shadows = false, depth_write = false, cull = None)]
+struct Streak {
+    #[param] intensity: f32,
+    #[param] stretch: Vec4,                                   // (velocity_scale, min_length, max_length, 0)
+    #[storage(read)] instances: GpuBuffer<InstanceTransform>, // position + size, color
+    #[storage(read)] extras: GpuBuffer<Vec4>,                 // three vec4 per particle
+}
+impl ParticleMaterial for Streak {
+    const ATTRS: bool = true;          // the renderers other than the billboard need the attributes
+    fn set_instances(&mut self, b: GpuBuffer<InstanceTransform>) { self.instances = b; }
+    fn set_extras(&mut self, b: GpuBuffer<Vec4>) { self.extras = b; }
+}
+```
+
+```wesl
+import bevy_prism::particles::draw::{particle_attrs, stretched};
+import prism_generated::streak as m;
+
+fn vertex(in: VertexInput) -> VertexOut {
+    let i = in.instance_index;
+    let a = particle_attrs(m::extras[i * 3u + 1u], m::extras[i * 3u + 2u]);   // velocity, frame, axis, group
+    return stretched(in, m::instances[i], a.velocity, m::params.stretch.x, m::params.stretch.y, m::params.stretch.z);
+}
+fn surface(in: SurfaceInput) -> Surface {
+    let color = m::instances[in.instance_index].color;     // the particle's color
+    ...
+}
+```
+
+What the pool writes for instance `i` (in draw order): `instances[i] = (position.xyz, size), (color)`; `extras[stride * i + 0] = (rotation, life01, age, slot id as bits)`; with `ATTRS`, `extras[3 * i + 1] = (velocity.xyz, frame)` and `extras[3 * i + 2] = (axis.xyz, group as bits)`, where `group` is `mesh_index` for the mesh renderer and `ribbon_id` for ribbons (`particle_extras`/`particle_attrs` unpack them). `ParticleMaterial::EXTRAS` alone gives the first `vec4` per particle (stride 1); nothing is written for a material that asks for neither. Pass per-vertex data to `surface()` with a `Varyings` struct (a ribbon's color changes along the strip: `StdParticleMaterial` does it). A ribbon material reads the neighbours: instance `i` is the segment from point `i - 1` to point `i`, valid when both have the same group (the gather kernel marks the end of the list with an empty group). `ParticleMaterial::set_render(&RenderInfo)` tells a material how it is drawn (the shape, the stretch settings, whether the layout has a `frame` role), which is how `StdParticleMaterial` picks its variant. The `vfx_trails` example is the full thing (a custom streak material, ribbons, mesh debris).
+
+## 19. Lit particles
+
+`StdParticleMaterial` is unlit by default: fire, sparks and glows are their own light. `with_lighting(ParticleLighting::Lit { ambient, light, wrap, normal })` adds the **cheap lighting**, which costs a couple of ALU operations per fragment and no light loop:
+
+```text
+color * (ambient + light_color * light * wrapped(N . L))
+```
+
+`ambient` is the **emitter's own** ambient (set per material, so per emitter type), `L` and `light_color` are the scene's **first directional light** (its direction and its tint at unit brightness: the illuminance is left out so the result does not depend on exposure; `light` scales it), and `wrap` softens the terminator (`0` Lambert, `1` the whole sphere: smoke). `N` is the quad's own normal (`ParticleNormal::Quad`; toward the camera for a billboard, so one shade per particle) or a sphere's (`ParticleNormal::Spherical`: the quad's UV as a point on a hemisphere, so a puff is lit like a ball); a mesh particle uses its mesh's normal. Without a directional light only the ambient remains. `bevy_prism::scene::{has_main_light, main_light_direction, main_light_color, ambient_light_color}` expose the same light to your own materials. The `lit_particles_respond_to_the_light_direction` test and the `vfx_trails` script move the light and check that the shading follows.
+
+**`light@1` is opt-in, per material**, through the material's `model`: a particle `SurfaceMaterial` with `model = Toon` (or `Custom` with a `light()`, `Foliage`, `Cloth`, or the default `Lit`) goes through the full light loop (every light, shadows, clustering, the env map), because the instanced draw path is the ordinary material path ([lighting](lighting.md)). It costs what a lit surface costs per fragment, so use it for the few particles that need it (debris, big smoke) and the cheap mode for the rest. Unlit stays available (`ParticleLighting::Unlit`, the default).
+
+## 20. Several cameras
+
+Particles draw in **every camera**: split screen (viewports), render-to-texture, a monitor in the scene (`vfx_trails` has one). What is per view:
+
+- **Billboard facing, stretch direction and ribbon facing** are computed in the vertex shader from the view being drawn.
+- **Sort** (`ParticleSort::BackToFront`): the type's draw chain runs once per camera (`GpuCommands` dispatches flagged `per_camera()`, see `prism_compute`), so each camera draws its own order into the shared draw buffer just before its own main pass. Two overlapping quads show the nearer one on top from both sides (`each_camera_sorts_for_itself`).
+- **Collision** against each camera's depth/normal prepass runs per camera too.
+- **Culling**: a type that declares `Emitter::bounds` gets, for each instance, a bounding sphere (the instance's path plus the declared reach) in its row of the instance table. The CPU still skips the instances that **no** camera sees (they are not drawn, and not simulated with `simulate_when_culled(false)`); the per-camera kernels of a sorted type (or a type with collision) also skip the instances outside **this** view's frustum (`sphere_in_view`, tested against Bevy's `Frustum`; `culling_is_per_view`). An unsorted type is built once per frame for all cameras, so it culls by the union (prism-9g0.35 for per-view culling of it).
+
+A camera with `NoPrismViewJobs` runs none of this and draws the last list another camera built. Cameras that do not render the particles' layer still run the chain (a few dispatches): give them `NoPrismViewJobs` if that matters.

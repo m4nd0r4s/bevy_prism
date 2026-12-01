@@ -4,9 +4,20 @@ All notable changes to Prism. The format follows [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
-VFX & particles (v0.6.0, in progress): sessions V1, "Core DX" (prism-9g0.2), and V2, "Instances" (prism-9g0.3 and prism-9g0.14). Design in [`docs/vfx-particles-proposal.md`](docs/vfx-particles-proposal.md), deviations in its "Deviations (V1)" and "Deviations (V2)" sections, guide in [`docs/guide/vfx.md`](docs/guide/vfx.md).
+VFX & particles (v0.6.0, in progress): sessions V1, "Core DX" (prism-9g0.2), V2, "Instances" (prism-9g0.3 and prism-9g0.14) and V3, "Renderers" (prism-9g0.4). Design in [`docs/vfx-particles-proposal.md`](docs/vfx-particles-proposal.md), deviations in its "Deviations (V1)" and "Deviations (V2)" sections, guide in [`docs/guide/vfx.md`](docs/guide/vfx.md).
 
 ### Added
+
+**Session V3, "Renderers":**
+
+- **Renderers** (`ParticleRender::{billboard, stretched, oriented, mesh, ribbon}`), as particle vertex hooks of ordinary `SurfaceMaterial`s (no new derive): `bevy_prism::particles::draw::{billboard, billboard_rotated, stretched, oriented, mesh, ribbon, particle_extras, particle_attrs}`. Stretched quads follow the velocity as seen from the camera (`Stretch { velocity_scale, min_length, max_length }`), oriented quads face the `axis` role, mesh particles are one instanced mesh each, ribbons join the points of a `ribbon_id` in `ribbon_order` (two stable radix sorts, a width curve through `size`, UVs along the length). `ParticleMaterial` gained `ATTRS` and `set_render`; any `SurfaceMaterial` can be a particle material (guide section 18).
+- **Layout roles** `axis`, `mesh_index`, `frame`, `ribbon_id`, `ribbon_order` (prism-9g0.13); a renderer whose role is missing is a `DefineError::MissingRole` naming the field to add. A `frame` role drives `StdParticleMaterial`'s flipbook per particle.
+- **Lit particles**: `StdParticleMaterial::with_lighting(ParticleLighting::Lit { ambient, light, wrap, normal })`, the cheap lighting (a per-emitter ambient plus the first directional light, no light loop) with a quad or spherical normal; `light@1` stays opt-in through `model = ..` on a particle `SurfaceMaterial`. `bevy_prism::scene::{has_main_light, main_light_direction, main_light_color, ambient_light_color}`.
+- **Several cameras** (prism-0cz.47): sort, collision and the culling of sorted types are per camera; `GpuCommands` dispatches and algorithms can be `per_camera()` (they run in every camera's execution of a per-view stage). Each instance row carries a bounding sphere that the keys and collision kernels test per view.
+- **Fewer dispatches** (prism-9g0.29): an unsorted type is 4 dispatches a frame (it was 10 or 11): the compaction and the instance gather are one `build` kernel, a sorted type keys and compacts in one per-camera kernel, and the draw is indirect from the count they write. The 300-instance hit-spark benchmark goes from 11 dispatches to 4; `particles` (1M) runs at 3.86 to 3.89 ms against 3.99 to 4.01 ms for the V2 build.
+- **`#[mesh_sampler]`** (prism-9g0.11): a `Handle<Mesh>` field whose surface the module samples uniformly by area with the generated `surface(seed)` / `mesh_surface(seed)` (`shape::{triangle_point, triangle_normal}` are the pure parts).
+- **Example `vfx_trails`**: ribbon trails behind two comets, a blast of stretched sparks and mesh debris, lit smoke under an orbiting light and a render-to-texture monitor; its script checks the ribbons' continuity, the sparks' elongation, the light's effect, both cameras and the dispatch counts. `vfx`'s grinder sparks are streaks now.
+- Tests: `prism_vfx/tests/renderers.rs` (by pixels), `prism_particles/tests/{mesh_surface,view_cull}.rs`, `prism_compute/tests/per_camera_commands.rs`.
 
 **Session V2, "Instances":**
 
@@ -35,12 +46,14 @@ VFX & particles (v0.6.0, in progress): sessions V1, "Core DX" (prism-9g0.2), and
 
 - **Session V2.** The V1 pool API (`create_pool`, `queue_step`, `PoolSpec`, `StepSpec`) is replaced by the arena (`ParticleTypes`, `Emitter`); `ParticleEffect` is now a thin wrapper over a one-instance emitter type. Per frame an arena runs **update before spawn** (spawns use the slots freed this very frame). `in.time` is the instance's clock. The kernels were restructured: the gather kernel counts the draw-order inversions itself (`with_stats` costs a one-thread kernel, not a pass over all the keys: `particles` 3.75 to 3.81 ms against 3.88 to 3.90 before). `Spawn` is not in the prelude (`bevy::prelude` has its own): `use bevy_prism::particles::Spawn`. The counters of a type are read back only when someone needs them (named types, `with_stats`, an owner that finds `Finished` by readback): a `ParticleEffect` pays no readback, as in v1.
 - `prism_vfx`'s engine types are renamed `Particle*` (`ParticleSort`, `ParticleCollision`, `ParticleRender`, `ParticleBuffers`, `ParticleCollide`, `ParticleSystems`, `ParticleMaterial`); the old `Vfx*` names remain as aliases. WESL `bevy_prism::vfx` is now generated from the standard layout and keeps the v1 contract; `bevy_prism::vfx::types` moved to `bevy_prism::particles::types`.
-- `Curve` and `Gradient` are not in the prelude (`bevy::prelude` has its own `Curve` trait): `use bevy_prism::particles::{Curve, Gradient}`.
+- **`Curve` is `ParticleCurve` and `Gradient` is `ParticleGradient`** (prism-9g0.17), and both are in the prelude now that they do not clash with `bevy::prelude`'s `Curve`; the `#[curve]` and `#[gradient]` attributes keep their names. (V1 had them out of the prelude.)
+- **Session V3.** `ParticleInstance` is 256 bytes (a bounding sphere) and `SpawnRequest` 64; the simulation kernel's `flags` binding is replaced by the mesh table; `ParticleBuffers::count()` is `[work, final]`; `ParticleSort`, `Emitter::bounds` and `ParticleRender::billboard` keep their meaning. The draw order of an unsorted type is unspecified (it was slot order).
 - `#[curve]` and `#[gradient]` keep failing with "not supported yet" on every derive except `ParticleModule`.
 - Performance of `particles` (1M, sorted, collision; release, M4 Pro): 3.88 to 3.90 ms on both v0.5.1 and V1 measured today, i.e. no regression (the 3.68 ms of the v0.5.0 notes does not reproduce on today's machine state).
 
 ### Deprecated
 
+- `Curve` and `Gradient` (type aliases of `ParticleCurve` and `ParticleGradient`) for one release.
 - **`ParticleEffect`** is a deprecated wrapper (one private emitter type and one instance per entity, so it does not batch): use `Emitter` and `VfxPlayer`. Removal with prism-3xc.20.
 - `#[derive(VfxModule)]` and `#[vfx(..)]` (use `ParticleModule` and `#[particles(..)]`), the `VfxModule` trait and `VfxInfo`, and `VfxMaterial` (use `ParticleMaterial`) keep compiling with a deprecation warning for one release; the v1 WESL (`bevy_prism::vfx::*`) is unchanged. Migration table in [`docs/guide/vfx.md`](docs/guide/vfx.md#9-migrating-from-vfxmodule).
 

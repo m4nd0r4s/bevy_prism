@@ -101,7 +101,11 @@ Each BRDF is checked against the same computation on the CPU (error ≤ 6e-5) an
 - A dynamic `.mat.ron` takes `model: Custom | Toon | Foliage | Cloth` too (`model: Toon` draws the same pixels as the derive's `shading_toon` golden, 0/255; a `light()` with the wrong signature is the same `prism::light` error with `file:line`). See [materials](materials.md) §12.
 - The inspector shows the material's model in the Materials panel, and the pixel inspector records the lit color from the custom loop (`debug` feature).
 
-## 5. Running
+## 5. Particles
+
+`model = Toon | Custom | Foliage | Cloth` works on a **particle** material too: the instanced draw path is the ordinary material path, so a `SurfaceMaterial` that draws particles (a `vertex()` that calls a hook of `bevy_prism::particles::draw`) gets the full light loop. For most particles that is more than they need: `StdParticleMaterial` has a cheap lit mode (an ambient term and the first directional light, no loop). See [particles: lit particles](vfx.md#19-lit-particles).
+
+## 6. Running
 
 ```sh
 cargo run -p bevy_prism --example shading_models

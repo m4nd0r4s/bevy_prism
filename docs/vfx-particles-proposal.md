@@ -1,7 +1,7 @@
 # Proposal: particles and VFX as first-class features
 
 > Status: **proposal**, waiting for the author's decision (2026-11-28). Baseline: Prism 0.5.0 (`prism_vfx` v1, [`docs/guide/vfx.md`](guide/vfx.md)), Bevy 0.20.1.
-> Sessions V1 ("Core DX", prism-9g0.2) and V2 ("Instances", prism-9g0.3 and prism-9g0.14) are implemented in v0.6.0-dev: see [Deviations (V1)](#deviations-v1) and [Deviations (V2)](#deviations-v2) at the end for what differs from this text. The rest is not implemented yet. API names are proposals and may change in the design doc of the session that implements them.
+> Sessions V1 ("Core DX", prism-9g0.2), V2 ("Instances", prism-9g0.3 and prism-9g0.14) and V3 ("Renderers", prism-9g0.4) are implemented in v0.6.0-dev: see [Deviations (V1)](#deviations-v1), [Deviations (V2)](#deviations-v2) and [Deviations (V3)](#deviations-v3) at the end for what differs from this text. The rest is not implemented yet. API names are proposals and may change in the design doc of the session that implements them.
 > Updated 2026-12-01 for [decision D8](decisions.md#d8--when-a-new-derive-is-justified) (when a new derive is justified): `ParticleModule` is `VfxModule` renamed and extended, `ParticleLayout` is the only new derive, and §0.1 lists what has no derive.
 
 ## 0. Summary
@@ -644,3 +644,58 @@ Session V2 (prism-9g0.3, with prism-9g0.14) as built, against the text above. Ev
 - Tests: `prism_particles/tests/arena.rs`, `prism_vfx/tests/player.rs`, spawn-schedule, slice and layout unit tests, the per-stage storage-buffer test, and the V1 suites unchanged on the new engine (`ParticleEffect` through the wrapper).
 
 **Follow-up beads** (milestone prism-9g0.1 unless noted): prism-9g0.25 `Spawn::on_collision_of` (V5, prism-9g0.6); prism-9g0.26 `Emitter` as a component and the swarm example (V5); prism-9g0.27 inspector panel for the diagnostics (V6, prism-9g0.7); prism-9g0.28 GPU instance bounds; prism-9g0.29 fewer dispatches per type and an indirect update; prism-9g0.30 named parameters (V4, prism-9g0.5); prism-9g0.31 frame-exact seek (V6); prism-9g0.32 one readback for all arenas. Removal of `ParticleEffect` is prism-3xc.20.
+
+## Deviations (V3)
+
+Session V3 (prism-9g0.4, with prism-0cz.47, prism-9g0.13, prism-9g0.29, prism-9g0.11 and prism-9g0.17) as built, against the text above. Everything left out has a bead under milestone prism-9g0.1, filed under the polish session prism-9g0.33, listed at the end. Guide: [`docs/guide/vfx.md`](guide/vfx.md) sections 18 to 20 (and the mesh sampler in 4). Example: `vfx_trails`.
+
+**Names (prism-9g0.17)**
+
+- `Curve` is **`ParticleCurve`** and `Gradient` is **`ParticleGradient`**; both are in the prelude (they no longer clash with `bevy::prelude`). `Curve` and `Gradient` stay for one release as `#[deprecated]` type aliases (a `compile_fail` doctest denies the warning). The `#[curve]` and `#[gradient]` field attributes, `FieldType::Curve`/`Gradient` and `FieldValue::Curve`/`Gradient` keep their names. `Spawn` is still not in the prelude (`bevy::prelude` has its own).
+
+**Renderers (§2.9)**
+
+- `ParticleRender::{billboard, stretched(mat, Stretch), oriented, mesh(mesh, mat), ribbon}`. They are particle vertex hooks of ordinary `SurfaceMaterial`s (no new derive): `bevy_prism::particles::draw::{billboard, billboard_rotated, stretched, oriented, mesh, ribbon}` plus `particle_extras`/`particle_attrs`. `ParticleMaterial` gained `const ATTRS` (the extras become three `vec4`s per particle: `(rotation, life01, age, id)`, `(velocity, frame)`, `(axis, group)`) and `fn set_render(&RenderInfo)`; a renderer other than the billboard on a material without `ATTRS` panics with the fix. `ParticleRender::custom::<M>()` of the table is not a function: any material that implements `ParticleMaterial` is passed to a constructor.
+- `StdParticleMaterial` serves every renderer (one pipeline variant per shape, chosen by `set_render`), with `cull = None`. Its `vertex()` uses a `Varyings { color }` so a ribbon's color changes along the strip.
+- **Stretched** stretches along the velocity **as seen from the camera** (the component along the view direction does not stretch), length `speed * velocity_scale` clamped to `[min_length, max_length]` and at least `size`; the width is `size`. **Oriented**: the `axis` role, `+Y` without one. **Mesh**: `size` scales it, +Y is turned to `axis` and spun by `rotation`; `mesh_index` is delivered to the hook as the `group`, but **several meshes in one draw are not built** (prism-9g0.36).
+- **Ribbons**: `ribbon_id`/`ribbon_order` roles; the simulation fills the id (the instance's row, when unset) and the order (the instance's spawn count: `SpawnRequest` gained `order`, 48 to 64 bytes) after `spawn()`. The points are ordered by **two stable radix sorts** (by order, then by id), which is wrap-free and unlimited in ids but costs about 65 dispatches for the type; a ribbon type ignores `ParticleSort` and cannot collide (`DefineError::Incompatible`). The width curve is the point's `size` (set from a `#[curve]` in `update()`), and the UV along the length is the point's `life01` (`StdParticleMaterial::with_ribbon(width_scale, uv_scale)`). View-aligned strips only; the joins are crack-free (each segment reads the directions of its neighbours) but a hairline can show at a sharp turn (prism-9g0.37). The gather kernel writes an empty group after the last instance (the draw buffers have `slots + 1` entries) so the hook does not read stale data.
+- **Roles** (prism-9g0.13): `axis`, `mesh_index`, `frame`, `ribbon_id`, `ribbon_order` are cold fields that the derive locates with `offset_of!` (`LayoutField::role_at`, `LayoutDesc::role_offsets`); the draw kernels read them by word offset, so they stay layout-independent. A missing role is `DefineError::MissingRole` (when the type is defined, not a derive error: the renderer is chosen at runtime) with the field to add. Fixed on the way: the cold change test for a `vec3<f32>` field did not compile on Metal (a V1 bug no layout had hit).
+- **Flipbook `frame` role**: with the role, `StdParticleMaterial`'s flipbook shows the particle's own frame.
+- **Custom materials**: documented (guide section 18) and exercised by `vfx`'s grinder and `vfx_trails`' sparks (`vfx_streak.wesl`).
+
+**Lit particles (§9.1)**
+
+- `ParticleLighting::{Unlit, Lit { ambient, light, wrap, normal }}` with `ParticleNormal::{Quad, Spherical}`: `color * (ambient + light_color * light * wrapped(N.L))`, the ambient per material (per emitter), the light the view's **first directional light at unit brightness** (`bevy_prism::scene::{has_main_light, main_light_direction, main_light_color, ambient_light_color}`, new, in the compat crate). No light loop. `light@1` is the material's `model` on a particle `SurfaceMaterial`, as designed; `StdParticleMaterial` itself stays `Unlit` (no `light@1` switch: prism-9g0.39).
+
+**Several cameras (prism-0cz.47)**
+
+- `prism_compute` gained **`per_camera()`** on `GpuCommands` dispatches and algorithms: they run in every camera's execution of a per-view stage (and not in a camera with `NoPrismViewJobs`), in the same place of the stage's order, where a global node runs once per frame in the first camera. The `View` chain of a sorted type (or a type with collision) is recorded `per_camera()`, so each camera sorts and draws its own list into the shared draw buffer just before its own main pass. Tests: `per_camera_commands` (prism_compute) and `each_camera_sorts_for_itself` (two cameras on opposite sides of two translucent quads).
+- **Culling per view**: every instance row now carries a bounding sphere (`ParticleInstance.bounds`, the row is 256 bytes: 240 plus a `vec4`), and the keys and collision kernels skip the instances outside this view (`bevy_prism::particles::view::sphere_in_view`, checked against Bevy's `Frustum`). The CPU keeps skipping instances **no** camera sees. An **unsorted type is built once per frame**, so it culls by the union of the cameras: per-view culling of it is prism-9g0.35 (with the GPU bounds of prism-9g0.28).
+- A camera with `NoPrismViewJobs` draws the last list another camera built. A camera that does not render the particles' layer still runs the chain.
+
+**Fewer dispatches (prism-9g0.29)**
+
+- The compaction (`Compact`, 6 dispatches), the split and `ArgsFromCount` are gone. An **unsorted** type compacts and gathers in **one** `build` kernel (a workgroup scans its live flags, reserves its range with one atomic on the count; the order between workgroups is free, so an unsorted type's draw order is unspecified); a type with a per-camera kernel appends `(key, slot)` straight from the keys or collision kernel, and a `finish` kernel pads the keys, writes the indirect arguments and publishes the count; the **indirect draw** reads the count the kernel wrote (`GpuInstances::indirect_at`, byte offset 0 for the work cell, 4 for the published one). The simulation kernel lost its `flags` binding.
+- Dispatches per frame per type (`ParticleDiagnostics`; the per-camera job counted):
+
+| Type | V2 | V3 |
+|---|---|---|
+| unsorted (hit sparks; spawning frame / idle) | 10 / 9 | **4 / 3** |
+| unsorted with collision | 10 | 6 (collision job, finish, gather) |
+| sorted by depth (`vfx_trails`' plume; `vfx_impacts`' sparks with stats) | ~43 | 35 (36) |
+| ribbons (two sorts) | | 67 |
+
+  300 instances of the 64-particle hit spark (`PRISM_IMPACTS_BENCH=arena`, 230 live): 11 before, **4 after**; the target of 6 is met. The sort is `prism_std`'s `RadixSort` (about 30 of a sorted type's dispatches). The update and the draw kernels still cover the arena's whole high-water mark of slots; an indirect dispatch over live slices only is prism-9g0.34.
+- `particles` (1M, sorted, collision, `PRISM_GPU_TIMINGS=1`, release, M4 Pro, alternating builds on the same machine state): **3.86 to 3.89 ms** (V3) against **3.99 to 4.01 ms** (the V2 commit 1536bbd), four alternating pairs. No regression; the machine is about 0.2 ms slower today than in the V2 session's 3.75 to 3.81 ms.
+- Startup caveat: while a type's commands wait for their shaders, its per-camera job (an entity job) keeps appending to the work count; `begin` zeroes it when the commands run, and the first readbacks after the pipelines compile can show a transient `drawn` count.
+
+**Mesh surface (prism-9g0.11)**
+
+- `#[mesh_sampler] surface: Handle<Mesh>` (one per module; `Attr::MeshSampler` in the shared field model, `ParticleModule` only) uploads a triangle table with cumulative areas as the simulation kernel's **eighth storage buffer** (`surface_tris`) and generates `surface(seed)` and `mesh_surface(seed)` in the module's WESL: a triangle by area (binary search), a uniform point inside it (`shape::triangle_point`), the face normal as the direction, in the mesh's local space. `shape::mesh_surface` of the proposal is therefore generated per module (WESL libraries cannot see a module's storage buffers); the pure parts are `shape::{triangle_point, triangle_normal}`. The table is built when the mesh is loaded and when it changes. Not built: `skinned_mesh_surface`, several samplers per module (prism-9g0.38).
+
+**Examples and tests**
+
+- `vfx_trails` (new, original procedural art): two comets with swirling ribbon trails (one type, two instances: two ribbons), a blast every 1.7 s with stretched sparks (a custom material calling the `stretched` hook) and tumbling mesh debris, a lit smoke plume under an orbiting directional light, and a monitor that shows a second camera's render texture. The script (`PRISM_EXIT_AFTER=200`, fixed 1/60 s step) checks: the ribbons are continuous (the capture is lit at all 56 midpoints of the comets' recorded paths, and at 15 of 112 control points beside them), the sparks reach 28 px along their velocity and 6.5 px across it, the plume's right-left brightness changes from +0.18 to -0.21 as the light moves from the right to the left, both cameras show particles (3777 and 904 bright pixels), and the unsorted types record 4 dispatches. `vfx`'s grinder sparks are streaks now (the look improves); `vfx_impacts`, `particles` and `particle_curves` pass unchanged.
+- Tests: `prism_vfx/tests/renderers.rs` (stretched, oriented, mesh, ribbons, lit, per-camera sort and culling, by pixels), `prism_particles/tests/{mesh_surface, view_cull}.rs`, `prism_compute/tests/per_camera_commands.rs`, macro unit tests for the roles and the sampler, the per-stage storage-buffer table.
+
+**Follow-up beads** (milestone prism-9g0.1, under the polish session prism-9g0.33): prism-9g0.34 indirect update and draw dispatches over the live slices; prism-9g0.35 per-view GPU culling of unsorted types (with prism-9g0.28); prism-9g0.36 several meshes in one mesh-particle draw; prism-9g0.37 ribbon polish (seam, depth order, fixed-axis strips, one 64-bit sort); prism-9g0.38 `skinned_mesh_surface` and several samplers per module; prism-9g0.39 `light@1` on `StdParticleMaterial` and more than one directional light. Closed in V3: prism-9g0.4, prism-0cz.47, prism-9g0.13, prism-9g0.29, prism-9g0.11, prism-9g0.17.

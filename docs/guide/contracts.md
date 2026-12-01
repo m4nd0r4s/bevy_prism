@@ -59,8 +59,9 @@ The field attributes are one shared vocabulary; each derive accepts the subset t
 | `#[weight]`, `#[order]` | | | | | yes | |
 | `#[curve]` (a `ParticleCurve<f32>`, baked to a 64-sample table) | | | | | | yes |
 | `#[gradient]` (a `ParticleGradient`, baked to a 64-sample table) | | | | | | yes |
+| `#[mesh_sampler]` (a `Handle<Mesh>` sampled by area, one per module) | | | | | | yes |
 
-`#[curve]` and `#[gradient]` are enabled on `ParticleModule` only (they bake to a lookup table in the module's uniform, see [particles](vfx.md#3-curves-and-gradients)); on every other derive they still fail with ``#[curve]` is not supported yet on <Derive>``, so that a later release can add them without breaking anyone. `ParticleLayout` has its own field attributes (`#[particle(..)]`), described in the [particles](vfx.md#2-layouts) guide.
+`#[curve]`, `#[gradient]` and `#[mesh_sampler]` are enabled on `ParticleModule` only (curves and gradients bake to a lookup table in the module's uniform, see [particles](vfx.md#3-curves-and-gradients); a mesh sampler uploads a triangle table, see [renderers](vfx.md#18-renderers)); on every other derive they still fail with ``#[curve]` is not supported yet on <Derive>``, so that a later release can add them without breaking anyone. `ParticleLayout` has its own field attributes (`#[particle(..)]`, including the renderer roles `axis`, `mesh_index`, `frame`, `ribbon_id`, `ribbon_order`), described in the [particles](vfx.md#2-layouts) guide.
 
 An attribute outside the list of a derive is always the same error, which names what *is* supported:
 
