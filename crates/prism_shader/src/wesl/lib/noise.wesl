@@ -5,9 +5,10 @@
 // Ranges: value/perlin/simplex in ~[-1, 1]; worley -> (F1, F2) >= 0 (distance to the two
 // nearest seeds, unit cells); fbm in ~[-1, 1] (normalized by the sum of the
 // amplitudes); ridged in [0, 1]. All f32; no bool in structs.
-// Not in v1: perlin4/simplex4 (see docs/phase-3-design.md, "Deviations (Wave 2–3)").
+// perlin4/simplex4 (prism-0cz.16, for the particle block `curl_noise`): 4D gradient noise, the
+// 4th axis is usually time. Same cell-hash scheme with `pcg4d`.
 
-import bevy_prism::random::{pcg2d, pcg3d, u32_to_unit};
+import bevy_prism::random::{pcg2d, pcg3d, pcg4d, u32_to_unit};
 
 // ---- cell hash ----
 
@@ -40,11 +41,35 @@ fn cell_grad3(c: vec3<i32>) -> vec3<f32> {
     return dirs[cell_hash3(c).x & 15u];
 }
 
+fn cell_hash4(c: vec4<i32>) -> vec4<u32> {
+    return pcg4d(bitcast<vec4<u32>>(c));
+}
+
+// Gradient of a 4D cell: the 32 edges of the tesseract (three of the four components are +-1,
+// Perlin 2002; Gustavson 2005). Length sqrt(3).
+fn cell_grad4(c: vec4<i32>) -> vec4<f32> {
+    var dirs = array<vec4<f32>, 32>(
+        vec4<f32>(0.0, 1.0, 1.0, 1.0), vec4<f32>(0.0, 1.0, 1.0, -1.0), vec4<f32>(0.0, 1.0, -1.0, 1.0), vec4<f32>(0.0, 1.0, -1.0, -1.0),
+        vec4<f32>(0.0, -1.0, 1.0, 1.0), vec4<f32>(0.0, -1.0, 1.0, -1.0), vec4<f32>(0.0, -1.0, -1.0, 1.0), vec4<f32>(0.0, -1.0, -1.0, -1.0),
+        vec4<f32>(1.0, 0.0, 1.0, 1.0), vec4<f32>(1.0, 0.0, 1.0, -1.0), vec4<f32>(1.0, 0.0, -1.0, 1.0), vec4<f32>(1.0, 0.0, -1.0, -1.0),
+        vec4<f32>(-1.0, 0.0, 1.0, 1.0), vec4<f32>(-1.0, 0.0, 1.0, -1.0), vec4<f32>(-1.0, 0.0, -1.0, 1.0), vec4<f32>(-1.0, 0.0, -1.0, -1.0),
+        vec4<f32>(1.0, 1.0, 0.0, 1.0), vec4<f32>(1.0, 1.0, 0.0, -1.0), vec4<f32>(1.0, -1.0, 0.0, 1.0), vec4<f32>(1.0, -1.0, 0.0, -1.0),
+        vec4<f32>(-1.0, 1.0, 0.0, 1.0), vec4<f32>(-1.0, 1.0, 0.0, -1.0), vec4<f32>(-1.0, -1.0, 0.0, 1.0), vec4<f32>(-1.0, -1.0, 0.0, -1.0),
+        vec4<f32>(1.0, 1.0, 1.0, 0.0), vec4<f32>(1.0, 1.0, -1.0, 0.0), vec4<f32>(1.0, -1.0, 1.0, 0.0), vec4<f32>(1.0, -1.0, -1.0, 0.0),
+        vec4<f32>(-1.0, 1.0, 1.0, 0.0), vec4<f32>(-1.0, 1.0, -1.0, 0.0), vec4<f32>(-1.0, -1.0, 1.0, 0.0), vec4<f32>(-1.0, -1.0, -1.0, 0.0),
+    );
+    return dirs[cell_hash4(c).x & 31u];
+}
+
 fn fade2(t: vec2<f32>) -> vec2<f32> {
     return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
 }
 
 fn fade3(t: vec3<f32>) -> vec3<f32> {
+    return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+}
+
+fn fade4(t: vec4<f32>) -> vec4<f32> {
     return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
 }
 
@@ -104,6 +129,24 @@ fn perlin3(p: vec3<f32>) -> f32 {
     let z0 = mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
     let z1 = mix(mix(e, g, u.x), mix(h, k, u.x), u.y);
     return mix(z0, z1, u.z);
+}
+
+// 4D perlin: 16 corners, quintic interpolation. The gradients have three components of +-1, so
+// the extreme at a cell center is 3 * 0.5 = 1.5; the 2/3 scale makes the range exactly [-1, 1].
+fn perlin4(p: vec4<f32>) -> f32 {
+    let i = vec4<i32>(floor(p));
+    let f = p - floor(p);
+    let u = fade4(f);
+    var c: array<f32, 16>;
+    for (var k = 0; k < 16; k++) {
+        let o = vec4<i32>(k & 1, (k >> 1) & 1, (k >> 2) & 1, (k >> 3) & 1);
+        c[k] = dot(cell_grad4(i + o), f - vec4<f32>(o));
+    }
+    let x0 = mix(mix(c[0], c[1], u.x), mix(c[2], c[3], u.x), u.y);
+    let x1 = mix(mix(c[4], c[5], u.x), mix(c[6], c[7], u.x), u.y);
+    let x2 = mix(mix(c[8], c[9], u.x), mix(c[10], c[11], u.x), u.y);
+    let x3 = mix(mix(c[12], c[13], u.x), mix(c[14], c[15], u.x), u.y);
+    return mix(mix(x0, x1, u.z), mix(x2, x3, u.z), u.w) * (2.0 / 3.0);
 }
 
 // ---- simplex (Perlin 2001 / Gustavson 2005) ----
@@ -169,6 +212,54 @@ fn simplex3(p: vec3<f32>) -> f32 {
         n += t3 * t3 * t3 * t3 * dot(cell_grad3(ii + vec3<i32>(1, 1, 1)), x3);
     }
     return 32.0 * n;
+}
+
+// 4D simplex (Gustavson 2005): the simplex is picked by ranking the four offsets.
+fn simplex4(p: vec4<f32>) -> f32 {
+    let F4 = 0.30901699;   // (sqrt(5) - 1) / 4
+    let G4 = 0.13819660;   // (5 - sqrt(5)) / 20
+    let s = (p.x + p.y + p.z + p.w) * F4;
+    let i = floor(p + vec4<f32>(s));
+    let t = (i.x + i.y + i.z + i.w) * G4;
+    let x0 = p - (i - vec4<f32>(t));
+    // How many of the other offsets each one exceeds (ties go to the later axis).
+    var rank = vec4<i32>(0);
+    if x0.x > x0.y { rank.x += 1; } else { rank.y += 1; }
+    if x0.x > x0.z { rank.x += 1; } else { rank.z += 1; }
+    if x0.x > x0.w { rank.x += 1; } else { rank.w += 1; }
+    if x0.y > x0.z { rank.y += 1; } else { rank.z += 1; }
+    if x0.y > x0.w { rank.y += 1; } else { rank.w += 1; }
+    if x0.z > x0.w { rank.z += 1; } else { rank.w += 1; }
+    let o1 = vec4<i32>(rank >= vec4<i32>(3));
+    let o2 = vec4<i32>(rank >= vec4<i32>(2));
+    let o3 = vec4<i32>(rank >= vec4<i32>(1));
+    let x1 = x0 - vec4<f32>(o1) + vec4<f32>(G4);
+    let x2 = x0 - vec4<f32>(o2) + vec4<f32>(2.0 * G4);
+    let x3 = x0 - vec4<f32>(o3) + vec4<f32>(3.0 * G4);
+    let x4 = x0 - vec4<f32>(1.0) + vec4<f32>(4.0 * G4);
+    let ii = vec4<i32>(i);
+    var n = 0.0;
+    let t0 = 0.6 - dot(x0, x0);
+    if t0 > 0.0 {
+        n += t0 * t0 * t0 * t0 * dot(cell_grad4(ii), x0);
+    }
+    let t1 = 0.6 - dot(x1, x1);
+    if t1 > 0.0 {
+        n += t1 * t1 * t1 * t1 * dot(cell_grad4(ii + o1), x1);
+    }
+    let t2 = 0.6 - dot(x2, x2);
+    if t2 > 0.0 {
+        n += t2 * t2 * t2 * t2 * dot(cell_grad4(ii + o2), x2);
+    }
+    let t3 = 0.6 - dot(x3, x3);
+    if t3 > 0.0 {
+        n += t3 * t3 * t3 * t3 * dot(cell_grad4(ii + o3), x3);
+    }
+    let t4 = 0.6 - dot(x4, x4);
+    if t4 > 0.0 {
+        n += t4 * t4 * t4 * t4 * dot(cell_grad4(ii + vec4<i32>(1)), x4);
+    }
+    return 27.0 * n;
 }
 
 // ---- worley / voronoi: (F1, F2) ----

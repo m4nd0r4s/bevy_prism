@@ -34,6 +34,20 @@ fn pcg3d(p: vec3<u32>) -> vec3<u32> {
     return v;
 }
 
+fn pcg4d(p: vec4<u32>) -> vec4<u32> {
+    var v = p * 1664525u + 1013904223u;
+    v.x += v.y * v.w;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    v.w += v.y * v.z;
+    v = v ^ (v >> vec4<u32>(16u));
+    v.x += v.y * v.w;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    v.w += v.y * v.z;
+    return v;
+}
+
 const XXH_PRIME32_2: u32 = 2246822519u;
 const XXH_PRIME32_3: u32 = 3266489917u;
 const XXH_PRIME32_4: u32 = 668265263u;

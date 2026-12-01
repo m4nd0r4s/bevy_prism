@@ -2,7 +2,7 @@
 import prism_generated::lib_noise::{input, out};
 import bevy_prism::noise::{
     value2, value3, perlin2, perlin3, simplex2, simplex3, worley2, worley3, fbm2, fbm3, ridged2,
-    ridged3, curl2, curl3, domain_warp2,
+    ridged3, curl2, curl3, domain_warp2, perlin4, simplex4,
 };
 
 const K: u32 = 24u;
@@ -41,7 +41,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let dw = domain_warp2(v.xy, 0.7);
     out[o + 19u] = dw.x;
     out[o + 20u] = dw.y;
-    out[o + 21u] = 0.0;
-    out[o + 22u] = 0.0;
+    out[o + 21u] = perlin4(v);
+    out[o + 22u] = simplex4(v);
     out[o + 23u] = 0.0;
 }

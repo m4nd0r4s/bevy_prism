@@ -9,7 +9,7 @@
 
 use std::f32::consts::{FRAC_1_SQRT_2, SQRT_2};
 
-use bevy::math::{IVec2, IVec3, UVec2, UVec3, Vec2, Vec3, Vec4};
+use bevy::math::{IVec2, IVec3, IVec4, UVec2, UVec3, UVec4, Vec2, Vec3, Vec4};
 use prism_compute::prelude::*;
 use prism_gpu::GpuBuffer;
 use prism_test::{GpuTestContext, Rgba8Image, Tolerance, prism_test};
@@ -62,6 +62,26 @@ fn pcg3d(p: UVec3) -> UVec3 {
     v
 }
 
+fn pcg4d(p: UVec4) -> UVec4 {
+    let f = |x: u32| x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+    let mut v = UVec4::new(f(p.x), f(p.y), f(p.z), f(p.w));
+    let mix = |v: &mut UVec4| {
+        v.x = v.x.wrapping_add(v.y.wrapping_mul(v.w));
+        v.y = v.y.wrapping_add(v.z.wrapping_mul(v.x));
+        v.z = v.z.wrapping_add(v.x.wrapping_mul(v.y));
+        v.w = v.w.wrapping_add(v.y.wrapping_mul(v.z));
+    };
+    mix(&mut v);
+    v = UVec4::new(
+        v.x ^ (v.x >> 16),
+        v.y ^ (v.y >> 16),
+        v.z ^ (v.z >> 16),
+        v.w ^ (v.w >> 16),
+    );
+    mix(&mut v);
+    v
+}
+
 fn unit(v: u32) -> f32 {
     (v >> 8) as f32 * (1.0 / 16_777_216.0)
 }
@@ -72,6 +92,10 @@ fn h2(c: IVec2) -> UVec2 {
 
 fn h3(c: IVec3) -> UVec3 {
     pcg3d(c.as_uvec3())
+}
+
+fn h4(c: IVec4) -> UVec4 {
+    pcg4d(c.as_uvec4())
 }
 
 const R: f32 = FRAC_1_SQRT_2;
@@ -110,6 +134,23 @@ fn g2(c: IVec2) -> Vec2 {
 
 fn g3(c: IVec3) -> Vec3 {
     GRAD3[(h3(c).x & 15) as usize]
+}
+
+/// The 32 edges of the tesseract, in the table's order (the zero component runs 0, 1, 2, 3).
+fn g4(c: IVec4) -> Vec4 {
+    let k = (h4(c).x & 31) as usize;
+    let (zero, signs) = (k / 8, k % 8);
+    let s = |bit: usize| if signs >> bit & 1 == 0 { 1.0 } else { -1.0 };
+    // Within a group the three non-zero components are (s2, s1, s0) in axis order.
+    let mut v = [0.0f32; 4];
+    let mut bit = 2;
+    for (axis, slot) in v.iter_mut().enumerate() {
+        if axis != zero {
+            *slot = s(bit);
+            bit = bit.wrapping_sub(1);
+        }
+    }
+    Vec4::from_array(v)
 }
 
 fn mix(a: f32, b: f32, t: f32) -> f32 {
@@ -239,6 +280,52 @@ fn simplex3(p: Vec3) -> f32 {
     32.0 * n
 }
 
+fn perlin4(p: Vec4) -> f32 {
+    let i = p.floor().as_ivec4();
+    let f = p - p.floor();
+    let u = Vec4::new(fade(f.x), fade(f.y), fade(f.z), fade(f.w));
+    let c = |k: i32| {
+        let o = IVec4::new(k & 1, (k >> 1) & 1, (k >> 2) & 1, (k >> 3) & 1);
+        g4(i + o).dot(f - o.as_vec4())
+    };
+    let x = |a: i32| mix(mix(c(a), c(a + 1), u.x), mix(c(a + 2), c(a + 3), u.x), u.y);
+    mix(mix(x(0), x(4), u.z), mix(x(8), x(12), u.z), u.w) * (2.0 / 3.0)
+}
+
+fn simplex4(p: Vec4) -> f32 {
+    const F4: f32 = 0.309_016_99;
+    const G4: f32 = 0.138_196_6;
+    let s = (p.x + p.y + p.z + p.w) * F4;
+    let i = (p + Vec4::splat(s)).floor();
+    let t = (i.x + i.y + i.z + i.w) * G4;
+    let x0 = p - (i - Vec4::splat(t));
+    let mut rank = [0i32; 4];
+    for (a, b) in [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)] {
+        if x0[a] > x0[b] {
+            rank[a] += 1;
+        } else {
+            rank[b] += 1;
+        }
+    }
+    let off = |n: i32| IVec4::from_array(rank.map(|r| i32::from(r >= n)));
+    let (o1, o2, o3) = (off(3), off(2), off(1));
+    let ii = i.as_ivec4();
+    let mut n = 0.0;
+    for (x, c) in [
+        (x0, ii),
+        (x0 - o1.as_vec4() + Vec4::splat(G4), ii + o1),
+        (x0 - o2.as_vec4() + Vec4::splat(2.0 * G4), ii + o2),
+        (x0 - o3.as_vec4() + Vec4::splat(3.0 * G4), ii + o3),
+        (x0 - Vec4::ONE + Vec4::splat(4.0 * G4), ii + IVec4::ONE),
+    ] {
+        let t = 0.6 - x.dot(x);
+        if t > 0.0 {
+            n += t * t * t * t * g4(c).dot(x);
+        }
+    }
+    27.0 * n
+}
+
 fn push(f: &mut (f32, f32), d: f32) {
     if d < f.0 {
         f.1 = f.0;
@@ -349,10 +436,12 @@ fn reference(v: Vec4) -> [f32; K] {
     o[14..16].copy_from_slice(&curl2(p2).to_array());
     o[16..19].copy_from_slice(&curl3(p3).to_array());
     o[19..21].copy_from_slice(&domain_warp2(p2, 0.7).to_array());
+    o[21] = perlin4(v);
+    o[22] = simplex4(v);
     o
 }
 
-/// Deterministic inputs: xyz in [-8, 8] (includes negative cells).
+/// Deterministic inputs: xyzw in [-8, 8] (includes negative cells; w is the 4D axis).
 fn inputs() -> Vec<Vec4> {
     let mut s = 0x9e37_79b9u32;
     let mut next = || {
@@ -367,13 +456,13 @@ fn inputs() -> Vec<Vec4> {
                 (next() * 2.0 - 1.0) * 8.0,
                 (next() * 2.0 - 1.0) * 8.0,
                 (next() * 2.0 - 1.0) * 8.0,
-                0.0,
+                (next() * 2.0 - 1.0) * 8.0,
             )
         })
         .collect()
 }
 
-const NAMES: [&str; 21] = [
+const NAMES: [&str; 23] = [
     "value2",
     "value3",
     "perlin2",
@@ -395,6 +484,8 @@ const NAMES: [&str; 21] = [
     "curl3.z",
     "warp2.x",
     "warp2.y",
+    "perlin4",
+    "simplex4",
 ];
 
 #[test]
@@ -402,7 +493,7 @@ fn cpu_reference_is_sane() {
     // Documented ranges and non-constant functions (the GPU test must not pass with zeros).
     let data = inputs();
     let refs: Vec<[f32; K]> = data.iter().map(|v| reference(*v)).collect();
-    for (j, name) in NAMES.iter().enumerate().take(6) {
+    for (j, name) in NAMES.iter().enumerate().filter(|(j, _)| *j < 6 || *j >= 21) {
         let vals: Vec<f32> = refs.iter().map(|r| r[j]).collect();
         let (lo, hi) = vals
             .iter()
@@ -425,6 +516,22 @@ fn cpu_reference_is_sane() {
         let a = perlin2(Vec2::new(x - 1e-4, 0.37));
         let b = perlin2(Vec2::new(x + 1e-4, 0.37));
         assert!((a - b).abs() < 1e-2);
+    }
+    // 4D: continuous across a cell border of every axis (the 4th one is the time of curl noise).
+    for axis in 0..4 {
+        let mut p = Vec4::new(0.31, -1.77, 2.43, 0.58);
+        p[axis] = 1.0;
+        let (mut lo, mut hi) = (p, p);
+        lo[axis] -= 1e-4;
+        hi[axis] += 1e-4;
+        assert!(
+            (perlin4(lo) - perlin4(hi)).abs() < 1e-2,
+            "perlin4, axis {axis}"
+        );
+        assert!(
+            (simplex4(lo) - simplex4(hi)).abs() < 1e-2,
+            "simplex4, axis {axis}"
+        );
     }
 }
 

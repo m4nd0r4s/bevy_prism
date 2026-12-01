@@ -5,7 +5,7 @@
 
 use std::f32::consts::TAU;
 
-use bevy::math::{UVec2, UVec3, Vec2, Vec3, Vec4};
+use bevy::math::{UVec2, UVec3, UVec4, Vec2, Vec3, Vec4};
 use prism_compute::prelude::*;
 use prism_gpu::GpuBuffer;
 use prism_test::{GpuTestContext, prism_test};
@@ -49,6 +49,26 @@ fn pcg3d(p: UVec3) -> UVec3 {
     };
     mix(&mut v);
     v = UVec3::new(v.x ^ (v.x >> 16), v.y ^ (v.y >> 16), v.z ^ (v.z >> 16));
+    mix(&mut v);
+    v
+}
+
+fn pcg4d(p: UVec4) -> UVec4 {
+    let f = |x: u32| x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+    let mut v = UVec4::new(f(p.x), f(p.y), f(p.z), f(p.w));
+    let mix = |v: &mut UVec4| {
+        v.x = v.x.wrapping_add(v.y.wrapping_mul(v.w));
+        v.y = v.y.wrapping_add(v.z.wrapping_mul(v.x));
+        v.z = v.z.wrapping_add(v.x.wrapping_mul(v.y));
+        v.w = v.w.wrapping_add(v.y.wrapping_mul(v.z));
+    };
+    mix(&mut v);
+    v = UVec4::new(
+        v.x ^ (v.x >> 16),
+        v.y ^ (v.y >> 16),
+        v.z ^ (v.z >> 16),
+        v.w ^ (v.w >> 16),
+    );
     mix(&mut v);
     v
 }
@@ -132,6 +152,13 @@ fn reference(i: u32, p: Vec4) -> [u32; K] {
     let bt = Vec3::new(b, sg + n.y * n.y * aa, -n.y);
     o[23..26].copy_from_slice(&bits(t * d.x + bt * d.y + n * zz));
     o[26] = s;
+    let h4 = pcg4d(UVec4::new(
+        i,
+        i ^ 0x9e37_79b9,
+        i.wrapping_mul(17).wrapping_add(5),
+        i.wrapping_mul(131),
+    ));
+    o[27..31].copy_from_slice(&h4.to_array());
     o
 }
 

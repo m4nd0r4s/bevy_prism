@@ -2,7 +2,7 @@
 // as bits).
 import prism_generated::lib_random::{input, out};
 import bevy_prism::random::{
-    pcg, pcg2d, pcg3d, xxhash32, xxhash32_2, hash_f32, rand_f32, hash21, hash22, hash33,
+    pcg, pcg2d, pcg3d, pcg4d, xxhash32, xxhash32_2, hash_f32, rand_f32, hash21, hash22, hash33,
     rand_unit_sphere, rand_unit_disk, rand_cosine_hemisphere,
 };
 
@@ -54,9 +54,10 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     putf(o + 22u, d.y);
     put3f(o + 23u, rand_cosine_hemisphere(normalize(p.xyz + vec3<f32>(0.0, 0.0, 0.5)), &s));
     out[o + 26u] = s;
-    out[o + 27u] = 0u;
-    out[o + 28u] = 0u;
-    out[o + 29u] = 0u;
-    out[o + 30u] = 0u;
+    let h4 = pcg4d(vec4<u32>(i, i ^ 0x9e3779b9u, i * 17u + 5u, i * 131u));
+    out[o + 27u] = h4.x;
+    out[o + 28u] = h4.y;
+    out[o + 29u] = h4.z;
+    out[o + 30u] = h4.w;
     out[o + 31u] = 0u;
 }
