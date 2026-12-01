@@ -267,3 +267,92 @@ fn expand(input: TokenStream) -> syn::Result<TokenStream> {
         }
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(t: TokenStream) -> String {
+        t.to_string()
+    }
+
+    #[test]
+    fn expands_params_curves_and_gradients() {
+        let out = text(derive(quote! {
+            #[particles(layout = Ember, shader = "vfx/embers.wesl", capacity = 64, collide = Depth, integrate = false)]
+            struct Embers {
+                #[param] lift: f32,
+                #[curve] size_over_life: Curve<f32>,
+                #[gradient] color_over_life: Gradient,
+                cpu_only: u32,
+            }
+        }));
+        assert!(!out.contains("compile_error"), "{out}");
+        for needle in [
+            "struct EmbersParticleParams",
+            "pub lift : f32",
+            "pub size_over_life : :: prism_particles :: curve :: CurveLut",
+            "pub color_over_life : :: prism_particles :: curve :: GradientLut",
+            ":: prism_particles :: curve :: Curve :: < f32 > :: bake (& self . size_over_life)",
+            ":: prism_particles :: curve :: Gradient :: bake (& self . color_over_life)",
+            "type Layout = Ember",
+            "integrate : false",
+            "LutKind :: Curve",
+            "LutKind :: Gradient",
+            "HAS_VELOCITY",
+        ] {
+            assert!(out.contains(needle), "missing `{needle}` in {out}");
+        }
+        // The CPU-only field is not in the uniform.
+        assert!(!out.contains("cpu_only"), "{out}");
+    }
+
+    #[test]
+    fn the_old_spelling_and_the_default_layout() {
+        let out = text(derive(quote! {
+            #[vfx(shader = "vfx/sparks.wesl", capacity = 8)]
+            struct Sparks { #[param] gravity: f32 }
+        }));
+        assert!(!out.contains("compile_error"), "{out}");
+        assert!(
+            out.contains("type Layout = :: prism_particles :: StdParticle"),
+            "{out}"
+        );
+        assert!(out.contains("integrate : true"), "{out}");
+        // No `collide`: no velocity assertion.
+        assert!(!out.contains("HAS_VELOCITY"), "{out}");
+    }
+
+    #[test]
+    fn errors_name_particle_module() {
+        let e = text(derive(quote! {
+            #[particles(capacity = 8)]
+            struct E { #[param] x: f32 }
+        }));
+        assert!(
+            e.contains("ParticleModule: missing #[particles(shader"),
+            "{e}"
+        );
+        let e = text(derive(quote! {
+            #[particles(shader = "x.wesl", capacity = 8, speed = 3)]
+            struct E { #[param] x: f32 }
+        }));
+        assert!(e.contains("ParticleModule: unknown argument"), "{e}");
+        let e = text(derive(quote! {
+            #[particles(shader = "x.wesl", capacity = 8)]
+            struct E { #[curve(samples = 256)] c: Curve<f32> }
+        }));
+        assert!(
+            e.contains("takes no arguments") && e.contains("64-sample"),
+            "{e}"
+        );
+        let e = text(derive(quote! {
+            #[particles(shader = "x.wesl", capacity = 8)]
+            struct E { #[curve] params: Curve<f32> }
+        }));
+        assert!(
+            e.contains("already a name in the module's generated WESL"),
+            "{e}"
+        );
+    }
+}

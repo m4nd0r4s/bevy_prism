@@ -5,7 +5,7 @@
 //! `desc()` the `prism_particles` WESL generator turns into the module `prism_generated::ember`.
 //! A data derive (decision D8): no hooks.
 
-use proc_macro2::{Span, TokenStream};
+use proc_macro2::TokenStream;
 use quote::{format_ident, quote, quote_spanned};
 use syn::{Data, DeriveInput, Fields, Ident, LitStr, spanned::Spanned};
 
@@ -258,7 +258,12 @@ fn expand(input: TokenStream) -> syn::Result<TokenStream> {
     let cold_name = cold_ident.to_string();
 
     Ok(quote! {
-        #(#type_checks)*
+        const _: () = {
+            #[allow(dead_code)]
+            fn __prism_particle_layout_role_types() {
+                #(#type_checks)*
+            }
+        };
 
         #[doc = #cold_doc]
         #[#g::gpu_type(module = #cold_module, auto_pad)]
@@ -305,10 +310,6 @@ fn expand(input: TokenStream) -> syn::Result<TokenStream> {
             }
         }
     })
-    .map(|t| {
-        let _ = Span::call_site();
-        t
-    })
 }
 
 fn capitalize(s: &str) -> String {
@@ -316,4 +317,104 @@ fn capitalize(s: &str) -> String {
     c.next()
         .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(t: TokenStream) -> String {
+        t.to_string()
+    }
+
+    fn err(fields: TokenStream) -> String {
+        let out = text(derive(quote! { struct E { #fields } }));
+        assert!(out.contains("compile_error"), "no error in: {out}");
+        out
+    }
+
+    const BASE: &str = "#[particle(position)] pos: Vec3, #[particle(age)] age: f32, #[particle(lifetime)] life: f32,";
+
+    fn with(extra: &str) -> TokenStream {
+        format!("{BASE} {extra}").parse().unwrap()
+    }
+
+    #[test]
+    fn expands_a_layout_with_a_cold_struct_and_the_conversions() {
+        let out = text(derive(quote! {
+            #[layout(name = "ash")]
+            struct Ember {
+                #[particle(position)] pos: Vec3,
+                #[particle(velocity)] vel: Vec3,
+                #[particle(age)] age: f32,
+                #[particle(lifetime)] life: f32,
+                #[particle(color)] tint: Vec4,
+                heat: f32,
+            }
+        }));
+        assert!(!out.contains("compile_error"), "{out}");
+        for needle in [
+            "struct EmberCold",
+            "prism_generated::ash_cold",
+            "const MODULE : & 'static str = \"prism_generated::ash\"",
+            "const HAS_VELOCITY : bool = true",
+            "pub heat : f32",
+            "cold . color = self . tint",
+            "tint : cold . color",
+        ] {
+            assert!(out.contains(needle), "missing `{needle}` in {out}");
+        }
+    }
+
+    #[test]
+    fn required_roles_are_checked() {
+        let e = err(quote! { #[particle(position)] pos: Vec3, #[particle(lifetime)] life: f32 });
+        assert!(e.contains("no field has #[particle(age)]"), "{e}");
+        let e = err(with("#[particle(size)] a: f32, #[particle(size)] b: f32"));
+        assert!(
+            e.contains("more than one field has #[particle(size)]"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn roles_that_do_not_exist_yet_say_so() {
+        let e = err(with("#[particle(hot)] h: f32"));
+        assert!(e.contains("`#[particle(hot)]` is not supported yet"), "{e}");
+        let e = err(with("#[particle(ribbon_id)] r: u32"));
+        assert!(
+            e.contains("belongs to the renderers of a later release"),
+            "{e}"
+        );
+        let e = err(with("#[particle(banana)] b: f32"));
+        assert!(e.contains("unknown role `banana`"), "{e}");
+    }
+
+    #[test]
+    fn names_the_cold_header_owns_are_reserved() {
+        let e = err(with("color: Vec4"));
+        assert!(
+            e.contains("is the name of a cold-buffer header field"),
+            "{e}"
+        );
+        let e = err(with("_pad3: u32"));
+        assert!(e.contains("`_pad`"), "{e}");
+    }
+
+    #[test]
+    fn core_roles_cannot_be_cold() {
+        let e = err(quote! {
+            #[particle(position, cold)] pos: Vec3,
+            #[particle(age)] age: f32,
+            #[particle(lifetime)] life: f32,
+        });
+        assert!(e.contains("always hot"), "{e}");
+    }
+
+    #[test]
+    fn cold_is_accepted_on_custom_fields() {
+        let fields = with("#[particle(cold)] tag: u32");
+        let out = text(derive(quote! { struct E { #fields } }));
+        assert!(!out.contains("compile_error"), "{out}");
+    }
 }
