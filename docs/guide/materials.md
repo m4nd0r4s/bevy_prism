@@ -8,7 +8,7 @@ This guide shows how to write materials with Prism. You write a `surface()` func
 
 ![grass](../img/phase-3/grass.jpg)
 
-> Baseline: Bevy **0.20.1** and Prism 0.5.0 (Phase 3, surface materials; Phase 4, file-based materials; Phase 5, full `bevy_prism::scene` and custom lighting). The `bevy_prism::surface@1` contract is stable within 1.x. The rest of the API may still change before 1.0. Deviations are recorded in [`docs/phase-3-design.md`](../phase-3-design.md) and in `CHANGELOG.md`. The full contract is in [`docs/surface-contract.md`](../surface-contract.md).
+> Baseline: Bevy **0.20.1** and Prism 0.5.0 (Phase 3, surface materials; Phase 4, file-based materials; Phase 5, full `bevy_prism::scene` and custom lighting). The `bevy_prism::surface@1` contract is stable within 1.x. The rest of the API may still change before 1.0. Deviations are recorded in [`docs/phase-3-design.md`](../phase-3-design.md) and in `CHANGELOG.md`. The full contract is in [`docs/surface-contract.md`](../surface-contract.md). Not sure which derive you need? See [choosing a contract](contracts.md).
 
 This guide assumes the [first kernel](first-kernel.md) (the `Cargo.toml`, `#[gpu_type]`, kernels). Sections 9 and 10 use [advanced compute](advanced-compute.md) (`#[view]`, `GpuInstances`).
 

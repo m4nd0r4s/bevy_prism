@@ -4,7 +4,7 @@
 
 ![vfx](../img/phase-5/vfx.png)
 
-> Baseline: Bevy **0.20.1** and Prism 0.5.0 (Phase 5). The `vfx` feature of `bevy_prism` is on by default, and `PrismPlugins` already includes `PrismVfxPlugin`. Design and deviations in [`docs/phase-5-design.md`](../phase-5-design.md) §5 and "Deviations (Wave 5)". `prism_vfx` only uses Prism's public API (compute, `prism_std`, instances, surface materials): it is also a large example of how to put together the pieces of [advanced compute](advanced-compute.md).
+> Baseline: Bevy **0.20.1** and Prism 0.5.0 (Phase 5). The `vfx` feature of `bevy_prism` is on by default, and `PrismPlugins` already includes `PrismVfxPlugin`. Design and deviations in [`docs/phase-5-design.md`](../phase-5-design.md) §5 and "Deviations (Wave 5)". `prism_vfx` only uses Prism's public API (compute, `prism_std`, instances, surface materials): it is also a large example of how to put together the pieces of [advanced compute](advanced-compute.md). Not sure which derive you need? See [choosing a contract](contracts.md).
 
 ## 1. An effect
 

@@ -2,7 +2,7 @@
 
 This guide shows how to see, from inside a material or kernel, the values the shader computed. It covers `debug::watch_*`, the pixel inspector, the thread inspector, the view modes and the NaN/Inf detector. The design and the deviations are in [`docs/phase-4-design.md`](../phase-4-design.md) (§4 and "Deviations (Wave 3)").
 
-> Baseline: Bevy **0.20.1** and Prism 0.4.0 (Phase 4). Here everything is read through the `DebugSelection`, `DebugSettings` and `DebugReports` resources, the log and keys. With the `inspector` feature (wave 4), the Debug bar and the panels show the same thing: see the [inspector guide](inspector.md).
+> Baseline: Bevy **0.20.1** and Prism 0.4.0 (Phase 4). Here everything is read through the `DebugSelection`, `DebugSettings` and `DebugReports` resources, the log and keys. With the `inspector` feature (wave 4), the Debug bar and the panels show the same thing: see the [inspector guide](inspector.md). Not sure which derive you need? See [choosing a contract](contracts.md).
 
 This guide assumes the [materials guide](materials.md) and [advanced compute](advanced-compute.md).
 

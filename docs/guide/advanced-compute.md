@@ -6,7 +6,7 @@ This guide continues from the [first kernel](first-kernel.md) and covers what Ph
 |---|---|
 | ![fluid](../img/phase-2/fluid.jpg) | ![particles](../img/phase-2/particles.jpg) |
 
-> Baseline: Bevy **0.20.1** and Prism 0.2.0 (Phase 2). Everything shown here comes from `bevy_prism::prelude` (`prism_std` is in `bevy_prism::std_algos::prelude`).
+> Baseline: Bevy **0.20.1** and Prism 0.2.0 (Phase 2). Everything shown here comes from `bevy_prism::prelude` (`prism_std` is in `bevy_prism::std_algos::prelude`). Not sure which derive you need? See [choosing a contract](contracts.md).
 
 > Kernel fields use the same attribute vocabulary as the other contracts: `#[param]` for small CPU values (`#[uniform]` is an alias with the same meaning), `#[storage]`, `#[texture]`, `#[storage_texture]`, `#[variant]` and `#[view]`. [Choosing a contract](contracts.md) explains when to use `Kernel` and when a higher-level contract (`SurfaceMaterial`, `PostProcessMaterial`, `VfxModule`) is enough.
 

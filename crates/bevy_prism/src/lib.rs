@@ -35,6 +35,11 @@ use bevy::app::{PluginGroup, PluginGroupBuilder};
 pub mod example;
 mod headless;
 
+/// The Rust blocks of `docs/guide/contracts.md` are doctests, so the guide cannot drift from the API.
+#[cfg(all(doctest, feature = "vfx"))]
+#[doc = include_str!("../../../docs/guide/contracts.md")]
+struct ContractsGuide;
+
 pub use headless::PrismHeadlessPlugin;
 
 /// Materials as data: `.mat.ron`, `DynamicSurfaceMaterial`, save-back (`assets` feature).

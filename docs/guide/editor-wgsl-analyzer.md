@@ -75,3 +75,5 @@ import prism_generated::rock;
 ## Runtime errors
 
 Even without the LSP, Prism validates the shaders: kernels against the Rust (`ShaderWatch`) and the user module of surface materials against the generated layout (`prism_material::codegen::validate`), in rustc's format, with file:line:column of the original `.wesl`.
+
+See also: [choosing a contract](contracts.md), which of Prism's derives owns the entry point and the bindings of the shader you are editing.

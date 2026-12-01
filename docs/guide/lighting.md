@@ -6,7 +6,7 @@ This guide continues the [surface materials](materials.md) one. With `model = Cu
 |---|---|
 | ![shading_models](../img/phase-5/shading_models.png) | ![toon_scene](../img/phase-5/toon_scene.png) |
 
-> Baseline: Bevy **0.20.1** and Prism 0.5.0 (Phase 5). The `bevy_prism::light@1` contract is in [`docs/surface-contract.md`](../surface-contract.md) §7; the deviations and the numbers are in [`docs/phase-5-design.md`](../phase-5-design.md) ("Deviations (Wave 2)").
+> Baseline: Bevy **0.20.1** and Prism 0.5.0 (Phase 5). The `bevy_prism::light@1` contract is in [`docs/surface-contract.md`](../surface-contract.md) §7; the deviations and the numbers are in [`docs/phase-5-design.md`](../phase-5-design.md) ("Deviations (Wave 2)"). Not sure which derive you need? See [choosing a contract](contracts.md).
 
 ## 1. A `Custom` model
 

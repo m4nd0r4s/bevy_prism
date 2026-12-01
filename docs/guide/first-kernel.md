@@ -4,7 +4,7 @@ This guide builds, step by step, the [`boids.rs`](../../crates/bevy_prism/exampl
 
 ![boids](../img/phase-1/boids.jpg)
 
-> Baseline: Bevy **0.20.1** and Prism 0.1.0 (Phase 1, compute MVP). The API may still change before 1.0. Changes are recorded in `docs/phase-1-design.md` and in `CHANGELOG.md`.
+> Baseline: Bevy **0.20.1** and Prism 0.1.0 (Phase 1, compute MVP). The API may still change before 1.0. Changes are recorded in `docs/phase-1-design.md` and in `CHANGELOG.md`. Not sure which derive you need? See [choosing a contract](contracts.md).
 
 ## 1. `Cargo.toml`
 

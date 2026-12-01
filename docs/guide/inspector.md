@@ -2,7 +2,7 @@
 
 This guide shows how to open the Prism inspector in a game, what each panel does, how to edit and save a material live, and how to use the same model in tests, without UI. The design and the deviations are in [`docs/phase-4-design.md`](../phase-4-design.md) (§5 and "Deviations (Wave 4)").
 
-> Baseline: Bevy **0.20.1** and Prism 0.4.0 (Phase 4). The UI uses Bevy's Feathers, which is still new; the model (`prism_inspector_core`) does not depend on it.
+> Baseline: Bevy **0.20.1** and Prism 0.4.0 (Phase 4). The UI uses Bevy's Feathers, which is still new; the model (`prism_inspector_core`) does not depend on it. Not sure which derive you need? See [choosing a contract](contracts.md).
 
 This guide assumes the [materials guide](materials.md) and the [debug guide](debug.md).
 

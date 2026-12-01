@@ -6,7 +6,7 @@ A post-processing effect in Prism is a **camera component** with a WESL module t
 |---|---|
 | ![post_effects](../img/phase-5/post_effects.png) | ![sprite_game](../img/phase-5/sprite_game.png) |
 
-> Baseline: Bevy **0.20.1** and Prism 0.5.0 (Phase 5). Design and deviations in [`docs/phase-5-design.md`](../phase-5-design.md) §3 and "Deviations (Wave 3)".
+> Baseline: Bevy **0.20.1** and Prism 0.5.0 (Phase 5). Design and deviations in [`docs/phase-5-design.md`](../phase-5-design.md) §3 and "Deviations (Wave 3)". Not sure which derive you need? See [choosing a contract](contracts.md).
 
 ## 1. An effect
 
