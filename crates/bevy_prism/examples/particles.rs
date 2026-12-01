@@ -4,14 +4,17 @@
 //!
 //! The effect is a WESL module (`assets/vfx/fountain.wesl`: `spawn()` and `update()`, built from
 //! the block library: `shape::cone`, `forces::{gravity, drag}`, and a `#[gradient]` of the speed
-//! and a `#[curve]` of the life) and a `ParticleEffect`; the pool does the rest every frame: spawns
-//! into dead slots, `update()`, per-camera collision with the prepass depth/normal
-//! (`collide = Depth`), `Compact` of the live ones, `RadixSort` (`ParticleSort::BackToFront`),
-//! indirect arguments and the instances, drawn by the `Spark` `SurfaceMaterial`
-//! (`assets/materials/vfx_spark.wesl`, billboards).
+//! and a `#[curve]` of the life), an `Emitter` (`Spawn::rate`) and a `VfxPlayer` playing it; the
+//! emitter type's arena does the rest every frame: spawns into free slots, `update()`, per-camera
+//! collision with the prepass depth/normal (`collide = Depth`), `Compact` of the live ones,
+//! `RadixSort` (`ParticleSort::BackToFront`), indirect arguments and the instances, drawn by the
+//! `Spark` `SurfaceMaterial` (`assets/materials/vfx_spark.wesl`, billboards). The fountain fills
+//! its whole 1M budget on purpose: `ParticleDiagnostics` reports the type as saturated (spawns
+//! found no free slot), which here is the point of the example.
 //!
-//! Check (`PRISM_EXIT_AFTER`): the effect's counters (`with_stats`) — no inversions in draw
-//! order, no particle tunneling through the floor the camera sees, and a plausible live count.
+//! Check (`PRISM_EXIT_AFTER`): the type's counters (`Emitter::with_stats`) — no inversions in
+//! draw order, no particle tunneling through the floor the camera sees, and a plausible live
+//! count.
 //!
 //!   cargo run -p bevy_prism --example particles --release
 //!   PRISM_EXIT_AFTER=300 cargo run -p bevy_prism --example particles   # exits and prints PASS
@@ -22,10 +25,12 @@ use bevy::prelude::*;
 use bevy_prism::example::{
     ExampleCaptureCamera, ExampleCheck, PrismExamplePlugin, fixed_step_under_check,
 };
-use bevy_prism::particles::{Curve, Gradient};
+use bevy_prism::particles::{Curve, Gradient, Spawn};
 use bevy_prism::prelude::*;
 
 const N: u32 = 1 << 20;
+
+static FOUNTAIN: EmitterType = EmitterType::new("fountain");
 
 #[derive(ParticleModule, Asset, TypePath, Clone)]
 #[particles(shader = "vfx/fountain.wesl", capacity = 1_048_576, collide = Depth)]
@@ -79,6 +84,8 @@ fn main() -> AppExit {
 fn setup(
     mut commands: Commands,
     mut gpu: GpuAssets,
+    mut types: ResMut<ParticleTypes>,
+    mut sets: ResMut<Assets<EmitterSet>>,
     mut effects: ResMut<Assets<Fountain>>,
     mut sparks: ResMut<Assets<Spark>>,
 ) {
@@ -92,13 +99,19 @@ fn setup(
         ]),
         fade: Curve::keys([(0.0, 1.0), (0.6, 0.85), (1.0, 0.0)]),
     };
+    types
+        .define(
+            &FOUNTAIN,
+            Emitter::new(effects.add(fountain))
+                .spawn(Spawn::rate(400_000.0))
+                .sort(ParticleSort::BackToFront)
+                .collision(ParticleCollision { floor: Some(0.0), ..default() })
+                .render(ParticleRender::billboard(spark))
+                .with_stats(),
+        )
+        .expect("the module is registered");
     commands.spawn((
-        ParticleEffect::new(effects.add(fountain))
-            .spawn_rate(400_000.0)
-            .sort(ParticleSort::BackToFront)
-            .collision(ParticleCollision { floor: Some(0.0), ..default() })
-            .render(ParticleRender::billboard(spark))
-            .with_stats(),
+        VfxPlayer::new(sets.add(EmitterSet::single_of(FOUNTAIN))),
         Transform::from_xyz(0.0, 0.3, 0.0),
     ));
 }
@@ -157,12 +170,15 @@ struct Seen {
 /// Check: 0 inversions in draw order, (almost) no live particle tunneling through the visible
 /// floor (tolerance of 10 per frame; measured: 0) and a plausible live count.
 fn verify(
-    stats: Single<&ParticleEffectStats>,
+    types: Res<ParticleTypes>,
     graph: Res<PrismGraph>,
     mut window: Single<&mut Window>,
     mut check: ResMut<ExampleCheck>,
     mut s: Local<Seen>,
 ) {
+    let Some(stats) = types.counters(&FOUNTAIN) else {
+        return;
+    };
     if stats.updates == s.last || stats.alive < N / 2 {
         return; // nothing new, or the fountain still filling up
     }

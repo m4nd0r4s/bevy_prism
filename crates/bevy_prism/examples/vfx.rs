@@ -17,12 +17,16 @@
 //! The rockets, bursts and sparks are drawn by the `Spark` `SurfaceMaterial` (billboards,
 //! `assets/materials/vfx_spark.wesl`); all are sorted back to front on the GPU.
 //!
-//! Check (`PRISM_EXIT_AFTER`), via each effect's counters (`with_stats`), the §5.3 checks
-//! of Phase 5 in a windowed scene (plus a plume that fills up): spawns of the rate emitters = rate × time (the ones requested
-//! by the CPU up to the frame read, `VfxRuntime`), live rockets = spawned − dead (each one dies
-//! at the end of its life), no inversions in draw order, no spark tunneling through the floor the
-//! camera sees, a plausible live spark count and an exact sub-emitter (explosion spawns = 160 ×
-//! rocket deaths).
+//! The effects are **emitter types** (`Emitter`, `Spawn::rate`, `Spawn::on_death_of`) played by
+//! `VfxPlayer`s: the fireworks are one `EmitterSet` (a `rocket` emitter and a `burst` emitter that
+//! spawns 160 sparks where each rocket dies), the grinder and the plume are one-emitter sets.
+//!
+//! Check (`PRISM_EXIT_AFTER`), via each type's counters (`Emitter::with_stats`), the §5.3 checks
+//! of Phase 5 in a windowed scene (plus a plume that fills up): spawns of the rate emitters = the
+//! ones the CPU requested up to the frame read (within one frame, see `FRAME_LAG`) and = rate ×
+//! time, live rockets = spawned − dead (each one dies at the end of its life), no inversions in
+//! draw order, no spark tunneling through the floor the camera sees, a plausible live spark count
+//! and an exact sub-emitter (explosion spawns = 160 × rocket deaths).
 //!
 //!   cargo run -p bevy_prism --example vfx --release
 //!   PRISM_EXIT_AFTER=200 cargo run -p bevy_prism --example vfx   # exits and prints PASS
@@ -30,15 +34,26 @@ use bevy::core_pipeline::prepass::{DepthPrepass, NormalPrepass};
 use std::f32::consts::FRAC_PI_2;
 use std::time::Duration;
 
-use bevy::asset::RenderAssetUsages;
 use bevy::prelude::*;
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy_prism::example::{
     ExampleCaptureCamera, ExampleCheck, PrismExamplePlugin, fixed_step_under_check,
 };
-use bevy_prism::particles::{Curve, Gradient};
+use bevy_prism::particles::{Curve, Gradient, Spawn};
 use bevy_prism::prelude::*;
-use bevy_prism::vfx::VfxRuntime;
+
+#[path = "support/vfx_support.rs"]
+mod vfx_support;
+use vfx_support::{Spark, smoke_flipbook};
+
+/// The emitter types, named so the check can read each one's counters.
+static ROCKETS: EmitterType = EmitterType::new("rockets");
+static BURSTS: EmitterType = EmitterType::new("bursts");
+static GRINDER: EmitterType = EmitterType::new("grinder");
+static SMOKE: EmitterType = EmitterType::new("smoke");
+
+/// The readback labels the frame it was requested in; right after the pipelines compile it can
+/// describe the frame before, so a count may match the CPU's request of either.
+const FRAME_LAG: u32 = 1;
 
 /// Sparks per rocket.
 const PER_ROCKET: u32 = 160;
@@ -98,33 +113,9 @@ struct Smoke {
     tone: Gradient,
 }
 
-/// Particle billboards (the same material as the `particles` example).
-#[derive(SurfaceMaterial, Asset, TypePath, Clone)]
-#[material(
-    shader = "materials/vfx_spark.wesl",
-    model = Unlit,
-    blend = AlphaBlend,
-    prepass = false,
-    shadows = false,
-    depth_write = false
-)]
-struct Spark {
-    #[param]
-    intensity: f32,
-    #[storage(read)]
-    instances: GpuBuffer<InstanceTransform>,
-}
-
-impl ParticleMaterial for Spark {
-    fn set_instances(&mut self, instances: GpuBuffer<InstanceTransform>) {
-        self.instances = instances;
-    }
-}
-
 #[derive(Component)]
 enum Role {
-    Rockets,
-    Explosions,
+    Fireworks,
     Grinder,
     Smoke,
 }
@@ -157,51 +148,12 @@ fn main() -> AppExit {
     .run()
 }
 
-/// A 4×4 flipbook of one smoke puff swelling and thinning out, made of value noise: the texture
-/// of the plume is generated here, so the example ships no art.
-fn smoke_flipbook() -> Image {
-    const CELL: u32 = 32;
-    const GRID: u32 = 4;
-    let hash = |x: i32, y: i32| {
-        let h = (x as u32).wrapping_mul(0x27d4_eb2f) ^ (y as u32).wrapping_mul(0x1656_67b1);
-        let h = (h ^ (h >> 15)).wrapping_mul(0x2c1b_3c6d);
-        (h ^ (h >> 12)) as f32 / u32::MAX as f32
-    };
-    let noise = |p: Vec2| {
-        let (i, f) = (p.floor(), p - p.floor());
-        let f = f * f * (3.0 - 2.0 * f);
-        let at = |dx: i32, dy: i32| hash(i.x as i32 + dx, i.y as i32 + dy);
-        at(0, 0).lerp(at(1, 0), f.x).lerp(at(0, 1).lerp(at(1, 1), f.x), f.y)
-    };
-    let mut data = Vec::new();
-    for y in 0..GRID * CELL {
-        for x in 0..GRID * CELL {
-            let (frame, cell) = ((y / CELL) * GRID + x / CELL, UVec2::new(x % CELL, y % CELL));
-            let t = frame as f32 / (GRID * GRID - 1) as f32;
-            let uv = (cell.as_vec2() + 0.5) / CELL as f32 * 2.0 - 1.0;
-            // A ragged disc: noise (a different slice per frame) eats into the radius.
-            let n = noise(uv * 3.0 + Vec2::splat(frame as f32 * 1.7)) * 0.6
-                + noise(uv * 7.0 - Vec2::splat(frame as f32 * 0.9)) * 0.4;
-            let edge = 1.0 - uv.length() - (n - 0.5) * (0.5 + 0.6 * t);
-            let alpha = (edge * 2.5).clamp(0.0, 1.0) * (1.0 - t * t);
-            let shade = 0.78 + 0.22 * n;
-            data.extend_from_slice(&[(shade * 255.0) as u8; 3]);
-            data.push((alpha * 255.0) as u8);
-        }
-    }
-    Image::new(
-        Extent3d { width: GRID * CELL, height: GRID * CELL, depth_or_array_layers: 1 },
-        TextureDimension::D2,
-        data,
-        TextureFormat::Rgba8UnormSrgb,
-        RenderAssetUsages::RENDER_WORLD,
-    )
-}
-
 #[allow(clippy::too_many_arguments)]
 fn setup(
     mut commands: Commands,
     mut gpu: GpuAssets,
+    mut types: ResMut<ParticleTypes>,
+    mut sets: ResMut<Assets<EmitterSet>>,
     mut sparks: ResMut<Assets<Spark>>,
     mut rockets: ResMut<Assets<Rocket>>,
     mut bursts: ResMut<Assets<Burst>>,
@@ -213,17 +165,17 @@ fn setup(
         ParticleRender::billboard(sparks.add(Spark { intensity, instances: gpu.buffer_uninit(1) }))
     };
     let floor = ParticleCollision { bounce: 0.45, friction: 0.2, floor: Some(0.0), ..default() };
-    let parent = commands
-        .spawn((
-            ParticleEffect::new(rockets.add(Rocket { speed: 8.5, gravity: 4.0 }))
-                .spawn_rate(2.5)
-                .render(material(1.2))
-                .sort(ParticleSort::BackToFront)
-                .with_stats(),
-            Transform::from_xyz(0.0, 0.2, -3.0),
-            Role::Rockets,
-        ))
-        .id();
+    let mut define = |ty: &EmitterType, emitter: Emitter| {
+        types.define(ty, emitter).expect("the module is registered");
+    };
+    define(
+        &ROCKETS,
+        Emitter::new(rockets.add(Rocket { speed: 8.5, gravity: 4.0 }))
+            .spawn(Spawn::rate(2.5))
+            .render(material(1.2))
+            .sort(ParticleSort::BackToFront)
+            .with_stats(),
+    );
     // White-hot, then the rocket's color, then an ember that fades; shrinking as it burns.
     let glow = Gradient::keys([
         (0.0, LinearRgba::new(2.0, 2.0, 2.0, 1.0)),
@@ -238,15 +190,15 @@ fn setup(
         size_over_life: Curve::keys([(0.0, 1.5), (0.12, 1.0), (0.7, 0.85), (1.0, 0.25)]),
         glow,
     };
-    commands.spawn((
-        ParticleEffect::new(bursts.add(burst))
-            .on_death_of(parent, PER_ROCKET)
+    define(
+        &BURSTS,
+        Emitter::new(bursts.add(burst))
+            .spawn(Spawn::on_death_of("rocket", PER_ROCKET))
             .render(material(1.4))
             .sort(ParticleSort::BackToFront)
             .collision(floor)
             .with_stats(),
-        Role::Explosions,
-    ));
+    );
     let heat = Gradient::keys([
         (0.0, LinearRgba::new(2.2, 1.9, 1.2, 1.0)),
         (0.35, LinearRgba::new(1.6, 0.7, 0.2, 1.0)),
@@ -258,17 +210,15 @@ fn setup(
         size_over_life: Curve::keys([(0.0, 1.0), (1.0, 0.3)]),
         heat,
     };
-    commands.spawn((
-        ParticleEffect::new(grinders.add(grinder))
-            .spawn_rate(6_000.0)
+    define(
+        &GRINDER,
+        Emitter::new(grinders.add(grinder))
+            .spawn(Spawn::rate(6_000.0))
             .render(material(1.0))
             .sort(ParticleSort::BackToFront)
             .collision(floor)
             .with_stats(),
-        // The cone points along its +Y: turn it to throw the sparks along +X.
-        Transform::from_xyz(-6.0, 1.2, 1.5).with_rotation(Quat::from_rotation_z(-FRAC_PI_2)),
-        Role::Grinder,
-    ));
+    );
     // The plume: the built-in material with a generated flipbook; no WESL for the look.
     let puff = puffs.add(
         StdParticleMaterial::default()
@@ -287,12 +237,31 @@ fn setup(
             (1.0, LinearRgba::new(0.35, 0.37, 0.42, 0.0)),
         ]),
     };
-    commands.spawn((
-        ParticleEffect::new(smokes.add(smoke))
-            .spawn_rate(28.0)
+    define(
+        &SMOKE,
+        Emitter::new(smokes.add(smoke))
+            .spawn(Spawn::rate(28.0))
             .render(ParticleRender::billboard(puff))
             .sort(ParticleSort::BackToFront)
             .with_stats(),
+    );
+    // The effects: the fireworks are two emitters in one set (the burst is a sub-emitter of the
+    // rocket); the others are one emitter each.
+    let fireworks =
+        sets.add(EmitterSet::new().emitter_of("rocket", ROCKETS).emitter_of("burst", BURSTS));
+    commands.spawn((
+        VfxPlayer::new(fireworks),
+        Transform::from_xyz(0.0, 0.2, -3.0),
+        Role::Fireworks,
+    ));
+    commands.spawn((
+        VfxPlayer::new(sets.add(EmitterSet::single_of(GRINDER))),
+        // The cone points along its +Y: turn it to throw the sparks along +X.
+        Transform::from_xyz(-6.0, 1.2, 1.5).with_rotation(Quat::from_rotation_z(-FRAC_PI_2)),
+        Role::Grinder,
+    ));
+    commands.spawn((
+        VfxPlayer::new(sets.add(EmitterSet::single_of(SMOKE))),
         Transform::from_xyz(4.6, 2.5, -0.6),
         Role::Smoke,
     ));
@@ -351,30 +320,27 @@ struct Seen {
     max_smoke: u32,
     deaths: u32,
     exact: Option<bool>,
-    /// Largest |spawned − requested| of the rate emitters, and the number of reads checked.
-    spawn_err: i64,
+    /// Per type (rockets, grinder, smoke): the counted spawns have matched the CPU's requests
+    /// (the startup, while the pipelines compile, is not checked).
+    synced: [bool; 3],
+    /// Reads where the counted spawns were neither the CPU's requests up to the frame read nor
+    /// up to the frame before, and the number of reads checked.
+    spawn_mismatch: u32,
     spawn_checked: u32,
     /// Live rockets = spawned − dead in every read.
     conserved: Option<bool>,
 }
 
-/// Check via the counters of the three effects.
+/// Check via the counters of the four types.
 fn verify(
-    effects: Query<(&ParticleEffectStats, &Role, &VfxRuntime)>,
+    types: Res<ParticleTypes>,
     graph: Res<PrismGraph>,
     mut check: ResMut<ExampleCheck>,
     mut s: Local<Seen>,
     mut last: Local<u64>,
 ) {
-    let get = |r: fn(&Role) -> bool| effects.iter().find(|(_, role, _)| r(role)).map(|(s, ..)| *s);
-    let (Some(rockets), Some(bursts), Some(grinder), Some(smoke)) = (
-        get(|r| matches!(r, Role::Rockets)),
-        get(|r| matches!(r, Role::Explosions)),
-        get(|r| matches!(r, Role::Grinder)),
-        get(|r| matches!(r, Role::Smoke)),
-    ) else {
-        return;
-    };
+    let c = |t: &EmitterType| types.counters(t).unwrap_or_default();
+    let (rockets, bursts, grinder, smoke) = (c(&ROCKETS), c(&BURSTS), c(&GRINDER), c(&SMOKE));
     if grinder.updates == *last || grinder.updates == 0 {
         return;
     }
@@ -387,15 +353,19 @@ fn verify(
     s.max_grinder = s.max_grinder.max(grinder.alive);
     s.max_burst = s.max_burst.max(bursts.alive);
     s.max_smoke = s.max_smoke.max(smoke.alive);
-    // Rate × time: spawned (GPU) = requested by the CPU up to the frame read, for both rate
-    // emitters.
-    for (stats, role, rt) in &effects {
-        if matches!(role, Role::Explosions) {
-            continue;
-        }
-        if let Some(want) = rt.spawned_until(stats.frame) {
-            s.spawn_err = s.spawn_err.max((i64::from(stats.born) - want as i64).abs());
+    // Spawned (GPU) = requested by the CPU up to the frame read (or the one before), for the rate
+    // emitters; and the requests themselves follow rate × time.
+    for (i, (ty, c)) in
+        [(&ROCKETS, rockets), (&GRINDER, grinder), (&SMOKE, smoke)].into_iter().enumerate()
+    {
+        let want = types.spawned_until(ty, c.frame);
+        let before = types.spawned_until(ty, c.frame.saturating_sub(FRAME_LAG));
+        let matches = want == Some(u64::from(c.born)) || before == Some(u64::from(c.born));
+        if !s.synced[i] {
+            s.synced[i] = c.born > 0 && matches;
+        } else if want.is_some() {
             s.spawn_checked += 1;
+            s.spawn_mismatch += u32::from(!matches);
         }
     }
     let conserved = rockets.alive + rockets.deaths == rockets.born;
@@ -408,7 +378,7 @@ fn verify(
     }
     let ok = s.reads >= 30
         && s.spawn_checked >= 30
-        && s.spawn_err == 0
+        && s.spawn_mismatch == 0
         && s.conserved == Some(true)
         && s.max_inversions == 0
         && s.max_tunnel <= 10
@@ -420,12 +390,12 @@ fn verify(
     check.set(
         ok,
         format!(
-            "{} reads: spawned − requested (rate × time) max {} over {} checks; live rockets \
-             = spawned − dead: {:?}; inversions {}; crossed the floor: max {}; live sparks \
-             up to {}; explosions: {} rockets dead, spawns = {PER_ROCKET} × deaths: \
-             {:?} (up to {} alive); smoke up to {}",
+            "{} reads: spawned vs the CPU's requests (rate × time): {} mismatches in {} checks; \
+             live rockets = spawned − dead: {:?}; inversions {}; crossed the floor: max {}; live \
+             sparks up to {}; explosions: {} rockets dead, spawns = {PER_ROCKET} × deaths: {:?} \
+             (up to {} alive); smoke up to {}",
             s.reads,
-            s.spawn_err,
+            s.spawn_mismatch,
             s.spawn_checked,
             s.conserved,
             s.max_inversions,
