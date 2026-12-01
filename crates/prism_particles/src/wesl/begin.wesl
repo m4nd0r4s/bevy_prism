@@ -1,8 +1,9 @@
 // prism_particles: start of a type's frame, one thread per counter row (row 0 is the type's, row
 // `1 + r` the instance of table row `r`). Zeroes what the frame accumulates. The free list of an
 // instance (`DEAD`) is rebuilt by this frame's update, so it restarts at zero, except for an
-// instance that is not simulated this frame (`SKIP`): its list and cursor stay as they were.
-import prism_generated::particle_begin::{counters, instances, settings};
+// instance that is not simulated this frame (`SKIP`): its list and cursor stay as they were. Thread 0
+// also zeroes the draw's counts (`count[0]`, what the build and the per-camera kernels append to).
+import prism_generated::particle_begin::{counters, count, instances, settings};
 
 const CS: u32 = 16u;
 const T_EVENTS: u32 = 0u;
@@ -26,6 +27,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         atomicStore(&counters[T_INVERSIONS], 0u);
         atomicStore(&counters[T_TUNNEL], 0u);
         atomicStore(&counters[T_PARENT_EVENTS], 0u);
+        atomicStore(&count[0], 0u);
         return;
     }
     let f = instances[r - 1u].flags;

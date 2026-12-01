@@ -100,6 +100,9 @@ pub struct ParticleInstance {
     pub index: u32,
     /// Reserved.
     pub reserved: u32,
+    /// A sphere around everything the instance's particles can be (center, radius), for the
+    /// per-view culling of the draw; a negative radius means "no bounds: always drawn".
+    pub bounds: Vec4,
 }
 
 impl Default for ParticleInstance {
@@ -117,6 +120,7 @@ impl Default for ParticleInstance {
             0,
             0,
             0,
+            Vec4::new(0.0, 0.0, 0.0, -1.0),
         )
     }
 }
@@ -159,6 +163,9 @@ pub struct SpawnRequest {
     pub t0: f32,
     /// `SpawnInput.spawn_t` of the last particle of the request.
     pub t1: f32,
+    /// How many particles the instance had spawned before this request: the `ribbon_order` of the
+    /// request's first particle.
+    pub order: u32,
 }
 
 /// A particle death, for sub-emitters: the dying particle and the child rows of its instance.
@@ -193,8 +200,7 @@ pub struct ParticleFrame {
     pub per_event: u32,
     /// Which of the parent instance's `children` this type's rows are (phase 3).
     pub link_slot: u32,
-    /// Bits: 1 = write death events; 2 = there is a per-camera kernel (flags and keys come from
-    /// it).
+    /// Bits: 1 = write death events.
     pub flags: u32,
     /// The type's seed.
     pub seed: u32,
@@ -208,14 +214,6 @@ pub struct ParticleBeginSettings {
     pub n_rows: u32,
 }
 
-/// Uniform of the per-camera key kernel: the slice geometry, to find each slot's instance.
-#[gpu_type(auto_pad, uniform)]
-#[derive(Clone, Copy, Default, Debug)]
-pub struct ParticleKeySettings {
-    /// Slots per slice.
-    pub stride: u32,
-}
-
 /// Uniform of the events kernel that turns the parent's event count into dispatch arguments.
 #[gpu_type(auto_pad, uniform)]
 #[derive(Clone, Copy, Default, Debug)]
@@ -226,7 +224,7 @@ pub struct ParticleEventSettings {
 
 /// Per-camera collision uniform.
 #[gpu_type(auto_pad, uniform)]
-#[derive(Clone, Copy, Default, Debug)]
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub struct ParticleCollideSettings {
     /// Time step (s), for the thickness.
     pub dt: f32,
@@ -242,19 +240,86 @@ pub struct ParticleCollideSettings {
     pub has_floor: u32,
     /// Slots per slice.
     pub stride: u32,
+    /// Slots covered (`rows in use * stride`).
+    pub n_slots: u32,
+    /// 1: skip the particles of an instance whose bounds are outside this view.
+    pub cull: u32,
+    /// 1: also write the sort keys (a sorted type).
+    pub sorted: u32,
 }
 
-/// Settings of the instance gather: how to read the cold buffer, whatever the layout.
+/// Settings of the draw kernels (build, gather, the ribbon keys): how to read the cold buffer
+/// whatever the layout, and what to write.
 #[gpu_type(auto_pad, uniform)]
-#[derive(Clone, Copy, Default, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct ParticleGatherSettings {
     /// Size of one cold element, in `vec4<f32>` units.
     pub stride: u32,
-    /// 1: also write the per-particle extras (`ParticleMaterial::EXTRAS`).
+    /// What to write per drawn particle besides the instance: `0` nothing, `1` the extras
+    /// `(rotation, life01, age, id bits)`, `3` also the attributes `(velocity, frame)` and
+    /// `(axis, group)` (`ParticleMaterial::ATTRS`): `extras[k * extras + n]`.
     pub extras: u32,
     /// 1: count the inversions of the draw order into the type's counters
     /// (`Emitter::with_stats`).
     pub stats: u32,
+    /// Slots per slice (to find a slot's instance).
+    pub slot_stride: u32,
+    /// Slots the kernel covers: `rows in use * slot_stride`.
+    pub n_slots: u32,
+    /// Word offset (in the cold element) of the `axis` role, or [`NO_ROLE`].
+    pub axis: u32,
+    /// Word offset of the `frame` role, or [`NO_ROLE`].
+    pub frame: u32,
+    /// Word offset of the role the draw record's `group` slot carries (`mesh_index`, or
+    /// `ribbon_id` for ribbons), or [`NO_ROLE`].
+    pub group: u32,
+    /// Word offset of `ribbon_id`, or [`NO_ROLE`].
+    pub ribbon_id: u32,
+    /// Word offset of `ribbon_order`, or [`NO_ROLE`].
+    pub ribbon_order: u32,
+    /// Which `u32` of the `count` buffer holds the drawn count (0: the work cell the build
+    /// appends to; 1: the final cell the finish kernel writes).
+    pub count_index: u32,
+}
+
+impl Default for ParticleGatherSettings {
+    fn default() -> Self {
+        Self::new(
+            4, 0, 0, 16, 0, NO_ROLE, NO_ROLE, NO_ROLE, NO_ROLE, NO_ROLE, 0,
+        )
+    }
+}
+
+/// "No such role" in the word offsets of [`ParticleGatherSettings`].
+pub const NO_ROLE: u32 = u32::MAX;
+
+/// Uniform of the finish kernel (after the per-slot append): pads the sort keys and writes the
+/// indirect dispatch arguments.
+#[gpu_type(auto_pad, uniform)]
+#[derive(Clone, Copy, Default, Debug)]
+pub struct ParticleFinishSettings {
+    /// 1: fill `keys[count..]` with the maximum key and `vals[count..]` with 0, so a sort over
+    /// the whole buffer leaves the live ones first.
+    pub pad: u32,
+    /// 1: the drawn count also goes to the type's counters (`Emitter::with_stats`).
+    pub stats: u32,
+    /// Workgroup size of the dispatch the arguments are for.
+    pub workgroup: u32,
+}
+
+/// Uniform of the per-camera key and collision kernels.
+#[gpu_type(auto_pad, uniform)]
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct ParticleViewSettings {
+    /// Slots per slice.
+    pub stride: u32,
+    /// Slots covered (`rows in use * stride`).
+    pub n_slots: u32,
+    /// 1: skip the particles of an instance whose bounds are outside this view.
+    pub cull: u32,
+    /// 1: also write the sort keys (a sorted type); 0: only the particle ids (the draw order is
+    /// free).
+    pub sorted: u32,
 }
 
 /// Indices into `counters` (a type's counter buffer). The buffer is rows of [`counters::STRIDE`]

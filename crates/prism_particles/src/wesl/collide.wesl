@@ -1,74 +1,103 @@
-// prism_particles, per camera (AfterPrepass): collision against the scene depth (prepass) and the sort
-// key. The particle is projected onto the screen (bevy_prism::scene::math); if it is behind the
-// depth surface by up to `thickness` meters (which grows with the frame's displacement), it moves
-// back to the surface and bounces off the prepass normal (`bounce` along the normal,
-// `1 − friction` along the tangent). With a floor (`floor`), a particle that drops below it where
-// the depth knows nothing (off screen, behind an object) dies, and the type's `TUNNEL` counter counts the ones
-// that ended up below the floor at a pixel where the depth shows the floor (they passed through
-// what the camera sees).
-import prism_generated::particle_collide::{particles, pairs, flags, counters, instances, settings, view, depth, normal};
-import bevy_prism::particles::types::KeyId;
+// prism_particles, per camera (AfterPrepass): collision against the scene depth (prepass), the sort
+// key and the compaction (see `keys.wesl`). The particle is projected onto the screen
+// (bevy_prism::scene::math); if it is behind the depth surface by up to `thickness` meters (which
+// grows with the frame's displacement), it moves back to the surface and bounces off the prepass
+// normal (`bounce` along the normal, `1 - friction` along the tangent). With a floor (`floor`), a
+// particle that drops below it where the depth knows nothing (off screen, behind an object) dies,
+// and the type's `TUNNEL` counter counts the ones that ended up below the floor at a pixel where the
+// depth shows the floor (they passed through what the camera sees).
+import prism_generated::particle_collide::{particles, keys, vals, count, counters, instances, settings, view, depth, normal};
+import bevy_prism::particles::view::sphere_in_view;
 import bevy_prism::scene::math;
+import bevy_prism::dispatch::linear_index;
 
 const F_ACTIVE: u32 = 1u;
 const F_VISIBLE: u32 = 8u;
 const T_TUNNEL: u32 = 1u;
 
+var<workgroup> scan: array<u32, 256>;
+var<workgroup> wg_base: u32;
+
 @compute @workgroup_size(256)
-fn main(@builtin(global_invocation_id) id: vec3<u32>) {
-    let i = id.x;
-    if i >= arrayLength(&particles) { return; }
-    let f = instances[i / settings.stride].flags;
-    let drawable = (f & (F_ACTIVE | F_VISIBLE)) == (F_ACTIVE | F_VISIBLE);
-    let alive = particles[i].life > 0.0 && drawable;
-    flags[i] = select(0u, 1u, alive);
-    if !alive {
-        pairs[i] = KeyId(0xffffffffu, i);
-        return;
-    }
-    var pos = particles[i].pos;
-    let vel = particles[i].vel;
-    let has_floor = settings.has_floor != 0u;
-    let thickness = settings.thickness + 4.0 * length(vel) * settings.dt;
-    let clip = view.clip_from_world * vec4<f32>(pos, 1.0);
-    let dp = -(view.view_from_world * vec4<f32>(pos, 1.0)).z;
-    var seen = false;
-    if clip.w > 0.0 {
-        let uv = math::uv_from_ndc(clip.xy / clip.w);
-        let size = vec2<f32>(textureDimensions(depth));
-        let px = vec2<i32>(uv * size);
-        if all(px >= vec2<i32>(0)) && all(px < vec2<i32>(size)) {
-            let d = textureLoad(depth, px, 0);
-            seen = d == 0.0; // sky: nothing to collide with
-            if d > 0.0 {
-                let ds = math::linear_depth(d, math::perspective_near(view.clip_from_view));
-                let n = normalize(textureLoad(normal, px, 0).xyz * 2.0 - 1.0);
-                let cam = view.world_position;
-                let surface = cam + (pos - cam) * (ds / dp);
-                seen = dp - ds < thickness;
-                if dp > ds && dp - ds < thickness {
-                    pos = surface + n * 0.01;
-                    var v = vel;
-                    let vn = dot(v, n);
-                    if vn < 0.0 {
-                        let tangent = v - vn * n;
-                        v = tangent * (1.0 - settings.friction) - vn * n * settings.bounce;
+fn main(
+    @builtin(global_invocation_id) gid: vec3<u32>,
+    @builtin(num_workgroups) nwg: vec3<u32>,
+    @builtin(local_invocation_index) li: u32,
+) {
+    let i = linear_index(gid, nwg, 256u);
+    var drawn = false;
+    var key = 0xffffffffu;
+    if i < settings.n_slots {
+        let row = instances[i / settings.stride];
+        let drawable = (row.flags & (F_ACTIVE | F_VISIBLE)) == (F_ACTIVE | F_VISIBLE);
+        if drawable && particles[i].life > 0.0 {
+            var pos = particles[i].pos;
+            let vel = particles[i].vel;
+            let has_floor = settings.has_floor != 0u;
+            let thickness = settings.thickness + 4.0 * length(vel) * settings.dt;
+            let clip = view.clip_from_world * vec4<f32>(pos, 1.0);
+            let dp = -(view.view_from_world * vec4<f32>(pos, 1.0)).z;
+            var seen = false;
+            if clip.w > 0.0 {
+                let uv = math::uv_from_ndc(clip.xy / clip.w);
+                let size = vec2<f32>(textureDimensions(depth));
+                let px = vec2<i32>(uv * size);
+                if all(px >= vec2<i32>(0)) && all(px < vec2<i32>(size)) {
+                    let d = textureLoad(depth, px, 0);
+                    seen = d == 0.0; // sky: nothing to collide with
+                    if d > 0.0 {
+                        let ds = math::linear_depth(d, math::perspective_near(view.clip_from_view));
+                        let n = normalize(textureLoad(normal, px, 0).xyz * 2.0 - 1.0);
+                        let cam = view.world_position;
+                        let surface = cam + (pos - cam) * (ds / dp);
+                        seen = dp - ds < thickness;
+                        if dp > ds && dp - ds < thickness {
+                            pos = surface + n * 0.01;
+                            var v = vel;
+                            let vn = dot(v, n);
+                            if vn < 0.0 {
+                                let tangent = v - vn * n;
+                                v = tangent * (1.0 - settings.friction) - vn * n * settings.bounce;
+                            }
+                            particles[i].pos = pos;
+                            particles[i].vel = v;
+                        }
+                        let ground = has_floor && n.y > 0.9 && abs(surface.y - settings.floor) < 0.05;
+                        if ground && pos.y < settings.floor - 0.05 {
+                            atomicAdd(&counters[T_TUNNEL], 1u);
+                        }
                     }
-                    particles[i].pos = pos;
-                    particles[i].vel = v;
                 }
-                let ground = has_floor && n.y > 0.9 && abs(surface.y - settings.floor) < 0.05;
-                if ground && pos.y < settings.floor - 0.05 {
-                    atomicAdd(&counters[T_TUNNEL], 1u);
-                }
+            }
+            if has_floor && !seen && pos.y < settings.floor {
+                particles[i].life = 0.0;
+            } else if settings.cull == 0u || sphere_in_view(view.clip_from_world, row.bounds) {
+                drawn = true;
+                key = ~bitcast<u32>(max(dp, 0.0));
             }
         }
     }
-    if has_floor && !seen && pos.y < settings.floor {
-        particles[i].life = 0.0;
-        flags[i] = 0u;
-        pairs[i] = KeyId(0xffffffffu, i);
-        return;
+    scan[li] = select(0u, 1u, drawn);
+    for (var off = 1u; off < 256u; off = off << 1u) {
+        workgroupBarrier();
+        var v = scan[li];
+        if li >= off {
+            v += scan[li - off];
+        }
+        workgroupBarrier();
+        scan[li] = v;
     }
-    pairs[i] = KeyId(~bitcast<u32>(max(dp, 0.0)), i);
+    workgroupBarrier();
+    let total = scan[255];
+    if li == 0u && total > 0u {
+        wg_base = atomicAdd(&count[0], total);
+    }
+    workgroupBarrier();
+    if drawn {
+        let k = wg_base + scan[li] - 1u;
+        vals[k] = i;
+        if settings.sorted != 0u {
+            keys[k] = key;
+        }
+    }
 }

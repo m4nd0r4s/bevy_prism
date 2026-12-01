@@ -12,13 +12,24 @@ use syn::{Data, DeriveInput, Fields, Ident, LitStr, spanned::Spanned};
 use crate::kernel::snake_case;
 use crate::particle_module::particles_path;
 
-/// The roles of V1, in the order the docs list them.
+/// The roles, in the order the docs list them.
 const ROLES: &[&str] = &[
-    "position", "velocity", "age", "lifetime", "size", "color", "rotation",
+    "position",
+    "velocity",
+    "age",
+    "lifetime",
+    "size",
+    "color",
+    "rotation",
+    "axis",
+    "mesh_index",
+    "frame",
+    "ribbon_id",
+    "ribbon_order",
 ];
 
-/// Roles of the proposal that belong to the renderers of a later session.
-const LATER_ROLES: &[&str] = &["axis", "mesh_index", "frame", "ribbon_id", "ribbon_order"];
+/// The roles the renderers read: stored in the cold buffer like a custom field, after the header.
+const RENDERER_ROLES: &[&str] = &["axis", "mesh_index", "frame", "ribbon_id", "ribbon_order"];
 
 /// Names of the cold header a custom field cannot take.
 const HEADER: &[&str] = &["color", "size", "rotation"];
@@ -101,12 +112,6 @@ fn expand(input: TokenStream) -> syn::Result<TokenStream> {
                          is the fixed 32-byte core (position, age, velocity, lifetime) that \
                          collision and sorting read; everything else is cold",
                     ));
-                } else if LATER_ROLES.contains(&s.as_str()) {
-                    return Err(m.error(format!(
-                        "ParticleLayout: the role `{s}` belongs to the renderers of a later \
-                         release (V3) and is not available yet (roles: {})",
-                        ROLES.join(", ")
-                    )));
                 } else {
                     return Err(m.error(format!(
                         "ParticleLayout: unknown role `{s}` (roles: {}; or `cold` on a custom \
@@ -177,8 +182,9 @@ fn expand(input: TokenStream) -> syn::Result<TokenStream> {
     for f in &fields {
         let Some(role) = f.role else { continue };
         let expected = match role {
-            "position" | "velocity" => quote!(#p::__private::Vec3),
+            "position" | "velocity" | "axis" => quote!(#p::__private::Vec3),
             "color" => quote!(#p::__private::Vec4),
+            "mesh_index" | "ribbon_id" | "ribbon_order" => quote!(u32),
             _ => quote!(f32),
         };
         let ty = &f.ty;
@@ -187,8 +193,12 @@ fn expand(input: TokenStream) -> syn::Result<TokenStream> {
         }));
     }
 
-    // Cold struct: header (color, size, rotation), then the custom fields in declaration order.
-    let customs: Vec<&Field> = fields.iter().filter(|f| f.role.is_none()).collect();
+    // Cold struct: header (color, size, rotation), then the custom fields and the renderer roles in
+    // declaration order.
+    let customs: Vec<&Field> = fields
+        .iter()
+        .filter(|f| f.role.is_none_or(|r| RENDERER_ROLES.contains(&r)))
+        .collect();
     let cold_fields_custom = customs.iter().map(|f| {
         let (n, t) = (&f.ident, &f.ty);
         quote!(pub #n: #t)
@@ -202,6 +212,16 @@ fn expand(input: TokenStream) -> syn::Result<TokenStream> {
     let desc_fields = fields.iter().map(|f| {
         let n = f.ident.to_string();
         match f.role {
+            Some(r) if RENDERER_ROLES.contains(&r) => {
+                let variant = format_ident!("{}", camel(r));
+                let fid = &f.ident;
+                // Where the draw finds it in the cold element.
+                quote!(#p::LayoutField::role_at(
+                    #n,
+                    #p::Role::#variant,
+                    (::core::mem::offset_of!(#cold_ident, #fid) / 4) as u32
+                ))
+            }
             Some(r) => {
                 let variant = format_ident!("{}", capitalize(r));
                 quote!(#p::LayoutField::role(#n, #p::Role::#variant))
@@ -312,6 +332,11 @@ fn expand(input: TokenStream) -> syn::Result<TokenStream> {
     })
 }
 
+/// `mesh_index` → `MeshIndex`.
+fn camel(s: &str) -> String {
+    s.split('_').map(capitalize).collect()
+}
+
 fn capitalize(s: &str) -> String {
     let mut c = s.chars();
     c.next()
@@ -378,16 +403,47 @@ mod tests {
     }
 
     #[test]
-    fn roles_that_do_not_exist_yet_say_so() {
+    fn unsupported_and_unknown_roles_say_so() {
         let e = err(with("#[particle(hot)] h: f32"));
         assert!(e.contains("`#[particle(hot)]` is not supported yet"), "{e}");
-        let e = err(with("#[particle(ribbon_id)] r: u32"));
-        assert!(
-            e.contains("belongs to the renderers of a later release"),
-            "{e}"
-        );
         let e = err(with("#[particle(banana)] b: f32"));
         assert!(e.contains("unknown role `banana`"), "{e}");
+        // The renderer roles are known, so the list says so.
+        assert!(e.contains("ribbon_order"), "{e}");
+    }
+
+    #[test]
+    fn renderer_roles_are_cold_fields_with_offsets_and_types_checked() {
+        let fields = with(
+            "#[particle(axis)] a: Vec3, #[particle(mesh_index)] m: u32, #[particle(frame)] f: f32, \
+             #[particle(ribbon_id)] r: u32, #[particle(ribbon_order)] o: u32",
+        );
+        let out = text(derive(quote! { struct E { #fields } }));
+        assert!(!out.contains("compile_error"), "{out}");
+        for needle in [
+            "pub a : Vec3",
+            "pub m : u32",
+            "LayoutField :: role_at (\"a\" , :: prism_particles :: Role :: Axis",
+            "Role :: MeshIndex",
+            "Role :: Frame",
+            "Role :: RibbonId",
+            "Role :: RibbonOrder",
+            "offset_of ! (ECold , a) / 4",
+            "cold . a = self . a",
+        ] {
+            assert!(out.contains(needle), "missing `{needle}` in {out}");
+        }
+        // A renderer role has a fixed type.
+        let ty = text(derive(quote! {
+            struct E { #[particle(position)] pos: Vec3, #[particle(age)] age: f32,
+                       #[particle(lifetime)] life: f32, #[particle(ribbon_id)] r: f32 }
+        }));
+        assert!(ty.contains("fn (f32) -> u32"), "{ty}");
+        let e = err(with("#[particle(frame)] a: f32, #[particle(frame)] b: f32"));
+        assert!(
+            e.contains("more than one field has #[particle(frame)]"),
+            "{e}"
+        );
     }
 
     #[test]

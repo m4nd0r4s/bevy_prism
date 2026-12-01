@@ -38,11 +38,13 @@ use prism_compute::GpuCommandQueue;
 use prism_gpu::prelude::*;
 
 use crate::emitter::{Bounds, BudgetPolicy, Emitter, EmitterType, Spawn, SpawnKind};
+use crate::layout::Role;
 use crate::module::ParticleModule;
 use crate::pool::{
     BufferSpec, ParentLink, ParticleBuffers, ParticleJobs, ParticleRecipes, ParticleSystems,
     TypeStep, create_buffers, link_parent, queue_type, slice_stride,
 };
+use crate::render::ParticleShape;
 use crate::types::{
     ParticleInstance, SpawnRequest, counters as c,
     instance_flags::{ACTIVE, RESET, SKIP, VISIBLE},
@@ -142,6 +144,24 @@ pub enum DefineError {
     /// The emitter's module type was not registered (`add_particle_module::<M>()` or
     /// `add_vfx_module::<M>()`), so nothing would ever simulate it.
     ModuleNotRegistered(&'static str),
+    /// The renderer reads a particle attribute the module's layout does not have.
+    MissingRole {
+        /// The renderer (`ribbon`, `stretched`).
+        renderer: &'static str,
+        /// The layout's name.
+        layout: &'static str,
+        /// The role it needs.
+        role: &'static str,
+        /// A field that adds it.
+        suggestion: &'static str,
+    },
+    /// The renderer cannot be combined with another setting of the emitter.
+    Incompatible {
+        /// The renderer.
+        renderer: &'static str,
+        /// What it cannot be combined with.
+        with: &'static str,
+    },
 }
 
 impl std::fmt::Display for DefineError {
@@ -155,6 +175,22 @@ impl std::fmt::Display for DefineError {
                 "the module `{m}` of this emitter is not registered: call \
                  `add_vfx_module::<..>()` (or `add_particle_module`) for it"
             ),
+            DefineError::MissingRole {
+                renderer,
+                layout,
+                role,
+                suggestion,
+            } => write!(
+                f,
+                "the `{renderer}` renderer needs a `#[particle({role})]` field in the layout \
+                 `{layout}`: add `{suggestion}`"
+            ),
+            DefineError::Incompatible { renderer, with } => {
+                write!(
+                    f,
+                    "the `{renderer}` renderer cannot be combined with {with}"
+                )
+            }
         }
     }
 }
@@ -470,6 +506,42 @@ impl Arena {
     }
 }
 
+/// The roles each renderer reads, against the layout's.
+fn check_render_roles(e: &Emitter) -> Result<(), DefineError> {
+    let Some(render) = &e.render else {
+        return Ok(());
+    };
+    let has = |r: Role| e.layout_roles.contains(&r);
+    let missing = |renderer, role, suggestion| DefineError::MissingRole {
+        renderer,
+        layout: e.layout_name,
+        role,
+        suggestion,
+    };
+    match render.shape() {
+        ParticleShape::Stretched if !has(Role::Velocity) => Err(missing(
+            "stretched",
+            "velocity",
+            "#[particle(velocity)] vel: Vec3",
+        )),
+        ParticleShape::Ribbon if !has(Role::RibbonId) => Err(missing(
+            "ribbon",
+            "ribbon_id",
+            "#[particle(ribbon_id)] trail: u32",
+        )),
+        ParticleShape::Ribbon if !has(Role::RibbonOrder) => Err(missing(
+            "ribbon",
+            "ribbon_order",
+            "#[particle(ribbon_order)] seq: u32",
+        )),
+        ParticleShape::Ribbon if e.module_collides => Err(DefineError::Incompatible {
+            renderer: "ribbon",
+            with: "`collide = Depth` (a ribbon is ordered by its points, not by depth)",
+        }),
+        _ => Ok(()),
+    }
+}
+
 /// The emitter types of the app: their arenas, instance tables and the queue of
 /// `VfxCommands::emit` records. See the [module](self).
 #[derive(Resource, Default)]
@@ -495,6 +567,7 @@ impl ParticleTypes {
         if !self.registered.contains(&emitter.type_id) {
             return Err(DefineError::ModuleNotRegistered(emitter.module_name));
         }
+        check_render_roles(&emitter)?;
         self.order.push(*ty);
         self.arenas.insert(*ty, Arena::new(*ty, emitter));
         Ok(())
@@ -985,6 +1058,7 @@ fn init<M: ParticleModule>(
             sort: a.def.sort,
             collision: a.def.collision,
             render: a.def.render.clone(),
+            cull: a.def.bounds != Bounds::None,
         };
         let table_len = a.rows_total.min(16);
         let requests_len = 64;
@@ -1236,6 +1310,7 @@ fn prepare<M: ParticleModule>(
             dt: dt_frame,
             collision: a.def.collision,
             stats: a.def.stats,
+            cull: a.def.bounds != Bounds::None,
             parent: parent_link,
         };
         queue_type::<M>(&mut recipes, &g.buffers, params, &step, &mut jobs);
@@ -1329,9 +1404,10 @@ impl Arena {
                 r.acc.iter_mut().for_each(|a| *a = 0.0);
             }
             let reset = r.reset;
-            // Culling.
+            // Culling (and the sphere the GPU culls each view with).
             let mut culled = false;
-            if !r.emit && bounds != Bounds::None && !frusta.is_empty() {
+            let mut sphere_bounds = Vec4::new(0.0, 0.0, 0.0, -1.0);
+            if !r.emit && bounds != Bounds::None {
                 let life = max_life.unwrap_or(1.0);
                 r.path.push_back((now, pos));
                 while r.path.len() > 2 && (now - r.path[0].0 > life || r.path.len() > 256) {
@@ -1351,7 +1427,14 @@ impl Arena {
                     center: Vec3A::from((lo + hi) * 0.5),
                     radius: (hi - lo).length() * 0.5 + reach,
                 };
-                culled = !frusta.iter().any(|f| f.intersects_sphere(&sphere, true));
+                sphere_bounds = Vec4::new(
+                    sphere.center.x,
+                    sphere.center.y,
+                    sphere.center.z,
+                    sphere.radius,
+                );
+                culled = !frusta.is_empty()
+                    && !frusta.iter().any(|f| f.intersects_sphere(&sphere, true));
             }
             r.culled = culled;
             if culled && !r.emit {
@@ -1396,6 +1479,7 @@ impl Arena {
                         inp.user,
                         0.5 / nf,
                         1.0 - 0.5 / nf,
+                        r.spawned_total as u32,
                     ));
                     first += n;
                     r.spawned_total += u64::from(n);
@@ -1430,6 +1514,7 @@ impl Arena {
                 inp.user,
                 i as u32,
                 0,
+                sphere_bounds,
             );
         }
         // Emits become requests on the emit slices (balanced by what each already took).
@@ -1442,12 +1527,20 @@ impl Arena {
                     .min_by_key(|r| self.rows[**r as usize].emit_load)
                     .unwrap_or(&self.emit_rows[0]);
                 self.rows[row as usize].emit_load += u64::from(e.count);
+                let r = &mut self.rows[row as usize];
                 self.requests.push(SpawnRequest::new(
-                    e.position, first, e.normal, e.count, row, e.user, 0.0, 1.0,
+                    e.position,
+                    first,
+                    e.normal,
+                    e.count,
+                    row,
+                    e.user,
+                    0.0,
+                    1.0,
+                    r.spawned_total as u32,
                 ));
                 first = first.saturating_add(e.count);
                 self.emitted += 1;
-                let r = &mut self.rows[row as usize];
                 r.spawned_total += u64::from(e.count);
                 r.last_spawn_frame = frame_count;
             }
@@ -1573,11 +1666,11 @@ mod tests {
     }
 
     #[test]
-    fn the_instance_row_is_240_bytes() {
+    fn the_instance_row_is_256_bytes() {
         // The CPU table, the WGSL struct and the kernels agree on this.
-        assert_eq!(<ParticleInstance as GpuLayout>::SIZE, 240);
-        assert_eq!(<SpawnRequest as GpuLayout>::SIZE, 48);
-        assert_eq!(std::mem::size_of::<ParticleInstance>(), 240);
+        assert_eq!(<ParticleInstance as GpuLayout>::SIZE, 256);
+        assert_eq!(<SpawnRequest as GpuLayout>::SIZE, 64);
+        assert_eq!(std::mem::size_of::<ParticleInstance>(), 256);
         let _ = Vec4::ZERO;
     }
 }

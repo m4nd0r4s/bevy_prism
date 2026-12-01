@@ -14,9 +14,9 @@
 // pos/age/vel/life, 32 bytes; `looks`: the layout's cold struct): `update` only writes `looks` when
 // the user changed it. The layout module does the split (`from_parts`, `core_of`, `cold_of`), so
 // the user's hooks never see it, or the arena.
-import prism_generated::{{NAME}}::{particles, looks, dead, counters, instances, events, requests, flags, frame};
+import prism_generated::{{NAME}}::{particles, looks, dead, counters, instances, events, requests, frame};
 import bevy_prism::particles::types;
-import {{LAYOUT}}::{{{L}}, SpawnInput, UpdateInput, defaults, from_parts, core_of, cold_of, cold_changed, integrate, to_event};
+import {{LAYOUT}}::{{{L}}, SpawnInput, UpdateInput, defaults, from_parts, core_of, cold_of, cold_changed, integrate, to_event, with_ribbon};
 import bevy_prism::particles::random::hash_seed;
 import bevy_prism::dispatch::linear_index;
 
@@ -34,10 +34,8 @@ const I_DROPPED: u32 = 2u;
 const F_ACTIVE: u32 = 1u;
 const F_RESET: u32 = 2u;
 const F_SKIP: u32 = 4u;
-const F_VISIBLE: u32 = 8u;
 
 const FRAME_EVENTS: u32 = 1u;
-const FRAME_VIEW: u32 = 2u;
 
 const NONE: u32 = 0xffffffffu;
 
@@ -57,7 +55,7 @@ fn store_look(i: u32, p: {{L}}) {
     looks[i] = cold_of(p);
 }
 
-fn spawn_into(slot: u32, inst: u32, index: u32, seed_index: u32, from_event: bool, parent: types::Particle, req: types::SpawnRequest, spawn_t: f32) {
+fn spawn_into(slot: u32, inst: u32, index: u32, seed_index: u32, from_event: bool, parent: types::Particle, req: types::SpawnRequest, spawn_t: f32, order: u32) {
     let row = instances[inst];
     var in: SpawnInput;
     in.particle = defaults(row.world_from_local[3].xyz);
@@ -74,7 +72,8 @@ fn spawn_into(slot: u32, inst: u32, index: u32, seed_index: u32, from_event: boo
     in.emit_user = req.user;
     in.spawn_t = spawn_t;
     in.instance = row;
-    let p = {{USER}}::spawn(in);
+    // `with_ribbon`: the ribbon roles (if the layout has them) after `spawn()`.
+    let p = with_ribbon({{USER}}::spawn(in), inst, order);
     var c = core_of(p);
     c.age = max(c.age, 0.0);
     particles[slot] = c;
@@ -111,7 +110,7 @@ fn main(
                     if c < atomicLoad(&counters[rb + I_DEAD]) {
                         var none: types::Particle;
                         let t = select(0.5, f32(j) / f32(req.count - 1u), req.count > 1u);
-                        spawn_into(dead[req.instance * frame.stride + c], req.instance, j, i, false, none, req, mix(req.t0, req.t1, t));
+                        spawn_into(dead[req.instance * frame.stride + c], req.instance, j, i, false, none, req, mix(req.t0, req.t1, t), req.order + j);
                     } else {
                         atomicAdd(&counters[rb + I_DROPPED], 1u);
                         atomicAdd(&counters[T_DROPPED], 1u);
@@ -135,7 +134,8 @@ fn main(
                             atomicAdd(&counters[T_DROPPED], 1u);
                             break;
                         }
-                        spawn_into(dead[inst * frame.stride + c], inst, j, i * frame.per_event + j, true, ev.particle, none, 1.0);
+                        // Children have no request: their order is the instance's frame, then the death's index.
+                        spawn_into(dead[inst * frame.stride + c], inst, j, i * frame.per_event + j, true, ev.particle, none, 1.0, instances[inst].frame * 4096u + ((i * frame.per_event + j) & 4095u));
                     }
                 }
             }
@@ -158,8 +158,6 @@ fn main(
                 let f = instances[inst].flags;
                 let is_active = (f & F_ACTIVE) != 0u;
                 let usable = local < frame.cap;
-                let visible = (f & F_VISIBLE) != 0u;
-                var drawn = false;
                 if is_active && usable && (f & F_RESET) != 0u {
                     // A new tenant, a stolen slice or an immediate stop: every slot becomes free.
                     particles[i] = types::ParticleCore(vec3<f32>(0.0), 0.0, vec3<f32>(0.0), 0.0);
@@ -170,7 +168,6 @@ fn main(
                     let alive = c0.life > 0.0;
                     if (f & F_SKIP) != 0u {
                         // Not simulated this frame: it keeps its slot and its place in the list.
-                        drawn = alive && visible;
                     } else {
                         counts = true;
                         is_dead = !alive;
@@ -198,7 +195,6 @@ fn main(
                                 is_dead = true;
                             } else {
                                 particles[i] = core;
-                                drawn = visible;
                             }
                             if cold_changed(q, p) {
                                 store_look(i, q);
@@ -212,9 +208,6 @@ fn main(
                     if particles[i].life > 0.0 {
                         particles[i] = types::ParticleCore(vec3<f32>(0.0), 0.0, vec3<f32>(0.0), 0.0);
                     }
-                }
-                if (frame.flags & FRAME_VIEW) == 0u {
-                    flags[i] = select(0u, 1u, drawn);
                 }
                 if counts && is_dead {
                     local_i = atomicAdd(&wg_count[ls], 1u);

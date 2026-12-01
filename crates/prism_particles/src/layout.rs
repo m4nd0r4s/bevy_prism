@@ -55,10 +55,18 @@
 //! | `size` | `f32` | no | the draw (default 0.05) |
 //! | `color` | `Vec4` (linear RGBA) | no | the draw (default white) |
 //! | `rotation` | `f32` (radians) | no | the draw, with `ParticleMaterial::EXTRAS` |
+//! | `axis` | `Vec3` | no | the oriented and mesh renderers (the plane's normal, the spin axis); default `+Y` |
+//! | `mesh_index` | `u32` | no | the mesh renderer's `mesh_index` slot of the draw record (which mesh of a list) |
+//! | `frame` | `f32` | no | flipbooks: the frame the particle shows (`StdParticleMaterial`) |
+//! | `ribbon_id` | `u32` | with ribbons | the ribbon a particle belongs to; unset (`0xffffffff`), it is the instance's row |
+//! | `ribbon_order` | `u32` | with ribbons | the order of a ribbon's points; set by the simulation to the instance's spawn count |
 //!
 //! Every other field is a custom attribute: any [`GpuType`] (`f32`, `u32`, `Vec2`..`Vec4`, ...).
-//! The roles `axis`, `mesh_index`, `frame`, `ribbon_id` and `ribbon_order` of the proposal belong
-//! to the renderers of V3 and are rejected for now.
+//! The five renderer roles are ordinary cold fields to the simulation (they are written by
+//! `spawn()` and `update()` like any other); the draw reads them at the offsets the derive
+//! computed ([`LayoutDesc::role_offsets`]). A renderer whose roles the layout lacks is a
+//! [`DefineError`](crate::DefineError) when the emitter type is defined, naming the field to add:
+//! a ribbon needs `ribbon_id` and `ribbon_order`, a stretched renderer needs a `velocity`.
 //!
 //! # Hot and cold
 //!
@@ -109,8 +117,20 @@ pub enum Role {
     Size,
     /// Linear RGBA color (`Vec4`).
     Color,
-    /// Rotation around the view axis, radians (`f32`).
+    /// Rotation around the view axis (or, for oriented and mesh particles, around `axis`),
+    /// radians (`f32`).
     Rotation,
+    /// The plane's normal (oriented renderer) or spin axis (mesh renderer), `Vec3`.
+    Axis,
+    /// Which mesh of a list the mesh renderer draws (`u32`).
+    MeshIndex,
+    /// The flipbook frame the particle shows (`f32`).
+    Frame,
+    /// The ribbon the particle belongs to (`u32`).
+    RibbonId,
+    /// The order of the particle in its ribbon (`u32`): set by the simulation to the instance's
+    /// spawn count.
+    RibbonOrder,
     /// A module-defined attribute.
     Custom,
 }
@@ -126,8 +146,22 @@ impl Role {
             "size" => Self::Size,
             "color" => Self::Color,
             "rotation" => Self::Rotation,
+            "axis" => Self::Axis,
+            "mesh_index" => Self::MeshIndex,
+            "frame" => Self::Frame,
+            "ribbon_id" => Self::RibbonId,
+            "ribbon_order" => Self::RibbonOrder,
             _ => return None,
         })
+    }
+
+    /// Is this one of the five roles the renderers read (stored like a custom field, in the cold
+    /// buffer after the header)?
+    pub fn is_renderer(self) -> bool {
+        matches!(
+            self,
+            Self::Axis | Self::MeshIndex | Self::Frame | Self::RibbonId | Self::RibbonOrder
+        )
     }
 
     /// Does this role live in the hot buffer ([`ParticleCore`])?
@@ -148,20 +182,33 @@ pub struct LayoutField {
     pub wgsl: String,
     /// Role.
     pub role: Role,
+    /// Where the field starts in the cold element, in 32-bit words (set by the derive for the
+    /// renderer roles, which the draw reads by offset; `u32::MAX` when unknown).
+    pub cold_word: u32,
 }
 
 impl LayoutField {
     /// A role field with the type the role fixes.
     pub fn role(name: &str, role: Role) -> Self {
         let wgsl = match role {
-            Role::Position | Role::Velocity => "vec3<f32>",
+            Role::Position | Role::Velocity | Role::Axis => "vec3<f32>",
             Role::Color => "vec4<f32>",
+            Role::MeshIndex | Role::RibbonId | Role::RibbonOrder => "u32",
             _ => "f32",
         };
         Self {
             name: name.into(),
             wgsl: wgsl.into(),
             role,
+            cold_word: u32::MAX,
+        }
+    }
+
+    /// A role field that sits at word `cold_word` of the cold element (`offset_of!(..) / 4`).
+    pub fn role_at(name: &str, role: Role, cold_word: u32) -> Self {
+        Self {
+            cold_word,
+            ..Self::role(name, role)
         }
     }
 
@@ -176,6 +223,7 @@ impl LayoutField {
             name: name.into(),
             wgsl: wgsl.into(),
             role: Role::Custom,
+            cold_word: u32::MAX,
         }
     }
 }
@@ -235,6 +283,11 @@ impl LayoutDesc {
             (Role::Size, "size", false),
             (Role::Color, "color", false),
             (Role::Rotation, "rotation", false),
+            (Role::Axis, "axis", false),
+            (Role::MeshIndex, "mesh_index", false),
+            (Role::Frame, "frame", false),
+            (Role::RibbonId, "ribbon_id", false),
+            (Role::RibbonOrder, "ribbon_order", false),
         ] {
             match self.fields.iter().filter(|f| f.role == role).count() {
                 0 if required => return Err(LayoutError::Missing(name)),
@@ -250,8 +303,29 @@ impl LayoutDesc {
         self.by_role(Role::Velocity).is_some()
     }
 
-    fn custom(&self) -> impl Iterator<Item = &LayoutField> {
-        self.fields.iter().filter(|f| f.role == Role::Custom)
+    /// Does the layout have a field with this role?
+    pub fn has_role(&self, role: Role) -> bool {
+        self.by_role(role).is_some()
+    }
+
+    /// Where the draw finds the renderer roles in the cold element.
+    pub fn role_offsets(&self) -> RoleOffsets {
+        let at = |r| self.by_role(r).map_or(RoleOffsets::NONE, |f| f.cold_word);
+        RoleOffsets {
+            axis: at(Role::Axis),
+            mesh_index: at(Role::MeshIndex),
+            frame: at(Role::Frame),
+            ribbon_id: at(Role::RibbonId),
+            ribbon_order: at(Role::RibbonOrder),
+        }
+    }
+
+    /// The cold fields after the header: the custom attributes and the renderer roles, in
+    /// declaration order.
+    fn cold_extras(&self) -> impl Iterator<Item = &LayoutField> {
+        self.fields
+            .iter()
+            .filter(|f| f.role == Role::Custom || f.role.is_renderer())
     }
 
     /// The WESL source of the layout's module (without any trailing compatibility code).
@@ -337,6 +411,9 @@ impl LayoutDesc {
                 Role::Lifetime => "1.0".to_string(),
                 Role::Size => "0.05".to_string(),
                 Role::Color => "vec4<f32>(1.0)".to_string(),
+                Role::Axis => "vec3<f32>(0.0, 1.0, 0.0)".to_string(),
+                // Unset: the simulation takes the instance's row.
+                Role::RibbonId => "0xffffffffu".to_string(),
                 _ => format!("{}()", f.wgsl),
             };
             o.push_str(&format!("    p.{n} = {v};\n"));
@@ -356,7 +433,7 @@ impl LayoutDesc {
                 Role::Size => "l.size".to_string(),
                 Role::Color => "l.color".to_string(),
                 Role::Rotation => "l.rotation".to_string(),
-                Role::Custom => format!("l.{n}"),
+                _ => format!("l.{n}"),
             };
             o.push_str(&format!("    p.{n} = {src};\n"));
         }
@@ -375,7 +452,7 @@ impl LayoutDesc {
             get(Role::Size, "0.05"),
             get(Role::Rotation, "0.0"),
         ));
-        for f in self.custom() {
+        for f in self.cold_extras() {
             o.push_str(&format!("    l.{0} = p.{0};\n", f.name));
         }
         o.push_str("    return l;\n}\n\n");
@@ -397,6 +474,19 @@ impl LayoutDesc {
             "// Bitwise, so an `update` that does not touch the cold fields folds to `false`.\n\
              fn cold_changed(a: {s}, b: {s}) -> bool {{\n    return {body};\n}}\n\n"
         ));
+        // with_ribbon: the simulation fills the ribbon roles after `spawn()`.
+        match (name(Role::RibbonId), name(Role::RibbonOrder)) {
+            (Some(id), Some(order)) => o.push_str(&format!(
+                "// After `spawn()`: an unset `ribbon_id` becomes the instance's row (one ribbon per\n\
+                 // instance), and `ribbon_order` the number of particles the instance has spawned\n\
+                 // before this one, which orders the points of a ribbon.\n\
+                 fn with_ribbon(p: {s}, inst: u32, order: u32) -> {s} {{\n    var q = p;\n    \
+                 if q.{id} == 0xffffffffu {{\n        q.{id} = inst;\n    }}\n    q.{order} = order;\n    return q;\n}}\n\n"
+            )),
+            _ => o.push_str(&format!(
+                "fn with_ribbon(p: {s}, inst: u32, order: u32) -> {s} {{\n    return p;\n}}\n\n"
+            )),
+        }
         // integrate
         o.push_str(&format!(
             "// After `update`: ages and (with `move_position`) integrates `pos += vel * dt`.\n\
@@ -440,6 +530,27 @@ impl LayoutDesc {
         ));
         o
     }
+}
+
+/// Where the draw reads the renderer roles in a layout's cold element, in 32-bit words
+/// ([`RoleOffsets::NONE`] when the layout has no such role).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RoleOffsets {
+    /// `axis` (three words).
+    pub axis: u32,
+    /// `mesh_index`.
+    pub mesh_index: u32,
+    /// `frame`.
+    pub frame: u32,
+    /// `ribbon_id`.
+    pub ribbon_id: u32,
+    /// `ribbon_order`.
+    pub ribbon_order: u32,
+}
+
+impl RoleOffsets {
+    /// No such role.
+    pub const NONE: u32 = u32::MAX;
 }
 
 /// A WGSL expression that is true when `a` and `b` differ bitwise.

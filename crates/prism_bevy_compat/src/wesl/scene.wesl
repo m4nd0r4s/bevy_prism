@@ -15,6 +15,7 @@
 // | world_position(frag) | view.world_from_clip × (ndc, prepass depth) | same, with the post-processing `view` | point on the pixel ray at SCENE_DEPTH_NONE |
 // | screen_uv(frag) | (frag.xy − viewport.xy) / viewport.zw | same | — |
 // | camera_position(), camera_right(), camera_up(), camera_forward() | the material's `view` | the post-processing `view` | — |
+// | has_main_light(), main_light_direction(), main_light_color(), ambient_light_color() | the view's first directional light (direction to the light; color at unit brightness) and the scene's ambient light | — | false, (0, 1, 0), (0, 0, 0), (0, 0, 0) |
 //
 // `frag` is the fragment's @builtin(position) (`SurfaceInput.frag_coord`, `PostInput.frag_coord`).
 // In post-processing, a camera without the prepass the effect declares in `reads(..)` doesn't run
@@ -33,6 +34,8 @@ import bevy_pbr::render::mesh_view_bindings::{view_transmission_texture, view_tr
 import bevy_pbr::render::view_transformations::depth_ndc_to_view_z;
 @if(!PRISM_POST)
 import bevy_pbr::render::mesh_view_bindings::view;
+@if(!PREPASS_PIPELINE && !PRISM_POST)
+import bevy_pbr::render::mesh_view_bindings::lights;
 @if(PRISM_POST)
 import bevy_prism::post;
 @if(PRISM_POST)
@@ -198,6 +201,46 @@ fn camera_up() -> vec3<f32> {
 // Where the camera looks (the view's −z).
 fn camera_forward() -> vec3<f32> {
     return -normalize(view.world_from_view[2].xyz);
+}
+
+// --- The scene's light, for cheap lighting (`StdParticleMaterial`'s lit mode) ---
+
+// Is there a directional light? (Only in the main pass of a material.)
+fn has_main_light() -> bool {
+    @if(!PREPASS_PIPELINE && !PRISM_POST) {
+        return lights.n_directional_lights > 0u;
+    }
+    return false;
+}
+
+// The unit vector from the surface toward the view's first directional light.
+fn main_light_direction() -> vec3<f32> {
+    @if(!PREPASS_PIPELINE && !PRISM_POST) {
+        if lights.n_directional_lights > 0u {
+            return normalize(lights.directional_lights[0].direction_to_light);
+        }
+    }
+    return vec3<f32>(0.0, 1.0, 0.0);
+}
+
+// The first directional light's color at unit brightness (its largest channel is 1): the tint
+// without the illuminance, for a cheap term that does not depend on the scene's exposure.
+fn main_light_color() -> vec3<f32> {
+    @if(!PREPASS_PIPELINE && !PRISM_POST) {
+        if lights.n_directional_lights > 0u {
+            let c = lights.directional_lights[0].color.rgb;
+            return c / max(max(c.r, max(c.g, c.b)), 1.0e-6);
+        }
+    }
+    return vec3<f32>(0.0);
+}
+
+// The scene's ambient light (`AmbientLight`: color times brightness).
+fn ambient_light_color() -> vec3<f32> {
+    @if(!PREPASS_PIPELINE && !PRISM_POST) {
+        return lights.ambient_color.rgb;
+    }
+    return vec3<f32>(0.0);
 }
 
 // --- Phase 3 names (water example) ---

@@ -1,9 +1,21 @@
 //! How a pool's live particles are drawn: [`ParticleRender`] and the [`ParticleMaterial`] trait.
 //!
 //! Renderers are **not** a new contract (decision D8): a particle renderer reuses
-//! `SurfaceMaterial`. The material's `vertex()` hook places each particle's quad from the
-//! instance buffer (`bevy_prism::particles::draw::billboard`) and `surface()` shades it. The
-//! [`ParticleMaterial`] trait only says how the material receives the buffers the pool fills.
+//! `SurfaceMaterial`. The material's `vertex()` hook places each particle's quad (or mesh, or
+//! ribbon segment) from the buffers the pool fills, and `surface()` shades it. The hooks are
+//! functions of `bevy_prism::particles::draw`: [`billboard`](ParticleRender::billboard),
+//! [`stretched`](ParticleRender::stretched), [`oriented`](ParticleRender::oriented),
+//! [`mesh`](ParticleRender::mesh) and [`ribbon`](ParticleRender::ribbon) say which one the pool
+//! draws with, what it needs to write per particle, and which mesh it instances. The
+//! [`ParticleMaterial`] trait only says how the material receives the buffers.
+//!
+//! | Renderer | Instances | Mesh | The vertex hook (`bevy_prism::particles::draw`) |
+//! |---|---|---|---|
+//! | `billboard` | one per particle | the 1x1 quad | `billboard(in, inst)`, `billboard_rotated(in, inst, rotation)` |
+//! | `stretched` | one per particle | the 1x1 quad | `stretched(in, inst, vel, params)` |
+//! | `oriented` | one per particle | the 1x1 quad | `oriented(in, inst, axis, rotation)` |
+//! | `mesh` | one per particle | your mesh | `mesh(in, inst, axis, rotation)` |
+//! | `ribbon` | one per particle **after the first of its ribbon** (the segment from the previous point) | the 1x1 quad | `ribbon(in, prev, cur, prev_group, cur_group, ...)` |
 
 use std::sync::Arc;
 
@@ -12,6 +24,59 @@ use bevy::prelude::*;
 use prism_gpu::GpuBuffer;
 use prism_instances::{InstanceTransform, InstancedMaterial};
 use prism_material::SurfaceMaterial;
+
+/// How a renderer places a particle.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ParticleShape {
+    /// A quad facing the camera, turned by `rotation`.
+    #[default]
+    Billboard,
+    /// A quad stretched along the particle's velocity (seen in the view).
+    Stretched,
+    /// A quad in the plane whose normal is the particle's `axis` (default `+Y`), turned by
+    /// `rotation` inside the plane.
+    Oriented,
+    /// A mesh per particle, scaled by `size` and turned by `rotation` around `axis`.
+    Mesh,
+    /// A strip joining the particles that share a `ribbon_id`, in `ribbon_order`.
+    Ribbon,
+}
+
+/// How a stretched particle's length follows its speed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stretch {
+    /// Seconds of travel the quad shows: its length is `speed * velocity_scale` (then clamped).
+    pub velocity_scale: f32,
+    /// The shortest the quad gets (a slow or resting particle is a short dash, not a dot): at
+    /// least the particle's `size`.
+    pub min_length: f32,
+    /// The longest it gets (a very fast particle does not become a needle across the screen).
+    pub max_length: f32,
+}
+
+impl Default for Stretch {
+    fn default() -> Self {
+        Self {
+            velocity_scale: 0.04,
+            min_length: 0.0,
+            max_length: 4.0,
+        }
+    }
+}
+
+/// What a renderer tells the material it draws with ([`ParticleMaterial::set_render`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RenderInfo {
+    /// How the particles are placed.
+    pub shape: ParticleShape,
+    /// Stretch settings (for [`ParticleShape::Stretched`]).
+    pub stretch: Stretch,
+    /// Does the pool write the attributes (velocity, frame, axis, group) after the extras? Then
+    /// the extras are three `vec4`s per particle: `extras[3 * i + n]`.
+    pub attrs: bool,
+    /// Does the particle layout have a `frame` role (the flipbook frame the particle shows)?
+    pub frame_role: bool,
+}
 
 /// A `SurfaceMaterial` that draws a pool's particles: reads the instances
 /// (`InstanceTransform`: position + size, color) from a `#[storage(read)]` that the pool binds.
@@ -28,17 +93,30 @@ use prism_material::SurfaceMaterial;
 /// In WESL, `bevy_prism::particles::draw::billboard(in, spark::instances[in.instance_index])`
 /// does the `vertex()`. A material that also needs the particle's rotation, life or id sets
 /// [`ParticleMaterial::EXTRAS`] and binds a second `#[storage(read)]` buffer of `vec4<f32>`:
-/// `(rotation, life01, age, id as bits)` per instance (see `StdParticleMaterial`).
+/// `(rotation, life01, age, id as bits)` per instance (see `StdParticleMaterial`). The other
+/// renderers also need the **attributes** ([`ParticleMaterial::ATTRS`]): the extras are then three
+/// `vec4`s per particle, `extras[3 * i + 0..3]`: the first as above, then `(velocity, frame)` and
+/// `(axis, group as bits)`.
 pub trait ParticleMaterial: SurfaceMaterial {
     /// Does the material read the per-particle extras? Off by default: the pool does not write
     /// them (and the draw costs what it cost in v1).
     const EXTRAS: bool = false;
 
+    /// Does the material read the attributes (velocity, frame, axis, group) after the extras?
+    /// Needed by every renderer but the billboard (and by a billboard that shows the layout's
+    /// `frame` role). Implies [`Self::EXTRAS`].
+    const ATTRS: bool = false;
+
     /// Binds the pool's instance buffer (called once, when the pool is created).
     fn set_instances(&mut self, instances: GpuBuffer<InstanceTransform>);
 
-    /// Binds the pool's extras buffer (only called when [`Self::EXTRAS`]).
+    /// Binds the pool's extras buffer (only called when [`Self::EXTRAS`] or [`Self::ATTRS`]).
     fn set_extras(&mut self, _extras: GpuBuffer<Vec4>) {}
+
+    /// Tells the material how it is drawn (called once, when the pool is created, after the
+    /// buffers are bound): a material with variants per shape (`StdParticleMaterial`) picks its
+    /// one here. A material that only serves one renderer ignores it.
+    fn set_render(&mut self, _info: &RenderInfo) {}
 }
 
 /// The v1 name of [`ParticleMaterial`], for one release. Implementing it still works (every
@@ -56,32 +134,139 @@ impl<T: VfxMaterial> ParticleMaterial for T {
     }
 }
 
-type Install = dyn Fn(&mut World, &GpuBuffer<InstanceTransform>, &GpuBuffer<Vec4>) -> InstancedMaterial
-    + Send
-    + Sync;
+/// What the pool hands to a renderer when it installs the material.
+pub(crate) struct DrawBuffers {
+    pub draw: GpuBuffer<InstanceTransform>,
+    pub extras: GpuBuffer<Vec4>,
+}
 
-/// How to draw a pool's particles.
+type Install = dyn Fn(&mut World, &DrawBuffers, &RenderInfo) -> InstancedMaterial + Send + Sync;
+
+/// How to draw a pool's particles. Build it with [`billboard`](Self::billboard),
+/// [`stretched`](Self::stretched), [`oriented`](Self::oriented), [`mesh`](Self::mesh) or
+/// [`ribbon`](Self::ribbon); each takes the material **per pool** (the pool binds its own buffers
+/// into it).
 #[derive(Clone)]
 pub struct ParticleRender {
     pub(crate) install: Arc<Install>,
+    pub(crate) shape: ParticleShape,
+    pub(crate) stretch: Stretch,
+    pub(crate) mesh: Option<Handle<Mesh>>,
+    /// The material reads the extras / the attributes.
     pub(crate) extras: bool,
+    pub(crate) attrs: bool,
 }
 
 impl ParticleRender {
-    /// Billboards (the 1×1 quad facing the camera) with the material `material`, one asset **per
-    /// pool** (the pool binds its own instance buffer into it).
-    pub fn billboard<M: ParticleMaterial>(material: Handle<M>) -> Self {
+    fn new<M: ParticleMaterial>(
+        material: Handle<M>,
+        shape: ParticleShape,
+        stretch: Stretch,
+        mesh: Option<Handle<Mesh>>,
+    ) -> Self {
         Self {
-            install: Arc::new(move |world, draw, extras| {
+            install: Arc::new(move |world, buffers, info| {
                 if let Some(mut m) = world.resource_mut::<Assets<M>>().get_mut(&material) {
-                    m.set_instances(draw.clone());
-                    if M::EXTRAS {
-                        m.set_extras(extras.clone());
+                    m.set_instances(buffers.draw.clone());
+                    if M::EXTRAS || M::ATTRS {
+                        m.set_extras(buffers.extras.clone());
                     }
+                    m.set_render(info);
                 }
                 InstancedMaterial::new(material.clone())
             }),
-            extras: M::EXTRAS,
+            shape,
+            stretch,
+            mesh,
+            extras: M::EXTRAS || M::ATTRS,
+            attrs: M::ATTRS,
+        }
+    }
+
+    /// Billboards (the 1×1 quad facing the camera) with the material `material`, one asset **per
+    /// pool**.
+    pub fn billboard<M: ParticleMaterial>(material: Handle<M>) -> Self {
+        Self::new(material, ParticleShape::Billboard, Stretch::default(), None)
+    }
+
+    /// Quads stretched along the particle's velocity (sparks, rain): the length is
+    /// `speed * stretch.velocity_scale` clamped to `[min_length, max_length]`, the width is the
+    /// particle's `size`. Needs a layout with a `velocity` and a material with
+    /// [`ParticleMaterial::ATTRS`] (`StdParticleMaterial` is one).
+    ///
+    /// # Panics
+    ///
+    /// If the material does not read the attributes.
+    pub fn stretched<M: ParticleMaterial>(material: Handle<M>, stretch: Stretch) -> Self {
+        Self::attributed::<M>("stretched");
+        Self::new(material, ParticleShape::Stretched, stretch, None)
+    }
+
+    /// Quads in the plane whose normal is the particle's `axis` role (`+Y` without one), turned
+    /// by `rotation` inside the plane: shockwave rings, ground decals, sparks on a surface.
+    ///
+    /// # Panics
+    ///
+    /// If the material does not read the attributes.
+    pub fn oriented<M: ParticleMaterial>(material: Handle<M>) -> Self {
+        Self::attributed::<M>("oriented");
+        Self::new(material, ParticleShape::Oriented, Stretch::default(), None)
+    }
+
+    /// One `mesh` per particle, scaled by `size` and turned by `rotation` around `axis` (debris,
+    /// leaves, shell casings). The particle's `mesh_index` role reaches the vertex hook as the
+    /// `group` of the attributes (to pick between meshes merged into one).
+    ///
+    /// # Panics
+    ///
+    /// If the material does not read the attributes.
+    pub fn mesh<M: ParticleMaterial>(mesh: Handle<Mesh>, material: Handle<M>) -> Self {
+        Self::attributed::<M>("mesh");
+        Self::new(
+            material,
+            ParticleShape::Mesh,
+            Stretch::default(),
+            Some(mesh),
+        )
+    }
+
+    /// Ribbons: the particles that share a `ribbon_id` are sorted by `ribbon_order` and joined by
+    /// strips (trails, sword swipes, lightning), the width is each point's `size`, and the UVs run
+    /// along the length. The layout needs the `ribbon_id` and `ribbon_order` roles, and the type
+    /// is ordered by them, not by depth: a ribbon type ignores `ParticleSort` and cannot collide.
+    ///
+    /// # Panics
+    ///
+    /// If the material does not read the attributes.
+    pub fn ribbon<M: ParticleMaterial>(material: Handle<M>) -> Self {
+        Self::attributed::<M>("ribbon");
+        Self::new(material, ParticleShape::Ribbon, Stretch::default(), None)
+    }
+
+    fn attributed<M: ParticleMaterial>(renderer: &str) {
+        assert!(
+            M::ATTRS,
+            "ParticleRender::{renderer}: `{}` does not read the particle attributes (velocity, \
+             frame, axis, group): set `const ATTRS: bool = true` in its `ParticleMaterial` impl \
+             and bind a `#[storage(read)] extras: GpuBuffer<Vec4>`",
+            std::any::type_name::<M>()
+        );
+    }
+
+    /// How the particles are placed.
+    pub fn shape(&self) -> ParticleShape {
+        self.shape
+    }
+
+    /// What the pool writes per drawn particle besides the instance: `0` nothing, `1` the extras,
+    /// `3` the extras and the attributes. A billboard only needs the attributes to show the
+    /// layout's `frame` role.
+    pub(crate) fn extras_mode(&self, frame_role: bool) -> u32 {
+        match self.shape {
+            ParticleShape::Billboard if self.attrs && frame_role => 3,
+            ParticleShape::Billboard if self.extras => 1,
+            ParticleShape::Billboard => 0,
+            _ => 3,
         }
     }
 }
@@ -89,6 +274,7 @@ impl ParticleRender {
 impl std::fmt::Debug for ParticleRender {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ParticleRender")
+            .field("shape", &self.shape)
             .field("extras", &self.extras)
             .finish()
     }

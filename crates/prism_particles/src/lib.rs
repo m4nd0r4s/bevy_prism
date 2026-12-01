@@ -98,18 +98,20 @@ pub use curve::{Curve, Gradient};
 pub use curve::{Interpolation, LUT_SAMPLES, ParticleCurve, ParticleGradient};
 pub use emitter::{Bounds, BudgetPolicy, Emitter, EmitterType, Spawn, SpawnKind};
 pub use kernels::{lut_functions, sim_asset_path, sim_handle, sim_source, user_module_path};
-pub use layout::{LayoutDesc, LayoutError, LayoutField, ParticleLayout, Role, StdParticle};
+pub use layout::{
+    LayoutDesc, LayoutError, LayoutField, ParticleLayout, Role, RoleOffsets, StdParticle,
+};
 pub use library::LIBRARY;
-pub use material::{Flipbook, StdParticleMaterial};
+pub use material::{Flipbook, ParticleLighting, ParticleNormal, StdParticleMaterial};
 pub use module::{LutKind, ParticleCollide, ParticleInfo, ParticleModule};
 pub use pool::{
-    ParticleBuffers, ParticleCollision, ParticleJobs, ParticleRecipes, ParticleSort,
+    Chain, ParticleBuffers, ParticleCollision, ParticleJobs, ParticleRecipes, ParticleSort,
     ParticleSystems, slice_stride,
 };
 pub use prism_macros::{ParticleLayout, ParticleModule};
 #[allow(deprecated)]
 pub use render::VfxMaterial;
-pub use render::{ParticleMaterial, ParticleRender};
+pub use render::{ParticleMaterial, ParticleRender, ParticleShape, RenderInfo, Stretch};
 pub use types::{KeyId, Particle};
 
 /// Registration marker of a module type.
@@ -218,8 +220,9 @@ pub mod prelude {
     pub use crate::{
         Bounds, BudgetPolicy, Emitter, EmitterType, Flipbook, Interpolation, ParticleBuffers,
         ParticleCollide, ParticleCollision, ParticleCurve, ParticleDiagnostics, ParticleGradient,
-        ParticleLayout, ParticleMaterial, ParticleModule, ParticleModuleAppExt, ParticleRender,
-        ParticleSort, ParticleTypes, PrismParticlesPlugin, StdParticle, StdParticleMaterial,
+        ParticleLayout, ParticleLighting, ParticleMaterial, ParticleModule, ParticleModuleAppExt,
+        ParticleNormal, ParticleRender, ParticleShape, ParticleSort, ParticleTypes,
+        PrismParticlesPlugin, StdParticle, StdParticleMaterial, Stretch,
     };
     pub use bevy::color::LinearRgba;
 }

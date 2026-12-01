@@ -34,6 +34,7 @@ use std::any::TypeId;
 use bevy::asset::UntypedHandle;
 use bevy::prelude::*;
 
+use crate::layout::{ParticleLayout, Role};
 use crate::module::ParticleModule;
 use crate::pool::{ParticleCollision, ParticleSort};
 use crate::render::ParticleRender;
@@ -255,6 +256,11 @@ pub struct Emitter {
     pub(crate) module: UntypedHandle,
     pub(crate) type_id: TypeId,
     pub(crate) module_name: &'static str,
+    /// The roles of the module's layout (checked against the renderer when the type is defined).
+    pub(crate) layout_name: &'static str,
+    pub(crate) layout_roles: Vec<Role>,
+    /// `collide = Depth` on the module.
+    pub(crate) module_collides: bool,
     pub(crate) default_capacity: u32,
     pub(crate) spawns: Vec<Spawn>,
     pub(crate) capacity: Option<u32>,
@@ -282,6 +288,13 @@ impl Emitter {
             module: module.untyped(),
             type_id: TypeId::of::<M>(),
             module_name: M::NAME,
+            layout_name: <M::Layout as ParticleLayout>::NAME,
+            module_collides: M::info().collide == crate::module::ParticleCollide::Depth,
+            layout_roles: <M::Layout as ParticleLayout>::desc()
+                .fields
+                .iter()
+                .map(|f| f.role)
+                .collect(),
             default_capacity: M::info().capacity,
             spawns: Vec::new(),
             capacity: None,

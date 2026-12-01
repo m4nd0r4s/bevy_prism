@@ -33,8 +33,16 @@
 //!   (needs the camera's `DepthPrepass` and `Msaa::Off`, like depth collision; without them it
 //!   does nothing).
 //! - **Emissive scale** multiplies the color, so HDR particles can drive bloom.
-//! - **Lighting** is unlit: it stays cheap. Lit particles (an ambient term plus one directional
-//!   light, and `light@1` as an opt-in) arrive with the renderers of the next session.
+//! - **Lighting** is unlit by default. [`ParticleLighting::Lit`] adds the cheap lighting: a
+//!   per-emitter ambient plus **one** directional term (the scene's first directional light, at
+//!   unit brightness: its direction and tint), with the quad's own normal or a spherical one.
+//!   `light@1` (the full light loop, `light()`, Toon) is opt-in on a material of your own with
+//!   `model = ...`: see the guide.
+//! - **Renderers**: the same material serves [`ParticleRender::billboard`](crate::ParticleRender::billboard), `stretched`,
+//!   `oriented`, `mesh` and `ribbon` (the renderer picks the variant through
+//!   [`ParticleMaterial::set_render`]); `stretched` takes its settings from the renderer, a ribbon's
+//!   width scale and UV scale from [`StdParticleMaterial::with_ribbon`].
+//! - **Frame role**: a layout with a `#[particle(frame)]` field drives the flipbook per particle.
 
 use bevy::color::LinearRgba;
 use bevy::math::Vec4;
@@ -43,7 +51,7 @@ use prism_gpu::GpuBuffer;
 use prism_instances::InstanceTransform;
 use prism_material::prelude::*;
 
-use crate::render::ParticleMaterial;
+use crate::render::{ParticleMaterial, ParticleShape, RenderInfo};
 
 /// A flipbook: an animation laid out as a grid of frames in the texture, row by row from the
 /// top-left corner.
@@ -60,8 +68,52 @@ pub struct Flipbook {
     pub blend_frames: bool,
 }
 
-/// The material of billboard particles: texture, flipbook, blend modes and a soft depth fade. See
-/// the [module docs](self).
+/// How the particles of a [`StdParticleMaterial`] are lit.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ParticleLighting {
+    /// The color as it is (the default): fire, sparks, glows.
+    Unlit,
+    /// The cheap lighting: `color * (ambient + light * wrapped N.L)`, with the scene's first
+    /// directional light (its direction and tint, at unit brightness, times `light`).
+    Lit {
+        /// The emitter's ambient light (linear RGB), what the particle shows facing away from the
+        /// light.
+        ambient: LinearRgba,
+        /// Scales the directional term.
+        light: f32,
+        /// Wraps the light around the particle: `0` is Lambert, `1` lights the whole sphere
+        /// (soft smoke).
+        wrap: f32,
+        /// The normal `N`.
+        normal: ParticleNormal,
+    },
+}
+
+impl ParticleLighting {
+    /// A sensible lit mode: a quarter of white ambient, the light at full strength, a little wrap,
+    /// spherical normals.
+    pub fn lit() -> Self {
+        Self::Lit {
+            ambient: LinearRgba::gray(0.25),
+            light: 1.0,
+            wrap: 0.25,
+            normal: ParticleNormal::Spherical,
+        }
+    }
+}
+
+/// The normal of a lit particle quad ([`ParticleLighting::Lit`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ParticleNormal {
+    /// The quad's own normal (toward the camera for a billboard): one shade per particle.
+    Quad,
+    /// A sphere's: the quad's UV as a point on a hemisphere facing out of the quad, so a puff is
+    /// lit like a ball (an impostor normal).
+    Spherical,
+}
+
+/// The material of particles: texture, flipbook, blend modes, a soft depth fade, cheap lighting,
+/// and all the renderers (billboard, stretched, oriented, mesh, ribbon). See the [module docs](self).
 ///
 /// The fields are the GPU-shaped state; build it with the `with_*` methods.
 #[derive(SurfaceMaterial, Asset, TypePath, Clone)]
@@ -72,7 +124,8 @@ pub struct Flipbook {
     blend = AlphaBlend,
     prepass = false,
     shadows = false,
-    depth_write = false
+    depth_write = false,
+    cull = None
 )]
 pub struct StdParticleMaterial {
     /// Multiplies the particle's color.
@@ -87,6 +140,18 @@ pub struct StdParticleMaterial {
     /// `(columns, rows, fps, 0)`.
     #[param]
     pub flipbook_grid: Vec4,
+    /// `(velocity_scale, min_length, max_length, 0)` (stretched particles).
+    #[param]
+    pub stretch: Vec4,
+    /// `(width scale, uv scale, 0, 0)` (ribbons).
+    #[param]
+    pub ribbon: Vec4,
+    /// The emitter's ambient light (`rgb`, lit particles).
+    #[param]
+    pub ambient: Vec4,
+    /// `(light scale, wrap, spherical normal 0..1, 0)` (lit particles).
+    #[param]
+    pub lighting: Vec4,
     /// The texture (a soft disc without one).
     #[texture]
     pub texture: Option<Handle<Image>>,
@@ -96,6 +161,27 @@ pub struct StdParticleMaterial {
     /// Cross-fade flipbook frames?
     #[variant]
     pub blend_frames: bool,
+    /// Cheap lighting?
+    #[variant]
+    pub lit: bool,
+    /// The renderer's shape (set by the renderer: see [`ParticleMaterial::set_render`]).
+    #[variant]
+    pub stretched: bool,
+    /// See `stretched`.
+    #[variant]
+    pub oriented: bool,
+    /// See `stretched`.
+    #[variant]
+    pub mesh_shape: bool,
+    /// See `stretched`.
+    #[variant]
+    pub ribbon_shape: bool,
+    /// The pool writes the attributes (velocity, frame, axis): the extras are three `vec4`s.
+    #[variant]
+    pub attrs: bool,
+    /// The flipbook frame comes from the layout's `frame` role.
+    #[variant]
+    pub frame_role: bool,
     /// Blend mode.
     #[blend]
     pub blend: Blend,
@@ -114,9 +200,20 @@ impl Default for StdParticleMaterial {
             emissive_scale: 1.0,
             soft_fade: 0.0,
             flipbook_grid: Vec4::ZERO,
+            stretch: Vec4::new(0.04, 0.0, 4.0, 0.0),
+            ribbon: Vec4::new(1.0, 1.0, 0.0, 0.0),
+            ambient: Vec4::new(0.25, 0.25, 0.25, 1.0),
+            lighting: Vec4::new(1.0, 0.25, 1.0, 0.0),
             texture: None,
             flipbook: false,
             blend_frames: false,
+            lit: false,
+            stretched: false,
+            oriented: false,
+            mesh_shape: false,
+            ribbon_shape: false,
+            attrs: false,
+            frame_role: false,
             blend: Blend::AlphaBlend,
             // Placeholders: the pool binds its own buffers when it is created.
             instances: GpuBuffer::from_handle(Handle::default()),
@@ -168,10 +265,45 @@ impl StdParticleMaterial {
         self.tint = tint;
         self
     }
+
+    /// How the particles are lit (unlit by default).
+    pub fn with_lighting(mut self, lighting: ParticleLighting) -> Self {
+        match lighting {
+            ParticleLighting::Unlit => self.lit = false,
+            ParticleLighting::Lit {
+                ambient,
+                light,
+                wrap,
+                normal,
+            } => {
+                self.lit = true;
+                self.ambient = Vec4::new(ambient.red, ambient.green, ambient.blue, 1.0);
+                self.lighting = Vec4::new(
+                    light,
+                    wrap.max(0.0),
+                    match normal {
+                        ParticleNormal::Quad => 0.0,
+                        ParticleNormal::Spherical => 1.0,
+                    },
+                    0.0,
+                );
+            }
+        }
+        self
+    }
+
+    /// Ribbons: scales every point's width (the point's `size`) and the UV along the length (the
+    /// UV runs from 0 at a ribbon's newest point to 1 at the end of its life; a scale above 1
+    /// repeats the texture).
+    pub fn with_ribbon(mut self, width_scale: f32, uv_scale: f32) -> Self {
+        self.ribbon = Vec4::new(width_scale, uv_scale, 0.0, 0.0);
+        self
+    }
 }
 
 impl ParticleMaterial for StdParticleMaterial {
     const EXTRAS: bool = true;
+    const ATTRS: bool = true;
 
     fn set_instances(&mut self, instances: GpuBuffer<InstanceTransform>) {
         self.instances = instances;
@@ -179,5 +311,20 @@ impl ParticleMaterial for StdParticleMaterial {
 
     fn set_extras(&mut self, extras: GpuBuffer<Vec4>) {
         self.extras = extras;
+    }
+
+    fn set_render(&mut self, info: &RenderInfo) {
+        self.stretched = info.shape == ParticleShape::Stretched;
+        self.oriented = info.shape == ParticleShape::Oriented;
+        self.mesh_shape = info.shape == ParticleShape::Mesh;
+        self.ribbon_shape = info.shape == ParticleShape::Ribbon;
+        self.attrs = info.attrs;
+        self.frame_role = info.attrs && info.frame_role;
+        self.stretch = Vec4::new(
+            info.stretch.velocity_scale,
+            info.stretch.min_length,
+            info.stretch.max_length,
+            0.0,
+        );
     }
 }
