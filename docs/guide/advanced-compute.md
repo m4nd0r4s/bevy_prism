@@ -8,7 +8,7 @@ This guide continues from the [first kernel](first-kernel.md) and covers what Ph
 
 > Baseline: Bevy **0.20.1** and Prism 0.2.0 (Phase 2). Everything shown here comes from `bevy_prism::prelude` (`prism_std` is in `bevy_prism::std_algos::prelude`). Not sure which derive you need? See [choosing a contract](contracts.md).
 
-> Kernel fields use the same attribute vocabulary as the other contracts: `#[param]` for small CPU values (`#[uniform]` is an alias with the same meaning), `#[storage]`, `#[texture]`, `#[storage_texture]`, `#[variant]` and `#[view]`. [Choosing a contract](contracts.md) explains when to use `Kernel` and when a higher-level contract (`SurfaceMaterial`, `PostProcessMaterial`, `VfxModule`) is enough.
+> Kernel fields use the same attribute vocabulary as the other contracts: `#[param]` for small CPU values (`#[uniform]` is an alias with the same meaning), `#[storage]`, `#[texture]`, `#[storage_texture]`, `#[variant]` and `#[view]`. [Choosing a contract](contracts.md) explains when to use `Kernel` and when a higher-level contract (`SurfaceMaterial`, `PostProcessMaterial`, `ParticleModule`) is enough.
 
 ## 1. The GPU graph: what runs before what
 
@@ -129,7 +129,7 @@ commands.spawn((Camera3d::default(), Msaa::Off, DepthPrepass, NormalPrepass));
 
 - The job runs **once per camera**, in `@group(1)`; never in the auxiliary views for point/spot light shadows, nor on a camera with `NoPrismViewJobs` (presentation/debug cameras that should not repeat the compute). The camera needs `DepthPrepass`/`NormalPrepass` and `Msaa::Off`: a multisampled texture won't do. Without those, the job doesn't run on that camera (with a warning, once).
 - Depth is reversed-Z with infinite perspective: the view-space distance is `view.clip_from_view[3][2] / depth`.
-- Screen-space collision only sees what the camera sees. In the `prism_vfx` collision ([`crates/prism_vfx/src/wesl/collide.wesl`](../../crates/prism_vfx/src/wesl/collide.wesl), a `#[view]` kernel like this one, using `bevy_prism::scene::math`), the test thickness grows with the frame's displacement, and a particle below the ground where the depth knows nothing (off screen, behind an object) dies. Since v0.5.0 the [`particles.rs`](../../crates/bevy_prism/examples/particles.rs) example uses `prism_vfx` instead of its own kernels; the [particles](vfx.md) guide shows the API.
+- Screen-space collision only sees what the camera sees. In the `prism_particles` collision ([`crates/prism_particles/src/wesl/collide.wesl`](../../crates/prism_particles/src/wesl/collide.wesl), a `#[view]` kernel like this one, using `bevy_prism::scene::math`), the test thickness grows with the frame's displacement, and a particle below the ground where the depth knows nothing (off screen, behind an object) dies. Since v0.5.0 the [`particles.rs`](../../crates/bevy_prism/examples/particles.rs) example uses `prism_particles` and `prism_vfx` instead of its own kernels; the [particles](vfx.md) guide shows the API.
 - Commands and sequences do **not** accept kernels with `#[view]`: spawn them as a job.
 
 ## 6. From compute to drawing: `GpuInstances`

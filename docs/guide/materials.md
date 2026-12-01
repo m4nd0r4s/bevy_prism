@@ -266,7 +266,7 @@ Requirements:
 - On the material: `prepass = false`. The depth being read must be the background's, not the material's own. `add_surface_material` warns when `reads_scene_color` and `prepass = true` are combined.
 - For `color(uv)`: `#[material(reads_scene_color)]` puts the material in the transmissive phase (drawn after the opaque copy), and the camera needs `ScreenSpaceTransmission`. Without the attribute, the material draws before the copy and reads garbage; `has_color()` comes from the camera, not from the material. In a dynamic `.mat.ron`, write `reads_scene_color: true, prepass: false` (§12).
 
-For kernels, the pure math lives in `bevy_prism::scene::math` (a `prism_shader` library, with nothing from Bevy): `ndc_from_uv`, `uv_from_ndc`, `perspective_near(clip_from_view)`, `linear_depth(ndc_z, near)`, `world_position(world_from_clip, uv, ndc_z)` and `project(clip_from_world, p)`. That's what the `prism_vfx` collision uses with the `view` and `depth` of a `#[view]` kernel ([particles](vfx.md)).
+For kernels, the pure math lives in `bevy_prism::scene::math` (a `prism_shader` library, with nothing from Bevy): `ndc_from_uv`, `uv_from_ndc`, `perspective_near(clip_from_view)`, `linear_depth(ndc_z, near)`, `world_position(world_from_clip, uv, ndc_z)` and `project(clip_from_world, p)`. That's what the `prism_particles` collision uses with the `view` and `depth` of a `#[view]` kernel ([particles](vfx.md)).
 
 The numbers checked against the CPU (depth 2.5e-5 m, position 2.6e-5 m, normal within one `Rgb10a2` step) are in [`docs/phase-5-design.md`](../phase-5-design.md), "Deviations (Wave 1)".
 

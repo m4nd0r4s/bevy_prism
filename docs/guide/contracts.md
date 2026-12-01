@@ -2,14 +2,14 @@
 
 Prism has several derives, and the name of each one tells you **who owns the entry point and the bindings**. A *contract* is the pair "Rust data + WESL hooks": you describe the data in a Rust struct, you write a few WESL functions (the hooks), and Prism supplies everything around them. This guide helps you pick the derive, shows what each one costs and gives you, and shows what to do when a contract is not enough: drop down to `Kernel`.
 
-> Baseline: Bevy **0.20.1** and Prism 0.5.1. The rule that decides which derives exist (and which will not) is [decision D8](../decisions.md#d8--when-a-new-derive-is-justified).
+> Baseline: Bevy **0.20.1** and Prism 0.6.0 (unreleased). The rule that decides which derives exist (and which will not) is [decision D8](../decisions.md#d8--when-a-new-derive-is-justified).
 
 ## 1. Two layers
 
-- **Primitives.** `GpuType`/`gpu_type` and `MaterialGlobals` only describe **data** (layout, the generated WESL struct, a global resource). `Kernel` is the compute primitive: you write the whole `@compute` entry point and every binding, and Prism generates the bindings module, compiles, validates and schedules it in the GPU graph.
-- **Domain contracts.** `SurfaceMaterial`, `SurfaceMaterial2d`, `SpriteSurface`, `PostProcessMaterial` and `VfxModule`. Here you write **only hook functions** (`surface()`, `post()`, `spawn()`...). Prism owns the entry point, the bindings, the pipeline and the Bevy integration around them.
+- **Primitives.** `GpuType`/`gpu_type`, `MaterialGlobals` and `ParticleLayout` only describe **data** (layout, the generated WESL struct, a global resource; for `ParticleLayout`, the attributes of a particle and how they are stored). `Kernel` is the compute primitive: you write the whole `@compute` entry point and every binding, and Prism generates the bindings module, compiles, validates and schedules it in the GPU graph.
+- **Domain contracts.** `SurfaceMaterial`, `SurfaceMaterial2d`, `SpriteSurface`, `PostProcessMaterial` and `ParticleModule`. Here you write **only hook functions** (`surface()`, `post()`, `spawn()`...). Prism owns the entry point, the bindings, the pipeline and the Bevy integration around them.
 
-`VfxModule` is built on `Kernel`: the particle simulation is an ordinary `impl Kernel` (see `impl<M: VfxModule> Kernel for VfxSim<M>` in [`crates/prism_vfx/src/kernels.rs`](../../crates/prism_vfx/src/kernels.rs)) whose entry point calls your `spawn()` and `update()`. A contract is therefore not a different engine: it is a `Kernel` (or a Bevy material) whose entry point Prism wrote for you.
+`ParticleModule` is built on `Kernel`: the particle simulation is an ordinary `impl Kernel` (see `impl<M: ParticleModule> Kernel for ParticleSim<M>` in [`crates/prism_particles/src/kernels.rs`](../../crates/prism_particles/src/kernels.rs)) whose entry point calls your `spawn()` and `update()`. A contract is therefore not a different engine: it is a `Kernel` (or a Bevy material) whose entry point Prism wrote for you.
 
 ## 2. The table
 
@@ -22,9 +22,10 @@ Prism has several derives, and the name of each one tells you **who owns the ent
 | `SurfaceMaterial2d` | `surface2d()` | The `Material2d` pipeline and its bindings | A custom look on a `Mesh2d` (backgrounds, tiles, water) |
 | `SpriteSurface` | `sprite()` | Bevy's sprite pipeline, atlas, flip, tint and slicing; the bindings | A custom look on a `Sprite` that keeps the sprite features |
 | `PostProcessMaterial` | `post()` | The render graph node, the full-screen pass, the source and destination targets, the prepass inputs the effect asks for (`reads(..)`) | A full-screen effect on a camera |
-| `VfxModule` | `spawn()` and `update()` | The particle buffers, the dead list, spawn rate and bursts, dispatch, collision, sorting, drawing | GPU particles |
+| `ParticleModule` | `spawn()` and `update()` | The particle buffers, the dead list, spawn rate and bursts, dispatch, collision, sorting, drawing, the baked tables of `#[curve]` and `#[gradient]` | GPU particles |
+| `ParticleLayout` | A Rust struct of roles (`#[particle(position)]`, ...) and custom attributes | The hot/cold buffer split, the generated WESL struct and its load/store helpers | The attributes of a particle, when the default (`StdParticle`) is not what you need. A data derive with no hooks, like `GpuType` |
 
-The [particles proposal](../vfx-particles-proposal.md) renames `VfxModule` to `ParticleModule` and extends it; it stays the same contract (and `VfxModule` stays as a deprecated alias for one release).
+`ParticleModule` is v1's `VfxModule`, renamed and extended: it is the same contract, and `VfxModule` still works as a deprecated alias for one release ([migration](vfx.md#9-migrating-from-vfxmodule)). The [particles proposal](../vfx-particles-proposal.md) has the rationale; particle renderers (`StdParticleMaterial` and your own) are ordinary `SurfaceMaterial`s, not a new contract.
 
 Two reading rules:
 
@@ -36,7 +37,7 @@ Two reading rules:
 1. Is it only data shared with the shader? `GpuType` (or `MaterialGlobals` for a global).
 2. Is it something drawn on a mesh? 3D: `SurfaceMaterial`. `Mesh2d`: `SurfaceMaterial2d`. `Sprite`: `SpriteSurface`.
 3. Is it a full-screen effect on a camera? `PostProcessMaterial`.
-4. Is it particles? `VfxModule`.
+4. Is it particles? `ParticleModule` (and `ParticleLayout` if the default attributes are not enough).
 5. Anything else that computes on the GPU: `Kernel`.
 
 Some features combine more than one contract. The [grass example](materials.md#9-from-compute-to-material) is a `Kernel` (culling) feeding a `SurfaceMaterial` (drawing); the [particles](vfx.md) draw through a `SurfaceMaterial` of your own. A `Kernel` writes a buffer, a material reads it: they meet in a `GpuBuffer`.
@@ -45,7 +46,7 @@ Some features combine more than one contract. The [grass example](materials.md#9
 
 The field attributes are one shared vocabulary; each derive accepts the subset that makes sense for it.
 
-| Attribute | `Kernel` | `SurfaceMaterial` | `SurfaceMaterial2d` | `SpriteSurface` | `PostProcessMaterial` | `VfxModule` |
+| Attribute | `Kernel` | `SurfaceMaterial` | `SurfaceMaterial2d` | `SpriteSurface` | `PostProcessMaterial` | `ParticleModule` |
 |---|---|---|---|---|---|---|
 | `#[param]` (small CPU value, in the uniform) | yes (`#[uniform]` is an alias) | yes | yes | yes | yes | yes |
 | `#[texture]` | yes | yes | yes | yes | yes | |
@@ -56,8 +57,10 @@ The field attributes are one shared vocabulary; each derive accepts the subset t
 | `#[blend]` | | yes | yes | | | |
 | `#[view]` (camera resource) | yes | | | | | |
 | `#[weight]`, `#[order]` | | | | | yes | |
+| `#[curve]` (a `Curve<f32>`, baked to a 64-sample table) | | | | | | yes |
+| `#[gradient]` (a `Gradient`, baked to a 64-sample table) | | | | | | yes |
 
-`#[curve]` and `#[gradient]` are **reserved** names: they fail with ``#[curve]` is not supported yet on <Derive>``, so that a later release can add them without breaking anyone.
+`#[curve]` and `#[gradient]` are enabled on `ParticleModule` only (they bake to a lookup table in the module's uniform, see [particles](vfx.md#3-curves-and-gradients)); on every other derive they still fail with ``#[curve]` is not supported yet on <Derive>``, so that a later release can add them without breaking anyone. `ParticleLayout` has its own field attributes (`#[particle(..)]`), described in the [particles](vfx.md#2-layouts) guide.
 
 An attribute outside the list of a derive is always the same error, which names what *is* supported:
 
@@ -67,9 +70,9 @@ error: `#[instance]` is not supported on PostProcessMaterial (supported: #[param
 
 ## 5. One effect, two ways: sparks
 
-The same sparks, first as a `VfxModule` and then as a raw `Kernel`. Both Rust blocks are compiled as doctests (`cargo test --doc -p bevy_prism`) and the shaders are real files in the repository.
+The same sparks, first as a `ParticleModule` and then as a raw `Kernel`. Both Rust blocks are compiled as doctests (`cargo test --doc -p bevy_prism`) and the shaders are real files in the repository.
 
-### As a `VfxModule`
+### As a `ParticleModule`
 
 The Rust side is the data and the spawn:
 
@@ -77,8 +80,8 @@ The Rust side is the data and the spawn:
 use bevy::prelude::*;
 use bevy_prism::prelude::*;
 
-#[derive(VfxModule, Asset, TypePath, Clone)]
-#[vfx(shader = "vfx/sparks.wesl", capacity = 65_536, collide = Depth)]
+#[derive(ParticleModule, Asset, TypePath, Clone)]
+#[particles(shader = "vfx/sparks.wesl", capacity = 65_536, collide = Depth)]
 struct Sparks {
     #[param] speed: f32,
     #[param] gravity: f32,
@@ -88,7 +91,7 @@ fn setup(mut commands: Commands, mut effects: ResMut<Assets<Sparks>>) {
     commands.spawn((
         ParticleEffect::new(effects.add(Sparks { speed: 9.0, gravity: 9.8 }))
             .spawn_rate(6_000.0)
-            .sort(VfxSort::BackToFront),
+            .sort(ParticleSort::BackToFront),
         Transform::from_xyz(0.0, 1.0, 0.0),
     ));
 }
@@ -100,24 +103,27 @@ App::new()
     .run();
 ```
 
-The WESL side is two hooks (an excerpt of the real [`assets/vfx/sparks.wesl`](../../crates/bevy_prism/assets/vfx/sparks.wesl), run by the [`vfx`](../../crates/bevy_prism/examples/vfx.rs) example):
+The WESL side is two hooks (an excerpt of the real [`assets/vfx/sparks.wesl`](../../crates/bevy_prism/assets/vfx/sparks.wesl), run by the [`vfx`](../../crates/bevy_prism/examples/vfx.rs) example; `Sparks` there also has a `#[gradient]` and a `#[curve]`):
 
 ```wesl
-import bevy_prism::vfx::{Particle, SpawnInput, UpdateInput, random, random3, life01};
-import prism_generated::sparks;
+import bevy_prism::vfx::{Particle, SpawnInput, UpdateInput};
+import bevy_prism::particles::random::random;
+import bevy_prism::particles::shape::cone;
+import bevy_prism::particles::forces::gravity;
+import prism_generated::sparks::params;
 
 fn spawn(in: SpawnInput) -> Particle {
     var p = in.particle;
-    let r = random3(in.seed);
-    let dir = normalize(vec3<f32>(1.0, 0.55 + 0.35 * r.y, 0.35 * r.z));
-    p.vel = dir * sparks::params.speed * (0.6 + 0.4 * random(in.seed ^ 0x77u));
+    let s = cone(in.seed, 26.0, 0.02);
+    let dir = (in.world_from_local * vec4<f32>(s.direction, 0.0)).xyz;
+    p.vel = dir * params.speed * (0.6 + 0.4 * random(in.seed ^ 0x77u));
     p.life = 1.0 + 1.5 * random(in.seed ^ 0x88u);
     return p;
 }
 
 fn update(in: UpdateInput, p: Particle) -> Particle {
     var q = p;
-    q.vel.y -= sparks::params.gravity * in.dt;
+    q.vel = gravity(q.vel, vec3<f32>(0.0, -params.gravity, 0.0), in.dt);
     return q;
 }
 ```
@@ -211,14 +217,14 @@ fn update(@builtin(global_invocation_id) id: vec3<u32>) {
 
 ### What the difference is
 
-| | `VfxModule` | `Kernel` |
+| | `ParticleModule` | `Kernel` |
 |---|---|---|
 | You write | `spawn()` and `update()` | `@compute` entry point, workgroup size, bounds check, respawn policy |
-| Particle layout | Fixed `Particle` (`pos`, `vel`, `age`, `life`, `color`, `size`, `custom`) | Yours (`Spark` above) |
+| Particle layout | `StdParticle` (`pos`, `vel`, `age`, `life`, `color`, `size`, `rotation`, `custom`) or your own `ParticleLayout` | Yours (`Spark` above) |
 | Emission (rate, bursts, sub-emitters) | `.spawn_rate(..)`, `.burst(..)`, `.on_death_of(..)` | Yours: every dead slot respawns at once, in this sketch |
 | Aging and death | Prism integrates `pos += vel * dt` and kills at `age >= life` | Yours |
 | Collision, sorting | `collide = Depth`, `.sort(..)` | Not provided |
-| Drawing | `VfxRender::billboard(material)` | Yours: a `SurfaceMaterial` that reads the buffer, or `GpuInstances` |
+| Drawing | `ParticleRender::billboard(material)` (`StdParticleMaterial` or your own) | Yours: a `SurfaceMaterial` that reads the buffer, or `GpuInstances` |
 | Bindings and dispatch | Prism | Prism generates the bindings; you choose `Dispatch` |
 
 The raw version is only the simulation: it draws nothing yet, and every row where the `Kernel` column says "yours" or "not provided" is code you write (or choose not to).
@@ -227,7 +233,7 @@ The raw version is only the simulation: it draws nothing yet, and every row wher
 
 A contract fixes the parts Prism owns. When your case needs one of them, do not fight the contract: use `Kernel` for that part and keep the contract for the rest.
 
-- **A particle needs its own layout** (neighbors, per-particle state machines, particle-particle forces): write the simulation as a `Kernel` over your own `GpuBuffer<T>` and draw it with a `SurfaceMaterial` that reads the buffer, as in the [`grass`](../../crates/bevy_prism/examples/grass.rs) example (see [from compute to material](materials.md#9-from-compute-to-material)).
+- **A particle needs its own attributes**: a `ParticleLayout` is enough (roles plus any custom attributes). **A particle needs neighbors, per-particle state machines or particle-particle forces** (not in `ParticleModule` yet): write the simulation as a `Kernel` over your own `GpuBuffer<T>` and draw it with a `SurfaceMaterial` that reads the buffer, as in the [`grass`](../../crates/bevy_prism/examples/grass.rs) example (see [from compute to material](materials.md#9-from-compute-to-material)).
 - **A material needs data computed on the GPU** (a heightfield, a flow map): a `Kernel` writes a `GpuBuffer` or a `GpuTexture`; the material declares `#[storage(read)]` or `#[texture]` on the same resource. The [GPU graph](advanced-compute.md#1-the-gpu-graph-what-runs-before-what) orders the two for you.
 - **A post-processing effect needs several passes or intermediate buffers**: a `Kernel` scheduled at `GpuStage::PostProcess` (with `#[view]` for the camera resources), or a chain of `PostProcessMaterial`s.
 
@@ -241,5 +247,5 @@ If you find yourself dropping down for the same reason again and again, that is 
 - [Surface materials](materials.md) and [custom lighting](lighting.md): `SurfaceMaterial`.
 - [2D](2d.md): `SurfaceMaterial2d` and `SpriteSurface`.
 - [Post-processing](post-processing.md): `PostProcessMaterial`.
-- [Particles](vfx.md): `VfxModule`.
+- [Particles](vfx.md): `ParticleModule` and `ParticleLayout`.
 - [`docs/decisions.md`](../decisions.md): D8, the criterion for adding a derive.

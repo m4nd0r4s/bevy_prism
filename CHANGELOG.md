@@ -4,6 +4,30 @@ All notable changes to Prism. The format follows [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+VFX & particles (v0.6.0, in progress): session V1, "Core DX" (prism-9g0.2). Design in [`docs/vfx-particles-proposal.md`](docs/vfx-particles-proposal.md), deviations in its "Deviations (V1)" section, guide in [`docs/guide/vfx.md`](docs/guide/vfx.md).
+
+### Added
+
+- **`prism_particles` crate**, the simulation primitive split out of `prism_vfx`: the particle buffers, the generated simulation kernel (spawn, update, events), depth collision, compact, sort, the instance gather, and a pool API (`create_pool`, `queue_step`) that something else drives (`crates/prism_particles/tests/pool.rs` runs it without `prism_vfx`). `prism_vfx` keeps the `ParticleEffect` emitter layer and re-exports the primitive; `bevy_prism::particles` and `bevy_prism::vfx` expose both.
+- **`#[derive(ParticleLayout)]`**, the only new derive (a data derive, decision D8): roles `position`, `velocity`, `age`, `lifetime`, `size`, `color`, `rotation` plus custom attributes of any `GpuType`, an automatic hot/cold split (32-byte core + generated cold struct), the generated WESL struct, hook inputs, `life01` and load/store helpers (`prism_generated::<layout>`). `StdParticle` is the default layout (v1's `Particle`, now with `rotation`). Role errors are compile errors on the field; `collide = Depth` on a layout with no velocity is one too.
+- **`#[derive(ParticleModule)]`** (v1's `VfxModule`, renamed and extended): `#[particles(layout, shader, capacity, collide, name, integrate)]`, `#[param]`, and the new **`#[curve]` (`Curve<f32>`) and `#[gradient]` (`Gradient`)** fields, enabled through the shared field model's allow-list for this derive only. They bake to a fixed 64-sample table in the params uniform and generate one WESL function per field (`prism_generated::<module>::<field>(t)`); changing a curve is a uniform write, never a pipeline rebuild. Representation documented in `prism_particles::curve`.
+- **WESL block library** `bevy_prism::particles::{random, math, shape, forces, over_life, orient, draw}`: shapes (`point`, `sphere`, `hemisphere`, `cone`, `box_volume`, `box_surface`, `circle`, `disc`, `torus`, `line`), forces (`gravity`, `drag`, `linear_drag`, `vortex`, `attractor`, `turbulence`, `curl_noise`), over-life helpers and the table samplers, orientation, randomness and math. Every block is checked on the GPU against a CPU reference (`crates/prism_particles/tests/blocks.rs`: hashes bit-identical, the rest <= 1.4e-5, plus the property each block promises).
+- **`bevy_prism::noise::{perlin4, simplex4}`** (+ `cell_hash4`, `cell_grad4`) and **`bevy_prism::random::pcg4d`** (prism-0cz.16): 4D gradient noise (the 4th axis is time; `curl_noise` uses it). Tested against a CPU reference: max error 6e-7 (`perlin4`) and 3e-6 (`simplex4`), `pcg4d` bit-identical.
+- **`StdParticleMaterial`**, a `SurfaceMaterial` for billboards that Prism ships (no new derive): texture, flipbook (`columns x rows`, `fps` or once over the life, optional frame blending), blend modes (`AlphaBlend`, `Additive`, `Premultiplied`, `Multiply`), a soft depth fade and an emissive scale; unlit (lit particles arrive with the renderers session). `ParticleMaterial` gained `EXTRAS`: the pool writes the per-particle `(rotation, life01, age, id)` only for materials that ask.
+- Example `vfx` gained a smoke plume (curl noise, `StdParticleMaterial` with a flipbook generated in code, soft fade) and uses gradients, curves and the blocks; `particles` uses the blocks, a speed gradient and a fade curve. Screenshots in `docs/img/v0.6.0/`.
+- `prism_material::codegen::user_module_path` maps `embedded://` shaders to their module path (a surface material can ship its user module inside a crate).
+
+### Changed
+
+- `prism_vfx`'s engine types are renamed `Particle*` (`ParticleSort`, `ParticleCollision`, `ParticleRender`, `ParticleBuffers`, `ParticleCollide`, `ParticleSystems`, `ParticleMaterial`); the old `Vfx*` names remain as aliases. WESL `bevy_prism::vfx` is now generated from the standard layout and keeps the v1 contract; `bevy_prism::vfx::types` moved to `bevy_prism::particles::types`.
+- `Curve` and `Gradient` are not in the prelude (`bevy::prelude` has its own `Curve` trait): `use bevy_prism::particles::{Curve, Gradient}`.
+- `#[curve]` and `#[gradient]` keep failing with "not supported yet" on every derive except `ParticleModule`.
+- Performance of `particles` (1M, sorted, collision; release, M4 Pro): 3.88 to 3.90 ms on both v0.5.1 and V1 measured today, i.e. no regression (the 3.68 ms of the v0.5.0 notes does not reproduce on today's machine state).
+
+### Deprecated
+
+- `#[derive(VfxModule)]` and `#[vfx(..)]` (use `ParticleModule` and `#[particles(..)]`), the `VfxModule` trait and `VfxInfo`, and `VfxMaterial` (use `ParticleMaterial`) keep compiling with a deprecation warning for one release; the v1 WESL (`bevy_prism::vfx::*`) is unchanged. Migration table in [`docs/guide/vfx.md`](docs/guide/vfx.md#9-migrating-from-vfxmodule).
+
 ## [0.5.1] — Inspector, materials as data, debug in every path and API consolidation
 
 ### Added

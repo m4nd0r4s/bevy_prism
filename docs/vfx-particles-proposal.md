@@ -1,7 +1,7 @@
 # Proposal: particles and VFX as first-class features
 
 > Status: **proposal**, waiting for the author's decision (2026-11-28). Baseline: Prism 0.5.0 (`prism_vfx` v1, [`docs/guide/vfx.md`](guide/vfx.md)), Bevy 0.20.1.
-> Nothing here is implemented yet. API names are proposals and may change in the design doc of the session that implements them.
+> Session V1 ("Core DX", prism-9g0.2) is implemented in v0.6.0-dev: see [Deviations (V1)](#deviations-v1) at the end for what differs from this text. The rest is not implemented yet. API names are proposals and may change in the design doc of the session that implements them.
 > Updated 2026-12-01 for [decision D8](decisions.md#d8--when-a-new-derive-is-justified) (when a new derive is justified): `ParticleModule` is `VfxModule` renamed and extended, `ParticleLayout` is the only new derive, and §0.1 lists what has no derive.
 
 ## 0. Summary
@@ -545,3 +545,57 @@ The author accepted the proposed answers:
 6. **Audio**: `Event` tracks only; the game maps them to sounds. No `Sound` track.
 
 v0.5.1 shipped after its sessions 1–3 and the API consolidation (session 3.5); sessions 4–5 moved to v0.5.2. prism-0cz.16 (4D noise) is done inside V1, and prism-0cz.47 inside V3.
+
+## Deviations (V1)
+
+Session V1 (prism-9g0.2, with prism-0cz.16) as built, against the text above. Everything left out has a bead under milestone prism-9g0.1 or under the session that owns it (V2 to V5), listed at the end.
+
+**Crates and names**
+
+- `prism_particles` holds the simulation primitive (buffers, the generated simulation kernel, depth collision, compact, sort, the instance gather, layouts, modules, curves, the block library, `StdParticleMaterial`) behind a pool API (`create_pool`, `queue_step`) that something else drives. `prism_vfx` keeps the emitter layer, which is **`ParticleEffect` as in v1** (spawn rate, burst, sub-emitter, render, sort, collision, stats), and re-exports `prism_particles` whole. The proposal's `Emitter` / `Spawn` builders are not in V1 (they belong with the arena of V2; prism-9g0.14), so `ParticleEffect` is not yet a deprecated wrapper.
+- Engine types were renamed `Particle*` (`ParticleSort`, `ParticleCollision`, `ParticleRender`, `ParticleBuffers`, `ParticleCollide`, `ParticleSystems`, `ParticleMaterial`); the v1 names `VfxSort`, `VfxCollision`, `VfxRender`, `VfxBuffers`, `VfxCollide` and `VfxSystems` are type aliases in `prism_vfx` (not deprecated: `ParticleEffect` still speaks them). `VfxModule` (derive, `#[vfx(..)]` spelling, trait), `VfxMaterial` and `VfxInfo` are deprecated aliases, checked by a `compile_fail` doctest that denies the warning. The derive is deprecated with `#[deprecated]` on the proc macro, which fires at the use site. Removal is prism-3xc.20.
+- `bevy_prism::particles` is `prism_particles` and `bevy_prism::vfx` is `prism_vfx` (which re-exports the first); both are in `__private` for the derives.
+- WESL: `bevy_prism::vfx` is now **generated** from the standard layout (`bevy_prism::vfx::{Particle, SpawnInput, UpdateInput, life01}`) plus wrappers of the v1 helpers, so v1 modules compile unchanged (the `vfx` and `particles` scripts pass with the old API and with the new one). The block library is `bevy_prism::particles::{random, math, shape, forces, over_life, orient, draw, types}`. `bevy_prism::vfx::types` moved to `bevy_prism::particles::types`.
+
+**`ParticleLayout`**
+
+- The hot buffer is the fixed 32-byte `ParticleCore` (position, age, velocity, lifetime), the cold buffer is the layout's generated struct with the header `color`, `size`, `rotation` (defaults when the layout has no such role) followed by the custom fields. The split is automatic, but `#[particle(hot)]` is rejected (prism-9g0.9) and `#[particle(cold)]` is only accepted as a no-op on non-core fields. A layout with no `velocity` is valid (no integration); `collide = Depth` on one is a compile error.
+- Roles of V1: `position`, `velocity`, `age`, `lifetime`, `size`, `color`, `rotation`. `axis`, `mesh_index`, `frame`, `ribbon_id` and `ribbon_order` are rejected with a pointer to V3 (prism-9g0.13).
+- `StdParticle` is a type alias of `Particle`, which is also the canonical event particle. It gained `rotation`, which fits in the old padding (80 bytes, same offsets).
+- WESL has no generics, so `SpawnInput` and `UpdateInput` are generated **per layout** in the layout's module (`prism_generated::<layout>`), not in `bevy_prism::particles`; `SpawnInput.particle` is the default particle (v1's name; the proposal's `in.defaults` is not used); `life01(p)` is generated there too. The blocks take plain vectors and scalars.
+- A sub-emitter child reads `in.parent` as the standard particle whatever the parent's layout; custom attributes are not forwarded (prism-9g0.16, with the typed events of V5).
+- The name of a layout and a module must differ (both publish `prism_generated::<name>`): a registration panic says so. The cold struct is published as `prism_generated::<name>_cold`.
+
+**`ParticleModule`, curves and gradients**
+
+- `#[param]`, `#[curve]` and `#[gradient]` are accepted; `#[texture]` is not (prism-9g0.8: the simulation kernel has a fixed binding list). `#[particles(..)]` takes `layout`, `shader`, `capacity`, `collide`, `name` and `integrate`; `integrate = false` turns off only the position integration (ageing and death stay automatic, unlike the sentence of §2.3).
+- **Representation of curves and gradients:** a fixed table of 64 samples in the params **uniform** (`array<vec4<f32>, 16>` for a curve, `array<vec4<f32>, 64>` for a gradient), not a texture or a storage buffer: the simulation kernel already uses the 8 storage buffers the WebGPU default allows, and a uniform array needs no binding. `#[curve(samples = N)]` is rejected (prism-9g0.10). The sampling is a generated WESL function per field, `<field>(t)`, in `prism_generated::<module>` (WESL has no methods, so not `params.size_over_life.sample(t)`), built on `over_life::lut_coord`.
+- `Curve<f32>` only (the type parameter is there for later), plus `Interpolation::{Linear, Smooth}`.
+- **`Curve` and `Gradient` are not in the prelude**: `bevy::prelude` exports its own `Curve` trait and two glob imports of one name are ambiguous. Users write `use bevy_prism::particles::{Curve, Gradient};` (prism-9g0.17 revisits the names).
+- The shared field model's allow-list enables the two attributes on `ParticleModule` only; the other derives keep "`#[curve]` is not supported yet on X".
+- No schema impl for `.vfx.ron` and the inspector yet (prism-9g0.15, V4).
+
+**Block library**
+
+- Signatures settled in V1 (all pure, checked against CPU references on the GPU: `tests/blocks.rs`): `shape::{point, sphere(seed, radius, thickness), hemisphere, cone(seed, angle_deg, radius), box_volume, box_surface, circle, disc, torus, line}` returning `ShapeSample { position, direction }` in local space; `forces::{gravity, drag (exponential), linear_drag, vortex, attractor (Plummer softening), turbulence, curl_noise}`; `over_life::{fade_in_out, scale_in_out, flipbook_frame, flipbook_frame_over_life, lut_coord, curve_sample, gradient_sample}`; `orient::{spin, face_velocity, align_to_axis, face_velocity_quat}`; `random::{random, random_range, random2/3/4 (components in [-1, 1]), random_direction, random_in_sphere, random_in_disc, hash_seed}`; `math::{remap, remap_clamped, saturate, smooth_damp (exponential, frame-rate independent), smooth_damp3, hsv_to_rgb, rotate_around_axis}`.
+- Not in V1: `mesh_surface` and the `#[mesh_sampler]` field (prism-9g0.11), `skinned_mesh_surface`, `wind` (needs the force fields of V5; prism-9g0.12). `smooth_damp` is exponential smoothing, not Unity's critically damped spring.
+- `target` is a reserved word in WESL: parameters are named `goal`.
+- `bevy_prism::noise::{perlin4, simplex4}` (+ `cell_hash4`, `cell_grad4`) and `bevy_prism::random::pcg4d` (prism-0cz.16): max error against the CPU reference 6e-7 and 3e-6, `pcg4d` bit-identical.
+
+**`StdParticleMaterial`**
+
+- Built with `with_texture`, `with_flipbook(Flipbook { columns, rows, fps, blend_frames })`, `with_blend(Blend)` (the existing `prism_material::Blend`: `AlphaBlend`, `Additive`, `Premultiplied`, `Multiply`, not a new `ParticleBlend`), `with_soft_fade(meters)`, `with_emissive_scale`, `with_tint`: the derive needs GPU-shaped fields, so the proposal's struct literal with `Option<Flipbook>` is replaced by builder methods. `fps = 0` plays the flipbook once over the life.
+- **Unlit only**: lighting stays cheap by default as decided in §9.1; the ambient plus one directional term, and `light@1` as an opt-in, are the V3 row of §7.
+- It needs the per-particle rotation, life and age, so `ParticleMaterial` gained `const EXTRAS` and `set_extras`: the pool writes a `vec4` per drawn particle `(rotation, life01, age, id bits)` **only** for materials that ask, so `particles` (1M, custom `Spark`) pays nothing. The gather kernel reads the cold buffer as `vec4`s with the layout's stride.
+- `PrismParticlesPlugin` registers it when `PrismMaterialPlugin` is present. Its shader ships embedded (`embedded://prism_particles/std_particle.wesl`), which needed `prism_material::codegen::user_module_path` to map `embedded://` paths to their module path (a one-line, additive change).
+
+**Performance (§4.4 target "1M particles, sorted, depth collision <= v0.5.0 (3.68 ms)")**
+
+`PRISM_GPU_TIMINGS=1 PRISM_EXIT_AFTER=600` on `particles` (release, M4 Pro, today): V1 3.88 to 3.90 ms (three runs), the v0.5.1 commit df5e9ef built next to it **3.88 to 3.89 ms**, and the V1 engine with v0.5.1's fountain module 3.88 to 3.91 ms. So there is no regression; the 3.68 ms figure of the v0.5.0 notes does not reproduce on today's machine state for either commit (the documents keep it as the historical number).
+
+**Examples and tests**
+
+- `vfx` and `particles` use the new names and keep their scripts and numbers (the `vfx` rate x time error is 0, the sub-emitter exact, 0 inversions; `particles` 0 tunnelling). `vfx` gained a smoke plume (curl noise, `StdParticleMaterial` with a flipbook generated in code, soft depth fade) and a check that it fills up; the grinder, fireworks and fountain use the blocks, gradients and curves. All art is original (procedural). Screenshots in `docs/img/v0.6.0/`.
+- `prism_test::ParticleSim` (§4.3) is V6; the V1 tests drive the pool directly (`prism_particles/tests/pool.rs`) and `ParticleEffect` (`prism_vfx/tests/layout.rs`).
+
+**Follow-up beads** (milestone prism-9g0.1 unless noted): prism-9g0.8 `#[texture]` on modules; prism-9g0.9 `#[particle(hot)]`; prism-9g0.10 `#[curve(samples = N)]` and other value types; prism-9g0.11 `mesh_surface` and `#[mesh_sampler]` (home: V3); prism-9g0.12 `wind` (V5); prism-9g0.13 renderer roles (V3); prism-9g0.14 `Emitter` / `Spawn` builders (V2); prism-9g0.15 module schema for `.vfx.ron` and the inspector (V4); prism-9g0.16 custom attributes through sub-emitter events (V5); prism-9g0.17 the `Curve` / `Gradient` names; prism-3xc.20 removal of the deprecated v1 names. Lit particles, the stretched/oriented/mesh/ribbon renderers and multiple cameras were never in V1: they are the V3 bead (prism-9g0.4).

@@ -1,6 +1,6 @@
 //! The raw-`Kernel` sparks of `docs/guide/contracts.md` (prism-3xc.16): the Rust side of the guide
 //! snippet and its real shader, `assets/shaders/sparks_raw.wesl`, checked against each other on the
-//! CPU (WESL composition, reflection and binding validation; no GPU). The `VfxModule` side of the
+//! CPU (WESL composition, reflection and binding validation; no GPU). The `ParticleModule` side of the
 //! guide is the `Sparks` effect of the `vfx` example (`assets/vfx/sparks.wesl`). The guide's Rust
 //! blocks are compiled as doctests by `bevy_prism`.
 
