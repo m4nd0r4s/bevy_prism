@@ -1,0 +1,85 @@
+//! The WESL block library `bevy_prism::particles::*`, registered by
+//! [`PrismParticlesPlugin`](crate::PrismParticlesPlugin): particle modules import it like any
+//! other Prism WESL module, with nothing from Bevy.
+//!
+//! | Module | Contents |
+//! |---|---|
+//! | `bevy_prism::particles::random` | `hash_seed`; `random` ([0, 1)), `random_range`; `random2/3/4` (components in [-1, 1]); `random_direction`, `random_in_sphere`, `random_in_disc` |
+//! | `bevy_prism::particles::math` | `remap`, `remap_clamped`, `saturate`; `smooth_damp`, `smooth_damp3` (exponential, frame-rate independent); `hsv_to_rgb`; `rotate_around_axis` |
+//! | `bevy_prism::particles::shape` | `ShapeSample { position, direction }`; `point`, `sphere`, `hemisphere`, `cone`, `box_volume`, `box_surface`, `circle`, `disc`, `torus`, `line` |
+//! | `bevy_prism::particles::forces` | `gravity`, `drag` (exponential), `linear_drag`; accelerations `vortex`, `attractor`, `turbulence`, `curl_noise` (uses `bevy_prism::noise::perlin4`) |
+//! | `bevy_prism::particles::over_life` | `lut_coord`, `curve_sample`, `gradient_sample` (the tables of `#[curve]`/`#[gradient]`); `fade_in_out`, `scale_in_out`; `flipbook_frame`, `flipbook_frame_over_life` |
+//! | `bevy_prism::particles::orient` | `spin`, `face_velocity` (billboard angle), `align_to_axis`, `face_velocity_quat` (quaternions, xyzw) |
+//! | `bevy_prism::particles::draw` | `billboard`, `billboard_rotated`: the `vertex()` of a particle material (also `bevy_prism::vfx::draw`, the v1 name) |
+//! | `bevy_prism::particles::types` | the GPU types (`Particle`, `ParticleCore`, `ParticleLook`, `KeyId`) |
+//!
+//! Blocks are plain pure functions, not a framework: they compose with normal WESL, take vectors
+//! and scalars (never a layout's struct, which WESL cannot abstract over), and are checked on the
+//! GPU against CPU references (`tests/blocks.rs`). The signatures follow the same policy as the
+//! rest of the Prism library: adding is compatible, renaming or changing one needs a new module
+//! version. Mesh-surface sampling and the world force-field `wind` need the sampler and the
+//! force fields of later sessions and are not part of this release.
+
+use bevy::prelude::*;
+use prism_shader::GeneratedModulesAppExt;
+
+/// `(module, source)` of each library module.
+pub const LIBRARY: &[(&str, &str)] = &[
+    (
+        "bevy_prism::particles::random",
+        include_str!("wesl/lib/random.wesl"),
+    ),
+    (
+        "bevy_prism::particles::math",
+        include_str!("wesl/lib/math.wesl"),
+    ),
+    (
+        "bevy_prism::particles::shape",
+        include_str!("wesl/lib/shape.wesl"),
+    ),
+    (
+        "bevy_prism::particles::forces",
+        include_str!("wesl/lib/forces.wesl"),
+    ),
+    (
+        "bevy_prism::particles::over_life",
+        include_str!("wesl/lib/over_life.wesl"),
+    ),
+    (
+        "bevy_prism::particles::orient",
+        include_str!("wesl/lib/orient.wesl"),
+    ),
+    (
+        "bevy_prism::particles::draw",
+        include_str!("wesl/draw.wesl"),
+    ),
+    ("bevy_prism::vfx::draw", include_str!("wesl/draw.wesl")),
+];
+
+/// Registers the [`LIBRARY`] modules (idempotent).
+pub(crate) fn register(app: &mut App) {
+    for (module, source) in LIBRARY {
+        app.register_wesl_module(module, *source);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn library_modules_only_import_the_prism_library() {
+        for (module, source) in LIBRARY {
+            assert!(module.starts_with("bevy_prism::"));
+            for line in source
+                .lines()
+                .filter(|l| l.trim_start().starts_with("import"))
+            {
+                assert!(
+                    line.contains("bevy_prism::"),
+                    "{module}: import outside the library: {line}"
+                );
+            }
+        }
+    }
+}

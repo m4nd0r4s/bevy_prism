@@ -8,12 +8,12 @@ use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 
 use bevy::asset::io::embedded::EmbeddedAssetRegistry;
+use bevy::math::Vec4;
 use bevy::prelude::*;
 use bevy::shader::ShaderRef;
 use prism_compute::prelude::*;
 use prism_compute::{Access, KernelBinding, KernelResource};
 use prism_gpu::{GpuBuffer, GpuType};
-use bevy::math::Vec4;
 use prism_instances::InstanceTransform;
 
 use crate::layout::ParticleLayout;
@@ -149,7 +149,11 @@ fn embed(app: &mut App, rel: &str, source: String) {
 /// Registers the fixed shaders and kernels (idempotent through `add_kernel`).
 pub(crate) fn register_fixed(app: &mut App) {
     for (name, src) in FIXED {
-        embed(app, &format!("prism_particles/k/{name}.wesl"), (*src).to_string());
+        embed(
+            app,
+            &format!("prism_particles/k/{name}.wesl"),
+            (*src).to_string(),
+        );
     }
     app.add_kernel::<ParticleBegin>()
         .add_kernel::<ParticleKeys>()
@@ -169,7 +173,11 @@ pub fn user_module_path(asset_path: &str) -> String {
             .strip_suffix(".wesl")
             .or_else(|| rest.strip_suffix(".wgsl"))
             .unwrap_or(rest);
-        return p.split('/').filter(|s| !s.is_empty()).collect::<Vec<_>>().join("::");
+        return p
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("::");
     }
     let p = asset_path.trim_start_matches('/');
     let p = p
@@ -189,7 +197,10 @@ pub fn sim_source<M: ParticleModule>() -> String {
         .replace("{{USER}}", &user_module_path(info.shader))
         .replace("{{LAYOUT}}", &desc.module)
         .replace("{{L}}", &desc.struct_name)
-        .replace("{{INTEGRATE}}", if info.integrate { "true" } else { "false" })
+        .replace(
+            "{{INTEGRATE}}",
+            if info.integrate { "true" } else { "false" },
+        )
 }
 
 /// Asset path of a module's generated simulation shader (outside `embedded://`: the user

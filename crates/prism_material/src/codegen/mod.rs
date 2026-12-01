@@ -193,6 +193,19 @@ impl SurfaceTemplateSpec {
 /// `materials/rock.wesl` → `package::materials::rock` (the WESL path of a shader loaded by the
 /// `AssetServer`, like Bevy's `wesl_module_path`).
 pub fn user_module_path(asset_path: &str) -> String {
+    // A shader that ships inside a crate (`embedded://prism_particles/std_particle.wesl`) is the
+    // module `prism_particles::std_particle`, the same mapping as the generated modules.
+    if let Some(rest) = asset_path.strip_prefix("embedded://") {
+        let p = rest
+            .strip_suffix(".wesl")
+            .or_else(|| rest.strip_suffix(".wgsl"))
+            .unwrap_or(rest);
+        return p
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("::");
+    }
     let p = asset_path.trim_start_matches('/');
     let p = p
         .strip_suffix(".wesl")
@@ -572,6 +585,11 @@ mod tests {
             "package::materials::rock"
         );
         assert_eq!(user_module_path("/a/b/c.wgsl"), "package::a::b::c");
+        // A shader embedded in a crate is imported by its embedded path, like generated modules.
+        assert_eq!(
+            user_module_path("embedded://prism_particles/std_particle.wesl"),
+            "prism_particles::std_particle"
+        );
         assert_eq!(
             template_asset_path("rock", TemplatePass::Prepass),
             "prism_gen/rock_prepass.wesl"

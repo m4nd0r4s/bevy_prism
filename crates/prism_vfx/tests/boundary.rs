@@ -49,7 +49,7 @@ fn sources_do_not_use_compat() {
     let mut rs = Vec::new();
     files(&root().join("src"), &["rs"], &mut rs);
     files(&root().join("tests"), &["rs"], &mut rs);
-    assert!(rs.len() > 3);
+    assert!(rs.len() > 2);
     let mut bad = Vec::new();
     for f in rs.iter().filter(|f| !f.ends_with("boundary.rs")) {
         let src = std::fs::read_to_string(f).unwrap();
@@ -72,7 +72,7 @@ fn wesl_does_not_import_bevy_internals() {
     let mut w = Vec::new();
     files(&root().join("src"), &["wesl", ".wesl.in"], &mut w);
     files(&root().join("assets"), &["wesl"], &mut w);
-    assert!(w.len() > 5);
+    assert!(w.len() >= 3);
     let mut bad = Vec::new();
     for f in &w {
         let src = std::fs::read_to_string(f).unwrap();

@@ -14,15 +14,15 @@ use prism_vfx::VfxRuntime;
 use prism_vfx::prelude::*;
 use prism_vfx::types::ParticleCore;
 
-#[derive(VfxModule, Asset, TypePath, Clone)]
-#[vfx(shader = "vfx/steady.wesl", capacity = 4096)]
+#[derive(ParticleModule, Asset, TypePath, Clone)]
+#[particles(shader = "vfx/steady.wesl", capacity = 4096)]
 struct Steady {
     #[param]
     life: f32,
 }
 
-#[derive(VfxModule, Asset, TypePath, Clone)]
-#[vfx(shader = "vfx/shell.wesl", capacity = 2048)]
+#[derive(ParticleModule, Asset, TypePath, Clone)]
+#[particles(shader = "vfx/shell.wesl", capacity = 2048)]
 struct Shell {
     #[param]
     life: f32,
@@ -30,16 +30,16 @@ struct Shell {
     speed: f32,
 }
 
-#[derive(VfxModule, Asset, TypePath, Clone)]
-#[vfx(shader = "vfx/rain.wesl", capacity = 8192, collide = Depth)]
+#[derive(ParticleModule, Asset, TypePath, Clone)]
+#[particles(shader = "vfx/rain.wesl", capacity = 8192, collide = Depth)]
 struct Rain {
     #[param]
     gravity: f32,
 }
 
 /// The same module, without collision (control).
-#[derive(VfxModule, Asset, TypePath, Clone)]
-#[vfx(shader = "vfx/rain_free.wesl", capacity = 8192)]
+#[derive(ParticleModule, Asset, TypePath, Clone)]
+#[particles(shader = "vfx/rain_free.wesl", capacity = 8192)]
 struct RainFree {
     #[param]
     gravity: f32,
@@ -250,12 +250,17 @@ fn vfx_sort(gpu: &mut GpuTestContext) {
     let e = gpu.spawn((
         ParticleEffect::new(h)
             .spawn_rate(3000.0)
-            .sort(VfxSort::BackToFront)
+            .sort(ParticleSort::BackToFront)
             .with_stats(),
         Transform::from_xyz(0.0, 1.0, 0.0),
     ));
     warm(gpu, e);
-    let draw = gpu.world().get::<VfxBuffers>(e).unwrap().draw().clone();
+    let draw = gpu
+        .world()
+        .get::<ParticleBuffers>(e)
+        .unwrap()
+        .draw()
+        .clone();
     let mut frames = 0;
     let mut last = 0;
     for _ in 0..90 {
@@ -286,14 +291,18 @@ fn vfx_sort(gpu: &mut GpuTestContext) {
 }
 
 /// Alive count, fraction of them below the floor (y < −0.05) and the max `tunnel` per frame.
-fn rain_run<M: VfxModule>(gpu: &mut GpuTestContext, module: M, prepass: bool) -> (u32, f32, u32) {
+fn rain_run<M: ParticleModule>(
+    gpu: &mut GpuTestContext,
+    module: M,
+    prepass: bool,
+) -> (u32, f32, u32) {
     camera(gpu, prepass);
     floor(gpu);
     let h = gpu.world_mut().resource_mut::<Assets<M>>().add(module);
     let e = gpu.spawn((
         ParticleEffect::new(h)
             .spawn_rate(2000.0)
-            .collision(VfxCollision {
+            .collision(ParticleCollision {
                 floor: Some(0.0),
                 ..default()
             })
@@ -308,7 +317,7 @@ fn rain_run<M: VfxModule>(gpu: &mut GpuTestContext, module: M, prepass: bool) ->
     }
     let particles = gpu
         .world()
-        .get::<VfxBuffers>(e)
+        .get::<ParticleBuffers>(e)
         .unwrap()
         .particles()
         .clone();

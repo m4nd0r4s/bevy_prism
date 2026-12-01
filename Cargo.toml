@@ -33,6 +33,7 @@ prism_asset = { path = "crates/prism_asset" }
 prism_debug = { path = "crates/prism_debug" }
 prism_inspector_core = { path = "crates/prism_inspector_core" }
 prism_inspector = { path = "crates/prism_inspector" }
+prism_particles = { path = "crates/prism_particles" }
 prism_vfx = { path = "crates/prism_vfx" }
 
 [profile.dev]

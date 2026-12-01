@@ -1,0 +1,610 @@
+//! Particle layouts: which attributes each particle carries, and how they are stored.
+//!
+//! A layout is a Rust struct with `#[derive(ParticleLayout)]` (the only new derive of the
+//! particles feature, decision D8: it is **data**, like `GpuType`, and has no hooks). Each field
+//! has a *role* that tells the built-in stages what to read, or none (a custom attribute):
+//!
+//! ```
+//! use bevy::prelude::*;
+//! use prism_particles::prelude::*;
+//!
+//! #[derive(ParticleLayout, Clone, Copy)]
+//! struct Ember {
+//!     #[particle(position)] pos: Vec3,
+//!     #[particle(velocity)] vel: Vec3,
+//!     #[particle(age)] age: f32,
+//!     #[particle(lifetime)] life: f32,
+//!     #[particle(size)] size: f32,
+//!     #[particle(color)] color: Vec4,
+//!     #[particle(rotation)] spin: f32,
+//!     heat: f32,                        // custom attribute
+//! }
+//!
+//! assert_eq!(Ember::NAME, "ember");
+//! assert_eq!(Ember::MODULE, "prism_generated::ember");
+//! assert!(Ember::wesl().contains("struct Ember"));
+//! ```
+//!
+//! # Roles
+//!
+//! | Role | Rust type | Required | Read by |
+//! |---|---|---|---|
+//! | `position` | `Vec3` | yes | integration, collision, sorting, the draw |
+//! | `age` | `f32` | yes | ageing, death, the draw's `life01` |
+//! | `lifetime` | `f32` | yes | death (`life <= 0` is a dead slot) |
+//! | `velocity` | `Vec3` | no | integration (`pos += vel * dt`), collision |
+//! | `size` | `f32` | no | the draw (default 0.05) |
+//! | `color` | `Vec4` (linear RGBA) | no | the draw (default white) |
+//! | `rotation` | `f32` (radians) | no | the draw, with `ParticleMaterial::EXTRAS` |
+//!
+//! Every other field is a custom attribute: any [`GpuType`] (`f32`, `u32`, `Vec2`..`Vec4`, ...).
+//! The roles `axis`, `mesh_index`, `frame`, `ribbon_id` and `ribbon_order` of the proposal belong
+//! to the renderers of V3 and are rejected for now.
+//!
+//! # Hot and cold
+//!
+//! The split is automatic. The **hot** buffer is always the 32-byte [`ParticleCore`]
+//! (`position`, `age`, `velocity`, `lifetime`): what collision, sorting and ageing read every
+//! frame. Everything else is **cold** ([`ParticleLayout::Cold`], generated, 16-byte aligned):
+//! `update` only writes it when the particle's cold attributes changed. The cold struct always
+//! starts with the header `color`, `size`, `rotation` (defaults when the layout has no such role),
+//! so the draw reads any layout through one fixed kernel; the custom fields follow in
+//! declaration order. `#[particle(cold)]` is accepted on any non-core field; `#[particle(hot)]`
+//! is not supported yet (the hot buffer is the fixed core), see `docs/vfx-particles-proposal.md`
+//! "Deviations (V1)".
+//!
+//! # The generated WESL
+//!
+//! The module `prism_generated::<name>` (or `bevy_prism::vfx` for [`StdParticle`]) holds the
+//! struct, the two input structs of the hooks and the load/store helpers the simulation uses, so a
+//! module never sees the split:
+//!
+//! ```wesl
+//! import prism_generated::ember::{Ember, SpawnInput, UpdateInput, life01};
+//! fn spawn(in: SpawnInput) -> Ember { var p = in.particle; p.heat = 1.0; return p; }
+//! fn update(in: UpdateInput, p: Ember) -> Ember { var q = p; q.heat = 1.0 - life01(q); return q; }
+//! ```
+//!
+//! WESL has no generics, so the layout-dependent parts (`SpawnInput.particle`, `life01(p)`) live
+//! in the layout's module and the layout-independent blocks (shapes, forces, random, ...) in
+//! `bevy_prism::particles::*` take plain vectors and scalars.
+
+use bevy::prelude::*;
+use prism_gpu::{GpuLayout, GpuType};
+
+use crate::types::{Particle, ParticleCore, ParticleLook};
+
+/// What a layout field is for. The built-in stages read the roles; `Custom` fields are the
+/// module's own attributes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    /// World position (`Vec3`). Required.
+    Position,
+    /// Velocity (`Vec3`).
+    Velocity,
+    /// Age in seconds (`f32`). Required.
+    Age,
+    /// Total lifetime in seconds (`f32`). Required.
+    Lifetime,
+    /// Billboard size (`f32`).
+    Size,
+    /// Linear RGBA color (`Vec4`).
+    Color,
+    /// Rotation around the view axis, radians (`f32`).
+    Rotation,
+    /// A module-defined attribute.
+    Custom,
+}
+
+impl Role {
+    /// The role named in `#[particle(..)]`.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "position" => Self::Position,
+            "velocity" => Self::Velocity,
+            "age" => Self::Age,
+            "lifetime" => Self::Lifetime,
+            "size" => Self::Size,
+            "color" => Self::Color,
+            "rotation" => Self::Rotation,
+            _ => return None,
+        })
+    }
+
+    /// Does this role live in the hot buffer ([`ParticleCore`])?
+    pub fn is_hot(self) -> bool {
+        matches!(
+            self,
+            Self::Position | Self::Velocity | Self::Age | Self::Lifetime
+        )
+    }
+}
+
+/// One field of a layout, as the WESL generator sees it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LayoutField {
+    /// Field name (the same in Rust and WESL).
+    pub name: String,
+    /// WGSL type (`vec3<f32>`, `f32`, `u32`, ...).
+    pub wgsl: String,
+    /// Role.
+    pub role: Role,
+}
+
+impl LayoutField {
+    /// A role field with the type the role fixes.
+    pub fn role(name: &str, role: Role) -> Self {
+        let wgsl = match role {
+            Role::Position | Role::Velocity => "vec3<f32>",
+            Role::Color => "vec4<f32>",
+            _ => "f32",
+        };
+        Self {
+            name: name.into(),
+            wgsl: wgsl.into(),
+            role,
+        }
+    }
+
+    /// A custom field of GPU type `T`.
+    pub fn custom<T: GpuLayout>(name: &str) -> Self {
+        Self::custom_wgsl(name, &T::wgsl_type())
+    }
+
+    /// A custom field with an explicit WGSL type.
+    pub fn custom_wgsl(name: &str, wgsl: &str) -> Self {
+        Self {
+            name: name.into(),
+            wgsl: wgsl.into(),
+            role: Role::Custom,
+        }
+    }
+}
+
+/// A layout described for the WESL generator (what `#[derive(ParticleLayout)]` emits).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LayoutDesc {
+    /// WESL struct name (`Ember`).
+    pub struct_name: String,
+    /// WESL module that holds the struct and helpers (`prism_generated::ember`).
+    pub module: String,
+    /// WESL type of the cold struct as written inside the module (`EmberCold`, imported from
+    /// `cold_module`, or `types::ParticleLook` for the standard layout).
+    pub cold_type: String,
+    /// The `import` line that brings the cold type into scope (empty if `cold_type` is
+    /// path-qualified).
+    pub cold_import: String,
+    /// The standard layout: `struct_name` is an alias of the canonical `types::Particle`, which
+    /// is also the event type, so there is no struct to declare and no conversion to write.
+    pub standard: bool,
+    /// The fields, in declaration order.
+    pub fields: Vec<LayoutField>,
+}
+
+/// Why a field list is not a valid layout.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LayoutError {
+    /// A required role is missing.
+    Missing(&'static str),
+    /// A role appears twice.
+    Duplicate(&'static str),
+}
+
+impl std::fmt::Display for LayoutError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Missing(r) => write!(f, "the layout has no #[particle({r})] field"),
+            Self::Duplicate(r) => write!(f, "more than one #[particle({r})] field"),
+        }
+    }
+}
+
+impl std::error::Error for LayoutError {}
+
+impl LayoutDesc {
+    fn by_role(&self, role: Role) -> Option<&LayoutField> {
+        self.fields.iter().find(|f| f.role == role)
+    }
+
+    /// Checks the roles: position, age and lifetime exactly once; the others at most once.
+    pub fn validate(&self) -> Result<(), LayoutError> {
+        for (role, name, required) in [
+            (Role::Position, "position", true),
+            (Role::Age, "age", true),
+            (Role::Lifetime, "lifetime", true),
+            (Role::Velocity, "velocity", false),
+            (Role::Size, "size", false),
+            (Role::Color, "color", false),
+            (Role::Rotation, "rotation", false),
+        ] {
+            match self.fields.iter().filter(|f| f.role == role).count() {
+                0 if required => return Err(LayoutError::Missing(name)),
+                0 | 1 => {}
+                _ => return Err(LayoutError::Duplicate(name)),
+            }
+        }
+        Ok(())
+    }
+
+    /// Does the layout have a velocity (collision and integration need one)?
+    pub fn has_velocity(&self) -> bool {
+        self.by_role(Role::Velocity).is_some()
+    }
+
+    fn custom(&self) -> impl Iterator<Item = &LayoutField> {
+        self.fields.iter().filter(|f| f.role == Role::Custom)
+    }
+
+    /// The WESL source of the layout's module (without any trailing compatibility code).
+    ///
+    /// # Panics
+    ///
+    /// If the layout is not valid ([`LayoutDesc::validate`]).
+    pub fn wesl(&self) -> String {
+        if let Err(e) = self.validate() {
+            panic!("invalid particle layout `{}`: {e}", self.struct_name);
+        }
+        let s = &self.struct_name;
+        let cold = &self.cold_type;
+        let name = |role| self.by_role(role).map(|f| f.name.as_str());
+        let (pos, age, life) = (
+            name(Role::Position).unwrap_or("pos"),
+            name(Role::Age).unwrap_or("age"),
+            name(Role::Lifetime).unwrap_or("life"),
+        );
+        let mut o = String::new();
+        o.push_str(&format!(
+            "// Generated by prism_particles from `#[derive(ParticleLayout)]` (layout `{s}`). Do not edit.\n"
+        ));
+        o.push_str("import bevy_prism::particles::types;\n");
+        if !self.cold_import.is_empty() {
+            o.push_str(&self.cold_import);
+            o.push('\n');
+        }
+        o.push('\n');
+        if self.standard {
+            o.push_str(&format!("alias {s} = types::Particle;\n\n"));
+        } else {
+            o.push_str(&format!("struct {s} {{\n"));
+            for f in &self.fields {
+                o.push_str(&format!("    {}: {},\n", f.name, f.wgsl));
+            }
+            o.push_str("}\n\n");
+        }
+        // The two inputs of the hooks. `particle` is the layout's default particle.
+        o.push_str(&format!(
+            "// Input of `spawn`: `particle` is the default particle (at the emitter origin, at rest,\n\
+             // 1 s lifetime), `parent` the dying parent of a sub-emitter child.\n\
+             struct SpawnInput {{\n\
+             \x20   particle: {s},\n\
+             \x20   index: u32,\n\
+             \x20   seed: u32,\n\
+             \x20   time: f32,\n\
+             \x20   dt: f32,\n\
+             \x20   origin: vec3<f32>,\n\
+             \x20   world_from_local: mat4x4<f32>,\n\
+             \x20   from_event: bool,\n\
+             \x20   parent: types::Particle,\n\
+             }}\n\n\
+             // Input of `update`.\n\
+             struct UpdateInput {{\n\
+             \x20   index: u32,\n\
+             \x20   seed: u32,\n\
+             \x20   time: f32,\n\
+             \x20   dt: f32,\n\
+             \x20   origin: vec3<f32>,\n\
+             }}\n\n"
+        ));
+        // defaults
+        o.push_str(&format!(
+            "fn defaults(origin: vec3<f32>) -> {s} {{\n    var p: {s};\n"
+        ));
+        for f in &self.fields {
+            let n = &f.name;
+            let v = match f.role {
+                Role::Position => "origin".to_string(),
+                Role::Lifetime => "1.0".to_string(),
+                Role::Size => "0.05".to_string(),
+                Role::Color => "vec4<f32>(1.0)".to_string(),
+                _ => format!("{}()", f.wgsl),
+            };
+            o.push_str(&format!("    p.{n} = {v};\n"));
+        }
+        o.push_str("    return p;\n}\n\n");
+        // from_parts
+        o.push_str(&format!(
+            "fn from_parts(c: types::ParticleCore, l: {cold}) -> {s} {{\n    var p: {s};\n"
+        ));
+        for f in &self.fields {
+            let n = &f.name;
+            let src = match f.role {
+                Role::Position => "c.pos".to_string(),
+                Role::Velocity => "c.vel".to_string(),
+                Role::Age => "c.age".to_string(),
+                Role::Lifetime => "c.life".to_string(),
+                Role::Size => "l.size".to_string(),
+                Role::Color => "l.color".to_string(),
+                Role::Rotation => "l.rotation".to_string(),
+                Role::Custom => format!("l.{n}"),
+            };
+            o.push_str(&format!("    p.{n} = {src};\n"));
+        }
+        o.push_str("    return p;\n}\n\n");
+        // core_of
+        let vel = name(Role::Velocity).map_or("vec3<f32>(0.0)".to_string(), |n| format!("p.{n}"));
+        o.push_str(&format!(
+            "fn core_of(p: {s}) -> types::ParticleCore {{\n    return types::ParticleCore(p.{pos}, p.{age}, {vel}, p.{life});\n}}\n\n"
+        ));
+        // cold_of
+        let get =
+            |role, default: &str| name(role).map_or(default.to_string(), |n| format!("p.{n}"));
+        o.push_str(&format!(
+            "fn cold_of(p: {s}) -> {cold} {{\n    var l: {cold};\n    l.color = {};\n    l.size = {};\n    l.rotation = {};\n",
+            get(Role::Color, "vec4<f32>(1.0)"),
+            get(Role::Size, "0.05"),
+            get(Role::Rotation, "0.0"),
+        ));
+        for f in self.custom() {
+            o.push_str(&format!("    l.{0} = p.{0};\n", f.name));
+        }
+        o.push_str("    return l;\n}\n\n");
+        // cold_changed
+        let mut terms: Vec<String> = Vec::new();
+        for f in self.fields.iter().filter(|f| !f.role.is_hot()) {
+            terms.push(bits_differ(
+                &format!("a.{}", f.name),
+                &format!("b.{}", f.name),
+                &f.wgsl,
+            ));
+        }
+        let body = if terms.is_empty() {
+            "false".to_string()
+        } else {
+            terms.join("\n        || ")
+        };
+        o.push_str(&format!(
+            "// Bitwise, so an `update` that does not touch the cold fields folds to `false`.\n\
+             fn cold_changed(a: {s}, b: {s}) -> bool {{\n    return {body};\n}}\n\n"
+        ));
+        // integrate
+        o.push_str(&format!(
+            "// After `update`: ages and (with `move_position`) integrates `pos += vel * dt`.\n\
+             fn integrate(p: {s}, dt: f32, move_position: bool) -> {s} {{\n    var q = p;\n"
+        ));
+        if let Some(v) = name(Role::Velocity) {
+            o.push_str(&format!(
+                "    if move_position {{\n        q.{pos} += q.{v} * dt;\n    }}\n"
+            ));
+        }
+        o.push_str(&format!("    q.{age} += dt;\n    return q;\n}}\n\n"));
+        // to_event
+        if self.standard {
+            o.push_str(&format!(
+                "fn to_event(p: {s}) -> types::Particle {{\n    return p;\n}}\n\n"
+            ));
+        } else {
+            o.push_str(&format!(
+                "// What a sub-emitter's child reads as `in.parent`: the standard particle (custom\n\
+                 // attributes are not forwarded).\n\
+                 fn to_event(p: {s}) -> types::Particle {{\n    var e: types::Particle;\n"
+            ));
+            o.push_str(&format!(
+                "    e.pos = p.{pos};\n    e.age = p.{age};\n    e.life = p.{life};\n"
+            ));
+            o.push_str(&format!("    e.vel = {vel};\n"));
+            o.push_str(&format!(
+                "    e.color = {};\n",
+                get(Role::Color, "vec4<f32>(1.0)")
+            ));
+            o.push_str(&format!("    e.size = {};\n", get(Role::Size, "0.05")));
+            o.push_str(&format!(
+                "    e.rotation = {};\n    return e;\n}}\n\n",
+                get(Role::Rotation, "0.0")
+            ));
+        }
+        // life01
+        o.push_str(&format!(
+            "// Fraction of the lifetime already lived, in [0, 1].\n\
+             fn life01(p: {s}) -> f32 {{\n    return clamp(p.{age} / max(p.{life}, 1.0e-6), 0.0, 1.0);\n}}\n"
+        ));
+        o
+    }
+}
+
+/// A WGSL expression that is true when `a` and `b` differ bitwise.
+fn bits_differ(a: &str, b: &str, wgsl: &str) -> String {
+    match wgsl {
+        "f32" => format!("bitcast<u32>({a}) != bitcast<u32>({b})"),
+        "u32" | "i32" => format!("{a} != {b}"),
+        "vec2<f32>" => format!("any(bitcast<vec2<u32>>({a}) != bitcast<vec2<u32>>({b}))"),
+        "vec3<f32>" => format!("any(bitcast<vec3<u32>>({a}) != bitcast<vec3<u32>>({b}))"),
+        "vec4<f32>" => format!("any(bitcast<vec4<u32>>({a}) != bitcast<vec4<u32>>({b}))"),
+        "vec2<u32>" | "vec3<u32>" | "vec4<u32>" | "vec2<i32>" | "vec3<i32>" | "vec4<i32>" => {
+            format!("any({a} != {b})")
+        }
+        // Arrays and matrices: always write (correct, just not skipped).
+        _ => "true".to_string(),
+    }
+}
+
+/// The attributes of a particle: implemented by `#[derive(ParticleLayout)]` (and by hand for the
+/// standard layout, [`StdParticle`]). See the [module docs](self).
+pub trait ParticleLayout: Sized + Send + Sync + 'static {
+    /// The cold buffer's element: `color`, `size`, `rotation`, then the custom fields.
+    type Cold: GpuType;
+    /// Name in snake_case (`ember`).
+    const NAME: &'static str;
+    /// WESL module of the struct and helpers (`prism_generated::ember`).
+    const MODULE: &'static str;
+    /// Does the layout have a `velocity` (collision needs one)?
+    const HAS_VELOCITY: bool;
+    /// The layout for the WESL generator.
+    fn desc() -> LayoutDesc;
+    /// The particle from its two buffers' elements (for CPU-side reads and tests).
+    fn from_gpu(core: &ParticleCore, cold: &Self::Cold) -> Self;
+    /// The two buffers' elements of the particle (for CPU-side writes and tests).
+    fn to_gpu(&self) -> (ParticleCore, Self::Cold);
+    /// The source of the layout's WESL module.
+    fn wesl() -> String {
+        Self::desc().wesl()
+    }
+}
+
+/// The default layout, with v1's fields: `pos`, `age`, `vel`, `life`, `color`, `size` and a free
+/// `custom: vec4`, plus `rotation`. It is also the GPU struct [`Particle`], and its WESL module
+/// is `bevy_prism::vfx` (what v1 modules import).
+pub type StdParticle = Particle;
+
+impl ParticleLayout for Particle {
+    type Cold = ParticleLook;
+    const NAME: &'static str = "std_particle";
+    const MODULE: &'static str = "bevy_prism::vfx";
+    const HAS_VELOCITY: bool = true;
+
+    fn desc() -> LayoutDesc {
+        LayoutDesc {
+            struct_name: "Particle".into(),
+            module: <Self as ParticleLayout>::MODULE.into(),
+            cold_type: "types::ParticleLook".into(),
+            cold_import: String::new(),
+            standard: true,
+            fields: vec![
+                LayoutField::role("pos", Role::Position),
+                LayoutField::role("age", Role::Age),
+                LayoutField::role("vel", Role::Velocity),
+                LayoutField::role("life", Role::Lifetime),
+                LayoutField::role("color", Role::Color),
+                LayoutField::role("size", Role::Size),
+                LayoutField::role("rotation", Role::Rotation),
+                LayoutField::custom::<Vec4>("custom"),
+            ],
+        }
+    }
+
+    fn from_gpu(core: &ParticleCore, cold: &ParticleLook) -> Self {
+        Particle::new(
+            core.pos,
+            core.age,
+            core.vel,
+            core.life,
+            cold.color,
+            cold.size,
+            cold.rotation,
+            cold.custom,
+        )
+    }
+
+    fn to_gpu(&self) -> (ParticleCore, ParticleLook) {
+        (
+            ParticleCore::new(self.pos, self.age, self.vel, self.life),
+            ParticleLook::new(self.color, self.size, self.rotation, self.custom),
+        )
+    }
+
+    fn wesl() -> String {
+        // The v1 contract (`bevy_prism::vfx`): the generated module plus the helpers v1 modules
+        // imported from it.
+        let imports = "import bevy_prism::particles::random::{\n    hash_seed as lib_hash_seed, random as lib_random, random3 as lib_random3,\n    random_direction as lib_random_direction, random_in_sphere as lib_random_in_sphere,\n};\n";
+        let mut s = Self::desc().wesl().replacen(
+            "import bevy_prism::particles::types;\n",
+            &format!("import bevy_prism::particles::types;\n{imports}"),
+            1,
+        );
+        s.push('\n');
+        s.push_str(include_str!("wesl/vfx_compat.wesl"));
+        s
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ember() -> LayoutDesc {
+        LayoutDesc {
+            struct_name: "Ember".into(),
+            module: "prism_generated::ember".into(),
+            cold_type: "EmberCold".into(),
+            cold_import: "import prism_generated::ember_cold::EmberCold;".into(),
+            standard: false,
+            fields: vec![
+                LayoutField::role("pos", Role::Position),
+                LayoutField::role("vel", Role::Velocity),
+                LayoutField::role("age", Role::Age),
+                LayoutField::role("life", Role::Lifetime),
+                LayoutField::role("spin", Role::Rotation),
+                LayoutField::custom::<f32>("heat"),
+                LayoutField::custom::<u32>("tag"),
+            ],
+        }
+    }
+
+    #[test]
+    fn roles_are_validated() {
+        let mut d = ember();
+        assert_eq!(d.validate(), Ok(()));
+        d.fields.retain(|f| f.role != Role::Age);
+        assert_eq!(d.validate(), Err(LayoutError::Missing("age")));
+        let mut d = ember();
+        d.fields.push(LayoutField::role("p2", Role::Position));
+        assert_eq!(d.validate(), Err(LayoutError::Duplicate("position")));
+    }
+
+    #[test]
+    fn wesl_has_the_struct_the_hooks_and_the_helpers() {
+        let w = ember().wesl();
+        for needle in [
+            "struct Ember {",
+            "    spin: f32,",
+            "    heat: f32,",
+            "struct SpawnInput {",
+            "    particle: Ember,",
+            "fn defaults(origin: vec3<f32>) -> Ember",
+            "fn from_parts(c: types::ParticleCore, l: EmberCold) -> Ember",
+            "p.spin = l.rotation;",
+            "l.heat = p.heat;",
+            "fn core_of(p: Ember)",
+            "fn cold_of(p: Ember) -> EmberCold",
+            "l.color = vec4<f32>(1.0);",
+            "fn integrate(p: Ember, dt: f32, move_position: bool)",
+            "q.pos += q.vel * dt;",
+            "fn to_event(p: Ember) -> types::Particle",
+            "fn life01(p: Ember)",
+            "bitcast<u32>(a.spin) != bitcast<u32>(b.spin)",
+            "a.tag != b.tag",
+        ] {
+            assert!(w.contains(needle), "missing `{needle}` in:\n{w}");
+        }
+    }
+
+    #[test]
+    fn no_velocity_means_no_integration_and_zero_event_velocity() {
+        let mut d = ember();
+        d.fields.retain(|f| f.role != Role::Velocity);
+        let w = d.wesl();
+        assert!(!w.contains("q.pos += "), "{w}");
+        assert!(w.contains("types::ParticleCore(p.pos, p.age, vec3<f32>(0.0), p.life)"));
+        assert!(!d.has_velocity());
+    }
+
+    #[test]
+    fn the_standard_layout_is_the_canonical_particle() {
+        let w = <Particle as ParticleLayout>::wesl();
+        assert!(w.contains("alias Particle = types::Particle;"));
+        assert!(!w.contains("struct Particle {"));
+        assert!(w.contains("fn to_event(p: Particle) -> types::Particle"));
+        // The round trip through the two buffers' elements.
+        let p = Particle::new(
+            Vec3::new(1.0, 2.0, 3.0),
+            0.5,
+            Vec3::Y,
+            2.0,
+            Vec4::new(0.1, 0.2, 0.3, 0.4),
+            0.7,
+            1.5,
+            Vec4::splat(9.0),
+        );
+        let (c, l) = p.to_gpu();
+        assert_eq!(Particle::from_gpu(&c, &l), p);
+    }
+}

@@ -1453,6 +1453,7 @@ dependencies = [
  "prism_inspector_core",
  "prism_instances",
  "prism_material",
+ "prism_particles",
  "prism_shader",
  "prism_std",
  "prism_test",
@@ -4751,6 +4752,22 @@ name = "prism_nodes"
 version = "0.0.0"
 
 [[package]]
+name = "prism_particles"
+version = "0.0.0"
+dependencies = [
+ "bevy",
+ "bytemuck",
+ "prism_compute",
+ "prism_gpu",
+ "prism_instances",
+ "prism_macros",
+ "prism_material",
+ "prism_shader",
+ "prism_std",
+ "prism_test",
+]
+
+[[package]]
 name = "prism_shader"
 version = "0.0.0"
 dependencies = [
@@ -4800,6 +4817,7 @@ dependencies = [
  "prism_instances",
  "prism_macros",
  "prism_material",
+ "prism_particles",
  "prism_shader",
  "prism_std",
  "prism_test",

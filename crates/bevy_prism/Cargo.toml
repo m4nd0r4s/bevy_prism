@@ -20,16 +20,18 @@ prism_asset = { workspace = true, optional = true }
 # Phase 4: inspector (UI-less model + Feathers panels; `inspector` feature).
 prism_inspector_core = { workspace = true, optional = true }
 prism_inspector = { workspace = true, optional = true }
-# Phase 5: particles (`prism_vfx`, `vfx` feature, default).
+# Phase 5/5b: particles (`prism_particles`, the simulation primitive) and VFX (`prism_vfx`, the
+# effect layer over it); `vfx` feature, default.
+prism_particles = { workspace = true, optional = true }
 prism_vfx = { workspace = true, optional = true }
 
 [features]
 default = ["assets", "vfx"]
 # Materials as data (`prism_asset`, `docs/phase-4-design.md` §2).
 assets = ["dep:prism_asset"]
-# GPU particles (`prism_vfx`, `docs/phase-5-design.md` §5; decision P8: on by default, it only uses
-# compute + instances).
-vfx = ["dep:prism_vfx"]
+# GPU particles (`prism_particles` and `prism_vfx`, `docs/phase-5-design.md` §5 and
+# `docs/vfx-particles-proposal.md`; decision P8: on by default, it only uses compute + instances).
+vfx = ["dep:prism_vfx", "dep:prism_particles"]
 # File system hot reload (`bevy/file_watcher`, `docs/phase-4-design.md` §3): Bevy's watcher
 # reloads `.mat.ron`, `.wesl` and images edited on disk. The shader gate and the rest of Prism's
 # hot reload work without it (with any source that reports changes).

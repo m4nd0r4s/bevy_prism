@@ -1,6 +1,6 @@
 [package]
 name = "prism_vfx"
-description = "GPU particles built only on Prism's public API (dogfooding): effect modules in WESL, sub-emitters, depth collision and drawing via InstancedMaterial."
+description = "VFX effect layer over prism_particles: the ParticleEffect emitter component (spawn rate, bursts, sub-emitters), counters and the deprecated v1 names."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,6 +12,7 @@ publish = false
 bevy.workspace = true
 bytemuck.workspace = true
 prism_macros.workspace = true
+prism_particles.workspace = true
 prism_shader.workspace = true
 prism_gpu.workspace = true
 prism_compute.workspace = true

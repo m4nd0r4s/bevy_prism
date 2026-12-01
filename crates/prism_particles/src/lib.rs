@@ -1,0 +1,214 @@
+//! The GPU particle simulation primitive, built only on Prism's public API (dogfooding;
+//! `docs/vfx-particles-proposal.md` §2): a pool of particles with typed attributes, spawned and
+//! updated by WESL modules, optionally sorted and collided with the scene depth, and drawn through
+//! a `SurfaceMaterial`.
+//!
+//! | Piece | What it is |
+//! |---|---|
+//! | [`ParticleLayout`] | The attributes each particle carries. `#[derive(ParticleLayout)]`, the only new derive of the feature (a data derive, like `GpuType`). Decides the hot/cold split and generates the WESL struct. [`StdParticle`] is the default. |
+//! | [`ParticleModule`] | The logic: WESL `spawn()` and `update()`, `#[param]` parameters, `#[curve]` and `#[gradient]` fields. `#[derive(ParticleModule)]` (v1's `VfxModule`, renamed and extended). |
+//! | [`Curve`], [`Gradient`] | Over-life behaviour, baked to a 64-sample table on the GPU (see [`curve`]). |
+//! | the block library | `bevy_prism::particles::{random, math, shape, forces, over_life, orient, draw}`: small pure WESL functions. |
+//! | [`StdParticleMaterial`] | A `SurfaceMaterial` for billboards: texture, flipbook, blend modes, soft fade. |
+//! | [`pool`] | The primitive: [`create_pool`] and [`queue_step`]. Something above it (the `ParticleEffect` of `prism_vfx`) decides what to spawn and when. |
+//!
+//! ```no_run
+//! use bevy::prelude::*;
+//! use prism_particles::prelude::*;
+//!
+//! #[derive(ParticleModule, Asset, TypePath, Clone)]
+//! #[particles(shader = "vfx/sparks.wesl", capacity = 65_536, collide = Depth)]
+//! struct Sparks {
+//!     #[param] gravity: Vec3,
+//!     #[param] drag: f32,
+//!     #[curve] size_over_life: Curve<f32>,
+//! }
+//!
+//! App::new()
+//!     .add_plugins((DefaultPlugins, PrismParticlesPlugin))
+//!     .add_particle_module::<Sparks>();
+//! ```
+//!
+//! ```wesl
+//! // assets/vfx/sparks.wesl
+//! import bevy_prism::vfx::{Particle, SpawnInput, UpdateInput, life01};
+//! import bevy_prism::particles::random::random_direction;
+//! import prism_generated::sparks::{params, size_over_life};
+//! fn spawn(in: SpawnInput) -> Particle {
+//!     var p = in.particle;
+//!     p.vel = random_direction(in.seed) * 4.0;
+//!     p.life = 1.5;
+//!     return p;
+//! }
+//! fn update(in: UpdateInput, p: Particle) -> Particle {
+//!     var q = p;
+//!     q.vel += params.gravity * in.dt;
+//!     q.size = size_over_life(life01(q));
+//!     return q;
+//! }
+//! ```
+//!
+//! # Per frame, per pool
+//!
+//! 1. `FrameStart`: begin (counters), spawns (into dead slots), `update()` on every live particle
+//!    (Prism integrates `pos += vel * dt`, ages and kills with `age >= life`, rebuilds the dead
+//!    list and writes death events if some pool is a child of this one), and the per-event
+//!    spawns of sub-emitters, in the same frame.
+//! 2. Per camera (`AfterPrepass`), with `collide = Depth` or [`ParticleSort::BackToFront`]:
+//!    collision against the prepass depth/normal (`bevy_prism::scene::math`) and the sort key.
+//! 3. `Compact` of the live ones → split → `RadixSort` (if sorted) → `ArgsFromCount` → instance
+//!    gather (indirect) → `GpuInstances::indirect_at` + `InstancedMaterial` with the user's
+//!    `SurfaceMaterial` ([`ParticleRender::billboard`]).
+//!
+//! # Boundary
+//!
+//! Depends only on Prism's public crates (`prism_compute`, `prism_gpu`, `prism_shader`,
+//! `prism_std`, `prism_instances`, `prism_material`), never on `prism_bevy_compat`
+//! (`tests/boundary.rs`).
+
+#![warn(missing_docs)]
+
+extern crate self as prism_particles;
+
+pub mod curve;
+mod kernels;
+pub mod layout;
+mod library;
+mod material;
+pub mod module;
+pub mod pool;
+mod render;
+pub mod types;
+
+use std::marker::PhantomData;
+
+use bevy::asset::UntypedHandle;
+use bevy::prelude::*;
+
+pub use curve::{Curve, Gradient, Interpolation, LUT_SAMPLES};
+pub use kernels::{lut_functions, sim_asset_path, sim_handle, sim_source, user_module_path};
+pub use layout::{LayoutDesc, LayoutError, LayoutField, ParticleLayout, Role, StdParticle};
+pub use library::LIBRARY;
+pub use material::{Flipbook, StdParticleMaterial};
+pub use module::{LutKind, ParticleCollide, ParticleInfo, ParticleModule};
+pub use pool::{
+    ParticleBuffers, ParticleCollision, ParticleJobs, ParticleRecipes, ParticleSort,
+    ParticleSystems, PoolSpec, StepSpec, create_pool, link_parent, queue_step,
+};
+pub use prism_macros::{ParticleLayout, ParticleModule};
+#[allow(deprecated)]
+pub use render::VfxMaterial;
+pub use render::{ParticleMaterial, ParticleRender};
+pub use types::{KeyId, Particle};
+
+/// Registration marker of a module type.
+#[derive(Resource)]
+struct Registered<M>(PhantomData<fn() -> M>);
+
+/// Handles of the user modules (kept loaded).
+#[derive(Resource, Default)]
+struct UserModules(Vec<UntypedHandle>);
+
+/// [`App`] extension for registering particle module types.
+pub trait ParticleModuleAppExt {
+    /// Registers the module `M`: the asset, the layout's WESL modules, the generated simulation
+    /// shader and the kernel. Adds [`PrismParticlesPlugin`] if missing. Idempotent.
+    ///
+    /// # Panics
+    ///
+    /// If the module's layout has the same name as the module (they would publish the same
+    /// `prism_generated::<name>` module), or `collide = Depth` on a layout with no
+    /// `#[particle(velocity)]`.
+    fn add_particle_module<M: ParticleModule>(&mut self) -> &mut Self;
+}
+
+impl ParticleModuleAppExt for App {
+    fn add_particle_module<M: ParticleModule>(&mut self) -> &mut Self {
+        if self.world().contains_resource::<Registered<M>>() {
+            return self;
+        }
+        assert!(
+            <M::Layout as ParticleLayout>::MODULE != M::MODULE,
+            "module `{}` and its layout `{}` are both `{}`: rename one (`#[particles(name = ..)]` \
+             or `#[layout(name = ..)]`)",
+            std::any::type_name::<M>(),
+            std::any::type_name::<M::Layout>(),
+            M::MODULE
+        );
+        assert!(
+            M::info().collide == ParticleCollide::None
+                || <M::Layout as ParticleLayout>::HAS_VELOCITY,
+            "`collide = Depth` on `{}` needs a layout with a #[particle(velocity)] field",
+            std::any::type_name::<M>()
+        );
+        if !self.is_plugin_added::<PrismParticlesPlugin>() {
+            self.add_plugins(PrismParticlesPlugin);
+        }
+        self.init_asset::<M>();
+        self.insert_resource(Registered::<M>(PhantomData));
+        kernels::register_sim::<M>(self);
+        // The user module, loaded right away (the generated shader imports it).
+        if let Some(server) = self.world().get_resource::<AssetServer>() {
+            let h: Handle<Shader> = server.load(M::info().shader);
+            self.world_mut()
+                .resource_mut::<UserModules>()
+                .0
+                .push(h.untyped());
+        }
+        self
+    }
+}
+
+/// The `prism_particles` plugin: the WESL library (`bevy_prism::particles::*` and the v1 module
+/// `bevy_prism::vfx`), the fixed kernels and the frame recording. Add it after the Prism plugins
+/// (`bevy_prism::PrismPlugins` already includes it with the `vfx` feature).
+pub struct PrismParticlesPlugin;
+
+impl Plugin for PrismParticlesPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<UserModules>();
+        if app.world().contains_resource::<Assets<Shader>>() {
+            use prism_gpu::GpuTypeAppExt;
+            app.register_gpu_type::<Particle>()
+                .register_gpu_type::<KeyId>();
+            library::register(app);
+            // The standard layout is `bevy_prism::vfx`.
+            kernels::register_layout::<StdParticle>(app);
+        }
+        kernels::register_fixed(app);
+        kernels::embed_shader(
+            app,
+            "prism_particles/std_particle.wesl",
+            include_str!("wesl/std_particle.wesl"),
+        );
+        pool::build(app);
+        // `StdParticleMaterial` is a `SurfaceMaterial` like any other; with the material plugin
+        // present it is ready to use (no `add_surface_material` call needed).
+        if app.is_plugin_added::<prism_material::PrismMaterialPlugin>()
+            && app.world().contains_resource::<Assets<Shader>>()
+        {
+            use prism_material::prelude::SurfaceMaterialAppExt;
+            app.add_surface_material::<StdParticleMaterial>();
+        }
+    }
+}
+
+/// The `prism_particles` user-facing API.
+pub mod prelude {
+    #[allow(deprecated)]
+    pub use crate::VfxMaterial;
+    pub use crate::{
+        Curve, Flipbook, Gradient, Interpolation, ParticleBuffers, ParticleCollide,
+        ParticleCollision, ParticleLayout, ParticleMaterial, ParticleModule, ParticleModuleAppExt,
+        ParticleRender, ParticleSort, PrismParticlesPlugin, StdParticle, StdParticleMaterial,
+    };
+    pub use bevy::color::LinearRgba;
+}
+
+/// Paths used by the code generated by `#[derive(ParticleLayout)]` and
+/// `#[derive(ParticleModule)]`. Not public API.
+#[doc(hidden)]
+pub mod __private {
+    pub use bevy::math::{Vec3, Vec4};
+    pub use prism_gpu as gpu;
+}

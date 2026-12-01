@@ -59,11 +59,16 @@ pub use prism_inspector_core as inspector_core;
 pub use prism_instances as instances;
 /// Surface materials (`prism_material`): the `bevy_prism::surface@1` contract and templates.
 pub use prism_material as material;
+/// The GPU particle simulation primitive (`prism_particles`, `vfx` feature):
+/// `#[derive(ParticleLayout)]`, `#[derive(ParticleModule)]`, `Curve`, `Gradient`, the WESL block
+/// library `bevy_prism::particles::*` and `StdParticleMaterial`.
+#[cfg(feature = "vfx")]
+pub use prism_particles as particles;
 pub use prism_shader as shader;
 /// Ready-made algorithms (`prism_std`): scan, reduce, sort, compact, histogram, image. The name
 /// avoids confusion with Rust's `std`: `bevy_prism::std_algos::scan::ExclusiveSum`.
 pub use prism_std as std_algos;
-/// GPU particles (`prism_vfx`, `vfx` feature): `ParticleEffect`, `#[derive(VfxModule)]`.
+/// VFX (`prism_vfx`, `vfx` feature): the `ParticleEffect` emitter component over `prism_particles`.
 #[cfg(feature = "vfx")]
 pub use prism_vfx as vfx;
 
@@ -73,8 +78,8 @@ pub use prism_vfx as vfx;
 /// [`PrismInstancesPlugin`](prism_instances::PrismInstancesPlugin),
 /// [`PrismStdPlugin`](prism_std::PrismStdPlugin) and
 /// [`PrismMaterialPlugin`](prism_material::PrismMaterialPlugin); with the `vfx` feature (default),
-/// `PrismVfxPlugin`; with the `inspector` feature, also `InspectorPlugin` (`F12`). Add them after
-/// `DefaultPlugins`.
+/// `PrismVfxPlugin` (which adds `PrismParticlesPlugin`); with the `inspector` feature, also
+/// `InspectorPlugin` (`F12`). Add them after `DefaultPlugins`.
 ///
 /// ```no_run
 /// use bevy::prelude::*;
@@ -142,6 +147,8 @@ pub mod __private {
     pub use prism_compute as compute;
     pub use prism_gpu as gpu;
     pub use prism_material as material;
+    #[cfg(feature = "vfx")]
+    pub use prism_particles as particles;
     pub use prism_shader as shader;
     #[cfg(feature = "vfx")]
     pub use prism_vfx as vfx;
