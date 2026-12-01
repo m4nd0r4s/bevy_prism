@@ -1,10 +1,12 @@
 //! The shared field model of Prism's derives (prism-3xc.14).
 //!
 //! Every derive that reads field attributes (`Kernel`, `SurfaceMaterial`, `SurfaceMaterial2d`,
-//! `SpriteSurface`, `PostProcessMaterial` and `VfxModule`) goes through [`parse_field`]. The
+//! `SpriteSurface`, `PostProcessMaterial` and `ParticleModule`) goes through [`parse_field`]. The
 //! vocabulary is one set of attribute names (`param`, `texture`, `storage`, `storage_texture`,
-//! `variant`, `blend`, `instance`, `view`, `weight`, `order`, plus the reserved `curve` and
-//! `gradient`); each derive passes a [`Contract`], which carries its allow-list.
+//! `variant`, `blend`, `instance`, `view`, `weight`, `order`, `curve` and `gradient`); each derive
+//! passes a [`Contract`], which carries its allow-list. `curve` and `gradient` are enabled on
+//! `ParticleModule` only (VFX session V1); the other derives keep rejecting them with "not
+//! supported yet".
 //!
 //! That gives every derive the same error wording:
 //!
@@ -27,7 +29,7 @@ pub(crate) enum Contract {
     SurfaceMaterial2d,
     SpriteSurface,
     PostProcessMaterial,
-    VfxModule,
+    ParticleModule,
 }
 
 /// A field attribute of the shared vocabulary.
@@ -43,9 +45,9 @@ pub(crate) enum Attr {
     View,
     Weight,
     Order,
-    /// Reserved: always an error ("not supported yet").
+    /// A `Curve<f32>` baked to a lookup table. Enabled on `ParticleModule` only.
     Curve,
-    /// Reserved: always an error ("not supported yet").
+    /// A `Gradient` baked to a lookup table. Enabled on `ParticleModule` only.
     Gradient,
 }
 
@@ -101,7 +103,7 @@ impl Contract {
             Contract::SurfaceMaterial2d => "SurfaceMaterial2d",
             Contract::SpriteSurface => "SpriteSurface",
             Contract::PostProcessMaterial => "PostProcessMaterial",
-            Contract::VfxModule => "VfxModule",
+            Contract::ParticleModule => "ParticleModule",
         }
     }
 
@@ -122,7 +124,7 @@ impl Contract {
             Contract::SurfaceMaterial2d => &[Param, Texture, Storage, Variant, Blend, Instance],
             Contract::SpriteSurface => &[Param, Texture, Variant],
             Contract::PostProcessMaterial => &[Param, Texture, Variant, Weight, Order],
-            Contract::VfxModule => &[Param],
+            Contract::ParticleModule => &[Param, Curve, Gradient],
         }
     }
 
@@ -213,6 +215,10 @@ pub(crate) enum FieldKind {
     View(&'static str),
     Weight,
     Order,
+    /// `#[curve]`: a `Curve<f32>` field, a 64-sample table in the uniform (`ParticleModule`).
+    Curve,
+    /// `#[gradient]`: a `Gradient` field, a 64-sample RGBA table in the uniform (`ParticleModule`).
+    Gradient,
 }
 
 impl FieldKind {
@@ -317,11 +323,12 @@ pub(crate) fn parse_field(contract: Contract, f: &syn::Field) -> syn::Result<Opt
 fn parse_attr(contract: Contract, which: Attr, attr: &Attribute) -> syn::Result<FieldKind> {
     let c = contract.name();
     let n = which.name();
-    if matches!(which, Attr::Curve | Attr::Gradient) {
+    if matches!(which, Attr::Curve | Attr::Gradient) && !contract.allowed().contains(&which) {
         return Err(syn::Error::new(
             attr.path().span(),
             format!(
-                "`#[{n}]` is not supported yet on {c} (the name is reserved for a future release)"
+                "`#[{n}]` is not supported yet on {c} (the name is reserved: it only works on \
+                 ParticleModule so far)"
             ),
         ));
     }
@@ -354,7 +361,22 @@ fn parse_attr(contract: Contract, which: Attr, attr: &Attribute) -> syn::Result<
                 _ => FieldKind::Order,
             })
         }
-        Attr::Curve | Attr::Gradient => unreachable!("reserved names return above"),
+        Attr::Curve | Attr::Gradient => {
+            if !matches!(attr.meta, Meta::Path(_)) {
+                return Err(syn::Error::new(
+                    attr.path().span(),
+                    format!(
+                        "{c}: #[{n}] takes no arguments: curves and gradients are baked to a \
+                         fixed 64-sample table in v0.6 (see the `curve` module of prism_particles)"
+                    ),
+                ));
+            }
+            Ok(if which == Attr::Curve {
+                FieldKind::Curve
+            } else {
+                FieldKind::Gradient
+            })
+        }
     }
 }
 
@@ -722,9 +744,12 @@ mod tests {
         );
         let e = err(Contract::SpriteSurface, parse_quote!(#[blend]));
         assert!(e.contains("`#[blend]` is not supported on SpriteSurface (supported: #[param], #[texture], #[variant])"), "{e}");
-        let e = err(Contract::VfxModule, parse_quote!(#[texture]));
+        let e = err(Contract::ParticleModule, parse_quote!(#[texture]));
         assert!(
-            e.contains("`#[texture]` is not supported on VfxModule (supported: #[param])"),
+            e.contains(
+                "`#[texture]` is not supported on ParticleModule (supported: #[param], \
+                 #[curve], #[gradient])"
+            ),
             "{e}"
         );
         let e = err(
@@ -749,14 +774,13 @@ mod tests {
     }
 
     #[test]
-    fn reserved_names_are_not_supported_yet_everywhere() {
+    fn curve_and_gradient_are_not_supported_yet_outside_particle_modules() {
         for contract in [
             Contract::Kernel,
             Contract::SurfaceMaterial,
             Contract::SurfaceMaterial2d,
             Contract::SpriteSurface,
             Contract::PostProcessMaterial,
-            Contract::VfxModule,
         ] {
             for (attr, name) in [
                 (parse_quote!(#[curve]), "curve"),
@@ -772,6 +796,25 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn particle_modules_take_curves_and_gradients_without_arguments() {
+        for (attr, want) in [
+            (parse_quote!(#[curve]), FieldKind::Curve),
+            (parse_quote!(#[gradient]), FieldKind::Gradient),
+        ] {
+            let k = parse(Contract::ParticleModule, named(vec![attr])).unwrap();
+            assert_eq!(format!("{k:?}"), format!("{:?}", Some(want)));
+        }
+        let e = err(
+            Contract::ParticleModule,
+            parse_quote!(#[curve(samples = 256)]),
+        );
+        assert!(
+            e.contains("ParticleModule: #[curve] takes no arguments") && e.contains("64-sample"),
+            "{e}"
+        );
     }
 
     #[test]
@@ -812,7 +855,7 @@ mod tests {
         let e = err(Contract::Kernel, parse_quote!(#[uniform(0)]));
         assert!(e.contains("Kernel: #[uniform] takes no arguments"), "{e}");
         let ok = parse(
-            Contract::VfxModule,
+            Contract::ParticleModule,
             named(vec![
                 parse_quote!(#[param(range = 0.0..=1.0, ui = "slider")]),
             ]),
@@ -937,10 +980,10 @@ mod tests {
                 }),
             ),
             (
-                "`#[gradient]` is not supported yet on VfxModule",
-                crate::vfx_module::derive(quote! {
-                    #[vfx(shader = "vfx/x.wesl", capacity = 8)]
-                    struct E { #[gradient] x: f32 }
+                "`#[texture]` is not supported on ParticleModule",
+                crate::particle_module::derive(quote! {
+                    #[particles(shader = "vfx/x.wesl", capacity = 8)]
+                    struct E { #[texture] x: f32 }
                 }),
             ),
         ];

@@ -283,7 +283,9 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
             FieldKind::StorageTexture { .. }
             | FieldKind::View(_)
             | FieldKind::Weight
-            | FieldKind::Order => {
+            | FieldKind::Order
+            | FieldKind::Curve
+            | FieldKind::Gradient => {
                 unreachable!("not in SurfaceMaterial2d's allow-list (fields::Contract::allowed)")
             }
             FieldKind::Variant => {

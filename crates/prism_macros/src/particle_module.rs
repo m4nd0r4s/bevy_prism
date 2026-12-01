@@ -1,0 +1,269 @@
+//! `#[derive(ParticleModule)]` (VFX session V1; v1's `#[derive(VfxModule)]`, renamed and
+//! extended: `docs/phase-5-design.md` §5.2, prism-0cz.10).
+//!
+//! For `Sparks` (name `sparks`), generates `SparksParticleParams` (`#[gpu_type(auto_pad, uniform)]`
+//! with the `#[param]` fields and the baked tables of the `#[curve]`/`#[gradient]` fields, the
+//! `prism_generated::sparks::params` uniform) and the `impl ParticleModule`. `#[vfx(..)]` is
+//! accepted as the old spelling of `#[particles(..)]`; the deprecated `VfxModule` derive forwards
+//! here.
+
+use proc_macro2::{Span, TokenStream};
+use quote::quote_spanned;
+use quote::{format_ident, quote};
+use syn::{Data, DeriveInput, Fields, Ident, LitInt, LitStr, spanned::Spanned};
+
+use crate::fields::{Contract, FieldKind, parse_field};
+use crate::kernel::snake_case;
+
+/// Path of the `prism_particles` crate (or of its reexport in `bevy_prism`).
+pub(crate) fn particles_path() -> TokenStream {
+    use proc_macro_crate::{FoundCrate, crate_name};
+    if let Ok(found) = crate_name("bevy_prism") {
+        return match found {
+            FoundCrate::Itself => quote!(::bevy_prism::__private::particles),
+            FoundCrate::Name(n) => {
+                let n = Ident::new(&n, Span::call_site());
+                quote!(::#n::__private::particles)
+            }
+        };
+    }
+    // `prism_vfx` re-exports the particles crate as `particles`, so a crate that only depends on it works too.
+    for (krate, via) in [("prism_particles", ""), ("prism_vfx", "particles")] {
+        if let Ok(found) = crate_name(krate) {
+            let name = match found {
+                // Inside the crate itself (tests, examples, doctests): the absolute name; the
+                // crate declares `extern crate self as <name>;`.
+                FoundCrate::Itself => krate.to_string(),
+                FoundCrate::Name(n) => n,
+            };
+            let name = Ident::new(&name, Span::call_site());
+            return if via.is_empty() {
+                quote!(::#name)
+            } else {
+                quote!(::#name::particles)
+            };
+        }
+    }
+    quote!(::prism_particles)
+}
+
+/// Names a curve or gradient function in `prism_generated::<module>` must not shadow.
+const RESERVED_BINDINGS: &[&str] = &[
+    "particles",
+    "looks",
+    "dead",
+    "counters",
+    "events",
+    "parent_events",
+    "parent_counters",
+    "flags",
+    "params",
+    "frame",
+    "lut_coord",
+];
+
+/// A `#[curve]`/`#[gradient]` field becomes a function in the module's generated WESL, next to
+/// the simulation's bindings.
+fn check_lut_name(name: &Ident) -> syn::Result<()> {
+    if RESERVED_BINDINGS.contains(&name.to_string().as_str()) {
+        return Err(syn::Error::new(
+            name.span(),
+            format!(
+                "ParticleModule: `{name}` is already a name in the module's generated WESL (the \
+                 simulation bindings: {}); rename the field",
+                RESERVED_BINDINGS.join(", ")
+            ),
+        ));
+    }
+    Ok(())
+}
+
+pub fn derive(input: TokenStream) -> TokenStream {
+    match expand(input) {
+        Ok(t) => t,
+        Err(e) => e.to_compile_error(),
+    }
+}
+
+fn expand(input: TokenStream) -> syn::Result<TokenStream> {
+    let input: DeriveInput = syn::parse2(input)?;
+    let ident = &input.ident;
+    let vis = &input.vis;
+    let mut shader: Option<LitStr> = None;
+    let mut name: Option<LitStr> = None;
+    let mut capacity: Option<LitInt> = None;
+    let mut collide: Option<Ident> = None;
+    let mut layout: Option<syn::Path> = None;
+    let mut integrate: Option<syn::LitBool> = None;
+    for attr in input
+        .attrs
+        .iter()
+        .filter(|a| a.path().is_ident("particles") || a.path().is_ident("vfx"))
+    {
+        attr.parse_nested_meta(|m| {
+            if m.path.is_ident("shader") {
+                shader = Some(m.value()?.parse()?);
+            } else if m.path.is_ident("layout") {
+                layout = Some(m.value()?.parse()?);
+            } else if m.path.is_ident("integrate") {
+                integrate = Some(m.value()?.parse()?);
+            } else if m.path.is_ident("name") {
+                name = Some(m.value()?.parse()?);
+            } else if m.path.is_ident("capacity") {
+                capacity = Some(m.value()?.parse()?);
+            } else if m.path.is_ident("collide") {
+                let id: Ident = m.value()?.parse()?;
+                if id != "Depth" && id != "None" {
+                    return Err(syn::Error::new(
+                        id.span(),
+                        "ParticleModule: `collide` accepts `None` or `Depth`",
+                    ));
+                }
+                collide = Some(id);
+            } else {
+                return Err(m.error(
+                    "ParticleModule: unknown argument (expected: layout, shader, name, capacity, \
+                     collide, integrate)",
+                ));
+            }
+            Ok(())
+        })?;
+    }
+    let shader = shader.ok_or_else(|| {
+        syn::Error::new(
+            ident.span(),
+            "ParticleModule: missing #[particles(shader = \"vfx/<module>.wesl\")]",
+        )
+    })?;
+    let capacity = capacity.ok_or_else(|| {
+        syn::Error::new(
+            ident.span(),
+            "ParticleModule: missing #[particles(capacity = N)]",
+        )
+    })?;
+    let capacity_value: u64 = capacity.base10_parse()?;
+    if capacity_value == 0 || capacity_value > u64::from(u32::MAX) {
+        return Err(syn::Error::new(
+            capacity.span(),
+            "ParticleModule: `capacity` must be between 1 and u32::MAX",
+        ));
+    }
+    let collide = collide.unwrap_or_else(|| Ident::new("None", Span::call_site()));
+    let name = name
+        .map(|l| l.value())
+        .unwrap_or_else(|| snake_case(&ident.to_string()));
+    crate::wgsl_names::check_wgsl_name(&name, ident.span(), "the module name")?;
+    let module = format!("prism_generated::{name}");
+
+    let Data::Struct(data) = &input.data else {
+        return Err(syn::Error::new(
+            ident.span(),
+            "ParticleModule: only structs are supported",
+        ));
+    };
+    let p = particles_path();
+    let g = quote!(#p::__private::gpu);
+    // The uniform's fields: `#[param]` values as they are, `#[curve]`/`#[gradient]` as their baked
+    // tables; `init` is how `params()` fills each one.
+    let mut fdecl = Vec::new();
+    let mut finit = Vec::new();
+    let mut luts = Vec::new();
+    if let Fields::Named(named) = &data.fields {
+        for f in &named.named {
+            let Some(kind) = parse_field(Contract::ParticleModule, f)? else {
+                continue;
+            };
+            let fname = f.ident.clone().expect("named fields");
+            let fty = &f.ty;
+            crate::wgsl_names::check_wgsl_name(&fname.to_string(), fname.span(), "the field")?;
+            match kind {
+                FieldKind::Param => {
+                    fdecl.push(quote!(pub #fname: #fty));
+                    finit.push(quote!(__p.#fname = ::core::clone::Clone::clone(&self.#fname);));
+                }
+                FieldKind::Curve | FieldKind::Gradient => {
+                    check_lut_name(&fname)?;
+                    let (lut, table, kind_ident) = if matches!(kind, FieldKind::Curve) {
+                        (quote!(#p::curve::CurveLut), quote!(Curve::<f32>), "Curve")
+                    } else {
+                        (quote!(#p::curve::GradientLut), quote!(Gradient), "Gradient")
+                    };
+                    let table = quote_spanned!(fty.span()=> #p::curve::#table);
+                    fdecl.push(quote!(pub #fname: #lut));
+                    finit.push(quote!(__p.#fname = #table::bake(&self.#fname);));
+                    let kind_ident = Ident::new(kind_ident, Span::call_site());
+                    let name_lit = fname.to_string();
+                    luts.push(quote!((#name_lit, #p::LutKind::#kind_ident)));
+                }
+                _ => unreachable!("the allow-list only has param, curve and gradient"),
+            }
+        }
+    } else if !matches!(data.fields, Fields::Unit) {
+        return Err(syn::Error::new(
+            data.fields.span(),
+            "ParticleModule: only structs with named fields are supported",
+        ));
+    }
+    let params = format_ident!("{}ParticleParams", ident);
+    let fields_decl = if fdecl.is_empty() {
+        quote!(pub _prism_unused: u32,)
+    } else {
+        quote!(#(#fdecl,)*)
+    };
+    let layout_ty = match &layout {
+        Some(path) => quote!(#path),
+        None => quote!(#p::StdParticle),
+    };
+    let integrate = integrate.map_or(true, |b| b.value);
+    let collide_depth = collide == "Depth";
+    let doc = format!(
+        "`#[param]` parameters (and baked `#[curve]`/`#[gradient]` tables) of the `{ident}` module \
+         (`{module}::params`)."
+    );
+    let velocity_check = collide_depth.then(|| {
+        let msg =
+            format!("{ident}: `collide = Depth` needs a layout with a #[particle(velocity)] field");
+        quote! {
+            const _: () = ::core::assert!(
+                <#layout_ty as #p::ParticleLayout>::HAS_VELOCITY,
+                #msg
+            );
+        }
+    });
+    Ok(quote! {
+        #[doc = #doc]
+        #[#g::gpu_type(auto_pad, uniform)]
+        #[derive(::core::clone::Clone, ::core::marker::Copy, ::core::fmt::Debug)]
+        #vis struct #params {
+            #fields_decl
+        }
+
+        #velocity_check
+
+        impl #p::ParticleModule for #ident {
+            type Layout = #layout_ty;
+            type Params = #params;
+            const NAME: &'static str = #name;
+            const MODULE: &'static str = #module;
+
+            fn info() -> #p::ParticleInfo {
+                #p::ParticleInfo {
+                    shader: #shader,
+                    capacity: #capacity,
+                    collide: #p::ParticleCollide::#collide,
+                    integrate: #integrate,
+                }
+            }
+
+            fn params(&self) -> Self::Params {
+                let mut __p: #params = #g::__private::bytemuck::Zeroable::zeroed();
+                #(#finit)*
+                __p
+            }
+
+            fn luts() -> ::std::vec::Vec<(&'static str, #p::LutKind)> {
+                ::std::vec![#(#luts),*]
+            }
+        }
+    })
+}

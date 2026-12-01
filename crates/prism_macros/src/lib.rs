@@ -1,5 +1,6 @@
 //! Prism's procedural macros: `GpuType`, `gpu_type`, `Kernel`, `SurfaceMaterial`,
-//! `SurfaceMaterial2d`, `SpriteSurface`, `PostProcessMaterial`, `VfxModule` and `prism_test`.
+//! `SurfaceMaterial2d`, `SpriteSurface`, `PostProcessMaterial`, `ParticleModule`,
+//! `ParticleLayout`, the deprecated `VfxModule` and `prism_test`.
 //!
 //! This crate only wires the entry points (`#[proc_macro_*]`) to the implementation modules.
 //! The usage documentation lives on the reexports in `prism_gpu` and `prism_compute`.
@@ -14,13 +15,14 @@ mod globals;
 mod gpu_type;
 mod kernel;
 mod mat_fields;
+mod particle_layout;
+mod particle_module;
 mod paths;
 mod post_material;
 mod prism_test;
 mod sprite_surface;
 mod surface_material;
 mod surface_material_2d;
-mod vfx_module;
 mod wgsl_names;
 
 /// Derives `GpuType` for a `#[repr(C)]` struct; see `prism_gpu::GpuType`.
@@ -161,11 +163,13 @@ pub fn derive_post_process_material(input: TokenStream) -> TokenStream {
     post_material::derive(input.into()).into()
 }
 
-/// Derives `VfxModule` (a `prism_vfx` effect type): `#[vfx(shader, capacity, collide, name)]`
-/// and `#[param]` fields; see `prism_vfx`.
+/// Derives `ParticleModule` (a `prism_particles` simulation type):
+/// `#[particles(layout, shader, capacity, collide, name, integrate)]` (`#[vfx(..)]` is the old
+/// spelling) and `#[param]`, `#[curve]` and `#[gradient]` fields; see `prism_particles`.
 #[proc_macro_derive(
-    VfxModule,
+    ParticleModule,
     attributes(
+        particles,
         vfx,
         param,
         texture,
@@ -181,8 +185,44 @@ pub fn derive_post_process_material(input: TokenStream) -> TokenStream {
         gradient
     )
 )]
+pub fn derive_particle_module(input: TokenStream) -> TokenStream {
+    particle_module::derive(input.into()).into()
+}
+
+/// Derives `ParticleLayout` (the attributes of a particle): `#[particle(position)]`,
+/// `#[particle(velocity)]`, `age`, `lifetime`, `size`, `color`, `rotation` on fields (the rest are
+/// custom attributes) and `#[layout(name = "..")]`; see `prism_particles`.
+#[proc_macro_derive(ParticleLayout, attributes(particle, layout))]
+pub fn derive_particle_layout(input: TokenStream) -> TokenStream {
+    particle_layout::derive(input.into()).into()
+}
+
+/// The v1 name of `ParticleModule`, kept for one release: expands to the same code (`#[vfx(..)]`
+/// is accepted as `#[particles(..)]`) and warns that it is deprecated.
+#[deprecated(
+    note = "renamed to `ParticleModule` (`#[derive(ParticleModule)]`, `#[particles(..)]`)"
+)]
+#[proc_macro_derive(
+    VfxModule,
+    attributes(
+        vfx,
+        particles,
+        param,
+        texture,
+        storage,
+        storage_texture,
+        variant,
+        blend,
+        instance,
+        view,
+        weight,
+        order,
+        curve,
+        gradient
+    )
+)]
 pub fn derive_vfx_module(input: TokenStream) -> TokenStream {
-    vfx_module::derive(input.into()).into()
+    particle_module::derive(input.into()).into()
 }
 
 /// Headless GPU test: `#[prism_test] fn t(gpu: &mut GpuTestContext) { .. }`, with an automatic

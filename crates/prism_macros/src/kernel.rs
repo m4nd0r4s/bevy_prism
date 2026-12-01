@@ -339,7 +339,12 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                     #sh::ShaderDefSource::push_shader_defs(&self.#fname, #def, &mut out);
                 });
             }
-            FieldKind::Instance | FieldKind::Blend | FieldKind::Weight | FieldKind::Order => {
+            FieldKind::Instance
+            | FieldKind::Blend
+            | FieldKind::Weight
+            | FieldKind::Order
+            | FieldKind::Curve
+            | FieldKind::Gradient => {
                 unreachable!("not in Kernel's allow-list (fields::Contract::allowed)")
             }
         }

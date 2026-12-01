@@ -429,7 +429,11 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                 }
                 blend_field = Some(fname.clone());
             }
-            FieldKind::View(_) | FieldKind::Weight | FieldKind::Order => {
+            FieldKind::View(_)
+            | FieldKind::Weight
+            | FieldKind::Order
+            | FieldKind::Curve
+            | FieldKind::Gradient => {
                 unreachable!("not in SurfaceMaterial's allow-list (fields::Contract::allowed)")
             }
         }
