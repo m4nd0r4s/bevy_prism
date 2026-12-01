@@ -293,7 +293,7 @@ fn perlin4(p: Vec4) -> f32 {
 }
 
 fn simplex4(p: Vec4) -> f32 {
-    const F4: f32 = 0.309_016_99;
+    const F4: f32 = 0.309_017;
     const G4: f32 = 0.138_196_6;
     let s = (p.x + p.y + p.z + p.w) * F4;
     let i = (p + Vec4::splat(s)).floor();

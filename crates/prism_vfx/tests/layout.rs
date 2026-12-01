@@ -238,8 +238,8 @@ fn a_layout_without_velocity_stays_put(gpu: &mut GpuTestContext) {
 fn layout_wesl_is_published_per_layout() {
     // The layout's module and its cold struct are generated from the Rust struct.
     assert_eq!(<Ember as ParticleLayout>::MODULE, "prism_generated::ember");
-    assert!(<Ember as ParticleLayout>::HAS_VELOCITY);
-    assert!(!<Pin as ParticleLayout>::HAS_VELOCITY);
+    const { assert!(<Ember as ParticleLayout>::HAS_VELOCITY) };
+    const { assert!(!<Pin as ParticleLayout>::HAS_VELOCITY) };
     let w = <Ember as ParticleLayout>::wesl();
     assert!(
         w.contains("import prism_generated::ember_cold::EmberCold;"),

@@ -214,7 +214,7 @@ fn expand(input: TokenStream) -> syn::Result<TokenStream> {
         Some(path) => quote!(#path),
         None => quote!(#p::StdParticle),
     };
-    let integrate = integrate.map_or(true, |b| b.value);
+    let integrate = integrate.is_none_or(|b| b.value);
     let collide_depth = collide == "Depth";
     let doc = format!(
         "`#[param]` parameters (and baked `#[curve]`/`#[gradient]` tables) of the `{ident}` module \

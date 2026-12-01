@@ -74,7 +74,7 @@ pub mod curve;
 mod kernels;
 pub mod layout;
 mod library;
-mod material;
+pub mod material;
 pub mod module;
 pub mod pool;
 mod render;
