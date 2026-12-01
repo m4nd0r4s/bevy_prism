@@ -25,7 +25,7 @@ Prism has several derives, and the name of each one tells you **who owns the ent
 | `ParticleModule` | `spawn()` and `update()` | The particle buffers, the dead list, spawn rate and bursts, dispatch, collision, sorting, drawing, the baked tables of `#[curve]` and `#[gradient]` | GPU particles |
 | `ParticleLayout` | A Rust struct of roles (`#[particle(position)]`, ...) and custom attributes | The hot/cold buffer split, the generated WESL struct and its load/store helpers | The attributes of a particle, when the default (`StdParticle`) is not what you need. A data derive with no hooks, like `GpuType` |
 
-`ParticleModule` is v1's `VfxModule`, renamed and extended: it is the same contract, and `VfxModule` still works as a deprecated alias for one release ([migration](vfx.md#9-migrating-from-vfxmodule)). The [particles proposal](../vfx-particles-proposal.md) has the rationale; particle renderers (`StdParticleMaterial` and your own) are ordinary `SurfaceMaterial`s, not a new contract.
+`ParticleModule` is v1's `VfxModule`, renamed and extended: it is the same contract (an `Emitter` and a `VfxPlayer` play it, [guide](vfx.md#1-a-module-an-emitter-and-a-player)), and `VfxModule` still works as a deprecated alias for one release ([migration](vfx.md#9-migrating-from-vfxmodule)). The [particles proposal](../vfx-particles-proposal.md) has the rationale; particle renderers (`StdParticleMaterial` and your own) are ordinary `SurfaceMaterial`s, not a new contract.
 
 Two reading rules:
 
@@ -78,6 +78,7 @@ The Rust side is the data and the spawn:
 
 ```rust,no_run
 use bevy::prelude::*;
+use bevy_prism::particles::Spawn;   // not in the prelude: `bevy::prelude` has its own `Spawn`
 use bevy_prism::prelude::*;
 
 #[derive(ParticleModule, Asset, TypePath, Clone)]
@@ -87,11 +88,25 @@ struct Sparks {
     #[param] gravity: f32,
 }
 
-fn setup(mut commands: Commands, mut effects: ResMut<Assets<Sparks>>) {
+static SPARKS: EmitterType = EmitterType::new("sparks");
+
+fn setup(
+    mut commands: Commands,
+    mut types: ResMut<ParticleTypes>,
+    mut sets: ResMut<Assets<EmitterSet>>,
+    mut effects: ResMut<Assets<Sparks>>,
+) {
+    // An emitter type owns one arena; a `VfxPlayer` plays an instance of it.
+    types
+        .define(
+            &SPARKS,
+            Emitter::new(effects.add(Sparks { speed: 9.0, gravity: 9.8 }))
+                .spawn(Spawn::rate(6_000.0))
+                .sort(ParticleSort::BackToFront),
+        )
+        .unwrap();
     commands.spawn((
-        ParticleEffect::new(effects.add(Sparks { speed: 9.0, gravity: 9.8 }))
-            .spawn_rate(6_000.0)
-            .sort(ParticleSort::BackToFront),
+        VfxPlayer::new(sets.add(EmitterSet::single_of(SPARKS))),
         Transform::from_xyz(0.0, 1.0, 0.0),
     ));
 }
