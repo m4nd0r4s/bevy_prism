@@ -49,6 +49,8 @@ pub(crate) enum Attr {
     Curve,
     /// A `Gradient` baked to a lookup table. Enabled on `ParticleModule` only.
     Gradient,
+    /// A `Handle<Mesh>` whose surface the module samples (`ParticleModule` only).
+    MeshSampler,
 }
 
 impl Attr {
@@ -66,6 +68,7 @@ impl Attr {
             Attr::Order => "order",
             Attr::Curve => "curve",
             Attr::Gradient => "gradient",
+            Attr::MeshSampler => "mesh_sampler",
         }
     }
 
@@ -86,6 +89,7 @@ impl Attr {
             Attr::Order,
             Attr::Curve,
             Attr::Gradient,
+            Attr::MeshSampler,
         ];
         if let Some(a) = all.into_iter().find(|a| p.is_ident(a.name())) {
             return Some(a);
@@ -124,7 +128,7 @@ impl Contract {
             Contract::SurfaceMaterial2d => &[Param, Texture, Storage, Variant, Blend, Instance],
             Contract::SpriteSurface => &[Param, Texture, Variant],
             Contract::PostProcessMaterial => &[Param, Texture, Variant, Weight, Order],
-            Contract::ParticleModule => &[Param, Curve, Gradient],
+            Contract::ParticleModule => &[Param, Curve, Gradient, MeshSampler],
         }
     }
 
@@ -219,6 +223,9 @@ pub(crate) enum FieldKind {
     Curve,
     /// `#[gradient]`: a `Gradient` field, a 64-sample RGBA table in the uniform (`ParticleModule`).
     Gradient,
+    /// `#[mesh_sampler]`: a `Handle<Mesh>` field, uploaded as a triangle table with cumulative
+    /// areas (`ParticleModule`).
+    MeshSampler,
 }
 
 impl FieldKind {
@@ -323,7 +330,9 @@ pub(crate) fn parse_field(contract: Contract, f: &syn::Field) -> syn::Result<Opt
 fn parse_attr(contract: Contract, which: Attr, attr: &Attribute) -> syn::Result<FieldKind> {
     let c = contract.name();
     let n = which.name();
-    if matches!(which, Attr::Curve | Attr::Gradient) && !contract.allowed().contains(&which) {
+    if matches!(which, Attr::Curve | Attr::Gradient | Attr::MeshSampler)
+        && !contract.allowed().contains(&which)
+    {
         return Err(syn::Error::new(
             attr.path().span(),
             format!(
@@ -360,6 +369,10 @@ fn parse_attr(contract: Contract, which: Attr, attr: &Attribute) -> syn::Result<
                 Attr::Weight => FieldKind::Weight,
                 _ => FieldKind::Order,
             })
+        }
+        Attr::MeshSampler => {
+            no_args(contract, which, attr)?;
+            Ok(FieldKind::MeshSampler)
         }
         Attr::Curve | Attr::Gradient => {
             if !matches!(attr.meta, Meta::Path(_)) {
@@ -748,7 +761,7 @@ mod tests {
         assert!(
             e.contains(
                 "`#[texture]` is not supported on ParticleModule (supported: #[param], \
-                 #[curve], #[gradient])"
+                 #[curve], #[gradient], #[mesh_sampler])"
             ),
             "{e}"
         );
@@ -785,6 +798,7 @@ mod tests {
             for (attr, name) in [
                 (parse_quote!(#[curve]), "curve"),
                 (parse_quote!(#[gradient]), "gradient"),
+                (parse_quote!(#[mesh_sampler]), "mesh_sampler"),
             ] {
                 let e = err(contract, attr);
                 assert!(
@@ -803,6 +817,7 @@ mod tests {
         for (attr, want) in [
             (parse_quote!(#[curve]), FieldKind::Curve),
             (parse_quote!(#[gradient]), FieldKind::Gradient),
+            (parse_quote!(#[mesh_sampler]), FieldKind::MeshSampler),
         ] {
             let k = parse(Contract::ParticleModule, named(vec![attr])).unwrap();
             assert_eq!(format!("{k:?}"), format!("{:?}", Some(want)));

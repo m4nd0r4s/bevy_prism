@@ -6,7 +6,7 @@
 //! |---|---|
 //! | `bevy_prism::particles::random` | `hash_seed`; `random` ([0, 1)), `random_range`; `random2/3/4` (components in [-1, 1]); `random_direction`, `random_in_sphere`, `random_in_disc` |
 //! | `bevy_prism::particles::math` | `remap`, `remap_clamped`, `saturate`; `smooth_damp`, `smooth_damp3` (exponential, frame-rate independent); `hsv_to_rgb`; `rotate_around_axis` |
-//! | `bevy_prism::particles::shape` | `ShapeSample { position, direction }`; `point`, `sphere`, `hemisphere`, `cone`, `box_volume`, `box_surface`, `circle`, `disc`, `torus`, `line` |
+//! | `bevy_prism::particles::shape` | `ShapeSample { position, direction }`; `point`, `sphere`, `hemisphere`, `cone`, `box_volume`, `box_surface`, `circle`, `disc`, `torus`, `line`; `triangle_point`, `triangle_normal` (the pure parts of the mesh-surface sampler, which is generated per module: see [`crate::mesh_surface`]) |
 //! | `bevy_prism::particles::forces` | `gravity`, `drag` (exponential), `linear_drag`; accelerations `vortex`, `attractor`, `turbulence`, `curl_noise` (uses `bevy_prism::noise::perlin4`) |
 //! | `bevy_prism::particles::over_life` | `lut_coord`, `curve_sample`, `gradient_sample` (the tables of `#[curve]`/`#[gradient]`); `fade_in_out`, `scale_in_out`; `flipbook_frame`, `flipbook_frame_over_life` |
 //! | `bevy_prism::particles::orient` | `spin`, `face_velocity` (billboard angle), `align_to_axis`, `face_velocity_quat` (quaternions, xyzw) |
@@ -18,8 +18,8 @@
 //! and scalars (never a layout's struct, which WESL cannot abstract over), and are checked on the
 //! GPU against CPU references (`tests/blocks.rs`). The signatures follow the same policy as the
 //! rest of the Prism library: adding is compatible, renaming or changing one needs a new module
-//! version. Mesh-surface sampling and the world force-field `wind` need the sampler and the
-//! force fields of later sessions and are not part of this release.
+//! version. The world force-field `wind` needs the force fields of a later session and is not part
+//! of this release; the mesh-surface sampler is a `#[mesh_sampler]` field ([`crate::mesh_surface`]).
 
 use bevy::prelude::*;
 use prism_shader::GeneratedModulesAppExt;

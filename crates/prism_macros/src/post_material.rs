@@ -256,6 +256,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
             | FieldKind::Blend
             | FieldKind::Curve
             | FieldKind::Gradient
+            | FieldKind::MeshSampler
             | FieldKind::View(_) => {
                 unreachable!("not in PostProcessMaterial's allow-list (fields::Contract::allowed)")
             }

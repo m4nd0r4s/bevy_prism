@@ -53,6 +53,7 @@ const RESERVED_BINDINGS: &[&str] = &[
     "particles",
     "looks",
     "dead",
+    "surface_tris",
     "counters",
     "events",
     "parent_events",
@@ -170,6 +171,8 @@ fn expand(input: TokenStream) -> syn::Result<TokenStream> {
     let mut finit = Vec::new();
     let mut luts = Vec::new();
     let mut specs = Vec::new();
+    // The `#[mesh_sampler]` field (at most one: the simulation kernel's eighth storage buffer).
+    let mut sampler: Option<(Ident, syn::Type)> = None;
     if let Fields::Named(named) = &data.fields {
         for f in &named.named {
             let Some(kind) = parse_field(Contract::ParticleModule, f)? else {
@@ -211,7 +214,21 @@ fn expand(input: TokenStream) -> syn::Result<TokenStream> {
                     let name_lit = fname.to_string();
                     luts.push(quote!((#name_lit, #p::LutKind::#kind_ident)));
                 }
-                _ => unreachable!("the allow-list only has param, curve and gradient"),
+                FieldKind::MeshSampler => {
+                    check_lut_name(&fname)?;
+                    if sampler.is_some() {
+                        return Err(syn::Error::new(
+                            fname.span(),
+                            "ParticleModule: one `#[mesh_sampler]` per module (the simulation \
+                             kernel binds a single triangle table); sample a second mesh with a \
+                             second module",
+                        ));
+                    }
+                    sampler = Some((fname.clone(), fty.clone()));
+                }
+                _ => {
+                    unreachable!("the allow-list only has param, curve, gradient and mesh_sampler")
+                }
             }
         }
     } else if !matches!(data.fields, Fields::Unit) {
@@ -237,6 +254,25 @@ fn expand(input: TokenStream) -> syn::Result<TokenStream> {
          (`{module}::params`)."
     );
     let field_methods = field_methods(&specs, &p);
+    let sampler_methods = match &sampler {
+        Some((n, ty)) => {
+            let name_lit = n.to_string();
+            let check = quote_spanned!(ty.span()=> {
+                let _: fn(#ty) -> #p::__private::Handle<#p::__private::Mesh> = |x| x;
+            });
+            quote! {
+                fn mesh_sampler(&self) -> ::core::option::Option<#p::__private::Handle<#p::__private::Mesh>> {
+                    #check
+                    ::core::option::Option::Some(::core::clone::Clone::clone(&self.#n))
+                }
+
+                fn mesh_samplers() -> ::std::vec::Vec<&'static str> {
+                    ::std::vec![#name_lit]
+                }
+            }
+        }
+        None => quote!(),
+    };
     let velocity_check = collide_depth.then(|| {
         let msg =
             format!("{ident}: `collide = Depth` needs a layout with a #[particle(velocity)] field");
@@ -281,6 +317,8 @@ fn expand(input: TokenStream) -> syn::Result<TokenStream> {
             fn luts() -> ::std::vec::Vec<(&'static str, #p::LutKind)> {
                 ::std::vec![#(#luts),*]
             }
+
+            #sampler_methods
 
             #field_methods
         }
@@ -373,5 +411,42 @@ mod tests {
             e.contains("already a name in the module's generated WESL"),
             "{e}"
         );
+    }
+
+    #[test]
+    fn a_mesh_sampler_becomes_a_method_and_a_generated_function_name() {
+        let out = text(derive(quote! {
+            #[particles(shader = "vfx/shards.wesl", capacity = 64)]
+            struct Shards {
+                #[param] speed: f32,
+                #[mesh_sampler] surface: Handle<Mesh>,
+            }
+        }));
+        assert!(!out.contains("compile_error"), "{out}");
+        for needle in [
+            "fn mesh_sampler (& self)",
+            "fn mesh_samplers () -> :: std :: vec :: Vec < & 'static str >",
+            "vec ! [\"surface\"]",
+            "Clone :: clone (& self . surface)",
+        ] {
+            assert!(out.contains(needle), "missing `{needle}` in {out}");
+        }
+        // The handle is not a uniform field.
+        assert!(!out.contains("pub surface"), "{out}");
+        // The simulation kernel binds one triangle table.
+        let out = text(derive(quote! {
+            #[particles(shader = "vfx/shards.wesl", capacity = 64)]
+            struct Two {
+                #[mesh_sampler] a: Handle<Mesh>,
+                #[mesh_sampler] b: Handle<Mesh>,
+            }
+        }));
+        assert!(out.contains("one `#[mesh_sampler]` per module"), "{out}");
+        // A name the module's generated WESL already uses.
+        let out = text(derive(quote! {
+            #[particles(shader = "vfx/shards.wesl", capacity = 64)]
+            struct Clash { #[mesh_sampler] surface_tris: Handle<Mesh> }
+        }));
+        assert!(out.contains("is already a name"), "{out}");
     }
 }

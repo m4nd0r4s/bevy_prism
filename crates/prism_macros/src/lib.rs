@@ -85,7 +85,8 @@ pub fn derive_material_globals(input: TokenStream) -> TokenStream {
         weight,
         order,
         curve,
-        gradient
+        gradient,
+        mesh_sampler
     )
 )]
 pub fn derive_surface_material(input: TokenStream) -> TokenStream {
@@ -109,7 +110,8 @@ pub fn derive_surface_material(input: TokenStream) -> TokenStream {
         weight,
         order,
         curve,
-        gradient
+        gradient,
+        mesh_sampler
     )
 )]
 pub fn derive_surface_material_2d(input: TokenStream) -> TokenStream {
@@ -133,7 +135,8 @@ pub fn derive_surface_material_2d(input: TokenStream) -> TokenStream {
         weight,
         order,
         curve,
-        gradient
+        gradient,
+        mesh_sampler
     )
 )]
 pub fn derive_sprite_surface(input: TokenStream) -> TokenStream {
@@ -157,7 +160,8 @@ pub fn derive_sprite_surface(input: TokenStream) -> TokenStream {
         weight,
         order,
         curve,
-        gradient
+        gradient,
+        mesh_sampler
     )
 )]
 pub fn derive_post_process_material(input: TokenStream) -> TokenStream {
@@ -166,7 +170,8 @@ pub fn derive_post_process_material(input: TokenStream) -> TokenStream {
 
 /// Derives `ParticleModule` (a `prism_particles` simulation type):
 /// `#[particles(layout, shader, capacity, collide, name, integrate)]` (`#[vfx(..)]` is the old
-/// spelling) and `#[param]`, `#[curve]` and `#[gradient]` fields; see `prism_particles`.
+/// spelling) and `#[param]`, `#[curve]`, `#[gradient]` and `#[mesh_sampler]` fields; see
+/// `prism_particles`.
 #[proc_macro_derive(
     ParticleModule,
     attributes(
@@ -183,7 +188,8 @@ pub fn derive_post_process_material(input: TokenStream) -> TokenStream {
         weight,
         order,
         curve,
-        gradient
+        gradient,
+        mesh_sampler
     )
 )]
 pub fn derive_particle_module(input: TokenStream) -> TokenStream {
@@ -219,7 +225,8 @@ pub fn derive_particle_layout(input: TokenStream) -> TokenStream {
         weight,
         order,
         curve,
-        gradient
+        gradient,
+        mesh_sampler
     )
 )]
 pub fn derive_vfx_module(input: TokenStream) -> TokenStream {

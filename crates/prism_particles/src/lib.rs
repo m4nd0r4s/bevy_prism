@@ -79,6 +79,7 @@ mod kernels;
 pub mod layout;
 mod library;
 pub mod material;
+pub mod mesh_surface;
 pub mod module;
 pub mod pool;
 mod render;
@@ -231,7 +232,9 @@ pub mod prelude {
 /// `#[derive(ParticleModule)]`. Not public API.
 #[doc(hidden)]
 pub mod __private {
+    pub use bevy::asset::Handle;
     pub use bevy::math::{Vec3, Vec4};
+    pub use bevy::mesh::Mesh;
     pub use prism_gpu as gpu;
     pub use prism_material as material;
 }

@@ -131,6 +131,8 @@ fn against_the_clip_volume(gpu: &mut GpuTestContext, m: Mat4, what: &str) {
     );
 }
 
+// glam's projection helpers moved; the old names compute the same matrices.
+#[allow(deprecated)]
 #[prism_test]
 fn spheres_are_culled_like_bevy_does(gpu: &mut GpuTestContext) {
     gpu.app().add_plugins(PrismParticlesPlugin);

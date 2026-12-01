@@ -110,3 +110,29 @@ fn torus(seed: u32, major: f32, minor: f32) -> ShapeSample {
 fn line(seed: u32, a: vec3<f32>, b: vec3<f32>) -> ShapeSample {
     return ShapeSample(mix(a, b, random(seed)), vec3<f32>(0.0, 1.0, 0.0));
 }
+
+// --- Mesh surface (`#[mesh_sampler]`) ---
+//
+// A module with a `#[mesh_sampler] surface: Handle<Mesh>` field gets, in its generated bindings
+// (`prism_generated::<module>`), a function `surface(seed: u32) -> ShapeSample`: a point on the
+// mesh's surface chosen uniformly **by area** (a triangle with probability proportional to its
+// area, then a uniform point on it), and the triangle's normal as the direction, in the mesh's
+// local space. These two blocks are the pure parts of it.
+
+// A uniform point of the triangle `abc` from two random numbers in [0, 1) (the square-root
+// parameterisation: every point is equally likely).
+fn triangle_point(a: vec3<f32>, b: vec3<f32>, c: vec3<f32>, r1: f32, r2: f32) -> vec3<f32> {
+    let s = sqrt(r1);
+    return a * (1.0 - s) + b * (s * (1.0 - r2)) + c * (s * r2);
+}
+
+// The unit normal of the triangle `abc` (counter-clockwise: toward the viewer); a degenerate
+// triangle gives +Y.
+fn triangle_normal(a: vec3<f32>, b: vec3<f32>, c: vec3<f32>) -> vec3<f32> {
+    let n = cross(b - a, c - a);
+    let l = length(n);
+    if l < 1.0e-12 {
+        return vec3<f32>(0.0, 1.0, 0.0);
+    }
+    return n / l;
+}

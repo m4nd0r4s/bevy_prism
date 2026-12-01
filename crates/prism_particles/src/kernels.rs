@@ -395,11 +395,54 @@ pub fn lut_functions(luts: &[(&str, LutKind)]) -> String {
     s
 }
 
+/// WESL appended to `prism_generated::<module>`: one function per `#[mesh_sampler]` field, over the
+/// triangle table in `surface_tris` (three `vec4`s per triangle: `a` and the cumulative share of
+/// the surface area up to and including this triangle in `w`, `b`, `c`; see
+/// [`crate::mesh_surface`]). Needs `ShapeSample`, `triangle_point`, `triangle_normal`, `random` and
+/// `hash_seed` imported.
+pub fn mesh_sampler_functions(names: &[&str]) -> String {
+    let mut s = String::new();
+    for name in names {
+        s.push_str(&format!(
+            "\n// `#[mesh_sampler]` `{name}`: a point of the mesh's surface, uniform by area, and the\n\
+             // triangle's normal (local space). Without a loaded mesh: the origin, +Y.\n\
+             fn {name}(seed: u32) -> ShapeSample {{\n\
+             \x20   let n = arrayLength(&surface_tris) / 3u;\n\
+             \x20   let u = random(hash_seed(seed, 0x5eedu));\n\
+             \x20   var lo = 0u;\n\
+             \x20   var hi = max(n, 1u) - 1u;\n\
+             \x20   while lo < hi {{\n\
+             \x20       let mid = (lo + hi) / 2u;\n\
+             \x20       if surface_tris[mid * 3u].w >= u {{\n\
+             \x20           hi = mid;\n\
+             \x20       }} else {{\n\
+             \x20           lo = mid + 1u;\n\
+             \x20       }}\n\
+             \x20   }}\n\
+             \x20   let a = surface_tris[lo * 3u].xyz;\n\
+             \x20   let b = surface_tris[lo * 3u + 1u].xyz;\n\
+             \x20   let c = surface_tris[lo * 3u + 2u].xyz;\n\
+             \x20   let r1 = random(hash_seed(seed, 0xa11ceu));\n\
+             \x20   let r2 = random(hash_seed(seed, 0xb0bu));\n\
+             \x20   return ShapeSample(triangle_point(a, b, c, r1, r2), triangle_normal(a, b, c));\n\
+             }}\n"
+        ));
+        // The block's own name (`shape::mesh_surface` of the proposal): the one sampler of the module.
+        if *name != "mesh_surface" {
+            s.push_str(&format!(
+                "\n// The same as `{name}`, under the name the shape blocks use.\n\
+                 fn mesh_surface(seed: u32) -> ShapeSample {{\n    return {name}(seed);\n}}\n"
+            ));
+        }
+    }
+    s
+}
+
 /// Simulation kernel of a module type: update, spawn and events (`frame.phase`), for all the
 /// instances of the type at once. The bindings module is `prism_generated::<module>` (which the
-/// user module imports to read `params`). Seven storage buffers (the WebGPU default limit is
-/// eight): in the events phase `events` is the *parent's* buffer (the type's own is not written
-/// then).
+/// user module imports to read `params`). Eight storage buffers (the WebGPU default limit, the
+/// last one the `#[mesh_sampler]` table): in the events phase `events` is the *parent's* buffer
+/// (the type's own is not written then).
 #[derive(Component)]
 pub(crate) struct ParticleSim<M: ParticleModule> {
     pub particles: GpuBuffer<ParticleCore>,
@@ -409,6 +452,8 @@ pub(crate) struct ParticleSim<M: ParticleModule> {
     pub instances: GpuBuffer<ParticleInstance>,
     pub events: GpuBuffer<DeathEvent>,
     pub requests: GpuBuffer<SpawnRequest>,
+    /// The triangle table of the module's `#[mesh_sampler]` (a one-triangle dummy without one).
+    pub tris: GpuBuffer<Vec4>,
     pub params: M::Params,
     pub frame: ParticleFrame,
     pub _m: PhantomData<fn() -> M>,
@@ -424,6 +469,7 @@ impl<M: ParticleModule> Clone for ParticleSim<M> {
             instances: self.instances.clone(),
             events: self.events.clone(),
             requests: self.requests.clone(),
+            tris: self.tris.clone(),
             params: self.params,
             frame: self.frame,
             _m: PhantomData,
@@ -470,13 +516,14 @@ impl<M: ParticleModule> Kernel for ParticleSim<M> {
             storage::<ParticleInstance>("instances", 4, Access::Read, false),
             storage::<DeathEvent>("events", 5, Access::ReadWrite, false),
             storage::<SpawnRequest>("requests", 6, Access::Read, false),
+            storage::<Vec4>("surface_tris", 7, Access::Read, false),
             KernelBinding::uniform::<M::Params>(
                 "params",
-                7,
+                8,
                 std::any::type_name::<M::Params>(),
                 SIM_LOC,
             ),
-            KernelBinding::uniform::<ParticleFrame>("frame", 8, "ParticleFrame", SIM_LOC),
+            KernelBinding::uniform::<ParticleFrame>("frame", 9, "ParticleFrame", SIM_LOC),
         ]
     }
 
@@ -489,6 +536,7 @@ impl<M: ParticleModule> Kernel for ParticleSim<M> {
             KernelResource::Buffer(self.instances.id()),
             KernelResource::Buffer(self.events.id()),
             KernelResource::Buffer(self.requests.id()),
+            KernelResource::Buffer(self.tris.id()),
             KernelResource::uniform(&self.params),
             KernelResource::uniform(&self.frame),
         ]
@@ -505,6 +553,15 @@ impl<M: ParticleModule> Kernel for ParticleSim<M> {
                 1,
             );
             source.push_str(&lut_functions(&luts));
+        }
+        let samplers = M::mesh_samplers();
+        if !samplers.is_empty() {
+            source = source.replacen(
+                '\n',
+                "\nimport bevy_prism::particles::shape::{ShapeSample, triangle_point, triangle_normal};\nimport bevy_prism::particles::random::{random, hash_seed};\n",
+                1,
+            );
+            source.push_str(&mesh_sampler_functions(&samplers));
         }
         (Self::MODULE, source)
     }
@@ -547,8 +604,8 @@ mod tests {
     }
 
     /// The per-stage accounting of docs/guide/vfx.md: no stage of an arena binds more than the 8
-    /// storage buffers the WebGPU default allows. The gather kernel sits exactly at the limit, so
-    /// adding a binding to it needs a stage of its own.
+    /// storage buffers the WebGPU default allows. The simulation and the gather kernels sit exactly at
+    /// the limit, so adding a binding to either needs a stage of its own.
     #[test]
     fn no_stage_binds_more_than_eight_storage_buffers() {
         let stages: [(&str, usize); 11] = [
@@ -570,7 +627,7 @@ mod tests {
         for (name, n) in stages {
             assert!(n <= 8, "stage `{name}` binds {n} storage buffers");
         }
-        assert_eq!(storage::<ParticleSim<Probe>>(), 7);
+        assert_eq!(storage::<ParticleSim<Probe>>(), 8);
         assert_eq!(storage::<ParticleGather>(), 8);
     }
 }

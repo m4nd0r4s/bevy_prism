@@ -338,6 +338,9 @@ impl Row {
 /// The GPU side of an arena, created by the `init` system of the type's module.
 struct ArenaGpu {
     buffers: ParticleBuffers,
+    /// The mesh of the module's `#[mesh_sampler]` the triangle table was built from, and the length
+    /// it holds (`0`: still the dummy).
+    sampler: Option<(AssetId<Mesh>, u32)>,
     owned: Vec<Entity>,
     /// The counters' CPU mirror, created when something needs the readback (see
     /// [`Arena::wants_mirror`]): a mirror costs a command buffer per frame, so a type that nobody
@@ -1072,6 +1075,7 @@ fn init<M: ParticleModule>(
         );
         a.gpu = Some(ArenaGpu {
             buffers,
+            sampler: None,
             owned,
             mirror: None,
             table_len,
@@ -1256,7 +1260,17 @@ fn prepare<M: ParticleModule>(
     mut recipes: ResMut<ParticleRecipes>,
     mut jobs: ParticleJobs,
     cameras: Query<(&Frustum, &Camera, Option<&RenderLayers>)>,
+    meshes: Res<Assets<Mesh>>,
+    mut mesh_events: MessageReader<AssetEvent<Mesh>>,
+    mut changed_meshes: Local<HashSet<AssetId<Mesh>>>,
 ) {
+    // Meshes that changed since the sampler tables were last built (read before the gate below,
+    // so a change while the shaders load is not lost).
+    for e in mesh_events.read() {
+        if let AssetEvent::Added { id } | AssetEvent::Modified { id } = e {
+            changed_meshes.insert(*id);
+        }
+    }
     // Commands from earlier frames still queued (shaders loading): don't stack another one.
     if queue.is_some_and(|q| !q.is_empty()) {
         return;
@@ -1296,6 +1310,9 @@ fn prepare<M: ParticleModule>(
             continue;
         };
         let params = module.params();
+        if let (Some(handle), Some(g)) = (module.mesh_sampler(), a.gpu.as_mut()) {
+            upload_sampler(g, handle.id(), &meshes, &changed_meshes, &mut gpu, &a.name);
+        }
         a.step(&frusta, dt_frame, now, frame_count.0, &mut gpu);
         let Some(g) = a.gpu.as_ref() else { continue };
         let step = TypeStep {
@@ -1315,6 +1332,45 @@ fn prepare<M: ParticleModule>(
         };
         queue_type::<M>(&mut recipes, &g.buffers, params, &step, &mut jobs);
     }
+    changed_meshes.clear();
+}
+
+/// Builds the type's triangle table from the module's `#[mesh_sampler]` mesh once it is loaded, and
+/// again when the asset changes.
+fn upload_sampler(
+    g: &mut ArenaGpu,
+    id: AssetId<Mesh>,
+    meshes: &Assets<Mesh>,
+    changed: &HashSet<AssetId<Mesh>>,
+    gpu: &mut GpuAssets,
+    name: &str,
+) {
+    let stale = match g.sampler {
+        None => true,
+        Some((built, _)) => built != id || changed.contains(&id),
+    };
+    if !stale {
+        return;
+    }
+    // Not loaded yet: the dummy table stays, and this runs again next frame.
+    let Some(mesh) = meshes.get(id) else {
+        return;
+    };
+    let Some(table) = crate::mesh_surface::triangle_table(mesh) else {
+        if g.sampler.is_none() {
+            warn!(
+                "emitter type `{name}`: the `#[mesh_sampler]` mesh has no surface to sample (it \
+                 needs a triangle list with Float32x3 positions in the main world and some area)"
+            );
+            // Do not warn again for this mesh.
+            g.sampler = Some((id, 0));
+        }
+        return;
+    };
+    let surface = &g.buffers.surface;
+    gpu.resize(surface, table.len() as u64);
+    gpu.write_range(surface, 0, &table);
+    g.sampler = Some((id, table.len() as u32));
 }
 
 impl Arena {

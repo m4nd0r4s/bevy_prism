@@ -285,7 +285,8 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
             | FieldKind::Weight
             | FieldKind::Order
             | FieldKind::Curve
-            | FieldKind::Gradient => {
+            | FieldKind::Gradient
+            | FieldKind::MeshSampler => {
                 unreachable!("not in SurfaceMaterial2d's allow-list (fields::Contract::allowed)")
             }
             FieldKind::Variant => {
