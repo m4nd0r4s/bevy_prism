@@ -317,7 +317,7 @@ Per **emitter type** (not per instance), in this order across all types:
 2. Per camera (`AfterPrepass`), with collision or sorting: collision against the prepass depth/normal and the sort key (an instance that is culled or hidden is not drawn).
 3. `Compact` of the live particles → `RadixSort` (if sorted) → `ArgsFromCount` → instance gather (which also counts the draw-order inversions with `with_stats`) → indirect draw (`GpuInstances::indirect_at` + `InstancedMaterial`).
 
-Cost, in `particles` (1M, sorted, with collision; M4 Pro): 3.77 to 3.81 ms of GPU per frame in this release, against 3.88 to 3.90 ms in V1 and 3.68 ms in v0.5.0 (see the "Deviations" sections of the proposal). A particle lives in two buffers (the 32 B core that collision and sorting read, and the cold attributes, written only when they change).
+Cost, in `particles` (1M, sorted, with collision; M4 Pro): 3.75 to 3.81 ms of GPU per frame in this release, against 3.79 to 3.90 ms for the V1 build measured alternately (the machine state moves it by about 0.1 ms) and 3.68 ms in v0.5.0 (see the "Deviations" sections of the proposal). A particle lives in two buffers (the 32 B core that collision and sorting read, and the cold attributes, written only when they change).
 
 ## 11. Limits
 
@@ -444,4 +444,4 @@ M4 Pro, release, `PRISM_GPU_TIMINGS=1` (`PRISM_GPU_TIMINGS_NODES=1` for each nod
 | 46 | arena | 11 | 0.13 ms | 1.0 ms |
 | 322 | arena | 11 | 0.12 ms | 1.9 ms |
 
-The 1M `particles` example does not regress: 3.77 to 3.81 ms per frame (before the final A/B: 4.17 ms with the stats pass of V1, which is why the inversion count moved into the gather kernel), against 3.88 to 3.90 ms in V1, measured alternately on the same machine state.
+The 1M `particles` example does not regress: 3.75 to 3.81 ms per frame (before the final A/B: 4.17 ms with the stats pass of V1, which is why the inversion count moved into the gather kernel), against 3.88 to 3.90 ms in V1, measured alternately on the same machine state.

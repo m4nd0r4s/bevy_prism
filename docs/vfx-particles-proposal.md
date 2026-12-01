@@ -634,7 +634,7 @@ Session V2 (prism-9g0.3, with prism-9g0.14) as built, against the text above. Ev
 
 **Performance (§4.4)**
 
-- `particles` (1M, sorted, collision; `PRISM_GPU_TIMINGS=1`, release, M4 Pro): 3.77 to 3.81 ms in this session's final runs, against 3.88 to 3.90 ms for V1 measured alternately on the same machine state (the first arena build measured 4.17 ms with V1's stats pass; moving the inversion count into the gather kernel fixed it).
+- `particles` (1M, sorted, collision; `PRISM_GPU_TIMINGS=1`, release, M4 Pro): 3.75 to 3.81 ms in this session's final runs, against 3.88 to 3.90 ms for V1 measured alternately on the same machine state (the first arena build measured 4.17 ms with V1's stats pass; moving the inversion count into the gather kernel fixed it).
 - 300 one-shots of a 64-particle type (`vfx_impacts`, `PRISM_IMPACTS_BENCH`): **11 dispatches per frame** (10 unsorted) and 0.12 ms of GPU for 322 live one-shots, against 246 dispatches for 6 `ParticleEffect`s, 615 for 15, 902 for 22 (and a lost device from ~46). The proposal's target of 6 dispatches per type is not met (Compact is 6 of them; prism-9g0.29): the count is constant in the instances, which is the point. An empty frame (types defined, nothing alive) records no dispatch.
 - The GPU node timer holds 256 passes, so the v1 GPU times beyond ~250 dispatches in the guide are a floor. `PRISM_GPU_TIMINGS_NODES=1` (new) prints each node's mean time.
 
