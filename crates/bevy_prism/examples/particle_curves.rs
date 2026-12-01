@@ -2,7 +2,7 @@
 //! curve of its life and whose color comes from a gradient, with the inspector's Particles panel
 //! to edit them (VFX session V1+: the curve and gradient editors, `docs/guide/inspector.md`).
 //!
-//! One emitter, one module (`assets/vfx/curve_sparks.wesl`), one `StdParticleMaterial` with a
+//! One emitter (an `Emitter` with `Spawn::rate`, played by a `VfxPlayer`), one module (`assets/vfx/curve_sparks.wesl`), one `StdParticleMaterial` with a
 //! texture drawn here in code (a four-pointed glint), so the example ships no art. Open the
 //! inspector with `F12`, go to the **Particles** tab, click the sparkline of `size_over_life` or
 //! the strip of `color_over_life`, and drag a key, double-click the plot, pick a preset, recolor a
@@ -25,8 +25,11 @@ use bevy_prism::example::{
     ExampleCaptureCamera, ExampleCheck, PrismExamplePlugin, fixed_step_under_check,
 };
 use bevy_prism::material::Blend;
-use bevy_prism::particles::{Curve, Gradient};
+use bevy_prism::particles::{Curve, Gradient, Spawn};
 use bevy_prism::prelude::*;
+
+/// The emitter type of the glints (one arena; `ParticleTypes::counters` reads its stats).
+static SPARKS: EmitterType = EmitterType::new("curve_sparks");
 
 #[cfg(feature = "inspector")]
 #[path = "support/curves_inspector.rs"]
@@ -136,6 +139,8 @@ fn inspector_script(world: &mut World) {
 
 fn setup(
     mut commands: Commands,
+    mut types: ResMut<ParticleTypes>,
+    mut sets: ResMut<Assets<EmitterSet>>,
     mut modules: ResMut<Assets<CurveSparks>>,
     mut materials: ResMut<Assets<StdParticleMaterial>>,
     mut images: ResMut<Assets<Image>>,
@@ -145,12 +150,18 @@ fn setup(
             .with_texture(images.add(glint_texture()))
             .with_blend(Blend::Additive),
     );
+    types
+        .define(
+            &SPARKS,
+            Emitter::new(modules.add(CurveSparks::new()))
+                .spawn(Spawn::rate(RATE))
+                .sort(ParticleSort::None)
+                .render(ParticleRender::billboard(glint))
+                .with_stats(),
+        )
+        .expect("the module is registered");
     commands.spawn((
-        ParticleEffect::new(modules.add(CurveSparks::new()))
-            .spawn_rate(RATE)
-            .sort(ParticleSort::None)
-            .render(ParticleRender::billboard(glint))
-            .with_stats(),
+        VfxPlayer::new(sets.add(EmitterSet::single_of(SPARKS))),
         Transform::from_xyz(0.0, 0.0, 0.0),
     ));
     commands.spawn((
@@ -190,7 +201,10 @@ fn glint_texture() -> Image {
 
 /// Check: the live count settles near rate x mean life (spawns are requested by the CPU at
 /// `RATE` per second of the fixed step; each glint lives `LIFE` seconds on average).
-fn verify(stats: Single<&ParticleEffectStats>, mut check: ResMut<ExampleCheck>) {
+fn verify(types: Res<ParticleTypes>, mut check: ResMut<ExampleCheck>) {
+    let Some(stats) = types.counters(&SPARKS) else {
+        return;
+    };
     let want = RATE * LIFE;
     let alive = stats.alive as f32;
     // Only judge once the column has had time to fill (the readback lags a couple of frames).
