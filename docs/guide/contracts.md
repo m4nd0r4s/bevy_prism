@@ -24,6 +24,8 @@ Prism has several derives, and the name of each one tells you **who owns the ent
 | `PostProcessMaterial` | `post()` | The render graph node, the full-screen pass, the source and destination targets, the prepass inputs the effect asks for (`reads(..)`) | A full-screen effect on a camera |
 | `VfxModule` | `spawn()` and `update()` | The particle buffers, the dead list, spawn rate and bursts, dispatch, collision, sorting, drawing | GPU particles |
 
+The [particles proposal](../vfx-particles-proposal.md) renames `VfxModule` to `ParticleModule` and extends it; it stays the same contract (and `VfxModule` stays as a deprecated alias for one release).
+
 Two reading rules:
 
 1. **Hooks, not entry points.** If the table says "hook" the function has a fixed signature and Prism calls it. If it says "entry point" (only `Kernel`) *you* decide the workgroup size, the threads and what each one does.

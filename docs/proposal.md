@@ -617,8 +617,8 @@ app.add_material_globals::<Weather>();
 | `PostProcessMaterial` | **`FullscreenMaterial`** + `schedule_configs` | `fn post(in: PostInput) -> vec4` with `bevy_prism::scene::*`; `#[post(stage = BeforeTonemap \| AfterTonemap)]`, `weight` |
 | `SurfaceMaterial2d` | **`MaterialExtension2d` / `ExtendedMaterial2d`** on top of `ColorMaterial` | `fn surface2d(in) -> Surface2d` |
 | `SpriteSurface` | **`SpriteMeshMaterial`** (sprites on `Mesh2d`, with `Sprite::alpha_mode`) | `fn sprite(in) -> vec4`, with access to `sample_sprite_texture`/`get_final_color` |
-| `UiSurfaceMaterial` | `UiMaterial` | `fn ui(in) -> vec4` |
-| `DecalMaterial` | Bevy decals | `fn decal(in) -> Surface` |
+| `UiSurfaceMaterial` (its own derive: `UiMaterial` is another Bevy trait) | `UiMaterial` | `fn ui(in) -> vec4` |
+| decals (a `SurfaceMaterial` attribute, not a derive; [decisions D8](decisions.md#d8--when-a-new-derive-is-justified)) | Bevy decals | `surface()` (the same hook) |
 | `SkyMaterial` | skybox / atmosphere | `fn sky(dir) -> vec3` |
 
 ### 9.10 Future: surface in mesh shaders

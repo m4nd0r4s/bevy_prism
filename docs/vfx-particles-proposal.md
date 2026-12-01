@@ -2,6 +2,7 @@
 
 > Status: **proposal**, waiting for the author's decision (2026-11-28). Baseline: Prism 0.5.0 (`prism_vfx` v1, [`docs/guide/vfx.md`](guide/vfx.md)), Bevy 0.20.1.
 > Nothing here is implemented yet. API names are proposals and may change in the design doc of the session that implements them.
+> Updated 2026-12-01 for [decision D8](decisions.md#d8--when-a-new-derive-is-justified) (when a new derive is justified): `ParticleModule` is `VfxModule` renamed and extended, `ParticleLayout` is the only new derive, and §0.1 lists what has no derive.
 
 ## 0. Summary
 
@@ -16,12 +17,26 @@ The proposal splits the feature into **two layers with two crates**:
 
 Six principles, all of them already true for the rest of Prism:
 
-1. **Single source.** A Rust type declares layout and parameters; Prism generates the WESL module, so Rust and WESL never disagree (the same model as `GpuType`, `SurfaceMaterial` and `ComputeJob`).
-2. **Code first, data second, graph third.** Every feature is usable from code with no assets. `.vfx.ron` assets add hot reload, save-back and the inspector. The Phase 6 shader graph will generate the same WESL modules.
+1. **Single source.** A Rust type declares layout and parameters; Prism generates the WESL module, so Rust and WESL never disagree (the same model as `GpuType`, `SurfaceMaterial` and `Kernel`).
+2. **Code first, data second, graph third.** Every feature is usable from code with no assets. `.vfx.ron` assets add hot reload, save-back and the inspector. The Phase 6 shader graph will generate WESL for the same contracts (the `spawn()`/`update()` hooks), so it needs no derive of its own.
 3. **Pay only for what you use.** Sorting, collision, neighbours, events and ribbons are opt-in. Each one adds passes only to effects that ask for it.
 4. **Batched by type, not by instance.** 300 hit-spark instances are **one** dispatch per stage, not 300. This is the biggest architectural change from v1.
 5. **Gameplay-friendly lifecycle.** Fire-and-forget one-shots, attach to entities, stop gracefully, pool everything, zero allocations per spawn in steady state.
 6. **Observable and testable.** Live counters, per-stage GPU timings, a particle picker in the inspector, deterministic seeds, and headless tests with `prism_test`.
+
+### 0.1 Derives: one new, the rest are renames, attributes and plain Rust
+
+Following [decision D8](decisions.md#d8--when-a-new-derive-is-justified) (a new derive only when Prism owns a new entry point or pipeline with a different hook signature), this proposal adds **one** derive:
+
+| Piece | Derive? | Why |
+|---|---|---|
+| `ParticleLayout` | **Yes, the only new derive** | A data derive (like `GpuType`): roles and the hot/cold split generate two storage layouts, a WESL struct and `load`/`store` helpers. It has no hooks. |
+| `ParticleModule` | **No new derive**: it is `VfxModule` **renamed and extended**. `VfxModule` stays as a deprecated alias for one release. | The simulation kernel and its `spawn()`/`update()` hooks are the ones `VfxModule` already owns. What grows is the attribute list, through the shared field model (`prism_macros::fields`): `layout = ..` and `events(..)` in `#[particles(..)]` (`#[vfx(..)]` stays accepted as the old spelling), and the field attributes `#[texture]`, `#[curve]` and `#[gradient]` (the last two are reserved names today). |
+| `Emitter`, `ParticleEffect`, `VfxCommands` | No | Builders and components in plain Rust. |
+| Particle renderers (billboard, stretched, mesh, ribbon) and `StdParticleMaterial` | No: they **reuse `SurfaceMaterial`** with a particle vertex hook (§2.9) | Particles are drawn through the same material pipeline as any instanced mesh. Only `vertex()` differs, and `vertex()` is already a `SurfaceMaterial` hook. |
+| `Vfx` asset, `.vfx.ron`, `VfxPlayer`, tracks | No | Assets and components that compose existing pieces. Prism owns no new entry point here. |
+| Typed GPU to CPU events | No (`GpuType` plus `add_particle_event`) | The event is a plain `GpuType` struct. |
+| The Phase 6 shader graph | No | It generates WESL for the existing contracts. |
 
 ## 1. What v1 has, and what is missing
 
@@ -44,11 +59,11 @@ Six principles, all of them already true for the rest of Prism:
 
 | Concept | Meaning |
 |---|---|
-| **Layout** | The attributes each particle carries. A Rust struct with `#[derive(ParticleLayout)]`. Generates a WESL struct and decides the GPU memory split. |
-| **Module** | The logic: WESL functions `spawn`, `update`, and optional hooks (`on_death`, `on_collide`). A Rust struct with `#[derive(ParticleModule)]` that names the layout, the shader and the parameters. |
+| **Layout** | The attributes each particle carries. A Rust struct with `#[derive(ParticleLayout)]`, the only new derive of this proposal (§0.1). Generates a WESL struct and decides the GPU memory split. |
+| **Module** | The logic: WESL functions `spawn`, `update`, and optional hooks (`on_death`, `on_collide`). A Rust struct with `#[derive(ParticleModule)]`, which is v1's `#[derive(VfxModule)]` renamed and extended (§0.1); it names the layout, the shader and the parameters. |
 | **Emitter** | A module plus a spawner, a capacity, a renderer and the opt-in stages (sort, collision, neighbours, events). The unit the GPU simulates. |
 | **Instance** | One live use of an emitter in the world (an entity). Instances of the same emitter type share pipelines and dispatches. |
-| **Renderer** | How live particles become pixels: billboard, stretched billboard, mesh, ribbon, or custom. |
+| **Renderer** | How live particles become pixels: billboard, stretched billboard, mesh, ribbon, or custom. Always drawn by a `SurfaceMaterial` (§2.9). |
 
 ### 2.2 Layouts
 
@@ -76,9 +91,11 @@ struct Ember {
 
 ### 2.3 Modules
 
+`ParticleModule` is the `VfxModule` derive of v1, renamed and with more attributes. A v1 module keeps compiling through the deprecated alias (§5). The new attributes come from the shared field model that every Prism derive uses, so `#[param]` and `#[texture]` mean here what they mean in `SurfaceMaterial`, and `#[curve]` and `#[gradient]` are the reserved names that this session turns on for this derive.
+
 ```rust
 #[derive(ParticleModule, Asset, TypePath, Clone)]
-#[particles(layout = Ember, shader = "vfx/embers.wesl", capacity = 20_000)]
+#[particles(layout = Ember, shader = "vfx/embers.wesl", capacity = 20_000)]   // v1 spelling: #[vfx(shader = .., capacity = ..)]
 struct Embers {
     #[param] lift: f32,
     #[param] turbulence: f32,
@@ -143,7 +160,7 @@ fn on_collide(in: CollideInput, p: Ember) -> Ember {
 
 | Module | Blocks |
 |---|---|
-| `shape` | `point`, `sphere`, `hemisphere`, `cone`, `box_volume`, `box_surface`, `circle`, `torus`, `line`, `mesh_surface` (area-weighted, needs `#[mesh_sampler]`), `skinned_mesh_surface` (later) |
+| `shape` | `point`, `sphere`, `hemisphere`, `cone`, `box_volume`, `box_surface`, `circle`, `torus`, `line`, `mesh_surface` (area-weighted, needs a `#[mesh_sampler]` field, one more attribute of the shared vocabulary), `skinned_mesh_surface` (later) |
 | `forces` | `gravity`, `drag`, `linear_drag`, `vortex`, `attractor`, `turbulence`, `curl_noise` (needs prism-0cz.16 `noise` 4D), `wind` (reads world force fields, §2.7) |
 | `over_life` | `fade_in_out`, `scale_in_out`, `flipbook_frame(age, fps, frames)` |
 | `orient` | `face_velocity`, `align_to_axis`, `spin` |
@@ -201,8 +218,10 @@ Expected outcome: dispatch count per frame stays proportional to the number of *
 Typed, batched GPU→CPU events with the same latency rules as readback (typically 1–3 frames):
 
 ```rust
-#[derive(GpuType, ParticleEvent, Clone, Copy)]
+#[derive(GpuType, Clone, Copy)]                     // no derive of its own: any GpuType can be an event
 struct RaindropHit { pos: Vec3, speed: f32 }
+
+app.add_particle_event::<RaindropHit>();
 
 fn splash_audio(mut hits: ParticleEvents<RaindropHit>, mut audio: ResMut<SplashMixer>) {
     for hit in hits.read() {
@@ -222,7 +241,7 @@ On the GPU, `emit_event(RaindropHit { .. })` appends to a bounded buffer (`#[eve
 | `::oriented(mat, axis)` | shockwave rings, ground decals | faces a fixed or per-particle axis |
 | `::mesh(mesh, mat)` | debris, leaves, shell casings | instanced mesh with `rotation` and `size`; `mesh_index` picks from a list |
 | `::ribbon(mat)` | trails, sword swipes, lightning | strips joined by `ribbon_id` + `ribbon_order`; UV along length; width curve |
-| `::custom::<M>()` | anything | any `SurfaceMaterial` implementing `ParticleMaterial` (today's `VfxMaterial`) |
+| `::custom::<M>()` | anything | any `SurfaceMaterial` implementing `ParticleMaterial` (today's `VfxMaterial`) with your own `vertex()` |
 
 A **built-in material**, `StdParticleMaterial`, covers most effects with no WESL at all:
 
@@ -238,7 +257,7 @@ StdParticleMaterial {
 }
 ```
 
-Custom materials remain first-class: `ParticleMaterial` is just `SurfaceMaterial` plus access to the particle (`particle(in)` in WESL, which reads the layout's look attributes), so everything from the surface material guide still applies: variants, textures, hot reload and debug views.
+**Renderers are not a new contract.** A particle renderer reuses `SurfaceMaterial`: the material is an ordinary `#[derive(SurfaceMaterial)]` whose `vertex()` hook is a particle vertex hook, a function from the library that places each particle's quad, stretched quad, mesh or ribbon segment from the particle buffers (`bevy_prism::particles::draw::billboard`, `::stretched`, `::oriented`, `::mesh`, `::ribbon`; `billboard` is v1's `bevy_prism::vfx::draw::billboard`). `surface()` then shades the result and can read the particle through `particle(in)` in WESL, which reads the layout's look attributes. `ParticleMaterial` is a trait the material implements to receive the particle buffers (today's `VfxMaterial::set_instances`), not a derive. So everything from the surface material guide still applies: variants, textures, `light@1`, hot reload and debug views, and `StdParticleMaterial` is simply a `SurfaceMaterial` that Prism ships.
 
 ### 2.10 Particles without VFX
 
@@ -259,7 +278,7 @@ commands.spawn((
 ));
 ```
 
-This is also the natural home for the author's n-body experiments: an immortal emitter, a custom integrator, and either all-pairs tiles (a `ComputeJob` stage that reads the hot buffer) or the neighbour grid.
+This is also the natural home for the author's n-body experiments: an immortal emitter, a custom integrator, and either all-pairs tiles (a hand-written `Kernel` stage that reads the hot buffer: the "contract not enough, drop down to `Kernel`" path of the [contracts guide](guide/contracts.md)) or the neighbour grid.
 
 ## 3. VFX systems (`prism_vfx`)
 
@@ -267,10 +286,10 @@ This is also the natural home for the author's n-body experiments: an immortal e
 
 | Concept | Meaning |
 |---|---|
-| **VFX system** | An asset (`Vfx`, from code or `.vfx.ron`) that composes emitters and tracks with a duration and looping rule. |
+| **VFX system** | An asset (`Vfx`, from code or `.vfx.ron`) that composes emitters and tracks with a duration and looping rule. No derive: it is data that names existing modules and materials. |
 | **Track** | Something that happens over time: an emitter's spawn window, a light flash, a mesh flash, a decal, a post-process pulse, a camera shake, a gameplay event. |
 | **Parameter** | A named, typed input of the system (`color`, `scale`, `intensity`, `direction`) bound by gameplay per instance and routed to emitters and tracks. |
-| **VFX instance** | `VfxPlayer` component on an entity: plays a system, owns the emitter instances it spawned, and reports its state. |
+| **VFX instance** | `VfxPlayer` component on an entity: plays a system, owns the emitter instances it spawned, and reports its state. A plain component, no derive. |
 
 ### 3.2 Playing effects from gameplay
 
@@ -294,7 +313,9 @@ fn engine_off(mut players: Query<&mut VfxPlayer>) {
     }
 }
 
-// Typed parameters, generated from the asset (optional; strings work too):
+// Typed parameters (optional; strings work too): a plain struct the game writes and
+// implements `VfxParams` for by hand. A system's parameter list is data, so there is
+// nothing for a derive to own.
 player.params_mut::<ExplosionParams>().intensity = 3.0;
 ```
 
@@ -302,7 +323,7 @@ player.params_mut::<ExplosionParams>().intensity = 3.0;
 
 ### 3.3 `.vfx.ron`
 
-A composite explosion, written as data. Every field is optional with sensible defaults; `type:` names Rust modules exactly like `.mat.ron` does:
+A composite explosion, written as data. It has no derive: `.vfx.ron` is an asset format over existing pieces. Every field is optional with sensible defaults; `type:` names Rust modules exactly like `.mat.ron` does, through the schema impl that `#[derive(ParticleModule)]` generates for its `#[param]`, `#[texture]`, `#[curve]` and `#[gradient]` fields (as `#[derive(SurfaceMaterial)]` does for `.mat.ron`):
 
 ```ron
 // assets/vfx/explosion.vfx.ron
@@ -384,13 +405,13 @@ let handle = vfx_assets.add(explosion);
 
 ### 3.5 Non-particle tracks
 
-Tracks reuse what Prism and Bevy already have, so they add no new rendering paths:
+Tracks reuse what Prism and Bevy already have, so they add no new rendering paths and no derive:
 
 | Track | Built on |
 |---|---|
 | `Light` | a pooled `PointLight`/`SpotLight` with intensity and colour curves |
 | `MeshFlash` | a pooled mesh with a `SurfaceMaterial` whose params follow curves (shockwave sphere, muzzle flash) |
-| `Decal` | Bevy's decals today; `DecalMaterial` when prism-0cz.8 lands |
+| `Decal` | Bevy's decals today; a `SurfaceMaterial` with the decal attribute when prism-0cz.8 lands (decals are an attribute, not a derive: [D8](decisions.md#d8--when-a-new-derive-is-justified)) |
 | `PostPulse` | a `PostProcessMaterial` weight curve (heat haze, chromatic hit) |
 | `CameraShake` | an event with amplitude and decay; a tiny default system applies it to the active camera, replaceable by the game's own |
 | `Event` | a typed Bevy event at time `t`, for audio and gameplay |
@@ -454,8 +475,8 @@ Same seed + same `dt` sequence = bit-identical particles on the same adapter. Go
 
 ## 5. Migration from v1
 
-- `VfxModule` → `ParticleModule` with `layout = StdParticle` by default; `ParticleEffect` stays for one release as a thin wrapper around a one-emitter `VfxPlayer`, with deprecation notes.
-- `VfxMaterial` → `ParticleMaterial` (same shape).
+- `VfxModule` → `ParticleModule`: the same derive, renamed and extended, with `layout = StdParticle` by default. `VfxModule` (the trait and the derive) stays as a **deprecated alias for one release**, and `#[vfx(..)]` stays accepted as the old spelling of `#[particles(..)]`, so v1 modules keep compiling and only gain a deprecation note. `ParticleEffect` stays for one release as a thin wrapper around a one-emitter `VfxPlayer`, with deprecation notes.
+- `VfxMaterial` → `ParticleMaterial` (same shape, same `SurfaceMaterial` underneath; `VfxMaterial` stays as a deprecated alias for the same release).
 - WESL: `bevy_prism::vfx::*` keeps working as re-exports of `bevy_prism::particles::*` for one release.
 - The `vfx` and `particles` examples are ported in the first wave and keep their PASS checks and the 3.68 ms budget.
 
@@ -477,10 +498,10 @@ Each session follows the usual method (one agent at a time, small commits, full 
 
 | Session | Content | Depends on | Size |
 |---|---|---|---|
-| **V1 Core DX** | `prism_particles` crate split, `ParticleLayout` (roles, hot/cold split), `ParticleModule`, curves and gradients, block library (shape, forces, over_life, orient, random), `StdParticleMaterial` (texture, flipbook, blend, soft fade), port of `vfx`/`particles` | prism-0cz.16 (noise 4D, for `curl_noise`) | L |
+| **V1 Core DX** | `prism_particles` crate split, `ParticleLayout` (roles, hot/cold split; the only new derive), `ParticleModule` (`VfxModule` renamed and extended, `VfxModule` kept as a deprecated alias), curves and gradients (the `#[curve]`/`#[gradient]` attributes of the shared field model, enabled for this derive), block library (shape, forces, over_life, orient, random), `StdParticleMaterial` (texture, flipbook, blend, soft fade), port of `vfx`/`particles` | prism-0cz.16 (noise 4D, for `curl_noise`); prism-3xc.14 (shared field model, done) | L |
 | **V2 Instances** | arena allocator and per-type batching, `VfxPlayer` lifecycle (one-shot, looping, graceful stop, prewarm, time scale), `VfxCommands::emit`, bounds and culling, `vfx_impacts` | V1 | L |
-| **V3 Renderers** | stretched, oriented, mesh, ribbons (`ribbon_id`/`ribbon_order`, width curve), lit particles through `light@1`, multiple cameras (absorbs prism-0cz.47), `vfx_trails` | V1, V2 | L |
-| **V4 Systems** | `Vfx` asset and builder, `.vfx.ron` with inheritance, hot reload rules, tracks (light, mesh flash, decal, post pulse, camera shake, event), parameters and binding, LOD and `VfxQuality`, `vfx_explosion` | V2, V3 | L |
+| **V3 Renderers** | stretched, oriented, mesh, ribbons (`ribbon_id`/`ribbon_order`, width curve) as particle vertex hooks for `SurfaceMaterial` (no new derive), lit particles through `light@1`, multiple cameras (absorbs prism-0cz.47), `vfx_trails` | V1, V2 | L |
+| **V4 Systems** | `Vfx` asset and builder, `.vfx.ron` with inheritance (no derive), hot reload rules, tracks (light, mesh flash, decal, post pulse, camera shake, event), parameters and binding, LOD and `VfxQuality`, `vfx_explosion` | V2, V3 | L |
 | **V5 World** | analytic colliders, force fields, `on_collide`/`on_death` hooks, typed GPU→CPU events, neighbours grid, `vfx_weather`, `swarm` | V2 | M–L |
 | **V6 Tools** | VFX inspector panel (timeline, live curves, solo/mute, save-back), particle picker, overdraw view, NaN on attributes, `prism_test::ParticleSim` | V4 (and v0.5.1 sessions 1–3) | M |
 
