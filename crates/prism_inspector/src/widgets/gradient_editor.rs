@@ -31,7 +31,7 @@
 //! Stops are **linear** `LinearRgba`, like the module's `Gradient`. The strip shader outputs the
 //! baked table's linear values (the UI target is sRGB, so the display is gamma-encoded by the
 //! hardware, the same transfer function [`color_picker`](super::color_picker) uses for its
-//! swatch); the handles' swatches go through [`linear_to_color`](super::color_picker::linear_to_color).
+//! swatch); the handles' swatches go through [`linear_to_color`] of the color picker.
 //! The strip shows [`Gradient::bake`], the table the simulation samples, so what you see is what
 //! the GPU reads (and the table is [`Gradient::sample`] at its 64 sample points).
 //!

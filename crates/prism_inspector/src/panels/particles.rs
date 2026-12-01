@@ -73,7 +73,7 @@ pub struct ParticleRow {
     pub label: String,
 }
 
-/// What the panel reads each frame (written by [`collect`]).
+/// What the panel reads each frame (written by a system of the panel).
 #[derive(Resource, Default, Debug)]
 pub struct ParticleSnapshot {
     /// Every asset of every registered module type.

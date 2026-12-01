@@ -435,11 +435,11 @@ pub fn run(world: &mut World) {
                     );
                     // Recolor it through the picker's hex field, as typing and leaving it does.
                     let hex = world.get::<ColorPicker>(gids.picker).map(|p| p.hex_input());
-                    if let Some(hex) = hex {
-                        if let Some(mut t) = world.get_mut::<EditableText>(hex) {
-                            t.queue_edit(TextEdit::SelectAll);
-                            t.queue_edit(TextEdit::Insert("#10FF60".into()));
-                        }
+                    if let Some(hex) = hex
+                        && let Some(mut t) = world.get_mut::<EditableText>(hex)
+                    {
+                        t.queue_edit(TextEdit::SelectAll);
+                        t.queue_edit(TextEdit::Insert("#10FF60".into()));
                     }
                 }
                 10 => {

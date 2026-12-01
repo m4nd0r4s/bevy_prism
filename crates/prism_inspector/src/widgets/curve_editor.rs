@@ -260,8 +260,8 @@ pub fn curve_of(keys: &[(f32, f32)], interpolation: Interpolation) -> Curve<f32>
     Curve::keys(keys.iter().copied()).with_interpolation(interpolation)
 }
 
-/// The polyline the plot draws: `Curve::sample` at [`UNIFORM_POINTS`] evenly spaced `t` plus at
-/// every key's own `t` (so a linear curve is exact at its corners), sorted, at most [`MAX_POINTS`].
+/// The polyline the plot draws: `Curve::sample` at 96 evenly spaced `t` plus at every key's own
+/// `t` (so a linear curve is exact at its corners), sorted, at most [`MAX_POINTS`].
 pub fn polyline(curve: &Curve<f32>) -> Vec<(f32, f32)> {
     let mut ts: Vec<f32> = (0..UNIFORM_POINTS)
         .map(|i| i as f32 / (UNIFORM_POINTS - 1) as f32)
