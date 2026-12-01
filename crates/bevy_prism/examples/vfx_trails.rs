@@ -503,7 +503,7 @@ fn drive(
         .looking_at(PLUME_AT, Vec3::Y);
     // A blast at frame 40 and every 1.7 s after it (the check reads the first one).
     let period = (BLAST_PERIOD / FRAME).round() as u32;
-    if f >= BLAST_FRAME && (f - BLAST_FRAME) % period == 0 {
+    if f >= BLAST_FRAME && (f - BLAST_FRAME).is_multiple_of(period) {
         commands.play_vfx(sets.blast.clone(), Transform::from_translation(BLAST_AT));
         if script.blast.is_none() {
             script.blast = Some(f);
