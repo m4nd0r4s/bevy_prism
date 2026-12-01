@@ -1,11 +1,14 @@
 //! 1 million particles on the GPU, sorted back to front and colliding with the Bevy scene
-//! through the prepass depth (Phase 2 acceptance demo), written on top of `prism_vfx` (Phase 5).
+//! through the prepass depth (Phase 2 acceptance demo), written on top of `prism_particles` and
+//! `prism_vfx`.
 //!
-//! The effect is a WESL module (`assets/vfx/fountain.wesl`: `spawn()` and `update()`) and a
-//! `ParticleEffect`; `prism_vfx` does the rest every frame: spawns into dead slots,
-//! `update()`, per-camera collision with the prepass depth/normal (`collide = Depth`), `Compact`
-//! of the live ones, `RadixSort` (`VfxSort::BackToFront`), indirect arguments and the instances,
-//! drawn by the `Spark` `SurfaceMaterial` (`assets/materials/vfx_spark.wesl`, billboards).
+//! The effect is a WESL module (`assets/vfx/fountain.wesl`: `spawn()` and `update()`, built from
+//! the block library: `shape::cone`, `forces::{gravity, drag}`, and a `#[gradient]` of the speed
+//! and a `#[curve]` of the life) and a `ParticleEffect`; the pool does the rest every frame: spawns
+//! into dead slots, `update()`, per-camera collision with the prepass depth/normal
+//! (`collide = Depth`), `Compact` of the live ones, `RadixSort` (`ParticleSort::BackToFront`),
+//! indirect arguments and the instances, drawn by the `Spark` `SurfaceMaterial`
+//! (`assets/materials/vfx_spark.wesl`, billboards).
 //!
 //! Check (`PRISM_EXIT_AFTER`): the effect's counters (`with_stats`) — no inversions in draw
 //! order, no particle tunneling through the floor the camera sees, and a plausible live count.
@@ -19,15 +22,22 @@ use bevy::prelude::*;
 use bevy_prism::example::{
     ExampleCaptureCamera, ExampleCheck, PrismExamplePlugin, fixed_step_under_check,
 };
+use bevy_prism::particles::{Curve, Gradient};
 use bevy_prism::prelude::*;
 
 const N: u32 = 1 << 20;
 
-#[derive(VfxModule, Asset, TypePath, Clone)]
-#[vfx(shader = "vfx/fountain.wesl", capacity = 1_048_576, collide = Depth)]
+#[derive(ParticleModule, Asset, TypePath, Clone)]
+#[particles(shader = "vfx/fountain.wesl", capacity = 1_048_576, collide = Depth)]
 struct Fountain {
     #[param]
     gravity: f32,
+    /// Color by speed (0 = at rest, 1 = 10 m/s): cool blue to hot orange; a = base opacity.
+    #[gradient]
+    by_speed: Gradient,
+    /// Opacity multiplier over the life.
+    #[curve]
+    fade: Curve<f32>,
 }
 
 /// Particle billboards (also used by the `vfx` example).
@@ -47,7 +57,7 @@ struct Spark {
     instances: GpuBuffer<InstanceTransform>,
 }
 
-impl VfxMaterial for Spark {
+impl ParticleMaterial for Spark {
     fn set_instances(&mut self, instances: GpuBuffer<InstanceTransform>) {
         self.instances = instances;
     }
@@ -73,12 +83,21 @@ fn setup(
     mut sparks: ResMut<Assets<Spark>>,
 ) {
     let spark = sparks.add(Spark { intensity: 1.0, instances: gpu.buffer_uninit(1) });
+    let fountain = Fountain {
+        gravity: 9.8,
+        by_speed: Gradient::keys([
+            (0.0, LinearRgba::new(0.15, 0.45, 1.0, 0.45)),
+            (0.5, LinearRgba::new(0.6, 0.55, 0.7, 0.45)),
+            (1.0, LinearRgba::new(1.0, 0.55, 0.15, 0.45)),
+        ]),
+        fade: Curve::keys([(0.0, 1.0), (0.6, 0.85), (1.0, 0.0)]),
+    };
     commands.spawn((
-        ParticleEffect::new(effects.add(Fountain { gravity: 9.8 }))
+        ParticleEffect::new(effects.add(fountain))
             .spawn_rate(400_000.0)
-            .sort(VfxSort::BackToFront)
-            .collision(VfxCollision { floor: Some(0.0), ..default() })
-            .render(VfxRender::billboard(spark))
+            .sort(ParticleSort::BackToFront)
+            .collision(ParticleCollision { floor: Some(0.0), ..default() })
+            .render(ParticleRender::billboard(spark))
             .with_stats(),
         Transform::from_xyz(0.0, 0.3, 0.0),
     ));
