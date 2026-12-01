@@ -132,18 +132,21 @@ impl Contract {
             (Contract::SurfaceMaterial2d, Attr::StorageTexture) => Some(
                 "storage textures are not available in 2D in v0.5; use #[texture] on a GpuTexture",
             ),
-            (
-                Contract::SpriteSurface,
-                Attr::Instance | Attr::Storage | Attr::StorageTexture | Attr::Blend,
-            ) => Some(
-                "alpha comes from the Sprite; #[instance]/#[storage] on a sprite are left for later",
-            ),
-            (
-                Contract::PostProcessMaterial,
-                Attr::Storage | Attr::StorageTexture | Attr::Instance | Attr::Blend,
-            ) => Some(
+            (Contract::SpriteSurface, Attr::Blend) => {
+                Some("alpha comes from the Sprite (its color and alpha mode)")
+            }
+            (Contract::SpriteSurface, Attr::Instance | Attr::Storage | Attr::StorageTexture) => {
+                Some(
+                    "#[instance], #[storage] and #[storage_texture] on a sprite are left for later",
+                )
+            }
+            (Contract::PostProcessMaterial, Attr::Storage | Attr::StorageTexture) => Some(
                 "storage and storage textures in a post-processing effect are left for later \
                  (docs/phase-5-design.md, Deviations (Wave 3))",
+            ),
+            (Contract::PostProcessMaterial, Attr::Instance | Attr::Blend) => Some(
+                "per-instance data and blend modes belong to the surface contracts, not to a \
+                 full-screen effect",
             ),
             (Contract::Kernel, Attr::Instance | Attr::Blend) => Some(
                 "a Kernel writes its own @compute entry point and bindings; #[instance] and \
@@ -316,7 +319,7 @@ fn parse_attr(contract: Contract, which: Attr, attr: &Attribute) -> syn::Result<
     let n = which.name();
     if matches!(which, Attr::Curve | Attr::Gradient) {
         return Err(syn::Error::new(
-            attr.span(),
+            attr.path().span(),
             format!(
                 "`#[{n}]` is not supported yet on {c} (the name is reserved for a future release)"
             ),
@@ -328,7 +331,7 @@ fn parse_attr(contract: Contract, which: Attr, attr: &Attribute) -> syn::Result<
             .map(|h| format!(": {h}"))
             .unwrap_or_default();
         return Err(syn::Error::new(
-            attr.span(),
+            attr.path().span(),
             format!(
                 "`#[{n}]` is not supported on {c} (supported: {}){hint}",
                 contract.supported()
@@ -365,7 +368,7 @@ fn no_args(contract: Contract, which: Attr, attr: &Attribute) -> syn::Result<()>
         Ok(())
     } else {
         Err(syn::Error::new(
-            attr.span(),
+            attr.path().span(),
             format!(
                 "{}: #[{}] takes no arguments",
                 contract.name(),
@@ -409,7 +412,7 @@ fn parse_param(contract: Contract, attr: &Attribute) -> syn::Result<FieldKind> {
         }
         _ => {
             return Err(syn::Error::new(
-                attr.span(),
+                attr.path().span(),
                 format!(
                     "{}: #[{}] takes no arguments",
                     contract.name(),
@@ -477,7 +480,7 @@ fn parse_texture(contract: Contract, attr: &Attribute) -> syn::Result<FieldKind>
         })?;
     } else if !matches!(attr.meta, Meta::Path(_)) {
         return Err(syn::Error::new(
-            attr.span(),
+            attr.path().span(),
             format!("{}: expected #[texture] or #[texture(..)]", contract.name()),
         ));
     }
@@ -523,7 +526,7 @@ fn parse_storage(contract: Contract, attr: &Attribute) -> syn::Result<FieldKind>
     if !contract.is_compute() {
         let Some(access) = access else {
             return Err(syn::Error::new(
-                attr.span(),
+                attr.path().span(),
                 format!("{c}: expected #[storage(read)]"),
             ));
         };
@@ -536,7 +539,7 @@ fn parse_storage(contract: Contract, attr: &Attribute) -> syn::Result<FieldKind>
     if ping_pong {
         if access.is_some() || atomic {
             return Err(syn::Error::new(
-                attr.span(),
+                attr.path().span(),
                 "Kernel: #[storage(ping_pong)] accepts neither an access mode nor `atomic` \
                  (it generates `<field>_in` read and `<field>_out` read_write)",
             ));
@@ -550,7 +553,7 @@ fn parse_storage(contract: Contract, attr: &Attribute) -> syn::Result<FieldKind>
     Ok(FieldKind::Storage {
         access: access.ok_or_else(|| {
             syn::Error::new(
-                attr.span(),
+                attr.path().span(),
                 "Kernel: specify the access mode: #[storage(read)], #[storage(write)], \
                  #[storage(read_write)] or #[storage(ping_pong)]",
             )
@@ -626,7 +629,7 @@ fn parse_storage_texture(contract: Contract, attr: &Attribute) -> syn::Result<Fi
     if ping_pong {
         if access.is_some() {
             return Err(syn::Error::new(
-                attr.span(),
+                attr.path().span(),
                 "Kernel: #[storage_texture(ping_pong, format = \"..\")] accepts no access mode \
                  (it generates `<field>_in` texture_2d<f32> and `<field>_out` storage texture \
                  write)",
@@ -636,13 +639,13 @@ fn parse_storage_texture(contract: Contract, attr: &Attribute) -> syn::Result<Fi
     }
     let Some(access) = access else {
         return Err(syn::Error::new(
-            attr.span(),
+            attr.path().span(),
             format!("{c}: specify the access mode: {example}"),
         ));
     };
     let Some(format) = format else {
         return Err(syn::Error::new(
-            attr.span(),
+            attr.path().span(),
             format!("{c}: missing format: {example}"),
         ));
     };

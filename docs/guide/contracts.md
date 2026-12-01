@@ -62,7 +62,7 @@ The field attributes are one shared vocabulary; each derive accepts the subset t
 An attribute outside the list of a derive is always the same error, which names what *is* supported:
 
 ```text
-error: `#[instance]` is not supported on PostProcessMaterial (supported: #[param], #[texture], #[variant], #[weight], #[order]): storage and storage textures in a post-processing effect are left for later (docs/phase-5-design.md, Deviations (Wave 3))
+error: `#[instance]` is not supported on PostProcessMaterial (supported: #[param], #[texture], #[variant], #[weight], #[order]): per-instance data and blend modes belong to the surface contracts, not to a full-screen effect
 ```
 
 ## 5. One effect, two ways: sparks
