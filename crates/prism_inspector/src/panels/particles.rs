@@ -18,9 +18,10 @@
 //! A "sweep" checkbox moves a preview marker along `t` (0 to 1 over two seconds, looping) in every
 //! curve and gradient editor, as a particle ages.
 //!
-//! Values flow through two small steps so the panel never needs the module's type: an exclusive
+//! Values flow through two small steps so the panel never needs the module's type: a read-only
 //! system reads the registry and the selected asset into a [`ParticleSnapshot`] resource, and an
-//! ordinary system builds and syncs the widgets from it. The controls carry a [`ParticleField`]
+//! ordinary system builds and syncs the widgets from it (one frame behind: the snapshot is inserted
+//! with a command). The controls carry a [`ParticleField`]
 //! (module name, asset, field name). Not shown yet (V6): save-back, the timeline, solo/mute.
 
 use bevy::asset::UntypedAssetId;
@@ -98,11 +99,12 @@ fn short(t: &str) -> &str {
     t.rsplit("::").next().unwrap_or(t)
 }
 
-/// Reads the registry and the selected asset (exclusive: the registry's functions take the
-/// `World`).
-pub(crate) fn collect(world: &mut World) {
-    let Some(registry) = world.get_resource::<ParticleModuleRegistry>().cloned() else {
-        world.insert_resource(ParticleSnapshot::default());
+/// Reads the registry and the selected asset into [`ParticleSnapshot`] (the registry's functions
+/// take the `World`, so this system only reads it and inserts the snapshot with a command: it is
+/// not an exclusive system, which would add a sync point to the other panels' systems).
+pub(crate) fn collect(world: &World, mut commands: Commands) {
+    let Some(registry) = world.get_resource::<ParticleModuleRegistry>() else {
+        commands.insert_resource(ParticleSnapshot::default());
         return;
     };
     let mut rows = Vec::new();
@@ -125,8 +127,7 @@ pub(crate) fn collect(world: &mut World) {
     let selected = world.resource::<InspectorUi>().particle;
     let row = selected
         .and_then(|id| rows.iter().find(|r| r.id == id))
-        .or(rows.first())
-        .cloned();
+        .or(rows.first());
     let (entry, fields) = match row {
         Some(r) => {
             let entry = registry.find(r.module).cloned();
@@ -142,7 +143,7 @@ pub(crate) fn collect(world: &mut World) {
         }
         None => (None, Vec::new()),
     };
-    world.insert_resource(ParticleSnapshot {
+    commands.insert_resource(ParticleSnapshot {
         rows,
         fields,
         entry,
@@ -193,11 +194,14 @@ pub(crate) fn update(
         })
         .collect();
     fill_list(&mut tables, list, rows);
-    if ui
+    // Only write when it changes: a `ResMut` write marks `InspectorUi` changed, and other panels
+    // rebuild themselves on that.
+    let valid = ui
         .particle
-        .is_none_or(|id| !snapshot.rows.iter().any(|r| r.id == id))
-    {
-        ui.particle = snapshot.rows.first().map(|r| r.id);
+        .is_some_and(|id| snapshot.rows.iter().any(|r| r.id == id));
+    let first = snapshot.rows.first().map(|r| r.id);
+    if !valid && ui.particle != first {
+        ui.particle = first;
     }
     let row = ui
         .particle

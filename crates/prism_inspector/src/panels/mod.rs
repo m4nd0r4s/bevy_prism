@@ -193,7 +193,9 @@ fn raise_popups(
     popups: Query<Entity, Added<bevy::feathers::controls::FeathersMenuPopup>>,
 ) {
     for e in &popups {
-        commands.entity(e).insert(GlobalZIndex(1100));
+        // `try_`: a popup can be closed (despawned) in the frame it opened, depending on the order
+        // the systems ran in.
+        commands.entity(e).try_insert(GlobalZIndex(1100));
     }
 }
 
@@ -501,7 +503,8 @@ pub(crate) fn build(app: &mut App) {
         .add_systems(
             Update,
             (
-                (particles::collect, particles::update).chain(),
+                particles::collect,
+                particles::update,
                 materials::update,
                 compute::update,
                 buffers::update,
