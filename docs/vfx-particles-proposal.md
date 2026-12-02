@@ -961,3 +961,5 @@ Polish pass 3 ("inspector, editors and the final gate"), as built. Guide: [`docs
 
 **Found on the way (pass 3):** the diagnostics phase of the `vfx_inspector` script resumes the demo players, so a phase that steps frames has to pause them first.
 
+**Final gate of the milestone (pass 3, on eefa115 plus a comment-only doc fix):** `cargo test --workspace --lib --tests --no-fail-fast` in the seven configs (no features 691 tests; `debug` 718; `inspector` 719; `2d` 717; `inspector,2d` 753; `debug,area_lights` 719; `debug,2d` 750), all passing with no flaky failure; doctests with no features and with `2d`; clippy `-D warnings` in the seven configs for the workspace libraries, tests and binaries and for each example one at a time (the examples whose `required-features` a config lacks are skipped by cargo); `RUSTDOCFLAGS=-D warnings cargo doc --no-deps --workspace`; `rustfmt --check` on every file changed since 1536bbd; and every example under its script, including the feature runs and the inspector checks of `grass`, `material2d`, `particle_curves` and `vfx_inspector` (with and without `2d`).
+
