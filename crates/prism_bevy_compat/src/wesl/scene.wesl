@@ -16,6 +16,7 @@
 // | screen_uv(frag) | (frag.xy − viewport.xy) / viewport.zw | same | — |
 // | camera_position(), camera_right(), camera_up(), camera_forward() | the material's `view` | the post-processing `view` | — |
 // | has_main_light(), main_light_direction(), main_light_color(), ambient_light_color() | the view's first directional light (direction to the light; color at unit brightness) and the scene's ambient light | — | false, (0, 1, 0), (0, 0, 0), (0, 0, 0) |
+// | directional_light_count(), directional_light_direction(i), directional_light_color(i) | the view's first four directional lights; the color is relative to the brightest one | — | 0, (0, 1, 0), (0, 0, 0) |
 //
 // `frag` is the fragment's @builtin(position) (`SurfaceInput.frag_coord`, `PostInput.frag_coord`).
 // In post-processing, a camera without the prepass the effect declares in `reads(..)` doesn't run
@@ -230,6 +231,45 @@ fn main_light_color() -> vec3<f32> {
         if lights.n_directional_lights > 0u {
             let c = lights.directional_lights[0].color.rgb;
             return c / max(max(c.r, max(c.g, c.b)), 1.0e-6);
+        }
+    }
+    return vec3<f32>(0.0);
+}
+
+// How many directional lights the view has (at most `MAX_PARTICLE_LIGHTS` are used by the particles' cheap
+// lighting; `0` outside a material's main pass).
+const MAX_CHEAP_LIGHTS: u32 = 4u;
+
+fn directional_light_count() -> u32 {
+    @if(!PREPASS_PIPELINE && !PRISM_POST) {
+        return min(lights.n_directional_lights, MAX_CHEAP_LIGHTS);
+    }
+    return 0u;
+}
+
+// The unit vector from the surface toward directional light `i`.
+fn directional_light_direction(i: u32) -> vec3<f32> {
+    @if(!PREPASS_PIPELINE && !PRISM_POST) {
+        if i < lights.n_directional_lights {
+            return normalize(lights.directional_lights[i].direction_to_light);
+        }
+    }
+    return vec3<f32>(0.0, 1.0, 0.0);
+}
+
+// Directional light `i`'s color relative to the brightest of the view's first four: the brightest has
+// its largest channel at 1, a light half as bright 0.5 (the tint and the proportion, without the
+// illuminance, so a cheap term does not depend on the scene's exposure). With one light it is
+// `main_light_color`.
+fn directional_light_color(i: u32) -> vec3<f32> {
+    @if(!PREPASS_PIPELINE && !PRISM_POST) {
+        if i < lights.n_directional_lights {
+            var peak = 1.0e-6;
+            for (var k = 0u; k < directional_light_count(); k++) {
+                let c = lights.directional_lights[k].color.rgb;
+                peak = max(peak, max(c.r, max(c.g, c.b)));
+            }
+            return lights.directional_lights[i].color.rgb / peak;
         }
     }
     return vec3<f32>(0.0);

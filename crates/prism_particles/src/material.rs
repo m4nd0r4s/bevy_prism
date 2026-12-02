@@ -34,8 +34,9 @@
 //!   does nothing).
 //! - **Emissive scale** multiplies the color, so HDR particles can drive bloom.
 //! - **Lighting** is unlit by default. [`ParticleLighting::Lit`] adds the cheap lighting: a
-//!   per-emitter ambient plus **one** directional term (the scene's first directional light, at
-//!   unit brightness: its direction and tint), with the quad's own normal or a spherical one.
+//!   per-emitter ambient plus a directional term per directional light (the view's first four:
+//!   the brightest at unit brightness, the others in proportion, each with its direction and
+//!   tint), with the quad's own normal or a spherical one. No point lights and no shadows.
 //!   `light@1` (the full light loop, `light()`, Toon) is opt-in on a material of your own with
 //!   `model = ...`: see the guide.
 //! - **Renderers**: the same material serves [`ParticleRender::billboard`](crate::ParticleRender::billboard), `stretched`,
@@ -73,8 +74,9 @@ pub struct Flipbook {
 pub enum ParticleLighting {
     /// The color as it is (the default): fire, sparks, glows.
     Unlit,
-    /// The cheap lighting: `color * (ambient + light * wrapped N.L)`, with the scene's first
-    /// directional light (its direction and tint, at unit brightness, times `light`).
+    /// The cheap lighting: `color * (ambient + light * wrapped N.L)`, summed over the view's
+    /// directional lights (up to four; the brightest at unit brightness, the others in
+    /// proportion, each with its direction and tint, times `light`).
     Lit {
         /// The emitter's ambient light (linear RGB), what the particle shows facing away from the
         /// light.

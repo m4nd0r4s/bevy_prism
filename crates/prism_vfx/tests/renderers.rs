@@ -514,6 +514,77 @@ fn lit_particles_respond_to_the_light_direction(gpu: &mut GpuTestContext) {
     assert!(r2 > l2 + 40.0, "and follows it: {l2} vs {r2}");
 }
 
+/// Lit particles sum every directional light: one from the left lights the left side, a second one
+/// from the right lights the right side as much (prism-9g0.39).
+#[prism_test]
+fn lit_particles_sum_the_directional_lights(gpu: &mut GpuTestContext) {
+    setup(gpu);
+    let (_, target) = camera(gpu, Vec3::new(0.0, 0.0, 6.0), 0);
+    let sun = |to: Vec3| {
+        (
+            DirectionalLight {
+                shadow_maps_enabled: false,
+                ..default()
+            },
+            Transform::default().looking_to(to, Vec3::Y),
+        )
+    };
+    // Shines from the left (travels toward +X) and a little into the screen.
+    let left = gpu.world_mut().spawn(sun(Vec3::new(1.0, 0.0, -0.3))).id();
+    let mat = gpu
+        .world_mut()
+        .resource_mut::<Assets<StdParticleMaterial>>()
+        .add(
+            StdParticleMaterial::default().with_lighting(ParticleLighting::Lit {
+                ambient: LinearRgba::gray(0.05),
+                light: 1.0,
+                wrap: 0.0,
+                normal: ParticleNormal::Spherical,
+            }),
+        );
+    play(
+        gpu,
+        "lit_two",
+        5.0,
+        1,
+        ParticleSort::None,
+        ParticleRender::billboard(mat),
+    );
+    settle(gpu, "lit_two", 1);
+    let mean = |img: &Rgba8Image, cols: std::ops::Range<u32>| -> f32 {
+        let mut sum = 0.0;
+        let mut n = 0.0;
+        for y in SIZE / 2 - 20..SIZE / 2 + 20 {
+            for x in cols.clone() {
+                sum += f32::from(img.pixel(x, y)[0]);
+                n += 1.0;
+            }
+        }
+        sum / n
+    };
+    let c = SIZE / 2;
+    let sides = |gpu: &mut GpuTestContext| {
+        let img = gpu.capture_target(&target);
+        (mean(&img, c - 60..c - 20), mean(&img, c + 20..c + 60))
+    };
+    let (l1, r1) = sides(gpu);
+    // A second, equal light from the right.
+    gpu.world_mut().spawn(sun(Vec3::new(-1.0, 0.0, -0.3)));
+    gpu.update_n(4);
+    let (l2, r2) = sides(gpu);
+    println!("one light: left {l1:.0} right {r1:.0}; two: left {l2:.0} right {r2:.0}");
+    assert!(l1 > r1 + 40.0, "one light from the left: {l1} vs {r1}");
+    assert!(
+        (l2 - r2).abs() < 0.15 * l2.max(r2),
+        "two equal lights light both sides alike: {l2} vs {r2}"
+    );
+    assert!(
+        r2 > r1 + 40.0,
+        "the second light lights the right side: {r1} -> {r2}"
+    );
+    let _ = left;
+}
+
 #[prism_test]
 fn each_camera_sorts_for_itself(gpu: &mut GpuTestContext) {
     setup(gpu);

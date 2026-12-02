@@ -109,8 +109,9 @@ fn vertex(in: VertexInput, v: ptr<function, Varyings>) -> VertexOut {
 
 // The cheap lighting: `base * (ambient + light * wrapped N.L)`. `N` is the quad's own normal blended
 // toward a sphere's (the UV as a point on a hemisphere) by `lighting.z`; the light is the scene's
-// first directional light, at unit brightness (its direction and tint are what matter), scaled by
-// `lighting.w`. With no directional light only the ambient term remains.
+// directional lights (up to four), the brightest at unit brightness and the others in proportion
+// (their direction and tint are what matter), scaled by `lighting.x`. With no directional light only the
+// ambient term remains.
 fn lit_factor(in: SurfaceInput, ambient: vec3<f32>, light_scale: f32, wrap: f32, sphere: f32) -> vec3<f32> {
     var n = normalize(in.world_normal);
     if sphere > 0.0 {
@@ -121,9 +122,9 @@ fn lit_factor(in: SurfaceInput, ambient: vec3<f32>, light_scale: f32, wrap: f32,
         n = normalize(mix(n, normalize(t * xy.x + b * xy.y + n * z), sphere));
     }
     var light = vec3<f32>(0.0);
-    if scene::has_main_light() {
-        let d = clamp((dot(n, scene::main_light_direction()) + wrap) / (1.0 + wrap), 0.0, 1.0);
-        light = scene::main_light_color() * (light_scale * d);
+    for (var k = 0u; k < scene::directional_light_count(); k++) {
+        let d = clamp((dot(n, scene::directional_light_direction(k)) + wrap) / (1.0 + wrap), 0.0, 1.0);
+        light += scene::directional_light_color(k) * (light_scale * d);
     }
     return ambient + light;
 }
