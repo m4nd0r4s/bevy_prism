@@ -456,6 +456,10 @@ struct Arena {
     latest: Vec<u32>,
     latest_frame: u32,
     latest_updates: u64,
+    /// Latest readback of the measured bounds (`Bounds::Gpu`): 8 words per row.
+    bounds_words: Vec<u32>,
+    bounds_frame: u32,
+    bounds_updates: u64,
     // Saturation.
     refused: u64,
     stolen: u64,
@@ -520,6 +524,9 @@ impl Arena {
             latest: Vec::new(),
             latest_frame: 0,
             latest_updates: 0,
+            bounds_words: Vec::new(),
+            bounds_frame: 0,
+            bounds_updates: 0,
             refused: 0,
             stolen: 0,
             emitted: 0,
@@ -578,6 +585,24 @@ impl Arena {
         Some(self.cap.saturating_sub(dead) + cursor.min(dead))
     }
 
+    /// What the GPU measured for `row` (`Bounds::Gpu`), as of the last readback.
+    fn measured(&self, row: u32) -> Measured {
+        let base = row as usize * 8;
+        if self.bounds_updates == 0
+            || self
+                .rows
+                .get(row as usize)
+                .is_none_or(|r| self.bounds_frame < r.first_frame)
+            || self.bounds_words.len() < base + 8
+        {
+            return Measured::Unknown;
+        }
+        match decode_bounds(&self.bounds_words[base..base + 8]) {
+            Some((lo, hi, speed)) => Measured::Box { lo, hi, speed },
+            None => Measured::Empty,
+        }
+    }
+
     /// Takes a free row (the lowest, to keep the high-water mark low).
     fn alloc(&mut self) -> Option<u32> {
         let r = self.free.pop_first()?;
@@ -603,6 +628,37 @@ impl Arena {
         r.acc = vec![0.0; spawners];
         self.hw = self.hw.max(row + 1);
     }
+}
+
+/// What the GPU's bounds reduction says about an instance (see [`Arena::measured`]).
+enum Measured {
+    /// No reading of this tenant has arrived yet.
+    Unknown,
+    /// It has no live particles.
+    Empty,
+    /// The world box of its live particles and their top speed.
+    Box { lo: Vec3, hi: Vec3, speed: f32 },
+}
+
+/// Decodes a row of [`ParticleBuffers::bounds`](crate::ParticleBuffers::bounds): the world box
+/// `(min, max)` of the instance's live particles and their top speed, or `None` when it has none.
+/// The box is stored as order-preserving integers so the GPU can reduce it with integer atomics.
+pub fn decode_bounds(row: &[u32]) -> Option<(Vec3, Vec3, f32)> {
+    if row.len() < 8 || row[7] == 0 {
+        return None;
+    }
+    let f = |u: u32| {
+        if u & 0x8000_0000 != 0 {
+            f32::from_bits(u & 0x7fff_ffff)
+        } else {
+            f32::from_bits(!u)
+        }
+    };
+    Some((
+        Vec3::new(f(row[0]), f(row[1]), f(row[2])),
+        Vec3::new(f(row[3]), f(row[4]), f(row[5])),
+        f32::from_bits(row[6]),
+    ))
 }
 
 /// What the emitter asks of its module (collision sources, events, neighbours), against what the
@@ -1426,6 +1482,7 @@ fn init<M: ParticleModule>(
             collision: a.def.collision,
             render: a.def.render.clone(),
             cull: a.def.bounds != Bounds::None,
+            gpu_bounds: a.def.bounds.is_gpu(),
             event_capacity: a.def.event_capacity.unwrap_or(M::info().event_capacity),
             grid_cell: a.def.neighbors.unwrap_or(0.0),
         };
@@ -1508,6 +1565,9 @@ const DEFAULT_HIT_CAPACITY: u32 = 16_384;
 /// Key bits of a type's typed-event ring in the batched readback (the counters use the type's id).
 const RING_SALT: u64 = 0x7269_6e67_5f65_7674;
 
+/// Key bits of a type's measured bounds in the batched readback.
+const BOUNDS_SALT: u64 = 0x626f_756e_6473_6770;
+
 /// Tells the batched readback what to copy this frame: for every type that is read, the counter
 /// rows its dispatches cover (the type's row and the rows of the slices in use, rounded up to a
 /// power of two so the staging buffer keeps its size) and its typed-event ring.
@@ -1520,11 +1580,11 @@ fn feed_readback(types: Res<ParticleTypes>, mut mirrors: Query<&mut BatchMirror>
         let Some(g) = &a.gpu else { continue };
         if g.mirror {
             let rows = (a.hw + 1).next_power_of_two().min(a.rows_total + 1);
-            parts.push((
-                a.key.id(),
-                g.buffers.counters(),
-                0..rows * c::STRIDE as u32,
-            ));
+            parts.push((a.key.id(), g.buffers.counters(), 0..rows * c::STRIDE as u32));
+        }
+        if let Some(bounds) = g.buffers.bounds() {
+            let rows = a.hw.max(1).next_power_of_two().min(a.rows_total);
+            parts.push((a.key.id() ^ BOUNDS_SALT, bounds, 0..rows * 8));
         }
         if g.event_mirror {
             let (ring, capacity, words) = g.buffers.event_ring();
@@ -1546,6 +1606,15 @@ fn read_counters(
     };
     for a in types.arenas.values_mut() {
         let Some(g) = &a.gpu else { continue };
+        if g.buffers.bounds().is_some()
+            && let Some(m) = mirror.part(a.key.id() ^ BOUNDS_SALT)
+            && m.updates() != a.bounds_updates
+        {
+            a.bounds_words.clear();
+            a.bounds_words.extend_from_slice(m.words());
+            a.bounds_frame = m.frame();
+            a.bounds_updates = m.updates();
+        }
         if !g.mirror {
             continue;
         }
@@ -1787,6 +1856,7 @@ fn prepare<M: ParticleModule>(
             collision: a.def.collision,
             stats: a.def.stats,
             cull: a.def.bounds != Bounds::None,
+            views: frusta.len() as u32,
             parent: parent_link,
             main_frame: frame_count.0,
             collide_mask: a.def.collide_layers.0,
@@ -1904,6 +1974,7 @@ impl Arena {
         let simulate_culled = self.def.simulate_when_culled;
         for i in 0..hw {
             let state = self.rows[i].state;
+            let measured = self.measured(i as u32);
             let t = &mut self.table[i];
             t.index = i as u32;
             match state {
@@ -1939,7 +2010,34 @@ impl Arena {
             // Culling (and the sphere the GPU culls each view with).
             let mut culled = false;
             let mut sphere_bounds = Vec4::new(0.0, 0.0, 0.0, -1.0);
-            if !r.emit && bounds != Bounds::None {
+            if !r.emit
+                && let Bounds::Gpu { margin } = bounds
+            {
+                // The GPU's box (as old as the readback is), plus where the instance is now (new
+                // spawns), grown by the top speed times the age of the reading.
+                match measured {
+                    Measured::Unknown => {}
+                    m => {
+                        let age = frame_count.wrapping_sub(self.bounds_frame).min(60) as f32 + 1.0;
+                        let (lo, hi, speed) = match m {
+                            Measured::Box { lo, hi, speed } => (lo.min(pos), hi.max(pos), speed),
+                            _ => (pos, pos, 0.0),
+                        };
+                        let sphere = Sphere {
+                            center: Vec3A::from((lo + hi) * 0.5),
+                            radius: (hi - lo).length() * 0.5 + margin + speed * age * dt_frame,
+                        };
+                        sphere_bounds = Vec4::new(
+                            sphere.center.x,
+                            sphere.center.y,
+                            sphere.center.z,
+                            sphere.radius,
+                        );
+                        culled = !frusta.is_empty()
+                            && !frusta.iter().any(|f| f.intersects_sphere(&sphere, true));
+                    }
+                }
+            } else if !r.emit && bounds != Bounds::None {
                 let life = max_life.unwrap_or(1.0);
                 r.path.push_back((now, pos));
                 while r.path.len() > 2 && (now - r.path[0].0 > life || r.path.len() > 256) {
@@ -1953,7 +2051,7 @@ impl Arena {
                 let reach = match bounds {
                     Bounds::Radius(rad) => rad,
                     Bounds::Speed(s) => s * life,
-                    Bounds::None => 0.0,
+                    Bounds::None | Bounds::Gpu { .. } => 0.0,
                 };
                 let sphere = Sphere {
                     center: Vec3A::from((lo + hi) * 0.5),

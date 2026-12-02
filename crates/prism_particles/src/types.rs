@@ -441,7 +441,7 @@ pub struct ParticleCollideSettings {
 /// Settings of the draw kernels (build, gather, the ribbon keys): how to read the cold buffer
 /// whatever the layout, and what to write.
 #[gpu_type(auto_pad, uniform)]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ParticleGatherSettings {
     /// Size of one cold element, in `vec4<f32>` units.
     pub stride: u32,
@@ -470,12 +470,14 @@ pub struct ParticleGatherSettings {
     /// Which `u32` of the `count` buffer holds the drawn count (0: the work cell the build
     /// appends to; 1: the final cell the finish kernel writes).
     pub count_index: u32,
+    /// 1: the per-view build skips the instances whose bounds are outside the view.
+    pub cull: u32,
 }
 
 impl Default for ParticleGatherSettings {
     fn default() -> Self {
         Self::new(
-            4, 0, 0, 16, 0, NO_ROLE, NO_ROLE, NO_ROLE, NO_ROLE, NO_ROLE, 0,
+            4, 0, 0, 16, 0, NO_ROLE, NO_ROLE, NO_ROLE, NO_ROLE, NO_ROLE, 0, 0,
         )
     }
 }

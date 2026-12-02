@@ -260,6 +260,18 @@ pub enum Bounds {
     /// Estimated: particles move at most `speed` m/s for at most the emitter's `max_lifetime`
     /// (the radius is `speed * max_lifetime`).
     Speed(f32),
+    /// **Measured on the GPU**: a reduction over the instance's live particles gives their world
+    /// AABB and their top speed every frame, and the CPU reads it back with the readback's
+    /// latency (about two frames). The culling sphere is that box, plus the instance's position
+    /// (where it is about to spawn), grown by `margin` meters and by the top speed times the age
+    /// of the reading, so a particle that moved since cannot be missed. Nothing to declare and
+    /// never too loose or too tight; it costs two small dispatches per frame. While no reading has
+    /// arrived the instance is not culled.
+    Gpu {
+        /// Extra meters around the measured box (how far a new particle can spawn from the
+        /// instance's position).
+        margin: f32,
+    },
 }
 
 impl Bounds {
@@ -271,6 +283,17 @@ impl Bounds {
     /// Estimated from the fastest particle's speed (m/s) times the emitter's `max_lifetime`.
     pub fn speed(speed: f32) -> Self {
         Self::Speed(speed)
+    }
+
+    /// Measured on the GPU (see [`Bounds::Gpu`]); `margin` meters of slack around the box for new
+    /// spawns.
+    pub fn gpu(margin: f32) -> Self {
+        Self::Gpu { margin }
+    }
+
+    /// Is it [`Bounds::Gpu`]?
+    pub fn is_gpu(&self) -> bool {
+        matches!(self, Self::Gpu { .. })
     }
 }
 
@@ -547,6 +570,7 @@ impl Emitter {
         self.stats.hash(&mut h);
         (self.sort as u8).hash(&mut h);
         (self.bounds == Bounds::None).hash(&mut h);
+        self.bounds.is_gpu().hash(&mut h);
         self.event_capacity.hash(&mut h);
         self.hit_capacity.hash(&mut h);
         // Sub-emitter links are made when a player starts.

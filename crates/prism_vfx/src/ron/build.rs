@@ -1117,7 +1117,9 @@ impl B<'_, '_> {
             let p = format!("{path}.bounds");
             emitter = emitter.bounds(match &v.kind {
                 Kind::Ident(i) if i == "None" => Bounds::None,
-                Kind::Named(s, body) if s == "Radius" || s == "Speed" => {
+                // Measured on the GPU, with half a meter of slack for new spawns.
+                Kind::Ident(i) if i == "Gpu" => Bounds::gpu(0.5),
+                Kind::Named(s, body) if s == "Radius" || s == "Speed" || s == "Gpu" => {
                     let Kind::Tuple(t) = &body.kind else {
                         return Err(self.err(v, &p, format!("expected `{s}(number)`")));
                     };
@@ -1125,13 +1127,19 @@ impl B<'_, '_> {
                         return Err(self.err(v, &p, format!("expected `{s}(number)`")));
                     };
                     let x = self.f32(x, &p)?;
-                    if s == "Radius" {
-                        Bounds::radius(x)
-                    } else {
-                        Bounds::speed(x)
+                    match s.as_str() {
+                        "Radius" => Bounds::radius(x),
+                        "Gpu" => Bounds::gpu(x),
+                        _ => Bounds::speed(x),
                     }
                 }
-                _ => return Err(self.err(v, &p, "expected `Radius(m)`, `Speed(m/s)` or `None`")),
+                _ => {
+                    return Err(self.err(
+                        v,
+                        &p,
+                        "expected `Radius(m)`, `Speed(m/s)`, `Gpu`, `Gpu(margin_m)` or `None`",
+                    ));
+                }
             });
         }
         if let Some(v) = get("simulate_when_culled") {

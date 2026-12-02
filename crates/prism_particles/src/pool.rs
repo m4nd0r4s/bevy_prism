@@ -13,7 +13,7 @@
 //!
 //! | Chain | When | Dispatches after the spawn |
 //! |---|---|---|
-//! | `Build` | unsorted, no collision | **1**: the build kernel compacts the live slots and writes their draw records at once |
+//! | `Build` | unsorted, no collision | **1**: the build kernel compacts the live slots and writes their draw records at once. With bounds and more than one camera: per camera, a clear, the build (culling the view's instances) and, with stats, the count |
 //! | `View` | `BackToFront`, or collision | per camera: the keys (or collision) kernel compacts and keys, then finish, the radix sort (sorted only) and the gather |
 //! | `Ribbon` | the ribbon renderer | collect, finish, sort, rekey, sort, gather |
 //!
@@ -33,7 +33,8 @@ use prism_std::prelude::{RadixSort, SortScratch};
 
 use crate::emitter::EmitterType;
 use crate::kernels::{
-    ParticleAlive, ParticleBegin, ParticleBuild, ParticleClearHits, ParticleCollideKernel,
+    ParticleAlive, ParticleBegin, ParticleBoundsClear, ParticleBoundsReduce, ParticleBuild,
+    ParticleBuildView, ParticleClearHits, ParticleClearWork, ParticleCollideKernel,
     ParticleEventArgs, ParticleFinish, ParticleGather, ParticleGridClear, ParticleGridCount,
     ParticleGridPrep, ParticleGridScatter, ParticleKeys, ParticleRibbonCollect,
     ParticleRibbonRekey, ParticleSim, ParticleWorldPass, event_codec,
@@ -145,6 +146,8 @@ pub struct BufferSpec {
     pub render: Option<ParticleRender>,
     /// The type declares bounds: the per-camera kernels cull the instances outside their view.
     pub cull: bool,
+    /// The type measures its instances' bounds on the GPU ([`crate::Bounds::Gpu`]).
+    pub gpu_bounds: bool,
     /// Typed events the ring holds (the emitter's override of the module's `capacity`).
     pub event_capacity: u32,
     /// Cell size (m) of the neighbours grid (the emitter's override of the module's radius).
@@ -228,6 +231,8 @@ pub struct ParticleBuffers {
     ring_words: u32,
     /// The neighbours grid (a module with `neighbors(..)`).
     grid: Option<GridBuffers>,
+    /// `Bounds::Gpu`: 8 words per instance row (see `bounds_reduce.wesl`).
+    bounds: Option<GpuBuffer<u32>>,
     /// `[work, final]`: the cell the per-slot kernels append to, and the one the finish kernel
     /// publishes for the draw.
     count: GpuBuffer<u32>,
@@ -245,6 +250,10 @@ pub struct ParticleBuffers {
     view_job: Option<Entity>,
     /// The graph label of the view job (the finish kernel runs after it).
     view_label: Option<String>,
+    /// An unsorted type with bounds: the per-camera build job (paused while one build serves
+    /// every camera) and its graph label.
+    build_job: Option<Entity>,
+    build_label: Option<String>,
     draw_entity: Option<Entity>,
     /// The NaN check's and the picker's buffers (empty without the `debug` feature).
     #[cfg_attr(not(feature = "debug"), allow(dead_code))]
@@ -345,6 +354,12 @@ impl ParticleBuffers {
             0
         }
     }
+    /// The measured bounds of each instance row (`Bounds::Gpu`): 8 words per row, `[min xyz,
+    /// max xyz]` as ordered integers, the top speed's bits and the live count. The CPU decodes
+    /// them (`decode_bounds`); `None` for a type with other bounds.
+    pub fn bounds(&self) -> Option<&GpuBuffer<u32>> {
+        self.bounds.as_ref()
+    }
     /// The neighbours grid's geometry `(cell size, cells per axis)`, if the type has one.
     pub fn grid(&self) -> Option<(f32, u32)> {
         self.grid.as_ref().map(|g| (g.cell, g.dim))
@@ -389,6 +404,8 @@ pub struct ParticleRecipes {
     events: Vec<(EmitterType, Recipe)>,
     /// After the children consumed the collision events: empties the hit buffers.
     cleanup: Vec<(EmitterType, Recipe)>,
+    /// `Bounds::Gpu`: the measurement of the frame's final particles.
+    bounds: Vec<(EmitterType, Recipe)>,
     /// The NaN check and the picker, after everything that writes particles and before the draw.
     debug: Vec<(EmitterType, Recipe)>,
     /// The draw stages, with the dispatches the type's per-camera job adds (1 with one).
@@ -420,8 +437,24 @@ pub(crate) fn build(app: &mut App) {
 /// The per-camera jobs of the types (to update their per-frame settings).
 #[derive(SystemParam)]
 pub struct ParticleJobs<'w, 's> {
+    commands: Commands<'w, 's>,
     collide: Query<'w, 's, &'static mut ParticleCollideKernel>,
     keys: Query<'w, 's, &'static mut ParticleKeys>,
+    build: Query<'w, 's, &'static mut ParticleBuildView>,
+    dispatch: Query<'w, 's, &'static mut Dispatch>,
+    paused: Query<'w, 's, (), With<Paused>>,
+}
+
+impl ParticleJobs<'_, '_> {
+    /// A job covers the slots in use, not the whole buffer (written only when it changed).
+    fn cover(&mut self, job: Entity, n_slots: u32) {
+        if let Ok(mut d) = self.dispatch.get_mut(job) {
+            let want = Dispatch::threads(n_slots);
+            if *d != want {
+                *d = want;
+            }
+        }
+    }
 }
 
 fn collide_settings(
@@ -545,6 +578,7 @@ pub(crate) fn create_buffers<M: ParticleModule>(
         roles.ribbon_id,
         roles.ribbon_order,
         u32::from(compacts),
+        0,
     );
     let mut b = ParticleBuffers {
         slots,
@@ -572,6 +606,9 @@ pub(crate) fn create_buffers<M: ParticleModule>(
         ring_capacity,
         ring_words,
         grid,
+        bounds: spec
+            .gpu_bounds
+            .then(|| gpu.buffer_uninit(u64::from(rows) * 8)),
         count: gpu.buffer(vec![0u32; 2]),
         keys: gpu.buffer_uninit(if keyed { n } else { 1 }),
         vals: gpu.buffer_uninit(if compacts { n } else { 1 }),
@@ -591,6 +628,8 @@ pub(crate) fn create_buffers<M: ParticleModule>(
         has_children: false,
         view_job: None,
         view_label: None,
+        build_job: None,
+        build_label: None,
         draw_entity: None,
         debug: crate::debug::DebugBuffers::new(gpu, &desc, (cold_size / 16) as u32),
     };
@@ -650,6 +689,35 @@ pub(crate) fn create_buffers<M: ParticleModule>(
         };
         b.view_job = Some(job);
         b.view_label = Some(label);
+        owned.push(job);
+    }
+    if chain == Chain::Build && spec.cull {
+        // The per-camera build (several cameras see the type): an entity job, as the view kernels
+        // need a view; paused while a single global build serves every camera.
+        let label = format!("prism_particles: {} (view build)", spec.name);
+        let mut settings = b.settings;
+        settings.cull = 1;
+        let job = commands
+            .spawn((
+                ParticleBuildView {
+                    particles: b.particles.clone(),
+                    looks: b.looks.clone(),
+                    instances: b.instances.clone(),
+                    count: b.count.clone(),
+                    draw: b.draw.clone(),
+                    extras: b.extras.clone(),
+                    settings,
+                    view: ViewBinding,
+                },
+                Dispatch::per_element(&b.particles),
+                GpuStage::AfterPrepass,
+                GpuLabel::new(label.clone()),
+                Paused,
+                Name::new(format!("prism_particles: {} (view build)", spec.name)),
+            ))
+            .id();
+        b.build_job = Some(job);
+        b.build_label = Some(label);
         owned.push(job);
     }
     if let Some(render) = spec.render.clone() {
@@ -751,6 +819,8 @@ pub(crate) struct TypeStep {
     pub stats: bool,
     /// Per-view culling of the instances' bounds (the type declares bounds).
     pub cull: bool,
+    /// Cameras that can see the type's draw entity this frame.
+    pub views: u32,
     pub parent: Option<ParentLink>,
     /// `FrameCount` of the main world frame.
     pub main_frame: u32,
@@ -811,6 +881,28 @@ pub(crate) fn queue_type<M: ParticleModule>(
             && k.settings != view
         {
             k.settings = view;
+        }
+        jobs.cover(job, n_slots);
+    }
+    // The per-camera build of an unsorted type: runs (once per camera) only while several
+    // cameras see the type, and covers the slots in use.
+    let per_view = b.chain == Chain::Build && step.cull && step.views >= 2;
+    if let Some(job) = b.build_job {
+        if per_view {
+            if let Ok(mut k) = jobs.build.get_mut(job) {
+                let mut settings = b.settings;
+                settings.n_slots = n_slots;
+                settings.cull = 1;
+                if k.settings != settings {
+                    k.settings = settings;
+                }
+            }
+            jobs.cover(job, n_slots);
+            if jobs.paused.contains(job) {
+                jobs.commands.entity(job).remove::<Paused>();
+            }
+        } else if !jobs.paused.contains(job) {
+            jobs.commands.entity(job).insert(Paused);
         }
     }
     let mut frame = ParticleFrame::default();
@@ -1028,22 +1120,70 @@ pub(crate) fn queue_type<M: ParticleModule>(
             }),
         ));
     }
+    if let Some(bounds) = b.bounds.clone() {
+        let (particles, instances) = (b.particles.clone(), b.instances.clone());
+        let (rows, stride) = (step.n_rows, step.stride);
+        recipes.bounds.push((
+            key,
+            Box::new(move |gpu| {
+                gpu.dispatch(ParticleBoundsClear {
+                    bounds: bounds.clone(),
+                    settings: ParticleBeginSettings::new(rows),
+                })
+                .threads(rows)
+                .stage(st);
+                gpu.dispatch(ParticleBoundsReduce {
+                    particles,
+                    instances,
+                    bounds,
+                    settings: ParticleViewSettings::new(stride, n_slots, 0, 0),
+                })
+                .threads(n_slots)
+                .stage(st);
+            }),
+        ));
+    }
     crate::debug::queue(recipes, b, key, n_slots, &step.debug);
     let b2 = b.clone();
     let stats = step.stats;
-    let job_dispatches = u32::from(b.view_job.is_some());
+    // (`per_view`, above: one build for all the cameras would have to keep what any of them sees.)
+    let job_dispatches = u32::from(b.view_job.is_some() || (per_view && b.build_job.is_some()));
     recipes.post.push((
         key,
-        Box::new(move |gpu| post(gpu, &b2, n_slots, stats)),
+        Box::new(move |gpu| post(gpu, &b2, n_slots, stats, per_view)),
         job_dispatches,
     ));
 }
 
 /// The draw stages: live → (order) → draw records.
-fn post(gpu: &mut GpuCommands, b: &ParticleBuffers, n_slots: u32, stats: bool) {
+fn post(gpu: &mut GpuCommands, b: &ParticleBuffers, n_slots: u32, stats: bool, per_view: bool) {
     let mut settings = b.settings;
     settings.n_slots = n_slots;
     match b.chain {
+        Chain::Build if per_view => {
+            // Per camera, just before its own main pass: clear the list, then the camera's build
+            // job (see `create_buffers`) appends to it with the view's culling, then the count.
+            let st = GpuStage::AfterPrepass;
+            let mut d = gpu.dispatch(ParticleClearWork {
+                count: b.count.clone(),
+            });
+            if let Some(label) = &b.build_label {
+                d = d.before(label.clone());
+            }
+            d.threads(1).stage(st).per_camera();
+            if stats {
+                let alive = ParticleAlive {
+                    count: b.count.clone(),
+                    counters: b.counters.clone(),
+                    settings,
+                };
+                let mut d = gpu.dispatch(alive);
+                if let Some(label) = &b.build_label {
+                    d = d.after(label.clone());
+                }
+                d.threads(1).stage(st).per_camera();
+            }
+        }
         Chain::Build => {
             // One dispatch: every live slot appends its draw record.
             let build = ParticleBuild {
@@ -1192,6 +1332,7 @@ fn record(
         &mut r.spawn,
         &mut r.events,
         &mut r.cleanup,
+        &mut r.bounds,
         &mut r.debug,
     ] {
         for (key, f) in list.drain(..) {

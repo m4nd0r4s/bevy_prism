@@ -494,6 +494,128 @@ fn culling_is_per_view(gpu: &mut GpuTestContext) {
     assert_eq!(drawn, Some(2), "the last view (camera 0) draws both");
 }
 
+/// An unsorted type is built once per camera when several cameras see it and it has bounds, so
+/// each camera culls the instances its own view cannot see (prism-9g0.35).
+#[prism_test]
+fn an_unsorted_type_culls_per_view_too(gpu: &mut GpuTestContext) {
+    setup(gpu);
+    let (_, seen) = camera(gpu, Vec3::new(0.0, 0.0, 6.0), 0);
+    let (away, looking_away) = camera(gpu, Vec3::new(0.0, 0.0, 6.0), 1);
+    *gpu.world_mut().get_mut::<Transform>(away).unwrap() =
+        Transform::from_xyz(0.0, 0.0, 6.0).looking_at(Vec3::new(0.0, 0.0, 12.0), Vec3::Y);
+    let mat = std_material(gpu);
+    play_with(
+        gpu,
+        "per_view_unsorted",
+        4.0,
+        2,
+        ParticleSort::None,
+        ParticleRender::billboard(mat),
+        |e| e.bounds(Bounds::radius(2.5)).max_lifetime(1.0),
+    );
+    gpu.update_until("the burst", 2400, |w: &mut World| {
+        w.resource::<ParticleDiagnostics>()
+            .get("per_view_unsorted")
+            .is_some_and(|t| t.alive == 2)
+    });
+    gpu.app()
+        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+    gpu.update_n(24);
+    let (drawn, dispatches) = {
+        let t = gpu
+            .world()
+            .resource::<ParticleDiagnostics>()
+            .get("per_view_unsorted")
+            .unwrap();
+        (t.drawn, t.dispatches)
+    };
+    let (a, b) = (gpu.capture_target(&seen), gpu.capture_target(&looking_away));
+    println!(
+        "last view drew {drawn}; camera 0 sees {}, camera 1 sees {}; {dispatches} dispatches",
+        bright_any(&a),
+        bright_any(&b)
+    );
+    assert!(bright_any(&a), "camera 0 sees the particles");
+    assert!(
+        !bright_any(&b),
+        "camera 1 looks away: its own build culled the instance"
+    );
+    assert_eq!(drawn, 0, "the last view (camera 1) drew nothing");
+    // Swap which camera runs last: now the last view sees the particles.
+    gpu.world_mut().get_mut::<Camera>(away).unwrap().order = -1;
+    gpu.update_n(24);
+    let drawn = gpu
+        .world()
+        .resource::<ParticleDiagnostics>()
+        .get("per_view_unsorted")
+        .map(|t| t.drawn);
+    assert_eq!(drawn, Some(2), "the last view (camera 0) draws both");
+}
+
+/// `Bounds::Gpu` culls by what the particles really cover: the same two particles at the origin,
+/// declared as a 2.5 m radius (a camera that looks 45 degrees away still sees its edge) or measured
+/// (0.5 m of box and the margin: it does not), and a camera that looks at them sees both
+/// (prism-9g0.28).
+#[prism_test]
+fn gpu_bounds_are_tighter_than_a_declared_radius(gpu: &mut GpuTestContext) {
+    setup(gpu);
+    let (cam, _) = camera(gpu, Vec3::new(0.0, 0.0, 6.0), 0);
+    // Turned 45 degrees away from the origin: its edge is about 2.3 m from where they are.
+    let aside = Transform::from_xyz(0.0, 0.0, 6.0).looking_to(Vec3::new(-1.0, 0.0, -1.0), Vec3::Y);
+    *gpu.world_mut().get_mut::<Transform>(cam).unwrap() = aside;
+    let mat = std_material(gpu);
+    play_with(
+        gpu,
+        "declared",
+        4.0,
+        2,
+        ParticleSort::None,
+        ParticleRender::billboard(mat.clone()),
+        |e| e.bounds(Bounds::radius(2.5)).max_lifetime(100.0),
+    );
+    play_with(
+        gpu,
+        "measured",
+        4.0,
+        2,
+        ParticleSort::None,
+        ParticleRender::billboard(mat),
+        |e| e.bounds(Bounds::gpu(0.25)).max_lifetime(100.0),
+    );
+    gpu.update_until("both bursts", 2400, |w: &mut World| {
+        let d = w.resource::<ParticleDiagnostics>();
+        ["declared", "measured"]
+            .iter()
+            .all(|n| d.get(n).is_some_and(|t| t.alive == 2))
+    });
+    gpu.app()
+        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+    gpu.update_n(24);
+    let culled = |gpu: &GpuTestContext, n: &str| {
+        gpu.world()
+            .resource::<ParticleDiagnostics>()
+            .get(n)
+            .map(|t| t.culled)
+    };
+    println!(
+        "looking away: declared culled {:?}, measured culled {:?}",
+        culled(gpu, "declared"),
+        culled(gpu, "measured")
+    );
+    assert_eq!(culled(gpu, "declared"), Some(0), "2.5 m reaches the edge");
+    assert_eq!(
+        culled(gpu, "measured"),
+        Some(1),
+        "the measured box does not"
+    );
+    // Facing them: neither is culled.
+    *gpu.world_mut().get_mut::<Transform>(cam).unwrap() =
+        Transform::from_xyz(0.0, 0.0, 6.0).looking_at(Vec3::ZERO, Vec3::Y);
+    gpu.update_n(8);
+    assert_eq!(culled(gpu, "measured"), Some(0));
+    assert_eq!(culled(gpu, "declared"), Some(0));
+}
+
 fn bright_any(img: &Rgba8Image) -> bool {
     (0..SIZE).any(|y| (0..SIZE).any(|x| img.pixel(x, y)[0] > 128 || img.pixel(x, y)[2] > 128))
 }

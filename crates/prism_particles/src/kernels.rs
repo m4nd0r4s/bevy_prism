@@ -196,6 +196,39 @@ pub(crate) struct ParticleBuild {
     pub settings: ParticleGatherSettings,
 }
 
+/// Unsorted types seen by several cameras with bounds: [`ParticleBuild`] per camera, culling the
+/// instances outside the view (see `build.wesl`; the source is generated from it).
+#[derive(Kernel, Clone)]
+#[kernel(shader = "embedded://prism_particles/k/particle_build_view.wesl")]
+pub(crate) struct ParticleBuildView {
+    #[storage(read)]
+    pub particles: GpuBuffer<ParticleCore>,
+    /// The cold buffer, read as `vec4`s with the layout's stride.
+    #[storage(read)]
+    pub looks: GpuBuffer<Vec4>,
+    #[storage(read)]
+    pub instances: GpuBuffer<ParticleInstance>,
+    #[storage(read_write, atomic)]
+    pub count: GpuBuffer<u32>,
+    #[storage(write)]
+    pub draw: GpuBuffer<InstanceTransform>,
+    /// Per-particle extras and attributes; a one-element dummy when the material asks for none.
+    #[storage(write)]
+    pub extras: GpuBuffer<Vec4>,
+    #[param]
+    pub settings: ParticleGatherSettings,
+    #[view]
+    pub view: ViewBinding,
+}
+
+/// Zeroes the work cell of the draw count (one thread): a per-camera build starts from nothing.
+#[derive(Kernel, Clone)]
+#[kernel(shader = "embedded://prism_particles/k/particle_clear_work.wesl")]
+pub(crate) struct ParticleClearWork {
+    #[storage(read_write, atomic)]
+    pub count: GpuBuffer<u32>,
+}
+
 /// After the per-slot append: writes the gather's dispatch arguments and the final count.
 #[derive(Kernel, Clone)]
 #[kernel(shader = "embedded://prism_particles/k/particle_finish.wesl")]
@@ -286,6 +319,34 @@ pub(crate) struct ParticleAlive {
     pub settings: ParticleGatherSettings,
 }
 
+/// The GPU bounds: sets every instance row's box to "empty" (see `bounds_clear.wesl`).
+#[derive(Kernel, Clone)]
+#[kernel(shader = "embedded://prism_particles/k/particle_bounds_clear.wesl")]
+pub(crate) struct ParticleBoundsClear {
+    #[storage(read_write, atomic)]
+    pub bounds: GpuBuffer<u32>,
+    #[param]
+    pub settings: ParticleBeginSettings,
+}
+
+/// The GPU bounds: the world AABB and top speed of each instance's live particles (see
+/// `bounds_reduce.wesl`).
+#[derive(Kernel, Clone)]
+#[kernel(
+    shader = "embedded://prism_particles/k/particle_bounds.wesl",
+    name = "particle_bounds"
+)]
+pub(crate) struct ParticleBoundsReduce {
+    #[storage(read)]
+    pub particles: GpuBuffer<ParticleCore>,
+    #[storage(read)]
+    pub instances: GpuBuffer<ParticleInstance>,
+    #[storage(read_write, atomic)]
+    pub bounds: GpuBuffer<u32>,
+    #[param]
+    pub settings: ParticleViewSettings,
+}
+
 /// Sources of the fixed kernels.
 const FIXED: &[(&str, &str)] = &[
     ("particle_begin", include_str!("wesl/begin.wesl")),
@@ -304,6 +365,12 @@ const FIXED: &[(&str, &str)] = &[
         include_str!("wesl/ribbon_rekey.wesl"),
     ),
     ("particle_alive", include_str!("wesl/alive.wesl")),
+    ("particle_clear_work", include_str!("wesl/clear_work.wesl")),
+    (
+        "particle_bounds_clear",
+        include_str!("wesl/bounds_clear.wesl"),
+    ),
+    ("particle_bounds", include_str!("wesl/bounds_reduce.wesl")),
     ("particle_clear_hits", include_str!("wesl/clear_hits.wesl")),
     ("particle_grid_clear", include_str!("wesl/grid_clear.wesl")),
     ("particle_grid_count", include_str!("wesl/grid_count.wesl")),
@@ -333,6 +400,33 @@ fn embed(app: &mut App, rel: &str, source: String) {
     );
 }
 
+/// The per-view build's shader: `build.wesl` with the view's bounds test added to the drawn
+/// condition (one source for the two kernels, so they cannot drift apart).
+pub(crate) fn build_view_source() -> String {
+    const SWAPS: [(&str, &str); 2] = [
+        (
+            "import prism_generated::particle_build::{particles, looks, instances, count, draw, extras, settings};",
+            "import prism_generated::particle_build_view::{particles, looks, instances, count, draw, extras, settings, view};\nimport bevy_prism::particles::view::sphere_in_view;",
+        ),
+        (
+            "drawn = particles[i].life > 0.0 && (f & (F_ACTIVE | F_VISIBLE)) == (F_ACTIVE | F_VISIBLE);",
+            "drawn = particles[i].life > 0.0 && (f & (F_ACTIVE | F_VISIBLE)) == (F_ACTIVE | F_VISIBLE)\n            && (settings.cull == 0u || sphere_in_view(view.clip_from_world, instances[i / settings.slot_stride].bounds));",
+        ),
+    ];
+    let mut src = format!(
+        "// Generated from build.wesl by prism_particles (`build_view_source`): the per-camera variant, which also\n// skips the instances whose bounds are outside this view.\n{}",
+        include_str!("wesl/build.wesl")
+    );
+    for (from, to) in SWAPS {
+        assert!(
+            src.contains(from),
+            "build.wesl changed: `{from}` is not there for the per-view build"
+        );
+        src = src.replace(from, to);
+    }
+    src
+}
+
 /// Registers the fixed shaders and kernels (idempotent through `add_kernel`).
 pub(crate) fn register_fixed(app: &mut App) {
     for (name, src) in FIXED {
@@ -342,16 +436,25 @@ pub(crate) fn register_fixed(app: &mut App) {
             (*src).to_string(),
         );
     }
+    embed(
+        app,
+        "prism_particles/k/particle_build_view.wesl",
+        build_view_source(),
+    );
     app.add_kernel::<ParticleBegin>()
         .add_kernel::<ParticleEventArgs>()
         .add_kernel::<ParticleKeys>()
         .add_kernel::<ParticleCollideKernel>()
         .add_kernel::<ParticleBuild>()
+        .add_kernel::<ParticleBuildView>()
+        .add_kernel::<ParticleClearWork>()
         .add_kernel::<ParticleFinish>()
         .add_kernel::<ParticleGather>()
         .add_kernel::<ParticleRibbonCollect>()
         .add_kernel::<ParticleRibbonRekey>()
         .add_kernel::<ParticleAlive>()
+        .add_kernel::<ParticleBoundsClear>()
+        .add_kernel::<ParticleBoundsReduce>()
         .add_kernel::<ParticleClearHits>()
         .add_kernel::<ParticleGridClear>()
         .add_kernel::<ParticleGridCount>()
@@ -1200,6 +1303,14 @@ pub(crate) fn register_world<M: ParticleModule>(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_per_view_build_is_the_build_with_the_views_test() {
+        let src = build_view_source();
+        assert!(src.contains("particle_build_view::"));
+        assert!(src.contains("sphere_in_view(view.clip_from_world"));
+        assert!(!src.contains("particle_build::"));
+    }
     use crate::ParticleModule;
     use prism_compute::KernelBindingKind;
 
