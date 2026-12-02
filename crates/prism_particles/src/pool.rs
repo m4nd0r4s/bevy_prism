@@ -246,6 +246,9 @@ pub struct ParticleBuffers {
     /// The graph label of the view job (the finish kernel runs after it).
     view_label: Option<String>,
     draw_entity: Option<Entity>,
+    /// The NaN check's and the picker's buffers (empty without the `debug` feature).
+    #[cfg_attr(not(feature = "debug"), allow(dead_code))]
+    pub(crate) debug: crate::debug::DebugBuffers,
 }
 
 impl ParticleBuffers {
@@ -264,6 +267,11 @@ impl ParticleBuffers {
     /// Position, age, velocity and lifetime of each slot (`life <= 0` = dead slot).
     pub fn particles(&self) -> &GpuBuffer<ParticleCore> {
         &self.particles
+    }
+    /// The cold buffer as `vec4`s (the debug passes read it by word).
+    #[allow(dead_code)]
+    pub(crate) fn looks_vec4(&self) -> &GpuBuffer<Vec4> {
+        &self.looks
     }
     /// The cold buffer (color, size, rotation and the custom fields of each slot) as a
     /// `GpuBuffer<L::Cold>`; `L` is the module's layout.
@@ -381,8 +389,17 @@ pub struct ParticleRecipes {
     events: Vec<(EmitterType, Recipe)>,
     /// After the children consumed the collision events: empties the hit buffers.
     cleanup: Vec<(EmitterType, Recipe)>,
+    /// The NaN check and the picker, after everything that writes particles and before the draw.
+    debug: Vec<(EmitterType, Recipe)>,
     /// The draw stages, with the dispatches the type's per-camera job adds (1 with one).
     post: Vec<(EmitterType, Recipe, u32)>,
+}
+
+impl ParticleRecipes {
+    #[cfg_attr(not(feature = "debug"), allow(dead_code))]
+    pub(crate) fn push_debug(&mut self, key: EmitterType, recipe: Recipe) {
+        self.debug.push((key, recipe));
+    }
 }
 
 pub(crate) fn build(app: &mut App) {
@@ -575,6 +592,7 @@ pub(crate) fn create_buffers<M: ParticleModule>(
         view_job: None,
         view_label: None,
         draw_entity: None,
+        debug: crate::debug::DebugBuffers::new(gpu, &desc, (cold_size / 16) as u32),
     };
     let mut owned = Vec::new();
     if let Chain::View { sorted } = chain {
@@ -746,6 +764,8 @@ pub(crate) struct TypeStep {
     pub events_on: bool,
     /// The frame's colliders and force fields.
     pub world: ParticleWorld,
+    /// The NaN check and the picker (the `debug` feature).
+    pub debug: crate::debug::DebugStep,
 }
 
 /// Queues one frame of the type `b` of module `M`: begin, update, spawns, children's spawns
@@ -1008,6 +1028,7 @@ pub(crate) fn queue_type<M: ParticleModule>(
             }),
         ));
     }
+    crate::debug::queue(recipes, b, key, n_slots, &step.debug);
     let b2 = b.clone();
     let stats = step.stats;
     let job_dispatches = u32::from(b.view_job.is_some());
@@ -1166,6 +1187,7 @@ fn record(
         &mut r.spawn,
         &mut r.events,
         &mut r.cleanup,
+        &mut r.debug,
     ] {
         for (key, f) in list.drain(..) {
             let before = gpu.pending();

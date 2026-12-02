@@ -262,6 +262,18 @@ impl InstanceReport {
     }
 }
 
+/// One type as the debug tools see it.
+#[cfg(feature = "debug")]
+pub(crate) struct DebugType<'a> {
+    pub key: EmitterType,
+    pub name: &'a str,
+    pub module: &'static str,
+    /// Instance rows in use (0: nothing runs, nothing is recorded).
+    pub rows: u32,
+    pub buffers: &'a ParticleBuffers,
+    pub state: &'a mut crate::debug::ArenaDebug,
+}
+
 /// A type's counters (the type row of the counters buffer), read back.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TypeCounters {
@@ -399,6 +411,9 @@ struct ArenaGpu {
     mirror: Option<Entity>,
     /// The typed-event ring's CPU mirror (a module with `events(..)`).
     event_mirror: Option<Entity>,
+    /// The debug tools' mirrors (the NaN check's and the picker's result buffers).
+    #[cfg_attr(not(feature = "debug"), allow(dead_code))]
+    debug: crate::debug::ArenaDebug,
     table_len: u32,
     requests_len: u32,
 }
@@ -750,6 +765,26 @@ impl ParticleTypes {
     /// The types, in the order they were defined.
     pub fn types(&self) -> impl Iterator<Item = &EmitterType> {
         self.order.iter()
+    }
+
+    /// Calls `f` for every type that has its GPU buffers: what the debug tools (the NaN check and
+    /// the picker) need to record and to read back.
+    #[cfg(feature = "debug")]
+    pub(crate) fn each_debug(&mut self, mut f: impl FnMut(DebugType<'_>)) {
+        for key in self.order.clone() {
+            let Some(a) = self.arenas.get_mut(&key) else {
+                continue;
+            };
+            let Some(g) = a.gpu.as_mut() else { continue };
+            f(DebugType {
+                key,
+                name: &a.name,
+                module: a.def.module_name(),
+                rows: a.hw,
+                buffers: &g.buffers,
+                state: &mut g.debug,
+            });
+        }
     }
 
     /// The types whose emitter uses the module named `module` (`ParticleModule::NAME`), in the
@@ -1393,6 +1428,7 @@ fn init<M: ParticleModule>(
             owned,
             mirror: None,
             event_mirror: None,
+            debug: Default::default(),
             table_len,
             requests_len,
         });
@@ -1627,6 +1663,7 @@ fn prepare<M: ParticleModule>(
     mut mesh_events: MessageReader<AssetEvent<Mesh>>,
     mut changed_meshes: Local<HashSet<AssetId<Mesh>>>,
     world: Res<ParticleWorldState>,
+    debug: Res<crate::debug::DebugFrame>,
 ) {
     // Meshes that changed since the sampler tables were last built (read before the gate below,
     // so a change while the shaders load is not lost).
@@ -1712,6 +1749,7 @@ fn prepare<M: ParticleModule>(
             colliders_on: a.def.collide_colliders,
             events_on: a.has_events(),
             world: world.world,
+            debug: debug.0,
         };
         queue_type::<M>(&mut recipes, &g.buffers, params, &step, &mut jobs);
     }

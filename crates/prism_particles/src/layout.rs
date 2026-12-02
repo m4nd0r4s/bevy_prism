@@ -657,6 +657,82 @@ impl LayoutDesc {
     }
 }
 
+/// One attribute of a layout as it sits in the particle buffers: where its words are, for tools
+/// that read particles without knowing the layout's Rust type (the particle picker, the NaN
+/// check). See [`LayoutDesc::attributes`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LayoutAttribute {
+    /// The field's name.
+    pub name: String,
+    /// Its WGSL type (`vec3<f32>`).
+    pub wgsl: String,
+    /// Its role.
+    pub role: Role,
+    /// In the hot buffer ([`ParticleCore`], 8 words) rather than the cold element.
+    pub hot: bool,
+    /// Where it starts, in 32-bit words of the hot or the cold element.
+    pub word: u32,
+    /// How many words it takes.
+    pub words: u32,
+    /// Is it made of `f32`s (so NaN and Inf mean something)?
+    pub float: bool,
+}
+
+/// `(align, size)` in bytes of a WGSL scalar or vector type in a storage buffer.
+fn wgsl_layout(wgsl: &str) -> Option<(u32, u32)> {
+    Some(match wgsl {
+        "f32" | "u32" | "i32" => (4, 4),
+        "vec2<f32>" | "vec2<u32>" | "vec2<i32>" => (8, 8),
+        "vec3<f32>" | "vec3<u32>" | "vec3<i32>" => (16, 12),
+        "vec4<f32>" | "vec4<u32>" | "vec4<i32>" => (16, 16),
+        _ => return None,
+    })
+}
+
+impl LayoutDesc {
+    /// Where each field of the layout lives in the hot and cold buffers: the four hot roles are
+    /// the fixed words of [`ParticleCore`]; the cold element starts with `color` (words 0-3),
+    /// `size` (4) and `rotation` (5), and the other fields follow in declaration order with the
+    /// alignment of their WGSL type. A field whose type is not a scalar or a vector (an array, a
+    /// matrix) ends the list: the offsets after it are not known here.
+    pub fn attributes(&self) -> Vec<LayoutAttribute> {
+        let mut out = Vec::new();
+        let mut put = |f: &LayoutField, hot: bool, word: u32, words: u32| {
+            out.push(LayoutAttribute {
+                name: f.name.clone(),
+                wgsl: f.wgsl.clone(),
+                role: f.role,
+                hot,
+                word,
+                words,
+                float: f.wgsl.ends_with("f32>") || f.wgsl == "f32",
+            });
+        };
+        for f in &self.fields {
+            match f.role {
+                Role::Position => put(f, true, 0, 3),
+                Role::Age => put(f, true, 3, 1),
+                Role::Velocity => put(f, true, 4, 3),
+                Role::Lifetime => put(f, true, 7, 1),
+                Role::Color => put(f, false, 0, 4),
+                Role::Size => put(f, false, 4, 1),
+                Role::Rotation => put(f, false, 5, 1),
+                _ => {}
+            }
+        }
+        let mut byte = 24u32;
+        for f in self.cold_extras() {
+            let Some((align, size)) = wgsl_layout(&f.wgsl) else {
+                break;
+            };
+            byte = byte.next_multiple_of(align);
+            put(f, false, byte / 4, size / 4);
+            byte += size;
+        }
+        out
+    }
+}
+
 /// Where the draw reads the renderer roles in a layout's cold element, in 32-bit words
 /// ([`RoleOffsets::NONE`] when the layout has no such role).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

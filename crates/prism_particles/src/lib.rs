@@ -75,6 +75,7 @@ extern crate self as prism_particles;
 
 pub mod arena;
 pub mod curve;
+pub mod debug;
 pub mod emitter;
 pub mod entity;
 pub mod fields;
@@ -228,6 +229,7 @@ impl Plugin for PrismParticlesPlugin {
         world::build(app);
         entity::build(app);
         arena::build(app);
+        debug::build(app);
         // `StdParticleMaterial` is a `SurfaceMaterial` like any other; with the material plugin
         // present it is ready to use (no `add_surface_material` call needed).
         if app.is_plugin_added::<prism_material::PrismMaterialPlugin>()

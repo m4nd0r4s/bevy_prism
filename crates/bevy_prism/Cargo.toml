@@ -45,6 +45,7 @@ debug = [
     "prism_compute/debug",
     "prism_instances/debug",
     "prism_asset?/debug",
+    "prism_particles?/debug",
 ]
 # Area lights (`RectLight`) in `StandardMaterial` and in Prism's lighting models (light@1,
 # `docs/phase-5-design.md` §2, finding C12): enables Bevy's `area_light_luts` feature (LTC LUTs

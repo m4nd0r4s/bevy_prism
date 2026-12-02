@@ -18,6 +18,18 @@ prism_compute.workspace = true
 prism_std.workspace = true
 prism_instances.workspace = true
 prism_material.workspace = true
+# `debug` feature: the NaN check also follows the material detector's switch (`DebugSettings`).
+prism_debug = { workspace = true, optional = true }
+
+[features]
+# The particle NaN/Inf check and the particle picker (`debug.rs`, `docs/guide/vfx.md`): GPU passes
+# that only run while `ParticleDebug` asks for them. Without it the types exist and every request is
+# ignored (the same opt-in as the material debug variant, decision P3).
+debug = ["dep:prism_debug", "prism_debug/debug"]
+
+[[test]]
+name = "debug"
+required-features = ["debug"]
 
 [dev-dependencies]
 prism_test.workspace = true

@@ -4759,6 +4759,7 @@ dependencies = [
  "bevy",
  "bytemuck",
  "prism_compute",
+ "prism_debug",
  "prism_gpu",
  "prism_instances",
  "prism_macros",

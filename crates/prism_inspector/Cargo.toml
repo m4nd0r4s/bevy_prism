@@ -21,7 +21,7 @@ prism_inspector_core.workspace = true
 
 [features]
 # Forwards the `debug` feature (pixel/thread inspectors, modes, NaN).
-debug = ["prism_inspector_core/debug"]
+debug = ["prism_inspector_core/debug", "prism_particles/debug"]
 
 [dev-dependencies]
 prism_test.workspace = true
