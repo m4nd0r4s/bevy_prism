@@ -110,9 +110,7 @@ fn setup(
     if std::env::var_os("PRISM_PARTICLES_GPU_BOUNDS").is_some() {
         emitter = emitter.bounds(Bounds::gpu(1.0));
     }
-    types
-        .define(&FOUNTAIN, emitter)
-        .expect("the module is registered");
+    types.define(&FOUNTAIN, emitter).expect("the module is registered");
     commands.spawn((
         VfxPlayer::new(sets.add(EmitterSet::single_of(FOUNTAIN))),
         Transform::from_xyz(0.0, 0.3, 0.0),
