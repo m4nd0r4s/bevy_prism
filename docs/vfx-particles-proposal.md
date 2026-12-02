@@ -959,5 +959,5 @@ Polish pass 3 ("inspector, editors and the final gate"), as built. Guide: [`docs
 
 **Moved to post-v0.6.0 with a reason (pass 3):** prism-9g0.33.10 (Save as for a whole code-built `Vfx`: every renderer and every track kind needs a writer, and a material built in code has no path and the format has no inline material body; pass 3 built the writers the live-edit path needs, not these), and two new standalone P4 beads under prism-9g0 with the label `post-v0.6.0`: prism-9g0.54 (the picker and ribbon strips) and prism-9g0.55 (renderer settings in the panel and save-back).
 
-**Found on the way (pass 3):** the diagnostics phase of the `vfx_inspector` script resumes the demo players, so a phase that steps frames has to pause them first. The Fact-Forcing hook of this environment blocks a first `cat >> file` or a first multi-file Python edit; repeating the command goes through.
+**Found on the way (pass 3):** the diagnostics phase of the `vfx_inspector` script resumes the demo players, so a phase that steps frames has to pause them first.
 
