@@ -49,6 +49,7 @@ use vfx_support::{Spark, Streak, smoke_flipbook};
 static ROCKETS: EmitterType = EmitterType::new("rockets");
 static BURSTS: EmitterType = EmitterType::new("bursts");
 static GRINDER: EmitterType = EmitterType::new("grinder");
+static FLECK: EmitterType = EmitterType::new("fleck");
 static SMOKE: EmitterType = EmitterType::new("smoke");
 
 /// The readback labels the frame it was requested in; right after the pipelines compile it can
@@ -98,6 +99,14 @@ struct Sparks {
     heat: ParticleGradient,
 }
 
+/// The flash where a grinder spark hits the floor: a sub-emitter on the depth collision.
+#[derive(ParticleModule, Asset, TypePath, Clone)]
+#[particles(name = "grinder_fleck", shader = "vfx/grinder_fleck.wesl", capacity = 8_192)]
+struct Fleck {
+    #[param]
+    size: f32,
+}
+
 #[derive(ParticleModule, Asset, TypePath, Clone)]
 #[particles(shader = "vfx/smoke.wesl", capacity = 2_048)]
 struct Smoke {
@@ -142,6 +151,7 @@ fn main() -> AppExit {
     .add_vfx_module::<Burst>()
     .add_vfx_module::<Sparks>()
     .add_vfx_module::<Smoke>()
+    .add_vfx_module::<Fleck>()
     .add_surface_material::<Spark>()
     .add_surface_material::<Streak>()
     .add_systems(Startup, (setup, scene))
@@ -161,6 +171,7 @@ fn setup(
     mut bursts: ResMut<Assets<Burst>>,
     mut grinders: ResMut<Assets<Sparks>>,
     mut smokes: ResMut<Assets<Smoke>>,
+    mut flecks: ResMut<Assets<Fleck>>,
     mut puffs: ResMut<Assets<StdParticleMaterial>>,
 ) {
     let mut material = |intensity: f32| {
@@ -212,6 +223,17 @@ fn setup(
         size_over_life: ParticleCurve::keys([(0.0, 1.0), (1.0, 0.3)]),
         heat,
     };
+    // A flash where a spark hits the floor: a sub-emitter on the grinder's DEPTH collision.
+    define(
+        &FLECK,
+        Emitter::new(flecks.add(Fleck { size: 0.16 }))
+            .capacity(8_192)
+            .budget(8_192)
+            .spawn(Spawn::on_collision_of("grinder", 1))
+            .max_lifetime(0.2)
+            .render(material(2.0))
+            .with_stats(),
+    );
     define(
         &GRINDER,
         Emitter::new(grinders.add(grinder))
@@ -267,7 +289,9 @@ fn setup(
         Role::Fireworks,
     ));
     commands.spawn((
-        VfxPlayer::new(sets.add(EmitterSet::single_of(GRINDER))),
+        VfxPlayer::new(
+            sets.add(EmitterSet::new().emitter_of("grinder", GRINDER).emitter_of("fleck", FLECK)),
+        ),
         // The cone points along its +Y: turn it to throw the sparks along +X.
         Transform::from_xyz(-6.0, 1.2, 1.5).with_rotation(Quat::from_rotation_z(-FRAC_PI_2)),
         Role::Grinder,
@@ -330,6 +354,8 @@ struct Seen {
     max_grinder: u32,
     max_burst: u32,
     max_smoke: u32,
+    /// Flecks spawned by the depth collisions of the grinder, and those collisions, in the last read.
+    flecks: (u32, u32),
     deaths: u32,
     exact: Option<bool>,
     /// Per type (rockets, grinder, smoke): the counted spawns have matched the CPU's requests
@@ -365,6 +391,7 @@ fn verify(
     s.max_grinder = s.max_grinder.max(grinder.alive);
     s.max_burst = s.max_burst.max(bursts.alive);
     s.max_smoke = s.max_smoke.max(smoke.alive);
+    s.flecks = (c(&FLECK).born, grinder.collisions);
     // Spawned (GPU) = requested by the CPU up to the frame read (or the one before), for the rate
     // emitters; and the requests themselves follow rate × time.
     for (i, (ty, c)) in
@@ -397,6 +424,11 @@ fn verify(
         && s.max_grinder > 1000
         && s.max_burst > 0
         && s.max_smoke > 20
+        // The depth collisions of the grinder spawn a fleck each (the frame after: within a few
+        // frames' worth of the collision counter).
+        && s.flecks.0 > 20
+        && (s.flecks.0 as f32) >= 0.6 * s.flecks.1 as f32
+        && s.flecks.0 <= s.flecks.1
         && s.exact == Some(true)
         && !graph.has_errors();
     check.set(
@@ -405,7 +437,7 @@ fn verify(
             "{} reads: spawned vs the CPU's requests (rate × time): {} mismatches in {} checks; \
              live rockets = spawned − dead: {:?}; inversions {}; crossed the floor: max {}; live \
              sparks up to {}; explosions: {} rockets dead, spawns = {PER_ROCKET} × deaths: {:?} \
-             (up to {} alive); smoke up to {}",
+             (up to {} alive); smoke up to {}; flecks on the grinder's depth collisions (spawned, collisions): {:?}",
             s.reads,
             s.spawn_mismatch,
             s.spawn_checked,
@@ -416,7 +448,8 @@ fn verify(
             s.deaths,
             s.exact,
             s.max_burst,
-            s.max_smoke
+            s.max_smoke,
+            s.flecks
         ),
     );
 }

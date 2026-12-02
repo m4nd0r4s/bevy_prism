@@ -287,6 +287,11 @@ pub struct TypeCounters {
     /// Collision events that did not fit the type's hit buffer, since the start
     /// ([`Emitter::hit_capacity`]).
     pub hits_dropped: u32,
+    /// Collision events waiting for the children when the counters were read (emptied every
+    /// frame by the children's events phase).
+    pub hits_pending: u32,
+    /// Events of its parent the type's children-phase read in the last frame (a child type).
+    pub parent_events: u32,
 }
 
 /// What the CPU knows about a type's typed events (see [`ParticleEvent`](crate::ParticleEvent)).
@@ -1046,6 +1051,8 @@ impl ParticleTypes {
             dropped: v[c::DROPPED],
             collisions: v[c::COLLISIONS],
             hits_dropped: v[c::HITS_DROPPED],
+            hits_pending: v[c::HITS],
+            parent_events: v[c::PARENT_EVENTS],
         })
     }
 
