@@ -391,6 +391,8 @@ Cost, in `particles` (1M, sorted, with collision; M4 Pro, release, `PRISM_GPU_TI
 
 ## 12. Running
 
+`vfx_explosion` plays an explosion every 2.5 s on its own (cycling the spots and the default, blue and small variants) until you press a key or click; the window title says what the keys do (Space: one under the pointer, Shift+Space: a small one, Q: the next quality level). The other VFX examples start playing by themselves (`vfx_weather`'s `S` only toggles the snow on top of the rain).
+
 ```sh
 cargo run --release -p bevy_prism --example vfx_trails
 cargo run --release -p bevy_prism --example vfx_impacts

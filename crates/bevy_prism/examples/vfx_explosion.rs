@@ -224,6 +224,10 @@ fn main() -> AppExit {
     .add_systems(Update, (listen, play_by_hand));
     if std::env::var_os("PRISM_EXIT_AFTER").is_some() {
         app.add_systems(Update, (drive, verify).chain());
+    } else {
+        // Interactive: explosions play on their own until the first key press, and a hint says
+        // what the keys do (nothing happens in this scene until something explodes).
+        app.init_resource::<AutoPlay>().add_systems(Update, (auto_play, update_hint).chain());
     }
     app.run()
 }
@@ -281,6 +285,96 @@ fn scene(
 
 fn listen(mut events: MessageReader<VfxEvent>, mut heard: ResMut<Heard>) {
     heard.0.extend(events.read().cloned());
+}
+
+/// The explosions that play on their own in interactive mode, until the first key press or click.
+#[derive(Resource)]
+struct AutoPlay {
+    timer: Timer,
+    count: usize,
+    running: bool,
+}
+
+impl Default for AutoPlay {
+    fn default() -> Self {
+        // The first one comes after a moment, then one every 2.5 seconds.
+        let mut timer = Timer::from_seconds(2.5, TimerMode::Repeating);
+        timer.set_elapsed(Duration::from_secs_f32(2.1));
+        Self { timer, count: 0, running: true }
+    }
+}
+
+/// Where the automatic explosions go (on the ground, in view of the camera).
+const AUTO_SPOTS: [Vec3; 6] = [
+    Vec3::new(-3.6, 0.0, 0.0),
+    Vec3::new(3.6, 0.0, 0.0),
+    Vec3::new(0.0, 0.0, -7.0),
+    Vec3::new(-8.0, 0.0, -4.0),
+    Vec3::new(7.5, 0.0, 2.0),
+    Vec3::new(0.0, 0.0, 3.0),
+];
+
+/// Plays an explosion every few seconds, cycling through the spots and the kinds (the default
+/// colors, blue, the small variant), until a key or a mouse button is pressed.
+fn auto_play(
+    mut commands: Commands,
+    time: Res<Time>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    effects: Res<Effects>,
+    mut auto: ResMut<AutoPlay>,
+) {
+    if !auto.running {
+        return;
+    }
+    if keys.get_just_pressed().next().is_some() || mouse.get_just_pressed().next().is_some() {
+        auto.running = false;
+        return;
+    }
+    if !auto.timer.tick(time.delta()).just_finished() {
+        return;
+    }
+    let at = Transform::from_translation(AUTO_SPOTS[auto.count % AUTO_SPOTS.len()]);
+    match auto.count % 3 {
+        0 => {
+            commands.play_vfx(effects.explosion.clone(), at);
+        }
+        1 => {
+            commands.spawn((
+                VfxPlayer::new(effects.explosion.clone())
+                    .despawn_when_finished()
+                    .with_param("color", LinearRgba::new(0.1, 0.35, 1.0, 1.0)),
+                at,
+            ));
+        }
+        _ => {
+            commands.play_vfx(effects.small.clone(), at);
+        }
+    }
+    info!("vfx_explosion: automatic explosion {} at {:?}", auto.count + 1, at.translation);
+    auto.count += 1;
+}
+
+/// The controls, in the window's title (the examples do not enable `bevy_ui`: a HUD would cost the
+/// whole workspace a feature).
+fn update_hint(
+    auto: Res<AutoPlay>,
+    quality: Res<VfxQuality>,
+    mut window: Single<&mut Window, With<bevy::window::PrimaryWindow>>,
+) {
+    let mode = if auto.running {
+        "explosions play on their own, press any key or click to take over"
+    } else {
+        "your turn"
+    };
+    let title = format!(
+        "vfx_explosion: {mode} | Space: explosion under the pointer, Shift+Space: a small one, \
+         Q: next quality level (now {})",
+        quality.level.name()
+    );
+    if window.title != title {
+        window.title = title;
+    }
 }
 
 /// Space: an explosion where the pointer is; Q: the next quality level (a settings menu).
