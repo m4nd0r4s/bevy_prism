@@ -36,11 +36,11 @@ pub use curve_editor::{
     CurveChange, CurveEditor, CurveEditorIds, CurvePlot, CurvePlotMaterial, CurvePreset, PlotMap,
     spawn_curve_editor,
 };
+pub use editing::{EditorClipboard, History};
 pub use gradient_editor::{
     GradientChange, GradientEditor, GradientEditorIds, GradientPreset, GradientStripMaterial,
     spawn_gradient_editor,
 };
-pub use editing::{EditorClipboard, History};
 pub use graph_view::{GraphBox, GraphLine, GraphView, spawn_graph_view};
 pub use plot::{Plot, PlotMaterial, PlotMode, spawn_plot};
 pub use style::{InspectorFonts, TextStyle, text};
