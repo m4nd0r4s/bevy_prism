@@ -122,6 +122,7 @@ pub use module::{
     ParticleModule, TextureBinding,
 };
 pub use pool::{
+    ParticleDraw,
     Chain, EventKind, ParticleBuffers, ParticleCollision, ParticleJobs, ParticleRecipes,
     ParticleSort, ParticleSystems, slice_stride,
 };

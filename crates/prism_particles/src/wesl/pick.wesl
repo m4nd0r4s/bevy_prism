@@ -10,8 +10,14 @@
 // When `track_slot` is set (a particle already picked), phases 1 and 2 are skipped and phase 3
 // copies that slot, so the panel follows it.
 //
-// A particle is "under the pixel" when the pixel is within `max(radius, size / 2)` pixels of its
-// projected center: the billboard's size, whatever the renderer draws.
+// A particle is "under the pixel" when the pixel is within `radius` pixels of what the renderer
+// draws (`settings.shape`):
+//   0  a billboard (and a ribbon, by its width): a disc of `size / 2` around the projected center;
+//   1  stretched: the rectangle along the velocity as seen from the camera, `length` long and
+//      `size` wide, as `draw.wesl`'s `stretched` places it;
+//   2  oriented: the quad of the particle's `axis` and `rotation`, `size` on a side;
+//   3  mesh: the mesh's bounding sphere scaled by `size`.
+// Inside the shape the distance is 0, so the nearer to the camera wins among the overlapping ones.
 import prism_generated::particle_pick::{particles, looks, instances, result, settings};
 
 const NONE: u32 = 0xffffffffu;
@@ -22,6 +28,72 @@ const P_REQUEST: u32 = 3u;
 const P_HOT: u32 = 4u;
 const P_COLD: u32 = 12u;
 const F_VISIBLE: u32 = 8u;
+
+const NO_WORD: u32 = 0xffffffffu;
+
+// A word of a particle's cold element.
+fn cold_word(i: u32, word: u32) -> f32 {
+    let v = looks[i * settings.cold_stride + word / 4u];
+    return v[word % 4u];
+}
+
+fn cold_vec3(i: u32, word: u32, fallback: vec3<f32>) -> vec3<f32> {
+    if word == NO_WORD {
+        return fallback;
+    }
+    return vec3<f32>(cold_word(i, word), cold_word(i, word + 1u), cold_word(i, word + 2u));
+}
+
+// The pixel of a world position (xy) and its distance along the view (z, 0 when behind the camera).
+fn project(world: vec3<f32>) -> vec3<f32> {
+    let clip = settings.clip_from_world * vec4<f32>(world, 1.0);
+    if !(clip.w > 0.0) {
+        return vec3<f32>(0.0, 0.0, 0.0);
+    }
+    let ndc = clip.xy / clip.w;
+    return vec3<f32>(
+        (ndc.x * 0.5 + 0.5) * settings.viewport.x,
+        (0.5 - ndc.y * 0.5) * settings.viewport.y,
+        clip.w,
+    );
+}
+
+// Distance from `p` to the segment `a`-`b`.
+fn segment_distance(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
+    let ab = b - a;
+    let len2 = dot(ab, ab);
+    var t = 0.0;
+    if len2 > 1e-8 {
+        t = clamp(dot(p - a, ab) / len2, 0.0, 1.0);
+    }
+    return distance(p, a + ab * t);
+}
+
+// Distance from `p` to the convex quad `q0..q3` (0 inside it, whichever way it is wound).
+fn quad_distance(p: vec2<f32>, q0: vec2<f32>, q1: vec2<f32>, q2: vec2<f32>, q3: vec2<f32>) -> f32 {
+    let c0 = (q1.x - q0.x) * (p.y - q0.y) - (q1.y - q0.y) * (p.x - q0.x);
+    let c1 = (q2.x - q1.x) * (p.y - q1.y) - (q2.y - q1.y) * (p.x - q1.x);
+    let c2 = (q3.x - q2.x) * (p.y - q2.y) - (q3.y - q2.y) * (p.x - q2.x);
+    let c3 = (q0.x - q3.x) * (p.y - q3.y) - (q0.y - q3.y) * (p.x - q3.x);
+    if (c0 >= 0.0 && c1 >= 0.0 && c2 >= 0.0 && c3 >= 0.0) || (c0 <= 0.0 && c1 <= 0.0 && c2 <= 0.0 && c3 <= 0.0) {
+        return 0.0;
+    }
+    return min(
+        min(segment_distance(p, q0, q1), segment_distance(p, q1, q2)),
+        min(segment_distance(p, q2, q3), segment_distance(p, q3, q0)),
+    );
+}
+
+// The plane of a quad with normal `axis` (zero is +Y): the same basis as `draw.wesl`'s `plane_basis`.
+fn plane_t_b(axis: vec3<f32>) -> array<vec3<f32>, 2> {
+    var n = vec3<f32>(0.0, 1.0, 0.0);
+    if dot(axis, axis) > 1e-12 {
+        n = normalize(axis);
+    }
+    let a = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(n.y) > 0.99);
+    let t = normalize(cross(a, n));
+    return array<vec3<f32>, 2>(t, cross(n, t));
+}
 
 // The particle's key (see above), or NONE when it is not under the pixel.
 fn pick_key(i: u32) -> u32 {
@@ -50,8 +122,53 @@ fn pick_key(i: u32) -> u32 {
             size = settings.default_size;
         }
     }
-    let r = max(settings.radius, 0.5 * abs(size) * settings.proj_scale / clip.w);
-    let d = distance(px, settings.cursor);
+    // How far the pixel is from what the particle draws, and how much of a miss still counts.
+    let half = 0.5 * abs(size) * settings.proj_scale / clip.w;
+    var d = distance(px, settings.cursor);
+    var r = max(settings.radius, half);
+    switch settings.shape {
+        case 1u: {
+            // Stretched: the quad in the view plane along the velocity's part in it.
+            let fwd = settings.cam_fwd;
+            let v = p.vel - fwd * dot(p.vel, fwd);
+            let speed = length(v);
+            if speed > 1e-4 {
+                let len = max(clamp(speed * settings.velocity_scale, settings.min_length, settings.max_length), abs(size));
+                let dir = v / speed;
+                let a = project(p.pos - dir * (0.5 * len));
+                let b = project(p.pos + dir * (0.5 * len));
+                if a.z > 0.0 && b.z > 0.0 {
+                    d = segment_distance(settings.cursor, a.xy, b.xy);
+                }
+            }
+        }
+        case 2u: {
+            // Oriented: the four corners of the quad, turned by `rotation` inside its plane.
+            let axis = cold_vec3(i, settings.axis_word, vec3<f32>(0.0, 1.0, 0.0));
+            var rot = 0.0;
+            if settings.rot_word != NO_WORD {
+                rot = cold_word(i, settings.rot_word);
+            }
+            let basis = plane_t_b(axis);
+            let c = cos(rot);
+            let s = sin(rot);
+            let t = (basis[0] * c + basis[1] * s) * (0.5 * size);
+            let b = (basis[1] * c - basis[0] * s) * (0.5 * size);
+            let q0 = project(p.pos - t - b);
+            let q1 = project(p.pos + t - b);
+            let q2 = project(p.pos + t + b);
+            let q3 = project(p.pos - t + b);
+            if q0.z > 0.0 && q1.z > 0.0 && q2.z > 0.0 && q3.z > 0.0 {
+                d = quad_distance(settings.cursor, q0.xy, q1.xy, q2.xy, q3.xy);
+                r = settings.radius;
+            }
+        }
+        case 3u: {
+            // Mesh: its bounding sphere.
+            r = max(settings.radius, settings.mesh_radius * abs(size) * settings.proj_scale / clip.w);
+        }
+        default: {}
+    }
     if d > r {
         return NONE;
     }

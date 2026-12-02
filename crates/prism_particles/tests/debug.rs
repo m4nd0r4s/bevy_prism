@@ -116,6 +116,11 @@ fn the_highlight_repairs_what_it_finds_and_paints_it_magenta(gpu: &mut GpuTestCo
 
 /// An offscreen camera 6 m from the origin looking at it.
 fn camera(gpu: &mut GpuTestContext) -> Entity {
+    camera_at(gpu, Vec3::new(0.0, 0.0, 6.0))
+}
+
+/// An offscreen camera at `at` looking at the origin.
+fn camera_at(gpu: &mut GpuTestContext, at: Vec3) -> Entity {
     let target = gpu
         .world_mut()
         .resource_mut::<Assets<Image>>()
@@ -136,7 +141,7 @@ fn camera(gpu: &mut GpuTestContext) -> Entity {
             Msaa::Off,
             Tonemapping::None,
             DebandDither::Disabled,
-            Transform::from_xyz(0.0, 0.0, 6.0).looking_at(Vec3::ZERO, Vec3::Y),
+            Transform::from_translation(at).looking_at(Vec3::ZERO, Vec3::Y),
         ))
         .id()
 }
@@ -208,4 +213,171 @@ fn a_click_picks_the_particle_under_the_pixel_and_follows_it(gpu: &mut GpuTestCo
     });
     let pick = sim.gpu().world().resource::<ParticlePick>();
     assert!(pick.picked.is_none() && pick.misses == 1);
+}
+
+// ---- the picker's footprints (prism-9g0.33.12) -----------------------------------------------
+
+#[derive(ParticleModule, Asset, TypePath, Clone)]
+#[particles(shader = "vfx/pick_shapes.wesl", capacity = 16)]
+struct PickShapes {
+    #[param]
+    speed: f32,
+    #[param]
+    size: f32,
+}
+
+/// Where a world point is in the camera's viewport, after the camera has a frame behind it.
+fn pixel_of(gpu: &mut GpuTestContext, cam: Entity, world: Vec3) -> Vec2 {
+    let w = gpu.world();
+    let c = w.get::<Camera>(cam).unwrap();
+    let gt = w.get::<GlobalTransform>(cam).unwrap();
+    c.world_to_viewport(gt, world)
+        .expect("the point is in view")
+}
+
+/// Picks at `pixel` (radius 1 px) and says whether a particle was found.
+fn picks(gpu: &mut GpuTestContext, cam: Entity, pixel: Vec2) -> bool {
+    let (answered, misses) = {
+        let p = gpu.world().resource::<ParticlePick>();
+        (p.answered, p.misses)
+    };
+    gpu.world_mut().resource_mut::<ParticlePick>().clear();
+    gpu.world_mut().resource_mut::<ParticleDebug>().pick = Some(PickRequest {
+        camera: cam,
+        cursor: pixel,
+        radius: 1.0,
+    });
+    gpu.update_until("the pick to be answered", 120, move |w: &mut World| {
+        w.resource::<ParticlePick>().answered > answered
+    });
+    let hit = gpu.world().resource::<ParticlePick>().misses == misses;
+    gpu.world_mut().resource_mut::<ParticlePick>().clear();
+    hit
+}
+
+/// One particle of `PickShapes` drawn with `render`, and its world position once it has settled.
+fn shapes_sim(
+    gpu: &mut GpuTestContext,
+    speed: f32,
+    size: f32,
+    render: impl FnOnce(&mut GpuTestContext) -> ParticleRender,
+) -> (Entity, Vec3, ParticleSim<'_, PickShapes>) {
+    // Materials: the renderer's `StdParticleMaterial` needs the material plugin.
+    if !gpu
+        .app()
+        .is_plugin_added::<prism_material::PrismMaterialPlugin>()
+    {
+        gpu.app().add_plugins(prism_material::PrismMaterialPlugin);
+    }
+    gpu.app().add_plugins(PrismParticlesPlugin);
+    let cam = camera_at(gpu, Vec3::new(0.0, 4.0, 5.0));
+    let render = render(gpu);
+    let mut sim = ParticleSim::new(gpu, PickShapes { speed, size })
+        .spawn(Spawn::burst(1))
+        .emitter_with(|e| e.bounds(Bounds::None).render(render));
+    sim.run_seconds(0.1);
+    sim.gpu().update_n(3);
+    let pos = sim.read()[0].pos;
+    (cam, pos, sim)
+}
+
+#[prism_test]
+fn a_stretched_particle_is_picked_along_its_streak_and_not_beside_it(gpu: &mut GpuTestContext) {
+    // 10 m/s with a 0.5 s scale: 4 m long (the cap), 0.2 m wide.
+    let (cam, pos, mut sim) = shapes_sim(gpu, 10.0, 0.2, |gpu| {
+        let m = gpu
+            .world_mut()
+            .resource_mut::<Assets<StdParticleMaterial>>()
+            .add(StdParticleMaterial::default());
+        ParticleRender::stretched(
+            m,
+            Stretch {
+                velocity_scale: 0.5,
+                min_length: 0.0,
+                max_length: 4.0,
+            },
+        )
+    });
+    let gpu = sim.gpu();
+    let along = |gpu: &mut GpuTestContext, dx: f32| {
+        let p = pixel_of(gpu, cam, pos + Vec3::new(dx, 0.0, 0.0));
+        picks(gpu, cam, p)
+    };
+    assert!(along(gpu, 0.0), "the center");
+    assert!(
+        along(gpu, 1.6),
+        "on the streak, 1.6 m ahead (a billboard of 0.2 m would miss)"
+    );
+    assert!(along(gpu, -1.6), "and behind");
+    assert!(!along(gpu, 2.6), "past the end of the 4 m streak");
+    let beside = pixel_of(gpu, cam, pos + Vec3::new(1.0, 0.0, 0.0)) + Vec2::new(0.0, 14.0);
+    assert!(!picks(gpu, cam, beside), "beside the streak is a miss");
+}
+
+#[prism_test]
+fn the_billboard_footprint_is_unchanged_for_the_same_particle(gpu: &mut GpuTestContext) {
+    // The same particle drawn as a billboard: only its 0.2 m disc.
+    let (cam, pos, mut sim) = shapes_sim(gpu, 10.0, 0.2, |gpu| {
+        let m = gpu
+            .world_mut()
+            .resource_mut::<Assets<StdParticleMaterial>>()
+            .add(StdParticleMaterial::default());
+        ParticleRender::billboard(m)
+    });
+    let gpu = sim.gpu();
+    let p = pixel_of(gpu, cam, pos);
+    assert!(picks(gpu, cam, p));
+    let ahead = pixel_of(gpu, cam, pos + Vec3::new(1.6, 0.0, 0.0));
+    assert!(!picks(gpu, cam, ahead), "1.6 m ahead is not on a billboard");
+}
+
+#[prism_test]
+fn a_mesh_particle_is_picked_over_its_bounding_sphere(gpu: &mut GpuTestContext) {
+    // A 1 m cube scaled to 0.4: its corners reach 0.35 m from the center.
+    let (cam, pos, mut sim) = shapes_sim(gpu, 0.0, 0.4, |gpu| {
+        let m = gpu
+            .world_mut()
+            .resource_mut::<Assets<StdParticleMaterial>>()
+            .add(StdParticleMaterial::default());
+        let mesh = gpu
+            .world_mut()
+            .resource_mut::<Assets<Mesh>>()
+            .add(Cuboid::new(1.0, 1.0, 1.0));
+        ParticleRender::mesh(mesh, m)
+    });
+    let gpu = sim.gpu();
+    let near = pixel_of(gpu, cam, pos + Vec3::new(0.3, 0.0, 0.0));
+    assert!(
+        picks(gpu, cam, near),
+        "0.3 m off the center is on the cube (a 0.2 m disc misses)"
+    );
+    let far = pixel_of(gpu, cam, pos + Vec3::new(0.8, 0.0, 0.0));
+    assert!(!picks(gpu, cam, far));
+}
+
+#[prism_test]
+fn an_oriented_particle_is_picked_over_its_quad(gpu: &mut GpuTestContext) {
+    // A 1 m quad in the XZ plane (its normal is +Y), seen from above at an angle.
+    let (cam, pos, mut sim) = shapes_sim(gpu, 0.0, 1.0, |gpu| {
+        let m = gpu
+            .world_mut()
+            .resource_mut::<Assets<StdParticleMaterial>>()
+            .add(StdParticleMaterial::default());
+        ParticleRender::oriented(m)
+    });
+    let gpu = sim.gpu();
+    let at = |gpu: &mut GpuTestContext, d: Vec3| {
+        let p = pixel_of(gpu, cam, pos + d);
+        picks(gpu, cam, p)
+    };
+    assert!(
+        at(gpu, Vec3::new(0.45, 0.0, 0.45)),
+        "a corner of the quad (a 0.5 m disc misses: 0.64 m away)"
+    );
+    assert!(at(gpu, Vec3::new(-0.45, 0.0, 0.45)));
+    assert!(!at(gpu, Vec3::new(0.9, 0.0, 0.0)), "off the quad");
+    assert!(
+        !at(gpu, Vec3::new(0.0, 0.0, 1.2)),
+        "off the quad on the other axis"
+    );
 }

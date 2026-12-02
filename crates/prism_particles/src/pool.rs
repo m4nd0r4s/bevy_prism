@@ -644,7 +644,16 @@ pub(crate) fn create_buffers<M: ParticleModule>(
         build_job: None,
         build_label: None,
         draw_entity: None,
-        debug: crate::debug::DebugBuffers::new(gpu, &desc, (cold_size / 16) as u32),
+        debug: crate::debug::DebugBuffers::new(
+            gpu,
+            &desc,
+            (cold_size / 16) as u32,
+            crate::debug::PickFootprint::of(
+                spec.render.as_ref(),
+                &desc.attributes(),
+                mesh_bounding_radius(spec.render.as_ref(), meshes),
+            ),
+        ),
     };
     let mut owned = Vec::new();
     if let Chain::View { sorted } = chain {
@@ -757,6 +766,7 @@ pub(crate) fn create_buffers<M: ParticleModule>(
             .spawn((
                 Mesh3d(mesh),
                 GpuInstances::indirect_at(&draw, &b.count, offset),
+                ParticleDraw,
                 Transform::IDENTITY,
                 Name::new(format!("prism_particles: {} (draw)", spec.name)),
             ))
@@ -780,6 +790,36 @@ pub(crate) fn create_buffers<M: ParticleModule>(
     }
     (b, owned)
 }
+
+/// Radius of the sphere around its origin that holds a renderer's mesh (m at size 1): the farthest
+/// corner of its box. A mesh that is not loaded yet, a merged one and the default quad are a
+/// guess of 0.75 (a unit cube's half diagonal is 0.87).
+fn mesh_bounding_radius(
+    render: Option<&crate::render::ParticleRender>,
+    meshes: &Assets<Mesh>,
+) -> f32 {
+    use bevy::mesh::VertexAttributeValues;
+    let Some(r) = render else { return 0.5 };
+    if r.merged.is_some() {
+        return 0.75;
+    }
+    let Some(mesh) = r.mesh.as_ref().and_then(|h| meshes.get(h)) else {
+        return 0.75;
+    };
+    let Some(VertexAttributeValues::Float32x3(pos)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+    else {
+        return 0.75;
+    };
+    pos.iter()
+        .map(|p| Vec3::from(*p).length())
+        .fold(0.0, f32::max)
+        .max(1e-3)
+}
+
+/// Marks the entity that draws a type's particles (the one the renderer's material is on), so
+/// tools can tell a particle draw from any other mesh (the inspector's "particles only" view).
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ParticleDraw;
 
 /// Which events a sub-emitter child reacts to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

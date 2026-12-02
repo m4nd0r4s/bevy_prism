@@ -255,9 +255,78 @@ impl ParticleNanReport {
 // What the arena needs to record the passes
 // ------------------------------------------------------------------------------------------------
 
+/// How big a type's particles look on screen, for the picker: what the renderer draws, not only the
+/// billboard's size. `shape`: 0 billboard (also a ribbon: its strip is as wide as the size, but its
+/// length between two points is not tested), 1 stretched (a rectangle along the screen-space
+/// velocity), 2 oriented (the quad of the particle's `axis` and `rotation`), 3 mesh (the mesh's
+/// bounding sphere scaled by the size).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PickFootprint {
+    pub shape: u32,
+    pub velocity_scale: f32,
+    pub min_length: f32,
+    pub max_length: f32,
+    /// Radius of the mesh's bounding sphere around its origin (m, at size 1).
+    pub mesh_radius: f32,
+    /// First word of the `axis` and the `rotation` in the cold element (`u32::MAX`: none).
+    pub axis_word: u32,
+    pub rot_word: u32,
+}
+
+impl Default for PickFootprint {
+    fn default() -> Self {
+        Self {
+            shape: 0,
+            velocity_scale: 0.0,
+            min_length: 0.0,
+            max_length: 0.0,
+            mesh_radius: 0.5,
+            axis_word: u32::MAX,
+            rot_word: u32::MAX,
+        }
+    }
+}
+
+impl PickFootprint {
+    /// The footprint of what `render` draws for a layout with `attrs`; `mesh_radius` is the
+    /// bounding radius of its mesh.
+    pub(crate) fn of(
+        render: Option<&crate::render::ParticleRender>,
+        attrs: &[LayoutAttribute],
+        mesh_radius: f32,
+    ) -> Self {
+        use crate::render::ParticleShape as S;
+        let Some(r) = render else {
+            return Self::default();
+        };
+        let cold = |role: Role| {
+            attrs
+                .iter()
+                .find(|a| a.role == role && !a.hot)
+                .map_or(u32::MAX, |a| a.word)
+        };
+        Self {
+            shape: match r.shape {
+                S::Billboard | S::Ribbon => 0,
+                S::Stretched => 1,
+                S::Oriented => 2,
+                S::Mesh => 3,
+            },
+            velocity_scale: r.stretch.velocity_scale,
+            min_length: r.stretch.min_length,
+            max_length: r.stretch.max_length,
+            mesh_radius,
+            axis_word: cold(Role::Axis),
+            rot_word: cold(Role::Rotation),
+        }
+    }
+}
+
 /// The pick pass of a frame.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct PickStep {
+    /// Which way the camera looks (world space).
+    pub forward: Vec3,
     pub clip_from_world: Mat4,
     pub viewport: Vec2,
     pub cursor: Vec2,
@@ -329,6 +398,7 @@ mod off {
             _gpu: &mut prism_gpu::GpuAssets,
             _desc: &LayoutDesc,
             _cold_stride: u32,
+            _footprint: super::PickFootprint,
         ) -> Self {
             Self
         }
@@ -403,6 +473,15 @@ mod gpu {
         pub cold_stride: u32,
         pub track_slot: u32,
         pub request: u32,
+        /// The renderer's footprint (see [`PickFootprint`](super::PickFootprint)).
+        pub shape: u32,
+        pub velocity_scale: f32,
+        pub min_length: f32,
+        pub max_length: f32,
+        pub mesh_radius: f32,
+        pub axis_word: u32,
+        pub rot_word: u32,
+        pub cam_fwd: Vec3,
     }
 
     /// The NaN check of a type's attributes.
@@ -452,10 +531,16 @@ mod gpu {
         pub pick: GpuBuffer<u32>,
         pub pick_len: u32,
         pub attrs: Arc<Vec<LayoutAttribute>>,
+        pub footprint: super::PickFootprint,
     }
 
     impl DebugBuffers {
-        pub(crate) fn new(gpu: &mut GpuAssets, desc: &LayoutDesc, cold_stride: u32) -> Self {
+        pub(crate) fn new(
+            gpu: &mut GpuAssets,
+            desc: &LayoutDesc,
+            cold_stride: u32,
+            footprint: super::PickFootprint,
+        ) -> Self {
             let attrs = desc.attributes();
             let table: Vec<UVec4> = nan_cold_table(&attrs)
                 .iter()
@@ -476,6 +561,7 @@ mod gpu {
                 pick: gpu.buffer(vec![0u32; pick_len as usize]),
                 pick_len,
                 attrs: Arc::new(attrs),
+                footprint,
             }
         }
     }
@@ -548,6 +634,14 @@ mod gpu {
                     s.cold_stride = cold_stride;
                     s.track_slot = track;
                     s.request = p.request;
+                    s.shape = d.footprint.shape;
+                    s.velocity_scale = d.footprint.velocity_scale;
+                    s.min_length = d.footprint.min_length;
+                    s.max_length = d.footprint.max_length;
+                    s.mesh_radius = d.footprint.mesh_radius;
+                    s.axis_word = d.footprint.axis_word;
+                    s.rot_word = d.footprint.rot_word;
+                    s.cam_fwd = p.forward;
                     let kernel = |s| ParticlePickKernel {
                         particles: particles.clone(),
                         looks: looks.clone(),
@@ -601,6 +695,7 @@ mod gpu {
             let viewport = cam.physical_viewport_size()?.as_vec2();
             let clip_from_view = cam.clip_from_view();
             Some(PickStep {
+                forward: gt.forward().as_vec3(),
                 clip_from_world: clip_from_view * gt.to_matrix().inverse(),
                 viewport,
                 cursor: request.cursor,

@@ -56,6 +56,9 @@ pub struct VfxPanelState {
     pub all_players: bool,
     /// Draw the particle colliders and force fields as gizmos in the scene.
     pub gizmos: bool,
+    /// Hide every mesh that is not a particle draw (and show them again when it is switched
+    /// off): what the overdraw view needs to count particles only.
+    pub particles_only: bool,
     /// The next click on the scene picks a particle.
     pub pick_armed: bool,
     /// The result of the last save, or the last thing that went wrong.
@@ -79,6 +82,7 @@ impl Default for VfxPanelState {
         Self {
             all_players: true,
             gizmos: false,
+            particles_only: false,
             pick_armed: false,
             status: String::new(),
             loop_on: false,
@@ -250,6 +254,8 @@ pub enum VfxPanelCommand {
     HighlightNan(bool),
     /// Draw colliders and force fields.
     Gizmos(bool),
+    /// Hide everything that is not a particle (see [`VfxPanelState::particles_only`]).
+    ParticlesOnly(bool),
     /// Save the module edits of the selected effect to its `.vfx.ron`.
     Save,
     /// Open the module asset in the Particles panel.
@@ -273,6 +279,8 @@ pub enum DebugToggle {
     Highlight,
     /// Colliders and force fields as gizmos.
     Gizmos,
+    /// Only the particles are drawn.
+    ParticlesOnly,
 }
 /// The play/pause button.
 #[derive(Component)]
@@ -856,6 +864,7 @@ pub(crate) fn update(
             DebugToggle::Nan => debug.as_ref().is_some_and(|d| d.nan),
             DebugToggle::Highlight => debug.as_ref().is_some_and(|d| d.highlight_nan),
             DebugToggle::Gizmos => state.gizmos,
+            DebugToggle::ParticlesOnly => state.particles_only,
         };
         if on != checked {
             if on {
@@ -1283,6 +1292,13 @@ fn build_detail(
                 out.write(VfxPanelCommand::Gizmos(ev.value));
             },
         );
+    checkbox(commands, r, "particles only", state.particles_only)
+        .insert(DebugToggle::ParticlesOnly)
+        .observe(
+            |ev: On<ValueChange<bool>>, mut out: MessageWriter<VfxPanelCommand>| {
+                out.write(VfxPanelCommand::ParticlesOnly(ev.value));
+            },
+        );
     commands.spawn((text(fonts, "", TextStyle::Mono), NanText, ChildOf(parent)));
     section(commands, fonts, parent, "colliders and fields");
     commands.spawn((
@@ -1687,6 +1703,9 @@ pub(crate) fn apply_commands(world: &mut World) {
                 world.resource_mut::<ParticleDebug>().highlight_nan = on
             }
             VfxPanelCommand::Gizmos(on) => world.resource_mut::<VfxPanelState>().gizmos = on,
+            VfxPanelCommand::ParticlesOnly(on) => {
+                world.resource_mut::<VfxPanelState>().particles_only = on
+            }
             VfxPanelCommand::Save => save_selected(world),
             VfxPanelCommand::EditModule(asset) => {
                 world.write_message(InspectorUiCommand::SelectParticle(asset));
@@ -1949,7 +1968,47 @@ fn draw_gizmos(
     }
 }
 
+/// What a mesh was before the "particles only" view hid it.
+#[derive(Component, Clone, Copy, Debug)]
+struct HiddenByParticlesOnly(Visibility);
+
+/// The "particles only" view: hides every `Mesh3d` that is not a particle draw (entities on their
+/// own render layers, like the material preview, are left alone) and puts them back when the view
+/// is switched off. Meshes spawned while it is on are hidden too.
+fn particles_only_view(
+    state: Res<VfxPanelState>,
+    mut commands: Commands,
+    meshes: Query<
+        (Entity, &Visibility),
+        (
+            With<Mesh3d>,
+            Without<prism_particles::ParticleDraw>,
+            Without<bevy::camera::visibility::RenderLayers>,
+            Without<HiddenByParticlesOnly>,
+        ),
+    >,
+    hidden: Query<(Entity, &HiddenByParticlesOnly)>,
+) {
+    if state.particles_only {
+        for (e, v) in &meshes {
+            if *v != Visibility::Hidden {
+                commands
+                    .entity(e)
+                    .insert((HiddenByParticlesOnly(*v), Visibility::Hidden));
+            }
+        }
+    } else {
+        for (e, h) in &hidden {
+            commands
+                .entity(e)
+                .insert(h.0)
+                .remove::<HiddenByParticlesOnly>();
+        }
+    }
+}
+
 pub(crate) fn build(app: &mut App) {
+    app.add_systems(Update, particles_only_view);
     app.init_resource::<VfxPanelState>()
         .init_resource::<VfxSnapshot>()
         .add_message::<VfxPanelCommand>()

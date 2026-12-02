@@ -556,3 +556,71 @@ fn the_panel_shows_gpu_time_per_stage_and_the_budget_use_over_time() {
         "{all:?}"
     );
 }
+
+#[test]
+fn the_particles_only_view_hides_every_other_mesh_and_puts_them_back() {
+    use bevy::camera::visibility::RenderLayers;
+    use prism_particles::ParticleDraw;
+    let Some(mut gpu) = setup("the_particles_only_view_hides_every_other_mesh_and_puts_them_back")
+    else {
+        return;
+    };
+    let mesh = gpu
+        .world_mut()
+        .resource_mut::<Assets<Mesh>>()
+        .add(Cuboid::default());
+    let w = gpu.world_mut();
+    let ground = w.spawn((Mesh3d(mesh.clone()), Visibility::Inherited)).id();
+    let shown_before = w.spawn((Mesh3d(mesh.clone()), Visibility::Visible)).id();
+    let hidden_before = w.spawn((Mesh3d(mesh.clone()), Visibility::Hidden)).id();
+    let particles = w
+        .spawn((Mesh3d(mesh.clone()), ParticleDraw, Visibility::Inherited))
+        .id();
+    let preview = w
+        .spawn((
+            Mesh3d(mesh.clone()),
+            RenderLayers::layer(7),
+            Visibility::Inherited,
+        ))
+        .id();
+    gpu.world_mut()
+        .write_message(InspectorUiCommand::Show(Panel::Vfx));
+    gpu.update_n(6);
+    let vis = |gpu: &GpuTestContext, e: Entity| *gpu.world().get::<Visibility>(e).unwrap();
+
+    send(&mut gpu, VfxPanelCommand::ParticlesOnly(true));
+    assert_eq!(vis(&gpu, ground), Visibility::Hidden);
+    assert_eq!(vis(&gpu, shown_before), Visibility::Hidden);
+    assert_eq!(
+        vis(&gpu, particles),
+        Visibility::Inherited,
+        "a particle draw stays"
+    );
+    assert_eq!(
+        vis(&gpu, preview),
+        Visibility::Inherited,
+        "a layer of its own is left alone"
+    );
+    // A mesh that appears while the view is on is hidden too.
+    let late = gpu
+        .world_mut()
+        .spawn((Mesh3d(mesh), Visibility::Inherited))
+        .id();
+    gpu.update_n(2);
+    assert_eq!(vis(&gpu, late), Visibility::Hidden);
+
+    send(&mut gpu, VfxPanelCommand::ParticlesOnly(false));
+    assert_eq!(vis(&gpu, ground), Visibility::Inherited);
+    assert_eq!(
+        vis(&gpu, shown_before),
+        Visibility::Visible,
+        "back as it was"
+    );
+    assert_eq!(
+        vis(&gpu, hidden_before),
+        Visibility::Hidden,
+        "one that was hidden stays hidden"
+    );
+    assert_eq!(vis(&gpu, late), Visibility::Inherited);
+    assert!(gpu.world().get::<Visibility>(particles).is_some());
+}
