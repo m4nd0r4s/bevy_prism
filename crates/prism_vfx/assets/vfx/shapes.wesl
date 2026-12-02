@@ -38,6 +38,13 @@ fn spawn(in: SpawnInput) -> ShapesLayout {
         p.pos = in.origin + vec3<f32>(0.0, 0.0, select(-0.5, 0.5, j == 1u));
         p.size = 2.0;
         p.color = select(vec4<f32>(1.0, 0.0, 0.0, 0.6), vec4<f32>(0.0, 0.0, 1.0, 0.6), j == 1u);
+    } else if mode == 6u {
+        // Several meshes in one draw: the first particle picks mesh 0 (a tall bar), the second mesh 1
+        // (a wide one), the third mesh 2 (a cube); all stand upright (`axis` +Y).
+        p.pos = in.origin + vec3<f32>(-1.2 + 1.2 * f32(j), 0.0, 0.0);
+        p.size = 1.0;
+        p.axis = vec3<f32>(0.0, 1.0, 0.0);
+        p.mesh_index = j;
     } else {
         // Lit: one big sphere-lit puff.
         p.pos = in.origin;

@@ -7,6 +7,7 @@
 //   ParticleRender::stretched   → stretched(in, inst, velocity, scale, min_length, max_length)
 //   ParticleRender::oriented    → oriented(in, inst, axis, rotation)
 //   ParticleRender::mesh        → mesh(in, inst, axis, rotation)
+//   ParticleRender::meshes      → mesh_group(in, inst, axis, rotation, group)
 //   ParticleRender::ribbon      → ribbon(in, p0, p1, w0, w1, a, b, u0, u1)
 //
 // The particle's color lives in the instance: in `surface()`, read
@@ -141,6 +142,18 @@ fn mesh(in: VertexInput, inst: InstanceTransform, axis: vec3<f32>, rotation: f32
     out.world_position = inst.position_scale.xyz + quat_rotate(q, in.local_position) * size;
     out.world_normal = quat_rotate(q, in.local_normal);
     out.world_tangent = vec4<f32>(quat_rotate(q, in.local_tangent.xyz), in.local_tangent.w);
+    return out;
+}
+
+// `mesh` for several meshes merged into one (`ParticleRender::meshes`): the merged mesh's vertex color
+// holds the index of each vertex's piece in its red channel, and the particle draws the piece its
+// `mesh_index` names (`group` of the attributes). The vertices of the other pieces collapse to the
+// particle's center, so their triangles are degenerate and draw nothing.
+fn mesh_group(in: VertexInput, inst: InstanceTransform, axis: vec3<f32>, rotation: f32, group: u32) -> VertexOut {
+    var out = mesh(in, inst, axis, rotation);
+    if u32(in.color.r + 0.5) != group {
+        out.world_position = inst.position_scale.xyz;
+    }
     return out;
 }
 

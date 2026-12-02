@@ -285,6 +285,49 @@ fn a_mesh_particle_is_turned_to_its_axis(gpu: &mut GpuTestContext) {
     assert!((1.0..1.35).contains(&len), "length {len} m");
 }
 
+/// Several meshes in one draw: three particles of one type, each picks its mesh through
+/// `mesh_index` (a tall bar, a wide bar, a cube), and the other meshes of the merged draw do not
+/// show (prism-9g0.36).
+#[prism_test]
+fn one_draw_can_hold_several_meshes(gpu: &mut GpuTestContext) {
+    setup(gpu);
+    let (_, target) = camera(gpu, Vec3::new(0.0, 0.0, 6.0), 0);
+    let mat = std_material(gpu);
+    let (tall, wide, cube) = {
+        let mut meshes = gpu.world_mut().resource_mut::<Assets<Mesh>>();
+        (
+            meshes.add(Cuboid::new(0.2, 1.0, 0.2)),
+            meshes.add(Cuboid::new(1.0, 0.2, 0.2)),
+            meshes.add(Cuboid::new(0.4, 0.4, 0.4)),
+        )
+    };
+    play(
+        gpu,
+        "merged_meshes",
+        6.0,
+        3,
+        ParticleSort::None,
+        ParticleRender::meshes([tall, wide, cube], mat),
+    );
+    settle(gpu, "merged_meshes", 3);
+    let img = gpu.capture_target(&target);
+    // Particles at x = -1.2, 0 and +1.2 m.
+    let third = |x_m: f32| px(x_m - 0.6)..px(x_m + 0.6);
+    let first = extent(bright(&img, third(-1.2)).expect("mesh 0 is drawn"));
+    let second = extent(bright(&img, third(0.0)).expect("mesh 1 is drawn"));
+    let last = extent(bright(&img, third(1.2)).expect("mesh 2 is drawn"));
+    println!("mesh 0 {first:?}, mesh 1 {second:?}, mesh 2 {last:?}");
+    assert!(first.1 > 3 * first.0, "mesh 0 is the tall bar: {first:?}");
+    assert!(
+        second.0 > 3 * second.1,
+        "mesh 1 is the wide bar: {second:?}"
+    );
+    let ratio = last.0 as f32 / last.1 as f32;
+    assert!((0.8..1.25).contains(&ratio), "mesh 2 is the cube: {last:?}");
+    // Nothing of the other pieces shows next to each: the tall bar is as wide as one bar.
+    assert!(first.0 as f32 / PX_PER_M < 0.35, "{first:?}");
+}
+
 #[prism_test]
 fn a_ribbon_joins_its_points_and_only_its_own(gpu: &mut GpuTestContext) {
     setup(gpu);

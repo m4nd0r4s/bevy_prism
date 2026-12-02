@@ -83,6 +83,7 @@ mod kernels;
 pub mod layout;
 mod library;
 pub mod material;
+mod mesh_merge;
 pub mod mesh_surface;
 pub mod module;
 pub mod pool;
@@ -228,6 +229,7 @@ impl Plugin for PrismParticlesPlugin {
         pool::build(app);
         world::build(app);
         entity::build(app);
+        mesh_merge::build(app);
         arena::build(app);
         debug::build(app);
         // `StdParticleMaterial` is a `SurfaceMaterial` like any other; with the material plugin

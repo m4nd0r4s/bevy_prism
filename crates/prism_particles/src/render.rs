@@ -76,6 +76,9 @@ pub struct RenderInfo {
     pub attrs: bool,
     /// Does the particle layout have a `frame` role (the flipbook frame the particle shows)?
     pub frame_role: bool,
+    /// The mesh is several meshes merged ([`ParticleRender::meshes`]): the vertex color's red
+    /// channel is a piece's index, and the particle's `mesh_index` picks which one it draws.
+    pub mesh_groups: bool,
 }
 
 /// A `SurfaceMaterial` that draws a pool's particles: reads the instances
@@ -152,6 +155,8 @@ pub struct ParticleRender {
     pub(crate) shape: ParticleShape,
     pub(crate) stretch: Stretch,
     pub(crate) mesh: Option<Handle<Mesh>>,
+    /// Several meshes merged into one (see [`ParticleRender::meshes`]): the sources.
+    pub(crate) merged: Option<Vec<Handle<Mesh>>>,
     /// The material reads the extras / the attributes.
     pub(crate) extras: bool,
     pub(crate) attrs: bool,
@@ -195,6 +200,7 @@ impl ParticleRender {
             shape,
             stretch,
             mesh,
+            merged: None,
             extras: M::EXTRAS || M::ATTRS,
             attrs: M::ATTRS,
             key: None,
@@ -222,6 +228,9 @@ impl ParticleRender {
         self.stretch.min_length.to_bits().hash(&mut h);
         self.stretch.max_length.to_bits().hash(&mut h);
         if let Some(m) = &self.mesh {
+            m.id().hash(&mut h);
+        }
+        for m in self.merged.iter().flatten() {
             m.id().hash(&mut h);
         }
         h.finish()
@@ -312,6 +321,41 @@ impl ParticleRender {
             Stretch::default(),
             Some(mesh),
         )
+    }
+
+    /// Several meshes in **one** draw (debris of three shapes, leaves of two): the meshes are
+    /// merged into one, and each particle draws the piece its layout's `#[particle(mesh_index)]`
+    /// names (`0` is the first mesh, `1` the second, ...; an index past the last draws nothing).
+    /// `StdParticleMaterial` does the selection itself; a custom material's vertex hook calls
+    /// `bevy_prism::particles::draw::mesh_group(in, inst, axis, rotation, group)` with the
+    /// `group` of the attributes instead of `mesh(..)`.
+    ///
+    /// Every particle pays the vertex work of **all** the meshes (the ones it did not pick
+    /// collapse to a point and rasterize to nothing), so this suits a few light meshes. The merged
+    /// mesh is built once the sources are loaded; it keeps normals, UVs and tangents (see
+    /// [`mesh_merge`](crate::mesh_merge) for the rules) and replaces the vertex color.
+    ///
+    /// # Panics
+    ///
+    /// If `meshes` is empty, or the material does not read the attributes.
+    pub fn meshes<M: ParticleMaterial>(
+        meshes: impl IntoIterator<Item = Handle<Mesh>>,
+        material: Handle<M>,
+    ) -> Self {
+        Self::attributed::<M>("meshes");
+        let sources: Vec<Handle<Mesh>> = meshes.into_iter().collect();
+        assert!(
+            !sources.is_empty(),
+            "ParticleRender::meshes needs at least one mesh"
+        );
+        let mut r = Self::new(
+            MaterialSource::Handle(material),
+            ParticleShape::Mesh,
+            Stretch::default(),
+            None,
+        );
+        r.merged = Some(sources);
+        r
     }
 
     /// Ribbons: the particles that share a `ribbon_id` are sorted by `ribbon_order` and joined by

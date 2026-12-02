@@ -8,7 +8,7 @@
 import bevy_prism::surface::{SurfaceInput, Surface, VertexInput, VertexOut, default_surface};
 import bevy_prism::particles::draw::{
     ParticleExtras, ParticleAttrs, particle_extras, particle_attrs, safe_normalize,
-    billboard_rotated, stretched, oriented, mesh, ribbon,
+    billboard_rotated, stretched, oriented, mesh, mesh_group, ribbon,
 };
 import bevy_prism::uv::{flipbook_uv, flipbook_blend};
 import bevy_prism::scene;
@@ -82,7 +82,12 @@ fn vertex(in: VertexInput, v: ptr<function, Varyings>) -> VertexOut {
         }
         @if(MESH_SHAPE) {
             let at = load_attrs(i);
-            return mesh(in, cur, at.axis, e.rotation);
+            @if(MESH_GROUPS) {
+                return mesh_group(in, cur, at.axis, e.rotation, at.group);
+            }
+            @if(!MESH_GROUPS) {
+                return mesh(in, cur, at.axis, e.rotation);
+            }
         }
         @if(!STRETCHED && !ORIENTED && !MESH_SHAPE) {
             return billboard_rotated(in, cur, e.rotation);

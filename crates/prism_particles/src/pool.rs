@@ -721,10 +721,21 @@ pub(crate) fn create_buffers<M: ParticleModule>(
         owned.push(job);
     }
     if let Some(render) = spec.render.clone() {
-        let mesh = render
-            .mesh
-            .clone()
-            .unwrap_or_else(|| meshes.add(Rectangle::new(1.0, 1.0)));
+        let mesh = match (&render.merged, &render.mesh) {
+            (Some(sources), _) => {
+                // Several meshes in one: a placeholder now, merged when the sources are loaded.
+                let target = meshes.add(crate::mesh_merge::placeholder());
+                let (t, s) = (target.clone(), sources.clone());
+                commands.queue(move |world: &mut World| {
+                    world
+                        .get_resource_or_init::<crate::mesh_merge::MeshMerges>()
+                        .add(t, s);
+                });
+                target
+            }
+            (None, Some(mesh)) => mesh.clone(),
+            (None, None) => meshes.add(Rectangle::new(1.0, 1.0)),
+        };
         let draw = b.draw.clone();
         let extras = b.extras.clone();
         // An unsorted type draws the work cell, a type with a finish kernel the final one.
@@ -742,6 +753,7 @@ pub(crate) fn create_buffers<M: ParticleModule>(
             stretch: render.stretch,
             attrs: extras_mode == 3,
             frame_role: desc.has_role(Role::Frame),
+            mesh_groups: render.merged.is_some(),
         };
         commands.queue(move |world: &mut World| {
             let material = (render.install)(world, &DrawBuffers { draw, extras }, &info);

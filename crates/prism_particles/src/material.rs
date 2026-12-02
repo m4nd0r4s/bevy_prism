@@ -176,6 +176,9 @@ pub struct StdParticleMaterial {
     /// See `stretched`.
     #[variant]
     pub ribbon_shape: bool,
+    /// The mesh is several meshes merged: the particle's `mesh_index` picks one.
+    #[variant]
+    pub mesh_groups: bool,
     /// The pool writes the attributes (velocity, frame, axis): the extras are three `vec4`s.
     #[variant]
     pub attrs: bool,
@@ -212,6 +215,7 @@ impl Default for StdParticleMaterial {
             oriented: false,
             mesh_shape: false,
             ribbon_shape: false,
+            mesh_groups: false,
             attrs: false,
             frame_role: false,
             blend: Blend::AlphaBlend,
@@ -318,6 +322,7 @@ impl ParticleMaterial for StdParticleMaterial {
         self.oriented = info.shape == ParticleShape::Oriented;
         self.mesh_shape = info.shape == ParticleShape::Mesh;
         self.ribbon_shape = info.shape == ParticleShape::Ribbon;
+        self.mesh_groups = info.mesh_groups;
         self.attrs = info.attrs;
         self.frame_role = info.attrs && info.frame_role;
         self.stretch = Vec4::new(
