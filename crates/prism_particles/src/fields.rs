@@ -218,6 +218,7 @@ pub struct ModuleEntry {
     get: fn(&World, UntypedAssetId, &str) -> Option<FieldValue>,
     set: fn(&mut World, UntypedAssetId, &str, &FieldValue) -> Result<Changed, FieldError>,
     construct: Option<Construct>,
+    default_field: Option<fn(&str) -> Option<FieldValue>>,
 }
 
 impl fmt::Debug for ModuleEntry {
@@ -260,6 +261,7 @@ impl ModuleEntry {
                 Ok(asset.set_field(name, value)?)
             },
             construct: None,
+            default_field: None,
         }
     }
 
@@ -278,7 +280,14 @@ impl ModuleEntry {
             let handle = ctx.add_labeled_asset(label.to_string(), m);
             Ok(Emitter::new(handle))
         });
+        e.default_field = Some(|name| M::default().get_field(name));
         e
+    }
+
+    /// The value `name` has in `M::default()`: what a `.vfx.ron` that does not write the field
+    /// gets (for a module registered with a `Default`; save-back compares against it).
+    pub fn default_field(&self, name: &str) -> Option<FieldValue> {
+        self.default_field.and_then(|f| f(name))
     }
 
     /// Can [`construct`](Self::construct) build this module?

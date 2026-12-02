@@ -1,0 +1,319 @@
+//! Save-back of a `.vfx.ron` (V6): the module values edited in the app are written to the file with
+//! minimal diffs, through `inherits:`, and the reload the write causes does not undo a later edit.
+//!
+//! The effect is a temporary copy in the crate's `assets/vfx/` (removed at the end): the committed
+//! assets are never written.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use bevy::prelude::*;
+use bevy::time::TimeUpdateStrategy;
+use prism_asset::save::{FileStore, MatSaveStore};
+use prism_particles::fields::{FieldValue, ParticleModuleRegistry};
+use prism_test::{GpuTestContext, prism_test};
+use prism_vfx::prelude::*;
+use prism_vfx::save::{
+    VfxSaveError, VfxSaves, save_module_as, save_vfx, unsaved_fields_of, unsaved_modules,
+    vfx_of_module,
+};
+use prism_vfx::{ParticleCurve, ParticleGradient};
+
+#[derive(ParticleLayout, Clone, Copy, Debug, PartialEq)]
+struct Ember {
+    #[particle(position)]
+    pos: Vec3,
+    #[particle(velocity)]
+    vel: Vec3,
+    #[particle(age)]
+    age: f32,
+    #[particle(lifetime)]
+    life: f32,
+    #[particle(size)]
+    size: f32,
+    #[particle(color)]
+    color: Vec4,
+    #[particle(rotation)]
+    spin: f32,
+    heat: f32,
+    #[particle(cold)]
+    tag: u32,
+    jitter: Vec2,
+}
+
+#[derive(ParticleModule, Asset, TypePath, Clone, Default)]
+#[particles(layout = Ember, shader = "vfx/embers.wesl", capacity = 4096, name = "embers")]
+struct Embers {
+    #[param]
+    lift: f32,
+    #[curve]
+    size_over_life: ParticleCurve<f32>,
+    #[gradient]
+    color_over_life: ParticleGradient,
+}
+
+const BASE: &str = r#"// The base effect: a comment that must survive.
+(
+    duration: 1.0,
+    emitters: {
+        "core": (
+            module: (
+                type: "embers",
+                params: (
+                    lift: 1.5,
+                    size_over_life: Keys([(0.0, 0.1), (1.0, 0.0)]), // shrinks
+                ),
+            ),
+            capacity: 256,
+            spawn: [Burst(at: 0.0, count: 10)],
+            max_lifetime: 3.0,
+        ),
+    },
+)
+"#;
+
+const CHILD: &str = r#"// The variant: only the lines that differ.
+(
+    inherits: "vfx/tmp_save_base.vfx.ron",
+    emitters: {
+        "core": (module: (params: (lift: 2.0))),
+    },
+)
+"#;
+
+struct Temp(Vec<PathBuf>);
+impl Drop for Temp {
+    fn drop(&mut self) {
+        for p in &self.0 {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+fn dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets")
+}
+
+fn setup(gpu: &mut GpuTestContext) {
+    gpu.app()
+        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(
+            1.0 / 60.0,
+        )))
+        .insert_resource(MatSaveStore(Arc::new(FileStore { root: dir() })))
+        .add_plugins((
+            prism_std::PrismStdPlugin,
+            prism_instances::PrismInstancesPlugin,
+            prism_material::PrismMaterialPlugin,
+            prism_vfx::PrismVfxPlugin,
+        ))
+        .add_vfx_module_data::<Embers>();
+    gpu.set_frame_budget(3000);
+}
+
+fn load(gpu: &mut GpuTestContext, path: &'static str) -> Handle<Vfx> {
+    let h: Handle<Vfx> = gpu.world().resource::<AssetServer>().load(path);
+    let id = h.id();
+    gpu.update_until("the Vfx to load", 900, move |w: &mut World| {
+        w.resource::<Assets<Vfx>>().contains(id)
+    });
+    h
+}
+
+fn module_of(gpu: &GpuTestContext, vfx: &Handle<Vfx>) -> prism_vfx::particles::ModuleEntry {
+    let _ = vfx;
+    gpu.world()
+        .resource::<ParticleModuleRegistry>()
+        .find("embers")
+        .unwrap()
+        .clone()
+}
+
+fn asset_of(gpu: &GpuTestContext, vfx: &Handle<Vfx>) -> bevy::asset::UntypedAssetId {
+    let v = gpu.world().resource::<Assets<Vfx>>().get(vfx).unwrap();
+    v.emitters().next().unwrap().1.emitter().module().id()
+}
+
+fn lift(gpu: &GpuTestContext, vfx: &Handle<Vfx>) -> Option<f32> {
+    match module_of(gpu, vfx).get(gpu.world(), asset_of(gpu, vfx), "lift") {
+        Some(FieldValue::Param(prism_material::fields::MatValue::F32(v))) => Some(v),
+        _ => None,
+    }
+}
+
+fn set(gpu: &mut GpuTestContext, vfx: &Handle<Vfx>, field: &str, v: FieldValue) {
+    let (entry, asset) = (module_of(gpu, vfx), asset_of(gpu, vfx));
+    entry.set(gpu.world_mut(), asset, field, &v).unwrap();
+}
+
+#[prism_test]
+fn saving_writes_only_what_changed_into_the_file_and_keeps_the_parent(gpu: &mut GpuTestContext) {
+    setup(gpu);
+    let (base, child) = (
+        dir().join("vfx/tmp_save_base.vfx.ron"),
+        dir().join("vfx/tmp_save.vfx.ron"),
+    );
+    std::fs::write(&base, BASE).unwrap();
+    std::fs::write(&child, CHILD).unwrap();
+    let _cleanup = Temp(vec![base.clone(), child.clone()]);
+    let vfx = load(gpu, "vfx/tmp_save.vfx.ron");
+    let id = vfx.id();
+
+    // As loaded, the live values are the file's: nothing to save, and the file is not touched.
+    assert_eq!(
+        lift(gpu, &vfx),
+        Some(2.0),
+        "the child overrides the parent's lift"
+    );
+    assert_eq!(
+        unsaved_modules(gpu.world_mut(), id).unwrap(),
+        Vec::<String>::new()
+    );
+    let report = save_vfx(gpu.world_mut(), id).unwrap();
+    assert!(report.written.is_empty());
+    assert_eq!(std::fs::read_to_string(&child).unwrap(), CHILD, "untouched");
+
+    // Edit three fields: one the file overrides, one only the parent writes, one nobody writes.
+    set(gpu, &vfx, "lift", FieldValue::param(3.25f32));
+    set(
+        gpu,
+        &vfx,
+        "size_over_life",
+        FieldValue::Curve(ParticleCurve::keys([(0.0, 0.2), (0.5, 1.0), (1.0, 0.0)]).smooth()),
+    );
+    set(
+        gpu,
+        &vfx,
+        "color_over_life",
+        FieldValue::Gradient(ParticleGradient::linear(
+            LinearRgba::new(1.0, 0.5, 0.0, 1.0),
+            LinearRgba::new(0.1, 0.0, 0.0, 0.0),
+        )),
+    );
+    let mut dirty = unsaved_modules(gpu.world_mut(), id).unwrap();
+    dirty.sort();
+    assert_eq!(
+        dirty,
+        ["core.color_over_life", "core.lift", "core.size_over_life"]
+    );
+    let module = asset_of(gpu, &vfx);
+    assert_eq!(
+        vfx_of_module(gpu.world(), module).map(|(i, e)| (i, e)),
+        Some((id, "core".into()))
+    );
+    assert_eq!(
+        unsaved_fields_of(gpu.world_mut(), module).map(|mut v| {
+            v.sort();
+            v.len()
+        }),
+        Some(3)
+    );
+
+    let report = save_vfx(gpu.world_mut(), id).unwrap();
+    assert_eq!(report.written.len(), 3);
+    let text = std::fs::read_to_string(&child).unwrap();
+    // In place: the child already had `lift`.
+    assert!(
+        text.contains("\"core\": (module: (params: (lift: 3.25"),
+        "{text}"
+    );
+    assert!(text.starts_with("// The variant: only the lines that differ.\n"));
+    assert!(text.contains("inherits: \"vfx/tmp_save_base.vfx.ron\""));
+    assert!(
+        text.contains("size_over_life: Smooth([(0.0, 0.2), (0.5, 1.0), (1.0, 0.0)])"),
+        "{text}"
+    );
+    assert!(text.contains("color_over_life: Keys([(0.0, Rgba(1.0, 0.5, 0.0, 1.0)), (1.0, Rgba(0.1, 0.0, 0.0, 0.0))])"), "{text}");
+    // The parent is not touched (the child overrides, field by field).
+    assert_eq!(std::fs::read_to_string(&base).unwrap(), BASE);
+    println!("--- saved child ---\n{text}");
+
+    // Saved: clean again, and a second save writes nothing.
+    assert_eq!(
+        unsaved_modules(gpu.world_mut(), id).unwrap(),
+        Vec::<String>::new()
+    );
+    let again = save_vfx(gpu.world_mut(), id).unwrap();
+    assert!(again.written.is_empty() && again.text == text);
+
+    // The reload that the write causes is recognized as ours, and an edit made while it was on
+    // its way is not undone by it.
+    gpu.world()
+        .resource::<AssetServer>()
+        .reload("vfx/tmp_save.vfx.ron");
+    set(gpu, &vfx, "lift", FieldValue::param(4.5f32));
+    gpu.update_until("the echo of our own save", 900, |w: &mut World| {
+        w.resource::<VfxSaves>().self_reloads > 0
+    });
+    let saves = gpu.world().resource::<VfxSaves>();
+    assert!(
+        saves.self_reloads == 1 && saves.restored_fields >= 1,
+        "{saves:?}"
+    );
+    assert_eq!(lift(gpu, &vfx), Some(4.5), "the edit survived the echo");
+    // And the saved ones are what the file says.
+    assert_eq!(unsaved_modules(gpu.world_mut(), id).unwrap(), ["core.lift"]);
+
+    // A reload of a *different* text is an external edit and wins.
+    set(gpu, &vfx, "lift", FieldValue::param(5.5f32));
+    save_vfx(gpu.world_mut(), id).unwrap();
+    std::fs::write(
+        &child,
+        text.replace("lift: 3.25", "lift: 9.0")
+            .replace("lift: 4.5", "lift: 9.0"),
+    )
+    .unwrap();
+    gpu.world()
+        .resource::<AssetServer>()
+        .reload("vfx/tmp_save.vfx.ron");
+    gpu.update_n(120);
+    assert_eq!(lift(gpu, &vfx), Some(9.0), "an external edit applies");
+    assert_eq!(gpu.world().resource::<VfxSaves>().self_reloads, 1);
+}
+
+#[prism_test]
+fn a_module_built_in_code_is_saved_as_a_new_vfx_ron(gpu: &mut GpuTestContext) {
+    setup(gpu);
+    let h = gpu
+        .world_mut()
+        .resource_mut::<Assets<Embers>>()
+        .add(Embers {
+            lift: 0.75,
+            size_over_life: ParticleCurve::keys([(0.0, 0.0), (0.2, 1.0), (0.6, 0.5), (1.0, 0.0)]),
+            color_over_life: ParticleGradient::constant(LinearRgba::new(0.2, 0.4, 0.8, 1.0)),
+        });
+    let out = dir().join("vfx/tmp_save_as.vfx.ron");
+    let _cleanup = Temp(vec![out.clone()]);
+    // A module with no file: `save_vfx` has nothing to write to; "Save as" makes the file.
+    let e = save_module_as(gpu.world_mut(), h.id().untyped(), "vfx/tmp_save_as.vfx.ron").unwrap();
+    assert_eq!(e.written, ["lift", "size_over_life", "color_over_life"]);
+    let text = std::fs::read_to_string(&out).unwrap();
+    assert!(
+        text.contains("type: \"embers\"") && text.contains("lift: 0.75,"),
+        "{text}"
+    );
+    assert!(
+        text.contains("size_over_life: Keys([\n"),
+        "a long curve goes on lines of its own:\n{text}"
+    );
+    // And the file loads, with the same values.
+    let vfx = load(gpu, "vfx/tmp_save_as.vfx.ron");
+    assert_eq!(lift(gpu, &vfx), Some(0.75));
+    let (entry, asset) = (module_of(gpu, &vfx), asset_of(gpu, &vfx));
+    let size = entry.get(gpu.world(), asset, "size_over_life");
+    let want = entry.get(gpu.world(), h.id().untyped(), "size_over_life");
+    assert_eq!(size, want);
+    assert_eq!(
+        unsaved_modules(gpu.world_mut(), vfx.id()).unwrap(),
+        Vec::<String>::new()
+    );
+    // A Vfx built in code cannot be saved in place.
+    let code = gpu
+        .world_mut()
+        .resource_mut::<Assets<Vfx>>()
+        .add(Vfx::new());
+    assert!(matches!(
+        save_vfx(gpu.world_mut(), code.id()),
+        Err(VfxSaveError::NoFile)
+    ));
+}

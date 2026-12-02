@@ -184,6 +184,38 @@ pub enum VfxState {
     Finished,
 }
 
+/// A part of an effect that can be muted or soloed on one player: an emitter or a track, by name.
+/// A track written without a name in a `.vfx.ron` list is `#<index>` (`#0`, `#1`, ..).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum VfxPart {
+    /// An emitter (the name it has in the set or the `Vfx`).
+    Emitter(String),
+    /// A track.
+    Track(String),
+}
+
+impl VfxPart {
+    /// The emitter `name`.
+    pub fn emitter(name: impl Into<String>) -> Self {
+        Self::Emitter(name.into())
+    }
+
+    /// The track `name`.
+    pub fn track(name: impl Into<String>) -> Self {
+        Self::Track(name.into())
+    }
+
+    fn is_emitter(&self) -> bool {
+        matches!(self, Self::Emitter(_))
+    }
+
+    fn name(&self) -> &str {
+        match self {
+            Self::Emitter(n) | Self::Track(n) => n,
+        }
+    }
+}
+
 /// Plays a set of emitters at the entity's transform (a `GlobalTransform`, so it follows a parent).
 ///
 /// ```no_run
@@ -224,6 +256,9 @@ pub struct VfxPlayer {
     stop_req: Option<StopMode>,
     restart_req: bool,
     seek_req: Option<f32>,
+    duration: Option<f32>,
+    muted: Vec<VfxPart>,
+    solo: Vec<VfxPart>,
 }
 
 impl VfxPlayer {
@@ -248,6 +283,9 @@ impl VfxPlayer {
             stop_req: None,
             restart_req: false,
             seek_req: None,
+            duration: None,
+            muted: Vec::new(),
+            solo: Vec::new(),
         }
     }
 
@@ -389,7 +427,104 @@ impl VfxPlayer {
         self.seek_req = Some(seconds.max(0.0));
     }
 
+    /// The effect's duration in seconds, once the player has started (`None` before, and for an
+    /// effect with an unbounded spawner, which plays until it is stopped).
+    pub fn duration(&self) -> Option<f32> {
+        self.duration
+    }
+
+    /// The time scale ([`set_time_scale`](Self::set_time_scale)).
+    pub fn time_scale(&self) -> f32 {
+        self.time_scale
+    }
+
+    // ---- solo and mute (the inspector's timeline, and anything that wants to isolate a part) ----
+
+    /// Mutes `part` on this player: a muted emitter spawns nothing and draws nothing (its live
+    /// particles are hidden, not killed), a muted track does not fire. Only this player.
+    pub fn mute(&mut self, part: VfxPart) {
+        if !self.muted.contains(&part) {
+            self.muted.push(part);
+        }
+    }
+
+    /// Undoes [`mute`](Self::mute).
+    pub fn unmute(&mut self, part: &VfxPart) {
+        self.muted.retain(|p| p != part);
+    }
+
+    /// Is `part` muted (itself, not because something else is soloed)?
+    pub fn is_muted(&self, part: &VfxPart) -> bool {
+        self.muted.contains(part)
+    }
+
+    /// Solos `part`: while any part is soloed, only the soloed parts (emitters and tracks alike)
+    /// play. A muted part stays off even when soloed.
+    pub fn solo(&mut self, part: VfxPart) {
+        if !self.solo.contains(&part) {
+            self.solo.push(part);
+        }
+    }
+
+    /// Undoes [`solo`](Self::solo).
+    pub fn unsolo(&mut self, part: &VfxPart) {
+        self.solo.retain(|p| p != part);
+    }
+
+    /// Is `part` soloed?
+    pub fn is_soloed(&self, part: &VfxPart) -> bool {
+        self.solo.contains(part)
+    }
+
+    /// Is any part soloed?
+    pub fn has_solo(&self) -> bool {
+        !self.solo.is_empty()
+    }
+
+    /// Clears every mute and every solo.
+    pub fn clear_mutes(&mut self) {
+        self.muted.clear();
+        self.solo.clear();
+    }
+
+    /// Does `part` play, with the mutes and the solos?
+    pub fn part_on(&self, part: &VfxPart) -> bool {
+        !self.muted.contains(part) && (self.solo.is_empty() || self.solo.contains(part))
+    }
+
+    /// [`part_on`](Self::part_on) for an emitter, without allocating.
+    pub(crate) fn emitter_on(&self, name: &str) -> bool {
+        self.part_named_on(true, name)
+    }
+
+    /// [`part_on`](Self::part_on) for the track `index` (named `name`, or `#index`).
+    pub(crate) fn track_on(&self, name: Option<&str>, index: usize) -> bool {
+        if self.muted.is_empty() && self.solo.is_empty() {
+            return true;
+        }
+        match name {
+            Some(n) => self.part_named_on(false, n),
+            None => self.part_named_on(false, &format!("#{index}")),
+        }
+    }
+
+    fn part_named_on(&self, emitter: bool, name: &str) -> bool {
+        if self.muted.is_empty() && self.solo.is_empty() {
+            return true;
+        }
+        let is = |p: &VfxPart| p.is_emitter() == emitter && p.name() == name;
+        !self.muted.iter().any(is) && (self.solo.is_empty() || self.solo.iter().any(is))
+    }
+
     // ---- what the tracks read -------------------------------------------------------------
+
+    pub(crate) fn source(&self) -> &VfxSource {
+        &self.source
+    }
+
+    pub(crate) fn looping_flag(&self) -> bool {
+        self.looping
+    }
 
     pub(crate) fn vfx_handle(&self) -> Option<&Handle<Vfx>> {
         match &self.source {
@@ -471,6 +606,17 @@ pub(crate) struct Runtimes {
     plays: u32,
     /// `VfxSource::key` to the types defined for it.
     defined: HashMap<u64, Vec<DefinedEmitter>>,
+}
+
+impl Runtimes {
+    /// The instances a player started, in the order of its emitters (empty before it started and
+    /// after it finished).
+    pub(crate) fn instance_ids(&self, player: Entity) -> Vec<InstanceId> {
+        self.map
+            .get(&player)
+            .map(|rt| rt.instances.iter().map(|i| i.id).collect())
+            .unwrap_or_default()
+    }
 }
 
 pub(crate) fn build(app: &mut App) {
@@ -1074,6 +1220,7 @@ fn players(
             }
         }
         p.clock = rt.clock;
+        p.duration = rt.duration;
         let mut slots = p.params;
         let (mut spawn_scale, mut lod_culled) = (quality.spawn_scale, false);
         if let Some(v) = vfx {
@@ -1096,6 +1243,21 @@ fn players(
         let input_time = rt.pending.map_or(rt.clock, |(clock, _, _)| clock);
         let spawning = matches!(p.state, VfxState::Playing | VfxState::Prewarming);
         let matrix = xf.to_matrix();
+        // The names solo and mute refer to (only looked up when a player has any).
+        let emitter_names: Vec<&str> = if p.muted.is_empty() && p.solo.is_empty() {
+            Vec::new()
+        } else {
+            match &p.source {
+                VfxSource::Vfx(h) => vfxs
+                    .get(h)
+                    .map(|v| v.emitters.iter().map(|(n, _)| n.as_str()).collect())
+                    .unwrap_or_default(),
+                VfxSource::Emitters(h) => sets
+                    .get(h)
+                    .map(|s| s.entries.iter().map(|e| e.name.as_str()).collect())
+                    .unwrap_or_default(),
+            }
+        };
         for (i, pi) in rt.instances.iter_mut().enumerate() {
             if pi.lost {
                 continue;
@@ -1103,7 +1265,8 @@ fn players(
             let enabled = !lod_culled
                 && vfx
                     .and_then(|v| v.emitters.get(i))
-                    .is_none_or(|(_, e)| quality.allows(e.min_quality));
+                    .is_none_or(|(_, e)| quality.allows(e.min_quality))
+                && emitter_names.get(i).is_none_or(|n| p.emitter_on(n));
             let input = InstanceInput {
                 world_from_local: matrix,
                 time: input_time,

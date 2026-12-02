@@ -40,8 +40,9 @@
 //! Errors name the file, line, column and the **field path** (`emitters.sparks.module.params.speed`),
 //! with a suggestion for a misspelled name, and a broken reload keeps the last good version running.
 
-mod build;
+pub(crate) mod build;
 pub mod doc;
+pub mod edit;
 
 use std::sync::{Arc, RwLock};
 

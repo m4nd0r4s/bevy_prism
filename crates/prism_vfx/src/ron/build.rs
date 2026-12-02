@@ -343,7 +343,8 @@ fn mat_error(
 
 struct B<'a, 'c> {
     sources: &'a [Source],
-    ctx: &'a mut LoadContext<'c>,
+    /// `None` for a reader that only turns text into values (save-back): it cannot load assets.
+    ctx: Option<&'a mut LoadContext<'c>>,
     chains: HashMap<ChainKey, MatChain>,
     modules: &'a [ModuleEntry],
     materials: &'a [MaterialEntry],
@@ -362,6 +363,35 @@ fn did_you_mean<'a>(name: &str, known: impl IntoIterator<Item = &'a str> + Clone
         msg.push_str(&format!("; expected: {}", list.join(", ")));
     }
     msg
+}
+
+impl<'c> B<'_, 'c> {
+    /// The loader's context. Only the builders of assets call it; a reader has none.
+    fn ctx(&mut self) -> &mut LoadContext<'c> {
+        self.ctx
+            .as_deref_mut()
+            .expect("a Vfx reader that only parses values cannot load assets")
+    }
+}
+
+/// Reads the value a `.vfx.ron` writes for the module field `info` (a `Float`, a `Keys([..])`
+/// curve, a color, ..), the way the loader does, without a load context (save-back compares what
+/// the file says with the live value).
+pub(crate) fn read_field_value(
+    sources: &[Source],
+    info: &FieldInfo,
+    node: &Node,
+    path: &str,
+) -> Result<FieldValue, VfxError> {
+    let b = B {
+        sources,
+        ctx: None,
+        chains: HashMap::new(),
+        modules: &[],
+        materials: &[],
+        params: Vec::new(),
+    };
+    b.field_value(info, node, path)
 }
 
 impl B<'_, '_> {
@@ -798,7 +828,7 @@ pub fn build_vfx(
 ) -> Result<Vfx, VfxError> {
     let mut b = B {
         sources: &tree.sources,
-        ctx,
+        ctx: Some(ctx),
         chains,
         modules,
         materials,
@@ -1262,7 +1292,7 @@ impl B<'_, '_> {
             }
         }
         let label = format!("module/{emitter_name}");
-        match entry.construct(self.ctx, &label, &values) {
+        match entry.construct(self.ctx(), &label, &values) {
             Some(Ok(e)) => Ok(e),
             Some(Err(e)) => Err(self.err(n, path, e.to_string())),
             None => unreachable!("checked by `can_construct`"),
@@ -1481,7 +1511,7 @@ impl B<'_, '_> {
         match &n.kind {
             Kind::Str(p) => {
                 let from = AssetPath::parse(&self.sources[n.file].path).into_owned();
-                Ok(self.ctx.load::<Mesh>(chain::resolve_path(&from, p)))
+                Ok(self.ctx().load::<Mesh>(chain::resolve_path(&from, p)))
             }
             Kind::Named(name, body) => {
                 let mesh = match (name.as_str(), &body.kind) {
@@ -1497,7 +1527,7 @@ impl B<'_, '_> {
                         return Err(self.err(n, path, "expected a path `\"models/a.glb#Mesh0/Primitive0\"`, `Cuboid(x, y, z)` or `Sphere(radius)`"));
                     }
                 };
-                Ok(self.ctx.add_labeled_asset(label.to_string(), mesh))
+                Ok(self.ctx().add_labeled_asset(label.to_string(), mesh))
             }
             _ => Err(self.err(
                 n,
@@ -1595,8 +1625,16 @@ impl B<'_, '_> {
                 ),
             ));
         };
-        let render = (entry.build)(&mc.chain, self.ctx, shape, stretch, mesh)
-            .map_err(|e| mat_error(self.sources, m, &mp, &e, mc.inline_at))?;
+        let render = (entry.build)(
+            &mc.chain,
+            self.ctx
+                .as_deref_mut()
+                .expect("a Vfx reader that only parses values cannot load assets"),
+            shape,
+            stretch,
+            mesh,
+        )
+        .map_err(|e| mat_error(self.sources, m, &mp, &e, mc.inline_at))?;
         // The renderer's identity for hot reload: what it was built from.
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -1736,7 +1774,7 @@ impl B<'_, '_> {
                 if let Some(v) = body.field("texture") {
                     let p = self.string(v, &format!("{path}.texture"))?;
                     let from = AssetPath::parse(&self.sources[v.file].path).into_owned();
-                    t.texture = Some(self.ctx.load::<Image>(chain::resolve_path(&from, p)));
+                    t.texture = Some(self.ctx().load::<Image>(chain::resolve_path(&from, p)));
                 }
                 if let Some(v) = body.field("hold") {
                     t.hold = self.f32(v, &format!("{path}.hold"))?;

@@ -761,7 +761,8 @@ fn drive(
         let origin = xf.translation();
         for (i, track) in vfx.tracks.iter().enumerate() {
             let common = track.common();
-            let on = quality.allows(common.min_quality);
+            let on =
+                quality.allows(common.min_quality) && player.track_on(common.name.as_deref(), i);
             let local = clock - common.at;
             if !track.continuous() {
                 if on && crossed(st.prev, clock, common.at, wrapped) {

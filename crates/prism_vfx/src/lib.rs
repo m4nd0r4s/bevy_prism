@@ -126,7 +126,9 @@ pub mod params;
 mod player;
 pub mod quality;
 pub mod ron;
+pub mod save;
 pub mod shake;
+pub mod tools;
 pub mod tracks;
 mod vfx;
 
@@ -138,7 +140,8 @@ pub use effect::ParticleEffect;
 pub use effect::{ParticleEffectStats, VfxRuntime};
 pub use params::{ParamDef, ParamSlot, ParamType, ParamValue};
 pub use player::{
-    EmitterSet, PlayVfx, StopMode, VfxCommands, VfxPlayer, VfxPlayerSystems, VfxSource, VfxState,
+    EmitterSet, PlayVfx, StopMode, VfxCommands, VfxPart, VfxPlayer, VfxPlayerSystems, VfxSource,
+    VfxState,
 };
 pub use prism_macros::VfxModule;
 pub use prism_particles::{self as particles, *};
@@ -230,6 +233,7 @@ impl Plugin for PrismVfxPlugin {
         tracks::build(app);
         shake::build(app);
         ron::build(app);
+        save::build(app);
         app.init_resource::<VfxSetParams>()
             .add_systems(PreUpdate, bind::apply.before(VfxPlayerSystems::Players));
     }
@@ -246,7 +250,8 @@ pub mod prelude {
         LightTrack, Lod, MeshFlashTrack, ParamValue, ParticleEffectStats, PlayVfx, PostPulseTarget,
         PostPulseTrack, PrismVfxPlugin, QualityLevel, Scalar, StopMode, Track, Vfx, VfxBuffers,
         VfxCollide, VfxCollision, VfxCommands, VfxEmitter, VfxEvent, VfxMaterialAppExt,
-        VfxModuleAppExt, VfxPlayer, VfxQuality, VfxRender, VfxSetParams, VfxSort, VfxState,
+        VfxModuleAppExt, VfxPart, VfxPlayer, VfxQuality, VfxRender, VfxSetParams, VfxSort,
+        VfxState,
     };
     pub use prism_particles::prelude::*;
 }
