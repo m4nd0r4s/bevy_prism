@@ -153,6 +153,16 @@ pub struct TimeSlider;
 /// The text next to the timeline.
 #[derive(Component)]
 pub struct TimeText;
+/// A checkbox of the debug section, kept in step with [`ParticleDebug`] and [`VfxPanelState`].
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DebugToggle {
+    /// The NaN check.
+    Nan,
+    /// Repair and paint what the check finds.
+    Highlight,
+    /// Colliders and force fields as gizmos.
+    Gizmos,
+}
 /// The play/pause button.
 #[derive(Component)]
 pub struct PlayButton;
@@ -205,7 +215,8 @@ pub fn usage_lines(model: &VfxModel, module: UntypedAssetId) -> Vec<(String, Opt
                 ..
             } => (
                 format!(
-                    "Vfx {label}, emitter `{emitter}`: {} player{}",
+                    "{}: `{emitter}`, {} player{}",
+                    label.rsplit('/').next().unwrap_or(label),
                     players.len(),
                     if players.len() == 1 { "" } else { "s" }
                 ),
@@ -217,7 +228,8 @@ pub fn usage_lines(model: &VfxModel, module: UntypedAssetId) -> Vec<(String, Opt
                 players,
             } => (
                 format!(
-                    "{label}, emitter `{emitter}`: {} player{}",
+                    "{}: `{emitter}`, {} player{}",
+                    label.rsplit('/').next().unwrap_or(label),
                     players.len(),
                     if players.len() == 1 { "" } else { "s" }
                 ),
@@ -417,6 +429,8 @@ pub(crate) fn update(
     mut built: Local<Option<Shape>>,
     mut texts: UpdateTexts,
     mut toggles: Query<(Entity, &PartToggle, Has<Checked>)>,
+    debug_toggles: Query<(Entity, &DebugToggle, Has<Checked>)>,
+    debug: Option<Res<ParticleDebug>>,
     mut sliders: Query<(Entity, &SliderValue, Has<bevy::ui::Pressed>), With<TimeSlider>>,
     params: Query<(Entity, &ParamControl, &NumberInputValue)>,
     mut pickers: Query<(Entity, &ParamControl, &mut ColorPicker)>,
@@ -569,6 +583,20 @@ pub(crate) fn update(
             }
         }
     }
+    for (e, t, checked) in &debug_toggles {
+        let on = match t {
+            DebugToggle::Nan => debug.as_ref().is_some_and(|d| d.nan),
+            DebugToggle::Highlight => debug.as_ref().is_some_and(|d| d.highlight_nan),
+            DebugToggle::Gizmos => state.gizmos,
+        };
+        if on != checked {
+            if on {
+                commands.entity(e).insert(Checked);
+            } else {
+                commands.entity(e).remove::<Checked>();
+            }
+        }
+    }
     // The numbers of the types of the selection.
     let wanted: Vec<&TypeInfo> = match player {
         Some(p) => p
@@ -687,7 +715,7 @@ fn set_text_one(t: &mut Text, s: String) {
 pub fn type_lines(t: &TypeInfo) -> String {
     let d = &t.diag;
     let mut s = format!(
-        "{} ({}): {} dispatches, {} instance{} ({} culled), slices {}/{}, {} live, {} drawn",
+        "{} ({})\n  {} dispatches · {} instance{} ({} culled) · slices {}/{}\n  {} live · {} drawn",
         d.name,
         t.module,
         d.dispatches,
@@ -701,15 +729,14 @@ pub fn type_lines(t: &TypeInfo) -> String {
     );
     if d.saturated {
         s.push_str(&format!(
-            "\n! SATURATED: {} refused, {} stolen, {} spawns without a slot, {} emits dropped \
-             (budget {}): raise the budget or the capacity",
+            "\n! SATURATED: {} refused, {} stolen, {} spawns without a slot,\n  {} emits dropped (budget {}): raise the budget or the capacity",
             d.refused, d.stolen, d.dropped_spawns, d.emits_dropped, d.budget
         ));
     }
     if let Some(c) = &t.counters {
         if c.collisions > 0 || c.hits_dropped > 0 || c.hits_pending > 0 || c.parent_events > 0 {
             s.push_str(&format!(
-                "\ncollisions {}, hits pending {}, dropped {}, parent events {}",
+                "\n  collisions {} · hits pending {} · dropped {} · parent events {}",
                 c.collisions, c.hits_pending, c.hits_dropped, c.parent_events
             ));
         }
@@ -722,7 +749,7 @@ pub fn type_lines(t: &TypeInfo) -> String {
     }
     if let Some(e) = &t.events {
         s.push_str(&format!(
-            "\nevents: {} written, {} delivered, {} lost (ring {})",
+            "\n  events: {} written · {} delivered · {} lost (ring {})",
             e.written, e.delivered, e.lost, t.ring_capacity
         ));
         if e.lost > 0 {
@@ -730,7 +757,9 @@ pub fn type_lines(t: &TypeInfo) -> String {
         }
     }
     if let Some((cell, dim)) = t.grid {
-        s.push_str(&format!("\nneighbours grid: cell {cell} m, {dim}^3 cells"));
+        s.push_str(&format!(
+            "\n  neighbours grid: cell {cell} m, {dim}^3 cells"
+        ));
     }
     s
 }
@@ -763,7 +792,7 @@ fn picked_text(snap: &VfxSnapshot, state: &VfxPanelState) -> String {
     match &snap.picked {
         Some(p) => {
             let mut s = format!(
-                "{} ({}) slot {}, instance {}, {:.1} m from the camera, {} under the pixel{}",
+                "{} ({})\n  slot {}, instance {}, {:.1} m from the camera, {} under the pixel{}",
                 p.type_name,
                 p.module,
                 p.slot,
@@ -911,21 +940,27 @@ fn build_detail(
     // Debugging.
     section(commands, fonts, parent, "debug");
     let r = line(commands, parent);
-    checkbox(commands, r, "NaN check", snap.nan.types.len() > 0 && false).observe(
-        |ev: On<ValueChange<bool>>, mut out: MessageWriter<VfxPanelCommand>| {
-            out.write(VfxPanelCommand::NanCheck(ev.value));
-        },
-    );
-    checkbox(commands, r, "highlight", false).observe(
-        |ev: On<ValueChange<bool>>, mut out: MessageWriter<VfxPanelCommand>| {
-            out.write(VfxPanelCommand::HighlightNan(ev.value));
-        },
-    );
-    checkbox(commands, r, "gizmos", state.gizmos).observe(
-        |ev: On<ValueChange<bool>>, mut out: MessageWriter<VfxPanelCommand>| {
-            out.write(VfxPanelCommand::Gizmos(ev.value));
-        },
-    );
+    checkbox(commands, r, "NaN check", false)
+        .insert(DebugToggle::Nan)
+        .observe(
+            |ev: On<ValueChange<bool>>, mut out: MessageWriter<VfxPanelCommand>| {
+                out.write(VfxPanelCommand::NanCheck(ev.value));
+            },
+        );
+    checkbox(commands, r, "highlight", false)
+        .insert(DebugToggle::Highlight)
+        .observe(
+            |ev: On<ValueChange<bool>>, mut out: MessageWriter<VfxPanelCommand>| {
+                out.write(VfxPanelCommand::HighlightNan(ev.value));
+            },
+        );
+    checkbox(commands, r, "gizmos", state.gizmos)
+        .insert(DebugToggle::Gizmos)
+        .observe(
+            |ev: On<ValueChange<bool>>, mut out: MessageWriter<VfxPanelCommand>| {
+                out.write(VfxPanelCommand::Gizmos(ev.value));
+            },
+        );
     commands.spawn((text(fonts, "", TextStyle::Mono), NanText, ChildOf(parent)));
     let r = line(commands, parent);
     button(commands, r, "Pick particle", true).observe(

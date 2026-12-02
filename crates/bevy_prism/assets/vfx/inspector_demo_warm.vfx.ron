@@ -1,0 +1,12 @@
+// A variant of `inspector_demo.vfx.ron`: it only says what differs. Saving a module edit from the
+// panel writes into this file (never into the base), as a `params` line under the emitter.
+(
+    inherits: "vfx/inspector_demo.vfx.ron",
+    params: {
+        "tint": Color(Rgba(1.0, 0.8, 0.3, 1.0)),
+    },
+    emitters: {
+        // A wider, slower swirl than the base.
+        "glints": (module: (params: (swirl: 2.5, radius: 0.8))),
+    },
+)

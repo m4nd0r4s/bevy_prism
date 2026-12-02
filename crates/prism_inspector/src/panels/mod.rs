@@ -32,7 +32,7 @@ use crate::widgets::tabs::{self, TabChanged};
 use crate::widgets::virtual_table::{RowActivated, spawn_virtual_table};
 
 /// Inspector width (logical px).
-pub const WIDTH: f32 = 480.0;
+pub const WIDTH: f32 = 560.0;
 /// Visible rows of the lists.
 pub const LIST_ROWS: usize = 8;
 

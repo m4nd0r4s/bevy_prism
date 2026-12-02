@@ -1,0 +1,75 @@
+// vfx_inspector example: an effect to play with in the VFX panel. Two emitters of one module (a
+// spiral of glints: `curve_sparks`), one warm and one cool, and a light whose color is the
+// `tint` parameter. Scrub it, solo and mute its parts, edit a module in the Particles panel and
+// save it back: only the lines that differ are written (see `inspector_demo_warm.vfx.ron`).
+(
+    duration: 4.0,
+    looping: true,
+    params: {
+        "tint": Color(Rgba(1.0, 0.42, 0.08, 1.0)),
+    },
+    emitters: {
+        // Warm glints: gold to red.
+        "glints": (
+            module: (
+                type: "curve_sparks",
+                params: (
+                    rise: 2.4,
+                    swirl: 4.0,
+                    radius: 0.5,
+                    life: 1.5,
+                    base_size: 0.3,
+                    tint: Rgba(1.0, 1.0, 1.0, 1.0),
+                    size_over_life: Smooth([(0.0, 0.1), (0.25, 1.0), (1.0, 0.15)]),
+                    color_over_life: Keys([
+                        (0.0, Rgba(1.0, 0.7, 0.2, 0.0)),
+                        (0.15, Rgba(1.0, 0.45, 0.08, 1.0)),
+                        (1.0, Rgba(0.55, 0.08, 0.02, 0.0)),
+                    ]),
+                ),
+            ),
+            capacity: 1024,
+            budget: 4096,
+            spawn: [Rate(per_second: 180.0)],
+            max_lifetime: 2.0,
+            render: Billboard(material: (type: "std_particle_material", blend: Additive)),
+            stats: true,
+        ),
+        // Cool embers: a thinner, faster spiral in blues.
+        "embers": (
+            module: (
+                type: "curve_sparks",
+                params: (
+                    rise: 3.2,
+                    swirl: -6.0,
+                    radius: 0.25,
+                    life: 1.2,
+                    base_size: 0.18,
+                    tint: Rgba(1.0, 1.0, 1.0, 1.0),
+                    size_over_life: Keys([(0.0, 0.2), (0.3, 1.0), (1.0, 0.0)]),
+                    color_over_life: Keys([
+                        (0.0, Rgba(0.4, 0.9, 1.0, 0.0)),
+                        (0.2, Rgba(0.1, 0.55, 1.0, 1.0)),
+                        (1.0, Rgba(0.05, 0.1, 0.6, 0.0)),
+                    ]),
+                ),
+            ),
+            capacity: 1024,
+            budget: 4096,
+            spawn: [Rate(per_second: 120.0)],
+            max_lifetime: 1.6,
+            render: Billboard(material: (type: "std_particle_material", blend: Additive)),
+            stats: true,
+        ),
+    },
+    tracks: {
+        // The light on the ground; its color follows the `tint` parameter.
+        "flash": Light(
+            intensity: Constant(900000.0),
+            duration: 4.0,
+            color: Param("tint"),
+            range: 14.0,
+            offset: (0.0, 1.6, 0.0),
+        ),
+    },
+)

@@ -12,3 +12,6 @@ target/
 
 # Working copy for the material_lab example script (deleted at the end of the run).
 crates/bevy_prism/assets/materials/lab/rock_check.mat.ron
+
+# Working copies for the vfx_inspector example's save-back script (deleted at the end of the run).
+crates/bevy_prism/assets/vfx/inspector_check*.vfx.ron
