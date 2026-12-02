@@ -8,7 +8,7 @@
 import bevy_prism::surface::{SurfaceInput, Surface, VertexInput, VertexOut, default_surface};
 import bevy_prism::particles::draw::{
     ParticleExtras, ParticleAttrs, particle_extras, particle_attrs, safe_normalize,
-    billboard_rotated, stretched, oriented, mesh, mesh_group, ribbon,
+    billboard_rotated, stretched, oriented, mesh, mesh_group, ribbon, ribbon_flat,
 };
 import bevy_prism::uv::{flipbook_uv, flipbook_blend};
 import bevy_prism::scene;
@@ -66,7 +66,19 @@ fn vertex(in: VertexInput, v: ptr<function, Varyings>) -> VertexOut {
                 b = safe_normalize(m::instances[i + 1u].position_scale.xyz - p1, vec3<f32>(0.0));
             }
         }
-        var out = ribbon(in, p0, p1, w0, w1, a, b, u0 * m::params.ribbon.y, ce.life01 * m::params.ribbon.y);
+        var out: VertexOut;
+        @if(RIBBON_FLAT) {
+            // The strip lies in the plane whose normal is the points' `axis` (the previous point's at
+            // `p0`, so the segments stay joined).
+            var axis0 = ca.axis;
+            if i > 0u && load_attrs(i - 1u).group == ca.group {
+                axis0 = load_attrs(i - 1u).axis;
+            }
+            out = ribbon_flat(in, p0, p1, w0, w1, a, b, u0 * m::params.ribbon.y, ce.life01 * m::params.ribbon.y, axis0, ca.axis);
+        }
+        @if(!RIBBON_FLAT) {
+            out = ribbon(in, p0, p1, w0, w1, a, b, u0 * m::params.ribbon.y, ce.life01 * m::params.ribbon.y);
+        }
         (*v).color = mix(color0, cur.color, in.local_position.x + 0.5);
         return out;
     }

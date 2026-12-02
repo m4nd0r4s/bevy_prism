@@ -9,6 +9,7 @@
 //   ParticleRender::mesh        → mesh(in, inst, axis, rotation)
 //   ParticleRender::meshes      → mesh_group(in, inst, axis, rotation, group)
 //   ParticleRender::ribbon      → ribbon(in, p0, p1, w0, w1, a, b, u0, u1)
+//   ParticleRender::ribbon_flat → ribbon_flat(in, p0, p1, w0, w1, a, b, u0, u1, axis0, axis1)
 //
 // The particle's color lives in the instance: in `surface()`, read
 // `<material>::instances[in.instance_index].color` (the vertex color only reaches the fragment if the
@@ -164,6 +165,14 @@ fn mesh_group(in: VertexInput, inst: InstanceTransform, axis: vec3<f32>, rotatio
 // cracks at the joins. `u0` and `u1` are the UVs along the length. The strip faces the camera.
 // A segment that is not joined to anything (the first point of a ribbon) is drawn with `p0 = p1` and
 // `w0 = w1 = 0`: it collapses to nothing.
+//
+// The joins are **mitered**: the strip's cross-section at a shared point is the bisector of the two
+// segments, so its half-width is widened by 1 / cos(half the turn) to keep the strip's width
+// constant through the turn (without it the strip pinches to a hairline where the direction changes
+// sharply). The widening stops at `RIBBON_MITER_LIMIT` (a turn sharper than about 120 degrees
+// pinches a little instead of growing a spike).
+const RIBBON_MITER_LIMIT: f32 = 2.0;
+
 fn ribbon(
     in: VertexInput,
     p0: vec3<f32>,
@@ -175,6 +184,43 @@ fn ribbon(
     u0: f32,
     u1: f32,
 ) -> VertexOut {
+    return ribbon_strip(in, p0, p1, w0, w1, a, b, u0, u1, false, vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 1.0, 0.0));
+}
+
+// A ribbon whose strip lies in a plane instead of facing the camera (a sword swipe, a skid mark, a
+// shockwave trail on the ground): the strip's normal is the point's `axis` (`axis0` at `p0`, `axis1`
+// at `p1`; the points of a ribbon share the previous one's, so the strips stay joined). Seen edge-on
+// it is a line.
+fn ribbon_flat(
+    in: VertexInput,
+    p0: vec3<f32>,
+    p1: vec3<f32>,
+    w0: f32,
+    w1: f32,
+    a: vec3<f32>,
+    b: vec3<f32>,
+    u0: f32,
+    u1: f32,
+    axis0: vec3<f32>,
+    axis1: vec3<f32>,
+) -> VertexOut {
+    return ribbon_strip(in, p0, p1, w0, w1, a, b, u0, u1, true, axis0, axis1);
+}
+
+fn ribbon_strip(
+    in: VertexInput,
+    p0: vec3<f32>,
+    p1: vec3<f32>,
+    w0: f32,
+    w1: f32,
+    a: vec3<f32>,
+    b: vec3<f32>,
+    u0: f32,
+    u1: f32,
+    is_flat: bool,
+    axis0: vec3<f32>,
+    axis1: vec3<f32>,
+) -> VertexOut {
     var out = default_vertex(in);
     let e = in.local_position.x + 0.5;
     let t = p1 - p0;
@@ -183,10 +229,17 @@ fn ribbon(
     let t1 = safe_normalize(d + b, d);
     let tangent = select(t0, t1, e > 0.5);
     let pos = mix(p0, p1, e);
-    let to_cam = safe_normalize(scene::camera_position() - pos, -scene::camera_forward());
-    let side = safe_normalize(cross(tangent, to_cam), scene::camera_right());
-    out.world_position = pos + side * (in.local_position.y * mix(w0, w1, e));
-    out.world_normal = to_cam;
+    var facing = safe_normalize(scene::camera_position() - pos, -scene::camera_forward());
+    if is_flat {
+        facing = safe_normalize(mix(axis0, axis1, e), vec3<f32>(0.0, 1.0, 0.0));
+    }
+    let side = safe_normalize(cross(tangent, facing), scene::camera_right());
+    // The segment's own side: the cross-section at a join is longer by the inverse of the cosine
+    // between the two.
+    let own = safe_normalize(cross(d, facing), side);
+    let miter = 1.0 / max(dot(side, own), 1.0 / RIBBON_MITER_LIMIT);
+    out.world_position = pos + side * (in.local_position.y * mix(w0, w1, e) * miter);
+    out.world_normal = facing;
     out.world_tangent = vec4<f32>(tangent, 1.0);
     out.uv = vec2<f32>(mix(u0, u1, e), in.local_position.y + 0.5);
     return out;

@@ -45,6 +45,20 @@ fn spawn(in: SpawnInput) -> ShapesLayout {
         p.size = 1.0;
         p.axis = vec3<f32>(0.0, 1.0, 0.0);
         p.mesh_index = j;
+    } else if mode == 7u {
+        // One ribbon with a sharp turn: a V (down 0.8 m, up again), 106 degrees between its segments.
+        p.pos = in.origin + vec3<f32>(-1.2 + 1.2 * f32(j), select(0.8, -0.8, j == 1u), 0.0);
+        p.size = 0.3;
+        p.trail = 0u;
+    } else if mode == 8u {
+        // Two flat ribbons of three points: the upper one's strip faces the camera (axis +Z), the lower
+        // one's lies in the XZ plane (axis +Y), which the camera sees edge-on.
+        let r = j / 3u;
+        let k = j % 3u;
+        p.pos = in.origin + vec3<f32>(-1.2 + 1.2 * f32(k), select(0.9, -0.9, r == 1u), 0.0);
+        p.size = 0.4;
+        p.trail = r;
+        p.axis = select(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(0.0, 1.0, 0.0), r == 1u);
     } else {
         // Lit: one big sphere-lit puff.
         p.pos = in.origin;

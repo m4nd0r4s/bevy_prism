@@ -1577,7 +1577,8 @@ impl B<'_, '_> {
             ParticleShape::Stretched => {
                 allowed.extend(["velocity_scale", "min_length", "max_length"])
             }
-            ParticleShape::Mesh => allowed.push("mesh"),
+            ParticleShape::Mesh => allowed.extend(["mesh", "meshes"]),
+            ParticleShape::Ribbon => allowed.push("flat"),
             _ => {}
         }
         self.fields(body, path, &allowed)?;
@@ -1593,19 +1594,41 @@ impl B<'_, '_> {
                 }
             }
         }
+        let mut pieces: Vec<Handle<Mesh>> = Vec::new();
         let mesh = if shape == ParticleShape::Mesh {
-            let m = body.field("mesh").ok_or_else(|| {
-                self.err(
-                    n,
-                    path,
-                    "`Mesh(..)` needs `mesh:` (a path, `Cuboid(..)` or `Sphere(..)`)",
-                )
-            })?;
-            let label = format!("mesh/{}", path.replace(['.', '[', ']'], "_"));
-            Some(self.mesh(m, &format!("{path}.mesh"), &label)?)
+            if let Some(list) = body.field("meshes") {
+                // Several meshes in one draw: each particle picks one with its `mesh_index`.
+                let Kind::List(items) = &list.kind else {
+                    return Err(self.err(
+                        list,
+                        &format!("{path}.meshes"),
+                        format!("expected a list of meshes, found {}", list.describe()),
+                    ));
+                };
+                for (k, item) in items.iter().enumerate() {
+                    let label = format!("mesh/{}_{k}", path.replace(['.', '[', ']'], "_"));
+                    pieces.push(self.mesh(item, &format!("{path}.meshes[{k}]"), &label)?);
+                }
+                pieces.first().cloned()
+            } else {
+                let m = body.field("mesh").ok_or_else(|| {
+                    self.err(
+                        n,
+                        path,
+                        "`Mesh(..)` needs `mesh:` (a path, `Cuboid(..)` or `Sphere(..)`) or `meshes:` (a list of them)",
+                    )
+                })?;
+                let label = format!("mesh/{}", path.replace(['.', '[', ']'], "_"));
+                Some(self.mesh(m, &format!("{path}.mesh"), &label)?)
+            }
         } else {
             None
         };
+        let flat = shape == ParticleShape::Ribbon
+            && match body.field("flat") {
+                Some(v) => self.bool(v, &format!("{path}.flat"))?,
+                None => false,
+            };
         let mp = format!("{path}.material");
         let m = body
             .field("material")
@@ -1650,6 +1673,12 @@ impl B<'_, '_> {
         for c in &mc.chain {
             c.src.hash(&mut h);
         }
+        let render = if flat { render.flat() } else { render };
+        let render = if pieces.len() > 1 {
+            render.with_pieces(pieces)
+        } else {
+            render
+        };
         Ok(render.with_key(h.finish()))
     }
 

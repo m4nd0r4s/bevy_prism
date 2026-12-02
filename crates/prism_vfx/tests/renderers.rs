@@ -256,6 +256,72 @@ fn oriented_quads_face_their_axis(gpu: &mut GpuTestContext) {
     );
 }
 
+/// Lit pixels (red above 128) of image column `x`: how thick the strip is there, in pixels.
+fn thickness(img: &Rgba8Image, x: u32) -> u32 {
+    (0..SIZE).filter(|y| img.pixel(x, *y)[0] > 128).count() as u32
+}
+
+/// A ribbon with a sharp turn keeps its width through the join (mitered), instead of pinching to a
+/// hairline where the direction changes (prism-9g0.37).
+#[prism_test]
+fn a_sharp_turn_does_not_pinch_the_ribbon(gpu: &mut GpuTestContext) {
+    setup(gpu);
+    let (_, target) = camera(gpu, Vec3::new(0.0, 0.0, 6.0), 0);
+    let mat = std_material(gpu);
+    play(
+        gpu,
+        "zigzag",
+        7.0,
+        3,
+        ParticleSort::None,
+        ParticleRender::ribbon(mat),
+    );
+    settle(gpu, "zigzag", 3);
+    let img = gpu.capture_target(&target);
+    // The V's tip is at x = 0. A strip 0.3 m wide, slanted 53 degrees, is 0.5 m tall in a column
+    // (the soft edges take a little of it); pinched at the join it would be about 0.3 m.
+    let (at_join, beside) = (thickness(&img, px(0.0)), thickness(&img, px(0.25)));
+    println!("column at the join {at_join} px, a quarter meter beside {beside} px");
+    assert!(
+        at_join as f32 / PX_PER_M > 0.38,
+        "the join keeps the width: {at_join} px at it, {beside} px beside it"
+    );
+    assert!(
+        beside as f32 / PX_PER_M > 0.38,
+        "and so does the segment: {beside} px"
+    );
+}
+
+/// `ribbon_flat`: the strip lies in the plane of the points' `axis`, so the one with `+Z` faces
+/// the camera and the one with `+Y` is a line from where it looks.
+#[prism_test]
+fn a_flat_ribbon_keeps_its_plane(gpu: &mut GpuTestContext) {
+    setup(gpu);
+    let (_, target) = camera(gpu, Vec3::new(0.0, 0.0, 6.0), 0);
+    let mat = std_material(gpu);
+    play(
+        gpu,
+        "flat_ribbons",
+        8.0,
+        6,
+        ParticleSort::None,
+        ParticleRender::ribbon_flat(mat),
+    );
+    settle(gpu, "flat_ribbons", 6);
+    let img = gpu.capture_target(&target);
+    let row_of = |y_m: f32| (SIZE as f32 / 2.0 - y_m * PX_PER_M) as u32;
+    let band = |y_m: f32| -> u32 {
+        // Lit pixels in the column at x = 0, within 0.5 m of the ribbon's height.
+        (row_of(y_m + 0.5)..row_of(y_m - 0.5))
+            .filter(|y| img.pixel(px(0.0), *y)[0] > 128)
+            .count() as u32
+    };
+    let (facing, edge_on) = (band(0.9), band(-0.9));
+    println!("facing the camera {facing} px thick, edge-on {edge_on} px");
+    assert!(facing as f32 / PX_PER_M > 0.28, "0.4 m wide: {facing} px");
+    assert!(edge_on <= 3, "a line seen edge-on: {edge_on} px");
+}
+
 #[prism_test]
 fn a_mesh_particle_is_turned_to_its_axis(gpu: &mut GpuTestContext) {
     setup(gpu);

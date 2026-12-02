@@ -79,6 +79,9 @@ pub struct RenderInfo {
     /// The mesh is several meshes merged ([`ParticleRender::meshes`]): the vertex color's red
     /// channel is a piece's index, and the particle's `mesh_index` picks which one it draws.
     pub mesh_groups: bool,
+    /// The ribbon's strips lie in the plane of each point's `axis` instead of facing the camera
+    /// ([`ParticleRender::ribbon_flat`]).
+    pub ribbon_flat: bool,
 }
 
 /// A `SurfaceMaterial` that draws a pool's particles: reads the instances
@@ -157,6 +160,8 @@ pub struct ParticleRender {
     pub(crate) mesh: Option<Handle<Mesh>>,
     /// Several meshes merged into one (see [`ParticleRender::meshes`]): the sources.
     pub(crate) merged: Option<Vec<Handle<Mesh>>>,
+    /// A ribbon whose strips lie in a plane ([`ParticleRender::ribbon_flat`]).
+    pub(crate) flat: bool,
     /// The material reads the extras / the attributes.
     pub(crate) extras: bool,
     pub(crate) attrs: bool,
@@ -201,6 +206,7 @@ impl ParticleRender {
             stretch,
             mesh,
             merged: None,
+            flat: false,
             extras: M::EXTRAS || M::ATTRS,
             attrs: M::ATTRS,
             key: None,
@@ -224,6 +230,7 @@ impl ParticleRender {
             None => (Arc::as_ptr(&self.install) as *const () as usize).hash(&mut h),
         }
         (self.shape as u8).hash(&mut h);
+        self.flat.hash(&mut h);
         self.stretch.velocity_scale.to_bits().hash(&mut h);
         self.stretch.min_length.to_bits().hash(&mut h);
         self.stretch.max_length.to_bits().hash(&mut h);
@@ -374,6 +381,41 @@ impl ParticleRender {
             Stretch::default(),
             None,
         )
+    }
+
+    /// Ribbons whose strips **lie in a plane** instead of facing the camera: the plane's normal is
+    /// each point's `axis` role (`+Y` without one), so a sword swipe, a skid mark or a trail on
+    /// the ground keeps its orientation however the camera moves (seen edge-on it is a line). Like
+    /// [`ribbon`](Self::ribbon) in every other way: the layout needs `ribbon_id` and
+    /// `ribbon_order`, the width is the point's `size`.
+    ///
+    /// # Panics
+    ///
+    /// If the material does not read the attributes.
+    pub fn ribbon_flat<M: ParticleMaterial>(material: Handle<M>) -> Self {
+        let mut r = Self::ribbon(material);
+        r.flat = true;
+        r
+    }
+
+    /// Makes a ribbon renderer's strips lie in a plane (see [`ribbon_flat`](Self::ribbon_flat));
+    /// for a renderer built from a value (the data path). Ignored by the other shapes.
+    pub fn flat(mut self) -> Self {
+        self.flat = self.shape == ParticleShape::Ribbon;
+        self
+    }
+
+    /// Makes a mesh renderer draw several meshes in one (see [`meshes`](Self::meshes)); for a
+    /// renderer built from a value (the data path). Ignored by the other shapes.
+    pub fn with_pieces(mut self, meshes: impl IntoIterator<Item = Handle<Mesh>>) -> Self {
+        if self.shape == ParticleShape::Mesh {
+            let pieces: Vec<Handle<Mesh>> = meshes.into_iter().collect();
+            if !pieces.is_empty() {
+                self.mesh = None;
+                self.merged = Some(pieces);
+            }
+        }
+        self
     }
 
     fn attributed<M: ParticleMaterial>(renderer: &str) {

@@ -754,6 +754,7 @@ pub(crate) fn create_buffers<M: ParticleModule>(
             attrs: extras_mode == 3,
             frame_role: desc.has_role(Role::Frame),
             mesh_groups: render.merged.is_some(),
+            ribbon_flat: render.flat,
         };
         commands.queue(move |world: &mut World| {
             let material = (render.install)(world, &DrawBuffers { draw, extras }, &info);
