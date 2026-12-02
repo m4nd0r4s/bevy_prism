@@ -818,6 +818,103 @@ fn a_particle_emitter_component_runs_without_vfx(gpu: &mut GpuTestContext) {
     assert!(!types(gpu).is_defined(&state.ty));
 }
 
+/// A `ParticleEmitter` follows its entity's visibility, the global emitter quality and its own
+/// distance LOD (prism-9g0.33.7).
+#[prism_test]
+fn a_particle_emitter_follows_visibility_quality_and_lod(gpu: &mut GpuTestContext) {
+    setup(gpu);
+    let h = probe(gpu, 0.0, 0.0);
+    let make = |gpu: &mut GpuTestContext, x: f32, lod: Option<prism_particles::Lod>| {
+        let mut emitter = ParticleEmitter::new(Emitter::new(h.clone()).capacity(64));
+        if let Some(l) = lod {
+            emitter = emitter.with_lod(l);
+        }
+        gpu.world_mut()
+            .spawn((emitter, Transform::from_xyz(x, 0.0, 0.0)))
+            .id()
+    };
+    // A camera at the origin; emitters 30 m, 70 m and 200 m away with a LOD of (cull 100 m,
+    // reduce from 40 m, 25% at the cull distance), and one with none.
+    gpu.world_mut()
+        .spawn((Camera3d::default(), Transform::from_xyz(0.0, 0.0, 0.0)));
+    let plain = make(gpu, 30.0, None);
+    let near = make(
+        gpu,
+        30.0,
+        Some(prism_particles::Lod::new(100.0, 40.0, 0.25)),
+    );
+    let mid = make(
+        gpu,
+        70.0,
+        Some(prism_particles::Lod::new(100.0, 40.0, 0.25)),
+    );
+    let far = make(
+        gpu,
+        200.0,
+        Some(prism_particles::Lod::new(100.0, 40.0, 0.25)),
+    );
+    let all = [plain, near, mid, far];
+    gpu.update_until("every emitter's state", 1800, |w: &mut World| {
+        all.iter()
+            .all(|e| w.get::<prism_particles::ParticleEmitterState>(*e).is_some())
+    });
+    gpu.update_n(4);
+    let input = |gpu: &GpuTestContext, e: Entity| -> prism_particles::InstanceInput {
+        let s = gpu
+            .world()
+            .get::<prism_particles::ParticleEmitterState>(e)
+            .unwrap();
+        gpu.world()
+            .resource::<ParticleTypes>()
+            .input(s.instance)
+            .unwrap()
+            .clone()
+    };
+    let (i_plain, i_near, i_mid, i_far) = (
+        input(gpu, plain),
+        input(gpu, near),
+        input(gpu, mid),
+        input(gpu, far),
+    );
+    println!(
+        "spawn scale: plain {}, near {}, mid {}, far {} (visible {})",
+        i_plain.spawn_scale,
+        i_near.spawn_scale,
+        i_mid.spawn_scale,
+        i_far.spawn_scale,
+        i_far.visible
+    );
+    assert_eq!((i_plain.spawn_scale, i_near.spawn_scale), (1.0, 1.0));
+    assert!(
+        (i_mid.spawn_scale - 0.625).abs() < 1e-4,
+        "{}",
+        i_mid.spawn_scale
+    );
+    assert!(i_plain.visible && i_near.visible && i_mid.visible);
+    assert_eq!(
+        i_far.spawn_scale, 0.0,
+        "past the cull distance it stops spawning"
+    );
+    assert!(!i_far.visible, "and is not drawn");
+    // Visibility: hiding the entity hides the emitter (the simulation goes on); a hidden parent
+    // does too.
+    gpu.world_mut().entity_mut(plain).insert(Visibility::Hidden);
+    gpu.update_n(3);
+    assert!(!input(gpu, plain).visible, "a hidden entity is not drawn");
+    gpu.world_mut()
+        .entity_mut(plain)
+        .insert(Visibility::Visible);
+    gpu.update_n(3);
+    assert!(input(gpu, plain).visible);
+    // The global quality scales every emitter's spawners, on top of its own.
+    gpu.world_mut()
+        .resource_mut::<prism_particles::ParticleEmitterQuality>()
+        .spawn_scale = 0.5;
+    gpu.update_n(3);
+    assert_eq!(input(gpu, plain).spawn_scale, 0.5);
+    assert!((input(gpu, mid).spawn_scale - 0.3125).abs() < 1e-4);
+}
+
 static BALLS_C: EmitterType = EmitterType::new("balls_c");
 
 /// Moves the collider entity to `x` and runs a frame.

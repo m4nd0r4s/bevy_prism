@@ -635,7 +635,24 @@ pub(crate) fn build(app: &mut App) {
             (hot_reload, players)
                 .chain()
                 .in_set(VfxPlayerSystems::Players),
+        )
+        // `ParticleEmitter`s follow the quality setting too (they run between Tick and Init).
+        .add_systems(
+            PreUpdate,
+            sync_emitter_quality.before(ParticleSystems::Tick),
         );
+}
+
+/// Keeps the spawn multiplier of the `ParticleEmitter` entities equal to the VFX quality's.
+fn sync_emitter_quality(
+    quality: Res<VfxQuality>,
+    mut emitters: ResMut<prism_particles::ParticleEmitterQuality>,
+) {
+    if quality.is_changed() || emitters.spawn_scale != quality.spawn_scale {
+        emitters.set_if_neq(prism_particles::ParticleEmitterQuality {
+            spawn_scale: quality.spawn_scale,
+        });
+    }
 }
 
 fn hash<T: Hash>(v: T) -> u64 {

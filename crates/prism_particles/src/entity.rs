@@ -48,7 +48,13 @@ enum Source {
 
 /// An emitter on an entity: simulates and draws particles with no `Vfx` and no `VfxPlayer`. See
 /// the [module](self).
+///
+/// It follows the entity's **visibility** (`Visibility::Hidden`, or a hidden parent: the particles
+/// keep simulating and are not drawn), the global [`ParticleEmitterQuality`] (a spawn multiplier a
+/// settings menu moves; `prism_vfx` ties it to `VfxQuality`) and, if it has one, a distance
+/// [`Lod`] ([`with_lod`](Self::with_lod)).
 #[derive(Component, Clone, Debug)]
+#[require(Transform, Visibility)]
 pub struct ParticleEmitter {
     source: Source,
     params: [Vec4; 4],
@@ -57,6 +63,77 @@ pub struct ParticleEmitter {
     paused: bool,
     time_scale: f32,
     spawn_scale: f32,
+    lod: Lod,
+}
+
+/// A global multiplier on the spawners of every [`ParticleEmitter`]: a quality setting. `1.0` is
+/// the emitter as authored. With `prism_vfx`, `VfxQuality::spawn_scale` sets it. A burst scaled
+/// down never rounds to nothing while this is above zero.
+#[derive(Resource, Clone, Copy, Debug, PartialEq)]
+pub struct ParticleEmitterQuality {
+    /// Multiplies the rates and bursts of every emitter, live.
+    pub spawn_scale: f32,
+}
+
+impl Default for ParticleEmitterQuality {
+    fn default() -> Self {
+        Self { spawn_scale: 1.0 }
+    }
+}
+
+/// Distance LOD of an effect or a [`ParticleEmitter`], measured from the nearest active camera.
+///
+/// Between `reduce_from` and `cull_distance` the spawners scale down linearly to
+/// `min_spawn_scale`; past `cull_distance` the effect stops spawning and is not drawn (what is
+/// alive finishes unseen), and its tracks are off.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Lod {
+    /// Beyond this distance (m) the effect is off.
+    pub cull_distance: Option<f32>,
+    /// From this distance (m) the spawn rate starts to fall.
+    pub reduce_from: Option<f32>,
+    /// The spawn scale at `cull_distance` (`0.25` keeps a quarter of the particles).
+    pub min_spawn_scale: f32,
+}
+
+impl Lod {
+    /// No LOD (the default).
+    pub const NONE: Self = Self {
+        cull_distance: None,
+        reduce_from: None,
+        min_spawn_scale: 1.0,
+    };
+
+    /// Off beyond `cull_distance`, with the rate falling from `reduce_from` to `min_spawn_scale`.
+    pub fn new(cull_distance: f32, reduce_from: f32, min_spawn_scale: f32) -> Self {
+        Self {
+            cull_distance: Some(cull_distance),
+            reduce_from: Some(reduce_from),
+            min_spawn_scale,
+        }
+    }
+
+    /// `(spawn scale, culled)` at `distance` meters.
+    pub fn at(&self, distance: f32) -> (f32, bool) {
+        if self.cull_distance.is_some_and(|c| distance > c) {
+            return (0.0, true);
+        }
+        let Some(from) = self.reduce_from else {
+            return (1.0, false);
+        };
+        if distance <= from {
+            return (1.0, false);
+        }
+        let end = self
+            .cull_distance
+            .unwrap_or(from * 2.0)
+            .max(from + f32::EPSILON);
+        let f = ((distance - from) / (end - from)).clamp(0.0, 1.0);
+        (
+            1.0 + (self.min_spawn_scale.clamp(0.0, 1.0) - 1.0) * f,
+            false,
+        )
+    }
 }
 
 impl ParticleEmitter {
@@ -81,7 +158,16 @@ impl ParticleEmitter {
             paused: false,
             time_scale: 1.0,
             spawn_scale: 1.0,
+            lod: Lod::NONE,
         }
+    }
+
+    /// Distance LOD: the spawn rate falls between `reduce_from` and `cull_distance` (measured from
+    /// the nearest active camera), and past `cull_distance` the emitter stops spawning and is not
+    /// drawn (its particles live on, unseen).
+    pub fn with_lod(mut self, lod: Lod) -> Self {
+        self.lod = lod;
+        self
     }
 
     /// The four per-instance `vec4` parameters (`in.instance.params` in WESL).
@@ -144,6 +230,7 @@ struct Failed(HashMap<Entity, ()>);
 
 pub(crate) fn build(app: &mut App) {
     app.init_resource::<Failed>()
+        .init_resource::<ParticleEmitterQuality>()
         .add_observer(release)
         .configure_sets(
             PreUpdate,
@@ -170,6 +257,7 @@ type EmitterQuery = (
     &'static GlobalTransform,
     &'static Transform,
     Has<ChildOf>,
+    Option<&'static InheritedVisibility>,
 );
 
 /// Starts new emitters and feeds the running ones their clock, step and transform.
@@ -179,11 +267,33 @@ fn drive(
     time: Res<Time>,
     mut types: ResMut<ParticleTypes>,
     mut failed: ResMut<Failed>,
+    quality: Res<ParticleEmitterQuality>,
+    cameras: Query<(&GlobalTransform, &Camera)>,
     mut q: Query<EmitterQuery>,
 ) {
     let dt_frame = time.delta_secs().min(1.0 / 30.0);
-    for (entity, e, state, g, local, child) in &mut q {
+    let camera_positions: Vec<Vec3> = cameras
+        .iter()
+        .filter(|(_, c)| c.is_active)
+        .map(|(g, _)| g.translation())
+        .collect();
+    for (entity, e, state, g, local, child, visibility) in &mut q {
         let matrix = world_matrix(g, local, child);
+        // Quality and distance scale the spawners; hidden or far away is not drawn.
+        let mut spawn_scale = e.spawn_scale * quality.spawn_scale;
+        let mut visible = visibility.is_none_or(|v| v.get());
+        if !camera_positions.is_empty()
+            && (e.lod.cull_distance.is_some() || e.lod.reduce_from.is_some())
+        {
+            let here = matrix.w_axis.truncate();
+            let nearest = camera_positions
+                .iter()
+                .map(|c| c.distance(here))
+                .fold(f32::INFINITY, f32::min);
+            let (scale, culled) = e.lod.at(nearest);
+            spawn_scale *= scale;
+            visible &= !culled;
+        }
         let seed = e
             .seed
             .unwrap_or_else(|| (entity.to_bits() as u32).wrapping_mul(0x9e37_79b9));
@@ -193,12 +303,12 @@ fn drive(
             dt: dt_frame * e.time_scale,
             paused: e.paused,
             spawning: true,
-            visible: true,
+            visible,
             params: e.params,
             user: e.user,
             seed,
             extra_spawns: 0,
-            spawn_scale: e.spawn_scale,
+            spawn_scale,
         };
         match state {
             Some(mut s) => {

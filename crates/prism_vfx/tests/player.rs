@@ -448,3 +448,49 @@ fn a_culled_instance_is_not_drawn_and_not_simulated_on_request(gpu: &mut GpuTest
         d.0
     );
 }
+
+/// A `ParticleEmitter` entity follows `VfxQuality` like a player does, and its own `Lod`
+/// (prism-9g0.33.7).
+#[prism_test]
+fn a_particle_emitter_follows_the_vfx_quality(gpu: &mut GpuTestContext) {
+    setup(gpu);
+    let h = steady(gpu, 1000.0);
+    let e = gpu
+        .world_mut()
+        .spawn((
+            ParticleEmitter::new(
+                Emitter::new(h)
+                    .capacity(64)
+                    .spawn(Spawn::rate(30.0))
+                    .with_stats(),
+            ),
+            Transform::IDENTITY,
+        ))
+        .id();
+    gpu.update_until("the emitter's state", 1800, |w: &mut World| {
+        w.get::<prism_particles::ParticleEmitterState>(e).is_some()
+    });
+    let scale = |gpu: &GpuTestContext| {
+        let s = gpu
+            .world()
+            .get::<prism_particles::ParticleEmitterState>(e)
+            .unwrap();
+        gpu.world()
+            .resource::<ParticleTypes>()
+            .input(s.instance)
+            .unwrap()
+            .spawn_scale
+    };
+    gpu.update_n(3);
+    assert_eq!(scale(gpu), 1.0);
+    gpu.world_mut()
+        .resource_mut::<VfxQuality>()
+        .set_level(QualityLevel::Low);
+    gpu.update_n(3);
+    assert_eq!(scale(gpu), 0.25, "Low quality: a quarter of the spawners");
+    gpu.world_mut()
+        .resource_mut::<VfxQuality>()
+        .set_level(QualityLevel::Epic);
+    gpu.update_n(3);
+    assert_eq!(scale(gpu), 1.5);
+}

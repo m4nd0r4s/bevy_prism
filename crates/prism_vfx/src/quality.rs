@@ -104,60 +104,7 @@ impl Default for VfxQuality {
     }
 }
 
-/// Distance LOD of one effect, measured from the nearest active camera to the player.
-///
-/// Between `reduce_from` and `cull_distance` the spawners scale down linearly to
-/// `min_spawn_scale`; past `cull_distance` the player stops spawning and is not drawn (what is
-/// alive finishes unseen), and its tracks are off.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Lod {
-    /// Beyond this distance (m) the effect is off.
-    pub cull_distance: Option<f32>,
-    /// From this distance (m) the spawn rate starts to fall.
-    pub reduce_from: Option<f32>,
-    /// The spawn scale at `cull_distance` (`0.25` keeps a quarter of the particles).
-    pub min_spawn_scale: f32,
-}
-
-impl Lod {
-    /// No LOD (the default).
-    pub const NONE: Self = Self {
-        cull_distance: None,
-        reduce_from: None,
-        min_spawn_scale: 1.0,
-    };
-
-    /// Off beyond `cull_distance`, with the rate falling from `reduce_from` to `min_spawn_scale`.
-    pub fn new(cull_distance: f32, reduce_from: f32, min_spawn_scale: f32) -> Self {
-        Self {
-            cull_distance: Some(cull_distance),
-            reduce_from: Some(reduce_from),
-            min_spawn_scale,
-        }
-    }
-
-    /// `(spawn scale, culled)` at `distance` meters.
-    pub fn at(&self, distance: f32) -> (f32, bool) {
-        if self.cull_distance.is_some_and(|c| distance > c) {
-            return (0.0, true);
-        }
-        let Some(from) = self.reduce_from else {
-            return (1.0, false);
-        };
-        if distance <= from {
-            return (1.0, false);
-        }
-        let end = self
-            .cull_distance
-            .unwrap_or(from * 2.0)
-            .max(from + f32::EPSILON);
-        let f = ((distance - from) / (end - from)).clamp(0.0, 1.0);
-        (
-            1.0 + (self.min_spawn_scale.clamp(0.0, 1.0) - 1.0) * f,
-            false,
-        )
-    }
-}
+pub use prism_particles::Lod;
 
 #[cfg(test)]
 mod tests {
