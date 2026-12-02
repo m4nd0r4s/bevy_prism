@@ -4,9 +4,18 @@ All notable changes to Prism. The format follows [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
-VFX & particles (v0.6.0, in progress): sessions V1, "Core DX" (prism-9g0.2), V2, "Instances" (prism-9g0.3 and prism-9g0.14), V3, "Renderers" (prism-9g0.4), V4, "Systems" (prism-9g0.5, prism-9g0.30 and prism-9g0.15) and V5, "World" (prism-9g0.6 with prism-9g0.12, 9g0.16, 9g0.25, 9g0.26 and 9g0.48). Design in [`docs/vfx-particles-proposal.md`](docs/vfx-particles-proposal.md), deviations in its "Deviations (V1)" to "Deviations (V5)" sections, guide in [`docs/guide/vfx.md`](docs/guide/vfx.md).
+VFX & particles (v0.6.0, in progress): sessions V1, "Core DX" (prism-9g0.2), V2, "Instances" (prism-9g0.3 and prism-9g0.14), V3, "Renderers" (prism-9g0.4), V4, "Systems" (prism-9g0.5, prism-9g0.30 and prism-9g0.15) V5, "World" (prism-9g0.6 with prism-9g0.12, 9g0.16, 9g0.25, 9g0.26 and 9g0.48) and V6, "Tools" (prism-9g0.7 with 9g0.7.1, 9g0.7.2, 9g0.7.3, 9g0.27 and 9g0.49). Design in [`docs/vfx-particles-proposal.md`](docs/vfx-particles-proposal.md), deviations in its "Deviations (V1)" to "Deviations (V6)" sections, guide in [`docs/guide/vfx.md`](docs/guide/vfx.md).
 
 ### Added
+
+**Session V6, "Tools":**
+
+- **The VFX panel** (inspector): the live `VfxPlayer`s and `ParticleEmitter`s, a **timeline** (play, pause, step, restart, a scrub slider over `VfxPlayer::seek`; every player of the effect follows), **solo and mute** per emitter and track (`VfxPlayer::{mute, solo}`, `VfxPart`), live parameters, **per-type numbers** (dispatches, slices, live, saturation with warnings, collisions, hits, typed events written, delivered and lost, the grid: prism-9g0.27, prism-9g0.7.3), the **module usage** view (which effects, sets and entities play each module asset: prism-9g0.7.1), colliders and force fields as gizmos, and the debug section. `prism_vfx::tools::VfxTools` is the UI-less model.
+- **Save-back** (prism-9g0.7.2, prism-9g0.49): `prism_vfx::save::{save_vfx, unsaved_modules, save_module_as}` write the edited module fields of an effect to its `.vfx.ron` with minimal diffs (`inherits:` kept, comments kept, the parent untouched), **Save as** writes a code-built module to a new `.vfx.ron`, the Particles panel shows the unsaved `*` and the buttons, and a reload that is the echo of our own save does not undo a later edit (`VfxSaves`). `prism_vfx::ron::edit` is the span-based text editor.
+- **Particle picker** and **NaN/Inf check** (`debug` feature, `prism_particles::debug`): a click picks the particle under the pixel through a GPU pass and one small readback (attributes by name, slot, instance, followed until released); the check counts bad values in every attribute of every type, names the attribute and the type, and can repair and paint the particles magenta. `LayoutDesc::attributes()`, `ModuleEntry::default_field`. The overdraw view already worked on particles (they are `SurfaceMaterial`s).
+- **`prism_test::ParticleSim`**: step a module or emitter N fixed steps, headless, and read the particles back as the layout (documented in the VFX guide, section 23).
+- **Example** `vfx_inspector` (two `.vfx.ron` files, an entity emitter, colliders, a NaN row) with a `PRISM_INSPECTOR_CHECK=1` script. Tests: `prism_test/tests/particle_sim.rs`, `prism_vfx/tests/{save,tools,module_sim}.rs`, `prism_vfx/src/ron/edit.rs`, `prism_particles/tests/{debug,attributes}.rs`, `prism_inspector/tests/vfx_panel.rs`.
+- The inspector is 560 px wide (eight tabs).
 
 **Session V5, "World":**
 

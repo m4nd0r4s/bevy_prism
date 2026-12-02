@@ -872,3 +872,38 @@ The grid is a **snapshot** (positions and velocities as of the start of the fram
 ### In `.vfx.ron`
 
 An emitter takes `collide: [Depth, Colliders]`, `response: (bounce, friction, kill, stick, event_speed, radius, thickness, floor)` (`collision:` is the same, V4's name), `collide_layers: 1`, `field_layers: 1`, `events: ["RainHit"]`, `event_capacity`, `hit_capacity`, `neighbors: 1.2`, and a spawner `OnCollisionOf(parent: "rain", count: 3)`. A source, an event or a grid the module was not compiled with is an error that names the file, the field and the `#[particles(..)]` attribute that adds it. Hot reload: the response, the sources, the layers and the events apply to live types in place; the capacities and the grid's cell size rebuild the type; a changed sub-emitter spawner rebuilds it too.
+
+## 23. Tools: testing a module, debugging particles, the VFX panel
+
+### Testing a module with `prism_test::ParticleSim`
+
+`ParticleSim` runs one module's emitter for N fixed steps, headless, and reads the particles back as the module's own layout, so the `spawn()` and `update()` of your modules are unit-testable (it adds the plugins the arena needs; the module's WESL is loaded from the `assets/` of the crate under test, like any `prism_test` shader):
+
+```rust
+use prism_particles::Spawn;
+use prism_test::{GpuTestContext, ParticleSim, prism_test};
+
+#[prism_test]
+fn embers_rise_and_die(gpu: &mut GpuTestContext) {
+    let mut sim = ParticleSim::new(gpu, Embers { rise: 2.0, life: 1.0 })
+        .seed(42)
+        .spawn(Spawn::burst(500))
+        .max_lifetime(1.0);
+    sim.run_seconds(0.5);                 // 30 steps of 1/60 s (`.hz(f)` changes the step)
+    let ps = sim.read();                  // every live particle, as `Embers`' layout
+    assert!(ps.iter().all(|p| (p.vel.y - 2.0).abs() < 1e-6));
+    sim.edit(|m| m.rise = 4.0);           // a live edit of the module between steps
+    sim.run_seconds(2.0);
+    assert_eq!(sim.stats().alive, 0);     // alive, spawned, steps, time
+}
+```
+
+Each step feeds the arena the instance's clock and step and runs a frame; a frame the arena skipped (shaders compiling) is fed again, so the particles see exactly the steps you asked for. The same seed and steps give the same **set** of particles, bit for bit, on one adapter; the **slot order is not stable** (free slots are handed out by atomics), so compare in an order of your own. Reading pauses the instance for the readback frames (the arena's frame counter, which seeds `update()`'s hashes, still advances). Builder: `seed`, `hz`, `spawn`, `capacity`, `max_lifetime`, `emitter_with(|e| ..)`, `at`, `params`; run: `step`, `steps`, `run_seconds`, `emit_now`, `edit`; read: `read`, `read_slots`, `stats`, `gpu()`. The tests of the V6 session use it (`prism_test/tests/particle_sim.rs`, `prism_vfx/tests/module_sim.rs`).
+
+### Debugging particles (the `debug` feature)
+
+With `debug` (the inspector turns it on) `prism_particles::debug` has two GPU tools that only run while asked for. Set `ParticleDebug::nan` and read `ParticleNanReport`: per emitter type, the number of particles with a NaN or Inf and the **attribute** (`pos`, `custom`, ...; a log line once per type and attribute); `highlight_nan` repairs and paints them magenta. Set `ParticleDebug::pick = Some(PickRequest::at(camera, pixel))` and read `ParticlePick::picked` a few frames later: the attributes by name, the slot and the instance, followed until `ParticlePick::clear()`. `LayoutDesc::attributes()` is the table both use (where each field of a layout sits in the hot and cold words). The **overdraw** view needs nothing of its own: `DebugView::Overdraw` (F5, additive, 0.1 per fragment) counts the fragments of the particle renderers like those of any Prism material. See the [inspector guide](inspector.md#vfx) for the panel over all of it.
+
+### The VFX panel and save-back
+
+`prism_vfx::tools::VfxTools` (a `SystemParam`) describes the players, their emitters, tracks and parameters, every emitter type's numbers and who uses each module asset: what the panel shows, and a base for your own debug HUD. `VfxPlayer::{mute, solo}` isolate an emitter or a track on one player. `prism_vfx::save::{save_vfx, unsaved_modules, save_module_as}` write module edits back to a `.vfx.ron` with minimal diffs (see the inspector guide); a `Vfx` built in code cannot be saved in place. Seeking (`VfxPlayer::seek`, the timeline) restarts when it goes back and fast-forwards hidden in steps of up to 0.1 s: deterministic under a fixed step, not frame-exact.

@@ -140,7 +140,7 @@ The panel lists the errors with source, owner and count:
 
 ### Particles
 
-The panel lists the registered `ParticleModule` types (`add_particle_module::<M>()` or `add_vfx_module::<M>()`) with their assets, and edits the selected asset **live**: every control writes the field by name into `Assets<M>`, so the next frame's simulation step bakes it into the module's params uniform (a uniform write, never a pipeline rebuild). Each field of the schema gets a widget by type: a slider for an `f32` with a range, a number input, the [color picker](#materials) for a `LinearRgba` (or a `vec4` with `ui = "color"`), a `vec_input`, and the two editors below. A checkbox sweeps a preview marker along `t` in them, as a particle ages. Save-back, the timeline and solo/mute come with the VFX panel (V6).
+The panel lists the registered `ParticleModule` types (`add_particle_module::<M>()` or `add_vfx_module::<M>()`) with their assets, and edits the selected asset **live**: every control writes the field by name into `Assets<M>`, so the next frame's simulation step bakes it into the module's params uniform (a uniform write, never a pipeline rebuild). Each field of the schema gets a widget by type: a slider for an `f32` with a range, a number input, the [color picker](#materials) for a `LinearRgba` (or a `vec4` with `ui = "color"`), a `vec_input`, and the two editors below. A checkbox sweeps a preview marker along `t` in them, as a particle ages. 
 
 ![Curve editor](../img/v0.6.0/inspector_curve_editor.png)
 
@@ -160,6 +160,49 @@ BEVY_ASSET_ROOT=crates/bevy_prism PRISM_EXIT_AFTER=700 PRISM_INSPECTOR_CHECK=1 \
 ```
 
 **By-name access** (for the VFX panel and `.vfx.ron`): `#[derive(ParticleModule)]` generates `ParticleModule::fields()` (the schema: name, type, `#[param(range)]`), `get_field` and `set_field`, which share `MatType`/`MatValue` with materials, and `add_particle_module` registers the type in the `ParticleModuleRegistry` resource, whose `ModuleEntry` lists the assets and reads and writes a field of one by name without knowing `M`. It is in `prism_particles::fields`. The same schema is what `.vfx.ron` `type:` is typed against (V4): `ModuleEntry::of_default::<M>()` / `add_particle_module_default::<M>()` add `construct`, which builds a module of `M::default()` with fields set by name into a loader's context, `ParticleModuleRegistry::find_type` resolves a `type:` (name, Rust type name or path), and `FieldType::ron_syntax()` is the template a field is written with (the panel's "add field" and error messages). See the [VFX guide](vfx.md), section 21.
+
+**Save-back and "Save as".** A module of a `.vfx.ron` effect shows `*` in the list and the header when it differs from its file, with the fields named under the **Save** button; Save writes the effect's file (`prism_vfx::save::save_vfx`) and changes **only the lines that differ** from what the `inherits:` chain says: a value the file already has is rewritten in place, a missing one is added to the nearest struct, in the style of its neighbours, comments and order stay, the parent is never written, and a save with nothing to write does not touch the file. A module built in code has no file: **Save as...** opens the path dialog and writes a new `.vfx.ron` with one emitter of that module and every field (`prism_vfx::save::save_module_as`; `inherits:` it from another effect, or add a spawner). The module must be registered with `add_vfx_module_data` (a `Default`). Writing the file makes the asset server reload the effect (with `hot_reload` on); the save records the hash of what it wrote, and a reload that brings back exactly that text is recognized as **our own echo**: an edit made while it was on its way is put back instead of being undone (`VfxSaves::{self_reloads, restored_fields}`). Any other reload is an external edit and wins, as before. The files go through `MatSaveStore`, the store of the materials' save-back, so a test points both at a temporary folder. Not saved yet: an effect's spawners, renderer and tracks (prism-9g0.33.9), and a code-built `Vfx` as a whole (prism-9g0.33.10).
+
+**Used by.** Below the Save button, the effects, sets and entities that play the selected asset, with a button that selects the player in the VFX panel.
+
+### VFX
+
+![The VFX panel](../img/v0.6.0/vfx_inspector_vfx_panel.png)
+
+The panel lists the `VfxPlayer`s and `ParticleEmitter` entities that are alive and, for the selected one:
+
+- **Timeline.** Restart, Play/Pause, a **Step +0.1 s** button and a scrub slider over `VfxPlayer::seek`. A scrub pauses the player at that moment, so you can iterate on one instant of an explosion; with **all players of this effect** on (the default), every player of the same `Vfx` follows it, and solo, mute and parameters apply to all of them too. A seek into the past restarts and fast-forwards hidden, a seek forward fast-forwards from the current state, in steps of up to 0.1 s (a few frames, state "seeking"): it is deterministic under a fixed step, but **not frame-exact**, and "step" moves by 0.1 s for that reason (prism-9g0.31, see the deviations).
+- **Solo and mute** per emitter and per track (`VfxPlayer::{mute, solo}`, parts named `VfxPart::Emitter("fire")` / `VfxPart::Track("flash")`, an unnamed track is `#<index>`). A muted emitter spawns nothing and is hidden (its particles live on); a muted track does not fire; while anything is soloed only the soloed emitters and tracks play.
+- **Parameters** of the effect, edited per player (`set_named_param`): a number, a vector or a color picker.
+- **Emitter types**: the numbers of every arena the selection uses: dispatches per frame, instances (and culled), slices used/total, live and drawn particles, **saturation** with its counts (refused, stolen, spawns without a slot, emits dropped) and a warning that says what to raise; for a module with colliders, the collisions, hits pending and dropped (with a warning when the hit buffer is too small); for typed events, written, delivered and **lost** (a warning when the ring overflows); and the neighbours grid. They come from `ParticleDiagnostics`, `TypeCounters` and `EventStats` through `prism_vfx::tools::VfxTools`.
+- **Modules**: for each emitter, its module asset, a button to edit it in the Particles panel, and every user of that asset (which effect, which emitter, how many players).
+- **Save-back**: the unsaved fields of the effect's file and a **Save .vfx.ron** button (the same as the Particles panel's).
+- **Debug**: the **NaN check**, **highlight** and **gizmos** toggles, the **particle picker** and its readout.
+
+![Emitter numbers](../img/v0.6.0/vfx_inspector_vfx_diagnostics.png)
+
+**Particle picker.** Press **Pick particle** and click a particle in the scene (the click is not a pixel-inspector click). A GPU pass projects every live, visible particle with the camera's matrix, picks the one the pixel is most central on (relative to its size; the nearer wins a tie) and copies its hot and cold words into a small buffer, so one readback gives all its attributes **by name and type**, its slot, its instance and how many particles were under the pixel. It is then **followed** frame by frame (a dead particle keeps its last values and says so) until **Release**; **Freeze its player** pauses the player that owns it. The size used is the billboard's, whatever the renderer draws. It needs the `debug` feature (the inspector turns it on); the request is `ParticleDebug::pick`, the answer `ParticlePick::picked` (`prism_particles::debug`), so a game's own tools can use it. A picked particle is marked with a gizmo sphere.
+
+![The picker](../img/v0.6.0/vfx_inspector_vfx_picked.png)
+
+**NaN and Inf in particles.** With **NaN check** on (or the material detector, `F6` / the `NanInf` mode: one switch looks at surfaces and particles), one kernel per type checks the position, age, velocity, lifetime and every `f32` attribute of each live slot and the panel names, for each emitter type, how many particles are bad and in **which attribute**; the log says it once per type and attribute. **highlight** also repairs what it finds (a bad component becomes 0, a bad lifetime 1) and paints the particle magenta, so it can be seen and picked and its module debugged.
+
+![NaN report](../img/v0.6.0/vfx_inspector_vfx_nan_report.png) ![Highlight](../img/v0.6.0/vfx_inspector_vfx_nan_highlight.png)
+
+**Overdraw.** The Debug bar's Mode cycle already has `Overdraw` (additive, 0.1 per fragment, no depth test) and the particle renderers are `SurfaceMaterial`s, so it counts particle fragments with no extra switch (particles only: a non-Prism scene, like the ground here, draws normally).
+
+![Overdraw](../img/v0.6.0/vfx_inspector_vfx_overdraw.png)
+
+**Gizmos** draw the `ParticleCollider`s (spheres, boxes, capsules, a plane's grid) and the `ForceField`s (their radius and direction).
+
+Everything a control does is a `VfxPanelCommand` message (`Seek`, `Mute`, `SetParam`, `PickAt`, `Save`, ...), which the tests and the example script send too. The `vfx_inspector` example has an effect with two emitters and a parameter, the variant that inherits it, an entity emitter, colliders and a force field, and a script that drives all of the above and checks it by pixels and counters (`PRISM_EXIT_AFTER=1500 PRISM_INSPECTOR_CHECK=1`; the save-back writes to temporary copies in `assets/vfx/`, removed at the end):
+
+```sh
+BEVY_ASSET_ROOT=crates/bevy_prism PRISM_INSPECTOR=VFX \
+  cargo run -p bevy_prism --example vfx_inspector --features inspector
+BEVY_ASSET_ROOT=crates/bevy_prism PRISM_EXIT_AFTER=1500 PRISM_INSPECTOR_CHECK=1 \
+  cargo run -p bevy_prism --example vfx_inspector --features inspector
+```
 
 ### Debug bar
 
