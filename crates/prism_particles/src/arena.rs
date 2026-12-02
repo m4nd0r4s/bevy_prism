@@ -402,9 +402,8 @@ impl Row {
 /// The GPU side of an arena, created by the `init` system of the type's module.
 struct ArenaGpu {
     buffers: ParticleBuffers,
-    /// The mesh of the module's `#[mesh_sampler]` the triangle table was built from, and the length
-    /// it holds (`0`: still the dummy).
-    sampler: Option<(AssetId<Mesh>, u32)>,
+    /// What the module's `#[mesh_sampler]` triangle table was built from (`None`: still the dummy).
+    sampler: Option<SamplerState>,
     owned: Vec<Entity>,
     /// The counters are read back (see [`Arena::wants_mirror`]): their rows go into the app's one
     /// batched readback ([`ParticleTypes::readback`]); a type that nobody reads (a
@@ -1848,8 +1847,11 @@ fn prepare<M: ParticleModule>(
             continue;
         };
         let params = module.params();
-        if let (Some(handle), Some(g)) = (module.mesh_sampler(), a.gpu.as_mut()) {
-            upload_sampler(g, handle.id(), &meshes, &changed_meshes, &mut gpu, &a.name);
+        let handles = module.mesh_sampler_handles();
+        if !handles.is_empty()
+            && let Some(g) = a.gpu.as_mut()
+        {
+            upload_samplers(g, &handles, &meshes, &changed_meshes, &mut gpu, &a.name);
         }
         a.step(&frusta, dt_frame, now, frame_count.0, &mut gpu);
         let Some(g) = a.gpu.as_ref() else { continue };
@@ -1883,42 +1885,71 @@ fn prepare<M: ParticleModule>(
     changed_meshes.clear();
 }
 
-/// Builds the type's triangle table from the module's `#[mesh_sampler]` mesh once it is loaded, and
-/// again when the asset changes.
-fn upload_sampler(
+/// The meshes a type's triangle table was built from, and which of them were loaded then.
+struct SamplerState {
+    ids: Vec<AssetId<Mesh>>,
+    /// The mesh had a surface to sample when the table was built (or was warned about).
+    done: Vec<bool>,
+}
+
+/// Builds the type's triangle table from the module's `#[mesh_sampler]` meshes once they are loaded
+/// (a mesh that has not arrived is a one-triangle dummy, and the table is built again when it does),
+/// and again whenever one of them changes.
+fn upload_samplers(
     g: &mut ArenaGpu,
-    id: AssetId<Mesh>,
+    handles: &[Handle<Mesh>],
     meshes: &Assets<Mesh>,
     changed: &HashSet<AssetId<Mesh>>,
     gpu: &mut GpuAssets,
     name: &str,
 ) {
-    let stale = match g.sampler {
+    let ids: Vec<AssetId<Mesh>> = handles.iter().map(Handle::id).collect();
+    let stale = match &g.sampler {
         None => true,
-        Some((built, _)) => built != id || changed.contains(&id),
+        Some(s) => {
+            s.ids != ids
+                || ids.iter().any(|i| changed.contains(i))
+                || ids
+                    .iter()
+                    .zip(&s.done)
+                    .any(|(i, done)| !done && meshes.contains(*i))
+        }
     };
     if !stale {
         return;
     }
-    // Not loaded yet: the dummy table stays, and this runs again next frame.
-    let Some(mesh) = meshes.get(id) else {
-        return;
-    };
-    let Some(table) = crate::mesh_surface::triangle_table(mesh) else {
+    let mut done = vec![false; ids.len()];
+    let tables: Vec<Option<Vec<Vec4>>> = ids
+        .iter()
+        .enumerate()
+        .map(|(k, id)| {
+            // Not loaded yet: the dummy stays, and this runs again when it arrives.
+            let mesh = meshes.get(*id)?;
+            done[k] = true;
+            let table = crate::mesh_surface::triangle_table(mesh);
+            let first_time = g.sampler.as_ref().is_none_or(|s| s.ids != ids);
+            if table.is_none() && first_time {
+                warn!(
+                    "emitter type `{name}`: the `#[mesh_sampler]` mesh {k} has no surface to sample \
+                     (it needs a triangle list with Float32x3 positions in the main world and some \
+                     area)"
+                );
+            }
+            table
+        })
+        .collect();
+    if done.iter().all(|d| !d) {
+        // Nothing has arrived: the dummy table stays.
         if g.sampler.is_none() {
-            warn!(
-                "emitter type `{name}`: the `#[mesh_sampler]` mesh has no surface to sample (it \
-                 needs a triangle list with Float32x3 positions in the main world and some area)"
-            );
-            // Do not warn again for this mesh.
-            g.sampler = Some((id, 0));
+            g.sampler = Some(SamplerState { ids, done });
         }
         return;
-    };
+    }
+    let table = crate::mesh_surface::combined_table(&tables);
     let surface = &g.buffers.surface;
     gpu.resize(surface, table.len() as u64);
     gpu.write_range(surface, 0, &table);
-    g.sampler = Some((id, table.len() as u32));
+    g.sampler = Some(SamplerState { ids, done });
 }
 
 impl Arena {

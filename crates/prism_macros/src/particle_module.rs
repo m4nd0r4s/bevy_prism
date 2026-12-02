@@ -337,8 +337,9 @@ fn expand(input: TokenStream) -> syn::Result<TokenStream> {
     let mut finit = Vec::new();
     let mut luts = Vec::new();
     let mut specs = Vec::new();
-    // The `#[mesh_sampler]` field (at most one: the simulation kernel's eighth storage buffer).
-    let mut sampler: Option<(Ident, syn::Type)> = None;
+    // The `#[mesh_sampler]` fields: their triangle tables share the simulation kernel's eighth
+    // storage buffer (a header says where each one starts).
+    let mut samplers: Vec<(Ident, syn::Type)> = Vec::new();
     if let Fields::Named(named) = &data.fields {
         for f in &named.named {
             let Some(kind) = parse_field(Contract::ParticleModule, f)? else {
@@ -382,15 +383,7 @@ fn expand(input: TokenStream) -> syn::Result<TokenStream> {
                 }
                 FieldKind::MeshSampler => {
                     check_lut_name(&fname)?;
-                    if sampler.is_some() {
-                        return Err(syn::Error::new(
-                            fname.span(),
-                            "ParticleModule: one `#[mesh_sampler]` per module (the simulation \
-                             kernel binds a single triangle table); sample a second mesh with a \
-                             second module",
-                        ));
-                    }
-                    sampler = Some((fname.clone(), fty.clone()));
+                    samplers.push((fname.clone(), fty.clone()));
                 }
                 _ => {
                     unreachable!("the allow-list only has param, curve, gradient and mesh_sampler")
@@ -423,24 +416,28 @@ fn expand(input: TokenStream) -> syn::Result<TokenStream> {
          (`{module}::params`)."
     );
     let field_methods = field_methods(&specs, &p);
-    let sampler_methods = match &sampler {
-        Some((n, ty)) => {
-            let name_lit = n.to_string();
+    let sampler_methods = if samplers.is_empty() {
+        quote!()
+    } else {
+        let names: Vec<String> = samplers.iter().map(|(n, _)| n.to_string()).collect();
+        let handles = samplers.iter().map(|(n, ty)| {
             let check = quote_spanned!(ty.span()=> {
                 let _: fn(#ty) -> #p::__private::Handle<#p::__private::Mesh> = |x| x;
             });
-            quote! {
-                fn mesh_sampler(&self) -> ::core::option::Option<#p::__private::Handle<#p::__private::Mesh>> {
-                    #check
-                    ::core::option::Option::Some(::core::clone::Clone::clone(&self.#n))
-                }
+            quote!({
+                #check
+                ::core::clone::Clone::clone(&self.#n)
+            })
+        });
+        quote! {
+            fn mesh_sampler_handles(&self) -> ::std::vec::Vec<#p::__private::Handle<#p::__private::Mesh>> {
+                ::std::vec![#(#handles),*]
+            }
 
-                fn mesh_samplers() -> ::std::vec::Vec<&'static str> {
-                    ::std::vec![#name_lit]
-                }
+            fn mesh_samplers() -> ::std::vec::Vec<&'static str> {
+                ::std::vec![#(#names),*]
             }
         }
-        None => quote!(),
     };
     let world_name = format!("{name}_world");
     let world_module = format!("prism_generated::{world_name}");
@@ -623,7 +620,7 @@ mod tests {
         }));
         assert!(!out.contains("compile_error"), "{out}");
         for needle in [
-            "fn mesh_sampler (& self)",
+            "fn mesh_sampler_handles (& self)",
             "fn mesh_samplers () -> :: std :: vec :: Vec < & 'static str >",
             "vec ! [\"surface\"]",
             "Clone :: clone (& self . surface)",
@@ -632,7 +629,7 @@ mod tests {
         }
         // The handle is not a uniform field.
         assert!(!out.contains("pub surface"), "{out}");
-        // The simulation kernel binds one triangle table.
+        // Several samplers share the table: every name is listed, every handle returned.
         let out = text(derive(quote! {
             #[particles(shader = "vfx/shards.wesl", capacity = 64)]
             struct Two {
@@ -640,7 +637,12 @@ mod tests {
                 #[mesh_sampler] b: Handle<Mesh>,
             }
         }));
-        assert!(out.contains("one `#[mesh_sampler]` per module"), "{out}");
+        assert!(!out.contains("compile_error"), "{out}");
+        assert!(out.contains("vec ! [\"a\" , \"b\"]"), "{out}");
+        assert!(
+            out.contains("self . a") && out.contains("self . b"),
+            "{out}"
+        );
         // A name the module's generated WESL already uses.
         let out = text(derive(quote! {
             #[particles(shader = "vfx/shards.wesl", capacity = 64)]

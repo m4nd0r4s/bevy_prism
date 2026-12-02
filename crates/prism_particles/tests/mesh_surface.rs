@@ -147,3 +147,113 @@ fn particles_spawn_on_the_surface_by_area(gpu: &mut GpuTestContext) {
         "mean {mean}, sigma {spread}"
     );
 }
+
+/// Two samplers in one module share the table: the first mesh is a 1 m cube, the second (a glTF's
+/// mesh arriving late, here a handle filled in after the type runs) a 10 m one. Until the second
+/// loads, its sampler gives the origin; then it gives its surface (prism-9g0.38).
+#[derive(ParticleModule, Asset, TypePath, Clone)]
+#[particles(shader = "vfx/shards_two.wesl", capacity = 2048, integrate = false)]
+struct ShardsTwo {
+    #[param]
+    speed: f32,
+    #[mesh_sampler]
+    small: Handle<Mesh>,
+    #[mesh_sampler]
+    big: Handle<Mesh>,
+}
+
+static TWO: EmitterType = EmitterType::new("shards_two");
+
+#[prism_test]
+fn two_samplers_share_a_table_and_a_late_mesh_arrives(gpu: &mut GpuTestContext) {
+    gpu.app()
+        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(
+            DT,
+        )))
+        .add_plugins((
+            prism_std::PrismStdPlugin,
+            prism_instances::PrismInstancesPlugin,
+            prism_material::PrismMaterialPlugin,
+            PrismParticlesPlugin,
+        ))
+        .add_particle_module::<ShardsTwo>();
+    gpu.set_frame_budget(3000);
+    let (small, big) = {
+        let mut meshes = gpu.world_mut().resource_mut::<Assets<Mesh>>();
+        // The second handle is reserved, not filled: the mesh has not arrived.
+        (
+            meshes.add(Cuboid::new(1.0, 1.0, 1.0)),
+            meshes.reserve_handle(),
+        )
+    };
+    let module = gpu
+        .world_mut()
+        .resource_mut::<Assets<ShardsTwo>>()
+        .add(ShardsTwo {
+            speed: 0.0,
+            small,
+            big: big.clone(),
+        });
+    gpu.world_mut()
+        .resource_mut::<ParticleTypes>()
+        .define(&TWO, Emitter::new(module).capacity(2048))
+        .expect("define");
+    gpu.update_until("the arena", 1200, |w: &mut World| {
+        w.resource::<ParticleTypes>().buffers(&TWO).is_some()
+    });
+    let at = Vec3::new(100.0, 0.0, 0.0);
+    gpu.world_mut()
+        .resource_mut::<ParticleTypes>()
+        .emit(&TWO, at, Vec3::Y, 1, 0);
+    gpu.update_until("the type to run", 1800, |w: &mut World| {
+        w.resource::<ParticleDiagnostics>()
+            .get("shards_two")
+            .is_some_and(|t| t.dispatches > 0)
+    });
+    // First burst: the second mesh is still missing.
+    gpu.world_mut()
+        .resource_mut::<ParticleTypes>()
+        .emit(&TWO, at, Vec3::Y, 1000, 0);
+    gpu.update_n(6);
+    // The mesh arrives (a 10 m cube), and the second burst uses it.
+    gpu.world_mut()
+        .resource_mut::<Assets<Mesh>>()
+        .insert(big.id(), Cuboid::new(10.0, 10.0, 10.0).into())
+        .unwrap();
+    gpu.update_n(6);
+    gpu.world_mut()
+        .resource_mut::<ParticleTypes>()
+        .emit(&TWO, at, Vec3::Y, 1000, 0);
+    gpu.update_n(6);
+    gpu.app()
+        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+    gpu.update_n(6);
+    let b = gpu
+        .world()
+        .resource::<ParticleTypes>()
+        .buffers(&TWO)
+        .unwrap()
+        .clone();
+    let core: Vec<ParticleCore> = gpu.read(b.particles());
+    // Distance from the emit point, as the cube-surface radius (the max norm): 0 at the origin, 0.5
+    // on the small cube, 5 on the big one.
+    let (mut origin, mut small_n, mut big_n, mut other) = (0, 0, 0, 0);
+    for p in core.iter().filter(|p| p.life > 0.0) {
+        let q = p.pos - at;
+        match q.abs().max_element() {
+            m if m < 1e-4 => origin += 1,
+            m if (m - 0.5).abs() < 1e-4 => small_n += 1,
+            m if (m - 5.0).abs() < 1e-3 => big_n += 1,
+            _ => other += 1,
+        }
+    }
+    println!("origin {origin}, small {small_n}, big {big_n}, elsewhere {other}");
+    assert_eq!(other, 0, "every particle is on a surface or at the origin");
+    // The first burst: the odd half waited for its mesh at the origin; the second: both halves on
+    // their surfaces (the warm-up emit adds one particle on the small cube): 500 + 500 small, 500 big.
+    assert!((480..=520).contains(&origin), "{origin} at the origin");
+    assert!(
+        small_n > 1400 && big_n > 480,
+        "{small_n} small, {big_n} big"
+    );
+}

@@ -97,6 +97,31 @@ pub fn triangle_table(mesh: &Mesh) -> Option<Vec<Vec4>> {
     Some(table)
 }
 
+/// The table the simulation kernel reads for a module's samplers: a header of one `vec4` per sampler
+/// (`first triangle` and `triangle count`, as `u32` bits), then every sampler's triangles one after
+/// the other. A `None` (a mesh not loaded yet, or one with no surface) is the one degenerate
+/// triangle of [`empty_table`], so the sampler returns the origin until its mesh arrives.
+pub fn combined_table(tables: &[Option<Vec<Vec4>>]) -> Vec<Vec4> {
+    let empty = empty_table();
+    let mut header = Vec::with_capacity(tables.len());
+    let mut body: Vec<Vec4> = Vec::new();
+    let mut first = 0u32;
+    for t in tables {
+        let t = t.as_deref().unwrap_or(&empty);
+        let count = (t.len() / VEC4S_PER_TRIANGLE) as u32;
+        header.push(Vec4::new(
+            f32::from_bits(first),
+            f32::from_bits(count),
+            0.0,
+            0.0,
+        ));
+        body.extend_from_slice(t);
+        first += count;
+    }
+    header.extend(body);
+    header
+}
+
 /// The table of a sampler with no mesh yet: one degenerate triangle at the origin.
 pub fn empty_table() -> Vec<Vec4> {
     vec![Vec4::new(0.0, 0.0, 0.0, 1.0), Vec4::ZERO, Vec4::ZERO]
@@ -127,6 +152,27 @@ mod tests {
         // The first triangle's share is its fraction of the area.
         let first = t[1].w / area;
         assert!((shares[0] - first).abs() < 1e-5);
+    }
+
+    #[test]
+    fn samplers_share_one_table_with_a_header() {
+        let cube: Mesh = Cuboid::new(1.0, 1.0, 1.0).into();
+        let ball: Mesh = Sphere::new(0.5).mesh().ico(1).unwrap();
+        let (a, b) = (
+            triangle_table(&cube).unwrap(),
+            triangle_table(&ball).unwrap(),
+        );
+        let (na, nb) = (a.len() / VEC4S_PER_TRIANGLE, b.len() / VEC4S_PER_TRIANGLE);
+        // The second mesh has not loaded: its sampler is one degenerate triangle.
+        let t = combined_table(&[Some(a.clone()), None, Some(b.clone())]);
+        let head = |i: usize| (t[i].x.to_bits() as usize, t[i].y.to_bits() as usize);
+        assert_eq!(head(0), (0, na));
+        assert_eq!(head(1), (na, 1));
+        assert_eq!(head(2), (na + 1, nb));
+        assert_eq!(t.len(), 3 + (na + 1 + nb) * VEC4S_PER_TRIANGLE);
+        // The first sampler's triangles come right after the header, the third's after the dummy.
+        assert_eq!(t[3], a[0]);
+        assert_eq!(t[3 + (na + 1) * VEC4S_PER_TRIANGLE], b[0]);
     }
 
     #[test]

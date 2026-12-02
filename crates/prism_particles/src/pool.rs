@@ -598,7 +598,12 @@ pub(crate) fn create_buffers<M: ParticleModule>(
         counters: gpu.buffer_uninit(c::len(rows as usize) as u64),
         instances: gpu.buffer(table),
         requests: gpu.buffer(vec![SpawnRequest::default(); requests_len.max(1) as usize]),
-        surface: gpu.buffer(crate::mesh_surface::empty_table()),
+        surface: gpu.buffer(crate::mesh_surface::combined_table(&vec![
+            None;
+            M::mesh_samplers()
+                .len()
+                .max(1)
+        ])),
         events: gpu.buffer(vec![DeathEvent::default()]),
         event_capacity: 0,
         dummy_events: gpu.buffer(vec![DeathEvent::default()]),

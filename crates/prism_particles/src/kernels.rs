@@ -686,44 +686,50 @@ pub fn lut_functions(luts: &[(&str, LutKind)]) -> String {
 }
 
 /// WESL appended to `prism_generated::<module>`: one function per `#[mesh_sampler]` field, over the
-/// triangle table in `surface_tris` (three `vec4`s per triangle: `a` and the cumulative share of
-/// the surface area up to and including this triangle in `w`, `b`, `c`; see
-/// [`crate::mesh_surface`]). Needs `ShapeSample`, `triangle_point`, `triangle_normal`, `random` and
-/// `hash_seed` imported.
+/// table in `surface_tris`: a header of one `vec4` per sampler `(first triangle, triangle count)` as
+/// `u32` bits, then the triangles of each sampler one after the other, three `vec4`s per triangle
+/// (`a` and the cumulative share of the surface area up to and including this triangle in `w`, `b`,
+/// `c`; see [`crate::mesh_surface`]). Needs `ShapeSample`, `triangle_point`, `triangle_normal`,
+/// `random` and `hash_seed` imported.
 pub fn mesh_sampler_functions(names: &[&str]) -> String {
     let mut s = String::new();
-    for name in names {
+    let header = names.len();
+    for (i, name) in names.iter().enumerate() {
         s.push_str(&format!(
             "\n// `#[mesh_sampler]` `{name}`: a point of the mesh's surface, uniform by area, and the\n\
              // triangle's normal (local space). Without a loaded mesh: the origin, +Y.\n\
              fn {name}(seed: u32) -> ShapeSample {{\n\
-             \x20   let n = arrayLength(&surface_tris) / 3u;\n\
+             \x20   let first = bitcast<u32>(surface_tris[{i}u].x);\n\
+             \x20   let n = bitcast<u32>(surface_tris[{i}u].y);\n\
+             \x20   let base = {header}u + first * 3u;\n\
              \x20   let u = random(hash_seed(seed, 0x5eedu));\n\
              \x20   var lo = 0u;\n\
              \x20   var hi = max(n, 1u) - 1u;\n\
              \x20   while lo < hi {{\n\
              \x20       let mid = (lo + hi) / 2u;\n\
-             \x20       if surface_tris[mid * 3u].w >= u {{\n\
+             \x20       if surface_tris[base + mid * 3u].w >= u {{\n\
              \x20           hi = mid;\n\
              \x20       }} else {{\n\
              \x20           lo = mid + 1u;\n\
              \x20       }}\n\
              \x20   }}\n\
-             \x20   let a = surface_tris[lo * 3u].xyz;\n\
-             \x20   let b = surface_tris[lo * 3u + 1u].xyz;\n\
-             \x20   let c = surface_tris[lo * 3u + 2u].xyz;\n\
+             \x20   let a = surface_tris[base + lo * 3u].xyz;\n\
+             \x20   let b = surface_tris[base + lo * 3u + 1u].xyz;\n\
+             \x20   let c = surface_tris[base + lo * 3u + 2u].xyz;\n\
              \x20   let r1 = random(hash_seed(seed, 0xa11ceu));\n\
              \x20   let r2 = random(hash_seed(seed, 0xb0bu));\n\
              \x20   return ShapeSample(triangle_point(a, b, c, r1, r2), triangle_normal(a, b, c));\n\
              }}\n"
         ));
-        // The block's own name (`shape::mesh_surface` of the proposal): the one sampler of the module.
-        if *name != "mesh_surface" {
-            s.push_str(&format!(
-                "\n// The same as `{name}`, under the name the shape blocks use.\n\
-                 fn mesh_surface(seed: u32) -> ShapeSample {{\n    return {name}(seed);\n}}\n"
-            ));
-        }
+    }
+    // The block's own name (`shape::mesh_surface` of the proposal): the first sampler of the module.
+    if let Some(name) = names.first()
+        && *name != "mesh_surface"
+    {
+        s.push_str(&format!(
+            "\n// The same as `{name}`, under the name the shape blocks use (the module's first sampler).\n\
+             fn mesh_surface(seed: u32) -> ShapeSample {{\n    return {name}(seed);\n}}\n"
+        ));
     }
     s
 }

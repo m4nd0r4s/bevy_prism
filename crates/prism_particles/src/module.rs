@@ -193,9 +193,9 @@ pub trait ParticleModule: Asset + Clone {
     fn luts() -> Vec<(&'static str, LutKind)> {
         Vec::new()
     }
-    /// The mesh whose surface the module samples (`#[mesh_sampler]`), if it has one.
-    fn mesh_sampler(&self) -> Option<Handle<Mesh>> {
-        None
+    /// The meshes whose surfaces the module samples (`#[mesh_sampler]`), in field order.
+    fn mesh_sampler_handles(&self) -> Vec<Handle<Mesh>> {
+        Vec::new()
     }
     /// The names of the `#[mesh_sampler]` fields (generated as `fn <name>(seed) -> ShapeSample` in
     /// the module's WESL).
