@@ -184,6 +184,8 @@ const BACK: Vec3 = Vec3::new(0.0, 0.0, -7.0);
 const HOT_AT: Vec3 = Vec3::new(7.5, 0.0, -9.0);
 const HOT_FILE: &str = "vfx/explosion_hot_copy.vfx.ron";
 const CAMERA: Vec3 = Vec3::new(0.0, 3.4, 15.0);
+/// The seed of the two colored explosions (`PRISM_EXPLOSION_SEED` overrides it).
+const SEED: u32 = 7;
 
 fn main() -> AppExit {
     let mut app = App::new();
@@ -479,11 +481,19 @@ fn drive(
         quality.set_level(QualityLevel::High);
     }
     if d == 20 {
-        // The same file at High: the left one with its own defaults, the right one blue.
-        play(&mut commands, &effects.explosion, LEFT);
+        // The same file at High: the left one with its own defaults, the right one blue. Both have
+        // the **same seed**, so they are the same explosion in two colors: the particles are in
+        // the same places, and what the pair measures is the `color` parameter and nothing else.
+        let seed =
+            std::env::var("PRISM_EXPLOSION_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(SEED);
+        commands.spawn((
+            VfxPlayer::new(effects.explosion.clone()).despawn_when_finished().with_seed(seed),
+            Transform::from_translation(LEFT),
+        ));
         commands.spawn((
             VfxPlayer::new(effects.explosion.clone())
                 .despawn_when_finished()
+                .with_seed(seed)
                 .with_param("color", LinearRgba::new(0.1, 0.35, 1.0, 1.0)),
             Transform::from_translation(RIGHT),
         ));
@@ -636,9 +646,12 @@ fn verify(
         peak > 1.6 * base && peak > base + 0.08 && late < base + 0.5 * (peak - base)
     });
     let shake_ok = script.shake_peak > 0.03 && script.shake_after.is_some_and(|v| v < 1e-3);
-    // The pair matters, not each value alone: warm sparks and the scorch decal inside the window push
-    // both toward red by an amount that depends on the run's random seeds.
-    let color_ok = script.colors.is_some_and(|(left, right)| left > 0.1 && left - right > 0.2);
+    // The pair matters, not each value alone: the debris and the smoke take no color parameter, and
+    // the scorch decal and the neighbour's light are warm, so they push the blue fireball's balance
+    // by an amount that depends on the seed (-0.05 to +0.03 over seeds 1 to 4; `PRISM_EXPLOSION_SEED`).
+    // The two explosions share a seed, so their difference is the parameter alone: 0.33 to 0.38 over
+    // the same seeds, which the 0.25 leaves room under.
+    let color_ok = script.colors.is_some_and(|(left, right)| left > 0.1 && left - right > 0.25);
     let quality_ok = low.zip(high).is_some_and(|(l, h)| l > 0 && h >= 2 * 140 && h >= 3 * 2 * l);
     let hot_ok = hot_rates.is_some_and(|(a, b)| a >= 8 && b >= 3 * a)
         && hot_clock.is_some_and(|(a, b)| b > a + 1.0);
