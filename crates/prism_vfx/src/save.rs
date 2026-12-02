@@ -115,10 +115,12 @@ struct Pending {
     hash: u64,
     vfx: AssetId<Vfx>,
     frames: u32,
+    /// The values of every module field as the save wrote them: what a reload brings back.
+    saved: Vec<(UntypedAssetId, &'static str, &'static str, FieldValue)>,
     /// The live values of every module field in each of the last frames (the newest last). A
     /// reload replaces the modules' values a frame or two before the asset event that tells us it
-    /// was our echo arrives, so the values to put back are the **oldest** of these: from before the
-    /// reload landed.
+    /// was our echo arrives, so the value to put back is the newest one that is not what the
+    /// save wrote.
     history:
         std::collections::VecDeque<Vec<(UntypedAssetId, &'static str, &'static str, FieldValue)>>,
 }
@@ -360,6 +362,7 @@ pub fn save_vfx(world: &mut World, id: AssetId<Vfx>) -> Result<VfxSaveReport, Vf
                 file: path.to_string(),
                 message,
             })?;
+        let values = snapshot(world, id);
         let mut saves = world.get_resource_or_init::<VfxSaves>();
         saves.saves += 1;
         saves.pending.insert(
@@ -368,6 +371,7 @@ pub fn save_vfx(world: &mut World, id: AssetId<Vfx>) -> Result<VfxSaveReport, Vf
                 hash: text_hash(&new),
                 vfx: id,
                 frames: 0,
+                saved: values,
                 history: Default::default(),
             },
         );
@@ -557,10 +561,7 @@ fn guard_self_reloads(world: &mut World, mut cursor: Local<MessageCursor<AssetEv
         let Some(pending) = world.resource::<VfxSaves>().pending.get(&path) else {
             continue;
         };
-        let (hash, values) = (
-            pending.hash,
-            pending.history.front().cloned().unwrap_or_default(),
-        );
+        let (hash, saved, history) = (pending.hash, pending.saved.clone(), pending.history.clone());
         let store = store(world);
         let ours = store.read(&path).is_ok_and(|text| text_hash(&text) == hash);
         if !ours {
@@ -569,12 +570,26 @@ fn guard_self_reloads(world: &mut World, mut cursor: Local<MessageCursor<AssetEv
         }
         let registry = world.resource::<ParticleModuleRegistry>().clone();
         let mut restored = 0;
-        for (asset, module, field, value) in values {
+        // A field that is back to what the save wrote was replaced by the reload; if it was edited
+        // since, the newest value from before that is the one to put back.
+        for (asset, module, field, written) in saved {
             let Some(entry) = registry.find(module) else {
                 continue;
             };
-            if entry.get(world, asset, field).as_ref() != Some(&value)
-                && entry.set(world, asset, field, &value).is_ok()
+            if entry.get(world, asset, field).as_ref() != Some(&written) {
+                continue;
+            }
+            let pick = history
+                .iter()
+                .rev()
+                .filter_map(|snap| {
+                    snap.iter()
+                        .find(|(a, m, f, _)| *a == asset && *m == module && *f == field)
+                })
+                .map(|e| e.3.clone())
+                .find(|v| *v != written);
+            if let Some(v) = pick
+                && entry.set(world, asset, field, &v).is_ok()
             {
                 restored += 1;
             }
