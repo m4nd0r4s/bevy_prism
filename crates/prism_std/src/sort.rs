@@ -88,6 +88,8 @@ pub struct RadixSort {
     values: Option<GpuBuffer<u32>>,
     scratch: SortScratch,
     subgroups: Option<bool>,
+    /// Sort only the first `count[index]` keys (`(buffer, index)`).
+    count: Option<(GpuBuffer<u32>, u32)>,
 }
 
 impl RadixSort {
@@ -98,7 +100,18 @@ impl RadixSort {
             values: None,
             scratch: scratch.clone(),
             subgroups: None,
+            count: None,
         }
+    }
+
+    /// Sorts only the first `count[index]` keys, where `count` is a buffer the GPU fills in (an
+    /// earlier dispatch of the same frame): the dispatches are sized from it, so the cost follows
+    /// the number of live keys, not the length of the `keys` buffer. The keys after the count are
+    /// not touched, and a count of 0 sorts nothing that matters (it is read as 1 to keep the
+    /// dispatch arguments valid). The count must not exceed the length of `keys`.
+    pub fn count(mut self, count: &GpuBuffer<u32>, index: u32) -> Self {
+        self.count = Some((count.clone(), index));
+        self
     }
 
     /// Values (any 4-byte `GpuType`: `u32`, `f32`, `i32`, ..) reordered along with the keys.
@@ -128,7 +141,12 @@ impl GpuAlgorithm for RadixSort {
         let label = "prism_std::sort";
         let sg = use_subgroups(self.subgroups);
         let s = &self.scratch;
-        record_setup(gpu, label, &self.keys, TILE, SLOT_SORT_KEYS, 0, 0);
+        match &self.count {
+            Some((count, index)) => {
+                record_setup(gpu, label, count, TILE, SLOT_SORT_KEYS, 2, *index);
+            }
+            None => record_setup(gpu, label, &self.keys, TILE, SLOT_SORT_KEYS, 0, 0),
+        }
         record_setup(
             gpu,
             label,

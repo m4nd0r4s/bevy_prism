@@ -1072,27 +1072,26 @@ fn post(gpu: &mut GpuCommands, b: &ParticleBuffers, n_slots: u32, stats: bool) {
             // slots: pad, publish the count and the arguments, sort, gather.
             let st = GpuStage::AfterPrepass;
             let finish = ParticleFinish {
-                keys: b.keys.clone(),
-                vals: b.vals.clone(),
                 count: b.count.clone(),
                 args: args_u32(&b.args),
                 counters: b.counters.clone(),
-                settings: ParticleFinishSettings::new(u32::from(sorted), u32::from(stats), 256),
+                settings: ParticleFinishSettings::new(u32::from(stats), 256),
             };
             // After the camera's keys (or collision) job, which wrote the same buffers.
             let mut d = gpu.dispatch(finish);
             if let Some(label) = &b.view_label {
                 d = d.after(label.clone());
             }
-            if sorted {
-                d.per_element(&b.keys).stage(st).per_camera();
-                if let Some(scratch) = &b.scratch {
-                    gpu.run(RadixSort::new(&b.keys, scratch).values(&b.vals))
-                        .stage(st)
-                        .per_camera();
-                }
-            } else {
-                d.threads(1).stage(st).per_camera();
+            d.threads(1).stage(st).per_camera();
+            if sorted && let Some(scratch) = &b.scratch {
+                // Over the first `count` keys: the cost follows the live particles, not the budget.
+                gpu.run(
+                    RadixSort::new(&b.keys, scratch)
+                        .values(&b.vals)
+                        .count(&b.count, 0),
+                )
+                .stage(st)
+                .per_camera();
             }
             let mut settings = settings;
             settings.stats = u32::from(stats && sorted);
@@ -1125,18 +1124,20 @@ fn post(gpu: &mut GpuCommands, b: &ParticleBuffers, n_slots: u32, stats: bool) {
             };
             gpu.dispatch(collect).threads(n_slots).stage(st);
             let finish = ParticleFinish {
-                keys: b.keys.clone(),
-                vals: b.vals.clone(),
                 count: b.count.clone(),
                 args: args_u32(&b.args),
                 counters: b.counters.clone(),
-                settings: ParticleFinishSettings::new(1, u32::from(stats), 256),
+                settings: ParticleFinishSettings::new(u32::from(stats), 256),
             };
-            gpu.dispatch(finish).per_element(&b.keys).stage(st);
+            gpu.dispatch(finish).threads(1).stage(st);
             if let Some(scratch) = &b.scratch {
-                // Stable LSD: by order first, then by ribbon.
-                gpu.run(RadixSort::new(&b.keys, scratch).values(&b.vals))
-                    .stage(st);
+                // Stable LSD: by order first, then by ribbon; both over the first `count` keys.
+                gpu.run(
+                    RadixSort::new(&b.keys, scratch)
+                        .values(&b.vals)
+                        .count(&b.count, 0),
+                )
+                .stage(st);
                 let rekey = ParticleRibbonRekey {
                     looks: b.looks.clone(),
                     vals: b.vals.clone(),
@@ -1144,9 +1145,13 @@ fn post(gpu: &mut GpuCommands, b: &ParticleBuffers, n_slots: u32, stats: bool) {
                     count: b.count.clone(),
                     settings,
                 };
-                gpu.dispatch(rekey).per_element(&b.keys).stage(st);
-                gpu.run(RadixSort::new(&b.keys, scratch).values(&b.vals))
-                    .stage(st);
+                gpu.dispatch(rekey).indirect(&b.args, 0).stage(st);
+                gpu.run(
+                    RadixSort::new(&b.keys, scratch)
+                        .values(&b.vals)
+                        .count(&b.count, 0),
+                )
+                .stage(st);
             }
             let gather = ParticleGather {
                 particles: b.particles.clone(),

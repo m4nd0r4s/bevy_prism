@@ -483,14 +483,11 @@ impl Default for ParticleGatherSettings {
 /// "No such role" in the word offsets of [`ParticleGatherSettings`].
 pub const NO_ROLE: u32 = u32::MAX;
 
-/// Uniform of the finish kernel (after the per-slot append): pads the sort keys and writes the
-/// indirect dispatch arguments.
+/// Uniform of the finish kernel (after the per-slot append): writes the indirect dispatch
+/// arguments and publishes the count.
 #[gpu_type(auto_pad, uniform)]
 #[derive(Clone, Copy, Default, Debug)]
 pub struct ParticleFinishSettings {
-    /// 1: fill `keys[count..]` with the maximum key and `vals[count..]` with 0, so a sort over
-    /// the whole buffer leaves the live ones first.
-    pub pad: u32,
     /// 1: the drawn count also goes to the type's counters (`Emitter::with_stats`).
     pub stats: u32,
     /// Workgroup size of the dispatch the arguments are for.

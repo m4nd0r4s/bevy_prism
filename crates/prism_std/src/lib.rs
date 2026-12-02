@@ -242,7 +242,8 @@ pub(crate) fn as_u32<T: GpuType>(b: &GpuBuffer<T>) -> GpuBuffer<u32> {
 }
 
 /// Records a slot's setup dispatch: `n = arrayLength(src)` (`mode` 0) or
-/// `256 * tiles(from)` (`mode` 1); `block` elements per workgroup at level 0.
+/// `256 * tiles(from)` (`mode` 1) or `max(src[from], 1)` (`mode` 2, `src` a counter buffer);
+/// `block` elements per workgroup at level 0.
 pub(crate) fn record_setup(
     gpu: &mut GpuCommands,
     label: &str,

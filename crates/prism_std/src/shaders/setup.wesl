@@ -1,6 +1,7 @@
 // prism_std: computes n, the blocks per level and the indirect arguments of an arena "slot".
 // p.x = elements per workgroup at level 0; p.y = slot; p.z = mode (0: n = arrayLength(src);
-// 1: n = 256 * tiles of slot p.w, for the radix sort digit histogram).
+// 1: n = 256 * tiles of slot p.w, for the radix sort digit histogram; 2: `src` is a counter buffer and
+// n = max(src[p.w], 1), a sort over the first `count` keys).
 import {{K}}::{src, info, args, p};
 import prism_std::common::{BLOCK, TILE, ceil_div};
 
@@ -16,6 +17,8 @@ fn main() {
     var n: u32;
     if p.z == 0u {
         n = arrayLength(&src);
+    } else if p.z == 2u {
+        n = max(src[p.w], 1u);
     } else {
         n = 256u * ceil_div(info[p.w * 4u], TILE);
     }

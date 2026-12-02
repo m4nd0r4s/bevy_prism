@@ -226,6 +226,66 @@ fn radix_sort_matches_cpu(gpu: &mut GpuTestContext) {
     println!("PASS RadixSort keys only (n = 70000)");
 }
 
+/// `RadixSort::count`: only the first `count[index]` keys are sorted, the rest is left alone, and a
+/// count of 0 is harmless.
+#[prism_test]
+fn radix_sort_by_count_sorts_only_the_live_keys(gpu: &mut GpuTestContext) {
+    setup(gpu);
+    let mut rng = Rng(11);
+    let scratch = gpu.assets(|a| SortScratch::new(a, 100_000, true));
+    for sg in modes(gpu) {
+        for (len, live) in [
+            (100_000usize, 70_000u32),
+            (5000, 4096),
+            (5000, 1),
+            (300, 300),
+            (64, 0),
+        ] {
+            let keys = rng.vec(len, u32::MAX);
+            let kbuf = gpu.buffer(keys.clone());
+            let vbuf = gpu.buffer((0..len as u32).collect::<Vec<_>>());
+            let count = gpu.buffer(vec![7u32, live]);
+            run(
+                gpu,
+                RadixSort::new(&kbuf, &scratch)
+                    .values(&vbuf)
+                    .count(&count, 1)
+                    .subgroups(sg),
+            );
+            let n = live as usize;
+            let mut want: Vec<(u32, u32)> = keys.iter().copied().zip(0..len as u32).collect();
+            want[..n].sort_by_key(|(k, _)| *k);
+            let got_k = gpu.read(&kbuf);
+            let got_v = gpu.read(&vbuf);
+            assert_eq!(
+                got_k[..n],
+                want.iter().map(|p| p.0).collect::<Vec<_>>()[..n],
+                "keys, {live} of {len} {}",
+                tag(sg)
+            );
+            assert_eq!(
+                got_v[..n],
+                want.iter().map(|p| p.1).collect::<Vec<_>>()[..n],
+                "values, {live} of {len} {}",
+                tag(sg)
+            );
+            // The tail is not touched.
+            let tail_from = n.max(1);
+            assert_eq!(
+                got_k[tail_from..],
+                keys[tail_from..],
+                "keys past the count, {live} of {len}"
+            );
+            assert_eq!(
+                got_v[tail_from..],
+                (tail_from as u32..len as u32).collect::<Vec<_>>()[..],
+                "values past the count, {live} of {len}"
+            );
+        }
+        println!("PASS RadixSort::count ({})", tag(sg));
+    }
+}
+
 // --- compact + ArgsFromCount ---------------------------------------------------------------
 
 #[prism_test]

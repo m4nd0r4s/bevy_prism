@@ -196,15 +196,10 @@ pub(crate) struct ParticleBuild {
     pub settings: ParticleGatherSettings,
 }
 
-/// After the per-slot append: pads the sort keys, writes the gather's dispatch arguments and the
-/// final count.
+/// After the per-slot append: writes the gather's dispatch arguments and the final count.
 #[derive(Kernel, Clone)]
 #[kernel(shader = "embedded://prism_particles/k/particle_finish.wesl")]
 pub(crate) struct ParticleFinish {
-    #[storage(write)]
-    pub keys: GpuBuffer<u32>,
-    #[storage(write)]
-    pub vals: GpuBuffer<u32>,
     #[storage(read_write, atomic)]
     pub count: GpuBuffer<u32>,
     #[storage(write)]

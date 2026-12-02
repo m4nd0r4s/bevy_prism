@@ -437,7 +437,10 @@ struct Arena {
     rows_total: u32,
     rows: Vec<Row>,
     free: BTreeSet<u32>,
-    /// Rows ever used (the update covers `hw * stride` slots).
+    /// One past the highest row in use (not free): the dispatches cover `hw * stride` slots. It
+    /// grows when a row is allocated and shrinks, at the start of a frame, when the rows on top
+    /// are free again (rows are allocated lowest first, so a type that has gone quiet stops
+    /// costing threads for its busiest moment).
     hw: u32,
     emit_rows: Vec<u32>,
     emits: Vec<EmitRecord>,
@@ -1176,6 +1179,10 @@ pub struct TypeDiagnostics {
     pub slices_total: u32,
     /// Slices taken.
     pub slices_used: u32,
+    /// Slices the dispatches cover: one past the highest slice in use. It follows the busiest
+    /// instance *now*, not the busiest moment since the start, so a type that went quiet stops
+    /// costing threads for the slices it no longer uses.
+    pub slices_covered: u32,
     /// Particles in the whole arena (`slices_total * stride`).
     pub budget: u32,
     /// Live particles (readback, culled instances included).
@@ -1573,6 +1580,7 @@ fn diagnostics(
             culled: a.culled_rows,
             slices_total: a.rows_total,
             slices_used: a.slices_used(),
+            slices_covered: a.hw,
             budget: a.rows_total * a.stride,
             alive,
             drawn: a.latest.get(c::ALIVE).copied().unwrap_or(0),
@@ -1812,6 +1820,11 @@ impl Arena {
                 r.state = RowState::Free;
                 self.free.insert(i as u32);
             }
+        }
+        // A free row has been cleared (its release frame ran), so the dispatches can stop short of
+        // the free rows on top.
+        while self.hw > 0 && self.rows[self.hw as usize - 1].state == RowState::Free {
+            self.hw -= 1;
         }
         // Emits: the slices they spawn into.
         if !self.emits.is_empty() && self.emit_rows.is_empty() {

@@ -454,3 +454,87 @@ fn per_meter_lays_particles_along_the_motion(gpu: &mut GpuTestContext) {
     );
     println!("per_meter: {} particles, max gap {max_gap}", xs.len());
 }
+
+static BUSY: EmitterType = EmitterType::new("busy");
+
+/// The dispatches cover the slices in use *now*: releasing the busy top slices lets them shrink
+/// (prism-9g0.34), the instances that stay keep simulating, and the slices come back when needed.
+#[prism_test]
+fn the_dispatches_follow_the_live_slices(gpu: &mut GpuTestContext) {
+    setup(gpu);
+    let h = probe(gpu, 1000.0);
+    define(gpu, &BUSY, Emitter::new(h).capacity(16).budget(16 * 16));
+    arena_ready(gpu, &BUSY);
+    let ids: Vec<InstanceId> = (0..12)
+        .map(|i| {
+            types(gpu)
+                .start(&BUSY, input(Vec3::new(i as f32, 0.0, 0.0), 0.0))
+                .unwrap()
+        })
+        .collect();
+    running(gpu, "busy");
+    let covered = |gpu: &GpuTestContext| {
+        gpu.world()
+            .resource::<ParticleDiagnostics>()
+            .get("busy")
+            .map_or(0, |t| t.slices_covered)
+    };
+    let mut t = DT;
+    for _ in 0..4 {
+        t += DT;
+        for (i, id) in ids.iter().enumerate() {
+            let mut inp = input(Vec3::new(i as f32, 0.0, 0.0), t);
+            inp.extra_spawns = 2;
+            types(gpu).set_input(*id, inp);
+        }
+        gpu.update();
+    }
+    assert_eq!(covered(gpu), 12, "twelve instances, twelve slices");
+    for id in &ids[4..] {
+        types(gpu).release(*id);
+    }
+    gpu.update_n(4);
+    assert_eq!(covered(gpu), 4, "the top eight slices are free again");
+    // The four that stay still run: they spawn, and what they spawned ages.
+    for _ in 0..4 {
+        t += DT;
+        for (i, id) in ids[..4].iter().enumerate() {
+            let mut inp = input(Vec3::new(i as f32, 0.0, 0.0), t);
+            inp.extra_spawns = 2;
+            types(gpu).set_input(*id, inp);
+        }
+        gpu.update();
+    }
+    gpu.app()
+        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+    gpu.update_n(8);
+    let (b, (stride, _)) = {
+        let tys = gpu.world().resource::<ParticleTypes>();
+        (
+            tys.buffers(&BUSY).unwrap().clone(),
+            tys.geometry(&BUSY).unwrap(),
+        )
+    };
+    let core: Vec<ParticleCore> = gpu.read(b.particles());
+    let mut per_row = std::collections::BTreeMap::<u32, u32>::new();
+    for (i, c) in core.iter().enumerate() {
+        if c.life > 0.0 {
+            *per_row.entry(i as u32 / stride).or_default() += 1;
+        }
+    }
+    assert_eq!(
+        per_row.keys().copied().collect::<Vec<_>>(),
+        vec![0, 1, 2, 3],
+        "nothing is left in the released slices: {per_row:?}"
+    );
+    assert!(per_row.values().all(|n| *n == 16), "{per_row:?}");
+    // And the slices come back.
+    gpu.app()
+        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(
+            DT,
+        )));
+    let again = types(gpu).start(&BUSY, input(Vec3::ZERO, 0.0)).unwrap();
+    assert_eq!(again.row(), 4, "the lowest free row");
+    gpu.update_n(3);
+    assert_eq!(covered(gpu), 5);
+}
