@@ -27,7 +27,14 @@
 //! | double-click the plot | adds a key **on the curve** at that `t` (the shape does not change) |
 //! | `Delete` / `Backspace` (plot focused), right-click a handle, or the button | removes the selected key; the last key is never removed |
 //! | `t` / `value` fields | numeric edit of the selected key |
-//! | `smooth` | `Interpolation::Linear` / `Smooth` |
+//! | `smooth` | the curve's default `Interpolation::Linear` / `Smooth` |
+//! | the segment buttons | the interpolation of the segment after the selected key: `Linear`, `Smooth`, `Step`, `Hermite`, or `Default` (the curve's) |
+//! | the tangent handles and `in` / `out` fields | the slopes of a key beside a `Hermite` segment (the handles show while one touches the selected key; dragging one sets both slopes, the fields set them apart); `Auto` goes back to the slope between the neighbours |
+//! | Tab | focuses the plot (Shift+Tab leaves it) |
+//! | arrow keys (plot focused) | nudge the selected key: left/right in `t`, up/down in value; **Shift** moves by the grid step, otherwise a tenth of it |
+//! | `[` / `]` (plot focused) | select the previous / next key |
+//! | Ctrl or Cmd + Z, + Shift + Z (or Y) | undo and redo (the buttons too): a drag or a typed number is one step; 100 steps are kept |
+//! | Ctrl or Cmd + C / V | copy this curve / paste the copied one (the buttons too); the clipboard ([`EditorClipboard`]) is shared by all curve editors |
 //! | presets | constant 1, ramp up, ramp down, ease in-out, bell, pulse |
 //! | `min` / `max` / `Auto` | the vertical range (auto = the keys plus the zero line); frozen while dragging |
 //!
@@ -38,26 +45,36 @@
 //! few frames after a UI edit and while dragging). [`CurveEditor::preview`] draws a marker moving
 //! along `t` ("the life fraction now").
 //!
+//! Handles light up under the pointer and the pointer becomes a hand over them; the plot has a
+//! focus ring while it holds the keyboard.
+//!
 //! The math (key insertion, drag clamping, the plot mapping, the grid, the presets, the polyline)
 //! is plain functions at the top of this file, tested without a UI.
 
 use bevy::feathers::controls::NumberInputValue;
 use bevy::input::ButtonState;
 use bevy::input::keyboard::KeyboardInput;
+use bevy::input_focus::tab_navigation::TabIndex;
 use bevy::input_focus::{FocusCause, FocusedInput, InputFocus};
+use bevy::picking::cursor::EntityCursor;
 use bevy::picking::events::{
     PointerClick, PointerDrag, PointerDragEnd, PointerDragStart, PointerPress,
 };
+use bevy::picking::hover::Hovered;
 use bevy::picking::pointer::PointerButton;
 use bevy::prelude::*;
 use bevy::shader::ShaderRef;
 use bevy::ui::{Checked, ComputedNode, InteractionDisabled};
 use bevy::ui_render::prelude::{MaterialNode, UiMaterial};
 use bevy::ui_widgets::{Activate, ValueChange};
+use bevy::window::SystemCursorIcon;
 use prism_bevy_compat::material::{AsBindGroup, ShaderType};
 use prism_particles::{Interpolation, ParticleCurve};
 
 use super::controls::{button, checkbox, number};
+use super::editing::{
+    EditorClipboard, History, Shortcut, command_down, hover_tint, shift_down, shortcut,
+};
 use super::style::{InspectorFonts, TextStyle, bg, border, column, row, text};
 use bevy::feathers::tokens;
 
@@ -78,6 +95,12 @@ pub const MAX_POINTS: usize = 128;
 const UNIFORM_POINTS: usize = 96;
 /// Frames the widget ignores [`CurveEditor::sync`] after a UI edit.
 const HOLD_FRAMES: u8 = 6;
+/// How far before the next key a `Step` segment's polyline ends (in `t`).
+const STEP_EDGE: f32 = 1e-4;
+/// Length of a tangent handle's arm (px).
+pub const TANGENT_PX: f32 = 38.0;
+/// Half-size of a tangent handle (px).
+const TANGENT_R: f32 = 4.5;
 /// Radius of a key handle (px).
 const HANDLE_R: f32 = 6.0;
 /// The curve's color.
@@ -261,22 +284,46 @@ pub fn curve_of(keys: &[(f32, f32)], interpolation: Interpolation) -> ParticleCu
 }
 
 /// The polyline the plot draws: `ParticleCurve::sample` at 96 evenly spaced `t` plus at every key's own
-/// `t` (so a linear curve is exact at its corners), sorted, at most [`MAX_POINTS`].
+/// `t` (so a linear curve is exact at its corners) and, before each key that ends a `Step` segment,
+/// just before it (so the jump is vertical), sorted, at most [`MAX_POINTS`].
 pub fn polyline(curve: &ParticleCurve<f32>) -> Vec<(f32, f32)> {
     let mut ts: Vec<f32> = (0..UNIFORM_POINTS)
         .map(|i| i as f32 / (UNIFORM_POINTS - 1) as f32)
         .collect();
-    ts.extend(
-        curve
-            .key_list()
-            .iter()
-            .map(|k| k.0)
-            .filter(|t| (0.0..=1.0).contains(t))
-            .take(MAX_POINTS - UNIFORM_POINTS),
-    );
+    let keys = curve.key_list();
+    let mut extra: Vec<f32> = Vec::new();
+    for (i, k) in keys.iter().enumerate() {
+        if (0.0..=1.0).contains(&k.0) {
+            extra.push(k.0);
+        }
+        if i > 0 && curve.segment_interpolation(i - 1) == Interpolation::Step {
+            extra.push((k.0 - STEP_EDGE).max(keys[i - 1].0));
+        }
+    }
+    extra.truncate(MAX_POINTS - UNIFORM_POINTS);
+    ts.extend(extra);
     ts.sort_by(f32::total_cmp);
     ts.dedup();
     ts.into_iter().map(|t| (t, curve.sample(t))).collect()
+}
+
+/// The pixel offset from a key to its tangent handle: [`TANGENT_PX`] along the slope (value per
+/// unit of `t`), to the right for the **out** handle and to the left for the **in** one.
+pub fn tangent_offset(map: &PlotMap, slope: f32, out: bool) -> Vec2 {
+    let dir = Vec2::new(map.size.x, -slope * map.size.y / map.span());
+    let dir = dir.try_normalize().unwrap_or(Vec2::X) * TANGENT_PX;
+    if out { dir } else { -dir }
+}
+
+/// The slope a handle dragged to `handle_px` implies for the key at `key_px` (plot pixels), or
+/// `None` while the handle is on the wrong side of the key (or on top of it).
+pub fn slope_from_handle(map: &PlotMap, key_px: Vec2, handle_px: Vec2, out: bool) -> Option<f32> {
+    let d = handle_px - key_px;
+    let dx = if out { d.x } else { -d.x };
+    if dx < 1.0 {
+        return None;
+    }
+    Some(-(d.y / d.x) * (map.span() / map.size.y.max(1e-6)) * map.size.x)
 }
 
 /// The ready-made curves of the preset buttons.
@@ -462,7 +509,9 @@ pub struct CurveEditor {
     pub preview: Option<f32>,
     /// The editor is unfolded.
     pub open: bool,
+    history: History<ParticleCurve<f32>>,
     drag: Option<Drag>,
+    tangent_drag: Option<TangentDrag>,
     hold: u8,
 }
 
@@ -471,6 +520,15 @@ struct Drag {
     index: usize,
     start: (f32, f32),
     /// The vertical range when the drag began (kept, so the plot does not rescale under the cursor).
+    range: (f32, f32),
+}
+
+#[derive(Clone, Copy, Debug)]
+struct TangentDrag {
+    index: usize,
+    out: bool,
+    /// Where the handle was (plot px) when the drag began.
+    start_px: Vec2,
     range: (f32, f32),
 }
 
@@ -483,7 +541,9 @@ impl CurveEditor {
             range: None,
             preview: None,
             open: false,
+            history: History::default(),
             drag: None,
+            tangent_drag: None,
             hold: 0,
         }
     }
@@ -492,19 +552,25 @@ impl CurveEditor {
     pub fn view_range(&self) -> (f32, f32) {
         self.drag
             .map(|d| d.range)
+            .or(self.tangent_drag.map(|d| d.range))
             .or(self.range)
             .unwrap_or_else(|| auto_range(self.curve.key_list()))
     }
 
     /// A drag is in progress.
     pub fn is_dragging(&self) -> bool {
-        self.drag.is_some()
+        self.drag.is_some() || self.tangent_drag.is_some()
+    }
+
+    /// The undo and redo steps (see [`editing`](super::editing)).
+    pub fn history(&self) -> &History<ParticleCurve<f32>> {
+        &self.history
     }
 
     /// Whether [`sync`](Self::sync) would change anything (or still counts down its hold-off): check
     /// it before taking the component mutably, so an idle editor is not flagged as changed.
     pub fn is_stale(&self, curve: &ParticleCurve<f32>) -> bool {
-        self.hold > 0 || (self.drag.is_none() && self.curve != *curve)
+        self.hold > 0 || (!self.is_dragging() && self.curve != *curve)
     }
 
     /// Shows `curve` (what the model holds) unless the user edited the widget a moment ago.
@@ -514,7 +580,7 @@ impl CurveEditor {
             self.hold -= 1;
             return;
         }
-        if self.drag.is_none() && self.curve != *curve {
+        if !self.is_dragging() && self.curve != *curve {
             self.curve = curve.clone();
             self.selected = self.selected.min(self.curve.key_list().len() - 1);
         }
@@ -524,10 +590,6 @@ impl CurveEditor {
     pub fn map(&self, size: Vec2) -> PlotMap {
         let (lo, hi) = self.view_range();
         PlotMap { size, lo, hi }
-    }
-
-    fn keys(&self) -> Vec<(f32, f32)> {
-        keys_of(&self.curve)
     }
 }
 
@@ -556,10 +618,31 @@ pub struct CurveEditorIds {
     pub range_max: Entity,
     /// "Auto" range.
     pub range_auto: Entity,
-    /// The "smooth" checkbox.
+    /// The "smooth" checkbox (the curve's default interpolation).
     pub smooth: Entity,
+    /// "Undo".
+    pub undo: Entity,
+    /// "Redo".
+    pub redo: Entity,
+    /// "Copy".
+    pub copy: Entity,
+    /// "Paste".
+    pub paste: Entity,
+    /// The selected key's `in` tangent field.
+    pub tangent_in: Entity,
+    /// The selected key's `out` tangent field.
+    pub tangent_out: Entity,
+    /// "Auto" tangents.
+    pub tangent_auto: Entity,
+    /// The segment buttons: `Default`, `Linear`, `Smooth`, `Step`, `Hermite` (the interpolation
+    /// of the segment after the selected key).
+    pub segments: [Entity; 5],
+    /// The `in` and `out` tangent handles on the plot (shown while a `Hermite` segment touches the
+    /// selected key).
+    pub tangent_handles: [Entity; 2],
     summary: Entity,
     key_label: Entity,
+    seg_label: Entity,
     gutter: Entity,
 }
 
@@ -571,6 +654,7 @@ pub(crate) struct CurveView {
     labels_for: Option<[i32; 2]>,
     shown_key: Option<(f32, f32)>,
     shown_range: Option<(f32, f32)>,
+    shown_tangents: Option<(f32, f32)>,
 }
 
 /// Triggered on the root when the user edits the curve.
@@ -582,6 +666,15 @@ pub struct CurveChange {
     pub curve: ParticleCurve<f32>,
     /// The interaction ended (a drag released; every other edit is final).
     pub is_final: bool,
+}
+
+/// A tangent handle on the plot (the selected key's `in` or `out` arm).
+#[derive(Component, Clone, Copy, Debug)]
+pub struct TangentHandle {
+    /// The editor root.
+    pub editor: Entity,
+    /// The out arm (right of the key), else the in arm (left).
+    pub out: bool,
 }
 
 /// A key handle on the plot.
@@ -604,12 +697,21 @@ enum ActionKind {
     Preset(CurvePreset),
     Delete,
     AutoRange,
+    /// The interpolation of the segment after the selected key (`None`: the curve's).
+    Segment(Option<Interpolation>),
+    AutoTangents,
+    Undo,
+    Redo,
+    Copy,
+    Paste,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Field {
     T,
     Value,
+    TangentIn,
+    TangentOut,
     Min,
     Max,
 }
@@ -719,6 +821,8 @@ pub fn spawn_curve_editor(
                 ..default()
             },
             border(tokens::SLIDER_BAR),
+            TabIndex(0),
+            EntityCursor::System(SystemCursorIcon::Crosshair),
             ChildOf(area),
             Name::new("prism_inspector: curve plot"),
         ))
@@ -769,6 +873,73 @@ pub fn spawn_curve_editor(
         .observe(on_action)
         .id();
 
+    // The interpolation of the segment after the selected key, and the key's tangents.
+    let segrow = commands
+        .spawn((
+            Node {
+                flex_wrap: FlexWrap::Wrap,
+                row_gap: Val::Px(3.0),
+                ..row(4.0)
+            },
+            ChildOf(body),
+        ))
+        .id();
+    let seg_label = commands
+        .spawn((text(fonts, "segment", TextStyle::Dim), ChildOf(segrow)))
+        .id();
+    let mut segments = [Entity::PLACEHOLDER; 5];
+    for (i, (label, mode)) in [
+        ("Default", None),
+        ("Linear", Some(Interpolation::Linear)),
+        ("Smooth", Some(Interpolation::Smooth)),
+        ("Step", Some(Interpolation::Step)),
+        ("Hermite", Some(Interpolation::Hermite)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        segments[i] = button(commands, segrow, label, false)
+            .insert(CurveAction {
+                editor: root,
+                kind: ActionKind::Segment(mode),
+            })
+            .observe(on_action)
+            .id();
+    }
+    let tanrow = commands.spawn((row(6.0), ChildOf(body))).id();
+    commands.spawn((
+        text(fonts, "tangent in", TextStyle::MonoDim),
+        ChildOf(tanrow),
+    ));
+    let tangent_in = field(commands, tanrow, root, Field::TangentIn, 0.0);
+    commands.spawn((text(fonts, "out", TextStyle::MonoDim), ChildOf(tanrow)));
+    let tangent_out = field(commands, tanrow, root, Field::TangentOut, 0.0);
+    let tangent_auto = button(commands, tanrow, "Auto", false)
+        .insert(CurveAction {
+            editor: root,
+            kind: ActionKind::AutoTangents,
+        })
+        .observe(on_action)
+        .id();
+
+    // Undo, redo, copy and paste.
+    let histrow = commands.spawn((row(4.0), ChildOf(body))).id();
+    let mut hist = [Entity::PLACEHOLDER; 4];
+    for (i, (label, kind)) in [
+        ("Undo", ActionKind::Undo),
+        ("Redo", ActionKind::Redo),
+        ("Copy", ActionKind::Copy),
+        ("Paste", ActionKind::Paste),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        hist[i] = button(commands, histrow, label, false)
+            .insert(CurveAction { editor: root, kind })
+            .observe(on_action)
+            .id();
+    }
+
     // Range and interpolation.
     let optrow = commands.spawn((row(6.0), ChildOf(body))).id();
     commands.spawn((text(fonts, "range", TextStyle::MonoDim), ChildOf(optrow)));
@@ -789,11 +960,32 @@ pub fn spawn_curve_editor(
     commands.spawn((
         text(
             fonts,
-            "double-click adds · Delete or right-click removes · Shift snaps",
+            "double-click adds · Delete removes · Shift snaps · arrows nudge · [ ] select · Ctrl+Z/C/V",
             TextStyle::MonoDim,
         ),
         ChildOf(body),
     ));
+
+    // The tangent handles of the selected key (shown while a Hermite segment touches it).
+    let mut tangent_handles = [Entity::PLACEHOLDER; 2];
+    for (i, out) in [false, true].into_iter().enumerate() {
+        tangent_handles[i] = commands
+            .spawn((
+                TangentHandle { editor: root, out },
+                Node {
+                    display: Display::None,
+                    ..default()
+                },
+                Hovered::default(),
+                EntityCursor::System(SystemCursorIcon::Grab),
+                ChildOf(plot),
+            ))
+            .observe(on_tangent_press)
+            .observe(on_tangent_drag_start)
+            .observe(on_tangent_drag)
+            .observe(on_tangent_drag_end)
+            .id();
+    }
 
     let ids = CurveEditorIds {
         root,
@@ -808,8 +1000,18 @@ pub fn spawn_curve_editor(
         range_max,
         range_auto,
         smooth,
+        undo: hist[0],
+        redo: hist[1],
+        copy: hist[2],
+        paste: hist[3],
+        tangent_in,
+        tangent_out,
+        tangent_auto,
+        segments,
+        tangent_handles,
         summary,
         key_label,
+        seg_label,
         gutter,
     };
     commands
@@ -839,8 +1041,21 @@ fn field(
 // Editing
 // ---------------------------------------------------------------------------------------------
 
-/// Records an edit: shows `curve`, holds off `sync` and announces it.
+/// Records an edit: remembers the old curve for undo, shows `curve`, holds off `sync` and
+/// announces it.
 fn commit(
+    commands: &mut Commands,
+    root: Entity,
+    editor: &mut CurveEditor,
+    curve: ParticleCurve<f32>,
+    is_final: bool,
+) {
+    editor.history.record(&editor.curve, &curve, is_final);
+    show(commands, root, editor, curve, is_final);
+}
+
+/// Shows `curve` and announces it, without touching the history (undo and redo use it).
+fn show(
     commands: &mut Commands,
     root: Entity,
     editor: &mut CurveEditor,
@@ -857,6 +1072,39 @@ fn commit(
     });
 }
 
+/// Undo, redo, copy or paste on `editor`.
+fn run_shortcut(
+    what: Shortcut,
+    commands: &mut Commands,
+    root: Entity,
+    editor: &mut CurveEditor,
+    clipboard: &mut Option<ResMut<EditorClipboard>>,
+) {
+    match what {
+        Shortcut::Undo => {
+            if let Some(prev) = editor.history.undo(&editor.curve) {
+                show(commands, root, editor, prev, true);
+            }
+        }
+        Shortcut::Redo => {
+            if let Some(next) = editor.history.redo(&editor.curve) {
+                show(commands, root, editor, next, true);
+            }
+        }
+        Shortcut::Copy => {
+            if let Some(c) = clipboard {
+                c.curve = Some(editor.curve.clone());
+            }
+        }
+        Shortcut::Paste => {
+            if let Some(c) = clipboard.as_ref().and_then(|c| c.curve.clone()) {
+                editor.selected = 0;
+                commit(commands, root, editor, c, true);
+            }
+        }
+    }
+}
+
 fn plot_size(nodes: &Query<&ComputedNode>, plot: Entity) -> Vec2 {
     nodes
         .get(plot)
@@ -864,11 +1112,6 @@ fn plot_size(nodes: &Query<&ComputedNode>, plot: Entity) -> Vec2 {
         .ok()
         .filter(|s| s.x > 1.0 && s.y > 1.0)
         .unwrap_or(Vec2::new(380.0, PLOT_HEIGHT))
-}
-
-fn shift(keys: &Option<Res<ButtonInput<KeyCode>>>) -> bool {
-    keys.as_ref()
-        .is_some_and(|k| k.pressed(KeyCode::ShiftLeft) || k.pressed(KeyCode::ShiftRight))
 }
 
 fn on_header_click(
@@ -928,37 +1171,94 @@ fn on_plot_click(
     let map = editor.map(plot_size(&nodes, ev.entity));
     // `hit.position` is relative to the node, from (-0.5, -0.5) at the top left.
     let (t, _) = map.from_unit(pos.truncate() + Vec2::splat(0.5));
-    let mut keys = editor.keys();
-    let v = editor.curve.sample(t.clamp(0.0, 1.0));
-    editor.selected = insert_key(&mut keys, t, v);
-    let curve = curve_of(&keys, editor.curve.interpolation());
+    let mut curve = editor.curve.clone();
+    editor.selected = add_key(&mut curve, t);
     commit(&mut commands, root, &mut editor, curve, true);
 }
 
-/// `Delete` or `Backspace` with the plot focused: removes the selected key.
+/// Adds a key **on the curve** at `t` (clamped to `[0, 1]`) and returns its index; a key closer
+/// than [`MIN_KEY_GAP`] to an existing one is not added (that key's index is returned).
+pub fn add_key(curve: &mut ParticleCurve<f32>, t: f32) -> usize {
+    let t = t.clamp(0.0, 1.0);
+    let keys = curve.key_list();
+    let at = keys.partition_point(|k| k.0 < t);
+    for near in [at.checked_sub(1), Some(at)].into_iter().flatten() {
+        if let Some(k) = keys.get(near)
+            && (k.0 - t).abs() < MIN_KEY_GAP
+        {
+            return near;
+        }
+    }
+    curve.insert_on_curve(t)
+}
+
+/// Moves key `i` of `curve` to `(t, v)`; `t` goes through [`clamp_key_t`], so the keys stay sorted.
+pub fn move_curve_key(curve: &mut ParticleCurve<f32>, i: usize, t: f32, v: f32) {
+    if i < curve.key_list().len() {
+        let t = clamp_key_t(curve.key_list(), i, t);
+        curve.set_key(i, t, v);
+    }
+}
+
+/// Keys of the plot: Delete, the arrows, `[` and `]`, and the undo, copy and paste shortcuts.
+#[allow(clippy::too_many_arguments)]
 fn on_plot_key(
     ev: On<FocusedInput<KeyboardInput>>,
     ids: Query<&CurveEditorIds>,
     mut editors: Query<&mut CurveEditor>,
+    keys_down: Option<Res<ButtonInput<KeyCode>>>,
+    mut clipboard: Option<ResMut<EditorClipboard>>,
     mut commands: Commands,
 ) {
-    if ev.input.state != ButtonState::Pressed
-        || !matches!(ev.input.key_code, KeyCode::Delete | KeyCode::Backspace)
-    {
+    if ev.input.state != ButtonState::Pressed {
         return;
     }
-    if let Some(root) = plot_owner(&ids, ev.event_target())
-        && let Ok(mut editor) = editors.get_mut(root)
-    {
-        remove_selected(&mut commands, root, &mut editor);
+    let Some(root) = plot_owner(&ids, ev.event_target()) else {
+        return;
+    };
+    let Ok(mut editor) = editors.get_mut(root) else {
+        return;
+    };
+    let code = ev.input.key_code;
+    let (command, shift) = (command_down(&keys_down), shift_down(&keys_down));
+    if let Some(what) = shortcut(code, command, shift) {
+        run_shortcut(what, &mut commands, root, &mut editor, &mut clipboard);
+        return;
+    }
+    let n = editor.curve.key_list().len();
+    let i = editor.selected.min(n - 1);
+    match code {
+        KeyCode::Delete | KeyCode::Backspace => remove_selected(&mut commands, root, &mut editor),
+        KeyCode::BracketLeft => editor.selected = i.saturating_sub(1),
+        KeyCode::BracketRight => editor.selected = (i + 1).min(n - 1),
+        KeyCode::ArrowLeft | KeyCode::ArrowRight | KeyCode::ArrowUp | KeyCode::ArrowDown => {
+            let (lo, hi) = editor.view_range();
+            let (_, minor) = value_grid(lo, hi);
+            // Shift: one grid step; otherwise a tenth of it.
+            let (dt, dv) = if shift {
+                (SNAP_T, minor)
+            } else {
+                (SNAP_T / 10.0, minor / 10.0)
+            };
+            let (t, v) = editor.curve.key_list()[i];
+            let (t, v) = match code {
+                KeyCode::ArrowLeft => (t - dt, v),
+                KeyCode::ArrowRight => (t + dt, v),
+                KeyCode::ArrowUp => (t, v + dv),
+                _ => (t, v - dv),
+            };
+            let mut curve = editor.curve.clone();
+            move_curve_key(&mut curve, i, t, v);
+            commit(&mut commands, root, &mut editor, curve, true);
+        }
+        _ => {}
     }
 }
 
 fn remove_selected(commands: &mut Commands, root: Entity, editor: &mut CurveEditor) {
-    let mut keys = editor.keys();
-    if remove_key(&mut keys, editor.selected) {
-        editor.selected = editor.selected.min(keys.len() - 1);
-        let curve = curve_of(&keys, editor.curve.interpolation());
+    let mut curve = editor.curve.clone();
+    if curve.remove_key(editor.selected) {
+        editor.selected = editor.selected.min(curve.key_list().len() - 1);
         commit(commands, root, editor, curve, true);
     }
 }
@@ -1048,15 +1348,14 @@ fn on_handle_drag(
     let Some(drag) = editor.drag else { return };
     let map = editor.map(plot_size(&nodes, i.plot));
     let (mut t, mut v) = map.from_px(map.to_px(drag.start.0, drag.start.1) + ev.distance);
-    if shift(&keys_down) {
+    if shift_down(&keys_down) {
         let (major, minor) = value_grid(map.lo, map.hi);
         let _ = major;
         t = snap(t, SNAP_T);
         v = snap(v, minor);
     }
-    let mut keys = editor.keys();
-    move_key(&mut keys, drag.index, t, v);
-    let curve = curve_of(&keys, editor.curve.interpolation());
+    let mut curve = editor.curve.clone();
+    move_curve_key(&mut curve, drag.index, t, v);
     commit(&mut commands, h.editor, &mut editor, curve, false);
 }
 
@@ -1076,10 +1375,129 @@ fn on_handle_drag_end(
     }
 }
 
+fn on_tangent_press(
+    mut ev: On<PointerPress>,
+    handles: Query<&TangentHandle>,
+    ids: Query<&CurveEditorIds>,
+    mut focus: ResMut<InputFocus>,
+) {
+    ev.propagate(false);
+    if ev.button != PointerButton::Primary {
+        return;
+    }
+    if let Ok(h) = handles.get(ev.entity)
+        && let Ok(i) = ids.get(h.editor)
+    {
+        focus.set(i.plot, FocusCause::Pressed);
+    }
+}
+
+fn on_tangent_drag_start(
+    mut ev: On<PointerDragStart>,
+    handles: Query<&TangentHandle>,
+    ids: Query<&CurveEditorIds>,
+    nodes: Query<&ComputedNode>,
+    mut editors: Query<&mut CurveEditor>,
+) {
+    ev.propagate(false);
+    if ev.button != PointerButton::Primary {
+        return;
+    }
+    let Ok(h) = handles.get(ev.entity) else {
+        return;
+    };
+    let (Ok(mut e), Ok(i)) = (editors.get_mut(h.editor), ids.get(h.editor)) else {
+        return;
+    };
+    let range = e.view_range();
+    let map = e.map(plot_size(&nodes, i.plot));
+    let index = e.selected.min(e.curve.key_list().len() - 1);
+    let (t, v) = e.curve.key_list()[index];
+    let (tin, tout) = e.curve.tangents_at(index);
+    let slope = if h.out { tout } else { tin };
+    e.tangent_drag = Some(TangentDrag {
+        index,
+        out: h.out,
+        start_px: map.to_px(t, v) + tangent_offset(&map, slope, h.out),
+        range,
+    });
+}
+
+fn on_tangent_drag(
+    mut ev: On<PointerDrag>,
+    handles: Query<&TangentHandle>,
+    ids: Query<&CurveEditorIds>,
+    nodes: Query<&ComputedNode>,
+    mut editors: Query<&mut CurveEditor>,
+    mut commands: Commands,
+) {
+    ev.propagate(false);
+    if ev.button != PointerButton::Primary {
+        return;
+    }
+    let Ok(h) = handles.get(ev.entity) else {
+        return;
+    };
+    let (Ok(mut editor), Ok(i)) = (editors.get_mut(h.editor), ids.get(h.editor)) else {
+        return;
+    };
+    let Some(drag) = editor.tangent_drag else {
+        return;
+    };
+    let map = editor.map(plot_size(&nodes, i.plot));
+    let (t, v) = editor.curve.key_list()[drag.index];
+    let Some(slope) =
+        slope_from_handle(&map, map.to_px(t, v), drag.start_px + ev.distance, drag.out)
+    else {
+        return;
+    };
+    let curve = with_dragged_tangent(&editor.curve, drag.index, drag.out, slope);
+    commit(&mut commands, h.editor, &mut editor, curve, false);
+}
+
+/// `curve` with the slope of key `i`'s `out` (or `in`) arm set to `slope`. While the key's two
+/// arms are equal (an auto key, or a smooth one) they stay together; once they differ only the
+/// dragged one moves.
+pub fn with_dragged_tangent(
+    curve: &ParticleCurve<f32>,
+    i: usize,
+    out: bool,
+    slope: f32,
+) -> ParticleCurve<f32> {
+    let (tin, tout) = curve.tangents_at(i);
+    let mut c = curve.clone();
+    let tangents = if (tin - tout).abs() < 1e-6 {
+        (slope, slope)
+    } else if out {
+        (tin, slope)
+    } else {
+        (slope, tout)
+    };
+    c.set_tangents(i, Some(tangents));
+    c
+}
+
+fn on_tangent_drag_end(
+    mut ev: On<PointerDragEnd>,
+    handles: Query<&TangentHandle>,
+    mut editors: Query<&mut CurveEditor>,
+    mut commands: Commands,
+) {
+    ev.propagate(false);
+    if let Ok(h) = handles.get(ev.entity)
+        && let Ok(mut e) = editors.get_mut(h.editor)
+        && e.tangent_drag.take().is_some()
+    {
+        let curve = e.curve.clone();
+        commit(&mut commands, h.editor, &mut e, curve, true);
+    }
+}
+
 fn on_action(
     ev: On<Activate>,
     actions: Query<&CurveAction>,
     mut editors: Query<&mut CurveEditor>,
+    mut clipboard: Option<ResMut<EditorClipboard>>,
     mut commands: Commands,
 ) {
     let Ok(action) = actions.get(ev.entity) else {
@@ -1088,6 +1506,7 @@ fn on_action(
     let Ok(mut editor) = editors.get_mut(action.editor) else {
         return;
     };
+    let i = editor.selected.min(editor.curve.key_list().len() - 1);
     match action.kind {
         ActionKind::Preset(p) => {
             editor.selected = 0;
@@ -1095,6 +1514,44 @@ fn on_action(
         }
         ActionKind::Delete => remove_selected(&mut commands, action.editor, &mut editor),
         ActionKind::AutoRange => editor.range = None,
+        ActionKind::Segment(mode) => {
+            let mut curve = editor.curve.clone();
+            curve.set_segment(i, mode);
+            commit(&mut commands, action.editor, &mut editor, curve, true);
+        }
+        ActionKind::AutoTangents => {
+            let mut curve = editor.curve.clone();
+            curve.set_tangents(i, None);
+            commit(&mut commands, action.editor, &mut editor, curve, true);
+        }
+        ActionKind::Undo => run_shortcut(
+            Shortcut::Undo,
+            &mut commands,
+            action.editor,
+            &mut editor,
+            &mut clipboard,
+        ),
+        ActionKind::Redo => run_shortcut(
+            Shortcut::Redo,
+            &mut commands,
+            action.editor,
+            &mut editor,
+            &mut clipboard,
+        ),
+        ActionKind::Copy => run_shortcut(
+            Shortcut::Copy,
+            &mut commands,
+            action.editor,
+            &mut editor,
+            &mut clipboard,
+        ),
+        ActionKind::Paste => run_shortcut(
+            Shortcut::Paste,
+            &mut commands,
+            action.editor,
+            &mut editor,
+            &mut clipboard,
+        ),
     }
 }
 
@@ -1141,15 +1598,28 @@ fn on_field(
     }
     match f.which {
         Field::T | Field::Value => {
-            let mut keys = editor.keys();
-            let i = editor.selected.min(keys.len() - 1);
-            let (t, v) = keys[i];
+            let mut curve = editor.curve.clone();
+            let i = editor.selected.min(curve.key_list().len() - 1);
+            let (t, v) = curve.key_list()[i];
             if f.which == Field::T {
-                move_key(&mut keys, i, ev.value, v);
+                move_curve_key(&mut curve, i, ev.value, v);
             } else {
-                move_key(&mut keys, i, t, ev.value);
+                move_curve_key(&mut curve, i, t, ev.value);
             }
-            let curve = curve_of(&keys, editor.curve.interpolation());
+            commit(&mut commands, f.editor, &mut editor, curve, ev.is_final);
+        }
+        Field::TangentIn | Field::TangentOut => {
+            let mut curve = editor.curve.clone();
+            let i = editor.selected.min(curve.key_list().len() - 1);
+            let (tin, tout) = curve.tangents_at(i);
+            curve.set_tangents(
+                i,
+                Some(if f.which == Field::TangentIn {
+                    (ev.value, tout)
+                } else {
+                    (tin, ev.value)
+                }),
+            );
             commit(&mut commands, f.editor, &mut editor, curve, ev.is_final);
         }
         Field::Min | Field::Max => {
@@ -1172,16 +1642,104 @@ fn on_field(
 
 fn summary_text(curve: &ParticleCurve<f32>, open: bool) -> String {
     let n = curve.key_list().len();
-    let how = match curve.interpolation() {
+    let mut how = match curve.interpolation() {
         Interpolation::Linear => "linear",
         Interpolation::Smooth => "smooth",
-    };
+        Interpolation::Step => "step",
+        Interpolation::Hermite => "hermite",
+    }
+    .to_string();
+    if curve.has_extras() {
+        how.push_str(" + custom");
+    }
     let hint = if open {
         "click to fold"
     } else {
         "click to edit"
     };
     format!("{n} key{} · {how} · {hint}", if n == 1 { "" } else { "s" })
+}
+
+/// A key handle's look.
+fn key_handle_look(selected: bool, hovered: bool) -> (Color, Color) {
+    let fill = if selected {
+        Color::from(ACCENT)
+    } else {
+        Color::srgb(0.85, 0.87, 0.9)
+    };
+    let edge = if selected {
+        Color::WHITE
+    } else {
+        Color::srgb(0.1, 0.1, 0.12)
+    };
+    (
+        hover_tint(fill, hovered),
+        if hovered { Color::WHITE } else { edge },
+    )
+}
+
+/// A tangent handle's look.
+fn tangent_handle_look(hovered: bool) -> (Color, Color) {
+    (
+        hover_tint(Color::srgb(1.0, 0.62, 0.2), hovered),
+        if hovered {
+            Color::WHITE
+        } else {
+            Color::srgb(0.25, 0.14, 0.04)
+        },
+    )
+}
+
+/// Repaints the handles whose hover state changed (between two [`sync_editors`] passes, which
+/// only run when the editor itself changed).
+pub(crate) fn hover_handles(
+    keys: Query<(&KeyHandle, &Hovered, &mut BackgroundColor, &mut BorderColor), Changed<Hovered>>,
+    tangents: Query<
+        (
+            &TangentHandle,
+            &Hovered,
+            &mut BackgroundColor,
+            &mut BorderColor,
+        ),
+        (Changed<Hovered>, Without<KeyHandle>),
+    >,
+    editors: Query<&CurveEditor>,
+) {
+    for (h, hov, mut bgc, mut bc) in keys {
+        let selected = editors.get(h.editor).is_ok_and(|e| e.selected == h.index);
+        let (fill, edge) = key_handle_look(selected, hov.get());
+        bgc.0 = fill;
+        *bc = BorderColor::all(edge);
+    }
+    for (_, hov, mut bgc, mut bc) in tangents {
+        let (fill, edge) = tangent_handle_look(hov.get());
+        bgc.0 = fill;
+        *bc = BorderColor::all(edge);
+    }
+}
+
+/// Gives the plot the focus ring while it holds the keyboard.
+pub(crate) fn focus_rings(
+    mut commands: Commands,
+    focus: Res<InputFocus>,
+    ids: Query<&CurveEditorIds>,
+    mut rings: Local<Vec<Entity>>,
+) {
+    if !focus.is_changed() {
+        return;
+    }
+    let now = focus.get();
+    for i in &ids {
+        let on = now == Some(i.plot);
+        let was = rings.contains(&i.plot);
+        if on && !was {
+            commands.entity(i.plot).insert(border(tokens::FOCUS_RING));
+            rings.push(i.plot);
+        } else if !on && was {
+            commands.entity(i.plot).insert(border(tokens::SLIDER_BAR));
+            rings.retain(|e| *e != i.plot);
+        }
+    }
 }
 
 /// Draws the state of each changed editor: the sparkline and the plot, the handles and the grid
@@ -1193,10 +1751,12 @@ pub(crate) fn sync_editors(
     focus: Res<InputFocus>,
     mut editors: Query<(&CurveEditor, &CurveEditorIds, &mut CurveView), Changed<CurveEditor>>,
     mut nodes: Query<&mut Node>,
+    computed: Query<&ComputedNode>,
+    hovers: Query<&Hovered>,
     mut texts: Query<&mut Text>,
 ) {
     for (editor, ids, mut view) in &mut editors {
-        let keys = editor.keys();
+        let keys = keys_of(&editor.curve);
         let (lo, hi) = editor.view_range();
         let map = PlotMap {
             size: Vec2::new(1.0, 1.0),
@@ -1252,6 +1812,8 @@ pub(crate) fn sync_editors(
                         editor: ids.root,
                         index,
                     },
+                    Hovered::default(),
+                    EntityCursor::System(SystemCursorIcon::Grab),
                     ChildOf(ids.plot),
                 ))
                 .observe(on_handle_press)
@@ -1265,6 +1827,8 @@ pub(crate) fn sync_editors(
         for (i, (t, v)) in keys.iter().enumerate() {
             let u = map.to_unit(*t, *v);
             let selected = i == editor.selected;
+            let hovered = hovers.get(view.handles[i]).is_ok_and(Hovered::get);
+            let (fill, edge) = key_handle_look(selected, hovered);
             commands.entity(view.handles[i]).insert((
                 Node {
                     position_type: PositionType::Absolute,
@@ -1277,20 +1841,57 @@ pub(crate) fn sync_editors(
                     border_radius: BorderRadius::all(Val::Px(HANDLE_R)),
                     ..default()
                 },
-                BackgroundColor(if selected {
-                    Color::from(ACCENT)
-                } else {
-                    Color::srgb(0.85, 0.87, 0.9)
-                }),
-                BorderColor::all(if selected {
-                    Color::WHITE
-                } else {
-                    Color::srgb(0.1, 0.1, 0.12)
-                }),
+                BackgroundColor(fill),
+                BorderColor::all(edge),
                 KeyHandle {
                     editor: ids.root,
                     index: i,
                 },
+            ));
+        }
+
+        // The tangent handles of the selected key: shown while a Hermite segment touches it.
+        let sel = editor.selected.min(keys.len() - 1);
+        let plot_px = plot_size(&computed, ids.plot);
+        let pmap = PlotMap {
+            size: plot_px,
+            lo,
+            hi,
+        };
+        let (tin, tout) = editor.curve.tangents_at(sel);
+        let show_in =
+            sel > 0 && editor.curve.segment_interpolation(sel - 1) == Interpolation::Hermite;
+        let show_out = sel + 1 < keys.len()
+            && editor.curve.segment_interpolation(sel) == Interpolation::Hermite;
+        for (h, out, slope, shown) in [
+            (ids.tangent_handles[0], false, tin, show_in),
+            (ids.tangent_handles[1], true, tout, show_out),
+        ] {
+            if !shown {
+                commands.entity(h).insert(Node {
+                    display: Display::None,
+                    ..default()
+                });
+                continue;
+            }
+            let (kt, kv) = keys[sel];
+            let px = pmap.to_px(kt, kv) + tangent_offset(&pmap, slope, out);
+            let hovered = hovers.get(h).is_ok_and(Hovered::get);
+            let (fill, edge) = tangent_handle_look(hovered);
+            commands.entity(h).insert((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Percent(px.x / plot_px.x * 100.0),
+                    top: Val::Percent(px.y / plot_px.y * 100.0),
+                    width: Val::Px(TANGENT_R * 2.0),
+                    height: Val::Px(TANGENT_R * 2.0),
+                    margin: UiRect::all(Val::Px(-TANGENT_R)),
+                    border: UiRect::all(Val::Px(1.5)),
+                    border_radius: BorderRadius::all(Val::Px(2.0)),
+                    ..default()
+                },
+                BackgroundColor(fill),
+                BorderColor::all(edge),
             ));
         }
 
@@ -1364,6 +1965,70 @@ pub(crate) fn sync_editors(
             commands.entity(ids.delete).insert(InteractionDisabled);
         } else {
             commands.entity(ids.delete).remove::<InteractionDisabled>();
+        }
+        // The segment after the selected key and the key's tangents.
+        let has_segment = sel + 1 < keys.len();
+        if let Ok(mut t) = texts.get_mut(ids.seg_label) {
+            let s = if has_segment {
+                let own = editor
+                    .curve
+                    .segment_override(sel)
+                    .map_or("default".to_string(), |m| m.name().to_lowercase());
+                format!(
+                    "segment {}→{}: {own} ({})",
+                    sel + 1,
+                    sel + 2,
+                    editor
+                        .curve
+                        .segment_interpolation(sel)
+                        .name()
+                        .to_lowercase()
+                )
+            } else {
+                "last key: no segment".to_string()
+            };
+            if t.0 != s {
+                t.0 = s;
+            }
+        }
+        for b in ids.segments {
+            if has_segment {
+                commands.entity(b).remove::<InteractionDisabled>();
+            } else {
+                commands.entity(b).insert(InteractionDisabled);
+            }
+        }
+        if view.shown_tangents != Some((tin, tout)) {
+            view.shown_tangents = Some((tin, tout));
+            if focus.get() != Some(ids.tangent_in) {
+                commands
+                    .entity(ids.tangent_in)
+                    .insert(NumberInputValue::F32(round4(tin)));
+            }
+            if focus.get() != Some(ids.tangent_out) {
+                commands
+                    .entity(ids.tangent_out)
+                    .insert(NumberInputValue::F32(round4(tout)));
+            }
+        }
+        if editor.curve.explicit_tangents(sel).is_some() {
+            commands
+                .entity(ids.tangent_auto)
+                .remove::<InteractionDisabled>();
+        } else {
+            commands
+                .entity(ids.tangent_auto)
+                .insert(InteractionDisabled);
+        }
+        if editor.history.can_undo() {
+            commands.entity(ids.undo).remove::<InteractionDisabled>();
+        } else {
+            commands.entity(ids.undo).insert(InteractionDisabled);
+        }
+        if editor.history.can_redo() {
+            commands.entity(ids.redo).remove::<InteractionDisabled>();
+        } else {
+            commands.entity(ids.redo).insert(InteractionDisabled);
         }
         if editor.curve.interpolation() == Interpolation::Smooth {
             commands.entity(ids.smooth).insert(Checked);
@@ -1657,5 +2322,116 @@ mod tests {
         assert!(e.view_range().1 > 50.0);
         e.range = Some((-1.0, 2.0));
         assert_eq!(e.view_range(), (-1.0, 2.0));
+    }
+
+    #[test]
+    fn a_step_segment_is_drawn_with_a_vertical_edge() {
+        let c = ParticleCurve::keys([(0.0, 0.0), (0.5, 1.0), (1.0, 0.0)])
+            .with_segment(0, Interpolation::Step);
+        let pts = polyline(&c);
+        assert!(pts.len() <= MAX_POINTS);
+        // Just before the key at 0.5 the line is still at the first key's value.
+        let before = pts
+            .iter()
+            .rev()
+            .find(|p| p.0 < 0.5 && p.0 > 0.4998)
+            .expect("a point right before the step");
+        assert_eq!(before.1, 0.0);
+        assert!(pts.iter().any(|p| p.0 == 0.5 && p.1 == 1.0));
+        // A curve with many keys still fits the shader's limit.
+        let many = ParticleCurve::keys((0..60).map(|i| (i as f32 / 59.0, (i % 2) as f32)))
+            .with_interpolation(Interpolation::Step);
+        assert!(polyline(&many).len() <= MAX_POINTS);
+    }
+
+    #[test]
+    fn a_tangent_handle_sits_along_its_slope_and_dragging_it_gives_the_slope_back() {
+        let map = PlotMap {
+            size: Vec2::new(400.0, 170.0),
+            lo: 0.0,
+            hi: 2.0,
+        };
+        for slope in [-4.0f32, -0.5, 0.0, 0.3, 2.0, 9.0] {
+            let out = tangent_offset(&map, slope, true);
+            let inn = tangent_offset(&map, slope, false);
+            assert!((out.length() - TANGENT_PX).abs() < 1e-3);
+            assert_eq!(inn, -out, "the in arm is opposite");
+            assert!(out.x > 0.0 && inn.x < 0.0);
+            let key = Vec2::new(100.0, 60.0);
+            let got = slope_from_handle(&map, key, key + out, true).unwrap();
+            assert!(
+                (got - slope).abs() < 1e-3 * slope.abs().max(1.0),
+                "{slope} -> {got}"
+            );
+            let got = slope_from_handle(&map, key, key + inn, false).unwrap();
+            assert!(
+                (got - slope).abs() < 1e-3 * slope.abs().max(1.0),
+                "in: {slope} -> {got}"
+            );
+        }
+        // A handle dragged onto or past the key's other side gives no slope.
+        let key = Vec2::new(100.0, 60.0);
+        assert_eq!(
+            slope_from_handle(&map, key, key + Vec2::new(-10.0, 5.0), true),
+            None
+        );
+        assert_eq!(
+            slope_from_handle(&map, key, key + Vec2::new(10.0, 5.0), false),
+            None
+        );
+        assert_eq!(slope_from_handle(&map, key, key, true), None);
+        // A steeper arm points higher.
+        assert!(tangent_offset(&map, 3.0, true).y < tangent_offset(&map, 1.0, true).y);
+    }
+
+    #[test]
+    fn dragging_a_tangent_moves_both_arms_while_they_are_equal_and_one_once_they_differ() {
+        let c = ParticleCurve::keys([(0.0, 0.0), (0.5, 1.0), (1.0, 0.0)])
+            .with_interpolation(Interpolation::Hermite);
+        let both = with_dragged_tangent(&c, 1, true, 3.0);
+        assert_eq!(both.explicit_tangents(1), Some((3.0, 3.0)));
+        let broken = c.clone().with_tangents(1, 1.0, -1.0);
+        let out = with_dragged_tangent(&broken, 1, true, 2.0);
+        assert_eq!(out.explicit_tangents(1), Some((1.0, 2.0)));
+        let inn = with_dragged_tangent(&broken, 1, false, 2.0);
+        assert_eq!(inn.explicit_tangents(1), Some((2.0, -1.0)));
+    }
+
+    #[test]
+    fn adding_a_key_keeps_the_segment_settings_and_the_shape() {
+        let mut c =
+            ParticleCurve::keys([(0.0, 0.0), (1.0, 1.0)]).with_segment(0, Interpolation::Step);
+        let i = add_key(&mut c, 0.4);
+        assert_eq!(i, 1);
+        assert_eq!(c.segment_override(0), Some(Interpolation::Step));
+        assert_eq!(c.segment_override(1), Some(Interpolation::Step));
+        assert_eq!(c.sample(0.9), 0.0, "still a step");
+        // Near an existing key nothing is added.
+        let n = c.key_list().len();
+        assert_eq!(add_key(&mut c, 0.4005), 1);
+        assert_eq!(c.key_list().len(), n);
+        let mut c = ParticleCurve::keys([(0.2, 1.0), (0.8, 2.0)]);
+        add_key(&mut c, 5.0);
+        assert_eq!(
+            c.key_list().last().unwrap().0,
+            1.0,
+            "t is clamped to [0, 1]"
+        );
+    }
+
+    #[test]
+    fn moving_a_curve_key_keeps_the_order() {
+        let mut c = ParticleCurve::keys([(0.0, 0.0), (0.5, 1.0), (1.0, 0.0)])
+            .with_segment(1, Interpolation::Smooth)
+            .with_tangents(1, 0.5, 0.5);
+        move_curve_key(&mut c, 1, 5.0, 2.0);
+        let k = c.key_list()[1];
+        assert!(k.0 < 1.0 && k.0 > 0.99 && k.1 == 2.0);
+        assert_eq!(
+            c.segment_override(1),
+            Some(Interpolation::Smooth),
+            "settings stay with the key"
+        );
+        assert_eq!(c.explicit_tangents(1), Some((0.5, 0.5)));
     }
 }

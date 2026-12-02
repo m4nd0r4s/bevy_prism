@@ -17,6 +17,7 @@
 pub mod color_picker;
 pub mod controls;
 pub mod curve_editor;
+pub mod editing;
 pub mod gradient_editor;
 pub mod graph_view;
 pub mod plot;
@@ -39,6 +40,7 @@ pub use gradient_editor::{
     GradientChange, GradientEditor, GradientEditorIds, GradientPreset, GradientStripMaterial,
     spawn_gradient_editor,
 };
+pub use editing::{EditorClipboard, History};
 pub use graph_view::{GraphBox, GraphLine, GraphView, spawn_graph_view};
 pub use plot::{Plot, PlotMaterial, PlotMode, spawn_plot};
 pub use style::{InspectorFonts, TextStyle, text};
@@ -67,6 +69,7 @@ impl Plugin for InspectorWidgetsPlugin {
         bevy::asset::embedded_asset!(app, "shaders/texture_view_array.wesl");
         bevy::asset::embedded_asset!(app, "shaders/texture_view_volume.wesl");
         app.init_resource::<InspectorFonts>()
+            .init_resource::<EditorClipboard>()
             .add_plugins((
                 UiMaterialPlugin::<PlotMaterial>::default(),
                 UiMaterialPlugin::<CurvePlotMaterial>::default(),
@@ -80,7 +83,11 @@ impl Plugin for InspectorWidgetsPlugin {
                 PostUpdate,
                 (
                     (curve_editor::sync_editors, curve_editor::sync_curve_plots).chain(),
+                    curve_editor::hover_handles,
+                    curve_editor::focus_rings,
                     (gradient_editor::sync_editors, gradient_editor::sync_strips).chain(),
+                    gradient_editor::hover_handles,
+                    gradient_editor::focus_rings,
                     tabs::style_tabs,
                     virtual_table::fill_cells,
                     plot::sync_plots,

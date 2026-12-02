@@ -22,9 +22,24 @@
 //! | click the strip | folded: unfolds. Unfolded: adds a stop there, colored as the gradient is at that point (the look does not change) |
 //! | press / drag a handle | selects / moves the stop; passing another stop reorders them; **Shift** snaps `t` to 0.05 |
 //! | `Delete` / `Backspace` (strip focused), right-click a handle, or the button | removes the selected stop; the last stop is never removed |
+//! | Tab | focuses the strip (Shift+Tab leaves it) |
+//! | left / right arrows (strip focused) | nudge the selected stop in `t`; **Shift** moves by the grid step (0.05), otherwise a tenth of it |
+//! | `[` / `]` (strip focused) | select the previous / next stop |
+//! | Ctrl or Cmd + Z, + Shift + Z (or Y) | undo and redo (the buttons too): a drag, or a color dragged in the picker, is one step; 100 steps are kept |
+//! | Ctrl or Cmd + C / V | copy this gradient / paste the copied one (the buttons too); the clipboard ([`EditorClipboard`]) is shared by all gradient editors |
+//! | the exposure field and `Fit` | the strip's exposure in stops (EV): **display only**, the stops keep their values |
 //! | the position field | numeric `t` of the selected stop |
 //! | the color picker | the selected stop's color (**linear**, with alpha; HDR above 1 in the linear row) |
 //! | presets, Reverse | replace the gradient / mirror it |
+//!
+//! # HDR stops
+//!
+//! A stop above 1 (an emissive 5.0) is stored as it is, and the picker's linear row edits it, but a
+//! strip can only show 0 to 1: a clipped part of the strip gets an **orange band along its top
+//! edge**, a clipped stop's handle an **orange edge**, and the summary says the peak. The
+//! **exposure** (EV, a multiplier of 2^EV on what the strip draws) brings the strip back into
+//! range to see the shape of an HDR ramp; `Fit` sets it to the peak, so the brightest value is
+//! just white. It changes only the drawing.
 //!
 //! # Color space
 //!
@@ -45,16 +60,20 @@ use bevy::feathers::controls::NumberInputValue;
 use bevy::feathers::tokens;
 use bevy::input::ButtonState;
 use bevy::input::keyboard::KeyboardInput;
+use bevy::input_focus::tab_navigation::TabIndex;
 use bevy::input_focus::{FocusCause, FocusedInput, InputFocus};
+use bevy::picking::cursor::EntityCursor;
 use bevy::picking::events::{
     PointerClick, PointerDrag, PointerDragEnd, PointerDragStart, PointerPress,
 };
+use bevy::picking::hover::Hovered;
 use bevy::picking::pointer::PointerButton;
 use bevy::prelude::*;
 use bevy::shader::ShaderRef;
 use bevy::ui::{ComputedNode, InteractionDisabled};
 use bevy::ui_render::prelude::{MaterialNode, UiMaterial};
-use bevy::ui_widgets::Activate;
+use bevy::ui_widgets::{Activate, ValueChange};
+use bevy::window::SystemCursorIcon;
 use prism_bevy_compat::material::{AsBindGroup, ShaderType};
 use prism_particles::ParticleGradient;
 use prism_particles::curve::{GradientLut, LUT_SAMPLES};
@@ -62,6 +81,9 @@ use prism_particles::curve::{GradientLut, LUT_SAMPLES};
 use super::color_picker::{ColorChange, ColorPicker, linear_to_color, spawn_color_picker};
 use super::controls::{button, number};
 use super::curve_editor::SNAP_T;
+use super::editing::{
+    EditorClipboard, History, Shortcut, command_down, hover_tint, shift_down, shortcut,
+};
 use super::style::{InspectorFonts, TextStyle, bg, border, column, row, text};
 
 /// Height of the strip (px).
@@ -126,6 +148,28 @@ pub fn reverse_stops(stops: &mut [(f32, LinearRgba)]) {
 /// The table the strip draws: [`ParticleGradient::bake`], what the simulation samples.
 pub fn strip_samples(gradient: &ParticleGradient) -> GradientLut {
     gradient.bake()
+}
+
+/// The largest color channel of any stop whose alpha is visible (what the strip would clip).
+pub fn peak(gradient: &ParticleGradient) -> f32 {
+    gradient
+        .key_list()
+        .iter()
+        .filter(|(_, c)| c.alpha > 0.0)
+        .map(|(_, c)| c.red.max(c.green).max(c.blue))
+        .fold(0.0, f32::max)
+}
+
+/// Whether the stop's color is brighter than the strip can show at `exposure_ev`.
+pub fn is_clipped(color: LinearRgba, exposure_ev: f32) -> bool {
+    color.alpha > 0.0 && color.red.max(color.green).max(color.blue) * 2f32.powf(exposure_ev) > 1.0
+}
+
+/// The exposure (EV) at which `gradient`'s brightest value is just white; 0 for a gradient that
+/// is not above 1.
+pub fn fit_exposure(gradient: &ParticleGradient) -> f32 {
+    let p = peak(gradient);
+    if p > 1.0 { -p.log2() } else { 0.0 }
 }
 
 fn srgb(r: f32, g: f32, b: f32, a: f32) -> LinearRgba {
@@ -217,6 +261,8 @@ pub struct GradientStrip {
     pub samples: Vec<Vec4>,
     /// The preview marker's `t`.
     pub preview: Option<f32>,
+    /// The exposure in stops (EV): the strip draws the table times 2^EV.
+    pub exposure: f32,
 }
 
 impl GradientStrip {
@@ -229,8 +275,8 @@ impl GradientStrip {
             params: Vec4::new(
                 6.0,
                 self.preview.map_or(-1.0, |t| t.clamp(0.0, 1.0)),
-                0.0,
-                0.0,
+                2f32.powf(self.exposure),
+                1.0,
             ),
             samples,
         }
@@ -277,6 +323,9 @@ pub struct GradientEditor {
     pub preview: Option<f32>,
     /// The editor is unfolded.
     pub open: bool,
+    /// The strip's exposure in stops (EV; display only, see the [module](self)).
+    pub exposure: f32,
+    history: History<ParticleGradient>,
     drag: Option<Drag>,
     hold: u8,
 }
@@ -296,9 +345,16 @@ impl GradientEditor {
             selected: 0,
             preview: None,
             open: false,
+            exposure: 0.0,
+            history: History::default(),
             drag: None,
             hold: 0,
         }
+    }
+
+    /// The undo and redo steps (see [`editing`](super::editing)).
+    pub fn history(&self) -> &History<ParticleGradient> {
+        &self.history
     }
 
     /// A drag is in progress.
@@ -354,14 +410,28 @@ pub struct GradientEditorIds {
     pub reverse: Entity,
     /// The color picker's root (it has [`ColorPicker`]).
     pub picker: Entity,
+    /// "Undo".
+    pub undo: Entity,
+    /// "Redo".
+    pub redo: Entity,
+    /// "Copy".
+    pub copy: Entity,
+    /// "Paste".
+    pub paste: Entity,
+    /// The exposure field (EV).
+    pub exposure: Entity,
+    /// "Fit" the exposure to the peak.
+    pub fit: Entity,
     summary: Entity,
     stop_label: Entity,
+    hdr_label: Entity,
 }
 
 #[derive(Component, Default, Debug)]
 pub(crate) struct GradientView {
     handles: Vec<Entity>,
     shown_position: Option<f32>,
+    shown_exposure: Option<f32>,
 }
 
 /// Triggered on the root when the user edits the gradient.
@@ -395,7 +465,15 @@ enum ActionKind {
     Preset(GradientPreset),
     Delete,
     Reverse,
+    Undo,
+    Redo,
+    Copy,
+    Paste,
+    FitExposure,
 }
+
+#[derive(Component, Clone, Copy, Debug)]
+struct ExposureField(Entity);
 
 #[derive(Component, Clone, Copy, Debug)]
 struct PositionField(Entity);
@@ -430,6 +508,8 @@ pub fn spawn_gradient_editor(
                 ..default()
             },
             border(tokens::SLIDER_BAR),
+            TabIndex(0),
+            EntityCursor::System(SystemCursorIcon::Crosshair),
             ChildOf(root),
             Name::new("prism_inspector: gradient strip"),
         ))
@@ -513,10 +593,45 @@ pub fn spawn_gradient_editor(
         .id();
     let picker = spawn_color_picker(commands, fonts, body, initial).root;
     commands.entity(picker).observe(on_color);
+    let histrow = commands.spawn((row(4.0), ChildOf(body))).id();
+    let mut hist = [Entity::PLACEHOLDER; 4];
+    for (i, (label, kind)) in [
+        ("Undo", ActionKind::Undo),
+        ("Redo", ActionKind::Redo),
+        ("Copy", ActionKind::Copy),
+        ("Paste", ActionKind::Paste),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        hist[i] = button(commands, histrow, label, false)
+            .insert(Action { editor: root, kind })
+            .observe(on_action)
+            .id();
+    }
+    let exprow = commands.spawn((row(6.0), ChildOf(body))).id();
+    commands.spawn((
+        text(fonts, "strip exposure (EV)", TextStyle::MonoDim),
+        ChildOf(exprow),
+    ));
+    let exposure = number(commands, exprow, 0.0)
+        .insert(ExposureField(root))
+        .observe(on_exposure)
+        .id();
+    let fit = button(commands, exprow, "Fit", false)
+        .insert(Action {
+            editor: root,
+            kind: ActionKind::FitExposure,
+        })
+        .observe(on_action)
+        .id();
+    let hdr_label = commands
+        .spawn((text(fonts, "", TextStyle::MonoDim), ChildOf(exprow)))
+        .id();
     commands.spawn((
         text(
             fonts,
-            "click the strip adds · Delete or right-click removes · Shift snaps",
+            "click the strip adds · Delete removes · Shift snaps · arrows nudge · [ ] select · Ctrl+Z/C/V",
             TextStyle::MonoDim,
         ),
         ChildOf(body),
@@ -531,8 +646,15 @@ pub fn spawn_gradient_editor(
         delete,
         reverse,
         picker,
+        undo: hist[0],
+        redo: hist[1],
+        copy: hist[2],
+        paste: hist[3],
+        exposure,
+        fit,
         summary,
         stop_label,
+        hdr_label,
     };
     commands.entity(root).insert((
         GradientEditor::new(gradient),
@@ -546,7 +668,21 @@ pub fn spawn_gradient_editor(
 // Editing
 // ---------------------------------------------------------------------------------------------
 
+/// Records an edit: remembers the old gradient for undo, shows `gradient`, holds off `sync` and
+/// announces it.
 fn commit(
+    commands: &mut Commands,
+    root: Entity,
+    editor: &mut GradientEditor,
+    gradient: ParticleGradient,
+    is_final: bool,
+) {
+    editor.history.record(&editor.gradient, &gradient, is_final);
+    show(commands, root, editor, gradient, is_final);
+}
+
+/// Shows `gradient` and announces it, without touching the history.
+fn show(
     commands: &mut Commands,
     root: Entity,
     editor: &mut GradientEditor,
@@ -563,6 +699,39 @@ fn commit(
     });
 }
 
+/// Undo, redo, copy or paste on `editor`.
+fn run_shortcut(
+    what: Shortcut,
+    commands: &mut Commands,
+    root: Entity,
+    editor: &mut GradientEditor,
+    clipboard: &mut Option<ResMut<EditorClipboard>>,
+) {
+    match what {
+        Shortcut::Undo => {
+            if let Some(prev) = editor.history.undo(&editor.gradient) {
+                show(commands, root, editor, prev, true);
+            }
+        }
+        Shortcut::Redo => {
+            if let Some(next) = editor.history.redo(&editor.gradient) {
+                show(commands, root, editor, next, true);
+            }
+        }
+        Shortcut::Copy => {
+            if let Some(c) = clipboard {
+                c.gradient = Some(editor.gradient.clone());
+            }
+        }
+        Shortcut::Paste => {
+            if let Some(g) = clipboard.as_ref().and_then(|c| c.gradient.clone()) {
+                editor.selected = 0;
+                commit(commands, root, editor, g, true);
+            }
+        }
+    }
+}
+
 fn strip_width(nodes: &Query<&ComputedNode>, strip: Entity) -> f32 {
     nodes
         .get(strip)
@@ -570,11 +739,6 @@ fn strip_width(nodes: &Query<&ComputedNode>, strip: Entity) -> f32 {
         .ok()
         .filter(|w| *w > 1.0)
         .unwrap_or(400.0)
-}
-
-fn shift(keys: &Option<Res<ButtonInput<KeyCode>>>) -> bool {
-    keys.as_ref()
-        .is_some_and(|k| k.pressed(KeyCode::ShiftLeft) || k.pressed(KeyCode::ShiftRight))
 }
 
 fn strip_owner(ids: &Query<&GradientEditorIds>, strip: Entity) -> Option<Entity> {
@@ -639,21 +803,49 @@ fn on_summary_click(
     }
 }
 
+/// Keys of the strip: Delete, left/right, `[` and `]`, and the undo, copy and paste shortcuts.
 fn on_strip_key(
     ev: On<FocusedInput<KeyboardInput>>,
     ids: Query<&GradientEditorIds>,
     mut editors: Query<&mut GradientEditor>,
+    keys_down: Option<Res<ButtonInput<KeyCode>>>,
+    mut clipboard: Option<ResMut<EditorClipboard>>,
     mut commands: Commands,
 ) {
-    if ev.input.state != ButtonState::Pressed
-        || !matches!(ev.input.key_code, KeyCode::Delete | KeyCode::Backspace)
-    {
+    if ev.input.state != ButtonState::Pressed {
         return;
     }
-    if let Some(root) = strip_owner(&ids, ev.event_target())
-        && let Ok(mut editor) = editors.get_mut(root)
-    {
-        remove_selected(&mut commands, root, &mut editor);
+    let Some(root) = strip_owner(&ids, ev.event_target()) else {
+        return;
+    };
+    let Ok(mut editor) = editors.get_mut(root) else {
+        return;
+    };
+    let code = ev.input.key_code;
+    let (command, shift) = (command_down(&keys_down), shift_down(&keys_down));
+    if let Some(what) = shortcut(code, command, shift) {
+        run_shortcut(what, &mut commands, root, &mut editor, &mut clipboard);
+        return;
+    }
+    let n = editor.gradient.key_list().len();
+    let i = editor.selected.min(n - 1);
+    match code {
+        KeyCode::Delete | KeyCode::Backspace => remove_selected(&mut commands, root, &mut editor),
+        KeyCode::BracketLeft => editor.selected = i.saturating_sub(1),
+        KeyCode::BracketRight => editor.selected = (i + 1).min(n - 1),
+        KeyCode::ArrowLeft | KeyCode::ArrowRight => {
+            let step = if shift { SNAP_T } else { SNAP_T / 10.0 };
+            let (t, _) = editor.gradient.key_list()[i];
+            let t = if code == KeyCode::ArrowLeft {
+                t - step
+            } else {
+                t + step
+            };
+            let mut stops = editor.stops();
+            editor.selected = move_stop(&mut stops, i, t);
+            commit(&mut commands, root, &mut editor, gradient_of(&stops), true);
+        }
+        _ => {}
     }
 }
 
@@ -747,7 +939,7 @@ fn on_handle_drag(
     };
     let Some(drag) = editor.drag else { return };
     let mut t = drag.start_t + ev.distance.x / strip_width(&nodes, i.strip);
-    if shift(&keys_down) {
+    if shift_down(&keys_down) {
         t = super::curve_editor::snap(t, SNAP_T);
     }
     let mut stops = editor.stops();
@@ -783,6 +975,7 @@ fn on_action(
     ev: On<Activate>,
     actions: Query<&Action>,
     mut editors: Query<&mut GradientEditor>,
+    mut clipboard: Option<ResMut<EditorClipboard>>,
     mut commands: Commands,
 ) {
     let Ok(a) = actions.get(ev.entity) else {
@@ -797,6 +990,38 @@ fn on_action(
             commit(&mut commands, a.editor, &mut editor, p.gradient(), true);
         }
         ActionKind::Delete => remove_selected(&mut commands, a.editor, &mut editor),
+        ActionKind::Undo => run_shortcut(
+            Shortcut::Undo,
+            &mut commands,
+            a.editor,
+            &mut editor,
+            &mut clipboard,
+        ),
+        ActionKind::Redo => run_shortcut(
+            Shortcut::Redo,
+            &mut commands,
+            a.editor,
+            &mut editor,
+            &mut clipboard,
+        ),
+        ActionKind::Copy => run_shortcut(
+            Shortcut::Copy,
+            &mut commands,
+            a.editor,
+            &mut editor,
+            &mut clipboard,
+        ),
+        ActionKind::Paste => run_shortcut(
+            Shortcut::Paste,
+            &mut commands,
+            a.editor,
+            &mut editor,
+            &mut clipboard,
+        ),
+        // Rounded down, so the rounded value still fits the peak.
+        ActionKind::FitExposure => {
+            editor.exposure = (fit_exposure(&editor.gradient) * 100.0).floor() / 100.0;
+        }
         ActionKind::Reverse => {
             let mut stops = editor.stops();
             reverse_stops(&mut stops);
@@ -839,6 +1064,25 @@ fn on_position(
     );
 }
 
+fn on_exposure(
+    ev: On<ValueChange<f32>>,
+    fields: Query<&ExposureField>,
+    mut editors: Query<&mut GradientEditor>,
+) {
+    let Ok(ExposureField(root)) = fields.get(ev.source) else {
+        return;
+    };
+    if let Ok(mut editor) = editors.get_mut(*root)
+        && ev.value.is_finite()
+    {
+        editor.exposure = ev.value.clamp(-12.0, 12.0);
+    }
+}
+
+fn round2(v: f32) -> f32 {
+    (v * 100.0).round() / 100.0
+}
+
 /// The color picker changed: recolors the selected stop (linear).
 fn on_color(
     ev: On<ColorChange>,
@@ -878,7 +1122,70 @@ fn summary_text(gradient: &ParticleGradient, open: bool) -> String {
     } else {
         "click the strip to edit"
     };
-    format!("{n} stop{} · {hint}", if n == 1 { "" } else { "s" })
+    let p = peak(gradient);
+    let hdr = if p > 1.0 {
+        format!(" · HDR peak {}", (p * 100.0).round() / 100.0)
+    } else {
+        String::new()
+    };
+    format!("{n} stop{}{hdr} · {hint}", if n == 1 { "" } else { "s" })
+}
+
+/// The orange of a clipped stop's edge and of the strip's clipped band.
+const HDR_EDGE: Color = Color::srgb(1.0, 0.55, 0.1);
+
+/// A stop handle's border: white when selected, orange when the strip clips it, and white under
+/// the pointer.
+fn stop_edge(selected: bool, clipped: bool, hovered: bool) -> Color {
+    if hovered || (selected && !clipped) {
+        Color::WHITE
+    } else if clipped {
+        HDR_EDGE
+    } else {
+        Color::srgb(0.1, 0.1, 0.12)
+    }
+}
+
+/// Repaints the stop handles whose hover state changed.
+pub(crate) fn hover_handles(
+    handles: Query<(&StopHandle, &Hovered, &BackgroundColor, &mut BorderColor), Changed<Hovered>>,
+    editors: Query<&GradientEditor>,
+) {
+    for (h, hov, _, mut bc) in handles {
+        let Ok(e) = editors.get(h.editor) else {
+            continue;
+        };
+        let stops = e.gradient.key_list();
+        let Some((_, c)) = stops.get(h.index) else {
+            continue;
+        };
+        let selected = e.selected == h.index;
+        *bc = BorderColor::all(stop_edge(selected, is_clipped(*c, 0.0), hov.get()));
+    }
+}
+
+/// Gives the strip the focus ring while it holds the keyboard.
+pub(crate) fn focus_rings(
+    mut commands: Commands,
+    focus: Res<InputFocus>,
+    ids: Query<&GradientEditorIds>,
+    mut rings: Local<Vec<Entity>>,
+) {
+    if !focus.is_changed() {
+        return;
+    }
+    let now = focus.get();
+    for i in &ids {
+        let on = now == Some(i.strip);
+        let was = rings.contains(&i.strip);
+        if on && !was {
+            commands.entity(i.strip).insert(border(tokens::FOCUS_RING));
+            rings.push(i.strip);
+        } else if !on && was {
+            commands.entity(i.strip).insert(border(tokens::SLIDER_BAR));
+            rings.retain(|e| *e != i.strip);
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -890,6 +1197,7 @@ pub(crate) fn sync_editors(
         Changed<GradientEditor>,
     >,
     mut nodes: Query<&mut Node>,
+    hovers: Query<&Hovered>,
     mut texts: Query<&mut Text>,
     mut pickers: Query<&mut ColorPicker>,
 ) {
@@ -898,6 +1206,7 @@ pub(crate) fn sync_editors(
         commands.entity(ids.strip).insert(GradientStrip {
             samples: strip_samples(&editor.gradient).to_vec(),
             preview: editor.preview,
+            exposure: editor.exposure,
         });
         let display = if editor.open {
             Display::Flex
@@ -935,6 +1244,8 @@ pub(crate) fn sync_editors(
                         editor: ids.root,
                         index,
                     },
+                    Hovered::default(),
+                    EntityCursor::System(SystemCursorIcon::Grab),
                     ChildOf(ids.stops),
                 ))
                 .observe(on_handle_press)
@@ -947,6 +1258,8 @@ pub(crate) fn sync_editors(
         }
         for (i, (t, c)) in stops.iter().enumerate() {
             let selected = i == editor.selected;
+            let hovered = hovers.get(view.handles[i]).is_ok_and(Hovered::get);
+            let clipped = is_clipped(*c, 0.0);
             let mut opaque = *c;
             opaque.alpha = 1.0;
             commands.entity(view.handles[i]).insert((
@@ -961,12 +1274,8 @@ pub(crate) fn sync_editors(
                     border_radius: BorderRadius::all(Val::Px(3.0)),
                     ..default()
                 },
-                BackgroundColor(linear_to_color(opaque)),
-                BorderColor::all(if selected {
-                    Color::WHITE
-                } else {
-                    Color::srgb(0.1, 0.1, 0.12)
-                }),
+                BackgroundColor(hover_tint(linear_to_color(opaque), hovered)),
+                BorderColor::all(stop_edge(selected, clipped, hovered)),
                 StopHandle {
                     editor: ids.root,
                     index: i,
@@ -997,6 +1306,53 @@ pub(crate) fn sync_editors(
             commands.entity(ids.delete).insert(InteractionDisabled);
         } else {
             commands.entity(ids.delete).remove::<InteractionDisabled>();
+        }
+        for (b, on) in [
+            (ids.undo, editor.history.can_undo()),
+            (ids.redo, editor.history.can_redo()),
+        ] {
+            if on {
+                commands.entity(b).remove::<InteractionDisabled>();
+            } else {
+                commands.entity(b).insert(InteractionDisabled);
+            }
+        }
+        // HDR: the exposure and what the strip clips.
+        let p = peak(&editor.gradient);
+        if let Ok(mut t) = texts.get_mut(ids.hdr_label) {
+            let s = if p > 1.0 {
+                let clipped = stops
+                    .iter()
+                    .filter(|(_, c)| is_clipped(*c, editor.exposure))
+                    .count();
+                if clipped == 0 {
+                    format!("peak {} fits", round2(p))
+                } else {
+                    format!(
+                        "peak {}: {clipped} stop{} clipped (orange)",
+                        round2(p),
+                        if clipped == 1 { "" } else { "s" }
+                    )
+                }
+            } else {
+                String::new()
+            };
+            if t.0 != s {
+                t.0 = s;
+            }
+        }
+        if p > 1.0 {
+            commands.entity(ids.fit).remove::<InteractionDisabled>();
+        } else {
+            commands.entity(ids.fit).insert(InteractionDisabled);
+        }
+        if view.shown_exposure != Some(editor.exposure) {
+            view.shown_exposure = Some(editor.exposure);
+            if focus.get() != Some(ids.exposure) {
+                commands
+                    .entity(ids.exposure)
+                    .insert(NumberInputValue::F32(round2(editor.exposure)));
+            }
         }
     }
 }
@@ -1104,10 +1460,36 @@ mod tests {
         let strip = GradientStrip {
             samples: strip_samples(&GradientPreset::Fire.gradient()).to_vec(),
             preview: Some(0.25),
+            exposure: -2.0,
         };
         let u = strip.uniform();
         assert_eq!(u.samples[10], strip.samples[10]);
         assert_eq!(u.params.y, 0.25);
+        assert_eq!(u.params.z, 0.25, "2^-2");
+    }
+
+    #[test]
+    fn hdr_stops_are_found_and_the_exposure_brings_them_into_range() {
+        let ldr = ParticleGradient::linear(LinearRgba::BLACK, LinearRgba::WHITE);
+        assert_eq!(peak(&ldr), 1.0);
+        assert_eq!(fit_exposure(&ldr), 0.0, "nothing to fit");
+        let hdr = ParticleGradient::keys([
+            (0.0, LinearRgba::new(5.0, 2.0, 0.5, 1.0)),
+            (0.5, LinearRgba::new(8.0, 8.0, 8.0, 0.0)),
+            (1.0, LinearRgba::new(0.2, 0.1, 0.0, 1.0)),
+        ]);
+        assert_eq!(peak(&hdr), 5.0, "a fully transparent stop is not counted");
+        let ev = fit_exposure(&hdr);
+        assert!((ev + 5f32.log2()).abs() < 1e-6);
+        let c = LinearRgba::new(5.0, 2.0, 0.5, 1.0);
+        assert!(is_clipped(c, 0.0));
+        assert!(
+            !is_clipped(c, ev - 1e-3),
+            "at the fitted exposure the peak just fits"
+        );
+        assert!(!is_clipped(LinearRgba::new(9.0, 0.0, 0.0, 0.0), 0.0));
+        assert!(summary_text(&hdr, false).contains("HDR peak 5"));
+        assert!(!summary_text(&ldr, false).contains("HDR"));
     }
 
     #[test]
