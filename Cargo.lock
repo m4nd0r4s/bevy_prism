@@ -4803,8 +4803,12 @@ dependencies = [
  "prism_bevy_compat",
  "prism_compute",
  "prism_gpu",
+ "prism_instances",
  "prism_macros",
+ "prism_material",
+ "prism_particles",
  "prism_shader",
+ "prism_std",
 ]
 
 [[package]]

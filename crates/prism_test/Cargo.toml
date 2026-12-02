@@ -24,6 +24,11 @@ prism_shader.workspace = true
 prism_gpu.workspace = true
 prism_compute.workspace = true
 prism_macros.workspace = true
+# `ParticleSim` (headless particle harness, `src/particles.rs`).
+prism_particles.workspace = true
+prism_std.workspace = true
+prism_instances.workspace = true
+prism_material.workspace = true
 # Golden images (PNG). Depending on `png` directly avoids enabling `image`'s `png` feature (it would recompile Bevy).
 png = "0.18.1"
 

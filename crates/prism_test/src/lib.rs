@@ -42,6 +42,9 @@
 //! [`Tolerance`] tolerances. With the `2d` feature, `preview2d` does the same with a `Camera2d`
 //! (`GpuTestContext::render_preview_2d`); [`PreviewSettings::post`] puts post-processing effects
 //! on the preview camera (Phase 5 §6.1).
+//!
+//! [`ParticleSim`] ([`particles`], V6) steps a particle module for N fixed steps, headless, and
+//! reads the particles back as the module's layout (`docs/guide/vfx.md`, "Testing a module").
 
 #![warn(missing_docs)]
 
@@ -71,6 +74,7 @@ pub use prism_macros::prism_test;
 pub mod golden;
 pub mod hot;
 pub mod logs;
+pub mod particles;
 pub mod preview;
 #[cfg(feature = "2d")]
 pub mod preview2d;
@@ -78,6 +82,7 @@ pub mod preview2d;
 pub use golden::{ImageDiff, Rgba8Image, Tolerance};
 pub use hot::HotAssets;
 pub use logs::CapturedLog;
+pub use particles::{ParticleSim, SimStats};
 pub use preview::{
     PrepassSet, PreviewAnchors, PreviewPost, PreviewScene, PreviewSession, PreviewSettings,
     row_materials,
