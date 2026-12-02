@@ -722,7 +722,7 @@ commands.play_vfx(explosion, Transform::from_xyz(0.0, 1.0, 0.0));
         "boom":      Event(name: "ExplosionStarted"),
     },
 
-    lod: (cull_distance: 90.0, reduce_from: 45.0, min_spawn_scale: 0.4),
+    lod: (cull_distance: 90.0, reduce_from: 45.0, min_spawn_scale: 0.4),   // and optionally: radius: 3.0, cull_below: 0.02, reduce_below: 0.08 (screen size)
 )
 ```
 
@@ -792,7 +792,9 @@ fn settings(mut q: ResMut<VfxQuality>) { q.set_level(QualityLevel::Epic); }
 
 `VfxQuality { level, spawn_scale, budget_scale, shake_scale }`: `spawn_scale` multiplies every spawner of every player **live** (a burst never rounds down to nothing while it is above zero; Low is 0.25, Epic 1.5); `budget_scale` multiplies the budget of an emitter type **when the type is created** (an arena cannot be resized under live instances, so size budgets for High and expect Low to start with half); `min_quality` on an emitter or a track switches it on from that level (live). A reload that rebuilds types uses the current budget scale.
 
-`lod: (cull_distance, reduce_from, min_spawn_scale)` is per effect and measured from the nearest active camera: between `reduce_from` and `cull_distance` the spawn scale falls linearly to `min_spawn_scale`; past `cull_distance` the player stops spawning, is not drawn and its tracks are off (`VfxPlayer::is_lod_culled()`). Combine it with `Emitter::bounds` (frustum culling) and the budgets.
+`lod: (cull_distance, reduce_from, min_spawn_scale)` is per effect and measured from the nearest active camera: between `reduce_from` and `cull_distance` the spawn scale falls linearly to `min_spawn_scale`; past `cull_distance` the player stops spawning, is not drawn and its tracks are off (`VfxPlayer::is_lod_culled()`). 
+
+The **screen-size** rule is optional and goes in the same `Lod` (`Lod::new(..).with_screen_size(radius, cull_below, reduce_below)`, or `radius`, `cull_below` and `reduce_below` in the file): the effect is a sphere of `radius` meters, and its projected size is the fraction of the viewport's height its diameter covers (`radius / (distance * tan(fov / 2))`; `radius / half the view's height` for an orthographic camera). Below `reduce_below` the rate falls linearly to `min_spawn_scale` at `cull_below`, and below `cull_below` the effect is off. It follows the lens, so a sniper scope brings a far fire back where a distance would not; the camera that sees the effect biggest decides, and the smaller of the two rules' scales wins. `ParticleEmitter::with_lod` takes the same `Lod`. Combine it with `Emitter::bounds` (frustum culling) and the budgets.
 
 ### Hot reload
 

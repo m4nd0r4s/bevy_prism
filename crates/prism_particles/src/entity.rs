@@ -81,19 +81,96 @@ impl Default for ParticleEmitterQuality {
     }
 }
 
-/// Distance LOD of an effect or a [`ParticleEmitter`], measured from the nearest active camera.
+/// Distance and screen-size LOD of an effect or a [`ParticleEmitter`].
 ///
-/// Between `reduce_from` and `cull_distance` the spawners scale down linearly to
-/// `min_spawn_scale`; past `cull_distance` the effect stops spawning and is not drawn (what is
-/// alive finishes unseen), and its tracks are off.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+/// **Distance**, from the nearest active camera: between `reduce_from` and `cull_distance` the
+/// spawners scale down linearly to `min_spawn_scale`; past `cull_distance` the effect stops
+/// spawning and is not drawn (what is alive finishes unseen), and its tracks are off.
+///
+/// **Screen size** (optional), from the camera that sees the effect biggest: the effect is a
+/// sphere of `radius` meters, and its projected size is the fraction of the viewport's height its
+/// diameter covers (`radius / (distance * tan(fov / 2))` for a perspective camera,
+/// `radius / half the view's height` for an orthographic one). Below `reduce_below` the spawn scale
+/// falls linearly to `min_spawn_scale` at `cull_below`, and below `cull_below` the effect is off. It
+/// follows the field of view, so zooming in brings a far effect back, which a distance does not.
+/// Both rules can be set; the smaller scale wins and either can cull.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Lod {
     /// Beyond this distance (m) the effect is off.
     pub cull_distance: Option<f32>,
     /// From this distance (m) the spawn rate starts to fall.
     pub reduce_from: Option<f32>,
-    /// The spawn scale at `cull_distance` (`0.25` keeps a quarter of the particles).
+    /// The spawn scale at `cull_distance` and at `cull_below` (`0.25` keeps a quarter of the
+    /// particles).
     pub min_spawn_scale: f32,
+    /// The radius (m) of the sphere that bounds the effect, for the screen-size rule.
+    pub radius: f32,
+    /// Below this projected size (a fraction of the viewport's height) the effect is off.
+    pub cull_below: Option<f32>,
+    /// From this projected size down the spawn rate starts to fall.
+    pub reduce_below: Option<f32>,
+}
+
+impl Default for Lod {
+    fn default() -> Self {
+        Self::NONE
+    }
+}
+
+/// A camera as [`Lod`] sees it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LodCamera {
+    /// Where the camera is.
+    pub position: Vec3,
+    /// How its projection scales sizes.
+    pub view: LodView,
+}
+
+/// How a camera's projection turns a size into a screen size.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LodView {
+    /// `1 / tan(fov / 2)`: a size shrinks with the distance.
+    Perspective {
+        /// `1 / tan(vertical fov / 2)`.
+        cot_half_fov: f32,
+    },
+    /// A size does not depend on the distance: `size / half_height`.
+    Orthographic {
+        /// Half the height of the view (m).
+        half_height: f32,
+    },
+}
+
+impl LodCamera {
+    /// The camera at `transform` with `projection` (a perspective one, by default: Bevy's
+    /// `Camera3d` default is 45 degrees).
+    pub fn of(transform: &GlobalTransform, projection: Option<&Projection>) -> Self {
+        let view = match projection {
+            Some(Projection::Orthographic(o)) => LodView::Orthographic {
+                half_height: (o.area.height() * 0.5).max(f32::EPSILON),
+            },
+            Some(Projection::Perspective(p)) => LodView::Perspective {
+                cot_half_fov: 1.0 / (p.fov * 0.5).tan().max(f32::EPSILON),
+            },
+            _ => LodView::Perspective {
+                cot_half_fov: 1.0 / (std::f32::consts::FRAC_PI_4 * 0.5).tan(),
+            },
+        };
+        Self {
+            position: transform.translation(),
+            view,
+        }
+    }
+
+    /// The fraction of the viewport's height a sphere of `radius` at `at` covers.
+    pub fn projected(&self, radius: f32, at: Vec3) -> f32 {
+        match self.view {
+            LodView::Perspective { cot_half_fov } => {
+                radius * cot_half_fov / self.position.distance(at).max(f32::EPSILON)
+            }
+            LodView::Orthographic { half_height } => radius / half_height,
+        }
+    }
 }
 
 impl Lod {
@@ -102,6 +179,9 @@ impl Lod {
         cull_distance: None,
         reduce_from: None,
         min_spawn_scale: 1.0,
+        radius: 1.0,
+        cull_below: None,
+        reduce_below: None,
     };
 
     /// Off beyond `cull_distance`, with the rate falling from `reduce_from` to `min_spawn_scale`.
@@ -110,7 +190,73 @@ impl Lod {
             cull_distance: Some(cull_distance),
             reduce_from: Some(reduce_from),
             min_spawn_scale,
+            ..Self::NONE
         }
+    }
+
+    /// Adds the screen-size rule to this LOD: the effect is a sphere of `radius` meters; below
+    /// `reduce_below` (a fraction of the viewport's height) the rate falls, and below
+    /// `cull_below` it is off.
+    pub fn with_screen_size(mut self, radius: f32, cull_below: f32, reduce_below: f32) -> Self {
+        self.radius = radius.max(0.0);
+        self.cull_below = Some(cull_below);
+        self.reduce_below = Some(reduce_below.max(cull_below));
+        self
+    }
+
+    /// Is any rule set?
+    pub fn is_active(&self) -> bool {
+        self.cull_distance.is_some()
+            || self.reduce_from.is_some()
+            || self.cull_below.is_some()
+            || self.reduce_below.is_some()
+    }
+
+    /// `(spawn scale, culled)` for an effect at `here`, seen by `cameras` (only the active
+    /// ones): the distance rule from the nearest, the screen-size rule from the camera that sees
+    /// it biggest; the smaller scale wins and either can cull.
+    pub fn evaluate(&self, here: Vec3, cameras: &[LodCamera]) -> (f32, bool) {
+        if cameras.is_empty() || !self.is_active() {
+            return (1.0, false);
+        }
+        let nearest = cameras
+            .iter()
+            .map(|c| c.position.distance(here))
+            .fold(f32::INFINITY, f32::min);
+        let (mut scale, mut culled) = self.at(nearest);
+        if self.cull_below.is_some() || self.reduce_below.is_some() {
+            let biggest = cameras
+                .iter()
+                .map(|c| c.projected(self.radius, here))
+                .fold(0.0f32, f32::max);
+            let (s, c) = self.at_screen(biggest);
+            scale = scale.min(s);
+            culled |= c;
+        }
+        (scale, culled)
+    }
+
+    /// `(spawn scale, culled)` for an effect whose projected size is `size` (a fraction of the
+    /// viewport's height).
+    pub fn at_screen(&self, size: f32) -> (f32, bool) {
+        if self.cull_below.is_some_and(|c| size < c) {
+            return (0.0, true);
+        }
+        let Some(from) = self.reduce_below else {
+            return (1.0, false);
+        };
+        if size >= from {
+            return (1.0, false);
+        }
+        let end = self
+            .cull_below
+            .unwrap_or(from * 0.5)
+            .min(from - f32::EPSILON);
+        let f = ((from - size) / (from - end)).clamp(0.0, 1.0);
+        (
+            1.0 + (self.min_spawn_scale.clamp(0.0, 1.0) - 1.0) * f,
+            false,
+        )
     }
 
     /// `(spawn scale, culled)` at `distance` meters.
@@ -268,29 +414,22 @@ fn drive(
     mut types: ResMut<ParticleTypes>,
     mut failed: ResMut<Failed>,
     quality: Res<ParticleEmitterQuality>,
-    cameras: Query<(&GlobalTransform, &Camera)>,
+    cameras: Query<(&GlobalTransform, &Camera, Option<&Projection>)>,
     mut q: Query<EmitterQuery>,
 ) {
     let dt_frame = time.delta_secs().min(1.0 / 30.0);
-    let camera_positions: Vec<Vec3> = cameras
+    let lod_cameras: Vec<LodCamera> = cameras
         .iter()
-        .filter(|(_, c)| c.is_active)
-        .map(|(g, _)| g.translation())
+        .filter(|(_, c, _)| c.is_active)
+        .map(|(g, _, p)| LodCamera::of(g, p))
         .collect();
     for (entity, e, state, g, local, child, visibility) in &mut q {
         let matrix = world_matrix(g, local, child);
         // Quality and distance scale the spawners; hidden or far away is not drawn.
         let mut spawn_scale = e.spawn_scale * quality.spawn_scale;
         let mut visible = visibility.is_none_or(|v| v.get());
-        if !camera_positions.is_empty()
-            && (e.lod.cull_distance.is_some() || e.lod.reduce_from.is_some())
-        {
-            let here = matrix.w_axis.truncate();
-            let nearest = camera_positions
-                .iter()
-                .map(|c| c.distance(here))
-                .fold(f32::INFINITY, f32::min);
-            let (scale, culled) = e.lod.at(nearest);
+        if e.lod.is_active() {
+            let (scale, culled) = e.lod.evaluate(matrix.w_axis.truncate(), &lod_cameras);
             spawn_scale *= scale;
             visible &= !culled;
         }

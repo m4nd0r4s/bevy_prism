@@ -105,7 +105,9 @@ pub use arena::{
 pub use curve::{Curve, Gradient};
 pub use curve::{Interpolation, LUT_SAMPLES, ParticleCurve, ParticleGradient};
 pub use emitter::{Bounds, BudgetPolicy, Collide, Emitter, EmitterType, Spawn, SpawnKind};
-pub use entity::{Lod, ParticleEmitter, ParticleEmitterQuality, ParticleEmitterState};
+pub use entity::{
+    Lod, LodCamera, LodView, ParticleEmitter, ParticleEmitterQuality, ParticleEmitterState,
+};
 pub use fields::{ConstructError, ModuleEntry, ParticleModuleRegistry};
 pub use kernels::{
     lut_functions, sim_asset_path, sim_handle, sim_source, user_module_path, world_source,

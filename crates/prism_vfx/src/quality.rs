@@ -104,7 +104,7 @@ impl Default for VfxQuality {
     }
 }
 
-pub use prism_particles::Lod;
+pub use prism_particles::{Lod, LodCamera, LodView};
 
 #[cfg(test)]
 mod tests {
@@ -139,5 +139,53 @@ mod tests {
         assert_eq!(lod.at(100.0), (0.25, false));
         assert_eq!(lod.at(100.1), (0.0, true));
         assert_eq!(Lod::NONE.at(1.0e6), (1.0, false));
+    }
+
+    #[test]
+    fn screen_size_falls_linearly_then_culls() {
+        let lod = Lod::NONE.with_screen_size(2.0, 0.1, 0.3);
+        assert_eq!(lod.at_screen(0.5), (1.0, false));
+        assert_eq!(lod.at_screen(0.3), (1.0, false));
+        let (mid, culled) = lod.at_screen(0.2);
+        // Halfway between 0.3 and 0.1, to the default `min_spawn_scale` of 1: no change.
+        assert!(!culled && (mid - 1.0).abs() < 1e-6, "{mid}");
+        let lod = Lod {
+            min_spawn_scale: 0.5,
+            ..lod
+        };
+        let (mid, culled) = lod.at_screen(0.2);
+        assert!(!culled && (mid - 0.75).abs() < 1e-5, "{mid}");
+        assert_eq!(lod.at_screen(0.1), (0.5, false));
+        assert_eq!(lod.at_screen(0.09), (0.0, true));
+    }
+
+    #[test]
+    fn the_screen_rule_uses_the_camera_that_sees_it_biggest_and_the_fov() {
+        use bevy::prelude::Vec3;
+        let lod = Lod::NONE.with_screen_size(2.0, 0.1, 0.3);
+        let cam = |z: f32, fov: f32| LodCamera {
+            position: Vec3::new(0.0, 0.0, z),
+            view: LodView::Perspective {
+                cot_half_fov: 1.0 / (fov * 0.5).tan(),
+            },
+        };
+        let here = Vec3::ZERO;
+        let wide = std::f32::consts::FRAC_PI_4;
+        // 2 m at 60 m with a 45 degree lens: 0.08 of the screen: off.
+        assert!(lod.evaluate(here, &[cam(60.0, wide)]).1);
+        // Another camera, close, sees it: on.
+        assert!(!lod.evaluate(here, &[cam(60.0, wide), cam(5.0, wide)]).1);
+        // A narrow lens brings it back.
+        assert!(!lod.evaluate(here, &[cam(60.0, 0.2)]).1);
+        // Orthographic: the distance does not matter, the view's height does.
+        let ortho = |half_height: f32| LodCamera {
+            position: Vec3::new(0.0, 0.0, 500.0),
+            view: LodView::Orthographic { half_height },
+        };
+        assert!(!lod.evaluate(here, &[ortho(5.0)]).1, "2 / 5 = 0.4");
+        assert!(lod.evaluate(here, &[ortho(50.0)]).1, "2 / 50 = 0.04");
+        // No cameras, or no rule: no LOD.
+        assert_eq!(lod.evaluate(here, &[]), (1.0, false));
+        assert_eq!(Lod::NONE.evaluate(here, &[cam(60.0, wide)]), (1.0, false));
     }
 }

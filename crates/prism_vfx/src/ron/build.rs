@@ -974,7 +974,14 @@ pub fn build_vfx(
         let f = b.fields(
             n,
             "lod",
-            &["cull_distance", "reduce_from", "min_spawn_scale"],
+            &[
+                "cull_distance",
+                "reduce_from",
+                "min_spawn_scale",
+                "radius",
+                "cull_below",
+                "reduce_below",
+            ],
         )?;
         let mut lod = Lod::NONE;
         for (k, v) in f {
@@ -983,6 +990,9 @@ pub fn build_vfx(
             match k.name.as_str() {
                 "cull_distance" => lod.cull_distance = Some(x),
                 "reduce_from" => lod.reduce_from = Some(x),
+                "radius" => lod.radius = x.max(0.0),
+                "cull_below" => lod.cull_below = Some(x),
+                "reduce_below" => lod.reduce_below = Some(x),
                 _ => lod.min_spawn_scale = x,
             }
         }

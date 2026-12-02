@@ -430,6 +430,53 @@ fn the_distance_lod_scales_and_culls(gpu: &mut GpuTestContext) {
     assert!(!culled(gpu, near) && !culled(gpu, mid) && culled(gpu, far));
 }
 
+/// The screen-size rule (prism-9g0.43): the same distance is on screen or not depending on the
+/// camera's field of view.
+#[prism_test]
+fn the_screen_size_lod_follows_the_field_of_view(gpu: &mut GpuTestContext) {
+    setup(gpu);
+    let camera = gpu.spawn((
+        Camera3d::default(),
+        Transform::from_xyz(0.0, 0.0, 0.0).looking_at(Vec3::NEG_Z, Vec3::Y),
+    ));
+    let s = steady(gpu, 100.0);
+    // 2 m wide: 0.97 of the screen at 5 m, 0.24 at 20 m (the rate falls), 0.08 at 60 m (off).
+    let vfx = add_vfx(
+        gpu,
+        Vfx::new()
+            .duration(5.0)
+            .lod(Lod::new(1000.0, 1000.0, 0.5).with_screen_size(2.0, 0.1, 0.3))
+            .emitter(
+                "core",
+                Emitter::new(s)
+                    .capacity(256)
+                    .budget(256 * 4)
+                    .spawn(Spawn::burst(100))
+                    .max_lifetime(100.0)
+                    .with_stats(),
+            ),
+    );
+    gpu.update_n(3);
+    let near = play(gpu, &vfx, Vec3::new(0.0, 0.0, -5.0));
+    let mid = play(gpu, &vfx, Vec3::new(0.0, 0.0, -20.0));
+    let far = play(gpu, &vfx, Vec3::new(0.0, 0.0, -60.0));
+    running(gpu, "steady");
+    gpu.update_n(30);
+    let culled = |gpu: &GpuTestContext, e| gpu.world().get::<VfxPlayer>(e).unwrap().is_lod_culled();
+    assert!(!culled(gpu, near) && !culled(gpu, mid) && culled(gpu, far));
+    // 100 + 85 (0.3 of the way down to half) + 0.
+    assert_eq!(alive_of(gpu, "steady"), 185);
+    // Zooming in (a narrow field of view) brings the far effect back on screen.
+    gpu.world_mut()
+        .entity_mut(camera)
+        .insert(Projection::Perspective(PerspectiveProjection {
+            fov: 0.2,
+            ..default()
+        }));
+    gpu.update_n(3);
+    assert!(!culled(gpu, far), "60 m away, zoomed in: on screen");
+}
+
 #[prism_test]
 fn a_reload_keeps_live_players_unless_a_type_changed(gpu: &mut GpuTestContext) {
     setup(gpu);

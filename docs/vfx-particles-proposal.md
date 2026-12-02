@@ -894,3 +894,7 @@ Polish pass 2 ("modules, assets and systems"), as built. Guide: [`docs/guide/vfx
 **Typed parameters (prism-9g0.40)**
 
 - `VfxParams` is a trait with one method (`named() -> Vec<(&'static str, ParamValue)>`), implemented by hand as §3.2 says (no derive). `VfxPlayer::{with_params_of, params_mut::<T>, params_of::<T>}`; the player keeps a type-erased clone-able box and a `PreUpdate` system (`sync_typed_params`, before the players) writes its values over the named ones every frame, so a typed value wins for the same name and the rest of the machinery (slots, tracks, reports) is unchanged. `params_mut` is `T::default()` when there is none (and replaces another type). A typed struct that names a parameter the Vfx lacks is reported once like a named one.
+
+**Screen-size LOD (prism-9g0.43)**
+
+- `Lod` gained `radius`, `cull_below` and `reduce_below` (and lost `Default`'s derive for a manual one: `NONE`): the effect is a sphere of `radius` meters and its projected size is the fraction of the viewport's height its diameter covers, `radius * cot(fov / 2) / distance` (perspective) or `radius / half the view's height` (orthographic), from `LodCamera::of(&GlobalTransform, Option<&Projection>)`; `Lod::evaluate(position, &cameras)` takes the distance rule from the nearest camera and the screen rule from the camera that sees the effect biggest, the smaller scale wins and either culls. Players and `ParticleEmitter`s share it. A custom projection is read as Bevy's default 45 degree lens.

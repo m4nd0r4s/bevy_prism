@@ -18,8 +18,8 @@ use bevy::ecs::system::SystemParam;
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use prism_particles::{
-    Emitter, EmitterType, EventKind, InstanceId, InstanceInput, ParticleSystems, ParticleTypes,
-    SpawnKind, StartError,
+    Emitter, EmitterType, EventKind, InstanceId, InstanceInput, LodCamera, ParticleSystems,
+    ParticleTypes, SpawnKind, StartError,
 };
 
 use crate::params::{ErasedParams, ParamSet, ParamValue, VfxParams};
@@ -1090,7 +1090,7 @@ fn players(
     vfxs: Res<Assets<Vfx>>,
     server: Option<Res<AssetServer>>,
     quality: Res<VfxQuality>,
-    cameras: Query<(&Camera, &GlobalTransform)>,
+    cameras: Query<(&Camera, &GlobalTransform, Option<&Projection>)>,
     mut types: ResMut<ParticleTypes>,
     mut rts: ResMut<Runtimes>,
     mut removed: RemovedComponents<VfxPlayer>,
@@ -1102,10 +1102,10 @@ fn players(
         Has<ChildOf>,
     )>,
 ) {
-    let camera_positions: Vec<Vec3> = cameras
+    let lod_cameras: Vec<LodCamera> = cameras
         .iter()
-        .filter(|(c, _)| c.is_active)
-        .map(|(_, g)| g.translation())
+        .filter(|(c, _, _)| c.is_active)
+        .map(|(_, g, p)| LodCamera::of(g, p))
         .collect();
     for e in removed.read() {
         if let Some(mut rt) = rts.map.remove(&e) {
@@ -1300,15 +1300,8 @@ fn players(
         let (mut spawn_scale, mut lod_culled) = (quality.spawn_scale, false);
         if let Some(v) = vfx {
             ParamSet::resolve(&v.params, &p.named).write_slots(&v.params, &mut slots);
-            if !camera_positions.is_empty()
-                && (v.lod.cull_distance.is_some() || v.lod.reduce_from.is_some())
-            {
-                let here = xf.translation();
-                let nearest = camera_positions
-                    .iter()
-                    .map(|c| c.distance(here))
-                    .fold(f32::INFINITY, f32::min);
-                let (scale, culled) = v.lod.at(nearest);
+            if v.lod.is_active() {
+                let (scale, culled) = v.lod.evaluate(xf.translation(), &lod_cameras);
                 spawn_scale *= scale;
                 lod_culled = culled;
             }
