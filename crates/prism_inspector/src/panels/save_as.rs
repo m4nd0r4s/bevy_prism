@@ -19,12 +19,34 @@ use crate::widgets::style::{InspectorFonts, TextStyle, bg, border, column, row, 
 
 /// Extension every saved material has.
 pub const MAT_EXT: &str = ".mat.ron";
+/// Extension of a saved particle module (a one-emitter `.vfx.ron`).
+pub const VFX_EXT: &str = ".vfx.ron";
+
+/// What the dialog saves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SaveKind {
+    /// A material (`.mat.ron`).
+    Material,
+    /// A particle module built in code (a `.vfx.ron`, `prism_vfx::save::save_module_as`).
+    VfxModule,
+}
+
+impl SaveKind {
+    fn ext(self) -> &'static str {
+        match self {
+            Self::Material => MAT_EXT,
+            Self::VfxModule => VFX_EXT,
+        }
+    }
+}
 
 /// The dialog (root entity).
 #[derive(Component, Clone, Debug)]
 pub struct SaveAsDialog {
-    /// The material being saved.
+    /// The material (or module asset) being saved.
     pub material: UntypedAssetId,
+    /// What it is.
+    pub kind: SaveKind,
 }
 
 /// The path field (the entity with `EditableText`).
@@ -46,14 +68,20 @@ pub struct SaveAsCancel;
 /// The asset path to write for what the user typed: trimmed, `.mat.ron` appended when missing.
 /// `None` when the field is empty.
 pub fn normalize_path(typed: &str) -> Option<String> {
+    normalize_path_for(SaveKind::Material, typed)
+}
+
+/// [`normalize_path`] for any [`SaveKind`] (its extension is appended when missing).
+pub fn normalize_path_for(kind: SaveKind, typed: &str) -> Option<String> {
+    let ext = kind.ext();
     let t = typed.trim().trim_start_matches('/');
-    if t.is_empty() || t == MAT_EXT {
+    if t.is_empty() || t == ext {
         return None;
     }
-    Some(if t.ends_with(MAT_EXT) {
+    Some(if t.ends_with(ext) {
         t.to_string()
     } else {
-        format!("{t}{MAT_EXT}")
+        format!("{t}{ext}")
     })
 }
 
@@ -65,6 +93,7 @@ pub fn open(
     existing: &Query<Entity, With<SaveAsDialog>>,
     material: UntypedAssetId,
     default_path: &str,
+    kind: SaveKind,
 ) -> Entity {
     for e in existing.iter() {
         commands.entity(e).despawn();
@@ -84,7 +113,7 @@ pub fn open(
             BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.55)),
             // Above the inspector (1000) and the Feathers menu layer.
             GlobalZIndex(1050),
-            SaveAsDialog { material },
+            SaveAsDialog { material, kind },
             Name::new("prism_inspector: save as dialog"),
         ))
         .id();
@@ -103,13 +132,23 @@ pub fn open(
         ))
         .id();
     commands.spawn((
-        text(fonts, "Save material as", TextStyle::Header),
+        text(
+            fonts,
+            match kind {
+                SaveKind::Material => "Save material as",
+                SaveKind::VfxModule => "Save module as",
+            },
+            TextStyle::Header,
+        ),
         ChildOf(boxed),
     ));
     commands.spawn((
         text(
             fonts,
-            "Asset path (relative to assets/); `.mat.ron` is added if missing",
+            format!(
+                "Asset path (relative to assets/); `{}` is added if missing",
+                kind.ext()
+            ),
             TextStyle::Dim,
         ),
         ChildOf(boxed),
@@ -177,14 +216,24 @@ fn on_confirm(
     let Some(path) = inputs
         .get(input)
         .ok()
-        .and_then(|t| normalize_path(&t.value().to_string()))
+        .and_then(|t| normalize_path_for(dialog.kind, &t.value().to_string()))
     else {
         return;
     };
-    out.write(InspectorCommand::SaveAs {
-        material: dialog.material,
-        path,
-    });
+    match dialog.kind {
+        SaveKind::Material => {
+            out.write(InspectorCommand::SaveAs {
+                material: dialog.material,
+                path,
+            });
+        }
+        SaveKind::VfxModule => {
+            let asset = dialog.material;
+            commands.queue(move |world: &mut World| {
+                super::particles::save_module_as_path(world, asset, path);
+            });
+        }
+    }
     commands.entity(root).despawn();
 }
 
@@ -193,6 +242,7 @@ pub(crate) fn update(
     mut commands: Commands,
     keys: Option<Res<ButtonInput<KeyCode>>>,
     dialogs: Query<(Entity, &SavePathInput)>,
+    kinds: Query<&SaveAsDialog>,
     inputs: Query<&EditableText>,
     mut status: Query<&mut Text, With<SavePathStatus>>,
     store: Option<Res<MatSaveStore>>,
@@ -201,6 +251,7 @@ pub(crate) fn update(
     let Ok((root, input)) = dialogs.single() else {
         return;
     };
+    let kind = kinds.get(root).map_or(SaveKind::Material, |d| d.kind);
     if keys.is_some_and(|k| k.just_pressed(KeyCode::Escape)) {
         commands.entity(root).despawn();
         return;
@@ -208,7 +259,7 @@ pub(crate) fn update(
     let (Ok(typed), Ok(mut line)) = (inputs.get(input.0), status.single_mut()) else {
         return;
     };
-    let s = match normalize_path(&typed.value().to_string()) {
+    let s = match normalize_path_for(kind, &typed.value().to_string()) {
         None => "type a path".to_string(),
         Some(p) => {
             let path = bevy::asset::AssetPath::from(p.clone());

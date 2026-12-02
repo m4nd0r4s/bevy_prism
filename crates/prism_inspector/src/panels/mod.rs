@@ -16,6 +16,7 @@ pub mod materials;
 pub mod particles;
 pub mod save_as;
 pub mod textures;
+pub mod vfx;
 
 use bevy::asset::UntypedAssetId;
 use bevy::ecs::template::EntityTemplate;
@@ -53,11 +54,14 @@ pub enum Panel {
     Errors,
     /// Particle modules: their assets and fields, edited live ([`particles`]).
     Particles,
+    /// Effects and emitters that are alive: timeline, solo and mute, parameters, diagnostics,
+    /// module usage, the particle picker ([`vfx`]).
+    Vfx,
 }
 
 impl Panel {
     /// All of them, in tab order.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Materials,
         Self::Compute,
         Self::Buffers,
@@ -65,6 +69,7 @@ impl Panel {
         Self::Graph,
         Self::Errors,
         Self::Particles,
+        Self::Vfx,
     ];
 
     /// Tab title.
@@ -77,6 +82,7 @@ impl Panel {
             Self::Graph => "Graph",
             Self::Errors => "Errors",
             Self::Particles => "Particles",
+            Self::Vfx => "VFX",
         }
     }
 
@@ -104,6 +110,8 @@ pub struct InspectorUi {
     pub error: Option<usize>,
     /// Selected particle module asset.
     pub particle: Option<UntypedAssetId>,
+    /// Selected `VfxPlayer` or `ParticleEmitter` entity (VFX panel).
+    pub vfx: Option<Entity>,
     /// UI entities (built on first open).
     pub(crate) ui: Option<UiEntities>,
     /// Buffer whose read (`ReadBuffer`) was requested by the Buffers panel, with the detail built;
@@ -117,11 +125,11 @@ pub(crate) struct UiEntities {
     pub root: Entity,
     pub tabs: Entity,
     /// Per-panel container (shown/hidden): the scroll area plus its scrollbar.
-    pub bodies: [Entity; 7],
+    pub bodies: [Entity; 8],
     /// Per-panel scroll area (list + details), the target of the wheel and of the scrollbar.
-    pub scrolls: [Entity; 7],
-    pub lists: [Entity; 7],
-    pub details: [Entity; 7],
+    pub scrolls: [Entity; 8],
+    pub lists: [Entity; 8],
+    pub details: [Entity; 8],
     pub debug_bar: Entity,
 }
 
@@ -184,6 +192,8 @@ pub enum InspectorUiCommand {
     SelectError(usize),
     /// Selects a particle module asset.
     SelectParticle(UntypedAssetId),
+    /// Selects a `VfxPlayer` or `ParticleEmitter` entity in the VFX panel.
+    SelectVfx(Entity),
 }
 
 /// The Feathers menu layer (`GlobalZIndex(100)`) is below the inspector root (1000): a drop-down
@@ -241,6 +251,7 @@ fn apply_ui_commands(world: &mut World) {
             InspectorUiCommand::SelectParticle(id) => {
                 world.resource_mut::<InspectorUi>().particle = Some(id)
             }
+            InspectorUiCommand::SelectVfx(e) => world.resource_mut::<InspectorUi>().vfx = Some(e),
         }
     }
 }
@@ -294,6 +305,7 @@ fn list_columns(p: Panel) -> (&'static [&'static str], &'static [f32]) {
         Panel::Graph => (&["node", "kind", "stage", "#"], &[170.0, 70.0, 110.0]),
         Panel::Errors => (&["source", "owner", "message", "n"], &[60.0, 110.0, 220.0]),
         Panel::Particles => (&["module", "type", "asset"], &[100.0, 120.0]),
+        Panel::Vfx => (&["effect", "kind", "state", "time"], &[160.0, 60.0, 80.0]),
     }
 }
 
@@ -354,10 +366,10 @@ fn build_ui(world: &mut World) {
                 ChildOf(root),
             ))
             .id();
-        let mut bodies = [Entity::PLACEHOLDER; 7];
-        let mut scrolls = [Entity::PLACEHOLDER; 7];
-        let mut lists = [Entity::PLACEHOLDER; 7];
-        let mut details = [Entity::PLACEHOLDER; 7];
+        let mut bodies = [Entity::PLACEHOLDER; 8];
+        let mut scrolls = [Entity::PLACEHOLDER; 8];
+        let mut lists = [Entity::PLACEHOLDER; 8];
+        let mut details = [Entity::PLACEHOLDER; 8];
         for (i, p) in Panel::ALL.iter().enumerate() {
             let body = c
                 .spawn((
@@ -409,7 +421,7 @@ fn build_ui(world: &mut World) {
             let rows = match p {
                 Panel::Graph => 4,
                 // A handful of module assets: the fields need the room.
-                Panel::Particles => 3,
+                Panel::Particles | Panel::Vfx => 3,
                 _ => LIST_ROWS,
             };
             let list = spawn_virtual_table(&mut c, &fonts, scroll, cols, widths, 0, rows);
@@ -478,6 +490,10 @@ fn select_row(world: &mut World, p: Panel, row: u64) {
             particles::select_row(world, row);
             None
         }
+        Panel::Vfx => {
+            vfx::select_row(world, row);
+            None
+        }
     };
     if let Some(c) = cmd {
         world.write_message(c);
@@ -505,6 +521,12 @@ pub(crate) fn build(app: &mut App) {
             (
                 particles::collect,
                 particles::update,
+                vfx::update,
+                particles::sync_header,
+                particles::refresh_dirty,
+                vfx::collect.run_if(vfx::vfx_present),
+                vfx::refresh_unsaved.run_if(vfx::vfx_present),
+                vfx::apply_commands.run_if(vfx::vfx_present),
                 materials::update,
                 compute::update,
                 buffers::update,
@@ -527,6 +549,7 @@ pub(crate) fn build(app: &mut App) {
     debug_bar::build(app);
     textures::build(app);
     particles::build(app);
+    vfx::build(app);
     // `PRISM_INSPECTOR=1` (or `=<panel>`) opens the inspector at startup.
     if let Ok(v) = std::env::var("PRISM_INSPECTOR") {
         app.add_systems(

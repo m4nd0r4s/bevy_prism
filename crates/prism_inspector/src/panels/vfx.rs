@@ -1,0 +1,1461 @@
+//! The VFX panel (V6, `docs/vfx-particles-proposal.md` §4.1): the effects and emitters that are
+//! alive, with
+//!
+//! - a **timeline** on the selected effect: play, pause, step, restart and a scrub slider
+//!   (`VfxPlayer::seek`; every player of the same effect follows when "all players" is on);
+//! - **solo and mute** per emitter and per track (`VfxPlayer::mute` / `solo`);
+//! - the effect's **parameters**, edited live per player;
+//! - the **numbers** of each emitter type: dispatches, slices, live and drawn, budget saturation
+//!   (with a warning), collisions, hits dropped, events written, delivered and lost, the grid;
+//! - **module usage**: which effects, sets and entities use each module asset, with a button to
+//!   edit the asset in the Particles panel;
+//! - the **particle picker** (a click on the scene) and the **NaN/Inf check** of every attribute
+//!   (`prism_particles::debug`, the `debug` feature the inspector turns on);
+//! - **save-back**: the module edits of the effect's file, written with
+//!   [`prism_vfx::save::save_vfx`] (minimal diffs, `inherits:` kept).
+//!
+//! Like every panel, the controls send commands ([`VfxPanelCommand`]) and the tests and the
+//! example scripts use the same messages. The model is read each frame from
+//! [`VfxTools`](prism_vfx::tools::VfxTools) into [`VfxSnapshot`]; a read-only system fills it and
+//! an ordinary system builds and syncs the widgets from it, so a widget is only rebuilt when the
+//! structure of what it shows changes.
+
+use std::collections::HashMap;
+
+use bevy::asset::{AssetId, UntypedAssetId};
+use bevy::camera::RenderTarget;
+use bevy::feathers::controls::NumberInputValue;
+use bevy::picking::hover::HoverMap;
+use bevy::picking::pointer::PointerId;
+use bevy::prelude::*;
+use bevy::ui::Checked;
+use bevy::ui_widgets::{Activate, SliderValue, ValueChange};
+use bevy::window::PrimaryWindow;
+use prism_particles::ParticleCollider;
+use prism_particles::debug::{
+    ParticleDebug, ParticleNanReport, ParticlePick, PickRequest, PickedParticle,
+};
+use prism_vfx::tools::{ModuleUser, PlayerInfo, TypeInfo, VfxModel, VfxTools};
+use prism_vfx::{ParamValue, Vfx, VfxPart, VfxPlayer};
+
+use super::debug_bar::cursor_to_pixel;
+use super::{InspectorUi, InspectorUiCommand, Panel, clear, fill_list, kv};
+use crate::widgets::color_picker::{ColorChange, ColorPicker, spawn_color_picker};
+use crate::widgets::controls::{button, checkbox, number, slider};
+use crate::widgets::style::{InspectorFonts, TextStyle, column, row, text};
+use crate::widgets::vec_input::{VecChange, VecInput, spawn_vec_input};
+use crate::widgets::{VirtualTable, VirtualTableData};
+
+/// What the panel is set to.
+#[derive(Resource, Debug)]
+pub struct VfxPanelState {
+    /// Timeline, solo, mute and parameters apply to every player of the selected effect, not only
+    /// the selected one ("all instances of the selected system follow it").
+    pub all_players: bool,
+    /// Draw the particle colliders and force fields as gizmos in the scene.
+    pub gizmos: bool,
+    /// The next click on the scene picks a particle.
+    pub pick_armed: bool,
+    /// The result of the last save, or the last thing that went wrong.
+    pub status: String,
+}
+
+impl Default for VfxPanelState {
+    fn default() -> Self {
+        Self {
+            all_players: true,
+            gizmos: false,
+            pick_armed: false,
+            status: String::new(),
+        }
+    }
+}
+
+/// A row of the list: a player or an entity emitter.
+#[derive(Clone, Copy, Debug)]
+pub struct VfxRow {
+    /// The entity.
+    pub entity: Entity,
+    /// A `VfxPlayer` (`true`) or a `ParticleEmitter`.
+    pub player: bool,
+}
+
+/// What the panel reads each frame (filled by a system of the panel).
+#[derive(Resource, Default, Debug)]
+pub struct VfxSnapshot {
+    /// The effects, emitters, types and module usage.
+    pub model: VfxModel,
+    /// The list's rows.
+    pub rows: Vec<VfxRow>,
+    /// The latest NaN/Inf report.
+    pub nan: ParticleNanReport,
+    /// The picked particle, if any.
+    pub picked: Option<PickedParticle>,
+    /// A pick request is on its way.
+    pub searching: bool,
+    /// Particle picks that found nothing.
+    pub misses: u32,
+    /// Module fields of each saved `Vfx` that differ from its file (`emitter.field`), refreshed a
+    /// few times a second.
+    pub unsaved: HashMap<AssetId<Vfx>, Vec<String>>,
+}
+
+/// What the controls ask for (and what the tests and scripts send).
+#[derive(Message, Clone, Debug, PartialEq)]
+pub enum VfxPanelCommand {
+    /// Play (`true`) or pause the selected effect.
+    Play(bool),
+    /// Start the selected effect over.
+    Restart,
+    /// Go to a time (pauses: the timeline shows that moment).
+    Seek(f32),
+    /// Pause and move by this many seconds (through a seek: see the guide for its coarseness).
+    Step(f32),
+    /// Solo (`true`) or un-solo a part.
+    Solo(VfxPart, bool),
+    /// Mute (`true`) or unmute a part.
+    Mute(VfxPart, bool),
+    /// Set a named parameter.
+    SetParam(String, ParamValue),
+    /// Apply timeline, solo, mute and parameters to every player of the effect.
+    AllPlayers(bool),
+    /// The next click on the scene picks a particle.
+    ArmPicker(bool),
+    /// Pick the particle under `pixel` (physical pixels from the top left of the camera's
+    /// viewport): what a click does.
+    PickAt {
+        /// The camera.
+        camera: Entity,
+        /// The pixel.
+        pixel: Vec2,
+    },
+    /// Forget the picked particle.
+    ClearPick,
+    /// Pause the player that owns the picked particle (and select it).
+    FreezePicked,
+    /// The NaN/Inf check of every particle attribute.
+    NanCheck(bool),
+    /// With the check: repair and paint what it finds magenta.
+    HighlightNan(bool),
+    /// Draw colliders and force fields.
+    Gizmos(bool),
+    /// Save the module edits of the selected effect to its `.vfx.ron`.
+    Save,
+    /// Open the module asset in the Particles panel.
+    EditModule(UntypedAssetId),
+}
+
+// ---- markers of the widgets that change every frame -----------------------------------------
+
+/// The timeline's scrub slider.
+#[derive(Component)]
+pub struct TimeSlider;
+/// The text next to the timeline.
+#[derive(Component)]
+pub struct TimeText;
+/// The play/pause button.
+#[derive(Component)]
+pub struct PlayButton;
+/// A solo or mute checkbox.
+#[derive(Component, Clone, Debug)]
+pub struct PartToggle {
+    /// The part.
+    pub part: VfxPart,
+    /// Solo (`true`) or mute.
+    pub solo: bool,
+}
+/// A line of an emitter or a track (its live count).
+#[derive(Component, Clone, Debug)]
+pub struct PartText(pub VfxPart);
+/// A control of a named parameter.
+#[derive(Component, Clone, Debug)]
+pub struct ParamControl {
+    /// The parameter.
+    pub name: String,
+    /// Which channel of a color or vector (`usize::MAX`: the whole control).
+    pub channel: usize,
+}
+/// The numbers of an emitter type (updated every frame).
+#[derive(Component, Clone, Debug)]
+pub struct TypeText(pub String);
+/// The picked particle's attributes.
+#[derive(Component)]
+pub struct PickedText;
+/// The NaN report's text.
+#[derive(Component)]
+pub struct NanText;
+/// The save line (unsaved fields and the last result).
+#[derive(Component)]
+pub struct SaveText;
+/// The state line (state, clock, looping).
+#[derive(Component)]
+pub struct StateText;
+
+/// The users of a module asset as text, with the player to select when the user is played.
+/// `(line, player)`. Shared with the Particles panel.
+pub fn usage_lines(model: &VfxModel, module: UntypedAssetId) -> Vec<(String, Option<Entity>)> {
+    model
+        .users_of(module)
+        .iter()
+        .map(|u| match u {
+            ModuleUser::Vfx {
+                label,
+                emitter,
+                players,
+                ..
+            } => (
+                format!(
+                    "Vfx {label}, emitter `{emitter}`: {} player{}",
+                    players.len(),
+                    if players.len() == 1 { "" } else { "s" }
+                ),
+                players.first().copied(),
+            ),
+            ModuleUser::Set {
+                label,
+                emitter,
+                players,
+            } => (
+                format!(
+                    "{label}, emitter `{emitter}`: {} player{}",
+                    players.len(),
+                    if players.len() == 1 { "" } else { "s" }
+                ),
+                players.first().copied(),
+            ),
+            ModuleUser::Entity { entity, name } => {
+                (format!("entity emitter `{name}`"), Some(*entity))
+            }
+        })
+        .collect()
+}
+
+fn state_name(s: prism_vfx::VfxState) -> &'static str {
+    match s {
+        prism_vfx::VfxState::Prewarming => "seeking",
+        prism_vfx::VfxState::Playing => "playing",
+        prism_vfx::VfxState::Stopping => "stopping",
+        prism_vfx::VfxState::Finished => "finished",
+    }
+}
+
+// ---- systems ---------------------------------------------------------------------------------
+
+/// Reads the effects into [`VfxSnapshot`].
+pub(crate) fn collect(
+    tools: VfxTools,
+    nan: Option<Res<ParticleNanReport>>,
+    pick: Option<Res<ParticlePick>>,
+    mut snap: ResMut<VfxSnapshot>,
+) {
+    let model = tools.describe();
+    let mut rows: Vec<VfxRow> = model
+        .players
+        .iter()
+        .map(|p| VfxRow {
+            entity: p.entity,
+            player: true,
+        })
+        .collect();
+    rows.extend(model.emitters.iter().map(|e| VfxRow {
+        entity: e.entity,
+        player: false,
+    }));
+    snap.model = model;
+    snap.rows = rows;
+    if let Some(n) = nan {
+        if snap.nan != *n {
+            snap.nan = n.clone();
+        }
+    }
+    if let Some(p) = pick {
+        snap.picked = p.picked.clone();
+        snap.searching = p.is_searching();
+        snap.misses = p.misses;
+    }
+}
+
+/// Refreshes the unsaved lists a few times a second (it reads the files).
+pub(crate) fn refresh_unsaved(world: &mut World, mut frame: Local<u32>) {
+    *frame += 1;
+    if !(*frame).is_multiple_of(12) {
+        return;
+    }
+    let ids: Vec<AssetId<Vfx>> = world
+        .resource::<VfxSnapshot>()
+        .model
+        .players
+        .iter()
+        .filter_map(|p| p.vfx)
+        .collect();
+    let mut out = HashMap::new();
+    for id in ids {
+        if out.contains_key(&id) {
+            continue;
+        }
+        if let Ok(list) = prism_vfx::save::unsaved_modules(world, id) {
+            out.insert(id, list);
+        }
+    }
+    let mut snap = world.resource_mut::<VfxSnapshot>();
+    if snap.unsaved != out {
+        snap.unsaved = out;
+    }
+}
+
+/// The selected row's entity, falling back to the first.
+fn selected(ui: &InspectorUi, snap: &VfxSnapshot) -> Option<VfxRow> {
+    ui.vfx
+        .and_then(|e| snap.rows.iter().find(|r| r.entity == e))
+        .or(snap.rows.first())
+        .copied()
+}
+
+/// Row `row` of the list activated: selects that entity.
+pub(crate) fn select_row(world: &mut World, row: u64) {
+    let e = world
+        .get_resource::<VfxSnapshot>()
+        .and_then(|s| s.rows.get(row as usize))
+        .map(|r| r.entity);
+    if let Some(e) = e {
+        world.write_message(InspectorUiCommand::SelectVfx(e));
+    }
+}
+
+/// What the structure of the detail pane depends on: when it changes, the pane is rebuilt.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct Shape {
+    selected: Option<Entity>,
+    emitters: Vec<(String, Option<u32>)>,
+    tracks: Vec<String>,
+    params: Vec<(String, u8)>,
+    types: Vec<String>,
+    duration: Option<u32>,
+    file: bool,
+}
+
+fn shape_of(row: Option<VfxRow>, snap: &VfxSnapshot) -> Shape {
+    let Some(row) = row else {
+        return Shape {
+            selected: None,
+            emitters: vec![],
+            tracks: vec![],
+            params: vec![],
+            types: vec![],
+            duration: None,
+            file: false,
+        };
+    };
+    let model = &snap.model;
+    match model.player(row.entity) {
+        Some(p) => Shape {
+            selected: Some(row.entity),
+            emitters: p
+                .emitters
+                .iter()
+                .map(|e| (e.name.clone(), e.module_asset.map(|_| 1)))
+                .collect(),
+            tracks: p.tracks.iter().map(|t| t.name.clone()).collect(),
+            params: p
+                .params
+                .iter()
+                .map(|d| (d.name.clone(), d.default.ty() as u8))
+                .collect(),
+            types: p.emitters.iter().map(|e| e.ty.clone()).collect(),
+            duration: p.duration.map(|d| (d * 100.0) as u32),
+            file: p.vfx.is_some_and(|v| snap.unsaved.contains_key(&v)),
+        },
+        None => Shape {
+            selected: Some(row.entity),
+            emitters: vec![],
+            tracks: vec![],
+            params: vec![],
+            types: model
+                .emitters
+                .iter()
+                .filter(|e| e.entity == row.entity)
+                .map(|e| e.ty.clone())
+                .collect(),
+            duration: None,
+            file: false,
+        },
+    }
+}
+
+fn section(commands: &mut Commands, fonts: &InspectorFonts, parent: Entity, title: &str) {
+    commands.spawn((
+        Node {
+            margin: UiRect::top(Val::Px(8.0)),
+            ..default()
+        },
+        text(fonts, title.to_string(), TextStyle::Header),
+        ChildOf(parent),
+    ));
+}
+
+fn line(commands: &mut Commands, parent: Entity) -> Entity {
+    commands
+        .spawn((
+            Node {
+                width: Val::Percent(100.0),
+                ..row(8.0)
+            },
+            ChildOf(parent),
+        ))
+        .id()
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn update(
+    mut commands: Commands,
+    ui: Res<InspectorUi>,
+    snap: Res<VfxSnapshot>,
+    state: Res<VfxPanelState>,
+    fonts: Res<InspectorFonts>,
+    mut tables: Query<(&mut VirtualTable, &mut VirtualTableData)>,
+    children: Query<&Children>,
+    mut built: Local<Option<Shape>>,
+    mut texts: UpdateTexts,
+    mut toggles: Query<(Entity, &PartToggle, Has<Checked>)>,
+    mut sliders: Query<(Entity, &SliderValue, Has<bevy::ui::Pressed>), With<TimeSlider>>,
+    params: Query<(Entity, &ParamControl, &NumberInputValue)>,
+    mut pickers: Query<(Entity, &ParamControl, &mut ColorPicker)>,
+) {
+    let (Some(list), Some(detail)) = (ui.list(Panel::Vfx), ui.details(Panel::Vfx)) else {
+        return;
+    };
+    let rows = snap
+        .rows
+        .iter()
+        .map(|r| {
+            if r.player {
+                snap.model.player(r.entity).map_or_else(Vec::new, |p| {
+                    vec![
+                        p.name.clone(),
+                        "player".into(),
+                        state_name(p.state).into(),
+                        format!("{:.2}", p.time),
+                    ]
+                })
+            } else {
+                snap.model
+                    .emitters
+                    .iter()
+                    .find(|e| e.entity == r.entity)
+                    .map_or_else(Vec::new, |e| {
+                        vec![
+                            e.name.clone(),
+                            "emitter".into(),
+                            format!("{} live", e.alive.unwrap_or(0)),
+                            String::new(),
+                        ]
+                    })
+            }
+        })
+        .collect();
+    fill_list(&mut tables, list, rows);
+
+    let row = selected(&ui, &snap);
+    let shape = shape_of(row, &snap);
+    if built.as_ref() != Some(&shape) {
+        clear(&mut commands, &children, detail);
+        match row {
+            Some(r) => build_detail(&mut commands, &fonts, detail, r, &snap, &state),
+            None => {
+                commands.spawn((
+                    text(
+                        &fonts,
+                        "No effect is playing: add a `VfxPlayer` (or a `ParticleEmitter`) and \
+                         PrismVfxPlugin.",
+                        TextStyle::Dim,
+                    ),
+                    ChildOf(detail),
+                ));
+            }
+        }
+        *built = Some(shape);
+        return;
+    }
+    let Some(row) = row else { return };
+    let player = snap.model.player(row.entity);
+
+    // ---- model -> widgets ----------------------------------------------------------------
+    if let Some(p) = player {
+        let line = format!(
+            "{} · {:.2}{} s · {}{}{}",
+            state_name(p.state),
+            p.time,
+            p.duration.map_or(String::new(), |d| format!(" / {d:.2}")),
+            if p.looping { "looping" } else { "once" },
+            if p.paused { " · paused" } else { "" },
+            if p.lod_culled {
+                " · culled by LOD"
+            } else {
+                ""
+            },
+        );
+        set_text(&mut texts.state, line);
+        set_text(
+            &mut texts.time,
+            format!(
+                "{:.2} s{}",
+                p.time,
+                p.duration.map_or(String::new(), |d| format!(" / {d:.2} s"))
+            ),
+        );
+        for (e, s, pressed) in &mut sliders {
+            if !pressed && (s.0 - p.time).abs() > 1e-3 {
+                commands.entity(e).insert(SliderValue(p.time));
+            }
+        }
+        for (e, t, checked) in &mut toggles {
+            let on = p
+                .emitters
+                .iter()
+                .find(|x| VfxPart::Emitter(x.name.clone()) == t.part)
+                .map(|x| if t.solo { x.soloed } else { x.muted })
+                .or_else(|| {
+                    p.tracks
+                        .iter()
+                        .find(|x| VfxPart::Track(x.name.clone()) == t.part)
+                        .map(|x| if t.solo { x.soloed } else { x.muted })
+                })
+                .unwrap_or(false);
+            if on != checked {
+                if on {
+                    commands.entity(e).insert(Checked);
+                } else {
+                    commands.entity(e).remove::<Checked>();
+                }
+            }
+        }
+        for (mut t, part) in &mut texts.parts {
+            let s = match &part.0 {
+                VfxPart::Emitter(n) => p.emitters.iter().find(|e| &e.name == n).map(|e| {
+                    format!(
+                        "{} live{}",
+                        e.alive.map_or("?".to_string(), |a| a.to_string()),
+                        if e.on { "" } else { " · off" }
+                    )
+                }),
+                VfxPart::Track(n) => p.tracks.iter().find(|x| &x.name == n).map(|x| {
+                    format!(
+                        "{:.2}..{:.2} s{}",
+                        x.at,
+                        x.at + x.length,
+                        if x.on { "" } else { " · off" }
+                    )
+                }),
+            };
+            if let Some(s) = s {
+                set_text_one(&mut t, s);
+            }
+        }
+        // Parameters changed elsewhere (a script, the game).
+        for (e, c, n) in &params {
+            if let (Some(pi), NumberInputValue::F32(shown)) =
+                (p.params.iter().find(|d| d.name == c.name), n)
+                && let Some(v) = pi.value.as_f32()
+                && (shown - round3(v)).abs() > 1e-6
+            {
+                commands.entity(e).insert(NumberInputValue::F32(round3(v)));
+            }
+        }
+        for (e, c, mut picker) in &mut pickers {
+            if let Some(pi) = p.params.iter().find(|d| d.name == c.name)
+                && let ParamValue::Color(col) = pi.value
+            {
+                picker.sync(&mut commands, e, col);
+            }
+        }
+    }
+    // The numbers of the types of the selection.
+    let wanted: Vec<&TypeInfo> = match player {
+        Some(p) => p
+            .emitters
+            .iter()
+            .filter_map(|e| snap.model.types.iter().find(|t| t.diag.name == e.ty))
+            .collect(),
+        None => snap
+            .model
+            .emitters
+            .iter()
+            .filter(|e| e.entity == row.entity)
+            .filter_map(|e| snap.model.types.iter().find(|t| t.diag.name == e.ty))
+            .collect(),
+    };
+    for (mut t, tt) in &mut texts.types {
+        if let Some(info) = wanted.iter().find(|i| i.diag.name == tt.0) {
+            set_text_one(&mut t, type_lines(info));
+        }
+    }
+    set_text(&mut texts.nan, nan_text(&snap));
+    set_text(&mut texts.picked, picked_text(&snap, &state));
+    let unsaved = player
+        .and_then(|p| p.vfx)
+        .and_then(|v| snap.unsaved.get(&v));
+    let mut s = match unsaved {
+        Some(u) if !u.is_empty() => format!("* unsaved: {}", u.join(", ")),
+        Some(_) => "saved: the file is what the effect plays".to_string(),
+        None => "no file (built in code): use \"Save as\" in the Particles panel".to_string(),
+    };
+    if !state.status.is_empty() {
+        s.push('\n');
+        s.push_str(&state.status);
+    }
+    set_text(&mut texts.save, s);
+}
+
+fn round3(v: f32) -> f32 {
+    (v * 1e3).round() / 1e3
+}
+
+/// The text widgets that change every frame.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct UpdateTexts<'w, 's> {
+    state: Query<'w, 's, &'static mut Text, (With<StateText>, Without<TimeText>)>,
+    time: Query<'w, 's, &'static mut Text, (With<TimeText>, Without<StateText>)>,
+    parts: Query<
+        'w,
+        's,
+        (&'static mut Text, &'static PartText),
+        (Without<StateText>, Without<TimeText>, Without<TypeText>),
+    >,
+    types: Query<
+        'w,
+        's,
+        (&'static mut Text, &'static TypeText),
+        (Without<StateText>, Without<TimeText>, Without<PartText>),
+    >,
+    picked: Query<
+        'w,
+        's,
+        &'static mut Text,
+        (
+            With<PickedText>,
+            Without<NanText>,
+            Without<SaveText>,
+            Without<StateText>,
+            Without<TimeText>,
+            Without<PartText>,
+            Without<TypeText>,
+        ),
+    >,
+    nan: Query<
+        'w,
+        's,
+        &'static mut Text,
+        (
+            With<NanText>,
+            Without<PickedText>,
+            Without<SaveText>,
+            Without<StateText>,
+            Without<TimeText>,
+            Without<PartText>,
+            Without<TypeText>,
+        ),
+    >,
+    save: Query<
+        'w,
+        's,
+        &'static mut Text,
+        (
+            With<SaveText>,
+            Without<PickedText>,
+            Without<NanText>,
+            Without<StateText>,
+            Without<TimeText>,
+            Without<PartText>,
+            Without<TypeText>,
+        ),
+    >,
+}
+
+fn set_text(q: &mut Query<&mut Text, impl bevy::ecs::query::QueryFilter>, s: String) {
+    if let Ok(mut t) = q.single_mut() {
+        set_text_one(&mut t, s);
+    }
+}
+
+fn set_text_one(t: &mut Text, s: String) {
+    if t.0 != s {
+        t.0 = s;
+    }
+}
+
+/// The numbers of one emitter type, a few lines.
+pub fn type_lines(t: &TypeInfo) -> String {
+    let d = &t.diag;
+    let mut s = format!(
+        "{} ({}): {} dispatches, {} instance{} ({} culled), slices {}/{}, {} live, {} drawn",
+        d.name,
+        t.module,
+        d.dispatches,
+        d.instances,
+        if d.instances == 1 { "" } else { "s" },
+        d.culled,
+        d.slices_used,
+        d.slices_total,
+        d.alive,
+        d.drawn
+    );
+    if d.saturated {
+        s.push_str(&format!(
+            "\n! SATURATED: {} refused, {} stolen, {} spawns without a slot, {} emits dropped \
+             (budget {}): raise the budget or the capacity",
+            d.refused, d.stolen, d.dropped_spawns, d.emits_dropped, d.budget
+        ));
+    }
+    if let Some(c) = &t.counters {
+        if c.collisions > 0 || c.hits_dropped > 0 || c.hits_pending > 0 || c.parent_events > 0 {
+            s.push_str(&format!(
+                "\ncollisions {}, hits pending {}, dropped {}, parent events {}",
+                c.collisions, c.hits_pending, c.hits_dropped, c.parent_events
+            ));
+        }
+        if c.hits_dropped > 0 {
+            s.push_str(&format!(
+                "\n! {} collision events did not fit the hit buffer ({}): raise `hit_capacity`",
+                c.hits_dropped, t.hit_capacity
+            ));
+        }
+    }
+    if let Some(e) = &t.events {
+        s.push_str(&format!(
+            "\nevents: {} written, {} delivered, {} lost (ring {})",
+            e.written, e.delivered, e.lost, t.ring_capacity
+        ));
+        if e.lost > 0 {
+            s.push_str("\n! events were lost: raise `events(.., capacity = N)`");
+        }
+    }
+    if let Some((cell, dim)) = t.grid {
+        s.push_str(&format!("\nneighbours grid: cell {cell} m, {dim}^3 cells"));
+    }
+    s
+}
+
+fn nan_text(snap: &VfxSnapshot) -> String {
+    if snap.nan.types.is_empty() {
+        return "NaN check: off".to_string();
+    }
+    if !snap.nan.any() {
+        return format!(
+            "NaN check: clean ({} type{})",
+            snap.nan.types.len(),
+            if snap.nan.types.len() == 1 { "" } else { "s" }
+        );
+    }
+    let mut s = String::from("! NaN or Inf found:");
+    for t in snap.nan.types.iter().filter(|t| t.bad_particles > 0) {
+        s.push_str(&format!(
+            "\n  {} ({}): {} particles",
+            t.type_name, t.module, t.bad_particles
+        ));
+        for a in &t.attributes {
+            s.push_str(&format!("\n    {}: {}", a.name, a.count));
+        }
+    }
+    s
+}
+
+fn picked_text(snap: &VfxSnapshot, state: &VfxPanelState) -> String {
+    match &snap.picked {
+        Some(p) => {
+            let mut s = format!(
+                "{} ({}) slot {}, instance {}, {:.1} m from the camera, {} under the pixel{}",
+                p.type_name,
+                p.module,
+                p.slot,
+                p.instance_row,
+                p.depth,
+                p.candidates,
+                if p.alive { "" } else { " · DEAD" }
+            );
+            for a in &p.attributes {
+                s.push_str(&format!(
+                    "\n  {:<10} {:<12} {}{}",
+                    a.name,
+                    a.wgsl,
+                    a.text(),
+                    if a.is_bad() { "  <- NaN/Inf" } else { "" }
+                ));
+            }
+            s
+        }
+        None if snap.searching => "picking...".to_string(),
+        None if state.pick_armed => "click a particle in the scene".to_string(),
+        None if snap.misses > 0 => "no particle under that pixel".to_string(),
+        None => "no particle picked".to_string(),
+    }
+}
+
+// ---- building the detail pane -------------------------------------------------------------
+
+fn build_detail(
+    commands: &mut Commands,
+    fonts: &InspectorFonts,
+    parent: Entity,
+    selected: VfxRow,
+    snap: &VfxSnapshot,
+    state: &VfxPanelState,
+) {
+    let model = &snap.model;
+    let player = model.player(selected.entity);
+    let head = line(commands, parent);
+    let name = player.map_or_else(
+        || {
+            model
+                .emitters
+                .iter()
+                .find(|e| e.entity == selected.entity)
+                .map_or("?".to_string(), |e| e.name.clone())
+        },
+        |p| p.name.clone(),
+    );
+    commands.spawn((text(fonts, name, TextStyle::Header), ChildOf(head)));
+    if let Some(p) = player {
+        commands.spawn((
+            text(fonts, p.source.clone(), TextStyle::MonoDim),
+            ChildOf(head),
+        ));
+        build_timeline(commands, fonts, parent, p, state);
+        build_parts(commands, fonts, parent, p);
+        build_params(commands, fonts, parent, p);
+    } else if let Some(e) = model.emitters.iter().find(|e| e.entity == selected.entity) {
+        kv(commands, fonts, parent, "module", e.module);
+        kv(commands, fonts, parent, "type", e.ty.clone());
+    }
+
+    // The numbers of each type of the selection.
+    section(commands, fonts, parent, "emitter types");
+    let types: Vec<String> = match player {
+        Some(p) => p.emitters.iter().map(|e| e.ty.clone()).collect(),
+        None => model
+            .emitters
+            .iter()
+            .filter(|e| e.entity == selected.entity)
+            .map(|e| e.ty.clone())
+            .collect(),
+    };
+    for t in types {
+        commands.spawn((
+            text(fonts, "", TextStyle::Mono),
+            TypeText(t),
+            ChildOf(parent),
+        ));
+    }
+
+    // Module usage.
+    section(commands, fonts, parent, "modules");
+    let assets: Vec<(&str, UntypedAssetId)> = match player {
+        Some(p) => p
+            .emitters
+            .iter()
+            .filter_map(|e| e.module_asset.map(|a| (e.name.as_str(), a)))
+            .collect(),
+        None => model
+            .emitters
+            .iter()
+            .filter(|e| e.entity == selected.entity)
+            .map(|e| (e.name.as_str(), e.module_asset))
+            .collect(),
+    };
+    for (emitter, asset) in assets {
+        let r = line(commands, parent);
+        commands.spawn((
+            text(fonts, format!("`{emitter}` plays"), TextStyle::Normal),
+            ChildOf(r),
+        ));
+        button(commands, r, "Edit module", false).observe(
+            move |_: On<Activate>, mut out: MessageWriter<VfxPanelCommand>| {
+                out.write(VfxPanelCommand::EditModule(asset));
+            },
+        );
+        for (l, who) in usage_lines(model, asset) {
+            let u = line(commands, parent);
+            commands.spawn((
+                Node {
+                    margin: UiRect::left(Val::Px(12.0)),
+                    ..default()
+                },
+                text(fonts, l, TextStyle::MonoDim),
+                ChildOf(u),
+            ));
+            if let Some(w) = who {
+                button(commands, u, "Select", false).observe(
+                    move |_: On<Activate>, mut out: MessageWriter<InspectorUiCommand>| {
+                        out.write(InspectorUiCommand::SelectVfx(w));
+                    },
+                );
+            }
+        }
+    }
+
+    // Save-back.
+    if player.is_some() {
+        section(commands, fonts, parent, "save-back");
+        let r = line(commands, parent);
+        button(commands, r, "Save .vfx.ron", true).observe(
+            |_: On<Activate>, mut out: MessageWriter<VfxPanelCommand>| {
+                out.write(VfxPanelCommand::Save);
+            },
+        );
+        commands.spawn((
+            text(fonts, "", TextStyle::MonoDim),
+            SaveText,
+            ChildOf(parent),
+        ));
+    }
+
+    // Debugging.
+    section(commands, fonts, parent, "debug");
+    let r = line(commands, parent);
+    checkbox(commands, r, "NaN check", snap.nan.types.len() > 0 && false).observe(
+        |ev: On<ValueChange<bool>>, mut out: MessageWriter<VfxPanelCommand>| {
+            out.write(VfxPanelCommand::NanCheck(ev.value));
+        },
+    );
+    checkbox(commands, r, "highlight", false).observe(
+        |ev: On<ValueChange<bool>>, mut out: MessageWriter<VfxPanelCommand>| {
+            out.write(VfxPanelCommand::HighlightNan(ev.value));
+        },
+    );
+    checkbox(commands, r, "gizmos", state.gizmos).observe(
+        |ev: On<ValueChange<bool>>, mut out: MessageWriter<VfxPanelCommand>| {
+            out.write(VfxPanelCommand::Gizmos(ev.value));
+        },
+    );
+    commands.spawn((text(fonts, "", TextStyle::Mono), NanText, ChildOf(parent)));
+    let r = line(commands, parent);
+    button(commands, r, "Pick particle", true).observe(
+        |_: On<Activate>, mut out: MessageWriter<VfxPanelCommand>| {
+            out.write(VfxPanelCommand::ArmPicker(true));
+        },
+    );
+    button(commands, r, "Freeze its player", false).observe(
+        |_: On<Activate>, mut out: MessageWriter<VfxPanelCommand>| {
+            out.write(VfxPanelCommand::FreezePicked);
+        },
+    );
+    button(commands, r, "Release", false).observe(
+        |_: On<Activate>, mut out: MessageWriter<VfxPanelCommand>| {
+            out.write(VfxPanelCommand::ClearPick);
+        },
+    );
+    commands.spawn((
+        text(fonts, "", TextStyle::Mono),
+        PickedText,
+        ChildOf(parent),
+    ));
+}
+
+fn build_timeline(
+    commands: &mut Commands,
+    fonts: &InspectorFonts,
+    parent: Entity,
+    p: &PlayerInfo,
+    state: &VfxPanelState,
+) {
+    commands.spawn((
+        text(fonts, "", TextStyle::MonoDim),
+        StateText,
+        ChildOf(parent),
+    ));
+    section(commands, fonts, parent, "timeline");
+    let r = line(commands, parent);
+    button(commands, r, "Restart", false).observe(
+        |_: On<Activate>, mut out: MessageWriter<VfxPanelCommand>| {
+            out.write(VfxPanelCommand::Restart);
+        },
+    );
+    let paused = p.paused;
+    button(commands, r, if paused { "Play" } else { "Pause" }, true)
+        .insert(PlayButton)
+        .observe(
+            move |_: On<Activate>,
+                  snap: Res<VfxSnapshot>,
+                  ui: Res<InspectorUi>,
+                  mut out: MessageWriter<VfxPanelCommand>| {
+                let playing = selected(&ui, &snap)
+                    .and_then(|r| snap.model.player(r.entity))
+                    .is_some_and(|p| !p.paused);
+                out.write(VfxPanelCommand::Play(!playing));
+            },
+        );
+    button(commands, r, "Step +0.1 s", false).observe(
+        |_: On<Activate>, mut out: MessageWriter<VfxPanelCommand>| {
+            out.write(VfxPanelCommand::Step(0.1));
+        },
+    );
+    checkbox(commands, r, "all players of this effect", state.all_players).observe(
+        |ev: On<ValueChange<bool>>, mut out: MessageWriter<VfxPanelCommand>| {
+            out.write(VfxPanelCommand::AllPlayers(ev.value));
+        },
+    );
+    let s = line(commands, parent);
+    let max = p
+        .duration
+        .unwrap_or_else(|| (p.time * 1.5).max(5.0))
+        .max(0.1);
+    slider(commands, s, 0.0, max, p.time)
+        .insert(TimeSlider)
+        .observe(
+            |ev: On<ValueChange<f32>>,
+             mut commands: Commands,
+             mut out: MessageWriter<VfxPanelCommand>| {
+                commands.entity(ev.source).insert(SliderValue(ev.value));
+                out.write(VfxPanelCommand::Seek(ev.value));
+            },
+        );
+    commands.spawn((text(fonts, "", TextStyle::Mono), TimeText, ChildOf(s)));
+}
+
+fn build_parts(commands: &mut Commands, fonts: &InspectorFonts, parent: Entity, p: &PlayerInfo) {
+    let parts = |commands: &mut Commands, title: &str, items: Vec<(VfxPart, String)>| {
+        if items.is_empty() {
+            return;
+        }
+        section(commands, fonts, parent, title);
+        for (part, label) in items {
+            let r = line(commands, parent);
+            commands.spawn((
+                Node {
+                    width: Val::Px(120.0),
+                    ..default()
+                },
+                text(fonts, label, TextStyle::Normal),
+                ChildOf(r),
+            ));
+            for solo in [true, false] {
+                let t = PartToggle {
+                    part: part.clone(),
+                    solo,
+                };
+                checkbox(commands, r, if solo { "solo" } else { "mute" }, false)
+                    .insert(t.clone())
+                    .observe(
+                        move |ev: On<ValueChange<bool>>,
+                              mut out: MessageWriter<VfxPanelCommand>| {
+                            out.write(if solo {
+                                VfxPanelCommand::Solo(t.part.clone(), ev.value)
+                            } else {
+                                VfxPanelCommand::Mute(t.part.clone(), ev.value)
+                            });
+                        },
+                    );
+            }
+            commands.spawn((
+                text(fonts, "", TextStyle::MonoDim),
+                PartText(part),
+                ChildOf(r),
+            ));
+        }
+    };
+    parts(
+        commands,
+        "emitters (solo / mute)",
+        p.emitters
+            .iter()
+            .map(|e| (VfxPart::Emitter(e.name.clone()), e.name.clone()))
+            .collect(),
+    );
+    parts(
+        commands,
+        "tracks (solo / mute)",
+        p.tracks
+            .iter()
+            .map(|t| {
+                (
+                    VfxPart::Track(t.name.clone()),
+                    format!("{} {}", t.name, t.kind),
+                )
+            })
+            .collect(),
+    );
+}
+
+fn build_params(commands: &mut Commands, fonts: &InspectorFonts, parent: Entity, p: &PlayerInfo) {
+    if p.params.is_empty() {
+        return;
+    }
+    section(commands, fonts, parent, "parameters");
+    for pi in &p.params {
+        let r = line(commands, parent);
+        commands.spawn((
+            Node {
+                width: Val::Px(100.0),
+                ..default()
+            },
+            text(fonts, pi.name.clone(), TextStyle::Normal),
+            ChildOf(r),
+        ));
+        let host = commands
+            .spawn((
+                Node {
+                    flex_grow: 1.0,
+                    min_width: Val::Px(0.0),
+                    ..column(2.0)
+                },
+                ChildOf(r),
+            ))
+            .id();
+        let ctl = |channel| ParamControl {
+            name: pi.name.clone(),
+            channel,
+        };
+        match pi.value {
+            ParamValue::Float(v) => {
+                number(commands, host, v)
+                    .insert(ctl(usize::MAX))
+                    .observe(on_number);
+            }
+            ParamValue::Color(c) => {
+                let ids = spawn_color_picker(commands, fonts, host, c);
+                commands
+                    .entity(ids.root)
+                    .insert(ctl(usize::MAX))
+                    .observe(on_color);
+            }
+            v @ (ParamValue::Vec2(_) | ParamValue::Vec3(_) | ParamValue::Vec4(_)) => {
+                let n = match v {
+                    ParamValue::Vec2(_) => 2,
+                    ParamValue::Vec3(_) => 3,
+                    _ => 4,
+                };
+                let e = spawn_vec_input(commands, host, v.to_vec4(), n);
+                commands.entity(e).insert(ctl(usize::MAX)).observe(on_vec);
+            }
+        }
+    }
+}
+
+fn on_number(
+    ev: On<ValueChange<f32>>,
+    controls: Query<&ParamControl>,
+    mut out: MessageWriter<VfxPanelCommand>,
+) {
+    if let Ok(c) = controls.get(ev.source) {
+        out.write(VfxPanelCommand::SetParam(
+            c.name.clone(),
+            ParamValue::Float(ev.value),
+        ));
+    }
+}
+
+fn on_color(
+    ev: On<ColorChange>,
+    controls: Query<&ParamControl>,
+    mut out: MessageWriter<VfxPanelCommand>,
+) {
+    if let Ok(c) = controls.get(ev.entity) {
+        out.write(VfxPanelCommand::SetParam(
+            c.name.clone(),
+            ParamValue::Color(ev.value),
+        ));
+    }
+}
+
+fn on_vec(
+    ev: On<VecChange>,
+    controls: Query<(&ParamControl, &VecInput)>,
+    mut out: MessageWriter<VfxPanelCommand>,
+) {
+    if let Ok((c, vi)) = controls.get(ev.entity) {
+        let v = ev.value;
+        let value = match vi.n {
+            2 => ParamValue::Vec2(v.truncate().truncate()),
+            3 => ParamValue::Vec3(v.truncate()),
+            _ => ParamValue::Vec4(v),
+        };
+        out.write(VfxPanelCommand::SetParam(c.name.clone(), value));
+    }
+}
+
+// ---- commands ---------------------------------------------------------------------------------
+
+/// The players a timeline, solo, mute or parameter command applies to.
+fn targets(world: &World) -> Vec<Entity> {
+    let snap = world.resource::<VfxSnapshot>();
+    let ui = world.resource::<InspectorUi>();
+    let Some(sel) = selected(ui, snap).and_then(|r| snap.model.player(r.entity)) else {
+        return Vec::new();
+    };
+    if !world.resource::<VfxPanelState>().all_players || sel.vfx.is_none() {
+        return vec![sel.entity];
+    }
+    snap.model
+        .players
+        .iter()
+        .filter(|p| p.vfx == sel.vfx)
+        .map(|p| p.entity)
+        .collect()
+}
+
+pub(crate) fn apply_commands(world: &mut World) {
+    let cmds: Vec<VfxPanelCommand> = world
+        .resource_mut::<Messages<VfxPanelCommand>>()
+        .drain()
+        .collect();
+    for c in cmds {
+        match c {
+            VfxPanelCommand::Play(play) => each_player(world, |p| {
+                if play {
+                    p.resume();
+                } else {
+                    p.pause();
+                }
+            }),
+            VfxPanelCommand::Restart => each_player(world, VfxPlayer::restart),
+            VfxPanelCommand::Seek(t) => each_player(world, |p| {
+                p.pause();
+                p.seek(t);
+            }),
+            VfxPanelCommand::Step(dt) => each_player(world, |p| {
+                p.pause();
+                let t = (p.time() + dt).max(0.0);
+                p.seek(t);
+            }),
+            VfxPanelCommand::Solo(part, on) => each_player(world, |p| {
+                if on {
+                    p.solo(part.clone());
+                } else {
+                    p.unsolo(&part);
+                }
+            }),
+            VfxPanelCommand::Mute(part, on) => each_player(world, |p| {
+                if on {
+                    p.mute(part.clone());
+                } else {
+                    p.unmute(&part);
+                }
+            }),
+            VfxPanelCommand::SetParam(name, value) => each_player(world, |p| {
+                p.set_named_param(name.clone(), value);
+            }),
+            VfxPanelCommand::AllPlayers(on) => {
+                world.resource_mut::<VfxPanelState>().all_players = on
+            }
+            VfxPanelCommand::ArmPicker(on) => world.resource_mut::<VfxPanelState>().pick_armed = on,
+            VfxPanelCommand::PickAt { camera, pixel } => {
+                world.resource_mut::<ParticleDebug>().pick = Some(PickRequest::at(camera, pixel));
+                world.resource_mut::<VfxPanelState>().pick_armed = false;
+            }
+            VfxPanelCommand::ClearPick => {
+                world.resource_mut::<ParticlePick>().clear();
+                world.resource_mut::<VfxPanelState>().pick_armed = false;
+            }
+            VfxPanelCommand::FreezePicked => freeze_picked(world),
+            VfxPanelCommand::NanCheck(on) => world.resource_mut::<ParticleDebug>().nan = on,
+            VfxPanelCommand::HighlightNan(on) => {
+                world.resource_mut::<ParticleDebug>().highlight_nan = on
+            }
+            VfxPanelCommand::Gizmos(on) => world.resource_mut::<VfxPanelState>().gizmos = on,
+            VfxPanelCommand::Save => save_selected(world),
+            VfxPanelCommand::EditModule(asset) => {
+                world.write_message(InspectorUiCommand::SelectParticle(asset));
+                world.write_message(InspectorUiCommand::Show(Panel::Particles));
+            }
+        }
+    }
+}
+
+fn each_player(world: &mut World, mut f: impl FnMut(&mut VfxPlayer)) {
+    for e in targets(world) {
+        if let Some(mut p) = world.get_mut::<VfxPlayer>(e) {
+            f(&mut p);
+        }
+    }
+}
+
+fn freeze_picked(world: &mut World) {
+    let Some(picked) = world.resource::<VfxSnapshot>().picked.clone() else {
+        world.resource_mut::<VfxPanelState>().status = "nothing is picked".into();
+        return;
+    };
+    let owner = world
+        .resource::<VfxSnapshot>()
+        .model
+        .players
+        .iter()
+        .find(|p| {
+            p.emitters
+                .iter()
+                .any(|e| e.ty == picked.type_name && e.row == Some(picked.instance_row))
+        })
+        .map(|p| p.entity);
+    match owner {
+        Some(e) => {
+            if let Some(mut p) = world.get_mut::<VfxPlayer>(e) {
+                p.pause();
+            }
+            world.write_message(InspectorUiCommand::SelectVfx(e));
+            world.resource_mut::<VfxPanelState>().status =
+                "the picked particle's player is paused".into();
+        }
+        None => {
+            world.resource_mut::<VfxPanelState>().status =
+                "the picked particle belongs to an entity emitter (no player to pause)".into();
+        }
+    }
+}
+
+fn save_selected(world: &mut World) {
+    let vfx = {
+        let snap = world.resource::<VfxSnapshot>();
+        let ui = world.resource::<InspectorUi>();
+        selected(ui, snap)
+            .and_then(|r| snap.model.player(r.entity))
+            .and_then(|p| p.vfx)
+    };
+    let status = match vfx {
+        None => "select a player of an effect to save".to_string(),
+        Some(id) => match prism_vfx::save::save_vfx(world, id) {
+            Ok(r) if r.written.is_empty() => format!("{}: nothing to save", r.path),
+            Ok(r) => format!("saved {}: {}", r.path, r.written.join(", ")),
+            Err(e) => format!("save failed: {e}"),
+        },
+    };
+    info!("VFX panel: {status}");
+    world.resource_mut::<VfxPanelState>().status = status;
+}
+
+/// Left click on the scene while the picker is armed: picks the particle under the cursor.
+fn click_to_pick(
+    mouse: Option<Res<ButtonInput<MouseButton>>>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    hover: Option<Res<HoverMap>>,
+    nodes: Query<(), With<ComputedNode>>,
+    cameras: Query<(Entity, &Camera, &RenderTarget), With<Camera3d>>,
+    state: Res<VfxPanelState>,
+    mut out: MessageWriter<VfxPanelCommand>,
+) {
+    if !state.pick_armed || !mouse.is_some_and(|m| m.just_pressed(MouseButton::Left)) {
+        return;
+    }
+    let Ok(window) = windows.single() else { return };
+    let Some(cursor) = window.cursor_position() else {
+        return;
+    };
+    if let Some(h) = hover
+        && h.get(&PointerId::Mouse)
+            .is_some_and(|m| m.keys().any(|e| nodes.contains(*e)))
+    {
+        return;
+    }
+    let mut cams: Vec<_> = cameras.iter().filter(|(_, c, _)| c.is_active).collect();
+    cams.sort_by_key(|(_, c, _)| c.order);
+    for (e, cam, _) in cams {
+        let Some(size) = cam.physical_target_size() else {
+            continue;
+        };
+        let vp = cam.physical_viewport_rect();
+        if let Some(pos) = cursor_to_pixel(window.size(), size, vp, cursor) {
+            let origin = vp.map_or(UVec2::ZERO, |r| r.min);
+            out.write(VfxPanelCommand::PickAt {
+                camera: e,
+                pixel: (pos - origin).as_vec2() + Vec2::splat(0.5),
+            });
+            return;
+        }
+    }
+}
+
+/// Colliders, force fields and the picked particle, as gizmos.
+fn draw_gizmos(
+    mut gizmos: Gizmos,
+    state: Res<VfxPanelState>,
+    snap: Res<VfxSnapshot>,
+    colliders: Query<(&ParticleCollider, &GlobalTransform)>,
+    fields: Query<(&prism_particles::ForceField, &GlobalTransform)>,
+) {
+    use prism_particles::ColliderShape as S;
+    if let Some(p) = &snap.picked
+        && let Some(pos) = p.floats("pos")
+        && pos.iter().all(|c| c.is_finite())
+    {
+        let c = Vec3::new(pos[0], pos[1], pos[2]);
+        gizmos.sphere(
+            Isometry3d::from_translation(c),
+            0.12,
+            Color::srgb(1.0, 0.9, 0.1),
+        );
+    }
+    if !state.gizmos {
+        return;
+    }
+    let collider_color = Color::srgb(0.2, 0.9, 1.0);
+    for (c, gt) in &colliders {
+        let (scale, rotation, translation) = gt.to_scale_rotation_translation();
+        let iso = Isometry3d::new(translation, rotation);
+        match c.shape {
+            S::Sphere { radius } => {
+                gizmos.sphere(iso, radius * scale.max_element(), collider_color);
+            }
+            S::Cuboid { half_extents } => {
+                gizmos.cube(
+                    Transform {
+                        translation,
+                        rotation,
+                        scale: half_extents * 2.0 * scale,
+                    },
+                    collider_color,
+                );
+            }
+            S::Capsule {
+                radius,
+                half_length,
+            } => {
+                gizmos.primitive_3d(
+                    &Capsule3d::new(radius * scale.max_element(), half_length * 2.0 * scale.y),
+                    iso,
+                    collider_color,
+                );
+            }
+            S::Plane => {
+                gizmos.grid(
+                    Isometry3d::new(
+                        translation,
+                        rotation * Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
+                    ),
+                    UVec2::splat(20),
+                    Vec2::splat(1.0),
+                    collider_color,
+                );
+            }
+        }
+    }
+    let field_color = Color::srgb(1.0, 0.6, 0.2);
+    for (f, gt) in &fields {
+        let (_, rotation, translation) = gt.to_scale_rotation_translation();
+        if let Some(r) = f.radius {
+            gizmos.sphere(Isometry3d::from_translation(translation), r, field_color);
+        }
+        let dir = rotation * f.direction.normalize_or_zero();
+        if dir != Vec3::ZERO {
+            gizmos.arrow(translation, translation + dir * 1.5, field_color);
+        }
+    }
+}
+
+pub(crate) fn build(app: &mut App) {
+    app.init_resource::<VfxPanelState>()
+        .init_resource::<VfxSnapshot>()
+        .add_message::<VfxPanelCommand>()
+        .add_systems(Update, click_to_pick);
+    if app.world().contains_resource::<Assets<Mesh>>() {
+        // Gizmos need Bevy's gizmo plugin (part of `DefaultPlugins`).
+        app.add_systems(
+            Update,
+            draw_gizmos.run_if(resource_exists::<GizmoConfigStore>),
+        );
+    }
+}
+
+/// The run condition of the systems that read the effects: the VFX plugin is there.
+pub(crate) fn vfx_present(
+    types: Option<Res<prism_particles::ParticleTypes>>,
+    set: Option<Res<prism_vfx::VfxSetParams>>,
+) -> bool {
+    types.is_some() && set.is_some()
+}

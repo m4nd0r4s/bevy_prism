@@ -107,9 +107,14 @@ fn click_to_select(
     nodes: Query<(), With<ComputedNode>>,
     cameras: Query<(Entity, &Camera, &RenderTarget), With<Camera3d>>,
     ui: Res<InspectorUi>,
+    picker: Option<Res<super::vfx::VfxPanelState>>,
     mut out: MessageWriter<InspectorCommand>,
 ) {
     if !ui.open || !mouse.is_some_and(|m| m.just_pressed(MouseButton::Left)) {
+        return;
+    }
+    // The VFX panel's particle picker takes the click.
+    if picker.is_some_and(|p| p.pick_armed) {
         return;
     }
     let Ok(window) = windows.single() else { return };

@@ -24,20 +24,22 @@
 //! with a command). The controls carry a [`ParticleField`]
 //! (module name, asset, field name). Not shown yet (V6): save-back, the timeline, solo/mute.
 
+use std::collections::HashMap;
+
 use bevy::asset::UntypedAssetId;
 use bevy::feathers::controls::NumberInputValue;
 use bevy::prelude::*;
 use bevy::ui::{Checked, Pressed};
-use bevy::ui_widgets::{SliderValue, ValueChange};
+use bevy::ui_widgets::{Activate, SliderValue, ValueChange};
 use prism_material::fields::{MatType, MatValue};
 use prism_particles::fields::{
     FieldInfo, FieldType, FieldValue, ModuleEntry, ParticleModuleRegistry,
 };
 
 use super::materials::Part;
-use super::{InspectorUi, Panel, clear, fill_list, kv};
+use super::{InspectorUi, InspectorUiCommand, Panel, clear, fill_list, kv, save_as};
 use crate::widgets::color_picker::{ColorChange, ColorPicker, spawn_color_picker};
-use crate::widgets::controls::{checkbox, number, slider};
+use crate::widgets::controls::{button, checkbox, number, slider};
 use crate::widgets::curve_editor::{CurveChange, CurveEditor, spawn_curve_editor};
 use crate::widgets::gradient_editor::{GradientChange, GradientEditor, spawn_gradient_editor};
 use crate::widgets::style::{InspectorFonts, TextStyle, column, row, text};
@@ -73,6 +75,30 @@ pub struct ParticleRow {
     pub label: String,
 }
 
+/// Which module assets differ from where they came from (the "unsaved" marker), refreshed a few
+/// times a second and after an edit.
+#[derive(Resource, Default, Debug)]
+pub struct ParticleDirty {
+    /// The fields that differ, per asset (an asset with none is clean).
+    pub unsaved: HashMap<UntypedAssetId, Vec<String>>,
+    /// The values of a code-built module when the panel first saw it (or when it was saved as): a
+    /// module has no file to compare with, so it is dirty against this.
+    baselines: HashMap<UntypedAssetId, Vec<(&'static str, FieldValue)>>,
+    /// Where a code-built module was saved as.
+    pub saved_as: HashMap<UntypedAssetId, String>,
+    /// The result of the last save.
+    pub status: String,
+    /// An edit was made: refresh now.
+    stale: bool,
+}
+
+impl ParticleDirty {
+    /// Has the asset unsaved edits?
+    pub fn is_dirty(&self, id: UntypedAssetId) -> bool {
+        self.unsaved.get(&id).is_some_and(|u| !u.is_empty())
+    }
+}
+
 /// What the panel reads each frame (written by a system of the panel).
 #[derive(Resource, Default, Debug)]
 pub struct ParticleSnapshot {
@@ -82,6 +108,32 @@ pub struct ParticleSnapshot {
     pub fields: Vec<(FieldInfo, Option<FieldValue>)>,
     /// The selected module type's registry entry.
     pub entry: Option<ModuleEntry>,
+    /// Who uses the selected asset: `(text, the player or entity to select)`.
+    pub users: Vec<(String, Option<Entity>)>,
+    /// The selected asset comes from a `.vfx.ron` effect (it is saved with it).
+    pub from_file: bool,
+    /// The fields of the selected asset that differ from its file or its baseline.
+    pub unsaved: Vec<String>,
+}
+
+/// What the detail pane was built from: when it changes, the pane is rebuilt.
+type DetailKey = (Option<UntypedAssetId>, Vec<&'static str>, bool, Vec<String>);
+
+/// The header's module name (it carries the `*` of unsaved edits).
+#[derive(Component)]
+pub struct ParticleHeader;
+
+/// The line with the unsaved fields and the result of the last save.
+#[derive(Component)]
+pub struct ParticleSaveText;
+
+/// The **Save** or **Save as...** button of the selected module asset.
+#[derive(Component, Clone, Copy, Debug)]
+pub struct ParticleSaveButton {
+    /// The module asset.
+    pub asset: UntypedAssetId,
+    /// The asset has no file: the button asks for a path.
+    pub save_as: bool,
 }
 
 /// The sweeping preview marker.
@@ -112,10 +164,16 @@ pub(crate) fn collect(world: &World, mut commands: Commands) {
         let mut ids = entry.assets(world);
         ids.sort_by_key(|i| format!("{i:?}"));
         for (n, id) in ids.into_iter().enumerate() {
-            let label = world
+            let mut label = world
                 .get_resource::<AssetServer>()
                 .and_then(|s| s.get_path(id))
                 .map_or_else(|| format!("(code) #{n}"), |p| p.to_string());
+            if world
+                .get_resource::<ParticleDirty>()
+                .is_some_and(|d| d.is_dirty(id))
+            {
+                label.insert_str(0, "* ");
+            }
             rows.push(ParticleRow {
                 module: entry.name,
                 type_path: entry.type_path,
@@ -128,6 +186,15 @@ pub(crate) fn collect(world: &World, mut commands: Commands) {
     let row = selected
         .and_then(|id| rows.iter().find(|r| r.id == id))
         .or(rows.first());
+    let users = match (row, world.get_resource::<super::vfx::VfxSnapshot>()) {
+        (Some(r), Some(v)) => super::vfx::usage_lines(&v.model, r.id),
+        _ => Vec::new(),
+    };
+    let from_file = row.is_some_and(|r| prism_vfx::save::vfx_of_module(world, r.id).is_some());
+    let unsaved = row
+        .and_then(|r| world.get_resource::<ParticleDirty>().map(|d| (r.id, d)))
+        .and_then(|(id, d)| d.unsaved.get(&id).cloned())
+        .unwrap_or_default();
     let (entry, fields) = match row {
         Some(r) => {
             let entry = registry.find(r.module).cloned();
@@ -147,6 +214,9 @@ pub(crate) fn collect(world: &World, mut commands: Commands) {
         rows,
         fields,
         entry,
+        users,
+        from_file,
+        unsaved,
     });
 }
 
@@ -171,7 +241,7 @@ pub(crate) fn update(
     time: Res<Time<Real>>,
     mut tables: Query<(&mut VirtualTable, &mut VirtualTableData)>,
     children: Query<&Children>,
-    mut built: Local<Option<(Option<UntypedAssetId>, Vec<&'static str>)>>,
+    mut built: Local<Option<DetailKey>>,
     sliders: Query<(Entity, &ParticleField, &SliderValue, Has<Pressed>)>,
     numbers: Query<(Entity, &ParticleField, &NumberInputValue)>,
     mut pickers: Query<(Entity, &ParticleField, &mut ColorPicker)>,
@@ -207,12 +277,17 @@ pub(crate) fn update(
         .particle
         .and_then(|id| snapshot.rows.iter().find(|r| r.id == id));
     let names: Vec<&'static str> = snapshot.fields.iter().map(|(f, _)| f.name).collect();
-    let key = (row.map(|r| r.id), names);
+    let key = (
+        row.map(|r| r.id),
+        names,
+        snapshot.from_file,
+        snapshot.users.iter().map(|u| u.0.clone()).collect(),
+    );
     if built.as_ref() != Some(&key) {
         clear(&mut commands, &children, detail);
         match (row, &snapshot.entry) {
             (Some(row), Some(entry)) => {
-                build_detail(&mut commands, &fonts, detail, row, entry, &snapshot.fields);
+                build_detail(&mut commands, &fonts, detail, row, entry, &snapshot);
             }
             _ => {
                 commands.spawn((
@@ -327,11 +402,13 @@ fn build_detail(
     parent: Entity,
     row: &ParticleRow,
     entry: &ModuleEntry,
-    fields: &[(FieldInfo, Option<FieldValue>)],
+    snapshot: &ParticleSnapshot,
 ) {
+    let fields = snapshot.fields.as_slice();
     let head = commands.spawn((row_node(8.0), ChildOf(parent))).id();
     commands.spawn((
         text(fonts, row.module.to_string(), TextStyle::Header),
+        ParticleHeader,
         ChildOf(head),
     ));
     commands.spawn((
@@ -347,6 +424,57 @@ fn build_detail(
         "capacity",
         entry.info.capacity.to_string(),
     );
+    // Save-back: **Save** for a module of a `.vfx.ron`, **Save as** for one built in code.
+    let actions = commands
+        .spawn((
+            Node {
+                flex_wrap: FlexWrap::Wrap,
+                row_gap: Val::Px(4.0),
+                ..row_node(8.0)
+            },
+            ChildOf(parent),
+        ))
+        .id();
+    let save_as = !snapshot.from_file;
+    let b = ParticleSaveButton {
+        asset: row.id,
+        save_as,
+    };
+    button(
+        commands,
+        actions,
+        if save_as { "Save as..." } else { "Save" },
+        true,
+    )
+    .insert(b)
+    .observe(on_save);
+    commands.spawn((
+        text(fonts, "", TextStyle::MonoDim),
+        ParticleSaveText,
+        ChildOf(parent),
+    ));
+    if !snapshot.users.is_empty() {
+        commands.spawn((
+            Node {
+                margin: UiRect::top(Val::Px(6.0)),
+                ..default()
+            },
+            text(fonts, "used by", TextStyle::Normal),
+            ChildOf(parent),
+        ));
+        for (l, who) in &snapshot.users {
+            let u = commands.spawn((row_node(8.0), ChildOf(parent))).id();
+            commands.spawn((text(fonts, l.clone(), TextStyle::MonoDim), ChildOf(u)));
+            if let Some(w) = *who {
+                button(commands, u, "Select", false).observe(
+                    move |_: On<Activate>, mut out: MessageWriter<InspectorUiCommand>| {
+                        out.write(InspectorUiCommand::SelectVfx(w));
+                        out.write(InspectorUiCommand::Show(Panel::Vfx));
+                    },
+                );
+            }
+        }
+    }
     let sweep = commands.spawn((row_node(8.0), ChildOf(parent))).id();
     checkbox(
         commands,
@@ -521,6 +649,9 @@ fn write(commands: &mut Commands, w: &ParticleField, value: FieldValue) {
         if let Err(e) = entry.set(world, asset, name, &value) {
             warn!("Particles panel: {module}.{name}: {e}");
         }
+        if let Some(mut d) = world.get_resource_mut::<ParticleDirty>() {
+            d.stale = true;
+        }
     });
 }
 
@@ -594,7 +725,184 @@ fn on_gradient(ev: On<GradientChange>, fields: Query<&ParticleField>, mut comman
     }
 }
 
+/// The `*` in the header and the save line.
+pub(crate) fn sync_header(
+    ui: Res<InspectorUi>,
+    snapshot: Res<ParticleSnapshot>,
+    dirty: Res<ParticleDirty>,
+    mut header: Query<&mut Text, (With<ParticleHeader>, Without<ParticleSaveText>)>,
+    mut save: Query<&mut Text, (With<ParticleSaveText>, Without<ParticleHeader>)>,
+) {
+    let Some(row) = ui
+        .particle
+        .and_then(|id| snapshot.rows.iter().find(|r| r.id == id))
+        .or(snapshot.rows.first())
+    else {
+        return;
+    };
+    if let Ok(mut t) = header.single_mut() {
+        let s = format!(
+            "{}{}",
+            if dirty.is_dirty(row.id) { "* " } else { "" },
+            row.module
+        );
+        if t.0 != s {
+            t.0 = s;
+        }
+    }
+    if let Ok(mut t) = save.single_mut() {
+        let mut s = if !snapshot.unsaved.is_empty() {
+            format!("* unsaved: {}", snapshot.unsaved.join(", "))
+        } else if let Some(p) = dirty.saved_as.get(&row.id) {
+            format!("saved as {p}")
+        } else if snapshot.from_file {
+            "saved: the effect's file is what this module plays".to_string()
+        } else {
+            "built in code: Save as... writes a .vfx.ron".to_string()
+        };
+        if !dirty.status.is_empty() {
+            s.push('\n');
+            s.push_str(&dirty.status);
+        }
+        if t.0 != s {
+            t.0 = s;
+        }
+    }
+}
+
+/// Refreshes which assets are unsaved, a few times a second and right after an edit.
+pub(crate) fn refresh_dirty(world: &mut World, mut frame: Local<u32>) {
+    *frame += 1;
+    let stale = world
+        .get_resource::<ParticleDirty>()
+        .is_some_and(|d| d.stale);
+    if !stale && !(*frame).is_multiple_of(12) {
+        return;
+    }
+    let Some(registry) = world.get_resource::<ParticleModuleRegistry>().cloned() else {
+        return;
+    };
+    let mut unsaved: HashMap<UntypedAssetId, Vec<String>> = HashMap::new();
+    let mut seen: Vec<(UntypedAssetId, Vec<(&'static str, FieldValue)>)> = Vec::new();
+    for entry in registry.entries() {
+        for id in entry.assets(world) {
+            if let Some(fields) = prism_vfx::save::unsaved_fields_of(world, id) {
+                if !fields.is_empty() {
+                    unsaved.insert(id, fields);
+                }
+                continue;
+            }
+            // A module built in code: against what it was when the panel first saw it.
+            let now: Vec<(&'static str, FieldValue)> = entry
+                .fields
+                .iter()
+                .filter_map(|f| entry.get(world, id, f.name).map(|v| (f.name, v)))
+                .collect();
+            seen.push((id, now));
+        }
+    }
+    let mut d = world.get_resource_or_init::<ParticleDirty>();
+    for (id, now) in seen {
+        let base = d.baselines.entry(id).or_insert_with(|| now.clone());
+        let changed: Vec<String> = now
+            .iter()
+            .filter(|(n, v)| {
+                base.iter()
+                    .find(|(bn, _)| bn == n)
+                    .is_some_and(|(_, bv)| bv != v)
+            })
+            .map(|(n, _)| (*n).to_string())
+            .collect();
+        if !changed.is_empty() {
+            unsaved.insert(id, changed);
+        }
+    }
+    d.stale = false;
+    if d.unsaved != unsaved {
+        d.unsaved = unsaved;
+    }
+}
+
+fn on_save(
+    ev: On<Activate>,
+    buttons: Query<&ParticleSaveButton>,
+    dialogs: Query<Entity, With<save_as::SaveAsDialog>>,
+    fonts: Res<InspectorFonts>,
+    snapshot: Res<ParticleSnapshot>,
+    mut commands: Commands,
+) {
+    let Ok(b) = buttons.get(ev.entity).copied() else {
+        return;
+    };
+    if b.save_as {
+        let name = snapshot
+            .rows
+            .iter()
+            .find(|r| r.id == b.asset)
+            .map_or("module", |r| r.module);
+        let default_path = format!("vfx/{name}_saved{}", save_as::VFX_EXT);
+        save_as::open(
+            &mut commands,
+            &fonts,
+            &dialogs,
+            b.asset,
+            &default_path,
+            save_as::SaveKind::VfxModule,
+        );
+    } else {
+        commands.queue(move |world: &mut World| save_in_place(world, b.asset));
+    }
+}
+
+/// **Save**: writes the module's effect file ([`prism_vfx::save::save_vfx`]).
+pub fn save_in_place(world: &mut World, asset: UntypedAssetId) {
+    let status = match prism_vfx::save::vfx_of_module(world, asset) {
+        None => "this module has no file: use Save as...".to_string(),
+        Some((id, _)) => match prism_vfx::save::save_vfx(world, id) {
+            Ok(r) if r.written.is_empty() => format!("{}: nothing to save", r.path),
+            Ok(r) => format!("saved {}: {}", r.path, r.written.join(", ")),
+            Err(e) => format!("save failed: {e}"),
+        },
+    };
+    info!("Particles panel: {status}");
+    let mut d = world.get_resource_or_init::<ParticleDirty>();
+    d.status = status;
+    d.stale = true;
+}
+
+/// **Save as**: writes a code-built module to a new `.vfx.ron` ([`prism_vfx::save::save_module_as`])
+/// and takes the saved values as the new baseline (no longer unsaved).
+pub fn save_module_as_path(world: &mut World, asset: UntypedAssetId, path: String) {
+    let status = match prism_vfx::save::save_module_as(world, asset, path.clone()) {
+        Ok(r) => {
+            // The values written are the baseline now.
+            if let Some(registry) = world.get_resource::<ParticleModuleRegistry>().cloned()
+                && let Some(entry) = registry
+                    .entries()
+                    .iter()
+                    .find(|e| e.assets(world).contains(&asset))
+            {
+                let now: Vec<(&'static str, FieldValue)> = entry
+                    .fields
+                    .iter()
+                    .filter_map(|f| entry.get(world, asset, f.name).map(|v| (f.name, v)))
+                    .collect();
+                let mut d = world.get_resource_or_init::<ParticleDirty>();
+                d.baselines.insert(asset, now);
+                d.saved_as.insert(asset, r.path.to_string());
+            }
+            format!("saved as {}", r.path)
+        }
+        Err(e) => format!("save as failed: {e}"),
+    };
+    info!("Particles panel: {status}");
+    let mut d = world.get_resource_or_init::<ParticleDirty>();
+    d.status = status;
+    d.stale = true;
+}
+
 pub(crate) fn build(app: &mut App) {
-    app.init_resource::<ParticleSnapshot>()
+    app.init_resource::<ParticleDirty>()
+        .init_resource::<ParticleSnapshot>()
         .init_resource::<ParticleSweep>();
 }

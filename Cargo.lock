@@ -4682,10 +4682,13 @@ dependencies = [
  "prism_gpu",
  "prism_graph",
  "prism_inspector_core",
+ "prism_instances",
  "prism_material",
  "prism_particles",
  "prism_shader",
+ "prism_std",
  "prism_test",
+ "prism_vfx",
 ]
 
 [[package]]

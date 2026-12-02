@@ -15,6 +15,7 @@ prism_graph.workspace = true
 prism_compute.workspace = true
 prism_material.workspace = true
 prism_particles.workspace = true
+prism_vfx.workspace = true
 prism_debug.workspace = true
 prism_asset.workspace = true
 prism_inspector_core.workspace = true
@@ -25,3 +26,5 @@ debug = ["prism_inspector_core/debug", "prism_particles/debug"]
 
 [dev-dependencies]
 prism_test.workspace = true
+prism_std.workspace = true
+prism_instances.workspace = true

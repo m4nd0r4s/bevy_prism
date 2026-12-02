@@ -35,6 +35,8 @@ pub struct EmitterInfo {
     pub module: &'static str,
     /// The module asset (`None` for a named type that is not defined yet).
     pub module_asset: Option<UntypedAssetId>,
+    /// The instance's row in its type's arena (a picked particle's `instance_row`), once started.
+    pub row: Option<u32>,
     /// Live particles in this instance's slice (the latest readback; `None` before the first).
     pub alive: Option<u32>,
     /// Muted with [`VfxPlayer::mute`].
@@ -298,7 +300,7 @@ impl VfxTools<'_, '_> {
 
         // Players.
         let mut players: Vec<_> = self.players.iter().collect();
-        players.sort_by_key(|(e, ..)| *e);
+        players.sort_by_key(|(e, ..)| e.index());
         for (entity, p, name) in players {
             let source = p.source();
             let vfx = p.vfx_handle().and_then(|h| self.vfxs.get(h));
@@ -316,6 +318,7 @@ impl VfxTools<'_, '_> {
                     let inst = ids.get(i);
                     EmitterInfo {
                         ty: inst.map_or_else(String::new, |id| self.type_name(&id.emitter_type())),
+                        row: inst.map(|id| id.row()),
                         alive: inst
                             .and_then(|id| self.types.report(*id))
                             .and_then(|r| r.alive),
@@ -376,7 +379,7 @@ impl VfxTools<'_, '_> {
 
         // Entity emitters.
         let mut entities: Vec<_> = self.entities.iter().collect();
-        entities.sort_by_key(|(e, ..)| *e);
+        entities.sort_by_key(|(e, ..)| e.index());
         for (entity, state, name) in entities {
             let Some((module, module_asset)) = self.module_of(&state.ty) else {
                 continue;

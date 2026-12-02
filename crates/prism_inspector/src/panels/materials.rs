@@ -733,7 +733,14 @@ fn on_save(
     match &b.save_as {
         // A material created in code: the path dialog (the field starts at the default path).
         Some(default_path) => {
-            save_as::open(&mut commands, &fonts, &dialogs, b.material, default_path);
+            save_as::open(
+                &mut commands,
+                &fonts,
+                &dialogs,
+                b.material,
+                default_path,
+                save_as::SaveKind::Material,
+            );
         }
         None => {
             out.write(InspectorCommand::Save {

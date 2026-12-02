@@ -346,7 +346,8 @@ mod off {
     pub(crate) fn build(app: &mut App) {
         app.init_resource::<super::ParticleDebug>()
             .init_resource::<super::ParticlePick>()
-            .init_resource::<super::ParticleNanReport>();
+            .init_resource::<super::ParticleNanReport>()
+            .init_resource::<super::DebugFrame>();
     }
 }
 
