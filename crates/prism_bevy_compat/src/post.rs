@@ -225,6 +225,15 @@ pub trait PostEffect: Component + Clone {
     fn weight(&self) -> f32 {
         1.0
     }
+    /// Sets the own weight (the derive's `#[weight]` field); `false` when the effect has none.
+    fn set_weight(&mut self, weight: f32) -> bool {
+        let _ = weight;
+        false
+    }
+    /// Does the effect have a `#[weight]` field (so [`set_weight`](Self::set_weight) works)?
+    fn has_weight() -> bool {
+        false
+    }
     /// Order among effects of the same stage on the same camera (the `#[order]` field or
     /// `#[post(order = N)]`; default 0). Ties: the name.
     fn order(&self) -> i32 {

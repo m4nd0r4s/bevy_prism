@@ -166,7 +166,8 @@ pub mod prelude {
     pub use crate::material2d::{SurfaceMaterial2d, SurfaceMaterial2dAppExt};
     pub use crate::plugin::SurfaceMaterialAppExt;
     pub use crate::post::{
-        PostCore, PostProcessMaterial, PostProcessMaterialAppExt, PostReads, PostStage, PostWeight,
+        PostCore, PostEffectRegistry, PostProcessMaterial, PostProcessMaterialAppExt, PostReads,
+        PostStage, PostWeight,
     };
     #[cfg(feature = "2d")]
     pub use crate::sprite::{SpriteSurface, SpriteSurfaceAppExt};

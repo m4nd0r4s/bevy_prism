@@ -151,8 +151,9 @@
         ),
         // The shake, felt by every camera that has a `CameraShake` within 60 m.
         "shake": CameraShake(min_quality: Medium, amplitude: 0.8, duration: 0.7, radius: 60.0),
-        // A pulse of the camera's post effect (weight over seconds).
-        "pulse": PostPulse(min_quality: Medium, weight: Keys([(0.0, 0.0), (0.05, 1.0), (0.45, 0.0)])),
+        // A pulse of one of the camera's post effects, by name: its own `#[weight]` over seconds
+        // (without `effect:` it would be the camera's whole `PostWeight`).
+        "pulse": PostPulse(effect: "blast_flash", min_quality: Medium, weight: Keys([(0.0, 0.0), (0.05, 1.0), (0.45, 0.0)])),
         // A scorch on the ground (the camera needs a depth prepass); it outlives the effect.
         "scorch": Decal(min_quality: Medium, at: 0.1, size: 5.5, hold: 3.0, fade: 2.0),
         // For the game: audio plays on this.

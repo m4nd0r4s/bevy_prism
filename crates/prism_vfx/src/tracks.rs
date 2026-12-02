@@ -24,7 +24,7 @@ use bevy::light::NotShadowCaster;
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use prism_gpu::{Extent3d, TextureDimension, TextureFormat};
-use prism_material::post::PostWeight;
+use prism_material::post::{PostEffectRegistry, PostWeight};
 use prism_particles::ParticleCurve;
 
 use crate::params::{ParamSet, ParamValue};
@@ -376,13 +376,17 @@ impl DecalTrack {
 }
 common_builders!(DecalTrack);
 
-/// A pulse of post-processing: the `PostWeight` of the cameras with a [`PostPulseTarget`] follows a
-/// curve (a heat haze, a hit flash). The effects themselves are ordinary Prism post effects on the
-/// camera.
+/// A pulse of post-processing (a heat haze, a hit flash). Without an [`effect`](Self::effect) the
+/// `PostWeight` of the cameras with a [`PostPulseTarget`] follows the curve (every Prism post effect
+/// of the camera); with one, only that effect's own `#[weight]` does. The effects themselves are
+/// ordinary Prism post effects on the camera.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PostPulseTrack {
     /// Common fields.
     pub common: TrackCommon,
+    /// The post effect to pulse, by name (`PostProcessMaterial::NAME`, its Rust type name or its
+    /// path); it needs a `#[weight]` field. `None`: the camera's whole `PostWeight`.
+    pub effect: Option<String>,
     /// The weight over seconds since the start.
     pub weight: ParticleCurve<f32>,
     /// How long it lasts; by default the last key.
@@ -394,9 +398,16 @@ impl PostPulseTrack {
     pub fn new(weight: ParticleCurve<f32>) -> Self {
         Self {
             common: TrackCommon::default(),
+            effect: None,
             weight,
             duration: None,
         }
+    }
+    /// Pulses only the post effect `name` (its own `#[weight]` field), not the camera's whole
+    /// `PostWeight`: heat haze among several effects. The camera needs a [`PostPulseTarget`].
+    pub fn effect(mut self, name: impl Into<String>) -> Self {
+        self.effect = Some(name.into());
+        self
     }
     /// Lasts `seconds`.
     pub fn duration(mut self, seconds: f32) -> Self {
@@ -599,18 +610,38 @@ pub struct VfxEvent {
     pub time: f32,
 }
 
-/// Put this on a camera to let [`PostPulseTrack`]s drive its `PostWeight`: the camera's weight is
-/// `max(rest, the strongest active pulse)`. Add the post effects you want pulsed to the same camera
-/// (they should be quiet at weight 0).
-#[derive(Component, Clone, Copy, Debug, PartialEq)]
+/// Put this on a camera to let [`PostPulseTrack`]s drive it: its `PostWeight` is `max(rest, the
+/// strongest active pulse)`, and the own `#[weight]` of an effect a pulse names (`effect:`) is
+/// `max(its rest, the strongest pulse of that effect)`. Add the post effects you want pulsed to the
+/// same camera (they should be quiet at weight 0).
+#[derive(Component, Clone, Debug, PartialEq, Default)]
 pub struct PostPulseTarget {
     /// The weight when no pulse is active.
     pub rest: f32,
+    /// The own weight of a named effect when no pulse of it is active (0 for one not listed).
+    pub effects: Vec<(String, f32)>,
 }
 
-impl Default for PostPulseTarget {
-    fn default() -> Self {
-        Self { rest: 0.0 }
+impl PostPulseTarget {
+    /// A target whose `PostWeight` rests at `rest`.
+    pub fn new(rest: f32) -> Self {
+        Self {
+            rest,
+            effects: Vec::new(),
+        }
+    }
+
+    /// The effect `name` rests at `weight` when no pulse of it is active.
+    pub fn with_effect_rest(mut self, name: impl Into<String>, weight: f32) -> Self {
+        self.effects.push((name.into(), weight));
+        self
+    }
+
+    fn effect_rest(&self, effect: &str) -> f32 {
+        self.effects
+            .iter()
+            .find(|(n, _)| n == effect)
+            .map_or(0.0, |(_, w)| *w)
     }
 }
 
@@ -669,6 +700,8 @@ struct PlayerTracks {
     prev: f32,
     live: Vec<Live>,
     pulse: f32,
+    /// The pulses of named effects this frame.
+    effect_pulses: Vec<(String, f32)>,
 }
 
 #[derive(Resource, Default)]
@@ -676,6 +709,9 @@ pub(crate) struct TrackStates {
     players: HashMap<Entity, PlayerTracks>,
     /// The post pulse weight each frame (the strongest track).
     pulse: f32,
+    /// The pulse of each named effect this frame (the strongest track), and every effect that was
+    /// ever pulsed (it goes back to rest when its pulse ends).
+    effect_pulses: HashMap<String, f32>,
 }
 
 /// Did a track at `at` fall in `(prev, clock]`? `wrapped`: the clock went back to the start of a loop.
@@ -735,12 +771,14 @@ fn drive(
                 prev: -1.0,
                 live: vec![Live::None; vfx.tracks.len()],
                 pulse: 0.0,
+                effect_pulses: Vec::new(),
             });
         if st.live.len() != vfx.tracks.len() {
             let old = std::mem::replace(&mut st.live, vec![Live::None; vfx.tracks.len()]);
             release(&mut commands, &mut pool, old);
         }
         st.pulse = 0.0;
+        st.effect_pulses.clear();
         let finished = player.is_finished();
         let off = finished || player.lod_culled();
         if off || player.is_prewarming() {
@@ -899,7 +937,14 @@ fn drive(
                     ));
                 }
                 Track::PostPulse(t) => {
-                    st.pulse = st.pulse.max(t.weight.sample(local).max(0.0));
+                    let w = t.weight.sample(local).max(0.0);
+                    match &t.effect {
+                        None => st.pulse = st.pulse.max(w),
+                        Some(name) => match st.effect_pulses.iter_mut().find(|(n, _)| n == name) {
+                            Some(e) => e.1 = e.1.max(w),
+                            None => st.effect_pulses.push((name.clone(), w)),
+                        },
+                    }
                 }
                 _ => {}
             }
@@ -908,6 +953,19 @@ fn drive(
         pulse = pulse.max(st.pulse);
     }
     states.pulse = pulse;
+    // The named pulses, strongest first; an effect that was pulsed keeps its entry at 0.
+    for v in states.effect_pulses.values_mut() {
+        *v = 0.0;
+    }
+    let named: Vec<(String, f32)> = states
+        .players
+        .values()
+        .flat_map(|st| st.effect_pulses.iter().cloned())
+        .collect();
+    for (name, w) in named {
+        let e = states.effect_pulses.entry(name).or_insert(0.0);
+        *e = e.max(w);
+    }
 }
 
 impl TrackPool {
@@ -1121,13 +1179,67 @@ fn apply_pulse(states: Res<TrackStates>, mut cameras: Query<(&PostPulseTarget, &
     }
 }
 
+/// Writes the strongest pulse of each named effect into its own weight on the targets (an
+/// exclusive system: the effects are components of types only the registry knows).
+fn apply_effect_pulses(world: &mut World) {
+    let Some(registry) = world.get_resource::<PostEffectRegistry>().cloned() else {
+        if world
+            .get_resource::<TrackStates>()
+            .is_some_and(|s| !s.effect_pulses.is_empty())
+        {
+            warn_once!(
+                "a PostPulse track names an effect, but no post effect is registered \
+                 (`app.add_post_process_material::<T>()`)"
+            );
+        }
+        return;
+    };
+    let pulses: Vec<(String, f32)> = world
+        .resource::<TrackStates>()
+        .effect_pulses
+        .iter()
+        .map(|(n, w)| (n.clone(), *w))
+        .collect();
+    if pulses.is_empty() {
+        return;
+    }
+    let targets: Vec<(Entity, PostPulseTarget)> = world
+        .query::<(Entity, &PostPulseTarget)>()
+        .iter(world)
+        .map(|(e, t)| (e, t.clone()))
+        .collect();
+    for (name, pulse) in pulses {
+        let Some(entry) = registry.find(&name) else {
+            let hint = prism_shader::did_you_mean(&name, registry.entries().iter().map(|e| e.name))
+                .map(|s| format!(" (did you mean `{s}`?)"))
+                .unwrap_or_default();
+            warn_once!(
+                "a PostPulse track names the post effect `{name}`, which is not registered{hint}"
+            );
+            continue;
+        };
+        if !entry.has_weight {
+            warn_once!(
+                "a PostPulse track names `{}`, which has no `#[weight]` field to pulse",
+                entry.name
+            );
+            continue;
+        }
+        for (camera, target) in &targets {
+            let w = target.effect_rest(&name).max(pulse);
+            // `false`: the camera does not carry that effect.
+            (entry.set_weight)(world, *camera, w);
+        }
+    }
+}
+
 pub(crate) fn build(app: &mut App) {
     app.init_resource::<TrackStates>()
         .init_resource::<TrackPool>()
         .add_message::<VfxEvent>()
         .add_systems(
             PostUpdate,
-            (drive, age_decals, apply_pulse)
+            (drive, age_decals, apply_pulse, apply_effect_pulses)
                 .chain()
                 .in_set(VfxTrackSystems::Tracks)
                 .before(bevy::transform::TransformSystems::Propagate),
@@ -1137,6 +1249,126 @@ pub(crate) fn build(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use prism_material::prelude::PostProcessMaterial;
+
+    /// A post effect with a `#[weight]` (only the registry and the weight are exercised: its shader
+    /// is never loaded).
+    #[derive(PostProcessMaterial, Component, Clone, Debug)]
+    #[post(shader = "post/none.wesl", name = "heat_haze")]
+    struct HeatHaze {
+        #[param]
+        amount: f32,
+        #[weight]
+        strength: f32,
+    }
+
+    #[derive(PostProcessMaterial, Component, Clone, Debug)]
+    #[post(shader = "post/none.wesl", name = "tint")]
+    struct Tint {
+        #[param]
+        amount: f32,
+        #[weight]
+        strength: f32,
+    }
+
+    /// No `#[weight]`.
+    #[derive(PostProcessMaterial, Component, Clone, Debug)]
+    #[post(shader = "post/none.wesl", name = "plain")]
+    struct Plain {
+        #[param]
+        amount: f32,
+    }
+
+    fn world_with_effects() -> (World, Entity) {
+        let mut world = World::new();
+        let mut registry = PostEffectRegistry::default();
+        registry.register::<HeatHaze>();
+        registry.register::<Tint>();
+        registry.register::<Plain>();
+        world.insert_resource(registry);
+        world.init_resource::<TrackStates>();
+        let camera = world
+            .spawn((
+                PostPulseTarget::default().with_effect_rest("tint", 0.2),
+                HeatHaze {
+                    amount: 1.0,
+                    strength: 0.0,
+                },
+                Tint {
+                    amount: 1.0,
+                    strength: 0.2,
+                },
+            ))
+            .id();
+        (world, camera)
+    }
+
+    fn pulse(world: &mut World, name: &str, w: f32) {
+        world
+            .resource_mut::<TrackStates>()
+            .effect_pulses
+            .insert(name.to_string(), w);
+        apply_effect_pulses(world);
+    }
+
+    #[test]
+    fn a_named_pulse_moves_one_effect_and_leaves_the_others() {
+        let (mut world, camera) = world_with_effects();
+        pulse(&mut world, "heat_haze", 0.8);
+        assert_eq!(world.get::<HeatHaze>(camera).unwrap().strength, 0.8);
+        assert_eq!(
+            world.get::<Tint>(camera).unwrap().strength,
+            0.2,
+            "another effect on the camera keeps its weight"
+        );
+        // The Rust type's name names the effect too; the pulse ends: back to rest (0 for an
+        // effect with no rest listed, the listed one for `tint`).
+        pulse(&mut world, "HeatHaze", 0.0);
+        pulse(&mut world, "heat_haze", 0.0);
+        assert_eq!(world.get::<HeatHaze>(camera).unwrap().strength, 0.0);
+        pulse(&mut world, "tint", 0.9);
+        assert_eq!(world.get::<Tint>(camera).unwrap().strength, 0.9);
+        pulse(&mut world, "tint", 0.0);
+        assert_eq!(world.get::<Tint>(camera).unwrap().strength, 0.2, "its rest");
+    }
+
+    #[test]
+    fn an_unchanged_weight_does_not_mark_the_effect_changed() {
+        let (mut world, camera) = world_with_effects();
+        pulse(&mut world, "heat_haze", 0.5);
+        world.clear_trackers();
+        pulse(&mut world, "heat_haze", 0.5);
+        let changed = world
+            .entity(camera)
+            .get_ref::<HeatHaze>()
+            .unwrap()
+            .is_changed();
+        assert!(
+            !changed,
+            "the extraction would redo the effect's bind group"
+        );
+    }
+
+    #[test]
+    fn cameras_without_the_effect_or_the_target_are_left_alone() {
+        let (mut world, camera) = world_with_effects();
+        // No `PostPulseTarget`: not driven.
+        let free = world
+            .spawn(HeatHaze {
+                amount: 1.0,
+                strength: 0.3,
+            })
+            .id();
+        // A target with no such effect: nothing to write, and no panic.
+        let bare = world.spawn(PostPulseTarget::default()).id();
+        pulse(&mut world, "heat_haze", 0.9);
+        assert_eq!(world.get::<HeatHaze>(camera).unwrap().strength, 0.9);
+        assert_eq!(world.get::<HeatHaze>(free).unwrap().strength, 0.3);
+        assert!(world.get::<HeatHaze>(bare).is_none());
+        // An effect without a `#[weight]`, or one nobody registered, changes nothing.
+        pulse(&mut world, "plain", 1.0);
+        pulse(&mut world, "heat_haz", 1.0);
+    }
 
     #[test]
     fn a_crossing_is_seen_once() {

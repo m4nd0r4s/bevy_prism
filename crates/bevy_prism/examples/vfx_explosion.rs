@@ -124,8 +124,9 @@ struct ExplosionDebris {
 }
 
 /// The post pulse's effect (`assets/post/blast_flash.wesl`): a radial zoom blur and a flash of the
-/// blast's color. It returns the whole effect; the camera's `PostWeight` fades it, and the Vfx's
-/// `PostPulse` track drives that weight.
+/// blast's color. It returns the whole effect; its own `strength` fades it, and the Vfx's
+/// `PostPulse(effect: "blast_flash", ..)` track drives that weight by name (the camera's other post
+/// effects, if it had any, would not be touched).
 #[derive(PostProcessMaterial, Component, Clone)]
 #[post(shader = "post/blast_flash.wesl", stage = BeforeTonemap)]
 struct BlastFlash {
@@ -138,6 +139,9 @@ struct BlastFlash {
     zoom: f32,
     #[param]
     glow: f32,
+    /// The effect's own weight: 0 at rest, pulsed by the explosion.
+    #[weight]
+    strength: f32,
 }
 
 #[derive(Resource)]
@@ -239,12 +243,12 @@ fn scene(
         DepthPrepass,
         CameraShake::default(),
         PostPulseTarget::default(),
-        PostWeight(0.0),
         BlastFlash {
             center: Vec4::new(0.5, 0.58, 0.0, 0.0),
             color: LinearRgba::new(1.0, 0.7, 0.4, 1.0),
             zoom: 0.07,
             glow: 0.5,
+            strength: 0.0,
         },
     ));
 }
@@ -403,7 +407,7 @@ fn drive(
     mut script: ResMut<Script>,
     mut quality: ResMut<VfxQuality>,
     mut caps: ResMut<ExampleCaptures>,
-    camera: Single<(&Transform, &GlobalTransform, &PostWeight), With<ExampleCaptureCamera>>,
+    camera: Single<(&Transform, &GlobalTransform, &BlastFlash), With<ExampleCaptureCamera>>,
     mut keep: Local<Option<RemoveCopy>>,
     players: Query<&VfxPlayer>,
 ) {
@@ -472,11 +476,11 @@ fn drive(
     let shown = camera.1.translation().distance(camera.0.translation);
     if s <= 40 {
         script.shake_peak = script.shake_peak.max(shown);
-        script.pulse_peak = script.pulse_peak.max(camera.2.0);
+        script.pulse_peak = script.pulse_peak.max(camera.2.strength);
     }
     if s == 70 {
         script.shake_after = Some(shown);
-        script.pulse_after = Some(camera.2.0);
+        script.pulse_after = Some(camera.2.strength);
     }
     hot_windows(&mut script, &types, &server, &players, d);
 }

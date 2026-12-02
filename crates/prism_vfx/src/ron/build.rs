@@ -1926,10 +1926,13 @@ impl B<'_, '_> {
                 t.into()
             }
             "PostPulse" => {
-                self.fields(body, path, &allow(&["weight", "duration"]))?;
+                self.fields(body, path, &allow(&["effect", "weight", "duration"]))?;
                 let mut t = PostPulseTrack::new(
                     self.curve(req("weight", self)?, &format!("{path}.weight"))?,
                 );
+                if let Some(v) = body.field("effect") {
+                    t.effect = Some(self.string(v, &format!("{path}.effect"))?.to_string());
+                }
                 if let Some(v) = body.field("duration") {
                     t.duration = Some(self.f32(v, &format!("{path}.duration"))?);
                 }

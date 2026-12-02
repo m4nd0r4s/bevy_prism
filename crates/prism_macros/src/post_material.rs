@@ -290,6 +290,15 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
             fn weight(&self) -> f32 {
                 self.#f
             }
+
+            fn set_weight(&mut self, weight: f32) -> bool {
+                self.#f = weight;
+                true
+            }
+
+            fn has_weight() -> bool {
+                true
+            }
         }
     });
     let order_method = match (&order_field, &args.order) {

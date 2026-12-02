@@ -46,6 +46,7 @@
 //! The executor (pipelines, bind groups, schedule order) lives in `prism_bevy_compat::post`.
 
 use bevy::asset::uuid::Uuid;
+use bevy::ecs::component::Mutable;
 use bevy::prelude::*;
 use prism_bevy_compat::post::{POST_TEMPLATE, PostEffectPlugin};
 use prism_shader::GeneratedModulesAppExt;
@@ -259,13 +260,99 @@ pub(crate) fn flush_pending_post_templates(world: &mut World) {
         .retain(|(s, _)| !done.contains(&s.name));
 }
 
+/// A registered post-processing effect with its type erased: its own `#[weight]` read and written
+/// **by name** on a camera (prism-9g0.42; what a `PostPulse` track with an `effect:` drives).
+#[derive(Clone, Debug)]
+pub struct PostEffectEntry {
+    /// `PostProcessMaterial::NAME` (`heat_haze`).
+    pub name: &'static str,
+    /// The Rust type's path (`game::HeatHaze`).
+    pub type_path: &'static str,
+    /// Does the effect have a `#[weight]` field?
+    pub has_weight: bool,
+    /// The effect's own weight on `camera`, if it has the component and a `#[weight]`.
+    pub weight: fn(&World, Entity) -> Option<f32>,
+    /// Sets the effect's own weight on `camera` (compares first, so an unchanged weight does not
+    /// mark the component changed). `false` if the camera has no such effect or the effect has
+    /// no `#[weight]`.
+    pub set_weight: fn(&mut World, Entity, f32) -> bool,
+}
+
+impl PostEffectEntry {
+    /// The entry of `T`.
+    pub fn of<T: PostProcessMaterial + Component<Mutability = Mutable>>() -> Self {
+        Self {
+            name: T::NAME,
+            type_path: std::any::type_name::<T>(),
+            has_weight: T::has_weight(),
+            weight: |world, camera| {
+                let e = world.get_entity(camera).ok()?;
+                T::has_weight().then(|| e.get::<T>().map(PostEffect::weight))?
+            },
+            set_weight: |world, camera, weight| {
+                let Ok(mut e) = world.get_entity_mut(camera) else {
+                    return false;
+                };
+                let Some(effect) = e.get::<T>() else {
+                    return false;
+                };
+                if !T::has_weight() {
+                    return false;
+                }
+                if effect.weight() == weight {
+                    return true;
+                }
+                match e.get_mut::<T>() {
+                    Some(mut effect) => effect.set_weight(weight),
+                    None => false,
+                }
+            },
+        }
+    }
+
+    /// Does `name` (the effect's name, its Rust type name or its path) name this effect?
+    pub fn matches(&self, name: &str) -> bool {
+        let short = self.type_path.rsplit("::").next().unwrap_or(self.type_path);
+        name == self.name || name == short || name == self.type_path
+    }
+}
+
+/// Every post-processing effect registered with
+/// [`add_post_process_material`](PostProcessMaterialAppExt::add_post_process_material), in
+/// registration order.
+#[derive(Resource, Default, Clone, Debug)]
+pub struct PostEffectRegistry {
+    entries: Vec<PostEffectEntry>,
+}
+
+impl PostEffectRegistry {
+    /// The registered effects.
+    pub fn entries(&self) -> &[PostEffectEntry] {
+        &self.entries
+    }
+
+    /// The effect named `name` (its `NAME`, its Rust type name or its path).
+    pub fn find(&self, name: &str) -> Option<&PostEffectEntry> {
+        self.entries.iter().find(|e| e.matches(name))
+    }
+
+    /// Registers `T` (idempotent).
+    pub fn register<T: PostProcessMaterial + Component<Mutability = Mutable>>(&mut self) {
+        if !self.entries.iter().any(|e| e.name == T::NAME) {
+            self.entries.push(PostEffectEntry::of::<T>());
+        }
+    }
+}
+
 /// [`App`] extension to register a post-processing effect.
 pub trait PostProcessMaterialAppExt {
     /// Registers `T` (implemented by `#[derive(PostProcessMaterial)]`): the
     /// [`PrismMaterialPlugin`] (if missing), the `GpuType`s used, the module
     /// `prism_generated::<name>`, the generated fragment (once the user module loads) and the
     /// compat crate's executor. Call it after `DefaultPlugins`.
-    fn add_post_process_material<T: PostProcessMaterial>(&mut self) -> &mut Self;
+    fn add_post_process_material<T: PostProcessMaterial + Component<Mutability = Mutable>>(
+        &mut self,
+    ) -> &mut Self;
 
     /// Only the generated fragment of `spec` and the user module (without the executor or the
     /// generated module): for hand-written effects (tests), which register their own
@@ -274,7 +361,9 @@ pub trait PostProcessMaterialAppExt {
 }
 
 impl PostProcessMaterialAppExt for App {
-    fn add_post_process_material<T: PostProcessMaterial>(&mut self) -> &mut Self {
+    fn add_post_process_material<T: PostProcessMaterial + Component<Mutability = Mutable>>(
+        &mut self,
+    ) -> &mut Self {
         if !self.is_plugin_added::<PrismMaterialPlugin>() {
             self.add_plugins(PrismMaterialPlugin);
         }
@@ -282,6 +371,9 @@ impl PostProcessMaterialAppExt for App {
             return self;
         }
         self.add_plugins(PostEffectPlugin::<T>::default());
+        self.world_mut()
+            .get_resource_or_init::<PostEffectRegistry>()
+            .register::<T>();
         T::register_types(self);
         // Quarantine (prism-0cz.46): GPU error attributed to the effect -> disabled on the camera.
         crate::error_material::add_post::<T>(self);
