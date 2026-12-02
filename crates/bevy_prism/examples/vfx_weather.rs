@@ -215,6 +215,7 @@ fn main() -> AppExit {
     .run()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn setup(
     mut commands: Commands,
     mut types: ResMut<ParticleTypes>,
