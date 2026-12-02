@@ -35,6 +35,7 @@ use bevy::math::Vec3A;
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use prism_compute::GpuCommandQueue;
+use prism_gpu::BatchMirror;
 use prism_gpu::prelude::*;
 
 use crate::emitter::{Bounds, BudgetPolicy, Emitter, EmitterType, Spawn, SpawnKind};
@@ -405,12 +406,12 @@ struct ArenaGpu {
     /// it holds (`0`: still the dummy).
     sampler: Option<(AssetId<Mesh>, u32)>,
     owned: Vec<Entity>,
-    /// The counters' CPU mirror, created when something needs the readback (see
-    /// [`Arena::wants_mirror`]): a mirror costs a command buffer per frame, so a type that nobody
-    /// reads (a `ParticleEffect`) has none.
-    mirror: Option<Entity>,
-    /// The typed-event ring's CPU mirror (a module with `events(..)`).
-    event_mirror: Option<Entity>,
+    /// The counters are read back (see [`Arena::wants_mirror`]): their rows go into the app's one
+    /// batched readback ([`ParticleTypes::readback`]); a type that nobody reads (a
+    /// `ParticleEffect`) has none.
+    mirror: bool,
+    /// The typed-event ring is read back too (a module with `events(..)`).
+    event_mirror: bool,
     /// The debug tools' mirrors (the NaN check's and the picker's result buffers).
     #[cfg_attr(not(feature = "debug"), allow(dead_code))]
     debug: crate::debug::ArenaDebug,
@@ -688,6 +689,9 @@ pub struct ParticleTypes {
     registered: HashSet<TypeId>,
     /// `FrameCount` of the frame in progress.
     now: u32,
+    /// The entity of the app's one [`BatchMirror`]: the counters and event rings of every type
+    /// that is read come back through **one** staging buffer and one `map_async` a frame.
+    readback: Option<Entity>,
 }
 
 impl ParticleTypes {
@@ -1149,7 +1153,7 @@ impl ParticleTypes {
         if let Some(a) = self.arenas.remove(ty) {
             self.order.retain(|t| t != ty);
             if let Some(g) = a.gpu {
-                for e in g.owned.into_iter().chain(g.mirror) {
+                for e in g.owned {
                     if let Ok(mut c) = commands.get_entity(e) {
                         c.despawn();
                     }
@@ -1258,7 +1262,7 @@ pub(crate) fn build(app: &mut App) {
                     .in_set(ParticleSystems::Init)
                     .after(init_marker),
                 init_marker.in_set(ParticleSystems::Init),
-                (read_counters, diagnostics)
+                (feed_readback, read_counters, diagnostics)
                     .chain()
                     .after(ParticleSystems::Record),
             ),
@@ -1322,22 +1326,28 @@ pub struct ParticleEvent<T> {
 /// Reads the typed-event rings that were read back and sends their new events as messages.
 fn deliver_events<M: ParticleModule>(
     mut types: ResMut<ParticleTypes>,
-    mirrors: Query<&CpuMirror<u32>>,
+    mirrors: Query<&BatchMirror>,
     frame: Res<FrameCount>,
     mut out: MessageWriter<ParticleEvent<M::Event>>,
 ) {
+    let Some(Ok(mirror)) = types.readback.map(|e| mirrors.get(e)) else {
+        return;
+    };
     for a in types.arenas.values_mut() {
         if !a.def.is::<M>() {
             continue;
         }
         let Some(g) = &a.gpu else { continue };
-        let Some(Ok(m)) = g.event_mirror.map(|e| mirrors.get(e)) else {
+        if !g.event_mirror {
+            continue;
+        }
+        let Some(m) = mirror.part(a.key.id() ^ RING_SALT) else {
             continue;
         };
         if m.updates() == a.events.updates {
             continue;
         }
-        let Some(words) = m.latest() else { continue };
+        let words = m.words();
         a.events.updates = m.updates();
         a.events.stats.readbacks += 1;
         let (_, capacity, rec) = g.buffers.event_ring();
@@ -1433,8 +1443,8 @@ fn init<M: ParticleModule>(
             buffers,
             sampler: None,
             owned,
-            mirror: None,
-            event_mirror: None,
+            mirror: false,
+            event_mirror: false,
             debug: Default::default(),
             table_len,
             requests_len,
@@ -1445,6 +1455,16 @@ fn init<M: ParticleModule>(
 /// A type with children writes death or collision events: gives its buffers an event buffer. A
 /// type that someone reads gets its counters' mirror, and one that emits typed events the ring's.
 fn ensure_events(mut commands: Commands, mut gpu: GpuAssets, mut types: ResMut<ParticleTypes>) {
+    if types.readback.is_none() {
+        types.readback = Some(
+            commands
+                .spawn((
+                    BatchMirror::default(),
+                    Name::new("prism_particles: readback (counters and typed events)"),
+                ))
+                .id(),
+        );
+    }
     // Which types are parents of which kind of child.
     let mut death: HashSet<EmitterType> = HashSet::default();
     let mut hit: HashSet<EmitterType> = HashSet::default();
@@ -1460,29 +1480,11 @@ fn ensure_events(mut commands: Commands, mut gpu: GpuAssets, mut types: ResMut<P
         let has_events = a.has_events();
         if a.wants_mirror()
             && let Some(g) = a.gpu.as_mut()
-            && g.mirror.is_none()
         {
-            g.mirror = Some(
-                commands
-                    .spawn((
-                        CpuMirror::new(g.buffers.counters()),
-                        Name::new(format!("prism_particles: {} (counters)", a.name)),
-                    ))
-                    .id(),
-            );
+            g.mirror = true;
         }
-        if has_events
-            && let Some(g) = a.gpu.as_mut()
-            && g.event_mirror.is_none()
-        {
-            g.event_mirror = Some(
-                commands
-                    .spawn((
-                        CpuMirror::new(g.buffers.event_ring().0),
-                        Name::new(format!("prism_particles: {} (typed events)", a.name)),
-                    ))
-                    .id(),
-            );
+        if has_events && let Some(g) = a.gpu.as_mut() {
+            g.event_mirror = true;
         }
         if let Some(g) = a.gpu.as_mut() {
             if death.contains(&a.key) {
@@ -1503,21 +1505,57 @@ fn ensure_events(mut commands: Commands, mut gpu: GpuAssets, mut types: ResMut<P
 /// emitter says otherwise.
 const DEFAULT_HIT_CAPACITY: u32 = 16_384;
 
+/// Key bits of a type's typed-event ring in the batched readback (the counters use the type's id).
+const RING_SALT: u64 = 0x7269_6e67_5f65_7674;
+
+/// Tells the batched readback what to copy this frame: for every type that is read, the counter
+/// rows its dispatches cover (the type's row and the rows of the slices in use, rounded up to a
+/// power of two so the staging buffer keeps its size) and its typed-event ring.
+fn feed_readback(types: Res<ParticleTypes>, mut mirrors: Query<&mut BatchMirror>) {
+    let Some(Ok(mut mirror)) = types.readback.map(|e| mirrors.get_mut(e)) else {
+        return;
+    };
+    let mut parts: Vec<(u64, &GpuBuffer<u32>, std::ops::Range<u32>)> = Vec::new();
+    for a in types.arenas.values() {
+        let Some(g) = &a.gpu else { continue };
+        if g.mirror {
+            let rows = (a.hw + 1).next_power_of_two().min(a.rows_total + 1);
+            parts.push((
+                a.key.id(),
+                g.buffers.counters(),
+                0..rows * c::STRIDE as u32,
+            ));
+        }
+        if g.event_mirror {
+            let (ring, capacity, words) = g.buffers.event_ring();
+            parts.push((a.key.id() ^ RING_SALT, ring, 0..1 + capacity * words));
+        }
+    }
+    parts.sort_by_key(|p| p.0);
+    mirror.set_parts(parts);
+}
+
 /// Copies the counters read back into the arenas.
 fn read_counters(
     mut types: ResMut<ParticleTypes>,
-    mirrors: Query<&CpuMirror<u32>>,
+    mirrors: Query<&BatchMirror>,
     frame: Res<FrameCount>,
 ) {
+    let Some(Ok(mirror)) = types.readback.map(|e| mirrors.get(e)) else {
+        return;
+    };
     for a in types.arenas.values_mut() {
         let Some(g) = &a.gpu else { continue };
-        let Some(Ok(m)) = g.mirror.map(|e| mirrors.get(e)) else {
+        if !g.mirror {
+            continue;
+        }
+        let Some(m) = mirror.part(a.key.id()) else {
             continue;
         };
         if m.updates() == a.latest_updates {
             continue;
         }
-        let Some(v) = m.latest() else { continue };
+        let v = m.words();
         a.latest.clear();
         a.latest.extend_from_slice(v);
         a.latest_frame = m.frame();

@@ -253,11 +253,20 @@ type ExtractedReadback = (Entity, AssetId<ShaderBuffer>, bool, Option<(u64, u64)
 #[derive(Resource, Default)]
 struct ExtractedReadbacks(Vec<ExtractedReadback>);
 
+/// A part of a batch as extracted: `(key, buffer, start byte, end byte)`.
+type ExtractedPart = (u64, AssetId<ShaderBuffer>, u64, u64);
+
+/// The [`BatchMirror`]s extracted this frame.
+#[derive(Resource, Default)]
+struct ExtractedBatches(Vec<(Entity, Vec<ExtractedPart>)>);
+
 struct Slot {
     buffer: Buffer,
     size: u64,
     state: Arc<AtomicU8>,
     produced: u32,
+    /// A batch's parts in the staging buffer, `(key, bytes)` in order (empty for a plain request).
+    layout: Vec<(u64, u64)>,
 }
 
 struct Stream {
@@ -274,6 +283,8 @@ struct Stream {
 #[derive(Resource, Default)]
 struct ReadbackRing {
     streams: HashMap<Entity, Stream>,
+    /// The staging ring of each [`BatchMirror`].
+    batches: HashMap<Entity, Vec<Slot>>,
     /// Errors to deliver to the main world in the next extract.
     errors: Vec<(Entity, ReadbackError)>,
 }
@@ -290,6 +301,24 @@ fn extract_readbacks(
     );
 }
 
+fn extract_batches(
+    mut extracted: ResMut<ExtractedBatches>,
+    requests: Extract<Query<(Entity, &BatchMirror)>>,
+) {
+    extracted.0.clear();
+    extracted.0.extend(requests.iter().filter_map(|(e, m)| {
+        (!m.wanted.is_empty()).then(|| {
+            (
+                e,
+                m.wanted
+                    .iter()
+                    .map(|p| (p.key, p.buffer.id(), p.start, p.end))
+                    .collect(),
+            )
+        })
+    }));
+}
+
 /// `ExtractSchedule`: non-blocking `poll` and delivery of the already-mapped staging buffers to
 /// the main world.
 fn deliver_readbacks(
@@ -300,7 +329,7 @@ fn deliver_readbacks(
     let (Some(mut ring), Some(device)) = (ring, device) else {
         return;
     };
-    if ring.streams.is_empty() {
+    if ring.streams.is_empty() && ring.batches.is_empty() {
         return;
     }
     poll_device(&device);
@@ -343,11 +372,36 @@ fn deliver_readbacks(
             );
         }
     }
+    for (&entity, slots) in ring.batches.iter_mut() {
+        slots.retain(|s| s.state.load(Ordering::Acquire) != FAILED);
+        slots.sort_by_key(|s| s.produced);
+        for slot in slots.iter_mut() {
+            if slot.state.load(Ordering::Acquire) != READY {
+                continue;
+            }
+            let ok = catch_unwind(AssertUnwindSafe(|| {
+                let mapped = match slot.buffer.slice(..).get_mapped_range() {
+                    Ok(view) => {
+                        batch_sink(world, entity, &view, slot.produced, &slot.layout);
+                        true
+                    }
+                    Err(_) => false,
+                };
+                slot.buffer.unmap();
+                mapped
+            }));
+            slot.state.store(
+                if ok.unwrap_or(false) { IDLE } else { FAILED },
+                Ordering::Release,
+            );
+        }
+    }
 }
 
 /// `RenderSystems::Cleanup` (after the frame's submit): copies into the ring and `map_async`.
 fn copy_readbacks(
     extracted: Res<ExtractedReadbacks>,
+    batches: Res<ExtractedBatches>,
     mut ring: ResMut<ReadbackRing>,
     buffers: Res<RenderAssets<GpuShaderBuffer>>,
     device: Res<RenderDevice>,
@@ -427,6 +481,7 @@ fn copy_readbacks(
                     size,
                     state: Arc::new(AtomicU8::new(IDLE)),
                     produced: 0,
+                    layout: Vec::new(),
                 });
                 stream.slots.len() - 1
             }
@@ -447,6 +502,69 @@ fn copy_readbacks(
             stream.once_done = true;
         }
     }
+    // Batches: every part into one staging buffer, one `map_async` per batch.
+    let live_batches: HashSet<Entity> = batches.0.iter().map(|(e, _)| *e).collect();
+    ring.batches.retain(|e, _| live_batches.contains(e));
+    for (entity, parts) in &batches.0 {
+        let mut copies = Vec::with_capacity(parts.len());
+        let mut layout = Vec::with_capacity(parts.len());
+        let mut total = 0u64;
+        for &(key, id, start, end) in parts {
+            let Some(gpu) = buffers.get(id) else { continue };
+            if !gpu.buffer.usage().contains(BufferUsages::COPY_SRC) {
+                continue;
+            }
+            let full = gpu.buffer.size() & !3;
+            let start = (start & !3).min(full);
+            let size = ((end.min(full).max(start) - start + 3) & !3).min(full - start);
+            if size == 0 {
+                continue;
+            }
+            copies.push((&gpu.buffer, start, total, size));
+            layout.push((key, size));
+            total += size;
+        }
+        if total == 0 {
+            continue;
+        }
+        let slots = ring.batches.entry(*entity).or_default();
+        slots.retain(|s| s.size == total || s.state.load(Ordering::Acquire) != IDLE);
+        let idx = match slots
+            .iter()
+            .position(|s| s.size == total && s.state.load(Ordering::Acquire) == IDLE)
+        {
+            Some(i) => i,
+            None if slots.len() < READBACK_RING_SLOTS => {
+                slots.push(Slot {
+                    buffer: device.create_buffer(&BufferDescriptor {
+                        label: Some("prism_readback_batch_staging"),
+                        size: total,
+                        usage: BufferUsages::MAP_READ | BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    }),
+                    size: total,
+                    state: Arc::new(AtomicU8::new(IDLE)),
+                    produced: 0,
+                    layout: Vec::new(),
+                });
+                slots.len() - 1
+            }
+            None => continue,
+        };
+        let slot = &mut slots[idx];
+        let enc = encoder.get_or_insert_with(|| {
+            device.create_command_encoder(&CommandEncoderDescriptor {
+                label: Some("prism_readback"),
+            })
+        });
+        for (src, offset, dst, size) in copies {
+            enc.copy_buffer_to_buffer(src, offset, &slot.buffer, dst, Some(size));
+        }
+        slot.state.store(PENDING, Ordering::Release);
+        slot.produced = produced;
+        slot.layout = layout;
+        to_map.push((slot.buffer.clone(), slot.state.clone()));
+    }
     let Some(encoder) = encoder else { return };
     queue.submit([encoder.finish()]);
     for (buffer, state) in to_map {
@@ -464,10 +582,11 @@ pub(crate) fn build(app: &mut App) {
     if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
         render_app
             .init_resource::<ExtractedReadbacks>()
+            .init_resource::<ExtractedBatches>()
             .init_gpu_resource::<ReadbackRing>()
             .add_systems(
                 ExtractSchedule,
-                (deliver_readbacks, extract_readbacks).chain(),
+                (deliver_readbacks, extract_readbacks, extract_batches).chain(),
             )
             .add_systems(Render, copy_readbacks.in_set(RenderSystems::Cleanup));
     }
@@ -738,6 +857,166 @@ impl<T: GpuType> CpuMirror<T> {
         if let Ok(mut e) = world.commands().get_entity(ctx.entity) {
             e.try_remove::<(Readback, PrismReadback)>();
         }
+    }
+}
+
+/// What a [`BatchMirror`] wants read: `words` of a buffer, tagged with the owner's `key`.
+#[derive(Clone, Debug, PartialEq)]
+struct BatchPart {
+    key: u64,
+    buffer: Handle<ShaderBuffer>,
+    /// Byte range.
+    start: u64,
+    end: u64,
+}
+
+/// The latest words received for one key of a [`BatchMirror`].
+#[derive(Default)]
+struct BatchData {
+    words: Vec<u32>,
+    frame: u32,
+    frame_age: u32,
+    updates: u64,
+}
+
+/// What a [`BatchMirror`] holds for one key (see [`BatchMirror::part`]).
+#[derive(Clone, Copy, Debug)]
+pub struct BatchRead<'a> {
+    words: &'a [u32],
+    frame: u32,
+    frame_age: u32,
+    updates: u64,
+}
+
+impl BatchRead<'_> {
+    /// The words received (the range asked for, as it was when the copy was made).
+    pub fn words(&self) -> &[u32] {
+        self.words
+    }
+
+    /// `FrameCount` of the main world frame whose state is in [`Self::words`].
+    pub fn frame(&self) -> u32 {
+        self.frame
+    }
+
+    /// Frames between that state and its arrival.
+    pub fn frame_age(&self) -> u32 {
+        self.frame_age
+    }
+
+    /// How many times this key has been updated (compare with the last value you saw).
+    pub fn updates(&self) -> u64 {
+        self.updates
+    }
+}
+
+/// **Several buffers' word ranges, read back through one staging buffer.** One
+/// [`CpuMirror`] costs a staging ring, a copy and a `map_async` per buffer; a game with many named
+/// particle types would pay that for each. A `BatchMirror` copies every part into **one** staging
+/// buffer and maps it once, so the cost is one request however many parts it has (and only the
+/// ranges asked for travel, not the whole buffers).
+///
+/// The owner calls [`set_parts`](Self::set_parts) every frame with what it wants read (a part is
+/// `(key, buffer, word range)`; the key is whatever the owner uses to find it again) and reads
+/// the result with [`part`](Self::part). Data arrives with the same latency as a `CpuMirror`'s
+/// (about 2 frames). The parts that changed range between the copy and the delivery are
+/// delivered as they were copied. Only on Prism's own path ([`ReadbackBackend::Prism`], the
+/// default): with Bevy's it does nothing.
+///
+/// ```no_run
+/// # use bevy::prelude::*;
+/// # use prism_gpu::*;
+/// fn feed(mut commands: Commands, mut gpu: GpuAssets, mut once: Local<Option<Entity>>, mut q: Query<&mut BatchMirror>, a: Res<A>, b: Res<B>) {
+///     let e = *once.get_or_insert_with(|| commands.spawn(BatchMirror::default()).id());
+///     if let Ok(mut m) = q.get_mut(e) {
+///         m.set_parts([(1, &a.0, 0..64), (2, &b.0, 0..16)]);
+///         if let Some(r) = m.part(1) {
+///             info!("a[0] = {} ({} frames old)", r.words()[0], r.frame_age());
+///         }
+///     }
+/// }
+/// # #[derive(Resource)] struct A(GpuBuffer<u32>);
+/// # #[derive(Resource)] struct B(GpuBuffer<u32>);
+/// ```
+#[derive(Component, Default)]
+pub struct BatchMirror {
+    wanted: Vec<BatchPart>,
+    got: HashMap<u64, BatchData>,
+}
+
+impl BatchMirror {
+    /// Sets what the next copies read: `(key, buffer, words)` for each part. The buffers must have
+    /// `COPY_SRC` (every `GpuBuffer` does). A range is clamped to its buffer; keys that are no
+    /// longer asked for lose their data. Writes only when something changed.
+    pub fn set_parts<'a>(
+        &mut self,
+        parts: impl IntoIterator<Item = (u64, &'a GpuBuffer<u32>, std::ops::Range<u32>)>,
+    ) {
+        let wanted: Vec<BatchPart> = parts
+            .into_iter()
+            .map(|(key, buffer, words)| BatchPart {
+                key,
+                buffer: buffer.handle().clone(),
+                start: u64::from(words.start) * 4,
+                end: u64::from(words.end) * 4,
+            })
+            .collect();
+        if wanted != self.wanted {
+            self.got.retain(|k, _| wanted.iter().any(|p| p.key == *k));
+            self.wanted = wanted;
+        }
+    }
+
+    /// The latest words received for `key`, if any has arrived.
+    pub fn part(&self, key: u64) -> Option<BatchRead<'_>> {
+        let d = self.got.get(&key)?;
+        (d.updates > 0).then_some(BatchRead {
+            words: &d.words,
+            frame: d.frame,
+            frame_age: d.frame_age,
+            updates: d.updates,
+        })
+    }
+
+    /// How many parts are asked for.
+    pub fn len(&self) -> usize {
+        self.wanted.len()
+    }
+
+    /// Is nothing asked for?
+    pub fn is_empty(&self) -> bool {
+        self.wanted.is_empty()
+    }
+}
+
+/// Splits a delivered batch into its parts.
+fn batch_sink(
+    world: &mut World,
+    entity: Entity,
+    bytes: &[u8],
+    produced: u32,
+    layout: &[(u64, u64)],
+) {
+    let frame_age = age(now(world), produced);
+    record_latency(world, frame_age);
+    let Some(mut m) = world.get_mut::<BatchMirror>(entity) else {
+        return;
+    };
+    let mut at = 0usize;
+    for &(key, len) in layout {
+        let end = at + len as usize;
+        let Some(part) = bytes.get(at..end) else {
+            break;
+        };
+        at = end;
+        if !m.wanted.iter().any(|p| p.key == key) {
+            continue;
+        }
+        let d = m.got.entry(key).or_default();
+        copy_into(&mut d.words, part);
+        d.frame = produced;
+        d.frame_age = frame_age;
+        d.updates += 1;
     }
 }
 

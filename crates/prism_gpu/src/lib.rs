@@ -118,8 +118,8 @@ pub use capabilities::{ComputeDisabled, ComputeFallback, GpuCapabilities};
 pub use globals::{GlobalsBuffer, MaterialGlobals, MaterialGlobalsAppExt};
 pub use prism_macros::{GpuType, gpu_type};
 pub use readback::{
-    CpuMirror, GpuBytesMirror, GpuRead, GpuReadbackCommandsExt, READBACK_RING_SLOTS,
-    ReadbackBackend, ReadbackBuilder, ReadbackError, ReadbackLatency,
+    BatchMirror, BatchRead, CpuMirror, GpuBytesMirror, GpuRead, GpuReadbackCommandsExt,
+    READBACK_RING_SLOTS, ReadbackBackend, ReadbackBuilder, ReadbackError, ReadbackLatency,
 };
 pub use recovery::{
     GpuDeviceGeneration, GpuErrorLog, GpuErrorQuarantine, GpuErrorRecord, GpuRecoverySettings,
