@@ -342,6 +342,60 @@ fn parameters_reach_the_slots_the_tracks_and_the_module(gpu: &mut GpuTestContext
     gpu.update_n(3);
 }
 
+/// A module `#[param]` bound to a Vfx parameter is per player through `<field>_for(in.instance)`
+/// (prism-9g0.46), while `params.<field>` stays the set-level value.
+#[prism_test]
+fn a_bound_param_is_per_player_through_the_generated_function(gpu: &mut GpuTestContext) {
+    setup(gpu);
+    let p = probe(gpu, 0.0);
+    let vfx = add_vfx(
+        gpu,
+        Vfx::new().duration(10.0).param("scale", 3.0f32).emitter(
+            "probe",
+            VfxEmitter::new(
+                Emitter::new(p)
+                    .budget(64 * 4)
+                    .spawn(Spawn::burst(4))
+                    .max_lifetime(60.0)
+                    .with_stats(),
+            )
+            .bind("bias", "scale"),
+        ),
+    );
+    // Two players of one Vfx, with their own values of `scale`, and one with the default.
+    for (x, scale) in [(0.0, Some(2.0f32)), (1.0, Some(7.0)), (2.0, None)] {
+        let mut player = VfxPlayer::new(vfx.clone());
+        if let Some(s) = scale {
+            player = player.with_param("scale", s);
+        }
+        gpu.world_mut()
+            .spawn((player, Transform::from_xyz(x, 0.0, 0.0)));
+    }
+    running(gpu, "probe");
+    gpu.update_n(20);
+    let alive = particles(gpu, "probe");
+    assert_eq!(alive.len(), 12, "three bursts of four");
+    // The per-player value reaches the module through `bias_for` (the particles' `pos.y`): 2, 7 and
+    // the default 3.
+    for want in [2.0f32, 7.0, 3.0] {
+        assert_eq!(
+            alive
+                .iter()
+                .filter(|p| (p.pos.y - want).abs() < 1e-5)
+                .count(),
+            4,
+            "four particles with {want}: {:?}",
+            alive.iter().map(|p| p.pos.y).collect::<Vec<_>>()
+        );
+    }
+    // The set-level value is still one for everybody (`params.bias`, the Vfx's default).
+    assert!(
+        alive.iter().all(|p| (p.life - 53.0).abs() < 1e-4),
+        "{:?}",
+        alive[0]
+    );
+}
+
 #[prism_test]
 fn quality_scales_the_spawners_and_switches_emitters(gpu: &mut GpuTestContext) {
     setup(gpu);

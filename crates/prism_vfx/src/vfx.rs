@@ -212,6 +212,26 @@ impl Vfx {
         self.params.iter().map(|d| (d.name.as_str(), d.slot))
     }
 
+    /// The per-instance binds of emitter `index`'s module `#[param]`s: `(field, first float of
+    /// the instance parameters, components)`, for the arena (`ParticleTypes::set_param_binds`).
+    /// A bind whose parameter is not declared is left out.
+    pub fn instance_binds(&self, index: usize) -> Vec<(String, u32, u32)> {
+        let Some((_, e)) = self.emitters.get(index) else {
+            return Vec::new();
+        };
+        e.binds()
+            .iter()
+            .filter_map(|(field, param)| {
+                let d = self.params.iter().find(|d| d.name == *param)?;
+                Some((
+                    field.clone(),
+                    (d.slot.vec4 * 4 + d.slot.component) as u32,
+                    d.default.ty().components() as u32,
+                ))
+            })
+            .collect()
+    }
+
     /// The emitters, by name.
     pub fn emitters(&self) -> impl Iterator<Item = (&str, &VfxEmitter)> {
         self.emitters.iter().map(|(n, e)| (n.as_str(), e))

@@ -349,6 +349,8 @@ pub struct Emitter {
     pub(crate) event_capacity: Option<u32>,
     pub(crate) hit_capacity: Option<u32>,
     pub(crate) neighbors: Option<f32>,
+    /// Per-instance `#[param]` binds: `(field, first float of the instance parameters, components)`.
+    pub(crate) param_binds: Vec<(String, u32, u32)>,
     /// Sort each grid cell's items by slot (a deterministic walk).
     pub(crate) neighbors_ordered: bool,
 }
@@ -396,6 +398,7 @@ impl Emitter {
             event_capacity: None,
             hit_capacity: None,
             neighbors: None,
+            param_binds: Vec::new(),
             neighbors_ordered: false,
         }
     }

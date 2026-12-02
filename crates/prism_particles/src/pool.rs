@@ -846,6 +846,8 @@ pub(crate) struct TypeStep {
     pub key: EmitterType,
     /// The images of the module's `#[texture]` fields.
     pub textures: Vec<AssetId<Image>>,
+    /// The type's per-instance `#[param]` binds.
+    pub param_binds: Vec<(String, u32, u32)>,
     /// Instance rows in use (the high-water mark of the allocator).
     pub n_rows: u32,
     /// Spawn threads this frame (the sum of the requests' counts) and requests.
@@ -987,6 +989,12 @@ pub(crate) fn queue_type<M: ParticleModule>(
     frame.friction = step.collision.friction;
     frame.event_speed = step.collision.event_speed;
     frame.radius = step.collision.radius;
+    for (name, offset, comps) in &step.param_binds {
+        let bindable = M::bindable_params();
+        if let Some(i) = bindable.iter().position(|(n, c)| n == name && c == comps) {
+            frame.binds[i] = UVec4::new(*offset, *comps, 0, 0);
+        }
+    }
     frame.ring_capacity = b.ring_capacity;
     frame.ring_words = b.ring_words;
     if let Some(g) = &b.grid {

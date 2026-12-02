@@ -256,7 +256,15 @@ pub struct ParticleFrame {
     pub grid_starts: u32,
     /// Neighbours grid: the axes that select a cell (`NeighborPlane::code`).
     pub grid_plane: u32,
+    /// The type's per-instance `#[param]` binds, one per bindable field of the module in
+    /// declaration order: `x` = the first float of the instance's parameters the field reads, `y` =
+    /// its components (`0` = not bound: the module's own value). Read by the generated
+    /// `<field>_for(instance)` functions.
+    pub binds: [UVec4; MAX_PARAM_BINDS],
 }
+
+/// Most `#[param]` fields of a module that can be bound per instance.
+pub const MAX_PARAM_BINDS: usize = 8;
 
 /// Bits of [`ParticleFrame::flags`].
 pub mod frame_flags {

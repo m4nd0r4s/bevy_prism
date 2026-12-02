@@ -242,6 +242,12 @@ pub trait ParticleModule: Asset + Clone {
     fn texture_handles(&self) -> Vec<Handle<Image>> {
         Vec::new()
     }
+    /// The `#[param]` fields a Vfx can bind **per instance**: `f32`, `Vec2`, `Vec3`, `Vec4` and
+    /// `LinearRgba` fields (their component count), the first eight in declaration order. Each gets
+    /// a generated `<field>_for(instance)` function in the module's WESL.
+    fn bindable_params() -> Vec<(&'static str, u32)> {
+        Vec::new()
+    }
     /// The names of the `#[mesh_sampler]` fields (generated as `fn <name>(seed) -> ShapeSample` in
     /// the module's WESL).
     fn mesh_samplers() -> Vec<&'static str> {

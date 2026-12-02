@@ -747,7 +747,9 @@ A parameter has a name, a type (`f32`, `Vec2`, `Vec3`, `Vec4`, color) and a defa
 |---|---|---|
 | **Instance slots** | every parameter is packed (declaration order, never splitting a value across two `vec4`s; at most 16 floats) into the instance's four `vec4`s: `in.instance.params[i]` in the module's WESL (`Vfx::param_slots()` lists them). The V2 API (`with_params`, `set_param(slot, vec4)`) is the raw storage; named values are written over it | player (GPU, batched: two explosions with two colors are one dispatch) |
 | **Track fields** | `color: Param("color")`, `intensity_scale: Param("intensity")`, `amplitude: Param(..)`, `size: Param(..)`; builders `color_param`, `intensity_param` | player (CPU, every frame) |
-| **Module fields** | `bind: { "glow": "intensity" }` / `VfxEmitter::bind("glow", "intensity")`: the module's `#[param]` follows the parameter through the module's `set_field` (a uniform write) | **the whole Vfx** (set-level): a module asset is one params uniform, shared by every player |
+| **Module fields** | `bind: { "glow": "intensity" }` / `VfxEmitter::bind("glow", "intensity")`: the module's `#[param]` follows the parameter through the module's `set_field` (a uniform write) | **the whole Vfx** (set-level) through `params.<field>`: a module asset is one params uniform, shared by every player. **Per player** through the generated `<field>_for(in.instance)` (below) |
+
+**Per player, for a module field.** Every bindable `#[param]` of a module (`f32`, `Vec2`, `Vec3`, `Vec4` and color fields, the first eight) gets a generated function in `prism_generated::<module>`: `<field>_for(instance) -> T`. In the module's WESL (`spawn`, `update` and the hooks all see `in.instance`), `glow_for(in.instance)` is **the player's own value** where the Vfx binds `glow` to a parameter (`bind: { "glow": "intensity" }`) and `params.glow` everywhere else, so one `bind` is both the set-level default (`params.glow`, what `VfxSetParams` writes) and a per-player value, with no per-thread copy of anything: the bind table is eight `uvec4`s in the frame uniform (`ParticleTypes::set_param_binds`, set live when a player starts and on a reload), and the function reads four `vec4`s of the instance you already have. Not for curves and gradients (their tables stay the module's).
 
 **A typed struct instead of strings** (`VfxParams`, no derive: a system's parameter list is data): implement one method by hand and let the compiler check the fields.
 
@@ -811,7 +813,7 @@ A file that fails to load leaves the last good asset in place and logs the error
 
 ### What is not here
 
-Per-player values for a **module** field (the module is shared: use the instance slots), `Collide::Colliders` and per-emitter events in `.vfx.ron` (done in V5: section 22), save-back from the inspector and the timeline (V6), and Prism's own decal (prism-0cz.8) are not part of V4; see "Deviations (V4)" in the [proposal](../vfx-particles-proposal.md).
+`Collide::Colliders` and per-emitter events in `.vfx.ron` (done in V5: section 22), save-back from the inspector and the timeline (V6), and Prism's own decal (prism-0cz.8) are not part of V4; see "Deviations (V4)" in the [proposal](../vfx-particles-proposal.md).
 
 ## 22. The world: colliders, force fields, hooks, events, neighbours
 

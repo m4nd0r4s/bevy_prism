@@ -815,6 +815,19 @@ impl ParticleTypes {
         true
     }
 
+    /// Binds module `#[param]` fields to the instances' parameters, **per instance**: `binds` is
+    /// `(field, first float of `InstanceInput::params`, components)`. The module reads
+    /// `<field>_for(in.instance)` in WESL and gets the instance's own value where the field is bound
+    /// and the module's value elsewhere. A field that is not bindable (`ParticleModule::bindable_params`)
+    /// or whose component count differs is ignored. Live: no rebuild.
+    pub fn set_param_binds(&mut self, ty: &EmitterType, binds: &[(String, u32, u32)]) {
+        if let Some(a) = self.arenas.get_mut(ty)
+            && a.def.param_binds != binds
+        {
+            a.def.param_binds = binds.to_vec();
+        }
+    }
+
     /// Asks for the type's counters to be read back (an owner that finds the end of an instance by
     /// readback: `VfxPlayer` does it for emitters without a `max_lifetime`). Named types and types
     /// with `with_stats` always are.
@@ -1860,6 +1873,7 @@ fn prepare<M: ParticleModule>(
         let step = TypeStep {
             key,
             textures,
+            param_binds: a.def.param_binds.clone(),
             n_rows: a.hw,
             n_spawn: a.requests.iter().map(|r| r.count).sum(),
             n_requests: a.requests.len() as u32,

@@ -704,6 +704,49 @@ pub fn lut_functions(luts: &[(&str, LutKind)]) -> String {
     s
 }
 
+/// WESL appended to `prism_generated::<module>`: for each bindable `#[param]`, `<field>_for(instance)`,
+/// the instance's own value where a Vfx bound the field to one of its parameters (`frame.binds`) and
+/// the module's value (`params.<field>`) elsewhere. A value never straddles two `vec4`s of the
+/// instance's parameters.
+pub fn bind_functions(fields: &[(&str, u32)]) -> String {
+    let mut s = String::from(
+        "\nfn instance_param(inst: types::ParticleInstance, i: u32) -> f32 {\n    return inst.params[i >> 2u][i & 3u];\n}\n",
+    );
+    for (i, (name, comps)) in fields
+        .iter()
+        .enumerate()
+        .take(crate::types::MAX_PARAM_BINDS)
+    {
+        let (ty, gather) = match comps {
+            1 => ("f32", "instance_param(inst, o)".to_string()),
+            2 => (
+                "vec2<f32>",
+                "vec2<f32>(instance_param(inst, o), instance_param(inst, o + 1u))".to_string(),
+            ),
+            3 => (
+                "vec3<f32>",
+                "vec3<f32>(instance_param(inst, o), instance_param(inst, o + 1u), instance_param(inst, o + 2u))".to_string(),
+            ),
+            _ => (
+                "vec4<f32>",
+                "vec4<f32>(instance_param(inst, o), instance_param(inst, o + 1u), instance_param(inst, o + 2u), instance_param(inst, o + 3u))".to_string(),
+            ),
+        };
+        s.push_str(&format!(
+            "\n// `#[param]` `{name}`: the instance's own value where a Vfx bound it, `params.{name}` elsewhere.\n\
+             fn {name}_for(inst: types::ParticleInstance) -> {ty} {{\n\
+             \x20   let b = frame.binds[{i}];\n\
+             \x20   if b.y == 0u {{\n\
+             \x20       return params.{name};\n\
+             \x20   }}\n\
+             \x20   let o = b.x;\n\
+             \x20   return {gather};\n\
+             }}\n"
+        ));
+    }
+    s
+}
+
 /// WESL appended to `prism_generated::<module>`: one function per `#[mesh_sampler]` field, over the
 /// table in `surface_tris`: a header of one `vec4` per sampler `(first triangle, triangle count)` as
 /// `u32` bits, then the triangles of each sampler one after the other, three `vec4`s per triangle
@@ -1038,6 +1081,11 @@ impl<M: ParticleModule> Kernel for ParticleSim<M> {
                 1,
             );
             source.push_str(&lut_functions(&luts));
+        }
+        let bindable = M::bindable_params();
+        if !bindable.is_empty() {
+            source = source.replacen('\n', "\nimport bevy_prism::particles::types;\n", 1);
+            source.push_str(&bind_functions(&bindable));
         }
         let info = M::info();
         if info.fields {

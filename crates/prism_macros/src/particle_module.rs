@@ -74,6 +74,7 @@ const RESERVED_BINDINGS: &[&str] = &[
     "neighbors",
     "next_neighbor",
     "emit_event",
+    "instance_param",
 ];
 
 /// The value a `#[curve]` field interpolates: `ParticleCurve<f32>` (also `ParticleCurve` alone),
@@ -380,6 +381,8 @@ fn expand(input: TokenStream) -> syn::Result<TokenStream> {
     // The `#[mesh_sampler]` fields: their triangle tables share the simulation kernel's eighth
     // storage buffer (a header says where each one starts).
     let mut samplers: Vec<(Ident, syn::Type)> = Vec::new();
+    // The `#[param]`s a Vfx can bind per instance: `(name, components)`.
+    let mut bindable: Vec<(String, u32)> = Vec::new();
     // The `#[texture]` fields: `(field, type, 3d, sampler)`.
     let mut textures: Vec<(Ident, syn::Type, bool, bool)> = Vec::new();
     if let Fields::Named(named) = &data.fields {
@@ -393,6 +396,18 @@ fn expand(input: TokenStream) -> syn::Result<TokenStream> {
             match kind {
                 FieldKind::Param => {
                     specs.push(FieldSpec::Param(f));
+                    let comps = match last_ident(fty).map(|(n, _)| n) {
+                        Some(n) if n == "f32" => Some(1u32),
+                        Some(n) if n == "Vec2" => Some(2),
+                        Some(n) if n == "Vec3" => Some(3),
+                        Some(n) if n == "Vec4" || n == "LinearRgba" => Some(4),
+                        _ => None,
+                    };
+                    if let Some(c) = comps
+                        && bindable.len() < 8
+                    {
+                        bindable.push((fname.to_string(), c));
+                    }
                     if matches!(last_ident(fty), Some((n, _)) if n == "bool") {
                         // A `bool` is not a GPU type: the uniform holds it as a `u32` (0 or 1).
                         fdecl.push(quote!(pub #fname: u32));
@@ -550,6 +565,16 @@ fn expand(input: TokenStream) -> syn::Result<TokenStream> {
             }
         }
     };
+    let bindable_method = if bindable.is_empty() {
+        quote!()
+    } else {
+        let items = bindable.iter().map(|(n, c)| quote!((#n, #c)));
+        quote! {
+            fn bindable_params() -> ::std::vec::Vec<(&'static str, u32)> {
+                ::std::vec![#(#items),*]
+            }
+        }
+    };
     let world_name = format!("{name}_world");
     let world_module = format!("prism_generated::{world_name}");
     let has_event = event.is_some();
@@ -629,6 +654,8 @@ fn expand(input: TokenStream) -> syn::Result<TokenStream> {
 
             #texture_methods
 
+            #bindable_method
+
             #field_methods
         }
     })
@@ -698,6 +725,19 @@ mod tests {
         ] {
             assert!(out.contains(needle), "missing `{needle}` in {out}");
         }
+    }
+
+    #[test]
+    fn plain_params_are_bindable_per_instance() {
+        let out = text(derive(quote! {
+            #[particles(shader = "x.wesl", capacity = 8)]
+            struct B { #[param] a: f32, #[param] n: u32, #[param] c: LinearRgba, #[param] v: Vec3 }
+        }));
+        assert!(!out.contains("compile_error"), "{out}");
+        assert!(
+            out.contains("vec ! [(\"a\" , 1u32) , (\"c\" , 4u32) , (\"v\" , 3u32)]"),
+            "{out}"
+        );
     }
 
     #[test]

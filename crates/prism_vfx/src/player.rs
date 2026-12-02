@@ -793,6 +793,8 @@ struct StartInfo {
     budget_scale: f32,
     /// The least a spawner-derived duration may be (the end of the tracks).
     min_duration: f32,
+    /// Each emitter's per-instance `#[param]` binds (`Vfx::instance_binds`), by entry.
+    binds: Vec<Vec<(String, u32, u32)>>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -839,6 +841,14 @@ fn start(
             return Err(StartError::UnknownType);
         }
         keys.push(key);
+    }
+    // The module `#[param]`s a Vfx binds per instance (`<field>_for(in.instance)` in WESL).
+    for (i, (e, k)) in set.entries.iter().zip(&keys).enumerate() {
+        if matches!(e.source, SetSource::Inline(_))
+            && let Some(b) = info.binds.get(i)
+        {
+            types.set_param_binds(k, b);
+        }
     }
     // What was defined, for a hot reload to compare against.
     defined.insert(
@@ -1203,6 +1213,9 @@ fn players(
                 params,
                 budget_scale: quality.budget_scale,
                 min_duration: vfx.map_or(0.0, Vfx::track_end),
+                binds: vfx.map_or(Vec::new(), |v| {
+                    (0..v.emitters.len()).map(|i| v.instance_binds(i)).collect()
+                }),
             };
             let started = start(
                 entity,
@@ -1563,9 +1576,10 @@ pub(crate) fn hot_reload(
                     }
             });
         if same_shape {
-            for (d, e) in old.iter().zip(&set.entries) {
+            for (i, (d, e)) in old.iter().zip(&set.entries).enumerate() {
                 if let SetSource::Inline(em) = &e.source {
                     types.redefine_live(&d.ty, em);
+                    types.set_param_binds(&d.ty, &vfx.instance_binds(i));
                 }
             }
             // The live players take the new timing.
