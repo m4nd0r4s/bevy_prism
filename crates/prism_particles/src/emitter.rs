@@ -549,6 +549,18 @@ impl Emitter {
         (self.bounds == Bounds::None).hash(&mut h);
         self.event_capacity.hash(&mut h);
         self.hit_capacity.hash(&mut h);
+        // Sub-emitter links are made when a player starts.
+        for sp in &self.spawns {
+            match &sp.kind {
+                SpawnKind::OnDeathOf { parent, per_death } => {
+                    (1u8, parent, per_death).hash(&mut h);
+                }
+                SpawnKind::OnCollisionOf { parent, per_hit } => {
+                    (2u8, parent, per_hit).hash(&mut h);
+                }
+                _ => {}
+            }
+        }
         self.neighbors.map(f32::to_bits).hash(&mut h);
         match &self.render {
             Some(r) => r.identity().hash(&mut h),
@@ -567,6 +579,17 @@ impl Emitter {
             self.budget = Some(((b as f32 * scale.max(0.0)) as u32).max(1));
         }
         self
+    }
+
+    /// What the module was compiled with (`#[particles(..)]`): its collision sources, hooks, events
+    /// and neighbours grid.
+    pub fn module_info(&self) -> crate::module::ParticleInfo {
+        self.module_info
+    }
+
+    /// The name of the module's typed event type (empty without one).
+    pub fn event_name(&self) -> &'static str {
+        self.event_name
     }
 
     /// The module's name (`ParticleModule::NAME`): what [`ParticleModuleRegistry::find`](crate::ParticleModuleRegistry::find)

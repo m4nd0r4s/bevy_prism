@@ -1,0 +1,9 @@
+// Test: the module's event is `HitEvent`.
+(
+    emitters: {
+        "rain": (
+            module: (type: "world_probe"),
+            events: ["HitEvnt"],
+        ),
+    },
+)

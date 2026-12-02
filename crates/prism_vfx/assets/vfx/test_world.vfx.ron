@@ -1,0 +1,25 @@
+// Test effect: rain that hits the world's colliders (a plane), reports hits as typed events, and
+// splashes (a sub-emitter that spawns where the rain hit).
+(
+    duration: 2.0,
+    emitters: {
+        "rain": (
+            module: (type: "world_probe", params: (gravity: 9.8, speed: 0.0, spread: 0.05, life: 100.0, shorten: 100.0)),
+            capacity: 64,
+            spawn: [Burst(at: 0.0, count: 20)],
+            collide: [Colliders],
+            collide_layers: 1,
+            response: (kill: true, event_speed: 1.0),
+            events: ["HitEvent"],
+            max_lifetime: 100.0,
+            stats: true,
+        ),
+        "splash": (
+            module: (type: "probe_child"),
+            capacity: 128,
+            spawn: [OnCollisionOf(parent: "rain", count: 2)],
+            max_lifetime: 2.0,
+            stats: true,
+        ),
+    },
+)

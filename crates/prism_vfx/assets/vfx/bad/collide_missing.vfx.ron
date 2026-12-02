@@ -1,0 +1,9 @@
+// Test: the module has no depth collision.
+(
+    emitters: {
+        "rain": (
+            module: (type: "world_probe"),
+            collide: [Depth],
+        ),
+    },
+)

@@ -10,8 +10,8 @@ use prism_asset::chain::{self, ChainFile};
 use prism_material::fields::MatType;
 use prism_particles::fields::{FieldInfo, FieldType, FieldValue};
 use prism_particles::{
-    Bounds, BudgetPolicy, Emitter, ModuleEntry, ParticleCollision, ParticleCurve, ParticleGradient,
-    ParticleShape, ParticleSort, Spawn, Stretch,
+    Bounds, BudgetPolicy, Collide, Emitter, ModuleEntry, ParticleCollision, ParticleCurve,
+    ParticleGradient, ParticleLayers, ParticleShape, ParticleSort, Spawn, Stretch,
 };
 
 use super::MaterialEntry;
@@ -769,7 +769,15 @@ const EMITTER_KEYS: &[&str] = &[
     "spawn",
     "render",
     "sort",
+    "collide",
     "collision",
+    "response",
+    "collide_layers",
+    "field_layers",
+    "events",
+    "event_capacity",
+    "hit_capacity",
+    "neighbors",
     "stats",
     "seed",
     "max_lifetime",
@@ -971,36 +979,98 @@ impl B<'_, '_> {
                 _ => return Err(self.err(v, &p, "expected `None` or `BackToFront`")),
             });
         }
-        if let Some(v) = get("collision") {
-            let p = format!("{path}.collision");
-            let f = self.fields(v, &p, &["bounce", "friction", "thickness", "floor"])?;
-            let mut c = ParticleCollision::default();
-            for (k, x) in f {
-                let kp = format!("{p}.{}", k.name);
-                match k.name.as_str() {
-                    "bounce" => c.bounce = self.f32(x, &kp)?,
-                    "friction" => c.friction = self.f32(x, &kp)?,
-                    "thickness" => c.thickness = self.f32(x, &kp)?,
-                    _ => {
-                        c.floor = match &x.kind {
-                            Kind::Ident(i) if i == "None" => None,
-                            Kind::Named(s, body) if s == "Some" => match &body.kind {
-                                Kind::Tuple(t) if t.len() == 1 => Some(self.f32(&t[0], &kp)?),
-                                _ => return Err(self.err(x, &kp, "expected `Some(height)`")),
-                            },
-                            Kind::Num(v, _) => Some(*v as f32),
-                            _ => {
-                                return Err(self.err(
-                                    x,
-                                    &kp,
-                                    "expected `None`, `Some(height)` or a number",
-                                ));
-                            }
-                        };
+        // `collision` and `response` are the same settings (the response of the emitter to the
+        // scene depth and to the analytic colliders): `collision` is V4's name, `response` the
+        // proposal's.
+        let mut collision = ParticleCollision::default();
+        let mut has_collision = false;
+        for key in ["collision", "response"] {
+            if let Some(v) = get(key) {
+                self.collision_response(v, &format!("{path}.{key}"), &mut collision)?;
+                has_collision = true;
+            }
+        }
+        if has_collision {
+            emitter = emitter.collision(collision);
+        }
+        if let Some(v) = get("collide") {
+            let p = format!("{path}.collide");
+            let Kind::List(items) = &v.kind else {
+                return Err(self.err(v, &p, "expected a list `[Depth, Colliders]`"));
+            };
+            let info = emitter.module_info();
+            let mut sources = Vec::new();
+            for (i, x) in items.iter().enumerate() {
+                let xp = format!("{p}[{i}]");
+                match &x.kind {
+                    Kind::Ident(s) if s == "Depth" => {
+                        if info.collide != prism_particles::ParticleCollide::Depth {
+                            return Err(self.err(x, &xp, format!("the module `{}` was not compiled with `collide = Depth`: add it to its `#[particles(..)]`", emitter.module_name())));
+                        }
+                        sources.push(Collide::Depth);
                     }
+                    Kind::Ident(s) if s == "Colliders" => {
+                        if !info.colliders {
+                            return Err(self.err(x, &xp, format!("the module `{}` was not compiled with `collide = Colliders`: add it to its `#[particles(..)]`", emitter.module_name())));
+                        }
+                        sources.push(Collide::Colliders);
+                    }
+                    _ => return Err(self.err(x, &xp, "expected `Depth` or `Colliders`")),
                 }
             }
-            emitter = emitter.collision(c);
+            emitter = emitter.collide(sources);
+        }
+        for (key, is_collide) in [("collide_layers", true), ("field_layers", false)] {
+            if let Some(v) = get(key) {
+                let layers = ParticleLayers(self.u32(v, &format!("{path}.{key}"))?);
+                emitter = if is_collide {
+                    emitter.collide_layers(layers)
+                } else {
+                    emitter.field_layers(layers)
+                };
+            }
+        }
+        if let Some(v) = get("events") {
+            let p = format!("{path}.events");
+            let Kind::List(items) = &v.kind else {
+                return Err(self.err(
+                    v,
+                    &p,
+                    "expected a list of the module's event names `[\"Hit\"]`",
+                ));
+            };
+            let info = emitter.module_info();
+            let mut names = Vec::new();
+            for (i, x) in items.iter().enumerate() {
+                let xp = format!("{p}[{i}]");
+                let name = self.string(x, &xp)?;
+                if !info.has_event || name != emitter.event_name() {
+                    return Err(self.err(
+                        x,
+                        &xp,
+                        if info.has_event {
+                            format!("the module `{}` has the event `{}`, not `{name}`", emitter.module_name(), emitter.event_name())
+                        } else {
+                            format!("the module `{}` has no typed events: add `events(YourEvent)` to its `#[particles(..)]`", emitter.module_name())
+                        },
+                    ));
+                }
+                names.push(name.to_string());
+            }
+            emitter = emitter.events(names);
+        }
+        if let Some(v) = get("event_capacity") {
+            emitter = emitter.event_capacity(self.u32(v, &format!("{path}.event_capacity"))?);
+        }
+        if let Some(v) = get("hit_capacity") {
+            emitter = emitter.hit_capacity(self.u32(v, &format!("{path}.hit_capacity"))?);
+        }
+        if let Some(v) = get("neighbors") {
+            let p = format!("{path}.neighbors");
+            if emitter.module_info().neighbors.is_none() {
+                return Err(self.err(v, &p, format!("the module `{}` has no neighbours grid: add `neighbors(radius = ..)` to its `#[particles(..)]`", emitter.module_name())));
+            }
+            emitter = emitter.neighbors(self.f32(v, &p)?);
         }
         if let Some(v) = get("stats")
             && self.bool(v, &format!("{path}.stats"))?
@@ -1241,11 +1311,60 @@ impl B<'_, '_> {
         }
     }
 
+    /// `(bounce, friction, thickness, floor, kill, stick, event_speed, radius)`: the fields that
+    /// are there change `c`.
+    fn collision_response(&self, v: &Node, p: &str, c: &mut ParticleCollision) -> R<()> {
+        let f = self.fields(
+            v,
+            p,
+            &[
+                "bounce",
+                "friction",
+                "thickness",
+                "floor",
+                "kill",
+                "stick",
+                "event_speed",
+                "radius",
+            ],
+        )?;
+        for (k, x) in f {
+            let kp = format!("{p}.{}", k.name);
+            match k.name.as_str() {
+                "bounce" => c.bounce = self.f32(x, &kp)?,
+                "friction" => c.friction = self.f32(x, &kp)?,
+                "thickness" => c.thickness = self.f32(x, &kp)?,
+                "kill" => c.kill = self.bool(x, &kp)?,
+                "stick" => c.stick = self.bool(x, &kp)?,
+                "event_speed" => c.event_speed = self.f32(x, &kp)?,
+                "radius" => c.radius = self.f32(x, &kp)?,
+                _ => {
+                    c.floor = match &x.kind {
+                        Kind::Ident(i) if i == "None" => None,
+                        Kind::Named(s, body) if s == "Some" => match &body.kind {
+                            Kind::Tuple(t) if t.len() == 1 => Some(self.f32(&t[0], &kp)?),
+                            _ => return Err(self.err(x, &kp, "expected `Some(height)`")),
+                        },
+                        Kind::Num(v, _) => Some(*v as f32),
+                        _ => {
+                            return Err(self.err(
+                                x,
+                                &kp,
+                                "expected `None`, `Some(height)` or a number",
+                            ));
+                        }
+                    };
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn spawn(&self, n: &Node, path: &str) -> R<Spawn> {
         let (name, body) = match &n.kind {
             Kind::Named(name, body) => (name.as_str(), body.as_ref()),
             _ => {
-                return Err(self.err(n, path, format!("expected `Burst(..)`, `Bursts(..)`, `Rate(..)`, `PerMeter(..)` or `OnDeathOf(..)`, found {}", n.describe())));
+                return Err(self.err(n, path, format!("expected `Burst(..)`, `Bursts(..)`, `Rate(..)`, `PerMeter(..)`, `OnDeathOf(..)` or `OnCollisionOf(..)`, found {}", n.describe())));
             }
         };
         fn opt<'n>(body: &'n Node, k: &str) -> Option<&'n Node> {
@@ -1314,6 +1433,18 @@ impl B<'_, '_> {
                 }
                 Ok(s)
             }
+            "OnCollisionOf" => {
+                self.fields(body, path, &["parent", "count"])?;
+                let parent = opt(body, "parent").ok_or_else(|| {
+                    self.err(n, path, "`OnCollisionOf` needs `parent: \"emitter\"`")
+                })?;
+                let count = opt(body, "count")
+                    .ok_or_else(|| self.err(n, path, "`OnCollisionOf` needs `count`"))?;
+                Ok(Spawn::on_collision_of(
+                    self.string(parent, &format!("{path}.parent"))?,
+                    self.u32(count, &format!("{path}.count"))?,
+                ))
+            }
             "OnDeathOf" => {
                 self.fields(body, path, &["parent", "count"])?;
                 let parent = opt(body, "parent")
@@ -1330,7 +1461,17 @@ impl B<'_, '_> {
                 path,
                 format!(
                     "unknown spawner `{other}(..)`{}",
-                    did_you_mean(other, ["Burst", "Bursts", "Rate", "PerMeter", "OnDeathOf"])
+                    did_you_mean(
+                        other,
+                        [
+                            "Burst",
+                            "Bursts",
+                            "Rate",
+                            "PerMeter",
+                            "OnDeathOf",
+                            "OnCollisionOf"
+                        ]
+                    )
                 ),
             )),
         }
