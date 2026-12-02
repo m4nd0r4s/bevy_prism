@@ -8,6 +8,21 @@ VFX & particles (v0.6.0, in progress): sessions V1, "Core DX" (prism-9g0.2), V2,
 
 ### Added
 
+**Polish pass 1, "GPU, render and world"** (prism-9g0.33):
+
+- **Work follows the live particles** (prism-9g0.34): the slices the dispatches cover shrink when the top slices are free (`TypeDiagnostics::slices_covered`), and the radix sort, the finish kernel and the ribbon rekey are sized from the GPU's live count (`RadixSort::count`, a `prism_std` addition) instead of the arena's budget. The 1M `particles` example: 3.83 to 3.70 ms (p50).
+- **One staging copy for every type's counters and event ring** (prism-9g0.32): `prism_gpu::BatchMirror` reads several buffers' word ranges through one staging buffer and one `map_async`.
+- **`Bounds::gpu(margin)`** (prism-9g0.28; `.vfx.ron`: `bounds: Gpu`): the GPU measures each instance's world box and top speed (two small dispatches), the CPU culls by it. **Per-view culling of unsorted types** (prism-9g0.35): with bounds and more than one camera the type is built once per camera.
+- **`ParticleRender::meshes([..], material)`** (prism-9g0.36; `.vfx.ron`: `Mesh(meshes: [..])`): several meshes in one draw, picked per particle by `mesh_index`; `draw::mesh_group` in WESL.
+- **Ribbons** (prism-9g0.37): mitered joins (no pinching at a sharp turn), `ParticleRender::ribbon_flat` / `Ribbon(flat: true)` for strips in a fixed plane, `draw::ribbon_flat`.
+- **Lit particles** sum the view's first four directional lights (prism-9g0.39); `scene::{directional_light_count, directional_light_direction, directional_light_color}`.
+- **Several `#[mesh_sampler]`s per module**, and a late-arriving mesh tested (prism-9g0.38).
+- **Colliders** (prism-9g0.33.1): moving colliders answer with their own velocity (linear and angular) and cannot be tunneled; `ParticleCollider::inverted()` containers. **`on_collide` for the scene-depth collision** (prism-9g0.33.3), a frame late. **Neighbours grid** (prism-9g0.33.5): usable from hooks, `Emitter::ordered_neighbors()` for a deterministic walk, `neighbors(.., plane = xy | xz | yz)` for 2D. **`ParticleEmitter`** follows `Visibility`, `ParticleEmitterQuality` (tied to `VfxQuality`) and `with_lod(Lod)` (prism-9g0.33.7; `Lod` now lives in `prism_particles`).
+- `PRISM_PARTICLES_GPU_BOUNDS=1` on the `particles` example measures the GPU bounds' cost (+0.24 ms at 1M slots in one slice).
+- Tests: `prism_std/tests/std_algorithms.rs` (`RadixSort::count`), `prism_test/tests/batch_readback.rs`, `prism_particles/tests/{arena,bounds,mesh_surface,neighbors,world}.rs`, `prism_vfx/tests/{player,renderers,vfx}.rs`.
+- Changed on the way: a type with no running instance records no dispatch now (the `vfx_inspector` check accepts it); `ParticleModule::mesh_sampler` became `mesh_sampler_handles`; `on_collide` is accepted with `collide = Depth`.
+- Moved to post-v0.6.0: prism-9g0.9 (`#[particle(hot)]`, with the reason), and new beads prism-9g0.51 (arc-length ribbon UVs, depth order), prism-9g0.52 (`Full` lit particles, point lights, shadows), prism-9g0.53 (skinned mesh surfaces).
+
 **Session V6, "Tools":**
 
 - **The VFX panel** (inspector): the live `VfxPlayer`s and `ParticleEmitter`s, a **timeline** (play, pause, step, restart, a scrub slider over `VfxPlayer::seek`; every player of the effect follows), **solo and mute** per emitter and track (`VfxPlayer::{mute, solo}`, `VfxPart`), live parameters, **per-type numbers** (dispatches, slices, live, saturation with warnings, collisions, hits, typed events written, delivered and lost, the grid: prism-9g0.27, prism-9g0.7.3), the **module usage** view (which effects, sets and entities play each module asset: prism-9g0.7.1), colliders and force fields as gizmos, and the debug section. `prism_vfx::tools::VfxTools` is the UI-less model.

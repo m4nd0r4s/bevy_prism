@@ -830,3 +830,51 @@ Session V6 (prism-9g0.7, with prism-9g0.7.1, 9g0.7.2, 9g0.7.3, 9g0.27 and 9g0.49
 - Tests: `prism_test/tests/particle_sim.rs`, `prism_vfx/tests/{save,tools,module_sim}.rs`, `prism_vfx/src/ron/edit.rs` (unit), `prism_particles/tests/{debug,attributes}.rs`, `prism_inspector/tests/vfx_panel.rs`.
 
 **Follow-up beads** (milestone prism-9g0.1, under the polish session prism-9g0.33): prism-9g0.31 frame-exact seek (moved from V6, with the reason); prism-9g0.33.9 live editing and save-back of spawners, renderer settings and parameter defaults; prism-9g0.33.10 Save as for a whole code-built `Vfx`; prism-9g0.33.11 timeline step one frame and loop a range; prism-9g0.33.12 picker extents for stretched, oriented, mesh and ribbon particles, and the particle-only view; prism-9g0.33.13 `ParticleSim` for an `EmitterSet` or `Vfx`; prism-9g0.33.14 gizmos by layer and for moving colliders; prism-9g0.33.15 the GPU time per stage in the panel. Closed in V6: prism-9g0.7, 9g0.7.1, 9g0.7.2, 9g0.7.3, 9g0.27 and 9g0.49. Not closed: prism-9g0.24 (a hand check with a real mouse).
+
+## Deviations (polish)
+
+Polish pass 1 of the session prism-9g0.33 ("GPU, render and world"), as built, against the text above and the V1 to V6 deviations. Guide: [`docs/guide/vfx.md`](guide/vfx.md) (sections 4, 11, 16, 18, 19, 20, 22).
+
+**Work sized by what is alive (prism-9g0.34)**
+
+- The arena's covered slices (`hw`) are now **one past the highest slice in use** and shrink when the rows on top are free again (rows allocate lowest first); `TypeDiagnostics::slices_covered` publishes it. A type with no running instance records no dispatch (it recorded its busiest moment's before). An *indirect* dispatch over live slices was not built: the CPU knows the live slices exactly, so a GPU-written argument would add no information, and a sparse live set would need every kernel's `slot / stride` mapping changed.
+- `prism_std::RadixSort::count(&count, index)` sorts the first `count[index]` keys (setup mode 2, arguments written on the GPU). The finish kernel is one thread and pads nothing, the ribbon rekey is dispatched indirectly, and the view jobs (keys, collision, build) take their thread count from the slices in use. 1M `particles`, release, `PRISM_GPU_TIMINGS=1`, four alternating pairs against 8f6ac9c: base p50 **3.81 to 3.83 ms**, now **3.70 to 3.72 ms**.
+
+| Type | V3 | Now |
+|---|---|---|
+| unsorted (spawning frame / idle) | 4 / 3 | 4 / 3 (begin, update, [spawn], build; +1 with stats) |
+| unsorted, bounds, 2+ cameras | | begin, update, [spawn] + per camera: clear, build job, [count] |
+| unsorted with collision | 6 | 6 |
+| sorted by depth | 35 (36) | 35 (36), the sort and the finish sized by the live count |
+| ribbons | 67 | 67, the sorts and the rekey sized by the live count |
+| any type, `Bounds::gpu` | | +2 (clear, reduce) |
+| any type, `ordered_neighbors` | | +1 (the cell sort) |
+| depth `on_collide`, no `on_collision_of` child | | +2 (the hook pass, the list clear) |
+
+**Readback and bounds (prism-9g0.32, prism-9g0.28)**
+
+- The premise of prism-9g0.32 (a command buffer per mirror) was stale: the readback already encoded every request into one encoder and one submit. What `BatchMirror` removes is a staging ring, a copy and a `map_async` per type, and the whole-buffer copy of a big-budget type (only the counter rows the dispatches cover travel). CPU per frame with 60 read types was unchanged (8.28 against 8.36 ms in a debug-heavy test); a 300-type test loses the device from the dispatch count, not from readback.
+- `Bounds::Gpu { margin }` is an enum variant (not a new type): a shared-memory reduction per slice and integer atomics over order-preserving floats give each row's box, top speed and count; the CPU decodes the batched readback (`decode_bounds`), unions the instance's position, grows by `margin` and by speed x the reading's age, and **does not cull until a reading arrives**. Cost: **+0.24 ms** on the 1M fountain (one 1M-slot slice, the worst case for atomic contention; `PRISM_PARTICLES_GPU_BOUNDS=1`), and two dispatches elsewhere.
+- Per-view build of unsorted types: a view kernel cannot be a command, so it is an entity job (`ParticleBuildView`, paused while one build serves every camera) generated from `build.wesl` (`build_view_source`), with a one-thread clear before it.
+
+**Rendering (prism-9g0.36, prism-9g0.37, prism-9g0.39)**
+
+- Several meshes: merged on the CPU with the piece index in the vertex color (chosen over a draw entity per mesh with a partitioned list: no extra dispatches or lists; the cost is every piece's vertex work per particle).
+- Ribbons: the "hairline" was the strip **pinching** at sharp turns (the cross-section at a join is the bisector, whose half-width has to be widened by 1/cos); mitered with a limit of 2. Evaluated and not done: a single 64-bit key sort (the same eight digit passes, it only drops the rekey dispatch) and per-ribbon arc-length UVs and depth order against other types (prism-9g0.51).
+- Lit particles: the first four directional lights, relative to the brightest. A `Full` light@1 variant, point lights and shadows are prism-9g0.52 (the derive fixes `model` per struct and an unlit Std particle must not pay for a light loop).
+
+**World (prism-9g0.33.1, .3, .5, .7)**
+
+- `GpuCollider` grew to 112 bytes (`inverted`, `shift`, `vel`, `omega`): the world uniform is 4.1 KB. A collider's velocity is measured from its transform between frames (a jump over 10 m is a teleport); the continuous test follows its translation only.
+- Depth `on_collide`: the depth kernel puts the slot in `DeathEvent.kind` (`kind = COLLISION | ((slot + 1) << 4)`, no memory added) and the world pass runs phase 4 over last frame's hits before the analytic pass. The hit buffer is shared with `on_collision_of` children.
+- Hooks could already walk the grid (they share the simulation's generated module and the frame's grid): the bead's premise was out of date, and a test now covers it. `ordered_neighbors` sorts by *state*, not by slot, because slot assignment differs between runs. The 2D grid permutes the cell coordinates (`cell_coord_in`) so the walk and the buckets need no other change.
+- `ParticleEmitter` requires `Visibility`; `Lod` moved to `prism_particles` (re-exported by `prism_vfx`); `ParticleEmitterQuality` is the bridge to `VfxQuality`.
+
+**Samplers (prism-9g0.38)**
+
+- Several `#[mesh_sampler]`s share the eighth storage buffer behind a header; `ParticleModule::mesh_sampler` became `mesh_sampler_handles`. Skinned surfaces are prism-9g0.53.
+
+**Moved to post-v0.6.0 with a reason:** prism-9g0.9 (`#[particle(hot)]`: every fixed kernel reads the fixed 32-byte core by struct, so a layout-specific hot buffer means generating each of them per layout, with no measurement that it pays and the 1M timing to protect).
+
+**Found on the way:** an unresolved `import prism_generated::<module>` in a module's WESL (the module's name is its struct's snake case unless `name = ..` says otherwise) leaves its dispatches queued forever with no log line; a debug aid for it would help.
+
