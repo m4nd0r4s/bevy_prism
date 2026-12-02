@@ -808,6 +808,7 @@ const EMITTER_KEYS: &[&str] = &[
     "event_capacity",
     "hit_capacity",
     "neighbors",
+    "ordered_neighbors",
     "stats",
     "seed",
     "max_lifetime",
@@ -1094,6 +1095,11 @@ impl B<'_, '_> {
         }
         if let Some(v) = get("hit_capacity") {
             emitter = emitter.hit_capacity(self.u32(v, &format!("{path}.hit_capacity"))?);
+        }
+        if let Some(v) = get("ordered_neighbors")
+            && self.bool(v, &format!("{path}.ordered_neighbors"))?
+        {
+            emitter = emitter.ordered_neighbors();
         }
         if let Some(v) = get("neighbors") {
             let p = format!("{path}.neighbors");

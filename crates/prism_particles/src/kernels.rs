@@ -174,6 +174,16 @@ pub(crate) struct ParticleGridScatter {
     pub settings: ParticleGridSettings,
 }
 
+/// The neighbours grid, optional: sorts each cell's items by slot (see `grid_sort.wesl`).
+#[derive(Kernel, Clone)]
+#[kernel(shader = "embedded://prism_particles/k/particle_grid_sort.wesl")]
+pub(crate) struct ParticleGridSort {
+    #[storage(read_write)]
+    pub dead: GpuBuffer<u32>,
+    #[param]
+    pub settings: ParticleGridSettings,
+}
+
 /// Unsorted types: the compaction and the instance gather in one kernel (see `build.wesl`).
 #[derive(Kernel, Clone)]
 #[kernel(shader = "embedded://prism_particles/k/particle_build.wesl")]
@@ -375,6 +385,7 @@ const FIXED: &[(&str, &str)] = &[
     ("particle_grid_clear", include_str!("wesl/grid_clear.wesl")),
     ("particle_grid_count", include_str!("wesl/grid_count.wesl")),
     ("particle_grid_prep", include_str!("wesl/grid_prep.wesl")),
+    ("particle_grid_sort", include_str!("wesl/grid_sort.wesl")),
     (
         "particle_grid_scatter",
         include_str!("wesl/grid_scatter.wesl"),
@@ -459,7 +470,8 @@ pub(crate) fn register_fixed(app: &mut App) {
         .add_kernel::<ParticleGridClear>()
         .add_kernel::<ParticleGridCount>()
         .add_kernel::<ParticleGridPrep>()
-        .add_kernel::<ParticleGridScatter>();
+        .add_kernel::<ParticleGridScatter>()
+        .add_kernel::<ParticleGridSort>();
 }
 
 /// `materials/rock.wesl` → `package::materials::rock` (the WESL path of a shader loaded by the
@@ -772,9 +784,9 @@ fn neighbors(pos: vec3<f32>, radius: f32, self_slot: u32) -> NeighborIter {
     it.r2 = radius * radius;
     it.self_slot = self_slot;
     it.span = clamp(i32(ceil(radius / frame.grid_cell)), 1, 2);
-    it.base = cell_coord(pos, frame.grid_cell);
+    it.base = cell_coord_in(pos, frame.grid_cell, frame.grid_plane);
     let w = u32(2 * it.span + 1);
-    it.total = w * w * w;
+    it.total = select(w * w * w, w * w, frame.grid_plane != 0u);
     it.k = 0u;
     it.idx = 0u;
     it.end = 0u;
@@ -806,7 +818,9 @@ fn next_neighbor(it: ptr<function, NeighborIter>) -> Neighbor {
         let w = u32(2 * (*it).span + 1);
         let k = (*it).k;
         (*it).k = k + 1u;
-        let off = vec3<i32>(i32(k % w), i32((k / w) % w), i32(k / (w * w))) - vec3<i32>((*it).span);
+        // A 2D grid has no third axis to walk.
+        let span3 = vec3<i32>((*it).span, (*it).span, select((*it).span, 0, frame.grid_plane != 0u));
+        let off = vec3<i32>(i32(k % w), i32((k / w) % w), i32(k / (w * w))) - span3;
         let h = cell_index((*it).base + off, frame.grid_dim);
         (*it).idx = dead[frame.grid_starts + h];
         (*it).end = dead[frame.grid_starts + h + 1u];
@@ -967,7 +981,7 @@ impl<M: ParticleModule> Kernel for ParticleSim<M> {
         if info.neighbors.is_some() {
             source = source.replacen(
                 '\n',
-                "\nimport bevy_prism::particles::grid::{cell_coord, cell_index};\n",
+                "\nimport bevy_prism::particles::grid::{cell_coord_in, cell_index};\n",
                 1,
             );
             source.push_str(NEIGHBOR_FUNCTIONS);

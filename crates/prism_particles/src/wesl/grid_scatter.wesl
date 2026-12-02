@@ -2,7 +2,7 @@
 // next place of its cell and writes its position, slot and velocity there. `update()` reads this
 // snapshot, so every particle sees the same neighbours whatever the order of the threads.
 import prism_generated::particle_grid_scatter::{particles, instances, cursor, dead, settings};
-import bevy_prism::particles::grid::{cell_coord, cell_index};
+import bevy_prism::particles::grid::{cell_coord_in, cell_index};
 import bevy_prism::dispatch::linear_index;
 
 const F_ACTIVE: u32 = 1u;
@@ -20,7 +20,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) 
     }
     let p = particles[i];
     if p.life > 0.0 {
-        let c = cell_index(cell_coord(p.pos, settings.cell), settings.dim);
+        let c = cell_index(cell_coord_in(p.pos, settings.cell, settings.plane), settings.dim);
         let k = atomicAdd(&cursor[c], 1u);
         let o = settings.items + k * 8u;
         dead[o] = bitcast<u32>(p.pos.x);

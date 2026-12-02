@@ -25,8 +25,46 @@ pub struct NeighborsInfo {
     /// Cell size (m): the radius `neighbors()` is built for. A query radius up to twice the cell
     /// size is supported.
     pub radius: f32,
-    /// Cells per axis (a power of two: 32, 64 or 128); the grid wraps around, so it has no bounds.
+    /// Cells per axis (a power of two: 16, 32, 64 or 128); the grid wraps around, so it has no
+    /// bounds.
     pub dim: u32,
+    /// Which axes select a cell: all three, or a plane (a 2D flock: the walk is 3 x 3 cells, not
+    /// 3 x 3 x 3, and the grid is `dim²` cells).
+    pub plane: NeighborPlane,
+}
+
+/// The axes of a [`NeighborsInfo`] grid.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NeighborPlane {
+    /// A 3D grid.
+    #[default]
+    Volume,
+    /// X and Y select the cell; Z does not (a 2D game on the XY plane).
+    XY,
+    /// X and Z select the cell (a flock on the ground).
+    XZ,
+    /// Y and Z select the cell.
+    YZ,
+}
+
+impl NeighborPlane {
+    /// The value the kernels read (`0` for a volume, `1` XY, `2` XZ, `3` YZ).
+    pub const fn code(self) -> u32 {
+        match self {
+            Self::Volume => 0,
+            Self::XY => 1,
+            Self::XZ => 2,
+            Self::YZ => 3,
+        }
+    }
+
+    /// Cells of a grid `dim` cells wide.
+    pub const fn cells(self, dim: u32) -> u32 {
+        match self {
+            Self::Volume => dim * dim * dim,
+            _ => dim * dim,
+        }
+    }
 }
 
 /// Configuration of a module type (from `#[particles(..)]`).

@@ -36,7 +36,7 @@ use crate::kernels::{
     ParticleAlive, ParticleBegin, ParticleBoundsClear, ParticleBoundsReduce, ParticleBuild,
     ParticleBuildView, ParticleClearHits, ParticleClearWork, ParticleCollideKernel,
     ParticleEventArgs, ParticleFinish, ParticleGather, ParticleGridClear, ParticleGridCount,
-    ParticleGridPrep, ParticleGridScatter, ParticleKeys, ParticleRibbonCollect,
+    ParticleGridPrep, ParticleGridScatter, ParticleGridSort, ParticleKeys, ParticleRibbonCollect,
     ParticleRibbonRekey, ParticleSim, ParticleWorldPass, event_codec,
 };
 use crate::layout::{ParticleLayout, Role};
@@ -194,6 +194,8 @@ struct GridBuffers {
     cells: u32,
     dim: u32,
     cell: f32,
+    /// `NeighborPlane::code` of the module's grid.
+    plane: u32,
     /// Word offsets in `dead`.
     items: u32,
     starts_offset: u32,
@@ -527,13 +529,14 @@ pub(crate) fn create_buffers<M: ParticleModule>(
     // sorted items (see `GridBuffers`).
     let grid = info.neighbors.map(|nb| {
         let dim = nb.dim;
-        let cells = dim * dim * dim;
+        let cells = nb.plane.cells(dim);
         GridBuffers {
             counts: gpu.buffer_uninit(u64::from(cells) + 1),
             starts: gpu.buffer_uninit(u64::from(cells) + 1),
             cursor: gpu.buffer_uninit(u64::from(cells) + 1),
             cells,
             dim,
+            plane: nb.plane.code(),
             cell: if spec.grid_cell > 0.0 {
                 spec.grid_cell
             } else {
@@ -858,6 +861,8 @@ pub(crate) struct TypeStep {
     pub parent: Option<ParentLink>,
     /// `FrameCount` of the main world frame.
     pub main_frame: u32,
+    /// The neighbours grid sorts each cell's items (`Emitter::ordered_neighbors`).
+    pub grid_ordered: bool,
     /// The emitter's collider and force-field layers.
     pub collide_mask: u32,
     pub field_mask: u32,
@@ -982,6 +987,7 @@ pub(crate) fn queue_type<M: ParticleModule>(
         frame.grid_dim = g.dim;
         frame.grid_items = g.items;
         frame.grid_starts = g.starts_offset;
+        frame.grid_plane = g.plane;
     }
     let events = if b.has_children {
         b.events.clone()
@@ -1033,7 +1039,9 @@ pub(crate) fn queue_type<M: ParticleModule>(
             step.stride,
             g.items,
             g.starts_offset,
+            g.plane,
         );
+        let ordered = step.grid_ordered;
         let (particles, instances, dead) =
             (b.particles.clone(), b.instances.clone(), b.dead.clone());
         recipes.grid.push((
@@ -1068,11 +1076,17 @@ pub(crate) fn queue_type<M: ParticleModule>(
                     particles,
                     instances,
                     cursor: g.cursor.clone(),
-                    dead,
+                    dead: dead.clone(),
                     settings,
                 })
                 .threads(n_slots)
                 .stage(st);
+                if ordered {
+                    // Each cell's items by slot: the walk is the same every frame and every run.
+                    gpu.dispatch(ParticleGridSort { dead, settings })
+                        .threads(g.cells)
+                        .stage(st);
+                }
             }),
         ));
     }

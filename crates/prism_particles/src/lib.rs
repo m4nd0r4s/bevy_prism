@@ -114,7 +114,9 @@ pub use layout::{
 };
 pub use library::LIBRARY;
 pub use material::{Flipbook, ParticleLighting, ParticleNormal, StdParticleMaterial};
-pub use module::{LutKind, NeighborsInfo, NoEvent, ParticleCollide, ParticleInfo, ParticleModule};
+pub use module::{
+    LutKind, NeighborPlane, NeighborsInfo, NoEvent, ParticleCollide, ParticleInfo, ParticleModule,
+};
 pub use pool::{
     Chain, EventKind, ParticleBuffers, ParticleCollision, ParticleJobs, ParticleRecipes,
     ParticleSort, ParticleSystems, slice_stride,

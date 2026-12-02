@@ -349,6 +349,8 @@ pub struct Emitter {
     pub(crate) event_capacity: Option<u32>,
     pub(crate) hit_capacity: Option<u32>,
     pub(crate) neighbors: Option<f32>,
+    /// Sort each grid cell's items by slot (a deterministic walk).
+    pub(crate) neighbors_ordered: bool,
 }
 
 impl Emitter {
@@ -394,6 +396,7 @@ impl Emitter {
             event_capacity: None,
             hit_capacity: None,
             neighbors: None,
+            neighbors_ordered: false,
         }
     }
 
@@ -503,6 +506,18 @@ impl Emitter {
     /// `neighbors(radius = ..)` by default.
     pub fn neighbors(mut self, radius: f32) -> Self {
         self.neighbors = Some(radius.max(1.0e-3));
+        self
+    }
+
+    /// Makes the neighbours walk **deterministic**: the grid sorts each cell's items by particle
+    /// slot after it is built, so a particle finds its neighbours in the same order every frame
+    /// and every run, and a sum of floats over them is the same to the last bit. Without it the
+    /// order inside a cell follows the threads' atomics. Costs one more dispatch and a sort of
+    /// each cell's items (O(k²) in the k particles sharing a cell: fine for a flock whose cell is
+    /// about the query radius, slow for thousands in one cell, so pick a smaller cell with
+    /// [`neighbors`](Self::neighbors)).
+    pub fn ordered_neighbors(mut self) -> Self {
+        self.neighbors_ordered = true;
         self
     }
 

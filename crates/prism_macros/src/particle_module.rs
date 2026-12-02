@@ -111,7 +111,7 @@ fn expand(input: TokenStream) -> syn::Result<TokenStream> {
     let mut on_death = false;
     let mut immortal = false;
     let mut event: Option<(syn::Type, u32)> = None;
-    let mut neighbors: Option<(f32, u32)> = None;
+    let mut neighbors: Option<(f32, u32, String)> = None;
     for attr in input
         .attrs
         .iter()
@@ -216,6 +216,7 @@ fn expand(input: TokenStream) -> syn::Result<TokenStream> {
                 syn::parenthesized!(content in m.input);
                 let mut radius: Option<f32> = None;
                 let mut dim = 64u32;
+                let mut plane = String::from("Volume");
                 while !content.is_empty() {
                     let k: Ident = content.parse()?;
                     content.parse::<syn::Token![=]>()?;
@@ -240,10 +241,26 @@ fn expand(input: TokenStream) -> syn::Result<TokenStream> {
                                 "ParticleModule: `neighbors(dim = ..)` is 16, 32, 64 or 128 cells per axis",
                             ));
                         }
+                    } else if k == "plane" {
+                        // A 2D grid: the third axis does not select cells (`xy`, `xz` or `yz`).
+                        let v: Ident = content.parse()?;
+                        plane = match v.to_string().as_str() {
+                            "xy" => "XY".to_string(),
+                            "xz" => "XZ".to_string(),
+                            "yz" => "YZ".to_string(),
+                            _ => {
+                                return Err(syn::Error::new(
+                                    v.span(),
+                                    "ParticleModule: `neighbors(plane = ..)` is `xy`, `xz` or `yz` \
+                                     (leave it out for a 3D grid)",
+                                ));
+                            }
+                        };
                     } else {
                         return Err(syn::Error::new(
                             k.span(),
-                            "ParticleModule: `neighbors(..)` takes `radius = m` and `dim = N`",
+                            "ParticleModule: `neighbors(..)` takes `radius = m`, `dim = N` and \
+                             `plane = xy | xz | yz`",
                         ));
                     }
                     if content.parse::<syn::Token![,]>().is_err() {
@@ -256,7 +273,7 @@ fn expand(input: TokenStream) -> syn::Result<TokenStream> {
                 if radius.is_nan() || radius <= 0.0 {
                     return Err(m.error("ParticleModule: the neighbours radius must be positive"));
                 }
-                neighbors = Some((radius, dim));
+                neighbors = Some((radius, dim, plane));
             } else {
                 return Err(m.error(
                     "ParticleModule: unknown argument (expected: layout, shader, name, capacity, \
@@ -434,8 +451,13 @@ fn expand(input: TokenStream) -> syn::Result<TokenStream> {
         None => (quote!(#p::module::NoEvent), quote!("")),
     };
     let neighbors_expr = match neighbors {
-        Some((r, d)) => {
-            quote!(::core::option::Option::Some(#p::module::NeighborsInfo { radius: #r, dim: #d }))
+        Some((r, d, plane)) => {
+            let plane = Ident::new(&plane, proc_macro2::Span::call_site());
+            quote!(::core::option::Option::Some(#p::module::NeighborsInfo {
+                radius: #r,
+                dim: #d,
+                plane: #p::module::NeighborPlane::#plane,
+            }))
         }
         None => quote!(::core::option::Option::None),
     };

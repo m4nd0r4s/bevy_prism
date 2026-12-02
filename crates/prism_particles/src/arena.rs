@@ -1867,6 +1867,7 @@ fn prepare<M: ParticleModule>(
             stats: a.def.stats,
             cull: a.def.bounds != Bounds::None,
             views: frusta.len() as u32,
+            grid_ordered: a.def.neighbors_ordered,
             parent: parent_link,
             main_frame: frame_count.0,
             collide_mask: a.def.collide_layers.0,

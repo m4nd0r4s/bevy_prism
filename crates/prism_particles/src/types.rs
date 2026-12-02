@@ -254,6 +254,8 @@ pub struct ParticleFrame {
     pub grid_items: u32,
     /// Neighbours grid: word offset of the cell starts in `dead`.
     pub grid_starts: u32,
+    /// Neighbours grid: the axes that select a cell (`NeighborPlane::code`).
+    pub grid_plane: u32,
 }
 
 /// Bits of [`ParticleFrame::flags`].
@@ -515,7 +517,7 @@ pub struct ParticleFinishSettings {
 #[gpu_type(auto_pad, uniform)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ParticleGridSettings {
-    /// Cells in the grid (`dim³`); the count and scan buffers hold one more.
+    /// Cells in the grid (`dim³`, or `dim²` for a plane); the count and scan buffers hold one more.
     pub cells: u32,
     /// Cells per axis (a power of two).
     pub dim: u32,
@@ -529,6 +531,8 @@ pub struct ParticleGridSettings {
     pub items: u32,
     /// Word offset of the cell starts in the `dead` buffer.
     pub starts: u32,
+    /// The axes that select a cell (`NeighborPlane::code`).
+    pub plane: u32,
 }
 
 /// `u32`s per item of the neighbours grid: position (3), the particle's slot, velocity (3), spare.
