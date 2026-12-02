@@ -4,9 +4,21 @@ All notable changes to Prism. The format follows [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
-VFX & particles (v0.6.0, in progress): sessions V1, "Core DX" (prism-9g0.2), V2, "Instances" (prism-9g0.3 and prism-9g0.14), V3, "Renderers" (prism-9g0.4) and V4, "Systems" (prism-9g0.5, prism-9g0.30 and prism-9g0.15). Design in [`docs/vfx-particles-proposal.md`](docs/vfx-particles-proposal.md), deviations in its "Deviations (V1)" to "Deviations (V4)" sections, guide in [`docs/guide/vfx.md`](docs/guide/vfx.md).
+VFX & particles (v0.6.0, in progress): sessions V1, "Core DX" (prism-9g0.2), V2, "Instances" (prism-9g0.3 and prism-9g0.14), V3, "Renderers" (prism-9g0.4), V4, "Systems" (prism-9g0.5, prism-9g0.30 and prism-9g0.15) and V5, "World" (prism-9g0.6 with prism-9g0.12, 9g0.16, 9g0.25, 9g0.26 and 9g0.48). Design in [`docs/vfx-particles-proposal.md`](docs/vfx-particles-proposal.md), deviations in its "Deviations (V1)" to "Deviations (V5)" sections, guide in [`docs/guide/vfx.md`](docs/guide/vfx.md).
 
 ### Added
+
+**Session V5, "World":**
+
+- **Analytic colliders**: `ParticleCollider::{sphere, cuboid, capsule, plane}` components (with `Transform`, a `tag` and layers) that modules with `collide = Colliders` (or `[Depth, Colliders]`) collide with in a new **world pass**, a continuous test of the segment each particle travelled; the response is the emitter's `ParticleCollision`, which gained `kill`, `stick`, `event_speed` and `radius`. `Emitter::{collide, collide_layers}`.
+- **Force fields**: `ForceField::{wind, attractor, repeller, vortex}` (shape, `Falloff`, layers, gusts); a module with `fields` gets a generated `wind(pos, vel, time)` (prism-9g0.12) and `Emitter::field_layers` picks the layers. WESL blocks `forces::{field_weight, field_acceleration}` and `collide::contact`.
+- **Hooks and collision events**: `on_collide` and `on_death` (flags in `#[particles(..)]`, functions in the module's WESL) and **`Spawn::on_collision_of`** (prism-9g0.25) for analytic colliders (same frame) and the scene depth (next frame); `EventKind`, `ParticleTypes::link_parent_kind`.
+- **Typed GPU to CPU events**: `events(T, capacity = N)` and `emit_event(..)` in a hook arrive as `ParticleEvent<T>` messages (about two frames later, through a ring that never stalls, with a counted overflow: `ParticleTypes::event_stats`).
+- **Neighbours grid**: `neighbors(radius = ..)` on a module gives `neighbors()` / `next_neighbor()` over a per-frame counting sort (a wrapping, bounds-free grid, a snapshot of the frame's start).
+- **`ParticleEmitter`** (prism-9g0.26): an emitter as an entity component with no `Vfx` and no `VfxPlayer`; `immortal` modules do not age. **`#[particle(forward)]`** (prism-9g0.16) forwards custom attributes of a parent's layout to its sub-emitter children.
+- **`.vfx.ron`** (prism-9g0.48): `collide`, `response`, `collide_layers`, `field_layers`, `events`, `event_capacity`, `hit_capacity`, `neighbors` and the `OnCollisionOf` spawner, with errors that name the file and field, and hot reload.
+- **Examples** `vfx_weather` (rain on colliders, splashes, wind, typed events) and `swarm` (4096 agents with the neighbours grid, force fields and a sphere collider).
+- Tests: `prism_particles/tests/{world,neighbors}.rs`, `prism_vfx/tests/world.rs`.
 
 **Session V4, "Systems":**
 

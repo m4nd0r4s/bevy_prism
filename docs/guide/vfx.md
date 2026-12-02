@@ -1,6 +1,6 @@
 # GPU particles: `prism_particles` and `prism_vfx`
 
-Particles are two crates. **`prism_particles`** is the simulation primitive: the particle buffers, the generated simulation kernel (spawn, update, events), scene collision, compaction, sorting, instanced drawing, the WESL block library, a ready-made material, and the **arena** that batches every instance of an emitter type into one set of dispatches. **`prism_vfx`** is the lifecycle layer on top of it: `VfxPlayer` (play once, loop, attach, stop, prewarm, seek), `EmitterSet`, `VfxCommands` (`emit` and `play_vfx` from gameplay) and the deprecated `ParticleEffect` wrapper; it re-exports the whole primitive, so `use bevy_prism::prelude::*` is all you need. You write a **particle module** in WESL with `spawn()` and `update()`, optionally a **particle layout** for the attributes, describe an **`Emitter`** (the module plus how it spawns, how big its arena is and how it is drawn), and play it. The examples are [`vfx_impacts.rs`](../../crates/bevy_prism/examples/vfx_impacts.rs) (hundreds of impacts per second, one-shots, an attached effect, budgets, culling), [`vfx.rs`](../../crates/bevy_prism/examples/vfx.rs) (fireworks with a sub-emitter, bouncing sparks and a smoke plume) and [`particles.rs`](../../crates/bevy_prism/examples/particles.rs) (1M particles) [`vfx_trails.rs`](../../crates/bevy_prism/examples/vfx_trails.rs) (ribbons, stretched sparks, mesh debris, lit smoke and a second camera) and [`vfx_explosion.rs`](../../crates/bevy_prism/examples/vfx_explosion.rs) (an explosion authored as a `.vfx.ron`: emitters, tracks, parameters, quality, hot reload).
+Particles are two crates. **`prism_particles`** is the simulation primitive: the particle buffers, the generated simulation kernel (spawn, update, events), scene collision, compaction, sorting, instanced drawing, the WESL block library, a ready-made material, and the **arena** that batches every instance of an emitter type into one set of dispatches. **`prism_vfx`** is the lifecycle layer on top of it: `VfxPlayer` (play once, loop, attach, stop, prewarm, seek), `EmitterSet`, `VfxCommands` (`emit` and `play_vfx` from gameplay) and the deprecated `ParticleEffect` wrapper; it re-exports the whole primitive, so `use bevy_prism::prelude::*` is all you need. You write a **particle module** in WESL with `spawn()` and `update()`, optionally a **particle layout** for the attributes, describe an **`Emitter`** (the module plus how it spawns, how big its arena is and how it is drawn), and play it. The examples are [`vfx_impacts.rs`](../../crates/bevy_prism/examples/vfx_impacts.rs) (hundreds of impacts per second, one-shots, an attached effect, budgets, culling), [`vfx.rs`](../../crates/bevy_prism/examples/vfx.rs) (fireworks with a sub-emitter, bouncing sparks and a smoke plume) and [`particles.rs`](../../crates/bevy_prism/examples/particles.rs) (1M particles) [`vfx_trails.rs`](../../crates/bevy_prism/examples/vfx_trails.rs) (ribbons, stretched sparks, mesh debris, lit smoke and a second camera) and [`vfx_explosion.rs`](../../crates/bevy_prism/examples/vfx_explosion.rs) (an explosion authored as a `.vfx.ron`: emitters, tracks, parameters, quality, hot reload), [`vfx_weather.rs`](../../crates/bevy_prism/examples/vfx_weather.rs) (rain on analytic colliders, splashes, wind, typed events) and [`swarm.rs`](../../crates/bevy_prism/examples/swarm.rs) (4096 agents with the neighbours grid, as an entity component).
 
 Above the emitters sits the **`Vfx` asset** (section 21): a whole effect (emitters, a light, a shake, a decal, a post pulse, events, named parameters, a distance LOD) built in code or written as `.vfx.ron`, played by `VfxPlayer` from a `Handle<Vfx>`.
 
@@ -9,6 +9,10 @@ Above the emitters sits the **`Vfx` asset** (section 21): a whole effect (emitte
 ![vfx](../img/v0.6.0/vfx.png)
 
 ![vfx_trails](../img/v0.6.0/vfx_trails.png)
+
+![vfx_weather](../img/v0.6.0/vfx_weather.png)
+
+![swarm](../img/v0.6.0/swarm.png)
 
 ![vfx_explosion](../img/v0.6.0/vfx_explosion.png)
 
@@ -244,7 +248,7 @@ With `collide = Depth`, a per-camera kernel (`#[view]` with the prepass depth an
 | `thickness` | minimum thickness behind the surface that still counts as "just crossed" (grows with the frame's displacement) |
 | `floor: Some(y)` | the scene floor: below it, where the depth sees nothing (off-screen, behind an object), the particle dies |
 
-Screen-space collision only sees what the camera sees: a particle behind an object does not collide with what is hidden.
+Screen-space collision only sees what the camera sees: a particle behind an object does not collide with what is hidden. For colliders that work off screen, see [section 22](#22-the-world-colliders-force-fields-hooks-events-neighbours): `ParticleCollider` entities, with the same response plus `kill`, `stick`, `event_speed` and `radius`. A depth collision faster than `event_speed` is also a collision event: `Spawn::on_collision_of` children spawn where it hit (in the frame after, because the per-camera kernel runs after the frame's spawns).
 
 ## 7. Drawing
 
@@ -354,12 +358,12 @@ Cost, in `particles` (1M, sorted, with collision; M4 Pro, release, `PRISM_GPU_TI
 
 - Slices: the arena has `budget / stride` slices, at most 4096 (`MAX_ROWS`); `stride` is `capacity` rounded up to a power of two from 16 to 256, or a multiple of 256 above that. The particles of an instance never exceed `capacity`.
 - A type has up to four sub-emitter children, and a child instance receives the deaths of exactly one parent instance.
-- Per-stage storage buffers (the WebGPU default is 8): simulation 8 (particles, cold, free list, counters, instance table, events, spawn requests, the `#[mesh_sampler]` triangle table), gather 8 (particles, cold, order, count, draw, extras, keys, counters), build 6, keys 5, collision 6, finish 5, ribbon collect 6, rekey 4, begin 3, event args 3, drawn count 2. The simulation and gather kernels are at the limit: a new binding needs a stage of its own (`kernels::tests` checks the table). One `#[mesh_sampler]` per module for that reason.
+- Per-stage storage buffers (the WebGPU default is 8): simulation 8 (particles, cold, free list, counters, instance table, events, spawn requests, the `#[mesh_sampler]` triangle table), gather 8 (particles, cold, order, count, draw, extras, keys, counters), build 6, keys 5, collision 6, finish 5, ribbon collect 6, rekey 4, begin 3, event args 3, drawn count 2. The simulation and gather kernels are at the limit: a new binding needs a stage of its own (`kernels::tests` checks the table). One `#[mesh_sampler]` per module for that reason. V5 stayed inside it: the colliders and force fields are one **uniform** (`world`), the hooks, collision events and typed events are a separate **world pass** kernel (7 storage buffers plus the hit buffer and the event ring: 8), the neighbours grid lives in the free-list buffer after the lists (one `u32` buffer, so no ninth binding) and its build is five kernels of its own, and the depth collision kernel binds the hit buffer and the cold buffer (8).
 - Several cameras: sorting, collision and culling of sorted types are per camera; unsorted types cull by the union of the cameras' frustums (section 20). A camera with `NoPrismViewJobs` draws the last list another camera built.
 - Ribbons order their points by `ribbon_order` (the instance's spawn count): emitter-ordered trails only, at most the lifetime of one `u32`; no depth sorting between ribbons and other particles, no collision on a ribbon type.
 - `mesh_index` reaches the vertex hook, but picking one of several meshes in a single draw is not built: one mesh per renderer.
 - `#[particle(hot)]`, `#[texture]` fields on a module and `#[curve(samples = N)]` are not available yet.
-- No distance LOD, no particle-particle physics (neighbours are planned). The update and the draw kernels cover the arena's whole high-water mark of slices each frame (prism-9g0.34 would make them indirect).
+- No particle-particle physics beyond what you write over the neighbours grid (section 22). The update and the draw kernels cover the arena's whole high-water mark of slices each frame (prism-9g0.34 would make them indirect).
 
 ## 12. Running
 
@@ -751,4 +755,120 @@ A file that fails to load leaves the last good asset in place and logs the error
 
 ### What is not here
 
-Per-player values for a **module** field (the module is shared: use the instance slots), a typed `VfxParams` struct (`params_mut::<T>()` of the proposal), a `SurfaceMaterial` driven by a track, `Collide::Colliders` and per-emitter events in `.vfx.ron` (V5), save-back from the inspector and the timeline (V6), and Prism's own decal (prism-0cz.8) are not part of V4; see "Deviations (V4)" in the [proposal](../vfx-particles-proposal.md).
+Per-player values for a **module** field (the module is shared: use the instance slots), a typed `VfxParams` struct (`params_mut::<T>()` of the proposal), a `SurfaceMaterial` driven by a track, `Collide::Colliders` and per-emitter events in `.vfx.ron` (done in V5: section 22), save-back from the inspector and the timeline (V6), and Prism's own decal (prism-0cz.8) are not part of V4; see "Deviations (V4)" in the [proposal](../vfx-particles-proposal.md).
+
+## 22. The world: colliders, force fields, hooks, events, neighbours
+
+V5 gives particles a world to interact with, and a way to talk back. Examples: [`vfx_weather`](../../crates/bevy_prism/examples/vfx_weather.rs) and [`swarm`](../../crates/bevy_prism/examples/swarm.rs); tests: `prism_particles/tests/{world,neighbors}.rs`, `prism_vfx/tests/world.rs`.
+
+### Analytic colliders
+
+`ParticleCollider` is a component with a shape (`sphere`, `cuboid`, `capsule` along local Y, `plane`: the half space below the entity's XZ plane), the entity's `Transform` places and scales it (a root entity's `Transform` is used as it is, a child's `GlobalTransform` is a frame old), and a `tag` your hooks can read.
+
+```rust
+commands.spawn((ParticleCollider::plane().with_tag(1), Transform::IDENTITY));            // the ground
+commands.spawn((ParticleCollider::cuboid(Vec3::new(3.2, 0.08, 2.2)).with_tag(2),         // a roof
+                Transform::from_xyz(0.0, 3.0, 0.0)));
+```
+
+A module opts in with `collide = Colliders` (or `collide = [Depth, Colliders]`), which gives it a **world pass**: one dispatch after the update and before the spawns that tests the segment each particle travelled this frame (`pos - vel * dt` to `pos`) against every collider. The test is **continuous** for planes, spheres and boxes (a 20 m/s particle does not skip a 2 cm box), and sampled eight times along the segment for capsules. The response is the emitter's `ParticleCollision`:
+
+| Field | |
+|---|---|
+| `bounce`, `friction` | as for the depth collision |
+| `kill` | the particle dies at its first collision: after the `on_collide` hook and the collision event, then the death event and `on_death` |
+| `stick` | the particle stops dead |
+| `event_speed` | a contact slower than this (m/s, along the normal; 0.5 by default) is a *resting contact*: the particle is pushed out, but no hook, typed event or sub-emitter spawn happens, so a particle lying on the floor does not raise an event every frame |
+| `radius` | the particle's radius: the colliders are inflated by it |
+
+`ParticleCollision::killing()` and `::sticking()` are shorthands. `Emitter::collide([Collide::Depth, Collide::Colliders])` picks the sources the emitter uses among the ones its module has (asking for one the module lacks is a `DefineError::NotInModule` that names the attribute to add), and `Emitter::collide_layers(ParticleLayers)` the layers it collides with (a collider's `on_layers`). Up to 32 colliders are uploaded per frame (`MAX_COLLIDERS`; a `warn!` once if there are more). Limits: the previous position is `pos - vel * dt`, exact for a module that integrates (`integrate = true`), approximate for one that moves particles itself; colliders do not move particles by their own velocity.
+
+### Force fields
+
+`ForceField` is a component: `wind(direction, speed)` (particles are pulled toward `direction * speed` at `coupling` per second, with `turbulence(amount, frequency)` gusts), `attractor(strength)` / `repeller(strength)` (an acceleration toward or away from the entity), `vortex(axis, strength)` (a swirl, with `inward`). A field is everywhere unless `within(radius)` gives it a sphere; `inner(d)` and `falloff(Falloff::{None, Linear, Smooth, InverseSquare})` shape it; `on_layers` puts it on layers. A module with `fields` in `#[particles(..)]` gets a generated `wind(pos, vel, time) -> vec3` that sums every field of the emitter's layers (`Emitter::field_layers`, every layer by default) as an acceleration:
+
+```wesl
+import prism_generated::weather_rain::{params, wind};
+fn update(in: UpdateInput, p: Particle) -> Particle {
+    var q = p;
+    q.vel += wind(q.pos, q.vel, in.time) * in.dt;   // `vel` matters: a wind drags toward its own velocity
+    return q;
+}
+```
+
+(`forces::wind(p.pos)` of the proposal takes `vel` and `time` too: a wind that does not know the particle's velocity would accelerate it forever.) Up to 16 fields per frame. `bevy_prism::particles::forces::{field_weight, field_acceleration}` are the pure blocks.
+
+### Hooks: `on_collide` and `on_death`
+
+Say `on_collide` (needs `collide = Colliders`) and/or `on_death` in `#[particles(..)]` and write the functions in the module's WESL (the derive cannot read your file, so the flags are how it knows):
+
+```wesl
+import bevy_prism::vfx::{Particle, CollideInput, DeathInput};
+fn on_collide(in: CollideInput, p: Particle) -> Particle {   // in.point, in.normal, in.speed, in.collider, in.tag, in.instance, ...
+    var q = p;
+    q.life = min(q.life, q.age + 0.2);                        // dies shortly after touching something
+    return q;
+}
+fn on_death(in: DeathInput, p: Particle) { /* in.killed: by a collision, not of old age */ }
+```
+
+`on_collide` may change the particle (the new position, velocity, cold attributes and a shorter life are kept). `on_death` runs once for a particle that died of old age (a dying particle keeps `life = -1` for the length of the frame, so the world pass can run the hook, then the slot is free) or was killed by a collision. Both can call `emit_event` (below), and a sub-emitter reacts to them without any WESL:
+
+- `Spawn::on_death_of("parent", n)`: as in V2.
+- `Spawn::on_collision_of("parent", n)`: `n` children where each parent particle hit an analytic collider (spawned in the same frame) or the scene depth (the frame after). The child's `spawn()` reads the parent in `in.parent` and the surface normal in `in.emit_normal`; `in.emit_position` is where it hit. A child has one parent and one kind; a parent has up to four children types of either kind. The parent keeps up to 16 384 collision events per frame (`Emitter::hit_capacity`); more are dropped and counted (`TypeCounters::hits_dropped`).
+- **Forwarding attributes**: a child reads its parent as the standard particle whatever the parent's layout. `#[particle(forward)]` on a custom field of the parent's layout packs it into `in.parent.custom` (declaration order, up to four scalar components; a `u32` or `i32` as its bits: `bitcast<u32>(in.parent.custom.y)`).
+
+### Typed GPU to CPU events
+
+```rust
+#[gpu_type(auto_pad)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct RainHit { speed: f32, tag: u32 }               // a flat struct of f32, u32, i32 and vectors of them
+
+#[derive(ParticleModule, Asset, TypePath, Clone)]
+#[particles(shader = "vfx/rain.wesl", capacity = 20_000, collide = Colliders,
+            on_collide, events(RainHit, capacity = 4096))]
+struct Rain { /* .. */ }
+
+fn splash_audio(mut hits: MessageReader<ParticleEvent<RainHit>>) {
+    for h in hits.read() { /* h.position, h.velocity, h.payload.speed, h.payload.tag, h.age */ }
+}
+```
+
+```wesl
+import prism_generated::rain_world::{emit_event, RainHit};   // the world module: the event type is declared there
+fn on_collide(in: CollideInput, p: Particle) -> Particle {
+    emit_event(in.instance, in.point, p.vel, RainHit(in.speed, in.tag));
+    return p;
+}
+```
+
+One event type per module (put a `kind` in the payload for more). **Latency**: the events cross in a ring buffer through a readback that never stalls the frame, so they arrive **about 2 frames** (up to 3) after the frame the GPU wrote them in; several frames' events can arrive together, and the order across particles is not deterministic. `ParticleEvent::frame` is the `FrameCount` they were written in and `age` how old they are on arrival (the `vfx_weather` check measures a mean of 2.0). **Capacity**: the ring holds `capacity` records (256 by default, `Emitter::event_capacity` overrides); an event the CPU did not read before the ring wrapped is **lost and counted**: `ParticleTypes::event_stats(&ty)` is `{ written, delivered, lost, readbacks }` and a `warn!` names the type once (`delivered + lost == written` once the last readback arrives). Size the ring for the events of a few frames (a prewarm step writes a whole 0.1 s at once). `Emitter::events(["RainHit"])` turns the module's event on or off per emitter (`[]` is off); `add_particle_event::<T>()` is not needed: `add_particle_module` registers the message.
+
+### The neighbours grid
+
+`neighbors(radius = 1.4)` (`dim = 16 | 32 | 64 | 128`, 64 by default) gives the module a **spatial grid** rebuilt every frame by a counting sort (clear, count, `ExclusiveSum`, publish, scatter: about ten dispatches) from the positions of the end of the previous frame, and `update()` two functions:
+
+```wesl
+import prism_generated::swarm::{params, wind, neighbors, next_neighbor};
+fn update(in: UpdateInput, p: Agent) -> Agent {
+    var q = p;
+    var it = neighbors(p.pos, 1.4, in.slot);          // radius up to twice the cell size; in.slot skips the particle itself
+    loop {
+        let nb = next_neighbor(&it);                   // nb.found, nb.pos, nb.vel, nb.slot, nb.dist2
+        if !nb.found { break; }
+        // separation, alignment, cohesion...
+    }
+    return q;
+}
+```
+
+The grid is a **snapshot** (positions and velocities as of the start of the frame), so every particle sees the same neighbours whatever the order of the GPU's threads, and it covers every instance of the type. It has **no bounds**: cells wrap around every `dim` cells per axis, so particles `dim` cells apart share a bucket and the distance test discards them (a spread wider than `dim * radius` costs only candidates, never wrong answers; the test compares against a brute-force search). The sorted items and the cell starts live in the free-list buffer, after the lists. Hooks cannot use it (they run in another kernel). Cost (M4 Pro, release, `swarm`: 4096 agents, 32 cells per axis, `PRISM_GPU_TIMINGS_NODES=1`): the ten dispatches of the build are **0.15 ms** a frame (clear 0.013, count 0.012, scan 0.10 in six dispatches, publish 0.012, scatter 0.015); the flock's whole `update()` with its neighbour walks (7 to 15 neighbours each) is 1.24 ms. See [Deviations (V5)](../vfx-particles-proposal.md#deviations-v5).
+
+### An emitter as an entity component
+
+`ParticleEmitter::new(emitter)` on an entity simulates and draws particles with no `Vfx` and no `VfxPlayer`: the entity's transform is the emitter's, its lifetime the entity's (despawn it and the instance and its private type go). `ParticleEmitter::of(&TYPE)` starts an instance of a type you defined, so many entities share one set of dispatches. `ParticleEmitterState` (added when it starts) holds the type and the instance for `ParticleTypes::counters` and `report`. `immortal` in `#[particles(..)]` stops particles from ageing: they live until something kills them. See `swarm`.
+
+### In `.vfx.ron`
+
+An emitter takes `collide: [Depth, Colliders]`, `response: (bounce, friction, kill, stick, event_speed, radius, thickness, floor)` (`collision:` is the same, V4's name), `collide_layers: 1`, `field_layers: 1`, `events: ["RainHit"]`, `event_capacity`, `hit_capacity`, `neighbors: 1.2`, and a spawner `OnCollisionOf(parent: "rain", count: 3)`. A source, an event or a grid the module was not compiled with is an error that names the file, the field and the `#[particles(..)]` attribute that adds it. Hot reload: the response, the sources, the layers and the events apply to live types in place; the capacities and the grid's cell size rebuild the type; a changed sub-emitter spawner rebuilds it too.
