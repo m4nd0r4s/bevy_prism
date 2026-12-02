@@ -274,3 +274,80 @@ fn without_effects_the_panel_says_what_to_add() {
         .any(|t| t.0.contains("No effect is playing"));
     assert!(any);
 }
+
+#[test]
+fn the_timeline_steps_one_frame_and_loops_a_range() {
+    use prism_inspector::panels::vfx::FRAME_STEP;
+    let Some(mut gpu) = setup("the_timeline_steps_one_frame_and_loops_a_range") else {
+        return;
+    };
+    let (a, b) = players(&mut gpu);
+    gpu.update_n(2);
+    gpu.world_mut()
+        .write_message(InspectorUiCommand::Show(Panel::Vfx));
+    gpu.update_until("both players listed", 3000, |w: &mut World| {
+        w.resource::<VfxSnapshot>().rows.len() == 2
+    });
+    gpu.update_n(30);
+    let time = |gpu: &GpuTestContext, e: Entity| gpu.world().get::<VfxPlayer>(e).unwrap().time();
+    let settled = |gpu: &mut GpuTestContext, what: &str| {
+        gpu.update_until(what, 600, move |w: &mut World| {
+            [a, b].iter().all(|e| {
+                let p = w.get::<VfxPlayer>(*e).unwrap();
+                p.is_paused() && p.state() == VfxState::Playing
+            })
+        });
+    };
+
+    // Go to 1.0 s, then step: each step is exactly one frame (1/60 s), and pauses.
+    send(&mut gpu, VfxPanelCommand::Seek(1.0));
+    settled(&mut gpu, "the seek to land");
+    let t0 = time(&gpu, a);
+    assert!((t0 - 1.0).abs() < 0.11, "{t0}");
+    for k in 1..=5 {
+        send(&mut gpu, VfxPanelCommand::StepFrame);
+        settled(&mut gpu, "the step to land");
+        gpu.update_n(2);
+        for e in [a, b] {
+            let t = time(&gpu, e);
+            assert!(
+                (t - (t0 + k as f32 * FRAME_STEP)).abs() < 1e-4,
+                "step {k}: {t} from {t0} (every player of the effect follows)"
+            );
+        }
+    }
+    assert!(gpu.world().get::<VfxPlayer>(a).unwrap().is_paused());
+
+    // Loop 0.5 .. 1.0: the clock never runs past the end, and comes back to the start.
+    send(&mut gpu, VfxPanelCommand::LoopBounds(0.5, 1.0));
+    let st = gpu.world().resource::<VfxPanelState>();
+    assert_eq!((st.loop_from, st.loop_to), (0.5, 1.0));
+    // An end before the start is kept a frame after it.
+    send(&mut gpu, VfxPanelCommand::LoopBounds(2.0, 1.0));
+    let st = gpu.world().resource::<VfxPanelState>();
+    assert!(st.loop_to > st.loop_from, "{} {}", st.loop_from, st.loop_to);
+    send(&mut gpu, VfxPanelCommand::LoopBounds(0.5, 1.0));
+    send(&mut gpu, VfxPanelCommand::Loop(true));
+    let (mut max, mut wraps, mut last) = (0.0f32, 0, time(&gpu, a));
+    for _ in 0..500 {
+        gpu.update();
+        let t = time(&gpu, a);
+        max = max.max(t);
+        if t < last - 0.2 {
+            wraps += 1;
+        }
+        last = t;
+    }
+    assert!(!gpu.world().get::<VfxPlayer>(a).unwrap().is_paused());
+    assert!(wraps >= 3, "the clock went back to the start {wraps} times");
+    assert!(max < 1.0 + 0.11, "it never ran past the end: {max}");
+    // The other player of the effect loops with it, and switching the loop off lets it run on.
+    assert!(!gpu.world().get::<VfxPlayer>(b).unwrap().is_paused());
+    send(&mut gpu, VfxPanelCommand::Loop(false));
+    let mut later = 0.0f32;
+    for _ in 0..200 {
+        gpu.update();
+        later = later.max(time(&gpu, a));
+    }
+    assert!(later > 1.5, "without the loop the clock runs past 1 s: {later}");
+}

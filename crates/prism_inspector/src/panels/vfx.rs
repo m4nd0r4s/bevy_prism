@@ -58,7 +58,19 @@ pub struct VfxPanelState {
     pub pick_armed: bool,
     /// The result of the last save, or the last thing that went wrong.
     pub status: String,
+    /// Loop the timeline over `loop_from..loop_to` seconds: when the selected effect (and the
+    /// other players of it, with [`all_players`](Self::all_players)) reaches the end of the range
+    /// while playing, it seeks back to the start.
+    pub loop_on: bool,
+    /// Start of the looped range (s).
+    pub loop_from: f32,
+    /// End of the looped range (s).
+    pub loop_to: f32,
 }
+
+/// Seconds one "step frame" moves the timeline: one frame of the fixed 60 Hz step the examples and
+/// the tests run on. A forward seek this short is exactly one simulation step.
+pub const FRAME_STEP: f32 = 1.0 / 60.0;
 
 impl Default for VfxPanelState {
     fn default() -> Self {
@@ -67,6 +79,9 @@ impl Default for VfxPanelState {
             gizmos: false,
             pick_armed: false,
             status: String::new(),
+            loop_on: false,
+            loop_from: 0.0,
+            loop_to: 1.0,
         }
     }
 }
@@ -111,6 +126,14 @@ pub enum VfxPanelCommand {
     Seek(f32),
     /// Pause and move by this many seconds (through a seek: see the guide for its coarseness).
     Step(f32),
+    /// Pause and advance exactly one frame ([`FRAME_STEP`], 1/60 s): one simulation step. Forward
+    /// only (stepping back is a seek into the past, which replays in steps of up to 0.1 s).
+    StepFrame,
+    /// Set the range the timeline loops over (it keeps its bounds while the loop is off). `to` is
+    /// kept at least a frame after `from`.
+    LoopBounds(f32, f32),
+    /// Switch the timeline's range loop on or off.
+    Loop(bool),
     /// Solo (`true`) or un-solo a part.
     Solo(VfxPart, bool),
     /// Mute (`true`) or unmute a part.
@@ -508,6 +531,11 @@ pub(crate) fn update(
                 ""
             },
         );
+        let line = if state.loop_on {
+            format!("{line} · loop {:.2}..{:.2} s", state.loop_from, state.loop_to)
+        } else {
+            line
+        };
         set_text(&mut texts.state, line);
         set_text(
             &mut texts.time,
@@ -1018,6 +1046,11 @@ fn build_timeline(
                 out.write(VfxPanelCommand::Play(!playing));
             },
         );
+    button(commands, r, "Step frame", false).observe(
+        |_: On<Activate>, mut out: MessageWriter<VfxPanelCommand>| {
+            out.write(VfxPanelCommand::StepFrame);
+        },
+    );
     button(commands, r, "Step +0.1 s", false).observe(
         |_: On<Activate>, mut out: MessageWriter<VfxPanelCommand>| {
             out.write(VfxPanelCommand::Step(0.1));
@@ -1044,6 +1077,54 @@ fn build_timeline(
             },
         );
     commands.spawn((text(fonts, "", TextStyle::Mono), TimeText, ChildOf(s)));
+    // The range loop.
+    let l = line(commands, parent);
+    checkbox(commands, l, "loop range", state.loop_on).observe(
+        |ev: On<ValueChange<bool>>, mut out: MessageWriter<VfxPanelCommand>| {
+            out.write(VfxPanelCommand::Loop(ev.value));
+        },
+    );
+    number(commands, l, state.loop_from)
+        .insert(LoopField(false))
+        .observe(
+            |ev: On<ValueChange<f32>>,
+             fields: Query<(&LoopField, &NumberInputValue)>,
+             mut out: MessageWriter<VfxPanelCommand>| {
+                let (_, b) = loop_values(&fields);
+                out.write(VfxPanelCommand::LoopBounds(ev.value, b));
+            },
+        );
+    commands.spawn((text(fonts, "to", TextStyle::Dim), ChildOf(l)));
+    number(commands, l, state.loop_to)
+        .insert(LoopField(true))
+        .observe(
+            |ev: On<ValueChange<f32>>,
+             fields: Query<(&LoopField, &NumberInputValue)>,
+             mut out: MessageWriter<VfxPanelCommand>| {
+                let (a, _) = loop_values(&fields);
+                out.write(VfxPanelCommand::LoopBounds(a, ev.value));
+            },
+        );
+    commands.spawn((text(fonts, "s", TextStyle::Dim), ChildOf(l)));
+}
+
+/// One of the two numbers of the range loop (`false`: the start, `true`: the end).
+#[derive(Component, Clone, Copy, Debug)]
+pub struct LoopField(pub bool);
+
+/// The range as the two number inputs hold it.
+fn loop_values(fields: &Query<(&LoopField, &NumberInputValue)>) -> (f32, f32) {
+    let mut v = (0.0, 1.0);
+    for (f, n) in fields {
+        if let NumberInputValue::F32(x) = n {
+            if f.0 {
+                v.1 = *x;
+            } else {
+                v.0 = *x;
+            }
+        }
+    }
+    v
 }
 
 fn build_parts(commands: &mut Commands, fonts: &InspectorFonts, parent: Entity, p: &PlayerInfo) {
@@ -1251,6 +1332,26 @@ pub(crate) fn apply_commands(world: &mut World) {
                 let t = (p.time() + dt).max(0.0);
                 p.seek(t);
             }),
+            VfxPanelCommand::StepFrame => each_player(world, |p| {
+                p.pause();
+                p.seek(p.time() + FRAME_STEP);
+            }),
+            VfxPanelCommand::LoopBounds(from, to) => {
+                let mut st = world.resource_mut::<VfxPanelState>();
+                st.loop_from = from.max(0.0);
+                st.loop_to = to.max(st.loop_from + FRAME_STEP);
+            }
+            VfxPanelCommand::Loop(on) => {
+                world.resource_mut::<VfxPanelState>().loop_on = on;
+                if on {
+                    // Start the loop at its beginning.
+                    let from = world.resource::<VfxPanelState>().loop_from;
+                    each_player(world, |p| {
+                        p.resume();
+                        p.seek(from);
+                    });
+                }
+            }
             VfxPanelCommand::Solo(part, on) => each_player(world, |p| {
                 if on {
                     p.solo(part.clone());
@@ -1293,6 +1394,23 @@ pub(crate) fn apply_commands(world: &mut World) {
             }
         }
     }
+    loop_range(world);
+}
+
+/// The range loop: a player that is playing and has reached the end of the range goes back to its
+/// start (a seek into the past: it replays hidden, so a range that starts late costs a few
+/// frames).
+fn loop_range(world: &mut World) {
+    let st = world.resource::<VfxPanelState>();
+    if !st.loop_on {
+        return;
+    }
+    let (from, to) = (st.loop_from, st.loop_to);
+    each_player(world, |p| {
+        if !p.is_paused() && p.state() == prism_vfx::VfxState::Playing && p.time() >= to {
+            p.seek(from);
+        }
+    });
 }
 
 fn each_player(world: &mut World, mut f: impl FnMut(&mut VfxPlayer)) {
