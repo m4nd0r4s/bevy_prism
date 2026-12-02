@@ -626,10 +626,12 @@ fn step(world: &mut World, s: &mut InspectorScript, phase: Phase, since: u32) {
                     world.despawn(e);
                 }
                 world.write_message(InspectorUiCommand::Show(Panel::Vfx));
-                cmd(world, VfxPanelCommand::Play(false));
             }
-            12 => capture(world, "pick"),
-            n if n > 12 => {
+            // The panel's snapshot (which says what is selected) forgets the check player a few
+            // frames after it is despawned: pause the demo players once it has.
+            6 => cmd(world, VfxPanelCommand::Play(false)),
+            18 => capture(world, "pick"),
+            n if n > 18 => {
                 if let Some(c) = counts(world, "pick") {
                     s.target = c.brightest;
                     let cam = capture_camera(world);
