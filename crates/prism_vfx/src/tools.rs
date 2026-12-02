@@ -7,13 +7,16 @@
 //! - every [`ParticleEmitter`] entity;
 //! - every emitter type with its dispatches, slices, saturation, collisions, events and grid
 //!   (the numbers of [`ParticleDiagnostics`], [`TypeCounters`] and [`EventStats`]);
-//! - which `Vfx` emitters, sets and entities use each **module asset** ([`ModuleUsage`]).
+//! - which `Vfx` emitters, sets and entities use each **module asset** ([`ModuleUsage`]);
+//! - the **GPU time per stage** of each type ([`StageTimes`], from `PrismTimings`: see
+//!   [`classify_node`] for which node is which stage).
 //!
 //! Reading is free of side effects and costs nothing when nobody asks.
 
 use bevy::asset::{AssetId, UntypedAssetId};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
+use prism_compute::{PrismTimingSettings, PrismTimings};
 use prism_particles::{
     EventStats, ParticleDiagnostics, ParticleEmitter, ParticleEmitterState, ParticleTypes,
     TypeCounters, TypeDiagnostics,
@@ -144,6 +147,169 @@ pub struct TypeInfo {
     pub ring_capacity: u32,
     /// The hit buffer's capacity (collision events for sub-emitters).
     pub hit_capacity: u32,
+    /// GPU time of the nodes that belong to this type (`None` while the timings are not
+    /// measuring).
+    pub gpu: Option<StageTimes>,
+}
+
+/// A stage of a particle frame, as the panel groups the GPU nodes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Stage {
+    /// The type's simulation: the spawns and the `update()` hooks run in the same dispatches (and
+    /// a sub-emitter's event phase), named after the type.
+    Update,
+    /// The collision against the scene depth (per camera).
+    Collide,
+    /// The sort keys, the sort itself (`prism_std::sort`), the compaction after it and the ribbons'
+    /// rekey.
+    Sort,
+    /// What turns the live particles into a draw: the unsorted build, the per-view build and the
+    /// draw's own kernels.
+    Draw,
+    /// Bookkeeping: the frame's begin, the counters, the readback, the bounds and the grid, and the
+    /// debug passes.
+    Frame,
+}
+
+impl Stage {
+    /// Every stage, in the order the panel lists them.
+    pub const ALL: [Stage; 5] = [
+        Stage::Update,
+        Stage::Collide,
+        Stage::Sort,
+        Stage::Draw,
+        Stage::Frame,
+    ];
+
+    /// The label the panel uses.
+    pub fn label(self) -> &'static str {
+        match self {
+            Stage::Update => "spawn+update",
+            Stage::Collide => "collide",
+            Stage::Sort => "sort",
+            Stage::Draw => "draw",
+            Stage::Frame => "frame",
+        }
+    }
+}
+
+/// GPU time per [`Stage`], in milliseconds, summed over the nodes of the stage in the last
+/// resolved frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct StageTimes {
+    /// [`Stage::Update`].
+    pub update: f64,
+    /// [`Stage::Collide`].
+    pub collide: f64,
+    /// [`Stage::Sort`].
+    pub sort: f64,
+    /// [`Stage::Draw`].
+    pub draw: f64,
+    /// [`Stage::Frame`].
+    pub frame: f64,
+}
+
+impl StageTimes {
+    /// The time of one stage.
+    pub fn get(&self, stage: Stage) -> f64 {
+        match stage {
+            Stage::Update => self.update,
+            Stage::Collide => self.collide,
+            Stage::Sort => self.sort,
+            Stage::Draw => self.draw,
+            Stage::Frame => self.frame,
+        }
+    }
+
+    fn add(&mut self, stage: Stage, ms: f64) {
+        match stage {
+            Stage::Update => self.update += ms,
+            Stage::Collide => self.collide += ms,
+            Stage::Sort => self.sort += ms,
+            Stage::Draw => self.draw += ms,
+            Stage::Frame => self.frame += ms,
+        }
+    }
+
+    /// All the stages.
+    pub fn total(&self) -> f64 {
+        self.update + self.collide + self.sort + self.draw + self.frame
+    }
+}
+
+/// Which stage a GPU node (a name in [`PrismTimings`]) belongs to, and which of `types` (pairs of
+/// the type's name and its module's) own it: an empty list for a node that no type owns (the
+/// radix sort, the frame's kernels). `None` for a node that is not the particles'.
+///
+/// The simulation dispatches are named after the **module** (`steady`), so every type of that
+/// module owns the node (the caller splits its time between them); the per-view nodes are named
+/// after the type (`prism_particles: steady#1a2b (view)`).
+///
+/// | Node | Stage |
+/// |---|---|
+/// | `<module>` (the simulation) and `particle_event_args` | [`Stage::Update`] |
+/// | `particle_collide`, `prism_particles: <type> (collision)` | [`Stage::Collide`] |
+/// | `particle_keys`, `prism_particles: <type> (keys)`, `prism_std::sort/..`, `particle_finish`, `particle_gather`, `particle_ribbon_collect`, `particle_ribbon_rekey` | [`Stage::Sort`] |
+/// | `particle_build`, `particle_alive`, `prism_particles: <type> (view)`, `(view build)`, `(draw)` | [`Stage::Draw`] |
+/// | the other `particle_*` kernels, `prism_particles: readback ..`, `(NaN check)`, `(picker)` | [`Stage::Frame`] |
+pub fn classify_node(node: &str, types: &[(&str, &str)]) -> Option<(Vec<usize>, Stage)> {
+    let owners = |name: &str| -> Vec<usize> {
+        types
+            .iter()
+            .enumerate()
+            .filter(|(_, (ty, module))| *ty == name || *module == name)
+            .map(|(i, _)| i)
+            .collect()
+    };
+    if let Some(rest) = node.strip_prefix("prism_particles: ") {
+        if rest.starts_with("readback") {
+            return Some((Vec::new(), Stage::Frame));
+        }
+        // `<type> (what)`: the type's name has no space, the suffix is in parentheses.
+        let (ty, what) = rest.split_once(" (")?;
+        let what = what.strip_suffix(')')?;
+        let stage = match what {
+            "collision" => Stage::Collide,
+            "keys" => Stage::Sort,
+            "view" | "view build" | "draw" => Stage::Draw,
+            _ => Stage::Frame,
+        };
+        return Some((owners(ty), stage));
+    }
+    let own = owners(node);
+    if !own.is_empty() {
+        return Some((own, Stage::Update));
+    }
+    if node.starts_with("prism_std::sort/") {
+        return Some((Vec::new(), Stage::Sort));
+    }
+    let stage = match node {
+        "particle_event_args" => Stage::Update,
+        "particle_collide" => Stage::Collide,
+        "particle_keys"
+        | "particle_finish"
+        | "particle_gather"
+        | "particle_ribbon_collect"
+        | "particle_ribbon_rekey" => Stage::Sort,
+        "particle_build" | "particle_alive" => Stage::Draw,
+        n if n.starts_with("particle_") => Stage::Frame,
+        _ => return None,
+    };
+    Some((Vec::new(), stage))
+}
+
+/// Whether the GPU timings can be read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GpuTimingState {
+    /// `PrismTimingSettings::enabled` is off.
+    #[default]
+    Off,
+    /// On, but the device has no timestamp queries.
+    Unsupported,
+    /// On, and the first frame has not resolved yet.
+    Waiting,
+    /// Measuring.
+    On,
 }
 
 /// Who uses a module asset.
@@ -198,6 +364,10 @@ pub struct VfxModel {
     pub types: Vec<TypeInfo>,
     /// Who uses each module asset (assets with no user are not listed).
     pub usage: Vec<ModuleUsage>,
+    /// Whether the GPU timings are measuring.
+    pub gpu_state: GpuTimingState,
+    /// GPU time of the nodes no type owns (the radix sort, the frame's kernels), when measuring.
+    pub gpu_shared: Option<StageTimes>,
 }
 
 impl VfxModel {
@@ -231,6 +401,8 @@ pub struct VfxTools<'w, 's> {
     diag: Res<'w, ParticleDiagnostics>,
     rts: Res<'w, Runtimes>,
     server: Option<Res<'w, AssetServer>>,
+    timings: Option<Res<'w, PrismTimings>>,
+    timing_settings: Option<Res<'w, PrismTimingSettings>>,
 }
 
 impl VfxTools<'_, '_> {
@@ -412,7 +584,46 @@ impl VfxTools<'_, '_> {
                 grid: buffers.and_then(|b| b.grid()),
                 ring_capacity: buffers.map_or(0, |b| b.event_ring().2),
                 hit_capacity: buffers.map_or(0, |b| b.hit_capacity()),
+                gpu: None,
             });
+        }
+
+        // GPU time per stage.
+        model.gpu_state = match (&self.timing_settings, &self.timings) {
+            (Some(s), Some(t)) if s.enabled => match t.supported {
+                Some(false) => GpuTimingState::Unsupported,
+                Some(true) if !t.nodes.is_empty() => GpuTimingState::On,
+                _ => GpuTimingState::Waiting,
+            },
+            _ => GpuTimingState::Off,
+        };
+        if model.gpu_state == GpuTimingState::On
+            && let Some(t) = &self.timings
+        {
+            let names: Vec<(&str, &str)> = model
+                .types
+                .iter()
+                .map(|i| (i.diag.name.as_str(), i.module))
+                .collect();
+            let mut per_type = vec![StageTimes::default(); names.len()];
+            let mut shared = StageTimes::default();
+            for n in &t.nodes {
+                match classify_node(&n.name, &names) {
+                    Some((owners, stage)) if !owners.is_empty() => {
+                        // The types of one module share the node: split it evenly.
+                        let each = n.gpu_ms / owners.len() as f64;
+                        for i in owners {
+                            per_type[i].add(stage, each);
+                        }
+                    }
+                    Some((_, stage)) => shared.add(stage, n.gpu_ms),
+                    None => {}
+                }
+            }
+            for (i, times) in model.types.iter_mut().zip(per_type) {
+                i.gpu = Some(times);
+            }
+            model.gpu_shared = Some(shared);
         }
 
         // Who uses which module asset.
@@ -506,5 +717,105 @@ fn track_info(p: &VfxPlayer, index: usize, t: &Track) -> TrackInfo {
         soloed: p.is_soloed(&part),
         on: p.part_on(&part),
         name,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The node names of a real frame (`vfx_trails` with `PRISM_GPU_TIMINGS_NODES=1`).
+    const NODES: &[&str] = &[
+        "particle_begin",
+        "trail_sparks",
+        "debris",
+        "plume",
+        "wisp",
+        "particle_build",
+        "particle_alive",
+        "particle_ribbon_collect",
+        "particle_finish",
+        "prism_std::sort/setup",
+        "prism_std::sort/scatter",
+        "particle_ribbon_rekey",
+        "particle_gather",
+        "prism_particles: plume (view)",
+    ];
+
+    #[test]
+    fn nodes_are_classified_by_stage_and_owner() {
+        // (type, module): `plume` is a module with two types; the others one each.
+        let types = [
+            ("trail_sparks", "trail_sparks"),
+            ("debris", "debris"),
+            ("plume#1", "plume"),
+            ("plume#2", "plume"),
+            ("wisp", "wisp"),
+        ];
+        let of = |n: &str| classify_node(n, &types);
+        assert_eq!(of("debris"), Some((vec![1], Stage::Update)));
+        assert_eq!(
+            of("plume"),
+            Some((vec![2, 3], Stage::Update)),
+            "the types of a module share its node"
+        );
+        assert_eq!(of("particle_begin"), Some((vec![], Stage::Frame)));
+        assert_eq!(of("particle_build"), Some((vec![], Stage::Draw)));
+        assert_eq!(of("particle_alive"), Some((vec![], Stage::Draw)));
+        assert_eq!(of("particle_finish"), Some((vec![], Stage::Sort)));
+        assert_eq!(of("particle_gather"), Some((vec![], Stage::Sort)));
+        assert_eq!(of("particle_ribbon_rekey"), Some((vec![], Stage::Sort)));
+        assert_eq!(of("prism_std::sort/scatter"), Some((vec![], Stage::Sort)));
+        assert_eq!(of("particle_collide"), Some((vec![], Stage::Collide)));
+        assert_eq!(
+            of("prism_particles: plume#2 (view)"),
+            Some((vec![3], Stage::Draw))
+        );
+        assert_eq!(
+            of("prism_particles: debris (collision)"),
+            Some((vec![1], Stage::Collide))
+        );
+        assert_eq!(
+            of("prism_particles: wisp (keys)"),
+            Some((vec![4], Stage::Sort))
+        );
+        assert_eq!(
+            of("prism_particles: wisp (view build)"),
+            Some((vec![4], Stage::Draw))
+        );
+        assert_eq!(
+            of("prism_particles: wisp (NaN check)"),
+            Some((vec![4], Stage::Frame))
+        );
+        assert_eq!(
+            of("prism_particles: readback (counters and typed events)"),
+            Some((vec![], Stage::Frame))
+        );
+        // Not the particles' nodes.
+        assert_eq!(of("grass_blades"), None);
+        assert_eq!(
+            of("prism_particles: ghost (draw)"),
+            Some((vec![], Stage::Draw)),
+            "an unknown type is shared"
+        );
+    }
+
+    #[test]
+    fn every_node_of_a_real_frame_is_a_particle_node_and_stage_times_add_up() {
+        let types = [
+            ("trail_sparks", "trail_sparks"),
+            ("debris", "debris"),
+            ("plume", "plume"),
+            ("wisp", "wisp"),
+        ];
+        let mut t = StageTimes::default();
+        for n in NODES {
+            let (_, stage) = classify_node(n, &types).unwrap_or_else(|| panic!("{n}"));
+            t.add(stage, 1.0);
+        }
+        assert_eq!(t.total(), NODES.len() as f64);
+        assert_eq!(t.get(Stage::Update), 4.0);
+        assert_eq!(Stage::ALL.map(|s| t.get(s)).iter().sum::<f64>(), t.total());
+        assert!(Stage::ALL.iter().all(|s| !s.label().is_empty()));
     }
 }

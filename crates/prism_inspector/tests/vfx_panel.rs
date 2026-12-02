@@ -349,5 +349,210 @@ fn the_timeline_steps_one_frame_and_loops_a_range() {
         gpu.update();
         later = later.max(time(&gpu, a));
     }
-    assert!(later > 1.5, "without the loop the clock runs past 1 s: {later}");
+    assert!(
+        later > 1.5,
+        "without the loop the clock runs past 1 s: {later}"
+    );
+}
+
+#[test]
+fn the_world_list_colors_by_layer_shows_tags_and_follows_moving_colliders() {
+    use prism_inspector::panels::vfx::{layer_color, world_line};
+    use prism_particles::{ForceField, ParticleCollider, ParticleLayers};
+    let Some(mut gpu) =
+        setup("the_world_list_colors_by_layer_shows_tags_and_follows_moving_colliders")
+    else {
+        return;
+    };
+    let w = gpu.world_mut();
+    let still = w
+        .spawn((
+            ParticleCollider::sphere(0.5)
+                .on_layers(ParticleLayers::layer(2))
+                .with_tag(3),
+            Transform::from_xyz(1.0, 0.0, 0.0),
+            Name::new("roof"),
+        ))
+        .id();
+    let moving = w
+        .spawn((
+            ParticleCollider::cuboid(Vec3::splat(0.5)),
+            Transform::default(),
+            Name::new("door"),
+        ))
+        .id();
+    let wall = w
+        .spawn((ParticleCollider::plane().inverted(), Transform::default()))
+        .id();
+    let wind = w
+        .spawn((ForceField::wind(Vec3::X, 4.0), Transform::default()))
+        .id();
+    gpu.world_mut()
+        .write_message(InspectorUiCommand::Show(Panel::Vfx));
+    gpu.update_n(6);
+    let obj = |gpu: &GpuTestContext, e: Entity| {
+        gpu.world()
+            .resource::<VfxSnapshot>()
+            .world
+            .iter()
+            .find(|o| o.entity == e)
+            .cloned()
+            .unwrap_or_else(|| panic!("{e} is not in the list"))
+    };
+    let o = obj(&gpu, still);
+    assert_eq!((o.tag, o.layers), (Some(3), ParticleLayers::layer(2)));
+    assert!(o.what.starts_with("sphere"), "{}", o.what);
+    assert_eq!(o.velocity, Vec3::ZERO);
+    assert!(obj(&gpu, wall).inverted);
+    assert_eq!(obj(&gpu, wind).tag, None, "a force field has no tag");
+    let line = world_line(&o);
+    assert!(
+        line.contains("roof") && line.contains("layer 2") && line.contains("tag 3"),
+        "{line}"
+    );
+    assert!(world_line(&obj(&gpu, wall)).contains("container"));
+    assert!(
+        world_line(&obj(&gpu, wind)).contains("wind")
+            && world_line(&obj(&gpu, wind)).contains("all layers")
+    );
+
+    // Colors by layer: the same layer gives the same color, another layer or no layer another.
+    let on = |n| layer_color(ParticleLayers::layer(n), false);
+    assert_eq!(on(2), on(2));
+    assert_ne!(on(0), on(1));
+    assert_ne!(on(2), layer_color(ParticleLayers::ALL, false));
+    assert_ne!(
+        layer_color(ParticleLayers::ALL, true),
+        layer_color(ParticleLayers::ALL, false)
+    );
+    assert_eq!(
+        layer_color(ParticleLayers::layer(2).with(5), false),
+        on(2),
+        "two layers show the lower one"
+    );
+    assert_ne!(layer_color(ParticleLayers::NONE, false), on(0));
+
+    // A collider that moves 1 m a second (the step is 1/60 s): its measured velocity is that.
+    for _ in 0..30 {
+        gpu.world_mut()
+            .get_mut::<Transform>(moving)
+            .unwrap()
+            .translation
+            .x += 1.0 / 60.0;
+        gpu.update();
+    }
+    let v = obj(&gpu, moving).velocity;
+    assert!((v.x - 1.0).abs() < 0.05 && v.y == 0.0, "{v:?}");
+    assert!(world_line(&obj(&gpu, moving)).contains("moving 1.0"));
+    assert_eq!(
+        obj(&gpu, still).velocity,
+        Vec3::ZERO,
+        "the others stay still"
+    );
+    // A jump of more than 10 m is a teleport, not a speed.
+    gpu.world_mut()
+        .get_mut::<Transform>(moving)
+        .unwrap()
+        .translation
+        .x += 50.0;
+    gpu.update_n(2); // the panel reads the transforms of the frame before
+    assert_eq!(obj(&gpu, moving).velocity, Vec3::ZERO);
+    // A despawned one leaves the list.
+    gpu.world_mut().despawn(still);
+    gpu.update_n(2);
+    assert!(
+        !gpu.world()
+            .resource::<VfxSnapshot>()
+            .world
+            .iter()
+            .any(|o| o.entity == still)
+    );
+}
+
+#[test]
+fn the_panel_shows_gpu_time_per_stage_and_the_budget_use_over_time() {
+    use prism_inspector::panels::vfx::{HISTORY_FRAMES, gpu_line, history_line};
+    use prism_vfx::tools::GpuTimingState;
+    let Some(mut gpu) = setup("the_panel_shows_gpu_time_per_stage_and_the_budget_use_over_time")
+    else {
+        return;
+    };
+    let (_a, _b) = players(&mut gpu);
+    gpu.update_n(2);
+    gpu.world_mut()
+        .write_message(InspectorUiCommand::Show(Panel::Vfx));
+    gpu.update_until("both players listed", 3000, |w: &mut World| {
+        w.resource::<VfxSnapshot>().rows.len() == 2
+    });
+    let texts = |gpu: &mut GpuTestContext| -> Vec<String> {
+        let w = gpu.world_mut();
+        w.query::<&Text>().iter(w).map(|t| t.0.clone()).collect()
+    };
+
+    // Budget use over time: a sample per frame per type, bounded, in 0..=1.
+    gpu.update_n(HISTORY_FRAMES as u32 + 20);
+    let snap = gpu.world().resource::<VfxSnapshot>();
+    let (name, h) = snap.history.iter().next().expect("a history per type");
+    assert_eq!(h.len(), HISTORY_FRAMES, "{name}");
+    assert!(h.iter().all(|v| (0.0..=1.0).contains(v)));
+    assert!(
+        h.iter().any(|v| *v > 0.0),
+        "the smoke emitter fills its budget: {h:?}"
+    );
+    let line = history_line(h, 30);
+    assert!(
+        line.contains("budget use") && line.contains("% now"),
+        "{line}"
+    );
+    assert!(line.chars().filter(|c| "▁▂▃▄▅▆▇█".contains(*c)).count() <= 30);
+
+    // The open inspector turns the GPU timings on by itself.
+    let mut state = GpuTimingState::Off;
+    for _ in 0..600 {
+        gpu.update();
+        state = gpu.world().resource::<VfxSnapshot>().model.gpu_state;
+        if state == GpuTimingState::On || state == GpuTimingState::Unsupported {
+            break;
+        }
+    }
+    if state == GpuTimingState::Unsupported {
+        println!("SKIP the GPU time part: the device has no timestamp queries");
+        return;
+    }
+    assert_eq!(state, GpuTimingState::On);
+    gpu.update_n(30);
+    let snap = gpu.world().resource::<VfxSnapshot>();
+    let ty = snap
+        .model
+        .types
+        .iter()
+        .find(|t| t.gpu.is_some_and(|g| g.update > 0.0))
+        .unwrap_or_else(|| {
+            panic!(
+                "no type has simulation time: {:?}",
+                snap.model
+                    .types
+                    .iter()
+                    .map(|t| (&t.diag.name, t.gpu))
+                    .collect::<Vec<_>>()
+            )
+        });
+    let g = ty.gpu.unwrap();
+    assert!(g.update > 0.0 && g.total() >= g.update);
+    let shared = snap.model.gpu_shared.expect("shared times");
+    assert!(
+        shared.total() > 0.0,
+        "the frame's kernels and the sort are shared: {shared:?}"
+    );
+    assert!(gpu_line(&g).contains("spawn+update"), "{}", gpu_line(&g));
+    // The panel's texts show them.
+    let all = texts(&mut gpu);
+    assert!(
+        all.iter().any(|t| t.contains("GPU shared by all types")),
+        "{all:?}"
+    );
+    assert!(
+        all.iter().any(|t| t.contains("  gpu spawn+update")),
+        "{all:?}"
+    );
 }

@@ -20,7 +20,7 @@
 //! an ordinary system builds and syncs the widgets from it, so a widget is only rebuilt when the
 //! structure of what it shows changes.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use bevy::asset::{AssetId, UntypedAssetId};
 use bevy::camera::RenderTarget;
@@ -31,11 +31,13 @@ use bevy::prelude::*;
 use bevy::ui::Checked;
 use bevy::ui_widgets::{Activate, SliderValue, ValueChange};
 use bevy::window::PrimaryWindow;
-use prism_particles::ParticleCollider;
 use prism_particles::debug::{
     ParticleDebug, ParticleNanReport, ParticlePick, PickRequest, PickedParticle,
 };
-use prism_vfx::tools::{ModuleUser, PlayerInfo, TypeInfo, VfxModel, VfxTools};
+use prism_particles::{ColliderShape, ForceKind, ParticleCollider, ParticleLayers};
+use prism_vfx::tools::{
+    GpuTimingState, ModuleUser, PlayerInfo, Stage, StageTimes, TypeInfo, VfxModel, VfxTools,
+};
 use prism_vfx::{ParamValue, Vfx, VfxPart, VfxPlayer};
 
 use super::debug_bar::cursor_to_pixel;
@@ -113,6 +115,92 @@ pub struct VfxSnapshot {
     /// Module fields of each saved `Vfx` that differ from its file (`emitter.field`), refreshed a
     /// few times a second.
     pub unsaved: HashMap<AssetId<Vfx>, Vec<String>>,
+    /// Per type, the share of its budget that held live particles over the last
+    /// [`HISTORY_FRAMES`] frames (0 to 1, oldest first).
+    pub history: HashMap<String, VecDeque<f32>>,
+    /// The colliders and force fields of the scene (what the gizmos draw).
+    pub world: Vec<WorldObject>,
+    /// Frames the colliders still flash after the types counted a new collision (the counters
+    /// are per type, so the flash is not attributed to one collider).
+    pub hit_flash: u8,
+    /// Collisions the types had counted when the panel last looked, to see when new ones come.
+    hits_seen: u64,
+}
+
+/// Frames of budget use the panel keeps per type.
+pub const HISTORY_FRAMES: usize = 120;
+/// Frames the colliders flash after a collision is counted.
+pub const HIT_FLASH_FRAMES: u8 = 8;
+
+/// A collider or force field of the scene, as the panel's world list and the gizmos show it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WorldObject {
+    /// The entity.
+    pub entity: Entity,
+    /// Its `Name`, or `collider <entity>` / `field <entity>`.
+    pub name: String,
+    /// A short description of the shape or the kind of field.
+    pub what: String,
+    /// The layers it is on.
+    pub layers: ParticleLayers,
+    /// A collider's `tag` (what an `on_collide` hook reads); `None` for a force field.
+    pub tag: Option<u32>,
+    /// A container collider (particles are kept inside it).
+    pub inverted: bool,
+    /// Where it is (m).
+    pub position: Vec3,
+    /// Its measured velocity (m/s), from its position in the previous frame: 0 for a still object
+    /// and for a jump over 10 m (a teleport), as the collision pass reads it.
+    pub velocity: Vec3,
+}
+
+/// A jump this long between frames is a teleport, not a speed (the collision pass's rule).
+const TELEPORT_M: f32 = 10.0;
+
+/// The color a collider or force field is drawn in: by **layer**, so objects that interact with
+/// the same emitters share a color. Everything-layers (the default) is the neutral cyan of a
+/// collider (orange for a field); otherwise the lowest layer picks a hue, so layer 0 is not layer
+/// 1 and a collider on two layers shows the lower one.
+pub fn layer_color(layers: ParticleLayers, field: bool) -> Color {
+    if layers == ParticleLayers::ALL {
+        return if field {
+            Color::srgb(1.0, 0.6, 0.2)
+        } else {
+            Color::srgb(0.2, 0.9, 1.0)
+        };
+    }
+    if layers.0 == 0 {
+        return Color::srgb(0.5, 0.5, 0.55);
+    }
+    let n = layers.0.trailing_zeros();
+    // A spread of hues that keeps neighbouring layers apart.
+    let hue = (n as f32 * 137.5) % 360.0;
+    Color::hsl(hue, 0.85, if field { 0.62 } else { 0.55 })
+}
+
+/// A collider's or field's line in the world list.
+pub fn world_line(o: &WorldObject) -> String {
+    let layers = if o.layers == ParticleLayers::ALL {
+        "all layers".to_string()
+    } else {
+        let on: Vec<String> = (0..32)
+            .filter(|n| o.layers.0 & (1 << n) != 0)
+            .map(|n| n.to_string())
+            .collect();
+        format!("layer {}", on.join("+"))
+    };
+    let mut s = format!("{} · {} · {layers}", o.name, o.what);
+    if let Some(t) = o.tag {
+        s.push_str(&format!(" · tag {t}"));
+    }
+    if o.inverted {
+        s.push_str(" · container");
+    }
+    let speed = o.velocity.length();
+    if speed > 0.01 {
+        s.push_str(&format!(" · moving {speed:.2} m/s"));
+    }
+    s
 }
 
 /// What the controls ask for (and what the tests and scripts send).
@@ -223,6 +311,14 @@ pub struct SaveText;
 /// The state line (state, clock, looping).
 #[derive(Component)]
 pub struct StateText;
+/// A text of the VFX panel that [`update_extra_texts`] keeps in step with the model.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExtraText {
+    /// The GPU time shared by all types (the sort, the frame's kernels).
+    Gpu,
+    /// The colliders and force fields of the scene.
+    World,
+}
 
 /// The users of a module asset as text, with the player to select when the user is played.
 /// `(line, player)`. Shared with the Particles panel.
@@ -296,6 +392,28 @@ pub(crate) fn collect(
         entity: e.entity,
         player: false,
     }));
+    // Budget use over time, and new collisions.
+    for t in &model.types {
+        let h = snap.history.entry(t.diag.name.clone()).or_default();
+        h.push_back(t.diag.alive as f32 / t.diag.budget.max(1) as f32);
+        while h.len() > HISTORY_FRAMES {
+            h.pop_front();
+        }
+    }
+    let live: Vec<&str> = model.types.iter().map(|t| t.diag.name.as_str()).collect();
+    snap.history.retain(|k, _| live.contains(&k.as_str()));
+    let hits: u64 = model
+        .types
+        .iter()
+        .filter_map(|t| t.counters)
+        .map(|c| c.collisions as u64)
+        .sum();
+    snap.hit_flash = if hits > snap.hits_seen {
+        HIT_FLASH_FRAMES
+    } else {
+        snap.hit_flash.saturating_sub(1)
+    };
+    snap.hits_seen = hits;
     snap.model = model;
     snap.rows = rows;
     if let Some(n) = nan
@@ -307,6 +425,125 @@ pub(crate) fn collect(
         snap.picked = p.picked.clone();
         snap.searching = p.is_searching();
         snap.misses = p.misses;
+    }
+}
+
+/// The texts that read the snapshot's GPU times and world list.
+pub(crate) fn update_extra_texts(
+    snap: Res<VfxSnapshot>,
+    mut texts: Query<(&mut Text, &ExtraText)>,
+) {
+    for (mut t, which) in &mut texts {
+        let s = match which {
+            ExtraText::Gpu => match snap.model.gpu_state {
+                GpuTimingState::Off => {
+                    "GPU time per stage: the GPU timings are off (the inspector turns them on)"
+                        .to_string()
+                }
+                GpuTimingState::Unsupported => {
+                    "this device has no GPU timestamp queries".to_string()
+                }
+                GpuTimingState::Waiting => "GPU timings: waiting for the first frame".to_string(),
+                GpuTimingState::On => snap.model.gpu_shared.map_or_else(String::new, |g| {
+                    format!("GPU shared by all types: {}", gpu_line(&g))
+                }),
+            },
+            ExtraText::World => {
+                if snap.world.is_empty() {
+                    "none in the scene (a `ParticleCollider` or `ForceField` entity)".to_string()
+                } else {
+                    snap.world
+                        .iter()
+                        .map(world_line)
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                }
+            }
+        };
+        set_text_one(&mut t, s);
+    }
+}
+
+/// Reads the colliders and force fields into the snapshot, measuring how fast each moves.
+pub(crate) fn collect_world(
+    colliders: Query<(Entity, &ParticleCollider, &GlobalTransform, Option<&Name>)>,
+    fields: Query<(
+        Entity,
+        &prism_particles::ForceField,
+        &GlobalTransform,
+        Option<&Name>,
+    )>,
+    time: Res<Time>,
+    mut previous: Local<HashMap<Entity, Vec3>>,
+    mut snap: ResMut<VfxSnapshot>,
+) {
+    let dt = time.delta_secs();
+    let mut now: HashMap<Entity, Vec3> = HashMap::new();
+    let mut world: Vec<WorldObject> = Vec::new();
+    let mut velocity = |e: Entity, pos: Vec3| -> Vec3 {
+        now.insert(e, pos);
+        match previous.get(&e) {
+            Some(prev) if dt > 0.0 && prev.distance(pos) < TELEPORT_M => (pos - *prev) / dt,
+            _ => Vec3::ZERO,
+        }
+    };
+    for (e, c, gt, name) in &colliders {
+        let pos = gt.translation();
+        world.push(WorldObject {
+            entity: e,
+            name: name.map_or_else(|| format!("collider {e}"), |n| n.to_string()),
+            what: match c.shape {
+                ColliderShape::Sphere { radius } => format!("sphere {radius:.2} m"),
+                ColliderShape::Cuboid { half_extents } => {
+                    format!(
+                        "box {:.2}x{:.2}x{:.2} m",
+                        half_extents.x * 2.0,
+                        half_extents.y * 2.0,
+                        half_extents.z * 2.0
+                    )
+                }
+                ColliderShape::Capsule {
+                    radius,
+                    half_length,
+                } => {
+                    format!("capsule r {radius:.2} m, {:.2} m long", half_length * 2.0)
+                }
+                ColliderShape::Plane => "plane".to_string(),
+            },
+            layers: c.layers,
+            tag: Some(c.tag),
+            inverted: c.inverted,
+            position: pos,
+            velocity: velocity(e, pos),
+        });
+    }
+    for (e, f, gt, name) in &fields {
+        let pos = gt.translation();
+        world.push(WorldObject {
+            entity: e,
+            name: name.map_or_else(|| format!("field {e}"), |n| n.to_string()),
+            what: format!(
+                "{} {:.2}{}",
+                match f.kind {
+                    ForceKind::Wind => "wind",
+                    ForceKind::Point => "point field",
+                    ForceKind::Vortex => "vortex",
+                },
+                f.strength,
+                f.radius
+                    .map_or(String::new(), |r| format!(" within {r:.1} m"))
+            ),
+            layers: f.layers,
+            tag: None,
+            inverted: false,
+            position: pos,
+            velocity: velocity(e, pos),
+        });
+    }
+    world.sort_by_key(|o| o.entity.index());
+    *previous = now;
+    if snap.world != world {
+        snap.world = world;
     }
 }
 
@@ -532,7 +769,10 @@ pub(crate) fn update(
             },
         );
         let line = if state.loop_on {
-            format!("{line} · loop {:.2}..{:.2} s", state.loop_from, state.loop_to)
+            format!(
+                "{line} · loop {:.2}..{:.2} s",
+                state.loop_from, state.loop_to
+            )
         } else {
             line
         };
@@ -642,7 +882,12 @@ pub(crate) fn update(
     };
     for (mut t, tt) in &mut texts.types {
         if let Some(info) = wanted.iter().find(|i| i.diag.name == tt.0) {
-            set_text_one(&mut t, type_lines(info));
+            let mut text = type_lines(info);
+            if let Some(h) = snap.history.get(&tt.0) {
+                text.push('\n');
+                text.push_str(&history_line(h, 60));
+            }
+            set_text_one(&mut t, text);
         }
     }
     set_text(&mut texts.nan, nan_text(&snap));
@@ -739,6 +984,47 @@ fn set_text_one(t: &mut Text, s: String) {
     }
 }
 
+/// A line of GPU times: each stage that took time, in ms (`spawn+update 0.32 · draw 0.05 ms`).
+pub fn gpu_line(g: &StageTimes) -> String {
+    let parts: Vec<String> = Stage::ALL
+        .iter()
+        .filter(|s| g.get(**s) > 0.0005)
+        .map(|s| format!("{} {:.3}", s.label(), g.get(*s)))
+        .collect();
+    if parts.is_empty() {
+        "0 ms".to_string()
+    } else {
+        format!("{} ms", parts.join(" · "))
+    }
+}
+
+/// The history of a type's budget use as a line of bars (`▁▂▄▇█`), newest on the right, with the
+/// current and the peak share. Samples are binned to at most `width` bars.
+pub fn history_line(h: &VecDeque<f32>, width: usize) -> String {
+    if h.is_empty() {
+        return String::new();
+    }
+    const BARS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+    let per = h.len().div_ceil(width.max(1));
+    let bars: String = h
+        .iter()
+        .copied()
+        .collect::<Vec<_>>()
+        .chunks(per.max(1))
+        .map(|c| {
+            let v = c.iter().copied().fold(0.0f32, f32::max).clamp(0.0, 1.0);
+            BARS[((v * 7.0).round() as usize).min(7)]
+        })
+        .collect();
+    let now = h.back().copied().unwrap_or(0.0);
+    let peak = h.iter().copied().fold(0.0f32, f32::max);
+    format!(
+        "  budget use {bars}  {:.0} % now · {:.0} % peak",
+        now * 100.0,
+        peak * 100.0
+    )
+}
+
 /// The numbers of one emitter type, a few lines.
 pub fn type_lines(t: &TypeInfo) -> String {
     let d = &t.diag;
@@ -755,6 +1041,9 @@ pub fn type_lines(t: &TypeInfo) -> String {
         d.alive,
         d.drawn
     );
+    if let Some(g) = &t.gpu {
+        s.push_str(&format!("\n  gpu {}", gpu_line(g)));
+    }
     if d.saturated {
         s.push_str(&format!(
             "\n! SATURATED: {} refused, {} stolen, {} spawns without a slot,\n  {} emits dropped (budget {}): raise the budget or the capacity",
@@ -886,6 +1175,11 @@ fn build_detail(
 
     // The numbers of each type of the selection.
     section(commands, fonts, parent, "emitter types");
+    commands.spawn((
+        text(fonts, "", TextStyle::MonoDim),
+        ExtraText::Gpu,
+        ChildOf(parent),
+    ));
     let types: Vec<String> = match player {
         Some(p) => p.emitters.iter().map(|e| e.ty.clone()).collect(),
         None => model
@@ -990,6 +1284,12 @@ fn build_detail(
             },
         );
     commands.spawn((text(fonts, "", TextStyle::Mono), NanText, ChildOf(parent)));
+    section(commands, fonts, parent, "colliders and fields");
+    commands.spawn((
+        text(fonts, "", TextStyle::MonoDim),
+        ExtraText::World,
+        ChildOf(parent),
+    ));
     let r = line(commands, parent);
     button(commands, r, "Pick particle", true).observe(
         |_: On<Activate>, mut out: MessageWriter<VfxPanelCommand>| {
@@ -1514,13 +1814,22 @@ fn click_to_pick(
     }
 }
 
-/// Colliders, force fields and the picked particle, as gizmos.
+/// Frames of position a moving collider's trail keeps.
+const TRAIL_FRAMES: usize = 45;
+/// The most tick marks a collider's tag draws (`tag 9` draws six).
+const MAX_TAG_TICKS: u32 = 6;
+
+/// Colliders, force fields and the picked particle, as gizmos: colored by **layer**, a tick
+/// above a collider for each unit of its **tag** (up to six), an arrow and a trail for one that
+/// **moves** (its measured velocity, the one the collision pass reads), and a white flash of all
+/// the colliders for a few frames when the types count a new collision.
 fn draw_gizmos(
     mut gizmos: Gizmos,
     state: Res<VfxPanelState>,
     snap: Res<VfxSnapshot>,
-    colliders: Query<(&ParticleCollider, &GlobalTransform)>,
+    colliders: Query<(Entity, &ParticleCollider, &GlobalTransform)>,
     fields: Query<(&prism_particles::ForceField, &GlobalTransform)>,
+    mut trails: Local<HashMap<Entity, VecDeque<Vec3>>>,
 ) {
     use prism_particles::ColliderShape as S;
     if let Some(p) = &snap.picked
@@ -1535,15 +1844,27 @@ fn draw_gizmos(
         );
     }
     if !state.gizmos {
+        trails.clear();
         return;
     }
-    let collider_color = Color::srgb(0.2, 0.9, 1.0);
-    for (c, gt) in &colliders {
+    let velocity_of = |e: Entity| {
+        snap.world
+            .iter()
+            .find(|o| o.entity == e)
+            .map_or(Vec3::ZERO, |o| o.velocity)
+    };
+    let flash = snap.hit_flash > 0;
+    for (e, c, gt) in &colliders {
+        let color = if flash {
+            Color::WHITE
+        } else {
+            layer_color(c.layers, false)
+        };
         let (scale, rotation, translation) = gt.to_scale_rotation_translation();
         let iso = Isometry3d::new(translation, rotation);
         match c.shape {
             S::Sphere { radius } => {
-                gizmos.sphere(iso, radius * scale.max_element(), collider_color);
+                gizmos.sphere(iso, radius * scale.max_element(), color);
             }
             S::Cuboid { half_extents } => {
                 gizmos.cube(
@@ -1552,7 +1873,7 @@ fn draw_gizmos(
                         rotation,
                         scale: half_extents * 2.0 * scale,
                     },
-                    collider_color,
+                    color,
                 );
             }
             S::Capsule {
@@ -1562,7 +1883,7 @@ fn draw_gizmos(
                 gizmos.primitive_3d(
                     &Capsule3d::new(radius * scale.max_element(), half_length * 2.0 * scale.y),
                     iso,
-                    collider_color,
+                    color,
                 );
             }
             S::Plane => {
@@ -1573,14 +1894,51 @@ fn draw_gizmos(
                     ),
                     UVec2::splat(20),
                     Vec2::splat(1.0),
-                    collider_color,
+                    color,
                 );
             }
         }
+        // The tag: a small ring above the shape's origin per unit.
+        for i in 0..c.tag.min(MAX_TAG_TICKS) {
+            gizmos.circle(
+                Isometry3d::new(
+                    translation + Vec3::Y * (0.18 + 0.1 * i as f32),
+                    Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
+                ),
+                0.06,
+                color,
+            );
+        }
+        // A container is marked with an inward arrow.
+        if c.inverted {
+            gizmos.arrow(translation + Vec3::Y * 0.6, translation, color);
+        }
+        // Motion: an arrow of where it goes in a third of a second, and its recent path.
+        let v = velocity_of(e);
+        let trail = trails.entry(e).or_default();
+        if v.length() > 0.01 {
+            gizmos.arrow(
+                translation,
+                translation + v * 0.33,
+                Color::srgb(1.0, 1.0, 1.0),
+            );
+            if trail.back() != Some(&translation) {
+                trail.push_back(translation);
+            }
+        } else if !trail.is_empty() {
+            trail.pop_front();
+        }
+        while trail.len() > TRAIL_FRAMES {
+            trail.pop_front();
+        }
+        if trail.len() > 1 {
+            gizmos.linestrip(trail.iter().copied(), color.with_alpha(0.6));
+        }
     }
-    let field_color = Color::srgb(1.0, 0.6, 0.2);
+    trails.retain(|e, _| colliders.contains(*e));
     for (f, gt) in &fields {
         let (_, rotation, translation) = gt.to_scale_rotation_translation();
+        let field_color = layer_color(f.layers, true);
         if let Some(r) = f.radius {
             gizmos.sphere(Isometry3d::from_translation(translation), r, field_color);
         }
