@@ -7,7 +7,7 @@
 //! | [`MeshFlashTrack`] | a pooled mesh with an unlit `StandardMaterial` whose color, alpha and scale follow curves (a shockwave shell, a muzzle flash) |
 //! | [`DecalTrack`] | Bevy's `ForwardDecal` (the camera needs a `DepthPrepass`) |
 //! | [`PostPulseTrack`] | the `PostWeight` of the cameras with a [`PostPulseTarget`]: the Prism post effects those cameras carry fade in and out |
-//! | [`CameraShakeTrack`] | trauma on the cameras that have a [`CameraShake`](crate::CameraShake) |
+//! | [`CameraShakeTrack`] | trauma on the cameras that have a [`CameraShake`] |
 //! | [`EventTrack`] | a [`VfxEvent`] message at a time, for audio and gameplay (there is no audio track: the game maps the event to a sound) |
 //!
 //! Curves are [`ParticleCurve`]s whose keys are **seconds since the track started**. Colors and

@@ -109,7 +109,7 @@ impl From<Emitter> for VfxEmitter {
 }
 
 /// A visual effect: emitters and tracks on a timeline, with parameters. See the
-/// [module docs](self).
+/// top of this page.
 #[derive(Asset, TypePath, Clone, Debug, Default)]
 pub struct Vfx {
     pub(crate) duration: Option<f32>,
