@@ -8,6 +8,12 @@ VFX & particles (v0.6.0, in progress): sessions V1, "Core DX" (prism-9g0.2), V2,
 
 ### Added
 
+**Polish pass 2, "modules, assets and systems"** (prism-9g0.33), see "Deviations (polish)" in the proposal:
+
+- **Module schema**: `#[curve(samples = N)]` / `#[gradient(samples = N)]` and curves of `Vec2` / `Vec3` (prism-9g0.10); `bool` and custom `#[derive(GpuType)]` struct `#[param]`s in `fields()` and `.vfx.ron`, with save-back (prism-9g0.44); `FieldInfo::doc`, `serde_description`, `ron_line`, `ModuleEntry::ron_template` (prism-9g0.45); **`#[texture]` fields** on a particle module, readable from `spawn()`, `update()` and hooks (prism-9g0.8). `prism_gpu::GpuStruct`.
+- A wrong `import prism_generated::<module>` in a module's WESL is an error that names the module to import, as soon as the file loads (prism-9g0.33.16).
+- Changed: `LutKind` carries the sample count and value type; `ParticleCurve<T>` is generic over `CurveValue`.
+
 **Polish pass 1, "GPU, render and world"** (prism-9g0.33):
 
 - **Work follows the live particles** (prism-9g0.34): the slices the dispatches cover shrink when the top slices are free (`TypeDiagnostics::slices_covered`), and the radix sort, the finish kernel and the ribbon rekey are sized from the GPU's live count (`RadixSort::count`, a `prism_std` addition) instead of the arena's budget. The 1M `particles` example: 3.83 to 3.70 ms (p50).

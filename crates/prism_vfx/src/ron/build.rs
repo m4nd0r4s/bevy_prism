@@ -8,6 +8,7 @@ use bevy::asset::{AssetPath, LoadContext};
 use bevy::prelude::*;
 use prism_asset::chain::{self, ChainFile};
 use prism_material::fields::MatType;
+use prism_particles::curve::CurveValue;
 use prism_particles::fields::{FieldInfo, FieldType, FieldValue};
 use prism_particles::{
     Bounds, BudgetPolicy, Collide, Emitter, ModuleEntry, ParticleCollision, ParticleCurve,
@@ -383,7 +384,7 @@ pub(crate) fn read_field_value(
     node: &Node,
     path: &str,
 ) -> Result<FieldValue, VfxError> {
-    let b = B {
+    let mut b = B {
         sources,
         ctx: None,
         chains: HashMap::new(),
@@ -570,17 +571,44 @@ impl B<'_, '_> {
 
     /// `Keys([(t, v), ..])`, `Smooth([..])`, `Constant(v)` or `Linear(a, b)`.
     fn curve(&self, n: &Node, path: &str) -> R<ParticleCurve<f32>> {
+        self.curve_of(n, path, "a number", &|n| self.f32(n, path))
+    }
+
+    /// A curve of `vec2`s: `Keys([(t, (x, y)), ..])`, `Constant((x, y))`, ..
+    fn curve_vec2(&self, n: &Node, path: &str) -> R<ParticleCurve<Vec2>> {
+        self.curve_of(n, path, "a `(x, y)` pair", &|n| {
+            let v = self.floats(n, 2, path)?;
+            Ok(Vec2::new(v[0], v[1]))
+        })
+    }
+
+    /// A curve of `vec3`s: `Keys([(t, (x, y, z)), ..])`, `Constant((x, y, z))`, ..
+    fn curve_vec3(&self, n: &Node, path: &str) -> R<ParticleCurve<Vec3>> {
+        self.curve_of(n, path, "an `(x, y, z)` triple", &|n| self.vec3(n, path))
+    }
+
+    /// A curve whose values `value` reads (`what` names them in messages).
+    fn curve_of<T: CurveValue>(
+        &self,
+        n: &Node,
+        path: &str,
+        what: &str,
+        value: &dyn Fn(&Node) -> R<T>,
+    ) -> R<ParticleCurve<T>> {
         let Kind::Named(name, body) = &n.kind else {
             return Err(self.err(
                 n,
                 path,
-                format!("expected a curve (`Keys([(t, v), ..])`, `Smooth([..])`, `Constant(v)` or `Linear(a, b)`), found {}", n.describe()),
+                format!("expected a curve (`Keys([(t, v), ..])`, `Smooth([..])`, `Constant(v)` or `Linear(a, b)`, where v is {what}), found {}", n.describe()),
             ));
         };
-        let one = |i: usize, count: usize| -> R<f32> {
+        let one = |i: usize, count: usize| -> R<T> {
             match &body.kind {
-                Kind::Tuple(t) if t.len() == count => self.f32(&t[i], path),
-                _ => Err(self.err(n, path, format!("`{name}(..)` takes {count} number(s)"))),
+                // `Constant(v)` is a one-tuple, but a `(x, y)` value is itself a tuple: a body
+                // that is the value (for `count == 1`) is accepted as well.
+                Kind::Tuple(t) if t.len() == count => value(&t[i]),
+                _ if count == 1 => value(body),
+                _ => Err(self.err(n, path, format!("`{name}(..)` takes {count} value(s)"))),
             }
         };
         match name.as_str() {
@@ -590,11 +618,22 @@ impl B<'_, '_> {
                 let list = self.single_list(n, body, path)?;
                 let mut keys = Vec::new();
                 for k in list {
-                    let v = self.floats(k, 2, path)?;
-                    if !v[0].is_finite() || !v[1].is_finite() {
+                    let Kind::Tuple(kv) = &k.kind else {
+                        return Err(self.err(
+                            k,
+                            path,
+                            format!("expected `(t, v)`, found {}", k.describe()),
+                        ));
+                    };
+                    if kv.len() != 2 {
+                        return Err(self.err(k, path, "a key is `(t, v)`"));
+                    }
+                    let t = self.f32(&kv[0], path)?;
+                    let v = value(&kv[1])?;
+                    if !t.is_finite() || !v.is_finite() {
                         return Err(self.err(k, path, "keys must be finite numbers"));
                     }
-                    keys.push((v[0], v[1]));
+                    keys.push((t, v));
                 }
                 if keys.is_empty() {
                     return Err(self.err(n, path, "a curve needs at least one key"));
@@ -1313,46 +1352,92 @@ impl B<'_, '_> {
         }
     }
 
-    fn field_value(&self, info: &FieldInfo, n: &Node, path: &str) -> R<FieldValue> {
-        use prism_material::fields::MatValue as V;
+    fn field_value(&mut self, info: &FieldInfo, n: &Node, path: &str) -> R<FieldValue> {
         match &info.ty {
             FieldType::Curve => Ok(FieldValue::Curve(self.curve(n, path)?)),
+            FieldType::CurveVec2 => Ok(FieldValue::CurveVec2(self.curve_vec2(n, path)?)),
+            FieldType::CurveVec3 => Ok(FieldValue::CurveVec3(self.curve_vec3(n, path)?)),
             FieldType::Gradient => Ok(FieldValue::Gradient(self.gradient(n, path)?)),
-            FieldType::Param(t) => Ok(FieldValue::Param(match t {
-                MatType::F32 => V::F32(self.f32(n, path)?),
-                MatType::U32 => V::U32(self.u32(n, path)?),
-                MatType::I32 => match n.kind {
-                    Kind::Num(v, true) => V::I32(v as i32),
-                    _ => {
-                        return Err(self.err(
-                            n,
-                            path,
-                            format!("expected a whole number, found {}", n.describe()),
-                        ));
-                    }
-                },
-                MatType::Vec2 => {
-                    let v = self.floats(n, 2, path)?;
-                    V::Vec2(Vec2::new(v[0], v[1]))
+            FieldType::Param(t) => Ok(FieldValue::Param(self.mat_value(t, n, path)?)),
+            FieldType::Struct { members, .. } => {
+                let fields =
+                    self.fields(n, path, &members.iter().map(|m| m.name).collect::<Vec<_>>())?;
+                let mut out = Vec::new();
+                for (k, v) in fields {
+                    let m = members
+                        .iter()
+                        .find(|m| m.name == k.name)
+                        .expect("checked by `fields`");
+                    let mp = format!("{path}.{}", k.name);
+                    out.push((k.name.clone(), self.mat_value(&m.ty, v, &mp)?));
                 }
-                MatType::Vec3 => V::Vec3(self.vec3(n, path)?),
-                MatType::Vec4 => {
-                    let v = self.floats(n, 4, path)?;
-                    V::Vec4(Vec4::from_slice(&v))
-                }
-                MatType::Color => V::Color(self.color(n, path)?),
-                other => {
+                Ok(FieldValue::Struct(out))
+            }
+        }
+    }
+
+    /// The value of a scalar, vector, color or bool (`ty`) a `.vfx.ron` writes.
+    fn mat_value(
+        &mut self,
+        ty: &MatType,
+        n: &Node,
+        path: &str,
+    ) -> R<prism_material::fields::MatValue> {
+        use prism_material::fields::MatValue as V;
+        Ok(match ty {
+            MatType::F32 => V::F32(self.f32(n, path)?),
+            MatType::U32 => V::U32(self.u32(n, path)?),
+            MatType::I32 => match n.kind {
+                Kind::Num(v, true) => V::I32(v as i32),
+                _ => {
                     return Err(self.err(
                         n,
                         path,
-                        format!(
-                            "a field of type {} cannot be set from a `.vfx.ron` yet",
-                            other.describe()
-                        ),
+                        format!("expected a whole number, found {}", n.describe()),
                     ));
                 }
-            })),
-        }
+            },
+            MatType::Bool => V::Bool(self.bool(n, path)?),
+            MatType::Vec2 => {
+                let v = self.floats(n, 2, path)?;
+                V::Vec2(Vec2::new(v[0], v[1]))
+            }
+            MatType::Vec3 => V::Vec3(self.vec3(n, path)?),
+            MatType::Vec4 => {
+                let v = self.floats(n, 4, path)?;
+                V::Vec4(Vec4::from_slice(&v))
+            }
+            MatType::Color => V::Color(self.color(n, path)?),
+            MatType::Mat4 => {
+                let v = self.floats(n, 16, path)?;
+                V::Mat4(Mat4::from_cols_slice(&v))
+            }
+            MatType::Texture { .. } => {
+                // A module's `#[texture]`: the path of an image, loaded through the loader's
+                // context (editing the image reloads the effect).
+                let p = self.string(n, path)?.to_string();
+                if self.ctx.is_none() {
+                    return Err(self.err(
+                        n,
+                        path,
+                        "a texture can only be read while the file loads",
+                    ));
+                }
+                V::Texture(Some(
+                    self.ctx().load::<Image>(AssetPath::from(p).into_owned()),
+                ))
+            }
+            other => {
+                return Err(self.err(
+                    n,
+                    path,
+                    format!(
+                        "a field of type {} cannot be set from a `.vfx.ron` yet",
+                        other.describe()
+                    ),
+                ));
+            }
+        })
     }
 
     /// `(bounce, friction, thickness, floor, kill, stick, event_speed, radius)`: the fields that

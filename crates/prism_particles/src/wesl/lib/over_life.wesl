@@ -2,7 +2,8 @@
 // life lived (`life01(p)`, in [0, 1]).
 //
 // Curves and gradients are fields of the module (`#[curve] size_over_life: Curve<f32>`,
-// `#[gradient] color_over_life: Gradient`): the derive bakes each to a 64-sample table in the
+// `#[gradient] color_over_life: Gradient`): the derive bakes each to a table (64 samples, or the
+// `samples = N` of the field) in the
 // parameters uniform and generates one sampling function per field in the module's generated
 // WESL (`prism_generated::<module>::size_over_life(t)`), built on `lut_coord`. `curve_sample` and
 // `gradient_sample` below sample a table you hold yourself.
@@ -16,10 +17,15 @@ struct LutCoord {
     f: f32,
 }
 
-fn lut_coord(t: f32) -> LutCoord {
-    let x = clamp(t, 0.0, 1.0) * f32(LUT_SAMPLES - 1u);
+// The same for a table of `n` samples (`#[curve(samples = N)]`).
+fn lut_coord_n(t: f32, n: u32) -> LutCoord {
+    let x = clamp(t, 0.0, 1.0) * f32(n - 1u);
     let i0 = u32(x);
-    return LutCoord(i0, min(i0 + 1u, LUT_SAMPLES - 1u), x - f32(i0));
+    return LutCoord(i0, min(i0 + 1u, n - 1u), x - f32(i0));
+}
+
+fn lut_coord(t: f32) -> LutCoord {
+    return lut_coord_n(t, LUT_SAMPLES);
 }
 
 // A baked curve: 64 samples, four per vec4 (sample i at `lut[i / 4][i % 4]`).

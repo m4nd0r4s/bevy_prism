@@ -128,7 +128,7 @@ impl Contract {
             Contract::SurfaceMaterial2d => &[Param, Texture, Storage, Variant, Blend, Instance],
             Contract::SpriteSurface => &[Param, Texture, Variant],
             Contract::PostProcessMaterial => &[Param, Texture, Variant, Weight, Order],
-            Contract::ParticleModule => &[Param, Curve, Gradient, MeshSampler],
+            Contract::ParticleModule => &[Param, Texture, Curve, Gradient, MeshSampler],
         }
     }
 
@@ -219,10 +219,16 @@ pub(crate) enum FieldKind {
     View(&'static str),
     Weight,
     Order,
-    /// `#[curve]`: a `Curve<f32>` field, a 64-sample table in the uniform (`ParticleModule`).
-    Curve,
-    /// `#[gradient]`: a `Gradient` field, a 64-sample RGBA table in the uniform (`ParticleModule`).
-    Gradient,
+    /// `#[curve]`: a `ParticleCurve<f32 | Vec2 | Vec3>` field, a table of `samples` samples (64
+    /// unless `#[curve(samples = N)]`) in the uniform (`ParticleModule`).
+    Curve {
+        samples: u32,
+    },
+    /// `#[gradient]`: a `ParticleGradient` field, an RGBA table of `samples` samples in the
+    /// uniform (`ParticleModule`).
+    Gradient {
+        samples: u32,
+    },
     /// `#[mesh_sampler]`: a `Handle<Mesh>` field, uploaded as a triangle table with cumulative
     /// areas (`ParticleModule`).
     MeshSampler,
@@ -375,22 +381,55 @@ fn parse_attr(contract: Contract, which: Attr, attr: &Attribute) -> syn::Result<
             Ok(FieldKind::MeshSampler)
         }
         Attr::Curve | Attr::Gradient => {
-            if !matches!(attr.meta, Meta::Path(_)) {
-                return Err(syn::Error::new(
-                    attr.path().span(),
-                    format!(
-                        "{c}: #[{n}] takes no arguments: curves and gradients are baked to a \
-                         fixed 64-sample table in v0.6 (see the `curve` module of prism_particles)"
-                    ),
-                ));
-            }
+            let samples = parse_samples(contract, which, attr)?;
             Ok(if which == Attr::Curve {
-                FieldKind::Curve
+                FieldKind::Curve { samples }
             } else {
-                FieldKind::Gradient
+                FieldKind::Gradient { samples }
             })
         }
     }
+}
+
+/// Samples of a baked curve or gradient unless the field says otherwise.
+pub(crate) const DEFAULT_SAMPLES: u32 = 64;
+
+/// `#[curve]` or `#[curve(samples = N)]` (the same for `#[gradient]`): `N` is a multiple of 4 from
+/// 4 to 1024.
+fn parse_samples(contract: Contract, which: Attr, attr: &Attribute) -> syn::Result<u32> {
+    let c = contract.name();
+    let n = which.name();
+    let mut samples = DEFAULT_SAMPLES;
+    match &attr.meta {
+        Meta::Path(_) => {}
+        Meta::List(_) => {
+            attr.parse_nested_meta(|m| {
+                if !m.path.is_ident("samples") {
+                    return Err(unknown_arg(contract, which, &m, "samples = N"));
+                }
+                let lit: syn::LitInt = m.value()?.parse()?;
+                let v: u32 = lit.base10_parse()?;
+                if !(4..=1024).contains(&v) || !v.is_multiple_of(4) {
+                    return Err(syn::Error::new(
+                        lit.span(),
+                        format!(
+                            "{c}: #[{n}(samples = N)] takes a multiple of 4 from 4 to 1024 (the \
+                             default is {DEFAULT_SAMPLES})"
+                        ),
+                    ));
+                }
+                samples = v;
+                Ok(())
+            })?;
+        }
+        Meta::NameValue(_) => {
+            return Err(syn::Error::new(
+                attr.path().span(),
+                format!("{c}: write #[{n}] or #[{n}(samples = N)]"),
+            ));
+        }
+    }
+    Ok(samples)
 }
 
 fn is_list(attr: &Attribute) -> bool {
@@ -464,7 +503,7 @@ fn parse_param(contract: Contract, attr: &Attribute) -> syn::Result<FieldKind> {
 
 /// The accepted `dim = ".."` values of a texture.
 fn texture_dims(contract: Contract) -> &'static [&'static str] {
-    if contract.is_compute() {
+    if contract.is_compute() || contract == Contract::ParticleModule {
         &["2d", "3d"]
     } else {
         &["2d", "cube", "3d", "2d_array"]
@@ -486,6 +525,9 @@ fn dim_error(contract: Contract, lit: &LitStr, dims: &[&str]) -> syn::Error {
 fn parse_texture(contract: Contract, attr: &Attribute) -> syn::Result<FieldKind> {
     let mut dim = "2d".to_string();
     let mut sampler = false;
+    // A kernel's textures and a particle module's (also read from a compute shader): `dim` and
+    // `sampler`; the materials' vocabulary otherwise.
+    let kernel_like = contract.is_compute() || contract == Contract::ParticleModule;
     if is_list(attr) {
         attr.parse_nested_meta(|m| {
             if m.path.is_ident("dim") {
@@ -495,16 +537,14 @@ fn parse_texture(contract: Contract, attr: &Attribute) -> syn::Result<FieldKind>
                     return Err(dim_error(contract, &lit, texture_dims(contract)));
                 }
                 dim = v;
-            } else if contract.is_compute() && m.path.is_ident("sampler") {
+            } else if kernel_like && m.path.is_ident("sampler") {
                 sampler = true;
-            } else if !contract.is_compute()
-                && (m.path.is_ident("srgb") || m.path.is_ident("normal_map"))
-            {
+            } else if !kernel_like && (m.path.is_ident("srgb") || m.path.is_ident("normal_map")) {
                 // Only format validation (a warning) in the design; accepted and ignored.
-            } else if !contract.is_compute() && m.path.is_ident("sampler") {
+            } else if !kernel_like && m.path.is_ident("sampler") {
                 let _: LitStr = m.value()?.parse()?;
             } else {
-                let supported = if contract.is_compute() {
+                let supported = if kernel_like {
                     "dim = \"2d\"|\"3d\", sampler"
                 } else {
                     "dim = \"..\", srgb, normal_map, sampler = \"..\""
@@ -757,11 +797,11 @@ mod tests {
         );
         let e = err(Contract::SpriteSurface, parse_quote!(#[blend]));
         assert!(e.contains("`#[blend]` is not supported on SpriteSurface (supported: #[param], #[texture], #[variant])"), "{e}");
-        let e = err(Contract::ParticleModule, parse_quote!(#[texture]));
+        let e = err(Contract::ParticleModule, parse_quote!(#[storage(read)]));
         assert!(
             e.contains(
-                "`#[texture]` is not supported on ParticleModule (supported: #[param], \
-                 #[curve], #[gradient], #[mesh_sampler])"
+                "`#[storage]` is not supported on ParticleModule (supported: #[param], \
+                 #[texture], #[curve], #[gradient], #[mesh_sampler])"
             ),
             "{e}"
         );
@@ -813,21 +853,37 @@ mod tests {
     }
 
     #[test]
-    fn particle_modules_take_curves_and_gradients_without_arguments() {
+    fn particle_modules_take_curves_and_gradients_with_an_optional_sample_count() {
         for (attr, want) in [
-            (parse_quote!(#[curve]), FieldKind::Curve),
-            (parse_quote!(#[gradient]), FieldKind::Gradient),
+            (parse_quote!(#[curve]), FieldKind::Curve { samples: 64 }),
+            (
+                parse_quote!(#[gradient]),
+                FieldKind::Gradient { samples: 64 },
+            ),
+            (
+                parse_quote!(#[curve(samples = 256)]),
+                FieldKind::Curve { samples: 256 },
+            ),
+            (
+                parse_quote!(#[gradient(samples = 16)]),
+                FieldKind::Gradient { samples: 16 },
+            ),
             (parse_quote!(#[mesh_sampler]), FieldKind::MeshSampler),
         ] {
             let k = parse(Contract::ParticleModule, named(vec![attr])).unwrap();
             assert_eq!(format!("{k:?}"), format!("{:?}", Some(want)));
         }
-        let e = err(
-            Contract::ParticleModule,
-            parse_quote!(#[curve(samples = 256)]),
-        );
+        for bad in [
+            parse_quote!(#[curve(samples = 6)]),
+            parse_quote!(#[curve(samples = 2048)]),
+            parse_quote!(#[curve(samples = 0)]),
+        ] {
+            let e = err(Contract::ParticleModule, bad);
+            assert!(e.contains("takes a multiple of 4 from 4 to 1024"), "{e}");
+        }
+        let e = err(Contract::ParticleModule, parse_quote!(#[curve(points = 8)]));
         assert!(
-            e.contains("ParticleModule: #[curve] takes no arguments") && e.contains("64-sample"),
+            e.contains("unknown argument") && e.contains("samples = N"),
             "{e}"
         );
     }
@@ -995,10 +1051,10 @@ mod tests {
                 }),
             ),
             (
-                "`#[texture]` is not supported on ParticleModule",
+                "`#[storage]` is not supported on ParticleModule",
                 crate::particle_module::derive(quote! {
                     #[particles(shader = "vfx/x.wesl", capacity = 8)]
-                    struct E { #[texture] x: f32 }
+                    struct E { #[storage(read)] x: f32 }
                 }),
             ),
         ];

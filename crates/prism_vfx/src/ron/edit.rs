@@ -9,6 +9,7 @@
 use std::fmt::Write as _;
 
 use prism_material::fields::MatValue;
+use prism_particles::curve::CurveValue;
 use prism_particles::fields::FieldValue;
 use prism_particles::{Interpolation, ParticleCurve, ParticleGradient};
 
@@ -300,11 +301,15 @@ fn list(items: Vec<String>, indent: &str) -> String {
     }
 }
 
-fn curve(c: &ParticleCurve<f32>, indent: &str) -> String {
+fn curve<T: CurveValue>(
+    c: &ParticleCurve<T>,
+    indent: &str,
+    value: impl Fn(&T) -> String,
+) -> String {
     let keys = c
         .key_list()
         .iter()
-        .map(|(t, v)| format!("({}, {})", num(*t), num(*v)))
+        .map(|(t, v)| format!("({}, {})", num(*t), value(v)))
         .collect();
     let name = match c.interpolation() {
         Interpolation::Linear => "Keys",
@@ -324,23 +329,44 @@ fn gradient(g: &ParticleGradient, indent: &str) -> String {
 
 /// A module field's value as a `.vfx.ron` writes it. `indent` is the indentation of the line the
 /// field is written on (a long curve or gradient continues on the lines below it). `None` for a
-/// value a `.vfx.ron` cannot write (a `Mat4`, a texture, a bool or an enum).
+/// value a `.vfx.ron` cannot write (a texture or an enum).
 pub fn write_value(value: &FieldValue, indent: &str) -> Option<String> {
     Some(match value {
-        FieldValue::Curve(c) => curve(c, indent),
+        FieldValue::Curve(c) => curve(c, indent, |v| num(*v)),
+        FieldValue::CurveVec2(c) => curve(c, indent, |v| format!("({}, {})", num(v.x), num(v.y))),
+        FieldValue::CurveVec3(c) => curve(c, indent, |v| {
+            format!("({}, {}, {})", num(v.x), num(v.y), num(v.z))
+        }),
         FieldValue::Gradient(g) => gradient(g, indent),
-        FieldValue::Param(v) => match v {
-            MatValue::F32(x) => num(*x),
-            MatValue::U32(x) => x.to_string(),
-            MatValue::I32(x) => x.to_string(),
-            MatValue::Vec2(v) => format!("({}, {})", num(v.x), num(v.y)),
-            MatValue::Vec3(v) => format!("({}, {}, {})", num(v.x), num(v.y), num(v.z)),
-            MatValue::Vec4(v) => {
-                format!("({}, {}, {}, {})", num(v.x), num(v.y), num(v.z), num(v.w))
-            }
-            MatValue::Color(c) => color(*c),
-            _ => return None,
-        },
+        FieldValue::Param(v) => mat_value(v)?,
+        FieldValue::Struct(members) => {
+            let inner = members
+                .iter()
+                .map(|(name, v)| Some(format!("{name}: {}", mat_value(v)?)))
+                .collect::<Option<Vec<_>>>()?;
+            format!("({})", inner.join(", "))
+        }
+    })
+}
+
+/// A scalar, vector, color or bool as a `.vfx.ron` writes it.
+fn mat_value(v: &MatValue) -> Option<String> {
+    Some(match v {
+        MatValue::F32(x) => num(*x),
+        MatValue::U32(x) => x.to_string(),
+        MatValue::I32(x) => x.to_string(),
+        MatValue::Bool(b) => b.to_string(),
+        MatValue::Vec2(v) => format!("({}, {})", num(v.x), num(v.y)),
+        MatValue::Vec3(v) => format!("({}, {}, {})", num(v.x), num(v.y), num(v.z)),
+        MatValue::Vec4(v) => {
+            format!("({}, {}, {}, {})", num(v.x), num(v.y), num(v.z), num(v.w))
+        }
+        MatValue::Color(c) => color(*c),
+        MatValue::Mat4(m) => {
+            let cols: Vec<String> = m.to_cols_array().iter().map(|x| num(*x)).collect();
+            format!("({})", cols.join(", "))
+        }
+        _ => return None,
     })
 }
 
@@ -486,7 +512,10 @@ mod tests {
             write_value(&FieldValue::param(f32::NAN), ""),
             Some("NaN".into())
         );
-        assert_eq!(write_value(&FieldValue::param(true), ""), None);
+        assert_eq!(
+            write_value(&FieldValue::param(true), ""),
+            Some("true".into())
+        );
     }
 
     use bevy::math::Vec3;

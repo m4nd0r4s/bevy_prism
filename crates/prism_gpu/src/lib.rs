@@ -126,7 +126,7 @@ pub use recovery::{
     GpuRecoveryState, GpuStateLost, RecentDispatches,
 };
 pub use register::{GpuTypeAppExt, GpuTypeModules};
-pub use types::{GpuEnum, GpuLayout, GpuType};
+pub use types::{GpuEnum, GpuLayout, GpuMember, GpuStruct, GpuType};
 
 /// Texture format (from wgpu), for [`GpuAssets::storage_texture_2d`]/`_3d`, and the extent and dimension
 /// to build an `Image` with.

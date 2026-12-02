@@ -666,17 +666,36 @@ pub fn lut_functions(luts: &[(&str, LutKind)]) -> String {
     let mut s = String::new();
     for (name, kind) in luts {
         match kind {
-            LutKind::Curve => s.push_str(&format!(
-                "\n// `#[curve]` `{name}`: linear interpolation of the 64-sample table at `t` in [0, 1].\n\
-                 fn {name}(t: f32) -> f32 {{\n\
-                 \x20   let c = lut_coord(t);\n\
-                 \x20   return mix(params.{name}[c.i0 >> 2u][c.i0 & 3u], params.{name}[c.i1 >> 2u][c.i1 & 3u], c.f);\n\
-                 }}\n"
-            )),
-            LutKind::Gradient => s.push_str(&format!(
-                "\n// `#[gradient]` `{name}`: linear interpolation of the 64-sample table at `t` in [0, 1].\n\
+            LutKind::Curve { samples, value } => {
+                let (ret, read) = match value {
+                    crate::module::LutValue::F32 => (
+                        "f32",
+                        format!("params.{name}[c.{{i}} >> 2u][c.{{i}} & 3u]"),
+                    ),
+                    crate::module::LutValue::Vec2 => (
+                        "vec2<f32>",
+                        format!(
+                            "select(params.{name}[c.{{i}} >> 1u].xy, params.{name}[c.{{i}} >> 1u].zw, (c.{{i}} & 1u) == 1u)"
+                        ),
+                    ),
+                    crate::module::LutValue::Vec3 => {
+                        ("vec3<f32>", format!("params.{name}[c.{{i}}].xyz"))
+                    }
+                };
+                let a = read.replace("{i}", "i0");
+                let b = read.replace("{i}", "i1");
+                s.push_str(&format!(
+                    "\n// `#[curve]` `{name}`: linear interpolation of the {samples}-sample table at `t` in [0, 1].\n\
+                     fn {name}(t: f32) -> {ret} {{\n\
+                     \x20   let c = lut_coord_n(t, {samples}u);\n\
+                     \x20   return mix({a}, {b}, c.f);\n\
+                     }}\n"
+                ));
+            }
+            LutKind::Gradient { samples } => s.push_str(&format!(
+                "\n// `#[gradient]` `{name}`: linear interpolation of the {samples}-sample table at `t` in [0, 1].\n\
                  fn {name}(t: f32) -> vec4<f32> {{\n\
-                 \x20   let c = lut_coord(t);\n\
+                 \x20   let c = lut_coord_n(t, {samples}u);\n\
                  \x20   return mix(params.{name}[c.i0], params.{name}[c.i1], c.f);\n\
                  }}\n"
             )),
@@ -857,6 +876,8 @@ pub(crate) struct ParticleSim<M: ParticleModule> {
     /// The frame's colliders and force fields (bound only by a module with `fields` or
     /// `collide = Colliders`).
     pub world: ParticleWorld,
+    /// The images of the module's `#[texture]` fields.
+    pub textures: Vec<AssetId<Image>>,
     pub _m: PhantomData<fn() -> M>,
 }
 
@@ -874,9 +895,50 @@ impl<M: ParticleModule> Clone for ParticleSim<M> {
             params: self.params,
             frame: self.frame,
             world: self.world,
+            textures: self.textures.clone(),
             _m: PhantomData,
         }
     }
+}
+
+/// First binding slot of a module's `#[texture]` fields: each takes two (the texture, then its
+/// sampler, which is declared only with `#[texture(sampler)]`).
+const TEXTURE_SLOT0: u32 = 16;
+
+/// The bindings of a module's `#[texture]` fields.
+fn texture_bindings<M: ParticleModule>() -> Vec<KernelBinding> {
+    let mut b = Vec::new();
+    for (i, t) in M::textures().iter().enumerate() {
+        let slot = TEXTURE_SLOT0 + 2 * i as u32;
+        b.push(KernelBinding::texture(
+            t.name,
+            slot,
+            t.d3,
+            "Handle<Image>",
+            SIM_LOC,
+        ));
+        if t.sampler {
+            b.push(KernelBinding::sampler(
+                t.sampler_name,
+                slot + 1,
+                "Handle<Image>",
+                SIM_LOC,
+            ));
+        }
+    }
+    b
+}
+
+/// The resources of a module's `#[texture]` fields, in [`texture_bindings`] order.
+fn texture_resources<M: ParticleModule>(images: &[AssetId<Image>]) -> Vec<KernelResource> {
+    let mut r = Vec::new();
+    for (t, id) in M::textures().iter().zip(images) {
+        r.push(KernelResource::Image(*id));
+        if t.sampler {
+            r.push(KernelResource::Sampler(*id));
+        }
+    }
+    r
 }
 
 /// Does the module's generated simulation module declare the `world` uniform?
@@ -941,6 +1003,7 @@ impl<M: ParticleModule> Kernel for ParticleSim<M> {
                 SIM_LOC,
             ));
         }
+        b.extend(texture_bindings::<M>());
         b
     }
 
@@ -960,6 +1023,7 @@ impl<M: ParticleModule> Kernel for ParticleSim<M> {
         if binds_world::<M>() {
             r.push(KernelResource::uniform(&self.world));
         }
+        r.extend(texture_resources::<M>(&self.textures));
         r
     }
 
@@ -970,7 +1034,7 @@ impl<M: ParticleModule> Kernel for ParticleSim<M> {
             // Imports go right after the header comment.
             source = source.replacen(
                 '\n',
-                "\nimport bevy_prism::particles::over_life::lut_coord;\n",
+                "\nimport bevy_prism::particles::over_life::lut_coord_n;\n",
                 1,
             );
             source.push_str(&lut_functions(&luts));
@@ -1159,6 +1223,8 @@ pub(crate) struct ParticleWorldPass<M: ParticleModule> {
     pub params: M::Params,
     pub frame: ParticleFrame,
     pub world: ParticleWorld,
+    /// The images of the module's `#[texture]` fields (a hook may sample them).
+    pub textures: Vec<AssetId<Image>>,
     pub _m: PhantomData<fn() -> M>,
 }
 
@@ -1176,6 +1242,7 @@ impl<M: ParticleModule> Clone for ParticleWorldPass<M> {
             params: self.params,
             frame: self.frame,
             world: self.world,
+            textures: self.textures.clone(),
             _m: PhantomData,
         }
     }
@@ -1219,6 +1286,7 @@ impl<M: ParticleModule> Kernel for ParticleWorldPass<M> {
         }
         b.push(storage::<DeathEvent>("hits", 11, Access::ReadWrite, false));
         b.push(storage::<u32>("ring", 12, Access::ReadWrite, true));
+        b.extend(texture_bindings::<M>());
         b
     }
 
@@ -1238,6 +1306,7 @@ impl<M: ParticleModule> Kernel for ParticleWorldPass<M> {
         }
         r.push(KernelResource::Buffer(self.hits.id()));
         r.push(KernelResource::Buffer(self.ring.id()));
+        r.extend(texture_resources::<M>(&self.textures));
         r
     }
 

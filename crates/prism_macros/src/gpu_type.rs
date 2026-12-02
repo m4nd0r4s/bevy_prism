@@ -261,6 +261,17 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                 const MODULE: ::core::option::Option<&'static str> = #module;
             }
 
+            impl #g::GpuStruct for #ident {
+                fn members() -> ::std::vec::Vec<#g::GpuMember> {
+                    ::std::vec![#(#g::GpuMember {
+                        name: #name_lits,
+                        wgsl: <#real_tys as #g::GpuLayout>::wgsl_type().into_owned(),
+                        offset: ::core::mem::offset_of!(#ident, #real_names),
+                        size: ::core::mem::size_of::<#real_tys>(),
+                    }),*]
+                }
+            }
+
             // Bead GTENC: encase by byte copy (for `AsBindGroup`'s `#[uniform]`).
             impl #enc::ShaderType for #ident {
                 type ExtraMetadata = ();

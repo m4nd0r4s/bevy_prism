@@ -844,6 +844,8 @@ pub(crate) struct ParentLink {
 #[derive(Clone)]
 pub(crate) struct TypeStep {
     pub key: EmitterType,
+    /// The images of the module's `#[texture]` fields.
+    pub textures: Vec<AssetId<Image>>,
     /// Instance rows in use (the high-water mark of the allocator).
     pub n_rows: u32,
     /// Spawn threads this frame (the sum of the requests' counts) and requests.
@@ -1016,6 +1018,7 @@ pub(crate) fn queue_type<M: ParticleModule>(
         params,
         frame,
         world: step.world,
+        textures: step.textures.clone(),
         _m: PhantomData,
     };
     let key = step.key;
@@ -1120,6 +1123,7 @@ pub(crate) fn queue_type<M: ParticleModule>(
             params,
             frame,
             world: step.world,
+            textures: step.textures.clone(),
             _m: PhantomData,
         };
         k.frame.phase = 4;
@@ -1150,6 +1154,7 @@ pub(crate) fn queue_type<M: ParticleModule>(
             params,
             frame,
             world: step.world,
+            textures: step.textures.clone(),
             _m: PhantomData,
         };
         recipes.world.push((

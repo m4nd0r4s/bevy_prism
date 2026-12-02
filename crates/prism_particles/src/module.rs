@@ -105,6 +105,20 @@ impl ParticleInfo {
     }
 }
 
+/// A `#[texture]` field of a module: a texture (and optionally a sampler) the simulation reads, as
+/// `prism_generated::<name>::<field>` (and `<field>_sampler`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextureBinding {
+    /// The field's name: the texture's name in the generated WESL.
+    pub name: &'static str,
+    /// `<name>_sampler`.
+    pub sampler_name: &'static str,
+    /// `dim = "3d"` (`texture_3d<f32>`), otherwise `texture_2d<f32>`.
+    pub d3: bool,
+    /// `#[texture(sampler)]`: a filtering sampler is bound after the texture.
+    pub sampler: bool,
+}
+
 /// The event type of a module that has no `events(..)`.
 #[prism_gpu::gpu_type(module = "bevy_prism::particles::types", auto_pad)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -113,13 +127,33 @@ pub struct NoEvent {
     pub unused: u32,
 }
 
-/// What kind of lookup table a `#[curve]` or `#[gradient]` field is.
+/// The value type of a `#[curve]` field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LutValue {
+    /// `ParticleCurve<f32>`: four samples per `vec4`.
+    F32,
+    /// `ParticleCurve<Vec2>`: two samples per `vec4`.
+    Vec2,
+    /// `ParticleCurve<Vec3>`: one sample per `vec4`.
+    Vec3,
+}
+
+/// What kind of lookup table a `#[curve]` or `#[gradient]` field is, and how many samples it has
+/// (`#[curve(samples = N)]`, 64 by default).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LutKind {
-    /// `ParticleCurve<f32>`: `fn <field>(t: f32) -> f32`.
-    Curve,
+    /// `ParticleCurve<f32| Vec2 | Vec3>`: `fn <field>(t: f32) -> f32 | vec2<f32> | vec3<f32>`.
+    Curve {
+        /// Samples in the table.
+        samples: u32,
+        /// What each sample is.
+        value: LutValue,
+    },
     /// `ParticleGradient`: `fn <field>(t: f32) -> vec4<f32>`.
-    Gradient,
+    Gradient {
+        /// Samples in the table.
+        samples: u32,
+    },
 }
 
 /// A particle simulation type: the WESL module with `spawn()`/`update()`, the `#[param]`
@@ -195,6 +229,17 @@ pub trait ParticleModule: Asset + Clone {
     }
     /// The meshes whose surfaces the module samples (`#[mesh_sampler]`), in field order.
     fn mesh_sampler_handles(&self) -> Vec<Handle<Mesh>> {
+        Vec::new()
+    }
+    /// The `#[texture]` fields (at most four), in field order: bound in the simulation kernel and
+    /// in the world pass, read from `spawn()`/`update()` and the hooks (`textureLoad`,
+    /// `textureSampleLevel`).
+    fn textures() -> Vec<TextureBinding> {
+        Vec::new()
+    }
+    /// The images of the `#[texture]` fields, in the same order as [`textures`](Self::textures).
+    /// While one is not loaded the type's dispatches wait for it.
+    fn texture_handles(&self) -> Vec<Handle<Image>> {
         Vec::new()
     }
     /// The names of the `#[mesh_sampler]` fields (generated as `fn <name>(seed) -> ShapeSample` in

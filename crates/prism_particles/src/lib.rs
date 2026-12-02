@@ -116,7 +116,8 @@ pub use layout::{
 pub use library::LIBRARY;
 pub use material::{Flipbook, ParticleLighting, ParticleNormal, StdParticleMaterial};
 pub use module::{
-    LutKind, NeighborPlane, NeighborsInfo, NoEvent, ParticleCollide, ParticleInfo, ParticleModule,
+    LutKind, LutValue, NeighborPlane, NeighborsInfo, NoEvent, ParticleCollide, ParticleInfo,
+    ParticleModule, TextureBinding,
 };
 pub use pool::{
     Chain, EventKind, ParticleBuffers, ParticleCollision, ParticleJobs, ParticleRecipes,
@@ -275,7 +276,8 @@ pub mod prelude {
 #[doc(hidden)]
 pub mod __private {
     pub use bevy::asset::Handle;
-    pub use bevy::math::{Vec3, Vec4};
+    pub use bevy::image::Image;
+    pub use bevy::math::{Vec2, Vec3, Vec4};
     pub use bevy::mesh::Mesh;
     pub use prism_gpu as gpu;
     pub use prism_material as material;

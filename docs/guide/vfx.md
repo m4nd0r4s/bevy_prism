@@ -141,7 +141,7 @@ fn update(in: UpdateInput, p: Ember) -> Ember {
 
 ## 3. Curves and gradients
 
-The "over life" behaviour of almost every effect is a curve. A `#[curve]` field (`ParticleCurve<f32>`) or `#[gradient]` field (`ParticleGradient`) of a module is **baked into a fixed table of 64 samples** in the module's parameters uniform, and the derive generates one WESL function per field in `prism_generated::<module>`:
+The "over life" behaviour of almost every effect is a curve. A `#[curve]` field (`ParticleCurve<f32>`, `<Vec2>` or `<Vec3>`) or `#[gradient]` field (`ParticleGradient`) of a module is **baked into a table** (64 samples, or `#[curve(samples = N)]`) in the module's parameters uniform, and the derive generates one WESL function per field in `prism_generated::<module>`:
 
 ```rust
 ParticleCurve::keys([(0.0, 0.2), (0.3, 1.0), (1.0, 0.0)])              // linear between keys; .smooth() eases at the keys
@@ -150,7 +150,7 @@ ParticleGradient::keys([(0.0, LinearRgba::new(1.0, 0.9, 0.5, 1.0)), (1.0, Linear
 ```
 
 ```wesl
-import prism_generated::embers::{size_over_life, color_over_life};   // fn(t: f32) -> f32 / vec4<f32>
+import prism_generated::embers::{size_over_life, color_over_life};   // fn(t: f32) -> f32 / vec4<f32> (vec2 / vec3 for a ParticleCurve<Vec2> / <Vec3>)
 q.size = size_over_life(life01(q));
 q.color = color_over_life(life01(q));
 ```
@@ -158,9 +158,13 @@ q.color = color_over_life(life01(q));
 | Field | In the uniform | Size |
 |---|---|---|
 | `#[curve] c: ParticleCurve<f32>` | `array<vec4<f32>, 16>`: four samples per `vec4`, sample `i` at `[i / 4][i % 4]` | 256 B |
+| `#[curve] c: ParticleCurve<Vec2>` | `array<vec4<f32>, 32>`: two samples per `vec4` (`.xy`, then `.zw`) | 512 B |
+| `#[curve] c: ParticleCurve<Vec3>` | `array<vec4<f32>, 64>`: one sample per `vec4` (`.xyz`) | 1 KiB |
 | `#[gradient] g: ParticleGradient` | `array<vec4<f32>, 64>`: one RGBA sample per `vec4` | 1 KiB |
 
-The sample `i` is at `t = i / 63`; the function clamps `t` to `[0, 1]` and interpolates linearly between the two nearest samples (`bevy_prism::particles::over_life::lut_coord`). Changing a curve (edit the asset) is a uniform write, never a pipeline rebuild. Why a uniform: the simulation kernel already uses the 8 storage buffers the WebGPU default allows, and a uniform array needs no binding. The count is fixed in V1 (`#[curve(samples = N)]` is rejected). `ParticleCurve` and `ParticleGradient` are in the prelude (the V1 names `Curve` and `Gradient` clashed with `bevy::prelude`'s own `Curve` trait, so they were not; they remain for one release as deprecated type aliases). A field named like one of the simulation's bindings (`params`, `particles`, `looks`, ...) is an error.
+(The sizes are for 64 samples.) **`#[curve(samples = N)]`** and **`#[gradient(samples = N)]`** change the count of one field (a multiple of 4 from 4 to 1024): the array in the uniform and the generated function follow it (`lut_coord_n(t, N)`), so a sharp curve (a flash, a pulse) can have 256 samples where a slow fade needs 16. All the tables of a module share the params uniform, so together with the `#[param]`s they stay under 64 KiB (a larger module does not compile). On the CPU, `ParticleCurve::bake_into(&mut [Vec4])` and `ParticleCurve::sample_table(&table, t)` (and the gradient's) are the reference for any size.
+
+The sample `i` is at `t = i / (N - 1)` (`N = 64` by default); the function clamps `t` to `[0, 1]` and interpolates linearly between the two nearest samples (`bevy_prism::particles::over_life::lut_coord_n`; `lut_coord` is the 64-sample case). Changing a curve (edit the asset) is a uniform write, never a pipeline rebuild. Why a uniform: the simulation kernel already uses the 8 storage buffers the WebGPU default allows, and a uniform array needs no binding. `ParticleCurve` and `ParticleGradient` are in the prelude (the V1 names `Curve` and `Gradient` clashed with `bevy::prelude`'s own `Curve` trait, so they were not; they remain for one release as deprecated type aliases). A field named like one of the simulation's bindings (`params`, `particles`, `looks`, ...) is an error.
 
 ## 4. The block library
 
@@ -203,6 +207,26 @@ fn spawn(in: SpawnInput) -> Particle {
 ```
 
 The type uploads the mesh as a triangle table with cumulative areas (once the mesh is loaded, and again when it changes) and the field generates `surface(seed)`: a triangle is picked with probability proportional to its area, then a point uniformly inside it; the direction is the face normal. A box of 1 x 1 x 4 puts 1/9 of the points on its two caps, as their area says (`tests/mesh_surface.rs`). The mesh needs `RenderAssetUsages::MAIN_WORLD` (Bevy's primitives and glTF meshes have it), a triangle list and `Float32x3` positions. A module can have **several** `#[mesh_sampler]` fields (a function each: shards of two kinds, a body and a weapon); their tables share the kernel's one storage buffer behind a header, and `mesh_surface(seed)` is the first. A mesh that has not loaded yet (a glTF's, which arrives frames after the type starts) gives the **origin** until it does, and the table is rebuilt when it arrives (`two_samplers_share_a_table_and_a_late_mesh_arrives`). A skinned mesh's pose is not sampled (it samples the bind pose).
+
+### Reading a texture: `#[texture]`
+
+A `#[texture]` field (`Handle<Image>`) binds a texture to the simulation, for noise, flow maps and lookup tables. It is declared in `prism_generated::<module>` as `texture_2d<f32>` (`dim = "3d"` for `texture_3d<f32>`), with a filtering sampler `<field>_sampler` for `#[texture(sampler)]`, and is readable from `spawn()`, `update()` and the world pass's hooks (compute shaders have no derivatives: `textureLoad` or `textureSampleLevel`):
+
+```rust
+#[derive(ParticleModule, Asset, TypePath, Clone)]
+#[particles(shader = "vfx/curl.wesl", capacity = 20_000)]
+struct Curl {
+    #[param] strength: f32,
+    #[texture(sampler)] flow: Handle<Image>,
+}
+```
+
+```wesl
+import prism_generated::curl::{params, flow, flow_sampler};
+let f = textureSampleLevel(flow, flow_sampler, q.pos.xz * 0.1, 0.0).xy;
+```
+
+A module has at most four (WebGPU allows 16 sampled textures and 16 samplers per stage, and the world pass binds the same ones); the type's dispatches wait until the image is loaded. The field is in the schema, so a `.vfx.ron` names it by path and an asset edit reloads it.
 
 ## 5. Spawning: rate, bursts, per meter and sub-emitters
 
@@ -362,7 +386,7 @@ Cost, in `particles` (1M, sorted, with collision; M4 Pro, release, `PRISM_GPU_TI
 - Several cameras: sorting, collision and culling of sorted types are per camera; unsorted types cull by the union of the cameras' frustums (section 20). A camera with `NoPrismViewJobs` draws the last list another camera built.
 - Ribbons order their points by `ribbon_order` (the instance's spawn count): emitter-ordered trails only, at most the lifetime of one `u32`; no depth sorting between ribbons and other particles, no collision on a ribbon type.
 - `mesh_index` reaches the vertex hook, but picking one of several meshes in a single draw is not built: one mesh per renderer.
-- `#[particle(hot)]`, `#[texture]` fields on a module and `#[curve(samples = N)]` are not available yet.
+- `#[particle(hot)]` is not available yet. A module has at most four `#[texture]` fields (section 4); a `bool` `#[param]` is a `u32` in the uniform.
 - No particle-particle physics beyond what you write over the neighbours grid (section 22). The update and the draw kernels cover the arena's whole high-water mark of slices each frame (prism-9g0.34 would make them indirect).
 
 ## 12. Running
@@ -378,6 +402,8 @@ PRISM_GPU_TIMINGS=1 PRISM_GPU_TIMINGS_NODES=1 PRISM_EXIT_AFTER=600 cargo run --r
 PRISM_IMPACTS_BENCH=arena PRISM_GPU_TIMINGS=1 PRISM_EXIT_AFTER=500 cargo run --release -p bevy_prism --example vfx_impacts  # or =v1
 cargo test -p prism_particles -p prism_vfx                         # blocks vs CPU, layouts, the arena, players, StdParticleMaterial, renderers by pixels, the mesh sampler
 ```
+
+**A wrong `import prism_generated::<name>`** in a module's WESL is reported as soon as the file loads (a `ShaderError` and a log line, not the shader watch's wait): the message names the module the file imports and the one it should (`prism_generated::<snake_case struct name>`, or what `#[particles(name = ..)]` says; `<name>_world` for the world pass's `emit_event` and `hits`).
 
 ## 13. Instances, arenas and budgets
 
@@ -701,7 +727,7 @@ commands.play_vfx(explosion, Transform::from_xyz(0.0, 1.0, 0.0));
 ```
 
 - **Materials.** `material:` is a `.mat.ron` **path**, an **inline `.mat.ron` body** (a struct with `type:`, `params:`, `variants:`, `blend:`, `parent:`...), or the **name** of a registered particle material (its default values). The `type:` of the chain names the material: `StdParticleMaterial` (`"std_particle_material"`) is always known; others are registered with `app.add_vfx_material::<M>()` (`M: ParticleMaterial + MatFields + Default`). Each emitter type gets its own copy (a pool binds its buffers into it). A file is read through the loader's context, so editing a `.mat.ron` reloads the effect.
-- **Modules.** `type:` names a module registered with **`app.add_vfx_module_data::<M>()`** (like `add_vfx_module`, and `M: Default`, the starting point the file's `params` are applied to). The schema is what `#[derive(ParticleModule)]` generates (`fields()`, `get_field`, `set_field`, the same one the inspector uses): `#[param]` of `f32`, `u32`, `i32`, `Vec2/3/4` (tuples) and colors (`Rgba(..)`, `Srgba(..)`, `Srgb(..)`, `Hex("#rrggbb")`, or a linear tuple), `#[curve]` and `#[gradient]`. Not nameable yet: `#[texture]` (modules do not have it, prism-9g0.8) and a `bool` or custom `GpuType` `#[param]`.
+- **Modules.** `type:` names a module registered with **`app.add_vfx_module_data::<M>()`** (like `add_vfx_module`, and `M: Default`, the starting point the file's `params` are applied to). The schema is what `#[derive(ParticleModule)]` generates (`fields()`, `get_field`, `set_field`, the same one the inspector uses): `#[param]` of `f32`, `u32`, `i32`, `Vec2/3/4` (tuples) and colors (`Rgba(..)`, `Srgba(..)`, `Srgb(..)`, `Hex("#rrggbb")`, or a linear tuple), `#[curve]` and `#[gradient]`. Also nameable: a `bool` `#[param]` (`flag: true`), a custom `#[derive(GpuType)]` struct `#[param]` (`wobble: (amount: 2.5, axis: (0.0, 1.0, 0.0))`, the members you list; an array or nested-struct member is not editable), `#[curve]` of `Vec2` or `Vec3` values (`Keys([(0.0, (1.0, 2.0)), ..])`) and a `#[texture]` (the path of an image: `noise: "textures/noise.png"`). `ModuleEntry::ron_template()` writes a starting `module:` block with every field, its type, range and doc comment (`FieldInfo::{doc, serde_description, ron_line}`).
 - **Inheritance.** `inherits: "path"` loads the parent first and this file **overrides it field by field**: structs and maps merge (an emitter, a track, a parameter, `module.params`), a track of the same name and kind merges its fields, and lists (`spawn`) and everything else are replaced. A parameter keeps the parent's place in the slots. The chain is read through the loader's context (editing the parent reloads the children), a cycle or more than 16 levels is an error, and an error in a parent names the parent's file. [`explosion_small.vfx.ron`](../../crates/bevy_prism/assets/vfx/explosion_small.vfx.ron) is a variant in 12 lines.
 - **Errors** name the file, line, column and the **field path**, and suggest the name you meant:
 

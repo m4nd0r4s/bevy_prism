@@ -617,15 +617,21 @@ pub fn is_saveable(info: &FieldInfo) -> bool {
     use prism_material::fields::MatType;
     use prism_particles::fields::FieldType;
     match &info.ty {
-        FieldType::Curve | FieldType::Gradient => true,
+        FieldType::Curve
+        | FieldType::CurveVec2
+        | FieldType::CurveVec3
+        | FieldType::Gradient
+        | FieldType::Struct { .. } => true,
         FieldType::Param(t) => matches!(
             t,
             MatType::F32
                 | MatType::U32
                 | MatType::I32
+                | MatType::Bool
                 | MatType::Vec2
                 | MatType::Vec3
                 | MatType::Vec4
+                | MatType::Mat4
                 | MatType::Color
         ),
     }

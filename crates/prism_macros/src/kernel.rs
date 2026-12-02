@@ -343,8 +343,8 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
             | FieldKind::Blend
             | FieldKind::Weight
             | FieldKind::Order
-            | FieldKind::Curve
-            | FieldKind::Gradient
+            | FieldKind::Curve { .. }
+            | FieldKind::Gradient { .. }
             | FieldKind::MeshSampler => {
                 unreachable!("not in Kernel's allow-list (fields::Contract::allowed)")
             }

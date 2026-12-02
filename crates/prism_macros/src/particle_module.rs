@@ -14,7 +14,8 @@ use syn::{Data, DeriveInput, Fields, Ident, LitInt, LitStr, spanned::Spanned};
 
 use crate::fields::{Contract, FieldKind, parse_field};
 use crate::kernel::snake_case;
-use crate::particle_fields::{FieldSpec, field_methods};
+use crate::mat_fields::last_ident;
+use crate::particle_fields::{CurveElem, FieldSpec, field_methods};
 
 /// Path of the `prism_particles` crate (or of its reexport in `bevy_prism`).
 pub(crate) fn particles_path() -> TokenStream {
@@ -48,6 +49,9 @@ pub(crate) fn particles_path() -> TokenStream {
     quote!(::prism_particles)
 }
 
+/// Most `#[texture]` fields a module can have.
+const MAX_TEXTURES: usize = 4;
+
 /// Names a curve or gradient function in `prism_generated::<module>` must not shadow.
 const RESERVED_BINDINGS: &[&str] = &[
     "particles",
@@ -65,11 +69,47 @@ const RESERVED_BINDINGS: &[&str] = &[
     "params",
     "frame",
     "lut_coord",
+    "lut_coord_n",
     "wind",
     "neighbors",
     "next_neighbor",
     "emit_event",
 ];
+
+/// The value a `#[curve]` field interpolates: `ParticleCurve<f32>` (also `ParticleCurve` alone),
+/// `ParticleCurve<Vec2>` or `ParticleCurve<Vec3>`.
+fn curve_elem(ty: &syn::Type) -> syn::Result<CurveElem> {
+    let err = || {
+        syn::Error::new(
+            ty.span(),
+            "ParticleModule: a `#[curve]` field is a `ParticleCurve<f32>`, `ParticleCurve<Vec2>` or \
+             `ParticleCurve<Vec3>`",
+        )
+    };
+    let syn::Type::Path(p) = ty else {
+        return Err(err());
+    };
+    let seg = p.path.segments.last().ok_or_else(err)?;
+    match &seg.arguments {
+        syn::PathArguments::None => Ok(CurveElem::F32),
+        syn::PathArguments::AngleBracketed(a) if a.args.len() == 1 => {
+            match last_ident_of_arg(&a.args[0]).as_deref() {
+                Some("f32") => Ok(CurveElem::F32),
+                Some("Vec2") => Ok(CurveElem::Vec2),
+                Some("Vec3") => Ok(CurveElem::Vec3),
+                _ => Err(err()),
+            }
+        }
+        _ => Err(err()),
+    }
+}
+
+fn last_ident_of_arg(arg: &syn::GenericArgument) -> Option<String> {
+    let syn::GenericArgument::Type(syn::Type::Path(p)) = arg else {
+        return None;
+    };
+    p.path.segments.last().map(|s| s.ident.to_string())
+}
 
 /// A `#[curve]`/`#[gradient]` field becomes a function in the module's generated WESL, next to
 /// the simulation's bindings.
@@ -340,6 +380,8 @@ fn expand(input: TokenStream) -> syn::Result<TokenStream> {
     // The `#[mesh_sampler]` fields: their triangle tables share the simulation kernel's eighth
     // storage buffer (a header says where each one starts).
     let mut samplers: Vec<(Ident, syn::Type)> = Vec::new();
+    // The `#[texture]` fields: `(field, type, 3d, sampler)`.
+    let mut textures: Vec<(Ident, syn::Type, bool, bool)> = Vec::new();
     if let Fields::Named(named) = &data.fields {
         for f in &named.named {
             let Some(kind) = parse_field(Contract::ParticleModule, f)? else {
@@ -351,42 +393,79 @@ fn expand(input: TokenStream) -> syn::Result<TokenStream> {
             match kind {
                 FieldKind::Param => {
                     specs.push(FieldSpec::Param(f));
-                    fdecl.push(quote!(pub #fname: #fty));
-                    finit.push(quote!(__p.#fname = ::core::clone::Clone::clone(&self.#fname);));
+                    if matches!(last_ident(fty), Some((n, _)) if n == "bool") {
+                        // A `bool` is not a GPU type: the uniform holds it as a `u32` (0 or 1).
+                        fdecl.push(quote!(pub #fname: u32));
+                        finit.push(quote!(__p.#fname = ::core::primitive::u32::from(self.#fname);));
+                    } else {
+                        fdecl.push(quote!(pub #fname: #fty));
+                        finit.push(quote!(__p.#fname = ::core::clone::Clone::clone(&self.#fname);));
+                    }
                 }
-                FieldKind::Curve | FieldKind::Gradient => {
+                FieldKind::Curve { samples } => {
                     check_lut_name(&fname)?;
-                    specs.push(if matches!(kind, FieldKind::Curve) {
-                        FieldSpec::Curve(f)
-                    } else {
-                        FieldSpec::Gradient(f)
-                    });
-                    let (lut, table, kind_ident) = if matches!(kind, FieldKind::Curve) {
-                        (
-                            quote!(#p::curve::CurveLut),
-                            quote!(ParticleCurve::<f32>),
-                            "Curve",
-                        )
-                    } else {
-                        (
-                            quote!(#p::curve::GradientLut),
-                            quote!(ParticleGradient),
-                            "Gradient",
-                        )
+                    let elem = curve_elem(fty)?;
+                    specs.push(FieldSpec::Curve(f, samples, elem));
+                    let count = samples.div_ceil(elem.per_vec4()) as usize;
+                    let vec4 = quote!(#p::__private::Vec4);
+                    let elem_ty = match elem {
+                        CurveElem::F32 => quote!(f32),
+                        CurveElem::Vec2 => quote!(#p::__private::Vec2),
+                        CurveElem::Vec3 => quote!(#p::__private::Vec3),
                     };
-                    let table = quote_spanned!(fty.span()=> #p::curve::#table);
-                    fdecl.push(quote!(pub #fname: #lut));
-                    finit.push(quote!(__p.#fname = #table::bake(&self.#fname);));
-                    let kind_ident = Ident::new(kind_ident, Span::call_site());
+                    let table = quote_spanned!(fty.span()=> #p::curve::ParticleCurve::<#elem_ty>);
+                    fdecl.push(quote!(pub #fname: [#vec4; #count]));
+                    finit.push(quote!(#table::bake_into(&self.#fname, &mut __p.#fname);));
                     let name_lit = fname.to_string();
-                    luts.push(quote!((#name_lit, #p::LutKind::#kind_ident)));
+                    let value = Ident::new(
+                        match elem {
+                            CurveElem::F32 => "F32",
+                            CurveElem::Vec2 => "Vec2",
+                            CurveElem::Vec3 => "Vec3",
+                        },
+                        Span::call_site(),
+                    );
+                    luts.push(quote!((
+                        #name_lit,
+                        #p::LutKind::Curve { samples: #samples, value: #p::LutValue::#value }
+                    )));
+                }
+                FieldKind::Gradient { samples } => {
+                    check_lut_name(&fname)?;
+                    specs.push(FieldSpec::Gradient(f, samples));
+                    let count = samples as usize;
+                    let vec4 = quote!(#p::__private::Vec4);
+                    let table = quote_spanned!(fty.span()=> #p::curve::ParticleGradient);
+                    fdecl.push(quote!(pub #fname: [#vec4; #count]));
+                    finit.push(quote!(#table::bake_into(&self.#fname, &mut __p.#fname);));
+                    let name_lit = fname.to_string();
+                    luts.push(quote!((#name_lit, #p::LutKind::Gradient { samples: #samples })));
                 }
                 FieldKind::MeshSampler => {
                     check_lut_name(&fname)?;
                     samplers.push((fname.clone(), fty.clone()));
                 }
+                FieldKind::Texture { dim, sampler } => {
+                    check_lut_name(&fname)?;
+                    check_lut_name(&format_ident!("{}_sampler", fname))?;
+                    if textures.len() == MAX_TEXTURES {
+                        return Err(syn::Error::new(
+                            fname.span(),
+                            format!(
+                                "ParticleModule: at most {MAX_TEXTURES} `#[texture]` fields per \
+                                 module (the simulation kernel's bind group shares WebGPU's \
+                                 per-stage limit of 16 sampled textures and 16 samplers with the \
+                                 world pass)"
+                            ),
+                        ));
+                    }
+                    specs.push(FieldSpec::Texture(f));
+                    textures.push((fname.clone(), fty.clone(), dim == "3d", sampler));
+                }
                 _ => {
-                    unreachable!("the allow-list only has param, curve, gradient and mesh_sampler")
+                    unreachable!(
+                        "the allow-list only has param, texture, curve, gradient and mesh_sampler"
+                    )
                 }
             }
         }
@@ -436,6 +515,38 @@ fn expand(input: TokenStream) -> syn::Result<TokenStream> {
 
             fn mesh_samplers() -> ::std::vec::Vec<&'static str> {
                 ::std::vec![#(#names),*]
+            }
+        }
+    };
+    let texture_methods = if textures.is_empty() {
+        quote!()
+    } else {
+        let specs = textures.iter().map(|(n, _, d3, sampler)| {
+            let name_lit = n.to_string();
+            let sampler_lit = format!("{n}_sampler");
+            quote!(#p::TextureBinding {
+                name: #name_lit,
+                sampler_name: #sampler_lit,
+                d3: #d3,
+                sampler: #sampler,
+            })
+        });
+        let handles = textures.iter().map(|(n, ty, _, _)| {
+            let check = quote_spanned!(ty.span()=> {
+                let _: fn(#ty) -> #p::__private::Handle<#p::__private::Image> = |x| x;
+            });
+            quote!({
+                #check
+                ::core::clone::Clone::clone(&self.#n)
+            })
+        });
+        quote! {
+            fn textures() -> ::std::vec::Vec<#p::TextureBinding> {
+                ::std::vec![#(#specs),*]
+            }
+
+            fn texture_handles(&self) -> ::std::vec::Vec<#p::__private::Handle<#p::__private::Image>> {
+                ::std::vec![#(#handles),*]
             }
         }
     };
@@ -516,6 +627,8 @@ fn expand(input: TokenStream) -> syn::Result<TokenStream> {
 
             #sampler_methods
 
+            #texture_methods
+
             #field_methods
         }
     })
@@ -544,20 +657,92 @@ mod tests {
         for needle in [
             "struct EmbersParticleParams",
             "pub lift : f32",
-            "pub size_over_life : :: prism_particles :: curve :: CurveLut",
-            "pub color_over_life : :: prism_particles :: curve :: GradientLut",
-            ":: prism_particles :: curve :: ParticleCurve :: < f32 > :: bake (& self . size_over_life)",
-            ":: prism_particles :: curve :: ParticleGradient :: bake (& self . color_over_life)",
+            "pub size_over_life : [:: prism_particles :: __private :: Vec4 ; 16usize]",
+            "pub color_over_life : [:: prism_particles :: __private :: Vec4 ; 64usize]",
+            "bake_into (& self . size_over_life , & mut __p . size_over_life)",
+            "bake_into (& self . color_over_life , & mut __p . color_over_life)",
             "type Layout = Ember",
             "integrate : false",
-            "LutKind :: Curve",
-            "LutKind :: Gradient",
+            "LutKind :: Curve { samples : 64u32",
+            "LutKind :: Gradient { samples : 64u32 }",
             "HAS_VELOCITY",
         ] {
             assert!(out.contains(needle), "missing `{needle}` in {out}");
         }
         // The CPU-only field is not in the uniform.
         assert!(!out.contains("cpu_only"), "{out}");
+    }
+
+    #[test]
+    fn tables_follow_the_sample_count_and_the_value_type() {
+        let out = text(derive(quote! {
+            #[particles(shader = "x.wesl", capacity = 8)]
+            struct E {
+                #[curve(samples = 256)] a: ParticleCurve<f32>,
+                #[curve] b: ParticleCurve<Vec2>,
+                #[curve(samples = 8)] c: ParticleCurve<Vec3>,
+                #[gradient(samples = 16)] g: ParticleGradient,
+                #[param] flag: bool,
+            }
+        }));
+        assert!(!out.contains("compile_error"), "{out}");
+        for needle in [
+            "pub a : [:: prism_particles :: __private :: Vec4 ; 64usize]",
+            "pub b : [:: prism_particles :: __private :: Vec4 ; 32usize]",
+            "pub c : [:: prism_particles :: __private :: Vec4 ; 8usize]",
+            "pub g : [:: prism_particles :: __private :: Vec4 ; 16usize]",
+            "pub flag : u32",
+            "u32 :: from (self . flag)",
+            "LutKind :: Curve { samples : 256u32 , value : :: prism_particles :: LutValue :: F32 }",
+            "LutKind :: Gradient { samples : 16u32 }",
+        ] {
+            assert!(out.contains(needle), "missing `{needle}` in {out}");
+        }
+    }
+
+    #[test]
+    fn textures_become_bindings_and_handles() {
+        let out = text(derive(quote! {
+            #[particles(shader = "vfx/n.wesl", capacity = 8)]
+            struct N {
+                #[param] speed: f32,
+                #[texture(sampler)] noise: Handle<Image>,
+                #[texture(dim = "3d")] volume: Handle<Image>,
+            }
+        }));
+        assert!(!out.contains("compile_error"), "{out}");
+        for needle in [
+            "fn textures () -> :: std :: vec :: Vec < :: prism_particles :: TextureBinding >",
+            "name : \"noise\"",
+            "sampler_name : \"noise_sampler\"",
+            "d3 : false , sampler : true",
+            "d3 : true , sampler : false",
+            "fn texture_handles (& self)",
+            "Clone :: clone (& self . noise)",
+        ] {
+            assert!(out.contains(needle), "missing `{needle}` in {out}");
+        }
+        // Handles are not uniform fields.
+        assert!(!out.contains("pub noise"), "{out}");
+        // Not more than four, and a name the generated WESL already uses.
+        let e = text(derive(quote! {
+            #[particles(shader = "x.wesl", capacity = 8)]
+            struct E {
+                #[texture] a: Handle<Image>, #[texture] b: Handle<Image>, #[texture] c: Handle<Image>,
+                #[texture] d: Handle<Image>, #[texture] e: Handle<Image>,
+            }
+        }));
+        assert!(e.contains("at most 4 `#[texture]`"), "{e}");
+        let e = text(derive(quote! {
+            #[particles(shader = "x.wesl", capacity = 8)]
+            struct E { #[texture] params: Handle<Image> }
+        }));
+        assert!(e.contains("already a name"), "{e}");
+        let e = text(derive(quote! {
+            #[particles(shader = "x.wesl", capacity = 8)]
+            struct E { #[texture(dim = "cube")] t: Handle<Image> }
+        }));
+        assert!(e.contains("`dim` must be one of"), "{e}");
     }
 
     #[test]
@@ -593,12 +778,14 @@ mod tests {
         assert!(e.contains("ParticleModule: unknown argument"), "{e}");
         let e = text(derive(quote! {
             #[particles(shader = "x.wesl", capacity = 8)]
-            struct E { #[curve(samples = 256)] c: ParticleCurve<f32> }
+            struct E { #[curve(samples = 7)] c: ParticleCurve<f32> }
         }));
-        assert!(
-            e.contains("takes no arguments") && e.contains("64-sample"),
-            "{e}"
-        );
+        assert!(e.contains("takes a multiple of 4"), "{e}");
+        let e = text(derive(quote! {
+            #[particles(shader = "x.wesl", capacity = 8)]
+            struct E { #[curve] c: ParticleCurve<Vec4> }
+        }));
+        assert!(e.contains("`ParticleCurve<Vec3>`"), "{e}");
         let e = text(derive(quote! {
             #[particles(shader = "x.wesl", capacity = 8)]
             struct E { #[curve] params: ParticleCurve<f32> }

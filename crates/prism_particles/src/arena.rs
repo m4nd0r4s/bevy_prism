@@ -1855,8 +1855,11 @@ fn prepare<M: ParticleModule>(
         }
         a.step(&frusta, dt_frame, now, frame_count.0, &mut gpu);
         let Some(g) = a.gpu.as_ref() else { continue };
+        let textures: Vec<AssetId<Image>> =
+            module.texture_handles().iter().map(Handle::id).collect();
         let step = TypeStep {
             key,
+            textures,
             n_rows: a.hw,
             n_spawn: a.requests.iter().map(|r| r.count).sum(),
             n_requests: a.requests.len() as u32,

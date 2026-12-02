@@ -69,6 +69,26 @@ pub unsafe trait GpuType: GpuLayout + bytemuck::Pod + Send + Sync {
     }
 }
 
+/// A member of a `#[derive(GpuType)]` struct, for reading and writing it **by name** (a
+/// `#[param]` of a custom type in a particle module's schema and `.vfx.ron`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GpuMember {
+    /// The field's name.
+    pub name: &'static str,
+    /// Its WGSL type (`f32`, `vec3<f32>`, `array<..>`, a struct's name).
+    pub wgsl: String,
+    /// Byte offset in the Rust struct (equal to the WGSL offset, which the derive checks).
+    pub offset: usize,
+    /// Bytes the field occupies.
+    pub size: usize,
+}
+
+/// A named-field struct made by `#[derive(GpuType)]`: its members, by name.
+pub trait GpuStruct: GpuType {
+    /// The real fields (not the padding the derive inserts), in declaration order.
+    fn members() -> Vec<GpuMember>;
+}
+
 macro_rules! prim {
     ($t:ty, $size:expr, $wsize:expr, $align:expr, $kind:ident, $name:expr) => {
         impl GpuLayout for $t {

@@ -46,7 +46,11 @@
 //! | Field | In the uniform | Size |
 //! |---|---|---|
 //! | `#[curve] c: ParticleCurve<f32>` | `array<vec4<f32>, 16>`: four samples per `vec4`, sample `i` at `[i / 4][i % 4]` | 256 B |
+//! | `#[curve] c: ParticleCurve<Vec2>` | `array<vec4<f32>, 32>`: two samples per `vec4` (`.xy`, then `.zw`) | 512 B |
+//! | `#[curve] c: ParticleCurve<Vec3>` | `array<vec4<f32>, 64>`: one sample per `vec4` (`.xyz`) | 1 KiB |
 //! | `#[gradient] g: ParticleGradient` | `array<vec4<f32>, 64>`: one RGBA sample per `vec4` | 1 KiB |
+//!
+//! (The sizes are for the default 64 samples.)
 //!
 //! The generated WESL module (`prism_generated::<module>`) has one function per field,
 //! `<field>(t: f32) -> f32` for a curve and `<field>(t: f32) -> vec4<f32>` for a gradient, which
@@ -57,17 +61,103 @@
 //! Why a uniform and not a texture or a storage buffer: the simulation kernel already uses the
 //! 8 storage buffers the WebGPU default allows (decision in the proposal, §2.2), a uniform array
 //! needs no extra binding, and 64 samples are plenty for a smooth curve over a particle's life.
-//! The sample count is fixed in V1 (`#[curve(samples = N)]` is rejected with a pointer to this
-//! paragraph).
+//! The sample count is 64 unless the field says `#[curve(samples = N)]` (or `#[gradient(samples =
+//! N)]`; a multiple of 4 up to 1024): the table in the uniform and the generated function follow
+//! it. A curve of `Vec2` or `Vec3` values (`ParticleCurve<Vec2>`) is baked the same way, one
+//! `vec4` per sample (two samples per `vec4` for a `Vec2`), and its generated function returns the
+//! `vec2` or `vec3`. All the tables of a module share the params uniform (64 KiB at most).
 //!
 //! The CPU functions ([`ParticleCurve::sample`], [`ParticleGradient::sample`]) and the table ([`ParticleCurve::bake`],
 //! [`ParticleCurve::sample_baked`]) are the reference the GPU is tested against.
 
 use bevy::color::LinearRgba;
-use bevy::math::Vec4;
+use bevy::math::{Vec2, Vec3, Vec4};
 
-/// Samples in a baked curve or gradient. Fixed in V1.
+/// Samples in a baked curve or gradient unless the field says `samples = N`.
 pub const LUT_SAMPLES: usize = 64;
+
+/// The most samples a table can have (`#[curve(samples = N)]`).
+pub const MAX_LUT_SAMPLES: usize = 1024;
+
+/// A value a [`ParticleCurve`] can interpolate and bake: `f32`, `Vec2` or `Vec3`.
+pub trait CurveValue: Copy + PartialEq + std::fmt::Debug {
+    /// Samples a `vec4` of a baked table holds (`4` for an `f32`, `2` for a `Vec2`, `1` for a
+    /// `Vec3`).
+    const PER_VEC4: usize;
+    /// The value `a + (b - a) * f`.
+    fn lerp(a: Self, b: Self, f: f32) -> Self;
+    /// Whether the value is finite.
+    fn is_finite(&self) -> bool;
+    /// Stores sample `i` into the table.
+    fn store(self, i: usize, out: &mut [Vec4]);
+    /// Reads sample `i` of the table.
+    fn load(i: usize, table: &[Vec4]) -> Self;
+}
+
+impl CurveValue for f32 {
+    const PER_VEC4: usize = 4;
+    fn lerp(a: Self, b: Self, f: f32) -> Self {
+        a + (b - a) * f
+    }
+    fn is_finite(&self) -> bool {
+        f32::is_finite(*self)
+    }
+    fn store(self, i: usize, out: &mut [Vec4]) {
+        out[i / 4][i % 4] = self;
+    }
+    fn load(i: usize, table: &[Vec4]) -> Self {
+        table[i / 4][i % 4]
+    }
+}
+
+impl CurveValue for Vec2 {
+    const PER_VEC4: usize = 2;
+    fn lerp(a: Self, b: Self, f: f32) -> Self {
+        a + (b - a) * f
+    }
+    fn is_finite(&self) -> bool {
+        Vec2::is_finite(*self)
+    }
+    fn store(self, i: usize, out: &mut [Vec4]) {
+        let v = &mut out[i / 2];
+        if i.is_multiple_of(2) {
+            v.x = self.x;
+            v.y = self.y;
+        } else {
+            v.z = self.x;
+            v.w = self.y;
+        }
+    }
+    fn load(i: usize, table: &[Vec4]) -> Self {
+        let v = table[i / 2];
+        if i.is_multiple_of(2) {
+            Vec2::new(v.x, v.y)
+        } else {
+            Vec2::new(v.z, v.w)
+        }
+    }
+}
+
+impl CurveValue for Vec3 {
+    const PER_VEC4: usize = 1;
+    fn lerp(a: Self, b: Self, f: f32) -> Self {
+        a + (b - a) * f
+    }
+    fn is_finite(&self) -> bool {
+        Vec3::is_finite(*self)
+    }
+    fn store(self, i: usize, out: &mut [Vec4]) {
+        out[i] = self.extend(0.0);
+    }
+    fn load(i: usize, table: &[Vec4]) -> Self {
+        table[i].truncate()
+    }
+}
+
+/// The `vec4`s a curve of `T` with `samples` samples takes in the params uniform.
+pub const fn curve_vec4s<T: CurveValue>(samples: usize) -> usize {
+    samples.div_ceil(T::PER_VEC4)
+}
 
 /// A baked [`ParticleCurve`]: four samples per `vec4`.
 pub type CurveLut = [Vec4; LUT_SAMPLES / 4];
@@ -87,8 +177,8 @@ pub enum Interpolation {
 
 /// A function of `t` in `[0, 1]` (usually the fraction of a particle's life) defined by keys.
 ///
-/// `t` outside the first and last key is clamped to their values. Only `ParticleCurve<f32>` can be baked
-/// for the GPU in V1.
+/// `t` outside the first and last key is clamped to their values. `T` is `f32`, `Vec2` or `Vec3`
+/// (a [`CurveValue`]); each can be baked for the GPU.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ParticleCurve<T = f32> {
     keys: Vec<(f32, T)>,
@@ -114,9 +204,23 @@ impl Default for ParticleCurve<f32> {
     }
 }
 
-impl ParticleCurve<f32> {
+impl Default for ParticleCurve<Vec2> {
+    /// The constant `(1, 1)`.
+    fn default() -> Self {
+        Self::constant(Vec2::ONE)
+    }
+}
+
+impl Default for ParticleCurve<Vec3> {
+    /// The constant `(1, 1, 1)`.
+    fn default() -> Self {
+        Self::constant(Vec3::ONE)
+    }
+}
+
+impl<T: CurveValue> ParticleCurve<T> {
     /// The same value everywhere.
-    pub fn constant(value: f32) -> Self {
+    pub fn constant(value: T) -> Self {
         Self {
             keys: vec![(0.0, value)],
             interpolation: Interpolation::Linear,
@@ -124,7 +228,7 @@ impl ParticleCurve<f32> {
     }
 
     /// From `a` at `t = 0` to `b` at `t = 1`.
-    pub fn linear(a: f32, b: f32) -> Self {
+    pub fn linear(a: T, b: T) -> Self {
         Self::keys([(0.0, a), (1.0, b)])
     }
 
@@ -133,8 +237,8 @@ impl ParticleCurve<f32> {
     /// # Panics
     ///
     /// With no keys, or a non-finite `t` or value.
-    pub fn keys(keys: impl IntoIterator<Item = (f32, f32)>) -> Self {
-        let mut keys: Vec<(f32, f32)> = keys.into_iter().collect();
+    pub fn keys(keys: impl IntoIterator<Item = (f32, T)>) -> Self {
+        let mut keys: Vec<(f32, T)> = keys.into_iter().collect();
         assert!(
             !keys.is_empty(),
             "ParticleCurve::keys: at least one key is needed"
@@ -162,7 +266,7 @@ impl ParticleCurve<f32> {
     }
 
     /// The value at `t` (clamped to the first and last key).
-    pub fn sample(&self, t: f32) -> f32 {
+    pub fn sample(&self, t: f32) -> T {
         let k = &self.keys;
         if t <= k[0].0 {
             return k[0].1;
@@ -177,25 +281,41 @@ impl ParticleCurve<f32> {
         if self.interpolation == Interpolation::Smooth {
             f = f * f * (3.0 - 2.0 * f);
         }
-        a.1 + (b.1 - a.1) * f
+        T::lerp(a.1, b.1, f)
     }
 
-    /// The table the GPU samples: [`LUT_SAMPLES`] values at `t = i / (LUT_SAMPLES - 1)`, four per
-    /// `vec4`.
+    /// Bakes the curve into `out`: `out.len() * T::PER_VEC4` samples at `t = i / (samples - 1)`
+    /// (the table a `#[curve(samples = N)]` field holds in the params uniform).
+    pub fn bake_into(&self, out: &mut [Vec4]) {
+        let samples = out.len() * T::PER_VEC4;
+        let denom = samples.saturating_sub(1).max(1) as f32;
+        for i in 0..samples {
+            self.sample(i as f32 / denom).store(i, out);
+        }
+    }
+
+    /// What the GPU computes for a table of any size: linear interpolation of the baked `table` at
+    /// `t`.
+    pub fn sample_table(table: &[Vec4], t: f32) -> T {
+        let samples = table.len() * T::PER_VEC4;
+        let (i0, i1, f) = lut_coord_n(t, samples);
+        T::lerp(T::load(i0, table), T::load(i1, table), f)
+    }
+}
+
+impl ParticleCurve<f32> {
+    /// The 64-sample table the GPU samples by default: values at `t = i / (LUT_SAMPLES - 1)`, four
+    /// per `vec4`.
     pub fn bake(&self) -> CurveLut {
         let mut out = [Vec4::ZERO; LUT_SAMPLES / 4];
-        for i in 0..LUT_SAMPLES {
-            out[i / 4][i % 4] = self.sample(i as f32 / (LUT_SAMPLES - 1) as f32);
-        }
+        self.bake_into(&mut out);
         out
     }
 
     /// What the GPU computes: linear interpolation of the baked table at `t`. Differs from
     /// [`ParticleCurve::sample`] by at most the curve's variation within one sample step.
     pub fn sample_baked(lut: &CurveLut, t: f32) -> f32 {
-        let (i0, i1, f) = lut_coord(t);
-        let at = |i: usize| lut[i / 4][i % 4];
-        at(i0) + (at(i1) - at(i0)) * f
+        Self::sample_table(lut, t)
     }
 }
 
@@ -276,20 +396,32 @@ impl ParticleGradient {
         LinearRgba::new(c.x, c.y, c.z, c.w)
     }
 
-    /// The table the GPU samples: [`LUT_SAMPLES`] RGBA values at `t = i / (LUT_SAMPLES - 1)`.
+    /// Bakes the gradient into `out`: one RGBA sample per entry at `t = i / (out.len() - 1)` (the
+    /// table a `#[gradient(samples = N)]` field holds in the params uniform).
+    pub fn bake_into(&self, out: &mut [Vec4]) {
+        let denom = out.len().saturating_sub(1).max(1) as f32;
+        for (i, o) in out.iter_mut().enumerate() {
+            *o = to_vec4(self.sample(i as f32 / denom));
+        }
+    }
+
+    /// The 64-sample table the GPU samples by default: [`LUT_SAMPLES`] RGBA values at
+    /// `t = i / (LUT_SAMPLES - 1)`.
     pub fn bake(&self) -> GradientLut {
         let mut out = [Vec4::ZERO; LUT_SAMPLES];
-        for (i, o) in out.iter_mut().enumerate() {
-            let c = self.sample(i as f32 / (LUT_SAMPLES - 1) as f32);
-            *o = to_vec4(c);
-        }
+        self.bake_into(&mut out);
         out
+    }
+
+    /// What the GPU computes: linear interpolation of the baked table (of any size) at `t`.
+    pub fn sample_table(table: &[Vec4], t: f32) -> Vec4 {
+        let (i0, i1, f) = lut_coord_n(t, table.len());
+        table[i0] + (table[i1] - table[i0]) * f
     }
 
     /// What the GPU computes: linear interpolation of the baked table at `t`.
     pub fn sample_baked(lut: &GradientLut, t: f32) -> Vec4 {
-        let (i0, i1, f) = lut_coord(t);
-        lut[i0] + (lut[i1] - lut[i0]) * f
+        Self::sample_table(lut, t)
     }
 }
 
@@ -297,12 +429,17 @@ fn to_vec4(c: LinearRgba) -> Vec4 {
     Vec4::new(c.red, c.green, c.blue, c.alpha)
 }
 
-/// `(i0, i1, f)`: the two table entries around `t` and the blend between them. The same
-/// arithmetic as `bevy_prism::particles::over_life::lut_coord`.
+/// `(i0, i1, f)`: the two entries of a 64-sample table around `t` and the blend between them. The
+/// same arithmetic as `bevy_prism::particles::over_life::lut_coord`.
 pub fn lut_coord(t: f32) -> (usize, usize, f32) {
-    let x = t.clamp(0.0, 1.0) * (LUT_SAMPLES - 1) as f32;
+    lut_coord_n(t, LUT_SAMPLES)
+}
+
+/// [`lut_coord`] for a table of `samples` samples (`over_life::lut_coord_n` on the GPU).
+pub fn lut_coord_n(t: f32, samples: usize) -> (usize, usize, f32) {
+    let x = t.clamp(0.0, 1.0) * (samples - 1) as f32;
     let i0 = x as usize;
-    (i0, (i0 + 1).min(LUT_SAMPLES - 1), x - i0 as f32)
+    (i0, (i0 + 1).min(samples - 1), x - i0 as f32)
 }
 
 #[cfg(test)]
@@ -369,6 +506,6 @@ mod tests {
     #[test]
     #[should_panic(expected = "at least one key")]
     fn empty_curves_are_rejected() {
-        let _ = ParticleCurve::keys([]);
+        let _ = ParticleCurve::<f32>::keys([]);
     }
 }
