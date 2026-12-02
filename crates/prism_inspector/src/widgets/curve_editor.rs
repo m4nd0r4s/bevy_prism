@@ -960,7 +960,7 @@ pub fn spawn_curve_editor(
     commands.spawn((
         text(
             fonts,
-            "double-click adds · Delete removes · Shift snaps · arrows nudge · [ ] select · Ctrl+Z/C/V",
+            "dbl-click adds · Del removes · Shift snaps · arrows nudge · [ ] select",
             TextStyle::MonoDim,
         ),
         ChildOf(body),
@@ -1970,20 +1970,17 @@ pub(crate) fn sync_editors(
         let has_segment = sel + 1 < keys.len();
         if let Ok(mut t) = texts.get_mut(ids.seg_label) {
             let s = if has_segment {
-                let own = editor
+                let how = editor
                     .curve
-                    .segment_override(sel)
-                    .map_or("default".to_string(), |m| m.name().to_lowercase());
-                format!(
-                    "segment {}→{}: {own} ({})",
-                    sel + 1,
-                    sel + 2,
-                    editor
-                        .curve
-                        .segment_interpolation(sel)
-                        .name()
-                        .to_lowercase()
-                )
+                    .segment_interpolation(sel)
+                    .name()
+                    .to_lowercase();
+                let kind = if editor.curve.segment_override(sel).is_some() {
+                    "own"
+                } else {
+                    "default"
+                };
+                format!("segment {}→{}: {how} ({kind})", sel + 1, sel + 2)
             } else {
                 "last key: no segment".to_string()
             };

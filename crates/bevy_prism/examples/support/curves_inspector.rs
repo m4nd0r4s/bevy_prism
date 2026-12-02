@@ -7,7 +7,15 @@
 //!    `size_over_life`; the module's curve changes and the lit area of the render grows;
 //! 3. **gradient**: a click on the unfolded strip adds a stop and the picker's hex field recolors
 //!    it; the module's gradient changes and the render turns green;
-//! 4. **no rebuild**: the `prism_*` pipelines are the same set, all `Ok`, before and after.
+//! 4. **segments, tangents, undo and the clipboard** (prism-9g0.20, .21): while the render turns
+//!    over after the curve edit, a segment becomes a `Step`, another a `Hermite` one whose tangent
+//!    handle is dragged, the curve is copied, three undos bring back the plain curve (one of them
+//!    through a real Ctrl+Z key event) and a paste brings the copy again, which one more undo
+//!    removes: the render check that follows still sees the plain curve;
+//! 5. **HDR** (prism-9g0.22): during the gradient's turnover a stop is set to 5.0 (the strip clips
+//!    it: the handle's edge turns orange and the panel names the peak), `Fit` sets the strip's
+//!    exposure, and an undo restores the green stop;
+//! 6. **no rebuild**: the `prism_*` pipelines are the same set, all `Ok`, before and after.
 //!
 //! The scene runs on the fixed 1/60 s step, so every wait is a number of frames that means the
 //! same simulated time at any frame rate. `PRISM_INSPECTOR_SHOTS=<folder>` saves a PNG of the panel
@@ -16,7 +24,9 @@
 use std::time::Duration;
 
 use bevy::camera::NormalizedRenderTarget;
-use bevy::input_focus::FocusLost;
+use bevy::input::ButtonState;
+use bevy::input::keyboard::{Key, KeyboardInput};
+use bevy::input_focus::{FocusLost, FocusedInput};
 use bevy::picking::backend::HitData;
 use bevy::picking::events::{
     Pointer, PointerClick, PointerDrag, PointerDragEnd, PointerDragStart, PointerPress,
@@ -25,15 +35,19 @@ use bevy::picking::pointer::{Location, PointerButton, PointerId};
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 use bevy::text::{EditableText, TextEdit};
-use bevy::ui_widgets::ValueChange;
+use bevy::ui_widgets::{Activate, ValueChange};
 use bevy_prism::example::ExampleCaptures;
 use bevy_prism::inspector::panels::particles::{ParticleField, ParticleSnapshot, SweepCheck};
 use bevy_prism::inspector::widgets::GradientEditor;
-use bevy_prism::inspector::widgets::color_picker::ColorPicker;
+use bevy_prism::inspector::widgets::color_picker::{ColorChange, ColorPicker};
 use bevy_prism::inspector::widgets::curve_editor::CurveEditorIds;
+use bevy_prism::inspector::widgets::curve_editor::KeyHandle;
+use bevy_prism::inspector::widgets::editing::EditorClipboard;
 use bevy_prism::inspector::widgets::gradient_editor::GradientEditorIds;
+use bevy_prism::inspector::widgets::gradient_editor::{StopHandle, peak};
 use bevy_prism::inspector::{InspectorUi, InspectorUiCommand, Panel};
 use bevy_prism::inspector_core::{PipelineStatus, PrismPipelines};
+use bevy_prism::particles::Interpolation;
 
 use super::CurveSparks;
 
@@ -208,6 +222,35 @@ fn drag(world: &mut World, entity: Entity, distance: Vec2) {
     world.trigger(PointerDragEnd { entity, pointer: pointer(), button, distance });
 }
 
+/// The key handles of the curve editor `root`, in key order.
+fn key_handles(world: &mut World, root: Entity) -> Vec<Entity> {
+    let mut q = world.query::<(Entity, &KeyHandle)>();
+    let mut v: Vec<_> =
+        q.iter(world).filter(|(_, h)| h.editor == root).map(|(e, h)| (h.index, e)).collect();
+    v.sort();
+    v.into_iter().map(|x| x.1).collect()
+}
+
+/// A key press on `focused`, as the keyboard dispatch sends it.
+fn key(world: &mut World, focused: Entity, code: KeyCode, logical: Key) {
+    let window = {
+        let mut q = world.query_filtered::<Entity, With<Window>>();
+        q.iter(world).next().unwrap_or(Entity::PLACEHOLDER)
+    };
+    world.trigger(FocusedInput::new(
+        focused,
+        KeyboardInput {
+            key_code: code,
+            logical_key: logical,
+            state: ButtonState::Pressed,
+            text: None,
+            repeat: false,
+            window,
+        },
+        window,
+    ));
+}
+
 /// The widget root of the field `name` that has the component `C`.
 fn field_root<C: Component>(world: &mut World, name: &str) -> Option<Entity> {
     let mut q = world.query::<(Entity, &ParticleField, &C)>();
@@ -331,16 +374,7 @@ pub fn run(world: &mut World) {
                 4 => shot(world, "particles_curve_open"),
                 6 => {
                     // Drag the middle key's handle up 40 px.
-                    let handles: Vec<Entity> = {
-                        let mut q = world.query::<(Entity, &bevy_prism::inspector::widgets::curve_editor::KeyHandle)>();
-                        let mut v: Vec<_> = q
-                            .iter(world)
-                            .filter(|(_, h)| h.editor == root)
-                            .map(|(e, h)| (h.index, e))
-                            .collect();
-                        v.sort();
-                        v.into_iter().map(|x| x.1).collect()
-                    };
+                    let handles: Vec<Entity> = { key_handles(world, root) };
                     let m = module(world).map(|m| m.size_over_life.key_list().to_vec());
                     world
                         .resource_mut::<InspectorScript>()
@@ -379,6 +413,101 @@ pub fn run(world: &mut World) {
                         .resource_mut::<InspectorScript>()
                         .ok(ok, format!("curve: the value field sets the key to 2.4 ({k:?})"));
                     shot(world, "particles_curve_edited");
+                }
+                // While the render turns over: segments, tangents, undo and the clipboard on the
+                // curve, all undone before the capture at the end of this phase.
+                20 => {
+                    let hs = key_handles(world, root);
+                    if hs.len() == 3 {
+                        world.trigger(PointerPress {
+                            entity: hs[1],
+                            pointer: pointer(),
+                            button: PointerButton::Primary,
+                            hit: hit(None),
+                            count: 1,
+                        });
+                        world.trigger(Activate { entity: ids.segments[3] });
+                    }
+                }
+                22 => {
+                    let c = module(world).map(|m| m.size_over_life.clone());
+                    let ok = c.as_ref().is_some_and(|c| {
+                        c.segment_override(1) == Some(Interpolation::Step)
+                            && c.sample(0.9) == c.key_list()[1].1
+                    });
+                    world.resource_mut::<InspectorScript>().ok(
+                        ok,
+                        "curve: the segment after the middle key became a Step (it holds 2.4 to the end)",
+                    );
+                    let hs = key_handles(world, root);
+                    world.trigger(PointerPress {
+                        entity: hs[0],
+                        pointer: pointer(),
+                        button: PointerButton::Primary,
+                        hit: hit(None),
+                        count: 1,
+                    });
+                    world.trigger(Activate { entity: ids.segments[4] });
+                }
+                26 => {
+                    let shown = world.get::<Node>(ids.tangent_handles[1]).map(|n| n.display);
+                    world.resource_mut::<InspectorScript>().ok(
+                        shown == Some(Display::Flex),
+                        format!("curve: a Hermite segment shows its tangent handle ({shown:?})"),
+                    );
+                    drag(world, ids.tangent_handles[1], Vec2::new(10.0, -24.0));
+                }
+                30 => {
+                    let t = module(world).and_then(|m| m.size_over_life.explicit_tangents(0));
+                    world.resource_mut::<InspectorScript>().ok(
+                        t.is_some_and(|(a, b)| a == b && a > 0.5),
+                        format!("curve: dragging the tangent handle set the key's slope ({t:?})"),
+                    );
+                    shot(world, "particles_curve_tangents");
+                    world.trigger(Activate { entity: ids.copy });
+                }
+                32 => {
+                    let copied = world.resource::<EditorClipboard>().curve.clone();
+                    let same = copied.as_ref() == module(world).map(|m| &m.size_over_life);
+                    world.resource_mut::<InspectorScript>().ok(
+                        same && copied.is_some_and(|c| c.has_extras()),
+                        "curve: Copy put the edited curve (with its Step and Hermite segments) on the clipboard",
+                    );
+                    // Three steps were made (the Step, the Hermite, the tangent drag): the buttons
+                    // undo two, a real Ctrl+Z key event on the plot the third.
+                    world.trigger(Activate { entity: ids.undo });
+                    world.trigger(Activate { entity: ids.undo });
+                    world.resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::ControlLeft);
+                    key(world, ids.plot, KeyCode::KeyZ, Key::Character("z".into()));
+                    world.resource_mut::<ButtonInput<KeyCode>>().release(KeyCode::ControlLeft);
+                }
+                36 => {
+                    let c = module(world).map(|m| m.size_over_life.clone());
+                    let ok = c.as_ref().is_some_and(|c| {
+                        !c.has_extras()
+                            && c.key_list().len() == 3
+                            && (c.key_list()[1].1 - 2.4).abs() < 1e-4
+                    });
+                    world.resource_mut::<InspectorScript>().ok(
+                        ok,
+                        "curve: three undos (two buttons, one Ctrl+Z) restored the plain 2.4 curve",
+                    );
+                    world.trigger(Activate { entity: ids.paste });
+                }
+                40 => {
+                    let has = module(world).is_some_and(|m| m.size_over_life.has_extras());
+                    world.resource_mut::<InspectorScript>().ok(
+                        has,
+                        "curve: Paste brought the copied curve back (Step and Hermite included)",
+                    );
+                    world.trigger(Activate { entity: ids.undo });
+                }
+                44 => {
+                    let plain = module(world).is_some_and(|m| !m.size_over_life.has_extras());
+                    world.resource_mut::<InspectorScript>().ok(
+                        plain,
+                        "curve: undoing the paste left the plain curve for the render check",
+                    );
                 }
                 s if s == 14 + TURNOVER => {
                     capture(world, "pc_curve");
@@ -462,6 +591,51 @@ pub fn run(world: &mut World) {
                     );
                     scroll_to(world, 330.0);
                     shot(world, "particles_gradient_open");
+                }
+                // While the render turns over: an HDR stop, the exposure, an undo.
+                20 => {
+                    world.trigger(ColorChange {
+                        entity: gids.picker,
+                        value: LinearRgba::new(5.0, 0.2, 0.1, 1.0),
+                        is_final: true,
+                    });
+                }
+                24 => {
+                    let p = module(world).map_or(0.0, |m| peak(&m.color_over_life));
+                    let orange = {
+                        let mut q = world.query::<(&StopHandle, &BorderColor)>();
+                        q.iter(world)
+                            .find(|(h, _)| h.editor == grad && h.index == 2)
+                            .map(|(_, b)| b.top.to_srgba())
+                    };
+                    world.resource_mut::<InspectorScript>().ok(
+                        p >= 5.0 && orange.is_some_and(|c| c.red > 0.9 && c.blue < 0.3),
+                        format!("gradient: an HDR stop (peak {p}) gets an orange handle edge ({orange:?})"),
+                    );
+                    shot(world, "particles_gradient_hdr");
+                    world.trigger(Activate { entity: gids.fit });
+                }
+                28 => {
+                    let e = world.get::<GradientEditor>(grad).map(|g| g.exposure);
+                    world.resource_mut::<InspectorScript>().ok(
+                        e.is_some_and(|e| (e + 5f32.log2()).abs() < 0.02),
+                        format!("gradient: Fit set the strip's exposure to -log2(peak) ({e:?})"),
+                    );
+                    shot(world, "particles_gradient_fitted");
+                    world.trigger(Activate { entity: gids.undo });
+                    if let Some(mut g) = world.get_mut::<GradientEditor>(grad) {
+                        g.exposure = 0.0;
+                    }
+                }
+                32 => {
+                    let green = module(world).is_some_and(|m| {
+                        let s = m.color_over_life.key_list();
+                        s.len() == 4 && s[2].1.green > 0.9 && peak(&m.color_over_life) <= 1.0
+                    });
+                    world.resource_mut::<InspectorScript>().ok(
+                        green,
+                        "gradient: the undo brought the green stop back before the render check",
+                    );
                 }
                 s if s == 14 + TURNOVER => {
                     capture(world, "pc_gradient");

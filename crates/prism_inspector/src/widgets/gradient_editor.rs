@@ -631,7 +631,7 @@ pub fn spawn_gradient_editor(
     commands.spawn((
         text(
             fonts,
-            "click the strip adds · Delete removes · Shift snaps · arrows nudge · [ ] select · Ctrl+Z/C/V",
+            "click adds · Del removes · Shift snaps · arrows nudge · [ ] select",
             TextStyle::MonoDim,
         ),
         ChildOf(body),
