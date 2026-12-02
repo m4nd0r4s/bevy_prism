@@ -3,7 +3,7 @@
 //! (comments, order, formatting, the other fields) byte for byte. [`write_value`] writes a module
 //! field's value the way the files do (`Keys([(0.0, 1.0), ..])`, `Rgba(..)`).
 //!
-//! The spans come from [`doc`](super::doc), the same reader the loader uses, so the editor sees
+//! The spans come from [`doc`], the same reader the loader uses, so the editor sees
 //! exactly the tree the loader builds from the file (before `inherits:` merges it).
 
 use std::fmt::Write as _;
@@ -451,10 +451,7 @@ mod tests {
         assert!(out.contains("duration: 3.0, // seconds") && out.contains("capacity: 1024,"));
         let e = apply(FILE, &[edit(&path(&["duration", "x"]), "1")]).unwrap_err();
         assert!(matches!(e, EditError::NotAContainer(_)), "{e}");
-        assert!(
-            matches!(apply("(a:", &[]), Ok(_)),
-            "no edits: nothing parsed"
-        );
+        assert!(apply("(a:", &[]).is_ok(), "no edits: nothing parsed");
         assert!(matches!(
             apply("(a:", &[edit(&path(&["a"]), "1")]),
             Err(EditError::Parse(_))

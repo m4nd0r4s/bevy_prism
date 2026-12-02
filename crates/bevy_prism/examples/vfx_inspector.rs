@@ -7,8 +7,10 @@
 //! - A particle emitter on an entity (a module built in code, for "Save as") and a few colliders and
 //!   a force field (to draw as gizmos).
 //!
-//!   BEVY_ASSET_ROOT=crates/bevy_prism PRISM_INSPECTOR=VFX \
-//!     cargo run -p bevy_prism --example vfx_inspector --features inspector
+//! ```sh
+//! BEVY_ASSET_ROOT=crates/bevy_prism PRISM_INSPECTOR=VFX \
+//!   cargo run -p bevy_prism --example vfx_inspector --features inspector
+//! ```
 //!
 //! Open the inspector (`F12`), go to **VFX**: drag the timeline (every player of the effect follows),
 //! tick *solo* or *mute* on an emitter or a track, change the `tint` parameter, press **Pick

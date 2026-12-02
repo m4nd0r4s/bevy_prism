@@ -238,6 +238,7 @@ fn on_confirm(
 }
 
 /// Updates the status line from what is typed (does the file exist?), and closes on `Esc`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn update(
     mut commands: Commands,
     keys: Option<Res<ButtonInput<KeyCode>>>,

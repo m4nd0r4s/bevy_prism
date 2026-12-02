@@ -1,10 +1,10 @@
 //! [`ParticleSim`]: a headless harness to run one particle module (or emitter) for N fixed
 //! steps and read the particles back, for unit-testing the `spawn()` and `update()` of your own
-//! [`ParticleModule`](prism_particles::ParticleModule)s (`docs/vfx-particles-proposal.md` §4.3,
+//! [`ParticleModule`]s (`docs/vfx-particles-proposal.md` §4.3,
 //! `docs/guide/vfx.md` "Testing a module").
 //!
 //! The sim plays the **owner** of one instance of the module's emitter type, the way
-//! [`VfxPlayer`](https://docs.rs/) does: every step it tells the arena the instance's clock and
+//! `VfxPlayer` does: every step it tells the arena the instance's clock and
 //! step, runs one frame of the headless app and checks that the arena processed it (a frame in
 //! which the shaders were still compiling is repeated, so the number of steps the particles saw is
 //! exactly the number you asked for). The clock is `step * dt` with `dt` fixed (default 1/60 s), so

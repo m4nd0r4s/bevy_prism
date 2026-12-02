@@ -198,7 +198,7 @@ fn saving_writes_only_what_changed_into_the_file_and_keeps_the_parent(gpu: &mut 
     );
     let module = asset_of(gpu, &vfx);
     assert_eq!(
-        vfx_of_module(gpu.world(), module).map(|(i, e)| (i, e)),
+        vfx_of_module(gpu.world(), module),
         Some((id, "core".into()))
     );
     assert_eq!(

@@ -16,7 +16,7 @@
 //!
 //! Like every panel, the controls send commands ([`VfxPanelCommand`]) and the tests and the
 //! example scripts use the same messages. The model is read each frame from
-//! [`VfxTools`](prism_vfx::tools::VfxTools) into [`VfxSnapshot`]; a read-only system fills it and
+//! [`VfxTools`] into [`VfxSnapshot`]; a read-only system fills it and
 //! an ordinary system builds and syncs the widgets from it, so a widget is only rebuilt when the
 //! structure of what it shows changes.
 
@@ -275,10 +275,10 @@ pub(crate) fn collect(
     }));
     snap.model = model;
     snap.rows = rows;
-    if let Some(n) = nan {
-        if snap.nan != *n {
-            snap.nan = n.clone();
-        }
+    if let Some(n) = nan
+        && snap.nan != *n
+    {
+        snap.nan = n.clone();
     }
     if let Some(p) = pick {
         snap.picked = p.picked.clone();

@@ -27,7 +27,7 @@
 //! way are put back, so a drag in progress is not undone by the echo of the previous save. A reload
 //! with any other text is an external edit and wins, as it always did.
 //!
-//! The files are read and written through [`MatSaveStore`](prism_asset::save::MatSaveStore), the
+//! The files are read and written through [`MatSaveStore`], the
 //! same store as the materials' save-back (a test or an editor integration points it elsewhere).
 
 use std::collections::HashMap;

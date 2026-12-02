@@ -100,6 +100,7 @@ pub fn cursor_to_pixel(
 }
 
 /// Left click on the scene (not on the UI) → `SelectPixel` on the 3D camera under the cursor.
+#[allow(clippy::too_many_arguments)]
 fn click_to_select(
     mouse: Option<Res<ButtonInput<MouseButton>>>,
     windows: Query<&Window, With<PrimaryWindow>>,
