@@ -25,7 +25,7 @@ use bevy::prelude::*;
 use bevy_prism::example::{
     ExampleCaptureCamera, ExampleCheck, PrismExamplePlugin, fixed_step_under_check,
 };
-use bevy_prism::particles::{ParticleCurve, ParticleGradient, Spawn};
+use bevy_prism::particles::{Bounds, ParticleCurve, ParticleGradient, Spawn};
 use bevy_prism::prelude::*;
 
 const N: u32 = 1 << 20;
@@ -99,16 +99,19 @@ fn setup(
         ]),
         fade: ParticleCurve::keys([(0.0, 1.0), (0.6, 0.85), (1.0, 0.0)]),
     };
+    let mut emitter = Emitter::new(effects.add(fountain))
+        .spawn(Spawn::rate(400_000.0))
+        .sort(ParticleSort::BackToFront)
+        .collision(ParticleCollision { floor: Some(0.0), ..default() })
+        .render(ParticleRender::billboard(spark))
+        .with_stats();
+    // `PRISM_PARTICLES_GPU_BOUNDS=1` measures the cost of the GPU bounds reduction on the 1M fountain
+    // (compare the GPU time with and without).
+    if std::env::var_os("PRISM_PARTICLES_GPU_BOUNDS").is_some() {
+        emitter = emitter.bounds(Bounds::gpu(1.0));
+    }
     types
-        .define(
-            &FOUNTAIN,
-            Emitter::new(effects.add(fountain))
-                .spawn(Spawn::rate(400_000.0))
-                .sort(ParticleSort::BackToFront)
-                .collision(ParticleCollision { floor: Some(0.0), ..default() })
-                .render(ParticleRender::billboard(spark))
-                .with_stats(),
-        )
+        .define(&FOUNTAIN, emitter)
         .expect("the module is registered");
     commands.spawn((
         VfxPlayer::new(sets.add(EmitterSet::single_of(FOUNTAIN))),
