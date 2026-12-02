@@ -635,6 +635,20 @@ impl ParticleTypes {
         self.order.iter()
     }
 
+    /// The types whose emitter uses the module named `module` (`ParticleModule::NAME`), in the
+    /// order they were defined: how to find the (unnamed) types a `Vfx` made for its emitters.
+    pub fn types_of_module(&self, module: &str) -> Vec<EmitterType> {
+        self.order
+            .iter()
+            .filter(|t| {
+                self.arenas
+                    .get(*t)
+                    .is_some_and(|a| a.def.module_name() == module)
+            })
+            .copied()
+            .collect()
+    }
+
     /// Makes `child` a sub-emitter of `parent`: `per_death` particles of a `child` instance spawn
     /// where each particle of the linked `parent` instance dies, in the same frame (link the
     /// instances with [`link_instances`](Self::link_instances)). A parent has up to four
@@ -1695,7 +1709,14 @@ mod tests {
         let mut t = 0.0f32;
         for _ in 0..steps {
             t += dt;
-            let n = spawn_counts(spawns, &mut acc, prev.max(t - MAX_SPAWN_SPAN), t, 0.0, scale);
+            let n = spawn_counts(
+                spawns,
+                &mut acc,
+                prev.max(t - MAX_SPAWN_SPAN),
+                t,
+                0.0,
+                scale,
+            );
             for (a, b) in total.iter_mut().zip(n) {
                 *a += b;
             }
@@ -1714,7 +1735,10 @@ mod tests {
         let full = run_scaled(&spawns, 60, 1.0 / 60.0, 1.0);
         assert!((399..=400).contains(&full[0]), "{full:?}");
         let quarter = run_scaled(&spawns, 60, 1.0 / 60.0, 0.25);
-        assert!((99..=100).contains(&quarter[0]), "a quarter of 400/s: {quarter:?}");
+        assert!(
+            (99..=100).contains(&quarter[0]),
+            "a quarter of 400/s: {quarter:?}"
+        );
         // 100 -> 25 and the lone particle of the second burst stays one.
         assert_eq!(quarter[1], 25 + 1, "{quarter:?}");
         assert_eq!(quarter[2], 0);
