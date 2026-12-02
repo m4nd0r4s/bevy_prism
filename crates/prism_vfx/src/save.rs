@@ -115,8 +115,12 @@ struct Pending {
     hash: u64,
     vfx: AssetId<Vfx>,
     frames: u32,
-    /// The live values of every module field, refreshed every frame until the echo arrives.
-    values: Vec<(UntypedAssetId, &'static str, &'static str, FieldValue)>,
+    /// The live values of every module field in each of the last frames (the newest last). A
+    /// reload replaces the modules' values a frame or two before the asset event that tells us it
+    /// was our echo arrives, so the values to put back are the **oldest** of these: from before the
+    /// reload landed.
+    history:
+        std::collections::VecDeque<Vec<(UntypedAssetId, &'static str, &'static str, FieldValue)>>,
 }
 
 /// The saves in flight, and what the guard against self-triggered reloads did.
@@ -133,6 +137,8 @@ pub struct VfxSaves {
 
 /// Frames a save waits for its echo (the app may not watch files at all).
 const ECHO_FRAMES: u32 = 600;
+/// Frames of live values kept while a save's echo is on the way.
+const HISTORY_FRAMES: usize = 4;
 
 fn store(world: &mut World) -> Arc<dyn MatStore> {
     if let Some(s) = world.get_resource::<MatSaveStore>() {
@@ -354,7 +360,6 @@ pub fn save_vfx(world: &mut World, id: AssetId<Vfx>) -> Result<VfxSaveReport, Vf
                 file: path.to_string(),
                 message,
             })?;
-        let values = snapshot(world, id);
         let mut saves = world.get_resource_or_init::<VfxSaves>();
         saves.saves += 1;
         saves.pending.insert(
@@ -363,7 +368,7 @@ pub fn save_vfx(world: &mut World, id: AssetId<Vfx>) -> Result<VfxSaveReport, Vf
                 hash: text_hash(&new),
                 vfx: id,
                 frames: 0,
-                values,
+                history: Default::default(),
             },
         );
     }
@@ -504,9 +509,6 @@ fn track_pending(world: &mut World) {
     if saves.pending.is_empty() {
         return;
     }
-    // An effect that was (re)loaded since the last frame has just replaced its modules' values:
-    // the values kept from before are the ones to put back, so they are not refreshed this frame.
-    let reloaded = world.resource_ref::<Assets<Vfx>>().is_changed();
     let ids: Vec<(AssetPath<'static>, AssetId<Vfx>)> = saves
         .pending
         .iter()
@@ -520,8 +522,11 @@ fn track_pending(world: &mut World) {
     for (path, values) in fresh {
         if let Some(p) = saves.pending.get_mut(&path) {
             p.frames += 1;
-            if !reloaded && !values.is_empty() {
-                p.values = values;
+            if !values.is_empty() {
+                p.history.push_back(values);
+                while p.history.len() > HISTORY_FRAMES {
+                    p.history.pop_front();
+                }
             }
         }
     }
@@ -552,7 +557,10 @@ fn guard_self_reloads(world: &mut World, mut cursor: Local<MessageCursor<AssetEv
         let Some(pending) = world.resource::<VfxSaves>().pending.get(&path) else {
             continue;
         };
-        let (hash, values) = (pending.hash, pending.values.clone());
+        let (hash, values) = (
+            pending.hash,
+            pending.history.front().cloned().unwrap_or_default(),
+        );
         let store = store(world);
         let ours = store.read(&path).is_ok_and(|text| text_hash(&text) == hash);
         if !ours {

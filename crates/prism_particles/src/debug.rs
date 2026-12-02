@@ -352,6 +352,7 @@ mod off {
 }
 
 #[cfg(feature = "debug")]
+#[allow(clippy::field_reassign_with_default)] // the uniform structs carry padding fields
 mod gpu {
     use std::sync::Arc;
 

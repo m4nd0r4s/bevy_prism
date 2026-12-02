@@ -242,13 +242,19 @@ fn saving_writes_only_what_changed_into_the_file_and_keeps_the_parent(gpu: &mut 
         .resource::<AssetServer>()
         .reload("vfx/tmp_save.vfx.ron");
     set(gpu, &vfx, "lift", FieldValue::param(4.5f32));
-    gpu.update_until("the echo of our own save", 900, |w: &mut World| {
-        w.resource::<VfxSaves>().self_reloads > 0
-    });
+    let mut trace = Vec::new();
+    for _ in 0..900 {
+        gpu.update();
+        let saves = gpu.world().resource::<VfxSaves>();
+        trace.push((lift(gpu, &vfx), saves.self_reloads, saves.restored_fields));
+        if saves.self_reloads > 0 && trace.len() > 6 {
+            break;
+        }
+    }
     let saves = gpu.world().resource::<VfxSaves>();
     assert!(
         saves.self_reloads == 1 && saves.restored_fields >= 1,
-        "{saves:?}"
+        "{saves:?} (lift, echoes, restored) per frame: {trace:?}"
     );
     assert_eq!(lift(gpu, &vfx), Some(4.5), "the edit survived the echo");
     // And the saved ones are what the file says.
