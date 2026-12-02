@@ -25,6 +25,14 @@ pub use wesl;
 
 use wesl::syntax::{ModulePath, PathOrigin};
 
+/// The text of a WESL or WGSL shader (`None` for GLSL and SPIR-V).
+pub fn source_text(shader: &Shader) -> Option<&str> {
+    match &shader.source {
+        Source::Wesl(s) | Source::Wgsl(s) => Some(s),
+        _ => None,
+    }
+}
+
 /// Replica of `bevy_shader::shader_cache::wesl_module_path` (which is `pub(crate)`).
 ///
 /// Converts a [`Shader`]'s `import_path` into the WESL module path it can be imported by

@@ -36,7 +36,7 @@ pub use gate::{GatePreview, GateReport, GateStats, GateValidator, ShaderGate, Sh
 pub use modules::{
     GeneratedModules, GeneratedModulesAppExt, PrismShaderSettings, module_asset_path,
 };
-pub use prism_bevy_compat::shader::ShaderDefVal;
+pub use prism_bevy_compat::shader::{ShaderDefVal, source_text as shader_source_text};
 pub use reflection::{
     BINDING_MISMATCH, BindingInfo, BindingKind, Dim, EntryPointInfo, MISSING_IMPORT, MemberInfo,
     OverrideInfo, ReflectOptions, SampleKind, ShaderReflection, Stage, StorageAccess, StructInfo,

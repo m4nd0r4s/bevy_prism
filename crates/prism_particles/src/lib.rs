@@ -79,6 +79,7 @@ pub mod debug;
 pub mod emitter;
 pub mod entity;
 pub mod fields;
+mod imports;
 mod kernels;
 pub mod layout;
 mod library;
@@ -199,7 +200,11 @@ impl ParticleModuleAppExt for App {
             self.world_mut()
                 .resource_mut::<UserModules>()
                 .0
-                .push(h.untyped());
+                .push(h.clone().untyped());
+            self.world_mut()
+                .get_resource_or_init::<imports::UserModuleChecks>()
+                .0
+                .push(imports::UserModuleCheck::of::<M>(h));
         }
         self
     }
@@ -213,6 +218,8 @@ pub struct PrismParticlesPlugin;
 impl Plugin for PrismParticlesPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<UserModules>();
+        app.init_resource::<imports::UserModuleChecks>();
+        app.add_systems(Update, imports::check_user_imports);
         if app.world().contains_resource::<Assets<Shader>>() {
             use prism_gpu::GpuTypeAppExt;
             app.register_gpu_type::<Particle>()
