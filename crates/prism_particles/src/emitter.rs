@@ -413,6 +413,50 @@ impl Emitter {
         self
     }
 
+    /// A hash of everything a type's arena is **built from** and cannot change under live
+    /// instances: the module asset and type, the capacity, the budget, the emit slices, the
+    /// stats stage, the sort order, whether it has bounds at all, and the renderer (its
+    /// material, shape, stretch and mesh). Two emitters with the same key can swap through
+    /// [`ParticleTypes::redefine_live`](crate::ParticleTypes::redefine_live) (a hot reload that
+    /// only touched spawners, parameters or tracks); a different key needs the type removed and
+    /// defined again.
+    pub fn structure_key(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.type_id.hash(&mut h);
+        self.module.id().hash(&mut h);
+        self.module_collides.hash(&mut h);
+        self.instance_capacity().hash(&mut h);
+        self.budget.hash(&mut h);
+        self.emit_slices.hash(&mut h);
+        self.stats.hash(&mut h);
+        (self.sort as u8).hash(&mut h);
+        (self.bounds == Bounds::None).hash(&mut h);
+        match &self.render {
+            Some(r) => r.identity().hash(&mut h),
+            None => 0u64.hash(&mut h),
+        }
+        h.finish()
+    }
+
+    /// The emitter with its budget (if one was set) multiplied by `scale`, at least one particle:
+    /// what a quality setting does to a type when it is created. The default budget, one slice, is
+    /// left alone.
+    pub fn scaled_budget(mut self, scale: f32) -> Self {
+        if (scale - 1.0).abs() > f32::EPSILON
+            && let Some(b) = self.budget
+        {
+            self.budget = Some(((b as f32 * scale.max(0.0)) as u32).max(1));
+        }
+        self
+    }
+
+    /// The module's name (`ParticleModule::NAME`): what [`ParticleModuleRegistry::find`](crate::ParticleModuleRegistry::find)
+    /// looks up.
+    pub fn module_name(&self) -> &'static str {
+        self.module_name
+    }
+
     /// The module asset.
     pub fn module(&self) -> &UntypedHandle {
         &self.module

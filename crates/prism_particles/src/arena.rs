@@ -107,6 +107,10 @@ pub struct InstanceInput {
     /// Spawns the owner requests, on top of the spawners (a `ParticleEffect`'s rate accumulator).
     /// They **accumulate** until a frame is recorded, so none is lost while the shaders compile.
     pub extra_spawns: u32,
+    /// Scales the spawners (rates, per-meter and bursts; not `Spawn::on_death_of`): `1` is the
+    /// emitter as defined, `0.25` a quarter of the particles. A burst never rounds down to nothing
+    /// while the scale is above zero. It is what a quality setting and a distance LOD turn.
+    pub spawn_scale: f32,
 }
 
 impl Default for InstanceInput {
@@ -122,6 +126,7 @@ impl Default for InstanceInput {
             user: 0,
             seed: 0,
             extra_spawns: 0,
+            spawn_scale: 1.0,
         }
     }
 }
@@ -591,6 +596,29 @@ impl ParticleTypes {
         if let Some(a) = self.arenas.get_mut(ty) {
             a.def.collision = collision;
         }
+    }
+
+    /// Replaces what an arena reads **every frame** in the definition of `ty` with `emitter`'s:
+    /// the spawners, `max_lifetime`, the bounds, `simulate_when_culled`, `max_emits_per_frame`,
+    /// the collision response, the seed and the budget policy. Live instances keep their
+    /// particles and their clocks (a hot reload of an effect's schedule). Everything the arena
+    /// was built from (the module type, the capacity, the budget, the renderer and its material,
+    /// the sort order, the stats stage) cannot change under live instances: the caller compares
+    /// those and removes and redefines the type when they differ. Returns `false` if `ty` is not
+    /// defined.
+    pub fn redefine_live(&mut self, ty: &EmitterType, emitter: &Emitter) -> bool {
+        let Some(a) = self.arenas.get_mut(ty) else {
+            return false;
+        };
+        a.def.spawns = emitter.spawns.clone();
+        a.def.max_lifetime = emitter.max_lifetime;
+        a.def.bounds = emitter.bounds;
+        a.def.simulate_when_culled = emitter.simulate_when_culled;
+        a.def.max_emits_per_frame = emitter.max_emits_per_frame;
+        a.def.collision = emitter.collision;
+        a.def.seed = emitter.seed;
+        a.def.policy = emitter.policy;
+        true
     }
 
     /// Asks for the type's counters to be read back (an owner that finds the end of an instance by
@@ -1209,7 +1237,9 @@ pub(crate) fn spawn_counts(
     prev: f32,
     time: f32,
     moved: f32,
+    scale: f32,
 ) -> Vec<u32> {
+    let scale = scale.max(0.0);
     let mut out = Vec::with_capacity(spawns.len());
     for (i, s) in spawns.iter().enumerate() {
         // The part of (prev, time] inside the window.
@@ -1218,25 +1248,36 @@ pub(crate) fn spawn_counts(
         let span = (time.min(w1) - prev.max(w0).max(0.0)).max(0.0);
         let n = match &s.kind {
             SpawnKind::Rate(r) => {
-                acc[i] += r.max(0.0) * span;
+                acc[i] += r.max(0.0) * span * scale;
                 take(&mut acc[i])
             }
             SpawnKind::PerMeter(m) => {
                 if span > 0.0 {
-                    acc[i] += m.max(0.0) * moved;
+                    acc[i] += m.max(0.0) * moved * scale;
                 }
                 take(&mut acc[i])
             }
             SpawnKind::Bursts(b) => b
                 .iter()
                 .filter(|(t, _)| *t > prev && *t <= time)
-                .map(|(_, n)| *n)
+                .map(|(_, n)| scaled_burst(*n, scale))
                 .sum(),
             SpawnKind::OnDeathOf { .. } => 0,
         };
         out.push(n);
     }
     out
+}
+
+/// A burst of `n` at `scale`: rounded, and at least one particle while the scale is above zero.
+fn scaled_burst(n: u32, scale: f32) -> u32 {
+    if (scale - 1.0).abs() < f32::EPSILON {
+        return n;
+    }
+    if n == 0 || scale <= 0.0 {
+        return 0;
+    }
+    ((n as f32 * scale).round() as u32).max(1)
 }
 
 fn take(acc: &mut f32) -> u32 {
@@ -1453,6 +1494,10 @@ impl Arena {
                 r.first_frame = frame_count;
             }
             let inp = r.input.clone();
+            // A hot reload may have changed the number of spawners.
+            if r.acc.len() != self.def.spawns.len() {
+                r.acc.resize(self.def.spawns.len(), 0.0);
+            }
             let pos = inp.world_from_local.w_axis.truncate();
             // Spawn schedule (from the clock the owner gave).
             if inp.time < r.prev_time {
@@ -1518,7 +1563,14 @@ impl Arena {
                 let mut counts: Vec<u32> = Vec::new();
                 if inp.spawning {
                     let prev = r.prev_time.max(inp.time - MAX_SPAWN_SPAN);
-                    counts = spawn_counts(&self.def.spawns, &mut r.acc, prev, inp.time, moved);
+                    counts = spawn_counts(
+                        &self.def.spawns,
+                        &mut r.acc,
+                        prev,
+                        inp.time,
+                        moved,
+                        inp.spawn_scale,
+                    );
                     counts.push(std::mem::take(&mut r.pending_extra));
                 }
                 for n in counts {
@@ -1635,6 +1687,43 @@ mod tests {
     use bevy::math::Vec4;
     use prism_gpu::GpuLayout;
 
+    /// Like `run`, with a spawn scale.
+    fn run_scaled(spawns: &[Spawn], steps: u32, dt: f32, scale: f32) -> Vec<u32> {
+        let mut acc = vec![0.0; spawns.len()];
+        let mut total = vec![0u32; spawns.len()];
+        let mut prev = -1.0f32;
+        let mut t = 0.0f32;
+        for _ in 0..steps {
+            t += dt;
+            let n = spawn_counts(spawns, &mut acc, prev.max(t - MAX_SPAWN_SPAN), t, 0.0, scale);
+            for (a, b) in total.iter_mut().zip(n) {
+                *a += b;
+            }
+            prev = t;
+        }
+        total
+    }
+
+    #[test]
+    fn the_spawn_scale_scales_rates_and_bursts_but_never_to_nothing() {
+        let spawns = [
+            Spawn::rate(400.0),
+            Spawn::bursts([(0.0, 100), (0.5, 1)]),
+            Spawn::on_death_of("p", 5),
+        ];
+        let full = run_scaled(&spawns, 60, 1.0 / 60.0, 1.0);
+        assert!((399..=400).contains(&full[0]), "{full:?}");
+        let quarter = run_scaled(&spawns, 60, 1.0 / 60.0, 0.25);
+        assert!((99..=100).contains(&quarter[0]), "a quarter of 400/s: {quarter:?}");
+        // 100 -> 25 and the lone particle of the second burst stays one.
+        assert_eq!(quarter[1], 25 + 1, "{quarter:?}");
+        assert_eq!(quarter[2], 0);
+        let off = run_scaled(&spawns, 60, 1.0 / 60.0, 0.0);
+        assert_eq!(off, vec![0, 0, 0]);
+        let more = run_scaled(&spawns, 60, 1.0 / 60.0, 1.5);
+        assert_eq!(more[1], 150 + 2, "{more:?}");
+    }
+
     /// Steps the spawners the way an instance does: `prev` is the previous clock.
     fn run(spawns: &[Spawn], steps: u32, dt: f32, moved: f32) -> Vec<u32> {
         // The arena starts an instance with the previous clock at -1.
@@ -1644,7 +1733,14 @@ mod tests {
         let mut t = 0.0f32;
         for _ in 0..steps {
             t += dt;
-            let n = spawn_counts(spawns, &mut acc, prev.max(t - MAX_SPAWN_SPAN), t, moved);
+            let n = spawn_counts(
+                spawns,
+                &mut acc,
+                prev.max(t - MAX_SPAWN_SPAN),
+                t,
+                moved,
+                1.0,
+            );
             for (a, b) in total.iter_mut().zip(n) {
                 *a += b;
             }

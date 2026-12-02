@@ -52,11 +52,12 @@
 
 use std::fmt;
 
-use bevy::asset::UntypedAssetId;
+use bevy::asset::{LoadContext, UntypedAssetId};
 use bevy::prelude::*;
 use prism_material::fields::{Changed, MatSetError, MatType, MatValue};
 
 use crate::curve::{ParticleCurve, ParticleGradient};
+use crate::emitter::Emitter;
 use crate::module::{ParticleInfo, ParticleModule};
 
 /// Type of a field editable by name.
@@ -77,6 +78,29 @@ impl FieldType {
             Self::Param(t) => t.describe(),
             Self::Curve => "curve",
             Self::Gradient => "gradient",
+        }
+    }
+}
+
+impl FieldType {
+    /// How a value of this type is written in a `.vfx.ron` (`params: (speed: 14.0, ..)`): a
+    /// template for messages and for the inspector's "add field".
+    pub fn ron_syntax(&self) -> &'static str {
+        match self {
+            Self::Param(t) => match t {
+                MatType::F32 => "1.0",
+                MatType::U32 | MatType::I32 => "1",
+                MatType::Vec2 => "(x, y)",
+                MatType::Vec3 => "(x, y, z)",
+                MatType::Vec4 => "(x, y, z, w)",
+                MatType::Color => "Rgba(r, g, b, a)",
+                MatType::Mat4 => "(16 numbers, column-major)",
+                _ => "a value",
+            },
+            Self::Curve => "Keys([(0.0, 1.0), (1.0, 0.0)])",
+            Self::Gradient => {
+                "Keys([(0.0, Rgba(1.0, 1.0, 1.0, 1.0)), (1.0, Rgba(0.0, 0.0, 0.0, 0.0))])"
+            }
         }
     }
 }
@@ -156,6 +180,28 @@ impl From<MatSetError> for FieldError {
     }
 }
 
+/// Why [`ModuleEntry::construct`] failed: the field that did not take its value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConstructError {
+    /// The field.
+    pub field: String,
+    /// Why (unknown name, wrong type).
+    pub error: MatSetError,
+}
+
+impl fmt::Display for ConstructError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "field `{}`: {}", self.field, self.error)
+    }
+}
+
+impl std::error::Error for ConstructError {}
+
+/// Builds a module asset (`M::default()` with the fields set), adds it to a loader's context as
+/// the labeled asset `label` and returns an [`Emitter`] of it.
+type Construct =
+    fn(&mut LoadContext<'_>, &str, &[(String, FieldValue)]) -> Result<Emitter, ConstructError>;
+
 /// One registered module type, with the type erased: list its assets, read and write a field of
 /// one of them by name.
 #[derive(Clone)]
@@ -171,6 +217,7 @@ pub struct ModuleEntry {
     assets: fn(&World) -> Vec<UntypedAssetId>,
     get: fn(&World, UntypedAssetId, &str) -> Option<FieldValue>,
     set: fn(&mut World, UntypedAssetId, &str, &FieldValue) -> Result<Changed, FieldError>,
+    construct: Option<Construct>,
 }
 
 impl fmt::Debug for ModuleEntry {
@@ -212,7 +259,56 @@ impl ModuleEntry {
                 let mut asset = assets.get_mut(id).ok_or(FieldError::NoAsset)?;
                 Ok(asset.set_field(name, value)?)
             },
+            construct: None,
         }
+    }
+
+    /// The entry of `M`, which can also be **built by name** ([`construct`](Self::construct)): the
+    /// module has a `Default`, so a `.vfx.ron` can name it with `type:`.
+    pub fn of_default<M: ParticleModule + Default>() -> Self {
+        let mut e = Self::of::<M>();
+        e.construct = Some(|ctx, label, fields| {
+            let mut m = M::default();
+            for (name, value) in fields {
+                m.set_field(name, value).map_err(|error| ConstructError {
+                    field: name.clone(),
+                    error,
+                })?;
+            }
+            let handle = ctx.add_labeled_asset(label.to_string(), m);
+            Ok(Emitter::new(handle))
+        });
+        e
+    }
+
+    /// Can [`construct`](Self::construct) build this module?
+    pub fn can_construct(&self) -> bool {
+        self.construct.is_some()
+    }
+
+    /// Builds a module of this type from `M::default()` and `fields` (by name), adds it to
+    /// `ctx` as the labeled asset `label` (a loader's context: the asset lives and reloads with
+    /// the file) and returns an [`Emitter`] of it. `None` if the entry was registered without a
+    /// `Default` (see [`ParticleModuleRegistry::register_default`]).
+    pub fn construct(
+        &self,
+        ctx: &mut LoadContext<'_>,
+        label: &str,
+        fields: &[(String, FieldValue)],
+    ) -> Option<Result<Emitter, ConstructError>> {
+        self.construct.map(|f| f(ctx, label, fields))
+    }
+
+    /// The module's name, its Rust type name without the path, and its full path: what a
+    /// `.vfx.ron` `type:` may say.
+    pub fn names(&self) -> [&str; 3] {
+        let short = self.type_path.rsplit("::").next().unwrap_or(self.type_path);
+        [self.name, short, self.type_path]
+    }
+
+    /// Does `type_name` (a `.vfx.ron` `type:`) name this module?
+    pub fn matches(&self, type_name: &str) -> bool {
+        self.names().contains(&type_name)
     }
 
     /// The field `name`'s schema.
@@ -266,6 +362,21 @@ impl ParticleModuleRegistry {
         if !self.entries.iter().any(|e| e.name == M::NAME) {
             self.entries.push(ModuleEntry::of::<M>());
         }
+    }
+
+    /// Registers `M` so it can also be built by name (`.vfx.ron` `type:`); upgrades an entry
+    /// registered without a `Default`. Idempotent.
+    pub fn register_default<M: ParticleModule + Default>(&mut self) {
+        match self.entries.iter_mut().find(|e| e.name == M::NAME) {
+            Some(e) if e.construct.is_some() => {}
+            Some(e) => *e = ModuleEntry::of_default::<M>(),
+            None => self.entries.push(ModuleEntry::of_default::<M>()),
+        }
+    }
+
+    /// The entry a `.vfx.ron` `type:` names: the module's name, its Rust type name or its path.
+    pub fn find_type(&self, type_name: &str) -> Option<&ModuleEntry> {
+        self.entries.iter().find(|e| e.matches(type_name))
     }
 }
 

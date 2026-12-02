@@ -155,38 +155,112 @@ pub struct ParticleRender {
     /// The material reads the extras / the attributes.
     pub(crate) extras: bool,
     pub(crate) attrs: bool,
+    /// Identity of the renderer for [`Emitter::structure_key`](crate::Emitter::structure_key): by
+    /// default the closure that installs the material (clones of one renderer are the same), or a
+    /// key the data path gives.
+    pub(crate) key: Option<u64>,
+}
+
+/// Where a renderer's material comes from.
+enum MaterialSource<M: Asset> {
+    /// An asset the caller made (one **per pool**: the pool binds its buffers into it).
+    Handle(Handle<M>),
+    /// A value: the pool makes its own asset from it when it is created (what a `.vfx.ron` gives,
+    /// where one emitter type is one pool).
+    Value(M),
 }
 
 impl ParticleRender {
     fn new<M: ParticleMaterial>(
-        material: Handle<M>,
+        material: MaterialSource<M>,
         shape: ParticleShape,
         stretch: Stretch,
         mesh: Option<Handle<Mesh>>,
     ) -> Self {
         Self {
             install: Arc::new(move |world, buffers, info| {
-                if let Some(mut m) = world.resource_mut::<Assets<M>>().get_mut(&material) {
+                let handle = match &material {
+                    MaterialSource::Handle(h) => h.clone(),
+                    MaterialSource::Value(v) => world.resource_mut::<Assets<M>>().add(v.clone()),
+                };
+                if let Some(mut m) = world.resource_mut::<Assets<M>>().get_mut(&handle) {
                     m.set_instances(buffers.draw.clone());
                     if M::EXTRAS || M::ATTRS {
                         m.set_extras(buffers.extras.clone());
                     }
                     m.set_render(info);
                 }
-                InstancedMaterial::new(material.clone())
+                InstancedMaterial::new(handle)
             }),
             shape,
             stretch,
             mesh,
             extras: M::EXTRAS || M::ATTRS,
             attrs: M::ATTRS,
+            key: None,
         }
+    }
+
+    /// Gives the renderer an identity for [`Emitter::structure_key`](crate::Emitter::structure_key):
+    /// two renderers with the same key count as the same. A `.vfx.ron` loader keys a renderer by the
+    /// text it was built from, so reloading an unchanged material does not restart the effect.
+    pub fn with_key(mut self, key: u64) -> Self {
+        self.key = Some(key);
+        self
+    }
+
+    /// The renderer's identity (see [`with_key`](Self::with_key)).
+    pub(crate) fn identity(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        match self.key {
+            Some(k) => k.hash(&mut h),
+            None => (Arc::as_ptr(&self.install) as *const () as usize).hash(&mut h),
+        }
+        (self.shape as u8).hash(&mut h);
+        self.stretch.velocity_scale.to_bits().hash(&mut h);
+        self.stretch.min_length.to_bits().hash(&mut h);
+        self.stretch.max_length.to_bits().hash(&mut h);
+        if let Some(m) = &self.mesh {
+            m.id().hash(&mut h);
+        }
+        h.finish()
+    }
+
+    /// A renderer of `shape` that draws with `material`, a **value**: the pool makes its own
+    /// asset from a copy when it is created. For the data path (a `.vfx.ron` names a material;
+    /// the loader builds the value). `mesh` is the mesh a [`ParticleShape::Mesh`] renderer
+    /// instances; `stretch` the settings of a [`ParticleShape::Stretched`] one.
+    ///
+    /// # Panics
+    ///
+    /// If `shape` is not a billboard and the material does not read the attributes.
+    pub fn from_value<M: ParticleMaterial>(
+        shape: ParticleShape,
+        material: M,
+        stretch: Stretch,
+        mesh: Option<Handle<Mesh>>,
+    ) -> Self {
+        if shape != ParticleShape::Billboard {
+            Self::attributed::<M>(match shape {
+                ParticleShape::Stretched => "stretched",
+                ParticleShape::Oriented => "oriented",
+                ParticleShape::Mesh => "mesh",
+                _ => "ribbon",
+            });
+        }
+        Self::new(MaterialSource::Value(material), shape, stretch, mesh)
     }
 
     /// Billboards (the 1×1 quad facing the camera) with the material `material`, one asset **per
     /// pool**.
     pub fn billboard<M: ParticleMaterial>(material: Handle<M>) -> Self {
-        Self::new(material, ParticleShape::Billboard, Stretch::default(), None)
+        Self::new(
+            MaterialSource::Handle(material),
+            ParticleShape::Billboard,
+            Stretch::default(),
+            None,
+        )
     }
 
     /// Quads stretched along the particle's velocity (sparks, rain): the length is
@@ -199,7 +273,12 @@ impl ParticleRender {
     /// If the material does not read the attributes.
     pub fn stretched<M: ParticleMaterial>(material: Handle<M>, stretch: Stretch) -> Self {
         Self::attributed::<M>("stretched");
-        Self::new(material, ParticleShape::Stretched, stretch, None)
+        Self::new(
+            MaterialSource::Handle(material),
+            ParticleShape::Stretched,
+            stretch,
+            None,
+        )
     }
 
     /// Quads in the plane whose normal is the particle's `axis` role (`+Y` without one), turned
@@ -210,7 +289,12 @@ impl ParticleRender {
     /// If the material does not read the attributes.
     pub fn oriented<M: ParticleMaterial>(material: Handle<M>) -> Self {
         Self::attributed::<M>("oriented");
-        Self::new(material, ParticleShape::Oriented, Stretch::default(), None)
+        Self::new(
+            MaterialSource::Handle(material),
+            ParticleShape::Oriented,
+            Stretch::default(),
+            None,
+        )
     }
 
     /// One `mesh` per particle, scaled by `size` and turned by `rotation` around `axis` (debris,
@@ -223,7 +307,7 @@ impl ParticleRender {
     pub fn mesh<M: ParticleMaterial>(mesh: Handle<Mesh>, material: Handle<M>) -> Self {
         Self::attributed::<M>("mesh");
         Self::new(
-            material,
+            MaterialSource::Handle(material),
             ParticleShape::Mesh,
             Stretch::default(),
             Some(mesh),
@@ -240,7 +324,12 @@ impl ParticleRender {
     /// If the material does not read the attributes.
     pub fn ribbon<M: ParticleMaterial>(material: Handle<M>) -> Self {
         Self::attributed::<M>("ribbon");
-        Self::new(material, ParticleShape::Ribbon, Stretch::default(), None)
+        Self::new(
+            MaterialSource::Handle(material),
+            ParticleShape::Ribbon,
+            Stretch::default(),
+            None,
+        )
     }
 
     fn attributed<M: ParticleMaterial>(renderer: &str) {

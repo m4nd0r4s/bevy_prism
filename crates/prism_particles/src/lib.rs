@@ -100,6 +100,7 @@ pub use arena::{
 pub use curve::{Curve, Gradient};
 pub use curve::{Interpolation, LUT_SAMPLES, ParticleCurve, ParticleGradient};
 pub use emitter::{Bounds, BudgetPolicy, Emitter, EmitterType, Spawn, SpawnKind};
+pub use fields::{ConstructError, ModuleEntry, ParticleModuleRegistry};
 pub use kernels::{lut_functions, sim_asset_path, sim_handle, sim_source, user_module_path};
 pub use layout::{
     LayoutDesc, LayoutError, LayoutField, ParticleLayout, Role, RoleOffsets, StdParticle,
@@ -136,9 +137,22 @@ pub trait ParticleModuleAppExt {
     /// `prism_generated::<name>` module), or `collide = Depth` on a layout with no
     /// `#[particle(velocity)]`.
     fn add_particle_module<M: ParticleModule>(&mut self) -> &mut Self;
+
+    /// Like [`add_particle_module`](Self::add_particle_module), and makes the module buildable by
+    /// name (a `.vfx.ron` can say `type: "sparks"`): it needs a `Default`, the starting point the
+    /// file's `params` are applied to.
+    fn add_particle_module_default<M: ParticleModule + Default>(&mut self) -> &mut Self;
 }
 
 impl ParticleModuleAppExt for App {
+    fn add_particle_module_default<M: ParticleModule + Default>(&mut self) -> &mut Self {
+        self.add_particle_module::<M>();
+        self.world_mut()
+            .get_resource_or_init::<ParticleModuleRegistry>()
+            .register_default::<M>();
+        self
+    }
+
     fn add_particle_module<M: ParticleModule>(&mut self) -> &mut Self {
         if self.world().contains_resource::<Registered<M>>() {
             return self;
