@@ -339,8 +339,9 @@ impl ParticleRender {
     ///
     /// Every particle pays the vertex work of **all** the meshes (the ones it did not pick
     /// collapse to a point and rasterize to nothing), so this suits a few light meshes. The merged
-    /// mesh is built once the sources are loaded; it keeps normals, UVs and tangents (see
-    /// [`mesh_merge`](crate::mesh_merge) for the rules) and replaces the vertex color.
+    /// mesh is built once the sources are loaded; it keeps normals, UVs and tangents when every
+    /// mesh has them (normals and UVs are otherwise filled in, tangents dropped) and replaces the
+    /// vertex color.
     ///
     /// # Panics
     ///

@@ -306,17 +306,20 @@ fn extract_batches(
     requests: Extract<Query<(Entity, &BatchMirror)>>,
 ) {
     extracted.0.clear();
-    extracted.0.extend(requests.iter().filter_map(|(e, m)| {
-        (!m.wanted.is_empty()).then(|| {
-            (
-                e,
-                m.wanted
-                    .iter()
-                    .map(|p| (p.key, p.buffer.id(), p.start, p.end))
-                    .collect(),
-            )
-        })
-    }));
+    extracted.0.extend(
+        requests
+            .iter()
+            .filter(|(_, m)| !m.wanted.is_empty())
+            .map(|(e, m)| {
+                (
+                    e,
+                    m.wanted
+                        .iter()
+                        .map(|p| (p.key, p.buffer.id(), p.start, p.end))
+                        .collect(),
+                )
+            }),
+    );
 }
 
 /// `ExtractSchedule`: non-blocking `poll` and delivery of the already-mapped staging buffers to

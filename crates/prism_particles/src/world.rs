@@ -419,14 +419,17 @@ fn world_transform(g: &GlobalTransform, t: Option<&Transform>, child: bool) -> G
     }
 }
 
+/// What the gather reads of a collider entity.
+type ColliderRow = (
+    Entity,
+    &'static ParticleCollider,
+    &'static GlobalTransform,
+    Option<&'static Transform>,
+    Has<ChildOf>,
+);
+
 fn gather(
-    colliders: Query<(
-        Entity,
-        &ParticleCollider,
-        &GlobalTransform,
-        Option<&Transform>,
-        Has<ChildOf>,
-    )>,
+    colliders: Query<ColliderRow>,
     fields: Query<(
         &ForceField,
         &GlobalTransform,
