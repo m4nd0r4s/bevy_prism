@@ -28,6 +28,7 @@ use std::collections::HashMap;
 
 use bevy::asset::UntypedAssetId;
 use bevy::feathers::controls::NumberInputValue;
+use bevy::input_focus::InputFocus;
 use bevy::prelude::*;
 use bevy::ui::{Checked, Pressed};
 use bevy::ui_widgets::{Activate, SliderValue, ValueChange};
@@ -247,6 +248,8 @@ pub(crate) fn update(
     mut pickers: Query<(Entity, &ParticleField, &mut ColorPicker)>,
     mut curves: Query<(&ParticleField, &mut CurveEditor)>,
     mut gradients: Query<(&ParticleField, &mut GradientEditor)>,
+    mut vecs: Query<(&ParticleField, &mut VecInput)>,
+    focus: Res<InputFocus>,
 ) {
     let (Some(list), Some(detail)) = (ui.list(Panel::Particles), ui.details(Panel::Particles))
     else {
@@ -339,6 +342,16 @@ pub(crate) fn update(
                 p.sync(&mut commands, e, c);
             }
         }
+        for (w, mut vi) in &mut vecs {
+            if w.name == info.name
+                && w.asset == row.id
+                && let FieldValue::Param(v) = value
+                && let Some(v) = vec_of(v)
+                && vi.is_stale(v)
+            {
+                vi.sync(&mut commands, &focus, v);
+            }
+        }
         for (w, mut ed) in &mut curves {
             if w.name == info.name
                 && w.asset == row.id
@@ -372,6 +385,16 @@ pub(crate) fn update(
         if ed.preview != quantized {
             ed.preview = quantized;
         }
+    }
+}
+
+/// A `vec2`, `vec3` or `vec4` value as the row's `Vec4` (the unused components are 0).
+fn vec_of(v: &MatValue) -> Option<Vec4> {
+    match v {
+        MatValue::Vec2(x) => Some(x.extend(0.0).extend(0.0)),
+        MatValue::Vec3(x) => Some(x.extend(0.0)),
+        MatValue::Vec4(x) => Some(*x),
+        _ => None,
     }
 }
 

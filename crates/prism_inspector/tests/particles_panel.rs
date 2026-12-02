@@ -278,3 +278,75 @@ fn without_modules_the_panel_says_how_to_add_one() {
         .any(|t| t.0.contains("No particle modules"));
     assert!(hint, "the empty panel explains itself");
 }
+
+#[test]
+fn an_external_change_of_a_vector_param_shows_in_its_controls() {
+    use bevy::feathers::controls::NumberInputValue;
+    let Some(mut gpu) = setup("an_external_change_of_a_vector_param_shows_in_its_controls") else {
+        return;
+    };
+    let h = gpu.world_mut().resource_mut::<Assets<Glow>>().add(glow());
+    open(&mut gpu);
+    let row = field(&mut gpu, "drift")
+        .into_iter()
+        .find(|e| gpu.world().get::<VecInput>(*e).is_some())
+        .expect("a vec input for drift");
+    let parts = gpu.world().get::<VecInput>(row).unwrap().parts;
+    let shown = |gpu: &GpuTestContext| -> [f32; 3] {
+        [0, 1, 2].map(|i| match gpu.world().get::<NumberInputValue>(parts[i]) {
+            Some(NumberInputValue::F32(v)) => *v,
+            other => panic!("component {i}: {other:?}"),
+        })
+    };
+    assert_eq!(shown(&gpu), [0.0, 1.0, 0.0]);
+
+    // Code changes the value: the row follows, component by component.
+    gpu.world_mut()
+        .resource_mut::<Assets<Glow>>()
+        .get_mut(&h)
+        .unwrap()
+        .drift = Vec3::new(2.0, -3.5, 0.25);
+    gpu.update_n(14);
+    assert_eq!(
+        gpu.world().get::<VecInput>(row).unwrap().value.truncate(),
+        Vec3::new(2.0, -3.5, 0.25)
+    );
+    assert_eq!(shown(&gpu), [2.0, -3.5, 0.25]);
+
+    // The user edits one component (the Feathers input stores the number it sends): the asset
+    // follows and the row is not flipped back by the older value the snapshot may still hold.
+    gpu.world_mut()
+        .entity_mut(parts[1])
+        .insert(NumberInputValue::F32(7.0));
+    gpu.world_mut().trigger(ValueChange {
+        source: parts[1],
+        value: 7.0f32,
+        is_final: true,
+    });
+    gpu.update_n(14);
+    assert_eq!(
+        gpu.world()
+            .resource::<Assets<Glow>>()
+            .get(&h)
+            .unwrap()
+            .drift,
+        Vec3::new(2.0, 7.0, 0.25)
+    );
+    assert_eq!(shown(&gpu), [2.0, 7.0, 0.25]);
+
+    // A component under the keyboard focus is left alone while code changes the others.
+    gpu.world_mut()
+        .resource_mut::<bevy::input_focus::InputFocus>()
+        .set(parts[0], bevy::input_focus::FocusCause::Pressed);
+    gpu.world_mut()
+        .resource_mut::<Assets<Glow>>()
+        .get_mut(&h)
+        .unwrap()
+        .drift = Vec3::new(9.0, 8.0, 7.0);
+    gpu.update_n(14);
+    assert_eq!(
+        shown(&gpu),
+        [2.0, 8.0, 7.0],
+        "x is being typed: the others follow"
+    );
+}
