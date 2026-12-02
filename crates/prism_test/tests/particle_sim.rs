@@ -107,3 +107,26 @@ fn a_rate_spawns_rate_times_time(gpu: &mut GpuTestContext) {
     let read = sim.read().len() as u32;
     assert_eq!(read, stats.alive, "stats and read agree");
 }
+
+/// `read_canonical` needs no sorting of your own: the order is by value, not by slot.
+fn run_canonical(seed: u32) -> Option<String> {
+    let mut gpu = GpuTestContext::new()?;
+    let mut sim = ParticleSim::new(&mut gpu, module())
+        .seed(seed)
+        .spawn(Spawn::burst(64));
+    sim.run_seconds(0.25);
+    Some(format!("{:?}", sim.read_canonical()))
+}
+
+#[test]
+fn read_canonical_is_slot_order_independent() {
+    let (Some(a), Some(b), Some(c)) = (run_canonical(7), run_canonical(7), run_canonical(8)) else {
+        println!("SKIP: no GPU adapter");
+        return;
+    };
+    assert_eq!(
+        a, b,
+        "the same seed and steps: the same list, in the same order"
+    );
+    assert_ne!(a, c);
+}

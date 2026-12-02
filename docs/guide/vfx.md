@@ -974,6 +974,23 @@ fn embers_rise_and_die(gpu: &mut GpuTestContext) {
 
 Each step feeds the arena the instance's clock and step and runs a frame; a frame the arena skipped (shaders compiling) is fed again, so the particles see exactly the steps you asked for. The same seed and steps give the same **set** of particles, bit for bit, on one adapter; the **slot order is not stable** (free slots are handed out by atomics), so compare in an order of your own. Reading pauses the instance for the readback frames (the arena's frame counter, which seeds `update()`'s hashes, still advances). Builder: `seed`, `hz`, `spawn`, `capacity`, `max_lifetime`, `emitter_with(|e| ..)`, `at`, `params`; run: `step`, `steps`, `run_seconds`, `emit_now`, `edit`; read: `read`, `read_slots`, `stats`, `gpu()`. The tests of the V6 session use it (`prism_test/tests/particle_sim.rs`, `prism_vfx/tests/module_sim.rs`).
 
+### Testing a whole effect with `prism_test::VfxSim`
+
+`ParticleSim` runs one module's emitter. **`VfxSim`** plays a whole `Vfx` or `EmitterSet` (sub-emitters, bursts over a duration, tracks, typed events, parameters) with the same fixed-step guarantee: one app frame is one step of 1/60 s (`.hz(f)`), and `play` warms the player up paused until every arena instance it started has been processed (a frame in which a shader was still compiling is a lost step), so the clock is exactly `steps * dt` after it.
+
+```rust
+let mut sim = VfxSim::new(gpu, |app| { app.add_vfx_module_data::<Embers>().add_vfx_module_data::<Sparks>(); });
+let vfx = sim.add_vfx(Vfx::new().duration(2.0).emitter("core", ..).emitter("kids", ..Spawn::on_death_of("core", 3)..).track(EventTrack::new("Boom").at(0.3)));
+sim.collect::<VfxEvent>();                       // messages live two frames: keep them
+sim.play(VfxPlayer::new(vfx).with_seed(5));      // or sim.load_vfx("vfx/explosion.vfx.ron"), sim.add_set(..)
+sim.run_seconds(0.4);
+assert_eq!(sim.alive::<Sparks>(), 30);
+assert_eq!(sim.messages::<VfxEvent>().len(), 1);
+let sparks = sim.read::<Sparks>();               // every type of the module, in a canonical order
+```
+
+`read` and `ParticleSim::read_canonical` order the particles by their values (the core's position, velocity, age and lifetime, then the layout's bytes), not by slot, so two runs of the same seed and steps compare with `==` whatever slots the atomics handed out. Reading pauses the player for the readback frames. `edit_player`, `vfx_player()` and `gpu()` reach the rest. Tests: `prism_vfx/tests/vfx_sim.rs`, `prism_test/tests/particle_sim.rs`.
+
 ### Debugging particles (the `debug` feature)
 
 With `debug` (the inspector turns it on) `prism_particles::debug` has two GPU tools that only run while asked for. Set `ParticleDebug::nan` and read `ParticleNanReport`: per emitter type, the number of particles with a NaN or Inf and the **attribute** (`pos`, `custom`, ...; a log line once per type and attribute); `highlight_nan` repairs and paints them magenta. Set `ParticleDebug::pick = Some(PickRequest::at(camera, pixel))` and read `ParticlePick::picked` a few frames later: the attributes by name, the slot and the instance, followed until `ParticlePick::clear()`. `LayoutDesc::attributes()` is the table both use (where each field of a layout sits in the hot and cold words). The **overdraw** view needs nothing of its own: `DebugView::Overdraw` (F5, additive, 0.1 per fragment) counts the fragments of the particle renderers like those of any Prism material. See the [inspector guide](inspector.md#vfx) for the panel over all of it.

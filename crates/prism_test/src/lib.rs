@@ -78,6 +78,7 @@ pub mod particles;
 pub mod preview;
 #[cfg(feature = "2d")]
 pub mod preview2d;
+pub mod vfx_sim;
 
 pub use golden::{ImageDiff, Rgba8Image, Tolerance};
 pub use hot::HotAssets;
@@ -89,6 +90,7 @@ pub use preview::{
 };
 #[cfg(feature = "2d")]
 pub use preview2d::{PreviewAnchors2d, PreviewScene2d, PreviewSettings2d};
+pub use vfx_sim::VfxSim;
 
 /// Maximum frames [`GpuTestContext::run`]/[`GpuTestContext::read`] wait by default.
 pub const DEFAULT_FRAME_BUDGET: u32 = 600;

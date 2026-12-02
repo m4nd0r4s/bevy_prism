@@ -4813,6 +4813,7 @@ dependencies = [
  "prism_particles",
  "prism_shader",
  "prism_std",
+ "prism_vfx",
 ]
 
 [[package]]

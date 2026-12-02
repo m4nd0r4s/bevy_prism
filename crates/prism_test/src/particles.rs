@@ -340,6 +340,26 @@ impl<'g, M: ParticleModule> ParticleSim<'g, M> {
         self.read_slots().into_iter().map(|(_, p)| p).collect()
     }
 
+    /// Every live particle as the module's layout, in a **canonical order** (by position,
+    /// velocity, age and lifetime, then the rest of the layout's bytes): the order does not depend
+    /// on which slot a particle landed in, so two runs compare with `==`.
+    pub fn read_canonical(&mut self) -> Vec<M::Layout> {
+        let (hot, cold) = self.snapshot();
+        let mut keyed: Vec<(Vec<u32>, M::Layout)> = hot
+            .iter()
+            .zip(&cold)
+            .filter(|(h, _)| h.life > 0.0)
+            .map(|(h, c)| {
+                (
+                    crate::vfx_sim::canonical_key(h, bytemuck::bytes_of(c)),
+                    M::Layout::from_gpu(h, c),
+                )
+            })
+            .collect();
+        keyed.sort_by(|a, b| a.0.cmp(&b.0));
+        keyed.into_iter().map(|(_, p)| p).collect()
+    }
+
     /// Every live particle with its slot index in the arena.
     pub fn read_slots(&mut self) -> Vec<(u32, M::Layout)> {
         let (hot, cold) = self.snapshot();

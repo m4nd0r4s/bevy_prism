@@ -141,7 +141,7 @@ pub use effect::{ParticleEffectStats, VfxRuntime};
 pub use params::{ParamDef, ParamSlot, ParamType, ParamValue, VfxParams};
 pub use player::{
     EmitterSet, PlayVfx, StopMode, VfxCommands, VfxPart, VfxPlayer, VfxPlayerSystems, VfxSource,
-    VfxState,
+    VfxState, player_instances,
 };
 pub use prism_macros::VfxModule;
 pub use prism_particles::{self as particles, *};

@@ -776,6 +776,15 @@ fn spawn_end(e: &Emitter) -> Option<f32> {
     Some(end)
 }
 
+/// The arena instances a player started, in the order of its emitters (empty before it started and
+/// after it finished): what a test reads their reports from (`ParticleTypes::report`).
+pub fn player_instances(world: &World, player: Entity) -> Vec<InstanceId> {
+    world
+        .get_resource::<Runtimes>()
+        .map(|r| r.instance_ids(player))
+        .unwrap_or_default()
+}
+
 /// What `start` needs besides the set and the player.
 struct StartInfo {
     /// The instance parameters the player starts with (named values already written in).
