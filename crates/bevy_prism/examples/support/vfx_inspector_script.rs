@@ -694,8 +694,14 @@ fn step(world: &mut World, s: &mut InspectorScript, phase: Phase, since: u32) {
                     )
                 };
                 s.ok(
+                    // A type with no instance running (its player restarted, or finished) records no
+                    // dispatch: the covered slices follow the live ones (prism-9g0.34).
                     types.len() >= 3
-                        && types.iter().all(|t| t.diag.dispatches > 0 && t.diag.slices_total > 0)
+                        && types.iter().all(|t| {
+                            t.diag.slices_total > 0
+                                && (t.diag.dispatches > 0 || t.diag.slices_used == 0)
+                        })
+                        && types.iter().filter(|t| t.diag.dispatches > 0).count() >= 2
                         && lines.iter().all(|l| l.contains("slices")),
                     format!(
                         "diagnostics: {} emitter types, e.g. `{}`",
