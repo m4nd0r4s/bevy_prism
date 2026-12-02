@@ -1,0 +1,30 @@
+// Test effect: one emitter, two parameters, a light, an event and a shake.
+(
+    duration: 1.0,
+    params: {
+        "color": Color(Rgba(1.0, 0.0, 0.0, 1.0)),
+        "scale": Float(2.0),
+    },
+    emitters: {
+        "core": (
+            module: (type: "steady", params: (life: 0.5)),
+            capacity: 256,
+            spawn: [Burst(at: 0.0, count: 40)],
+            max_lifetime: 0.5,
+            stats: true,
+        ),
+        // A module with a parameter bound to the Vfx's `scale`.
+        "probe": (
+            module: (type: "probe", params: (bias: 0.0)),
+            capacity: 64,
+            spawn: [Burst(at: 0.0, count: 4)],
+            max_lifetime: 50.0,
+            bind: { "bias": "scale" },
+        ),
+    },
+    tracks: {
+        "flash": Light(intensity: Keys([(0.0, 0.0), (0.1, 1000.0), (0.5, 0.0)]), color: Param("color")),
+        "boom": Event(at: 0.2, name: "Boom"),
+        "shake": CameraShake(at: 0.0, amplitude: 0.5, duration: 0.3),
+    },
+)

@@ -1,0 +1,5 @@
+// The error is in the parent: it must name the parent's file.
+(
+    inherits: "vfx/bad/field_typo.vfx.ron",
+    duration: 1.0,
+)

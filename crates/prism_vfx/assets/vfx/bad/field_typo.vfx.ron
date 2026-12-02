@@ -1,0 +1,7 @@
+(
+    emitters: {
+        "core": (
+            module: (type: "steady", params: (lif: 0.5)),
+        ),
+    },
+)

@@ -1,0 +1,6 @@
+(
+    params: { "color": Color(Rgba(1.0, 0.0, 0.0, 1.0)) },
+    tracks: {
+        "flash": Light(intensity: Keys([(0.0, 1.0)]), color: Param("colour")),
+    },
+)

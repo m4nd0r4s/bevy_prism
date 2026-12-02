@@ -1,0 +1,7 @@
+(
+    emitters: {
+        "core": (
+            module: (type: "stedy", params: (life: 0.5)),
+        ),
+    },
+)

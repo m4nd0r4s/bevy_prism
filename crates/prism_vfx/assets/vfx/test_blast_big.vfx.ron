@@ -1,0 +1,7 @@
+// Inherits test_blast and overrides a field here and there.
+(
+    inherits: "vfx/test_blast.vfx.ron",
+    params: { "scale": Float(5.0) },
+    emitters: { "core": (spawn: [Burst(at: 0.0, count: 120)]) },
+    tracks: { "flash": Light(color: Rgba(0.0, 1.0, 0.0, 1.0)) },
+)
