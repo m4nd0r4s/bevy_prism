@@ -39,16 +39,19 @@ use prism_gpu::prelude::*;
 
 use crate::emitter::{Bounds, BudgetPolicy, Emitter, EmitterType, Spawn, SpawnKind};
 use crate::layout::Role;
+use crate::module::ParticleCollide;
 use crate::module::ParticleModule;
 use crate::pool::{
-    BufferSpec, ParentLink, ParticleBuffers, ParticleJobs, ParticleRecipes, ParticleSystems,
-    TypeStep, create_buffers, link_parent, queue_type, slice_stride,
+    BufferSpec, EventKind, ParentLink, ParticleBuffers, ParticleJobs, ParticleRecipes,
+    ParticleSystems, TypeStep, create_buffers, link_hit_parent, link_parent, queue_type,
+    slice_stride,
 };
 use crate::render::ParticleShape;
 use crate::types::{
     ParticleInstance, SpawnRequest, counters as c,
     instance_flags::{ACTIVE, RESET, SKIP, VISIBLE},
 };
+use crate::world::ParticleWorldState;
 
 /// Most slices (rows of the instance table) an arena can have. A larger `budget / capacity` is
 /// clamped to this (and the clamp is logged).
@@ -167,6 +170,15 @@ pub enum DefineError {
         /// What it cannot be combined with.
         with: &'static str,
     },
+    /// The emitter asks for something its module was not compiled with.
+    NotInModule {
+        /// What the emitter asked for (`collide(Colliders)`, `events(["Hit"])`, `neighbors(..)`).
+        what: String,
+        /// The module.
+        module: &'static str,
+        /// The `#[particles(..)]` attribute that adds it.
+        attribute: &'static str,
+    },
 }
 
 impl std::fmt::Display for DefineError {
@@ -196,6 +208,15 @@ impl std::fmt::Display for DefineError {
                     "the `{renderer}` renderer cannot be combined with {with}"
                 )
             }
+            DefineError::NotInModule {
+                what,
+                module,
+                attribute,
+            } => write!(
+                f,
+                "the emitter asks for {what}, but the module `{module}` was not compiled with it: \
+                 add `{attribute}` to its `#[particles(..)]`"
+            ),
         }
     }
 }
@@ -260,6 +281,26 @@ pub struct TypeCounters {
     pub deaths: u32,
     /// Spawns that found no free slot since the start.
     pub dropped: u32,
+    /// Collisions with an analytic collider or the scene depth that were faster than the
+    /// response's `event_speed`, since the start.
+    pub collisions: u32,
+    /// Collision events that did not fit the type's hit buffer, since the start
+    /// ([`Emitter::hit_capacity`]).
+    pub hits_dropped: u32,
+}
+
+/// What the CPU knows about a type's typed events (see [`ParticleEvent`](crate::ParticleEvent)).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EventStats {
+    /// Events the GPU wrote since the start (as of the last readback).
+    pub written: u64,
+    /// Events delivered as messages since the start.
+    pub delivered: u64,
+    /// Events lost because the ring wrapped before the CPU read them (the **overflow counter**):
+    /// raise `events(.., capacity = N)`.
+    pub lost: u64,
+    /// Readbacks of the ring received.
+    pub readbacks: u64,
 }
 
 /// One `VfxCommands::emit` record.
@@ -351,6 +392,8 @@ struct ArenaGpu {
     /// [`Arena::wants_mirror`]): a mirror costs a command buffer per frame, so a type that nobody
     /// reads (a `ParticleEffect`) has none.
     mirror: Option<Entity>,
+    /// The typed-event ring's CPU mirror (a module with `events(..)`).
+    event_mirror: Option<Entity>,
     table_len: u32,
     requests_len: u32,
 }
@@ -362,6 +405,7 @@ struct ParentRef {
     per_event: u32,
     /// Which of the parent instance's `children` this type's rows go in.
     slot: u32,
+    kind: EventKind,
 }
 
 struct Arena {
@@ -399,6 +443,17 @@ struct Arena {
     culled_rows: u32,
     /// An owner asked for the counters (it detects the end of an instance by readback).
     readback: bool,
+    events: EventState,
+    warned_events: bool,
+}
+
+/// What the CPU has done with a type's typed-event ring.
+#[derive(Default)]
+struct EventState {
+    /// Sequence number of the next event the CPU has not seen.
+    next_seq: u32,
+    updates: u64,
+    stats: EventStats,
 }
 
 impl Arena {
@@ -450,6 +505,8 @@ impl Arena {
             warned: false,
             culled_rows: 0,
             readback: false,
+            events: EventState::default(),
+            warned_events: false,
             def,
         }
     }
@@ -459,6 +516,16 @@ impl Arena {
     /// `with_stats` or when an owner needs the readback.
     fn wants_mirror(&self) -> bool {
         self.def.stats || self.readback || !self.key.name().is_empty()
+    }
+
+    /// Does the type write typed events the CPU reads?
+    fn has_events(&self) -> bool {
+        self.def.module_info.has_event
+            && self
+                .def
+                .events
+                .as_ref()
+                .is_none_or(|v| v.iter().any(|n| n == self.def.event_name))
     }
 
     fn slices_used(&self) -> u32 {
@@ -512,6 +579,45 @@ impl Arena {
         r.acc = vec![0.0; spawners];
         self.hw = self.hw.max(row + 1);
     }
+}
+
+/// What the emitter asks of its module (collision sources, events, neighbours), against what the
+/// module was compiled with.
+fn check_world_settings(e: &Emitter) -> Result<(), DefineError> {
+    let info = e.module_info;
+    let missing = |what: String, attribute: &'static str| DefineError::NotInModule {
+        what,
+        module: e.module_name,
+        attribute,
+    };
+    for c in &e.collide_requested {
+        match c {
+            crate::Collide::Depth if info.collide != ParticleCollide::Depth => {
+                return Err(missing("`collide([Depth])`".into(), "collide = Depth"));
+            }
+            crate::Collide::Colliders if !info.colliders => {
+                return Err(missing(
+                    "`collide([Colliders])`".into(),
+                    "collide = Colliders",
+                ));
+            }
+            _ => {}
+        }
+    }
+    if let Some(names) = &e.events {
+        for n in names {
+            if !info.has_event || n != e.event_name {
+                return Err(missing(
+                    format!("the event `{n}`"),
+                    "events(YourEvent, capacity = N)",
+                ));
+            }
+        }
+    }
+    if e.neighbors.is_some() && info.neighbors.is_none() {
+        return Err(missing("`neighbors(..)`".into(), "neighbors(radius = ..)"));
+    }
+    Ok(())
 }
 
 /// The roles each renderer reads, against the layout's.
@@ -576,6 +682,7 @@ impl ParticleTypes {
             return Err(DefineError::ModuleNotRegistered(emitter.module_name));
         }
         check_render_roles(&emitter)?;
+        check_world_settings(&emitter)?;
         self.order.push(*ty);
         self.arenas.insert(*ty, Arena::new(*ty, emitter));
         Ok(())
@@ -618,6 +725,11 @@ impl ParticleTypes {
         a.def.collision = emitter.collision;
         a.def.seed = emitter.seed;
         a.def.policy = emitter.policy;
+        a.def.collide_depth = emitter.collide_depth;
+        a.def.collide_colliders = emitter.collide_colliders;
+        a.def.collide_layers = emitter.collide_layers;
+        a.def.field_layers = emitter.field_layers;
+        a.def.events = emitter.events.clone();
         true
     }
 
@@ -659,15 +771,42 @@ impl ParticleTypes {
         parent: &EmitterType,
         per_death: u32,
     ) -> bool {
+        self.link_parent_kind(child, parent, per_death, EventKind::Death)
+    }
+
+    /// Makes `child` a sub-emitter of `parent` for the events of `kind`: its deaths
+    /// ([`link_parent`](Self::link_parent)) or its collisions (`Spawn::on_collision_of`; the parent's
+    /// module needs `collide = Colliders` or `Depth`). A child has one parent and one kind; a parent
+    /// has up to four children types, of either kind. Idempotent.
+    pub fn link_parent_kind(
+        &mut self,
+        child: &EmitterType,
+        parent: &EmitterType,
+        per_event: u32,
+        kind: EventKind,
+    ) -> bool {
         if !self.arenas.contains_key(child) || !self.arenas.contains_key(parent) {
             return false;
         }
         if let Some(p) = self.arenas.get(child).and_then(|a| a.parent) {
-            return p.parent == *parent;
+            return p.parent == *parent && p.kind == kind;
         }
         let Some(pa) = self.arenas.get_mut(parent) else {
             return false;
         };
+        if kind == EventKind::Collision {
+            let i = pa.def.module_info;
+            if !(i.colliders || i.collide == ParticleCollide::Depth) {
+                warn!(
+                    "emitter type `{}`: `{}` is `on_collision_of`, but the module `{}` does not \
+                     collide (`collide = Colliders` or `Depth`)",
+                    pa.name,
+                    child.name(),
+                    pa.def.module_name
+                );
+                return false;
+            }
+        }
         if pa.children.len() >= 4 {
             warn!(
                 "emitter type `{}` already has four sub-emitters; `{}` was not linked",
@@ -681,8 +820,9 @@ impl ParticleTypes {
         if let Some(ca) = self.arenas.get_mut(child) {
             ca.parent = Some(ParentRef {
                 parent: *parent,
-                per_event: per_death,
+                per_event,
                 slot,
+                kind,
             });
         }
         true
@@ -904,7 +1044,15 @@ impl ParticleTypes {
             born: v[c::BORN],
             deaths: v[c::DEATHS],
             dropped: v[c::DROPPED],
+            collisions: v[c::COLLISIONS],
+            hits_dropped: v[c::HITS_DROPPED],
         })
+    }
+
+    /// What the CPU has done with the type's typed events: how many it delivered and how many the
+    /// ring lost (the overflow counter).
+    pub fn event_stats(&self, ty: &EmitterType) -> Option<EventStats> {
+        self.arenas.get(ty).map(|a| a.events.stats)
     }
 
     /// The type's GPU buffers, once its arena exists.
@@ -1079,9 +1227,124 @@ pub(crate) fn add_systems<M: ParticleModule>(app: &mut App) {
             prepare::<M>.in_set(ParticleSystems::Prepare),
         ),
     );
+    if M::info().has_event {
+        app.add_message::<ParticleEvent<M::Event>>().add_systems(
+            PreUpdate,
+            deliver_events::<M>.after(ParticleSystems::Record),
+        );
+    }
 }
 
-fn tick(frame: Res<FrameCount>, mut types: ResMut<ParticleTypes>) {
+/// A typed event a module's hook emitted on the GPU (`emit_event(..)` in `on_collide` or
+/// `on_death`), as a Bevy **message**: read it with `MessageReader<ParticleEvent<T>>`.
+///
+/// # Latency
+///
+/// Events travel GPU to CPU through a ring buffer and a readback that never stalls the frame: they
+/// arrive **about 2 frames** (up to 3) after the frame that produced them (`age` says how many,
+/// measured). Several frames' events can arrive together. Order within the type is the order the
+/// GPU wrote them in, which is not deterministic across particles of the same frame.
+///
+/// # Capacity
+///
+/// The ring holds `events(.., capacity = N)` records (default 256) per emitter type; events the CPU
+/// did not read before the ring wrapped are **lost and counted**
+/// ([`ParticleTypes::event_stats`]), never silent.
+#[derive(Message, Clone, Debug)]
+pub struct ParticleEvent<T> {
+    /// The emitter type whose particle emitted it.
+    pub emitter: EmitterType,
+    /// Where it happened (world space).
+    pub position: Vec3,
+    /// The particle's velocity.
+    pub velocity: Vec3,
+    /// The row of the instance (`ParticleInstance::index`) and its `user` value (`VfxPlayer::with_user`).
+    pub instance: u32,
+    /// The instance's `user` value.
+    pub user: u32,
+    /// `FrameCount` of the frame the GPU wrote it in.
+    pub frame: u32,
+    /// How many frames old it is on arrival.
+    pub age: u32,
+    /// The payload the hook passed to `emit_event`.
+    pub payload: T,
+}
+
+/// Reads the typed-event rings that were read back and sends their new events as messages.
+fn deliver_events<M: ParticleModule>(
+    mut types: ResMut<ParticleTypes>,
+    mirrors: Query<&CpuMirror<u32>>,
+    frame: Res<FrameCount>,
+    mut out: MessageWriter<ParticleEvent<M::Event>>,
+) {
+    for a in types.arenas.values_mut() {
+        if !a.def.is::<M>() {
+            continue;
+        }
+        let Some(g) = &a.gpu else { continue };
+        let Some(Ok(m)) = g.event_mirror.map(|e| mirrors.get(e)) else {
+            continue;
+        };
+        if m.updates() == a.events.updates {
+            continue;
+        }
+        let Some(words) = m.latest() else { continue };
+        a.events.updates = m.updates();
+        a.events.stats.readbacks += 1;
+        let (_, capacity, rec) = g.buffers.event_ring();
+        let (capacity, rec) = (capacity as usize, rec as usize);
+        if rec <= crate::kernels::EVENT_HEADER_WORDS as usize || words.len() < 1 + capacity * rec {
+            continue;
+        }
+        // Word 0 is the number of events ever written; the slots hold the newest ones (the last
+        // writer of a slot wins, so a slot can hold an older event than the newest that mapped to
+        // it: those are lost too). Pick the ones not seen yet, in order.
+        let total = words[0];
+        a.events.stats.written = u64::from(total);
+        let mut fresh: Vec<(u32, usize)> = (0..capacity)
+            .filter_map(|s| {
+                let w = words[1 + s * rec];
+                (w > a.events.next_seq && w <= total).then(|| (w - 1, s))
+            })
+            .collect();
+        let lost = u64::from(total.saturating_sub(a.events.next_seq)) - fresh.len() as u64;
+        a.events.next_seq = total;
+        if fresh.is_empty() && lost == 0 {
+            continue;
+        }
+        fresh.sort_unstable();
+        a.events.stats.lost += lost;
+        if lost > 0 && !a.warned_events {
+            a.warned_events = true;
+            warn!(
+                "emitter type `{}`: {lost} typed events were lost (the ring of {capacity} wrapped \
+                 before the CPU read it): raise `events(.., capacity = N)`",
+                a.name
+            );
+        }
+        for (_, s) in fresh {
+            let r = &words[1 + s * rec..1 + (s + 1) * rec];
+            let h = crate::kernels::EVENT_HEADER_WORDS as usize;
+            let f = |i: usize| f32::from_bits(r[i]);
+            let bytes: &[u8] = bytemuck::cast_slice(&r[h..]);
+            let size = std::mem::size_of::<M::Event>();
+            let payload: M::Event = bytemuck::pod_read_unaligned(&bytes[..size]);
+            out.write(ParticleEvent {
+                emitter: a.key,
+                position: Vec3::new(f(4), f(5), f(6)),
+                velocity: Vec3::new(f(8), f(9), f(10)),
+                instance: r[2],
+                user: r[3],
+                frame: r[1],
+                age: frame.0.wrapping_sub(r[1]),
+                payload,
+            });
+            a.events.stats.delivered += 1;
+        }
+    }
+}
+
+pub(crate) fn tick(frame: Res<FrameCount>, mut types: ResMut<ParticleTypes>) {
     types.now = frame.0;
 }
 
@@ -1104,6 +1367,8 @@ fn init<M: ParticleModule>(
             collision: a.def.collision,
             render: a.def.render.clone(),
             cull: a.def.bounds != Bounds::None,
+            event_capacity: a.def.event_capacity.unwrap_or(M::info().event_capacity),
+            grid_cell: a.def.neighbors.unwrap_or(0.0),
         };
         let table_len = a.rows_total.min(16);
         let requests_len = 64;
@@ -1120,16 +1385,29 @@ fn init<M: ParticleModule>(
             sampler: None,
             owned,
             mirror: None,
+            event_mirror: None,
             table_len,
             requests_len,
         });
     }
 }
 
-/// A type with children writes death events: gives its buffers an event buffer. A type that
-/// someone reads gets its counters' mirror.
+/// A type with children writes death or collision events: gives its buffers an event buffer. A
+/// type that someone reads gets its counters' mirror, and one that emits typed events the ring's.
 fn ensure_events(mut commands: Commands, mut gpu: GpuAssets, mut types: ResMut<ParticleTypes>) {
+    // Which types are parents of which kind of child.
+    let mut death: HashSet<EmitterType> = HashSet::default();
+    let mut hit: HashSet<EmitterType> = HashSet::default();
+    for a in types.arenas.values() {
+        if let Some(p) = a.parent {
+            match p.kind {
+                EventKind::Death => death.insert(p.parent),
+                EventKind::Collision => hit.insert(p.parent),
+            };
+        }
+    }
     for a in types.arenas.values_mut() {
+        let has_events = a.has_events();
         if a.wants_mirror()
             && let Some(g) = a.gpu.as_mut()
             && g.mirror.is_none()
@@ -1143,14 +1421,37 @@ fn ensure_events(mut commands: Commands, mut gpu: GpuAssets, mut types: ResMut<P
                     .id(),
             );
         }
-        if a.children.is_empty() {
-            continue;
+        if has_events
+            && let Some(g) = a.gpu.as_mut()
+            && g.event_mirror.is_none()
+        {
+            g.event_mirror = Some(
+                commands
+                    .spawn((
+                        CpuMirror::new(g.buffers.event_ring().0),
+                        Name::new(format!("prism_particles: {} (typed events)", a.name)),
+                    ))
+                    .id(),
+            );
         }
         if let Some(g) = a.gpu.as_mut() {
-            link_parent(&mut gpu, &mut g.buffers);
+            if death.contains(&a.key) {
+                link_parent(&mut gpu, &mut g.buffers);
+            }
+            if hit.contains(&a.key) {
+                link_hit_parent(
+                    &mut gpu,
+                    &mut g.buffers,
+                    a.def.hit_capacity.unwrap_or(DEFAULT_HIT_CAPACITY),
+                );
+            }
         }
     }
 }
+
+/// Collision events per frame a parent keeps for its `on_collision_of` children, unless the
+/// emitter says otherwise.
+const DEFAULT_HIT_CAPACITY: u32 = 16_384;
 
 /// Copies the counters read back into the arenas.
 fn read_counters(
@@ -1276,7 +1577,7 @@ pub(crate) fn spawn_counts(
                 .filter(|(t, _)| *t > prev && *t <= time)
                 .map(|(_, n)| scaled_burst(*n, scale))
                 .sum(),
-            SpawnKind::OnDeathOf { .. } => 0,
+            SpawnKind::OnDeathOf { .. } | SpawnKind::OnCollisionOf { .. } => 0,
         };
         out.push(n);
     }
@@ -1318,6 +1619,7 @@ fn prepare<M: ParticleModule>(
     meshes: Res<Assets<Mesh>>,
     mut mesh_events: MessageReader<AssetEvent<Mesh>>,
     mut changed_meshes: Local<HashSet<AssetId<Mesh>>>,
+    world: Res<ParticleWorldState>,
 ) {
     // Meshes that changed since the sampler tables were last built (read before the gate below,
     // so a change while the shaders load is not lost).
@@ -1350,13 +1652,25 @@ fn prepare<M: ParticleModule>(
         let parent_link = types.arenas.get(&key).and_then(|a| {
             let p = a.parent?;
             let pg = types.arenas.get(&p.parent)?.gpu.as_ref()?;
-            pg.buffers.has_children().then(|| ParentLink {
-                per_event: p.per_event,
-                slot: p.slot,
-                counters: pg.buffers.counters().clone(),
-                events: pg.buffers.events_buffer().clone(),
-                event_capacity: pg.buffers.event_capacity(),
-            })
+            let b = &pg.buffers;
+            match p.kind {
+                EventKind::Death => b.has_children().then(|| ParentLink {
+                    per_event: p.per_event,
+                    slot: p.slot,
+                    kind: p.kind,
+                    counters: b.counters().clone(),
+                    events: b.events_buffer().clone(),
+                    event_capacity: b.event_capacity(),
+                }),
+                EventKind::Collision => b.has_hit_children().then(|| ParentLink {
+                    per_event: p.per_event,
+                    slot: p.slot,
+                    kind: p.kind,
+                    counters: b.counters().clone(),
+                    events: b.hits_buffer().clone(),
+                    event_capacity: b.hit_capacity(),
+                }),
+            }
         });
         let Some(a) = types.arenas.get_mut(&key) else {
             continue;
@@ -1384,6 +1698,13 @@ fn prepare<M: ParticleModule>(
             stats: a.def.stats,
             cull: a.def.bounds != Bounds::None,
             parent: parent_link,
+            main_frame: frame_count.0,
+            collide_mask: a.def.collide_layers.0,
+            field_mask: a.def.field_layers.0,
+            depth_on: a.def.collide_depth,
+            colliders_on: a.def.collide_colliders,
+            events_on: a.has_events(),
+            world: world.world,
         };
         queue_type::<M>(&mut recipes, &g.buffers, params, &step, &mut jobs);
     }

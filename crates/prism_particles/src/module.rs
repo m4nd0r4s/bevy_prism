@@ -19,6 +19,16 @@ pub enum ParticleCollide {
     Depth,
 }
 
+/// The neighbours grid of a module (`#[particles(neighbors(radius = 1.5))]`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NeighborsInfo {
+    /// Cell size (m): the radius `neighbors()` is built for. A query radius up to twice the cell
+    /// size is supported.
+    pub radius: f32,
+    /// Cells per axis (a power of two: 32, 64 or 128); the grid wraps around, so it has no bounds.
+    pub dim: u32,
+}
+
 /// Configuration of a module type (from `#[particles(..)]`).
 #[derive(Clone, Copy, Debug)]
 pub struct ParticleInfo {
@@ -26,11 +36,43 @@ pub struct ParticleInfo {
     pub shader: &'static str,
     /// Maximum particles (alive at the same time).
     pub capacity: u32,
-    /// Collision.
+    /// Collision with the scene depth (`collide = Depth`).
     pub collide: ParticleCollide,
     /// Does Prism move `pos += vel * dt` after `update()`? (`integrate = false`: the module does
     /// its own integration; ageing and death stay automatic.)
     pub integrate: bool,
+    /// Collision with the analytic colliders (`collide = Colliders`): the module gets a world pass.
+    pub colliders: bool,
+    /// The module reads the world force fields (`fields`): `wind(pos, vel, time)` is generated.
+    pub fields: bool,
+    /// The module has an `on_collide` hook (needs `collide = Colliders`).
+    pub on_collide: bool,
+    /// The module has an `on_death` hook.
+    pub on_death: bool,
+    /// Particles do not age and never die of old age (`immortal`): a swarm.
+    pub immortal: bool,
+    /// The module emits typed events to the CPU (`events(T, capacity = N)`).
+    pub has_event: bool,
+    /// Typed events the ring holds before the oldest are overwritten.
+    pub event_capacity: u32,
+    /// The neighbours grid, if the module has one.
+    pub neighbors: Option<NeighborsInfo>,
+}
+
+impl ParticleInfo {
+    /// Does the module need the world pass (a kernel after `update()` that solves the colliders and
+    /// calls the hooks)?
+    pub fn needs_world_pass(&self) -> bool {
+        self.colliders || self.on_collide || self.on_death || self.has_event
+    }
+}
+
+/// The event type of a module that has no `events(..)`.
+#[prism_gpu::gpu_type(module = "bevy_prism::particles::types", auto_pad)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct NoEvent {
+    /// Unused.
+    pub unused: u32,
 }
 
 /// What kind of lookup table a `#[curve]` or `#[gradient]` field is.
@@ -92,10 +134,19 @@ pub trait ParticleModule: Asset + Clone {
     type Layout: ParticleLayout;
     /// The `#[param]` parameters, curves and gradients as a uniform.
     type Params: GpuType + Copy + Send + Sync + 'static;
+    /// The typed event the module's hooks emit to the CPU (`events(T)`); [`NoEvent`] without one.
+    type Event: GpuType + Copy + Send + Sync + 'static;
     /// Name in snake_case (`embers`).
     const NAME: &'static str;
     /// Generated bindings module (`prism_generated::embers`).
     const MODULE: &'static str;
+    /// Name of the world pass kernel (`embers_world`), a module with hooks, colliders or events.
+    const WORLD_NAME: &'static str;
+    /// Generated bindings module of the world pass (`prism_generated::embers_world`): the module's
+    /// hooks import `emit_event` from it.
+    const WORLD_MODULE: &'static str;
+    /// Name of the event type (`RaindropHit`), for `Emitter::events([..])` and `.vfx.ron`.
+    const EVENT_NAME: &'static str;
     /// Configuration of the type.
     fn info() -> ParticleInfo;
     /// The current parameters (curves and gradients are baked here).

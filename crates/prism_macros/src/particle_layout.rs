@@ -46,6 +46,8 @@ struct Field {
     ty: syn::Type,
     /// One of [`ROLES`], or `None` for a custom field.
     role: Option<&'static str>,
+    /// `#[particle(forward)]`: a sub-emitter's child receives the field in `in.parent.custom`.
+    forward: bool,
 }
 
 fn expand(input: TokenStream) -> syn::Result<TokenStream> {
@@ -91,6 +93,7 @@ fn expand(input: TokenStream) -> syn::Result<TokenStream> {
         crate::wgsl_names::check_wgsl_name(&fident.to_string(), fident.span(), "the field")?;
         let mut role: Option<&'static str> = None;
         let mut cold = false;
+        let mut forward = false;
         for attr in f.attrs.iter().filter(|a| a.path().is_ident("particle")) {
             attr.parse_nested_meta(|m| {
                 let Some(id) = m.path.get_ident() else {
@@ -106,6 +109,8 @@ fn expand(input: TokenStream) -> syn::Result<TokenStream> {
                     role = Some(r);
                 } else if s == "cold" {
                     cold = true;
+                } else if s == "forward" {
+                    forward = true;
                 } else if s == "hot" {
                     return Err(m.error(
                         "ParticleLayout: `#[particle(hot)]` is not supported yet: the hot buffer \
@@ -114,8 +119,8 @@ fn expand(input: TokenStream) -> syn::Result<TokenStream> {
                     ));
                 } else {
                     return Err(m.error(format!(
-                        "ParticleLayout: unknown role `{s}` (roles: {}; or `cold` on a custom \
-                         field)",
+                        "ParticleLayout: unknown role `{s}` (roles: {}; or `cold` or `forward` on a \
+                         custom field)",
                         ROLES.join(", ")
                     )));
                 }
@@ -144,10 +149,18 @@ fn expand(input: TokenStream) -> syn::Result<TokenStream> {
                 "ParticleLayout: names starting with `_pad` are the cold struct's padding",
             ));
         }
+        if forward && role.is_some() {
+            return Err(syn::Error::new(
+                f.span(),
+                "ParticleLayout: `forward` is for custom attributes (a role field already \
+                 reaches a child in the standard particle)",
+            ));
+        }
         fields.push(Field {
             ident: fident,
             ty: f.ty.clone(),
             role,
+            forward,
         });
     }
     for (role, label) in [
@@ -228,7 +241,11 @@ fn expand(input: TokenStream) -> syn::Result<TokenStream> {
             }
             None => {
                 let t = &f.ty;
-                quote!(#p::LayoutField::custom::<#t>(#n))
+                if f.forward {
+                    quote!(#p::LayoutField::custom::<#t>(#n).forwarded())
+                } else {
+                    quote!(#p::LayoutField::custom::<#t>(#n))
+                }
             }
         }
     });

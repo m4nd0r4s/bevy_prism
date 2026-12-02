@@ -56,12 +56,19 @@ const RESERVED_BINDINGS: &[&str] = &[
     "surface_tris",
     "counters",
     "events",
+    "hits",
+    "ring",
+    "world",
     "parent_events",
     "parent_counters",
     "flags",
     "params",
     "frame",
     "lut_coord",
+    "wind",
+    "neighbors",
+    "next_neighbor",
+    "emit_event",
 ];
 
 /// A `#[curve]`/`#[gradient]` field becomes a function in the module's generated WESL, next to
@@ -94,9 +101,17 @@ fn expand(input: TokenStream) -> syn::Result<TokenStream> {
     let mut shader: Option<LitStr> = None;
     let mut name: Option<LitStr> = None;
     let mut capacity: Option<LitInt> = None;
-    let mut collide: Option<Ident> = None;
+    let mut collide_depth = false;
+    let mut collide_colliders = false;
+    let mut collide_set = false;
     let mut layout: Option<syn::Path> = None;
     let mut integrate: Option<syn::LitBool> = None;
+    let mut fields_flag = false;
+    let mut on_collide = false;
+    let mut on_death = false;
+    let mut immortal = false;
+    let mut event: Option<(syn::Type, u32)> = None;
+    let mut neighbors: Option<(f32, u32)> = None;
     for attr in input
         .attrs
         .iter()
@@ -114,18 +129,139 @@ fn expand(input: TokenStream) -> syn::Result<TokenStream> {
             } else if m.path.is_ident("capacity") {
                 capacity = Some(m.value()?.parse()?);
             } else if m.path.is_ident("collide") {
-                let id: Ident = m.value()?.parse()?;
-                if id != "Depth" && id != "None" {
-                    return Err(syn::Error::new(
-                        id.span(),
-                        "ParticleModule: `collide` accepts `None` or `Depth`",
-                    ));
+                // `collide = Depth`, `collide = Colliders`, `collide = [Depth, Colliders]`, `None`.
+                let e: syn::Expr = m.value()?.parse()?;
+                let mut ids: Vec<Ident> = Vec::new();
+                match &e {
+                    syn::Expr::Path(p) if p.path.get_ident().is_some() => {
+                        ids.push(p.path.get_ident().cloned().unwrap());
+                    }
+                    syn::Expr::Array(a) => {
+                        for x in &a.elems {
+                            match x {
+                                syn::Expr::Path(p) if p.path.get_ident().is_some() => {
+                                    ids.push(p.path.get_ident().cloned().unwrap());
+                                }
+                                _ => {
+                                    return Err(syn::Error::new(
+                                        x.span(),
+                                        "ParticleModule: `collide` takes `None`, `Depth`, \
+                                         `Colliders` or a list of them",
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    _ => {
+                        return Err(syn::Error::new(
+                            e.span(),
+                            "ParticleModule: `collide` takes `None`, `Depth`, `Colliders` or a \
+                             list of them",
+                        ));
+                    }
                 }
-                collide = Some(id);
+                collide_set = true;
+                for id in ids {
+                    if id == "Depth" {
+                        collide_depth = true;
+                    } else if id == "Colliders" {
+                        collide_colliders = true;
+                    } else if id != "None" {
+                        return Err(syn::Error::new(
+                            id.span(),
+                            "ParticleModule: `collide` accepts `None`, `Depth` or `Colliders`",
+                        ));
+                    }
+                }
+            } else if m.path.is_ident("fields") {
+                fields_flag = true;
+            } else if m.path.is_ident("on_collide") {
+                on_collide = true;
+            } else if m.path.is_ident("on_death") {
+                on_death = true;
+            } else if m.path.is_ident("immortal") {
+                immortal = true;
+            } else if m.path.is_ident("events") {
+                // `events(RaindropHit)` or `events(RaindropHit, capacity = 256)`.
+                let content;
+                syn::parenthesized!(content in m.input);
+                let ty: syn::Type = content.parse()?;
+                let mut cap = 256u32;
+                while content.parse::<syn::Token![,]>().is_ok() {
+                    if content.is_empty() {
+                        break;
+                    }
+                    let k: Ident = content.parse()?;
+                    content.parse::<syn::Token![=]>()?;
+                    if k == "capacity" {
+                        let n: LitInt = content.parse()?;
+                        cap = n.base10_parse()?;
+                        if cap == 0 {
+                            return Err(syn::Error::new(
+                                n.span(),
+                                "ParticleModule: `events(.., capacity = N)` needs N of at least 1",
+                            ));
+                        }
+                    } else {
+                        return Err(syn::Error::new(
+                            k.span(),
+                            "ParticleModule: `events(..)` takes the event type and `capacity = N`",
+                        ));
+                    }
+                }
+                event = Some((ty, cap));
+            } else if m.path.is_ident("neighbors") {
+                // `neighbors(radius = 1.5)` or `neighbors(radius = 1.5, dim = 64)`.
+                let content;
+                syn::parenthesized!(content in m.input);
+                let mut radius: Option<f32> = None;
+                let mut dim = 64u32;
+                while !content.is_empty() {
+                    let k: Ident = content.parse()?;
+                    content.parse::<syn::Token![=]>()?;
+                    if k == "radius" {
+                        let f: syn::Lit = content.parse()?;
+                        radius = Some(match &f {
+                            syn::Lit::Float(f) => f.base10_parse()?,
+                            syn::Lit::Int(i) => i.base10_parse::<f32>()?,
+                            _ => {
+                                return Err(syn::Error::new(
+                                    f.span(),
+                                    "ParticleModule: `neighbors(radius = ..)` takes a number of meters",
+                                ));
+                            }
+                        });
+                    } else if k == "dim" {
+                        let n: LitInt = content.parse()?;
+                        dim = n.base10_parse()?;
+                        if ![16u32, 32, 64, 128].contains(&dim) {
+                            return Err(syn::Error::new(
+                                n.span(),
+                                "ParticleModule: `neighbors(dim = ..)` is 16, 32, 64 or 128 cells per axis",
+                            ));
+                        }
+                    } else {
+                        return Err(syn::Error::new(
+                            k.span(),
+                            "ParticleModule: `neighbors(..)` takes `radius = m` and `dim = N`",
+                        ));
+                    }
+                    if content.parse::<syn::Token![,]>().is_err() {
+                        break;
+                    }
+                }
+                let Some(radius) = radius else {
+                    return Err(m.error("ParticleModule: `neighbors(..)` needs `radius = meters`"));
+                };
+                if radius.is_nan() || radius <= 0.0 {
+                    return Err(m.error("ParticleModule: the neighbours radius must be positive"));
+                }
+                neighbors = Some((radius, dim));
             } else {
                 return Err(m.error(
                     "ParticleModule: unknown argument (expected: layout, shader, name, capacity, \
-                     collide, integrate)",
+                     collide, integrate, fields, on_collide, on_death, immortal, events(..), \
+                     neighbors(..))",
                 ));
             }
             Ok(())
@@ -150,7 +286,20 @@ fn expand(input: TokenStream) -> syn::Result<TokenStream> {
             "ParticleModule: `capacity` must be between 1 and u32::MAX",
         ));
     }
-    let collide = collide.unwrap_or_else(|| Ident::new("None", Span::call_site()));
+    let _ = collide_set;
+    if on_collide && !collide_colliders {
+        return Err(syn::Error::new(
+            ident.span(),
+            "ParticleModule: `on_collide` needs `collide = Colliders` (or `[Depth, Colliders]`): \
+             the hook runs in the pass that solves the analytic colliders",
+        ));
+    }
+    if event.is_some() && !(on_collide || on_death) {
+        return Err(syn::Error::new(
+            ident.span(),
+            "ParticleModule: `events(..)` needs an `on_collide` or `on_death` hook to emit them from",
+        ));
+    }
     let name = name
         .map(|l| l.value())
         .unwrap_or_else(|| snake_case(&ident.to_string()));
@@ -248,7 +397,10 @@ fn expand(input: TokenStream) -> syn::Result<TokenStream> {
         None => quote!(#p::StdParticle),
     };
     let integrate = integrate.is_none_or(|b| b.value);
-    let collide_depth = collide == "Depth";
+    let collide = Ident::new(
+        if collide_depth { "Depth" } else { "None" },
+        Span::call_site(),
+    );
     let doc = format!(
         "`#[param]` parameters (and baked `#[curve]`/`#[gradient]` tables) of the `{ident}` module \
          (`{module}::params`)."
@@ -273,9 +425,22 @@ fn expand(input: TokenStream) -> syn::Result<TokenStream> {
         }
         None => quote!(),
     };
-    let velocity_check = collide_depth.then(|| {
-        let msg =
-            format!("{ident}: `collide = Depth` needs a layout with a #[particle(velocity)] field");
+    let world_name = format!("{name}_world");
+    let world_module = format!("prism_generated::{world_name}");
+    let has_event = event.is_some();
+    let event_capacity = event.as_ref().map_or(0u32, |e| e.1);
+    let (event_ty, event_name) = match &event {
+        Some((ty, _)) => (quote!(#ty), quote!(::core::stringify!(#ty))),
+        None => (quote!(#p::module::NoEvent), quote!("")),
+    };
+    let neighbors_expr = match neighbors {
+        Some((r, d)) => {
+            quote!(::core::option::Option::Some(#p::module::NeighborsInfo { radius: #r, dim: #d }))
+        }
+        None => quote!(::core::option::Option::None),
+    };
+    let velocity_check = (collide_depth || collide_colliders).then(|| {
+        let msg = format!("{ident}: `collide` needs a layout with a #[particle(velocity)] field");
         quote! {
             const _: () = ::core::assert!(
                 <#layout_ty as #p::ParticleLayout>::HAS_VELOCITY,
@@ -296,8 +461,12 @@ fn expand(input: TokenStream) -> syn::Result<TokenStream> {
         impl #p::ParticleModule for #ident {
             type Layout = #layout_ty;
             type Params = #params;
+            type Event = #event_ty;
             const NAME: &'static str = #name;
             const MODULE: &'static str = #module;
+            const WORLD_NAME: &'static str = #world_name;
+            const WORLD_MODULE: &'static str = #world_module;
+            const EVENT_NAME: &'static str = #event_name;
 
             fn info() -> #p::ParticleInfo {
                 #p::ParticleInfo {
@@ -305,6 +474,14 @@ fn expand(input: TokenStream) -> syn::Result<TokenStream> {
                     capacity: #capacity,
                     collide: #p::ParticleCollide::#collide,
                     integrate: #integrate,
+                    colliders: #collide_colliders,
+                    fields: #fields_flag,
+                    on_collide: #on_collide,
+                    on_death: #on_death,
+                    immortal: #immortal,
+                    has_event: #has_event,
+                    event_capacity: #event_capacity,
+                    neighbors: #neighbors_expr,
                 }
             }
 

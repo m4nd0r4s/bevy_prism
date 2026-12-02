@@ -5,8 +5,13 @@
 // normal (`bounce` along the normal, `1 - friction` along the tangent). With a floor (`floor`), a
 // particle that drops below it where the depth knows nothing (off screen, behind an object) dies,
 // and the type's `TUNNEL` counter counts the ones that ended up below the floor at a pixel where the
-// depth shows the floor (they passed through what the camera sees).
-import prism_generated::particle_collide::{particles, keys, vals, count, counters, instances, settings, view, depth, normal};
+// depth shows the floor (they passed through what the camera sees). A collision faster than
+// `event_speed` is also a collision event for the type's `Spawn::on_collision_of` children: it is
+// appended to `hits` and spawns them in the NEXT frame's events phase (this kernel runs after the
+// frame's spawns, so the event waits one frame; with several cameras a particle that was already
+// moved out of the surface by the first one raises it once).
+import prism_generated::particle_collide::{particles, keys, vals, count, counters, instances, hits, looks, settings, view, depth, normal};
+import bevy_prism::particles::types;
 import bevy_prism::particles::view::sphere_in_view;
 import bevy_prism::scene::math;
 import bevy_prism::dispatch::linear_index;
@@ -14,6 +19,11 @@ import bevy_prism::dispatch::linear_index;
 const F_ACTIVE: u32 = 1u;
 const F_VISIBLE: u32 = 8u;
 const T_TUNNEL: u32 = 1u;
+const T_HITS: u32 = 8u;
+const T_HITS_DROPPED: u32 = 9u;
+const T_COLLISIONS: u32 = 11u;
+const KILL: u32 = 4u;
+const STICK: u32 = 8u;
 
 var<workgroup> scan: array<u32, 256>;
 var<workgroup> wg_base: u32;
@@ -26,6 +36,7 @@ fn main(
 ) {
     let i = linear_index(gid, nwg, 256u);
     var drawn = false;
+    var killed = false;
     var key = 0xffffffffu;
     if i < settings.n_slots {
         let row = instances[i / settings.stride];
@@ -37,8 +48,8 @@ fn main(
             let thickness = settings.thickness + 4.0 * length(vel) * settings.dt;
             let clip = view.clip_from_world * vec4<f32>(pos, 1.0);
             let dp = -(view.view_from_world * vec4<f32>(pos, 1.0)).z;
-            var seen = false;
-            if clip.w > 0.0 {
+            var seen = settings.enabled == 0u;
+            if clip.w > 0.0 && settings.enabled != 0u {
                 let uv = math::uv_from_ndc(clip.xy / clip.w);
                 let size = vec2<f32>(textureDimensions(depth));
                 let px = vec2<i32>(uv * size);
@@ -57,7 +68,34 @@ fn main(
                             let vn = dot(v, n);
                             if vn < 0.0 {
                                 let tangent = v - vn * n;
-                                v = tangent * (1.0 - settings.friction) - vn * n * settings.bounce;
+                                if (settings.flags & STICK) != 0u {
+                                    v = vec3<f32>(0.0);
+                                } else {
+                                    v = tangent * (1.0 - settings.friction) - vn * n * settings.bounce;
+                                }
+                                if -vn >= settings.event_speed {
+                                    atomicAdd(&counters[T_COLLISIONS], 1u);
+                                    if settings.hit_capacity > 0u {
+                                        let e = atomicAdd(&counters[T_HITS], 1u);
+                                        if e < settings.hit_capacity {
+                                            let slot = i * settings.cold;
+                                            let l0 = looks[slot];
+                                            let l1 = looks[slot + 1u];
+                                            let pc = particles[i];
+                                            hits[e] = types::DeathEvent(
+                                                types::Particle(surface, pc.age, vel, pc.life, l0, l1.x, l1.y, vec4<f32>(0.0)),
+                                                row.children,
+                                                n,
+                                                1u,
+                                            );
+                                        } else {
+                                            atomicAdd(&counters[T_HITS_DROPPED], 1u);
+                                        }
+                                    }
+                                }
+                                if (settings.flags & KILL) != 0u {
+                                    killed = true;
+                                }
                             }
                             particles[i].pos = pos;
                             particles[i].vel = v;
@@ -69,7 +107,7 @@ fn main(
                     }
                 }
             }
-            if has_floor && !seen && pos.y < settings.floor {
+            if killed || (has_floor && !seen && pos.y < settings.floor) {
                 particles[i].life = 0.0;
             } else if settings.cull == 0u || sphere_in_view(view.clip_from_world, row.bounds) {
                 drawn = true;

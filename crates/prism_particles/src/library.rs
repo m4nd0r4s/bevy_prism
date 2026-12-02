@@ -7,7 +7,9 @@
 //! | `bevy_prism::particles::random` | `hash_seed`; `random` ([0, 1)), `random_range`; `random2/3/4` (components in [-1, 1]); `random_direction`, `random_in_sphere`, `random_in_disc` |
 //! | `bevy_prism::particles::math` | `remap`, `remap_clamped`, `saturate`; `smooth_damp`, `smooth_damp3` (exponential, frame-rate independent); `hsv_to_rgb`; `rotate_around_axis` |
 //! | `bevy_prism::particles::shape` | `ShapeSample { position, direction }`; `point`, `sphere`, `hemisphere`, `cone`, `box_volume`, `box_surface`, `circle`, `disc`, `torus`, `line`; `triangle_point`, `triangle_normal` (the pure parts of the mesh-surface sampler, which is generated per module: see [`crate::mesh_surface`]) |
-//! | `bevy_prism::particles::forces` | `gravity`, `drag` (exponential), `linear_drag`; accelerations `vortex`, `attractor`, `turbulence`, `curl_noise` (uses `bevy_prism::noise::perlin4`) |
+//! | `bevy_prism::particles::forces` | `gravity`, `drag` (exponential), `linear_drag`; accelerations `vortex`, `attractor`, `turbulence`, `curl_noise` (uses `bevy_prism::noise::perlin4`); `field_weight` and `field_acceleration` (one world force field; the module's generated `wind(pos, vel, time)` sums them) |
+//! | `bevy_prism::particles::collide` | `Contact { hit, point, normal }` and `contact(collider, p0, p1, radius)`: a particle's path against one analytic collider (sphere, box, capsule, plane), continuous |
+//! | `bevy_prism::particles::grid` | `cell_coord`, `cell_index`: the cell mapping of the neighbours grid |
 //! | `bevy_prism::particles::over_life` | `lut_coord`, `curve_sample`, `gradient_sample` (the tables of `#[curve]`/`#[gradient]`); `fade_in_out`, `scale_in_out`; `flipbook_frame`, `flipbook_frame_over_life` |
 //! | `bevy_prism::particles::orient` | `spin`, `face_velocity` (billboard angle), `align_to_axis`, `face_velocity_quat` (quaternions, xyzw) |
 //! | `bevy_prism::particles::view` | `sphere_in_view`: a bounding sphere against a view's frustum (the per-view culling of the draw kernels) |
@@ -18,8 +20,9 @@
 //! and scalars (never a layout's struct, which WESL cannot abstract over), and are checked on the
 //! GPU against CPU references (`tests/blocks.rs`). The signatures follow the same policy as the
 //! rest of the Prism library: adding is compatible, renaming or changing one needs a new module
-//! version. The world force-field `wind` needs the force fields of a later session and is not part
-//! of this release; the mesh-surface sampler is a `#[mesh_sampler]` field ([`crate::mesh_surface`]).
+//! version. The world force-field `wind` is generated per module (a WESL library cannot see a
+//! module's uniforms), like the mesh-surface sampler (a `#[mesh_sampler]` field,
+//! [`crate::mesh_surface`]).
 
 use bevy::prelude::*;
 use prism_shader::GeneratedModulesAppExt;
@@ -41,6 +44,14 @@ pub const LIBRARY: &[(&str, &str)] = &[
     (
         "bevy_prism::particles::forces",
         include_str!("wesl/lib/forces.wesl"),
+    ),
+    (
+        "bevy_prism::particles::collide",
+        include_str!("wesl/lib/collide.wesl"),
+    ),
+    (
+        "bevy_prism::particles::grid",
+        include_str!("wesl/lib/grid.wesl"),
     ),
     (
         "bevy_prism::particles::over_life",

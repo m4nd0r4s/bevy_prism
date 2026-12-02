@@ -18,8 +18,8 @@ use bevy::ecs::system::SystemParam;
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use prism_particles::{
-    Emitter, EmitterType, InstanceId, InstanceInput, ParticleSystems, ParticleTypes, SpawnKind,
-    StartError,
+    Emitter, EmitterType, EventKind, InstanceId, InstanceInput, ParticleSystems, ParticleTypes,
+    SpawnKind, StartError,
 };
 
 use crate::params::{ParamSet, ParamValue};
@@ -513,7 +513,7 @@ fn spawn_end(e: &Emitter) -> Option<f32> {
     let mut end = 0.0f32;
     for s in e.spawners() {
         match s.kind() {
-            SpawnKind::OnDeathOf { .. } => {}
+            SpawnKind::OnDeathOf { .. } | SpawnKind::OnCollisionOf { .. } => {}
             _ => end = end.max(s.ends_at()?),
         }
     }
@@ -591,18 +591,26 @@ fn start(
             continue;
         };
         for s in em.spawners() {
-            if let SpawnKind::OnDeathOf { parent, per_death } = s.kind() {
-                match set.entries.iter().position(|e| &e.name == parent) {
-                    Some(pi) if pi != i => {
-                        types.link_parent(key, &keys[pi], *per_death);
+            let (parent, per_event, kind, what) = match s.kind() {
+                SpawnKind::OnDeathOf { parent, per_death } => {
+                    (parent, *per_death, EventKind::Death, "on_death_of")
+                }
+                SpawnKind::OnCollisionOf { parent, per_hit } => {
+                    (parent, *per_hit, EventKind::Collision, "on_collision_of")
+                }
+                _ => continue,
+            };
+            match set.entries.iter().position(|e| &e.name == parent) {
+                Some(pi) if pi != i => {
+                    if types.link_parent_kind(key, &keys[pi], per_event, kind) {
                         parents[i] = Some(pi);
                     }
-                    _ => error!(
-                        "VfxPlayer on {entity:?}: emitter `{}` is `on_death_of(\"{parent}\")`, \
-                         but the set has no other emitter of that name",
-                        set.entries[i].name
-                    ),
                 }
+                _ => error!(
+                    "VfxPlayer on {entity:?}: emitter `{}` is `{what}(\"{parent}\")`, \
+                     but the set has no other emitter of that name",
+                    set.entries[i].name
+                ),
             }
         }
     }

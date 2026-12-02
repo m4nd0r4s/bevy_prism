@@ -38,6 +38,7 @@ use crate::layout::{ParticleLayout, Role};
 use crate::module::ParticleModule;
 use crate::pool::{ParticleCollision, ParticleSort};
 use crate::render::ParticleRender;
+use crate::world::ParticleLayers;
 
 /// A handle to an emitter type: what `VfxCommands::emit` and `VfxPlayer` sets name. A `const`
 /// hash of a name, so it can be a `static` and be used before (or without) a resource holding it.
@@ -111,6 +112,7 @@ impl std::hash::Hash for EmitterType {
 ///     Spawn::bursts([(0.0, 200), (0.4, 80)]),      // (time, count)
 ///     Spawn::per_meter(30.0),                      // follows the instance's motion
 ///     Spawn::on_death_of("rockets", 160),          // a sub-emitter, by name inside a set
+///     Spawn::on_collision_of("rain", 2),           // splashes where the rain hits something
 /// ];
 /// ```
 #[derive(Clone, Debug, PartialEq)]
@@ -135,6 +137,14 @@ pub enum SpawnKind {
         parent: String,
         /// Children per parent death.
         per_death: u32,
+    },
+    /// `per_hit` children per collision of a particle of the emitter named `parent` (in the same
+    /// set) with an analytic collider or the scene depth, where it hit.
+    OnCollisionOf {
+        /// Name of the parent emitter inside its `EmitterSet`.
+        parent: String,
+        /// Children per parent collision.
+        per_hit: u32,
     },
 }
 
@@ -183,6 +193,22 @@ impl Spawn {
             kind: SpawnKind::OnDeathOf {
                 parent: parent.into(),
                 per_death,
+            },
+            window: None,
+        }
+    }
+
+    /// A sub-emitter: `per_hit` particles spawn where each particle of the emitter named `parent`
+    /// (in the same `EmitterSet`) hits something: an analytic collider (`collide = Colliders`;
+    /// spawned in the same frame) or the scene depth (`collide = Depth`; the frame after). A
+    /// collision slower than the parent's `ParticleCollision::event_speed` is a resting contact and
+    /// spawns nothing. The child's `spawn()` reads the parent in `in.parent` and the surface normal
+    /// in `in.emit_normal`; `in.emit_position` is where it hit.
+    pub fn on_collision_of(parent: impl Into<String>, per_hit: u32) -> Self {
+        Self {
+            kind: SpawnKind::OnCollisionOf {
+                parent: parent.into(),
+                per_hit,
             },
             window: None,
         }
@@ -248,6 +274,16 @@ impl Bounds {
     }
 }
 
+/// A source of collision of an emitter type (see [`Emitter::collide`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Collide {
+    /// The scene depth of each camera (needs `collide = Depth` in the module).
+    Depth,
+    /// The analytic [`ParticleCollider`](crate::ParticleCollider)s (needs `collide = Colliders` in
+    /// the module).
+    Colliders,
+}
+
 /// The definition of an emitter type. Build it with [`Emitter::new`], register it with
 /// [`ParticleTypes::define`](crate::ParticleTypes::define) (a named type) or put it in a
 /// `VfxPlayer`'s `EmitterSet`.
@@ -276,6 +312,20 @@ pub struct Emitter {
     pub(crate) bounds: Bounds,
     pub(crate) simulate_when_culled: bool,
     pub(crate) max_emits_per_frame: u32,
+    /// What the module was compiled with (checked against the emitter's settings).
+    pub(crate) module_info: crate::module::ParticleInfo,
+    pub(crate) event_name: &'static str,
+    pub(crate) collide_depth: bool,
+    pub(crate) collide_colliders: bool,
+    /// What `collide(..)` asked for, to check against the module.
+    pub(crate) collide_requested: Vec<Collide>,
+    pub(crate) collide_layers: ParticleLayers,
+    pub(crate) field_layers: ParticleLayers,
+    /// The module's event types this emitter forwards (`None`: all of them).
+    pub(crate) events: Option<Vec<String>>,
+    pub(crate) event_capacity: Option<u32>,
+    pub(crate) hit_capacity: Option<u32>,
+    pub(crate) neighbors: Option<f32>,
 }
 
 impl Emitter {
@@ -310,6 +360,17 @@ impl Emitter {
             bounds: Bounds::None,
             simulate_when_culled: true,
             max_emits_per_frame: 8192,
+            module_info: M::info(),
+            event_name: M::EVENT_NAME,
+            collide_depth: true,
+            collide_colliders: true,
+            collide_requested: Vec::new(),
+            collide_layers: ParticleLayers::ALL,
+            field_layers: ParticleLayers::ALL,
+            events: None,
+            event_capacity: None,
+            hit_capacity: None,
+            neighbors: None,
         }
     }
 
@@ -365,6 +426,60 @@ impl Emitter {
     /// Collision response (only with `collide = Depth`).
     pub fn collision(mut self, collision: ParticleCollision) -> Self {
         self.collision = collision;
+        self
+    }
+
+    /// The collision sources the emitter uses, among the ones its module has (`collide = Depth`,
+    /// `collide = Colliders`, or both): the others are off. Every source the module has is on by
+    /// default. Asking for one the module does not have is an error when the type is defined.
+    pub fn collide(mut self, sources: impl IntoIterator<Item = Collide>) -> Self {
+        let v: Vec<Collide> = sources.into_iter().collect();
+        self.collide_depth = v.contains(&Collide::Depth);
+        self.collide_colliders = v.contains(&Collide::Colliders);
+        self.collide_requested = v;
+        self
+    }
+
+    /// The collider layers the emitter collides with (every layer by default).
+    pub fn collide_layers(mut self, layers: ParticleLayers) -> Self {
+        self.collide_layers = layers;
+        self
+    }
+
+    /// The force-field layers that push the emitter's particles (every layer by default; only a
+    /// module with `fields` reads force fields at all).
+    pub fn field_layers(mut self, layers: ParticleLayers) -> Self {
+        self.field_layers = layers;
+        self
+    }
+
+    /// Forwards only the named typed events of the module to the CPU (the event type's name:
+    /// `["RaindropHit"]`); the others are dropped on the GPU. All of them by default; `[]` turns
+    /// them off.
+    pub fn events<S: Into<String>>(mut self, names: impl IntoIterator<Item = S>) -> Self {
+        self.events = Some(names.into_iter().map(Into::into).collect());
+        self
+    }
+
+    /// Typed events the ring holds before the oldest are overwritten (the module's
+    /// `events(.., capacity = N)` by default). Events the CPU did not read in time are lost and
+    /// counted.
+    pub fn event_capacity(mut self, events: u32) -> Self {
+        self.event_capacity = Some(events.max(1));
+        self
+    }
+
+    /// Collision events per frame the type keeps for its `Spawn::on_collision_of` children
+    /// (16384 by default, never more than the arena's slots); more are dropped and counted.
+    pub fn hit_capacity(mut self, events: u32) -> Self {
+        self.hit_capacity = Some(events.max(1));
+        self
+    }
+
+    /// The cell size (m) of the neighbours grid, if the module has one: the module's
+    /// `neighbors(radius = ..)` by default.
+    pub fn neighbors(mut self, radius: f32) -> Self {
+        self.neighbors = Some(radius.max(1.0e-3));
         self
     }
 
@@ -432,6 +547,9 @@ impl Emitter {
         self.stats.hash(&mut h);
         (self.sort as u8).hash(&mut h);
         (self.bounds == Bounds::None).hash(&mut h);
+        self.event_capacity.hash(&mut h);
+        self.hit_capacity.hash(&mut h);
+        self.neighbors.map(f32::to_bits).hash(&mut h);
         match &self.render {
             Some(r) => r.identity().hash(&mut h),
             None => 0u64.hash(&mut h),

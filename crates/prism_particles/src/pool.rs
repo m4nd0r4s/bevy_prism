@@ -33,17 +33,19 @@ use prism_std::prelude::{RadixSort, SortScratch};
 
 use crate::emitter::EmitterType;
 use crate::kernels::{
-    ParticleAlive, ParticleBegin, ParticleBuild, ParticleCollideKernel, ParticleEventArgs,
-    ParticleFinish, ParticleGather, ParticleKeys, ParticleRibbonCollect, ParticleRibbonRekey,
-    ParticleSim,
+    ParticleAlive, ParticleBegin, ParticleBuild, ParticleClearHits, ParticleCollideKernel,
+    ParticleEventArgs, ParticleFinish, ParticleGather, ParticleGridClear, ParticleGridCount,
+    ParticleGridPrep, ParticleGridScatter, ParticleKeys, ParticleRibbonCollect,
+    ParticleRibbonRekey, ParticleSim, ParticleWorldPass, event_codec,
 };
 use crate::layout::{ParticleLayout, Role};
 use crate::module::{ParticleCollide, ParticleModule};
 use crate::render::{DrawBuffers, ParticleRender, ParticleShape, RenderInfo};
 use crate::types::{
-    DeathEvent, ParticleBeginSettings, ParticleCollideSettings, ParticleCore,
+    DeathEvent, GRID_ITEM_WORDS, ParticleBeginSettings, ParticleCollideSettings, ParticleCore,
     ParticleEventSettings, ParticleFinishSettings, ParticleFrame, ParticleGatherSettings,
-    ParticleInstance, ParticleViewSettings, SpawnRequest, counters as c,
+    ParticleGridSettings, ParticleInstance, ParticleViewSettings, ParticleWorld, SpawnRequest,
+    counters as c, frame_flags,
 };
 
 /// Particle draw order.
@@ -56,19 +58,35 @@ pub enum ParticleSort {
     BackToFront,
 }
 
-/// Response to depth collision (`#[particles(collide = Depth)]`).
+/// The response of an emitter type to a collision, with the scene depth
+/// (`collide = Depth`) and with the analytic colliders (`collide = Colliders`).
+///
+/// `bounce`, `friction`, `kill`, `stick` and `event_speed` apply to both sources; `thickness` and
+/// `floor` are the depth's; `radius` is the colliders'.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ParticleCollision {
     /// Fraction of the normal velocity returned on bounce.
     pub bounce: f32,
     /// Fraction of the tangential velocity lost on bounce.
     pub friction: f32,
-    /// Minimum thickness (m) behind the surface that still counts as "just passed through".
+    /// Minimum thickness (m) behind the surface that still counts as "just passed through"
+    /// (depth).
     pub thickness: f32,
-    /// Scene floor height: a particle below it where the depth sees nothing (off screen, behind
-    /// an object) dies, and the `tunnel` counter counts the ones that ended up below the visible
-    /// floor.
+    /// Scene floor height (depth): a particle below it where the depth sees nothing (off screen,
+    /// behind an object) dies, and the `tunnel` counter counts the ones that ended up below the
+    /// visible floor.
     pub floor: Option<f32>,
+    /// The particle dies on its first collision (after the `on_collide` hook and the collision
+    /// event; the `on_death` hook and the death event follow).
+    pub kill: bool,
+    /// The particle stops dead on a collision (no bounce).
+    pub stick: bool,
+    /// Collisions slower than this (m/s, along the normal) are resting contacts: the particle is
+    /// pushed out, but no `on_collide` hook, typed event or `Spawn::on_collision_of` spawn
+    /// happens. It keeps a particle at rest on a floor from raising an event every frame.
+    pub event_speed: f32,
+    /// The particle's radius (m) for the analytic colliders (the surface is inflated by it).
+    pub radius: f32,
 }
 
 impl Default for ParticleCollision {
@@ -78,7 +96,35 @@ impl Default for ParticleCollision {
             friction: 0.15,
             thickness: 0.3,
             floor: None,
+            kill: false,
+            stick: false,
+            event_speed: 0.5,
+            radius: 0.0,
         }
+    }
+}
+
+impl ParticleCollision {
+    /// Dies on the first collision.
+    pub fn killing() -> Self {
+        Self {
+            kill: true,
+            ..Self::default()
+        }
+    }
+
+    /// Stops dead on the first collision.
+    pub fn sticking() -> Self {
+        Self {
+            stick: true,
+            ..Self::default()
+        }
+    }
+
+    /// The `frame_flags` bits of the response (`KILL`, `STICK`).
+    pub(crate) fn flags(&self) -> u32 {
+        use crate::types::frame_flags::{KILL, STICK};
+        (if self.kill { KILL } else { 0 }) | (if self.stick { STICK } else { 0 })
     }
 }
 
@@ -99,6 +145,10 @@ pub struct BufferSpec {
     pub render: Option<ParticleRender>,
     /// The type declares bounds: the per-camera kernels cull the instances outside their view.
     pub cull: bool,
+    /// Typed events the ring holds (the emitter's override of the module's `capacity`).
+    pub event_capacity: u32,
+    /// Cell size (m) of the neighbours grid (the emitter's override of the module's radius).
+    pub grid_cell: f32,
 }
 
 /// Slots per slice for a per-instance capacity: a power of two from 16 up to 256 (so a workgroup
@@ -128,6 +178,24 @@ pub enum Chain {
     Ribbon,
 }
 
+/// The buffers and geometry of a type's neighbours grid. The sorted items and the cell starts the
+/// simulation reads live in the `dead` buffer, after the free lists (one `u32` buffer, one binding).
+#[derive(Clone)]
+struct GridBuffers {
+    /// `cells + 1` counts, then the scan's input.
+    counts: GpuBuffer<u32>,
+    /// The scan's output: the start of each cell's range.
+    starts: GpuBuffer<u32>,
+    /// A copy of the starts the scatter advances.
+    cursor: GpuBuffer<u32>,
+    cells: u32,
+    dim: u32,
+    cell: f32,
+    /// Word offsets in `dead`.
+    items: u32,
+    starts_offset: u32,
+}
+
 /// A type's GPU buffers (created when the type's arena appears). Tests and examples can read
 /// them (via `CpuMirror`).
 #[derive(Component, Clone)]
@@ -148,6 +216,18 @@ pub struct ParticleBuffers {
     events: GpuBuffer<DeathEvent>,
     event_capacity: u32,
     dummy_events: GpuBuffer<DeathEvent>,
+    /// Collision events for `Spawn::on_collision_of` children (a one-element dummy before there is
+    /// one).
+    hits: GpuBuffer<DeathEvent>,
+    hit_capacity: u32,
+    has_hit_children: bool,
+    /// The ring of typed events (a one-element dummy without `events(..)`): records of
+    /// `ring_words` words, `ring_capacity` of them.
+    ring: GpuBuffer<u32>,
+    ring_capacity: u32,
+    ring_words: u32,
+    /// The neighbours grid (a module with `neighbors(..)`).
+    grid: Option<GridBuffers>,
     /// `[work, final]`: the cell the per-slot kernels append to, and the one the finish kernel
     /// publishes for the draw.
     count: GpuBuffer<u32>,
@@ -237,6 +317,30 @@ impl ParticleBuffers {
     pub(crate) fn events_buffer(&self) -> &GpuBuffer<DeathEvent> {
         &self.events
     }
+    /// The typed-event ring (words; see [`crate::module::ParticleInfo::has_event`]) and its geometry:
+    /// capacity in records and words per record.
+    pub fn event_ring(&self) -> (&GpuBuffer<u32>, u32, u32) {
+        (&self.ring, self.ring_capacity, self.ring_words)
+    }
+    /// Is the type a parent of `on_collision_of` children (does it record collision events)?
+    pub fn has_hit_children(&self) -> bool {
+        self.has_hit_children
+    }
+    pub(crate) fn hits_buffer(&self) -> &GpuBuffer<DeathEvent> {
+        &self.hits
+    }
+    /// Capacity of the collision-event buffer (0 until the type has such a child).
+    pub fn hit_capacity(&self) -> u32 {
+        if self.has_hit_children {
+            self.hit_capacity
+        } else {
+            0
+        }
+    }
+    /// The neighbours grid's geometry `(cell size, cells per axis)`, if the type has one.
+    pub fn grid(&self) -> Option<(f32, u32)> {
+        self.grid.as_ref().map(|g| (g.cell, g.dim))
+    }
     /// Capacity of the death-event buffer (0 until the type has a child).
     pub fn event_capacity(&self) -> u32 {
         if self.has_children {
@@ -268,9 +372,15 @@ type Recipe = Box<dyn FnOnce(&mut GpuCommands) + Send + Sync>;
 #[derive(Resource, Default)]
 pub struct ParticleRecipes {
     begin: Vec<(EmitterType, Recipe)>,
+    /// The neighbours grids, built from last frame's positions before the update.
+    grid: Vec<(EmitterType, Recipe)>,
     update: Vec<(EmitterType, Recipe)>,
+    /// The world pass: analytic colliders and the hooks, after the update and before the spawns.
+    world: Vec<(EmitterType, Recipe)>,
     spawn: Vec<(EmitterType, Recipe)>,
     events: Vec<(EmitterType, Recipe)>,
+    /// After the children consumed the collision events: empties the hit buffers.
+    cleanup: Vec<(EmitterType, Recipe)>,
     /// The draw stages, with the dispatches the type's per-camera job adds (1 with one).
     post: Vec<(EmitterType, Recipe, u32)>,
 }
@@ -301,8 +411,16 @@ fn collide_settings(
     s: &ParticleCollision,
     dt: f32,
     view: ParticleViewSettings,
+    enabled: bool,
+    hit_capacity: u32,
+    cold: u32,
 ) -> ParticleCollideSettings {
     let mut v = ParticleCollideSettings::default();
+    v.enabled = u32::from(enabled);
+    v.flags = s.flags();
+    v.hit_capacity = hit_capacity;
+    v.event_speed = s.event_speed;
+    v.cold = cold;
     v.dt = dt;
     v.bounce = s.bounce;
     v.friction = s.friction;
@@ -351,6 +469,37 @@ pub(crate) fn create_buffers<M: ParticleModule>(
         <M::Layout as ParticleLayout>::NAME
     );
     let cold: GpuBuffer<Cold<M>> = gpu.buffer_uninit(n);
+    // The neighbours grid lives after the free lists in the same buffer: the cells' starts and the
+    // sorted items (see `GridBuffers`).
+    let grid = info.neighbors.map(|nb| {
+        let dim = nb.dim;
+        let cells = dim * dim * dim;
+        GridBuffers {
+            counts: gpu.buffer_uninit(u64::from(cells) + 1),
+            starts: gpu.buffer_uninit(u64::from(cells) + 1),
+            cursor: gpu.buffer_uninit(u64::from(cells) + 1),
+            cells,
+            dim,
+            cell: if spec.grid_cell > 0.0 {
+                spec.grid_cell
+            } else {
+                nb.radius
+            },
+            items: slots,
+            starts_offset: slots + slots * GRID_ITEM_WORDS,
+        }
+    });
+    let dead_words = match &grid {
+        Some(g) => u64::from(g.starts_offset) + u64::from(g.cells) + 1,
+        None => n,
+    };
+    let (ring_capacity, ring_words) = if info.has_event {
+        let codec = event_codec::<M::Event>()
+            .unwrap_or_else(|e| panic!("module `{}`: event type: {e}", M::NAME));
+        (spec.event_capacity.max(1), codec.words)
+    } else {
+        (0, 0)
+    };
     let extras_mode = spec
         .render
         .as_ref()
@@ -387,7 +536,7 @@ pub(crate) fn create_buffers<M: ParticleModule>(
         particles: gpu.buffer_uninit(n), // zeroed by wgpu: life = 0 → all dead
         looks: GpuBuffer::from_handle(cold.handle().clone()),
         cold_stride: (cold_size / 16) as u32,
-        dead: gpu.buffer_uninit(n),
+        dead: gpu.buffer_uninit(dead_words),
         counters: gpu.buffer_uninit(c::len(rows as usize) as u64),
         instances: gpu.buffer(table),
         requests: gpu.buffer(vec![SpawnRequest::default(); requests_len.max(1) as usize]),
@@ -395,6 +544,17 @@ pub(crate) fn create_buffers<M: ParticleModule>(
         events: gpu.buffer(vec![DeathEvent::default()]),
         event_capacity: 0,
         dummy_events: gpu.buffer(vec![DeathEvent::default()]),
+        hits: gpu.buffer(vec![DeathEvent::default()]),
+        hit_capacity: 0,
+        has_hit_children: false,
+        ring: if ring_capacity > 0 {
+            gpu.buffer(vec![0u32; 1 + (ring_capacity * ring_words) as usize])
+        } else {
+            gpu.buffer(vec![0u32])
+        },
+        ring_capacity,
+        ring_words,
+        grid,
         count: gpu.buffer(vec![0u32; 2]),
         keys: gpu.buffer_uninit(if keyed { n } else { 1 }),
         vals: gpu.buffer_uninit(if compacts { n } else { 1 }),
@@ -431,7 +591,16 @@ pub(crate) fn create_buffers<M: ParticleModule>(
                         count: b.count.clone(),
                         counters: b.counters.clone(),
                         instances: b.instances.clone(),
-                        settings: collide_settings(&spec.collision, 0.0, view),
+                        hits: b.hits.clone(),
+                        looks: b.looks.clone(),
+                        settings: collide_settings(
+                            &spec.collision,
+                            0.0,
+                            view,
+                            true,
+                            0,
+                            b.cold_stride,
+                        ),
                         view: ViewBinding,
                         depth: ViewBinding,
                         normal: ViewBinding,
@@ -500,7 +669,16 @@ pub(crate) fn create_buffers<M: ParticleModule>(
     (b, owned)
 }
 
-/// A type with children (sub-emitters) writes death events: gives it an event buffer with one
+/// Which events a sub-emitter child reacts to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EventKind {
+    /// A death of the parent's particles (`Spawn::on_death_of`).
+    Death,
+    /// A collision of the parent's particles (`Spawn::on_collision_of`).
+    Collision,
+}
+
+/// A type with `on_death_of` children writes death events: gives it an event buffer with one
 /// slot per particle. Idempotent.
 pub(crate) fn link_parent(gpu: &mut GpuAssets, parent: &mut ParticleBuffers) {
     if !parent.has_children {
@@ -510,14 +688,26 @@ pub(crate) fn link_parent(gpu: &mut GpuAssets, parent: &mut ParticleBuffers) {
     }
 }
 
+/// A type with `on_collision_of` children writes collision events: gives it a hit buffer of
+/// `capacity` events (`slots` at most). Idempotent.
+pub(crate) fn link_hit_parent(gpu: &mut GpuAssets, parent: &mut ParticleBuffers, capacity: u32) {
+    if !parent.has_hit_children {
+        parent.has_hit_children = true;
+        parent.hit_capacity = capacity.clamp(1, parent.slots);
+        parent.hits = gpu.buffer_uninit(u64::from(parent.hit_capacity));
+    }
+}
+
 /// A type's parent, as its child's recording needs it.
 #[derive(Clone)]
 pub(crate) struct ParentLink {
-    /// Death events per parent particle.
+    /// Events per parent event.
     pub per_event: u32,
     /// Which of the parent instance's `children` the child's rows are.
     pub slot: u32,
+    pub kind: EventKind,
     pub counters: GpuBuffer<u32>,
+    /// The parent's death or hit buffer, by `kind`.
     pub events: GpuBuffer<DeathEvent>,
     pub event_capacity: u32,
 }
@@ -544,6 +734,18 @@ pub(crate) struct TypeStep {
     /// Per-view culling of the instances' bounds (the type declares bounds).
     pub cull: bool,
     pub parent: Option<ParentLink>,
+    /// `FrameCount` of the main world frame.
+    pub main_frame: u32,
+    /// The emitter's collider and force-field layers.
+    pub collide_mask: u32,
+    pub field_mask: u32,
+    /// The emitter collides with the scene depth / the analytic colliders.
+    pub depth_on: bool,
+    pub colliders_on: bool,
+    /// The emitter's typed events are on.
+    pub events_on: bool,
+    /// The frame's colliders and force fields.
+    pub world: ParticleWorld,
 }
 
 /// Queues one frame of the type `b` of module `M`: begin, update, spawns, children's spawns
@@ -559,6 +761,7 @@ pub(crate) fn queue_type<M: ParticleModule>(
     if step.n_rows == 0 {
         return;
     }
+    let info = M::info();
     let n_slots = step.n_rows * step.stride;
     let sorted = matches!(b.chain, Chain::View { sorted: true });
     if let Some(job) = b.view_job {
@@ -570,9 +773,19 @@ pub(crate) fn queue_type<M: ParticleModule>(
         );
         // A job's settings are written (and so re-extracted) only when they changed.
         if let Ok(mut k) = jobs.collide.get_mut(job) {
-            let s = collide_settings(&step.collision, step.dt, view);
+            let s = collide_settings(
+                &step.collision,
+                step.dt,
+                view,
+                step.depth_on,
+                b.hit_capacity(),
+                b.cold_stride,
+            );
             if k.settings != s {
                 k.settings = s;
+            }
+            if b.has_hit_children && k.hits.id() != b.hits.id() {
+                k.hits = b.hits.clone();
             }
         } else if let Ok(mut k) = jobs.keys.get_mut(job)
             && k.settings != view
@@ -589,9 +802,48 @@ pub(crate) fn queue_type<M: ParticleModule>(
     frame.stride = step.stride;
     frame.cap = step.cap;
     frame.seed = step.seed;
-    frame.flags = u32::from(b.has_children);
+    frame.flags = (if b.has_children {
+        frame_flags::DEATH_EVENTS
+    } else {
+        0
+    }) | (if b.has_hit_children {
+        frame_flags::HIT_EVENTS
+    } else {
+        0
+    }) | step.collision.flags()
+        | (if step.events_on && info.has_event {
+            frame_flags::EVENTS_ON
+        } else {
+            0
+        })
+        | (if step.colliders_on && info.colliders {
+            frame_flags::COLLIDERS_ON
+        } else {
+            0
+        });
+    frame.main_frame = step.main_frame;
+    frame.collide_mask = step.collide_mask;
+    frame.field_mask = step.field_mask;
+    frame.hit_capacity = b.hit_capacity();
+    frame.bounce = step.collision.bounce;
+    frame.friction = step.collision.friction;
+    frame.event_speed = step.collision.event_speed;
+    frame.radius = step.collision.radius;
+    frame.ring_capacity = b.ring_capacity;
+    frame.ring_words = b.ring_words;
+    if let Some(g) = &b.grid {
+        frame.grid_cell = g.cell;
+        frame.grid_dim = g.dim;
+        frame.grid_items = g.items;
+        frame.grid_starts = g.starts_offset;
+    }
     let events = if b.has_children {
         b.events.clone()
+    } else {
+        b.dummy_events.clone()
+    };
+    let hits = if b.has_hit_children {
+        b.hits.clone()
     } else {
         b.dummy_events.clone()
     };
@@ -601,11 +853,12 @@ pub(crate) fn queue_type<M: ParticleModule>(
         dead: b.dead.clone(),
         counters: b.counters.clone(),
         instances: b.instances.clone(),
-        events,
+        events: events.clone(),
         requests: b.requests.clone(),
         tris: b.surface.clone(),
         params,
         frame,
+        world: step.world,
         _m: PhantomData,
     };
     let key = step.key;
@@ -625,9 +878,83 @@ pub(crate) fn queue_type<M: ParticleModule>(
             }),
         ));
     }
+    if let Some(g) = b.grid.clone() {
+        let settings = ParticleGridSettings::new(
+            g.cells,
+            g.dim,
+            g.cell,
+            n_slots,
+            step.stride,
+            g.items,
+            g.starts_offset,
+        );
+        let (particles, instances, dead) =
+            (b.particles.clone(), b.instances.clone(), b.dead.clone());
+        recipes.grid.push((
+            key,
+            Box::new(move |gpu| {
+                let cells = g.cells + 1;
+                gpu.dispatch(ParticleGridClear {
+                    counts: g.counts.clone(),
+                    settings,
+                })
+                .threads(cells)
+                .stage(st);
+                gpu.dispatch(ParticleGridCount {
+                    particles: particles.clone(),
+                    instances: instances.clone(),
+                    counts: g.counts.clone(),
+                    settings,
+                })
+                .threads(n_slots)
+                .stage(st);
+                gpu.run(prism_std::scan::ExclusiveSum::new(&g.counts, &g.starts))
+                    .stage(st);
+                gpu.dispatch(ParticleGridPrep {
+                    starts: g.starts.clone(),
+                    cursor: g.cursor.clone(),
+                    dead: dead.clone(),
+                    settings,
+                })
+                .threads(cells)
+                .stage(st);
+                gpu.dispatch(ParticleGridScatter {
+                    particles,
+                    instances,
+                    cursor: g.cursor.clone(),
+                    dead,
+                    settings,
+                })
+                .threads(n_slots)
+                .stage(st);
+            }),
+        ));
+    }
     {
         let k = sim.clone();
         recipes.update.push((
+            key,
+            Box::new(move |gpu| {
+                gpu.dispatch(k).threads(n_slots).stage(st);
+            }),
+        ));
+    }
+    if info.needs_world_pass() {
+        let k = ParticleWorldPass::<M> {
+            particles: b.particles.clone(),
+            looks: b.looks_as::<M::Layout>(),
+            dead: b.dead.clone(),
+            counters: b.counters.clone(),
+            instances: b.instances.clone(),
+            events,
+            hits,
+            ring: b.ring.clone(),
+            params,
+            frame,
+            world: step.world,
+            _m: PhantomData,
+        };
+        recipes.world.push((
             key,
             Box::new(move |gpu| {
                 gpu.dispatch(k).threads(n_slots).stage(st);
@@ -652,17 +979,32 @@ pub(crate) fn queue_type<M: ParticleModule>(
         k.frame.link_slot = p.slot;
         k.events = p.events.clone();
         let args = b.event_args.clone();
+        let count_index = match p.kind {
+            EventKind::Death => c::EVENTS,
+            EventKind::Collision => c::HITS,
+        } as u32;
         let ea = ParticleEventArgs {
             counters: b.counters.clone(),
             parent_counters: p.counters.clone(),
             args: args.clone(),
-            settings: ParticleEventSettings::new(p.event_capacity),
+            settings: ParticleEventSettings::new(p.event_capacity, count_index),
         };
         recipes.events.push((
             key,
             Box::new(move |gpu| {
                 gpu.dispatch(ea).threads(1).stage(st);
                 gpu.dispatch(k).indirect(&args, 0).stage(st);
+            }),
+        ));
+    }
+    if b.has_hit_children {
+        let k = ParticleClearHits {
+            counters: b.counters.clone(),
+        };
+        recipes.cleanup.push((
+            key,
+            Box::new(move |gpu| {
+                gpu.dispatch(k).threads(1).stage(st);
             }),
         ));
     }
@@ -806,8 +1148,9 @@ fn args_u32(args: &GpuBuffer<DispatchIndirectArgs>) -> GpuBuffer<u32> {
     GpuBuffer::from_handle(args.handle().clone())
 }
 
-/// Records all phases of all types, in order: begins, updates, spawns, events (children read
-/// what their parents wrote this frame) and the rest. Counts the dispatches each type recorded.
+/// Records all phases of all types, in order: begins, neighbours grids, updates, world passes,
+/// spawns, events (children read what their parents wrote this frame), the cleanup of the
+/// collision events and the rest. Counts the dispatches each type recorded.
 fn record(
     mut gpu: GpuCommands,
     mut recipes: ResMut<ParticleRecipes>,
@@ -815,7 +1158,15 @@ fn record(
 ) {
     let r = &mut *recipes;
     diag.begin_frame();
-    for list in [&mut r.begin, &mut r.update, &mut r.spawn, &mut r.events] {
+    for list in [
+        &mut r.begin,
+        &mut r.grid,
+        &mut r.update,
+        &mut r.world,
+        &mut r.spawn,
+        &mut r.events,
+        &mut r.cleanup,
+    ] {
         for (key, f) in list.drain(..) {
             let before = gpu.pending();
             f(&mut gpu);

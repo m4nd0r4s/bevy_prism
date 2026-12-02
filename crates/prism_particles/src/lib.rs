@@ -76,6 +76,7 @@ extern crate self as prism_particles;
 pub mod arena;
 pub mod curve;
 pub mod emitter;
+pub mod entity;
 pub mod fields;
 mod kernels;
 pub mod layout;
@@ -86,6 +87,7 @@ pub mod module;
 pub mod pool;
 mod render;
 pub mod types;
+pub mod world;
 
 use std::marker::PhantomData;
 
@@ -93,30 +95,37 @@ use bevy::asset::UntypedHandle;
 use bevy::prelude::*;
 
 pub use arena::{
-    DefineError, InstanceId, InstanceInput, InstanceReport, MAX_ROWS, ParticleDiagnostics,
-    ParticleTypes, StartError, TypeCounters, TypeDiagnostics,
+    DefineError, EventStats, InstanceId, InstanceInput, InstanceReport, MAX_ROWS,
+    ParticleDiagnostics, ParticleEvent, ParticleTypes, StartError, TypeCounters, TypeDiagnostics,
 };
 #[allow(deprecated)]
 pub use curve::{Curve, Gradient};
 pub use curve::{Interpolation, LUT_SAMPLES, ParticleCurve, ParticleGradient};
-pub use emitter::{Bounds, BudgetPolicy, Emitter, EmitterType, Spawn, SpawnKind};
+pub use emitter::{Bounds, BudgetPolicy, Collide, Emitter, EmitterType, Spawn, SpawnKind};
+pub use entity::{ParticleEmitter, ParticleEmitterState};
 pub use fields::{ConstructError, ModuleEntry, ParticleModuleRegistry};
-pub use kernels::{lut_functions, sim_asset_path, sim_handle, sim_source, user_module_path};
+pub use kernels::{
+    lut_functions, sim_asset_path, sim_handle, sim_source, user_module_path, world_source,
+};
 pub use layout::{
     LayoutDesc, LayoutError, LayoutField, ParticleLayout, Role, RoleOffsets, StdParticle,
 };
 pub use library::LIBRARY;
 pub use material::{Flipbook, ParticleLighting, ParticleNormal, StdParticleMaterial};
-pub use module::{LutKind, ParticleCollide, ParticleInfo, ParticleModule};
+pub use module::{LutKind, NeighborsInfo, NoEvent, ParticleCollide, ParticleInfo, ParticleModule};
 pub use pool::{
-    Chain, ParticleBuffers, ParticleCollision, ParticleJobs, ParticleRecipes, ParticleSort,
-    ParticleSystems, slice_stride,
+    Chain, EventKind, ParticleBuffers, ParticleCollision, ParticleJobs, ParticleRecipes,
+    ParticleSort, ParticleSystems, slice_stride,
 };
 pub use prism_macros::{ParticleLayout, ParticleModule};
 #[allow(deprecated)]
 pub use render::VfxMaterial;
 pub use render::{ParticleMaterial, ParticleRender, ParticleShape, RenderInfo, Stretch};
 pub use types::{KeyId, Particle};
+pub use world::{
+    ColliderShape, Falloff, ForceField, ForceKind, ParticleCollider, ParticleLayers,
+    ParticleWorldState,
+};
 
 /// Registration marker of a module type.
 #[derive(Resource)]
@@ -166,9 +175,9 @@ impl ParticleModuleAppExt for App {
             M::MODULE
         );
         assert!(
-            M::info().collide == ParticleCollide::None
+            (M::info().collide == ParticleCollide::None && !M::info().colliders)
                 || <M::Layout as ParticleLayout>::HAS_VELOCITY,
-            "`collide = Depth` on `{}` needs a layout with a #[particle(velocity)] field",
+            "`collide` on `{}` needs a layout with a #[particle(velocity)] field",
             std::any::type_name::<M>()
         );
         if !self.is_plugin_added::<PrismParticlesPlugin>() {
@@ -177,6 +186,7 @@ impl ParticleModuleAppExt for App {
         self.init_asset::<M>();
         self.insert_resource(Registered::<M>(PhantomData));
         kernels::register_sim::<M>(self);
+        kernels::register_world::<M>(self);
         arena::add_systems::<M>(self);
         fields::register::<M>(self);
         // The user module, loaded right away (the generated shader imports it).
@@ -215,6 +225,8 @@ impl Plugin for PrismParticlesPlugin {
             include_str!("wesl/std_particle.wesl"),
         );
         pool::build(app);
+        world::build(app);
+        entity::build(app);
         arena::build(app);
         // `StdParticleMaterial` is a `SurfaceMaterial` like any other; with the material plugin
         // present it is ready to use (no `add_surface_material` call needed).
@@ -235,11 +247,12 @@ pub mod prelude {
     // helper), and two glob imports of one name are ambiguous. Import it explicitly
     // (`use bevy_prism::particles::Spawn`), which takes precedence over both globs.
     pub use crate::{
-        Bounds, BudgetPolicy, Emitter, EmitterType, Flipbook, Interpolation, ParticleBuffers,
-        ParticleCollide, ParticleCollision, ParticleCurve, ParticleDiagnostics, ParticleGradient,
-        ParticleLayout, ParticleLighting, ParticleMaterial, ParticleModule, ParticleModuleAppExt,
-        ParticleNormal, ParticleRender, ParticleShape, ParticleSort, ParticleTypes,
-        PrismParticlesPlugin, StdParticle, StdParticleMaterial, Stretch,
+        Bounds, BudgetPolicy, Collide, Emitter, EmitterType, Falloff, Flipbook, ForceField,
+        Interpolation, ParticleBuffers, ParticleCollide, ParticleCollider, ParticleCollision,
+        ParticleCurve, ParticleDiagnostics, ParticleEmitter, ParticleEvent, ParticleGradient,
+        ParticleLayers, ParticleLayout, ParticleLighting, ParticleMaterial, ParticleModule,
+        ParticleModuleAppExt, ParticleNormal, ParticleRender, ParticleShape, ParticleSort,
+        ParticleTypes, PrismParticlesPlugin, StdParticle, StdParticleMaterial, Stretch,
     };
     pub use bevy::color::LinearRgba;
 }

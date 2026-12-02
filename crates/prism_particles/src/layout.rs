@@ -185,6 +185,9 @@ pub struct LayoutField {
     /// Where the field starts in the cold element, in 32-bit words (set by the derive for the
     /// renderer roles, which the draw reads by offset; `u32::MAX` when unknown).
     pub cold_word: u32,
+    /// `#[particle(forward)]`: a sub-emitter's child reads the field in `in.parent.custom`
+    /// (components packed in declaration order, at most four).
+    pub forward: bool,
 }
 
 impl LayoutField {
@@ -201,6 +204,7 @@ impl LayoutField {
             wgsl: wgsl.into(),
             role,
             cold_word: u32::MAX,
+            forward: false,
         }
     }
 
@@ -224,6 +228,43 @@ impl LayoutField {
             wgsl: wgsl.into(),
             role: Role::Custom,
             cold_word: u32::MAX,
+            forward: false,
+        }
+    }
+
+    /// Marks the field `#[particle(forward)]`.
+    pub fn forwarded(mut self) -> Self {
+        self.forward = true;
+        self
+    }
+
+    /// The scalar components the field takes in `Particle.custom` when forwarded, or `None` if its
+    /// type cannot be forwarded (`f32`, `u32`, `i32` and `vec2`..`vec4` of `f32`, `u32` or `i32`).
+    fn forward_components(&self) -> Option<Vec<(&'static str, &'static str)>> {
+        // (component accessor, type of the component)
+        let t = self.wgsl.as_str();
+        let comps = |n: usize, ty: &'static str| {
+            Some(
+                ["x", "y", "z", "w"][..n]
+                    .iter()
+                    .map(|c| (*c, ty))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        match t {
+            "f32" => Some(vec![("", "f32")]),
+            "u32" => Some(vec![("", "u32")]),
+            "i32" => Some(vec![("", "i32")]),
+            "vec2<f32>" => comps(2, "f32"),
+            "vec3<f32>" => comps(3, "f32"),
+            "vec4<f32>" => comps(4, "f32"),
+            "vec2<u32>" => comps(2, "u32"),
+            "vec3<u32>" => comps(3, "u32"),
+            "vec4<u32>" => comps(4, "u32"),
+            "vec2<i32>" => comps(2, "i32"),
+            "vec3<i32>" => comps(3, "i32"),
+            "vec4<i32>" => comps(4, "i32"),
+            _ => None,
         }
     }
 }
@@ -255,6 +296,11 @@ pub enum LayoutError {
     Missing(&'static str),
     /// A role appears twice.
     Duplicate(&'static str),
+    /// A `#[particle(forward)]` field has a type that cannot be forwarded (the field's name).
+    ForwardType(String),
+    /// The `#[particle(forward)]` fields have more than the four components of
+    /// `Particle.custom`.
+    ForwardTooMany(usize),
 }
 
 impl std::fmt::Display for LayoutError {
@@ -262,6 +308,16 @@ impl std::fmt::Display for LayoutError {
         match self {
             Self::Missing(r) => write!(f, "the layout has no #[particle({r})] field"),
             Self::Duplicate(r) => write!(f, "more than one #[particle({r})] field"),
+            Self::ForwardType(n) => write!(
+                f,
+                "`#[particle(forward)]` on `{n}`: only f32, u32, i32 and vec2..vec4 of them can be \
+                 forwarded"
+            ),
+            Self::ForwardTooMany(n) => write!(
+                f,
+                "the `#[particle(forward)]` fields have {n} components; a sub-emitter child \
+                 receives at most 4 (`Particle.custom`)"
+            ),
         }
     }
 }
@@ -294,6 +350,16 @@ impl LayoutDesc {
                 0 | 1 => {}
                 _ => return Err(LayoutError::Duplicate(name)),
             }
+        }
+        let mut comps = 0;
+        for f in self.fields.iter().filter(|f| f.forward) {
+            match f.forward_components() {
+                Some(c) => comps += c.len(),
+                None => return Err(LayoutError::ForwardType(f.name.clone())),
+            }
+        }
+        if comps > 4 {
+            return Err(LayoutError::ForwardTooMany(comps));
         }
         Ok(())
     }
@@ -390,7 +456,8 @@ impl LayoutDesc {
              \x20   spawn_t: f32,\n\
              \x20   instance: types::ParticleInstance,\n\
              }}\n\n\
-             // Input of `update`. `index` is the local index inside the instance's slice.\n\
+             // Input of `update`. `index` is the local index inside the instance's slice, `slot` the\n\
+             // particle's index in the whole arena (what `neighbors()` skips as the particle itself).\n\
              struct UpdateInput {{\n\
              \x20   index: u32,\n\
              \x20   seed: u32,\n\
@@ -398,6 +465,36 @@ impl LayoutDesc {
              \x20   dt: f32,\n\
              \x20   origin: vec3<f32>,\n\
              \x20   instance: types::ParticleInstance,\n\
+             \x20   slot: u32,\n\
+             }}\n\n\
+             // Input of `on_collide`, called when the particle hit an analytic collider faster than\n\
+             // the emitter's `event_speed`. `point` and `normal` are the contact (world space; the\n\
+             // particle was already moved out and its velocity answered), `speed` the speed along the\n\
+             // normal before the answer, `collider` the collider's index in the world.\n\
+             struct CollideInput {{\n\
+             \x20   index: u32,\n\
+             \x20   seed: u32,\n\
+             \x20   time: f32,\n\
+             \x20   dt: f32,\n\
+             \x20   origin: vec3<f32>,\n\
+             \x20   instance: types::ParticleInstance,\n\
+             \x20   slot: u32,\n\
+             \x20   point: vec3<f32>,\n\
+             \x20   normal: vec3<f32>,\n\
+             \x20   speed: f32,\n\
+             \x20   collider: u32,\n\
+             }}\n\n\
+             // Input of `on_death`, called once when the particle dies (of old age, or killed by a\n\
+             // collision: `killed`), before its slot is freed.\n\
+             struct DeathInput {{\n\
+             \x20   index: u32,\n\
+             \x20   seed: u32,\n\
+             \x20   time: f32,\n\
+             \x20   dt: f32,\n\
+             \x20   origin: vec3<f32>,\n\
+             \x20   instance: types::ParticleInstance,\n\
+             \x20   slot: u32,\n\
+             \x20   killed: bool,\n\
              }}\n\n"
         ));
         // defaults
@@ -505,8 +602,9 @@ impl LayoutDesc {
             ));
         } else {
             o.push_str(&format!(
-                "// What a sub-emitter's child reads as `in.parent`: the standard particle (custom\n\
-                 // attributes are not forwarded).\n\
+                "// What a sub-emitter's child reads as `in.parent`: the standard particle, with the\n\
+                 // `#[particle(forward)]` attributes packed into `custom` (an `f32` as it is, a\n\
+                 // `u32` or `i32` as its bits: `bitcast<u32>(in.parent.custom.y)`).\n\
                  fn to_event(p: {s}) -> types::Particle {{\n    var e: types::Particle;\n"
             ));
             o.push_str(&format!(
@@ -519,9 +617,34 @@ impl LayoutDesc {
             ));
             o.push_str(&format!("    e.size = {};\n", get(Role::Size, "0.05")));
             o.push_str(&format!(
-                "    e.rotation = {};\n    return e;\n}}\n\n",
+                "    e.rotation = {};\n",
                 get(Role::Rotation, "0.0")
             ));
+            // The `#[particle(forward)]` fields, packed into `custom`.
+            let mut k = 0;
+            for f in self.fields.iter().filter(|f| f.forward) {
+                let Some(comps) = f.forward_components() else {
+                    continue;
+                };
+                for (c, ty) in comps {
+                    let src = if c.is_empty() {
+                        format!("p.{}", f.name)
+                    } else {
+                        format!("p.{}.{c}", f.name)
+                    };
+                    let src = if ty == "f32" {
+                        src
+                    } else {
+                        format!("bitcast<f32>({src})")
+                    };
+                    o.push_str(&format!(
+                        "    e.custom.{} = {src};\n",
+                        ["x", "y", "z", "w"][k]
+                    ));
+                    k += 1;
+                }
+            }
+            o.push_str("    return e;\n}\n\n");
         }
         // life01
         o.push_str(&format!(

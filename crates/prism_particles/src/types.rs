@@ -168,14 +168,29 @@ pub struct SpawnRequest {
     pub order: u32,
 }
 
-/// A particle death, for sub-emitters: the dying particle and the child rows of its instance.
+/// A particle death or collision, for sub-emitters: the particle (as it was when the event
+/// happened) and the child rows of its instance. A child's `SpawnInput` reads it as `in.parent`,
+/// with `emit_position` = the particle's position and `emit_normal` = [`DeathEvent::normal`].
 #[gpu_type(module = "bevy_prism::particles::types", auto_pad)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct DeathEvent {
-    /// The dying particle, as the standard particle.
+    /// The particle, as the standard particle (a layout with custom attributes forwards the ones
+    /// marked `#[particle(forward)]` in `custom`).
     pub particle: Particle,
     /// [`ParticleInstance::children`] of the instance it belonged to.
     pub children: UVec4,
+    /// The surface normal of a collision (zero for a death).
+    pub normal: Vec3,
+    /// [`event_kind`]: a death or a collision.
+    pub kind: u32,
+}
+
+/// Values of [`DeathEvent::kind`].
+pub mod event_kind {
+    /// The particle died (age, or a kill response).
+    pub const DEATH: u32 = 0;
+    /// The particle hit a collider or the scene depth.
+    pub const COLLISION: u32 = 1;
 }
 
 /// Per-dispatch uniform of a type's simulation (phase, spawns, slice geometry).
@@ -200,10 +215,172 @@ pub struct ParticleFrame {
     pub per_event: u32,
     /// Which of the parent instance's `children` this type's rows are (phase 3).
     pub link_slot: u32,
-    /// Bits: 1 = write death events.
+    /// Bits of [`frame_flags`].
     pub flags: u32,
     /// The type's seed.
     pub seed: u32,
+    /// `FrameCount` of the main world frame (what typed events are stamped with).
+    pub main_frame: u32,
+    /// Collider layers the type collides with.
+    pub collide_mask: u32,
+    /// Force-field layers the type is pushed by.
+    pub field_mask: u32,
+    /// Collision events the type's hit buffer holds.
+    pub hit_capacity: u32,
+    /// Fraction of the normal velocity returned by a collision.
+    pub bounce: f32,
+    /// Fraction of the tangential velocity lost in a collision.
+    pub friction: f32,
+    /// Collisions slower than this (m/s, along the normal) are resting contacts: they push the
+    /// particle out but raise no hook, event or sub-emitter spawn.
+    pub event_speed: f32,
+    /// Particle radius (m): colliders are inflated by it.
+    pub radius: f32,
+    /// Typed events the ring holds.
+    pub ring_capacity: u32,
+    /// `u32`s per record of the typed-event ring.
+    pub ring_words: u32,
+    /// Neighbours grid: the cell size (m).
+    pub grid_cell: f32,
+    /// Neighbours grid: cells per axis (the grid wraps).
+    pub grid_dim: u32,
+    /// Neighbours grid: word offset of the sorted items in `dead`.
+    pub grid_items: u32,
+    /// Neighbours grid: word offset of the cell starts in `dead`.
+    pub grid_starts: u32,
+}
+
+/// Bits of [`ParticleFrame::flags`].
+pub mod frame_flags {
+    /// Write death events (the type has `on_death_of` children).
+    pub const DEATH_EVENTS: u32 = 1;
+    /// Write collision events (the type has `on_collision_of` children).
+    pub const HIT_EVENTS: u32 = 2;
+    /// Kill the particle on a collision.
+    pub const KILL: u32 = 4;
+    /// Stop the particle on a collision.
+    pub const STICK: u32 = 8;
+    /// The module's typed events are on.
+    pub const EVENTS_ON: u32 = 16;
+    /// Analytic colliders are on.
+    pub const COLLIDERS_ON: u32 = 32;
+}
+
+/// Shapes of a [`GpuCollider`].
+pub mod collider_kind {
+    /// A ball: `size.x` is the radius.
+    pub const SPHERE: u32 = 0;
+    /// A box: `size` are the half extents.
+    pub const BOX: u32 = 1;
+    /// A capsule along the local Y axis: `size.x` is the radius, `size.y` the half length of the
+    /// segment (without the caps).
+    pub const CAPSULE: u32 = 2;
+    /// The half space below the local XZ plane (the normal is +Y).
+    pub const PLANE: u32 = 3;
+}
+
+/// An analytic collider as the simulation reads it (`ParticleWorld::colliders`).
+#[gpu_type(module = "bevy_prism::particles::types", auto_pad, uniform)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GpuCollider {
+    /// World position.
+    pub center: Vec3,
+    /// [`collider_kind`].
+    pub kind: u32,
+    /// Radius or half extents (see [`collider_kind`]), scaled by the entity's scale.
+    pub size: Vec3,
+    /// Layer bits.
+    pub layers: u32,
+    /// Row 0 of the world-to-local rotation (`local.x = dot(rx, p - center)`); the local-to-world
+    /// rotation has these as its columns.
+    pub rx: Vec3,
+    /// The collider's index (what a hook reads as `in.collider`).
+    pub id: u32,
+    /// Row 1 of the world-to-local rotation.
+    pub ry: Vec3,
+    /// Reserved.
+    pub flags: u32,
+    /// Row 2 of the world-to-local rotation.
+    pub rz: Vec3,
+}
+
+/// Kinds of a [`GpuForceField`].
+pub mod field_kind {
+    /// Toward (positive strength) or away from the center, an acceleration.
+    pub const POINT: u32 = 0;
+    /// A wind: particles are pulled toward `dir * strength` (a velocity, m/s) at `coupling` per
+    /// second, with gusts from noise.
+    pub const WIND: u32 = 1;
+    /// An acceleration around the line through the center along `dir`.
+    pub const VORTEX: u32 = 2;
+}
+
+/// A force field as the simulation reads it (`ParticleWorld::fields`).
+#[gpu_type(module = "bevy_prism::particles::types", auto_pad, uniform)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GpuForceField {
+    /// World position (the center of a sphere shape, of a point field, of a vortex).
+    pub center: Vec3,
+    /// [`field_kind`].
+    pub kind: u32,
+    /// Wind direction (unit) or vortex axis (unit).
+    pub dir: Vec3,
+    /// Strength: acceleration (m/s²) for a point field and a vortex, speed (m/s) for a wind.
+    pub strength: f32,
+    /// Radius of the sphere shape; `0` means everywhere.
+    pub radius: f32,
+    /// Distance from the center up to which the strength is full (`falloff` fades it to zero at
+    /// `radius`).
+    pub inner: f32,
+    /// Wind: gust amount in `[0, 1]` (the speed varies by this fraction); point: the softening
+    /// distance.
+    pub turbulence: f32,
+    /// Layer bits.
+    pub layers: u32,
+    /// Wind: gust noise frequency (1/m and 1/s).
+    pub frequency: f32,
+    /// [`falloff_kind`].
+    pub falloff: u32,
+    /// Wind: how fast the particle's velocity relaxes to the wind (1/s).
+    pub coupling: f32,
+    /// Vortex: the pull toward the axis, as a fraction of the tangential strength.
+    pub inward: f32,
+}
+
+/// Falloffs of a force field between its `inner` distance and its `radius`.
+pub mod falloff_kind {
+    /// Full strength up to the radius.
+    pub const NONE: u32 = 0;
+    /// Linear to zero.
+    pub const LINEAR: u32 = 1;
+    /// Smoothstep to zero.
+    pub const SMOOTH: u32 = 2;
+    /// Inverse square of the distance, from the center (a point field's gravity).
+    pub const INVERSE_SQUARE: u32 = 3;
+}
+
+/// Most colliders in [`ParticleWorld`].
+pub const MAX_COLLIDERS: usize = 32;
+/// Most force fields in [`ParticleWorld`].
+pub const MAX_FIELDS: usize = 16;
+
+/// The world the simulation collides with and is pushed by: the frame's colliders and force
+/// fields, one uniform for every type.
+#[gpu_type(module = "bevy_prism::particles::types", auto_pad, uniform)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ParticleWorld {
+    /// Colliders in use, force fields in use.
+    pub counts: UVec4,
+    /// The colliders.
+    pub colliders: [GpuCollider; MAX_COLLIDERS],
+    /// The force fields.
+    pub fields: [GpuForceField; MAX_FIELDS],
+}
+
+impl Default for ParticleWorld {
+    fn default() -> Self {
+        bytemuck::Zeroable::zeroed()
+    }
 }
 
 /// Uniform of the begin kernel: how many instance rows are in use.
@@ -220,6 +397,9 @@ pub struct ParticleBeginSettings {
 pub struct ParticleEventSettings {
     /// Capacity of the parent's event buffer.
     pub capacity: u32,
+    /// Which counter of the parent's type row holds the event count (`counters::EVENTS` for
+    /// deaths, `counters::HITS` for collisions).
+    pub count_index: u32,
 }
 
 /// Per-camera collision uniform.
@@ -246,6 +426,16 @@ pub struct ParticleCollideSettings {
     pub cull: u32,
     /// 1: also write the sort keys (a sorted type).
     pub sorted: u32,
+    /// 1: collide with the depth (the emitter's `Depth` source is on).
+    pub enabled: u32,
+    /// Bits of [`frame_flags`] (`KILL`, `STICK`).
+    pub flags: u32,
+    /// Collision events the hit buffer holds (0: none are written).
+    pub hit_capacity: u32,
+    /// Collisions slower than this raise no event.
+    pub event_speed: f32,
+    /// Size of one cold element, in `vec4`s (to read the color and size of a particle).
+    pub cold: u32,
 }
 
 /// Settings of the draw kernels (build, gather, the ribbon keys): how to read the cold buffer
@@ -307,6 +497,29 @@ pub struct ParticleFinishSettings {
     pub workgroup: u32,
 }
 
+/// Uniform of the neighbours-grid kernels.
+#[gpu_type(auto_pad, uniform)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ParticleGridSettings {
+    /// Cells in the grid (`dim³`); the count and scan buffers hold one more.
+    pub cells: u32,
+    /// Cells per axis (a power of two).
+    pub dim: u32,
+    /// Cell size (m).
+    pub cell: f32,
+    /// Slots covered (`rows in use * stride`).
+    pub n_slots: u32,
+    /// Slots per slice.
+    pub stride: u32,
+    /// Word offset of the sorted items in the `dead` buffer.
+    pub items: u32,
+    /// Word offset of the cell starts in the `dead` buffer.
+    pub starts: u32,
+}
+
+/// `u32`s per item of the neighbours grid: position (3), the particle's slot, velocity (3), spare.
+pub const GRID_ITEM_WORDS: u32 = 8;
+
 /// Uniform of the per-camera key and collision kernels.
 #[gpu_type(auto_pad, uniform)]
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
@@ -353,6 +566,14 @@ pub mod counters {
     pub const DROPPED: usize = 6;
     /// The parent's event count this frame (what a child type's events phase reads).
     pub const PARENT_EVENTS: usize = 7;
+    /// Collision events waiting for the children (appended by the world pass and the depth
+    /// collision, consumed and cleared by the children's events phase; capped by the hit buffer).
+    pub const HITS: usize = 8;
+    /// Collision events that did not fit the hit buffer, since the start (cumulative).
+    pub const HITS_DROPPED: usize = 9;
+    /// Collisions of the analytic colliders and the depth that were faster than the response's
+    /// `event_speed`, since the start (cumulative).
+    pub const COLLISIONS: usize = 11;
 
     // Instance row (added to [`row`]).
     /// Free slots of the instance's slice (rebuilt by the update every frame).

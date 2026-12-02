@@ -21,7 +21,7 @@ use crate::module::{LutKind, ParticleModule};
 use crate::types::{
     DeathEvent, Particle, ParticleBeginSettings, ParticleCollideSettings, ParticleCore,
     ParticleEventSettings, ParticleFinishSettings, ParticleFrame, ParticleGatherSettings,
-    ParticleInstance, ParticleViewSettings, SpawnRequest,
+    ParticleGridSettings, ParticleInstance, ParticleViewSettings, ParticleWorld, SpawnRequest,
 };
 
 /// Start of a type's frame: one thread per counter row.
@@ -94,6 +94,12 @@ pub(crate) struct ParticleCollideKernel {
     pub counters: GpuBuffer<u32>,
     #[storage(read)]
     pub instances: GpuBuffer<ParticleInstance>,
+    /// Collision events for `Spawn::on_collision_of` children (a dummy without any).
+    #[storage(read_write)]
+    pub hits: GpuBuffer<DeathEvent>,
+    /// The cold buffer as `vec4`s, for the event particle's color and size.
+    #[storage(read)]
+    pub looks: GpuBuffer<Vec4>,
     #[uniform]
     pub settings: ParticleCollideSettings,
     #[view]
@@ -102,6 +108,70 @@ pub(crate) struct ParticleCollideKernel {
     pub depth: ViewBinding,
     #[view(normal)]
     pub normal: ViewBinding,
+}
+
+/// After the children consumed a type's collision events: empties the hit buffer (one thread).
+#[derive(Kernel, Clone)]
+#[kernel(shader = "embedded://prism_particles/k/particle_clear_hits.wesl")]
+pub(crate) struct ParticleClearHits {
+    #[storage(read_write, atomic)]
+    pub counters: GpuBuffer<u32>,
+}
+
+/// Neighbours grid, step 1: zeroes the cell counts.
+#[derive(Kernel, Clone)]
+#[kernel(shader = "embedded://prism_particles/k/particle_grid_clear.wesl")]
+pub(crate) struct ParticleGridClear {
+    #[storage(read_write, atomic)]
+    pub counts: GpuBuffer<u32>,
+    #[param]
+    pub settings: ParticleGridSettings,
+}
+
+/// Neighbours grid, step 2: every live particle counts itself into its cell.
+#[derive(Kernel, Clone)]
+#[kernel(shader = "embedded://prism_particles/k/particle_grid_count.wesl")]
+pub(crate) struct ParticleGridCount {
+    #[storage(read)]
+    pub particles: GpuBuffer<ParticleCore>,
+    #[storage(read)]
+    pub instances: GpuBuffer<ParticleInstance>,
+    #[storage(read_write, atomic)]
+    pub counts: GpuBuffer<u32>,
+    #[param]
+    pub settings: ParticleGridSettings,
+}
+
+/// Neighbours grid, step 4 (after the scan): the cell starts become the scatter cursors and are
+/// published to the simulation (in the free-list buffer).
+#[derive(Kernel, Clone)]
+#[kernel(shader = "embedded://prism_particles/k/particle_grid_prep.wesl")]
+pub(crate) struct ParticleGridPrep {
+    #[storage(read)]
+    pub starts: GpuBuffer<u32>,
+    #[storage(read_write, atomic)]
+    pub cursor: GpuBuffer<u32>,
+    #[storage(read_write)]
+    pub dead: GpuBuffer<u32>,
+    #[param]
+    pub settings: ParticleGridSettings,
+}
+
+/// Neighbours grid, step 5: every live particle writes its position and velocity into its cell's
+/// range of the sorted items.
+#[derive(Kernel, Clone)]
+#[kernel(shader = "embedded://prism_particles/k/particle_grid_scatter.wesl")]
+pub(crate) struct ParticleGridScatter {
+    #[storage(read)]
+    pub particles: GpuBuffer<ParticleCore>,
+    #[storage(read)]
+    pub instances: GpuBuffer<ParticleInstance>,
+    #[storage(read_write, atomic)]
+    pub cursor: GpuBuffer<u32>,
+    #[storage(read_write)]
+    pub dead: GpuBuffer<u32>,
+    #[param]
+    pub settings: ParticleGridSettings,
 }
 
 /// Unsorted types: the compaction and the instance gather in one kernel (see `build.wesl`).
@@ -239,6 +309,14 @@ const FIXED: &[(&str, &str)] = &[
         include_str!("wesl/ribbon_rekey.wesl"),
     ),
     ("particle_alive", include_str!("wesl/alive.wesl")),
+    ("particle_clear_hits", include_str!("wesl/clear_hits.wesl")),
+    ("particle_grid_clear", include_str!("wesl/grid_clear.wesl")),
+    ("particle_grid_count", include_str!("wesl/grid_count.wesl")),
+    ("particle_grid_prep", include_str!("wesl/grid_prep.wesl")),
+    (
+        "particle_grid_scatter",
+        include_str!("wesl/grid_scatter.wesl"),
+    ),
 ];
 
 /// Simulation template (`{{NAME}}` = effect name, `{{USER}}` = user module).
@@ -278,7 +356,12 @@ pub(crate) fn register_fixed(app: &mut App) {
         .add_kernel::<ParticleGather>()
         .add_kernel::<ParticleRibbonCollect>()
         .add_kernel::<ParticleRibbonRekey>()
-        .add_kernel::<ParticleAlive>();
+        .add_kernel::<ParticleAlive>()
+        .add_kernel::<ParticleClearHits>()
+        .add_kernel::<ParticleGridClear>()
+        .add_kernel::<ParticleGridCount>()
+        .add_kernel::<ParticleGridPrep>()
+        .add_kernel::<ParticleGridScatter>();
 }
 
 /// `materials/rock.wesl` → `package::materials::rock` (the WESL path of a shader loaded by the
@@ -319,6 +402,94 @@ pub fn sim_source<M: ParticleModule>() -> String {
             "{{INTEGRATE}}",
             if info.integrate { "true" } else { "false" },
         )
+        .replace("{{IMMORTAL}}", if info.immortal { "true" } else { "false" })
+        // A particle that dies keeps `life = -1` for the world pass's `on_death` hook.
+        .replace("{{DEAD_LIFE}}", if info.on_death { "-1.0" } else { "0.0" })
+}
+
+/// World pass template (`{{NAME}}` = module name, `{{USER}}` = user module).
+pub(crate) const WORLD_TEMPLATE: &str = include_str!("wesl/world.wesl.in");
+
+/// Source of the world pass shader of module `M`: the analytic colliders and the hooks.
+pub fn world_source<M: ParticleModule>() -> String {
+    let info = M::info();
+    let desc = <M::Layout as ParticleLayout>::desc();
+    let user = user_module_path(info.shader);
+    let mut imports = Vec::new();
+    if info.on_collide {
+        imports.push(format!("import {user}::on_collide;"));
+    }
+    if info.on_death {
+        imports.push(format!("import {user}::on_death;"));
+    }
+    let on_collide = if info.on_collide {
+        format!(
+            "var ci: CollideInput;\n\
+             \x20           ci.index = local;\n\
+             \x20           ci.seed = hook_seed(row, i);\n\
+             \x20           ci.time = row.time;\n\
+             \x20           ci.dt = row.dt;\n\
+             \x20           ci.origin = row.world_from_local[3].xyz;\n\
+             \x20           ci.instance = row;\n\
+             \x20           ci.slot = i;\n\
+             \x20           ci.point = hit_point;\n\
+             \x20           ci.normal = hit_normal;\n\
+             \x20           ci.speed = hit_speed;\n\
+             \x20           ci.collider = hit_collider;\n\
+             \x20           let q = {user}::on_collide(ci, p);\n\
+             \x20           let qc = core_of(q);\n\
+             \x20           core.pos = qc.pos;\n\
+             \x20           core.vel = qc.vel;\n\
+             \x20           core.age = qc.age;\n\
+             \x20           if !killed {{\n\
+             \x20               core.life = qc.life;\n\
+             \x20           }}\n\
+             \x20           if cold_changed(q, p) {{\n\
+             \x20               looks[i] = cold_of(q);\n\
+             \x20           }}\n\
+             \x20           p = q;"
+        )
+    } else {
+        String::new()
+    };
+    let death = |killed: bool| {
+        if info.on_death {
+            format!("{user}::on_death(death_input(row, i, local, {killed}), p);")
+        } else {
+            String::new()
+        }
+    };
+    let mut src = WORLD_TEMPLATE
+        .replace("{{NAME}}", M::NAME)
+        .replace("{{WORLD_NAME}}", M::WORLD_NAME)
+        .replace("{{USER}}", &user)
+        .replace("{{LAYOUT}}", &desc.module)
+        .replace("{{L}}", &desc.struct_name)
+        .replace(
+            "{{SIM_IMPORTS}}",
+            if info.colliders {
+                "particles, looks, counters, instances, events, frame, world"
+            } else {
+                "particles, looks, counters, instances, events, frame"
+            },
+        )
+        .replace("{{IMPORTS}}", &imports.join("\n"))
+        .replace(
+            "{{HAS_ON_DEATH}}",
+            if info.on_death { "true" } else { "false" },
+        )
+        .replace("{{ON_COLLIDE}}", &on_collide)
+        .replace("{{ON_DEATH_NATURAL}}", &death(false))
+        .replace("{{ON_DEATH_KILLED}}", &death(true));
+    if !info.colliders {
+        // No colliders: only the natural deaths are handled.
+        let (Some(a), Some(b)) = (src.find("//@COLLIDERS_BEGIN"), src.find("//@COLLIDERS_END"))
+        else {
+            return src;
+        };
+        src.replace_range(a..b, "");
+    }
+    src
 }
 
 /// Asset path of a module's generated simulation shader (outside `embedded://`: the user
@@ -438,6 +609,106 @@ pub fn mesh_sampler_functions(names: &[&str]) -> String {
     s
 }
 
+/// WESL appended to `prism_generated::<module>` of a module with `fields`: `wind` sums the world
+/// force fields (needs `field_acceleration` imported). The module's `world` and `frame` are in the
+/// same module.
+pub const WIND_FUNCTION: &str = "
+// The acceleration (m/s²) the world force fields (`ForceField` entities) of the emitter's layers
+// give a particle at `pos` moving at `vel`: add it as `q.vel += wind(q.pos, q.vel, in.time) * in.dt`.
+// Winds pull the particle toward their own velocity, point fields and vortices push it.
+fn wind(pos: vec3<f32>, vel: vec3<f32>, time: f32) -> vec3<f32> {
+    var a = vec3<f32>(0.0);
+    let n = min(world.counts.y, 16u);
+    for (var k = 0u; k < n; k++) {
+        let f = world.fields[k];
+        if (f.layers & frame.field_mask) != 0u {
+            a += field_acceleration(f, pos, vel, time);
+        }
+    }
+    return a;
+}
+";
+
+/// WESL appended to `prism_generated::<module>` of a module with `neighbors(..)`: the query over the
+/// grid the frame built (see `grid_*.wesl`). Needs `bevy_prism::particles::grid` imported.
+pub const NEIGHBOR_FUNCTIONS: &str = "
+// One neighbour found by `next_neighbor`: its position and velocity as of the start of this frame (the
+// grid is a snapshot, so every particle sees the same ones whatever the order of the threads), its
+// slot (the `UpdateInput.slot` of that particle) and the squared distance.
+struct Neighbor {
+    found: bool,
+    pos: vec3<f32>,
+    vel: vec3<f32>,
+    slot: u32,
+    dist2: f32,
+}
+
+// The state of a neighbour search: create it with `neighbors`, then call `next_neighbor` until it
+// returns `found == false`.
+struct NeighborIter {
+    pos: vec3<f32>,
+    r2: f32,
+    self_slot: u32,
+    base: vec3<i32>,
+    span: i32,
+    total: u32,
+    k: u32,
+    idx: u32,
+    end: u32,
+}
+
+// Starts the search for the particles within `radius` meters of `pos` (up to twice the module's
+// `neighbors(radius = ..)`), skipping the particle `self_slot` (`in.slot`).
+fn neighbors(pos: vec3<f32>, radius: f32, self_slot: u32) -> NeighborIter {
+    var it: NeighborIter;
+    it.pos = pos;
+    it.r2 = radius * radius;
+    it.self_slot = self_slot;
+    it.span = clamp(i32(ceil(radius / frame.grid_cell)), 1, 2);
+    it.base = cell_coord(pos, frame.grid_cell);
+    let w = u32(2 * it.span + 1);
+    it.total = w * w * w;
+    it.k = 0u;
+    it.idx = 0u;
+    it.end = 0u;
+    return it;
+}
+
+// The next neighbour of the search, or `found == false` when there are no more.
+fn next_neighbor(it: ptr<function, NeighborIter>) -> Neighbor {
+    loop {
+        if (*it).idx < (*it).end {
+            let o = frame.grid_items + (*it).idx * 8u;
+            (*it).idx += 1u;
+            let slot = dead[o + 3u];
+            if slot == (*it).self_slot {
+                continue;
+            }
+            let p = vec3<f32>(bitcast<f32>(dead[o]), bitcast<f32>(dead[o + 1u]), bitcast<f32>(dead[o + 2u]));
+            let d = p - (*it).pos;
+            let d2 = dot(d, d);
+            if d2 > (*it).r2 {
+                continue;
+            }
+            let v = vec3<f32>(bitcast<f32>(dead[o + 4u]), bitcast<f32>(dead[o + 5u]), bitcast<f32>(dead[o + 6u]));
+            return Neighbor(true, p, v, slot, d2);
+        }
+        if (*it).k >= (*it).total {
+            return Neighbor(false, vec3<f32>(0.0), vec3<f32>(0.0), 0u, 0.0);
+        }
+        let w = u32(2 * (*it).span + 1);
+        let k = (*it).k;
+        (*it).k = k + 1u;
+        let off = vec3<i32>(i32(k % w), i32((k / w) % w), i32(k / (w * w))) - vec3<i32>((*it).span);
+        let h = cell_index((*it).base + off, frame.grid_dim);
+        (*it).idx = dead[frame.grid_starts + h];
+        (*it).end = dead[frame.grid_starts + h + 1u];
+    }
+    // Not reached: the loop returns (naga wants the function to end in a `return`).
+    return Neighbor(false, vec3<f32>(0.0), vec3<f32>(0.0), 0u, 0.0);
+}
+";
+
 /// Simulation kernel of a module type: update, spawn and events (`frame.phase`), for all the
 /// instances of the type at once. The bindings module is `prism_generated::<module>` (which the
 /// user module imports to read `params`). Eight storage buffers (the WebGPU default limit, the
@@ -456,6 +727,9 @@ pub(crate) struct ParticleSim<M: ParticleModule> {
     pub tris: GpuBuffer<Vec4>,
     pub params: M::Params,
     pub frame: ParticleFrame,
+    /// The frame's colliders and force fields (bound only by a module with `fields` or
+    /// `collide = Colliders`).
+    pub world: ParticleWorld,
     pub _m: PhantomData<fn() -> M>,
 }
 
@@ -472,9 +746,16 @@ impl<M: ParticleModule> Clone for ParticleSim<M> {
             tris: self.tris.clone(),
             params: self.params,
             frame: self.frame,
+            world: self.world,
             _m: PhantomData,
         }
     }
+}
+
+/// Does the module's generated simulation module declare the `world` uniform?
+fn binds_world<M: ParticleModule>() -> bool {
+    let i = M::info();
+    i.fields || i.colliders
 }
 
 const SIM_LOC: &str = concat!(file!(), ":", line!());
@@ -508,7 +789,7 @@ impl<M: ParticleModule> Kernel for ParticleSim<M> {
     }
 
     fn bindings() -> Vec<KernelBinding> {
-        vec![
+        let mut b = vec![
             storage::<ParticleCore>("particles", 0, Access::ReadWrite, false),
             storage::<<M::Layout as ParticleLayout>::Cold>("looks", 1, Access::ReadWrite, false),
             storage::<u32>("dead", 2, Access::ReadWrite, false),
@@ -524,11 +805,20 @@ impl<M: ParticleModule> Kernel for ParticleSim<M> {
                 SIM_LOC,
             ),
             KernelBinding::uniform::<ParticleFrame>("frame", 9, "ParticleFrame", SIM_LOC),
-        ]
+        ];
+        if binds_world::<M>() {
+            b.push(KernelBinding::uniform::<ParticleWorld>(
+                "world",
+                10,
+                "ParticleWorld",
+                SIM_LOC,
+            ));
+        }
+        b
     }
 
     fn resources(&self) -> Vec<KernelResource> {
-        vec![
+        let mut r = vec![
             KernelResource::Buffer(self.particles.id()),
             KernelResource::Buffer(self.looks.id()),
             KernelResource::Buffer(self.dead.id()),
@@ -539,7 +829,11 @@ impl<M: ParticleModule> Kernel for ParticleSim<M> {
             KernelResource::Buffer(self.tris.id()),
             KernelResource::uniform(&self.params),
             KernelResource::uniform(&self.frame),
-        ]
+        ];
+        if binds_world::<M>() {
+            r.push(KernelResource::uniform(&self.world));
+        }
+        r
     }
 
     fn generated_module() -> (&'static str, String) {
@@ -553,6 +847,23 @@ impl<M: ParticleModule> Kernel for ParticleSim<M> {
                 1,
             );
             source.push_str(&lut_functions(&luts));
+        }
+        let info = M::info();
+        if info.fields {
+            source = source.replacen(
+                '\n',
+                "\nimport bevy_prism::particles::forces::field_acceleration;\n",
+                1,
+            );
+            source.push_str(WIND_FUNCTION);
+        }
+        if info.neighbors.is_some() {
+            source = source.replacen(
+                '\n',
+                "\nimport bevy_prism::particles::grid::{cell_coord, cell_index};\n",
+                1,
+            );
+            source.push_str(NEIGHBOR_FUNCTIONS);
         }
         let samplers = M::mesh_samplers();
         if !samplers.is_empty() {
@@ -576,9 +887,318 @@ impl<M: ParticleModule> Kernel for ParticleSim<M> {
                 .register_gpu_type::<DeathEvent>()
                 .register_gpu_type::<<M::Layout as ParticleLayout>::Cold>()
                 .register_gpu_type::<M::Params>()
-                .register_gpu_type::<ParticleFrame>();
+                .register_gpu_type::<ParticleFrame>()
+                .register_gpu_type::<ParticleWorld>();
         }
     }
+}
+
+// --------------------------------------------------------------------------------------------
+// The world pass
+// --------------------------------------------------------------------------------------------
+
+/// Words of a typed-event record before the payload: sequence (+1, 0 is an empty slot), frame,
+/// instance row, instance user, position (3), reserved, velocity (3), reserved.
+///
+/// The ring is an array of atomics: word 0 is the number of events ever written (what `emit_event`
+/// takes its sequence number from), the records follow.
+pub const EVENT_HEADER_WORDS: u32 = 12;
+
+/// Typed events: the WESL `emit_event` of the module's world module, and its layout on the CPU.
+/// The payload is written as the bytes of the event type's own layout (`GpuType`: Rust and WGSL
+/// agree), so the CPU reads it back with a plain copy.
+pub(crate) struct EventCodec {
+    /// Words of one ring record: the header and the payload rounded up.
+    pub words: u32,
+    /// Struct name in WESL.
+    pub name: String,
+    /// The import of the payload type (when it has a WESL module).
+    pub import: String,
+    /// The declaration of the payload type (when it has none).
+    pub inline: String,
+    /// The stores of the payload's fields.
+    pub stores: String,
+}
+
+/// Parses the fields (`name`, WGSL type, byte offset) out of a `GpuType`'s struct declaration
+/// (`struct_decl` writes `name: type,  // offset N` per field).
+fn payload_fields(source: &str) -> Vec<(String, String, u32)> {
+    let mut out = Vec::new();
+    for line in source.lines() {
+        let l = line.trim();
+        let Some((decl, off)) = l.split_once("// offset ") else {
+            continue;
+        };
+        let Some((name, ty)) = decl.trim().trim_end_matches(',').split_once(':') else {
+            continue;
+        };
+        // `@align(16) @size(..)` prefixes.
+        let name = name.split_whitespace().last().unwrap_or(name).to_string();
+        let Ok(off) = off.trim().parse::<u32>() else {
+            continue;
+        };
+        out.push((name, ty.trim().to_string(), off));
+    }
+    out
+}
+
+/// The `emit_event` support for the event type `E`, or why it cannot be one.
+pub(crate) fn event_codec<E: GpuType>() -> Result<EventCodec, String> {
+    use prism_gpu::GpuLayout;
+    let mut defs = Vec::new();
+    E::collect_structs(&mut defs);
+    let Some(def) = defs.last() else {
+        return Err("an event type must be a struct".into());
+    };
+    let size = <E as GpuLayout>::SIZE as u32;
+    let words = EVENT_HEADER_WORDS + size.div_ceil(4);
+    let mut stores = String::new();
+    for (name, ty, off) in payload_fields(&def.source) {
+        if name.starts_with("_pad") {
+            continue;
+        }
+        let (comps, base): (usize, &str) = match ty.as_str() {
+            "f32" => (0, "f32"),
+            "u32" => (0, "u32"),
+            "i32" => (0, "i32"),
+            "vec2<f32>" => (2, "f32"),
+            "vec3<f32>" => (3, "f32"),
+            "vec4<f32>" => (4, "f32"),
+            "vec2<u32>" => (2, "u32"),
+            "vec3<u32>" => (3, "u32"),
+            "vec4<u32>" => (4, "u32"),
+            "vec2<i32>" => (2, "i32"),
+            "vec3<i32>" => (3, "i32"),
+            "vec4<i32>" => (4, "i32"),
+            other => {
+                return Err(format!(
+                    "the event field `{name}` has the type `{other}`: an event payload is a flat \
+                     struct of f32, u32 and i32 and vectors of them"
+                ));
+            }
+        };
+        let word = |value: String| {
+            if base == "u32" {
+                value
+            } else {
+                format!("bitcast<u32>({value})")
+            }
+        };
+        if comps == 0 {
+            stores.push_str(&format!(
+                "    atomicStore(&ring[base + {}u], {});\n",
+                EVENT_HEADER_WORDS + off / 4,
+                word(format!("payload.{name}"))
+            ));
+        } else {
+            for (k, c) in ["x", "y", "z", "w"][..comps].iter().enumerate() {
+                stores.push_str(&format!(
+                    "    atomicStore(&ring[base + {}u], {});\n",
+                    EVENT_HEADER_WORDS + off / 4 + k as u32,
+                    word(format!("payload.{name}.{c}"))
+                ));
+            }
+        }
+    }
+    // An import goes with the imports at the top; a struct that has no module is declared inline,
+    // after them.
+    let (import, inline) = match def.module {
+        Some(m) => (format!("import {m}::{};\n", def.name), String::new()),
+        None => (String::new(), format!("\n{}\n", E::wgsl_definitions())),
+    };
+    Ok(EventCodec {
+        words,
+        name: def.name.to_string(),
+        import,
+        inline,
+        stores,
+    })
+}
+
+/// The world pass of a module with colliders, hooks or typed events: runs after the simulation's
+/// update and before its spawns. Its bindings are the simulation's (`prism_generated::<module>`)
+/// plus the two it adds (`hits`, `ring`, in `prism_generated::<module>_world`): the hit buffer of
+/// the type's `Spawn::on_collision_of` children and the ring the typed events are written to.
+#[derive(Component)]
+pub(crate) struct ParticleWorldPass<M: ParticleModule> {
+    pub particles: GpuBuffer<ParticleCore>,
+    pub looks: GpuBuffer<<M::Layout as ParticleLayout>::Cold>,
+    pub dead: GpuBuffer<u32>,
+    pub counters: GpuBuffer<u32>,
+    pub instances: GpuBuffer<ParticleInstance>,
+    pub events: GpuBuffer<DeathEvent>,
+    pub hits: GpuBuffer<DeathEvent>,
+    pub ring: GpuBuffer<u32>,
+    pub params: M::Params,
+    pub frame: ParticleFrame,
+    pub world: ParticleWorld,
+    pub _m: PhantomData<fn() -> M>,
+}
+
+impl<M: ParticleModule> Clone for ParticleWorldPass<M> {
+    fn clone(&self) -> Self {
+        Self {
+            particles: self.particles.clone(),
+            looks: self.looks.clone(),
+            dead: self.dead.clone(),
+            counters: self.counters.clone(),
+            instances: self.instances.clone(),
+            events: self.events.clone(),
+            hits: self.hits.clone(),
+            ring: self.ring.clone(),
+            params: self.params,
+            frame: self.frame,
+            world: self.world,
+            _m: PhantomData,
+        }
+    }
+}
+
+impl<M: ParticleModule> Kernel for ParticleWorldPass<M> {
+    const NAME: &'static str = M::WORLD_NAME;
+    const MODULE: &'static str = M::WORLD_MODULE;
+
+    fn shader() -> ShaderRef {
+        ShaderRef::Handle(sim_handle(M::WORLD_NAME))
+    }
+
+    fn entry_point() -> &'static str {
+        "main"
+    }
+
+    fn bindings() -> Vec<KernelBinding> {
+        let mut b = vec![
+            storage::<ParticleCore>("particles", 0, Access::ReadWrite, false),
+            storage::<<M::Layout as ParticleLayout>::Cold>("looks", 1, Access::ReadWrite, false),
+            storage::<u32>("dead", 2, Access::ReadWrite, false),
+            storage::<u32>("counters", 3, Access::ReadWrite, true),
+            storage::<ParticleInstance>("instances", 4, Access::Read, false),
+            storage::<DeathEvent>("events", 5, Access::ReadWrite, false),
+            KernelBinding::uniform::<M::Params>(
+                "params",
+                8,
+                std::any::type_name::<M::Params>(),
+                SIM_LOC,
+            ),
+            KernelBinding::uniform::<ParticleFrame>("frame", 9, "ParticleFrame", SIM_LOC),
+        ];
+        if binds_world::<M>() {
+            b.push(KernelBinding::uniform::<ParticleWorld>(
+                "world",
+                10,
+                "ParticleWorld",
+                SIM_LOC,
+            ));
+        }
+        b.push(storage::<DeathEvent>("hits", 11, Access::ReadWrite, false));
+        b.push(storage::<u32>("ring", 12, Access::ReadWrite, true));
+        b
+    }
+
+    fn resources(&self) -> Vec<KernelResource> {
+        let mut r = vec![
+            KernelResource::Buffer(self.particles.id()),
+            KernelResource::Buffer(self.looks.id()),
+            KernelResource::Buffer(self.dead.id()),
+            KernelResource::Buffer(self.counters.id()),
+            KernelResource::Buffer(self.instances.id()),
+            KernelResource::Buffer(self.events.id()),
+            KernelResource::uniform(&self.params),
+            KernelResource::uniform(&self.frame),
+        ];
+        if binds_world::<M>() {
+            r.push(KernelResource::uniform(&self.world));
+        }
+        r.push(KernelResource::Buffer(self.hits.id()));
+        r.push(KernelResource::Buffer(self.ring.id()));
+        r
+    }
+
+    /// Only what the world pass adds (`hits`, `ring`) and `emit_event`: the rest is the
+    /// simulation's module, so a hook that calls `wind()` or a curve does not declare a binding
+    /// twice.
+    fn generated_module() -> (&'static str, String) {
+        let extra: Vec<KernelBinding> = Self::bindings()
+            .into_iter()
+            .filter(|b| b.name == "hits" || b.name == "ring")
+            .collect();
+        let mut source = prism_compute::generate_module_source(Self::NAME, &extra);
+        if M::info().has_event {
+            match event_codec::<M::Event>() {
+                Ok(c) => {
+                    source = source.replacen(
+                        '\n',
+                        &format!(
+                            "\nimport prism_generated::{}::frame;\nimport bevy_prism::particles::types;\n{}",
+                            M::NAME,
+                            c.import
+                        ),
+                        1,
+                    );
+                    source.push_str(&c.inline);
+                    source.push_str(&format!(
+                        "
+// Sends a typed event to the CPU (a `ParticleEvent<{ty}>` message, a couple of frames later): where
+// it happened, how fast the particle was going, and the payload. `instance` is the one the hook
+// received (its row and `user` travel with the event). Events are written to a ring of
+// `events(.., capacity = N)` records; an event the CPU did not read before the ring wrapped is lost
+// and counted (`ParticleTypes::event_stats`). Does nothing when the emitter turned the event off.
+fn emit_event(instance: types::ParticleInstance, position: vec3<f32>, velocity: vec3<f32>, payload: {ty}) {{
+    if (frame.flags & 16u) == 0u {{
+        return;
+    }}
+    let seq = atomicAdd(&ring[0u], 1u);
+    let base = 1u + (seq % frame.ring_capacity) * frame.ring_words;
+    atomicStore(&ring[base], seq + 1u);
+    atomicStore(&ring[base + 1u], frame.main_frame);
+    atomicStore(&ring[base + 2u], instance.index);
+    atomicStore(&ring[base + 3u], instance.user);
+    atomicStore(&ring[base + 4u], bitcast<u32>(position.x));
+    atomicStore(&ring[base + 5u], bitcast<u32>(position.y));
+    atomicStore(&ring[base + 6u], bitcast<u32>(position.z));
+    atomicStore(&ring[base + 8u], bitcast<u32>(velocity.x));
+    atomicStore(&ring[base + 9u], bitcast<u32>(velocity.y));
+    atomicStore(&ring[base + 10u], bitcast<u32>(velocity.z));
+{stores}}}
+",
+                        ty = c.name,
+                        stores = c.stores
+                    ));
+                }
+                Err(e) => panic!(
+                    "module `{}`: the event type `{}`: {e}",
+                    M::NAME,
+                    M::EVENT_NAME
+                ),
+            }
+        }
+        (Self::MODULE, source)
+    }
+
+    fn register_types(app: &mut App) {
+        use prism_gpu::GpuTypeAppExt;
+        if app.world().contains_resource::<Assets<Shader>>() {
+            app.register_gpu_type::<DeathEvent>()
+                .register_gpu_type::<ParticleWorld>();
+            if M::info().has_event {
+                app.register_gpu_type::<M::Event>();
+            }
+        }
+    }
+}
+
+/// Registers the world pass shader and kernel of `M` (a module that needs one).
+pub(crate) fn register_world<M: ParticleModule>(app: &mut App) {
+    if !M::info().needs_world_pass() {
+        return;
+    }
+    if let Some(mut shaders) = app.world_mut().get_resource_mut::<Assets<Shader>>() {
+        let _ = shaders.insert(
+            sim_handle(M::WORLD_NAME).id(),
+            Shader::from_wesl(world_source::<M>(), sim_asset_path(M::WORLD_NAME)),
+        );
+    }
+    app.add_kernel::<ParticleWorldPass<M>>();
 }
 
 #[cfg(test)]
