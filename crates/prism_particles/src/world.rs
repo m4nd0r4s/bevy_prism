@@ -1,7 +1,7 @@
 //! The world particles interact with: analytic [`ParticleCollider`]s and [`ForceField`]s.
 //!
 //! Both are ordinary components on ordinary entities and follow their transforms. Once per frame
-//! they are gathered into one uniform ([`ParticleWorld`](crate::types::ParticleWorld)) that every
+//! they are gathered into one uniform ([`ParticleWorld`]) that every
 //! emitter type reads, so adding a collider costs nothing per type and nothing per particle that
 //! does not collide:
 //!

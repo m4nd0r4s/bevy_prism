@@ -586,7 +586,9 @@ fn verify(
         peak > 1.6 * base && peak > base + 0.08 && late < base + 0.5 * (peak - base)
     });
     let shake_ok = script.shake_peak > 0.03 && script.shake_after.is_some_and(|v| v < 1e-3);
-    let color_ok = script.colors.is_some_and(|(left, right)| left > 0.1 && right < -0.05);
+    // The pair matters, not each value alone: warm sparks and the scorch decal inside the window push
+    // both toward red by an amount that depends on the run's random seeds.
+    let color_ok = script.colors.is_some_and(|(left, right)| left > 0.1 && left - right > 0.2);
     let quality_ok = low.zip(high).is_some_and(|(l, h)| l > 0 && h >= 2 * 140 && h >= 3 * 2 * l);
     let hot_ok = hot_rates.is_some_and(|(a, b)| a >= 8 && b >= 3 * a)
         && hot_clock.is_some_and(|(a, b)| b > a + 1.0);

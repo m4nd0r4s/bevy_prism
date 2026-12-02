@@ -294,7 +294,7 @@ pub struct TypeCounters {
     pub parent_events: u32,
 }
 
-/// What the CPU knows about a type's typed events (see [`ParticleEvent`](crate::ParticleEvent)).
+/// What the CPU knows about a type's typed events (see [`ParticleEvent`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EventStats {
     /// Events the GPU wrote since the start (as of the last readback).
