@@ -309,11 +309,25 @@ fn curve<T: CurveValue>(
     let keys = c
         .key_list()
         .iter()
-        .map(|(t, v)| format!("({}, {})", num(*t), value(v)))
+        .enumerate()
+        .map(|(i, (t, v))| {
+            // `(t, v)`, with the segment the key starts and its explicit tangents when it has any.
+            let segment = c.segment_override(i);
+            let tangents = c.explicit_tangents(i);
+            let mut s = format!("({}, {}", num(*t), value(v));
+            if segment.is_some() || tangents.is_some() {
+                let _ = write!(s, ", {}", segment.map_or("Default", Interpolation::name));
+            }
+            if let Some((a, b)) = tangents {
+                let _ = write!(s, ", ({}, {})", value(&a), value(&b));
+            }
+            s.push(')');
+            s
+        })
         .collect();
     let name = match c.interpolation() {
         Interpolation::Linear => "Keys",
-        Interpolation::Smooth => "Smooth",
+        other => other.name(),
     };
     format!("{name}({})", list(keys, indent))
 }

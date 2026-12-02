@@ -11,8 +11,8 @@ use prism_material::fields::MatType;
 use prism_particles::curve::CurveValue;
 use prism_particles::fields::{FieldInfo, FieldType, FieldValue};
 use prism_particles::{
-    Bounds, BudgetPolicy, Collide, Emitter, ModuleEntry, ParticleCollision, ParticleCurve,
-    ParticleGradient, ParticleLayers, ParticleShape, ParticleSort, Spawn, Stretch,
+    Bounds, BudgetPolicy, Collide, Emitter, Interpolation, ModuleEntry, ParticleCollision,
+    ParticleCurve, ParticleGradient, ParticleLayers, ParticleShape, ParticleSort, Spawn, Stretch,
 };
 
 use super::MaterialEntry;
@@ -24,6 +24,9 @@ use crate::tracks::{
     MeshFlashTrack, PostPulseTrack, Scalar, Track,
 };
 use crate::vfx::{Vfx, VfxEmitter};
+
+/// What a curve key can carry besides `(t, v)`: the segment it starts and its explicit tangents.
+type KeyExtras<T> = (Option<Interpolation>, Option<(T, T)>);
 
 /// Deepest `inherits:` chain.
 pub const MAX_INHERIT_DEPTH: usize = 16;
@@ -751,7 +754,8 @@ impl B<'_, '_> {
         })
     }
 
-    /// `Keys([(t, v), ..])`, `Smooth([..])`, `Constant(v)` or `Linear(a, b)`.
+    /// `Keys([(t, v), ..])`, `Smooth([..])`, `Step([..])`, `Hermite([..])`, `Constant(v)` or
+    /// `Linear(a, b)`. A key is `(t, v)`, `(t, v, Segment)` or `(t, v, Segment, (in, out))`.
     fn curve(&self, n: &Node, path: &str) -> R<ParticleCurve<f32>> {
         self.curve_of(n, path, "a number", &|n| self.f32(n, path))
     }
@@ -781,7 +785,7 @@ impl B<'_, '_> {
             return Err(self.err(
                 n,
                 path,
-                format!("expected a curve (`Keys([(t, v), ..])`, `Smooth([..])`, `Constant(v)` or `Linear(a, b)`, where v is {what}), found {}", n.describe()),
+                format!("expected a curve (`Keys([(t, v), ..])`, `Smooth([..])`, `Step([..])`, `Hermite([..])`, `Constant(v)` or `Linear(a, b)`, where v is {what}), found {}", n.describe()),
             ));
         };
         let one = |i: usize, count: usize| -> R<T> {
@@ -796,9 +800,11 @@ impl B<'_, '_> {
         match name.as_str() {
             "Constant" => Ok(ParticleCurve::constant(one(0, 1)?)),
             "Linear" => Ok(ParticleCurve::linear(one(0, 2)?, one(1, 2)?)),
-            "Keys" | "Smooth" => {
+            "Keys" | "Smooth" | "Step" | "Hermite" => {
                 let list = self.single_list(n, body, path)?;
                 let mut keys = Vec::new();
+                // Per key: the segment it starts (None = the curve's) and its explicit tangents.
+                let mut extras: Vec<KeyExtras<T>> = Vec::new();
                 for k in list {
                     let Kind::Tuple(kv) = &k.kind else {
                         return Err(self.err(
@@ -807,28 +813,95 @@ impl B<'_, '_> {
                             format!("expected `(t, v)`, found {}", k.describe()),
                         ));
                     };
-                    if kv.len() != 2 {
-                        return Err(self.err(k, path, "a key is `(t, v)`"));
+                    if !(2..=4).contains(&kv.len()) {
+                        return Err(self.err(
+                            k,
+                            path,
+                            "a key is `(t, v)`, `(t, v, Segment)` or `(t, v, Segment, (in, out))`",
+                        ));
                     }
                     let t = self.f32(&kv[0], path)?;
                     let v = value(&kv[1])?;
                     if !t.is_finite() || !v.is_finite() {
                         return Err(self.err(k, path, "keys must be finite numbers"));
                     }
+                    let segment = match kv.get(2) {
+                        None => None,
+                        Some(sn) => match &sn.kind {
+                            Kind::Ident(i) if i == "Default" => None,
+                            Kind::Ident(i) => {
+                                Some(Interpolation::from_name(i).ok_or_else(|| {
+                                    self.err(
+                                        sn,
+                                        path,
+                                        format!(
+                                            "unknown segment `{i}`{}",
+                                            did_you_mean(
+                                                i,
+                                                ["Default", "Linear", "Smooth", "Step", "Hermite"]
+                                            )
+                                        ),
+                                    )
+                                })?)
+                            }
+                            _ => {
+                                return Err(self.err(
+                                    sn,
+                                    path,
+                                    format!(
+                                        "expected a segment (`Default`, `Linear`, `Smooth`, `Step` or `Hermite`), found {}",
+                                        sn.describe()
+                                    ),
+                                ));
+                            }
+                        },
+                    };
+                    let tangents = match kv.get(3) {
+                        None => None,
+                        Some(tn) => match &tn.kind {
+                            Kind::Tuple(pair) if pair.len() == 2 => {
+                                let (i, o) = (value(&pair[0])?, value(&pair[1])?);
+                                if !i.is_finite() || !o.is_finite() {
+                                    return Err(self.err(tn, path, "tangents must be finite"));
+                                }
+                                Some((i, o))
+                            }
+                            _ => {
+                                return Err(self.err(
+                                    tn,
+                                    path,
+                                    format!("tangents are `(in, out)`, found {}", tn.describe()),
+                                ));
+                            }
+                        },
+                    };
                     keys.push((t, v));
+                    extras.push((segment, tangents));
                 }
                 if keys.is_empty() {
                     return Err(self.err(n, path, "a curve needs at least one key"));
                 }
-                let c = ParticleCurve::keys(keys);
-                Ok(if name == "Smooth" { c.smooth() } else { c })
+                // `ParticleCurve::keys` sorts; sort the extras the same way (stable on `t`).
+                let mut order: Vec<usize> = (0..keys.len()).collect();
+                order.sort_by(|a, b| keys[*a].0.total_cmp(&keys[*b].0));
+                let mut c = ParticleCurve::keys(keys);
+                c = c.with_interpolation(Interpolation::from_name(name).unwrap_or_default());
+                for (i, src) in order.into_iter().enumerate() {
+                    let (segment, tangents) = extras[src];
+                    c.set_segment(i, segment);
+                    c.set_tangents(i, tangents);
+                }
+                Ok(c)
             }
             other => Err(self.err(
                 n,
                 path,
                 format!(
                     "unknown curve `{other}(..)`{}",
-                    did_you_mean(other, ["Keys", "Smooth", "Constant", "Linear"])
+                    did_you_mean(
+                        other,
+                        ["Keys", "Smooth", "Step", "Hermite", "Constant", "Linear"]
+                    )
                 ),
             )),
         }
@@ -2100,7 +2173,7 @@ impl B<'_, '_> {
                             let is_curve = matches!(
                                 &v.kind,
                                 Kind::Named(n, _)
-                                    if ["Keys", "Smooth", "Constant", "Linear"].contains(&n.as_str())
+                                    if ["Keys", "Smooth", "Step", "Hermite", "Constant", "Linear"].contains(&n.as_str())
                             );
                             let value = if is_curve {
                                 FlashParam::Curve(self.curve(v, &vp)?)

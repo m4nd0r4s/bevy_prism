@@ -86,6 +86,8 @@ pub trait CurveValue: Copy + PartialEq + std::fmt::Debug {
     const PER_VEC4: usize;
     /// The value `a + (b - a) * f`.
     fn lerp(a: Self, b: Self, f: f32) -> Self;
+    /// The value `a * ka + b * kb` (what a Hermite segment and a tangent are made of).
+    fn combine(a: Self, ka: f32, b: Self, kb: f32) -> Self;
     /// Whether the value is finite.
     fn is_finite(&self) -> bool;
     /// Stores sample `i` into the table.
@@ -98,6 +100,9 @@ impl CurveValue for f32 {
     const PER_VEC4: usize = 4;
     fn lerp(a: Self, b: Self, f: f32) -> Self {
         a + (b - a) * f
+    }
+    fn combine(a: Self, ka: f32, b: Self, kb: f32) -> Self {
+        a * ka + b * kb
     }
     fn is_finite(&self) -> bool {
         f32::is_finite(*self)
@@ -114,6 +119,9 @@ impl CurveValue for Vec2 {
     const PER_VEC4: usize = 2;
     fn lerp(a: Self, b: Self, f: f32) -> Self {
         a + (b - a) * f
+    }
+    fn combine(a: Self, ka: f32, b: Self, kb: f32) -> Self {
+        a * ka + b * kb
     }
     fn is_finite(&self) -> bool {
         Vec2::is_finite(*self)
@@ -143,6 +151,9 @@ impl CurveValue for Vec3 {
     fn lerp(a: Self, b: Self, f: f32) -> Self {
         a + (b - a) * f
     }
+    fn combine(a: Self, ka: f32, b: Self, kb: f32) -> Self {
+        a * ka + b * kb
+    }
     fn is_finite(&self) -> bool {
         Vec3::is_finite(*self)
     }
@@ -165,7 +176,9 @@ pub type CurveLut = [Vec4; LUT_SAMPLES / 4];
 /// A baked [`ParticleGradient`]: one RGBA sample per `vec4`.
 pub type GradientLut = [Vec4; LUT_SAMPLES];
 
-/// How a curve moves between two keys.
+/// How a curve moves between two keys. A curve has one for all its segments
+/// ([`ParticleCurve::interpolation`]) and each segment can override it
+/// ([`ParticleCurve::with_segment`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Interpolation {
     /// Straight line between keys.
@@ -173,16 +186,74 @@ pub enum Interpolation {
     Linear,
     /// Eases in and out at every key (`smoothstep` of the segment's parameter).
     Smooth,
+    /// Holds the first key's value until the next key (a staircase).
+    Step,
+    /// A cubic Hermite spline: the segment leaves the first key with its **out** tangent and
+    /// arrives at the second with its **in** tangent (slopes in value per unit of `t`). A key with
+    /// no tangent of its own uses the **auto** one, the slope between its neighbours (the first and
+    /// last key use the slope of their only segment), which makes a smooth curve through the keys
+    /// (it can overshoot between them).
+    Hermite,
+}
+
+impl Interpolation {
+    /// The name `.vfx.ron` and the inspector use.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Linear => "Linear",
+            Self::Smooth => "Smooth",
+            Self::Step => "Step",
+            Self::Hermite => "Hermite",
+        }
+    }
+
+    /// Every interpolation, in the order the inspector lists them.
+    pub const ALL: [Self; 4] = [Self::Linear, Self::Smooth, Self::Step, Self::Hermite];
+
+    /// The interpolation called `name` (see [`name`](Self::name)).
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|i| i.name() == name)
+    }
 }
 
 /// A function of `t` in `[0, 1]` (usually the fraction of a particle's life) defined by keys.
 ///
 /// `t` outside the first and last key is clamped to their values. `T` is `f32`, `Vec2` or `Vec3`
 /// (a [`CurveValue`]); each can be baked for the GPU.
+///
+/// Between keys the curve follows its [`Interpolation`] (linear unless changed), and **each
+/// segment** (the stretch from a key to the next) can use another one: a curve can be linear,
+/// then hold a value (`Step`), then ease into the last key. A key can also carry **tangents** for
+/// the `Hermite` segments on its sides (see [`Interpolation::Hermite`]).
+///
+/// ```
+/// use prism_particles::{Interpolation, ParticleCurve};
+///
+/// // Rises smoothly, holds, then drops straight down.
+/// let c = ParticleCurve::keys([(0.0, 0.0), (0.4, 1.0), (0.6, 1.0), (1.0, 0.0)])
+///     .with_segment(0, Interpolation::Smooth)
+///     .with_segment(2, Interpolation::Step);
+/// assert_eq!(c.sample(0.2), 0.5);
+/// assert_eq!(c.sample(0.8), 1.0); // held until the last key
+/// assert_eq!(c.sample(1.0), 0.0);
+///
+/// // A key with its own tangents.
+/// let h = ParticleCurve::keys([(0.0, 0.0), (1.0, 1.0)])
+///     .with_interpolation(Interpolation::Hermite)
+///     .with_tangents(0, 0.0, 0.0)
+///     .with_tangents(1, 0.0, 0.0);
+/// assert_eq!(h.sample(0.5), 0.5);
+/// assert!(h.sample(0.1) < 0.1); // flat at the start, like Smooth
+/// ```
 #[derive(Clone, Debug, PartialEq)]
 pub struct ParticleCurve<T = f32> {
     keys: Vec<(f32, T)>,
     interpolation: Interpolation,
+    /// `segments[i]` overrides the interpolation of the segment from key `i` to key `i + 1`
+    /// (always as long as `keys`; the last entry is unused).
+    segments: Vec<Option<Interpolation>>,
+    /// `tangents[i]` is key `i`'s explicit `(in, out)` slopes (always as long as `keys`).
+    tangents: Vec<Option<(T, T)>>,
 }
 
 impl<T> ParticleCurve<T> {
@@ -191,9 +262,29 @@ impl<T> ParticleCurve<T> {
         &self.keys
     }
 
-    /// How the curve moves between keys.
+    /// How the curve moves between keys, for the segments that do not say otherwise.
     pub fn interpolation(&self) -> Interpolation {
         self.interpolation
+    }
+
+    /// The interpolation of the segment from key `i` to key `i + 1` (its own override, else the
+    /// curve's).
+    pub fn segment_interpolation(&self, i: usize) -> Interpolation {
+        self.segments
+            .get(i)
+            .copied()
+            .flatten()
+            .unwrap_or(self.interpolation)
+    }
+
+    /// The override of the segment from key `i` to key `i + 1`, if it has one.
+    pub fn segment_override(&self, i: usize) -> Option<Interpolation> {
+        self.segments.get(i).copied().flatten()
+    }
+
+    /// Whether any segment has its own interpolation, or any key its own tangents.
+    pub fn has_extras(&self) -> bool {
+        self.segments.iter().any(Option::is_some) || self.tangents.iter().any(Option::is_some)
     }
 }
 
@@ -221,10 +312,7 @@ impl Default for ParticleCurve<Vec3> {
 impl<T: CurveValue> ParticleCurve<T> {
     /// The same value everywhere.
     pub fn constant(value: T) -> Self {
-        Self {
-            keys: vec![(0.0, value)],
-            interpolation: Interpolation::Linear,
-        }
+        Self::keys([(0.0, value)])
     }
 
     /// From `a` at `t = 0` to `b` at `t = 1`.
@@ -248,16 +336,146 @@ impl<T: CurveValue> ParticleCurve<T> {
             "ParticleCurve::keys: keys must be finite"
         );
         keys.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let n = keys.len();
         Self {
             keys,
             interpolation: Interpolation::Linear,
+            segments: vec![None; n],
+            tangents: vec![None; n],
         }
     }
 
-    /// The same curve with another [`Interpolation`].
+    /// The same curve with another [`Interpolation`] for the segments that have none of their own.
     pub fn with_interpolation(mut self, interpolation: Interpolation) -> Self {
         self.interpolation = interpolation;
         self
+    }
+
+    /// The same curve with the segment from key `i` to key `i + 1` using `interpolation` (ignored
+    /// for the last key, which has no segment after it).
+    pub fn with_segment(mut self, i: usize, interpolation: Interpolation) -> Self {
+        self.set_segment(i, Some(interpolation));
+        self
+    }
+
+    /// Sets (`Some`) or clears (`None`: follow the curve's) the interpolation of the segment from
+    /// key `i` to key `i + 1`. Out of range is ignored.
+    pub fn set_segment(&mut self, i: usize, interpolation: Option<Interpolation>) {
+        if i + 1 < self.keys.len() {
+            self.segments[i] = interpolation;
+        }
+    }
+
+    /// The same curve with key `i`'s explicit tangents: the slope (value per unit of `t`) it
+    /// arrives with and the one it leaves with. Only `Hermite` segments use them.
+    pub fn with_tangents(mut self, i: usize, in_tangent: T, out_tangent: T) -> Self {
+        self.set_tangents(i, Some((in_tangent, out_tangent)));
+        self
+    }
+
+    /// Sets or clears (`None`: auto) key `i`'s explicit `(in, out)` tangents. Out of range is
+    /// ignored.
+    pub fn set_tangents(&mut self, i: usize, tangents: Option<(T, T)>) {
+        if i < self.keys.len() {
+            self.tangents[i] = tangents;
+        }
+    }
+
+    /// Key `i`'s explicit tangents, `None` for an auto key.
+    pub fn explicit_tangents(&self, i: usize) -> Option<(T, T)> {
+        self.tangents.get(i).copied().flatten()
+    }
+
+    /// The `(in, out)` tangents the `Hermite` segments around key `i` use: its own, or the auto
+    /// ones.
+    pub fn tangents_at(&self, i: usize) -> (T, T) {
+        if let Some(t) = self.explicit_tangents(i) {
+            return t;
+        }
+        let k = &self.keys;
+        let n = k.len();
+        let slope = |a: usize, b: usize| {
+            let dt = k[b].0 - k[a].0;
+            if dt.abs() < 1e-9 {
+                T::combine(k[a].1, 0.0, k[a].1, 0.0)
+            } else {
+                T::combine(k[b].1, 1.0 / dt, k[a].1, -1.0 / dt)
+            }
+        };
+        let m = if n < 2 {
+            T::combine(k[0].1, 0.0, k[0].1, 0.0)
+        } else if i == 0 {
+            slope(0, 1)
+        } else if i + 1 == n {
+            slope(n - 2, n - 1)
+        } else {
+            slope(i - 1, i + 1)
+        };
+        (m, m)
+    }
+
+    /// Moves key `i` to `(t, value)` without reordering: the caller keeps `t` between the
+    /// neighbours' (the editor does). Segment and tangent settings stay with the key.
+    pub fn set_key(&mut self, i: usize, t: f32, value: T) {
+        if i < self.keys.len() && t.is_finite() && value.is_finite() {
+            self.keys[i] = (t, value);
+        }
+    }
+
+    /// Inserts a key at `t` with `value`, keeping the keys sorted, and returns its index. The new
+    /// key takes over the segment settings it splits, and has auto tangents. Prefer
+    /// [`insert_on_curve`](Self::insert_on_curve) to add a key that leaves the shape unchanged.
+    pub fn insert_key(&mut self, t: f32, value: T) -> usize {
+        let at = self.keys.partition_point(|k| k.0 < t);
+        let inherited = if at > 0 { self.segments[at - 1] } else { None };
+        self.keys.insert(at, (t, value));
+        self.segments.insert(at, inherited);
+        self.tangents.insert(at, None);
+        at
+    }
+
+    /// Inserts a key at `t` **on the curve** (its value is the curve's there) and returns its
+    /// index. A `Linear` or `Step` segment keeps its shape exactly; a `Hermite` one too (the new
+    /// key and its neighbours get the tangents that reproduce the spline, so nothing moves).
+    pub fn insert_on_curve(&mut self, t: f32) -> usize {
+        let value = self.sample(t);
+        let n = self.keys.len();
+        let at = self.keys.partition_point(|k| k.0 < t);
+        let hermite =
+            at > 0 && at < n && self.segment_interpolation(at - 1) == Interpolation::Hermite;
+        let pinned = hermite.then(|| {
+            let (a, b) = (at - 1, at);
+            let (ta, tb) = (self.keys[a].0, self.keys[b].0);
+            // The spline's slope at `t`.
+            let eps = ((tb - ta) * 1e-3).max(1e-6);
+            let lo = self.sample((t - eps).max(ta));
+            let hi = self.sample((t + eps).min(tb));
+            let span = (t + eps).min(tb) - (t - eps).max(ta);
+            let slope = T::combine(hi, 1.0 / span, lo, -1.0 / span);
+            (a, b, self.tangents_at(a), self.tangents_at(b), slope)
+        });
+        let i = self.insert_key(t, value);
+        if let Some((a, b, ta, tb, slope)) = pinned {
+            self.tangents[a] = Some(ta);
+            self.tangents[b + 1] = Some(tb);
+            self.tangents[i] = Some((slope, slope));
+            // Both halves stay Hermite whatever the curve's default says.
+            self.segments[a] = Some(Interpolation::Hermite);
+            self.segments[i] = Some(Interpolation::Hermite);
+        }
+        i
+    }
+
+    /// Removes key `i` (with its segment and tangent settings). The last key is never removed (a
+    /// curve has at least one): returns whether a key was removed.
+    pub fn remove_key(&mut self, i: usize) -> bool {
+        if self.keys.len() <= 1 || i >= self.keys.len() {
+            return false;
+        }
+        self.keys.remove(i);
+        self.segments.remove(i);
+        self.tangents.remove(i);
+        true
     }
 
     /// Eased at every key.
@@ -277,11 +495,21 @@ impl<T: CurveValue> ParticleCurve<T> {
         }
         let i = k.partition_point(|(kt, _)| *kt <= t);
         let (a, b) = (k[i - 1], k[i]);
-        let mut f = (t - a.0) / (b.0 - a.0);
-        if self.interpolation == Interpolation::Smooth {
-            f = f * f * (3.0 - 2.0 * f);
+        let dt = b.0 - a.0;
+        let f = (t - a.0) / dt;
+        match self.segment_interpolation(i - 1) {
+            Interpolation::Linear => T::lerp(a.1, b.1, f),
+            Interpolation::Smooth => T::lerp(a.1, b.1, f * f * (3.0 - 2.0 * f)),
+            Interpolation::Step => a.1,
+            Interpolation::Hermite => {
+                let m0 = self.tangents_at(i - 1).1;
+                let m1 = self.tangents_at(i).0;
+                let (f2, f3) = (f * f, f * f * f);
+                let ends = T::combine(a.1, 2.0 * f3 - 3.0 * f2 + 1.0, b.1, -2.0 * f3 + 3.0 * f2);
+                let slopes = T::combine(m0, (f3 - 2.0 * f2 + f) * dt, m1, (f3 - f2) * dt);
+                T::combine(ends, 1.0, slopes, 1.0)
+            }
         }
-        T::lerp(a.1, b.1, f)
     }
 
     /// Bakes the curve into `out`: `out.len() * T::PER_VEC4` samples at `t = i / (samples - 1)`
@@ -465,6 +693,152 @@ mod tests {
         assert!(smooth.sample(0.1) < lin.sample(0.1));
         assert!(smooth.sample(0.9) > lin.sample(0.9));
         assert!((smooth.sample(0.5) - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn each_segment_can_have_its_own_interpolation() {
+        let c = ParticleCurve::keys([(0.0, 0.0), (0.5, 1.0), (1.0, 0.0)])
+            .with_segment(0, Interpolation::Step)
+            .with_segment(1, Interpolation::Smooth);
+        // The first segment holds 0 until the key at 0.5, the second eases down.
+        assert_eq!(c.sample(0.25), 0.0);
+        assert_eq!(c.sample(0.499), 0.0);
+        assert_eq!(c.sample(0.5), 1.0);
+        assert!(c.sample(0.6) > 1.0 - 0.2, "eases out of the key");
+        assert!((c.sample(0.75) - 0.5).abs() < 1e-6);
+        // A segment with no override follows the curve's.
+        let d = c.clone().with_interpolation(Interpolation::Smooth);
+        assert_eq!(d.segment_interpolation(0), Interpolation::Step);
+        assert_eq!(d.segment_interpolation(1), Interpolation::Smooth);
+        let mut e = d.clone();
+        e.set_segment(0, None);
+        assert_eq!(e.segment_interpolation(0), Interpolation::Smooth);
+        // The last key has no segment after it.
+        e.set_segment(2, Some(Interpolation::Step));
+        assert_eq!(e.segment_override(2), None);
+        assert!(e.has_extras());
+        e.set_segment(1, None);
+        assert!(!e.has_extras(), "no extras left: {e:?}");
+    }
+
+    #[test]
+    fn hermite_uses_the_tangents_and_auto_is_catmull_rom() {
+        // Flat tangents at both ends of one segment: the smoothstep shape.
+        let h = ParticleCurve::keys([(0.0, 0.0), (1.0, 1.0)])
+            .with_interpolation(Interpolation::Hermite)
+            .with_tangents(0, 0.0, 0.0)
+            .with_tangents(1, 0.0, 0.0);
+        let s = ParticleCurve::linear(0.0, 1.0).smooth();
+        for t in [0.0, 0.1, 0.3, 0.5, 0.8, 1.0] {
+            assert!((h.sample(t) - s.sample(t)).abs() < 1e-6, "{t}");
+        }
+        // A steep outgoing tangent overshoots and a tangent of 2 starts at that slope.
+        let c = ParticleCurve::keys([(0.0, 0.0), (1.0, 1.0)])
+            .with_interpolation(Interpolation::Hermite)
+            .with_tangents(0, 2.0, 2.0);
+        assert!((c.sample(1e-3) - 2e-3).abs() < 1e-4);
+        // Auto tangents: three keys on a line stay on the line.
+        let line = ParticleCurve::keys([(0.0, 0.0), (0.5, 0.5), (1.0, 1.0)])
+            .with_interpolation(Interpolation::Hermite);
+        for t in [0.1, 0.25, 0.6, 0.9] {
+            assert!((line.sample(t) - t).abs() < 1e-5, "{t}");
+        }
+        assert_eq!(line.tangents_at(1), (1.0, 1.0));
+        assert_eq!(line.explicit_tangents(1), None);
+        // Hermite passes through every key.
+        let w = ParticleCurve::keys([(0.0, 0.0), (0.3, 1.0), (0.7, -0.5), (1.0, 0.2)])
+            .with_interpolation(Interpolation::Hermite);
+        for (t, v) in w.key_list().to_vec() {
+            assert!((w.sample(t) - v).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn hermite_curves_of_vectors() {
+        let c = ParticleCurve::keys([(0.0, Vec2::new(0.0, 1.0)), (1.0, Vec2::new(1.0, 0.0))])
+            .with_interpolation(Interpolation::Hermite)
+            .with_tangents(0, Vec2::ZERO, Vec2::ZERO)
+            .with_tangents(1, Vec2::ZERO, Vec2::ZERO);
+        assert!((c.sample(0.5) - Vec2::new(0.5, 0.5)).length() < 1e-6);
+        assert!(c.sample(0.1).x < 0.1);
+    }
+
+    #[test]
+    fn keys_keep_their_settings_through_insert_and_remove() {
+        let mut c = ParticleCurve::keys([(0.0, 0.0), (0.5, 1.0), (1.0, 0.0)])
+            .with_segment(1, Interpolation::Step)
+            .with_tangents(2, 0.0, 3.0);
+        // Inserting into the Step segment: both halves hold.
+        let i = c.insert_key(0.75, 1.0);
+        assert_eq!(i, 2);
+        assert_eq!(c.segment_override(1), Some(Interpolation::Step));
+        assert_eq!(c.segment_override(2), Some(Interpolation::Step));
+        assert_eq!(
+            c.explicit_tangents(3),
+            Some((0.0, 3.0)),
+            "the tangents moved with the key"
+        );
+        // Removing a key takes its settings with it.
+        assert!(c.remove_key(2));
+        assert_eq!(c.explicit_tangents(2), Some((0.0, 3.0)));
+        assert_eq!(c.segment_override(1), Some(Interpolation::Step));
+        assert!(!ParticleCurve::<f32>::constant(1.0).remove_key(0));
+    }
+
+    #[test]
+    fn inserting_on_a_curve_does_not_change_its_shape() {
+        let before = ParticleCurve::keys([(0.0, 0.0), (0.4, 1.0), (1.0, 0.2)])
+            .with_interpolation(Interpolation::Hermite);
+        let mut after = before.clone();
+        let i = after.insert_on_curve(0.2);
+        assert_eq!(i, 1);
+        assert!(after.explicit_tangents(i).is_some());
+        for k in 0..=50 {
+            let t = k as f32 / 50.0;
+            assert!(
+                (before.sample(t) - after.sample(t)).abs() < 2e-3,
+                "t = {t}: {} vs {}",
+                before.sample(t),
+                after.sample(t)
+            );
+        }
+        // A step and a linear segment too (exactly).
+        for mode in [Interpolation::Step, Interpolation::Linear] {
+            let before = ParticleCurve::keys([(0.0, 0.0), (1.0, 1.0)]).with_interpolation(mode);
+            let mut after = before.clone();
+            after.insert_on_curve(0.3);
+            for k in 0..=20 {
+                let t = k as f32 / 20.0;
+                assert!(
+                    (before.sample(t) - after.sample(t)).abs() < 1e-6,
+                    "{mode:?} {t}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_baked_table_follows_steps_and_splines() {
+        let c = ParticleCurve::keys([(0.0, 0.0), (0.5, 1.0), (1.0, 0.0)])
+            .with_segment(0, Interpolation::Step)
+            .with_segment(1, Interpolation::Hermite);
+        let lut = c.bake();
+        for i in 0..LUT_SAMPLES {
+            let t = i as f32 / (LUT_SAMPLES - 1) as f32;
+            assert_eq!(lut[i / 4][i % 4], c.sample(t), "sample {i}");
+        }
+        // The first half holds 0.
+        assert_eq!(lut[0][0], 0.0);
+        assert_eq!(lut[7][3], 0.0);
+        assert_eq!(lut[8][0], c.sample(32.0 / 63.0));
+    }
+
+    #[test]
+    fn interpolation_names_round_trip() {
+        for i in Interpolation::ALL {
+            assert_eq!(Interpolation::from_name(i.name()), Some(i));
+        }
+        assert_eq!(Interpolation::from_name("Keys"), None);
     }
 
     #[test]

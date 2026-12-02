@@ -324,6 +324,62 @@ fn a_module_built_in_code_is_saved_as_a_new_vfx_ron(gpu: &mut GpuTestContext) {
     ));
 }
 
+#[prism_test]
+fn curve_segments_and_tangents_round_trip_through_a_vfx_ron(gpu: &mut GpuTestContext) {
+    use prism_vfx::particles::Interpolation;
+    setup(gpu);
+    let curve = ParticleCurve::keys([(0.0, 0.0), (0.3, 1.0), (0.7, 0.4), (1.0, 0.0)])
+        .with_interpolation(Interpolation::Smooth)
+        .with_segment(0, Interpolation::Hermite)
+        .with_segment(1, Interpolation::Step)
+        .with_tangents(0, 0.0, 2.5)
+        .with_tangents(1, -1.0, 0.0);
+    let h = gpu
+        .world_mut()
+        .resource_mut::<Assets<Embers>>()
+        .add(Embers {
+            lift: 1.0,
+            size_over_life: curve.clone(),
+            color_over_life: ParticleGradient::default(),
+        });
+    let out = dir().join("vfx/tmp_curve_extras.vfx.ron");
+    let _cleanup = Temp(vec![out.clone()]);
+    save_module_as(
+        gpu.world_mut(),
+        h.id().untyped(),
+        "vfx/tmp_curve_extras.vfx.ron",
+    )
+    .unwrap();
+    let text = std::fs::read_to_string(&out).unwrap();
+    // The curve's own interpolation names it; each key says what it needs: the segment it starts
+    // and its explicit tangents.
+    assert!(text.contains("Smooth(["), "{text}");
+    assert!(text.contains("(0.0, 0.0, Hermite, (0.0, 2.5))"), "{text}");
+    assert!(text.contains("(0.3, 1.0, Step, (-1.0, 0.0))"), "{text}");
+    assert!(text.contains("(0.7, 0.4)"), "{text}");
+    // It loads back as the same curve, exactly.
+    let vfx = load(gpu, "vfx/tmp_curve_extras.vfx.ron");
+    assert_eq!(
+        field(gpu, &vfx, "size_over_life"),
+        Some(FieldValue::Curve(curve.clone()))
+    );
+    assert_eq!(
+        unsaved_modules(gpu.world_mut(), vfx.id()).unwrap(),
+        Vec::<String>::new()
+    );
+    // Editing only a tangent is a diff, and the save writes it.
+    set(
+        gpu,
+        &vfx,
+        "size_over_life",
+        FieldValue::Curve(curve.clone().with_tangents(0, 0.0, 3.0)),
+    );
+    assert_eq!(
+        unsaved_modules(gpu.world_mut(), vfx.id()).unwrap(),
+        ["embers.size_over_life"]
+    );
+}
+
 // ---- a module-only parent file (prism-9g0.50) ------------------------------------------------
 
 const MODULE_BASE: &str = r#"// A studio's base module: what every ember effect starts from.
