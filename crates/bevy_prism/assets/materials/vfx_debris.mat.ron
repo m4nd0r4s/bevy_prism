@@ -1,0 +1,10 @@
+// vfx_explosion example: the debris' material: lit chunks, the particle's color as the albedo.
+(
+    type: "std_particle_material",
+    blend: Opaque,
+    params: (
+        ambient: (0.18, 0.18, 0.2, 1.0),
+        lighting: (1.4, 0.1, 0.0, 0.0),
+    ),
+    variants: ( lit: true ),
+)

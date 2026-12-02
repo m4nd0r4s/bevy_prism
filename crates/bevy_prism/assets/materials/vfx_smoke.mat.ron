@@ -1,0 +1,12 @@
+// vfx_explosion example: the smoke's material: alpha blended, lit by the scene's one directional
+// light plus a little ambient (spherical normals), faded where it meets the ground.
+(
+    type: "std_particle_material",
+    blend: AlphaBlend,
+    params: (
+        soft_fade: 0.5,
+        ambient: (0.12, 0.12, 0.14, 1.0),
+        lighting: (1.5, 0.3, 1.0, 0.0),
+    ),
+    variants: ( lit: true ),
+)

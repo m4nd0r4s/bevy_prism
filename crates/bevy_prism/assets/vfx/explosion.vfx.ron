@@ -1,0 +1,164 @@
+// vfx_explosion example: an explosion, authored as data. Nothing here is a Rust type except the
+// particle modules named by `type:` (they are registered with `add_vfx_module_data`).
+//
+// Budgets are the arena's size at High (a slice per explosion playing at once); Low creates a type
+// with half of it, and an arena is not resized later.
+//
+// Quality: the particles play at every level (fewer at Low); everything that costs more than
+// particles (the light, the shockwave shell, the shake, the post pulse, the scorch) needs Medium.
+(
+    duration: 3.2,
+
+    // Named, typed parameters of the effect, packed (in this order) into the four per-instance
+    // vec4s: `color` is `in.instance.params[0]`, `scale` is `in.instance.params[1].x`,
+    // `intensity` is `in.instance.params[1].y` (the module WESL reads what it needs).
+    // A player sets its own: `VfxPlayer::new(handle).with_param("color", LinearRgba::BLUE)`.
+    params: {
+        "color":     Color(Rgba(1.0, 0.42, 0.08, 1.0)),
+        "scale":     Float(1.0),
+        "intensity": Float(1.0),
+    },
+
+    emitters: {
+        // The fireball: HDR puffs that cool from white to the parameter's color.
+        "fire": (
+            module: (
+                type: "explosion_fire",
+                params: (
+                    speed: 3.2,
+                    life: 1.3,
+                    lift: 1.8,
+                    drag: 1.6,
+                    size_over_life: Smooth([(0.0, 0.5), (0.25, 2.1), (1.0, 2.9)]),
+                    heat: Keys([
+                        (0.0,  Rgba(4.0, 3.6, 2.8, 1.0)),
+                        (0.12, Rgba(3.0, 2.2, 1.2, 1.0)),
+                        (0.4,  Rgba(1.1, 0.8, 0.55, 0.8)),
+                        (0.75, Rgba(0.3, 0.2, 0.15, 0.35)),
+                        (1.0,  Rgba(0.1, 0.07, 0.06, 0.0)),
+                    ]),
+                ),
+            ),
+            capacity: 512,
+            budget: 8192,
+            spawn: [Bursts([(0.0, 90), (0.1, 70)])],
+            max_lifetime: 2.0,
+            render: Billboard(material: "materials/vfx_fire.mat.ron"),
+            stats: true,
+        ),
+
+        // The smoke: lit, alpha blended and sorted back to front.
+        "smoke": (
+            module: (
+                type: "explosion_smoke",
+                params: (
+                    speed: 1.6,
+                    rise: 1.4,
+                    life: 2.4,
+                    size_over_life: Smooth([(0.0, 0.8), (0.3, 1.9), (1.0, 3.6)]),
+                    tone: Keys([
+                        (0.0,  Rgba(0.35, 0.3, 0.27, 0.0)),
+                        (0.1,  Rgba(0.3, 0.28, 0.27, 0.8)),
+                        (0.5,  Rgba(0.2, 0.2, 0.21, 0.55)),
+                        (1.0,  Rgba(0.12, 0.12, 0.14, 0.0)),
+                    ]),
+                ),
+            ),
+            capacity: 512,
+            budget: 8192,
+            spawn: [Rate(per_second: 90.0, at: 0.05, until: 0.9)],
+            max_lifetime: 3.6,
+            sort: BackToFront,
+            render: Billboard(material: "materials/vfx_smoke.mat.ron"),
+        ),
+
+        // Sparks: streaks along their velocity. `glow` follows the effect's `intensity` for
+        // every explosion at once (a set-level binding).
+        "sparks": (
+            module: (
+                type: "explosion_sparks",
+                params: (
+                    speed: 15.0,
+                    gravity: 9.8,
+                    drag: 0.7,
+                    glow: 1.0,
+                    heat: Keys([
+                        (0.0, Rgba(3.0, 2.6, 1.8, 1.0)),
+                        (0.4, Rgba(2.0, 1.0, 0.4, 1.0)),
+                        (1.0, Rgba(0.6, 0.12, 0.03, 0.0)),
+                    ]),
+                ),
+            ),
+            capacity: 512,
+            budget: 8192,
+            spawn: [Burst(at: 0.02, count: 260)],
+            max_lifetime: 1.5,
+            render: Stretched(
+                velocity_scale: 0.045,
+                max_length: 2.4,
+                // An inline `.mat.ron` body instead of a file.
+                material: (
+                    type: "std_particle_material",
+                    blend: Additive,
+                    params: ( emissive_scale: 1.8 ),
+                ),
+            ),
+            bind: { "glow": "intensity" },
+        ),
+
+        // Debris: a mesh per particle, tumbling.
+        "debris": (
+            module: (
+                type: "explosion_debris",
+                params: (
+                    speed: 8.5,
+                    gravity: 14.0,
+                    tone: Keys([
+                        (0.0, Rgba(1.4, 0.45, 0.1, 1.0)),
+                        (0.25, Rgba(0.22, 0.2, 0.19, 1.0)),
+                        (1.0, Rgba(0.12, 0.11, 0.11, 1.0)),
+                    ]),
+                ),
+            ),
+            capacity: 64,
+            budget: 1024,
+            spawn: [Burst(at: 0.0, count: 14)],
+            max_lifetime: 3.6,
+            render: Mesh(mesh: Cuboid(1.0, 0.6, 0.45), material: "materials/vfx_debris.mat.ron"),
+        ),
+    },
+
+    tracks: {
+        // The flash of light: a point light, its color the `color` parameter, its strength a curve
+        // (seconds) times `intensity`.
+        "flash": Light(
+            min_quality: Medium,
+            intensity: Keys([(0.0, 0.0), (0.03, 1400000.0), (0.3, 260000.0), (0.8, 0.0)]),
+            intensity_scale: Param("intensity"),
+            color: Param("color"),
+            range: 45.0,
+            offset: (0.0, 1.4, 0.0),
+        ),
+        // The shockwave: an additive shell that swells and fades.
+        "shockwave": MeshFlash(
+            min_quality: Medium,
+            mesh: Sphere(1.0),
+            color: Param("color"),
+            scale: Keys([(0.0, 0.3), (0.45, 8.0)]),
+            alpha: Keys([(0.0, 0.5), (0.45, 0.0)]),
+            additive: true,
+            offset: (0.0, 0.3, 0.0),
+        ),
+        // The shake, felt by every camera that has a `CameraShake` within 60 m.
+        "shake": CameraShake(min_quality: Medium, amplitude: 0.8, duration: 0.7, radius: 60.0),
+        // A pulse of the camera's post effect (weight over seconds).
+        "pulse": PostPulse(min_quality: Medium, weight: Keys([(0.0, 0.0), (0.05, 1.0), (0.45, 0.0)])),
+        // A scorch on the ground (the camera needs a depth prepass); it outlives the effect.
+        "scorch": Decal(min_quality: Medium, at: 0.1, size: 5.5, hold: 3.0, fade: 2.0),
+        // For the game: audio plays on this.
+        "boom": Event(name: "ExplosionStarted"),
+    },
+
+    // Far explosions are cheaper and, past 90 m, off.
+    lod: (cull_distance: 90.0, reduce_from: 45.0, min_spawn_scale: 0.4),
+)

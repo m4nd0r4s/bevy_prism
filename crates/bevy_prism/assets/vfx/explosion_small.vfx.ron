@@ -1,0 +1,16 @@
+// vfx_explosion example: a small explosion, by inheritance. Only what differs from
+// `explosion.vfx.ron` is written: lists (the fire's bursts) are replaced, a parameter keeps its
+// place and takes a new default, a track is overridden field by field.
+(
+    inherits: "vfx/explosion.vfx.ron",
+    duration: 2.4,
+    params: { "scale": Float(0.5) },
+    emitters: {
+        "fire": (spawn: [Burst(at: 0.0, count: 60)]),
+        "debris": (spawn: [Burst(at: 0.0, count: 6)]),
+    },
+    tracks: {
+        "flash": Light(intensity: Keys([(0.0, 0.0), (0.03, 500000.0), (0.5, 0.0)])),
+        "shake": CameraShake(amplitude: 0.3),
+    },
+)

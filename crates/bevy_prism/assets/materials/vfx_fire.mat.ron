@@ -1,0 +1,7 @@
+// vfx_explosion example: the fireball's material, a StdParticleMaterial (a soft disc), added to the
+// image and brighter than 1 so the core burns white.
+(
+    type: "std_particle_material",
+    blend: Additive,
+    params: ( emissive_scale: 1.6 ),
+)
