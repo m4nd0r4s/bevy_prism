@@ -323,3 +323,173 @@ fn a_module_built_in_code_is_saved_as_a_new_vfx_ron(gpu: &mut GpuTestContext) {
         Err(VfxSaveError::NoFile)
     ));
 }
+
+// ---- a module-only parent file (prism-9g0.50) ------------------------------------------------
+
+const MODULE_BASE: &str = r#"// A studio's base module: what every ember effect starts from.
+(
+    type: "embers",
+    params: (
+        lift: 1.5,
+        size_over_life: Keys([(0.0, 0.1), (1.0, 0.0)]),
+    ),
+)
+"#;
+
+/// A module file with a parent of its own.
+const MODULE_MID: &str = r#"(
+    parent: "vfx/tmp_modparent_base.vfx-module.ron",
+    params: (lift: 1.75),
+)
+"#;
+
+const WITH_PARENT: &str = r#"// An effect whose module inherits a module file.
+(
+    duration: 1.0,
+    emitters: {
+        "core": (
+            module: (parent: "vfx/tmp_modparent_mid.vfx-module.ron", params: (lift: 2.0)),
+            capacity: 256,
+            spawn: [Burst(at: 0.0, count: 10)],
+        ),
+    },
+)
+"#;
+
+fn field(gpu: &GpuTestContext, vfx: &Handle<Vfx>, name: &str) -> Option<FieldValue> {
+    module_of(gpu, vfx).get(gpu.world(), asset_of(gpu, vfx), name)
+}
+
+#[prism_test]
+fn a_module_parent_file_supplies_the_fields_and_save_back_leaves_it_alone(
+    gpu: &mut GpuTestContext,
+) {
+    setup(gpu);
+    let (base, mid, file) = (
+        dir().join("vfx/tmp_modparent_base.vfx-module.ron"),
+        dir().join("vfx/tmp_modparent_mid.vfx-module.ron"),
+        dir().join("vfx/tmp_modparent.vfx.ron"),
+    );
+    std::fs::write(&base, MODULE_BASE).unwrap();
+    std::fs::write(&mid, MODULE_MID).unwrap();
+    std::fs::write(&file, WITH_PARENT).unwrap();
+    let _cleanup = Temp(vec![base.clone(), mid.clone(), file.clone()]);
+    let vfx = load(gpu, "vfx/tmp_modparent.vfx.ron");
+    let id = vfx.id();
+
+    // The file overrides the middle module (2.0 over 1.75 over 1.5), which overrides the base; the
+    // curve only the base writes comes through the chain.
+    assert_eq!(lift(gpu, &vfx), Some(2.0));
+    assert_eq!(
+        field(gpu, &vfx, "size_over_life"),
+        Some(FieldValue::Curve(ParticleCurve::keys([
+            (0.0, 0.1),
+            (1.0, 0.0)
+        ])))
+    );
+    // As loaded, nothing is unsaved and a save does not touch anything.
+    assert_eq!(
+        unsaved_modules(gpu.world_mut(), id).unwrap(),
+        Vec::<String>::new()
+    );
+    assert!(save_vfx(gpu.world_mut(), id).unwrap().written.is_empty());
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        WITH_PARENT,
+        "untouched"
+    );
+
+    // Edit the file's own value and the curve only the base writes: both go into the file.
+    set(gpu, &vfx, "lift", FieldValue::param(3.0f32));
+    set(
+        gpu,
+        &vfx,
+        "size_over_life",
+        FieldValue::Curve(ParticleCurve::constant(0.5)),
+    );
+    let report = save_vfx(gpu.world_mut(), id).unwrap();
+    assert_eq!(report.written.len(), 2, "{report:?}");
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("lift: 3.0"), "{text}");
+    assert!(
+        text.contains("size_over_life: Keys([(0.0, 0.5)])"),
+        "{text}"
+    );
+    assert!(
+        text.contains("parent: \"vfx/tmp_modparent_mid.vfx-module.ron\""),
+        "{text}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&base).unwrap(),
+        MODULE_BASE,
+        "the parents are never written"
+    );
+    assert_eq!(std::fs::read_to_string(&mid).unwrap(), MODULE_MID);
+}
+
+#[prism_test]
+fn a_bad_module_parent_is_an_error_that_names_the_file_and_the_field(gpu: &mut GpuTestContext) {
+    setup(gpu);
+    let file = dir().join("vfx/tmp_modparent_bad.vfx.ron");
+    let cyc_a = dir().join("vfx/tmp_modparent_cyc_a.vfx-module.ron");
+    let cyc_b = dir().join("vfx/tmp_modparent_cyc_b.vfx-module.ron");
+    std::fs::write(
+        &file,
+        r#"(emitters: { "core": (module: (parent: "vfx/tmp_modparent_missing.vfx-module.ron", type: "embers"), capacity: 16) })"#,
+    )
+    .unwrap();
+    std::fs::write(
+        &cyc_a,
+        r#"(parent: "vfx/tmp_modparent_cyc_b.vfx-module.ron", type: "embers")"#,
+    )
+    .unwrap();
+    std::fs::write(
+        &cyc_b,
+        r#"(parent: "vfx/tmp_modparent_cyc_a.vfx-module.ron")"#,
+    )
+    .unwrap();
+    let _cleanup = Temp(vec![file.clone(), cyc_a.clone(), cyc_b.clone()]);
+    let errors = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let sink = errors.clone();
+    gpu.app().add_systems(
+        Update,
+        move |mut ev: MessageReader<bevy::asset::AssetLoadFailedEvent<Vfx>>| {
+            for e in ev.read() {
+                sink.lock().unwrap().push(e.error.to_string());
+            }
+        },
+    );
+    let _missing: Handle<Vfx> = gpu
+        .world()
+        .resource::<AssetServer>()
+        .load("vfx/tmp_modparent_bad.vfx.ron");
+    gpu.update_until("the load to fail", 900, |_| {
+        !errors.lock().unwrap().is_empty()
+    });
+    let e = errors.lock().unwrap()[0].clone();
+    assert!(
+        e.contains("tmp_modparent_bad.vfx.ron")
+            && e.contains("module.parent")
+            && e.contains("cannot read")
+            && e.contains("tmp_modparent_missing"),
+        "{e}"
+    );
+    std::fs::write(
+        &file,
+        r#"(emitters: { "core": (module: (parent: "vfx/tmp_modparent_cyc_a.vfx-module.ron"), capacity: 16) })"#,
+    )
+    .unwrap();
+    errors.lock().unwrap().clear();
+    let _cycle: Handle<Vfx> = gpu
+        .world()
+        .resource::<AssetServer>()
+        .load("vfx/tmp_modparent_bad.vfx.ron");
+    gpu.world()
+        .resource::<AssetServer>()
+        .reload("vfx/tmp_modparent_bad.vfx.ron");
+    gpu.update_until("the cycle to fail", 900, |_| {
+        !errors.lock().unwrap().is_empty()
+    });
+    let e = errors.lock().unwrap()[0].clone();
+    assert!(e.to_lowercase().contains("cycle"), "{e}");
+}

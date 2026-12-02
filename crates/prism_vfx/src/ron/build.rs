@@ -81,11 +81,11 @@ impl fmt::Display for VfxError {
                 field,
                 message,
             } => write!(f, "{file}:{line}:{col}: `{field}`: {message}"),
-            Self::Cycle { chain } => write!(f, "cycle in `inherits:` {chain}"),
+            Self::Cycle { chain } => write!(f, "cycle in `inherits:` / `parent:` {chain}"),
             Self::TooDeep { chain } => {
                 write!(
                     f,
-                    "`inherits:` deeper than {MAX_INHERIT_DEPTH} levels: {chain}"
+                    "`inherits:` / `parent:` deeper than {MAX_INHERIT_DEPTH} levels: {chain}"
                 )
             }
             Self::Io { file, message } => write!(f, "{file}: {message}"),
@@ -203,6 +203,188 @@ pub async fn read_tree(
         sources,
         root: merged,
     })
+}
+
+/// Why a module's `parent:` could not be merged (yet).
+pub(crate) enum ParentRead {
+    /// The file is not read yet: read it, and try again. The error is what to report if it cannot
+    /// be read (its message is empty: the reader says why).
+    Need(Box<(AssetPath<'static>, VfxError)>),
+    /// A real error.
+    Err(Box<VfxError>),
+}
+
+/// Replaces the `module:` of every emitter that has a `parent:` file by the parent's fields with the
+/// module's own merged over them (the parent's `parent:` first, field by field, as `inherits:` does
+/// for a whole file): a studio keeps `smoke_base.vfx-module.ron` (`( type: "smoke", params: (..) )`)
+/// and each effect says only what differs. `texts` is what is already read; a file it does not have
+/// is [`ParentRead::Need`].
+pub(crate) fn merge_module_parents(
+    root: &mut Node,
+    sources: &mut Vec<Source>,
+    texts: &dyn Fn(&AssetPath<'static>) -> Option<String>,
+) -> Result<(), ParentRead> {
+    let Kind::Struct(fields) = &mut root.kind else {
+        return Ok(());
+    };
+    let Some((_, emitters)) = fields.iter_mut().find(|(k, _)| k.name == "emitters") else {
+        return Ok(());
+    };
+    let Kind::Map(entries) = &mut emitters.kind else {
+        return Ok(());
+    };
+    for (_, em) in entries {
+        let Kind::Struct(ef) = &mut em.kind else {
+            continue;
+        };
+        let Some((_, module)) = ef.iter_mut().find(|(k, _)| k.name == "module") else {
+            continue;
+        };
+        if module.field("parent").is_none() {
+            continue;
+        }
+        let node = std::mem::replace(
+            module,
+            Node {
+                file: module.file,
+                span: module.span.clone(),
+                kind: Kind::Struct(Vec::new()),
+            },
+        );
+        *module = resolve_module_parent(node, sources, texts, &mut Vec::new())?;
+    }
+    Ok(())
+}
+
+fn resolve_module_parent(
+    node: Node,
+    sources: &mut Vec<Source>,
+    texts: &dyn Fn(&AssetPath<'static>) -> Option<String>,
+    chain: &mut Vec<String>,
+) -> Result<Node, ParentRead> {
+    let Some(p) = node.field("parent") else {
+        return Ok(node);
+    };
+    let fail = |sources: &[Source], n: &Node, msg: String| {
+        ParentRead::Err(Box::new(at(
+            sources,
+            n.file,
+            n.span.start,
+            "module.parent",
+            msg,
+        )))
+    };
+    let Kind::Str(rel) = &p.kind else {
+        return Err(fail(
+            sources,
+            p,
+            format!("`parent` must be a path in quotes, found {}", p.describe()),
+        ));
+    };
+    let from = AssetPath::parse(&sources[node.file].path).into_owned();
+    let path = chain::resolve_path(&from, rel);
+    let shown = |chain: &[String]| {
+        let mut c: Vec<String> = chain.to_vec();
+        c.push(path.to_string());
+        c.join(" → ")
+    };
+    if chain.contains(&path.to_string()) {
+        return Err(ParentRead::Err(Box::new(VfxError::Cycle {
+            chain: shown(chain),
+        })));
+    }
+    if chain.len() >= MAX_INHERIT_DEPTH {
+        return Err(ParentRead::Err(Box::new(VfxError::TooDeep {
+            chain: shown(chain),
+        })));
+    }
+    let Some(text) = texts(&path) else {
+        let why = at(
+            sources,
+            p.file,
+            p.span.start,
+            "module.parent",
+            String::new(),
+        );
+        return Err(ParentRead::Need(Box::new((path, why))));
+    };
+    let idx = sources.len();
+    sources.push(Source {
+        path: path.to_string(),
+        text,
+    });
+    let parsed = doc::parse(&sources[idx].text, idx)
+        .map_err(|e| ParentRead::Err(Box::new(at(sources, e.file, e.offset, "", e.message))))?;
+    if !matches!(parsed.kind, Kind::Struct(_)) {
+        return Err(fail(
+            sources,
+            &parsed,
+            format!(
+                "a module file is a struct `( type: \"name\", params: (..) )`, found {}",
+                parsed.describe()
+            ),
+        ));
+    }
+    chain.push(path.to_string());
+    let base = resolve_module_parent(parsed, sources, texts, chain)?;
+    chain.pop();
+    Ok(doc::merge(base, node))
+}
+
+/// Merges the module `parent:` files into `tree`, reading them through the loader's context (so
+/// editing a parent reloads the effect).
+pub async fn read_module_parents(
+    ctx: &mut LoadContext<'_>,
+    tree: &mut Tree,
+) -> Result<(), VfxError> {
+    let mut cache: HashMap<String, String> = HashMap::new();
+    loop {
+        let mut root = tree.root.clone();
+        let mut sources = tree.sources.clone();
+        let done = merge_module_parents(&mut root, &mut sources, &|p| {
+            cache.get(&p.to_string()).cloned()
+        });
+        match done {
+            Ok(()) => {
+                tree.root = root;
+                tree.sources = sources;
+                return Ok(());
+            }
+            Err(ParentRead::Err(e)) => return Err(*e),
+            Err(ParentRead::Need(need)) => {
+                let (path, why) = *need;
+                let bytes = ctx
+                    .read_asset_bytes(path.clone())
+                    .await
+                    .map_err(|e| with_message(why.clone(), format!("cannot read `{path}`: {e}")))?;
+                let text = String::from_utf8(bytes).map_err(|e| VfxError::Io {
+                    file: path.to_string(),
+                    message: e.to_string(),
+                })?;
+                cache.insert(path.to_string(), text);
+            }
+        }
+    }
+}
+
+/// `err` (an [`VfxError::At`]) with `message`.
+pub(crate) fn with_message(err: VfxError, message: String) -> VfxError {
+    match err {
+        VfxError::At {
+            file,
+            line,
+            col,
+            field,
+            ..
+        } => VfxError::At {
+            file,
+            line,
+            col,
+            field,
+            message,
+        },
+        other => other,
+    }
 }
 
 type ChainKey = (usize, usize);
@@ -1289,7 +1471,7 @@ impl B<'_, '_> {
     }
 
     fn module(&mut self, emitter_name: &str, n: &Node, path: &str) -> R<Emitter> {
-        let fields = self.fields(n, path, &["type", "params"])?;
+        let fields = self.fields(n, path, &["type", "params", "parent"])?;
         let ty_node = fields
             .iter()
             .find(|(k, _)| k.name == "type")

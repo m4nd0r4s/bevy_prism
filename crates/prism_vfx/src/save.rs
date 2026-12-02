@@ -41,7 +41,10 @@ use prism_asset::save::{FileStore, MatSaveStore, MatStore, text_hash};
 use prism_particles::ModuleEntry;
 use prism_particles::fields::{FieldInfo, FieldValue, ParticleModuleRegistry};
 
-use crate::ron::build::{MAX_INHERIT_DEPTH, Tree, VfxError, read_field_value};
+use crate::ron::build::{
+    MAX_INHERIT_DEPTH, ParentRead, Tree, VfxError, merge_module_parents, read_field_value,
+    with_message,
+};
 use crate::ron::doc::{self, Kind, Node, Source};
 use crate::ron::edit::{self, Edit, EditError, Seg};
 use crate::vfx::Vfx;
@@ -226,6 +229,15 @@ fn read_tree(
     let mut merged = it.next().expect("at least the file");
     for over in it {
         merged = doc::merge(merged, over);
+    }
+    // The module `parent:` files, read from the same store.
+    match merge_module_parents(&mut merged, &mut sources, &|p| store.read(p).ok()) {
+        Ok(()) => {}
+        Err(ParentRead::Err(e)) => return Err(*e),
+        Err(ParentRead::Need(need)) => {
+            let (p, why) = *need;
+            return Err(with_message(why, format!("cannot read `{p}`")));
+        }
     }
     Ok(Tree {
         sources,

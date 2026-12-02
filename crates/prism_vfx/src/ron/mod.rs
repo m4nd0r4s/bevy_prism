@@ -216,7 +216,8 @@ impl AssetLoader for VfxLoader {
             file: path.to_string(),
             message: e.to_string(),
         })?;
-        let tree = build::read_tree(ctx, path.clone(), text).await?;
+        let mut tree = build::read_tree(ctx, path.clone(), text).await?;
+        build::read_module_parents(ctx, &mut tree).await?;
         let chains = build::read_material_chains(ctx, &tree).await?;
         let modules = self
             .registries
