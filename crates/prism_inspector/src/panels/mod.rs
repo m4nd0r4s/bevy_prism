@@ -527,6 +527,7 @@ pub(crate) fn build(app: &mut App) {
                 vfx::collect.run_if(vfx::vfx_present),
                 vfx::collect_world.run_if(vfx::vfx_present),
                 vfx::update_extra_texts,
+                vfx::sync_spawn_controls,
                 vfx::refresh_unsaved.run_if(vfx::vfx_present),
                 vfx::apply_commands.run_if(vfx::vfx_present),
                 materials::update,

@@ -27,6 +27,13 @@ use crate::player::{EmitterSet, Runtimes, SetSource, VfxPart, VfxPlayer, VfxSour
 use crate::tracks::Track;
 use crate::vfx::Vfx;
 
+/// An emitter's name, its module (name and asset) and its spawners, as the player's source has them.
+type EmitterSource = (
+    String,
+    Option<(&'static str, UntypedAssetId)>,
+    Vec<prism_particles::Spawn>,
+);
+
 /// One emitter of a player.
 #[derive(Clone, Debug)]
 pub struct EmitterInfo {
@@ -48,6 +55,8 @@ pub struct EmitterInfo {
     pub soloed: bool,
     /// Does it play now (mutes and solos taken into account)?
     pub on: bool,
+    /// Its spawners, as the effect has them now (empty for a named type defined elsewhere).
+    pub spawners: Vec<prism_particles::Spawn>,
 }
 
 /// One track of a player's effect.
@@ -298,6 +307,100 @@ pub fn classify_node(node: &str, types: &[(&str, &str)]) -> Option<(Vec<usize>, 
     Some((Vec::new(), stage))
 }
 
+/// One number of a spawner the panel can edit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SpawnPart {
+    /// The rate per second or per meter, or the children per death or per hit.
+    Value,
+    /// The time of burst `n` of a `Bursts` spawner (s).
+    BurstTime(usize),
+    /// The count of burst `n`.
+    BurstCount(usize),
+}
+
+/// A short name of a spawner (`rate`, `bursts`, ..).
+pub fn spawner_name(s: &prism_particles::Spawn) -> &'static str {
+    use prism_particles::SpawnKind as K;
+    match s.kind() {
+        K::Rate(_) => "rate /s",
+        K::PerMeter(_) => "per meter",
+        K::Bursts(_) => "burst",
+        K::OnDeathOf { .. } => "per parent death",
+        K::OnCollisionOf { .. } => "per parent hit",
+    }
+}
+
+/// The numbers of a spawner the panel can edit, with their labels.
+pub fn spawner_parts(s: &prism_particles::Spawn) -> Vec<(SpawnPart, String)> {
+    use prism_particles::SpawnKind as K;
+    match s.kind() {
+        K::Bursts(b) => b
+            .iter()
+            .enumerate()
+            .flat_map(|(i, _)| {
+                [
+                    (SpawnPart::BurstTime(i), "at s".to_string()),
+                    (SpawnPart::BurstCount(i), "count".to_string()),
+                ]
+            })
+            .collect(),
+        _ => vec![(SpawnPart::Value, spawner_name(s).to_string())],
+    }
+}
+
+/// The current value of one number of a spawner.
+pub fn spawner_value(s: &prism_particles::Spawn, part: SpawnPart) -> Option<f32> {
+    use prism_particles::SpawnKind as K;
+    match (s.kind(), part) {
+        (K::Rate(v) | K::PerMeter(v), SpawnPart::Value) => Some(*v),
+        (
+            K::OnDeathOf { per_death: n, .. } | K::OnCollisionOf { per_hit: n, .. },
+            SpawnPart::Value,
+        ) => Some(*n as f32),
+        (K::Bursts(b), SpawnPart::BurstTime(i)) => b.get(i).map(|x| x.0),
+        (K::Bursts(b), SpawnPart::BurstCount(i)) => b.get(i).map(|x| x.1 as f32),
+        _ => None,
+    }
+}
+
+/// `s` with one number changed to `value` (a count is rounded and never negative, a rate or a
+/// time never negative); its window and the rest are kept. `None` for a part the spawner lacks.
+pub fn with_spawner_value(
+    s: &prism_particles::Spawn,
+    part: SpawnPart,
+    value: f32,
+) -> Option<prism_particles::Spawn> {
+    use prism_particles::{Spawn, SpawnKind as K};
+    if !value.is_finite() {
+        return None;
+    }
+    let v = value.max(0.0);
+    let n = v.round() as u32;
+    let mut out = match (s.kind(), part) {
+        (K::Rate(_), SpawnPart::Value) => Spawn::rate(v),
+        (K::PerMeter(_), SpawnPart::Value) => Spawn::per_meter(v),
+        (K::OnDeathOf { parent, .. }, SpawnPart::Value) => Spawn::on_death_of(parent.clone(), n),
+        (K::OnCollisionOf { parent, .. }, SpawnPart::Value) => {
+            Spawn::on_collision_of(parent.clone(), n)
+        }
+        (K::Bursts(b), SpawnPart::BurstTime(i)) if i < b.len() => {
+            let mut b = b.clone();
+            b[i].0 = v;
+            Spawn::bursts(b)
+        }
+        (K::Bursts(b), SpawnPart::BurstCount(i)) if i < b.len() => {
+            let mut b = b.clone();
+            b[i].1 = n;
+            Spawn::bursts(b)
+        }
+        _ => return None,
+    };
+    if let Some((a, b)) = s.window_range() {
+        out = out.window(a, b);
+    }
+    Some(out)
+}
+
 /// Whether the GPU timings can be read.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum GpuTimingState {
@@ -440,19 +543,19 @@ impl VfxTools<'_, '_> {
 
     /// The names the emitters of a player's source have, with their module (an inline emitter's
     /// module comes from the emitter itself, a named type's from its definition).
-    fn emitters_of(
-        &self,
-        source: &VfxSource,
-    ) -> Vec<(String, Option<(&'static str, UntypedAssetId)>)> {
+    fn emitters_of(&self, source: &VfxSource) -> Vec<EmitterSource> {
         let of = |entries: &[crate::player::SetEntry]| {
             entries
                 .iter()
                 .map(|e| {
-                    let m = match &e.source {
-                        SetSource::Inline(em) => Some((em.module_name(), em.module().id())),
-                        SetSource::Named(t) => self.module_of(t),
+                    let (m, spawners) = match &e.source {
+                        SetSource::Inline(em) => (
+                            Some((em.module_name(), em.module().id())),
+                            em.spawners().to_vec(),
+                        ),
+                        SetSource::Named(t) => (self.module_of(t), Vec::new()),
                     };
-                    (e.name.clone(), m)
+                    (e.name.clone(), m, spawners)
                 })
                 .collect()
         };
@@ -481,7 +584,7 @@ impl VfxTools<'_, '_> {
                 .emitters_of(source)
                 .into_iter()
                 .enumerate()
-                .map(|(i, (name, module))| {
+                .map(|(i, (name, module, spawners))| {
                     let part = VfxPart::Emitter(name.clone());
                     let (module, module_asset) = match module {
                         Some((n, id)) => (n, Some(id)),
@@ -500,6 +603,7 @@ impl VfxTools<'_, '_> {
                         name,
                         module,
                         module_asset,
+                        spawners,
                     }
                 })
                 .collect();
@@ -741,6 +845,63 @@ mod tests {
         "particle_gather",
         "prism_particles: plume (view)",
     ];
+
+    #[test]
+    fn a_spawner_number_is_read_and_replaced_without_losing_the_rest() {
+        use prism_particles::Spawn;
+        let r = Spawn::rate(20.0).window(0.5, 2.0);
+        assert_eq!(spawner_value(&r, SpawnPart::Value), Some(20.0));
+        let r2 = with_spawner_value(&r, SpawnPart::Value, 35.5).unwrap();
+        assert_eq!(r2, Spawn::rate(35.5).window(0.5, 2.0), "the window stays");
+        assert_eq!(
+            with_spawner_value(&r, SpawnPart::Value, -4.0).unwrap(),
+            Spawn::rate(0.0).window(0.5, 2.0)
+        );
+        assert_eq!(with_spawner_value(&r, SpawnPart::Value, f32::NAN), None);
+        assert_eq!(
+            with_spawner_value(&r, SpawnPart::BurstCount(0), 3.0),
+            None,
+            "a rate has no burst"
+        );
+
+        let b = Spawn::bursts([(0.5, 4), (1.0, 8)]);
+        assert_eq!(
+            spawner_parts(&b).iter().map(|p| p.0).collect::<Vec<_>>(),
+            [
+                SpawnPart::BurstTime(0),
+                SpawnPart::BurstCount(0),
+                SpawnPart::BurstTime(1),
+                SpawnPart::BurstCount(1)
+            ]
+        );
+        assert_eq!(spawner_value(&b, SpawnPart::BurstCount(1)), Some(8.0));
+        let b2 = with_spawner_value(&b, SpawnPart::BurstCount(1), 11.6).unwrap();
+        assert_eq!(
+            b2,
+            Spawn::bursts([(0.5, 4), (1.0, 12)]),
+            "a count is rounded"
+        );
+        let b3 = with_spawner_value(&b, SpawnPart::BurstTime(0), 1.5).unwrap();
+        assert_eq!(
+            b3,
+            Spawn::bursts([(1.0, 8), (1.5, 4)]),
+            "bursts stay in time order"
+        );
+        assert_eq!(with_spawner_value(&b, SpawnPart::BurstTime(5), 1.0), None);
+
+        let d = Spawn::on_death_of("parent", 3);
+        assert_eq!(spawner_value(&d, SpawnPart::Value), Some(3.0));
+        assert_eq!(
+            with_spawner_value(&d, SpawnPart::Value, 5.0).unwrap(),
+            Spawn::on_death_of("parent", 5)
+        );
+        let c = Spawn::on_collision_of("rain", 2);
+        assert_eq!(
+            with_spawner_value(&c, SpawnPart::Value, 0.4).unwrap(),
+            Spawn::on_collision_of("rain", 0)
+        );
+        assert_eq!(spawner_name(&Spawn::per_meter(2.0)), "per meter");
+    }
 
     #[test]
     fn nodes_are_classified_by_stage_and_owner() {

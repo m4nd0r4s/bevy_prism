@@ -580,6 +580,48 @@ pub(crate) fn read_field_value(
     b.field_value(info, node, path)
 }
 
+/// Reads an emitter's `spawn: [..]` list the way the loader does (save-back compares it with the
+/// live spawners).
+pub(crate) fn read_spawns(
+    sources: &[Source],
+    node: &Node,
+    path: &str,
+) -> Result<Vec<Spawn>, VfxError> {
+    let b = B {
+        sources,
+        ctx: None,
+        chains: HashMap::new(),
+        modules: &[],
+        materials: &[],
+        params: Vec::new(),
+    };
+    let Kind::List(items) = &node.kind else {
+        return Err(b.err(node, path, "expected a list `[Burst(..), Rate(..)]`"));
+    };
+    items
+        .iter()
+        .enumerate()
+        .map(|(i, s)| b.spawn(s, &format!("{path}[{i}]")))
+        .collect()
+}
+
+/// Reads a parameter's default (`Float(..)`, `Color(..)`, ..) the way the loader does.
+pub(crate) fn read_param_value(
+    sources: &[Source],
+    node: &Node,
+    path: &str,
+) -> Result<ParamValue, VfxError> {
+    let b = B {
+        sources,
+        ctx: None,
+        chains: HashMap::new(),
+        modules: &[],
+        materials: &[],
+        params: Vec::new(),
+    };
+    b.param_value(node, path)
+}
+
 impl B<'_, '_> {
     fn err(&self, n: &Node, field: &str, message: impl Into<String>) -> VfxError {
         at(self.sources, n.file, n.span.start, field, message)

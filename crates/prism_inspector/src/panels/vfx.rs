@@ -36,7 +36,8 @@ use prism_particles::debug::{
 };
 use prism_particles::{ColliderShape, ForceKind, ParticleCollider, ParticleLayers};
 use prism_vfx::tools::{
-    GpuTimingState, ModuleUser, PlayerInfo, Stage, StageTimes, TypeInfo, VfxModel, VfxTools,
+    GpuTimingState, ModuleUser, PlayerInfo, SpawnPart, Stage, StageTimes, TypeInfo, VfxModel,
+    VfxTools, spawner_parts, spawner_value, with_spawner_value,
 };
 use prism_vfx::{ParamValue, Vfx, VfxPart, VfxPlayer};
 
@@ -232,6 +233,22 @@ pub enum VfxPanelCommand {
     Mute(VfxPart, bool),
     /// Set a named parameter.
     SetParam(String, ParamValue),
+    /// Make the selected player's current value of a parameter the effect's **default** (the
+    /// `Vfx` asset changes: every player that has not set its own value takes it, and "Save"
+    /// writes it to `params:` of the `.vfx.ron`).
+    SetParamDefault(String),
+    /// Change one number of one spawner of an emitter of the selected effect (its `Vfx` asset: the
+    /// live players take the new schedule with no restart, and "Save" writes `spawn:`).
+    SetSpawner {
+        /// The emitter's name in the effect.
+        emitter: String,
+        /// Which of its spawners.
+        index: usize,
+        /// Which number of the spawner.
+        part: SpawnPart,
+        /// The new value.
+        value: f32,
+    },
     /// Apply timeline, solo, mute and parameters to every player of the effect.
     AllPlayers(bool),
     /// The next click on the scene picks a particle.
@@ -304,6 +321,19 @@ pub struct ParamControl {
     /// Which channel of a color or vector (`usize::MAX`: the whole control).
     pub channel: usize,
 }
+/// A number of a spawner (kept in step with the effect by [`update`]).
+#[derive(Component, Clone, Debug)]
+pub struct SpawnControl {
+    /// The emitter's name.
+    pub emitter: String,
+    /// Which spawner.
+    pub index: usize,
+    /// Which number.
+    pub part: SpawnPart,
+}
+/// The default of a parameter, shown next to its control.
+#[derive(Component, Clone, Debug)]
+pub struct ParamDefaultText(pub String);
 /// The numbers of an emitter type (updated every frame).
 #[derive(Component, Clone, Debug)]
 pub struct TypeText(pub String);
@@ -472,6 +502,60 @@ pub(crate) fn update_extra_texts(
     }
 }
 
+/// Keeps the spawner numbers and the shown parameter defaults in step with the effect (an edit
+/// made by code shows up; a control being dragged is not fought, since an edit writes the same
+/// value first).
+pub(crate) fn sync_spawn_controls(
+    mut commands: Commands,
+    ui: Res<InspectorUi>,
+    snap: Res<VfxSnapshot>,
+    controls: Query<(Entity, &SpawnControl, &NumberInputValue)>,
+    mut defaults: Query<(&mut Text, &ParamDefaultText)>,
+) {
+    let Some(p) = selected(&ui, &snap).and_then(|r| snap.model.player(r.entity)) else {
+        return;
+    };
+    for (e, c, shown) in &controls {
+        let live = p
+            .emitters
+            .iter()
+            .find(|x| x.name == c.emitter)
+            .and_then(|x| x.spawners.get(c.index))
+            .and_then(|s| spawner_value(s, c.part));
+        if let (Some(live), NumberInputValue::F32(shown)) = (live, shown)
+            && (round3(live) - shown).abs() > 1e-6
+        {
+            commands
+                .entity(e)
+                .insert(NumberInputValue::F32(round3(live)));
+        }
+    }
+    for (mut t, d) in &mut defaults {
+        if let Some(pi) = p.params.iter().find(|x| x.name == d.0) {
+            let s = if pi.value == pi.default {
+                "= default".to_string()
+            } else {
+                format!("default {}", param_text(&pi.default))
+            };
+            set_text_one(&mut t, s);
+        }
+    }
+}
+
+/// A parameter value as short text.
+fn param_text(v: &ParamValue) -> String {
+    match v {
+        ParamValue::Float(x) => format!("{x:.3}"),
+        ParamValue::Vec2(x) => format!("({:.2}, {:.2})", x.x, x.y),
+        ParamValue::Vec3(x) => format!("({:.2}, {:.2}, {:.2})", x.x, x.y, x.z),
+        ParamValue::Vec4(x) => format!("({:.2}, {:.2}, {:.2}, {:.2})", x.x, x.y, x.z, x.w),
+        ParamValue::Color(c) => format!(
+            "rgba({:.2}, {:.2}, {:.2}, {:.2})",
+            c.red, c.green, c.blue, c.alpha
+        ),
+    }
+}
+
 /// Reads the colliders and force fields into the snapshot, measuring how fast each moves.
 pub(crate) fn collect_world(
     colliders: Query<(Entity, &ParticleCollider, &GlobalTransform, Option<&Name>)>,
@@ -607,6 +691,8 @@ pub(crate) fn select_row(world: &mut World, row: u64) {
 pub(crate) struct Shape {
     selected: Option<Entity>,
     emitters: Vec<(String, Option<u32>)>,
+    /// Per emitter, the kind and number of parts of each spawner (the controls depend on them).
+    spawners: Vec<(String, Vec<usize>)>,
     tracks: Vec<String>,
     params: Vec<(String, u8)>,
     types: Vec<String>,
@@ -619,6 +705,7 @@ fn shape_of(row: Option<VfxRow>, snap: &VfxSnapshot) -> Shape {
         return Shape {
             selected: None,
             emitters: vec![],
+            spawners: vec![],
             tracks: vec![],
             params: vec![],
             types: vec![],
@@ -635,6 +722,16 @@ fn shape_of(row: Option<VfxRow>, snap: &VfxSnapshot) -> Shape {
                 .iter()
                 .map(|e| (e.name.clone(), e.module_asset.map(|_| 1)))
                 .collect(),
+            spawners: p
+                .emitters
+                .iter()
+                .map(|e| {
+                    (
+                        e.name.clone(),
+                        e.spawners.iter().map(|s| spawner_parts(s).len()).collect(),
+                    )
+                })
+                .collect(),
             tracks: p.tracks.iter().map(|t| t.name.clone()).collect(),
             params: p
                 .params
@@ -648,6 +745,7 @@ fn shape_of(row: Option<VfxRow>, snap: &VfxSnapshot) -> Shape {
         None => Shape {
             selected: Some(row.entity),
             emitters: vec![],
+            spawners: vec![],
             tracks: vec![],
             params: vec![],
             types: model
@@ -894,7 +992,7 @@ pub(crate) fn update(
             let mut text = type_lines(info);
             if let Some(h) = snap.history.get(&tt.0) {
                 text.push('\n');
-                text.push_str(&history_line(h, 60));
+                text.push_str(&history_line(h, 24));
             }
             set_text_one(&mut t, text);
         }
@@ -1492,6 +1590,35 @@ fn build_parts(commands: &mut Commands, fonts: &InspectorFonts, parent: Entity, 
             .map(|e| (VfxPart::Emitter(e.name.clone()), e.name.clone()))
             .collect(),
     );
+    // Spawners: the schedule of each emitter, live.
+    if p.vfx.is_some() && p.emitters.iter().any(|e| !e.spawners.is_empty()) {
+        section(commands, fonts, parent, "spawners");
+        for e in &p.emitters {
+            for (index, sp) in e.spawners.iter().enumerate() {
+                let r = line(commands, parent);
+                commands.spawn((
+                    Node {
+                        width: Val::Px(100.0),
+                        ..default()
+                    },
+                    text(fonts, e.name.clone(), TextStyle::Normal),
+                    ChildOf(r),
+                ));
+                for (part, label) in spawner_parts(sp) {
+                    commands.spawn((text(fonts, label, TextStyle::MonoDim), ChildOf(r)));
+                    let ctl = SpawnControl {
+                        emitter: e.name.clone(),
+                        index,
+                        part,
+                    };
+                    let v = spawner_value(sp, part).unwrap_or(0.0);
+                    number(commands, r, v)
+                        .insert(ctl.clone())
+                        .observe(on_spawn_number);
+                }
+            }
+        }
+    }
     parts(
         commands,
         "tracks (solo / mute)",
@@ -1536,6 +1663,21 @@ fn build_params(commands: &mut Commands, fonts: &InspectorFonts, parent: Entity,
             name: pi.name.clone(),
             channel,
         };
+        // The default, and the button that makes the current value the default (a `Vfx` only:
+        // an `EmitterSet` has no parameters).
+        if p.vfx.is_some() {
+            let name = pi.name.clone();
+            commands.spawn((
+                text(fonts, "", TextStyle::MonoDim),
+                ParamDefaultText(pi.name.clone()),
+                ChildOf(r),
+            ));
+            button(commands, r, "Set default", false).observe(
+                move |_: On<Activate>, mut out: MessageWriter<VfxPanelCommand>| {
+                    out.write(VfxPanelCommand::SetParamDefault(name.clone()));
+                },
+            );
+        }
         match pi.value {
             ParamValue::Float(v) => {
                 number(commands, host, v)
@@ -1559,6 +1701,21 @@ fn build_params(commands: &mut Commands, fonts: &InspectorFonts, parent: Entity,
                 commands.entity(e).insert(ctl(usize::MAX)).observe(on_vec);
             }
         }
+    }
+}
+
+fn on_spawn_number(
+    ev: On<ValueChange<f32>>,
+    controls: Query<&SpawnControl>,
+    mut out: MessageWriter<VfxPanelCommand>,
+) {
+    if let Ok(c) = controls.get(ev.source) {
+        out.write(VfxPanelCommand::SetSpawner {
+            emitter: c.emitter.clone(),
+            index: c.index,
+            part: c.part,
+            value: ev.value,
+        });
     }
 }
 
@@ -1685,6 +1842,13 @@ pub(crate) fn apply_commands(world: &mut World) {
             VfxPanelCommand::SetParam(name, value) => each_player(world, |p| {
                 p.set_named_param(name.clone(), value);
             }),
+            VfxPanelCommand::SetParamDefault(name) => set_param_default(world, &name),
+            VfxPanelCommand::SetSpawner {
+                emitter,
+                index,
+                part,
+                value,
+            } => set_spawner(world, &emitter, index, part, value),
             VfxPanelCommand::AllPlayers(on) => {
                 world.resource_mut::<VfxPanelState>().all_players = on
             }
@@ -1730,6 +1894,65 @@ fn loop_range(world: &mut World) {
             p.seek(from);
         }
     });
+}
+
+/// The `Vfx` the selected player plays, and the player.
+fn selected_vfx(world: &World) -> Option<(AssetId<Vfx>, Entity)> {
+    let snap = world.resource::<VfxSnapshot>();
+    let ui = world.resource::<InspectorUi>();
+    let p = selected(ui, snap).and_then(|r| snap.model.player(r.entity))?;
+    Some((p.vfx?, p.entity))
+}
+
+fn set_param_default(world: &mut World, name: &str) {
+    let Some((id, player)) = selected_vfx(world) else {
+        world.resource_mut::<VfxPanelState>().status =
+            "select a player of an effect to change its defaults".into();
+        return;
+    };
+    let Some(value) = world
+        .get::<VfxPlayer>(player)
+        .and_then(|p| p.named_param(name))
+    else {
+        return;
+    };
+    let ok = world
+        .resource_mut::<Assets<Vfx>>()
+        .get_mut(id)
+        .is_some_and(|mut v| v.set_param_default(name, value));
+    world.resource_mut::<VfxPanelState>().status = if ok {
+        format!("the default of `{name}` is now its current value (Save writes it to the file)")
+    } else {
+        format!("`{name}` has no default of that type")
+    };
+}
+
+fn set_spawner(world: &mut World, emitter: &str, index: usize, part: SpawnPart, value: f32) {
+    let Some((id, _)) = selected_vfx(world) else {
+        return;
+    };
+    let mut vfxs = world.resource_mut::<Assets<Vfx>>();
+    let Some(v) = vfxs.get(id) else { return };
+    let Some(mut spawns) = v
+        .emitters()
+        .find(|(n, _)| *n == emitter)
+        .map(|(_, e)| e.emitter().spawners().to_vec())
+    else {
+        return;
+    };
+    let Some(new) = spawns
+        .get(index)
+        .and_then(|s| with_spawner_value(s, part, value))
+    else {
+        return;
+    };
+    if spawns[index] == new {
+        return; // no change: do not mark the asset modified
+    }
+    spawns[index] = new;
+    if let Some(mut v) = vfxs.get_mut(id) {
+        v.set_spawners(emitter, spawns);
+    }
 }
 
 fn each_player(world: &mut World, mut f: impl FnMut(&mut VfxPlayer)) {

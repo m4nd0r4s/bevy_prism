@@ -118,3 +118,43 @@ fn an_emitter_set_plays_too(gpu: &mut GpuTestContext) {
     assert_eq!(sim.alive::<Scatter>(), 60);
     assert_eq!(sim.step_count(), 30);
 }
+
+#[prism_test]
+fn a_spawner_edited_on_the_asset_changes_what_the_live_player_spawns(gpu: &mut GpuTestContext) {
+    let mut sim = VfxSim::new(gpu, setup);
+    let probe = sim.add_asset(Probe { bias: 0.0 });
+    let vfx = sim.add_vfx(
+        Vfx::new().looping().duration(4.0).emitter(
+            "kids",
+            Emitter::new(probe)
+                .capacity(256)
+                .spawn(Spawn::rate(60.0))
+                .max_lifetime(50.0),
+        ),
+    );
+    sim.play(VfxPlayer::new(vfx.clone()).with_seed(3));
+    sim.run_seconds(0.5);
+    let slow = sim.alive::<Probe>();
+    assert!(
+        (20..=40).contains(&slow),
+        "60 a second for half a second: {slow}"
+    );
+    // The inspector's live edit: mutate the asset. The player keeps its particles and spawns on
+    // the new schedule from the next frame on.
+    {
+        let mut vfxs = sim.gpu().world_mut().resource_mut::<Assets<Vfx>>();
+        let mut v = vfxs.get_mut(&vfx).unwrap();
+        assert!(v.set_spawners("kids", vec![Spawn::rate(240.0)]));
+    }
+    sim.run_seconds(0.5);
+    let fast = sim.alive::<Probe>();
+    assert!(
+        fast >= slow + 90 && fast <= slow + 140,
+        "240 a second for half a second on top of {slow}: {fast}"
+    );
+    assert!(
+        sim.vfx_player().time() > 0.9,
+        "the player was not restarted by the edit: {}",
+        sim.vfx_player().time()
+    );
+}

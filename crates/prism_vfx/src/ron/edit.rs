@@ -341,6 +341,59 @@ fn gradient(g: &ParticleGradient, indent: &str) -> String {
     format!("Keys({})", list(keys, indent))
 }
 
+/// An emitter's spawners as a `.vfx.ron` writes them: the `[Burst(..), Rate(..)]` list.
+pub fn write_spawns(spawns: &[prism_particles::Spawn], indent: &str) -> String {
+    use prism_particles::SpawnKind as K;
+    let items: Vec<String> = spawns
+        .iter()
+        .map(|s| {
+            let window = s
+                .window_range()
+                .map(|(a, b)| format!(", at: {}, until: {}", num(a), num(b)))
+                .unwrap_or_default();
+            match s.kind() {
+                K::Rate(r) => format!("Rate(per_second: {}{window})", num(*r)),
+                K::PerMeter(r) => format!("PerMeter(per_meter: {}{window})", num(*r)),
+                K::Bursts(b) if b.len() == 1 => {
+                    format!("Burst(at: {}, count: {})", num(b[0].0), b[0].1)
+                }
+                K::Bursts(b) => format!(
+                    "Bursts([{}])",
+                    b.iter()
+                        .map(|(t, n)| format!("({}, {n})", num(*t)))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+                K::OnDeathOf { parent, per_death } => {
+                    format!("OnDeathOf(parent: {parent:?}, count: {per_death})")
+                }
+                K::OnCollisionOf { parent, per_hit } => {
+                    format!("OnCollisionOf(parent: {parent:?}, count: {per_hit})")
+                }
+            }
+        })
+        .collect();
+    list(items, indent)
+}
+
+/// A parameter's default as the `params: { .. }` map of a `.vfx.ron` writes it.
+pub fn write_param(v: &crate::params::ParamValue) -> String {
+    use crate::params::ParamValue as P;
+    match v {
+        P::Float(x) => format!("Float({})", num(*x)),
+        P::Vec2(v) => format!("Vec2({}, {})", num(v.x), num(v.y)),
+        P::Vec3(v) => format!("Vec3({}, {}, {})", num(v.x), num(v.y), num(v.z)),
+        P::Vec4(v) => format!(
+            "Vec4({}, {}, {}, {})",
+            num(v.x),
+            num(v.y),
+            num(v.z),
+            num(v.w)
+        ),
+        P::Color(c) => format!("Color({})", color(*c)),
+    }
+}
+
 /// A module field's value as a `.vfx.ron` writes it. `indent` is the indentation of the line the
 /// field is written on (a long curve or gradient continues on the lines below it). `None` for a
 /// value a `.vfx.ron` cannot write (a texture or an enum).

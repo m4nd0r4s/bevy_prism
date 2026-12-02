@@ -225,6 +225,11 @@ impl Spawn {
         &self.kind
     }
 
+    /// The `(start, end)` window of a rate or per-meter spawner, if it has one.
+    pub fn window_range(&self) -> Option<(f32, f32)> {
+        self.window
+    }
+
     /// The instance time at which this spawner stops, if it ends (a window's end, the last
     /// burst); `None` if it runs for as long as the instance does.
     pub fn ends_at(&self) -> Option<f32> {
@@ -648,6 +653,12 @@ impl Emitter {
     /// The spawners.
     pub fn spawners(&self) -> &[Spawn] {
         &self.spawns
+    }
+
+    /// Replaces the spawners. A spawner schedule is read every frame, so changing it on a type
+    /// that is playing (`ParticleTypes::redefine_live`) takes effect without a rebuild.
+    pub fn set_spawners(&mut self, spawns: Vec<Spawn>) {
+        self.spawns = spawns;
     }
 
     /// The declared `max_lifetime`.

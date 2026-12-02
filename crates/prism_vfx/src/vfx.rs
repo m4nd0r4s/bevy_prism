@@ -184,6 +184,31 @@ impl Vfx {
         self
     }
 
+    /// Replaces the spawners of the emitter `emitter` (the inspector's live editing, or code that
+    /// retunes an effect). Mutating the asset makes the live players take the new schedule with no
+    /// restart. Returns `false` if there is no such emitter.
+    pub fn set_spawners(&mut self, emitter: &str, spawns: Vec<prism_particles::Spawn>) -> bool {
+        let Some((_, e)) = self.emitters.iter_mut().find(|(n, _)| n == emitter) else {
+            return false;
+        };
+        e.emitter.set_spawners(spawns.clone());
+        self.set.set_inline_spawners(emitter, spawns);
+        true
+    }
+
+    /// Sets the default of the parameter `name`. Returns `false` if there is no such parameter or
+    /// `value` is of another type (the slots are not repacked: a parameter keeps its type).
+    pub fn set_param_default(&mut self, name: &str, value: impl Into<ParamValue>) -> bool {
+        let value = value.into();
+        match self.params.iter_mut().find(|d| d.name == name) {
+            Some(d) if d.default.ty() == value.ty() => {
+                d.default = value;
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// The distance LOD of the effect.
     pub fn lod(mut self, lod: Lod) -> Self {
         self.lod = lod;

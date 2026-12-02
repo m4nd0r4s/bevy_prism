@@ -324,6 +324,126 @@ fn a_module_built_in_code_is_saved_as_a_new_vfx_ron(gpu: &mut GpuTestContext) {
     ));
 }
 
+const WITH_SPAWNERS: &str = r#"// Spawners and parameter defaults, saved back.
+(
+    duration: 2.0,
+    params: {
+        "scale": Float(1.0), // the size
+        "tint": Color(Rgba(1.0, 0.5, 0.0, 1.0)),
+    },
+    emitters: {
+        "core": (
+            module: (type: "embers", params: (lift: 1.5)),
+            capacity: 256,
+            spawn: [Burst(at: 0.0, count: 10), Rate(per_second: 20.0)], // the schedule
+            max_lifetime: 3.0,
+        ),
+        "extra": (
+            module: (type: "embers"),
+            capacity: 64,
+            spawn: [Bursts([(0.5, 4), (1.0, 8)])],
+        ),
+    },
+)
+"#;
+
+#[prism_test]
+fn spawners_and_parameter_defaults_are_edited_live_and_saved_into_the_file(
+    gpu: &mut GpuTestContext,
+) {
+    use prism_vfx::particles::Spawn;
+    setup(gpu);
+    let file = dir().join("vfx/tmp_save_spawners.vfx.ron");
+    std::fs::write(&file, WITH_SPAWNERS).unwrap();
+    let _cleanup = Temp(vec![file.clone()]);
+    let vfx = load(gpu, "vfx/tmp_save_spawners.vfx.ron");
+    let id = vfx.id();
+
+    // As loaded, nothing is unsaved and a save does not touch the file.
+    assert_eq!(
+        unsaved_modules(gpu.world_mut(), id).unwrap(),
+        Vec::<String>::new()
+    );
+    assert!(save_vfx(gpu.world_mut(), id).unwrap().written.is_empty());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), WITH_SPAWNERS);
+
+    // Edit a schedule, a default (and a no-op that must not count).
+    {
+        let mut vfxs = gpu.world_mut().resource_mut::<Assets<Vfx>>();
+        let mut v = vfxs.get_mut(id).unwrap();
+        assert!(v.set_spawners("core", vec![Spawn::rate(45.0).window(0.1, 1.5)]));
+        assert!(!v.set_spawners("nobody", vec![]));
+        assert!(v.set_param_default("scale", 2.5f32));
+        assert!(v.set_param_default("tint", LinearRgba::new(0.1, 0.2, 0.3, 1.0)));
+        assert!(
+            !v.set_param_default("scale", Vec3::ONE),
+            "a parameter keeps its type"
+        );
+        assert!(!v.set_param_default("missing", 1.0f32));
+        // The effect's set (what the players start) follows its emitters.
+    }
+    let mut dirty = unsaved_modules(gpu.world_mut(), id).unwrap();
+    dirty.sort();
+    assert_eq!(dirty, ["core.spawn", "params.scale", "params.tint"]);
+
+    let report = save_vfx(gpu.world_mut(), id).unwrap();
+    assert_eq!(report.written.len(), 3, "{report:?}");
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.starts_with("// Spawners and parameter defaults, saved back.\n"));
+    assert!(
+        text.contains("\"scale\": Float(2.5), // the size"),
+        "in place, the comment stays:\n{text}"
+    );
+    assert!(
+        text.contains("\"tint\": Color(Rgba(0.1, 0.2, 0.3, 1.0))"),
+        "{text}"
+    );
+    assert!(
+        text.contains("spawn: [Rate(per_second: 45.0, at: 0.1, until: 1.5)], // the schedule"),
+        "{text}"
+    );
+    assert!(
+        text.contains("spawn: [Bursts([(0.5, 4), (1.0, 8)])]"),
+        "the emitter that did not change keeps its line:\n{text}"
+    );
+    // Saved: clean, and a second save writes nothing.
+    assert_eq!(
+        unsaved_modules(gpu.world_mut(), id).unwrap(),
+        Vec::<String>::new()
+    );
+    assert!(save_vfx(gpu.world_mut(), id).unwrap().written.is_empty());
+
+    // The file loads back with the same schedule and defaults.
+    let again = {
+        let h: Handle<Vfx> = gpu
+            .world()
+            .resource::<AssetServer>()
+            .load("vfx/tmp_save_spawners.vfx.ron");
+        h
+    };
+    gpu.world()
+        .resource::<AssetServer>()
+        .reload("vfx/tmp_save_spawners.vfx.ron");
+    gpu.update_n(60);
+    let vfxs = gpu.world().resource::<Assets<Vfx>>();
+    let v = vfxs.get(&again).unwrap();
+    let core = v
+        .emitters()
+        .find(|(n, _)| *n == "core")
+        .unwrap()
+        .1
+        .emitter();
+    assert_eq!(core.spawners(), [Spawn::rate(45.0).window(0.1, 1.5)]);
+    assert_eq!(
+        v.params()
+            .iter()
+            .find(|d| d.name == "scale")
+            .unwrap()
+            .default,
+        ParamValue::Float(2.5)
+    );
+}
+
 #[prism_test]
 fn curve_segments_and_tangents_round_trip_through_a_vfx_ron(gpu: &mut GpuTestContext) {
     use prism_vfx::particles::Interpolation;

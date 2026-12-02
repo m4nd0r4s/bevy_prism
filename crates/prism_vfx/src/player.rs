@@ -115,6 +115,16 @@ pub struct EmitterSet {
 }
 
 impl EmitterSet {
+    /// Replaces the spawners of the inline emitter `name` (a `Vfx` keeps its set in step with its
+    /// emitters).
+    pub(crate) fn set_inline_spawners(&mut self, name: &str, spawns: Vec<prism_particles::Spawn>) {
+        for e in self.entries.iter_mut().filter(|e| e.name == name) {
+            if let SetSource::Inline(em) = &mut e.source {
+                em.set_spawners(spawns.clone());
+            }
+        }
+    }
+
     /// An empty set.
     pub fn new() -> Self {
         Self::default()

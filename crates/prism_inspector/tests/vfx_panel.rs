@@ -624,3 +624,151 @@ fn the_particles_only_view_hides_every_other_mesh_and_puts_them_back() {
     assert_eq!(vis(&gpu, late), Visibility::Inherited);
     assert!(gpu.world().get::<Visibility>(particles).is_some());
 }
+
+#[test]
+fn spawners_and_parameter_defaults_are_edited_from_the_panel() {
+    use prism_inspector::panels::vfx::{ParamDefaultText, SpawnControl};
+    use prism_vfx::tools::SpawnPart;
+    let Some(mut gpu) = setup("spawners_and_parameter_defaults_are_edited_from_the_panel") else {
+        return;
+    };
+    let (a, _b) = players(&mut gpu);
+    gpu.update_n(2);
+    gpu.world_mut()
+        .write_message(InspectorUiCommand::Show(Panel::Vfx));
+    gpu.update_until("both players listed", 3000, |w: &mut World| {
+        w.resource::<VfxSnapshot>().rows.len() == 2
+    });
+    gpu.update_n(20);
+    let spawners = |gpu: &GpuTestContext| -> Vec<Spawn> {
+        let id = gpu
+            .world()
+            .resource::<VfxSnapshot>()
+            .model
+            .player(a)
+            .unwrap()
+            .vfx
+            .unwrap();
+        gpu.world()
+            .resource::<Assets<Vfx>>()
+            .get(id)
+            .unwrap()
+            .emitters()
+            .next()
+            .unwrap()
+            .1
+            .emitter()
+            .spawners()
+            .to_vec()
+    };
+    // One number to edit: the rate of the `smoke` emitter.
+    let controls: Vec<SpawnControl> = gpu
+        .world_mut()
+        .query::<&SpawnControl>()
+        .iter(gpu.world())
+        .cloned()
+        .collect();
+    assert_eq!(controls.len(), 1, "{controls:?}");
+    assert_eq!(
+        (
+            controls[0].emitter.as_str(),
+            controls[0].index,
+            controls[0].part
+        ),
+        ("smoke", 0, SpawnPart::Value)
+    );
+    assert_eq!(spawners(&gpu), [Spawn::rate(20.0)]);
+
+    send(
+        &mut gpu,
+        VfxPanelCommand::SetSpawner {
+            emitter: "smoke".into(),
+            index: 0,
+            part: SpawnPart::Value,
+            value: 80.0,
+        },
+    );
+    assert_eq!(spawners(&gpu), [Spawn::rate(80.0)]);
+    // The control shows what the effect has (and an edit by code shows up too).
+    gpu.update_n(6);
+    let shown = |gpu: &mut GpuTestContext| {
+        let w = gpu.world_mut();
+        w.query::<(&SpawnControl, &bevy::feathers::controls::NumberInputValue)>()
+            .iter(w)
+            .map(|(_, v)| format!("{v:?}"))
+            .next()
+            .unwrap()
+    };
+    assert!(shown(&mut gpu).contains("80"), "{}", shown(&mut gpu));
+    let id = gpu
+        .world()
+        .resource::<VfxSnapshot>()
+        .model
+        .player(a)
+        .unwrap()
+        .vfx
+        .unwrap();
+    gpu.world_mut()
+        .resource_mut::<Assets<Vfx>>()
+        .get_mut(id)
+        .unwrap()
+        .set_spawners("smoke", vec![Spawn::rate(33.0)]);
+    gpu.update_n(6);
+    assert!(shown(&mut gpu).contains("33"), "{}", shown(&mut gpu));
+    // A part the spawner does not have, or a value that is not a number, changes nothing.
+    send(
+        &mut gpu,
+        VfxPanelCommand::SetSpawner {
+            emitter: "smoke".into(),
+            index: 0,
+            part: SpawnPart::BurstCount(0),
+            value: 5.0,
+        },
+    );
+    send(
+        &mut gpu,
+        VfxPanelCommand::SetSpawner {
+            emitter: "smoke".into(),
+            index: 0,
+            part: SpawnPart::Value,
+            value: f32::NAN,
+        },
+    );
+    assert_eq!(spawners(&gpu), [Spawn::rate(33.0)]);
+
+    // The player's own value becomes the effect's default.
+    send(
+        &mut gpu,
+        VfxPanelCommand::SetParam("scale".into(), ParamValue::Float(3.0)),
+    );
+    let default_of = |gpu: &GpuTestContext| {
+        gpu.world()
+            .resource::<Assets<Vfx>>()
+            .get(id)
+            .unwrap()
+            .params()
+            .iter()
+            .find(|d| d.name == "scale")
+            .unwrap()
+            .default
+    };
+    assert_eq!(default_of(&gpu), ParamValue::Float(1.0));
+    gpu.update_n(6);
+    let text = |gpu: &mut GpuTestContext| {
+        let w = gpu.world_mut();
+        w.query::<(&Text, &ParamDefaultText)>()
+            .iter(w)
+            .map(|(t, _)| t.0.clone())
+            .next()
+            .unwrap()
+    };
+    assert!(
+        text(&mut gpu).starts_with("default 1.0"),
+        "{}",
+        text(&mut gpu)
+    );
+    send(&mut gpu, VfxPanelCommand::SetParamDefault("scale".into()));
+    assert_eq!(default_of(&gpu), ParamValue::Float(3.0));
+    gpu.update_n(6);
+    assert_eq!(text(&mut gpu), "= default");
+}

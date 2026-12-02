@@ -33,17 +33,18 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::params::ParamValue;
 use bevy::asset::{AssetPath, UntypedAssetId};
 use bevy::ecs::message::MessageCursor;
 use bevy::prelude::*;
 use prism_asset::chain::resolve_path;
 use prism_asset::save::{FileStore, MatSaveStore, MatStore, text_hash};
-use prism_particles::ModuleEntry;
 use prism_particles::fields::{FieldInfo, FieldValue, ParticleModuleRegistry};
+use prism_particles::{ModuleEntry, Spawn};
 
 use crate::ron::build::{
     MAX_INHERIT_DEPTH, ParentRead, Tree, VfxError, merge_module_parents, read_field_value,
-    with_message,
+    read_param_value, read_spawns, with_message,
 };
 use crate::ron::doc::{self, Kind, Node, Source};
 use crate::ron::edit::{self, Edit, EditError, Seg};
@@ -256,6 +257,17 @@ fn field_node<'a>(root: &'a Node, emitter: &str, field: &str) -> Option<&'a Node
     e.1.field("module")?.field("params")?.field(field)
 }
 
+/// The merged tree's node for the emitter `name`.
+fn emitter_node<'a>(root: &'a Node, name: &str) -> Option<&'a Node> {
+    let Kind::Map(entries) = &root.field("emitters")?.kind else {
+        return None;
+    };
+    entries
+        .iter()
+        .find(|(k, _)| matches!(&k.kind, Kind::Str(s) if s == name))
+        .map(|(_, v)| v)
+}
+
 /// Everything a save works out before it writes.
 struct Plan {
     store: Arc<dyn MatStore>,
@@ -285,20 +297,64 @@ fn plan(world: &mut World, id: AssetId<Vfx>) -> Result<Plan, VfxSaveError> {
         .resource::<Assets<Vfx>>()
         .get(id)
         .ok_or(VfxSaveError::NoAsset)?;
-    // (emitter name, module name, module asset)
-    let modules: Vec<(String, &'static str, UntypedAssetId)> = vfx
+    // (emitter name, module name, module asset, spawners)
+    let modules: Vec<(String, &'static str, UntypedAssetId, Vec<Spawn>)> = vfx
         .emitters()
         .map(|(n, e)| {
             (
                 n.to_string(),
                 e.emitter().module_name(),
                 e.emitter().module().id(),
+                e.emitter().spawners().to_vec(),
             )
         })
         .collect();
+    let param_defaults: Vec<(String, ParamValue)> = vfx
+        .params()
+        .iter()
+        .map(|d| (d.name.clone(), d.default))
+        .collect();
     let mut edits: Vec<Edit> = Vec::new();
     let mut written = Vec::new();
-    for (emitter, module, asset) in modules {
+    // The parameter defaults: `params: { "name": Float(..) }`.
+    for (name, live) in param_defaults {
+        let node = tree.root.field("params").and_then(|p| match &p.kind {
+            Kind::Map(entries) => entries
+                .iter()
+                .find(|(k, _)| matches!(&k.kind, Kind::Str(s) if *s == name))
+                .map(|(_, v)| v),
+            _ => None,
+        });
+        let in_file =
+            node.and_then(|n| read_param_value(&tree.sources, n, &format!("params.{name}")).ok());
+        if in_file == Some(live) {
+            continue;
+        }
+        edits.push(Edit {
+            path: vec![Seg::field("params"), Seg::key(name.clone())],
+            value: edit::write_param(&live),
+        });
+        written.push(format!("params.{name}"));
+    }
+    for (emitter, module, asset, spawns) in modules {
+        // The spawners: the whole `spawn: [..]` list, when it differs from what the chain says.
+        let in_file: Vec<Spawn> = emitter_node(&tree.root, &emitter)
+            .and_then(|e| e.field("spawn"))
+            .and_then(|n| read_spawns(&tree.sources, n, &format!("emitters.{emitter}.spawn")).ok())
+            .unwrap_or_default();
+        if in_file != spawns {
+            let at = vec![
+                Seg::field("emitters"),
+                Seg::key(emitter.clone()),
+                Seg::field("spawn"),
+            ];
+            let indent = edit::indent_at(&old, &at);
+            edits.push(Edit {
+                value: edit::write_spawns(&spawns, &indent),
+                path: at,
+            });
+            written.push(format!("{emitter}.spawn"));
+        }
         let Some(entry) = registry.find(module) else {
             return Err(VfxSaveError::Module(format!(
                 "the module `{module}` of the emitter `{emitter}` is not registered"

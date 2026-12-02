@@ -15,7 +15,15 @@
 //! 7. **diagnostics**: one entry per emitter type with its dispatches and slices;
 //! 8. **NaN check**: a row with NaN and Inf injected on purpose is named by type and attribute with
 //!    the exact counts; the highlight paints the bad particles magenta;
-//! 9. **overdraw**: the view turns the dense core of a column far brighter than a single layer.
+//! 9. **overdraw**: the view turns the dense core of a column far brighter than a single layer;
+//! 10. **spawners and defaults** (prism-9g0.33.9): a spawner's rate and a parameter's default are
+//!     edited through the panel's messages, the effect changes live, the unsaved marker names them
+//!     and **Save** writes them into the temporary copy (the base untouched);
+//! 11. **timeline** (prism-9g0.33.11): "step frame" moves every player of the effect by exactly one
+//!     frame, and a looped range keeps the clock inside it;
+//! 12. **world and GPU** (prism-9g0.33.12, .14, .15): the colliders and the field are listed with
+//!     their layers and tags, a collider the script moves has its measured velocity, the panel
+//!     shows GPU time per stage, and the **particles-only** view takes the ground out of the render.
 //!
 //! The scene runs on the fixed 1/60 s step, so every wait is a number of frames. The temporary
 //! files (`assets/vfx/inspector_check*.vfx.ron`) are removed at the end.
@@ -30,11 +38,14 @@ use bevy_prism::debug::DebugView;
 use bevy_prism::example::{ExampleCaptureCamera, ExampleCaptures, world_to_capture};
 use bevy_prism::inspector::panels::particles::{ParticleDirty, ParticleField, ParticleSaveButton};
 use bevy_prism::inspector::panels::vfx::{
-    PartToggle, TimeSlider, VfxPanelCommand, VfxPanelState, VfxSnapshot,
+    FRAME_STEP, PartToggle, SpawnControl, TimeSlider, VfxPanelCommand, VfxPanelState, VfxSnapshot,
+    world_line,
 };
 use bevy_prism::inspector::{InspectorUi, InspectorUiCommand, Panel, ViewCommand, ViewSelection};
 use bevy_prism::particles::debug::ParticleNanReport;
+use bevy_prism::particles::{ParticleCollider, ParticleLayers};
 use bevy_prism::vfx::save::VfxSaves;
+use bevy_prism::vfx::tools::{GpuTimingState, SpawnPart, spawner_value};
 use bevy_prism::vfx::{ParamValue, VfxPart, VfxPlayer};
 
 use super::{CurveSparks, LEFT};
@@ -65,6 +76,13 @@ pub struct InspectorScript {
     check: Option<Entity>,
     handle: Option<Handle<bevy_prism::vfx::Vfx>>,
     target: Vec2,
+    /// The timeline phase: the clock the step started from, and what the range loop did.
+    step_from: f32,
+    loop_max: f32,
+    loop_wraps: u32,
+    loop_last: f32,
+    mover: Option<Entity>,
+    ground_full: Option<LinearRgba>,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -82,12 +100,15 @@ enum Phase {
     SaveEdit,
     SaveClick,
     SaveReload,
+    Spawners,
     PickFind,
     PickWait,
     Diag,
     Nan,
     NanHighlight,
     Overdraw,
+    Timeline,
+    World,
     Finish,
     Done,
 }
@@ -614,12 +635,103 @@ fn step(world: &mut World, s: &mut InspectorScript, phase: Phase, since: u32) {
                         format!("reload: the echo of our own save was recognized ({echoes}), the later edit survived (swirl {swirl:?}, {restored} field put back)"),
                     );
                     shot(world, "particles_saved");
-                    cleanup();
-                    s.go(Phase::PickFind);
+                    s.go(Phase::Spawners);
                 }
             }
             _ => {}
         },
+        Phase::Spawners => {
+            let Some(e) = s.check else {
+                s.go(Phase::PickFind);
+                return;
+            };
+            let first =
+                |world: &World| {
+                    world.resource::<VfxSnapshot>().model.player(e).and_then(|p| {
+                        p.emitters.first().map(|x| (x.name.clone(), x.spawners.clone()))
+                    })
+                };
+            let rate = |world: &World| {
+                first(world)
+                    .and_then(|(_, sp)| sp.first().and_then(|x| spawner_value(x, SpawnPart::Value)))
+            };
+            match since {
+                0 => {
+                    world.write_message(InspectorUiCommand::Show(Panel::Vfx));
+                    world.write_message(InspectorUiCommand::SelectVfx(e));
+                }
+                14 => {
+                    let controls = world.query::<&SpawnControl>().iter(world).count();
+                    let r = rate(world);
+                    s.ok(
+                        controls >= 2 && r == Some(180.0),
+                        format!("spawners: {controls} numbers to edit, the first emitter's rate is {r:?}"),
+                    );
+                    if let Some((emitter, _)) = first(world) {
+                        cmd(
+                            world,
+                            VfxPanelCommand::SetSpawner {
+                                emitter,
+                                index: 0,
+                                part: SpawnPart::Value,
+                                value: 96.0,
+                            },
+                        );
+                    }
+                    // The player's own value becomes the effect's default.
+                    cmd(
+                        world,
+                        VfxPanelCommand::SetParam(
+                            "tint".into(),
+                            ParamValue::Color(LinearRgba::new(0.1, 0.9, 0.2, 1.0)),
+                        ),
+                    );
+                }
+                18 => cmd(world, VfxPanelCommand::SetParamDefault("tint".into())),
+                30 => {
+                    let r = rate(world);
+                    let unsaved: Vec<String> = world
+                        .resource::<VfxSnapshot>()
+                        .unsaved
+                        .values()
+                        .flatten()
+                        .cloned()
+                        .collect();
+                    s.ok(
+                        r == Some(96.0)
+                            && unsaved.iter().any(|u| u.ends_with(".spawn"))
+                            && unsaved.iter().any(|u| u == "params.tint"),
+                        format!("spawners: the rate is 96 live and the marker names {unsaved:?}"),
+                    );
+                    scroll_to(world, Panel::Vfx, 900.0);
+                    shot(world, "vfx_spawners");
+                    cmd(world, VfxPanelCommand::Save);
+                }
+                46 => {
+                    let dir = assets_dir().join("vfx");
+                    let child =
+                        std::fs::read_to_string(dir.join(CHILD_FILE.trim_start_matches("vfx/")))
+                            .unwrap_or_default();
+                    let base =
+                        std::fs::read_to_string(dir.join(BASE_FILE.trim_start_matches("vfx/")))
+                            .unwrap_or_default();
+                    s.ok(
+                        child.contains("Rate(per_second: 96.0)")
+                            && child.contains("\"tint\": Color(Rgba(0.1, 0.9, 0.2, 1.0))")
+                            && child.starts_with("// A variant of")
+                            && child.contains(&format!("inherits: \"{BASE_FILE}\"")),
+                        "Save: the spawner and the default are in the temporary copy, comments and `inherits:` kept",
+                    );
+                    s.ok(
+                        base == s.base_text,
+                        "Save: the base file is still byte for byte as it was",
+                    );
+                    cleanup();
+                    s.go(Phase::PickFind);
+                }
+                _ => {}
+            }
+        }
         Phase::PickFind => match since {
             0 => {
                 if let Some(e) = s.check.take() {
@@ -787,11 +899,144 @@ fn step(world: &mut World, s: &mut InspectorScript, phase: Phase, since: u32) {
                     );
                     shot(world, "vfx_overdraw");
                     world.write_message(ViewCommand::Set(ViewSelection::Prism(DebugView::Lit)));
-                    s.go(Phase::Finish);
+                    s.go(Phase::Timeline);
                 }
             }
             _ => {}
         },
+        Phase::Timeline => {
+            let mut q = world.query::<(Entity, &Name)>();
+            let left = q.iter(world).find(|(_, n)| n.as_str() == "demo-left").map(|(e, _)| e);
+            let times = |world: &mut World| player_times(world);
+            match since {
+                0 => {
+                    if let Some(e) = left {
+                        world.write_message(InspectorUiCommand::SelectVfx(e));
+                    }
+                }
+                // The diagnostics let the demo play again: freeze it, then step.
+                2 => cmd(world, VfxPanelCommand::Play(false)),
+                8 => {
+                    s.step_from = times(world).first().map_or(0.0, |t| t.0);
+                    cmd(world, VfxPanelCommand::StepFrame);
+                }
+                24 => {
+                    let t = times(world);
+                    s.ok(
+                        t.len() == 2
+                            && t.iter().all(|(c, paused)| *paused && (c - (s.step_from + FRAME_STEP)).abs() < 1e-4),
+                        format!("timeline: one step moved both players from {:.4} s by one frame ({t:?})", s.step_from),
+                    );
+                    cmd(world, VfxPanelCommand::LoopBounds(0.5, 1.0));
+                    cmd(world, VfxPanelCommand::Loop(true));
+                    s.loop_last = 0.0;
+                }
+                n if (26..220).contains(&n) => {
+                    let t = times(world).first().map_or(0.0, |t| t.0);
+                    s.loop_max = s.loop_max.max(t);
+                    if t < s.loop_last - 0.2 {
+                        s.loop_wraps += 1;
+                    }
+                    s.loop_last = t;
+                }
+                220 => {
+                    s.ok(
+                        s.loop_wraps >= 2 && s.loop_max < 1.0 + 0.11,
+                        format!(
+                            "timeline: the looped range 0.5..1.0 s went back to its start {} times and never ran past {:.2} s",
+                            s.loop_wraps, s.loop_max
+                        ),
+                    );
+                    cmd(world, VfxPanelCommand::Loop(false));
+                    // Back to the dense moment the next checks (and the screenshots) use.
+                    cmd(world, VfxPanelCommand::Seek(2.0));
+                }
+                260 => s.go(Phase::World),
+                _ => {}
+            }
+        }
+        Phase::World => {
+            let step_mover = |world: &mut World, mover: Option<Entity>| {
+                if let Some(mut t) = mover.and_then(|e| world.get_mut::<Transform>(e)) {
+                    t.translation.x += FRAME_STEP;
+                }
+            };
+            match since {
+                0 => {
+                    s.mover = Some(
+                        world
+                            .spawn((
+                                ParticleCollider::sphere(0.3)
+                                    .on_layers(ParticleLayers::layer(3))
+                                    .with_tag(2),
+                                Name::new("script-mover"),
+                                Transform::from_xyz(-3.0, 0.3, 1.0),
+                            ))
+                            .id(),
+                    );
+                    cmd(world, VfxPanelCommand::Gizmos(true));
+                }
+                n if (1..40).contains(&n) => step_mover(world, s.mover),
+                40 => {
+                    let objs = world.resource::<VfxSnapshot>().world.clone();
+                    let mover = objs.iter().find(|o| Some(o.entity) == s.mover);
+                    let lines: Vec<String> = objs.iter().map(world_line).collect();
+                    s.ok(
+                        objs.len() >= 4
+                            && mover.is_some_and(|m| {
+                                m.tag == Some(2)
+                                    && m.layers == ParticleLayers::layer(3)
+                                    && (m.velocity.x - 1.0).abs() < 0.08
+                            }),
+                        format!(
+                            "world: {} colliders and fields listed; the moving one: {:?}",
+                            objs.len(),
+                            lines.iter().find(|l| l.contains("script-mover"))
+                        ),
+                    );
+                    shot(world, "vfx_gizmos");
+                    let model = &world.resource::<VfxSnapshot>().model;
+                    let (state, update) = (
+                        model.gpu_state,
+                        model
+                            .types
+                            .iter()
+                            .filter_map(|t| t.gpu)
+                            .map(|g| g.update)
+                            .fold(0.0, f64::max),
+                    );
+                    s.ok(
+                        state == GpuTimingState::Unsupported || (state == GpuTimingState::On && update > 0.0),
+                        format!("GPU: timings {state:?}, the busiest type's spawn+update takes {update:.3} ms"),
+                    );
+                    scroll_to(world, Panel::Vfx, 1500.0);
+                    shot(world, "vfx_gpu_world");
+                    cmd(world, VfxPanelCommand::Gizmos(false));
+                    capture(world, "ground_full");
+                }
+                50 => {
+                    s.ground_full = ground(world, "ground_full", LEFT + Vec3::new(0.0, 0.0, 2.5));
+                    cmd(world, VfxPanelCommand::ParticlesOnly(true));
+                }
+                60 => capture(world, "ground_ponly"),
+                80 => {
+                    let only = ground(world, "ground_ponly", LEFT + Vec3::new(0.0, 0.0, 2.5));
+                    let lit = |c: LinearRgba| c.red.max(c.green).max(c.blue);
+                    let (full, only_l) = (s.ground_full.map_or(0.0, lit), only.map_or(1.0, lit));
+                    s.ok(
+                        full > 0.02 && only_l < full * 0.25,
+                        format!("particles only: the ground is {full:.3} with everything and {only_l:.3} without the other meshes"),
+                    );
+                    shot(world, "vfx_particles_only");
+                    cmd(world, VfxPanelCommand::ParticlesOnly(false));
+                    if let Some(e) = s.mover.take() {
+                        world.despawn(e);
+                    }
+                }
+                100 => s.go(Phase::Finish),
+                _ => {}
+            }
+        }
         Phase::Finish => {
             cleanup();
             s.phase = Phase::Done;
