@@ -164,11 +164,120 @@ fn capsule_contact(c: GpuCollider, a: vec3<f32>, b: vec3<f32>, r: f32) -> Contac
     return no_contact();
 }
 
+// --- Containers (`ParticleCollider::inverted`): the particle is kept INSIDE the shape; the surface is
+// the shape's, shrunk by the particle's radius, and the normal points inward.
+
+fn sphere_container(c: GpuCollider, a: vec3<f32>, b: vec3<f32>, r: f32) -> Contact {
+    let rr = max(c.size.x - r, 1.0e-3);
+    if dot(b, b) <= rr * rr {
+        return no_contact();
+    }
+    var p = normalize(b) * rr;
+    if dot(a, a) <= rr * rr {
+        // Left it during the frame: where the segment crosses the surface.
+        let d = b - a;
+        let aa = dot(d, d);
+        let bb = dot(a, d);
+        let cc = dot(a, a) - rr * rr;
+        let disc = max(bb * bb - aa * cc, 0.0);
+        let t = clamp((-bb + sqrt(disc)) / max(aa, 1.0e-12), 0.0, 1.0);
+        p = a + d * t;
+    }
+    return finish(c, p, -normalize(p));
+}
+
+fn box_container(c: GpuCollider, a: vec3<f32>, b: vec3<f32>, r: f32) -> Contact {
+    let h = max(c.size - vec3<f32>(r), vec3<f32>(1.0e-3));
+    if all(abs(b) <= h) {
+        return no_contact();
+    }
+    var axis = 0u;
+    var sgn = 1.0;
+    var p = clamp(b, -h, h);
+    if any(abs(a) > h) {
+        // Already outside: back onto the face it is farthest beyond.
+        let over = abs(b) - h;
+        if over.y > over.x && over.y >= over.z {
+            axis = 1u;
+        } else if over.z > over.x && over.z > over.y {
+            axis = 2u;
+        }
+        sgn = select(-1.0, 1.0, b[axis] >= 0.0);
+    } else {
+        // Left it during the frame: the first face the segment crosses.
+        let d = b - a;
+        var t = 1.0;
+        for (var i = 0u; i < 3u; i++) {
+            if abs(b[i]) > h[i] {
+                let s = select(-1.0, 1.0, d[i] > 0.0);
+                let ti = max((s * h[i] - a[i]) / d[i], 0.0);
+                if ti < t {
+                    t = ti;
+                    axis = i;
+                    sgn = s;
+                }
+            }
+        }
+        p = a + d * t;
+    }
+    p[axis] = sgn * h[axis];
+    var n = vec3<f32>(0.0);
+    n[axis] = -sgn;
+    return finish(c, p, n);
+}
+
+fn capsule_container(c: GpuCollider, a: vec3<f32>, b: vec3<f32>, r: f32) -> Contact {
+    let rr = max(c.size.x - r, 1.0e-3);
+    let hh = c.size.y;
+    for (var k = 1u; k <= 8u; k++) {
+        let q = mix(a, b, f32(k) * 0.125);
+        let core = vec3<f32>(0.0, clamp(q.y, -hh, hh), 0.0);
+        let off = q - core;
+        let d2 = dot(off, off);
+        if d2 > rr * rr {
+            let n = off * inverseSqrt(d2);
+            return finish(c, core + n * rr, -n);
+        }
+    }
+    return no_contact();
+}
+
+// The plane's solid side flipped: the particle is kept below it (the surface faces -Y).
+fn plane_container(c: GpuCollider, a: vec3<f32>, b: vec3<f32>, r: f32) -> Contact {
+    if -b.y >= r {
+        return no_contact();
+    }
+    var p = vec3<f32>(b.x, -r, b.z);
+    if -a.y >= r {
+        let t = (-a.y - r) / max(-a.y + b.y, 1.0e-6);
+        p = a + (b - a) * t;
+    }
+    return finish(c, p, vec3<f32>(0.0, -1.0, 0.0));
+}
+
 // The contact of the segment `p0 -> p1` (world space) with collider `c` for a particle of radius
-// `radius`; the surface is the collider's, inflated by the radius.
+// `radius`; the surface is the collider's, inflated by the radius (a container's, shrunk). The
+// segment starts relative to where the collider WAS (`c.shift` is how far it moved this frame), so a
+// moving collider cannot be tunneled through.
 fn contact(c: GpuCollider, p0: vec3<f32>, p1: vec3<f32>, radius: f32) -> Contact {
-    let a = local_point(c, p0);
+    let a = local_point(c, p0 + c.shift);
     let b = local_point(c, p1);
+    if c.inverted != 0u {
+        switch c.kind {
+            case 0u: {
+                return sphere_container(c, a, b, radius);
+            }
+            case 1u: {
+                return box_container(c, a, b, radius);
+            }
+            case 2u: {
+                return capsule_container(c, a, b, radius);
+            }
+            default: {
+                return plane_container(c, a, b, radius);
+            }
+        }
+    }
     switch c.kind {
         case 0u: {
             return sphere_contact(c, a, b, radius);

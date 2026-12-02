@@ -302,6 +302,15 @@ pub struct GpuCollider {
     pub tag: u32,
     /// Row 2 of the world-to-local rotation.
     pub rz: Vec3,
+    /// 1: a container (`ParticleCollider::inverted`): the particles are kept inside the shape.
+    pub inverted: u32,
+    /// How far the collider moved since the previous frame (m): the particle's segment starts
+    /// relative to where the collider was.
+    pub shift: Vec3,
+    /// Linear velocity of the collider (m/s).
+    pub vel: Vec3,
+    /// Angular velocity of the collider (rad/s, world axes).
+    pub omega: Vec3,
 }
 
 /// Kinds of a [`GpuForceField`].

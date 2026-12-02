@@ -19,6 +19,23 @@
 //! [`Emitter::field_layers`](crate::Emitter::field_layers)); they interact when the masks share a
 //! bit. The default is every layer.
 //!
+//! # Moving colliders
+//!
+//! A collider that moves (a door, a swarm's obstacle, a platform) answers particles with its own
+//! velocity: the response is computed in the collider's frame, so a particle at rest that a sphere
+//! sweeps into leaves at the sphere's speed (plus the bounce), and a particle riding a rising
+//! platform is pushed up. The velocity is measured from the entity's transform between frames
+//! (linear, and angular around the center), in real time; a jump of more than
+//! [`TELEPORT_DISTANCE`] meters in one frame counts as a teleport and carries no velocity. The
+//! test is continuous against the collider's own motion for a **translation** (a fast thin plate
+//! cannot be tunneled through); a rotation inside a frame is only handled in the response.
+//!
+//! # Containers
+//!
+//! [`ParticleCollider::inverted`] keeps the particles inside the shape instead of outside: an
+//! arena, a box a swarm lives in. The same response applies at the wall (bounce, friction, stick,
+//! kill) and the contact normal points inward.
+//!
 //! # Limits
 //!
 //! [`MAX_COLLIDERS`] colliders and [`MAX_FIELDS`] force fields are uploaded per frame (the first
@@ -26,6 +43,7 @@
 //! propagation for entities with a parent, and the entity's own `Transform` for a root entity, so a
 //! collider moves with at most one frame of lag.
 
+use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 
 use crate::pool::ParticleSystems;
@@ -33,6 +51,10 @@ use crate::types::{
     GpuCollider, GpuForceField, MAX_COLLIDERS, MAX_FIELDS, ParticleWorld, collider_kind,
     falloff_kind, field_kind,
 };
+
+/// A collider that moves more than this many meters in one frame has teleported: it carries no
+/// velocity that frame (the particles are not thrown by a jump).
+pub const TELEPORT_DISTANCE: f32 = 10.0;
 
 /// A bit mask of layers (up to 32). A collider or force field and an emitter interact when their
 /// masks share a bit.
@@ -119,6 +141,10 @@ pub struct ParticleCollider {
     /// A number of your own that an `on_collide` hook reads as `in.tag` (what kind of surface it
     /// is: wet ground, a roof, metal), `0` by default.
     pub tag: u32,
+    /// A **container**: the particles are kept *inside* the shape instead of outside it (an arena
+    /// wall, a jar, a force-field shell). For a plane it flips the solid side: particles stay
+    /// below it.
+    pub inverted: bool,
 }
 
 impl ParticleCollider {
@@ -157,11 +183,19 @@ impl ParticleCollider {
         self
     }
 
+    /// Makes the collider a container: the particles are kept inside the shape (see
+    /// [`inverted`](Self::inverted)).
+    pub fn inverted(mut self) -> Self {
+        self.inverted = true;
+        self
+    }
+
     fn new(shape: ColliderShape) -> Self {
         Self {
             shape,
             layers: ParticleLayers::ALL,
             tag: 0,
+            inverted: false,
         }
     }
 }
@@ -387,6 +421,7 @@ fn world_transform(g: &GlobalTransform, t: Option<&Transform>, child: bool) -> G
 
 fn gather(
     colliders: Query<(
+        Entity,
         &ParticleCollider,
         &GlobalTransform,
         Option<&Transform>,
@@ -399,13 +434,17 @@ fn gather(
         Has<ChildOf>,
     )>,
     mut state: ResMut<ParticleWorldState>,
+    time: Res<Time>,
+    mut previous: Local<HashMap<Entity, (Vec3, Quat)>>,
 ) {
+    let dt = time.delta_secs().max(1.0e-4);
+    let mut seen: HashSet<Entity> = HashSet::default();
     let mut world = ParticleWorld::default();
     let mut nc = 0usize;
     let mut nf = 0usize;
     let mut found_c = 0usize;
     let mut found_f = 0usize;
-    for (c, g, t, child) in &colliders {
+    for (entity, c, g, t, child) in &colliders {
         found_c += 1;
         if nc >= MAX_COLLIDERS {
             continue;
@@ -445,6 +484,27 @@ fn gather(
         gc.ry = m.row(1);
         gc.tag = c.tag;
         gc.rz = m.row(2);
+        gc.inverted = u32::from(c.inverted);
+        // Motion since the previous frame (a first sight, or a teleport, has none).
+        seen.insert(entity);
+        let q = rot.normalize();
+        if let Some((prev_pos, prev_rot)) = previous.get(&entity) {
+            let shift = pos - *prev_pos;
+            if shift.length() <= TELEPORT_DISTANCE {
+                gc.shift = shift;
+                gc.vel = shift / dt;
+                let (axis, angle) = (q * prev_rot.inverse()).normalize().to_axis_angle();
+                let angle = if angle > std::f32::consts::PI {
+                    angle - std::f32::consts::TAU
+                } else {
+                    angle
+                };
+                if axis.is_finite() {
+                    gc.omega = axis * angle / dt;
+                }
+            }
+        }
+        previous.insert(entity, (pos, q));
         world.colliders[nc] = gc;
         nc += 1;
     }
@@ -480,6 +540,7 @@ fn gather(
         world.fields[nf] = gf;
         nf += 1;
     }
+    previous.retain(|e, _| seen.contains(e));
     world.counts = UVec4::new(nc as u32, nf as u32, 0, 0);
     if (found_c > MAX_COLLIDERS || found_f > MAX_FIELDS) && !state.warned {
         state.warned = true;

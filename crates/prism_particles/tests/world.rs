@@ -817,3 +817,219 @@ fn a_particle_emitter_component_runs_without_vfx(gpu: &mut GpuTestContext) {
     gpu.update_n(4);
     assert!(!types(gpu).is_defined(&state.ty));
 }
+
+static BALLS_C: EmitterType = EmitterType::new("balls_c");
+
+/// Moves the collider entity to `x` and runs a frame.
+fn step_collider(gpu: &mut GpuTestContext, e: Entity, x: f32) {
+    gpu.world_mut()
+        .get_mut::<Transform>(e)
+        .unwrap()
+        .translation
+        .x = x;
+    gpu.update();
+}
+
+#[prism_test]
+fn a_moving_collider_throws_what_it_hits(gpu: &mut GpuTestContext) {
+    setup(gpu);
+    // A sphere of radius 1 sweeps along +X at 10 m/s into particles at rest at the origin.
+    let sphere = gpu
+        .world_mut()
+        .spawn((
+            ParticleCollider::sphere(1.0),
+            Transform::from_xyz(-5.0, 0.0, 0.0),
+        ))
+        .id();
+    let h = probe(gpu, 0.0, 0.0);
+    // One bounces perfectly, one sticks to the surface.
+    define(
+        gpu,
+        &BALLS,
+        Emitter::new(h.clone())
+            .capacity(256)
+            .collision(ParticleCollision {
+                bounce: 1.0,
+                friction: 0.0,
+                ..default()
+            }),
+    );
+    define(
+        gpu,
+        &BALLS_B,
+        Emitter::new(h)
+            .capacity(256)
+            .collision(ParticleCollision::sticking()),
+    );
+    arena_ready(gpu, &BALLS);
+    arena_ready(gpu, &BALLS_B);
+    start_burst(gpu, &BALLS, "balls", Vec3::ZERO, Vec3::ZERO, 8);
+    start_burst(
+        gpu,
+        &BALLS_B,
+        "balls_b",
+        Vec3::new(0.0, 0.0, 0.0),
+        Vec3::ZERO,
+        8,
+    );
+    let mut x = -5.0f32;
+    for _ in 0..70 {
+        x += 10.0 * DT;
+        step_collider(gpu, sphere, x);
+    }
+    let bounced = alive(&freeze_and_read(gpu, &BALLS));
+    let stuck = alive(&freeze_and_read(gpu, &BALLS_B));
+    println!(
+        "bounced vx {:?}, stuck vx {:?}",
+        bounced.iter().map(|p| p.vel.x).fold(f32::NAN, f32::min),
+        stuck.iter().map(|p| p.vel.x).fold(f32::NAN, f32::min)
+    );
+    assert!(bounced.len() >= 8 && stuck.len() >= 8);
+    // At rest against a sphere coming at 10 m/s, a perfect bounce leaves at 20 m/s.
+    assert!(
+        bounced.iter().all(|p| (p.vel.x - 20.0).abs() < 0.8),
+        "{:?}",
+        bounced.iter().map(|p| p.vel.x).collect::<Vec<_>>()
+    );
+    // Sticking leaves with the surface's own speed.
+    assert!(
+        stuck.iter().all(|p| (p.vel.x - 10.0).abs() < 0.8),
+        "{:?}",
+        stuck.iter().map(|p| p.vel.x).collect::<Vec<_>>()
+    );
+}
+
+#[prism_test]
+fn a_thin_plate_moving_fast_cannot_be_tunneled(gpu: &mut GpuTestContext) {
+    setup(gpu);
+    // A plate 2 cm thick moves 0.5 m a frame (30 m/s) through a particle at rest at x = 2.
+    let plate = gpu
+        .world_mut()
+        .spawn((
+            ParticleCollider::cuboid(Vec3::new(0.01, 5.0, 5.0)),
+            Transform::from_xyz(0.0, 0.0, 0.0),
+        ))
+        .id();
+    let h = probe(gpu, 0.0, 0.0);
+    define(
+        gpu,
+        &BALLS,
+        Emitter::new(h).capacity(256).collision(ParticleCollision {
+            bounce: 0.0,
+            friction: 0.0,
+            ..default()
+        }),
+    );
+    arena_ready(gpu, &BALLS);
+    start_burst(
+        gpu,
+        &BALLS,
+        "balls",
+        Vec3::new(2.0, 0.0, 0.0),
+        Vec3::ZERO,
+        8,
+    );
+    // Let the burst spawn (and the shaders of its frame compile) before the plate moves.
+    gpu.update_n(30);
+    let mut x = 0.0f32;
+    for _ in 0..16 {
+        x += 0.5;
+        step_collider(gpu, plate, x);
+    }
+    let live = alive(&freeze_and_read(gpu, &BALLS));
+    println!(
+        "plate at {x}: particles at {:?}",
+        live.iter().map(|p| p.pos.x).collect::<Vec<_>>()
+    );
+    assert!(live.len() >= 8);
+    // The plate pushed every particle ahead of it, none is behind it.
+    assert!(
+        live.iter().all(|p| p.pos.x >= x - 0.02),
+        "tunneled: plate at {x}, particles {:?}",
+        live.iter().map(|p| p.pos.x).collect::<Vec<_>>()
+    );
+}
+
+#[prism_test]
+fn a_container_keeps_particles_inside(gpu: &mut GpuTestContext) {
+    setup(gpu);
+    // A box, a sphere and a ceiling, each on its own layer, around particles shot out in six
+    // directions at 20 m/s with a perfect bounce.
+    gpu.world_mut().spawn((
+        ParticleCollider::cuboid(Vec3::new(3.0, 3.0, 3.0))
+            .inverted()
+            .on_layers(ParticleLayers::layer(1)),
+        Transform::IDENTITY,
+    ));
+    gpu.world_mut().spawn((
+        ParticleCollider::sphere(4.0)
+            .inverted()
+            .on_layers(ParticleLayers::layer(2)),
+        Transform::IDENTITY,
+    ));
+    gpu.world_mut().spawn((
+        ParticleCollider::plane()
+            .inverted()
+            .on_layers(ParticleLayers::layer(3)),
+        Transform::from_xyz(0.0, 5.0, 0.0),
+    ));
+    let h = probe(gpu, 0.0, 20.0);
+    let bounce = ParticleCollision {
+        bounce: 1.0,
+        friction: 0.0,
+        ..default()
+    };
+    for (ty, layer) in [(&BALLS, 1), (&BALLS_B, 2), (&BALLS_C, 3)] {
+        define(
+            gpu,
+            ty,
+            Emitter::new(h.clone())
+                .capacity(256)
+                .collision(bounce)
+                .collide_layers(ParticleLayers::layer(layer)),
+        );
+        arena_ready(gpu, ty);
+    }
+    let dirs = [Vec3::X, -Vec3::X, Vec3::Y, -Vec3::Y, Vec3::Z, -Vec3::Z];
+    for (ty, name) in [
+        (&BALLS, "balls"),
+        (&BALLS_B, "balls_b"),
+        (&BALLS_C, "balls_c"),
+    ] {
+        start_burst(gpu, ty, name, Vec3::new(0.0, 0.5, 0.0), dirs[0], 4);
+        for d in &dirs[1..] {
+            types(gpu).emit(ty, Vec3::new(0.0, 0.5, 0.0), *d, 4, 0);
+        }
+    }
+    gpu.update_n(200);
+    let boxed = alive(&freeze_and_read(gpu, &BALLS));
+    let ball = alive(&freeze_and_read(gpu, &BALLS_B));
+    let under = alive(&freeze_and_read(gpu, &BALLS_C));
+    println!(
+        "{} / {} / {} particles",
+        boxed.len(),
+        ball.len(),
+        under.len()
+    );
+    assert!(boxed.len() >= 24 && ball.len() >= 24 && under.len() >= 24);
+    let eps = 0.01;
+    assert!(
+        boxed.iter().all(|p| p.pos.abs().max_element() <= 3.0 + eps),
+        "outside the box: {:?}",
+        boxed
+            .iter()
+            .map(|p| p.pos)
+            .filter(|p| p.abs().max_element() > 3.0 + eps)
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        ball.iter().all(|p| p.pos.length() <= 4.0 + eps),
+        "outside the sphere"
+    );
+    assert!(
+        under.iter().all(|p| p.pos.y <= 5.0 + eps),
+        "above the ceiling"
+    );
+    // They are still moving: the walls bounced them, they did not just stop.
+    assert!(boxed.iter().any(|p| p.vel.length() > 15.0));
+}

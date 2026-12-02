@@ -5,8 +5,9 @@
 //   1. natural deaths: a particle that died of old age this frame keeps `life = -1` (the module
 //      has an `on_death` hook); the hook runs and the slot becomes free (`life = 0`).
 //   2. analytic colliders (`collide = Colliders`): the segment the particle travelled this frame
-//      (`pos - vel * dt` to `pos`) against every collider of the type's layers; the emitter's
-//      response (bounce, friction, stick, kill) moves it out and answers its velocity.
+//      (`pos - vel * dt` to `pos`, relative to where a moving collider was) against every collider
+//      of the type's layers; the emitter's response (bounce, friction, stick, kill) moves it out (or,
+//      for a container, keeps it in) and answers its velocity relative to the collider's.
 //   3. a collision faster than the response's `event_speed`: `on_collide(in, p)` (if the module has
 //      the hook), a collision event for the `Spawn::on_collision_of` children, and for a kill the
 //      death event and `on_death(in, p)`.
@@ -111,14 +112,18 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) 
             continue;
         }
         touched = true;
-        let vn = dot(vel, ct.normal);
+        // The response is in the collider's frame: what the surface does at the contact point (its
+        // velocity, and its turning) is added back to the particle's.
+        let vc = col.vel + cross(col.omega, ct.point - col.center);
+        let rel = vel - vc;
+        let vn = dot(rel, ct.normal);
         var speed = 0.0;
         if vn < 0.0 {
             speed = -vn;
             if (frame.flags & FRAME_STICK) != 0u {
-                vel = vec3<f32>(0.0);
+                vel = vc;
             } else {
-                vel = (vel - vn * ct.normal) * (1.0 - frame.friction) - vn * ct.normal * frame.bounce;
+                vel = vc + (rel - vn * ct.normal) * (1.0 - frame.friction) - vn * ct.normal * frame.bounce;
             }
             if (frame.flags & FRAME_KILL) != 0u {
                 killed = true;
