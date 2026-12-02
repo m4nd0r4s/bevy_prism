@@ -23,7 +23,7 @@ use bevy::asset::RenderAssetUsages;
 use bevy::light::NotShadowCaster;
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use prism_gpu::{Extent3d, TextureDimension, TextureFormat};
 use prism_material::post::PostWeight;
 use prism_particles::ParticleCurve;
 

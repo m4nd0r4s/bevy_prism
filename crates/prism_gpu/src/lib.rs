@@ -128,8 +128,9 @@ pub use recovery::{
 pub use register::{GpuTypeAppExt, GpuTypeModules};
 pub use types::{GpuEnum, GpuLayout, GpuType};
 
-/// Texture format (from wgpu), for [`GpuAssets::storage_texture_2d`]/`_3d`.
-pub use prism_bevy_compat::render::TextureFormat;
+/// Texture format (from wgpu), for [`GpuAssets::storage_texture_2d`]/`_3d`, and the extent and dimension
+/// to build an `Image` with.
+pub use prism_bevy_compat::render::{Extent3d, TextureDimension, TextureFormat};
 
 use bevy::prelude::*;
 
