@@ -253,7 +253,11 @@ fn two_samplers_share_a_table_and_a_late_mesh_arrives(gpu: &mut GpuTestContext) 
     // their surfaces (the warm-up emit adds one particle on the small cube): 500 + 500 small, 500 big.
     assert!((480..=520).contains(&origin), "{origin} at the origin");
     assert!(
-        small_n > 1400 && big_n > 480,
-        "{small_n} small, {big_n} big"
+        (1000..=1002).contains(&small_n),
+        "{small_n} on the small cube"
+    );
+    assert_eq!(
+        big_n, 500,
+        "the odd half of the second burst is on the big cube"
     );
 }
