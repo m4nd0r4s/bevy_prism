@@ -15,6 +15,11 @@
 //! - comments, order and every other byte stay, and a save with nothing to write does not touch
 //!   the file.
 //!
+//! It also writes the effect's **spawners** (an emitter's whole `spawn: [..]` list, when it differs
+//! from what the chain says) and its **parameter defaults** (`params: { "name": Float(..) }`), the
+//! other things the VFX panel edits live (`Vfx::set_spawners`, `Vfx::set_param_default`). Not
+//! written: renderer settings and tracks.
+//!
 //! [`unsaved_modules`] is the same comparison without writing: the inspector's "unsaved" marker.
 //! [`save_module_as`] writes a module that was built in code to a new `.vfx.ron` (a one-emitter
 //! file with every field, to `inherits:` from another file).

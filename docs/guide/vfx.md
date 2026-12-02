@@ -145,6 +145,8 @@ The "over life" behaviour of almost every effect is a curve. A `#[curve]` field 
 
 ```rust
 ParticleCurve::keys([(0.0, 0.2), (0.3, 1.0), (1.0, 0.0)])              // linear between keys; .smooth() eases at the keys
+    .with_segment(1, Interpolation::Step)                               // one segment holds its value (Linear, Smooth, Step, Hermite)
+    .with_tangents(0, 0.0, 2.0)                                         // a key's own in/out slopes, used by Hermite segments
 ParticleCurve::linear(1.0, 0.0)   ParticleCurve::constant(0.5)
 ParticleGradient::keys([(0.0, LinearRgba::new(1.0, 0.9, 0.5, 1.0)), (1.0, LinearRgba::new(0.2, 0.05, 0.02, 0.0))])
 ```
@@ -163,6 +165,8 @@ q.color = color_over_life(life01(q));
 | `#[gradient] g: ParticleGradient` | `array<vec4<f32>, 64>`: one RGBA sample per `vec4` | 1 KiB |
 
 (The sizes are for 64 samples.) **`#[curve(samples = N)]`** and **`#[gradient(samples = N)]`** change the count of one field (a multiple of 4 from 4 to 1024): the array in the uniform and the generated function follow it (`lut_coord_n(t, N)`), so a sharp curve (a flash, a pulse) can have 256 samples where a slow fade needs 16. All the tables of a module share the params uniform, so together with the `#[param]`s they stay under 64 KiB (a larger module does not compile). On the CPU, `ParticleCurve::bake_into(&mut [Vec4])` and `ParticleCurve::sample_table(&table, t)` (and the gradient's) are the reference for any size.
+
+**Segments and tangents.** A curve has one `Interpolation` for its segments (`Linear` by default, `.smooth()`, `.with_interpolation(..)`) and each segment (key `i` to key `i + 1`) can use its own (`with_segment`, `set_segment`): `Linear`, `Smooth`, `Step` (holds the first key's value until the next key) or `Hermite`, a cubic spline whose end keys have an in and an out slope (`with_tangents`; a key without them uses the slope between its neighbours, which makes a smooth curve through the keys that can overshoot between them). The tables above are baked from `sample`, so the shaders are the same: a `Step` is a ramp over one sample. `insert_on_curve(t)` adds a key without changing the shape (for a `Hermite` segment it pins the tangents that reproduce the spline). The inspector's curve editor edits all of it (inspector guide), and `.vfx.ron` writes a key as `(t, v)`, `(t, v, Segment)` or `(t, v, Segment, (in, out))`.
 
 The sample `i` is at `t = i / (N - 1)` (`N = 64` by default); the function clamps `t` to `[0, 1]` and interpolates linearly between the two nearest samples (`bevy_prism::particles::over_life::lut_coord_n`; `lut_coord` is the 64-sample case). Changing a curve (edit the asset) is a uniform write, never a pipeline rebuild. Why a uniform: the simulation kernel already uses the 8 storage buffers the WebGPU default allows, and a uniform array needs no binding. `ParticleCurve` and `ParticleGradient` are in the prelude (the V1 names `Curve` and `Gradient` clashed with `bevy::prelude`'s own `Curve` trait, so they were not; they remain for one release as deprecated type aliases). A field named like one of the simulation's bindings (`params`, `particles`, `looks`, ...) is an error.
 
@@ -687,7 +691,7 @@ commands.play_vfx(explosion, Transform::from_xyz(0.0, 1.0, 0.0));
                 type: "explosion_fire",
                 params: (
                     speed: 3.2,
-                    size_over_life: Smooth([(0.0, 0.5), (0.25, 2.1), (1.0, 2.9)]),   // Keys, Smooth, Constant(v), Linear(a, b)
+                    size_over_life: Smooth([(0.0, 0.5), (0.25, 2.1), (1.0, 2.9)]),   // Keys, Smooth, Step, Hermite, Constant(v), Linear(a, b); a key can be (t, v, Step) or (t, v, Hermite, (in, out))
                     heat: Keys([(0.0, Rgba(4.0, 3.6, 2.8, 1.0)), (1.0, Rgba(0.1, 0.07, 0.06, 0.0))]),
                 ),
             ),
@@ -1001,4 +1005,4 @@ With `debug` (the inspector turns it on) `prism_particles::debug` has two GPU to
 
 ### The VFX panel and save-back
 
-`prism_vfx::tools::VfxTools` (a `SystemParam`) describes the players, their emitters, tracks and parameters, every emitter type's numbers and who uses each module asset: what the panel shows, and a base for your own debug HUD. `VfxPlayer::{mute, solo}` isolate an emitter or a track on one player. `prism_vfx::save::{save_vfx, unsaved_modules, save_module_as}` write module edits back to a `.vfx.ron` with minimal diffs (see the inspector guide); a `Vfx` built in code cannot be saved in place. Seeking (`VfxPlayer::seek`, the timeline) restarts when it goes back and fast-forwards hidden in steps of up to 0.1 s: deterministic under a fixed step, not frame-exact.
+`prism_vfx::tools::VfxTools` (a `SystemParam`) describes the players (their spawners too), the GPU time per stage of each type (`StageTimes`, `classify_node`), their emitters, tracks and parameters, every emitter type's numbers and who uses each module asset: what the panel shows, and a base for your own debug HUD. `VfxPlayer::{mute, solo}` isolate an emitter or a track on one player. `prism_vfx::save::{save_vfx, unsaved_modules, save_module_as}` write module edits back to a `.vfx.ron` with minimal diffs, and since polish pass 3 an emitter's **spawners** and the effect's **parameter defaults** too (`Vfx::{set_spawners, set_param_default}` change the asset, the live players keep their particles; see the inspector guide); a `Vfx` built in code cannot be saved in place. Seeking (`VfxPlayer::seek`, the timeline) restarts when it goes back and fast-forwards hidden in steps of up to 0.1 s: deterministic under a fixed step, not frame-exact.
