@@ -395,6 +395,53 @@ fn quality_scales_the_spawners_and_switches_emitters(gpu: &mut GpuTestContext) {
     assert_eq!(alive_of(gpu, "probe"), 10, "the High emitter plays at High");
 }
 
+/// `budget_scale` sizes an arena when its type is created; a quality change reaches the types no
+/// player is using (prism-9g0.47).
+#[prism_test]
+fn a_quality_change_resizes_the_arena_of_an_idle_type(gpu: &mut GpuTestContext) {
+    setup(gpu);
+    gpu.world_mut()
+        .insert_resource(VfxQuality::from_level(QualityLevel::Low));
+    let s = steady(gpu, 100.0);
+    let vfx = add_vfx(
+        gpu,
+        Vfx::new().duration(50.0).emitter(
+            "core",
+            Emitter::new(s)
+                .capacity(256)
+                .budget(256 * 8)
+                .spawn(Spawn::burst(10))
+                .max_lifetime(100.0)
+                .with_stats(),
+        ),
+    );
+    let rows = |gpu: &GpuTestContext| {
+        let t = gpu.world().resource::<ParticleTypes>();
+        t.types_of_module("steady")
+            .first()
+            .and_then(|ty| t.geometry(ty))
+            .map(|g| g.1)
+    };
+    let first = play(gpu, &vfx, Vec3::ZERO);
+    running(gpu, "steady");
+    gpu.update_n(10);
+    assert_eq!(rows(gpu), Some(4), "Low: half of 8 slices");
+    // A player is still using the type: it keeps its size.
+    gpu.world_mut()
+        .resource_mut::<VfxQuality>()
+        .set_level(QualityLevel::High);
+    gpu.update_n(5);
+    assert_eq!(rows(gpu), Some(4), "a type in use keeps its budget");
+    // Idle: the next frame removes it, and the next play defines it at the new size.
+    gpu.world_mut().despawn(first);
+    gpu.update_n(5);
+    assert_eq!(rows(gpu), None, "the idle type was removed");
+    play(gpu, &vfx, Vec3::ZERO);
+    running(gpu, "steady");
+    gpu.update_n(10);
+    assert_eq!(rows(gpu), Some(8), "High: the whole budget");
+}
+
 #[prism_test]
 fn the_distance_lod_scales_and_culls(gpu: &mut GpuTestContext) {
     setup(gpu);

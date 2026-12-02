@@ -646,6 +646,8 @@ pub(crate) struct DefinedEmitter {
     /// Does the type belong to the source (an inline emitter)? `emitter_of` types are shared and
     /// never removed by a reload.
     owned: bool,
+    /// The `VfxQuality::budget_scale` the type was defined with.
+    budget_scale: f32,
 }
 
 #[derive(Resource, Default)]
@@ -680,7 +682,7 @@ pub(crate) fn build(app: &mut App) {
         )
         .add_systems(
             PreUpdate,
-            (hot_reload, sync_typed_params, players)
+            (hot_reload, rebudget_idle_types, sync_typed_params, players)
                 .chain()
                 .in_set(VfxPlayerSystems::Players),
         )
@@ -689,6 +691,39 @@ pub(crate) fn build(app: &mut App) {
             PreUpdate,
             sync_emitter_quality.before(ParticleSystems::Tick),
         );
+}
+
+/// `VfxQuality::budget_scale` sizes an arena when its type is created, and an arena cannot grow or
+/// shrink under live instances. So when the scale changes, the types of every Vfx that **no player
+/// is playing** are removed and the next play defines them again at the new size (a type still in
+/// use keeps its size until it is idle: a looping effect keeps the budget it started with).
+fn rebudget_idle_types(
+    quality: Res<VfxQuality>,
+    mut commands: Commands,
+    mut types: ResMut<ParticleTypes>,
+    mut rts: ResMut<Runtimes>,
+) {
+    if rts.defined.is_empty() {
+        return;
+    }
+    let scale = quality.budget_scale;
+    let stale: Vec<u64> = rts
+        .defined
+        .iter()
+        .filter(|(key, d)| {
+            d.iter()
+                .any(|d| d.owned && (d.budget_scale - scale).abs() > f32::EPSILON)
+                && !rts.map.values().any(|rt| rt.set_key == **key)
+        })
+        .map(|(k, _)| *k)
+        .collect();
+    for key in stale {
+        for d in rts.defined.remove(&key).into_iter().flatten() {
+            if d.owned {
+                types.remove(&d.ty, &mut commands);
+            }
+        }
+    }
 }
 
 /// Writes every player's typed parameters ([`VfxParams`]) over its named ones, before the
@@ -766,6 +801,11 @@ fn start(
 ) -> Result<Runtime, StartError> {
     // Types: inline emitters are one type per (set, name).
     let mut keys: Vec<EmitterType> = Vec::new();
+    // The budget scale each type already had (the ones this call defines get the current one).
+    let had: Vec<(EmitterType, f32)> = defined
+        .get(&set_key)
+        .map(|v| v.iter().map(|d| (d.ty, d.budget_scale)).collect())
+        .unwrap_or_default();
     for e in &set.entries {
         let key = match &e.source {
             SetSource::Inline(em) => {
@@ -802,6 +842,10 @@ fn start(
                 ty: *k,
                 key: types.emitter(k).map_or(0, Emitter::structure_key),
                 owned: matches!(e.source, SetSource::Inline(_)),
+                budget_scale: had
+                    .iter()
+                    .find(|(t, _)| t == k)
+                    .map_or(info.budget_scale, |(_, s)| *s),
             })
             .collect(),
     );
