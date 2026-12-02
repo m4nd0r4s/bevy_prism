@@ -181,9 +181,15 @@ pub struct DeathEvent {
     pub children: UVec4,
     /// The surface normal of a collision (zero for a death).
     pub normal: Vec3,
-    /// [`event_kind`]: a death or a collision.
+    /// [`event_kind`]: a death or a collision. The scene-depth collision (a per-camera kernel
+    /// that has no hook of its own) also puts the particle's slot here for the `on_collide` pass
+    /// of the next frame: `kind = COLLISION | ((slot + 1) << DEPTH_SLOT_SHIFT)`; an analytic
+    /// collision or a death has no slot bits.
     pub kind: u32,
 }
+
+/// Where a depth collision event keeps its particle's slot (plus one) in [`DeathEvent::kind`].
+pub const DEPTH_SLOT_SHIFT: u32 = 4;
 
 /// Values of [`DeathEvent::kind`].
 pub mod event_kind {

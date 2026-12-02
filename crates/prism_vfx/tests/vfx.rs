@@ -38,6 +38,14 @@ struct Rain {
     gravity: f32,
 }
 
+/// The rain with an `on_collide` hook for the depth collision.
+#[derive(ParticleModule, Asset, TypePath, Clone)]
+#[particles(shader = "vfx/rain_hook.wesl", capacity = 8192, collide = Depth, on_collide)]
+struct RainHook {
+    #[param]
+    gravity: f32,
+}
+
 /// The same module, without collision (control).
 #[derive(ParticleModule, Asset, TypePath, Clone)]
 #[particles(shader = "vfx/rain_free.wesl", capacity = 8192)]
@@ -62,6 +70,7 @@ fn setup(gpu: &mut GpuTestContext) {
         .add_vfx_module::<Steady>()
         .add_vfx_module::<Shell>()
         .add_vfx_module::<Rain>()
+        .add_vfx_module::<RainHook>()
         .add_vfx_module::<RainFree>();
     gpu.set_frame_budget(2000);
 }
@@ -351,5 +360,68 @@ fn vfx_collide_control(gpu: &mut GpuTestContext) {
     assert!(
         below > 0.3,
         "without collision, they should fall through: {below}"
+    );
+}
+
+/// `on_collide` for the scene-depth collision (prism-9g0.33.3): the hook runs a frame after the
+/// per-camera kernel moved the particle, with the contact's normal and the speed it hit with.
+#[prism_test]
+fn the_on_collide_hook_runs_for_the_depth_collision(gpu: &mut GpuTestContext) {
+    setup(gpu);
+    camera(gpu, true);
+    floor(gpu);
+    let h = gpu
+        .world_mut()
+        .resource_mut::<Assets<RainHook>>()
+        .add(RainHook { gravity: 9.8 });
+    let e = gpu.spawn((
+        ParticleEffect::new(h)
+            .spawn_rate(2000.0)
+            .collision(ParticleCollision {
+                floor: Some(0.0),
+                bounce: 0.4,
+                ..default()
+            })
+            .with_stats(),
+        Transform::from_xyz(0.0, 2.5, 0.0),
+    ));
+    warm(gpu, e);
+    gpu.update_n(180);
+    let b = gpu.world().get::<ParticleBuffers>(e).unwrap().clone();
+    let core: Vec<ParticleCore> = gpu.read(b.particles());
+    let look: Vec<prism_vfx::types::ParticleLook> = gpu.read(&b.looks_as::<StdParticle>());
+    let live: Vec<usize> = (0..core.len()).filter(|i| core[*i].life > 0.0).collect();
+    // The drops that reached the floor (below 0.3 m) have all hit it, and the hook saw it; the
+    // ones still in the air have not.
+    let low: Vec<usize> = live
+        .iter()
+        .copied()
+        .filter(|i| core[*i].pos.y < 0.3)
+        .collect();
+    let high: Vec<usize> = live
+        .iter()
+        .copied()
+        .filter(|i| core[*i].pos.y > 1.0)
+        .collect();
+    let seen = low.iter().filter(|i| look[**i].custom.x >= 1.0).count();
+    let early = high.iter().filter(|i| look[**i].custom.x > 0.0).count();
+    let fast = low.iter().map(|i| look[*i].custom.y).fold(0.0f32, f32::max);
+    let up = low.iter().filter(|i| look[**i].custom.z > 0.9).count();
+    println!(
+        "{} on the floor, {seen} seen by the hook (fastest hit {fast:.1} m/s, {up} with an up normal); {} in the air, {early} hooked",
+        low.len(),
+        high.len()
+    );
+    assert!(low.len() > 100, "{} drops on the floor", low.len());
+    assert!(
+        seen as f32 > 0.95 * low.len() as f32,
+        "{seen} of {} on the floor were hooked",
+        low.len()
+    );
+    assert_eq!(early, 0, "a drop in the air was hooked");
+    assert!(fast > 4.0, "the hook sees the impact speed: {fast}");
+    assert!(
+        up as f32 > 0.9 * seen as f32,
+        "the floor's normal points up: {up}"
     );
 }

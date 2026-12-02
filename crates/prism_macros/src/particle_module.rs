@@ -287,11 +287,11 @@ fn expand(input: TokenStream) -> syn::Result<TokenStream> {
         ));
     }
     let _ = collide_set;
-    if on_collide && !collide_colliders {
+    if on_collide && !(collide_colliders || collide_depth) {
         return Err(syn::Error::new(
             ident.span(),
-            "ParticleModule: `on_collide` needs `collide = Colliders` (or `[Depth, Colliders]`): \
-             the hook runs in the pass that solves the analytic colliders",
+            "ParticleModule: `on_collide` needs `collide = Colliders` or `collide = Depth` (or a \
+             list of them): the hook runs for the collisions of those sources",
         ));
     }
     if event.is_some() && !(on_collide || on_death) {

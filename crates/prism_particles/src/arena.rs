@@ -44,8 +44,8 @@ use crate::module::ParticleCollide;
 use crate::module::ParticleModule;
 use crate::pool::{
     BufferSpec, EventKind, ParentLink, ParticleBuffers, ParticleJobs, ParticleRecipes,
-    ParticleSystems, TypeStep, create_buffers, link_hit_parent, link_parent, queue_type,
-    slice_stride,
+    ParticleSystems, TypeStep, create_buffers, link_hit_parent, link_hook_hits, link_parent,
+    queue_type, slice_stride,
 };
 use crate::render::ParticleShape;
 use crate::types::{
@@ -1549,6 +1549,16 @@ fn ensure_events(mut commands: Commands, mut gpu: GpuAssets, mut types: ResMut<P
             }
             if hit.contains(&a.key) {
                 link_hit_parent(
+                    &mut gpu,
+                    &mut g.buffers,
+                    a.def.hit_capacity.unwrap_or(DEFAULT_HIT_CAPACITY),
+                );
+            }
+            if a.def.module_info.on_collide
+                && a.def.module_info.collide == ParticleCollide::Depth
+                && a.def.collide_depth
+            {
+                link_hook_hits(
                     &mut gpu,
                     &mut g.buffers,
                     a.def.hit_capacity.unwrap_or(DEFAULT_HIT_CAPACITY),

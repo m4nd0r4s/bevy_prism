@@ -9,7 +9,9 @@
 // `event_speed` is also a collision event for the type's `Spawn::on_collision_of` children: it is
 // appended to `hits` and spawns them in the NEXT frame's events phase (this kernel runs after the
 // frame's spawns, so the event waits one frame; with several cameras a particle that was already
-// moved out of the surface by the first one raises it once).
+// moved out of the surface by the first one raises it once). The same events, which carry the
+// particle's slot in `kind`, are what the module's `on_collide` hook runs for in the next frame's
+// world pass (phase 4).
 import prism_generated::particle_collide::{particles, keys, vals, count, counters, instances, hits, looks, settings, view, depth, normal};
 import bevy_prism::particles::types;
 import bevy_prism::particles::view::sphere_in_view;
@@ -86,7 +88,8 @@ fn main(
                                                 types::Particle(surface, pc.age, vel, pc.life, l0, l1.x, l1.y, vec4<f32>(0.0)),
                                                 row.children,
                                                 n,
-                                                1u,
+                                                // COLLISION, with the slot for the `on_collide` pass.
+                                                1u | ((i + 1u) << 4u),
                                             );
                                         } else {
                                             atomicAdd(&counters[T_HITS_DROPPED], 1u);

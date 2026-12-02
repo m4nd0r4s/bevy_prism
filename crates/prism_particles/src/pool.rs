@@ -224,6 +224,8 @@ pub struct ParticleBuffers {
     hits: GpuBuffer<DeathEvent>,
     hit_capacity: u32,
     has_hit_children: bool,
+    /// The hit buffer also feeds the module's `on_collide` hook for the scene-depth collisions.
+    hook_hits: bool,
     /// The ring of typed events (a one-element dummy without `events(..)`): records of
     /// `ring_words` words, `ring_capacity` of them.
     ring: GpuBuffer<u32>,
@@ -348,7 +350,7 @@ impl ParticleBuffers {
     }
     /// Capacity of the collision-event buffer (0 until the type has such a child).
     pub fn hit_capacity(&self) -> u32 {
-        if self.has_hit_children {
+        if self.has_hit_children || self.hook_hits {
             self.hit_capacity
         } else {
             0
@@ -398,6 +400,8 @@ pub struct ParticleRecipes {
     /// The neighbours grids, built from last frame's positions before the update.
     grid: Vec<(EmitterType, Recipe)>,
     update: Vec<(EmitterType, Recipe)>,
+    /// The depth collisions of the previous frame, for the `on_collide` hook (before the world pass).
+    depth_hits: Vec<(EmitterType, Recipe)>,
     /// The world pass: analytic colliders and the hooks, after the update and before the spawns.
     world: Vec<(EmitterType, Recipe)>,
     spawn: Vec<(EmitterType, Recipe)>,
@@ -598,6 +602,7 @@ pub(crate) fn create_buffers<M: ParticleModule>(
         hits: gpu.buffer(vec![DeathEvent::default()]),
         hit_capacity: 0,
         has_hit_children: false,
+        hook_hits: false,
         ring: if ring_capacity > 0 {
             gpu.buffer(vec![0u32; 1 + (ring_capacity * ring_words) as usize])
         } else {
@@ -792,8 +797,24 @@ pub(crate) fn link_parent(gpu: &mut GpuAssets, parent: &mut ParticleBuffers) {
 pub(crate) fn link_hit_parent(gpu: &mut GpuAssets, parent: &mut ParticleBuffers, capacity: u32) {
     if !parent.has_hit_children {
         parent.has_hit_children = true;
-        parent.hit_capacity = capacity.clamp(1, parent.slots);
-        parent.hits = gpu.buffer_uninit(u64::from(parent.hit_capacity));
+        give_hits(gpu, parent, capacity);
+    }
+}
+
+/// A type whose module has an `on_collide` hook and collides with the scene depth records its
+/// depth collisions in the hit buffer, for the hook to run over in the next frame. Idempotent
+/// (the buffer is shared with `on_collision_of` children).
+pub(crate) fn link_hook_hits(gpu: &mut GpuAssets, buffers: &mut ParticleBuffers, capacity: u32) {
+    if !buffers.hook_hits {
+        buffers.hook_hits = true;
+        give_hits(gpu, buffers, capacity);
+    }
+}
+
+fn give_hits(gpu: &mut GpuAssets, b: &mut ParticleBuffers, capacity: u32) {
+    if b.hit_capacity == 0 {
+        b.hit_capacity = capacity.clamp(1, b.slots);
+        b.hits = gpu.buffer_uninit(u64::from(b.hit_capacity));
     }
 }
 
@@ -887,7 +908,7 @@ pub(crate) fn queue_type<M: ParticleModule>(
             if k.settings != s {
                 k.settings = s;
             }
-            if b.has_hit_children && k.hits.id() != b.hits.id() {
+            if (b.has_hit_children || b.hook_hits) && k.hits.id() != b.hits.id() {
                 k.hits = b.hits.clone();
             }
         } else if let Ok(mut k) = jobs.keys.get_mut(job)
@@ -967,7 +988,7 @@ pub(crate) fn queue_type<M: ParticleModule>(
     } else {
         b.dummy_events.clone()
     };
-    let hits = if b.has_hit_children {
+    let hits = if b.has_hit_children || b.hook_hits {
         b.hits.clone()
     } else {
         b.dummy_events.clone()
@@ -1061,6 +1082,39 @@ pub(crate) fn queue_type<M: ParticleModule>(
             key,
             Box::new(move |gpu| {
                 gpu.dispatch(k).threads(n_slots).stage(st);
+            }),
+        ));
+    }
+    if info.on_collide && info.collide == ParticleCollide::Depth && step.depth_on && b.hook_hits {
+        // The `on_collide` hook for last frame's depth collisions: one thread per recorded event,
+        // before anything of this frame appends to the list; a type with no `on_collision_of`
+        // child empties it right after (the children's cleanup does it otherwise).
+        let mut k = ParticleWorldPass::<M> {
+            particles: b.particles.clone(),
+            looks: b.looks_as::<M::Layout>(),
+            dead: b.dead.clone(),
+            counters: b.counters.clone(),
+            instances: b.instances.clone(),
+            events: events.clone(),
+            hits: hits.clone(),
+            ring: b.ring.clone(),
+            params,
+            frame,
+            world: step.world,
+            _m: PhantomData,
+        };
+        k.frame.phase = 4;
+        let threads = b.hit_capacity;
+        let clear = (!b.has_hit_children).then(|| ParticleClearHits {
+            counters: b.counters.clone(),
+        });
+        recipes.depth_hits.push((
+            key,
+            Box::new(move |gpu| {
+                gpu.dispatch(k).threads(threads).stage(st);
+                if let Some(c) = clear {
+                    gpu.dispatch(c).threads(1).stage(st);
+                }
             }),
         ));
     }
@@ -1341,6 +1395,7 @@ fn record(
         &mut r.begin,
         &mut r.grid,
         &mut r.update,
+        &mut r.depth_hits,
         &mut r.world,
         &mut r.spawn,
         &mut r.events,

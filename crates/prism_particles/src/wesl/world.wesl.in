@@ -62,9 +62,58 @@ fn death_input(row: types::ParticleInstance, i: u32, local: u32, killed: bool) -
     return d;
 }
 
+// `frame.phase` of the depth hits' dispatch (the simulation's phases are 1 to 3).
+const PHASE_DEPTH_HITS: u32 = 4u;
+
+// Phase 4: the `on_collide` hook for the scene-depth collisions of the PREVIOUS frame. The per-camera
+// depth kernel recorded each one in `hits` (with its particle's slot in `kind`) after that frame's
+// spawns; they are all still there, for this pass runs before anything of this frame appends. Thread
+// `e` takes event `e`. The particle is the one in the slot NOW (it has been integrated since; the
+// hook sees its current state, with `point` and `normal` where it hit), if it is still alive. A type
+// with no `on_collision_of` child empties the list right after (the recording does).
+fn depth_hit(e: u32) {
+    let n = min(atomicLoad(&counters[T_HITS]), frame.hit_capacity);
+    if e >= n {
+        return;
+    }
+    let ev = hits[e];
+    let slot1 = ev.kind >> 4u;
+    if slot1 == 0u {
+        return;
+    }
+    let i = slot1 - 1u;
+    if i >= frame.n_slots {
+        return;
+    }
+    let inst = i / frame.stride;
+    let local = i - inst * frame.stride;
+    let row = instances[inst];
+    if (row.flags & (F_ACTIVE | F_RESET | F_SKIP)) != F_ACTIVE || local >= frame.cap {
+        return;
+    }
+    let c0 = particles[i];
+    if !(c0.life > 0.0) {
+        return;
+    }
+    let hit_point = ev.particle.pos;
+    let hit_normal = ev.normal;
+    let hit_speed = max(-dot(ev.particle.vel, ev.normal), 0.0);
+    let hit_collider = 0xffffffffu;
+    let hit_tag = 0u;
+    var core = c0;
+    var p = from_parts(core, looks[i]);
+    let killed = false;
+    {{ON_COLLIDE}}
+    particles[i] = core;
+}
+
 @compute @workgroup_size(256)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>) {
     let i = linear_index(gid, nwg, 256u);
+    if frame.phase == PHASE_DEPTH_HITS {
+        {{DEPTH_HITS}}
+        return;
+    }
     if i >= frame.n_slots {
         return;
     }

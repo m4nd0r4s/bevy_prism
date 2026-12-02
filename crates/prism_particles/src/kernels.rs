@@ -17,7 +17,7 @@ use prism_gpu::{GpuBuffer, GpuType};
 use prism_instances::InstanceTransform;
 
 use crate::layout::ParticleLayout;
-use crate::module::{LutKind, ParticleModule};
+use crate::module::{LutKind, ParticleCollide, ParticleModule};
 use crate::types::{
     DeathEvent, Particle, ParticleBeginSettings, ParticleCollideSettings, ParticleCore,
     ParticleEventSettings, ParticleFinishSettings, ParticleFrame, ParticleGatherSettings,
@@ -578,6 +578,14 @@ pub fn world_source<M: ParticleModule>() -> String {
             if info.on_death { "true" } else { "false" },
         )
         .replace("{{ON_COLLIDE}}", &on_collide)
+        .replace(
+            "{{DEPTH_HITS}}",
+            if info.on_collide && info.collide == ParticleCollide::Depth {
+                "depth_hit(i);"
+            } else {
+                ""
+            },
+        )
         .replace("{{ON_DEATH_NATURAL}}", &death(false))
         .replace("{{ON_DEATH_KILLED}}", &death(true));
     if !info.colliders {
