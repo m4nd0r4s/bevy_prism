@@ -321,7 +321,7 @@ pub struct ParamControl {
     /// Which channel of a color or vector (`usize::MAX`: the whole control).
     pub channel: usize,
 }
-/// A number of a spawner (kept in step with the effect by [`update`]).
+/// A number of a spawner (kept in step with the effect by `sync_spawn_controls`).
 #[derive(Component, Clone, Debug)]
 pub struct SpawnControl {
     /// The emitter's name.
@@ -349,7 +349,7 @@ pub struct SaveText;
 /// The state line (state, clock, looping).
 #[derive(Component)]
 pub struct StateText;
-/// A text of the VFX panel that [`update_extra_texts`] keeps in step with the model.
+/// A text of the VFX panel that `update_extra_texts` keeps in step with the model.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExtraText {
     /// The GPU time shared by all types (the sort, the frame's kernels).
