@@ -22,7 +22,7 @@ use prism_particles::{
     SpawnKind, StartError,
 };
 
-use crate::params::{ParamSet, ParamValue};
+use crate::params::{ErasedParams, ParamSet, ParamValue, VfxParams};
 use crate::quality::VfxQuality;
 use crate::vfx::Vfx;
 
@@ -247,6 +247,8 @@ pub struct VfxPlayer {
     prewarm: f32,
     params: [Vec4; 4],
     named: Vec<(String, ParamValue)>,
+    /// A typed parameter struct ([`VfxParams`]); its values are the named ones' last word.
+    typed: Option<Box<dyn ErasedParams>>,
     user: u32,
     seed: Option<u32>,
     state: VfxState,
@@ -274,6 +276,7 @@ impl VfxPlayer {
             prewarm: 0.0,
             params: [Vec4::ZERO; 4],
             named: Vec::new(),
+            typed: None,
             user: 0,
             seed: None,
             state: VfxState::Playing,
@@ -344,6 +347,51 @@ impl VfxPlayer {
     /// The value this player sets for the parameter `name`, if it sets one.
     pub fn named_param(&self, name: &str) -> Option<ParamValue> {
         self.named.iter().find(|(n, _)| n == name).map(|(_, v)| *v)
+    }
+
+    /// Plays the [`Vfx`] with a typed parameter struct ([`VfxParams`]); change it later with
+    /// [`params_mut`](Self::params_mut).
+    pub fn with_params_of<T: VfxParams>(mut self, params: T) -> Self {
+        self.typed = Some(Box::new(params));
+        self
+    }
+
+    /// The player's typed parameters, to read and write in place:
+    /// `player.params_mut::<ExplosionParams>().intensity = 3.0`. Starts from `T::default()` when
+    /// the player has none, or has another type (which is replaced). The values reach the
+    /// shaders and tracks the same frame, as the named parameters do.
+    pub fn params_mut<T: VfxParams + Default>(&mut self) -> &mut T {
+        let right_type = self.typed.as_ref().is_some_and(|t| t.as_any().is::<T>());
+        if !right_type {
+            self.typed = Some(Box::new(T::default()));
+        }
+        self.typed
+            .as_mut()
+            .and_then(|t| t.as_any_mut().downcast_mut::<T>())
+            .expect("the typed parameters were just set to `T`")
+    }
+
+    /// The player's typed parameters, if it has some of type `T`.
+    pub fn params_of<T: VfxParams>(&self) -> Option<&T> {
+        self.typed
+            .as_ref()
+            .and_then(|t| t.as_any().downcast_ref::<T>())
+    }
+
+    /// Writes the typed parameters over the named ones.
+    fn sync_typed(&mut self) {
+        if let Some(t) = &self.typed {
+            for (name, value) in t.named() {
+                match self.named.iter_mut().find(|(n, _)| n == name) {
+                    Some(slot) => {
+                        if slot.1 != value {
+                            slot.1 = value;
+                        }
+                    }
+                    None => self.named.push((name.to_string(), value)),
+                }
+            }
+        }
     }
 
     /// A free `u32` for the game (`in.instance.user`).
@@ -632,7 +680,7 @@ pub(crate) fn build(app: &mut App) {
         )
         .add_systems(
             PreUpdate,
-            (hot_reload, players)
+            (hot_reload, sync_typed_params, players)
                 .chain()
                 .in_set(VfxPlayerSystems::Players),
         )
@@ -641,6 +689,16 @@ pub(crate) fn build(app: &mut App) {
             PreUpdate,
             sync_emitter_quality.before(ParticleSystems::Tick),
         );
+}
+
+/// Writes every player's typed parameters ([`VfxParams`]) over its named ones, before the
+/// players read them.
+fn sync_typed_params(mut players: Query<&mut VfxPlayer>) {
+    for mut p in &mut players {
+        if p.bypass_change_detection().typed.is_some() {
+            p.sync_typed();
+        }
+    }
 }
 
 /// Keeps the spawn multiplier of the `ParticleEmitter` entities equal to the VFX quality's.
@@ -1496,5 +1554,75 @@ pub(crate) fn hot_reload(
             rts.defined.remove(&key);
             info!("Vfx {id:?} reloaded: an emitter type changed, its players start over");
         }
+    }
+}
+
+#[cfg(test)]
+mod typed_params_tests {
+    use super::*;
+
+    #[derive(Clone, Default, Debug, PartialEq)]
+    struct Blast {
+        color: LinearRgba,
+        intensity: f32,
+    }
+
+    impl VfxParams for Blast {
+        fn named(&self) -> Vec<(&'static str, ParamValue)> {
+            vec![
+                ("color", self.color.into()),
+                ("intensity", self.intensity.into()),
+            ]
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct Other(f32);
+
+    impl VfxParams for Other {
+        fn named(&self) -> Vec<(&'static str, ParamValue)> {
+            vec![("scale", self.0.into())]
+        }
+    }
+
+    #[test]
+    fn typed_parameters_become_named_ones_and_win_over_them() {
+        let mut p = VfxPlayer::new(Handle::<Vfx>::default())
+            .with_param("intensity", 1.0f32)
+            .with_param("extra", 5.0f32)
+            .with_params_of(Blast {
+                color: LinearRgba::RED,
+                intensity: 3.0,
+            });
+        // Nothing is written until the system syncs them (it runs every frame).
+        assert_eq!(p.named_param("color"), None);
+        p.sync_typed();
+        assert_eq!(
+            p.named_param("color"),
+            Some(ParamValue::Color(LinearRgba::RED))
+        );
+        assert_eq!(p.named_param("intensity"), Some(ParamValue::Float(3.0)));
+        assert_eq!(p.named_param("extra"), Some(ParamValue::Float(5.0)));
+
+        // In place, through the struct.
+        p.params_mut::<Blast>().intensity = 9.0;
+        p.sync_typed();
+        assert_eq!(p.named_param("intensity"), Some(ParamValue::Float(9.0)));
+        assert_eq!(p.params_of::<Blast>().map(|b| b.intensity), Some(9.0));
+        assert!(p.params_of::<Other>().is_none());
+    }
+
+    #[test]
+    fn params_mut_starts_from_the_default_and_replaces_another_type() {
+        let mut p = VfxPlayer::new(Handle::<Vfx>::default());
+        assert_eq!(*p.params_mut::<Blast>(), Blast::default());
+        p.params_mut::<Blast>().intensity = 2.0;
+        assert_eq!(p.params_mut::<Blast>().intensity, 2.0, "kept between calls");
+        p.params_mut::<Other>().0 = 4.0;
+        assert!(p.params_of::<Blast>().is_none(), "another type replaces it");
+        // A clone of the player keeps its typed parameters, and Debug shows them.
+        let q = p.clone();
+        assert_eq!(q.params_of::<Other>().map(|o| o.0), Some(4.0));
+        assert!(format!("{q:?}").contains("scale"), "{q:?}");
     }
 }

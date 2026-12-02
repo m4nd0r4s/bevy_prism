@@ -221,6 +221,17 @@ fn running_after_play(gpu: &mut GpuTestContext, vfx: &Handle<Vfx>) {
     running(gpu, "steady");
 }
 
+#[derive(Clone)]
+struct SceneParams {
+    color: LinearRgba,
+}
+
+impl VfxParams for SceneParams {
+    fn named(&self) -> Vec<(&'static str, ParamValue)> {
+        vec![("color", self.color.into())]
+    }
+}
+
 #[prism_test]
 fn parameters_reach_the_slots_the_tracks_and_the_module(gpu: &mut GpuTestContext) {
     setup(gpu);
@@ -253,7 +264,8 @@ fn parameters_reach_the_slots_the_tracks_and_the_module(gpu: &mut GpuTestContext
     let blue = LinearRgba::new(0.0, 0.5, 1.0, 1.0);
     play(gpu, &vfx, Vec3::ZERO);
     gpu.world_mut().spawn((
-        VfxPlayer::new(vfx.clone()).with_param("color", blue),
+        // The typed struct (`VfxParams`) instead of `with_param("color", ..)`.
+        VfxPlayer::new(vfx.clone()).with_params_of(SceneParams { color: blue }),
         Transform::from_xyz(1.0, 0.0, 0.0),
     ));
     running(gpu, "probe");

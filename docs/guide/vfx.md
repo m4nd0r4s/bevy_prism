@@ -748,6 +748,24 @@ A parameter has a name, a type (`f32`, `Vec2`, `Vec3`, `Vec4`, color) and a defa
 | **Track fields** | `color: Param("color")`, `intensity_scale: Param("intensity")`, `amplitude: Param(..)`, `size: Param(..)`; builders `color_param`, `intensity_param` | player (CPU, every frame) |
 | **Module fields** | `bind: { "glow": "intensity" }` / `VfxEmitter::bind("glow", "intensity")`: the module's `#[param]` follows the parameter through the module's `set_field` (a uniform write) | **the whole Vfx** (set-level): a module asset is one params uniform, shared by every player |
 
+**A typed struct instead of strings** (`VfxParams`, no derive: a system's parameter list is data): implement one method by hand and let the compiler check the fields.
+
+```rust
+#[derive(Clone, Default)]
+struct ExplosionParams { color: LinearRgba, intensity: f32 }
+impl VfxParams for ExplosionParams {
+    fn named(&self) -> Vec<(&'static str, ParamValue)> {
+        vec![("color", self.color.into()), ("intensity", self.intensity.into())]
+    }
+}
+commands.spawn(VfxPlayer::new(h).with_params_of(ExplosionParams { color: LinearRgba::RED, intensity: 2.0 }));
+fn later(mut players: Query<&mut VfxPlayer>) {
+    for mut p in &mut players { p.params_mut::<ExplosionParams>().intensity = 3.0; }   // from T::default() if it had none
+}
+```
+
+The player writes the struct's values over its named ones every frame (so they win for the same name), and everything above applies: slots, tracks, errors for a name the Vfx does not have. `params_of::<T>()` reads it back.
+
 `VfxSetParams` (a resource) sets a parameter for the whole Vfx: `set_params.set(&handle, "intensity", 2.0)` rewrites the bound module fields of every player at once (a studio's one knob for a look). The types must agree (a color fits a `vec4` field and the other way round); a mismatch in a file is a load error.
 
 ### Tracks
@@ -790,7 +808,7 @@ A file that fails to load leaves the last good asset in place and logs the error
 
 ### What is not here
 
-Per-player values for a **module** field (the module is shared: use the instance slots), a typed `VfxParams` struct (`params_mut::<T>()` of the proposal), a `SurfaceMaterial` driven by a track, `Collide::Colliders` and per-emitter events in `.vfx.ron` (done in V5: section 22), save-back from the inspector and the timeline (V6), and Prism's own decal (prism-0cz.8) are not part of V4; see "Deviations (V4)" in the [proposal](../vfx-particles-proposal.md).
+Per-player values for a **module** field (the module is shared: use the instance slots), a `SurfaceMaterial` driven by a track, `Collide::Colliders` and per-emitter events in `.vfx.ron` (done in V5: section 22), save-back from the inspector and the timeline (V6), and Prism's own decal (prism-0cz.8) are not part of V4; see "Deviations (V4)" in the [proposal](../vfx-particles-proposal.md).
 
 ## 22. The world: colliders, force fields, hooks, events, neighbours
 

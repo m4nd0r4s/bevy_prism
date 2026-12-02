@@ -138,7 +138,7 @@ pub use bind::VfxSetParams;
 #[allow(deprecated)]
 pub use effect::ParticleEffect;
 pub use effect::{ParticleEffectStats, VfxRuntime};
-pub use params::{ParamDef, ParamSlot, ParamType, ParamValue};
+pub use params::{ParamDef, ParamSlot, ParamType, ParamValue, VfxParams};
 pub use player::{
     EmitterSet, PlayVfx, StopMode, VfxCommands, VfxPart, VfxPlayer, VfxPlayerSystems, VfxSource,
     VfxState,
@@ -250,8 +250,8 @@ pub mod prelude {
         LightTrack, Lod, MeshFlashTrack, ParamValue, ParticleEffectStats, PlayVfx, PostPulseTarget,
         PostPulseTrack, PrismVfxPlugin, QualityLevel, Scalar, StopMode, Track, Vfx, VfxBuffers,
         VfxCollide, VfxCollision, VfxCommands, VfxEmitter, VfxEvent, VfxMaterialAppExt,
-        VfxModuleAppExt, VfxPart, VfxPlayer, VfxQuality, VfxRender, VfxSetParams, VfxSort,
-        VfxState,
+        VfxModuleAppExt, VfxParams, VfxPart, VfxPlayer, VfxQuality, VfxRender, VfxSetParams,
+        VfxSort, VfxState,
     };
     pub use prism_particles::prelude::*;
 }

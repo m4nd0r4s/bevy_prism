@@ -890,3 +890,7 @@ Polish pass 2 ("modules, assets and systems"), as built. Guide: [`docs/guide/vfx
 **Errors (prism-9g0.33.16)**
 
 - The premise held only partly: the shader watch did report a missing `prism_generated` module, but after its 60-frame grace and without saying which module the file should import. `prism_particles::imports` now scans a module's WESL when it loads, and reports a `prism_generated::<x>` import that no module registered within five frames, as a `ShaderError` with the expected name (`prism_generated::<snake_case struct name>` or `name = ..`; the world module when the module has a world pass).
+
+**Typed parameters (prism-9g0.40)**
+
+- `VfxParams` is a trait with one method (`named() -> Vec<(&'static str, ParamValue)>`), implemented by hand as §3.2 says (no derive). `VfxPlayer::{with_params_of, params_mut::<T>, params_of::<T>}`; the player keeps a type-erased clone-able box and a `PreUpdate` system (`sync_typed_params`, before the players) writes its values over the named ones every frame, so a typed value wins for the same name and the rest of the machinery (slots, tracks, reports) is unchanged. `params_mut` is `T::default()` when there is none (and replaces another type). A typed struct that names a parameter the Vfx lacks is reported once like a named one.

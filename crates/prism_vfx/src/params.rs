@@ -20,6 +20,75 @@ use bevy::prelude::Color;
 use prism_material::fields::{MatType, MatValue};
 use prism_particles::fields::FieldValue;
 
+/// A plain struct of a [`Vfx`](crate::Vfx)'s parameters, written by the game instead of
+/// `with_param(name, value)` strings. A system's parameter list is data, so there is no derive:
+/// implement [`named`](Self::named) by hand and let the compiler check the fields.
+///
+/// ```
+/// use bevy::color::LinearRgba;
+/// use prism_vfx::{ParamValue, VfxParams};
+///
+/// #[derive(Clone, Default)]
+/// struct ExplosionParams {
+///     color: LinearRgba,
+///     intensity: f32,
+/// }
+///
+/// impl VfxParams for ExplosionParams {
+///     fn named(&self) -> Vec<(&'static str, ParamValue)> {
+///         vec![("color", self.color.into()), ("intensity", self.intensity.into())]
+///     }
+/// }
+///
+/// let p = ExplosionParams { color: LinearRgba::RED, intensity: 3.0 };
+/// assert_eq!(p.named()[1], ("intensity", ParamValue::Float(3.0)));
+/// ```
+///
+/// A [`VfxPlayer`](crate::VfxPlayer) holds one: [`with_params_of`](crate::VfxPlayer::with_params_of)
+/// at spawn, [`params_mut`](crate::VfxPlayer::params_mut) afterwards
+/// (`player.params_mut::<ExplosionParams>().intensity = 3.0`). Its values are written to the
+/// player's named parameters every frame, so they win over `with_param` for the same name; a name
+/// the Vfx does not have, or a value of another type, is reported once like a named one.
+pub trait VfxParams: Clone + Send + Sync + 'static {
+    /// The parameters' names and values, one entry per field.
+    fn named(&self) -> Vec<(&'static str, ParamValue)>;
+}
+
+/// A [`VfxParams`] with its type erased, held by a player.
+pub(crate) trait ErasedParams: Send + Sync + 'static {
+    fn clone_box(&self) -> Box<dyn ErasedParams>;
+    fn named(&self) -> Vec<(&'static str, ParamValue)>;
+    fn as_any(&self) -> &dyn std::any::Any;
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
+}
+
+impl<T: VfxParams> ErasedParams for T {
+    fn clone_box(&self) -> Box<dyn ErasedParams> {
+        Box::new(self.clone())
+    }
+    fn named(&self) -> Vec<(&'static str, ParamValue)> {
+        VfxParams::named(self)
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+impl Clone for Box<dyn ErasedParams> {
+    fn clone(&self) -> Self {
+        self.clone_box()
+    }
+}
+
+impl fmt::Debug for dyn ErasedParams {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_map().entries(self.named()).finish()
+    }
+}
+
 /// How many floats the per-instance parameters hold (four `vec4`s).
 pub const PARAM_FLOATS: usize = 16;
 
