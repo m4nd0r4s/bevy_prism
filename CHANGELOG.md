@@ -21,6 +21,7 @@ VFX & particles (v0.6.0, in progress): sessions V1, "Core DX" (prism-9g0.2), V2,
 - **`PostPulse` by effect name** (`effect: "blast_flash"`): one post effect's `#[weight]` among several, through `PostEffectRegistry`, `PostEffect::set_weight` and `PostPulseTarget::with_effect_rest` (prism-9g0.42).
 - **Screen-size LOD**: `Lod::with_screen_size(radius, cull_below, reduce_below)` (`.vfx.ron`: `radius`, `cull_below`, `reduce_below`), from the field of view; `LodCamera`, `Lod::evaluate` (prism-9g0.43).
 - **`VfxParams`**: a typed struct of parameters for a player, `with_params_of(..)` and `params_mut::<T>()` (prism-9g0.40).
+- Moved to post-v0.6.0: prism-9g0.31 (frame-exact seek), prism-9g0.33.2 (several typed event types, `emit_event` from `update()`) and prism-9g0.33.4 (typed payload through sub-emitter events), each with its reason in the bead and in "Deviations (polish)".
 - Changed: `LutKind` carries the sample count and value type; `ParticleCurve<T>` is generic over `CurveValue`.
 
 **Polish pass 1, "GPU, render and world"** (prism-9g0.33):

@@ -813,7 +813,7 @@ A file that fails to load leaves the last good asset in place and logs the error
 
 ### What is not here
 
-`Collide::Colliders` and per-emitter events in `.vfx.ron` (done in V5: section 22), save-back from the inspector and the timeline (V6), and Prism's own decal (prism-0cz.8) are not part of V4; see "Deviations (V4)" in the [proposal](../vfx-particles-proposal.md).
+Prism's own decal (prism-0cz.8), a frame-exact `seek` (prism-9g0.31), several typed event types per module and `emit_event` from `update()` or `spawn()` (prism-9g0.33.2), and a typed payload through sub-emitter events (prism-9g0.33.4) are not built; see "Deviations (V4)" and "Deviations (polish)" in the [proposal](../vfx-particles-proposal.md).
 
 ## 22. The world: colliders, force fields, hooks, events, neighbours
 
