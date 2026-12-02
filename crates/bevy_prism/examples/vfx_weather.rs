@@ -16,6 +16,11 @@
 //!   `ParticleEvent<RainHit>` messages. The example turns them into the numbers on screen: how many
 //!   drops hit which surface (what an audio system would play).
 //!
+//! - **Snow** (`S` toggles it; `assets/vfx/weather_snow.wesl`): the same machinery with slower,
+//!   larger flakes that wobble in a curl noise and **stick** where they land (the emitter's response
+//!   is `ParticleCollision::sticking()`): the roof, the crates and the boulder turn white. A second
+//!   emitter set (`snow`) plays alongside the rain.
+//!
 //! Check (`PRISM_EXIT_AFTER=200`, fixed 1/60 s step), by counters and by reading the rain back:
 //! 1. **collisions spawn splashes**: the rain's collision counter is large and the splash type
 //!    spawned three droplets per collision (within the readback skew);
@@ -25,7 +30,11 @@
 //! 3. **the wind shifts the mean velocity**: the drops' mean horizontal velocity in calm air and
 //!    in the gust;
 //! 4. **GPU events reach the CPU**: messages arrived for the ground and for the roof, every one that
-//!    was written was delivered, and no event was lost (`lost == 0`).
+//!    was written was delivered, and no event was lost (`lost == 0`);
+//! 5. **snow sticks**: the script turns the snow on at frame 45 (a prewarmed player, so the flakes
+//!    that fell for four seconds are already down); the roof's pixels, seen from above, go from
+//!    the dark slate to white (mean luma before and after), and a readback finds flakes at rest on
+//!    the roof's top face.
 //!
 //!   cargo run -p bevy_prism --example vfx_weather --release
 //!   PRISM_EXIT_AFTER=200 cargo run -p bevy_prism --example vfx_weather   # exits and prints PASS
@@ -33,7 +42,8 @@ use std::time::Duration;
 
 use bevy::prelude::*;
 use bevy_prism::example::{
-    ExampleCaptureCamera, ExampleCheck, PrismExamplePlugin, fixed_step_under_check,
+    ExampleCaptureCamera, ExampleCaptures, ExampleCheck, PrismExamplePlugin,
+    fixed_step_under_check, world_to_capture,
 };
 use bevy_prism::material::Blend;
 use bevy_prism::particles::types::ParticleCore;
@@ -42,6 +52,7 @@ use bevy_prism::prelude::*;
 
 static RAIN: EmitterType = EmitterType::new("rain");
 static SPLASH: EmitterType = EmitterType::new("splash");
+static SNOW: EmitterType = EmitterType::new("snow");
 
 /// What the rain module's hook sends to the CPU for each drop that hits something.
 #[gpu_type(auto_pad)]
@@ -85,6 +96,30 @@ struct Splash {
     size: f32,
 }
 
+/// Snow: flakes born in a box over the shed's end of the yard, falling slowly and wobbling.
+#[derive(ParticleModule, Asset, TypePath, Clone)]
+#[particles(
+    name = "weather_snow",
+    shader = "vfx/weather_snow.wesl",
+    capacity = 32768,
+    collide = Colliders,
+    fields
+)]
+struct Snow {
+    #[param]
+    half_x: f32,
+    #[param]
+    half_z: f32,
+    #[param]
+    top: f32,
+    #[param]
+    fall: f32,
+    #[param]
+    size: f32,
+    #[param]
+    wobble: f32,
+}
+
 const TAG_GROUND: u32 = 1;
 const TAG_ROOF: u32 = 2;
 const TAG_CRATE: u32 = 3;
@@ -95,6 +130,12 @@ const FRAME: f32 = 1.0 / 60.0;
 /// The shed's roof: center, half extents.
 const ROOF: Vec3 = Vec3::new(0.0, 3.0, 0.0);
 const ROOF_HALF: Vec3 = Vec3::new(3.2, 0.08, 2.2);
+/// Frames the script looks at the roof before the snow, turns the snow on, looks again and reads
+/// the flakes back.
+const ROOF_BEFORE: u32 = 40;
+const SNOW_ON: u32 = 45;
+const ROOF_AFTER: u32 = 90;
+const SNOW_READ: u32 = 96;
 /// Frame the gust starts at, and the frames the script reads the rain back at.
 const GUST_FRAME: u32 = 100;
 const CALM_READ: u32 = 90;
@@ -126,11 +167,21 @@ struct Sample {
     underground: u32,
 }
 
+/// The snow: its emitter set, and the player while it snows.
+#[derive(Resource, Default)]
+struct Snowfall {
+    set: Handle<EmitterSet>,
+    player: Option<Entity>,
+}
+
 #[derive(Resource, Default)]
 struct Script {
     frame: u32,
     calm: Option<Sample>,
     gust: Option<Sample>,
+    /// The roof's mean luma before and after the snow, and the flakes at rest on its top face.
+    roof: [Option<f32>; 2],
+    resting: Option<u32>,
 }
 
 fn main() -> AppExit {
@@ -152,10 +203,15 @@ fn main() -> AppExit {
     .insert_resource(ClearColor(Color::srgb(0.02, 0.03, 0.06)))
     .init_resource::<Script>()
     .init_resource::<Mixer>()
+    .init_resource::<Snowfall>()
     .add_vfx_module::<Rain>()
     .add_vfx_module::<Splash>()
+    .add_vfx_module::<Snow>()
     .add_systems(Startup, (setup, scene))
-    .add_systems(Update, (gusts, hear, hud, read_back, verify).chain())
+    .add_systems(
+        Update,
+        (gusts, snow_toggle, hear, hud, read_back, read_snow, look_at_the_roof, verify).chain(),
+    )
     .run()
 }
 
@@ -165,6 +221,8 @@ fn setup(
     mut sets: ResMut<Assets<EmitterSet>>,
     mut rains: ResMut<Assets<Rain>>,
     mut splashes: ResMut<Assets<Splash>>,
+    mut snows: ResMut<Assets<Snow>>,
+    mut snowfall: ResMut<Snowfall>,
     mut std_mat: ResMut<Assets<StdParticleMaterial>>,
 ) {
     let rain_material = std_mat
@@ -203,6 +261,31 @@ fn setup(
                 .with_stats(),
         )
         .expect("the splash module is registered");
+    let snow_material = std_mat
+        .add(StdParticleMaterial::default().with_blend(Blend::Additive).with_emissive_scale(2.4));
+    types
+        .define(
+            &SNOW,
+            Emitter::new(snows.add(Snow {
+                half_x: 8.0,
+                half_z: 5.0,
+                top: 6.0,
+                fall: 1.5,
+                size: 0.06,
+                wobble: 2.2,
+            }))
+            .capacity(32768)
+            .budget(32768)
+            .spawn(Spawn::rate(2600.0))
+            .max_lifetime(9.0)
+            // A flake stops dead where it lands and stays until its life ends.
+            .collision(ParticleCollision { event_speed: 0.0, ..ParticleCollision::sticking() })
+            .collide([Collide::Colliders])
+            .render(ParticleRender::billboard(snow_material))
+            .with_stats(),
+        )
+        .expect("the snow module is registered");
+    snowfall.set = sets.add(EmitterSet::new().emitter_of("snow", SNOW));
     commands.spawn((
         VfxPlayer::new(
             sets.add(EmitterSet::new().emitter_of("rain", RAIN).emitter_of("splash", SPLASH)),
@@ -213,6 +296,33 @@ fn setup(
     ));
     // The wind: calm until the script raises it. Gusting (turbulence), blowing toward +x.
     commands.spawn((ForceField::wind(Vec3::X, 0.0).turbulence(0.35, 0.16).coupling(1.7), Gust));
+}
+
+/// `S` turns the snow on and off; under the check the script turns it on at `SNOW_ON`. The player
+/// is prewarmed, so the first flakes have already fallen and stuck.
+fn snow_toggle(
+    mut commands: Commands,
+    keys: Res<ButtonInput<KeyCode>>,
+    script: Res<Script>,
+    mut snowfall: ResMut<Snowfall>,
+) {
+    let scripted = std::env::var_os("PRISM_EXIT_AFTER").is_some() && script.frame == SNOW_ON;
+    if !(keys.just_pressed(KeyCode::KeyS) || scripted) {
+        return;
+    }
+    match snowfall.player.take() {
+        Some(e) => commands.entity(e).despawn(),
+        None => {
+            snowfall.player = Some(
+                commands
+                    .spawn((
+                        VfxPlayer::new(snowfall.set.clone()).looping().with_prewarm(4.0),
+                        Transform::default(),
+                    ))
+                    .id(),
+            );
+        }
+    }
 }
 
 fn gusts(script: Res<Script>, time: Res<Time>, mut field: Single<&mut ForceField, With<Gust>>) {
@@ -320,7 +430,8 @@ fn scene(
         Camera3d::default(),
         ExampleCaptureCamera,
         Msaa::Off,
-        Transform::from_xyz(1.0, 2.4, 12.5).looking_at(Vec3::new(0.0, 1.9, 0.0), Vec3::Y),
+        // High enough to see the roof's top face, where the snow collects.
+        Transform::from_xyz(1.0, 5.2, 12.5).looking_at(Vec3::new(0.0, 2.2, 0.0), Vec3::Y),
         DistanceFog {
             color: Color::srgb(0.03, 0.04, 0.08),
             falloff: FogFalloff::Exponential { density: 0.028 },
@@ -386,6 +497,64 @@ fn read_back(mut commands: Commands, mut script: ResMut<Script>, types: Res<Part
     }
 }
 
+/// The flakes at rest on the roof's top face (a readback of the snow's particles).
+fn read_snow(mut commands: Commands, script: Res<Script>, types: Res<ParticleTypes>) {
+    if script.frame != SNOW_READ {
+        return;
+    }
+    let Some(buffers) = types.buffers(&SNOW) else { return };
+    commands.readback(buffers.particles()).once().observe(
+        |ev: On<GpuRead<ParticleCore>>, mut script: ResMut<Script>| {
+            let top = ROOF.y + ROOF_HALF.y;
+            let n = ev
+                .data()
+                .iter()
+                .filter(|p| {
+                    p.life > 0.0
+                        && p.vel.length() < 0.05
+                        && (p.pos.y - top).abs() < 0.15
+                        && (p.pos.x - ROOF.x).abs() < ROOF_HALF.x
+                        && (p.pos.z - ROOF.z).abs() < ROOF_HALF.z
+                })
+                .count();
+            script.resting = Some(n as u32);
+        },
+    );
+}
+
+/// The roof's mean luma in a capture of the camera that sees its top face, before and after the
+/// snow.
+fn look_at_the_roof(
+    mut commands: Commands,
+    mut caps: ResMut<ExampleCaptures>,
+    mut script: ResMut<Script>,
+    cam: Single<(&Camera, &GlobalTransform), With<ExampleCaptureCamera>>,
+    window: Single<&Window, With<bevy::window::PrimaryWindow>>,
+) {
+    if std::env::var_os("PRISM_EXIT_AFTER").is_none() {
+        return;
+    }
+    for (name, at) in [("roof0", ROOF_BEFORE), ("roof1", ROOF_AFTER)] {
+        if script.frame == at {
+            caps.request(&mut commands, name);
+        }
+    }
+    for (i, name) in ["roof0", "roof1"].into_iter().enumerate() {
+        if script.roof[i].is_none()
+            && let Some(img) = caps.get(name)
+            && let Some(at) = world_to_capture(
+                (cam.0, cam.1),
+                &window,
+                img,
+                ROOF + Vec3::new(0.0, ROOF_HALF.y, 0.0),
+            )
+        {
+            let c = bevy_prism::example::mean_color(img, at, 60.0);
+            script.roof[i] = Some(0.2126 * c.red + 0.7152 * c.green + 0.0722 * c.blue);
+        }
+    }
+}
+
 fn sample(core: &[ParticleCore]) -> Sample {
     let mut s = Sample::default();
     let mut vx = 0.0;
@@ -421,6 +590,11 @@ fn verify(
         return;
     }
     let (Some(calm), Some(gust)) = (script.calm, script.gust) else { return };
+    let (Some(roof0), Some(roof1), Some(resting)) =
+        (script.roof[0], script.roof[1], script.resting)
+    else {
+        return;
+    };
     let rain = types.counters(&RAIN).unwrap_or_default();
     let splash = types.counters(&SPLASH).unwrap_or_default();
     let events = types.event_stats(&RAIN).unwrap_or_default();
@@ -446,13 +620,15 @@ fn verify(
         && u64::from(mixer.total) == events.delivered
         && events.written >= events.delivered
         && events.written - events.delivered < 4000;
+    // 5. Snow sticks: the roof is dark slate before, white after, and flakes rest on its top face.
+    let snow_ok = roof1 > roof0 + 0.12 && roof1 > 1.8 * roof0 && resting > 100;
     let latency = mixer.age_sum as f32 / mixer.total.max(1) as f32;
     check.set(
-        splash_ok && hold_ok && wind_ok && events_ok,
+        splash_ok && hold_ok && wind_ok && events_ok && snow_ok,
         format!(
             "collisions {} -> splash droplets {} (ratio {ratio:.3}); drops: calm {:?} / gust {:?}; \
              typed events: delivered {} of {} written, lost {}, mean age {latency:.1} frames, ground {} \
-             roof {} crates {} boulder {} lamp {}",
+             roof {} crates {} boulder {} lamp {}; roof luma before / after the snow {roof0:.3} / {roof1:.3}, {resting} flakes at rest on it",
             rain.collisions, splash.born, calm, gust, events.delivered, events.written, events.lost,
             mixer.by_tag[1], mixer.by_tag[2], mixer.by_tag[3], mixer.by_tag[4], mixer.by_tag[5],
         ),

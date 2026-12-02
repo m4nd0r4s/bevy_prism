@@ -907,6 +907,12 @@ fn on_collide(in: CollideInput, p: Particle) -> Particle {
 
 One event type per module (put a `kind` in the payload for more). **Latency**: the events cross in a ring buffer through a readback that never stalls the frame, so they arrive **about 2 frames** (up to 3) after the frame the GPU wrote them in; several frames' events can arrive together, and the order across particles is not deterministic. `ParticleEvent::frame` is the `FrameCount` they were written in and `age` how old they are on arrival (the `vfx_weather` check measures a mean of 2.0). **Capacity**: the ring holds `capacity` records (256 by default, `Emitter::event_capacity` overrides); an event the CPU did not read before the ring wrapped is **lost and counted**: `ParticleTypes::event_stats(&ty)` is `{ written, delivered, lost, readbacks }` and a `warn!` names the type once (`delivered + lost == written` once the last readback arrives). Size the ring for the events of a few frames (a prewarm step writes a whole 0.1 s at once). `Emitter::events(["RainHit"])` turns the module's event on or off per emitter (`[]` is off); `add_particle_event::<T>()` is not needed: `add_particle_module` registers the message.
 
+### Snow: the same machinery, with `stick`
+
+`vfx_weather` also snows (`S` toggles it): a module like the rain with slower, larger flakes that wobble in `forces::curl_noise`, and an emitter whose response is `ParticleCollision::sticking()`. A flake that hits a collider stops dead and stays until its life ends; the module's `update()` leaves a flake with no downward velocity alone (only a falling flake feels the wind and the wobble), so the roof, the crates and the boulder collect snow. The snow is a second emitter set (`EmitterSet::new().emitter_of("snow", SNOW)`) played with `with_prewarm(4.0)`, so the first seconds of flakes are already down. Its check compares the roof's mean luma before and after (0.049 to 0.191) and reads back the flakes at rest on the roof (582).
+
+![vfx_weather_snow](../img/v0.6.0/vfx_weather_snow.png)
+
 ### The neighbours grid
 
 `neighbors(radius = 1.4)` (`dim = 16 | 32 | 64 | 128`, 64 by default) gives the module a **spatial grid** rebuilt every frame by a counting sort (clear, count, `ExclusiveSum`, publish, scatter: about ten dispatches) from the positions of the end of the previous frame, and `update()` two functions:
