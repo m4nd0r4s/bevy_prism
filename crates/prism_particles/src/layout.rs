@@ -470,7 +470,8 @@ impl LayoutDesc {
              // Input of `on_collide`, called when the particle hit an analytic collider faster than\n\
              // the emitter's `event_speed`. `point` and `normal` are the contact (world space; the\n\
              // particle was already moved out and its velocity answered), `speed` the speed along the\n\
-             // normal before the answer, `collider` the collider's index in the world.\n\
+             // normal before the answer, `collider` the collider's index in the world and `tag` its\n\
+             // `ParticleCollider::with_tag` value.\n\
              struct CollideInput {{\n\
              \x20   index: u32,\n\
              \x20   seed: u32,\n\
@@ -483,6 +484,7 @@ impl LayoutDesc {
              \x20   normal: vec3<f32>,\n\
              \x20   speed: f32,\n\
              \x20   collider: u32,\n\
+             \x20   tag: u32,\n\
              }}\n\n\
              // Input of `on_death`, called once when the particle dies (of old age, or killed by a\n\
              // collision: `killed`), before its slot is freed.\n\

@@ -116,6 +116,9 @@ pub struct ParticleCollider {
     pub shape: ColliderShape,
     /// The layers the collider is on.
     pub layers: ParticleLayers,
+    /// A number of your own that an `on_collide` hook reads as `in.tag` (what kind of surface it
+    /// is: wet ground, a roof, metal), `0` by default.
+    pub tag: u32,
 }
 
 impl ParticleCollider {
@@ -148,10 +151,17 @@ impl ParticleCollider {
         self
     }
 
+    /// A tag for the `on_collide` hook (`in.tag`): what kind of surface this is.
+    pub fn with_tag(mut self, tag: u32) -> Self {
+        self.tag = tag;
+        self
+    }
+
     fn new(shape: ColliderShape) -> Self {
         Self {
             shape,
             layers: ParticleLayers::ALL,
+            tag: 0,
         }
     }
 }
@@ -433,6 +443,7 @@ fn gather(
         gc.rx = m.row(0);
         gc.id = nc as u32;
         gc.ry = m.row(1);
+        gc.tag = c.tag;
         gc.rz = m.row(2);
         world.colliders[nc] = gc;
         nc += 1;

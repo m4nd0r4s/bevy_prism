@@ -98,6 +98,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) 
     var hit_normal = vec3<f32>(0.0, 1.0, 0.0);
     var hit_speed = 0.0;
     var hit_collider = 0xffffffffu;
+    var hit_tag = 0u;
     var killed = false;
     var touched = false;
     for (var k = 0u; k < n; k++) {
@@ -130,6 +131,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) 
             hit_normal = ct.normal;
             hit_speed = speed;
             hit_collider = col.id;
+            hit_tag = col.tag;
         }
     }
     if !touched {

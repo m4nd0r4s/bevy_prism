@@ -436,6 +436,7 @@ pub fn world_source<M: ParticleModule>() -> String {
              \x20           ci.normal = hit_normal;\n\
              \x20           ci.speed = hit_speed;\n\
              \x20           ci.collider = hit_collider;\n\
+             \x20           ci.tag = hit_tag;\n\
              \x20           let q = {user}::on_collide(ci, p);\n\
              \x20           let qc = core_of(q);\n\
              \x20           core.pos = qc.pos;\n\

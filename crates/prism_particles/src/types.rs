@@ -298,8 +298,8 @@ pub struct GpuCollider {
     pub id: u32,
     /// Row 1 of the world-to-local rotation.
     pub ry: Vec3,
-    /// Reserved.
-    pub flags: u32,
+    /// The collider's user tag (`ParticleCollider::with_tag`): what a hook reads as `in.tag`.
+    pub tag: u32,
     /// Row 2 of the world-to-local rotation.
     pub rz: Vec3,
 }
