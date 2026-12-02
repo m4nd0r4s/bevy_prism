@@ -1,6 +1,8 @@
 # GPU particles: `prism_particles` and `prism_vfx`
 
-Particles are two crates. **`prism_particles`** is the simulation primitive: the particle buffers, the generated simulation kernel (spawn, update, events), scene collision, compaction, sorting, instanced drawing, the WESL block library, a ready-made material, and the **arena** that batches every instance of an emitter type into one set of dispatches. **`prism_vfx`** is the lifecycle layer on top of it: `VfxPlayer` (play once, loop, attach, stop, prewarm, seek), `EmitterSet`, `VfxCommands` (`emit` and `play_vfx` from gameplay) and the deprecated `ParticleEffect` wrapper; it re-exports the whole primitive, so `use bevy_prism::prelude::*` is all you need. You write a **particle module** in WESL with `spawn()` and `update()`, optionally a **particle layout** for the attributes, describe an **`Emitter`** (the module plus how it spawns, how big its arena is and how it is drawn), and play it. The examples are [`vfx_impacts.rs`](../../crates/bevy_prism/examples/vfx_impacts.rs) (hundreds of impacts per second, one-shots, an attached effect, budgets, culling), [`vfx.rs`](../../crates/bevy_prism/examples/vfx.rs) (fireworks with a sub-emitter, bouncing sparks and a smoke plume) and [`particles.rs`](../../crates/bevy_prism/examples/particles.rs) (1M particles) and [`vfx_trails.rs`](../../crates/bevy_prism/examples/vfx_trails.rs) (ribbons, stretched sparks, mesh debris, lit smoke and a second camera).
+Particles are two crates. **`prism_particles`** is the simulation primitive: the particle buffers, the generated simulation kernel (spawn, update, events), scene collision, compaction, sorting, instanced drawing, the WESL block library, a ready-made material, and the **arena** that batches every instance of an emitter type into one set of dispatches. **`prism_vfx`** is the lifecycle layer on top of it: `VfxPlayer` (play once, loop, attach, stop, prewarm, seek), `EmitterSet`, `VfxCommands` (`emit` and `play_vfx` from gameplay) and the deprecated `ParticleEffect` wrapper; it re-exports the whole primitive, so `use bevy_prism::prelude::*` is all you need. You write a **particle module** in WESL with `spawn()` and `update()`, optionally a **particle layout** for the attributes, describe an **`Emitter`** (the module plus how it spawns, how big its arena is and how it is drawn), and play it. The examples are [`vfx_impacts.rs`](../../crates/bevy_prism/examples/vfx_impacts.rs) (hundreds of impacts per second, one-shots, an attached effect, budgets, culling), [`vfx.rs`](../../crates/bevy_prism/examples/vfx.rs) (fireworks with a sub-emitter, bouncing sparks and a smoke plume) and [`particles.rs`](../../crates/bevy_prism/examples/particles.rs) (1M particles) [`vfx_trails.rs`](../../crates/bevy_prism/examples/vfx_trails.rs) (ribbons, stretched sparks, mesh debris, lit smoke and a second camera) and [`vfx_explosion.rs`](../../crates/bevy_prism/examples/vfx_explosion.rs) (an explosion authored as a `.vfx.ron`: emitters, tracks, parameters, quality, hot reload).
+
+Above the emitters sits the **`Vfx` asset** (section 21): a whole effect (emitters, a light, a shake, a decal, a post pulse, events, named parameters, a distance LOD) built in code or written as `.vfx.ron`, played by `VfxPlayer` from a `Handle<Vfx>`.
 
 ![vfx_impacts](../img/v0.6.0/vfx_impacts.png)
 
@@ -8,7 +10,9 @@ Particles are two crates. **`prism_particles`** is the simulation primitive: the
 
 ![vfx_trails](../img/v0.6.0/vfx_trails.png)
 
-> Baseline: Bevy **0.20.1** and Prism 0.6.0 (unreleased; VFX sessions V1, "Core DX", V2, "Instances", and V3, "Renderers"). The `vfx` feature of `bevy_prism` is on by default, and `PrismPlugins` already includes `PrismVfxPlugin` (which adds `PrismParticlesPlugin`). The design, the roadmap of the next sessions and the deviations of each session are in [`docs/vfx-particles-proposal.md`](../vfx-particles-proposal.md). Both crates only use Prism's public API (compute, `prism_std`, instances, surface materials): they are also a large example of how to put together the pieces of [advanced compute](advanced-compute.md). Not sure which derive you need? See [choosing a contract](contracts.md).
+![vfx_explosion](../img/v0.6.0/vfx_explosion.png)
+
+> Baseline: Bevy **0.20.1** and Prism 0.6.0 (unreleased; VFX sessions V1, "Core DX", V2, "Instances", V3, "Renderers", and V4, "Systems"). The `vfx` feature of `bevy_prism` is on by default, and `PrismPlugins` already includes `PrismVfxPlugin` (which adds `PrismParticlesPlugin`). The design, the roadmap of the next sessions and the deviations of each session are in [`docs/vfx-particles-proposal.md`](../vfx-particles-proposal.md). Both crates only use Prism's public API (compute, `prism_std`, instances, surface materials): they are also a large example of how to put together the pieces of [advanced compute](advanced-compute.md). Not sure which derive you need? See [choosing a contract](contracts.md).
 
 ## 1. A module, an emitter and a player
 
@@ -425,9 +429,9 @@ VfxPlayer::new(blast).with_params([Vec4::new(11.0, 0.0, 0.0, 0.0), Vec4::new(1.7
 
 **`Finished` without a GPU round trip.** When every emitter on a chain (a sub-emitter's parents included) declares `Emitter::max_lifetime(s)`, the player knows the end: stop time + the longest life (+ two frames of margin). Without it the end is found by **readback** (the instance's live count reads 0 in a frame at or after its last spawn, which costs the latency of the readback, usually 1 to 3 frames). `Emitter::max_lifetime` also sizes the culling bounds (section 16).
 
-### Where the `Vfx` asset of V4 fits
+### `VfxPlayer` and the `Vfx` asset
 
-V2 plays an `EmitterSet`; V4's `Vfx` asset (the same system with a duration, named parameters, tracks and LOD, from code or `.vfx.ron`) slots in **without changing the player**. `VfxPlayer::new` takes `impl Into<VfxSource>`, and `VfxSource` is `#[non_exhaustive]` with one variant today (`Emitters(Handle<EmitterSet>)`): V4 adds `Vfx(Handle<Vfx>)` and `From<Handle<Vfx>> for VfxSource`, so `VfxPlayer::new(vfx_handle)` and `commands.play_vfx(vfx_handle, transform)` read the same. Starting a player only needs a set of emitters, which a `Vfx` holds as an `EmitterSet` of its own; the start, the state machine, the `Finished` rules, prewarm, seek and `play_vfx` are shared. What V4 adds on top: tracks (light, camera shake, events), named parameters (`with_param("color", ..)`, mapped onto the four per-instance `params` slots, which are the storage they bind into), LOD, and hot reload.
+`VfxPlayer::new` takes `impl Into<VfxSource>`: a `Handle<EmitterSet>` (the emitters built in code, as above) or a **`Handle<Vfx>`** (section 21: the same emitters plus tracks, named parameters, LOD and quality switches). The start, the state machine, the `Finished` rules, prewarm, seek and `play_vfx` are shared. A root player's own `Transform` is used at once, not last frame's `GlobalTransform`, so the first burst of `play_vfx(handle, Transform::from_xyz(..))` goes out **where it was asked to** (a child's pose comes from the propagation).
 
 ## 15. `emit` from gameplay
 
@@ -583,3 +587,168 @@ Particles draw in **every camera**: split screen (viewports), render-to-texture,
 - **Culling**: a type that declares `Emitter::bounds` gets, for each instance, a bounding sphere (the instance's path plus the declared reach) in its row of the instance table. The CPU still skips the instances that **no** camera sees (they are not drawn, and not simulated with `simulate_when_culled(false)`); the per-camera kernels of a sorted type (or a type with collision) also skip the instances outside **this** view's frustum (`sphere_in_view`, tested against Bevy's `Frustum`; `culling_is_per_view`). An unsorted type is built once per frame for all cameras, so it culls by the union (prism-9g0.35 for per-view culling of it).
 
 A camera with `NoPrismViewJobs` runs none of this and draws the last list another camera built. Cameras that do not render the particles' layer still run the chain (a few dispatches): give them `NoPrismViewJobs` if that matters.
+
+## 21. `Vfx`: an effect as data
+
+A **`Vfx`** is a whole effect: emitters, tracks, named parameters, a distance LOD and per-quality switches, on a timeline (a duration and a loop flag). It has **no derive** (decision D8): it names existing modules and materials. Build it in code or write it as a `.vfx.ron`, and play it with `VfxPlayer::new(handle)` or `commands.play_vfx(handle, transform)`. V2's direct `Emitter` use keeps working. The example is [`vfx_explosion.rs`](../../crates/bevy_prism/examples/vfx_explosion.rs) with [`explosion.vfx.ron`](../../crates/bevy_prism/assets/vfx/explosion.vfx.ron).
+
+![vfx_explosion, at the flash](../img/v0.6.0/vfx_explosion_flash.png)
+
+### In code
+
+```rust
+let explosion = vfxs.add(
+    Vfx::new()
+        .duration(2.5)
+        .param("color", LinearRgba::rgb(1.0, 0.45, 0.1))      // f32, Vec2..Vec4, LinearRgba or Color
+        .param("scale", 1.0f32)
+        .emitter(
+            "sparks",
+            VfxEmitter::new(
+                Emitter::new(sparks.add(Sparks { speed: 14.0 })).capacity(2048)
+                    .spawn(Spawn::burst_at(0.02, 600)).max_lifetime(1.5),
+            )
+            .bind("speed", "scale")                             // module field <- parameter (set-level)
+            .min_quality(QualityLevel::Low),                    // the default: always on
+        )
+        .track(LightTrack::new(ParticleCurve::keys([(0.0, 0.0), (0.03, 80_000.0), (0.5, 0.0)])).color_param("color"))
+        .track(CameraShakeTrack::new(0.4, 0.35))
+        .track(EventTrack::new("ExplosionStarted"))
+        .lod(Lod::new(120.0, 40.0, 0.25)),
+);
+commands.play_vfx(explosion, Transform::from_xyz(0.0, 1.0, 0.0));
+```
+
+`Vfx::emitter(name, impl Into<VfxEmitter>)` takes an `Emitter` directly too. `Spawn::on_death_of("name", n)` refers to the emitters of the same `Vfx`. Everything is also readable (`emitters()`, `tracks()`, `params()`, `param_slots()`), and `Assets<Vfx>::get_mut` edits it live (a reload, below).
+
+### In a file: `.vfx.ron`
+
+```ron
+// assets/vfx/explosion.vfx.ron
+(
+    inherits: "vfx/explosion_base.vfx.ron",       // optional: this file overrides it, field by field
+    duration: 3.2,                                // seconds; without it, the end of the last spawner or track
+    looping: false,
+
+    // Named, typed parameters: Float, Vec2, Vec3, Vec4, Color. In declaration order they are packed
+    // into the four per-instance vec4s: `color` is `in.instance.params[0]`, `scale` is `[1].x`.
+    params: {
+        "color":     Color(Rgba(1.0, 0.42, 0.08, 1.0)),
+        "scale":     Float(1.0),
+        "intensity": Float(1.0),
+    },
+
+    emitters: {
+        "fire": (
+            // `type:` is a registered module: its `name` (snake_case), its Rust type name or its path.
+            // `params:` sets its `#[param]`, `#[curve]` and `#[gradient]` fields by name.
+            module: (
+                type: "explosion_fire",
+                params: (
+                    speed: 3.2,
+                    size_over_life: Smooth([(0.0, 0.5), (0.25, 2.1), (1.0, 2.9)]),   // Keys, Smooth, Constant(v), Linear(a, b)
+                    heat: Keys([(0.0, Rgba(4.0, 3.6, 2.8, 1.0)), (1.0, Rgba(0.1, 0.07, 0.06, 0.0))]),
+                ),
+            ),
+            capacity: 512,  budget: 8192,  emit_slices: 1,  on_budget_full: Skip,  // Skip | Steal
+            spawn: [
+                Bursts([(0.0, 90), (0.1, 70)]),                 // Burst(at: 0.0, count: 10), Bursts([(t, n), ..])
+                Rate(per_second: 90.0, at: 0.05, until: 0.9),   // a window needs both `at` and `until`
+                PerMeter(per_meter: 20.0),
+                OnDeathOf(parent: "rocket", count: 30),
+            ],
+            max_lifetime: 2.0,
+            sort: BackToFront,                                  // None | BackToFront
+            collision: (bounce: 0.35, friction: 0.15, thickness: 0.3, floor: Some(0.0)),
+            bounds: Speed(15.0),                                // Radius(m) | Speed(m/s) | None
+            stats: true,  seed: 7,  simulate_when_culled: true,  max_emits_per_frame: 8192,
+            min_quality: Low,                                   // Low | Medium | High | Epic
+            render: Billboard(material: "materials/vfx_fire.mat.ron"),
+            // Billboard | Stretched(velocity_scale, min_length, max_length) | Oriented | Ribbon,
+            // Mesh(mesh: "models/rocks.glb#Mesh0/Primitive0" | Cuboid(x, y, z) | Sphere(r))
+            bind: { "glow": "intensity" },                      // module field <- parameter
+        ),
+    },
+
+    tracks: {                                                   // a map by name (overridable), or a list
+        "flash":     Light(at: 0.0, min_quality: Medium,
+                           intensity: Keys([(0.0, 0.0), (0.03, 1400000.0), (0.8, 0.0)]),   // seconds
+                           intensity_scale: Param("intensity"), color: Param("color"),
+                           range: 45.0, radius: 0.0, spot_angle: 0.6, offset: (0.0, 1.4, 0.0), shadows: false),
+        "shockwave": MeshFlash(mesh: Sphere(1.0), color: Param("color"), additive: true,
+                               scale: Keys([(0.0, 0.3), (0.45, 8.0)]), alpha: Keys([(0.0, 0.5), (0.45, 0.0)])),
+        "scorch":    Decal(at: 0.1, size: 5.5, hold: 3.0, fade: 2.0, color: Rgba(0.02, 0.015, 0.01, 0.85), texture: "textures/scorch.png"),
+        "pulse":     PostPulse(weight: Keys([(0.0, 0.0), (0.05, 1.0), (0.45, 0.0)])),
+        "shake":     CameraShake(amplitude: 0.8, duration: 0.7, radius: 60.0),
+        "boom":      Event(name: "ExplosionStarted"),
+    },
+
+    lod: (cull_distance: 90.0, reduce_from: 45.0, min_spawn_scale: 0.4),
+)
+```
+
+- **Materials.** `material:` is a `.mat.ron` **path**, an **inline `.mat.ron` body** (a struct with `type:`, `params:`, `variants:`, `blend:`, `parent:`...), or the **name** of a registered particle material (its default values). The `type:` of the chain names the material: `StdParticleMaterial` (`"std_particle_material"`) is always known; others are registered with `app.add_vfx_material::<M>()` (`M: ParticleMaterial + MatFields + Default`). Each emitter type gets its own copy (a pool binds its buffers into it). A file is read through the loader's context, so editing a `.mat.ron` reloads the effect.
+- **Modules.** `type:` names a module registered with **`app.add_vfx_module_data::<M>()`** (like `add_vfx_module`, and `M: Default`, the starting point the file's `params` are applied to). The schema is what `#[derive(ParticleModule)]` generates (`fields()`, `get_field`, `set_field`, the same one the inspector uses): `#[param]` of `f32`, `u32`, `i32`, `Vec2/3/4` (tuples) and colors (`Rgba(..)`, `Srgba(..)`, `Srgb(..)`, `Hex("#rrggbb")`, or a linear tuple), `#[curve]` and `#[gradient]`. Not nameable yet: `#[texture]` (modules do not have it, prism-9g0.8) and a `bool` or custom `GpuType` `#[param]`.
+- **Inheritance.** `inherits: "path"` loads the parent first and this file **overrides it field by field**: structs and maps merge (an emitter, a track, a parameter, `module.params`), a track of the same name and kind merges its fields, and lists (`spawn`) and everything else are replaced. A parameter keeps the parent's place in the slots. The chain is read through the loader's context (editing the parent reloads the children), a cycle or more than 16 levels is an error, and an error in a parent names the parent's file. [`explosion_small.vfx.ron`](../../crates/bevy_prism/assets/vfx/explosion_small.vfx.ron) is a variant in 12 lines.
+- **Errors** name the file, line, column and the **field path**, and suggest the name you meant:
+
+```text
+vfx/bad/field_typo.vfx.ron:4:47: `emitters.core.module.params.lif`: unknown field `lif` (did you mean `life`?); expected: life (`steady` fields)
+vfx/bad/param_ref.vfx.ron:4:68: `tracks.flash.color`: the Vfx has no parameter `colour` (did you mean `color`?); expected: color
+```
+
+A load that fails keeps the last good version of an already loaded asset; a player of a `Vfx` that failed to load logs an error and finishes.
+
+### Parameters
+
+A parameter has a name, a type (`f32`, `Vec2`, `Vec3`, `Vec4`, color) and a default. A player sets its own: `VfxPlayer::new(h).with_param("color", LinearRgba::BLUE)`, `player.set_named_param("scale", 2.0)`; a name the Vfx does not declare, or a value of another type, is reported once (with a suggestion) and ignored. They bind in three places:
+
+| Where | How | Per |
+|---|---|---|
+| **Instance slots** | every parameter is packed (declaration order, never splitting a value across two `vec4`s; at most 16 floats) into the instance's four `vec4`s: `in.instance.params[i]` in the module's WESL (`Vfx::param_slots()` lists them). The V2 API (`with_params`, `set_param(slot, vec4)`) is the raw storage; named values are written over it | player (GPU, batched: two explosions with two colors are one dispatch) |
+| **Track fields** | `color: Param("color")`, `intensity_scale: Param("intensity")`, `amplitude: Param(..)`, `size: Param(..)`; builders `color_param`, `intensity_param` | player (CPU, every frame) |
+| **Module fields** | `bind: { "glow": "intensity" }` / `VfxEmitter::bind("glow", "intensity")`: the module's `#[param]` follows the parameter through the module's `set_field` (a uniform write) | **the whole Vfx** (set-level): a module asset is one params uniform, shared by every player |
+
+`VfxSetParams` (a resource) sets a parameter for the whole Vfx: `set_params.set(&handle, "intensity", 2.0)` rewrites the bound module fields of every player at once (a studio's one knob for a look). The types must agree (a color fits a `vec4` field and the other way round); a mismatch in a file is a load error.
+
+### Tracks
+
+| Track | Does | Notes |
+|---|---|---|
+| `Light` | a pooled `PointLight` (or `SpotLight` with `spot_angle`) | intensity is a `ParticleCurve` in **seconds since the track started**, times `intensity_scale`; color literal or parameter; no shadows by default |
+| `MeshFlash` | a pooled mesh with an unlit `StandardMaterial`: scale and alpha follow curves | `Sphere(r)`, `Cuboid(..)` or a mesh path; `additive: true` for a shockwave. (A `SurfaceMaterial` whose parameters follow curves is a later step.) |
+| `Decal` | Bevy's `ForwardDecal` with a soft procedural scorch or your texture | the camera needs a `DepthPrepass`; it lives on its own, holds `hold` seconds, fades over `fade` and despawns. Prism's own decal attribute is prism-0cz.8 |
+| `PostPulse` | drives the `PostWeight` of every camera with a **`PostPulseTarget { rest }`** | the camera carries the Prism post effects (they draw nothing at weight 0); the weight is `max(rest, strongest active pulse)` |
+| `CameraShake` | adds trauma to every camera with a **`CameraShake`** component | `amplitude` (trauma 0..1), `duration`, optional `radius` falloff; also a `ShakeImpulse` message for a game with its own camera rig |
+| `Event` | a `VfxEvent { name, player, position, time }` **message** | audio goes through this: match the name and play a sound; there is no audio track |
+
+Every track has `at` (seconds into the effect) and `min_quality`. Tracks are a pure function of the player's **clock**: a pause, a time scale and `seek` move them with the particles, a loop plays them again, nothing runs during a prewarm or a hidden fast-forward, and they stop (lights hidden, back to the pool) when the effect is `Finished` or culled by distance.
+
+`CameraShake` is trauma (Eiserloh): `trauma` in `[0, 1]` decays linearly, the shake is `trauma²` times smooth noise on the camera's translation and rotation. It is applied just before the transforms propagate and the camera's own `Transform` is put back right after, so a camera controller sees its own values and the render sees the shaken pose. `VfxQuality::shake_scale` scales it (an accessibility setting).
+
+### Quality and LOD
+
+```rust
+app.insert_resource(VfxQuality::from_level(QualityLevel::Medium));   // Low | Medium | High (default) | Epic
+fn settings(mut q: ResMut<VfxQuality>) { q.set_level(QualityLevel::Epic); }
+```
+
+`VfxQuality { level, spawn_scale, budget_scale, shake_scale }`: `spawn_scale` multiplies every spawner of every player **live** (a burst never rounds down to nothing while it is above zero; Low is 0.25, Epic 1.5); `budget_scale` multiplies the budget of an emitter type **when the type is created** (an arena cannot be resized under live instances, so size budgets for High and expect Low to start with half); `min_quality` on an emitter or a track switches it on from that level (live). A reload that rebuilds types uses the current budget scale.
+
+`lod: (cull_distance, reduce_from, min_spawn_scale)` is per effect and measured from the nearest active camera: between `reduce_from` and `cull_distance` the spawn scale falls linearly to `min_spawn_scale`; past `cull_distance` the player stops spawning, is not drawn and its tracks are off (`VfxPlayer::is_lod_culled()`). Combine it with `Emitter::bounds` (frustum culling) and the budgets.
+
+### Hot reload
+
+Edit a `.vfx.ron` (the watcher is Bevy's `file_watcher`, `bevy_prism/hot_reload`; `AssetServer::reload(path)` does it by hand, as the example's script does) or mutate a `Vfx` asset, and the live players are updated **without a respawn where they can be**:
+
+| What changed | Effect on live players |
+|---|---|
+| a module's `params`, curves, gradients (`module.params`) | the module asset is replaced: a uniform write, no restart, no pipeline rebuild |
+| spawners, `max_lifetime`, `bounds` (some or none unchanged), `collision`, `seed`, `on_budget_full`, `simulate_when_culled`, the duration, tracks, parameter defaults, LOD, `min_quality`, `bind` | applied in place; the players keep their particles and their clocks |
+| the module **type**, `capacity`, `budget`, `emit_slices`, `stats`, `sort`, the renderer or its material (its text, or the `.mat.ron` it names), the mesh, whether it has bounds at all, or the budget scale since the type was made | that effect's types are rebuilt and **its players start over** |
+
+A file that fails to load leaves the last good asset in place and logs the error with its position. `Emitter::structure_key()` and `ParticleTypes::redefine_live` are the pieces this is built on.
+
+### What is not here
+
+Per-player values for a **module** field (the module is shared: use the instance slots), a typed `VfxParams` struct (`params_mut::<T>()` of the proposal), a `SurfaceMaterial` driven by a track, `Collide::Colliders` and per-emitter events in `.vfx.ron` (V5), save-back from the inspector and the timeline (V6), and Prism's own decal (prism-0cz.8) are not part of V4; see "Deviations (V4)" in the [proposal](../vfx-particles-proposal.md).

@@ -159,7 +159,7 @@ BEVY_ASSET_ROOT=crates/bevy_prism PRISM_EXIT_AFTER=700 PRISM_INSPECTOR_CHECK=1 \
   cargo run -p bevy_prism --example particle_curves --features inspector
 ```
 
-**By-name access** (for the VFX panel and `.vfx.ron`): `#[derive(ParticleModule)]` generates `ParticleModule::fields()` (the schema: name, type, `#[param(range)]`), `get_field` and `set_field`, which share `MatType`/`MatValue` with materials, and `add_particle_module` registers the type in the `ParticleModuleRegistry` resource, whose `ModuleEntry` lists the assets and reads and writes a field of one by name without knowing `M`. It is in `prism_particles::fields`.
+**By-name access** (for the VFX panel and `.vfx.ron`): `#[derive(ParticleModule)]` generates `ParticleModule::fields()` (the schema: name, type, `#[param(range)]`), `get_field` and `set_field`, which share `MatType`/`MatValue` with materials, and `add_particle_module` registers the type in the `ParticleModuleRegistry` resource, whose `ModuleEntry` lists the assets and reads and writes a field of one by name without knowing `M`. It is in `prism_particles::fields`. The same schema is what `.vfx.ron` `type:` is typed against (V4): `ModuleEntry::of_default::<M>()` / `add_particle_module_default::<M>()` add `construct`, which builds a module of `M::default()` with fields set by name into a loader's context, `ParticleModuleRegistry::find_type` resolves a `type:` (name, Rust type name or path), and `FieldType::ron_syntax()` is the template a field is written with (the panel's "add field" and error messages). See the [VFX guide](vfx.md), section 21.
 
 ### Debug bar
 
