@@ -120,19 +120,36 @@
 
 extern crate self as prism_vfx;
 
+mod bind;
 mod effect;
+pub mod params;
 mod player;
+pub mod quality;
+pub mod ron;
+pub mod shake;
+pub mod tracks;
+mod vfx;
 
-use bevy::prelude::{App, Plugin, Resource};
+use bevy::prelude::{App, IntoScheduleConfigs, Plugin, PreUpdate, Resource};
 
+pub use bind::VfxSetParams;
 #[allow(deprecated)]
 pub use effect::ParticleEffect;
 pub use effect::{ParticleEffectStats, VfxRuntime};
+pub use params::{ParamDef, ParamSlot, ParamType, ParamValue};
 pub use player::{
     EmitterSet, PlayVfx, StopMode, VfxCommands, VfxPlayer, VfxPlayerSystems, VfxSource, VfxState,
 };
 pub use prism_macros::VfxModule;
 pub use prism_particles::{self as particles, *};
+pub use quality::{Lod, QualityLevel, VfxQuality};
+pub use ron::{MaterialEntry, VfxError, VfxLoader, VfxMaterialAppExt, VfxRegistries};
+pub use shake::{CameraShake, ShakeImpulse};
+pub use tracks::{
+    CameraShakeTrack, ColorSource, DecalTrack, EventTrack, FlashShape, LightTrack, MeshFlashTrack,
+    PostPulseTarget, PostPulseTrack, Scalar, Track, TrackCommon, VfxEvent, VfxTrackSystems,
+};
+pub use vfx::{Vfx, VfxEmitter};
 
 /// The v1 name of [`ParticleSort`].
 pub type VfxSort = ParticleSort;
@@ -164,9 +181,23 @@ pub trait VfxModuleAppExt {
     /// systems that drive its [`ParticleEffect`]s. Adds [`PrismVfxPlugin`] if missing.
     /// Idempotent.
     fn add_vfx_module<M: ParticleModule>(&mut self) -> &mut Self;
+
+    /// Like [`add_vfx_module`](Self::add_vfx_module), and makes the module nameable from a
+    /// `.vfx.ron` (`type: "sparks"`, its Rust type name or its path): the file's `params`,
+    /// curves and gradients are applied on top of `M::default()`.
+    fn add_vfx_module_data<M: ParticleModule + Default>(&mut self) -> &mut Self;
 }
 
 impl VfxModuleAppExt for App {
+    fn add_vfx_module_data<M: ParticleModule + Default>(&mut self) -> &mut Self {
+        self.add_vfx_module::<M>();
+        self.add_particle_module_default::<M>();
+        self.world_mut()
+            .get_resource_or_init::<VfxRegistries>()
+            .add_module(prism_particles::ModuleEntry::of_default::<M>());
+        self
+    }
+
     fn add_vfx_module<M: ParticleModule>(&mut self) -> &mut Self {
         if !self.is_plugin_added::<PrismVfxPlugin>() {
             self.add_plugins(PrismVfxPlugin);
@@ -196,6 +227,11 @@ impl Plugin for PrismVfxPlugin {
         }
         player::build(app);
         effect::build(app);
+        tracks::build(app);
+        shake::build(app);
+        ron::build(app);
+        app.init_resource::<VfxSetParams>()
+            .add_systems(PreUpdate, bind::apply.before(VfxPlayerSystems::Players));
     }
 }
 
@@ -206,8 +242,11 @@ pub mod prelude {
     #[allow(deprecated)]
     pub use crate::VfxModule;
     pub use crate::{
-        EmitterSet, ParticleEffectStats, PlayVfx, PrismVfxPlugin, StopMode, VfxBuffers, VfxCollide,
-        VfxCollision, VfxCommands, VfxModuleAppExt, VfxPlayer, VfxRender, VfxSort, VfxState,
+        CameraShake, CameraShakeTrack, ColorSource, DecalTrack, EmitterSet, EventTrack, FlashShape,
+        LightTrack, Lod, MeshFlashTrack, ParamValue, ParticleEffectStats, PlayVfx, PostPulseTarget,
+        PostPulseTrack, PrismVfxPlugin, QualityLevel, Scalar, StopMode, Track, Vfx, VfxBuffers,
+        VfxCollide, VfxCollision, VfxCommands, VfxEmitter, VfxEvent, VfxMaterialAppExt,
+        VfxModuleAppExt, VfxPlayer, VfxQuality, VfxRender, VfxSetParams, VfxSort, VfxState,
     };
     pub use prism_particles::prelude::*;
 }

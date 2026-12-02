@@ -3,18 +3,13 @@
 //! prewarm, pause, time scale, restart and seek; and [`VfxCommands`], the gameplay-side
 //! `emit` and `play_vfx`.
 //!
-//! # Where the `Vfx` asset of V4 fits
+//! # Playing a `Vfx`
 //!
-//! In V2 a player plays an [`EmitterSet`]: a list of named [`Emitter`]s and an optional duration.
-//! V4's `Vfx` asset (the same system plus tracks, parameters and LOD, from code or `.vfx.ron`)
-//! slots in **without changing the player**: [`VfxPlayer::new`] takes `impl Into<VfxSource>`, and
-//! [`VfxSource`] is `#[non_exhaustive]`, so V4 adds a `Vfx(Handle<Vfx>)` variant (and the
-//! `From<Handle<Vfx>>` impl, so `VfxPlayer::new(vfx_handle)` still reads the same). Starting a
-//! player only needs the set's emitters, which a `Vfx` holds as an `EmitterSet` of its own: the
-//! start, the state machine, the `Finished` rules and `VfxCommands::play_vfx` stay as they are,
-//! and V4 adds what the set does not have (tracks, named parameters mapped onto the four
-//! per-instance `params`, LOD). The four `params` slots are the storage that named parameters
-//! will bind into.
+//! [`VfxPlayer::new`] takes `impl Into<VfxSource>`: a `Handle<EmitterSet>` (V2's emitters built in
+//! code) or a `Handle<Vfx>` (the same emitters plus tracks, named parameters, LOD and quality
+//! switches, from code or a `.vfx.ron`). The start, the state machine, the `Finished` rules,
+//! prewarm, seek and `play_vfx` are shared. A `Vfx`'s named parameters are packed into the four
+//! per-instance `params` that V2 already had (`in.instance.params` in WESL).
 
 use std::hash::{Hash, Hasher};
 
@@ -27,15 +22,21 @@ use prism_particles::{
     StartError,
 };
 
+use crate::params::{ParamSet, ParamValue};
+use crate::quality::VfxQuality;
+use crate::vfx::Vfx;
+
 /// Seconds the hidden fast-forward of a prewarm or a seek simulates per frame.
 const FAST_FORWARD_STEP: f32 = 0.1;
 
-/// What a [`VfxPlayer`] plays. `#[non_exhaustive]`: V4 adds the `Vfx` asset here.
+/// What a [`VfxPlayer`] plays.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub enum VfxSource {
     /// A set of emitters built in code.
     Emitters(Handle<EmitterSet>),
+    /// A [`Vfx`]: emitters, tracks, parameters, LOD (from code or a `.vfx.ron`).
+    Vfx(Handle<Vfx>),
 }
 
 impl From<Handle<EmitterSet>> for VfxSource {
@@ -44,16 +45,32 @@ impl From<Handle<EmitterSet>> for VfxSource {
     }
 }
 
+impl From<Handle<Vfx>> for VfxSource {
+    fn from(h: Handle<Vfx>) -> Self {
+        VfxSource::Vfx(h)
+    }
+}
+
+impl VfxSource {
+    /// The key the emitter types of the source derive from (one set of types per source asset).
+    fn key(&self) -> u64 {
+        match self {
+            Self::Emitters(h) => hash((0u8, h.id())),
+            Self::Vfx(h) => hash((1u8, h.id())),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
-enum SetSource {
+pub(crate) enum SetSource {
     Inline(Box<Emitter>),
     Named(EmitterType),
 }
 
 #[derive(Clone, Debug)]
-struct SetEntry {
-    name: String,
-    source: SetSource,
+pub(crate) struct SetEntry {
+    pub(crate) name: String,
+    pub(crate) source: SetSource,
 }
 
 /// One or more emitters played together: the V2 shape of a VFX system, built in code.
@@ -94,7 +111,7 @@ struct SetEntry {
 #[derive(Asset, TypePath, Clone, Debug, Default)]
 pub struct EmitterSet {
     duration: Option<f32>,
-    entries: Vec<SetEntry>,
+    pub(crate) entries: Vec<SetEntry>,
 }
 
 impl EmitterSet {
@@ -197,10 +214,12 @@ pub struct VfxPlayer {
     paused: bool,
     prewarm: f32,
     params: [Vec4; 4],
+    named: Vec<(String, ParamValue)>,
     user: u32,
     seed: Option<u32>,
     state: VfxState,
     clock: f32,
+    lod_culled: bool,
     skipped: bool,
     stop_req: Option<StopMode>,
     restart_req: bool,
@@ -208,7 +227,7 @@ pub struct VfxPlayer {
 }
 
 impl VfxPlayer {
-    /// A player of `source` (a `Handle<EmitterSet>` now; the `Vfx` asset in V4). Plays once;
+    /// A player of `source` (a `Handle<Vfx>` or a `Handle<EmitterSet>`). Plays once;
     /// [`looping`](Self::looping) repeats.
     pub fn new(source: impl Into<VfxSource>) -> Self {
         Self {
@@ -219,10 +238,12 @@ impl VfxPlayer {
             paused: false,
             prewarm: 0.0,
             params: [Vec4::ZERO; 4],
+            named: Vec::new(),
             user: 0,
             seed: None,
             state: VfxState::Playing,
             clock: 0.0,
+            lod_culled: false,
             skipped: false,
             stop_req: None,
             restart_req: false,
@@ -263,6 +284,30 @@ impl VfxPlayer {
         self
     }
 
+    /// Plays the [`Vfx`] with its parameter `name` set to `value` (an `f32`, `Vec2`, `Vec3`,
+    /// `Vec4`, `LinearRgba` or `Color`). The Vfx declares the parameters, their types and defaults;
+    /// a name it does not have, or a value of another type, is reported once when the player
+    /// starts and ignored. The values reach the shaders through the instance's four `vec4`s
+    /// ([`Vfx::param_slots`]) and the tracks that read the parameter, per player.
+    pub fn with_param(mut self, name: impl Into<String>, value: impl Into<ParamValue>) -> Self {
+        self.set_named_param(name, value);
+        self
+    }
+
+    /// Sets the named parameter while playing (see [`with_param`](Self::with_param)).
+    pub fn set_named_param(&mut self, name: impl Into<String>, value: impl Into<ParamValue>) {
+        let (name, value) = (name.into(), value.into());
+        match self.named.iter_mut().find(|(n, _)| *n == name) {
+            Some(slot) => slot.1 = value,
+            None => self.named.push((name, value)),
+        }
+    }
+
+    /// The value this player sets for the parameter `name`, if it sets one.
+    pub fn named_param(&self, name: &str) -> Option<ParamValue> {
+        self.named.iter().find(|(n, _)| n == name).map(|(_, v)| *v)
+    }
+
     /// A free `u32` for the game (`in.instance.user`).
     pub fn with_user(mut self, user: u32) -> Self {
         self.user = user;
@@ -294,6 +339,11 @@ impl VfxPlayer {
     /// at the duration of a looping effect).
     pub fn time(&self) -> f32 {
         self.clock
+    }
+
+    /// Is it far enough from every camera to be switched off by the effect's `Lod::cull_distance`?
+    pub fn is_lod_culled(&self) -> bool {
+        self.lod_culled
     }
 
     /// `true` if the player never started because a type's budget was full (`BudgetPolicy::Skip`).
@@ -338,6 +388,31 @@ impl VfxPlayer {
     pub fn seek(&mut self, seconds: f32) {
         self.seek_req = Some(seconds.max(0.0));
     }
+
+    // ---- what the tracks read -------------------------------------------------------------
+
+    pub(crate) fn vfx_handle(&self) -> Option<&Handle<Vfx>> {
+        match &self.source {
+            VfxSource::Vfx(h) => Some(h),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn named_params(&self) -> &[(String, ParamValue)] {
+        &self.named
+    }
+
+    pub(crate) fn lod_culled(&self) -> bool {
+        self.lod_culled
+    }
+
+    pub(crate) fn is_prewarming(&self) -> bool {
+        self.state == VfxState::Prewarming
+    }
+
+    pub(crate) fn is_looping(&self, vfx: &Vfx) -> bool {
+        self.looping || vfx.is_looping()
+    }
 }
 
 /// System sets of the VFX layer (`PreUpdate`).
@@ -361,6 +436,8 @@ struct PlayerInstance {
 }
 
 struct Runtime {
+    /// The key the player's emitter types derive from (see [`VfxSource::key`]).
+    set_key: u64,
     instances: Vec<PlayerInstance>,
     clock: f32,
     ff_left: f32,
@@ -375,22 +452,44 @@ struct Runtime {
     pending: Option<(f32, f32, u32)>,
 }
 
+/// What a source's emitter types were defined from, to tell a hot reload that only touched live
+/// settings (spawners, tracks, parameters) from one that rebuilds a type.
+#[derive(Clone)]
+pub(crate) struct DefinedEmitter {
+    name: String,
+    ty: EmitterType,
+    /// `Emitter::structure_key` of the definition.
+    key: u64,
+    /// Does the type belong to the source (an inline emitter)? `emitter_of` types are shared and
+    /// never removed by a reload.
+    owned: bool,
+}
+
 #[derive(Resource, Default)]
 pub(crate) struct Runtimes {
     map: HashMap<Entity, Runtime>,
     plays: u32,
+    /// `VfxSource::key` to the types defined for it.
+    defined: HashMap<u64, Vec<DefinedEmitter>>,
 }
 
 pub(crate) fn build(app: &mut App) {
     app.init_asset::<EmitterSet>()
+        .init_asset::<Vfx>()
         .init_resource::<Runtimes>()
+        .init_resource::<VfxQuality>()
         .configure_sets(
             PreUpdate,
             VfxPlayerSystems::Players
                 .after(ParticleSystems::Tick)
                 .before(ParticleSystems::Init),
         )
-        .add_systems(PreUpdate, players.in_set(VfxPlayerSystems::Players));
+        .add_systems(
+            PreUpdate,
+            (hot_reload, players)
+                .chain()
+                .in_set(VfxPlayerSystems::Players),
+        );
 }
 
 fn hash<T: Hash>(v: T) -> u64 {
@@ -421,6 +520,16 @@ fn spawn_end(e: &Emitter) -> Option<f32> {
     Some(end)
 }
 
+/// What `start` needs besides the set and the player.
+struct StartInfo {
+    /// The instance parameters the player starts with (named values already written in).
+    params: [Vec4; 4],
+    /// Multiplies the budget of the types this call defines (`VfxQuality::budget_scale`).
+    budget_scale: f32,
+    /// The least a spawner-derived duration may be (the end of the tracks).
+    min_duration: f32,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn start(
     entity: Entity,
@@ -428,9 +537,11 @@ fn start(
     p: &VfxPlayer,
     xf: &GlobalTransform,
     types: &mut ParticleTypes,
+    defined: &mut HashMap<u64, Vec<DefinedEmitter>>,
     set_key: u64,
     seed: u32,
     visible: bool,
+    info: &StartInfo,
 ) -> Result<Runtime, StartError> {
     // Types: inline emitters are one type per (set, name).
     let mut keys: Vec<EmitterType> = Vec::new();
@@ -438,11 +549,12 @@ fn start(
         let key = match &e.source {
             SetSource::Inline(em) => {
                 let key = EmitterType::derived(set_key, &e.name);
-                if !types.is_defined(&key)
-                    && let Err(err) = types.define(&key, (**em).clone())
-                {
-                    error!("VfxPlayer on {entity:?}, emitter `{}`: {err}", e.name);
-                    return Err(StartError::UnknownType);
+                if !types.is_defined(&key) {
+                    let em = (**em).clone().scaled_budget(info.budget_scale);
+                    if let Err(err) = types.define(&key, em) {
+                        error!("VfxPlayer on {entity:?}, emitter `{}`: {err}", e.name);
+                        return Err(StartError::UnknownType);
+                    }
                 }
                 key
             }
@@ -458,6 +570,20 @@ fn start(
         }
         keys.push(key);
     }
+    // What was defined, for a hot reload to compare against.
+    defined.insert(
+        set_key,
+        set.entries
+            .iter()
+            .zip(&keys)
+            .map(|(e, k)| DefinedEmitter {
+                name: e.name.clone(),
+                ty: *k,
+                key: types.emitter(k).map_or(0, Emitter::structure_key),
+                owned: matches!(e.source, SetSource::Inline(_)),
+            })
+            .collect(),
+    );
     // Sub-emitter links.
     let mut parents: Vec<Option<usize>> = vec![None; keys.len()];
     for (i, key) in keys.iter().enumerate() {
@@ -480,18 +606,7 @@ fn start(
             }
         }
     }
-    // Duration: declared, or the end of the spawners.
-    let mut duration = set.duration;
-    if duration.is_none() {
-        let mut end = Some(0.0f32);
-        for key in &keys {
-            end = match (end, types.emitter(key).and_then(spawn_end)) {
-                (Some(a), Some(b)) => Some(a.max(b)),
-                _ => None,
-            };
-        }
-        duration = end;
-    }
+    let (duration, chain_lives) = timing(set, &keys, &parents, types, info.min_duration);
     let chain: Vec<(EmitterType, Option<f32>, Option<usize>)> = keys
         .iter()
         .enumerate()
@@ -520,16 +635,17 @@ fn start(
             paused: false,
             spawning: true,
             visible,
-            params: p.params,
+            params: info.params,
             user: p.user,
             seed: seed ^ (i as u32).wrapping_mul(0x9e37_79b9),
             extra_spawns: 0,
+            spawn_scale: 1.0,
         };
         match types.start(key, input) {
             Ok(id) => instances.push(PlayerInstance {
                 id,
                 parent: parents[i],
-                chain_life: chain_life(&chain, i),
+                chain_life: chain_lives[i],
                 done_frame: None,
                 lost: false,
             }),
@@ -551,6 +667,7 @@ fn start(
         }
     }
     Ok(Runtime {
+        set_key,
         instances,
         clock: 0.0,
         ff_left: 0.0,
@@ -560,6 +677,42 @@ fn start(
         seed,
         pending: None,
     })
+}
+
+/// The duration of a source and the longest life after the end for each of its emitters (when every
+/// emitter on the chain declared one): declared, or derived from the spawners (and, for a `Vfx`,
+/// the end of its tracks).
+fn timing(
+    set: &EmitterSet,
+    keys: &[EmitterType],
+    parents: &[Option<usize>],
+    types: &ParticleTypes,
+    min_duration: f32,
+) -> (Option<f32>, Vec<Option<f32>>) {
+    let mut duration = set.duration;
+    if duration.is_none() {
+        let mut end = Some(0.0f32);
+        for key in keys {
+            end = match (end, types.emitter(key).and_then(spawn_end)) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                _ => None,
+            };
+        }
+        duration = end.map(|d| d.max(min_duration));
+    }
+    let chain: Vec<(EmitterType, Option<f32>, Option<usize>)> = keys
+        .iter()
+        .enumerate()
+        .map(|(i, k)| {
+            (
+                *k,
+                types.emitter(k).and_then(Emitter::declared_max_lifetime),
+                parents[i],
+            )
+        })
+        .collect();
+    let lives = (0..keys.len()).map(|i| chain_life(&chain, i)).collect();
+    (duration, lives)
 }
 
 fn release_all(rt: &mut Runtime, types: &mut ParticleTypes) {
@@ -619,6 +772,84 @@ fn all_done(rt: &mut Runtime, types: &ParticleTypes, margin: f32) -> bool {
         .all(|i| i.lost || i.done_frame.is_some())
 }
 
+/// Where a player is in the world **now**. A root entity's `GlobalTransform` is its `Transform` but
+/// is only computed at the end of the frame, so on the frame a player is spawned (when its first
+/// burst goes out) and after it moved it is a frame behind: a root's own `Transform` is used
+/// instead. A child's comes from the propagation.
+pub(crate) fn world_transform(
+    global: &GlobalTransform,
+    local: &Transform,
+    has_parent: bool,
+) -> GlobalTransform {
+    if has_parent {
+        *global
+    } else {
+        GlobalTransform::from(*local)
+    }
+}
+
+enum Resolved<'a> {
+    Loading,
+    Failed,
+    Ready(&'a EmitterSet, Option<&'a Vfx>),
+}
+
+/// The emitters a player's source gives, once they (and, for a `Vfx` loaded from a file, what it
+/// loaded with it: textures, meshes) are there.
+fn resolve<'a>(
+    source: &VfxSource,
+    sets: &'a Assets<EmitterSet>,
+    vfxs: &'a Assets<Vfx>,
+    server: Option<&AssetServer>,
+) -> Resolved<'a> {
+    match source {
+        VfxSource::Emitters(h) => sets
+            .get(h)
+            .map_or(Resolved::Loading, |s| Resolved::Ready(s, None)),
+        VfxSource::Vfx(h) => {
+            // An asset loaded from a file waits for its dependencies; one added from code has no
+            // load state and is ready as soon as it is in the assets.
+            if let Some(server) = server {
+                use bevy::asset::RecursiveDependencyLoadState as D;
+                match server.get_recursive_dependency_load_state(h.id()) {
+                    Some(D::Failed(_)) => return Resolved::Failed,
+                    Some(D::NotLoaded | D::Loading) => return Resolved::Loading,
+                    _ => {}
+                }
+            }
+            vfxs.get(h).map_or(Resolved::Loading, |v| {
+                Resolved::Ready(v.emitter_set(), Some(v))
+            })
+        }
+    }
+}
+
+/// Reports (once, when a player starts) the named parameters the Vfx does not take.
+fn check_named(entity: Entity, p: &VfxPlayer, vfx: &Vfx) {
+    for (name, value) in &p.named {
+        match vfx.params.iter().find(|d| d.name == *name) {
+            None => {
+                let mut msg = format!(
+                    "VfxPlayer on {entity:?}: the Vfx has no parameter `{name}` (the value is ignored)"
+                );
+                if let Some(s) =
+                    prism_shader::did_you_mean(name, vfx.params.iter().map(|d| d.name.as_str()))
+                {
+                    msg.push_str(&format!("; did you mean `{s}`?"));
+                }
+                warn!("{msg}");
+            }
+            Some(d) if d.default.ty() != value.ty() => warn!(
+                "VfxPlayer on {entity:?}: parameter `{name}` is a {} in the Vfx, not a {} (the \
+                 value is ignored)",
+                d.default.ty().name(),
+                value.ty().name()
+            ),
+            Some(_) => {}
+        }
+    }
+}
+
 /// Advances every player: starts new ones, handles the requests (stop, restart, seek), steps the
 /// clock, feeds the instances and detects `Finished`.
 #[allow(clippy::too_many_arguments)]
@@ -627,26 +858,53 @@ fn players(
     time: Res<Time>,
     frame: Res<FrameCount>,
     sets: Res<Assets<EmitterSet>>,
+    vfxs: Res<Assets<Vfx>>,
+    server: Option<Res<AssetServer>>,
+    quality: Res<VfxQuality>,
+    cameras: Query<(&Camera, &GlobalTransform)>,
     mut types: ResMut<ParticleTypes>,
     mut rts: ResMut<Runtimes>,
     mut removed: RemovedComponents<VfxPlayer>,
-    mut q: Query<(Entity, &mut VfxPlayer, &GlobalTransform)>,
+    mut q: Query<(
+        Entity,
+        &mut VfxPlayer,
+        &GlobalTransform,
+        &Transform,
+        Has<ChildOf>,
+    )>,
 ) {
+    let camera_positions: Vec<Vec3> = cameras
+        .iter()
+        .filter(|(c, _)| c.is_active)
+        .map(|(_, g)| g.translation())
+        .collect();
     for e in removed.read() {
         if let Some(mut rt) = rts.map.remove(&e) {
             release_all(&mut rt, &mut types);
         }
     }
     let dt_frame = time.delta_secs().min(1.0 / 30.0);
-    for (entity, mut p, xf) in &mut q {
+    for (entity, mut p, gt, local, has_parent) in &mut q {
+        let xf = &world_transform(gt, local, has_parent);
         if p.state == VfxState::Finished && !p.restart_req {
             continue;
         }
-        let VfxSource::Emitters(handle) = p.source.clone();
+        let set_key = p.source.key();
         // Start.
         if !rts.map.contains_key(&entity) || p.restart_req {
-            let Some(set) = sets.get(&handle) else {
-                continue; // still loading
+            let (set, vfx) = match resolve(&p.source, &sets, &vfxs, server.as_deref()) {
+                Resolved::Loading => continue, // still loading
+                Resolved::Failed => {
+                    error!("VfxPlayer on {entity:?}: its Vfx failed to load, so nothing plays");
+                    p.state = VfxState::Finished;
+                    p.skipped = true;
+                    p.restart_req = false;
+                    if p.despawn {
+                        commands.entity(entity).despawn();
+                    }
+                    continue;
+                }
+                Resolved::Ready(set, vfx) => (set, vfx),
             };
             if let Some(mut old) = rts.map.remove(&entity) {
                 release_all(&mut old, &mut types);
@@ -654,16 +912,29 @@ fn players(
             rts.plays = rts.plays.wrapping_add(1);
             let seed = p.seed.unwrap_or_else(|| hash((entity, rts.plays)) as u32);
             let hidden = p.prewarm > 0.0;
-            match start(
+            let mut params = p.params;
+            if let Some(v) = vfx {
+                check_named(entity, &p, v);
+                ParamSet::resolve(&v.params, &p.named).write_slots(&v.params, &mut params);
+            }
+            let info = StartInfo {
+                params,
+                budget_scale: quality.budget_scale,
+                min_duration: vfx.map_or(0.0, Vfx::track_end),
+            };
+            let started = start(
                 entity,
                 set,
                 &p,
                 xf,
                 &mut types,
-                hash(handle.id()),
+                &mut rts.defined,
+                set_key,
                 seed,
                 !hidden,
-            ) {
+                &info,
+            );
+            match started {
                 Ok(mut rt) => {
                     rt.ff_left = p.prewarm;
                     p.state = if hidden {
@@ -772,6 +1043,13 @@ fn players(
         if !ff {
             rt.clock += step;
         }
+        // What a Vfx adds to the frame: its parameters in the instance slots, the quality and
+        // LOD scales, and which emitters the quality level switches on.
+        let vfx = match &p.source {
+            VfxSource::Vfx(h) => vfxs.get(h),
+            VfxSource::Emitters(_) => None,
+        };
+        let looping = p.looping || vfx.is_some_and(Vfx::is_looping);
         // The duration: loop, or stop spawning after this frame's spawns (a burst at the very end,
         // or at 0 of a zero-length set, still goes out).
         let mut ends = false;
@@ -779,7 +1057,7 @@ fn players(
             && let Some(d) = rt.duration
             && rt.clock >= d
         {
-            if p.looping && d > 0.0 {
+            if looping && d > 0.0 {
                 while rt.clock >= d {
                     rt.clock -= d;
                 }
@@ -788,6 +1066,24 @@ fn players(
             }
         }
         p.clock = rt.clock;
+        let mut slots = p.params;
+        let (mut spawn_scale, mut lod_culled) = (quality.spawn_scale, false);
+        if let Some(v) = vfx {
+            ParamSet::resolve(&v.params, &p.named).write_slots(&v.params, &mut slots);
+            if !camera_positions.is_empty()
+                && (v.lod.cull_distance.is_some() || v.lod.reduce_from.is_some())
+            {
+                let here = xf.translation();
+                let nearest = camera_positions
+                    .iter()
+                    .map(|c| c.distance(here))
+                    .fold(f32::INFINITY, f32::min);
+                let (scale, culled) = v.lod.at(nearest);
+                spawn_scale *= scale;
+                lod_culled = culled;
+            }
+        }
+        p.lod_culled = lod_culled;
         // The instances.
         let input_time = rt.pending.map_or(rt.clock, |(clock, _, _)| clock);
         let spawning = matches!(p.state, VfxState::Playing | VfxState::Prewarming);
@@ -796,17 +1092,22 @@ fn players(
             if pi.lost {
                 continue;
             }
+            let enabled = !lod_culled
+                && vfx
+                    .and_then(|v| v.emitters.get(i))
+                    .is_none_or(|(_, e)| quality.allows(e.min_quality));
             let input = InstanceInput {
                 world_from_local: matrix,
                 time: input_time,
                 dt: step,
                 paused: p.paused && rt.ff_left <= 0.0,
-                spawning,
-                visible,
-                params: p.params,
+                spawning: spawning && enabled,
+                visible: visible && enabled,
+                params: slots,
                 user: p.user,
                 seed: rt.seed ^ (i as u32).wrapping_mul(0x9e37_79b9),
                 extra_spawns: 0,
+                spawn_scale,
             };
             if !types.set_input(pi.id, input) {
                 // Lost its slice to a steal.
@@ -919,5 +1220,93 @@ impl PlayVfx for Commands<'_, '_> {
         transform: Transform,
     ) -> EntityCommands<'_> {
         self.spawn((VfxPlayer::new(source).despawn_when_finished(), transform))
+    }
+}
+
+// --------------------------------------------------------------------------------------------
+// Hot reload
+// --------------------------------------------------------------------------------------------
+
+/// A `Vfx` changed (its `.vfx.ron` was edited, or code mutated the asset): keeps the live players
+/// running when only what the arenas read every frame changed (spawners, `max_lifetime`, bounds,
+/// the collision response, the duration, the tracks, the parameters, the LOD) and rebuilds the
+/// types otherwise (a different module or capacity or budget, another renderer or material or
+/// sort order). Module parameters, curves and gradients are the module assets' own and reload on
+/// their own, with no respawn.
+pub(crate) fn hot_reload(
+    mut commands: Commands,
+    mut events: MessageReader<AssetEvent<Vfx>>,
+    vfxs: Res<Assets<Vfx>>,
+    quality: Res<VfxQuality>,
+    mut types: ResMut<ParticleTypes>,
+    mut rts: ResMut<Runtimes>,
+) {
+    let ids: Vec<AssetId<Vfx>> = events
+        .read()
+        .filter_map(|e| match e {
+            AssetEvent::Modified { id } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    for id in ids {
+        let key = hash((1u8, id));
+        let Some(old) = rts.defined.get(&key).cloned() else {
+            continue; // never played: nothing is built yet
+        };
+        let Some(vfx) = vfxs.get(id) else { continue };
+        let set = vfx.emitter_set();
+        let same_shape = old.len() == set.entries.len()
+            && old.iter().zip(&set.entries).all(|(d, e)| {
+                d.name == e.name
+                    && match &e.source {
+                        SetSource::Inline(em) => {
+                            d.owned
+                                && d.key
+                                    == (**em)
+                                        .clone()
+                                        .scaled_budget(quality.budget_scale)
+                                        .structure_key()
+                        }
+                        SetSource::Named(_) => !d.owned,
+                    }
+            });
+        if same_shape {
+            for (d, e) in old.iter().zip(&set.entries) {
+                if let SetSource::Inline(em) = &e.source {
+                    types.redefine_live(&d.ty, em);
+                }
+            }
+            // The live players take the new timing.
+            let min = vfx.track_end();
+            for rt in rts.map.values_mut().filter(|rt| rt.set_key == key) {
+                let keys: Vec<EmitterType> =
+                    rt.instances.iter().map(|i| i.id.emitter_type()).collect();
+                let parents: Vec<Option<usize>> = rt.instances.iter().map(|i| i.parent).collect();
+                let (duration, lives) = timing(set, &keys, &parents, &types, min);
+                rt.duration = duration;
+                for (pi, life) in rt.instances.iter_mut().zip(lives) {
+                    pi.chain_life = life;
+                }
+            }
+            info!("Vfx {id:?} reloaded: the live players keep their particles");
+        } else {
+            // A type changed under the players: they start over.
+            let players: Vec<Entity> = rts
+                .map
+                .iter()
+                .filter(|(_, rt)| rt.set_key == key)
+                .map(|(e, _)| *e)
+                .collect();
+            for e in players {
+                if let Some(mut rt) = rts.map.remove(&e) {
+                    release_all(&mut rt, &mut types);
+                }
+            }
+            for d in old.iter().filter(|d| d.owned) {
+                types.remove(&d.ty, &mut commands);
+            }
+            rts.defined.remove(&key);
+            info!("Vfx {id:?} reloaded: an emitter type changed, its players start over");
+        }
     }
 }

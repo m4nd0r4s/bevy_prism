@@ -293,6 +293,7 @@ fn effects(
             user: 0,
             seed: effect.seed,
             extra_spawns: spawn_n,
+            spawn_scale: 1.0,
         };
         match inst.id {
             Some(id) if types.is_running(id) => {

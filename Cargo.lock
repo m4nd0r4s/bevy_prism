@@ -4813,6 +4813,7 @@ version = "0.0.0"
 dependencies = [
  "bevy",
  "bytemuck",
+ "prism_asset",
  "prism_compute",
  "prism_gpu",
  "prism_instances",

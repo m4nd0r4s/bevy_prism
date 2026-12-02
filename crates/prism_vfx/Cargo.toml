@@ -19,6 +19,8 @@ prism_compute.workspace = true
 prism_std.workspace = true
 prism_instances.workspace = true
 prism_material.workspace = true
+# `.vfx.ron`: the `.mat.ron` chain and loader of the materials a Vfx names.
+prism_asset.workspace = true
 
 [dev-dependencies]
 prism_test.workspace = true
