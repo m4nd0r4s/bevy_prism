@@ -139,14 +139,17 @@
             range: 45.0,
             offset: (0.0, 1.4, 0.0),
         ),
-        // The shockwave: an additive shell that swells and fades.
+        // The shockwave: a shell that swells and fades, drawn with the `ShockShell` SurfaceMaterial.
+        // Its `#[param]`s follow curves (seconds since the track started) and the effect's parameters.
         "shockwave": MeshFlash(
             min_quality: Medium,
             mesh: Sphere(1.0),
-            color: Param("color"),
+            material: "materials/vfx_shell.mat.ron",
+            material_params: {
+                "tint": Param("color"),
+                "strength": Keys([(0.0, 1.4), (0.45, 0.0)]),
+            },
             scale: Keys([(0.0, 0.3), (0.45, 8.0)]),
-            alpha: Keys([(0.0, 0.5), (0.45, 0.0)]),
-            additive: true,
             offset: (0.0, 0.3, 0.0),
         ),
         // The shake, felt by every camera that has a `CameraShake` within 60 m.

@@ -19,10 +19,14 @@
 //! pooled (hidden, not despawned). Every track also respects the quality level and the LOD of the
 //! effect (`min_quality`, `Lod::cull_distance`).
 
+use bevy::asset::AssetPath;
 use bevy::asset::RenderAssetUsages;
 use bevy::light::NotShadowCaster;
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
+use prism_asset::loader::MatFile;
+use prism_asset::registry::{RegistryEntry, SurfaceMaterialRegistry};
+use prism_asset::value::MatValue;
 use prism_gpu::{Extent3d, TextureDimension, TextureFormat};
 use prism_material::post::{PostEffectRegistry, PostWeight};
 use prism_particles::ParticleCurve;
@@ -254,10 +258,62 @@ pub enum FlashShape {
     Mesh(Handle<Mesh>),
 }
 
+/// Where the `SurfaceMaterial` of a [`FlashSurface`] comes from.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FlashMaterial {
+    /// A `.mat.ron` path (its `type:` names a material registered with
+    /// `add_surface_material_asset`); loaded the first time the flash plays.
+    Path(String),
+    /// A material asset of a type registered with `add_surface_material_asset` (the template: every
+    /// flash draws with its own copy).
+    Asset(UntypedHandle),
+}
+
+impl From<&str> for FlashMaterial {
+    fn from(path: &str) -> Self {
+        Self::Path(path.to_string())
+    }
+}
+
+impl From<String> for FlashMaterial {
+    fn from(path: String) -> Self {
+        Self::Path(path)
+    }
+}
+
+impl<A: Asset> From<Handle<A>> for FlashMaterial {
+    fn from(h: Handle<A>) -> Self {
+        Self::Asset(h.untyped())
+    }
+}
+
+/// A material parameter a flash drives, by the field's name.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FlashParam {
+    /// An `f32` `#[param]` that follows a curve (keys in seconds since the track started).
+    Curve(ParticleCurve<f32>),
+    /// A color (or `vec4`) `#[param]`.
+    Color(ColorSource),
+}
+
+/// A `SurfaceMaterial` a [`MeshFlashTrack`] draws with instead of the unlit `StandardMaterial`: its
+/// `#[param]`s follow curves and parameters. The flash's own `color`, `alpha` and `additive` are
+/// not used (the material says how it blends and what it shows).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FlashSurface {
+    /// The material.
+    pub material: FlashMaterial,
+    /// The parameters it drives, by field name.
+    pub params: Vec<(String, FlashParam)>,
+}
+
 /// A mesh that appears at a point, grows and fades: a shockwave shell, a muzzle flash. Drawn with an
-/// unlit `StandardMaterial` whose color and alpha follow curves.
+/// unlit `StandardMaterial` whose color and alpha follow curves, or (with
+/// [`surface`](Self::surface)) with a `SurfaceMaterial` whose parameters follow curves.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MeshFlashTrack {
+    /// A `SurfaceMaterial` to draw with instead of the `StandardMaterial`.
+    pub surface: Option<FlashSurface>,
     /// Common fields.
     pub common: TrackCommon,
     /// The mesh.
@@ -280,6 +336,7 @@ impl MeshFlashTrack {
     /// A white, blended `shape` whose scale and opacity follow the curves (keys in seconds).
     pub fn new(shape: FlashShape, scale: ParticleCurve<f32>, alpha: ParticleCurve<f32>) -> Self {
         Self {
+            surface: None,
             common: TrackCommon::default(),
             shape,
             color: ColorSource::Value(LinearRgba::WHITE),
@@ -298,6 +355,34 @@ impl MeshFlashTrack {
     /// The color is the parameter `name`.
     pub fn color_param(mut self, name: impl Into<String>) -> Self {
         self.color = ColorSource::Param(name.into());
+        self
+    }
+    /// Draws with a `SurfaceMaterial` (a `.mat.ron` path, or a handle of a registered material
+    /// type) instead of the `StandardMaterial`; every flash gets its own copy. Drive its
+    /// parameters with [`surface_param`](Self::surface_param) and
+    /// [`surface_color`](Self::surface_color).
+    pub fn surface(mut self, material: impl Into<FlashMaterial>) -> Self {
+        self.surface = Some(FlashSurface {
+            material: material.into(),
+            params: Vec::new(),
+        });
+        self
+    }
+    /// The material's `f32` `#[param]` `name` follows `curve` (keys in seconds since the start).
+    /// Needs [`surface`](Self::surface).
+    pub fn surface_param(mut self, name: impl Into<String>, curve: ParticleCurve<f32>) -> Self {
+        if let Some(s) = &mut self.surface {
+            s.params.push((name.into(), FlashParam::Curve(curve)));
+        }
+        self
+    }
+    /// The material's color (or `vec4`) `#[param]` `name` is `color` (a value, or one of the Vfx's
+    /// parameters). Needs [`surface`](Self::surface).
+    pub fn surface_color(mut self, name: impl Into<String>, color: impl Into<ColorSource>) -> Self {
+        if let Some(s) = &mut self.surface {
+            s.params
+                .push((name.into(), FlashParam::Color(color.into())));
+        }
         self
     }
     /// Additive blending.
@@ -712,6 +797,19 @@ pub(crate) struct TrackStates {
     /// The pulse of each named effect this frame (the strongest track), and every effect that was
     /// ever pulsed (it goes back to rest when its pulse ends).
     effect_pulses: HashMap<String, f32>,
+    /// The flashes drawn with a `SurfaceMaterial` this frame (the exclusive system that owns them
+    /// takes the list).
+    surface_requests: Vec<SurfaceRequest>,
+}
+
+/// One `SurfaceMaterial` flash this frame: what `drive` evaluated, for `apply_surface_flashes`.
+struct SurfaceRequest {
+    /// The player and the index of the track.
+    owner: (Entity, usize),
+    material: FlashMaterial,
+    mesh: Handle<Mesh>,
+    transform: Transform,
+    values: Vec<(String, MatValue)>,
 }
 
 /// Did a track at `at` fall in `(prev, clock]`? `wrapped`: the clock went back to the start of a loop.
@@ -755,6 +853,7 @@ fn drive(
         }
     }
     let mut pulse = 0.0f32;
+    let mut surface_requests: Vec<SurfaceRequest> = Vec::new();
     for (entity, player, gt, local, has_parent) in &players {
         let xf = &world_transform(gt, local, has_parent);
         let Some(vfx) = player.vfx_handle().and_then(|h| vfxs.get(h)) else {
@@ -901,6 +1000,34 @@ fn drive(
                         });
                     }
                 }
+                Track::MeshFlash(t) if t.surface.is_some() => {
+                    // Drawn with a `SurfaceMaterial`: evaluated here, spawned and driven by
+                    // `apply_surface_flashes` (it needs the registry and the world).
+                    let surface = t.surface.as_ref().expect("checked");
+                    let values = surface
+                        .params
+                        .iter()
+                        .map(|(name, p)| {
+                            let v = match p {
+                                FlashParam::Curve(c) => MatValue::F32(c.sample(local)),
+                                FlashParam::Color(c) => MatValue::Color(c.get(&params)),
+                            };
+                            (name.clone(), v)
+                        })
+                        .collect();
+                    let transform = Transform {
+                        translation: xf.transform_point(t.offset),
+                        rotation: xf.rotation(),
+                        scale: Vec3::splat(t.scale.sample(local).max(0.0)),
+                    };
+                    surface_requests.push(SurfaceRequest {
+                        owner: (entity, i),
+                        material: surface.material.clone(),
+                        mesh: flash_mesh(&mut pool, &mut meshes, &t.shape),
+                        transform,
+                        values,
+                    });
+                }
                 Track::MeshFlash(t) => {
                     if !matches!(st.live[i], Live::Flash { .. }) {
                         let pooled = take_flash(&mut commands, &mut pool, &mut materials);
@@ -953,6 +1080,7 @@ fn drive(
         pulse = pulse.max(st.pulse);
     }
     states.pulse = pulse;
+    states.surface_requests = surface_requests;
     // The named pulses, strongest first; an effect that was pulsed keeps its entry at 0.
     for v in states.effect_pulses.values_mut() {
         *v = 0.0;
@@ -1233,13 +1361,196 @@ fn apply_effect_pulses(world: &mut World) {
     }
 }
 
+/// What a flash's material resolved to: the registry's entry for its type and the template asset.
+enum Template {
+    /// A `.mat.ron` whose type is not known until it loads.
+    Loading(Handle<MatFile>),
+    Ready(Box<RegistryEntry>, UntypedHandle),
+    /// Reported once; the flash is not drawn.
+    Failed,
+}
+
+/// A flash drawn with a `SurfaceMaterial`: its entity and its own copy of the material.
+struct SurfaceLive {
+    entity: Entity,
+    copy: UntypedHandle,
+}
+
+/// The `SurfaceMaterial` flashes: the resolved templates, the live flashes by (player, track) and
+/// the hidden ones, by template.
+#[derive(Resource, Default)]
+pub(crate) struct SurfaceFlashes {
+    templates: HashMap<String, Template>,
+    live: HashMap<(Entity, usize), (String, SurfaceLive)>,
+    pool: HashMap<String, Vec<SurfaceLive>>,
+}
+
+fn template_key(m: &FlashMaterial) -> String {
+    match m {
+        FlashMaterial::Path(p) => format!("path:{p}"),
+        FlashMaterial::Asset(h) => format!("asset:{:?}", h.id()),
+    }
+}
+
+/// The registry entry and the template asset of `material`, once they are known and loaded.
+fn resolve_template(
+    world: &mut World,
+    flashes: &mut SurfaceFlashes,
+    registry: &SurfaceMaterialRegistry,
+    material: &FlashMaterial,
+    key: &str,
+) -> Option<(RegistryEntry, UntypedHandle)> {
+    if !flashes.templates.contains_key(key) {
+        let t = match material {
+            FlashMaterial::Asset(h) => match registry.by_id(h.id()) {
+                Some(e) => Template::Ready(Box::new(e.clone()), h.clone()),
+                None => {
+                    warn_once!(
+                        "a MeshFlash track draws with a material asset whose type is not registered \
+                         (`app.add_surface_material_asset::<M>()`): the flash is not drawn"
+                    );
+                    Template::Failed
+                }
+            },
+            FlashMaterial::Path(p) => {
+                let server = world.resource::<AssetServer>().clone();
+                Template::Loading(server.load::<MatFile>(p.clone()))
+            }
+        };
+        flashes.templates.insert(key.to_string(), t);
+    }
+    if let Some(Template::Loading(h)) = flashes.templates.get(key) {
+        let FlashMaterial::Path(p) = material else {
+            return None;
+        };
+        let file = world.resource::<Assets<MatFile>>().get(h)?;
+        let resolved = match file.type_name.as_deref().and_then(|n| registry.by_name(n)) {
+            Some(entry) => {
+                let server = world.resource::<AssetServer>().clone();
+                let handle = (entry.load)(&server, AssetPath::from(p.clone()).into_owned());
+                Template::Ready(Box::new(entry.clone()), handle)
+            }
+            None => {
+                let known: Vec<&str> = registry.entries().iter().map(|e| e.name).collect();
+                warn_once!(
+                    "the MeshFlash material `{p}` has type `{}`, which is not a registered surface \
+                     material (registered: {})",
+                    file.type_name.as_deref().unwrap_or("(none)"),
+                    known.join(", ")
+                );
+                Template::Failed
+            }
+        };
+        flashes.templates.insert(key.to_string(), resolved);
+    }
+    match flashes.templates.get(key)? {
+        Template::Ready(entry, handle) => {
+            // The typed asset loads on its own; until it has, there is nothing to copy.
+            (entry.snapshot)(world, handle.id())?;
+            Some(((**entry).clone(), handle.clone()))
+        }
+        _ => None,
+    }
+}
+
+/// Spawns, drives and hides the flashes drawn with a `SurfaceMaterial` (an exclusive system: the
+/// materials are assets of types only the registry knows).
+fn apply_surface_flashes(world: &mut World) {
+    let requests = std::mem::take(&mut world.resource_mut::<TrackStates>().surface_requests);
+    let mut flashes = world
+        .remove_resource::<SurfaceFlashes>()
+        .unwrap_or_default();
+    if requests.is_empty() && flashes.live.is_empty() {
+        world.insert_resource(flashes);
+        return;
+    }
+    let registry = world.get_resource::<SurfaceMaterialRegistry>().cloned();
+    let mut used = Vec::with_capacity(requests.len());
+    for r in requests {
+        let Some(registry) = &registry else {
+            warn_once!(
+                "a MeshFlash track draws with a SurfaceMaterial, but no surface material is \
+                 registered with `add_surface_material_asset`"
+            );
+            break;
+        };
+        let key = template_key(&r.material);
+        let Some((entry, template)) =
+            resolve_template(world, &mut flashes, registry, &r.material, &key)
+        else {
+            continue;
+        };
+        used.push(r.owner);
+        if !flashes.live.contains_key(&r.owner) {
+            let pooled = flashes.pool.get_mut(&key).and_then(Vec::pop);
+            let live = match pooled {
+                Some(l) => l,
+                None => {
+                    // A new flash: its own copy of the material, on a new hidden entity.
+                    let Some(copy) = (entry.clone_asset)(world, template.id())
+                        .and_then(|boxed| (entry.add_asset)(world, boxed))
+                    else {
+                        continue;
+                    };
+                    let entity = world
+                        .spawn((
+                            Visibility::Hidden,
+                            Transform::default(),
+                            NotShadowCaster,
+                            TrackEntity,
+                        ))
+                        .id();
+                    (entry.insert_mesh_material)(&mut world.entity_mut(entity), copy.clone());
+                    SurfaceLive { entity, copy }
+                }
+            };
+            flashes.live.insert(r.owner, (key.clone(), live));
+        }
+        let (_, live) = &flashes.live[&r.owner];
+        for (name, value) in &r.values {
+            if let Err(e) = (entry.set)(world, live.copy.id(), name, value) {
+                warn_once!(
+                    "a MeshFlash track cannot set `{name}` on its material `{}`: {e}",
+                    entry.name
+                );
+            }
+        }
+        world
+            .entity_mut(live.entity)
+            .insert((Mesh3d(r.mesh), r.transform, Visibility::Visible));
+    }
+    // What was drawn last frame and is not now goes back to the pool, hidden.
+    let gone: Vec<(Entity, usize)> = flashes
+        .live
+        .keys()
+        .filter(|k| !used.contains(k))
+        .copied()
+        .collect();
+    for k in gone {
+        if let Some((key, live)) = flashes.live.remove(&k) {
+            if let Ok(mut e) = world.get_entity_mut(live.entity) {
+                e.insert(Visibility::Hidden);
+            }
+            flashes.pool.entry(key).or_default().push(live);
+        }
+    }
+    world.insert_resource(flashes);
+}
+
 pub(crate) fn build(app: &mut App) {
     app.init_resource::<TrackStates>()
+        .init_resource::<SurfaceFlashes>()
         .init_resource::<TrackPool>()
         .add_message::<VfxEvent>()
         .add_systems(
             PostUpdate,
-            (drive, age_decals, apply_pulse, apply_effect_pulses)
+            (
+                drive,
+                age_decals,
+                apply_pulse,
+                apply_effect_pulses,
+                apply_surface_flashes,
+            )
                 .chain()
                 .in_set(VfxTrackSystems::Tracks)
                 .before(bevy::transform::TransformSystems::Propagate),

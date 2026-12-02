@@ -149,8 +149,9 @@ pub use quality::{Lod, QualityLevel, VfxQuality};
 pub use ron::{MaterialEntry, VfxError, VfxLoader, VfxMaterialAppExt, VfxRegistries};
 pub use shake::{CameraShake, ShakeImpulse};
 pub use tracks::{
-    CameraShakeTrack, ColorSource, DecalTrack, EventTrack, FlashShape, LightTrack, MeshFlashTrack,
-    PostPulseTarget, PostPulseTrack, Scalar, Track, TrackCommon, VfxEvent, VfxTrackSystems,
+    CameraShakeTrack, ColorSource, DecalTrack, EventTrack, FlashMaterial, FlashParam, FlashShape,
+    FlashSurface, LightTrack, MeshFlashTrack, PostPulseTarget, PostPulseTrack, Scalar, Track,
+    TrackCommon, VfxEvent, VfxTrackSystems,
 };
 pub use vfx::{Vfx, VfxEmitter};
 
@@ -246,12 +247,12 @@ pub mod prelude {
     #[allow(deprecated)]
     pub use crate::VfxModule;
     pub use crate::{
-        CameraShake, CameraShakeTrack, ColorSource, DecalTrack, EmitterSet, EventTrack, FlashShape,
-        LightTrack, Lod, MeshFlashTrack, ParamValue, ParticleEffectStats, PlayVfx, PostPulseTarget,
-        PostPulseTrack, PrismVfxPlugin, QualityLevel, Scalar, StopMode, Track, Vfx, VfxBuffers,
-        VfxCollide, VfxCollision, VfxCommands, VfxEmitter, VfxEvent, VfxMaterialAppExt,
-        VfxModuleAppExt, VfxParams, VfxPart, VfxPlayer, VfxQuality, VfxRender, VfxSetParams,
-        VfxSort, VfxState,
+        CameraShake, CameraShakeTrack, ColorSource, DecalTrack, EmitterSet, EventTrack,
+        FlashMaterial, FlashParam, FlashShape, LightTrack, Lod, MeshFlashTrack, ParamValue,
+        ParticleEffectStats, PlayVfx, PostPulseTarget, PostPulseTrack, PrismVfxPlugin,
+        QualityLevel, Scalar, StopMode, Track, Vfx, VfxBuffers, VfxCollide, VfxCollision,
+        VfxCommands, VfxEmitter, VfxEvent, VfxMaterialAppExt, VfxModuleAppExt, VfxParams, VfxPart,
+        VfxPlayer, VfxQuality, VfxRender, VfxSetParams, VfxSort, VfxState,
     };
     pub use prism_particles::prelude::*;
 }

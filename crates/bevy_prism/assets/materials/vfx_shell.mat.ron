@@ -1,0 +1,6 @@
+// vfx_explosion example: the shockwave shell's material (`ShockShell`). The Vfx's `MeshFlash` track
+// drives `tint` (the explosion's color) and `strength` (a curve over the flash).
+(
+    type: "shock_shell",
+    params: ( tint: Rgba(1.0, 0.7, 0.4, 1.0), strength: 1.0, rim: 2.2 ),
+)

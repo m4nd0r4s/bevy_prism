@@ -12,6 +12,7 @@ VFX & particles (v0.6.0, in progress): sessions V1, "Core DX" (prism-9g0.2), V2,
 
 - **Module schema**: `#[curve(samples = N)]` / `#[gradient(samples = N)]` and curves of `Vec2` / `Vec3` (prism-9g0.10); `bool` and custom `#[derive(GpuType)]` struct `#[param]`s in `fields()` and `.vfx.ron`, with save-back (prism-9g0.44); `FieldInfo::doc`, `serde_description`, `ron_line`, `ModuleEntry::ron_template` (prism-9g0.45); **`#[texture]` fields** on a particle module, readable from `spawn()`, `update()` and hooks (prism-9g0.8). `prism_gpu::GpuStruct`.
 - A wrong `import prism_generated::<module>` in a module's WESL is an error that names the module to import, as soon as the file loads (prism-9g0.33.16).
+- **`MeshFlash` with a `SurfaceMaterial`** whose parameters follow curves and the Vfx's parameters (`material:` / `material_params:`, `MeshFlashTrack::{surface, surface_param, surface_color}`), through the `SurfaceMaterialRegistry` (prism-9g0.41); the `vfx_explosion` shockwave is one (`ShockShell`).
 - **`PostPulse` by effect name** (`effect: "blast_flash"`): one post effect's `#[weight]` among several, through `PostEffectRegistry`, `PostEffect::set_weight` and `PostPulseTarget::with_effect_rest` (prism-9g0.42).
 - **Screen-size LOD**: `Lod::with_screen_size(radius, cull_below, reduce_below)` (`.vfx.ron`: `radius`, `cull_below`, `reduce_below`), from the field of view; `LodCamera`, `Lod::evaluate` (prism-9g0.43).
 - **`VfxParams`**: a typed struct of parameters for a player, `with_params_of(..)` and `params_mut::<T>()` (prism-9g0.40).

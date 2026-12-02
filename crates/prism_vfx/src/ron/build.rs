@@ -20,8 +20,8 @@ use super::doc::{self, Kind, Node, Source, line_col};
 use crate::params::{self, ParamDef, ParamType, ParamValue};
 use crate::quality::{Lod, QualityLevel};
 use crate::tracks::{
-    CameraShakeTrack, ColorSource, DecalTrack, EventTrack, FlashShape, LightTrack, MeshFlashTrack,
-    PostPulseTrack, Scalar, Track,
+    CameraShakeTrack, ColorSource, DecalTrack, EventTrack, FlashParam, FlashShape, LightTrack,
+    MeshFlashTrack, PostPulseTrack, Scalar, Track,
 };
 use crate::vfx::{Vfx, VfxEmitter};
 
@@ -1852,7 +1852,15 @@ impl B<'_, '_> {
                     body,
                     path,
                     &allow(&[
-                        "mesh", "color", "scale", "alpha", "additive", "offset", "duration",
+                        "mesh",
+                        "color",
+                        "scale",
+                        "alpha",
+                        "additive",
+                        "offset",
+                        "duration",
+                        "material",
+                        "material_params",
                     ]),
                 )?;
                 let m = req("mesh", self)?;
@@ -1882,8 +1890,53 @@ impl B<'_, '_> {
                     }
                 };
                 let scale = self.curve(req("scale", self)?, &format!("{path}.scale"))?;
-                let alpha = self.curve(req("alpha", self)?, &format!("{path}.alpha"))?;
+                // With a `material:` the material says what it shows: `alpha` is not needed.
+                let material = body.field("material");
+                let alpha = match (body.field("alpha"), material) {
+                    (Some(a), _) => self.curve(a, &format!("{path}.alpha"))?,
+                    (None, Some(_)) => ParticleCurve::constant(1.0),
+                    (None, None) => self.curve(req("alpha", self)?, &format!("{path}.alpha"))?,
+                };
                 let mut t = MeshFlashTrack::new(shape, scale, alpha);
+                if let Some(m) = material {
+                    t = t.surface(self.string(m, &format!("{path}.material"))?);
+                    if let Some(ps) = body.field("material_params") {
+                        let pp = format!("{path}.material_params");
+                        let Kind::Map(entries) = &ps.kind else {
+                            return Err(self.err(
+                                ps,
+                                &pp,
+                                format!(
+                                    "expected a map `{{ \"field\": curve or color, .. }}`, found {}",
+                                    ps.describe()
+                                ),
+                            ));
+                        };
+                        for (k, v) in entries {
+                            let name = self.string(k, &pp)?.to_string();
+                            let vp = format!("{pp}.{name}");
+                            let is_curve = matches!(
+                                &v.kind,
+                                Kind::Named(n, _)
+                                    if ["Keys", "Smooth", "Constant", "Linear"].contains(&n.as_str())
+                            );
+                            let value = if is_curve {
+                                FlashParam::Curve(self.curve(v, &vp)?)
+                            } else {
+                                FlashParam::Color(self.color_source(v, &vp)?)
+                            };
+                            if let Some(s) = &mut t.surface {
+                                s.params.push((name, value));
+                            }
+                        }
+                    }
+                } else if body.field("material_params").is_some() {
+                    return Err(self.err(
+                        n,
+                        path,
+                        "`material_params` needs a `material:` to drive",
+                    ));
+                }
                 if let Some(v) = body.field("color") {
                     t.color = self.color_source(v, &format!("{path}.color"))?;
                 }

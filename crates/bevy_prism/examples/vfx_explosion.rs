@@ -144,6 +144,29 @@ struct BlastFlash {
     strength: f32,
 }
 
+/// The shockwave shell's material (`assets/materials/vfx_shell.wesl`): an ordinary unlit additive
+/// `SurfaceMaterial`. The Vfx's `MeshFlash` track draws with a copy of it and drives its `tint` and
+/// `strength` by name (`material_params` in `explosion.vfx.ron`).
+#[derive(SurfaceMaterial, Asset, TypePath, Clone, Default)]
+#[material(
+    shader = "materials/vfx_shell.wesl",
+    name = "shock_shell",
+    model = Unlit,
+    blend = Additive,
+    prepass = false,
+    shadows = false,
+    depth_write = false,
+    cull = None
+)]
+struct ShockShell {
+    #[param]
+    tint: LinearRgba,
+    #[param]
+    strength: f32,
+    #[param]
+    rim: f32,
+}
+
 #[derive(Resource)]
 struct Effects {
     explosion: Handle<Vfx>,
@@ -194,6 +217,7 @@ fn main() -> AppExit {
     .add_vfx_module_data::<ExplosionSparks>()
     .add_vfx_module_data::<ExplosionDebris>()
     .add_post_process_material::<BlastFlash>()
+    .add_surface_material_asset::<ShockShell>()
     .add_systems(Startup, (setup, scene))
     .add_systems(Update, (listen, play_by_hand));
     if std::env::var_os("PRISM_EXIT_AFTER").is_some() {
@@ -309,6 +333,11 @@ struct Script {
     shake_after: Option<f32>,
     pulse_peak: f32,
     pulse_after: Option<f32>,
+    /// The shell: the strongest `strength` seen, the tint it had and how many were still visible
+    /// after the effect.
+    shell_peak: f32,
+    shell_tint: Option<LinearRgba>,
+    shell_after: Option<usize>,
     /// Measured numbers, for the verdict.
     light: Option<(f32, f32, f32)>,
     colors: Option<(f32, f32)>,
@@ -410,6 +439,8 @@ fn drive(
     camera: Single<(&Transform, &GlobalTransform, &BlastFlash), With<ExampleCaptureCamera>>,
     mut keep: Local<Option<RemoveCopy>>,
     players: Query<&VfxPlayer>,
+    shells: Query<(&MeshMaterial3d<ShockShell>, &Visibility)>,
+    shell_materials: Res<Assets<ShockShell>>,
 ) {
     script.frame += 1;
     let f = script.frame;
@@ -474,6 +505,21 @@ fn drive(
     }
     // The shake: the camera as rendered against its own transform.
     let shown = camera.1.translation().distance(camera.0.translation);
+    // The shockwave shell, a `SurfaceMaterial` driven by the track: its strength follows the curve
+    // (1.4 at the start) and its tint is the explosion's `color` parameter, not the file's default.
+    if s <= 40 {
+        for (m, v) in &shells {
+            if *v != Visibility::Hidden
+                && let Some(m) = shell_materials.get(&m.0)
+            {
+                script.shell_peak = script.shell_peak.max(m.strength);
+                script.shell_tint = Some(m.tint);
+            }
+        }
+    }
+    if s == 70 {
+        script.shell_after = Some(shells.iter().filter(|(_, v)| **v != Visibility::Hidden).count());
+    }
     if s <= 40 {
         script.shake_peak = script.shake_peak.max(shown);
         script.pulse_peak = script.pulse_peak.max(camera.2.strength);
@@ -597,17 +643,22 @@ fn verify(
     let hot_ok = hot_rates.is_some_and(|(a, b)| a >= 8 && b >= 3 * a)
         && hot_clock.is_some_and(|(a, b)| b > a + 1.0);
     let post_ok = script.pulse_peak > 0.9 && script.pulse_after.is_some_and(|v| v < 0.01);
+    // The explosion's `color` parameter is (1.0, 0.42, 0.08): the file's own default tint has 0.7 in
+    // green, so a lower green means the parameter reached the material.
+    let shell_ok = script.shell_peak > 1.2
+        && script.shell_tint.is_some_and(|t| t.green < 0.6)
+        && script.shell_after == Some(0);
     let heard_ok = heard.0.iter().filter(|e| e.name == "ExplosionStarted").count() == 4;
     let tracks_ok = script.leftovers.is_some_and(|(decals, hidden)| decals >= 2 && hidden >= 1);
     check.set(
-        light_ok && shake_ok && color_ok && quality_ok && hot_ok && post_ok && heard_ok && tracks_ok,
+        light_ok && shake_ok && color_ok && quality_ok && hot_ok && post_ok && shell_ok && heard_ok && tracks_ok,
         format!(
             "ground brightness before / at the flash / a second later: {:?}; camera shake (m shown at the peak, after): ({:.3}, {:?}); \
              fireball red-blue, default vs color=blue: {:?}; fireball spawns per explosion at Low vs High: {:?} vs {:?}/2; hot reload: spawns per 30 \
-             frames before and after the rewrite: {:?}, the player's clock {:?}; post pulse peak/after: ({:.2}, {:?}); \
+             frames before and after the rewrite: {:?}, the player's clock {:?}; post pulse peak/after: ({:.2}, {:?}); shell strength peak, tint, visible after: ({:.2}, {:?}, {:?}); \
              `ExplosionStarted` heard {}; decals and hidden lights: {:?}",
             script.light, script.shake_peak, script.shake_after, script.colors, low, high, hot_rates, hot_clock,
-            script.pulse_peak, script.pulse_after, heard.0.iter().filter(|e| e.name == "ExplosionStarted").count(),
+            script.pulse_peak, script.pulse_after, script.shell_peak, script.shell_tint, script.shell_after, heard.0.iter().filter(|e| e.name == "ExplosionStarted").count(),
             script.leftovers
         ),
     );

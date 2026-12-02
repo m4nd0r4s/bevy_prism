@@ -773,7 +773,7 @@ The player writes the struct's values over its named ones every frame (so they w
 | Track | Does | Notes |
 |---|---|---|
 | `Light` | a pooled `PointLight` (or `SpotLight` with `spot_angle`) | intensity is a `ParticleCurve` in **seconds since the track started**, times `intensity_scale`; color literal or parameter; no shadows by default |
-| `MeshFlash` | a pooled mesh with an unlit `StandardMaterial`: scale and alpha follow curves | `Sphere(r)`, `Cuboid(..)` or a mesh path; `additive: true` for a shockwave. (A `SurfaceMaterial` whose parameters follow curves is a later step.) |
+| `MeshFlash` | a pooled mesh with an unlit `StandardMaterial` (scale and alpha follow curves), or with **your `SurfaceMaterial`** (`material:`) whose `#[param]`s follow curves and parameters | `Sphere(r)`, `Cuboid(..)` or a mesh path; `additive: true` for a shockwave. With `material: "materials/shell.mat.ron"` and `material_params: { "strength": Keys([..]), "tint": Param("color") }` (a curve, a color or a parameter per `#[param]` name; in code `MeshFlashTrack::surface(path_or_handle).surface_param(..).surface_color(..)`) every flash draws with its own copy of the material, the track's `color`, `alpha` and `additive` are not used, and `alpha` is not needed in the file. The type must be registered with `add_surface_material_asset::<M>()` |
 | `Decal` | Bevy's `ForwardDecal` with a soft procedural scorch or your texture | the camera needs a `DepthPrepass`; it lives on its own, holds `hold` seconds, fades over `fade` and despawns. Prism's own decal attribute is prism-0cz.8 |
 | `PostPulse` | drives the `PostWeight` of every camera with a **`PostPulseTarget { rest }`**, or with **`effect: "name"`** only that effect's own `#[weight]` | the camera carries the Prism post effects (they draw nothing at weight 0); the weight is `max(rest, strongest active pulse)`. By name, the effect (`PostProcessMaterial::NAME`, its Rust type name or path; it needs a `#[weight]` field, registered with `add_post_process_material`) rests at `PostPulseTarget::with_effect_rest(name, w)` (0 by default) and the camera's other effects keep their weights |
 | `CameraShake` | adds trauma to every camera with a **`CameraShake`** component | `amplitude` (trauma 0..1), `duration`, optional `radius` falloff; also a `ShakeImpulse` message for a game with its own camera rig |
@@ -810,7 +810,7 @@ A file that fails to load leaves the last good asset in place and logs the error
 
 ### What is not here
 
-Per-player values for a **module** field (the module is shared: use the instance slots), a `SurfaceMaterial` driven by a track, `Collide::Colliders` and per-emitter events in `.vfx.ron` (done in V5: section 22), save-back from the inspector and the timeline (V6), and Prism's own decal (prism-0cz.8) are not part of V4; see "Deviations (V4)" in the [proposal](../vfx-particles-proposal.md).
+Per-player values for a **module** field (the module is shared: use the instance slots), `Collide::Colliders` and per-emitter events in `.vfx.ron` (done in V5: section 22), save-back from the inspector and the timeline (V6), and Prism's own decal (prism-0cz.8) are not part of V4; see "Deviations (V4)" in the [proposal](../vfx-particles-proposal.md).
 
 ## 22. The world: colliders, force fields, hooks, events, neighbours
 
