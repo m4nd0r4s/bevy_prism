@@ -103,6 +103,11 @@ required-features = ["inspector"]
 name = "graph_moss"
 required-features = ["assets"]
 
+# Phase 6: the shader graph editor (the Nodes tab and its canvas) editing a graph live.
+[[example]]
+name = "graph_editor"
+required-features = ["inspector"]
+
 # Phase 6: the data of a graph material: per-entity values, a cube texture and an enum variant.
 [[example]]
 name = "graph_data"

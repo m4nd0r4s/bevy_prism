@@ -51,6 +51,7 @@ inspector material_lab 0
 inspector grass 1
 inspector particle_curves 1
 inspector vfx_inspector 1
+inspector graph_editor 1
 2d material2d 0
 2d sprite_game 0
 inspector-2d material2d 1
@@ -205,6 +206,7 @@ example_iters() {  # name check
     material2d:1) echo 360;;
     particle_curves:1) echo 720;;
     vfx_inspector:1) echo 1500;;
+    graph_editor:1) echo 1000;;
     rock:*|grass:*|material_lab:*) echo 600;;
     *) echo 200;;
   esac

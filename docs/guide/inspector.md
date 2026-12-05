@@ -125,6 +125,40 @@ The panel shows the `prism_graph` DAG in final order: jobs, render systems and c
 
 ![Graph](../img/phase-4/inspector_graph.jpg)
 
+### Nodes
+
+The shader graph editor (session G5 of the shader graph, [`shader-graph.md`](shader-graph.md)). It is called Nodes because "Graph" is the GPU DAG above. The tab lists the `.pgraph` files under the asset folders (kind and file; `*` marks a graph with unsaved edits), opens one when you click its row, and shows the open graph's properties and defaults, how many nodes and wires it has, the time its last compile took and the first error. **Undo**, **Redo** and **Rescan files** are buttons; **Open canvas** opens the canvas.
+
+`PRISM_INSPECTOR=Nodes` opens the inspector on this tab. The example `graph_editor` shows it working: `PRISM_CANVAS=1` also opens its graph and the canvas at startup.
+
+**The canvas** is an overlay over the rest of the window; the inspector column stays visible at its right. **Maximize** switches between the inset overlay and the whole area left of the inspector, **Frame all** fits the graph, and `Esc` (or **Close**) closes it. A closed canvas costs nothing: its systems skip it. Nothing is saved to disk yet (Save is the next session's): an edit is compiled at once and applied to the running app, so the material on screen follows it.
+
+![The canvas with a graph built on it](../img/v0.7.0/shader-graph-editor-built.png)
+
+| Gesture | Effect |
+|---|---|
+| middle drag, or Space + drag | pan |
+| wheel or pinch | zoom around the pointer (0.25 to 2; to 3 on a scale-factor-2 display) |
+| drag from an output port | a ghost wire; drop on a port (or on a node: its first input the value fits) to connect |
+| drop that wire on empty canvas | the search, filtered to the nodes that take that type; the one you pick is added and connected |
+| drag from a connected input | picks the wire up: drop it on another input to move it, on empty canvas to delete it |
+| click, Shift or Cmd + click | select, extend the selection; a click on a wire selects the wire |
+| drag a node | move the selection (snaps to 8 canvas units; `Alt` turns the snap off) |
+| drag on empty canvas | marquee selection |
+| Space (a tap) or right click on empty canvas | the search and add palette |
+| `Delete`, `F`, `A` | delete the selection, frame the selection, frame everything |
+| Cmd + `Z`, Cmd + Shift + `Z`, Cmd + `A` | undo, redo, select all |
+
+Ports are colored by type (float green, `vec2` cyan, `vec3` yellow, `vec4` and color orange, integers blue, `bool` red, matrices purple, textures pink, unknown gray). A wire that needs a conversion (an `f32` into a `vec3`, a `vec4` into a `vec3`) shows a small badge in the middle. Below a zoom of 0.4 a node is only its title bar (the port labels and values are unreadable there, and most of the cost), and you cannot wire; select, move and delete still work. A node with an error has a red border (a warning, amber).
+
+**The palette** (Space, right click, or a dropped wire) is a text field over a list: fuzzy matching over the name, the category and the keywords, arrows to move, `Enter` to add, `Esc` to close. It lists every node the graph can add: the compiler's intrinsics, the library's `@node` functions, the subgraphs under the asset folders (with their own ports), one entry per property of the graph (`Property: tint`, `Switch: quality`), the fields of the contract's inputs, the constants, **Color** (a swatch that makes a constant `Rgba`) and the output nodes the graph does not have yet. **Refresh** looks at the node folders and the `.pgraph` files again (a `.wesl` created after startup); the list follows the library's changes.
+
+![The palette opened from a dropped wire](../img/v0.7.0/shader-graph-editor-palette-typed.png)
+
+A wire is never made if it would close a loop, if the port does not exist, or if the input fails the type check (the canvas does nothing and the model says why). One gesture is one undo step (a drag, a move, a wire), up to 100.
+
+**The model has no UI**: `prism_inspector_core::graph::{GraphEditor, NodesPanelCommand}` (`AddNode`, `Connect`, `Disconnect`, `Reconnect`, `SetConst`, `Move`, `Delete`, `Group`, `Undo`, `Redo`, `Open`, the selection). Each command edits the graph, recompiles it and queues the result for the `ApplyGraph` system, which replaces the graph's `Shader` and records the source map, so a moved node rebuilds nothing and a changed wire rebuilds the pipelines that use it. Scripts and tests send the same messages the canvas does (`tests/graph_editor.rs`, `tests/node_canvas.rs`, the `graph_editor` example).
+
 ### Errors
 
 The panel lists the errors with source, owner and count:

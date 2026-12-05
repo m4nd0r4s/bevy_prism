@@ -1,6 +1,6 @@
 # The shader graph (in progress)
 
-> **Status: in progress.** Session G1 built the format, the compiler for `surface()` and `vertex()` and the loaders. Session G2 built the **node library**: the `/// @node` scanner, `.nodes.ron` sidecars, the full basic set, every function of the WESL libraries as a node, and nodes from your own `.wesl` (the list of every node is [`shader-graph-nodes.md`](shader-graph-nodes.md)). Session G3 built **subgraphs** and **lighting** (sections 4 and 5): functions you reuse across materials, the lighting model chosen on the output, forwarded to a hand-written `light()`, or **authored as nodes**. The editor, preview and export come in G5 to G9 and extend this guide (G9 writes the full one). Design: [`shader-graph-proposal.md`](../shader-graph-proposal.md), what each session changed: its "Deviations (G1)", "(G2)" and "(G3)".
+> **Status: in progress.** Session G1 built the format, the compiler for `surface()` and `vertex()` and the loaders. Session G2 built the **node library**: the `/// @node` scanner, `.nodes.ron` sidecars, the full basic set, every function of the WESL libraries as a node, and nodes from your own `.wesl` (the list of every node is [`shader-graph-nodes.md`](shader-graph-nodes.md)). Session G3 built **subgraphs** and **lighting** (sections 4 and 5): functions you reuse across materials, the lighting model chosen on the output, forwarded to a hand-written `light()`, or **authored as nodes**. Session G5 built the **editor's canvas** (section 10). Previews, the node controls and Save, and export come in G6 to G9 and extend this guide (G9 writes the full one). Design: [`shader-graph-proposal.md`](../shader-graph-proposal.md), what each session changed: its "Deviations (G1)", "(G2)" and "(G3)".
 
 A **shader graph** builds a material, a post effect or a particle module **without writing WESL**, and it still ends up as the same WESL, the same pipelines and the same cost. A `.pgraph` file is a graph; the compiler writes the user module of the `surface@1` contract from it. There is no runtime and no interpreter: after compilation everything is what a hand-written `.wesl` goes through (the shader gate, hot reload, the binding validation, the pipelines). If you delete `prism_nodes` from the app, the generated text still works.
 
@@ -292,6 +292,32 @@ They are raised as `ShaderError` (so the Errors panel, the overlay and "Open ...
 
 What an edit costs (pipelines rebuilt): **moving a node, a comment or a group: 0**; editing a param default, or a value in a `.mat.ron`: 0; the echo of the editor's own save: 0; editing a constant or a wire: 1, the same as editing a `.wesl` today.
 
-## 10. Not yet
+## 10. Editing a graph on the canvas
 
-The editor (G5, G6), previews (G7), post and particle graphs (G8: the particle blocks are `@stage(compute)` nodes already), "Convert to code", "Publish as node" and the rock demo (G9). `#[storage]` buffers (buffer nodes, with compute graphs, v0.8.0), a storage texture as a graph property (a typed or dynamic `.mat.ron` has `Storage("rgba8unorm")`), `StaticSwitchEnum` inside a subgraph or a shared light graph, and the instance array on the `GpuInstances` path. A graph that uses what is not built yet says so with a `graph::contract` or `graph::stage` error that names the chain or the session.
+Open the inspector's **Nodes** tab (`PRISM_INSPECTOR=Nodes`), pick a `.pgraph` and press **Open canvas** ([the controls](inspector.md#nodes)). The example `graph_editor` is a sphere drawn by `materials/graph_editor.pgraph`:
+
+```sh
+BEVY_ASSET_ROOT=crates/bevy_prism PRISM_INSPECTOR=Nodes PRISM_CANVAS=1 \
+  cargo run -p bevy_prism --example graph_editor --features inspector
+```
+
+Right click on empty canvas, type `color`, `Enter`: a Color node. Drag from its output to empty canvas, type `mul`, `Enter`: a Mul connected to it. Drag from the Mul's output to `base_color` of the output node: the sphere turns the color you made, because the edit was compiled and the generated shader replaced. Cmd + `Z` takes it back, exactly.
+
+What an edit does (the numbers are in the proposal's "Deviations (G5)"): moving a node, selecting and grouping change no text, so they recompile nothing and rebuild 0 pipelines; a wire, a constant, a new node or a deletion recompile the graph (a few milliseconds for hundreds of nodes) and rebuild the pipelines that use it, like a `.wesl` edit; a graph that does not compile keeps drawing with the last good shader and the nodes with a problem get a red border. The edits live in the running app; saving them to the file is the next session's.
+
+In code, the same thing is a message:
+
+```rust
+use prism_inspector_core::graph::{NodesPanelCommand, Source, Target};
+
+fn wire(mut out: MessageWriter<NodesPanelCommand>) {
+    out.write(NodesPanelCommand::Connect {
+        from: Source::new("mul", "out"),
+        to: Target::new("out", "base_color"),
+    });
+}
+```
+
+## 11. Not yet
+
+The node controls (typing a constant, the swizzle mask, "Promote to property"), the Problems and Code views, Save and the clipboard, groups, comments and reroutes on the canvas (G6), previews (G7), post and particle graphs (G8: the particle blocks are `@stage(compute)` nodes already), "Convert to code", "Publish as node" and the rock demo (G9). `#[storage]` buffers (buffer nodes, with compute graphs, v0.8.0), a storage texture as a graph property (a typed or dynamic `.mat.ron` has `Storage("rgba8unorm")`), `StaticSwitchEnum` inside a subgraph or a shared light graph, and the instance array on the `GpuInstances` path. A graph that uses what is not built yet says so with a `graph::contract` or `graph::stage` error that names the chain or the session.

@@ -340,7 +340,8 @@ pub fn spawn_node_canvas(
             BackgroundColor(Color::srgba(0.35, 0.6, 1.0, 0.12)),
             BorderColor::all(Color::srgba(0.45, 0.7, 1.0, 0.9)),
             Pickable::IGNORE,
-            GlobalZIndex(0),
+            // Above the grid, the canvas and the wires (a sibling's local index).
+            ZIndex(5),
             ChildOf(viewport),
             Name::new("prism_inspector: marquee"),
         ))

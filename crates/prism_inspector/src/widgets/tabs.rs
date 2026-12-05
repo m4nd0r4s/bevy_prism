@@ -58,7 +58,8 @@ pub fn spawn_tabs(
                 Tab { bar, index },
                 Button,
                 Node {
-                    padding: UiRect::axes(Val::Px(10.0), Val::Px(5.0)),
+                    // Nine tabs must fit the 560 px column.
+                    padding: UiRect::axes(Val::Px(7.0), Val::Px(5.0)),
                     border: UiRect::bottom(Val::Px(2.0)),
                     ..default()
                 },

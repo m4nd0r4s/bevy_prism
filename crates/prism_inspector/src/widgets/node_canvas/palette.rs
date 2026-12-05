@@ -109,7 +109,9 @@ pub(super) fn spawn(commands: &mut Commands, fonts: &InspectorFonts, parent: Ent
             },
             bg(tokens::WINDOW_BG),
             BorderColor::all(Color::srgb(0.3, 0.33, 0.4)),
-            GlobalZIndex(5),
+            // Global, between the overlay (900) and the inspector (1000): below 900 it would be
+            // drawn under the overlay's own background.
+            GlobalZIndex(950),
             ChildOf(parent),
             Name::new("prism_inspector: palette"),
         ))

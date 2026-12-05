@@ -10,7 +10,7 @@ use std::hash::{Hash, Hasher};
 use bevy::color::Luminance;
 use bevy::prelude::*;
 use bevy::text::{FontSize, FontSource};
-use bevy::ui::{ComputedNode, UiTransform};
+use bevy::ui::{ComputedNode, ComputedUiRenderTargetInfo, UiScale, UiTransform};
 use bevy::window::PrimaryWindow;
 use prism_asset::NodeLibrary;
 use prism_inspector_core::graph::{
@@ -557,16 +557,26 @@ pub(crate) fn sync_canvas(
     library: Option<Res<NodeLibrary>>,
     fonts: Option<Res<InspectorFonts>>,
     windows: Query<&Window, With<PrimaryWindow>>,
-    mut canvases: Query<(&mut NodeCanvas, Option<&ComputedNode>)>,
+    mut canvases: Query<(
+        &mut NodeCanvas,
+        Option<&ComputedNode>,
+        Option<&ComputedUiRenderTargetInfo>,
+    )>,
+    ui_scale: Option<Res<UiScale>>,
     mut nodes: Query<&mut Node>,
     mut materials: ResMut<Assets<WireMaterial>>,
 ) {
     let Some(fonts) = fonts else { return };
     let fonts = &*fonts;
     let sf = windows.single().map_or(1.0, Window::scale_factor);
-    for (mut c, computed) in &mut canvases {
+    for (mut c, computed, target) in &mut canvases {
         if let Some(cn) = computed {
-            let s = cn.size() * cn.inverse_scale_factor;
+            // Physical px to the UI's logical px (what `Val::Px` and `UiTransform` use): the render
+            // target's scale factor times `UiScale`.
+            let k = target.map_or(cn.inverse_scale_factor, |t| {
+                1.0 / (t.scale_factor() * ui_scale.as_ref().map_or(1.0, |u| u.0)).max(1e-3)
+            });
+            let s = cn.size() * k;
             if s.x > 1.0 && s.y > 1.0 && s != c.size {
                 c.size = s;
             }
@@ -577,6 +587,17 @@ pub(crate) fn sync_canvas(
             c.zoom = c.zoom.min(max);
         }
         if !c.active {
+            // Closed: no entities (a hidden tree still costs its systems about 0.2 ms at 200
+            // nodes), the view is remembered, and the next open builds it again.
+            if c.sync.built.is_some() || !c.sync.nodes.is_empty() {
+                let c = &mut *c;
+                if let Some(p) = c.path.take() {
+                    c.views.insert(p, (c.zoom, c.offset));
+                }
+                despawn_all(&mut commands, &mut c.sync);
+                c.boxes.clear();
+                c.wire_list.clear();
+            }
             continue;
         }
         let Some(session) = editor.current() else {

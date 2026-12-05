@@ -1,0 +1,16 @@
+Graph(
+    version: 1,
+    kind: Surface,
+    contract: "surface@1",
+    name: "graph_editor",
+    host: None,
+    settings: (model: Unlit, blend: Opaque, cull: Back, double_sided: false, prepass: true, shadows: true),
+    properties: [
+        Param(name: "tint", ty: Color, default: Rgba(0.8, 0.8, 0.8, 1.0)),
+        Param(name: "gain", ty: F32, default: 1.0, ui: Range(0.0, 2.0)),
+    ],
+    nodes: [
+        (id: "out", op: SurfaceOutput, in: (base_color: From("tint", "rgb")), at: (480, 0)),
+        (id: "tint", op: Property("tint"), at: (80, 0)),
+    ],
+)
