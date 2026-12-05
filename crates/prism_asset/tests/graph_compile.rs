@@ -66,8 +66,20 @@ fn probe(g: &Graph, wesl: &str) -> String {
     text
 }
 
-/// Composes and validates `wesl` for every combination of the shader defs a graph can have.
+/// The `MaterialGlobals` a graph of the goldens reads (`globals(..)` of the dynamic material).
+#[derive(prism_gpu::globals::MaterialGlobals, Resource, Default, Clone)]
+#[globals(name = "dd_wind")]
+struct DdWind {
+    strength: f32,
+    gain: f32,
+}
+
+/// Composes and validates `wesl` for every combination of the shader defs a graph can have: each
+/// bool variant and `HAS_*` on and off, and each value of an enum variant (its index and the one
+/// flag that is true, as a `GpuType` enum's `ShaderDefSource` writes them).
 fn validate(name: &str, g: &Graph, wesl: &str) -> usize {
+    use prism_asset::MatType;
+    use prism_gpu::globals::{globals_module_source, globals_shader_defs_named};
     let path = format!("materials/{name}.pgraph");
     let m = material_of(g, &path);
     let def = m.def();
@@ -75,37 +87,74 @@ fn validate(name: &str, g: &Graph, wesl: &str) -> usize {
     let mut defs: Vec<String> = def
         .variants
         .iter()
+        .filter(|v| !matches!(v.ty, MatType::Enum(_)))
         .map(|v| v.name.to_ascii_uppercase())
         .chain(
             def.textures
                 .iter()
+                .filter(|t| t.storage.is_none())
                 .map(|t| format!("HAS_{}", t.name.to_ascii_uppercase())),
         )
         .collect();
     defs.sort();
+    let enums: Vec<(String, &'static [(&'static str, u32)])> = def
+        .variants
+        .iter()
+        .filter_map(|v| match &v.ty {
+            MatType::Enum(vs) => Some((v.name.to_ascii_uppercase(), *vs)),
+            _ => None,
+        })
+        .collect();
+    let combos: usize = enums.iter().map(|(_, vs)| vs.len()).product();
     let mut n = 0;
     for mask in 0u32..(1 << defs.len()) {
-        // `constants::MATERIAL_BIND_GROUP` is a global def of Bevy's pipeline cache.
-        let mut shader_defs: Vec<ShaderDefVal> = vec![ShaderDefVal::UInt(
-            "MATERIAL_BIND_GROUP".into(),
-            prism_material::MATERIAL_BIND_GROUP,
-        )];
-        shader_defs.extend(
-            defs.iter()
-                .enumerate()
-                .map(|(i, d)| ShaderDefVal::Bool(d.clone().into(), mask & (1 << i) != 0)),
-        );
-        let mut shaders = Assets::<Shader>::default();
-        let mut modules = GeneratedModules::default();
-        modules.register(&mut shaders, SURFACE_MODULE, SURFACE_WESL);
-        for (m, src) in LIBRARY {
-            modules.register(&mut shaders, m, *src);
+        for combo in 0..combos {
+            // `constants::MATERIAL_BIND_GROUP` is a global def of Bevy's pipeline cache.
+            let mut shader_defs: Vec<ShaderDefVal> = vec![ShaderDefVal::UInt(
+                "MATERIAL_BIND_GROUP".into(),
+                prism_material::MATERIAL_BIND_GROUP,
+            )];
+            shader_defs.extend(
+                defs.iter()
+                    .enumerate()
+                    .map(|(i, d)| ShaderDefVal::Bool(d.clone().into(), mask & (1 << i) != 0)),
+            );
+            let mut rest = combo;
+            for (enum_name, vs) in &enums {
+                let value = vs[rest % vs.len()].1;
+                rest /= vs.len();
+                shader_defs.push(ShaderDefVal::UInt(enum_name.clone().into(), value));
+                for (variant, v) in vs.iter() {
+                    shader_defs.push(ShaderDefVal::Bool(
+                        format!("{enum_name}_{}", prism_shader::shader_def_name(variant)).into(),
+                        *v == value,
+                    ));
+                }
+            }
+            for (i, g) in def.globals.iter().enumerate() {
+                shader_defs.extend(globals_shader_defs_named(
+                    g,
+                    prism_material::MATERIAL_BIND_GROUP,
+                    110 + i as u32,
+                ));
+            }
+            let mut shaders = Assets::<Shader>::default();
+            let mut modules = GeneratedModules::default();
+            modules.register(&mut shaders, SURFACE_MODULE, SURFACE_WESL);
+            for (m, src) in LIBRARY {
+                modules.register(&mut shaders, m, *src);
+            }
+            modules.register(
+                &mut shaders,
+                "bevy_prism::globals::dd_wind",
+                globals_module_source::<DdWind>(),
+            );
+            modules.register(&mut shaders, &module, source.clone());
+            let user = shaders.add(Shader::from_wesl(probe(g, wesl), path.clone()));
+            reflect(&shaders, &user, &shader_defs)
+                .unwrap_or_else(|e| panic!("{name} with {shader_defs:?}: {e}\n{wesl}"));
+            n += 1;
         }
-        modules.register(&mut shaders, &module, source.clone());
-        let user = shaders.add(Shader::from_wesl(probe(g, wesl), path.clone()));
-        reflect(&shaders, &user, &shader_defs)
-            .unwrap_or_else(|e| panic!("{name} with {shader_defs:?}: {e}\n{wesl}"));
-        n += 1;
     }
     n
 }
@@ -128,6 +177,27 @@ fn every_golden_composes_and_validates_with_naga() {
         let n = validate(name, &g, &c.wesl);
         println!("{name}: {n} combinations of defs compose and validate");
     }
+}
+
+/// The data of a graph-owned material (session G4): instances, a global, cube, 3D and array
+/// textures and an enum switch compose and validate under every value of the enum.
+#[test]
+fn the_data_golden_composes_and_validates_with_naga() {
+    let g = parse(&golden("g4/graph_data.pgraph")).unwrap();
+    let c = compile(
+        &g,
+        &library(),
+        &CompileOptions {
+            path: "materials/graph_data.pgraph".into(),
+            ..Default::default()
+        },
+    );
+    assert!(c.ok(), "{:?}", c.diagnostics);
+    assert_eq!(c.wesl, golden("g4/graph_data.wesl"));
+    let n = validate("graph_data", &g, &c.wesl);
+    // Three values of `quality` times the `HAS_*` of three textures.
+    assert_eq!(n, 3 * 8);
+    println!("graph_data: {n} combinations of defs compose and validate");
 }
 
 /// The compiler's `Surface`, `SurfaceInput`, `VertexInput` and `VertexOut` tables are the

@@ -1,0 +1,27 @@
+Graph(
+    version: 1,
+    kind: Surface,
+    contract: "surface@1",
+    name: "glaze",
+    host: None,
+    settings: (model: Lit, blend: Opaque, cull: Back, double_sided: false, prepass: true, shadows: true),
+    properties: [
+        Texture(name: "env", dim: Cube),
+        Variant(name: "quality", values: ["Low", "High"], default: Low),
+        Instance(name: "wetness", ty: F32, default: 0.0),
+        Instance(name: "shade", ty: Vec4, default: Rgba(1.0, 1.0, 1.0, 1.0)),
+    ],
+    nodes: [
+        (id: "base", op: Mul, in: (a: From("sky_rgb"), b: From("shade_rgb")), at: (700, 100)),
+        (id: "env", op: Property("env"), at: (0, 0)),
+        (id: "metal", op: StaticSwitchEnum("quality"), label: "metal", in: (Low: Const(0.0), High: Const(0.6)), at: (700, 300)),
+        (id: "n", op: Input("world_normal"), at: (0, 100)),
+        (id: "out", op: SurfaceOutput, in: (base_color: From("base"), metallic: From("metal"), roughness: From("rough")), at: (1000, 200)),
+        (id: "rough", op: Mix, in: (a: Const(0.8), b: Const(0.05), t: From("wetness")), at: (700, 500)),
+        (id: "shade", op: Property("shade"), at: (0, 300)),
+        (id: "shade_rgb", op: Swizzle("rgb"), in: (v: From("shade")), at: (300, 300)),
+        (id: "sky", op: SampleTextureCube, in: (tex: From("env"), dir: From("n")), at: (300, 0)),
+        (id: "sky_rgb", op: Swizzle("rgb"), in: (v: From("sky")), at: (500, 0)),
+        (id: "wetness", op: Property("wetness"), at: (0, 500)),
+    ],
+)

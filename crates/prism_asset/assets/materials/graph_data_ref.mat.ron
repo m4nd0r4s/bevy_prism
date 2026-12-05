@@ -1,0 +1,10 @@
+// The layout of `graph_data.pgraph`, declared by hand for its twin (tests/graph_data.rs).
+(
+    shader: "materials/graph_data_ref.wesl",
+    features: (clearcoat),
+    globals: ("dd_wind"),
+    params: ( tint: Rgba(0.8, 0.7, 0.6, 1.0) ),
+    textures: ( env: Cube(None), vol: D3(None), layers: D2Array(None) ),
+    variants: ( quality: Enum(Medium, (Low, Medium, High)) ),
+    instances: ( wetness: 0.0, shade: (1.0, 1.0, 1.0, 1.0) ),
+)

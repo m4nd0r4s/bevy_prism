@@ -87,6 +87,8 @@ struct Array {
 pub(crate) struct DynInstances {
     arrays: HashMap<String, Array>,
     of: EntityHashMap<(String, u32)>,
+    /// The bytes the buffer of each module holds on the GPU (a change is a new GPU buffer).
+    uploaded: HashMap<String, usize>,
 }
 
 impl DynInstances {
@@ -140,15 +142,26 @@ fn new_buffer(stride: usize, module: &str) -> ShaderBuffer {
 /// Creates the buffer of `def`'s instance array (one zeroed element) if it does not exist, so the
 /// material can bind it before the first entity does.
 pub(crate) fn ensure_buffer(world: &mut World, def: &DynamicSurfaceDef) {
+    let (_, stride) = def.instance_layout();
+    let stride = stride as usize;
+    let bytes = capacity_for(0) * stride.max(4);
     let Some(mut buffers) = world.get_resource_mut::<Assets<ShaderBuffer>>() else {
         return;
     };
     let handle = array_handle(&def.module);
-    if buffers.contains(handle.id()) {
+    // A layout change: an element of the new layout must fit in the buffer the material binds,
+    // or the pipeline's minimum binding size is not met.
+    if let Some(mut b) = buffers.get_mut(&handle) {
+        let have = match &b.data {
+            ShaderBufferData::Initialized { data, .. } => data.len(),
+            _ => 0,
+        };
+        if have < bytes {
+            b.data = buffer_data(None, stride, capacity_for(0));
+        }
         return;
     }
-    let (_, stride) = def.instance_layout();
-    let _ = buffers.insert(handle.id(), new_buffer(stride as usize, &def.module));
+    let _ = buffers.insert(handle.id(), new_buffer(stride, &def.module));
 }
 
 /// The bytes of one element for `inst` over `material`'s defaults.
@@ -300,6 +313,7 @@ pub(crate) fn update_dynamic_instances(
         });
         let capacity = capacity_for(len).max(was);
         let data = buffer_data(array.as_deref(), stride, capacity);
+        let bytes = capacity * stride.max(4);
         if let Some(a) = array {
             a.capacity = capacity;
         }
@@ -310,9 +324,9 @@ pub(crate) fn update_dynamic_instances(
             b.data = data;
             let _ = buffers.insert(handle.id(), b);
         }
-        // A bigger buffer is a new GPU buffer: the bind groups that point at the old one must be
-        // built again.
-        if capacity != was {
+        // A buffer of another size is a new GPU buffer: the bind groups that point at the old
+        // one must be built again.
+        if state.uploaded.insert(module.clone(), bytes) != Some(bytes) {
             resized.push(module);
         }
     }

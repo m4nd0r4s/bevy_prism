@@ -859,6 +859,8 @@ const EXAMPLE_MATERIALS: &[&str] = &[
     "materials/graph_lights/rim.pgraph",
     "materials/graph_lights/lit_graph.pgraph",
     "materials/graph_lights/lit_ref.pgraph",
+    // Session G4: per-entity values, a cube texture and an enum switch (`graph_data`).
+    "materials/graph_data/glaze.pgraph",
 ];
 
 fn example_store() -> GraphStore {

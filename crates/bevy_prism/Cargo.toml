@@ -103,6 +103,11 @@ required-features = ["inspector"]
 name = "graph_moss"
 required-features = ["assets"]
 
+# Phase 6: the data of a graph material: per-entity values, a cube texture and an enum variant.
+[[example]]
+name = "graph_data"
+required-features = ["assets"]
+
 # Phase 6: lighting in the graph: the `Toon` model on the output, `Custom` forwarding, and a toon
 # light authored as nodes in a `kind: Light` graph shared by two materials.
 [[example]]
