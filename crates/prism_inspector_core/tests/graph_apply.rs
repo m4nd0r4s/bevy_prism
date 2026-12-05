@@ -363,7 +363,7 @@ fn save_writes_through_the_store_and_the_echo_rebuilds_nothing() {
     r.gpu.update_n(30);
     let text = r.fs.read(PATH).expect("the file was written");
     assert!(text.contains("Const((1.0, 0.5, 0.5))"), "{text}");
-    assert_eq!(r.session().dirty(), false);
+    assert!(!r.session().dirty());
     assert!(
         r.session()
             .notice

@@ -9,7 +9,7 @@
 //! | Control | Widget |
 //! |---|---|
 //! | number | `FeathersNumberInput` (type, drag to scrub, arrows) |
-//! | vector | a [`VecInput`](crate::widgets::VecInput) row |
+//! | vector | a [`VecInput`] row |
 //! | color | `FeathersColorInput` (swatch and popup) |
 //! | bool | checkbox |
 //! | mask, condition, label | a text input, committed with Enter or when it loses the focus |
@@ -90,18 +90,15 @@ pub fn spawn_control(commands: &mut Commands, parent: Entity, c: &Control) -> En
             commands.entity(row).insert(nc).observe(on_vec);
             row
         }
-        ControlKind::Color { value } => {
-            let id = commands
-                .spawn_scene(bsn! { @FeathersColorInput })
-                .insert((
-                    ChildOf(parent),
-                    ColorInputValue(linear_to_color(*value)),
-                    nc,
-                ))
-                .observe(on_color)
-                .id();
-            id
-        }
+        ControlKind::Color { value } => commands
+            .spawn_scene(bsn! { @FeathersColorInput })
+            .insert((
+                ChildOf(parent),
+                ColorInputValue(linear_to_color(*value)),
+                nc,
+            ))
+            .observe(on_color)
+            .id(),
         ControlKind::Bool { value } => {
             let mut e = checkbox(commands, parent, "", *value);
             e.insert(nc).observe(on_bool);
@@ -293,6 +290,7 @@ fn select_node(
 
 /// Keeps every control widget in step with the model: when the graph changed, each widget that is
 /// not being used shows the model's value.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn sync_controls(
     mut commands: Commands,
     editor: Res<GraphEditor>,

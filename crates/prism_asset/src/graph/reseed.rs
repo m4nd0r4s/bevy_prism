@@ -28,7 +28,7 @@ fn default_of<'a>(seed: &'a GraphSeed, name: &str) -> Option<&'a MatValue> {
         .map(|(.., v)| v)
 }
 
-/// `old`, rebuilt for the layout and defaults of `seed` (see the [module](self)). `old_seed` is
+/// `old`, rebuilt for the layout and defaults of `seed` (see the module docs). `old_seed` is
 /// what `old` was built from: without it every value takes the new default.
 pub fn reseed_material(
     old: &DynamicSurfaceMaterial,

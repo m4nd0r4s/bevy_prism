@@ -653,7 +653,8 @@ impl Session {
                 self.text = full.text;
                 self.pending = Some(full.pending);
             }
-            Err((text, d)) => {
+            Err(e) => {
+                let (text, d) = *e;
                 self.types = Types::new();
                 self.diagnostics = vec![d];
                 self.ok = false;
@@ -702,14 +703,14 @@ fn compile_full(
     path: &str,
     graph: &Graph,
     env: &EditEnv,
-) -> Result<Full, (String, GraphDiagnostic)> {
+) -> Result<Full, Box<(String, GraphDiagnostic)>> {
     let text = write(graph);
     let store = store_for(graph, env, Some(path));
     let read = match parse(&text) {
         Ok(r) => r,
         Err(e) => {
             let d = e.diagnostic(path, &text);
-            return Err((text, d));
+            return Err(Box::new((text, d)));
         }
     };
     let compiled = compile(

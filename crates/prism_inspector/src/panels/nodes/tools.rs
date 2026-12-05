@@ -470,7 +470,7 @@ fn build_problems(
                 text(fonts, p.message.clone(), TextStyle::Normal),
                 ChildOf(card),
             ))
-            .insert(wrapped.clone());
+            .insert(wrapped);
         if let Some(h) = &p.help {
             commands
                 .spawn((

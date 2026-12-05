@@ -892,94 +892,6 @@ pub fn search(items: &[PaletteItem], query: &str, accepts: Option<Ty>) -> Vec<us
     hits.into_iter().map(|(i, _)| i).collect()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn items() -> Vec<PaletteItem> {
-        let g = Graph::new("t", Kind::Surface);
-        palette_items(&g, &NodeLibrary::empty(), &GraphStore::new())
-    }
-
-    #[test]
-    fn the_palette_lists_intrinsics_constants_and_outputs() {
-        let v = items();
-        for key in [
-            "op:Mul",
-            "op:Mix",
-            "const:Color",
-            "op:SurfaceOutput",
-            "input:uv",
-        ] {
-            assert!(v.iter().any(|i| i.key == key), "{key}");
-        }
-        let mut keys: Vec<&str> = v.iter().map(|i| i.key.as_str()).collect();
-        let n = keys.len();
-        keys.sort_unstable();
-        keys.dedup();
-        assert_eq!(keys.len(), n, "keys are unique");
-    }
-
-    #[test]
-    fn search_is_fuzzy_over_name_category_and_keywords() {
-        let v = items();
-        let top = |q: &str| {
-            let hits = search(&v, q, None);
-            hits.first().map(|&i| v[i].key.clone())
-        };
-        assert_eq!(top("mul").as_deref(), Some("op:Mul"));
-        assert_eq!(top("multiply").as_deref(), Some("op:Mul"), "a keyword");
-        assert_eq!(top("clmp").as_deref(), Some("op:Clamp"), "letters in order");
-        assert!(search(&v, "zzzzqq", None).is_empty());
-        // Every word has to match.
-        assert!(search(&v, "mul zzzzqq", None).is_empty());
-        let empty = search(&v, "", None);
-        assert_eq!(empty.len(), v.len());
-    }
-
-    #[test]
-    fn the_type_filter_keeps_nodes_with_a_fitting_input() {
-        let v = items();
-        let hits = search(&v, "", Some(Ty::Texture(crate::ty::Dim::D2)));
-        let keys: Vec<&str> = hits.iter().map(|&i| v[i].key.as_str()).collect();
-        assert!(keys.contains(&"op:SampleTexture2d"));
-        assert!(!keys.contains(&"op:Mul"), "a texture is not a number");
-    }
-
-    #[test]
-    fn cycles_are_found() {
-        let mut g = Graph::new("t", Kind::Surface);
-        g.nodes.push(Node::new("a", Op::Add));
-        g.nodes
-            .push(Node::new("b", Op::Mul).with("a", Wire::from("a")));
-        assert!(would_cycle(&g, "b", "b"));
-        assert!(would_cycle(&g, "b", "a"), "b reads a: b into a would loop");
-        assert!(!would_cycle(&g, "a", "b"));
-    }
-
-    #[test]
-    fn fresh_ids_do_not_collide() {
-        let mut g = Graph::new("t", Kind::Surface);
-        g.nodes.push(Node::new("mul", Op::Mul));
-        assert_eq!(fresh_id(&g, "mul"), "mul_2");
-        assert_eq!(fresh_id(&g, "add"), "add");
-    }
-
-    #[test]
-    fn number_ports_take_numbers_and_convert_integers() {
-        assert_eq!(Accepts::Number.conv(Ty::VEC3), Some(Conv::NONE));
-        assert!(Accepts::Number.conv(Ty::I32).unwrap().to_float);
-        assert!(Accepts::Number.conv(Ty::BOOL).is_none());
-        assert!(
-            Accepts::Number
-                .conv(Ty::Texture(crate::ty::Dim::D2))
-                .is_none()
-        );
-        assert!(Accepts::Fixed(Ty::VEC3).conv(Ty::VEC2).is_none());
-        assert!(Accepts::Fixed(Ty::VEC3).conv(Ty::F32).is_some());
-    }
-}
-
 // -- Properties, promotion and reroutes (session G6) ------------------------------------------
 
 /// Words WESL reserves or the generated module would clash with; a property is not named after one.
@@ -1296,4 +1208,92 @@ pub fn parse_hex_color(s: &str) -> Option<[u8; 3]> {
     }
     let b = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).ok();
     Some([b(0)?, b(2)?, b(4)?])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn items() -> Vec<PaletteItem> {
+        let g = Graph::new("t", Kind::Surface);
+        palette_items(&g, &NodeLibrary::empty(), &GraphStore::new())
+    }
+
+    #[test]
+    fn the_palette_lists_intrinsics_constants_and_outputs() {
+        let v = items();
+        for key in [
+            "op:Mul",
+            "op:Mix",
+            "const:Color",
+            "op:SurfaceOutput",
+            "input:uv",
+        ] {
+            assert!(v.iter().any(|i| i.key == key), "{key}");
+        }
+        let mut keys: Vec<&str> = v.iter().map(|i| i.key.as_str()).collect();
+        let n = keys.len();
+        keys.sort_unstable();
+        keys.dedup();
+        assert_eq!(keys.len(), n, "keys are unique");
+    }
+
+    #[test]
+    fn search_is_fuzzy_over_name_category_and_keywords() {
+        let v = items();
+        let top = |q: &str| {
+            let hits = search(&v, q, None);
+            hits.first().map(|&i| v[i].key.clone())
+        };
+        assert_eq!(top("mul").as_deref(), Some("op:Mul"));
+        assert_eq!(top("multiply").as_deref(), Some("op:Mul"), "a keyword");
+        assert_eq!(top("clmp").as_deref(), Some("op:Clamp"), "letters in order");
+        assert!(search(&v, "zzzzqq", None).is_empty());
+        // Every word has to match.
+        assert!(search(&v, "mul zzzzqq", None).is_empty());
+        let empty = search(&v, "", None);
+        assert_eq!(empty.len(), v.len());
+    }
+
+    #[test]
+    fn the_type_filter_keeps_nodes_with_a_fitting_input() {
+        let v = items();
+        let hits = search(&v, "", Some(Ty::Texture(crate::ty::Dim::D2)));
+        let keys: Vec<&str> = hits.iter().map(|&i| v[i].key.as_str()).collect();
+        assert!(keys.contains(&"op:SampleTexture2d"));
+        assert!(!keys.contains(&"op:Mul"), "a texture is not a number");
+    }
+
+    #[test]
+    fn cycles_are_found() {
+        let mut g = Graph::new("t", Kind::Surface);
+        g.nodes.push(Node::new("a", Op::Add));
+        g.nodes
+            .push(Node::new("b", Op::Mul).with("a", Wire::from("a")));
+        assert!(would_cycle(&g, "b", "b"));
+        assert!(would_cycle(&g, "b", "a"), "b reads a: b into a would loop");
+        assert!(!would_cycle(&g, "a", "b"));
+    }
+
+    #[test]
+    fn fresh_ids_do_not_collide() {
+        let mut g = Graph::new("t", Kind::Surface);
+        g.nodes.push(Node::new("mul", Op::Mul));
+        assert_eq!(fresh_id(&g, "mul"), "mul_2");
+        assert_eq!(fresh_id(&g, "add"), "add");
+    }
+
+    #[test]
+    fn number_ports_take_numbers_and_convert_integers() {
+        assert_eq!(Accepts::Number.conv(Ty::VEC3), Some(Conv::NONE));
+        assert!(Accepts::Number.conv(Ty::I32).unwrap().to_float);
+        assert!(Accepts::Number.conv(Ty::BOOL).is_none());
+        assert!(
+            Accepts::Number
+                .conv(Ty::Texture(crate::ty::Dim::D2))
+                .is_none()
+        );
+        assert!(Accepts::Fixed(Ty::VEC3).conv(Ty::VEC2).is_none());
+        assert!(Accepts::Fixed(Ty::VEC3).conv(Ty::F32).is_some());
+    }
 }
