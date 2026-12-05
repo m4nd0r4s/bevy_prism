@@ -4,7 +4,9 @@
 //!
 //! The functions that need a fragment (`normal_from_height` takes screen derivatives) are
 //! covered through their pure core `normal_from_gradient`, which `normal_from_height` calls with
-//! `dpdx`/`dpdy`; the wrapper itself is validated with naga in `prism_asset/tests/graph_compile.rs`.
+//! `dpdx`/`dpdy`; the wrapper itself is checked in a surface material against its analytic value
+//! (`prism_material/tests/uv_normals.rs`) and validated with naga in
+//! `prism_asset/tests/graph_compile.rs`.
 //!
 //!   cargo test -p prism_shader --test lib_basic_set
 
