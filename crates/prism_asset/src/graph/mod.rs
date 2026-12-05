@@ -32,6 +32,7 @@ mod layout;
 mod library;
 mod loader;
 mod registry;
+mod store;
 mod systems;
 
 pub use library::{
@@ -42,6 +43,7 @@ pub use loader::{GraphLoadError, PgraphShaderLoader};
 pub use registry::{GraphDiagnostics, GraphRegistry, Seen};
 
 pub(crate) use loader::path_key;
+pub(crate) use store::gather;
 
 use bevy::prelude::*;
 use prism_shader::{GeneratedModules, GeneratedShaders, NodeSidecars, ShaderError};

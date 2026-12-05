@@ -57,10 +57,19 @@ impl GraphRegistry {
         text: &str,
         graph: &Graph,
         compiled: &Compiled,
+        deps: &HashMap<String, String>,
     ) {
         let mut diags = compiled.diagnostics.clone();
         for d in &mut diags {
-            d.attach_source(path, text);
+            // A diagnostic of a subgraph or a light graph already says which file it is in.
+            match d.file.clone() {
+                f if f.is_empty() || f == path => d.attach_source(path, text),
+                f => {
+                    if let Some(t) = deps.get(&f) {
+                        d.attach_source(&f, t);
+                    }
+                }
+            }
         }
         self.with(|i| {
             let s = i.seen.entry(path.to_string()).or_default();

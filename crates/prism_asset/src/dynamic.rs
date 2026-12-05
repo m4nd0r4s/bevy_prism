@@ -1165,6 +1165,29 @@ async fn read_graph_seed(
             });
         }
     };
+    // The shared light graph's properties join the layout (§3.5). Reading it makes it a loader
+    // dependency, so editing the light graph reloads the materials that use it.
+    let mut graph = graph;
+    let gathered = crate::graph::gather(ctx, &graph).await;
+    match prism_nodes::layout_properties(&graph, &gathered.store, &file) {
+        Ok(props) => graph.properties = props,
+        Err(d) => {
+            if let Some(reg) = &loader.graph {
+                let mut d = d.clone();
+                d.attach_source(&file, &text);
+                reg.record_material(&file, vec![d]);
+            }
+            return Err(MatError::At {
+                file,
+                line: d.line.max(1) as usize,
+                col: d.col.max(1) as usize,
+                message: match &d.help {
+                    Some(h) => format!("{} ({h})", d.message),
+                    None => d.message.clone(),
+                },
+            });
+        }
+    }
     if let Some(reg) = &loader.graph {
         reg.record_material(&file, Vec::new());
     }

@@ -18,6 +18,8 @@ pub(crate) fn shader_diagnostic(d: &GraphDiagnostic, file: &str) -> ShaderDiagno
         Severity::Warning => ShaderDiagnostic::warning(d.message.clone()),
     }
     .with_code(d.code);
+    // A node of a subgraph or of a shared light graph is in that file, not in the graph compiled.
+    let file = if d.file.is_empty() { file } else { &d.file };
     s = if d.line > 0 {
         s.with_location(Some(SourceLocation {
             file: file.to_string(),

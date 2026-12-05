@@ -75,6 +75,21 @@ impl GraphSeed {
                  `host: None` to make a material of its own"
             )));
         }
+        if !matches!(g.kind, prism_nodes::Kind::Surface) {
+            let how = match g.kind {
+                prism_nodes::Kind::Light => {
+                    format!("a material uses it with `model: Graph(\"{path}\")`")
+                }
+                prism_nodes::Kind::Subgraph { .. } => {
+                    format!("a graph uses it as a `Subgraph(\"{path}\")` node")
+                }
+                _ => "post and particle graphs are typed-host targets (session G8)".to_string(),
+            };
+            return Err(MatError::Other(format!(
+                "{path}: a `kind: {}` graph is not a material: {how}",
+                g.kind.name()
+            )));
+        }
         let mut seed = GraphSeed {
             path: path.to_string(),
             name: g.name.clone(),
@@ -88,7 +103,7 @@ impl GraphSeed {
                 prism_nodes::Model::Toon => ShadingModel::Toon,
                 prism_nodes::Model::Foliage => ShadingModel::Foliage,
                 prism_nodes::Model::Cloth => ShadingModel::Cloth,
-                // Reported by the compiler (`graph::contract`); the layout does not care.
+                // `light()` is hand-written (`Custom`, forwarded to) or authored as nodes (`Graph`).
                 prism_nodes::Model::Custom | prism_nodes::Model::Graph(_) => ShadingModel::Custom,
             },
             cull: match g.settings.cull {

@@ -91,19 +91,30 @@ impl AssetLoader for PgraphShaderLoader {
         }
         self.library.record_uses(&path, calls);
         let library = self.library.snapshot();
-        let compiled = compile(
+        // The subgraphs, the shared light graph and the light module the graph names: read here,
+        // so each is a loader dependency (editing one reloads this graph).
+        let gathered = super::store::gather(ctx, &graph).await;
+        let mut compiled = compile(
             &graph,
             &library,
             &CompileOptions {
                 path: path.clone(),
+                store: gathered.store,
                 ..Default::default()
             },
         );
+        compiled.diagnostics.extend(gathered.diags);
         self.registry
-            .record_compile(&path, &text, &graph, &compiled);
+            .record_compile(&path, &text, &graph, &compiled, &gathered.texts);
         if !compiled.ok() {
             let mut first = compiled.errors().next().expect("not ok").clone();
-            first.attach_source(&path, &text);
+            match gathered.texts.get(&first.file) {
+                Some(t) if !first.file.is_empty() => {
+                    let f = first.file.clone();
+                    first.attach_source(&f, t);
+                }
+                _ => first.attach_source(&path, &text),
+            }
             return Err(GraphLoadError(first.to_string()));
         }
         let mut shader = Shader::from_wesl(compiled.wesl, path.clone());
