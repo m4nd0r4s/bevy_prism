@@ -15,8 +15,13 @@
 // | world_position(frag) | view.world_from_clip × (ndc, prepass depth) | same, with the post-processing `view` | point on the pixel ray at SCENE_DEPTH_NONE |
 // | screen_uv(frag) | (frag.xy − viewport.xy) / viewport.zw | same | — |
 // | camera_position(), camera_right(), camera_up(), camera_forward() | the material's `view` | the post-processing `view` | — |
+// | delta_time() | `globals.delta_time` (main pass and prepass) | the post-processing `globals` | — |
+// | world_to_view(p), view_to_world(p), world_to_view_dir(d), view_to_world_dir(d), world_to_clip(p), clip_to_world(c) | the material's `view` matrices | the post-processing `view` | — |
 // | has_main_light(), main_light_direction(), main_light_color(), ambient_light_color() | the view's first directional light (direction to the light; color at unit brightness) and the scene's ambient light | — | false, (0, 1, 0), (0, 0, 0), (0, 0, 0) |
 // | directional_light_count(), directional_light_direction(i), directional_light_color(i) | the view's first four directional lights; the color is relative to the brightest one | — | 0, (0, 1, 0), (0, 0, 0) |
+//
+// Every function carries `/// @node` for the shader graph (docs/shader-graph-proposal.md §3.2), and the
+// sidecar `scene.nodes.ron` hides the helpers.
 //
 // `frag` is the fragment's @builtin(position) (`SurfaceInput.frag_coord`, `PostInput.frag_coord`).
 // In post-processing, a camera without the prepass the effect declares in `reads(..)` doesn't run

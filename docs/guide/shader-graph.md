@@ -1,6 +1,6 @@
-# The shader graph (stub)
+# The shader graph (in progress)
 
-> **Status: a stub.** Session G1 built the format, the compiler for `surface()` and `vertex()` and the loaders; the node library, subgraphs, lighting, the editor, preview and export come in G2 to G9 and extend this guide (G9 writes the full one). Design: [`shader-graph-proposal.md`](../shader-graph-proposal.md), what G1 changed: its "Deviations (G1)".
+> **Status: in progress.** Session G1 built the format, the compiler for `surface()` and `vertex()` and the loaders. Session G2 built the **node library**: the `/// @node` scanner, `.nodes.ron` sidecars, the full basic set, every function of the WESL libraries as a node, and nodes from your own `.wesl` (sections 3 to 5; the list of every node is [`shader-graph-nodes.md`](shader-graph-nodes.md)). Subgraphs, lighting, the editor, preview and export come in G3 to G9 and extend this guide (G9 writes the full one). Design: [`shader-graph-proposal.md`](../shader-graph-proposal.md), what G1 and G2 changed: its "Deviations (G1)" and "Deviations (G2)".
 
 A **shader graph** builds a material, a post effect or a particle module **without writing WESL**, and it still ends up as the same WESL, the same pipelines and the same cost. A `.pgraph` file is a graph; the compiler writes the user module of the `surface@1` contract from it. There is no runtime and no interpreter: after compilation everything is what a hand-written `.wesl` goes through (the shader gate, hot reload, the binding validation, the pipelines). If you delete `prism_nodes` from the app, the generated text still works.
 
@@ -68,17 +68,103 @@ Graph(
 - **Errors** name the line and suggest: `unknown op `Mull` (did you mean `Mul`?)`, `unknown field `contarct` in the graph`, a bare integer, a default that does not fit its type.
 - **Properties**: `Param`, `Texture` and `Variant` work in a dynamic material today; `Instance` and `Global` parse and compile, but a dynamic material cannot hold them yet.
 
-## 3. What a graph can do (G1)
+## 3. What a graph can do
 
-The compiler knows the intrinsics `Add Sub Mul Div Mod Neg Abs Sign Floor Ceil Round Fract Min Max Clamp Saturate Mix Step Smoothstep Pow Sqrt Exp Log Sin Cos Tan Atan2 Dot Cross Normalize Length Distance Reflect Refract`, `Swizzle Combine Split Cast ToInt Select Compare`, `SampleTexture2d` and `SampleTexture2dLevel`, `StaticSwitch`, `Varying`, `Reroute` and `Expression("a * 2.0", F32)` (one WESL expression over the inputs `a` to `d`, pasted as written), plus `Call("bevy_prism::noise::fbm3")` for the functions of the library. The full basic set and the `@node` scanner (every function of the libraries and of your own `.wesl`) arrive in G2.
+**Nodes.** The compiler knows 90 **intrinsics**, written as operators and builtins (no call), and every annotated function of the WESL libraries is a **library node** (`Call("bevy_prism::noise::fbm3")`): 289 nodes in all, listed by category with their ports in [`shader-graph-nodes.md`](shader-graph-nodes.md). The basic set of proposal §2.4.1 is complete:
 
-**Types** are WGSL's. Implicit conversions: a scalar splats into a vector, a vector truncates into a narrower vector port (`.xyz`), `i32`/`u32` convert to `f32`; everything else is an error with a `help:` (a narrower vector to a wider one needs `Combine`, a vector to a scalar needs `Swizzle` or `Split`, `f32` to an integer needs `ToInt`).
+| Group | Nodes |
+|---|---|
+| Arithmetic | `Add Sub Mul Div Mod Neg OneMinus Reciprocal Fma Abs Sign Min Max Clamp Saturate`; `Mul` also multiplies a matrix by a vector, a vector by a matrix, two matrices and a matrix by a scalar |
+| Rounding, ranges | `Floor Ceil Round Trunc Fract Step`, `Posterize`, `Mix`, `Smoothstep`, `Smootherstep`, `Remap`, `Remap01`, `InverseLerp` |
+| Powers, trigonometry | `Pow Sqrt InverseSqrt Exp Exp2 Log Log2`, `Sin Cos Tan Asin Acos Atan Atan2 Sinh Cosh Tanh Degrees Radians` |
+| Vectors, matrices | `Dot Cross Length LengthSquared Distance Normalize Reflect Refract FaceForward Project`, `Transpose Determinant Inverse3 MakeMatrix SplitMatrix` |
+| Shaping, logic | `Combine Split Append Swizzle Cast ToInt Bitcast`, `Compare And Or Not Any All Select`, `Const Pi Tau E Golden` (a `Const(Rgba(..))` is a color) |
+| Space | `Transform(from, to, kind)` over object, world, view, clip and tangent space, for positions, directions and normals; `RotateAxis`, `Rotate2D`, `RotateX/Y/Z` |
+| Derivatives, time, view | `Ddx Ddy Fwidth`, `Time SinTime DeltaTime`, `ViewDirection CameraPosition ScreenPosition Fresnel` |
+| Color, normals, UV | `Luminance RgbToHsv HsvToRgb SrgbToLinear LinearToSrgb OklabMix Blackbody`, nine `Blend` modes, `NormalBlend` (RNM, whiteout), `NormalStrength`, `NormalFromHeight`, `UnpackNormal`, `TilingOffset`, `RotateUv`, `Polar`, `Flipbook`, `ParallaxOffset`, `Triplanar` |
+| Everything else | noise, SDF, random, the scene reads (`bevy_prism::scene`), the lighting helpers (for G3) and the particle blocks (for G8) |
 
-**The vertex chain**: a `VertexOutput` node has one input per `VertexOut` field and the graph gets a `vertex()`. A value computed there reaches the fragment chain through a `Varying` (at most 6, locations 10 to 15; integers are flat); a fragment value used in the vertex chain, or the other way, is a `graph::stage` error.
+**Types** are WGSL's. Implicit conversions: a scalar splats into a vector, a vector truncates into a narrower vector port (`.xyz`), `i32`/`u32` convert to `f32`; everything else is an error with a `help:` (a narrower vector to a wider one needs `Combine` or `Append`, a vector to a scalar needs `Swizzle` or `Split`, `f32` to an integer needs `ToInt`). Matrices go only where they make sense: `Mul`, `Transpose`, `Determinant`, `SplitMatrix` and the ports of library functions that take a matrix; their sizes must agree (a `mat3x3` multiplies a `vec3`).
+
+**`Transform`** goes through world space, in as many steps as needed, and writes only what the contract can: object space is the mesh matrix, which only `vertex()` has (`Transform(Object, World, Position)` is `local_to_world`); view and clip space come from the camera in either chain (`bevy_prism::scene::world_to_view`, `world_to_clip`, ..); tangent space is built from the fragment's normal and tangent, so it is fragment only. Clip space holds positions (a `vec4`), tangent space directions and normals. A conversion the contract cannot write (object to tangent, a direction in clip space) is a `graph::contract` error that says why, and a node in the wrong chain a `graph::stage` error. `ToWorldPosition` and `ToWorldNormal` of G1 are read as `Transform(Object, World, ..)`; `ToWorldTangent` is gone.
+
+**The vertex chain**: a `VertexOutput` node has one input per `VertexOut` field and the graph gets a `vertex()`. A value computed there reaches the fragment chain through a `Varying` (at most 6, locations 10 to 15; integers are flat); a fragment value used in the vertex chain, or the other way, is a `graph::stage` error. `Input("world_from_local")` and `Input("normal_from_local")` are matrices now, so `Mul(Input("world_from_local"), Append(p, 1.0))` works too.
 
 **Static switches**: `StaticSwitch("TRIPLANAR && !MOSSY")` has an `on` and an `off` input and becomes a `var` assigned in two `@if` blocks, in the `rock.wesl` style. Nodes used by one branch live in its block; switches with the same condition share their blocks.
 
-## 4. What it compiles to
+**Escape hatch**: `Expression("a * 2.0", F32)` is one WESL expression over the inputs `a` to `d`, pasted as written.
+
+## 4. The node library
+
+A library node is a plain WESL function. The compiler writes `import bevy_prism::noise::fbm3;` and the call; it needs nothing else, and the function stays callable from hand-written code. The library lives in the **`NodeLibrary` resource** (`prism_asset`, added by `PgraphPlugin`):
+
+| Where | What | When |
+|---|---|---|
+| the built-in modules | `bevy_prism::{math, random, color, noise, sdf, uv, scene, light_std, shading::*}` | scanned when the plugin is built, so no graph can load before them |
+| every `register_wesl_module` | the particle blocks (`bevy_prism::particles::*`), your generated or embedded modules, with `register_wesl_sidecar` for their `.nodes.ron` | when the app is complete, and again whenever the registry changes |
+| the **roots** | the `.wesl` files (and their `.nodes.ron`) of `NodeLibrarySettings::roots`, default `nodes`, `shaders/nodes` and `materials/nodes` | at startup; a file saved later is scanned on the next frame |
+| the modules a graph imports | `Call("package::materials::shade_lib::shade")` | when the graph loads (it is a loader dependency, so editing the module reloads the graph) |
+
+`NodeLibrary::snapshot()` is what the compiler reads; `get(path)`, `errors()` (a module that did not parse keeps its last good nodes), `notes()` and `generation()` are for tools. A `.wesl` created in a root after startup needs a `RescanNodeRoots` message (the settings changing sends one); an edit of a file that is already loaded needs nothing.
+
+**Hot reload.** An edit of a module scans it again on the next frame. The graphs that call a function whose ports, defaults or stage changed (or that was added or removed) compile again; an edit of a body or of a doc line changes no signature, so no graph recompiles (the module's own shader changes and Bevy rebuilds its pipelines). A graph that called a function that did not exist yet compiles when the function appears.
+
+## 5. Writing a node
+
+Write a function, and put `///` lines above it. `///` is a comment, so WESL ignores it and the compiled shader does not change.
+
+```wesl
+// assets/shaders/nodes/terrain.wesl
+
+/// Wears a height down where the terrain is steep: the more `strength`, the flatter it gets.
+/// @node(category = "Terrain", name = "Erosion", keywords = "rain, wear")
+/// @param(h, range = 0..1)
+/// @param(strength, range = 0..1, default = 0.3)
+/// @stage(any)
+fn erode_height(h: f32, strength: f32) -> f32 {
+    return h - h * h * strength;
+}
+
+// No `@node`: a helper, not a node.
+fn smooth_edge(x: f32) -> f32 { return x * x * (3.0 - 2.0 * x); }
+```
+
+The node appears in the palette as **Terrain / Erosion** on the next frame, with the ports `h` and `strength` (default 0.3), and a graph that uses it says `Call("package::shaders::nodes::terrain::erode_height")`; the compiler adds `import package::shaders::nodes::terrain::erode_height;`.
+
+| Annotation | Meaning |
+|---|---|
+| plain text | the description: the tooltip and the search |
+| `@node(category, name, keywords, icon, deprecated)` | marks the function as a node. `name` defaults to the function name in title case and `category` to the module's name; `deprecated = "use X"` is a warning on every graph that still calls it |
+| `@param(port, range = a..b, default = x, ui = "color" \| "hdr" \| "slider", hidden)` | metadata of one input port: the range of its control, the value an unconnected port uses (`default = 4` for an `i32`, `4.0` for an `f32`, `(0.5, 0.5)` for a `vec2`), the control, and `hidden` (the port is not shown; it keeps its default) |
+| `@out(a, b)` | names the output ports: a `vec2` return is split into two (`@out(f1, f2)` on `worley2`), a struct return renames its members in order |
+| `@stage(any \| fragment \| vertex \| compute \| light \| ambient)` | where the node may be used; default `any`. A body that calls `textureSample` or a derivative without `@stage(fragment)` is flagged by the scanner |
+| `@requires(reads = depth, feature = clearcoat)` | what the contract must provide; collected into `Compiled::requirements` |
+
+**The ports come from the signature**, so an annotation never repeats a type: `(t: texture_2d<f32>, s: sampler, ..)` is **one** texture port named after the texture, a struct return (`ShapeSample`) is one output port per member, `f32 i32 u32 bool`, `vecN` and square `matN` of them are the port types. A function with a struct input, a pointer, an array or no return value cannot be a node: it is **skipped with a note** (`NodeLibrary::notes()`), which the coverage test pins for the library's own functions (the light functions, which G3 reaches through `LightInput` nodes).
+
+### Sidecars: `.nodes.ron`
+
+For functions you do not own, to hide helpers, or to override metadata in bulk, a `.nodes.ron` next to the module. **The sidecar wins over the annotation, which wins over the signature**; each field of a sidecar entry replaces that field only.
+
+```ron
+// assets/shaders/nodes/terrain.nodes.ron
+Nodes(
+    module: "package::shaders::nodes::terrain",
+    nodes: [
+        (fn: "erode_height", category: "Terrain", name: "Erosion", params: (strength: (range: (0.0, 1.0), default: 0.3))),
+        (fn: "old_ridge", renamed_from: "ridge"),     // a graph that calls `ridge` is migrated in memory, with a warning
+    ],
+    hide: ["smooth_edge"],                              // not a node, and not reported as uncovered
+)
+```
+
+An entry makes a node of a function that has no `@node`. `hide` lists the helpers of a module (and what a graph cannot represent). The built-in libraries use `hide` for their internals (`cell_hash2`, `fade3`, ..).
+
+### The coverage test
+
+Every function of the libraries (the seven `LIBRARY` modules, `scene`, `light_std`, `shading::*` and the particle blocks) must be a node, hidden, or skipped on purpose; a new function that is none of them fails `cargo test -p bevy_prism --test node_library` and `-p prism_nodes --test library`. The same test pins what is skipped, checks that no annotation names a port that does not exist, and regenerates [`shader-graph-nodes.md`](shader-graph-nodes.md) (`PRISM_UPDATE_GOLDEN=1`). `cargo test -p prism_asset --features graph --test graph_compile` compiles **one node per library function with its default inputs** and validates the result with naga.
+
+## 6. What it compiles to
 
 The text a person would write: labels are variable names, single-use arithmetic is inlined with the least parentheses its tree needs (the compiler never re-associates, folds or reorders), a node used twice, a labeled node and a library call are bound with `let`. This is the compiled `moss_stone` ([`moss_stone.wesl`](../../crates/prism_nodes/tests/golden/moss_stone.wesl)):
 
@@ -109,9 +195,9 @@ fn surface(in: SurfaceInput) -> Surface {
 
 It is a **pure function** (`prism_nodes::compile`, no Bevy, about 0.06 ms for this graph in release): the same graph always gives the same bytes, whatever the order of the nodes in the file, their ids or their positions; what the outputs do not reach is not emitted. The generated text is mirrored for wgsl-analyzer like any generated module.
 
-## 5. Errors and hot reload
+## 7. Errors and hot reload
 
-Every problem is a `GraphDiagnostic` with a **code** (`graph::type`, `graph::stage`, `graph::input`, `graph::node`, `graph::property`, `graph::cycle`, `graph::structure`, `graph::contract`, `graph::syntax`), the node and port, `file:line` of the node in the `.pgraph` and a `help:`:
+Every problem is a `GraphDiagnostic` with a **code** (`graph::type`, `graph::stage`, `graph::input`, `graph::node`, `graph::property`, `graph::cycle`, `graph::structure`, `graph::contract`, `graph::syntax`); a call to a function that is not a node says how a function becomes one, the node and port, `file:line` of the node in the `.pgraph` and a `help:`:
 
 ```
 error[graph::type]: `Mul` input `b` takes `f32` or a float vector, but is connected to a `Texture2d`
@@ -126,6 +212,6 @@ They are raised as `ShaderError` (so the Errors panel, the overlay and "Open ...
 
 What an edit costs (pipelines rebuilt): **moving a node, a comment or a group: 0**; editing a param default, or a value in a `.mat.ron`: 0; the echo of the editor's own save: 0; editing a constant or a wire: 1, the same as editing a `.wesl` today.
 
-## 6. Not yet
+## 8. Not yet
 
-Light models authored as nodes and `model: Custom` (G3), subgraphs (G3), the node library from `/// @node` (G2), the editor (G5, G6), previews (G7), post and particle graphs (G8), "Convert to code" and the rock demo (G9). A graph that uses what is not built yet says so with a `graph::contract` error that names the session.
+Light models authored as nodes and `model: Custom` (G3: the `Light` kind, the lighting nodes, and the functions the library tags `@stage(light)` and `@stage(ambient)` today), subgraphs (G3), the data a dynamic material cannot hold yet (G4), the editor (G5, G6), previews (G7), post and particle graphs (G8: the particle blocks are `@stage(compute)` nodes already), "Convert to code", "Publish as node" and the rock demo (G9). A graph that uses what is not built yet says so with a `graph::contract` or `graph::stage` error that names the chain or the session.
