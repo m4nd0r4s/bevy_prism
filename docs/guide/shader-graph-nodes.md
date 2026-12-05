@@ -2,7 +2,7 @@
 
 > Generated from the node catalog and the `/// @node` annotations of the WESL libraries by `cargo test -p prism_nodes --test library` (`PRISM_UPDATE_GOLDEN=1` rewrites it). Do not edit it by hand: change the annotation, or the catalog, and run the test. The guide is [`shader-graph.md`](shader-graph.md).
 
-289 nodes in 35 categories: 90 compiler intrinsics (emitted as operators and builtins, no call) and 199 library functions (`Call("bevy_prism::..")`, one per annotated WESL function). A graph also has the output nodes (`SurfaceOutput`, `VertexOutput`), and the user's own functions with `/// @node` join the list.
+311 nodes in 35 categories: 93 compiler intrinsics (emitted as operators and builtins, no call) and 218 library functions (`Call("bevy_prism::..")`, one per annotated WESL function). A graph also has the output nodes (`SurfaceOutput`, `VertexOutput`), and the user's own functions with `/// @node` join the list.
 
 | Category | Nodes |
 |---|---|
@@ -11,7 +11,7 @@
 | [Constants](#constants) | 4 |
 | [Derivatives](#derivatives) | 3 |
 | [Interpolation](#interpolation) | 7 |
-| [Lighting](#lighting) | 8 |
+| [Lighting](#lighting) | 30 |
 | [Logic](#logic) | 7 |
 | [Matrix](#matrix) | 7 |
 | [Noise](#noise) | 17 |
@@ -121,13 +121,35 @@
 
 | Node | Inputs | Outputs | Stage | What it does |
 |---|---|---|---|---|
+| `AmbientInput` |  | `out` | ambient | A field of the indirect light being shaded (`N`, `V`, `world_position`, `diffuse_occlusion`, `specular_occlusion`, `screen_uv`). |
 | **Charlie Distribution**<br>`shading::brdf::d_charlie` | `sheen_roughness: f32`, `NdotH: f32` | `out: f32` | light | Charlie distribution (Estevez & Kulla 2017), α = sheen_roughness². |
+| **Cloth Ambient**<br>`shading::cloth::ambient` |  | `out: vec3<f32>` | ambient | StandardMaterial's indirect light + an approximate sheen: the diffuse irradiance (ambient of a white material) × sheen color × 0.15 × (1 − roughness/2) (the Charlie integral with Neubelt lies between ~0.08 and ~0.2; Filament, "Cloth model"). |
+| **Cloth Light**<br>`shading::cloth::light` |  | `out: vec3<f32>` | light |  |
+| **Cloth Parameters**<br>`shading::brdf::cloth_params` | `sheen: vec3<f32> = (0.5, 0.5, 0.5)`, `roughness: f32 = 0.5` | `out: vec4<f32>` | any | Packs the parameters of the `Cloth` model into `Surface.custom` (connect it to `SurfaceOutput.custom`): the color of the sheen and its roughness. |
 | **Custom Parameter**<br>`shading::brdf::param` | `v: f32`, `fallback: f32` | `out: f32` | light | `Surface.custom[i]`, or `fallback` when the component is 0 (not written). |
+| **Diffuse Color**<br>`shading::brdf::diffuse_color` |  | `out: vec3<f32>` | light | Diffuse color (dielectric): base × (1 − metallic). |
+| **F0**<br>`shading::brdf::f0` |  | `out: vec3<f32>` | light | StandardMaterial's F0: 0.16 × reflectance² for dielectrics, the base color for metals. |
+| **Foliage Ambient**<br>`shading::foliage::ambient` |  | `out: vec3<f32>` | ambient |  |
+| **Foliage Light**<br>`shading::foliage::light` |  | `out: vec3<f32>` | light | Wrap lighting + back translucency (with the shadow) + attenuated GGX. |
+| **Foliage Parameters**<br>`shading::brdf::foliage_params` | `wrap: f32 = 0.5`, `translucency: f32 = 0.6`, `specular: f32 = 0.3` | `out: vec4<f32>` | any | Packs the parameters of the `Foliage` model into `Surface.custom` (connect it to `SurfaceOutput.custom`): the wrap of the diffuse light, the translucency (the light through the leaf, divided by `Surface.thickness`) and the strength of the specular. |
 | **Fresnel Schlick**<br>`light_std::fresnel_schlick` | `f0: vec3<f32>`, `VdotH: f32` | `out: vec3<f32>` | light | Schlick Fresnel with f90 = 1. |
 | **GGX Distribution**<br>`shading::brdf::d_ggx` | `roughness: f32`, `NdotH: f32` | `out: f32` | light | GGX (Trowbridge-Reitz), α = roughness². |
+| **GGX Specular**<br>`light_std::specular_ggx` |  | `out: vec3<f32>` | light | Only the specular lobe of `standard` (GGX + height-correlated Smith + Fresnel with multiscatter), with the LightInput radiance: spec × radiance × N·L × shadow. |
+| **Half Lambert**<br>`light_std::half_lambert` |  | `out: vec3<f32>` | light | Half-Lambert (Valve): (N·L × 0.5 + 0.5)² instead of N·L; lights the back side. |
+| **Lambert Diffuse**<br>`light_std::lambert` |  | `out: vec3<f32>` | light | Lambert diffuse with the LightInput radiance: diffuse_color / π × radiance × N·L × shadow. |
+| `LightInput` |  | `out` | light | A field of the light being shaded (`L`, `radiance`, `shadow`, `N`, `V`, `world_position`, `kind`). |
 | **Neubelt Visibility**<br>`shading::brdf::v_neubelt` | `NdotV: f32`, `NdotL: f32` | `out: f32` | light | Neubelt & Pettineo (2013) visibility for the sheen. |
 | **Schlick Fresnel**<br>`shading::brdf::f_schlick` | `f0: vec3<f32>`, `VdotH: f32` | `out: vec3<f32>` | light |  |
+| **Sheen Color**<br>`shading::cloth::sheen_color` |  | `out: vec3<f32>` | light |  |
+| **Sheen Roughness**<br>`shading::cloth::sheen_roughness` |  | `out: f32` | light |  |
 | **Smith GGX Visibility**<br>`shading::brdf::v_smith_ggx_correlated` | `roughness: f32`, `NdotV: f32`, `NdotL: f32` | `out: f32` | light | Height-correlated Smith GGX (Heitz 2014). |
+| **Standard Ambient**<br>`light_std::standard_ambient` |  | `out: vec3<f32>` | ambient | The indirect part of apply_pbr_lighting (pbr_functions.wesl:683-760, no lightmap): irradiance volume > env map (specular is left to SSR when it applies to the roughness) and ambient. |
+| **Standard Diffuse**<br>`light_std::standard_diffuse` |  | `out: vec3<f32>` | light | Only the diffuse part of `standard` (Burley; rect: LTC-integrated Lambert, like Bevy), with l.shadow. |
+| **Standard Light**<br>`light_std::standard` |  | `out: vec3<f32>` | light | StandardMaterial BRDF for one light (with l.shadow). |
+| `SurfaceValue` |  | `out` | light, ambient | A field of the `Surface` that `surface()` returned. |
+| **Toon Ambient**<br>`shading::toon::ambient` |  | `out: vec3<f32>` | ambient | StandardMaterial's indirect light in 2 levels: the ambient color seen from above, in full where the fragment's ambient exceeds half of it, and at half elsewhere. |
+| **Toon Light**<br>`shading::toon::light` |  | `out: vec3<f32>` | light | Stepped diffuse, binarized shadow, hard highlight and rim (directional light only). |
+| **Toon Parameters**<br>`shading::brdf::toon_params` | `bands: f32 = 3.0`, `size: f32 = 0.04`, `rim: f32 = 0.5`, `soft: f32 = 0.08` | `out: vec4<f32>` | any | Packs the parameters of the `Toon` model into `Surface.custom` (connect it to `SurfaceOutput.custom`): `bands` steps of N·L, the size of the hard highlight (in 1 − N·H), the strength of the rim on the directional light, and the softness of the band edges (a fraction of a step). |
 | **Toon Steps**<br>`shading::brdf::toon_steps` | `x01: f32`, `bands: f32 = 3.0`, `soft: f32 = 0.05` | `out: f32` | light | Steps of N·L ∈ [0, 1] in `bands` levels, with the transition smoothed over `soft` (fraction of a step) at the top of each interval: continuous and equal to 1 at N·L = 1. |
 
 ## Logic

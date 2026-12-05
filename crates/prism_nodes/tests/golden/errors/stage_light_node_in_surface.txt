@@ -3,5 +3,5 @@ error[graph::stage]: `fresnel_schlick` belongs to the light chain, not to `surfa
   |
 9 |         (id: "f", op: Call("bevy_prism::light_std::fresnel_schlick"), in: (f0: Const((0.04, 0.04, 0.04)), VdotH: Const(0.5)), at: (0, 0)),
   |          ^^^^^^^
-   = help: light and ambient nodes are used in `light()` and `ambient()` graphs (G3)
+   = help: light and ambient nodes go in the chains that end in `LightOutput` and `AmbientOutput` (`settings.model: Graph`)
 

@@ -1,0 +1,15 @@
+Graph(
+    version: 1,
+    kind: Light,
+    contract: "light@1",
+    name: "standard_light",
+    host: None,
+    settings: (model: Lit, blend: Opaque, cull: Back, double_sided: false, prepass: true, shadows: true),
+    properties: [],
+    nodes: [
+        (id: "ambient", op: AmbientOutput, in: (radiance: From("standard_ambient")), at: (300, 100)),
+        (id: "lo", op: LightOutput, in: (radiance: From("standard")), at: (300, 0)),
+        (id: "standard", op: Call("bevy_prism::light_std::standard"), at: (100, 0)),
+        (id: "standard_ambient", op: Call("bevy_prism::light_std::standard_ambient"), at: (100, 100)),
+    ],
+)

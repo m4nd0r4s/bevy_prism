@@ -300,6 +300,10 @@ const RESERVED: &[&str] = &[
     "s",
     "o",
     "v",
+    "l",
+    "a",
+    "LightInput",
+    "AmbientInput",
     "Surface",
     "SurfaceInput",
     "VertexInput",
@@ -328,6 +332,12 @@ pub(crate) fn is_ident(s: &str) -> bool {
         && !s.starts_with("__")
         && !s.starts_with(|c: char| c.is_ascii_digit())
         && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// `true` for a name a variable or a parameter must not take: a WGSL keyword, reserved word,
+/// type or builtin, or something the generated module itself uses.
+pub(crate) fn is_reserved(s: &str) -> bool {
+    RESERVED.contains(&s)
 }
 
 /// A label as a variable name: kept when it is an identifier, else lower-cased with every run of
@@ -370,6 +380,13 @@ impl Names {
 
     fn taken(&self, n: &str) -> bool {
         self.used.contains(n) || self.extra.contains(n) || RESERVED.contains(&n)
+    }
+
+    /// The names handed out so far, sorted.
+    pub(crate) fn used_names(&self) -> Vec<String> {
+        let mut v: Vec<String> = self.used.iter().cloned().collect();
+        v.sort();
+        v
     }
 
     /// A free name from `base`: `base`, `base_2`, `base_3`, ..

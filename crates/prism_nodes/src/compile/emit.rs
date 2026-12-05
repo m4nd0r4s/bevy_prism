@@ -11,7 +11,7 @@ use crate::diag::{GraphDiagnostic, code};
 use crate::library::StageReq;
 use crate::lit::write_f32;
 use crate::model::*;
-use crate::ops;
+use crate::ops::{self, PK};
 use crate::ty::{Conv, Shape, Ty};
 
 // ---------------------------------------------------------------------------
@@ -22,6 +22,8 @@ use crate::ty::{Conv, Shape, Ty};
 /// canonical node (no `Reroute`, one node per distinct expression).
 pub(crate) struct Dag {
     pub args: Vec<Vec<Arg>>,
+    /// The node that stands for each node (itself unless it was merged into an equal one).
+    pub canon: Vec<usize>,
 }
 
 /// Follows reroutes and merges nodes with the same op and inputs (hash-consing). A labeled node
@@ -74,7 +76,7 @@ pub(crate) fn canonicalize(ir: &Ir<'_>, order: &[usize]) -> Dag {
             }
         }
     }
-    Dag { args }
+    Dag { args, canon }
 }
 
 // ---------------------------------------------------------------------------
@@ -233,12 +235,24 @@ pub(crate) struct Varying {
     pub ty: Ty,
 }
 
+/// How a `Subgraph` node calls its function.
+#[derive(Clone, Debug)]
+pub(crate) struct SubCall {
+    /// The function's name in the module.
+    pub name: String,
+}
+
 /// The imports of the user module and the `Varyings` struct.
 pub(crate) struct Shared {
     /// `module -> [(function, alias)]`.
     pub calls: BTreeMap<String, BTreeSet<(String, Option<String>)>>,
     /// `path -> the name the module calls it`.
     pub alias: HashMap<String, String>,
+    /// `function name -> the path that owns it` (`<generated>` for what the module defines): a
+    /// second function of the same name is imported under an alias.
+    taken: HashMap<String, String>,
+    /// The subgraph functions the module defines, by the graph's path.
+    pub subs: HashMap<String, SubCall>,
     pub varyings: Vec<Varying>,
     vnames: Names,
     pub uses_world_position: bool,
@@ -250,6 +264,13 @@ impl Shared {
         Self {
             calls: BTreeMap::new(),
             alias: HashMap::new(),
+            // What the module defines itself: an imported function of the same name (`light` of
+            // `shading::toon`) is imported under an alias.
+            taken: ["surface", "vertex", "light", "ambient"]
+                .into_iter()
+                .map(|f| (f.to_string(), "<generated>".to_string()))
+                .collect(),
+            subs: HashMap::new(),
             varyings: Vec::new(),
             vnames: Names::new([]),
             uses_world_position: false,
@@ -257,22 +278,34 @@ impl Shared {
         }
     }
 
+    /// Reserves `name` for a function the module defines (a subgraph's).
+    pub(crate) fn define_function(&mut self, path: &str, name: &str) {
+        self.taken
+            .insert(name.to_string(), "<generated>".to_string());
+        self.subs.insert(
+            path.to_string(),
+            SubCall {
+                name: name.to_string(),
+            },
+        );
+    }
+
     /// Registers the import of one library function, so that no variable can be named like it.
-    fn import(&mut self, taken: &mut HashMap<String, String>, path: &str) {
+    fn import(&mut self, path: &str) {
         let Some((module, func)) = path.rsplit_once("::") else {
             return;
         };
         if self.alias.contains_key(path) {
             return;
         }
-        let (name, alias) = match taken.get(func) {
+        let (name, alias) = match self.taken.get(func) {
             Some(p) if p != path => {
                 let m = module.rsplit("::").next().unwrap_or("m");
                 (format!("{m}_{func}"), Some(format!("{m}_{func}")))
             }
             _ => (func.to_string(), None),
         };
-        taken.insert(func.to_string(), path.to_string());
+        self.taken.insert(func.to_string(), path.to_string());
         self.alias.insert(path.to_string(), name);
         self.calls
             .entry(module.to_string())
@@ -283,14 +316,13 @@ impl Shared {
     /// Registers the import of every library call of the live nodes (and of the library helpers
     /// the `Transform`s use), so that no variable can be named like an imported function.
     pub(crate) fn scan(&mut self, ir: &Ir<'_>, live: &[usize]) {
-        let mut taken: HashMap<String, String> = HashMap::new();
         for &i in live {
             match &ir.nodes[i].n.op {
-                Op::Call(path) => self.import(&mut taken, path),
+                Op::Call(path) => self.import(path),
                 Op::Transform(from, to, kind) => {
                     for hop in hops(*from, *to) {
                         if let Some(path) = hop.helper(*kind) {
-                            self.import(&mut taken, path);
+                            self.import(path);
                         }
                         match hop {
                             Hop::ObjectToWorld if *kind == XKind::Position => {
@@ -308,9 +340,12 @@ impl Shared {
         }
     }
 
-    /// Every name the module imports (a variable must not shadow one).
+    /// Every name the module imports or defines (a variable must not shadow one).
     pub(crate) fn imported_names(&self) -> Vec<String> {
-        self.alias.values().cloned().collect()
+        let mut v: Vec<String> = self.alias.values().cloned().collect();
+        v.extend(self.subs.values().map(|s| s.name.clone()));
+        v.sort();
+        v
     }
 
     fn varying(&mut self, ir: &Ir<'_>, node: usize) -> String {
@@ -338,14 +373,35 @@ impl Shared {
 pub(crate) enum ChainKind {
     Fragment,
     Vertex,
+    /// `light()`.
+    Light,
+    /// `ambient()`.
+    Ambient,
+    /// The function of a subgraph.
+    Sub,
 }
 
-/// `target = value;` at the end of a function.
+/// `target = value;` at the end of a function (`return value;` when `target` is `return`).
 pub(crate) struct Root {
     pub target: String,
     pub arg: Arg,
     pub node: usize,
     pub port: String,
+    /// How the value is shaped into the target's type (a preview's `vec3<f32>`).
+    pub shape: RootShape,
+}
+
+/// What a root does to the value it stores.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum RootShape {
+    /// As it is.
+    Keep,
+    /// A scalar as a `vec3<f32>`.
+    Splat,
+    /// A `vec2<f32>` as a `vec3<f32>` with a zero third component.
+    PadZ,
+    /// The first three components of a `vec4<f32>`.
+    Xyz,
 }
 
 struct Line {
@@ -386,6 +442,18 @@ pub(crate) struct Gen<'a, 'b> {
 type Printed = Vec<(String, Vec<Span>)>;
 
 impl<'a, 'b> Gen<'a, 'b> {
+    /// The names this function's variables took.
+    pub(crate) fn used_names(&self) -> Vec<String> {
+        self.names.used_names()
+    }
+
+    /// Names a variable of this function must not take (the parameters of a subgraph's function).
+    pub(crate) fn reserve(mut self, names: impl IntoIterator<Item = String>) -> Self {
+        self.extra.extend(names);
+        self.names = Names::new(self.extra.clone());
+        self
+    }
+
     pub(crate) fn new(
         ir: &'b Ir<'a>,
         dag: &'b Dag,
@@ -519,7 +587,16 @@ impl<'a, 'b> Gen<'a, 'b> {
         if node.n.label.is_some() {
             return true;
         }
-        if matches!(op, Op::Const(_) | Op::Input(_) | Op::Property(_)) {
+        if matches!(
+            op,
+            Op::Const(_)
+                | Op::Input(_)
+                | Op::Property(_)
+                | Op::LightInput(_)
+                | Op::AmbientInput(_)
+                | Op::SurfaceValue(_)
+                | Op::SubInput(_)
+        ) {
             return false;
         }
         if self.uses[n] > 1 {
@@ -527,7 +604,11 @@ impl<'a, 'b> Gen<'a, 'b> {
         }
         let call_like = matches!(
             op,
-            Op::Call(_) | Op::SampleTexture2d | Op::SampleTexture2dLevel | Op::Expression(..)
+            Op::Call(_)
+                | Op::Subgraph(_)
+                | Op::SampleTexture2d
+                | Op::SampleTexture2dLevel
+                | Op::Expression(..)
         );
         // A call used once, right where a value is stored, is assigned directly.
         call_like && !(self.uses[n] == 1 && self.stmt_uses[n] == 1)
@@ -609,7 +690,12 @@ impl<'a, 'b> Gen<'a, 'b> {
         }
         for r in roots {
             let ex = self.arg(&r.arg, 0, Side::Only);
-            let head = format!("{} = ", r.target);
+            let ex = shape_root(ex, r.shape);
+            let head = if r.target == "return" {
+                "return ".to_string()
+            } else {
+                format!("{} = ", r.target)
+            };
             items.push(Item {
                 path: Vec::new(),
                 decl: false,
@@ -761,6 +847,10 @@ impl<'a, 'b> Gen<'a, 'b> {
         let module = self.module.to_string();
         let ex = match &op {
             Op::Input(f) => Ex::new(format!("in.{f}"), 10),
+            Op::LightInput(f) => Ex::new(format!("l.{f}"), 10),
+            Op::AmbientInput(f) => Ex::new(format!("a.{f}"), 10),
+            Op::SurfaceValue(f) => Ex::new(format!("s.{f}"), 10),
+            Op::SubInput(name) => Ex::new(name.clone(), 10),
             Op::Property(name) => match self.ir.g.property(name) {
                 Some(Property::Instance { .. }) => {
                     Ex::new(format!("{module}::instance_at(in.tag).{name}"), 10)
@@ -834,8 +924,11 @@ impl<'a, 'b> Gen<'a, 'b> {
             Op::SampleTexture2d | Op::SampleTexture2dLevel => {
                 let (tex, sampler) = self.texture(&args[0]);
                 let level = matches!(op, Op::SampleTexture2dLevel);
+                // The light loop is non-uniform control flow, where `textureSample`'s implicit
+                // derivatives are undefined: a sample in a light chain is a sample of mip 0.
+                let lit_chain = matches!(self.kind, ChainKind::Light | ChainKind::Ambient);
                 let mut e = Ex::new(
-                    if level {
+                    if level || lit_chain {
                         "textureSampleLevel("
                     } else {
                         "textureSample("
@@ -852,6 +945,8 @@ impl<'a, 'b> Gen<'a, 'b> {
                     e.push_str(", ");
                     let l = self.arg(&args[2], 0, Side::Only);
                     e.push(l, false);
+                } else if lit_chain {
+                    e.push_str(", 0.0");
                 }
                 e.push_str(")");
                 e
@@ -868,12 +963,49 @@ impl<'a, 'b> Gen<'a, 'b> {
                     .cloned()
                     .unwrap_or_else(|| path.clone());
                 let sig = self.ir.lib.get(path).expect("typed");
+                let implicit = sig.implicit.clone();
+                let mut e = Ex::new(format!("{name}("), 10);
+                let mut first = true;
+                for k in 0..=args.len() {
+                    for imp in implicit.iter().filter(|i| i.before == k) {
+                        if !first {
+                            e.push_str(", ");
+                        }
+                        first = false;
+                        e.push_str(imp.kind.param());
+                    }
+                    let Some(a) = args.get(k) else { continue };
+                    if !first {
+                        e.push_str(", ");
+                    }
+                    first = false;
+                    if sig.inputs[k].ty.is_texture() {
+                        let (t, s) = self.texture(a);
+                        e.push(t, false);
+                        e.push_str(", ");
+                        e.push(s, false);
+                    } else {
+                        let c = self.arg(a, 0, Side::Only);
+                        e.push(c, false);
+                    }
+                }
+                e.push_str(")");
+                e
+            }
+            Op::Subgraph(path) => {
+                let name = self
+                    .shared
+                    .subs
+                    .get(path)
+                    .map(|s| s.name.clone())
+                    .unwrap_or_else(|| path.clone());
+                let decls = self.ir.nodes[n].decls.clone();
                 let mut e = Ex::new(format!("{name}("), 10);
                 for (k, a) in args.iter().enumerate() {
                     if k > 0 {
                         e.push_str(", ");
                     }
-                    if sig.inputs[k].ty.is_texture() {
+                    if matches!(decls[k].kind, PK::Fixed(t) if t.is_texture()) {
                         let (t, s) = self.texture(a);
                         e.push(t, false);
                         e.push_str(", ");
@@ -1106,14 +1238,23 @@ impl<'a, 'b> Gen<'a, 'b> {
             unreachable!("a texture port is always wired from a property")
         };
         let node = &self.ir.nodes[*src];
-        let Op::Property(name) = &node.n.op else {
-            unreachable!("only properties are textures")
-        };
-        let m = self.module;
-        (
-            Ex::new(format!("{m}::{name}"), 10).wrap(*src),
-            Ex::new(format!("{m}::{name}_sampler"), 10).wrap(*src),
-        )
+        match &node.n.op {
+            Op::Property(name) => {
+                let m = self.module;
+                (
+                    Ex::new(format!("{m}::{name}"), 10).wrap(*src),
+                    Ex::new(format!("{m}::{name}_sampler"), 10).wrap(*src),
+                )
+            }
+            // A texture input of a subgraph is two parameters: the texture and its sampler.
+            Op::SubInput(name) => (
+                Ex::new(name.clone(), 10).wrap(*src),
+                Ex::new(format!("{name}_sampler"), 10).wrap(*src),
+            ),
+            other => {
+                unreachable!("only properties and subgraph inputs are textures, not {other:?}")
+            }
+        }
     }
 
     /// `Expression`: the user's text with the words `a`..`d` replaced by the inputs.
@@ -1145,6 +1286,32 @@ impl<'a, 'b> Gen<'a, 'b> {
         }
         flush(self, &mut e, &mut word);
         e
+    }
+}
+
+/// A value shaped into a `vec3<f32>` for a preview.
+fn shape_root(ex: Ex, shape: RootShape) -> Ex {
+    match shape {
+        RootShape::Keep => ex,
+        RootShape::Splat => {
+            let mut e = Ex::new("vec3<f32>(", 10);
+            e.push(ex, false);
+            e.push_str(")");
+            e
+        }
+        RootShape::PadZ => {
+            let mut e = Ex::new("vec3<f32>(", 10);
+            e.push(ex, false);
+            e.push_str(", 0.0)");
+            e
+        }
+        RootShape::Xyz => {
+            let paren = ex.prec < 10;
+            let mut e = Ex::new("", 10);
+            e.push(ex, paren);
+            e.push_str(".xyz");
+            e
+        }
     }
 }
 
@@ -1400,7 +1567,7 @@ pub(crate) fn check_stages(ir: &Ir<'_>, frag: &[usize], vert: &[usize]) -> Vec<G
                 )
                 .help(match st {
                     StageReq::Compute => "the particle blocks are for particle graphs (G8)",
-                    _ => "light and ambient nodes are used in `light()` and `ambient()` graphs (G3)",
+                    _ => "light and ambient nodes go in the chains that end in `LightOutput` and `AmbientOutput` (`settings.model: Graph`)",
                 }),
             );
         }

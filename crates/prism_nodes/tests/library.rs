@@ -67,7 +67,9 @@ fn every_function_of_the_libraries_is_a_node_hidden_or_skipped_on_purpose() {
 }
 
 /// What is skipped is what the graph cannot represent (a struct, pointer or array parameter), and
-/// the list is pinned: a new function that falls into it is a decision, not an accident.
+/// the list is pinned: a new function that falls into it is a decision, not an accident. The
+/// 16 `light_std` and shading functions of G2 that take a `LightInput`, an `AmbientInput` or a
+/// `Surface` are nodes since G3 (the light chains pass those structs by themselves).
 #[test]
 fn what_is_skipped_is_pinned() {
     let lib = scanned();
@@ -81,27 +83,9 @@ fn what_is_skipped_is_pinned() {
             skipped.insert(format!("{module}::{name}"));
         }
     }
-    let want: BTreeSet<String> = [
-        "bevy_prism::light_std::half_lambert",
-        "bevy_prism::light_std::lambert",
-        "bevy_prism::light_std::specular_ggx",
-        "bevy_prism::light_std::standard",
-        "bevy_prism::light_std::standard_ambient",
-        "bevy_prism::light_std::standard_diffuse",
-        "bevy_prism::particles::collide::contact",
-        "bevy_prism::shading::brdf::diffuse_color",
-        "bevy_prism::shading::brdf::f0",
-        "bevy_prism::shading::cloth::ambient",
-        "bevy_prism::shading::cloth::light",
-        "bevy_prism::shading::cloth::sheen_color",
-        "bevy_prism::shading::cloth::sheen_roughness",
-        "bevy_prism::shading::foliage::ambient",
-        "bevy_prism::shading::foliage::light",
-        "bevy_prism::shading::toon::ambient",
-        "bevy_prism::shading::toon::light",
-    ]
-    .map(String::from)
-    .into();
+    let want: BTreeSet<String> = ["bevy_prism::particles::collide::contact"]
+        .map(String::from)
+        .into();
     assert_eq!(
         skipped,
         want,
@@ -111,7 +95,7 @@ fn what_is_skipped_is_pinned() {
     );
 }
 
-/// The light and ambient functions are tagged for G3 (`@stage(light)`, category `Lighting`), the
+/// The light and ambient functions are tagged for the light chains (`@stage(light)`, category `Lighting`), the
 /// particle blocks for G8 (`compute` or `any`).
 #[test]
 fn light_and_particle_nodes_are_tagged_for_their_sessions() {
@@ -121,7 +105,12 @@ fn light_and_particle_nodes_are_tagged_for_their_sessions() {
         let module = sig.split_path().unwrap().0;
         if module.starts_with("bevy_prism::shading::") || module == "bevy_prism::light_std" {
             assert_eq!(sig.meta.category, "Lighting", "{}", sig.path);
-            assert!(matches!(sig.stage, Light | Ambient), "{}", sig.path);
+            // The `*_params` nodes pack `Surface.custom` in the surface chain; the rest shade.
+            if sig.path.ends_with("_params") {
+                assert_eq!(sig.stage, Any, "{}", sig.path);
+            } else {
+                assert!(matches!(sig.stage, Light | Ambient), "{}", sig.path);
+            }
         }
         if module.starts_with("bevy_prism::particles::") {
             assert!(

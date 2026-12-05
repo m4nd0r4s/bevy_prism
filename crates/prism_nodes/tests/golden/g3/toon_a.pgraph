@@ -1,0 +1,15 @@
+Graph(
+    version: 1,
+    kind: Surface,
+    contract: "surface@1",
+    name: "toon_a",
+    host: None,
+    settings: (model: Graph("materials/lights/toon.pgraph"), blend: Opaque, cull: Back, double_sided: false, prepass: true, shadows: true),
+    properties: [
+        Param(name: "tint", ty: Color, default: Rgba(0.8, 0.3, 0.2, 1.0)),
+    ],
+    nodes: [
+        (id: "out", op: SurfaceOutput, in: (base_color: From("tint", "rgb")), at: (200, 0)),
+        (id: "tint", op: Property("tint"), at: (0, 0)),
+    ],
+)

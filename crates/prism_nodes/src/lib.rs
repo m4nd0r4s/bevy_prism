@@ -44,20 +44,24 @@ pub mod model;
 mod ops;
 pub mod read;
 pub mod scan;
+pub mod store;
 pub mod syntax;
 pub mod ty;
 pub mod write;
 
 pub use compile::{
-    CompileOptions, Compiled, Cond, GraphLayout, Mode, SourceMap, Span, Target, compile, text_key,
+    CompileOptions, Compiled, Cond, FixError, GraphLayout, Mode, SourceMap, Span, Target, compile,
+    layout_properties, node_types, route_through_custom, text_key,
 };
 pub use diag::{FormatError, GraphDiagnostic, Severity, code, did_you_mean, edit_distance};
 pub use library::{
-    CallIn, CallOut, CallRename, CallSig, NodeLibrary, NodeMeta, PortUi, Requirement, StageReq,
+    CallIn, CallOut, CallRename, CallSig, Implicit, ImplicitArg, NodeLibrary, NodeMeta, PortUi,
+    Requirement, StageReq,
 };
 pub use lit::{Lit, write_f32};
 pub use model::*;
 pub use read::parse;
 pub use scan::{FnReport, FnStatus, ScanError, ScanNote, ScanReport, title_case};
+pub use store::{Dependency, GraphStore, LightModule, dependencies};
 pub use ty::{Conv, Dim, Scalar, Shape, Ty};
 pub use write::write;

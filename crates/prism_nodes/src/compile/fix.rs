@@ -1,0 +1,219 @@
+//! The editor's fixes of the errors a compile reports, as functions of the graph (G6 adds the UI).
+//!
+//! [`route_through_custom`] is the one for the `graph::stage` error of a value that `light()` and
+//! `ambient()` cannot have (a `SurfaceInput` field, a derivative, a texture sampled with
+//! derivatives, a `Varying`): proposal §3.5, "route it through `SurfaceOutput.custom` and read
+//! `SurfaceValue("custom")`, the same way a vertex value must go through a `Varying`".
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::ir::Ir;
+use crate::library::NodeLibrary;
+use crate::model::*;
+use crate::store::GraphStore;
+use crate::ty::Ty;
+
+/// Why a fix cannot be applied.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FixError {
+    /// The graph has no node with that id.
+    NoNode(String),
+    /// The node has an error of its own (or none of its inputs type): fix that first.
+    Untyped(String),
+    /// The graph has no `LightOutput` or `AmbientOutput` of its own: its light chains are in a
+    /// shared light graph, and the surface chain belongs to the materials that use it.
+    NoLightChain,
+    /// The graph has no `SurfaceOutput` to carry the value.
+    NoSurfaceOutput,
+    /// `SurfaceOutput.custom` already carries something.
+    CustomInUse,
+    /// The node's value has more than four components or is not a float (`custom` is a `vec4`).
+    Type(String),
+    /// The light chain reads several outputs of the node: route one at a time.
+    SeveralOutputs(String),
+    /// A node that reads the value is also read by the surface chain: duplicate it first.
+    Shared(String),
+}
+
+impl std::fmt::Display for FixError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            FixError::NoNode(n) => write!(f, "the graph has no node `{n}`"),
+            FixError::Untyped(n) => write!(f, "the node `{n}` has an error of its own: fix it first"),
+            FixError::NoLightChain => f.write_str("the graph has no `LightOutput` or `AmbientOutput` of its own (its light is a shared light graph: open a material that uses it)"),
+            FixError::NoSurfaceOutput => f.write_str("the graph has no `SurfaceOutput` to carry the value"),
+            FixError::CustomInUse => f.write_str("`SurfaceOutput.custom` already carries a value: pack both into the `vec4`, or route one of them by hand"),
+            FixError::Type(t) => write!(f, "`custom` is a `vec4<f32>`: a value of type `{t}` does not fit"),
+            FixError::SeveralOutputs(n) => write!(f, "the light chain reads several outputs of `{n}`: route one at a time"),
+            FixError::Shared(n) => write!(f, "the node `{n}` is read by both chains: duplicate it, then route the copy"),
+        }
+    }
+}
+
+impl std::error::Error for FixError {}
+
+/// The types of every output of every node of `graph`, as the type pass finds them, by node id
+/// and output port. A node that has an error (or reads one) has no entry. Nodes no output reads
+/// are typed too, which a compile skips.
+pub fn node_types(
+    graph: &Graph,
+    library: &NodeLibrary,
+    store: &GraphStore,
+) -> BTreeMap<String, Vec<(String, Ty)>> {
+    let mut ir = Ir::new(graph, library, store);
+    let all: Vec<usize> = (0..ir.nodes.len()).collect();
+    let order = ir.post_order(&all, true);
+    ir.types(&order);
+    ir.nodes
+        .iter()
+        .filter(|n| n.ok && !n.outs.is_empty())
+        .map(|n| {
+            (
+                n.n.id.clone(),
+                n.outs.iter().map(|o| (o.name.clone(), o.ty)).collect(),
+            )
+        })
+        .collect()
+}
+
+fn fresh_id(g: &Graph, base: &str) -> String {
+    let mut id = base.to_string();
+    let mut k = 2;
+    while g.node(&id).is_some() {
+        id = format!("{base}_{k}");
+        k += 1;
+    }
+    id
+}
+
+/// Routes the value of `node` into the light chains through `SurfaceOutput.custom`: the value is
+/// padded to a `vec4` (`Append` of zeros) into `custom`, read back with `SurfaceValue("custom")`
+/// and cut to its width (`Swizzle`), and every node of the light chains that read `node` reads
+/// that instead. The surface chain keeps reading `node` itself.
+///
+/// This is the fix for a `graph::stage` error of a node the light chains cannot have. `node` is
+/// the producer the error names (`Input("uv")`, a derivative, a `Varying`): it stays in the
+/// surface chain, so its own inputs must be surface values. A graph with an error in the node
+/// itself (its inputs do not type) is [`FixError::Untyped`].
+pub fn route_through_custom(
+    graph: &Graph,
+    library: &NodeLibrary,
+    store: &GraphStore,
+    node: &str,
+) -> Result<Graph, FixError> {
+    let mut ir = Ir::new(graph, library, store);
+    let all: Vec<usize> = (0..ir.nodes.len()).collect();
+    let order = ir.post_order(&all, true);
+    ir.types(&order);
+    let Some(&x) = ir.index.get(node) else {
+        return Err(FixError::NoNode(node.to_string()));
+    };
+    if !ir.nodes[x].ok || ir.nodes[x].outs.is_empty() {
+        return Err(FixError::Untyped(node.to_string()));
+    }
+    let light_roots: Vec<usize> = (0..ir.nodes.len())
+        .filter(|&i| matches!(ir.nodes[i].n.op, Op::LightOutput | Op::AmbientOutput))
+        .collect();
+    if light_roots.is_empty() {
+        return Err(FixError::NoLightChain);
+    }
+    let Some(so) = ir.find_op(|o| matches!(o, Op::SurfaceOutput)) else {
+        return Err(FixError::NoSurfaceOutput);
+    };
+    if graph.nodes[so].inputs.get("custom").is_some() {
+        return Err(FixError::CustomInUse);
+    }
+    let light_nodes: BTreeSet<usize> = ir.post_order(&light_roots, false).into_iter().collect();
+    let mut surface_roots = vec![so];
+    surface_roots.extend(ir.find_op(|o| matches!(o, Op::VertexOutput)));
+    let surface_nodes: BTreeSet<usize> = ir.post_order(&surface_roots, true).into_iter().collect();
+
+    // The consumers in the light chains, and the output they read.
+    let mut consumers: Vec<usize> = Vec::new();
+    let mut read: BTreeSet<Option<String>> = BTreeSet::new();
+    for &c in &light_nodes {
+        for p in &ir.nodes[c].n.inputs.0 {
+            if let Wire::From(src, port) = &p.wire
+                && src == node
+            {
+                if !consumers.contains(&c) {
+                    consumers.push(c);
+                }
+                read.insert(port.clone());
+            }
+        }
+    }
+    if consumers.is_empty() {
+        return Err(FixError::NoLightChain);
+    }
+    for &c in &consumers {
+        if surface_nodes.contains(&c) {
+            return Err(FixError::Shared(ir.nodes[c].n.id.clone()));
+        }
+    }
+    if read.len() > 1 {
+        return Err(FixError::SeveralOutputs(node.to_string()));
+    }
+    let port = read.into_iter().next().flatten();
+    let outs = &ir.nodes[x].outs;
+    let out = match &port {
+        Some(p) => outs.iter().find(|o| &o.name == p),
+        None => ir.nodes[x].default_out.and_then(|d| outs.get(d)),
+    }
+    .ok_or_else(|| FixError::Untyped(node.to_string()))?;
+    let width = match out.ty {
+        Ty::Scalar(crate::ty::Scalar::F32) => 1u8,
+        Ty::Vec(n @ 2..=4, crate::ty::Scalar::F32) => n,
+        Ty::Color => 4,
+        other => return Err(FixError::Type(other.wgsl())),
+    };
+
+    let mut g = graph.clone();
+    let at = graph.nodes[x].at;
+    let mut prev = Wire::From(node.to_string(), port);
+    // Pad to a `vec4<f32>` with zeros: `Append` adds one component at a time.
+    for k in width..4 {
+        let id = fresh_id(&g, &format!("{node}_pad"));
+        g.nodes.push(
+            Node::new(&id, Op::Append)
+                .with("a", prev)
+                .with("b", Wire::Const(crate::Lit::F32(0.0)))
+                .at(at.0 + 160.0 * f32::from(k - width + 1), at.1 + 120.0),
+        );
+        prev = Wire::from(&id);
+    }
+    if let Some(n) = g.nodes.iter_mut().find(|n| n.id == graph.nodes[so].id) {
+        n.inputs.set("custom", prev);
+    }
+    let read_id = fresh_id(&g, &format!("{node}_custom"));
+    g.nodes
+        .push(Node::new(&read_id, Op::SurfaceValue("custom".into())).at(at.0, at.1 + 240.0));
+    let value = match width {
+        4 => Wire::from(&read_id),
+        w => {
+            let id = fresh_id(&g, &format!("{node}_unpack"));
+            g.nodes.push(
+                Node::new(&id, Op::Swizzle("xyzw"[..w as usize].into()))
+                    .with("v", Wire::from(&read_id))
+                    .at(at.0 + 160.0, at.1 + 240.0),
+            );
+            Wire::from(&id)
+        }
+    };
+    // The light chain reads the routed value.
+    let consumer_ids: BTreeSet<String> = consumers
+        .iter()
+        .map(|&c| ir.nodes[c].n.id.clone())
+        .collect();
+    for n in &mut g.nodes {
+        if !consumer_ids.contains(&n.id) {
+            continue;
+        }
+        for p in &mut n.inputs.0 {
+            if matches!(&p.wire, Wire::From(src, _) if src == node) {
+                p.wire = value.clone();
+            }
+        }
+    }
+    Ok(g)
+}

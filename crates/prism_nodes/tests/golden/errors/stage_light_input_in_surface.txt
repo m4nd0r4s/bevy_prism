@@ -1,0 +1,7 @@
+error[graph::stage]: `LightInput("radiance")` reads the light being shaded (`LightInput`), which only `light()` has: it is not valid in `surface()`
+  --> errors/stage_light_input_in_surface.pgraph:9:10 (node `l`)
+  |
+9 |         (id: "l", op: LightInput("radiance"), at: (0, 0)),
+  |          ^^^^^^^
+   = help: light nodes go in the chain that ends in `LightOutput` or `AmbientOutput` (`settings.model: Graph`); a value of the surface chain reaches them through `SurfaceOutput.custom`
+

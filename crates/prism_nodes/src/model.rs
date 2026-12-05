@@ -108,9 +108,9 @@ pub enum Kind {
     Post,
     /// `spawn()` and `update()` of a typed `ParticleModule` (G8).
     Particle,
-    /// A reusable `light()` and `ambient()` (G3).
+    /// A reusable `light()` and `ambient()`, shared by materials through `model: Graph("path")`.
     Light,
-    /// A function used by other graphs as a node (G3).
+    /// A function used by other graphs as a node.
     Subgraph {
         /// Input ports.
         inputs: Vec<SubPort>,
@@ -173,7 +173,7 @@ pub struct Settings {
     pub reads_scene_color: bool,
     /// The space of `SurfaceOutput.normal` (a setting, not a port).
     pub normal_space: NormalSpace,
-    /// The hand-written `light()` that `model: Custom` forwards to (G3).
+    /// The hand-written `light()` that `model: Custom` forwards to.
     pub light: Option<LightRef>,
 }
 
@@ -207,9 +207,10 @@ pub enum Model {
     Foliage,
     /// Built-in cloth.
     Cloth,
-    /// A hand-written `light()` (`light: Wesl(..)`). Reserved for G3.
+    /// A hand-written `light()` (`light: Wesl(..)`): the graph forwards to it.
     Custom,
-    /// A light authored as nodes, in this graph or in a `kind: Light` graph. Reserved for G3.
+    /// A light authored as nodes, in this graph (`Graph`) or in a shared `kind: Light` graph
+    /// (`Graph("materials/lights/toon.pgraph")`).
     Graph(Option<String>),
 }
 
@@ -632,6 +633,14 @@ pub enum Op {
     /// `Expression("a * 2.0", F32)`: one WESL expression over the inputs `a`, `b`, `c`, `d`,
     /// pasted as written.
     Expression(String, Ty),
+    /// `Subgraph("materials/lib/wet_grade.pgraph")`: a graph of `kind: Subgraph` used as a node
+    /// (G3). It compiles to a WESL function in the module of the graph that uses it.
+    Subgraph(String),
+    /// `SubInput("base")`: an input of a subgraph (a parameter of its function).
+    SubInput(String),
+    /// `SubOutput("roughness")`: an output of a subgraph, one input `v` (a member of the returned
+    /// struct, or the return value of a subgraph with one output).
+    SubOutput(String),
 
     // The rest of the basic set (§2.4.1).
     /// `1.0 - x`.
@@ -723,7 +732,7 @@ pub enum Op {
     /// The entry of `vertex()`: one input per `VertexOut` field.
     VertexOutput,
 
-    // Reserved for the light chains (G3): in the model and the format, no code generation yet.
+    // The light chains (§3.5).
     /// The entry of `light()`.
     LightOutput,
     /// The entry of `ambient()`.
@@ -791,6 +800,9 @@ impl Op {
             Op::Reroute => "Reroute",
             Op::Call(_) => "Call",
             Op::Expression(..) => "Expression",
+            Op::Subgraph(_) => "Subgraph",
+            Op::SubInput(_) => "SubInput",
+            Op::SubOutput(_) => "SubOutput",
             Op::OneMinus => "OneMinus",
             Op::Reciprocal => "Reciprocal",
             Op::Fma => "Fma",
@@ -945,6 +957,9 @@ impl Op {
         "SurfaceValue",
         "LightInput",
         "AmbientInput",
+        "Subgraph",
+        "SubInput",
+        "SubOutput",
     ];
 
     /// Every op name, for "did you mean".
@@ -960,7 +975,11 @@ impl Op {
     pub fn is_output(&self) -> bool {
         matches!(
             self,
-            Op::SurfaceOutput | Op::VertexOutput | Op::LightOutput | Op::AmbientOutput
+            Op::SurfaceOutput
+                | Op::VertexOutput
+                | Op::LightOutput
+                | Op::AmbientOutput
+                | Op::SubOutput(_)
         )
     }
 

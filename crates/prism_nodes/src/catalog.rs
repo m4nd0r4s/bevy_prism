@@ -437,6 +437,25 @@ const TABLE: &[(&str, &str, &str, &str)] = &[
         "rim, schlick, edge glow",
         "`pow(1 - dot(n, v), power)`: bright where the surface turns away from the camera.",
     ),
+    // Lighting: the inputs of the light and ambient chains (§3.5).
+    (
+        "LightInput",
+        "Lighting",
+        "light direction, radiance, shadow, normal, view, l",
+        "A field of the light being shaded (`L`, `radiance`, `shadow`, `N`, `V`, `world_position`, `kind`). Light chains only.",
+    ),
+    (
+        "AmbientInput",
+        "Lighting",
+        "indirect, occlusion, normal, view, a",
+        "A field of the indirect light being shaded (`N`, `V`, `world_position`, `diffuse_occlusion`, `specular_occlusion`, `screen_uv`). Light chains only.",
+    ),
+    (
+        "SurfaceValue",
+        "Lighting",
+        "base color, roughness, metallic, custom, s",
+        "A field of the `Surface` that `surface()` returned. Light chains only; `custom` is how a value of the surface chain reaches them.",
+    ),
     // Textures.
     (
         "SampleTexture2d",
@@ -489,6 +508,9 @@ fn default_op(name: &str) -> Option<Op> {
         "Transform" => Op::Transform(Space::Object, Space::World, XKind::Position),
         "StaticSwitch" => Op::StaticSwitch("FEATURE".into()),
         "Expression" => Op::Expression("a".into(), Ty::F32),
+        "LightInput" => Op::LightInput("L".into()),
+        "AmbientInput" => Op::AmbientInput("N".into()),
+        "SurfaceValue" => Op::SurfaceValue("base_color".into()),
         "Compare" => Op::Compare(crate::model::Cmp::Lt),
         other => Op::UNIT_OPS
             .iter()
@@ -497,8 +519,9 @@ fn default_op(name: &str) -> Option<Op> {
     })
 }
 
-/// The compiler's intrinsics, as the palette lists them. The output nodes and the light chains
-/// are not here: the output belongs to the graph's kind and the light chains arrive with G3.
+/// The compiler's intrinsics, as the palette lists them. The output nodes are not here (the
+/// output belongs to the graph's kind), nor are the subgraph nodes (a subgraph is listed with its
+/// own ports by whoever holds the graph store).
 pub fn intrinsics() -> Vec<IntrinsicInfo> {
     TABLE
         .iter()
@@ -513,8 +536,8 @@ pub fn intrinsics() -> Vec<IntrinsicInfo> {
         .collect()
 }
 
-/// The ops of the model that are nodes of the palette (every op but the outputs and the light
-/// chains' nodes, which are reserved, and `Call`, which the library supplies).
+/// The ops of the model that are nodes of the palette (every op but the outputs, the subgraph
+/// nodes and `Call`, which the library supplies).
 pub fn palette_op_names() -> Vec<&'static str> {
     Op::all_names()
         .into_iter()
@@ -525,9 +548,9 @@ pub fn palette_op_names() -> Vec<&'static str> {
                     | "VertexOutput"
                     | "LightOutput"
                     | "AmbientOutput"
-                    | "SurfaceValue"
-                    | "LightInput"
-                    | "AmbientInput"
+                    | "Subgraph"
+                    | "SubInput"
+                    | "SubOutput"
                     | "Call"
             )
         })
@@ -565,9 +588,14 @@ pub fn count_by_category(palette: &[Entry]) -> BTreeMap<&str, usize> {
 
 /// The names of an intrinsic's input ports, in order (`a, b` for `Add`).
 pub fn port_names(op: &Op) -> Vec<String> {
-    crate::ops::ports(op, &NodeLibrary::empty())
-        .map(|p| p.into_iter().map(|d| d.name).collect())
-        .unwrap_or_default()
+    crate::ops::ports(
+        op,
+        &NodeLibrary::empty(),
+        &crate::store::GraphStore::new(),
+        None,
+    )
+    .map(|p| p.into_iter().map(|d| d.name).collect())
+    .unwrap_or_default()
 }
 
 fn first_sentence(text: &str) -> String {
@@ -713,6 +741,9 @@ fn intrinsic_stage(op: &Op) -> &'static str {
         | Op::ScreenPosition
         | Op::SampleTexture2d => "fragment",
         Op::Transform(..) => "by space (object: vertex, tangent: fragment)",
+        Op::LightInput(_) => "light",
+        Op::AmbientInput(_) => "ambient",
+        Op::SurfaceValue(_) => "light, ambient",
         _ => "any",
     }
 }

@@ -3,7 +3,8 @@
 //!
 //! The passes, in the order they run:
 //!
-//! 1. **Resolve**: library nodes by WESL path, property names against the layout.
+//! 1. **Resolve**: library nodes by WESL path, subgraphs and the shared light graph through the
+//!    [`GraphStore`](crate::GraphStore), property names against the layout.
 //! 2. **Structure**: duplicate ids, missing nodes and ports, the output nodes, wire cycles.
 //! 3. **Types**: infers the polymorphic `T`, inserts the implicit conversions and rejects the
 //!    rest. Every `graph::type` error comes from here (`ir`).
@@ -17,24 +18,35 @@
 //! 9. **Emit**: imports, `Varyings`, `vertex()`, `surface()`; fused blocks.
 //! 10. **Source map**: each generated line remembers the node and port it came from.
 //!
+//! A compile is one main unit (`surface()`, `vertex()` and, with `model: Graph`, `light()` and
+//! `ambient()`), the shared light graph's unit when `model: Graph("path")` names one, and a unit
+//! per distinct subgraph the live nodes call, each of which becomes a function of the module.
+//!
 //! Deterministic by construction: nothing iterates a `HashMap`, names come from labels and ops
 //! (never ids), and position, comments and groups never enter the text.
 
 mod cond;
 mod emit;
+mod fix;
 mod ir;
 mod names;
+mod stage;
+mod unit;
 
 pub use cond::Cond;
+pub use fix::{FixError, node_types, route_through_custom};
 
 use std::collections::BTreeSet;
 
 use crate::contract::MAX_VARYINGS;
-use crate::diag::{GraphDiagnostic, code};
+use crate::diag::{GraphDiagnostic, code, did_you_mean};
 use crate::library::{NodeLibrary, Requirement};
 use crate::model::*;
-use emit::{ChainKind, Gen, Root, Shared};
-use ir::Ir;
+use crate::store::{GraphStore, LightModule};
+use crate::ty::Ty;
+use emit::{ChainKind, Gen, Root, RootShape, Shared};
+use ir::Lights;
+use unit::{Ctx, Prepared, Registry, SubUnit, prepare};
 
 /// What to compile for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -46,7 +58,7 @@ pub enum Target {
 }
 
 /// Why the text is written.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Mode {
     /// The shader the loader hands to the pipeline (the header says to edit the graph).
@@ -54,6 +66,14 @@ pub enum Mode {
     Live,
     /// "Convert to code": the same text with an `Exported from ..` header.
     Export,
+    /// The thumbnail of one node of a `light()` or `ambient()` chain (§3.5, §4.2): the module's
+    /// `surface()` stores the node's value in `emissive` (for an `Unlit` material), after
+    /// synthesising what the chain would receive: `l` is **one fixed directional light** with the
+    /// sphere's normal, `a` the same normal with no occlusion, `s` the graph's own surface (or
+    /// `default_surface()` for a `kind: Light` graph). The graph's `light()` and `ambient()` are
+    /// not written. The value is shown as `f32` (gray), `vec2` (`rg`), `vec3` or `vec4` (`rgb`);
+    /// any other type has no preview. The node is named by its id.
+    Preview(String),
 }
 
 /// Options of [`compile`].
@@ -65,6 +85,9 @@ pub struct CompileOptions {
     pub target: Target,
     /// Live or exported text.
     pub mode: Mode,
+    /// The subgraphs, the shared light graph and the light module the graph names (read by the
+    /// loader; see [`GraphStore`]).
+    pub store: GraphStore,
 }
 
 /// A byte range of one generated line (1-based columns, end exclusive) that came from a node.
@@ -164,6 +187,42 @@ fn failed(mut diagnostics: Vec<GraphDiagnostic>, layout: Option<GraphLayout>) ->
     }
 }
 
+/// The properties of the layout a graph defines: its own, and, with `model: Graph("path")`, the
+/// shared light graph's after them (§3.5: "a material that uses it gets them merged into its
+/// layout"). A name both declare is an error that names both files. `path` is the file `graph`
+/// was read from (for the message).
+///
+/// A light graph the store does not hold is left for [`compile`] to report.
+pub fn layout_properties(
+    graph: &Graph,
+    store: &GraphStore,
+    path: &str,
+) -> Result<Vec<Property>, GraphDiagnostic> {
+    let mut props = graph.properties.clone();
+    let Model::Graph(Some(light)) = &graph.settings.model else {
+        return Ok(props);
+    };
+    let Some(l) = store.get(light).filter(|g| matches!(g.kind, Kind::Light)) else {
+        return Ok(props);
+    };
+    for lp in &l.properties {
+        if let Some(own) = graph.properties.iter().find(|p| p.name() == lp.name()) {
+            let here = if path.is_empty() { "this graph" } else { path };
+            return Err(GraphDiagnostic::error(
+                code::PROPERTY,
+                format!(
+                    "the property `{}` is declared by `{here}` and by the light graph `{light}`",
+                    lp.name()
+                ),
+            )
+            .at(own.src())
+            .help("the light graph's properties join the material's layout: rename one of them"));
+        }
+        props.push(lp.clone());
+    }
+    Ok(props)
+}
+
 /// Checks that need no node: the header, the settings and the properties.
 fn check_header(g: &Graph, diags: &mut Vec<GraphDiagnostic>) {
     if g.version != CURRENT_VERSION {
@@ -175,15 +234,15 @@ fn check_header(g: &Graph, diags: &mut Vec<GraphDiagnostic>) {
             ),
         ));
     }
-    if !matches!(g.kind, Kind::Surface) {
+    if matches!(g.kind, Kind::Post | Kind::Particle) {
         diags.push(
             GraphDiagnostic::error(
                 code::CONTRACT,
                 format!("`kind: {}` is not compiled yet", g.kind.name()),
             )
-            .help("only `kind: Surface` compiles today; post, particle, light and subgraph kinds arrive in later sessions"),
+            .help("`kind: Surface`, `Light` and `Subgraph` compile today; post and particle kinds arrive with session G8"),
         );
-    } else if g.contract != SURFACE_CONTRACT {
+    } else if g.contract != g.kind.default_contract() {
         diags.push(
             GraphDiagnostic::error(
                 code::CONTRACT,
@@ -192,24 +251,12 @@ fn check_header(g: &Graph, diags: &mut Vec<GraphDiagnostic>) {
                     g.contract
                 ),
             )
-            .help(format!("this Prism compiles `\"{SURFACE_CONTRACT}\"`")),
+            .help(format!(
+                "this Prism compiles `\"{}\"` for a `kind: {}` graph",
+                g.kind.default_contract(),
+                g.kind.name()
+            )),
         );
-    }
-    match &g.settings.model {
-        Model::Custom | Model::Graph(_) => diags.push(
-            GraphDiagnostic::error(
-                code::CONTRACT,
-                format!(
-                    "`model: {}` needs `light()`, which this compiler does not write yet",
-                    match &g.settings.model {
-                        Model::Custom => "Custom",
-                        _ => "Graph",
-                    }
-                ),
-            )
-            .help("hand-written and node-authored light models arrive with session G3; `Lit`, `Unlit`, `Toon`, `Foliage` and `Cloth` work now"),
-        ),
-        _ => {}
     }
     let mut seen: BTreeSet<&str> = BTreeSet::new();
     for p in &g.properties {
@@ -233,7 +280,10 @@ fn check_header(g: &Graph, diags: &mut Vec<GraphDiagnostic>) {
     }
 }
 
-/// Compiles `graph` to the text of a `surface@1` user module (§3.1).
+/// Compiles `graph` to the text of a user module (§3.1): `surface()` and `vertex()` for
+/// `kind: Surface` (with `light()` and `ambient()` when `settings.model` is `Graph`, or forwarding
+/// wrappers when it is `Custom`), `light()` and `ambient()` for `kind: Light`, one function for
+/// `kind: Subgraph`.
 ///
 /// A `Call` that names a function by its earlier name (the sidecar's `renamed_from`) is compiled
 /// as the new one, and a warning on the node says so: the graph is migrated in memory and the
@@ -259,118 +309,568 @@ pub fn compile(graph: &Graph, library: &NodeLibrary, options: &CompileOptions) -
     c
 }
 
+/// Where the graph's `light()` and `ambient()` come from.
+enum LightPlan<'a> {
+    /// None are written.
+    Off,
+    /// The graph's own chains (`model: Graph`, or a `kind: Light` graph).
+    Own,
+    /// A shared light graph (`model: Graph("path")`).
+    Shared(&'a str, &'a Graph),
+    /// Wrappers that forward to a hand-written module (`model: Custom`).
+    Forward(&'a LightModule),
+}
+
+fn model_name(m: &Model) -> &'static str {
+    match m {
+        Model::Lit => "Lit",
+        Model::Unlit => "Unlit",
+        Model::Toon => "Toon",
+        Model::Foliage => "Foliage",
+        Model::Cloth => "Cloth",
+        Model::Custom => "Custom",
+        Model::Graph(_) => "Graph",
+    }
+}
+
+/// Reads `settings.model` and `settings.light` against the store. `None` when the model cannot
+/// be honoured (the errors are in `diags`).
+fn light_plan<'a>(
+    g: &'a Graph,
+    store: &'a GraphStore,
+    diags: &mut Vec<GraphDiagnostic>,
+) -> Option<LightPlan<'a>> {
+    match g.kind {
+        Kind::Light => return Some(LightPlan::Own),
+        Kind::Surface => {}
+        _ => return Some(LightPlan::Off),
+    }
+    let s = &g.settings;
+    match &s.model {
+        Model::Graph(None) => Some(LightPlan::Own),
+        Model::Graph(Some(path)) => match store.get(path) {
+            Some(l) if matches!(l.kind, Kind::Light) => Some(LightPlan::Shared(path, l)),
+            Some(l) => {
+                diags.push(
+                    GraphDiagnostic::error(
+                        code::CONTRACT,
+                        format!(
+                            "`model: Graph(\"{path}\")` names a `kind: {}` graph, not a light graph",
+                            l.kind.name()
+                        ),
+                    )
+                    .help("a light graph has `kind: Light` and ends in `LightOutput`"),
+                );
+                None
+            }
+            None => {
+                let known: Vec<&str> = store.graphs().map(|(p, _)| p).collect();
+                let mut help = String::new();
+                if let Some(h) = did_you_mean(path, known.iter().copied()) {
+                    help = format!("did you mean `{h}`? ");
+                }
+                help.push_str("the light graph is a `.pgraph` path relative to the asset root, read by the loader");
+                diags.push(
+                    GraphDiagnostic::error(
+                        code::CONTRACT,
+                        format!("the light graph `{path}` was not found"),
+                    )
+                    .help(help),
+                );
+                None
+            }
+        },
+        Model::Custom => match &s.light {
+            Some(LightRef::Wesl(path)) => match store.light_module(path) {
+                Some(m) if m.has_light => Some(LightPlan::Forward(m)),
+                Some(_) => {
+                    diags.push(
+                        GraphDiagnostic::error(
+                            code::CONTRACT,
+                            format!("`{path}` does not declare `fn light(l: LightInput, s: Surface) -> vec3<f32>`"),
+                        )
+                        .help("`model: Custom` forwards to the `light()` of that module (and to its `ambient()` when it has one): declare it with exactly the `light@1` signature"),
+                    );
+                    None
+                }
+                None => {
+                    diags.push(
+                        GraphDiagnostic::error(
+                            code::CONTRACT,
+                            format!("the light module `{path}` was not found"),
+                        )
+                        .help("`light: Wesl(\"path\")` is a `.wesl` path relative to the asset root, read by the loader"),
+                    );
+                    None
+                }
+            },
+            None => {
+                diags.push(
+                    GraphDiagnostic::error(
+                        code::CONTRACT,
+                        "`model: Custom` needs the module to forward to: `light: Wesl(\"materials/my_light.wesl\")`",
+                    )
+                    .help("or write `light()` as nodes with `model: Graph`"),
+                );
+                None
+            }
+        },
+        other => {
+            if s.light.is_some() {
+                diags.push(
+                    GraphDiagnostic::warning(
+                        code::CONTRACT,
+                        format!(
+                            "`light: Wesl(..)` is ignored: `settings.model` is `{}`",
+                            model_name(other)
+                        ),
+                    )
+                    .help("set `model: Custom` to forward to a hand-written `light()`"),
+                );
+            }
+            Some(LightPlan::Off)
+        }
+    }
+}
+
+fn lights_of(g: &Graph) -> Lights {
+    match (&g.kind, &g.settings.model) {
+        (Kind::Light, _) => Lights::Own,
+        (Kind::Surface, Model::Graph(None)) => Lights::Own,
+        (Kind::Surface, Model::Graph(Some(p))) => Lights::Shared(p.clone()),
+        (_, m) => Lights::Off(model_name(m).to_string()),
+    }
+}
+
+type Lines = Vec<(String, Vec<Span>)>;
+
+/// The same lines with every span's node id rewritten by `f` (the nodes of another file).
+fn retag(lines: Lines, f: impl Fn(&str) -> String) -> Lines {
+    lines
+        .into_iter()
+        .map(|(l, spans)| {
+            let spans = spans
+                .into_iter()
+                .map(|s| Span {
+                    node: f(&s.node),
+                    ..s
+                })
+                .collect();
+            (l, spans)
+        })
+        .collect()
+}
+
+/// `fn light(..)`, from the `LightOutput` of `p`.
+fn light_fn(p: &Prepared<'_>, shared: &mut Shared, module: &str) -> Lines {
+    let Some(l) = p.light else {
+        return Vec::new();
+    };
+    let mut out: Lines = vec![(
+        "fn light(l: LightInput, s: Surface) -> vec3<f32> {".into(),
+        Vec::new(),
+    )];
+    out.extend(chain_with_return(p, shared, module, ChainKind::Light, l));
+    out.push(("}".into(), Vec::new()));
+    out
+}
+
+/// `fn ambient(..)`, from the `AmbientOutput` of `p`.
+fn ambient_fn(p: &Prepared<'_>, shared: &mut Shared, module: &str) -> Lines {
+    let Some(a) = p.ambient else {
+        return Vec::new();
+    };
+    let mut out: Lines = vec![(
+        "fn ambient(a: AmbientInput, s: Surface) -> vec3<f32> {".into(),
+        Vec::new(),
+    )];
+    out.extend(chain_with_return(p, shared, module, ChainKind::Ambient, a));
+    out.push(("}".into(), Vec::new()));
+    out
+}
+
+/// The body of a light or ambient function: the chain, and `return radiance;` (black when the
+/// output node's `radiance` is not connected).
+fn chain_with_return(
+    p: &Prepared<'_>,
+    shared: &mut Shared,
+    module: &str,
+    kind: ChainKind,
+    output: usize,
+) -> Lines {
+    let arg = p.dag.args[output][0].clone();
+    if matches!(arg, ir::Arg::None) {
+        return vec![("    return vec3<f32>(0.0);".into(), Vec::new())];
+    }
+    let roots = [Root {
+        target: "return".into(),
+        arg,
+        node: output,
+        port: "radiance".into(),
+        shape: RootShape::Keep,
+    }];
+    Gen::new(&p.ir, &p.dag, module, shared, kind).body(&roots)
+}
+
+/// The function of a subgraph, with its `<Name>Out` struct when it has two outputs or more.
+fn sub_fn(u: &SubUnit<'_>, shared: &mut Shared, module: &str) -> Lines {
+    let p = &u.prep;
+    let mut out: Lines = Vec::new();
+    if let Some(sname) = &u.out_struct {
+        out.push((format!("struct {sname} {{"), Vec::new()));
+        for (n, t) in &u.outputs {
+            out.push((format!("    {n}: {},", t.wgsl()), Vec::new()));
+        }
+        out.push(("}".into(), Vec::new()));
+        out.push((String::new(), Vec::new()));
+    }
+    let mut params: Vec<String> = Vec::new();
+    let mut reserved: Vec<String> = vec!["o".into()];
+    for (n, t) in &u.inputs {
+        params.push(format!("{n}: {}", t.wgsl()));
+        reserved.push(n.clone());
+        if t.is_texture() {
+            params.push(format!("{n}_sampler: sampler"));
+            reserved.push(format!("{n}_sampler"));
+        }
+    }
+    let ret = match &u.out_struct {
+        Some(s) => s.clone(),
+        None => u.outputs[0].1.wgsl(),
+    };
+    out.push((
+        format!("fn {}({}) -> {ret} {{", u.name, params.join(", ")),
+        Vec::new(),
+    ));
+    let mut roots = Vec::new();
+    for (k, (n, _)) in u.outputs.iter().enumerate() {
+        let node = p.sub_outputs[k];
+        roots.push(Root {
+            target: if u.out_struct.is_some() {
+                format!("o.{n}")
+            } else {
+                "return".into()
+            },
+            arg: p.dag.args[node][0].clone(),
+            node,
+            port: "v".into(),
+            shape: RootShape::Keep,
+        });
+    }
+    if let Some(s) = &u.out_struct {
+        out.push((format!("    var o: {s};"), Vec::new()));
+    }
+    let body = Gen::new(&p.ir, &p.dag, module, shared, ChainKind::Sub)
+        .reserve(reserved)
+        .body(&roots);
+    out.extend(body);
+    if u.out_struct.is_some() {
+        out.push(("    return o;".into(), Vec::new()));
+    }
+    out.push(("}".into(), Vec::new()));
+    // A line of the function belongs to the `Subgraph` node that called it.
+    let owner = u.caller.clone();
+    out.into_iter()
+        .map(|(l, _)| {
+            let spans = vec![Span {
+                start: 1,
+                end: u32::MAX,
+                node: owner.clone(),
+                port: None,
+            }];
+            (l, spans)
+        })
+        .collect()
+}
+
+/// `true` if a live node reads the module's generated bindings.
+fn reads_module(p: &Prepared<'_>) -> bool {
+    p.live
+        .iter()
+        .any(|&i| matches!(p.ir.nodes[i].n.op, Op::Property(_)))
+}
+
+/// The preview's fixed light: a directional light from up and to the right of the camera.
+const PREVIEW_LIGHT_DIR: &str = "normalize(vec3<f32>(0.5, 0.8, 0.4))";
+
+/// Where the node of a preview sits: its unit, which chain and its index.
+fn preview_target<'p, 'a>(
+    units: [Option<&'p Prepared<'a>>; 2],
+    id: &str,
+) -> Result<(&'p Prepared<'a>, ChainKind, usize), GraphDiagnostic> {
+    for p in units.into_iter().flatten() {
+        let Some(&i) = p.ir.index.get(id) else {
+            continue;
+        };
+        for (root, kind) in [(p.light, ChainKind::Light), (p.ambient, ChainKind::Ambient)] {
+            if let Some(r) = root
+                && p.ir.post_order(&[r], false).contains(&i)
+            {
+                return Ok((p, kind, i));
+            }
+        }
+    }
+    Err(GraphDiagnostic::error(
+        code::STRUCTURE,
+        format!("the node `{id}` is not in a `light()` or `ambient()` chain: there is nothing to preview"),
+    )
+    .help("a preview shows a node that `LightOutput` or `AmbientOutput` reads (a surface node has its own thumbnail)"))
+}
+
+/// The type of what an `arg` carries.
+fn arg_ty(p: &Prepared<'_>, a: &ir::Arg) -> Option<Ty> {
+    match a {
+        ir::Arg::Wire { src, out, .. } => p.ir.nodes[*src].outs.get(*out).map(|o| o.ty),
+        ir::Arg::Lit { lit, .. } => Some(lit.ty()),
+        ir::Arg::None => None,
+    }
+}
+
+/// The statements of a preview: the synthesised input and `s.emissive = <the node's value>;`.
+fn preview_lines(
+    p: &Prepared<'_>,
+    kind: ChainKind,
+    idx: usize,
+    shared: &mut Shared,
+    module: &str,
+    taken: Vec<String>,
+) -> Result<Lines, GraphDiagnostic> {
+    let node = p.dag.canon[idx];
+    let default_out = p.ir.nodes[node].default_out.unwrap_or(0);
+    let mut arg = ir::Arg::Wire {
+        src: node,
+        out: default_out,
+        conv: crate::ty::Conv::NONE,
+    };
+    if matches!(p.ir.nodes[node].n.op, Op::Reroute) {
+        arg = p.dag.args[node][0].clone();
+    }
+    let id = &p.ir.nodes[idx].n.id;
+    let shape = match arg_ty(p, &arg) {
+        Some(Ty::Scalar(crate::ty::Scalar::F32)) => RootShape::Splat,
+        Some(Ty::Vec(2, crate::ty::Scalar::F32)) => RootShape::PadZ,
+        Some(Ty::Vec(3, crate::ty::Scalar::F32)) => RootShape::Keep,
+        Some(Ty::Vec(4, crate::ty::Scalar::F32)) | Some(Ty::Color) => RootShape::Xyz,
+        other => {
+            return Err(GraphDiagnostic::error(
+                code::TYPE,
+                format!(
+                    "the node `{id}` has no preview: its value is {}",
+                    other.map_or("not connected".to_string(), |t| format!("a `{}`", t.wgsl()))
+                ),
+            )
+            .help("a preview shows an `f32`, a `vec2<f32>`, a `vec3<f32>` or a `vec4<f32>`"));
+        }
+    };
+    let mut out: Lines = Vec::new();
+    let mut put = |s: &str| out.push((s.to_string(), Vec::new()));
+    put(&format!(
+        "    // Preview of node `{id}`: one fixed directional light and the sphere's normal."
+    ));
+    match kind {
+        ChainKind::Ambient => {
+            put("    var a: AmbientInput;");
+            put("    a.N = normalize(in.world_normal);");
+            put("    a.V = in.view_dir;");
+            put("    a.world_position = in.world_position;");
+            put("    a.diffuse_occlusion = vec3<f32>(1.0);");
+            put("    a.specular_occlusion = 1.0;");
+            put("    a.screen_uv = in.screen_uv;");
+        }
+        _ => {
+            put("    var l: LightInput;");
+            put("    l.kind = 0u;");
+            put("    l.index = 0u;");
+            put(&format!("    l.L = {PREVIEW_LIGHT_DIR};"));
+            put("    l.radiance = vec3<f32>(1.0);");
+            put("    l.shadow = 1.0;");
+            put("    l.N = normalize(in.world_normal);");
+            put("    l.V = in.view_dir;");
+            put("    l.world_position = in.world_position;");
+        }
+    }
+    let roots = [Root {
+        target: "s.emissive".into(),
+        arg,
+        node: idx,
+        port: "out".into(),
+        shape,
+    }];
+    let body = Gen::new(&p.ir, &p.dag, module, shared, kind)
+        .reserve(taken)
+        .body(&roots);
+    out.extend(body);
+    Ok(out)
+}
+
 fn compile_graph(graph: &Graph, library: &NodeLibrary, options: &CompileOptions) -> Compiled {
+    let store = &options.store;
+    let cx = Ctx {
+        lib: library,
+        store,
+    };
+    let mut diags = Vec::new();
+    let props = match layout_properties(graph, store, &options.path) {
+        Ok(p) => p,
+        Err(d) => {
+            diags.push(d);
+            graph.properties.clone()
+        }
+    };
     let layout = graph.host.is_none().then(|| GraphLayout {
         name: graph.name.clone(),
-        properties: graph.properties.clone(),
+        properties: props.clone(),
     });
-    let mut diags = Vec::new();
     check_header(graph, &mut diags);
     if diags.iter().any(GraphDiagnostic::is_error) {
         return failed(diags, layout);
     }
-
-    // 1-2. Resolve and structure.
-    let mut ir = Ir::new(graph, library);
-    let structured = ir.structure();
-    if !structured {
-        diags.append(&mut ir.diags);
+    let Some(plan) = light_plan(graph, store, &mut diags) else {
         return failed(diags, layout);
-    }
-    let surface = ir
-        .find_op(|o| matches!(o, Op::SurfaceOutput))
-        .expect("structure() checked");
-    let vertex = ir.find_op(|o| matches!(o, Op::VertexOutput));
+    };
 
-    // 3. Types, for every node a chain reads (a `Varying` carries its input into the other chain).
-    let mut roots = vec![surface];
-    roots.extend(vertex);
-    let live = ir.post_order(&roots, true);
-    ir.types(&live);
-    if ir.diags.iter().any(GraphDiagnostic::is_error) {
-        diags.append(&mut ir.diags);
-        return failed(diags, layout);
-    }
-    ir.check_defs(&live);
-    if ir.diags.iter().any(GraphDiagnostic::is_error) {
-        diags.append(&mut ir.diags);
-        return failed(diags, layout);
-    }
-
-    // 4. Stages.
-    let frag = ir.post_order(&[surface], false);
-    let mut vroots: Vec<usize> = vertex.into_iter().collect();
-    for &v in &live {
-        if matches!(ir.nodes[v].n.op, Op::Varying)
-            && let Some(Wire::From(s, _)) = ir.nodes[v].n.inputs.get("v").map(|p| &p.wire)
-            && let Some(&j) = ir.index.get(s.as_str())
-        {
-            vroots.push(j);
+    // The shared light graph reads the material's layout: its properties are merged in.
+    let merged: Option<Graph> = match &plan {
+        LightPlan::Shared(_, l) => {
+            let mut m = (*l).clone();
+            m.properties = props.clone();
+            m.host = graph.host.clone();
+            m.name = graph.module_name().to_string();
+            Some(m)
         }
-    }
-    let vert = ir.post_order(&vroots, false);
-    let stage = emit::check_stages(&ir, &frag, &vert);
-    if !stage.is_empty() {
-        ir.diags.extend(stage);
-        diags.append(&mut ir.diags);
-        return failed(diags, layout);
-    }
+        _ => None,
+    };
 
-    // 5-10. Canonical DAG, then the two chains.
-    let dag = emit::canonicalize(&ir, &live);
     let module = graph.module_name().to_string();
-    let mut shared = Shared::new();
-    shared.scan(&ir, &live);
+    let mut reg = Registry::new(&module);
+    let mut chain: Vec<String> = vec![options.path.clone()];
 
-    let mut frag_roots = Vec::new();
-    for (k, d) in ir.nodes[surface].decls.iter().enumerate() {
-        if !matches!(dag.args[surface][k], ir::Arg::None) {
-            frag_roots.push(Root {
-                target: format!("s.{}", d.name),
-                arg: dag.args[surface][k].clone(),
-                node: surface,
-                port: d.name.clone(),
-            });
-        }
-    }
-    let frag_body =
-        Gen::new(&ir, &dag, &module, &mut shared, ChainKind::Fragment).body(&frag_roots);
-
-    // The vertex function exists when there is a `VertexOutput` or a live `Varying`.
-    let has_vertex = vertex.is_some() || !shared.varyings.is_empty();
-    let mut vert_body = Vec::new();
-    if has_vertex {
-        let mut vroots_s = Vec::new();
-        if let Some(vx) = vertex {
-            for (k, d) in ir.nodes[vx].decls.iter().enumerate() {
-                if !matches!(dag.args[vx][k], ir::Arg::None) {
-                    vroots_s.push(Root {
-                        target: format!("o.{}", d.name),
-                        arg: dag.args[vx][k].clone(),
-                        node: vx,
-                        port: d.name.clone(),
-                    });
-                }
+    // 1-6 for every unit.
+    let Some(main) = prepare(
+        graph,
+        cx,
+        &lights_of(graph),
+        None,
+        &mut reg,
+        &mut chain,
+        &mut diags,
+    ) else {
+        return failed(diags, layout);
+    };
+    let light_unit = match (&plan, &merged) {
+        (LightPlan::Shared(path, _), Some(m)) => {
+            match prepare(
+                m,
+                cx,
+                &Lights::Own,
+                Some(path),
+                &mut reg,
+                &mut chain,
+                &mut diags,
+            ) {
+                Some(u) => Some(u),
+                None => return failed(diags, layout),
             }
         }
-        for v in &shared.varyings {
-            vroots_s.push(Root {
-                target: format!("(*v).{}", v.name),
-                arg: dag.args[v.node][0].clone(),
-                node: v.node,
-                port: "v".to_string(),
-            });
+        _ => None,
+    };
+    // `kind: Subgraph` compiled on its own: its function is the module.
+    let (main, own_sub) = match &graph.kind {
+        Kind::Subgraph { inputs, outputs } => {
+            let name = reg.fn_name(&graph.name);
+            let out_struct =
+                (outputs.len() > 1).then(|| reg.type_name(&format!("{}Out", unit::pascal(&name))));
+            let u = SubUnit {
+                path: options.path.clone(),
+                prep: main,
+                name,
+                out_struct,
+                inputs: inputs.iter().map(|p| (p.name.clone(), p.ty)).collect(),
+                outputs: outputs.iter().map(|p| (p.name.clone(), p.ty)).collect(),
+                caller: String::new(),
+            };
+            (None, Some(u))
         }
-        let names: Vec<(usize, String)> = shared
-            .varyings
-            .iter()
-            .map(|v| (v.node, v.name.clone()))
-            .collect();
-        let _ = names;
-        vert_body = Gen::new(&ir, &dag, &module, &mut shared, ChainKind::Vertex).body(&vroots_s);
+        _ => (Some(main), None),
+    };
+
+    // What the module defines is known before anything imports: the subgraph functions.
+    let mut shared = Shared::new();
+    for u in &reg.units {
+        shared.define_function(&u.path, &u.name);
+    }
+    if let Some(u) = &own_sub {
+        shared.define_function(&u.path, &u.name);
+    }
+    if let Some(m) = &main {
+        shared.scan(&m.ir, &m.live);
+    }
+    if let Some(l) = &light_unit {
+        shared.scan(&l.ir, &l.live);
+    }
+    for u in &reg.units {
+        shared.scan(&u.prep.ir, &u.prep.live);
+    }
+    if let Some(u) = &own_sub {
+        shared.scan(&u.prep.ir, &u.prep.live);
+    }
+
+    // The chains.
+    let mut frag_body = Vec::new();
+    let mut frag_names: Vec<String> = Vec::new();
+    let mut vert_body = Vec::new();
+    let mut has_vertex = false;
+    if let Some(m) = &main
+        && let Some(surface) = m.surface
+    {
+        let mut frag_roots = Vec::new();
+        for (k, d) in m.ir.nodes[surface].decls.iter().enumerate() {
+            if !matches!(m.dag.args[surface][k], ir::Arg::None) {
+                frag_roots.push(Root {
+                    target: format!("s.{}", d.name),
+                    arg: m.dag.args[surface][k].clone(),
+                    node: surface,
+                    port: d.name.clone(),
+                    shape: RootShape::Keep,
+                });
+            }
+        }
+        let mut frag_gen = Gen::new(&m.ir, &m.dag, &module, &mut shared, ChainKind::Fragment);
+        frag_body = frag_gen.body(&frag_roots);
+        frag_names = frag_gen.used_names();
+
+        // The vertex function exists when there is a `VertexOutput` or a live `Varying`.
+        has_vertex = m.vertex.is_some() || !shared.varyings.is_empty();
+        if has_vertex {
+            let mut vroots = Vec::new();
+            if let Some(vx) = m.vertex {
+                for (k, d) in m.ir.nodes[vx].decls.iter().enumerate() {
+                    if !matches!(m.dag.args[vx][k], ir::Arg::None) {
+                        vroots.push(Root {
+                            target: format!("o.{}", d.name),
+                            arg: m.dag.args[vx][k].clone(),
+                            node: vx,
+                            port: d.name.clone(),
+                            shape: RootShape::Keep,
+                        });
+                    }
+                }
+            }
+            for v in &shared.varyings {
+                vroots.push(Root {
+                    target: format!("(*v).{}", v.name),
+                    arg: m.dag.args[v.node][0].clone(),
+                    node: v.node,
+                    port: "v".to_string(),
+                    shape: RootShape::Keep,
+                });
+            }
+            vert_body =
+                Gen::new(&m.ir, &m.dag, &module, &mut shared, ChainKind::Vertex).body(&vroots);
+        }
     }
     if shared.varyings.len() > MAX_VARYINGS {
-        ir.diags.push(
+        diags.push(
             GraphDiagnostic::error(
                 code::STAGE,
                 format!(
@@ -380,45 +880,135 @@ fn compile_graph(graph: &Graph, library: &NodeLibrary, options: &CompileOptions)
             )
             .help("pack several values into one vector, or compute some of them per fragment"),
         );
-        diags.append(&mut ir.diags);
         return failed(diags, layout);
     }
 
+    // The light functions: the graph's own chains, the shared graph's, or wrappers. A preview
+    // writes none of them.
+    let previewing = matches!(options.mode, Mode::Preview(_));
+    let (mut light_lines, mut ambient_lines) = (Vec::new(), Vec::new());
+    let mut forwards: Option<&LightModule> = None;
+    if previewing {
+        // `surface()` is all a preview needs.
+    } else {
+        match &plan {
+            LightPlan::Own => {
+                if let Some(m) = main.as_ref().filter(|m| m.light.is_some()) {
+                    light_lines = light_fn(m, &mut shared, &module);
+                    ambient_lines = ambient_fn(m, &mut shared, &module);
+                }
+            }
+            LightPlan::Shared(path, _) => {
+                if let Some(l) = &light_unit {
+                    let tag = |n: &str| format!("{path}:{n}");
+                    light_lines = retag(light_fn(l, &mut shared, &module), tag);
+                    ambient_lines = retag(ambient_fn(l, &mut shared, &module), tag);
+                }
+            }
+            LightPlan::Forward(m) => forwards = Some(*m),
+            LightPlan::Off => {}
+        }
+    }
+    let mut preview: Option<(Lines, ChainKind)> = None;
+    if let Mode::Preview(id) = &options.mode {
+        let found = if own_sub.is_some() {
+            Err(GraphDiagnostic::error(
+                code::STRUCTURE,
+                "a subgraph has no light chain to preview",
+            ))
+        } else {
+            preview_target([light_unit.as_ref(), main.as_ref()], id)
+        };
+        let lines = found.and_then(|(p, kind, idx)| {
+            preview_lines(p, kind, idx, &mut shared, &module, frag_names.clone()).map(|l| (l, kind))
+        });
+        match lines {
+            Ok(l) => preview = Some(l),
+            Err(d) => {
+                diags.push(d);
+                return failed(diags, layout);
+            }
+        }
+    }
+    let mut sub_lines: Vec<Lines> = Vec::new();
+    for u in &reg.units {
+        sub_lines.push(sub_fn(u, &mut shared, &module));
+    }
+    let own_sub_lines = own_sub.as_ref().map(|u| sub_fn(u, &mut shared, &module));
+
     // Assemble the text and the source map.
-    let mut lines: Vec<(String, Vec<Span>)> = Vec::new();
+    let mut lines: Lines = Vec::new();
     macro_rules! put {
         ($s:expr) => {
             lines.push(($s, Vec::new()))
         };
     }
-    put!(match options.mode {
+    let has_light = !light_lines.is_empty() || forwards.is_some();
+    let has_ambient = !ambient_lines.is_empty() || forwards.is_some_and(|m| m.has_ambient);
+    let contract_name = match graph.kind {
+        Kind::Light => "light@1".to_string(),
+        Kind::Subgraph { .. } => "subgraph@1".to_string(),
+        _ if has_light => format!("{SURFACE_CONTRACT}, light@1"),
+        _ => SURFACE_CONTRACT.to_string(),
+    };
+    put!(match &options.mode {
         Mode::Live => format!(
-            "// Generated from {} (surface@1). Edit the graph, not this file.",
+            "// Generated from {} ({contract_name}). Edit the graph, not this file.",
             options.path
         ),
         Mode::Export => format!(
             "// Exported from {}. This file is yours now; it no longer follows the graph.",
             options.path
         ),
+        Mode::Preview(id) => format!(
+            "// Preview of node `{id}` of {}: the editor's thumbnail, not the material.",
+            options.path
+        ),
     });
-    let mut contract = vec!["SurfaceInput", "Surface", "default_surface"];
-    if has_vertex {
-        contract.extend(["VertexInput", "VertexOut", "default_vertex"]);
+    let world_normals =
+        graph.settings.normal_space == NormalSpace::World && matches!(graph.kind, Kind::Surface);
+    // A preview of a light graph has no `surface()` of its own: it gets the default one.
+    let synth_surface = preview.is_some() && matches!(graph.kind, Kind::Light);
+    match graph.kind {
+        Kind::Light if synth_surface => put!(
+            "import bevy_prism::surface::{SurfaceInput, Surface, default_surface};".to_string()
+        ),
+        Kind::Surface => {
+            let mut contract = vec!["SurfaceInput", "Surface", "default_surface"];
+            if has_vertex {
+                contract.extend(["VertexInput", "VertexOut", "default_vertex"]);
+            }
+            if shared.uses_world_position {
+                contract.push("local_to_world");
+            }
+            if shared.uses_world_normal {
+                contract.push("local_to_world_normal");
+            }
+            if world_normals {
+                contract.push("NORMAL_SPACE_WORLD");
+            }
+            put!(format!(
+                "import bevy_prism::surface::{{{}}};",
+                contract.join(", ")
+            ));
+        }
+        Kind::Light => put!("import bevy_prism::surface::{Surface};".to_string()),
+        _ => {}
     }
-    if shared.uses_world_position {
-        contract.push("local_to_world");
+    let preview_kind = preview.as_ref().map(|(_, k)| *k);
+    let mut types: Vec<&str> = Vec::new();
+    if has_light || preview_kind == Some(ChainKind::Light) {
+        types.push("LightInput");
     }
-    if shared.uses_world_normal {
-        contract.push("local_to_world_normal");
+    if has_ambient || preview_kind == Some(ChainKind::Ambient) {
+        types.push("AmbientInput");
     }
-    let world_normals = graph.settings.normal_space == NormalSpace::World;
-    if world_normals {
-        contract.push("NORMAL_SPACE_WORLD");
+    if !types.is_empty() {
+        put!(format!(
+            "import bevy_prism::light::{{{}}};",
+            types.join(", ")
+        ));
     }
-    put!(format!(
-        "import bevy_prism::surface::{{{}}};",
-        contract.join(", ")
-    ));
     for (m, fns) in &shared.calls {
         let list: Vec<String> = fns
             .iter()
@@ -433,41 +1023,116 @@ fn compile_graph(graph: &Graph, library: &NodeLibrary, options: &CompileOptions)
             put!(format!("import {m}::{{{}}};", list.join(", ")));
         }
     }
-    put!(format!("import prism_generated::{module};"));
-    put!(String::new());
-    let varyings = !shared.varyings.is_empty();
-    if varyings {
-        put!("struct Varyings {".into());
-        for v in &shared.varyings {
-            put!(format!("    {}: {},", v.name, v.ty.wgsl()));
+    let imports_module = match graph.kind {
+        Kind::Surface => true,
+        _ => {
+            main.as_ref().is_some_and(reads_module) || light_unit.as_ref().is_some_and(reads_module)
         }
-        put!("}".into());
+    };
+    if imports_module {
+        put!(format!("import prism_generated::{module};"));
+    }
+    if let Some(m) = forwards {
+        put!(format!("import {};", m.module));
+    }
+    put!(String::new());
+    for l in sub_lines {
+        lines.extend(l);
         put!(String::new());
     }
-    if has_vertex {
+    if let Some(l) = own_sub_lines {
+        lines.extend(l);
+    }
+    if main.as_ref().is_some_and(|m| m.surface.is_some()) {
+        let varyings = !shared.varyings.is_empty();
+        if varyings {
+            put!("struct Varyings {".into());
+            for v in &shared.varyings {
+                put!(format!("    {}: {},", v.name, v.ty.wgsl()));
+            }
+            put!("}".into());
+            put!(String::new());
+        }
+        if has_vertex {
+            put!(if varyings {
+                "fn vertex(in: VertexInput, v: ptr<function, Varyings>) -> VertexOut {".into()
+            } else {
+                "fn vertex(in: VertexInput) -> VertexOut {".into()
+            });
+            put!("    var o = default_vertex(in);".into());
+            lines.extend(vert_body);
+            put!("    return o;".into());
+            put!("}".into());
+            put!(String::new());
+        }
         put!(if varyings {
-            "fn vertex(in: VertexInput, v: ptr<function, Varyings>) -> VertexOut {".into()
+            "fn surface(in: SurfaceInput, v: Varyings) -> Surface {".into()
         } else {
-            "fn vertex(in: VertexInput) -> VertexOut {".into()
+            "fn surface(in: SurfaceInput) -> Surface {".into()
         });
-        put!("    var o = default_vertex(in);".into());
-        lines.extend(vert_body);
-        put!("    return o;".into());
+        put!("    var s = default_surface();".into());
+        lines.extend(frag_body);
+        if let Some((p, _)) = preview.take() {
+            lines.extend(p);
+        }
+        if world_normals {
+            put!("    s.normal_space = NORMAL_SPACE_WORLD;".into());
+        }
+        put!("    return s;".into());
         put!("}".into());
-        put!(String::new());
     }
-    put!(if varyings {
-        "fn surface(in: SurfaceInput, v: Varyings) -> Surface {".into()
-    } else {
-        "fn surface(in: SurfaceInput) -> Surface {".into()
-    });
-    put!("    var s = default_surface();".into());
-    lines.extend(frag_body);
-    if world_normals {
-        put!("    s.normal_space = NORMAL_SPACE_WORLD;".into());
+    if synth_surface && let Some((p, _)) = preview.take() {
+        put!("fn surface(in: SurfaceInput) -> Surface {".into());
+        put!("    var s = default_surface();".into());
+        lines.extend(p);
+        put!("    return s;".into());
+        put!("}".into());
     }
-    put!("    return s;".into());
-    put!("}".into());
+    let mut first_light = lines.last().is_none_or(|(l, _)| l.is_empty()) || own_sub.is_some();
+    let mut add_fn = |lines: &mut Lines, f: Lines| {
+        if f.is_empty() {
+            return;
+        }
+        if !first_light {
+            lines.push((String::new(), Vec::new()));
+        }
+        first_light = false;
+        lines.extend(f);
+    };
+    add_fn(&mut lines, light_lines);
+    add_fn(&mut lines, ambient_lines);
+    if let Some(m) = forwards {
+        let alias = m
+            .module
+            .rsplit("::")
+            .next()
+            .unwrap_or(&m.module)
+            .to_string();
+        add_fn(
+            &mut lines,
+            vec![
+                (
+                    "fn light(l: LightInput, s: Surface) -> vec3<f32> {".into(),
+                    Vec::new(),
+                ),
+                (format!("    return {alias}::light(l, s);"), Vec::new()),
+                ("}".into(), Vec::new()),
+            ],
+        );
+        if m.has_ambient {
+            add_fn(
+                &mut lines,
+                vec![
+                    (
+                        "fn ambient(a: AmbientInput, s: Surface) -> vec3<f32> {".into(),
+                        Vec::new(),
+                    ),
+                    (format!("    return {alias}::ambient(a, s);"), Vec::new()),
+                    ("}".into(), Vec::new()),
+                ],
+            );
+        }
+    }
 
     let mut wesl = String::with_capacity(lines.iter().map(|(l, _)| l.len() + 1).sum());
     let mut map = SourceMap::default();
@@ -478,21 +1143,33 @@ fn compile_graph(graph: &Graph, library: &NodeLibrary, options: &CompileOptions)
     }
 
     let mut requirements: BTreeSet<Requirement> = BTreeSet::new();
-    for &i in &live {
-        if let Op::Call(p) = &ir.nodes[i].n.op
-            && let Some(sig) = library.get(p)
-        {
-            requirements.extend(sig.requires.iter().cloned());
-            if let Some(why) = &sig.meta.deprecated {
-                let n = ir.nodes[i].n;
-                ir.diags.push(
-                    GraphDiagnostic::warning(code::NODE, format!("`{p}` is deprecated: {why}"))
+    let mut deprecated: Vec<(String, GraphDiagnostic)> = Vec::new();
+    let mut all: Vec<&Prepared<'_>> = Vec::new();
+    all.extend(main.as_ref());
+    all.extend(light_unit.as_ref());
+    all.extend(reg.units.iter().map(|u| &u.prep));
+    all.extend(own_sub.as_ref().map(|u| &u.prep));
+    for p in all {
+        for &i in &p.live {
+            if let Op::Call(path) = &p.ir.nodes[i].n.op
+                && let Some(sig) = library.get(path)
+            {
+                requirements.extend(sig.requires.iter().cloned());
+                if let Some(why) = &sig.meta.deprecated {
+                    let n = p.ir.nodes[i].n;
+                    deprecated.push((
+                        path.clone(),
+                        GraphDiagnostic::warning(
+                            code::NODE,
+                            format!("`{path}` is deprecated: {why}"),
+                        )
                         .on_node(&n.id, n.src),
-                );
+                    ));
+                }
             }
         }
     }
-    diags.append(&mut ir.diags);
+    diags.extend(deprecated.into_iter().map(|(_, d)| d));
     diags.sort_by_key(|d| (d.line, d.col));
     Compiled {
         key: text_key(&wesl),

@@ -14,6 +14,7 @@ use crate::library::{NodeLibrary, StageReq};
 use crate::lit::Lit;
 use crate::model::*;
 use crate::ops::{self, OutRule, PK, PortDecl};
+use crate::store::GraphStore;
 use crate::ty::{Conv, Scalar, Ty, convert};
 
 /// What feeds an input port, after the type pass.
@@ -51,9 +52,22 @@ pub(crate) struct INode<'a> {
     pub ok: bool,
 }
 
+/// How the graph being compiled treats the light chains (the output nodes `LightOutput` and
+/// `AmbientOutput`), by its kind and `settings.model`.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Lights {
+    /// `model: Graph` or `kind: Light`: the graph writes `light()` and may write `ambient()`.
+    Own,
+    /// `model: Graph("path")`: the chains are the shared light graph's, this graph has none.
+    Shared(String),
+    /// Any other model: the chains are not written (a `LightOutput` here is a mistake).
+    Off(String),
+}
+
 pub(crate) struct Ir<'a> {
     pub g: &'a Graph,
     pub lib: &'a NodeLibrary,
+    pub store: &'a GraphStore,
     pub nodes: Vec<INode<'a>>,
     pub index: HashMap<&'a str, usize>,
     pub diags: Vec<GraphDiagnostic>,
@@ -90,20 +104,24 @@ impl Source {
 }
 
 impl<'a> Ir<'a> {
-    pub(crate) fn new(g: &'a Graph, lib: &'a NodeLibrary) -> Self {
+    pub(crate) fn new(g: &'a Graph, lib: &'a NodeLibrary, store: &'a GraphStore) -> Self {
         let mut ir = Ir {
             g,
             lib,
+            store,
             nodes: Vec::with_capacity(g.nodes.len()),
             index: HashMap::with_capacity(g.nodes.len()),
             diags: Vec::new(),
         };
         for n in &g.nodes {
             let i = ir.nodes.len();
-            let (decls, ok) = match ops::ports(&n.op, lib) {
+            let (decls, ok) = match ops::ports(&n.op, lib, store, Some(&g.kind)) {
                 Some(d) => (d, true),
                 None => {
-                    ir.diags.push(unknown_call(n, lib));
+                    ir.diags.push(match &n.op {
+                        Op::Subgraph(path) => unknown_subgraph(n, path, store),
+                        _ => unknown_call(n, lib),
+                    });
                     (Vec::new(), false)
                 }
             };
@@ -154,7 +172,7 @@ impl<'a> Ir<'a> {
 
     /// Missing nodes and ports, wire cycles, the output nodes. Returns `false` when the graph
     /// cannot be typed.
-    pub(crate) fn structure(&mut self) -> bool {
+    pub(crate) fn structure(&mut self, lights: &Lights) -> bool {
         let before = self.diags.iter().filter(|d| d.is_error()).count();
         // Input ports that exist, wires from nodes that exist.
         for i in 0..self.nodes.len() {
@@ -199,44 +217,223 @@ impl<'a> Ir<'a> {
                 }
             }
         }
-        // The light chains are in the model and the format; their code generation is G3's.
-        for i in 0..self.nodes.len() {
-            let n = self.nodes[i].n;
-            if n.op.is_light_chain() {
-                self.diags.push(
-                    self.node_diag(
-                        i,
-                        code::CONTRACT,
-                        format!(
-                            "`{}` belongs to the light chains, which this compiler does not write yet",
-                            n.op.name()
-                        ),
-                    )
-                    .help("light models authored as nodes arrive with session G3; choose a model with `settings.model` for now"),
-                );
-            }
-        }
-        // Output nodes.
-        let count = |f: fn(&Op) -> bool| self.g.nodes.iter().filter(|n| f(&n.op)).count();
-        let surface = count(|o| matches!(o, Op::SurfaceOutput));
-        if surface != 1 {
-            self.diags.push(
-                GraphDiagnostic::error(
-                    code::STRUCTURE,
-                    format!("a surface graph needs exactly one `SurfaceOutput`, found {surface}"),
-                )
-                .help("add a `SurfaceOutput` node and connect `base_color`, `roughness`, ..")
-                .at(Src::default()),
-            );
-        }
-        if count(|o| matches!(o, Op::VertexOutput)) > 1 {
-            self.diags.push(GraphDiagnostic::error(
-                code::STRUCTURE,
-                "a surface graph has at most one `VertexOutput`",
-            ));
-        }
+        self.outputs_check(lights);
         self.cycles();
         self.diags.iter().filter(|d| d.is_error()).count() == before
+    }
+
+    /// The output nodes the graph's kind asks for, and the ones it must not have.
+    fn outputs_check(&mut self, lights: &Lights) {
+        let count = |ir: &Self, f: fn(&Op) -> bool| ir.g.nodes.iter().filter(|n| f(&n.op)).count();
+        let surface = count(self, |o| matches!(o, Op::SurfaceOutput));
+        let vertex = count(self, |o| matches!(o, Op::VertexOutput));
+        let light = count(self, |o| matches!(o, Op::LightOutput));
+        let ambient = count(self, |o| matches!(o, Op::AmbientOutput));
+        let sub = count(self, |o| matches!(o, Op::SubOutput(_)));
+        let first = |ir: &Self, f: fn(&Op) -> bool| {
+            ir.g.nodes
+                .iter()
+                .find(|n| f(&n.op))
+                .map(|n| (n.id.clone(), n.src))
+        };
+        let mut err =
+            |ir: &mut Self, msg: String, help: Option<String>, at: Option<(String, Src)>| {
+                let mut d = GraphDiagnostic::error(code::STRUCTURE, msg);
+                d = match at {
+                    Some((id, src)) => d.on_node(&id, src),
+                    None => d.at(Src::default()),
+                };
+                if let Some(h) = help {
+                    d = d.help(h);
+                }
+                ir.diags.push(d);
+            };
+        match &self.g.kind {
+            Kind::Surface => {
+                if surface != 1 {
+                    err(
+                        self,
+                        format!(
+                            "a surface graph needs exactly one `SurfaceOutput`, found {surface}"
+                        ),
+                        Some(
+                            "add a `SurfaceOutput` node and connect `base_color`, `roughness`, .."
+                                .into(),
+                        ),
+                        None,
+                    );
+                }
+                if vertex > 1 {
+                    err(
+                        self,
+                        "a surface graph has at most one `VertexOutput`".into(),
+                        None,
+                        None,
+                    );
+                }
+                self.light_outputs(lights, light, ambient, &first, &mut err);
+            }
+            Kind::Light => {
+                for (n, what, f) in [
+                    (
+                        surface,
+                        "SurfaceOutput",
+                        (|o: &Op| matches!(o, Op::SurfaceOutput)) as fn(&Op) -> bool,
+                    ),
+                    (vertex, "VertexOutput", |o: &Op| {
+                        matches!(o, Op::VertexOutput)
+                    }),
+                ] {
+                    if n > 0 {
+                        let at = first(self, f);
+                        err(
+                            self,
+                            format!(
+                                "a light graph has no `{what}`: it writes `light()` and `ambient()` only"
+                            ),
+                            Some("a material uses the light with `model: Graph(\"path\")`".into()),
+                            at,
+                        );
+                    }
+                }
+                self.light_outputs(&Lights::Own, light, ambient, &first, &mut err);
+            }
+            Kind::Subgraph { outputs, .. } => {
+                for (n, what, f) in [
+                    (
+                        surface,
+                        "SurfaceOutput",
+                        (|o: &Op| matches!(o, Op::SurfaceOutput)) as fn(&Op) -> bool,
+                    ),
+                    (vertex, "VertexOutput", |o: &Op| {
+                        matches!(o, Op::VertexOutput)
+                    }),
+                    (light, "LightOutput", |o: &Op| matches!(o, Op::LightOutput)),
+                    (ambient, "AmbientOutput", |o: &Op| {
+                        matches!(o, Op::AmbientOutput)
+                    }),
+                ] {
+                    if n > 0 {
+                        let at = first(self, f);
+                        err(
+                            self,
+                            format!("a subgraph has no `{what}`: its outputs are `SubOutput` nodes"),
+                            Some("a subgraph is a function; the graph that calls it has the output nodes".into()),
+                            at,
+                        );
+                    }
+                }
+                let _ = sub;
+                for o in outputs {
+                    let nodes: Vec<&Node> = self
+                        .g
+                        .nodes
+                        .iter()
+                        .filter(|n| matches!(&n.op, Op::SubOutput(x) if *x == o.name))
+                        .collect();
+                    if nodes.len() != 1 {
+                        let at = nodes.first().map(|n| (n.id.clone(), n.src));
+                        err(
+                            self,
+                            format!(
+                                "the subgraph declares the output `{}` and needs exactly one `SubOutput(\"{}\")`, found {}",
+                                o.name,
+                                o.name,
+                                nodes.len()
+                            ),
+                            Some("add a `SubOutput` node for it and connect `v`".into()),
+                            at,
+                        );
+                    }
+                }
+                let names: Vec<&str> = outputs.iter().map(|o| o.name.as_str()).collect();
+                for n in &self.g.nodes {
+                    if let Op::SubOutput(x) = &n.op
+                        && !names.contains(&x.as_str())
+                    {
+                        let d = GraphDiagnostic::error(
+                            code::SUBGRAPH,
+                            format!("`SubOutput(\"{x}\")` is not an output of this subgraph"),
+                        )
+                        .on_node(&n.id, n.src)
+                        .help(suggestion(
+                            x,
+                            names.iter().copied(),
+                            "outputs",
+                        ));
+                        self.diags.push(d);
+                    }
+                }
+            }
+            // Post and particle graphs do not get this far (a `graph::contract` error).
+            _ => {}
+        }
+    }
+
+    fn light_outputs(
+        &mut self,
+        lights: &Lights,
+        light: usize,
+        ambient: usize,
+        first: &dyn Fn(&Self, fn(&Op) -> bool) -> Option<(String, Src)>,
+        err: &mut dyn FnMut(&mut Self, String, Option<String>, Option<(String, Src)>),
+    ) {
+        let l_at = first(self, |o| matches!(o, Op::LightOutput));
+        let a_at = first(self, |o| matches!(o, Op::AmbientOutput));
+        match lights {
+            Lights::Own => {
+                if light != 1 {
+                    err(
+                        self,
+                        format!("`model: Graph` needs exactly one `LightOutput`, found {light}"),
+                        Some("add a `LightOutput` node and connect `radiance`; or choose another model (`Lit`, `Toon`, ..), or share a light with `model: Graph(\"path\")`".into()),
+                        l_at,
+                    );
+                }
+                if ambient > 1 {
+                    err(
+                        self,
+                        format!("a graph has at most one `AmbientOutput`, found {ambient}"),
+                        None,
+                        a_at,
+                    );
+                }
+            }
+            Lights::Shared(path) => {
+                for (n, what, at) in [
+                    (light, "LightOutput", l_at),
+                    (ambient, "AmbientOutput", a_at),
+                ] {
+                    if n > 0 {
+                        err(
+                            self,
+                            format!("the graph has its own `{what}` and also `model: Graph(\"{path}\")`"),
+                            Some("keep one: the light graph is shared by several materials, an own chain is private to this one (`model: Graph`)".into()),
+                            at,
+                        );
+                    }
+                }
+            }
+            Lights::Off(model) => {
+                for (n, what, at) in [
+                    (light, "LightOutput", l_at),
+                    (ambient, "AmbientOutput", a_at),
+                ] {
+                    if n > 0
+                        && let Some((id, src)) = at
+                    {
+                        self.diags.push(
+                            GraphDiagnostic::warning(
+                                code::CONTRACT,
+                                format!("`{what}` is ignored: `settings.model` is `{model}`"),
+                            )
+                            .on_node(&id, src)
+                            .help("set `model: Graph` to write the light as nodes"),
+                        );
+                    }
+                }
+            }
+        }
     }
 
     fn deps(&self, i: usize) -> Vec<usize> {
@@ -1123,25 +1320,111 @@ impl<'a> Ir<'a> {
             }
             Op::Transform(from, to, kind) => self.transform_outputs(i, *from, *to, *kind),
             Op::SurfaceOutput | Op::VertexOutput => self.set_outs(i, Vec::new(), None),
-            Op::LightOutput
-            | Op::AmbientOutput
-            | Op::SurfaceValue(_)
-            | Op::LightInput(_)
-            | Op::AmbientInput(_) => {
+            Op::LightOutput | Op::AmbientOutput | Op::SubOutput(_) => {
+                if let Op::SubOutput(name) = &n.op
+                    && !matches!(&self.g.kind, Kind::Subgraph { outputs, .. }
+                        if outputs.iter().any(|o| &o.name == name))
+                {
+                    // Reported by `structure`, or here when the graph is not a subgraph.
+                    if !matches!(self.g.kind, Kind::Subgraph { .. }) {
+                        self.diags.push(
+                            self.node_diag(
+                                i,
+                                code::SUBGRAPH,
+                                "`SubOutput` belongs to a graph of `kind: Subgraph`".into(),
+                            )
+                            .help("a subgraph declares its inputs and outputs in its `kind: Subgraph(inputs: [..], outputs: [..])`"),
+                        );
+                    }
+                    self.fail(i);
+                    return;
+                }
+                self.set_outs(i, Vec::new(), None)
+            }
+            Op::LightInput(f) => self.field_output(i, f, contract::LIGHT_INPUT, "LightInput"),
+            Op::AmbientInput(f) => self.field_output(i, f, contract::AMBIENT_INPUT, "AmbientInput"),
+            Op::SurfaceValue(f) => self.field_output(i, f, contract::SURFACE_OUTPUT, "Surface"),
+            Op::SubInput(name) => match &self.g.kind {
+                Kind::Subgraph { inputs, .. } => match inputs.iter().find(|p| &p.name == name) {
+                    Some(p) => self.single(i, p.ty),
+                    None => {
+                        let names: Vec<&str> = inputs.iter().map(|p| p.name.as_str()).collect();
+                        self.diags.push(
+                            self.node_diag(
+                                i,
+                                code::SUBGRAPH,
+                                format!("`{name}` is not an input of this subgraph"),
+                            )
+                            .help(suggestion(
+                                name,
+                                names.iter().copied(),
+                                "inputs",
+                            )),
+                        );
+                        self.fail(i);
+                    }
+                },
+                _ => {
+                    self.diags.push(
+                        self.node_diag(
+                            i,
+                            code::SUBGRAPH,
+                            "`SubInput` belongs to a graph of `kind: Subgraph`".into(),
+                        )
+                        .help("a graph that is not a subgraph reads its values with `Input`, `Property` and the other sources"),
+                    );
+                    self.fail(i);
+                }
+            },
+            Op::Subgraph(path) => {
+                let sub = self.store.get(path).expect("ports() found it");
+                let Kind::Subgraph { outputs, .. } = &sub.kind else {
+                    unreachable!("ports() checked the kind")
+                };
+                let single = outputs.len() == 1;
+                let outs: Vec<OutDecl> = outputs
+                    .iter()
+                    .map(|o| OutDecl {
+                        name: o.name.clone(),
+                        ty: o.ty,
+                        member: (!single).then(|| o.name.clone()),
+                    })
+                    .collect();
+                if outs.is_empty() {
+                    self.diags.push(
+                        self.node_diag(
+                            i,
+                            code::SUBGRAPH,
+                            format!("the subgraph `{path}` declares no output"),
+                        )
+                        .help("add an output to its `kind: Subgraph(inputs: [..], outputs: [..])`"),
+                    );
+                    self.fail(i);
+                    return;
+                }
+                self.set_outs(i, outs, single.then_some(0));
+            }
+            other => unreachable!("{other:?} has a rule"),
+        }
+    }
+
+    /// `LightInput("L")`, `AmbientInput("N")`, `SurfaceValue("base_color")`: a field of `l`, `a`
+    /// or `s`.
+    fn field_output(&mut self, i: usize, field: &str, table: &[(&'static str, Ty)], what: &str) {
+        match contract::field(table, field) {
+            Some(t) => self.single(i, t),
+            None => {
+                let names = contract::names(table);
                 self.diags.push(
                     self.node_diag(
                         i,
-                        code::CONTRACT,
-                        format!(
-                            "`{}` belongs to the light chains, which this compiler does not write yet",
-                            n.op.name()
-                        ),
+                        code::INPUT,
+                        format!("`{field}` is not a field of `{what}`"),
                     )
-                    .help("light models authored as nodes arrive with session G3; choose a model with `settings.model` for now"),
+                    .help(suggestion(field, names.iter().copied(), "fields")),
                 );
                 self.fail(i);
             }
-            other => unreachable!("{other:?} has a rule"),
         }
     }
 
@@ -1195,6 +1478,18 @@ impl<'a> Ir<'a> {
     }
 
     fn property_outputs(&mut self, i: usize, name: &str, host: bool) {
+        if matches!(self.g.kind, Kind::Subgraph { .. }) {
+            self.diags.push(
+                self.node_diag(
+                    i,
+                    code::SUBGRAPH,
+                    format!("a subgraph is pure: `Property(\"{name}\")` reads the material's layout, which a subgraph does not have"),
+                )
+                .help("pass the value in through a `SubInput` (a texture is an input too: it becomes the texture and its sampler)"),
+            );
+            self.fail(i);
+            return;
+        }
         let Some(p) = self.property(name) else {
             let names: Vec<&str> = self.g.properties.iter().map(Property::name).collect();
             let mut help = suggestion(name, names.iter().copied(), "properties");
@@ -1425,6 +1720,11 @@ impl<'a> Ir<'a> {
 pub(crate) fn op_title(op: &Op) -> String {
     match op {
         Op::Call(p) => p.rsplit("::").next().unwrap_or(p).to_string(),
+        Op::LightInput(f)
+        | Op::AmbientInput(f)
+        | Op::SurfaceValue(f)
+        | Op::SubInput(f)
+        | Op::SubOutput(f) => format!("{}(\"{f}\")", op.name()),
         other => other.name().to_string(),
     }
 }
@@ -1450,6 +1750,30 @@ fn unknown_call(n: &Node, lib: &NodeLibrary) -> GraphDiagnostic {
     )
     .on_node(&n.id, n.src)
     .help(help)
+}
+
+fn unknown_subgraph(n: &Node, path: &str, store: &GraphStore) -> GraphDiagnostic {
+    let (msg, help) = match store.get(path) {
+        Some(g) => (
+            format!(
+                "`{path}` is a `kind: {}` graph, not a subgraph",
+                g.kind.name()
+            ),
+            "a subgraph has `kind: Subgraph(inputs: [..], outputs: [..])`".to_string(),
+        ),
+        None => {
+            let paths: Vec<&str> = store.graphs().map(|(p, _)| p).collect();
+            let mut help = String::new();
+            if let Some(s) = did_you_mean(path, paths.iter().copied()) {
+                help = format!("did you mean `{s}`? ");
+            }
+            help.push_str("a subgraph is a `.pgraph` path relative to the asset root, read by the loader (a missing file is the usual cause)");
+            (format!("the subgraph `{path}` was not found"), help)
+        }
+    };
+    GraphDiagnostic::error(code::SUBGRAPH, msg)
+        .on_node(&n.id, n.src)
+        .help(help)
 }
 
 /// The type of `Swizzle(mask)` over `src`.

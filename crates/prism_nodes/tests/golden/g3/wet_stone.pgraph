@@ -1,0 +1,24 @@
+Graph(
+    version: 1,
+    kind: Surface,
+    contract: "surface@1",
+    name: "wet_stone",
+    host: None,
+    settings: (model: Lit, blend: Opaque, cull: Back, double_sided: false, prepass: true, shadows: true),
+    properties: [
+        Param(name: "tint", ty: Color, default: Rgba(0.62, 0.58, 0.52, 1.0)),
+        Param(name: "wetness", ty: F32, default: 0.5, ui: Range(0.0, 1.0)),
+        Param(name: "moss", ty: F32, default: 0.3),
+        Texture(name: "mask", dim: D2),
+    ],
+    nodes: [
+        (id: "grade", op: Subgraph("materials/lib/wet_grade.pgraph"), in: (base: From("tint", "rgb"), roughness: Const(0.8), wet: From("wetness"), moss: From("moss"), mask: From("mask"), uv: From("uv")), at: (400, 0)),
+        (id: "grade2", op: Subgraph("materials/lib/wet_grade.pgraph"), in: (base: Const((0.2, 0.3, 0.1)), roughness: From("grade", "roughness"), wet: Const(1.0), moss: From("moss"), mask: From("mask"), uv: From("uv")), at: (400, 200)),
+        (id: "mask", op: Property("mask"), at: (0, 200)),
+        (id: "moss", op: Property("moss"), at: (0, 100)),
+        (id: "out", op: SurfaceOutput, in: (base_color: From("grade", "base"), roughness: From("grade2", "roughness"), emissive: From("grade2", "base")), at: (800, 0)),
+        (id: "tint", op: Property("tint"), at: (0, 0)),
+        (id: "uv", op: Input("uv"), at: (0, 300)),
+        (id: "wetness", op: Property("wetness"), at: (0, 50)),
+    ],
+)

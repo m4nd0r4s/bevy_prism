@@ -482,6 +482,9 @@ impl<'a> Dec<'a> {
                     "SurfaceValue" => Ok(Op::SurfaceValue(self.one_str(&var, args)?)),
                     "LightInput" => Ok(Op::LightInput(self.one_str(&var, args)?)),
                     "AmbientInput" => Ok(Op::AmbientInput(self.one_str(&var, args)?)),
+                    "Subgraph" => Ok(Op::Subgraph(self.one_str(&var, args)?)),
+                    "SubInput" => Ok(Op::SubInput(self.one_str(&var, args)?)),
+                    "SubOutput" => Ok(Op::SubOutput(self.one_str(&var, args)?)),
                     "Const" => match args {
                         [a] => Ok(Op::Const(self.lit(a)?)),
                         _ => Err(self.err(&v.span, "`Const` takes one constant, for example `Const(0.5)`")),

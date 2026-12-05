@@ -181,7 +181,10 @@ fn op(o: &Op) -> String {
         | Op::Call(s)
         | Op::SurfaceValue(s)
         | Op::LightInput(s)
-        | Op::AmbientInput(s) => format!("{}({})", o.name(), quote(s)),
+        | Op::AmbientInput(s)
+        | Op::Subgraph(s)
+        | Op::SubInput(s)
+        | Op::SubOutput(s) => format!("{}({})", o.name(), quote(s)),
         Op::Const(l) => format!("Const({})", l.ron()),
         Op::Cast(t) => format!("Cast({})", t.name()),
         Op::Compare(c) => format!("Compare({})", c.name()),

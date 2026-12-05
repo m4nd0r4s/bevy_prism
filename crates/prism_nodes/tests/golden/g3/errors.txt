@@ -1,0 +1,144 @@
+=== subgraph_reads_a_property
+error[graph::subgraph]: a subgraph is pure: `Property("gain")` reads the material's layout, which a subgraph does not have
+  --> inner.pgraph:7:10 (node `g`)
+  |
+7 |         (id: "g", op: Property("gain"), at: (0, 0)),
+  |          ^^^^^^^
+   = help: pass the value in through a `SubInput` (a texture is an input too: it becomes the texture and its sampler)
+
+=== subgraph_reads_input_and_varying
+error[graph::subgraph]: a subgraph is pure: `Time` reads the fragment or vertex input (`in`), which a function has not
+  --> inner.pgraph:7:10 (node `t`)
+  |
+7 |         (id: "t", op: Time, at: (0, 0)),
+  |          ^^^^^^^
+   = help: pass the value in through a `SubInput`
+
+error[graph::subgraph]: a subgraph is pure: `Input` reads the fragment or vertex input (`in`), which a function has not
+  --> inner.pgraph:8:10 (node `uv`)
+  |
+8 |         (id: "uv", op: Input("uv"), at: (0, 0)),
+  |          ^^^^^^^^
+   = help: pass the value in through a `SubInput`
+
+=== subgraph_reads_the_light
+error[graph::subgraph]: a subgraph is pure: `LightInput("shadow")` reads the light, ambient or surface value of the chain that calls it, which a function has not
+  --> inner.pgraph:7:10 (node `sh`)
+  |
+7 |         (id: "sh", op: LightInput("shadow"), at: (0, 0)),
+  |          ^^^^^^^^
+   = help: pass the value in through a `SubInput`
+
+=== subgraph_recursion
+error[graph::subgraph]: a subgraph cannot call itself: a.pgraph -> b.pgraph -> a.pgraph
+  --> b.pgraph:8:10 (node `c`)
+  |
+8 |         (id: "c", op: Subgraph("a.pgraph"), in: (x: From("i")), at: (0, 0)),
+  |          ^^^^^^^
+   = help: a subgraph is a function, and a function cannot be recursive: break the chain
+
+=== subgraph_not_found
+error[graph::subgraph]: the subgraph `materials/lib/wet_grad.pgraph` was not found
+  --> materials/subgraph_not_found.pgraph:8:10 (node `s`)
+  |
+8 |         (id: "s", op: Subgraph("materials/lib/wet_grad.pgraph"), in: (x: Const(1.0)), at: (0, 0)),
+  |          ^^^^^^^
+   = help: a subgraph is a `.pgraph` path relative to the asset root, read by the loader (a missing file is the usual cause)
+
+=== subgraph_without_its_output_node
+error[graph::structure]: the subgraph declares the output `z` and needs exactly one `SubOutput("z")`, found 0
+  --> inner.pgraph
+   = help: add a `SubOutput` node for it and connect `v`
+
+=== subgraph_stage_in_a_light_chain
+error[graph::stage]: the subgraph `inner` cannot be called from `light()`: `SampleTexture2d` is fragment-only
+  --> materials/subgraph_stage_in_a_light_chain.pgraph:9:10 (node `s`)
+  |
+9 |         (id: "s", op: Subgraph("inner.pgraph"), in: (m: From("m"), uv: Const((0.5, 0.5))), at: (0, 0)),
+  |          ^^^^^^^
+   = help: it can be called from `surface()`
+
+=== surface_value_in_the_light_chain
+error[graph::stage]: `Input` reads the input of `surface()` (`SurfaceInput`), which `light()` does not have
+  --> materials/surface_value_in_the_light_chain.pgraph:8:10 (node `uv`)
+  |
+8 |         (id: "uv", op: Input("time"), at: (0, 0)),
+  |          ^^^^^^^^
+   = help: route the value through `SurfaceOutput.custom` and read it with `SurfaceValue("custom")` (the editor's "Route through custom" fix does it)
+
+=== derivative_in_the_light_chain
+error[graph::stage]: `Ddx` is not available in `light()`: screen-space derivatives are undefined in the light loop, which is non-uniform control flow
+  --> materials/derivative_in_the_light_chain.pgraph:9:10 (node `d`)
+  |
+9 |         (id: "d", op: Ddx, in: (x: From("n")), at: (0, 0)),
+  |          ^^^^^^^
+   = help: route the value through `SurfaceOutput.custom` and read it with `SurfaceValue("custom")` (the editor's "Route through custom" fix does it)
+
+=== ambient_input_in_the_light_chain
+error[graph::stage]: `AmbientInput("N")` reads the indirect light (`AmbientInput`), which only `ambient()` has
+  --> materials/ambient_input_in_the_light_chain.pgraph:8:10 (node `n`)
+  |
+8 |         (id: "n", op: AmbientInput("N"), at: (0, 0)),
+  |          ^^^^^^^
+   = help: `light()` shades one light: use `LightInput`; the indirect light is the `ambient()` chain's
+
+=== light_node_in_the_ambient_chain
+error[graph::stage]: `LightInput("N")` reads the light being shaded (`LightInput`), which only `light()` has
+  --> materials/light_node_in_the_ambient_chain.pgraph:8:10 (node `n`)
+  |
+8 |         (id: "n", op: LightInput("N"), at: (0, 0)),
+  |          ^^^^^^^
+   = help: `ambient()` shades the indirect light: use `AmbientInput`
+
+=== unknown_light_field
+error[graph::input]: `normal` is not a field of `LightInput`
+  --> materials/unknown_light_field.pgraph:8:10 (node `n`)
+  |
+8 |         (id: "n", op: LightInput("normal"), at: (0, 0)),
+  |          ^^^^^^^
+   = help: fields: kind, L, radiance, shadow, N, V, world_position
+
+=== model_graph_without_a_light_output
+error[graph::structure]: `model: Graph` needs exactly one `LightOutput`, found 0
+  --> materials/model_graph_without_a_light_output.pgraph
+   = help: add a `LightOutput` node and connect `radiance`; or choose another model (`Lit`, `Toon`, ..), or share a light with `model: Graph("path")`
+
+=== own_light_output_and_a_light_graph
+error[graph::structure]: the graph has its own `LightOutput` and also `model: Graph("lt.pgraph")`
+  --> materials/own_light_output_and_a_light_graph.pgraph:10:10 (node `lo`)
+   |
+10 |         (id: "lo", op: LightOutput, in: (radiance: From("z")), at: (200, 0)),
+   |          ^^^^^^^^
+   = help: keep one: the light graph is shared by several materials, an own chain is private to this one (`model: Graph`)
+
+=== light_graph_property_clash
+error[graph::property]: the property `bands` is declared by `materials/light_graph_property_clash.pgraph` and by the light graph `lt.pgraph`
+  --> materials/light_graph_property_clash.pgraph:6:24
+  |
+6 |     properties: [Param(name: "bands", ty: F32, default: 3.0)],
+  |                        ^^^^^^^^^^^^^
+   = help: the light graph's properties join the material's layout: rename one of them
+
+=== light_graph_of_the_wrong_kind
+error[graph::contract]: `model: Graph("inner.pgraph")` names a `kind: Subgraph` graph, not a light graph
+  --> materials/light_graph_of_the_wrong_kind.pgraph
+   = help: a light graph has `kind: Light` and ends in `LightOutput`
+
+=== light_graph_with_a_surface_output
+error[graph::structure]: a light graph has no `SurfaceOutput`: it writes `light()` and `ambient()` only
+  --> lt.pgraph:10:10 (node `so`)
+   |
+10 |         (id: "so", op: SurfaceOutput, at: (0, 0)),
+   |          ^^^^^^^^
+   = help: a material uses the light with `model: Graph("path")`
+
+=== custom_light_module_not_found
+error[graph::contract]: the light module `materials/gone.wesl` was not found
+  --> materials/custom_light_module_not_found.pgraph
+   = help: `light: Wesl("path")` is a `.wesl` path relative to the asset root, read by the loader
+
+=== custom_light_module_without_light
+error[graph::contract]: `materials/no_light.wesl` does not declare `fn light(l: LightInput, s: Surface) -> vec3<f32>`
+  --> materials/custom_light_module_without_light.pgraph
+   = help: `model: Custom` forwards to the `light()` of that module (and to its `ambient()` when it has one): declare it with exactly the `light@1` signature
+

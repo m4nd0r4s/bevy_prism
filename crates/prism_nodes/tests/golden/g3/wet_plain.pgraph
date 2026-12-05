@@ -1,0 +1,20 @@
+Graph(
+    version: 1,
+    kind: Surface,
+    contract: "surface@1",
+    name: "wet_plain",
+    host: None,
+    settings: (model: Lit, blend: Opaque, cull: Back, double_sided: false, prepass: true, shadows: true),
+    properties: [
+        Param(name: "gain", ty: F32, default: 1.0),
+        Texture(name: "mask", dim: D2),
+    ],
+    nodes: [
+        (id: "base", op: Mul, in: (a: Const((0.3, 0.5, 0.8)), b: From("gain")), at: (200, 0)),
+        (id: "gain", op: Property("gain"), at: (0, 0)),
+        (id: "grade", op: Subgraph("materials/lib/wet_grade.pgraph"), in: (base: From("base"), roughness: Const(0.5), wet: Const(0.3), moss: Const(0.0), mask: From("mask"), uv: From("uv")), at: (400, 0)),
+        (id: "mask", op: Property("mask"), at: (0, 200)),
+        (id: "out", op: SurfaceOutput, in: (base_color: From("grade", "base"), roughness: From("grade", "roughness")), at: (800, 0)),
+        (id: "uv", op: Input("uv"), at: (0, 300)),
+    ],
+)

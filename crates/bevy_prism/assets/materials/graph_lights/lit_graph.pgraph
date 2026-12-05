@@ -1,0 +1,17 @@
+Graph(
+    version: 1,
+    kind: Surface,
+    contract: "surface@1",
+    name: "lit_graph",
+    host: None,
+    settings: (model: Graph("materials/graph_lights/lights/standard.pgraph"), blend: Opaque, cull: Back, double_sided: false, prepass: true, shadows: true),
+    properties: [
+        Param(name: "tint", ty: Color, default: Rgba(0.8, 0.1, 0.08, 1.0)),
+        Param(name: "roughness", ty: F32, default: 0.4, ui: Range(0.05, 1.0)),
+    ],
+    nodes: [
+        (id: "out", op: SurfaceOutput, in: (base_color: From("tint", "rgb"), roughness: From("roughness")), at: (300, 0)),
+        (id: "roughness", op: Property("roughness"), at: (0, 100)),
+        (id: "tint", op: Property("tint"), at: (0, 0)),
+    ],
+)

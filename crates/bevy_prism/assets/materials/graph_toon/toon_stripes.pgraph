@@ -1,0 +1,23 @@
+Graph(
+    version: 1,
+    kind: Surface,
+    contract: "surface@1",
+    name: "toon_stripes",
+    host: None,
+    settings: (model: Graph("materials/graph_toon/lights/toon.pgraph"), blend: Opaque, cull: Back, double_sided: false, prepass: true, shadows: true),
+    properties: [
+        Param(name: "stripes", ty: F32, default: 8.0),
+        Param(name: "tint", ty: Color, default: Rgba(0.2, 0.5, 0.85, 1.0)),
+    ],
+    nodes: [
+        (id: "k", op: Mul, in: (a: From("uvx"), b: From("stripes")), at: (200, 100)),
+        (id: "mixed", op: Mix, in: (a: From("tint", "rgb"), b: Const((0.95, 0.93, 0.85)), t: From("stripe")), at: (500, 0)),
+        (id: "out", op: SurfaceOutput, in: (base_color: From("mixed")), at: (700, 0)),
+        (id: "stripe", op: Step, in: (edge: Const(0.5), x: From("wrap")), at: (400, 100)),
+        (id: "stripes", op: Property("stripes"), at: (0, 100)),
+        (id: "tint", op: Property("tint"), at: (0, 0)),
+        (id: "uv", op: Input("uv"), at: (0, 200)),
+        (id: "uvx", op: Swizzle("x"), in: (v: From("uv")), at: (100, 200)),
+        (id: "wrap", op: Fract, in: (x: From("k")), at: (300, 100)),
+    ],
+)

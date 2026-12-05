@@ -27,7 +27,8 @@
 //! **The ports come from the signature**, so an annotation never repeats a type: a texture and
 //! its sampler (`t: texture_2d<f32>, s: sampler`) become one port named after the texture, a
 //! struct return becomes one output per member, and a function with a struct input (or a pointer,
-//! an array, ..) is skipped with a note. **Sidecars** (`Nodes(module: .., nodes: [..], hide:
+//! an array, ..) is skipped with a note, except `LightInput`, `AmbientInput` and `Surface`, which
+//! have no port: the light chains pass their own `l`, `a` and `s` ([`Implicit`]). **Sidecars** (`Nodes(module: .., nodes: [..], hide:
 //! [..])`) override the annotation, which overrides the signature, and can make a node out of a
 //! function the author does not own.
 //!
@@ -42,7 +43,9 @@ use wgsl_parse::syntax::{
     Attribute, Expression, Function, GlobalDeclaration, Struct, TypeExpression,
 };
 
-use crate::library::{CallIn, CallOut, CallSig, NodeMeta, PortUi, Requirement, StageReq};
+use crate::library::{
+    CallIn, CallOut, CallSig, Implicit, ImplicitArg, NodeMeta, PortUi, Requirement, StageReq,
+};
 use crate::lit::Lit;
 use crate::syntax::{self, Field, K, Lines, V};
 use crate::ty::{Dim, Scalar, Ty};
@@ -467,6 +470,9 @@ fn read_annotations(
 
 type Structs = BTreeMap<String, Vec<(String, Ty)>>;
 
+/// The input ports, output ports and implicit struct arguments of a function.
+type Signature = (Vec<CallIn>, Vec<CallOut>, Vec<ImplicitArg>);
+
 fn scalar_of(name: &str) -> Option<Scalar> {
     match name {
         "f32" => Some(Scalar::F32),
@@ -585,12 +591,24 @@ fn struct_members(g: &wgsl_parse::syntax::TranslationUnit) -> Structs {
 }
 
 /// The input and output ports of `f`, or why it is not a node.
-fn signature(f: &Function, structs: &Structs) -> Result<(Vec<CallIn>, Vec<CallOut>), String> {
+fn signature(f: &Function, structs: &Structs) -> Result<Signature, String> {
     let mut inputs: Vec<CallIn> = Vec::new();
+    let mut implicit: Vec<ImplicitArg> = Vec::new();
     let mut i = 0;
     while i < f.parameters.len() {
         let p = &f.parameters[i];
         let name = p.ident.name().clone();
+        // `LightInput`, `AmbientInput` and `Surface` are the light chain's own values.
+        if let Some(kind) = Implicit::parse(p.ty.ident.name().as_str())
+            && p.ty.template_args.is_none()
+        {
+            implicit.push(ImplicitArg {
+                before: inputs.len(),
+                kind,
+            });
+            i += 1;
+            continue;
+        }
         let ty = ty_of(&p.ty).map_err(|e| format!("parameter `{name}`: {e}"))?;
         if ty.is_texture() {
             let next = f.parameters.get(i + 1);
@@ -631,7 +649,7 @@ fn signature(f: &Function, structs: &Structs) -> Result<(Vec<CallIn>, Vec<CallOu
             member: None,
         }]
     };
-    Ok((inputs, outputs))
+    Ok((inputs, outputs, implicit))
 }
 
 // ---------------------------------------------------------------------------
@@ -1114,7 +1132,7 @@ pub(crate) fn scan(
             });
             continue;
         }
-        let (mut inputs, mut outputs) = match signature(f, &structs) {
+        let (mut inputs, mut outputs, implicit) = match signature(f, &structs) {
             Ok(s) => s,
             Err(why) => {
                 notes.push(ScanNote {
@@ -1239,6 +1257,7 @@ pub(crate) fn scan(
             path,
             inputs,
             outputs,
+            implicit,
             stage,
             requires: {
                 requires.sort();

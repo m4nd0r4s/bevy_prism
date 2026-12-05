@@ -1,5 +1,5 @@
-//! The `surface@1` target descriptor (proposal §3.4): the fields of the contract's structs, in the
-//! order the compiler schedules and emits them. `docs/surface-contract.md` is the source of
+//! The `surface@1` and `light@1` target descriptors (proposal §3.4): the fields of the contract's
+//! structs, in the order the compiler schedules and emits them. `docs/surface-contract.md` is the source of
 //! truth; a test in `prism_asset` compares these tables with `surface.wesl`.
 
 use crate::ty::Ty;
@@ -66,6 +66,28 @@ pub const VERTEX_OUTPUT: &[(&str, Ty)] = &[
     ("uv", Ty::VEC2),
     ("uv_b", Ty::VEC2),
     ("color", Ty::VEC4),
+];
+
+/// `LightInput` (`light@1`), the `l` of `light()`: the fields `LightInput("..")` reads. `index` is
+/// opaque (only the `light_std` helpers use it) and is not a node field.
+pub const LIGHT_INPUT: &[(&str, Ty)] = &[
+    ("kind", Ty::U32),
+    ("L", Ty::VEC3),
+    ("radiance", Ty::VEC3),
+    ("shadow", Ty::F32),
+    ("N", Ty::VEC3),
+    ("V", Ty::VEC3),
+    ("world_position", Ty::VEC3),
+];
+
+/// `AmbientInput` (`light@1`), the `a` of `ambient()`: the fields `AmbientInput("..")` reads.
+pub const AMBIENT_INPUT: &[(&str, Ty)] = &[
+    ("N", Ty::VEC3),
+    ("V", Ty::VEC3),
+    ("world_position", Ty::VEC3),
+    ("diffuse_occlusion", Ty::VEC3),
+    ("specular_occlusion", Ty::F32),
+    ("screen_uv", Ty::VEC2),
 ];
 
 /// The stable shader defs of the contract (§3 of `surface-contract.md`) that `StaticSwitch` may

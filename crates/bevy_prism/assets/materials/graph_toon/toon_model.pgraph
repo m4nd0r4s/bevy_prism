@@ -1,0 +1,20 @@
+Graph(
+    version: 1,
+    kind: Surface,
+    contract: "surface@1",
+    name: "toon_model",
+    host: None,
+    settings: (model: Toon, blend: Opaque, cull: Back, double_sided: false, prepass: true, shadows: true),
+    properties: [
+        Param(name: "base_color", ty: Color, default: Rgba(0.8, 0.1, 0.08, 1.0)),
+        Param(name: "metallic", ty: F32, default: 0.0),
+        Param(name: "roughness", ty: F32, default: 0.5),
+    ],
+    nodes: [
+        (id: "base_color", op: Property("base_color"), at: (0, 0)),
+        (id: "metallic", op: Property("metallic"), at: (0, 100)),
+        (id: "out", op: SurfaceOutput, in: (base_color: From("base_color", "rgb"), metallic: From("metallic"), roughness: From("roughness"), custom: From("params")), at: (600, 0)),
+        (id: "params", op: Call("bevy_prism::shading::brdf::toon_params"), in: (bands: Const(3.0), size: Const(0.04), rim: Const(0.5), soft: Const(0.08)), at: (300, 200)),
+        (id: "roughness", op: Property("roughness"), at: (0, 200)),
+    ],
+)

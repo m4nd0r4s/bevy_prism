@@ -127,6 +127,56 @@ impl CallIn {
     }
 }
 
+/// A struct parameter of a library function that has no port: the node passes the light chain's
+/// own value (proposal §3.5, prism-c9z.38). `LightInput` is `l` (the `light()` chain only),
+/// `AmbientInput` is `a` (the `ambient()` chain only) and `Surface` is `s` (both).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Implicit {
+    /// A `LightInput`: the `l` of `light()`.
+    Light,
+    /// An `AmbientInput`: the `a` of `ambient()`.
+    Ambient,
+    /// A `Surface`: the `s` of `light()` and `ambient()`.
+    Surface,
+}
+
+impl Implicit {
+    /// The WESL type that stands for it (`LightInput`).
+    pub fn type_name(self) -> &'static str {
+        match self {
+            Implicit::Light => "LightInput",
+            Implicit::Ambient => "AmbientInput",
+            Implicit::Surface => "Surface",
+        }
+    }
+
+    /// The parameter of the generated function that holds it (`l`).
+    pub fn param(self) -> &'static str {
+        match self {
+            Implicit::Light => "l",
+            Implicit::Ambient => "a",
+            Implicit::Surface => "s",
+        }
+    }
+
+    /// Reads a parameter's type name.
+    pub fn parse(type_name: &str) -> Option<Self> {
+        [Implicit::Light, Implicit::Ambient, Implicit::Surface]
+            .into_iter()
+            .find(|i| i.type_name() == type_name)
+    }
+}
+
+/// Where an [`Implicit`] argument goes in a call: after `before` of the ports (a texture port
+/// counts as one).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ImplicitArg {
+    /// How many ports come before it.
+    pub before: usize,
+    /// Which struct.
+    pub kind: Implicit,
+}
+
 /// An output port: the whole return value, or one member of it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CallOut {
@@ -166,6 +216,8 @@ pub struct CallSig {
     pub inputs: Vec<CallIn>,
     /// Output ports.
     pub outputs: Vec<CallOut>,
+    /// The struct parameters the chain passes by itself (`LightInput`, `AmbientInput`, `Surface`).
+    pub implicit: Vec<ImplicitArg>,
     /// Where it may be used.
     pub stage: StageReq,
     /// What the contract must provide.
@@ -182,6 +234,7 @@ impl CallSig {
             path: path.to_string(),
             inputs,
             outputs,
+            implicit: Vec::new(),
             stage: StageReq::Any,
             requires: Vec::new(),
             meta: NodeMeta {
@@ -190,6 +243,21 @@ impl CallSig {
                 ..NodeMeta::default()
             },
         }
+    }
+
+    /// `true` if the function needs the `light()` chain's `LightInput`.
+    pub fn needs_light(&self) -> bool {
+        self.implicit.iter().any(|i| i.kind == Implicit::Light)
+    }
+
+    /// `true` if the function needs the `ambient()` chain's `AmbientInput`.
+    pub fn needs_ambient(&self) -> bool {
+        self.implicit.iter().any(|i| i.kind == Implicit::Ambient)
+    }
+
+    /// `true` if the function needs the chain's `Surface`.
+    pub fn needs_surface(&self) -> bool {
+        self.implicit.iter().any(|i| i.kind == Implicit::Surface)
     }
 
     /// The module (`bevy_prism::noise`) and the function (`fbm3`) of the path.
@@ -203,6 +271,7 @@ impl CallSig {
     pub fn differs_for_compile(&self, other: &CallSig) -> bool {
         self.inputs != other.inputs
             || self.outputs != other.outputs
+            || self.implicit != other.implicit
             || self.stage != other.stage
             || self.requires != other.requires
     }

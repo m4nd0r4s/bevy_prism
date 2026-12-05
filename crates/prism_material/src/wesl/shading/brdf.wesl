@@ -79,3 +79,46 @@ fn toon_steps(x01: f32, bands: f32, soft: f32) -> f32 {
     let w = clamp(soft, 0.0001, 1.0);
     return (floor(x) + smoothstep(1.0 - w, 1.0, fract(x))) / bands;
 }
+
+// ---- `Surface.custom` packing (the graph's way to set a built-in model's parameters) ----------
+// A component of 0 means "the model's default" in `Surface.custom`, so these nodes write a tiny
+// value (1e-6) where the author typed 0: a term set to 0 is off, not the default.
+
+/// Packs the parameters of the `Toon` model into `Surface.custom` (connect it to
+/// `SurfaceOutput.custom`): `bands` steps of N·L, the size of the hard highlight (in 1 − N·H), the
+/// strength of the rim on the directional light, and the softness of the band edges (a fraction of
+/// a step). A value of 0 turns the term off.
+/// @node(category = "Lighting", name = "Toon Parameters", keywords = "cel shading, model, custom, pack")
+/// @param(bands, range = 1..8, default = 3.0)
+/// @param(size, range = 0..0.2, default = 0.04)
+/// @param(rim, range = 0..1, default = 0.5)
+/// @param(soft, range = 0..0.5, default = 0.08)
+fn toon_params(bands: f32, size: f32, rim: f32, soft: f32) -> vec4<f32> {
+    let p = vec4<f32>(bands, size, rim, soft);
+    return select(p, vec4<f32>(1e-6), p == vec4<f32>(0.0));
+}
+
+/// Packs the parameters of the `Foliage` model into `Surface.custom` (connect it to
+/// `SurfaceOutput.custom`): the wrap of the diffuse light, the translucency (the light through
+/// the leaf, divided by `Surface.thickness`) and the strength of the specular. A value of 0 turns
+/// the term off.
+/// @node(category = "Lighting", name = "Foliage Parameters", keywords = "leaves, translucency, model, custom, pack")
+/// @param(wrap, range = 0..1, default = 0.5)
+/// @param(translucency, range = 0..2, default = 0.6)
+/// @param(specular, range = 0..1, default = 0.3)
+fn foliage_params(wrap: f32, translucency: f32, specular: f32) -> vec4<f32> {
+    let p = vec3<f32>(wrap, translucency, specular);
+    return vec4<f32>(select(p, vec3<f32>(1e-6), p == vec3<f32>(0.0)), 0.0);
+}
+
+/// Packs the parameters of the `Cloth` model into `Surface.custom` (connect it to
+/// `SurfaceOutput.custom`): the color of the sheen and its roughness. Leave `custom` unconnected
+/// for the model's defaults (the square root of the base color, roughness 0.5). A value of 0 turns
+/// the term off.
+/// @node(category = "Lighting", name = "Cloth Parameters", keywords = "velvet, sheen, model, custom, pack")
+/// @param(sheen, ui = "color", default = (0.5, 0.5, 0.5))
+/// @param(roughness, range = 0.07..1, default = 0.5)
+fn cloth_params(sheen: vec3<f32>, roughness: f32) -> vec4<f32> {
+    let p = vec4<f32>(sheen, roughness);
+    return select(p, vec4<f32>(1e-6), p == vec4<f32>(0.0));
+}

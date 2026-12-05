@@ -5,7 +5,8 @@
 use crate::contract::{SURFACE_OUTPUT, VERTEX_OUTPUT};
 use crate::library::NodeLibrary;
 use crate::lit::Lit;
-use crate::model::{Op, Space};
+use crate::model::{Kind, Op, Space};
+use crate::store::GraphStore;
 use crate::ty::Ty;
 
 /// How a port takes a type.
@@ -61,8 +62,15 @@ fn opt(name: &str, kind: PK) -> PortDecl {
     }
 }
 
-/// The input ports of `op`, or `None` for a `Call` the library does not know.
-pub fn ports(op: &Op, lib: &NodeLibrary) -> Option<Vec<PortDecl>> {
+/// The input ports of `op`, or `None` for a `Call` the library does not know and a `Subgraph`
+/// the store does not hold (or that is not a subgraph). `kind` is the kind of the graph the node
+/// is in: a `SubOutput` takes the type of the output it names.
+pub fn ports(
+    op: &Op,
+    lib: &NodeLibrary,
+    store: &GraphStore,
+    kind: Option<&Kind>,
+) -> Option<Vec<PortDecl>> {
     use PK::*;
     Some(match op {
         Op::Input(_) | Op::Property(_) | Op::Const(_) => vec![],
@@ -177,6 +185,28 @@ pub fn ports(op: &Op, lib: &NodeLibrary) -> Option<Vec<PortDecl>> {
                 .collect()
         }
         Op::Expression(..) => ["a", "b", "c", "d"].iter().map(|n| opt(n, Any)).collect(),
+        Op::Subgraph(path) => match store.get(path)?.kind {
+            Kind::Subgraph { ref inputs, .. } => inputs
+                .iter()
+                .map(|i| PortDecl {
+                    name: i.name.clone(),
+                    kind: Fixed(i.ty),
+                    default: None,
+                    optional: false,
+                })
+                .collect(),
+            _ => return None,
+        },
+        Op::SubInput(_) => vec![],
+        Op::SubOutput(name) => {
+            let ty = match kind {
+                Some(Kind::Subgraph { outputs, .. }) => {
+                    outputs.iter().find(|o| &o.name == name).map(|o| o.ty)
+                }
+                _ => None,
+            };
+            vec![p("v", ty.map_or(Any, Fixed))]
+        }
         Op::SurfaceOutput => SURFACE_OUTPUT
             .iter()
             .map(|(n, t)| opt(n, Fixed(*t)))
@@ -185,7 +215,7 @@ pub fn ports(op: &Op, lib: &NodeLibrary) -> Option<Vec<PortDecl>> {
             .iter()
             .map(|(n, t)| opt(n, Fixed(*t)))
             .collect(),
-        // Reserved for the light chains (G3): no ports until the compiler writes them.
+        // The light chains: the radiance, and the inputs read fields of `l`, `a` and `s`.
         Op::LightOutput | Op::AmbientOutput => vec![opt("radiance", Fixed(Ty::VEC3))],
         Op::SurfaceValue(_) | Op::LightInput(_) | Op::AmbientInput(_) => vec![],
     })
@@ -358,6 +388,15 @@ pub fn base_name(op: &Op) -> String {
         }
         Op::Varying => "varying".into(),
         Op::Call(p) => p.rsplit("::").next().unwrap_or("call").to_string(),
+        Op::Subgraph(p) => p
+            .rsplit('/')
+            .next()
+            .and_then(|f| f.strip_suffix(".pgraph"))
+            .unwrap_or("subgraph")
+            .to_string(),
+        Op::LightInput(f) | Op::AmbientInput(f) => f.to_ascii_lowercase(),
+        Op::SurfaceValue(f) => f.clone(),
+        Op::SubInput(n) => n.clone(),
         Op::Expression(..) => "expr".into(),
         Op::OneMinus => "one_minus".into(),
         Op::InverseSqrt => "inverse_sqrt".into(),

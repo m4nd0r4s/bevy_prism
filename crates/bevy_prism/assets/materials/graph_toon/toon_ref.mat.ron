@@ -1,0 +1,13 @@
+// The hand-written twin of `toon_model.pgraph` (the `Toon` model chosen in a `.mat.ron`, the user
+// module only writes `surface()`; `custom` is `Surface.custom`, 0 = the model's defaults). The
+// graph packs the same defaults with `toon_params` and must draw the same pixels.
+(
+    shader: "materials/graph_toon/toon_ref.wesl",
+    model: Toon,
+    params: (
+        base_color: Rgba(0.8, 0.1, 0.08, 1.0),
+        metallic: 0.0,
+        roughness: 0.5,
+        custom: (0.0, 0.0, 0.0, 0.0),
+    ),
+)
