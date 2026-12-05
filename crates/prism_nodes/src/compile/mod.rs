@@ -30,11 +30,15 @@ mod emit;
 mod fix;
 mod ir;
 mod names;
+mod preview;
 mod stage;
 mod unit;
 
 pub use cond::Cond;
 pub use fix::{FixError, enum_flag, node_types, route_through_custom, shader_def_name, type_check};
+pub use preview::{
+    ATLAS_TILES, NodePreview, PREVIEW_LIGHT_DIR, PreviewChain, PreviewKind, PreviewState, TILE_PX,
+};
 
 use std::collections::BTreeSet;
 
@@ -43,7 +47,6 @@ use crate::diag::{GraphDiagnostic, code, did_you_mean};
 use crate::library::{NodeLibrary, Requirement};
 use crate::model::*;
 use crate::store::{GraphStore, LightModule};
-use crate::ty::Ty;
 use emit::{ChainKind, Gen, Root, RootShape, Shared};
 use ir::Lights;
 use unit::{Ctx, Prepared, Registry, SubUnit, prepare};
@@ -66,14 +69,25 @@ pub enum Mode {
     Live,
     /// "Convert to code": the same text with an `Exported from ..` header.
     Export,
-    /// The thumbnail of one node of a `light()` or `ambient()` chain (§3.5, §4.2): the module's
-    /// `surface()` stores the node's value in `emissive` (for an `Unlit` material), after
-    /// synthesising what the chain would receive: `l` is **one fixed directional light** with the
-    /// sphere's normal, `a` the same normal with no occlusion, `s` the graph's own surface (or
-    /// `default_surface()` for a `kind: Light` graph). The graph's `light()` and `ambient()` are
-    /// not written. The value is shown as `f32` (gray), `vec2` (`rg`), `vec3` or `vec4` (`rgb`);
-    /// any other type has no preview. The node is named by its id.
-    Preview(String),
+    /// **The thumbnails** (proposal §4.2, session G7): the module's `surface()` is an `Unlit`
+    /// material that draws, in tile `k` of an atlas, the value of node `k` of this list (the tile
+    /// carries `MeshTag(k)`): **one `switch` over `in.tag`**, one pipeline for the whole graph.
+    /// The nodes need not be read by an output (a node nothing reads is previewed as a surface
+    /// value). A node that cannot be drawn is reported in [`Compiled::previews`] with its reason
+    /// and left out of the switch; the rest still compile. A light or ambient node is evaluated
+    /// with **one fixed directional light** and the sphere's normal (`l` and `a`; `s` is the
+    /// graph's own surface when the chain reads it); every `Input("world_position")` is made
+    /// relative to the tile, and `uv` is the tile's. A value is drawn as gray (`f32`), `rg`
+    /// (`vec2`), `rgb` (`vec3`) or `rgb` over a checkerboard (`vec4`), clamped and hatched in
+    /// orange where it was outside `[0, 1]`; integers get a color for each value.
+    Preview(Vec<String>),
+    /// **"Preview this node"**: the material's own `surface()` with one node's value in
+    /// `emissive` (for an `Unlit` material), drawn on the material's sphere with its real
+    /// textures and values. The node is named by its id; a light or ambient node gets the
+    /// synthesised light of [`Mode::Preview`] (`l` is `normalize(0.5, 0.8, 0.4)`, radiance 1,
+    /// shadow 1) with the sphere's normal, `a` the same normal with no occlusion, `s` the graph's
+    /// own surface. The graph's `light()` and `ambient()` are not written.
+    PreviewNode(String),
 }
 
 /// Options of [`compile`].
@@ -151,6 +165,9 @@ pub struct Compiled {
     pub requirements: Vec<Requirement>,
     /// Errors and warnings.
     pub diagnostics: Vec<GraphDiagnostic>,
+    /// A preview compile ([`Mode::Preview`], [`Mode::PreviewNode`]): what each requested node
+    /// shows, or why it has no thumbnail. Empty otherwise.
+    pub previews: Vec<NodePreview>,
 }
 
 impl Compiled {
@@ -184,6 +201,7 @@ fn failed(mut diagnostics: Vec<GraphDiagnostic>, layout: Option<GraphLayout>) ->
         layout,
         requirements: Vec::new(),
         diagnostics,
+        previews: Vec::new(),
     }
 }
 
@@ -669,121 +687,6 @@ fn reads_module(p: &Prepared<'_>) -> bool {
         .any(|&i| matches!(p.ir.nodes[i].n.op, Op::Property(_)))
 }
 
-/// The preview's fixed light: a directional light from up and to the right of the camera.
-const PREVIEW_LIGHT_DIR: &str = "normalize(vec3<f32>(0.5, 0.8, 0.4))";
-
-/// Where the node of a preview sits: its unit, which chain and its index.
-fn preview_target<'p, 'a>(
-    units: [Option<&'p Prepared<'a>>; 2],
-    id: &str,
-) -> Result<(&'p Prepared<'a>, ChainKind, usize), Box<GraphDiagnostic>> {
-    for p in units.into_iter().flatten() {
-        let Some(&i) = p.ir.index.get(id) else {
-            continue;
-        };
-        for (root, kind) in [(p.light, ChainKind::Light), (p.ambient, ChainKind::Ambient)] {
-            if let Some(r) = root
-                && p.ir.post_order(&[r], false).contains(&i)
-            {
-                return Ok((p, kind, i));
-            }
-        }
-    }
-    Err(Box::new(GraphDiagnostic::error(
-        code::STRUCTURE,
-        format!("the node `{id}` is not in a `light()` or `ambient()` chain: there is nothing to preview"),
-    )
-    .help("a preview shows a node that `LightOutput` or `AmbientOutput` reads (a surface node has its own thumbnail)")))
-}
-
-/// The type of what an `arg` carries.
-fn arg_ty(p: &Prepared<'_>, a: &ir::Arg) -> Option<Ty> {
-    match a {
-        ir::Arg::Wire { src, out, .. } => p.ir.nodes[*src].outs.get(*out).map(|o| o.ty),
-        ir::Arg::Lit { lit, .. } => Some(lit.ty()),
-        ir::Arg::None => None,
-    }
-}
-
-/// The statements of a preview: the synthesised input and `s.emissive = <the node's value>;`.
-fn preview_lines(
-    p: &Prepared<'_>,
-    kind: ChainKind,
-    idx: usize,
-    shared: &mut Shared,
-    module: &str,
-    taken: Vec<String>,
-) -> Result<Lines, Box<GraphDiagnostic>> {
-    let node = p.dag.canon[idx];
-    let default_out = p.ir.nodes[node].default_out.unwrap_or(0);
-    let mut arg = ir::Arg::Wire {
-        src: node,
-        out: default_out,
-        conv: crate::ty::Conv::NONE,
-    };
-    if matches!(p.ir.nodes[node].n.op, Op::Reroute) {
-        arg = p.dag.args[node][0].clone();
-    }
-    let id = &p.ir.nodes[idx].n.id;
-    let shape = match arg_ty(p, &arg) {
-        Some(Ty::Scalar(crate::ty::Scalar::F32)) => RootShape::Splat,
-        Some(Ty::Vec(2, crate::ty::Scalar::F32)) => RootShape::PadZ,
-        Some(Ty::Vec(3, crate::ty::Scalar::F32)) => RootShape::Keep,
-        Some(Ty::Vec(4, crate::ty::Scalar::F32)) | Some(Ty::Color) => RootShape::Xyz,
-        other => {
-            return Err(Box::new(
-                GraphDiagnostic::error(
-                    code::TYPE,
-                    format!(
-                        "the node `{id}` has no preview: its value is {}",
-                        other.map_or("not connected".to_string(), |t| format!("a `{}`", t.wgsl()))
-                    ),
-                )
-                .help("a preview shows an `f32`, a `vec2<f32>`, a `vec3<f32>` or a `vec4<f32>`"),
-            ));
-        }
-    };
-    let mut out: Lines = Vec::new();
-    let mut put = |s: &str| out.push((s.to_string(), Vec::new()));
-    put(&format!(
-        "    // Preview of node `{id}`: one fixed directional light and the sphere's normal."
-    ));
-    match kind {
-        ChainKind::Ambient => {
-            put("    var a: AmbientInput;");
-            put("    a.N = normalize(in.world_normal);");
-            put("    a.V = in.view_dir;");
-            put("    a.world_position = in.world_position;");
-            put("    a.diffuse_occlusion = vec3<f32>(1.0);");
-            put("    a.specular_occlusion = 1.0;");
-            put("    a.screen_uv = in.screen_uv;");
-        }
-        _ => {
-            put("    var l: LightInput;");
-            put("    l.kind = 0u;");
-            put("    l.index = 0u;");
-            put(&format!("    l.L = {PREVIEW_LIGHT_DIR};"));
-            put("    l.radiance = vec3<f32>(1.0);");
-            put("    l.shadow = 1.0;");
-            put("    l.N = normalize(in.world_normal);");
-            put("    l.V = in.view_dir;");
-            put("    l.world_position = in.world_position;");
-        }
-    }
-    let roots = [Root {
-        target: "s.emissive".into(),
-        arg,
-        node: idx,
-        port: "out".into(),
-        shape,
-    }];
-    let body = Gen::new(&p.ir, &p.dag, module, shared, kind)
-        .reserve(taken)
-        .body(&roots);
-    out.extend(body);
-    Ok(out)
-}
-
 fn compile_graph(graph: &Graph, library: &NodeLibrary, options: &CompileOptions) -> Compiled {
     let store = &options.store;
     let cx = Ctx {
@@ -826,12 +729,19 @@ fn compile_graph(graph: &Graph, library: &NodeLibrary, options: &CompileOptions)
     let mut reg = Registry::new(&module);
     let mut chain: Vec<String> = vec![options.path.clone()];
 
-    // 1-6 for every unit.
+    // 1-6 for every unit. A preview asks for its nodes to be typed whether or not an output
+    // reads them.
+    let preview_ids: Vec<String> = match &options.mode {
+        Mode::Preview(ids) => ids.clone(),
+        Mode::PreviewNode(id) => vec![id.clone()],
+        _ => Vec::new(),
+    };
     let Some(main) = prepare(
         graph,
         cx,
         &lights_of(graph),
         None,
+        &preview_ids,
         &mut reg,
         &mut chain,
         &mut diags,
@@ -845,6 +755,7 @@ fn compile_graph(graph: &Graph, library: &NodeLibrary, options: &CompileOptions)
                 cx,
                 &Lights::Own,
                 Some(path),
+                &[],
                 &mut reg,
                 &mut chain,
                 &mut diags,
@@ -896,12 +807,86 @@ fn compile_graph(graph: &Graph, library: &NodeLibrary, options: &CompileOptions)
         shared.scan(&u.prep.ir, &u.prep.live);
     }
 
+    // A preview decides which chains are written, so it is planned first: the thumbnails write
+    // none of them (each `case` evaluates its own node), a node of the surface chain is
+    // evaluated on its own, and a light or ambient node reads the graph's own surface chain.
+    let mut previews: Vec<NodePreview> = Vec::new();
+    let mut atlas: Option<(Lines, bool, bool)> = None;
+    let mut one: Option<(&Prepared<'_>, preview::Plan)> = None;
+    match &options.mode {
+        Mode::Preview(ids) => match &main {
+            Some(m) => {
+                let (plans, report) = preview::plans_for(m, library, ids, &m.bad);
+                let uses = |k: ChainKind| plans.iter().flatten().any(|p| p.chain == k);
+                let (light, ambient) = (uses(ChainKind::Light), uses(ChainKind::Ambient));
+                atlas = Some((
+                    preview::atlas_lines(m, &plans, &mut shared, &module),
+                    light,
+                    ambient,
+                ));
+                previews = report;
+            }
+            None => {
+                diags.push(GraphDiagnostic::error(
+                    code::STRUCTURE,
+                    "a subgraph has nothing to preview on its own",
+                ));
+                return failed(diags, layout);
+            }
+        },
+        Mode::PreviewNode(id) => {
+            let unit = [light_unit.as_ref(), main.as_ref()]
+                .into_iter()
+                .flatten()
+                .find(|u| u.ir.index.contains_key(id.as_str()));
+            let found = match unit {
+                Some(u) => {
+                    preview::plan(u, library, u.ir.index[id.as_str()], &u.bad).map(|pl| (u, pl))
+                }
+                None => Err(format!("there is no node `{id}`")),
+            };
+            match found {
+                Ok((u, pl)) => {
+                    previews.push(NodePreview {
+                        node: id.clone(),
+                        tag: 0,
+                        state: PreviewState::Ready {
+                            kind: pl.kind,
+                            chain: match pl.chain {
+                                ChainKind::Light => PreviewChain::Light,
+                                ChainKind::Ambient => PreviewChain::Ambient,
+                                _ => PreviewChain::Surface,
+                            },
+                        },
+                    });
+                    one = Some((u, pl));
+                }
+                Err(why) => {
+                    diags.push(
+                        GraphDiagnostic::error(
+                            code::STRUCTURE,
+                            format!("the node `{id}` has no preview: {why}"),
+                        )
+                        .help("a preview shows a node that has a value: not an output node, a `Varying`, a vertex-chain node or a texture-sampling-with-derivatives one"),
+                    );
+                    return failed(diags, layout);
+                }
+            }
+        }
+        _ => {}
+    }
+    let surface_chain = atlas.is_none()
+        && one
+            .as_ref()
+            .is_none_or(|(_, p)| matches!(p.chain, ChainKind::Light | ChainKind::Ambient));
+
     // The chains.
     let mut frag_body = Vec::new();
     let mut frag_names: Vec<String> = Vec::new();
     let mut vert_body = Vec::new();
     let mut has_vertex = false;
-    if let Some(m) = &main
+    if surface_chain
+        && let Some(m) = &main
         && let Some(surface) = m.surface
     {
         let mut frag_roots = Vec::new();
@@ -966,7 +951,7 @@ fn compile_graph(graph: &Graph, library: &NodeLibrary, options: &CompileOptions)
 
     // The light functions: the graph's own chains, the shared graph's, or wrappers. A preview
     // writes none of them.
-    let previewing = matches!(options.mode, Mode::Preview(_));
+    let previewing = matches!(options.mode, Mode::Preview(_) | Mode::PreviewNode(_));
     let (mut light_lines, mut ambient_lines) = (Vec::new(), Vec::new());
     let mut forwards: Option<&LightModule> = None;
     if previewing {
@@ -990,27 +975,17 @@ fn compile_graph(graph: &Graph, library: &NodeLibrary, options: &CompileOptions)
             LightPlan::Off => {}
         }
     }
-    let mut preview: Option<(Lines, ChainKind)> = None;
-    if let Mode::Preview(id) = &options.mode {
-        let found = if own_sub.is_some() {
-            Err(Box::new(GraphDiagnostic::error(
-                code::STRUCTURE,
-                "a subgraph has no light chain to preview",
-            )))
-        } else {
-            preview_target([light_unit.as_ref(), main.as_ref()], id)
-        };
-        let lines = found.and_then(|(p, kind, idx)| {
-            preview_lines(p, kind, idx, &mut shared, &module, frag_names.clone()).map(|l| (l, kind))
-        });
-        match lines {
-            Ok(l) => preview = Some(l),
-            Err(d) => {
-                diags.push(*d);
-                return failed(diags, layout);
-            }
-        }
+    // What the preview adds to `surface()`, and which light types it imports.
+    let mut preview: Option<(Lines, bool, bool)> = atlas;
+    if let Some((u, pl)) = &one {
+        let lines = preview::node_lines(u, pl, &mut shared, &module, frag_names.clone());
+        preview = Some((
+            lines,
+            pl.chain == ChainKind::Light,
+            pl.chain == ChainKind::Ambient,
+        ));
     }
+    let atlas_mode = matches!(options.mode, Mode::Preview(_));
     let mut sub_lines: Vec<Lines> = Vec::new();
     for u in &reg.units {
         sub_lines.push(sub_fn(u, &mut shared, &module));
@@ -1041,7 +1016,12 @@ fn compile_graph(graph: &Graph, library: &NodeLibrary, options: &CompileOptions)
             "// Exported from {}. This file is yours now; it no longer follows the graph.",
             options.path
         ),
-        Mode::Preview(id) => format!(
+        Mode::Preview(ids) => format!(
+            "// Preview of {} nodes of {}: the editor's thumbnails, not the material.",
+            ids.len(),
+            options.path
+        ),
+        Mode::PreviewNode(id) => format!(
             "// Preview of node `{id}` of {}: the editor's thumbnail, not the material.",
             options.path
         ),
@@ -1076,12 +1056,12 @@ fn compile_graph(graph: &Graph, library: &NodeLibrary, options: &CompileOptions)
         Kind::Light => put!("import bevy_prism::surface::{Surface};".to_string()),
         _ => {}
     }
-    let preview_kind = preview.as_ref().map(|(_, k)| *k);
+    let (preview_light, preview_ambient) = preview.as_ref().map_or((false, false), |p| (p.1, p.2));
     let mut types: Vec<&str> = Vec::new();
-    if has_light || preview_kind == Some(ChainKind::Light) {
+    if has_light || preview_light {
         types.push("LightInput");
     }
-    if has_ambient || preview_kind == Some(ChainKind::Ambient) {
+    if has_ambient || preview_ambient {
         types.push("AmbientInput");
     }
     if !types.is_empty() {
@@ -1149,6 +1129,10 @@ fn compile_graph(graph: &Graph, library: &NodeLibrary, options: &CompileOptions)
             put!("}".into());
             put!(String::new());
         }
+        if atlas_mode {
+            lines.extend(preview::atlas_helpers());
+            put!(String::new());
+        }
         put!(if varyings {
             "fn surface(in: SurfaceInput, v: Varyings) -> Surface {".into()
         } else {
@@ -1156,7 +1140,7 @@ fn compile_graph(graph: &Graph, library: &NodeLibrary, options: &CompileOptions)
         });
         put!("    var s = default_surface();".into());
         lines.extend(frag_body);
-        if let Some((p, _)) = preview.take() {
+        if let Some((p, ..)) = preview.take() {
             lines.extend(p);
         }
         if world_normals {
@@ -1165,7 +1149,11 @@ fn compile_graph(graph: &Graph, library: &NodeLibrary, options: &CompileOptions)
         put!("    return s;".into());
         put!("}".into());
     }
-    if synth_surface && let Some((p, _)) = preview.take() {
+    if synth_surface && let Some((p, ..)) = preview.take() {
+        if atlas_mode {
+            lines.extend(preview::atlas_helpers());
+            put!(String::new());
+        }
         put!("fn surface(in: SurfaceInput) -> Surface {".into());
         put!("    var s = default_surface();".into());
         lines.extend(p);
@@ -1262,5 +1250,6 @@ fn compile_graph(graph: &Graph, library: &NodeLibrary, options: &CompileOptions)
         layout,
         requirements: requirements.into_iter().collect(),
         diagnostics: diags,
+        previews,
     }
 }

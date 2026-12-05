@@ -240,7 +240,7 @@ fn the_previews_compose_and_validate_with_naga() {
             &library(),
             &CompileOptions {
                 path: format!("materials/{name}.pgraph"),
-                mode: Mode::Preview(node.to_string()),
+                mode: Mode::PreviewNode(node.to_string()),
                 store: store.clone(),
                 ..Default::default()
             },
@@ -256,7 +256,7 @@ fn the_previews_compose_and_validate_with_naga() {
         &library(),
         &CompileOptions {
             path: "materials/lights/toon.pgraph".into(),
-            mode: Mode::Preview("steps".into()),
+            mode: Mode::PreviewNode("steps".into()),
             store: store.clone(),
             ..Default::default()
         },
@@ -268,6 +268,57 @@ fn the_previews_compose_and_validate_with_naga() {
     host.name = "toon_light".into();
     let n = validate("toon_light", &host, &store, &c.wesl, &[]);
     println!("preview of the light graph: {n} combinations compose and validate");
+}
+
+/// The thumbnails of light and ambient chain nodes (session G7): one `switch` over the tag with
+/// the synthesised light of each case, composed and validated by naga with the real light and BRDF
+/// modules.
+#[test]
+fn the_atlas_of_light_chains_composes_and_validates_with_naga() {
+    let store = g3_store();
+    for (name, nodes) in [
+        ("toon_chain", vec!["steps", "ndl", "base", "tint"]),
+        ("ambient_chain", vec!["blend"]),
+    ] {
+        let g = parse(&text(golden_path(&format!("{name}.pgraph")))).unwrap();
+        let c = compile(
+            &g,
+            &library(),
+            &CompileOptions {
+                path: format!("materials/{name}.pgraph"),
+                mode: Mode::Preview(nodes.iter().map(|s| s.to_string()).collect()),
+                store: store.clone(),
+                ..Default::default()
+            },
+        );
+        assert!(c.ok(), "{name}: {:?}", c.diagnostics);
+        assert!(
+            c.previews.iter().all(|p| p.ready()),
+            "{name}: {:?}",
+            c.previews
+        );
+        let n = validate(name, &g, &store, &c.wesl, &[]);
+        println!("atlas of {name}: {n} combinations compose and validate");
+    }
+    // A light graph on its own: a `surface()` of its own (`default_surface()`) around the cases.
+    let g = parse(&text(golden_path("lights/toon.pgraph"))).unwrap();
+    let c = compile(
+        &g,
+        &library(),
+        &CompileOptions {
+            path: "materials/lights/toon.pgraph".into(),
+            mode: Mode::Preview(vec!["steps".into()]),
+            store: store.clone(),
+            ..Default::default()
+        },
+    );
+    assert!(c.ok(), "{:?}", c.diagnostics);
+    assert!(c.previews.iter().all(|p| p.ready()), "{:?}", c.previews);
+    assert!(c.wesl.contains("fn surface(in: SurfaceInput) -> Surface {"));
+    let mut host = parse(&text(golden_path("toon_a.pgraph"))).unwrap();
+    host.name = "toon_light".into();
+    let n = validate("toon_light", &host, &store, &c.wesl, &[]);
+    println!("atlas of the light graph: {n} combinations compose and validate");
 }
 
 /// A texture sample in a light chain is a sample of mip 0 (the light loop is non-uniform control

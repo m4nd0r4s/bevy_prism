@@ -179,6 +179,46 @@ fn every_golden_composes_and_validates_with_naga() {
     }
 }
 
+/// The thumbnails (session G7): the atlas of a texture chain, one `switch` over `in.tag` whose
+/// cases sample textures and call library functions, composes and validates with naga. A switch
+/// on the tag is non-uniform control flow, so what naga accepts there decides what a thumbnail
+/// may call (a sample takes a level; derivatives are left out).
+#[test]
+fn the_atlas_composes_and_validates_with_naga() {
+    let g = parse(&golden("g7/texture_chain.pgraph")).unwrap();
+    let ids: Vec<String> = [
+        "uv", "tiling", "sample", "blend", "lum", "post", "ncomb", "normal", "bump", "wet",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let c = compile(
+        &g,
+        &library(),
+        &CompileOptions {
+            path: "materials/texture_chain.pgraph".into(),
+            mode: prism_nodes::Mode::Preview(ids),
+            ..Default::default()
+        },
+    );
+    assert!(c.ok(), "{:?}", c.diagnostics);
+    assert!(c.previews.iter().all(|p| p.ready()), "{:?}", c.previews);
+    let n = validate("texture_chain", &g, &c.wesl);
+    println!("atlas of texture_chain: {n} combinations of defs compose and validate");
+    // The single node preview of the sphere is a plain module too.
+    let one = compile(
+        &g,
+        &library(),
+        &CompileOptions {
+            path: "materials/texture_chain.pgraph".into(),
+            mode: prism_nodes::Mode::PreviewNode("normal".into()),
+            ..Default::default()
+        },
+    );
+    assert!(one.ok(), "{:?}", one.diagnostics);
+    validate("texture_chain", &g, &one.wesl);
+}
+
 /// The data of a graph-owned material (session G4): instances, a global, cube, 3D and array
 /// textures and an enum switch compose and validate under every value of the enum.
 #[test]

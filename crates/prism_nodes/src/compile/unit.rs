@@ -34,6 +34,9 @@ pub(crate) struct Prepared<'a> {
     pub ambient: Option<usize>,
     /// The `SubOutput` nodes, in the order the subgraph declares its outputs.
     pub sub_outputs: Vec<usize>,
+    /// The nodes a preview asked for that nothing reads and that do not compile on their own,
+    /// with the reason (the rest of the graph is unaffected).
+    pub bad: Vec<(usize, String)>,
 }
 
 /// A subgraph that becomes a function of the module.
@@ -104,13 +107,17 @@ fn tag(diags: &mut [GraphDiagnostic], from: usize, file: Option<&str>) {
 }
 
 /// Runs the front passes on `g`. `file` names the graph's file when it is not the one being
-/// compiled (a subgraph or a light graph), so its diagnostics say where they are. `None` means
-/// the graph had errors, and `diags` has them.
+/// compiled (a subgraph or a light graph), so its diagnostics say where they are. `extras` are
+/// nodes a preview wants to draw whether or not an output reads them (they are typed on their own,
+/// and one that does not type is left out with its reason in [`Prepared::bad`] instead of failing
+/// the compile). `None` means the graph had errors, and `diags` has them.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn prepare<'a>(
     g: &'a Graph,
     cx: Ctx<'a>,
     lights: &Lights,
     file: Option<&str>,
+    extras: &[String],
     reg: &mut Registry<'a>,
     chain: &mut Vec<String>,
     diags: &mut Vec<GraphDiagnostic>,
@@ -147,7 +154,7 @@ pub(crate) fn prepare<'a>(
     roots.extend(light);
     roots.extend(ambient);
     roots.extend(sub_outputs.iter().copied());
-    let live = ir.post_order(&roots, true);
+    let mut live = ir.post_order(&roots, true);
     ir.types(&live);
     if ir.diags.iter().any(GraphDiagnostic::is_error) {
         diags.append(&mut ir.diags);
@@ -161,21 +168,87 @@ pub(crate) fn prepare<'a>(
         return None;
     }
 
+    // The nodes a preview asked for that no output reads: each is typed alone, so one that does
+    // not type costs only its own thumbnail. Their subgraphs are added the same way, below.
+    let mut bad: Vec<(usize, String)> = Vec::new();
+    if !extras.is_empty() {
+        let live0: HashSet<usize> = live.iter().copied().collect();
+        let mut typed = live0.clone();
+        let mut good: Vec<usize> = Vec::new();
+        for id in extras {
+            let Some(&w) = ir.index.get(id.as_str()) else {
+                continue;
+            };
+            if live0.contains(&w) || good.contains(&w) || bad.iter().any(|(i, _)| *i == w) {
+                continue;
+            }
+            let order: Vec<usize> = ir
+                .post_order(&[w], true)
+                .into_iter()
+                .filter(|i| !typed.contains(i))
+                .collect();
+            let before = ir.diags.len();
+            ir.types(&order);
+            typed.extend(order.iter().copied());
+            let errs: Vec<GraphDiagnostic> = ir.diags.drain(before..).collect();
+            let first = errs
+                .iter()
+                .find(|d| d.is_error())
+                .map(|d| d.message.clone());
+            // Warnings stay; the errors belong to the thumbnail.
+            ir.diags.extend(errs.into_iter().filter(|d| !d.is_error()));
+            if !ir.nodes[w].ok || first.is_some() {
+                bad.push((
+                    w,
+                    first.unwrap_or_else(|| "it reads a node that has an error".into()),
+                ));
+            } else {
+                good.push(w);
+            }
+        }
+        if !good.is_empty() {
+            let mut all_roots = roots.clone();
+            all_roots.extend(good.iter().copied());
+            live = ir.post_order(&all_roots, true);
+        }
+    }
+
     // The subgraphs the live nodes call, callees first.
     let mut failed = false;
+    let real: HashSet<usize> = ir.post_order(&roots, true).into_iter().collect();
     for &i in &live {
-        if let Op::Subgraph(path) = &ir.nodes[i].n.op
-            && !add_subgraph(
-                path,
-                &ir.nodes[i].n.id,
-                ir.nodes[i].n.src,
-                cx,
-                reg,
-                chain,
-                diags,
-            )
-        {
-            failed = true;
+        if let Op::Subgraph(path) = &ir.nodes[i].n.op {
+            if real.contains(&i) {
+                if !add_subgraph(
+                    path,
+                    &ir.nodes[i].n.id,
+                    ir.nodes[i].n.src,
+                    cx,
+                    reg,
+                    chain,
+                    diags,
+                ) {
+                    failed = true;
+                }
+            } else {
+                // A node only a preview reads: a subgraph that does not compile is its problem.
+                let mut scratch = Vec::new();
+                if !add_subgraph(
+                    path,
+                    &ir.nodes[i].n.id,
+                    ir.nodes[i].n.src,
+                    cx,
+                    reg,
+                    chain,
+                    &mut scratch,
+                ) {
+                    let why = scratch.iter().find(|d| d.is_error()).map_or_else(
+                        || "its subgraph does not compile".into(),
+                        |d| d.message.clone(),
+                    );
+                    bad.push((i, why));
+                }
+            }
         }
     }
     if failed {
@@ -238,6 +311,7 @@ pub(crate) fn prepare<'a>(
         light,
         ambient,
         sub_outputs,
+        bad,
     })
 }
 
@@ -284,6 +358,7 @@ fn add_subgraph<'a>(
         cx,
         &Lights::Off("subgraph".into()),
         Some(path),
+        &[],
         reg,
         chain,
         diags,

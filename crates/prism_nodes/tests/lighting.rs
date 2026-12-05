@@ -765,7 +765,7 @@ fn preview(name: &str, node: &str) -> Compiled {
         &lib(),
         &CompileOptions {
             path: format!("materials/{name}.pgraph"),
-            mode: Mode::Preview(node.to_string()),
+            mode: Mode::PreviewNode(node.to_string()),
             store: store(),
             ..Default::default()
         },
@@ -805,7 +805,7 @@ fn a_preview_synthesises_the_light_and_the_surface() {
         &lib(),
         &CompileOptions {
             path: "materials/lights/toon.pgraph".into(),
-            mode: Mode::Preview("steps".into()),
+            mode: Mode::PreviewNode("steps".into()),
             store: store(),
             ..Default::default()
         },
@@ -816,14 +816,20 @@ fn a_preview_synthesises_the_light_and_the_surface() {
 }
 
 #[test]
-fn a_preview_of_a_node_outside_the_light_chains_is_an_error() {
+fn a_surface_node_previews_on_its_own_and_a_missing_one_is_an_error() {
+    // Since G7 a node of the surface chain previews too (its value in `emissive`, no light).
     let c = preview("toon_chain", "tint");
-    let d = c.errors().next().expect("an error");
+    assert!(c.ok(), "{:#?}", c.diagnostics);
     assert!(
-        d.message
-            .contains("not in a `light()` or `ambient()` chain"),
-        "{d}"
+        c.wesl.contains("s.emissive = toon_chain::params.tint.xyz;"),
+        "{}",
+        c.wesl
     );
+    assert!(!c.wesl.contains("var l: LightInput"), "{}", c.wesl);
+    // An output node has no value to show, and a node that does not exist is not there.
+    let c = preview("toon_chain", "out");
+    let d = c.errors().next().expect("an error");
+    assert!(d.message.contains("no preview"), "{d}");
     let c = preview("toon_chain", "nope");
     assert!(!c.ok());
 }

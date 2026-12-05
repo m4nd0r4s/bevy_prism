@@ -412,6 +412,18 @@ pub(crate) enum RootShape {
     PadZ,
     /// The first three components of a `vec4<f32>`.
     Xyz,
+    /// The fourth component of a `vec4<f32>` (a thumbnail's alpha).
+    W,
+    /// An `i32` or `u32` scalar as an `f32` splatted into a `vec3<f32>`.
+    SplatInt,
+    /// A `bool` as 0.0 or 1.0 splatted into a `vec3<f32>`.
+    SplatBool,
+    /// An integer or boolean vector of this width as a `vec3<f32>` (padded with zeros, cut).
+    CastVec(u8),
+    /// A texture read at the fragment's `uv`, its `rgb` (a thumbnail of a texture node).
+    TexelRgb,
+    /// The same read, its alpha.
+    TexelA,
 }
 
 struct Line {
@@ -447,6 +459,10 @@ pub(crate) struct Gen<'a, 'b> {
     names: Names,
     bound: Vec<Option<String>>,
     cur_reads: Vec<usize>,
+    /// The module is a thumbnail atlas's (`Mode::Preview`): the chain runs inside a `switch` on
+    /// `in.tag`, where implicit derivatives are undefined (a sample takes a level), a tile's
+    /// position is subtracted from `world_position`, and an `Instance` property is its default.
+    atlas: bool,
 }
 
 type Printed = Vec<(String, Vec<Span>)>;
@@ -488,7 +504,14 @@ impl<'a, 'b> Gen<'a, 'b> {
             extra,
             bound: vec![None; n],
             cur_reads: Vec::new(),
+            atlas: false,
         }
+    }
+
+    /// The chain is a case of a thumbnail atlas's `switch` (see the field).
+    pub(crate) fn atlas(mut self) -> Self {
+        self.atlas = true;
+        self
     }
 
     /// The nodes the roots read, producers first (the schedule): depth first, inputs in the
@@ -693,7 +716,11 @@ impl<'a, 'b> Gen<'a, 'b> {
             self.bound[n] = Some(name);
         }
         for r in roots {
-            let ex = self.arg(&r.arg, 0, Side::Only);
+            let ex = if matches!(r.shape, RootShape::TexelRgb | RootShape::TexelA) {
+                self.texel(&r.arg)
+            } else {
+                self.arg(&r.arg, 0, Side::Only)
+            };
             let ex = shape_root(ex, r.shape);
             let head = if r.target == "return" {
                 "return ".to_string()
@@ -850,12 +877,21 @@ impl<'a, 'b> Gen<'a, 'b> {
         let args = self.args[n].clone();
         let module = self.module.to_string();
         let ex = match &op {
+            // A thumbnail does not depend on where its tile sits in the atlas.
+            Op::Input(f) if self.atlas && f == "world_position" => {
+                Ex::new("(in.world_position - pv_center(in.tag))", 10)
+            }
             Op::Input(f) => Ex::new(format!("in.{f}"), 10),
             Op::LightInput(f) => Ex::new(format!("l.{f}"), 10),
             Op::AmbientInput(f) => Ex::new(format!("a.{f}"), 10),
             Op::SurfaceValue(f) => Ex::new(format!("s.{f}"), 10),
             Op::SubInput(name) => Ex::new(name.clone(), 10),
             Op::Property(name) => match self.ir.g.property(name) {
+                // A tile's tag is its place in the atlas, not an instance slot: a thumbnail reads
+                // the default.
+                Some(Property::Instance { default, .. }) if self.atlas => {
+                    Ex::new(default.wesl(), 10)
+                }
                 Some(Property::Instance { .. }) => {
                     Ex::new(format!("{module}::instance_at(in.tag).{name}"), 10)
                 }
@@ -930,17 +966,21 @@ impl<'a, 'b> Gen<'a, 'b> {
             o if o.sample().is_some() => {
                 let (tex, sampler) = self.texture(&args[0]);
                 let (dim, level) = o.sample().expect("a sampling op");
-                // The light loop is non-uniform control flow, where `textureSample`'s implicit
-                // derivatives are undefined: a sample in a light chain is a sample of mip 0.
+                // The light loop and a thumbnail atlas's `switch` are non-uniform control flow,
+                // where `textureSample`'s implicit derivatives are undefined: a sample there is
+                // of a level (mip 0 in a light chain; in an atlas the level a 64 px tile reads).
                 let lit_chain = matches!(self.kind, ChainKind::Light | ChainKind::Ambient);
+                let lod = self.atlas && !level && dim == crate::ty::Dim::D2;
+                let explicit = lit_chain || self.atlas;
                 let mut e = Ex::new(
-                    if level || lit_chain {
+                    if level || explicit {
                         "textureSampleLevel("
                     } else {
                         "textureSample("
                     },
                     10,
                 );
+                let tex_text = tex.text.clone();
                 e.push(tex, false);
                 e.push_str(", ");
                 e.push(sampler, false);
@@ -959,7 +999,9 @@ impl<'a, 'b> Gen<'a, 'b> {
                     e.push_str(", ");
                     let l = self.arg(&args[next], 0, Side::Only);
                     e.push(l, false);
-                } else if lit_chain {
+                } else if lod {
+                    e.push_str(&format!(", pv_lod({tex_text})"));
+                } else if explicit {
                     e.push_str(", 0.0");
                 }
                 e.push_str(")");
@@ -1271,6 +1313,19 @@ impl<'a, 'b> Gen<'a, 'b> {
         }
     }
 
+    /// A texture node read at the fragment's `uv`, at the level a 64 px tile reads (a thumbnail of
+    /// a texture).
+    fn texel(&mut self, a: &Arg) -> Ex {
+        let (tex, sampler) = self.texture(a);
+        let t = tex.text.clone();
+        let mut e = Ex::new("textureSampleLevel(", 10);
+        e.push(tex, false);
+        e.push_str(", ");
+        e.push(sampler, false);
+        e.push_str(&format!(", in.uv, pv_lod({t}))"));
+        e
+    }
+
     /// `Expression`: the user's text with the words `a`..`d` replaced by the inputs.
     fn expression(&mut self, _n: usize, code: &str, args: &[Arg]) -> Ex {
         let ports = ["a", "b", "c", "d"];
@@ -1303,29 +1358,34 @@ impl<'a, 'b> Gen<'a, 'b> {
     }
 }
 
-/// A value shaped into a `vec3<f32>` for a preview.
+/// A value shaped into the `vec3<f32>` (or the `f32` alpha) a preview stores.
 fn shape_root(ex: Ex, shape: RootShape) -> Ex {
+    fn wrap(pre: &str, ex: Ex, post: &str) -> Ex {
+        let mut e = Ex::new(pre, 10);
+        e.push(ex, false);
+        e.push_str(post);
+        e
+    }
+    fn member(ex: Ex, m: &str) -> Ex {
+        let paren = ex.prec < 10;
+        let mut e = Ex::new("", 10);
+        e.push(ex, paren);
+        e.push_str(m);
+        e
+    }
     match shape {
         RootShape::Keep => ex,
-        RootShape::Splat => {
-            let mut e = Ex::new("vec3<f32>(", 10);
-            e.push(ex, false);
-            e.push_str(")");
-            e
-        }
-        RootShape::PadZ => {
-            let mut e = Ex::new("vec3<f32>(", 10);
-            e.push(ex, false);
-            e.push_str(", 0.0)");
-            e
-        }
-        RootShape::Xyz => {
-            let paren = ex.prec < 10;
-            let mut e = Ex::new("", 10);
-            e.push(ex, paren);
-            e.push_str(".xyz");
-            e
-        }
+        RootShape::Splat => wrap("vec3<f32>(", ex, ")"),
+        RootShape::PadZ => wrap("vec3<f32>(", ex, ", 0.0)"),
+        RootShape::Xyz | RootShape::TexelRgb => member(ex, ".xyz"),
+        RootShape::W | RootShape::TexelA => member(ex, ".w"),
+        RootShape::SplatInt => wrap("vec3<f32>(f32(", ex, "))"),
+        RootShape::SplatBool => wrap("vec3<f32>(select(0.0, 1.0, ", ex, "))"),
+        RootShape::CastVec(n) => match n {
+            2 => wrap("vec3<f32>(vec2<f32>(", ex, "), 0.0)"),
+            3 => wrap("vec3<f32>(", ex, ")"),
+            _ => member(wrap("vec4<f32>(", ex, ")"), ".xyz"),
+        },
     }
 }
 
