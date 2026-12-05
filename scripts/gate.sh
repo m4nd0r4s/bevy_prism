@@ -209,6 +209,7 @@ example_iters() {  # name check
     vfx_inspector:1) echo 1500;;
     graph_editor:1) echo 4800;;
     graph_basics:1) echo 1800;;
+    physarum:*) echo 300;;
     rock:*|grass:*|material_lab:*) echo 600;;
     *) echo 200;;
   esac
