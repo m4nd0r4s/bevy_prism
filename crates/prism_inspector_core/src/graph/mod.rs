@@ -47,8 +47,9 @@ pub use editor::{
     Session, Source, Target, WireRef, has_comments, valid_swizzle, wires_of,
 };
 pub use preview::{
-    ATLAS_LAYER, DEFAULT_CAP, GraphPreviews, MAX_TILES, NodeLook, NodeOpts, NodeSlot, PreviewCommand,
-    PreviewStats, ThumbShape, ThumbSize, ThumbStatus, default_shape, eye_default, light_dir,
+    ATLAS_LAYER, DEFAULT_CAP, GraphPreviews, MAX_TILES, NodeLook, NodeOpts, NodeSlot,
+    PreviewCommand, PreviewStats, ThumbShape, ThumbSize, ThumbStatus, default_shape, eye_default,
+    light_dir,
 };
 pub use problems::{Fix, Problem, ProblemSource, counts, problems};
 pub use properties::{
