@@ -10,7 +10,7 @@ use std::hash::{Hash, Hasher};
 use bevy::color::Luminance;
 use bevy::prelude::*;
 use bevy::text::{FontSize, FontSource};
-use bevy::ui::{ComputedNode, ComputedUiRenderTargetInfo, UiScale, UiTransform};
+use bevy::ui::{ComputedNode, UiTransform};
 use bevy::window::PrimaryWindow;
 use prism_asset::NodeLibrary;
 use prism_inspector_core::graph::{
@@ -868,26 +868,21 @@ pub(crate) fn sync_canvas(
     library: Option<Res<NodeLibrary>>,
     fonts: Option<Res<InspectorFonts>>,
     windows: Query<&Window, With<PrimaryWindow>>,
-    mut canvases: Query<(
-        &mut NodeCanvas,
-        Option<&ComputedNode>,
-        Option<&ComputedUiRenderTargetInfo>,
-    )>,
-    ui_scale: Option<Res<UiScale>>,
+    mut canvases: Query<(&mut NodeCanvas, Option<&ComputedNode>)>,
     mut nodes: Query<&mut Node>,
     mut materials: ResMut<Assets<WireMaterial>>,
 ) {
     let Some(fonts) = fonts else { return };
     let fonts = &*fonts;
     let sf = windows.single().map_or(1.0, Window::scale_factor);
-    for (mut c, computed, target) in &mut canvases {
+    for (mut c, computed) in &mut canvases {
         if let Some(cn) = computed {
-            // Physical px to the UI's logical px (what `Val::Px` and `UiTransform` use): the render
-            // target's scale factor times `UiScale`.
-            let k = target.map_or(cn.inverse_scale_factor, |t| {
-                1.0 / (t.scale_factor() * ui_scale.as_ref().map_or(1.0, |u| u.0)).max(1e-3)
-            });
-            let s = cn.size() * k;
+            // Physical px to the UI's logical px (what `Val::Px` and `UiTransform` use).
+            // `inverse_scale_factor` is one over the render target's scale factor **times
+            // `UiScale`** (checked at scale factor 2 with a `UiScale` of 1.5 by
+            // `tests/node_canvas_pointer.rs`, prism-c9z.60: G5 divided by `UiScale` a second time
+            // and the canvas believed its viewport smaller than it is).
+            let s = cn.size() * cn.inverse_scale_factor;
             if s.x > 1.0 && s.y > 1.0 && s != c.size {
                 c.size = s;
             }

@@ -208,3 +208,227 @@ fn the_tab_lists_graphs_opens_one_and_the_canvas_overlay_opens_and_closes_with_e
     gpu.world_mut().write_message(RescanPgraph);
     gpu.update_n(5);
 }
+
+// --- Session G6: the tools of the tab --------------------------------------------------------
+
+use std::sync::Arc;
+
+use bevy::asset::AssetPath;
+use bevy::ui_widgets::{Activate, ValueChange};
+use prism_asset::{MatSaveStore, MatStore};
+use prism_inspector::panels::nodes::{CodeLineText, NodesTools};
+use prism_inspector::widgets::node_canvas::controls::NodeControl;
+use prism_inspector_core::graph::ControlTarget;
+use prism_nodes::Lit;
+
+struct MemStore(prism_test::HotAssets);
+
+impl MatStore for MemStore {
+    fn read(&self, path: &AssetPath<'_>) -> Result<String, String> {
+        self.0
+            .read(&path.path().to_string_lossy())
+            .ok_or_else(|| format!("{path}: does not exist"))
+    }
+    fn write(&self, path: &AssetPath<'_>, text: &str) -> Result<(), String> {
+        self.0.write(&path.path().to_string_lossy(), text);
+        Ok(())
+    }
+}
+
+/// An unlit graph with a type error on `out.roughness` (a Color into an f32) and a Const.
+const BROKEN: &str = r#"Graph(
+    version: 1, kind: Surface, contract: "surface@1", name: "broken", host: None,
+    settings: (model: Unlit, blend: Opaque, cull: Back, double_sided: false, prepass: true, shadows: true),
+    properties: [Param(name: "gain", ty: F32, default: 1.0, ui: Range(0.0, 2.0))],
+    nodes: [
+        (id: "k", op: Const(Rgba(1.0, 0.0, 0.0, 1.0)), at: (0, 0)),
+        (id: "out", op: SurfaceOutput, in: (roughness: From("k")), at: (300, 0)),
+    ],
+)
+"#;
+
+fn label_button(gpu: &mut GpuTestContext, label: &str) -> Entity {
+    let w = gpu.world_mut();
+    let mut q = w.query::<(Entity, &Text)>();
+    let texts: Vec<Entity> = q
+        .iter(w)
+        .filter(|(_, t)| t.0 == label)
+        .map(|(e, _)| e)
+        .collect();
+    for mut e in texts {
+        loop {
+            if w.get::<bevy::ui_widgets::Button>(e).is_some() {
+                return e;
+            }
+            match w.get::<ChildOf>(e) {
+                Some(p) => e = p.parent(),
+                None => break,
+            }
+        }
+    }
+    panic!("no button `{label}`");
+}
+
+fn press(gpu: &mut GpuTestContext, label: &str) {
+    let e = label_button(gpu, label);
+    gpu.world_mut().trigger(Activate { entity: e });
+    gpu.update_n(3);
+}
+
+fn all_text(gpu: &mut GpuTestContext) -> Vec<String> {
+    let w = gpu.world_mut();
+    let mut q = w.query::<&Text>();
+    q.iter(w).map(|t| t.0.clone()).collect()
+}
+
+fn control(gpu: &mut GpuTestContext, t: ControlTarget) -> Entity {
+    let w = gpu.world_mut();
+    let mut q = w.query::<(Entity, &NodeControl)>();
+    q.iter(w)
+        .find(|(_, c)| c.target == t)
+        .map(|(e, _)| e)
+        .unwrap_or_else(|| panic!("no control {t:?}"))
+}
+
+#[test]
+fn problems_code_and_selection_in_the_tab_and_a_fix_one_click_away() {
+    let Some(mut gpu) = setup("tab_problems") else {
+        return;
+    };
+    let fs = gpu.hot_assets().unwrap().clone();
+    fs.write("materials/broken.pgraph", BROKEN);
+    gpu.update_n(2);
+    gpu.world_mut()
+        .write_message(InspectorUiCommand::Show(Panel::Nodes));
+    gpu.world_mut().write_message(NodesPanelCommand::Open {
+        path: "materials/broken.pgraph".into(),
+    });
+    gpu.update_until("the graph opens", 300, |w| {
+        w.resource::<GraphEditor>().current().is_some()
+    });
+    gpu.update_n(4);
+    // Problems: the error, with the node and the port it names.
+    let texts = all_text(&mut gpu);
+    assert!(texts.iter().any(|t| t.starts_with("Problems (1 errors")), "{:?}", texts.iter().filter(|t| t.starts_with("Problems")).collect::<Vec<_>>());
+    assert!(texts.iter().any(|t| t.contains("`SurfaceOutput` input `roughness`")), "the message");
+    // Clicking the entry selects the node and opens the canvas on it (framed).
+    press(&mut gpu, "Select node `out`, port `roughness`");
+    gpu.update_n(4);
+    let s = gpu.world().resource::<GraphEditor>().current().unwrap();
+    assert_eq!(s.selection.nodes.iter().collect::<Vec<_>>(), ["out"]);
+    assert!(gpu.world().resource::<NodesUi>().canvas_open, "the canvas opened to show it");
+    let texts = all_text(&mut gpu);
+    assert!(texts.iter().any(|t| t.starts_with("Node `out`")), "the node's section");
+    // The node carries a badge on the canvas.
+    let badges = {
+        let w = gpu.world_mut();
+        let mut q = w.query::<&prism_inspector::widgets::node_canvas::NodeBadge>();
+        q.iter(w).count()
+    };
+    assert_eq!(badges, 1, "one node has a problem");
+    // Fix the type: a Swizzle would do, here just wire a number into roughness through the model.
+    gpu.world_mut().write_message(NodesPanelCommand::SetConst {
+        node: "out".into(),
+        port: Some("roughness".into()),
+        value: Lit::F32(0.4),
+        is_final: true,
+    });
+    gpu.update_n(4);
+    let texts = all_text(&mut gpu);
+    assert!(texts.iter().any(|t| t.starts_with("Problems (0 errors")), "the list follows the graph");
+    assert!(texts.iter().any(|t| t == "no problems"));
+    // Code: "Show code" on the selected node expands the view and marks its lines.
+    gpu.world_mut().write_message(NodesPanelCommand::Select {
+        nodes: vec!["out".into()],
+        extend: false,
+    });
+    gpu.update_n(2);
+    press(&mut gpu, "Show code");
+    gpu.update_n(3);
+    assert!(gpu.world().resource::<NodesTools>().code_open);
+    let lines = {
+        let w = gpu.world_mut();
+        let mut q = w.query::<(&CodeLineText, &BackgroundColor)>();
+        q.iter(w).map(|(_, b)| b.0 != Color::NONE).collect::<Vec<_>>()
+    };
+    assert!(lines.len() > 5, "the generated module is listed ({} lines)", lines.len());
+    assert!(lines.iter().any(|h| *h), "the selected node's lines are marked");
+}
+
+#[test]
+fn the_tab_edits_properties_settings_pause_and_saves() {
+    let Some(mut gpu) = setup("tab_edit") else {
+        return;
+    };
+    let fs = gpu.hot_assets().unwrap().clone();
+    gpu.world_mut()
+        .insert_resource(MatSaveStore(Arc::new(MemStore(fs.clone()))));
+    gpu.world_mut()
+        .insert_resource(prism_inspector_core::graph::GraphClipboard { system: false });
+    gpu.world_mut()
+        .write_message(InspectorUiCommand::Show(Panel::Nodes));
+    gpu.world_mut().write_message(NodesPanelCommand::Open {
+        path: "materials/demo.pgraph".into(),
+    });
+    gpu.update_until("the graph opens", 300, |w| {
+        w.resource::<GraphEditor>().current().is_some()
+    });
+    gpu.update_n(4);
+    let g = |gpu: &GpuTestContext| gpu.world().resource::<GraphEditor>().current().unwrap().graph.clone();
+    // A default is a number input of the property.
+    let d = control(
+        &mut gpu,
+        ControlTarget::Prop {
+            name: "gain".into(),
+            part: prism_inspector_core::graph::PropertyPart::Default,
+        },
+    );
+    gpu.world_mut().trigger(ValueChange { source: d, value: 1.75f32, is_final: true });
+    gpu.update_n(3);
+    assert!(matches!(g(&gpu).property("gain"), Some(prism_nodes::Property::Param { default: Lit::F32(x), .. }) if *x == 1.75));
+    // A setting is a checkbox; a rename is text that commits when it loses the focus.
+    let ds = control(
+        &mut gpu,
+        ControlTarget::Setting {
+            part: prism_inspector_core::graph::SettingsPart::DoubleSided,
+        },
+    );
+    gpu.world_mut().trigger(ValueChange { source: ds, value: true, is_final: true });
+    gpu.update_n(3);
+    assert!(g(&gpu).settings.double_sided);
+    let name = control(&mut gpu, ControlTarget::PropName { name: "gain".into() });
+    gpu.world_mut()
+        .get_mut::<bevy::text::EditableText>(name)
+        .unwrap()
+        .editor_mut()
+        .set_text("strength");
+    gpu.world_mut().trigger(bevy::input_focus::FocusLost { entity: name });
+    gpu.update_n(4);
+    assert!(g(&gpu).property("strength").is_some() && g(&gpu).property("gain").is_none());
+    // "Add property" adds one (a name that is free); the tab then has a field for it.
+    press(&mut gpu, "Add property");
+    assert_eq!(g(&gpu).properties.len(), 3);
+    gpu.update_n(3);
+    let n = g(&gpu).properties[2].name().to_string();
+    control(&mut gpu, ControlTarget::PropName { name: n });
+    // Pause compile is a checkbox.
+    let pause = {
+        let w = gpu.world_mut();
+        let mut q = w.query_filtered::<Entity, With<prism_inspector::panels::nodes::PauseCheckbox>>();
+        q.iter(w).next().unwrap()
+    };
+    gpu.world_mut().trigger(ValueChange { source: pause, value: true, is_final: true });
+    gpu.update_n(2);
+    assert!(gpu.world().resource::<GraphEditor>().paused);
+    gpu.world_mut().trigger(ValueChange { source: pause, value: false, is_final: true });
+    gpu.update_n(2);
+    // The Save button writes the canonical text and the tab says it is saved.
+    assert!(gpu.world().resource::<GraphEditor>().current().unwrap().dirty());
+    press(&mut gpu, "Save (Cmd+S)");
+    gpu.update_n(3);
+    let text = fs.read("materials/demo.pgraph").unwrap();
+    assert!(text.contains("strength") && text.contains("double_sided: true"), "{text}");
+    assert!(!gpu.world().resource::<GraphEditor>().current().unwrap().dirty());
+    let texts = all_text(&mut gpu);
+    assert!(texts.iter().any(|t| t.contains("· saved")), "{:?}", texts.iter().filter(|t| t.contains("materials/demo")).collect::<Vec<_>>());
+}

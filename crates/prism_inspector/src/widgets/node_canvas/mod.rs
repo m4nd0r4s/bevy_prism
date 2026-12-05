@@ -46,6 +46,7 @@ use prism_nodes::Ty;
 
 use self::geom::NodeBox;
 pub use self::palette::{Palette, PaletteRequest};
+pub use self::sync::NodeBadge;
 pub use self::wire::{GridMaterial, WireMaterial};
 use super::style::InspectorFonts;
 
