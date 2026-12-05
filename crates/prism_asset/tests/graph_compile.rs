@@ -274,13 +274,11 @@ fn the_sample_has_one_text() {
     let read =
         |p: PathBuf| std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
     let golden = golden("moss_stone.pgraph");
-    for file in ["moss_stone.pgraph"] {
-        assert_eq!(
-            read(root.join("assets/materials").join(file)),
-            golden,
-            "assets/materials/{file}"
-        );
-    }
+    assert_eq!(
+        read(root.join("assets/materials/moss_stone.pgraph")),
+        golden,
+        "assets/materials/moss_stone.pgraph"
+    );
     for file in [
         "moss_stone.pgraph",
         "moss_stone_ref.wesl",

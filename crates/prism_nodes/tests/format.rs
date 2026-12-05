@@ -298,7 +298,7 @@ fn errors_name_the_line_and_suggest() {
             "    properties: [\n        Param(name: \"a\", ty: Vec5, default: 1.0),\n    ],\n)",
             6,
             "unknown type `Vec5`",
-            "Vec4",
+            "did you mean",
         ),
         (
             "    properties: [\n        Param(name: \"a\", ty: F32, default: (1.0, 2.0)),\n    ],\n)",

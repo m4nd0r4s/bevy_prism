@@ -110,10 +110,17 @@ fn differing(a: &Image, b: &Image) -> (usize, usize) {
     if da.len() != db.len() {
         return (usize::MAX, n);
     }
-    let bad = da.chunks_exact(4).zip(db.chunks_exact(4)).filter(|(x, y)| x != y).count();
+    let bad = da
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(db.as_chunks::<4>().0.iter())
+        .filter(|(x, y)| x != y)
+        .count();
     (bad, n)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn verify(
     mut commands: Commands,
     mut caps: ResMut<ExampleCaptures>,
