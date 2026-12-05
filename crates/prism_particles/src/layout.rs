@@ -798,7 +798,7 @@ pub trait ParticleLayout: Sized + Send + Sync + 'static {
 
 /// The default layout, with v1's fields: `pos`, `age`, `vel`, `life`, `color`, `size` and a free
 /// `custom: vec4`, plus `rotation`. It is also the GPU struct [`Particle`], and its WESL module
-/// is `bevy_prism::vfx` (what v1 modules import).
+/// is `bevy_prism::vfx`.
 pub type StdParticle = Particle;
 
 impl ParticleLayout for Particle {
@@ -845,20 +845,6 @@ impl ParticleLayout for Particle {
             ParticleCore::new(self.pos, self.age, self.vel, self.life),
             ParticleLook::new(self.color, self.size, self.rotation, self.custom),
         )
-    }
-
-    fn wesl() -> String {
-        // The v1 contract (`bevy_prism::vfx`): the generated module plus the helpers v1 modules
-        // imported from it.
-        let imports = "import bevy_prism::particles::random::{\n    hash_seed as lib_hash_seed, random as lib_random, random3 as lib_random3,\n    random_direction as lib_random_direction, random_in_sphere as lib_random_in_sphere,\n};\n";
-        let mut s = Self::desc().wesl().replacen(
-            "import bevy_prism::particles::types;\n",
-            &format!("import bevy_prism::particles::types;\n{imports}"),
-            1,
-        );
-        s.push('\n');
-        s.push_str(include_str!("wesl/vfx_compat.wesl"));
-        s
     }
 }
 

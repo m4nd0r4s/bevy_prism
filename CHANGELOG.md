@@ -4,6 +4,13 @@ All notable changes to Prism. The format follows [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Removed
+
+- The v1 particle names that 0.6.0 kept as deprecated for one release (prism-3xc.20): `#[derive(VfxModule)]` and the `#[vfx(..)]` spelling (use `ParticleModule` and `#[particles(..)]`), the `VfxModule` trait and `VfxInfo`, and `VfxMaterial` (use `ParticleMaterial`).
+- The `Curve` and `Gradient` deprecated aliases of `ParticleCurve` and `ParticleGradient` (V3 kept them for one release).
+- WESL: the v1 helper wrappers in `bevy_prism::vfx` (`random`, `random3`, `random_direction`, `random_in_sphere`, `hash_seed`: import them from `bevy_prism::particles::random`) and the `bevy_prism::vfx::draw` alias (use `bevy_prism::particles::draw`). The default layout's module (`bevy_prism::vfx::{Particle, SpawnInput, UpdateInput, life01, ..}`) is unchanged. Migration table in [`docs/guide/vfx.md`](docs/guide/vfx.md#9-migrating-from-vfxmodule).
+- Not removed: `ParticleEffect` (a deprecated wrapper, still used by tests and two examples) and the plain `Vfx*` aliases of the engine types that it speaks; prism-3xc.23 tracks them.
+
 ## [0.6.0] — VFX & particles
 
 VFX & particles: sessions V1, "Core DX" (prism-9g0.2), V2, "Instances" (prism-9g0.3 and prism-9g0.14), V3, "Renderers" (prism-9g0.4), V4, "Systems" (prism-9g0.5, prism-9g0.30 and prism-9g0.15) V5, "World" (prism-9g0.6 with prism-9g0.12, 9g0.16, 9g0.25, 9g0.26 and 9g0.48) and V6, "Tools" (prism-9g0.7 with 9g0.7.1, 9g0.7.2, 9g0.7.3, 9g0.27 and 9g0.49), then the polish session prism-9g0.33 in three passes ("GPU, render and world", "modules, assets and systems", "inspector, editors and the final gate"). Design in [`docs/vfx-particles-proposal.md`](docs/vfx-particles-proposal.md), deviations in its "Deviations (V1)" to "Deviations (V6)" sections, guide in [`docs/guide/vfx.md`](docs/guide/vfx.md).

@@ -186,7 +186,7 @@ fn post_view_z(ndc_depth: f32) -> f32 {
 }
 
 // The view's camera (both backends): world position and axes (`world_from_view`). Usable in a
-// material's `vertex()` (prism_vfx billboards, `bevy_prism::vfx::draw`).
+// material's `vertex()` (prism_vfx billboards, `bevy_prism::particles::draw`).
 fn camera_position() -> vec3<f32> {
     return view.world_position;
 }

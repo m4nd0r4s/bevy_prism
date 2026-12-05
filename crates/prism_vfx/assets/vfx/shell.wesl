@@ -1,5 +1,6 @@
 // Test: parent (sub-emitter) that flies and dies by `life`; the children spawn at its position.
-import bevy_prism::vfx::{Particle, SpawnInput, UpdateInput, random3};
+import bevy_prism::vfx::{Particle, SpawnInput, UpdateInput};
+import bevy_prism::particles::random::random3;
 import prism_generated::shell;
 
 fn spawn(in: SpawnInput) -> Particle {

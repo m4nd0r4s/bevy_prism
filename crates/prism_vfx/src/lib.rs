@@ -1,8 +1,7 @@
 //! The VFX lifecycle layer, over [`prism_particles`]: [`VfxPlayer`] plays an [`EmitterSet`] (one
 //! shot, looping, attached; graceful or immediate stop; prewarm, pause, seek), [`VfxCommands`]
 //! emits impacts and plays effects from gameplay, and the deprecated [`ParticleEffect`] component
-//! is kept for one release as a thin wrapper over a one-instance emitter type, together with the
-//! v1 names.
+//! is kept for one release as a thin wrapper over a one-instance emitter type.
 //!
 //! The simulation primitive (layouts, modules, curves and gradients, the block library, the
 //! arena of each emitter type and `StdParticleMaterial`) lives in `prism_particles` and is
@@ -79,38 +78,21 @@
 //!
 //! # Migrating from v1 (0.5)
 //!
+//! The v1 names were kept for one release (0.6) and are gone in 0.7:
+//!
 //! | v1 | Now |
 //! |---|---|
-//! | `#[derive(VfxModule)]`, `#[vfx(..)]` | `#[derive(ParticleModule)]`, `#[particles(..)]` (the old names still compile and warn) |
-//! | `VfxMaterial` | `ParticleMaterial` (the old trait still works and warns) |
-//! | `VfxSort`, `VfxCollision`, `VfxRender`, `VfxBuffers` | `ParticleSort`, `ParticleCollision`, `ParticleRender`, `ParticleBuffers` (the old names are aliases) |
+//! | `#[derive(VfxModule)]`, `#[vfx(..)]` | `#[derive(ParticleModule)]`, `#[particles(..)]` |
+//! | `VfxModule` (trait), `VfxInfo` | `ParticleModule`, `ParticleInfo` |
+//! | `VfxMaterial` | `ParticleMaterial` |
+//! | `VfxSort`, `VfxCollision`, `VfxRender`, `VfxBuffers`, `VfxCollide`, `VfxSystems` | `ParticleSort`, `ParticleCollision`, `ParticleRender`, `ParticleBuffers`, `ParticleCollide`, `ParticleSystems` (the old names are plain aliases, not deprecated: `ParticleEffect` still speaks them) |
+//! | `prism_particles::{Curve, Gradient}` | `ParticleCurve`, `ParticleGradient` |
 //! | `ParticleEffect` | `Emitter` + `VfxPlayer` (`ParticleEffect` still works as a deprecated one-instance wrapper) |
-//! | WESL `bevy_prism::vfx::*` | unchanged for the default layout; the blocks are in `bevy_prism::particles::*` |
+//! | WESL `bevy_prism::vfx::{random, random3, random_direction, random_in_sphere, hash_seed}` | `bevy_prism::particles::random::*` |
+//! | WESL `bevy_prism::vfx::draw` | `bevy_prism::particles::draw` |
 //!
-//! The v1 names keep compiling and say what to use instead:
-//!
-//! ```
-//! #![allow(deprecated)]
-//! use bevy::prelude::*;
-//! use prism_vfx::prelude::*;
-//!
-//! #[derive(VfxModule, Asset, TypePath, Clone)]
-//! #[vfx(shader = "vfx/sparks.wesl", capacity = 8)]
-//! struct Old { #[param] gravity: f32 }
-//!
-//! fn registered<M: ParticleModule>() {}
-//! registered::<Old>(); // the same type, the standard layout
-//! ```
-//!
-//! ```compile_fail
-//! #![deny(deprecated)]
-//! use bevy::prelude::*;
-//! use prism_vfx::prelude::*;
-//!
-//! #[derive(VfxModule, Asset, TypePath, Clone)] // error: use of deprecated macro `VfxModule`
-//! #[vfx(shader = "vfx/sparks.wesl", capacity = 8)]
-//! struct Old { #[param] gravity: f32 }
-//! ```
+//! `bevy_prism::vfx::{Particle, SpawnInput, UpdateInput, life01, ..}` (the default layout's module)
+//! is unchanged.
 //!
 //! # Boundary
 //!
@@ -143,7 +125,6 @@ pub use player::{
     EmitterSet, PlayVfx, StopMode, VfxCommands, VfxPart, VfxPlayer, VfxPlayerSystems, VfxSource,
     VfxState, player_instances,
 };
-pub use prism_macros::VfxModule;
 pub use prism_particles::{self as particles, *};
 pub use quality::{Lod, QualityLevel, VfxQuality};
 pub use ron::{MaterialEntry, VfxError, VfxLoader, VfxMaterialAppExt, VfxRegistries};
@@ -167,17 +148,6 @@ pub type VfxBuffers = ParticleBuffers;
 pub type VfxCollide = ParticleCollide;
 /// The v1 name of [`ParticleSystems`].
 pub type VfxSystems = ParticleSystems;
-/// The v1 name of [`ParticleInfo`].
-#[deprecated(note = "renamed to `ParticleInfo`")]
-pub type VfxInfo = ParticleInfo;
-
-/// The v1 name of [`ParticleModule`], kept for one release: every `ParticleModule` is a
-/// `VfxModule`.
-#[deprecated(note = "renamed to `ParticleModule`")]
-pub trait VfxModule: ParticleModule {}
-
-#[allow(deprecated)]
-impl<M: ParticleModule> VfxModule for M {}
 
 /// [`App`] extension for registering effect types.
 pub trait VfxModuleAppExt {
@@ -244,8 +214,6 @@ impl Plugin for PrismVfxPlugin {
 pub mod prelude {
     #[allow(deprecated)]
     pub use crate::ParticleEffect;
-    #[allow(deprecated)]
-    pub use crate::VfxModule;
     pub use crate::{
         CameraShake, CameraShakeTrack, ColorSource, DecalTrack, EmitterSet, EventTrack,
         FlashMaterial, FlashParam, FlashShape, LightTrack, Lod, MeshFlashTrack, ParamValue,

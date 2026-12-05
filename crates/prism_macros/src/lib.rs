@@ -1,6 +1,6 @@
 //! Prism's procedural macros: `GpuType`, `gpu_type`, `Kernel`, `SurfaceMaterial`,
 //! `SurfaceMaterial2d`, `SpriteSurface`, `PostProcessMaterial`, `ParticleModule`,
-//! `ParticleLayout`, the deprecated `VfxModule` and `prism_test`.
+//! `ParticleLayout` and `prism_test`.
 //!
 //! This crate only wires the entry points (`#[proc_macro_*]`) to the implementation modules.
 //! The usage documentation lives on the reexports in `prism_gpu` and `prism_compute`.
@@ -169,14 +169,12 @@ pub fn derive_post_process_material(input: TokenStream) -> TokenStream {
 }
 
 /// Derives `ParticleModule` (a `prism_particles` simulation type):
-/// `#[particles(layout, shader, capacity, collide, name, integrate)]` (`#[vfx(..)]` is the old
-/// spelling) and `#[param]`, `#[curve]`, `#[gradient]` and `#[mesh_sampler]` fields; see
-/// `prism_particles`.
+/// `#[particles(layout, shader, capacity, collide, name, integrate)]` and `#[param]`, `#[curve]`,
+/// `#[gradient]` and `#[mesh_sampler]` fields; see `prism_particles`.
 #[proc_macro_derive(
     ParticleModule,
     attributes(
         particles,
-        vfx,
         param,
         texture,
         storage,
@@ -202,35 +200,6 @@ pub fn derive_particle_module(input: TokenStream) -> TokenStream {
 #[proc_macro_derive(ParticleLayout, attributes(particle, layout))]
 pub fn derive_particle_layout(input: TokenStream) -> TokenStream {
     particle_layout::derive(input.into()).into()
-}
-
-/// The v1 name of `ParticleModule`, kept for one release: expands to the same code (`#[vfx(..)]`
-/// is accepted as `#[particles(..)]`) and warns that it is deprecated.
-#[deprecated(
-    note = "renamed to `ParticleModule` (`#[derive(ParticleModule)]`, `#[particles(..)]`)"
-)]
-#[proc_macro_derive(
-    VfxModule,
-    attributes(
-        vfx,
-        particles,
-        param,
-        texture,
-        storage,
-        storage_texture,
-        variant,
-        blend,
-        instance,
-        view,
-        weight,
-        order,
-        curve,
-        gradient,
-        mesh_sampler
-    )
-)]
-pub fn derive_vfx_module(input: TokenStream) -> TokenStream {
-    particle_module::derive(input.into()).into()
 }
 
 /// Headless GPU test: `#[prism_test] fn t(gpu: &mut GpuTestContext) { .. }`, with an automatic

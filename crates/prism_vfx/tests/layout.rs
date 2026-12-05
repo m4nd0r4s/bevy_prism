@@ -1,7 +1,6 @@
 //! Layouts, modules, curves and gradients end to end (VFX session V1): a custom
 //! `#[derive(ParticleLayout)]` with every role and custom attributes of several types, a module
-//! with `#[curve]` and `#[gradient]` fields, a layout with no velocity, and the deprecated v1
-//! names. The particles are simulated on the GPU and read back as the layout's own Rust struct.
+//! with `#[curve]` and `#[gradient]` fields, a layout with no velocity. The particles are simulated on the GPU and read back as the layout's own Rust struct.
 #![allow(deprecated)] // these tests drive the `ParticleEffect` wrapper
 
 use std::time::Duration;
@@ -277,30 +276,4 @@ fn a_module_and_its_layout_cannot_share_a_name() {
         x: f32,
     }
     App::new().add_particle_module::<ClashModule>();
-}
-
-/// The v1 names: `VfxModule`, `#[vfx(..)]` and `VfxMaterial` still compile (with deprecation
-/// warnings) and mean the same thing.
-#[allow(deprecated)]
-mod v1_names {
-    use super::*;
-
-    #[derive(VfxModule, Asset, TypePath, Clone)]
-    #[vfx(shader = "vfx/steady.wesl", capacity = 64)]
-    pub struct Old {
-        #[param]
-        pub life: f32,
-    }
-
-    #[test]
-    fn a_v1_module_is_a_particle_module_with_the_standard_layout() {
-        fn is_particle_module<M: ParticleModule<Layout = StdParticle>>() {}
-        is_particle_module::<Old>();
-        fn is_vfx_module<M: VfxModule>() {}
-        is_vfx_module::<Old>();
-        assert_eq!(Old::info().capacity, 64);
-        assert_eq!(Old::NAME, "old");
-        assert_eq!(Old::MODULE, "prism_generated::old");
-        assert!(Old::info().integrate);
-    }
 }

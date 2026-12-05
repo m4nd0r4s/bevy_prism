@@ -6,7 +6,7 @@
 //! | Piece | What it is |
 //! |---|---|
 //! | [`ParticleLayout`] | The attributes each particle carries. `#[derive(ParticleLayout)]`, the only new derive of the feature (a data derive, like `GpuType`). Decides the hot/cold split and generates the WESL struct. [`StdParticle`] is the default. |
-//! | [`ParticleModule`] | The logic: WESL `spawn()` and `update()`, `#[param]` parameters, `#[curve]` and `#[gradient]` fields. `#[derive(ParticleModule)]` (v1's `VfxModule`, renamed and extended). |
+//! | [`ParticleModule`] | The logic: WESL `spawn()` and `update()`, `#[param]` parameters, `#[curve]` and `#[gradient]` fields. `#[derive(ParticleModule)]`. |
 //! | [`ParticleCurve`], [`ParticleGradient`] | Over-life behaviour, baked to a 64-sample table on the GPU (see [`curve`]). |
 //! | the block library | `bevy_prism::particles::{random, math, shape, forces, over_life, orient, draw}`: small pure WESL functions. |
 //! | [`StdParticleMaterial`] | A `SurfaceMaterial` for every renderer: texture, flipbook, blend modes, soft fade, cheap lighting. |
@@ -101,8 +101,6 @@ pub use arena::{
     DefineError, EventStats, InstanceId, InstanceInput, InstanceReport, MAX_ROWS,
     ParticleDiagnostics, ParticleEvent, ParticleTypes, StartError, TypeCounters, TypeDiagnostics,
 };
-#[allow(deprecated)]
-pub use curve::{Curve, Gradient};
 pub use curve::{Interpolation, LUT_SAMPLES, ParticleCurve, ParticleGradient};
 pub use emitter::{Bounds, BudgetPolicy, Collide, Emitter, EmitterType, Spawn, SpawnKind};
 pub use entity::{
@@ -126,8 +124,6 @@ pub use pool::{
     ParticleRecipes, ParticleSort, ParticleSystems, slice_stride,
 };
 pub use prism_macros::{ParticleLayout, ParticleModule};
-#[allow(deprecated)]
-pub use render::VfxMaterial;
 pub use render::{ParticleMaterial, ParticleRender, ParticleShape, RenderInfo, Stretch};
 pub use types::{KeyId, Particle};
 pub use world::{
@@ -257,8 +253,6 @@ impl Plugin for PrismParticlesPlugin {
 
 /// The `prism_particles` user-facing API.
 pub mod prelude {
-    #[allow(deprecated)]
-    pub use crate::VfxMaterial;
     // `Spawn` is not here on purpose: `bevy::prelude` has its own `Spawn` (the ECS relationship
     // helper), and two glob imports of one name are ambiguous. Import it explicitly
     // (`use bevy_prism::particles::Spawn`), which takes precedence over both globs.

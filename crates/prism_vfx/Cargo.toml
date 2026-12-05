@@ -1,6 +1,6 @@
 [package]
 name = "prism_vfx"
-description = "VFX effect layer over prism_particles: the ParticleEffect emitter component (spawn rate, bursts, sub-emitters), counters and the deprecated v1 names."
+description = "VFX effect layer over prism_particles: the ParticleEffect emitter component (spawn rate, bursts, sub-emitters), counters and the deprecated wrapper."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

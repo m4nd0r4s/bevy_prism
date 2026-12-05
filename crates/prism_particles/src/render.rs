@@ -125,21 +125,6 @@ pub trait ParticleMaterial: SurfaceMaterial {
     fn set_render(&mut self, _info: &RenderInfo) {}
 }
 
-/// The v1 name of [`ParticleMaterial`], for one release. Implementing it still works (every
-/// `VfxMaterial` is a `ParticleMaterial` without extras).
-#[deprecated(note = "renamed to `ParticleMaterial`")]
-pub trait VfxMaterial: SurfaceMaterial {
-    /// Binds the effect's instance buffer (called once, when the effect is created).
-    fn set_instances(&mut self, instances: GpuBuffer<InstanceTransform>);
-}
-
-#[allow(deprecated)]
-impl<T: VfxMaterial> ParticleMaterial for T {
-    fn set_instances(&mut self, instances: GpuBuffer<InstanceTransform>) {
-        VfxMaterial::set_instances(self, instances);
-    }
-}
-
 /// What the pool hands to a renderer when it installs the material.
 pub(crate) struct DrawBuffers {
     pub draw: GpuBuffer<InstanceTransform>,

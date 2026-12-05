@@ -18,24 +18,7 @@
 //! ```
 //!
 //! Both are in the prelude: the `Particle` prefix keeps them clear of `bevy::prelude`'s own `Curve`
-//! trait and `Gradient` types. The V1 names `Curve` and `Gradient` stay for one release as
-//! deprecated type aliases (they still work, with a warning that names the new type):
-//!
-//! ```
-//! #![allow(deprecated)]
-//! use prism_particles::{Curve, Gradient, ParticleCurve, ParticleGradient};
-//!
-//! let old: Curve<f32> = Curve::constant(2.0);
-//! let new: ParticleCurve<f32> = old; // the same type
-//! assert_eq!(new.sample(0.5), 2.0);
-//! let _: ParticleGradient = Gradient::default();
-//! ```
-//!
-//! ```compile_fail
-//! #![deny(deprecated)]
-//! use prism_particles::Curve; // error: use of deprecated type alias `Curve`
-//! let _ = Curve::<f32>::constant(1.0);
-//! ```
+//! trait and `Gradient` types.
 //!
 //! # Representation on the GPU
 //!
@@ -546,14 +529,6 @@ impl ParticleCurve<f32> {
         Self::sample_table(lut, t)
     }
 }
-
-/// The V1 name of [`ParticleCurve`], for one release.
-#[deprecated(note = "renamed to `ParticleCurve` (`bevy::prelude` has its own `Curve` trait)")]
-pub type Curve<T = f32> = ParticleCurve<T>;
-
-/// The V1 name of [`ParticleGradient`], for one release.
-#[deprecated(note = "renamed to `ParticleGradient`")]
-pub type Gradient = ParticleGradient;
 
 /// A color as a function of `t` in `[0, 1]`, defined by keys; interpolated linearly in linear RGB
 /// (alpha included).

@@ -1,4 +1,4 @@
-// bevy_prism::particles::draw (also registered as bevy_prism::vfx::draw, the v1 name) — the particle
+// bevy_prism::particles::draw — the particle
 // vertex hooks: helpers for the `vertex()` of a SurfaceMaterial that draws particles. A particle
 // renderer is not a new contract (decision D8): the material is an ordinary `SurfaceMaterial`, and
 // its `vertex()` calls one of these to place each particle from the buffers the pool fills.

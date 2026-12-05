@@ -1,11 +1,8 @@
-//! `#[derive(ParticleModule)]` (VFX session V1; v1's `#[derive(VfxModule)]`, renamed and
-//! extended: `docs/phase-5-design.md` §5.2, prism-0cz.10).
+//! `#[derive(ParticleModule)]` (VFX session V1: `docs/phase-5-design.md` §5.2, prism-0cz.10).
 //!
 //! For `Sparks` (name `sparks`), generates `SparksParticleParams` (`#[gpu_type(auto_pad, uniform)]`
 //! with the `#[param]` fields and the baked tables of the `#[curve]`/`#[gradient]` fields, the
-//! `prism_generated::sparks::params` uniform) and the `impl ParticleModule`. `#[vfx(..)]` is
-//! accepted as the old spelling of `#[particles(..)]`; the deprecated `VfxModule` derive forwards
-//! here.
+//! `prism_generated::sparks::params` uniform) and the `impl ParticleModule`.
 
 use proc_macro2::{Span, TokenStream};
 use quote::quote_spanned;
@@ -156,7 +153,7 @@ fn expand(input: TokenStream) -> syn::Result<TokenStream> {
     for attr in input
         .attrs
         .iter()
-        .filter(|a| a.path().is_ident("particles") || a.path().is_ident("vfx"))
+        .filter(|a| a.path().is_ident("particles"))
     {
         attr.parse_nested_meta(|m| {
             if m.path.is_ident("shader") {
@@ -786,9 +783,9 @@ mod tests {
     }
 
     #[test]
-    fn the_old_spelling_and_the_default_layout() {
+    fn the_default_layout() {
         let out = text(derive(quote! {
-            #[vfx(shader = "vfx/sparks.wesl", capacity = 8)]
+            #[particles(shader = "vfx/sparks.wesl", capacity = 8)]
             struct Sparks { #[param] gravity: f32 }
         }));
         assert!(!out.contains("compile_error"), "{out}");

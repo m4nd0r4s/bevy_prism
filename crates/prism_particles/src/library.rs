@@ -13,7 +13,7 @@
 //! | `bevy_prism::particles::over_life` | `lut_coord`, `curve_sample`, `gradient_sample` (the tables of `#[curve]`/`#[gradient]`); `fade_in_out`, `scale_in_out`; `flipbook_frame`, `flipbook_frame_over_life` |
 //! | `bevy_prism::particles::orient` | `spin`, `face_velocity` (billboard angle), `align_to_axis`, `face_velocity_quat` (quaternions, xyzw) |
 //! | `bevy_prism::particles::view` | `sphere_in_view`: a bounding sphere against a view's frustum (the per-view culling of the draw kernels) |
-//! | `bevy_prism::particles::draw` | the particle vertex hooks: `billboard`, `billboard_rotated`, `stretched`, `oriented`, `mesh`, `ribbon`, and `particle_extras` / `particle_attrs` (also `bevy_prism::vfx::draw`, the v1 name) |
+//! | `bevy_prism::particles::draw` | the particle vertex hooks: `billboard`, `billboard_rotated`, `stretched`, `oriented`, `mesh`, `ribbon`, and `particle_extras` / `particle_attrs` |
 //! | `bevy_prism::particles::types` | the GPU types (`Particle`, `ParticleCore`, `ParticleLook`, `KeyId`) |
 //!
 //! Blocks are plain pure functions, not a framework: they compose with normal WESL, take vectors
@@ -69,7 +69,6 @@ pub const LIBRARY: &[(&str, &str)] = &[
         "bevy_prism::particles::draw",
         include_str!("wesl/draw.wesl"),
     ),
-    ("bevy_prism::vfx::draw", include_str!("wesl/draw.wesl")),
 ];
 
 /// Registers the [`LIBRARY`] modules (idempotent).

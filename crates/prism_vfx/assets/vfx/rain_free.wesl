@@ -1,5 +1,6 @@
 // Test: rain falling from a box above the floor (gravity); collision is handled by prism_vfx.
-import bevy_prism::vfx::{Particle, SpawnInput, UpdateInput, random3};
+import bevy_prism::vfx::{Particle, SpawnInput, UpdateInput};
+import bevy_prism::particles::random::random3;
 import prism_generated::rain_free;
 
 fn spawn(in: SpawnInput) -> Particle {

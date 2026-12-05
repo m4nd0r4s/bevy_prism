@@ -353,18 +353,20 @@ The readback has a cost (one command buffer per frame per type), so it only exis
 
 ## 9. Migrating from `VfxModule`
 
-Nothing breaks: the v1 names still compile, with a deprecation warning that says what to use.
+The v1 names were kept for one release (0.6, with a deprecation warning that said what to use) and **were removed in 0.7** (prism-3xc.20). A project that still uses one fails to compile or to load the shader; the table says what to write.
 
-| v1 (0.5) | Now (0.6) |
+| v1 (0.5) | Now (0.6 and later) |
 |---|---|
-| `#[derive(VfxModule)]` | `#[derive(ParticleModule)]` (the old derive forwards to it and warns) |
-| `#[vfx(shader, capacity, collide, name)]` | `#[particles(..)]` (`#[vfx(..)]` is still accepted) |
-| `impl VfxMaterial for M` | `impl ParticleMaterial for M` (every `VfxMaterial` is a `ParticleMaterial` without extras; the trait warns) |
-| `VfxSort`, `VfxCollision`, `VfxRender`, `VfxBuffers`, `VfxCollide` | `ParticleSort`, `ParticleCollision`, `ParticleRender`, `ParticleBuffers`, `ParticleCollide` (the old names are aliases) |
-| `VfxModule` (trait), `VfxInfo` | `ParticleModule`, `ParticleInfo` (deprecated aliases) |
-| WESL `bevy_prism::vfx::{Particle, SpawnInput, UpdateInput, random, random3, random_direction, random_in_sphere, hash_seed, life01}` | unchanged (the default layout's module); the new blocks are in `bevy_prism::particles::*` |
-| WESL `bevy_prism::vfx::draw::billboard` | unchanged; also `bevy_prism::particles::draw::billboard` and `billboard_rotated` |
-| `ParticleEffect` | a **deprecated thin wrapper** since V2: one private emitter type and one instance per entity. It keeps working (and its counters, `ParticleEffectStats` and `VfxRuntime`), but it does not batch: use `Emitter` + `VfxPlayer` (section 13). Removal with prism-3xc.20 |
+| `#[derive(VfxModule)]` | `#[derive(ParticleModule)]` |
+| `#[vfx(shader, capacity, collide, name)]` | `#[particles(..)]` |
+| `impl VfxMaterial for M` | `impl ParticleMaterial for M` |
+| `VfxSort`, `VfxCollision`, `VfxRender`, `VfxBuffers`, `VfxCollide` | `ParticleSort`, `ParticleCollision`, `ParticleRender`, `ParticleBuffers`, `ParticleCollide` (the old names are still plain aliases, not deprecated: `ParticleEffect` speaks them) |
+| `VfxModule` (trait), `VfxInfo` | `ParticleModule`, `ParticleInfo` |
+| `prism_particles::Curve`, `Gradient` (V1 names) | `ParticleCurve`, `ParticleGradient` |
+| WESL `bevy_prism::vfx::{random, random3, random_direction, random_in_sphere, hash_seed}` | `import bevy_prism::particles::random::{random, random3, ..};` |
+| WESL `bevy_prism::vfx::{Particle, SpawnInput, UpdateInput, life01, ..}` | unchanged (the default layout's module); the new blocks are in `bevy_prism::particles::*` |
+| WESL `bevy_prism::vfx::draw::billboard` | `bevy_prism::particles::draw::billboard` and `billboard_rotated` |
+| `ParticleEffect` | a **deprecated thin wrapper** since V2: one private emitter type and one instance per entity. It keeps working (and its counters, `ParticleEffectStats` and `VfxRuntime`), but it does not batch: use `Emitter` + `VfxPlayer` (section 13). Not removed with the other v1 names: it still drives many tests and the `vfx` and `particles` examples (prism-3xc.23) |
 | `Particle` has no `rotation` | `Particle.rotation` is new (it fits in the old padding, so the 80-byte layout is unchanged) |
 
 New: `ParticleModule` also accepts `#[curve]` and `#[gradient]` fields and `layout = ..`; `ParticleLayout`; the block library; `StdParticleMaterial`; `bevy_prism::noise::{perlin4, simplex4}`. Crate layout: `bevy_prism::particles` is `prism_particles` (the primitive) and `bevy_prism::vfx` is `prism_vfx` (which re-exports it).

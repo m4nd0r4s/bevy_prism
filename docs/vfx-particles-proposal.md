@@ -478,6 +478,7 @@ Same seed + same `dt` sequence = bit-identical particles on the same adapter. Go
 - `VfxModule` → `ParticleModule`: the same derive, renamed and extended, with `layout = StdParticle` by default. `VfxModule` (the trait and the derive) stays as a **deprecated alias for one release**, and `#[vfx(..)]` stays accepted as the old spelling of `#[particles(..)]`, so v1 modules keep compiling and only gain a deprecation note. `ParticleEffect` stays for one release as a thin wrapper around a one-emitter `VfxPlayer`, with deprecation notes.
 - `VfxMaterial` → `ParticleMaterial` (same shape, same `SurfaceMaterial` underneath; `VfxMaterial` stays as a deprecated alias for the same release).
 - WESL: `bevy_prism::vfx::*` keeps working as re-exports of `bevy_prism::particles::*` for one release.
+- **Removed in 0.7 (prism-3xc.20):** `VfxModule` (derive, `#[vfx(..)]`, trait), `VfxMaterial`, `VfxInfo`, the `Curve` and `Gradient` aliases, and the WESL helper wrappers and `bevy_prism::vfx::draw` alias. `ParticleEffect` and the plain `Vfx*` aliases stay (prism-3xc.23).
 - The `vfx` and `particles` examples are ported in the first wave and keep their PASS checks and the 3.68 ms budget.
 
 ## 6. Examples to ship
