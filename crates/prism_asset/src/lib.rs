@@ -17,6 +17,8 @@
 //! - [`pipelines_file`]: pipeline pre-warm and `prism_pipelines.ron`.
 //! - [`kernel_preset`]: `ComputeJob` presets in `.kernel.ron`.
 //! - [`gltf`]: remapping glTF materials to Prism materials.
+//! - `graph` (feature `graph`): the shader graph, `.pgraph` as a `Shader` and as a dynamic
+//!   material, and `graph:` in `.mat.ron` (`docs/shader-graph-proposal.md`).
 //!
 //! ```no_run
 //! use bevy::prelude::*;
@@ -52,6 +54,8 @@ pub mod dynamic;
 pub mod dynamic2d;
 pub mod error;
 pub mod gltf;
+#[cfg(feature = "graph")]
+pub mod graph;
 pub mod hot;
 pub mod kernel_preset;
 pub mod loader;
@@ -63,13 +67,15 @@ pub mod value;
 
 pub use dynamic::{
     DefConflict, DynamicAsset, DynamicDefs, DynamicMaterial3d, DynamicSurfaceDef,
-    DynamicSurfaceMaterial, DynamicSurfaceMaterialPlugin,
+    DynamicSurfaceMaterial, DynamicSurfaceMaterialPlugin, GraphSeed,
 };
 #[cfg(feature = "2d")]
 pub use dynamic2d::{
     DynamicDefs2d, DynamicMaterial2d, DynamicSurfaceMaterial2d, DynamicSurfaceMaterial2dPlugin,
 };
 pub use error::MatError;
+#[cfg(feature = "graph")]
+pub use graph::{GraphDiagnostics, GraphRegistry, PgraphPlugin};
 pub use hot::{
     HotReloadSettings, HotReloadStats, LoadLog, MatHotReloadPlugin, MaterialReloaded,
     touch_image_users,
@@ -99,6 +105,8 @@ pub mod prelude {
         DynamicMaterial2d, DynamicSurfaceMaterial2d, DynamicSurfaceMaterial2dPlugin,
     };
     pub use crate::gltf::{GltfRemap, GltfRemapAppExt, GltfRemapped, GltfTex, MaterialRef};
+    #[cfg(feature = "graph")]
+    pub use crate::graph::PgraphPlugin;
     pub use crate::kernel_preset::{KernelPresetJob, KernelPresetPlugin};
     pub use crate::pipelines_file::{PipelineRecord, PrewarmCommandsExt};
     pub use crate::registry::SurfaceMaterialAssetExt;

@@ -1,0 +1,6 @@
+// A child with overrides: `parent` and `graph:` compose like any other dynamic material.
+(
+    parent: "materials/moss_stone_mat.mat.ron",
+    params: ( moss_amount: 0.95, scale: 0.8 ),
+    variants: ( triplanar: false ),
+)

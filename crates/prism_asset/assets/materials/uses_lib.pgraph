@@ -1,0 +1,16 @@
+Graph(
+    version: 1,
+    kind: Surface,
+    contract: "surface@1",
+    name: "uses_lib",
+    host: None,
+    settings: (model: Lit, blend: Opaque, cull: Back, double_sided: false, prepass: true, shadows: true),
+    properties: [
+        Param(name: "gain", ty: F32, default: 1.0),
+    ],
+    nodes: [
+        (id: "gain", op: Property("gain"), at: (0, 0)),
+        (id: "out", op: SurfaceOutput, in: (roughness: From("shade")), at: (0, 0)),
+        (id: "shade", op: Call("package::materials::shade_lib::shade"), in: (x: From("gain")), at: (0, 0)),
+    ],
+)

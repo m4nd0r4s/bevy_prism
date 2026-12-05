@@ -159,7 +159,12 @@ impl AssetLoader for MatFileLoader {
         for c in &chain {
             let f = c.path.to_string();
             let d = MatDoc::parse(&c.src).map_err(|e| MatError::doc(&f, e))?;
-            if let Some(s) = d.string("shader").map_err(|e| MatError::doc(&f, e))? {
+            // A graph is a shader source: `graph:` is the dynamic material's shader too.
+            let declared = match d.string("shader").map_err(|e| MatError::doc(&f, e))? {
+                Some(s) => Some(s),
+                None => d.string("graph").map_err(|e| MatError::doc(&f, e))?,
+            };
+            if let Some(s) = declared {
                 shader = Some(s);
                 break;
             }

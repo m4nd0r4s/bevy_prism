@@ -302,6 +302,12 @@ impl SurfaceMaterialAssetExt for App {
         M: SurfaceMaterial + Material + MatFields + Default + TypePath,
         M::Data: PartialEq + Eq + std::hash::Hash + Clone,
     {
+        // A typed material whose `shader` is a `.pgraph` loads it as a `Shader` right away: the
+        // loader has to be there first (prism-c9z.27).
+        #[cfg(feature = "graph")]
+        if !self.is_plugin_added::<crate::graph::PgraphPlugin>() {
+            self.add_plugins(crate::graph::PgraphPlugin::default());
+        }
         self.add_surface_material::<M>();
         register_entry::<M>(
             self,

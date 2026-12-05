@@ -4604,6 +4604,7 @@ dependencies = [
  "prism_debug",
  "prism_gpu",
  "prism_material",
+ "prism_nodes",
  "prism_shader",
  "prism_test",
  "ron",

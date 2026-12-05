@@ -15,6 +15,8 @@ prism_gpu.workspace = true
 prism_material.workspace = true
 prism_compute.workspace = true
 prism_debug.workspace = true
+# The shader graph (`graph` feature, `docs/shader-graph-proposal.md`): `.pgraph` loaders.
+prism_nodes = { workspace = true, optional = true }
 # `.mat.ron`: the same version Bevy 0.20.1 uses (spike S1: `RawValue` borrowed from the input).
 ron = "=0.12.3"
 serde = { version = "1", features = ["derive"] }
@@ -22,6 +24,10 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [features]
+# `.pgraph`: the shader graph as a `Shader` (a typed material's `shader =`), as a
+# `DynamicSurfaceMaterial` (the graph owns the layout) and `graph:` in `.mat.ron`. `bevy_prism`'s
+# `assets` turns it on.
+graph = ["dep:prism_nodes"]
 # 2D (`docs/phase-5-design.md` §4): `.mat.ron` for `SurfaceMaterial2d` and `SpriteSurface`, and the
 # dynamic 2D material. Enables Bevy's `bevy_sprite_render` (it recompiles `bevy_internal`).
 2d = ["prism_material/2d", "prism_bevy_compat/2d"]
@@ -31,6 +37,22 @@ debug = ["prism_material/debug"]
 [dev-dependencies]
 prism_test.workspace = true
 prism_debug.workspace = true
+
+[[test]]
+name = "graph_compile"
+required-features = ["graph"]
+
+[[test]]
+name = "graph_canary"
+required-features = ["graph"]
+
+[[test]]
+name = "graph_hot"
+required-features = ["graph"]
+
+[[test]]
+name = "graph_load"
+required-features = ["graph"]
 
 [[test]]
 name = "debug_dynamic"

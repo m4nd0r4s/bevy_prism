@@ -3,5 +3,5 @@ error[graph::input]: `SurfaceOutput` has no input `base_colour`
    |
 13 |         (id: "out", op: SurfaceOutput, in: (base_colour: From("tint", "rgb")), at: (200, 0)),
    |                                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-   = help: did you mean `base_color`? inputs: base_color, alpha, metallic, roughness, reflectance, normal, emissive, occlusion, clearcoat, clearcoat_roughness, anisotropy, anisotropy_dir, transmission, thickness, ior, subsurface, custom
+   = help: did you mean `base_color`?
 

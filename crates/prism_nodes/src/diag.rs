@@ -28,6 +28,9 @@ pub mod code {
     pub const CONTRACT: &str = "graph::contract";
     /// A subgraph problem (reserved for G3).
     pub const SUBGRAPH: &str = "graph::subgraph";
+    /// An error of the generated WESL (the gate's, naga's, the binding validation's) that the
+    /// source map turned back into a node, or into the generated function.
+    pub const WESL: &str = "graph::wesl";
 }
 
 /// Severity of a [`GraphDiagnostic`].
@@ -276,7 +279,8 @@ pub fn did_you_mean<'a>(
         .map(|(_, c)| c)
 }
 
-/// `did you mean `x`?` followed by the list of candidates, as one help text.
+/// `did you mean `x`?` followed by the list of candidates, as one help text. A long list (an
+/// op, a type) is left out when there is a suggestion: the suggestion is the answer.
 pub fn suggestion<'a>(
     name: &str,
     candidates: impl IntoIterator<Item = &'a str> + Clone,
@@ -284,6 +288,7 @@ pub fn suggestion<'a>(
 ) -> String {
     let list: Vec<&str> = candidates.clone().into_iter().collect();
     match did_you_mean(name, candidates) {
+        Some(s) if list.len() > 12 => format!("did you mean `{s}`?"),
         Some(s) => format!("did you mean `{s}`? {what}: {}", list.join(", ")),
         None => format!("{what}: {}", list.join(", ")),
     }

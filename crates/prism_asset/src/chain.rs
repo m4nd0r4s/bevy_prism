@@ -169,6 +169,7 @@ pub fn apply_file<M: MatFields>(
     let at = |off: usize, msg: String| MatError::doc(&file, doc.error_at(off, msg));
     for key in [
         "shader",
+        "graph",
         "model",
         "cull",
         "name",

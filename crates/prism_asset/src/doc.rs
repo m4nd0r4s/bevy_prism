@@ -19,6 +19,7 @@ pub const ROOT_KEYS: &[&str] = &[
     "type",
     "parent",
     "shader",
+    "graph",
     "name",
     "model",
     "blend",

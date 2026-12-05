@@ -1056,9 +1056,24 @@ impl Plugin for DynamicSurfaceMaterialPlugin {
             .world_mut()
             .get_resource_or_init::<crate::hot::LoadLog>()
             .clone();
+        // The graph loaders (feature `graph`): `.pgraph` as a `Shader`, and the registry the
+        // material loader shares with them. Either plugin may come first.
+        #[cfg(feature = "graph")]
+        let graph_registry = {
+            if !app.is_plugin_added::<crate::graph::PgraphPlugin>() {
+                app.add_plugins(crate::graph::PgraphPlugin::default());
+            }
+            app.world_mut()
+                .get_resource_or_init::<crate::graph::GraphRegistry>()
+                .clone()
+        };
         app.init_asset::<DynamicSurfaceMaterial>()
             .init_resource::<DynamicDefs>()
-            .register_asset_loader(DynamicMatLoader(Some(log)))
+            .register_asset_loader(DynamicMatLoader {
+                log: Some(log),
+                #[cfg(feature = "graph")]
+                graph: Some(graph_registry),
+            })
             .add_plugins(ErasedSurfacePlugin::<
                 DynamicSurfaceMaterial,
                 DynamicMaterial3d,
@@ -1081,10 +1096,80 @@ impl Plugin for DynamicSurfaceMaterialPlugin {
 // Dynamic `.mat.ron`
 // ---------------------------------------------------------------------------
 
-/// `.mat.ron` loader with `shader:` for [`DynamicSurfaceMaterial`] (no extension; picked by the
-/// requested type, B8). The [`LoadLog`](crate::hot::LoadLog) records the loaded texts.
+/// The loader of [`DynamicSurfaceMaterial`]: **the only one for this asset type** (picked by the
+/// requested type, B8), so the order plugins were added in never decides which loader runs
+/// (prism-c9z.23). It branches on the path: a `.mat.ron` with `shader:` declares its own layout, a
+/// `.mat.ron` with `graph:` takes the layout of a shader graph, and a `.pgraph` loaded as a
+/// material is the same as a `.mat.ron` that holds only `graph: "<that file>"`. The
+/// [`LoadLog`](crate::hot::LoadLog) records the loaded texts.
 #[derive(TypePath, Default)]
-pub struct DynamicMatLoader(pub Option<crate::hot::LoadLog>);
+pub struct DynamicMatLoader {
+    /// Records the loaded texts (hot reload: ignore our own save).
+    pub log: Option<crate::hot::LoadLog>,
+    /// What the graph loaders remember (feature `graph`).
+    #[cfg(feature = "graph")]
+    pub graph: Option<crate::graph::GraphRegistry>,
+}
+
+impl DynamicMatLoader {
+    /// A loader that records the loaded texts in `log`.
+    pub fn new(log: Option<crate::hot::LoadLog>) -> Self {
+        Self {
+            log,
+            #[cfg(feature = "graph")]
+            graph: None,
+        }
+    }
+}
+
+/// The layout of the graph a chain declares with `graph:` (the file the chain starts at is
+/// `own`, when it is a `.pgraph` loaded as a material and its text is already in hand).
+#[cfg(feature = "graph")]
+async fn read_graph_seed(
+    loader: &DynamicMatLoader,
+    ctx: &mut LoadContext<'_>,
+    graph_path: AssetPath<'static>,
+    own: Option<(&AssetPath<'static>, &str)>,
+) -> Result<GraphSeed, MatError> {
+    let file = crate::graph::path_key(&graph_path);
+    let text = match own {
+        Some((p, t)) if crate::graph::path_key(p) == file => t.to_string(),
+        _ => {
+            let bytes = ctx
+                .read_asset_bytes(graph_path.clone())
+                .await
+                .map_err(|e| MatError::Io {
+                    file: file.clone(),
+                    message: format!("graph: {e}"),
+                })?;
+            String::from_utf8(bytes).map_err(|e| MatError::Io {
+                file: file.clone(),
+                message: e.to_string(),
+            })?
+        }
+    };
+    let graph = match prism_nodes::parse(&text) {
+        Ok(g) => g,
+        Err(e) => {
+            if let Some(reg) = &loader.graph {
+                reg.record_material(&file, vec![e.diagnostic(&file, &text)]);
+            }
+            return Err(MatError::At {
+                file,
+                line: e.line as usize,
+                col: e.col as usize,
+                message: match &e.help {
+                    Some(h) => format!("{} ({h})", e.message),
+                    None => e.message.clone(),
+                },
+            });
+        }
+    };
+    if let Some(reg) = &loader.graph {
+        reg.record_material(&file, Vec::new());
+    }
+    GraphSeed::from_graph(&graph, &file)
+}
 
 impl AssetLoader for DynamicMatLoader {
     type Asset = DynamicSurfaceMaterial;
@@ -1110,12 +1195,53 @@ impl AssetLoader for DynamicMatLoader {
             file: path.to_string(),
             message: e.to_string(),
         })?;
-        if let Some(log) = &self.0 {
+        if let Some(log) = &self.log {
             log.push(&path, &src);
         }
+        if path.path().extension().is_some_and(|e| e == "pgraph") {
+            #[cfg(not(feature = "graph"))]
+            return Err(MatError::Other(format!(
+                "{path}: `.pgraph` needs the `graph` feature of `prism_asset` (on with \
+                 `bevy_prism`'s `assets`)"
+            )));
+            // A graph loaded as a material is a `.mat.ron` that holds only `graph: "<this file>"`.
+            #[cfg(feature = "graph")]
+            {
+                let key = crate::graph::path_key(&path);
+                let seed = read_graph_seed(self, ctx, path.clone(), Some((&path, &src))).await?;
+                let chain = [ChainFile {
+                    path: path.clone(),
+                    src: format!("( graph: {key:?} )"),
+                }];
+                return build_dynamic_with_graph(&chain, &mut |p| ctx.load(p), &seed);
+            }
+        }
         let chain = chain::read_chain(ctx, path, src).await?;
+        #[cfg(feature = "graph")]
+        if let Some(graph_path) = crate::graph::chain_graph(&chain)? {
+            let seed = read_graph_seed(self, ctx, graph_path, None).await?;
+            return build_dynamic_with_graph(&chain, &mut |p| ctx.load(p), &seed);
+        }
         build_dynamic(&chain, &mut |p| ctx.load(p))
     }
+}
+
+/// "unknown param `x` (did you mean ...)" for a name a graph does not declare.
+fn unknown_in_graph<'a>(
+    at: &dyn Fn(usize, String) -> MatError,
+    e: &crate::doc::Entry<'_>,
+    what: &str,
+    known: impl Iterator<Item = &'a str> + Clone,
+) -> MatError {
+    let mut msg = format!("`{}` is not a {what} of the graph", e.key);
+    if let Some(s) = prism_shader::did_you_mean(e.key, known.clone()) {
+        msg.push_str(&format!(" (did you mean `{s}`?)"));
+    }
+    let list: Vec<&str> = known.collect();
+    if !list.is_empty() {
+        msg.push_str(&format!("; the graph declares: {}", list.join(", ")));
+    }
+    at(e.key_span.start, msg)
 }
 
 fn model(l: &Lit) -> Result<ShadingModel, String> {
@@ -1139,6 +1265,37 @@ fn cull(l: &Lit) -> Result<Cull, String> {
     }
 }
 
+/// The layout and the defaults a shader graph defines (`graph:` in a `.mat.ron`, or a `.pgraph`
+/// loaded as a material): what a dynamic material starts from instead of declaring its own
+/// params, textures and variants. The names are fixed by the graph, so a `.mat.ron` can only set
+/// their values (an unknown name is an error). Built from a graph by `GraphSeed::from_graph`
+/// (feature `graph`).
+#[derive(Clone, Debug)]
+pub struct GraphSeed {
+    /// The graph's asset path (the user module's shader).
+    pub path: String,
+    /// The graph's `name`: the module is `prism_generated::<name>`.
+    pub name: String,
+    /// Params in declaration order, with their defaults.
+    pub params: Vec<(String, MatType, MatValue)>,
+    /// Textures, in declaration order.
+    pub textures: Vec<String>,
+    /// Variants with their defaults.
+    pub variants: Vec<(String, MatType, MatValue)>,
+    /// `ui: Range(a, b)` of the params.
+    pub ui: Vec<(String, (f64, f64))>,
+    /// `settings.model`.
+    pub model: ShadingModel,
+    /// `settings.cull`.
+    pub cull: Cull,
+    /// `settings.blend`.
+    pub blend: Blend,
+    /// `settings.double_sided`.
+    pub double_sided: bool,
+    /// `reads_scene_color`, `prepass`, `shadows`, `oit` (the order of [`INFO_FLAGS`]).
+    pub flags: [bool; 4],
+}
+
 /// Builds a dynamic material from the chain (child first). Declarations come from every file (the
 /// parent declares, the child overrides values); changing a param's type in the child is an
 /// error.
@@ -1157,6 +1314,25 @@ pub fn build_dynamic_for(
     chain: &[ChainFile],
     load_image: &mut dyn FnMut(AssetPath<'static>) -> Handle<Image>,
     kind: MaterialKind,
+) -> Result<DynamicSurfaceMaterial, MatError> {
+    build_dynamic_seeded(chain, load_image, kind, None)
+}
+
+/// [`build_dynamic`] for a chain that has `graph:` (the 3D material only): the layout and the
+/// defaults come from `seed`, and each file of the chain sets values by name.
+pub fn build_dynamic_with_graph(
+    chain: &[ChainFile],
+    load_image: &mut dyn FnMut(AssetPath<'static>) -> Handle<Image>,
+    seed: &GraphSeed,
+) -> Result<DynamicSurfaceMaterial, MatError> {
+    build_dynamic_seeded(chain, load_image, MaterialKind::Mesh3d, Some(seed))
+}
+
+fn build_dynamic_seeded(
+    chain: &[ChainFile],
+    load_image: &mut dyn FnMut(AssetPath<'static>) -> Handle<Image>,
+    kind: MaterialKind,
+    seed: Option<&GraphSeed>,
 ) -> Result<DynamicSurfaceMaterial, MatError> {
     let is_2d = kind.is_2d();
     if let Some(t) = chain::chain_type(chain)? {
@@ -1179,10 +1355,55 @@ pub fn build_dynamic_for(
     let mut textures: Vec<(String, Option<Handle<Image>>)> = Vec::new();
     let mut variants: Vec<(String, MatType, MatValue)> = Vec::new();
     let mut ui: Vec<(String, (f64, f64))> = Vec::new();
+    if let Some(s) = seed {
+        // A graph owns the layout: its properties are the declarations, and the files only set
+        // values (and the settings, which they may override).
+        shader = Some((s.path.clone(), chain[0].path.clone()));
+        name = Some(s.name.clone());
+        info_model = Some(s.model);
+        info_cull = Some(s.cull);
+        blend = Some(s.blend);
+        flags = s.flags.map(Some);
+        params = s.params.clone();
+        textures = s.textures.iter().map(|n| (n.clone(), None)).collect();
+        variants = s.variants.clone();
+        ui = s.ui.clone();
+    }
     for c in chain.iter().rev() {
         let file = c.path.to_string();
         let doc = MatDoc::parse(&c.src).map_err(|e| MatError::doc(&file, e))?;
         let at = |off: usize, msg: String| MatError::doc(&file, doc.error_at(off, msg));
+        if let Some(e) = doc.get("graph") {
+            if is_2d {
+                return Err(at(
+                    e.key_span.start,
+                    "`graph:` is only valid in a 3D material (a graph for `surface2d()` arrives \
+                     in a later release)"
+                        .into(),
+                ));
+            }
+            if seed.is_none() {
+                return Err(at(
+                    e.key_span.start,
+                    "`graph:` needs the `graph` feature of `prism_asset` (on with `bevy_prism`'s \
+                     `assets`)"
+                        .into(),
+                ));
+            }
+        }
+        if seed.is_some() {
+            for key in ["shader", "name"] {
+                if let Some(e) = doc.get(key) {
+                    return Err(at(
+                        e.key_span.start,
+                        format!(
+                            "`{key}` cannot be combined with `graph:`: the graph is the shader and \
+                             names the module (`name` is a field of the graph)"
+                        ),
+                    ));
+                }
+            }
+        }
         if let Some(s) = doc.string("shader").map_err(|e| MatError::doc(&file, e))? {
             shader = Some((s, c.path.clone()));
         }
@@ -1249,10 +1470,15 @@ pub fn build_dynamic_for(
                 match params.iter_mut().find(|p| p.0 == e.key) {
                     Some(p) => {
                         p.2 = value::to_typed(&lit, &p.1).map_err(|v| {
+                            let who = if seed.is_some() {
+                                "the graph"
+                            } else {
+                                "the parent"
+                            };
                             at(
                                 e.span.start,
                                 format!(
-                                    "`{}`: the parent declared {} ({}); changing the type in \
+                                    "`{}`: {who} declared {} ({}); changing the type in \
                                      the child is not allowed",
                                     e.key,
                                     p.1.describe(),
@@ -1260,6 +1486,14 @@ pub fn build_dynamic_for(
                                 ),
                             )
                         })?;
+                    }
+                    None if seed.is_some() => {
+                        return Err(unknown_in_graph(
+                            &at,
+                            e,
+                            "param",
+                            params.iter().map(|p| p.0.as_str()),
+                        ));
                     }
                     None => {
                         let v = value::infer(&lit)
@@ -1286,6 +1520,14 @@ pub fn build_dynamic_for(
                     .map(|p| load_image(chain::resolve_path(&c.path, &p)));
                 match textures.iter_mut().find(|t| t.0 == e.key) {
                     Some(t) => t.1 = h,
+                    None if seed.is_some() => {
+                        return Err(unknown_in_graph(
+                            &at,
+                            e,
+                            "texture",
+                            textures.iter().map(|t| t.0.as_str()),
+                        ));
+                    }
                     None => textures.push((e.key.to_string(), h)),
                 }
             }
@@ -1296,6 +1538,14 @@ pub fn build_dynamic_for(
                 match variants.iter_mut().find(|v| v.0 == e.key) {
                     Some(v) => {
                         v.2 = value::to_typed(&lit, &v.1).map_err(|x| at(e.span.start, x.0))?;
+                    }
+                    None if seed.is_some() => {
+                        return Err(unknown_in_graph(
+                            &at,
+                            e,
+                            "variant",
+                            variants.iter().map(|v| v.0.as_str()),
+                        ));
                     }
                     None => {
                         let v = match &lit {
@@ -1357,6 +1607,9 @@ pub fn build_dynamic_for(
             i.sort_bias = b;
         }
         let [reads_scene_color, prepass, shadows, oit] = flags;
+        if let Some(s) = seed {
+            i.double_sided = s.double_sided;
+        }
         i.reads_scene_color = reads_scene_color.unwrap_or(i.reads_scene_color);
         i.prepass = prepass.unwrap_or(i.prepass);
         i.shadows = shadows.unwrap_or(i.shadows);

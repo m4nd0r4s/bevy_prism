@@ -359,6 +359,14 @@ fn plan_save(world: &mut World, id: UntypedAssetId) -> Result<SavePlan, MatError
             "{id:?}: material created in code (no file); use save_material_as"
         )));
     };
+    // A graph is edited as a graph (the Nodes tab, G5/G6): save-back writes values into a
+    // `.mat.ron`, and the text of a `.pgraph` is not one.
+    if path.path().extension().is_some_and(|e| e == "pgraph") {
+        return Err(MatError::Other(format!(
+            "{path}: a material loaded from a shader graph is saved by editing the graph (its \
+             defaults live in the `.pgraph`); `save_material_as` writes a `.mat.ron` with its values"
+        )));
+    }
     let read = |p: &AssetPath<'static>| store.read(p);
     let text = read(&path).map_err(|message| MatError::Io {
         file: path.to_string(),

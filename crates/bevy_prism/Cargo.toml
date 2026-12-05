@@ -28,7 +28,10 @@ prism_vfx = { workspace = true, optional = true }
 [features]
 default = ["assets", "vfx"]
 # Materials as data (`prism_asset`, `docs/phase-4-design.md` §2).
-assets = ["dep:prism_asset"]
+assets = ["dep:prism_asset", "graph"]
+# The shader graph (`prism_nodes`, `docs/shader-graph-proposal.md`): `.pgraph` as a shader and as a
+# dynamic material, `graph:` in `.mat.ron`. On with `assets`.
+graph = ["dep:prism_asset", "prism_asset/graph"]
 # GPU particles (`prism_particles` and `prism_vfx`, `docs/phase-5-design.md` §5 and
 # `docs/vfx-particles-proposal.md`; decision P8: on by default, it only uses compute + instances).
 vfx = ["dep:prism_vfx", "dep:prism_particles"]

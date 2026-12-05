@@ -270,12 +270,7 @@ fn builtin_sigs() -> Vec<CallSig> {
         Any,
     ));
     // bevy_prism::color
-    for name in [
-        "srgb_to_linear",
-        "linear_to_srgb",
-        "linear_to_oklab",
-        "oklab_to_linear",
-    ] {
+    for name in ["srgb_to_linear", "linear_to_srgb", "linear_to_oklab"] {
         v.push(sig(
             &format!("bevy_prism::color::{name}"),
             &[req("c", v3)],

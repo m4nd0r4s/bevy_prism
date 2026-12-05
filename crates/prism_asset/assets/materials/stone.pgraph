@@ -1,0 +1,18 @@
+Graph(
+    version: 1,
+    kind: Surface,
+    contract: "surface@1",
+    name: "stone",
+    host: "stone",
+    settings: (model: Lit, blend: Opaque, cull: Back, double_sided: false, prepass: true, shadows: true),
+    properties: [
+        Param(name: "tint", ty: Color, default: Rgba(0.62, 0.58, 0.52, 1.0)),
+        Param(name: "gain", ty: F32, default: 1.0),
+    ],
+    nodes: [
+        (id: "col", op: Mul, label: "col", in: (a: From("tint", "rgb"), b: From("gain")), at: (300, 0)),
+        (id: "gain", op: Property("gain"), at: (0, 100)),
+        (id: "out", op: SurfaceOutput, in: (base_color: From("col"), roughness: Const(0.6)), at: (600, 0)),
+        (id: "tint", op: Property("tint"), at: (0, 0)),
+    ],
+)
