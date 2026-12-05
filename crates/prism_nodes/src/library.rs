@@ -8,7 +8,7 @@
 //! them) and dropped with [`NodeLibrary::remove_module`].
 //!
 //! The intrinsics of the compiler (`Add`, `Mix`, `Transform`, ..) are not in the library: their
-//! ports are [`crate::ops`]'s, and [`crate::catalog`] lists them for the palette.
+//! ports are the compiler's own (its `ops` table), and [`crate::catalog`] lists them for the palette.
 
 use std::collections::{BTreeMap, BTreeSet};
 
