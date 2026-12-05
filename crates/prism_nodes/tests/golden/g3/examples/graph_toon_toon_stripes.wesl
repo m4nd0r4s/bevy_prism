@@ -12,5 +12,5 @@ fn surface(in: SurfaceInput) -> Surface {
 
 fn light(l: LightInput, s: Surface) -> vec3<f32> {
     let toon_steps_2 = toon_steps(dot(l.N, l.L), toon_stripes::params.bands, toon_stripes::params.softness);
-    return s.base_color * (toon_steps_2 * step(0.5, l.shadow)) * l.radiance;
+    return s.base_color * (toon_steps_2 * step(0.5, l.shadow)) * l.radiance / 3.1415927;
 }

@@ -103,6 +103,18 @@ required-features = ["inspector"]
 name = "graph_moss"
 required-features = ["assets"]
 
+# Phase 6: lighting in the graph: the `Toon` model on the output, `Custom` forwarding, and a toon
+# light authored as nodes in a `kind: Light` graph shared by two materials.
+[[example]]
+name = "graph_toon"
+required-features = ["assets"]
+
+# Phase 6: light models authored as nodes: a painterly light, a rim light on top of the standard
+# one, and the plain standard-light graph against `Lit`.
+[[example]]
+name = "graph_lights"
+required-features = ["assets"]
+
 # Phase 5: 2D materials and sprites.
 [[example]]
 name = "material2d"
