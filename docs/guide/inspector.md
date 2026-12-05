@@ -127,7 +127,7 @@ The panel shows the `prism_graph` DAG in final order: jobs, render systems and c
 
 ### Nodes
 
-The shader graph editor (sessions G5 and G6 of the shader graph, [`shader-graph.md`](shader-graph.md)). It is called Nodes because "Graph" is the GPU DAG above. The tab lists the `.pgraph` files under the asset folders (kind and file; `*` marks a graph with unsaved edits) and opens one when you click its row. The column then holds, top to bottom:
+The shader graph editor (sessions G5, G6 and G7 of the shader graph, [`shader-graph.md`](shader-graph.md)). It is called Nodes because "Graph" is the GPU DAG above. The tab lists the `.pgraph` files under the asset folders (kind and file; `*` marks a graph with unsaved edits) and opens one when you click its row. The column then holds, top to bottom:
 
 | Section | What it is |
 |---|---|
@@ -136,10 +136,34 @@ The shader graph editor (sessions G5 and G6 of the shader graph, [`shader-graph.
 | the selection | the selected node's controls (below), or the selected group's (title, color, Ungroup) or note's (text, Delete note); with several nodes, Group, Duplicate, Copy and Cut |
 | **Properties** | every property of the graph, editable: its name (a rename follows every node that reads it), its type, its default, a float's UI range, a texture's dimension, an enum's variants; `×` removes it; **Add property** adds a param, texture, variant, instance value or global |
 | **Settings** | the graph's name, the lighting model (with the picker of the shared `kind: Light` graphs for `Graph("path")` and of the hand-written light modules for `Custom`), blend (and the cutoff of `Masked`), cull, the flags, the render path, the sort bias, the PBR features and the space of the normal |
-| **Problems** | everything wrong with the graph, its subgraphs and light graph, and the node library, with a button that selects and frames the node (or opens the other file) and **Open file:line** |
-| **Code** | the generated WESL, read-only, with the selected node's lines marked |
+| **Problems** | everything wrong with the graph, its subgraphs and light graph, and the node library: a **virtual list** (one row per problem, only the visible ones exist), a click on a row selects and frames the node (or opens the other file) and shows the problem's detail under the list with **Open file:line** and the fixes |
+| **Code** | the generated WESL, read-only, a **virtual list** of every line (no cap) that starts at the first line the selected node marks, the marked lines carry a bar |
+| **Preview** | the thumbnails' global switch and default size, the direction of the light, the material **sphere** and **Preview selected node** (below) |
+
+Every section but Code has a **Hide / Show** button on its title, so a long Properties list does not push Problems and Code out of the column.
 
 ![The Nodes tab with a node's controls, the properties and the settings](../img/v0.7.0/shader-graph-editor-controls.png)
+
+#### Previews
+
+Every node that has a value can show it (session G7). In the canvas a node has an **eye** in its title bar and, when the eye is open, a **thumbnail** under its ports: the node's own output, drawn on the UVs of the material, so a chain of texture effects shows what each step does.
+
+![A texture-effect chain with a thumbnail on every node](../img/v0.7.0/shader-graph-preview-chain.png)
+
+| What | How |
+|---|---|
+| the eye | click it to show or hide that node's thumbnail. Outputs, constants and reroutes have none (or a closed one), a node that reads a number property neither; a texture property, every other node, an open one |
+| **S** / **L** on the thumbnail | small (64 px) or large (160 px, drawn from a 128 px tile) |
+| the **□** / **○** button | the thumbnail is drawn on a quad (the default for UV, noise and textures) or a sphere (the default for what reads a normal, the view direction, or a light) |
+| **Previews** in the canvas header, **Thumbnails on the nodes** in the tab | the global switch. **Size** sets the default size |
+| **Preview node** in the header, **Preview selected node** in the tab | puts the selected node's value on the **material sphere** of the Nodes tab, like Unreal's Start Previewing Node, until **Clear** (or the same button again) |
+| **Light direction** | azimuth and elevation of the light a light node is shown under (a `LightOutput` chain gets one directional light and the sphere's normal) |
+
+A thumbnail shows a scalar as gray, a `vec2` as `rg`, a `vec3` as `rgb`, a `vec4` over a checkerboard (so alpha is visible), a texture node as the texture at its UVs, an integer as a color per value and a bool as black or white. A value outside `[0, 1]` is clamped and **hatched in orange** where it was out. A node that cannot be drawn says why on its slot: it is in the vertex chain, reads a `Varying`, uses screen-space derivatives or reads the scene (`depth`, `normal`, `color`), or its type has no picture (a matrix). A `Post`, `Particle`, `Light` or `Subgraph` graph, and a graph with a typed host, has no thumbnails, and the tab says why.
+
+![The material sphere showing the value of one node](../img/v0.7.0/shader-graph-preview-node.png)
+
+What they cost: **one pipeline for the whole graph** (the thumbnails are one `switch` over the instance tag, so the number of nodes does not matter). A value edit (a param, a texture, the light) is a uniform write; a wire, a constant or a label recompiles it once, 200 ms after the last change; moving a node, selecting and panning recompile nothing unless a node enters the view that has no tile yet. Only the nodes in view get a tile (32 at most), and a closed canvas has no tiles and an inactive camera. The thumbnails read the values and textures of the material that follows the graph (a `.pgraph` loaded as a material, or a `.mat.ron` with `graph:`), or the graph's own defaults when none does.
 
 `PRISM_INSPECTOR=Nodes` opens the inspector on this tab. The example `graph_editor` shows it working (`PRISM_CANVAS=1` also opens its graph and the canvas at startup); the example `graph_basics` builds a material from scratch with commands and saves it to a temporary folder.
 

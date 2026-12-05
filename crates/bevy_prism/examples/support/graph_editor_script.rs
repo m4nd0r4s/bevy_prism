@@ -899,7 +899,7 @@ fn build(s: &mut EditorScript) {
         }),
     );
     add(
-        60,
+        150,
         Box::new(|w| {
             let (node, own) = {
                 let p = w.resource::<GraphPreviews>();
@@ -912,7 +912,7 @@ fn build(s: &mut EditorScript) {
             with_script(w, |s, _| {
                 s.ok(
                     node.is_some() && own.is_none() && node != live,
-                    format!("Preview this node puts the node on the sphere ({own:?})"),
+                    format!("Preview this node puts the node on the sphere (target {node:?}, live {live:?}, error {own:?})"),
                 );
             });
             shot(w, "shader-graph-preview-node");

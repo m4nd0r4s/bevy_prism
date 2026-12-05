@@ -314,6 +314,20 @@ BEVY_ASSET_ROOT=crates/bevy_prism PRISM_EXIT_AFTER=1800 \
 
 Without `PRISM_EXIT_AFTER` the graph is built and left open; open the canvas from the Nodes tab and edit it by hand (Save writes the temporary folder, which is removed at exit). By hand the same look is: add the properties in the tab (**Add property**), then in the canvas add `Input uv`, a `Swizzle x`, a `Mul` by the `stripes` property, `Fract`, `Step`, a `Mix` of the two colors by the step, a second `Mix` for the gradient, a `Mul`, a texture sample behind a `StaticSwitch`, and wire the result to `base_color`.
 
+### Previews: seeing each step
+
+Open the second example graph to see what each node does, step by step. `materials/graph_preview/texture_chain.pgraph` is a chain of texture effects on a brick texture: the UV, `TilingOffset`, the texture sampled at it, an overlay blend with a color, the luminance, a posterize and a normal made from the two. Its material (`texture_chain.mat.ron`) gives it the texture; the canvas shows **a thumbnail on every node**, each node's own output on the texture's real UVs, and the eye in a title bar closes one:
+
+```sh
+BEVY_ASSET_ROOT=crates/bevy_prism PRISM_INSPECTOR=Nodes \
+  cargo run -p bevy_prism --example graph_editor --features inspector
+# then pick texture_chain in the Nodes tab and press Open canvas
+```
+
+![A texture-effect chain with a thumbnail on every node](../img/v0.7.0/shader-graph-preview-chain.png)
+
+Select a node and press **Preview selected node** (or **Preview node** in the canvas header) to see its value on the material sphere with the material's own textures, until you clear it. A thumbnail is a test too: `prism_inspector_core/tests/graph_preview.rs` checks, for this kind of chain, that every tile differs from the previous one by pixels and that each equals a reference render of that sub-expression, bit for bit. The rules and the costs are in [the inspector guide](inspector.md#previews).
+
 ### Properties, settings and layout
 
 The tab edits the graph's properties and settings. A property can be added, removed, renamed (the nodes that read it follow), retyped, given a default and a range; a **Promote to property** turns a constant into a param without changing the look. Every change of the layout (a property added, removed or retyped, a setting that is part of the pipeline) builds a **new definition** of the material and swaps it in atomically: the old one draws until the new one is in, a texture or an override you set on the material survives, and a graph with errors applies nothing. A change of only a default (or a range) is a value edit: it reaches the material at once with 0 pipelines. The materials that came from the graph are the `.pgraph` loaded as a material and every `.mat.ron` with `graph:`; editing a **subgraph** or a shared light graph recompiles every graph that uses it, open in the editor or not. `model: Custom` with `light: Wesl("...")` finds the hand-written light module in the asset folders, so a `Custom` graph compiles in the editor like in the loader.
@@ -339,4 +353,4 @@ fn wire(mut out: MessageWriter<NodesPanelCommand>) {
 
 ## 11. Not yet
 
-Previews (G7), post and particle graphs (G8: the particle blocks are `@stage(compute)` nodes already), "Convert to code", "Publish as node" and the rock demo (G9). `#[storage]` buffers (buffer nodes, with compute graphs, v0.8.0), a storage texture as a graph property (a typed or dynamic `.mat.ron` has `Storage("rgba8unorm")`), `StaticSwitchEnum` inside a subgraph or a shared light graph, and the instance array on the `GpuInstances` path. A graph that uses what is not built yet says so with a `graph::contract` or `graph::stage` error that names the chain or the session.
+Post and particle graphs (G8: the particle blocks are `@stage(compute)` nodes already), "Convert to code", "Publish as node" and the rock demo (G9). `#[storage]` buffers (buffer nodes, with compute graphs, v0.8.0), a storage texture as a graph property (a typed or dynamic `.mat.ron` has `Storage("rgba8unorm")`), `StaticSwitchEnum` inside a subgraph or a shared light graph, and the instance array on the `GpuInstances` path. A graph that uses what is not built yet says so with a `graph::contract` or `graph::stage` error that names the chain or the session.
