@@ -1,10 +1,11 @@
 //! Pipeline pre-warm and `prism_pipelines.ron` (prism-sjr.8, `docs/phase-4-design.md` §3.4).
 //!
 //! `prewarm_no_hitch`: 3 materials × 2 variants. (1) Control, no record: spawning the 6 after 60
-//! frames creates pipelines, and the frame of their first appearance exceeds 1.5× the median of
-//! the previous 30 (on the Mac compilation is synchronous, B1). (2) One run writes
-//! `prism_pipelines.ron`. (3) With the file, the same materials are pre-warmed when they appear
-//! as assets: the spawn creates no pipeline (`+0`) and the frame stays ≤ 1.5× the median.
+//! frames creates pipelines (on the Mac compilation is synchronous, B1, so that is the hitch).
+//! (2) One run writes `prism_pipelines.ron`. (3) With the file, the same materials are pre-warmed
+//! when they appear as assets: the spawn creates no pipeline (`+0`). The hitch is judged by the
+//! pipeline count, which is deterministic; the spawn frame's time is only printed (a wall-clock
+//! ratio against the median flaked whenever another process loaded the machine: prism-3xc.18).
 //!
 //! `prewarm_dynamic` (prism-sjr.25): the same script with the 6 materials as
 //! `DynamicSurfaceMaterial` (the same definitions, from the same `.wesl` files): the dynamic
@@ -81,8 +82,6 @@ fn pw_dynamic(name: &str, tint: LinearRgba, alt: bool) -> DynamicSurfaceMaterial
 }
 
 struct Measure {
-    spawn_ms: f64,
-    median_ms: f64,
     pipelines_before: usize,
     pipelines_after: usize,
     image: Rgba8Image,
@@ -248,8 +247,6 @@ fn run_kind(name: &str, record: Option<&Path>, save: bool, kind: Kind) -> Option
     }
     gpu.preview_end(s);
     Some(Measure {
-        spawn_ms,
-        median_ms,
         pipelines_before: before,
         pipelines_after: after,
         image,
@@ -286,26 +283,13 @@ fn prewarm_no_hitch() {
         text.contains("Position") && text.contains("Prepass"),
         "{text}"
     );
-    // (3) With the file. The `+0` is deterministic; the frame time has system noise (the typical
-    // excess is ~1.2-1.4× the median, from non-pipeline work): up to 3 attempts for the timing
-    // metric.
-    let mut warm = None;
-    for attempt in 1..=3 {
-        prism_material::record::clear_recorded();
-        let Some(m) = run(&format!("pre-warm (attempt {attempt})"), Some(&path), false) else {
-            return;
-        };
-        let ok = m.spawn_ms <= 1.5 * m.median_ms;
-        assert_eq!(
-            m.pipelines_after, m.pipelines_before,
-            "with pre-warm the spawn creates no pipeline (+0)"
-        );
-        warm = Some(m);
-        if ok {
-            break;
-        }
-    }
-    let warm = warm.unwrap();
+    // (3) With the file: the spawn compiles nothing (`+0`). Deterministic, unlike the frame time
+    // (printed by `run`, not asserted: the spawn frame's wall-clock ratio against the median flaked
+    // under machine load).
+    prism_material::record::clear_recorded();
+    let Some(warm) = run("pre-warm", Some(&path), false) else {
+        return;
+    };
 
     assert!(
         control.pipelines_after > control.pipelines_before,
@@ -315,12 +299,6 @@ fn prewarm_no_hitch() {
         rec.pipelines_after - rec.pipelines_before,
         control.pipelines_after - control.pipelines_before
     );
-    assert!(
-        control.spawn_ms > 1.5 * control.median_ms,
-        "control: the spawn frame ({:.2} ms) should exceed 1.5× the median ({:.2} ms)",
-        control.spawn_ms,
-        control.median_ms
-    );
     assert_eq!(
         warm.pipelines_after, warm.pipelines_before,
         "with pre-warm the spawn creates no pipeline (+0)"
@@ -328,12 +306,6 @@ fn prewarm_no_hitch() {
     assert_eq!(
         warm.pipelines_before, control.pipelines_after,
         "pre-warm created the same pipelines the spawn would create"
-    );
-    assert!(
-        warm.spawn_ms <= 1.5 * warm.median_ms,
-        "with pre-warm the spawn frame ({:.2} ms) stays ≤ 1.5× the median ({:.2} ms)",
-        warm.spawn_ms,
-        warm.median_ms
     );
     assert_eq!(
         warm.image, control.image,

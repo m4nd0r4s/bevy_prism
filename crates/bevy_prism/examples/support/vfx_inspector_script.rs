@@ -739,9 +739,9 @@ fn step(world: &mut World, s: &mut InspectorScript, phase: Phase, since: u32) {
                 }
                 world.write_message(InspectorUiCommand::Show(Panel::Vfx));
             }
-            // The panel's snapshot (which says what is selected) forgets the check player a few
-            // frames after it is despawned: pause the demo players once it has.
-            6 => cmd(world, VfxPanelCommand::Play(false)),
+            // The panel's commands skip the player that was just despawned (the snapshot still
+            // lists it for a frame), so this reaches the demo players.
+            1 => cmd(world, VfxPanelCommand::Play(false)),
             18 => capture(world, "pick"),
             n if n > 18 => {
                 if let Some(c) = counts(world, "pick") {

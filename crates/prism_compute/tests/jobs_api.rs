@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use bevy::ecs::system::SystemState;
 use bevy::prelude::*;
+use bevy::time::TimeUpdateStrategy;
 use prism_compute::prelude::*;
 use prism_compute::{GpuCommandQueue, JobValue, load_kernel_asset};
 use prism_gpu::{GpuAssets, GpuBuffer};
@@ -376,16 +377,32 @@ fn sequence_jacobi_matches_cpu(gpu: &mut GpuTestContext) {
     }
 }
 
-fn elapsed(gpu: &GpuTestContext) -> f64 {
-    gpu.world().resource::<Time>().elapsed_secs_f64()
-}
-
 #[derive(Resource, Default)]
 struct FixedCount(u32);
 
-/// E2_RUN: `FixedHz(30)` runs ~30×/s; `Fixed` follows `FixedUpdate`.
+/// Pauses or resumes the job. The pause takes effect at the next frame's extraction.
+fn set_paused(gpu: &mut GpuTestContext, job: Entity, paused: bool) {
+    let mut e = gpu.world_mut().entity_mut(job);
+    if paused {
+        e.insert(Paused);
+    } else {
+        e.remove::<Paused>();
+    }
+}
+
+/// E2_RUN: `FixedHz(30)` runs 30×/s of virtual time; `Fixed` follows `FixedUpdate`.
+///
+/// Deterministic (prism-3xc.18): the clock is a fixed step per frame (`TimeUpdateStrategy`), not
+/// the wall clock, so a frame that the machine load makes slow still advances virtual time by 1/60
+/// s. The job is paused around the readbacks, whose latency in frames varies with the load, so the
+/// counters describe exactly the frames of the window.
 #[prism_test]
 fn fixed_hz_and_fixed(gpu: &mut GpuTestContext) {
+    const FRAMES: u32 = 120; // 2 s of virtual time
+    gpu.app()
+        .insert_resource(TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_secs_f64(1.0 / 60.0),
+        ));
     let (k, n) = tick(gpu);
     let job = gpu.spawn((
         k,
@@ -394,17 +411,22 @@ fn fixed_hz_and_fixed(gpu: &mut GpuTestContext) {
         PipelinePolicy::BlockOnFirstUse,
     ));
     wait_ready(gpu, job, "FixedHz");
+    set_paused(gpu, job, true);
+    gpu.update_n(3);
     let c0 = gpu.read(&n)[0];
-    let t0 = elapsed(gpu);
-    gpu.update_until("2 s", 1_000_000, |w| {
-        std::thread::sleep(std::time::Duration::from_millis(2));
-        w.resource::<Time>().elapsed_secs_f64() >= t0 + 2.0
-    });
+    set_paused(gpu, job, false);
+    gpu.update_n(FRAMES);
+    set_paused(gpu, job, true);
+    gpu.update_n(3);
     let c1 = gpu.read(&n)[0];
-    let t1 = elapsed(gpu);
-    let rate = f64::from(c1 - c0) / (t1 - t0);
-    assert!((22.0..=38.0).contains(&rate), "FixedHz(30): {rate:.1} Hz");
-    println!("PASS RunEvery::FixedHz(30): {rate:.1} runs/s");
+    let runs = c1 - c0;
+    // 30 Hz over 120 frames of 1/60 s is exactly 60 runs; ±2 for the accumulator's rounding at
+    // the window's ends.
+    assert!(
+        runs.abs_diff(60) <= 2,
+        "FixedHz(30): {runs} runs in {FRAMES} frames of 1/60 s (want 60)"
+    );
+    println!("PASS RunEvery::FixedHz(30): {runs} runs in {FRAMES} frames of 1/60 s");
 
     gpu.world_mut().entity_mut(job).insert(RunEvery::Fixed);
     gpu.world_mut().init_resource::<FixedCount>();
@@ -413,16 +435,16 @@ fn fixed_hz_and_fixed(gpu: &mut GpuTestContext) {
     gpu.update_n(3);
     let c0 = gpu.read(&n)[0];
     let f0 = gpu.world().resource::<FixedCount>().0;
-    let t0 = elapsed(gpu);
-    gpu.update_until("1 s", 1_000_000, |w| {
-        std::thread::sleep(std::time::Duration::from_millis(2));
-        w.resource::<Time>().elapsed_secs_f64() >= t0 + 1.0
-    });
-    let c1 = gpu.read(&n)[0];
+    set_paused(gpu, job, false);
+    gpu.update_n(FRAMES);
     let f1 = gpu.world().resource::<FixedCount>().0;
+    set_paused(gpu, job, true);
+    gpu.update_n(3);
+    let c1 = gpu.read(&n)[0];
     let (gpu_runs, fixed_runs) = (c1 - c0, f1 - f0);
+    // The default fixed step is 64 Hz: 120 frames of 1/60 s hold about 128 ticks.
     assert!(
-        gpu_runs.abs_diff(fixed_runs) <= 4 && fixed_runs > 30,
+        gpu_runs.abs_diff(fixed_runs) <= 1 && fixed_runs > 100,
         "Fixed: {gpu_runs} runs for {fixed_runs} FixedUpdate"
     );
     println!("PASS RunEvery::Fixed: {gpu_runs} runs for {fixed_runs} FixedUpdate");

@@ -24,8 +24,8 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::sprite_render::SpriteMaterial;
 use bevy::window::PrimaryWindow;
 use bevy_prism::example::{
-    ExampleCaptureCamera, ExampleCaptures, ExampleCheck, PrismExamplePlugin, mean_color,
-    world_to_capture,
+    ExampleCaptureCamera, ExampleCaptures, ExampleCheck, PrismExamplePlugin,
+    fixed_step_under_check, mean_color, world_to_capture,
 };
 use bevy_prism::prelude::*;
 
@@ -115,6 +115,10 @@ const SCRIPT_START: u32 = 160;
 
 fn main() -> AppExit {
     let mut app = App::new();
+    // Under the script, time advances 1/60 s per frame: the water (`in.time`) moves the same amount
+    // between the captures whatever the frame rate (on the first run after a build the shader
+    // compilation stretches the early frames; prism-3xc.18).
+    fixed_step_under_check(&mut app, std::time::Duration::from_secs_f64(1.0 / 60.0));
     app.add_plugins((
         DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {

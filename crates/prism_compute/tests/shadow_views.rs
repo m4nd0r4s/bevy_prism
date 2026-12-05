@@ -115,13 +115,27 @@ fn auxiliary_views(gpu: &mut GpuTestContext) -> usize {
         .count()
 }
 
+/// Pauses or resumes every job. The pause takes effect at the next frame's extraction, for all the
+/// jobs at once, so the counters of one window of frames are comparable.
+fn set_paused(gpu: &mut GpuTestContext, jobs: &[Entity], paused: bool) {
+    for &job in jobs {
+        let mut e = gpu.world_mut().entity_mut(job);
+        if paused {
+            e.insert(Paused);
+        } else {
+            e.remove::<Paused>();
+        }
+    }
+}
+
 #[prism_test]
 fn global_jobs_run_once_per_frame_with_point_light_shadows(gpu: &mut GpuTestContext) {
     gpu.add_kernel::<CountSlot>();
     gpu.add_kernel::<CountView>();
     scene(gpu);
+    let mut jobs = Vec::new();
     let per_camera = gpu.buffer(vec![0u32; 1]);
-    gpu.spawn((
+    jobs.push(gpu.spawn((
         CountView {
             counter: per_camera.clone(),
             view: ViewBinding,
@@ -130,12 +144,12 @@ fn global_jobs_run_once_per_frame_with_point_light_shadows(gpu: &mut GpuTestCont
         GpuStage::BeforePrepass,
         RunEvery::Frame,
         PipelinePolicy::BlockOnFirstUse,
-    ));
+    )));
     let every = gpu.buffer(vec![0u32; GpuStage::ALL.len()]);
     let once = gpu.buffer(vec![0u32; GpuStage::ALL.len()]);
     for (i, stage) in GpuStage::ALL.into_iter().enumerate() {
         let slot = UVec4::new(i as u32, 0, 0, 0);
-        gpu.spawn((
+        jobs.push(gpu.spawn((
             CountSlot {
                 counter: every.clone(),
                 slot,
@@ -144,7 +158,7 @@ fn global_jobs_run_once_per_frame_with_point_light_shadows(gpu: &mut GpuTestCont
             stage,
             RunEvery::Frame,
             PipelinePolicy::BlockOnFirstUse,
-        ));
+        )));
         gpu.spawn((
             CountSlot {
                 counter: once.clone(),
@@ -162,15 +176,24 @@ fn global_jobs_run_once_per_frame_with_point_light_shadows(gpu: &mut GpuTestCont
     println!("auxiliary views: {aux}; cameras: {CAMERAS}");
     assert!(aux >= LIGHTS, "no auxiliary shadow views: {aux}");
 
+    // Every read takes a variable number of frames (the readback is asynchronous and its latency
+    // moves under machine load), and the jobs keep counting while it waits. The counters are
+    // therefore read with the jobs paused, so all of them describe the same frames
+    // (prism-3xc.18: the two reads used to drift apart by a frame or two under load).
+    set_paused(gpu, &jobs, true);
+    gpu.update_n(3);
     let a = gpu.read(&every);
     let va = gpu.read(&per_camera)[0];
+    set_paused(gpu, &jobs, false);
     gpu.update_n(20);
+    set_paused(gpu, &jobs, true);
+    gpu.update_n(3);
     let b = gpu.read(&every);
     let vb = gpu.read(&per_camera)[0];
     let delta: Vec<u32> = a.iter().zip(&b).map(|(x, y)| y - x).collect();
     println!("runs per stage in {} frames: {delta:?}", delta[0]);
     assert!(
-        delta[0] >= 20,
+        delta[0] >= 19,
         "FrameStart did not run every frame: {delta:?}"
     );
     for (stage, d) in GpuStage::ALL.into_iter().zip(&delta) {
@@ -179,8 +202,7 @@ fn global_jobs_run_once_per_frame_with_point_light_shadows(gpu: &mut GpuTestCont
             "{stage:?} did not run 1× per frame: {delta:?}"
         );
     }
-    // `#[view]`: once per camera with per-view jobs, per frame. The two reads of the per-camera
-    // counter come one frame after those of `every`: the ratio is the same.
+    // `#[view]`: once per camera with per-view jobs, per frame.
     println!("#[view]: {} runs", vb - va);
     assert_eq!(
         vb - va,

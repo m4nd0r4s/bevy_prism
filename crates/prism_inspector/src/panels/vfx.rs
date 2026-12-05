@@ -1767,7 +1767,16 @@ fn on_vec(
 fn targets(world: &World) -> Vec<Entity> {
     let snap = world.resource::<VfxSnapshot>();
     let ui = world.resource::<InspectorUi>();
-    let Some(sel) = selected(ui, snap).and_then(|r| snap.model.player(r.entity)) else {
+    // The snapshot is refreshed once a frame, after the commands: a row whose entity was
+    // despawned since still names it. Skip those rows, as `selected` skips a selection that is not
+    // listed, so a command sent in the frame of a despawn reaches the next player instead of
+    // nobody (the `vfx_inspector` script used to wait six frames for the snapshot to catch up).
+    let alive = |r: &&VfxRow| world.get_entity(r.entity).is_ok();
+    let row = ui
+        .vfx
+        .and_then(|e| snap.rows.iter().filter(alive).find(|r| r.entity == e))
+        .or_else(|| snap.rows.iter().find(alive));
+    let Some(sel) = row.and_then(|r| snap.model.player(r.entity)) else {
         return Vec::new();
     };
     if !world.resource::<VfxPanelState>().all_players || sel.vfx.is_none() {
@@ -2251,4 +2260,61 @@ pub(crate) fn vfx_present(
     set: Option<Res<prism_vfx::VfxSetParams>>,
 ) -> bool {
     types.is_some() && set.is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn player(entity: Entity) -> PlayerInfo {
+        PlayerInfo {
+            entity,
+            name: "p".into(),
+            vfx: None,
+            source: "(code) EmitterSet".into(),
+            state: prism_vfx::VfxState::Playing,
+            time: 0.0,
+            duration: None,
+            paused: false,
+            looping: false,
+            time_scale: 1.0,
+            lod_culled: false,
+            emitters: Vec::new(),
+            tracks: Vec::new(),
+            params: Vec::new(),
+        }
+    }
+
+    /// The snapshot is refreshed once a frame, in no fixed order with the commands: a command can
+    /// see a row whose entity was despawned in the meantime. It must go to the next live player,
+    /// not to the dead one (prism-3xc.18: the `vfx_inspector` script used to wait six frames).
+    #[test]
+    fn commands_skip_a_row_whose_entity_was_despawned() {
+        let mut world = World::new();
+        world.init_resource::<VfxPanelState>();
+        world.init_resource::<InspectorUi>();
+        let dead = world.spawn_empty().id();
+        let live = world.spawn_empty().id();
+        let mut snap = VfxSnapshot::default();
+        snap.model.players = vec![player(dead), player(live)];
+        snap.rows = vec![
+            VfxRow {
+                entity: dead,
+                player: true,
+            },
+            VfxRow {
+                entity: live,
+                player: true,
+            },
+        ];
+        world.insert_resource(snap);
+        world.resource_mut::<InspectorUi>().vfx = Some(dead);
+        assert_eq!(targets(&world), [dead], "alive: the selection wins");
+        world.despawn(dead);
+        assert_eq!(
+            targets(&world),
+            [live],
+            "the despawned selection falls through to the live player"
+        );
+    }
 }

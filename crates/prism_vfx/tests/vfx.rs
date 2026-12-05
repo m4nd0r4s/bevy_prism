@@ -172,6 +172,12 @@ fn vfx_sub_emitter(gpu: &mut GpuTestContext) {
     warm(gpu, parent);
     let mut parent_zero = None;
     let mut child_full = None;
+    // The readbacks sample the simulation and how many frames pass between two of them depends
+    // on the machine (an asynchronous GPU map), so the frame in which a count is *seen* can lag
+    // the frame in which it *happened*. Remember the last sample before each change: the death
+    // happened after the last sample with a live parent and no later than the first sample
+    // without, and the children enter the count in the first child sample after the death.
+    let (mut parent_last_alive, mut child_last_empty) = (0u32, 0u32);
     for _ in 0..200 {
         gpu.update();
         let (p, c) = (stats(gpu, parent), stats(gpu, child));
@@ -183,9 +189,13 @@ fn vfx_sub_emitter(gpu: &mut GpuTestContext) {
         );
         if p.updates > 0 && p.alive == 0 && parent_zero.is_none() {
             parent_zero = Some(p.frame);
+        } else if p.alive > 0 && parent_zero.is_none() {
+            parent_last_alive = p.frame;
         }
         if c.alive == 300 && child_full.is_none() {
             child_full = Some(c.frame);
+        } else if c.alive == 0 && child_full.is_none() {
+            child_last_empty = c.frame;
         }
         if parent_zero.is_some() && child_full.is_some() {
             break;
@@ -195,10 +205,16 @@ fn vfx_sub_emitter(gpu: &mut GpuTestContext) {
         parent_zero.expect("parent died"),
         child_full.expect("children"),
     );
-    // Children spawn in the frame of the death (after update) and enter the count in the next one.
+    // Children spawn in the frame of the death D (after update) and a child sample shows them
+    // from frame V = D or D + 1 (the old `pz <= cf <= pz + 1` with a readback every frame). The
+    // death D lies in (parent_last_alive, pz] and the first full child sample cf is the first one
+    // at or after V, so child_last_empty < V <= cf. Any V that fits all of this is consistent.
+    let lo = (parent_last_alive + 1).max(child_last_empty + 1);
+    let hi = (pz + 1).min(cf);
     assert!(
-        cf >= pz && cf <= pz + 1,
-        "parent 0 at frame {pz}, children at {cf}"
+        lo <= hi,
+        "parent alive at frame {parent_last_alive}, 0 at {pz}; children empty at \
+         {child_last_empty}, 300 at {cf}"
     );
     gpu.update_n(20);
     let (p, c) = (stats(gpu, parent), stats(gpu, child));
