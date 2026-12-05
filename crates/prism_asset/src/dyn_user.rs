@@ -82,6 +82,36 @@ pub(crate) fn register(world: &mut World, def: &DynamicSurfaceDef) -> (Handle<Sh
     (derived, path)
 }
 
+/// Puts the text of a **preview** definition's user module in memory (G7): the handle and asset
+/// path to use as its user module. The text is the module a graph's preview compile wrote; its
+/// `import prism_generated::<name>;` is rewritten to the definition's own module, like a copy of
+/// a user module for a renamed definition. The same text is not inserted twice.
+pub(crate) fn set_preview_module(
+    world: &mut World,
+    def: &DynamicSurfaceDef,
+    text: &str,
+) -> Result<(Handle<Shader>, String), String> {
+    let handle = derived_handle(&def.module);
+    let path = derived_asset_path(&def.module);
+    // A module that reads nothing of the material has no import to rewrite.
+    let text = if text.contains("prism_generated::") {
+        rewrite_import(text, &def.name, &def.module)?
+    } else {
+        text.to_string()
+    };
+    let mut shaders = world.resource_mut::<Assets<Shader>>();
+    if shaders
+        .get(handle.id())
+        .is_some_and(|s| s.source.as_str() == text)
+    {
+        return Ok((handle, path));
+    }
+    shaders
+        .insert(handle.id(), Shader::from_wesl(text, path.clone()))
+        .map_err(|e| e.to_string())?;
+    Ok((handle, path))
+}
+
 /// `import prism_generated::<name>;` → `import prism_generated::<module> as <name>;`.
 pub(crate) fn rewrite_import(src: &str, name: &str, module: &str) -> Result<String, String> {
     let needle = format!("prism_generated::{name}");

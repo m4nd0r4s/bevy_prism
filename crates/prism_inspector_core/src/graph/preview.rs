@@ -1,0 +1,1266 @@
+//! Previews of the graph editor (session G7, proposal §4.2): the thumbnail atlas and "Preview this
+//! node" on the material's sphere. No UI here: the canvas and the Nodes tab read [`GraphPreviews`]
+//! and send [`PreviewCommand`]s, so a script drives it the same way.
+//!
+//! # The thumbnails
+//!
+//! **One pipeline per graph.** `prism_nodes::Mode::Preview(nodes)` is a module whose `surface()`
+//! is one `switch` over `in.tag`; this module registers it as the `Unlit` material
+//! `<name>__preview` ([`DynamicSurfaceDef::as_preview`]), which has the graph's own layout and the
+//! values and textures of the material that follows the graph. An orthographic camera on its own
+//! render layer ([`ATLAS_LAYER`]) looks at an 8 by 8 atlas of tiles, one small mesh (a quad, or a
+//! sphere with a backdrop) per node in view, each with `MeshTag(tag)`, so Bevy batches them as one
+//! draw per mesh. A node's box shows its tile with an `ImageNode` and a `rect` into the atlas
+//! image ([`GraphPreviews::slot`]).
+//!
+//! | Edit | What it costs |
+//! |---|---|
+//! | a value (a param, a texture, the light) | a uniform write: the atlas is drawn again, no compile |
+//! | the text of a node (a wire, a `Const`, a label) | one compile of the preview, **debounced** ([`GraphPreviews::debounce_secs`], 200 ms), one pipeline |
+//! | moving a node, selecting | a compile when the debounce ends, no new text: no pipeline |
+//! | panning to nodes that have no tile | one compile, once the view has been still for the debounce |
+//!
+//! Only the nodes **in view** get a tile (the canvas sends them with [`PreviewCommand::SetView`]),
+//! at most [`GraphPreviews::cap`] (32), and nothing runs while the canvas is closed
+//! ([`PreviewCommand::SetActive`]): the camera is inactive and the tiles do not exist. The atlas
+//! is drawn for a few frames after anything changed and then left alone: Bevy's view targets do
+//! not keep their contents between frames, so it is redrawn **whole** when any tile is dirty.
+//!
+//! # "Preview this node"
+//!
+//! [`PreviewCommand::PreviewNode`] compiles `Mode::PreviewNode(id)` into a second preview
+//! material, `<name>__node`, and [`GraphPreviews::sphere_target`] names the asset the material
+//! sphere of the Nodes tab should show: that one, or the graph's own material when nothing is
+//! previewed.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use bevy::asset::UntypedAssetId;
+use bevy::camera::visibility::RenderLayers;
+use bevy::camera::{ClearColorConfig, ImageRenderTarget, RenderTarget, ScalingMode, Viewport};
+use bevy::core_pipeline::tonemapping::Tonemapping;
+use bevy::mesh::MeshTag;
+use bevy::prelude::*;
+use bevy::render::view::{DebandDither, Msaa};
+use prism_asset::dynamic::{GraphSeed, build_dynamic_with_graph};
+use prism_asset::{
+    DynamicMaterial3d, DynamicSurfaceDef, DynamicSurfaceMaterial, MatValue, NodeLibrary,
+    register_preview,
+};
+use prism_gpu::TextureFormat;
+use prism_nodes::{
+    ATLAS_TILES, Kind, Mode, NodePreview, Op, PREVIEW_LIGHT_PARAM, PreviewChain, PreviewState,
+    TILE_PX,
+};
+
+use super::editor::{EditEnv, GraphEditor};
+use super::{PgraphIndex, edit_env};
+
+/// The render layer of the atlas (the material preview uses 30).
+pub const ATLAS_LAYER: usize = 29;
+
+/// Tiles in the atlas.
+pub const MAX_TILES: usize = (ATLAS_TILES * ATLAS_TILES) as usize;
+
+/// How many nodes get a tile at most, by default (a setting).
+pub const DEFAULT_CAP: usize = 32;
+
+/// How long the canvas must be still, in seconds, before a structural edit (or a new set of nodes
+/// in view) compiles the preview.
+pub const DEBOUNCE_SECS: f32 = 0.2;
+
+/// Frames the atlas camera stays on after a change: a new text takes the shader gate, the
+/// templates and the pipeline a few frames before it draws (a handful on this machine), and the
+/// atlas is cheap, so it is given a generous margin and then left alone.
+const SETTLE_FRAMES: u32 = 24;
+
+/// The size of a thumbnail.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ThumbSize {
+    /// 64 logical px.
+    #[default]
+    Small,
+    /// 160 logical px, to inspect a texture effect: drawn from a 128 px tile.
+    Large,
+}
+
+impl ThumbSize {
+    /// The side of the thumbnail in the node box, in logical px.
+    pub fn logical_px(self) -> f32 {
+        match self {
+            ThumbSize::Small => 64.0,
+            ThumbSize::Large => 160.0,
+        }
+    }
+
+    /// The other size.
+    pub fn toggled(self) -> Self {
+        match self {
+            ThumbSize::Small => ThumbSize::Large,
+            ThumbSize::Large => ThumbSize::Small,
+        }
+    }
+}
+
+/// What a thumbnail is drawn on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ThumbShape {
+    /// A flat quad: UV, noise, textures and everything that is a 2D pattern.
+    Quad,
+    /// A sphere: normals, lighting, anything that depends on the surface.
+    Sphere,
+}
+
+impl ThumbShape {
+    /// The other shape.
+    pub fn toggled(self) -> Self {
+        match self {
+            ThumbShape::Quad => ThumbShape::Sphere,
+            ThumbShape::Sphere => ThumbShape::Quad,
+        }
+    }
+}
+
+/// Per-node choices (what the eye and the size and shape buttons set).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NodeOpts {
+    /// `Some(false)` hides the thumbnail, `Some(true)` shows it, `None` is the node's default.
+    pub visible: Option<bool>,
+    /// `None` is [`GraphPreviews::default_size`].
+    pub size: Option<ThumbSize>,
+    /// `None` is the node's default shape ([`default_shape`]).
+    pub shape: Option<ThumbShape>,
+}
+
+/// What a node's box shows in its preview slot.
+#[derive(Clone, Debug, PartialEq)]
+pub enum NodeSlot {
+    /// No slot: the node's eye is closed (or the node has no value to show).
+    Off,
+    /// Wanted, but not compiled yet (or not in the cap).
+    Pending,
+    /// The tile: `rect` of the atlas image, in its pixels.
+    Tile {
+        /// The part of the atlas image.
+        rect: Rect,
+    },
+    /// No thumbnail, and why.
+    Unavailable(String),
+}
+
+/// Whether the thumbnails work for the open graph.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum ThumbStatus {
+    /// The previews are off, the canvas is closed or no graph is open.
+    #[default]
+    Off,
+    /// Compiling, drawing or idle: the tiles are what [`GraphPreviews::slot`] says.
+    On,
+    /// This graph has no thumbnails, and why (a `Post` or `Particle` graph, a typed host, ...).
+    Unsupported(String),
+    /// The graph has errors: the last good preview stays.
+    Error(String),
+}
+
+/// Requests to the previews (the canvas, the Nodes tab, a script).
+#[derive(Message, Clone, Debug, PartialEq)]
+pub enum PreviewCommand {
+    /// The canvas is open (thumbnails are wanted) or closed (nothing runs).
+    SetActive(bool),
+    /// Draws the atlas every frame while there are tiles, not only after a change. A screenshot of
+    /// the atlas image only sees what a camera draws while it is taken, so the tests that read
+    /// the atlas back (and the screenshots of the examples) turn this on.
+    SetContinuous(bool),
+    /// The Nodes tab is shown, so its material sphere has a target (the graph's material, or the
+    /// node being previewed); hidden, nothing is made for it.
+    SetSphere(bool),
+    /// The global on/off of the thumbnails.
+    SetEnabled(bool),
+    /// How many nodes get a tile at most.
+    SetCap(usize),
+    /// The size a node has unless it chose its own.
+    SetDefaultSize(ThumbSize),
+    /// Shows or hides one node's thumbnail (the eye).
+    SetNodeVisible {
+        /// The graph's asset path.
+        path: String,
+        /// The node.
+        node: String,
+        /// Visible or not.
+        visible: bool,
+    },
+    /// One node's size.
+    SetNodeSize {
+        /// The graph's asset path.
+        path: String,
+        /// The node.
+        node: String,
+        /// The size.
+        size: ThumbSize,
+    },
+    /// One node's shape.
+    SetNodeShape {
+        /// The graph's asset path.
+        path: String,
+        /// The node.
+        node: String,
+        /// The shape.
+        shape: ThumbShape,
+    },
+    /// The nodes in view of the canvas, most important first (the selection, then the nearest to
+    /// the center): the ones that may get a tile.
+    SetView {
+        /// The graph's asset path.
+        path: String,
+        /// The node ids.
+        nodes: Vec<String>,
+    },
+    /// Rotates the light of the light nodes' thumbnails and previews (degrees).
+    SetLight {
+        /// Around the vertical axis.
+        azimuth: f32,
+        /// Above the horizon.
+        elevation: f32,
+    },
+    /// "Preview this node": the material sphere shows this node's value until `None` clears it.
+    PreviewNode {
+        /// The node (of the open graph).
+        node: Option<String>,
+    },
+}
+
+/// What the previews did (for the measurements and the tests).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PreviewStats {
+    /// Atlas compiles.
+    pub compiles: u64,
+    /// Times the text of the atlas module changed (each one is a pipeline).
+    pub text_changes: u64,
+    /// Frames the atlas camera was on.
+    pub draws: u64,
+    /// Compiles of "Preview this node".
+    pub node_compiles: u64,
+    /// Tile entities now.
+    pub tiles: usize,
+}
+
+/// The state of one graph's previews.
+#[derive(Default)]
+struct GraphState {
+    opts: BTreeMap<String, NodeOpts>,
+    in_view: Vec<String>,
+}
+
+/// A preview material and what it was built from.
+#[derive(Default)]
+struct PreviewMat {
+    handle: Option<Handle<DynamicSurfaceMaterial>>,
+    /// The text last registered.
+    text: u64,
+    /// The definition last registered.
+    def: u64,
+    /// The values last copied from the source (a source that did not change is not read again).
+    seen: Vec<(String, MatValue)>,
+    /// The light last written.
+    light: Option<Vec3>,
+}
+
+/// The compile the atlas is drawn from.
+struct AtlasCompile {
+    path: String,
+    ids: Vec<String>,
+    previews: Vec<NodePreview>,
+}
+
+struct Scene {
+    camera: Entity,
+    image: Handle<Image>,
+    quad: Handle<Mesh>,
+    sphere: Handle<Mesh>,
+    /// The tile entities and what each shows `(entity, node, tag, shape)`.
+    tiles: Vec<(Entity, String, u32, ThumbShape)>,
+}
+
+/// The previews of the graph editor (see the [module](self)).
+#[derive(Resource)]
+pub struct GraphPreviews {
+    /// The global on/off of the thumbnails.
+    pub enabled: bool,
+    /// How many nodes get a tile at most (at most [`MAX_TILES`]).
+    pub cap: usize,
+    /// The size a node has unless it chose its own.
+    pub default_size: ThumbSize,
+    /// How long the canvas must be still before a structural edit compiles the preview.
+    pub debounce_secs: f32,
+    /// The light of the light nodes' previews: azimuth and elevation, in degrees.
+    pub light: Vec2,
+    /// The node whose value the material sphere shows ("Preview this node").
+    pub sphere_node: Option<String>,
+    /// What the previews did.
+    pub stats: PreviewStats,
+    active: bool,
+    continuous: bool,
+    sphere_wanted: bool,
+    graphs: HashMap<String, GraphState>,
+    status: ThumbStatus,
+    scene: Option<Scene>,
+    atlas: PreviewMat,
+    compiled: Option<AtlasCompile>,
+    /// The path and revision the atlas was compiled for.
+    compiled_for: Option<(String, u64)>,
+    seen_rev: Option<(String, u64, f32)>,
+    seen_ids: Option<(Vec<String>, f32)>,
+    /// Frames the camera stays on (a change sets it).
+    settle: u32,
+    tile_px: u32,
+    node_mat: PreviewMat,
+    node_compiled_for: Option<(String, String, u64)>,
+    node_seen: Option<(String, String, u64, f32)>,
+    sphere: Option<UntypedAssetId>,
+    sphere_error: Option<String>,
+    own: HashMap<String, Handle<DynamicSurfaceMaterial>>,
+    /// The nodes the previous tags were given to (a tag stays with its node while panning).
+    last_assigned: Vec<String>,
+}
+
+impl Default for GraphPreviews {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            cap: DEFAULT_CAP,
+            default_size: ThumbSize::Small,
+            debounce_secs: DEBOUNCE_SECS,
+            light: Vec2::splat(51.3),
+            sphere_node: None,
+            stats: PreviewStats::default(),
+            active: false,
+            continuous: false,
+            sphere_wanted: false,
+            graphs: HashMap::new(),
+            status: ThumbStatus::Off,
+            scene: None,
+            atlas: PreviewMat::default(),
+            compiled: None,
+            compiled_for: None,
+            seen_rev: None,
+            seen_ids: None,
+            settle: 0,
+            tile_px: TILE_PX,
+            node_mat: PreviewMat::default(),
+            node_compiled_for: None,
+            node_seen: None,
+            sphere: None,
+            sphere_error: None,
+            own: HashMap::new(),
+            last_assigned: Vec::new(),
+        }
+    }
+}
+
+/// The default shape of a node's thumbnail: a sphere for what depends on the surface (a light or
+/// ambient node, anything that reads the normal, the tangent or the view direction) and a quad
+/// for everything else (UV, noise, textures).
+pub fn default_shape(
+    graph: &prism_nodes::Graph,
+    node: &prism_nodes::Node,
+    chain: PreviewChain,
+) -> ThumbShape {
+    if chain != PreviewChain::Surface {
+        return ThumbShape::Sphere;
+    }
+    fn reads_surface(graph: &prism_nodes::Graph, id: &str, seen: &mut BTreeSet<String>) -> bool {
+        if !seen.insert(id.to_string()) {
+            return false;
+        }
+        let Some(n) = graph.node(id) else {
+            return false;
+        };
+        let here = match &n.op {
+            Op::Input(f) => matches!(f.as_str(), "world_normal" | "world_tangent" | "view_dir"),
+            Op::ViewDirection | Op::Fresnel => true,
+            Op::Transform(..) => true,
+            _ => false,
+        };
+        here || n.inputs.0.iter().any(|p| match &p.wire {
+            prism_nodes::Wire::From(src, _) => reads_surface(graph, src, seen),
+            _ => false,
+        })
+    }
+    if reads_surface(graph, &node.id, &mut BTreeSet::new()) {
+        ThumbShape::Sphere
+    } else {
+        ThumbShape::Quad
+    }
+}
+
+/// `true` for the nodes whose eye is open until the author says otherwise: what has a value worth
+/// a picture (not the output nodes, constants, reroutes and the properties that are one number).
+pub fn eye_default(graph: &prism_nodes::Graph, node: &prism_nodes::Node) -> bool {
+    match &node.op {
+        op if op.is_output() => false,
+        Op::Const(_) | Op::Reroute => false,
+        Op::Property(name) => matches!(
+            graph.property(name),
+            Some(prism_nodes::Property::Texture { .. })
+        ),
+        _ => true,
+    }
+}
+
+/// The direction of a light given by azimuth and elevation (degrees): toward the light.
+pub fn light_dir(light: Vec2) -> Vec3 {
+    let (az, el) = (light.x.to_radians(), light.y.to_radians());
+    Vec3::new(el.cos() * az.sin(), el.sin(), el.cos() * az.cos()).normalize()
+}
+
+impl GraphPreviews {
+    /// Whether the thumbnails work for the open graph.
+    pub fn status(&self) -> &ThumbStatus {
+        &self.status
+    }
+
+    /// The choices made for `node` of the graph `path`.
+    pub fn opts(&self, path: &str, node: &str) -> NodeOpts {
+        self.graphs
+            .get(path)
+            .and_then(|g| g.opts.get(node))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// The node's eye is open: its own choice, else the default for the node.
+    pub fn eye(&self, path: &str, graph: &prism_nodes::Graph, node: &prism_nodes::Node) -> bool {
+        self.opts(path, &node.id)
+            .visible
+            .unwrap_or_else(|| eye_default(graph, node))
+    }
+
+    /// The size of the node's thumbnail.
+    pub fn size(&self, path: &str, node: &str) -> ThumbSize {
+        self.opts(path, node).size.unwrap_or(self.default_size)
+    }
+
+    /// The shape of the node's thumbnail.
+    pub fn shape(
+        &self,
+        path: &str,
+        graph: &prism_nodes::Graph,
+        node: &prism_nodes::Node,
+        chain: PreviewChain,
+    ) -> ThumbShape {
+        self.opts(path, &node.id)
+            .shape
+            .unwrap_or_else(|| default_shape(graph, node, chain))
+    }
+
+    /// The image the tiles are drawn into (after the first thumbnail).
+    pub fn image(&self) -> Option<&Handle<Image>> {
+        self.scene.as_ref().map(|s| &s.image)
+    }
+
+    /// The atlas camera (after the first thumbnail).
+    pub fn camera(&self) -> Option<Entity> {
+        self.scene.as_ref().map(|s| s.camera)
+    }
+
+    /// The side of a tile in the atlas image, in pixels (64, or 128 when a large thumbnail is
+    /// shown).
+    pub fn tile_px(&self) -> u32 {
+        self.tile_px
+    }
+
+    /// The rectangle of tile `tag` in the atlas image.
+    pub fn tile_rect(&self, tag: u32) -> Rect {
+        let n = ATLAS_TILES;
+        let (col, row) = ((tag % n) as f32, (tag / n) as f32);
+        let px = self.tile_px as f32;
+        Rect::new(col * px, row * px, (col + 1.0) * px, (row + 1.0) * px)
+    }
+
+    /// What the box of `node` shows: nothing, a placeholder, its tile, or why it has none.
+    pub fn slot(
+        &self,
+        path: &str,
+        graph: &prism_nodes::Graph,
+        node: &prism_nodes::Node,
+    ) -> NodeSlot {
+        if let ThumbStatus::Unsupported(why) = &self.status {
+            return NodeSlot::Unavailable(why.clone());
+        }
+        if !self.enabled || !self.eye(path, graph, node) {
+            return NodeSlot::Off;
+        }
+        let Some(c) = self.compiled.as_ref().filter(|c| c.path == path) else {
+            return NodeSlot::Pending;
+        };
+        match c.previews.iter().find(|p| p.node == node.id) {
+            Some(p) => match &p.state {
+                PreviewState::Ready { .. } => {
+                    let drawn = self.scene.as_ref().is_some_and(|s| {
+                        s.tiles
+                            .iter()
+                            .any(|(_, n, t, _)| *n == node.id && *t == p.tag)
+                    });
+                    if drawn {
+                        NodeSlot::Tile {
+                            rect: self.tile_rect(p.tag),
+                        }
+                    } else {
+                        NodeSlot::Pending
+                    }
+                }
+                PreviewState::Unavailable(why) => NodeSlot::Unavailable(why.clone()),
+            },
+            None => NodeSlot::Pending,
+        }
+    }
+
+    /// The nodes of the open graph that currently have a tile, with their tags.
+    pub fn tiles(&self) -> Vec<(String, u32)> {
+        self.scene
+            .as_ref()
+            .map(|s| s.tiles.iter().map(|(_, n, t, _)| (n.clone(), *t)).collect())
+            .unwrap_or_default()
+    }
+
+    /// What the atlas compile found out about each node it holds.
+    pub fn previews(&self) -> &[NodePreview] {
+        self.compiled.as_ref().map_or(&[], |c| &c.previews)
+    }
+
+    /// The material asset the material sphere should show in the Nodes tab: the preview of one
+    /// node when [`sphere_node`](Self::sphere_node) is set and compiles, else the material that
+    /// follows the open graph.
+    pub fn sphere_target(&self) -> Option<UntypedAssetId> {
+        self.sphere
+    }
+
+    /// Why "Preview this node" shows nothing, when it does not.
+    pub fn sphere_error(&self) -> Option<&str> {
+        self.sphere_error.as_deref()
+    }
+
+    fn state(&mut self, path: &str) -> &mut GraphState {
+        self.graphs.entry(path.to_string()).or_default()
+    }
+
+    fn apply(&mut self, cmd: PreviewCommand) {
+        match cmd {
+            PreviewCommand::SetActive(a) => self.active = a,
+            PreviewCommand::SetSphere(w) => self.sphere_wanted = w,
+            PreviewCommand::SetContinuous(c) => self.continuous = c,
+            PreviewCommand::SetEnabled(e) => self.enabled = e,
+            PreviewCommand::SetCap(c) => self.cap = c.clamp(1, MAX_TILES),
+            PreviewCommand::SetDefaultSize(s) => self.default_size = s,
+            PreviewCommand::SetNodeVisible {
+                path,
+                node,
+                visible,
+            } => self.state(&path).opts.entry(node).or_default().visible = Some(visible),
+            PreviewCommand::SetNodeSize { path, node, size } => {
+                self.state(&path).opts.entry(node).or_default().size = Some(size);
+            }
+            PreviewCommand::SetNodeShape { path, node, shape } => {
+                self.state(&path).opts.entry(node).or_default().shape = Some(shape);
+            }
+            PreviewCommand::SetView { path, nodes } => self.state(&path).in_view = nodes,
+            PreviewCommand::SetLight { azimuth, elevation } => {
+                self.light = Vec2::new(azimuth, elevation);
+            }
+            PreviewCommand::PreviewNode { node } => self.sphere_node = node,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The scene
+// ---------------------------------------------------------------------------
+
+/// A sphere (radius 0.46) with a backdrop quad behind it (the atlas is drawn whole each time, and
+/// a sphere does not cover its cell).
+fn sphere_tile_mesh() -> Mesh {
+    let mut sphere = Sphere::new(0.46).mesh().uv(32, 16);
+    let back = Rectangle::new(1.0, 1.0)
+        .mesh()
+        .build()
+        .translated_by(Vec3::new(0.0, 0.0, -0.45));
+    let _ = sphere.merge(&back);
+    sphere
+}
+
+fn spawn_scene(world: &mut World) -> Scene {
+    let layers = RenderLayers::layer(ATLAS_LAYER);
+    let side = ATLAS_TILES * TILE_PX * 2;
+    let image = world
+        .resource_mut::<Assets<Image>>()
+        .add(Image::new_target_texture(
+            side,
+            side,
+            TextureFormat::Rgba8UnormSrgb,
+            None,
+        ));
+    let quad = world
+        .resource_mut::<Assets<Mesh>>()
+        .add(Rectangle::new(1.0, 1.0).mesh().build());
+    let sphere = world.resource_mut::<Assets<Mesh>>().add(sphere_tile_mesh());
+    let camera = world
+        .spawn((
+            Camera3d::default(),
+            Camera {
+                // Before the cameras of the game, the UI and the material preview.
+                order: -110,
+                clear_color: ClearColorConfig::Custom(Color::srgb(0.1, 0.1, 0.12)),
+                is_active: false,
+                viewport: Some(Viewport {
+                    physical_position: UVec2::ZERO,
+                    physical_size: UVec2::splat(ATLAS_TILES * TILE_PX),
+                    ..default()
+                }),
+                ..default()
+            },
+            RenderTarget::Image(ImageRenderTarget {
+                handle: image.clone(),
+                scale_factor: 1.0,
+            }),
+            Projection::Orthographic(OrthographicProjection {
+                scaling_mode: ScalingMode::Fixed {
+                    width: ATLAS_TILES as f32,
+                    height: ATLAS_TILES as f32,
+                },
+                ..OrthographicProjection::default_3d()
+            }),
+            Msaa::Off,
+            DebandDither::Disabled,
+            Tonemapping::None,
+            prism_compute::NoPrismViewJobs,
+            layers,
+            // Tile `k` is centered on `(k % 8 + 0.5, 7.5 - k / 8)`: the camera looks at the middle.
+            Transform::from_xyz(ATLAS_TILES as f32 * 0.5, ATLAS_TILES as f32 * 0.5, 10.0),
+            Name::new("prism_inspector: thumbnail atlas camera"),
+        ))
+        .id();
+    Scene {
+        camera,
+        image,
+        quad,
+        sphere,
+        tiles: Vec::new(),
+    }
+}
+
+/// Despawns the tiles and turns the camera off: what a closed canvas costs.
+fn teardown(world: &mut World, p: &mut GraphPreviews) {
+    p.settle = 0;
+    if let Some(scene) = &mut p.scene {
+        for (e, ..) in scene.tiles.drain(..) {
+            if let Ok(ent) = world.get_entity_mut(e) {
+                ent.despawn();
+            }
+        }
+        if let Some(mut c) = world.get_mut::<Camera>(scene.camera)
+            && c.is_active
+        {
+            c.is_active = false;
+        }
+    }
+    p.stats.tiles = 0;
+}
+
+// ---------------------------------------------------------------------------
+// The material
+// ---------------------------------------------------------------------------
+
+fn text_key(text: &str) -> u64 {
+    prism_nodes::text_key(text)
+}
+
+/// The dynamic material that follows `path` (a `.pgraph` loaded as a material, or a `.mat.ron` with
+/// `graph:`), if there is one. A preview material is not one.
+fn live_material(
+    world: &World,
+    path: &str,
+) -> Option<(AssetId<DynamicSurfaceMaterial>, DynamicSurfaceMaterial)> {
+    world
+        .get_resource::<Assets<DynamicSurfaceMaterial>>()?
+        .iter()
+        .find(|(_, m)| m.def().shader == path)
+        .map(|(id, m)| (id, m.clone()))
+}
+
+/// The values of `src` into `dst`, by name (what does not exist in `dst`, or does not fit, is
+/// left), and the light. `true` if anything changed.
+fn sync_values(
+    dst: &mut DynamicSurfaceMaterial,
+    src: &DynamicSurfaceMaterial,
+    light: Vec3,
+) -> bool {
+    use prism_asset::Changed;
+    let mut changed = false;
+    for (name, section, value) in src.read() {
+        if name == PREVIEW_LIGHT_PARAM || matches!(section, prism_asset::Section::Root) {
+            continue;
+        }
+        if let Ok(Changed::Yes) = dst.set(&name, value) {
+            changed = true;
+        }
+    }
+    if let Ok(Changed::Yes) = dst.set(PREVIEW_LIGHT_PARAM, MatValue::Vec3(light)) {
+        changed = true;
+    }
+    changed
+}
+
+/// The material a graph's seed describes (its layout and defaults), as the loader builds it.
+fn seed_material(seed: &GraphSeed) -> Option<DynamicSurfaceMaterial> {
+    let chain = [prism_asset::chain::ChainFile {
+        path: bevy::asset::AssetPath::from(seed.path.clone()),
+        src: format!("( graph: {:?} )", seed.path),
+    }];
+    build_dynamic_with_graph(&chain, &mut |_| Handle::default(), seed).ok()
+}
+
+/// Puts the text and the layout of a preview into the app: registers them first (so the module's
+/// events and the material's reach the renderer together) and then adds or replaces the asset.
+/// `true` if the text or the layout changed (the tiles must be drawn again).
+fn install(
+    world: &mut World,
+    slot: &mut PreviewMat,
+    wesl: &str,
+    mut material: DynamicSurfaceMaterial,
+    text_changes: &mut u64,
+) -> Result<bool, String> {
+    let def = material.def().clone();
+    let key = text_key(wesl);
+    let text_new = slot.text != key;
+    let def_new = slot.def != def.id();
+    if !text_new && !def_new && slot.handle.is_some() {
+        return Ok(false);
+    }
+    register_preview(world, &def, wesl)?;
+    if text_new {
+        *text_changes += 1;
+    }
+    slot.text = key;
+    slot.def = def.id();
+    match slot.handle.clone() {
+        // Same layout: only the text changed; the material (and its values) stay.
+        Some(_) if !def_new => {}
+        Some(h) => {
+            if let Some(mut a) = world
+                .resource_mut::<Assets<DynamicSurfaceMaterial>>()
+                .get_mut(&h)
+            {
+                std::mem::swap(&mut *a, &mut material);
+            }
+            slot.seen.clear();
+        }
+        None => {
+            let h = world
+                .resource_mut::<Assets<DynamicSurfaceMaterial>>()
+                .add(material);
+            slot.handle = Some(h);
+            slot.seen.clear();
+        }
+    }
+    Ok(true)
+}
+
+/// Copies the values of the source material into the preview material when they changed.
+fn sync_preview(
+    world: &mut World,
+    slot: &mut PreviewMat,
+    src: &DynamicSurfaceMaterial,
+    light: Vec3,
+) -> bool {
+    let Some(h) = slot.handle.clone() else {
+        return false;
+    };
+    let now: Vec<(String, MatValue)> = src.read().into_iter().map(|(n, _, v)| (n, v)).collect();
+    if slot.seen == now && slot.light == Some(light) {
+        return false;
+    }
+    let mut assets = world.resource_mut::<Assets<DynamicSurfaceMaterial>>();
+    let Some(mut m) = assets.get_mut(&h) else {
+        return false;
+    };
+    let changed = sync_values(&mut m, src, light);
+    slot.seen = now;
+    slot.light = Some(light);
+    changed
+}
+
+// ---------------------------------------------------------------------------
+// The update
+// ---------------------------------------------------------------------------
+
+/// What the thumbnails need from the open session.
+struct Open {
+    path: String,
+    revision: u64,
+    graph: prism_nodes::Graph,
+}
+
+fn session_info(editor: &GraphEditor) -> Option<Open> {
+    let s = editor.current()?;
+    Some(Open {
+        path: s.path.clone(),
+        revision: s.revision,
+        graph: s.graph.clone(),
+    })
+}
+
+/// Why a graph has no thumbnails, if it has none.
+fn unsupported(graph: &prism_nodes::Graph) -> Option<String> {
+    match (&graph.kind, &graph.host) {
+        (Kind::Post | Kind::Particle, _) => Some(format!(
+            "no thumbnails for a `{}` graph: its targets arrive with session G8",
+            graph.kind.name()
+        )),
+        (_, Some(host)) => Some(format!(
+            "no thumbnails: this graph has the typed host `{host}`, which owns its layout"
+        )),
+        (Kind::Subgraph { .. }, _) => {
+            Some("no thumbnails for a subgraph on its own: open a material that calls it".into())
+        }
+        (Kind::Light, _) => Some(
+            "no thumbnails for a light graph on its own: its nodes preview through the material that uses it"
+                .into(),
+        ),
+        _ => None,
+    }
+}
+
+/// The nodes that may have a tile, in priority order: in view, with their eye open, at most `cap`.
+fn wanted(p: &GraphPreviews, open: &Open) -> Vec<String> {
+    let Some(g) = p.graphs.get(&open.path) else {
+        return Vec::new();
+    };
+    g.in_view
+        .iter()
+        .filter(|id| {
+            open.graph
+                .node(id)
+                .is_some_and(|n| p.eye(&open.path, &open.graph, n))
+        })
+        .take(p.cap.min(MAX_TILES))
+        .cloned()
+        .collect()
+}
+
+/// Gives each wanted node a tag: the one it had before when it is free (so a tag stays with its
+/// node while panning), else the first free one. A free tag is an empty id (no node, no case).
+fn assign(previous: &[String], wanted: &[String]) -> Vec<String> {
+    let len = wanted.len().max(previous.len()).min(MAX_TILES);
+    let mut slots: Vec<String> = vec![String::new(); len];
+    let want: BTreeSet<&String> = wanted.iter().collect();
+    for (i, id) in previous.iter().enumerate() {
+        if i < len && want.contains(id) {
+            slots[i] = id.clone();
+        }
+    }
+    for id in wanted {
+        if slots.iter().any(|s| s == id) {
+            continue;
+        }
+        match slots.iter_mut().find(|s| s.is_empty()) {
+            Some(s) => *s = id.clone(),
+            None => slots.push(id.clone()),
+        }
+    }
+    slots
+}
+
+/// The graph's own defaults as a material (when nothing follows the graph).
+fn session_seed_material(world: &World, env: &EditEnv) -> Option<DynamicSurfaceMaterial> {
+    let session = world.resource::<GraphEditor>().current()?;
+    seed_material(&session.material_seed(env)?)
+}
+
+/// The values to preview with: the material that follows the graph, else the graph's defaults.
+fn source_material(world: &World, open: &Open, env: &EditEnv) -> Option<DynamicSurfaceMaterial> {
+    match live_material(world, &open.path) {
+        Some((_, m)) => Some(m),
+        None => session_seed_material(world, env),
+    }
+}
+
+fn thumbnails(world: &mut World, p: &mut GraphPreviews, open: &Open, env: &EditEnv, now: f32) {
+    if let Some(why) = unsupported(&open.graph) {
+        p.status = ThumbStatus::Unsupported(why);
+        teardown(world, p);
+        return;
+    }
+    let want = wanted(p, open);
+    // A different graph starts over; the same graph waits for the view and the text to settle.
+    let new_graph = p.compiled_for.as_ref().map(|c| &c.0) != Some(&open.path);
+    if new_graph && matches!(p.status, ThumbStatus::Unsupported(_) | ThumbStatus::Off) {
+        p.status = ThumbStatus::On;
+    }
+    if p.seen_rev.as_ref().map(|r| (&r.0, r.1)) != Some((&open.path, open.revision)) {
+        p.seen_rev = Some((open.path.clone(), open.revision, now));
+    }
+    let known: BTreeSet<&String> = p
+        .compiled
+        .as_ref()
+        .filter(|c| c.path == open.path)
+        .map(|c| c.ids.iter().collect())
+        .unwrap_or_default();
+    let missing = want.iter().any(|id| !known.contains(id));
+    if missing {
+        if p.seen_ids.as_ref().map(|s| &s.0) != Some(&want) {
+            p.seen_ids = Some((want.clone(), now));
+        }
+    } else {
+        p.seen_ids = None;
+    }
+    let rev_stale = p
+        .compiled_for
+        .as_ref()
+        .is_none_or(|c| c.0 != open.path || c.1 != open.revision);
+    let rev_quiet = p
+        .seen_rev
+        .as_ref()
+        .is_some_and(|r| now - r.2 >= p.debounce_secs);
+    let ids_quiet = p
+        .seen_ids
+        .as_ref()
+        .is_some_and(|s| now - s.1 >= p.debounce_secs);
+    let compile_now = !want.is_empty()
+        && ((rev_stale && (rev_quiet || new_graph)) || (missing && (ids_quiet || new_graph)));
+    if compile_now {
+        let ids = assign(&p.last_assigned, &want);
+        compile_atlas(world, p, open, env, ids);
+    }
+
+    // The values: the live material's (or the graph's defaults) into the preview's.
+    if p.atlas.handle.is_none() {
+        teardown(world, p);
+        return;
+    }
+    let light = light_dir(p.light);
+    if let Some(src) = source_material(world, open, env) {
+        let mut atlas = std::mem::take(&mut p.atlas);
+        if sync_preview(world, &mut atlas, &src, light) {
+            p.settle = SETTLE_FRAMES;
+        }
+        p.atlas = atlas;
+    }
+    update_tiles(world, p, open);
+}
+
+fn compile_atlas(
+    world: &mut World,
+    p: &mut GraphPreviews,
+    open: &Open,
+    env: &EditEnv,
+    ids: Vec<String>,
+) {
+    let Some(session) = world.resource::<GraphEditor>().current() else {
+        return;
+    };
+    let compiled = session.compile_preview(env, Mode::Preview(ids.clone()), true);
+    let seed = session.material_seed(env);
+    p.stats.compiles += 1;
+    p.compiled_for = Some((open.path.clone(), open.revision));
+    if !compiled.ok() {
+        let msg = compiled
+            .errors()
+            .next()
+            .map_or_else(|| "the graph has errors".to_string(), |d| d.message.clone());
+        p.status = ThumbStatus::Error(msg);
+        return;
+    }
+    let Some(seed) = seed else {
+        p.status = ThumbStatus::Unsupported(
+            "no thumbnails: the graph does not define a material layout".into(),
+        );
+        return;
+    };
+    let Some(base) = seed_material(&seed) else {
+        p.status = ThumbStatus::Error("the graph's material could not be built".into());
+        return;
+    };
+    let m = base.as_preview(DynamicSurfaceDef::PREVIEW_SUFFIX, Some(PREVIEW_LIGHT_PARAM));
+    let mut atlas = std::mem::take(&mut p.atlas);
+    let mut changes = 0;
+    let r = install(world, &mut atlas, &compiled.wesl, m, &mut changes);
+    p.atlas = atlas;
+    p.stats.text_changes += changes;
+    match r {
+        Ok(changed) => {
+            if changed {
+                p.settle = SETTLE_FRAMES;
+            }
+            p.status = ThumbStatus::On;
+        }
+        Err(e) => {
+            p.status = ThumbStatus::Error(e);
+            return;
+        }
+    }
+    p.last_assigned = ids.clone();
+    p.compiled = Some(AtlasCompile {
+        path: open.path.clone(),
+        ids,
+        previews: compiled.previews,
+    });
+    p.seen_ids = None;
+}
+
+fn update_tiles(world: &mut World, p: &mut GraphPreviews, open: &Open) {
+    let Some(handle) = p.atlas.handle.clone() else {
+        return;
+    };
+    if p.scene.is_none() {
+        p.scene = Some(spawn_scene(world));
+    }
+    let want = wanted(p, open);
+    let want_tiles: Vec<(String, u32, ThumbShape, ThumbSize)> =
+        match p.compiled.as_ref().filter(|c| c.path == open.path) {
+            Some(c) => c
+                .previews
+                .iter()
+                .filter(|pv| pv.ready() && want.contains(&pv.node))
+                .map(|pv| {
+                    let chain = match &pv.state {
+                        PreviewState::Ready { chain, .. } => *chain,
+                        PreviewState::Unavailable(_) => PreviewChain::Surface,
+                    };
+                    let shape = open.graph.node(&pv.node).map_or(ThumbShape::Quad, |n| {
+                        p.shape(&open.path, &open.graph, n, chain)
+                    });
+                    (pv.node.clone(), pv.tag, shape, p.size(&open.path, &pv.node))
+                })
+                .collect(),
+            None => Vec::new(),
+        };
+    // A large thumbnail needs a 128 px tile for the whole atlas.
+    let tile_px = if want_tiles.iter().any(|t| t.3 == ThumbSize::Large) {
+        TILE_PX * 2
+    } else {
+        TILE_PX
+    };
+    let scene = p.scene.as_mut().expect("spawned above");
+    let current: Vec<(String, u32, ThumbShape)> = scene
+        .tiles
+        .iter()
+        .map(|(_, n, t, s)| (n.clone(), *t, *s))
+        .collect();
+    let wanted_now: Vec<(String, u32, ThumbShape)> = want_tiles
+        .iter()
+        .map(|(n, t, s, _)| (n.clone(), *t, *s))
+        .collect();
+    let tiles_changed = current != wanted_now;
+    if tiles_changed {
+        for (e, ..) in scene.tiles.drain(..) {
+            if let Ok(ent) = world.get_entity_mut(e) {
+                ent.despawn();
+            }
+        }
+        let layers = RenderLayers::layer(ATLAS_LAYER);
+        for (node, tag, shape, _) in &want_tiles {
+            let n = ATLAS_TILES;
+            let center = Vec3::new(
+                (tag % n) as f32 + 0.5,
+                n as f32 - 0.5 - (tag / n) as f32,
+                0.0,
+            );
+            let mesh = match shape {
+                ThumbShape::Quad => scene.quad.clone(),
+                ThumbShape::Sphere => scene.sphere.clone(),
+            };
+            let e = world
+                .spawn((
+                    Mesh3d(mesh),
+                    DynamicMaterial3d(handle.clone()),
+                    MeshTag::new(*tag),
+                    Transform::from_translation(center),
+                    layers.clone(),
+                    Name::new(format!("prism_inspector: thumbnail `{node}`")),
+                ))
+                .id();
+            scene.tiles.push((e, node.clone(), *tag, *shape));
+        }
+        p.stats.tiles = scene.tiles.len();
+        p.settle = SETTLE_FRAMES;
+    }
+    let camera = p.scene.as_ref().expect("scene").camera;
+    if tile_px != p.tile_px {
+        p.tile_px = tile_px;
+        p.settle = SETTLE_FRAMES;
+        if let Some(mut c) = world.get_mut::<Camera>(camera) {
+            c.viewport = Some(Viewport {
+                physical_position: UVec2::ZERO,
+                physical_size: UVec2::splat(ATLAS_TILES * tile_px),
+                ..default()
+            });
+        }
+    }
+    // The camera: on for a few frames after a change, then left alone.
+    let on = (p.settle > 0 || p.continuous) && !p.scene.as_ref().expect("scene").tiles.is_empty();
+    if let Some(mut c) = world.get_mut::<Camera>(camera)
+        && c.is_active != on
+    {
+        c.is_active = on;
+    }
+    if on {
+        p.settle = p.settle.saturating_sub(1);
+        p.stats.draws += 1;
+    }
+}
+
+/// The material the material sphere shows for the open graph: the live one, else one that follows
+/// the graph (made on first need, and kept in step by `ApplyGraph` like any other).
+fn own_material(
+    world: &mut World,
+    p: &mut GraphPreviews,
+    open: &Open,
+    env: &EditEnv,
+) -> Option<UntypedAssetId> {
+    if let Some((id, _)) = live_material(world, &open.path) {
+        return Some(id.untyped());
+    }
+    if let Some(h) = p.own.get(&open.path) {
+        return Some(h.id().untyped());
+    }
+    let seed = world
+        .resource::<GraphEditor>()
+        .current()?
+        .material_seed(env)?;
+    let m = seed_material(&seed)?;
+    let h = world
+        .resource_mut::<Assets<DynamicSurfaceMaterial>>()
+        .add(m);
+    let id = h.id().untyped();
+    p.own.insert(open.path.clone(), h);
+    Some(id)
+}
+
+fn sphere(world: &mut World, p: &mut GraphPreviews, open: Option<&Open>, env: &EditEnv, now: f32) {
+    let Some(open) = open else {
+        p.sphere = None;
+        return;
+    };
+    if open.graph.host.is_some() || !matches!(open.graph.kind, Kind::Surface) {
+        // A typed host previews through the host's material (the Materials panel).
+        p.sphere = None;
+        p.sphere_error = p
+            .sphere_node
+            .is_some()
+            .then(|| "a node preview needs a graph that owns its material".to_string());
+        return;
+    }
+    let base = own_material(world, p, open, env);
+    let Some(node) = p.sphere_node.clone() else {
+        p.sphere = base;
+        p.sphere_error = None;
+        p.node_compiled_for = None;
+        return;
+    };
+    let key = (open.path.clone(), node.clone(), open.revision);
+    if p.node_seen.as_ref().map(|s| (&s.0, &s.1, s.2)) != Some((&key.0, &key.1, key.2)) {
+        p.node_seen = Some((key.0.clone(), key.1.clone(), key.2, now));
+    }
+    let quiet = p
+        .node_seen
+        .as_ref()
+        .is_some_and(|s| now - s.3 >= p.debounce_secs);
+    let same_node = p
+        .node_compiled_for
+        .as_ref()
+        .is_some_and(|c| c.0 == key.0 && c.1 == key.1);
+    if p.node_compiled_for.as_ref() != Some(&key) && (quiet || !same_node) {
+        let Some(session) = world.resource::<GraphEditor>().current() else {
+            return;
+        };
+        let compiled = session.compile_preview(env, Mode::PreviewNode(node.clone()), true);
+        let seed = session.material_seed(env);
+        p.stats.node_compiles += 1;
+        p.node_compiled_for = Some(key);
+        if !compiled.ok() {
+            p.sphere_error = compiled.errors().next().map(|d| d.message.clone());
+        } else if let Some(base_m) = seed.as_ref().and_then(seed_material) {
+            p.sphere_error = None;
+            let m = base_m.as_preview(
+                DynamicSurfaceDef::NODE_PREVIEW_SUFFIX,
+                Some(PREVIEW_LIGHT_PARAM),
+            );
+            let mut slot = std::mem::take(&mut p.node_mat);
+            let mut n = 0;
+            if let Err(e) = install(world, &mut slot, &compiled.wesl, m, &mut n) {
+                p.sphere_error = Some(e);
+            }
+            p.node_mat = slot;
+        }
+    }
+    // Values follow the live material.
+    let light = light_dir(p.light);
+    if let Some(src) = source_material(world, open, env) {
+        let mut slot = std::mem::take(&mut p.node_mat);
+        sync_preview(world, &mut slot, &src, light);
+        p.node_mat = slot;
+    }
+    p.sphere = match (&p.sphere_error, &p.node_mat.handle) {
+        (None, Some(h)) => Some(h.id().untyped()),
+        _ => base,
+    };
+}
+
+/// Runs the previews every frame: applies the commands, and does nothing else unless the canvas
+/// is open (and the thumbnails on) or the Nodes tab wants its sphere.
+pub(crate) fn update_previews(world: &mut World) {
+    let cmds: Vec<PreviewCommand> = world
+        .get_resource_mut::<Messages<PreviewCommand>>()
+        .map(|mut m| m.drain().collect())
+        .unwrap_or_default();
+    let Some(mut p) = world.remove_resource::<GraphPreviews>() else {
+        return;
+    };
+    for c in cmds {
+        p.apply(c);
+    }
+    let wants_thumbs = p.enabled && p.active;
+    let sphere_wanted = p.sphere_wanted || p.sphere_node.is_some();
+    let have_session = world
+        .get_resource::<GraphEditor>()
+        .is_some_and(|e| e.current().is_some());
+    if !have_session || !(wants_thumbs || sphere_wanted) {
+        if p.scene.as_ref().is_some_and(|s| !s.tiles.is_empty()) || p.settle > 0 {
+            teardown(world, &mut p);
+        }
+        p.status = ThumbStatus::Off;
+        if !have_session {
+            p.sphere = None;
+        }
+        world.insert_resource(p);
+        return;
+    }
+    let open = session_info(world.resource::<GraphEditor>());
+    let now = world.resource::<GraphEditor>().clock;
+    let env = {
+        let editor = world.resource::<GraphEditor>();
+        let default_index = PgraphIndex::default();
+        let index = world
+            .get_resource::<PgraphIndex>()
+            .unwrap_or(&default_index);
+        edit_env(editor, index, world.get_resource::<NodeLibrary>())
+    };
+    if let Some(open) = &open {
+        if wants_thumbs {
+            thumbnails(world, &mut p, open, &env, now);
+        } else if p.scene.as_ref().is_some_and(|s| !s.tiles.is_empty()) {
+            teardown(world, &mut p);
+            p.status = ThumbStatus::Off;
+        }
+    }
+    if sphere_wanted {
+        sphere(world, &mut p, open.as_ref(), &env, now);
+    }
+    world.insert_resource(p);
+}
+
+/// Registers the previews (added with the graph editor).
+pub(crate) fn build(app: &mut App) {
+    app.init_resource::<GraphPreviews>()
+        .add_message::<PreviewCommand>();
+}

@@ -37,7 +37,8 @@ mod unit;
 pub use cond::Cond;
 pub use fix::{FixError, enum_flag, node_types, route_through_custom, shader_def_name, type_check};
 pub use preview::{
-    ATLAS_TILES, NodePreview, PREVIEW_LIGHT_DIR, PreviewChain, PreviewKind, PreviewState, TILE_PX,
+    ATLAS_TILES, NodePreview, PREVIEW_LIGHT_DIR, PREVIEW_LIGHT_PARAM, PreviewChain, PreviewKind,
+    PreviewState, TILE_PX,
 };
 
 use std::collections::BTreeSet;
@@ -102,6 +103,11 @@ pub struct CompileOptions {
     /// The subgraphs, the shared light graph and the light module the graph names (read by the
     /// loader; see [`GraphStore`]).
     pub store: GraphStore,
+    /// A preview ([`Mode::Preview`], [`Mode::PreviewNode`]) reads the direction of its light from
+    /// the material's param [`PREVIEW_LIGHT_PARAM`] (`<module>::params.pv_light`, which the
+    /// editor's preview material declares) instead of the constant
+    /// [`PREVIEW_LIGHT_DIR`]: the light can then be rotated with a uniform write, no compile.
+    pub preview_light: bool,
 }
 
 /// A byte range of one generated line (1-based columns, end exclusive) that came from a node.
@@ -810,6 +816,11 @@ fn compile_graph(graph: &Graph, library: &NodeLibrary, options: &CompileOptions)
     // A preview decides which chains are written, so it is planned first: the thumbnails write
     // none of them (each `case` evaluates its own node), a node of the surface chain is
     // evaluated on its own, and a light or ambient node reads the graph's own surface chain.
+    let light_dir = if options.preview_light {
+        format!("{module}::params.{}", preview::PREVIEW_LIGHT_PARAM)
+    } else {
+        PREVIEW_LIGHT_DIR.to_string()
+    };
     let mut previews: Vec<NodePreview> = Vec::new();
     let mut atlas: Option<(Lines, bool, bool)> = None;
     let mut one: Option<(&Prepared<'_>, preview::Plan)> = None;
@@ -820,7 +831,7 @@ fn compile_graph(graph: &Graph, library: &NodeLibrary, options: &CompileOptions)
                 let uses = |k: ChainKind| plans.iter().flatten().any(|p| p.chain == k);
                 let (light, ambient) = (uses(ChainKind::Light), uses(ChainKind::Ambient));
                 atlas = Some((
-                    preview::atlas_lines(m, &plans, &mut shared, &module),
+                    preview::atlas_lines(m, &plans, &mut shared, &module, &light_dir),
                     light,
                     ambient,
                 ));
@@ -978,7 +989,8 @@ fn compile_graph(graph: &Graph, library: &NodeLibrary, options: &CompileOptions)
     // What the preview adds to `surface()`, and which light types it imports.
     let mut preview: Option<(Lines, bool, bool)> = atlas;
     if let Some((u, pl)) = &one {
-        let lines = preview::node_lines(u, pl, &mut shared, &module, frag_names.clone());
+        let lines =
+            preview::node_lines(u, pl, &mut shared, &module, frag_names.clone(), &light_dir);
         preview = Some((
             lines,
             pl.chain == ChainKind::Light,

@@ -342,6 +342,46 @@ impl DynamicSurfaceDef {
         d
     }
 
+    /// The suffix of the module of the material that previews **one node** on the material's
+    /// sphere (`<name>__node`): another module than the atlas's, so both draw at once.
+    pub const NODE_PREVIEW_SUFFIX: &'static str = "__node";
+
+    /// This definition as an editor **preview** material (session G7): in the module
+    /// `<name><suffix>`, with the user module in memory (`prism_gen/<module>_user.wesl`, see
+    /// [`register_preview`]) so no graph-following system takes it for the graph's own material,
+    /// `Unlit` (the preview writes its value in `emissive`), with no prepass, shadows or scene
+    /// read, and without `#[instance]` values (a tile's `MeshTag` is not an instance slot: the
+    /// preview reads their defaults). `light_param` adds a `vec3<f32>` param of that name (zero
+    /// until set) for the rotatable light of a light node's preview, unless the graph has one.
+    #[must_use]
+    pub fn as_preview(&self, suffix: &str, light_param: Option<&str>) -> Self {
+        let mut d = self.clone();
+        d.module = format!("{}{suffix}", self.name);
+        d.shader = format!("prism_gen/{}_user.wesl", d.module);
+        d.instances.clear();
+        if let Some(p) = light_param
+            && !d.params.iter().any(|x| x.name == p)
+        {
+            d.params.push(ParamDecl {
+                name: p.to_string(),
+                ty: MatType::Vec3,
+            });
+        }
+        d.info.model = prism_material::ShadingModel::Unlit;
+        d.info.blend = Blend::Opaque;
+        d.info.cull = Cull::None;
+        d.info.double_sided = false;
+        d.info.fog = false;
+        d.info.prepass = false;
+        d.info.shadows = false;
+        d.info.oit = false;
+        d.info.reads_scene_color = false;
+        d.info.name = intern(&d.module);
+        d.info.shader = intern(&d.shader);
+        d.rehash();
+        d
+    }
+
     /// This definition in its own module `<name>__<id>` (what two definitions with the same name
     /// and different layouts do, so each draws with its own).
     #[must_use]
@@ -950,6 +990,22 @@ impl DynamicSurfaceMaterial {
         m
     }
 
+    /// A copy of this material (values and textures) as an editor preview: see
+    /// [`DynamicSurfaceDef::as_preview`]. The added light param starts at zero.
+    #[must_use]
+    pub fn as_preview(&self, suffix: &str, light_param: Option<&str>) -> Self {
+        let mut m = self.clone();
+        let def = self.def.as_preview(suffix, light_param);
+        while m.values.len() < def.params.len() {
+            let ty = &def.params[m.values.len()].ty;
+            m.values.push(zero_value(ty));
+        }
+        m.instances.clear();
+        m.blend = Blend::Opaque;
+        m.with_def(def);
+        m
+    }
+
     /// The same material in the module of `def` (a definition with the same layout, renamed by
     /// [`DynamicSurfaceDef::renamed`]).
     pub(crate) fn with_def(&mut self, def: DynamicSurfaceDef) {
@@ -1346,6 +1402,33 @@ impl DynamicDefs {
 
 /// Registers the generated module and the templates of `def` (unless already at this `def_id`).
 pub fn register_def(world: &mut World, def: &DynamicSurfaceDef) {
+    register_def_with(world, def, None);
+}
+
+/// Registers a **preview** definition (made by [`DynamicSurfaceDef::as_preview`]) and the text of
+/// its user module, which lives in memory (`prism_gen/<module>_user.wesl`). The text is put in
+/// every time it changes, with or without a new layout: the pipelines that use it rebuild through
+/// the shader gate like for a file edit, and when only the text changed (the same definition)
+/// nothing else does. Register before the material asset is added or replaced, so the module's
+/// events and the material's reach the renderer together (see `sync_defs`).
+///
+/// `user_text` is the module a graph's preview compile wrote (it says
+/// `import prism_generated::<name>;`, which is rewritten to this definition's module).
+pub fn register_preview(
+    world: &mut World,
+    def: &DynamicSurfaceDef,
+    user_text: &str,
+) -> Result<(), String> {
+    let user = crate::dyn_user::set_preview_module(world, def, user_text)?;
+    register_def_with(world, def, Some(user));
+    Ok(())
+}
+
+fn register_def_with(
+    world: &mut World,
+    def: &DynamicSurfaceDef,
+    user_override: Option<(Handle<Shader>, String)>,
+) {
     let mut defs = world.get_resource_or_init::<DynamicDefs>();
     if defs.by_name.get(&def.module) == Some(&def.id) {
         return;
@@ -1375,7 +1458,9 @@ pub fn register_def(world: &mut World, def: &DynamicSurfaceDef) {
     }
     // The user module: the file itself, or (a definition that shares its name with another, in a
     // module of its own) a copy that imports its own module.
-    let (user, user_file) = if def.module == def.name {
+    let (user, user_file) = if let Some(over) = user_override {
+        over
+    } else if def.module == def.name {
         let user = world
             .resource::<AssetServer>()
             .load::<Shader>(def.shader.clone());

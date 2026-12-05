@@ -70,7 +70,7 @@ pub mod value;
 pub use dyn_instance::DynamicInstance;
 pub use dynamic::{
     DynamicAsset, DynamicDefs, DynamicMaterial3d, DynamicSurfaceDef, DynamicSurfaceMaterial,
-    DynamicSurfaceMaterialPlugin, GraphSeed, SurfaceTextureDim, TextureDecl,
+    DynamicSurfaceMaterialPlugin, GraphSeed, SurfaceTextureDim, TextureDecl, register_preview,
 };
 #[cfg(feature = "2d")]
 pub use dynamic2d::{

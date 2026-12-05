@@ -34,8 +34,13 @@ pub const ATLAS_TILES: u32 = 8;
 /// Pixels along each side of a tile.
 pub const TILE_PX: u32 = 64;
 
-/// The preview's fixed light: a directional light from up and to the right of the camera.
+/// The preview's default light: a directional light from up and to the right of the camera.
 pub const PREVIEW_LIGHT_DIR: &str = "normalize(vec3<f32>(0.5, 0.8, 0.4))";
+
+/// The param of a preview material that holds the light's direction (a unit `vec3<f32>`) when
+/// [`CompileOptions::preview_light`](super::CompileOptions::preview_light) is on: the editor's
+/// "rotate the light" control writes it, a uniform write that costs no compile.
+pub const PREVIEW_LIGHT_PARAM: &str = "pv_light";
 
 /// How a node's value is drawn in its thumbnail.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -349,7 +354,7 @@ fn roots_of(p: &Prepared<'_>, plan: &Plan, atlas: bool) -> Vec<Root> {
 }
 
 /// The statements that make `l` or `a`: one fixed directional light and the sphere's normal.
-fn synthesized(kind: ChainKind, atlas: bool) -> Vec<String> {
+fn synthesized(kind: ChainKind, atlas: bool, light: &str) -> Vec<String> {
     let pos = if atlas {
         "in.world_position - pv_center(in.tag)"
     } else {
@@ -369,7 +374,7 @@ fn synthesized(kind: ChainKind, atlas: bool) -> Vec<String> {
             "    var l: LightInput;".into(),
             "    l.kind = 0u;".into(),
             "    l.index = 0u;".into(),
-            format!("    l.L = {PREVIEW_LIGHT_DIR};"),
+            format!("    l.L = {light};"),
             "    l.radiance = vec3<f32>(1.0);".into(),
             "    l.shadow = 1.0;".into(),
             "    l.N = normalize(in.world_normal);".into(),
@@ -443,6 +448,7 @@ pub(super) fn node_lines(
     shared: &mut Shared,
     module: &str,
     taken: Vec<String>,
+    light: &str,
 ) -> Lines {
     let id = &p.ir.nodes[plan.idx].n.id;
     let mut out: Lines = Vec::new();
@@ -452,7 +458,7 @@ pub(super) fn node_lines(
             put(&format!(
                 "    // Preview of node `{id}`: one fixed directional light and the sphere's normal."
             ));
-            for l in synthesized(plan.chain, false) {
+            for l in synthesized(plan.chain, false, light) {
                 put(&l);
             }
         }
@@ -463,6 +469,9 @@ pub(super) fn node_lines(
         .reserve(taken)
         .body(&roots);
     out.extend(body);
+    // `Unlit` draws `base_color + emissive`: the value must be all there is (a light node's
+    // preview runs after the graph's own surface chain, which wrote a base color).
+    out.push(("    s.base_color = vec3<f32>(0.0);".to_string(), Vec::new()));
     out
 }
 
@@ -474,6 +483,7 @@ pub(super) fn atlas_lines(
     plans: &[Option<Plan>],
     shared: &mut Shared,
     module: &str,
+    light: &str,
 ) -> Lines {
     let reserve: Vec<String> = ["in", "s", "l", "a", "pv_rgb", "pv_a", "pv_mode"]
         .iter()
@@ -492,7 +502,7 @@ pub(super) fn atlas_lines(
         let mut body: Lines = vec![(format!("    // `{id}`"), Vec::new())];
         let mut taken = reserve.clone();
         if matches!(plan.chain, ChainKind::Light | ChainKind::Ambient) {
-            for l in synthesized(plan.chain, true) {
+            for l in synthesized(plan.chain, true, light) {
                 body.push((l, Vec::new()));
             }
             // `s`: the graph's own surface, when the chain reads it.
@@ -515,10 +525,19 @@ pub(super) fn atlas_lines(
     }
     put(&mut out, "        default: {}".into());
     put(&mut out, "    }".into());
+    // `Unlit` draws `base_color + emissive`: the value must be all there is.
+    put(&mut out, "    s.base_color = vec3<f32>(0.0);".into());
     put(
         &mut out,
         "    s.emissive = pv_show(pv_rgb, pv_a, pv_mode, in.frag_coord.xy);".into(),
     );
+    // A sphere tile has a backdrop quad behind it (z = -0.45): the tile is redrawn whole.
+    put(&mut out, "    if in.world_position.z < -0.4 {".into());
+    put(
+        &mut out,
+        "        s.emissive = vec3<f32>(0.085, 0.09, 0.105);".into(),
+    );
+    put(&mut out, "    }".into());
     out
 }
 

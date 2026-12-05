@@ -55,9 +55,9 @@ pub mod write;
 
 pub use compile::{
     ATLAS_TILES, CompileOptions, Compiled, Cond, FixError, GraphLayout, Mode, NodePreview,
-    PREVIEW_LIGHT_DIR, PreviewChain, PreviewKind, PreviewState, SourceMap, Span, TILE_PX, Target,
-    compile, default_name, desugared, enum_flag, layout_properties, node_types,
-    route_through_custom, shader_def_name, text_key, type_check,
+    PREVIEW_LIGHT_DIR, PREVIEW_LIGHT_PARAM, PreviewChain, PreviewKind, PreviewState, SourceMap,
+    Span, TILE_PX, Target, compile, default_name, desugared, enum_flag, layout_properties,
+    node_types, route_through_custom, shader_def_name, text_key, type_check,
 };
 pub use diag::{FormatError, GraphDiagnostic, Severity, code, did_you_mean, edit_distance};
 pub use library::{

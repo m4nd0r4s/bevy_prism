@@ -17,5 +17,6 @@ fn surface(in: SurfaceInput) -> Surface {
     l.V = in.view_dir;
     l.world_position = in.world_position;
     s.emissive = vec3<f32>(toon_steps(dot(l.N, l.L), toon_light::params.bands, toon_light::params.softness));
+    s.base_color = vec3<f32>(0.0);
     return s;
 }

@@ -25,7 +25,7 @@ use prism_nodes::edit::{
 };
 use prism_nodes::{
     Comment, CompileOptions, Compiled, Dependency, Graph, GraphDiagnostic, GraphStore, Group, Kind,
-    LightModule, Lit, NodeLibrary, Op, Port, Property, Settings, Ty, Wire, code, compile,
+    LightModule, Lit, Mode, NodeLibrary, Op, Port, Property, Settings, Ty, Wire, code, compile,
     layout_properties, parse, route_through_custom, type_check, write,
 };
 
@@ -571,6 +571,30 @@ impl Session {
     /// [`inputs_in`](Self::inputs_in) and [`outputs_in`](Self::outputs_in) for many nodes.
     pub fn store(&self, env: &EditEnv) -> GraphStore {
         store_for(&self.graph, env, Some(&self.path))
+    }
+
+    /// A preview compile of the graph as edited (session G7): `Mode::Preview(nodes)` for the
+    /// thumbnail atlas, `Mode::PreviewNode(node)` for "Preview this node". `preview_light` reads
+    /// the light's direction from the material's `pv_light` param (a uniform) instead of a
+    /// constant. Nothing is applied: the result is text and what each node shows.
+    pub fn compile_preview(&self, env: &EditEnv, mode: Mode, preview_light: bool) -> Compiled {
+        compile(
+            &self.graph,
+            &env.library,
+            &CompileOptions {
+                path: self.path.clone(),
+                mode,
+                preview_light,
+                store: self.store(env),
+                ..Default::default()
+            },
+        )
+    }
+
+    /// The layout and defaults of the material this graph defines (what a material loaded from it
+    /// starts with), as edited. `None` for a graph that is not a material of its own.
+    pub fn material_seed(&self, env: &EditEnv) -> Option<GraphSeed> {
+        layout_seed(&self.graph, &self.store(env), &self.path)
     }
 
     /// The input ports of `node`.

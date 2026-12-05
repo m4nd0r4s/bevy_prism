@@ -247,6 +247,10 @@ fn dynamic_entries<A: DynamicAsset>(
             continue;
         };
         let m = asset.material();
+        // The editor's preview materials (`prism_gen/..`, session G7) are not the author's.
+        if m.def().shader.starts_with("prism_gen/") {
+            continue;
+        }
         let id = id.untyped();
         let path = path_of(id);
         let src = path

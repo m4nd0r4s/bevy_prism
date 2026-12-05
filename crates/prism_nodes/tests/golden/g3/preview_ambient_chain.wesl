@@ -16,5 +16,6 @@ fn surface(in: SurfaceInput) -> Surface {
     a.screen_uv = in.screen_uv;
     let hemisphere = mix(ambient_chain::params.ground.rgb, ambient_chain::params.sky.rgb, saturate(fma(a.N.y, 0.5, 0.5)));
     s.emissive = hemisphere;
+    s.base_color = vec3<f32>(0.0);
     return s;
 }

@@ -26,7 +26,7 @@ const CHAIN: &str = r#"Graph(
     ],
     nodes: [
         (id: "uv", op: Input("uv"), at: (0, 0)),
-        (id: "tiling", op: Call("bevy_prism::uv::tiling_offset"), in: (uv: From("uv"), tiling: Const((2.5, 2.5)), offset: Const((0.15, 0.1))), at: (200, 0)),
+        (id: "tiling", op: Call("bevy_prism::uv::tiling_offset"), in: (uv: From("uv"), tiling: Const((0.8, 0.8)), offset: Const((0.1, 0.1))), at: (200, 0)),
         (id: "albedo", op: Property("albedo"), at: (200, 120)),
         (id: "sample", op: SampleTexture2d, in: (tex: From("albedo"), uv: From("tiling")), at: (400, 0)),
         (id: "rgb", op: Swizzle("rgb"), in: (v: From("sample")), at: (600, 0)),
@@ -41,6 +41,14 @@ const CHAIN: &str = r#"Graph(
         (id: "bump", op: Call("bevy_prism::noise::fbm3"), in: (p: From("pos"), octaves: Const(I32(4)), lacunarity: Const(2.0), gain: Const(0.5)), at: (200, 300)),
         (id: "wet", op: Property("wetness"), at: (200, 400)),
         (id: "ddx", op: Ddx, in: (x: From("uv")), at: (0, 500)),
+        (id: "tx", op: Swizzle("x"), in: (v: From("tiling")), at: (0, 600)),
+        (id: "ty", op: Swizzle("y"), in: (v: From("tiling")), at: (0, 700)),
+        (id: "ux", op: Swizzle("x"), in: (v: From("uv")), at: (0, 900)),
+        (id: "uy", op: Swizzle("y"), in: (v: From("uv")), at: (0, 1000)),
+        (id: "show_uv", op: Combine, in: (x: From("ux"), y: From("uy"), z: Const(0.0)), at: (200, 900)),
+        (id: "show_tiling", op: Combine, in: (x: From("tx"), y: From("ty"), z: Const(0.0)), at: (200, 600)),
+        (id: "show_lum", op: Combine, in: (x: From("lum"), y: From("lum"), z: From("lum")), at: (200, 700)),
+        (id: "show_post", op: Combine, in: (x: From("post"), y: From("post"), z: From("post")), at: (200, 800)),
     ],
 )"#;
 
@@ -120,7 +128,12 @@ fn the_atlas_is_one_switch_over_the_tag_with_a_case_for_each_node() {
     );
     assert!(c.wesl.contains("fn pv_center(tag: u32)"));
     // The graph's own surface chain is not written: nothing but the thumbnails.
-    assert!(!c.wesl.contains("s.base_color"), "{}", c.wesl);
+    assert!(!c.wesl.contains("s.base_color = blend"), "{}", c.wesl);
+    assert!(
+        c.wesl.contains("s.base_color = vec3<f32>(0.0);"),
+        "{}",
+        c.wesl
+    );
     // How each value is drawn, by tag.
     let kinds: Vec<(String, PreviewKind)> = c
         .previews
@@ -370,6 +383,52 @@ fn light_and_ambient_nodes_are_tiles_with_a_synthesised_light() {
         c.wesl
             .contains("a.world_position = in.world_position - pv_center(in.tag);")
     );
+}
+
+/// The light of a light node's thumbnail can come from a uniform: rotating it is a uniform write.
+#[test]
+fn the_light_can_be_a_param_so_that_rotating_it_costs_no_compile() {
+    let g = graph("g3/toon_chain.pgraph");
+    let compile_with = |mode: Mode, preview_light: bool| {
+        compile(
+            &g,
+            &lib(),
+            &CompileOptions {
+                path: "materials/toon_chain.pgraph".into(),
+                mode,
+                preview_light,
+                store: {
+                    let mut s = GraphStore::new();
+                    s.insert(
+                        "materials/lights/toon.pgraph",
+                        graph("g3/lights/toon.pgraph"),
+                    );
+                    s
+                },
+                ..Default::default()
+            },
+        )
+    };
+    for mode in [
+        Mode::Preview(vec!["steps".into()]),
+        Mode::PreviewNode("steps".into()),
+    ] {
+        let fixed = compile_with(mode.clone(), false);
+        assert!(fixed.ok(), "{:#?}", fixed.diagnostics);
+        assert!(
+            fixed
+                .wesl
+                .contains("l.L = normalize(vec3<f32>(0.5, 0.8, 0.4));")
+        );
+        let live = compile_with(mode, true);
+        assert!(live.ok(), "{:#?}", live.diagnostics);
+        assert!(
+            live.wesl.contains("l.L = toon_chain::params.pv_light;"),
+            "{}",
+            live.wesl
+        );
+        assert!(!live.wesl.contains("normalize(vec3<f32>(0.5"));
+    }
 }
 
 #[allow(dead_code)]

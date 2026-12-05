@@ -13,6 +13,7 @@
 mod code;
 mod controls;
 mod editor;
+pub mod preview;
 mod problems;
 mod properties;
 
@@ -44,6 +45,10 @@ use editor::compile_graph;
 pub use editor::{
     DEBOUNCE_SECS, EditEnv, GraphEditor, NodesPanelCommand, Outcome, Pending, Saved, Selection,
     Session, Source, Target, WireRef, has_comments, valid_swizzle, wires_of,
+};
+pub use preview::{
+    ATLAS_LAYER, DEFAULT_CAP, GraphPreviews, MAX_TILES, NodeOpts, NodeSlot, PreviewCommand,
+    PreviewStats, ThumbShape, ThumbSize, ThumbStatus, default_shape, eye_default, light_dir,
 };
 pub use problems::{Fix, Problem, ProblemSource, counts, problems};
 pub use properties::{
@@ -816,6 +821,7 @@ fn recompile_user(
 
 /// Registers the graph editor (added by [`InspectorCorePlugin`](crate::InspectorCorePlugin)).
 pub(crate) fn build(app: &mut App) {
+    preview::build(app);
     app.init_resource::<GraphEditor>()
         .init_resource::<PgraphIndex>()
         .init_resource::<GraphClipboard>()
@@ -833,6 +839,7 @@ pub(crate) fn build(app: &mut App) {
                 apply_commands,
                 save_graphs,
                 apply_graph.run_if(resource_exists::<Assets<Shader>>),
+                preview::update_previews.run_if(resource_exists::<Assets<DynamicSurfaceMaterial>>),
             )
                 .chain()
                 .in_set(crate::InspectorSystems::Commands),

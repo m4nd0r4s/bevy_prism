@@ -76,6 +76,10 @@ fn surface(in: SurfaceInput) -> Surface {
         }
         default: {}
     }
+    s.base_color = vec3<f32>(0.0);
     s.emissive = pv_show(pv_rgb, pv_a, pv_mode, in.frag_coord.xy);
+    if in.world_position.z < -0.4 {
+        s.emissive = vec3<f32>(0.085, 0.09, 0.105);
+    }
     return s;
 }

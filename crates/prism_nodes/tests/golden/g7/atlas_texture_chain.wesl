@@ -61,12 +61,12 @@ fn surface(in: SurfaceInput) -> Surface {
         }
         case 1u: {
             // `tiling`
-            pv_rgb = vec3<f32>(tiling_offset(in.uv, vec2<f32>(2.5, 2.5), vec2<f32>(0.15, 0.1)), 0.0);
+            pv_rgb = vec3<f32>(tiling_offset(in.uv, vec2<f32>(0.8, 0.8), vec2<f32>(0.1, 0.1)), 0.0);
             pv_mode = 0u;
         }
         case 2u: {
             // `sample`
-            let tiling_offset_2 = tiling_offset(in.uv, vec2<f32>(2.5, 2.5), vec2<f32>(0.15, 0.1));
+            let tiling_offset_2 = tiling_offset(in.uv, vec2<f32>(0.8, 0.8), vec2<f32>(0.1, 0.1));
             let sample = textureSampleLevel(texture_chain::albedo, texture_chain::albedo_sampler, tiling_offset_2, pv_lod(texture_chain::albedo));
             pv_rgb = sample.xyz;
             pv_a = sample.w;
@@ -74,14 +74,14 @@ fn surface(in: SurfaceInput) -> Surface {
         }
         case 3u: {
             // `blend`
-            let tiling_offset_2 = tiling_offset(in.uv, vec2<f32>(2.5, 2.5), vec2<f32>(0.15, 0.1));
+            let tiling_offset_2 = tiling_offset(in.uv, vec2<f32>(0.8, 0.8), vec2<f32>(0.1, 0.1));
             let sample = textureSampleLevel(texture_chain::albedo, texture_chain::albedo_sampler, tiling_offset_2, pv_lod(texture_chain::albedo));
             pv_rgb = blend_overlay(sample.rgb, vec3<f32>(0.85, 0.5, 0.25));
             pv_mode = 0u;
         }
         case 4u: {
             // `lum`
-            let tiling_offset_2 = tiling_offset(in.uv, vec2<f32>(2.5, 2.5), vec2<f32>(0.15, 0.1));
+            let tiling_offset_2 = tiling_offset(in.uv, vec2<f32>(0.8, 0.8), vec2<f32>(0.1, 0.1));
             let sample = textureSampleLevel(texture_chain::albedo, texture_chain::albedo_sampler, tiling_offset_2, pv_lod(texture_chain::albedo));
             let blend_overlay_2 = blend_overlay(sample.rgb, vec3<f32>(0.85, 0.5, 0.25));
             pv_rgb = vec3<f32>(dot(blend_overlay_2, vec3<f32>(0.299, 0.587, 0.114)));
@@ -89,7 +89,7 @@ fn surface(in: SurfaceInput) -> Surface {
         }
         case 5u: {
             // `post`
-            let tiling_offset_2 = tiling_offset(in.uv, vec2<f32>(2.5, 2.5), vec2<f32>(0.15, 0.1));
+            let tiling_offset_2 = tiling_offset(in.uv, vec2<f32>(0.8, 0.8), vec2<f32>(0.1, 0.1));
             let sample = textureSampleLevel(texture_chain::albedo, texture_chain::albedo_sampler, tiling_offset_2, pv_lod(texture_chain::albedo));
             let blend_overlay_2 = blend_overlay(sample.rgb, vec3<f32>(0.85, 0.5, 0.25));
             pv_rgb = vec3<f32>(posterize(dot(blend_overlay_2, vec3<f32>(0.299, 0.587, 0.114)), texture_chain::params.steps));
@@ -97,7 +97,7 @@ fn surface(in: SurfaceInput) -> Surface {
         }
         case 6u: {
             // `ncomb`
-            let tiling_offset_2 = tiling_offset(in.uv, vec2<f32>(2.5, 2.5), vec2<f32>(0.15, 0.1));
+            let tiling_offset_2 = tiling_offset(in.uv, vec2<f32>(0.8, 0.8), vec2<f32>(0.1, 0.1));
             let sample = textureSampleLevel(texture_chain::albedo, texture_chain::albedo_sampler, tiling_offset_2, pv_lod(texture_chain::albedo));
             let blend_overlay_2 = blend_overlay(sample.rgb, vec3<f32>(0.85, 0.5, 0.25));
             let dot_2 = dot(blend_overlay_2, vec3<f32>(0.299, 0.587, 0.114));
@@ -107,7 +107,7 @@ fn surface(in: SurfaceInput) -> Surface {
         }
         case 7u: {
             // `normal`
-            let tiling_offset_2 = tiling_offset(in.uv, vec2<f32>(2.5, 2.5), vec2<f32>(0.15, 0.1));
+            let tiling_offset_2 = tiling_offset(in.uv, vec2<f32>(0.8, 0.8), vec2<f32>(0.1, 0.1));
             let sample = textureSampleLevel(texture_chain::albedo, texture_chain::albedo_sampler, tiling_offset_2, pv_lod(texture_chain::albedo));
             let blend_overlay_2 = blend_overlay(sample.rgb, vec3<f32>(0.85, 0.5, 0.25));
             let dot_2 = dot(blend_overlay_2, vec3<f32>(0.299, 0.587, 0.114));
@@ -117,6 +117,10 @@ fn surface(in: SurfaceInput) -> Surface {
         }
         default: {}
     }
+    s.base_color = vec3<f32>(0.0);
     s.emissive = pv_show(pv_rgb, pv_a, pv_mode, in.frag_coord.xy);
+    if in.world_position.z < -0.4 {
+        s.emissive = vec3<f32>(0.085, 0.09, 0.105);
+    }
     return s;
 }
