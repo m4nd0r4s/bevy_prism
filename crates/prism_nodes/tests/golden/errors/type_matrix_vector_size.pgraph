@@ -1,0 +1,14 @@
+Graph(
+    version: 1,
+    kind: Surface,
+    name: "bad",
+    properties: [
+        Param(name: "gain", ty: F32, default: 1.0),
+    ],
+    nodes: [
+        (id: "m", op: Call("bevy_prism::math::rotation_y"), in: (a: Const(0.5)), at: (0, 0)),
+        (id: "v", op: Input("world_tangent"), at: (0, 60)),
+        (id: "p", op: Mul, in: (a: From("m"), b: From("v")), at: (200, 0)),
+        (id: "out", op: SurfaceOutput, in: (emissive: From("p")), at: (400, 0)),
+    ],
+)

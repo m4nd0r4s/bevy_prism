@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 
 use prism_nodes::{CompileOptions, Compiled, Graph, NodeLibrary, compile, parse};
 
+pub mod library;
+
 /// `tests/golden`.
 pub fn golden_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden")
@@ -58,9 +60,9 @@ pub fn assert_golden(rel: &str, actual: &str) {
     }
 }
 
-/// The library the goldens compile against.
+/// The library the goldens compile against: the built-in libraries, scanned.
 pub fn lib() -> NodeLibrary {
-    NodeLibrary::builtin()
+    library::scan(&library::all())
 }
 
 /// The graph of `tests/golden/<rel>`.
@@ -84,7 +86,7 @@ pub fn compile_golden(name: &str) -> (Graph, Compiled) {
 }
 
 /// The top-level golden graphs (canonical files with a compiled `.wesl` next to them).
-pub const GRAPHS: &[&str] = &["moss_stone", "wave", "rock_switches", "misc"];
+pub const GRAPHS: &[&str] = &["moss_stone", "wave", "rock_switches", "misc", "basic_set"];
 
 /// A small deterministic generator (xorshift64*), for shuffles and random graphs.
 pub struct Rng(pub u64);

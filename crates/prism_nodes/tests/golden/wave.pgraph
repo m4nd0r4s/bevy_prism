@@ -28,6 +28,6 @@ Graph(
         (id: "ux", op: Swizzle("x"), in: (v: From("uv")), at: (0, 0)),
         (id: "var", op: Varying, label: "height", in: (v: From("h")), at: (0, 0)),
         (id: "vout", op: VertexOutput, in: (world_position: From("world")), at: (0, 0)),
-        (id: "world", op: ToWorldPosition, in: (p: From("moved")), at: (0, 0)),
+        (id: "world", op: Transform(Object, World, Position), in: (v: From("moved")), at: (0, 0)),
     ],
 )

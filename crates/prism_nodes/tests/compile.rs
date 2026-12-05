@@ -688,23 +688,15 @@ fn the_library_is_the_only_source_of_calls_and_declares_requirements() {
     ]);
     let none = compile(&g, &NodeLibrary::empty(), &opts("t"));
     assert!(!none.ok());
-    // A signature added to the library (what the G2 scanner does) is enough.
+    // The scanner reads the signature and the requirements from the function's docs.
     let mut library = NodeLibrary::empty();
-    library.insert(prism_nodes::CallSig {
-        path: "my::lib::depth_fade".into(),
-        inputs: vec![prism_nodes::CallIn {
-            name: "p".into(),
-            ty: Ty::VEC3,
-            default: None,
-        }],
-        outputs: vec![prism_nodes::CallOut {
-            name: "out".into(),
-            ty: Ty::F32,
-            member: None,
-        }],
-        stage: prism_nodes::StageReq::Fragment,
-        requires: vec![prism_nodes::Requirement::Reads("depth".into())],
-    });
+    library
+        .scan_module(
+            "my::lib",
+            "/// @node\n/// @stage(fragment)\n/// @requires(reads = depth)\nfn depth_fade(p: vec3<f32>) -> f32 { return p.x; }\n",
+            None,
+        )
+        .unwrap();
     let c = compile(&g, &library, &opts("t"));
     assert!(c.ok(), "{:?}", c.diagnostics);
     assert!(c.wesl.contains("import my::lib::depth_fade;"));

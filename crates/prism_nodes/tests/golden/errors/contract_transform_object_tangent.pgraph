@@ -1,0 +1,14 @@
+Graph(
+    version: 1,
+    kind: Surface,
+    name: "bad",
+    properties: [
+        Param(name: "gain", ty: F32, default: 1.0),
+    ],
+    nodes: [
+        (id: "n", op: Input("world_normal"), at: (0, 0)),
+        (id: "c", op: Transform(Object, Tangent, Normal), in: (v: From("n")), at: (200, 0)),
+        (id: "d", op: Dot, in: (a: From("c"), b: From("c")), at: (400, 0)),
+        (id: "out", op: SurfaceOutput, in: (roughness: From("d")), at: (600, 0)),
+    ],
+)

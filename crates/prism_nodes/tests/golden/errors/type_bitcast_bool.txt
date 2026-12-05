@@ -1,0 +1,7 @@
+error[graph::type]: `Bitcast(U32)` cannot reinterpret a `bool`: it keeps the width and the 32 bits of `f32`, `i32` and `u32`
+  --> errors/type_bitcast_bool.pgraph:10:10 (node `b`)
+   |
+10 |         (id: "b", op: Bitcast(U32), in: (v: From("c")), at: (200, 0)),
+   |          ^^^^^^^
+   = help: `Bitcast(U32)` on an `f32` gives its bits; `Cast` converts the value
+

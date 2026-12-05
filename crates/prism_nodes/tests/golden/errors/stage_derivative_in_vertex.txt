@@ -1,0 +1,7 @@
+error[graph::stage]: `Ddx` is only valid in the fragment chain: screen-space derivatives are fragment-only
+  --> errors/stage_derivative_in_vertex.pgraph:10:10 (node `d`)
+   |
+10 |         (id: "d", op: Ddx, in: (x: From("p")), at: (200, 0)),
+   |          ^^^^^^^
+   = help: use it in the fragment chain, or pass its inputs through a `Varying`
+

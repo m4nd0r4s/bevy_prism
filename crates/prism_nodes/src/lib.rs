@@ -11,7 +11,9 @@
 //!   a canonical file is byte-identical); [`migrate`] versions the format.
 //! - [`compile()`]: the ten passes for `kind: Surface` (`surface()` and `vertex()` with
 //!   `Varyings`), with a [`SourceMap`] and [`GraphDiagnostic`]s.
-//! - [`NodeLibrary`]: the signatures `Call` nodes may name (the seam of the G2 scanner).
+//! - [`catalog`]: every node of the palette, the compiler's intrinsics and the library's functions.
+//! - [`NodeLibrary`] and [`scan`]: the signatures and metadata `Call` nodes may name, filled by the
+//!   `/// @node` scanner and the `.nodes.ron` sidecars (§3.2).
 //!
 //! ```
 //! use prism_nodes::{CompileOptions, NodeLibrary, compile, parse};
@@ -24,13 +26,14 @@
 //!         (id: "out", op: SurfaceOutput, in: (roughness: From("gain"))),
 //!     ],
 //! )"#).unwrap();
-//! let out = compile(&graph, &NodeLibrary::builtin(), &CompileOptions::default());
+//! let out = compile(&graph, &NodeLibrary::empty(), &CompileOptions::default());
 //! assert!(out.ok());
 //! assert!(out.wesl.contains("s.roughness = tint::params.gain;"));
 //! ```
 
 #![warn(missing_docs)]
 
+pub mod catalog;
 pub mod compile;
 pub mod contract;
 pub mod diag;
@@ -40,6 +43,7 @@ pub mod migrate;
 pub mod model;
 mod ops;
 pub mod read;
+pub mod scan;
 pub mod syntax;
 pub mod ty;
 pub mod write;
@@ -48,9 +52,12 @@ pub use compile::{
     CompileOptions, Compiled, Cond, GraphLayout, Mode, SourceMap, Span, Target, compile, text_key,
 };
 pub use diag::{FormatError, GraphDiagnostic, Severity, code, did_you_mean, edit_distance};
-pub use library::{CallIn, CallOut, CallSig, NodeLibrary, Requirement, StageReq};
+pub use library::{
+    CallIn, CallOut, CallRename, CallSig, NodeLibrary, NodeMeta, PortUi, Requirement, StageReq,
+};
 pub use lit::{Lit, write_f32};
 pub use model::*;
 pub use read::parse;
+pub use scan::{FnReport, FnStatus, ScanError, ScanNote, ScanReport, title_case};
 pub use ty::{Conv, Dim, Scalar, Shape, Ty};
 pub use write::write;

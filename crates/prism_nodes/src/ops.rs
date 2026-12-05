@@ -5,7 +5,7 @@
 use crate::contract::{SURFACE_OUTPUT, VERTEX_OUTPUT};
 use crate::library::NodeLibrary;
 use crate::lit::Lit;
-use crate::model::Op;
+use crate::model::{Op, Space};
 use crate::ty::Ty;
 
 /// How a port takes a type.
@@ -70,6 +70,52 @@ pub fn ports(op: &Op, lib: &NodeLibrary) -> Option<Vec<PortDecl>> {
         Op::Mul | Op::Div => vec![pd("a", Arith, 1.0), pd("b", Arith, 1.0)],
         Op::Mod => vec![pd("a", Arith, 0.0), pd("b", Arith, 1.0)],
         Op::Neg => vec![p("x", Arith)],
+        Op::OneMinus
+        | Op::Reciprocal
+        | Op::Trunc
+        | Op::InverseSqrt
+        | Op::Exp2
+        | Op::Log2
+        | Op::Asin
+        | Op::Acos
+        | Op::Atan
+        | Op::Sinh
+        | Op::Cosh
+        | Op::Tanh
+        | Op::Degrees
+        | Op::Radians
+        | Op::Ddx
+        | Op::Ddy
+        | Op::Fwidth => vec![p("x", T)],
+        Op::Fma => vec![p("a", T), p("b", T), pd("c", T, 0.0)],
+        Op::FaceForward => vec![p("n", T), p("i", T), p("nref", T)],
+        Op::Transpose | Op::Determinant | Op::SplitMatrix => vec![p("m", Any)],
+        Op::MakeMatrix => vec![
+            opt("c0", Any),
+            opt("c1", Any),
+            opt("c2", Any),
+            opt("c3", Any),
+        ],
+        Op::Append => vec![p("a", Any), pd("b", Fixed(Ty::F32), 0.0)],
+        Op::Bitcast(_) => vec![p("v", Any)],
+        Op::And | Op::Or => vec![p("a", Any), p("b", Any)],
+        Op::Not => vec![p("x", Any)],
+        Op::Any | Op::All => vec![p("v", Any)],
+        Op::Pi | Op::Tau | Op::E | Op::Golden => vec![],
+        Op::Time | Op::SinTime | Op::ViewDirection | Op::ScreenPosition => vec![],
+        Op::Fresnel => vec![
+            p("n", Fixed(Ty::VEC3)),
+            p("v", Fixed(Ty::VEC3)),
+            pd("power", Fixed(Ty::F32), 5.0),
+        ],
+        Op::Transform(from, _, _) => vec![p(
+            "v",
+            Fixed(if *from == Space::Clip {
+                Ty::VEC4
+            } else {
+                Ty::VEC3
+            }),
+        )],
         Op::Abs
         | Op::Sign
         | Op::Floor
@@ -131,9 +177,6 @@ pub fn ports(op: &Op, lib: &NodeLibrary) -> Option<Vec<PortDecl>> {
                 .collect()
         }
         Op::Expression(..) => ["a", "b", "c", "d"].iter().map(|n| opt(n, Any)).collect(),
-        Op::ToWorldPosition => vec![p("p", Fixed(Ty::VEC3))],
-        Op::ToWorldNormal => vec![p("n", Fixed(Ty::VEC3))],
-        Op::ToWorldTangent => vec![p("t", Fixed(Ty::VEC4))],
         Op::SurfaceOutput => SURFACE_OUTPUT
             .iter()
             .map(|(n, t)| opt(n, Fixed(*t)))
@@ -166,7 +209,7 @@ pub enum OutRule {
 /// The output rule of `op`.
 pub fn out_rule(op: &Op) -> OutRule {
     match op {
-        Op::Dot | Op::Length | Op::Distance => OutRule::F32,
+        Op::Dot | Op::Length | Op::Distance | Op::Fresnel => OutRule::F32,
         Op::Compare(_) => OutRule::BoolT,
         Op::ToInt => OutRule::IntT,
         Op::Add
@@ -199,7 +242,26 @@ pub fn out_rule(op: &Op) -> OutRule {
         | Op::Normalize
         | Op::Reflect
         | Op::Refract
-        | Op::Select => OutRule::T,
+        | Op::Select
+        | Op::OneMinus
+        | Op::Reciprocal
+        | Op::Fma
+        | Op::Trunc
+        | Op::InverseSqrt
+        | Op::Exp2
+        | Op::Log2
+        | Op::Asin
+        | Op::Acos
+        | Op::Atan
+        | Op::Sinh
+        | Op::Cosh
+        | Op::Tanh
+        | Op::Degrees
+        | Op::Radians
+        | Op::FaceForward
+        | Op::Ddx
+        | Op::Ddy
+        | Op::Fwidth => OutRule::T,
         _ => OutRule::Custom,
     }
 }
@@ -236,6 +298,27 @@ pub fn builtin_name(op: &Op) -> Option<&'static str> {
         Op::Reflect => "reflect",
         Op::Refract => "refract",
         Op::Select => "select",
+        Op::Fma => "fma",
+        Op::Trunc => "trunc",
+        Op::InverseSqrt => "inverseSqrt",
+        Op::Exp2 => "exp2",
+        Op::Log2 => "log2",
+        Op::Asin => "asin",
+        Op::Acos => "acos",
+        Op::Atan => "atan",
+        Op::Sinh => "sinh",
+        Op::Cosh => "cosh",
+        Op::Tanh => "tanh",
+        Op::Degrees => "degrees",
+        Op::Radians => "radians",
+        Op::FaceForward => "faceForward",
+        Op::Transpose => "transpose",
+        Op::Determinant => "determinant",
+        Op::Any => "any",
+        Op::All => "all",
+        Op::Ddx => "dpdx",
+        Op::Ddy => "dpdy",
+        Op::Fwidth => "fwidth",
         _ => return None,
     })
 }
@@ -276,9 +359,32 @@ pub fn base_name(op: &Op) -> String {
         Op::Varying => "varying".into(),
         Op::Call(p) => p.rsplit("::").next().unwrap_or("call").to_string(),
         Op::Expression(..) => "expr".into(),
-        Op::ToWorldPosition => "world_position".into(),
-        Op::ToWorldNormal => "world_normal".into(),
-        Op::ToWorldTangent => "world_tangent".into(),
+        Op::OneMinus => "one_minus".into(),
+        Op::InverseSqrt => "inverse_sqrt".into(),
+        Op::FaceForward => "face_forward".into(),
+        Op::MakeMatrix => "matrix".into(),
+        Op::SplitMatrix => "columns".into(),
+        Op::Bitcast(_) => "bitcast".into(),
+        Op::Not => "not".into(),
+        Op::Any => "any_".into(),
+        Op::All => "all_".into(),
+        Op::Pi => "pi".into(),
+        Op::Tau => "tau".into(),
+        Op::E => "e".into(),
+        Op::Golden => "golden".into(),
+        Op::And => "and".into(),
+        Op::Or => "or".into(),
+        Op::Transform(_, to, kind) => format!(
+            "{}_{}",
+            to.name().to_ascii_lowercase(),
+            kind.name().to_ascii_lowercase()
+        ),
+        Op::Ddx => "ddx".into(),
+        Op::Ddy => "ddy".into(),
+        Op::Time => "time".into(),
+        Op::SinTime => "sin_time".into(),
+        Op::ViewDirection => "view_dir".into(),
+        Op::ScreenPosition => "screen_pos".into(),
         Op::Input(f) => f.clone(),
         Op::Property(p) => p.clone(),
         Op::Const(_) => "value".into(),

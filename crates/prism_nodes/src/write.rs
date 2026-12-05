@@ -185,6 +185,8 @@ fn op(o: &Op) -> String {
         Op::Const(l) => format!("Const({})", l.ron()),
         Op::Cast(t) => format!("Cast({})", t.name()),
         Op::Compare(c) => format!("Compare({})", c.name()),
+        Op::Bitcast(t) => format!("Bitcast({})", t.name()),
+        Op::Transform(f, t, k) => format!("Transform({}, {}, {})", f.name(), t.name(), k.name()),
         Op::Expression(code, t) => format!("Expression({}, {})", quote(code), t.name()),
         other => other.name().to_string(),
     }

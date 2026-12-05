@@ -1,0 +1,7 @@
+error[graph::stage]: `Transform` is only valid in the vertex chain: object space is the mesh matrix, which only `vertex()` has
+  --> errors/stage_object_space_in_fragment.pgraph:10:10 (node `o`)
+   |
+10 |         (id: "o", op: Transform(World, Object, Position), in: (v: From("p")), at: (200, 0)),
+   |          ^^^^^^^
+   = help: move it into the chain that ends in `VertexOutput`
+

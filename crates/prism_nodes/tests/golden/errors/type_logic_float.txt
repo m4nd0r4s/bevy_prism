@@ -1,0 +1,14 @@
+error[graph::type]: `And` input `a` takes a `bool` or a bool vector, but is connected to a `f32`
+  --> errors/type_logic_float.pgraph:10:33 (node `a`, port `a`)
+   |
+10 |         (id: "a", op: And, in: (a: From("t"), b: From("t")), at: (200, 0)),
+   |                                 ^^^^^^^^^^^^
+   = help: compare two values first (`Compare`)
+
+error[graph::type]: `And` input `b` takes a `bool` or a bool vector, but is connected to a `f32`
+  --> errors/type_logic_float.pgraph:10:47 (node `a`, port `b`)
+   |
+10 |         (id: "a", op: And, in: (a: From("t"), b: From("t")), at: (200, 0)),
+   |                                               ^^^^^^^^^^^^
+   = help: compare two values first (`Compare`)
+

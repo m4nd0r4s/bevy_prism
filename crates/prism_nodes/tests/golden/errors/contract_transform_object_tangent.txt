@@ -1,0 +1,7 @@
+error[graph::contract]: `Transform(Object, Tangent, Normal)`: object space (the mesh matrix, `vertex()` only) and tangent space (the fragment's normal and tangent) never meet in one chain
+  --> errors/contract_transform_object_tangent.pgraph:10:10 (node `c`)
+   |
+10 |         (id: "c", op: Transform(Object, Tangent, Normal), in: (v: From("n")), at: (200, 0)),
+   |          ^^^^^^^
+   = help: go through world space in two nodes, one in each chain, joined by a `Varying`
+

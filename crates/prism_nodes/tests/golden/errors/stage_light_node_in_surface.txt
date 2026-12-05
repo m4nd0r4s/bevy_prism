@@ -1,0 +1,7 @@
+error[graph::stage]: `fresnel_schlick` belongs to the light chain, not to `surface()` or `vertex()`: it shades one light, which only `light()` has
+  --> errors/stage_light_node_in_surface.pgraph:9:10 (node `f`)
+  |
+9 |         (id: "f", op: Call("bevy_prism::light_std::fresnel_schlick"), in: (f0: Const((0.04, 0.04, 0.04)), VdotH: Const(0.5)), at: (0, 0)),
+  |          ^^^^^^^
+   = help: light and ambient nodes are used in `light()` and `ambient()` graphs (G3)
+

@@ -488,6 +488,12 @@ impl<'a> Ir<'a> {
             return;
         }
 
+        // `Mul` over a matrix: matrix * vector, vector * matrix, matrix * matrix, matrix * scalar.
+        if matches!(n.op, Op::Mul) && srcs.iter().flatten().any(|s| matches!(s.ty(), Ty::Mat(_))) {
+            self.type_matrix_mul(i, &decls, &srcs);
+            return;
+        }
+
         // The polymorphic T: the widest float scalar or vector among the connected ports.
         let mut width = 1u8;
         let mut t_err = false;
@@ -512,7 +518,7 @@ impl<'a> Ir<'a> {
                     )
                     .help(match ty {
                         t if t.is_texture() => "sample the texture first (`SampleTexture2d`)".to_string(),
-                        Ty::Mat(_) => "matrix operands arrive with the basic node set (G2)".to_string(),
+                        Ty::Mat(_) => "only `Mul` takes a matrix operand; `Transpose`, `Determinant` and `SplitMatrix` work on matrices, and `Mul` multiplies them".to_string(),
                         _ => "use `Select` to turn a bool into a number".to_string(),
                     }),
                 );
@@ -645,6 +651,62 @@ impl<'a> Ir<'a> {
         self.nodes[i].args = args;
         let tys: Vec<Option<Ty>> = srcs.iter().map(|s| s.as_ref().map(Source::ty)).collect();
         self.outputs(i, &decls, &tys);
+    }
+
+    /// `Mul` with a matrix operand. No implicit conversion: the sizes must agree.
+    fn type_matrix_mul(&mut self, i: usize, decls: &[PortDecl], srcs: &[Option<Source>]) {
+        let ty_of = |d: &PortDecl, s: &Option<Source>| match s {
+            Some(s) => s.ty(),
+            None => d.default.as_ref().map_or(Ty::F32, Lit::ty),
+        };
+        let (a, b) = (ty_of(&decls[0], &srcs[0]), ty_of(&decls[1], &srcs[1]));
+        let out = match (a, b) {
+            (Ty::Mat(n), Ty::Mat(m)) if n == m => Some(Ty::Mat(n)),
+            (Ty::Mat(n), Ty::Vec(k, Scalar::F32)) | (Ty::Vec(k, Scalar::F32), Ty::Mat(n))
+                if n == k =>
+            {
+                Some(Ty::float(n))
+            }
+            (Ty::Mat(n), Ty::F32) | (Ty::F32, Ty::Mat(n)) => Some(Ty::Mat(n)),
+            _ => None,
+        };
+        let Some(out) = out else {
+            let msg = format!("`Mul` cannot multiply a `{}` by a `{}`", show(a), show(b));
+            let help = match (a, b) {
+                (Ty::Mat(n), Ty::Vec(..)) | (Ty::Vec(..), Ty::Mat(n)) => format!(
+                    "a `mat{n}x{n}<f32>` multiplies a `vec{n}<f32>`: truncate (`Swizzle`) or extend (`Combine`, `Append`) the vector"
+                ),
+                (Ty::Mat(_), Ty::Mat(_)) => "both matrices must have the same size".to_string(),
+                _ => "a matrix goes with a matrix of its size, a vector of its size or an `f32`"
+                    .to_string(),
+            };
+            let bad = if matches!(a, Ty::Mat(_)) { "b" } else { "a" };
+            self.diags
+                .push(self.port_diag(i, bad, code::TYPE, msg).help(help));
+            self.fail(i);
+            return;
+        };
+        let args = decls
+            .iter()
+            .zip(srcs)
+            .map(|(d, s)| match s {
+                Some(Source::Node { src, out, .. }) => Arg::Wire {
+                    src: *src,
+                    out: *out,
+                    conv: Conv::NONE,
+                },
+                Some(Source::Lit(l)) => Arg::Lit {
+                    lit: l.clone(),
+                    conv: Conv::NONE,
+                },
+                None => Arg::Lit {
+                    lit: d.default.clone().unwrap_or(Lit::F32(1.0)),
+                    conv: Conv::NONE,
+                },
+            })
+            .collect();
+        self.nodes[i].args = args;
+        self.single(i, out);
     }
 
     /// The output ports and types of node `i`.
@@ -863,9 +925,203 @@ impl<'a> Ir<'a> {
                 self.set_outs(i, outs, default);
             }
             Op::Expression(_, ty) => self.single(i, *ty),
-            Op::Cross | Op::ToWorldPosition => self.single(i, Ty::VEC3),
-            Op::ToWorldNormal => self.single(i, Ty::VEC3),
-            Op::ToWorldTangent => self.single(i, Ty::VEC4),
+            Op::Cross => self.single(i, Ty::VEC3),
+            Op::Pi | Op::Tau | Op::E | Op::Golden | Op::Time | Op::SinTime => {
+                self.single(i, Ty::F32)
+            }
+            Op::ViewDirection => self.single(i, Ty::VEC3),
+            Op::ScreenPosition => self.single(i, Ty::VEC2),
+            Op::Transpose | Op::Determinant | Op::SplitMatrix => {
+                let src = tys[0].expect("`m` is connected");
+                match src {
+                    Ty::Mat(m) => match &n.op {
+                        Op::Transpose => self.single(i, src),
+                        Op::Determinant => self.single(i, Ty::F32),
+                        _ => {
+                            let outs = (0..m as usize)
+                                .map(|c| OutDecl {
+                                    name: format!("c{c}"),
+                                    ty: Ty::float(m),
+                                    member: Some(format!("[{c}]")),
+                                })
+                                .collect();
+                            self.set_outs(i, outs, None);
+                        }
+                    },
+                    _ => {
+                        self.diags.push(
+                            self.port_diag(
+                                i,
+                                "m",
+                                code::TYPE,
+                                format!(
+                                    "`{}` input `m` takes a matrix, but is connected to a `{}`",
+                                    n.op.name(),
+                                    show(src)
+                                ),
+                            )
+                            .help("a matrix comes from `MakeMatrix`, a `Property` or a `Const`-free source such as `Input(\"world_from_local\")`"),
+                        );
+                        self.fail(i);
+                    }
+                }
+            }
+            Op::MakeMatrix => {
+                // The size is the highest connected column; every column below it must be there
+                // and a `vecN<f32>` of that size.
+                let highest = (0..4).rev().find(|k| tys[*k].is_some());
+                let Some(h) = highest else {
+                    self.diags.push(
+                        self.node_diag(
+                            i,
+                            code::INPUT,
+                            "`MakeMatrix` needs its columns `c0`, `c1`, ..".into(),
+                        )
+                        .help("connect two to four vectors of the same size"),
+                    );
+                    self.fail(i);
+                    return;
+                };
+                let size = (h as u8 + 1).max(2);
+                let want = Ty::float(size);
+                let mut ok = true;
+                for (k, ty) in tys.iter().enumerate().take(size as usize) {
+                    let name = format!("c{k}");
+                    match *ty {
+                        Some(t) if t == want => {}
+                        Some(t) => {
+                            self.diags.push(
+                                self.port_diag(
+                                    i,
+                                    &name,
+                                    code::TYPE,
+                                    format!(
+                                        "`MakeMatrix` of {size} columns takes `{}` columns, but `{name}` is a `{}`",
+                                        want.wgsl(),
+                                        show(t)
+                                    ),
+                                )
+                                .help("every column is a vector as long as the matrix is wide"),
+                            );
+                            ok = false;
+                        }
+                        None => {
+                            self.diags.push(self.node_diag(
+                                i,
+                                code::INPUT,
+                                format!("`MakeMatrix` needs `{name}`: a matrix of {size} columns has columns `c0` to `c{}`", size - 1),
+                            ));
+                            ok = false;
+                        }
+                    }
+                }
+                if !ok {
+                    self.fail(i);
+                    return;
+                }
+                self.nodes[i].args.truncate(size as usize);
+                self.nodes[i].decls.truncate(size as usize);
+                self.single(i, Ty::Mat(size));
+            }
+            Op::Append => {
+                let src = tys[0].expect("`a` is connected");
+                match (src.width(), src.scalar()) {
+                    (Some(w @ 1..=3), Some(Scalar::F32)) if !matches!(src, Ty::Mat(_)) => {
+                        self.single(i, Ty::float(w + 1));
+                    }
+                    _ => {
+                        self.diags.push(
+                            self.port_diag(
+                                i,
+                                "a",
+                                code::TYPE,
+                                format!(
+                                    "`Append` input `a` takes an `f32`, a `vec2<f32>` or a `vec3<f32>`, but is connected to a `{}`",
+                                    show(src)
+                                ),
+                            )
+                            .help("`Append` adds one component: a `vec4` is complete (use `Combine` to start over)"),
+                        );
+                        self.fail(i);
+                    }
+                }
+            }
+            Op::Bitcast(target) => {
+                let src = tys[0].expect("`v` is connected");
+                let numeric = |t: Ty| {
+                    t.width().is_some()
+                        && !matches!(t, Ty::Mat(_) | Ty::Color)
+                        && matches!(t.scalar(), Some(Scalar::F32 | Scalar::I32 | Scalar::U32))
+                };
+                if numeric(src) && numeric(*target) && src.width() == target.width() {
+                    self.single(i, *target);
+                } else {
+                    self.diags.push(
+                        self.node_diag(
+                            i,
+                            code::TYPE,
+                            format!(
+                                "`Bitcast({})` cannot reinterpret a `{}`: it keeps the width and the 32 bits of `f32`, `i32` and `u32`",
+                                target.name(),
+                                show(src)
+                            ),
+                        )
+                        .help("`Bitcast(U32)` on an `f32` gives its bits; `Cast` converts the value"),
+                    );
+                    self.fail(i);
+                }
+            }
+            Op::And | Op::Or | Op::Not | Op::Any | Op::All => {
+                let boolean = |t: Ty| t.scalar() == Some(Scalar::Bool) && t.width().is_some();
+                let mut ok = true;
+                for (k, d) in decls.iter().enumerate() {
+                    let t = tys[k].expect("Any ports are connected");
+                    if !boolean(t) {
+                        self.diags.push(
+                            self.port_diag(
+                                i,
+                                &d.name,
+                                code::TYPE,
+                                format!(
+                                    "`{}` input `{}` takes a `bool` or a bool vector, but is connected to a `{}`",
+                                    n.op.name(),
+                                    d.name,
+                                    show(t)
+                                ),
+                            )
+                            .help("compare two values first (`Compare`)"),
+                        );
+                        ok = false;
+                    }
+                }
+                if ok && decls.len() == 2 && tys[0] != tys[1] {
+                    self.diags.push(
+                        self.port_diag(
+                            i,
+                            "b",
+                            code::TYPE,
+                            format!(
+                                "`{}` takes two values of one type, but `a` is a `{}` and `b` is a `{}`",
+                                n.op.name(),
+                                show(tys[0].expect("a")),
+                                show(tys[1].expect("b"))
+                            ),
+                        )
+                        .help("both are `bool`, or bool vectors of the same width"),
+                    );
+                    ok = false;
+                }
+                if !ok {
+                    self.fail(i);
+                    return;
+                }
+                let t = tys[0].expect("connected");
+                match n.op {
+                    Op::Any | Op::All => self.single(i, Ty::BOOL),
+                    _ => self.single(i, t),
+                }
+            }
+            Op::Transform(from, to, kind) => self.transform_outputs(i, *from, *to, *kind),
             Op::SurfaceOutput | Op::VertexOutput => self.set_outs(i, Vec::new(), None),
             Op::LightOutput
             | Op::AmbientOutput
@@ -887,6 +1143,55 @@ impl<'a> Ir<'a> {
             }
             other => unreachable!("{other:?} has a rule"),
         }
+    }
+
+    /// `Transform(from, to, kind)`: which conversions the contract can write.
+    fn transform_outputs(&mut self, i: usize, from: Space, to: Space, kind: XKind) {
+        let has = |s: Space| from == s || to == s;
+        let problem = if has(Space::Clip) && kind != XKind::Position {
+            Some((
+                "clip space holds positions only".to_string(),
+                "use `Position`, or transform the direction to view space",
+            ))
+        } else if has(Space::Tangent) && kind == XKind::Position {
+            Some((
+                "a position has no tangent space: tangent space is for directions and normals"
+                    .to_string(),
+                "use `Direction` or `Normal`",
+            ))
+        } else if has(Space::Object) && has(Space::Tangent) {
+            Some((
+                "object space (the mesh matrix, `vertex()` only) and tangent space (the fragment's normal and tangent) never meet in one chain".to_string(),
+                "go through world space in two nodes, one in each chain, joined by a `Varying`",
+            ))
+        } else {
+            None
+        };
+        if let Some((why, help)) = problem {
+            self.diags.push(
+                self.node_diag(
+                    i,
+                    code::CONTRACT,
+                    format!(
+                        "`Transform({}, {}, {})`: {why}",
+                        from.name(),
+                        to.name(),
+                        kind.name()
+                    ),
+                )
+                .help(help),
+            );
+            self.fail(i);
+            return;
+        }
+        self.single(
+            i,
+            if to == Space::Clip {
+                Ty::VEC4
+            } else {
+                Ty::VEC3
+            },
+        );
     }
 
     fn property_outputs(&mut self, i: usize, name: &str, host: bool) {
@@ -1064,9 +1369,28 @@ impl<'a> Ir<'a> {
     pub(crate) fn stage_of(&self, i: usize) -> Option<(StageReq, &'static str)> {
         match &self.nodes[i].n.op {
             Op::SampleTexture2d => Some((StageReq::Fragment, "`textureSample` is fragment-only")),
-            Op::ToWorldPosition | Op::ToWorldNormal | Op::ToWorldTangent => Some((
-                StageReq::Vertex,
-                "it calls a function of `vertex()`'s input",
+            Op::Transform(from, to, _) => {
+                if *from == Space::Object || *to == Space::Object {
+                    Some((
+                        StageReq::Vertex,
+                        "object space is the mesh matrix, which only `vertex()` has",
+                    ))
+                } else if *from == Space::Tangent || *to == Space::Tangent {
+                    Some((
+                        StageReq::Fragment,
+                        "tangent space is built from the fragment's normal and tangent",
+                    ))
+                } else {
+                    None
+                }
+            }
+            Op::Ddx | Op::Ddy | Op::Fwidth => Some((
+                StageReq::Fragment,
+                "screen-space derivatives are fragment-only",
+            )),
+            Op::ViewDirection | Op::ScreenPosition => Some((
+                StageReq::Fragment,
+                "it reads a field of `SurfaceInput`, which `vertex()` does not have",
             )),
             Op::Call(p) => {
                 let sig = self.lib.get(p)?;
@@ -1074,6 +1398,18 @@ impl<'a> Ir<'a> {
                     StageReq::Any => None,
                     StageReq::Fragment => Some((StageReq::Fragment, "it samples with derivatives")),
                     StageReq::Vertex => Some((StageReq::Vertex, "it is a vertex function")),
+                    StageReq::Compute => Some((
+                        StageReq::Compute,
+                        "it works on a particle's state in a compute shader",
+                    )),
+                    StageReq::Light => Some((
+                        StageReq::Light,
+                        "it shades one light, which only `light()` has",
+                    )),
+                    StageReq::Ambient => Some((
+                        StageReq::Ambient,
+                        "it shades the indirect light, which only `ambient()` has",
+                    )),
                 }
             }
             _ => None,
@@ -1101,7 +1437,13 @@ fn unknown_call(n: &Node, lib: &NodeLibrary) -> GraphDiagnostic {
     if let Some(s) = did_you_mean(path, lib.paths()) {
         help = format!("did you mean `{s}`? ");
     }
-    help.push_str("the library knows these functions only (the node scanner arrives with G2)");
+    if lib.is_hidden(path) {
+        help.push_str("it is hidden from the node library by its module's `.nodes.ron`");
+    } else {
+        help.push_str(
+            "a function is a node when its `///` docs say `@node` (or a `.nodes.ron` lists it) and its module is scanned",
+        );
+    }
     GraphDiagnostic::error(
         code::NODE,
         format!("`{path}` is not a function of the node library"),

@@ -3,5 +3,5 @@ error[graph::node]: `bevy_prism::noise::fbm33` is not a function of the node lib
    |
 13 |         (id: "n", op: Call("bevy_prism::noise::fbm33"), in: (p: From("pos")), at: (200, 0)),
    |          ^^^^^^^
-   = help: did you mean `bevy_prism::noise::fbm3`? the library knows these functions only (the node scanner arrives with G2)
+   = help: did you mean `bevy_prism::noise::fbm3`? a function is a node when its `///` docs say `@node` (or a `.nodes.ron` lists it) and its module is scanned
 

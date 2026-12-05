@@ -1,0 +1,7 @@
+error[graph::type]: `Add` input `a` takes `f32` or a float vector, but is connected to a `mat3x3<f32>`
+  --> errors/type_matrix_in_add.pgraph:10:33 (node `s`, port `a`)
+   |
+10 |         (id: "s", op: Add, in: (a: From("m"), b: Const(1.0)), at: (200, 0)),
+   |                                 ^^^^^^^^^^^^
+   = help: only `Mul` takes a matrix operand; `Transpose`, `Determinant` and `SplitMatrix` work on matrices, and `Mul` multiplies them
+

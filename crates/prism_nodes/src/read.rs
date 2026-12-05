@@ -450,6 +450,23 @@ impl<'a> Dec<'a> {
                         format!("`{name}` takes an argument, for example `{name}(\"..\")`"),
                     ));
                 }
+                // The stop-gaps of G1, superseded by `Transform` (G2): read as what they were.
+                match name.as_str() {
+                    "ToWorldPosition" => {
+                        return Ok(Op::Transform(Space::Object, Space::World, XKind::Position));
+                    }
+                    "ToWorldNormal" => {
+                        return Ok(Op::Transform(Space::Object, Space::World, XKind::Normal));
+                    }
+                    "ToWorldTangent" => {
+                        return Err(self.err_help(
+                            &v.span,
+                            "`ToWorldTangent` was removed: `Transform` covers positions, directions and normals",
+                            "use `Transform(Object, World, Direction)`, `Normalize` and `Combine` with the tangent's `w`",
+                        ));
+                    }
+                    _ => {}
+                }
                 Err(self.unknown(&var, "op", &all))
             }
             Var::Pos(_, _, args) => {
@@ -472,6 +489,27 @@ impl<'a> Dec<'a> {
                     "Cast" => match args {
                         [a] => Ok(Op::Cast(self.ty(a)?)),
                         _ => Err(self.err(&v.span, "`Cast` takes one type, for example `Cast(F32)`")),
+                    },
+                    "Bitcast" => match args {
+                        [a] => Ok(Op::Bitcast(self.ty(a)?)),
+                        _ => Err(self.err(&v.span, "`Bitcast` takes one type, for example `Bitcast(U32)`")),
+                    },
+                    "Transform" => match args {
+                        [f, t, k] => {
+                            let spaces: Vec<(&str, Space)> =
+                                Space::ALL.iter().map(|x| (x.name(), *x)).collect();
+                            let kinds: Vec<(&str, XKind)> =
+                                XKind::ALL.iter().map(|x| (x.name(), *x)).collect();
+                            Ok(Op::Transform(
+                                self.unit(f, "space", &spaces)?,
+                                self.unit(t, "space", &spaces)?,
+                                self.unit(k, "transform kind", &kinds)?,
+                            ))
+                        }
+                        _ => Err(self.err(
+                            &v.span,
+                            "`Transform` takes two spaces and a kind: `Transform(Object, World, Position)`",
+                        )),
                     },
                     "Compare" => match args {
                         [a] => {

@@ -1,0 +1,14 @@
+Graph(
+    version: 1,
+    kind: Surface,
+    name: "bad",
+    properties: [
+        Param(name: "gain", ty: F32, default: 1.0),
+    ],
+    nodes: [
+        (id: "t", op: Time, at: (0, 0)),
+        (id: "a", op: And, in: (a: From("t"), b: From("t")), at: (200, 0)),
+        (id: "s", op: Select, in: (f: Const(0.0), t: Const(1.0), cond: From("a")), at: (400, 0)),
+        (id: "out", op: SurfaceOutput, in: (roughness: From("s")), at: (600, 0)),
+    ],
+)

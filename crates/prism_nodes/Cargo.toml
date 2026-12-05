@@ -6,7 +6,8 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
-# No dependencies on purpose: the model, the reader and writer and the compiler are pure
-# functions (docs/shader-graph-proposal.md §3.1), so the text goldens run in milliseconds and
-# without a GPU or Bevy.
+# No Bevy on purpose: the model, the reader and writer and the compiler are pure functions
+# (docs/shader-graph-proposal.md §3.1), so the text goldens run in milliseconds and without a GPU.
+# The one dependency is the WGSL/WESL parser `wesl` already uses, for the `@node` scanner (§3.2).
 [dependencies]
+wgsl-parse.workspace = true

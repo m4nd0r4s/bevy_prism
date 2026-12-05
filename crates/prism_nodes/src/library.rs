@@ -1,25 +1,65 @@
-//! The node library seam: signatures of the WESL functions a `Call` node may name.
+//! The node library: the signatures and the metadata of the WESL functions a `Call` node may name.
 //!
-//! In G1 the table is explicit and covers what the samples and the tests use; session G2 replaces
-//! its source with the `/// @node` scanner and the `.nodes.ron` sidecars and adds every function
-//! of the libraries. The compiler only ever asks [`NodeLibrary::get`], so nothing else changes.
-//! A test in `prism_asset` checks every entry of [`NodeLibrary::builtin`] against the real WESL
-//! source (names, order and types of the parameters), so the table cannot drift from the library.
+//! The library is **filled by the scanner** ([`crate::scan`]): every `/// @node` annotation of a
+//! module, every `.nodes.ron` sidecar entry and the signature of the function itself (proposal
+//! §3.2; precedence: sidecar over annotation over signature). The compiler only ever asks
+//! [`NodeLibrary::get`]. A module is added with [`NodeLibrary::scan_module`], replaced by scanning
+//! it again (the report says which functions changed, so a host can recompile the graphs that call
+//! them) and dropped with [`NodeLibrary::remove_module`].
+//!
+//! The intrinsics of the compiler (`Add`, `Mix`, `Transform`, ..) are not in the library: their
+//! ports are [`crate::ops`]'s, and [`crate::catalog`] lists them for the palette.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::lit::Lit;
-use crate::ty::{Dim, Ty};
+use crate::model::{Graph, Op};
+use crate::scan::{self, ScanError, ScanReport};
+use crate::ty::Ty;
 
 /// Where a node may be used (the chain's stage must allow it).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum StageReq {
     /// Any chain.
     Any,
-    /// Fragment only (`textureSample`, derivatives).
+    /// Fragment only (`textureSample`, derivatives, `bevy_prism::scene`).
     Fragment,
     /// Vertex only.
     Vertex,
+    /// A compute shader: the particle blocks that need a particle's state (G8).
+    Compute,
+    /// The `light()` chain (G3).
+    Light,
+    /// The `ambient()` chain (G3).
+    Ambient,
+}
+
+impl StageReq {
+    /// The name in `@stage(..)`.
+    pub fn name(self) -> &'static str {
+        match self {
+            StageReq::Any => "any",
+            StageReq::Fragment => "fragment",
+            StageReq::Vertex => "vertex",
+            StageReq::Compute => "compute",
+            StageReq::Light => "light",
+            StageReq::Ambient => "ambient",
+        }
+    }
+
+    /// Reads [`StageReq::name`].
+    pub fn parse(s: &str) -> Option<Self> {
+        [
+            StageReq::Any,
+            StageReq::Fragment,
+            StageReq::Vertex,
+            StageReq::Compute,
+            StageReq::Light,
+            StageReq::Ambient,
+        ]
+        .into_iter()
+        .find(|st| st.name() == s)
+    }
 }
 
 /// What the contract must provide for a node (§3.4), collected into
@@ -32,6 +72,29 @@ pub enum Requirement {
     Feature(String),
 }
 
+/// How the editor draws a port's control (`@param(.., ui = ..)`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PortUi {
+    /// A color swatch (a `vec3` or `vec4`).
+    Color,
+    /// A color swatch that goes above 1.
+    Hdr,
+    /// A slider (needs a range).
+    Slider,
+}
+
+impl PortUi {
+    /// Reads the name in the annotation.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "color" => Some(PortUi::Color),
+            "hdr" => Some(PortUi::Hdr),
+            "slider" => Some(PortUi::Slider),
+            _ => None,
+        }
+    }
+}
+
 /// An input port of a library function. A texture port stands for two WESL parameters (the
 /// texture and its sampler).
 #[derive(Clone, Debug, PartialEq)]
@@ -42,6 +105,26 @@ pub struct CallIn {
     pub ty: Ty,
     /// What an unconnected port uses; `None` makes the port required.
     pub default: Option<Lit>,
+    /// The range of the control (`@param(.., range = 1..8)`).
+    pub range: Option<(f32, f32)>,
+    /// The control (`@param(.., ui = "color")`).
+    pub ui: Option<PortUi>,
+    /// Not shown on the node (it keeps its default).
+    pub hidden: bool,
+}
+
+impl CallIn {
+    /// A port with no metadata.
+    pub fn new(name: &str, ty: Ty, default: Option<Lit>) -> Self {
+        Self {
+            name: name.to_string(),
+            ty,
+            default,
+            range: None,
+            ui: None,
+            hidden: false,
+        }
+    }
 }
 
 /// An output port: the whole return value, or one member of it.
@@ -53,6 +136,25 @@ pub struct CallOut {
     pub ty: Ty,
     /// The member read from the return value (`x`, `f1`); `None` for the whole value.
     pub member: Option<String>,
+}
+
+/// What the palette and the tooltips show of a node.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NodeMeta {
+    /// The title (`FBM 3D`); the function name in title case when nobody said.
+    pub title: String,
+    /// The palette group (`Noise`); the module's name in title case when nobody said.
+    pub category: String,
+    /// Search words.
+    pub keywords: Vec<String>,
+    /// An icon name for the editor.
+    pub icon: Option<String>,
+    /// `Some(note)` when the function is deprecated (a compile warning says why).
+    pub deprecated: Option<String>,
+    /// The `///` text that is not an annotation (tooltip and search).
+    pub description: String,
+    /// The earlier name of the function in the same module (a sidecar's `renamed_from`).
+    pub renamed_from: Option<String>,
 }
 
 /// The signature of one library function.
@@ -68,19 +170,67 @@ pub struct CallSig {
     pub stage: StageReq,
     /// What the contract must provide.
     pub requires: Vec<Requirement>,
+    /// What the palette shows.
+    pub meta: NodeMeta,
 }
 
 impl CallSig {
+    /// A signature with no metadata and the stage `Any`.
+    pub fn new(path: &str, inputs: Vec<CallIn>, outputs: Vec<CallOut>) -> Self {
+        let func = path.rsplit("::").next().unwrap_or(path);
+        Self {
+            path: path.to_string(),
+            inputs,
+            outputs,
+            stage: StageReq::Any,
+            requires: Vec::new(),
+            meta: NodeMeta {
+                title: scan::title_case(func),
+                category: String::new(),
+                ..NodeMeta::default()
+            },
+        }
+    }
+
     /// The module (`bevy_prism::noise`) and the function (`fbm3`) of the path.
     pub fn split_path(&self) -> Option<(&str, &str)> {
         self.path.rsplit_once("::")
     }
+
+    /// `true` if a graph that calls the function must be compiled again when `other` replaces it:
+    /// the ports, their defaults, the stage or the requirements changed (the title, the category
+    /// and the description do not reach the generated text).
+    pub fn differs_for_compile(&self, other: &CallSig) -> bool {
+        self.inputs != other.inputs
+            || self.outputs != other.outputs
+            || self.stage != other.stage
+            || self.requires != other.requires
+    }
+}
+
+/// A `Call` that named a function by its earlier name (a sidecar's `renamed_from`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallRename {
+    /// The node.
+    pub node: String,
+    /// The path the graph had.
+    pub from: String,
+    /// The path of the function now.
+    pub to: String,
 }
 
 /// The signatures `Call` nodes may name.
 #[derive(Clone, Debug, Default)]
 pub struct NodeLibrary {
     sigs: BTreeMap<String, CallSig>,
+    /// `module -> the paths its scan produced`.
+    by_module: BTreeMap<String, Vec<String>>,
+    /// `module -> what the last scan found` (the coverage test reads it).
+    reports: BTreeMap<String, ScanReport>,
+    /// `module::name` of the functions a sidecar hides.
+    hidden: BTreeSet<String>,
+    /// `old path -> new path` (a sidecar's `renamed_from`).
+    renames: BTreeMap<String, String>,
 }
 
 impl NodeLibrary {
@@ -89,14 +239,99 @@ impl NodeLibrary {
         Self::default()
     }
 
-    /// Adds (or replaces) a signature. The seam of the G2 scanner.
+    /// Adds (or replaces) a signature that no module owns (a test, or a host that builds nodes
+    /// without WESL text).
     pub fn insert(&mut self, sig: CallSig) {
         self.sigs.insert(sig.path.clone(), sig);
+    }
+
+    /// Scans the WESL `source` of `module` (`bevy_prism::noise`), with the text of its
+    /// `.nodes.ron` sidecar when it has one, and replaces what the module had in the library.
+    /// On a syntax error the library keeps what it had and the error says where.
+    pub fn scan_module(
+        &mut self,
+        module: &str,
+        source: &str,
+        sidecar: Option<&str>,
+    ) -> Result<ScanReport, ScanError> {
+        let scanned = scan::scan(module, source, sidecar)?;
+        let old: BTreeMap<String, CallSig> = self
+            .by_module
+            .get(module)
+            .into_iter()
+            .flatten()
+            .filter_map(|p| self.sigs.get(p).map(|s| (p.clone(), s.clone())))
+            .collect();
+        self.remove_module(module);
+        let mut report = scanned.report;
+        let mut paths = Vec::new();
+        for sig in scanned.nodes {
+            paths.push(sig.path.clone());
+            if let Some(old_name) = &sig.meta.renamed_from {
+                self.renames
+                    .insert(format!("{module}::{old_name}"), sig.path.clone());
+            }
+            self.sigs.insert(sig.path.clone(), sig);
+        }
+        for name in &scanned.hidden {
+            self.hidden.insert(format!("{module}::{name}"));
+        }
+        // What a graph that calls the module must recompile for: added, removed and changed.
+        let mut changed = Vec::new();
+        for p in &paths {
+            match old.get(p) {
+                Some(o) if !o.differs_for_compile(&self.sigs[p]) => {}
+                _ => changed.push(p.clone()),
+            }
+        }
+        for p in old.keys() {
+            if !paths.contains(p) {
+                changed.push(p.clone());
+            }
+        }
+        changed.sort();
+        report.changed = changed;
+        self.by_module.insert(module.to_string(), paths);
+        self.reports.insert(module.to_string(), report.clone());
+        Ok(report)
+    }
+
+    /// Forgets what `module` added.
+    pub fn remove_module(&mut self, module: &str) {
+        if let Some(paths) = self.by_module.remove(module) {
+            for p in paths {
+                self.sigs.remove(&p);
+            }
+        }
+        self.reports.remove(module);
+        let prefix = format!("{module}::");
+        self.hidden.retain(|h| !h.starts_with(&prefix));
+        self.renames.retain(|old, _| !old.starts_with(&prefix));
+    }
+
+    /// The modules that were scanned, sorted.
+    pub fn modules(&self) -> impl Iterator<Item = &str> {
+        self.reports.keys().map(String::as_str)
+    }
+
+    /// What the last scan of `module` found.
+    pub fn report(&self, module: &str) -> Option<&ScanReport> {
+        self.reports.get(module)
     }
 
     /// The signature of `path`.
     pub fn get(&self, path: &str) -> Option<&CallSig> {
         self.sigs.get(path)
+    }
+
+    /// `true` if a sidecar hides `path` (a helper that is not a node).
+    pub fn is_hidden(&self, path: &str) -> bool {
+        self.hidden.contains(path)
+    }
+
+    /// The path `old` was renamed to (a sidecar's `renamed_from`).
+    pub fn renamed(&self, old: &str) -> Option<&str> {
+        self.renames.get(old).map(String::as_str)
     }
 
     /// Every path, sorted.
@@ -109,316 +344,49 @@ impl NodeLibrary {
         self.sigs.values()
     }
 
-    /// The explicit table of G1: noise, uv, color, math and sdf functions of `bevy_prism::*`.
-    pub fn builtin() -> Self {
-        let mut lib = Self::empty();
-        for s in builtin_sigs() {
-            lib.insert(s);
+    /// How many nodes the library holds.
+    pub fn len(&self) -> usize {
+        self.sigs.len()
+    }
+
+    /// `true` if the library holds no node.
+    pub fn is_empty(&self) -> bool {
+        self.sigs.is_empty()
+    }
+
+    /// The library's nodes by category, sorted by category then title.
+    pub fn by_category(&self) -> BTreeMap<&str, Vec<&CallSig>> {
+        let mut m: BTreeMap<&str, Vec<&CallSig>> = BTreeMap::new();
+        for s in self.sigs.values() {
+            m.entry(s.meta.category.as_str()).or_default().push(s);
         }
-        lib
+        for v in m.values_mut() {
+            v.sort_by(|a, b| a.meta.title.cmp(&b.meta.title));
+        }
+        m
     }
-}
 
-/// `(name, type, default)`.
-type In = (&'static str, Ty, Option<Lit>);
-
-fn sig(path: &str, inputs: &[In], out: Ty, stage: StageReq) -> CallSig {
-    CallSig {
-        path: path.to_string(),
-        inputs: inputs
-            .iter()
-            .map(|(n, t, d)| CallIn {
-                name: (*n).to_string(),
-                ty: *t,
-                default: d.clone(),
-            })
-            .collect(),
-        outputs: vec![CallOut {
-            name: "out".into(),
-            ty: out,
-            member: None,
-        }],
-        stage,
-        requires: Vec::new(),
-    }
-}
-
-fn req(n: &'static str, t: Ty) -> In {
-    (n, t, None)
-}
-
-fn def(n: &'static str, t: Ty, d: Lit) -> In {
-    (n, t, Some(d))
-}
-
-fn builtin_sigs() -> Vec<CallSig> {
-    use StageReq::{Any, Fragment};
-    let tex = Ty::Texture(Dim::D2);
-    let (f, v2, v3, v4) = (Ty::F32, Ty::VEC2, Ty::VEC3, Ty::VEC4);
-    let octaves = || {
-        [
-            def("octaves", Ty::I32, Lit::I32(4)),
-            def("lacunarity", f, Lit::F32(2.0)),
-            def("gain", f, Lit::F32(0.5)),
-        ]
-    };
-    let mut v = Vec::new();
-    // bevy_prism::noise
-    for (name, p) in [
-        ("value2", v2),
-        ("value3", v3),
-        ("perlin2", v2),
-        ("perlin3", v3),
-        ("perlin4", v4),
-        ("simplex2", v2),
-        ("simplex3", v3),
-        ("simplex4", v4),
-    ] {
-        v.push(sig(
-            &format!("bevy_prism::noise::{name}"),
-            &[req("p", p)],
-            f,
-            Any,
-        ));
-    }
-    for (name, p) in [("worley2", v2), ("worley3", v3)] {
-        let mut s = sig(
-            &format!("bevy_prism::noise::{name}"),
-            &[req("p", p)],
-            v2,
-            Any,
-        );
-        s.outputs = vec![
-            CallOut {
-                name: "f1".into(),
-                ty: f,
-                member: Some("x".into()),
-            },
-            CallOut {
-                name: "f2".into(),
-                ty: f,
-                member: Some("y".into()),
-            },
-        ];
-        v.push(s);
-    }
-    for (name, p) in [("fbm2", v2), ("fbm3", v3), ("ridged2", v2), ("ridged3", v3)] {
-        let mut ins = vec![req("p", p)];
-        ins.extend(octaves());
-        v.push(sig(&format!("bevy_prism::noise::{name}"), &ins, f, Any));
-    }
-    v.push(sig("bevy_prism::noise::curl2", &[req("p", v2)], v2, Any));
-    v.push(sig("bevy_prism::noise::curl3", &[req("p", v3)], v3, Any));
-    v.push(sig(
-        "bevy_prism::noise::domain_warp2",
-        &[req("p", v2), def("amount", f, Lit::F32(0.1))],
-        v2,
-        Any,
-    ));
-    // bevy_prism::uv
-    let sharp = || def("sharpness", f, Lit::F32(4.0));
-    v.push(sig(
-        "bevy_prism::uv::triplanar_sample",
-        &[req("t", tex), req("p", v3), req("n", v3), sharp()],
-        v4,
-        Fragment,
-    ));
-    v.push(sig(
-        "bevy_prism::uv::triplanar_sample_level",
-        &[
-            req("t", tex),
-            req("p", v3),
-            req("n", v3),
-            sharp(),
-            req("level", f),
-        ],
-        v4,
-        Any,
-    ));
-    v.push(sig(
-        "bevy_prism::uv::triplanar_normal",
-        &[req("t", tex), req("p", v3), req("n", v3), sharp()],
-        v3,
-        Fragment,
-    ));
-    v.push(sig(
-        "bevy_prism::uv::triplanar_weights",
-        &[req("n", v3), sharp()],
-        v3,
-        Any,
-    ));
-    v.push(sig(
-        "bevy_prism::uv::polar",
-        &[req("uv", v2), def("center", v2, Lit::Vec(vec![0.5, 0.5]))],
-        v2,
-        Any,
-    ));
-    v.push(sig(
-        "bevy_prism::uv::rotate_uv",
-        &[
-            req("uv", v2),
-            def("center", v2, Lit::Vec(vec![0.5, 0.5])),
-            req("angle", f),
-        ],
-        v2,
-        Any,
-    ));
-    v.push(sig(
-        "bevy_prism::uv::tile_uv",
-        &[req("uv", v2), def("tiles", v2, Lit::Vec(vec![2.0, 2.0]))],
-        v2,
-        Any,
-    ));
-    // bevy_prism::color
-    for name in ["srgb_to_linear", "linear_to_srgb", "linear_to_oklab"] {
-        v.push(sig(
-            &format!("bevy_prism::color::{name}"),
-            &[req("c", v3)],
-            v3,
-            Any,
-        ));
-    }
-    v.push(sig(
-        "bevy_prism::color::rgb_to_hsv",
-        &[req("c", v3)],
-        v3,
-        Any,
-    ));
-    v.push(sig(
-        "bevy_prism::color::hsv_to_rgb",
-        &[req("hsv", v3)],
-        v3,
-        Any,
-    ));
-    v.push(sig("bevy_prism::color::luminance", &[req("c", v3)], f, Any));
-    v.push(sig(
-        "bevy_prism::color::blackbody",
-        &[def("kelvin", f, Lit::F32(6500.0))],
-        v3,
-        Any,
-    ));
-    // bevy_prism::math
-    v.push(sig(
-        "bevy_prism::math::remap",
-        &[
-            req("x", f),
-            def("a0", f, Lit::F32(0.0)),
-            def("a1", f, Lit::F32(1.0)),
-            def("b0", f, Lit::F32(0.0)),
-            def("b1", f, Lit::F32(1.0)),
-        ],
-        f,
-        Any,
-    ));
-    v.push(sig(
-        "bevy_prism::math::remap01",
-        &[
-            req("x", f),
-            def("a0", f, Lit::F32(0.0)),
-            def("a1", f, Lit::F32(1.0)),
-        ],
-        f,
-        Any,
-    ));
-    v.push(sig(
-        "bevy_prism::math::inverse_lerp",
-        &[
-            def("a", f, Lit::F32(0.0)),
-            def("b", f, Lit::F32(1.0)),
-            req("x", f),
-        ],
-        f,
-        Any,
-    ));
-    v.push(sig(
-        "bevy_prism::math::smootherstep",
-        &[
-            def("e0", f, Lit::F32(0.0)),
-            def("e1", f, Lit::F32(1.0)),
-            req("x", f),
-        ],
-        f,
-        Any,
-    ));
-    v.push(sig(
-        "bevy_prism::math::rotate2",
-        &[req("p", v2), req("a", f)],
-        v2,
-        Any,
-    ));
-    for name in ["rotate_x", "rotate_y", "rotate_z"] {
-        v.push(sig(
-            &format!("bevy_prism::math::{name}"),
-            &[req("p", v3), req("a", f)],
-            v3,
-            Any,
-        ));
-    }
-    // bevy_prism::sdf
-    v.push(sig(
-        "bevy_prism::sdf::sd_circle",
-        &[req("p", v2), def("r", f, Lit::F32(0.5))],
-        f,
-        Any,
-    ));
-    v.push(sig(
-        "bevy_prism::sdf::sd_box2",
-        &[req("p", v2), def("b", v2, Lit::Vec(vec![0.5, 0.5]))],
-        f,
-        Any,
-    ));
-    v.push(sig(
-        "bevy_prism::sdf::sd_sphere",
-        &[req("p", v3), def("r", f, Lit::F32(0.5))],
-        f,
-        Any,
-    ));
-    v.push(sig(
-        "bevy_prism::sdf::sd_box",
-        &[req("p", v3), def("b", v3, Lit::Vec(vec![0.5, 0.5, 0.5]))],
-        f,
-        Any,
-    ));
-    for name in ["op_union", "op_subtract", "op_intersect"] {
-        v.push(sig(
-            &format!("bevy_prism::sdf::{name}"),
-            &[req("a", f), req("b", f)],
-            f,
-            Any,
-        ));
-    }
-    v.push(sig(
-        "bevy_prism::sdf::op_smooth_union",
-        &[req("a", f), req("b", f), def("k", f, Lit::F32(0.1))],
-        f,
-        Any,
-    ));
-    // bevy_prism::random
-    v.push(sig("bevy_prism::random::hash21", &[req("p", v2)], f, Any));
-    v.push(sig("bevy_prism::random::hash22", &[req("p", v2)], v2, Any));
-    v.push(sig("bevy_prism::random::hash33", &[req("p", v3)], v3, Any));
-    v
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_samples_functions_are_there() {
-        let lib = NodeLibrary::builtin();
-        let fbm = lib.get("bevy_prism::noise::fbm3").unwrap();
-        assert_eq!(fbm.inputs.len(), 4);
-        assert_eq!(fbm.inputs[1].default, Some(Lit::I32(4)));
-        let tri = lib.get("bevy_prism::uv::triplanar_sample").unwrap();
-        assert_eq!(tri.inputs[0].ty, Ty::Texture(Dim::D2));
-        assert_eq!(tri.stage, StageReq::Fragment);
-        assert_eq!(
-            tri.split_path(),
-            Some(("bevy_prism::uv", "triplanar_sample"))
-        );
-        let w = lib.get("bevy_prism::noise::worley2").unwrap();
-        assert_eq!(w.outputs[1].member.as_deref(), Some("y"));
-        assert!(lib.get("bevy_prism::noise::nope").is_none());
+    /// A copy of `graph` where the `Call`s of a renamed function name the new path (a sidecar's
+    /// `renamed_from`), with what changed for each node; `None` when nothing was renamed.
+    pub fn migrate(&self, graph: &Graph) -> Option<(Graph, Vec<CallRename>)> {
+        if self.renames.is_empty() {
+            return None;
+        }
+        let mut out = graph.clone();
+        let mut hits = Vec::new();
+        for n in &mut out.nodes {
+            if let Op::Call(p) = &n.op
+                && !self.sigs.contains_key(p)
+                && let Some(new) = self.renames.get(p)
+            {
+                hits.push(CallRename {
+                    node: n.id.clone(),
+                    from: p.clone(),
+                    to: new.clone(),
+                });
+                n.op = Op::Call(new.clone());
+            }
+        }
+        (!hits.is_empty()).then_some((out, hits))
     }
 }

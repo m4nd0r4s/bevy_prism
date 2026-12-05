@@ -1,0 +1,7 @@
+error[graph::type]: `MakeMatrix` of 3 columns takes `vec3<f32>` columns, but `c1` is a `vec2<f32>`
+  --> errors/type_makematrix_columns.pgraph:11:55 (node `m`, port `c1`)
+   |
+11 |         (id: "m", op: MakeMatrix, in: (c0: From("n"), c1: From("uv"), c2: From("n")), at: (200, 0)),
+   |                                                       ^^^^^^^^^^^^^^
+   = help: every column is a vector as long as the matrix is wide
+

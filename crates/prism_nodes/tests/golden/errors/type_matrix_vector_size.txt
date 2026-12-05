@@ -1,0 +1,7 @@
+error[graph::type]: `Mul` cannot multiply a `mat3x3<f32>` by a `vec4<f32>`
+  --> errors/type_matrix_vector_size.pgraph:11:47 (node `p`, port `b`)
+   |
+11 |         (id: "p", op: Mul, in: (a: From("m"), b: From("v")), at: (200, 0)),
+   |                                               ^^^^^^^^^^^^
+   = help: a `mat3x3<f32>` multiplies a `vec3<f32>`: truncate (`Swizzle`) or extend (`Combine`, `Append`) the vector
+

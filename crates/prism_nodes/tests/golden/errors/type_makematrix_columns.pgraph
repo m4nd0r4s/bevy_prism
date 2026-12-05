@@ -1,0 +1,15 @@
+Graph(
+    version: 1,
+    kind: Surface,
+    name: "bad",
+    properties: [
+        Param(name: "gain", ty: F32, default: 1.0),
+    ],
+    nodes: [
+        (id: "n", op: Input("world_normal"), at: (0, 0)),
+        (id: "uv", op: Input("uv"), at: (0, 60)),
+        (id: "m", op: MakeMatrix, in: (c0: From("n"), c1: From("uv"), c2: From("n")), at: (200, 0)),
+        (id: "d", op: Determinant, in: (m: From("m")), at: (400, 0)),
+        (id: "out", op: SurfaceOutput, in: (roughness: From("d")), at: (600, 0)),
+    ],
+)

@@ -234,7 +234,32 @@ fn check_header(g: &Graph, diags: &mut Vec<GraphDiagnostic>) {
 }
 
 /// Compiles `graph` to the text of a `surface@1` user module (§3.1).
+///
+/// A `Call` that names a function by its earlier name (the sidecar's `renamed_from`) is compiled
+/// as the new one, and a warning on the node says so: the graph is migrated in memory and the
+/// next save writes the new path. A `Call` of a deprecated function (`@node(deprecated = ..)`)
+/// gets a warning that says why.
 pub fn compile(graph: &Graph, library: &NodeLibrary, options: &CompileOptions) -> Compiled {
+    let Some((migrated, renames)) = library.migrate(graph) else {
+        return compile_graph(graph, library, options);
+    };
+    let mut c = compile_graph(&migrated, library, options);
+    for r in renames {
+        let src = graph.node(&r.node).map(|n| n.src).unwrap_or_default();
+        c.diagnostics.push(
+            GraphDiagnostic::warning(
+                code::NODE,
+                format!("`{}` was renamed to `{}`", r.from, r.to),
+            )
+            .on_node(&r.node, src)
+            .help("the graph was migrated in memory: save it to write the new path"),
+        );
+    }
+    c.diagnostics.sort_by_key(|d| (d.line, d.col));
+    c
+}
+
+fn compile_graph(graph: &Graph, library: &NodeLibrary, options: &CompileOptions) -> Compiled {
     let layout = graph.host.is_none().then(|| GraphLayout {
         name: graph.name.clone(),
         properties: graph.properties.clone(),
@@ -386,9 +411,6 @@ pub fn compile(graph: &Graph, library: &NodeLibrary, options: &CompileOptions) -
     if shared.uses_world_normal {
         contract.push("local_to_world_normal");
     }
-    if shared.uses_world_tangent {
-        contract.push("local_to_world_tangent");
-    }
     let world_normals = graph.settings.normal_space == NormalSpace::World;
     if world_normals {
         contract.push("NORMAL_SPACE_WORLD");
@@ -461,6 +483,13 @@ pub fn compile(graph: &Graph, library: &NodeLibrary, options: &CompileOptions) -
             && let Some(sig) = library.get(p)
         {
             requirements.extend(sig.requires.iter().cloned());
+            if let Some(why) = &sig.meta.deprecated {
+                let n = ir.nodes[i].n;
+                ir.diags.push(
+                    GraphDiagnostic::warning(code::NODE, format!("`{p}` is deprecated: {why}"))
+                        .on_node(&n.id, n.src),
+                );
+            }
         }
     }
     diags.append(&mut ir.diags);

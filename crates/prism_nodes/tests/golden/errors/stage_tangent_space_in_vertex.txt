@@ -1,0 +1,7 @@
+error[graph::stage]: `Transform` is only valid in the fragment chain: tangent space is built from the fragment's normal and tangent
+  --> errors/stage_tangent_space_in_vertex.pgraph:10:10 (node `t`)
+   |
+10 |         (id: "t", op: Transform(Tangent, World, Direction), in: (v: From("n")), at: (200, 0)),
+   |          ^^^^^^^
+   = help: use it in the fragment chain, or pass its inputs through a `Varying`
+

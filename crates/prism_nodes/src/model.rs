@@ -633,13 +633,89 @@ pub enum Op {
     /// pasted as written.
     Expression(String, Ty),
 
-    // The contract's own functions (a stop-gap for `Transform(from, to)`, G2).
-    /// `local_to_world(in, p)`: a local position to world space (vertex chain).
-    ToWorldPosition,
-    /// `local_to_world_normal(in, n)` (vertex chain).
-    ToWorldNormal,
-    /// `local_to_world_tangent(in, t)` (vertex chain).
-    ToWorldTangent,
+    // The rest of the basic set (§2.4.1).
+    /// `1.0 - x`.
+    OneMinus,
+    /// `1.0 / x`.
+    Reciprocal,
+    /// `fma(a, b, c)`: `a * b + c`.
+    Fma,
+    /// `trunc`.
+    Trunc,
+    /// `inverseSqrt`.
+    InverseSqrt,
+    /// `exp2`.
+    Exp2,
+    /// `log2`.
+    Log2,
+    /// `asin`.
+    Asin,
+    /// `acos`.
+    Acos,
+    /// `atan`.
+    Atan,
+    /// `sinh`.
+    Sinh,
+    /// `cosh`.
+    Cosh,
+    /// `tanh`.
+    Tanh,
+    /// `degrees`.
+    Degrees,
+    /// `radians`.
+    Radians,
+    /// `faceForward(n, i, nref)`.
+    FaceForward,
+    /// `transpose`.
+    Transpose,
+    /// `determinant`.
+    Determinant,
+    /// A matrix from its columns `c0`, `c1`, ..
+    MakeMatrix,
+    /// A matrix to its columns.
+    SplitMatrix,
+    /// A vector and one more component: `vec3(v, x)` from a `vec2` and an `f32`.
+    Append,
+    /// `Bitcast(F32)`: `bitcast<f32>(v)` over `f32`, `i32` and `u32`.
+    Bitcast(Ty),
+    /// `a && b` (and `a & b` over vectors).
+    And,
+    /// `a || b` (and `a | b` over vectors).
+    Or,
+    /// `!x`.
+    Not,
+    /// `any(v)`.
+    Any,
+    /// `all(v)`.
+    All,
+    /// π.
+    Pi,
+    /// τ, 2π.
+    Tau,
+    /// e.
+    E,
+    /// The golden ratio.
+    Golden,
+    /// `Transform(Object, World, Position)`: a position, a direction or a normal from one space to
+    /// another, over the contract's matrices (the mesh's in `vertex()`, the view's in either chain,
+    /// the fragment's normal and tangent for tangent space).
+    Transform(Space, Space, XKind),
+    /// `dpdx` (fragment only).
+    Ddx,
+    /// `dpdy` (fragment only).
+    Ddy,
+    /// `fwidth` (fragment only).
+    Fwidth,
+    /// Bevy's `globals.time` (`in.time`).
+    Time,
+    /// `sin(time)`.
+    SinTime,
+    /// The direction from the fragment to the camera (`in.view_dir`; fragment only).
+    ViewDirection,
+    /// The fragment's position in the viewport, in `[0, 1]` (`in.screen_uv`; fragment only).
+    ScreenPosition,
+    /// Schlick's `pow(1 - saturate(dot(n, v)), power)`.
+    Fresnel,
 
     // Outputs.
     /// The entry of `surface()`: one input per `Surface` field.
@@ -715,9 +791,46 @@ impl Op {
             Op::Reroute => "Reroute",
             Op::Call(_) => "Call",
             Op::Expression(..) => "Expression",
-            Op::ToWorldPosition => "ToWorldPosition",
-            Op::ToWorldNormal => "ToWorldNormal",
-            Op::ToWorldTangent => "ToWorldTangent",
+            Op::OneMinus => "OneMinus",
+            Op::Reciprocal => "Reciprocal",
+            Op::Fma => "Fma",
+            Op::Trunc => "Trunc",
+            Op::InverseSqrt => "InverseSqrt",
+            Op::Exp2 => "Exp2",
+            Op::Log2 => "Log2",
+            Op::Asin => "Asin",
+            Op::Acos => "Acos",
+            Op::Atan => "Atan",
+            Op::Sinh => "Sinh",
+            Op::Cosh => "Cosh",
+            Op::Tanh => "Tanh",
+            Op::Degrees => "Degrees",
+            Op::Radians => "Radians",
+            Op::FaceForward => "FaceForward",
+            Op::Transpose => "Transpose",
+            Op::Determinant => "Determinant",
+            Op::MakeMatrix => "MakeMatrix",
+            Op::SplitMatrix => "SplitMatrix",
+            Op::Append => "Append",
+            Op::Bitcast(_) => "Bitcast",
+            Op::And => "And",
+            Op::Or => "Or",
+            Op::Not => "Not",
+            Op::Any => "Any",
+            Op::All => "All",
+            Op::Pi => "Pi",
+            Op::Tau => "Tau",
+            Op::E => "E",
+            Op::Golden => "Golden",
+            Op::Transform(..) => "Transform",
+            Op::Ddx => "Ddx",
+            Op::Ddy => "Ddy",
+            Op::Fwidth => "Fwidth",
+            Op::Time => "Time",
+            Op::SinTime => "SinTime",
+            Op::ViewDirection => "ViewDirection",
+            Op::ScreenPosition => "ScreenPosition",
+            Op::Fresnel => "Fresnel",
             Op::SurfaceOutput => "SurfaceOutput",
             Op::VertexOutput => "VertexOutput",
             Op::LightOutput => "LightOutput",
@@ -772,9 +885,44 @@ impl Op {
         ("SampleTexture2dLevel", Op::SampleTexture2dLevel),
         ("Varying", Op::Varying),
         ("Reroute", Op::Reroute),
-        ("ToWorldPosition", Op::ToWorldPosition),
-        ("ToWorldNormal", Op::ToWorldNormal),
-        ("ToWorldTangent", Op::ToWorldTangent),
+        ("OneMinus", Op::OneMinus),
+        ("Reciprocal", Op::Reciprocal),
+        ("Fma", Op::Fma),
+        ("Trunc", Op::Trunc),
+        ("InverseSqrt", Op::InverseSqrt),
+        ("Exp2", Op::Exp2),
+        ("Log2", Op::Log2),
+        ("Asin", Op::Asin),
+        ("Acos", Op::Acos),
+        ("Atan", Op::Atan),
+        ("Sinh", Op::Sinh),
+        ("Cosh", Op::Cosh),
+        ("Tanh", Op::Tanh),
+        ("Degrees", Op::Degrees),
+        ("Radians", Op::Radians),
+        ("FaceForward", Op::FaceForward),
+        ("Transpose", Op::Transpose),
+        ("Determinant", Op::Determinant),
+        ("MakeMatrix", Op::MakeMatrix),
+        ("SplitMatrix", Op::SplitMatrix),
+        ("Append", Op::Append),
+        ("And", Op::And),
+        ("Or", Op::Or),
+        ("Not", Op::Not),
+        ("Any", Op::Any),
+        ("All", Op::All),
+        ("Pi", Op::Pi),
+        ("Tau", Op::Tau),
+        ("E", Op::E),
+        ("Golden", Op::Golden),
+        ("Ddx", Op::Ddx),
+        ("Ddy", Op::Ddy),
+        ("Fwidth", Op::Fwidth),
+        ("Time", Op::Time),
+        ("SinTime", Op::SinTime),
+        ("ViewDirection", Op::ViewDirection),
+        ("ScreenPosition", Op::ScreenPosition),
+        ("Fresnel", Op::Fresnel),
         ("SurfaceOutput", Op::SurfaceOutput),
         ("VertexOutput", Op::VertexOutput),
         ("LightOutput", Op::LightOutput),
@@ -789,6 +937,8 @@ impl Op {
         "Swizzle",
         "Cast",
         "Compare",
+        "Bitcast",
+        "Transform",
         "StaticSwitch",
         "Call",
         "Expression",
@@ -824,6 +974,69 @@ impl Op {
                 | Op::LightInput(_)
                 | Op::AmbientInput(_)
         )
+    }
+}
+
+/// A space `Transform` converts between.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Space {
+    /// The mesh's local space (`vertex()` only: the fragment has no mesh matrix).
+    Object,
+    /// World space.
+    World,
+    /// The camera's view space (`-z` forward).
+    View,
+    /// Clip space (positions only; a `vec4`).
+    Clip,
+    /// The fragment's tangent space (directions and normals; fragment only).
+    Tangent,
+}
+
+impl Space {
+    /// All spaces.
+    pub const ALL: [Space; 5] = [
+        Space::Object,
+        Space::World,
+        Space::View,
+        Space::Clip,
+        Space::Tangent,
+    ];
+
+    /// The name in the file.
+    pub fn name(self) -> &'static str {
+        match self {
+            Space::Object => "Object",
+            Space::World => "World",
+            Space::View => "View",
+            Space::Clip => "Clip",
+            Space::Tangent => "Tangent",
+        }
+    }
+}
+
+/// What a `Transform` converts: a point moves with the translation, a direction does not, a normal
+/// follows the inverse transpose and is normalized.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum XKind {
+    /// A position.
+    Position,
+    /// A direction (a vector with no position).
+    Direction,
+    /// A surface normal.
+    Normal,
+}
+
+impl XKind {
+    /// All kinds.
+    pub const ALL: [XKind; 3] = [XKind::Position, XKind::Direction, XKind::Normal];
+
+    /// The name in the file.
+    pub fn name(self) -> &'static str {
+        match self {
+            XKind::Position => "Position",
+            XKind::Direction => "Direction",
+            XKind::Normal => "Normal",
+        }
     }
 }
 

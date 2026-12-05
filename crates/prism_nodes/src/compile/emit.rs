@@ -9,6 +9,7 @@ use super::ir::{Arg, Ir, OutDecl};
 use super::names::Names;
 use crate::diag::{GraphDiagnostic, code};
 use crate::library::StageReq;
+use crate::lit::write_f32;
 use crate::model::*;
 use crate::ops;
 use crate::ty::{Conv, Shape, Ty};
@@ -159,6 +160,70 @@ fn needs_paren(child: u8, parent: u8, side: Side) -> bool {
 }
 
 // ---------------------------------------------------------------------------
+// Transform: every conversion goes through world space
+// ---------------------------------------------------------------------------
+
+/// One step of a `Transform`: a space to world space or back (`Transform(from, to)` is the steps
+/// of `from` to world and of world to `to`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Hop {
+    ObjectToWorld,
+    WorldToObject,
+    ViewToWorld,
+    WorldToView,
+    ClipToWorld,
+    WorldToClip,
+    TangentToWorld,
+    WorldToTangent,
+}
+
+impl Hop {
+    /// The library function the step calls, if any (the contract's `local_to_world*` are imported
+    /// with the contract, and the world-to-object normal is written inline).
+    pub(crate) fn helper(self, kind: XKind) -> Option<&'static str> {
+        let position = kind == XKind::Position;
+        Some(match self {
+            Hop::ObjectToWorld => return None,
+            Hop::WorldToObject => match kind {
+                XKind::Position => "bevy_prism::math::inverse_transform_point",
+                XKind::Direction => "bevy_prism::math::inverse_transform_direction",
+                XKind::Normal => return None,
+            },
+            Hop::ViewToWorld if position => "bevy_prism::scene::view_to_world",
+            Hop::ViewToWorld => "bevy_prism::scene::view_to_world_dir",
+            Hop::WorldToView if position => "bevy_prism::scene::world_to_view",
+            Hop::WorldToView => "bevy_prism::scene::world_to_view_dir",
+            Hop::ClipToWorld => "bevy_prism::scene::clip_to_world",
+            Hop::WorldToClip => "bevy_prism::scene::world_to_clip",
+            Hop::TangentToWorld | Hop::WorldToTangent => "bevy_prism::math::tangent_basis",
+        })
+    }
+}
+
+/// The steps of `from` to `to` (none when they are the same space).
+pub(crate) fn hops(from: Space, to: Space) -> Vec<Hop> {
+    if from == to {
+        return Vec::new();
+    }
+    let mut v = Vec::new();
+    match from {
+        Space::Object => v.push(Hop::ObjectToWorld),
+        Space::View => v.push(Hop::ViewToWorld),
+        Space::Clip => v.push(Hop::ClipToWorld),
+        Space::Tangent => v.push(Hop::TangentToWorld),
+        Space::World => {}
+    }
+    match to {
+        Space::Object => v.push(Hop::WorldToObject),
+        Space::View => v.push(Hop::WorldToView),
+        Space::Clip => v.push(Hop::WorldToClip),
+        Space::Tangent => v.push(Hop::WorldToTangent),
+        Space::World => {}
+    }
+    v
+}
+
+// ---------------------------------------------------------------------------
 // Shared state: imports and varyings
 // ---------------------------------------------------------------------------
 
@@ -178,7 +243,6 @@ pub(crate) struct Shared {
     vnames: Names,
     pub uses_world_position: bool,
     pub uses_world_normal: bool,
-    pub uses_world_tangent: bool,
 }
 
 impl Shared {
@@ -190,40 +254,55 @@ impl Shared {
             vnames: Names::new([]),
             uses_world_position: false,
             uses_world_normal: false,
-            uses_world_tangent: false,
         }
     }
 
-    /// Registers the import of every library call of the live nodes, so that no variable can be
-    /// named like an imported function.
+    /// Registers the import of one library function, so that no variable can be named like it.
+    fn import(&mut self, taken: &mut HashMap<String, String>, path: &str) {
+        let Some((module, func)) = path.rsplit_once("::") else {
+            return;
+        };
+        if self.alias.contains_key(path) {
+            return;
+        }
+        let (name, alias) = match taken.get(func) {
+            Some(p) if p != path => {
+                let m = module.rsplit("::").next().unwrap_or("m");
+                (format!("{m}_{func}"), Some(format!("{m}_{func}")))
+            }
+            _ => (func.to_string(), None),
+        };
+        taken.insert(func.to_string(), path.to_string());
+        self.alias.insert(path.to_string(), name);
+        self.calls
+            .entry(module.to_string())
+            .or_default()
+            .insert((func.to_string(), alias));
+    }
+
+    /// Registers the import of every library call of the live nodes (and of the library helpers
+    /// the `Transform`s use), so that no variable can be named like an imported function.
     pub(crate) fn scan(&mut self, ir: &Ir<'_>, live: &[usize]) {
         let mut taken: HashMap<String, String> = HashMap::new();
         for &i in live {
             match &ir.nodes[i].n.op {
-                Op::Call(path) => {
-                    let Some((module, func)) = path.rsplit_once("::") else {
-                        continue;
-                    };
-                    if self.alias.contains_key(path) {
-                        continue;
-                    }
-                    let (name, alias) = match taken.get(func) {
-                        Some(p) if p != path => {
-                            let m = module.rsplit("::").next().unwrap_or("m");
-                            (format!("{m}_{func}"), Some(format!("{m}_{func}")))
+                Op::Call(path) => self.import(&mut taken, path),
+                Op::Transform(from, to, kind) => {
+                    for hop in hops(*from, *to) {
+                        if let Some(path) = hop.helper(*kind) {
+                            self.import(&mut taken, path);
                         }
-                        _ => (func.to_string(), None),
-                    };
-                    taken.insert(func.to_string(), path.clone());
-                    self.alias.insert(path.clone(), name);
-                    self.calls
-                        .entry(module.to_string())
-                        .or_default()
-                        .insert((func.to_string(), alias));
+                        match hop {
+                            Hop::ObjectToWorld if *kind == XKind::Position => {
+                                self.uses_world_position = true
+                            }
+                            Hop::ObjectToWorld if *kind == XKind::Normal => {
+                                self.uses_world_normal = true
+                            }
+                            _ => {}
+                        }
+                    }
                 }
-                Op::ToWorldPosition => self.uses_world_position = true,
-                Op::ToWorldNormal => self.uses_world_normal = true,
-                Op::ToWorldTangent => self.uses_world_tangent = true,
                 _ => {}
             }
         }
@@ -608,7 +687,12 @@ impl<'a, 'b> Gen<'a, 'b> {
             let paren = ex.prec < 10;
             let mut e = Ex::new("", 10);
             e.push(ex, paren);
-            e.push_str(&format!(".{m}"));
+            // A member (`.x`) or a column (`[0]`).
+            if m.starts_with('[') {
+                e.push_str(m);
+            } else {
+                e.push_str(&format!(".{m}"));
+            }
             ex = e;
         }
         ex
@@ -716,8 +800,11 @@ impl<'a, 'b> Gen<'a, 'b> {
                 e
             }
             Op::Swizzle(mask) => {
+                // A member access binds tighter than any operator: `(a * b).xyz`.
                 let mut e = Ex::new("", 10);
-                self.operand(&mut e, &args[0], 10, Side::Only);
+                let child = self.arg(&args[0], 10, Side::Only);
+                let paren = child.prec < 10;
+                e.push(child, paren);
                 e.push_str(&format!(".{mask}"));
                 e
             }
@@ -800,17 +887,102 @@ impl<'a, 'b> Gen<'a, 'b> {
                 e
             }
             Op::Expression(code, _) => self.expression(n, code, &args),
-            Op::ToWorldPosition | Op::ToWorldNormal | Op::ToWorldTangent => {
-                let f = match op {
-                    Op::ToWorldPosition => "local_to_world",
-                    Op::ToWorldNormal => "local_to_world_normal",
-                    _ => "local_to_world_tangent",
-                };
-                let mut e = Ex::new(format!("{f}(in, "), 10);
+            Op::OneMinus => {
+                let mut e = Ex::new("1.0 - ", 4);
+                self.operand(&mut e, &args[0], 4, Side::Right);
+                e
+            }
+            Op::Reciprocal => {
+                let mut e = Ex::new("1.0 / ", 5);
+                self.operand(&mut e, &args[0], 5, Side::Right);
+                e
+            }
+            Op::Pi => Ex::new(write_f32(std::f32::consts::PI), 10),
+            Op::Tau => Ex::new(write_f32(std::f32::consts::TAU), 10),
+            Op::E => Ex::new(write_f32(std::f32::consts::E), 10),
+            Op::Golden => Ex::new(write_f32(std::f32::consts::GOLDEN_RATIO), 10),
+            Op::Time => Ex::new("in.time", 10),
+            Op::SinTime => Ex::new("sin(in.time)", 10),
+            Op::ViewDirection => Ex::new("in.view_dir", 10),
+            Op::ScreenPosition => Ex::new("in.screen_uv", 10),
+            Op::Fresnel => {
+                let mut e = Ex::new("pow(1.0 - saturate(dot(", 10);
+                let n_ = self.arg(&args[0], 0, Side::Only);
+                e.push(n_, false);
+                e.push_str(", ");
+                let v_ = self.arg(&args[1], 0, Side::Only);
+                e.push(v_, false);
+                e.push_str(")), ");
+                let p_ = self.arg(&args[2], 0, Side::Only);
+                e.push(p_, false);
+                e.push_str(")");
+                e
+            }
+            Op::MakeMatrix => {
+                let w = args.len();
+                let mut e = Ex::new(format!("mat{w}x{w}<f32>("), 10);
+                for (k, a) in args.iter().enumerate() {
+                    if k > 0 {
+                        e.push_str(", ");
+                    }
+                    let c = self.arg(a, 0, Side::Only);
+                    e.push(c, false);
+                }
+                e.push_str(")");
+                e
+            }
+            Op::SplitMatrix => self.arg(&args[0], 0, Side::Only),
+            Op::Append => {
+                let to = node.outs[0].ty;
+                let mut e = Ex::new(format!("{}(", to.wgsl()), 10);
+                let a = self.arg(&args[0], 0, Side::Only);
+                e.push(a, false);
+                e.push_str(", ");
+                let b = self.arg(&args[1], 0, Side::Only);
+                e.push(b, false);
+                e.push_str(")");
+                e
+            }
+            Op::Bitcast(_) => {
+                let to = node.outs[0].ty;
+                let mut e = Ex::new(format!("bitcast<{}>(", to.wgsl()), 10);
                 let c = self.arg(&args[0], 0, Side::Only);
                 e.push(c, false);
                 e.push_str(")");
                 e
+            }
+            Op::And | Op::Or => {
+                // `&&` and `||` over scalars (never mixed without parentheses), `&` and `|`
+                // over bool vectors.
+                let vector = node.outs[0].ty.width().is_some_and(|w| w > 1);
+                let (sym, prec, min) = match (&op, vector) {
+                    (Op::And, false) => ("&&", 2, 3),
+                    (Op::Or, false) => ("||", 2, 3),
+                    (Op::And, true) => ("&", 1, 6),
+                    _ => ("|", 1, 6),
+                };
+                let mut e = Ex::new("", prec);
+                for (k, a) in args.iter().enumerate() {
+                    if k > 0 {
+                        e.push_str(&format!(" {sym} "));
+                    }
+                    let c = self.arg(a, 0, Side::Only);
+                    let paren = c.prec < min;
+                    e.push(c, paren);
+                }
+                e
+            }
+            Op::Not => {
+                let mut e = Ex::new("!", 6);
+                self.operand(&mut e, &args[0], 6, Side::Right);
+                e
+            }
+            Op::Transform(from, to, kind) => {
+                let mut ex = self.arg(&args[0], 0, Side::Only);
+                for hop in hops(*from, *to) {
+                    ex = self.hop(hop, *kind, ex);
+                }
+                ex
             }
             other => match ops::builtin_name(other) {
                 Some(name) => {
@@ -829,6 +1001,103 @@ impl<'a, 'b> Gen<'a, 'b> {
             },
         };
         ex.wrap(n)
+    }
+
+    /// One step of a `Transform` applied to the text `x`.
+    fn hop(&mut self, hop: Hop, kind: XKind, x: Ex) -> Ex {
+        let helper = |this: &Self, path: &str| {
+            this.shared
+                .alias
+                .get(path)
+                .cloned()
+                .unwrap_or_else(|| path.to_string())
+        };
+        let wrap = |name: String, mut args: Vec<Ex>| {
+            let mut e = Ex::new(format!("{name}("), 10);
+            for (k, a) in args.drain(..).enumerate() {
+                if k > 0 {
+                    e.push_str(", ");
+                }
+                e.push(a, false);
+            }
+            e.push_str(")");
+            e
+        };
+        // `m * x` with `m` as text, and `normalize(..)` around it for a normal.
+        let times = |m: &str, x: Ex, normalize: bool| {
+            let mut e = Ex::new(
+                if normalize { "normalize(" } else { "" },
+                if normalize { 10 } else { 5 },
+            );
+            e.push_str(m);
+            e.push_str(" * ");
+            let paren = needs_paren(x.prec, 5, Side::Right);
+            e.push(x, paren);
+            if normalize {
+                e.push_str(")");
+            }
+            e
+        };
+        let basis = "tangent_basis(in.world_normal, in.world_tangent)";
+        let normal = kind == XKind::Normal;
+        match hop {
+            Hop::ObjectToWorld => match kind {
+                XKind::Position => wrap("local_to_world".into(), vec![Ex::new("in", 10), x]),
+                XKind::Normal => wrap("local_to_world_normal".into(), vec![Ex::new("in", 10), x]),
+                XKind::Direction => {
+                    let mut e = Ex::new("(in.world_from_local * vec4<f32>(", 10);
+                    e.push(x, false);
+                    e.push_str(", 0.0)).xyz");
+                    e
+                }
+            },
+            Hop::WorldToObject => match kind {
+                XKind::Position => wrap(
+                    helper(self, "bevy_prism::math::inverse_transform_point"),
+                    vec![Ex::new("in.world_from_local", 10), x],
+                ),
+                XKind::Direction => wrap(
+                    helper(self, "bevy_prism::math::inverse_transform_direction"),
+                    vec![Ex::new("in.world_from_local", 10), x],
+                ),
+                // The inverse transpose of the inverse is the transpose.
+                XKind::Normal => times(
+                    "transpose(mat3x3<f32>(in.world_from_local[0].xyz, in.world_from_local[1].xyz, in.world_from_local[2].xyz))",
+                    x,
+                    true,
+                ),
+            },
+            Hop::ViewToWorld => {
+                let f = if kind == XKind::Position {
+                    "bevy_prism::scene::view_to_world"
+                } else {
+                    "bevy_prism::scene::view_to_world_dir"
+                };
+                wrap(helper(self, f), vec![x])
+            }
+            Hop::WorldToView => {
+                let f = if kind == XKind::Position {
+                    "bevy_prism::scene::world_to_view"
+                } else {
+                    "bevy_prism::scene::world_to_view_dir"
+                };
+                wrap(helper(self, f), vec![x])
+            }
+            Hop::ClipToWorld => wrap(helper(self, "bevy_prism::scene::clip_to_world"), vec![x]),
+            Hop::WorldToClip => wrap(helper(self, "bevy_prism::scene::world_to_clip"), vec![x]),
+            Hop::TangentToWorld => {
+                let b = helper(self, "bevy_prism::math::tangent_basis");
+                times(&basis.replacen("tangent_basis", &b, 1), x, normal)
+            }
+            Hop::WorldToTangent => {
+                let b = helper(self, "bevy_prism::math::tangent_basis");
+                times(
+                    &format!("transpose({})", basis.replacen("tangent_basis", &b, 1)),
+                    x,
+                    normal,
+                )
+            }
+        }
     }
 
     /// `(texture, sampler)` of a texture argument (a texture property).
@@ -1113,6 +1382,29 @@ pub(crate) fn check_stages(ir: &Ir<'_>, frag: &[usize], vert: &[usize]) -> Vec<G
             );
         }
     }
+    // Nodes of the light, ambient and compute chains have no place in either of these.
+    for &i in frag.iter().chain(vert) {
+        if let Some((st @ (StageReq::Compute | StageReq::Light | StageReq::Ambient), why)) =
+            ir.stage_of(i)
+        {
+            let n = ir.nodes[i].n;
+            let title = super::ir::op_title(&n.op);
+            out.push(
+                ir.node_error(
+                    i,
+                    code::STAGE,
+                    format!(
+                        "`{title}` belongs to the {} chain, not to `surface()` or `vertex()`: {why}",
+                        st.name()
+                    ),
+                )
+                .help(match st {
+                    StageReq::Compute => "the particle blocks are for particle graphs (G8)",
+                    _ => "light and ambient nodes are used in `light()` and `ambient()` graphs (G3)",
+                }),
+            );
+        }
+    }
     for &i in vert {
         let n = ir.nodes[i].n;
         if let Op::Input(f) = &n.op
@@ -1124,7 +1416,7 @@ pub(crate) fn check_stages(ir: &Ir<'_>, frag: &[usize], vert: &[usize]) -> Vec<G
                     code::STAGE,
                     format!("`{f}` is a fragment input; it does not exist in `vertex()`"),
                 )
-                .help("`vertex()` reads `local_position`, `local_normal`, `uv`, ..; use `ToWorldPosition` for the world position"),
+                .help("`vertex()` reads `local_position`, `local_normal`, `uv`, ..; use `Transform(Object, World, Position)` for the world position"),
             );
         }
         if matches!(n.op, Op::Varying) {

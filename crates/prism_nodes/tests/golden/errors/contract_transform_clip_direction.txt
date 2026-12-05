@@ -1,0 +1,7 @@
+error[graph::contract]: `Transform(World, Clip, Direction)`: clip space holds positions only
+  --> errors/contract_transform_clip_direction.pgraph:10:10 (node `c`)
+   |
+10 |         (id: "c", op: Transform(World, Clip, Direction), in: (v: From("n")), at: (200, 0)),
+   |          ^^^^^^^
+   = help: use `Position`, or transform the direction to view space
+
