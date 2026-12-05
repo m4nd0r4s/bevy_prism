@@ -199,6 +199,7 @@ pub fn user_module_path(asset_path: &str) -> String {
         let p = rest
             .strip_suffix(".wesl")
             .or_else(|| rest.strip_suffix(".wgsl"))
+            .or_else(|| rest.strip_suffix(".pgraph"))
             .unwrap_or(rest);
         return p
             .split('/')
@@ -210,6 +211,9 @@ pub fn user_module_path(asset_path: &str) -> String {
     let p = p
         .strip_suffix(".wesl")
         .or_else(|| p.strip_suffix(".wgsl"))
+        // A shader graph (`.pgraph`) is a shader source: Bevy's `Shader::from_wesl` drops any
+        // extension from the import path (spike G0, docs/spikes/shader-graph.md).
+        .or_else(|| p.strip_suffix(".pgraph"))
         .unwrap_or(p);
     let parts: Vec<&str> = p.split('/').filter(|s| !s.is_empty()).collect();
     format!("package::{}", parts.join("::"))
@@ -585,6 +589,10 @@ mod tests {
             "package::materials::rock"
         );
         assert_eq!(user_module_path("/a/b/c.wgsl"), "package::a::b::c");
+        assert_eq!(
+            user_module_path("materials/rock.pgraph"),
+            "package::materials::rock"
+        );
         // A shader embedded in a crate is imported by its embedded path, like generated modules.
         assert_eq!(
             user_module_path("embedded://prism_particles/std_particle.wesl"),
