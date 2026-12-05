@@ -294,7 +294,7 @@ What an edit costs (pipelines rebuilt): **moving a node, a comment or a group: 0
 
 ## 10. Editing a graph on the canvas
 
-Open the inspector's **Nodes** tab (`PRISM_INSPECTOR=Nodes`), pick a `.pgraph` and press **Open canvas** ([the controls](inspector.md#nodes)). The example `graph_editor` is a sphere drawn by `materials/graph_editor.pgraph`:
+Open the inspector's **Nodes** tab (`PRISM_INSPECTOR=Nodes`), pick a `.pgraph` and press **Open canvas** ([the controls and every key](inspector.md#nodes)). The example `graph_editor` is a sphere drawn by `materials/graph_editor.pgraph`:
 
 ```sh
 BEVY_ASSET_ROOT=crates/bevy_prism PRISM_INSPECTOR=Nodes PRISM_CANVAS=1 \
@@ -303,7 +303,26 @@ BEVY_ASSET_ROOT=crates/bevy_prism PRISM_INSPECTOR=Nodes PRISM_CANVAS=1 \
 
 Right click on empty canvas, type `color`, `Enter`: a Color node. Drag from its output to empty canvas, type `mul`, `Enter`: a Mul connected to it. Drag from the Mul's output to `base_color` of the output node: the sphere turns the color you made, because the edit was compiled and the generated shader replaced. Cmd + `Z` takes it back, exactly.
 
-What an edit does (the numbers are in the proposal's "Deviations (G5)"): moving a node, selecting and grouping change no text, so they recompile nothing and rebuild 0 pipelines; a wire, a constant, a new node or a deletion recompile the graph (a few milliseconds for hundreds of nodes) and rebuild the pipelines that use it, like a `.wesl` edit; a graph that does not compile keeps drawing with the last good shader and the nodes with a problem get a red border. The edits live in the running app; saving them to the file is the next session's.
+### Build a material
+
+The example `graph_basics` builds a stripe-and-gradient look **from scratch with commands**, the same ones the canvas sends: a `New` graph, its properties (`stripes`, two colors, a texture, a variant), the nodes and wires, then undo, copy and paste, **Save to a temporary copy of the assets folder** and hot reload:
+
+```sh
+BEVY_ASSET_ROOT=crates/bevy_prism PRISM_EXIT_AFTER=1800 \
+  cargo run -p bevy_prism --example graph_basics --features inspector
+```
+
+Without `PRISM_EXIT_AFTER` the graph is built and left open; open the canvas from the Nodes tab and edit it by hand (Save writes the temporary folder, which is removed at exit). By hand the same look is: add the properties in the tab (**Add property**), then in the canvas add `Input uv`, a `Swizzle x`, a `Mul` by the `stripes` property, `Fract`, `Step`, a `Mix` of the two colors by the step, a second `Mix` for the gradient, a `Mul`, a texture sample behind a `StaticSwitch`, and wire the result to `base_color`.
+
+### Properties, settings and layout
+
+The tab edits the graph's properties and settings. A property can be added, removed, renamed (the nodes that read it follow), retyped, given a default and a range; a **Promote to property** turns a constant into a param without changing the look. Every change of the layout (a property added, removed or retyped, a setting that is part of the pipeline) builds a **new definition** of the material and swaps it in atomically: the old one draws until the new one is in, a texture or an override you set on the material survives, and a graph with errors applies nothing. A change of only a default (or a range) is a value edit: it reaches the material at once with 0 pipelines. The materials that came from the graph are the `.pgraph` loaded as a material and every `.mat.ron` with `graph:`; editing a **subgraph** or a shared light graph recompiles every graph that uses it, open in the editor or not. `model: Custom` with `light: Wesl("...")` finds the hand-written light module in the asset folders, so a `Custom` graph compiles in the editor like in the loader.
+
+### Save, Problems, Code and the clipboard
+
+**Save** (Cmd + `S` or the button) writes the canonical text, atomically; its hash is remembered so the watcher's echo is ignored (0 pipelines); a hand-written file with comments is rewritten canonically on its first save, with a one-time notice. **Problems** lists the diagnostics of the graph, its subgraphs, its light graph and the node library, clicks select and frame the node, and the stage error of a surface value in a light chain has a **Route through custom** button. **Code** is the generated module with the selected node's lines marked. **Copy** (Cmd + `C`) puts a RON fragment of the selected nodes, their inner wires and constants (and the properties they read) on the system clipboard, **Paste** (Cmd + `V`) validates it with the same reader and remaps the ids, so it also pastes into another graph, another Prism process or a review comment; **Duplicate** is Cmd + `D`. Cmd + `G` groups the selection and a double click on a wire inserts a `Reroute`. The saved `.pgraph` has the groups, notes and reroutes; none of them reach the compiler.
+
+What an edit does: moving a node, selecting, grouping and editing a note change no text, so they recompile nothing and rebuild 0 pipelines; a **value edit** (a default) is live; a wire, a constant, a label, a new node or a property change recompile the graph (a few milliseconds for hundreds of nodes) and, after a 175 ms debounce, rebuild the pipelines that use it, like a `.wesl` edit; **Pause compile** holds those back; a graph that does not compile keeps drawing with the last good shader and the nodes with a problem get a badge.
 
 In code, the same thing is a message:
 
@@ -320,4 +339,4 @@ fn wire(mut out: MessageWriter<NodesPanelCommand>) {
 
 ## 11. Not yet
 
-The node controls (typing a constant, the swizzle mask, "Promote to property"), the Problems and Code views, Save and the clipboard, groups, comments and reroutes on the canvas (G6), previews (G7), post and particle graphs (G8: the particle blocks are `@stage(compute)` nodes already), "Convert to code", "Publish as node" and the rock demo (G9). `#[storage]` buffers (buffer nodes, with compute graphs, v0.8.0), a storage texture as a graph property (a typed or dynamic `.mat.ron` has `Storage("rgba8unorm")`), `StaticSwitchEnum` inside a subgraph or a shared light graph, and the instance array on the `GpuInstances` path. A graph that uses what is not built yet says so with a `graph::contract` or `graph::stage` error that names the chain or the session.
+Previews (G7), post and particle graphs (G8: the particle blocks are `@stage(compute)` nodes already), "Convert to code", "Publish as node" and the rock demo (G9). `#[storage]` buffers (buffer nodes, with compute graphs, v0.8.0), a storage texture as a graph property (a typed or dynamic `.mat.ron` has `Storage("rgba8unorm")`), `StaticSwitchEnum` inside a subgraph or a shared light graph, and the instance array on the `GpuInstances` path. A graph that uses what is not built yet says so with a `graph::contract` or `graph::stage` error that names the chain or the session.

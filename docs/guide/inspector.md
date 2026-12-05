@@ -127,13 +127,27 @@ The panel shows the `prism_graph` DAG in final order: jobs, render systems and c
 
 ### Nodes
 
-The shader graph editor (session G5 of the shader graph, [`shader-graph.md`](shader-graph.md)). It is called Nodes because "Graph" is the GPU DAG above. The tab lists the `.pgraph` files under the asset folders (kind and file; `*` marks a graph with unsaved edits), opens one when you click its row, and shows the open graph's properties and defaults, how many nodes and wires it has, the time its last compile took and the first error. **Undo**, **Redo** and **Rescan files** are buttons; **Open canvas** opens the canvas.
+The shader graph editor (sessions G5 and G6 of the shader graph, [`shader-graph.md`](shader-graph.md)). It is called Nodes because "Graph" is the GPU DAG above. The tab lists the `.pgraph` files under the asset folders (kind and file; `*` marks a graph with unsaved edits) and opens one when you click its row. The column then holds, top to bottom:
 
-`PRISM_INSPECTOR=Nodes` opens the inspector on this tab. The example `graph_editor` shows it working: `PRISM_CANVAS=1` also opens its graph and the canvas at startup.
+| Section | What it is |
+|---|---|
+| the buttons | **Open canvas**, **Save (Cmd+S)**, **Save as...**, **New graph...**, **Undo**, **Redo**, **Rescan files**, and the **Pause compile** checkbox |
+| the status | the graph's path and `unsaved` or `saved`, `compile paused` or `applying...`, what the last save did (and, once, that the comments of a hand-written file were dropped) |
+| the selection | the selected node's controls (below), or the selected group's (title, color, Ungroup) or note's (text, Delete note); with several nodes, Group, Duplicate, Copy and Cut |
+| **Properties** | every property of the graph, editable: its name (a rename follows every node that reads it), its type, its default, a float's UI range, a texture's dimension, an enum's variants; `×` removes it; **Add property** adds a param, texture, variant, instance value or global |
+| **Settings** | the graph's name, the lighting model (with the picker of the shared `kind: Light` graphs for `Graph("path")` and of the hand-written light modules for `Custom`), blend (and the cutoff of `Masked`), cull, the flags, the render path, the sort bias, the PBR features and the space of the normal |
+| **Problems** | everything wrong with the graph, its subgraphs and light graph, and the node library, with a button that selects and frames the node (or opens the other file) and **Open file:line** |
+| **Code** | the generated WESL, read-only, with the selected node's lines marked |
 
-**The canvas** is an overlay over the rest of the window; the inspector column stays visible at its right. **Maximize** switches between the inset overlay and the whole area left of the inspector, **Frame all** fits the graph, and `Esc` (or **Close**) closes it. A closed canvas costs nothing: its systems skip it. Nothing is saved to disk yet (Save is the next session's): an edit is compiled at once and applied to the running app, so the material on screen follows it.
+![The Nodes tab with a node's controls, the properties and the settings](../img/v0.7.0/shader-graph-editor-controls.png)
+
+`PRISM_INSPECTOR=Nodes` opens the inspector on this tab. The example `graph_editor` shows it working (`PRISM_CANVAS=1` also opens its graph and the canvas at startup); the example `graph_basics` builds a material from scratch with commands and saves it to a temporary folder.
+
+**The canvas** is an overlay over the rest of the window; the inspector column stays visible at its right. **Maximize** switches between the inset overlay and the whole area left of the inspector, **Frame all** fits the graph, **Save** saves, **Note** adds a sticky note, and `Esc` (or **Close**) closes it. A closed canvas costs nothing: its systems skip it.
 
 ![The canvas with a graph built on it](../img/v0.7.0/shader-graph-editor-built.png)
+
+#### Keys and gestures
 
 | Gesture | Effect |
 |---|---|
@@ -142,22 +156,49 @@ The shader graph editor (session G5 of the shader graph, [`shader-graph.md`](sha
 | drag from an output port | a ghost wire; drop on a port (or on a node: its first input the value fits) to connect |
 | drop that wire on empty canvas | the search, filtered to the nodes that take that type; the one you pick is added and connected |
 | drag from a connected input | picks the wire up: drop it on another input to move it, on empty canvas to delete it |
+| double click on a wire | inserts a `Reroute` there |
 | click, Shift or Cmd + click | select, extend the selection; a click on a wire selects the wire |
 | drag a node | move the selection (snaps to 8 canvas units; `Alt` turns the snap off) |
+| drag a group's title bar | moves its nodes (the frame is derived from them) |
+| drag a note, drag its corner | move it, resize it |
 | drag on empty canvas | marquee selection |
 | Space (a tap) or right click on empty canvas | the search and add palette |
-| `Delete`, `F`, `A` | delete the selection, frame the selection, frame everything |
+| a number, vector, color, checkbox or text field inside a node | edits that constant, the mask of a `Swizzle`, the condition of a `StaticSwitch`, the property a node names |
+| `Delete` | delete the selection (a selected group is ungrouped, a selected note deleted) |
+| `F`, `A` | frame the selection, frame everything |
+| `N` | a sticky note at the pointer |
 | Cmd + `Z`, Cmd + Shift + `Z`, Cmd + `A` | undo, redo, select all |
+| Cmd + `C`, `X`, `V` | copy, cut, paste the selected nodes as a RON fragment through the system clipboard (pastes at the pointer) |
+| Cmd + `D` | duplicate the selection |
+| Cmd + `G` | group the selection (a titled, colored frame) |
+| Cmd + `S` | save (also in the tab while the canvas is closed) |
+| `Esc` | close the canvas (the palette first) |
 
-Ports are colored by type (float green, `vec2` cyan, `vec3` yellow, `vec4` and color orange, integers blue, `bool` red, matrices purple, textures pink, unknown gray). A wire that needs a conversion (an `f32` into a `vec3`, a `vec4` into a `vec3`) shows a small badge in the middle. Below a zoom of 0.4 a node is only its title bar (the port labels and values are unreadable there, and most of the cost), and you cannot wire; select, move and delete still work. A node with an error has a red border (a warning, amber).
+Keys act on the canvas when it is open and no text field has the focus.
 
-**The palette** (Space, right click, or a dropped wire) is a text field over a list: fuzzy matching over the name, the category and the keywords, arrows to move, `Enter` to add, `Esc` to close. It lists every node the graph can add: the compiler's intrinsics, the library's `@node` functions, the subgraphs under the asset folders (with their own ports), one entry per property of the graph (`Property: tint`, `Switch: quality`), the fields of the contract's inputs, the constants, **Color** (a swatch that makes a constant `Rgba`) and the output nodes the graph does not have yet. **Refresh** looks at the node folders and the `.pgraph` files again (a `.wesl` created after startup); the list follows the library's changes.
+Ports are colored by type (float green, `vec2` cyan, `vec3` yellow, `vec4` and color orange, integers blue, `bool` red, matrices purple, textures pink, unknown gray). A wire that needs a conversion shows a small badge in the middle. Below a zoom of 0.4 a node is only its title bar (and you cannot wire; select, move and delete still work). A node with a problem has a **badge** on its title bar and a red (error) or amber (warning) border, and the port it is about has a red ring.
 
-![The palette opened from a dropped wire](../img/v0.7.0/shader-graph-editor-palette-typed.png)
+**The controls** of a node are Feathers widgets: a number input (type, drag to scrub, arrows) for a float or integer constant, a vector row, a color swatch with its popup, a checkbox, a text field for the mask, the condition and the label (committed with Enter or when it loses the focus), a drop-down for the property a node reads. They are inside the node box for what fits (a constant's value, an unwired input's number or color, the mask, the condition, the property) and in the tab, for the selected node, for all of it (and the label). An unwired input shows the port's default dimmed; editing it sets an inline constant. **Promote to property** (a button on a `Const` node, and `-> param` next to an inline constant) turns the constant into a `Param` with the same value: the node stays, only the layout changes, once. A refused edit (a mask `xg`) changes nothing and the field goes back to what the graph has.
 
-A wire is never made if it would close a loop, if the port does not exist, or if the input fails the type check (the canvas does nothing and the model says why). One gesture is one undo step (a drag, a move, a wire), up to 100.
+![A group, a sticky note and the Code view](../img/v0.7.0/shader-graph-editor-groups.png)
 
-**The model has no UI**: `prism_inspector_core::graph::{GraphEditor, NodesPanelCommand}` (`AddNode`, `Connect`, `Disconnect`, `Reconnect`, `SetConst`, `Move`, `Delete`, `Group`, `Undo`, `Redo`, `Open`, the selection). Each command edits the graph, recompiles it and queues the result for the `ApplyGraph` system, which replaces the graph's `Shader` and records the source map, so a moved node rebuilds nothing and a changed wire rebuilds the pipelines that use it. Scripts and tests send the same messages the canvas does (`tests/graph_editor.rs`, `tests/node_canvas.rs`, the `graph_editor` example).
+**Groups and notes.** Cmd + `G` groups the selected nodes; the frame is **derived** from the nodes (moving a node never edits a group; deleting the last member removes it), has a title and a color (a choice of six) edited in the tab. A note is a sticky note: its text is edited in the tab (one line), and it moves and resizes with the pointer. Both are editor state: they never recompile the graph.
+
+**The Problems list** shows `GraphDiagnostics` of the open graph (immediately, before the debounce), the errors of the generated text that the source map turned back into a node, the problems of the subgraphs and the shared light graph (each under its own file: the button opens that file and selects the node), a dependency that does not parse, and the node library's scan errors and notes (a module that does not parse keeps its last good nodes; the user's scan notes are warnings; the built-in libraries' are not listed). The same errors are raised as `ShaderError`, so the Errors panel and the overlay see them. A `graph::stage` error of a surface value that a light chain cannot have offers **Route through custom**, one click (when it cannot apply, the reason is shown: a consumer that the surface chain also reads, several outputs read, a used `custom`).
+
+![The Problems list, an error badge on the node](../img/v0.7.0/shader-graph-editor-problems.png)
+
+**The Code view** is the module of the last good compile. **Show code** on a node expands it and marks the lines the node wrote (through the source map; a node the compiler merged into another one, same op and same inputs, marks the representative's lines). While the graph has errors it shows the last version that compiled, and says so.
+
+![The Code view with the selected node's line marked](../img/v0.7.0/shader-graph-editor-code.png)
+
+**Save** writes the canonical text of the graph (nodes sorted by id, one node per line) atomically through the `MatSaveStore`, remembers its hash in `SavedHashes` (so the file watcher's echo changes nothing: 0 pipelines) and applies what was waiting. The unsaved marker is the `*` in the list and the overlay's title. A hand-written file with `//` comments is rewritten canonically on its first save and the tab says once that the comments were dropped (use notes). **Save as...** writes a copy under a new path and shows it; **New graph...** makes an empty surface graph (with its `SurfaceOutput`) at a path; it has no file until it is saved. A material that came from a `.pgraph` has **Save as instance...** in the Materials panel: a `.mat.ron` with `graph:` and only what differs from the graph's defaults.
+
+**When an edit reaches the material** (the live-compile policy): a **value edit** (a param's default, a range) reaches the materials at once, with no new pipeline; a **structural edit** (a wire, a constant, a label, a property added or retyped, a setting that is part of the pipeline) waits 175 ms after the last change, so dragging a slider or typing never compiles a shader; **Pause compile** holds structural edits back (the graph still compiles, so Problems and the badges follow; Save applies what waits). A graph with errors applies nothing: the last good version keeps drawing. A layout change builds a new material definition and swaps it atomically (the generated module and the material reach the renderer together), keeping what you set on the material (an override, a texture).
+
+A wire is never made if it would close a loop, if the port does not exist, or if the input fails the type check (the canvas does nothing and the model says why). One gesture is one undo step (a drag, a move, a wire, a typed number), up to 100.
+
+**The model has no UI**: `prism_inspector_core::graph::{GraphEditor, NodesPanelCommand}` (`AddNode`, `AddOp`, `Connect`, `Disconnect`, `Reconnect`, `SetConst`, `SetLabel`, `SetOp`, `Promote`, `AddProperty`, `RemoveProperty`, `RenameProperty`, `SetProperty`, `SetSettings`, `SetName`, `Move`, `Delete`, `Copy`, `Cut`, `Paste`, `Duplicate`, `Group`, `SetGroup`, `Ungroup`, `AddComment`, `SetComment`, `DeleteComment`, `InsertReroute`, `RouteThroughCustom`, `New`, `Save`, `SaveAs`, `FlushCompile`, `SetPaused`, `Undo`, `Redo`, `Open`, the selections). Each command edits the graph and recompiles it; `ApplyGraph` applies the result under the policy above. What the tab draws is data too: `node_controls`, `panel_control`, `problems` and `code_view`. Scripts and tests send the same messages the canvas does (`tests/graph_tools.rs`, `tests/graph_apply.rs`, `tests/node_canvas.rs`, `tests/node_canvas_pointer.rs` with real `PointerInput`, `tests/nodes_panel.rs`, the `graph_editor` and `graph_basics` examples).
 
 ### Errors
 
