@@ -1,0 +1,975 @@
+//! What an editor needs to draw and edit a graph (session G5, proposal §4.1): the ports of every
+//! node (with the variants of a `StaticSwitchEnum` and the ports of subgraphs), the types of the
+//! wires, the palette (every node a graph can add, with search words) and a fuzzy search over it.
+//!
+//! All of it is a pure function of a [`Graph`], the [`NodeLibrary`] and the [`GraphStore`], so the
+//! editor model and its tests need no UI.
+
+use std::collections::BTreeMap;
+
+use crate::catalog;
+use crate::contract;
+use crate::library::{NodeLibrary, PortUi};
+use crate::lit::Lit;
+use crate::model::*;
+use crate::ops::{self, PK};
+use crate::store::GraphStore;
+use crate::ty::{Conv, Scalar, Ty, convert};
+
+/// The types of every output of every node, by node id (what [`node_types`] returns).
+pub type Types = BTreeMap<String, Vec<(String, Ty)>>;
+
+/// What a node's input port takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Accepts {
+    /// A number: a float or integer scalar or vector (the polymorphic ports of the intrinsics).
+    Number,
+    /// Whatever is connected.
+    Any,
+    /// This type, with the implicit conversions of §2.2.
+    Fixed(Ty),
+}
+
+/// An input port, as the editor shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InPort {
+    /// The name.
+    pub name: String,
+    /// What it takes.
+    pub accepts: Accepts,
+    /// What an unconnected port uses.
+    pub default: Option<Lit>,
+    /// May stay unconnected without a default.
+    pub optional: bool,
+    /// Not shown (a library port that keeps its default).
+    pub hidden: bool,
+    /// The range of the control.
+    pub range: Option<(f32, f32)>,
+    /// The control.
+    pub ui: Option<PortUi>,
+}
+
+/// An output port.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OutPort {
+    /// The name (`out` for a node with one value).
+    pub name: String,
+    /// The type when it is known: from the type pass, or fixed by the node.
+    pub ty: Option<Ty>,
+}
+
+impl Accepts {
+    /// The conversion a wire of type `from` goes through to fit, or `None` if it does not fit.
+    pub fn conv(self, from: Ty) -> Option<Conv> {
+        match self {
+            Accepts::Any => Some(Conv::NONE),
+            Accepts::Number => {
+                let ok = from.width().is_some()
+                    && matches!(from.scalar(), Some(Scalar::F32 | Scalar::I32 | Scalar::U32));
+                ok.then(|| Conv {
+                    shape: crate::ty::Shape::None,
+                    to_float: from.scalar() != Some(Scalar::F32),
+                })
+            }
+            Accepts::Fixed(t) => convert(from, t).ok(),
+        }
+    }
+}
+
+fn is_output_op(op: &Op) -> bool {
+    op.is_output()
+}
+
+/// The input ports of `node` in `graph`. A `StaticSwitchEnum` has one per variant of its
+/// property (prism-c9z.49); a node the library or the store does not know has none.
+pub fn input_ports(
+    graph: &Graph,
+    node: &Node,
+    lib: &NodeLibrary,
+    store: &GraphStore,
+) -> Vec<InPort> {
+    let plain = |name: &str, accepts: Accepts| InPort {
+        name: name.to_string(),
+        accepts,
+        default: None,
+        optional: false,
+        hidden: false,
+        range: None,
+        ui: None,
+    };
+    if let Op::StaticSwitchEnum(prop) = &node.op {
+        return match graph.property(prop) {
+            Some(Property::Variant { values, .. }) => {
+                values.iter().map(|v| plain(v, Accepts::Any)).collect()
+            }
+            _ => Vec::new(),
+        };
+    }
+    let Some(decls) = ops::ports(&node.op, lib, store, Some(&graph.kind)) else {
+        return Vec::new();
+    };
+    let sig = match &node.op {
+        Op::Call(path) => lib.get(path),
+        _ => None,
+    };
+    decls
+        .into_iter()
+        .map(|d| {
+            let mut p = plain(
+                &d.name,
+                match d.kind {
+                    PK::Arith | PK::T | PK::TOrScalar => Accepts::Number,
+                    PK::Fixed(t) => Accepts::Fixed(t),
+                    PK::Any => Accepts::Any,
+                },
+            );
+            p.default = d.default;
+            p.optional = d.optional;
+            if let Some(i) = sig.and_then(|s| s.inputs.iter().find(|i| i.name == d.name)) {
+                p.hidden = i.hidden;
+                p.range = i.range;
+                p.ui = i.ui;
+            }
+            p
+        })
+        .collect()
+}
+
+/// The output ports of `node`: the types the type pass found when it found any, what the node
+/// declares otherwise (a library function, a subgraph, a property), and a bare `out` for the rest.
+pub fn output_ports(
+    graph: &Graph,
+    node: &Node,
+    lib: &NodeLibrary,
+    store: &GraphStore,
+    types: &Types,
+) -> Vec<OutPort> {
+    if is_output_op(&node.op) {
+        return Vec::new();
+    }
+    if let Some(outs) = types.get(&node.id) {
+        return outs
+            .iter()
+            .map(|(n, t)| OutPort {
+                name: n.clone(),
+                ty: Some(*t),
+            })
+            .collect();
+    }
+    let one = |ty: Option<Ty>| {
+        vec![OutPort {
+            name: "out".into(),
+            ty,
+        }]
+    };
+    match &node.op {
+        Op::Split => ["x", "y", "z", "w"]
+            .iter()
+            .map(|n| OutPort {
+                name: (*n).into(),
+                ty: None,
+            })
+            .collect(),
+        Op::SplitMatrix => (0..4)
+            .map(|c| OutPort {
+                name: format!("c{c}"),
+                ty: None,
+            })
+            .collect(),
+        Op::Const(l) => one(Some(l.ty())),
+        Op::Call(path) => match lib.get(path) {
+            Some(sig) => sig
+                .outputs
+                .iter()
+                .map(|o| OutPort {
+                    name: o.name.clone(),
+                    ty: Some(o.ty),
+                })
+                .collect(),
+            None => one(None),
+        },
+        Op::Subgraph(path) => match store.get(path).map(|g| &g.kind) {
+            Some(Kind::Subgraph { outputs, .. }) => outputs
+                .iter()
+                .map(|o| OutPort {
+                    name: o.name.clone(),
+                    ty: Some(o.ty),
+                })
+                .collect(),
+            _ => one(None),
+        },
+        Op::Property(name) => match graph.property(name) {
+            Some(Property::Param { ty: Ty::Color, .. }) => vec![
+                OutPort {
+                    name: "rgba".into(),
+                    ty: Some(Ty::VEC4),
+                },
+                OutPort {
+                    name: "rgb".into(),
+                    ty: Some(Ty::VEC3),
+                },
+                OutPort {
+                    name: "a".into(),
+                    ty: Some(Ty::F32),
+                },
+            ],
+            Some(Property::Param { ty, .. } | Property::Instance { ty, .. }) => one(Some(*ty)),
+            Some(Property::Texture { dim, .. }) => one(Some(Ty::Texture(*dim))),
+            Some(Property::Global { fields, .. }) => fields
+                .iter()
+                .map(|(n, t)| OutPort {
+                    name: n.clone(),
+                    ty: Some(*t),
+                })
+                .collect(),
+            _ => one(None),
+        },
+        Op::SubInput(name) => match &graph.kind {
+            Kind::Subgraph { inputs, .. } => {
+                one(inputs.iter().find(|p| &p.name == name).map(|p| p.ty))
+            }
+            _ => one(None),
+        },
+        Op::Input(f) => one(contract::field(contract::SURFACE_INPUT, f)
+            .or_else(|| contract::field(contract::VERTEX_INPUT, f))),
+        Op::SurfaceValue(f) => one(contract::field(contract::SURFACE_OUTPUT, f)),
+        Op::LightInput(f) => one(contract::field(contract::LIGHT_INPUT, f)),
+        Op::AmbientInput(f) => one(contract::field(contract::AMBIENT_INPUT, f)),
+        Op::Pi | Op::Tau | Op::E | Op::Golden | Op::Time | Op::SinTime => one(Some(Ty::F32)),
+        _ => one(None),
+    }
+}
+
+/// The wire that reads output `out` of `node`: `From("n")` for a node with one output, `From("n",
+/// "port")` for a node with several.
+pub fn wire_from(node: &str, outs: &[OutPort], out: &str) -> Wire {
+    if outs.len() <= 1 {
+        Wire::From(node.to_string(), None)
+    } else {
+        Wire::From(node.to_string(), Some(out.to_string()))
+    }
+}
+
+/// The output of `src` a `From(src, port)` wire reads: `port`, or the only one.
+pub fn wire_output<'a>(outs: &'a [OutPort], port: &Option<String>) -> Option<&'a OutPort> {
+    match port {
+        Some(p) => outs.iter().find(|o| &o.name == p),
+        None => outs.first(),
+    }
+}
+
+/// `true` if connecting `from` to an input of `to` would close a wire loop (`to` already feeds
+/// `from`, or they are the same node).
+pub fn would_cycle(graph: &Graph, from: &str, to: &str) -> bool {
+    if from == to {
+        return true;
+    }
+    // Does `from` (transitively) read `to`?
+    let mut seen: Vec<&str> = Vec::new();
+    let mut stack: Vec<&str> = vec![from];
+    while let Some(n) = stack.pop() {
+        if n == to {
+            return true;
+        }
+        if seen.contains(&n) {
+            continue;
+        }
+        seen.push(n);
+        if let Some(node) = graph.node(n) {
+            for p in &node.inputs.0 {
+                if let Wire::From(src, _) = &p.wire {
+                    stack.push(src);
+                }
+            }
+        }
+    }
+    false
+}
+
+/// A short type name for a badge (`f32`, `vec3`, `color`).
+pub fn short_ty(t: Ty) -> String {
+    match t {
+        Ty::Scalar(s) => s.wgsl().to_string(),
+        Ty::Vec(n, Scalar::F32) => format!("vec{n}"),
+        Ty::Vec(n, Scalar::I32) => format!("ivec{n}"),
+        Ty::Vec(n, Scalar::U32) => format!("uvec{n}"),
+        Ty::Vec(n, Scalar::Bool) => format!("bvec{n}"),
+        Ty::Mat(n) => format!("mat{n}"),
+        Ty::Texture(_) => "texture".into(),
+        Ty::Color => "color".into(),
+    }
+}
+
+/// What a palette entry creates.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Item {
+    /// A node of this op (the ops with arguments start with these arguments).
+    Op(Op),
+    /// A library function (`Call(path)`).
+    Call(String),
+    /// A subgraph (`Subgraph(path)`), with its ports from the store.
+    Subgraph(String),
+}
+
+/// One entry of the palette.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PaletteItem {
+    /// A unique key (`op:Mul`, `call:bevy_prism::noise::fbm3`, `prop:gain`).
+    pub key: String,
+    /// The title.
+    pub title: String,
+    /// The group.
+    pub category: String,
+    /// Search words.
+    pub keywords: String,
+    /// The tooltip.
+    pub description: String,
+    /// What it creates.
+    pub item: Item,
+    /// The label a new node starts with, when the entry is one flavor of a general node (a
+    /// color).
+    pub label: Option<String>,
+    /// The input ports (names and what they take), for the type filter.
+    pub inputs: Vec<(String, Accepts)>,
+    /// The type of the first output when the entry fixes it.
+    pub output: Option<Ty>,
+    /// A compile warning will say why.
+    pub deprecated: bool,
+}
+
+impl PaletteItem {
+    /// The first input port a wire of type `ty` fits, preferring an exact type.
+    pub fn first_input_for(&self, ty: Ty) -> Option<usize> {
+        let exact = self
+            .inputs
+            .iter()
+            .position(|(_, a)| *a == Accepts::Fixed(ty.value()));
+        exact.or_else(|| self.inputs.iter().position(|(_, a)| a.conv(ty).is_some()))
+    }
+}
+
+fn item(
+    key: String,
+    title: &str,
+    category: &str,
+    keywords: &str,
+    description: &str,
+    op: Op,
+    output: Option<Ty>,
+    graph: &Graph,
+    lib: &NodeLibrary,
+    store: &GraphStore,
+) -> PaletteItem {
+    let node = Node::new("_", op.clone());
+    let inputs = input_ports(graph, &node, lib, store)
+        .into_iter()
+        .map(|p| (p.name, p.accepts))
+        .collect();
+    PaletteItem {
+        key,
+        title: title.to_string(),
+        category: category.to_string(),
+        keywords: keywords.to_string(),
+        description: description.to_string(),
+        item: Item::Op(op),
+        label: None,
+        inputs,
+        output,
+        deprecated: false,
+    }
+}
+
+/// Title case of a file stem: `wet_grade` is `Wet Grade`.
+fn stem_title(path: &str) -> String {
+    let stem = path
+        .rsplit('/')
+        .next()
+        .and_then(|f| f.strip_suffix(".pgraph"))
+        .unwrap_or(path);
+    crate::scan::title_case(stem)
+}
+
+/// Every node `graph` can add (prism-c9z.39, c9z.46): the compiler's intrinsics, the library's
+/// `@node` functions, the subgraphs of the store with their own ports, one entry per property the
+/// graph declares, per field of the contract's inputs, the constants (with a color), and the
+/// output nodes the graph's kind allows and does not have yet. Sorted by category and title.
+pub fn palette_items(graph: &Graph, lib: &NodeLibrary, store: &GraphStore) -> Vec<PaletteItem> {
+    let mut v: Vec<PaletteItem> = Vec::new();
+    let subgraph = matches!(graph.kind, Kind::Subgraph { .. });
+    // Intrinsics (the sources with arguments are listed below, one entry per argument).
+    for i in catalog::intrinsics() {
+        let name = i.op.name();
+        if matches!(
+            name,
+            "Input"
+                | "Property"
+                | "Const"
+                | "StaticSwitch"
+                | "StaticSwitchEnum"
+                | "SurfaceValue"
+                | "LightInput"
+                | "AmbientInput"
+        ) {
+            continue;
+        }
+        let out = match i.op {
+            Op::Pi | Op::Tau | Op::E | Op::Golden | Op::Time | Op::SinTime => Some(Ty::F32),
+            Op::ViewDirection => Some(Ty::VEC3),
+            Op::ScreenPosition => Some(Ty::VEC2),
+            Op::Cross => Some(Ty::VEC3),
+            _ => None,
+        };
+        let mut it = item(
+            format!("op:{name}"),
+            name,
+            i.category,
+            i.keywords,
+            i.description,
+            i.op.clone(),
+            out,
+            graph,
+            lib,
+            store,
+        );
+        it.title = crate::scan::title_case(&camel_to_snake(name));
+        v.push(it);
+    }
+    // Constants.
+    let consts: [(&str, &str, Lit, Option<&str>); 7] = [
+        ("Float", "number, scalar, value", Lit::F32(0.0), None),
+        ("Vec2", "vector, xy, value", Lit::Vec(vec![0.0; 2]), None),
+        ("Vec3", "vector, xyz, value", Lit::Vec(vec![0.0; 3]), None),
+        ("Vec4", "vector, xyzw, value", Lit::Vec(vec![0.0; 4]), None),
+        ("Int", "integer, whole number, value", Lit::I32(0), None),
+        ("Bool", "true, false, flag, value", Lit::Bool(false), None),
+        (
+            "Color",
+            "swatch, rgb, rgba, tint, colour",
+            Lit::Rgba([0.5, 0.5, 0.5, 1.0]),
+            Some("Color"),
+        ),
+    ];
+    for (title, kw, lit, label) in consts {
+        let ty = lit.ty();
+        let mut it = item(
+            format!("const:{title}"),
+            title,
+            "Constants",
+            kw,
+            "A constant value.",
+            Op::Const(lit),
+            Some(ty),
+            graph,
+            lib,
+            store,
+        );
+        it.label = label.map(String::from);
+        v.push(it);
+    }
+    // Library functions.
+    for s in lib.iter() {
+        if lib.is_hidden(&s.path) {
+            continue;
+        }
+        v.push(PaletteItem {
+            key: format!("call:{}", s.path),
+            title: s.meta.title.clone(),
+            category: s.meta.category.clone(),
+            keywords: s.meta.keywords.join(", "),
+            description: s.meta.description.clone(),
+            item: Item::Call(s.path.clone()),
+            label: None,
+            inputs: s
+                .inputs
+                .iter()
+                .filter(|i| !i.hidden)
+                .map(|i| (i.name.clone(), Accepts::Fixed(i.ty)))
+                .collect(),
+            output: (s.outputs.len() == 1).then(|| s.outputs[0].ty),
+            deprecated: s.meta.deprecated.is_some(),
+        });
+    }
+    // Subgraphs (c9z.46).
+    for (path, g) in store.graphs() {
+        let Kind::Subgraph { inputs, outputs } = &g.kind else {
+            continue;
+        };
+        v.push(PaletteItem {
+            key: format!("sub:{path}"),
+            title: if g.name.is_empty() {
+                stem_title(path)
+            } else {
+                crate::scan::title_case(&g.name)
+            },
+            category: "Subgraphs".into(),
+            keywords: format!("subgraph, function, {path}"),
+            description: format!("The subgraph `{path}`."),
+            item: Item::Subgraph(path.to_string()),
+            label: None,
+            inputs: inputs
+                .iter()
+                .map(|p| (p.name.clone(), Accepts::Fixed(p.ty)))
+                .collect(),
+            output: (outputs.len() == 1).then(|| outputs[0].ty),
+            deprecated: false,
+        });
+    }
+    // The graph's own properties.
+    for p in &graph.properties {
+        match p {
+            Property::Param { name, ty, .. } | Property::Instance { name, ty, .. } => {
+                let kind = if matches!(p, Property::Instance { .. }) {
+                    "instance"
+                } else {
+                    "param"
+                };
+                v.push(item(
+                    format!("prop:{name}"),
+                    name,
+                    "Properties",
+                    &format!("{kind}, property, material, {name}"),
+                    &format!("Reads the {kind} `{name}`."),
+                    Op::Property(name.clone()),
+                    Some(*ty),
+                    graph,
+                    lib,
+                    store,
+                ));
+            }
+            Property::Texture { name, dim, .. } => v.push(item(
+                format!("prop:{name}"),
+                name,
+                "Properties",
+                &format!("texture, image, property, {name}"),
+                &format!("Reads the texture `{name}`."),
+                Op::Property(name.clone()),
+                Some(Ty::Texture(*dim)),
+                graph,
+                lib,
+                store,
+            )),
+            Property::Global { name, .. } => v.push(item(
+                format!("prop:{name}"),
+                name,
+                "Properties",
+                &format!("global, property, {name}"),
+                &format!("Reads the global `{name}`."),
+                Op::Property(name.clone()),
+                None,
+                graph,
+                lib,
+                store,
+            )),
+            Property::Variant {
+                name, values, ty, ..
+            } => {
+                if values.is_empty() {
+                    if *ty == Ty::BOOL {
+                        let flag = crate::compile::shader_def_name(name);
+                        v.push(item(
+                            format!("switch:{name}"),
+                            &format!("Switch: {name}"),
+                            "Static",
+                            &format!("variant, shader def, switch, {name}"),
+                            &format!("Picks `on` or `off` by the variant `{name}`."),
+                            Op::StaticSwitch(flag),
+                            None,
+                            graph,
+                            lib,
+                            store,
+                        ));
+                    }
+                } else {
+                    v.push(item(
+                        format!("switch_enum:{name}"),
+                        &format!("Switch: {name}"),
+                        "Static",
+                        &format!("variant, enum, switch, {name}"),
+                        &format!(
+                            "Picks the input named like the current value of `{name}` ({}).",
+                            values.join(", ")
+                        ),
+                        Op::StaticSwitchEnum(name.clone()),
+                        None,
+                        graph,
+                        lib,
+                        store,
+                    ));
+                }
+            }
+        }
+    }
+    // The fields the chains read.
+    if !subgraph {
+        let mut seen: Vec<&str> = Vec::new();
+        for (name, ty) in contract::SURFACE_INPUT.iter().chain(contract::VERTEX_INPUT) {
+            if seen.contains(name) {
+                continue;
+            }
+            seen.push(name);
+            v.push(item(
+                format!("input:{name}"),
+                &format!("Input: {name}"),
+                "Inputs",
+                &format!("fragment input, vertex input, {name}"),
+                "A field of `SurfaceInput` (or `VertexInput` in the vertex chain).",
+                Op::Input((*name).into()),
+                Some(*ty),
+                graph,
+                lib,
+                store,
+            ));
+        }
+    }
+    let light_chains = graph.kind == Kind::Light || matches!(graph.settings.model, Model::Graph(_));
+    if light_chains {
+        for (name, ty) in contract::LIGHT_INPUT {
+            v.push(item(
+                format!("light_input:{name}"),
+                &format!("Light: {name}"),
+                "Light",
+                &format!("light input, {name}"),
+                "A field of the light the chain is called for.",
+                Op::LightInput((*name).into()),
+                Some(*ty),
+                graph,
+                lib,
+                store,
+            ));
+        }
+        for (name, ty) in contract::AMBIENT_INPUT {
+            v.push(item(
+                format!("ambient_input:{name}"),
+                &format!("Ambient: {name}"),
+                "Light",
+                &format!("ambient input, {name}"),
+                "A field of the ambient light the chain is called for.",
+                Op::AmbientInput((*name).into()),
+                Some(*ty),
+                graph,
+                lib,
+                store,
+            ));
+        }
+        for (name, ty) in contract::SURFACE_OUTPUT {
+            v.push(item(
+                format!("surface_value:{name}"),
+                &format!("Surface: {name}"),
+                "Light",
+                &format!("surface value, {name}"),
+                "A field of the surface the light chain shades.",
+                Op::SurfaceValue((*name).into()),
+                Some(*ty),
+                graph,
+                lib,
+                store,
+            ));
+        }
+    }
+    // The output nodes the kind allows and the graph does not have yet.
+    let has = |f: fn(&Op) -> bool| graph.nodes.iter().any(|n| f(&n.op));
+    let mut outputs: Vec<(&str, Op, bool)> = Vec::new();
+    match &graph.kind {
+        Kind::Surface => {
+            outputs.push((
+                "Surface Output",
+                Op::SurfaceOutput,
+                has(|o| matches!(o, Op::SurfaceOutput)),
+            ));
+            outputs.push((
+                "Vertex Output",
+                Op::VertexOutput,
+                has(|o| matches!(o, Op::VertexOutput)),
+            ));
+            if matches!(graph.settings.model, Model::Graph(None)) {
+                outputs.push((
+                    "Light Output",
+                    Op::LightOutput,
+                    has(|o| matches!(o, Op::LightOutput)),
+                ));
+                outputs.push((
+                    "Ambient Output",
+                    Op::AmbientOutput,
+                    has(|o| matches!(o, Op::AmbientOutput)),
+                ));
+            }
+        }
+        Kind::Light => {
+            outputs.push((
+                "Light Output",
+                Op::LightOutput,
+                has(|o| matches!(o, Op::LightOutput)),
+            ));
+            outputs.push((
+                "Ambient Output",
+                Op::AmbientOutput,
+                has(|o| matches!(o, Op::AmbientOutput)),
+            ));
+        }
+        _ => {}
+    }
+    for (title, op, exists) in outputs {
+        if !exists {
+            v.push(item(
+                format!("op:{}", op.name()),
+                title,
+                "Outputs",
+                "output, result, master",
+                "The graph's output.",
+                op,
+                None,
+                graph,
+                lib,
+                store,
+            ));
+        }
+    }
+    if let Kind::Subgraph { inputs, outputs } = &graph.kind {
+        for p in inputs {
+            v.push(item(
+                format!("sub_input:{}", p.name),
+                &format!("Subgraph input: {}", p.name),
+                "Subgraph",
+                "input, argument, parameter",
+                "The value a caller passes in.",
+                Op::SubInput(p.name.clone()),
+                Some(p.ty),
+                graph,
+                lib,
+                store,
+            ));
+        }
+        for p in outputs {
+            v.push(item(
+                format!("sub_output:{}", p.name),
+                &format!("Subgraph output: {}", p.name),
+                "Subgraph",
+                "output, result, return",
+                "A value the subgraph returns.",
+                Op::SubOutput(p.name.clone()),
+                None,
+                graph,
+                lib,
+                store,
+            ));
+        }
+    }
+    v.sort_by(|a, b| (&a.category, &a.title).cmp(&(&b.category, &b.title)));
+    v
+}
+
+fn camel_to_snake(s: &str) -> String {
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if c.is_ascii_uppercase() && i > 0 {
+            out.push('_');
+        }
+        out.push(c.to_ascii_lowercase());
+    }
+    out
+}
+
+/// A node id not used in `graph`: `base`, then `base_2`, `base_3`, ..
+pub fn fresh_id(graph: &Graph, base: &str) -> String {
+    let base = if base.is_empty() { "node" } else { base };
+    let mut id = base.to_string();
+    let mut k = 2;
+    while graph.node(&id).is_some() {
+        id = format!("{base}_{k}");
+        k += 1;
+    }
+    id
+}
+
+/// A new node for `item` at `at`, with an id that is free in `graph`.
+pub fn new_node(graph: &Graph, item: &PaletteItem, at: (f32, f32)) -> Node {
+    let op = match &item.item {
+        Item::Op(op) => op.clone(),
+        Item::Call(path) => Op::Call(path.clone()),
+        Item::Subgraph(path) => Op::Subgraph(path.clone()),
+    };
+    let base = match &op {
+        Op::SurfaceOutput | Op::LightOutput | Op::AmbientOutput | Op::VertexOutput => {
+            "out".to_string()
+        }
+        Op::SubOutput(n) => format!("out_{n}"),
+        Op::Const(_) => item
+            .label
+            .as_ref()
+            .map_or("value".into(), |l| l.to_ascii_lowercase()),
+        Op::Property(n) => n.clone(),
+        Op::StaticSwitchEnum(n) => format!("pick_{n}"),
+        other => ops::base_name(other),
+    };
+    let mut n = Node::new(&fresh_id(graph, &base), op);
+    n.label = item.label.clone();
+    n.at = at;
+    n
+}
+
+/// Fuzzy score of `query` against one field: higher is better, `None` if it does not match.
+/// A prefix of a word beats a substring, which beats letters in order.
+fn field_score(query: &str, field: &str) -> Option<i32> {
+    let f = field.to_ascii_lowercase();
+    if f == query {
+        return Some(1000);
+    }
+    if f.starts_with(query) {
+        return Some(800 - f.len() as i32);
+    }
+    if f.split(|c: char| !c.is_alphanumeric())
+        .any(|w| w.starts_with(query))
+    {
+        return Some(600 - f.len() as i32);
+    }
+    if let Some(i) = f.find(query) {
+        return Some(400 - i as i32);
+    }
+    // Letters in order, with a penalty per gap.
+    let mut it = f.chars().enumerate();
+    let mut last: Option<usize> = None;
+    let mut gaps = 0;
+    for q in query.chars() {
+        let (i, _) = it.find(|(_, c)| *c == q)?;
+        if let Some(l) = last
+            && i > l + 1
+        {
+            gaps += 1;
+        }
+        last = Some(i);
+    }
+    Some(200 - 20 * gaps)
+}
+
+/// The score of `item` for `query`: every whitespace-separated word must match the title, the
+/// category, the keywords or the description (in that order of weight). `Some(0)` for an empty
+/// query.
+pub fn search_score(item: &PaletteItem, query: &str) -> Option<i32> {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return Some(0);
+    }
+    let mut total = 0;
+    for word in q.split_whitespace() {
+        let best = [
+            field_score(word, &item.title).map(|s| s * 4),
+            field_score(word, &item.category).map(|s| s * 2),
+            item.keywords
+                .split(',')
+                .filter_map(|k| field_score(word, k.trim()))
+                .max()
+                .map(|s| s * 3),
+            // The description only by substring: letters in order would match everything.
+            item.description
+                .to_ascii_lowercase()
+                .contains(word)
+                .then_some(100),
+        ]
+        .into_iter()
+        .flatten()
+        .max()?;
+        total += best;
+    }
+    Some(total)
+}
+
+/// The entries of `items` that match `query` (and, with `accepts`, have an input port a wire of
+/// that type fits), best first. An empty query keeps the palette's order.
+pub fn search(items: &[PaletteItem], query: &str, accepts: Option<Ty>) -> Vec<usize> {
+    let mut hits: Vec<(usize, i32)> = items
+        .iter()
+        .enumerate()
+        .filter(|(_, it)| accepts.is_none_or(|t| it.first_input_for(t).is_some()))
+        .filter_map(|(i, it)| search_score(it, query).map(|s| (i, s)))
+        .collect();
+    hits.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    hits.into_iter().map(|(i, _)| i).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn items() -> Vec<PaletteItem> {
+        let g = Graph::new("t", Kind::Surface);
+        palette_items(&g, &NodeLibrary::empty(), &GraphStore::new())
+    }
+
+    #[test]
+    fn the_palette_lists_intrinsics_constants_and_outputs() {
+        let v = items();
+        for key in [
+            "op:Mul",
+            "op:Mix",
+            "const:Color",
+            "op:SurfaceOutput",
+            "input:uv",
+        ] {
+            assert!(v.iter().any(|i| i.key == key), "{key}");
+        }
+        let mut keys: Vec<&str> = v.iter().map(|i| i.key.as_str()).collect();
+        let n = keys.len();
+        keys.sort_unstable();
+        keys.dedup();
+        assert_eq!(keys.len(), n, "keys are unique");
+    }
+
+    #[test]
+    fn search_is_fuzzy_over_name_category_and_keywords() {
+        let v = items();
+        let top = |q: &str| {
+            let hits = search(&v, q, None);
+            hits.first().map(|&i| v[i].key.clone())
+        };
+        assert_eq!(top("mul").as_deref(), Some("op:Mul"));
+        assert_eq!(top("multiply").as_deref(), Some("op:Mul"), "a keyword");
+        assert_eq!(top("clmp").as_deref(), Some("op:Clamp"), "letters in order");
+        assert!(search(&v, "zzzzqq", None).is_empty());
+        // Every word has to match.
+        assert!(search(&v, "mul zzzzqq", None).is_empty());
+        let empty = search(&v, "", None);
+        assert_eq!(empty.len(), v.len());
+    }
+
+    #[test]
+    fn the_type_filter_keeps_nodes_with_a_fitting_input() {
+        let v = items();
+        let hits = search(&v, "", Some(Ty::Texture(crate::ty::Dim::D2)));
+        let keys: Vec<&str> = hits.iter().map(|&i| v[i].key.as_str()).collect();
+        assert!(keys.contains(&"op:SampleTexture2d"));
+        assert!(!keys.contains(&"op:Mul"), "a texture is not a number");
+    }
+
+    #[test]
+    fn cycles_are_found() {
+        let mut g = Graph::new("t", Kind::Surface);
+        g.nodes.push(Node::new("a", Op::Add));
+        g.nodes
+            .push(Node::new("b", Op::Mul).with("a", Wire::from("a")));
+        assert!(would_cycle(&g, "b", "b"));
+        assert!(would_cycle(&g, "b", "a"), "b reads a: b into a would loop");
+        assert!(!would_cycle(&g, "a", "b"));
+    }
+
+    #[test]
+    fn fresh_ids_do_not_collide() {
+        let mut g = Graph::new("t", Kind::Surface);
+        g.nodes.push(Node::new("mul", Op::Mul));
+        assert_eq!(fresh_id(&g, "mul"), "mul_2");
+        assert_eq!(fresh_id(&g, "add"), "add");
+    }
+
+    #[test]
+    fn number_ports_take_numbers_and_convert_integers() {
+        assert_eq!(Accepts::Number.conv(Ty::VEC3), Some(Conv::NONE));
+        assert!(Accepts::Number.conv(Ty::I32).unwrap().to_float);
+        assert!(Accepts::Number.conv(Ty::BOOL).is_none());
+        assert!(
+            Accepts::Number
+                .conv(Ty::Texture(crate::ty::Dim::D2))
+                .is_none()
+        );
+        assert!(Accepts::Fixed(Ty::VEC3).conv(Ty::VEC2).is_none());
+        assert!(Accepts::Fixed(Ty::VEC3).conv(Ty::F32).is_some());
+    }
+}

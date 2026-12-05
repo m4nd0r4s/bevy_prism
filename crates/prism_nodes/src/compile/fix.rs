@@ -60,6 +60,10 @@ pub fn node_types(
     library: &NodeLibrary,
     store: &GraphStore,
 ) -> BTreeMap<String, Vec<(String, Ty)>> {
+    // An enum switch is typed as the nested static switches it compiles to (the first one keeps
+    // the node's id), so the editor sees its type too (prism-c9z.49).
+    let desugared = desugar_enum_switches(graph).ok().flatten();
+    let graph = desugared.as_ref().unwrap_or(graph);
     let mut ir = Ir::new(graph, library, store);
     let all: Vec<usize> = (0..ir.nodes.len()).collect();
     let order = ir.post_order(&all, true);
@@ -101,6 +105,10 @@ pub fn route_through_custom(
     store: &GraphStore,
     node: &str,
 ) -> Result<Graph, FixError> {
+    // An enum switch is typed as the nested static switches it compiles to (the first one keeps
+    // the node's id), so the editor sees its type too (prism-c9z.49).
+    let desugared = desugar_enum_switches(graph).ok().flatten();
+    let graph = desugared.as_ref().unwrap_or(graph);
     let mut ir = Ir::new(graph, library, store);
     let all: Vec<usize> = (0..ir.nodes.len()).collect();
     let order = ir.post_order(&all, true);

@@ -12,6 +12,7 @@
 //! - [`compile()`]: the ten passes for `kind: Surface` (`surface()` and `vertex()` with
 //!   `Varyings`), with a [`SourceMap`] and [`GraphDiagnostic`]s.
 //! - [`catalog`]: every node of the palette, the compiler's intrinsics and the library's functions.
+//! - [`edit`]: what an editor needs: the ports of every node, the palette and its search.
 //! - [`NodeLibrary`] and [`scan`]: the signatures and metadata `Call` nodes may name, filled by the
 //!   `/// @node` scanner and the `.nodes.ron` sidecars (§3.2).
 //!
@@ -37,6 +38,7 @@ pub mod catalog;
 pub mod compile;
 pub mod contract;
 pub mod diag;
+pub mod edit;
 pub mod library;
 pub mod lit;
 pub mod migrate;
