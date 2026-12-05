@@ -22,8 +22,7 @@ use bevy::ecs::entity::EntityHashMap;
 use bevy::mesh::MeshTag;
 use bevy::platform::collections::AlignedVec;
 use bevy::prelude::*;
-use bevy::render::storage::{ShaderBuffer, ShaderBufferData};
-use prism_bevy_compat::render::BufferUsages;
+use prism_bevy_compat::render::{BufferUsages, ShaderBuffer, ShaderBufferData};
 use prism_material::instance::instances_handle;
 
 /// The stable handle of the instance array of a definition module: not the typed one's
