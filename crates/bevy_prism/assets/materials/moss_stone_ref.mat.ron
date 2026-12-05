@@ -1,0 +1,12 @@
+// The values of `moss_stone.pgraph`, for the hand-written twin (a dynamic material with `shader:`).
+(
+    shader: "materials/moss_stone_ref.wesl",
+    params: (
+        tint: Rgba(0.62, 0.58, 0.52, 1.0),
+        moss_tint: Rgba(0.18, 0.32, 0.08, 1.0),
+        scale: 0.5,
+        moss_amount: 0.6,
+    ),
+    textures: ( albedo: "textures/moss.png" ),
+    variants: ( triplanar: true ),
+)

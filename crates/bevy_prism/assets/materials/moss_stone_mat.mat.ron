@@ -1,0 +1,6 @@
+// An instance of the shader graph: the layout and the defaults come from `moss_stone.pgraph`, this
+// file only sets values (a name the graph does not declare is an error).
+(
+    graph: "materials/moss_stone.pgraph",
+    textures: ( albedo: "textures/moss.png" ),
+)

@@ -91,6 +91,11 @@ required-features = ["debug"]
 name = "material_lab"
 required-features = ["inspector"]
 
+# Phase 6: a shader graph (`.pgraph`) as a dynamic material, against its hand-written twin.
+[[example]]
+name = "graph_moss"
+required-features = ["assets"]
+
 # Phase 5: 2D materials and sprites.
 [[example]]
 name = "material2d"

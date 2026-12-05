@@ -4,6 +4,15 @@ All notable changes to Prism. The format follows [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Added
+
+- **Shader graph, session G1, "Format and compiler"** (prism-c9z.13, with prism-c9z.1 and c9z.23 to c9z.27; v0.7.0 in progress). Design in [`docs/shader-graph-proposal.md`](docs/shader-graph-proposal.md) and its "Deviations (G1)", guide stub in [`docs/guide/shader-graph.md`](docs/guide/shader-graph.md).
+  - **`prism_nodes`** (Bevy-free, no dependencies): the `.pgraph` model, types and conversions, a reader that keeps the line of every node and port (errors with a "did you mean"), the **canonical writer** (parse-then-write is byte-identical) and `migrate`, and `compile(graph, library, options)`: the ten passes for `kind: Surface` (`surface()` and `vertex()` with `Varyings`, a mandatory type checker, stages, static switches with hoisting and fused blocks, common subexpressions, dead nodes, inlining, deterministic emit) with a source map and diagnostics (code, node, port, `file:line`, help). The same graph gives the same text whatever the order, ids or positions of its nodes. The light and ambient node kinds and the other graph kinds are reserved in the format.
+  - **Loaders** in `prism_asset` (feature `graph`, on with `bevy_prism`'s `assets`): `.pgraph` as a `Shader` (a typed material's `shader =`, with `file_dependencies` for the user modules it calls), as a `DynamicSurfaceMaterial` (the graph owns the layout), and `graph: "x.pgraph"` in `.mat.ron` (values by name; an unknown name is an error). One loader per asset type: the plugin order never decides. Compile errors are raised as `ShaderError` at the node's line and kept in `GraphDiagnostics`; errors of the generated WESL map back to the node.
+  - **No-op guard** (`prism_shader::GeneratedShaders`): a generated shader whose text did not change rebuilds no pipeline, so moving a node, editing a param default or the echo of an own save costs 0 pipeline rebuilds; editing a constant or a wire costs 1, like a `.wesl` edit.
+  - **`moss_stone.pgraph`** compiles to the proposal's text and draws **exactly** (0/255, `Tolerance::Exact`) what its hand-written twin draws, on every route; the `graph_moss` example checks it in a window.
+  - Compile time (release): 0.06 ms for the sample, 0.35 ms for a 76-node graph, 4.4 ms for 500 nodes.
+
 ### Removed
 
 - The v1 particle names that 0.6.0 kept as deprecated for one release (prism-3xc.20): `#[derive(VfxModule)]` and the `#[vfx(..)]` spelling (use `ParticleModule` and `#[particles(..)]`), the `VfxModule` trait and `VfxInfo`, and `VfxMaterial` (use `ParticleMaterial`).

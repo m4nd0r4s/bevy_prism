@@ -262,5 +262,35 @@ fn the_library_table_is_the_wesl_library() {
         assert_eq!(ret, want, "{} return type", sig.path);
         checked += 1;
     }
+    println!("library table: {checked} signatures match the WESL");
     assert!(checked >= 50, "only {checked} signatures");
+}
+
+/// The sample lives in three places that must stay one text: the golden of `prism_nodes`, the
+/// asset of these tests, and the asset of the `graph_moss` example (and its twin and instances).
+#[test]
+fn the_sample_has_one_text() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let read =
+        |p: PathBuf| std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+    let golden = golden("moss_stone.pgraph");
+    for file in ["moss_stone.pgraph"] {
+        assert_eq!(
+            read(root.join("assets/materials").join(file)),
+            golden,
+            "assets/materials/{file}"
+        );
+    }
+    for file in [
+        "moss_stone.pgraph",
+        "moss_stone_ref.wesl",
+        "moss_stone_ref.mat.ron",
+        "moss_stone_mat.mat.ron",
+    ] {
+        assert_eq!(
+            read(root.join("../bevy_prism/assets/materials").join(file)),
+            read(root.join("assets/materials").join(file)),
+            "bevy_prism/assets/materials/{file} differs from prism_asset's"
+        );
+    }
 }
