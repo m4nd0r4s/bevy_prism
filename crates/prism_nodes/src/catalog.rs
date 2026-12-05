@@ -642,7 +642,7 @@ pub fn reference_markdown(library: &NodeLibrary) -> String {
     );
     let _ = writeln!(
         out,
-        "{} nodes in {} categories: {} compiler intrinsics (emitted as operators and builtins, no call) and {} library functions (`Call(\"bevy_prism::..\")`, one per annotated WESL function). A graph also has the output nodes (`SurfaceOutput`, `VertexOutput`), and the user's own functions with `/// @node` join the list.\n",
+        "{} nodes in {} categories: {} compiler intrinsics (emitted as operators and builtins, no call) and {} library functions (`Call(\"bevy_prism::..\")`, one per annotated WESL function). A graph also has the output nodes (`SurfaceOutput`, `VertexOutput`, `LightOutput`, `AmbientOutput`, and `SubOutput` in a subgraph), the `Subgraph(\"path\")` and `SubInput` nodes of subgraphs, and the user's own functions with `/// @node` join the list.\n",
         palette.len(),
         counts.len(),
         intrinsics,

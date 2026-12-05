@@ -105,7 +105,11 @@ Each BRDF is checked against the same computation on the CPU (error ≤ 6e-5) an
 
 `model = Toon | Custom | Foliage | Cloth` works on a **particle** material too: the instanced draw path is the ordinary material path, so a `SurfaceMaterial` that draws particles (a `vertex()` that calls a hook of `bevy_prism::particles::draw`) gets the full light loop. For most particles that is more than they need: `StdParticleMaterial` has a cheap lit mode (an ambient term and the first directional light, no loop). See [particles: lit particles](vfx.md#19-lit-particles).
 
-## 6. Running
+## 6. In a shader graph
+
+A [shader graph](shader-graph.md) can choose these models (`settings.model`), forward to your hand-written `light()` (`model: Custom, light: Wesl(..)`), or write `light()` and `ambient()` as nodes, alone or in a `kind: Light` graph shared by materials: see [lighting with nodes](shader-graph.md#5-lighting-with-nodes).
+
+## 7. Running
 
 ```sh
 cargo run -p bevy_prism --example shading_models

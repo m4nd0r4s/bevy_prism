@@ -1,6 +1,6 @@
 # The shader graph (in progress)
 
-> **Status: in progress.** Session G1 built the format, the compiler for `surface()` and `vertex()` and the loaders. Session G2 built the **node library**: the `/// @node` scanner, `.nodes.ron` sidecars, the full basic set, every function of the WESL libraries as a node, and nodes from your own `.wesl` (sections 3 to 5; the list of every node is [`shader-graph-nodes.md`](shader-graph-nodes.md)). Subgraphs, lighting, the editor, preview and export come in G3 to G9 and extend this guide (G9 writes the full one). Design: [`shader-graph-proposal.md`](../shader-graph-proposal.md), what G1 and G2 changed: its "Deviations (G1)" and "Deviations (G2)".
+> **Status: in progress.** Session G1 built the format, the compiler for `surface()` and `vertex()` and the loaders. Session G2 built the **node library**: the `/// @node` scanner, `.nodes.ron` sidecars, the full basic set, every function of the WESL libraries as a node, and nodes from your own `.wesl` (the list of every node is [`shader-graph-nodes.md`](shader-graph-nodes.md)). Session G3 built **subgraphs** and **lighting** (sections 4 and 5): functions you reuse across materials, the lighting model chosen on the output, forwarded to a hand-written `light()`, or **authored as nodes**. The editor, preview and export come in G5 to G9 and extend this guide (G9 writes the full one). Design: [`shader-graph-proposal.md`](../shader-graph-proposal.md), what each session changed: its "Deviations (G1)", "(G2)" and "(G3)".
 
 A **shader graph** builds a material, a post effect or a particle module **without writing WESL**, and it still ends up as the same WESL, the same pipelines and the same cost. A `.pgraph` file is a graph; the compiler writes the user module of the `surface@1` contract from it. There is no runtime and no interpreter: after compilation everything is what a hand-written `.wesl` goes through (the shader gate, hot reload, the binding validation, the pipelines). If you delete `prism_nodes` from the app, the generated text still works.
 
@@ -70,7 +70,7 @@ Graph(
 
 ## 3. What a graph can do
 
-**Nodes.** The compiler knows 90 **intrinsics**, written as operators and builtins (no call), and every annotated function of the WESL libraries is a **library node** (`Call("bevy_prism::noise::fbm3")`): 289 nodes in all, listed by category with their ports in [`shader-graph-nodes.md`](shader-graph-nodes.md). The basic set of proposal §2.4.1 is complete:
+**Nodes.** The compiler knows 93 **intrinsics**, written as operators and builtins (no call), and every annotated function of the WESL libraries is a **library node** (`Call("bevy_prism::noise::fbm3")`): 311 nodes in all, listed by category with their ports in [`shader-graph-nodes.md`](shader-graph-nodes.md). The basic set of proposal §2.4.1 is complete:
 
 | Group | Nodes |
 |---|---|
@@ -82,7 +82,7 @@ Graph(
 | Space | `Transform(from, to, kind)` over object, world, view, clip and tangent space, for positions, directions and normals; `RotateAxis`, `Rotate2D`, `RotateX/Y/Z` |
 | Derivatives, time, view | `Ddx Ddy Fwidth`, `Time SinTime DeltaTime`, `ViewDirection CameraPosition ScreenPosition Fresnel` |
 | Color, normals, UV | `Luminance RgbToHsv HsvToRgb SrgbToLinear LinearToSrgb OklabMix Blackbody`, nine `Blend` modes, `NormalBlend` (RNM, whiteout), `NormalStrength`, `NormalFromHeight`, `UnpackNormal`, `TilingOffset`, `RotateUv`, `Polar`, `Flipbook`, `ParallaxOffset`, `Triplanar` |
-| Everything else | noise, SDF, random, the scene reads (`bevy_prism::scene`), the lighting helpers (for G3) and the particle blocks (for G8) |
+| Everything else | noise, SDF, random, the scene reads (`bevy_prism::scene`), the lighting helpers (section 5) and the particle blocks (for G8) |
 
 **Types** are WGSL's. Implicit conversions: a scalar splats into a vector, a vector truncates into a narrower vector port (`.xyz`), `i32`/`u32` convert to `f32`; everything else is an error with a `help:` (a narrower vector to a wider one needs `Combine` or `Append`, a vector to a scalar needs `Swizzle` or `Split`, `f32` to an integer needs `ToInt`). Matrices go only where they make sense: `Mul`, `Transpose`, `Determinant`, `SplitMatrix` and the ports of library functions that take a matrix; their sizes must agree (a `mat3x3` multiplies a `vec3`).
 
@@ -94,7 +94,74 @@ Graph(
 
 **Escape hatch**: `Expression("a * 2.0", F32)` is one WESL expression over the inputs `a` to `d`, pasted as written.
 
-## 4. The node library
+## 4. Subgraphs
+
+A graph of `kind: Subgraph(inputs: [..], outputs: [..])` is a **function** other graphs use as a node. It has `SubInput("name")` nodes (the parameters) and one `SubOutput("name")` node per output (its input `v`), and appears in the other graph as `Subgraph("materials/lib/wet_grade.pgraph")` with the inputs and outputs as ports. Paths are relative to the asset root.
+
+```ron
+kind: Subgraph(inputs: [(name: "base", ty: Vec3), (name: "roughness", ty: F32), (name: "wet", ty: F32), (name: "moss", ty: F32), (name: "mask", ty: Texture2d), (name: "uv", ty: Vec2)],
+               outputs: [(name: "base", ty: Vec3), (name: "roughness", ty: F32)]),
+```
+
+It compiles to **one function per distinct subgraph in the module of the graph that uses it**, however many times it is called; two outputs or more return a `<Name>Out` struct, one output is a plain return, and a texture input is two parameters (the texture and its sampler). [`wet_stone.wesl`](../../crates/prism_nodes/tests/golden/g3/wet_stone.wesl) calls it twice:
+
+```wesl
+fn wet_grade(base: vec3<f32>, roughness: f32, wet: f32, moss: f32, mask: texture_2d<f32>, mask_sampler: sampler, uv: vec2<f32>) -> WetGradeOut { .. }
+    let wet_grade_2 = wet_grade(wet_stone::params.tint.rgb, 0.8, wet_stone::params.wetness, wet_stone::params.moss, wet_stone::mask, wet_stone::mask_sampler, in.uv);
+```
+
+- **Pure.** A subgraph has no `Property`, `Input`, `Varying`, `Time`, `ViewDirection`, light or surface nodes: everything comes in through `SubInput`. That is why one subgraph serves materials with different layouts (the test `graph_lighting` reuses `wet_grade` in `wet_stone` and `wet_plain`, which have different params). `StaticSwitch` and `Reroute` work inside one.
+- **Its stage is the strictest of its nodes.** A subgraph with a `SampleTexture2d` runs in `surface()` only; calling it from `light()` is a `graph::stage` error that names the subgraph and what restricts it.
+- **Recursion** is an error that shows the chain (`a.pgraph -> b.pgraph -> a.pgraph`).
+- **Editing a subgraph recompiles every graph that uses it**: the loaders read it as a loader dependency, as a `Shader` and as a material. An error inside it is reported with the subgraph's file and line, on the graphs that use it; the last good shader keeps drawing.
+
+## 5. Lighting with nodes
+
+`surface()` is half of a look: `light()` (the response to each light) and `ambient()` (the indirect light) are the other half ([custom lighting](lighting.md)). A graph picks one of three ways, in `settings.model`:
+
+| `settings` | What you get |
+|---|---|
+| `model: Lit`, `Unlit`, `Toon`, `Foliage`, `Cloth` | the built-in model. The parameters of `Toon`, `Foliage` and `Cloth` travel in `Surface.custom`: the `Toon Parameters`, `Foliage Parameters` and `Cloth Parameters` nodes (`shading::brdf::toon_params` and siblings) pack the `vec4` into `SurfaceOutput.custom`. A value of 0 turns a term off (the node writes 1e-6, because a 0 component of `custom` means "the model's default") |
+| `model: Custom, light: Wesl("materials/toon_light.wesl")` | the graph writes two wrappers with exactly the `light@1` signatures, `light()` and (when the module has one) `ambient()`, that forward to your hand-written module |
+| `model: Graph` | the graph has a `LightOutput(radiance)` chain (required) and an `AmbientOutput(radiance)` chain (optional: without it, `standard_ambient`). They compile to `fn light(l: LightInput, s: Surface) -> vec3<f32>` and `fn ambient(a: AmbientInput, s: Surface) -> vec3<f32>` in the same user module |
+| `model: Graph("materials/lights/toon.pgraph")` | the same chains in a `kind: Light` graph that **any number of materials share**. Its properties join each material's layout; a name both declare is an error that names both files |
+
+A typed host chooses its model in the derive (`#[material(model = Custom)]`); the graph writes `light()` and `ambient()` and the derive's validation checks the signatures as for any module.
+
+**The inputs of a light chain** are nodes, not struct ports: `LightInput("L")` (also `radiance`, `shadow`, `N`, `V`, `world_position`, `kind`), `AmbientInput("N")` (also `V`, `world_position`, `diffuse_occlusion`, `specular_occlusion`, `screen_uv`) and `SurfaceValue("base_color")` (any field of the `Surface` that `surface()` returned). **The building blocks are nodes too**: `Standard Light` and `Standard Ambient` (`light_std::standard` and `standard_ambient`), `Lambert Diffuse`, `Half Lambert`, `GGX Specular`, `Toon Light`, `Cloth Light`, `Diffuse Color`, `F0`, and the pure BRDF terms (`GGX Distribution`, `Schlick Fresnel`, `Toon Steps`, ..). The ones that take a `LightInput`, an `AmbientInput` or a `Surface` have **no port for it**: the chain passes its own `l`, `a` and `s`. They work in a light chain and are a `graph::stage` error anywhere else.
+
+**What a light chain can use.** The basic set and the properties, as in `surface()`; texture samples (`SampleTexture2d` in a light chain is written as a sample of mip 0, because the light loop is non-uniform control flow, where `textureSample`'s derivatives are undefined); not `Ddx`, `Ddy`, `Fwidth`, nor anything that reads `SurfaceInput`, a `Varying` or the vertex chain. A value of the surface chain reaches a light chain **through `SurfaceOutput.custom`**: connect it there and read `SurfaceValue("custom")`. When a light chain has a wire from the surface chain, the error says so (`graph::stage`, with that help), and `prism_nodes::route_through_custom` makes the edit for you (the editor will offer it as a button).
+
+### Building a toon light, step by step
+
+The goal: three flat bands, a hard shadow, no specular. Create `materials/lights/toon.pgraph` as `kind: Light` with two properties, `bands` (`Param`, 3.0) and `softness` (0.08).
+
+1. **How much light faces the surface.** `LightInput("N")` and `LightInput("L")` into `Dot`: `ndl`.
+2. **Quantize it.** `Toon Steps` (`shading::brdf::toon_steps`): `x01 = ndl`, `bands` and `soft` from the two properties. It returns the stepped N·L in `[0, 1]`.
+3. **A hard shadow.** `Step(edge: 0.5, x: LightInput("shadow"))`: Bevy's shadow visibility is soft, `step` makes it binary. Multiply it into the steps (`Mul`): `lit`.
+4. **Color.** `Mul(SurfaceValue("base_color"), lit)`, then by `LightInput("radiance")` (the light's color and intensity; a light function multiplies by the BRDF) and divide by `Pi` (Lambert's `1/pi`, as every BRDF does).
+5. **Output.** Connect it to `LightOutput.radiance`. Without an `AmbientOutput` the material keeps Bevy's indirect light.
+
+The file is [`lights/toon.pgraph`](../../crates/bevy_prism/assets/materials/graph_toon/lights/toon.pgraph), and this is what it compiles to (the `light()` of any material that uses it, with `<name>` that material's module):
+
+```wesl
+fn light(l: LightInput, s: Surface) -> vec3<f32> {
+    let toon_steps_2 = toon_steps(dot(l.N, l.L), <name>::params.bands, <name>::params.softness);
+    return s.base_color * (toon_steps_2 * step(0.5, l.shadow)) * l.radiance / 3.1415927;
+}
+```
+
+Now a material: `settings: (model: Graph("materials/graph_toon/lights/toon.pgraph"), ..)`, one `tint` property, `SurfaceOutput.base_color = tint.rgb` ([`toon_nodes.pgraph`](../../crates/bevy_prism/assets/materials/graph_toon/toon_nodes.pgraph)). Its layout is `tint, bands, softness`; a second material, `toon_stripes`, shares the light with `stripes, tint, bands, softness`. The hand-written `toon_light.wesl` is the same expression, and the example `graph_toon` checks that the two draw **the same pixels, 0/255** (and that the `Toon` model chosen on the output, with `toon_params`, draws the `shading_toon` golden, 0/255).
+
+![graph_toon](../img/v0.7.0/graph_toon.png)
+
+`graph_lights` goes further (original, procedural art, a moving key light and a point light): a **painterly** light (a wrapped diffuse quantized and blended back, warm in the light and cool in the shade, a soft shadow edge, a hemisphere ambient), a **rim** light (`Standard Light` plus a Fresnel rim on the lit side) and the plain `Standard Light` + `Standard Ambient` graph, which draws what `model: Lit` draws, 0/255.
+
+![graph_lights](../img/v0.7.0/graph_lights.png)
+
+**Previews.** `Mode::Preview("node")` (G7 builds the thumbnails) compiles a module whose `surface()` stores one node of a light chain in `emissive`, with `l` synthesised as one fixed directional light and the sphere's normal, `a` the same normal with no occlusion, and `s` the graph's own surface.
+
+## 6. The node library
 
 A library node is a plain WESL function. The compiler writes `import bevy_prism::noise::fbm3;` and the call; it needs nothing else, and the function stays callable from hand-written code. The library lives in the **`NodeLibrary` resource** (`prism_asset`, added by `PgraphPlugin`):
 
@@ -109,7 +176,7 @@ A library node is a plain WESL function. The compiler writes `import bevy_prism:
 
 **Hot reload.** An edit of a module scans it again on the next frame. The graphs that call a function whose ports, defaults or stage changed (or that was added or removed) compile again; an edit of a body or of a doc line changes no signature, so no graph recompiles (the module's own shader changes and Bevy rebuilds its pipelines). A graph that called a function that did not exist yet compiles when the function appears.
 
-## 5. Writing a node
+## 7. Writing a node
 
 Write a function, and put `///` lines above it. `///` is a comment, so WESL ignores it and the compiled shader does not change.
 
@@ -164,7 +231,7 @@ An entry makes a node of a function that has no `@node`. `hide` lists the helper
 
 Every function of the libraries (the seven `LIBRARY` modules, `scene`, `light_std`, `shading::*` and the particle blocks) must be a node, hidden, or skipped on purpose; a new function that is none of them fails `cargo test -p bevy_prism --test node_library` and `-p prism_nodes --test library`. The same test pins what is skipped, checks that no annotation names a port that does not exist, and regenerates [`shader-graph-nodes.md`](shader-graph-nodes.md) (`PRISM_UPDATE_GOLDEN=1`). `cargo test -p prism_asset --features graph --test graph_compile` compiles **one node per library function with its default inputs** and validates the result with naga.
 
-## 6. What it compiles to
+## 8. What it compiles to
 
 The text a person would write: labels are variable names, single-use arithmetic is inlined with the least parentheses its tree needs (the compiler never re-associates, folds or reorders), a node used twice, a labeled node and a library call are bound with `let`. This is the compiled `moss_stone` ([`moss_stone.wesl`](../../crates/prism_nodes/tests/golden/moss_stone.wesl)):
 
@@ -195,9 +262,9 @@ fn surface(in: SurfaceInput) -> Surface {
 
 It is a **pure function** (`prism_nodes::compile`, no Bevy, about 0.06 ms for this graph in release): the same graph always gives the same bytes, whatever the order of the nodes in the file, their ids or their positions; what the outputs do not reach is not emitted. The generated text is mirrored for wgsl-analyzer like any generated module.
 
-## 7. Errors and hot reload
+## 9. Errors and hot reload
 
-Every problem is a `GraphDiagnostic` with a **code** (`graph::type`, `graph::stage`, `graph::input`, `graph::node`, `graph::property`, `graph::cycle`, `graph::structure`, `graph::contract`, `graph::syntax`); a call to a function that is not a node says how a function becomes one, the node and port, `file:line` of the node in the `.pgraph` and a `help:`:
+Every problem is a `GraphDiagnostic` with a **code** (`graph::type`, `graph::stage`, `graph::input`, `graph::node`, `graph::property`, `graph::cycle`, `graph::structure`, `graph::contract`, `graph::syntax`, `graph::subgraph`); a call to a function that is not a node says how a function becomes one, the node and port, `file:line` of the node in the `.pgraph` and a `help:`:
 
 ```
 error[graph::type]: `Mul` input `b` takes `f32` or a float vector, but is connected to a `Texture2d`
@@ -212,6 +279,6 @@ They are raised as `ShaderError` (so the Errors panel, the overlay and "Open ...
 
 What an edit costs (pipelines rebuilt): **moving a node, a comment or a group: 0**; editing a param default, or a value in a `.mat.ron`: 0; the echo of the editor's own save: 0; editing a constant or a wire: 1, the same as editing a `.wesl` today.
 
-## 8. Not yet
+## 10. Not yet
 
-Light models authored as nodes and `model: Custom` (G3: the `Light` kind, the lighting nodes, and the functions the library tags `@stage(light)` and `@stage(ambient)` today), subgraphs (G3), the data a dynamic material cannot hold yet (G4), the editor (G5, G6), previews (G7), post and particle graphs (G8: the particle blocks are `@stage(compute)` nodes already), "Convert to code", "Publish as node" and the rock demo (G9). A graph that uses what is not built yet says so with a `graph::contract` or `graph::stage` error that names the chain or the session.
+The data a dynamic material cannot hold yet (G4), the editor (G5, G6), previews (G7), post and particle graphs (G8: the particle blocks are `@stage(compute)` nodes already), "Convert to code", "Publish as node" and the rock demo (G9). A graph that uses what is not built yet says so with a `graph::contract` or `graph::stage` error that names the chain or the session.
