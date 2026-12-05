@@ -3,7 +3,7 @@
 //! The typed derive generates a `<Type>Instance` component whose `GpuComponentArrayBuffer`
 //! gathers the values of every entity into one shared buffer indexed by `MeshTag`
 //! (`prism_material::instance`). A dynamic material has no Rust type, so the component is one:
-//! [`DynamicInstance`] holds values **by name**, and [`update_dynamic_instances`] encodes them with
+//! [`DynamicInstance`] holds values **by name**, and a system encodes them with
 //! the layout of the entity's material (`<Name>Instance`, `storage` layout, the same bytes as the
 //! typed component's `auto_pad` twin) into one array per definition module, at a stable handle
 //! derived from the module name that the material binds at binding 100. In the shader:

@@ -32,7 +32,7 @@
 //!   the index and one `QUALITY_<VARIANT>` flag, as a `GpuType` enum gives).
 //! - `instances: ( wetness: 0.0 )` declares per-entity values (`#[instance]`): the
 //!   `<Name>Instance` array at binding 100, read as `<name>::instance_at(in.tag).wetness`. The
-//!   values are the default of an entity; [`DynamicInstance`] sets them per entity.
+//!   values are the default of an entity; [`DynamicInstance`](crate::DynamicInstance) sets them per entity.
 //! - `globals: ("weather")`: `globals(Weather)` by the name of the
 //!   [`MaterialGlobals`](prism_material::globals::MaterialGlobals).
 //! - Root keys of `#[material(..)]`: `double_sided`, `fog`, `depth_write`, `depth_test`,
