@@ -1,0 +1,4 @@
+[build]
+# Not the parent `spikes/` dir's shared `../target`: this workspace uses the main workspace's
+# crates by path, so it gets its own target dir (`spikes/shader_graph/target`, ignored by git).
+target-dir = "target"

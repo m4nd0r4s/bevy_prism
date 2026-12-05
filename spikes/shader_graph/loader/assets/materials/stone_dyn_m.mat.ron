@@ -1,0 +1,6 @@
+// A `.mat.ron` whose `shader:` is a `.pgraph`: the layout comes from this file (the existing
+// dynamic loader), the shader from the graph.
+(
+    shader: "materials/stone_dyn.pgraph",
+    params: ( tint: Rgba(0.62, 0.58, 0.52, 1.0), gain: 1.0 ),
+)

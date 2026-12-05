@@ -1,0 +1,16 @@
+// Spike G0: the smallest graph that is still a graph. A typed host (`Stone`) owns the layout, so
+// the properties are not declared here; the compiler emits `stone::params.<name>` and lets the
+// binding validation say if the Rust type has no such field.
+Graph(
+    version: 1,
+    kind: Surface,
+    contract: "surface@1",
+    name: "stone",
+    host: Some("stone"),
+    nodes: [
+        (id: "col",  op: Mul, label: "col", in: (a: From("tint", "rgb"), b: From("gain")), at: (300, 0)),
+        (id: "gain", op: Property("gain"), at: (0, 100)),
+        (id: "out",  op: SurfaceOutput, in: (base_color: From("col"), roughness: Const(0.6)), at: (600, 0)),
+        (id: "tint", op: Property("tint"), at: (0, 0)),
+    ],
+)

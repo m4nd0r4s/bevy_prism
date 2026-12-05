@@ -1,0 +1,35 @@
+# Spike G0 of the shader graph (prism-c9z.12, docs/spikes/shader-graph.md): throwaway prototypes.
+#
+# Its own workspace and its own `target/` (the Prism crates it uses by path would otherwise share
+# artifact names with the main workspace's, AGENTS.md "Worktrees and CARGO_TARGET_DIR"). It is not
+# a member of the main workspace (`exclude = ["spikes"]`) and not part of `scripts/gate.sh`.
+#
+#   cd spikes/shader_graph
+#   CARGO_INCREMENTAL=0 cargo test -p spike_pgraph_loader --features bevy/dynamic_linking
+#   CARGO_INCREMENTAL=0 cargo run --release -p spike_node_canvas -- --help
+[workspace]
+resolver = "3"
+members = ["loader", "canvas"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+bevy = { version = "0.20.1", default-features = false, features = ["3d"] }
+bytemuck = { version = "1", features = ["derive"] }
+prism_bevy_compat = { path = "../../crates/prism_bevy_compat" }
+prism_material = { path = "../../crates/prism_material" }
+prism_shader = { path = "../../crates/prism_shader" }
+prism_asset = { path = "../../crates/prism_asset" }
+prism_test = { path = "../../crates/prism_test" }
+prism_gpu = { path = "../../crates/prism_gpu" }
+prism_debug = { path = "../../crates/prism_debug" }
+
+[profile.dev]
+debug = 0
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
