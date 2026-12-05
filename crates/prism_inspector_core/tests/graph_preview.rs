@@ -858,3 +858,149 @@ fn a_light_node_has_a_rotatable_light() {
         "no pipeline for a rotation"
     );
 }
+
+/// The atlas's GPU cost (proposal §4.6: at most 0.3 ms for 32 visible nodes with an `fbm3`).
+/// Metal does not give per-pass timestamps here, so the atlas is drawn by `K` cameras at once
+/// (the same 32 tiles into `K` 512 px targets) and the extra wall time per frame, divided by `K`,
+/// is an upper bound of one atlas: it includes the CPU a camera costs. Run it in release:
+///
+///   cargo test --release -p prism_inspector_core --test graph_preview -- --ignored --nocapture
+#[test]
+#[ignore = "a measurement: run it in release with --ignored --nocapture"]
+fn measure_the_gpu_cost_of_the_atlas() {
+    use prism_nodes::{Graph, Kind, Node, Op, Wire};
+    let path = "materials/bench.pgraph";
+    let at = |i: usize| (((i % 3) * 215) as f32, ((i / 3) * 185) as f32);
+    let mut g = Graph::new("bench", Kind::Surface);
+    g.nodes
+        .push(Node::new("pos", Op::Input("world_position".into())).at(0.0, 0.0));
+    g.nodes.push(
+        Node::new("fbm", Op::Call("bevy_prism::noise::fbm3".into()))
+            .at(at(1).0, at(1).1)
+            .with("p", Wire::from("pos"))
+            .with("octaves", Wire::Const(Lit::I32(5)))
+            .with("lacunarity", Wire::Const(Lit::F32(2.0)))
+            .with("gain", Wire::Const(Lit::F32(0.5))),
+    );
+    for i in 0..30 {
+        let prev = if i == 0 {
+            "fbm".to_string()
+        } else {
+            format!("m{}", i - 1)
+        };
+        g.nodes.push(
+            Node::new(&format!("m{i}"), Op::Mix)
+                .at(at(i + 2).0, at(i + 2).1)
+                .with("a", Wire::from(&prev))
+                .with("b", Wire::Const(Lit::F32(0.2 + 0.02 * i as f32)))
+                .with("t", Wire::Const(Lit::F32(0.5))),
+        );
+    }
+    g.nodes.push(
+        Node::new("out", Op::SurfaceOutput)
+            .at(at(32).0, at(32).1)
+            .with("base_color", Wire::from("m29")),
+    );
+    let text = prism_nodes::write(&g);
+    let Some(mut r) = rig("preview_gpu_cost", &[(path, text.clone())], path) else {
+        return;
+    };
+    r.open(path, &text);
+    let ids: Vec<String> = g
+        .nodes
+        .iter()
+        .filter(|n| n.id != "out")
+        .map(|n| n.id.clone())
+        .collect();
+    r.cmd(PreviewCommand::SetActive(true));
+    r.cmd(PreviewCommand::SetView {
+        path: path.into(),
+        nodes: ids,
+    });
+    r.cmd(PreviewCommand::SetContinuous(true));
+    r.gpu.update_until("32 tiles", 600, |w| {
+        w.resource::<GraphPreviews>().tiles().len() == 32
+    });
+    r.gpu.update_n(60);
+    assert_eq!(r.previews().tiles().len(), 32);
+    // The same atlas camera, K times, each into its own target.
+    let k = 60usize;
+    let mut cams = Vec::new();
+    for i in 0..k {
+        let target =
+            r.gpu
+                .world_mut()
+                .resource_mut::<Assets<Image>>()
+                .add(Image::new_target_texture(
+                    512,
+                    512,
+                    TextureFormat::Rgba8UnormSrgb,
+                    None,
+                ));
+        let cam = r
+            .gpu
+            .world_mut()
+            .spawn((
+                Camera3d::default(),
+                Camera {
+                    order: -150 - i as isize,
+                    is_active: false,
+                    clear_color: ClearColorConfig::Custom(Color::srgb(0.1, 0.1, 0.12)),
+                    ..default()
+                },
+                RenderTarget::Image(ImageRenderTarget {
+                    handle: target,
+                    scale_factor: 1.0,
+                }),
+                Projection::Orthographic(OrthographicProjection {
+                    scaling_mode: ScalingMode::Fixed {
+                        width: 8.0,
+                        height: 8.0,
+                    },
+                    ..OrthographicProjection::default_3d()
+                }),
+                Msaa::Off,
+                DebandDither::Disabled,
+                Tonemapping::None,
+                RenderLayers::layer(prism_inspector_core::graph::ATLAS_LAYER),
+                Transform::from_xyz(4.0, 4.0, 10.0),
+            ))
+            .id();
+        cams.push(cam);
+    }
+    let time = |gpu: &mut GpuTestContext, frames: u32| {
+        gpu.update_n(20);
+        let t = std::time::Instant::now();
+        gpu.update_n(frames);
+        t.elapsed().as_secs_f64() * 1000.0 / frames as f64
+    };
+    let best = |r: &mut Rig, on: bool| {
+        for c in &cams {
+            r.gpu.world_mut().get_mut::<Camera>(*c).unwrap().is_active = on;
+        }
+        (0..3)
+            .map(|_| time(&mut r.gpu, 90))
+            .fold(f64::MAX, f64::min)
+    };
+    let off = best(&mut r, false);
+    // The same cameras looking at an empty layer: what a camera costs by itself (its CPU and a
+    // clear of 512 px), so that the tiles' share can be told apart.
+    for c in &cams {
+        r.gpu
+            .world_mut()
+            .entity_mut(*c)
+            .insert(RenderLayers::layer(20));
+    }
+    let empty = best(&mut r, true);
+    for c in &cams {
+        r.gpu.world_mut().entity_mut(*c).insert(RenderLayers::layer(
+            prism_inspector_core::graph::ATLAS_LAYER,
+        ));
+    }
+    let on = best(&mut r, true);
+    println!(
+        "RESULT atlas gpu: {k} extra atlases (32 tiles, one an fbm3, 512 px each): {off:.3} ms/frame without, {empty:.3} with the cameras on an empty layer, {on:.3} with the tiles: {:.3} ms per atlas with its CPU, {:.3} ms for the tiles (their draw and their pixels) alone",
+        (on - off) / k as f64,
+        (on - empty) / k as f64
+    );
+}

@@ -32,11 +32,11 @@ pub fn preview_enabled() -> bool {
     std::env::var("PRISM_PREVIEW_BENCH").is_ok_and(|v| v == "1")
 }
 
-/// 32 nodes in a 6 by 6 grid: a world position, an `fbm3` of it, and 30 `Mix` nodes chained after
+/// 32 nodes in a 3 by 11 grid (it fits the canvas of this window at a zoom of 0.45): a world position, an `fbm3` of it, and 30 `Mix` nodes chained after
 /// it, all in view at a readable zoom, and an output that reads the last (the shape of the
 /// proposal's "32 visible nodes with an `fbm3` among them").
 pub fn preview_graph() -> Graph {
-    let at = |i: usize| (((i % 6) * 232) as f32, ((i / 6) * 232) as f32);
+    let at = |i: usize| (((i % 3) * 215) as f32, ((i / 3) * 185) as f32);
     let mut g = Graph::new("bench", Kind::Surface);
     let (x, y) = at(0);
     g.nodes.push(Node::new("pos", Op::Input("world_position".into())).at(x, y));
@@ -110,8 +110,6 @@ pub struct Bench {
     frame: u32,
     dt_ms: f32,
     main_ms: f32,
-    /// GPU time of the last frame (the sum of the render spans of the top level), ms.
-    gpu_ms: f32,
     first: Option<Instant>,
 }
 
@@ -129,9 +127,6 @@ enum Step {
 }
 
 pub fn install(app: &mut App) {
-    if preview_enabled() {
-        app.add_plugins(bevy::render::diagnostic::RenderDiagnosticsPlugin);
-    }
     app.insert_resource(WinitSettings {
         focused_mode: UpdateMode::Continuous,
         unfocused_mode: UpdateMode::Continuous,
@@ -142,22 +137,6 @@ pub fn install(app: &mut App) {
         b.dt_ms = t.delta_secs() * 1000.0;
     })
     .add_systems(Update, run)
-    .add_systems(
-        Last,
-        |mut b: ResMut<Bench>, store: Option<Res<bevy::diagnostic::DiagnosticsStore>>| {
-            // The GPU time of the frame: every render span at the top of its camera (`render/<camera>/<pass>`
-            // has depth 3 once the camera is named), summed. Without the diagnostics plugin it stays 0.
-            let Some(store) = store else { return };
-            let mut total = 0.0;
-            for d in store.iter() {
-                let path = d.path().as_str();
-                if path.starts_with("render/") && path.ends_with("/elapsed_gpu") {
-                    total += d.value().unwrap_or(0.0) as f32;
-                }
-            }
-            b.gpu_ms = total;
-        },
-    )
     .add_systems(Last, |mut b: ResMut<Bench>| {
         if let Some(f) = b.first {
             b.main_ms = f.elapsed().as_secs_f32() * 1000.0;
@@ -168,13 +147,12 @@ pub fn install(app: &mut App) {
 fn stats(label: &str, v: &[(f32, f32, f32)]) {
     let mut dt: Vec<f32> = v.iter().map(|x| x.0).collect();
     let mut main: Vec<f32> = v.iter().map(|x| x.1).collect();
-    let gpu: Vec<f32> = v.iter().map(|x| x.2).collect();
     dt.sort_by(f32::total_cmp);
     main.sort_by(f32::total_cmp);
     let pick = |s: &[f32], q: f32| s[((s.len() as f32 - 1.0) * q) as usize];
     let avg = |s: &[f32]| s.iter().sum::<f32>() / s.len().max(1) as f32;
     println!(
-        "RESULT {label}: {} frames | frame ms avg {:.2} p50 {:.2} p95 {:.2} p99 {:.2} | main-world ms avg {:.2} p95 {:.2} | gpu ms avg {:.3}",
+        "RESULT {label}: {} frames | frame ms avg {:.2} p50 {:.2} p95 {:.2} p99 {:.2} | main-world ms avg {:.2} p95 {:.2}",
         v.len(),
         avg(&dt),
         pick(&dt, 0.5),
@@ -182,7 +160,6 @@ fn stats(label: &str, v: &[(f32, f32, f32)]) {
         pick(&dt, 0.99),
         avg(&main),
         pick(&main, 0.95),
-        avg(&gpu),
     );
 }
 
@@ -288,24 +265,22 @@ fn preview_program() -> VecDeque<Step> {
         w.write_message(NodesUiCommand::OpenCanvas);
     })));
     s.push_back(Wait(20));
-    s.push_back(Do(Box::new(|w| view(w, NodeCanvas::request_frame_all))));
-    s.push_back(Wait(60));
     s.push_back(Do(Box::new(|w| {
-        // One look at what the render diagnostics are called.
-        let store = w.resource::<bevy::diagnostic::DiagnosticsStore>();
-        for d in store.iter() {
-            let p = d.path().as_str();
-            if p.starts_with("render/") && p.ends_with("/elapsed_gpu") {
-                println!("DIAG {p} = {:.4} ms", d.value().unwrap_or(0.0));
-            }
-        }
+        view(w, |c| c.set_view(0.45, Vec2::new(10.0, 10.0)));
     })));
+    s.push_back(Wait(60));
     s.push_back(Measure("canvas open, 32 nodes in view, previews off (baseline)".into(), 240));
     s.push_back(Do(Box::new(|w| {
         w.write_message(PreviewCommand::SetEnabled(true));
     })));
     s.push_back(Wait(120));
     s.push_back(Do(Box::new(|w| {
+        let c = {
+            let v = w.resource::<NodesUi>().overlay.map(|o| o.canvas.viewport);
+            v.and_then(|v| w.get::<NodeCanvas>(v))
+                .map(|c| (c.zoom, c.size, c.boxes.len(), c.collapsed(), c.active))
+        };
+        println!("DEBUG canvas {c:?}");
         let p = w.resource::<GraphPreviews>();
         println!(
             "RESULT previews: {} tiles, status {:?}, compiles {}, text changes {}, draws {}",
@@ -365,7 +340,7 @@ fn preview_program() -> VecDeque<Step> {
 
 fn run(world: &mut World) {
     let mut b = std::mem::take(&mut *world.resource_mut::<Bench>());
-    let metrics = (b.dt_ms, b.main_ms, b.gpu_ms);
+    let metrics = (b.dt_ms, b.main_ms, 0.0);
     if b.steps.is_empty() && b.frame == 0 && b.rows.is_none() && b.anim.is_none() {
         b.steps = if preview_enabled() { preview_program() } else { program() };
         b.frame = 1;

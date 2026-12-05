@@ -40,7 +40,10 @@ fn main() -> AppExit {
         DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
                 title: "Prism: graph editor".into(),
-                resolution: (1400, 860).into(),
+                // The thumbnails' bench wants a canvas big enough to show 32 nodes at a readable zoom
+                // (the UI is drawn at a scale of 2 here).
+                resolution: if bench::preview_enabled() { (2800, 1720) } else { (1400, 860) }
+                    .into(),
                 // The cost measurement wants frames that are not paced by the display.
                 present_mode: if bench::enabled() {
                     bevy::window::PresentMode::AutoNoVsync
