@@ -6,9 +6,7 @@
 mod common;
 
 use common::*;
-use prism_nodes::{
-    CompileOptions, Op, Property, Ty, code, compile, default_name, enum_flag, parse, write,
-};
+use prism_nodes::{Op, Property, Ty, code, compile, default_name, enum_flag, parse, write};
 
 fn compile_g4(name: &str) -> (prism_nodes::Graph, prism_nodes::Compiled) {
     let g = graph(&format!("g4/{name}.pgraph"));

@@ -429,3 +429,93 @@ fn the_asset_is_the_golden_graph() {
             .unwrap();
     assert_eq!(asset, golden);
 }
+
+/// A preview material is the graph in a module of its own, `<name>__preview` (proposal §9.1,
+/// answer 14): it draws next to the live material of the same graph, pixel for pixel the same.
+#[prism_test]
+fn a_preview_material_draws_next_to_the_live_one(gpu: &mut GpuTestContext) {
+    setup(gpu);
+    let img = images(gpu);
+    let graph = load::<DynamicSurfaceMaterial>(gpu, GRAPH);
+    let live = gpu
+        .world()
+        .resource::<Assets<DynamicSurfaceMaterial>>()
+        .get(&graph)
+        .unwrap()
+        .clone();
+    let preview = live.previewed();
+    assert_eq!(live.def().module, "graph_data");
+    assert_eq!(preview.def().module, "graph_data__preview");
+    assert_eq!(
+        preview.def().name,
+        "graph_data",
+        "the user module still says `graph_data`"
+    );
+    assert_ne!(preview.def().id(), live.def().id());
+    let (env, vol, layers) = (img.env.clone(), img.vol.clone(), img.layers.clone());
+    let both = gpu.render_preview_with(
+        PreviewScene::SpheresRow,
+        &PreviewSettings::default(),
+        |world, a| {
+            for (i, m) in [live.clone(), preview.clone()].into_iter().enumerate() {
+                let mut m = m;
+                m.set("env", Some(env.clone())).unwrap();
+                m.set("vol", Some(vol.clone())).unwrap();
+                m.set("layers", Some(layers.clone())).unwrap();
+                let h = world
+                    .resource_mut::<Assets<DynamicSurfaceMaterial>>()
+                    .add(m);
+                world.spawn((
+                    Mesh3d(a.sphere.clone()),
+                    DynamicMaterial3d(h),
+                    DynamicInstance::new().with("wetness", 0.5),
+                    // The same place, in two renders below: sphere 0 and sphere 2 are mirrored
+                    // by the scene, so the live and the preview one are compared by value.
+                    a.transforms[i * 2],
+                ));
+            }
+        },
+    );
+    // Each alone, in the other's place: the same picture as together.
+    let only = |gpu: &mut GpuTestContext, m: DynamicSurfaceMaterial, slot: usize| {
+        let (env, vol, layers) = (img.env.clone(), img.vol.clone(), img.layers.clone());
+        gpu.render_preview_with(
+            PreviewScene::SpheresRow,
+            &PreviewSettings::default(),
+            move |world, a| {
+                let mut m = m;
+                m.set("env", Some(env)).unwrap();
+                m.set("vol", Some(vol)).unwrap();
+                m.set("layers", Some(layers)).unwrap();
+                let h = world
+                    .resource_mut::<Assets<DynamicSurfaceMaterial>>()
+                    .add(m);
+                world.spawn((
+                    Mesh3d(a.sphere.clone()),
+                    DynamicMaterial3d(h),
+                    DynamicInstance::new().with("wetness", 0.5),
+                    a.transforms[slot],
+                ));
+            },
+        )
+    };
+    let live_left = only(gpu, live.clone(), 0);
+    let preview_right = only(gpu, preview.clone(), 2);
+    // The left third of `both` is the live sphere, the right third the preview one.
+    let third = |img: &Rgba8Image, from: u32| -> Vec<[u8; 4]> {
+        (0..img.height)
+            .flat_map(|y| (from..from + 85).map(move |x| (x, y)))
+            .map(|(x, y)| img.pixel(x, y))
+            .collect()
+    };
+    assert_eq!(
+        third(&both, 0),
+        third(&live_left, 0),
+        "the live sphere draws as it does alone"
+    );
+    assert_eq!(
+        third(&both, 171),
+        third(&preview_right, 171),
+        "and the preview one too"
+    );
+}

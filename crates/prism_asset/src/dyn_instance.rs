@@ -5,8 +5,8 @@
 //! (`prism_material::instance`). A dynamic material has no Rust type, so the component is one:
 //! [`DynamicInstance`] holds values **by name**, and [`update_dynamic_instances`] encodes them with
 //! the layout of the entity's material (`<Name>Instance`, `storage` layout, the same bytes as the
-//! typed component's `auto_pad` twin) into one array per definition module, at the stable handle
-//! [`instances_handle`]`(module)` the material binds at binding 100. In the shader:
+//! typed component's `auto_pad` twin) into one array per definition module, at a stable handle
+//! derived from the module name that the material binds at binding 100. In the shader:
 //! `<name>::instance_at(in.tag).<field>`. The entities that share a material, a mesh and a
 //! definition stay in one batch.
 //!

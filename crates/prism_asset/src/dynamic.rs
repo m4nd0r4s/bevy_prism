@@ -328,6 +328,20 @@ impl DynamicSurfaceDef {
         self
     }
 
+    /// The suffix of a preview material's module (proposal §9.1, answer 14).
+    pub const PREVIEW_SUFFIX: &'static str = "__preview";
+
+    /// This definition as a **preview** material: the module is `<name>__preview`, so it draws
+    /// next to the live material of the same graph with a layout (and a user module) of its own.
+    #[must_use]
+    pub fn previewed(&self) -> Self {
+        let mut d = self.clone();
+        d.module = format!("{}{}", self.name, Self::PREVIEW_SUFFIX);
+        d.info.name = intern(&d.module);
+        d.rehash();
+        d
+    }
+
     /// This definition in its own module `<name>__<id>` (what two definitions with the same name
     /// and different layouts do, so each draws with its own).
     #[must_use]
@@ -925,6 +939,15 @@ impl DynamicSurfaceMaterial {
             variants,
             instances,
         })
+    }
+
+    /// A copy of this material (values, textures and instance defaults) as a preview: its
+    /// definition is in the module `<name>__preview` ([`DynamicSurfaceDef::previewed`]).
+    #[must_use]
+    pub fn previewed(&self) -> Self {
+        let mut m = self.clone();
+        m.with_def(self.def.previewed());
+        m
     }
 
     /// The same material in the module of `def` (a definition with the same layout, renamed by
@@ -1834,10 +1857,11 @@ fn render_method(l: &Lit) -> Result<RenderMethod, String> {
 
 fn features(l: &Lit) -> Result<SurfaceFeatures, String> {
     let Lit::Tuple(items) = l else {
-        return Err(format!(
-            "`features`: expected a list, `(clearcoat, anisotropy, transmission, subsurface)` \
-             or `()`"
-        ));
+        return Err(
+            "`features`: expected a list, `(clearcoat, anisotropy, transmission, \
+             subsurface)` or `()`"
+                .into(),
+        );
     };
     let mut f = SurfaceFeatures::default();
     for item in items {
@@ -1954,8 +1978,8 @@ const STORAGE_FORMATS: [&str; 17] = [
 /// The variants of an enum declared in data, as the `'static` slice `MatType::Enum` holds (one
 /// per distinct list).
 pub(crate) fn intern_variants(names: &[String]) -> &'static [(&'static str, u32)] {
-    static SET: OnceLock<Mutex<HashMap<Vec<String>, &'static [(&'static str, u32)]>>> =
-        OnceLock::new();
+    type Interned = HashMap<Vec<String>, &'static [(&'static str, u32)]>;
+    static SET: OnceLock<Mutex<Interned>> = OnceLock::new();
     let mut set = SET
         .get_or_init(Default::default)
         .lock()
