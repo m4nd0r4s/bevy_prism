@@ -32,6 +32,8 @@
 
 pub mod command;
 pub mod errors;
+pub mod graph;
+pub mod history;
 pub mod layout;
 pub mod model;
 pub mod pipelines;
@@ -51,6 +53,8 @@ use prism_debug::{DebugReports, NanReport, PixelReport, ThreadReport};
 
 pub use command::{CommandOutcome, InspectorCommand, InspectorPaused, editor_command, set_field};
 pub use errors::{ErrorLog, owner_of_label};
+pub use graph::{GraphEditor, NodesPanelCommand};
+pub use history::{HISTORY_LIMIT, History};
 pub use model::*;
 pub use pipelines::PrismPipelines;
 pub use preview::{MaterialPreview, PREVIEW_LAYER, PreviewScene, PreviewStatus};
@@ -235,6 +239,7 @@ impl Plugin for InspectorCorePlugin {
             );
         pipelines::build(app);
         texel::build(app);
+        graph::build(app);
         // §4.6: quarantine only with the `debug` feature.
         #[cfg(feature = "debug")]
         app.insert_resource(prism_gpu::GpuErrorQuarantine { enabled: true });

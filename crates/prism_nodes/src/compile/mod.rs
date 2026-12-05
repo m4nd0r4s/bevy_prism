@@ -34,7 +34,7 @@ mod stage;
 mod unit;
 
 pub use cond::Cond;
-pub use fix::{FixError, enum_flag, node_types, route_through_custom, shader_def_name};
+pub use fix::{FixError, enum_flag, node_types, route_through_custom, shader_def_name, type_check};
 
 use std::collections::BTreeSet;
 

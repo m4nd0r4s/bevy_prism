@@ -52,14 +52,24 @@ impl std::fmt::Display for FixError {
 
 impl std::error::Error for FixError {}
 
+/// The type of every output of every node, by node id: `(output port, type)`.
+pub type NodeTypes = BTreeMap<String, Vec<(String, Ty)>>;
+
 /// The types of every output of every node of `graph`, as the type pass finds them, by node id
 /// and output port. A node that has an error (or reads one) has no entry. Nodes no output reads
 /// are typed too, which a compile skips.
-pub fn node_types(
+pub fn node_types(graph: &Graph, library: &NodeLibrary, store: &GraphStore) -> NodeTypes {
+    type_check(graph, library, store).0
+}
+
+/// [`node_types`] and the diagnostics the type pass finds on **every** node, including the ones
+/// no output reads (a compile skips those): the editor shows a wire that does not type as soon as
+/// it is made, before the node is connected to anything.
+pub fn type_check(
     graph: &Graph,
     library: &NodeLibrary,
     store: &GraphStore,
-) -> BTreeMap<String, Vec<(String, Ty)>> {
+) -> (NodeTypes, Vec<crate::diag::GraphDiagnostic>) {
     // An enum switch is typed as the nested static switches it compiles to (the first one keeps
     // the node's id), so the editor sees its type too (prism-c9z.49).
     let desugared = desugar_enum_switches(graph).ok().flatten();
@@ -68,7 +78,8 @@ pub fn node_types(
     let all: Vec<usize> = (0..ir.nodes.len()).collect();
     let order = ir.post_order(&all, true);
     ir.types(&order);
-    ir.nodes
+    let types = ir
+        .nodes
         .iter()
         .filter(|n| n.ok && !n.outs.is_empty())
         .map(|n| {
@@ -77,7 +88,8 @@ pub fn node_types(
                 n.outs.iter().map(|o| (o.name.clone(), o.ty)).collect(),
             )
         })
-        .collect()
+        .collect();
+    (types, ir.diags)
 }
 
 fn fresh_id(g: &Graph, base: &str) -> String {

@@ -16,7 +16,8 @@ prism_graph.workspace = true
 prism_compute.workspace = true
 prism_material.workspace = true
 prism_debug.workspace = true
-prism_asset.workspace = true
+prism_asset = { workspace = true, features = ["graph"] }
+prism_nodes.workspace = true
 
 [features]
 # 2D materials in the model (`SurfaceMaterial2d`, `SpriteSurface` and the dynamic 2D material).

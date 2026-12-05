@@ -4708,6 +4708,7 @@ dependencies = [
  "prism_gpu",
  "prism_graph",
  "prism_material",
+ "prism_nodes",
  "prism_shader",
  "prism_test",
 ]

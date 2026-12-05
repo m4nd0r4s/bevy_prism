@@ -348,6 +348,7 @@ impl PaletteItem {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn item(
     key: String,
     title: &str,
@@ -788,13 +789,18 @@ pub fn new_node(graph: &Graph, item: &PaletteItem, at: (f32, f32)) -> Node {
         Item::Call(path) => Op::Call(path.clone()),
         Item::Subgraph(path) => Op::Subgraph(path.clone()),
     };
+    node_for_op(graph, op, item.label.clone(), at)
+}
+
+/// A new node of `op` at `at`, with an id that is free in `graph`: named after the op (`mul`,
+/// `fbm3`, the property it reads, `out` for an output).
+pub fn node_for_op(graph: &Graph, op: Op, label: Option<String>, at: (f32, f32)) -> Node {
     let base = match &op {
         Op::SurfaceOutput | Op::LightOutput | Op::AmbientOutput | Op::VertexOutput => {
             "out".to_string()
         }
         Op::SubOutput(n) => format!("out_{n}"),
-        Op::Const(_) => item
-            .label
+        Op::Const(_) => label
             .as_ref()
             .map_or("value".into(), |l| l.to_ascii_lowercase()),
         Op::Property(n) => n.clone(),
@@ -802,7 +808,7 @@ pub fn new_node(graph: &Graph, item: &PaletteItem, at: (f32, f32)) -> Node {
         other => ops::base_name(other),
     };
     let mut n = Node::new(&fresh_id(graph, &base), op);
-    n.label = item.label.clone();
+    n.label = label;
     n.at = at;
     n
 }

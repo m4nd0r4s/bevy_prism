@@ -85,6 +85,30 @@ impl GraphRegistry {
         });
     }
 
+    /// The editor compiled an edited copy of `path` (`text` is its canonical text, `graph` that
+    /// text read back, so every node knows its line): the same record a load makes, so the
+    /// source map and the diagnostics follow the shader the editor applied. Does not count as a
+    /// load. A failure keeps the previous successful record.
+    pub fn record_edit(&self, path: &str, text: &str, graph: &Graph, compiled: &Compiled) {
+        let mut diags = compiled.diagnostics.clone();
+        for d in &mut diags {
+            if d.file.is_empty() || d.file == path {
+                d.attach_source(path, text);
+            }
+        }
+        self.with(|i| {
+            let s = i.seen.entry(path.to_string()).or_default();
+            if compiled.ok() {
+                s.text = text.into();
+                s.source_map = Arc::new(compiled.source_map.clone());
+                s.nodes = Arc::new(graph.nodes.iter().map(|n| (n.id.clone(), n.src)).collect());
+                s.key = compiled.key;
+                s.wesl = compiled.wesl.as_str().into();
+            }
+            i.compiled.push((path.to_string(), diags));
+        });
+    }
+
     /// A load of `path` that failed before it compiled (it did not parse).
     pub(crate) fn record_failure(&self, path: &str, diags: Vec<GraphDiagnostic>) {
         self.with(|i| {
