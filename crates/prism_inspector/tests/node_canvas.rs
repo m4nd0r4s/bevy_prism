@@ -782,3 +782,393 @@ fn wires_off_screen_do_not_exist() {
     r.gpu.update_n(3);
     assert!(r.wires() > far);
 }
+
+// --- Session G6: controls inside the boxes, keys, groups, notes, reroutes ------------------------
+
+use bevy::input_focus::FocusLost;
+use bevy::ui_widgets::ValueChange;
+use prism_inspector::widgets::node_canvas::controls::NodeControl;
+use prism_inspector::widgets::{VecChange, VecInput};
+use prism_inspector_core::graph::{ControlKind, ControlTarget, Outcome};
+
+const TOOLS: &str = r#"Graph(
+    version: 1,
+    kind: Surface,
+    contract: "surface@1",
+    name: "tools",
+    host: None,
+    settings: (model: Lit, blend: Opaque, cull: Back, double_sided: false, prepass: true, shadows: true),
+    properties: [Variant(name: "fast", ty: Bool, default: false)],
+    nodes: [
+        (id: "a", op: Const(0.5), at: (0, 0)),
+        (id: "v", op: Const((1.0, 0.0, 0.0)), at: (0, 120)),
+        (id: "c", op: Const(Rgba(0.2, 0.4, 0.6, 1.0)), at: (0, 300)),
+        (id: "m", op: Mul, in: (a: From("a"), b: Const(2.0)), at: (320, 0)),
+        (id: "sw", op: Swizzle("xy"), in: (v: From("v")), at: (320, 160)),
+        (id: "mode", op: StaticSwitch("FAST"), in: (on: From("m"), off: Const(0.0)), at: (320, 320)),
+        (id: "out", op: SurfaceOutput, in: (roughness: From("mode")), at: (640, 0)),
+    ],
+)
+"#;
+
+impl Rig {
+    fn control(&mut self, target: ControlTarget) -> Entity {
+        let w = self.gpu.world_mut();
+        let mut q = w.query::<(Entity, &NodeControl)>();
+        q.iter(w)
+            .find(|(_, c)| c.target == target)
+            .map(|(e, _)| e)
+            .unwrap_or_else(|| panic!("no control for {target:?}"))
+    }
+
+    fn lit(&self, node: &str, port: Option<&str>) -> prism_nodes::Lit {
+        let n = self.graph().node(node).unwrap();
+        match port {
+            None => match &n.op {
+                Op::Const(l) => l.clone(),
+                o => panic!("{o:?}"),
+            },
+            Some(p) => match &n.inputs.get(p).unwrap().wire {
+                prism_nodes::Wire::Const(l) => l.clone(),
+                w => panic!("{w:?}"),
+            },
+        }
+    }
+
+    fn hold_shift_cmd(&mut self, code: KeyCode) {
+        self.hold(KeyCode::SuperLeft);
+        self.tap(code);
+        self.release(KeyCode::SuperLeft);
+    }
+}
+
+#[test]
+fn number_vector_color_text_and_choice_controls_inside_a_box_edit_the_graph() {
+    let Some(mut r) = rig("controls", TOOLS) else {
+        return;
+    };
+    // A number: a constant's value. The widget is the same entity before and after the edit (a
+    // node being edited is never rebuilt under the pointer).
+    let a = r.control(ControlTarget::Const { node: "a".into() });
+    r.gpu.world_mut().trigger(ValueChange {
+        source: a,
+        value: 0.8f32,
+        is_final: false,
+    });
+    r.step();
+    r.gpu.world_mut().trigger(ValueChange {
+        source: a,
+        value: 0.9f32,
+        is_final: true,
+    });
+    r.step();
+    assert_eq!(r.lit("a", None), Lit::F32(0.9));
+    assert_eq!(
+        r.control(ControlTarget::Const { node: "a".into() }),
+        a,
+        "the widget survived its own edits"
+    );
+    assert_eq!(
+        r.editor().current().unwrap().depth().0,
+        1,
+        "a drag and its release are one undo step"
+    );
+    // The inline constant of an input.
+    let b = r.control(ControlTarget::Input {
+        node: "m".into(),
+        port: "b".into(),
+    });
+    r.gpu.world_mut().trigger(ValueChange {
+        source: b,
+        value: 3.0f32,
+        is_final: true,
+    });
+    r.step();
+    assert_eq!(r.lit("m", Some("b")), Lit::F32(3.0));
+    // A vector.
+    let v = r.control(ControlTarget::Const { node: "v".into() });
+    r.gpu.world_mut().trigger(VecChange {
+        entity: v,
+        value: bevy::math::Vec4::new(0.0, 1.0, 0.5, 0.0),
+        is_final: true,
+    });
+    r.step();
+    assert_eq!(r.lit("v", None), Lit::Vec(vec![0.0, 1.0, 0.5]));
+    // A color.
+    let c = r.control(ControlTarget::Const { node: "c".into() });
+    r.gpu.world_mut().trigger(ValueChange {
+        source: c,
+        value: Color::linear_rgba(1.0, 0.0, 0.25, 1.0),
+        is_final: true,
+    });
+    r.step();
+    assert_eq!(r.lit("c", None), Lit::Rgba([1.0, 0.0, 0.25, 1.0]));
+    // Text: the mask commits when the field loses the focus.
+    let mask = r.control(ControlTarget::Mask { node: "sw".into() });
+    r.gpu
+        .world_mut()
+        .get_mut::<EditableText>(mask)
+        .unwrap()
+        .editor_mut()
+        .set_text("rg");
+    r.gpu.world_mut().trigger(FocusLost { entity: mask });
+    r.step();
+    assert_eq!(r.graph().node("sw").unwrap().op, Op::Swizzle("rg".into()));
+    // A bad mask is refused, and the field goes back to what the graph has.
+    let depth = r.editor().current().unwrap().depth().0;
+    let mask = r.control(ControlTarget::Mask { node: "sw".into() });
+    r.gpu
+        .world_mut()
+        .get_mut::<EditableText>(mask)
+        .unwrap()
+        .editor_mut()
+        .set_text("xg");
+    r.gpu.world_mut().trigger(FocusLost { entity: mask });
+    r.gpu.update_n(14);
+    assert!(
+        matches!(r.editor().last, Some(Outcome::Rejected(_))),
+        "{:?}",
+        r.editor().last
+    );
+    assert_eq!(
+        r.editor().current().unwrap().depth().0,
+        depth,
+        "a refused edit is no step"
+    );
+    let mask = r.control(ControlTarget::Mask { node: "sw".into() });
+    assert_eq!(
+        r.gpu
+            .world()
+            .get::<EditableText>(mask)
+            .unwrap()
+            .value()
+            .to_string(),
+        "rg",
+        "the field shows what the graph has again"
+    );
+    // The condition is text too.
+    let cond = r.control(ControlTarget::Condition {
+        node: "mode".into(),
+    });
+    r.gpu
+        .world_mut()
+        .get_mut::<EditableText>(cond)
+        .unwrap()
+        .editor_mut()
+        .set_text("FAST && FAST");
+    r.gpu.world_mut().trigger(FocusLost { entity: cond });
+    r.step();
+    assert_eq!(
+        r.graph().node("mode").unwrap().op,
+        Op::StaticSwitch("FAST && FAST".into())
+    );
+    // Undo: the widgets follow the model (the number shows the old value again).
+    for _ in 0..8 {
+        r.send(C::Undo);
+        r.gpu.update_n(2);
+    }
+    r.gpu.update_n(12);
+    assert_eq!(r.lit("a", None), Lit::F32(0.5));
+    let a = r.control(ControlTarget::Const { node: "a".into() });
+    let shown = r.gpu.world().get::<NodeControl>(a).unwrap().shown.clone();
+    assert!(
+        matches!(shown, ControlKind::Number { value, .. } if value == 0.5),
+        "{shown:?}"
+    );
+    // A VecInput row exists for the vector constant.
+    let v = r.control(ControlTarget::Const { node: "v".into() });
+    assert!(r.gpu.world().get::<VecInput>(v).is_some());
+}
+
+#[test]
+fn copy_cut_paste_duplicate_group_note_and_delete_are_keys() {
+    let Some(mut r) = rig("keys", TOOLS) else {
+        return;
+    };
+    // The editor's clipboard is its own buffer here (a test never touches the machine's).
+    r.gpu
+        .world_mut()
+        .insert_resource(prism_inspector_core::graph::GraphClipboard { system: false });
+    let n = r.graph().nodes.len();
+    r.send(C::Select {
+        nodes: vec!["a".into(), "m".into()],
+        extend: false,
+    });
+    r.step();
+    r.hold_shift_cmd(KeyCode::KeyC);
+    assert!(
+        r.editor()
+            .copied
+            .as_deref()
+            .is_some_and(|t| t.starts_with("Graph("))
+    );
+    // Paste at the pointer.
+    r.moved(Vec2::new(500.0, 440.0));
+    r.hold_shift_cmd(KeyCode::KeyV);
+    assert_eq!(r.graph().nodes.len(), n + 2);
+    let pasted: Vec<String> = r.selected();
+    assert_eq!(pasted.len(), 2, "the pasted nodes are selected");
+    // Duplicate.
+    r.hold_shift_cmd(KeyCode::KeyD);
+    assert_eq!(r.graph().nodes.len(), n + 4);
+    // Group the selection: a frame is drawn around its nodes.
+    r.hold_shift_cmd(KeyCode::KeyG);
+    assert_eq!(r.graph().groups.len(), 1);
+    r.gpu.update_n(2);
+    let frame = r.canvas().groups[0].clone();
+    for id in &r.graph().groups[0].nodes {
+        let b = r.canvas().node_box(id).unwrap();
+        assert!(
+            frame.rect.contains(b.pos) && frame.rect.contains(b.pos + b.size),
+            "the frame holds {id}"
+        );
+    }
+    // Cut removes the selection (one step) and Cmd+V brings it back.
+    let count = r.graph().nodes.len();
+    r.hold_shift_cmd(KeyCode::KeyX);
+    assert_eq!(r.graph().nodes.len(), count - 2, "the two selected nodes");
+    assert!(
+        r.graph().groups.is_empty(),
+        "a group whose nodes are gone is gone"
+    );
+    // A note at the pointer, then Delete removes it.
+    r.moved(Vec2::new(100.0, 460.0));
+    r.tap(KeyCode::KeyN);
+    assert_eq!(r.graph().comments.len(), 1);
+    assert_eq!(r.canvas().comments.len(), 1);
+    r.tap(KeyCode::Delete);
+    assert!(r.graph().comments.is_empty());
+    // Undo is one step per key.
+    r.hold(KeyCode::SuperLeft);
+    r.tap(KeyCode::KeyZ);
+    r.release(KeyCode::SuperLeft);
+    assert_eq!(r.graph().comments.len(), 1);
+}
+
+#[test]
+fn double_clicking_a_wire_inserts_a_reroute_at_that_point() {
+    let Some(mut r) = rig("reroute", TOOLS) else {
+        return;
+    };
+    // The wire m -> mode.on, with `mode` moved out of the way so that nothing sits on the wire.
+    r.send(C::Move {
+        nodes: vec![("mode".into(), (520.0, 420.0))],
+        is_final: true,
+    });
+    r.step();
+    let (a, b) = (r.out_pos("m", "out"), r.in_pos("mode", "on"));
+    let mid = prism_inspector::widgets::node_canvas::geom::wire_point(a, b, 0.5);
+    r.press(mid, PointerButton::Primary);
+    r.step();
+    let (e, p, h) = (r.viewport, r.pointer(mid), r.hit(mid));
+    r.gpu.world_mut().trigger(PointerClick {
+        entity: e,
+        pointer: p,
+        button: PointerButton::Primary,
+        hit: h.clone(),
+        duration: Duration::from_millis(60),
+        count: 1,
+    });
+    r.step();
+    assert_eq!(
+        r.selected().len(),
+        0,
+        "a click on a wire selects the wire, not a node"
+    );
+    r.press(mid, PointerButton::Primary);
+    let p2 = r.pointer(mid);
+    r.gpu.world_mut().trigger(PointerClick {
+        entity: e,
+        pointer: p2,
+        button: PointerButton::Primary,
+        hit: h,
+        duration: Duration::from_millis(60),
+        count: 2,
+    });
+    r.step();
+    let reroute = r
+        .graph()
+        .nodes
+        .iter()
+        .find(|n| n.op == Op::Reroute)
+        .expect("a Reroute node")
+        .clone();
+    assert_eq!(
+        r.input_of("mode", "on").as_deref(),
+        Some(reroute.id.as_str())
+    );
+    assert_eq!(r.input_of(&reroute.id, "v").as_deref(), Some("m"));
+    let p = r.canvas().to_canvas(mid);
+    assert!(
+        (reroute.at.0 - p.x).abs() < 40.0 && (reroute.at.1 - p.y).abs() < 40.0,
+        "{:?} vs {p:?}",
+        reroute.at
+    );
+    assert!(r.editor().current().unwrap().ok);
+}
+
+#[test]
+fn group_frames_and_notes_are_hit_selected_moved_and_resized() {
+    let Some(mut r) = rig("frames", TOOLS) else {
+        return;
+    };
+    r.send(C::Group {
+        nodes: vec!["a".into(), "v".into()],
+        title: "inputs".into(),
+    });
+    r.send(C::AddComment {
+        at: (560.0, 380.0),
+        size: (200.0, 120.0),
+        text: "hello".into(),
+    });
+    r.gpu.update_n(3);
+    // Dragging a group's title bar moves its nodes (the frame follows: it is derived).
+    let frame = r.canvas().groups[0].rect;
+    let title = r.canvas().to_view(frame.min + Vec2::new(60.0, 8.0));
+    let before = (r.at("a"), r.at("v"));
+    r.drag(title, title + Vec2::new(0.0, 40.0));
+    let after = (r.at("a"), r.at("v"));
+    assert_eq!(after.0.1 - before.0.1, 40.0);
+    assert_eq!(after.1.1 - before.1.1, 40.0);
+    assert_eq!(r.editor().current().unwrap().selection.group, Some(0));
+    assert_eq!(
+        r.graph().groups[0].nodes,
+        ["a", "v"],
+        "moving never edits a group"
+    );
+    // Dragging a note moves it; its corner resizes it; each gesture is one step.
+    let note = r.canvas().comments[0];
+    let depth = r.editor().current().unwrap().depth().0;
+    let grab = r.canvas().to_view(note.min + Vec2::new(60.0, 30.0));
+    r.drag(grab, grab + Vec2::new(-80.0, 40.0));
+    assert_eq!(r.graph().comments[0].at, (480.0, 424.0));
+    assert_eq!(r.editor().current().unwrap().depth().0, depth + 1);
+    assert_eq!(r.editor().current().unwrap().selection.comment, Some(0));
+    let note = r.canvas().comments[0];
+    let corner = r.canvas().to_view(note.max - Vec2::splat(6.0));
+    r.drag(corner, corner + Vec2::new(40.0, 24.0));
+    assert_eq!(r.graph().comments[0].size, (240.0, 144.0));
+    assert_eq!(r.editor().current().unwrap().depth().0, depth + 2);
+    // Both are editor state: nothing recompiled.
+    let compiles = r.editor().current().unwrap().compiles;
+    r.send(C::SetGroup {
+        index: 0,
+        title: Some("renamed".into()),
+        color: Some(Some("#e05a5a".into())),
+    });
+    r.step();
+    assert_eq!(r.editor().current().unwrap().compiles, compiles);
+    // A node on top of a frame still wins the click.
+    let t = r.title("a");
+    r.click(t);
+    assert_eq!(r.selected(), ["a"]);
+    // Delete with a group selected ungroups; with a note selected deletes the note.
+    r.send(C::SelectGroup { index: Some(0) });
+    r.step();
+    r.tap(KeyCode::Delete);
+    assert!(r.graph().groups.is_empty());
+    r.send(C::SelectComment { index: Some(0) });
+    r.step();
+    r.tap(KeyCode::Delete);
+    assert!(r.graph().comments.is_empty());
+}

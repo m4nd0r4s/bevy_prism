@@ -21,6 +21,8 @@ use crate::widgets::style::{InspectorFonts, TextStyle, bg, border, column, row, 
 pub const MAT_EXT: &str = ".mat.ron";
 /// Extension of a saved particle module (a one-emitter `.vfx.ron`).
 pub const VFX_EXT: &str = ".vfx.ron";
+/// Extension of a saved shader graph.
+pub const GRAPH_EXT: &str = ".pgraph";
 
 /// What the dialog saves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,6 +31,10 @@ pub enum SaveKind {
     Material,
     /// A particle module built in code (a `.vfx.ron`, `prism_vfx::save::save_module_as`).
     VfxModule,
+    /// The open shader graph, written to a new path (a `.pgraph`).
+    Graph,
+    /// A new, empty shader graph at that path (a `.pgraph`).
+    NewGraph,
 }
 
 impl SaveKind {
@@ -36,6 +42,7 @@ impl SaveKind {
         match self {
             Self::Material => MAT_EXT,
             Self::VfxModule => VFX_EXT,
+            Self::Graph | Self::NewGraph => GRAPH_EXT,
         }
     }
 }
@@ -98,6 +105,17 @@ pub fn open(
     for e in existing.iter() {
         commands.entity(e).despawn();
     }
+    spawn_dialog(commands, fonts, material, default_path, kind)
+}
+
+/// The dialog itself (the caller has removed any other).
+pub fn spawn_dialog(
+    commands: &mut Commands,
+    fonts: &InspectorFonts,
+    material: UntypedAssetId,
+    default_path: &str,
+    kind: SaveKind,
+) -> Entity {
     let barrier = commands
         .spawn((
             Node {
@@ -137,6 +155,8 @@ pub fn open(
             match kind {
                 SaveKind::Material => "Save material as",
                 SaveKind::VfxModule => "Save module as",
+                SaveKind::Graph => "Save graph as",
+                SaveKind::NewGraph => "New graph",
             },
             TextStyle::Header,
         ),
@@ -208,6 +228,7 @@ fn on_confirm(
     dialogs: Query<(&SaveAsDialog, &SavePathInput)>,
     inputs: Query<&EditableText>,
     mut out: MessageWriter<InspectorCommand>,
+    mut out_graph: MessageWriter<prism_inspector_core::graph::NodesPanelCommand>,
     mut commands: Commands,
 ) {
     let Some((root, dialog, input)) = dialog_of(ev.entity, &parents, &dialogs) else {
@@ -226,6 +247,12 @@ fn on_confirm(
                 material: dialog.material,
                 path,
             });
+        }
+        SaveKind::Graph => {
+            out_graph.write(prism_inspector_core::graph::NodesPanelCommand::SaveAs { path });
+        }
+        SaveKind::NewGraph => {
+            out_graph.write(prism_inspector_core::graph::NodesPanelCommand::New { path });
         }
         SaveKind::VfxModule => {
             let asset = dialog.material;

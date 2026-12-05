@@ -31,6 +31,7 @@
 //! G6 puts the node's controls inside the box (each input row has a slot for them: [`PortRow`]),
 //! the Problems and Code views read the same model, and G7 draws previews in the box's body.
 
+pub mod controls;
 pub mod geom;
 mod gesture;
 pub mod palette;
@@ -73,6 +74,20 @@ pub enum Gesture {
         base: BTreeSet<String>,
         /// The nodes the last selection command named (a command goes out only when it changes).
         last: Option<BTreeSet<String>>,
+    },
+    /// Moving a sticky note.
+    MoveComment {
+        /// The note's index.
+        index: usize,
+        /// Where it was when the drag began.
+        start: Vec2,
+    },
+    /// Resizing a sticky note by its corner.
+    ResizeComment {
+        /// The note's index.
+        index: usize,
+        /// Its size when the drag began.
+        start: Vec2,
     },
     /// A ghost wire from an output.
     Wire {
@@ -131,12 +146,27 @@ pub struct NodeCanvas {
     pub boxes: Vec<NodeBox>,
     /// The wires, with their ends.
     pub wire_list: Vec<WireInfo>,
+    /// The group frames on the canvas (derived from their nodes).
+    pub groups: Vec<GroupFrame>,
+    /// The sticky notes' rectangles, by the graph's index (canvas units).
+    pub comments: Vec<Rect>,
     pub(crate) press: Option<Press>,
     pub(crate) dragged: bool,
     pub(crate) space: Option<bool>,
     pub(crate) sync: sync::SyncState,
     /// The views of the graphs that were shown, by path.
     pub(crate) views: HashMap<String, (f32, Vec2)>,
+}
+
+/// A group's frame as the canvas draws it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GroupFrame {
+    /// The group's index in the graph's list.
+    pub index: usize,
+    /// The frame (canvas units): its nodes, grown, with the title bar on top.
+    pub rect: Rect,
+    /// The nodes of the group.
+    pub members: Vec<String>,
 }
 
 /// A wire of the graph with its ends (canvas units).
@@ -165,6 +195,11 @@ impl NodeCanvas {
     /// Frames the whole graph on the next frame.
     pub fn request_frame_all(&mut self) {
         self.sync.frame_all = true;
+    }
+
+    /// Frames these nodes on the next frame that knows the layout (a Problems entry was clicked).
+    pub fn request_frame_nodes(&mut self, nodes: Vec<String>) {
+        self.sync.frame_nodes = Some(nodes);
     }
 
     /// Drops a pending [`request_frame_all`](Self::request_frame_all) (a graph opened for the
@@ -362,6 +397,8 @@ pub fn spawn_node_canvas(
         path: None,
         boxes: Vec::new(),
         wire_list: Vec::new(),
+        groups: Vec::new(),
+        comments: Vec::new(),
         press: None,
         dragged: false,
         space: None,
@@ -388,6 +425,7 @@ pub(crate) fn build(app: &mut App) {
                 sync::sync_canvas,
                 sync::sync_overlays,
                 palette::sync_palette,
+                controls::sync_controls,
             )
                 .chain()
                 .before(UiSystems::Prepare),

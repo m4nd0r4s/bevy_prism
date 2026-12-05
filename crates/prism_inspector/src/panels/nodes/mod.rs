@@ -11,17 +11,23 @@
 //! sessions put in the tab (the selected node's controls, Problems, Code, the material preview,
 //! Save), and the overlay's header has a slot for its buttons ([`NodesOverlay::tools`]).
 
+mod tools;
+
 use bevy::feathers::tokens;
 use bevy::input::keyboard::KeyCode;
 use bevy::prelude::*;
-use bevy::ui_widgets::Activate;
+use bevy::ui::Checked;
+use bevy::ui_widgets::{Activate, ValueChange};
 use prism_inspector_core::graph::{
     GraphEditor, NodesPanelCommand, PgraphIndex, RescanPgraph, Session,
 };
-use prism_nodes::{Graph, Property};
+use prism_nodes::Graph;
 
-use super::{InspectorUi, Panel, clear, fill_list};
-use crate::widgets::controls::button;
+pub use self::tools::{CodeLineText, NodesTools, SaveStatusText, ToolsStatusText};
+use super::save_as::{self, SaveKind};
+use super::{InspectorUi, Panel, fill_list};
+use crate::widgets::controls::{button, checkbox};
+use crate::widgets::editing::command_down;
 use crate::widgets::node_canvas::{NodeCanvas, NodeCanvasIds, Palette, spawn_node_canvas};
 use crate::widgets::style::{InspectorFonts, TextStyle, bg, column, row, text};
 use crate::widgets::{VirtualTable, VirtualTableData};
@@ -30,7 +36,7 @@ use crate::widgets::{VirtualTable, VirtualTableData};
 const INSET: f32 = 36.0;
 
 /// Requests to the overlay (a script, a shortcut).
-#[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Message, Clone, Debug, PartialEq, Eq)]
 pub enum NodesUiCommand {
     /// Opens the canvas.
     OpenCanvas,
@@ -40,6 +46,23 @@ pub enum NodesUiCommand {
     ToggleCanvas,
     /// Switches between the inset overlay and the whole area left of the inspector.
     ToggleMaximize,
+    /// Expands the Code view of the Nodes tab and marks the lines of `node` (the selection when
+    /// `None`): the "Show code" action.
+    ShowCode {
+        /// The node to mark.
+        node: Option<String>,
+    },
+    /// Shows or hides the Code view.
+    ToggleCode,
+    /// Opens the canvas and frames `node`.
+    Frame {
+        /// The node.
+        node: String,
+    },
+    /// Opens the "Save as" dialog for the open graph.
+    SaveAsDialog,
+    /// Opens the "New graph" dialog.
+    NewDialog,
 }
 
 /// The overlay's UI state.
@@ -68,20 +91,28 @@ pub struct NodesOverlay {
     status: Entity,
 }
 
-/// The places G6 and G7 put their views in (empty in G5).
+/// The places the tab's views are built in.
 #[derive(Component, Clone, Copy, Debug)]
 pub struct NodesSections {
-    /// The selected node's controls (G6).
+    /// The selected node's controls (or the selected group's or note's).
     pub node: Entity,
-    /// The Problems list (G6).
+    /// The graph's properties, editable.
+    pub properties: Entity,
+    /// The graph's settings, editable.
+    pub settings: Entity,
+    /// The Problems list.
     pub problems: Entity,
-    /// The generated code (G6).
+    /// The generated code.
     pub code: Entity,
     /// The material preview (G7).
     pub preview: Entity,
-    /// Save and its status (G6).
+    /// Save and its status.
     pub save: Entity,
 }
+
+/// The "compile paused" checkbox of the button bar.
+#[derive(Component)]
+pub struct PauseCheckbox;
 
 /// The line with a graph's name and kind in the detail pane.
 #[derive(Component)]
@@ -94,53 +125,6 @@ pub struct NodesStatusText;
 /// The pane's undo and redo hint.
 #[derive(Component)]
 pub struct NodesHistoryText;
-
-fn property_line(p: &Property) -> String {
-    match p {
-        Property::Param {
-            name, ty, default, ..
-        } => format!("Param    {name}: {} = {}", ty.name(), default.ron()),
-        Property::Texture {
-            name,
-            dim,
-            optional,
-            ..
-        } => format!(
-            "Texture  {name}: {}{}",
-            dim.name(),
-            if *optional { " (optional)" } else { "" }
-        ),
-        Property::Variant {
-            name,
-            ty,
-            values,
-            default,
-            ..
-        } => {
-            if values.is_empty() {
-                format!("Variant  {name}: {} = {}", ty.name(), default.ron())
-            } else {
-                format!(
-                    "Variant  {name}: {} [{}] = {}",
-                    ty.name(),
-                    values.join(" | "),
-                    default.ron()
-                )
-            }
-        }
-        Property::Instance {
-            name, ty, default, ..
-        } => format!("Instance {name}: {} = {}", ty.name(), default.ron()),
-        Property::Global { name, fields, .. } => format!(
-            "Global   {name} ({})",
-            fields
-                .iter()
-                .map(|(n, t)| format!("{n}: {}", t.name()))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-    }
-}
 
 fn graph_title(g: &Graph, path: &str) -> String {
     if g.name.is_empty() {
@@ -211,10 +195,34 @@ pub(crate) fn attach(world: &mut World) {
             NodesStatusText,
             ChildOf(detail),
         ));
-        let bar = c.spawn((row(6.0), ChildOf(detail))).id();
+        let bar = c
+            .spawn((
+                Node {
+                    flex_wrap: FlexWrap::Wrap,
+                    row_gap: Val::Px(4.0),
+                    ..row(6.0)
+                },
+                ChildOf(detail),
+            ))
+            .id();
         button(&mut c, bar, "Open canvas", true).observe(
             |_: On<Activate>, mut out: MessageWriter<NodesUiCommand>| {
                 out.write(NodesUiCommand::OpenCanvas);
+            },
+        );
+        button(&mut c, bar, "Save (Cmd+S)", false).observe(
+            |_: On<Activate>, mut out: MessageWriter<NodesPanelCommand>| {
+                out.write(NodesPanelCommand::Save);
+            },
+        );
+        button(&mut c, bar, "Save as…", false).observe(
+            |_: On<Activate>, mut out: MessageWriter<NodesUiCommand>| {
+                out.write(NodesUiCommand::SaveAsDialog);
+            },
+        );
+        button(&mut c, bar, "New graph…", false).observe(
+            |_: On<Activate>, mut out: MessageWriter<NodesUiCommand>| {
+                out.write(NodesUiCommand::NewDialog);
             },
         );
         button(&mut c, bar, "Undo", false).observe(
@@ -232,37 +240,44 @@ pub(crate) fn attach(world: &mut World) {
                 out.write(RescanPgraph);
             },
         );
+        checkbox(&mut c, bar, "Pause compile", false)
+            .insert(PauseCheckbox)
+            .observe(
+                |ev: On<ValueChange<bool>>, mut out: MessageWriter<NodesPanelCommand>| {
+                    out.write(NodesPanelCommand::SetPaused { paused: ev.value });
+                },
+            );
         c.spawn((
             text(&fonts, "", TextStyle::MonoDim),
             NodesHistoryText,
             ChildOf(detail),
         ));
-        // The properties, rebuilt when the graph changes (`update`).
+        c.spawn((
+            text(&fonts, "", TextStyle::Mono),
+            SaveStatusText,
+            ChildOf(detail),
+        ));
         let section = |c: &mut Commands, name: &str| {
             c.spawn((
-                Node { ..column(3.0) },
+                Node { ..column(4.0) },
                 ChildOf(detail),
                 Name::new(format!("prism_inspector: nodes {name}")),
             ))
             .id()
         };
-        let props = section(&mut c, "properties");
         let sections = NodesSections {
             node: section(&mut c, "node controls"),
+            properties: section(&mut c, "properties"),
+            settings: section(&mut c, "settings"),
             problems: section(&mut c, "problems"),
             code: section(&mut c, "code"),
             preview: section(&mut c, "preview"),
             save: section(&mut c, "save"),
         };
-        c.entity(props).insert(PropertiesPane);
         c.entity(detail).insert(sections);
     }
     q.apply(world);
 }
-
-/// The container the properties are listed in.
-#[derive(Component)]
-pub struct PropertiesPane;
 
 /// Row `row` of the list activated: opens that graph.
 pub(crate) fn select_row(world: &mut World, row: u64) {
@@ -279,17 +294,23 @@ pub(crate) fn update(
     mut nodes_ui: ResMut<NodesUi>,
     editor: Res<GraphEditor>,
     index: Res<PgraphIndex>,
-    fonts: Res<InspectorFonts>,
     mut tables: Query<(&mut VirtualTable, &mut VirtualTableData)>,
-    children: Query<&Children>,
-    pane: Query<Entity, With<PropertiesPane>>,
     mut texts: ParamSet<(
         Query<&mut Text, With<NodesHeaderText>>,
         Query<&mut Text, With<NodesStatusText>>,
         Query<&mut Text, With<NodesHistoryText>>,
     )>,
-    mut built: Local<Option<(String, u64, u64)>>,
+    mut pause: Query<(Entity, Has<Checked>), With<PauseCheckbox>>,
 ) {
+    for (e, checked) in &mut pause {
+        if checked != editor.paused {
+            if editor.paused {
+                commands.entity(e).insert(Checked);
+            } else {
+                commands.entity(e).remove::<Checked>();
+            }
+        }
+    }
     let Some(list) = ui.list(Panel::Nodes) else {
         return;
     };
@@ -356,28 +377,6 @@ pub(crate) fn update(
     {
         t.0 = hist;
     }
-    // The properties: rebuilt when another graph opens (a property cannot change in G5).
-    let key = (
-        s.path.clone(),
-        index.generation,
-        s.graph.properties.len() as u64,
-    );
-    if built.as_ref() == Some(&key) {
-        return;
-    }
-    *built = Some(key);
-    let Ok(pane) = pane.single() else { return };
-    clear(&mut commands, &children, pane);
-    commands.spawn((text(&fonts, "Properties", TextStyle::Header), ChildOf(pane)));
-    if s.graph.properties.is_empty() {
-        commands.spawn((text(&fonts, "(none)", TextStyle::Dim), ChildOf(pane)));
-    }
-    for p in &s.graph.properties {
-        commands.spawn((
-            text(&fonts, property_line(p), TextStyle::Mono),
-            ChildOf(pane),
-        ));
-    }
 }
 
 /// Builds the overlay on first use: a header, and the canvas filling the rest.
@@ -427,6 +426,26 @@ fn build_overlay(world: &mut World) {
             ChildOf(header),
         ));
         let tools = c.spawn((row(6.0), ChildOf(header))).id();
+        button(&mut c, tools, "Save (Cmd+S)", true).observe(
+            |_: On<Activate>, mut out: MessageWriter<NodesPanelCommand>| {
+                out.write(NodesPanelCommand::Save);
+            },
+        );
+        button(&mut c, tools, "Note (N)", false).observe(
+            |_: On<Activate>,
+             canvases: Query<&NodeCanvas>,
+             mut out: MessageWriter<NodesPanelCommand>| {
+                if let Some(cv) = canvases.iter().find(|c| c.active) {
+                    let p = cv.to_canvas(cv.size * 0.5);
+                    let snap = crate::widgets::node_canvas::geom::snap;
+                    out.write(NodesPanelCommand::AddComment {
+                        at: (snap(p.x - 100.0), snap(p.y - 48.0)),
+                        size: (200.0, 96.0),
+                        text: "Note".into(),
+                    });
+                }
+            },
+        );
         button(&mut c, tools, "Frame all (A)", false).observe(
             |_: On<Activate>, mut canvases: Query<&mut NodeCanvas>| {
                 for mut cv in &mut canvases {
@@ -471,6 +490,60 @@ fn apply_ui_commands(world: &mut World) {
             NodesUiCommand::ToggleMaximize => {
                 let m = !world.resource::<NodesUi>().maximized;
                 world.resource_mut::<NodesUi>().maximized = m;
+            }
+            NodesUiCommand::ShowCode { node } => {
+                let mut t = world.resource_mut::<NodesTools>();
+                t.code_open = true;
+                t.code_focus = node.map(|n| [n].into());
+            }
+            NodesUiCommand::ToggleCode => {
+                let mut t = world.resource_mut::<NodesTools>();
+                t.code_open = !t.code_open;
+            }
+            NodesUiCommand::Frame { node } => {
+                set_canvas(world, true);
+                let viewport = world
+                    .resource::<NodesUi>()
+                    .overlay
+                    .map(|o| o.canvas.viewport);
+                if let Some(mut c) = viewport.and_then(|v| world.get_mut::<NodeCanvas>(v)) {
+                    c.request_frame_nodes(vec![node]);
+                }
+            }
+            NodesUiCommand::SaveAsDialog | NodesUiCommand::NewDialog => {
+                let new = c == NodesUiCommand::NewDialog;
+                let default = {
+                    let editor = world.resource::<GraphEditor>();
+                    match editor.current() {
+                        Some(s) if !new => s.path.replace(".pgraph", "_copy.pgraph"),
+                        _ => "materials/new_graph.pgraph".to_string(),
+                    }
+                };
+                let fonts = world.resource::<InspectorFonts>().clone();
+                let mut q = bevy::ecs::world::CommandQueue::default();
+                {
+                    let mut commands = Commands::new(&mut q, world);
+                    let existing: Vec<Entity> = world
+                        .try_query_filtered::<Entity, With<save_as::SaveAsDialog>>()
+                        .map(|mut q| q.iter(world).collect())
+                        .unwrap_or_default();
+                    for e in existing {
+                        commands.entity(e).despawn();
+                    }
+                    let barrier = save_as::spawn_dialog(
+                        &mut commands,
+                        &fonts,
+                        bevy::asset::AssetId::<Image>::default().untyped(),
+                        &default,
+                        if new {
+                            SaveKind::NewGraph
+                        } else {
+                            SaveKind::Graph
+                        },
+                    );
+                    let _ = barrier;
+                }
+                q.apply(world);
             }
         }
     }
@@ -570,17 +643,41 @@ fn overlay_keys(
     }
 }
 
+/// Cmd + S saves the open graph while the Nodes tab is shown (the canvas has its own key).
+fn tab_keys(
+    keys: Option<Res<ButtonInput<KeyCode>>>,
+    ui: Res<InspectorUi>,
+    nodes_ui: Res<NodesUi>,
+    mut out: MessageWriter<NodesPanelCommand>,
+) {
+    let cmd = command_down(&keys);
+    let Some(keys) = keys else { return };
+    if cmd
+        && ui.open
+        && ui.panel == Panel::Nodes
+        && !nodes_ui.canvas_open
+        && keys.just_pressed(KeyCode::KeyS)
+    {
+        out.write(NodesPanelCommand::Save);
+    }
+}
+
 pub(crate) fn build(app: &mut App) {
     use crate::widgets::node_canvas::palette::palette_keys;
     app.init_resource::<NodesUi>()
+        .init_resource::<NodesTools>()
         .add_message::<NodesUiCommand>()
         .add_systems(
             Update,
             (
                 apply_ui_commands,
+                tab_keys,
                 overlay_keys.before(palette_keys),
                 sync_overlay,
+                tools::finish_pending,
+                tools::report_outcome,
             )
                 .chain(),
-        );
+        )
+        .add_systems(PostUpdate, tools::update_tools);
 }

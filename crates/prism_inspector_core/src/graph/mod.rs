@@ -14,6 +14,7 @@ mod code;
 mod controls;
 mod editor;
 mod problems;
+mod properties;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -35,12 +36,17 @@ use prism_nodes::{Dependency, Graph, LightModule, dependencies, parse};
 
 pub use code::{CodeLine, CodeView, code_view, merge_classes, merged_with};
 pub use controls::{
-    Control, ControlKind, ControlTarget, ControlValue, control_command, control_type, node_controls,
+    Control, ControlKind, ControlTarget, ControlValue, GROUP_COLORS, Pickers, control_command,
+    control_command_with, control_type, current_control, node_controls, panel_command, panel_control,
 };
 use editor::compile_graph;
 pub use editor::{
     DEBOUNCE_SECS, EditEnv, GraphEditor, NodesPanelCommand, Outcome, Pending, Saved, Selection,
     Session, Source, Target, WireRef, has_comments, valid_swizzle, wires_of,
+};
+pub use properties::{
+    BLENDS, CULLS, MODELS, NORMAL_SPACES, PropertyPart, RENDER_METHODS, SettingsPart, VARIANT_TYPES,
+    blend_index, default_control, edit_property, edit_settings, model_index,
 };
 pub use problems::{Fix, Problem, ProblemSource, counts, problems};
 

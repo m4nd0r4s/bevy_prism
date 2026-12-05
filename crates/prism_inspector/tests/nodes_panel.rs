@@ -144,10 +144,19 @@ fn the_tab_lists_graphs_opens_one_and_the_canvas_overlay_opens_and_closes_with_e
         let mut q = w.query::<&Text>();
         texts.extend(q.iter(w).map(|t| t.0.clone()));
     }
-    assert!(
-        texts.iter().any(|t| t.contains("tint: Color")),
-        "properties are shown"
-    );
+    // (The properties are editable now: each has a name field, a type, a default and a range.)
+    assert!(texts.iter().any(|t| t == "Properties"));
+    let names: Vec<String> = {
+        let w = gpu.world_mut();
+        let mut q = w.query::<&prism_inspector::widgets::node_canvas::controls::NodeControl>();
+        q.iter(w)
+            .filter_map(|c| match &c.target {
+                prism_inspector_core::graph::ControlTarget::PropName { name } => Some(name.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(names, ["tint", "gain"], "one name field per property");
     assert!(
         texts.iter().any(|t| t.contains("2 nodes · 1 wires")),
         "the status line"

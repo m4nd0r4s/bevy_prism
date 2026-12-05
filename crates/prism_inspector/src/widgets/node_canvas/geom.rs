@@ -15,7 +15,7 @@ pub const NODE_W: f32 = 180.0;
 /// Height of the title bar.
 pub const HEADER_H: f32 = 26.0;
 /// Height of a port row.
-pub const ROW_H: f32 = 20.0;
+pub const ROW_H: f32 = 24.0;
 /// Space under the last row.
 pub const PAD_BOTTOM: f32 = 6.0;
 /// Radius of a port dot.
@@ -176,6 +176,39 @@ pub enum Hit {
     Node(usize),
     /// A wire (index into the wire list).
     Wire(usize),
+    /// The title bar of a group's frame (index into the group list).
+    Group(usize),
+    /// A sticky note (index into the graph's comments).
+    Comment(usize),
+    /// The resize corner of a sticky note.
+    CommentResize(usize),
+}
+
+/// Space between a group's nodes and its frame.
+pub const GROUP_PAD: f32 = 18.0;
+/// Height of a group's title bar (above the frame's nodes).
+pub const GROUP_TITLE_H: f32 = 24.0;
+/// Side of a sticky note's resize corner.
+pub const RESIZE_HANDLE: f32 = 16.0;
+
+/// The frame of a group: the box that holds its nodes, grown by [`GROUP_PAD`] with the title bar on
+/// top. **Derived**: moving a node never edits a group. `None` when no member is on the canvas.
+pub fn group_rect(nodes: &[NodeBox], members: &[String], collapsed: bool) -> Option<Rect> {
+    let r = bounds_of(nodes.iter().filter(|b| members.contains(&b.id)), collapsed)?;
+    Some(Rect::from_corners(
+        r.min - Vec2::new(GROUP_PAD, GROUP_PAD + GROUP_TITLE_H),
+        r.max + Vec2::splat(GROUP_PAD),
+    ))
+}
+
+/// The title bar of a group frame `r`.
+pub fn group_title_rect(r: Rect) -> Rect {
+    Rect::from_corners(r.min, Vec2::new(r.max.x, r.min.y + GROUP_TITLE_H))
+}
+
+/// The resize corner of a note `r`.
+pub fn resize_rect(r: Rect) -> Rect {
+    Rect::from_corners(r.max - Vec2::splat(RESIZE_HANDLE), r.max)
 }
 
 /// What is under the canvas point `p`: a port first (they stick out of the box), then a node (the
@@ -186,6 +219,21 @@ pub fn hit_test(
     p: Vec2,
     nodes: &[NodeBox],
     wires: &[(Vec2, Vec2)],
+    zoom: f32,
+    collapsed: bool,
+) -> Hit {
+    hit_test_frames(p, nodes, wires, &[], &[], zoom, collapsed)
+}
+
+/// [`hit_test`] with the group frames (their title bars: `groups` holds each group's frame) and
+/// the sticky notes (`comments`). Order: ports, nodes, a note's resize corner, a note, wires, a
+/// group's title bar (notes and groups are drawn behind the nodes).
+pub fn hit_test_frames(
+    p: Vec2,
+    nodes: &[NodeBox],
+    wires: &[(Vec2, Vec2)],
+    groups: &[Rect],
+    comments: &[Rect],
     zoom: f32,
     collapsed: bool,
 ) -> Hit {
@@ -209,6 +257,14 @@ pub fn hit_test(
             return Hit::Node(n);
         }
     }
+    for (i, r) in comments.iter().enumerate().rev() {
+        if resize_rect(*r).contains(p) {
+            return Hit::CommentResize(i);
+        }
+        if r.contains(p) {
+            return Hit::Comment(i);
+        }
+    }
     let tol = (WIRE_HIT_PX / zoom).max(3.0);
     let mut best: Option<(usize, f32)> = None;
     for (i, (a, b)) in wires.iter().enumerate() {
@@ -217,10 +273,15 @@ pub fn hit_test(
             best = Some((i, d));
         }
     }
-    match best {
-        Some((i, _)) => Hit::Wire(i),
-        None => Hit::Empty,
+    if let Some((i, _)) = best {
+        return Hit::Wire(i);
     }
+    for (i, r) in groups.iter().enumerate().rev() {
+        if group_title_rect(*r).contains(p) {
+            return Hit::Group(i);
+        }
+    }
+    Hit::Empty
 }
 
 /// The horizontal tangent of a wire from `a` to `b`: half the horizontal gap, at least 60.

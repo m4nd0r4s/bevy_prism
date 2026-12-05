@@ -212,7 +212,12 @@ pub fn problems(
         }
     }
     if let Some(lib) = library {
-        for p in library_problems(lib) {
+        // The notes of the built-in libraries are curated; the ones of the user's own modules
+        // (`package::..`) are what the author needs to see. Errors are always shown.
+        for p in library_problems(lib)
+            .into_iter()
+            .filter(|p| !p.note || p.module.starts_with("package::"))
+        {
             push(
                 Problem {
                     severity: if p.note {

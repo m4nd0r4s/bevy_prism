@@ -1238,3 +1238,182 @@ fn the_code_view_marks_the_selected_nodes_lines_and_the_ones_merged_with_them() 
     let view = code_view(e.current().unwrap(), None);
     assert!(view.stale || e.current().unwrap().ok);
 }
+
+// -- Editing a property or the settings, as functions ------------------------------------------
+
+use prism_inspector_core::graph::{
+    PropertyPart, SettingsPart, default_control, edit_property, edit_settings, model_index,
+};
+
+#[test]
+fn a_property_is_edited_part_by_part_and_a_bad_value_is_refused() {
+    let p = new_property("Param", "gain", Ty::F32).unwrap();
+    // The default, as a control and back.
+    assert!(matches!(default_control(&p), Some(ControlKind::Number { value, .. }) if value == 0.0));
+    let q = edit_property(&p, PropertyPart::Default, ControlValue::Number(2.5)).unwrap();
+    assert!(matches!(&q, Property::Param { default: Lit::F32(x), .. } if *x == 2.5));
+    // The range: the end that moves drags the other one along when they would cross.
+    let q = edit_property(&q, PropertyPart::Max, ControlValue::Number(4.0)).unwrap();
+    let q = edit_property(&q, PropertyPart::Min, ControlValue::Number(-1.0)).unwrap();
+    assert!(
+        matches!(&q, Property::Param { ui: Some(prism_nodes::Ui::Range(a, b)), .. } if (*a, *b) == (-1.0, 4.0))
+    );
+    let q2 = edit_property(&q, PropertyPart::Min, ControlValue::Number(9.0)).unwrap();
+    assert!(
+        matches!(&q2, Property::Param { ui: Some(prism_nodes::Ui::Range(a, b)), .. } if (*a, *b) == (9.0, 9.0))
+    );
+    // Retyping resets the default and drops the range; the same type changes nothing.
+    let v3 = edit_property(&q, PropertyPart::Type, ControlValue::Choice(2)).unwrap();
+    assert!(
+        matches!(&v3, Property::Param { ty, default: Lit::Vec(v), ui: None, .. } if *ty == Ty::VEC3 && v.len() == 3)
+    );
+    assert_eq!(
+        edit_property(&q, PropertyPart::Type, ControlValue::Choice(0)).unwrap(),
+        q
+    );
+    assert!(edit_property(&q, PropertyPart::Type, ControlValue::Choice(99)).is_none());
+    // A vector default keeps its width; a number for a vector is refused.
+    let v = edit_property(
+        &v3,
+        PropertyPart::Default,
+        ControlValue::Vec(Vec4::new(1.0, 2.0, 3.0, 4.0)),
+    )
+    .unwrap();
+    assert!(matches!(&v, Property::Param { default: Lit::Vec(d), .. } if *d == [1.0, 2.0, 3.0]));
+    assert!(edit_property(&v3, PropertyPart::Default, ControlValue::Number(1.0)).is_none());
+    // A range only belongs to a float.
+    assert!(edit_property(&v3, PropertyPart::Min, ControlValue::Number(0.0)).is_none());
+    // A texture: dimension and optional.
+    let t = new_property("Texture", "albedo", Ty::F32).unwrap();
+    let t = edit_property(&t, PropertyPart::Dim, ControlValue::Choice(2)).unwrap();
+    assert!(matches!(&t, Property::Texture { dim, .. } if *dim == prism_nodes::Dim::Cube));
+    let t = edit_property(&t, PropertyPart::Optional, ControlValue::Bool(true)).unwrap();
+    assert!(matches!(&t, Property::Texture { optional: true, .. }));
+    // A variant becomes an enum from a list of names; its default is an index.
+    let var = new_property("Variant", "quality", Ty::BOOL).unwrap();
+    let e = edit_property(
+        &var,
+        PropertyPart::Values,
+        ControlValue::Text("Low, Medium ,High".into()),
+    )
+    .unwrap();
+    assert!(
+        matches!(&e, Property::Variant { values, ty, default: Lit::U32(0), .. } if values == &["Low", "Medium", "High"] && *ty == Ty::U32)
+    );
+    assert!(matches!(
+        default_control(&e),
+        Some(ControlKind::Choice {
+            selected: Some(0),
+            ..
+        })
+    ));
+    let e = edit_property(&e, PropertyPart::Default, ControlValue::Choice(2)).unwrap();
+    assert!(matches!(
+        &e,
+        Property::Variant {
+            default: Lit::U32(2),
+            ..
+        }
+    ));
+    // Shrinking the list keeps the default in range; repeats and bad names are refused.
+    let e = edit_property(
+        &e,
+        PropertyPart::Values,
+        ControlValue::Text("Low, High".into()),
+    )
+    .unwrap();
+    assert!(matches!(
+        &e,
+        Property::Variant {
+            default: Lit::U32(0),
+            ..
+        }
+    ));
+    assert!(edit_property(&e, PropertyPart::Values, ControlValue::Text("A, A".into())).is_none());
+    assert!(edit_property(&e, PropertyPart::Values, ControlValue::Text("9x".into())).is_none());
+    let plain = edit_property(&e, PropertyPart::Values, ControlValue::Text("".into())).unwrap();
+    assert!(
+        matches!(&plain, Property::Variant { values, ty, .. } if values.is_empty() && *ty == Ty::BOOL)
+    );
+    // An instance value has a type and a default.
+    let i = new_property("Instance", "wet", Ty::F32).unwrap();
+    let i = edit_property(&i, PropertyPart::Default, ControlValue::Number(0.3)).unwrap();
+    assert!(matches!(&i, Property::Instance { default: Lit::F32(x), .. } if *x == 0.3));
+}
+
+#[test]
+fn settings_are_edited_field_by_field_with_the_light_graph_picker() {
+    let (e, _) = open(GRAPH);
+    let s = e.current().unwrap().graph.settings.clone();
+    assert_eq!(model_index(&s.model), 1, "Unlit");
+    let lights = vec![
+        "materials/lights/toon.pgraph".to_string(),
+        "materials/lights/rim.pgraph".to_string(),
+    ];
+    let mods = vec!["materials/toon_light.wesl".to_string()];
+    let ed = |s: &prism_nodes::Settings, p: SettingsPart, v: ControlValue| {
+        edit_settings(s, p, v, &lights, &mods)
+    };
+    // The model, then the light graph picker only means something for `Graph`.
+    let g = ed(&s, SettingsPart::Model, ControlValue::Choice(6)).unwrap();
+    assert_eq!(g.model, Model::Graph(None));
+    let g = ed(&g, SettingsPart::LightGraph, ControlValue::Choice(2)).unwrap();
+    assert_eq!(
+        g.model,
+        Model::Graph(Some("materials/lights/rim.pgraph".into()))
+    );
+    // Choosing the model `Graph` again keeps the path; `0` is "this graph's own chains".
+    assert_eq!(
+        ed(&g, SettingsPart::Model, ControlValue::Choice(6))
+            .unwrap()
+            .model,
+        g.model
+    );
+    assert_eq!(
+        ed(&g, SettingsPart::LightGraph, ControlValue::Choice(0))
+            .unwrap()
+            .model,
+        Model::Graph(None)
+    );
+    assert!(ed(&g, SettingsPart::LightGraph, ControlValue::Choice(9)).is_none());
+    // A hand-written light module makes the model `Custom`.
+    let c = ed(&s, SettingsPart::LightModule, ControlValue::Choice(1)).unwrap();
+    assert_eq!(c.model, Model::Custom);
+    assert_eq!(
+        c.light,
+        Some(prism_nodes::LightRef::Wesl(
+            "materials/toon_light.wesl".into()
+        ))
+    );
+    // Blend keeps the cutoff of `Masked` and only edits it while masked.
+    assert!(ed(&s, SettingsPart::Cutoff, ControlValue::Number(0.3)).is_none());
+    let m = ed(&s, SettingsPart::Blend, ControlValue::Choice(1)).unwrap();
+    assert_eq!(m.blend, Blend::Masked(0.5));
+    let m = ed(&m, SettingsPart::Cutoff, ControlValue::Number(0.25)).unwrap();
+    assert_eq!(m.blend, Blend::Masked(0.25));
+    assert_eq!(
+        ed(&m, SettingsPart::Blend, ControlValue::Choice(1))
+            .unwrap()
+            .blend,
+        Blend::Masked(0.25)
+    );
+    // Flags, features, the root keys.
+    let f = ed(&s, SettingsPart::DoubleSided, ControlValue::Bool(true)).unwrap();
+    let f = ed(
+        &f,
+        SettingsPart::Feature("clearcoat"),
+        ControlValue::Bool(true),
+    )
+    .unwrap();
+    let f = ed(&f, SettingsPart::DepthWrite, ControlValue::Bool(false)).unwrap();
+    let f = ed(&f, SettingsPart::RenderMethod, ControlValue::Choice(2)).unwrap();
+    let f = ed(&f, SettingsPart::SortBias, ControlValue::Number(3.0)).unwrap();
+    assert!(f.double_sided && f.features.clearcoat && !f.depth_write && f.sort_bias == 3.0);
+    assert_eq!(f.render_method, prism_nodes::RenderMethod::Deferred);
+    assert!(ed(&f, SettingsPart::Feature("nope"), ControlValue::Bool(true)).is_none());
+    assert!(
+        ed(&f, SettingsPart::Fog, ControlValue::Number(1.0)).is_none(),
+        "a number is not a flag"
+    );
+    assert!(ed(&f, SettingsPart::SortBias, ControlValue::Number(f32::NAN)).is_none());
+}

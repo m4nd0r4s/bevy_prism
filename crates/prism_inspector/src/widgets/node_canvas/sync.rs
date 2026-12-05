@@ -14,15 +14,18 @@ use bevy::ui::{ComputedNode, ComputedUiRenderTargetInfo, UiScale, UiTransform};
 use bevy::window::PrimaryWindow;
 use prism_asset::NodeLibrary;
 use prism_inspector_core::graph::{
-    GraphEditor, PgraphIndex, Session, Source, Target, edit_env, wires_of,
+    Control, ControlKind, ControlTarget, GraphEditor, PgraphIndex, Session, Source, Target,
+    edit_env, node_controls, wires_of,
 };
 use prism_nodes::edit::{Accepts, InPort, short_ty};
 use prism_nodes::{Lit, Node as GNode, Op, Ty, Wire};
 
+use super::controls::{shape, spawn_control};
 use super::geom::{self, NODE_W, NodeBox, PortView};
 use super::wire::{GridMaterial, GridUniform, WireMaterial, WireUniform};
 use super::{
-    Gesture, NodeBody, NodeCanvas, NodeView, PortDot, PortRow, WireInfo, WireView, type_color,
+    Gesture, GroupFrame, NodeBody, NodeCanvas, NodeView, PortDot, PortRow, WireInfo, WireView,
+    type_color,
 };
 use crate::widgets::style::InspectorFonts;
 
@@ -40,8 +43,13 @@ pub(crate) struct SyncState {
     ghost: Option<Entity>,
     ghost_hash: u64,
     highlighted: bool,
+    /// The entities of the group frames and sticky notes, and what they were drawn for.
+    frames: Vec<Entity>,
+    frames_key: Option<(String, u64, bool, u64)>,
     /// Frame the whole graph on the next sync that knows the viewport's size.
     pub(crate) frame_all: bool,
+    /// Frame these nodes on the next sync that has their boxes.
+    pub(crate) frame_nodes: Option<Vec<String>>,
 }
 
 struct NodeEntry {
@@ -71,6 +79,41 @@ struct NodeInfo {
     inputs: Vec<InRow>,
     outputs: Vec<(String, Option<Ty>)>,
     value: Option<(String, Option<[f32; 4]>)>,
+    /// Controls drawn inside the box (their values are not part of what the box shows).
+    controls: Vec<BoxControl>,
+    /// Ports that have a problem.
+    bad_ports: Vec<String>,
+}
+
+/// Where a control sits in the box.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Slot {
+    /// On the input row `i`, at the right.
+    Row(usize),
+    /// On the first row, at the left (the value of a `Const`).
+    Value,
+    /// On the row `k` under the ports.
+    Extra(usize),
+}
+
+/// A control in a node box.
+#[derive(Clone)]
+struct BoxControl {
+    control: Control,
+    slot: Slot,
+}
+
+impl std::fmt::Debug for BoxControl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The shape, not the value: a number being dragged is not a new box.
+        write!(
+            f,
+            "{:?}{:?}{}",
+            self.control.target,
+            self.slot,
+            shape(&self.control)
+        )
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -79,6 +122,8 @@ struct InRow {
     ty: Option<Ty>,
     text: String,
     dim: bool,
+    /// A control sits on this row (the text is only the port's name).
+    has_control: bool,
 }
 
 fn lit_text(l: &Lit) -> String {
@@ -199,23 +244,60 @@ fn describe(
 ) -> (NodeBox, NodeInfo) {
     let inputs: Vec<&InPort> = ins.iter().filter(|p| !p.hidden).collect();
     let rows = inputs.len().max(outs.len());
+    // The controls the box has room for: a number or a color on the row of its input, the value
+    // of a `Const` on the first row (a vector under the ports), the mask, the condition and the
+    // property on a row of their own.
+    let mut controls: Vec<BoxControl> = Vec::new();
+    let mut extra = 0;
+    for c in node_controls(s, &node.id, ins) {
+        let slot = match (&c.target, &c.kind) {
+            (
+                ControlTarget::Input { port, .. },
+                ControlKind::Number { .. } | ControlKind::Color { .. },
+            ) => inputs.iter().position(|p| &p.name == port).map(Slot::Row),
+            (
+                ControlTarget::Const { .. },
+                ControlKind::Number { .. } | ControlKind::Color { .. } | ControlKind::Bool { .. },
+            ) => Some(Slot::Value),
+            (
+                ControlTarget::Const { .. }
+                | ControlTarget::Mask { .. }
+                | ControlTarget::Condition { .. }
+                | ControlTarget::Property { .. },
+                ControlKind::Vec { .. } | ControlKind::Text { .. } | ControlKind::Choice { .. },
+            ) => {
+                extra += 1;
+                Some(Slot::Extra(extra - 1))
+            }
+            _ => None,
+        };
+        if let Some(slot) = slot {
+            controls.push(BoxControl { control: c, slot });
+        }
+    }
     let mut b = NodeBox {
         id: node.id.clone(),
         pos: Vec2::new(node.at.0, node.at.1),
-        size: Vec2::new(NODE_W, geom::node_height(rows, false)),
+        size: Vec2::new(NODE_W, geom::node_height(rows + extra, false)),
         inputs: Vec::new(),
         outputs: Vec::new(),
     };
     let mut info_in = Vec::new();
     for (i, p) in inputs.iter().enumerate() {
         let port = node.inputs.get(&p.name);
+        let has_control = controls.iter().any(|c| c.slot == Slot::Row(i));
         let (text, dim, ty) = match port.map(|x| &x.wire) {
             Some(Wire::From(..)) => (p.name.clone(), false, None),
+            _ if has_control => (p.name.clone(), false, None),
             Some(Wire::Const(l)) => (format!("{} = {}", p.name, lit_text(l)), false, Some(l.ty())),
             None => match &p.default {
                 Some(d) => (format!("{} = {}", p.name, lit_text(d)), true, None),
                 None => (p.name.clone(), true, None),
             },
+        };
+        let ty = match port.map(|x| &x.wire) {
+            Some(Wire::Const(l)) => Some(l.ty()),
+            _ => ty,
         };
         let want = match p.accepts {
             Accepts::Fixed(t) => Some(t),
@@ -232,6 +314,7 @@ fn describe(
             ty: want,
             text,
             dim,
+            has_control,
         });
     }
     let mut info_out = Vec::new();
@@ -244,14 +327,27 @@ fn describe(
         });
         info_out.push((o.name.clone(), o.ty));
     }
-    let diag = s
-        .diagnostics
-        .iter()
-        .filter(|d| d.node.as_deref() == Some(node.id.as_str()))
+    let here = || {
+        s.diagnostics
+            .iter()
+            .filter(|d| d.node.as_deref() == Some(node.id.as_str()))
+    };
+    let diag = here()
         .map(|d| if d.is_error() { 2 } else { 1 })
         .max()
         .unwrap_or(0);
+    let mut bad_ports: Vec<String> = here().filter_map(|d| d.port.clone()).collect();
+    bad_ports.sort();
+    bad_ports.dedup();
     let value = match &node.op {
+        // A constant that has a control inside the box shows no text of its own.
+        Op::Const(_)
+            if controls
+                .iter()
+                .any(|c| matches!(c.control.target, ControlTarget::Const { .. })) =>
+        {
+            None
+        }
         Op::Const(l) => Some((
             lit_text(l),
             matches!(l, Lit::Rgba(_)).then(|| match l {
@@ -270,6 +366,8 @@ fn describe(
         inputs: info_in,
         outputs: info_out,
         value,
+        controls,
+        bad_ports,
     };
     (b, info)
 }
@@ -285,6 +383,46 @@ fn font(fonts: &InspectorFonts, size: f32, bold: bool, mono: bool) -> TextFont {
         }),
         font_size: FontSize::Px(size),
         ..default()
+    }
+}
+
+/// Width of a number or color control on an input row.
+const CONTROL_W: f32 = 78.0;
+
+/// Marks the badge of a node that has a problem.
+#[derive(Component)]
+pub struct NodeBadge;
+
+/// Spawns the controls of a node inside its body (under the title bar).
+fn place_controls(commands: &mut Commands, body: Entity, info: &NodeInfo) {
+    let rows = info.inputs.len().max(info.outputs.len());
+    for bc in &info.controls {
+        // Position in the box (canvas units), then relative to the body.
+        let (x, y, w) = match bc.slot {
+            Slot::Row(i) => (
+                NODE_W - 8.0 - CONTROL_W,
+                geom::row_y(i) - geom::ROW_H * 0.5,
+                CONTROL_W,
+            ),
+            Slot::Value => (8.0, geom::row_y(0) - geom::ROW_H * 0.5, 100.0),
+            Slot::Extra(k) => (
+                8.0,
+                geom::HEADER_H + (rows.max(1) + k) as f32 * geom::ROW_H,
+                NODE_W - 16.0,
+            ),
+        };
+        let holder = commands
+            .spawn((
+                Node {
+                    width: Val::Px(w),
+                    height: Val::Px(geom::ROW_H),
+                    align_items: AlignItems::Center,
+                    ..abs(x - BORDER, y - geom::HEADER_H)
+                },
+                ChildOf(body),
+            ))
+            .id();
+        spawn_control(commands, holder, &bc.control);
     }
 }
 
@@ -364,6 +502,37 @@ fn spawn_node(
         Pickable::IGNORE,
         ChildOf(header),
     ));
+    // A badge on the title bar when the node has a problem: red for an error, amber for a warning.
+    if info.diag > 0 {
+        let (color, glyph) = if info.diag == 2 {
+            (Color::srgb(0.95, 0.3, 0.3), "!")
+        } else {
+            (Color::srgb(0.95, 0.75, 0.3), "!")
+        };
+        let badge = commands
+            .spawn((
+                NodeBadge,
+                Node {
+                    width: Val::Px(16.0),
+                    height: Val::Px(16.0),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    border_radius: BorderRadius::MAX,
+                    ..abs(NODE_W - BORDER * 2.0 - 22.0, 4.0)
+                },
+                BackgroundColor(color),
+                Pickable::IGNORE,
+                ChildOf(header),
+            ))
+            .id();
+        commands.spawn((
+            Text::new(glyph),
+            font(fonts, 11.0, true, false),
+            TextColor(Color::srgb(0.08, 0.05, 0.05)),
+            Pickable::IGNORE,
+            ChildOf(badge),
+        ));
+    }
     // Everything under the title bar collapses with it.
     let body = commands
         .spawn((
@@ -386,6 +555,7 @@ fn spawn_node(
     let text = Color::srgb(0.88, 0.9, 0.94);
     let dot = |commands: &mut Commands, x: f32, y: f32, port: &str, input: bool, ty: Option<Ty>| {
         let rest = type_color(ty);
+        let bad = input && info.bad_ports.iter().any(|p| p == port);
         commands.spawn((
             PortDot {
                 node: info.id.clone(),
@@ -396,13 +566,17 @@ fn spawn_node(
             Node {
                 width: Val::Px(geom::PORT_R * 2.0),
                 height: Val::Px(geom::PORT_R * 2.0),
-                border: UiRect::all(Val::Px(1.0)),
+                border: UiRect::all(Val::Px(if bad { 2.0 } else { 1.0 })),
                 border_radius: BorderRadius::MAX,
                 // Relative to the body (the box's inner corner is `BORDER` in from the edge).
                 ..abs(x - geom::PORT_R - BORDER, y - geom::HEADER_H - geom::PORT_R)
             },
             BackgroundColor(rest),
-            BorderColor::all(Color::srgb(0.06, 0.06, 0.08)),
+            BorderColor::all(if bad {
+                Color::srgb(0.98, 0.25, 0.25)
+            } else {
+                Color::srgb(0.06, 0.06, 0.08)
+            }),
             Pickable::IGNORE,
             ChildOf(body),
         ));
@@ -419,6 +593,13 @@ fn spawn_node(
                 },
                 Node {
                     height: Val::Px(geom::ROW_H),
+                    // The name gets what the control leaves; a long one is cut.
+                    width: if r.has_control {
+                        Val::Px(NODE_W - 10.0 - CONTROL_W - 14.0)
+                    } else {
+                        Val::Auto
+                    },
+                    overflow: Overflow::clip(),
                     ..abs(10.0, y - geom::HEADER_H - geom::ROW_H * 0.5)
                 },
                 Pickable::IGNORE,
@@ -433,11 +614,12 @@ fn spawn_node(
                 linebreak: LineBreak::NoWrap,
                 ..default()
             },
-            abs(0.0, 2.0),
+            abs(0.0, 4.0),
             Pickable::IGNORE,
             ChildOf(row),
         ));
     }
+    place_controls(commands, body, info);
     if let Some((v, swatch)) = &info.value {
         let y = geom::row_y(0) - geom::HEADER_H - geom::ROW_H * 0.5;
         let mut x = 10.0;
@@ -494,6 +676,131 @@ fn spawn_node(
     (root, body)
 }
 
+/// The default color of a group frame (sRGB).
+const GROUP_DEFAULT: [u8; 3] = [0x5b, 0x8d, 0xef];
+
+/// The frame of a group: a translucent box behind its nodes with a title bar.
+fn spawn_group(
+    commands: &mut Commands,
+    fonts: &InspectorFonts,
+    canvas: Entity,
+    g: &prism_nodes::Group,
+    r: Rect,
+    selected: bool,
+) -> Entity {
+    let [cr, cg, cb] = g
+        .color
+        .as_deref()
+        .and_then(prism_nodes::edit::parse_hex_color)
+        .unwrap_or(GROUP_DEFAULT);
+    let base = Color::srgb_u8(cr, cg, cb);
+    let root = commands
+        .spawn((
+            Node {
+                width: Val::Px(r.width()),
+                height: Val::Px(r.height()),
+                border: UiRect::all(Val::Px(2.0)),
+                border_radius: BorderRadius::all(Val::Px(10.0)),
+                ..abs(r.min.x, r.min.y)
+            },
+            BackgroundColor(base.with_alpha(0.10)),
+            BorderColor::all(if selected {
+                Color::srgb(0.95, 0.97, 1.0)
+            } else {
+                base.with_alpha(0.75)
+            }),
+            ZIndex(-2),
+            Pickable::IGNORE,
+            ChildOf(canvas),
+            Name::new(format!("group {}", g.title)),
+        ))
+        .id();
+    let bar = commands
+        .spawn((
+            Node {
+                width: Val::Percent(100.0),
+                height: Val::Px(geom::GROUP_TITLE_H - 2.0),
+                border_radius: BorderRadius::top(Val::Px(8.0)),
+                ..abs(0.0, 0.0)
+            },
+            BackgroundColor(base.with_alpha(0.32)),
+            Pickable::IGNORE,
+            ChildOf(root),
+        ))
+        .id();
+    commands.spawn((
+        Text::new(g.title.clone()),
+        font(fonts, 12.5, true, false),
+        TextColor(Color::srgb(0.96, 0.97, 1.0)),
+        TextLayout {
+            linebreak: LineBreak::NoWrap,
+            ..default()
+        },
+        abs(10.0, 3.0),
+        Pickable::IGNORE,
+        ChildOf(bar),
+    ));
+    root
+}
+
+/// A sticky note: a yellow box with wrapped text and a resize corner.
+fn spawn_comment(
+    commands: &mut Commands,
+    fonts: &InspectorFonts,
+    canvas: Entity,
+    text: &str,
+    r: Rect,
+    selected: bool,
+) -> Entity {
+    let root = commands
+        .spawn((
+            Node {
+                width: Val::Px(r.width()),
+                height: Val::Px(r.height()),
+                border: UiRect::all(Val::Px(2.0)),
+                border_radius: BorderRadius::all(Val::Px(4.0)),
+                padding: UiRect::all(Val::Px(8.0)),
+                overflow: Overflow::clip(),
+                ..abs(r.min.x, r.min.y)
+            },
+            BackgroundColor(Color::srgba(0.96, 0.84, 0.42, 0.95)),
+            BorderColor::all(if selected {
+                Color::srgb(1.0, 1.0, 1.0)
+            } else {
+                Color::srgb(0.7, 0.58, 0.2)
+            }),
+            ZIndex(-1),
+            Pickable::IGNORE,
+            ChildOf(canvas),
+            Name::new("comment"),
+        ))
+        .id();
+    commands.spawn((
+        Text::new(text.to_string()),
+        font(fonts, 12.5, false, false),
+        TextColor(Color::srgb(0.16, 0.12, 0.04)),
+        TextLayout {
+            linebreak: LineBreak::WordBoundary,
+            ..default()
+        },
+        Pickable::IGNORE,
+        ChildOf(root),
+    ));
+    // The corner that resizes it.
+    commands.spawn((
+        Node {
+            width: Val::Px(10.0),
+            height: Val::Px(10.0),
+            border_radius: BorderRadius::bottom_right(Val::Px(3.0)),
+            ..abs(r.width() - 14.0, r.height() - 14.0)
+        },
+        BackgroundColor(Color::srgba(0.45, 0.34, 0.08, 0.7)),
+        Pickable::IGNORE,
+        ChildOf(root),
+    ));
+    root
+}
+
 fn despawn_all(commands: &mut Commands, st: &mut SyncState) {
     for (_, n) in st.nodes.drain() {
         commands.entity(n.entity).despawn();
@@ -501,8 +808,12 @@ fn despawn_all(commands: &mut Commands, st: &mut SyncState) {
     for (_, w) in st.wires.drain() {
         commands.entity(w.entity).despawn();
     }
+    for e in st.frames.drain(..) {
+        commands.entity(e).despawn();
+    }
     st.built = None;
     st.wires_key = None;
+    st.frames_key = None;
 }
 
 /// A wire's visual: the node that covers its curve and the uniform it draws with.
@@ -596,6 +907,8 @@ pub(crate) fn sync_canvas(
                 }
                 despawn_all(&mut commands, &mut c.sync);
                 c.boxes.clear();
+                c.groups.clear();
+                c.comments.clear();
                 c.wire_list.clear();
             }
             continue;
@@ -606,6 +919,8 @@ pub(crate) fn sync_canvas(
                 despawn_all(&mut commands, &mut c.sync);
                 c.path = None;
                 c.boxes.clear();
+                c.groups.clear();
+                c.comments.clear();
                 c.wire_list.clear();
             }
             continue;
@@ -760,6 +1075,55 @@ pub(crate) fn sync_canvas(
                 }
             }
         }
+        // Group frames and sticky notes: derived from the graph, redrawn when it changes.
+        let fkey = (session.path.clone(), session.revision, collapsed, lib_gen);
+        if c.sync.frames_key.as_ref() != Some(&fkey) {
+            c.sync.frames_key = Some(fkey);
+            for e in std::mem::take(&mut c.sync.frames) {
+                commands.entity(e).despawn();
+            }
+            let mut groups = Vec::new();
+            let mut spawned = Vec::new();
+            for (i, g) in session.graph.groups.iter().enumerate() {
+                let Some(rect) = geom::group_rect(&c.boxes, &g.nodes, collapsed) else {
+                    continue;
+                };
+                let selected = session.selection.group == Some(i);
+                spawned.push(spawn_group(
+                    &mut commands,
+                    fonts,
+                    canvas_e,
+                    g,
+                    rect,
+                    selected,
+                ));
+                groups.push(GroupFrame {
+                    index: i,
+                    rect,
+                    members: g.nodes.clone(),
+                });
+            }
+            let mut comments = Vec::new();
+            for (i, n) in session.graph.comments.iter().enumerate() {
+                let rect = Rect::from_corners(
+                    Vec2::new(n.at.0, n.at.1),
+                    Vec2::new(n.at.0 + n.size.0, n.at.1 + n.size.1),
+                );
+                let selected = session.selection.comment == Some(i);
+                spawned.push(spawn_comment(
+                    &mut commands,
+                    fonts,
+                    canvas_e,
+                    &n.text,
+                    rect,
+                    selected,
+                ));
+                comments.push(rect);
+            }
+            c.groups = groups;
+            c.comments = comments;
+            c.sync.frames = spawned;
+        }
         // The wires that touch the view.
         let moving = match &c.gesture {
             Gesture::Wire { moving, .. } => moving.clone(),
@@ -851,6 +1215,18 @@ pub(crate) fn sync_canvas(
                 if let Some(e) = c.sync.wires.remove(&k) {
                     commands.entity(e.entity).despawn();
                 }
+            }
+        }
+        if c.size.x > 1.0
+            && let Some(ids) = c.sync.frame_nodes.take()
+        {
+            let r = geom::bounds_of(c.boxes.iter().filter(|b| ids.contains(&b.id)), false);
+            if let Some(r) = r {
+                // Centered, at a zoom where the node can be read (not below 0.6).
+                let (z, _) = geom::frame(r, c.size, 120.0, c.max_zoom);
+                let z = z.max(0.6);
+                let size = c.size;
+                c.set_view(z, size * 0.5 - r.center() * z);
             }
         }
         if c.sync.frame_all && c.size.x > 1.0 {

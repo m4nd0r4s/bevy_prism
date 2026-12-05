@@ -16,10 +16,14 @@
 use bevy::color::ColorToComponents;
 use bevy::math::Vec4;
 use bevy::prelude::LinearRgba;
-use prism_nodes::edit::InPort;
-use prism_nodes::{Lit, Op, Property, Ty, Wire};
+use prism_nodes::edit::{InPort, PARAM_TYPES};
+use prism_nodes::{Blend, Dim, Lit, Model, Op, Property, Ty, Ui, Wire};
 
 use super::editor::{NodesPanelCommand, Session};
+use super::properties::{
+    BLENDS, CULLS, MODELS, NORMAL_SPACES, PropertyPart, RENDER_METHODS, SettingsPart,
+    VARIANT_TYPES, blend_index, default_control, edit_property, edit_settings, model_index,
+};
 
 /// What a control edits.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -56,10 +60,54 @@ pub enum ControlTarget {
         /// The node.
         node: String,
     },
+    /// A part of a property of the graph (its default, its range, its type, ..).
+    Prop {
+        /// The property.
+        name: String,
+        /// The part.
+        part: PropertyPart,
+    },
+    /// The name of a property (a rename).
+    PropName {
+        /// The property.
+        name: String,
+    },
+    /// A graph setting.
+    Setting {
+        /// Which one.
+        part: SettingsPart,
+    },
+    /// The graph's name.
+    GraphName,
+    /// The title of a group.
+    GroupTitle {
+        /// The group's index.
+        index: usize,
+    },
+    /// The color of a group (a choice of [`GROUP_COLORS`]).
+    GroupColor {
+        /// The group's index.
+        index: usize,
+    },
+    /// The text of a sticky note.
+    CommentText {
+        /// The note's index.
+        index: usize,
+    },
 }
 
+/// The colors a group can have: name and `#rrggbb`.
+pub const GROUP_COLORS: [(&str, &str); 6] = [
+    ("blue", "#5b8def"),
+    ("green", "#58b368"),
+    ("amber", "#e0a43a"),
+    ("red", "#e05a5a"),
+    ("violet", "#9a6fe0"),
+    ("grey", "#8a8f99"),
+];
+
 impl ControlTarget {
-    /// The node the control belongs to.
+    /// The node the control belongs to (empty for a control of the graph, a group or a note).
     pub fn node(&self) -> &str {
         match self {
             ControlTarget::Const { node }
@@ -68,6 +116,41 @@ impl ControlTarget {
             | ControlTarget::Mask { node }
             | ControlTarget::Condition { node }
             | ControlTarget::Property { node } => node,
+            _ => "",
+        }
+    }
+
+    /// The control edits a node (and its widget lives in a node box or the node's panel).
+    pub fn is_node(&self) -> bool {
+        !self.node().is_empty()
+    }
+}
+
+/// The files the pickers of the settings list (read from the index of `.pgraph` files and the
+/// hand-written light modules).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Pickers {
+    /// The `kind: Light` graphs (`model: Graph("path")`).
+    pub light_graphs: Vec<String>,
+    /// The hand-written light modules (`light: Wesl("path")`).
+    pub light_modules: Vec<String>,
+}
+
+impl Pickers {
+    /// What the index of files offers.
+    pub fn of(index: &super::PgraphIndex) -> Self {
+        Self {
+            light_graphs: index
+                .files
+                .iter()
+                .filter(|f| {
+                    f.graph
+                        .as_ref()
+                        .is_some_and(|g| matches!(g.kind, prism_nodes::Kind::Light))
+                })
+                .map(|f| f.path.clone())
+                .collect(),
+            light_modules: index.light_modules.keys().cloned().collect(),
         }
     }
 }
@@ -146,7 +229,7 @@ pub enum ControlValue {
     Choice(usize),
 }
 
-fn kind_of(lit: &Lit, range: Option<(f32, f32)>) -> Option<ControlKind> {
+pub(super) fn kind_of(lit: &Lit, range: Option<(f32, f32)>) -> Option<ControlKind> {
     Some(match lit {
         Lit::F32(v) => ControlKind::Number {
             value: *v,
@@ -282,7 +365,7 @@ pub fn node_controls(s: &Session, id: &str, ins: &[InPort]) -> Vec<Control> {
 
 /// The constant `v` as a literal of the same type as `like` (a number edits an `f32` into an
 /// `f32` and an `i32` into an `i32`, a vector keeps its width).
-fn lit_like(like: &Lit, v: &ControlValue) -> Option<Lit> {
+pub(super) fn lit_like(like: &Lit, v: &ControlValue) -> Option<Lit> {
     Some(match (like, v) {
         (Lit::F32(_), ControlValue::Number(x)) => Lit::F32(*x),
         (Lit::I32(_), ControlValue::Number(x)) => Lit::I32(x.round() as i32),
@@ -303,6 +386,21 @@ pub fn control_command(
     v: ControlValue,
     is_final: bool,
 ) -> Option<NodesPanelCommand> {
+    control_command_with(s, target, ins, &Pickers::default(), v, is_final)
+}
+
+/// [`control_command`] with the pickers of the settings (the light graphs and light modules).
+pub fn control_command_with(
+    s: &Session,
+    target: &ControlTarget,
+    ins: &[InPort],
+    pickers: &Pickers,
+    v: ControlValue,
+    is_final: bool,
+) -> Option<NodesPanelCommand> {
+    if !target.is_node() {
+        return panel_command(s, target, pickers, v, is_final);
+    }
     let node = s.graph.node(target.node())?;
     match target {
         ControlTarget::Const { node: id } => {
@@ -373,6 +471,7 @@ pub fn control_command(
                 op,
             })
         }
+        _ => None,
     }
 }
 
@@ -386,4 +485,295 @@ pub fn control_type(kind: &ControlKind) -> Option<Ty> {
         ControlKind::Bool { .. } => Ty::BOOL,
         _ => return None,
     })
+}
+
+fn choice(options: Vec<String>, selected: usize) -> ControlKind {
+    ControlKind::Choice {
+        options,
+        selected: Some(selected),
+    }
+}
+
+fn names(list: &[&str]) -> Vec<String> {
+    list.iter().map(|s| s.to_string()).collect()
+}
+
+fn number(value: f32) -> ControlKind {
+    ControlKind::Number {
+        value,
+        int: false,
+        range: None,
+    }
+}
+
+/// The control for a part of a property, for a graph-level target (not a node's).
+fn prop_control(s: &Session, name: &str, part: &PropertyPart) -> Option<ControlKind> {
+    let p = s.graph.property(name)?;
+    Some(match (part, p) {
+        (PropertyPart::Default, p) => default_control(p)?,
+        (PropertyPart::Min | PropertyPart::Max, Property::Param { ty, ui, .. })
+            if *ty == Ty::F32 =>
+        {
+            let Ui::Range(a, b) = ui.unwrap_or(Ui::Range(0.0, 1.0));
+            number(if *part == PropertyPart::Min { a } else { b })
+        }
+        (PropertyPart::Type, Property::Param { ty, .. } | Property::Instance { ty, .. }) => choice(
+            PARAM_TYPES.iter().map(|t| t.name()).collect(),
+            PARAM_TYPES.iter().position(|t| t == ty).unwrap_or(0),
+        ),
+        (PropertyPart::Type, Property::Variant { ty, .. }) => choice(
+            VARIANT_TYPES.iter().map(|t| t.name()).collect(),
+            VARIANT_TYPES.iter().position(|t| t == ty).unwrap_or(0),
+        ),
+        (PropertyPart::Dim, Property::Texture { dim, .. }) => choice(
+            Dim::ALL.iter().map(|d| d.name().to_string()).collect(),
+            Dim::ALL.iter().position(|d| d == dim).unwrap_or(0),
+        ),
+        (PropertyPart::Optional, Property::Texture { optional, .. }) => {
+            ControlKind::Bool { value: *optional }
+        }
+        (PropertyPart::Values, Property::Variant { values, .. }) => ControlKind::Text {
+            value: values.join(", "),
+        },
+        _ => return None,
+    })
+}
+
+/// The control a graph-level target is, with its current value; `None` when it does not apply now
+/// (a cutoff of a blend that is not `Masked`, a property that is gone).
+pub fn panel_control(s: &Session, t: &ControlTarget, pickers: &Pickers) -> Option<Control> {
+    let g = &s.graph;
+    let set = &g.settings;
+    let flag = |label: &str, v: bool| (label.to_string(), ControlKind::Bool { value: v });
+    let (label, kind) = match t {
+        ControlTarget::Prop { name, part } => (
+            format!("{part:?}").to_lowercase(),
+            prop_control(s, name, part)?,
+        ),
+        ControlTarget::PropName { name } => (
+            "name".to_string(),
+            ControlKind::Text {
+                value: name.clone(),
+            },
+        ),
+        ControlTarget::GraphName => (
+            "name".into(),
+            ControlKind::Text {
+                value: g.name.clone(),
+            },
+        ),
+        ControlTarget::GroupTitle { index } => (
+            "title".into(),
+            ControlKind::Text {
+                value: g.groups.get(*index)?.title.clone(),
+            },
+        ),
+        ControlTarget::GroupColor { index } => {
+            let c = g.groups.get(*index)?.color.as_deref();
+            (
+                "color".into(),
+                ControlKind::Choice {
+                    options: GROUP_COLORS.iter().map(|(n, _)| n.to_string()).collect(),
+                    selected: GROUP_COLORS.iter().position(|(_, h)| Some(*h) == c),
+                },
+            )
+        }
+        ControlTarget::CommentText { index } => (
+            "text".into(),
+            ControlKind::Text {
+                value: g.comments.get(*index)?.text.clone(),
+            },
+        ),
+        ControlTarget::Setting { part } => match part {
+            SettingsPart::Model => (
+                "model".into(),
+                choice(names(&MODELS), model_index(&set.model)),
+            ),
+            SettingsPart::LightGraph => {
+                if !matches!(set.model, Model::Graph(_)) {
+                    return None;
+                }
+                let mut options = vec!["(this graph's own chains)".to_string()];
+                options.extend(pickers.light_graphs.iter().cloned());
+                let selected = match &set.model {
+                    Model::Graph(Some(p)) => pickers
+                        .light_graphs
+                        .iter()
+                        .position(|x| x == p)
+                        .map(|i| i + 1),
+                    _ => Some(0),
+                };
+                (
+                    "light graph".into(),
+                    ControlKind::Choice { options, selected },
+                )
+            }
+            SettingsPart::LightModule => {
+                if set.model != Model::Custom {
+                    return None;
+                }
+                let mut options = vec!["(none)".to_string()];
+                options.extend(pickers.light_modules.iter().cloned());
+                let selected = match &set.light {
+                    Some(prism_nodes::LightRef::Wesl(p)) => pickers
+                        .light_modules
+                        .iter()
+                        .position(|x| x == p)
+                        .map(|i| i + 1),
+                    None => Some(0),
+                };
+                (
+                    "light module".into(),
+                    ControlKind::Choice { options, selected },
+                )
+            }
+            SettingsPart::Blend => (
+                "blend".into(),
+                choice(names(&BLENDS), blend_index(&set.blend)),
+            ),
+            SettingsPart::Cutoff => match set.blend {
+                Blend::Masked(c) => ("cutoff".into(), number(c)),
+                _ => return None,
+            },
+            SettingsPart::Cull => (
+                "cull".into(),
+                choice(
+                    names(&CULLS),
+                    match set.cull {
+                        prism_nodes::Cull::Back => 0,
+                        prism_nodes::Cull::Front => 1,
+                        prism_nodes::Cull::None => 2,
+                    },
+                ),
+            ),
+            SettingsPart::DoubleSided => flag("double sided", set.double_sided),
+            SettingsPart::Prepass => flag("prepass", set.prepass),
+            SettingsPart::Shadows => flag("shadows", set.shadows),
+            SettingsPart::Oit => flag("oit", set.oit),
+            SettingsPart::ReadsSceneColor => flag("reads scene color", set.reads_scene_color),
+            SettingsPart::Fog => flag("fog", set.fog),
+            SettingsPart::DepthWrite => flag("depth write", set.depth_write),
+            SettingsPart::DepthTest => flag("depth test", set.depth_test),
+            SettingsPart::RenderMethod => (
+                "render method".into(),
+                choice(
+                    names(&RENDER_METHODS),
+                    match set.render_method {
+                        prism_nodes::RenderMethod::Auto => 0,
+                        prism_nodes::RenderMethod::Forward => 1,
+                        prism_nodes::RenderMethod::Deferred => 2,
+                    },
+                ),
+            ),
+            SettingsPart::SortBias => ("sort bias".into(), number(set.sort_bias)),
+            SettingsPart::Feature(f) => flag(f, set.features.has(f)),
+            SettingsPart::NormalSpace => (
+                "normal space".into(),
+                choice(
+                    names(&NORMAL_SPACES),
+                    match set.normal_space {
+                        prism_nodes::NormalSpace::Tangent => 0,
+                        prism_nodes::NormalSpace::World => 1,
+                    },
+                ),
+            ),
+        },
+        _ => return None,
+    };
+    Some(Control {
+        target: t.clone(),
+        label,
+        kind,
+        dimmed: false,
+    })
+}
+
+/// The command a graph-level control's new value is.
+pub fn panel_command(
+    s: &Session,
+    t: &ControlTarget,
+    pickers: &Pickers,
+    v: ControlValue,
+    is_final: bool,
+) -> Option<NodesPanelCommand> {
+    match t {
+        ControlTarget::Prop { name, part } => {
+            let p = s.graph.property(name)?;
+            let property = edit_property(p, part.clone(), v)?;
+            Some(NodesPanelCommand::SetProperty {
+                name: name.clone(),
+                property: Box::new(property),
+                is_final,
+            })
+        }
+        ControlTarget::PropName { name } => match v {
+            ControlValue::Text(to) => Some(NodesPanelCommand::RenameProperty {
+                from: name.clone(),
+                to: to.trim().to_string(),
+            }),
+            _ => None,
+        },
+        ControlTarget::GraphName => match v {
+            ControlValue::Text(n) => Some(NodesPanelCommand::SetName {
+                name: n.trim().to_string(),
+            }),
+            _ => None,
+        },
+        ControlTarget::GroupTitle { index } => match v {
+            ControlValue::Text(t) => Some(NodesPanelCommand::SetGroup {
+                index: *index,
+                title: Some(t),
+                color: None,
+            }),
+            _ => None,
+        },
+        ControlTarget::GroupColor { index } => match v {
+            ControlValue::Choice(i) => Some(NodesPanelCommand::SetGroup {
+                index: *index,
+                title: None,
+                color: Some(Some(GROUP_COLORS.get(i)?.1.to_string())),
+            }),
+            _ => None,
+        },
+        ControlTarget::CommentText { index } => match v {
+            ControlValue::Text(t) => Some(NodesPanelCommand::SetComment {
+                index: *index,
+                text: Some(t),
+                at: None,
+                size: None,
+                is_final: true,
+            }),
+            _ => None,
+        },
+        ControlTarget::Setting { part } => {
+            let settings = edit_settings(
+                &s.graph.settings,
+                part.clone(),
+                v,
+                &pickers.light_graphs,
+                &pickers.light_modules,
+            )?;
+            Some(NodesPanelCommand::SetSettings {
+                settings: Box::new(settings),
+                is_final,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// The control `t` is now, with its current value (what a widget syncs to).
+pub fn current_control(
+    s: &Session,
+    t: &ControlTarget,
+    ins: &[InPort],
+    pickers: &Pickers,
+) -> Option<Control> {
+    if t.is_node() {
+        node_controls(s, t.node(), ins)
+            .into_iter()
+            .find(|c| &c.target == t)
+    } else {
+        panel_control(s, t, pickers)
+    }
 }

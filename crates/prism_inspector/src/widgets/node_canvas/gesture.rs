@@ -55,13 +55,20 @@ fn wire_ends(c: &NodeCanvas) -> Vec<(Vec2, Vec2)> {
 }
 
 fn hit_at(c: &NodeCanvas, view: Vec2) -> Hit {
-    geom::hit_test(
+    let groups: Vec<Rect> = c.groups.iter().map(|g| g.rect).collect();
+    match geom::hit_test_frames(
         c.to_canvas(view),
         &c.boxes,
         &wire_ends(c),
+        &groups,
+        &c.comments,
         c.zoom,
         c.collapsed(),
-    )
+    ) {
+        // A group's index in the hit list is its place on the canvas; the graph's is its own.
+        Hit::Group(i) => Hit::Group(c.groups[i].index),
+        h => h,
+    }
 }
 
 fn alt(keys: &Option<Res<ButtonInput<KeyCode>>>) -> bool {
@@ -129,6 +136,12 @@ pub(super) fn on_press(
                 out.write(NodesPanelCommand::ClearSelection);
             }
         }
+        Picked::Group(i) => {
+            out.write(NodesPanelCommand::SelectGroup { index: Some(*i) });
+        }
+        Picked::Comment(i) | Picked::CommentResize(i) => {
+            out.write(NodesPanelCommand::SelectComment { index: Some(*i) });
+        }
         Picked::Input(..) | Picked::Output(..) => {}
     }
     c.press = Some(Press {
@@ -157,6 +170,20 @@ pub(super) fn on_click(
     let view = view_pos(&c, &ev.hit);
     match ev.button {
         PointerButton::Primary => {
+            // A double click on a wire inserts a `Reroute` there.
+            if ev.count >= 2
+                && let Hit::Wire(w) = hit_at(&c, view)
+            {
+                out.write(NodesPanelCommand::InsertReroute {
+                    to: c.wire_list[w].to.clone(),
+                    at: {
+                        let p = c.to_canvas(view);
+                        (geom::snap(p.x - 20.0), geom::snap(p.y - 12.0))
+                    },
+                });
+                c.press = None;
+                return;
+            }
             // A click on a node that was selected already: just it (or off, with Shift).
             if let Some(p) = c.press.take()
                 && let Picked::Node(id) = p.pick
@@ -247,6 +274,38 @@ pub(super) fn on_drag_start(
                 .collect();
             Gesture::Move { primary, start }
         }
+        // A group's title bar moves its nodes (the frame follows: it is derived).
+        Picked::Group(i) => match c.groups.iter().find(|g| g.index == i) {
+            Some(g) => {
+                let start: Vec<(String, Vec2)> = g
+                    .members
+                    .iter()
+                    .filter_map(|id| c.node_box(id).map(|b| (id.clone(), b.pos)))
+                    .collect();
+                match start.first() {
+                    Some((primary, _)) => Gesture::Move {
+                        primary: primary.clone(),
+                        start,
+                    },
+                    None => Gesture::Idle,
+                }
+            }
+            None => Gesture::Idle,
+        },
+        Picked::Comment(i) => match c.comments.get(i) {
+            Some(r) => Gesture::MoveComment {
+                index: i,
+                start: r.min,
+            },
+            None => Gesture::Idle,
+        },
+        Picked::CommentResize(i) => match c.comments.get(i) {
+            Some(r) => Gesture::ResizeComment {
+                index: i,
+                start: r.size(),
+            },
+            None => Gesture::Idle,
+        },
         Picked::Wire(_) | Picked::Empty => Gesture::Marquee {
             from: press.view,
             extend: press.extend,
@@ -270,6 +329,9 @@ pub(crate) enum Picked {
     Input(Target),
     Node(String),
     Wire(Target),
+    Group(usize),
+    Comment(usize),
+    CommentResize(usize),
 }
 
 fn picked(c: &NodeCanvas, hit: &Hit) -> Picked {
@@ -284,6 +346,9 @@ fn picked(c: &NodeCanvas, hit: &Hit) -> Picked {
         }
         Hit::Node(n) => Picked::Node(c.boxes[*n].id.clone()),
         Hit::Wire(w) => Picked::Wire(c.wire_list[*w].to.clone()),
+        Hit::Group(i) => Picked::Group(*i),
+        Hit::Comment(i) => Picked::Comment(*i),
+        Hit::CommentResize(i) => Picked::CommentResize(*i),
     }
 }
 
@@ -338,6 +403,26 @@ pub(super) fn on_drag(
             let nodes = moved(&c, &primary, &start, ev.distance / s, !alt(&keys));
             out.write(NodesPanelCommand::Move {
                 nodes,
+                is_final: false,
+            });
+        }
+        Gesture::MoveComment { index, start } => {
+            let at = geom::snap_pos(start + ev.distance / s / c.zoom, !alt(&keys));
+            out.write(NodesPanelCommand::SetComment {
+                index,
+                text: None,
+                at: Some((at.x, at.y)),
+                size: None,
+                is_final: false,
+            });
+        }
+        Gesture::ResizeComment { index, start } => {
+            let size = geom::snap_pos(start + ev.distance / s / c.zoom, !alt(&keys));
+            out.write(NodesPanelCommand::SetComment {
+                index,
+                text: None,
+                at: None,
+                size: Some((size.x, size.y)),
                 is_final: false,
             });
         }
@@ -403,6 +488,26 @@ pub(super) fn on_drag_end(
             let nodes = moved(&c, &primary, &start, ev.distance / s, !alt(&keys));
             out.write(NodesPanelCommand::Move {
                 nodes,
+                is_final: true,
+            });
+        }
+        Gesture::MoveComment { index, start } => {
+            let at = geom::snap_pos(start + ev.distance / s / c.zoom, !alt(&keys));
+            out.write(NodesPanelCommand::SetComment {
+                index,
+                text: None,
+                at: Some((at.x, at.y)),
+                size: None,
+                is_final: true,
+            });
+        }
+        Gesture::ResizeComment { index, start } => {
+            let size = geom::snap_pos(start + ev.distance / s / c.zoom, !alt(&keys));
+            out.write(NodesPanelCommand::SetComment {
+                index,
+                text: None,
+                at: None,
+                size: Some((size.x, size.y)),
                 is_final: true,
             });
         }
@@ -580,11 +685,50 @@ pub(crate) fn canvas_keys(
             out.write(NodesPanelCommand::SelectAll);
         }
         if cmd {
+            // Copy, cut, paste (at the pointer), duplicate, group, save.
+            if keys.just_pressed(KeyCode::KeyC) {
+                out.write(NodesPanelCommand::Copy);
+            }
+            if keys.just_pressed(KeyCode::KeyX) {
+                out.write(NodesPanelCommand::Cut);
+            }
+            if keys.just_pressed(KeyCode::KeyV) {
+                let p = c.to_canvas(c.pointer);
+                out.write(NodesPanelCommand::Paste {
+                    text: None,
+                    at: Some((geom::snap(p.x), geom::snap(p.y))),
+                });
+            }
+            if keys.just_pressed(KeyCode::KeyD) {
+                out.write(NodesPanelCommand::Duplicate);
+            }
+            if keys.just_pressed(KeyCode::KeyG) && !session.selection.nodes.is_empty() {
+                out.write(NodesPanelCommand::Group {
+                    nodes: session.selection.nodes.iter().cloned().collect(),
+                    title: "Group".into(),
+                });
+            }
+            if keys.just_pressed(KeyCode::KeyS) {
+                out.write(NodesPanelCommand::Save);
+            }
             continue;
+        }
+        if keys.just_pressed(KeyCode::KeyN) {
+            // A sticky note at the pointer.
+            let p = c.to_canvas(c.pointer);
+            out.write(NodesPanelCommand::AddComment {
+                at: (geom::snap(p.x), geom::snap(p.y)),
+                size: (200.0, 96.0),
+                text: "Note".into(),
+            });
         }
         if keys.just_pressed(KeyCode::Delete) || keys.just_pressed(KeyCode::Backspace) {
             let sel = &session.selection;
-            if !sel.is_empty() {
+            if let Some(i) = sel.comment {
+                out.write(NodesPanelCommand::DeleteComment { index: i });
+            } else if let Some(i) = sel.group {
+                out.write(NodesPanelCommand::Ungroup { index: i });
+            } else if !sel.is_empty() {
                 out.write(NodesPanelCommand::Delete {
                     nodes: sel.nodes.iter().cloned().collect(),
                     wires: sel.wires.iter().cloned().collect(),
