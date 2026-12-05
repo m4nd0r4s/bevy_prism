@@ -14,7 +14,7 @@ use crate::lit::Lit;
 use crate::model::*;
 use crate::ops::{self, PK};
 use crate::store::GraphStore;
-use crate::ty::{Conv, Scalar, Ty, convert};
+use crate::ty::{Conv, Dim, Scalar, Ty, convert};
 
 /// The types of every output of every node, by node id (what [`node_types`](crate::node_types) returns).
 pub type Types = BTreeMap<String, Vec<(String, Ty)>>;
@@ -978,4 +978,322 @@ mod tests {
         assert!(Accepts::Fixed(Ty::VEC3).conv(Ty::VEC2).is_none());
         assert!(Accepts::Fixed(Ty::VEC3).conv(Ty::F32).is_some());
     }
+}
+
+// -- Properties, promotion and reroutes (session G6) ------------------------------------------
+
+/// Words WESL reserves or the generated module would clash with; a property is not named after one.
+const RESERVED: &[&str] = &[
+    "params",
+    "target",
+    "fn",
+    "let",
+    "var",
+    "const",
+    "struct",
+    "if",
+    "else",
+    "for",
+    "while",
+    "loop",
+    "return",
+    "switch",
+    "case",
+    "default",
+    "break",
+    "continue",
+    "true",
+    "false",
+    "override",
+    "alias",
+    "import",
+    "super",
+    "package",
+    "self",
+    "enable",
+    "diagnostic",
+    "requires",
+    "discard",
+];
+
+/// Is `name` a valid property name (an identifier that is not a keyword)?
+pub fn valid_property_name(name: &str) -> Result<(), String> {
+    let mut chars = name.chars();
+    let ok_first = chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
+    if !ok_first || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return Err(format!(
+            "`{name}` is not a valid name: letters, digits and `_`, not starting with a digit"
+        ));
+    }
+    if name == "_" || name.starts_with("__") || RESERVED.contains(&name) {
+        return Err(format!("`{name}` is reserved: pick another name"));
+    }
+    Ok(())
+}
+
+/// A name for a new property: `base`, then `base_2`, `base_3`, .. (free in `graph`).
+pub fn fresh_property_name(graph: &Graph, base: &str) -> String {
+    let base = if valid_property_name(base).is_ok() {
+        base
+    } else {
+        "value"
+    };
+    let mut name = base.to_string();
+    let mut k = 2;
+    while graph.property(&name).is_some() {
+        name = format!("{base}_{k}");
+        k += 1;
+    }
+    name
+}
+
+/// The kinds of property the editor can add, with the labels the UI shows.
+pub const PROPERTY_KINDS: [&str; 5] = ["Param", "Texture", "Variant", "Instance", "Global"];
+
+/// The types a param or instance can have in a dynamic material's uniform.
+pub const PARAM_TYPES: [Ty; 8] = [
+    Ty::F32,
+    Ty::VEC2,
+    Ty::VEC3,
+    Ty::VEC4,
+    Ty::Color,
+    Ty::U32,
+    Ty::I32,
+    Ty::Mat(4),
+];
+
+/// The default value of a type (zero; opaque white for a color).
+pub fn default_lit(ty: Ty) -> Lit {
+    match ty {
+        Ty::Color => Lit::Rgba([1.0, 1.0, 1.0, 1.0]),
+        Ty::Scalar(Scalar::F32) => Lit::F32(0.0),
+        Ty::Scalar(Scalar::I32) => Lit::I32(0),
+        Ty::Scalar(Scalar::U32) => Lit::U32(0),
+        Ty::Scalar(Scalar::Bool) => Lit::Bool(false),
+        Ty::Vec(n, Scalar::F32) => Lit::Vec(vec![0.0; n as usize]),
+        Ty::Vec(n, Scalar::I32) => Lit::IVec(vec![0; n as usize]),
+        Ty::Vec(n, Scalar::U32) => Lit::UVec(vec![0; n as usize]),
+        Ty::Vec(n, Scalar::Bool) => Lit::BVec(vec![false; n as usize]),
+        Ty::Mat(_) => {
+            let mut m = [0.0; 16];
+            for i in 0..4 {
+                m[i * 5] = 1.0;
+            }
+            Lit::Mat4(m)
+        }
+        Ty::Texture(_) => Lit::F32(0.0),
+    }
+}
+
+/// A new property of `kind` (one of [`PROPERTY_KINDS`]) named `name`, with type `ty` where the
+/// kind takes one (a `Texture` is `texture_2d`, a `Variant` is a `bool` off, a `Global` has no
+/// members yet).
+pub fn new_property(kind: &str, name: &str, ty: Ty) -> Option<Property> {
+    let src = Src::default();
+    Some(match kind {
+        "Param" => Property::Param {
+            name: name.into(),
+            ty,
+            default: default_lit(ty),
+            ui: None,
+            src,
+        },
+        "Texture" => Property::Texture {
+            name: name.into(),
+            dim: Dim::D2,
+            optional: false,
+            src,
+        },
+        "Variant" => Property::Variant {
+            name: name.into(),
+            ty: Ty::BOOL,
+            values: Vec::new(),
+            default: Lit::Bool(false),
+            src,
+        },
+        "Instance" => Property::Instance {
+            name: name.into(),
+            ty,
+            default: default_lit(ty),
+            src,
+        },
+        "Global" => Property::Global {
+            name: name.into(),
+            fields: Vec::new(),
+            src,
+        },
+        _ => return None,
+    })
+}
+
+/// The property `p` renamed to `to`.
+fn renamed_property(p: &Property, to: &str) -> Property {
+    let mut p = p.clone();
+    match &mut p {
+        Property::Param { name, .. }
+        | Property::Texture { name, .. }
+        | Property::Variant { name, .. }
+        | Property::Instance { name, .. }
+        | Property::Global { name, .. } => *name = to.to_string(),
+    }
+    p
+}
+
+/// Renames the property `from` to `to`: its declaration and every node that names it
+/// (`Property`, `StaticSwitchEnum`, and the def of a variant in a `StaticSwitch` condition).
+pub fn rename_property(graph: &mut Graph, from: &str, to: &str) -> Result<(), String> {
+    valid_property_name(to)?;
+    if from == to {
+        return Ok(());
+    }
+    if graph.property(to).is_some() {
+        return Err(format!("the graph already has a property `{to}`"));
+    }
+    let Some(i) = graph.properties.iter().position(|p| p.name() == from) else {
+        return Err(format!("the graph has no property `{from}`"));
+    };
+    let is_variant = matches!(graph.properties[i], Property::Variant { .. });
+    graph.properties[i] = renamed_property(&graph.properties[i], to);
+    let (old_def, new_def) = (crate::shader_def_name(from), crate::shader_def_name(to));
+    for n in &mut graph.nodes {
+        match &mut n.op {
+            Op::Property(p) | Op::StaticSwitchEnum(p) if p == from => *p = to.to_string(),
+            Op::StaticSwitch(cond) if is_variant => {
+                *cond = replace_token(cond, &old_def, &new_def);
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// `text` with every whole-identifier occurrence of `from` replaced by `to`.
+fn replace_token(text: &str, from: &str, to: &str) -> String {
+    let mut out = String::new();
+    let mut tok = String::new();
+    let flush = |tok: &mut String, out: &mut String| {
+        if tok == from {
+            out.push_str(to);
+        } else {
+            out.push_str(tok);
+        }
+        tok.clear();
+    };
+    for c in text.chars() {
+        if c.is_ascii_alphanumeric() || c == '_' {
+            tok.push(c);
+        } else {
+            flush(&mut tok, &mut out);
+            out.push(c);
+        }
+    }
+    flush(&mut tok, &mut out);
+    out
+}
+
+/// The property type a constant becomes when promoted, and its default.
+fn promoted(lit: &Lit) -> Option<(Ty, Lit)> {
+    Some(match lit {
+        Lit::F32(_) => (Ty::F32, lit.clone()),
+        Lit::I32(_) => (Ty::I32, lit.clone()),
+        Lit::U32(_) => (Ty::U32, lit.clone()),
+        Lit::Vec(v) if (2..=4).contains(&v.len()) => {
+            (Ty::Vec(v.len() as u8, Scalar::F32), lit.clone())
+        }
+        Lit::Rgba(_) => (Ty::Color, lit.clone()),
+        Lit::Mat4(_) => (Ty::Mat(4), lit.clone()),
+        _ => return None,
+    })
+}
+
+/// **Promote to property** (proposal §3.4): the `Const` node `node` becomes a `Param` of the same
+/// value. The node stays (same id, label, position and consumers) and reads the property, so only
+/// the layout changes, once. With `port`, the inline constant of that input becomes a new
+/// `Property` node wired into it. Returns the name of the new property.
+pub fn promote(graph: &mut Graph, node: &str, port: Option<&str>) -> Result<String, String> {
+    let Some(n) = graph.node(node) else {
+        return Err(format!("the graph has no node `{node}`"));
+    };
+    let (lit, label) = match port {
+        None => match &n.op {
+            Op::Const(l) => (l.clone(), n.label.clone().unwrap_or_else(|| n.id.clone())),
+            _ => return Err(format!("`{node}` is not a `Const` node")),
+        },
+        Some(p) => match n.inputs.get(p).map(|x| &x.wire) {
+            Some(Wire::Const(l)) => (l.clone(), format!("{}_{p}", n.id)),
+            _ => return Err(format!("input `{p}` of `{node}` is not a constant")),
+        },
+    };
+    let Some((ty, default)) = promoted(&lit) else {
+        return Err(format!(
+            "a `{}` constant cannot become a param (a param is a number, a vector, a color or a matrix)",
+            lit.ty().name()
+        ));
+    };
+    let name = fresh_property_name(graph, &label.replace([' ', '-'], "_").to_ascii_lowercase());
+    graph.properties.push(Property::Param {
+        name: name.clone(),
+        ty,
+        default,
+        ui: None,
+        src: Src::default(),
+    });
+    match port {
+        None => {
+            if let Some(n) = graph.nodes.iter_mut().find(|n| n.id == node) {
+                n.op = Op::Property(name.clone());
+            }
+        }
+        Some(p) => {
+            let at = graph.node(node).map_or((0.0, 0.0), |n| n.at);
+            let mut prop = node_for_op(
+                graph,
+                Op::Property(name.clone()),
+                None,
+                (at.0 - 220.0, at.1),
+            );
+            prop.at = (at.0 - 220.0, at.1);
+            let id = prop.id.clone();
+            graph.nodes.push(prop);
+            if let Some(n) = graph.nodes.iter_mut().find(|n| n.id == node) {
+                n.inputs.set(p, Wire::from(&id));
+            }
+        }
+    }
+    Ok(name)
+}
+
+/// Inserts a `Reroute` at `at` into the wire that ends at input `port` of `node`; returns its id.
+pub fn insert_reroute(
+    graph: &mut Graph,
+    node: &str,
+    port: &str,
+    at: (f32, f32),
+) -> Result<String, String> {
+    let Some(n) = graph.node(node) else {
+        return Err(format!("the graph has no node `{node}`"));
+    };
+    let Some(Wire::From(src, sport)) = n.inputs.get(port).map(|p| p.wire.clone()) else {
+        return Err(format!("input `{port}` of `{node}` has no wire"));
+    };
+    let mut r = node_for_op(graph, Op::Reroute, None, at);
+    r.inputs.set("v", Wire::From(src, sport));
+    let id = r.id.clone();
+    graph.nodes.push(r);
+    if let Some(n) = graph.nodes.iter_mut().find(|n| n.id == node) {
+        n.inputs.set(port, Wire::from(&id));
+    }
+    Ok(id)
+}
+
+/// The hex color of a group (`#5b8def`) as linear-agnostic sRGB bytes; `None` when it is not one.
+pub fn parse_hex_color(s: &str) -> Option<[u8; 3]> {
+    let h = s.strip_prefix('#')?;
+    if h.len() != 6 {
+        return None;
+    }
+    let b = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).ok();
+    Some([b(0)?, b(2)?, b(4)?])
 }

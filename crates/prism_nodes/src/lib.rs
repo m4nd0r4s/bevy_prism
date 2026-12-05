@@ -13,6 +13,7 @@
 //!   `Varyings`), with a [`SourceMap`] and [`GraphDiagnostic`]s.
 //! - [`catalog`]: every node of the palette, the compiler's intrinsics and the library's functions.
 //! - [`edit`]: what an editor needs: the ports of every node, the palette and its search.
+//! - [`fragment`]: copy and paste of a piece of a graph as text (the clipboard's payload).
 //! - [`NodeLibrary`] and [`scan`]: the signatures and metadata `Call` nodes may name, filled by the
 //!   `/// @node` scanner and the `.nodes.ron` sidecars (§3.2).
 //!
@@ -39,6 +40,7 @@ pub mod compile;
 pub mod contract;
 pub mod diag;
 pub mod edit;
+pub mod fragment;
 pub mod library;
 pub mod lit;
 pub mod migrate;
