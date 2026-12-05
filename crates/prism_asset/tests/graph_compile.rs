@@ -14,7 +14,9 @@ use prism_asset::dynamic::{GraphSeed, build_dynamic_with_graph};
 use prism_material::codegen::varyings::reflect_user_module;
 use prism_material::{SURFACE_MODULE, SURFACE_WESL};
 use prism_nodes::contract;
-use prism_nodes::{CompileOptions, Graph, NodeLibrary, Ty, compile, parse};
+use prism_nodes::{
+    CompileOptions, Graph, Lit, Node, NodeLibrary, Op, Property, StageReq, Ty, Wire, compile, parse,
+};
 use prism_shader::library::LIBRARY;
 use prism_shader::{GeneratedModules, ShaderDefVal, reflect};
 
@@ -25,7 +27,7 @@ fn golden(rel: &str) -> String {
     std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
 }
 
-const GRAPHS: &[&str] = &["moss_stone", "wave", "rock_switches", "misc"];
+const GRAPHS: &[&str] = &["moss_stone", "wave", "rock_switches", "misc", "basic_set"];
 
 /// The dynamic material the graph defines: its generated module and its variants and textures.
 fn material_of(g: &Graph, path: &str) -> prism_asset::DynamicSurfaceMaterial {
@@ -114,7 +116,7 @@ fn every_golden_composes_and_validates_with_naga() {
         let g = parse(&golden(&format!("{name}.pgraph"))).unwrap();
         let c = compile(
             &g,
-            &NodeLibrary::builtin(),
+            &library(),
             &CompileOptions {
                 path: format!("materials/{name}.pgraph"),
                 ..Default::default()
@@ -176,94 +178,206 @@ fn the_contract_tables_are_surface_wesl() {
     }
 }
 
-/// Every signature of the explicit library table is the function it names, in the WESL source
-/// (names, order and types of the parameters, and the return type): the table cannot drift from
-/// the library until the G2 scanner replaces it.
-#[test]
-fn the_library_table_is_the_wesl_library() {
-    fn find<'a>(path: &str) -> (&'a str, String) {
-        let (module, func) = path.rsplit_once("::").unwrap();
-        let src = LIBRARY
-            .iter()
-            .find(|(m, _)| *m == module)
-            .unwrap_or_else(|| panic!("module {module}"))
-            .1;
-        (src, func.to_string())
+/// The library the tests compile against: the built-in modules, scanned (what the plugin holds).
+fn library() -> NodeLibrary {
+    (*prism_asset::NodeLibrary::with_builtin().snapshot()).clone()
+}
+
+/// A constant of type `ty` (a node of the graph under test when the type has no literal).
+fn constant(g: &mut Graph, owner: &str, port: &str, ty: Ty) -> Wire {
+    let c = |l: Lit| Wire::Const(l);
+    match ty {
+        Ty::Scalar(prism_nodes::Scalar::F32) => c(Lit::F32(0.5)),
+        Ty::Scalar(prism_nodes::Scalar::I32) => c(Lit::I32(2)),
+        Ty::Scalar(prism_nodes::Scalar::U32) => c(Lit::U32(2)),
+        Ty::Scalar(prism_nodes::Scalar::Bool) => c(Lit::Bool(true)),
+        Ty::Vec(n, prism_nodes::Scalar::F32) => c(Lit::Vec(vec![0.5; n as usize])),
+        Ty::Vec(n, prism_nodes::Scalar::I32) => c(Lit::IVec(vec![2; n as usize])),
+        Ty::Vec(n, prism_nodes::Scalar::U32) => c(Lit::UVec(vec![2; n as usize])),
+        Ty::Vec(n, prism_nodes::Scalar::Bool) => c(Lit::BVec(vec![true; n as usize])),
+        Ty::Mat(n) => {
+            let id = format!("{owner}_{port}");
+            let mut m = Node::new(&id, Op::MakeMatrix);
+            for k in 0..n {
+                let mut col = vec![0.0; n as usize];
+                col[k as usize] = 1.0;
+                m = m.with(&format!("c{k}"), Wire::Const(Lit::Vec(col)));
+            }
+            g.nodes.push(m);
+            Wire::from(&id)
+        }
+        Ty::Texture(_) => {
+            let id = format!("{owner}_{port}");
+            g.nodes.push(Node::new(&id, Op::Property("tex".into())));
+            Wire::from(&id)
+        }
+        Ty::Color => c(Lit::Rgba([0.5; 4])),
     }
-    let lib = NodeLibrary::builtin();
-    let mut checked = 0;
-    for sig in lib.iter() {
-        let (src, func) = find(&sig.path);
-        let head = src
-            .find(&format!("fn {func}("))
-            .unwrap_or_else(|| panic!("{} is not in the library", sig.path));
-        let rest = &src[head..];
-        let open = rest.find('(').unwrap();
-        // The parameter list ends at the matching `)`.
-        let mut depth = 0;
-        let mut close = 0;
-        for (i, c) in rest[open..].char_indices() {
-            match c {
-                '(' => depth += 1,
-                ')' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        close = open + i;
-                        break;
-                    }
-                }
-                _ => {}
-            }
+}
+
+/// A graph with one node that calls library function `sig`, with every port that has no default
+/// given a constant, and every output folded into the roughness (so nothing is dead).
+fn graph_of_node(sig: &prism_nodes::CallSig) -> Graph {
+    let mut g = Graph::new("probe", prism_nodes::Kind::Surface);
+    g.properties.push(Property::Texture {
+        name: "tex".into(),
+        dim: prism_nodes::Dim::D2,
+        optional: false,
+        src: Default::default(),
+    });
+    let mut call = Node::new("call", Op::Call(sig.path.clone()));
+    for i in &sig.inputs {
+        if i.default.is_none() {
+            let w = constant(&mut g, "call", &i.name, i.ty);
+            call = call.with(&i.name, w);
         }
-        let params_text = &rest[open + 1..close];
-        let mut params: Vec<(String, String)> = Vec::new();
-        let mut depth = 0;
-        let mut cur = String::new();
-        for c in params_text.chars().chain(std::iter::once(',')) {
-            match c {
-                '<' => depth += 1,
-                '>' => depth -= 1,
-                _ => {}
-            }
-            if c == ',' && depth == 0 {
-                if let Some((n, t)) = cur.split_once(':') {
-                    params.push((n.trim().to_string(), t.trim().replace(' ', "")));
-                }
-                cur.clear();
-            } else {
-                cur.push(c);
-            }
-        }
-        // A texture port stands for the texture and its sampler.
-        let mut expect: Vec<(String, String)> = Vec::new();
-        for i in &sig.inputs {
-            expect.push((i.name.clone(), i.ty.wgsl()));
-            if i.ty.is_texture() {
-                expect.push(("s".to_string(), "sampler".to_string()));
-            }
-        }
-        assert_eq!(params, expect, "{}", sig.path);
-        let ret = rest[close..]
-            .split("->")
-            .nth(1)
-            .unwrap()
-            .split('{')
-            .next()
-            .unwrap()
-            .trim()
-            .replace(' ', "");
-        let want = sig.outputs[0].ty.wgsl();
-        let want = if sig.outputs.len() > 1 {
-            // `worley2` returns a `vec2` that two ports read by member.
-            "vec2<f32>".to_string()
+    }
+    g.nodes.push(call);
+    // Each output to an `f32`: a scalar as is, a vector by `dot(v, v)`, an integer cast first, a
+    // bool selected, a matrix by its determinant.
+    let mut terms: Vec<Wire> = Vec::new();
+    for (k, o) in sig.outputs.iter().enumerate() {
+        let src = if sig.outputs.len() == 1 {
+            Wire::from("call")
         } else {
-            want
+            Wire::port("call", &o.name)
         };
-        assert_eq!(ret, want, "{} return type", sig.path);
-        checked += 1;
+        let id = |s: &str| format!("o{k}_{s}");
+        let float = match o.ty {
+            Ty::Scalar(prism_nodes::Scalar::F32) => src,
+            Ty::Scalar(prism_nodes::Scalar::Bool) => {
+                g.nodes.push(
+                    Node::new(&id("sel"), Op::Select)
+                        .with("f", Wire::Const(Lit::F32(0.0)))
+                        .with("t", Wire::Const(Lit::F32(1.0)))
+                        .with("cond", src),
+                );
+                Wire::from(&id("sel"))
+            }
+            Ty::Scalar(_) => {
+                g.nodes
+                    .push(Node::new(&id("cast"), Op::Cast(Ty::F32)).with("v", src));
+                Wire::from(&id("cast"))
+            }
+            Ty::Vec(n, prism_nodes::Scalar::F32) => {
+                g.nodes.push(
+                    Node::new(&id("dot"), Op::Dot)
+                        .with("a", src.clone())
+                        .with("b", src),
+                );
+                let _ = n;
+                Wire::from(&id("dot"))
+            }
+            Ty::Vec(n, prism_nodes::Scalar::Bool) => {
+                g.nodes.push(Node::new(&id("any"), Op::Any).with("v", src));
+                g.nodes.push(
+                    Node::new(&id("sel"), Op::Select)
+                        .with("f", Wire::Const(Lit::F32(0.0)))
+                        .with("t", Wire::Const(Lit::F32(1.0)))
+                        .with("cond", Wire::from(&id("any"))),
+                );
+                let _ = n;
+                Wire::from(&id("sel"))
+            }
+            Ty::Vec(n, _) => {
+                g.nodes
+                    .push(Node::new(&id("cast"), Op::Cast(Ty::float(n))).with("v", src));
+                g.nodes.push(
+                    Node::new(&id("dot"), Op::Dot)
+                        .with("a", Wire::from(&id("cast")))
+                        .with("b", Wire::from(&id("cast"))),
+                );
+                Wire::from(&id("dot"))
+            }
+            Ty::Mat(_) => {
+                g.nodes
+                    .push(Node::new(&id("det"), Op::Determinant).with("m", src));
+                Wire::from(&id("det"))
+            }
+            Ty::Texture(_) | Ty::Color => unreachable!("no function returns this"),
+        };
+        terms.push(float);
     }
-    println!("library table: {checked} signatures match the WESL");
-    assert!(checked >= 50, "only {checked} signatures");
+    let mut sum = terms.remove(0);
+    for (k, t) in terms.into_iter().enumerate() {
+        let id = format!("sum{k}");
+        g.nodes
+            .push(Node::new(&id, Op::Add).with("a", sum).with("b", t));
+        sum = Wire::from(&id);
+    }
+    g.nodes
+        .push(Node::new("out", Op::SurfaceOutput).with("roughness", sum));
+    g
+}
+
+/// The prism_shader::LIBRARY module a path belongs to (the modules naga can compose here: the
+/// others import Bevy).
+fn in_shader_library(path: &str) -> bool {
+    let (module, _) = path.rsplit_once("::").unwrap();
+    LIBRARY.iter().any(|(m, _)| *m == module)
+}
+
+/// One node per function of the `bevy_prism::*` library, with its default inputs: every function
+/// that is a node compiles, and the text composes and validates with naga against the real
+/// `surface@1` and the real library. The functions of the other stages (`light`, `ambient`,
+/// `compute`) are refused by the compiler, with a `graph::stage` error that names the chain.
+#[test]
+fn every_library_node_compiles_and_validates_with_naga() {
+    let lib = library();
+    let mut checked = 0;
+    let mut refused = 0;
+    let mut composed = 0;
+    for sig in lib.iter() {
+        let g = graph_of_node(sig);
+        let c = compile(
+            &g,
+            &lib,
+            &CompileOptions {
+                path: "materials/probe.pgraph".into(),
+                ..Default::default()
+            },
+        );
+        if !matches!(
+            sig.stage,
+            StageReq::Any | StageReq::Fragment | StageReq::Vertex
+        ) {
+            assert!(
+                !c.ok(),
+                "{} is a {} node: the surface chain must refuse it",
+                sig.path,
+                sig.stage.name()
+            );
+            assert!(
+                c.errors().any(|d| d.code == "graph::stage"),
+                "{}: {:?}",
+                sig.path,
+                c.diagnostics
+            );
+            refused += 1;
+            continue;
+        }
+        assert!(c.ok(), "{}: {:?}\n{}", sig.path, c.diagnostics, c.wesl);
+        assert!(
+            c.wesl
+                .contains(&format!("import {}", sig.split_path().unwrap().0)),
+            "{}: the compiler adds the import\n{}",
+            sig.path,
+            c.wesl
+        );
+        checked += 1;
+        if in_shader_library(&sig.path) {
+            validate("probe", &g, &c.wesl);
+            composed += 1;
+        }
+    }
+    println!(
+        "{} library nodes: {checked} compile, {composed} also validate with naga, {refused} refused by stage",
+        lib.len()
+    );
+    assert!(
+        composed >= 110,
+        "only {composed} functions of prism_shader::LIBRARY were composed"
+    );
 }
 
 /// The sample lives in three places that must stay one text: the golden of `prism_nodes`, the

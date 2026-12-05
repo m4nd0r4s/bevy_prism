@@ -29,35 +29,40 @@
 //! errors only name the function, so every type error comes from the compiler's own pass.
 
 mod layout;
+mod library;
 mod loader;
 mod registry;
 mod systems;
 
+pub use library::{
+    NodeLibrary, NodeLibrarySettings, NodesSidecar, NodesSidecarLoader, RescanNodeRoots,
+    user_module, user_module_file,
+};
 pub use loader::{GraphLoadError, PgraphShaderLoader};
 pub use registry::{GraphDiagnostics, GraphRegistry, Seen};
 
 pub(crate) use loader::path_key;
 
-use std::sync::Arc;
-
 use bevy::prelude::*;
-use prism_nodes::NodeLibrary;
-use prism_shader::{GeneratedShaders, ShaderError};
+use prism_shader::{GeneratedModules, GeneratedShaders, NodeSidecars, ShaderError};
 
-/// Registers the `.pgraph` loader for `Shader`, flags `.pgraph` shaders for the no-op guard and
-/// adds the diagnostics systems. [`DynamicSurfaceMaterialPlugin`](crate::DynamicSurfaceMaterialPlugin)
-/// and `add_surface_material_asset` add it when it is missing; add it yourself **before**
-/// registering a typed material whose `shader` is a graph with `add_surface_material` (the
-/// registration loads the shader at once).
+/// Registers the `.pgraph` loader for `Shader`, flags `.pgraph` shaders for the no-op guard, adds
+/// the diagnostics systems and the [`NodeLibrary`] (the built-in libraries, the folders of
+/// [`NodeLibrarySettings`] and the modules the graphs import, hot reloaded).
+/// [`DynamicSurfaceMaterialPlugin`](crate::DynamicSurfaceMaterialPlugin) and
+/// `add_surface_material_asset` add it when it is missing; add it yourself **before** registering
+/// a typed material whose `shader` is a graph with `add_surface_material` (the registration loads
+/// the shader at once).
 #[derive(Default)]
 pub struct PgraphPlugin {
-    library: Option<NodeLibrary>,
+    library: Option<prism_nodes::NodeLibrary>,
 }
 
 impl PgraphPlugin {
-    /// With `library` as the signatures `Call` nodes may name, instead of
-    /// [`NodeLibrary::builtin`] (the seam of the G2 scanner).
-    pub fn with_library(library: NodeLibrary) -> Self {
+    /// With the nodes of `library` added to the [`NodeLibrary`] at startup: signatures that no
+    /// WESL text describes (a test, or a host that builds nodes in code). The built-in libraries
+    /// and the roots are scanned as always.
+    pub fn with_library(library: prism_nodes::NodeLibrary) -> Self {
         Self {
             library: Some(library),
         }
@@ -70,18 +75,62 @@ impl Plugin for PgraphPlugin {
             .world_mut()
             .get_resource_or_init::<GraphRegistry>()
             .clone();
-        let library = Arc::new(self.library.clone().unwrap_or_else(NodeLibrary::builtin));
+        let library = app
+            .world_mut()
+            .get_resource_or_insert_with(NodeLibrary::with_builtin)
+            .clone();
+        if let Some(extra) = &self.library {
+            library.insert_all(extra);
+        }
         app.world_mut()
             .get_resource_or_init::<GeneratedShaders>()
             .flag_extension("pgraph");
         app.init_resource::<GraphDiagnostics>()
+            .init_resource::<NodeLibrarySettings>()
+            .init_resource::<library::RootFiles>()
+            .init_resource::<library::RootHandles>()
             .add_message::<ShaderError>()
+            .init_asset::<NodesSidecar>()
+            .register_asset_loader(NodesSidecarLoader)
             .register_asset_loader(PgraphShaderLoader { registry, library })
+            .add_message::<RescanNodeRoots>()
+            .add_systems(Startup, library::list_roots)
+            .add_systems(
+                Update,
+                (
+                    library::list_roots.run_if(library::rescan_wanted),
+                    library::load_root_files,
+                )
+                    .chain(),
+            )
+            .add_systems(
+                PostUpdate,
+                (
+                    library::scan_registered_modules.run_if(library::registered_modules_changed),
+                    library::scan_user_files,
+                    library::reload_dependents,
+                )
+                    .chain()
+                    .after(bevy::asset::AssetEventSystems),
+            )
             .add_systems(
                 PostUpdate,
                 systems::raise_graph_diagnostics.after(bevy::asset::AssetEventSystems),
             )
             .add_systems(Last, systems::map_shader_errors);
+    }
+
+    fn finish(&self, app: &mut App) {
+        // Everything the other plugins registered while they were built (the particle blocks, a
+        // game's modules): scanned before the first frame.
+        let library = app.world().resource::<NodeLibrary>().clone();
+        if let Some(modules) = app.world().get_resource::<GeneratedModules>() {
+            library::scan_registered(
+                &library,
+                modules,
+                app.world().get_resource::<NodeSidecars>(),
+            );
+        }
     }
 }
 

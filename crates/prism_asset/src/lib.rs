@@ -75,7 +75,10 @@ pub use dynamic2d::{
 };
 pub use error::MatError;
 #[cfg(feature = "graph")]
-pub use graph::{GraphDiagnostics, GraphRegistry, PgraphPlugin};
+pub use graph::{
+    GraphDiagnostics, GraphRegistry, NodeLibrary, NodeLibrarySettings, NodesSidecar, PgraphPlugin,
+    RescanNodeRoots,
+};
 pub use hot::{
     HotReloadSettings, HotReloadStats, LoadLog, MatHotReloadPlugin, MaterialReloaded,
     touch_image_users,

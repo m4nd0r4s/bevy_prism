@@ -81,10 +81,17 @@ bevy = { workspace = true, features = ["2d"] }
 prism_bevy_compat.workspace = true
 # GPU tests (thread inspector on boids).
 prism_test.workspace = true
+# `tests/node_library.rs`: the node scanner over the real library constants.
+prism_nodes.workspace = true
 
 [[test]]
 name = "thread_inspector_boids"
 required-features = ["debug"]
+
+# The coverage test of the shader graph's node library (`prism_nodes`, particles and materials).
+[[test]]
+name = "node_library"
+required-features = ["vfx"]
 
 # Phase 4 acceptance demo (inspector, glTF, NaN).
 [[example]]

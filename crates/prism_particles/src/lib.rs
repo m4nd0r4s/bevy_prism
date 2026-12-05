@@ -82,7 +82,7 @@ pub mod fields;
 mod imports;
 mod kernels;
 pub mod layout;
-mod library;
+pub mod library;
 pub mod material;
 mod mesh_merge;
 pub mod mesh_surface;

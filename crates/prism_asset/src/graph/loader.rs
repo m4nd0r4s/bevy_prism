@@ -2,15 +2,14 @@
 //! `Shader::from_wesl(text, path)`, so its import path is the path without the extension (Bevy
 //! drops any extension) and the file is a shader source like a `.wesl` (spike G0, finding 1).
 
-use std::fmt;
-use std::sync::Arc;
-
 use bevy::asset::io::Reader;
 use bevy::asset::{AssetLoader, AssetPath, LoadContext};
 use bevy::prelude::*;
 use bevy::shader::ShaderImport;
-use prism_nodes::{CompileOptions, NodeLibrary, compile, parse};
+use prism_nodes::{CompileOptions, compile, parse};
+use std::fmt;
 
+use super::library::{NodeLibrary, imported_user_modules, sidecar_file};
 use super::registry::GraphRegistry;
 
 /// A graph that could not be loaded as a shader. The text is the first error in rustc format;
@@ -39,8 +38,8 @@ pub(crate) fn path_key(path: &AssetPath<'_>) -> String {
 pub struct PgraphShaderLoader {
     /// What the loaders remember.
     pub registry: GraphRegistry,
-    /// The signatures `Call` nodes may name.
-    pub library: Arc<NodeLibrary>,
+    /// The node library: the signatures `Call` nodes may name (shared with the resource).
+    pub library: NodeLibrary,
 }
 
 impl AssetLoader for PgraphShaderLoader {
@@ -70,9 +69,31 @@ impl AssetLoader for PgraphShaderLoader {
                 return Err(GraphLoadError(msg));
             }
         };
+        // The user modules the graph calls: read here (a loader dependency, so editing one reloads
+        // the graph) and scanned before the compile, so a function with `/// @node` is known the
+        // first time. Then the graph's calls are recorded, so a later change of one of those
+        // functions' ports reloads it.
+        let (calls, modules) = imported_user_modules(&graph);
+        for (module, file) in &modules {
+            let Ok(bytes) = ctx.read_asset_bytes(AssetPath::from(file.clone())).await else {
+                continue;
+            };
+            let text = String::from_utf8_lossy(&bytes).into_owned();
+            let sidecar = ctx
+                .read_asset_bytes(AssetPath::from(sidecar_file(file)))
+                .await
+                .ok()
+                .map(|b| String::from_utf8_lossy(&b).into_owned());
+            self.library.watch(module);
+            if let Err(e) = self.library.scan_module(module, &text, sidecar.as_deref()) {
+                warn!("node library: {e}");
+            }
+        }
+        self.library.record_uses(&path, calls);
+        let library = self.library.snapshot();
         let compiled = compile(
             &graph,
-            &self.library,
+            &library,
             &CompileOptions {
                 path: path.clone(),
                 ..Default::default()

@@ -94,6 +94,10 @@ pub const LIBRARY_NODES: &[(&str, &str)] = &[
         "bevy_prism::particles::view",
         include_str!("wesl/lib/view.nodes.ron"),
     ),
+    (
+        "bevy_prism::particles::draw",
+        include_str!("wesl/draw.nodes.ron"),
+    ),
 ];
 
 /// Registers the [`LIBRARY`] modules (idempotent) and their [`LIBRARY_NODES`] sidecars.

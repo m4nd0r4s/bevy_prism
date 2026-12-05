@@ -13,7 +13,6 @@ use graph_common::*;
 use prism_asset::prelude::*;
 use prism_asset::{GraphDiagnostics, PgraphPlugin};
 use prism_material::prelude::*;
-use prism_nodes::{CallIn, CallOut, CallSig, NodeLibrary, StageReq, Ty};
 use prism_test::{GpuTestConfig, GpuTestContext};
 
 /// A typed host whose shader is a graph (the registration loads it at once).
@@ -261,23 +260,8 @@ fn a_graph_depends_on_the_user_modules_it_imports() {
     let Some(mut gpu) = context("file_dependencies") else {
         return;
     };
-    let mut library = NodeLibrary::builtin();
-    library.insert(CallSig {
-        path: "package::materials::shade_lib::shade".into(),
-        inputs: vec![CallIn {
-            name: "x".into(),
-            ty: Ty::F32,
-            default: None,
-        }],
-        outputs: vec![CallOut {
-            name: "out".into(),
-            ty: Ty::F32,
-            member: None,
-        }],
-        stage: StageReq::Any,
-        requires: Vec::new(),
-    });
-    gpu.app().add_plugins(PgraphPlugin::with_library(library));
+    // The scanner reads the signature from the module's `/// @node`: no table to extend.
+    gpu.app().add_plugins(PgraphPlugin::default());
     gpu.app().add_plugins(DynamicSurfaceMaterialPlugin);
     let fs = gpu.hot_assets().unwrap().clone();
     let h: Handle<Shader> = load(&mut gpu, "materials/uses_lib.pgraph");

@@ -1,0 +1,20 @@
+// Node library sidecar (docs/shader-graph-proposal.md §3.2): the particle vertex hooks are not nodes
+// (they take the renderer's structs), so every function of the module is hidden.
+Nodes(
+    module: "bevy_prism::particles::draw",
+    hide: [
+        "particle_extras",
+        "particle_attrs",
+        "safe_normalize",
+        "billboard_rotated",
+        "billboard",
+        "stretched",
+        "plane_basis",
+        "oriented",
+        "mesh",
+        "mesh_group",
+        "ribbon",
+        "ribbon_flat",
+        "ribbon_strip",
+    ],
+)

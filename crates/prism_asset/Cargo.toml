@@ -55,6 +55,10 @@ name = "graph_load"
 required-features = ["graph"]
 
 [[test]]
+name = "graph_nodes"
+required-features = ["graph"]
+
+[[test]]
 name = "debug_dynamic"
 required-features = ["debug"]
 
