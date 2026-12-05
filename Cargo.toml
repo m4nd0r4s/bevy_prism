@@ -36,8 +36,12 @@ prism_inspector = { path = "crates/prism_inspector" }
 prism_particles = { path = "crates/prism_particles" }
 prism_vfx = { path = "crates/prism_vfx" }
 
+# No debug info in the dev (and so test) profile: it costs build time and disk for nothing the
+# gate or an agent reads (a panic still prints its location; for line numbers in a backtrace build
+# with `CARGO_PROFILE_DEV_DEBUG=line-tables-only`). Without debug info `split-debuginfo` (the
+# `.o` files macOS keeps next to the binaries) has nothing to split. prism-3xc.22.
 [profile.dev]
-debug = "line-tables-only"
+debug = 0
 
 [profile.dev.package."*"]
 opt-level = 2

@@ -11,6 +11,11 @@ All notable changes to Prism. The format follows [Keep a Changelog](https://keep
 - WESL: the v1 helper wrappers in `bevy_prism::vfx` (`random`, `random3`, `random_direction`, `random_in_sphere`, `hash_seed`: import them from `bevy_prism::particles::random`) and the `bevy_prism::vfx::draw` alias (use `bevy_prism::particles::draw`). The default layout's module (`bevy_prism::vfx::{Particle, SpawnInput, UpdateInput, life01, ..}`) is unchanged. Migration table in [`docs/guide/vfx.md`](docs/guide/vfx.md#9-migrating-from-vfxmodule).
 - Not removed: `ParticleEffect` (a deprecated wrapper, still used by tests and two examples) and the plain `Vfx*` aliases of the engine types that it speaks; prism-3xc.23 tracks them.
 
+### Changed
+
+- **Gate:** `scripts/gate.sh` runs the whole gate (the seven feature configs of tests, doctests, clippy, rustdoc, rustfmt on the changed files and every example under its script) with a disk guard, flaky-test retry and a summary table; see `AGENTS.md` (prism-3xc.22). It links Bevy dynamically and the dev profile has no debug info, so a config's `target/` is ~6 GB instead of ~28 GB and the full gate takes about 36 minutes.
+- **Timing-sensitive tests** no longer compare wall-clock time (`prewarm_no_hitch`, `shadow_views`, `vfx_sub_emitter`, `fixed_hz_and_fixed`, the `material2d` water check), and the VFX panel's commands skip a player despawned in the same frame (prism-3xc.18).
+
 ## [0.6.0] — VFX & particles
 
 VFX & particles: sessions V1, "Core DX" (prism-9g0.2), V2, "Instances" (prism-9g0.3 and prism-9g0.14), V3, "Renderers" (prism-9g0.4), V4, "Systems" (prism-9g0.5, prism-9g0.30 and prism-9g0.15) V5, "World" (prism-9g0.6 with prism-9g0.12, 9g0.16, 9g0.25, 9g0.26 and 9g0.48) and V6, "Tools" (prism-9g0.7 with 9g0.7.1, 9g0.7.2, 9g0.7.3, 9g0.27 and 9g0.49), then the polish session prism-9g0.33 in three passes ("GPU, render and world", "modules, assets and systems", "inspector, editors and the final gate"). Design in [`docs/vfx-particles-proposal.md`](docs/vfx-particles-proposal.md), deviations in its "Deviations (V1)" to "Deviations (V6)" sections, guide in [`docs/guide/vfx.md`](docs/guide/vfx.md).

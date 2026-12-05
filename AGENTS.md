@@ -135,6 +135,43 @@ titles/descriptions. Existing Portuguese text is translated as it is touched; do
 Portuguese. Keep the terminology consistent with the docs (e.g. "phase", "wave", "milestone",
 "deviations").
 
+## Quality gate (Prism)
+
+One command runs the whole gate (prism-3xc.22): `scripts/gate.sh`.
+
+```bash
+scripts/gate.sh                      # everything, the 7 configs
+scripts/gate.sh --tests-only --configs none,inspector
+scripts/gate.sh --steps examples --configs 2d --examples material2d
+scripts/gate.sh --list               # the plan, without running
+scripts/gate.sh --help               # all options
+```
+
+What it runs:
+
+| Step | Command (per config unless said) |
+|---|---|
+| tests | `cargo test --workspace --lib --tests --no-fail-fast`, in the 7 configs: none, `bevy_prism/debug`, `bevy_prism/inspector`, `bevy_prism/2d,prism_test/2d`, `inspector` + `2d`, `debug` + `area_lights`, `debug` + `2d` |
+| doctests | `cargo test --workspace --doc`, in `none` and `2d` |
+| clippy | `cargo clippy --workspace --lib --tests --benches --example <each tracked example that the config can build> -- -D warnings` (named one by one: `--examples` would pick up the unversioned `n_body*`) |
+| rustdoc | `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace`, in `none`, `inspector` and `2d` |
+| rustfmt | once: `rustfmt --edition 2024 --check` on the `.rs` files changed since `--base` (default: the latest tag) |
+| examples | built once per config, then every example under its script (`BEVY_ASSET_ROOT=crates/bevy_prism` only for them; `PRISM_EXIT_AFTER` 200, 600 for `rock`, `grass`, `material_lab`, 640/360/720/1500 for the inspector checks of `grass`/`material2d`/`particle_curves`/`vfx_inspector`; exit code 77 is a SKIP). The list is derived from the tracked `crates/bevy_prism/examples/*.rs` and the `required-features` of `Cargo.toml`; the feature and inspector runs are a small table at the top of the script. The benchmark examples get clippy only; `n_body*` is never touched |
+
+The script prints a summary table (suites, tests and failures per config, PASS/FAIL/SKIP per example, minimum free disk, peak `target/` size) and exits 1 if anything FAILed. A test in `KNOWN_FLAKY` that fails is retried alone once and reported as FLAKY, not FAIL (`--no-retry` turns it off). Logs are in `$TMPDIR/prism-gate` (`--out`).
+
+How it keeps disk and time down:
+
+- **Dynamic linking.** Tests and examples are built with `bevy/dynamic_linking` (`--static` turns it off): each of the ~120 test executables is ~10 MB instead of ~200 MB, so a config's `target/` went from ~28 GB to ~6 GB, and linking stops being the bottleneck. Run tests by hand the same way: `cargo test --workspace --lib --tests --features bevy/dynamic_linking` (the examples then need `DYLD_FALLBACK_LIBRARY_PATH=target/debug/deps:$(rustc --print sysroot)/lib` when run outside `cargo run`).
+- **No debug info** in the dev/test profiles (`debug = 0` in the root `Cargo.toml`; panics still print their location, backtraces lose line numbers: use `RUST_BACKTRACE` with a local `CARGO_PROFILE_DEV_DEBUG=line-tables-only` when you need them). `split-debuginfo` no longer matters without debug info. Always `CARGO_INCREMENTAL=0` (the script sets it).
+- **Builds shared across configs:** the examples of a config are built in the same invocation shape (`--workspace`, same features) as its tests, so they reuse the test build; clippy and rustdoc use check artifacts and never link.
+- **Disk guard:** test and example executables are deleted after each config; below `--prune-gb` (20) free GB the script also deletes `target/doc` and `target/debug`; below `--stop-gb` (12) it deletes `target/` and stops, marking the remaining configs SKIP. It never deletes outside the repo's `target/`. `--clean-between` deletes `target/debug` after every config.
+- **Disk is tight on this machine (~33 GB free):** `df -h ~` before a long run, and do not run other builds in the same target dir meanwhile.
+
+Measured (M4 Pro, 14 cores, clean `target/`, tests only): no features 640 s and 28.2 GB peak before, 417 s and 6.0 GB after; `inspector` alone 753 s and 28.9 GB before, 367 s and 6.5 GB after. The whole 7-config gate (tests, doctests, clippy, rustdoc, rustfmt, 29 example runs) takes about 36 minutes with a 12 GB peak `target/` (it used to take hours and ~100 GB).
+
+Flaky-test rule: a timing-dependent test counts frames or fixed steps, never wall-clock time (`TimeUpdateStrategy::ManualDuration`, `fixed_step_under_check` in examples); if a wall-clock threshold must stay, justify it in a comment. Do not export `BEVY_ASSET_ROOT` for the tests (it breaks `prism_asset`'s tests).
+
 ## Milestone rule (Prism)
 
 No milestone (tag `vX.Y.Z`) is closed with loose ends. Before tagging:
