@@ -1,0 +1,640 @@
+# Proposal: the shader graph (Phase 6, v0.7.0)
+
+> Status: **proposal**, waiting for the author's decision (2026-12-05). Baseline: Prism 0.6.0 (tagged; main at 0fd77eb), Bevy 0.20.1. Epic prism-c9z and its eleven children (c9z.1 to c9z.11) are the starting point; this text refines them and adds what reading the code showed they were missing (§5).
+> Nothing here is implemented. API names, RON keys and file names are proposals and may change in the design note of the session that implements them (each session appends a "Deviations (Gn)" section to this file, as the VFX proposal does).
+> Applies [decision D8](decisions.md#d8--when-a-new-derive-is-justified) (the graph has **no derive**), [D3](decisions.md#d3--inspector-ui) (Feathers) and [D6](decisions.md#d6--format-for-materials-as-data) (RON).
+
+## 0. Summary
+
+Prism has the first two steps of its own principle "code first, data second, graph third". Code: `#[derive(SurfaceMaterial)]` plus a WESL `surface()`. Data: `.mat.ron` files, inheritance, save-back and `DynamicSurfaceMaterial` (a material defined only by a file). Tools: the inspector, with a live material preview, and the curve and gradient editors. What it does not have is the third step: a way to build a material, a post effect or a particle module **without writing WESL**, that still ends up as the same WESL, the same pipelines and the same cost.
+
+The proposal is a new asset, **`.pgraph`** (RON), and a **compiler** from a graph to standard, readable WESL for the contracts that already exist. There is no interpreter and no runtime: after compilation everything downstream (the shader gate, hot reload, validation against the generated bindings, the inspector, the pipelines) is what a hand-written `.wesl` already goes through. On top of it:
+
+| Piece | Crate | What it is |
+|---|---|---|
+| **Model, format and compiler** | `prism_nodes` (exists as an empty stub; stays Bevy-free) | `Graph`, the types, the `.pgraph` reader and canonical writer, the type checker, the graph-to-WESL compiler, the source map and the diagnostics. A pure function: same graph, same text. |
+| **Node library** | annotations in WESL (`/// @node`) and `.nodes.ron` sidecars | Every function of `bevy_prism::*` (108 in the seven `LIBRARY` modules) and of the particle block library (68) becomes a node, and so does any function of the user's own `.wesl`. |
+| **Integration** | `prism_asset` (new `graph` module) | Loaders: `.pgraph` as a `Shader` (a typed material points its `shader =` at it) and as a `DynamicSurfaceMaterial` (the graph owns the layout). `graph:` in `.mat.ron`. The node library as a resource. |
+| **Editor** | `prism_inspector` (new "Nodes" tab, `widgets::node_canvas`) and `prism_inspector_core` (UI-less edit model and commands) | A node canvas on Feathers and `bevy_ui`: pan, zoom, wires, selection, search, undo, per-node preview, save-back. |
+
+Six principles, all of them already true for the rest of Prism:
+
+1. **A front end for WESL, not a runtime.** A graph compiles to the text an expert would write. If you delete `prism_nodes` from the app, the generated `.wesl` still works.
+2. **Code first, data second, graph third.** "Convert to code" (§4.3) exports WESL and the Rust struct, and from then on it is just code. The way is **one-directional**: there is no WESL-to-graph import, and nothing in the design needs one.
+3. **Existing contracts only.** The graph writes the hooks of `surface@1`, `post()` and `spawn()`/`update()`; it owns no entry point, so it needs no derive (D8) and no new pipeline.
+4. **Readable and deterministic output.** Labels become variable names, single-use arithmetic is inlined, `@if` blocks mirror the static switches. The same graph always gives the same bytes, and moving a node changes no shader.
+5. **Pay only for what you use.** Static switches compile out. A closed editor costs nothing. Editing a parameter never rebuilds a pipeline, and node previews share **one** pipeline per graph, however many nodes are visible.
+6. **Observable and testable.** Errors name a node and a port (and the line of the node in the `.pgraph`), generated code is checked by text goldens, and the acceptance demo compares the graph's rock with the hand-written one pixel for pixel (§4.5).
+
+### 0.1 Derives and contracts: none new
+
+| Piece | Derive or new contract? | Why |
+|---|---|---|
+| `.pgraph`, `Graph`, the compiler | No | An asset format and a function. Prism owns no new entry point or pipeline (D8). |
+| A typed material driven by a graph | No: `#[material(shader = "materials/rock.pgraph")]` on the existing derive | The `shader` path is loaded as a `Shader`; only the extension is new (§2.9). |
+| A material owned by a graph | No: it is a `DynamicSurfaceMaterial` | The layout comes from the graph's properties, through the same `DynamicSurfaceDef` that `.mat.ron` with `shader:` builds today. |
+| Nodes from WESL | No | `///` doc comments, which WESL ignores, and a RON sidecar. |
+| Post effects and particle modules as targets | No | `post()` and `spawn()`/`update()` are written by code generation instead of by hand (§3.4). |
+| Light models | No new `light@N` | The graph selects a model or forwards to a hand-written `light()`; authoring one is a later stage (§3.5, question 6). |
+| The editor | No | An inspector tab. |
+
+### 0.2 Scope by stage: what is in v0.7.0
+
+| Stage | Targets | In v0.7.0? |
+|---|---|---|
+| **1. Core** | `surface()` and `vertex()` (with `Varyings`) of the 3D `SurfaceMaterial`; the light model chosen on the output node; subgraphs; the node library; the editor; per-node and material preview; Convert to code; the rock | **Yes** (sessions G0 to G7 and G9) |
+| **2. Typed-host targets** | `post()` of `PostProcessMaterial`; `spawn()` and `update()` of `ParticleModule`. Typed host only: neither contract has a dynamic form, so the Rust type owns the layout and the graph only writes the hooks | **Yes**, session G8, and the **first cut** if the schedule tightens (like Phase 5's R9) |
+| **3. Later in v0.7.x** | Graph-authored `light()` and `ambient()`; `surface2d()` and `sprite()` (same machinery, other input structs) | No |
+| **Out** | `Kernel` (compute graphs: they need buffers, loops and atomics, which are a different design), mesh shaders, UI materials, sky | No. Compute graphs are a v0.8.0 candidate |
+
+The graph is an **expression DAG**: straight-line code plus static (`@if`) switches and `select`. It has no loops and no dynamic branches; loops live inside WESL nodes (`fbm3`, `worley2`), and an `Expression` node (§2.4) is the escape hatch.
+
+## 1. What exists, and what is missing
+
+| Area | Today (0.6.0) | Missing |
+|---|---|---|
+| Authoring a material | A Rust struct and a WESL `surface()`; `.mat.ron` values; `DynamicSurfaceMaterial` for a material with no Rust type | Visual authoring; a way to make the **layout** (params, textures, variants) from something other than Rust or a hand-written `.mat.ron` |
+| Dynamic layout | `DynamicSurfaceDef`: `f32`/`u32`/`i32`, vectors, color, `Mat4` params, `texture_2d`, `bool`/`U32`/`I32` variants. Root keys `shader model blend cull reads_scene_color prepass shadows oit depth_bias params textures variants ui` | `#[instance]`, `globals(..)`, cube/3D textures, enum variants, `features(..)`, `double_sided`, `fog` (§5) |
+| WESL library | 108 functions in the seven `LIBRARY` modules (`math`, `random`, `color`, `noise`, `sdf`, `uv`, `scene::math`), the `bevy_prism::scene` and `light_std` functions, and 68 particle blocks | Metadata for tools: category, ports, ranges, stage |
+| Shader errors | `ShaderDiagnostic` with the file and line of the original `.wesl`; the gate keeps the last good source | A mapping from generated text to a node and a port |
+| Hot reload | The gate validates a changed `Shader` and rolls back; a layout change makes a new definition | `.pgraph` is not a shader source |
+| Inspector | Materials panel with a preview sphere (`PREVIEW_LAYER` = 30, a `ViewportNode`), save-back, error overlay; curve and gradient editors with `widgets::editing::History` and `EditorClipboard`; `widgets::graph_view`, a read-only DAG with pan and zoom, written as "the basis of the Phase 6 editor" | An editable canvas, wires, node widgets, search, per-node preview |
+| Tests | `Tolerance::Exact` goldens, including the dynamic rock against the typed one (`prism_asset/tests`), `PRISM_UPDATE_GOLDEN=1` | Text goldens for generated code |
+| Particles and post | `spawn()`/`update()` with a schema (`ParticleModule::fields()`, `LayoutDesc::attributes()`); `post()` with `PostInput` and `bevy_prism::scene` | A graph for either |
+
+## 2. The graph: model and `.pgraph`
+
+### 2.1 Concepts
+
+| Concept | Meaning |
+|---|---|
+| **Graph** | One `.pgraph` file: a `kind` (the contract it targets), settings, properties, nodes, comments and groups. |
+| **Node** | An operation with named input and output ports. It has a stable `id` (a short string), an `op`, input wires or constants, an optional `label` and a canvas position. |
+| **Port** | Named, typed (§2.2). Inputs and outputs are addressed by name (`From("pos")`, `From("tint", "rgb")`), never by index, so adding a port never reshuffles the file. |
+| **Property** | A value the material exposes: a param, a texture, a variant, a per-instance value or a global (§2.3). A `Property` node reads one. |
+| **Output node** | The entry point: `SurfaceOutput` has one input per `Surface` field, `VertexOutput` the `VertexOut` ones (§3.4). An unconnected output keeps the default (`default_surface()`, `default_vertex()`). |
+| **Subgraph** | A graph of kind `Subgraph` used by other graphs as a node. It compiles to a WESL function (§3.3). |
+| **Host** | Who owns the layout: the graph itself (`host: None`, a dynamic material) or a Rust type (`host: Some("rock")`). |
+
+### 2.2 Types and conversions
+
+The graph uses WGSL's types, so a wire is always a WGSL expression:
+
+| Type | Notes |
+|---|---|
+| `Bool`, `I32`, `U32`, `F32` | `f16` is not supported in v0.7.0 |
+| `Vec2`, `Vec3`, `Vec4` of `F32`; `Vec2`, `Vec3`, `Vec4` of `I32`, `U32`, `Bool` | `Color` is a `Vec4` property with `ui: Color`, in **linear** space (the editor shows an sRGB swatch, as the Materials panel does) |
+| `Mat2`, `Mat3`, `Mat4` of `F32` | square only |
+| `Texture2d`, `Texture3d`, `TextureCube`, `Texture2dArray` | One port that **bundles the texture and its sampler**. A WESL function that takes `(t: texture_2d<f32>, s: sampler, ..)`, like `triplanar_sample`, gets one port named after the texture. It lowers to `prop::albedo, prop::albedo_sampler` |
+| Struct returns (`ShapeSample`, `WetGradeOut`) | A node that returns a struct has **one output port per member**. Struct inputs are not supported in v0.7.0 (the scanner skips such a function with a note) |
+
+Implicit conversions, the same everywhere (the editor draws a small badge on a converted wire):
+
+| From | To | Allowed | Emitted as |
+|---|---|---|---|
+| `F32` | `VecN<F32>` | yes (splat) | `vec3<f32>(x)`, or the operator form (`v * x`) |
+| `VecN` | `VecM`, `M < N` | yes (truncate), with a badge | `.xy`, `.xyz` (`.rgb` on a color) |
+| `VecM` | `VecN`, `M < N` | **no**: use `Combine` (the padding is a choice) | error with a `help:` |
+| `I32`, `U32` | `F32` (and vectors) | yes | `f32(x)`, `vec3<f32>(v)` |
+| `F32` | `I32`, `U32` | **no**: `ToInt`, `Floor` or `Round` say what you mean | error |
+| `Bool` | numeric | **no**: `Select` | error |
+| `I32` | `U32` and back | **no**: `Cast` | error |
+| Textures | | exact match of the dimension | error |
+
+**Polymorphic nodes** (`Add`, `Mul`, `Mix`, `Clamp`, `Smoothstep`, ..., declared over `T` in `F32, Vec2, Vec3, Vec4`) resolve `T` from their connected inputs: a scalar splats up to the widest vector, and two different vector widths are an error (truncate one on purpose). Truncation is never inserted between polymorphic inputs; only into a port with a fixed type (`n: vec3<f32>` fed by a `Vec4`).
+
+### 2.3 Properties
+
+A property is declared once, in the graph (or comes from the host, when there is one), and each kind is exactly one attribute of the shared field vocabulary (`prism_macros::fields`), so a graph material and a typed one have the same bindings:
+
+| Property | Typed host equivalent | `.mat.ron` section | Access in the generated WESL | Dynamic today? |
+|---|---|---|---|---|
+| `Param(name, ty, default, ui)` | `#[param]` (`ui: Range(a, b)` is `range = a..=b`) | `params` | `<name>::params.<field>` | yes |
+| `Texture(name, dim, optional)` | `#[texture]`, `Option<Handle<Image>>` when `optional` | `textures` | `<name>::<tex>` and `<name>::<tex>_sampler`; `HAS_<TEX>` | `D2` only |
+| `Variant(name, ty, default)` | `#[variant]` (`bool`, `u32`, enum) | `variants` | `@if(NAME)` | `Bool`, `U32`, `I32` |
+| `Instance(name, ty, default)` | `#[instance]` | (defaults only) | `<name>::instance_at(in.tag).<field>` | **no** (§5) |
+| `Global(name)` | `globals(T)` | | `import bevy_prism::globals::<t>::<t>` | **no** (§5) |
+
+The default layout is the declaration order, and **unused properties stay in the layout**, so a material file does not change meaning when a node is deleted. A `Color` property exposes the ports `rgb`, `a` and `rgba` (`From("tint", "rgb")` emits `params.tint.rgb`).
+
+### 2.4 Nodes
+
+| Group | `op` | Notes |
+|---|---|---|
+| Sources | `Input("world_position")`, `Property("scale")`, `Const(..)` | `Input` names a field of `SurfaceInput` (or `VertexInput` in a vertex chain); the editor offers only those of the contract. `Const` uses `.mat.ron`'s literal grammar (`prism_asset::value::Lit`: `2.0` is `f32`, `(0.0, 1.0, 0.0)` a `vec3`, `I32(4)`, `U32(8)`, `true`) |
+| Math intrinsics | `Add Sub Mul Div Mod Neg Abs Sign Floor Ceil Round Fract Min Max Clamp Saturate Mix Step Smoothstep Pow Sqrt Exp Log Sin Cos Tan Atan2 Dot Cross Normalize Length Distance Reflect Refract` | Port names are WGSL's (`Smoothstep(e0, e1, x)`, `Mix(a, b, t)`); emitted as operators or builtins, not as calls |
+| Shaping | `Swizzle("rgb")`, `Combine`, `Split`, `Cast`, `ToInt`, `Select`, `Compare(Lt)` | |
+| Textures | `SampleTexture2d(tex, uv)`, `SampleTexture2dLevel`, `SampleTextureCube`, `SampleTexture3d` | `textureSample` is fragment-only; the `Level` forms work in any stage |
+| Static | `StaticSwitch(cond)`, `Varying` | `cond` is a `@if` expression over the variants, `HAS_<TEX>` and the stable defs of the contract (`PRISM_FORWARD`, `PRISM_PREPASS`, `PRISM_DEFERRED`, `PRISM_OIT`, `PRISM_GPU_INSTANCES`), with `!`, `&&` and `\|\|`. An enum variant gives an `N`-way `StaticSwitchEnum` |
+| Structure | `Reroute`, `Subgraph("materials/lib/wet_grade.pgraph")`, `SubInput`, `SubOutput` | `Reroute` emits no code |
+| Library | `Call("bevy_prism::noise::fbm3")` | One node per annotated WESL function (§3.2) |
+| Escape hatch | `Expression(code, ty)` | One WESL expression over inputs named `a`, `b`, `c`, `d`; it is pasted as written, and its errors map to the node. Marked "opaque" in the editor |
+| Outputs | `SurfaceOutput`, `VertexOutput`, `PostOutput`, `SpawnOutput`, `UpdateOutput` | Which exist depends on `kind` (§3.4) |
+
+### 2.5 A complete, annotated sample
+
+`assets/materials/moss_stone.pgraph`: a stone that is triplanar-mapped or UV-mapped (a variant), with moss grown by noise and the up direction. It needs nothing that dynamic materials lack today.
+
+```ron
+// Canonical form: nodes sorted by id, one node per line (wrapped here for the page). The editor writes this; a hand edit is welcome.
+Graph(
+    version: 1,                                    // the format (§2.8)
+    kind: Surface,                                 // Surface | Post | Particle | Subgraph(..)
+    contract: "surface@1",                         // pins the compile target (§2.8)
+    name: "moss_stone",                            // prism_generated::moss_stone (host: None)
+    host: None,                                    // Some("rock") = a Rust type owns the layout
+    settings: (model: Lit, blend: Opaque, cull: Back, double_sided: false, prepass: true, shadows: true),
+    properties: [                                  // the layout, in declaration order
+        Param(name: "tint",        ty: Color, default: Rgba(0.62, 0.58, 0.52, 1.0)),
+        Param(name: "moss_tint",   ty: Color, default: Rgba(0.18, 0.32, 0.08, 1.0)),
+        Param(name: "scale",       ty: F32,   default: 0.5, ui: Range(0.05, 4.0)),
+        Param(name: "moss_amount", ty: F32,   default: 0.6, ui: Range(0.0, 1.0)),
+        Texture(name: "albedo", dim: D2),
+        Variant(name: "triplanar", ty: Bool, default: true),
+    ],
+    nodes: [
+        (id: "albedo",  op: Property("albedo"), at: (0, 320)),
+        (id: "amount",  op: Property("moss_amount"), at: (560, 640)),
+        (id: "base",    op: Mul, in: (a: From("rgb"), b: From("tint", "rgb")), at: (900, 100)),    // vec3 * vec3
+        (id: "breakup", op: Call("bevy_prism::noise::fbm3"), label: "breakup",
+            in: (p: From("k"), octaves: Const(I32(4)), lacunarity: Const(2.0), gain: Const(0.5)), at: (400, 400)),
+        (id: "col",     op: Mix, in: (a: From("base"), b: From("moss_tint", "rgb"), t: From("moss")), at: (1100, 300)),
+        (id: "edge",    op: Smoothstep, in: (e0: Const(0.35), e1: Const(0.7), x: From("g4")), at: (400, 640)),
+        (id: "flat",    op: SampleTexture2d, in: (tex: From("albedo"), uv: From("uvs")), at: (400, 200)),
+        (id: "g1",      op: Mul, in: (a: From("up"), b: Const(0.85)), at: (560, 480)),
+        (id: "g2",      op: Mul, in: (a: From("breakup"), b: Const(0.55)), at: (560, 400)),
+        (id: "g3",      op: Add, in: (a: From("g1"), b: From("g2")), at: (700, 440)),
+        (id: "g4",      op: Sub, in: (a: From("g3"), b: Const(0.2)), at: (840, 440)),
+        (id: "k",       op: Mul, in: (a: From("pos"), b: Const(1.9)), at: (200, 400)),
+        (id: "moss",    op: Mul, in: (a: From("edge"), b: From("amount")), label: "moss", at: (760, 640)),
+        (id: "moss_tint", op: Property("moss_tint"), at: (900, 260)),
+        (id: "nrm",     op: Input("world_normal"), at: (0, 80)),
+        (id: "out",     op: SurfaceOutput, in: (base_color: From("col"), roughness: From("rough")), at: (1300, 200)),
+        (id: "p",       op: Mul, in: (a: From("pos"), b: From("scale")), at: (200, 20)),
+        (id: "pick",    op: StaticSwitch("TRIPLANAR"), label: "albedo", in: (on: From("tri"), off: From("flat")), at: (600, 100)),
+        (id: "pos",     op: Input("world_position"), at: (0, 0)),
+        (id: "rgb",     op: Swizzle("rgb"), in: (v: From("pick")), at: (760, 100)),
+        (id: "rough",   op: Mix, in: (a: Const(0.82), b: Const(0.95), t: From("moss")), at: (1100, 420)),
+        (id: "scale",   op: Property("scale"), at: (0, 240)),
+        (id: "tint",    op: Property("tint"), at: (760, 180)),
+        (id: "tri",     op: Call("bevy_prism::uv::triplanar_sample"),                    // texture + sampler = one port `t`
+            in: (t: From("albedo"), p: From("p"), n: From("nrm"), sharpness: Const(4.0)), at: (400, 20)),
+        (id: "up",      op: Dot, label: "up", in: (a: From("nrm"), b: Const((0.0, 1.0, 0.0))), at: (400, 520)),
+        (id: "uv",      op: Input("uv"), at: (0, 160)),
+        (id: "uvs",     op: Mul, in: (a: From("uv"), b: From("scale")), at: (200, 200)),
+    ],
+    groups:   [(title: "Albedo", nodes: ["albedo", "flat", "p", "pick", "rgb", "tri", "uvs"], color: Hex("#5b8def"))],
+    comments: [(text: "Triplanar for rocks, mesh UV for ground", at: (180, -40), size: (520, 40))],
+)
+```
+
+`label` gives the variable its name (and the node its title); `at` is canvas position and never reaches the compiler. A node with an unconnected input uses the port's declared default.
+
+### 2.6 What it compiles to
+
+Compiled as a dynamic material (the module is `prism_generated::moss_stone`). This is the exact text, checked by a golden (§4.5):
+
+```wesl
+// Generated from materials/moss_stone.pgraph (surface@1). Edit the graph, not this file.
+import bevy_prism::surface::{SurfaceInput, Surface, default_surface};
+import bevy_prism::uv::triplanar_sample;
+import bevy_prism::noise::fbm3;
+import prism_generated::moss_stone;
+
+fn surface(in: SurfaceInput) -> Surface {
+    var s = default_surface();
+    var albedo: vec4<f32>;
+@if(TRIPLANAR) {
+    albedo = triplanar_sample(moss_stone::albedo, moss_stone::albedo_sampler, in.world_position * moss_stone::params.scale, in.world_normal, 4.0);
+}
+@if(!TRIPLANAR) {
+    albedo = textureSample(moss_stone::albedo, moss_stone::albedo_sampler, in.uv * moss_stone::params.scale);
+}
+    let breakup = fbm3(in.world_position * 1.9, 4, 2.0, 0.5);
+    let up = dot(in.world_normal, vec3<f32>(0.0, 1.0, 0.0));
+    let moss = smoothstep(0.35, 0.7, up * 0.85 + breakup * 0.55 - 0.2) * moss_stone::params.moss_amount;
+    s.base_color = mix(albedo.rgb * moss_stone::params.tint.rgb, moss_stone::params.moss_tint.rgb, moss);
+    s.roughness = mix(0.82, 0.95, moss);
+    return s;
+}
+```
+
+This is `rock.wesl`'s style on purpose: the nodes of each branch (`p`, `tri`, `uvs`, `flat`) sit inside their own `@if`, `var` plus two `@if` blocks is what the hand-written rock does, labeled nodes are names, single-use arithmetic is inlined, and `s` only gets the fields that are connected.
+
+### 2.7 Comments, groups and reroutes
+
+A `comment` is a sticky note (text, position, size). A `group` is a titled, colored set of node ids; its frame is **derived** from its members, so moving a node never edits the group, and deleting a node removes it from the list. A `Reroute` is a node with one input and one output that emits nothing; double-clicking a wire inserts one. All three are editor state: they do not reach the compiler and a change to them replaces no shader.
+
+### 2.8 Versioning
+
+Three independent numbers, none of them hidden:
+
+- `version`: the **format**. A reader accepts the current and the previous one and migrates in memory (`prism_nodes::migrate`); a newer one is an error that says to update Prism. A canonical write always writes the current one.
+- `contract`: the **compile target**, `"surface@1"`. It follows the contract's own stability rules ([`surface-contract.md`](surface-contract.md) §5): a graph pinned to `@1` keeps compiling when `surface@2` exists, because each contract is a target descriptor inside the compiler.
+- Library nodes are referenced by their WESL path (`bevy_prism::noise::fbm3`). When a function is renamed, loses a parameter or changes a type, the node reports `node `breakup`: `bevy_prism::noise::fbm3` has no input `gain` any more` instead of failing in naga. A sidecar entry `renamed_from: "old_name"` migrates a rename automatically.
+
+An unknown field is an error with a "did you mean" and the line, as in `.mat.ron`.
+
+### 2.9 How a graph becomes a material
+
+`.pgraph` is a **shader source**. There are three ways to use one, and they share one compile:
+
+| You write | What loads | Layout from |
+|---|---|---|
+| `#[material(shader = "materials/rock.pgraph")]` on a Rust type | the `.pgraph` as a `Shader` (a loader for `Shader` on the extension `pgraph`) | the Rust type (`host: Some("rock")`) |
+| `asset_server.load::<DynamicSurfaceMaterial>("materials/rock.pgraph")` | the same file as a dynamic material | the graph's `properties` |
+| `( graph: "materials/rock.pgraph", params: (moss_amount: 0.9) )` in a `.mat.ron` | an instance of the graph with overrides (inheritance as today) | the graph's `properties` |
+
+Everything else is existing machinery. Bevy picks a loader by the requested asset type first and the extension second (finding B8 of the phase 4 design), so a `Shader` loader and a `DynamicSurfaceMaterial` loader share the extension just like `MatLoader<M>` and `MatFileLoader` share `mat.ron`. The `Shader` is `Shader::from_wesl(text, path)`, which builds its import path from the path without the extension; `prism_material::codegen::user_module_path` learns to strip `.pgraph` as it strips `.wesl` (a one-line change). The dynamic loader only needs the properties, so it **parses** the graph and loads the `Shader` as a dependency instead of compiling twice; a layout change makes a new `DynamicSurfaceDef` the way a changed `.mat.ron` does, and the gate's "retry when another shader of the closure is accepted" covers a node that uses a property the new layout has not registered yet.
+
+In typed-host mode the compiler does not validate property names itself: it emits `rock::params.boost`, and the existing `validate_user_module` reports an undeclared binding as a `ShaderDiagnostic`, which the source map (§3.1) turns back into the node. The editor reads the host's schema from the registry (`SurfaceMaterialRegistry`, `MatFields::mat_schema()`) to fill its palette.
+
+## 3. Compiler, library, targets and lighting
+
+### 3.1 The compiler
+
+A pure function in `prism_nodes`, with no Bevy dependency (so the text goldens of §4.5 run in milliseconds and without a GPU):
+
+```rust
+pub fn compile(graph: &Graph, library: &NodeLibrary, opts: &CompileOptions) -> Compiled;
+
+pub struct CompileOptions { pub target: Target, pub mode: Mode /* Live | Export | Preview(nodes) */ }
+pub struct Compiled {
+    pub wesl: String,                  // the user module
+    pub key: u64,                      // hash of `wesl`: an equal key replaces no shader
+    pub source_map: SourceMap,         // generated line -> (node, port)
+    pub layout: Option<GraphLayout>,   // properties -> DynamicSurfaceDef pieces (None with a host)
+    pub requirements: Vec<Requirement>,// e.g. reads(depth), features(clearcoat)
+    pub diagnostics: Vec<GraphDiagnostic>,
+}
+```
+
+The passes, in order, and what each one is for:
+
+1. **Resolve.** Library nodes by WESL path, subgraphs through a `GraphStore` (the asset reads of the loader, so a subgraph is a loader dependency and reloads its users), property names against the layout. A subgraph cycle is reported with its chain, like a `.mat.ron` `parent` cycle.
+2. **Structure.** Missing nodes or ports, duplicate ids, wire cycles (reported as the list of nodes on the cycle).
+3. **Types.** Infers the polymorphic `T`, inserts the conversions of §2.2 and rejects the rest.
+4. **Stages.** Every node has a stage (§3.2). `SurfaceInput` fields and `textureSample` are fragment-only, `VertexInput` fields are vertex-only, and the only wire from the vertex chain to the fragment chain is a `Varying` (at most six, locations 10 to 15, integers `flat`; the `Varyings` struct and the pointer signatures of `surface@1` §1 are generated).
+5. **Static conditions.** Each node gets the `@if` conditions it is under. A node is emitted inside a block only if **all** its consumers are inside that block; otherwise it is hoisted. A `StaticSwitch` becomes a `var` assigned in one `@if` block per branch, and **adjacent switches with the same condition share their blocks**.
+6. **Schedule.** Post-order depth-first from the output ports, in the **declaration order of the ports** (the order of the `Surface` fields), visiting inputs in the node's declared order. It depends on neither the file order nor the canvas.
+7. **Common subexpressions.** Nodes with the same `op` and the same inputs are one node (hash-consing), `Const`s included. Nodes are pure, so this never changes a value. **Dead-node elimination** is the same walk: what the outputs do not reach is not emitted (the editor dims it).
+8. **Inlining.** A node used once and made of arithmetic, a swizzle or a property read is inlined into its consumer (with the minimum of parentheses for its precedence); a node used twice, a labeled node and every call node are bound with `let`, and a branch input that is used once is assigned directly.
+9. **Emit and format.** Imports (grouped per module, sorted, a function imported once), subgraph functions, then the hooks. Floats are written with `prism_asset::value::write_f32` (the shortest form that reads back, always with a point) and integers explicitly.
+10. **Source map.** Each emitted statement remembers the node and port it came from.
+
+**Determinism and readability, as rules** (each is a test):
+
+- No `HashMap` iteration: everything is ordered by declaration or by sorted ids.
+- Variable names come from the **label** when there is one, else from the op (`mul`, `fbm3`) plus a counter in schedule order, so renaming an id changes nothing. A name that clashes (with another name, a WESL keyword, or `target`, which WESL reserves) gets a suffix.
+- No algebraic simplification, no constant folding beyond writing literals, no reordering of the operands of a commutative op. The expression tree is exactly the graph's; this is what makes the acceptance demo possible (§4.5).
+- The header comment names the graph path and the contract, never a date or a version of Prism.
+- Position, comments, groups, reroutes and `at:` never enter the text: `key` is the same, no shader asset is replaced, no pipeline is rebuilt (the same idempotence as `GeneratedModules::register`).
+
+**Errors** are `GraphDiagnostic { severity, code, message, node, port, file, line, help }`. They are shown in the editor as a badge on the node (and on the port), in a "Problems" list in the Nodes tab, and **also raised as `ShaderError`**, so the Errors panel, the error overlay and "Open ..." (`$PRISM_EDITOR`, which opens the `.pgraph` at the node's line) work unchanged. A WESL error found later by the gate or by `validate_user_module` has a generated `file:line`; the source map turns it into the node and the node into its line in the `.pgraph` (found with the `RawValue` offsets technique of the `.mat.ron` reader):
+
+```
+error[graph::type]: `Mul` input `b` takes `f32` or `vec3<f32>`, but is connected to a `Texture2d`
+  --> materials/moss_stone.pgraph:11:5 (node `base`, port `b`)
+   |
+11 |         (id: "base", op: Mul, in: (a: From("rgb"), b: From("albedo")), at: (900, 100)),
+   |                                                       ^^^^^^^^^^^^^^
+   = help: sample the texture first (`SampleTexture2d`)
+```
+
+Codes: `graph::cycle`, `graph::type`, `graph::stage`, `graph::input` (missing or extra), `graph::node` (unknown or changed library node), `graph::property`, `graph::contract`, `graph::subgraph`.
+
+**Hot reload** (the same table as materials):
+
+| Change | What happens | New pipeline? |
+|---|---|---|
+| a `Param` default (or its value in a `.mat.ron`) | the material is re-prepared | no |
+| position of a node, a comment, a group, a reroute | the file changes, the text does not, `key` is equal | no |
+| a `Const` or a wire, the label of a node | new text; the gate validates it (invalid: the last good version keeps drawing and the error names the node) | yes, once per variant and pass (as editing a `.wesl` today) |
+| a property added, removed or retyped | a new `DynamicSurfaceDef` (new layout), like a `.mat.ron` layout change | yes |
+| a subgraph file | its users recompile (loader dependency) | yes |
+| a library function of `bevy_prism::*` or a user node | the `@node` scan runs again, the graphs that call it recompile | yes |
+
+To tune a value live without a recompile, "Promote to property" turns a `Const` into a `Param` (the editor action; the layout changes once). In the editor, edits go to the same assets directly and are written to disk by Save or after a debounce; the saved text is remembered (`SavedHashes`) so the watcher's echo is ignored, exactly as `save_material` does.
+
+### 3.2 The node library
+
+**From annotated WESL.** `///` lines are comments, so WESL ignores them. The scanner parses the module with `wgsl-parse` (already a dependency through `wesl`; its declarations carry byte spans, and its lexer drops comments) and pairs each run of `///` lines with the `fn` that follows:
+
+```wesl
+/// Fractal Brownian motion: layered noise, `octaves` layers of `lacunarity` and `gain`.
+/// @node(category = "Noise", name = "FBM 3D", keywords = "clouds, fractal")
+/// @param(octaves, range = 1..8, default = 4)
+/// @param(lacunarity, default = 2.0)
+/// @param(gain, default = 0.5)
+/// @stage(any)
+fn fbm3(p: vec3<f32>, octaves: i32, lacunarity: f32, gain: f32) -> f32 { ... }
+```
+
+| Annotation | Meaning |
+|---|---|
+| plain `///` text | the description (tooltip and search) |
+| `@node(category, name, keywords, icon, deprecated)` | marks the function as a node. `name` defaults to the function name in title case |
+| `@param(port, range = a..b, default = x, ui = "color" \| "hdr" \| "slider", hidden)` | the same vocabulary as `#[param(range, ui)]`; the default is what an unconnected port uses |
+| `@out(a, b)` | names the output ports. Default: one port `out`; a struct return gets one per member; `@out(f1, f2)` splits a `vec2` |
+| `@stage(any \| fragment \| vertex \| compute)` | where the node may be used. Default `any`; a function that calls `textureSample` or `bevy_prism::scene::*` says `fragment` (an error if it is wrong: naga rejects it, mapped to the node) |
+| `@requires(reads = depth \| normal \| motion \| color, feature = clearcoat \| ..)` | what the contract must provide (§3.4); collected into `Compiled::requirements` |
+
+The ports come from the **signature**, so an annotation never repeats a type. `(t: texture_2d<f32>, s: sampler)` becomes one `Texture2d` port, and a function with a struct input is skipped with a note.
+
+**From a sidecar.** For functions Prism does not own (a third-party module), to hide helpers, or to override metadata in bulk, a `.nodes.ron` next to the module (the sidecar wins over the annotation, which wins over the signature):
+
+```ron
+// assets/shaders/nodes/terrain.nodes.ron
+Nodes(
+    module: "package::shaders::nodes::terrain",
+    nodes: [
+        (fn: "erode_height", category: "Terrain", name: "Erosion", params: (strength: (range: (0.0, 1.0), default: 0.3))),
+        (fn: "old_ridge", renamed_from: "ridge"),
+    ],
+    hide: ["hash_cell", "smooth_min_internal"],
+)
+```
+
+**Built-in library.** The intrinsics of §2.4 are known to the compiler. Everything else is `Call`:
+
+| Group | Source | Functions today | Notes |
+|---|---|---|---|
+| Math, Random, Color, Noise, SDF, UV | `bevy_prism::{math, random, color, noise, sdf, uv}` | 102 | `triplanar_sample`, `fbm3`, `worley2` (outputs `f1`, `f2`), `hsv_to_rgb`, `sd_box`, ... |
+| Scene | `bevy_prism::scene` and `scene::math` (6) | | `depth_linear` and the rest are `fragment` with `@requires(reads = ..)` |
+| Particles | `bevy_prism::particles::{shape, forces, over_life, orient, random, math}` | about 50 | `compute` or `any`. `collide`, `grid` and `view` are `hide` |
+| Shading | `bevy_prism::shading::*` | | new helpers `toon_params(bands, size, rim, soft) -> vec4` (and two siblings), which pack `Surface.custom` (§3.5) |
+
+A **coverage test** enumerates every `fn` of the `LIBRARY` modules and the particle library and fails unless it has `@node` (or a sidecar entry) or is in a `hide` list. That is the acceptance of c9z.3 ("all the std functions are available as nodes") as a test, and it is what keeps the metadata from drifting when a function changes.
+
+**User nodes.** `NodeLibrary` (a resource) scans, at startup and on every `AssetEvent<Shader>`, the modules of the library, the folders listed in `NodeLibrarySettings::roots` (default `["nodes", "shaders/nodes", "materials/nodes"]`), and any module a graph imports. A function with `/// @node` in a user's `.wesl` is a node in the palette on the next frame, and the import (`import package::shaders::nodes::terrain::erode_height;`) is added by the compiler (c9z.2's acceptance). Because nodes are plain functions, the same function is callable from hand-written code and from a graph, and a graph can never do anything WESL cannot.
+
+### 3.3 Subgraphs
+
+A subgraph is a `.pgraph` of kind `Subgraph(inputs, outputs)` with `SubInput` and `SubOutput` nodes; it appears in the palette like any node, with its inputs and outputs as ports. It compiles to a WESL **function in the module of the graph that uses it**, so there is no module-graph or cross-file reload to reason about:
+
+```wesl
+struct WetGradeOut { base: vec3<f32>, roughness: f32 }
+
+fn wet_grade(base: vec3<f32>, roughness: f32, wet: f32, moss: f32) -> WetGradeOut {
+    var o: WetGradeOut;
+    o.base = base * mix(1.0, mix(0.4, 0.75, moss), wet);
+    o.roughness = mix(roughness, mix(0.1, 0.45, moss), wet);
+    return o;
+}
+```
+
+- One function per distinct subgraph per module, however many times it is used; two outputs make a struct (`<Name>Out`), one output is a plain return.
+- **Pure.** A subgraph has no `Property`, `Input` or `Varying` nodes: everything it needs comes in through its inputs (a texture is an input port that lowers to two parameters). That is what lets one subgraph serve two materials with different layouts (c9z.4's acceptance), and what makes it testable on its own. `StaticSwitch` inside one is fine (`@if` works in a function body).
+- Its stage is the strictest of its nodes, and a call from the wrong chain is a `graph::stage` error naming the subgraph.
+- Recursion is an error with the chain of files.
+- **Publish as node** (§4.3) writes a subgraph as an annotated WESL function plus `@node`, which closes the loop with §3.2: a subgraph and a library function are the same thing at different moments of its life.
+
+### 3.4 Targets
+
+A `kind` selects a **target descriptor** inside the compiler: its entry points, the input structs, the output node and the host rules. All of them are the existing contracts.
+
+| `kind` | Entry points written | Output node (ports) | Inputs available | Host | v0.7.0 |
+|---|---|---|---|---|---|
+| `Surface` | `surface(in: SurfaceInput) -> Surface`, optional `vertex(in: VertexInput) -> VertexOut` (with `Varyings`) | `SurfaceOutput`: one port per `Surface` field (`base_color`, `alpha`, `metallic`, `roughness`, `reflectance`, `normal`, `emissive`, `occlusion`, `custom`, and the feature ports `clearcoat`, `anisotropy`, `transmission`, `subsurface`); `normal_space` is a setting. `VertexOutput`: `world_position`, `world_normal`, `world_tangent`, `uv`, `uv_b`, `color` | `SurfaceInput` (13 fields), `VertexInput` | graph (dynamic) or a typed `SurfaceMaterial` | **yes** |
+| `Post` | `post(in: PostInput) -> vec4<f32>` | `PostOutput(color)` | `uv`, `frag_coord`, `size`, `time`, `color`, `sample_source(uv)`, `bevy_prism::scene` | typed `PostProcessMaterial` only (decision P5: no dynamic form) | stage 2 |
+| `Particle` | `spawn(in: SpawnInput) -> L` and `update(in: UpdateInput, p: L) -> L` for the host's layout `L` | `SpawnOutput` and `UpdateOutput`: one port per layout attribute (from `LayoutDesc::attributes()`); **unconnected = unchanged** (`in.particle`, `p`) | `SpawnInput`, `UpdateInput`, the module's `#[param]`s, `Curve(name)` and `Gradient(name)` nodes (`<field>(t)`) | typed `ParticleModule` only | stage 2 |
+| `Subgraph` | a function | `SubOutput` | its inputs | none | stage 1 |
+| `Light` | `light()` and `ambient()` | reserved (§3.5) | | | later |
+
+Requirements a node declares (`@requires`) and the contract enforces are collected into `Compiled::requirements`. For a dynamic material they set what exists as a flag (`scene::color` sets `reads_scene_color` and warns on `prepass`, as the dynamic loader does today); a connected `clearcoat` port without the feature is a warning that says so, as `s.transmission` without `features(transmission)` is silently ignored today. For a typed `Post` host, the graph's declared `reads` must be covered by the Rust `#[post(reads(..))]`, checked at registration.
+
+### 3.5 Lighting in the graph
+
+`surface()` is only half of a look: `light()` and `ambient()` decide how it is lit, and they live in the same user module ([`surface-contract.md`](surface-contract.md) §7, [`guide/lighting.md`](guide/lighting.md)). The proposal for v0.7.0 is deliberately the smallest thing that is useful and does not pre-empt the open question on light models (question 6):
+
+| What | v0.7.0 |
+|---|---|
+| **Choose a model** | `settings.model` is `Lit`, `Unlit`, `Toon`, `Foliage` or `Cloth`, written into the definition (dynamic: `model:`; typed host: the derive's attribute decides). The per-fragment parameters travel in `Surface.custom`: the `shading::toon_params(bands, size, rim, soft)` node (and `foliage_params`, `cloth_params`) packs the `vec4` those models read, so a Toon material is a graph with one extra node |
+| **Use a hand-written light model** | `settings.model: Custom` plus `light: Wesl("materials/toon_light.wesl")`. The compiler forwards to it with two wrapper functions that have exactly the `light@1` signatures (`fn light(l: LightInput, s: Surface) -> vec3<f32>` and `fn ambient(..)`), so `validate_light_functions` and the gate see an ordinary module. Authoring stays in code, where `light_std::{standard, lambert, specular_ggx, ..}` already exist |
+| **Author a light model as a graph** | **not in v0.7.0.** The format reserves it: `kind: Surface` may later have `LightOutput(radiance)` and `AmbientOutput` entry points, with `LightInput` and `AmbientInput` as input nodes. That is purely additive to the format, so deferring it breaks nothing |
+
+Why defer authoring: (1) it needs struct-typed ports (`light_std::standard(l, s)` takes a `LightInput` and a `Surface`), which §2.2 deliberately leaves out for now; (2) a light model cannot be previewed on a quad with no lights, so it wants its own preview scene; (3) the shape of `light@1.x` is not settled (`resolve()` after the sum of the lights, prism-0cz.49; a representative point for rect lights, prism-0cz.37), and a graph written against `@1` today would have to follow a decision the author has not made. Question 6 asks it.
+
+## 4. Tools and DX
+
+### 4.1 The editor
+
+**Where it lives.** A new **Nodes** tab in the inspector (the existing "Graph" tab is the GPU dependency DAG, so the name is taken). The tab holds what fits in the 560 px column: the list of graphs, the properties and defaults of the selected graph, the selected node's controls, the Problems list, a read-only **Code** view (the generated WESL, with the lines of the selected node highlighted through the source map), the material preview and Save. The **canvas** needs the room, so it opens as a maximizable overlay over the rest of the window (the inspector column stays visible at the right) and closes with `Esc`. A separate OS window is possible later (a second window with its own UI camera) but drags in multi-window and device-recovery questions that this phase does not need (question 5).
+
+**What Feathers and `bevy_ui` 0.20.1 can do**, checked in `bevy_feathers-0.20.1`, `bevy_ui_widgets-0.20.1`, `bevy_ui-0.20.1`, `bevy_ui_render-0.20.1` and `bevy_text-0.20.1`:
+
+| Need | What exists |
+|---|---|
+| Pan and zoom | `UiTransform` (translation, scale, rotation) on a large absolutely positioned canvas node, `Overflow::clip` on the viewport. Picking inverts `UiGlobalTransform`, so hit tests are right under scale and rotation. `widgets::graph_view` does exactly this today |
+| Node boxes | `Node` with border radius, `BackgroundGradient`, `BorderGradient`, `Outline`, `ZIndex` (the selected node goes on top) |
+| Controls inside a node | Feathers (`bsn!` scenes, wrapped by `widgets::controls`): slider, number input, checkbox, select, text input, color input with plane, wheel and swatches, button, radio, toggle switch, disclosure toggle, scrollbar, menu and menu items, dialog, and the pane, subpane and group containers |
+| Gestures | `PointerPress`, `PointerDragStart`, `PointerDrag`, `PointerDragEnd`, `PointerClick`, `PointerScroll`; `Hovered`, `EntityCursor`; `InputFocus` and `TabIndex`. The curve editor uses all of them |
+| Custom drawing | `UiMaterial` with an embedded WESL shader: `widgets::plot` and `curve_plot.wesl` already draw an anti-aliased polyline |
+| An embedded render | `ViewportNode` over a render target (the material preview) |
+| Popups | `bevy_ui_widgets::popover`, `FeathersMenu` |
+| Text and clipboard | `EditableText` (search box, labels, comments); copy, cut and paste go through `bevy_clipboard::Clipboard`, in-process by default and the OS clipboard with `bevy/system_clipboard` (`arboard` is already in `Cargo.lock`) |
+| Undo | not Feathers, but `widgets::editing::History<T>` (100 steps, a gesture is one step) and `EditorClipboard` already exist in the inspector |
+
+What it **does not** have, and what the proposal does about it:
+
+| Missing | Plan |
+|---|---|
+| A node-graph widget, a canvas, any path or curve primitive (only rectangles, text, images and gradients) | A custom widget, `widgets::node_canvas`, like the curve editor (2.4k lines). Wires are one `UiMaterial` node each that draws a cubic Bezier in its fragment shader (the `curve_plot` technique); they are not pickable, and the canvas hit-tests them on the CPU |
+| Marquee selection, drop targets between widgets | CPU rectangle tests in canvas coordinates; a wire is dropped on the port found under the pointer |
+| Tooltip, splitter, resizable or dockable panes, window manager | Fixed layout and a maximize toggle |
+| A context menu | Right-click opens a `popover` holding a `FeathersMenu` |
+| `listview` instantiates **every** row (finding B13) | The palette uses `widgets::virtual_table` (only visible rows exist), with a `FeathersTextInput` for the search |
+| Sharp text under zoom: glyphs are laid out at the unscaled size and the UI renderer applies the node's affine transform to the glyph quads (`bevy_ui_render/src/text.rs`), so zooming **in** upscales a bitmap | Inferred from the source, to be **measured** in G0. Mitigations: cap zoom-in near 1.5, or re-lay out the font at the zoomed size and scale the node back |
+| Unverified: `FeathersNumberInput` and `EditableText` focus, selection and IME inside a scaled canvas; the entity count (about 25 per node is an estimate, so around 5,000 at 200 nodes) | G0 spikes both. Fallback: below a zoom threshold nodes collapse to their title bar and hide port labels and controls |
+| Feathers is young (its `bsn!` scene API may change in 0.21) | All of it stays in `prism_inspector` behind `widgets::controls`, as today |
+
+The verdict: **feasible, as a custom widget, with no blocker found**; two items (text under zoom, controls under scale) need a measurement before the editor sessions are committed to, which is why G0 exists.
+
+**Interaction**, in the style of the curve editor's table:
+
+| Gesture | Effect |
+|---|---|
+| middle drag, or Space + drag | pan |
+| wheel or pinch | zoom around the pointer (0.12 to 3, as `graph_view`) |
+| drag from an output port | a ghost wire; release on a port of a compatible type to connect (a converted wire shows its badge), on empty canvas to open the search filtered by type and auto-connect |
+| drag from a connected input | picks the wire up, to move or drop it (drop on empty canvas deletes) |
+| click a node, Shift or Cmd + click | select, extend the selection |
+| drag a node, or a drag on empty canvas | move the selection (snaps to 8 canvas units, `Alt` disables), or a marquee |
+| Space or right-click on empty canvas | search and add: a text input over a virtual list, fuzzy over name, category and keywords, arrows and `Enter`; type filter when opened from a port |
+| double-click a wire | inserts a `Reroute` |
+| `Delete`, Cmd + `D`, Cmd + `G`, `F`, `A` | delete, duplicate, group the selection, frame the selection, frame all |
+| Cmd + `Z`, Cmd + Shift + `Z` | undo, redo (`History<Graph>`: whole-graph snapshots, 100 steps; a drag or a typed number is one step; to be confirmed in G5 that cloning a 500-node graph stays well under a frame) |
+| Cmd + `C` / `X` / `V` | copy, cut, paste: a RON fragment of the nodes, their inner wires and their constants through `bevy_clipboard::Clipboard`, so it also pastes into another graph, another Prism process, or a review comment (question 11) |
+| select a node | its controls (constants, labels, `Swizzle` mask, `StaticSwitch` condition) in the Nodes tab; "Promote to property"; "Show code" |
+| Cmd + `S` | Save |
+
+**UI-less model.** As the VFX panel did, the editor is a model plus commands that the tests and the example scripts drive without a UI: `prism_inspector_core::graph::{GraphEditor, NodesPanelCommand}` (`AddNode`, `Connect`, `Disconnect`, `SetConst`, `Move`, `Delete`, `Group`, `Promote`, `Undo`, `Redo`, `Copy`, `Paste`, `Save`, `Open`). A command edits the `Graph`, the compiler runs, and the result goes into the material's assets through one `ApplyGraph` system.
+
+**Save-back and diff-friendly files.** The `.pgraph` is **machine-owned**: a canonical writer writes it, with nodes sorted by id, one node per line, `at` snapped to a grid, floats through `write_f32`, so parse-then-write of a canonical file is byte-identical (a test) and one edit changes one line (moving a node changes only its line; connecting a wire changes only the line of the node that receives it, because wires live on the input side). A hand-written file with `//` comments loads, and the first editor save rewrites it in canonical form and says once that the comments were dropped (the sticky notes are the `comments:` list). This is the one place where graphs differ from `.mat.ron`, whose save-back edits spans in place: a graph is edited structurally (nodes appear and disappear), where a material is edited by value (question 4). The write is atomic (`<file>.tmp`, then rename) and its hash is remembered so the watcher's echo is ignored.
+
+### 4.2 Preview
+
+**Material preview.** The Materials panel already draws the selected material on a sphere with its own camera and light (`PREVIEW_LAYER`, a `ViewportNode`), and the sphere holds the **same asset** the panel edits. A graph material is a `DynamicSurfaceMaterial`, so the Nodes tab embeds that preview with **no new rendering code and no new cost**: it is built on first use and its camera is inactive whenever it is not shown. A graph with a typed host previews through the host's material, if it can be previewed.
+
+**Per-node preview** (c9z.6). Each node can show a small thumbnail of its value. The design is shaped by one fact: on macOS the `PipelineCache` compiles synchronously, so a pipeline per visible node would be a hitch per node.
+
+- **One pipeline per graph**, not per node. The compiler has a `Preview(nodes)` mode that emits a `surface()` of kind `Unlit` whose `emissive` is `preview_value(in.tag)`: a `switch` over the **tag** that evaluates one node's expression in each case, with the common subexpressions shared. The scene is one orthographic camera, an 8 by 8 atlas of 64-pixel tiles on its own render layer, and one small quad (or sphere) per visible node carrying `MeshTag(node index)`, so Bevy batches them as one draw. Each node's `ImageNode` shows its tile (`rect` into the shared atlas image).
+- `Input("world_position")` is replaced in this mode by `in.world_position - tile_offset(in.tag)`, so a node's thumbnail does not depend on where its tile sits.
+- A scalar is drawn as gray, a `vec2` as `rg`, a `vec3` as `rgb`, a `vec4` over a checkerboard; a value outside `[0, 1]` is clamped and marked with the same orange band the gradient strip uses.
+- **Update rule.** A value edit (a `Param`, a property) is a uniform write: free. A structural edit recompiles the preview material, **debounced** (about 200 ms), so dragging a slider or typing never compiles. Only nodes **in view** get a tile (cap 32; the cap and a global on/off are settings), only the dirty ones are redrawn, and when the canvas is closed the camera is inactive.
+- A node in the vertex chain, a `Varying` input, or a node of a `Post` or `Particle` graph has **no thumbnail** in v0.7.0 (a post graph could use a synthetic source image, a bead).
+
+Cost, as targets to be measured in G7 (not measurements): one pipeline compile per structural edit, however many nodes are visible; at most about 0.3 ms of GPU for 32 visible nodes with an `fbm3` among them; nothing when closed.
+
+### 4.3 Export: "Convert to code"
+
+A button on the Nodes tab (and `prism_nodes::export`) writes, in `Mode::Export`:
+
+- `<name>.wesl`: the same text as the live compile with a different header (`// Exported from materials/rock.pgraph. This file is yours now; it no longer follows the graph.`) and subgraph functions kept as functions.
+- `<name>.rs` (a snippet, not compiled by Prism): the `#[derive(SurfaceMaterial, Asset, TypePath, Clone)]` struct, one field per property, with its attribute (`#[param(range = 0.0..=1.0, ui = "slider")]`, `#[texture]`, `#[variant]`, `#[instance]`), the `#[material(..)]` line from the settings, and the `add_surface_material::<T>()` call. It is a one-to-one reading of §2.3's table, which is why it is cheap, and it is what makes the exported WESL usable at all (the module name `prism_generated::<name>` and the field names match).
+
+The export is **one-way** on purpose (principle 2). c9z.5's acceptance, "the exported code compiles and is visually identical", is a test: export the rock, replace `rock.wesl` by the exported file and compare (§4.5). "Publish as node" writes a subgraph as an annotated WESL function (§3.3).
+
+### 4.4 Errors and day-to-day DX
+
+- Every error and warning names a node and a port, shows on the node, and is also a `ShaderError` (§3.1): the Errors panel, the overlay toast and "Open ..." work on the `.pgraph` line.
+- A WESL error from the gate or from the binding validation is mapped back to the node. When it cannot be (an `Expression` node's text is the user's), it names the node and quotes the line.
+- The gate's rollback applies: an invalid edit never reaches the pipeline cache, the last good version keeps drawing, and the Nodes tab says which node is the problem.
+- **Show code** answers "what did my node do": the selected node's generated lines, highlighted.
+- Quarantine, the pixel inspector (with `debug`) and `debug::watch` need nothing new: they act on the generated module, and the pixel inspector's record already names the material.
+
+### 4.5 Tests and the acceptance demo
+
+| Layer | Test | Where |
+|---|---|---|
+| Format | parse then write is byte-identical on canonical files; unknown fields, versions and types give errors with line and a "did you mean" | `prism_nodes/tests/format.rs` |
+| Compiler | **graph to WESL text goldens** (`tests/golden/*.pgraph` and `.wesl`, `PRISM_UPDATE_GOLDEN=1` rewrites, as the pixel goldens do); each golden also composes and validates with naga on the CPU, no GPU | `prism_nodes/tests/compile.rs` |
+| Determinism | shuffling the nodes in the file, renaming ids and moving nodes give the identical text; two compiles give the identical text | same |
+| Library | one node per library function (default inputs) compiles and validates; the coverage test of §3.2 | `prism_asset/tests/node_library.rs` |
+| Pixels | `GpuTestContext::render_preview_with` and `assert_images_match(.., Tolerance::Exact)` of each graph against its hand-written twin | `prism_asset/tests/graph_*.rs` |
+| Editor | `NodesPanelCommand` scripts: build a material from scratch, undo, copy and paste, save, reload; UI checks in the example scripts | `prism_inspector/tests/nodes_panel.rs` |
+| Hot reload | moving a node creates no pipeline; a `Param` edit creates none; a wire edit creates one | `prism_asset/tests/graph_hot.rs` |
+
+**The acceptance demo (c9z.8): the rock, pixel for pixel.** The hand-written `rock.wesl` (about 70 lines, two variants, three textures, an instance, `triplanar_sample`, `triplanar_normal`, `fbm3`) stays untouched and is the reference. The graph, `rock.pgraph`, is about 60 to 80 nodes (an estimate), and every construct of the WESL has a node:
+
+| In `rock.wesl` | In the graph |
+|---|---|
+| `#[variant] triplanar`, `mossy` and the `@if` blocks | `Variant` properties and `StaticSwitch("TRIPLANAR")`, `StaticSwitch("MOSSY")` (base color, roughness and normal each get one, fused into shared blocks by the compiler) |
+| `@if(HAS_NORMAL)` | `StaticSwitch("HAS_NORMAL")` |
+| `triplanar_sample`, `triplanar_normal`, `fbm3` | `Call` nodes (library) |
+| the ground's hand-written normal-map math | `Combine`, `Mul`, `Add`, `Normalize` |
+| `in.color.r` (the cavity) | `Input("color")` and `Swizzle("r")` |
+| `rock::instance_at(in.tag).wetness` | `Instance("wetness")` (needs the data gap of §5) |
+| the wetness grading | the `wet_grade` subgraph of §3.3 |
+| `s.normal_space = NORMAL_SPACE_WORLD` | a setting of `SurfaceOutput` |
+
+It is checked three ways, each a different claim: **(A)** a typed `RockGraph` with the fields of `Rock` and `shader = "materials/rock.pgraph"` against `Rock` (the graph as WESL), **(B)** the dynamic graph material (the graph owning the layout, which needs the data gaps) against `Rock`, **(C)** the exported WESL in place of `rock.wesl`. All three use `Tolerance::Exact`. The example `graph_rock` runs both rocks side by side under one camera and prints `PASS` with the number of differing pixels.
+
+**The honest risk** is that "Exact" needs bit-identical shader math from a differently shaped but equal program (the graph uses `let`, the hand-written rock uses `var` and `*=`). The compiler's contract (no reordering, no folding, no extra operations) gives the same expression tree, naga and Metal usually give the same result for it, and Metal's fast-math contraction is the unknown. So the earliest session (G1) already compares `moss_stone.pgraph` with a hand-written twin as a **canary**, and G9 states the result. If Exact is not reachable the fallback is written down (question 7), not discovered at the end.
+
+### 4.6 Performance targets (M4 Pro, release; targets, not measurements)
+
+| Scenario | Target |
+|---|---|
+| Compile the rock graph, graph to text (no GPU) | at most 2 ms of CPU |
+| Compile a synthetic 500-node graph | at most 20 ms |
+| Edit a `Param` (or a material value) | 0 pipeline rebuilds |
+| Move a node, a comment or a group | 0 pipeline rebuilds, 0 shader assets replaced |
+| Edit a `Const`, a wire or a label | 1 rebuild per variant and pass (the cost of a `.wesl` edit today) |
+| Editor open, 200 nodes, nothing changing | at most 1 ms of CPU per frame more than the inspector alone |
+| Previews, 32 nodes in view | 1 pipeline, at most 0.3 ms of GPU, drawn only when dirty |
+| A graph material against the hand-written one at runtime | no measurable difference (the same WESL structure, the same pipelines) |
+
+## 5. Materials as data: the gaps, and what else changes
+
+The graph's properties become the layout of a `DynamicSurfaceDef`, so the graph is only as expressive as the dynamic material. Reading `prism_asset` and the beads (c9z.10, c9z.11) against what the rock and the library need gives this list:
+
+| Gap | Why the graph needs it | Bead | v0.7.0 |
+|---|---|---|---|
+| `#[instance]` in a dynamic material | the rock's `wetness` (an `Instance` property). c9z.10's description names it, but its acceptance does not: **add it to the acceptance** | prism-c9z.10 | yes |
+| Cube, 3D and 2D-array textures in a dynamic material; `GpuTexture` (storage texture read) | `SampleTextureCube`, `SampleTexture3d`, textures painted by a kernel | prism-c9z.10 | yes |
+| Enum variants in a dynamic material | `StaticSwitchEnum` | prism-c9z.10 | yes |
+| `globals(..)` in a dynamic material | the `Global` property (wind in a grass graph) | prism-c9z.10 | yes |
+| A `GpuType` struct as a param of a typed `.mat.ron` | a typed host with a struct param | prism-c9z.10 | yes |
+| `#[storage]` in a dynamic material | would be buffer nodes | prism-c9z.10 | **no**: with compute graphs (v0.8.0) |
+| One generated module per definition (and a copy of the user module per definition) | two graphs with the same `name`, a preview material next to the live one: today the second draws with the first's layout and a warning (`DynamicDefs::conflicts`) | prism-c9z.11 | yes |
+| Dynamic root keys `features(..)`, `double_sided`, `fog`, `render_method`, `depth_write`, `depth_test`, `sort_bias` | `SurfaceOutput`'s feature ports (`clearcoat`, `anisotropy`, `transmission`, `subsurface`) and the graph's settings have nowhere to live: `SurfaceMaterialInfo` has these fields, but `ROOT_KEYS` in `prism_asset/src/doc.rs` stops at `depth_bias` | **new bead** (found while writing this) | yes |
+| `.pgraph` loaders, `graph:` in `.mat.ron`, `user_module_path` knowing `.pgraph` | §2.9 | prism-c9z.1 | yes |
+
+c9z.10 and c9z.11 are the same kind of change as the dynamic material's first version and keep its rule ("the equivalent in code, `Exact` golden"): each new capability lands with a typed twin and an `Exact` comparison. The sample of §2.5 and the first three sessions need **none** of them, which is why G4 is a separate session that only the rock and the editor depend on.
+
+**What changes in existing code** (everything is additive; nothing is removed or deprecated, so there is no migration section for users):
+
+- `prism_nodes`: from a stub to the crate of §0.
+- `prism_asset`: a `graph` module (loaders, `NodeLibrary`, `graph:` as a root key) behind a `graph` feature of `bevy_prism` that `assets` turns on.
+- `prism_material`: `codegen::user_module_path` learns `.pgraph`.
+- The WESL libraries (`prism_shader/src/wesl/lib`, `prism_particles/src/wesl/lib`, `prism_bevy_compat`'s `scene.wesl`): `///` annotations, which are comments (the compiled text is unchanged, and the existing library tests prove it).
+- `prism_inspector` and `prism_inspector_core`: the Nodes tab, `widgets::node_canvas`, the edit model.
+- `prism_test`: a text-golden helper next to the image goldens, with the same `PRISM_UPDATE_GOLDEN` switch.
+
+## 6. Examples to ship
+
+All art is original and procedural, as in the other examples. Each has a script (`PRISM_EXIT_AFTER`) that prints PASS or FAIL, so `scripts/gate.sh` runs it.
+
+| Example | Shows | Check |
+|---|---|---|
+| `graph_basics` | a material built from scratch **in the editor** (driven by `NodesPanelCommand` in the script): a stripe and gradient look with params, a texture and a variant; undo, copy and paste, save, hot reload | the saved file reloads to the same pixels; a `Param` edit creates 0 pipelines; moving a node creates 0 |
+| `graph_rock` | **the acceptance demo**: the code rock and the graph rock side by side under one camera, a rain front wetting both, and the exported-code rock | 0 differing pixels (Exact); the second and third checks of §4.5 |
+| `graph_water` | `VertexOutput`, a `Varying`, `bevy_prism::scene` depth fade with its `@requires`, `reads_scene_color` | the wave height at a probe point and the depth fade respond as `water.wesl`'s |
+| `graph_toon` | the `Toon` model chosen on the output, `toon_params` packing `Surface.custom`, `Custom` forwarding to a hand-written `light()` | equal to `shading_toon`'s golden (0/255) |
+| `graph_post` | a typed `PostProcessMaterial` whose `post()` is a graph: the vignette | equal to the existing user vignette (0/255) |
+| `graph_particles` | a typed `ParticleModule` whose `spawn()` and `update()` are a graph: embers with a curve and a gradient | the same particle counts and attribute ranges as the hand-written module |
+
+## 7. Implementation plan (as sessions)
+
+Each session follows the usual method (one agent at a time, small commits, `scripts/gate.sh`, a "Deviations (Gn)" section appended to this file, leftovers turned into beads before the milestone as AGENTS.md requires). The **gate** is `scripts/gate.sh` in the configs that the session touches (at least `none` and `inspector`), plus what the row names; G9 runs all seven configs and every example. Sizes are rough.
+
+| Session | Content | Closes | Depends on | Size |
+|---|---|---|---|---|
+| **G0 Spikes** | (a) `.pgraph` as a `Shader` loader and as a `DynamicSurfaceMaterial` loader: import path, the gate and a mapped error, the hot reload echo, `user_module_path`. (b) the Feathers canvas: text under zoom, number input and text input under a scaled canvas, wires as `UiMaterial`, entity count at 200 nodes. Output: `docs/spikes/shader-graph.md` and numbers in the Deviations | new spike beads | none | S |
+| **G1 Format and compiler** | `prism_nodes`: model, types, canonical reader and writer, type check, the compiler (passes of §3.1) for `Surface`, `surface()` and `vertex()` with `Varyings`, static switches, source map, diagnostics; loaders and `graph:` in `prism_asset`; `moss_stone` | prism-c9z.1 | G0 | L |
+| **G2 Nodes** | the `@node` scanner and `.nodes.ron`, `NodeLibrary` and its hot reload, annotations on every function of the libraries, the intrinsic node set, the coverage test, user nodes | prism-c9z.2, prism-c9z.3 | G1 | L |
+| **G3 Subgraphs and lighting** | subgraph kind and functions, reuse in two materials, `Reroute`, model selection, `toon_params` and siblings, `Custom` forwarding | prism-c9z.4 | G1, G2 | M |
+| **G4 Data gaps** | dynamic `#[instance]`, cube, 3D and array textures, `GpuTexture`, enum variants, `globals(..)`, struct params in typed `.mat.ron`, the missing root keys, one module per definition | prism-c9z.10, prism-c9z.11, new bead (root keys) | G1 | M to L |
+| **G5 Editor: canvas** | `widgets::node_canvas`: pan, zoom, nodes, ports, wires (Bezier `UiMaterial`), connect and disconnect, selection and marquee, search and add, `GraphEditor` and its commands, the Nodes tab (list, properties), `History<Graph>` | prism-c9z.7 (first half) | G1, G2, G0 | L |
+| **G6 Editor: tools** | the node's controls, Problems and Code views, Save and save-back, copy and paste (clipboard), groups, comments and reroutes, "Promote to property", the overlay and its keys, `graph_basics` | prism-c9z.7 (second half) | G3, G5 | M to L |
+| **G7 Preview** | material preview in the tab, per-node previews (compiler `Preview` mode, atlas, tiles, debounce, cap) | prism-c9z.6 | G5 | M |
+| **G8 Targets: post and particles** | `Post` and `Particle` kinds, host schema in the palette, requirements check, `graph_post`, `graph_particles`. First cut if tight | new beads | G1 to G3, G5 | M |
+| **G9 Export, acceptance and milestone** | Convert to code (WESL and the Rust snippet), Publish as node, `graph_rock` and `graph_water`, the three checks of §4.5, the guide (`docs/guide/shader-graph.md`), `contracts.md` and `inspector.md` updates, CHANGELOG, the full gate, leftovers to beads | prism-c9z.5, prism-c9z.8, prism-c9z.9 | all | M |
+
+**Where it fits.** v0.6.0 is tagged and its polish passes are done, so v0.7.0 starts from main. Nothing in the graph waits on the v0.5.2 items (UI materials, decals, sky, mesh shaders); they stay a separate milestone. G0 comes first because it is the only place the plan can be wrong in a way that changes the sessions after it: an editor that cannot be made on Feathers, or a `.pgraph` that cannot be a `Shader`. New beads to create when the sessions are approved: the spikes, the dynamic root keys, `Post` and `Particle` targets, graph-authored light models (v0.7.x), `surface2d()` and `sprite()` targets (v0.7.x), compute graphs and `#[storage]` nodes (v0.8.0), a synthetic-source preview for post graphs, and a separate editor window.
+
+## 8. Risks
+
+| Risk | Mitigation |
+|---|---|
+| The editor is the biggest and least certain part (prism-c9z.7 is the epic's only P2, and nothing like it exists in Prism yet): text blur under zoom, controls inside a scaled canvas, entity count | G0 measures before anything else is committed; nodes collapse to title bars below a zoom threshold; the editor is two sessions (G5, G6), and its model is UI-less so the tests do not depend on the UI |
+| `.pgraph` as a `Shader` may not behave like a `.wesl` (import path, loader dependencies, the gate) | G0 (a). Fallback, already proven by spike A: the loader registers the text through `GeneratedModules` under `embedded://prism_graph/<name>.wesl`, and the definition points at that handle |
+| "Pixel-identical" needs bit-identical math from a differently shaped program; Metal fast-math is the unknown | the compiler never reorders or folds; a canary comparison in G1; the fallback is decided in advance (question 7) |
+| Static switches in a dataflow graph (conditions per node, hoisting, fusing blocks) are the subtlest part of the compiler | a golden for every shape, the rock as the integration test, and a property test that a graph with switches equals its hand-expanded `@if` version |
+| macOS compiles pipelines synchronously: every structural edit is a hitch (finding B1) | commit on release, a 150 to 200 ms debounce, a "pause compile" toggle, the gate's rollback, and one preview pipeline per graph, not per node |
+| Library metadata drifts from the functions | ports come from the signature; the coverage test fails on an unannotated function; renames migrate through `renamed_from` |
+| Scope: this is an XL phase | cut order, last first: graph-authored lights (already out), G8 (particles, then post), per-node thumbnails (the material preview stays), the polish of groups and comments. The format, the compiler and the rock are never cut |
+| Bevy 0.21 changes Feathers or `bevy_ui` | D1: one Bevy per Prism minor; all Feathers use goes through `widgets::controls`; the model is UI-less |
+| "Readable" is subjective | the rules of §3.1 are tests, the rock's output is reviewed by the author in G9, and "Show code" keeps it one click from the graph |
+| Format churn once people have graphs | `version` and `migrate`, unknown fields are errors, the `contract` pin, a canonical writer |
+| A live edit that adds a property changes the layout and rebuilds every pass of the material | expected and documented; "Promote to property" is a deliberate act; the material keeps drawing with the last good layout until the new one validates |
+| A post or particle graph names an attribute the Rust type lacks | the editor reads the host schema (`ParticleModuleRegistry`, `LayoutDesc::attributes()`), and a mismatch that gets through is a naga error mapped to the node |
+
+## 9. Open questions for the author
+
+1. **Targets in v0.7.0**: surface and vertex only, or also post effects and particle modules? **Recommended:** surface and vertex are certain (stage 1). Post `post()` and particle `spawn()`/`update()` are stage 2, session G8, typed host only, and the **first cut**: if G1 to G7 overrun, tag v0.7.0 without them and ship them as v0.7.1. Compute graphs stay out (a v0.8.0 candidate).
+2. **Who owns the layout**: support both a graph-owned (dynamic) material and a typed host (`#[material(shader = "x.pgraph")]`)? **Recommended:** both. The graph-owned one is "create a material in the editor"; the typed host is how the rock demo's check (A), the post and the particle targets work, and it costs nothing extra because the loader and the compiler are shared.
+3. **Where the generated WESL lives**: **Recommended:** in memory only (the `Shader` asset the loader returns), mirrored to `target/prism/wesl` like every generated module for wgsl-analyzer, and written to the assets only by "Convert to code". It is never committed, and there are no two copies to drift apart.
+4. **How `.pgraph` is saved**: a canonical rewrite (sorted, one node per line, comments dropped once with a notice) or span-preserving edits like `.mat.ron`? **Recommended:** the canonical writer. A graph is edited structurally, a rewrite is byte-stable and diff-friendly, and in-place span editing would need a writer per edit kind for no gain; sticky notes live in `comments:`.
+5. **Where the editor lives**: an inspector tab, a separate window, or both? **Recommended:** a **Nodes** tab for the lists, properties, problems, code and preview, plus a maximizable canvas overlay opened from it. A separate OS window is a later bead (multi-window and recovery questions this phase does not need).
+6. **Light models and lights (the earlier open question)**: may the graph author `light()` and `ambient()`? This depends on your still-open question on custom light models and lights; I found no written record of that question in `docs/` or the beads, and the nearest open items are prism-0cz.49 (`resolve()` after the sum of the lights) and prism-0cz.37 (a representative point for rect lights). **Recommended:** not in v0.7.0. Ship model **selection** (`Lit`, `Unlit`, `Toon`, `Foliage`, `Cloth`, with `Surface.custom` packing nodes) and **forwarding** to a hand-written `light()` (`model: Custom`, `light: Wesl(..)`), and reserve `LightOutput` and `AmbientOutput` in the format so adding them later is not a break. Decide authoring after your answer to the earlier question, as a v0.7.x stage 3 that follows whatever `light@1.x` becomes.
+7. **Acceptance tolerance**: **Recommended:** `Tolerance::Exact` (0/255) for all three checks of the rock, with a canary in G1. If Metal's fast-math makes Exact unreachable for an equal expression tree, the fallback is `MaxDiff { max: 1, mean: 0.01 }` (the deferred-against-standard tolerance), recorded as a deviation with the measured numbers. It is never loosened silently.
+8. **Subgraph storage**: inline into each consuming module, or a shared WESL module? **Recommended:** inline (one function per distinct subgraph per module), because it has no cross-file module graph to reload; "Publish as node" covers sharing with hand-written code.
+9. **Control flow**: should the graph have `If` or loop nodes? **Recommended:** no. The graph is an expression DAG with static switches and `Select`; loops live in WESL nodes (`fbm3`, `worley2`), and the `Expression` node is the escape hatch. Dynamic control flow can be added to a v2 of the format if a real graph needs it.
+10. **An `Expression` node** (one WESL expression pasted as written)? **Recommended:** yes, flagged "opaque" in the editor, with errors mapped to the node; the rock does not use it, and it keeps people from leaving the graph for one missing intrinsic.
+11. **Copy and paste across graphs and processes**: enable `bevy/system_clipboard` (it brings `arboard`, already in `Cargo.lock`) under the `inspector` feature? **Recommended:** yes, with the in-process fallback `bevy_clipboard` already provides; the payload is a RON fragment that the same reader validates.
+12. **Preview policy**: **Recommended:** one atlas pipeline per graph, previews for the nodes in view (cap 32), a 200 ms debounce on structural edits and live uniform writes for values, quads by default (a sphere option), none for vertex-chain nodes, and a global on/off.
+13. **Scope of the data gaps (c9z.10)**: **Recommended:** all of it except `#[storage]` in dynamic materials (v0.8.0, with compute graphs), plus `#[instance]` added to its acceptance, plus a new bead for the missing dynamic root keys (`features`, `double_sided`, `fog`, `render_method`, depth state).
+14. **Name collisions of generated modules**: **Recommended:** the graph's `name` defaults to the file stem, preview materials are suffixed `__preview`, and c9z.11 (a module per definition) is done in G4, so two graphs with the same name draw correctly instead of warning.
+15. **Live compile policy**: **Recommended:** value edits apply live; structural edits (a wire, a `Const`, a label) apply on release or commit after a 150 to 200 ms debounce; a "pause compile" toggle for large graphs; the macOS hitch of a synchronous compile is accepted (the gate's rollback means an invalid edit never reaches a pipeline).
