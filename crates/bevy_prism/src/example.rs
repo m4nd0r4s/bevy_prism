@@ -13,6 +13,7 @@
 //! | `PRISM_CAPTURE=window` | with `PRISM_EXIT_AFTER`, captures the window instead of the offscreen image (see below) |
 //! | `PRISM_NO_VSYNC=1` | `PresentMode::AutoNoVsync` (for performance measurements) |
 //! | `PRISM_SCALE_FACTOR=f` | fixes the window's scale factor (e.g. `1` = 1 physical pixel per logical pixel on a Retina display; to measure performance independently of the display) |
+//! | `PRISM_RECORD=<secs>` | recording mode: fixed 1/60 s step, every frame of the capture camera saved as a PNG, for a seamless website loop (see [`record`], `scripts/record.sh`) |
 //! | `PRISM_EXIT_AFTER` (time) | the examples with a time-based check call [`fixed_step_under_check`]: `Time` advances a fixed step per frame, so the result does not depend on the fps |
 //! | `F11` (key) | toggles borderless fullscreen (the example windows are resizable) |
 //! | `PRISM_GPU_TIMINGS_NODES=1` | with `PRISM_GPU_TIMINGS=1`, also prints the mean GPU time of each node (the dispatches of a frame, by name) |
@@ -87,6 +88,9 @@ use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_dis
 use bevy::render::view::{DebandDither, Tonemapping};
 use bevy::window::{MonitorSelection, PresentMode, PrimaryWindow, WindowMode, WindowRef};
 use prism_gpu::TextureFormat;
+
+pub mod record;
+pub use record::{CameraPath, DEFAULT_SIZE, RECORD_FPS, RecordPreset, orbit_pose};
 
 /// Exit code of a `SKIP` (the same as automake/ctest use for "test skipped").
 pub const SKIP_EXIT_CODE: u8 = 77;
@@ -302,6 +306,8 @@ pub struct PrismExamplePlugin;
 #[derive(Resource, Debug, Clone, Default)]
 struct Harness {
     exit_after: Option<u32>,
+    /// The recording's frame size (it replaces the window-derived one).
+    record_size: Option<Vec2>,
     /// Captures of the [`ExampleCaptureCamera`] into an offscreen image.
     offscreen: bool,
     /// Logical size requested for the primary window (the offscreen image's, times the scale
@@ -392,8 +398,10 @@ impl Plugin for PrismExamplePlugin {
             eprintln!("ERROR (prism): {e}");
             error!("{e}");
         }
-        let offscreen =
-            exit_after.is_some() && !std::env::var("PRISM_CAPTURE").is_ok_and(|v| v == "window");
+        let recording = record::record_from_env().is_some();
+        let offscreen = recording
+            || (exit_after.is_some()
+                && !std::env::var("PRISM_CAPTURE").is_ok_and(|v| v == "window"));
         app.init_resource::<ExampleCheck>()
             .init_resource::<ExampleCaptures>()
             .insert_resource(Harness {
@@ -411,6 +419,9 @@ impl Plugin for PrismExamplePlugin {
             )
             .add_systems(First, cpu_start)
             .add_systems(Last, (gpu_timings, count_frames, cpu_end).chain());
+        if recording {
+            record::add_systems(app);
+        }
         if std::env::var("PRISM_GPU_TIMINGS").is_ok_and(|v| v == "1") {
             app.insert_resource(prism_compute::PrismTimingSettings {
                 enabled: true,
@@ -426,12 +437,24 @@ impl Plugin for PrismExamplePlugin {
             .and_then(|p| p.primary_window.as_ref())
             .map(|w| Vec2::new(w.resolution.width(), w.resolution.height()));
         app.world_mut().resource_mut::<Harness>().requested = requested;
+        // Recording: the example's preset (if any), the environment on top, a fixed step that
+        // wins over whatever the example chose (it is inserted last).
+        if let Some(secs) = record::record_from_env() {
+            let preset = app.world().get_resource::<RecordPreset>().cloned();
+            let cfg = record::RecordConfig::resolve(secs, preset.as_ref());
+            app.world_mut().resource_mut::<Harness>().record_size = Some(cfg.size.as_vec2());
+            app.insert_resource(record::RecordConfig::step())
+                .insert_resource(record::Recorder::new(cfg));
+        }
     }
 }
 
 /// Size (px) of the offscreen image: the logical size requested by the example times the
 /// window's scale factor; without a request, the window's physical size.
 fn offscreen_size(harness: &Harness, window: &Window) -> (u32, u32) {
+    if let Some(s) = harness.record_size {
+        return ((s.x as u32).max(1), (s.y as u32).max(1));
+    }
     match harness.requested {
         Some(r) => {
             let p = (r * window.resolution.scale_factor()).round();
