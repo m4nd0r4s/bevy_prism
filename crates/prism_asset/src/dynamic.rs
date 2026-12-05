@@ -1173,7 +1173,7 @@ async fn read_graph_seed(
         Ok(props) => graph.properties = props,
         Err(d) => {
             if let Some(reg) = &loader.graph {
-                let mut d = d.clone();
+                let mut d = (*d).clone();
                 d.attach_source(&file, &text);
                 reg.record_material(&file, vec![d]);
             }

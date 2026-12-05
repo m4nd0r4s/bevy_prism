@@ -4,7 +4,7 @@
 //! The passes, in the order they run:
 //!
 //! 1. **Resolve**: library nodes by WESL path, subgraphs and the shared light graph through the
-//!    [`GraphStore`](crate::GraphStore), property names against the layout.
+//!    [`GraphStore`], property names against the layout.
 //! 2. **Structure**: duplicate ids, missing nodes and ports, the output nodes, wire cycles.
 //! 3. **Types**: infers the polymorphic `T`, inserts the implicit conversions and rejects the
 //!    rest. Every `graph::type` error comes from here (`ir`).
@@ -197,7 +197,7 @@ pub fn layout_properties(
     graph: &Graph,
     store: &GraphStore,
     path: &str,
-) -> Result<Vec<Property>, GraphDiagnostic> {
+) -> Result<Vec<Property>, Box<GraphDiagnostic>> {
     let mut props = graph.properties.clone();
     let Model::Graph(Some(light)) = &graph.settings.model else {
         return Ok(props);
@@ -208,7 +208,7 @@ pub fn layout_properties(
     for lp in &l.properties {
         if let Some(own) = graph.properties.iter().find(|p| p.name() == lp.name()) {
             let here = if path.is_empty() { "this graph" } else { path };
-            return Err(GraphDiagnostic::error(
+            return Err(Box::new(GraphDiagnostic::error(
                 code::PROPERTY,
                 format!(
                     "the property `{}` is declared by `{here}` and by the light graph `{light}`",
@@ -216,7 +216,7 @@ pub fn layout_properties(
                 ),
             )
             .at(own.src())
-            .help("the light graph's properties join the material's layout: rename one of them"));
+            .help("the light graph's properties join the material's layout: rename one of them")));
         }
         props.push(lp.clone());
     }
@@ -597,7 +597,7 @@ const PREVIEW_LIGHT_DIR: &str = "normalize(vec3<f32>(0.5, 0.8, 0.4))";
 fn preview_target<'p, 'a>(
     units: [Option<&'p Prepared<'a>>; 2],
     id: &str,
-) -> Result<(&'p Prepared<'a>, ChainKind, usize), GraphDiagnostic> {
+) -> Result<(&'p Prepared<'a>, ChainKind, usize), Box<GraphDiagnostic>> {
     for p in units.into_iter().flatten() {
         let Some(&i) = p.ir.index.get(id) else {
             continue;
@@ -610,11 +610,11 @@ fn preview_target<'p, 'a>(
             }
         }
     }
-    Err(GraphDiagnostic::error(
+    Err(Box::new(GraphDiagnostic::error(
         code::STRUCTURE,
         format!("the node `{id}` is not in a `light()` or `ambient()` chain: there is nothing to preview"),
     )
-    .help("a preview shows a node that `LightOutput` or `AmbientOutput` reads (a surface node has its own thumbnail)"))
+    .help("a preview shows a node that `LightOutput` or `AmbientOutput` reads (a surface node has its own thumbnail)")))
 }
 
 /// The type of what an `arg` carries.
@@ -634,7 +634,7 @@ fn preview_lines(
     shared: &mut Shared,
     module: &str,
     taken: Vec<String>,
-) -> Result<Lines, GraphDiagnostic> {
+) -> Result<Lines, Box<GraphDiagnostic>> {
     let node = p.dag.canon[idx];
     let default_out = p.ir.nodes[node].default_out.unwrap_or(0);
     let mut arg = ir::Arg::Wire {
@@ -652,14 +652,16 @@ fn preview_lines(
         Some(Ty::Vec(3, crate::ty::Scalar::F32)) => RootShape::Keep,
         Some(Ty::Vec(4, crate::ty::Scalar::F32)) | Some(Ty::Color) => RootShape::Xyz,
         other => {
-            return Err(GraphDiagnostic::error(
-                code::TYPE,
-                format!(
-                    "the node `{id}` has no preview: its value is {}",
-                    other.map_or("not connected".to_string(), |t| format!("a `{}`", t.wgsl()))
-                ),
-            )
-            .help("a preview shows an `f32`, a `vec2<f32>`, a `vec3<f32>` or a `vec4<f32>`"));
+            return Err(Box::new(
+                GraphDiagnostic::error(
+                    code::TYPE,
+                    format!(
+                        "the node `{id}` has no preview: its value is {}",
+                        other.map_or("not connected".to_string(), |t| format!("a `{}`", t.wgsl()))
+                    ),
+                )
+                .help("a preview shows an `f32`, a `vec2<f32>`, a `vec3<f32>` or a `vec4<f32>`"),
+            ));
         }
     };
     let mut out: Lines = Vec::new();
@@ -713,7 +715,7 @@ fn compile_graph(graph: &Graph, library: &NodeLibrary, options: &CompileOptions)
     let props = match layout_properties(graph, store, &options.path) {
         Ok(p) => p,
         Err(d) => {
-            diags.push(d);
+            diags.push(*d);
             graph.properties.clone()
         }
     };
@@ -912,10 +914,10 @@ fn compile_graph(graph: &Graph, library: &NodeLibrary, options: &CompileOptions)
     let mut preview: Option<(Lines, ChainKind)> = None;
     if let Mode::Preview(id) = &options.mode {
         let found = if own_sub.is_some() {
-            Err(GraphDiagnostic::error(
+            Err(Box::new(GraphDiagnostic::error(
                 code::STRUCTURE,
                 "a subgraph has no light chain to preview",
-            ))
+            )))
         } else {
             preview_target([light_unit.as_ref(), main.as_ref()], id)
         };
@@ -925,7 +927,7 @@ fn compile_graph(graph: &Graph, library: &NodeLibrary, options: &CompileOptions)
         match lines {
             Ok(l) => preview = Some(l),
             Err(d) => {
-                diags.push(d);
+                diags.push(*d);
                 return failed(diags, layout);
             }
         }

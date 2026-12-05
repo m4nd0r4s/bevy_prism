@@ -64,6 +64,18 @@ pub(crate) enum Lights {
     Off(String),
 }
 
+/// Where the first node of an op sits (id and position).
+type At = Option<(String, Src)>;
+/// Finds the first node whose op matches.
+pub(crate) trait FirstOf<'a>: Fn(&Ir<'a>, fn(&Op) -> bool) -> At {}
+impl<'a, F: Fn(&Ir<'a>, fn(&Op) -> bool) -> At> FirstOf<'a> for F {}
+/// Reports a `graph::structure` error (message, help, node).
+pub(crate) trait ReportStructure<'a>:
+    FnMut(&mut Ir<'a>, String, Option<String>, At)
+{
+}
+impl<'a, F: FnMut(&mut Ir<'a>, String, Option<String>, At)> ReportStructure<'a> for F {}
+
 pub(crate) struct Ir<'a> {
     pub g: &'a Graph,
     pub lib: &'a NodeLibrary,
@@ -375,8 +387,8 @@ impl<'a> Ir<'a> {
         lights: &Lights,
         light: usize,
         ambient: usize,
-        first: &dyn Fn(&Self, fn(&Op) -> bool) -> Option<(String, Src)>,
-        err: &mut dyn FnMut(&mut Self, String, Option<String>, Option<(String, Src)>),
+        first: &dyn FirstOf<'a>,
+        err: &mut dyn ReportStructure<'a>,
     ) {
         let l_at = first(self, |o| matches!(o, Op::LightOutput));
         let a_at = first(self, |o| matches!(o, Op::AmbientOutput));

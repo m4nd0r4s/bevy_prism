@@ -236,9 +236,7 @@ fn cases() -> Vec<Case> {
             graph: surface(
                 "Lit",
                 "Param(name: \"gain\", ty: F32, default: 1.0)",
-                &format!(
-                    "        (id: \"s\", op: Subgraph(\"inner.pgraph\"), in: (x: Const(1.0)), at: (0, 0)),\n        (id: \"out\", op: SurfaceOutput, in: (roughness: From(\"s\")), at: (0, 0)),"
-                ),
+                "        (id: \"s\", op: Subgraph(\"inner.pgraph\"), in: (x: Const(1.0)), at: (0, 0)),\n        (id: \"out\", op: SurfaceOutput, in: (roughness: From(\"s\")), at: (0, 0)),",
             ),
             store: vec![(
                 "inner.pgraph",

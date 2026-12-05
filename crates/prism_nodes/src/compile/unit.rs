@@ -164,8 +164,8 @@ pub(crate) fn prepare<'a>(
     // The subgraphs the live nodes call, callees first.
     let mut failed = false;
     for &i in &live {
-        if let Op::Subgraph(path) = &ir.nodes[i].n.op {
-            if !add_subgraph(
+        if let Op::Subgraph(path) = &ir.nodes[i].n.op
+            && !add_subgraph(
                 path,
                 &ir.nodes[i].n.id,
                 ir.nodes[i].n.src,
@@ -173,9 +173,9 @@ pub(crate) fn prepare<'a>(
                 reg,
                 chain,
                 diags,
-            ) {
-                failed = true;
-            }
+            )
+        {
+            failed = true;
         }
     }
     if failed {
