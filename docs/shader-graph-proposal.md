@@ -2,6 +2,7 @@
 
 > Status: **proposal**, waiting for the author's decision (2026-12-05). Baseline: Prism 0.6.0 (tagged; main at 0fd77eb), Bevy 0.20.1. Epic prism-c9z and its eleven children (c9z.1 to c9z.11) are the starting point; this text refines them and adds what reading the code showed they were missing (§5).
 > Nothing here is implemented. API names, RON keys and file names are proposals and may change in the design note of the session that implements them (each session appends a "Deviations (Gn)" section to this file, as the VFX proposal does).
+> Session G0 ("Spikes", prism-c9z.12) is done and changed a few paragraphs: see [Deviations (G0)](#deviations-g0) at the end and [`spikes/shader-graph.md`](spikes/shader-graph.md). Nothing else is implemented except the one-line `user_module_path` change.
 > Applies [decision D8](decisions.md#d8--when-a-new-derive-is-justified) (the graph has **no derive**), [D3](decisions.md#d3--inspector-ui) (Feathers) and [D6](decisions.md#d6--format-for-materials-as-data) (RON).
 
 ## 0. Summary
@@ -686,3 +687,38 @@ The author accepted the recommended answers as written above, with two changes m
 - **A complete basic node set** (combining values and math, §2.4.1) is part of G2, not only the WGSL builtins.
 
 The other answers stand: In short: surface and vertex are certain for v0.7.0, post and particle targets are stage 2 (G8) and the first cut; both graph-owned and typed-host materials; generated WESL lives in memory (mirrored under `target/prism/wesl`); canonical `.pgraph` writer; a Nodes inspector tab with a maximizable canvas overlay; light-model selection and `Custom` forwarding only, with `LightOutput`/`AmbientOutput` reserved; `Tolerance::Exact` for the rock with the recorded `MaxDiff` fallback; subgraphs inlined; no control-flow nodes; an opaque `Expression` node; `bevy/system_clipboard` under `inspector`; the preview policy of question 12; c9z.10 minus `#[storage]`, plus `#[instance]` and the root-keys bead; graph names from the file stem with c9z.11 in G4; and the live-compile policy of question 15.
+
+## Deviations (G0)
+
+Session G0 (prism-c9z.12, the spikes of §7) as measured, against the text above. Full numbers, screenshots and the code are in [`spikes/shader-graph.md`](spikes/shader-graph.md) and `spikes/shader_graph/`. Verdicts: **(a) `.pgraph` as a `Shader` and as a `DynamicSurfaceMaterial`: GO-with-changes**; **(b) the editor canvas on Feathers and `bevy_ui`: GO-with-changes**. Nothing blocks; the sessions, crates and sizes of §7 are unchanged. Every item below has a bead under prism-c9z (c9z.23 to c9z.30), labels `fase-6,nodes`.
+
+**§2.9 and §0.1: loaders**
+
+- The import path needs nothing but the one-line change to `prism_material::codegen::user_module_path` (strips `.pgraph`), **already made** (commit 4032016, with a unit test). `Shader::from_wesl(text, "x.pgraph")` builds the import path `/x` (Bevy drops any extension) and the `#[material(shader = "x.pgraph")]` attribute takes the path as is. The fallback of the §8 risk row (register the text through `GeneratedModules`) is **not needed**.
+- All three routes of the table draw `Tolerance::Exact` (0/255) against a hand-written twin: typed host, graph-owned layout (`load::<DynamicSurfaceMaterial>("x.pgraph")`), and a `.mat.ron` whose `shader:` is a graph (the layout comes from the RON; `graph:` is sugar for it).
+- **One loader per asset type** (prism-c9z.23). Two loaders for `DynamicSurfaceMaterial` (the `.mat.ron` one and the graph one) are ambiguous: Bevy takes the last registered with a warning, so plugin order decides whether `.mat.ron` files load. `DynamicMatLoader` branches on the path extension instead, and handles `graph:`. A failed reload is retried untyped by extension, so the material loader must refuse a typed-host graph quietly.
+
+**§3.1: errors and the source map** (prism-c9z.25)
+
+- The source map works with **columns** (innermost node wins) for WESL syntax errors of `Expression` nodes and for `prism::binding` errors, through the real gate. **naga validation errors only name the function** (`fn surface`, column 1), so a type error cannot be mapped to a node: every `graph::type` error must come from the compiler's own type pass (§3.1 pass 3), which is therefore required, not an optimization. The "A WESL error found later by the gate ... the source map turns it into the node" sentence holds for syntax, binding and library-call errors only.
+- Compiler errors found in the loader (a wire from a missing node) fail the load; Bevy keeps the `Shader` it has and the gate never sees it. The diagnostic names the node and the port.
+
+**§3.1 hot reload table and §4.6 targets** (prism-c9z.26)
+
+- One edit of the file is one loader run, one `Modified`, one gate check and one rebuild of the pipelines that have the shader in their closure (same cache id). A layout change converges with no rejection.
+- **The row "position of a node, a comment, a group, a reroute: new pipeline? no" and the target "move a node: 0 pipeline rebuilds, 0 shader assets replaced" do not hold with a plain loader**: Bevy's `extract_shaders` re-queues the dependents on every `Modified`, even for identical text. The same is true of the echo of the editor's own save and of an edit of a param default (the file changes, the shader's text does not). They hold with a **no-op guard** (drop a `Modified` whose source is unchanged before the gate and the render world read it; written and tested in the spike, about 60 lines): moving a node then rebuilds 0 pipelines. G1 productizes it in `prism_shader`. A veto in the loader (`Err` on the echo) was rejected (error logs, `LoadState::Failed`, an untyped fallback that replaced the live material by its defaults). The dynamic material's echo reuses `LoadLog` and `SavedHashes`.
+
+**§2.5, §2.8: the format reader** (prism-c9z.24)
+
+- The §2.5 sample reads with serde and ron 0.12.3 only with `implicit_some`, `deserialize_any` for the keyed port map and `deserialize_identifier` for variant names, and serde loses the name of `I32(4)`. The reader is therefore built on `RawValue` and `prism_asset::value::Lit` (as `.mat.ron`), which also yields the line of each node.
+
+**§4.1: Feathers and `bevy_ui`, measured** (prism-c9z.28, c9z.29, c9z.30)
+
+- Controls under a scaled canvas **work**: 21 of 21 scripted checks with real `PointerInput` and `KeyboardInput` at zoom 0.5, 1 and 2 (focus by click, typing into a number input and a text input, caret placement by click, background drag, wheel). The "unverified" row of the table is closed. Gotchas: wire nodes must be `Pickable::IGNORE`; a number input commits what it had when Enter arrives; `ValueChange<f32>` fires twice per commit; the app owns the value.
+- **Text under zoom is a scaled bitmap** (as inferred): sharp at 1x, soft but legible at 3x on a scale-factor-2 display, blurred at 2x to 3x on a scale-factor-1 display, unreadable at 0.2. Policy for G5: `UiTransform`, zoom 0.25 to 2 (3 at scale factor 2), nodes collapse to title bars below about 0.4. `UiScale` as the zoom gives crisp text but is global and costs 8.85 ms per zooming frame (against 3.17 ms with `UiTransform`), so it is not an option.
+- **Entity count**: 14 UI nodes and about 30 entities per node (29 without wires), 6,517 entities for 200 nodes and 228 wires (the estimate was 25 per node, 5,000 in all).
+- **Frame time (release, M4 Pro)**: the §4.6 target "editor open, 200 nodes, nothing changing: at most 1 ms of CPU per frame more than the inspector alone" **holds**: +0.25 to +0.35 ms of main-world CPU (+0.8 to +1.7 ms of whole-frame time, which grows with what is on screen); 3.12 ms idle with the whole graph in view, 3.81 ms while panning every frame, 3.17 ms while zooming every frame; 400 nodes idle 5.5 ms. The wires cost +0.14 ms for 228.
+
+**§7: what the sessions take from G0**
+
+- G1 gains: one loader per type, `file_dependencies` for imported user modules, the no-op guard, the mandatory type checker, the `RawValue` reader (prism-c9z.23 to c9z.27). G5 gains: the zoom policy and collapse threshold, the entity and cost budget, pickable wires and the CPU hit test (c9z.28 to c9z.30). G6: number-input semantics above. No session changes size or order.
