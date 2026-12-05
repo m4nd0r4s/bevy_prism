@@ -1,0 +1,18 @@
+Graph(
+    version: 1,
+    kind: Surface,
+    contract: "surface@1",
+    host: None,
+    settings: (model: Lit, blend: Opaque, cull: Back, double_sided: false, prepass: true, shadows: true, fog: false, depth_write: false, depth_test: false, render_method: Forward, sort_bias: 1.5),
+    properties: [
+        Param(name: "m", ty: Mat4, default: Mat4((1.0, 0.0, 0.0, 0.0), (0.0, 1.0, 0.0, 0.0), (0.0, 0.0, 1.0, 0.0), (0.0, 0.0, 0.0, 1.0))),
+        Param(name: "tint", ty: Vec4, default: (1.0, 0.5, 0.25, 1.0)),
+    ],
+    nodes: [
+        (id: "base", op: Mul, in: (a: From("m"), b: From("tint")), at: (0, 0)),
+        (id: "m", op: Property("m"), at: (0, 0)),
+        (id: "out", op: SurfaceOutput, in: (base_color: From("rgb")), at: (0, 0)),
+        (id: "rgb", op: Swizzle("rgb"), in: (v: From("base")), at: (0, 0)),
+        (id: "tint", op: Property("tint"), at: (0, 0)),
+    ],
+)

@@ -257,6 +257,9 @@ pub(crate) struct Shared {
     vnames: Names,
     pub uses_world_position: bool,
     pub uses_world_normal: bool,
+    /// The `MaterialGlobals` the live nodes read: each is imported from
+    /// `bevy_prism::globals::<name>`.
+    pub globals: BTreeSet<String>,
 }
 
 impl Shared {
@@ -275,6 +278,7 @@ impl Shared {
             vnames: Names::new([]),
             uses_world_position: false,
             uses_world_normal: false,
+            globals: BTreeSet::new(),
         }
     }
 
@@ -319,6 +323,11 @@ impl Shared {
         for &i in live {
             match &ir.nodes[i].n.op {
                 Op::Call(path) => self.import(path),
+                Op::Property(name)
+                    if matches!(ir.g.property(name), Some(Property::Global { .. })) =>
+                {
+                    self.globals.insert(name.clone());
+                }
                 Op::Transform(from, to, kind) => {
                     for hop in hops(*from, *to) {
                         if let Some(path) = hop.helper(*kind) {
@@ -344,6 +353,7 @@ impl Shared {
     pub(crate) fn imported_names(&self) -> Vec<String> {
         let mut v: Vec<String> = self.alias.values().cloned().collect();
         v.extend(self.subs.values().map(|s| s.name.clone()));
+        v.extend(self.globals.iter().cloned());
         v.sort();
         v
     }
@@ -602,14 +612,8 @@ impl<'a, 'b> Gen<'a, 'b> {
         if self.uses[n] > 1 {
             return true;
         }
-        let call_like = matches!(
-            op,
-            Op::Call(_)
-                | Op::Subgraph(_)
-                | Op::SampleTexture2d
-                | Op::SampleTexture2dLevel
-                | Op::Expression(..)
-        );
+        let call_like = op.sample().is_some()
+            || matches!(op, Op::Call(_) | Op::Subgraph(_) | Op::Expression(..));
         // A call used once, right where a value is stored, is assigned directly.
         call_like && !(self.uses[n] == 1 && self.stmt_uses[n] == 1)
     }
@@ -856,6 +860,8 @@ impl<'a, 'b> Gen<'a, 'b> {
                     Ex::new(format!("{module}::instance_at(in.tag).{name}"), 10)
                 }
                 Some(Property::Texture { .. }) => Ex::new(format!("{module}::{name}"), 10),
+                // The module `bevy_prism::globals::<name>` declares the variable of that name.
+                Some(Property::Global { .. }) => Ex::new(name.clone(), 10),
                 _ => Ex::new(format!("{module}::params.{name}"), 10),
             },
             Op::Const(l) => {
@@ -921,9 +927,9 @@ impl<'a, 'b> Gen<'a, 'b> {
                 e.push_str(")");
                 e
             }
-            Op::SampleTexture2d | Op::SampleTexture2dLevel => {
+            o if o.sample().is_some() => {
                 let (tex, sampler) = self.texture(&args[0]);
-                let level = matches!(op, Op::SampleTexture2dLevel);
+                let (dim, level) = o.sample().expect("a sampling op");
                 // The light loop is non-uniform control flow, where `textureSample`'s implicit
                 // derivatives are undefined: a sample in a light chain is a sample of mip 0.
                 let lit_chain = matches!(self.kind, ChainKind::Light | ChainKind::Ambient);
@@ -941,9 +947,17 @@ impl<'a, 'b> Gen<'a, 'b> {
                 e.push_str(", ");
                 let uv = self.arg(&args[1], 0, Side::Only);
                 e.push(uv, false);
+                // The layer of an array texture goes after the coordinates.
+                let mut next = 2;
+                if dim == crate::ty::Dim::D2Array {
+                    e.push_str(", ");
+                    let layer = self.arg(&args[2], 0, Side::Only);
+                    e.push(layer, false);
+                    next = 3;
+                }
                 if level {
                     e.push_str(", ");
-                    let l = self.arg(&args[2], 0, Side::Only);
+                    let l = self.arg(&args[next], 0, Side::Only);
                     e.push(l, false);
                 } else if lit_chain {
                     e.push_str(", 0.0");
@@ -1597,8 +1611,8 @@ pub(crate) fn check_stages(ir: &Ir<'_>, frag: &[usize], vert: &[usize]) -> Vec<G
             );
         }
         if let Some((StageReq::Fragment, why)) = ir.stage_of(i) {
-            let help = if matches!(n.op, Op::SampleTexture2d) {
-                "use `SampleTexture2dLevel`, which works in any stage".to_string()
+            let help = if n.op.sample().is_some() {
+                format!("use `{}Level`, which works in any stage", n.op.name())
             } else {
                 "use it in the fragment chain, or pass its inputs through a `Varying`".to_string()
             };

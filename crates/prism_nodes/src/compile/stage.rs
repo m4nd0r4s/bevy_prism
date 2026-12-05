@@ -294,7 +294,7 @@ pub(crate) fn check_chain(
         }
         // `textureSample` is rewritten as a level 0 sample in a light chain (derivatives are
         // undefined in the light loop's non-uniform control flow).
-        if matches!(n.op, Op::SampleTexture2d) {
+        if n.op.sample().is_some_and(|(_, level)| !level) {
             continue;
         }
         out.push(light_chain_stage_error(

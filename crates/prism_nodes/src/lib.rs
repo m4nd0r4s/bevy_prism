@@ -51,7 +51,8 @@ pub mod write;
 
 pub use compile::{
     CompileOptions, Compiled, Cond, FixError, GraphLayout, Mode, SourceMap, Span, Target, compile,
-    layout_properties, node_types, route_through_custom, text_key,
+    default_name, desugared, enum_flag, layout_properties, node_types, route_through_custom,
+    shader_def_name, text_key,
 };
 pub use diag::{FormatError, GraphDiagnostic, Severity, code, did_you_mean, edit_distance};
 pub use library::{

@@ -1,0 +1,12 @@
+Graph(
+    version: 1,
+    kind: Surface,
+    contract: "surface@1",
+    name: "no_feature",
+    host: None,
+    settings: (model: Lit, blend: Opaque, cull: Back, double_sided: false, prepass: true, shadows: true),
+    properties: [],
+    nodes: [
+        (id: "out", op: SurfaceOutput, in: (clearcoat: Const(1.0), roughness: Const(0.5), transmission: Const(0.5)), at: (0, 0)),
+    ],
+)

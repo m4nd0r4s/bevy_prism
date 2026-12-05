@@ -171,6 +171,18 @@ pub struct Settings {
     pub oit: bool,
     /// The material reads the scene color (`bevy_prism::scene`).
     pub reads_scene_color: bool,
+    /// Receive fog (`StandardMaterial::fog_enabled`).
+    pub fog: bool,
+    /// Write depth.
+    pub depth_write: bool,
+    /// Test depth (`false` draws over everything).
+    pub depth_test: bool,
+    /// The opaque render path.
+    pub render_method: RenderMethod,
+    /// The order of transparent objects (`Material::depth_bias`).
+    pub sort_bias: f32,
+    /// The expensive PBR features the `SurfaceOutput`'s feature ports need.
+    pub features: Features,
     /// The space of `SurfaceOutput.normal` (a setting, not a port).
     pub normal_space: NormalSpace,
     /// The hand-written `light()` that `model: Custom` forwards to.
@@ -188,9 +200,73 @@ impl Default for Settings {
             shadows: true,
             oit: true,
             reads_scene_color: false,
+            fog: true,
+            depth_write: true,
+            depth_test: true,
+            render_method: RenderMethod::Auto,
+            sort_bias: 0.0,
+            features: Features::default(),
             normal_space: NormalSpace::Tangent,
             light: None,
         }
+    }
+}
+
+/// The opaque render path (`render_method` of a `.mat.ron`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RenderMethod {
+    /// Bevy's default (forward with a feature the G-buffer does not store).
+    #[default]
+    Auto,
+    /// Always forward.
+    Forward,
+    /// Deferred (if the camera has it).
+    Deferred,
+}
+
+/// The PBR features a material turns on (`features: [clearcoat, ..]`): each one is the set of
+/// `STANDARD_MATERIAL_*` defs that make the `SurfaceOutput` port of the same name count.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Features {
+    /// `clearcoat`, `clearcoat_roughness`.
+    pub clearcoat: bool,
+    /// `anisotropy`, `anisotropy_dir`.
+    pub anisotropy: bool,
+    /// `transmission`, `thickness`, `ior`.
+    pub transmission: bool,
+    /// `subsurface`.
+    pub subsurface: bool,
+}
+
+impl Features {
+    /// The feature the `SurfaceOutput` port `port` needs, if it needs one.
+    pub fn for_port(port: &str) -> Option<&'static str> {
+        match port {
+            "clearcoat" | "clearcoat_roughness" => Some("clearcoat"),
+            "anisotropy" | "anisotropy_dir" => Some("anisotropy"),
+            "transmission" | "thickness" | "ior" => Some("transmission"),
+            "subsurface" => Some("subsurface"),
+            _ => None,
+        }
+    }
+
+    /// Is the feature `name` on?
+    pub fn has(&self, name: &str) -> bool {
+        match name {
+            "clearcoat" => self.clearcoat,
+            "anisotropy" => self.anisotropy,
+            "transmission" => self.transmission,
+            "subsurface" => self.subsurface,
+            _ => false,
+        }
+    }
+
+    /// The names of the features that are on, in a fixed order.
+    pub fn names(&self) -> Vec<&'static str> {
+        ["clearcoat", "anisotropy", "transmission", "subsurface"]
+            .into_iter()
+            .filter(|n| self.has(n))
+            .collect()
     }
 }
 
@@ -291,14 +367,18 @@ pub enum Property {
     Variant {
         /// Name (the def is the upper-case name).
         name: String,
-        /// `Bool`, `U32` or `I32`.
+        /// `Bool`, `U32` or `I32` (`U32` for an enum).
         ty: Ty,
+        /// The variants of an enum (`values: ["Low", "Medium", "High"]`; `ty` is `U32` and the
+        /// default is the index): the defs are `<NAME>` (the index) and one `<NAME>_<VARIANT>`
+        /// flag each, read with `StaticSwitchEnum`. Empty for a `Bool`, `U32` or `I32`.
+        values: Vec<String>,
         /// Default value.
         default: Lit,
         /// Position in the file.
         src: Src,
     },
-    /// `#[instance]`: a per-entity value (needs the dynamic data gap, G4).
+    /// `#[instance]`: a per-entity value (`<name>::instance_at(in.tag).<field>`).
     Instance {
         /// Name.
         name: String,
@@ -309,10 +389,14 @@ pub enum Property {
         /// Position in the file.
         src: Src,
     },
-    /// `globals(..)`: a global buffer (G4).
+    /// `globals(..)`: a `MaterialGlobals` buffer, by its name. The graph does not see the Rust
+    /// struct, so it declares the members it reads, with their types; the node
+    /// `Property("weather")` has one output per member.
     Global {
         /// Name.
         name: String,
+        /// The members the graph reads, with their types.
+        fields: Vec<(String, Ty)>,
         /// Position in the file.
         src: Src,
     },
@@ -618,10 +702,26 @@ pub enum Op {
     SampleTexture2d,
     /// `textureSampleLevel(tex, tex_sampler, uv, level)` (any stage).
     SampleTexture2dLevel,
+    /// `textureSample(tex, tex_sampler, dir)` on a cube texture (fragment only).
+    SampleTextureCube,
+    /// `textureSampleLevel` on a cube texture (any stage).
+    SampleTextureCubeLevel,
+    /// `textureSample(tex, tex_sampler, uvw)` on a 3D texture (fragment only).
+    SampleTexture3d,
+    /// `textureSampleLevel` on a 3D texture (any stage).
+    SampleTexture3dLevel,
+    /// `textureSample(tex, tex_sampler, uv, layer)` on a 2D array texture (fragment only).
+    SampleTexture2dArray,
+    /// `textureSampleLevel` on a 2D array texture (any stage).
+    SampleTexture2dArrayLevel,
 
     // Static.
     /// `StaticSwitch("TRIPLANAR")`: `on` when the `@if` condition holds, `off` otherwise.
     StaticSwitch(String),
+    /// `StaticSwitchEnum("quality")`: one input per variant of the enum variant property
+    /// `quality`, named as the variants; the input of the current variant is the value. It
+    /// compiles to nested `StaticSwitch`es over the `QUALITY_<VARIANT>` defs.
+    StaticSwitchEnum(String),
     /// A value of the vertex chain, read in the fragment chain (`Varyings`).
     Varying,
 
@@ -795,7 +895,14 @@ impl Op {
             Op::Compare(_) => "Compare",
             Op::SampleTexture2d => "SampleTexture2d",
             Op::SampleTexture2dLevel => "SampleTexture2dLevel",
+            Op::SampleTextureCube => "SampleTextureCube",
+            Op::SampleTextureCubeLevel => "SampleTextureCubeLevel",
+            Op::SampleTexture3d => "SampleTexture3d",
+            Op::SampleTexture3dLevel => "SampleTexture3dLevel",
+            Op::SampleTexture2dArray => "SampleTexture2dArray",
+            Op::SampleTexture2dArrayLevel => "SampleTexture2dArrayLevel",
             Op::StaticSwitch(_) => "StaticSwitch",
+            Op::StaticSwitchEnum(_) => "StaticSwitchEnum",
             Op::Varying => "Varying",
             Op::Reroute => "Reroute",
             Op::Call(_) => "Call",
@@ -895,6 +1002,12 @@ impl Op {
         ("Select", Op::Select),
         ("SampleTexture2d", Op::SampleTexture2d),
         ("SampleTexture2dLevel", Op::SampleTexture2dLevel),
+        ("SampleTextureCube", Op::SampleTextureCube),
+        ("SampleTextureCubeLevel", Op::SampleTextureCubeLevel),
+        ("SampleTexture3d", Op::SampleTexture3d),
+        ("SampleTexture3dLevel", Op::SampleTexture3dLevel),
+        ("SampleTexture2dArray", Op::SampleTexture2dArray),
+        ("SampleTexture2dArrayLevel", Op::SampleTexture2dArrayLevel),
         ("Varying", Op::Varying),
         ("Reroute", Op::Reroute),
         ("OneMinus", Op::OneMinus),
@@ -952,6 +1065,7 @@ impl Op {
         "Bitcast",
         "Transform",
         "StaticSwitch",
+        "StaticSwitchEnum",
         "Call",
         "Expression",
         "SurfaceValue",
@@ -961,6 +1075,22 @@ impl Op {
         "SubInput",
         "SubOutput",
     ];
+
+    /// The dimension of the texture a sampling op reads and whether it is the `Level` form (any
+    /// stage), or `None` for another op.
+    pub fn sample(&self) -> Option<(Dim, bool)> {
+        Some(match self {
+            Op::SampleTexture2d => (Dim::D2, false),
+            Op::SampleTexture2dLevel => (Dim::D2, true),
+            Op::SampleTextureCube => (Dim::Cube, false),
+            Op::SampleTextureCubeLevel => (Dim::Cube, true),
+            Op::SampleTexture3d => (Dim::D3, false),
+            Op::SampleTexture3dLevel => (Dim::D3, true),
+            Op::SampleTexture2dArray => (Dim::D2Array, false),
+            Op::SampleTexture2dArrayLevel => (Dim::D2Array, true),
+            _ => return None,
+        })
+    }
 
     /// Every op name, for "did you mean".
     pub fn all_names() -> Vec<&'static str> {

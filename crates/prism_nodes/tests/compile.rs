@@ -320,12 +320,14 @@ fn props() -> Vec<Property> {
         Property::Variant {
             name: "a".into(),
             ty: Ty::BOOL,
+            values: Vec::new(),
             default: Lit::Bool(true),
             src: Default::default(),
         },
         Property::Variant {
             name: "b".into(),
             ty: Ty::BOOL,
+            values: Vec::new(),
             default: Lit::Bool(false),
             src: Default::default(),
         },

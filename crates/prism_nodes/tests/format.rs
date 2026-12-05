@@ -137,6 +137,7 @@ fn every_kind_of_value_round_trips() {
         Property::Variant {
             name: "v".into(),
             ty: Ty::U32,
+            values: Vec::new(),
             default: Lit::U32(2),
             src: Default::default(),
         },
@@ -148,6 +149,7 @@ fn every_kind_of_value_round_trips() {
         },
         Property::Global {
             name: "wind".into(),
+            fields: vec![("dir".into(), Ty::VEC2)],
             src: Default::default(),
         },
     ];

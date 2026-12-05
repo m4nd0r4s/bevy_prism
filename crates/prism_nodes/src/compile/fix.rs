@@ -217,3 +217,152 @@ pub fn route_through_custom(
     }
     Ok(g)
 }
+
+// ---------------------------------------------------------------------------
+// `StaticSwitchEnum`
+// ---------------------------------------------------------------------------
+
+/// `Low` → `LOW`, `HighQuality` → `HIGH_QUALITY`: the suffix of the flag a `GpuType` enum's
+/// `ShaderDefSource` defines for a variant (`QUALITY_HIGH_QUALITY`); the same function as
+/// `prism_shader::shader_def_name`.
+pub fn shader_def_name(name: &str) -> String {
+    let mut out = String::with_capacity(name.len() + 4);
+    let mut prev_lower = false;
+    for c in name.chars() {
+        if c.is_ascii_uppercase() && prev_lower {
+            out.push('_');
+        }
+        prev_lower = c.is_ascii_lowercase() || c.is_ascii_digit();
+        out.push(c.to_ascii_uppercase());
+    }
+    out
+}
+
+/// The flag `<NAME>_<VARIANT>` of a variant of the enum property `name`.
+pub fn enum_flag(name: &str, variant: &str) -> String {
+    format!("{}_{}", name.to_ascii_uppercase(), shader_def_name(variant))
+}
+
+/// Replaces each `StaticSwitchEnum("quality")` by nested `StaticSwitch`es over the flags of the
+/// enum property's variants: the first variant's switch keeps the node's id (so every wire that
+/// read the node still does) and its `off` branch is the next variant's switch; the last variant
+/// is the `else`, because exactly one flag is true. `Ok(None)` if the graph has none.
+pub(crate) fn desugar_enum_switches(
+    g: &Graph,
+) -> Result<Option<Graph>, Vec<crate::diag::GraphDiagnostic>> {
+    use crate::diag::{GraphDiagnostic, code};
+    if !g
+        .nodes
+        .iter()
+        .any(|n| matches!(n.op, Op::StaticSwitchEnum(_)))
+    {
+        return Ok(None);
+    }
+    let mut out = g.clone();
+    out.nodes.clear();
+    let mut diags: Vec<GraphDiagnostic> = Vec::new();
+    for n in &g.nodes {
+        let Op::StaticSwitchEnum(prop) = &n.op else {
+            out.nodes.push(n.clone());
+            continue;
+        };
+        let values = match g.property(prop) {
+            Some(Property::Variant { values, .. }) if !values.is_empty() => values.clone(),
+            Some(Property::Variant { .. }) => {
+                diags.push(
+                    GraphDiagnostic::error(
+                        code::PROPERTY,
+                        format!("`{prop}` is not an enum variant (it has no `values`)"),
+                    )
+                    .on_node(&n.id, n.src)
+                    .help(format!(
+                        "use `StaticSwitch(\"{}\")` for a `Bool`, or give the variant `values: [..]`",
+                        prop.to_ascii_uppercase()
+                    )),
+                );
+                continue;
+            }
+            _ => {
+                diags.push(
+                    GraphDiagnostic::error(
+                        code::PROPERTY,
+                        format!("the graph declares no enum variant `{prop}`"),
+                    )
+                    .on_node(&n.id, n.src)
+                    .help("declare it: `Variant(name: \"quality\", values: [\"Low\", \"High\"], default: Low)`"),
+                );
+                continue;
+            }
+        };
+        for p in &n.inputs.0 {
+            if !values.contains(&p.name) {
+                diags.push(
+                    GraphDiagnostic::error(
+                        code::INPUT,
+                        format!("`StaticSwitchEnum(\"{prop}\")` has no input `{}`", p.name),
+                    )
+                    .on_node(&n.id, n.src)
+                    .help(format!(
+                        "its inputs are the variants: {}",
+                        values.join(", ")
+                    )),
+                );
+            }
+        }
+        let mut wires: Vec<Option<Wire>> = Vec::new();
+        for v in &values {
+            let w = n.inputs.get(v).map(|p| p.wire.clone());
+            if w.is_none() {
+                diags.push(
+                    GraphDiagnostic::error(
+                        code::INPUT,
+                        format!("`StaticSwitchEnum(\"{prop}\")`: the input `{v}` is not connected"),
+                    )
+                    .on_node(&n.id, n.src)
+                    .help("every variant needs a value: the shader is built for each of them"),
+                );
+            }
+            w.map(|w| wires.push(Some(w))).unwrap_or(());
+        }
+        if wires.len() != values.len() {
+            continue;
+        }
+        let wires: Vec<Wire> = wires.into_iter().flatten().collect();
+        let mut ids: Vec<String> = vec![n.id.clone()];
+        for k in 1..values.len().saturating_sub(1) {
+            let mut id = format!("{}.{k}", n.id);
+            while g.node(&id).is_some() || ids.contains(&id) {
+                id.push('_');
+            }
+            ids.push(id);
+        }
+        if values.len() == 1 {
+            let mut r = Node::new(&n.id, Op::Reroute);
+            r.label = n.label.clone();
+            r.at = n.at;
+            r.src = n.src;
+            r.inputs.set("v", wires[0].clone());
+            out.nodes.push(r);
+            continue;
+        }
+        for k in 0..values.len() - 1 {
+            let mut s = Node::new(&ids[k], Op::StaticSwitch(enum_flag(prop, &values[k])));
+            s.label = if k == 0 { n.label.clone() } else { None };
+            s.at = n.at;
+            s.src = n.src;
+            s.inputs.set("on", wires[k].clone());
+            let off = if k + 2 == values.len() {
+                wires[k + 1].clone()
+            } else {
+                Wire::From(ids[k + 1].clone(), None)
+            };
+            s.inputs.set("off", off);
+            out.nodes.push(s);
+        }
+    }
+    if diags.is_empty() {
+        Ok(Some(out))
+    } else {
+        Err(diags)
+    }
+}

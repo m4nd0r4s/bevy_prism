@@ -2,7 +2,7 @@
 
 > Generated from the node catalog and the `/// @node` annotations of the WESL libraries by `cargo test -p prism_nodes --test library` (`PRISM_UPDATE_GOLDEN=1` rewrites it). Do not edit it by hand: change the annotation, or the catalog, and run the test. The guide is [`shader-graph.md`](shader-graph.md).
 
-311 nodes in 35 categories: 93 compiler intrinsics (emitted as operators and builtins, no call) and 218 library functions (`Call("bevy_prism::..")`, one per annotated WESL function). A graph also has the output nodes (`SurfaceOutput`, `VertexOutput`, `LightOutput`, `AmbientOutput`, and `SubOutput` in a subgraph), the `Subgraph("path")` and `SubInput` nodes of subgraphs, and the user's own functions with `/// @node` join the list.
+318 nodes in 35 categories: 100 compiler intrinsics (emitted as operators and builtins, no call) and 218 library functions (`Call("bevy_prism::..")`, one per annotated WESL function). A graph also has the output nodes (`SurfaceOutput`, `VertexOutput`, `LightOutput`, `AmbientOutput`, and `SubOutput` in a subgraph), the `Subgraph("path")` and `SubInput` nodes of subgraphs, and the user's own functions with `/// @node` join the list.
 
 | Category | Nodes |
 |---|---|
@@ -33,9 +33,9 @@
 | [Shaping](#shaping) | 7 |
 | [Sources](#sources) | 3 |
 | [Space](#space) | 10 |
-| [Static](#static) | 2 |
+| [Static](#static) | 3 |
 | [Structure](#structure) | 2 |
-| [Texture](#texture) | 7 |
+| [Texture](#texture) | 13 |
 | [Time and View](#time-and-view) | 5 |
 | [Trigonometry](#trigonometry) | 12 |
 | [UV](#uv) | 7 |
@@ -444,6 +444,7 @@
 | Node | Inputs | Outputs | Stage | What it does |
 |---|---|---|---|---|
 | `StaticSwitch` | `on`, `off` | `out` | any | Picks `on` or `off` by a condition on the material's variants, resolved when the shader is built. |
+| `StaticSwitchEnum` |  | `out` | any | Picks the input named like the current value of an enum variant, resolved when the shader is built. |
 | `Varying` | `v` | `out` | any | Carries a value of the vertex chain into the fragment chain. |
 
 ## Structure
@@ -460,7 +461,13 @@
 | **Flipbook Blend**<br>`uv::flipbook_blend` | `t: Texture2d`, `uv: vec2<f32>`, `frame: f32`, `cols: u32 = 4u`, `rows: u32 = 4u` | `out: vec4<f32>` | fragment | Blends frame floor(frame) with the next one by fract(frame). |
 | **Flipbook Blend Level**<br>`uv::flipbook_blend_level` | `t: Texture2d`, `uv: vec2<f32>`, `frame: f32`, `cols: u32 = 4u`, `rows: u32 = 4u`, `level: f32 = 0.0` | `out: vec4<f32>` | any |  |
 | `SampleTexture2d` | `tex`, `uv` | `out` | fragment | Samples a texture (fragment only). |
+| `SampleTexture2dArray` | `tex`, `uv`, `layer` | `out` | fragment | Samples one layer of a 2D array texture (fragment only). |
+| `SampleTexture2dArrayLevel` | `tex`, `uv`, `layer`, `level` | `out` | any | Samples one layer of a 2D array texture at a mip level (any stage). |
 | `SampleTexture2dLevel` | `tex`, `uv`, `level` | `out` | any | Samples a texture at a mip level (any stage). |
+| `SampleTexture3d` | `tex`, `uvw` | `out` | fragment | Samples a 3D texture (fragment only). |
+| `SampleTexture3dLevel` | `tex`, `uvw`, `level` | `out` | any | Samples a 3D texture at a mip level (any stage). |
+| `SampleTextureCube` | `tex`, `dir` | `out` | fragment | Samples a cube texture along a direction (fragment only). |
+| `SampleTextureCubeLevel` | `tex`, `dir`, `level` | `out` | any | Samples a cube texture at a mip level (any stage). |
 | **Triplanar Sample**<br>`uv::triplanar_sample` | `t: Texture2d`, `p: vec3<f32>`, `n: vec3<f32>`, `sharpness: f32 = 4.0` | `out: vec4<f32>` | fragment | Coordinates of each projection: X uses p.zy, Y uses p.xz, Z uses p.xy. |
 | **Triplanar Sample Level**<br>`uv::triplanar_sample_level` | `t: Texture2d`, `p: vec3<f32>`, `n: vec3<f32>`, `sharpness: f32 = 4.0`, `level: f32 = 0.0` | `out: vec4<f32>` | any |  |
 | **Triplanar Weights**<br>`uv::triplanar_weights` | `n: vec3<f32>`, `sharpness: f32 = 4.0` | `out: vec3<f32>` | any | Weights of the three projections (X, Y, Z) for the normal `n` (world or object): sum to 1. |

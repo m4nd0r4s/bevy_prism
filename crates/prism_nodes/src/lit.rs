@@ -26,6 +26,9 @@ pub enum Lit {
     UVec(Vec<u32>),
     /// `BVec2(true, false)`.
     BVec(Vec<bool>),
+    /// `Mat4((x, y, z, w), (..), (..), (..))`: a `mat4x4<f32>`, column by column (16 floats,
+    /// column-major).
+    Mat4([f32; 16]),
 }
 
 impl Lit {
@@ -41,6 +44,7 @@ impl Lit {
             Lit::IVec(v) => Ty::Vec(v.len() as u8, Scalar::I32),
             Lit::UVec(v) => Ty::Vec(v.len() as u8, Scalar::U32),
             Lit::BVec(v) => Ty::Vec(v.len() as u8, Scalar::Bool),
+            Lit::Mat4(_) => Ty::Mat(4),
         }
     }
 
@@ -50,6 +54,7 @@ impl Lit {
             Lit::F32(x) => x.is_finite(),
             Lit::Vec(v) => v.iter().all(|x| x.is_finite()),
             Lit::Rgba(v) => v.iter().all(|x| x.is_finite()),
+            Lit::Mat4(v) => v.iter().all(|x| x.is_finite()),
             _ => true,
         }
     }
@@ -69,6 +74,7 @@ impl Lit {
             Lit::IVec(v) => format!("vec{}<i32>({})", v.len(), join(v, i32::to_string)),
             Lit::UVec(v) => format!("vec{}<u32>({})", v.len(), join(v, |x| format!("{x}u"))),
             Lit::BVec(v) => format!("vec{}<bool>({})", v.len(), join(v, bool::to_string)),
+            Lit::Mat4(v) => format!("mat4x4<f32>({})", join(v, |x| write_f32(*x))),
         }
     }
 
@@ -87,6 +93,13 @@ impl Lit {
             Lit::IVec(v) => format!("IVec{}({})", v.len(), join(v, i32::to_string)),
             Lit::UVec(v) => format!("UVec{}({})", v.len(), join(v, u32::to_string)),
             Lit::BVec(v) => format!("BVec{}({})", v.len(), join(v, bool::to_string)),
+            Lit::Mat4(v) => format!(
+                "Mat4({})",
+                v.chunks(4)
+                    .map(|c| format!("({})", join(c, |x| write_f32(*x))))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
         }
     }
 }

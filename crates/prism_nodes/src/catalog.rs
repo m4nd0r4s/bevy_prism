@@ -469,12 +469,54 @@ const TABLE: &[(&str, &str, &str, &str)] = &[
         "image, sample, uv, lod, mip",
         "Samples a texture at a mip level (any stage).",
     ),
+    (
+        "SampleTextureCube",
+        "Texture",
+        "image, sample, cubemap, environment, direction",
+        "Samples a cube texture along a direction (fragment only).",
+    ),
+    (
+        "SampleTextureCubeLevel",
+        "Texture",
+        "image, sample, cubemap, environment, direction, lod, mip",
+        "Samples a cube texture at a mip level (any stage).",
+    ),
+    (
+        "SampleTexture3d",
+        "Texture",
+        "image, sample, volume, 3d, uvw",
+        "Samples a 3D texture (fragment only).",
+    ),
+    (
+        "SampleTexture3dLevel",
+        "Texture",
+        "image, sample, volume, 3d, uvw, lod, mip",
+        "Samples a 3D texture at a mip level (any stage).",
+    ),
+    (
+        "SampleTexture2dArray",
+        "Texture",
+        "image, sample, array, layer, atlas, uv",
+        "Samples one layer of a 2D array texture (fragment only).",
+    ),
+    (
+        "SampleTexture2dArrayLevel",
+        "Texture",
+        "image, sample, array, layer, atlas, uv, lod, mip",
+        "Samples one layer of a 2D array texture at a mip level (any stage).",
+    ),
     // Static and structure.
     (
         "StaticSwitch",
         "Static",
         "variant, shader def, feature, if",
         "Picks `on` or `off` by a condition on the material's variants, resolved when the shader is built.",
+    ),
+    (
+        "StaticSwitchEnum",
+        "Static",
+        "variant, enum, shader def, switch, quality",
+        "Picks the input named like the current value of an enum variant, resolved when the shader is built.",
     ),
     (
         "Varying",
@@ -507,6 +549,7 @@ fn default_op(name: &str) -> Option<Op> {
         "Bitcast" => Op::Bitcast(Ty::U32),
         "Transform" => Op::Transform(Space::Object, Space::World, XKind::Position),
         "StaticSwitch" => Op::StaticSwitch("FEATURE".into()),
+        "StaticSwitchEnum" => Op::StaticSwitchEnum(String::new()),
         "Expression" => Op::Expression("a".into(), Ty::F32),
         "LightInput" => Op::LightInput("L".into()),
         "AmbientInput" => Op::AmbientInput("N".into()),
@@ -739,7 +782,10 @@ fn intrinsic_stage(op: &Op) -> &'static str {
         | Op::Fwidth
         | Op::ViewDirection
         | Op::ScreenPosition
-        | Op::SampleTexture2d => "fragment",
+        | Op::SampleTexture2d
+        | Op::SampleTextureCube
+        | Op::SampleTexture3d
+        | Op::SampleTexture2dArray => "fragment",
         Op::Transform(..) => "by space (object: vertex, tangent: fragment)",
         Op::LightInput(_) => "light",
         Op::AmbientInput(_) => "ambient",

@@ -287,8 +287,8 @@ impl<'a> Dec<'a> {
 
     pub(crate) fn lit(&self, v: &V) -> R<Lit> {
         const NAMES: &[&str] = &[
-            "I32", "U32", "Rgba", "Srgba", "Srgb", "Hex", "Vec2", "Vec3", "Vec4", "IVec2", "IVec3",
-            "IVec4", "UVec2", "UVec3", "UVec4", "BVec2", "BVec3", "BVec4",
+            "I32", "U32", "Mat4", "Rgba", "Srgba", "Srgb", "Hex", "Vec2", "Vec3", "Vec4", "IVec2",
+            "IVec3", "IVec4", "UVec2", "UVec3", "UVec4", "BVec2", "BVec3", "BVec4",
         ];
         match &v.kind {
             K::Num { int: false, value } => Ok(Lit::F32(*value as f32)),
@@ -323,6 +323,23 @@ impl<'a> Dec<'a> {
                                 self.err(&a.span, format!("{i} is out of range for u32"))
                             })
                         }
+                    }
+                    "Mat4" => {
+                        if args.len() != 4 {
+                            return Err(self.err(
+                                &v.span,
+                                "`Mat4` takes four columns, `Mat4((x, y, z, w), (..), (..), (..))`",
+                            ));
+                        }
+                        let mut m = [0.0f32; 16];
+                        for (i, a) in args.iter().enumerate() {
+                            let K::Tuple(items) = &a.kind else {
+                                return Err(self.err(&a.span, "a column is `(x, y, z, w)`"));
+                            };
+                            let f = self.floats(items, &[4], "Mat4 column", &a.span)?;
+                            m[i * 4..i * 4 + 4].copy_from_slice(&f);
+                        }
+                        Ok(Lit::Mat4(m))
                     }
                     "Rgba" => {
                         let f = self.floats(args, &[4], "Rgba", &v.span)?;
@@ -478,6 +495,7 @@ impl<'a> Dec<'a> {
                     "Property" => Ok(Op::Property(self.one_str(&var, args)?)),
                     "Swizzle" => Ok(Op::Swizzle(self.one_str(&var, args)?)),
                     "StaticSwitch" => Ok(Op::StaticSwitch(self.one_str(&var, args)?)),
+                    "StaticSwitchEnum" => Ok(Op::StaticSwitchEnum(self.one_str(&var, args)?)),
                     "Call" => Ok(Op::Call(self.one_str(&var, args)?)),
                     "SurfaceValue" => Ok(Op::SurfaceValue(self.one_str(&var, args)?)),
                     "LightInput" => Ok(Op::LightInput(self.one_str(&var, args)?)),
@@ -642,6 +660,84 @@ impl<'a> Dec<'a> {
         Ok(lit)
     }
 
+    /// `Variant(name: "quality", values: ["Low", "Medium", "High"], default: Medium)`: an enum
+    /// (`ty` is `U32` and may be left out; the default is a variant name or its index).
+    fn enum_variant(
+        &self,
+        f: &[Field],
+        v: &V,
+        check: &dyn Fn(&str, &[&str]) -> R<()>,
+    ) -> R<Property> {
+        check("`Variant`", &["name", "ty", "default", "values"])?;
+        let n = self.string(self.req(f, "name", v, "`Variant`")?, "name")?;
+        if let Some(t) = get(f, "ty")
+            && self.ty(t)? != Ty::U32
+        {
+            return Err(self.err(
+                &t.span,
+                "an enum `Variant` has `ty: U32` (the variant's index)",
+            ));
+        }
+        let lv = get(f, "values").expect("checked by the caller");
+        let mut values: Vec<String> = Vec::new();
+        for item in self.list(lv, "values")? {
+            let x = self.string(item, "a variant name")?;
+            let ok = !x.is_empty()
+                && !x.starts_with(|c: char| c.is_ascii_digit())
+                && x.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+            if !ok {
+                return Err(self.err(
+                    &item.span,
+                    format!("`{x}` is not a variant name (an identifier)"),
+                ));
+            }
+            if values.contains(&x) {
+                return Err(self.err(&item.span, format!("the variant `{x}` is declared twice")));
+            }
+            values.push(x);
+        }
+        if values.is_empty() {
+            return Err(self.err(&lv.span, "an enum `Variant` needs at least one value"));
+        }
+        let default = match get(f, "default") {
+            None => Lit::U32(0),
+            Some(d) => match self.variant(d, "default") {
+                Ok(Var::Unit(name, _)) => match values.iter().position(|x| x == name) {
+                    Some(i) => Lit::U32(i as u32),
+                    None => {
+                        return Err(self.err_help(
+                            &d.span,
+                            format!("`{name}` is not one of the values"),
+                            suggestion(name, values.iter().map(String::as_str), "values"),
+                        ));
+                    }
+                },
+                _ => {
+                    let lit = self.typed_lit(d, Ty::U32, "default")?;
+                    match lit {
+                        Lit::U32(i) if (i as usize) < values.len() => lit,
+                        _ => {
+                            return Err(self.err(
+                                &d.span,
+                                format!(
+                                    "the default is a variant name or an index below {}",
+                                    values.len()
+                                ),
+                            ));
+                        }
+                    }
+                }
+            },
+        };
+        Ok(Property::Variant {
+            name: n,
+            ty: Ty::U32,
+            values,
+            default,
+            src: self.name_src(f),
+        })
+    }
+
     fn property(&self, v: &V) -> R<Property> {
         const KINDS: &[&str] = &["Param", "Texture", "Variant", "Instance", "Global"];
         let var = self.variant(v, "property")?;
@@ -730,6 +826,9 @@ impl<'a> Dec<'a> {
                 })
             }
             "Variant" | "Instance" => {
+                if *kind == "Variant" && get(f, "values").is_some() {
+                    return self.enum_variant(f, v, &check);
+                }
                 check(&format!("`{kind}`"), &["name", "ty", "default"])?;
                 let n = name(self.req(f, "name", v, kind)?)?;
                 let ty_v = self.req(f, "ty", v, kind)?;
@@ -744,6 +843,7 @@ impl<'a> Dec<'a> {
                     Ok(Property::Variant {
                         name: n,
                         ty,
+                        values: Vec::new(),
                         default,
                         src,
                     })
@@ -760,10 +860,33 @@ impl<'a> Dec<'a> {
                 }
             }
             "Global" => {
-                check("`Global`", &["name"])?;
+                check("`Global`", &["name", "fields"])?;
                 let n = name(self.req(f, "name", v, "`Global`")?)?;
+                let mut fields: Vec<(String, Ty)> = Vec::new();
+                if let Some(l) = get(f, "fields") {
+                    for item in self.list(l, "fields")? {
+                        let ff = self.fields(item, "a global's field", &["name", "ty"])?;
+                        let fname =
+                            self.string(self.req(ff, "name", item, "a global's field")?, "name")?;
+                        let ty_v = self.req(ff, "ty", item, "a global's field")?;
+                        let fty = self.ty(ty_v)?;
+                        if fty.is_texture() || fty.width().is_none() {
+                            return Err(
+                                self.err(&ty_v.span, "a global's field is a scalar or a vector")
+                            );
+                        }
+                        if fields.iter().any(|(x, _)| *x == fname) {
+                            return Err(self.err(
+                                &item.span,
+                                format!("the field `{fname}` is declared twice"),
+                            ));
+                        }
+                        fields.push((fname, fty));
+                    }
+                }
                 Ok(Property::Global {
                     name: n,
+                    fields,
                     src: self.name_src(f),
                 })
             }
@@ -833,6 +956,12 @@ impl<'a> Dec<'a> {
                 "shadows",
                 "oit",
                 "reads_scene_color",
+                "fog",
+                "depth_write",
+                "depth_test",
+                "render_method",
+                "sort_bias",
+                "features",
                 "normal_space",
                 "light",
             ],
@@ -861,9 +990,39 @@ impl<'a> Dec<'a> {
             ("shadows", &mut s.shadows),
             ("oit", &mut s.oit),
             ("reads_scene_color", &mut s.reads_scene_color),
+            ("fog", &mut s.fog),
+            ("depth_write", &mut s.depth_write),
+            ("depth_test", &mut s.depth_test),
         ] {
             if let Some(b) = get(f, key) {
                 *slot = self.boolean(b, key)?;
+            }
+        }
+        if let Some(r) = get(f, "render_method") {
+            s.render_method = self.unit(
+                r,
+                "render method",
+                &[
+                    ("Auto", RenderMethod::Auto),
+                    ("Forward", RenderMethod::Forward),
+                    ("Deferred", RenderMethod::Deferred),
+                ],
+            )?;
+        }
+        if let Some(b) = get(f, "sort_bias") {
+            s.sort_bias = self.num(b, "sort_bias")?;
+        }
+        if let Some(l) = get(f, "features") {
+            const NAMES: &[&str] = &["clearcoat", "anisotropy", "transmission", "subsurface"];
+            for item in self.list(l, "features")? {
+                let var = self.variant(item, "feature")?;
+                match (&var, var.name()) {
+                    (Var::Unit(..), "clearcoat") => s.features.clearcoat = true,
+                    (Var::Unit(..), "anisotropy") => s.features.anisotropy = true,
+                    (Var::Unit(..), "transmission") => s.features.transmission = true,
+                    (Var::Unit(..), "subsurface") => s.features.subsurface = true,
+                    _ => return Err(self.unknown(&var, "feature", NAMES)),
+                }
             }
         }
         if let Some(n) = get(f, "normal_space") {
@@ -971,7 +1130,11 @@ impl<'a> Dec<'a> {
         let f = self.fields(tree, "the graph", KEYS)?;
         let version = self.version(f, tree)?;
         let kind = self.kind(self.req(f, "kind", tree, "the graph")?)?;
-        let name = self.string(self.req(f, "name", tree, "the graph")?, "name")?;
+        // A graph without a `name` is named after its file when it compiles.
+        let name = match get(f, "name") {
+            Some(n) => self.string(n, "name")?,
+            None => String::new(),
+        };
         let contract = match get(f, "contract").and_then(|c| self.option(c)) {
             Some(c) => self.string(c, "contract")?,
             None => kind.default_contract().to_string(),

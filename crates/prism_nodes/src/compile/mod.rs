@@ -34,7 +34,7 @@ mod stage;
 mod unit;
 
 pub use cond::Cond;
-pub use fix::{FixError, node_types, route_through_custom};
+pub use fix::{FixError, enum_flag, node_types, route_through_custom, shader_def_name};
 
 use std::collections::BTreeSet;
 
@@ -258,6 +258,31 @@ fn check_header(g: &Graph, diags: &mut Vec<GraphDiagnostic>) {
             )),
         );
     }
+    // A feature port with its feature off: the value would be ignored (`s.transmission` without
+    // `features(transmission)` is silently ignored by the pipeline). A host decides its own.
+    if matches!(g.kind, Kind::Surface) && g.host.is_none() {
+        for n in g.nodes.iter().filter(|n| matches!(n.op, Op::SurfaceOutput)) {
+            for port in &n.inputs.0 {
+                let Some(feature) = Features::for_port(&port.name) else {
+                    continue;
+                };
+                if g.settings.features.has(feature) {
+                    continue;
+                }
+                diags.push(
+                    GraphDiagnostic::warning(
+                        code::CONTRACT,
+                        format!(
+                            "`{}` is connected, but the material does not turn on the feature `{feature}`: the value is ignored",
+                            port.name
+                        ),
+                    )
+                    .on_port(&n.id, &port.name, n.src, Some(port.src))
+                    .help(format!("add `features: [{feature}]` to `settings`")),
+                );
+            }
+        }
+    }
     let mut seen: BTreeSet<&str> = BTreeSet::new();
     for p in &g.properties {
         let name = p.name();
@@ -290,6 +315,28 @@ fn check_header(g: &Graph, diags: &mut Vec<GraphDiagnostic>) {
 /// next save writes the new path. A `Call` of a deprecated function (`@node(deprecated = ..)`)
 /// gets a warning that says why.
 pub fn compile(graph: &Graph, library: &NodeLibrary, options: &CompileOptions) -> Compiled {
+    // A graph with no `name` is named after its file (`materials/moss_stone.pgraph` is
+    // `moss_stone`), and an enum switch becomes nested static switches, before anything else
+    // reads the graph.
+    let named;
+    let graph = if graph.name.is_empty() {
+        named = Graph {
+            name: default_name(&options.path),
+            ..graph.clone()
+        };
+        &named
+    } else {
+        graph
+    };
+    let desugared;
+    let graph = match fix::desugar_enum_switches(graph) {
+        Ok(Some(g)) => {
+            desugared = g;
+            &desugared
+        }
+        Ok(None) => graph,
+        Err(diags) => return failed(diags, None),
+    };
     let Some((migrated, renames)) = library.migrate(graph) else {
         return compile_graph(graph, library, options);
     };
@@ -307,6 +354,38 @@ pub fn compile(graph: &Graph, library: &NodeLibrary, options: &CompileOptions) -
     }
     c.diagnostics.sort_by_key(|d| (d.line, d.col));
     c
+}
+
+/// The graph with its `StaticSwitchEnum` nodes turned into nested `StaticSwitch`es (what the
+/// compiler reads), or `None` if it has none or one is wrong.
+pub fn desugared(graph: &Graph) -> Option<Graph> {
+    fix::desugar_enum_switches(graph).ok().flatten()
+}
+
+/// The name a graph without one gets: its file stem (`materials/moss_stone.pgraph` is
+/// `moss_stone`), made a WESL identifier.
+pub fn default_name(path: &str) -> String {
+    let stem = path
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(path)
+        .split('.')
+        .next()
+        .unwrap_or("graph");
+    let mut name: String = stem
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if name.is_empty() || name.starts_with(|c: char| c.is_ascii_digit()) {
+        name.insert(0, '_');
+    }
+    name
 }
 
 /// Where the graph's `light()` and `ambient()` come from.
@@ -1024,6 +1103,9 @@ fn compile_graph(graph: &Graph, library: &NodeLibrary, options: &CompileOptions)
         } else {
             put!(format!("import {m}::{{{}}};", list.join(", ")));
         }
+    }
+    for g in &shared.globals {
+        put!(format!("import bevy_prism::globals::{g}::{g};"));
     }
     let imports_module = match graph.kind {
         Kind::Surface => true,

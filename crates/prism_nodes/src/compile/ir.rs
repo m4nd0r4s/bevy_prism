@@ -726,7 +726,15 @@ impl<'a> Ir<'a> {
                         ),
                     )
                     .help(match ty {
-                        t if t.is_texture() => "sample the texture first (`SampleTexture2d`)".to_string(),
+                        Ty::Texture(dim) => format!(
+                            "sample the texture first (`{}`)",
+                            match dim {
+                                crate::ty::Dim::D2 => "SampleTexture2d",
+                                crate::ty::Dim::D3 => "SampleTexture3d",
+                                crate::ty::Dim::Cube => "SampleTextureCube",
+                                crate::ty::Dim::D2Array => "SampleTexture2dArray",
+                            }
+                        ),
                         Ty::Mat(_) => "only `Mul` takes a matrix operand; `Transpose`, `Determinant` and `SplitMatrix` work on matrices, and `Mul` multiplies them".to_string(),
                         _ => "use `Select` to turn a bool into a number".to_string(),
                     }),
@@ -1090,7 +1098,7 @@ impl<'a> Ir<'a> {
                     self.fail(i);
                 }
             }
-            Op::SampleTexture2d | Op::SampleTexture2dLevel => self.single(i, Ty::VEC4),
+            o if o.sample().is_some() => self.single(i, Ty::VEC4),
             Op::StaticSwitch(cond) => self.switch_outputs(i, cond, tys),
             Op::Varying => {
                 let src = tys[0].expect("`v` is connected");
@@ -1558,13 +1566,28 @@ impl<'a> Ir<'a> {
                 );
                 self.fail(i);
             }
-            Property::Global { .. } => {
-                self.diags.push(self.node_diag(
-                    i,
-                    code::CONTRACT,
-                    format!("`{name}` is a global: `globals(..)` arrives with the data gaps (G4)"),
-                ));
-                self.fail(i);
+            Property::Global { fields, .. } => {
+                if fields.is_empty() {
+                    self.diags.push(
+                        self.node_diag(
+                            i,
+                            code::PROPERTY,
+                            format!("the global `{name}` declares no members"),
+                        )
+                        .help("the graph does not see the Rust struct: list what it reads, `Global(name: \"weather\", fields: [(name: \"wind_strength\", ty: F32)])`"),
+                    );
+                    self.fail(i);
+                    return;
+                }
+                let outs = fields
+                    .iter()
+                    .map(|(n, t)| OutDecl {
+                        name: n.clone(),
+                        ty: *t,
+                        member: Some(n.clone()),
+                    })
+                    .collect();
+                self.set_outs(i, outs, None);
             }
         }
     }
@@ -1634,8 +1657,11 @@ impl<'a> Ir<'a> {
             .collect();
         for p in &self.g.properties {
             match p {
-                Property::Variant { name, .. } => {
+                Property::Variant { name, values, .. } => {
                     known.insert(name.to_ascii_uppercase());
+                    for v in values {
+                        known.insert(super::fix::enum_flag(name, v));
+                    }
                 }
                 Property::Texture { name, .. } => {
                     known.insert(format!("HAS_{}", name.to_ascii_uppercase()));
@@ -1675,7 +1701,9 @@ impl<'a> Ir<'a> {
     /// The stage a node's own op demands: `Some(true)` fragment only, `Some(false)` vertex only.
     pub(crate) fn stage_of(&self, i: usize) -> Option<(StageReq, &'static str)> {
         match &self.nodes[i].n.op {
-            Op::SampleTexture2d => Some((StageReq::Fragment, "`textureSample` is fragment-only")),
+            o if o.sample().is_some_and(|(_, level)| !level) => {
+                Some((StageReq::Fragment, "`textureSample` is fragment-only"))
+            }
             Op::Transform(from, to, _) => {
                 if *from == Space::Object || *to == Space::Object {
                     Some((

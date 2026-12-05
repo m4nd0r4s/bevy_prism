@@ -160,16 +160,34 @@ pub fn ports(
         Op::Split => vec![p("v", Any)],
         Op::Select => vec![p("f", T), p("t", T), p("cond", Any)],
         Op::Compare(_) => vec![p("a", T), p("b", T)],
-        Op::SampleTexture2d => vec![
-            p("tex", Fixed(Ty::Texture(crate::ty::Dim::D2))),
-            p("uv", Fixed(Ty::VEC2)),
-        ],
-        Op::SampleTexture2dLevel => vec![
-            p("tex", Fixed(Ty::Texture(crate::ty::Dim::D2))),
-            p("uv", Fixed(Ty::VEC2)),
-            pd("level", Fixed(Ty::F32), 0.0),
-        ],
+        Op::SampleTexture2d
+        | Op::SampleTexture2dLevel
+        | Op::SampleTextureCube
+        | Op::SampleTextureCubeLevel
+        | Op::SampleTexture3d
+        | Op::SampleTexture3dLevel
+        | Op::SampleTexture2dArray
+        | Op::SampleTexture2dArrayLevel => {
+            use crate::ty::Dim;
+            let (dim, level) = op.sample().expect("a sampling op");
+            let mut v = vec![p("tex", Fixed(Ty::Texture(dim)))];
+            v.push(match dim {
+                Dim::D2 | Dim::D2Array => p("uv", Fixed(Ty::VEC2)),
+                Dim::Cube => p("dir", Fixed(Ty::VEC3)),
+                Dim::D3 => p("uvw", Fixed(Ty::VEC3)),
+            });
+            if dim == Dim::D2Array {
+                v.push(p("layer", Fixed(Ty::I32)));
+            }
+            if level {
+                v.push(pd("level", Fixed(Ty::F32), 0.0));
+            }
+            v
+        }
         Op::StaticSwitch(_) => vec![p("on", Any), p("off", Any)],
+        // The variants are the graph's, so the ports are known after the graph is read: the
+        // compiler turns the node into nested `StaticSwitch`es first.
+        Op::StaticSwitchEnum(_) => Vec::new(),
         Op::Varying => vec![p("v", Any)],
         Op::Reroute => vec![p("v", Any)],
         Op::Call(path) => {
@@ -368,7 +386,8 @@ pub fn base_name(op: &Op) -> String {
         Op::Split => "split".into(),
         Op::Cast(_) => "cast".into(),
         Op::ToInt => "to_int".into(),
-        Op::SampleTexture2d | Op::SampleTexture2dLevel => "sample".into(),
+        o if o.sample().is_some() => "sample".into(),
+        Op::StaticSwitchEnum(_) => "pick".into(),
         Op::StaticSwitch(c) => {
             let id: String = c
                 .chars()

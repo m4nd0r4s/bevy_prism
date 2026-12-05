@@ -6,7 +6,7 @@
 //! changes only its line; connecting a wire changes only the line of the node that receives it).
 //! Comments (`//`) are dropped by a rewrite: the sticky notes are the `comments:` list.
 
-use crate::lit::{write_f32, write_pos};
+use crate::lit::{Lit, write_f32, write_pos};
 use crate::model::*;
 
 /// A string literal with RON escapes.
@@ -86,6 +86,24 @@ fn settings(s: &Settings) -> String {
     if s.reads_scene_color != d.reads_scene_color {
         parts.push(format!("reads_scene_color: {}", s.reads_scene_color));
     }
+    if s.fog != d.fog {
+        parts.push(format!("fog: {}", s.fog));
+    }
+    if s.depth_write != d.depth_write {
+        parts.push(format!("depth_write: {}", s.depth_write));
+    }
+    if s.depth_test != d.depth_test {
+        parts.push(format!("depth_test: {}", s.depth_test));
+    }
+    if s.render_method != d.render_method {
+        parts.push(format!("render_method: {:?}", s.render_method));
+    }
+    if s.sort_bias != d.sort_bias {
+        parts.push(format!("sort_bias: {}", write_f32(s.sort_bias)));
+    }
+    if s.features != d.features {
+        parts.push(format!("features: [{}]", s.features.names().join(", ")));
+    }
     if s.normal_space != d.normal_space {
         parts.push("normal_space: World".into());
     }
@@ -153,6 +171,21 @@ fn property(p: &Property) -> String {
             s
         }
         Property::Variant {
+            name,
+            values,
+            default: Lit::U32(i),
+            ..
+        } if !values.is_empty() => format!(
+            "Variant(name: {}, values: [{}], default: {})",
+            quote(name),
+            values
+                .iter()
+                .map(|v| quote(v))
+                .collect::<Vec<_>>()
+                .join(", "),
+            values.get(*i as usize).map_or("", String::as_str)
+        ),
+        Property::Variant {
             name, ty, default, ..
         } => format!(
             "Variant(name: {}, ty: {}, default: {})",
@@ -168,7 +201,18 @@ fn property(p: &Property) -> String {
             ty.name(),
             default.ron()
         ),
-        Property::Global { name, .. } => format!("Global(name: {})", quote(name)),
+        Property::Global { name, fields, .. } if fields.is_empty() => {
+            format!("Global(name: {})", quote(name))
+        }
+        Property::Global { name, fields, .. } => format!(
+            "Global(name: {}, fields: [{}])",
+            quote(name),
+            fields
+                .iter()
+                .map(|(n, t)| format!("(name: {}, ty: {})", quote(n), t.name()))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
     }
 }
 
@@ -178,6 +222,7 @@ fn op(o: &Op) -> String {
         | Op::Property(s)
         | Op::Swizzle(s)
         | Op::StaticSwitch(s)
+        | Op::StaticSwitchEnum(s)
         | Op::Call(s)
         | Op::SurfaceValue(s)
         | Op::LightInput(s)
@@ -232,7 +277,9 @@ pub fn write(g: &Graph) -> String {
     line(format!("    version: {CURRENT_VERSION},"));
     line(format!("    kind: {},", kind(&g.kind)));
     line(format!("    contract: {},", quote(&g.contract)));
-    line(format!("    name: {},", quote(&g.name)));
+    if !g.name.is_empty() {
+        line(format!("    name: {},", quote(&g.name)));
+    }
     line(format!("    host: {},", opt_str(&g.host)));
     line(format!("    settings: {},", settings(&g.settings)));
     if g.properties.is_empty() {
