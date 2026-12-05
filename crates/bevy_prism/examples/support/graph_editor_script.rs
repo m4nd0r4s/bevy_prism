@@ -29,11 +29,15 @@ use bevy::picking::pointer::{Location, PointerButton, PointerId};
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 use bevy::text::EditableText;
+use bevy::ui_widgets::ValueChange;
 use bevy_prism::example::{ExampleCaptureCamera, ExampleCaptures, mean_color, world_to_capture};
 use bevy_prism::inspector::panels::nodes::{NodesUi, NodesUiCommand};
+use bevy_prism::inspector::widgets::node_canvas::controls::NodeControl;
 use bevy_prism::inspector::widgets::{NodeCanvas, Palette};
 use bevy_prism::inspector::{InspectorUiCommand, Panel};
-use bevy_prism::inspector_core::graph::{GraphEditor, NodesPanelCommand};
+use bevy_prism::inspector_core::graph::{
+    ControlTarget, GraphEditor, NodesPanelCommand, PgraphIndex, problems,
+};
 use prism_nodes::{Lit, Wire};
 
 pub const GRAPH: &str = "materials/graph_editor.pgraph";
@@ -237,6 +241,16 @@ fn center(world: &mut World, name: &str) -> Option<[u8; 3]> {
     Some([c.red, c.green, c.blue].map(|v| (v * 255.0).round() as u8))
 }
 
+/// Scrolls the Nodes tab's detail column to `y` (a large number: the bottom).
+fn scroll_tab(world: &mut World, y: f32) {
+    let area = world.resource::<bevy_prism::inspector::InspectorUi>().scroll_area(Panel::Nodes);
+    if let Some(e) = area
+        && let Some(mut sp) = world.get_mut::<ScrollPosition>(e)
+    {
+        sp.y = y;
+    }
+}
+
 fn with_script(world: &mut World, f: impl FnOnce(&mut EditorScript, &mut World)) {
     let mut s = world.remove_resource::<EditorScript>().unwrap();
     f(&mut s, world);
@@ -393,9 +407,10 @@ fn build(s: &mut EditorScript) {
             });
         }),
     );
-    // 6. mul.out -> out.base_color replaces the wire from the property.
+    // 6. mul.out -> out.base_color replaces the wire from the property. (Structural edits reach the
+    // shader after the debounce, 175 ms, and a pipeline compile: the wait is generous.)
     add(
-        6,
+        110,
         Box::new(|w| {
             let c = canvas(w);
             let from = c.output_view("mul", "out").unwrap_or(Vec2::ZERO);
@@ -445,7 +460,7 @@ fn build(s: &mut EditorScript) {
         );
     }
     add(
-        2,
+        110,
         Box::new(|w| {
             release_modifiers(w);
         }),
@@ -480,7 +495,7 @@ fn build(s: &mut EditorScript) {
             }),
         );
     }
-    add(2, Box::new(release_modifiers));
+    add(110, Box::new(release_modifiers));
     add(
         40,
         Box::new(|w| {
@@ -519,6 +534,228 @@ fn build(s: &mut EditorScript) {
         8,
         Box::new(|w| {
             shot(w, "shader-graph-editor-collapsed");
+        }),
+    );
+    // ---- Session G6: the tools, on the same graph ----
+    // 9. A control inside a node box edits the graph (and the sphere follows after the debounce).
+    add(
+        4,
+        Box::new(|w| {
+            w.write_message(NodesPanelCommand::Select { nodes: vec!["mul".into()], extend: false });
+            let v = viewport(w).unwrap();
+            if let Some(mut c) = w.get_mut::<NodeCanvas>(v) {
+                c.request_frame_all();
+            }
+        }),
+    );
+    add(
+        30,
+        Box::new(|w| {
+            shot(w, "shader-graph-editor-controls");
+        }),
+    );
+    add(
+        6,
+        Box::new(|w| {
+            // The `b` input of the Mul has a number control inside its box: send what the widget
+            // sends when it is dragged and released.
+            // (The one inside the node's box, not the one in the tab: both edit the same input.)
+            let candidates: Vec<Entity> = {
+                let mut q = w.query::<(Entity, &NodeControl)>();
+                q.iter(w)
+                    .filter(|(_, c)| {
+                        c.target == ControlTarget::Input { node: "mul".into(), port: "b".into() }
+                    })
+                    .map(|(e, _)| e)
+                    .collect()
+            };
+            let in_box = |w: &World, mut e: Entity| loop {
+                if w.get::<bevy_prism::inspector::widgets::node_canvas::NodeView>(e).is_some() {
+                    break true;
+                }
+                match w.get::<ChildOf>(e) {
+                    Some(p) => e = p.parent(),
+                    None => break false,
+                }
+            };
+            let widget = candidates.iter().copied().find(|e| in_box(w, *e));
+            let found = widget.is_some();
+            with_script(w, |s, _| {
+                s.ok(found, "the Mul has a number control for `b` inside its box")
+            });
+            if let Some(e) = widget {
+                w.trigger(ValueChange { source: e, value: 0.35f32, is_final: true });
+            }
+        }),
+    );
+    add(
+        110,
+        Box::new(|w| {
+            let b = w.resource::<GraphEditor>().current().and_then(|s| {
+                match s.graph.node("mul")?.inputs.get("b").map(|p| &p.wire) {
+                    Some(Wire::Const(Lit::F32(x))) => Some(*x),
+                    _ => None,
+                }
+            });
+            with_script(w, |s, _| {
+                s.ok(b == Some(0.35), format!("the control set the constant ({b:?})"))
+            });
+        }),
+    );
+    add(6, Box::new(|w| capture(w, "dim")));
+    add(
+        4,
+        Box::new(|w| {
+            let (red, dim) = (center(w, "red"), center(w, "dim"));
+            let ok = match (red, dim) {
+                (Some(r), Some(d)) => (d[0] as i32) < r[0] as i32 - 40,
+                _ => false,
+            };
+            with_script(w, |s, _| {
+                s.ok(ok, format!("the sphere follows the control: {red:?} -> {dim:?}"));
+            });
+            // 10. Promote to property: the layout changes once, the look does not.
+            w.write_message(NodesPanelCommand::Promote { node: "color".into(), port: None });
+        }),
+    );
+    add(110, Box::new(|w| capture(w, "promoted")));
+    add(
+        6,
+        Box::new(|w| {
+            let n = w.resource::<GraphEditor>().current().map_or(0, |s| s.graph.properties.len());
+            let (dim, promoted) = (center(w, "dim"), center(w, "promoted"));
+            with_script(w, |s, _| {
+                s.ok(n == 3, format!("Promote to property added a param ({n} properties)"));
+                s.ok(
+                    dim.is_some() && dim == promoted,
+                    format!("promoting changes the layout, not the look ({dim:?} vs {promoted:?})"),
+                );
+            });
+            // 11. A problem: removing the property (`color`, the promoted constant) that a node reads. The last good version keeps
+            // drawing; the Problems list names the node.
+            w.write_message(NodesPanelCommand::RemoveProperty { name: "color".into() });
+        }),
+    );
+    add(
+        110,
+        Box::new(|w| {
+            capture(w, "problem");
+            scroll_tab(w, 100_000.0);
+        }),
+    );
+    add(
+        8,
+        Box::new(|w| {
+            let n_errors = {
+                let (ed, idx) = (w.resource::<GraphEditor>(), w.resource::<PgraphIndex>());
+                problems(ed, idx, None, None).iter().filter(|p| p.is_error()).count()
+            };
+            let (promoted, problem) = (center(w, "promoted"), center(w, "problem"));
+            with_script(w, |s, _| {
+                s.ok(n_errors >= 1, format!("the Problems list has the error ({n_errors})"));
+                s.ok(
+                    promoted.is_some() && promoted == problem,
+                    format!("the last good version keeps drawing ({promoted:?} vs {problem:?})"),
+                );
+            });
+            shot(w, "shader-graph-editor-problems");
+        }),
+    );
+    add(
+        8,
+        Box::new(|w| {
+            // The fix is undo; then the Code view of the Mul, with its lines marked.
+            w.write_message(NodesPanelCommand::Undo);
+            w.write_message(NodesUiCommand::ShowCode { node: Some("mul".into()) });
+        }),
+    );
+    add(
+        40,
+        Box::new(|w| {
+            let n_errors = {
+                let (ed, idx) = (w.resource::<GraphEditor>(), w.resource::<PgraphIndex>());
+                problems(ed, idx, None, None).iter().filter(|p| p.is_error()).count()
+            };
+            with_script(w, |s, _| s.ok(n_errors == 0, "undo cleared the problem"));
+            scroll_tab(w, 100_000.0);
+        }),
+    );
+    add(
+        6,
+        Box::new(|w| {
+            let marked = {
+                let ed = w.resource::<GraphEditor>();
+                ed.current().map(|s| {
+                    prism_inspector_core::graph::code_view(s, Some(&["mul".to_string()].into()))
+                        .lines
+                        .iter()
+                        .filter(|l| l.highlighted)
+                        .count()
+                })
+            };
+            with_script(w, |s, _| {
+                s.ok(
+                    marked.is_some_and(|n| n > 0),
+                    format!("Show code marks the node's lines ({marked:?})"),
+                );
+            });
+            shot(w, "shader-graph-editor-code");
+        }),
+    );
+    // 12. A group (Cmd+G) and a note.
+    add(
+        8,
+        Box::new(|w| {
+            scroll_tab(w, 0.0);
+            w.write_message(NodesPanelCommand::Select {
+                nodes: vec!["color".into(), "mul".into()],
+                extend: false,
+            });
+        }),
+    );
+    add(4, Box::new(|w| undo_keys(w, false)));
+    add(
+        3,
+        Box::new(|w| {
+            tap(w, KeyCode::KeyG, Key::Character("g".into()));
+        }),
+    );
+    add(2, Box::new(release_modifiers));
+    add(
+        6,
+        Box::new(|w| {
+            let groups = w.resource::<GraphEditor>().current().map_or(0, |s| s.graph.groups.len());
+            with_script(w, |s, _| s.ok(groups == 1, "Cmd+G grouped the selection"));
+            w.write_message(NodesPanelCommand::SetGroup {
+                index: 0,
+                title: Some("Tint".into()),
+                color: Some(Some("#e0a43a".into())),
+            });
+            w.write_message(NodesPanelCommand::AddComment {
+                at: (80.0, 320.0),
+                size: (240.0, 96.0),
+                text: "Darken with the Mul's b: drag it, or type a number.".into(),
+            });
+            let v = viewport(w).unwrap();
+            if let Some(mut c) = w.get_mut::<NodeCanvas>(v) {
+                c.request_frame_all();
+            }
+        }),
+    );
+    add(
+        20,
+        Box::new(|w| {
+            let (groups, comments) = {
+                let c = canvas(w);
+                (c.groups.len(), c.comments.len())
+            };
+            with_script(w, |s, _| {
+                s.ok(
+                    groups == 1 && comments == 1,
+                    format!("the canvas draws the group frame and the note ({groups}, {comments})"),
+                );
+            });
+            shot(w, "shader-graph-editor-groups");
         }),
     );
     // 8. Esc closes the overlay.

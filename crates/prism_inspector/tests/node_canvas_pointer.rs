@@ -155,11 +155,9 @@ impl Rig {
 
     fn input(&mut self, v: Vec2, action: PointerAction) {
         let location = self.location(v);
-        self.gpu.world_mut().write_message(PointerInput::new(
-            PointerId::Mouse,
-            location,
-            action,
-        ));
+        self.gpu
+            .world_mut()
+            .write_message(PointerInput::new(PointerId::Mouse, location, action));
     }
 
     fn frames(&mut self) {
@@ -249,7 +247,11 @@ fn the_pointer_hits_the_viewport_and_a_click_selects_a_node_and_empty_canvas_cle
         .iter()
         .cloned()
         .collect();
-    assert_eq!(sel, ["a"], "a click on the title selected the node under it");
+    assert_eq!(
+        sel,
+        ["a"],
+        "a click on the title selected the node under it"
+    );
     // The pointer is still over the viewport (node boxes do not take the pointer).
     assert!(r.hovered().contains(&r.viewport), "{:?}", r.hovered());
     r.click(on_empty);

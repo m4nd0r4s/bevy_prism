@@ -109,6 +109,12 @@ required-features = ["assets"]
 name = "graph_editor"
 required-features = ["inspector"]
 
+# Phase 6: a material built from scratch in the shader graph editor (commands, undo, copy and paste,
+# save to a temporary copy, hot reload).
+[[example]]
+name = "graph_basics"
+required-features = ["inspector"]
+
 # Phase 6: the data of a graph material: per-entity values, a cube texture and an enum variant.
 [[example]]
 name = "graph_data"

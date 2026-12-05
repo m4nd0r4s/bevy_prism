@@ -309,16 +309,34 @@ fn problems_code_and_selection_in_the_tab_and_a_fix_one_click_away() {
     gpu.update_n(4);
     // Problems: the error, with the node and the port it names.
     let texts = all_text(&mut gpu);
-    assert!(texts.iter().any(|t| t.starts_with("Problems (1 errors")), "{:?}", texts.iter().filter(|t| t.starts_with("Problems")).collect::<Vec<_>>());
-    assert!(texts.iter().any(|t| t.contains("`SurfaceOutput` input `roughness`")), "the message");
+    assert!(
+        texts.iter().any(|t| t.starts_with("Problems (1 errors")),
+        "{:?}",
+        texts
+            .iter()
+            .filter(|t| t.starts_with("Problems"))
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.contains("`SurfaceOutput` input `roughness`")),
+        "the message"
+    );
     // Clicking the entry selects the node and opens the canvas on it (framed).
     press(&mut gpu, "Select node `out`, port `roughness`");
     gpu.update_n(4);
     let s = gpu.world().resource::<GraphEditor>().current().unwrap();
     assert_eq!(s.selection.nodes.iter().collect::<Vec<_>>(), ["out"]);
-    assert!(gpu.world().resource::<NodesUi>().canvas_open, "the canvas opened to show it");
+    assert!(
+        gpu.world().resource::<NodesUi>().canvas_open,
+        "the canvas opened to show it"
+    );
     let texts = all_text(&mut gpu);
-    assert!(texts.iter().any(|t| t.starts_with("Node `out`")), "the node's section");
+    assert!(
+        texts.iter().any(|t| t.starts_with("Node `out`")),
+        "the node's section"
+    );
     // The node carries a badge on the canvas.
     let badges = {
         let w = gpu.world_mut();
@@ -335,7 +353,10 @@ fn problems_code_and_selection_in_the_tab_and_a_fix_one_click_away() {
     });
     gpu.update_n(4);
     let texts = all_text(&mut gpu);
-    assert!(texts.iter().any(|t| t.starts_with("Problems (0 errors")), "the list follows the graph");
+    assert!(
+        texts.iter().any(|t| t.starts_with("Problems (0 errors")),
+        "the list follows the graph"
+    );
     assert!(texts.iter().any(|t| t == "no problems"));
     // Code: "Show code" on the selected node expands the view and marks its lines.
     gpu.world_mut().write_message(NodesPanelCommand::Select {
@@ -349,10 +370,19 @@ fn problems_code_and_selection_in_the_tab_and_a_fix_one_click_away() {
     let lines = {
         let w = gpu.world_mut();
         let mut q = w.query::<(&CodeLineText, &BackgroundColor)>();
-        q.iter(w).map(|(_, b)| b.0 != Color::NONE).collect::<Vec<_>>()
+        q.iter(w)
+            .map(|(_, b)| b.0 != Color::NONE)
+            .collect::<Vec<_>>()
     };
-    assert!(lines.len() > 5, "the generated module is listed ({} lines)", lines.len());
-    assert!(lines.iter().any(|h| *h), "the selected node's lines are marked");
+    assert!(
+        lines.len() > 5,
+        "the generated module is listed ({} lines)",
+        lines.len()
+    );
+    assert!(
+        lines.iter().any(|h| *h),
+        "the selected node's lines are marked"
+    );
 }
 
 #[test]
@@ -374,7 +404,14 @@ fn the_tab_edits_properties_settings_pause_and_saves() {
         w.resource::<GraphEditor>().current().is_some()
     });
     gpu.update_n(4);
-    let g = |gpu: &GpuTestContext| gpu.world().resource::<GraphEditor>().current().unwrap().graph.clone();
+    let g = |gpu: &GpuTestContext| {
+        gpu.world()
+            .resource::<GraphEditor>()
+            .current()
+            .unwrap()
+            .graph
+            .clone()
+    };
     // A default is a number input of the property.
     let d = control(
         &mut gpu,
@@ -383,9 +420,15 @@ fn the_tab_edits_properties_settings_pause_and_saves() {
             part: prism_inspector_core::graph::PropertyPart::Default,
         },
     );
-    gpu.world_mut().trigger(ValueChange { source: d, value: 1.75f32, is_final: true });
+    gpu.world_mut().trigger(ValueChange {
+        source: d,
+        value: 1.75f32,
+        is_final: true,
+    });
     gpu.update_n(3);
-    assert!(matches!(g(&gpu).property("gain"), Some(prism_nodes::Property::Param { default: Lit::F32(x), .. }) if *x == 1.75));
+    assert!(
+        matches!(g(&gpu).property("gain"), Some(prism_nodes::Property::Param { default: Lit::F32(x), .. }) if *x == 1.75)
+    );
     // A setting is a checkbox; a rename is text that commits when it loses the focus.
     let ds = control(
         &mut gpu,
@@ -393,16 +436,26 @@ fn the_tab_edits_properties_settings_pause_and_saves() {
             part: prism_inspector_core::graph::SettingsPart::DoubleSided,
         },
     );
-    gpu.world_mut().trigger(ValueChange { source: ds, value: true, is_final: true });
+    gpu.world_mut().trigger(ValueChange {
+        source: ds,
+        value: true,
+        is_final: true,
+    });
     gpu.update_n(3);
     assert!(g(&gpu).settings.double_sided);
-    let name = control(&mut gpu, ControlTarget::PropName { name: "gain".into() });
+    let name = control(
+        &mut gpu,
+        ControlTarget::PropName {
+            name: "gain".into(),
+        },
+    );
     gpu.world_mut()
         .get_mut::<bevy::text::EditableText>(name)
         .unwrap()
         .editor_mut()
         .set_text("strength");
-    gpu.world_mut().trigger(bevy::input_focus::FocusLost { entity: name });
+    gpu.world_mut()
+        .trigger(bevy::input_focus::FocusLost { entity: name });
     gpu.update_n(4);
     assert!(g(&gpu).property("strength").is_some() && g(&gpu).property("gain").is_none());
     // "Add property" adds one (a name that is free); the tab then has a field for it.
@@ -414,21 +467,116 @@ fn the_tab_edits_properties_settings_pause_and_saves() {
     // Pause compile is a checkbox.
     let pause = {
         let w = gpu.world_mut();
-        let mut q = w.query_filtered::<Entity, With<prism_inspector::panels::nodes::PauseCheckbox>>();
+        let mut q =
+            w.query_filtered::<Entity, With<prism_inspector::panels::nodes::PauseCheckbox>>();
         q.iter(w).next().unwrap()
     };
-    gpu.world_mut().trigger(ValueChange { source: pause, value: true, is_final: true });
+    gpu.world_mut().trigger(ValueChange {
+        source: pause,
+        value: true,
+        is_final: true,
+    });
     gpu.update_n(2);
     assert!(gpu.world().resource::<GraphEditor>().paused);
-    gpu.world_mut().trigger(ValueChange { source: pause, value: false, is_final: true });
+    gpu.world_mut().trigger(ValueChange {
+        source: pause,
+        value: false,
+        is_final: true,
+    });
     gpu.update_n(2);
     // The Save button writes the canonical text and the tab says it is saved.
-    assert!(gpu.world().resource::<GraphEditor>().current().unwrap().dirty());
+    assert!(
+        gpu.world()
+            .resource::<GraphEditor>()
+            .current()
+            .unwrap()
+            .dirty()
+    );
     press(&mut gpu, "Save (Cmd+S)");
     gpu.update_n(3);
     let text = fs.read("materials/demo.pgraph").unwrap();
-    assert!(text.contains("strength") && text.contains("double_sided: true"), "{text}");
-    assert!(!gpu.world().resource::<GraphEditor>().current().unwrap().dirty());
+    assert!(
+        text.contains("strength") && text.contains("double_sided: true"),
+        "{text}"
+    );
+    assert!(
+        !gpu.world()
+            .resource::<GraphEditor>()
+            .current()
+            .unwrap()
+            .dirty()
+    );
     let texts = all_text(&mut gpu);
-    assert!(texts.iter().any(|t| t.contains("· saved")), "{:?}", texts.iter().filter(|t| t.contains("materials/demo")).collect::<Vec<_>>());
+    assert!(
+        texts.iter().any(|t| t.contains("· saved")),
+        "{:?}",
+        texts
+            .iter()
+            .filter(|t| t.contains("materials/demo"))
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn a_control_in_the_tab_follows_the_graph_when_it_changes_elsewhere() {
+    let Some(mut gpu) = setup("tab_follow") else {
+        return;
+    };
+    gpu.world_mut()
+        .write_message(InspectorUiCommand::Show(Panel::Nodes));
+    gpu.world_mut().write_message(NodesPanelCommand::Open {
+        path: "materials/demo.pgraph".into(),
+    });
+    gpu.update_until("the graph opens", 300, |w| {
+        w.resource::<GraphEditor>().current().is_some()
+    });
+    gpu.world_mut().write_message(NodesPanelCommand::AddOp {
+        op: prism_nodes::Op::Mix,
+        label: None,
+        at: (100.0, 200.0),
+    });
+    gpu.update_n(5);
+    // (The new node is selected.) `Mix.t` has a default, so it has a control.
+    let t = ControlTarget::Input {
+        node: "mix".into(),
+        port: "t".into(),
+    };
+    let e = control(&mut gpu, t.clone());
+    gpu.world_mut().write_message(NodesPanelCommand::SetConst {
+        node: "mix".into(),
+        port: Some("t".into()),
+        value: Lit::F32(0.8),
+        is_final: true,
+    });
+    gpu.update_n(20);
+    let shown = gpu.world().get::<NodeControl>(e).unwrap().shown.clone();
+    assert!(
+        matches!(shown, prism_inspector_core::graph::ControlKind::Number { value, .. } if value == 0.8),
+        "the tab's widget follows the model: {shown:?}"
+    );
+    let v = gpu
+        .world()
+        .get::<bevy::feathers::controls::NumberInputValue>(e)
+        .cloned();
+    assert!(
+        matches!(v, Some(bevy::feathers::controls::NumberInputValue::F32(x)) if x == 0.8),
+        "and has it: {v:?}"
+    );
+    // The text the user reads is in the input's `EditableText` (a descendant).
+    let shown_text = {
+        let w = gpu.world_mut();
+        let mut stack = vec![e];
+        let mut found = None;
+        while let Some(x) = stack.pop() {
+            if let Some(t) = w.get::<bevy::text::EditableText>(x) {
+                found = Some(t.value().to_string());
+                break;
+            }
+            if let Some(c) = w.get::<Children>(x) {
+                stack.extend(c.iter());
+            }
+        }
+        found
+    };
+    assert_eq!(shown_text.as_deref(), Some("0.8"), "and shows it");
 }
