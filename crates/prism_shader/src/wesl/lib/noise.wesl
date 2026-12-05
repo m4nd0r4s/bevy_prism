@@ -75,6 +75,8 @@ fn fade4(t: vec4<f32>) -> vec4<f32> {
 
 // ---- value ----
 
+/// Value noise in about [-1, 1].
+/// @node(category = "Noise", name = "Value Noise 2D", keywords = "random, smooth")
 fn value2(p: vec2<f32>) -> f32 {
     let i = vec2<i32>(floor(p));
     let u = fade2(p - floor(p));
@@ -85,6 +87,8 @@ fn value2(p: vec2<f32>) -> f32 {
     return mix(mix(a, b, u.x), mix(c, d, u.x), u.y) * 2.0 - 1.0;
 }
 
+/// Value noise in about [-1, 1].
+/// @node(category = "Noise", name = "Value Noise 3D", keywords = "random, smooth")
 fn value3(p: vec3<f32>) -> f32 {
     let i = vec3<i32>(floor(p));
     let u = fade3(p - floor(p));
@@ -103,6 +107,8 @@ fn value3(p: vec3<f32>) -> f32 {
 
 // ---- perlin (gradient, quintic interpolation) ----
 
+/// Gradient noise in about [-1, 1].
+/// @node(category = "Noise", name = "Perlin Noise 2D", keywords = "gradient, smooth")
 fn perlin2(p: vec2<f32>) -> f32 {
     let i = vec2<i32>(floor(p));
     let f = p - floor(p);
@@ -114,6 +120,8 @@ fn perlin2(p: vec2<f32>) -> f32 {
     return mix(mix(a, b, u.x), mix(c, d, u.x), u.y) * 1.41421356;
 }
 
+/// Gradient noise in about [-1, 1].
+/// @node(category = "Noise", name = "Perlin Noise 3D", keywords = "gradient, smooth")
 fn perlin3(p: vec3<f32>) -> f32 {
     let i = vec3<i32>(floor(p));
     let f = p - floor(p);
@@ -131,8 +139,9 @@ fn perlin3(p: vec3<f32>) -> f32 {
     return mix(z0, z1, u.z);
 }
 
-// 4D perlin: 16 corners, quintic interpolation. The gradients have three components of +-1, so
-// the extreme at a cell center is 3 * 0.5 = 1.5; the 2/3 scale makes the range exactly [-1, 1].
+/// 4D perlin: 16 corners, quintic interpolation. The gradients have three components of +-1, so
+/// the extreme at a cell center is 3 * 0.5 = 1.5; the 2/3 scale makes the range exactly [-1, 1].
+/// @node(category = "Noise", name = "Perlin Noise 4D", keywords = "gradient, animated, time")
 fn perlin4(p: vec4<f32>) -> f32 {
     let i = vec4<i32>(floor(p));
     let f = p - floor(p);
@@ -151,6 +160,8 @@ fn perlin4(p: vec4<f32>) -> f32 {
 
 // ---- simplex (Perlin 2001 / Gustavson 2005) ----
 
+/// Simplex noise in about [-1, 1].
+/// @node(category = "Noise", name = "Simplex Noise 2D", keywords = "gradient, smooth")
 fn simplex2(p: vec2<f32>) -> f32 {
     let F2 = 0.36602540;   // (sqrt(3) - 1) / 2
     let G2 = 0.21132487;   // (3 - sqrt(3)) / 6
@@ -178,6 +189,8 @@ fn simplex2(p: vec2<f32>) -> f32 {
     return 99.0 * n;
 }
 
+/// Simplex noise in about [-1, 1].
+/// @node(category = "Noise", name = "Simplex Noise 3D", keywords = "gradient, smooth")
 fn simplex3(p: vec3<f32>) -> f32 {
     let F3 = 0.33333333;
     let G3 = 0.16666667;
@@ -214,7 +227,8 @@ fn simplex3(p: vec3<f32>) -> f32 {
     return 32.0 * n;
 }
 
-// 4D simplex (Gustavson 2005): the simplex is picked by ranking the four offsets.
+/// 4D simplex (Gustavson 2005): the simplex is picked by ranking the four offsets.
+/// @node(category = "Noise", name = "Simplex Noise 4D", keywords = "gradient, animated, time")
 fn simplex4(p: vec4<f32>) -> f32 {
     let F4 = 0.30901699;   // (sqrt(5) - 1) / 4
     let G4 = 0.13819660;   // (5 - sqrt(5)) / 20
@@ -264,6 +278,9 @@ fn simplex4(p: vec4<f32>) -> f32 {
 
 // ---- worley / voronoi: (F1, F2) ----
 
+/// Distance to the nearest (f1) and the second nearest (f2) seed, in unit cells.
+/// @node(category = "Noise", name = "Worley Noise 2D", keywords = "voronoi, cells, cellular")
+/// @out(f1, f2)
 fn worley2(p: vec2<f32>) -> vec2<f32> {
     let i = vec2<i32>(floor(p));
     var f1 = 1e9;
@@ -285,6 +302,9 @@ fn worley2(p: vec2<f32>) -> vec2<f32> {
     return vec2<f32>(f1, f2);
 }
 
+/// Distance to the nearest (f1) and the second nearest (f2) seed, in unit cells.
+/// @node(category = "Noise", name = "Worley Noise 3D", keywords = "voronoi, cells, cellular")
+/// @out(f1, f2)
 fn worley3(p: vec3<f32>) -> vec2<f32> {
     let i = vec3<i32>(floor(p));
     var f1 = 1e9;
@@ -310,6 +330,11 @@ fn worley3(p: vec3<f32>) -> vec2<f32> {
 
 // ---- fractals (on top of perlin) ----
 
+/// Fractal Brownian motion: layered perlin noise, `octaves` layers of `lacunarity` and `gain`, in about [-1, 1].
+/// @node(category = "Noise", name = "FBM 2D", keywords = "clouds, fractal, octaves")
+/// @param(octaves, range = 1..8, default = 4)
+/// @param(lacunarity, default = 2.0)
+/// @param(gain, default = 0.5)
 fn fbm2(p: vec2<f32>, octaves: i32, lacunarity: f32, gain: f32) -> f32 {
     var sum = 0.0;
     var norm = 0.0;
@@ -324,6 +349,11 @@ fn fbm2(p: vec2<f32>, octaves: i32, lacunarity: f32, gain: f32) -> f32 {
     return sum / max(norm, 1e-6);
 }
 
+/// Fractal Brownian motion: layered perlin noise, `octaves` layers of `lacunarity` and `gain`, in about [-1, 1].
+/// @node(category = "Noise", name = "FBM 3D", keywords = "clouds, fractal, octaves")
+/// @param(octaves, range = 1..8, default = 4)
+/// @param(lacunarity, default = 2.0)
+/// @param(gain, default = 0.5)
 fn fbm3(p: vec3<f32>, octaves: i32, lacunarity: f32, gain: f32) -> f32 {
     var sum = 0.0;
     var norm = 0.0;
@@ -338,7 +368,11 @@ fn fbm3(p: vec3<f32>, octaves: i32, lacunarity: f32, gain: f32) -> f32 {
     return sum / max(norm, 1e-6);
 }
 
-// Simple ridged multifractal: sum of (1 - |perlin|)^2, in [0, 1].
+/// Simple ridged multifractal: sum of (1 - |perlin|)^2, in [0, 1].
+/// @node(category = "Noise", name = "Ridged Noise 2D", keywords = "mountains, fractal, octaves")
+/// @param(octaves, range = 1..8, default = 4)
+/// @param(lacunarity, default = 2.0)
+/// @param(gain, default = 0.5)
 fn ridged2(p: vec2<f32>, octaves: i32, lacunarity: f32, gain: f32) -> f32 {
     var sum = 0.0;
     var norm = 0.0;
@@ -354,6 +388,11 @@ fn ridged2(p: vec2<f32>, octaves: i32, lacunarity: f32, gain: f32) -> f32 {
     return sum / max(norm, 1e-6);
 }
 
+/// Ridged multifractal: sum of (1 - |perlin|)^2, in [0, 1].
+/// @node(category = "Noise", name = "Ridged Noise 3D", keywords = "mountains, fractal, octaves")
+/// @param(octaves, range = 1..8, default = 4)
+/// @param(lacunarity, default = 2.0)
+/// @param(gain, default = 0.5)
 fn ridged3(p: vec3<f32>, octaves: i32, lacunarity: f32, gain: f32) -> f32 {
     var sum = 0.0;
     var norm = 0.0;
@@ -373,7 +412,8 @@ fn ridged3(p: vec3<f32>, octaves: i32, lacunarity: f32, gain: f32) -> f32 {
 
 const CURL_EPS: f32 = 0.05;
 
-// Curl of a scalar potential (perlin2): divergence-free 2D field.
+/// Curl of a scalar potential (perlin2): divergence-free 2D field.
+/// @node(category = "Noise", name = "Curl Noise 2D", keywords = "flow, swirl, divergence free")
 fn curl2(p: vec2<f32>) -> vec2<f32> {
     let e = CURL_EPS;
     let dx = perlin2(p + vec2<f32>(e, 0.0)) - perlin2(p - vec2<f32>(e, 0.0));
@@ -390,6 +430,8 @@ fn curl_potential(p: vec3<f32>) -> vec3<f32> {
     );
 }
 
+/// Curl of a vector potential: a divergence-free 3D field.
+/// @node(category = "Noise", name = "Curl Noise 3D", keywords = "flow, swirl, divergence free")
 fn curl3(p: vec3<f32>) -> vec3<f32> {
     let e = CURL_EPS;
     let px = curl_potential(p + vec3<f32>(e, 0.0, 0.0)) - curl_potential(p - vec3<f32>(e, 0.0, 0.0));
@@ -398,7 +440,9 @@ fn curl3(p: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(py.z - pz.y, pz.x - px.z, px.y - py.x) / (2.0 * e);
 }
 
-// Warps the domain with two offset perlin2.
+/// Warps the domain with two offset perlin2.
+/// @node(category = "Noise", name = "Domain Warp 2D", keywords = "distort, warp")
+/// @param(amount, range = 0..1, default = 0.1)
 fn domain_warp2(p: vec2<f32>, amount: f32) -> vec2<f32> {
     let w = vec2<f32>(perlin2(p + vec2<f32>(17.13, -3.71)), perlin2(p + vec2<f32>(-8.29, 41.57)));
     return p + amount * w;

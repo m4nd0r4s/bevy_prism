@@ -15,7 +15,7 @@ use prism_compute::prelude::*;
 use prism_gpu::GpuBuffer;
 use prism_test::{GpuTestContext, prism_test};
 
-const K: usize = 70;
+const K: usize = 79;
 const N: usize = 512;
 const TOLERANCE: f32 = 1e-5;
 
@@ -216,6 +216,13 @@ fn reference(v: Vec4) -> [f32; K] {
             1.0,
         ),
     );
+    let tn = Vec3::new(v.y, 0.4, v.x * 0.5 + 1.2).normalize();
+    let t = Vec3::new(v.z + 0.7, v.x, 0.3);
+    let tangent = (t - tn * tn.dot(t)).normalize();
+    let handedness = if v.w > 0.0 { 1.0 } else { -1.0 };
+    put3(&mut o, 70, tangent);
+    put3(&mut o, 73, tn.cross(tangent) * handedness);
+    put3(&mut o, 76, tn);
     o
 }
 
@@ -237,6 +244,16 @@ fn cpu_reference_is_what_it_claims() {
     let slope = normal_from_gradient(Vec3::X * 0.01, Vec3::Y * 0.01, 0.01, 0.0, Vec3::Z, 1.0);
     assert!(slope.x < -0.1 && slope.z > 0.0);
     assert_eq!(reference(v).len(), K);
+    // The tangent frame is a rotation: orthonormal, and (tangent, bitangent, normal) is
+    // right-handed when the handedness is +1.
+    let r = reference(Vec4::new(0.3, -0.6, 0.2, 1.1));
+    let (t, b, n) = (
+        Vec3::from_slice(&r[70..73]),
+        Vec3::from_slice(&r[73..76]),
+        Vec3::from_slice(&r[76..79]),
+    );
+    assert!(t.dot(n).abs() < 1e-5 && t.dot(b).abs() < 1e-5 && b.dot(n).abs() < 1e-5);
+    assert!((t.cross(b) - n).length() < 1e-5);
 }
 
 #[prism_test]

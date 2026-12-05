@@ -7,7 +7,9 @@ import bevy_prism::light::{LightInput, AmbientInput, LIGHT_KIND_DIRECTIONAL};
 import bevy_prism::light_std::standard_ambient;
 import bevy_prism::shading::brdf::{PI, param, diffuse_color, f0, toon_steps};
 
-// Stepped diffuse, binarized shadow, hard highlight and rim (directional light only).
+/// Stepped diffuse, binarized shadow, hard highlight and rim (directional light only).
+/// @node(category = "Lighting", name = "Toon Light", keywords = "cel shading, model")
+/// @stage(light)
 fn light(l: LightInput, s: Surface) -> vec3<f32> {
     let bands = max(round(param(s.custom.x, 3.0)), 1.0);
     let highlight = param(s.custom.y, 0.04);
@@ -31,8 +33,10 @@ fn light(l: LightInput, s: Surface) -> vec3<f32> {
     return c * l.radiance;
 }
 
-// StandardMaterial's indirect light in 2 levels: the ambient color seen from above, in full where
-// the fragment's ambient exceeds half of it, and at half elsewhere.
+/// StandardMaterial's indirect light in 2 levels: the ambient color seen from above, in full where
+/// the fragment's ambient exceeds half of it, and at half elsewhere.
+/// @node(category = "Lighting", name = "Toon Ambient", keywords = "cel shading, model")
+/// @stage(ambient)
 fn ambient(a: AmbientInput, s: Surface) -> vec3<f32> {
     let amb = standard_ambient(a, s);
     var up = a;

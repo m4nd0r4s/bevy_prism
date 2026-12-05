@@ -1,11 +1,11 @@
 // Test kernel for the functions the shader graph's basic set added (tests/lib_basic_set.rs):
 // bevy_prism::math (posterize, length_squared, project, inverse3, rotate_axis,
 // inverse_transform_*), bevy_prism::color (oklab_mix, blend_*) and bevy_prism::uv
-// (tiling_offset, the normal helpers). 70 outputs per input.
+// (tiling_offset, the normal helpers). 79 outputs per input.
 import prism_generated::lib_basic_set::{input, out};
 import bevy_prism::math::{
     posterize, length_squared, project, inverse3, rotate_axis, rotation_y, inverse_transform_point,
-    inverse_transform_direction,
+    inverse_transform_direction, tangent_basis,
 };
 import bevy_prism::color::{
     oklab_mix, blend_multiply, blend_screen, blend_overlay, blend_soft_light, blend_add,
@@ -16,7 +16,7 @@ import bevy_prism::uv::{
     normal_from_gradient,
 };
 
-const K: u32 = 70u;
+const K: u32 = 79u;
 
 fn put3(o: u32, v: vec3<f32>) {
     out[o] = v.x;
@@ -86,4 +86,11 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         vec3<f32>(0.0, 0.0, 1.0),
         1.0,
     ));
+
+    // A skewed tangent (not perpendicular to the normal) and a handedness of either sign.
+    let tn = normalize(vec3<f32>(v.y, 0.4, v.x * 0.5 + 1.2));
+    let tb = tangent_basis(tn, vec4<f32>(v.z + 0.7, v.x, 0.3, select(-1.0, 1.0, v.w > 0.0)));
+    put3(o + 70u, tb[0]);
+    put3(o + 73u, tb[1]);
+    put3(o + 76u, tb[2]);
 }

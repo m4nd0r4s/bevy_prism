@@ -4,13 +4,16 @@
 
 import bevy_prism::math::TAU;
 
-// PCG (RXS-M-XS 32) of a state.
+/// PCG (RXS-M-XS 32) of a state.
+/// @node(category = "Random", name = "PCG Hash", keywords = "hash, integer, random")
 fn pcg(v: u32) -> u32 {
     let state = v * 747796405u + 2891336453u;
     let word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
     return (word >> 22u) ^ word;
 }
 
+/// PCG hash of two integers (Jarzynski and Olano 2020).
+/// @node(category = "Random", name = "PCG Hash 2D", keywords = "hash, integer, random")
 fn pcg2d(p: vec2<u32>) -> vec2<u32> {
     var v = p * 1664525u + 1013904223u;
     v.x += v.y * 1664525u;
@@ -22,6 +25,8 @@ fn pcg2d(p: vec2<u32>) -> vec2<u32> {
     return v;
 }
 
+/// PCG hash of three integers (Jarzynski and Olano 2020).
+/// @node(category = "Random", name = "PCG Hash 3D", keywords = "hash, integer, random")
 fn pcg3d(p: vec3<u32>) -> vec3<u32> {
     var v = p * 1664525u + 1013904223u;
     v.x += v.y * v.z;
@@ -34,6 +39,8 @@ fn pcg3d(p: vec3<u32>) -> vec3<u32> {
     return v;
 }
 
+/// PCG hash of four integers (Jarzynski and Olano 2020).
+/// @node(category = "Random", name = "PCG Hash 4D", keywords = "hash, integer, random")
 fn pcg4d(p: vec4<u32>) -> vec4<u32> {
     var v = p * 1664525u + 1013904223u;
     v.x += v.y * v.w;
@@ -60,20 +67,26 @@ fn xxh_finalize(h: u32) -> u32 {
     return h32 ^ (h32 >> 16u);
 }
 
+/// xxHash32 of one integer.
+/// @node(category = "Random", name = "xxHash32", keywords = "hash, integer, random")
 fn xxhash32(p: u32) -> u32 {
     return xxh_finalize(p + XXH_PRIME32_5);
 }
 
+/// xxHash32 of two integers.
+/// @node(category = "Random", name = "xxHash32 2D", keywords = "hash, integer, random")
 fn xxhash32_2(p: vec2<u32>) -> u32 {
     return xxh_finalize(p.y + XXH_PRIME32_5 + p.x * XXH_PRIME32_3);
 }
 
-// u32 → [0, 1) with 24 bits.
+/// u32 → [0, 1) with 24 bits.
+/// @node(category = "Random", name = "Integer To Unit", keywords = "hash to float, 0-1")
 fn u32_to_unit(v: u32) -> f32 {
     return f32(v >> 8u) * (1.0 / 16777216.0);
 }
 
-// Hash of an integer in [0, 1).
+/// Hash of an integer in [0, 1).
+/// @node(category = "Random", name = "Hash Integer", keywords = "random, noise")
 fn hash_f32(v: u32) -> f32 {
     return u32_to_unit(pcg(v));
 }
@@ -84,16 +97,21 @@ fn rand_f32(seed: ptr<function, u32>) -> f32 {
     return u32_to_unit(*seed);
 }
 
-// Hashes of f32 coordinates (by their bits): [0, 1).
+/// Hashes of f32 coordinates (by their bits): [0, 1).
+/// @node(category = "Random", name = "Hash 2D To 1D", keywords = "random, white noise, noise")
 fn hash21(p: vec2<f32>) -> f32 {
     return u32_to_unit(xxhash32_2(bitcast<vec2<u32>>(p)));
 }
 
+/// Hash of f32 coordinates (by their bits) to two numbers in [0, 1).
+/// @node(category = "Random", name = "Hash 2D To 2D", keywords = "random, white noise, noise")
 fn hash22(p: vec2<f32>) -> vec2<f32> {
     let h = pcg2d(bitcast<vec2<u32>>(p));
     return vec2<f32>(u32_to_unit(h.x), u32_to_unit(h.y));
 }
 
+/// Hash of f32 coordinates (by their bits) to three numbers in [0, 1).
+/// @node(category = "Random", name = "Hash 3D To 3D", keywords = "random, white noise, noise")
 fn hash33(p: vec3<f32>) -> vec3<f32> {
     let h = pcg3d(bitcast<vec3<u32>>(p));
     return vec3<f32>(u32_to_unit(h.x), u32_to_unit(h.y), u32_to_unit(h.z));

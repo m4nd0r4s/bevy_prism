@@ -115,6 +115,14 @@ impl Plugin for PrismMaterialPlugin {
                 prism_bevy_compat::material::LIGHT_STD_MODULE,
                 prism_bevy_compat::material::LIGHT_STD_WESL,
             )
+            .register_wesl_sidecar(
+                prism_bevy_compat::material::SCENE_MODULE,
+                prism_bevy_compat::material::SCENE_NODES,
+            )
+            .register_wesl_sidecar(
+                prism_bevy_compat::material::LIGHT_STD_MODULE,
+                prism_bevy_compat::material::LIGHT_STD_NODES,
+            )
             .register_wesl_module(
                 prism_bevy_compat::post::POST_MODULE,
                 prism_bevy_compat::post::POST_WESL,

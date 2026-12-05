@@ -71,10 +71,38 @@ pub const LIBRARY: &[(&str, &str)] = &[
     ),
 ];
 
-/// Registers the [`LIBRARY`] modules (idempotent).
+/// `(module, sidecar)`: the `.nodes.ron` of the [`LIBRARY`] modules that have one (the helpers
+/// that are not nodes of the shader graph, docs/shader-graph-proposal.md §3.2).
+pub const LIBRARY_NODES: &[(&str, &str)] = &[
+    (
+        "bevy_prism::particles::forces",
+        include_str!("wesl/lib/forces.nodes.ron"),
+    ),
+    (
+        "bevy_prism::particles::collide",
+        include_str!("wesl/lib/collide.nodes.ron"),
+    ),
+    (
+        "bevy_prism::particles::grid",
+        include_str!("wesl/lib/grid.nodes.ron"),
+    ),
+    (
+        "bevy_prism::particles::over_life",
+        include_str!("wesl/lib/over_life.nodes.ron"),
+    ),
+    (
+        "bevy_prism::particles::view",
+        include_str!("wesl/lib/view.nodes.ron"),
+    ),
+];
+
+/// Registers the [`LIBRARY`] modules (idempotent) and their [`LIBRARY_NODES`] sidecars.
 pub(crate) fn register(app: &mut App) {
     for (module, source) in LIBRARY {
         app.register_wesl_module(module, *source);
+    }
+    for (module, ron) in LIBRARY_NODES {
+        app.register_wesl_sidecar(module, *ron);
     }
 }
 

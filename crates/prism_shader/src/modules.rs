@@ -134,13 +134,44 @@ fn validate_module_path(module: &str) {
     );
 }
 
+/// The `.nodes.ron` sidecars of the registered WESL modules, by module path (`bevy_prism::noise`):
+/// the text the shader graph's node scanner reads next to the module's source (proposal §3.2). A
+/// module without an entry has no sidecar.
+#[derive(Resource, Default, Debug, Clone)]
+pub struct NodeSidecars {
+    sidecars: HashMap<String, String>,
+}
+
+impl NodeSidecars {
+    /// Registers (or replaces) the sidecar of `module`.
+    pub fn register(&mut self, module: &str, ron: impl Into<String>) {
+        self.sidecars.insert(module.to_string(), ron.into());
+    }
+
+    /// The sidecar of `module`.
+    pub fn get(&self, module: &str) -> Option<&str> {
+        self.sidecars.get(module).map(String::as_str)
+    }
+}
+
 /// [`App`] extension for registering generated WESL modules.
 pub trait GeneratedModulesAppExt {
     /// Registers (or updates) a generated WESL module. See [`GeneratedModules::register`].
     fn register_wesl_module(&mut self, module: &str, source: impl Into<String>) -> &mut Self;
+
+    /// Registers the `.nodes.ron` sidecar of a module (its `hide` list and metadata overrides for
+    /// the shader graph's node library). See [`NodeSidecars`].
+    fn register_wesl_sidecar(&mut self, module: &str, ron: impl Into<String>) -> &mut Self;
 }
 
 impl GeneratedModulesAppExt for App {
+    fn register_wesl_sidecar(&mut self, module: &str, ron: impl Into<String>) -> &mut Self {
+        self.world_mut()
+            .get_resource_or_init::<NodeSidecars>()
+            .register(module, ron);
+        self
+    }
+
     fn register_wesl_module(&mut self, module: &str, source: impl Into<String>) -> &mut Self {
         let source = source.into();
         let world = self.world_mut();

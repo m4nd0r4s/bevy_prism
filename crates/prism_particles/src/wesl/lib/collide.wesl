@@ -255,10 +255,12 @@ fn plane_container(c: GpuCollider, a: vec3<f32>, b: vec3<f32>, r: f32) -> Contac
     return finish(c, p, vec3<f32>(0.0, -1.0, 0.0));
 }
 
-// The contact of the segment `p0 -> p1` (world space) with collider `c` for a particle of radius
-// `radius`; the surface is the collider's, inflated by the radius (a container's, shrunk). The
-// segment starts relative to where the collider WAS (`c.shift` is how far it moved this frame), so a
-// moving collider cannot be tunneled through.
+/// The contact of the segment `p0 -> p1` (world space) with collider `c` for a particle of radius
+/// `radius`; the surface is the collider's, inflated by the radius (a container's, shrunk). The
+/// segment starts relative to where the collider WAS (`c.shift` is how far it moved this frame), so a
+/// moving collider cannot be tunneled through.
+/// @node(category = "Particle Collide", name = "Collider Contact", keywords = "collision, bounce, sphere, box, capsule, plane")
+/// @stage(compute)
 fn contact(c: GpuCollider, p0: vec3<f32>, p1: vec3<f32>, radius: f32) -> Contact {
     let a = local_point(c, p0 + c.shift);
     let b = local_point(c, p1);

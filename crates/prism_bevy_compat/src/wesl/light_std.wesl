@@ -61,13 +61,17 @@ fn bevy_light(l: LightInput, li: ptr<function, lighting::LightingInput>, enable_
     return c;
 }
 
-// StandardMaterial BRDF for one light (with l.shadow). Rect lights via the exact LTC (by `index`).
+/// StandardMaterial BRDF for one light (with l.shadow). Rect lights via the exact LTC (by `index`).
+/// @node(category = "Lighting", name = "Standard Light", keywords = "pbr, bevy, brdf")
+/// @stage(light)
 fn standard(l: LightInput, s: Surface) -> vec3<f32> {
     var li = lighting_input(l.N, l.V, l.world_position, s);
     return bevy_light(l, &li, true) * l.shadow;
 }
 
-// Only the diffuse part of `standard` (Burley; rect: LTC-integrated Lambert, like Bevy), with l.shadow.
+/// Only the diffuse part of `standard` (Burley; rect: LTC-integrated Lambert, like Bevy), with l.shadow.
+/// @node(category = "Lighting", name = "Standard Diffuse", keywords = "pbr, bevy, brdf, burley")
+/// @stage(light)
 fn standard_diffuse(l: LightInput, s: Surface) -> vec3<f32> {
     var li = lighting_input(l.N, l.V, l.world_position, s);
     let full = bevy_light(l, &li, true);
@@ -75,22 +79,28 @@ fn standard_diffuse(l: LightInput, s: Surface) -> vec3<f32> {
     return (full - spec) * l.shadow;
 }
 
-// Lambert diffuse with the LightInput radiance: diffuse_color / π × radiance × N·L × shadow.
+/// Lambert diffuse with the LightInput radiance: diffuse_color / π × radiance × N·L × shadow.
+/// @node(category = "Lighting", name = "Lambert Diffuse", keywords = "diffuse, matte")
+/// @stage(light)
 fn lambert(l: LightInput, s: Surface) -> vec3<f32> {
     let diffuse_color = pbr_functions::calculate_diffuse_color(s.base_color, s.metallic, s.transmission, s.subsurface);
     let NdotL = saturate(dot(l.N, l.L));
     return diffuse_color * (1.0 / PI) * l.radiance * NdotL * l.shadow;
 }
 
-// Half-Lambert (Valve): (N·L × 0.5 + 0.5)² instead of N·L; lights the back side.
+/// Half-Lambert (Valve): (N·L × 0.5 + 0.5)² instead of N·L; lights the back side.
+/// @node(category = "Lighting", name = "Half Lambert", keywords = "diffuse, wrap, valve")
+/// @stage(light)
 fn half_lambert(l: LightInput, s: Surface) -> vec3<f32> {
     let diffuse_color = pbr_functions::calculate_diffuse_color(s.base_color, s.metallic, s.transmission, s.subsurface);
     let h = dot(l.N, l.L) * 0.5 + 0.5;
     return diffuse_color * (1.0 / PI) * l.radiance * (h * h) * l.shadow;
 }
 
-// Only the specular lobe of `standard` (GGX + height-correlated Smith + Fresnel with
-// multiscatter), with the LightInput radiance: spec × radiance × N·L × shadow.
+/// Only the specular lobe of `standard` (GGX + height-correlated Smith + Fresnel with
+/// multiscatter), with the LightInput radiance: spec × radiance × N·L × shadow.
+/// @node(category = "Lighting", name = "GGX Specular", keywords = "highlight, brdf")
+/// @stage(light)
 fn specular_ggx(l: LightInput, s: Surface) -> vec3<f32> {
     var li = lighting_input(l.N, l.V, l.world_position, s);
     var d = lighting::derive_lighting_input(l.N, l.V, l.L);
@@ -98,13 +108,17 @@ fn specular_ggx(l: LightInput, s: Surface) -> vec3<f32> {
     return spec * l.radiance * d.NdotL * l.shadow;
 }
 
-// Schlick Fresnel with f90 = 1.
+/// Schlick Fresnel with f90 = 1.
+/// @node(category = "Lighting", name = "Fresnel Schlick", keywords = "reflectance, rim")
+/// @stage(light)
 fn fresnel_schlick(f0: vec3<f32>, VdotH: f32) -> vec3<f32> {
     return lighting::F_Schlick_vec(f0, 1.0, VdotH);
 }
 
-// The indirect part of apply_pbr_lighting (pbr_functions.wesl:683-760, no lightmap): irradiance
-// volume > env map (specular is left to SSR when it applies to the roughness) and ambient.
+/// The indirect part of apply_pbr_lighting (pbr_functions.wesl:683-760, no lightmap): irradiance
+/// volume > env map (specular is left to SSR when it applies to the roughness) and ambient.
+/// @node(category = "Lighting", name = "Standard Ambient", keywords = "pbr, bevy, environment, indirect")
+/// @stage(ambient)
 fn standard_ambient(a: AmbientInput, s: Surface) -> vec3<f32> {
     var li = lighting_input(a.N, a.V, a.world_position, s);
     let NdotV = li.layers[LAYER_BASE].NdotV;

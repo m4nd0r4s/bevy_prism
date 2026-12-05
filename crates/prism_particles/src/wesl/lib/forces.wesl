@@ -5,25 +5,39 @@
 import bevy_prism::noise::perlin4;
 import bevy_prism::particles::types::GpuForceField;
 
-// `vel` after `dt` seconds of the constant acceleration `g`.
+/// `vel` after `dt` seconds of the constant acceleration `g`.
+/// @node(category = "Particle Forces", name = "Gravity", keywords = "acceleration, fall")
+/// @param(g, default = (0.0, -9.81, 0.0))
+/// @stage(compute)
 fn gravity(vel: vec3<f32>, g: vec3<f32>, dt: f32) -> vec3<f32> {
     return vel + g * dt;
 }
 
-// Exponential drag: the speed shrinks by e^-k per second, the same for any step size.
+/// Exponential drag: the speed shrinks by e^-k per second, the same for any step size.
+/// @node(category = "Particle Forces", name = "Drag", keywords = "air resistance, exponential")
+/// @param(k, range = 0..10, default = 1.0)
+/// @stage(compute)
 fn drag(vel: vec3<f32>, k: f32, dt: f32) -> vec3<f32> {
     return vel * exp(-k * dt);
 }
 
-// Drag proportional to the step: `vel * (1 - k * dt)`, clamped at zero. The cheap form of `drag`
-// for small `k * dt`.
+/// Drag proportional to the step: `vel * (1 - k * dt)`, clamped at zero. The cheap form of `drag`
+/// for small `k * dt`.
+/// @node(category = "Particle Forces", name = "Linear Drag", keywords = "air resistance, cheap")
+/// @param(k, range = 0..10, default = 1.0)
+/// @stage(compute)
 fn linear_drag(vel: vec3<f32>, k: f32, dt: f32) -> vec3<f32> {
     return vel * max(1.0 - k * dt, 0.0);
 }
 
-// Acceleration that swirls particles around the line through `center` along `axis`:
-// tangential, of size `strength` at distance `radius` from the axis, fading as the particle moves
-// away (1 / (1 + (d / radius)²)) and zero on the axis.
+/// Acceleration that swirls particles around the line through `center` along `axis`:
+/// tangential, of size `strength` at distance `radius` from the axis, fading as the particle moves
+/// away (1 / (1 + (d / radius)²)) and zero on the axis.
+/// @node(category = "Particle Forces", name = "Vortex", keywords = "swirl, tornado")
+/// @param(axis, default = (0.0, 1.0, 0.0))
+/// @param(strength, default = 1.0)
+/// @param(radius, default = 1.0)
+/// @stage(compute)
 fn vortex(pos: vec3<f32>, center: vec3<f32>, axis: vec3<f32>, strength: f32, radius: f32) -> vec3<f32> {
     let k = normalize(axis);
     let off = pos - center;
@@ -36,16 +50,24 @@ fn vortex(pos: vec3<f32>, center: vec3<f32>, axis: vec3<f32>, strength: f32, rad
     return tangent * strength * falloff * 2.0;
 }
 
-// Acceleration toward `center` with Plummer softening: strength · d / (|d|² + s²)^1.5, where
-// `softening` keeps it finite at the center.
+/// Acceleration toward `center` with Plummer softening: strength · d / (|d|² + s²)^1.5, where
+/// `softening` keeps it finite at the center.
+/// @node(category = "Particle Forces", name = "Attractor", keywords = "gravity well, pull")
+/// @param(strength, default = 1.0)
+/// @param(softening, default = 0.1)
+/// @stage(compute)
 fn attractor(pos: vec3<f32>, center: vec3<f32>, strength: f32, softening: f32) -> vec3<f32> {
     let d = center - pos;
     let r2 = dot(d, d) + softening * softening;
     return d * (strength / (r2 * sqrt(r2)));
 }
 
-// Smooth random acceleration of size ~`strength`: three offset samples of 4D noise (position at
-// `frequency`, and time as the 4th axis). Not divergence-free: see `curl_noise`.
+/// Smooth random acceleration of size ~`strength`: three offset samples of 4D noise (position at
+/// `frequency`, and time as the 4th axis). Not divergence-free: see `curl_noise`.
+/// @node(category = "Particle Forces", name = "Turbulence", keywords = "noise force, wind")
+/// @param(frequency, default = 1.0)
+/// @param(strength, default = 1.0)
+/// @stage(compute)
 fn turbulence(pos: vec3<f32>, time: f32, frequency: f32, strength: f32) -> vec3<f32> {
     let p = pos * frequency;
     return vec3<f32>(
@@ -68,10 +90,12 @@ fn curl_potential(p: vec3<f32>, t: f32) -> vec3<f32> {
     );
 }
 
-// Divergence-free noise velocity field (the curl of a 4D-noise vector potential; the 4th axis is
-// `time`): particles swirl and never bunch up or spread out, which is what smoke and embers
-// want. Magnitude ~1 per unit of position frequency: scale the position for bigger eddies
-// (`curl_noise(pos * 0.5, time)`) and the result for strength.
+/// Divergence-free noise velocity field (the curl of a 4D-noise vector potential; the 4th axis is
+/// `time`): particles swirl and never bunch up or spread out, which is what smoke and embers
+/// want. Magnitude ~1 per unit of position frequency: scale the position for bigger eddies
+/// (`curl_noise(pos * 0.5, time)`) and the result for strength.
+/// @node(category = "Particle Forces", name = "Curl Noise Force", keywords = "flow, swirl, divergence free")
+/// @stage(compute)
 fn curl_noise(pos: vec3<f32>, time: f32) -> vec3<f32> {
     let e = CURL_EPS;
     let px = curl_potential(pos + vec3<f32>(e, 0.0, 0.0), time) - curl_potential(pos - vec3<f32>(e, 0.0, 0.0), time);

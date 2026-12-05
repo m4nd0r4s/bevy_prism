@@ -43,6 +43,13 @@ pub const SCENE_MODULE: &str = "bevy_prism::scene";
 /// `has_scene_depth`; uses the depth from Bevy's prepass).
 pub const SCENE_WESL: &str = include_str!("wesl/scene.wesl");
 
+/// The `.nodes.ron` sidecar of `bevy_prism::scene` (the helpers that are not nodes of the shader
+/// graph).
+pub const SCENE_NODES: &str = include_str!("wesl/scene.nodes.ron");
+
+/// The `.nodes.ron` sidecar of `bevy_prism::light_std`.
+pub const LIGHT_STD_NODES: &str = include_str!("wesl/light_std.nodes.ron");
+
 /// WESL path of the lighting helpers (`bevy_prism::light_std`, Phase 5 §2.2).
 pub const LIGHT_STD_MODULE: &str = "bevy_prism::light_std";
 

@@ -14,20 +14,30 @@ struct ShapeSample {
     direction: vec3<f32>,
 }
 
-// A point at the origin, emitting in a random direction.
+/// A point at the origin, emitting in a random direction.
+/// @node(category = "Particle Shape", name = "Point Emitter", keywords = "origin")
+/// @stage(compute)
 fn point(seed: u32) -> ShapeSample {
     return ShapeSample(vec3<f32>(0.0), random_direction(seed));
 }
 
-// A sphere of `radius`, emitting outward. `thickness` in [0, 1]: 0 = the surface only, 1 = the
-// whole volume (uniform).
+/// A sphere of `radius`, emitting outward. `thickness` in [0, 1]: 0 = the surface only, 1 = the
+/// whole volume (uniform).
+/// @node(category = "Particle Shape", name = "Sphere Emitter", keywords = "volume, surface")
+/// @param(radius, default = 1.0)
+/// @param(thickness, range = 0..1, default = 1.0)
+/// @stage(compute)
 fn sphere(seed: u32, radius: f32, thickness: f32) -> ShapeSample {
     let d = random_direction(seed);
     let r = mix(1.0, pow(random(seed ^ 0x7f4a7c15u), 1.0 / 3.0), clamp(thickness, 0.0, 1.0));
     return ShapeSample(d * radius * r, d);
 }
 
-// The upper (+Y) half of `sphere`.
+/// The upper (+Y) half of `sphere`.
+/// @node(category = "Particle Shape", name = "Hemisphere Emitter", keywords = "dome")
+/// @param(radius, default = 1.0)
+/// @param(thickness, range = 0..1, default = 1.0)
+/// @stage(compute)
 fn hemisphere(seed: u32, radius: f32, thickness: f32) -> ShapeSample {
     var s = sphere(seed, radius, thickness);
     s.position.y = abs(s.position.y);
@@ -35,9 +45,13 @@ fn hemisphere(seed: u32, radius: f32, thickness: f32) -> ShapeSample {
     return s;
 }
 
-// A cone opening along +Y from a disc of `radius` at the origin; `angle_deg` is the half-angle at
-// which the particles spread (0 = parallel to +Y, 90 = across the disc's plane). The particle
-// leaves outward from its position's azimuth.
+/// A cone opening along +Y from a disc of `radius` at the origin; `angle_deg` is the half-angle at
+/// which the particles spread (0 = parallel to +Y, 90 = across the disc's plane). The particle
+/// leaves outward from its position's azimuth.
+/// @node(category = "Particle Shape", name = "Cone Emitter", keywords = "spray, fountain")
+/// @param(angle_deg, range = 0..90, default = 25.0)
+/// @param(radius, default = 0.5)
+/// @stage(compute)
 fn cone(seed: u32, angle_deg: f32, radius: f32) -> ShapeSample {
     let a = random(seed) * TAU;
     let rn = sqrt(random(seed ^ 0x51u));
@@ -48,13 +62,19 @@ fn cone(seed: u32, angle_deg: f32, radius: f32) -> ShapeSample {
     return ShapeSample(pos, dir);
 }
 
-// A box of `half_extents`, filled (uniform), emitting along +Y.
+/// A box of `half_extents`, filled (uniform), emitting along +Y.
+/// @node(category = "Particle Shape", name = "Box Volume Emitter", keywords = "cube, fill")
+/// @param(half_extents, default = (0.5, 0.5, 0.5))
+/// @stage(compute)
 fn box_volume(seed: u32, half_extents: vec3<f32>) -> ShapeSample {
     let u = vec3<f32>(random(seed), random(seed ^ 0x51u), random(seed ^ 0xa3u)) * 2.0 - 1.0;
     return ShapeSample(u * half_extents, vec3<f32>(0.0, 1.0, 0.0));
 }
 
-// The surface of a box of `half_extents` (uniform by area), emitting along the face's normal.
+/// The surface of a box of `half_extents` (uniform by area), emitting along the face's normal.
+/// @node(category = "Particle Shape", name = "Box Surface Emitter", keywords = "cube, shell")
+/// @param(half_extents, default = (0.5, 0.5, 0.5))
+/// @stage(compute)
 fn box_surface(seed: u32, half_extents: vec3<f32>) -> ShapeSample {
     // Face areas: x faces (±X) have area 4·hy·hz, and so on.
     let a = vec3<f32>(half_extents.y * half_extents.z, half_extents.x * half_extents.z, half_extents.x * half_extents.y);
@@ -84,20 +104,30 @@ fn box_surface(seed: u32, half_extents: vec3<f32>) -> ShapeSample {
     return ShapeSample(p, n);
 }
 
-// The edge of a circle of `radius` in the XZ plane, emitting outward.
+/// The edge of a circle of `radius` in the XZ plane, emitting outward.
+/// @node(category = "Particle Shape", name = "Circle Emitter", keywords = "ring, edge")
+/// @param(radius, default = 1.0)
+/// @stage(compute)
 fn circle(seed: u32, radius: f32) -> ShapeSample {
     let a = random(seed) * TAU;
     let d = vec3<f32>(cos(a), 0.0, sin(a));
     return ShapeSample(d * radius, d);
 }
 
-// A filled disc of `radius` in the XZ plane, emitting along +Y.
+/// A filled disc of `radius` in the XZ plane, emitting along +Y.
+/// @node(category = "Particle Shape", name = "Disc Emitter", keywords = "filled circle")
+/// @param(radius, default = 1.0)
+/// @stage(compute)
 fn disc(seed: u32, radius: f32) -> ShapeSample {
     return ShapeSample(random_in_disc(seed) * radius, vec3<f32>(0.0, 1.0, 0.0));
 }
 
-// The surface of a torus in the XZ plane (ring radius `major`, tube radius `minor`), emitting
-// along the surface normal. Uniform in the two angles, not by area.
+/// The surface of a torus in the XZ plane (ring radius `major`, tube radius `minor`), emitting
+/// along the surface normal. Uniform in the two angles, not by area.
+/// @node(category = "Particle Shape", name = "Torus Emitter", keywords = "ring, donut")
+/// @param(major, default = 1.0)
+/// @param(minor, default = 0.25)
+/// @stage(compute)
 fn torus(seed: u32, major: f32, minor: f32) -> ShapeSample {
     let u = random(seed) * TAU;
     let v = random(seed ^ 0x51u) * TAU;
@@ -106,7 +136,11 @@ fn torus(seed: u32, major: f32, minor: f32) -> ShapeSample {
     return ShapeSample(ring * major + n * minor, n);
 }
 
-// A segment from `a` to `b`, emitting along +Y.
+/// A segment from `a` to `b`, emitting along +Y.
+/// @node(category = "Particle Shape", name = "Line Emitter", keywords = "segment")
+/// @param(a, default = (-1.0, 0.0, 0.0))
+/// @param(b, default = (1.0, 0.0, 0.0))
+/// @stage(compute)
 fn line(seed: u32, a: vec3<f32>, b: vec3<f32>) -> ShapeSample {
     return ShapeSample(mix(a, b, random(seed)), vec3<f32>(0.0, 1.0, 0.0));
 }
@@ -119,15 +153,19 @@ fn line(seed: u32, a: vec3<f32>, b: vec3<f32>) -> ShapeSample {
 // area, then a uniform point on it), and the triangle's normal as the direction, in the mesh's
 // local space. These two blocks are the pure parts of it.
 
-// A uniform point of the triangle `abc` from two random numbers in [0, 1) (the square-root
-// parameterisation: every point is equally likely).
+/// A uniform point of the triangle `abc` from two random numbers in [0, 1) (the square-root
+/// parameterisation: every point is equally likely).
+/// @node(category = "Particle Shape", name = "Triangle Point", keywords = "mesh surface, barycentric")
+/// @stage(any)
 fn triangle_point(a: vec3<f32>, b: vec3<f32>, c: vec3<f32>, r1: f32, r2: f32) -> vec3<f32> {
     let s = sqrt(r1);
     return a * (1.0 - s) + b * (s * (1.0 - r2)) + c * (s * r2);
 }
 
-// The unit normal of the triangle `abc` (counter-clockwise: toward the viewer); a degenerate
-// triangle gives +Y.
+/// The unit normal of the triangle `abc` (counter-clockwise: toward the viewer); a degenerate
+/// triangle gives +Y.
+/// @node(category = "Particle Shape", name = "Triangle Normal", keywords = "mesh surface, face normal")
+/// @stage(any)
 fn triangle_normal(a: vec3<f32>, b: vec3<f32>, c: vec3<f32>) -> vec3<f32> {
     let n = cross(b - a, c - a);
     let l = length(n);

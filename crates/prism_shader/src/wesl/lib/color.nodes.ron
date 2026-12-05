@@ -1,0 +1,8 @@
+// Node library sidecar (docs/shader-graph-proposal.md §3.2): the helpers of this module that are
+// not nodes. The functions with `/// @node` are the nodes.
+Nodes(
+    module: "bevy_prism::color",
+    hide: [
+        "cbrt",
+    ],
+)
