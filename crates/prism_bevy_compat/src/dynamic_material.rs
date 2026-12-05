@@ -58,8 +58,8 @@ use bevy::render::render_resource::{
     BindGroupBuilder, BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingType,
     BufferBindingType, BufferInitDescriptor, BufferUsages, CachedRenderPipelineId, PipelineCache,
     RenderPipelineDescriptor, SamplerBindingType, ShaderStages, SpecializedMeshPipelineError,
-    SpecializedMeshPipelines, TextureSampleType, TextureViewDimension, UnpreparedBindingResource,
-    UnpreparedBindingResources,
+    SpecializedMeshPipelines, StorageTextureAccess, TextureFormat, TextureSampleType,
+    TextureViewDimension, UnpreparedBindingResource, UnpreparedBindingResources,
 };
 use bevy::render::renderer::RenderDevice;
 use bevy::render::storage::{GpuShaderBuffer, ShaderBuffer};
@@ -143,6 +143,53 @@ pub enum ErasedBinding {
         /// The buffer (must be on the GPU; otherwise prepare retries next frame).
         buffer: AssetId<ShaderBuffer>,
     },
+    /// `var<storage, read>` in the vertex and fragment stages: the `#[instance]` array (binding
+    /// 100) and the `globals(..)` buffers (110..), like `#[storage(N, read_only)]`.
+    Storage {
+        /// `@binding`.
+        binding: u32,
+        /// The buffer (must be on the GPU; otherwise prepare retries next frame).
+        buffer: AssetId<ShaderBuffer>,
+    },
+    /// `texture_storage_<dim><format, read>` in the vertex and fragment stages (a texture a
+    /// kernel writes, read with `textureLoad`; no sampler), like
+    /// `#[storage_texture(N, access = ReadOnly)]`.
+    StorageTexture {
+        /// `@binding`.
+        binding: u32,
+        /// Texel format (the WGSL format of the declaration).
+        format: TextureFormat,
+        /// Dimension (`D2` or `D3`).
+        dim: SurfaceTextureDim,
+        /// The image (must be on the GPU; otherwise prepare retries next frame).
+        image: Option<AssetId<Image>>,
+    },
+}
+
+/// The texel format of a WGSL storage texture format name (`rgba8unorm`, `r32float`, ..): the
+/// formats a material can read as a read-only storage texture.
+pub fn storage_texture_format(wgsl: &str) -> Option<TextureFormat> {
+    use TextureFormat as F;
+    Some(match wgsl {
+        "rgba8unorm" => F::Rgba8Unorm,
+        "rgba8snorm" => F::Rgba8Snorm,
+        "rgba8uint" => F::Rgba8Uint,
+        "rgba8sint" => F::Rgba8Sint,
+        "rgba16uint" => F::Rgba16Uint,
+        "rgba16sint" => F::Rgba16Sint,
+        "rgba16float" => F::Rgba16Float,
+        "r32uint" => F::R32Uint,
+        "r32sint" => F::R32Sint,
+        "r32float" => F::R32Float,
+        "rg32uint" => F::Rg32Uint,
+        "rg32sint" => F::Rg32Sint,
+        "rg32float" => F::Rg32Float,
+        "rgba32uint" => F::Rgba32Uint,
+        "rgba32sint" => F::Rgba32Sint,
+        "rgba32float" => F::Rgba32Float,
+        "bgra8unorm" => F::Bgra8Unorm,
+        _ => return None,
+    })
 }
 
 /// Exact material group layout for `bindings` (same visibilities and types that
@@ -186,6 +233,31 @@ pub fn layout_for(label: &str, bindings: &[ErasedBinding]) -> BindGroupLayoutDes
                     ty: BufferBindingType::Storage { read_only: false },
                     has_dynamic_offset: false,
                     min_binding_size: None,
+                },
+                count: None,
+            }),
+            ErasedBinding::Storage { binding, .. } => entries.push(BindGroupLayoutEntry {
+                binding: *binding,
+                visibility: ShaderStages::VERTEX | ShaderStages::FRAGMENT,
+                ty: BindingType::Buffer {
+                    ty: BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }),
+            ErasedBinding::StorageTexture {
+                binding,
+                format,
+                dim,
+                ..
+            } => entries.push(BindGroupLayoutEntry {
+                binding: *binding,
+                visibility: ShaderStages::VERTEX | ShaderStages::FRAGMENT,
+                ty: BindingType::StorageTexture {
+                    access: StorageTextureAccess::ReadOnly,
+                    format: *format,
+                    view_dimension: dim.view(),
                 },
                 count: None,
             }),
@@ -350,13 +422,28 @@ pub(crate) fn allocate_bindings<T: Asset>(
                     UnpreparedBindingResource::Sampler(SamplerBindingType::Filtering, sampler),
                 ));
             }
-            ErasedBinding::FragmentStorage { binding, buffer } => {
+            ErasedBinding::FragmentStorage { binding, buffer }
+            | ErasedBinding::Storage { binding, buffer } => {
                 let Some(b) = shader_buffers.get(*buffer) else {
                     return Err(PrepareAssetError::RetryNextUpdate(source));
                 };
                 resources.push((
                     *binding,
                     UnpreparedBindingResource::Buffer(b.buffer.clone()),
+                ));
+            }
+            ErasedBinding::StorageTexture {
+                binding,
+                dim,
+                image,
+                ..
+            } => {
+                let Some(img) = image.and_then(|id| images.get(id)) else {
+                    return Err(PrepareAssetError::RetryNextUpdate(source));
+                };
+                resources.push((
+                    *binding,
+                    UnpreparedBindingResource::TextureView(dim.view(), img.texture_view.clone()),
                 ));
             }
         }

@@ -49,8 +49,9 @@ pub struct MaterialConsumer {
 }
 
 /// Consumer entity of each asset of `M`.
+#[doc(hidden)]
 #[derive(Resource)]
-pub(crate) struct MaterialConsumers<M: Asset> {
+pub struct MaterialConsumers<M: Asset> {
     map: HashMap<AssetId<M>, Entity>,
     next: u32,
     _m: PhantomData<fn() -> M>,
@@ -87,10 +88,11 @@ pub(crate) fn sync_material_consumers<M: SurfaceMaterial>(
     );
 }
 
-/// The body of [`sync_material_consumers`] for any material type (2D uses it too):
-/// `name` in the label, the consumer's `stage` and the `reads` of each asset.
+/// The body of [`sync_material_consumers`] for any material type (2D and the dynamic material
+/// use it too): `name` in the label, the consumer's `stage` and the `reads` of each asset.
+#[doc(hidden)]
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn sync_consumers<M: Asset>(
+pub fn sync_consumers<M: Asset>(
     mut commands: Commands,
     mut events: MessageReader<AssetEvent<M>>,
     assets: Res<Assets<M>>,

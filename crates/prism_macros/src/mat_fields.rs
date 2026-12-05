@@ -114,6 +114,40 @@ pub fn generate(
         let (section, ty_expr, get, set) = match mfield.kind {
             MatKind::Param => {
                 let Some((t, conv)) = plain(ty, m) else {
+                    // A custom type: a struct of its members if it is a `#[derive(GpuType)]`
+                    // struct (decided where the type is known, with autoref specialization), left
+                    // out of the schema otherwise.
+                    if last_ident(ty).is_some() && !matches!(ty, Type::Array(_)) {
+                        let (range, ui) = param_meta(mfield.field);
+                        schema.push(quote! {
+                            {
+                                use #f::{NotAStruct as _, StructProbe as _};
+                                if let ::core::option::Option::Some(ty) =
+                                    (&&#f::Probe::<#ty>::new()).schema()
+                                {
+                                    __fields.push(#mf::FieldSchema {
+                                        name: #fstr,
+                                        section: #mf::Section::Params,
+                                        ty,
+                                        range: #range,
+                                        ui: #ui,
+                                    });
+                                }
+                            }
+                        });
+                        gets.push(quote! {
+                            #fstr => {
+                                use #f::{NotAStruct as _, StructProbe as _};
+                                (&&#f::Probe::<#ty>::new()).get(&self.#fid)
+                            }
+                        });
+                        sets.push(quote! {
+                            #fstr => {
+                                use #f::{NotAStruct as _, StructProbe as _};
+                                (&&#f::Probe::<#ty>::new()).set(&mut self.#fid, #fstr, value)
+                            }
+                        });
+                    }
                     continue;
                 };
                 if matches!(last_ident(ty), Some((n, _)) if n == "bool") {
@@ -192,7 +226,13 @@ pub fn generate(
             fstr.clone()
         };
         schema.push(quote! {
-            #mf::FieldSchema { name: #key, section: #section, ty: #ty_expr, range: #range, ui: #ui }
+            __fields.push(#mf::FieldSchema {
+                name: #key,
+                section: #section,
+                ty: #ty_expr,
+                range: #range,
+                ui: #ui,
+            });
         });
         gets.push(quote!(#key => ::core::option::Option::Some(#get),));
         sets.push(quote!(#key => #set,));
@@ -201,10 +241,13 @@ pub fn generate(
         #[automatically_derived]
         impl #mf::MatFields for #ident {
             fn mat_schema() -> #mf::MatSchema {
+                #[allow(unused_mut)]
+                let mut __fields = ::std::vec::Vec::new();
+                #(#schema)*
                 #mf::MatSchema {
                     name: #name,
                     type_path: ::core::any::type_name::<#ident>(),
-                    fields: ::std::vec![#(#schema),*],
+                    fields: __fields,
                 }
             }
             #[allow(unreachable_patterns)]

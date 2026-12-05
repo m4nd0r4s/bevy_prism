@@ -46,6 +46,14 @@ pub enum MatType {
     Bool,
     /// `GpuType` enum (variant by name).
     Enum(&'static [(&'static str, u32)]),
+    /// A `#[derive(GpuType)]` struct, read and written member by member (the members whose type
+    /// is a scalar, a vector or a matrix).
+    Struct {
+        /// The struct's name.
+        name: &'static str,
+        /// The editable members, in declaration order.
+        members: Vec<(&'static str, MatType)>,
+    },
     /// Texture (`Option<Handle<Image>>` if `optional`).
     Texture {
         /// Accepts `None`.
@@ -69,6 +77,7 @@ impl MatType {
             Self::Mat4 => "mat4",
             Self::Bool => "bool",
             Self::Enum(_) => "enum",
+            Self::Struct { .. } => "struct",
             Self::Texture { .. } => "texture",
             Self::Blend => "blend",
         }
@@ -98,6 +107,9 @@ pub enum MatValue {
     Bool(bool),
     /// Enum variant, by name.
     Enum(String),
+    /// The members of a struct param, by name (writing it changes the members it lists and
+    /// leaves the others; reading it lists every editable member).
+    Struct(Vec<(String, MatValue)>),
     /// Texture (`None` = no texture, only in `Option` fields).
     Texture(Option<Handle<Image>>),
     /// Blend.
@@ -150,6 +162,10 @@ impl MatValue {
             Self::Mat4(_) => MatType::Mat4,
             Self::Bool(_) => MatType::Bool,
             Self::Enum(_) => MatType::Enum(&[]),
+            Self::Struct(_) => MatType::Struct {
+                name: "",
+                members: Vec::new(),
+            },
             Self::Texture(_) => MatType::Texture { optional: true },
             Self::Blend(_) => MatType::Blend,
         }
@@ -179,6 +195,7 @@ impl MatValue {
             {
                 Self::Enum(n.clone())
             }
+            (MatType::Struct { .. }, Self::Struct(m)) => Self::Struct(m.clone()),
             (MatType::Texture { optional }, Self::Texture(h)) if h.is_some() || *optional => {
                 Self::Texture(h.clone())
             }
@@ -197,17 +214,20 @@ pub enum Section {
     Textures,
     /// `variants: ( .. )`.
     Variants,
+    /// `instances: ( .. )`: the defaults of a dynamic material's `#[instance]` values.
+    Instances,
     /// Top-level fields (`blend: ..`).
     Root,
 }
 
 impl Section {
-    /// Name in the file (`params`, `textures`, `variants`; `Root` has none).
+    /// Name in the file (`params`, `textures`, `variants`, `instances`; `Root` has none).
     pub fn key(self) -> Option<&'static str> {
         match self {
             Self::Params => Some("params"),
             Self::Textures => Some("textures"),
             Self::Variants => Some("variants"),
+            Self::Instances => Some("instances"),
             Self::Root => None,
         }
     }
@@ -473,6 +493,185 @@ pub mod __private {
     /// Type of a `GpuType` enum.
     pub fn enum_type<E: prism_gpu::GpuEnum>() -> MatType {
         MatType::Enum(E::VARIANTS)
+    }
+
+    // ---- struct `#[param]`s ----------------------------------------------------------------
+
+    /// What the generated code asks about a `#[param]` of a custom type, by autoref
+    /// specialization: a `#[derive(GpuType)]` struct answers with its members, any other type with
+    /// nothing (the field stays out of the schema).
+    pub struct Probe<T>(core::marker::PhantomData<fn() -> T>);
+
+    impl<T> Probe<T> {
+        /// The probe of `T`.
+        pub fn new() -> Self {
+            Self(core::marker::PhantomData)
+        }
+    }
+
+    impl<T> Default for Probe<T> {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
+    /// The answer for a type with no members to edit (found second).
+    pub trait NotAStruct<T> {
+        /// The type, if `T` is a struct.
+        fn schema(&self) -> Option<MatType> {
+            None
+        }
+        /// The value, if `T` is a struct.
+        fn get(&self, _: &T) -> Option<MatValue> {
+            None
+        }
+        /// Writes the value (not a struct: the field is not in the schema, so this is not reached).
+        fn set(&self, _: &mut T, name: &str, _: &MatValue) -> Result<Changed, MatSetError> {
+            Err(MatSetError::Unknown {
+                name: name.to_string(),
+                known: Vec::new(),
+            })
+        }
+    }
+
+    impl<T> NotAStruct<T> for Probe<T> {}
+
+    /// The answer for a `#[derive(GpuType)]` struct (found first).
+    pub trait StructProbe<T> {
+        /// The type.
+        fn schema(&self) -> Option<MatType>;
+        /// Every editable member.
+        fn get(&self, v: &T) -> Option<MatValue>;
+        /// Writes the members the value lists.
+        fn set(&self, slot: &mut T, name: &str, value: &MatValue) -> Result<Changed, MatSetError>;
+    }
+
+    /// A member's `MatType`, from its WGSL type and size.
+    fn member_type(wgsl: &str, size: usize) -> Option<MatType> {
+        Some(match (wgsl, size) {
+            ("f32", 4) => MatType::F32,
+            ("u32", 4) => MatType::U32,
+            ("i32", 4) => MatType::I32,
+            ("vec2<f32>", 8) => MatType::Vec2,
+            ("vec3<f32>", 12 | 16) => MatType::Vec3,
+            ("vec4<f32>", 16) => MatType::Vec4,
+            ("mat4x4<f32>", 64) => MatType::Mat4,
+            _ => return None,
+        })
+    }
+
+    fn read_member(bytes: &[u8], ty: &MatType) -> MatValue {
+        let f = |i: usize| f32::from_ne_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap());
+        match ty {
+            MatType::F32 => MatValue::F32(f(0)),
+            MatType::U32 => MatValue::U32(u32::from_ne_bytes(bytes[..4].try_into().unwrap())),
+            MatType::I32 => MatValue::I32(i32::from_ne_bytes(bytes[..4].try_into().unwrap())),
+            MatType::Vec2 => MatValue::Vec2(Vec2::new(f(0), f(1))),
+            MatType::Vec3 => MatValue::Vec3(Vec3::new(f(0), f(1), f(2))),
+            MatType::Vec4 => MatValue::Vec4(Vec4::new(f(0), f(1), f(2), f(3))),
+            _ => {
+                let mut m = [0.0f32; 16];
+                for (i, v) in m.iter_mut().enumerate() {
+                    *v = f(i);
+                }
+                MatValue::Mat4(Mat4::from_cols_array(&m))
+            }
+        }
+    }
+
+    /// Writes `value` into `out` (the member's bytes) if it has the member's type.
+    fn write_member(out: &mut [u8], ty: &MatType, value: &MatValue) -> bool {
+        let mut put = |floats: &[f32]| {
+            for (i, v) in floats.iter().enumerate() {
+                out[i * 4..i * 4 + 4].copy_from_slice(&v.to_ne_bytes());
+            }
+        };
+        match (ty, value) {
+            (MatType::F32, MatValue::F32(v)) => put(&[*v]),
+            (MatType::U32, MatValue::U32(v)) => out[..4].copy_from_slice(&v.to_ne_bytes()),
+            (MatType::I32, MatValue::I32(v)) => out[..4].copy_from_slice(&v.to_ne_bytes()),
+            (MatType::Vec2, MatValue::Vec2(v)) => put(&v.to_array()),
+            (MatType::Vec3, MatValue::Vec3(v)) => put(&v.to_array()),
+            (MatType::Vec4, MatValue::Vec4(v)) => put(&v.to_array()),
+            (MatType::Vec4, MatValue::Color(c)) => put(&[c.red, c.green, c.blue, c.alpha]),
+            (MatType::Mat4, MatValue::Mat4(m)) => put(&m.to_cols_array()),
+            _ => return false,
+        }
+        true
+    }
+
+    fn editable<T: prism_gpu::GpuStruct>() -> Vec<(prism_gpu::GpuMember, MatType)> {
+        T::members()
+            .into_iter()
+            .filter_map(|m| member_type(&m.wgsl, m.size).map(|t| (m, t)))
+            .collect()
+    }
+
+    impl<T: prism_gpu::GpuStruct> StructProbe<T> for &Probe<T> {
+        fn schema(&self) -> Option<MatType> {
+            let name = std::any::type_name::<T>()
+                .rsplit("::")
+                .next()
+                .unwrap_or("struct");
+            Some(MatType::Struct {
+                name,
+                members: editable::<T>()
+                    .into_iter()
+                    .map(|(m, ty)| (m.name, ty))
+                    .collect(),
+            })
+        }
+
+        fn get(&self, v: &T) -> Option<MatValue> {
+            let bytes = bytemuck::bytes_of(v);
+            Some(MatValue::Struct(
+                editable::<T>()
+                    .into_iter()
+                    .map(|(m, ty)| {
+                        (
+                            m.name.to_string(),
+                            read_member(&bytes[m.offset..m.offset + m.size], &ty),
+                        )
+                    })
+                    .collect(),
+            ))
+        }
+
+        fn set(&self, slot: &mut T, name: &str, value: &MatValue) -> Result<Changed, MatSetError> {
+            let MatValue::Struct(values) = value else {
+                return Err(type_error(
+                    name,
+                    &MatType::Struct {
+                        name: "struct",
+                        members: Vec::new(),
+                    },
+                    value,
+                ));
+            };
+            let members = editable::<T>();
+            let mut next = *slot;
+            let bytes = bytemuck::bytes_of_mut(&mut next);
+            for (member, v) in values {
+                let Some((m, ty)) = members.iter().find(|(m, _)| m.name == member) else {
+                    return Err(MatSetError::Unknown {
+                        name: format!("{name}.{member}"),
+                        known: members.iter().map(|(m, _)| m.name.to_string()).collect(),
+                    });
+                };
+                if !write_member(&mut bytes[m.offset..m.offset + m.size], ty, v) {
+                    return Err(MatSetError::Type {
+                        name: format!("{name}.{member}"),
+                        expected: ty.describe().to_string(),
+                        got: format!("{v:?}"),
+                    });
+                }
+            }
+            if bytemuck::bytes_of(&next) == bytemuck::bytes_of(slot) {
+                return Ok(Changed::No);
+            }
+            *slot = next;
+            Ok(Changed::Yes)
+        }
     }
 }
 

@@ -154,7 +154,7 @@ pub fn register_templates(world: &mut World, spec: SurfaceTemplateSpec, user: Ha
 
 /// Inserts the pending templates whose user module has already loaded, with the hooks
 /// (`vertex()`, `Varyings`) read from the source.
-pub(crate) fn flush_pending_templates(world: &mut World) {
+pub fn flush_pending_templates(world: &mut World) {
     let Some(pending) = world.get_resource::<PendingTemplates>() else {
         return;
     };

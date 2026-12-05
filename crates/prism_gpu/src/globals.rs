@@ -77,14 +77,25 @@ pub fn globals_module<G: MaterialGlobals>() -> String {
 
 /// Name of the def with the global's slot (`PRISM_GLOBAL_WEATHER`).
 pub fn globals_slot_def<G: MaterialGlobals>() -> String {
-    format!("PRISM_GLOBAL_{}", G::NAME.to_ascii_uppercase())
+    globals_slot_def_named(G::NAME)
+}
+
+/// [`globals_slot_def`] for a global known by its name (a dynamic material names its globals in
+/// data: `globals: ("weather")`).
+pub fn globals_slot_def_named(name: &str) -> String {
+    format!("PRISM_GLOBAL_{}", name.to_ascii_uppercase())
 }
 
 /// The two `UInt` defs that bind `G` at `@group(group) @binding(slot)`.
 pub fn globals_shader_defs<G: MaterialGlobals>(group: u32, slot: u32) -> [ShaderDefVal; 2] {
+    globals_shader_defs_named(G::NAME, group, slot)
+}
+
+/// [`globals_shader_defs`] for a global known by its name.
+pub fn globals_shader_defs_named(name: &str, group: u32, slot: u32) -> [ShaderDefVal; 2] {
     [
         ShaderDefVal::UInt(GLOBALS_GROUP_DEF.into(), group),
-        ShaderDefVal::UInt(globals_slot_def::<G>().into(), slot),
+        ShaderDefVal::UInt(globals_slot_def_named(name).into(), slot),
     ]
 }
 
@@ -115,6 +126,11 @@ pub fn globals_module_source<G: MaterialGlobals>() -> String {
 
 /// Stable handle (UUID derived from the name) of `G`'s `ShaderBuffer`.
 pub fn globals_handle<G: MaterialGlobals>() -> Handle<ShaderBuffer> {
+    globals_handle_named(G::NAME)
+}
+
+/// [`globals_handle`] for a global known by its name.
+pub fn globals_handle_named(name: &str) -> Handle<ShaderBuffer> {
     fn fnv(seed: u64, bytes: &[u8]) -> u64 {
         let mut h = seed;
         for b in bytes {
@@ -123,7 +139,7 @@ pub fn globals_handle<G: MaterialGlobals>() -> Handle<ShaderBuffer> {
         }
         h
     }
-    let key = format!("prism_globals/{}", G::NAME);
+    let key = format!("prism_globals/{name}");
     let hi = fnv(0xcbf2_9ce4_8422_2325, key.as_bytes());
     let lo = fnv(0x474c_4f42_414c_5321, key.as_bytes());
     Handle::Uuid(
