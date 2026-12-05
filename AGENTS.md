@@ -172,6 +172,10 @@ Measured (M4 Pro, 14 cores, clean `target/`, tests only): no features 640 s and 
 
 Flaky-test rule: a timing-dependent test counts frames or fixed steps, never wall-clock time (`TimeUpdateStrategy::ManualDuration`, `fixed_step_under_check` in examples); if a wall-clock threshold must stay, justify it in a comment. Do not export `BEVY_ASSET_ROOT` for the tests (it breaks `prism_asset`'s tests).
 
+## Worktrees and `CARGO_TARGET_DIR` (Prism)
+
+Cargo gives the workspace crates of two checkouts the same artifact names (dep-info paths are relative to the workspace root), so two worktrees that share one `CARGO_TARGET_DIR` overwrite each other's `prism_macros`/`prism_particles`/... and produce stale or foreign builds and odd failures (prism-3xc.21). The standard setup is therefore **one target dir per worktree: leave `CARGO_TARGET_DIR` unset** (cargo then uses `<worktree>/target`). `scripts/gate.sh` enforces it: it ignores an exported `CARGO_TARGET_DIR` and uses `./target` (`GATE_TARGET_DIR=<dir>` overrides on purpose), and it only deletes inside the repo. The cost is one build of Bevy's dependencies per worktree (about 3 minutes and a few GB with the lean profile above); remove a worktree's `target/` with the worktree. If a shared dir is unavoidable, give each worktree its own build dir for the intermediates (`[build] build-dir = "{workspace-root}/target-build"` in an untracked `.cargo/config.toml`, cargo 1.91+), which keeps the artifacts apart.
+
 ## Milestone rule (Prism)
 
 No milestone (tag `vX.Y.Z`) is closed with loose ends. Before tagging:

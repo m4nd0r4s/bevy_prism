@@ -15,6 +15,7 @@ All notable changes to Prism. The format follows [Keep a Changelog](https://keep
 
 - **Gate:** `scripts/gate.sh` runs the whole gate (the seven feature configs of tests, doctests, clippy, rustdoc, rustfmt on the changed files and every example under its script) with a disk guard, flaky-test retry and a summary table; see `AGENTS.md` (prism-3xc.22). It links Bevy dynamically and the dev profile has no debug info, so a config's `target/` is ~6 GB instead of ~28 GB and the full gate takes about 36 minutes.
 - **Timing-sensitive tests** no longer compare wall-clock time (`prewarm_no_hitch`, `shadow_views`, `vfx_sub_emitter`, `fixed_hz_and_fixed`, the `material2d` water check), and the VFX panel's commands skip a player despawned in the same frame (prism-3xc.18).
+- Worktrees: one target dir per worktree is the standard setup, enforced by the gate (prism-3xc.21).
 
 ## [0.6.0] — VFX & particles
 
