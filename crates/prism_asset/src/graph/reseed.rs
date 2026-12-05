@@ -71,18 +71,18 @@ pub fn reseed_material(
 /// the renderer**.
 ///
 /// A new definition (a new layout) has a new generated module, and Bevy hears of the module and
-/// of the material through two different events. When a file reloads, the material changes first
-/// and the module a frame later (`sync_defs` runs after the asset events), which is a frame where
-/// the new material is drawn with the old module: harmless while the new buffer is not smaller
-/// than the old one, and a wgpu validation error (the app quits) when it is. So the module is
-/// registered **here, before the material is replaced**: both events are sent in the same
-/// `PostUpdate` and extracted together. [`sync_defs`](crate::dynamic) then finds the definition
-/// registered and does nothing.
+/// of the material through two different events. `sync_defs` (`prism_asset::dynamic`) registers
+/// the definition of every new or reloaded asset **before** the asset events are flushed, so a
+/// file reload (prism-c9z.63) and the editor are both safe: the module's event and the
+/// material's go out in the same `PostUpdate` and are extracted together. This function does the
+/// same for a swap the editor makes, at the moment of the swap: the module is registered here,
+/// **before the material is replaced**, and `sync_defs` then finds the definition registered and
+/// does nothing.
 ///
 /// One case is left to `sync_defs`: another live asset still uses the module with the old
 /// definition (two materials of the same name with different layouts). Registering the new
 /// definition in place would break that one, so the new one is given a module of its own by the
-/// usual rename, a frame later.
+/// usual rename.
 pub fn swap_materials(
     world: &mut World,
     swaps: Vec<(AssetId<DynamicSurfaceMaterial>, DynamicSurfaceMaterial)>,

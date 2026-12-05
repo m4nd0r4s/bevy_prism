@@ -279,7 +279,9 @@ impl Plugin for DynamicSurfaceMaterial2dPlugin {
             .add_systems(
                 PostUpdate,
                 (
-                    sync_defs::<DynamicSurfaceMaterial2d>.after(bevy::asset::AssetEventSystems),
+                    sync_defs::<DynamicSurfaceMaterial2d>
+                        .before(bevy::asset::AssetEventSystems)
+                        .run_if(resource_changed::<Assets<DynamicSurfaceMaterial2d>>),
                     crate::dyn_user::sync_derived_user_modules
                         .after(prism_shader::ShaderGateSystems)
                         .before(prism_material::plugin::flush_pending_templates),

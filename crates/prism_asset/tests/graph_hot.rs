@@ -534,5 +534,54 @@ fn a_layout_change_converges() {
     gpu.preview_end(s);
 }
 
+/// A file reload (not the editor) that **shrinks** the uniform (prism-c9z.63): the new material
+/// (a smaller buffer) must never be drawn with the old generated module, for one frame or any.
+/// The module is registered before the asset events are sent, so the module's and the material's
+/// events reach the renderer together; a wgpu validation error ("buffer bound with size 16 where
+/// the shader expects 32") would make Bevy request an exit, which the loop below checks every
+/// frame.
+#[test]
+fn a_layout_that_shrinks_on_a_file_reload_never_draws_with_the_old_module() {
+    let Some((mut gpu, fs, h, s, before)) = dynamic("hot_shrink") else {
+        return;
+    };
+    let src = fs.read(DYN).unwrap();
+    // Both params go but one `f32`: the uniform shrinks from 32 bytes to 4.
+    let new = src
+        .replace(
+            "        Param(name: \"tint\", ty: Color, default: Rgba(0.62, 0.58, 0.52, 1.0)),\n",
+            "",
+        )
+        .replace("a: From(\"tint\", \"rgb\")", "a: Const((0.62, 0.58, 0.52))")
+        .replace(
+            "        (id: \"tint\", op: Property(\"tint\"), at: (0, 0)),\n",
+            "",
+        );
+    assert_ne!(new, src);
+    assert!(!new.contains("tint"), "{new}");
+    fs.modify(DYN, &new);
+    for frame in 0..90 {
+        gpu.update();
+        assert!(
+            gpu.app().should_exit().is_none(),
+            "the app asked to exit on frame {frame} of the reload: {:?}",
+            gpu.app().should_exit()
+        );
+    }
+    {
+        let a = gpu.world().resource::<Assets<DynamicSurfaceMaterial>>();
+        let m = a.get(&h).unwrap();
+        assert!(
+            m.get("tint").is_none(),
+            "the new, smaller layout is in effect"
+        );
+        assert!(m.get("gain").is_some());
+    }
+    let after = gpu.preview_capture(&s);
+    assert_eq!(after.width, before.width);
+    assert!(errors(&gpu).is_empty(), "{:?}", errors(&gpu));
+    gpu.preview_end(s);
+}
+
 #[allow(dead_code)]
 fn _keep(_: ShaderGateSystems, _: Tolerance) {}

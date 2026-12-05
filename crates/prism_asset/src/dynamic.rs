@@ -1462,25 +1462,28 @@ fn own_module<A: DynamicAsset>(
     Some(renamed)
 }
 
+/// Registers the definition of every dynamic asset that has one nobody registered yet (a new
+/// asset, a hot reload that changed the layout), giving it a module of its own when another live
+/// asset still uses the name with a different layout.
+///
+/// It runs **before** the asset events are flushed (`.before(AssetEventSystems)`, only when
+/// `Assets<A>` changed), and finds the assets by their definition, not by their events: a loader
+/// puts the new material into `Assets` in `PreUpdate`, the events are written in `PostUpdate`, and
+/// the generated module this registers is a `Shader` insert whose own event goes out with the same
+/// flush. So the renderer hears of the new material **and** of its module in the same frame. Run
+/// after the flush (as this once did, prism-c9z.63) the module's event came a frame later, and for
+/// that frame a material whose uniform had shrunk was drawn with the old module: a wgpu validation
+/// error ("buffer bound with size 12 where the shader expects 32") and Bevy quit.
 pub(crate) fn sync_defs<A: DynamicAsset>(world: &mut World) {
-    let events: Vec<AssetId<A>> = world
-        .resource_mut::<Messages<AssetEvent<A>>>()
-        .iter_current_update_messages()
-        .filter_map(|e| match e {
-            AssetEvent::Added { id } | AssetEvent::Modified { id } => Some(*id),
-            _ => None,
+    let registered = A::defs(world).by_name.clone();
+    let defs: Vec<(AssetId<A>, Arc<DynamicSurfaceDef>)> = world
+        .resource::<Assets<A>>()
+        .iter()
+        .filter_map(|(id, m)| {
+            let d = &m.material().def;
+            (registered.get(&d.module) != Some(&d.id)).then(|| (id, d.clone()))
         })
         .collect();
-    if events.is_empty() {
-        return;
-    }
-    let defs: Vec<(AssetId<A>, Arc<DynamicSurfaceDef>)> = {
-        let assets = world.resource::<Assets<A>>();
-        events
-            .iter()
-            .filter_map(|id| assets.get(*id).map(|m| (*id, m.material().def.clone())))
-            .collect()
-    };
     for (id, d) in defs {
         let d = match own_module::<A>(world, id, &d) {
             Some(renamed) => {
@@ -1560,7 +1563,9 @@ impl Plugin for DynamicSurfaceMaterialPlugin {
             .add_systems(
                 PostUpdate,
                 (
-                    sync_defs::<DynamicSurfaceMaterial>.after(bevy::asset::AssetEventSystems),
+                    sync_defs::<DynamicSurfaceMaterial>
+                        .before(bevy::asset::AssetEventSystems)
+                        .run_if(resource_changed::<Assets<DynamicSurfaceMaterial>>),
                     crate::dyn_instance::update_dynamic_instances
                         .after(sync_defs::<DynamicSurfaceMaterial>),
                     crate::dyn_user::sync_derived_user_modules
