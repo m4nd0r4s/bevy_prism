@@ -325,7 +325,7 @@ let rock: Handle<Rock> = asset_server.load("materials/rock.mat.ron");
 - Sections are anonymous structs `( name: value )`, not maps `{ .. }`.
 - Missing fields come from the parent and, last, from the type's `Default`. An unknown field is an error with file:line:column and a "did you mean" hint. A `parent` cycle (`a → b → a`) fails the load with the chain in the message.
 - Variants identical to the parent's = the same pipeline (`rock_mossy` compiles nothing new).
-- GPU fields (`#[storage]`, `#[storage_texture]`, `#[instance]`, params that are `GpuType` structs) don't come from the file: they keep their `Default`.
+- A `#[param]` that is a `#[derive(GpuType)]` struct **does** come from the file, member by member: `params: ( tone: (warm: 0.25, cool: (0.1, 0.2, 0.3)) )` sets those two members and leaves the others as they are (the members that are scalars, vectors or matrices; an array or a nested struct member keeps the value of the `Default`). The inspector and save-back read and write it the same way, and a member that is not in the struct is an error with a "did you mean". `#[storage]`, `#[storage_texture]` and `#[instance]` fields don't come from the file: they keep their `Default`.
 
 **Without a Rust type:** with `shader:` instead of `type:`, the file becomes a `DynamicSurfaceMaterial` (plugin `DynamicSurfaceMaterialPlugin`, component `DynamicMaterial3d`). The param types come from the literal (`2.0` is `f32`, `(1.0, 2.0)` is `vec2`, `Rgba(..)` is a color; integers are `U32(8)`/`I32(-1)`), and the `prism_generated::<name>` module (name = `name:` or the shader's file name) is generated just like the derive's. At runtime, `material.set("moss_amount", 0.9)` changes the value without a new pipeline. The root of a dynamic file also takes `model: Lit | Unlit | Custom | Toon | Foliage | Cloth` (see [lighting](lighting.md)), `cull`, `blend` and the booleans `reads_scene_color`, `prepass`, `shadows` and `oit`, the same as the `#[material(..)]` attributes. For example, a water that reads the scene color:
 
@@ -341,7 +341,47 @@ let rock: Handle<Rock> = asset_server.load("materials/rock.mat.ron");
 )
 ```
 
-The flags are part of the definition (a different one is another pipeline family), and a child file can override its parent's. A dynamic material with `reads_scene_color: true` and `prepass: true` logs the same warning as the derive. These keys are an error in a typed file (the type's attributes decide). There is one generated module per name: two live dynamic materials with the same name and different definitions produce a warning listing both files (`DynamicDefs::conflicts`), and the second one draws with the first one's layout; give one of them a different `name:`.
+The flags are part of the definition (a different one is another pipeline family), and a child file can override its parent's. A dynamic material with `reads_scene_color: true` and `prepass: true` logs the same warning as the derive. These keys are an error in a typed file (the type's attributes decide).
+
+**The rest of `#[material(..)]`** is a root key too (prism-c9z.22): `double_sided`, `fog`, `depth_write` and `depth_test` (booleans), `render_method: Auto | Forward | Deferred`, `sort_bias: 2.0` and `features: (clearcoat, anisotropy, transmission, subsurface)` (`features: ()` turns them off in a child). The derive's rules hold: a custom lighting model (`Custom`, `Toon`, `Foliage`, `Cloth`) takes no `features` and is always forward. "Save as" writes the keys that differ from the defaults.
+
+### Data in a dynamic material
+
+A dynamic file declares **every kind of data** a typed material has, each with a typed twin and an exact (0/255) comparison in `prism_asset/tests/dynamic_data.rs`:
+
+```ron
+(
+    shader: "materials/rock.wesl",
+    globals: ("weather"),                      // globals(Weather): the name of the MaterialGlobals
+    params: (
+        roughness: 0.5,
+        to_world: Mat4((1.0, 0.0, 0.0, 0.0), (0.0, 1.0, 0.0, 0.0), (0.0, 0.0, 1.0, 0.0), (0.0, 0.0, 0.0, 1.0)),
+    ),
+    textures: (
+        albedo: "textures/rock.png",           // texture_2d
+        sky: Cube("textures/sky.ktx2"),        // texture_cube; Cube(None) to set it later
+        volume: D3(None),                      // texture_3d
+        atlas: D2Array(None),                  // texture_2d_array
+        field: Storage("rgba8unorm"),          // a texture a kernel writes, read with textureLoad
+    ),
+    variants: (
+        triplanar: true,
+        quality: Enum(Medium, (Low, Medium, High)),   // the value, then the variants
+    ),
+    instances: ( wetness: 0.0, shade: (1.0, 1.0, 1.0, 1.0) ),   // per entity
+)
+```
+
+- **Per-entity values** (`#[instance]`): `instances:` declares the fields and their default. The shader reads `<name>::instance_at(in.tag).wetness`, and an entity sets its own with the `DynamicInstance` component (`DynamicInstance::new().with("wetness", 0.8)`; `DynamicMaterial3d` requires it, an empty one means "all defaults"). The values of every entity of a definition live in one array buffer, so the entities that share a material and a mesh stay one draw. Changing an entity's material moves its values; a layout change re-encodes every entity. Not in a 2D material.
+- **Textures of every kind**: `Cube`, `D3` and `D2Array` wrap the path (or `None`), like `#[texture(dim = "cube")]` over an `Option<Handle<Image>>`; `HAS_<NAME>` works for them. `Storage("rgba8unorm")` (and `Storage3d`) is `#[storage_texture(read, ..)]` over a `GpuTexture`: the file only declares it, you set the kernel's image in code (`material.set("field", Some(tex.0.clone()))`), and the material becomes a **consumer** of the image in the compute graph, so the kernel that writes it runs before the draw in the same frame.
+- **Enum variants**: `Enum(Medium, (Low, Medium, High))` defines the def `QUALITY` (the index) and one flag per variant, `QUALITY_LOW`, `QUALITY_MEDIUM`, `QUALITY_HIGH`, exactly as a `GpuType` enum gives them; a child file overrides the value with `quality: High`.
+- **`globals`**: the material binds the named `MaterialGlobals` buffer at 110, 111, .. (the module `bevy_prism::globals::<name>` comes from `add_material_globals::<T>()`).
+- **Matrix params**: `Mat4(c0, c1, c2, c3)`, each column `(x, y, z, w)`. A typed `Mat4` param accepts the same form or a bare tuple of four columns.
+- **Declaration order is binding order**: the uniform is binding 0, a sampled texture takes two slots (texture and sampler) and a storage texture one, in the order they are declared, as the derive numbers a struct's fields.
+
+A child file may set values and images by name; it cannot change the kind of what its parent declared (`textures: ( sky: D3(None) )` over a `Cube` is an error).
+
+**One module per definition.** The module is `prism_generated::<name>` (name = `name:` or the shader's file name). When two live dynamic materials have the same name and different layouts, **both draw correctly**: the first keeps `prism_generated::<name>` and the second is generated into `prism_generated::<name>__<id>`, drawing with a copy of its user module whose import is rewritten (`import prism_generated::<name>__<id> as <name>;`). Write `import prism_generated::<name>;` on a line of its own in the user module (a braced import cannot be rewritten). A graph's preview material is the same graph in the module `<name>__preview`.
 
 **2D:** the same files exist for `SurfaceMaterial2d`, `SpriteSurface` and a dynamic 2D material (`DynamicSurfaceMaterial2d`, `DynamicMaterial2d`): see the [2D guide](2d.md) §4.
 

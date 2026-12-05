@@ -44,7 +44,7 @@ Graph(
     version: 1,                  // the format; a newer one is an error that says to update Prism
     kind: Surface,               // the contract it targets
     contract: "surface@1",       // the compile target pin
-    name: "moss_stone",          // prism_generated::moss_stone
+    name: "moss_stone",          // prism_generated::moss_stone (optional: the file's stem, `moss_stone`)
     host: None,                  // "rock": a Rust type owns the layout; the properties only describe what is read
     settings: (model: Lit, blend: Opaque, cull: Back, double_sided: false, prepass: true, shadows: true),
     properties: [                // the layout, in declaration order
@@ -66,11 +66,12 @@ Graph(
 - **Constants** use the `.mat.ron` grammar: `2.0` is an `f32`, `(0.0, 1.0, 0.0)` a `vec3`, `I32(4)` and `U32(8)` integers (a bare `4` is an error), `Rgba(r, g, b, a)` a linear color (`Srgba`, `Srgb` and `Hex("#rrggbb")` are converted when read).
 - **`label`** names the variable (and the node's title); `at` is the canvas position and never reaches the compiler. Groups, comments and reroutes are editor state.
 - **Errors** name the line and suggest: `unknown op `Mull` (did you mean `Mul`?)`, `unknown field `contarct` in the graph`, a bare integer, a default that does not fit its type.
-- **Properties**: `Param`, `Texture` and `Variant` work in a dynamic material today; `Instance` and `Global` parse and compile, but a dynamic material cannot hold them yet.
+- **Properties** become the layout of the material, and every kind works in a graph-owned (dynamic) material: `Param` (`F32`, `U32`, `I32`, `Vec2`..`Vec4`, `Color` and `Mat4`, a matrix default is `Mat4((x, y, z, w), (..), (..), (..))`), `Texture` (`D2`, `D3`, `Cube` and `D2Array`), `Variant` (a `Bool`, `U32` or `I32`, or an enum: `Variant(name: "quality", values: ["Low", "Medium", "High"], default: Medium)`), `Instance` (a value per entity) and `Global` (a `MaterialGlobals` buffer). See "Data" in section 3.
+- **Settings** besides the ones above: `fog`, `depth_write`, `depth_test`, `render_method: Auto | Forward | Deferred`, `sort_bias`, `reads_scene_color`, `oit`, and `features: [clearcoat, anisotropy, transmission, subsurface]`, which turn on the `SurfaceOutput` ports of the same names (a connected `clearcoat` port without `features: [clearcoat]` is a warning: the value would be ignored). They reach the material's definition exactly as the `.mat.ron` root keys do.
 
 ## 3. What a graph can do
 
-**Nodes.** The compiler knows 93 **intrinsics**, written as operators and builtins (no call), and every annotated function of the WESL libraries is a **library node** (`Call("bevy_prism::noise::fbm3")`): 311 nodes in all, listed by category with their ports in [`shader-graph-nodes.md`](shader-graph-nodes.md). The basic set of proposal §2.4.1 is complete:
+**Nodes.** The compiler knows 100 **intrinsics**, written as operators and builtins (no call), and every annotated function of the WESL libraries is a **library node** (`Call("bevy_prism::noise::fbm3")`): 318 nodes in all, listed by category with their ports in [`shader-graph-nodes.md`](shader-graph-nodes.md). The basic set of proposal §2.4.1 is complete:
 
 | Group | Nodes |
 |---|---|
@@ -93,6 +94,16 @@ Graph(
 **Static switches**: `StaticSwitch("TRIPLANAR && !MOSSY")` has an `on` and an `off` input and becomes a `var` assigned in two `@if` blocks, in the `rock.wesl` style. Nodes used by one branch live in its block; switches with the same condition share their blocks.
 
 **Escape hatch**: `Expression("a * 2.0", F32)` is one WESL expression over the inputs `a` to `d`, pasted as written.
+
+**Data** (session G4). A graph-owned material holds everything a typed one does, and `graph_data.pgraph` (`prism_asset/tests/graph_data.rs`) draws exactly what its hand-written twin draws:
+
+- **`Instance(name, ty, default)`** is a value per entity: `Property("wetness")` compiles to `<module>::instance_at(in.tag).wetness`, and each entity sets its own with `DynamicInstance::new().with("wetness", 0.8)` (the default is what an entity that does not set it reads). The entities that share the material and the mesh stay one draw.
+- **Textures of every dimension**: `SampleTexture2d(tex, uv)`, `SampleTextureCube(tex, dir)`, `SampleTexture3d(tex, uvw)` and `SampleTexture2dArray(tex, uv, layer)` (`layer` is an `I32`, `Const(I32(2))`), each with a `Level` form (`SampleTextureCubeLevel`, ..) that takes a `level` and works in any stage; the others are fragment-only like `textureSample`. A texture of one dimension does not feed a sample of another (`graph::type`).
+- **`Global(name, fields)`** reads a `MaterialGlobals` (`#[globals(name = "dd_wind")]` on the Rust type, `add_material_globals::<T>()` on the app). The graph does not see the Rust struct, so it lists the members it reads: `Global(name: "dd_wind", fields: [(name: "strength", ty: F32)])`. `Property("dd_wind")` then has one output per member (`From("wind", "strength")`) and the module imports `bevy_prism::globals::dd_wind::dd_wind` once.
+- **Enum variants**: `StaticSwitchEnum("quality")` has one input per variant, named like the variant (`in: (Low: .., Medium: .., High: ..)`) and compiles to nested `StaticSwitch`es over `QUALITY_LOW`, `QUALITY_MEDIUM`, ..: the last variant is the `else`, because exactly one flag is true. A missing input, a name that is not a variant and a property that is not an enum are errors that list the variants.
+- **A matrix param** is a `Mat4` property: `Mul(From("m"), From("tint"))` multiplies it by a vector.
+
+**Names.** A graph's `name` is optional and defaults to the file's stem; two graphs with the same `name` and different layouts both draw (each in a module of its own, see "Errors and hot reload"); a **preview** material is the graph in the module `<name>__preview` (`DynamicSurfaceMaterial::previewed`), so the editor can draw it next to the live one.
 
 ## 4. Subgraphs
 
@@ -277,8 +288,10 @@ error[graph::type]: `Mul` input `b` takes `f32` or a float vector, but is connec
 
 They are raised as `ShaderError` (so the Errors panel, the overlay and "Open ..." work) and kept in the `GraphDiagnostics` resource. A bad edit never reaches the pipeline cache: the loader fails, the last good shader keeps drawing. Errors of the generated text that naga or the binding validation find later are mapped to the node through the source map.
 
+**One module per definition** (prism-c9z.11). The generated module is `prism_generated::<name>`. Two live materials with the same name and different layouts used to conflict (the second drew with the first's layout and a warning); now the second is generated into `prism_generated::<name>__<id>` and draws with a copy of the compiled text whose `import prism_generated::<name>;` says `import prism_generated::<name>__<id> as <name>;` (the copy follows the original when it changes, and the gate protects it like any shader). Nothing changes for a name used once, and `DynamicDefs::conflicts` is gone.
+
 What an edit costs (pipelines rebuilt): **moving a node, a comment or a group: 0**; editing a param default, or a value in a `.mat.ron`: 0; the echo of the editor's own save: 0; editing a constant or a wire: 1, the same as editing a `.wesl` today.
 
 ## 10. Not yet
 
-The data a dynamic material cannot hold yet (G4), the editor (G5, G6), previews (G7), post and particle graphs (G8: the particle blocks are `@stage(compute)` nodes already), "Convert to code", "Publish as node" and the rock demo (G9). A graph that uses what is not built yet says so with a `graph::contract` or `graph::stage` error that names the chain or the session.
+The editor (G5, G6), previews (G7), post and particle graphs (G8: the particle blocks are `@stage(compute)` nodes already), "Convert to code", "Publish as node" and the rock demo (G9). `#[storage]` buffers (buffer nodes, with compute graphs, v0.8.0), a storage texture as a graph property (a typed or dynamic `.mat.ron` has `Storage("rgba8unorm")`), `StaticSwitchEnum` inside a subgraph or a shared light graph, and the instance array on the `GpuInstances` path. A graph that uses what is not built yet says so with a `graph::contract` or `graph::stage` error that names the chain or the session.
