@@ -433,3 +433,51 @@ fn the_light_can_be_a_param_so_that_rotating_it_costs_no_compile() {
 
 #[allow(dead_code)]
 fn _keep(_: NodePreview) {}
+
+/// The example graph of the thumbnails (`graph_editor`'s texture-effect chain): canonical, it
+/// compiles, and every node that has a value has a thumbnail.
+#[test]
+fn the_example_chain_is_canonical_and_every_node_has_a_thumbnail() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../bevy_prism/assets/materials/graph_preview/texture_chain.pgraph");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let g = parse(&text).unwrap();
+    let canonical = write(&g);
+    if update() && canonical != text {
+        std::fs::write(&path, &canonical).unwrap();
+        println!("updated {}", path.display());
+    } else {
+        assert_eq!(canonical, text, "{} is not canonical", path.display());
+    }
+    let live = compile(
+        &g,
+        &lib(),
+        &CompileOptions {
+            path: "materials/graph_preview/texture_chain.pgraph".into(),
+            ..Default::default()
+        },
+    );
+    assert!(live.ok(), "{:#?}", live.diagnostics);
+    let ids: Vec<String> = g
+        .nodes
+        .iter()
+        .filter(|n| !n.op.is_output() && !matches!(n.op, prism_nodes::Op::Property(_)))
+        .map(|n| n.id.clone())
+        .collect();
+    let c = compile(
+        &g,
+        &lib(),
+        &CompileOptions {
+            path: "materials/graph_preview/texture_chain.pgraph".into(),
+            mode: Mode::Preview(ids.clone()),
+            ..Default::default()
+        },
+    );
+    assert!(c.ok(), "{:#?}", c.diagnostics);
+    assert!(
+        c.previews.iter().all(|p| p.ready()),
+        "{:?}",
+        c.previews.iter().filter(|p| !p.ready()).collect::<Vec<_>>()
+    );
+    assert_eq!(c.previews.len(), ids.len());
+}

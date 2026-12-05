@@ -16,6 +16,12 @@
 //! and checks by pixels that the sphere turns red, that five undos bring the grey one back exactly
 //! and five redos the red one. `PRISM_INSPECTOR_SHOTS=<folder>` saves the screenshots.
 //!
+//! The script then opens `materials/graph_preview/texture_chain.pgraph` (a texture-effect chain
+//! on `textures/bricks.png`) and checks the thumbnails (session G7): every node with a value
+//! shows its own output, the eye in a title bar closes and opens one, the size button makes one
+//! large, "Preview this node" puts a node's value on the material sphere of the Nodes tab, and
+//! the global switch turns them all off.
+//!
 //! `PRISM_GRAPH_BENCH=1` (in `--release`) measures the canvas's cost: `support/graph_editor_bench.rs`.
 use bevy::prelude::*;
 use bevy_prism::example::{ExampleCaptureCamera, ExampleCheck, PrismExamplePlugin};
@@ -71,6 +77,13 @@ fn setup(
         Mesh3d(meshes.add(Sphere::new(1.4).mesh().uv(96, 48))),
         DynamicMaterial3d(graph),
         Transform::from_xyz(0.0, 1.4, 0.0),
+    ));
+    // The texture-effect chain of the thumbnails: its material has a texture, so each node's
+    // thumbnail shows its own output on that texture's real UVs.
+    commands.spawn((
+        Mesh3d(meshes.add(Sphere::new(0.7).mesh().uv(48, 24))),
+        DynamicMaterial3d(server.load(script::CHAIN_MATERIAL)),
+        Transform::from_xyz(-3.0, 0.7, 0.5),
     ));
     commands.spawn((
         Mesh3d(meshes.add(Plane3d::default().mesh().size(14.0, 8.0))),

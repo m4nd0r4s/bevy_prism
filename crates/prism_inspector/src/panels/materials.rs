@@ -294,14 +294,20 @@ pub struct PreviewNode;
 pub(crate) fn preview_sync(
     ui: Res<InspectorUi>,
     model: Res<InspectorModel>,
+    previews: Res<prism_inspector_core::graph::GraphPreviews>,
     mut sent: Local<Option<Option<UntypedAssetId>>>,
     mut out: MessageWriter<InspectorCommand>,
 ) {
-    let want = (ui.open && ui.panel == Panel::Materials)
-        .then_some(ui.material)
-        .flatten()
-        // Only a material the model lists (the selection can outlive the asset).
-        .filter(|id| model.materials.iter().any(|m| m.id == *id));
+    let want = match (ui.open, ui.panel) {
+        (true, Panel::Materials) => ui
+            .material
+            // Only a material the model lists (the selection can outlive the asset).
+            .filter(|id| model.materials.iter().any(|m| m.id == *id)),
+        // The Nodes tab shares the scene: the graph's material, or the node being previewed
+        // (a preview material is not in the model, and does not need to be).
+        (true, Panel::Nodes) => previews.sphere_target(),
+        _ => None,
+    };
     if *sent != Some(want) {
         *sent = Some(want);
         out.write(InspectorCommand::PreviewMaterial(want));

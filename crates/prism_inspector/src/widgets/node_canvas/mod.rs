@@ -46,7 +46,7 @@ use prism_nodes::Ty;
 
 use self::geom::NodeBox;
 pub use self::palette::{Palette, PaletteRequest};
-pub use self::sync::NodeBadge;
+pub use self::sync::{EyeIcon, NodeBadge, ThumbPicture};
 pub use self::wire::{GridMaterial, WireMaterial};
 use super::style::InspectorFonts;
 
@@ -419,11 +419,14 @@ pub(crate) fn build(app: &mut App) {
     // The widget works without the inspector's model (the widget tests add only the widgets
     // plugin): an empty editor, and the command message it sends.
     app.init_resource::<prism_inspector_core::graph::GraphEditor>()
+        .init_resource::<prism_inspector_core::graph::GraphPreviews>()
         .add_message::<prism_inspector_core::graph::NodesPanelCommand>()
+        .add_message::<prism_inspector_core::graph::PreviewCommand>()
         .add_systems(
             PostUpdate,
             (
                 sync::sync_canvas,
+                sync::report_previews,
                 sync::sync_overlays,
                 palette::sync_palette,
                 controls::sync_controls,

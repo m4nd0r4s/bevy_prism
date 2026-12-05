@@ -21,7 +21,9 @@ use bevy::picking::events::{
 use bevy::picking::pointer::PointerButton;
 use bevy::prelude::*;
 use bevy::text::EditableText;
-use prism_inspector_core::graph::{GraphEditor, NodesPanelCommand, Source, Target};
+use prism_inspector_core::graph::{
+    GraphEditor, GraphPreviews, NodesPanelCommand, PreviewCommand, Source, Target,
+};
 
 use super::geom::{self, Hit};
 use super::palette::{Palette, PaletteRequest};
@@ -142,7 +144,11 @@ pub(super) fn on_press(
         Picked::Comment(i) | Picked::CommentResize(i) => {
             out.write(NodesPanelCommand::SelectComment { index: Some(*i) });
         }
-        Picked::Input(..) | Picked::Output(..) => {}
+        Picked::Input(..)
+        | Picked::Output(..)
+        | Picked::Eye(_)
+        | Picked::ThumbSize(_)
+        | Picked::ThumbShape(_) => {}
     }
     c.press = Some(Press {
         view,
@@ -152,11 +158,15 @@ pub(super) fn on_press(
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn on_click(
     ev: On<PointerClick>,
     mut canvases: Query<&mut NodeCanvas>,
     mut palettes: Query<&mut Palette>,
     mut out: MessageWriter<NodesPanelCommand>,
+    editor: Res<GraphEditor>,
+    previews: Option<Res<GraphPreviews>>,
+    mut preview_out: MessageWriter<PreviewCommand>,
 ) {
     if ev.original_event_target() != ev.entity {
         return;
@@ -183,6 +193,49 @@ pub(super) fn on_click(
                 });
                 c.press = None;
                 return;
+            }
+            // The preview's buttons: the eye, the size and the shape of a thumbnail.
+            if let Some(p) = c.press.clone()
+                && let Some(session) = editor.current()
+                && let Some(previews) = previews.as_deref()
+            {
+                let path = session.path.clone();
+                let node_of = |id: &str| session.graph.node(id);
+                match &p.pick {
+                    Picked::Eye(id) => {
+                        if let Some(n) = node_of(id) {
+                            preview_out.write(PreviewCommand::SetNodeVisible {
+                                path,
+                                node: id.clone(),
+                                visible: !previews.eye(&session.path, &session.graph, n),
+                            });
+                        }
+                        c.press = None;
+                        return;
+                    }
+                    Picked::ThumbSize(id) => {
+                        preview_out.write(PreviewCommand::SetNodeSize {
+                            path,
+                            node: id.clone(),
+                            size: previews.size(&session.path, id).toggled(),
+                        });
+                        c.press = None;
+                        return;
+                    }
+                    Picked::ThumbShape(id) => {
+                        if let Some(n) = node_of(id) {
+                            let look = previews.look(&session.path, &session.graph, n);
+                            preview_out.write(PreviewCommand::SetNodeShape {
+                                path,
+                                node: id.clone(),
+                                shape: look.shape.toggled(),
+                            });
+                        }
+                        c.press = None;
+                        return;
+                    }
+                    _ => {}
+                }
             }
             // A click on a node that was selected already: just it (or off, with Shift).
             if let Some(p) = c.press.take()
@@ -306,6 +359,8 @@ pub(super) fn on_drag_start(
             },
             None => Gesture::Idle,
         },
+        // The preview's buttons are clicks, not drags.
+        Picked::Eye(_) | Picked::ThumbSize(_) | Picked::ThumbShape(_) => Gesture::Idle,
         Picked::Wire(_) | Picked::Empty => Gesture::Marquee {
             from: press.view,
             extend: press.extend,
@@ -328,6 +383,12 @@ pub(crate) enum Picked {
     Output(Source, Option<prism_nodes::Ty>),
     Input(Target),
     Node(String),
+    /// The eye in a node's title bar.
+    Eye(String),
+    /// The size button of a node's thumbnail.
+    ThumbSize(String),
+    /// The shape button of a node's thumbnail.
+    ThumbShape(String),
     Wire(Target),
     Group(usize),
     Comment(usize),
@@ -345,6 +406,9 @@ fn picked(c: &NodeCanvas, hit: &Hit) -> Picked {
             Picked::Input(Target::new(&c.boxes[*n].id, &c.boxes[*n].inputs[*i].name))
         }
         Hit::Node(n) => Picked::Node(c.boxes[*n].id.clone()),
+        Hit::Eye(n) => Picked::Eye(c.boxes[*n].id.clone()),
+        Hit::ThumbSize(n) => Picked::ThumbSize(c.boxes[*n].id.clone()),
+        Hit::ThumbShape(n) => Picked::ThumbShape(c.boxes[*n].id.clone()),
         Hit::Wire(w) => Picked::Wire(c.wire_list[*w].to.clone()),
         Hit::Group(i) => Picked::Group(*i),
         Hit::Comment(i) => Picked::Comment(*i),

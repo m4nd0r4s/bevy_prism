@@ -14,6 +14,10 @@ use prism_nodes::edit::Accepts;
 pub const NODE_W: f32 = 180.0;
 /// Height of the title bar.
 pub const HEADER_H: f32 = 26.0;
+/// Where the preview's eye sits in the title bar: its distance from the right edge.
+pub const EYE_FROM_RIGHT: f32 = 16.0;
+/// Side of the small buttons on a thumbnail (size and shape).
+pub const THUMB_BTN: f32 = 14.0;
 /// Height of a port row.
 pub const ROW_H: f32 = 24.0;
 /// Space under the last row.
@@ -116,6 +120,11 @@ pub struct NodeBox {
     pub pos: Vec2,
     /// Size.
     pub size: Vec2,
+    /// The eye of the preview, in the title bar: its center, relative to the top left corner
+    /// (`None`: the node has no eye).
+    pub eye: Option<Vec2>,
+    /// The thumbnail slot under the ports, relative to the top left corner (`None`: eye closed).
+    pub thumb: Option<Rect>,
     /// The input ports, top to bottom.
     pub inputs: Vec<PortView>,
     /// The output ports.
@@ -134,6 +143,21 @@ pub fn node_height(rows: usize, collapsed: bool) -> f32 {
 /// Where row `i` has its port, relative to the node's top left corner.
 pub fn row_y(i: usize) -> f32 {
     HEADER_H + (i as f32 + 0.5) * ROW_H
+}
+
+/// The size and shape buttons of a thumbnail slot `thumb` (relative to the node): the top right
+/// corner of the picture, the size button left of the shape button.
+pub fn thumb_buttons(thumb: Rect) -> (Rect, Rect) {
+    let top = thumb.min.y + 2.0;
+    let shape = Rect::from_corners(
+        Vec2::new(thumb.max.x - 2.0 - THUMB_BTN, top),
+        Vec2::new(thumb.max.x - 2.0, top + THUMB_BTN),
+    );
+    let size = Rect::from_corners(
+        Vec2::new(shape.min.x - 2.0 - THUMB_BTN, top),
+        Vec2::new(shape.min.x - 2.0, top + THUMB_BTN),
+    );
+    (size, shape)
 }
 
 impl NodeBox {
@@ -174,6 +198,12 @@ pub enum Hit {
     Input(usize, usize),
     /// A node's body or title.
     Node(usize),
+    /// The eye in a node's title bar.
+    Eye(usize),
+    /// The size button of a node's thumbnail.
+    ThumbSize(usize),
+    /// The shape button of a node's thumbnail.
+    ThumbShape(usize),
     /// A wire (index into the wire list).
     Wire(usize),
     /// The title bar of a group's frame (index into the group list).
@@ -252,7 +282,25 @@ pub fn hit_test_frames(
             }
         }
     }
+    // The eye is in the title bar (it stays when the node is collapsed); the size and shape
+    // buttons are on the picture under the ports.
+    let eye_r = 9.0_f32.max(7.0 / zoom);
     for (n, b) in nodes.iter().enumerate().rev() {
+        if let Some(eye) = b.eye
+            && (b.pos + eye).distance(p) <= eye_r
+        {
+            return Hit::Eye(n);
+        }
+        if !collapsed && let Some(t) = b.thumb {
+            let (size, shape) = thumb_buttons(t);
+            let local = p - b.pos;
+            if size.contains(local) {
+                return Hit::ThumbSize(n);
+            }
+            if shape.contains(local) {
+                return Hit::ThumbShape(n);
+            }
+        }
         if b.rect(collapsed).contains(p) {
             return Hit::Node(n);
         }
@@ -385,6 +433,8 @@ mod tests {
         NodeBox {
             id: id.into(),
             pos,
+            eye: None,
+            thumb: None,
             size: Vec2::new(NODE_W, node_height(inputs.max(outputs), false)),
             inputs: port(inputs, 0.0),
             outputs: port(outputs, NODE_W),

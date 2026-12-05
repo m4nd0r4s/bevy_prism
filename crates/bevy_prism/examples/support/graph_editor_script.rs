@@ -11,7 +11,9 @@
 //! 6. a wire dragged from the Mul to `base_color` replaces the one from the property: the
 //!    material turns red (the shader was rebuilt from the edited graph);
 //! 7. five Cmd+Z bring the grey sphere back, **exactly**; five Cmd+Shift+Z the red one;
-//! 8. `Esc` closes the overlay.
+//! 8. a texture-effect chain on a real texture, with a thumbnail on every node, the eye of a
+//!    node, the size button, "Preview this node" on the material sphere and the global switch;
+//! 9. `Esc` closes the overlay.
 //!
 //! `PRISM_INSPECTOR_SHOTS=<folder>` saves a PNG of the window at the interesting steps.
 
@@ -33,14 +35,19 @@ use bevy::ui_widgets::ValueChange;
 use bevy_prism::example::{ExampleCaptureCamera, ExampleCaptures, mean_color, world_to_capture};
 use bevy_prism::inspector::panels::nodes::{NodesUi, NodesUiCommand};
 use bevy_prism::inspector::widgets::node_canvas::controls::NodeControl;
+use bevy_prism::inspector::widgets::node_canvas::geom;
 use bevy_prism::inspector::widgets::{NodeCanvas, Palette};
 use bevy_prism::inspector::{InspectorUiCommand, Panel};
 use bevy_prism::inspector_core::graph::{
-    ControlTarget, GraphEditor, NodesPanelCommand, PgraphIndex, problems,
+    ControlTarget, GraphEditor, GraphPreviews, NodesPanelCommand, PgraphIndex, PreviewCommand,
+    ThumbSize, problems,
 };
 use prism_nodes::{Lit, Wire};
 
 pub const GRAPH: &str = "materials/graph_editor.pgraph";
+/// The texture-effect chain of the thumbnails, and the instance that gives it a texture.
+pub const CHAIN: &str = "materials/graph_preview/texture_chain.pgraph";
+pub const CHAIN_MATERIAL: &str = "materials/graph_preview/texture_chain.mat.ron";
 
 type Step = Box<dyn Fn(&mut World) + Send + Sync>;
 
@@ -271,6 +278,13 @@ fn edge(world: &World, node: &str, port: &str) -> Option<String> {
 
 fn build(s: &mut EditorScript) {
     let mut add = |wait: u32, f: Step| s.steps.push_back((wait, f));
+    // The thumbnails have their own steps at the end: the earlier ones draw the compact boxes.
+    add(
+        1,
+        Box::new(|w| {
+            w.write_message(PreviewCommand::SetEnabled(false));
+        }),
+    );
     // 1. The tab lists the graph; opening it shows it.
     add(
         4,
@@ -756,6 +770,175 @@ fn build(s: &mut EditorScript) {
                 );
             });
             shot(w, "shader-graph-editor-groups");
+        }),
+    );
+    // 13. The thumbnails (session G7): a texture-effect chain with a thumbnail on every node.
+    add(
+        6,
+        Box::new(|w| {
+            w.write_message(PreviewCommand::SetEnabled(true));
+            w.write_message(NodesPanelCommand::Open { path: CHAIN.into() });
+        }),
+    );
+    add(
+        20,
+        Box::new(|w| {
+            let v = viewport(w).unwrap();
+            if let Some(mut c) = w.get_mut::<NodeCanvas>(v) {
+                c.request_frame_all();
+            }
+        }),
+    );
+    add(
+        90,
+        Box::new(|w| {
+            let (tiles, status) = {
+                let p = w.resource::<GraphPreviews>();
+                (p.tiles().len(), format!("{:?}", p.status()))
+            };
+            with_script(w, |s, _| {
+                s.ok(
+                    tiles >= 9,
+                    format!(
+                        "a texture chain has a thumbnail on every node ({tiles} tiles, {status})"
+                    ),
+                );
+            });
+            shot(w, "shader-graph-preview-chain");
+        }),
+    );
+    // The eye of `blend`, clicked: its tile goes, the others stay.
+    add(
+        6,
+        Box::new(|w| {
+            let spot = {
+                let c = canvas(w);
+                c.boxes
+                    .iter()
+                    .find(|b| b.id == "blend")
+                    .and_then(|b| b.eye.map(|e| c.to_view(b.pos + e)))
+            };
+            with_script(w, |s, _| s.ok(spot.is_some(), "a node has an eye in its title bar"));
+            if let Some(p) = spot {
+                press(w, p, PointerButton::Primary);
+                click(w, p, PointerButton::Primary, false);
+            }
+        }),
+    );
+    add(
+        24,
+        Box::new(|w| {
+            let (closed, tiles) = {
+                let p = w.resource::<GraphPreviews>();
+                (p.opts(CHAIN, "blend").visible == Some(false), p.tiles().len())
+            };
+            with_script(w, |s, _| {
+                s.ok(
+                    closed && tiles >= 8,
+                    format!("the eye closed `blend`'s thumbnail ({tiles} left)"),
+                );
+            });
+            let spot = {
+                let c = canvas(w);
+                c.boxes
+                    .iter()
+                    .find(|b| b.id == "blend")
+                    .and_then(|b| b.eye.map(|e| c.to_view(b.pos + e)))
+            };
+            if let Some(p) = spot {
+                press(w, p, PointerButton::Primary);
+                click(w, p, PointerButton::Primary, false);
+            }
+        }),
+    );
+    // The size button of `sample`: its thumbnail becomes large (a 128 px tile for the atlas).
+    add(
+        30,
+        Box::new(|w| {
+            let reopened = w.resource::<GraphPreviews>().opts(CHAIN, "blend").visible == Some(true);
+            with_script(w, |s, _| s.ok(reopened, "the eye opens it again"));
+            let spot = {
+                let c = canvas(w);
+                c.boxes.iter().find(|b| b.id == "sample").and_then(|b| {
+                    b.thumb.map(|t| c.to_view(b.pos + geom::thumb_buttons(t).0.center()))
+                })
+            };
+            if let Some(p) = spot {
+                press(w, p, PointerButton::Primary);
+                click(w, p, PointerButton::Primary, false);
+            }
+        }),
+    );
+    add(
+        40,
+        Box::new(|w| {
+            let (large, px) = {
+                let p = w.resource::<GraphPreviews>();
+                (p.opts(CHAIN, "sample").size == Some(ThumbSize::Large), p.tile_px())
+            };
+            with_script(w, |s, _| {
+                s.ok(
+                    large && px == 128,
+                    format!("the size button made `sample` large ({px} px tiles)"),
+                );
+            });
+            shot(w, "shader-graph-preview-large");
+        }),
+    );
+    // "Preview this node": the Nodes tab's sphere shows the posterized value.
+    add(
+        6,
+        Box::new(|w| {
+            w.write_message(PreviewCommand::SetNodeSize {
+                path: CHAIN.into(),
+                node: "sample".into(),
+                size: ThumbSize::Small,
+            });
+            w.write_message(PreviewCommand::PreviewNode { node: Some("post".into()) });
+            scroll_tab(w, 100_000.0);
+        }),
+    );
+    add(
+        60,
+        Box::new(|w| {
+            let (node, own) = {
+                let p = w.resource::<GraphPreviews>();
+                (p.sphere_target(), p.sphere_error().map(str::to_string))
+            };
+            let live = {
+                let mut q = w.query::<(&bevy_prism::prelude::DynamicMaterial3d, &Transform)>();
+                q.iter(w).next().map(|(m, _)| m.0.id().untyped())
+            };
+            with_script(w, |s, _| {
+                s.ok(
+                    node.is_some() && own.is_none() && node != live,
+                    format!("Preview this node puts the node on the sphere ({own:?})"),
+                );
+            });
+            shot(w, "shader-graph-preview-node");
+        }),
+    );
+    // The global switch.
+    add(
+        4,
+        Box::new(|w| {
+            w.write_message(PreviewCommand::PreviewNode { node: None });
+            w.write_message(PreviewCommand::SetEnabled(false));
+        }),
+    );
+    add(
+        20,
+        Box::new(|w| {
+            let tiles = w.resource::<GraphPreviews>().tiles().len();
+            with_script(w, |s, _| s.ok(tiles == 0, "the global switch turns every thumbnail off"));
+            w.write_message(PreviewCommand::SetEnabled(true));
+        }),
+    );
+    add(
+        30,
+        Box::new(|w| {
+            let tiles = w.resource::<GraphPreviews>().tiles().len();
+            with_script(w, |s, _| s.ok(tiles >= 9, format!("and on again ({tiles} tiles)")));
         }),
     );
     // 8. Esc closes the overlay.

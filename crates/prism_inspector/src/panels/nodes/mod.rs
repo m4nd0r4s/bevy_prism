@@ -11,6 +11,7 @@
 //! sessions put in the tab (the selected node's controls, Problems, Code, the material preview,
 //! Save), and the overlay's header has a slot for its buttons ([`NodesOverlay::tools`]).
 
+mod preview;
 mod tools;
 
 use bevy::feathers::tokens;
@@ -19,10 +20,14 @@ use bevy::prelude::*;
 use bevy::ui::Checked;
 use bevy::ui_widgets::{Activate, ValueChange};
 use prism_inspector_core::graph::{
-    GraphEditor, NodesPanelCommand, PgraphIndex, RescanPgraph, Session,
+    GraphEditor, GraphPreviews, NodesPanelCommand, PgraphIndex, PreviewCommand, RescanPgraph,
+    Session,
 };
 use prism_nodes::Graph;
 
+pub use self::preview::{
+    PreviewStatusText, SPHERE_PX, SizeButtonText, SphereText, SphereViewport, ThumbsCheckbox,
+};
 pub use self::tools::{CodeLineText, NodesTools, SaveStatusText, ToolsStatusText};
 use super::save_as::{self, SaveKind};
 use super::{InspectorUi, Panel, fill_list};
@@ -179,6 +184,7 @@ pub(crate) fn attach(world: &mut World) {
     };
     let fonts = world.resource::<InspectorFonts>().clone();
     let mut q = bevy::ecs::world::CommandQueue::default();
+    let sections;
     {
         let mut c = Commands::new(&mut q, world);
         c.spawn((
@@ -265,7 +271,7 @@ pub(crate) fn attach(world: &mut World) {
             ))
             .id()
         };
-        let sections = NodesSections {
+        sections = NodesSections {
             node: section(&mut c, "node controls"),
             properties: section(&mut c, "properties"),
             settings: section(&mut c, "settings"),
@@ -277,6 +283,7 @@ pub(crate) fn attach(world: &mut World) {
         c.entity(detail).insert(sections);
     }
     q.apply(world);
+    preview::attach(world, sections);
 }
 
 /// Row `row` of the list activated: opens that graph.
@@ -444,6 +451,32 @@ fn build_overlay(world: &mut World) {
                         text: "Note".into(),
                     });
                 }
+            },
+        );
+        button(&mut c, tools, "Previews", false).observe(
+            |_: On<Activate>,
+             previews: Res<GraphPreviews>,
+             mut out: MessageWriter<PreviewCommand>| {
+                out.write(PreviewCommand::SetEnabled(!previews.enabled));
+            },
+        );
+        button(&mut c, tools, "Preview node", false).observe(
+            |_: On<Activate>,
+             editor: Res<GraphEditor>,
+             previews: Res<GraphPreviews>,
+             mut out: MessageWriter<PreviewCommand>| {
+                // Start previewing the selected node on the material sphere, or stop.
+                let node = editor.current().and_then(|s| {
+                    (s.selection.nodes.len() == 1)
+                        .then(|| s.selection.nodes.iter().next().cloned())
+                        .flatten()
+                });
+                out.write(PreviewCommand::PreviewNode {
+                    node: match (&previews.sphere_node, node) {
+                        (Some(cur), Some(n)) if *cur == n => None,
+                        (_, n) => n,
+                    },
+                });
             },
         );
         button(&mut c, tools, "Frame all (A)", false).observe(
@@ -679,5 +712,5 @@ pub(crate) fn build(app: &mut App) {
             )
                 .chain(),
         )
-        .add_systems(PostUpdate, tools::update_tools);
+        .add_systems(PostUpdate, (tools::update_tools, preview::update_preview));
 }

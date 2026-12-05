@@ -148,6 +148,20 @@ pub enum NodeSlot {
     Unavailable(String),
 }
 
+/// What the canvas draws for a node's preview: the eye, the slot, the size and the shape.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NodeLook {
+    /// The eye in the title bar: `None` for a node with no value (an output, a reroute), else
+    /// whether it is open.
+    pub eye: Option<bool>,
+    /// What the slot under the ports shows.
+    pub slot: NodeSlot,
+    /// The size of the thumbnail.
+    pub size: ThumbSize,
+    /// What the thumbnail is drawn on.
+    pub shape: ThumbShape,
+}
+
 /// Whether the thumbnails work for the open graph.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum ThumbStatus {
@@ -298,6 +312,10 @@ pub struct GraphPreviews {
     pub sphere_node: Option<String>,
     /// What the previews did.
     pub stats: PreviewStats,
+    /// Grows whenever what a node box draws for its preview can have changed (the canvas
+    /// rebuilds its boxes on it).
+    pub generation: u64,
+    look_key: u64,
     active: bool,
     continuous: bool,
     sphere_wanted: bool,
@@ -333,6 +351,8 @@ impl Default for GraphPreviews {
             light: Vec2::splat(51.3),
             sphere_node: None,
             stats: PreviewStats::default(),
+            generation: 0,
+            look_key: 0,
             active: false,
             continuous: false,
             sphere_wanted: false,
@@ -540,11 +560,80 @@ impl GraphPreviews {
         self.sphere_error.as_deref()
     }
 
+    /// Everything the canvas draws for `node`'s preview.
+    pub fn look(
+        &self,
+        path: &str,
+        graph: &prism_nodes::Graph,
+        node: &prism_nodes::Node,
+    ) -> NodeLook {
+        let has_eye = !node.op.is_output() && !matches!(node.op, Op::Reroute);
+        let chain = self
+            .compiled
+            .as_ref()
+            .filter(|c| c.path == path)
+            .and_then(|c| c.previews.iter().find(|p| p.node == node.id))
+            .and_then(|p| match &p.state {
+                PreviewState::Ready { chain, .. } => Some(*chain),
+                PreviewState::Unavailable(_) => None,
+            })
+            .unwrap_or(PreviewChain::Surface);
+        let slot = if has_eye {
+            self.slot(path, graph, node)
+        } else {
+            NodeSlot::Off
+        };
+        // A graph with no thumbnails says why once (in the tab), not on every node.
+        let slot = match slot {
+            NodeSlot::Unavailable(_) if matches!(self.status, ThumbStatus::Unsupported(_)) => {
+                NodeSlot::Off
+            }
+            other => other,
+        };
+        NodeLook {
+            eye: (has_eye && !matches!(self.status, ThumbStatus::Unsupported(_)))
+                .then(|| self.enabled && self.eye(path, graph, node)),
+            slot,
+            size: self.size(path, &node.id),
+            shape: self.shape(path, graph, node, chain),
+        }
+    }
+
+    fn bump_if_changed(&mut self) {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        format!(
+            "{:?}{:?}{:?}{}{}",
+            self.status,
+            self.tiles(),
+            self.previews(),
+            self.tile_px,
+            self.enabled
+        )
+        .hash(&mut h);
+        let key = h.finish();
+        if key != self.look_key {
+            self.look_key = key;
+            self.generation += 1;
+        }
+    }
+
     fn state(&mut self, path: &str) -> &mut GraphState {
         self.graphs.entry(path.to_string()).or_default()
     }
 
     fn apply(&mut self, cmd: PreviewCommand) {
+        if matches!(
+            cmd,
+            PreviewCommand::SetEnabled(_)
+                | PreviewCommand::SetCap(_)
+                | PreviewCommand::SetDefaultSize(_)
+                | PreviewCommand::SetNodeVisible { .. }
+                | PreviewCommand::SetNodeSize { .. }
+                | PreviewCommand::SetNodeShape { .. }
+        ) {
+            self.generation += 1;
+        }
         match cmd {
             PreviewCommand::SetActive(a) => self.active = a,
             PreviewCommand::SetSphere(w) => self.sphere_wanted = w,
@@ -1232,6 +1321,7 @@ pub(crate) fn update_previews(world: &mut World) {
         if !have_session {
             p.sphere = None;
         }
+        p.bump_if_changed();
         world.insert_resource(p);
         return;
     }
@@ -1256,6 +1346,7 @@ pub(crate) fn update_previews(world: &mut World) {
     if sphere_wanted {
         sphere(world, &mut p, open.as_ref(), &env, now);
     }
+    p.bump_if_changed();
     world.insert_resource(p);
 }
 

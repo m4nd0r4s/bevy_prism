@@ -14,8 +14,9 @@ use bevy::ui::{ComputedNode, UiTransform};
 use bevy::window::PrimaryWindow;
 use prism_asset::NodeLibrary;
 use prism_inspector_core::graph::{
-    Control, ControlKind, ControlTarget, GraphEditor, PgraphIndex, Session, Source, Target,
-    edit_env, node_controls, wires_of,
+    Control, ControlKind, ControlTarget, GraphEditor, GraphPreviews, NodeLook, NodeSlot,
+    PgraphIndex, PreviewCommand, Session, Source, Target, ThumbShape, ThumbSize, edit_env,
+    node_controls, wires_of,
 };
 use prism_nodes::edit::{Accepts, InPort, short_ty};
 use prism_nodes::{Lit, Node as GNode, Op, Ty, Wire};
@@ -33,7 +34,7 @@ use crate::widgets::style::InspectorFonts;
 #[derive(Default)]
 pub(crate) struct SyncState {
     /// `(path, revision, library generation, index generation)` the layout was built for.
-    built: Option<(String, u64, u64, u64)>,
+    built: Option<(String, u64, u64, u64, u64)>,
     nodes: HashMap<String, NodeEntry>,
     wires: HashMap<Target, WireEntry>,
     wires_key: Option<WiresKey>,
@@ -83,6 +84,74 @@ struct NodeInfo {
     controls: Vec<BoxControl>,
     /// Ports that have a problem.
     bad_ports: Vec<String>,
+    /// The preview's eye in the title bar (`None`: the node has no value), open or closed.
+    eye: Option<bool>,
+    /// What the slot under the ports shows.
+    preview: PreviewInfo,
+}
+
+/// What a node box shows under its ports for its preview (part of the box's signature).
+#[derive(Debug, Clone, PartialEq)]
+enum PreviewInfo {
+    /// No slot.
+    Off,
+    /// Wanted, not drawn yet.
+    Pending { large: bool, sphere: bool },
+    /// The tile: its rectangle in the atlas image (pixels).
+    Tile {
+        rect: [i32; 4],
+        large: bool,
+        sphere: bool,
+    },
+    /// No thumbnail, and why.
+    Why(String),
+}
+
+impl PreviewInfo {
+    fn of(look: &NodeLook) -> Self {
+        let (large, sphere) = (
+            look.size == ThumbSize::Large,
+            look.shape == ThumbShape::Sphere,
+        );
+        match &look.slot {
+            NodeSlot::Off => PreviewInfo::Off,
+            NodeSlot::Pending => PreviewInfo::Pending { large, sphere },
+            NodeSlot::Tile { rect } => PreviewInfo::Tile {
+                rect: [
+                    rect.min.x as i32,
+                    rect.min.y as i32,
+                    rect.max.x as i32,
+                    rect.max.y as i32,
+                ],
+                large,
+                sphere,
+            },
+            NodeSlot::Unavailable(why) => PreviewInfo::Why(why.clone()),
+        }
+    }
+
+    /// The side of the picture (canvas units), when there is one.
+    fn side(&self) -> Option<f32> {
+        match self {
+            PreviewInfo::Pending { large, .. } | PreviewInfo::Tile { large, .. } => {
+                Some(if *large {
+                    ThumbSize::Large.logical_px()
+                } else {
+                    ThumbSize::Small.logical_px()
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// The slot's size, `None` when there is none.
+    fn slot_size(&self) -> Option<Vec2> {
+        match self {
+            PreviewInfo::Off => None,
+            PreviewInfo::Why(_) => Some(Vec2::new(NODE_W - 16.0, 40.0)),
+            _ => self.side().map(Vec2::splat),
+        }
+    }
 }
 
 /// Where a control sits in the box.
@@ -241,6 +310,7 @@ fn describe(
     outs: &[prism_nodes::edit::OutPort],
     lib: &prism_nodes::NodeLibrary,
     selected: bool,
+    look: &NodeLook,
 ) -> (NodeBox, NodeInfo) {
     let inputs: Vec<&InPort> = ins.iter().filter(|p| !p.hidden).collect();
     let rows = inputs.len().max(outs.len());
@@ -275,10 +345,26 @@ fn describe(
             controls.push(BoxControl { control: c, slot });
         }
     }
+    let preview = PreviewInfo::of(look);
+    let base_rows = rows + extra;
+    let slot = preview.slot_size();
+    let slot_top = geom::HEADER_H + base_rows.max(1) as f32 * geom::ROW_H;
     let mut b = NodeBox {
         id: node.id.clone(),
         pos: Vec2::new(node.at.0, node.at.1),
-        size: Vec2::new(NODE_W, geom::node_height(rows + extra, false)),
+        size: Vec2::new(
+            NODE_W,
+            geom::node_height(base_rows, false) + slot.map_or(0.0, |s| s.y + 4.0),
+        ),
+        eye: look
+            .eye
+            .map(|_| Vec2::new(NODE_W - geom::EYE_FROM_RIGHT, geom::HEADER_H * 0.5)),
+        thumb: slot.map(|s| {
+            Rect::from_corners(
+                Vec2::new(8.0, slot_top + 2.0),
+                Vec2::new(8.0 + s.x, slot_top + 2.0 + s.y),
+            )
+        }),
         inputs: Vec::new(),
         outputs: Vec::new(),
     };
@@ -368,6 +454,8 @@ fn describe(
         value,
         controls,
         bad_ports,
+        eye: look.eye,
+        preview,
     };
     (b, info)
 }
@@ -447,6 +535,7 @@ fn spawn_node(
     b: &NodeBox,
     info: &NodeInfo,
     collapsed: bool,
+    atlas: Option<&Handle<Image>>,
 ) -> (Entity, Entity) {
     let border = match (info.selected, info.diag) {
         (_, 2) => Color::srgb(0.95, 0.3, 0.3),
@@ -518,7 +607,10 @@ fn spawn_node(
                     justify_content: JustifyContent::Center,
                     align_items: AlignItems::Center,
                     border_radius: BorderRadius::MAX,
-                    ..abs(NODE_W - BORDER * 2.0 - 22.0, 4.0)
+                    ..abs(
+                        NODE_W - BORDER * 2.0 - 22.0 - if info.eye.is_some() { 24.0 } else { 0.0 },
+                        4.0,
+                    )
                 },
                 BackgroundColor(color),
                 Pickable::IGNORE,
@@ -532,6 +624,60 @@ fn spawn_node(
             Pickable::IGNORE,
             ChildOf(badge),
         ));
+    }
+    // The preview's eye: open (an eye with a pupil) or closed (a line). Its hit zone is on the
+    // CPU (`geom::hit_test`), like everything else on the canvas.
+    if let Some(open) = info.eye {
+        let center =
+            Vec2::new(NODE_W - geom::EYE_FROM_RIGHT, geom::HEADER_H * 0.5) - Vec2::splat(BORDER);
+        let ink = if open {
+            Color::srgb(0.92, 0.95, 1.0)
+        } else {
+            Color::srgb(0.55, 0.58, 0.66)
+        };
+        if open {
+            let eye = commands
+                .spawn((
+                    Node {
+                        width: Val::Px(15.0),
+                        height: Val::Px(10.0),
+                        border: UiRect::all(Val::Px(1.5)),
+                        border_radius: BorderRadius::MAX,
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        ..abs(center.x - 7.5, center.y - 5.0)
+                    },
+                    BorderColor::all(ink),
+                    Pickable::IGNORE,
+                    EyeIcon,
+                    ChildOf(header),
+                ))
+                .id();
+            commands.spawn((
+                Node {
+                    width: Val::Px(4.5),
+                    height: Val::Px(4.5),
+                    border_radius: BorderRadius::MAX,
+                    ..default()
+                },
+                BackgroundColor(ink),
+                Pickable::IGNORE,
+                ChildOf(eye),
+            ));
+        } else {
+            commands.spawn((
+                Node {
+                    width: Val::Px(15.0),
+                    height: Val::Px(2.0),
+                    border_radius: BorderRadius::MAX,
+                    ..abs(center.x - 7.5, center.y - 1.0)
+                },
+                BackgroundColor(ink),
+                Pickable::IGNORE,
+                EyeIcon,
+                ChildOf(header),
+            ));
+        }
     }
     // Everything under the title bar collapses with it.
     let body = commands
@@ -673,7 +819,173 @@ fn spawn_node(
             ChildOf(body),
         ));
     }
+    if let Some(t) = b.thumb {
+        spawn_thumb(commands, fonts, body, t, &info.preview, atlas);
+    }
     (root, body)
+}
+
+/// Marks the eye icon of a node (a test finds it).
+#[derive(Component)]
+pub struct EyeIcon;
+
+/// Marks the picture of a node's thumbnail (its `ImageNode` shows the tile).
+#[derive(Component)]
+pub struct ThumbPicture;
+
+/// The preview slot under the ports: the tile (or a placeholder, or the reason there is none)
+/// with the size and shape buttons on its corner.
+fn spawn_thumb(
+    commands: &mut Commands,
+    fonts: &InspectorFonts,
+    body: Entity,
+    t: Rect,
+    info: &PreviewInfo,
+    atlas: Option<&Handle<Image>>,
+) {
+    let size = t.size();
+    // Relative to the body (see `place_controls`).
+    let frame = Node {
+        width: Val::Px(size.x),
+        height: Val::Px(size.y),
+        border: UiRect::all(Val::Px(1.0)),
+        border_radius: BorderRadius::all(Val::Px(3.0)),
+        overflow: Overflow::clip(),
+        ..abs(t.min.x - BORDER, t.min.y - geom::HEADER_H)
+    };
+    let dim = Color::srgb(0.62, 0.65, 0.72);
+    let slot = commands
+        .spawn((
+            frame,
+            BackgroundColor(Color::srgb(0.085, 0.09, 0.105)),
+            BorderColor::all(Color::srgb(0.07, 0.07, 0.09)),
+            Pickable::IGNORE,
+            ChildOf(body),
+        ))
+        .id();
+    match info {
+        PreviewInfo::Tile { rect, .. } => {
+            if let Some(image) = atlas {
+                commands.spawn((
+                    ThumbPicture,
+                    ImageNode {
+                        image: image.clone(),
+                        rect: Some(Rect::new(
+                            rect[0] as f32,
+                            rect[1] as f32,
+                            rect[2] as f32,
+                            rect[3] as f32,
+                        )),
+                        ..default()
+                    },
+                    Node {
+                        width: Val::Percent(100.0),
+                        height: Val::Percent(100.0),
+                        ..default()
+                    },
+                    Pickable::IGNORE,
+                    ChildOf(slot),
+                ));
+            }
+        }
+        PreviewInfo::Pending { .. } => {
+            commands.spawn((
+                Text::new("…"),
+                font(fonts, 14.0, true, false),
+                TextColor(dim),
+                abs(size.x * 0.5 - 6.0, size.y * 0.5 - 10.0),
+                Pickable::IGNORE,
+                ChildOf(slot),
+            ));
+        }
+        PreviewInfo::Why(why) => {
+            commands.spawn((
+                Text::new(format!("no thumbnail: {why}")),
+                font(fonts, 9.5, false, false),
+                TextColor(dim),
+                TextLayout {
+                    linebreak: LineBreak::WordBoundary,
+                    ..default()
+                },
+                Node {
+                    width: Val::Px(size.x - 8.0),
+                    ..abs(4.0, 3.0)
+                },
+                Pickable::IGNORE,
+                ChildOf(slot),
+            ));
+        }
+        PreviewInfo::Off => {}
+    }
+    // The size and the shape buttons, on the picture (not on the reason).
+    if matches!(info, PreviewInfo::Tile { .. } | PreviewInfo::Pending { .. }) {
+        let (size_btn, shape_btn) = geom::thumb_buttons(t);
+        let (large, sphere) = match info {
+            PreviewInfo::Tile { large, sphere, .. } | PreviewInfo::Pending { large, sphere } => {
+                (*large, *sphere)
+            }
+            _ => (false, false),
+        };
+        let btn_bg = Color::srgba(0.05, 0.05, 0.07, 0.72);
+        let ink = Color::srgb(0.9, 0.93, 1.0);
+        let at = |r: Rect| {
+            let local = r.min - t.min - Vec2::splat(1.0);
+            abs(local.x, local.y)
+        };
+        let b1 = commands
+            .spawn((
+                Node {
+                    width: Val::Px(geom::THUMB_BTN),
+                    height: Val::Px(geom::THUMB_BTN),
+                    border_radius: BorderRadius::all(Val::Px(3.0)),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    ..at(size_btn)
+                },
+                BackgroundColor(btn_bg),
+                Pickable::IGNORE,
+                ChildOf(slot),
+            ))
+            .id();
+        commands.spawn((
+            Text::new(if large { "L" } else { "S" }),
+            font(fonts, 9.5, true, false),
+            TextColor(ink),
+            Pickable::IGNORE,
+            ChildOf(b1),
+        ));
+        let b2 = commands
+            .spawn((
+                Node {
+                    width: Val::Px(geom::THUMB_BTN),
+                    height: Val::Px(geom::THUMB_BTN),
+                    border_radius: BorderRadius::all(Val::Px(3.0)),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    ..at(shape_btn)
+                },
+                BackgroundColor(btn_bg),
+                Pickable::IGNORE,
+                ChildOf(slot),
+            ))
+            .id();
+        commands.spawn((
+            Node {
+                width: Val::Px(8.0),
+                height: Val::Px(8.0),
+                border: UiRect::all(Val::Px(1.5)),
+                border_radius: if sphere {
+                    BorderRadius::MAX
+                } else {
+                    BorderRadius::all(Val::Px(1.0))
+                },
+                ..default()
+            },
+            BorderColor::all(ink),
+            Pickable::IGNORE,
+            ChildOf(b2),
+        ));
+    }
 }
 
 /// The default color of a group frame (sRGB).
@@ -871,6 +1183,7 @@ pub(crate) fn sync_canvas(
     mut canvases: Query<(&mut NodeCanvas, Option<&ComputedNode>)>,
     mut nodes: Query<&mut Node>,
     mut materials: ResMut<Assets<WireMaterial>>,
+    previews: Option<Res<GraphPreviews>>,
 ) {
     let Some(fonts) = fonts else { return };
     let fonts = &*fonts;
@@ -939,7 +1252,14 @@ pub(crate) fn sync_canvas(
         }
         let lib_gen = library.as_ref().map_or(0, |l| l.generation());
         let idx_gen = index.as_ref().map_or(0, |i| i.generation);
-        let key = (session.path.clone(), session.revision, lib_gen, idx_gen);
+        let prev_gen = previews.as_ref().map_or(0, |p| p.generation);
+        let key = (
+            session.path.clone(),
+            session.revision,
+            lib_gen,
+            idx_gen,
+            prev_gen,
+        );
         let collapsed = c.collapsed();
         let rebuilt = c.sync.built.as_ref() != Some(&key);
         if rebuilt {
@@ -956,7 +1276,24 @@ pub(crate) fn sync_canvas(
                 let ins = session.inputs_in(&n.id, &env, &store);
                 let outs = session.outputs_in(&n.id, &env, &store);
                 let selected = session.selection.nodes.contains(&n.id);
-                described.push(describe(session, n, &ins, &outs, &env.library, selected));
+                let look = match &previews {
+                    Some(p) => p.look(&session.path, &session.graph, n),
+                    None => NodeLook {
+                        eye: None,
+                        slot: NodeSlot::Off,
+                        size: ThumbSize::Small,
+                        shape: ThumbShape::Quad,
+                    },
+                };
+                described.push(describe(
+                    session,
+                    n,
+                    &ins,
+                    &outs,
+                    &env.library,
+                    selected,
+                    &look,
+                ));
             }
             // Selected nodes are drawn last (on top) and hit first.
             described.sort_by_key(|(_, i)| i.selected);
@@ -1023,8 +1360,15 @@ pub(crate) fn sync_canvas(
                         if let Some(e) = old {
                             commands.entity(e.entity).despawn();
                         }
-                        let (entity, body) =
-                            spawn_node(&mut commands, fonts, canvas_e, b, info, collapsed);
+                        let (entity, body) = spawn_node(
+                            &mut commands,
+                            fonts,
+                            canvas_e,
+                            b,
+                            info,
+                            collapsed,
+                            previews.as_ref().and_then(|p| p.image()),
+                        );
                         c.sync.nodes.insert(
                             b.id.clone(),
                             NodeEntry {
@@ -1231,6 +1575,67 @@ pub(crate) fn sync_canvas(
                 c.set_view(z, o);
             }
         }
+    }
+}
+
+/// Tells the previews whether the canvas is open and which nodes it shows: those whose boxes touch
+/// the view (a quarter of it more on every side, so a small pan does not compile), the selection
+/// first and then the nearest to the center. Nothing is shown while the nodes are collapsed to
+/// their title bars.
+pub(crate) fn report_previews(
+    canvases: Query<&NodeCanvas>,
+    editor: Res<GraphEditor>,
+    mut sent_active: Local<Option<bool>>,
+    mut sent_view: Local<Option<(String, Vec<String>)>>,
+    mut out: MessageWriter<PreviewCommand>,
+) {
+    let Some(c) = canvases.iter().next() else {
+        return;
+    };
+    let session = editor.current();
+    let active = c.active && session.is_some();
+    if *sent_active != Some(active) {
+        *sent_active = Some(active);
+        out.write(PreviewCommand::SetActive(active));
+    }
+    let (Some(session), true) = (session, active) else {
+        return;
+    };
+    if c.size.x < 1.0 || c.size.y < 1.0 || c.path.as_deref() != Some(session.path.as_str()) {
+        return;
+    }
+    let mut nodes: Vec<String> = Vec::new();
+    if !c.collapsed() {
+        let view = geom::visible(c.size, c.zoom, c.offset);
+        let grow = view.size() * 0.25;
+        let view = Rect::from_corners(view.min - grow, view.max + grow);
+        let center = view.center();
+        let mut seen: Vec<(bool, f32, &str)> = c
+            .boxes
+            .iter()
+            .filter(|b| !b.rect(false).intersect(view).is_empty())
+            .map(|b| {
+                (
+                    !session.selection.nodes.contains(&b.id),
+                    b.rect(false).center().distance(center),
+                    b.id.as_str(),
+                )
+            })
+            .collect();
+        seen.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then(a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+                .then(a.2.cmp(b.2))
+        });
+        nodes = seen.into_iter().map(|s| s.2.to_string()).collect();
+    }
+    let now = (session.path.clone(), nodes);
+    if sent_view.as_ref() != Some(&now) {
+        out.write(PreviewCommand::SetView {
+            path: now.0.clone(),
+            nodes: now.1.clone(),
+        });
+        *sent_view = Some(now);
     }
 }
 

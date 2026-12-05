@@ -1,0 +1,7 @@
+// An instance of the shader graph `texture_chain.pgraph`: the layout and the defaults come from the
+// graph, this file only gives it its texture. The graph editor's thumbnails read this material's
+// values and textures, so each node shows its own output on this texture's real UVs.
+(
+    graph: "materials/graph_preview/texture_chain.pgraph",
+    textures: ( albedo: "textures/bricks.png" ),
+)
