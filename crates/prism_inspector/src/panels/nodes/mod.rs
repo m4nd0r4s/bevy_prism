@@ -28,7 +28,10 @@ use prism_nodes::Graph;
 pub use self::preview::{
     PreviewStatusText, SPHERE_PX, SizeButtonText, SphereText, SphereViewport, ThumbsCheckbox,
 };
-pub use self::tools::{CodeLineText, NodesTools, SaveStatusText, ToolsStatusText};
+pub use self::tools::{
+    CodeLineText, CodeTable, NodesTools, ProblemDetail, ProblemTable, SaveStatusText,
+    ToolsStatusText,
+};
 use super::save_as::{self, SaveKind};
 use super::{InspectorUi, Panel, fill_list};
 use crate::widgets::controls::{button, checkbox};

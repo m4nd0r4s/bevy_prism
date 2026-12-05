@@ -24,7 +24,46 @@ use bevy_prism::inspector_core::graph::{GraphEditor, NodesPanelCommand};
 use prism_nodes::{Graph, Kind, Lit, Node, Op, Wire};
 
 pub fn enabled() -> bool {
-    std::env::var("PRISM_GRAPH_BENCH").is_ok_and(|v| v == "1")
+    std::env::var("PRISM_GRAPH_BENCH").is_ok_and(|v| v == "1") || preview_enabled()
+}
+
+/// `PRISM_PREVIEW_BENCH=1`: the thumbnails' cost (proposal §4.6, session G7) instead of the canvas's.
+pub fn preview_enabled() -> bool {
+    std::env::var("PRISM_PREVIEW_BENCH").is_ok_and(|v| v == "1")
+}
+
+/// 32 nodes in a 6 by 6 grid: a world position, an `fbm3` of it, and 30 `Mix` nodes chained after
+/// it, all in view at a readable zoom, and an output that reads the last (the shape of the
+/// proposal's "32 visible nodes with an `fbm3` among them").
+pub fn preview_graph() -> Graph {
+    let at = |i: usize| (((i % 6) * 232) as f32, ((i / 6) * 232) as f32);
+    let mut g = Graph::new("bench", Kind::Surface);
+    let (x, y) = at(0);
+    g.nodes.push(Node::new("pos", Op::Input("world_position".into())).at(x, y));
+    let (x, y) = at(1);
+    g.nodes.push(
+        Node::new("fbm", Op::Call("bevy_prism::noise::fbm3".into()))
+            .at(x, y)
+            .with("p", Wire::from("pos"))
+            .with("octaves", Wire::Const(Lit::I32(5)))
+            .with("lacunarity", Wire::Const(Lit::F32(2.0)))
+            .with("gain", Wire::Const(Lit::F32(0.5))),
+    );
+    for i in 0..30 {
+        let (x, y) = at(i + 2);
+        let prev = if i == 0 { "fbm".to_string() } else { format!("m{}", i - 1) };
+        g.nodes.push(
+            Node::new(&format!("m{i}"), Op::Mix)
+                .at(x, y)
+                .with("a", Wire::from(&prev))
+                .with("b", Wire::Const(Lit::F32(0.2 + 0.02 * i as f32)))
+                .with("t", Wire::Const(Lit::F32(0.5))),
+        );
+    }
+    g.nodes.push(
+        Node::new("out", Op::SurfaceOutput).at(0.0, 1400.0).with("base_color", Wire::from("m29")),
+    );
+    g
 }
 
 /// 200 `Mix` nodes in 10 columns and 20 rows, 218 wires, and an output that reads the last node of
@@ -71,13 +110,15 @@ pub struct Bench {
     frame: u32,
     dt_ms: f32,
     main_ms: f32,
+    /// GPU time of the last frame (the sum of the render spans of the top level), ms.
+    gpu_ms: f32,
     first: Option<Instant>,
 }
 
 /// A row being measured: the label, the frames left, the `(frame ms, main-world ms)` samples.
-type Rows = (String, u32, Vec<(f32, f32)>);
+type Rows = (String, u32, Vec<(f32, f32, f32)>);
 /// An animated row: the label, zoom (or pan), the frame it is at, its length, the samples.
-type Anim = (String, bool, u32, u32, Vec<(f32, f32)>);
+type Anim = (String, bool, u32, u32, Vec<(f32, f32, f32)>);
 
 enum Step {
     Wait(u32),
@@ -88,6 +129,9 @@ enum Step {
 }
 
 pub fn install(app: &mut App) {
+    if preview_enabled() {
+        app.add_plugins(bevy::render::diagnostic::RenderDiagnosticsPlugin);
+    }
     app.insert_resource(WinitSettings {
         focused_mode: UpdateMode::Continuous,
         unfocused_mode: UpdateMode::Continuous,
@@ -98,6 +142,22 @@ pub fn install(app: &mut App) {
         b.dt_ms = t.delta_secs() * 1000.0;
     })
     .add_systems(Update, run)
+    .add_systems(
+        Last,
+        |mut b: ResMut<Bench>, store: Option<Res<bevy::diagnostic::DiagnosticsStore>>| {
+            // The GPU time of the frame: every render span at the top of its camera (`render/<camera>/<pass>`
+            // has depth 3 once the camera is named), summed. Without the diagnostics plugin it stays 0.
+            let Some(store) = store else { return };
+            let mut total = 0.0;
+            for d in store.iter() {
+                let path = d.path().as_str();
+                if path.starts_with("render/") && path.ends_with("/elapsed_gpu") {
+                    total += d.value().unwrap_or(0.0) as f32;
+                }
+            }
+            b.gpu_ms = total;
+        },
+    )
     .add_systems(Last, |mut b: ResMut<Bench>| {
         if let Some(f) = b.first {
             b.main_ms = f.elapsed().as_secs_f32() * 1000.0;
@@ -105,15 +165,16 @@ pub fn install(app: &mut App) {
     });
 }
 
-fn stats(label: &str, v: &[(f32, f32)]) {
+fn stats(label: &str, v: &[(f32, f32, f32)]) {
     let mut dt: Vec<f32> = v.iter().map(|x| x.0).collect();
     let mut main: Vec<f32> = v.iter().map(|x| x.1).collect();
+    let gpu: Vec<f32> = v.iter().map(|x| x.2).collect();
     dt.sort_by(f32::total_cmp);
     main.sort_by(f32::total_cmp);
     let pick = |s: &[f32], q: f32| s[((s.len() as f32 - 1.0) * q) as usize];
     let avg = |s: &[f32]| s.iter().sum::<f32>() / s.len().max(1) as f32;
     println!(
-        "RESULT {label}: {} frames | frame ms avg {:.2} p50 {:.2} p95 {:.2} p99 {:.2} | main-world ms avg {:.2} p95 {:.2}",
+        "RESULT {label}: {} frames | frame ms avg {:.2} p50 {:.2} p95 {:.2} p99 {:.2} | main-world ms avg {:.2} p95 {:.2} | gpu ms avg {:.3}",
         v.len(),
         avg(&dt),
         pick(&dt, 0.5),
@@ -121,6 +182,7 @@ fn stats(label: &str, v: &[(f32, f32)]) {
         pick(&dt, 0.99),
         avg(&main),
         pick(&main, 0.95),
+        avg(&gpu),
     );
 }
 
@@ -204,11 +266,108 @@ fn program() -> VecDeque<Step> {
     s
 }
 
+/// The thumbnails' cost: the GPU time of 32 visible nodes with an `fbm3`, what a structural edit
+/// compiles, what a closed canvas costs, and the editor's extra main-world CPU.
+fn preview_program() -> VecDeque<Step> {
+    use Step::*;
+    use bevy_prism::inspector_core::graph::{GraphPreviews, PreviewCommand};
+    let mut s = VecDeque::new();
+    s.push_back(Do(Box::new(|w| {
+        w.write_message(InspectorUiCommand::Show(Panel::Nodes));
+        w.write_message(PreviewCommand::SetEnabled(false));
+        w.resource_mut::<Bench>().frame = 0;
+    })));
+    s.push_back(Wait(90));
+    s.push_back(Measure("inspector alone (Nodes tab, nothing open)".into(), 240));
+    s.push_back(Do(Box::new(|w| {
+        w.write_message(NodesPanelCommand::OpenGraph {
+            path: "materials/bench.pgraph".into(),
+            graph: Box::new(preview_graph()),
+        });
+        w.write_message(NodesUiCommand::ToggleMaximize);
+        w.write_message(NodesUiCommand::OpenCanvas);
+    })));
+    s.push_back(Wait(20));
+    s.push_back(Do(Box::new(|w| view(w, NodeCanvas::request_frame_all))));
+    s.push_back(Wait(60));
+    s.push_back(Do(Box::new(|w| {
+        // One look at what the render diagnostics are called.
+        let store = w.resource::<bevy::diagnostic::DiagnosticsStore>();
+        for d in store.iter() {
+            let p = d.path().as_str();
+            if p.starts_with("render/") && p.ends_with("/elapsed_gpu") {
+                println!("DIAG {p} = {:.4} ms", d.value().unwrap_or(0.0));
+            }
+        }
+    })));
+    s.push_back(Measure("canvas open, 32 nodes in view, previews off (baseline)".into(), 240));
+    s.push_back(Do(Box::new(|w| {
+        w.write_message(PreviewCommand::SetEnabled(true));
+    })));
+    s.push_back(Wait(120));
+    s.push_back(Do(Box::new(|w| {
+        let p = w.resource::<GraphPreviews>();
+        println!(
+            "RESULT previews: {} tiles, status {:?}, compiles {}, text changes {}, draws {}",
+            p.tiles().len(),
+            p.status(),
+            p.stats.compiles,
+            p.stats.text_changes,
+            p.stats.draws
+        );
+    })));
+    s.push_back(Measure("previews on, atlas settled (not drawing)".into(), 240));
+    s.push_back(Do(Box::new(|w| {
+        w.write_message(PreviewCommand::SetContinuous(true));
+    })));
+    s.push_back(Wait(30));
+    s.push_back(Measure(
+        "previews on, atlas drawn every frame (32 tiles, one an fbm3)".into(),
+        240,
+    ));
+    s.push_back(Do(Box::new(|w| {
+        w.write_message(PreviewCommand::SetContinuous(false));
+    })));
+    s.push_back(Wait(60));
+    s.push_back(Do(Box::new(|w| {
+        let p = w.resource::<GraphPreviews>();
+        println!(
+            "RESULT before the edit: text changes {}, compiles {}",
+            p.stats.text_changes, p.stats.compiles
+        );
+        w.write_message(NodesPanelCommand::SetConst {
+            node: "m5".into(),
+            port: Some("b".into()),
+            value: Lit::F32(0.9),
+            is_final: true,
+        });
+    })));
+    s.push_back(Wait(90));
+    s.push_back(Do(Box::new(|w| {
+        let p = w.resource::<GraphPreviews>();
+        println!(
+            "RESULT after one structural edit: text changes {}, compiles {} (one new text, one pipeline)",
+            p.stats.text_changes, p.stats.compiles
+        );
+    })));
+    s.push_back(Do(Box::new(|w| {
+        w.write_message(NodesUiCommand::CloseCanvas);
+    })));
+    s.push_back(Wait(60));
+    s.push_back(Do(Box::new(|w| {
+        let p = w.resource::<GraphPreviews>();
+        println!("RESULT closed: {} tiles, {} draws so far", p.tiles().len(), p.stats.draws);
+    })));
+    s.push_back(Measure("canvas closed (previews on, graph still open)".into(), 240));
+    s.push_back(Exit);
+    s
+}
+
 fn run(world: &mut World) {
     let mut b = std::mem::take(&mut *world.resource_mut::<Bench>());
-    let metrics = (b.dt_ms, b.main_ms);
+    let metrics = (b.dt_ms, b.main_ms, b.gpu_ms);
     if b.steps.is_empty() && b.frame == 0 && b.rows.is_none() && b.anim.is_none() {
-        b.steps = program();
+        b.steps = if preview_enabled() { preview_program() } else { program() };
         b.frame = 1;
     }
     let mut exit = false;

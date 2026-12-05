@@ -81,7 +81,11 @@ fn setup(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut standard: ResMut<Assets<StandardMaterial>>,
+    mut previews: ResMut<bevy_prism::inspector_core::graph::GraphPreviews>,
 ) {
+    // This script is about commands, not pictures: the canvas draws compact boxes (the thumbnails
+    // are `graph_editor`'s).
+    previews.enabled = false;
     commands.spawn((
         Mesh3d(meshes.add(Sphere::new(1.4).mesh().uv(96, 48))),
         Transform::from_xyz(0.0, 1.4, 0.0),

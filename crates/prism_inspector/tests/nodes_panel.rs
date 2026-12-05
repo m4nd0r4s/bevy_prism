@@ -216,7 +216,7 @@ use std::sync::Arc;
 use bevy::asset::AssetPath;
 use bevy::ui_widgets::{Activate, ValueChange};
 use prism_asset::{MatSaveStore, MatStore};
-use prism_inspector::panels::nodes::{CodeLineText, NodesTools};
+use prism_inspector::panels::nodes::NodesTools;
 use prism_inspector::widgets::node_canvas::controls::NodeControl;
 use prism_inspector_core::graph::ControlTarget;
 use prism_nodes::Lit;
@@ -323,8 +323,20 @@ fn problems_code_and_selection_in_the_tab_and_a_fix_one_click_away() {
             .any(|t| t.contains("`SurfaceOutput` input `roughness`")),
         "the message"
     );
-    // Clicking the entry selects the node and opens the canvas on it (framed).
-    press(&mut gpu, "Select node `out`, port `roughness`");
+    // Clicking the row of the (virtual) list selects the node and opens the canvas on it (framed).
+    let table = {
+        let w = gpu.world_mut();
+        let mut q =
+            w.query_filtered::<Entity, With<prism_inspector::panels::nodes::ProblemTable>>();
+        q.iter(w)
+            .next()
+            .expect("the Problems list is a virtual table")
+    };
+    gpu.world_mut()
+        .trigger(prism_inspector::widgets::virtual_table::RowActivated {
+            entity: table,
+            row: 0,
+        });
     gpu.update_n(4);
     let s = gpu.world().resource::<GraphEditor>().current().unwrap();
     assert_eq!(s.selection.nodes.iter().collect::<Vec<_>>(), ["out"]);
@@ -367,22 +379,24 @@ fn problems_code_and_selection_in_the_tab_and_a_fix_one_click_away() {
     press(&mut gpu, "Show code");
     gpu.update_n(3);
     assert!(gpu.world().resource::<NodesTools>().code_open);
-    let lines = {
+    // The Code view is a virtual table of every line of the module (no 500-line cap): the visible
+    // rows exist, the marked lines carry a bar, and the view starts at the first one.
+    let (rows, first, bars) = {
         let w = gpu.world_mut();
-        let mut q = w.query::<(&CodeLineText, &BackgroundColor)>();
-        q.iter(w)
-            .map(|(_, b)| b.0 != Color::NONE)
-            .collect::<Vec<_>>()
+        let mut q = w.query::<(
+            &prism_inspector::widgets::VirtualTable,
+            &prism_inspector::widgets::VirtualTableData,
+            &prism_inspector::panels::nodes::CodeTable,
+        )>();
+        let (t, d, _) = q.iter(w).next().expect("the Code view is a virtual table");
+        (
+            t.rows,
+            t.first,
+            d.cells.iter().filter(|c| c[0] == "▌").count(),
+        )
     };
-    assert!(
-        lines.len() > 5,
-        "the generated module is listed ({} lines)",
-        lines.len()
-    );
-    assert!(
-        lines.iter().any(|h| *h),
-        "the selected node's lines are marked"
-    );
+    assert!(rows > 5, "the generated module is listed ({rows} lines)");
+    assert!(bars > 0, "the selected node's lines are marked ({first})");
 }
 
 #[test]

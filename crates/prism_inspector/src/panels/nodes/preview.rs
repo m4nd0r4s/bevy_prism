@@ -17,6 +17,7 @@ use prism_inspector_core::graph::{
 use prism_inspector_core::{MaterialPreview, PreviewStatus};
 
 use super::NodesSections;
+use super::tools::{NodesTools, section_head};
 use crate::panels::{InspectorUi, Panel};
 use crate::widgets::controls::{button, checkbox, slider};
 use crate::widgets::style::{InspectorFonts, TextStyle, border, row, text};
@@ -40,6 +41,14 @@ pub struct PreviewStatusText;
 #[derive(Component)]
 pub struct SphereText;
 
+/// The part of the section that folds away, and the place its header (with the fold button) is.
+#[derive(Component)]
+pub struct PreviewBody;
+
+/// Where the section's title and fold button are built.
+#[derive(Component)]
+pub struct PreviewHead;
+
 /// The sphere's `ViewportNode`.
 #[derive(Component)]
 pub struct SphereViewport;
@@ -51,6 +60,8 @@ pub(crate) struct Built {
     camera: Option<Entity>,
     /// The graph the section was built for.
     path: Option<String>,
+    /// The fold state the header was built for.
+    fold: Option<bool>,
 }
 
 /// Builds the section's static widgets (once, with the tab).
@@ -63,8 +74,19 @@ pub(crate) fn attach(world: &mut World, sections: NodesSections) {
     let mut q = bevy::ecs::world::CommandQueue::default();
     {
         let mut c = Commands::new(&mut q, world);
-        let parent = sections.preview;
-        c.spawn((text(&fonts, "Preview", TextStyle::Header), ChildOf(parent)));
+        let head = c
+            .spawn((PreviewHead, Node::default(), ChildOf(sections.preview)))
+            .id();
+        let _ = head;
+        let parent = c
+            .spawn((
+                PreviewBody,
+                Node {
+                    ..crate::widgets::style::column(4.0)
+                },
+                ChildOf(sections.preview),
+            ))
+            .id();
         let bar = c
             .spawn((
                 Node {
@@ -172,6 +194,18 @@ pub(crate) fn attach(world: &mut World, sections: NodesSections) {
     q.apply(world);
 }
 
+/// The queries the section reads and writes (a bundle: a system takes 16 parameters at most).
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct Parts<'w, 's> {
+    sections: Query<'w, 's, &'static NodesSections>,
+    viewports: Query<'w, 's, Entity, With<SphereViewport>>,
+    heads: Query<'w, 's, Entity, With<PreviewHead>>,
+    bodies: Query<'w, 's, (Entity, &'static mut Node), With<PreviewBody>>,
+    kids: Query<'w, 's, &'static Children>,
+    checkbox: Query<'w, 's, (Entity, Has<Checked>), With<ThumbsCheckbox>>,
+    labels: Query<'w, 's, (Entity, &'static Children), With<bevy::ui_widgets::Button>>,
+}
+
 /// Keeps the section in step: the texts, the checkbox, and the sphere's viewport. The material the
 /// sphere shows is sent by `materials::preview_sync` (the Materials panel's scene is shared).
 #[allow(clippy::too_many_arguments)]
@@ -181,15 +215,14 @@ pub(crate) fn update_preview(
     previews: Res<GraphPreviews>,
     editor: Res<GraphEditor>,
     material_preview: Res<MaterialPreview>,
-    sections: Query<&NodesSections>,
-    viewports: Query<Entity, With<SphereViewport>>,
+    mut parts: Parts,
+    tools: Res<NodesTools>,
+    fonts: Res<InspectorFonts>,
     mut texts: ParamSet<(
         Query<&mut Text, With<PreviewStatusText>>,
         Query<&mut Text, With<SphereText>>,
         Query<&mut Text>,
     )>,
-    checkbox: Query<(Entity, Has<Checked>), With<ThumbsCheckbox>>,
-    labels: Query<(Entity, &Children), With<bevy::ui_widgets::Button>>,
     mut built: Local<Built>,
     mut sent_sphere: Local<Option<bool>>,
     mut out: MessageWriter<PreviewCommand>,
@@ -205,10 +238,25 @@ pub(crate) fn update_preview(
     let Some(detail) = ui.details(Panel::Nodes) else {
         return;
     };
-    let Ok(sec) = sections.get(detail) else {
+    let Ok(sec) = parts.sections.get(detail) else {
         return;
     };
-    for (e, checked) in &checkbox {
+    // The fold: the body hides, the header is built again with the right caption.
+    let fold = tools.collapsed.contains("preview");
+    for (_, mut n) in &mut parts.bodies {
+        let want = if fold { Display::None } else { Display::Flex };
+        if n.display != want {
+            n.display = want;
+        }
+    }
+    if built.fold != Some(fold) {
+        built.fold = Some(fold);
+        for h in &parts.heads {
+            crate::panels::clear(&mut commands, &parts.kids, h);
+            section_head(&mut commands, &fonts, h, "preview", "Preview", fold);
+        }
+    }
+    for (e, checked) in &parts.checkbox {
         if checked != previews.enabled {
             if previews.enabled {
                 commands.entity(e).insert(Checked);
@@ -222,7 +270,7 @@ pub(crate) fn update_preview(
         ThumbSize::Small => "Size: small",
         ThumbSize::Large => "Size: large",
     };
-    let kids: Vec<Entity> = labels.iter().flat_map(|(_, k)| k.iter()).collect();
+    let kids: Vec<Entity> = parts.labels.iter().flat_map(|(_, k)| k.iter()).collect();
     let mut captions = texts.p2();
     for k in kids {
         if let Ok(mut t) = captions.get_mut(k)
@@ -271,7 +319,7 @@ pub(crate) fn update_preview(
     if built.camera != camera || built.path != path {
         built.camera = camera;
         built.path = path;
-        for e in &viewports {
+        for e in &parts.viewports {
             commands.entity(e).despawn();
         }
         if let Some(camera) = camera {
@@ -286,7 +334,7 @@ pub(crate) fn update_preview(
                 border(tokens::FOCUS_RING),
                 SphereViewport,
                 Name::new("prism_inspector: nodes material preview"),
-                ChildOf(sec.preview),
+                ChildOf(parts.bodies.iter().next().map_or(sec.preview, |b| b.0)),
             ));
         }
     }

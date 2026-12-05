@@ -28,6 +28,8 @@ use crate::panels::{InspectorUi, Panel, clear};
 use crate::widgets::controls::{button, select, selected_index};
 use crate::widgets::node_canvas::controls::{shape, spawn_control};
 use crate::widgets::style::{InspectorFonts, TextStyle, bg, column, row, text};
+use crate::widgets::virtual_table::{RowActivated, spawn_virtual_table};
+use crate::widgets::{VirtualTable, VirtualTableData};
 
 /// The tools' UI state.
 #[derive(Resource, Default, Debug)]
@@ -42,7 +44,29 @@ pub struct NodesTools {
     pub new_kind: usize,
     /// What the last click on a problem or a fix said (a refused fix says why).
     pub status: Option<String>,
+    /// The sections folded away (`"properties"`, `"settings"`, `"problems"`, `"preview"`): a long
+    /// Properties list no longer pushes Problems and Code out of the column (prism-c9z.66).
+    pub collapsed: BTreeSet<String>,
+    /// The Problems row that was clicked (its detail is shown under the list).
+    pub problem_sel: Option<usize>,
 }
+
+/// The Code view's virtual table (every line of the module, only the visible ones are spawned).
+#[derive(Component)]
+pub struct CodeTable;
+
+/// The Problems list's virtual table.
+#[derive(Component)]
+pub struct ProblemTable;
+
+/// The detail card of the selected problem.
+#[derive(Component)]
+pub struct ProblemDetail;
+
+/// Rows the Code view shows at once.
+const CODE_ROWS: usize = 18;
+/// Rows the Problems list shows at once.
+const PROBLEM_ROWS: usize = 6;
 
 /// The one-line status under the buttons ("unsaved", what the last save did).
 #[derive(Component)]
@@ -102,6 +126,39 @@ fn field(commands: &mut Commands, fonts: &InspectorFonts, parent: Entity, c: &Co
 
 fn header(commands: &mut Commands, fonts: &InspectorFonts, parent: Entity, s: impl Into<String>) {
     commands.spawn((text(fonts, s, TextStyle::Header), ChildOf(parent)));
+}
+
+/// A section's title with its fold button: "Hide" while it is open, "Show" while it is folded.
+pub(crate) fn section_head(
+    commands: &mut Commands,
+    fonts: &InspectorFonts,
+    parent: Entity,
+    key: &'static str,
+    title: impl Into<String>,
+    collapsed: bool,
+) -> Entity {
+    let head = commands
+        .spawn((
+            Node {
+                align_items: AlignItems::Center,
+                ..row(8.0)
+            },
+            ChildOf(parent),
+        ))
+        .id();
+    commands.spawn((text(fonts, title, TextStyle::Header), ChildOf(head)));
+    button(
+        commands,
+        head,
+        if collapsed { "Show" } else { "Hide" },
+        false,
+    )
+    .observe(move |_: On<Activate>, mut tools: ResMut<NodesTools>| {
+        if !tools.collapsed.remove(key) {
+            tools.collapsed.insert(key.to_string());
+        }
+    });
+    head
 }
 
 fn send(cmd: NodesPanelCommand) -> impl Fn(On<Activate>, MessageWriter<NodesPanelCommand>) {
@@ -323,8 +380,19 @@ fn build_properties(
     parent: Entity,
     s: &Session,
     pickers: &Pickers,
+    collapsed: bool,
 ) {
-    header(commands, fonts, parent, "Properties");
+    section_head(
+        commands,
+        fonts,
+        parent,
+        "properties",
+        "Properties",
+        collapsed,
+    );
+    if collapsed {
+        return;
+    }
     if s.graph.properties.is_empty() {
         commands.spawn((text(fonts, "(none)", TextStyle::Dim), ChildOf(parent)));
     }
@@ -398,10 +466,73 @@ fn build_settings(
     fonts: &InspectorFonts,
     parent: Entity,
     controls: &[Control],
+    collapsed: bool,
 ) {
-    header(commands, fonts, parent, "Settings");
+    section_head(commands, fonts, parent, "settings", "Settings", collapsed);
+    if collapsed {
+        return;
+    }
     for c in controls {
         field(commands, fonts, parent, c);
+    }
+}
+
+/// The one-line text of a problem's message (a table cell).
+fn one_line(m: &str, max: usize) -> String {
+    let line = m.lines().next().unwrap_or("");
+    if line.chars().count() > max {
+        let cut: String = line.chars().take(max.saturating_sub(1)).collect();
+        format!("{cut}…")
+    } else {
+        line.to_string()
+    }
+}
+
+fn problem_rows(list: &[Problem]) -> Vec<Vec<String>> {
+    list.iter()
+        .map(|p| {
+            vec![
+                if p.severity == Severity::Error {
+                    "error"
+                } else {
+                    "warn"
+                }
+                .to_string(),
+                p.code.clone(),
+                match (&p.node, &p.port) {
+                    (Some(n), Some(port)) => format!("{n}.{port}"),
+                    (Some(n), None) => n.clone(),
+                    _ => "file".to_string(),
+                },
+                one_line(&p.message, 120),
+            ]
+        })
+        .collect()
+}
+
+/// Does what the old "Select ..." button did for a Problems row: selects (and frames) the node of
+/// the open graph, or opens the other file and selects it there.
+fn select_problem(
+    p: &Problem,
+    open: &str,
+    out: &mut MessageWriter<NodesPanelCommand>,
+    ui: &mut MessageWriter<NodesUiCommand>,
+    tools: &mut NodesTools,
+) {
+    match (&p.node, p.is_in(open)) {
+        (Some(n), true) => {
+            out.write(NodesPanelCommand::Select {
+                nodes: vec![n.clone()],
+                extend: false,
+            });
+            ui.write(NodesUiCommand::Frame { node: n.clone() });
+        }
+        (n, _) => {
+            out.write(NodesPanelCommand::Open {
+                path: p.file.clone(),
+            });
+            tools.pending = Some((p.file.clone(), n.clone()));
+        }
     }
 }
 
@@ -411,14 +542,20 @@ fn build_problems(
     parent: Entity,
     list: &[Problem],
     open: &str,
+    collapsed: bool,
 ) {
     let (e, w) = counts(list);
-    header(
+    section_head(
         commands,
         fonts,
         parent,
+        "problems",
         format!("Problems ({e} errors, {w} warnings)"),
+        collapsed,
     );
+    if collapsed {
+        return;
+    }
     commands.spawn((
         text(fonts, "", TextStyle::MonoDim),
         ToolsStatusText,
@@ -426,122 +563,124 @@ fn build_problems(
     ));
     if list.is_empty() {
         commands.spawn((text(fonts, "no problems", TextStyle::Dim), ChildOf(parent)));
+        return;
     }
-    for p in list.iter().take(60) {
-        let card = commands
-            .spawn((
-                Node {
-                    padding: UiRect::all(Val::Px(4.0)),
-                    border_radius: BorderRadius::all(Val::Px(4.0)),
-                    border: UiRect::left(Val::Px(3.0)),
-                    ..column(2.0)
-                },
-                bg(bevy::feathers::tokens::SUBPANE_BODY_BG),
-                BorderColor::all(if p.is_error() {
-                    Color::srgb(0.95, 0.3, 0.3)
-                } else {
-                    Color::srgb(0.95, 0.75, 0.3)
-                }),
-                ChildOf(parent),
-            ))
-            .id();
-        let head = format!(
-            "{} {}",
-            if p.severity == Severity::Error {
-                "error"
-            } else {
-                "warning"
+    // A virtual list: every problem is a row, only the visible ones exist (prism-c9z.66). A click
+    // selects the node; the selected problem's detail is under the list.
+    let table = spawn_virtual_table(
+        commands,
+        fonts,
+        parent,
+        &["", "code", "at", "message"],
+        &[44.0, 96.0, 130.0],
+        list.len() as u64,
+        list.len().min(PROBLEM_ROWS),
+    );
+    let (items, here) = (list.to_vec(), open.to_string());
+    commands.entity(table).insert(ProblemTable).observe(
+        move |ev: On<RowActivated>,
+              mut out: MessageWriter<NodesPanelCommand>,
+              mut ui: MessageWriter<NodesUiCommand>,
+              mut tools: ResMut<NodesTools>| {
+            if let Some(p) = items.get(ev.row as usize) {
+                select_problem(p, &here, &mut out, &mut ui, &mut tools);
+                tools.problem_sel = Some(ev.row as usize);
+            }
+        },
+    );
+    commands.spawn((
+        Node {
+            padding: UiRect::all(Val::Px(4.0)),
+            ..column(3.0)
+        },
+        ProblemDetail,
+        ChildOf(parent),
+    ));
+}
+
+/// The detail card of problem `p`: the whole message, the help and the buttons.
+fn build_problem_detail(
+    commands: &mut Commands,
+    fonts: &InspectorFonts,
+    parent: Entity,
+    p: &Problem,
+) {
+    let card = commands
+        .spawn((
+            Node {
+                padding: UiRect::all(Val::Px(4.0)),
+                border_radius: BorderRadius::all(Val::Px(4.0)),
+                border: UiRect::left(Val::Px(3.0)),
+                ..column(2.0)
             },
-            p.code
-        );
-        commands.spawn((text(fonts, head, TextStyle::MonoDim), ChildOf(card)));
-        // (A width, so a long message wraps inside the card.)
-        let wrap = Node {
-            width: Val::Percent(100.0),
-            ..default()
-        };
-        let wrapped = TextLayout {
-            linebreak: LineBreak::WordBoundary,
-            ..default()
-        };
+            bg(bevy::feathers::tokens::SUBPANE_BODY_BG),
+            BorderColor::all(if p.is_error() {
+                Color::srgb(0.95, 0.3, 0.3)
+            } else {
+                Color::srgb(0.95, 0.75, 0.3)
+            }),
+            ChildOf(parent),
+        ))
+        .id();
+    let head = format!(
+        "{} {}",
+        if p.severity == Severity::Error {
+            "error"
+        } else {
+            "warning"
+        },
+        p.code
+    );
+    commands.spawn((text(fonts, head, TextStyle::MonoDim), ChildOf(card)));
+    // (A width, so a long message wraps inside the card.)
+    let wrap = Node {
+        width: Val::Percent(100.0),
+        ..default()
+    };
+    let wrapped = TextLayout {
+        linebreak: LineBreak::WordBoundary,
+        ..default()
+    };
+    commands
+        .spawn((
+            wrap.clone(),
+            text(fonts, p.message.clone(), TextStyle::Normal),
+            ChildOf(card),
+        ))
+        .insert(wrapped);
+    if let Some(h) = &p.help {
         commands
             .spawn((
-                wrap.clone(),
-                text(fonts, p.message.clone(), TextStyle::Normal),
+                wrap,
+                text(fonts, format!("help: {h}"), TextStyle::Dim),
                 ChildOf(card),
             ))
             .insert(wrapped);
-        if let Some(h) = &p.help {
-            commands
-                .spawn((
-                    wrap,
-                    text(fonts, format!("help: {h}"), TextStyle::Dim),
-                    ChildOf(card),
-                ))
-                .insert(wrapped);
-        }
-        let bar = commands
-            .spawn((
-                Node {
-                    flex_wrap: FlexWrap::Wrap,
-                    row_gap: Val::Px(3.0),
-                    ..row(5.0)
-                },
-                ChildOf(card),
-            ))
-            .id();
-        let target = match (&p.node, &p.port) {
-            (Some(n), Some(port)) => format!("node `{n}`, port `{port}`"),
-            (Some(n), None) => format!("node `{n}`"),
-            _ => "file".to_string(),
-        };
-        let (file, node, here) = (p.file.clone(), p.node.clone(), p.is_in(open));
-        button(commands, bar, &format!("Select {target}"), p.node.is_some()).observe(
-            move |_: On<Activate>,
-                  mut out: MessageWriter<NodesPanelCommand>,
-                  mut ui: MessageWriter<NodesUiCommand>,
-                  mut tools: ResMut<NodesTools>| {
-                match (&node, here) {
-                    (Some(n), true) => {
-                        out.write(NodesPanelCommand::Select {
-                            nodes: vec![n.clone()],
-                            extend: false,
-                        });
-                        ui.write(NodesUiCommand::Frame { node: n.clone() });
-                    }
-                    (n, _) => {
-                        // Another file: open it, then select the node there.
-                        out.write(NodesPanelCommand::Open { path: file.clone() });
-                        tools.pending = Some((file.clone(), n.clone()));
-                    }
-                }
-            },
-        );
-        let (file, line, col) = (p.file.clone(), p.line.max(1), p.col.max(1));
-        button(commands, bar, &format!("Open {}", p.location()), false).observe(
-            move |_: On<Activate>, mut out: MessageWriter<InspectorCommand>| {
-                out.write(InspectorCommand::OpenInEditor {
-                    file: file.clone().into(),
-                    line,
-                    col,
-                });
-            },
-        );
-        if let Some(Fix::RouteThroughCustom { node }) = &p.fix {
-            let node = node.clone();
-            button(commands, bar, "Route through custom", true)
-                .observe(send(NodesPanelCommand::RouteThroughCustom { node }));
-        }
     }
-    if list.len() > 60 {
-        commands.spawn((
-            text(
-                fonts,
-                format!("... and {} more", list.len() - 60),
-                TextStyle::Dim,
-            ),
-            ChildOf(parent),
-        ));
+    let bar = commands
+        .spawn((
+            Node {
+                flex_wrap: FlexWrap::Wrap,
+                row_gap: Val::Px(3.0),
+                ..row(5.0)
+            },
+            ChildOf(card),
+        ))
+        .id();
+    let (file, line, col) = (p.file.clone(), p.line.max(1), p.col.max(1));
+    button(commands, bar, &format!("Open {}", p.location()), false).observe(
+        move |_: On<Activate>, mut out: MessageWriter<InspectorCommand>| {
+            out.write(InspectorCommand::OpenInEditor {
+                file: file.clone().into(),
+                line,
+                col,
+            });
+        },
+    );
+    if let Some(Fix::RouteThroughCustom { node }) = &p.fix {
+        let node = node.clone();
+        button(commands, bar, "Route through custom", true)
+            .observe(send(NodesPanelCommand::RouteThroughCustom { node }));
     }
 }
 
@@ -583,67 +722,33 @@ fn build_code(
         "lines of the selected node (and the nodes merged with it) are marked"
     };
     commands.spawn((text(fonts, note, TextStyle::Dim), ChildOf(parent)));
-    let body = commands
-        .spawn((
-            Node {
-                padding: UiRect::all(Val::Px(4.0)),
-                ..column(0.0)
-            },
-            bg(bevy::feathers::tokens::SUBPANE_BODY_BG),
-            ChildOf(parent),
-        ))
-        .id();
-    for (i, l) in view.lines.iter().enumerate().take(500) {
-        let line = commands
-            .spawn((
-                Node {
-                    padding: UiRect::axes(Val::Px(3.0), Val::Px(0.0)),
-                    ..row(8.0)
-                },
-                BackgroundColor(if l.highlighted {
-                    Color::srgba(0.35, 0.6, 1.0, 0.28)
-                } else {
-                    Color::NONE
-                }),
-                CodeLineText(i),
-                ChildOf(body),
-            ))
-            .id();
-        commands.spawn((
-            Node {
-                width: Val::Px(28.0),
-                ..default()
-            },
-            text(fonts, format!("{}", i + 1), TextStyle::MonoDim),
-            ChildOf(line),
-        ));
-        commands.spawn((
-            text(
-                fonts,
-                if l.text.is_empty() {
-                    " ".to_string()
-                } else {
-                    l.text.clone()
-                },
-                if l.highlighted {
-                    TextStyle::Mono
-                } else {
-                    TextStyle::MonoDim
-                },
-            ),
-            ChildOf(line),
-        ));
-    }
-    if view.lines.len() > 500 {
-        commands.spawn((
-            text(
-                fonts,
-                format!("... {} more lines", view.lines.len() - 500),
-                TextStyle::Dim,
-            ),
-            ChildOf(parent),
-        ));
-    }
+    // A virtual list of every line of the module (prism-c9z.66): only the visible rows exist, the
+    // marked lines carry a bar in the first column, and `update_tools` scrolls to the first one.
+    let table = spawn_virtual_table(
+        commands,
+        fonts,
+        parent,
+        &["", "#", "code"],
+        &[14.0, 36.0],
+        view.lines.len() as u64,
+        CODE_ROWS.min(view.lines.len()),
+    );
+    commands.entity(table).insert(CodeTable);
+}
+
+/// The rows of the Code table: a bar for a marked line, the number, the text.
+fn code_rows(view: &prism_inspector_core::graph::CodeView) -> Vec<Vec<String>> {
+    view.lines
+        .iter()
+        .enumerate()
+        .map(|(i, l)| {
+            vec![
+                if l.highlighted { "▌" } else { "" }.to_string(),
+                format!("{}", i + 1),
+                l.text.clone(),
+            ]
+        })
+        .collect()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -659,7 +764,34 @@ pub(crate) struct Built {
     problems: Vec<Problem>,
     problems_for: Option<String>,
     problems_key: (u64, u64, u64),
+    problems_fold: bool,
     code: String,
+    /// The rows of the tables (the visible window is copied out of them every frame).
+    code_rows: Vec<Vec<String>>,
+    problem_rows: Vec<Vec<String>>,
+    /// Which graph, marks and source the Code table was last scrolled for.
+    code_scroll: String,
+    /// The first marked line of the Code view.
+    first_marked: Option<usize>,
+    /// What the problem detail was built for.
+    detail: (Option<usize>, usize),
+}
+
+/// Copies the visible window of `rows` into a table.
+fn fill_window(t: &mut VirtualTable, data: &mut VirtualTableData, rows: &[Vec<String>]) {
+    let n = rows.len() as u64;
+    if t.rows != n {
+        t.rows = n;
+    }
+    if t.first > t.max_first() {
+        t.first = t.max_first();
+    }
+    let w = t.window();
+    let cells: Vec<Vec<String>> = rows[w.start as usize..w.end as usize].to_vec();
+    if data.first != w.start || data.cells != cells {
+        data.first = w.start;
+        data.cells = cells;
+    }
 }
 
 /// Rebuilds the sections whose shape changed.
@@ -679,6 +811,13 @@ pub(crate) fn update_tools(
         Query<&mut Text, With<SaveStatusText>>,
         Query<&mut Text, With<ToolsStatusText>>,
     )>,
+    mut tables: Query<(
+        &mut VirtualTable,
+        &mut VirtualTableData,
+        Has<CodeTable>,
+        Has<ProblemTable>,
+    )>,
+    details: Query<Entity, With<ProblemDetail>>,
     mut built: Local<Built>,
 ) {
     if ui.panel != Panel::Nodes || !ui.open {
@@ -754,8 +893,9 @@ pub(crate) fn update_tools(
 
     // The properties and the settings.
     let prop_key = format!(
-        "{}|{}",
+        "{}|{}|{}",
         s.path,
+        tools.collapsed.contains("properties"),
         s.graph
             .properties
             .iter()
@@ -774,7 +914,14 @@ pub(crate) fn update_tools(
     if built.properties != prop_key {
         built.properties = prop_key;
         clear(&mut commands, &children, sec.properties);
-        build_properties(&mut commands, &fonts, sec.properties, s, &pickers);
+        build_properties(
+            &mut commands,
+            &fonts,
+            sec.properties,
+            s,
+            &pickers,
+            tools.collapsed.contains("properties"),
+        );
     }
     let mut setting_controls: Vec<Control> = [ControlTarget::GraphName]
         .into_iter()
@@ -782,22 +929,43 @@ pub(crate) fn update_tools(
         .filter_map(|t| panel_control(s, &t, &pickers))
         .collect();
     setting_controls.sort_by_key(|c| !matches!(c.target, ControlTarget::GraphName));
-    let set_key = format!("{}|{}", s.path, shapes(&setting_controls));
+    let set_key = format!(
+        "{}|{}|{}",
+        s.path,
+        tools.collapsed.contains("settings"),
+        shapes(&setting_controls)
+    );
     if built.settings != set_key {
         built.settings = set_key;
         clear(&mut commands, &children, sec.settings);
-        build_settings(&mut commands, &fonts, sec.settings, &setting_controls);
+        build_settings(
+            &mut commands,
+            &fonts,
+            sec.settings,
+            &setting_controls,
+            tools.collapsed.contains("settings"),
+        );
     }
 
     // The Problems list: recomputed when something it reads changed.
+    let fold = tools.collapsed.contains("problems");
     let pkey = (editor.generation, index.generation, lib_gen);
     let gd_changed = diagnostics.as_ref().is_some_and(|d| d.is_changed());
-    if built.problems_key != pkey || gd_changed || built.problems_for.as_deref() != Some(&s.path) {
+    let fold_changed = built.problems_fold != fold;
+    if built.problems_key != pkey
+        || gd_changed
+        || fold_changed
+        || built.problems_for.as_deref() != Some(&s.path)
+    {
         built.problems_key = pkey;
+        built.problems_fold = fold;
         let list = problems(&editor, &index, diagnostics.as_deref(), library.as_deref());
-        if built.problems != list || built.problems_for.as_deref() != Some(&s.path) {
+        if built.problems != list || fold_changed || built.problems_for.as_deref() != Some(&s.path)
+        {
             built.problems = list;
+            built.problem_rows = problem_rows(&built.problems);
             built.problems_for = Some(s.path.clone());
+            built.detail = (None, usize::MAX);
             clear(&mut commands, &children, sec.problems);
             build_problems(
                 &mut commands,
@@ -805,7 +973,20 @@ pub(crate) fn update_tools(
                 sec.problems,
                 &built.problems,
                 &s.path,
+                fold,
             );
+        }
+    }
+    // The detail of the selected problem (rebuilt alone: the list keeps its scroll).
+    let sel = tools.problem_sel.filter(|i| *i < built.problems.len());
+    let want = (sel, built.problems.len());
+    if built.detail != want {
+        built.detail = want;
+        for d in &details {
+            clear(&mut commands, &children, d);
+            if let Some(p) = sel.and_then(|i| built.problems.get(i)) {
+                build_problem_detail(&mut commands, &fonts, d, p);
+            }
         }
     }
 
@@ -822,6 +1003,12 @@ pub(crate) fn update_tools(
     );
     if built.code != code_key {
         built.code = code_key;
+        let view = tools.code_open.then(|| code_view(s, focus.as_ref()));
+        built.first_marked = view
+            .as_ref()
+            .and_then(|v| v.lines.iter().position(|l| l.highlighted));
+        built.code_rows = view.as_ref().map(code_rows).unwrap_or_default();
+        built.code_scroll.clear();
         clear(&mut commands, &children, sec.code);
         build_code(
             &mut commands,
@@ -831,6 +1018,23 @@ pub(crate) fn update_tools(
             tools.code_open,
             focus.as_ref(),
         );
+    }
+    // The tables show the window the user scrolled to; the Code table starts at the first marked
+    // line (once per graph, source and selection).
+    let first_marked = built.first_marked;
+    let scroll_key = format!("{}|{marked:?}|{}", s.path, built.code_rows.len());
+    for (mut t, mut data, is_code, is_problems) in &mut tables {
+        if is_code {
+            if built.code_scroll != scroll_key
+                && let Some(first) = first_marked
+            {
+                t.first = first.saturating_sub(3) as u64;
+                built.code_scroll = scroll_key.clone();
+            }
+            fill_window(&mut t, &mut data, &built.code_rows);
+        } else if is_problems {
+            fill_window(&mut t, &mut data, &built.problem_rows);
+        }
     }
 }
 
