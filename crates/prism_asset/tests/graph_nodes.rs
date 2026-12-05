@@ -378,3 +378,106 @@ fn a_broken_module_keeps_its_last_good_nodes() {
         !w.resource::<NodeLibrary>().errors().contains_key(module)
     });
 }
+
+/// A graph with `Transform` nodes through the real pipeline (the imports of `bevy_prism::scene`
+/// resolve, naga and the gate accept the text, the camera's matrices are the ones the transform
+/// uses): the round trips world, view, world and world, clip, world draw the same as a black
+/// material (a residual of zero), and a graph whose round trip is broken on purpose does not.
+#[test]
+fn transform_through_view_and_clip_space_is_the_identity_on_screen() {
+    fn probe(name: &str, view_back: &str) -> String {
+        format!(
+            r#"Graph(
+    version: 1,
+    kind: Surface,
+    contract: "surface@1",
+    name: "{name}",
+    host: None,
+    settings: (model: Unlit, blend: Opaque, cull: Back, double_sided: false, prepass: false, shadows: false),
+    properties: [],
+    nodes: [
+        (id: "pos", op: Input("world_position"), at: (0, 0)),
+        (id: "view", op: Transform(World, View, Position), in: (v: From("pos")), at: (0, 0)),
+        (id: "back", op: {view_back}, at: (0, 0)),
+        (id: "clip", op: Transform(World, Clip, Position), in: (v: From("pos")), at: (0, 0)),
+        (id: "unclip", op: Transform(Clip, World, Position), in: (v: From("clip")), at: (0, 0)),
+        (id: "d1", op: Sub, in: (a: From("back"), b: From("pos")), at: (0, 0)),
+        (id: "d2", op: Sub, in: (a: From("unclip"), b: From("pos")), at: (0, 0)),
+        (id: "a1", op: Abs, in: (x: From("d1")), at: (0, 0)),
+        (id: "a2", op: Abs, in: (x: From("d2")), at: (0, 0)),
+        (id: "sum", op: Add, in: (a: From("a1"), b: From("a2")), at: (0, 0)),
+        (id: "res", op: Mul, in: (a: From("sum"), b: Const(50.0)), at: (0, 0)),
+        (id: "out", op: SurfaceOutput, in: (base_color: From("res")), at: (0, 0)),
+    ],
+)
+"#
+        )
+    }
+    let black = r#"Graph(
+    version: 1,
+    kind: Surface,
+    contract: "surface@1",
+    name: "black",
+    host: None,
+    settings: (model: Unlit, blend: Opaque, cull: Back, double_sided: false, prepass: false, shadows: false),
+    properties: [],
+    nodes: [
+        (id: "out", op: SurfaceOutput, in: (base_color: Const((0.0, 0.0, 0.0))), at: (0, 0)),
+    ],
+)
+"#;
+    let a = probe(
+        "round_trip",
+        r#"Transform(View, World, Position), in: (v: From("view"))"#,
+    );
+    let b = probe("broken", r#"Mul, in: (a: From("view"), b: Const(0.9))"#);
+    let Some((mut gpu, _)) = harness(
+        "transform_render",
+        &[
+            ("materials/round_trip.pgraph", &a),
+            ("materials/broken.pgraph", &b),
+            ("materials/black.pgraph", black),
+        ],
+    ) else {
+        return;
+    };
+    let mut shot = |path: &str| {
+        let h = load::<prism_asset::DynamicSurfaceMaterial>(&mut gpu, path);
+        let (_s, img) = dyn_sphere(&mut gpu, &h);
+        img
+    };
+    let round_trip = shot("materials/round_trip.pgraph");
+    let broken = shot("materials/broken.pgraph");
+    let black = shot("materials/black.pgraph");
+    assert!(
+        errors(&gpu).is_empty(),
+        "the graphs compile and the pipelines build: {:?}",
+        errors(&gpu)
+    );
+    // The sphere is the disc at the center of the capture (the scene around it is lit and moves
+    // a little from one capture to the next).
+    let sphere_max = |img: &prism_test::Rgba8Image| {
+        let (cx, cy) = (img.width as i32 / 2, img.height as i32 / 2);
+        let mut max = 0u8;
+        for y in 0..img.height as i32 {
+            for x in 0..img.width as i32 {
+                if (x - cx).pow(2) + (y - cy).pow(2) <= 25 * 25 {
+                    let p = img.pixel(x as u32, y as u32);
+                    max = max.max(p[0]).max(p[1]).max(p[2]);
+                }
+            }
+        }
+        max
+    };
+    assert_eq!(sphere_max(&black), 0, "the black material is black");
+    assert!(
+        sphere_max(&round_trip) <= 1,
+        "the round trips are the identity: the residual is {}/255",
+        sphere_max(&round_trip)
+    );
+    assert!(
+        sphere_max(&broken) >= 40,
+        "a round trip broken on purpose is not black ({}): the probe works",
+        sphere_max(&broken)
+    );
+}

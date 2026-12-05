@@ -147,3 +147,30 @@ fn compile_time_targets() {
         "500 nodes: {t_big:.3} ms > {limit_big} ms"
     );
 }
+
+/// What the plugin pays at startup: scanning every built-in module (22 modules, about 3,200 lines
+/// of WESL with 270 functions). Release: at most 100 ms; debug: a guard against a blow-up.
+#[test]
+fn scanning_the_built_in_libraries_is_cheap() {
+    let sources = common::library::all();
+    let lines: usize = sources.iter().map(|(_, s, _)| s.lines().count()).sum();
+    let best = (0..5)
+        .map(|_| {
+            let t = Instant::now();
+            let lib = common::library::scan(&sources);
+            let ms = t.elapsed().as_secs_f64() * 1e3;
+            std::hint::black_box(lib.len());
+            ms
+        })
+        .fold(f64::INFINITY, f64::min);
+    println!(
+        "scan: {} modules, {lines} lines, {best:.1} ms",
+        sources.len()
+    );
+    let limit = if cfg!(debug_assertions) {
+        3000.0
+    } else {
+        100.0
+    };
+    assert!(best <= limit, "{best:.1} ms > {limit} ms");
+}

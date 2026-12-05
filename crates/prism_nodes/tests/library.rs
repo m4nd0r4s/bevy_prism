@@ -481,3 +481,24 @@ fn a_renamed_function_is_migrated_and_a_deprecated_one_warns() {
     // The graph itself is untouched: the migration is in memory.
     assert_eq!(g.node("old").unwrap().op, Op::Call("game::n::b".into()));
 }
+
+/// `docs/guide/shader-graph-nodes.md` is generated from the catalog and the annotations: this
+/// fails when it is not current (`PRISM_UPDATE_GOLDEN=1` rewrites it).
+#[test]
+fn the_node_reference_is_current() {
+    let text = catalog::reference_markdown(&scanned());
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/guide/shader-graph-nodes.md");
+    if common::update() {
+        if std::fs::read_to_string(&path).ok().as_deref() != Some(&text) {
+            std::fs::write(&path, &text).expect("write the reference");
+            println!("updated {}", path.display());
+        }
+        return;
+    }
+    let have = std::fs::read_to_string(&path).unwrap_or_default();
+    assert!(
+        have == text,
+        "docs/guide/shader-graph-nodes.md is not current: run `PRISM_UPDATE_GOLDEN=1 cargo test -p prism_nodes --test library`"
+    );
+}

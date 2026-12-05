@@ -563,6 +563,160 @@ pub fn count_by_category(palette: &[Entry]) -> BTreeMap<&str, usize> {
     m
 }
 
+/// The names of an intrinsic's input ports, in order (`a, b` for `Add`).
+pub fn port_names(op: &Op) -> Vec<String> {
+    crate::ops::ports(op, &NodeLibrary::empty())
+        .map(|p| p.into_iter().map(|d| d.name).collect())
+        .unwrap_or_default()
+}
+
+fn first_sentence(text: &str) -> String {
+    let text = text.trim();
+    let end = text
+        .char_indices()
+        .find(|(i, c)| *c == '.' && text[i + 1..].starts_with([' ', '\n']) || *c == '\n')
+        .map_or(text.len(), |(i, c)| if c == '.' { i + 1 } else { i });
+    text[..end].replace('|', "\\|")
+}
+
+fn short_default(l: &Lit) -> String {
+    match l {
+        Lit::F32(x) => crate::lit::write_f32(*x),
+        Lit::I32(x) => x.to_string(),
+        Lit::U32(x) => format!("{x}u"),
+        Lit::Bool(b) => b.to_string(),
+        Lit::Vec(v) => format!(
+            "({})",
+            v.iter()
+                .map(|x| crate::lit::write_f32(*x))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        other => other.ron(),
+    }
+}
+
+/// The node reference as Markdown (`docs/guide/shader-graph-nodes.md`): every node of the palette
+/// by category, with its ports. A test keeps the committed file equal to this text.
+pub fn reference_markdown(library: &NodeLibrary) -> String {
+    use std::fmt::Write;
+    let palette = palette(library);
+    let counts = count_by_category(&palette);
+    let intrinsics = palette
+        .iter()
+        .filter(|e| matches!(e.source, Source::Intrinsic(_)))
+        .count();
+    let mut out = String::new();
+    let _ = writeln!(out, "# Shader graph: node reference\n");
+    let _ = writeln!(
+        out,
+        "> Generated from the node catalog and the `/// @node` annotations of the WESL libraries by `cargo test -p prism_nodes --test library` (`PRISM_UPDATE_GOLDEN=1` rewrites it). Do not edit it by hand: change the annotation, or the catalog, and run the test. The guide is [`shader-graph.md`](shader-graph.md).\n"
+    );
+    let _ = writeln!(
+        out,
+        "{} nodes in {} categories: {} compiler intrinsics (emitted as operators and builtins, no call) and {} library functions (`Call(\"bevy_prism::..\")`, one per annotated WESL function). A graph also has the output nodes (`SurfaceOutput`, `VertexOutput`), and the user's own functions with `/// @node` join the list.\n",
+        palette.len(),
+        counts.len(),
+        intrinsics,
+        palette.len() - intrinsics
+    );
+    let _ = writeln!(out, "| Category | Nodes |\n|---|---|");
+    for (c, n) in &counts {
+        let _ = writeln!(
+            out,
+            "| [{c}](#{}) | {n} |",
+            c.to_ascii_lowercase().replace(' ', "-")
+        );
+    }
+    out.push('\n');
+    let infos = intrinsics_by_name();
+    let mut current = "";
+    for e in &palette {
+        if e.category != current {
+            current = &e.category;
+            let _ = writeln!(out, "\n## {current}\n");
+            let _ = writeln!(
+                out,
+                "| Node | Inputs | Outputs | Stage | What it does |\n|---|---|---|---|---|"
+            );
+        }
+        match &e.source {
+            Source::Intrinsic(name) => {
+                let info = &infos[name];
+                let outs = match info.op {
+                    Op::Split => "`x`, `y`, `z`, `w`",
+                    Op::SplitMatrix => "`c0`, `c1`, ..",
+                    Op::Property(_) => "`out` (a color: `rgba`, `rgb`, `a`)",
+                    _ => "`out`",
+                };
+                let _ = writeln!(
+                    out,
+                    "| `{name}` | {} | {outs} | {} | {} |",
+                    port_names(&info.op)
+                        .iter()
+                        .map(|p| format!("`{p}`"))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    intrinsic_stage(&info.op),
+                    first_sentence(info.description)
+                );
+            }
+            Source::Library(path) => {
+                let sig = library.get(path).expect("in the palette");
+                let ins = sig
+                    .inputs
+                    .iter()
+                    .map(|i| match &i.default {
+                        Some(d) => format!("`{}: {} = {}`", i.name, i.ty.wgsl(), short_default(d)),
+                        None => format!(
+                            "`{}: {}`",
+                            i.name,
+                            if i.ty.is_texture() {
+                                i.ty.name()
+                            } else {
+                                i.ty.wgsl()
+                            }
+                        ),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let outs = sig
+                    .outputs
+                    .iter()
+                    .map(|o| format!("`{}: {}`", o.name, o.ty.wgsl()))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let _ = writeln!(
+                    out,
+                    "| **{}**<br>`{}` | {ins} | {outs} | {} | {} |",
+                    sig.meta.title,
+                    sig.path.replace("bevy_prism::", ""),
+                    sig.stage.name(),
+                    first_sentence(&sig.meta.description)
+                );
+            }
+        }
+    }
+    out
+}
+
+fn intrinsics_by_name() -> BTreeMap<&'static str, IntrinsicInfo> {
+    intrinsics().into_iter().map(|i| (i.op.name(), i)).collect()
+}
+
+fn intrinsic_stage(op: &Op) -> &'static str {
+    match op {
+        Op::Ddx
+        | Op::Ddy
+        | Op::Fwidth
+        | Op::ViewDirection
+        | Op::ScreenPosition
+        | Op::SampleTexture2d => "fragment",
+        Op::Transform(..) => "by space (object: vertex, tangent: fragment)",
+        _ => "any",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
