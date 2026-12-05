@@ -57,8 +57,14 @@ pub const LIBRARY_NODES: &[(&str, &str)] = &[
         "bevy_prism::random",
         include_str!("wesl/lib/random.nodes.ron"),
     ),
-    ("bevy_prism::color", include_str!("wesl/lib/color.nodes.ron")),
-    ("bevy_prism::noise", include_str!("wesl/lib/noise.nodes.ron")),
+    (
+        "bevy_prism::color",
+        include_str!("wesl/lib/color.nodes.ron"),
+    ),
+    (
+        "bevy_prism::noise",
+        include_str!("wesl/lib/noise.nodes.ron"),
+    ),
 ];
 
 /// Registers the [`LIBRARY`] modules (idempotent), and their [`LIBRARY_NODES`] sidecars. Does

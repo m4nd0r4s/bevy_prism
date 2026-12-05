@@ -37,8 +37,7 @@ pub use diagnostic::{
 };
 pub use gate::{GatePreview, GateReport, GateStats, GateValidator, ShaderGate, ShaderGateSystems};
 pub use modules::{
-    GeneratedModules, GeneratedModulesAppExt, NodeSidecars, PrismShaderSettings,
-    module_asset_path,
+    GeneratedModules, GeneratedModulesAppExt, NodeSidecars, PrismShaderSettings, module_asset_path,
 };
 pub use noop::{GeneratedShaders, NoopGuardStats, drop_noop_shader_events};
 pub use prism_bevy_compat::shader::{ShaderDefVal, source_text as shader_source_text};
