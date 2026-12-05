@@ -1,0 +1,411 @@
+//! `node_canvas`: the shader graph editor's canvas (session G5, proposal §4.1, prism-c9z.7): the
+//! nodes of the open graph as boxes with typed, colored ports, wires as Bezier curves, pan and zoom,
+//! selection, a palette to add nodes, and the gestures that edit the graph.
+//!
+//! **The model owns everything; the canvas draws it and turns gestures into commands.** The graph,
+//! the selection and the history live in `prism_inspector_core::graph::GraphEditor`; every gesture
+//! sends a [`NodesPanelCommand`](prism_inspector_core::NodesPanelCommand), and the canvas redraws
+//! from the model (so the canvas and the tests edit through the same path).
+//!
+//! | Piece | How |
+//! |---|---|
+//! | Pan and zoom | one `UiTransform` on a zero-size node (`screen = zoom * p + offset`); the zoom is a policy ([`geom::MIN_ZOOM`], [`geom::max_zoom`]) and below [`geom::COLLAPSE_BELOW`] a node is its title bar (prism-c9z.28) |
+//! | Hit testing | **on the CPU, from the layout** ([`geom::hit_test`]): ports, nodes, wires; the node and wire entities are `Pickable::IGNORE`, so the viewport is the only thing the pointer hits and a press always knows what it is over (prism-c9z.29, c9z.30) |
+//! | Wires | one `UiMaterial` node each ([`WireMaterial`], `wire.wesl`), only the ones that touch the view exist |
+//! | Nodes | a box per node, rebuilt only when what it shows changes (its signature); moving a node only changes its position |
+//! | Palette | [`palette`]: a `FeathersTextInput` over a [`virtual_table`](super::virtual_table) |
+//!
+//! | Gesture | Effect |
+//! |---|---|
+//! | middle drag, or Space + drag | pan |
+//! | wheel or pinch | zoom around the pointer |
+//! | drag from an output | a ghost wire; drop on a port to connect, on empty canvas to open the palette filtered by type |
+//! | drag from a connected input | picks the wire up: drop on another input to move it, on empty canvas to delete it |
+//! | click, Shift or Cmd + click | select, extend the selection; a click on a wire selects the wire |
+//! | drag a node | move the selection (8-unit snap, `Alt` turns it off) |
+//! | drag on empty canvas | marquee |
+//! | Space (a tap) or right click on empty canvas | the palette |
+//! | `Delete`, `F`, `A` | delete the selection, frame the selection, frame all |
+//! | Cmd + `Z`, Cmd + Shift + `Z` | undo, redo |
+//!
+//! G6 puts the node's controls inside the box (each input row has a slot for them: [`PortRow`]),
+//! the Problems and Code views read the same model, and G7 draws previews in the box's body.
+
+pub mod geom;
+mod gesture;
+pub mod palette;
+mod sync;
+mod wire;
+
+use std::collections::{BTreeSet, HashMap};
+
+use bevy::prelude::*;
+use prism_inspector_core::graph::{Source, Target};
+use prism_nodes::Ty;
+
+use self::geom::NodeBox;
+pub use self::palette::{Palette, PaletteRequest};
+pub use self::wire::{GridMaterial, WireMaterial};
+use super::style::InspectorFonts;
+
+/// What the pointer is doing (a gesture lasts from the first drag event to the last).
+#[derive(Clone, Debug, Default)]
+pub enum Gesture {
+    /// Nothing.
+    #[default]
+    Idle,
+    /// Panning (middle button, or Space and the primary button).
+    Pan,
+    /// Moving the selected nodes.
+    Move {
+        /// The node under the pointer: its snapped position leads the others.
+        primary: String,
+        /// Where each moved node was when the drag began.
+        start: Vec<(String, Vec2)>,
+    },
+    /// A rectangle on empty canvas (view coordinates).
+    Marquee {
+        /// Where it began.
+        from: Vec2,
+        /// Shift or Cmd: add to the selection.
+        extend: bool,
+        /// The selection before the marquee.
+        base: BTreeSet<String>,
+        /// The nodes the last selection command named (a command goes out only when it changes).
+        last: Option<BTreeSet<String>>,
+    },
+    /// A ghost wire from an output.
+    Wire {
+        /// Where the wire starts.
+        from: Source,
+        /// The type it carries, when known.
+        ty: Option<Ty>,
+        /// The input it was picked up from, when a connected input was dragged.
+        moving: Option<Target>,
+        /// The pointer, in canvas units.
+        end: Vec2,
+    },
+}
+
+/// What a press landed on, kept until the pointer is released.
+#[derive(Clone, Debug)]
+pub(crate) struct Press {
+    /// View coordinates.
+    pub view: Vec2,
+    /// What was under it.
+    pub pick: gesture::Picked,
+    /// Shift or Cmd was down.
+    pub extend: bool,
+    /// The node was already selected (a click without a drag then selects just it).
+    pub was_selected: bool,
+}
+
+/// The canvas (a component of its viewport node).
+#[derive(Component)]
+pub struct NodeCanvas {
+    /// Zoom (`screen = zoom * p + offset`).
+    pub zoom: f32,
+    /// Offset, in view logical px.
+    pub offset: Vec2,
+    /// The largest zoom (3 on a scale-factor-2 display, 2 otherwise).
+    pub max_zoom: f32,
+    /// The viewport's size in logical px (read from layout each frame; a test can set it).
+    pub size: Vec2,
+    /// The canvas shows the graph and takes the keys (the overlay is open).
+    pub active: bool,
+    /// What the pointer is doing.
+    pub gesture: Gesture,
+    /// The pointer over the viewport, in view coordinates, as last seen.
+    pub pointer: Vec2,
+    /// The zero-size node the transform is on.
+    pub canvas: Entity,
+    /// The dot grid.
+    pub grid: Entity,
+    /// The marquee rectangle.
+    pub marquee: Entity,
+    /// The palette.
+    pub palette: Entity,
+    /// The graph the canvas shows.
+    pub path: Option<String>,
+    /// The layout of the nodes, in the order they are drawn (selected last).
+    pub boxes: Vec<NodeBox>,
+    /// The wires, with their ends.
+    pub wire_list: Vec<WireInfo>,
+    pub(crate) press: Option<Press>,
+    pub(crate) dragged: bool,
+    pub(crate) space: Option<bool>,
+    pub(crate) sync: sync::SyncState,
+    /// The views of the graphs that were shown, by path.
+    pub(crate) views: HashMap<String, (f32, Vec2)>,
+}
+
+/// A wire of the graph with its ends (canvas units).
+#[derive(Clone, Debug, PartialEq)]
+pub struct WireInfo {
+    /// The output it starts at.
+    pub from: Source,
+    /// The input it ends at.
+    pub to: Target,
+    /// Index into [`NodeCanvas::boxes`] and the output.
+    pub from_at: (usize, usize),
+    /// Index into [`NodeCanvas::boxes`] and the input.
+    pub to_at: (usize, usize),
+    /// The type it carries.
+    pub ty: Option<Ty>,
+    /// The conversion the input applies (`f32 → vec3`), when it is not the identity.
+    pub badge: Option<String>,
+}
+
+impl NodeCanvas {
+    /// The collapsed look at this zoom.
+    pub fn collapsed(&self) -> bool {
+        geom::collapsed(self.zoom)
+    }
+
+    /// Frames the whole graph on the next frame.
+    pub fn request_frame_all(&mut self) {
+        self.sync.frame_all = true;
+    }
+
+    /// Drops a pending [`request_frame_all`](Self::request_frame_all) (a graph opened for the
+    /// first time asks for one; a test or a script that sets the view itself cancels it).
+    pub fn cancel_frame_all(&mut self) {
+        self.sync.frame_all = false;
+    }
+
+    /// Sets the view.
+    pub fn set_view(&mut self, zoom: f32, offset: Vec2) {
+        self.zoom = zoom.clamp(geom::MIN_ZOOM, self.max_zoom);
+        self.offset = offset;
+    }
+
+    /// A canvas point in view coordinates.
+    pub fn to_view(&self, p: Vec2) -> Vec2 {
+        geom::to_view(p, self.zoom, self.offset)
+    }
+
+    /// A view point in canvas coordinates.
+    pub fn to_canvas(&self, p: Vec2) -> Vec2 {
+        geom::to_canvas(p, self.zoom, self.offset)
+    }
+
+    /// The box of node `id`.
+    pub fn node_box(&self, id: &str) -> Option<&NodeBox> {
+        self.boxes.iter().find(|b| b.id == id)
+    }
+
+    /// The position of the output port `port` of node `id`, in view coordinates.
+    pub fn output_view(&self, id: &str, port: &str) -> Option<Vec2> {
+        let b = self.node_box(id)?;
+        let i = b.outputs.iter().position(|p| p.name == port)?;
+        Some(self.to_view(b.output_at(i, self.collapsed())))
+    }
+
+    /// The position of the input port `port` of node `id`, in view coordinates.
+    pub fn input_view(&self, id: &str, port: &str) -> Option<Vec2> {
+        let b = self.node_box(id)?;
+        let i = b.inputs.iter().position(|p| p.name == port)?;
+        Some(self.to_view(b.input_at(i, self.collapsed())))
+    }
+
+    /// The center of node `id`'s title bar, in view coordinates.
+    pub fn title_view(&self, id: &str) -> Option<Vec2> {
+        let b = self.node_box(id)?;
+        Some(self.to_view(b.pos + Vec2::new(geom::NODE_W * 0.5, geom::HEADER_H * 0.5)))
+    }
+}
+
+/// The entities of a canvas.
+#[derive(Clone, Copy, Debug)]
+pub struct NodeCanvasIds {
+    /// The viewport (the node that has the [`NodeCanvas`]).
+    pub viewport: Entity,
+    /// The node the transform is on.
+    pub canvas: Entity,
+    /// The palette.
+    pub palette: Entity,
+}
+
+/// A port of a node: its dot (a child of the node's box).
+#[derive(Component, Clone, Debug)]
+pub struct PortDot {
+    /// The node.
+    pub node: String,
+    /// The port.
+    pub port: String,
+    /// An input (`false`: an output).
+    pub input: bool,
+    /// The color it has at rest.
+    pub rest: Color,
+}
+
+/// The row of an input port inside a node box: the slot G6 puts the node's controls in (a number
+/// input for a constant, a swatch for a color).
+#[derive(Component, Clone, Debug)]
+pub struct PortRow {
+    /// The node.
+    pub node: String,
+    /// The port.
+    pub port: String,
+}
+
+/// A node box (the entity the canvas spawned for a node).
+#[derive(Component, Clone, Debug)]
+pub struct NodeView {
+    /// The node's id.
+    pub id: String,
+}
+
+/// The part of a node box that collapses: everything under the title bar.
+#[derive(Component)]
+pub struct NodeBody;
+
+/// A wire (the `UiMaterial` node of one connection).
+#[derive(Component, Clone, Debug)]
+pub struct WireView {
+    /// The input it ends at.
+    pub to: Target,
+}
+
+/// Spawns a canvas as a child of `parent`: a viewport that clips, the dot grid, the zero-size node
+/// the pan and zoom transform is on, the marquee and the palette (closed).
+pub fn spawn_node_canvas(
+    commands: &mut Commands,
+    fonts: &InspectorFonts,
+    parent: Entity,
+) -> NodeCanvasIds {
+    use bevy::feathers::tokens;
+
+    use super::style::bg;
+    let viewport = commands
+        .spawn((
+            Node {
+                flex_grow: 1.0,
+                min_width: Val::Px(0.0),
+                min_height: Val::Px(0.0),
+                overflow: Overflow::clip(),
+                ..default()
+            },
+            bg(tokens::SUBPANE_BODY_BG),
+            ChildOf(parent),
+            Name::new("prism_inspector: node canvas"),
+        ))
+        .observe(gesture::on_press)
+        .observe(gesture::on_drag_start)
+        .observe(gesture::on_drag)
+        .observe(gesture::on_drag_end)
+        .observe(gesture::on_click)
+        .observe(gesture::on_scroll)
+        .observe(gesture::on_move)
+        .id();
+    let grid = commands
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(0.0),
+                top: Val::Px(0.0),
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
+                ..default()
+            },
+            Pickable::IGNORE,
+            ChildOf(viewport),
+            Name::new("prism_inspector: canvas grid"),
+        ))
+        .id();
+    let canvas = commands
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(0.0),
+                top: Val::Px(0.0),
+                width: Val::Px(0.0),
+                height: Val::Px(0.0),
+                ..default()
+            },
+            UiTransform::IDENTITY,
+            Pickable::IGNORE,
+            ChildOf(viewport),
+            Name::new("prism_inspector: canvas"),
+        ))
+        .id();
+    let marquee = commands
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                display: Display::None,
+                border: UiRect::all(Val::Px(1.0)),
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.35, 0.6, 1.0, 0.12)),
+            BorderColor::all(Color::srgba(0.45, 0.7, 1.0, 0.9)),
+            Pickable::IGNORE,
+            GlobalZIndex(0),
+            ChildOf(viewport),
+            Name::new("prism_inspector: marquee"),
+        ))
+        .id();
+    let palette = palette::spawn(commands, fonts, viewport);
+    commands.entity(viewport).insert(NodeCanvas {
+        zoom: 1.0,
+        offset: Vec2::new(40.0, 40.0),
+        max_zoom: 2.0,
+        size: Vec2::new(800.0, 600.0),
+        active: false,
+        gesture: Gesture::Idle,
+        pointer: Vec2::ZERO,
+        canvas,
+        grid,
+        marquee,
+        palette,
+        path: None,
+        boxes: Vec::new(),
+        wire_list: Vec::new(),
+        press: None,
+        dragged: false,
+        space: None,
+        sync: sync::SyncState::default(),
+        views: HashMap::new(),
+    });
+    NodeCanvasIds {
+        viewport,
+        canvas,
+        palette,
+    }
+}
+
+/// Registers the canvas's systems (called by `InspectorWidgetsPlugin`).
+pub(crate) fn build(app: &mut App) {
+    use bevy::ui::UiSystems;
+    app.add_systems(
+        PostUpdate,
+        (
+            sync::sync_canvas,
+            sync::sync_overlays,
+            palette::sync_palette,
+        )
+            .chain()
+            .before(UiSystems::Prepare),
+    )
+    .add_systems(
+        Update,
+        (gesture::canvas_keys, gesture::pinch, palette::palette_keys).chain(),
+    );
+}
+
+/// The sRGB color the canvas draws a type's wires and ports with.
+pub fn type_color(ty: Option<Ty>) -> Color {
+    use prism_nodes::Scalar;
+    match ty {
+        None => Color::srgb(0.55, 0.57, 0.62),
+        Some(Ty::Color) => Color::srgb(0.96, 0.62, 0.3),
+        Some(Ty::Scalar(Scalar::F32)) => Color::srgb(0.62, 0.8, 0.62),
+        Some(Ty::Scalar(Scalar::Bool) | Ty::Vec(_, Scalar::Bool)) => Color::srgb(0.92, 0.45, 0.45),
+        Some(Ty::Scalar(_) | Ty::Vec(_, Scalar::I32 | Scalar::U32)) => Color::srgb(0.5, 0.66, 0.96),
+        Some(Ty::Vec(2, _)) => Color::srgb(0.5, 0.85, 0.82),
+        Some(Ty::Vec(3, _)) => Color::srgb(0.95, 0.86, 0.45),
+        Some(Ty::Vec(..)) => Color::srgb(0.96, 0.62, 0.3),
+        Some(Ty::Mat(_)) => Color::srgb(0.8, 0.55, 0.92),
+        Some(Ty::Texture(_)) => Color::srgb(0.88, 0.5, 0.74),
+    }
+}

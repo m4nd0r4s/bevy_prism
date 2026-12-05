@@ -4687,6 +4687,7 @@ dependencies = [
  "prism_inspector_core",
  "prism_instances",
  "prism_material",
+ "prism_nodes",
  "prism_particles",
  "prism_shader",
  "prism_std",

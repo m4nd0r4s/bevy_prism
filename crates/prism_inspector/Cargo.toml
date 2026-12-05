@@ -17,7 +17,8 @@ prism_material.workspace = true
 prism_particles.workspace = true
 prism_vfx.workspace = true
 prism_debug.workspace = true
-prism_asset.workspace = true
+prism_asset = { workspace = true, features = ["graph"] }
+prism_nodes.workspace = true
 prism_inspector_core.workspace = true
 
 [features]

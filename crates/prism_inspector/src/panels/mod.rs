@@ -1,5 +1,6 @@
 //! Inspector panels (`docs/phase-4-design.md` §5.3, prism-sjr.14): Materials, Compute,
-//! Buffers, Textures, Graph, Errors and Particles, plus the Debug bar. `F12` shows/hides.
+//! Buffers, Textures, Graph, Nodes (the shader graph editor), Errors and Particles, plus the Debug
+//! bar. `F12` shows/hides.
 //!
 //! The UI is an entity tree updated from the `prism_inspector_core` model (never from the render
 //! world): lists in a [`VirtualTable`](crate::widgets::VirtualTable) (only the visible rows
@@ -13,6 +14,7 @@ pub mod debug_bar;
 pub mod errors;
 pub mod graph;
 pub mod materials;
+pub mod nodes;
 pub mod particles;
 pub mod save_as;
 pub mod textures;
@@ -36,6 +38,9 @@ pub const WIDTH: f32 = 560.0;
 /// Visible rows of the lists.
 pub const LIST_ROWS: usize = 8;
 
+/// How many panels (tabs) there are.
+pub const PANELS: usize = 9;
+
 /// A panel.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Panel {
@@ -50,6 +55,9 @@ pub enum Panel {
     Textures,
     /// The GPU graph.
     Graph,
+    /// The shader graph editor: the `.pgraph` assets, the open graph's properties and the canvas
+    /// overlay ([`nodes`]).
+    Nodes,
     /// Errors (shader, pipeline, GPU, jobs).
     Errors,
     /// Particle modules: their assets and fields, edited live ([`particles`]).
@@ -61,12 +69,13 @@ pub enum Panel {
 
 impl Panel {
     /// All of them, in tab order.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; PANELS] = [
         Self::Materials,
         Self::Compute,
         Self::Buffers,
         Self::Textures,
         Self::Graph,
+        Self::Nodes,
         Self::Errors,
         Self::Particles,
         Self::Vfx,
@@ -80,6 +89,7 @@ impl Panel {
             Self::Buffers => "Buffers",
             Self::Textures => "Textures",
             Self::Graph => "Graph",
+            Self::Nodes => "Nodes",
             Self::Errors => "Errors",
             Self::Particles => "Particles",
             Self::Vfx => "VFX",
@@ -125,11 +135,11 @@ pub(crate) struct UiEntities {
     pub root: Entity,
     pub tabs: Entity,
     /// Per-panel container (shown/hidden): the scroll area plus its scrollbar.
-    pub bodies: [Entity; 8],
+    pub bodies: [Entity; PANELS],
     /// Per-panel scroll area (list + details), the target of the wheel and of the scrollbar.
-    pub scrolls: [Entity; 8],
-    pub lists: [Entity; 8],
-    pub details: [Entity; 8],
+    pub scrolls: [Entity; PANELS],
+    pub lists: [Entity; PANELS],
+    pub details: [Entity; PANELS],
     pub debug_bar: Entity,
 }
 
@@ -303,6 +313,7 @@ fn list_columns(p: Panel) -> (&'static [&'static str], &'static [f32]) {
         ),
         Panel::Textures => (&["texture", "size", "format"], &[170.0, 90.0]),
         Panel::Graph => (&["node", "kind", "stage", "#"], &[170.0, 70.0, 110.0]),
+        Panel::Nodes => (&["graph", "kind", "file"], &[130.0, 80.0]),
         Panel::Errors => (&["source", "owner", "message", "n"], &[60.0, 110.0, 220.0]),
         Panel::Particles => (&["module", "type", "asset"], &[100.0, 120.0]),
         Panel::Vfx => (&["effect", "kind", "state", "time"], &[160.0, 60.0, 80.0]),
@@ -366,10 +377,10 @@ fn build_ui(world: &mut World) {
                 ChildOf(root),
             ))
             .id();
-        let mut bodies = [Entity::PLACEHOLDER; 8];
-        let mut scrolls = [Entity::PLACEHOLDER; 8];
-        let mut lists = [Entity::PLACEHOLDER; 8];
-        let mut details = [Entity::PLACEHOLDER; 8];
+        let mut bodies = [Entity::PLACEHOLDER; PANELS];
+        let mut scrolls = [Entity::PLACEHOLDER; PANELS];
+        let mut lists = [Entity::PLACEHOLDER; PANELS];
+        let mut details = [Entity::PLACEHOLDER; PANELS];
         for (i, p) in Panel::ALL.iter().enumerate() {
             let body = c
                 .spawn((
@@ -420,6 +431,7 @@ fn build_ui(world: &mut World) {
             let (cols, widths) = list_columns(*p);
             let rows = match p {
                 Panel::Graph => 4,
+                Panel::Nodes => 6,
                 // A handful of module assets: the fields need the room.
                 Panel::Particles | Panel::Vfx => 3,
                 _ => LIST_ROWS,
@@ -461,6 +473,7 @@ fn build_ui(world: &mut World) {
     queue.apply(world);
     world.resource_mut::<InspectorUi>().ui = Some(ents);
     graph::attach(world);
+    nodes::attach(world);
 }
 
 /// Row `row` of panel `p`'s list activated: selects the item.
@@ -486,6 +499,10 @@ fn select_row(world: &mut World, p: Panel, row: u64) {
             .map(|t| InspectorUiCommand::SelectTexture(t.id)),
         Panel::Errors => (i < model.errors.len()).then_some(InspectorUiCommand::SelectError(i)),
         Panel::Graph => None,
+        Panel::Nodes => {
+            nodes::select_row(world, row);
+            None
+        }
         Panel::Particles => {
             particles::select_row(world, row);
             None
@@ -535,6 +552,7 @@ pub(crate) fn build(app: &mut App) {
                 buffers::update,
                 textures::update,
                 graph::update,
+                nodes::update,
                 errors::update,
                 debug_bar::update,
                 save_as::update,
@@ -550,6 +568,7 @@ pub(crate) fn build(app: &mut App) {
                 .before(prism_inspector_core::InspectorSystems::Commands),
         );
     debug_bar::build(app);
+    nodes::build(app);
     textures::build(app);
     particles::build(app);
     vfx::build(app);

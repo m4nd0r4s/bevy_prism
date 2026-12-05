@@ -20,7 +20,7 @@ use prism_test::{
 fn env() -> EditEnv {
     EditEnv {
         library: NodeLibrary::with_builtin().snapshot(),
-        files: Default::default(),
+        ..Default::default()
     }
 }
 

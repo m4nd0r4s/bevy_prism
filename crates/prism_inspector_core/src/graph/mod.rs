@@ -193,9 +193,13 @@ fn poll_scan(mut index: ResMut<PgraphIndex>) {
     }
 }
 
-/// The environment a command runs in: the library, and the files the current graph names (an
+/// The environment a command runs in (and the canvas reads ports in): the library, and the files the current graph names (an
 /// open graph's edits win over the file on disk).
-fn env_of(editor: &GraphEditor, index: &PgraphIndex, library: Option<&NodeLibrary>) -> EditEnv {
+pub fn edit_env(
+    editor: &GraphEditor,
+    index: &PgraphIndex,
+    library: Option<&NodeLibrary>,
+) -> EditEnv {
     let library = library.map_or_else(Default::default, NodeLibrary::snapshot);
     let mut files = BTreeMap::new();
     if let Some(cur) = editor.current() {
@@ -219,7 +223,20 @@ fn env_of(editor: &GraphEditor, index: &PgraphIndex, library: Option<&NodeLibrar
             }
         }
     }
-    EditEnv { library, files }
+    let subgraphs = index
+        .files
+        .iter()
+        .filter_map(|f| {
+            let g = f.graph.as_ref()?;
+            matches!(g.kind, prism_nodes::Kind::Subgraph { .. })
+                .then(|| (f.path.clone(), g.clone()))
+        })
+        .collect();
+    EditEnv {
+        library,
+        files,
+        subgraphs,
+    }
 }
 
 fn apply_commands(
@@ -234,7 +251,7 @@ fn apply_commands(
         if let NodesPanelCommand::Open { path } = cmd {
             // Opening something that is open shows it.
             if editor.session(path).is_some() {
-                let env = env_of(&editor, &index, library.as_deref());
+                let env = edit_env(&editor, &index, library.as_deref());
                 editor.apply(NodesPanelCommand::Show { path: path.clone() }, &env);
                 continue;
             }
@@ -253,7 +270,7 @@ fn apply_commands(
             .detach();
             continue;
         }
-        let env = env_of(&editor, &index, library.as_deref());
+        let env = edit_env(&editor, &index, library.as_deref());
         editor.apply(cmd.clone(), &env);
     }
 }
@@ -266,7 +283,7 @@ fn poll_open(
 ) {
     let done: Vec<_> = std::mem::take(&mut *queue.0.lock().unwrap_or_else(PoisonError::into_inner));
     for (path, text) in done {
-        let env = env_of(&editor, &index, library.as_deref());
+        let env = edit_env(&editor, &index, library.as_deref());
         match text {
             Ok(t) => {
                 if let Err(e) = editor.open_text(&path, &t, &env) {

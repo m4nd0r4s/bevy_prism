@@ -236,8 +236,11 @@ pub struct Pending {
 pub struct EditEnv {
     /// The node library.
     pub library: Arc<NodeLibrary>,
-    /// The graphs under the asset roots (the index of `.pgraph` files).
+    /// The graphs the open graph names (subgraphs, a shared light graph), by asset path: the open
+    /// session's edits when there is one, the file otherwise.
     pub files: BTreeMap<String, Arc<Graph>>,
+    /// Every subgraph under the asset roots (what the palette offers, prism-c9z.46).
+    pub subgraphs: BTreeMap<String, Arc<Graph>>,
 }
 
 /// One graph being edited.
@@ -358,9 +361,16 @@ impl Session {
         }
     }
 
-    /// The nodes of the palette for this graph.
+    /// The nodes of the palette for this graph: the library, every subgraph of the asset roots,
+    /// the graph's own properties.
     pub fn palette(&self, env: &EditEnv) -> Vec<PaletteItem> {
-        edit::palette_items(&self.graph, &env.library, &self.store(env))
+        let mut store = self.store(env);
+        for (p, g) in &env.subgraphs {
+            if *p != self.path && store.get(p).is_none() {
+                store.insert(p, (**g).clone());
+            }
+        }
+        edit::palette_items(&self.graph, &env.library, &store)
     }
 
     /// Edits the graph in place as one step of the history (`is_final`: a gesture ends). `f`

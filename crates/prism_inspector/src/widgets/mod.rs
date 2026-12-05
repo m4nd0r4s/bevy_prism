@@ -13,6 +13,7 @@
 //! | [`gradient_editor`] | edits a `ParticleGradient`: strip over a checkerboard, stops, the color picker |
 //! | [`texture_view`] | texture (2D, non-filterable, array, 3D) with channels, mip and exposure (`UiMaterial`) |
 //! | [`graph_view`] | read-only DAG with pan/zoom |
+//! | [`node_canvas`] | the shader graph editor's canvas: nodes, typed ports, wires, selection, palette |
 
 pub mod color_picker;
 pub mod controls;
@@ -20,6 +21,7 @@ pub mod curve_editor;
 pub mod editing;
 pub mod gradient_editor;
 pub mod graph_view;
+pub mod node_canvas;
 pub mod plot;
 pub mod style;
 pub mod tabs;
@@ -42,6 +44,9 @@ pub use gradient_editor::{
     spawn_gradient_editor,
 };
 pub use graph_view::{GraphBox, GraphLine, GraphView, spawn_graph_view};
+pub use node_canvas::{
+    GridMaterial, NodeCanvas, NodeCanvasIds, Palette, WireMaterial, spawn_node_canvas,
+};
 pub use plot::{Plot, PlotMaterial, PlotMode, spawn_plot};
 pub use style::{InspectorFonts, TextStyle, text};
 pub use tabs::{Tab, TabBar, TabChanged, spawn_tabs};
@@ -68,6 +73,8 @@ impl Plugin for InspectorWidgetsPlugin {
         bevy::asset::embedded_asset!(app, "shaders/texture_view_load.wesl");
         bevy::asset::embedded_asset!(app, "shaders/texture_view_array.wesl");
         bevy::asset::embedded_asset!(app, "shaders/texture_view_volume.wesl");
+        bevy::asset::embedded_asset!(app, "shaders/wire.wesl");
+        bevy::asset::embedded_asset!(app, "shaders/canvas_grid.wesl");
         app.init_resource::<InspectorFonts>()
             .init_resource::<EditorClipboard>()
             .add_plugins((
@@ -78,6 +85,8 @@ impl Plugin for InspectorWidgetsPlugin {
                 UiMaterialPlugin::<TextureViewLoadMaterial>::default(),
                 UiMaterialPlugin::<TextureViewArrayMaterial>::default(),
                 UiMaterialPlugin::<TextureViewVolumeMaterial>::default(),
+                UiMaterialPlugin::<WireMaterial>::default(),
+                UiMaterialPlugin::<GridMaterial>::default(),
             ))
             .add_systems(
                 PostUpdate,
@@ -100,5 +109,6 @@ impl Plugin for InspectorWidgetsPlugin {
                 )
                     .before(bevy::ui::UiSystems::Prepare),
             );
+        node_canvas::build(app);
     }
 }
