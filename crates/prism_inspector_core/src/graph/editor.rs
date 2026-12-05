@@ -72,7 +72,7 @@ impl Target {
 }
 
 /// A request to the graph editor (see [`graph`](crate::graph)). Applied in `Update`.
-#[derive(Message, Clone, Debug)]
+#[derive(Message, Clone, Debug, PartialEq)]
 pub enum NodesPanelCommand {
     /// Reads a `.pgraph` from the asset source and opens it (it arrives a frame or two later).
     Open {

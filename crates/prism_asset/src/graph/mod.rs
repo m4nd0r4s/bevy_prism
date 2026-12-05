@@ -37,8 +37,8 @@ mod store;
 mod systems;
 
 pub use library::{
-    NodeLibrary, NodeLibrarySettings, NodesSidecar, NodesSidecarLoader, RescanNodeRoots,
-    user_module, user_module_file,
+    LibraryProblem, NodeLibrary, NodeLibrarySettings, NodesSidecar, NodesSidecarLoader,
+    RescanNodeRoots, library_problems, user_module, user_module_file,
 };
 pub use loader::{GraphLoadError, PgraphShaderLoader};
 pub use registry::{GraphDiagnostics, GraphRegistry, Seen};
@@ -119,7 +119,11 @@ impl Plugin for PgraphPlugin {
             )
             .add_systems(
                 PostUpdate,
-                systems::raise_graph_diagnostics.after(bevy::asset::AssetEventSystems),
+                (
+                    systems::raise_graph_diagnostics,
+                    systems::raise_library_problems,
+                )
+                    .after(bevy::asset::AssetEventSystems),
             )
             .add_systems(Last, systems::map_shader_errors);
     }

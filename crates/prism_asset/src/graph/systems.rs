@@ -6,6 +6,7 @@ use bevy::prelude::*;
 use prism_nodes::{GraphDiagnostic, Severity, code};
 use prism_shader::{ShaderDiagnostic, ShaderError, ShaderSeverity, SourceLocation};
 
+use super::library::{NodeLibrary, library_problems};
 use super::registry::{GraphDiagnostics, GraphRegistry};
 use crate::chain::{self, ChainFile};
 use crate::doc::MatDoc;
@@ -124,4 +125,61 @@ pub(crate) fn chain_graph(chain: &[ChainFile]) -> Result<Option<AssetPath<'stati
         }
     }
     Ok(None)
+}
+
+/// The node library's scan errors and notes as `ShaderError`s (prism-c9z.40), so the Errors
+/// panel and the overlay see them next to the graphs' own: a module that does not parse is
+/// an error at its line (the library keeps its last good nodes), and a scan note is a warning.
+/// Each distinct problem is raised once, when the library changes.
+pub(super) fn raise_library_problems(
+    library: Res<NodeLibrary>,
+    mut out: MessageWriter<ShaderError>,
+    mut generation: Local<u64>,
+    mut seen: Local<std::collections::BTreeSet<String>>,
+) {
+    let g = library.generation();
+    if *generation == g {
+        return;
+    }
+    *generation = g;
+    // The notes of the built-in libraries are known and curated; the ones of the user's files are
+    // what the author needs to see.
+    let problems: Vec<_> = library_problems(&library)
+        .into_iter()
+        .filter(|p| !p.note || p.module.starts_with("package::"))
+        .collect();
+    // A problem that is gone can be raised again if it comes back.
+    let now: std::collections::BTreeSet<String> = problems
+        .iter()
+        .map(|p| format!("{}:{}:{}:{}", p.file, p.line, p.note, p.message))
+        .collect();
+    seen.retain(|k| now.contains(k));
+    for p in problems {
+        let key = format!("{}:{}:{}:{}", p.file, p.line, p.note, p.message);
+        if !seen.insert(key) {
+            continue;
+        }
+        let d = if p.note {
+            ShaderDiagnostic::warning(p.message.clone()).with_code("node::scan")
+        } else {
+            ShaderDiagnostic::error(p.message.clone())
+                .with_code("node::scan")
+                .with_help("the module keeps its last good nodes until it parses again")
+        };
+        let d = if p.line > 0 {
+            d.with_location(Some(SourceLocation {
+                file: p.file.clone(),
+                line: p.line as u32,
+                column: (p.col > 0).then_some(p.col as u32),
+                snippet: None,
+            }))
+        } else {
+            d.with_file(p.file.clone())
+        };
+        let d = match &p.function {
+            Some(f) => d.with_label(format!("function `{f}`")),
+            None => d,
+        };
+        out.write(ShaderError(d));
+    }
 }

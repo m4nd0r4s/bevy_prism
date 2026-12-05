@@ -372,6 +372,26 @@ fn a_broken_module_keeps_its_last_good_nodes() {
         library(&gpu).get(path).is_some(),
         "the last good version stays"
     );
+    // The Problems list and the overlay see it (prism-c9z.40): at the file and line of the module,
+    // once, as a `ShaderError`.
+    gpu.update_n(3);
+    let problems = prism_asset::library_problems(&library(&gpu));
+    let p = problems
+        .iter()
+        .find(|p| !p.note && p.module == module)
+        .expect("the error is a library problem");
+    assert_eq!(p.file, "shaders/nodes/terrain.wesl");
+    assert!(p.line >= 1, "{p:?}");
+    let raised: Vec<_> = errors(&gpu)
+        .into_iter()
+        .filter(|d| d.code.as_deref() == Some("node::scan"))
+        .collect();
+    assert_eq!(raised.len(), 1, "raised once: {raised:?}");
+    assert_eq!(
+        raised[0].file.as_deref(),
+        Some("shaders/nodes/terrain.wesl")
+    );
+    assert_eq!(raised[0].line, Some(p.line as u32));
     // Fixing it clears the error.
     fs.modify("shaders/nodes/terrain.wesl", TERRAIN);
     gpu.update_until("the fix", 600, |w| {

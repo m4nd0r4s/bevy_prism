@@ -10,7 +10,10 @@
 //! Nothing here needs a window or a UI: `tests/graph_editor.rs` builds a material from scratch with
 //! commands, undoes and redoes it and checks the shader.
 
+mod code;
+mod controls;
 mod editor;
+mod problems;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -30,11 +33,16 @@ use prism_asset::{
 use prism_nodes::store::light_module;
 use prism_nodes::{Dependency, Graph, LightModule, dependencies, parse};
 
+pub use code::{CodeLine, CodeView, code_view, merge_classes, merged_with};
+pub use controls::{
+    Control, ControlKind, ControlTarget, ControlValue, control_command, control_type, node_controls,
+};
 use editor::compile_graph;
 pub use editor::{
     DEBOUNCE_SECS, EditEnv, GraphEditor, NodesPanelCommand, Outcome, Pending, Saved, Selection,
     Session, Source, Target, WireRef, has_comments, valid_swizzle, wires_of,
 };
+pub use problems::{Fix, Problem, ProblemSource, counts, problems};
 
 /// One `.pgraph` under the asset roots.
 #[derive(Clone, Debug)]

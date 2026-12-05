@@ -292,6 +292,8 @@ impl NodeLibrary {
                     // Remember the text so the same error is not found again every frame.
                     s.hashes.insert(module.to_string(), hash);
                     s.errors.insert(module.to_string(), e.clone());
+                    // The nodes did not change, but what the Problems list shows did.
+                    s.generation += 1;
                     Err(e)
                 }
             }
@@ -595,4 +597,61 @@ pub(crate) fn sidecar_file(wesl: &str) -> String {
         .with_extension("nodes.ron")
         .to_string_lossy()
         .replace('\\', "/")
+}
+
+/// A problem of the node library, for the editor's Problems list and the error overlay
+/// (prism-c9z.40): a module that does not parse (it keeps its last good nodes), or a note of a
+/// scan (a skipped function, an unknown annotation, a body that needs `@stage(fragment)`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct LibraryProblem {
+    /// The WESL module (`package::shaders::nodes::terrain`).
+    pub module: String,
+    /// The file to open: the `.wesl`, or the `.nodes.ron` of a sidecar error (the module's path
+    /// when it is not a user file).
+    pub file: String,
+    /// 1-based line (0 when unknown).
+    pub line: usize,
+    /// 1-based column.
+    pub col: usize,
+    /// What is wrong.
+    pub message: String,
+    /// The function a note is about.
+    pub function: Option<String>,
+    /// `true` for a scan note (shown as a warning), `false` for an error.
+    pub note: bool,
+}
+
+/// Every problem the library knows: scan errors first, then notes, in module order.
+pub fn library_problems(library: &NodeLibrary) -> Vec<LibraryProblem> {
+    let wesl_file = |module: &str| user_module_file(module).unwrap_or_else(|| module.to_string());
+    let mut out = Vec::new();
+    for (module, e) in library.errors() {
+        let file = match e.source {
+            "sidecar" => sidecar_file(&wesl_file(&module)),
+            _ => wesl_file(&module),
+        };
+        out.push(LibraryProblem {
+            module,
+            file,
+            line: e.line,
+            col: e.col,
+            message: e.message,
+            function: None,
+            note: false,
+        });
+    }
+    for (module, notes) in library.notes() {
+        for n in notes {
+            out.push(LibraryProblem {
+                file: wesl_file(&module),
+                module: module.clone(),
+                line: n.line,
+                col: 0,
+                message: n.message,
+                function: n.function,
+                note: true,
+            });
+        }
+    }
+    out
 }

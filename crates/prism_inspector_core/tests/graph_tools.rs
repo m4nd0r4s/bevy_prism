@@ -867,3 +867,374 @@ fn a_hand_written_light_module_is_in_the_editors_store() {
     assert!(s.ok, "with the module: {:?}", s.diagnostics);
     assert!(s.text.contains("Custom"));
 }
+
+// -- Controls, Problems and the Code view as data ----------------------------------------------
+
+use bevy::math::Vec4;
+use bevy::prelude::LinearRgba;
+use prism_inspector_core::graph::{
+    ControlKind, ControlTarget, ControlValue, Fix, PgraphIndex, ProblemSource, code_view,
+    control_command, counts, merged_with, node_controls, problems,
+};
+
+#[test]
+fn a_node_has_the_controls_its_op_and_inputs_call_for_and_each_edit_is_a_command() {
+    let (e, env) = open(GRAPH);
+    let s = e.current().unwrap();
+    let ins = |id: &str| s.inputs(id, &env);
+    // A float constant.
+    let c = node_controls(s, "k", &ins("k"));
+    assert_eq!(c[0].target, ControlTarget::Const { node: "k".into() });
+    assert!(matches!(c[0].kind, ControlKind::Number { value, int: false, .. } if value == 0.5));
+    let cmd = control_command(
+        s,
+        &c[0].target,
+        &ins("k"),
+        ControlValue::Number(0.75),
+        false,
+    )
+    .unwrap();
+    assert_eq!(
+        cmd,
+        C::SetConst {
+            node: "k".into(),
+            port: None,
+            value: Lit::F32(0.75),
+            is_final: false
+        }
+    );
+    // A color constant, with its label control last.
+    let c = node_controls(s, "c", &ins("c"));
+    assert!(matches!(c[0].kind, ControlKind::Color { .. }));
+    assert_eq!(
+        c.last().unwrap().target,
+        ControlTarget::Label { node: "c".into() }
+    );
+    assert_eq!(
+        c.last().unwrap().kind,
+        ControlKind::Text {
+            value: "tint".into()
+        }
+    );
+    let cmd = control_command(
+        s,
+        &c[0].target,
+        &ins("c"),
+        ControlValue::Color(LinearRgba::new(1.0, 0.0, 0.5, 1.0)),
+        true,
+    )
+    .unwrap();
+    assert!(matches!(cmd, C::SetConst { value: Lit::Rgba(v), .. } if v == [1.0, 0.0, 0.5, 1.0]));
+    // A mismatched value is not a command.
+    assert!(control_command(s, &c[0].target, &ins("c"), ControlValue::Number(1.0), true).is_none());
+    // The inline constant of an unconnected input (`b: Const(2.0)`), and the default of one that
+    // has none, dimmed.
+    let c = node_controls(s, "m", &ins("m"));
+    let b = c.iter().find(|x| x.label == "b").expect("b has a control");
+    assert!(!b.dimmed);
+    assert_eq!(
+        b.target,
+        ControlTarget::Input {
+            node: "m".into(),
+            port: "b".into()
+        }
+    );
+    assert!(c.iter().all(|x| x.label != "a"), "`a` is wired: no control");
+    // Mask and condition are text; a switch condition and a property are choices.
+    let c = node_controls(s, "sw", &ins("sw"));
+    assert_eq!(c[0].kind, ControlKind::Text { value: "xy".into() });
+    let cmd = control_command(
+        s,
+        &c[0].target,
+        &ins("sw"),
+        ControlValue::Text(" rg ".into()),
+        true,
+    )
+    .unwrap();
+    assert_eq!(
+        cmd,
+        C::SetOp {
+            node: "sw".into(),
+            op: Op::Swizzle("rg".into())
+        }
+    );
+    let c = node_controls(s, "mode", &ins("mode"));
+    assert_eq!(
+        c[0].kind,
+        ControlKind::Text {
+            value: "FAST".into()
+        }
+    );
+    // A `Property` node chooses among the properties.
+    let mut e2 = e;
+    e2.apply(
+        C::AddNode {
+            key: "prop:gain".into(),
+            at: (0.0, 300.0),
+            from: None,
+        },
+        &env,
+    );
+    let s2 = e2.current().unwrap();
+    let pid = s2
+        .graph
+        .nodes
+        .iter()
+        .find(|n| matches!(n.op, Op::Property(_)))
+        .unwrap()
+        .id
+        .clone();
+    let c = node_controls(s2, &pid, &s2.inputs(&pid, &env));
+    let ControlKind::Choice { options, selected } = &c[0].kind else {
+        panic!("{:?}", c[0].kind)
+    };
+    assert_eq!(options, &["gain", "fast", "slow"]);
+    assert_eq!(*selected, Some(0));
+    let cmd = control_command(s2, &c[0].target, &[], ControlValue::Choice(1), true).unwrap();
+    assert_eq!(
+        cmd,
+        C::SetOp {
+            node: pid,
+            op: Op::Property("fast".into())
+        }
+    );
+}
+
+#[test]
+fn integer_and_vector_constants_keep_their_type_when_edited() {
+    let g = r#"Graph(version: 1, kind: Surface, name: "t", nodes: [
+        (id: "i", op: Const(I32(3))), (id: "u", op: Const(U32(2))),
+        (id: "v", op: Const((1.0, 2.0, 3.0))), (id: "b", op: Const(true)),
+    ])"#;
+    let (e, env) = open(g);
+    let s = e.current().unwrap();
+    let go = |id: &str, v: ControlValue| {
+        let c = node_controls(s, id, &s.inputs(id, &env));
+        control_command(s, &c[0].target, &[], v, true).unwrap()
+    };
+    assert!(matches!(
+        go("i", ControlValue::Number(4.6)),
+        C::SetConst {
+            value: Lit::I32(5),
+            ..
+        }
+    ));
+    assert!(matches!(
+        go("u", ControlValue::Number(-3.0)),
+        C::SetConst {
+            value: Lit::U32(0),
+            ..
+        }
+    ));
+    let C::SetConst {
+        value: Lit::Vec(v), ..
+    } = go("v", ControlValue::Vec(Vec4::new(9.0, 8.0, 7.0, 6.0)))
+    else {
+        panic!("a vector")
+    };
+    assert_eq!(v, [9.0, 8.0, 7.0], "a vec3 stays a vec3");
+    assert!(matches!(
+        go("b", ControlValue::Bool(false)),
+        C::SetConst {
+            value: Lit::Bool(false),
+            ..
+        }
+    ));
+}
+
+#[test]
+fn problems_list_the_graph_its_dependencies_and_the_library_and_offer_the_fix() {
+    // A graph with a stage error: the entry carries the fix.
+    let (e, env) = open(ROUTED);
+    let index = PgraphIndex::default();
+    let list = problems(&e, &index, None, None);
+    let stage = list
+        .iter()
+        .find(|p| p.code == "graph::stage")
+        .expect("a stage problem");
+    assert_eq!(stage.node.as_deref(), Some("uv"));
+    assert_eq!(stage.file, "materials/tools.pgraph");
+    assert_eq!(stage.source, ProblemSource::Graph);
+    assert!(stage.line > 0, "it points at the node's line");
+    assert_eq!(
+        stage.fix,
+        Some(Fix::RouteThroughCustom { node: "uv".into() })
+    );
+    assert!(stage.is_in("materials/tools.pgraph"));
+    assert_eq!(counts(&list).0, 1);
+    // Applying the fix empties the list.
+    let mut e = e;
+    e.apply(C::RouteThroughCustom { node: "uv".into() }, &env);
+    assert!(
+        problems(&e, &index, None, None)
+            .iter()
+            .all(|p| !p.is_error())
+    );
+
+    // A type error: the node and the port.
+    let bad = r#"Graph(version: 1, kind: Surface, name: "bad", nodes: [
+        (id: "t", op: Const(Rgba(1.0, 0.0, 0.0, 1.0))),
+        (id: "m", op: Mul, in: (a: From("t"), b: Const(2.0))),
+        (id: "out", op: SurfaceOutput, in: (roughness: From("t"))),
+    ])"#;
+    let (e, _) = open(bad);
+    let list = problems(&e, &index, None, None);
+    let p = list
+        .iter()
+        .find(|p| p.code == "graph::type")
+        .expect("a type problem");
+    assert_eq!(
+        (p.node.as_deref(), p.port.as_deref()),
+        (Some("out"), Some("roughness"))
+    );
+    assert!(p.fix.is_none());
+}
+
+#[test]
+fn a_problem_in_a_subgraph_is_listed_under_its_own_file() {
+    const USES: &str = r#"Graph(version: 1, kind: Surface, name: "u", nodes: [
+        (id: "d", op: Subgraph("materials/lib/broken.pgraph"), in: (x: Const(1.0))),
+        (id: "out", op: SurfaceOutput, in: (roughness: From("d"))),
+    ])"#;
+    const BROKEN: &str = r#"Graph(version: 1, kind: Subgraph(inputs: [(name: "x", ty: F32)], outputs: [(name: "y", ty: F32)]),
+        contract: "subgraph@1", name: "broken", nodes: [
+        (id: "i", op: SubInput("x")),
+        (id: "bad", op: Property("nope")),
+        (id: "o", op: SubOutput("y"), in: (v: From("bad"))),
+    ])"#;
+    let mut env = env();
+    let broken = std::sync::Arc::new(parse(BROKEN).unwrap());
+    env.files
+        .insert("materials/lib/broken.pgraph".into(), broken.clone());
+    let mut e = GraphEditor::default();
+    e.apply(
+        C::OpenGraph {
+            path: "materials/u.pgraph".into(),
+            graph: Box::new(parse(USES).unwrap()),
+        },
+        &env,
+    );
+    let list = problems(&e, &PgraphIndex::default(), None, None);
+    let in_dep: Vec<_> = list
+        .iter()
+        .filter(|p| p.file == "materials/lib/broken.pgraph")
+        .collect();
+    assert!(
+        !in_dep.is_empty(),
+        "the subgraph's problem names its file: {:#?}",
+        list.iter()
+            .map(|p| (&p.file, &p.code, &p.message))
+            .collect::<Vec<_>>()
+    );
+    assert!(in_dep.iter().all(|p| p.source == ProblemSource::Dependency));
+    assert!(
+        in_dep
+            .iter()
+            .any(|p| p.node.as_deref() == Some("bad") && p.line > 0),
+        "{in_dep:#?}"
+    );
+    assert!(
+        !in_dep[0].is_in("materials/u.pgraph"),
+        "it is not a node of the open graph"
+    );
+}
+
+#[test]
+fn library_problems_are_in_the_list_with_the_file_and_line_to_open() {
+    let lib = NodeLibrary::with_builtin();
+    let _ = lib.scan_module(
+        "package::shaders::nodes::broken",
+        "fn f(h: f32 -> f32 {",
+        None,
+    );
+    let (e, _) = open(GRAPH);
+    let list = problems(&e, &PgraphIndex::default(), None, Some(&lib));
+    let p = list
+        .iter()
+        .find(|p| p.source == ProblemSource::Library && p.is_error())
+        .expect("the broken module is a problem");
+    assert_eq!(p.file, "shaders/nodes/broken.wesl");
+    assert!(p.line >= 1);
+    assert!(p.help.as_deref().unwrap().contains("last good nodes"));
+}
+
+#[test]
+fn the_code_view_marks_the_selected_nodes_lines_and_the_ones_merged_with_them() {
+    // Two identical `Mul`s are one expression to the compiler: selecting either marks both.
+    let g = r#"Graph(version: 1, kind: Surface, name: "cse",
+        properties: [Param(name: "gain", ty: F32, default: 1.0)],
+        nodes: [
+        (id: "g", op: Property("gain")),
+        (id: "a", op: Mul, in: (a: From("g"), b: Const(2.0)), label: "twice"),
+        (id: "b", op: Mul, in: (a: From("g"), b: Const(2.0))),
+        (id: "s", op: Add, in: (a: From("a"), b: From("b"))),
+        (id: "out", op: SurfaceOutput, in: (roughness: From("s"))),
+    ])"#;
+    let (mut e, env) = open(g);
+    assert!(
+        e.current().unwrap().ok,
+        "{:?}",
+        e.current().unwrap().diagnostics
+    );
+    let mut merged = merged_with(&e.current().unwrap().graph, "b");
+    merged.sort();
+    assert_eq!(merged, ["a", "b"]);
+    e.apply(
+        C::Select {
+            nodes: vec!["b".into()],
+            extend: false,
+        },
+        &env,
+    );
+    let view = code_view(e.current().unwrap(), None);
+    assert!(!view.stale);
+    assert!(view.marked.contains("a") && view.marked.contains("b"));
+    let hl: Vec<&str> = view
+        .lines
+        .iter()
+        .filter(|l| l.highlighted)
+        .map(|l| l.text.as_str())
+        .collect();
+    assert!(
+        !hl.is_empty(),
+        "something is highlighted: {:#?}",
+        view.lines
+    );
+    assert!(
+        hl.iter().any(|l| l.contains("twice")),
+        "the representative's line: {hl:?}"
+    );
+    assert!(view.first_highlight().is_some());
+    // Nothing selected: nothing highlighted.
+    e.apply(C::ClearSelection, &env);
+    assert!(
+        code_view(e.current().unwrap(), None)
+            .lines
+            .iter()
+            .all(|l| !l.highlighted)
+    );
+    // A graph with an error shows the last good version, marked stale.
+    e.apply(
+        C::Delete {
+            nodes: vec!["g".into()],
+            wires: vec![],
+        },
+        &env,
+    );
+    let _ = e.apply(
+        C::SetOp {
+            node: "s".into(),
+            op: Op::Add,
+        },
+        &env,
+    );
+    e.apply(
+        C::Connect {
+            from: prism_inspector_core::graph::Source::new("s", "out"),
+            to: Target::new("s", "a"),
+        },
+        &env,
+    );
+    let view = code_view(e.current().unwrap(), None);
+    assert!(view.stale || e.current().unwrap().ok);
+}
