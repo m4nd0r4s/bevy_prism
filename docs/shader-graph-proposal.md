@@ -35,16 +35,16 @@ Six principles, all of them already true for the rest of Prism:
 | A material owned by a graph | No: it is a `DynamicSurfaceMaterial` | The layout comes from the graph's properties, through the same `DynamicSurfaceDef` that `.mat.ron` with `shader:` builds today. |
 | Nodes from WESL | No | `///` doc comments, which WESL ignores, and a RON sidecar. |
 | Post effects and particle modules as targets | No | `post()` and `spawn()`/`update()` are written by code generation instead of by hand (§3.4). |
-| Light models | No new `light@N` | The graph selects a model or forwards to a hand-written `light()`; authoring one is a later stage (§3.5, question 6). |
+| Light models | No new `light@N` | The graph selects a model, forwards to a hand-written `light()`, or **authors `light()` and `ambient()` itself** against the existing `light@1` contract (§3.5, revised answer 6). |
 | The editor | No | An inspector tab. |
 
 ### 0.2 Scope by stage: what is in v0.7.0
 
 | Stage | Targets | In v0.7.0? |
 |---|---|---|
-| **1. Core** | `surface()` and `vertex()` (with `Varyings`) of the 3D `SurfaceMaterial`; the light model chosen on the output node; subgraphs; the node library; the editor; per-node and material preview; Convert to code; the rock | **Yes** (sessions G0 to G7 and G9) |
+| **1. Core** | `surface()` and `vertex()` (with `Varyings`) of the 3D `SurfaceMaterial`; the light model chosen on the output node, **or authored as nodes (`light()` and `ambient()`)**; subgraphs and `Light` graphs shared by several materials; the node library, including the extended basic set of §2.4.1; the editor; per-node and material preview; Convert to code; the rock | **Yes** (sessions G0 to G7 and G9) |
 | **2. Typed-host targets** | `post()` of `PostProcessMaterial`; `spawn()` and `update()` of `ParticleModule`. Typed host only: neither contract has a dynamic form, so the Rust type owns the layout and the graph only writes the hooks | **Yes**, session G8, and the **first cut** if the schedule tightens (like Phase 5's R9) |
-| **3. Later in v0.7.x** | Graph-authored `light()` and `ambient()`; `surface2d()` and `sprite()` (same machinery, other input structs) | No |
+| **3. Later in v0.7.x** | `surface2d()` and `sprite()` (same machinery, other input structs); light graphs for the `light@1.x` changes once prism-0cz.49 and prism-0cz.37 are decided | No |
 | **Out** | `Kernel` (compute graphs: they need buffers, loops and atomics, which are a different design), mesh shaders, UI materials, sky | No. Compute graphs are a v0.8.0 candidate |
 
 The graph is an **expression DAG**: straight-line code plus static (`@if`) switches and `select`. It has no loops and no dynamic branches; loops live inside WESL nodes (`fbm3`, `worley2`), and an `Expression` node (§2.4) is the escape hatch.
@@ -129,7 +129,33 @@ The default layout is the declaration order, and **unused properties stay in the
 | Structure | `Reroute`, `Subgraph("materials/lib/wet_grade.pgraph")`, `SubInput`, `SubOutput` | `Reroute` emits no code |
 | Library | `Call("bevy_prism::noise::fbm3")` | One node per annotated WESL function (§3.2) |
 | Escape hatch | `Expression(code, ty)` | One WESL expression over inputs named `a`, `b`, `c`, `d`; it is pasted as written, and its errors map to the node. Marked "opaque" in the editor |
-| Outputs | `SurfaceOutput`, `VertexOutput`, `PostOutput`, `SpawnOutput`, `UpdateOutput` | Which exist depends on `kind` (§3.4) |
+| Lighting | `LightInput("L")`, `AmbientInput("N")`, `SurfaceValue("base_color")`, `StandardLight`, `StandardAmbient`, and the `light_std` and BRDF functions as `Call`s | Only in the light and ambient chains (§3.5) |
+| Outputs | `SurfaceOutput`, `VertexOutput`, `LightOutput`, `AmbientOutput`, `PostOutput`, `SpawnOutput`, `UpdateOutput` | Which exist depends on `kind` and `settings.model` (§3.4, §3.5) |
+
+#### 2.4.1 The basic set: combining values and math
+
+A graph editor lives or dies on its basic nodes, so v0.7.0 ships a **complete basic set**, not only the WGSL builtins. Each is either a compiler intrinsic (emitted as an operator or a builtin, no call) or a library function with `@node`; which one is an implementation detail the user does not see. The coverage test of §3.2 covers both.
+
+| Group | Nodes | Source |
+|---|---|---|
+| Arithmetic | `Add`, `Sub`, `Mul` (scalars, vectors, **and matrix × vector, matrix × matrix**), `Div`, `Mod`, `Neg`, `OneMinus`, `Reciprocal`, `Fma`, `Abs`, `Sign`, `Min`, `Max`, `Clamp`, `Saturate` | intrinsics |
+| Rounding | `Floor`, `Ceil`, `Round`, `Trunc`, `Fract`, `Step`, `Posterize(steps)` | intrinsics; `Posterize` in `bevy_prism::math` |
+| Interpolation and ranges | `Mix` (lerp), `InverseLerp`, `Remap(in_min, in_max, out_min, out_max)`, `Remap01`, `Smoothstep`, `Smootherstep` | intrinsics and the existing `math::{remap, remap01, inverse_lerp, smootherstep}` |
+| Powers and logs | `Pow`, `Sqrt`, `InverseSqrt`, `Exp`, `Exp2`, `Log`, `Log2` | intrinsics |
+| Trigonometry | `Sin`, `Cos`, `Tan`, `Asin`, `Acos`, `Atan`, `Atan2`, `Sinh`, `Cosh`, `Tanh`, `Degrees`, `Radians` | intrinsics |
+| Vectors | `Dot`, `Cross`, `Length`, `LengthSquared`, `Distance`, `Normalize`, `Reflect`, `Refract`, `FaceForward`, `Project` (a onto b) | intrinsics; `Project` and `LengthSquared` in `math` |
+| Matrices | `Transpose`, `Determinant`, `Inverse3` (library), `MakeMatrix` (from columns), `SplitMatrix` (to columns) | intrinsics and `math` |
+| Combining and splitting | `Combine` (any components into a `vec2`–`vec4`), `Split` (to components), `Append` (`vec2` + `f32` into `vec3`, ...), `Swizzle("zyx")` (any mask, repeats allowed), `Cast`, `ToInt`, `Bitcast` | intrinsics |
+| Logic and choice | `Compare(Lt \| Le \| Eq \| Ne \| Ge \| Gt)`, `And`, `Or`, `Not`, `Any`, `All`, `Select` (`select(f, t, cond)`, per component for vectors) | intrinsics |
+| Constants | `Const`, `Pi`, `Tau`, `E`, `Golden`, `Color` (an sRGB swatch, stored linear) | intrinsics |
+| Rotation and space | `Rotate2D`, `RotateAxis`, `RotateX/Y/Z`, `Transform(from, to)` over object, world, view, clip and tangent space (positions, directions and normals) | `math::{rotate2, rotate_x, ...}`; `Transform` as an intrinsic over the contract's matrices |
+| Derivatives (fragment only) | `Ddx`, `Ddy`, `Fwidth` (`dpdx`, `dpdy`, `fwidth`) | intrinsics |
+| Time and view | `Time`, `SinTime`, `DeltaTime`, `ViewDirection`, `CameraPosition`, `ScreenPosition`, `Fresnel(power)` (Schlick, `pow(1 - dot(N, V), p)`) | intrinsics over the contract's globals; `Fresnel` is also `light_std::fresnel_schlick` |
+| Color | `Luminance`, `RgbToHsv`, `HsvToRgb`, `SrgbToLinear`, `LinearToSrgb`, `OklabMix` (perceptual blend), `Blackbody`, `Blend(mode)` (multiply, screen, overlay, soft light, add, subtract, difference, darken, lighten) | `bevy_prism::color` plus a new `color::blend_*` family |
+| Normals | `NormalBlend(Rnm \| Whiteout)`, `NormalStrength`, `NormalFromHeight` (derivatives), `UnpackNormal` | new `bevy_prism::uv` functions plus `triplanar_whiteout` |
+| UV | `TilingOffset`, `RotateUv`, `Polar`, `Flipbook`, `ParallaxOffset`, `Triplanar` | existing `bevy_prism::uv` |
+
+Everything else that already exists in the libraries (noise, SDF, random, the scene functions) is a node through `@node` (§3.2), so the palette starts with about 200 nodes.
 
 ### 2.5 A complete, annotated sample
 
@@ -399,21 +425,33 @@ A `kind` selects a **target descriptor** inside the compiler: its entry points, 
 | `Post` | `post(in: PostInput) -> vec4<f32>` | `PostOutput(color)` | `uv`, `frag_coord`, `size`, `time`, `color`, `sample_source(uv)`, `bevy_prism::scene` | typed `PostProcessMaterial` only (decision P5: no dynamic form) | stage 2 |
 | `Particle` | `spawn(in: SpawnInput) -> L` and `update(in: UpdateInput, p: L) -> L` for the host's layout `L` | `SpawnOutput` and `UpdateOutput`: one port per layout attribute (from `LayoutDesc::attributes()`); **unconnected = unchanged** (`in.particle`, `p`) | `SpawnInput`, `UpdateInput`, the module's `#[param]`s, `Curve(name)` and `Gradient(name)` nodes (`<field>(t)`) | typed `ParticleModule` only | stage 2 |
 | `Subgraph` | a function | `SubOutput` | its inputs | none | stage 1 |
-| `Light` | `light()` and `ambient()` | reserved (§3.5) | | | later |
+| `Light` | `light()` and optionally `ambient()`, reusable by several materials | `LightOutput(radiance)`, `AmbientOutput(radiance)` | `LightInput`, `AmbientInput`, `SurfaceValue` fields (§3.5) | none (it is referenced from a material's settings) | **yes** |
 
 Requirements a node declares (`@requires`) and the contract enforces are collected into `Compiled::requirements`. For a dynamic material they set what exists as a flag (`scene::color` sets `reads_scene_color` and warns on `prepass`, as the dynamic loader does today); a connected `clearcoat` port without the feature is a warning that says so, as `s.transmission` without `features(transmission)` is silently ignored today. For a typed `Post` host, the graph's declared `reads` must be covered by the Rust `#[post(reads(..))]`, checked at registration.
 
 ### 3.5 Lighting in the graph
 
-`surface()` is only half of a look: `light()` and `ambient()` decide how it is lit, and they live in the same user module ([`surface-contract.md`](surface-contract.md) §7, [`guide/lighting.md`](guide/lighting.md)). The proposal for v0.7.0 is deliberately the smallest thing that is useful and does not pre-empt the open question on light models (question 6):
+`surface()` is only half of a look: `light()` and `ambient()` decide how it is lit, and they live in the same user module ([`surface-contract.md`](surface-contract.md) §7, [`guide/lighting.md`](guide/lighting.md)). The author asked for light models to be **authored as nodes in v0.7.0** (revised answer 6), so all three ways are in:
 
 | What | v0.7.0 |
 |---|---|
 | **Choose a model** | `settings.model` is `Lit`, `Unlit`, `Toon`, `Foliage` or `Cloth`, written into the definition (dynamic: `model:`; typed host: the derive's attribute decides). The per-fragment parameters travel in `Surface.custom`: the `shading::toon_params(bands, size, rim, soft)` node (and `foliage_params`, `cloth_params`) packs the `vec4` those models read, so a Toon material is a graph with one extra node |
-| **Use a hand-written light model** | `settings.model: Custom` plus `light: Wesl("materials/toon_light.wesl")`. The compiler forwards to it with two wrapper functions that have exactly the `light@1` signatures (`fn light(l: LightInput, s: Surface) -> vec3<f32>` and `fn ambient(..)`), so `validate_light_functions` and the gate see an ordinary module. Authoring stays in code, where `light_std::{standard, lambert, specular_ggx, ..}` already exist |
-| **Author a light model as a graph** | **not in v0.7.0.** The format reserves it: `kind: Surface` may later have `LightOutput(radiance)` and `AmbientOutput` entry points, with `LightInput` and `AmbientInput` as input nodes. That is purely additive to the format, so deferring it breaks nothing |
+| **Use a hand-written light model** | `settings.model: Custom` plus `light: Wesl("materials/toon_light.wesl")`. The compiler forwards to it with two wrapper functions that have exactly the `light@1` signatures, so `validate_light_functions` and the gate see an ordinary module |
+| **Author the light model as nodes** | `settings.model: Graph` and the material's graph gets two more chains, ending in `LightOutput(radiance)` (required) and `AmbientOutput(radiance)` (optional; without it, `light_std::standard_ambient`). Or `settings.model: Graph("materials/lights/painterly.pgraph")` points at a `kind: Light` graph shared by several materials |
 
-Why defer authoring: (1) it needs struct-typed ports (`light_std::standard(l, s)` takes a `LightInput` and a `Surface`), which §2.2 deliberately leaves out for now; (2) a light model cannot be previewed on a quad with no lights, so it wants its own preview scene; (3) the shape of `light@1.x` is not settled (`resolve()` after the sum of the lights, prism-0cz.49; a representative point for rect lights, prism-0cz.37), and a graph written against `@1` today would have to follow a decision the author has not made. Question 6 asks it.
+**How a light chain works.** It compiles to exactly the `light@1` functions, so the template, the light loop, shadows, clustering and the `area_lights` feature are untouched:
+
+```wesl
+fn light(l: LightInput, s: Surface) -> vec3<f32> { /* the LightOutput chain */ }
+fn ambient(a: AmbientInput, s: Surface) -> vec3<f32> { /* the AmbientOutput chain */ }
+```
+
+- **Inputs, without struct ports.** `LightInput("L")`, `("radiance")`, `("shadow")`, `("N")`, `("V")`, `("world_position")`, `("kind")` read the fields of `l`; `AmbientInput("N" | "V" | "world_position" | "diffuse_occlusion" | "specular_occlusion" | "screen_uv")` those of `a`; `SurfaceValue("base_color" | "roughness" | "metallic" | ... | "custom")` reads the `Surface` that `surface()` returned. So §2.2 still needs no struct-typed ports.
+- **The building blocks are nodes.** `StandardLight` and `StandardAmbient` (`light_std::standard(l, s)` and `standard_ambient(a, s)`, with `l`, `a` and `s` passed implicitly), and every helper as a `Call`: `light_std::{standard_diffuse, lambert, half_lambert, specular_ggx, fresnel_schlick, bevy_light}` and `shading::brdf::{diffuse_color, f0, d_ggx, v_smith_ggx_correlated, f_schlick, d_charlie, v_neubelt, toon_steps}`, all annotated with `@node(category = "Lighting")` and `@stage(light)`. A toon light is then `Dot(N, L)`, `Posterize`, `Mul(radiance)`, `Mul(shadow)` into `LightOutput`; "standard plus a rim" is `StandardLight` + `Fresnel` into `Add`.
+- **Stages.** Two new stages, `light` and `ambient` (fragment-derived: texture samples and the basic set work; derivatives are not allowed because `light()` runs inside the light loop, which is non-uniform control flow). A wire from the surface chain into a light chain is a `graph::stage` error with the help "route it through `SurfaceOutput.custom` and read `SurfaceValue("custom")`", the same way a vertex value must go through a `Varying`. The editor offers this as a one-click fix.
+- **Parameters.** Properties work in light chains as in `surface()` (`painterly::params.bands`), because `light()` lives in the same user module. A `kind: Light` graph declares its own properties; a material that uses it gets them merged into its layout (a name clash is an error naming both files).
+- **Preview.** The material preview sphere already has a key light, so a light chain previews there for free. A per-node thumbnail inside a light chain uses one fixed directional light and the sphere's normal (the preview mode of §4.2 synthesises `l` and `s`), and the editor adds a "rotate the light" control to the preview.
+- **What stays out.** Changing the light loop itself (the sum, the order, `resolve()` after the sum of the lights, prism-0cz.49) and the rect light's representative point (prism-0cz.37) are changes to `light@1.x`, not to the graph. When they land, a graph pinned to `light@1` keeps compiling (the `contract` pin of §2.8), and the new entry points are added to the `Light` target.
 
 ## 4. Tools and DX
 
@@ -581,7 +619,8 @@ All art is original and procedural, as in the other examples. Each has a script 
 | `graph_basics` | a material built from scratch **in the editor** (driven by `NodesPanelCommand` in the script): a stripe and gradient look with params, a texture and a variant; undo, copy and paste, save, hot reload | the saved file reloads to the same pixels; a `Param` edit creates 0 pipelines; moving a node creates 0 |
 | `graph_rock` | **the acceptance demo**: the code rock and the graph rock side by side under one camera, a rain front wetting both, and the exported-code rock | 0 differing pixels (Exact); the second and third checks of §4.5 |
 | `graph_water` | `VertexOutput`, a `Varying`, `bevy_prism::scene` depth fade with its `@requires`, `reads_scene_color` | the wave height at a probe point and the depth fade respond as `water.wesl`'s |
-| `graph_toon` | the `Toon` model chosen on the output, `toon_params` packing `Surface.custom`, `Custom` forwarding to a hand-written `light()` | equal to `shading_toon`'s golden (0/255) |
+| `graph_toon` | the `Toon` model chosen on the output, `toon_params` packing `Surface.custom`, `Custom` forwarding to a hand-written `light()`, and **the same toon light authored as nodes** (a `kind: Light` graph shared by two materials) | the selected model equal to `shading_toon`'s golden (0/255); the node-authored light equal to the hand-written `light()` it mirrors (0/255); turning the sun changes the bands |
+| `graph_lights` | a painterly light and a rim-plus-standard light authored as nodes, under a moving key light and a point light | each sphere responds to the light direction (pixels), and the standard-light graph equals `Lit` (0/255) |
 | `graph_post` | a typed `PostProcessMaterial` whose `post()` is a graph: the vignette | equal to the existing user vignette (0/255) |
 | `graph_particles` | a typed `ParticleModule` whose `spawn()` and `update()` are a graph: embers with a curve and a gradient | the same particle counts and attribute ranges as the hand-written module |
 
@@ -593,8 +632,8 @@ Each session follows the usual method (one agent at a time, small commits, `scri
 |---|---|---|---|---|
 | **G0 Spikes** | (a) `.pgraph` as a `Shader` loader and as a `DynamicSurfaceMaterial` loader: import path, the gate and a mapped error, the hot reload echo, `user_module_path`. (b) the Feathers canvas: text under zoom, number input and text input under a scaled canvas, wires as `UiMaterial`, entity count at 200 nodes. Output: `docs/spikes/shader-graph.md` and numbers in the Deviations | new spike beads | none | S |
 | **G1 Format and compiler** | `prism_nodes`: model, types, canonical reader and writer, type check, the compiler (passes of §3.1) for `Surface`, `surface()` and `vertex()` with `Varyings`, static switches, source map, diagnostics; loaders and `graph:` in `prism_asset`; `moss_stone` | prism-c9z.1 | G0 | L |
-| **G2 Nodes** | the `@node` scanner and `.nodes.ron`, `NodeLibrary` and its hot reload, annotations on every function of the libraries, the intrinsic node set, the coverage test, user nodes | prism-c9z.2, prism-c9z.3 | G1 | L |
-| **G3 Subgraphs and lighting** | subgraph kind and functions, reuse in two materials, `Reroute`, model selection, `toon_params` and siblings, `Custom` forwarding | prism-c9z.4 | G1, G2 | M |
+| **G2 Nodes** | the `@node` scanner and `.nodes.ron`, `NodeLibrary` and its hot reload, annotations on every function of the libraries, **the full basic set of §2.4.1** (intrinsics plus the new `math`, `color::blend_*` and normal functions, each with a WESL test), the coverage test, user nodes | prism-c9z.2, prism-c9z.3 | G1 | L |
+| **G3 Subgraphs and lighting** | subgraph kind and functions, reuse in two materials, `Reroute`, model selection, `toon_params` and siblings, `Custom` forwarding, **light and ambient chains, the `Light` kind shared by materials, the `light`/`ambient` stages, the lighting nodes, `graph_toon` and `graph_lights`** | prism-c9z.4 | G1, G2 | L |
 | **G4 Data gaps** | dynamic `#[instance]`, cube, 3D and array textures, `GpuTexture`, enum variants, `globals(..)`, struct params in typed `.mat.ron`, the missing root keys, one module per definition | prism-c9z.10, prism-c9z.11, new bead (root keys) | G1 | M to L |
 | **G5 Editor: canvas** | `widgets::node_canvas`: pan, zoom, nodes, ports, wires (Bezier `UiMaterial`), connect and disconnect, selection and marquee, search and add, `GraphEditor` and its commands, the Nodes tab (list, properties), `History<Graph>` | prism-c9z.7 (first half) | G1, G2, G0 | L |
 | **G6 Editor: tools** | the node's controls, Problems and Code views, Save and save-back, copy and paste (clipboard), groups, comments and reroutes, "Promote to property", the overlay and its keys, `graph_basics` | prism-c9z.7 (second half) | G3, G5 | M to L |
@@ -641,4 +680,9 @@ Each session follows the usual method (one agent at a time, small commits, `scri
 
 ### 9.1 Answers (2026-12-05)
 
-The author accepted all fifteen recommended answers as written above. In short: surface and vertex are certain for v0.7.0, post and particle targets are stage 2 (G8) and the first cut; both graph-owned and typed-host materials; generated WESL lives in memory (mirrored under `target/prism/wesl`); canonical `.pgraph` writer; a Nodes inspector tab with a maximizable canvas overlay; light-model selection and `Custom` forwarding only, with `LightOutput`/`AmbientOutput` reserved; `Tolerance::Exact` for the rock with the recorded `MaxDiff` fallback; subgraphs inlined; no control-flow nodes; an opaque `Expression` node; `bevy/system_clipboard` under `inspector`; the preview policy of question 12; c9z.10 minus `#[storage]`, plus `#[instance]` and the root-keys bead; graph names from the file stem with c9z.11 in G4; and the live-compile policy of question 15.
+The author accepted the recommended answers as written above, with two changes made on 2026-12-05 after reading the proposal:
+
+- **Question 6 (light models) is revised: light models are authored as nodes in v0.7.0.** Selection and `Custom` forwarding stay, and a graph can also write `light()` and `ambient()` itself, in the material or as a shared `kind: Light` graph (§3.5). Changes to the light loop (`light@1.x`, prism-0cz.49, prism-0cz.37) stay separate.
+- **A complete basic node set** (combining values and math, §2.4.1) is part of G2, not only the WGSL builtins.
+
+The other answers stand: In short: surface and vertex are certain for v0.7.0, post and particle targets are stage 2 (G8) and the first cut; both graph-owned and typed-host materials; generated WESL lives in memory (mirrored under `target/prism/wesl`); canonical `.pgraph` writer; a Nodes inspector tab with a maximizable canvas overlay; light-model selection and `Custom` forwarding only, with `LightOutput`/`AmbientOutput` reserved; `Tolerance::Exact` for the rock with the recorded `MaxDiff` fallback; subgraphs inlined; no control-flow nodes; an opaque `Expression` node; `bevy/system_clipboard` under `inspector`; the preview policy of question 12; c9z.10 minus `#[storage]`, plus `#[instance]` and the root-keys bead; graph names from the file stem with c9z.11 in G4; and the live-compile policy of question 15.
