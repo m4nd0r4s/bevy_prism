@@ -1,0 +1,16 @@
+Graph(
+    version: 1,
+    kind: Surface,
+    name: "bad",
+    properties: [
+        Param(name: "gain", ty: F32, default: 1.0),
+        Param(name: "tint", ty: Color, default: Rgba(0.6, 0.5, 0.4, 1.0)),
+        Texture(name: "albedo", dim: D2),
+        Variant(name: "fancy", ty: Bool, default: true),
+    ],
+    nodes: [
+        (id: "wp", op: Input("world_position"), at: (0, 0)),
+        (id: "vout", op: VertexOutput, in: (world_position: From("wp")), at: (200, 0)),
+        (id: "out", op: SurfaceOutput, at: (200, 100)),
+    ],
+)

@@ -1,0 +1,16 @@
+Graph(
+    version: 1,
+    kind: Surface,
+    name: "bad",
+    properties: [
+        Param(name: "gain", ty: F32, default: 1.0),
+        Param(name: "tint", ty: Color, default: Rgba(0.6, 0.5, 0.4, 1.0)),
+        Texture(name: "albedo", dim: D2),
+        Variant(name: "fancy", ty: Bool, default: true),
+    ],
+    nodes: [
+        (id: "gain", op: Property("gain"), at: (0, 0)),
+        (id: "out", op: SurfaceOutput, in: (base_color: From("pick")), at: (200, 0)),
+        (id: "pick", op: Select, in: (f: Const(0.0), t: Const(1.0), cond: From("gain")), at: (100, 0)),
+    ],
+)

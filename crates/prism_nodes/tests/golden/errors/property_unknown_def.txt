@@ -1,0 +1,7 @@
+error[graph::property]: `FANCEY` is not a shader def of this material
+  --> errors/property_unknown_def.pgraph:12:10 (node `pick`)
+   |
+12 |         (id: "pick", op: StaticSwitch("FANCEY"), in: (on: Const(1.0), off: Const(0.0)), at: (0, 0)),
+   |          ^^^^^^^^^^
+   = help: did you mean `FANCY`? defs: FANCY, HAS_ALBEDO, PRISM_DEFERRED, PRISM_FORWARD, PRISM_GPU_INSTANCES, PRISM_OIT, PRISM_PREPASS
+

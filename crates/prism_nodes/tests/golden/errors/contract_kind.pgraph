@@ -1,0 +1,14 @@
+Graph(
+    version: 1,
+    kind: Post,
+    name: "bad",
+    properties: [
+        Param(name: "gain", ty: F32, default: 1.0),
+        Param(name: "tint", ty: Color, default: Rgba(0.6, 0.5, 0.4, 1.0)),
+        Texture(name: "albedo", dim: D2),
+        Variant(name: "fancy", ty: Bool, default: true),
+    ],
+    nodes: [
+        (id: "out", op: SurfaceOutput, at: (200, 0)),
+    ],
+)

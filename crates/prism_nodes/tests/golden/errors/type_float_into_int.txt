@@ -1,0 +1,7 @@
+error[graph::type]: `fbm3` input `octaves` takes `i32`, but is connected to a `f32`
+  --> errors/type_float_into_int.pgraph:14:77 (node `n`, port `octaves`)
+   |
+14 |         (id: "n", op: Call("bevy_prism::noise::fbm3"), in: (p: From("pos"), octaves: From("gain")), at: (200, 0)),
+   |                                                                             ^^^^^^^^^^^^^^^^^^^^^
+   = help: use `ToInt`, `Floor` or `Round` to say what you mean
+

@@ -1,0 +1,7 @@
+error[graph::stage]: `SampleTexture2d` is only valid in the fragment chain: `textureSample` is fragment-only
+  --> errors/stage_sample_in_vertex.pgraph:14:10 (node `tex`)
+   |
+14 |         (id: "tex", op: SampleTexture2d, in: (tex: From("albedo"), uv: From("uv")), at: (200, 0)),
+   |          ^^^^^^^^^
+   = help: use `SampleTexture2dLevel`, which works in any stage
+

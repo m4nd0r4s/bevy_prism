@@ -1,0 +1,4 @@
+error[graph::contract]: `kind: Post` is not compiled yet
+  --> errors/contract_kind.pgraph
+   = help: only `kind: Surface` compiles today; post, particle, light and subgraph kinds arrive in later sessions
+

@@ -1,0 +1,1165 @@
+//! Passes 1 to 3 of the compiler (proposal §3.1): resolve, structure and types.
+//!
+//! The graph becomes an [`Ir`]: one [`INode`] per node with its input ports resolved to wires of
+//! known type (an [`Arg`], with the implicit conversion that makes it fit) and its output ports.
+//! Every `graph::type` diagnostic comes from here: naga's validation errors only name the function
+//! (finding of spike G0, prism-c9z.25), so the type checker is mandatory.
+
+use std::collections::{HashMap, HashSet};
+
+use super::cond::Cond;
+use crate::contract::{self, SURFACE_INPUT, VERTEX_INPUT};
+use crate::diag::{GraphDiagnostic, code, did_you_mean, suggestion};
+use crate::library::{NodeLibrary, StageReq};
+use crate::lit::Lit;
+use crate::model::*;
+use crate::ops::{self, OutRule, PK, PortDecl};
+use crate::ty::{Conv, Scalar, Ty, convert};
+
+/// What feeds an input port, after the type pass.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Arg {
+    /// Output `out` of node `src`, converted by `conv`.
+    Wire { src: usize, out: usize, conv: Conv },
+    /// A constant (a `Const` wire or the port's default), converted by `conv`.
+    Lit { lit: Lit, conv: Conv },
+    /// Unconnected, and fine.
+    None,
+}
+
+/// An output port of a node.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct OutDecl {
+    pub name: String,
+    pub ty: Ty,
+    /// `.member` read from the node's value (`rgb`, `x`, `f1`'s `x`).
+    pub member: Option<String>,
+}
+
+/// A node with its ports resolved.
+pub(crate) struct INode<'a> {
+    pub n: &'a Node,
+    pub decls: Vec<PortDecl>,
+    pub args: Vec<Arg>,
+    pub outs: Vec<OutDecl>,
+    /// The output `From("node")` means; `None` when the node has several and wants a name.
+    pub default_out: Option<usize>,
+    /// The polymorphic `T`'s width (1 when it does not apply).
+    pub width: u8,
+    pub cond: Option<Cond>,
+    /// Typed without errors.
+    pub ok: bool,
+}
+
+pub(crate) struct Ir<'a> {
+    pub g: &'a Graph,
+    pub lib: &'a NodeLibrary,
+    pub nodes: Vec<INode<'a>>,
+    pub index: HashMap<&'a str, usize>,
+    pub diags: Vec<GraphDiagnostic>,
+}
+
+/// `Texture2d` for a texture, WGSL otherwise (what the messages call a type).
+pub(crate) fn show(ty: Ty) -> String {
+    if ty.is_texture() {
+        ty.name()
+    } else {
+        ty.wgsl()
+    }
+}
+
+fn ids<'a>(it: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
+    let mut v: Vec<&str> = it.into_iter().collect();
+    v.sort_unstable();
+    v
+}
+
+/// The resolved source of a port.
+enum Source {
+    Node { src: usize, out: usize, ty: Ty },
+    Lit(Lit),
+}
+
+impl Source {
+    fn ty(&self) -> Ty {
+        match self {
+            Source::Node { ty, .. } => *ty,
+            Source::Lit(l) => l.ty(),
+        }
+    }
+}
+
+impl<'a> Ir<'a> {
+    pub(crate) fn new(g: &'a Graph, lib: &'a NodeLibrary) -> Self {
+        let mut ir = Ir {
+            g,
+            lib,
+            nodes: Vec::with_capacity(g.nodes.len()),
+            index: HashMap::with_capacity(g.nodes.len()),
+            diags: Vec::new(),
+        };
+        for n in &g.nodes {
+            let i = ir.nodes.len();
+            let (decls, ok) = match ops::ports(&n.op, lib) {
+                Some(d) => (d, true),
+                None => {
+                    ir.diags.push(unknown_call(n, lib));
+                    (Vec::new(), false)
+                }
+            };
+            ir.nodes.push(INode {
+                n,
+                args: vec![Arg::None; decls.len()],
+                decls,
+                outs: Vec::new(),
+                default_out: None,
+                width: 1,
+                cond: None,
+                ok,
+            });
+            if ir.index.insert(n.id.as_str(), i).is_some() {
+                ir.diags.push(
+                    GraphDiagnostic::error(
+                        code::STRUCTURE,
+                        format!("the node id `{}` is used twice", n.id),
+                    )
+                    .on_node(&n.id, n.src)
+                    .help("ids must be unique: rename one of them"),
+                );
+                ir.nodes[i].ok = false;
+                // The first one keeps the id.
+                let first = ir.index[n.id.as_str()];
+                ir.index.insert(n.id.as_str(), first.min(i));
+            }
+        }
+        ir
+    }
+
+    fn port_diag(&self, i: usize, port: &str, code: &'static str, msg: String) -> GraphDiagnostic {
+        let n = self.nodes[i].n;
+        GraphDiagnostic::error(code, msg).on_port(
+            &n.id,
+            port,
+            n.src,
+            n.inputs.get(port).map(|p| p.src),
+        )
+    }
+
+    fn node_diag(&self, i: usize, code: &'static str, msg: String) -> GraphDiagnostic {
+        let n = self.nodes[i].n;
+        GraphDiagnostic::error(code, msg).on_node(&n.id, n.src)
+    }
+
+    // ----- Structure (pass 2) -----
+
+    /// Missing nodes and ports, wire cycles, the output nodes. Returns `false` when the graph
+    /// cannot be typed.
+    pub(crate) fn structure(&mut self) -> bool {
+        let before = self.diags.iter().filter(|d| d.is_error()).count();
+        // Input ports that exist, wires from nodes that exist.
+        for i in 0..self.nodes.len() {
+            let n = self.nodes[i].n;
+            if !self.nodes[i].ok {
+                continue;
+            }
+            let names: Vec<String> = self.nodes[i].decls.iter().map(|d| d.name.clone()).collect();
+            for p in &n.inputs.0 {
+                if !names.contains(&p.name) {
+                    let help = if names.is_empty() {
+                        format!("`{}` has no input ports", n.op.name())
+                    } else {
+                        suggestion(&p.name, names.iter().map(String::as_str), "inputs")
+                    };
+                    self.diags.push(
+                        self.port_diag(
+                            i,
+                            &p.name,
+                            code::INPUT,
+                            format!("`{}` has no input `{}`", op_title(&n.op), p.name),
+                        )
+                        .help(help),
+                    );
+                }
+                if let Wire::From(src, _) = &p.wire
+                    && !self.index.contains_key(src.as_str())
+                {
+                    let mut d = self.port_diag(
+                        i,
+                        &p.name,
+                        code::INPUT,
+                        format!(
+                            "`{}`.{} is wired from `{src}`, which does not exist",
+                            n.id, p.name
+                        ),
+                    );
+                    if let Some(s) = did_you_mean(src, self.index.keys().copied()) {
+                        d = d.help(format!("did you mean `{s}`?"));
+                    }
+                    self.diags.push(d);
+                }
+            }
+        }
+        // The light chains are in the model and the format; their code generation is G3's.
+        for i in 0..self.nodes.len() {
+            let n = self.nodes[i].n;
+            if n.op.is_light_chain() {
+                self.diags.push(
+                    self.node_diag(
+                        i,
+                        code::CONTRACT,
+                        format!(
+                            "`{}` belongs to the light chains, which this compiler does not write yet",
+                            n.op.name()
+                        ),
+                    )
+                    .help("light models authored as nodes arrive with session G3; choose a model with `settings.model` for now"),
+                );
+            }
+        }
+        // Output nodes.
+        let count = |f: fn(&Op) -> bool| self.g.nodes.iter().filter(|n| f(&n.op)).count();
+        let surface = count(|o| matches!(o, Op::SurfaceOutput));
+        if surface != 1 {
+            self.diags.push(
+                GraphDiagnostic::error(
+                    code::STRUCTURE,
+                    format!("a surface graph needs exactly one `SurfaceOutput`, found {surface}"),
+                )
+                .help("add a `SurfaceOutput` node and connect `base_color`, `roughness`, ..")
+                .at(Src::default()),
+            );
+        }
+        if count(|o| matches!(o, Op::VertexOutput)) > 1 {
+            self.diags.push(GraphDiagnostic::error(
+                code::STRUCTURE,
+                "a surface graph has at most one `VertexOutput`",
+            ));
+        }
+        self.cycles();
+        self.diags.iter().filter(|d| d.is_error()).count() == before
+    }
+
+    fn deps(&self, i: usize) -> Vec<usize> {
+        let mut v = Vec::new();
+        for p in &self.nodes[i].n.inputs.0 {
+            if let Wire::From(s, _) = &p.wire
+                && let Some(&j) = self.index.get(s.as_str())
+                && !v.contains(&j)
+            {
+                v.push(j);
+            }
+        }
+        v
+    }
+
+    fn cycles(&mut self) {
+        // Iterative DFS over every node, in id order, so the report does not depend on the file.
+        let mut order: Vec<usize> = (0..self.nodes.len()).collect();
+        order.sort_by(|a, b| self.nodes[*a].n.id.cmp(&self.nodes[*b].n.id));
+        let mut state = vec![0u8; self.nodes.len()]; // 0 new, 1 on the stack, 2 done
+        let mut found: Vec<Vec<usize>> = Vec::new();
+        for &root in &order {
+            if state[root] != 0 {
+                continue;
+            }
+            let mut stack: Vec<(usize, Vec<usize>, usize)> = vec![(root, self.deps(root), 0)];
+            state[root] = 1;
+            while let Some((node, deps, k)) = stack.last_mut() {
+                if *k < deps.len() {
+                    let next = deps[*k];
+                    *k += 1;
+                    match state[next] {
+                        0 => {
+                            state[next] = 1;
+                            let d = self.deps(next);
+                            stack.push((next, d, 0));
+                        }
+                        1 => {
+                            let at = stack.iter().position(|(n, _, _)| *n == next).unwrap_or(0);
+                            found.push(stack[at..].iter().map(|(n, _, _)| *n).collect());
+                        }
+                        _ => {}
+                    }
+                } else {
+                    state[*node] = 2;
+                    stack.pop();
+                }
+            }
+        }
+        for cyc in found {
+            let ids: Vec<&str> = cyc.iter().map(|i| self.nodes[*i].n.id.as_str()).collect();
+            let mut chain = ids.join(" -> ");
+            chain.push_str(" -> ");
+            chain.push_str(ids[0]);
+            let first = cyc[0];
+            for &i in &cyc {
+                self.nodes[i].ok = false;
+            }
+            self.diags.push(
+                self.node_diag(first, code::CYCLE, format!("wire cycle: {chain}"))
+                    .help("a graph is a DAG: break the cycle by removing one of these wires"),
+            );
+        }
+    }
+
+    // ----- Liveness -----
+
+    /// The nodes reachable from `roots` along input wires, producers first. A `Varying` is a leaf
+    /// (its input belongs to the vertex chain), so it is visited but not entered.
+    pub(crate) fn post_order(&self, roots: &[usize], through_varying: bool) -> Vec<usize> {
+        let mut seen = vec![false; self.nodes.len()];
+        let mut out = Vec::new();
+        for &r in roots {
+            self.visit(r, &mut seen, &mut out, through_varying);
+        }
+        out
+    }
+
+    fn visit(&self, i: usize, seen: &mut [bool], out: &mut Vec<usize>, through: bool) {
+        if seen[i] {
+            return;
+        }
+        seen[i] = true;
+        let n = &self.nodes[i];
+        if matches!(n.n.op, Op::Varying) && !through {
+            out.push(i);
+            return;
+        }
+        // Declared port order: the schedule does not depend on the file.
+        for d in &n.decls {
+            if let Some(p) = n.n.inputs.get(&d.name)
+                && let Wire::From(s, _) = &p.wire
+                && let Some(&j) = self.index.get(s.as_str())
+            {
+                self.visit(j, seen, out, through);
+            }
+        }
+        out.push(i);
+    }
+
+    pub(crate) fn find_op(&self, f: impl Fn(&Op) -> bool) -> Option<usize> {
+        (0..self.nodes.len()).find(|&i| f(&self.nodes[i].n.op))
+    }
+
+    // ----- Types (pass 3) -----
+
+    /// Types every node of `order` (producers first).
+    pub(crate) fn types(&mut self, order: &[usize]) {
+        for &i in order {
+            if self.nodes[i].ok {
+                self.type_node(i);
+            }
+        }
+    }
+
+    fn property(&self, name: &str) -> Option<&'a Property> {
+        self.g.properties.iter().find(|p| p.name() == name)
+    }
+
+    /// Resolves the wire of port `k` of node `i`.
+    fn source(&mut self, i: usize, k: usize) -> Result<Option<Source>, ()> {
+        let n = self.nodes[i].n;
+        let name = self.nodes[i].decls[k].name.clone();
+        let Some(p) = n.inputs.get(&name) else {
+            return Ok(None);
+        };
+        match &p.wire {
+            Wire::Const(l) => {
+                if !l.is_finite() {
+                    self.diags.push(self.port_diag(
+                        i,
+                        &name,
+                        code::TYPE,
+                        "a constant must be finite (WGSL has no literal for `inf` or `NaN`)".into(),
+                    ));
+                    return Err(());
+                }
+                Ok(Some(Source::Lit(l.clone())))
+            }
+            Wire::From(s, port) => {
+                let Some(&j) = self.index.get(s.as_str()) else {
+                    return Err(()); // reported by `structure`
+                };
+                if !self.nodes[j].ok {
+                    return Err(()); // already reported on the source
+                }
+                let src_node = self.nodes[j].n;
+                let outs = &self.nodes[j].outs;
+                if outs.is_empty() {
+                    self.diags.push(self.port_diag(
+                        i,
+                        &name,
+                        code::INPUT,
+                        format!(
+                            "`{}` is wired from `{s}`, which is an output node and has no value",
+                            n.id
+                        ),
+                    ));
+                    return Err(());
+                }
+                let out = match port {
+                    Some(pn) => match outs.iter().position(|o| &o.name == pn) {
+                        Some(o) => o,
+                        None => {
+                            let names: Vec<&str> = outs.iter().map(|o| o.name.as_str()).collect();
+                            self.diags.push(
+                                self.port_diag(
+                                    i,
+                                    &name,
+                                    code::INPUT,
+                                    format!(
+                                        "node `{}` has no output `{pn}` (`{}`.{name} is wired from it)",
+                                        src_node.id, n.id
+                                    ),
+                                )
+                                .help(suggestion(pn, names.iter().copied(), "outputs")),
+                            );
+                            return Err(());
+                        }
+                    },
+                    None => match self.nodes[j].default_out {
+                        Some(o) => o,
+                        None => {
+                            let names: Vec<&str> = outs.iter().map(|o| o.name.as_str()).collect();
+                            self.diags.push(
+                                self.port_diag(
+                                    i,
+                                    &name,
+                                    code::INPUT,
+                                    format!(
+                                        "node `{}` has several outputs; name one in `From(\"{}\", \"port\")`",
+                                        src_node.id, src_node.id
+                                    ),
+                                )
+                                .help(format!("outputs: {}", names.join(", "))),
+                            );
+                            return Err(());
+                        }
+                    },
+                };
+                Ok(Some(Source::Node {
+                    src: j,
+                    out,
+                    ty: outs[out].ty,
+                }))
+            }
+        }
+    }
+
+    fn set_outs(&mut self, i: usize, outs: Vec<OutDecl>, default_out: Option<usize>) {
+        self.nodes[i].outs = outs;
+        self.nodes[i].default_out = default_out;
+    }
+
+    fn single(&mut self, i: usize, ty: Ty) {
+        self.set_outs(
+            i,
+            vec![OutDecl {
+                name: "out".into(),
+                ty,
+                member: None,
+            }],
+            Some(0),
+        );
+    }
+
+    fn fail(&mut self, i: usize) {
+        self.nodes[i].ok = false;
+    }
+
+    fn type_node(&mut self, i: usize) {
+        let n = self.nodes[i].n;
+        let title = op_title(&n.op);
+        let decls = self.nodes[i].decls.clone();
+        // Resolve every connected port.
+        let mut srcs: Vec<Option<Source>> = Vec::with_capacity(decls.len());
+        let mut failed = false;
+        for k in 0..decls.len() {
+            match self.source(i, k) {
+                Ok(s) => srcs.push(s),
+                Err(()) => {
+                    srcs.push(None);
+                    failed = true;
+                }
+            }
+        }
+        if failed {
+            self.fail(i);
+            return;
+        }
+
+        // The polymorphic T: the widest float scalar or vector among the connected ports.
+        let mut width = 1u8;
+        let mut t_err = false;
+        for (d, s) in decls.iter().zip(&srcs) {
+            let (Some(s), PK::Arith | PK::T | PK::TOrScalar) = (s, d.kind) else {
+                continue;
+            };
+            let ty = s.ty();
+            let numeric = ty.width().is_some()
+                && matches!(ty.scalar(), Some(Scalar::F32 | Scalar::I32 | Scalar::U32));
+            if !numeric {
+                self.diags.push(
+                    self.port_diag(
+                        i,
+                        &d.name,
+                        code::TYPE,
+                        format!(
+                            "`{title}` input `{}` takes `f32` or a float vector, but is connected to a `{}`",
+                            d.name,
+                            show(ty)
+                        ),
+                    )
+                    .help(match ty {
+                        t if t.is_texture() => "sample the texture first (`SampleTexture2d`)".to_string(),
+                        Ty::Mat(_) => "matrix operands arrive with the basic node set (G2)".to_string(),
+                        _ => "use `Select` to turn a bool into a number".to_string(),
+                    }),
+                );
+                t_err = true;
+                continue;
+            }
+            let w = ty.width().unwrap_or(1);
+            if w > 1 && width > 1 && w != width {
+                self.diags.push(
+                    self.port_diag(
+                        i,
+                        &d.name,
+                        code::TYPE,
+                        format!(
+                            "`{title}` mixes `vec{width}` and `vec{w}` inputs; input `{}` is a `vec{w}`",
+                            d.name
+                        ),
+                    )
+                    .help("truncate one of them on purpose (`Swizzle`)"),
+                );
+                t_err = true;
+            }
+            width = width.max(w);
+        }
+        if t_err {
+            self.fail(i);
+            return;
+        }
+        self.nodes[i].width = width;
+
+        // Convert each connected port into its target type, or fill in its default.
+        let mut args = Vec::with_capacity(decls.len());
+        let mut bad = false;
+        let t_ty = Ty::float(width);
+        for (d, s) in decls.iter().zip(&srcs) {
+            let src_ty = match s {
+                Some(s) => s.ty(),
+                None => match &d.default {
+                    Some(l) => l.ty(),
+                    None => {
+                        if !d.optional {
+                            self.diags.push(
+                                self.node_diag(
+                                    i,
+                                    code::INPUT,
+                                    format!(
+                                        "input `{}` of `{title}` is not connected and has no default",
+                                        d.name
+                                    ),
+                                )
+                                .help(format!("connect `{}` or give it a `Const(..)`", d.name)),
+                            );
+                            bad = true;
+                        }
+                        args.push(Arg::None);
+                        continue;
+                    }
+                },
+            };
+            let target = match d.kind {
+                PK::Arith => Ty::float(src_ty.width().unwrap_or(1)),
+                PK::T => t_ty,
+                PK::TOrScalar => {
+                    if src_ty.width() == Some(1) {
+                        Ty::F32
+                    } else {
+                        t_ty
+                    }
+                }
+                PK::Fixed(t) => t,
+                PK::Any => src_ty,
+            };
+            let conv = if matches!(d.kind, PK::Arith) && src_ty.width().unwrap_or(1) > 1 {
+                // An operand keeps its own width (a scalar goes with a vector in WGSL).
+                convert(src_ty, Ty::float(src_ty.width().unwrap_or(1)))
+            } else if matches!(d.kind, PK::Arith) {
+                convert(src_ty, Ty::F32)
+            } else {
+                convert(src_ty, target)
+            };
+            let conv = match conv {
+                Ok(c) => c,
+                Err(e) => {
+                    let expected = match d.kind {
+                        PK::T | PK::TOrScalar | PK::Arith if width > 1 => {
+                            format!("`f32` or `{}`", t_ty.wgsl())
+                        }
+                        PK::T | PK::TOrScalar | PK::Arith => "`f32`".to_string(),
+                        _ => format!("`{}`", show(target)),
+                    };
+                    let mut diag = self.port_diag(
+                        i,
+                        &d.name,
+                        code::TYPE,
+                        format!(
+                            "`{title}` input `{}` takes {expected}, but is connected to a `{}`",
+                            d.name,
+                            show(src_ty)
+                        ),
+                    );
+                    if let Some(h) = e.help {
+                        diag = diag.help(h);
+                    }
+                    self.diags.push(diag);
+                    bad = true;
+                    args.push(Arg::None);
+                    continue;
+                }
+            };
+            args.push(match s {
+                Some(Source::Node { src, out, .. }) => Arg::Wire {
+                    src: *src,
+                    out: *out,
+                    conv,
+                },
+                Some(Source::Lit(l)) => Arg::Lit {
+                    lit: l.clone(),
+                    conv,
+                },
+                None => Arg::Lit {
+                    lit: d.default.clone().expect("checked above"),
+                    conv,
+                },
+            });
+        }
+        if bad {
+            self.fail(i);
+            return;
+        }
+        self.nodes[i].args = args;
+        let tys: Vec<Option<Ty>> = srcs.iter().map(|s| s.as_ref().map(Source::ty)).collect();
+        self.outputs(i, &decls, &tys);
+    }
+
+    /// The output ports and types of node `i`.
+    fn outputs(&mut self, i: usize, decls: &[PortDecl], tys: &[Option<Ty>]) {
+        let n = self.nodes[i].n;
+        let width = self.nodes[i].width;
+        let t_ty = Ty::float(width);
+        match ops::out_rule(&n.op) {
+            OutRule::T => {
+                // `Select` also needs a bool condition of the right shape.
+                if matches!(n.op, Op::Select) {
+                    let cond = tys.get(2).copied().flatten();
+                    let ok = match cond {
+                        Some(c) => {
+                            c.scalar() == Some(Scalar::Bool)
+                                && (c.width() == Some(1) || c.width() == Some(width))
+                        }
+                        None => false,
+                    };
+                    if !ok {
+                        let msg = match cond {
+                            None => "input `cond` of `Select` is not connected".to_string(),
+                            Some(c) => format!(
+                                "`Select` input `cond` takes `bool` or a bool vector of the same width, but is connected to a `{}`",
+                                show(c)
+                            ),
+                        };
+                        self.diags.push(
+                            self.port_diag(i, "cond", code::TYPE, msg)
+                                .help("compare two values first (`Compare`)"),
+                        );
+                        self.fail(i);
+                        return;
+                    }
+                }
+                self.single(i, t_ty);
+            }
+            OutRule::F32 => self.single(i, Ty::F32),
+            OutRule::BoolT => self.single(i, Ty::Vec(width, Scalar::Bool).norm()),
+            OutRule::IntT => self.single(i, Ty::Vec(width, Scalar::I32).norm()),
+            OutRule::Custom => self.custom_outputs(i, decls, tys),
+        }
+    }
+
+    fn custom_outputs(&mut self, i: usize, decls: &[PortDecl], tys: &[Option<Ty>]) {
+        let n = self.nodes[i].n;
+        let host = self.g.host.is_some();
+        match &n.op {
+            Op::Input(f) => {
+                let ty =
+                    contract::field(SURFACE_INPUT, f).or_else(|| contract::field(VERTEX_INPUT, f));
+                match ty {
+                    Some(t) => self.single(i, t),
+                    None => {
+                        let all: Vec<&str> = ids(contract::names(SURFACE_INPUT)
+                            .into_iter()
+                            .chain(contract::names(VERTEX_INPUT)));
+                        let mut all = all;
+                        all.dedup();
+                        self.diags.push(
+                            self.node_diag(
+                                i,
+                                code::INPUT,
+                                format!("`{f}` is not a field of `SurfaceInput` or `VertexInput`"),
+                            )
+                            .help(suggestion(
+                                f,
+                                all.iter().copied(),
+                                "fields",
+                            )),
+                        );
+                        self.fail(i);
+                    }
+                }
+            }
+            Op::Const(l) => {
+                if !l.is_finite() {
+                    self.diags.push(self.node_diag(
+                        i,
+                        code::TYPE,
+                        "a constant must be finite (WGSL has no literal for `inf` or `NaN`)".into(),
+                    ));
+                    self.fail(i);
+                    return;
+                }
+                self.single(i, l.ty());
+            }
+            Op::Property(name) => self.property_outputs(i, name, host),
+            Op::Swizzle(mask) => {
+                let src = tys[0].expect("`v` is connected: Any ports are required");
+                match swizzle_ty(src, mask) {
+                    Ok(t) => self.single(i, t),
+                    Err(m) => {
+                        self.diags.push(self.node_diag(i, code::TYPE, m).help(
+                            "the mask uses `xyzw` or `rgba` (not both), within the vector's width",
+                        ));
+                        self.fail(i);
+                    }
+                }
+            }
+            Op::Combine => {
+                // The width is the highest connected port, at least two.
+                let mut w = 2u8;
+                for (k, d) in decls.iter().enumerate() {
+                    if tys[k].is_some() {
+                        w = w.max(k as u8 + 1);
+                    }
+                    let _ = d;
+                }
+                // Unconnected ports below the highest take their default.
+                for k in 0..w as usize {
+                    if matches!(self.nodes[i].args[k], Arg::None) {
+                        self.nodes[i].args[k] = Arg::Lit {
+                            lit: Lit::F32(0.0),
+                            conv: Conv::NONE,
+                        };
+                    }
+                }
+                self.nodes[i].args.truncate(w as usize);
+                self.nodes[i].decls.truncate(w as usize);
+                self.single(i, Ty::float(w));
+            }
+            Op::Split => {
+                let src = tys[0].expect("`v` is connected");
+                match (src.width(), src.scalar()) {
+                    (Some(w @ 2..=4), Some(s)) if !matches!(src, Ty::Mat(_)) => {
+                        let comp = ["x", "y", "z", "w"];
+                        let outs = (0..w as usize)
+                            .map(|c| OutDecl {
+                                name: comp[c].into(),
+                                ty: Ty::Scalar(s),
+                                member: Some(comp[c].into()),
+                            })
+                            .collect();
+                        self.set_outs(i, outs, None);
+                    }
+                    _ => {
+                        self.diags.push(self.port_diag(
+                            i,
+                            "v",
+                            code::TYPE,
+                            format!(
+                                "`Split` input `v` takes a vector, but is connected to a `{}`",
+                                show(src)
+                            ),
+                        ));
+                        self.fail(i);
+                    }
+                }
+            }
+            Op::Cast(target) => {
+                let src = tys[0].expect("`v` is connected");
+                let ok = src.width().is_some()
+                    && target.width() == src.width()
+                    && !matches!(src, Ty::Mat(_))
+                    && !matches!(target, Ty::Mat(_) | Ty::Color);
+                if ok {
+                    self.single(i, *target);
+                } else {
+                    self.diags.push(
+                        self.node_diag(
+                            i,
+                            code::TYPE,
+                            format!(
+                                "`Cast({})` cannot convert a `{}`: it changes the scalar kind of a value of the same width",
+                                target.name(),
+                                show(src)
+                            ),
+                        )
+                        .help("`Cast(F32)` on a `vec3<i32>` gives a `vec3<f32>`"),
+                    );
+                    self.fail(i);
+                }
+            }
+            Op::SampleTexture2d | Op::SampleTexture2dLevel => self.single(i, Ty::VEC4),
+            Op::StaticSwitch(cond) => self.switch_outputs(i, cond, tys),
+            Op::Varying => {
+                let src = tys[0].expect("`v` is connected");
+                let ok = src.width().is_some()
+                    && matches!(src.scalar(), Some(Scalar::F32 | Scalar::I32 | Scalar::U32))
+                    && !matches!(src, Ty::Mat(_));
+                if ok {
+                    self.single(i, src);
+                } else {
+                    self.diags.push(
+                        self.port_diag(
+                            i,
+                            "v",
+                            code::TYPE,
+                            format!(
+                                "a `Varying` carries a scalar or vector of `f32`, `i32` or `u32`, but input `v` is a `{}`",
+                                show(src)
+                            ),
+                        )
+                        .help("integers are interpolated flat"),
+                    );
+                    self.fail(i);
+                }
+            }
+            Op::Reroute => {
+                let src = tys[0].expect("`v` is connected");
+                self.single(i, src);
+            }
+            Op::Call(path) => {
+                let sig = self.lib.get(path).expect("ports() found it");
+                let outs = sig
+                    .outputs
+                    .iter()
+                    .map(|o| OutDecl {
+                        name: o.name.clone(),
+                        ty: o.ty,
+                        member: o.member.clone(),
+                    })
+                    .collect::<Vec<_>>();
+                let default = (outs.len() == 1).then_some(0);
+                self.set_outs(i, outs, default);
+            }
+            Op::Expression(_, ty) => self.single(i, *ty),
+            Op::Cross | Op::ToWorldPosition => self.single(i, Ty::VEC3),
+            Op::ToWorldNormal => self.single(i, Ty::VEC3),
+            Op::ToWorldTangent => self.single(i, Ty::VEC4),
+            Op::SurfaceOutput | Op::VertexOutput => self.set_outs(i, Vec::new(), None),
+            Op::LightOutput
+            | Op::AmbientOutput
+            | Op::SurfaceValue(_)
+            | Op::LightInput(_)
+            | Op::AmbientInput(_) => {
+                self.diags.push(
+                    self.node_diag(
+                        i,
+                        code::CONTRACT,
+                        format!(
+                            "`{}` belongs to the light chains, which this compiler does not write yet",
+                            n.op.name()
+                        ),
+                    )
+                    .help("light models authored as nodes arrive with session G3; choose a model with `settings.model` for now"),
+                );
+                self.fail(i);
+            }
+            other => unreachable!("{other:?} has a rule"),
+        }
+    }
+
+    fn property_outputs(&mut self, i: usize, name: &str, host: bool) {
+        let Some(p) = self.property(name) else {
+            let names: Vec<&str> = self.g.properties.iter().map(Property::name).collect();
+            let mut help = suggestion(name, names.iter().copied(), "properties");
+            if host {
+                help.push_str(
+                    "; with a host the graph declares the fields it reads under `properties:` (the host's layout is not visible to the compiler)",
+                );
+            }
+            self.diags.push(
+                self.node_diag(
+                    i,
+                    code::PROPERTY,
+                    format!("the graph declares no property `{name}`"),
+                )
+                .help(help),
+            );
+            self.fail(i);
+            return;
+        };
+        match p {
+            Property::Param { ty: Ty::Color, .. } => {
+                let outs = vec![
+                    OutDecl {
+                        name: "rgba".into(),
+                        ty: Ty::VEC4,
+                        member: None,
+                    },
+                    OutDecl {
+                        name: "rgb".into(),
+                        ty: Ty::VEC3,
+                        member: Some("rgb".into()),
+                    },
+                    OutDecl {
+                        name: "a".into(),
+                        ty: Ty::F32,
+                        member: Some("a".into()),
+                    },
+                ];
+                self.set_outs(i, outs, Some(0));
+            }
+            Property::Param { ty, .. } | Property::Instance { ty, .. } => self.single(i, *ty),
+            Property::Texture { dim, .. } => self.single(i, Ty::Texture(*dim)),
+            Property::Variant { .. } => {
+                self.diags.push(
+                    self.node_diag(
+                        i,
+                        code::PROPERTY,
+                        format!("`{name}` is a variant: a shader def, not a value"),
+                    )
+                    .help(format!(
+                        "read it with a `StaticSwitch(\"{}\")`",
+                        name.to_ascii_uppercase()
+                    )),
+                );
+                self.fail(i);
+            }
+            Property::Global { .. } => {
+                self.diags.push(self.node_diag(
+                    i,
+                    code::CONTRACT,
+                    format!("`{name}` is a global: `globals(..)` arrives with the data gaps (G4)"),
+                ));
+                self.fail(i);
+            }
+        }
+    }
+
+    fn switch_outputs(&mut self, i: usize, cond: &str, tys: &[Option<Ty>]) {
+        match Cond::parse(cond) {
+            Ok(c) => self.nodes[i].cond = Some(c),
+            Err(e) => {
+                self.diags.push(
+                    self.node_diag(
+                        i,
+                        code::NODE,
+                        format!("`StaticSwitch(\"{cond}\")`: {e}"),
+                    )
+                    .help("a condition is shader defs with `!`, `&&` and `||`, for example `TRIPLANAR && !MOSSY`"),
+                );
+                self.fail(i);
+                return;
+            }
+        }
+        let (a, b) = (tys[0].expect("on"), tys[1].expect("off"));
+        // Both branches fill one variable: equal types, or float values that splat up.
+        let unified = if a == b {
+            Some(a)
+        } else if a.is_float() && b.is_float() && (a.width() == Some(1) || b.width() == Some(1)) {
+            Some(Ty::float(a.width().max(b.width()).unwrap_or(1)))
+        } else {
+            None
+        };
+        let Some(t) = unified.filter(|t| t.width().is_some() || matches!(t, Ty::Mat(_))) else {
+            self.diags.push(
+                self.node_diag(
+                    i,
+                    code::TYPE,
+                    format!(
+                        "`StaticSwitch` branches have different types: `on` is a `{}`, `off` is a `{}`",
+                        show(a),
+                        show(b)
+                    ),
+                )
+                .help("both branches must be the same type (or a scalar and a vector); textures cannot be switched"),
+            );
+            self.fail(i);
+            return;
+        };
+        // Re-derive the conversions into the unified type.
+        for (k, ty) in [(0usize, a), (1, b)] {
+            let conv = convert(ty, t).unwrap_or(Conv::NONE);
+            match &mut self.nodes[i].args[k] {
+                Arg::Wire { conv: c, .. } | Arg::Lit { conv: c, .. } => *c = conv,
+                Arg::None => {}
+            }
+        }
+        self.single(i, t);
+    }
+
+    // ----- Static condition names -----
+
+    /// Warns about a `StaticSwitch` over a def nobody defines (a typo would compile to `false`).
+    pub(crate) fn check_defs(&mut self, live: &[usize]) {
+        if self.g.host.is_some() {
+            return; // the host's variants are not visible
+        }
+        let mut known: HashSet<String> = contract::STABLE_DEFS
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        for p in &self.g.properties {
+            match p {
+                Property::Variant { name, .. } => {
+                    known.insert(name.to_ascii_uppercase());
+                }
+                Property::Texture { name, .. } => {
+                    known.insert(format!("HAS_{}", name.to_ascii_uppercase()));
+                }
+                _ => {}
+            }
+        }
+        let mut names: Vec<&str> = known.iter().map(String::as_str).collect();
+        names.sort_unstable();
+        let mut out = Vec::new();
+        for &i in live {
+            let Some(c) = &self.nodes[i].cond else {
+                continue;
+            };
+            let mut defs = Vec::new();
+            c.defs(&mut defs);
+            for d in defs {
+                if !known.contains(&d) {
+                    out.push(
+                        self.node_diag(
+                            i,
+                            code::PROPERTY,
+                            format!("`{d}` is not a shader def of this material"),
+                        )
+                        .help(suggestion(
+                            &d,
+                            names.iter().copied(),
+                            "defs",
+                        )),
+                    );
+                }
+            }
+        }
+        self.diags.extend(out);
+    }
+
+    /// The stage a node's own op demands: `Some(true)` fragment only, `Some(false)` vertex only.
+    pub(crate) fn stage_of(&self, i: usize) -> Option<(StageReq, &'static str)> {
+        match &self.nodes[i].n.op {
+            Op::SampleTexture2d => Some((StageReq::Fragment, "`textureSample` is fragment-only")),
+            Op::ToWorldPosition | Op::ToWorldNormal | Op::ToWorldTangent => Some((
+                StageReq::Vertex,
+                "it calls a function of `vertex()`'s input",
+            )),
+            Op::Call(p) => {
+                let sig = self.lib.get(p)?;
+                match sig.stage {
+                    StageReq::Any => None,
+                    StageReq::Fragment => Some((StageReq::Fragment, "it samples with derivatives")),
+                    StageReq::Vertex => Some((StageReq::Vertex, "it is a vertex function")),
+                }
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn node_error(&self, i: usize, code: &'static str, msg: String) -> GraphDiagnostic {
+        self.node_diag(i, code, msg)
+    }
+}
+
+/// `Mul` for `Mul`, `Call(bevy_prism::noise::fbm3)` for a call (what a message calls a node).
+pub(crate) fn op_title(op: &Op) -> String {
+    match op {
+        Op::Call(p) => p.rsplit("::").next().unwrap_or(p).to_string(),
+        other => other.name().to_string(),
+    }
+}
+
+fn unknown_call(n: &Node, lib: &NodeLibrary) -> GraphDiagnostic {
+    let Op::Call(path) = &n.op else {
+        unreachable!("only a Call can lack ports")
+    };
+    let mut help = String::new();
+    if let Some(s) = did_you_mean(path, lib.paths()) {
+        help = format!("did you mean `{s}`? ");
+    }
+    help.push_str("the library knows these functions only (the node scanner arrives with G2)");
+    GraphDiagnostic::error(
+        code::NODE,
+        format!("`{path}` is not a function of the node library"),
+    )
+    .on_node(&n.id, n.src)
+    .help(help)
+}
+
+/// The type of `Swizzle(mask)` over `src`.
+fn swizzle_ty(src: Ty, mask: &str) -> Result<Ty, String> {
+    let (Some(w), Some(s)) = (src.width(), src.scalar()) else {
+        return Err(format!(
+            "`Swizzle(\"{mask}\")` needs a vector, but its input is a `{}`",
+            show(src)
+        ));
+    };
+    if w < 2 || matches!(src, Ty::Mat(_)) {
+        return Err(format!(
+            "`Swizzle(\"{mask}\")` needs a vector, but its input is a `{}`",
+            show(src)
+        ));
+    }
+    if mask.is_empty() || mask.len() > 4 {
+        return Err(format!(
+            "`Swizzle(\"{mask}\")`: the mask has 1 to 4 components"
+        ));
+    }
+    let xyzw = mask.chars().all(|c| "xyzw".contains(c));
+    let rgba = mask.chars().all(|c| "rgba".contains(c));
+    if !xyzw && !rgba {
+        return Err(format!("`Swizzle(\"{mask}\")`: not a swizzle mask"));
+    }
+    let letters = if xyzw { "xyzw" } else { "rgba" };
+    for c in mask.chars() {
+        let idx = letters.find(c).expect("checked") as u8;
+        if idx >= w {
+            return Err(format!(
+                "`Swizzle(\"{mask}\")` reads component `{c}`, but its input is a `{}`",
+                show(src)
+            ));
+        }
+    }
+    Ok(if mask.len() == 1 {
+        Ty::Scalar(s)
+    } else {
+        Ty::Vec(mask.len() as u8, s)
+    })
+}
+
+trait Norm {
+    fn norm(self) -> Ty;
+}
+impl Norm for Ty {
+    /// A `Vec(1, s)` is the scalar.
+    fn norm(self) -> Ty {
+        match self {
+            Ty::Vec(1, s) => Ty::Scalar(s),
+            t => t,
+        }
+    }
+}

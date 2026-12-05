@@ -1,0 +1,7 @@
+error[graph::input]: `Add` has no input `c`
+  --> errors/input_unknown_port.pgraph:13:52 (node `sum`, port `c`)
+   |
+13 |         (id: "sum", op: Add, in: (a: From("gain"), c: From("gain")), at: (200, 0)),
+   |                                                    ^^^^^^^^^^^^^^^
+   = help: did you mean `a`? inputs: a, b
+

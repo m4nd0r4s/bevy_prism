@@ -1,0 +1,4 @@
+error[graph::contract]: `contract: "surface@2"` is not a target of this compiler
+  --> errors/contract_pin.pgraph
+   = help: this Prism compiles `"surface@1"`
+

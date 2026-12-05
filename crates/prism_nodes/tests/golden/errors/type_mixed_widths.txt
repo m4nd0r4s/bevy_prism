@@ -1,0 +1,7 @@
+error[graph::type]: `Add` mixes `vec2` and `vec3` inputs; input `b` is a `vec3`
+  --> errors/type_mixed_widths.pgraph:14:50 (node `sum`, port `b`)
+   |
+14 |         (id: "sum", op: Add, in: (a: From("uv"), b: From("pos")), at: (200, 0)),
+   |                                                  ^^^^^^^^^^^^^^
+   = help: truncate one of them on purpose (`Swizzle`)
+

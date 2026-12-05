@@ -1,0 +1,7 @@
+error[graph::input]: node `w` has several outputs; name one in `From("w", "port")`
+  --> errors/input_several_outputs.pgraph:14:45 (node `out`, port `roughness`)
+   |
+14 |         (id: "out", op: SurfaceOutput, in: (roughness: From("w")), at: (400, 0)),
+   |                                             ^^^^^^^^^^^^^^^^^^^^
+   = help: outputs: f1, f2
+

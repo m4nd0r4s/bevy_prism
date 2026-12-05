@@ -1,0 +1,850 @@
+//! The graph model (proposal §2): what a `.pgraph` holds, as plain data.
+//!
+//! Everything here is editor- and compiler-neutral. [`Src`] remembers where a piece came from in
+//! the file (for diagnostics) and never takes part in equality, so a graph read from text equals
+//! the same graph built in code.
+
+use crate::lit::Lit;
+use crate::ty::{Dim, Ty};
+
+/// The format version the writer writes and the reader reads as is (proposal §2.8).
+pub const CURRENT_VERSION: u32 = 1;
+
+/// The compile target a graph is pinned to by default (`contract: "surface@1"`).
+pub const SURFACE_CONTRACT: &str = "surface@1";
+
+/// Where a piece of the graph sits in the file it was read from: 1-based line and column and the
+/// length in characters. All zero for a graph built in code. **Never part of equality.**
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Src {
+    /// 1-based line, 0 when unknown.
+    pub line: u32,
+    /// 1-based column.
+    pub col: u32,
+    /// Length in characters (for the `^^^^` underline).
+    pub len: u32,
+}
+
+impl PartialEq for Src {
+    fn eq(&self, _: &Src) -> bool {
+        true
+    }
+}
+impl Eq for Src {}
+
+impl Src {
+    /// `true` if the position is known.
+    pub fn is_known(&self) -> bool {
+        self.line > 0
+    }
+}
+
+/// A `.pgraph`: a `kind` (the contract it targets), settings, properties, nodes, comments and
+/// groups.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Graph {
+    /// The format version (a canonical write always writes [`CURRENT_VERSION`]).
+    pub version: u32,
+    /// The contract this graph targets.
+    pub kind: Kind,
+    /// The compile target pin (`"surface@1"`).
+    pub contract: String,
+    /// The graph's name (`prism_generated::<name>` when it owns the layout).
+    pub name: String,
+    /// `Some("rock")`: a Rust type owns the layout and the properties only describe what the
+    /// graph reads. `None`: the graph owns the layout (a dynamic material).
+    pub host: Option<String>,
+    /// Material settings.
+    pub settings: Settings,
+    /// The layout, in declaration order.
+    pub properties: Vec<Property>,
+    /// The nodes (the canonical writer sorts them by id).
+    pub nodes: Vec<Node>,
+    /// Titled sets of nodes (editor state).
+    pub groups: Vec<Group>,
+    /// Sticky notes (editor state).
+    pub comments: Vec<Comment>,
+}
+
+impl Graph {
+    /// An empty graph of `kind` named `name`.
+    pub fn new(name: &str, kind: Kind) -> Self {
+        Self {
+            version: CURRENT_VERSION,
+            contract: kind.default_contract().to_string(),
+            kind,
+            name: name.to_string(),
+            host: None,
+            settings: Settings::default(),
+            properties: Vec::new(),
+            nodes: Vec::new(),
+            groups: Vec::new(),
+            comments: Vec::new(),
+        }
+    }
+
+    /// The node `id`.
+    pub fn node(&self, id: &str) -> Option<&Node> {
+        self.nodes.iter().find(|n| n.id == id)
+    }
+
+    /// The property `name`.
+    pub fn property(&self, name: &str) -> Option<&Property> {
+        self.properties.iter().find(|p| p.name() == name)
+    }
+
+    /// The module whose bindings the graph reads: `prism_generated::<module_name>`.
+    pub fn module_name(&self) -> &str {
+        self.host.as_deref().unwrap_or(&self.name)
+    }
+}
+
+/// The contract a graph targets (§3.4).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Kind {
+    /// `surface()` and `vertex()` of the 3D `SurfaceMaterial`.
+    Surface,
+    /// `post()` of a typed `PostProcessMaterial` (G8).
+    Post,
+    /// `spawn()` and `update()` of a typed `ParticleModule` (G8).
+    Particle,
+    /// A reusable `light()` and `ambient()` (G3).
+    Light,
+    /// A function used by other graphs as a node (G3).
+    Subgraph {
+        /// Input ports.
+        inputs: Vec<SubPort>,
+        /// Output ports.
+        outputs: Vec<SubPort>,
+    },
+}
+
+impl Kind {
+    /// The name in the file.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Kind::Surface => "Surface",
+            Kind::Post => "Post",
+            Kind::Particle => "Particle",
+            Kind::Light => "Light",
+            Kind::Subgraph { .. } => "Subgraph",
+        }
+    }
+
+    /// The contract a new graph of this kind is pinned to.
+    pub fn default_contract(&self) -> &'static str {
+        match self {
+            Kind::Surface => SURFACE_CONTRACT,
+            Kind::Post => "post@1",
+            Kind::Particle => "particle@1",
+            Kind::Light => "light@1",
+            Kind::Subgraph { .. } => "subgraph@1",
+        }
+    }
+}
+
+/// A port of a `Subgraph` kind.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SubPort {
+    /// Name.
+    pub name: String,
+    /// Type.
+    pub ty: Ty,
+}
+
+/// Material settings (`settings: (model: Lit, ..)`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Settings {
+    /// The lighting model.
+    pub model: Model,
+    /// Blend mode (the default of the material's instances).
+    pub blend: Blend,
+    /// Culled face.
+    pub cull: Cull,
+    /// Flip the normal of back faces.
+    pub double_sided: bool,
+    /// Draw in the prepass.
+    pub prepass: bool,
+    /// Cast shadows.
+    pub shadows: bool,
+    /// Order-independent transparency.
+    pub oit: bool,
+    /// The material reads the scene color (`bevy_prism::scene`).
+    pub reads_scene_color: bool,
+    /// The space of `SurfaceOutput.normal` (a setting, not a port).
+    pub normal_space: NormalSpace,
+    /// The hand-written `light()` that `model: Custom` forwards to (G3).
+    pub light: Option<LightRef>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            model: Model::Lit,
+            blend: Blend::Opaque,
+            cull: Cull::Back,
+            double_sided: false,
+            prepass: true,
+            shadows: true,
+            oit: true,
+            reads_scene_color: false,
+            normal_space: NormalSpace::Tangent,
+            light: None,
+        }
+    }
+}
+
+/// The lighting model.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Model {
+    /// Bevy's PBR.
+    Lit,
+    /// No lighting.
+    Unlit,
+    /// Built-in toon.
+    Toon,
+    /// Built-in foliage.
+    Foliage,
+    /// Built-in cloth.
+    Cloth,
+    /// A hand-written `light()` (`light: Wesl(..)`). Reserved for G3.
+    Custom,
+    /// A light authored as nodes, in this graph or in a `kind: Light` graph. Reserved for G3.
+    Graph(Option<String>),
+}
+
+/// Blend mode.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Blend {
+    /// Opaque.
+    Opaque,
+    /// Alpha test with a cutoff.
+    Masked(f32),
+    /// Alpha blend.
+    AlphaBlend,
+    /// Premultiplied alpha.
+    Premultiplied,
+    /// Additive.
+    Additive,
+    /// Multiply.
+    Multiply,
+    /// Alpha to coverage.
+    AlphaToCoverage,
+}
+
+/// Culled face.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cull {
+    /// Back faces.
+    Back,
+    /// Front faces.
+    Front,
+    /// Nothing.
+    None,
+}
+
+/// Space of the surface normal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NormalSpace {
+    /// A tangent-space normal map value (`NORMAL_SPACE_TANGENT`).
+    Tangent,
+    /// A world-space normal (`NORMAL_SPACE_WORLD`).
+    World,
+}
+
+/// A reference to a hand-written light module.
+#[derive(Clone, Debug, PartialEq)]
+pub enum LightRef {
+    /// `Wesl("materials/toon_light.wesl")`.
+    Wesl(String),
+}
+
+/// A value the material exposes (§2.3).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Property {
+    /// `#[param]`: a uniform value.
+    Param {
+        /// Name (`<name>::params.<name>` in WESL).
+        name: String,
+        /// Type (`Color` is a linear `vec4<f32>`).
+        ty: Ty,
+        /// Default value.
+        default: Lit,
+        /// Inspector metadata.
+        ui: Option<Ui>,
+        /// Position in the file.
+        src: Src,
+    },
+    /// `#[texture]`.
+    Texture {
+        /// Name.
+        name: String,
+        /// Dimension.
+        dim: Dim,
+        /// `Option<Handle<Image>>` on a typed host.
+        optional: bool,
+        /// Position in the file.
+        src: Src,
+    },
+    /// `#[variant]`: a shader def, read with `StaticSwitch`.
+    Variant {
+        /// Name (the def is the upper-case name).
+        name: String,
+        /// `Bool`, `U32` or `I32`.
+        ty: Ty,
+        /// Default value.
+        default: Lit,
+        /// Position in the file.
+        src: Src,
+    },
+    /// `#[instance]`: a per-entity value (needs the dynamic data gap, G4).
+    Instance {
+        /// Name.
+        name: String,
+        /// Type.
+        ty: Ty,
+        /// Default value.
+        default: Lit,
+        /// Position in the file.
+        src: Src,
+    },
+    /// `globals(..)`: a global buffer (G4).
+    Global {
+        /// Name.
+        name: String,
+        /// Position in the file.
+        src: Src,
+    },
+}
+
+impl Property {
+    /// The property's name.
+    pub fn name(&self) -> &str {
+        match self {
+            Property::Param { name, .. }
+            | Property::Texture { name, .. }
+            | Property::Variant { name, .. }
+            | Property::Instance { name, .. }
+            | Property::Global { name, .. } => name,
+        }
+    }
+
+    /// Where it was read from.
+    pub fn src(&self) -> Src {
+        match self {
+            Property::Param { src, .. }
+            | Property::Texture { src, .. }
+            | Property::Variant { src, .. }
+            | Property::Instance { src, .. }
+            | Property::Global { src, .. } => *src,
+        }
+    }
+
+    /// The format's name of the kind (`Param`).
+    pub fn kind_name(&self) -> &'static str {
+        match self {
+            Property::Param { .. } => "Param",
+            Property::Texture { .. } => "Texture",
+            Property::Variant { .. } => "Variant",
+            Property::Instance { .. } => "Instance",
+            Property::Global { .. } => "Global",
+        }
+    }
+}
+
+/// Inspector metadata of a param.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Ui {
+    /// `Range(a, b)`.
+    Range(f32, f32),
+}
+
+/// A node: an operation with named input ports and a stable id.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Node {
+    /// Stable id (a short string).
+    pub id: String,
+    /// What it does.
+    pub op: Op,
+    /// Names the variable it becomes and its title.
+    pub label: Option<String>,
+    /// Input wires, by port name, in file order.
+    pub inputs: Ports,
+    /// Canvas position (never reaches the compiler).
+    pub at: (f32, f32),
+    /// Position in the file.
+    pub src: Src,
+}
+
+impl Node {
+    /// A node with no inputs at the origin.
+    pub fn new(id: &str, op: Op) -> Self {
+        Self {
+            id: id.to_string(),
+            op,
+            label: None,
+            inputs: Ports::default(),
+            at: (0.0, 0.0),
+            src: Src::default(),
+        }
+    }
+
+    /// With the label `label`.
+    pub fn label(mut self, label: &str) -> Self {
+        self.label = Some(label.to_string());
+        self
+    }
+
+    /// With input `port` wired to `wire`.
+    pub fn with(mut self, port: &str, wire: Wire) -> Self {
+        self.inputs.set(port, wire);
+        self
+    }
+
+    /// With the canvas position `(x, y)`.
+    pub fn at(mut self, x: f32, y: f32) -> Self {
+        self.at = (x, y);
+        self
+    }
+}
+
+/// An input of a node: another node (and optionally one of its outputs) or a constant.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Wire {
+    /// `From("node")` or `From("node", "port")`.
+    From(String, Option<String>),
+    /// `Const(0.5)`.
+    Const(Lit),
+}
+
+impl Wire {
+    /// `From(node)`.
+    pub fn from(node: &str) -> Self {
+        Wire::From(node.to_string(), None)
+    }
+
+    /// `From(node, port)`.
+    pub fn port(node: &str, port: &str) -> Self {
+        Wire::From(node.to_string(), Some(port.to_string()))
+    }
+}
+
+/// One entry of `in: (a: .., b: ..)`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Port {
+    /// Port name.
+    pub name: String,
+    /// What feeds it.
+    pub wire: Wire,
+    /// Position of `name: wire` in the file.
+    pub src: Src,
+}
+
+/// `in: (a: From("x"), b: Const(2.0))`: a keyed port map, in file order.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Ports(pub Vec<Port>);
+
+impl Ports {
+    /// The wire of input `name`.
+    pub fn get(&self, name: &str) -> Option<&Port> {
+        self.0.iter().find(|p| p.name == name)
+    }
+
+    /// Sets (or replaces) input `name`.
+    pub fn set(&mut self, name: &str, wire: Wire) {
+        match self.0.iter_mut().find(|p| p.name == name) {
+            Some(p) => p.wire = wire,
+            None => self.0.push(Port {
+                name: name.to_string(),
+                wire,
+                src: Src::default(),
+            }),
+        }
+    }
+
+    /// `true` if no input is wired.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+/// Comparison of `Compare`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Cmp {
+    /// `<`.
+    Lt,
+    /// `<=`.
+    Le,
+    /// `==`.
+    Eq,
+    /// `!=`.
+    Ne,
+    /// `>=`.
+    Ge,
+    /// `>`.
+    Gt,
+}
+
+impl Cmp {
+    /// All comparisons.
+    pub const ALL: [Cmp; 6] = [Cmp::Lt, Cmp::Le, Cmp::Eq, Cmp::Ne, Cmp::Ge, Cmp::Gt];
+
+    /// The name in the file.
+    pub fn name(self) -> &'static str {
+        match self {
+            Cmp::Lt => "Lt",
+            Cmp::Le => "Le",
+            Cmp::Eq => "Eq",
+            Cmp::Ne => "Ne",
+            Cmp::Ge => "Ge",
+            Cmp::Gt => "Gt",
+        }
+    }
+
+    /// The WGSL operator.
+    pub fn symbol(self) -> &'static str {
+        match self {
+            Cmp::Lt => "<",
+            Cmp::Le => "<=",
+            Cmp::Eq => "==",
+            Cmp::Ne => "!=",
+            Cmp::Ge => ">=",
+            Cmp::Gt => ">",
+        }
+    }
+}
+
+/// What a node does (§2.4). The compiler knows the intrinsics; anything else is a `Call` to a
+/// WESL function with a signature from the [`NodeLibrary`](crate::NodeLibrary).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Op {
+    // Sources.
+    /// `Input("world_position")`: a field of `SurfaceInput` (or `VertexInput` in a vertex chain).
+    Input(String),
+    /// `Property("scale")`: reads a property.
+    Property(String),
+    /// `Const(2.0)`.
+    Const(Lit),
+
+    // Arithmetic and math intrinsics.
+    /// `a + b`.
+    Add,
+    /// `a - b`.
+    Sub,
+    /// `a * b`.
+    Mul,
+    /// `a / b`.
+    Div,
+    /// `a % b`.
+    Mod,
+    /// `-v`.
+    Neg,
+    /// `abs`.
+    Abs,
+    /// `sign`.
+    Sign,
+    /// `floor`.
+    Floor,
+    /// `ceil`.
+    Ceil,
+    /// `round`.
+    Round,
+    /// `fract`.
+    Fract,
+    /// `min`.
+    Min,
+    /// `max`.
+    Max,
+    /// `clamp(x, lo, hi)`.
+    Clamp,
+    /// `saturate`.
+    Saturate,
+    /// `mix(a, b, t)`.
+    Mix,
+    /// `step(edge, x)`.
+    Step,
+    /// `smoothstep(e0, e1, x)`.
+    Smoothstep,
+    /// `pow(a, b)`.
+    Pow,
+    /// `sqrt`.
+    Sqrt,
+    /// `exp`.
+    Exp,
+    /// `log`.
+    Log,
+    /// `sin`.
+    Sin,
+    /// `cos`.
+    Cos,
+    /// `tan`.
+    Tan,
+    /// `atan2(y, x)`.
+    Atan2,
+    /// `dot`.
+    Dot,
+    /// `cross`.
+    Cross,
+    /// `normalize`.
+    Normalize,
+    /// `length`.
+    Length,
+    /// `distance`.
+    Distance,
+    /// `reflect(i, n)`.
+    Reflect,
+    /// `refract(i, n, eta)`.
+    Refract,
+
+    // Shaping.
+    /// `Swizzle("rgb")`: any mask of `xyzw` or `rgba`, repeats allowed.
+    Swizzle(String),
+    /// A `vec2`..`vec4` from components `x`, `y`, `z`, `w`.
+    Combine,
+    /// A vector to its components `x`, `y`, `z`, `w`.
+    Split,
+    /// `Cast(F32)`: converts a scalar or vector to another scalar kind of the same width.
+    Cast(Ty),
+    /// `i32(x)` from `f32`.
+    ToInt,
+    /// `select(f, t, cond)`.
+    Select,
+    /// `Compare(Lt)`.
+    Compare(Cmp),
+
+    // Textures.
+    /// `textureSample(tex, tex_sampler, uv)` (fragment only).
+    SampleTexture2d,
+    /// `textureSampleLevel(tex, tex_sampler, uv, level)` (any stage).
+    SampleTexture2dLevel,
+
+    // Static.
+    /// `StaticSwitch("TRIPLANAR")`: `on` when the `@if` condition holds, `off` otherwise.
+    StaticSwitch(String),
+    /// A value of the vertex chain, read in the fragment chain (`Varyings`).
+    Varying,
+
+    // Structure.
+    /// Emits no code.
+    Reroute,
+    /// `Call("bevy_prism::noise::fbm3")`: a WESL function.
+    Call(String),
+    /// `Expression("a * 2.0", F32)`: one WESL expression over the inputs `a`, `b`, `c`, `d`,
+    /// pasted as written.
+    Expression(String, Ty),
+
+    // The contract's own functions (a stop-gap for `Transform(from, to)`, G2).
+    /// `local_to_world(in, p)`: a local position to world space (vertex chain).
+    ToWorldPosition,
+    /// `local_to_world_normal(in, n)` (vertex chain).
+    ToWorldNormal,
+    /// `local_to_world_tangent(in, t)` (vertex chain).
+    ToWorldTangent,
+
+    // Outputs.
+    /// The entry of `surface()`: one input per `Surface` field.
+    SurfaceOutput,
+    /// The entry of `vertex()`: one input per `VertexOut` field.
+    VertexOutput,
+
+    // Reserved for the light chains (G3): in the model and the format, no code generation yet.
+    /// The entry of `light()`.
+    LightOutput,
+    /// The entry of `ambient()`.
+    AmbientOutput,
+    /// `SurfaceValue("base_color")`: a field of the `Surface` that `surface()` returned.
+    SurfaceValue(String),
+    /// `LightInput("L")`: a field of `LightInput`.
+    LightInput(String),
+    /// `AmbientInput("N")`: a field of `AmbientInput`.
+    AmbientInput(String),
+}
+
+impl Op {
+    /// The name in the file (`Mul`, `Input`).
+    pub fn name(&self) -> &'static str {
+        match self {
+            Op::Input(_) => "Input",
+            Op::Property(_) => "Property",
+            Op::Const(_) => "Const",
+            Op::Add => "Add",
+            Op::Sub => "Sub",
+            Op::Mul => "Mul",
+            Op::Div => "Div",
+            Op::Mod => "Mod",
+            Op::Neg => "Neg",
+            Op::Abs => "Abs",
+            Op::Sign => "Sign",
+            Op::Floor => "Floor",
+            Op::Ceil => "Ceil",
+            Op::Round => "Round",
+            Op::Fract => "Fract",
+            Op::Min => "Min",
+            Op::Max => "Max",
+            Op::Clamp => "Clamp",
+            Op::Saturate => "Saturate",
+            Op::Mix => "Mix",
+            Op::Step => "Step",
+            Op::Smoothstep => "Smoothstep",
+            Op::Pow => "Pow",
+            Op::Sqrt => "Sqrt",
+            Op::Exp => "Exp",
+            Op::Log => "Log",
+            Op::Sin => "Sin",
+            Op::Cos => "Cos",
+            Op::Tan => "Tan",
+            Op::Atan2 => "Atan2",
+            Op::Dot => "Dot",
+            Op::Cross => "Cross",
+            Op::Normalize => "Normalize",
+            Op::Length => "Length",
+            Op::Distance => "Distance",
+            Op::Reflect => "Reflect",
+            Op::Refract => "Refract",
+            Op::Swizzle(_) => "Swizzle",
+            Op::Combine => "Combine",
+            Op::Split => "Split",
+            Op::Cast(_) => "Cast",
+            Op::ToInt => "ToInt",
+            Op::Select => "Select",
+            Op::Compare(_) => "Compare",
+            Op::SampleTexture2d => "SampleTexture2d",
+            Op::SampleTexture2dLevel => "SampleTexture2dLevel",
+            Op::StaticSwitch(_) => "StaticSwitch",
+            Op::Varying => "Varying",
+            Op::Reroute => "Reroute",
+            Op::Call(_) => "Call",
+            Op::Expression(..) => "Expression",
+            Op::ToWorldPosition => "ToWorldPosition",
+            Op::ToWorldNormal => "ToWorldNormal",
+            Op::ToWorldTangent => "ToWorldTangent",
+            Op::SurfaceOutput => "SurfaceOutput",
+            Op::VertexOutput => "VertexOutput",
+            Op::LightOutput => "LightOutput",
+            Op::AmbientOutput => "AmbientOutput",
+            Op::SurfaceValue(_) => "SurfaceValue",
+            Op::LightInput(_) => "LightInput",
+            Op::AmbientInput(_) => "AmbientInput",
+        }
+    }
+
+    /// The ops that take no argument, by name (what `op: Mul` can name).
+    pub const UNIT_OPS: &'static [(&'static str, Op)] = &[
+        ("Add", Op::Add),
+        ("Sub", Op::Sub),
+        ("Mul", Op::Mul),
+        ("Div", Op::Div),
+        ("Mod", Op::Mod),
+        ("Neg", Op::Neg),
+        ("Abs", Op::Abs),
+        ("Sign", Op::Sign),
+        ("Floor", Op::Floor),
+        ("Ceil", Op::Ceil),
+        ("Round", Op::Round),
+        ("Fract", Op::Fract),
+        ("Min", Op::Min),
+        ("Max", Op::Max),
+        ("Clamp", Op::Clamp),
+        ("Saturate", Op::Saturate),
+        ("Mix", Op::Mix),
+        ("Step", Op::Step),
+        ("Smoothstep", Op::Smoothstep),
+        ("Pow", Op::Pow),
+        ("Sqrt", Op::Sqrt),
+        ("Exp", Op::Exp),
+        ("Log", Op::Log),
+        ("Sin", Op::Sin),
+        ("Cos", Op::Cos),
+        ("Tan", Op::Tan),
+        ("Atan2", Op::Atan2),
+        ("Dot", Op::Dot),
+        ("Cross", Op::Cross),
+        ("Normalize", Op::Normalize),
+        ("Length", Op::Length),
+        ("Distance", Op::Distance),
+        ("Reflect", Op::Reflect),
+        ("Refract", Op::Refract),
+        ("Combine", Op::Combine),
+        ("Split", Op::Split),
+        ("ToInt", Op::ToInt),
+        ("Select", Op::Select),
+        ("SampleTexture2d", Op::SampleTexture2d),
+        ("SampleTexture2dLevel", Op::SampleTexture2dLevel),
+        ("Varying", Op::Varying),
+        ("Reroute", Op::Reroute),
+        ("ToWorldPosition", Op::ToWorldPosition),
+        ("ToWorldNormal", Op::ToWorldNormal),
+        ("ToWorldTangent", Op::ToWorldTangent),
+        ("SurfaceOutput", Op::SurfaceOutput),
+        ("VertexOutput", Op::VertexOutput),
+        ("LightOutput", Op::LightOutput),
+        ("AmbientOutput", Op::AmbientOutput),
+    ];
+
+    /// The ops that take arguments (what `op: Input("x")` can name).
+    pub const ARG_OPS: &'static [&'static str] = &[
+        "Input",
+        "Property",
+        "Const",
+        "Swizzle",
+        "Cast",
+        "Compare",
+        "StaticSwitch",
+        "Call",
+        "Expression",
+        "SurfaceValue",
+        "LightInput",
+        "AmbientInput",
+    ];
+
+    /// Every op name, for "did you mean".
+    pub fn all_names() -> Vec<&'static str> {
+        Op::UNIT_OPS
+            .iter()
+            .map(|(n, _)| *n)
+            .chain(Op::ARG_OPS.iter().copied())
+            .collect()
+    }
+
+    /// `true` for the output nodes (the entry points of the chains).
+    pub fn is_output(&self) -> bool {
+        matches!(
+            self,
+            Op::SurfaceOutput | Op::VertexOutput | Op::LightOutput | Op::AmbientOutput
+        )
+    }
+
+    /// `true` for the nodes reserved for the light chains (G3).
+    pub fn is_light_chain(&self) -> bool {
+        matches!(
+            self,
+            Op::LightOutput
+                | Op::AmbientOutput
+                | Op::SurfaceValue(_)
+                | Op::LightInput(_)
+                | Op::AmbientInput(_)
+        )
+    }
+}
+
+/// A titled set of node ids (editor state; the frame is derived from the members).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Group {
+    /// Title.
+    pub title: String,
+    /// Member ids.
+    pub nodes: Vec<String>,
+    /// `Hex("#5b8def")`.
+    pub color: Option<String>,
+}
+
+/// A sticky note (editor state).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Comment {
+    /// Text.
+    pub text: String,
+    /// Canvas position.
+    pub at: (f32, f32),
+    /// Canvas size.
+    pub size: (f32, f32),
+}

@@ -1,0 +1,7 @@
+error[graph::node]: `StaticSwitch("FANCY &&")`: the condition ends too soon
+  --> errors/node_bad_condition.pgraph:13:10 (node `pick`)
+   |
+13 |         (id: "pick", op: StaticSwitch("FANCY &&"), in: (on: From("a"), off: Const(0.0)), at: (200, 0)),
+   |          ^^^^^^^^^^
+   = help: a condition is shader defs with `!`, `&&` and `||`, for example `TRIPLANAR && !MOSSY`
+

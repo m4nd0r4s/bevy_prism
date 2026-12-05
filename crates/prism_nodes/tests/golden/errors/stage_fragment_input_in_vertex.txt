@@ -1,0 +1,7 @@
+error[graph::stage]: `world_position` is a fragment input; it does not exist in `vertex()`
+  --> errors/stage_fragment_input_in_vertex.pgraph:12:10 (node `wp`)
+   |
+12 |         (id: "wp", op: Input("world_position"), at: (0, 0)),
+   |          ^^^^^^^^
+   = help: `vertex()` reads `local_position`, `local_normal`, `uv`, ..; use `ToWorldPosition` for the world position
+

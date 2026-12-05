@@ -1,0 +1,4 @@
+error[graph::structure]: a surface graph needs exactly one `SurfaceOutput`, found 0
+  --> errors/structure_no_output.pgraph
+   = help: add a `SurfaceOutput` node and connect `base_color`, `roughness`, ..
+

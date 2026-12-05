@@ -1,0 +1,7 @@
+error[graph::input]: input `b` of `Min` is not connected and has no default
+  --> errors/input_missing_required.pgraph:13:10 (node `m`)
+   |
+13 |         (id: "m", op: Min, in: (a: From("gain")), at: (200, 0)),
+   |          ^^^^^^^
+   = help: connect `b` or give it a `Const(..)`
+

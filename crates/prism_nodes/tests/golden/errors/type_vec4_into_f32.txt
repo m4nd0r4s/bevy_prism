@@ -1,0 +1,7 @@
+error[graph::type]: `SurfaceOutput` input `roughness` takes `f32`, but is connected to a `vec4<f32>`
+  --> errors/type_vec4_into_f32.pgraph:13:45 (node `out`, port `roughness`)
+   |
+13 |         (id: "out", op: SurfaceOutput, in: (roughness: From("tint")), at: (200, 0)),
+   |                                             ^^^^^^^^^^^^^^^^^^^^^^^
+   = help: pick a component with `Swizzle("x")` or `Split`
+

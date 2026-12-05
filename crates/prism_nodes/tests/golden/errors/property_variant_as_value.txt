@@ -1,0 +1,7 @@
+error[graph::property]: `fancy` is a variant: a shader def, not a value
+  --> errors/property_variant_as_value.pgraph:12:10 (node `fancy`)
+   |
+12 |         (id: "fancy", op: Property("fancy"), at: (0, 0)),
+   |          ^^^^^^^^^^^
+   = help: read it with a `StaticSwitch("FANCY")`
+

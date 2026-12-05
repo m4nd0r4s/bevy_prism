@@ -1,0 +1,7 @@
+error[graph::type]: `SurfaceOutput` input `base_color` takes `vec3<f32>`, but is connected to a `vec2<f32>`
+  --> errors/type_widen.pgraph:13:45 (node `out`, port `base_color`)
+   |
+13 |         (id: "out", op: SurfaceOutput, in: (base_color: From("uv")), at: (200, 0)),
+   |                                             ^^^^^^^^^^^^^^^^^^^^^^
+   = help: use `Combine` to widen a vector (the padding is a choice)
+

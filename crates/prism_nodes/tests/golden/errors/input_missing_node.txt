@@ -1,0 +1,7 @@
+error[graph::input]: `out`.roughness is wired from `gian`, which does not exist
+  --> errors/input_missing_node.pgraph:13:45 (node `out`, port `roughness`)
+   |
+13 |         (id: "out", op: SurfaceOutput, in: (roughness: From("gian")), at: (200, 0)),
+   |                                             ^^^^^^^^^^^^^^^^^^^^^^^
+   = help: did you mean `gain`?
+

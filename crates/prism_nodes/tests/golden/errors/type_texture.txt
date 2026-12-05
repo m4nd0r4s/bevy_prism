@@ -1,0 +1,7 @@
+error[graph::type]: `Mul` input `b` takes `f32` or a float vector, but is connected to a `Texture2d`
+  --> errors/type_texture.pgraph:14:59 (node `base`, port `b`)
+   |
+14 |         (id: "base", op: Mul, in: (a: From("rgb", "rgb"), b: From("albedo")), at: (200, 0)),
+   |                                                           ^^^^^^^^^^^^^^^^^
+   = help: sample the texture first (`SampleTexture2d`)
+

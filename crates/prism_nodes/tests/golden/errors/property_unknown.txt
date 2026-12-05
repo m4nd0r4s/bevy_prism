@@ -1,0 +1,7 @@
+error[graph::property]: the graph declares no property `gane`
+  --> errors/property_unknown.pgraph:12:10 (node `boost`)
+   |
+12 |         (id: "boost", op: Property("gane"), at: (0, 0)),
+   |          ^^^^^^^^^^^
+   = help: properties: gain, tint, albedo, fancy
+

@@ -1,0 +1,287 @@
+//! The input ports of every op: names, how each one takes a type, and the default of an
+//! unconnected one. This is the compiler's table of intrinsics; a `Call` takes its ports from the
+//! [`NodeLibrary`] instead.
+
+use crate::contract::{SURFACE_OUTPUT, VERTEX_OUTPUT};
+use crate::library::NodeLibrary;
+use crate::lit::Lit;
+use crate::model::Op;
+use crate::ty::Ty;
+
+/// How a port takes a type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PK {
+    /// An operand of an operator (`+ - * / %`): any float scalar or vector, mixed widths allowed
+    /// (a scalar goes with a vector in WGSL), integers convert to `f32`. The node's `T` is the
+    /// widest.
+    Arith,
+    /// A polymorphic port: converts to the node's `T` (a scalar splats up).
+    T,
+    /// `T` or a scalar (`Mix.t`).
+    TOrScalar,
+    /// Exactly this type (with the implicit conversions of §2.2).
+    Fixed(Ty),
+    /// Takes whatever is connected.
+    Any,
+}
+
+/// An input port.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PortDecl {
+    /// Name.
+    pub name: String,
+    /// How it takes a type.
+    pub kind: PK,
+    /// What an unconnected port uses.
+    pub default: Option<Lit>,
+    /// May stay unconnected without a default (an output node's port, `Expression`'s `c`).
+    pub optional: bool,
+}
+
+fn p(name: &str, kind: PK) -> PortDecl {
+    PortDecl {
+        name: name.to_string(),
+        kind,
+        default: None,
+        optional: false,
+    }
+}
+
+fn pd(name: &str, kind: PK, default: f32) -> PortDecl {
+    PortDecl {
+        default: Some(Lit::F32(default)),
+        ..p(name, kind)
+    }
+}
+
+fn opt(name: &str, kind: PK) -> PortDecl {
+    PortDecl {
+        optional: true,
+        ..p(name, kind)
+    }
+}
+
+/// The input ports of `op`, or `None` for a `Call` the library does not know.
+pub fn ports(op: &Op, lib: &NodeLibrary) -> Option<Vec<PortDecl>> {
+    use PK::*;
+    Some(match op {
+        Op::Input(_) | Op::Property(_) | Op::Const(_) => vec![],
+        Op::Add | Op::Sub => vec![pd("a", Arith, 0.0), pd("b", Arith, 0.0)],
+        Op::Mul | Op::Div => vec![pd("a", Arith, 1.0), pd("b", Arith, 1.0)],
+        Op::Mod => vec![pd("a", Arith, 0.0), pd("b", Arith, 1.0)],
+        Op::Neg => vec![p("x", Arith)],
+        Op::Abs
+        | Op::Sign
+        | Op::Floor
+        | Op::Ceil
+        | Op::Round
+        | Op::Fract
+        | Op::Saturate
+        | Op::Sqrt
+        | Op::Exp
+        | Op::Log
+        | Op::Sin
+        | Op::Cos
+        | Op::Tan
+        | Op::ToInt => vec![p("x", T)],
+        Op::Min | Op::Max => vec![p("a", T), p("b", T)],
+        Op::Clamp => vec![p("x", T), pd("lo", T, 0.0), pd("hi", T, 1.0)],
+        Op::Mix => vec![p("a", T), p("b", T), pd("t", TOrScalar, 0.5)],
+        Op::Step => vec![pd("edge", T, 0.5), p("x", T)],
+        Op::Smoothstep => vec![pd("e0", T, 0.0), pd("e1", T, 1.0), p("x", T)],
+        Op::Pow => vec![p("a", T), pd("b", T, 2.0)],
+        Op::Atan2 => vec![p("y", T), p("x", T)],
+        Op::Dot | Op::Distance => vec![p("a", T), p("b", T)],
+        Op::Cross => vec![p("a", Fixed(Ty::VEC3)), p("b", Fixed(Ty::VEC3))],
+        Op::Normalize | Op::Length => vec![p("v", T)],
+        Op::Reflect => vec![p("i", T), p("n", T)],
+        Op::Refract => vec![p("i", T), p("n", T), pd("eta", Fixed(Ty::F32), 1.0)],
+        Op::Swizzle(_) | Op::Cast(_) => vec![p("v", Any)],
+        Op::Combine => vec![
+            pd("x", Fixed(Ty::F32), 0.0),
+            pd("y", Fixed(Ty::F32), 0.0),
+            opt("z", Fixed(Ty::F32)),
+            opt("w", Fixed(Ty::F32)),
+        ],
+        Op::Split => vec![p("v", Any)],
+        Op::Select => vec![p("f", T), p("t", T), p("cond", Any)],
+        Op::Compare(_) => vec![p("a", T), p("b", T)],
+        Op::SampleTexture2d => vec![
+            p("tex", Fixed(Ty::Texture(crate::ty::Dim::D2))),
+            p("uv", Fixed(Ty::VEC2)),
+        ],
+        Op::SampleTexture2dLevel => vec![
+            p("tex", Fixed(Ty::Texture(crate::ty::Dim::D2))),
+            p("uv", Fixed(Ty::VEC2)),
+            pd("level", Fixed(Ty::F32), 0.0),
+        ],
+        Op::StaticSwitch(_) => vec![p("on", Any), p("off", Any)],
+        Op::Varying => vec![p("v", Any)],
+        Op::Reroute => vec![p("v", Any)],
+        Op::Call(path) => {
+            let sig = lib.get(path)?;
+            sig.inputs
+                .iter()
+                .map(|i| PortDecl {
+                    name: i.name.clone(),
+                    kind: Fixed(i.ty),
+                    default: i.default.clone(),
+                    optional: false,
+                })
+                .collect()
+        }
+        Op::Expression(..) => ["a", "b", "c", "d"].iter().map(|n| opt(n, Any)).collect(),
+        Op::ToWorldPosition => vec![p("p", Fixed(Ty::VEC3))],
+        Op::ToWorldNormal => vec![p("n", Fixed(Ty::VEC3))],
+        Op::ToWorldTangent => vec![p("t", Fixed(Ty::VEC4))],
+        Op::SurfaceOutput => SURFACE_OUTPUT
+            .iter()
+            .map(|(n, t)| opt(n, Fixed(*t)))
+            .collect(),
+        Op::VertexOutput => VERTEX_OUTPUT
+            .iter()
+            .map(|(n, t)| opt(n, Fixed(*t)))
+            .collect(),
+        // Reserved for the light chains (G3): no ports until the compiler writes them.
+        Op::LightOutput | Op::AmbientOutput => vec![opt("radiance", Fixed(Ty::VEC3))],
+        Op::SurfaceValue(_) | Op::LightInput(_) | Op::AmbientInput(_) => vec![],
+    })
+}
+
+/// How the output type of an intrinsic follows from its `T`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutRule {
+    /// `T`.
+    T,
+    /// `f32` (`Dot`, `Length`, `Distance`).
+    F32,
+    /// `bool` of `T`'s width (`Compare`).
+    BoolT,
+    /// `i32` of `T`'s width (`ToInt`).
+    IntT,
+    /// Computed by the type checker from more than the ports (`Swizzle`, `Property`, `Call`, ..).
+    Custom,
+}
+
+/// The output rule of `op`.
+pub fn out_rule(op: &Op) -> OutRule {
+    match op {
+        Op::Dot | Op::Length | Op::Distance => OutRule::F32,
+        Op::Compare(_) => OutRule::BoolT,
+        Op::ToInt => OutRule::IntT,
+        Op::Add
+        | Op::Sub
+        | Op::Mul
+        | Op::Div
+        | Op::Mod
+        | Op::Neg
+        | Op::Abs
+        | Op::Sign
+        | Op::Floor
+        | Op::Ceil
+        | Op::Round
+        | Op::Fract
+        | Op::Min
+        | Op::Max
+        | Op::Clamp
+        | Op::Saturate
+        | Op::Mix
+        | Op::Step
+        | Op::Smoothstep
+        | Op::Pow
+        | Op::Sqrt
+        | Op::Exp
+        | Op::Log
+        | Op::Sin
+        | Op::Cos
+        | Op::Tan
+        | Op::Atan2
+        | Op::Normalize
+        | Op::Reflect
+        | Op::Refract
+        | Op::Select => OutRule::T,
+        _ => OutRule::Custom,
+    }
+}
+
+/// The WGSL builtin or operator an intrinsic with the shape `name(args)` emits.
+pub fn builtin_name(op: &Op) -> Option<&'static str> {
+    Some(match op {
+        Op::Abs => "abs",
+        Op::Sign => "sign",
+        Op::Floor => "floor",
+        Op::Ceil => "ceil",
+        Op::Round => "round",
+        Op::Fract => "fract",
+        Op::Min => "min",
+        Op::Max => "max",
+        Op::Clamp => "clamp",
+        Op::Saturate => "saturate",
+        Op::Mix => "mix",
+        Op::Step => "step",
+        Op::Smoothstep => "smoothstep",
+        Op::Pow => "pow",
+        Op::Sqrt => "sqrt",
+        Op::Exp => "exp",
+        Op::Log => "log",
+        Op::Sin => "sin",
+        Op::Cos => "cos",
+        Op::Tan => "tan",
+        Op::Atan2 => "atan2",
+        Op::Dot => "dot",
+        Op::Cross => "cross",
+        Op::Normalize => "normalize",
+        Op::Length => "length",
+        Op::Distance => "distance",
+        Op::Reflect => "reflect",
+        Op::Refract => "refract",
+        Op::Select => "select",
+        _ => return None,
+    })
+}
+
+/// A short name for the variable of an unlabeled node (`mul`, `mix`, `fbm3`).
+pub fn base_name(op: &Op) -> String {
+    match op {
+        Op::Add => "add".into(),
+        Op::Sub => "sub".into(),
+        Op::Mul => "mul".into(),
+        Op::Div => "div".into(),
+        Op::Mod => "mod_".into(),
+        Op::Neg => "neg".into(),
+        Op::Compare(c) => format!("cmp_{}", c.name().to_ascii_lowercase()),
+        Op::Swizzle(_) => "swizzle".into(),
+        Op::Combine => "combine".into(),
+        Op::Split => "split".into(),
+        Op::Cast(_) => "cast".into(),
+        Op::ToInt => "to_int".into(),
+        Op::SampleTexture2d | Op::SampleTexture2dLevel => "sample".into(),
+        Op::StaticSwitch(c) => {
+            let id: String = c
+                .chars()
+                .map(|ch| {
+                    if ch.is_ascii_alphanumeric() {
+                        ch.to_ascii_lowercase()
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
+            if c.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_') {
+                id
+            } else {
+                "switch".into()
+            }
+        }
+        Op::Varying => "varying".into(),
+        Op::Call(p) => p.rsplit("::").next().unwrap_or("call").to_string(),
+        Op::Expression(..) => "expr".into(),
+        Op::ToWorldPosition => "world_position".into(),
+        Op::ToWorldNormal => "world_normal".into(),
+        Op::ToWorldTangent => "world_tangent".into(),
+        Op::Input(f) => f.clone(),
+        Op::Property(p) => p.clone(),
+        Op::Const(_) => "value".into(),
+        other => builtin_name(other).unwrap_or("value").to_string(),
+    }
+}

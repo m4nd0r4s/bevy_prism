@@ -1,0 +1,7 @@
+error[graph::cycle]: wire cycle: a -> c -> b -> a
+  --> errors/cycle.pgraph:12:10 (node `a`)
+   |
+12 |         (id: "a", op: Add, in: (a: From("c"), b: Const(1.0)), at: (0, 0)),
+   |          ^^^^^^^
+   = help: a graph is a DAG: break the cycle by removing one of these wires
+

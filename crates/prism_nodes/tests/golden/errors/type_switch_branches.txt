@@ -1,0 +1,7 @@
+error[graph::type]: `StaticSwitch` branches have different types: `on` is a `vec2<f32>`, `off` is a `vec3<f32>`
+  --> errors/type_switch_branches.pgraph:14:10 (node `pick`)
+   |
+14 |         (id: "pick", op: StaticSwitch("FANCY"), in: (on: From("uv"), off: From("pos")), at: (200, 0)),
+   |          ^^^^^^^^^^
+   = help: both branches must be the same type (or a scalar and a vector); textures cannot be switched
+

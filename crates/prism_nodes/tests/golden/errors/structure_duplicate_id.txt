@@ -1,0 +1,7 @@
+error[graph::structure]: the node id `gain` is used twice
+  --> errors/structure_duplicate_id.pgraph:13:10 (node `gain`)
+   |
+13 |         (id: "gain", op: Const(0.5), at: (0, 60)),
+   |          ^^^^^^^^^^
+   = help: ids must be unique: rename one of them
+

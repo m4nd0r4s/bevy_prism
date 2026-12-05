@@ -1,0 +1,7 @@
+error[graph::type]: `Select` input `cond` takes `bool` or a bool vector of the same width, but is connected to a `f32`
+  --> errors/type_bad_cond.pgraph:14:69 (node `pick`, port `cond`)
+   |
+14 |         (id: "pick", op: Select, in: (f: Const(0.0), t: Const(1.0), cond: From("gain")), at: (100, 0)),
+   |                                                                     ^^^^^^^^^^^^^^^^^^
+   = help: compare two values first (`Compare`)
+

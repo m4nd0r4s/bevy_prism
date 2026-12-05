@@ -1,0 +1,7 @@
+error[graph::node]: `bevy_prism::noise::fbm33` is not a function of the node library
+  --> errors/node_unknown_call.pgraph:13:10 (node `n`)
+   |
+13 |         (id: "n", op: Call("bevy_prism::noise::fbm33"), in: (p: From("pos")), at: (200, 0)),
+   |          ^^^^^^^
+   = help: did you mean `bevy_prism::noise::fbm3`? the library knows these functions only (the node scanner arrives with G2)
+

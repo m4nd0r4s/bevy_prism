@@ -1,0 +1,7 @@
+error[graph::stage]: `local_position` is an input of `vertex()`; the fragment chain (`surface()`) cannot read it
+  --> errors/stage_vertex_input_in_surface.pgraph:12:10 (node `lp`)
+   |
+12 |         (id: "lp", op: Input("local_position"), at: (0, 0)),
+   |          ^^^^^^^^
+   = help: a vertex value reaches the fragment chain through a `Varying`
+

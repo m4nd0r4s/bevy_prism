@@ -1,0 +1,4 @@
+error[graph::contract]: `model: Custom` needs `light()`, which this compiler does not write yet
+  --> errors/contract_model_custom.pgraph
+   = help: hand-written and node-authored light models arrive with session G3; `Lit`, `Unlit`, `Toon`, `Foliage` and `Cloth` work now
+
