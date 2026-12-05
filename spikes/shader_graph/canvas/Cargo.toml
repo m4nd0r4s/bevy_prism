@@ -1,0 +1,9 @@
+[package]
+name = "spike_node_canvas"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+bevy = { workspace = true, features = ["ui", "bevy_feathers"] }
+bytemuck.workspace = true
