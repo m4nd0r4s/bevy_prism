@@ -66,13 +66,18 @@ pub fn synthetic(n: usize) -> Graph {
 pub struct Bench {
     steps: VecDeque<Step>,
     wait: u32,
-    rows: Option<(String, u32, Vec<(f32, f32)>)>,
-    anim: Option<(String, bool, u32, u32, Vec<(f32, f32)>)>,
+    rows: Option<Rows>,
+    anim: Option<Anim>,
     frame: u32,
     dt_ms: f32,
     main_ms: f32,
     first: Option<Instant>,
 }
+
+/// A row being measured: the label, the frames left, the `(frame ms, main-world ms)` samples.
+type Rows = (String, u32, Vec<(f32, f32)>);
+/// An animated row: the label, zoom (or pan), the frame it is at, its length, the samples.
+type Anim = (String, bool, u32, u32, Vec<(f32, f32)>);
 
 enum Step {
     Wait(u32),

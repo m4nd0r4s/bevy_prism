@@ -16,7 +16,7 @@ use crate::ops::{self, PK};
 use crate::store::GraphStore;
 use crate::ty::{Conv, Scalar, Ty, convert};
 
-/// The types of every output of every node, by node id (what [`node_types`] returns).
+/// The types of every output of every node, by node id (what [`node_types`](crate::node_types) returns).
 pub type Types = BTreeMap<String, Vec<(String, Ty)>>;
 
 /// What a node's input port takes.

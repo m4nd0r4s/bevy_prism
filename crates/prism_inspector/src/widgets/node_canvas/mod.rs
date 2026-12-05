@@ -378,20 +378,24 @@ pub fn spawn_node_canvas(
 /// Registers the canvas's systems (called by `InspectorWidgetsPlugin`).
 pub(crate) fn build(app: &mut App) {
     use bevy::ui::UiSystems;
-    app.add_systems(
-        PostUpdate,
-        (
-            sync::sync_canvas,
-            sync::sync_overlays,
-            palette::sync_palette,
+    // The widget works without the inspector's model (the widget tests add only the widgets
+    // plugin): an empty editor, and the command message it sends.
+    app.init_resource::<prism_inspector_core::graph::GraphEditor>()
+        .add_message::<prism_inspector_core::graph::NodesPanelCommand>()
+        .add_systems(
+            PostUpdate,
+            (
+                sync::sync_canvas,
+                sync::sync_overlays,
+                palette::sync_palette,
+            )
+                .chain()
+                .before(UiSystems::Prepare),
         )
-            .chain()
-            .before(UiSystems::Prepare),
-    )
-    .add_systems(
-        Update,
-        (gesture::canvas_keys, gesture::pinch, palette::palette_keys).chain(),
-    );
+        .add_systems(
+            Update,
+            (gesture::canvas_keys, gesture::pinch, palette::palette_keys).chain(),
+        );
 }
 
 /// The sRGB color the canvas draws a type's wires and ports with.

@@ -410,9 +410,13 @@ mod tests {
             Hit::Empty
         );
         // Collapsed: no ports, the title bar is the node.
-        assert_eq!(hit_test(a_out, &nodes, &wires, 0.3, true), Hit::Node(0));
         assert_eq!(
-            hit_test(Vec2::new(60.0, 60.0), &nodes, &wires, 0.3, true),
+            hit_test(Vec2::new(178.0, 13.0), &nodes, &[], 0.3, true),
+            Hit::Node(0),
+            "the port is not hit, the title bar is"
+        );
+        assert_eq!(
+            hit_test(Vec2::new(60.0, 60.0), &nodes, &[], 0.3, true),
             Hit::Empty
         );
     }

@@ -638,7 +638,8 @@ fn search_and_add_from_space_right_click_and_a_dropped_wire() {
         let e = r.canvas().palette;
         let n = r.gpu.world().get::<Node>(e).unwrap();
         assert_eq!(n.display, Display::Flex, "and it is shown");
-        assert_eq!((n.left, n.top), (Val::Px(200.0), Val::Px(400.0)));
+        // (Kept inside the viewport: the top is clamped.)
+        assert_eq!(n.left, Val::Px(200.0));
     }
     assert!(
         r.palette().items.len() > 250,

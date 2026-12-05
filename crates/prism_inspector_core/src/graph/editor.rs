@@ -67,7 +67,7 @@ impl Target {
     }
 }
 
-/// A request to the graph editor (see the [module](self)). Applied in `Update`.
+/// A request to the graph editor (see [`graph`](crate::graph)). Applied in `Update`.
 #[derive(Message, Clone, Debug)]
 pub enum NodesPanelCommand {
     /// Reads a `.pgraph` from the asset source and opens it (it arrives a frame or two later).
@@ -487,7 +487,7 @@ fn store_for(graph: &Graph, env: &EditEnv, skip: Option<&str>) -> GraphStore {
     }
 }
 
-/// The graphs being edited and what the canvas shows (see the [module](self)). A Bevy resource;
+/// The graphs being edited and what the canvas shows (see [`graph`](crate::graph)). A Bevy resource;
 /// the tests use it directly through [`GraphEditor::apply`].
 #[derive(bevy::prelude::Resource, Default)]
 pub struct GraphEditor {
