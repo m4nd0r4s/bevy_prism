@@ -89,3 +89,52 @@ fn look_at(dir: vec3<f32>, up: vec3<f32>) -> mat3x3<f32> {
     let u = cross(f, r);
     return mat3x3<f32>(r, u, f);
 }
+
+// ---- the basic node set (shader graph, docs/shader-graph-proposal.md §2.4.1) ----
+
+// Quantizes x to `steps` levels: floor(x * steps) / steps.
+fn posterize(x: f32, steps: f32) -> f32 {
+    let n = max(steps, 1.0);
+    return floor(x * n) / n;
+}
+
+// v · v, without the square root.
+fn length_squared(v: vec3<f32>) -> f32 {
+    return dot(v, v);
+}
+
+// The component of `a` along `b` (the projection of a onto b); zero when `b` is zero.
+fn project(a: vec3<f32>, b: vec3<f32>) -> vec3<f32> {
+    return b * (dot(a, b) / max(dot(b, b), 1.0e-12));
+}
+
+// Inverse of a 3x3 matrix by cofactors; the zero matrix when it is singular.
+fn inverse3(m: mat3x3<f32>) -> mat3x3<f32> {
+    let r0 = cross(m[1], m[2]);
+    let r1 = cross(m[2], m[0]);
+    let r2 = cross(m[0], m[1]);
+    let det = dot(m[0], r0);
+    let k = select(1.0 / det, 0.0, abs(det) < 1.0e-12);
+    return transpose(mat3x3<f32>(r0, r1, r2)) * k;
+}
+
+// Rotation of `p` about `axis` (any length, normalized here) by `a` radians (Rodrigues;
+// right-handed, like glam::Quat::from_axis_angle).
+fn rotate_axis(p: vec3<f32>, axis: vec3<f32>, a: f32) -> vec3<f32> {
+    let k = normalize(axis);
+    let c = cos(a);
+    let s = sin(a);
+    return p * c + cross(k, p) * s + k * (dot(k, p) * (1.0 - c));
+}
+
+// The point of the space that `m` (an affine matrix: rotation, scale, translation) maps to `p`:
+// `inverse(m) * p` for a position, and for a direction (no translation).
+fn inverse_transform_point(m: mat4x4<f32>, p: vec3<f32>) -> vec3<f32> {
+    let basis = mat3x3<f32>(m[0].xyz, m[1].xyz, m[2].xyz);
+    return inverse3(basis) * (p - m[3].xyz);
+}
+
+fn inverse_transform_direction(m: mat4x4<f32>, d: vec3<f32>) -> vec3<f32> {
+    let basis = mat3x3<f32>(m[0].xyz, m[1].xyz, m[2].xyz);
+    return inverse3(basis) * d;
+}

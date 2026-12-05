@@ -134,3 +134,50 @@ fn rotate_uv(uv: vec2<f32>, center: vec2<f32>, angle: f32) -> vec2<f32> {
 fn tile_uv(uv: vec2<f32>, tiles: vec2<f32>) -> vec2<f32> {
     return fract(uv * tiles);
 }
+
+// UV scaled by `tiling` and moved by `offset` (no wrap: see `tile_uv` for fract).
+fn tiling_offset(uv: vec2<f32>, tiling: vec2<f32>, offset: vec2<f32>) -> vec2<f32> {
+    return uv * tiling + offset;
+}
+
+// ---- normals (the shader graph's normal nodes; tangent-space normals are unit vectors) ----
+
+// A normal map texel (0..1 per channel) to a unit normal: normalize(c * 2 - 1).
+fn unpack_normal(c: vec3<f32>) -> vec3<f32> {
+    return normalize(c * 2.0 - vec3<f32>(1.0));
+}
+
+// Scales the slope of a tangent-space normal: 0 is flat (0, 0, 1), 1 is `n`.
+fn normal_strength(n: vec3<f32>, strength: f32) -> vec3<f32> {
+    return normalize(vec3<f32>(n.xy * strength, n.z));
+}
+
+// Reoriented normal mapping (Barre-Brisebois and Hill, 2012): `detail` laid over `base`.
+fn normal_blend_rnm(base: vec3<f32>, detail: vec3<f32>) -> vec3<f32> {
+    let t = base + vec3<f32>(0.0, 0.0, 1.0);
+    let u = detail * vec3<f32>(-1.0, -1.0, 1.0);
+    return normalize(t * dot(t, u) / t.z - u);
+}
+
+// Whiteout blend (Golus 2017): the slopes add, the z components multiply.
+fn normal_blend_whiteout(base: vec3<f32>, detail: vec3<f32>) -> vec3<f32> {
+    return normalize(vec3<f32>(base.xy + detail.xy, base.z * detail.z));
+}
+
+// Bump mapping of an unparametrized surface (Mikkelsen 2010) from the derivatives of the
+// position (`dpdx`, `dpdy`) and of the height (`dhdx`, `dhdy`) over the screen: the normal in
+// the space of `n` and the derivatives (world, when they are), `strength` scales the slope.
+fn normal_from_gradient(dpdx: vec3<f32>, dpdy: vec3<f32>, dhdx: f32, dhdy: f32, n: vec3<f32>, strength: f32) -> vec3<f32> {
+    let r1 = cross(dpdy, n);
+    let r2 = cross(n, dpdx);
+    let det = dot(dpdx, r1);
+    let grad = sign(det) * (dhdx * r1 + dhdy * r2);
+    return normalize(abs(det) * n - strength * grad);
+}
+
+// The normal of a height field computed in the fragment: `h` is a value that changes over the
+// surface (a noise, a texture sample), `p` the world position and `n` the world normal.
+// Fragment only (derivatives); the result is a world-space normal.
+fn normal_from_height(h: f32, p: vec3<f32>, n: vec3<f32>, strength: f32) -> vec3<f32> {
+    return normal_from_gradient(dpdx(p), dpdy(p), dpdx(h), dpdy(h), n, strength);
+}

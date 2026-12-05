@@ -110,3 +110,53 @@ fn blackbody(kelvin: f32) -> vec3<f32> {
     }
     return srgb_to_linear(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)));
 }
+
+// Perceptual blend: `a` to `b` by `t` in Oklab (no hue shift through gray, unlike a linear mix).
+fn oklab_mix(a: vec3<f32>, b: vec3<f32>, t: f32) -> vec3<f32> {
+    return oklab_to_linear(mix(linear_to_oklab(a), linear_to_oklab(b), t));
+}
+
+// ---- blend modes (the shader graph's `Blend` node; `base` under `blend`, linear, 0..1) ----
+
+fn blend_multiply(base: vec3<f32>, blend: vec3<f32>) -> vec3<f32> {
+    return base * blend;
+}
+
+fn blend_screen(base: vec3<f32>, blend: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(1.0) - (vec3<f32>(1.0) - base) * (vec3<f32>(1.0) - blend);
+}
+
+// Multiply where the base is dark, screen where it is light.
+fn blend_overlay(base: vec3<f32>, blend: vec3<f32>) -> vec3<f32> {
+    let lo = 2.0 * base * blend;
+    let hi = vec3<f32>(1.0) - 2.0 * (vec3<f32>(1.0) - base) * (vec3<f32>(1.0) - blend);
+    return select(hi, lo, base < vec3<f32>(0.5));
+}
+
+// W3C compositing spec soft light.
+fn blend_soft_light(base: vec3<f32>, blend: vec3<f32>) -> vec3<f32> {
+    let d = select(sqrt(base), ((16.0 * base - vec3<f32>(12.0)) * base + vec3<f32>(4.0)) * base, base <= vec3<f32>(0.25));
+    let lo = base - (vec3<f32>(1.0) - 2.0 * blend) * base * (vec3<f32>(1.0) - base);
+    let hi = base + (2.0 * blend - vec3<f32>(1.0)) * (d - base);
+    return select(hi, lo, blend <= vec3<f32>(0.5));
+}
+
+fn blend_add(base: vec3<f32>, blend: vec3<f32>) -> vec3<f32> {
+    return base + blend;
+}
+
+fn blend_subtract(base: vec3<f32>, blend: vec3<f32>) -> vec3<f32> {
+    return base - blend;
+}
+
+fn blend_difference(base: vec3<f32>, blend: vec3<f32>) -> vec3<f32> {
+    return abs(base - blend);
+}
+
+fn blend_darken(base: vec3<f32>, blend: vec3<f32>) -> vec3<f32> {
+    return min(base, blend);
+}
+
+fn blend_lighten(base: vec3<f32>, blend: vec3<f32>) -> vec3<f32> {
+    return max(base, blend);
+}
