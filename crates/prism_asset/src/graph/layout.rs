@@ -2,10 +2,10 @@
 //! [`GraphSeed`] a `.mat.ron` with `graph:` (or a `.pgraph` itself) starts from.
 
 use bevy::prelude::*;
-use prism_material::material::{Blend, Cull, ShadingModel};
+use prism_material::material::{Blend, Cull, RenderMethod, ShadingModel, SurfaceFeatures};
 use prism_nodes::{Graph, Lit, Property, Ty, Ui};
 
-use crate::dynamic::GraphSeed;
+use crate::dynamic::{GraphSeed, SurfaceTextureDim, intern_variants};
 use crate::error::MatError;
 use crate::value::{MatType, MatValue};
 
@@ -46,6 +46,7 @@ fn mat_value(ty: Ty, l: &Lit) -> Option<MatValue> {
         (Ty::VEC3, _) => MatValue::Vec3(Vec3::new(v(0)?, v(1)?, v(2)?)),
         (Ty::VEC4, _) => MatValue::Vec4(Vec4::new(v(0)?, v(1)?, v(2)?, v(3)?)),
         (Ty::Color, _) => MatValue::Color(LinearRgba::new(v(0)?, v(1)?, v(2)?, v(3)?)),
+        (Ty::Mat(4), Lit::Mat4(m)) => MatValue::Mat4(Mat4::from_cols_array(m)),
         _ => return None,
     })
 }
@@ -65,8 +66,7 @@ fn blend(b: prism_nodes::Blend) -> Blend {
 
 impl GraphSeed {
     /// The layout of `g`, read from `path`. A graph with a host does not own a layout (it is a
-    /// typed material's shader), and a property the dynamic material cannot hold is an error that
-    /// names it (the data gaps of G4 lift these).
+    /// typed material's shader). A graph with no `name` is named after the file.
     pub fn from_graph(g: &Graph, path: &str) -> Result<Self, MatError> {
         if let Some(host) = &g.host {
             return Err(MatError::Other(format!(
@@ -92,10 +92,16 @@ impl GraphSeed {
         }
         let mut seed = GraphSeed {
             path: path.to_string(),
-            name: g.name.clone(),
+            name: if g.name.is_empty() {
+                prism_nodes::default_name(path)
+            } else {
+                g.name.clone()
+            },
             params: Vec::new(),
             textures: Vec::new(),
             variants: Vec::new(),
+            instances: Vec::new(),
+            globals: Vec::new(),
             ui: Vec::new(),
             model: match &g.settings.model {
                 prism_nodes::Model::Lit => ShadingModel::Lit,
@@ -119,6 +125,21 @@ impl GraphSeed {
                 g.settings.shadows,
                 g.settings.oit,
             ],
+            fog: g.settings.fog,
+            depth_write: g.settings.depth_write,
+            depth_test: g.settings.depth_test,
+            render_method: match g.settings.render_method {
+                prism_nodes::RenderMethod::Auto => RenderMethod::Auto,
+                prism_nodes::RenderMethod::Forward => RenderMethod::Forward,
+                prism_nodes::RenderMethod::Deferred => RenderMethod::Deferred,
+            },
+            sort_bias: g.settings.sort_bias,
+            features: SurfaceFeatures {
+                clearcoat: g.settings.features.clearcoat,
+                anisotropy: g.settings.features.anisotropy,
+                transmission: g.settings.features.transmission,
+                subsurface: g.settings.features.subsurface,
+            },
         };
         for p in &g.properties {
             match p {
@@ -135,7 +156,7 @@ impl GraphSeed {
                             *src,
                             format!(
                                 "param `{name}`: a `{}` cannot go in a dynamic material's uniform \
-                                 (`F32`, `U32`, `I32`, `Vec2`, `Vec3`, `Vec4` and `Color` can)",
+                                 (`F32`, `U32`, `I32`, `Vec2`, `Vec3`, `Vec4`, `Color` and `Mat4` can)",
                                 ty.name()
                             ),
                         ));
@@ -152,25 +173,38 @@ impl GraphSeed {
                         seed.ui.push((name.clone(), (f64::from(*a), f64::from(*b))));
                     }
                 }
-                Property::Texture { name, dim, src, .. } => {
-                    if *dim != prism_nodes::Dim::D2 {
-                        return Err(at(
-                            path,
-                            *src,
-                            format!(
-                                "texture `{name}`: a dynamic material has `D2` textures only (cube, 3D \
-                                 and array textures arrive with the data gaps, G4)"
-                            ),
-                        ));
-                    }
-                    seed.textures.push(name.clone());
+                Property::Texture { name, dim, .. } => {
+                    seed.textures.push((
+                        name.clone(),
+                        match dim {
+                            prism_nodes::Dim::D2 => SurfaceTextureDim::D2,
+                            prism_nodes::Dim::D3 => SurfaceTextureDim::D3,
+                            prism_nodes::Dim::Cube => SurfaceTextureDim::Cube,
+                            prism_nodes::Dim::D2Array => SurfaceTextureDim::D2Array,
+                        },
+                    ));
                 }
                 Property::Variant {
                     name,
                     ty,
+                    values,
                     default,
                     src,
                 } => {
+                    if !values.is_empty() {
+                        let Lit::U32(i) = default else {
+                            return Err(at(path, *src, format!("variant `{name}`: bad default")));
+                        };
+                        let Some(v) = values.get(*i as usize) else {
+                            return Err(at(path, *src, format!("variant `{name}`: bad default")));
+                        };
+                        seed.variants.push((
+                            name.clone(),
+                            MatType::Enum(intern_variants(values)),
+                            MatValue::Enum(v.clone()),
+                        ));
+                        continue;
+                    }
                     let mt = mat_type(*ty).filter(|t| matches!(t, MatType::U32 | MatType::I32));
                     let value = match (default, mt) {
                         (Lit::Bool(b), _) => (MatType::Bool, MatValue::Bool(*b)),
@@ -188,24 +222,36 @@ impl GraphSeed {
                     };
                     seed.variants.push((name.clone(), value.0, value.1));
                 }
-                Property::Instance { name, src, .. } => {
-                    return Err(at(
-                        path,
-                        *src,
-                        format!(
-                            "`{name}`: `#[instance]` values are not available in a dynamic material \
-                             yet (the data gaps of G4)"
-                        ),
-                    ));
+                Property::Instance {
+                    name,
+                    ty,
+                    default,
+                    src,
+                } => {
+                    let Some(mt) = mat_type(*ty) else {
+                        return Err(at(
+                            path,
+                            *src,
+                            format!(
+                                "instance `{name}`: a `{}` cannot go in the instance array",
+                                ty.name()
+                            ),
+                        ));
+                    };
+                    let value = mat_value(*ty, default).ok_or_else(|| {
+                        at(
+                            path,
+                            *src,
+                            format!(
+                                "instance `{name}`: the default does not fit `{}`",
+                                ty.name()
+                            ),
+                        )
+                    })?;
+                    seed.instances.push((name.clone(), mt, value));
                 }
-                Property::Global { name, src } => {
-                    return Err(at(
-                        path,
-                        *src,
-                        format!(
-                            "`{name}`: `globals(..)` is not available in a dynamic material yet (G4)"
-                        ),
-                    ));
+                Property::Global { name, .. } => {
+                    seed.globals.push(name.clone());
                 }
             }
         }

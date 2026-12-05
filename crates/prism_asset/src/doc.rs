@@ -29,9 +29,18 @@ pub const ROOT_KEYS: &[&str] = &[
     "shadows",
     "oit",
     "depth_bias",
+    "double_sided",
+    "fog",
+    "depth_write",
+    "depth_test",
+    "render_method",
+    "sort_bias",
+    "features",
+    "globals",
     "params",
     "textures",
     "variants",
+    "instances",
     "ui",
 ];
 
@@ -80,6 +89,8 @@ pub struct MatDoc<'a> {
     pub textures: Option<SectionDoc<'a>>,
     /// `variants`.
     pub variants: Option<SectionDoc<'a>>,
+    /// `instances`.
+    pub instances: Option<SectionDoc<'a>>,
     /// `ui`.
     pub ui: Option<SectionDoc<'a>>,
 }
@@ -188,6 +199,7 @@ impl<'a> MatDoc<'a> {
             params: None,
             textures: None,
             variants: None,
+            instances: None,
             ui: None,
         };
         for e in &root {
@@ -216,6 +228,7 @@ impl<'a> MatDoc<'a> {
                 "params" => doc.params = Some(section(e)?),
                 "textures" => doc.textures = Some(section(e)?),
                 "variants" => doc.variants = Some(section(e)?),
+                "instances" => doc.instances = Some(section(e)?),
                 "ui" => doc.ui = Some(section(e)?),
                 _ => {}
             }
@@ -244,12 +257,13 @@ impl<'a> MatDoc<'a> {
         }
     }
 
-    /// The section `key` (`params`, `textures`, `variants`, `ui`).
+    /// The section `key` (`params`, `textures`, `variants`, `instances`, `ui`).
     pub fn section(&self, key: &str) -> Option<&SectionDoc<'a>> {
         match key {
             "params" => self.params.as_ref(),
             "textures" => self.textures.as_ref(),
             "variants" => self.variants.as_ref(),
+            "instances" => self.instances.as_ref(),
             "ui" => self.ui.as_ref(),
             _ => None,
         }

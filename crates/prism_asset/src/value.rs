@@ -35,6 +35,8 @@ pub enum Lit {
     Call(String, Vec<Lit>),
     /// `(a, b, ..)`.
     Tuple(Vec<Lit>),
+    /// `(name: value, ..)`: an anonymous struct (a `GpuType` struct param).
+    Struct(Vec<(String, Lit)>),
 }
 
 /// Value error (the caller adds the position).
@@ -99,6 +101,59 @@ impl P<'_> {
         }
     }
 
+    /// After a `(`: is the next thing `identifier :` (an anonymous struct)?
+    fn struct_ahead(&mut self) -> bool {
+        let at = self.i;
+        self.ws();
+        let start = self.i;
+        while self
+            .peek()
+            .is_some_and(|d| d.is_ascii_alphanumeric() || d == b'_')
+        {
+            self.i += 1;
+        }
+        let ident = self.i > start && !self.s[start].is_ascii_digit();
+        self.ws();
+        let yes = ident && self.peek() == Some(b':');
+        self.i = at;
+        yes
+    }
+
+    /// The `name: value, ..` entries of a struct after its `(`, up to the closing `)`.
+    fn fields(&mut self) -> Result<Lit, ValueError> {
+        let mut out = Vec::new();
+        loop {
+            self.ws();
+            if self.peek() == Some(b')') {
+                self.i += 1;
+                return Ok(Lit::Struct(out));
+            }
+            let start = self.i;
+            while self
+                .peek()
+                .is_some_and(|d| d.is_ascii_alphanumeric() || d == b'_')
+            {
+                self.i += 1;
+            }
+            if self.i == start {
+                return err("expected a field name");
+            }
+            let name = String::from_utf8_lossy(&self.s[start..self.i]).into_owned();
+            self.ws();
+            if self.peek() != Some(b':') {
+                return err(format!("expected `:` after `{name}`"));
+            }
+            self.i += 1;
+            out.push((name, self.lit()?));
+            self.ws();
+            match self.peek() {
+                Some(b',') => self.i += 1,
+                Some(b')') => {}
+                _ => return err("expected `,` or `)`"),
+            }
+        }
+    }
+
     fn lit(&mut self) -> Result<Lit, ValueError> {
         self.ws();
         let Some(c) = self.peek() else {
@@ -137,6 +192,9 @@ impl P<'_> {
         }
         if c == b'(' {
             self.i += 1;
+            if self.struct_ahead() {
+                return self.fields();
+            }
             return Ok(Lit::Tuple(self.list(b')')?));
         }
         if c == b'-' || c == b'+' || c == b'.' || c.is_ascii_digit() {
@@ -232,6 +290,7 @@ impl Lit {
             Lit::Ident(i) => format!("`{i}`"),
             Lit::Call(n, _) => format!("`{n}(..)`"),
             Lit::Tuple(v) => format!("tuple of {}", v.len()),
+            Lit::Struct(_) => "struct".into(),
         }
     }
 }
@@ -387,8 +446,11 @@ pub fn to_typed(l: &Lit, ty: &MatType) -> Result<MatValue, ValueError> {
             },
         },
         MatType::Mat4 => {
-            let Lit::Tuple(cols) = l else {
-                return Err(mismatch());
+            // `((x, y, z, w), (..), (..), (..))`, or `Mat4(c0, c1, c2, c3)` (a dynamic material).
+            let cols = match l {
+                Lit::Tuple(cols) => cols,
+                Lit::Call(n, cols) if n == "Mat4" => cols,
+                _ => return Err(mismatch()),
             };
             if cols.len() != 4 {
                 return err("mat4: expected 4 columns");
@@ -401,6 +463,29 @@ pub fn to_typed(l: &Lit, ty: &MatType) -> Result<MatValue, ValueError> {
                 a[i * 4..i * 4 + 4].copy_from_slice(&floats(items, 4, "mat4")?);
             }
             MatValue::Mat4(Mat4::from_cols_array(&a))
+        }
+        MatType::Struct { name, members } => {
+            let Lit::Struct(entries) = l else {
+                return Err(mismatch());
+            };
+            let mut out = Vec::new();
+            for (k, v) in entries {
+                let Some((_, mty)) = members.iter().find(|(m, _)| m == k) else {
+                    let names = members.iter().map(|(m, _)| *m);
+                    let mut s = format!("`{name}` has no member `{k}`");
+                    if let Some(m) = prism_shader::did_you_mean(k, names.clone()) {
+                        s.push_str(&format!(" (did you mean `{m}`?)"));
+                    }
+                    s.push_str(&format!(
+                        "; members: {}",
+                        names.collect::<Vec<_>>().join(", ")
+                    ));
+                    return err(s);
+                };
+                let v = to_typed(v, mty).map_err(|e| ValueError(format!("{name}.{k}: {e}")))?;
+                out.push((k.clone(), v));
+            }
+            MatValue::Struct(out)
         }
         MatType::Bool => match l {
             Lit::Bool(b) => MatValue::Bool(*b),
@@ -442,6 +527,7 @@ pub fn infer(l: &Lit) -> Result<MatValue, ValueError> {
                  `U32({value})` or `I32({value})`"
             ));
         }
+        Lit::Call(n, _) if n == "Mat4" => to_typed(l, &MatType::Mat4)?,
         Lit::Call(n, a) if n == "U32" => to_typed(&Lit::Call(n.clone(), a.clone()), &MatType::U32)?,
         Lit::Call(n, a) if n == "I32" => to_typed(&Lit::Call(n.clone(), a.clone()), &MatType::I32)?,
         Lit::Tuple(items) => match items.len() {
@@ -489,7 +575,20 @@ pub fn write(v: &MatValue, explicit_ints: bool, path: Option<&str>) -> String {
         MatValue::Color(c) => format!("Rgba{}", tuple(&c.to_f32_array())),
         MatValue::Mat4(m) => {
             let cols: Vec<String> = (0..4).map(|i| tuple(&m.col(i).to_array())).collect();
-            format!("({})", cols.join(", "))
+            // A dynamic material infers the type from the literal: `Mat4(..)` says it is a matrix
+            // (a bare tuple of tuples would be none of the vector forms).
+            if explicit_ints {
+                format!("Mat4({})", cols.join(", "))
+            } else {
+                format!("({})", cols.join(", "))
+            }
+        }
+        MatValue::Struct(members) => {
+            let parts: Vec<String> = members
+                .iter()
+                .map(|(k, v)| format!("{k}: {}", write(v, explicit_ints, None)))
+                .collect();
+            format!("({})", parts.join(", "))
         }
         MatValue::Bool(b) => b.to_string(),
         MatValue::Enum(n) => n.clone(),

@@ -299,3 +299,87 @@ fn dynamic_save_round_trip() {
     assert_eq!(changed_lines(&original, &saved), 1, "{saved}");
     assert!(saved.contains("moss_amount: 0.1,"));
 }
+
+/// The data a dynamic material declares (prism-c9z.10) survives save-back: values are edited in
+/// place around their declarations, and "Save as" writes the whole layout and the root keys.
+#[test]
+fn dynamic_data_save_round_trip() {
+    let Some((mut gpu, fs)) = hot() else { return };
+    let path = "materials/dd_all.mat.ron";
+    let original = fs.read(path).unwrap();
+    let h = load::<DynamicSurfaceMaterial>(&mut gpu, path);
+    let r = save_material(gpu.world_mut(), h.id().untyped()).unwrap();
+    assert!(r.written.is_empty(), "no edits, no writes: {:?}", r.written);
+    assert_eq!(fs.read(path).unwrap(), original);
+    {
+        let mut assets = gpu
+            .world_mut()
+            .resource_mut::<Assets<DynamicSurfaceMaterial>>();
+        let mut m = assets.get_mut(&h).unwrap();
+        m.set("wet", 0.75).unwrap();
+        m.set("quality", "High").unwrap();
+        m.set("m", Mat4::from_scale(Vec3::splat(2.0))).unwrap();
+    }
+    let image: Handle<Image> = gpu
+        .world()
+        .resource::<AssetServer>()
+        .load("textures/moss.png");
+    gpu.world_mut()
+        .resource_mut::<Assets<DynamicSurfaceMaterial>>()
+        .get_mut(&h)
+        .unwrap()
+        .set("env", Some(image))
+        .unwrap();
+    let r = save_material(gpu.world_mut(), h.id().untyped()).unwrap();
+    let saved = fs.read(path).unwrap();
+    println!("saved: {:?}\n{saved}", r.written);
+    assert_eq!(changed_lines(&original, &saved), 4, "{saved}");
+    assert!(saved.contains("wet: 0.75"), "{saved}");
+    assert!(
+        saved.contains("quality: Enum(High, (Low, Medium, High))"),
+        "the declaration stays around the value: {saved}"
+    );
+    assert!(
+        saved.contains("env: Cube(\"textures/moss.png\")"),
+        "{saved}"
+    );
+    assert!(saved.contains("m: Mat4((2.0, 0.0, 0.0, 0.0)"), "{saved}");
+    assert!(
+        saved.contains("field: Storage(\"rgba8unorm\")"),
+        "a storage texture has no value: it is only declared: {saved}"
+    );
+    // "Save as": the whole layout, the root keys and the declarations.
+    let copy = "materials/dd_all_copy.mat.ron";
+    save_material_as(gpu.world_mut(), h.id().untyped(), copy).unwrap();
+    let text = fs.read(copy).unwrap();
+    for line in [
+        "shader: \"materials/dd_all.wesl\",",
+        "double_sided: true,",
+        "fog: false,",
+        "features: (clearcoat),",
+        "globals: (\"dd_wind\"),",
+        "instances: (",
+        "quality: Enum(High, (Low, Medium, High)),",
+        "env: Cube(\"textures/moss.png\"),",
+        "vol: D3(None),",
+        "layers: D2Array(None),",
+        "field: Storage(\"rgba8unorm\"),",
+    ] {
+        assert!(text.contains(line), "missing `{line}` in\n{text}");
+    }
+    let again = load::<DynamicSurfaceMaterial>(&mut gpu, copy);
+    let (a, b) = {
+        let assets = gpu.world().resource::<Assets<DynamicSurfaceMaterial>>();
+        (
+            assets.get(&h).unwrap().def().clone(),
+            assets.get(&again).unwrap().def().clone(),
+        )
+    };
+    assert_eq!(
+        a.generated_module().1,
+        b.generated_module().1,
+        "the same layout"
+    );
+    assert_eq!(a.info, b.info, "and the same configuration");
+    assert_eq!(a.globals, b.globals);
+}

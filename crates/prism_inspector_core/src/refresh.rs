@@ -270,7 +270,7 @@ fn dynamic_entries<A: DynamicAsset>(
             params: Vec::new(),
             textures: Vec::new(),
             variants: Vec::new(),
-            pipelines: pipelines_of(world, &def.name),
+            pipelines: pipelines_of(world, &def.module),
             unsaved: state.unsaved.contains(&id),
         };
         for (name, section, value) in m.read() {
@@ -282,6 +282,11 @@ fn dynamic_entries<A: DynamicAsset>(
                     .map(|p| p.ty.clone()),
                 Section::Variants => def
                     .variants
+                    .iter()
+                    .find(|p| p.name == name)
+                    .map(|p| p.ty.clone()),
+                Section::Instances => def
+                    .instances
                     .iter()
                     .find(|p| p.name == name)
                     .map(|p| p.ty.clone()),
@@ -317,7 +322,7 @@ fn dynamic_entries<A: DynamicAsset>(
 
 fn push_field(e: &mut MaterialEntry, p: ParamInfo) {
     match p.section {
-        Section::Params => e.params.push(p),
+        Section::Params | Section::Instances => e.params.push(p),
         Section::Textures => e.textures.push(p),
         Section::Variants | Section::Root => e.variants.push(p),
     }

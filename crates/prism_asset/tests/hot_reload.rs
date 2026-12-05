@@ -709,22 +709,21 @@ fn hot_layout_dynamic() {
     assert_ne!(after, before, "and in the pixels");
     assert!(n1 > n0, "new layout: new pipelines");
     let _ = ids_ok(&mut gpu, "prism_material_glow_");
-    assert!(
-        gpu.world()
-            .resource::<prism_asset::DynamicDefs>()
-            .conflicts()
-            .is_empty(),
-        "changing the layout of the same file is not a conflict (prism-sjr.22)"
+    assert_eq!(
+        def.module, def.name,
+        "changing the layout of the same file keeps the module (prism-sjr.22)"
     );
     gpu.preview_end(s);
 }
 
 /// Two live dynamic materials with the same name and different layouts in the same frame
-/// (prism-sjr.22): a warning with both files in `DynamicDefs::conflicts` (and in the log).
+/// (prism-sjr.22, prism-c9z.11): each draws from a module of its own. The first keeps
+/// `prism_generated::glow`, the second gets `prism_generated::glow__<id>` and a copy of the user
+/// module; the pixel comparison with the typed twins is `dynamic_modules.rs`.
 #[test]
-fn dynamic_same_name_conflict() {
+fn dynamic_same_name_both_draw() {
     use prism_asset::{DynamicDefs, DynamicMaterial3d, DynamicSurfaceMaterial};
-    let Some((mut gpu, _fs)) = hot_with("dynamic_same_name_conflict", |fs| {
+    let Some((mut gpu, _fs)) = hot_with("dynamic_same_name_both_draw", |fs| {
         fs.write("materials/glow.mat.ron", GLOW_MAT);
         fs.write(
             "materials/glow_boost.mat.ron",
@@ -769,28 +768,35 @@ fn dynamic_same_name_conflict() {
         m.contains(&a) && m.contains(&b)
     });
     let _ = gpu.preview_capture(&s);
-    let conflicts = gpu.world().resource::<DynamicDefs>().conflicts().to_vec();
-    println!("dynamic_same_name_conflict: {conflicts:?}");
-    assert_eq!(conflicts.len(), 1, "{conflicts:?}");
-    let c = &conflicts[0];
-    assert_eq!(c.name, "glow");
-    let mut files = [c.active.clone(), c.ignored.clone()];
-    files.sort();
-    assert_eq!(
-        files,
-        [
-            "materials/glow.mat.ron".to_string(),
-            "materials/glow_boost.mat.ron".to_string()
-        ]
-    );
-    // Stable: the definition registered first stays in effect in the following frames.
-    let registered = gpu.world().resource::<DynamicDefs>().get("glow").unwrap();
+    let modules: Vec<String> = {
+        let m = gpu.world().resource::<Assets<DynamicSurfaceMaterial>>();
+        [&a, &b]
+            .iter()
+            .map(|h| m.get(*h).unwrap().def().module.clone())
+            .collect()
+    };
+    println!("dynamic_same_name_both_draw: modules {modules:?}");
+    assert_ne!(modules[0], modules[1], "one module per definition");
+    let plain = modules.iter().filter(|m| *m == "glow").count();
+    let renamed = modules.iter().filter(|m| m.starts_with("glow__")).count();
+    assert_eq!((plain, renamed), (1, 1), "{modules:?}");
+    // Both are registered, and stay so in the following frames.
+    for m in &modules {
+        assert!(
+            gpu.world().resource::<DynamicDefs>().get(m).is_some(),
+            "{m}"
+        );
+    }
+    let registered: Vec<_> = modules
+        .iter()
+        .map(|m| gpu.world().resource::<DynamicDefs>().get(m))
+        .collect();
     gpu.update_n(10);
-    assert_eq!(
-        gpu.world().resource::<DynamicDefs>().get("glow"),
-        Some(registered)
-    );
-    assert_eq!(gpu.world().resource::<DynamicDefs>().conflicts().len(), 1);
+    let again: Vec<_> = modules
+        .iter()
+        .map(|m| gpu.world().resource::<DynamicDefs>().get(m))
+        .collect();
+    assert_eq!(registered, again);
     gpu.preview_end(s);
 }
 

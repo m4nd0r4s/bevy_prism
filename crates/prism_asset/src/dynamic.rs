@@ -21,17 +21,35 @@
 //! ```
 //!
 //! - Param types are inferred from the literal ([`crate::value::infer`]); integers are explicit.
-//! - Every texture is optional in the shader: the `HAS_<NAME>` def says whether there is an image
-//!   (without one, the `FallbackImage`). Only `texture_2d` in v0.4.
-//! - `bool`, `U32(..)`, `I32(..)` variants (defs as in the typed case).
+//! - Every sampled texture is optional in the shader: the `HAS_<NAME>` def says whether there is
+//!   an image (without one, the `FallbackImage`). `name: "path"` is a `texture_2d`;
+//!   `Cube("path")`, `D3("path")` and `D2Array("path")` are the other dimensions (`#[texture(dim =
+//!   ..)]`), and `Storage("rgba8unorm")` / `Storage3d("rgba8unorm")` declare a read-only storage
+//!   texture a kernel writes (`#[storage_texture(read, ..)]` over a `GpuTexture`: no image in the
+//!   file, the material is a consumer in the compute graph).
+//! - `bool`, `U32(..)`, `I32(..)` variants (defs as in the typed case), and an enum:
+//!   `quality: Enum(Medium, (Low, Medium, High))` (the value, then the variants: defs `QUALITY` =
+//!   the index and one `QUALITY_<VARIANT>` flag, as a `GpuType` enum gives).
+//! - `instances: ( wetness: 0.0 )` declares per-entity values (`#[instance]`): the
+//!   `<Name>Instance` array at binding 100, read as `<name>::instance_at(in.tag).wetness`. The
+//!   values are the default of an entity; [`DynamicInstance`] sets them per entity.
+//! - `globals: ("weather")`: `globals(Weather)` by the name of the
+//!   [`MaterialGlobals`](prism_material::globals::MaterialGlobals).
+//! - Root keys of `#[material(..)]`: `double_sided`, `fog`, `depth_write`, `depth_test`,
+//!   `render_method: Auto | Forward | Deferred`, `sort_bias`, `features: (clearcoat, anisotropy,
+//!   transmission, subsurface)`, besides `model`, `cull`, `blend`, `reads_scene_color`,
+//!   `prepass`, `shadows` and `oit`.
+//! - A `Mat4(c0, c1, c2, c3)` param is a matrix (each column `(x, y, z, w)`).
 //! - The name (`prism_generated::<name>`) is the file's `name:` or the shader's file name.
 //! - `model: Lit | Unlit | Custom | Toon | Foliage | Cloth` (`Custom` needs a `light()` in the
 //!   module; a wrong signature is the `prism::light` error with `file:line`), and the booleans
 //!   `reads_scene_color`, `prepass`, `shadows`, `oit` are the `#[material(..)]` attributes of the
 //!   same name (prism-0cz.36, prism-0cz.38). `reads_scene_color: true` puts the material in the
 //!   `Transmissive3d` phase and wants `prepass: false` (a warning at registration otherwise).
-//! - v0.4 limits: no `#[storage]`, `#[storage_texture]`, `#[instance]`, `globals(..)`, not
-//!   bindless.
+//! - Limits: no `#[storage]` (v0.8.0, with compute graphs), not bindless.
+//! - Two definitions with the same name and different layouts both draw: the second gets its own
+//!   module `prism_generated::<name>__<id>` and its own copy of the user module (one module per
+//!   definition, prism-c9z.11).
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -40,8 +58,10 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use bevy::asset::io::Reader;
 use bevy::asset::{AsAssetId, AssetLoader, AssetPath, LoadContext};
 use bevy::prelude::*;
+pub use prism_bevy_compat::dynamic_material::SurfaceTextureDim;
 use prism_bevy_compat::dynamic_material::{
-    ErasedBinding, ErasedSurfaceDesc, ErasedSurfacePlugin, ErasedSurfaceSource, SurfaceTextureDim,
+    ErasedBinding, ErasedSurfaceDesc, ErasedSurfacePlugin, ErasedSurfaceSource,
+    storage_texture_format,
 };
 use prism_bevy_compat::material::{
     MeshPipelineKey, MeshVertexBufferLayoutRef, RenderPipelineDescriptor, ShaderDefVal,
@@ -54,8 +74,8 @@ use prism_material::codegen::{
     SurfaceTemplateSpec, SurfaceUserModules, TemplatePass, generate, template_handle,
 };
 use prism_material::material::{
-    Blend, Cull, MaterialBinding, MaterialBindingKind, ShadingModel, SurfaceMaterialInfo,
-    generate_material_module,
+    Blend, Cull, MaterialBinding, MaterialBindingKind, RenderMethod, ShadingModel, SurfaceFeatures,
+    SurfaceMaterialInfo, generate_material_module,
 };
 use prism_material::plugin::{
     SurfaceHooks, SurfaceValidation, UserModuleLayout, register_templates,
@@ -70,7 +90,7 @@ use crate::value::{self, Changed, Lit, MatSetError, MatType, MatValue, Section};
 
 /// `&'static str` for names that live as long as the app (`SurfaceMaterialInfo` and the struct
 /// generator require `'static`). Each string is stored once.
-fn intern(s: &str) -> &'static str {
+pub(crate) fn intern(s: &str) -> &'static str {
     static SET: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
     let mut set = SET
         .get_or_init(Default::default)
@@ -93,14 +113,56 @@ pub struct ParamDecl {
     pub ty: MatType,
 }
 
-/// A declared texture (`texture_2d<f32>` + sampler; def `HAS_<NAME>`).
+/// A declared texture: sampled (`texture_<dim><f32>` + sampler; def `HAS_<NAME>`) or, with
+/// [`Self::storage`], a read-only storage texture (`textureLoad`, no sampler, no def).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TextureDecl {
     /// Name.
     pub name: String,
+    /// Dimension (`D2`, `Cube`, `D3`, `D2Array`; a storage texture is `D2` or `D3`).
+    pub dim: SurfaceTextureDim,
+    /// `Some("rgba8unorm")`: a read-only storage texture of that WGSL format
+    /// (`#[storage_texture(read, format = ..)]`).
+    pub storage: Option<&'static str>,
+    /// Written by a kernel (a `GpuTexture` in the typed material): the material is a consumer of
+    /// the image in the compute graph. A storage texture always is.
+    pub gpu: bool,
 }
 
-/// A declared variant (`Bool`, `U32` or `I32`).
+impl TextureDecl {
+    /// A sampled `texture_2d` (the default).
+    pub fn new(name: &str) -> Self {
+        Self {
+            name: name.to_string(),
+            dim: SurfaceTextureDim::D2,
+            storage: None,
+            gpu: false,
+        }
+    }
+
+    /// Reads from a kernel's output: the material joins the compute graph as a consumer.
+    pub fn is_gpu(&self) -> bool {
+        self.gpu || self.storage.is_some()
+    }
+
+    /// Bindings it takes (a sampled texture also has its sampler).
+    fn slots(&self) -> u32 {
+        if self.storage.is_some() { 1 } else { 2 }
+    }
+
+    /// How it is written in a `.mat.ron`, around its path: `None` for a plain `texture_2d`.
+    pub(crate) fn ron_wrap(&self) -> Option<&'static str> {
+        match (self.storage, self.dim) {
+            (Some(_), _) => None,
+            (None, SurfaceTextureDim::D2) => None,
+            (None, SurfaceTextureDim::Cube) => Some("Cube"),
+            (None, SurfaceTextureDim::D3) => Some("D3"),
+            (None, SurfaceTextureDim::D2Array) => Some("D2Array"),
+        }
+    }
+}
+
+/// A declared variant (`Bool`, `U32`, `I32` or an enum).
 #[derive(Clone, Debug, PartialEq)]
 pub struct VariantDecl {
     /// Name (the def is the upper-case name).
@@ -112,8 +174,14 @@ pub struct VariantDecl {
 /// Definition of a dynamic material: it becomes the layout and the generated module.
 #[derive(Clone, Debug)]
 pub struct DynamicSurfaceDef {
-    /// Name (`prism_generated::<name>`).
+    /// Name: the file's `name:` (or the shader's file stem), what the user module writes in
+    /// `import prism_generated::<name>;`.
     pub name: String,
+    /// The module this definition's layout is generated into, `prism_generated::<module>`: the
+    /// name, unless another live definition has the same name and a different layout (then
+    /// `<name>__<id>`, see [`Self::renamed`]). Everything that was keyed by name (templates,
+    /// pipelines, the instance buffer, the debug id) is keyed by this.
+    pub module: String,
     /// Asset path of the user module.
     pub shader: String,
     /// Configuration (model, cull, ..; the type's blend is the instances' default).
@@ -124,6 +192,10 @@ pub struct DynamicSurfaceDef {
     pub textures: Vec<TextureDecl>,
     /// Variants.
     pub variants: Vec<VariantDecl>,
+    /// `#[instance]` values (binding 100, `<name>::instance_at(in.tag)`), in struct order.
+    pub instances: Vec<ParamDecl>,
+    /// Names of the `MaterialGlobals` (`globals(..)`), bound at 110.. in this order.
+    pub globals: Vec<String>,
     /// Inspector metadata (`ui: ( name: Range(a, b) )`).
     pub ui: Vec<(String, (f64, f64))>,
     id: u64,
@@ -178,11 +250,14 @@ impl DynamicSurfaceDef {
     pub fn new(name: &str, shader: &str) -> Self {
         let mut d = Self {
             name: name.to_string(),
+            module: name.to_string(),
             shader: shader.to_string(),
             info: SurfaceMaterialInfo::new(intern(name), intern(shader)),
             params: Vec::new(),
             textures: Vec::new(),
             variants: Vec::new(),
+            instances: Vec::new(),
+            globals: Vec::new(),
             ui: Vec::new(),
             id: 0,
         };
@@ -200,13 +275,71 @@ impl DynamicSurfaceDef {
         self
     }
 
-    /// Adds a texture.
-    pub fn with_texture(mut self, name: &str) -> Self {
-        self.textures.push(TextureDecl {
+    /// Adds a sampled `texture_2d`.
+    pub fn with_texture(self, name: &str) -> Self {
+        self.with_texture_decl(TextureDecl::new(name))
+    }
+
+    /// Adds a sampled texture of dimension `dim` (`#[texture(dim = ..)]`).
+    pub fn with_texture_dim(self, name: &str, dim: SurfaceTextureDim) -> Self {
+        self.with_texture_decl(TextureDecl {
+            dim,
+            ..TextureDecl::new(name)
+        })
+    }
+
+    /// Adds a read-only storage texture of WGSL `format` that a kernel writes
+    /// (`#[storage_texture(read, format = ..)]` over a `GpuTexture`).
+    pub fn with_storage_texture(
+        self,
+        name: &str,
+        format: &'static str,
+        dim: SurfaceTextureDim,
+    ) -> Self {
+        self.with_texture_decl(TextureDecl {
             name: name.to_string(),
+            dim,
+            storage: Some(format),
+            gpu: true,
+        })
+    }
+
+    /// Adds a texture declaration as it is.
+    pub fn with_texture_decl(mut self, decl: TextureDecl) -> Self {
+        self.textures.push(decl);
+        self.rehash();
+        self
+    }
+
+    /// Adds a per-entity value (`#[instance]`).
+    pub fn with_instance(mut self, name: &str, ty: MatType) -> Self {
+        self.instances.push(ParamDecl {
+            name: name.to_string(),
+            ty,
         });
         self.rehash();
         self
+    }
+
+    /// Adds a `MaterialGlobals` by name (`globals(Weather)` is `"weather"`).
+    pub fn with_global(mut self, name: &str) -> Self {
+        self.globals.push(name.to_string());
+        self.rehash();
+        self
+    }
+
+    /// This definition in its own module `<name>__<id>` (what two definitions with the same name
+    /// and different layouts do, so each draws with its own).
+    #[must_use]
+    pub fn renamed(&self) -> Self {
+        let mut d = self.clone();
+        if d.module != d.name {
+            return d;
+        }
+        d.module = format!("{}__{:08x}", self.name, self.id as u32);
+        d.info.name = intern(&d.module);
+        d.rehash();
+        d
     }
 
     /// Adds a variant.
@@ -222,7 +355,7 @@ impl DynamicSurfaceDef {
     /// Changes the configuration (model, cull, default blend, ...); `name`/`shader` stay.
     pub fn with_info(mut self, f: impl FnOnce(&mut SurfaceMaterialInfo)) -> Self {
         f(&mut self.info);
-        self.info.name = intern(&self.name);
+        self.info.name = intern(&self.module);
         self.info.shader = intern(&self.shader);
         self.rehash();
         self
@@ -236,6 +369,7 @@ impl DynamicSurfaceDef {
     fn rehash(&mut self) {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         self.name.hash(&mut h);
+        self.module.hash(&mut h);
         self.shader.hash(&mut h);
         format!("{:?}", self.info).hash(&mut h);
         for p in &self.params {
@@ -244,10 +378,23 @@ impl DynamicSurfaceDef {
         }
         for t in &self.textures {
             t.name.hash(&mut h);
+            format!("{:?}{:?}{}", t.dim, t.storage, t.gpu).hash(&mut h);
         }
         for v in &self.variants {
             v.name.hash(&mut h);
-            v.ty.describe().hash(&mut h);
+            match &v.ty {
+                MatType::Enum(vs) => vs.hash(&mut h),
+                t => t.describe().hash(&mut h),
+            }
+        }
+        for i in &self.instances {
+            "instance".hash(&mut h);
+            i.name.hash(&mut h);
+            i.ty.describe().hash(&mut h);
+        }
+        for g in &self.globals {
+            "global".hash(&mut h);
+            g.hash(&mut h);
         }
         self.id = h.finish();
     }
@@ -274,38 +421,153 @@ impl DynamicSurfaceDef {
             if !seen.insert(t.name.as_str()) {
                 return Err(format!("`{}` declared twice", t.name));
             }
+            if let Some(f) = t.storage {
+                if storage_texture_format(f).is_none() {
+                    return Err(format!(
+                        "texture `{}`: `{f}` is not a storage texture format a material can read \
+                         (rgba8unorm, rgba16float, r32float, ..)",
+                        t.name
+                    ));
+                }
+                if !matches!(t.dim, SurfaceTextureDim::D2 | SurfaceTextureDim::D3) {
+                    return Err(format!(
+                        "texture `{}`: a storage texture is `2d` or `3d`",
+                        t.name
+                    ));
+                }
+            }
         }
         for v in &self.variants {
-            if !matches!(v.ty, MatType::Bool | MatType::U32 | MatType::I32) {
+            if !matches!(
+                v.ty,
+                MatType::Bool | MatType::U32 | MatType::I32 | MatType::Enum(_)
+            ) {
                 return Err(format!(
-                    "variant `{}`: only bool, U32(..) or I32(..) in a dynamic material",
+                    "variant `{}`: only bool, U32(..), I32(..) or an enum in a dynamic material",
                     v.name
                 ));
             }
+            if let MatType::Enum(vs) = &v.ty {
+                if vs.is_empty() {
+                    return Err(format!("variant `{}`: an enum without variants", v.name));
+                }
+                for (name, _) in vs.iter() {
+                    check_ident("the enum variant", name)?;
+                }
+            }
             if !seen.insert(v.name.as_str()) {
                 return Err(format!("`{}` declared twice", v.name));
+            }
+        }
+        let mut inst = HashSet::new();
+        for i in &self.instances {
+            check_ident("the instance value", &i.name)?;
+            if param_info(&i.ty).is_none() {
+                return Err(format!(
+                    "instance `{}`: type {} cannot go in the instance array",
+                    i.name,
+                    i.ty.describe()
+                ));
+            }
+            if !inst.insert(i.name.as_str()) {
+                return Err(format!("instance `{}` declared twice", i.name));
+            }
+        }
+        for g in &self.globals {
+            check_ident("the global", g)?;
+        }
+        if self.globals.len() > 16 {
+            return Err("at most 16 globals".into());
+        }
+        let mut slots = 1;
+        for t in &self.textures {
+            slots += t.slots();
+        }
+        if slots > 100 {
+            return Err("user bindings go past 99 (range 0-99)".into());
+        }
+        // The typed derive's rules (`#[material(..)]`): the light loop has no features, and a
+        // custom lighting model is always forward.
+        if self.info.model.custom_light() {
+            let f = self.info.features;
+            if f.clearcoat || f.anisotropy || f.transmission || f.subsurface {
+                return Err(format!(
+                    "model {} does not support `features(..)`: the light@1 lighting loop has no \
+                     clearcoat, anisotropy, transmission or subsurface; use model Lit for these \
+                     features",
+                    self.info.model.name()
+                ));
+            }
+            if self.info.render_method == RenderMethod::Deferred {
+                return Err(format!(
+                    "model {} is always forward (the deferred lighting pass belongs to Bevy): \
+                     remove `render_method: Deferred`",
+                    self.info.model.name()
+                ));
             }
         }
         Ok(())
     }
 
     /// The `.mat.ron` root lines (indented, one per key) for the configuration that differs from
-    /// the defaults (`reads_scene_color`, `prepass`, `shadows`, `oit`), for "Save as".
+    /// the defaults (`reads_scene_color`, `prepass`, `shadows`, `oit`, `double_sided`, `fog`,
+    /// `depth_write`, `depth_test`, `render_method`, `sort_bias`, `features`), for "Save as".
     pub fn info_flags_ron(&self) -> String {
         let d = SurfaceMaterialInfo::new("", "");
-        let now = [
-            self.info.reads_scene_color,
-            self.info.prepass,
-            self.info.shadows,
-            self.info.oit,
+        let i = &self.info;
+        let flags = [
+            (
+                "reads_scene_color",
+                i.reads_scene_color,
+                d.reads_scene_color,
+            ),
+            ("prepass", i.prepass, d.prepass),
+            ("shadows", i.shadows, d.shadows),
+            ("oit", i.oit, d.oit),
+            ("double_sided", i.double_sided, d.double_sided),
+            ("fog", i.fog, d.fog),
+            ("depth_write", i.depth_write, d.depth_write),
+            ("depth_test", i.depth_test, d.depth_test),
         ];
-        let was = [d.reads_scene_color, d.prepass, d.shadows, d.oit];
-        INFO_FLAGS
+        let mut out: String = flags
             .iter()
-            .zip(now.iter().zip(was))
-            .filter(|(_, (n, w))| **n != *w)
-            .map(|(k, (n, _))| format!("    {k}: {n},\n"))
-            .collect()
+            .filter(|(_, n, w)| n != w)
+            .map(|(k, n, _)| format!("    {k}: {n},\n"))
+            .collect();
+        if i.render_method != d.render_method {
+            out.push_str(&format!("    render_method: {:?},\n", i.render_method));
+        }
+        if i.sort_bias != d.sort_bias {
+            out.push_str(&format!(
+                "    sort_bias: {},\n",
+                value::write_f32(i.sort_bias)
+            ));
+        }
+        if i.features != d.features {
+            let f = i.features;
+            let on: Vec<&str> = [
+                ("clearcoat", f.clearcoat),
+                ("anisotropy", f.anisotropy),
+                ("transmission", f.transmission),
+                ("subsurface", f.subsurface),
+            ]
+            .into_iter()
+            .filter(|(_, b)| *b)
+            .map(|(n, _)| n)
+            .collect();
+            out.push_str(&format!("    features: ({}),\n", on.join(", ")));
+        }
+        out
+    }
+
+    /// The `instances: ( .. )`, `globals: (..)` and textures-of-other-kinds lines are written by
+    /// the saver from the values; this is the declaration part of the head (`globals`).
+    pub fn globals_ron(&self) -> String {
+        if self.globals.is_empty() {
+            return String::new();
+        }
+        let g: Vec<String> = self.globals.iter().map(|g| format!("{g:?}")).collect();
+        format!("    globals: ({}),\n", g.join(", "))
     }
 
     /// Name of the uniform struct (`<Name>Params`, as in the derive).
@@ -323,6 +585,22 @@ impl DynamicSurfaceDef {
         fields.push(FieldInfo::of::<f32>());
         fields.push(FieldInfo::of::<u32>());
         let (offsets, size, _) = struct_layout_dyn(&fields, true);
+        (offsets, size)
+    }
+
+    /// Name of the instance struct (`<Name>Instance`, as in the derive).
+    pub fn instance_struct(&self) -> String {
+        format!("{}Instance", camel(&self.name))
+    }
+
+    /// `(offsets, size)` of one element of the instance array (`storage` layout, `auto_pad`'s).
+    pub(crate) fn instance_layout(&self) -> (Vec<u64>, u64) {
+        let fields: Vec<FieldInfo> = self
+            .instances
+            .iter()
+            .filter_map(|p| param_info(&p.ty).map(|x| x.0))
+            .collect();
+        let (offsets, size, _) = struct_layout_dyn(&fields, false);
         (offsets, size)
     }
 
@@ -362,8 +640,44 @@ impl DynamicSurfaceDef {
                 source: struct_decl(sname, &wfields, &offsets, size, true),
             }],
         }];
-        for (i, t) in self.textures.iter().enumerate() {
-            out.extend(MaterialBinding::texture(&t.name, 1 + 2 * i as u32, "2d"));
+        let mut slot = 1;
+        for t in &self.textures {
+            match t.storage {
+                Some(format) => out.push(MaterialBinding::storage_texture(
+                    &t.name,
+                    slot,
+                    format,
+                    t.dim.wgsl(),
+                )),
+                None => out.extend(MaterialBinding::texture(&t.name, slot, t.dim.wgsl())),
+            }
+            slot += t.slots();
+        }
+        if !self.instances.is_empty() {
+            let (offsets, size) = self.instance_layout();
+            let ifields: Vec<WgslField> = self
+                .instances
+                .iter()
+                .filter_map(|p| {
+                    param_info(&p.ty).map(|(info, ty)| WgslField {
+                        name: intern(&p.name),
+                        ty: ty.into(),
+                        info,
+                    })
+                })
+                .collect();
+            let iname = intern(&self.instance_struct());
+            out.push(MaterialBinding {
+                name: "instances".into(),
+                binding: prism_material::instance::INSTANCE_BINDING,
+                kind: MaterialBindingKind::StorageRead,
+                wgsl_type: iname.to_string(),
+                structs: vec![StructDef {
+                    name: iname,
+                    module: None,
+                    source: struct_decl(iname, &ifields, &offsets, size, false),
+                }],
+            });
         }
         out
     }
@@ -371,7 +685,7 @@ impl DynamicSurfaceDef {
     /// `(module, source)` of `prism_generated::<name>`.
     pub fn generated_module(&self) -> (String, String) {
         (
-            format!("prism_generated::{}", self.name),
+            format!("prism_generated::{}", self.module),
             generate_material_module(&self.name, &self.bindings()),
         )
     }
@@ -392,45 +706,67 @@ impl DynamicSurfaceDef {
     ) -> Vec<u8> {
         let (offsets, size) = self.uniform_layout();
         let mut out = vec![0u8; size as usize];
+        put_values(&mut out, &offsets, values);
+        let n = values.len();
         let mut put = |off: u64, b: &[u8]| {
             out[off as usize..off as usize + b.len()].copy_from_slice(b);
         };
-        for (i, v) in values.iter().enumerate() {
-            let off = offsets[i];
-            match v {
-                MatValue::F32(x) => put(off, bytemuck::bytes_of(x)),
-                MatValue::U32(x) => put(off, bytemuck::bytes_of(x)),
-                MatValue::I32(x) => put(off, bytemuck::bytes_of(x)),
-                MatValue::Vec2(x) => put(off, bytemuck::cast_slice(&x.to_array())),
-                MatValue::Vec3(x) => put(off, bytemuck::cast_slice(&x.to_array())),
-                MatValue::Vec4(x) => put(off, bytemuck::cast_slice(&x.to_array())),
-                MatValue::Color(c) => put(off, bytemuck::cast_slice(&c.to_f32_array())),
-                MatValue::Mat4(m) => put(off, bytemuck::cast_slice(&m.to_cols_array())),
-                _ => {}
-            }
-        }
-        let n = values.len();
         put(offsets[n], bytemuck::bytes_of(&cutoff));
         put(offsets[n + 1], bytemuck::bytes_of(&flags));
         out
     }
 
+    /// The bytes of one element of the instance array for `values` (in the order of
+    /// [`Self::instances`]): the `<Name>Instance` struct, `storage` layout.
+    pub fn instance_bytes(&self, values: &[MatValue]) -> Vec<u8> {
+        let (offsets, size) = self.instance_layout();
+        let mut out = vec![0u8; size as usize];
+        put_values(&mut out, &offsets, values);
+        out
+    }
+
     fn defaults(&self) -> (Vec<MatValue>, Vec<MatValue>) {
-        let zero = |ty: &MatType| match ty {
-            MatType::F32 => MatValue::F32(0.0),
-            MatType::U32 => MatValue::U32(0),
-            MatType::I32 => MatValue::I32(0),
-            MatType::Vec2 => MatValue::Vec2(Vec2::ZERO),
-            MatType::Vec3 => MatValue::Vec3(Vec3::ZERO),
-            MatType::Vec4 => MatValue::Vec4(Vec4::ZERO),
-            MatType::Color => MatValue::Color(LinearRgba::BLACK),
-            MatType::Mat4 => MatValue::Mat4(Mat4::IDENTITY),
-            _ => MatValue::Bool(false),
-        };
         (
-            self.params.iter().map(|p| zero(&p.ty)).collect(),
-            self.variants.iter().map(|v| zero(&v.ty)).collect(),
+            self.params.iter().map(|p| zero_value(&p.ty)).collect(),
+            self.variants.iter().map(|v| zero_value(&v.ty)).collect(),
         )
+    }
+}
+
+/// The zero of a param, instance or variant type.
+fn zero_value(ty: &MatType) -> MatValue {
+    match ty {
+        MatType::F32 => MatValue::F32(0.0),
+        MatType::U32 => MatValue::U32(0),
+        MatType::I32 => MatValue::I32(0),
+        MatType::Vec2 => MatValue::Vec2(Vec2::ZERO),
+        MatType::Vec3 => MatValue::Vec3(Vec3::ZERO),
+        MatType::Vec4 => MatValue::Vec4(Vec4::ZERO),
+        MatType::Color => MatValue::Color(LinearRgba::BLACK),
+        MatType::Mat4 => MatValue::Mat4(Mat4::IDENTITY),
+        MatType::Enum(vs) => MatValue::Enum(vs[0].0.to_string()),
+        _ => MatValue::Bool(false),
+    }
+}
+
+/// Writes each value at its offset (a uniform's or an instance struct's fields).
+fn put_values(out: &mut [u8], offsets: &[u64], values: &[MatValue]) {
+    let mut put = |off: u64, b: &[u8]| {
+        out[off as usize..off as usize + b.len()].copy_from_slice(b);
+    };
+    for (i, v) in values.iter().enumerate() {
+        let off = offsets[i];
+        match v {
+            MatValue::F32(x) => put(off, bytemuck::bytes_of(x)),
+            MatValue::U32(x) => put(off, bytemuck::bytes_of(x)),
+            MatValue::I32(x) => put(off, bytemuck::bytes_of(x)),
+            MatValue::Vec2(x) => put(off, bytemuck::cast_slice(&x.to_array())),
+            MatValue::Vec3(x) => put(off, bytemuck::cast_slice(&x.to_array())),
+            MatValue::Vec4(x) => put(off, bytemuck::cast_slice(&x.to_array())),
+            MatValue::Color(c) => put(off, bytemuck::cast_slice(&c.to_f32_array())),
+            MatValue::Mat4(m) => put(off, bytemuck::cast_slice(&m.to_cols_array())),
+            _ => {}
+        }
     }
 }
 
@@ -442,7 +778,10 @@ pub struct DynSpec {
     info: SurfaceMaterialInfo,
     /// `(def, type)` of each variant (the derive uses `Bool`/`UInt`/`Int` by type).
     variants: Vec<(String, MatType)>,
-    textures: Vec<String>,
+    /// `(bit in the key's `has`, def)` of each sampled texture (`HAS_<NAME>`).
+    textures: Vec<(u32, String)>,
+    /// `(def of the slot, binding)` of each global.
+    globals: Vec<(String, u32)>,
 }
 
 /// Pipeline key of a dynamic material: definition id + state + `HAS_*` + variants.
@@ -461,22 +800,39 @@ impl DynKey {
     pub(crate) fn shader_defs(&self) -> Vec<ShaderDefVal> {
         let mut defs: Vec<ShaderDefVal> = Vec::new();
         for ((name, ty), v) in self.spec.variants.iter().zip(&self.variants) {
-            defs.push(match ty {
-                MatType::U32 => ShaderDefVal::UInt(name.clone().into(), *v),
-                MatType::I32 => ShaderDefVal::Int(name.clone().into(), *v as i32),
-                _ => ShaderDefVal::Bool(name.clone().into(), *v != 0),
-            });
+            match ty {
+                MatType::U32 => defs.push(ShaderDefVal::UInt(name.clone().into(), *v)),
+                MatType::I32 => defs.push(ShaderDefVal::Int(name.clone().into(), *v as i32)),
+                // As `GpuType`'s `ShaderDefSource`: the value, and one flag per variant.
+                MatType::Enum(vs) => {
+                    defs.push(ShaderDefVal::UInt(name.clone().into(), *v));
+                    for (variant, value) in vs.iter() {
+                        defs.push(ShaderDefVal::Bool(
+                            format!("{name}_{}", prism_shader::shader_def_name(variant)).into(),
+                            value == v,
+                        ));
+                    }
+                }
+                _ => defs.push(ShaderDefVal::Bool(name.clone().into(), *v != 0)),
+            }
         }
-        for (i, name) in self.spec.textures.iter().enumerate() {
+        for (bit, name) in &self.spec.textures {
             defs.push(ShaderDefVal::Bool(
                 name.clone().into(),
-                self.has & (1 << i) != 0,
+                self.has & (1 << bit) != 0,
+            ));
+        }
+        for (name, binding) in &self.spec.globals {
+            defs.extend(prism_gpu::globals::globals_shader_defs_named(
+                name,
+                prism_material::MATERIAL_BIND_GROUP,
+                *binding,
             ));
         }
         defs
     }
 
-    /// The material's name (`prism_generated::<name>`).
+    /// The material's module (`prism_generated::<module>`).
     #[cfg(feature = "2d")]
     pub(crate) fn name(&self) -> &'static str {
         self.spec.info.name
@@ -517,28 +873,49 @@ pub struct DynamicSurfaceMaterial {
     values: Vec<MatValue>,
     textures: Vec<Option<Handle<Image>>>,
     variants: Vec<MatValue>,
+    /// The default of each `#[instance]` value (what an entity without a [`DynamicInstance`]
+    /// value for it reads).
+    instances: Vec<MatValue>,
     blend: Blend,
 }
 
+fn spec_of(def: &DynamicSurfaceDef) -> Arc<DynSpec> {
+    Arc::new(DynSpec {
+        def_id: def.id,
+        info: def.info.clone(),
+        variants: def
+            .variants
+            .iter()
+            .map(|v| (v.name.to_ascii_uppercase(), v.ty.clone()))
+            .collect(),
+        textures: def
+            .textures
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.storage.is_none())
+            .map(|(i, t)| (i as u32, format!("HAS_{}", t.name.to_ascii_uppercase())))
+            .collect(),
+        globals: def
+            .globals
+            .iter()
+            .enumerate()
+            .map(|(i, g)| (g.clone(), 110 + i as u32))
+            .collect(),
+    })
+}
+
 impl DynamicSurfaceMaterial {
-    /// Material with zeroed params, `false`/0 variants, no textures and the def's blend.
+    /// Material with zeroed params, `false`/0 variants (the first one of an enum), zeroed
+    /// instance defaults, no textures and the def's blend.
     pub fn new(def: DynamicSurfaceDef) -> Result<Self, MatError> {
         def.validate().map_err(MatError::Other)?;
         let (values, variants) = def.defaults();
-        let spec = Arc::new(DynSpec {
-            def_id: def.id,
-            info: def.info.clone(),
-            variants: def
-                .variants
-                .iter()
-                .map(|v| (v.name.to_ascii_uppercase(), v.ty.clone()))
-                .collect(),
-            textures: def
-                .textures
-                .iter()
-                .map(|t| format!("HAS_{}", t.name.to_ascii_uppercase()))
-                .collect(),
-        });
+        let instances = def
+            .instances
+            .iter()
+            .map(|p| zero_value(&p.ty))
+            .collect::<Vec<_>>();
+        let spec = spec_of(&def);
         Ok(Self {
             blend: def.info.blend,
             textures: vec![None; def.textures.len()],
@@ -546,7 +923,15 @@ impl DynamicSurfaceMaterial {
             spec,
             values,
             variants,
+            instances,
         })
+    }
+
+    /// The same material in the module of `def` (a definition with the same layout, renamed by
+    /// [`DynamicSurfaceDef::renamed`]).
+    pub(crate) fn with_def(&mut self, def: DynamicSurfaceDef) {
+        self.spec = spec_of(&def);
+        self.def = Arc::new(def);
     }
 
     /// The definition.
@@ -578,6 +963,7 @@ impl DynamicSurfaceMaterial {
                 .map(|p| p.name.clone())
                 .chain(self.def.textures.iter().map(|t| t.name.clone()))
                 .chain(self.def.variants.iter().map(|v| v.name.clone()))
+                .chain(self.def.instances.iter().map(|v| v.name.clone()))
                 .collect(),
         }
     }
@@ -620,6 +1006,15 @@ impl DynamicSurfaceMaterial {
         if self.def.variants.iter().any(|x| x.name == name) {
             return self.set_variant(name, v);
         }
+        if let Some(i) = self.def.instances.iter().position(|p| p.name == name) {
+            let ty = &self.def.instances[i].ty;
+            let c = v.coerce(ty).ok_or_else(|| Self::type_err(name, ty, &v))?;
+            if self.instances[i] == c {
+                return Ok(Changed::No);
+            }
+            self.instances[i] = c;
+            return Ok(Changed::Yes);
+        }
         Err(self.unknown(name))
     }
 
@@ -633,6 +1028,9 @@ impl DynamicSurfaceMaterial {
         }
         if let Some(i) = self.def.variants.iter().position(|v| v.name == name) {
             return Some(self.variants[i].clone());
+        }
+        if let Some(i) = self.def.instances.iter().position(|v| v.name == name) {
+            return Some(self.instances[i].clone());
         }
         None
     }
@@ -684,8 +1082,30 @@ impl DynamicSurfaceMaterial {
         for (d, v) in self.def.variants.iter().zip(&self.variants) {
             out.push((d.name.clone(), Section::Variants, v.clone()));
         }
+        for (d, v) in self.def.instances.iter().zip(&self.instances) {
+            out.push((d.name.clone(), Section::Instances, v.clone()));
+        }
         out.push(("blend".into(), Section::Root, MatValue::Blend(self.blend)));
         out
+    }
+
+    /// The compute resources the material reads: the image of each texture a kernel writes (a
+    /// `GpuTexture`), which makes the asset a consumer in the compute graph.
+    pub fn gpu_reads(&self) -> Vec<prism_graph::GpuResource> {
+        self.def
+            .textures
+            .iter()
+            .zip(&self.textures)
+            .filter(|(d, _)| d.is_gpu())
+            .filter_map(|(_, h)| h.as_ref())
+            .map(|h| prism_graph::GpuResource::Image(h.id()))
+            .collect()
+    }
+
+    /// The default value of each `#[instance]` field, in the order of
+    /// [`DynamicSurfaceDef::instances`].
+    pub fn instance_defaults(&self) -> &[MatValue] {
+        &self.instances
     }
 
     /// `true` if any of the material's textures is `image`.
@@ -725,10 +1145,15 @@ impl DynamicSurfaceMaterial {
             variants: self
                 .variants
                 .iter()
-                .map(|v| match v {
-                    MatValue::Bool(b) => u32::from(*b),
-                    MatValue::U32(x) => *x,
-                    MatValue::I32(x) => *x as u32,
+                .zip(&self.def.variants)
+                .map(|(v, d)| match (v, &d.ty) {
+                    (MatValue::Bool(b), _) => u32::from(*b),
+                    (MatValue::U32(x), _) => *x,
+                    (MatValue::I32(x), _) => *x as u32,
+                    (MatValue::Enum(n), MatType::Enum(vs)) => vs
+                        .iter()
+                        .find(|(name, _)| name == n)
+                        .map_or(0, |(_, value)| *value),
                     _ => 0,
                 })
                 .collect(),
@@ -747,11 +1172,35 @@ impl ErasedSurfaceSource for DynamicSurfaceMaterial {
             binding: 0,
             bytes: self.uniform_bytes(),
         }];
-        for (i, t) in self.textures.iter().enumerate() {
-            bindings.push(ErasedBinding::Texture {
-                binding: 1 + 2 * i as u32,
-                dim: SurfaceTextureDim::D2,
-                image: t.as_ref().map(Handle::id),
+        let mut slot = 1;
+        for (decl, t) in self.def.textures.iter().zip(&self.textures) {
+            let image = t.as_ref().map(Handle::id);
+            bindings.push(match decl.storage {
+                Some(format) => ErasedBinding::StorageTexture {
+                    binding: slot,
+                    format: storage_texture_format(format)
+                        .expect("validated in DynamicSurfaceDef::validate"),
+                    dim: decl.dim,
+                    image,
+                },
+                None => ErasedBinding::Texture {
+                    binding: slot,
+                    dim: decl.dim,
+                    image,
+                },
+            });
+            slot += decl.slots();
+        }
+        if !self.def.instances.is_empty() {
+            bindings.push(ErasedBinding::Storage {
+                binding: prism_material::instance::INSTANCE_BINDING,
+                buffer: crate::dyn_instance::array_handle(&self.def.module).id(),
+            });
+        }
+        for (i, g) in self.def.globals.iter().enumerate() {
+            bindings.push(ErasedBinding::Storage {
+                binding: 110 + i as u32,
+                buffer: prism_gpu::globals::globals_handle_named(g).id(),
             });
         }
         if prism_debug::ENABLED {
@@ -762,7 +1211,7 @@ impl ErasedSurfaceSource for DynamicSurfaceMaterial {
             });
         }
         ErasedSurfaceDesc {
-            label: format!("{}_material", self.def.name),
+            label: format!("{}_material", self.def.module),
             bindings,
             alpha_mode: self.blend.alpha_mode(),
             opaque_render_method: info.opaque_render_method(),
@@ -771,9 +1220,9 @@ impl ErasedSurfaceSource for DynamicSurfaceMaterial {
             prepass: info.prepass,
             shadows: info.shadows,
             oit: info.oit,
-            vertex_shader: template_handle(&self.def.name, TemplatePass::Vertex),
-            fragment_shader: template_handle(&self.def.name, TemplatePass::Fragment),
-            prepass_fragment_shader: template_handle(&self.def.name, TemplatePass::Prepass),
+            vertex_shader: template_handle(&self.def.module, TemplatePass::Vertex),
+            fragment_shader: template_handle(&self.def.module, TemplatePass::Fragment),
+            prepass_fragment_shader: template_handle(&self.def.module, TemplatePass::Prepass),
             key: self.key(),
         }
     }
@@ -848,7 +1297,7 @@ impl DynamicAsset for DynamicSurfaceMaterial {
 
 /// Entity drawn with a [`DynamicSurfaceMaterial`] (together with `Mesh3d`).
 #[derive(Component, Clone, Debug, Default, PartialEq, Eq)]
-#[require(Transform, Visibility)]
+#[require(Transform, Visibility, crate::dyn_instance::DynamicInstance)]
 pub struct DynamicMaterial3d(pub Handle<DynamicSurfaceMaterial>);
 
 impl AsAssetId for DynamicMaterial3d {
@@ -858,52 +1307,30 @@ impl AsAssetId for DynamicMaterial3d {
     }
 }
 
-/// Registered definitions (generated module and templates), by name.
+/// Registered definitions (generated module and templates), by module (the name, unless two
+/// definitions share it: see [`DynamicSurfaceDef::module`]).
 #[derive(Resource, Default)]
 pub struct DynamicDefs {
     pub(crate) by_name: HashMap<String, u64>,
-    pub(crate) conflicts: Vec<DefConflict>,
 }
 
 impl DynamicDefs {
-    /// `def_id` registered for `name`.
+    /// `def_id` registered for the module `name`.
     pub fn get(&self, name: &str) -> Option<u64> {
         self.by_name.get(name).copied()
     }
-
-    /// Conflicts seen (prism-sjr.22): two live dynamic materials with the same name and different
-    /// definitions. The `prism_generated::<name>` module and the templates are one per name: the
-    /// definition registered first stays in effect (stable), the other is ignored and draws with
-    /// the wrong layout until one of the two is renamed or stops existing.
-    pub fn conflicts(&self) -> &[DefConflict] {
-        &self.conflicts
-    }
-}
-
-/// Two live [`DynamicSurfaceMaterial`]s with the same name and different definitions (see
-/// [`DynamicDefs::conflicts`]). A definition change of the same asset (layout hot reload) is not
-/// a conflict.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DefConflict {
-    /// The name (`prism_generated::<name>`).
-    pub name: String,
-    /// The file (or `(code)`) of the definition registered first, which stays in effect.
-    pub active: String,
-    /// The file of the definition that arrived later and was ignored (it draws with the layout of
-    /// `active`).
-    pub ignored: String,
 }
 
 /// Registers the generated module and the templates of `def` (unless already at this `def_id`).
 pub fn register_def(world: &mut World, def: &DynamicSurfaceDef) {
     let mut defs = world.get_resource_or_init::<DynamicDefs>();
-    if defs.by_name.get(&def.name) == Some(&def.id) {
+    if defs.by_name.get(&def.module) == Some(&def.id) {
         return;
     }
-    if let Some(old) = defs.by_name.insert(def.name.clone(), def.id) {
+    if let Some(old) = defs.by_name.insert(def.module.clone(), def.id) {
         debug!(
             "dynamic material `{}`: new definition (layout/config changed; {old:x} → {:x})",
-            def.name, def.id
+            def.module, def.id
         );
     }
     if def.info.reads_scene_color && def.info.prepass {
@@ -920,10 +1347,28 @@ pub fn register_def(world: &mut World, def: &DynamicSurfaceDef) {
         let mut shaders = world.resource_mut::<Assets<Shader>>();
         modules.register(&mut shaders, &module, source);
     });
-    let spec = SurfaceTemplateSpec::new(&def.name, &def.shader).with_model(def.info.model);
-    let user = world
-        .resource::<AssetServer>()
-        .load::<Shader>(spec.user_asset.clone());
+    if !def.instances.is_empty() {
+        crate::dyn_instance::ensure_buffer(world, def);
+    }
+    // The user module: the file itself, or (a definition that shares its name with another, in a
+    // module of its own) a copy that imports its own module.
+    let (user, user_file) = if def.module == def.name {
+        let user = world
+            .resource::<AssetServer>()
+            .load::<Shader>(def.shader.clone());
+        (user, def.shader.clone())
+    } else {
+        crate::dyn_user::register(world, def)
+    };
+    let spec = SurfaceTemplateSpec::new(&def.module, &user_file).with_model(def.info.model);
+    let stale = world.get_resource::<SurfaceHooks>().is_some_and(|h| {
+        h.0.iter().any(|(s, _)| {
+            s.name == spec.name && (s.user_asset != spec.user_asset || s.model != spec.model)
+        })
+    });
+    if stale && let Some(mut h) = world.get_resource_mut::<SurfaceHooks>() {
+        h.0.retain(|(s, _)| s.name != spec.name);
+    }
     let already = world.get_resource::<SurfaceHooks>().is_some_and(|h| {
         h.0.iter()
             .any(|(s, _)| s.name == spec.name && s.user_asset == spec.user_asset)
@@ -943,13 +1388,14 @@ pub fn register_def(world: &mut World, def: &DynamicSurfaceDef) {
         register_templates(world, spec, user.clone());
     }
     let mut validation = world.get_resource_or_init::<SurfaceValidation>();
-    validation.0.retain(|l| l.material != def.info.name);
+    validation.0.retain(|l| l.user != user.id());
     validation.0.push(UserModuleLayout {
         user: user.id(),
-        material: def.info.name,
+        // The name the source writes (`import prism_generated::<name>`), not the module.
+        material: intern(&def.name),
         file: def.shader.clone(),
         bindings: def.bindings(),
-        globals: Vec::new(),
+        globals: def.globals.iter().map(|g| intern(g)).collect(),
         model: def.info.model,
     });
 }
@@ -962,54 +1408,35 @@ pub(crate) fn asset_file<A: Asset>(world: &World, id: AssetId<A>) -> String {
         .map_or_else(|| "(code)".to_string(), |p| p.to_string())
 }
 
-/// Before registering `def` (from `id`): if the name already has another definition and some
-/// **other** live asset still uses it, it is a conflict (a warning with both files, once per pair)
-/// and `def` is not registered (`true`); if only `id` itself used it, it is the legitimate swap
-/// of a layout hot reload.
-fn check_conflict<A: DynamicAsset>(
+/// Before registering `def` (from `id`): if its module already has another definition and some
+/// **other** live asset still uses it, `def` gets a module of its own (`<name>__<id>`: the two
+/// layouts both draw, prism-c9z.11) and the asset is changed to it; if only `id` itself used the
+/// module, it is the legitimate swap of a layout hot reload and `def` stays.
+fn own_module<A: DynamicAsset>(
     world: &mut World,
     id: AssetId<A>,
-    def: &DynamicSurfaceDef,
-) -> bool {
-    let Some(old) = A::defs(world).get(&def.name) else {
-        return false;
-    };
-    if old == def.id {
-        return false;
+    def: &Arc<DynamicSurfaceDef>,
+) -> Option<DynamicSurfaceDef> {
+    let old = A::defs(world).get(&def.module)?;
+    if old == def.id || def.module != def.name {
+        return None;
     }
-    let other = world
-        .resource::<Assets<A>>()
-        .iter()
-        .find(|(other, m)| {
-            let d = &m.material().def;
-            *other != id && d.name == def.name && d.id == old
-        })
-        .map(|(other, _)| other);
-    let Some(other) = other else {
-        return false;
-    };
-    let conflict = DefConflict {
-        name: def.name.clone(),
-        active: asset_file(world, other),
-        ignored: asset_file(world, id),
-    };
-    let mut defs = A::defs(world);
-    if !defs.conflicts.contains(&conflict) {
-        warn!(
-            "dynamic material `{}`: `{}` and `{}` have the same name and different definitions \
-             (params, textures, variants or configuration). The `prism_generated::{}` module is \
-             one per name: the one from `{}` stays in effect, and `{}` draws with that layout. \
-             Give one of them a different `name:`.",
-            conflict.name,
-            conflict.active,
-            conflict.ignored,
-            conflict.name,
-            conflict.active,
-            conflict.ignored,
-        );
-        defs.conflicts.push(conflict);
+    let shared = world.resource::<Assets<A>>().iter().any(|(other, m)| {
+        let d = &m.material().def;
+        other != id && d.module == def.module && d.id == old
+    });
+    if !shared {
+        return None;
     }
-    true
+    let renamed = def.renamed();
+    debug!(
+        "dynamic material `{}` (`{}`) has the same name as another live definition with a \
+         different layout: it draws from its own module `prism_generated::{}`",
+        def.name,
+        asset_file::<A>(world, id),
+        renamed.module
+    );
+    Some(renamed)
 }
 
 pub(crate) fn sync_defs<A: DynamicAsset>(world: &mut World) {
@@ -1032,14 +1459,41 @@ pub(crate) fn sync_defs<A: DynamicAsset>(world: &mut World) {
             .collect()
     };
     for (id, d) in defs {
-        if check_conflict::<A>(world, id, &d) {
-            continue;
-        }
+        let d = match own_module::<A>(world, id, &d) {
+            Some(renamed) => {
+                if let Some(mut m) = world.resource_mut::<Assets<A>>().get_mut(id) {
+                    m.material_mut().with_def(renamed.clone());
+                }
+                Arc::new(renamed)
+            }
+            None => d,
+        };
         A::register_def(world, &d);
         if let Some(mut names) = world.get_resource_mut::<prism_debug::DebugMaterialNames>() {
-            names.insert(&d.name);
+            names.insert(&d.module);
         }
     }
+}
+
+/// The compute graph's view of the dynamic materials: one consumer per asset that reads an image
+/// a kernel writes (a `GpuTexture`).
+fn sync_dynamic_consumers(
+    commands: Commands,
+    events: MessageReader<AssetEvent<DynamicSurfaceMaterial>>,
+    assets: Res<Assets<DynamicSurfaceMaterial>>,
+    consumers: ResMut<prism_material::consumer::MaterialConsumers<DynamicSurfaceMaterial>>,
+    current: Query<&prism_compute::GpuConsumer>,
+) {
+    prism_material::consumer::sync_consumers(
+        commands,
+        events,
+        assets,
+        consumers,
+        current,
+        "dynamic",
+        prism_graph::GpuStage::BeforePrepass,
+        |m: &DynamicSurfaceMaterial| m.gpu_reads(),
+    );
 }
 
 /// Plugin for [`DynamicSurfaceMaterial`]: the asset, the `.mat.ron` loader with `shader:`, the
@@ -1078,9 +1532,24 @@ impl Plugin for DynamicSurfaceMaterialPlugin {
                 DynamicSurfaceMaterial,
                 DynamicMaterial3d,
             >::default())
+            .init_resource::<crate::dyn_user::DerivedUserModules>()
+            .init_resource::<crate::dyn_instance::DynInstances>()
             .add_systems(
                 PostUpdate,
-                sync_defs::<DynamicSurfaceMaterial>.after(bevy::asset::AssetEventSystems),
+                (
+                    sync_defs::<DynamicSurfaceMaterial>.after(bevy::asset::AssetEventSystems),
+                    crate::dyn_instance::update_dynamic_instances
+                        .after(sync_defs::<DynamicSurfaceMaterial>),
+                    crate::dyn_user::sync_derived_user_modules
+                        .after(prism_shader::ShaderGateSystems)
+                        .before(prism_material::plugin::flush_pending_templates),
+                ),
+            );
+        // A `GpuTexture` the material reads makes the asset a consumer in the compute graph.
+        app.init_resource::<prism_material::consumer::MaterialConsumers<DynamicSurfaceMaterial>>()
+            .add_systems(
+                PostUpdate,
+                sync_dynamic_consumers.before(prism_compute::PrismComputeSystems::Graph),
             );
         crate::hot::track_material::<DynamicSurfaceMaterial>(app);
         crate::pipelines_file::track_prewarm::<DynamicSurfaceMaterial>(app);
@@ -1301,10 +1770,14 @@ pub struct GraphSeed {
     pub name: String,
     /// Params in declaration order, with their defaults.
     pub params: Vec<(String, MatType, MatValue)>,
-    /// Textures, in declaration order.
-    pub textures: Vec<String>,
+    /// Textures, in declaration order (a graph's `Texture` property: sampled, any dimension).
+    pub textures: Vec<(String, SurfaceTextureDim)>,
     /// Variants with their defaults.
     pub variants: Vec<(String, MatType, MatValue)>,
+    /// `#[instance]` values with their defaults (the `Instance` properties).
+    pub instances: Vec<(String, MatType, MatValue)>,
+    /// The `MaterialGlobals` the graph reads (the `Global` properties), by name.
+    pub globals: Vec<String>,
     /// `ui: Range(a, b)` of the params.
     pub ui: Vec<(String, (f64, f64))>,
     /// `settings.model`.
@@ -1317,6 +1790,219 @@ pub struct GraphSeed {
     pub double_sided: bool,
     /// `reads_scene_color`, `prepass`, `shadows`, `oit` (the order of [`INFO_FLAGS`]).
     pub flags: [bool; 4],
+    /// `settings.fog`.
+    pub fog: bool,
+    /// `settings.depth_write`.
+    pub depth_write: bool,
+    /// `settings.depth_test`.
+    pub depth_test: bool,
+    /// `settings.render_method`.
+    pub render_method: RenderMethod,
+    /// `settings.sort_bias`.
+    pub sort_bias: f32,
+    /// `settings.features`.
+    pub features: SurfaceFeatures,
+}
+
+/// The definition-level settings a `.mat.ron` (or a graph) can set besides the flags: each
+/// `Some` overrides what the files before it said.
+#[derive(Clone, Copy, Debug, Default)]
+struct RootSettings {
+    double_sided: Option<bool>,
+    fog: Option<bool>,
+    depth_write: Option<bool>,
+    depth_test: Option<bool>,
+    render_method: Option<RenderMethod>,
+    sort_bias: Option<f32>,
+    features: Option<SurfaceFeatures>,
+}
+
+/// The boolean root keys that map to a field of the info, in the order they are read.
+const ROOT_BOOLS: [&str; 4] = ["double_sided", "fog", "depth_write", "depth_test"];
+
+/// The `#[material(features(..))]` names.
+const FEATURE_NAMES: [&str; 4] = ["clearcoat", "anisotropy", "transmission", "subsurface"];
+
+fn render_method(l: &Lit) -> Result<RenderMethod, String> {
+    match l {
+        Lit::Ident(i) if i == "Auto" => Ok(RenderMethod::Auto),
+        Lit::Ident(i) if i == "Forward" => Ok(RenderMethod::Forward),
+        Lit::Ident(i) if i == "Deferred" => Ok(RenderMethod::Deferred),
+        _ => Err("`render_method`: expected Auto, Forward or Deferred".into()),
+    }
+}
+
+fn features(l: &Lit) -> Result<SurfaceFeatures, String> {
+    let Lit::Tuple(items) = l else {
+        return Err(format!(
+            "`features`: expected a list, `(clearcoat, anisotropy, transmission, subsurface)` \
+             or `()`"
+        ));
+    };
+    let mut f = SurfaceFeatures::default();
+    for item in items {
+        let Lit::Ident(n) = item else {
+            return Err("`features`: expected names (clearcoat, anisotropy, ..)".into());
+        };
+        match n.as_str() {
+            "clearcoat" => f.clearcoat = true,
+            "anisotropy" => f.anisotropy = true,
+            "transmission" => f.transmission = true,
+            "subsurface" => f.subsurface = true,
+            other => {
+                let mut m = format!("`features`: unknown feature `{other}`");
+                if let Some(s) = prism_shader::did_you_mean(other, FEATURE_NAMES.iter().copied()) {
+                    m.push_str(&format!(" (did you mean `{s}`?)"));
+                }
+                m.push_str(&format!("; expected: {}", FEATURE_NAMES.join(", ")));
+                return Err(m);
+            }
+        }
+    }
+    Ok(f)
+}
+
+/// What a `textures:` entry says besides the path.
+enum TexKind {
+    /// `Cube(..)`, `D3(..)`, `D2Array(..)`.
+    Sampled(SurfaceTextureDim),
+    /// `Storage("rgba8unorm")`, `Storage3d(..)`.
+    Storage(&'static str, SurfaceTextureDim),
+}
+
+impl TexKind {
+    fn decl(&self, name: &str) -> TextureDecl {
+        match *self {
+            TexKind::Sampled(dim) => TextureDecl {
+                dim,
+                ..TextureDecl::new(name)
+            },
+            TexKind::Storage(format, dim) => TextureDecl {
+                name: name.to_string(),
+                dim,
+                storage: Some(format),
+                gpu: true,
+            },
+        }
+    }
+
+    fn matches(&self, d: &TextureDecl) -> bool {
+        match *self {
+            TexKind::Sampled(dim) => d.storage.is_none() && d.dim == dim,
+            TexKind::Storage(format, dim) => d.storage == Some(format) && d.dim == dim,
+        }
+    }
+}
+
+/// `"path"`, `None`, `Cube("path")`, `Storage("rgba8unorm")`..: the kind (when the entry names
+/// one) and the path.
+fn texture_entry(l: &Lit) -> Result<(Option<TexKind>, Option<String>), String> {
+    let sampled = |dim, a: &[Lit]| match a {
+        [x] => Ok((
+            Some(TexKind::Sampled(dim)),
+            value::texture_path(x).map_err(|e| e.0)?,
+        )),
+        _ => Err("expected one argument: a \"path\" or None".to_string()),
+    };
+    match l {
+        Lit::Call(n, a) if n == "Cube" => sampled(SurfaceTextureDim::Cube, a),
+        Lit::Call(n, a) if n == "D3" => sampled(SurfaceTextureDim::D3, a),
+        Lit::Call(n, a) if n == "D2Array" => sampled(SurfaceTextureDim::D2Array, a),
+        Lit::Call(n, a) if n == "Storage" || n == "Storage3d" => {
+            let dim = if n == "Storage" {
+                SurfaceTextureDim::D2
+            } else {
+                SurfaceTextureDim::D3
+            };
+            let [Lit::Str(f)] = a.as_slice() else {
+                return Err(format!("{n}: expected a format, `{n}(\"rgba8unorm\")`"));
+            };
+            let Some(format) = STORAGE_FORMATS.iter().find(|w| **w == f.as_str()) else {
+                return Err(format!(
+                    "{n}: `{f}` is not a storage texture format a material can read ({})",
+                    STORAGE_FORMATS.join(", ")
+                ));
+            };
+            Ok((Some(TexKind::Storage(format, dim)), None))
+        }
+        other => Ok((None, value::texture_path(other).map_err(|e| e.0)?)),
+    }
+}
+
+/// The WGSL storage texture formats a material can read (the keys of
+/// `prism_bevy_compat::dynamic_material::storage_texture_format`).
+const STORAGE_FORMATS: [&str; 17] = [
+    "rgba8unorm",
+    "rgba8snorm",
+    "rgba8uint",
+    "rgba8sint",
+    "rgba16uint",
+    "rgba16sint",
+    "rgba16float",
+    "r32uint",
+    "r32sint",
+    "r32float",
+    "rg32uint",
+    "rg32sint",
+    "rg32float",
+    "rgba32uint",
+    "rgba32sint",
+    "rgba32float",
+    "bgra8unorm",
+];
+
+/// The variants of an enum declared in data, as the `'static` slice `MatType::Enum` holds (one
+/// per distinct list).
+pub(crate) fn intern_variants(names: &[String]) -> &'static [(&'static str, u32)] {
+    static SET: OnceLock<Mutex<HashMap<Vec<String>, &'static [(&'static str, u32)]>>> =
+        OnceLock::new();
+    let mut set = SET
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if let Some(x) = set.get(names) {
+        return x;
+    }
+    let list: Vec<(&'static str, u32)> = names
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (intern(n), i as u32))
+        .collect();
+    let leaked: &'static [(&'static str, u32)] = Box::leak(list.into_boxed_slice());
+    set.insert(names.to_vec(), leaked);
+    leaked
+}
+
+/// `Enum(Medium, (Low, Medium, High))`: the type and the default value of an enum variant.
+fn enum_decl(l: &Lit) -> Option<Result<(MatType, MatValue), String>> {
+    let Lit::Call(n, a) = l else { return None };
+    if n != "Enum" {
+        return None;
+    }
+    let [Lit::Ident(value), Lit::Tuple(vs)] = a.as_slice() else {
+        return Some(Err(
+            "expected `Enum(Default, (Variant, Variant, ..))`: the value, then the variants".into(),
+        ));
+    };
+    let mut names = Vec::new();
+    for v in vs {
+        let Lit::Ident(i) = v else {
+            return Some(Err("`Enum`: the variants are names".into()));
+        };
+        if names.contains(i) {
+            return Some(Err(format!("`Enum`: variant `{i}` twice")));
+        }
+        names.push(i.clone());
+    }
+    if names.is_empty() || !names.contains(value) {
+        return Some(Err(format!(
+            "`Enum`: the value `{value}` is not one of the variants"
+        )));
+    }
+    Some(Ok((
+        MatType::Enum(intern_variants(&names)),
+        MatValue::Enum(value.clone()),
+    )))
 }
 
 /// Builds a dynamic material from the chain (child first). Declarations come from every file (the
@@ -1375,8 +2061,11 @@ fn build_dynamic_seeded(
     let mut flags: [Option<bool>; 4] = [None; 4];
     // (name, type, value) in declaration order, starting from the oldest ancestor.
     let mut params: Vec<(String, MatType, MatValue)> = Vec::new();
-    let mut textures: Vec<(String, Option<Handle<Image>>)> = Vec::new();
+    let mut textures: Vec<(TextureDecl, Option<Handle<Image>>)> = Vec::new();
     let mut variants: Vec<(String, MatType, MatValue)> = Vec::new();
+    let mut instances: Vec<(String, MatType, MatValue)> = Vec::new();
+    let mut globals: Vec<String> = Vec::new();
+    let mut root = RootSettings::default();
     let mut ui: Vec<(String, (f64, f64))> = Vec::new();
     if let Some(s) = seed {
         // A graph owns the layout: its properties are the declarations, and the files only set
@@ -1388,8 +2077,31 @@ fn build_dynamic_seeded(
         blend = Some(s.blend);
         flags = s.flags.map(Some);
         params = s.params.clone();
-        textures = s.textures.iter().map(|n| (n.clone(), None)).collect();
+        textures = s
+            .textures
+            .iter()
+            .map(|(n, dim)| {
+                (
+                    TextureDecl {
+                        dim: *dim,
+                        ..TextureDecl::new(n)
+                    },
+                    None,
+                )
+            })
+            .collect();
         variants = s.variants.clone();
+        instances = s.instances.clone();
+        globals = s.globals.clone();
+        root = RootSettings {
+            double_sided: Some(s.double_sided),
+            fog: Some(s.fog),
+            depth_write: Some(s.depth_write),
+            depth_test: Some(s.depth_test),
+            render_method: Some(s.render_method),
+            sort_bias: Some(s.sort_bias),
+            features: Some(s.features),
+        };
         ui = s.ui.clone();
     }
     for c in chain.iter().rev() {
@@ -1434,7 +2146,18 @@ fn build_dynamic_seeded(
             name = Some(n);
         }
         // The keys of the other kind.
-        for key in ["model", "cull"].into_iter().chain(INFO_FLAGS) {
+        for key in [
+            "model",
+            "cull",
+            "render_method",
+            "sort_bias",
+            "features",
+            "globals",
+        ]
+        .into_iter()
+        .chain(INFO_FLAGS)
+        .chain(ROOT_BOOLS)
+        {
             if is_2d && let Some(e) = doc.get(key) {
                 return Err(at(
                     e.key_span.start,
@@ -1485,6 +2208,65 @@ fn build_dynamic_seeded(
             match e.lit() {
                 Ok(Lit::Bool(b)) => flags[slot] = Some(b),
                 _ => return Err(at(e.span.start, format!("`{key}`: expected true or false"))),
+            }
+        }
+        if is_2d && let Some(sec) = doc.instances.as_ref() {
+            return Err(at(
+                sec.entry.key_span.start,
+                "`instances` is not valid in a 2D material (a per-entity value array is a 3D \
+                 feature)"
+                    .into(),
+            ));
+        }
+        for key in ROOT_BOOLS {
+            let Some(e) = doc.get(key) else { continue };
+            let v = match e.lit() {
+                Ok(Lit::Bool(b)) => b,
+                _ => return Err(at(e.span.start, format!("`{key}`: expected true or false"))),
+            };
+            match key {
+                "double_sided" => root.double_sided = Some(v),
+                "fog" => root.fog = Some(v),
+                "depth_write" => root.depth_write = Some(v),
+                _ => root.depth_test = Some(v),
+            }
+        }
+        if let Some(e) = doc.get("render_method") {
+            let lit = e.lit().map_err(|v| at(e.span.start, v.0))?;
+            root.render_method = Some(render_method(&lit).map_err(|m| at(e.span.start, m))?);
+        }
+        if let Some(e) = doc.get("sort_bias") {
+            match e.lit() {
+                Ok(Lit::Num { value, .. }) => root.sort_bias = Some(value as f32),
+                _ => return Err(at(e.span.start, "`sort_bias`: expected a number".into())),
+            }
+        }
+        if let Some(e) = doc.get("features") {
+            let lit = e.lit().map_err(|v| at(e.span.start, v.0))?;
+            root.features = Some(features(&lit).map_err(|m| at(e.span.start, m))?);
+        }
+        if let Some(e) = doc.get("globals") {
+            let lit = e.lit().map_err(|v| at(e.span.start, v.0))?;
+            let names: Vec<&Lit> = match &lit {
+                Lit::Tuple(v) => v.iter().collect(),
+                one @ Lit::Str(_) => vec![one],
+                _ => {
+                    return Err(at(
+                        e.span.start,
+                        "`globals`: expected a list of names, `(\"weather\", ..)`".into(),
+                    ));
+                }
+            };
+            for n in names {
+                let Lit::Str(n) = n else {
+                    return Err(at(
+                        e.span.start,
+                        "`globals`: the names of the `MaterialGlobals` are strings".into(),
+                    ));
+                };
+                if !globals.contains(n) {
+                    globals.push(n.clone());
+                }
             }
         }
         if let Some(sec) = doc.params.as_ref() {
@@ -1538,20 +2320,62 @@ fn build_dynamic_seeded(
         if let Some(sec) = doc.textures.as_ref() {
             for e in &sec.fields {
                 let lit = e.lit().map_err(|v| at(e.span.start, v.0))?;
-                let h = value::texture_path(&lit)
-                    .map_err(|v| at(e.span.start, v.0))?
-                    .map(|p| load_image(chain::resolve_path(&c.path, &p)));
-                match textures.iter_mut().find(|t| t.0 == e.key) {
-                    Some(t) => t.1 = h,
+                let (kind, path) = texture_entry(&lit)
+                    .map_err(|m| at(e.span.start, format!("`{}`: {m}", e.key)))?;
+                if is_2d
+                    && kind
+                        .as_ref()
+                        .is_some_and(|k| !matches!(k, TexKind::Sampled(SurfaceTextureDim::D2)))
+                {
+                    return Err(at(
+                        e.span.start,
+                        format!("`{}`: a 2D material only has `texture_2d` textures", e.key),
+                    ));
+                }
+                let h = path.map(|p| load_image(chain::resolve_path(&c.path, &p)));
+                match textures.iter_mut().find(|t| t.0.name == e.key) {
+                    Some(t) => {
+                        if let Some(k) = &kind
+                            && !k.matches(&t.0)
+                        {
+                            return Err(at(
+                                e.span.start,
+                                format!(
+                                    "`{}`: it is declared as a `{}` texture; changing the kind \
+                                     in the child is not allowed",
+                                    e.key,
+                                    t.0.storage.map_or_else(
+                                        || t.0.dim.wgsl().to_string(),
+                                        |f| format!("storage {f}")
+                                    )
+                                ),
+                            ));
+                        }
+                        if h.is_some() && t.0.storage.is_some() {
+                            return Err(at(
+                                e.span.start,
+                                format!(
+                                    "`{}`: a storage texture is written by a kernel, it has no file",
+                                    e.key
+                                ),
+                            ));
+                        }
+                        t.1 = h;
+                    }
                     None if seed.is_some() => {
                         return Err(unknown_in_graph(
                             &at,
                             e,
                             "texture",
-                            textures.iter().map(|t| t.0.as_str()),
+                            textures.iter().map(|t| t.0.name.as_str()),
                         ));
                     }
-                    None => textures.push((e.key.to_string(), h)),
+                    None => {
+                        let decl = kind
+                            .as_ref()
+                            .map_or_else(|| TextureDecl::new(e.key), |k| k.decl(e.key));
+                        textures.push((decl, h));
+                    }
                 }
             }
         }
@@ -1571,6 +2395,13 @@ fn build_dynamic_seeded(
                         ));
                     }
                     None => {
+                        if let Some(decl) = enum_decl(&lit) {
+                            let (ty, v) = decl.map_err(|m| {
+                                at(e.span.start, format!("variant `{}`: {m}", e.key))
+                            })?;
+                            variants.push((e.key.to_string(), ty, v));
+                            continue;
+                        }
                         let v = match &lit {
                             Lit::Bool(b) => MatValue::Bool(*b),
                             other => value::infer(other).map_err(|x| at(e.span.start, x.0))?,
@@ -1578,10 +2409,54 @@ fn build_dynamic_seeded(
                         if !matches!(v, MatValue::Bool(_) | MatValue::U32(_) | MatValue::I32(_)) {
                             return Err(at(
                                 e.span.start,
-                                format!("variant `{}`: expected bool, U32(..) or I32(..)", e.key),
+                                format!(
+                                    "variant `{}`: expected bool, U32(..), I32(..) or \
+                                     Enum(Default, (A, B, ..))",
+                                    e.key
+                                ),
                             ));
                         }
                         variants.push((e.key.to_string(), v.natural_type(), v));
+                    }
+                }
+            }
+        }
+        if let Some(sec) = doc.instances.as_ref() {
+            for e in &sec.fields {
+                let lit = e.lit().map_err(|v| at(e.span.start, v.0))?;
+                match instances.iter_mut().find(|p| p.0 == e.key) {
+                    Some(p) => {
+                        p.2 = value::to_typed(&lit, &p.1).map_err(|v| {
+                            at(
+                                e.span.start,
+                                format!(
+                                    "`{}`: declared {} ({}); changing the type in the child is \
+                                     not allowed",
+                                    e.key,
+                                    p.1.describe(),
+                                    v.0
+                                ),
+                            )
+                        })?;
+                    }
+                    None if seed.is_some() => {
+                        return Err(unknown_in_graph(
+                            &at,
+                            e,
+                            "instance value",
+                            instances.iter().map(|p| p.0.as_str()),
+                        ));
+                    }
+                    None => {
+                        let v = value::infer(&lit)
+                            .map_err(|v| at(e.span.start, format!("`{}`: {}", e.key, v.0)))?;
+                        if matches!(v, MatValue::Bool(_)) {
+                            return Err(at(
+                                e.span.start,
+                                format!("`{}`: an instance value cannot be a bool", e.key),
+                            ));
+                        }
+                        instances.push((e.key.to_string(), v.natural_type(), v));
                     }
                 }
             }
@@ -1630,9 +2505,15 @@ fn build_dynamic_seeded(
             i.sort_bias = b;
         }
         let [reads_scene_color, prepass, shadows, oit] = flags;
-        if let Some(s) = seed {
-            i.double_sided = s.double_sided;
+        i.double_sided = root.double_sided.unwrap_or(i.double_sided);
+        i.fog = root.fog.unwrap_or(i.fog);
+        i.depth_write = root.depth_write.unwrap_or(i.depth_write);
+        i.depth_test = root.depth_test.unwrap_or(i.depth_test);
+        i.render_method = root.render_method.unwrap_or(i.render_method);
+        if let Some(b) = root.sort_bias {
+            i.sort_bias = b;
         }
+        i.features = root.features.unwrap_or(i.features);
         i.reads_scene_color = reads_scene_color.unwrap_or(i.reads_scene_color);
         i.prepass = prepass.unwrap_or(i.prepass);
         i.shadows = shadows.unwrap_or(i.shadows);
@@ -1641,11 +2522,17 @@ fn build_dynamic_seeded(
     for (n, ty, _) in &params {
         def = def.with_param(n, ty.clone());
     }
-    for (n, _) in &textures {
-        def = def.with_texture(n);
+    for (decl, _) in &textures {
+        def = def.with_texture_decl(decl.clone());
     }
     for (n, ty, _) in &variants {
         def = def.with_variant(n, ty.clone());
+    }
+    for (n, ty, _) in &instances {
+        def = def.with_instance(n, ty.clone());
+    }
+    for g in &globals {
+        def = def.with_global(g);
     }
     def.ui = ui;
     let mut m = DynamicSurfaceMaterial::new(def)
@@ -1653,10 +2540,13 @@ fn build_dynamic_seeded(
     for (n, _, v) in params {
         m.set(&n, v)?;
     }
-    for (n, h) in textures {
-        m.set(&n, MatValue::Texture(h))?;
+    for (decl, h) in textures {
+        m.set(&decl.name, MatValue::Texture(h))?;
     }
     for (n, _, v) in variants {
+        m.set(&n, v)?;
+    }
+    for (n, _, v) in instances {
         m.set(&n, v)?;
     }
     if let Some(b) = blend {

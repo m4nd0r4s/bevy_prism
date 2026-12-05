@@ -25,7 +25,7 @@ use bevy::prelude::*;
 
 use crate::chain::{self, ChainFile};
 use crate::doc::MatDoc;
-use crate::dynamic::{DynamicAsset, DynamicSurfaceMaterial, build_dynamic_for};
+use crate::dynamic::{DynamicAsset, DynamicSurfaceMaterial, TextureDecl, build_dynamic_for};
 use crate::error::MatError;
 use crate::registry::SurfaceMaterialRegistry;
 use crate::ron_doc::MatDocEdit;
@@ -117,6 +117,35 @@ struct Field {
     name: String,
     section: Section,
     value: MatValue,
+    /// The texture's declaration in a dynamic material (cube, 3D, array and storage textures are
+    /// written around their path: `Cube("textures/sky.ktx2")`).
+    texture: Option<TextureDecl>,
+    /// The variants of an enum variant of a dynamic material: the file that declares it writes
+    /// `Enum(Medium, (Low, Medium, High))`.
+    variants: Option<&'static [(&'static str, u32)]>,
+}
+
+impl Field {
+    fn new(name: String, section: Section, value: MatValue) -> Self {
+        Self {
+            name,
+            section,
+            value,
+            texture: None,
+            variants: None,
+        }
+    }
+
+    /// `Enum(value, (variants..))` around `value`, if the field is an enum of a dynamic material.
+    fn wrap_enum(&self, value: String) -> String {
+        match self.variants {
+            Some(vs) => format!(
+                "Enum({value}, ({}))",
+                vs.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(", ")
+            ),
+            None => value,
+        }
+    }
 }
 
 fn texture_path(
@@ -136,14 +165,41 @@ fn texture_path(
 }
 
 fn write_value(server: &AssetServer, f: &Field, explicit_ints: bool) -> Result<String, MatError> {
+    if let Some(d) = &f.texture
+        && let Some(format) = d.storage
+    {
+        // A storage texture is written by a kernel: the file only declares it.
+        let wrap = if d.dim == crate::dynamic::SurfaceTextureDim::D3 {
+            "Storage3d"
+        } else {
+            "Storage"
+        };
+        return Ok(format!("{wrap}({format:?})"));
+    }
     let p = texture_path(server, &f.value, &f.name)?;
-    Ok(value::write(&f.value, explicit_ints, p.as_deref()))
+    let text = value::write(&f.value, explicit_ints, p.as_deref());
+    Ok(match f.texture.as_ref().and_then(TextureDecl::ron_wrap) {
+        Some(w) => format!("{w}({text})"),
+        None => text,
+    })
 }
 
 /// Is the value written in the file the same as `f.value`? (textures by resolved path)
 fn same_as_file(server: &AssetServer, file: &AssetPath<'_>, text: &str, f: &Field) -> bool {
     let Ok(lit) = Lit::parse(text) else {
         return false;
+    };
+    if let Some(d) = &f.texture {
+        // A declaration is not a value: a storage texture in the file is the same.
+        if d.storage.is_some() {
+            return matches!(&lit, Lit::Call(n, _) if n.starts_with("Storage"));
+        }
+    }
+    let lit = match (&lit, f.texture.as_ref().and_then(TextureDecl::ron_wrap)) {
+        (Lit::Call(n, a), Some(w)) if n == w && a.len() == 1 => a[0].clone(),
+        // The declaration of an enum: its value is the first argument.
+        (Lit::Call(n, a), _) if n == "Enum" && f.variants.is_some() && a.len() == 2 => a[0].clone(),
+        _ => lit,
     };
     match &f.value {
         MatValue::Texture(h) => match (value::texture_path(&lit), h) {
@@ -154,6 +210,21 @@ fn same_as_file(server: &AssetServer, file: &AssetPath<'_>, text: &str, f: &Fiel
             }
             _ => false,
         },
+        // A struct param: every member of the value is in the file and equal (a file that lists
+        // fewer members is rewritten whole).
+        MatValue::Struct(members) => {
+            let Lit::Struct(entries) = &lit else {
+                return false;
+            };
+            members.iter().all(|(k, v)| {
+                entries
+                    .iter()
+                    .find(|(name, _)| name == k)
+                    .is_some_and(|(_, l)| {
+                        value::to_typed(l, &v.natural_type()).is_ok_and(|p| p == *v)
+                    })
+            })
+        }
         v => {
             let ty = v.natural_type();
             let parsed = match &ty {
@@ -201,7 +272,14 @@ fn edit_file(
             None => !inherited(&f.name).is_some_and(|i| texture_eq(&i, &f.value)),
         };
         if write {
-            edit.set(f.section, &f.name, &write_value(server, f, explicit_ints)?)?;
+            let mut text = write_value(server, f, explicit_ints)?;
+            // The file that declares an enum keeps its declaration around the new value.
+            if let Some(t) = in_file
+                && matches!(Lit::parse(t), Ok(Lit::Call(n, _)) if n == "Enum")
+            {
+                text = f.wrap_enum(text);
+            }
+            edit.set(f.section, &f.name, &text)?;
             written.push(f.name.clone());
         }
     }
@@ -250,10 +328,12 @@ fn typed_fields(
         .ok_or_else(|| MatError::Other(format!("{id:?}: asset does not exist")))?;
     let fields = values
         .into_iter()
-        .map(|(name, value)| Field {
-            name: name.to_string(),
-            section: schema.field(name).map_or(Section::Params, |f| f.section),
-            value,
+        .map(|(name, value)| {
+            Field::new(
+                name.to_string(),
+                schema.field(name).map_or(Section::Params, |f| f.section),
+                value,
+            )
         })
         .collect();
     Ok((fields, entry))
@@ -278,10 +358,12 @@ fn typed_fields_any(
         .ok_or_else(|| MatError::Other(format!("{id:?}: asset does not exist")))?;
     let fields = values
         .into_iter()
-        .map(|(name, value)| Field {
-            name: name.to_string(),
-            section: schema.field(name).map_or(Section::Params, |f| f.section),
-            value,
+        .map(|(name, value)| {
+            Field::new(
+                name.to_string(),
+                schema.field(name).map_or(Section::Params, |f| f.section),
+                value,
+            )
         })
         .collect();
     Ok((fields, t.type_path))
@@ -302,16 +384,33 @@ fn dynamic_kind(id: UntypedAssetId) -> Option<MaterialKind> {
 fn dynamic_fields_of<A: DynamicAsset>(
     world: &World,
     id: UntypedAssetId,
+    declare: bool,
 ) -> Option<(Vec<Field>, DynamicSurfaceMaterial)> {
     let id = id.try_typed::<A>().ok()?;
     let m = world.resource::<Assets<A>>().get(id)?.material().clone();
+    let def = m.def().clone();
     let fields = m
         .read()
         .into_iter()
-        .map(|(name, section, value)| Field {
-            name,
-            section,
-            value,
+        .filter_map(|(name, section, value)| {
+            let mut f = Field::new(name, section, value);
+            if section == Section::Variants
+                && let Some(MatType::Enum(vs)) = def
+                    .variants
+                    .iter()
+                    .find(|v| v.name == f.name)
+                    .map(|v| &v.ty)
+            {
+                f.variants = Some(vs);
+            }
+            if section == Section::Textures {
+                f.texture = def.textures.iter().find(|t| t.name == f.name).cloned();
+                // A storage texture has no value to save; only "Save as" declares it.
+                if !declare && f.texture.as_ref().is_some_and(|t| t.storage.is_some()) {
+                    return None;
+                }
+            }
+            Some(f)
         })
         .collect();
     Some((fields, m))
@@ -320,11 +419,14 @@ fn dynamic_fields_of<A: DynamicAsset>(
 fn dynamic_fields(
     world: &World,
     id: UntypedAssetId,
+    declare: bool,
 ) -> Option<(Vec<Field>, DynamicSurfaceMaterial)> {
     match dynamic_kind(id)? {
-        MaterialKind::Mesh3d => dynamic_fields_of::<DynamicSurfaceMaterial>(world, id),
+        MaterialKind::Mesh3d => dynamic_fields_of::<DynamicSurfaceMaterial>(world, id, declare),
         #[cfg(feature = "2d")]
-        MaterialKind::Mesh2d => dynamic_fields_of::<crate::DynamicSurfaceMaterial2d>(world, id),
+        MaterialKind::Mesh2d => {
+            dynamic_fields_of::<crate::DynamicSurfaceMaterial2d>(world, id, declare)
+        }
         _ => None,
     }
 }
@@ -374,7 +476,7 @@ fn plan_save(world: &mut World, id: UntypedAssetId) -> Result<SavePlan, MatError
     })?;
     let chain = chain::read_chain_with(path.clone(), text.clone(), read)?;
     let (new, written) = if let Some(kind) = dynamic_kind(id) {
-        let (fields, _) = dynamic_fields(world, id)
+        let (fields, _) = dynamic_fields(world, id, false)
             .ok_or_else(|| MatError::Other(format!("{id:?}: asset does not exist")))?;
         let parent = parent_dynamic(&server, &chain, kind)?;
         // Without a parent, the only field that can be missing from the file is `blend` (default
@@ -430,7 +532,7 @@ pub fn save_material_as<'a>(
     let store = store(world);
     let server = world.resource::<AssetServer>().clone();
     let (head, fields, explicit) = if let Some(kind) = dynamic_kind(id) {
-        let (fields, m) = dynamic_fields(world, id)
+        let (fields, m) = dynamic_fields(world, id, true)
             .ok_or_else(|| MatError::Other(format!("{id:?}: asset does not exist")))?;
         let d = m.def();
         let mut head = format!("    shader: {:?},\n", d.shader);
@@ -451,6 +553,7 @@ pub fn save_material_as<'a>(
                 d.info.model, d.info.cull
             ));
             head.push_str(&d.info_flags_ron());
+            head.push_str(&d.globals_ron());
         }
         (head, fields, true)
     } else {
@@ -462,6 +565,7 @@ pub fn save_material_as<'a>(
         (Section::Params, "params"),
         (Section::Textures, "textures"),
         (Section::Variants, "variants"),
+        (Section::Instances, "instances"),
     ] {
         let items: Vec<&Field> = fields.iter().filter(|f| f.section == section).collect();
         if items.is_empty() {
@@ -472,7 +576,7 @@ pub fn save_material_as<'a>(
             text.push_str(&format!(
                 "        {}: {},\n",
                 f.name,
-                write_value(&server, f, explicit)?
+                f.wrap_enum(write_value(&server, f, explicit)?)
             ));
         }
         text.push_str("    ),\n");

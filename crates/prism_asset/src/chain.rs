@@ -178,6 +178,15 @@ pub fn apply_file<M: MatFields>(
         "shadows",
         "oit",
         "depth_bias",
+        "double_sided",
+        "fog",
+        "depth_write",
+        "depth_test",
+        "render_method",
+        "sort_bias",
+        "features",
+        "globals",
+        "instances",
     ] {
         if let Some(e) = doc.get(key) {
             return Err(at(

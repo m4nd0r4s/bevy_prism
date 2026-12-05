@@ -166,12 +166,12 @@ impl ErasedSurface2dSource for DynamicSurfaceMaterial2d {
             });
         }
         ErasedSurface2dDesc {
-            label: format!("{}_material2d", def.name),
+            label: format!("{}_material2d", def.module),
             bindings,
             alpha_mode,
             depth_bias: def.info.sort_bias,
-            vertex_shader: template_2d_handle(&def.name, Template2dPass::Vertex),
-            fragment_shader: template_2d_handle(&def.name, Template2dPass::Fragment),
+            vertex_shader: template_2d_handle(&def.module, Template2dPass::Vertex),
+            fragment_shader: template_2d_handle(&def.module, Template2dPass::Fragment),
             key: m.key(),
         }
     }
@@ -198,13 +198,13 @@ impl ErasedSurface2dSource for DynamicSurfaceMaterial2d {
 /// `def_id`).
 pub(crate) fn register_def_2d(world: &mut World, def: &DynamicSurfaceDef) {
     let mut defs = DynamicSurfaceMaterial2d::defs(world);
-    if defs.by_name.get(&def.name) == Some(&def.id()) {
+    if defs.by_name.get(&def.module) == Some(&def.id()) {
         return;
     }
-    if let Some(old) = defs.by_name.insert(def.name.clone(), def.id()) {
+    if let Some(old) = defs.by_name.insert(def.module.clone(), def.id()) {
         debug!(
             "dynamic 2D material `{}`: new definition (layout/config changed; {old:x} → {:x})",
-            def.name,
+            def.module,
             def.id()
         );
     }
@@ -214,10 +214,17 @@ pub(crate) fn register_def_2d(world: &mut World, def: &DynamicSurfaceDef) {
         let mut shaders = world.resource_mut::<Assets<Shader>>();
         modules.register(&mut shaders, &module, source);
     });
-    let spec = Template2dSpec::new(Template2dKind::Mesh, &def.name, &def.shader);
-    let user = world
-        .resource::<AssetServer>()
-        .load::<Shader>(spec.user_asset.clone());
+    // The user module: the file, or a copy that imports this definition's own module when two
+    // definitions share the name (prism-c9z.11).
+    let (user, user_file) = if def.module == def.name {
+        let user = world
+            .resource::<AssetServer>()
+            .load::<Shader>(def.shader.clone());
+        (user, def.shader.clone())
+    } else {
+        crate::dyn_user::register(world, def)
+    };
+    let spec = Template2dSpec::new(Template2dKind::Mesh, &def.module, &user_file);
     let already = world.get_resource::<Surface2dHooks>().is_some_and(|h| {
         h.0.iter()
             .any(|(s, _)| s.name == spec.name && s.user_asset == spec.user_asset)
@@ -238,10 +245,11 @@ pub(crate) fn register_def_2d(world: &mut World, def: &DynamicSurfaceDef) {
         register_templates_2d(world, spec, user.clone());
     }
     let mut validation = world.get_resource_or_init::<SurfaceValidation>();
-    validation.0.retain(|l| l.material != def.info.name);
+    validation.0.retain(|l| l.user != user.id());
     validation.0.push(UserModuleLayout {
         user: user.id(),
-        material: def.info.name,
+        // The name the source writes (`import prism_generated::<name>`), not the module.
+        material: crate::dynamic::intern(&def.name),
         file: def.shader.clone(),
         bindings: def.bindings(),
         globals: Vec::new(),
@@ -267,9 +275,15 @@ impl Plugin for DynamicSurfaceMaterial2dPlugin {
                 DynamicSurfaceMaterial2d,
                 DynamicMaterial2d,
             >::default())
+            .init_resource::<crate::dyn_user::DerivedUserModules>()
             .add_systems(
                 PostUpdate,
-                sync_defs::<DynamicSurfaceMaterial2d>.after(bevy::asset::AssetEventSystems),
+                (
+                    sync_defs::<DynamicSurfaceMaterial2d>.after(bevy::asset::AssetEventSystems),
+                    crate::dyn_user::sync_derived_user_modules
+                        .after(prism_shader::ShaderGateSystems)
+                        .before(prism_material::plugin::flush_pending_templates),
+                ),
             );
         crate::hot::track_material::<DynamicSurfaceMaterial2d>(app);
         // Debug (prism-0cz.42): toggling it re-specializes the dynamic 2D materials too.

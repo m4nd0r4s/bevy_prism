@@ -1,0 +1,18 @@
+// Every kind of data a dynamic material declares (tests/mat_save.rs, prism-c9z.10): the layout
+// of a material with instances, globals, textures of every kind, an enum and the root keys.
+(
+    shader: "materials/dd_all.wesl",
+    features: (clearcoat),
+    double_sided: true,
+    fog: false,
+    globals: ("dd_wind"),
+    params: ( roughness: 0.5, m: Mat4((1.0, 0.0, 0.0, 0.0), (0.0, 1.0, 0.0, 0.0), (0.0, 0.0, 1.0, 0.0), (0.0, 0.0, 0.0, 1.0)) ),
+    textures: (
+        env: Cube(None),
+        vol: D3(None),
+        layers: D2Array(None),
+        field: Storage("rgba8unorm"),
+    ),
+    variants: ( quality: Enum(Medium, (Low, Medium, High)), fast: true ),
+    instances: ( wet: 0.25, shade: (1.0, 1.0, 1.0, 1.0) ),
+)

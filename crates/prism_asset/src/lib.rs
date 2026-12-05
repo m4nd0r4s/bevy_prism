@@ -49,6 +49,8 @@
 
 pub mod chain;
 pub mod doc;
+pub mod dyn_instance;
+mod dyn_user;
 pub mod dynamic;
 #[cfg(feature = "2d")]
 pub mod dynamic2d;
@@ -65,9 +67,10 @@ pub mod ron_doc;
 pub mod save;
 pub mod value;
 
+pub use dyn_instance::DynamicInstance;
 pub use dynamic::{
-    DefConflict, DynamicAsset, DynamicDefs, DynamicMaterial3d, DynamicSurfaceDef,
-    DynamicSurfaceMaterial, DynamicSurfaceMaterialPlugin, GraphSeed,
+    DynamicAsset, DynamicDefs, DynamicMaterial3d, DynamicSurfaceDef, DynamicSurfaceMaterial,
+    DynamicSurfaceMaterialPlugin, GraphSeed, SurfaceTextureDim, TextureDecl,
 };
 #[cfg(feature = "2d")]
 pub use dynamic2d::{
@@ -100,8 +103,10 @@ pub use value::{Changed, MatFields, MatSchema, MatType, MatValue, Section};
 
 /// What you need to load materials from files.
 pub mod prelude {
+    pub use crate::dyn_instance::DynamicInstance;
     pub use crate::dynamic::{
         DynamicMaterial3d, DynamicSurfaceDef, DynamicSurfaceMaterial, DynamicSurfaceMaterialPlugin,
+        SurfaceTextureDim,
     };
     #[cfg(feature = "2d")]
     pub use crate::dynamic2d::{
