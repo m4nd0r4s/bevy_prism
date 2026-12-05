@@ -80,7 +80,7 @@ pub use error::MatError;
 #[cfg(feature = "graph")]
 pub use graph::{
     GraphDiagnostics, GraphRegistry, NodeLibrary, NodeLibrarySettings, NodesSidecar, PgraphPlugin,
-    RescanNodeRoots,
+    RescanNodeRoots, reseed_material, swap_materials,
 };
 pub use hot::{
     HotReloadSettings, HotReloadStats, LoadLog, MatHotReloadPlugin, MaterialReloaded,

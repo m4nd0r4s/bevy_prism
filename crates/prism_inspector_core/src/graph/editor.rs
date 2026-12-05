@@ -18,14 +18,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use bevy::prelude::Message;
+use prism_asset::GraphSeed;
 use prism_nodes::edit::{
     self, Accepts, InPort, OutPort, PaletteItem, Types, input_ports, output_ports, wire_from,
     would_cycle,
 };
 use prism_nodes::{
-    CompileOptions, Compiled, Dependency, Graph, GraphDiagnostic, GraphStore, Group, Lit,
-    NodeLibrary, Op, Port, Ty, Wire, code, compile, parse, type_check, write,
+    Comment, CompileOptions, Compiled, Dependency, Graph, GraphDiagnostic, GraphStore, Group, Kind,
+    LightModule, Lit, NodeLibrary, Op, Port, Property, Settings, Ty, Wire, code, compile,
+    layout_properties, parse, route_through_custom, type_check, write,
 };
+
+use prism_nodes::fragment;
 
 use crate::history::History;
 
@@ -188,6 +192,183 @@ pub enum NodesPanelCommand {
     SelectAll,
     /// Clears the selection.
     ClearSelection,
+
+    // -- Session G6 ---------------------------------------------------------------------------
+    /// Sets or clears the label of a node (it names the variable and is the node's title).
+    SetLabel {
+        /// The node.
+        node: String,
+        /// The label (`None` or empty clears it).
+        label: Option<String>,
+    },
+    /// Replaces the op of a node with another of the same kind: the mask of a `Swizzle`, the
+    /// condition of a `StaticSwitch`, the property an enum switch reads, an `Input` field. The
+    /// wires stay.
+    SetOp {
+        /// The node.
+        node: String,
+        /// The new op (same variant as the old one).
+        op: Op,
+    },
+    /// **Promote to property**: a `Const` node becomes a `Param` (the layout changes once); with a
+    /// `port`, the inline constant of that input becomes a new `Property` node wired into it.
+    Promote {
+        /// The node.
+        node: String,
+        /// The input whose inline constant is promoted, or `None` for the `Const` node itself.
+        port: Option<String>,
+    },
+    /// Adds a property at the end of the list (a new layout).
+    AddProperty {
+        /// The property.
+        property: Box<Property>,
+    },
+    /// Removes a property. The nodes that read it keep their op and show `graph::property`.
+    RemoveProperty {
+        /// Its name.
+        name: String,
+    },
+    /// Renames a property and every node that names it.
+    RenameProperty {
+        /// The old name.
+        from: String,
+        /// The new name.
+        to: String,
+    },
+    /// Replaces a property in place (retype it, change its default, its range, its variants).
+    /// A change of the default alone is a value edit: it reaches the material with no new
+    /// pipeline.
+    SetProperty {
+        /// The property to replace.
+        name: String,
+        /// What it becomes.
+        property: Box<Property>,
+        /// `false` while a slider is being dragged: the whole drag is one undo step.
+        is_final: bool,
+    },
+    /// Replaces the graph's settings (model, blend, cull, features, the root keys).
+    SetSettings {
+        /// The settings.
+        settings: Box<Settings>,
+        /// `false` while a slider is being dragged.
+        is_final: bool,
+    },
+    /// Sets the graph's `name` (the module is `prism_generated::<name>`).
+    SetName {
+        /// The name.
+        name: String,
+    },
+    /// Copies the selected nodes (see [`Outcome::Copied`]).
+    Copy,
+    /// Copies the selected nodes and deletes them (one undo step).
+    Cut,
+    /// Pastes a fragment: `text` (or what the app's clipboard holds) with its top left corner at
+    /// `at` (or at the selection's right).
+    Paste {
+        /// The fragment; `None` reads the editor's clipboard.
+        text: Option<String>,
+        /// Canvas position.
+        at: Option<(f32, f32)>,
+    },
+    /// Copies the selection and pastes it 24 units down and to the right.
+    Duplicate,
+    /// Changes a group (a title, a color; `Some(None)` clears the color).
+    SetGroup {
+        /// The group's index in the graph's list.
+        index: usize,
+        /// The new title.
+        title: Option<String>,
+        /// The new color (`#5b8def`).
+        color: Option<Option<String>>,
+    },
+    /// Removes a group (its nodes stay).
+    Ungroup {
+        /// The group's index.
+        index: usize,
+    },
+    /// Adds a sticky note.
+    AddComment {
+        /// Canvas position.
+        at: (f32, f32),
+        /// Canvas size.
+        size: (f32, f32),
+        /// Text.
+        text: String,
+    },
+    /// Edits a sticky note.
+    SetComment {
+        /// The note's index.
+        index: usize,
+        /// New text.
+        text: Option<String>,
+        /// New position.
+        at: Option<(f32, f32)>,
+        /// New size.
+        size: Option<(f32, f32)>,
+        /// `false` while it is being dragged or resized: the whole gesture is one undo step.
+        is_final: bool,
+    },
+    /// Removes a sticky note.
+    DeleteComment {
+        /// The note's index.
+        index: usize,
+    },
+    /// Selects a group (its frame is selected, not its nodes) or nothing.
+    SelectGroup {
+        /// The group's index.
+        index: Option<usize>,
+    },
+    /// Selects a sticky note or nothing.
+    SelectComment {
+        /// The note's index.
+        index: Option<usize>,
+    },
+    /// Inserts a `Reroute` into the wire that ends at `to` (a double click on a wire).
+    InsertReroute {
+        /// The input the wire ends at.
+        to: Target,
+        /// Canvas position of the new node.
+        at: (f32, f32),
+    },
+    /// The fix of a `graph::stage` error: routes the value of `node` into the light chains through
+    /// `SurfaceOutput.custom` (proposal §3.5).
+    RouteThroughCustom {
+        /// The node the error names.
+        node: String,
+    },
+    /// Creates a new, empty surface graph (with its `SurfaceOutput`) as `path` and opens it. It
+    /// has no file until it is saved.
+    New {
+        /// The asset path (`materials/stripes.pgraph`).
+        path: String,
+    },
+    /// Writes the current graph to its file (canonical text, atomic, the echo of the file watcher
+    /// is ignored).
+    Save,
+    /// Writes the current graph to a new path and shows that copy.
+    SaveAs {
+        /// The new asset path.
+        path: String,
+    },
+    /// Applies the compile that waits for its debounce now.
+    FlushCompile,
+    /// Pauses or resumes applying structural edits to the running material (the "pause compile"
+    /// toggle, proposal §9.1 answer 15).
+    SetPaused {
+        /// Paused.
+        paused: bool,
+    },
+}
+
+/// What a save wrote.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Saved {
+    /// The asset path written.
+    pub path: String,
+    /// The canonical text that was written.
+    pub text: String,
+    /// The file held comments that the canonical text does not have.
+    pub dropped_comments: bool,
 }
 
 /// What a command did.
@@ -197,6 +378,10 @@ pub enum Outcome {
     Done,
     /// Done: the id of the node that was added.
     Added(String),
+    /// Done: the text that was copied (the app puts it on the clipboard).
+    Copied(String),
+    /// Done: these nodes were pasted.
+    Pasted(Vec<String>),
     /// Nothing happened, and why (a wire that would loop, a port that does not exist).
     Rejected(String),
     /// There is no open graph for the command.
@@ -210,12 +395,27 @@ pub struct Selection {
     pub nodes: BTreeSet<String>,
     /// Wires, by the input they end at.
     pub wires: BTreeSet<Target>,
+    /// A group's frame, by index (cleared by any edit that could move the indices).
+    pub group: Option<usize>,
+    /// A sticky note, by index.
+    pub comment: Option<usize>,
 }
 
 impl Selection {
     /// Nothing selected.
     pub fn is_empty(&self) -> bool {
-        self.nodes.is_empty() && self.wires.is_empty()
+        self.nodes.is_empty()
+            && self.wires.is_empty()
+            && self.group.is_none()
+            && self.comment.is_none()
+    }
+
+    /// Only nodes and wires (what a command that replaces the selection starts from).
+    pub fn of_nodes(nodes: BTreeSet<String>) -> Self {
+        Self {
+            nodes,
+            ..Self::default()
+        }
     }
 }
 
@@ -228,6 +428,9 @@ pub struct Pending {
     pub graph: Graph,
     /// What the compiler made of it.
     pub compiled: Compiled,
+    /// The material's layout and defaults that the graph describes (`None` for a graph that does
+    /// not own a layout: a host, a subgraph, a light graph, or a layout that does not build).
+    pub seed: Option<GraphSeed>,
 }
 
 /// What a command needs to know besides the graph: the node library and the files that graphs
@@ -241,6 +444,9 @@ pub struct EditEnv {
     pub files: BTreeMap<String, Arc<Graph>>,
     /// Every subgraph under the asset roots (what the palette offers, prism-c9z.46).
     pub subgraphs: BTreeMap<String, Arc<Graph>>,
+    /// The hand-written light modules the open graph names (`light: Wesl(path)`), by asset path
+    /// (prism-c9z.59).
+    pub light_modules: BTreeMap<String, LightModule>,
 }
 
 /// One graph being edited.
@@ -273,6 +479,24 @@ pub struct Session {
     pub applied: Option<u64>,
     /// How many times a shader was replaced.
     pub applies: u64,
+    /// The layout and defaults last put into the materials that use this graph.
+    pub applied_seed: Option<GraphSeed>,
+    /// How many times the materials' layout or defaults were replaced.
+    pub layout_applies: u64,
+    /// Editor clock (seconds) of the last change that waits to be applied: the debounce counts
+    /// from it.
+    pub changed_at: f32,
+    /// Apply the waiting compile at the next `ApplyGraph`, whatever the debounce says.
+    pub flush: bool,
+    /// The last good compile (what the Code view shows): the generated module and its source map.
+    pub good: Option<Arc<Compiled>>,
+    /// The graph has a file (it was read from one or saved to one).
+    pub has_file: bool,
+    /// The file the graph was read from held `//` comments, which the canonical writer drops: the
+    /// first save says so once.
+    pub comments_in_file: bool,
+    /// A message for the Save line (what the last save did, the one-time notice).
+    pub notice: Option<String>,
     pending: Option<Pending>,
 }
 
@@ -294,18 +518,32 @@ impl Session {
             compile_ms: 0.0,
             applied: None,
             applies: 0,
+            applied_seed: None,
+            layout_applies: 0,
+            changed_at: 0.0,
+            flush: false,
+            good: None,
+            has_file: false,
+            comments_in_file: false,
+            notice: None,
             pending: None,
         }
     }
 
-    /// The graph differs from the file it was read from.
+    /// The graph differs from the file it was read from, or has no file yet.
     pub fn dirty(&self) -> bool {
-        self.graph != self.saved
+        !self.has_file || self.graph != self.saved
     }
 
-    /// Declares the graph saved (G6's Save calls it after the write).
+    /// Declares the graph saved (Save calls it after the write).
     pub fn mark_saved(&mut self) {
         self.saved = self.graph.clone();
+        self.has_file = true;
+    }
+
+    /// The text a save writes: the canonical text of the graph as edited.
+    pub fn canonical_text(&self) -> String {
+        write(&self.graph)
     }
 
     /// Undo and redo steps available.
@@ -398,56 +636,44 @@ impl Session {
     /// the result for `ApplyGraph`.
     fn recompile(&mut self, env: &EditEnv) {
         let start = std::time::Instant::now();
-        let text = write(&self.graph);
-        let store = store_for(&self.graph, env, Some(&self.path));
-        match parse(&text) {
-            Ok(read) => {
-                let compiled = compile(
-                    &read,
-                    &env.library,
-                    &CompileOptions {
-                        path: self.path.clone(),
-                        store: store.clone(),
-                        ..Default::default()
-                    },
-                );
-                let (types, type_diags) = type_check(&read, &env.library, &store);
-                self.types = types;
-                self.diagnostics = compiled.diagnostics.clone();
-                // Type errors on nodes no output reads (a compile skips them): the node is red as
-                // soon as the wire is made.
-                for mut d in type_diags {
-                    if d.code == code::TYPE
-                        && d.is_error()
-                        && !self
-                            .diagnostics
-                            .iter()
-                            .any(|x| x.node == d.node && x.port == d.port && x.code == d.code)
-                    {
-                        d.attach_source(&self.path, &text);
-                        self.diagnostics.push(d);
-                    }
-                }
-                self.ok = compiled.ok();
+        match compile_full(&self.path, &self.graph, env) {
+            Ok(full) => {
+                self.types = full.types;
+                self.diagnostics = full.diagnostics;
+                self.ok = full.pending.compiled.ok();
                 if self.ok {
-                    self.key = Some(compiled.key);
+                    self.key = Some(full.pending.compiled.key);
+                    self.good = Some(Arc::new(full.pending.compiled.clone()));
                 }
-                self.pending = Some(Pending {
-                    text: text.clone(),
-                    graph: read,
-                    compiled,
-                });
+                if self.applied_seed.is_none() {
+                    // The first compile of an open graph: this is what the file holds, and so what
+                    // a material loaded from it starts with.
+                    self.applied_seed = full.pending.seed.clone();
+                }
+                self.text = full.text;
+                self.pending = Some(full.pending);
             }
-            Err(e) => {
+            Err((text, d)) => {
                 self.types = Types::new();
-                self.diagnostics = vec![e.diagnostic(&self.path, &text)];
+                self.diagnostics = vec![d];
                 self.ok = false;
                 self.pending = None;
+                self.text = text;
             }
         }
-        self.text = text;
         self.compiles += 1;
         self.compile_ms = start.elapsed().as_secs_f32() * 1000.0;
+    }
+
+    /// [`recompile`](Self::recompile) for the app (a graph this one uses changed).
+    pub(crate) fn recompile_now(&mut self, env: &EditEnv) {
+        self.recompile(env);
+        self.revision += 1;
+    }
+
+    /// The compile waiting for `ApplyGraph`, without taking it.
+    pub(crate) fn pending_ref(&self) -> Option<&Pending> {
+        self.pending.as_ref()
     }
 
     fn prune_selection(&mut self) {
@@ -461,8 +687,109 @@ impl Session {
     }
 }
 
+/// What compiling a graph gave: the canonical text, the compile, the types and every diagnostic.
+struct Full {
+    text: String,
+    pending: Pending,
+    types: Types,
+    diagnostics: Vec<GraphDiagnostic>,
+}
+
+/// Writes `graph` canonically, reads it back (every node then knows its line) and compiles it
+/// with the library and the files it names. `Err` is the text and the diagnostic of a canonical
+/// text that does not read back (a bug, or a name the format cannot hold).
+fn compile_full(
+    path: &str,
+    graph: &Graph,
+    env: &EditEnv,
+) -> Result<Full, (String, GraphDiagnostic)> {
+    let text = write(graph);
+    let store = store_for(graph, env, Some(path));
+    let read = match parse(&text) {
+        Ok(r) => r,
+        Err(e) => {
+            let d = e.diagnostic(path, &text);
+            return Err((text, d));
+        }
+    };
+    let compiled = compile(
+        &read,
+        &env.library,
+        &CompileOptions {
+            path: path.to_string(),
+            store: store.clone(),
+            ..Default::default()
+        },
+    );
+    let (types, type_diags) = type_check(&read, &env.library, &store);
+    let mut diagnostics = compiled.diagnostics.clone();
+    // Type errors on nodes no output reads (a compile skips them): the node is red as soon as the
+    // wire is made.
+    for mut d in type_diags {
+        if d.code == code::TYPE
+            && d.is_error()
+            && !diagnostics
+                .iter()
+                .any(|x| x.node == d.node && x.port == d.port && x.code == d.code)
+        {
+            d.attach_source(path, &text);
+            diagnostics.push(d);
+        }
+    }
+    let seed = layout_seed(&read, &store, path);
+    Ok(Full {
+        pending: Pending {
+            text: text.clone(),
+            graph: read,
+            compiled,
+            seed,
+        },
+        text,
+        types,
+        diagnostics,
+    })
+}
+
+/// The compile of a graph that is not open in the editor (a user of an edited subgraph).
+pub(crate) fn compile_graph(
+    path: &str,
+    graph: &Graph,
+    env: &EditEnv,
+) -> Option<(String, Pending, Types)> {
+    compile_full(path, graph, env)
+        .ok()
+        .map(|f| (f.text, f.pending, f.types))
+}
+
+/// The layout and defaults of the material `graph` describes: its properties (with the ones of a
+/// shared light graph), as the loader reads them. `None` for what is not a material.
+fn layout_seed(graph: &Graph, store: &GraphStore, path: &str) -> Option<GraphSeed> {
+    if graph.host.is_some() || !matches!(graph.kind, Kind::Surface) {
+        return None;
+    }
+    let mut g = graph.clone();
+    g.properties = layout_properties(graph, store, path).ok()?;
+    GraphSeed::from_graph(&g, path).ok()
+}
+
+/// Does `text` have a `//` or `/* */` comment outside its strings (what a canonical rewrite drops)?
+pub fn has_comments(text: &str) -> bool {
+    let b = text.as_bytes();
+    let (mut i, mut in_str) = (0, false);
+    while i < b.len() {
+        match b[i] {
+            b'\\' if in_str => i += 1,
+            b'"' => in_str = !in_str,
+            b'/' if !in_str && matches!(b.get(i + 1), Some(b'/' | b'*')) => return true,
+            _ => {}
+        }
+        i += 1;
+    }
+    false
+}
+
 /// The graphs `graph` names (subgraphs, a shared light graph), found in the open sessions' edits
-/// first and the index of files after. A `.wesl` light module is not read by the editor.
+/// first and the index of files after, and the hand-written light modules it names.
 fn store_for(graph: &Graph, env: &EditEnv, skip: Option<&str>) -> GraphStore {
     let mut store = GraphStore::new();
     let mut tried: BTreeSet<Dependency> = BTreeSet::new();
@@ -477,11 +804,18 @@ fn store_for(graph: &Graph, env: &EditEnv, skip: Option<&str>) -> GraphStore {
         }
         for dep in missing {
             tried.insert(dep.clone());
-            if let Dependency::Graph(p) = &dep
-                && skip != Some(p.as_str())
-                && let Some(g) = env.files.get(p)
-            {
-                store.insert(p, (**g).clone());
+            match &dep {
+                Dependency::Graph(p) if skip != Some(p.as_str()) => {
+                    if let Some(g) = env.files.get(p) {
+                        store.insert(p, (**g).clone());
+                    }
+                }
+                Dependency::LightModule(p) => {
+                    if let Some(m) = env.light_modules.get(p) {
+                        store.insert_light_module(m.clone());
+                    }
+                }
+                Dependency::Graph(_) => {}
             }
         }
     }
@@ -489,7 +823,7 @@ fn store_for(graph: &Graph, env: &EditEnv, skip: Option<&str>) -> GraphStore {
 
 /// The graphs being edited and what the canvas shows (see [`graph`](crate::graph)). A Bevy resource;
 /// the tests use it directly through [`GraphEditor::apply`].
-#[derive(bevy::prelude::Resource, Default)]
+#[derive(bevy::prelude::Resource)]
 pub struct GraphEditor {
     sessions: BTreeMap<String, Session>,
     current: Option<String>,
@@ -499,6 +833,38 @@ pub struct GraphEditor {
     pub last: Option<Outcome>,
     /// Why the last `Open` failed.
     pub error: Option<String>,
+    /// Structural edits wait this long (seconds, editor clock) after the last change before they
+    /// reach the running material (proposal §9.1 answer 15: 150 to 200 ms).
+    pub debounce_secs: f32,
+    /// "Pause compile": nothing structural reaches the material while it is on (the graph still
+    /// compiles, so the Problems list and the badges follow).
+    pub paused: bool,
+    /// The editor's clock in seconds (the app advances it; a test sets it).
+    pub clock: f32,
+    /// What the last `Copy` or `Cut` put on the clipboard (the app writes it to the system's).
+    pub copied: Option<String>,
+    /// Text a `Paste` without text reads, when the app has no system clipboard to ask.
+    pub clipboard: String,
+}
+
+/// The default debounce of structural edits (seconds).
+pub const DEBOUNCE_SECS: f32 = 0.175;
+
+impl Default for GraphEditor {
+    fn default() -> Self {
+        Self {
+            sessions: BTreeMap::new(),
+            current: None,
+            generation: 0,
+            last: None,
+            error: None,
+            debounce_secs: DEBOUNCE_SECS,
+            paused: false,
+            clock: 0.0,
+            copied: None,
+            clipboard: String::new(),
+        }
+    }
 }
 
 impl GraphEditor {
@@ -537,11 +903,15 @@ impl GraphEditor {
         self.generation += 1;
     }
 
-    /// Reads `text` as the graph `path` and opens it.
+    /// Reads `text` as the graph `path` (a file that exists) and opens it.
     pub fn open_text(&mut self, path: &str, text: &str, env: &EditEnv) -> Result<(), String> {
         match parse(text) {
             Ok(g) => {
                 self.open(path, g, env);
+                if let Some(s) = self.sessions.get_mut(path) {
+                    s.has_file = true;
+                    s.comments_in_file = has_comments(text);
+                }
                 self.error = None;
                 Ok(())
             }
@@ -553,10 +923,67 @@ impl GraphEditor {
         }
     }
 
+    /// Saves the current graph: `write(path, text)` is given the canonical text and the path (the
+    /// graph's own, or `as_path`). A graph saved under a new path becomes a new session (a copy,
+    /// compiled, shown); the old one stays open. Afterwards the graph is not dirty, and the
+    /// session's [`notice`](Session::notice) says what happened (once: a file that had comments
+    /// says they were dropped).
+    pub fn save(
+        &mut self,
+        as_path: Option<&str>,
+        env: &EditEnv,
+        write: &mut dyn FnMut(&str, &str) -> Result<(), String>,
+    ) -> Result<Saved, String> {
+        let Some(s) = self.current_mut() else {
+            return Err("there is no graph to save".into());
+        };
+        let text = s.canonical_text();
+        let path = as_path.map_or_else(|| s.path.clone(), str::to_string);
+        write(&path, &text)?;
+        let dropped = s.comments_in_file && as_path.is_none_or(|p| p == s.path);
+        if as_path.is_none_or(|p| p == s.path) {
+            s.mark_saved();
+            s.comments_in_file = false;
+            s.notice = Some(if dropped {
+                format!(
+                    "Saved {path}. The comments (`//`) of the file were dropped: the graph is \
+                     written in canonical form; use the sticky notes (`comments:`) instead"
+                )
+            } else {
+                format!("Saved {path}")
+            });
+        } else {
+            let graph = s.graph.clone();
+            let mut copy = Session::new(&path, graph);
+            copy.recompile(env);
+            copy.mark_saved();
+            copy.notice = Some(format!("Saved as {path}"));
+            self.sessions.insert(path.clone(), copy);
+            self.current = Some(path.clone());
+        }
+        self.generation += 1;
+        Ok(Saved {
+            path,
+            text,
+            dropped_comments: dropped,
+        })
+    }
+
     /// Runs one command on the current graph.
     pub fn apply(&mut self, cmd: NodesPanelCommand, env: &EditEnv) -> Outcome {
+        let before = self.current().map(|s| s.compiles);
         let out = self.apply_inner(cmd, env);
+        let clock = self.clock;
+        if let Some(s) = self.current_mut()
+            && Some(s.compiles) != before
+        {
+            // A change that compiled something starts the debounce again.
+            s.changed_at = clock;
+        }
         self.generation += 1;
+        if let Outcome::Copied(t) = &out {
+            self.copied = Some(t.clone());
+        }
         self.last = Some(out.clone());
         out
     }
@@ -568,6 +995,39 @@ impl GraphEditor {
             C::OpenGraph { path, graph } => {
                 self.open(&path, *graph, env);
                 Outcome::Done
+            }
+            C::New { path } => {
+                let mut g = Graph::new(&prism_nodes::default_name(&path), Kind::Surface);
+                g.nodes
+                    .push(prism_nodes::Node::new("out", Op::SurfaceOutput).at(400.0, 0.0));
+                self.open(&path, g, env);
+                Outcome::Done
+            }
+            // Written by the app's save system (it owns the file store): see `GraphEditor::save`.
+            C::Save | C::SaveAs { .. } => Outcome::Done,
+            C::SetPaused { paused } => {
+                self.paused = paused;
+                Outcome::Done
+            }
+            C::FlushCompile => {
+                if let Some(s) = self.current_mut() {
+                    s.flush = true;
+                }
+                Outcome::Done
+            }
+            C::Paste { text: None, at } => {
+                let text = self.clipboard.clone();
+                match self.current_mut() {
+                    Some(s) => Self::on_session(
+                        s,
+                        C::Paste {
+                            text: Some(text),
+                            at,
+                        },
+                        env,
+                    ),
+                    None => Outcome::NoGraph,
+                }
             }
             C::Show { path } => {
                 if self.sessions.contains_key(&path) {
@@ -714,35 +1174,7 @@ impl GraphEditor {
                 Outcome::Done
             }
             C::Delete { nodes, wires } => {
-                let changed = s.edit(true, |g| {
-                    let mut any = false;
-                    for t in &wires {
-                        any |= remove_wire(g, t);
-                    }
-                    if !nodes.is_empty() {
-                        let gone: BTreeSet<&String> = nodes.iter().collect();
-                        let before = g.nodes.len();
-                        g.nodes.retain(|n| !gone.contains(&n.id));
-                        any |= g.nodes.len() != before;
-                        for n in &mut g.nodes {
-                            let b = n.inputs.0.len();
-                            n.inputs.0.retain(|p| match &p.wire {
-                                Wire::From(src, _) => !gone.contains(src),
-                                Wire::Const(_) => true,
-                            });
-                            any |= n.inputs.0.len() != b;
-                        }
-                        for gr in &mut g.groups {
-                            gr.nodes.retain(|n| !gone.contains(n));
-                        }
-                        g.groups.retain(|gr| !gr.nodes.is_empty());
-                    }
-                    any
-                });
-                if changed {
-                    s.prune_selection();
-                    s.recompile(env);
-                }
+                Self::delete(s, &nodes, &wires, env);
                 Outcome::Done
             }
             C::Group { nodes, title } => {
@@ -805,10 +1237,7 @@ impl GraphEditor {
                         }
                     }
                 } else {
-                    s.selection = Selection {
-                        nodes: nodes.into_iter().collect(),
-                        wires: BTreeSet::new(),
-                    };
+                    s.selection = Selection::of_nodes(nodes.into_iter().collect());
                 }
                 s.revision += 1;
                 Outcome::Done
@@ -822,18 +1251,16 @@ impl GraphEditor {
                     }
                 } else {
                     s.selection = Selection {
-                        nodes: BTreeSet::new(),
                         wires: wires.into_iter().collect(),
+                        ..Selection::default()
                     };
                 }
                 s.revision += 1;
                 Outcome::Done
             }
             C::SelectAll => {
-                s.selection = Selection {
-                    nodes: s.graph.nodes.iter().map(|n| n.id.clone()).collect(),
-                    wires: BTreeSet::new(),
-                };
+                s.selection =
+                    Selection::of_nodes(s.graph.nodes.iter().map(|n| n.id.clone()).collect());
                 s.revision += 1;
                 Outcome::Done
             }
@@ -842,9 +1269,418 @@ impl GraphEditor {
                 s.revision += 1;
                 Outcome::Done
             }
-            C::Open { .. } | C::OpenGraph { .. } | C::Show { .. } | C::Close { .. } => {
+
+            C::SetLabel { node, label } => {
+                if s.graph.node(&node).is_none() {
+                    return Outcome::Rejected(format!("the graph has no node `{node}`"));
+                }
+                let label = label.filter(|l| !l.trim().is_empty());
+                let changed = s.edit(true, |g| {
+                    let Some(n) = g.nodes.iter_mut().find(|n| n.id == node) else {
+                        return false;
+                    };
+                    let c = n.label != label;
+                    n.label = label;
+                    c
+                });
+                if changed {
+                    s.recompile(env);
+                }
+                Outcome::Done
+            }
+            C::SetOp { node, op } => {
+                let Some(n) = s.graph.node(&node) else {
+                    return Outcome::Rejected(format!("the graph has no node `{node}`"));
+                };
+                if std::mem::discriminant(&n.op) != std::mem::discriminant(&op) {
+                    return Outcome::Rejected(format!(
+                        "`{node}` is a `{}`: its op can only be replaced by another `{}`",
+                        n.op.name(),
+                        n.op.name()
+                    ));
+                }
+                if let Op::Swizzle(mask) = &op
+                    && let Err(e) = valid_swizzle(mask)
+                {
+                    return Outcome::Rejected(e);
+                }
+                if let Op::StaticSwitch(cond) = &op
+                    && cond.trim().is_empty()
+                {
+                    return Outcome::Rejected("a static switch needs a condition".into());
+                }
+                let changed = s.edit(true, |g| {
+                    let Some(n) = g.nodes.iter_mut().find(|n| n.id == node) else {
+                        return false;
+                    };
+                    let c = n.op != op;
+                    n.op = op;
+                    c
+                });
+                if changed {
+                    s.recompile(env);
+                }
+                Outcome::Done
+            }
+            C::Promote { node, port } => {
+                let mut result = Err(String::new());
+                let changed = s.edit(true, |g| {
+                    result = edit::promote(g, &node, port.as_deref());
+                    result.is_ok()
+                });
+                match result {
+                    Ok(name) if changed => {
+                        s.recompile(env);
+                        Outcome::Added(name)
+                    }
+                    Ok(_) => Outcome::Done,
+                    Err(e) => Outcome::Rejected(e),
+                }
+            }
+            C::AddProperty { property } => {
+                if let Err(e) = edit::valid_property_name(property.name()) {
+                    return Outcome::Rejected(e);
+                }
+                if s.graph.property(property.name()).is_some() {
+                    return Outcome::Rejected(format!(
+                        "the graph already has a property `{}`",
+                        property.name()
+                    ));
+                }
+                let name = property.name().to_string();
+                s.edit(true, |g| {
+                    g.properties.push(*property);
+                    true
+                });
+                s.recompile(env);
+                Outcome::Added(name)
+            }
+            C::RemoveProperty { name } => {
+                if s.graph.property(&name).is_none() {
+                    return Outcome::Rejected(format!("the graph has no property `{name}`"));
+                }
+                s.edit(true, |g| {
+                    g.properties.retain(|p| p.name() != name);
+                    true
+                });
+                s.recompile(env);
+                Outcome::Done
+            }
+            C::RenameProperty { from, to } => {
+                let mut result = Ok(());
+                let changed = s.edit(true, |g| {
+                    result = edit::rename_property(g, &from, &to);
+                    result.is_ok() && from != to
+                });
+                match result {
+                    Ok(()) => {
+                        if changed {
+                            s.recompile(env);
+                        }
+                        Outcome::Done
+                    }
+                    Err(e) => Outcome::Rejected(e),
+                }
+            }
+            C::SetProperty {
+                name,
+                property,
+                is_final,
+            } => {
+                let Some(i) = s.graph.properties.iter().position(|p| p.name() == name) else {
+                    return Outcome::Rejected(format!("the graph has no property `{name}`"));
+                };
+                if property.name() != name {
+                    return Outcome::Rejected(
+                        "`SetProperty` keeps the name: use `RenameProperty`".into(),
+                    );
+                }
+                let changed = s.edit(is_final, |g| {
+                    let c = g.properties[i] != *property;
+                    g.properties[i] = *property;
+                    c
+                });
+                if changed {
+                    s.recompile(env);
+                }
+                Outcome::Done
+            }
+            C::SetSettings { settings, is_final } => {
+                let changed = s.edit(is_final, |g| {
+                    let c = g.settings != *settings;
+                    g.settings = *settings;
+                    c
+                });
+                if changed {
+                    s.recompile(env);
+                }
+                Outcome::Done
+            }
+            C::SetName { name } => {
+                if let Err(e) = edit::valid_property_name(&name) {
+                    return Outcome::Rejected(e.replace("a valid name", "a valid graph name"));
+                }
+                let changed = s.edit(true, |g| {
+                    let c = g.name != name;
+                    g.name = name;
+                    c
+                });
+                if changed {
+                    s.recompile(env);
+                }
+                Outcome::Done
+            }
+            C::Copy | C::Cut => {
+                let ids = s.selection.nodes.clone();
+                let Some(text) = fragment::copy_fragment(&s.graph, &ids) else {
+                    return Outcome::Rejected(
+                        "nothing to copy: select nodes (outputs are not copied)".into(),
+                    );
+                };
+                if matches!(cmd, C::Cut) {
+                    let gone: Vec<String> = ids
+                        .into_iter()
+                        .filter(|id| s.graph.node(id).is_some_and(|n| !n.op.is_output()))
+                        .collect();
+                    Self::delete(s, &gone, &[], env);
+                }
+                Outcome::Copied(text)
+            }
+            C::Paste { text, at } => {
+                let Some(text) = text else {
+                    return Outcome::Rejected("there is nothing to paste".into());
+                };
+                let frag = match fragment::read_fragment(&text) {
+                    Ok(f) => f,
+                    Err(e) => return Outcome::Rejected(e),
+                };
+                let at = at.unwrap_or_else(|| s.paste_point());
+                let mut pasted = fragment::Pasted::default();
+                s.edit(true, |g| {
+                    pasted = fragment::paste_fragment(g, &frag, at);
+                    true
+                });
+                s.selection = Selection::of_nodes(pasted.ids.iter().cloned().collect());
+                s.recompile(env);
+                Outcome::Pasted(pasted.ids)
+            }
+            C::Duplicate => {
+                let ids = s.selection.nodes.clone();
+                let Some(text) = fragment::copy_fragment(&s.graph, &ids) else {
+                    return Outcome::Rejected("nothing to duplicate: select nodes".into());
+                };
+                let Ok(frag) = fragment::read_fragment(&text) else {
+                    return Outcome::Rejected("the selection did not copy".into());
+                };
+                let top_left = ids
+                    .iter()
+                    .filter_map(|i| s.graph.node(i))
+                    .filter(|n| !n.op.is_output())
+                    .fold((f32::MAX, f32::MAX), |m, n| {
+                        (m.0.min(n.at.0), m.1.min(n.at.1))
+                    });
+                let at = (top_left.0 + 24.0, top_left.1 + 24.0);
+                let mut pasted = fragment::Pasted::default();
+                s.edit(true, |g| {
+                    pasted = fragment::paste_fragment(g, &frag, at);
+                    true
+                });
+                s.selection = Selection::of_nodes(pasted.ids.iter().cloned().collect());
+                s.recompile(env);
+                Outcome::Pasted(pasted.ids)
+            }
+            C::SetGroup {
+                index,
+                title,
+                color,
+            } => {
+                if index >= s.graph.groups.len() {
+                    return Outcome::Rejected(format!("there is no group {index}"));
+                }
+                if let Some(Some(c)) = &color
+                    && edit::parse_hex_color(c).is_none()
+                {
+                    return Outcome::Rejected(format!("`{c}` is not a color like `#5b8def`"));
+                }
+                s.edit(true, |g| {
+                    let gr = &mut g.groups[index];
+                    let mut c = false;
+                    if let Some(t) = &title {
+                        c |= gr.title != *t;
+                        gr.title = t.clone();
+                    }
+                    if let Some(col) = &color {
+                        c |= gr.color != *col;
+                        gr.color = col.clone();
+                    }
+                    c
+                });
+                Outcome::Done
+            }
+            C::Ungroup { index } => {
+                if index >= s.graph.groups.len() {
+                    return Outcome::Rejected(format!("there is no group {index}"));
+                }
+                s.edit(true, |g| {
+                    g.groups.remove(index);
+                    true
+                });
+                s.selection.group = None;
+                Outcome::Done
+            }
+            C::AddComment { at, size, text } => {
+                let n = s.graph.comments.len();
+                s.edit(true, |g| {
+                    g.comments.push(Comment {
+                        text,
+                        at,
+                        size: (size.0.max(80.0), size.1.max(40.0)),
+                    });
+                    true
+                });
+                s.selection = Selection {
+                    comment: Some(n),
+                    ..Selection::default()
+                };
+                Outcome::Done
+            }
+            C::SetComment {
+                index,
+                text,
+                at,
+                size,
+                is_final,
+            } => {
+                if index >= s.graph.comments.len() {
+                    return Outcome::Rejected(format!("there is no comment {index}"));
+                }
+                s.edit(is_final, |g| {
+                    let c = &mut g.comments[index];
+                    let mut any = false;
+                    if let Some(t) = &text {
+                        any |= c.text != *t;
+                        c.text = t.clone();
+                    }
+                    if let Some(a) = at
+                        && a.0.is_finite()
+                        && a.1.is_finite()
+                    {
+                        any |= c.at != a;
+                        c.at = a;
+                    }
+                    if let Some(sz) = size
+                        && sz.0.is_finite()
+                        && sz.1.is_finite()
+                    {
+                        let sz = (sz.0.max(80.0), sz.1.max(40.0));
+                        any |= c.size != sz;
+                        c.size = sz;
+                    }
+                    any
+                });
+                Outcome::Done
+            }
+            C::DeleteComment { index } => {
+                if index >= s.graph.comments.len() {
+                    return Outcome::Rejected(format!("there is no comment {index}"));
+                }
+                s.edit(true, |g| {
+                    g.comments.remove(index);
+                    true
+                });
+                s.selection.comment = None;
+                Outcome::Done
+            }
+            C::SelectGroup { index } => {
+                s.selection = Selection {
+                    group: index.filter(|i| *i < s.graph.groups.len()),
+                    ..Selection::default()
+                };
+                s.revision += 1;
+                Outcome::Done
+            }
+            C::SelectComment { index } => {
+                s.selection = Selection {
+                    comment: index.filter(|i| *i < s.graph.comments.len()),
+                    ..Selection::default()
+                };
+                s.revision += 1;
+                Outcome::Done
+            }
+            C::InsertReroute { to, at } => {
+                let mut result = Err(String::new());
+                s.edit(true, |g| {
+                    result = edit::insert_reroute(g, &to.node, &to.port, at);
+                    result.is_ok()
+                });
+                match result {
+                    Ok(id) => {
+                        s.selection = Selection::of_nodes([id.clone()].into());
+                        s.recompile(env);
+                        Outcome::Added(id)
+                    }
+                    Err(e) => Outcome::Rejected(e),
+                }
+            }
+            C::RouteThroughCustom { node } => {
+                let store = s.store(env);
+                match route_through_custom(&s.graph, &env.library, &store, &node) {
+                    Ok(fixed) => {
+                        s.edit(true, |g| {
+                            *g = fixed;
+                            true
+                        });
+                        s.recompile(env);
+                        Outcome::Done
+                    }
+                    Err(e) => Outcome::Rejected(e.to_string()),
+                }
+            }
+            C::Open { .. }
+            | C::OpenGraph { .. }
+            | C::Show { .. }
+            | C::Close { .. }
+            | C::New { .. }
+            | C::Save
+            | C::SaveAs { .. }
+            | C::SetPaused { .. }
+            | C::FlushCompile => {
                 unreachable!("handled by the editor")
             }
+        }
+    }
+
+    /// Deletes nodes (with the wires that read them) and wires, as one step.
+    fn delete(s: &mut Session, nodes: &[String], wires: &[Target], env: &EditEnv) {
+        let changed = s.edit(true, |g| {
+            let mut any = false;
+            for t in wires {
+                any |= remove_wire(g, t);
+            }
+            if !nodes.is_empty() {
+                let gone: BTreeSet<&String> = nodes.iter().collect();
+                let before = g.nodes.len();
+                g.nodes.retain(|n| !gone.contains(&n.id));
+                any |= g.nodes.len() != before;
+                for n in &mut g.nodes {
+                    let b = n.inputs.0.len();
+                    n.inputs.0.retain(|p| match &p.wire {
+                        Wire::From(src, _) => !gone.contains(src),
+                        Wire::Const(_) => true,
+                    });
+                    any |= n.inputs.0.len() != b;
+                }
+                for gr in &mut g.groups {
+                    gr.nodes.retain(|n| !gone.contains(n));
+                }
+                g.groups.retain(|gr| !gr.nodes.is_empty());
+            }
+            any
+        });
+        if changed {
+            s.selection.group = None;
+            s.prune_selection();
+            s.recompile(env);
         }
     }
 
@@ -948,12 +1784,44 @@ impl GraphEditor {
 }
 
 impl Session {
+    /// Where a paste without a position lands: to the right of the selection, or of the graph.
+    pub fn paste_point(&self) -> (f32, f32) {
+        let pick: Vec<&prism_nodes::Node> = if self.selection.nodes.is_empty() {
+            self.graph.nodes.iter().collect()
+        } else {
+            self.selection
+                .nodes
+                .iter()
+                .filter_map(|i| self.graph.node(i))
+                .collect()
+        };
+        if pick.is_empty() {
+            return (0.0, 0.0);
+        }
+        let right = pick.iter().map(|n| n.at.0).fold(f32::MIN, f32::max) + 240.0;
+        let top = pick.iter().map(|n| n.at.1).fold(f32::MAX, f32::min);
+        (right, top)
+    }
+
     /// The type of the output `src` names, when it is known.
     pub fn source_type(&self, src: &Source, env: &EditEnv) -> Option<Ty> {
         self.outputs(&src.node, env)
             .into_iter()
             .find(|o| o.name == src.port)
             .and_then(|o| o.ty)
+    }
+}
+
+/// A swizzle mask: one to four of `xyzw` or of `rgba` (not mixed).
+pub fn valid_swizzle(mask: &str) -> Result<(), String> {
+    let ok =
+        |set: &str| !mask.is_empty() && mask.len() <= 4 && mask.chars().all(|c| set.contains(c));
+    if ok("xyzw") || ok("rgba") {
+        Ok(())
+    } else {
+        Err(format!(
+            "`{mask}` is not a swizzle: one to four of `xyzw` (or of `rgba`), not mixed"
+        ))
     }
 }
 

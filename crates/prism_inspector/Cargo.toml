@@ -7,7 +7,10 @@ license.workspace = true
 publish = false
 
 [dependencies]
-bevy = { workspace = true, features = ["ui", "bevy_feathers"] }
+# `system_clipboard`: Cmd+C and Cmd+V of the graph editor use the OS clipboard (proposal §9.1
+# answer 11; `arboard` was already in `Cargo.lock`). Without the feature `bevy_clipboard` keeps an
+# in-process buffer.
+bevy = { workspace = true, features = ["ui", "bevy_feathers", "system_clipboard"] }
 prism_bevy_compat = { workspace = true, features = ["dev_tools"] }
 prism_shader.workspace = true
 prism_gpu.workspace = true

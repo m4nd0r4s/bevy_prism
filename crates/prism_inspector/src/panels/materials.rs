@@ -355,12 +355,17 @@ fn build_detail(
         ));
     }
     if m.type_name != "StandardMaterial" {
-        let save_as = m
+        // A material from a shader graph has its defaults in the `.pgraph` (the Nodes tab edits
+        // and saves that): the button saves an instance of it, a `.mat.ron` with `graph:`.
+        let from_graph = m
             .path
-            .is_none()
+            .as_ref()
+            .is_some_and(|p| p.path().extension().is_some_and(|e| e == "pgraph"));
+        let save_as = (m.path.is_none() || from_graph)
             .then(|| format!("materials/{}_inspector.mat.ron", m.name));
         let label = match &save_as {
             // The path is only a default: the dialog lets the user edit it.
+            Some(_) if from_graph => "Save as instance…".to_string(),
             Some(_) => "Save as…".to_string(),
             None => "Save".into(),
         };

@@ -32,6 +32,7 @@ mod layout;
 mod library;
 mod loader;
 mod registry;
+mod reseed;
 mod store;
 mod systems;
 
@@ -41,6 +42,7 @@ pub use library::{
 };
 pub use loader::{GraphLoadError, PgraphShaderLoader};
 pub use registry::{GraphDiagnostics, GraphRegistry, Seen};
+pub use reseed::{reseed_material, swap_materials};
 
 pub(crate) use loader::path_key;
 pub(crate) use store::gather;

@@ -198,13 +198,19 @@ pub fn layout_for(label: &str, bindings: &[ErasedBinding]) -> BindGroupLayoutDes
     let mut entries = Vec::new();
     for b in bindings {
         match b {
-            ErasedBinding::Uniform { binding, bytes } => entries.push(BindGroupLayoutEntry {
+            ErasedBinding::Uniform { binding, .. } => entries.push(BindGroupLayoutEntry {
                 binding: *binding,
                 visibility: ShaderStages::FRAGMENT | ShaderStages::VERTEX | ShaderStages::COMPUTE,
                 ty: BindingType::Buffer {
                     ty: BufferBindingType::Uniform,
                     has_dynamic_offset: false,
-                    min_binding_size: std::num::NonZeroU64::new(bytes.len() as u64),
+                    // No minimum: when a layout changes (an edit of a shader graph's properties)
+                    // the generated module is replaced in place and Bevy re-queues the pipelines of
+                    // the old definition, still under their old layout. With the old size as a
+                    // minimum that recompile fails wgpu validation (the new struct is larger) and
+                    // takes the app down; without it the old pipeline compiles, nothing draws
+                    // with it, and the bound buffer is checked at draw time instead.
+                    min_binding_size: None,
                 },
                 count: None,
             }),

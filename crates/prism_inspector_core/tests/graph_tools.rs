@@ -1,0 +1,869 @@
+//! The graph editor's tools without UI (`prism_inspector_core::graph`, session G6): node controls
+//! as commands (label, swizzle mask, switch condition), Promote to property, editing the
+//! properties and settings, copy, cut, paste and duplicate through a fragment, groups, comments
+//! and reroutes, the "Route through custom" fix, Save and Save as, and the hand-written light
+//! module in the editor's store. None of it needs a window.
+//!
+//!   cargo test -p prism_inspector_core --test graph_tools
+
+use prism_asset::NodeLibrary;
+use prism_inspector_core::graph::{
+    EditEnv, GraphEditor, NodesPanelCommand as C, Outcome, Target, has_comments, valid_swizzle,
+};
+use prism_nodes::edit::new_property;
+use prism_nodes::store::light_module;
+use prism_nodes::{Blend, Graph, Lit, Model, Op, Property, Ty, Wire, parse};
+
+fn env() -> EditEnv {
+    EditEnv {
+        library: NodeLibrary::with_builtin().snapshot(),
+        ..Default::default()
+    }
+}
+
+const GRAPH: &str = r#"Graph(
+    version: 1, kind: Surface, name: "tools",
+    settings: (model: Unlit),
+    properties: [
+        Param(name: "gain", ty: F32, default: 1.0, ui: Range(0.0, 4.0)),
+        Variant(name: "fast", ty: Bool, default: false),
+        Variant(name: "slow", ty: Bool, default: false),
+    ],
+    nodes: [
+        (id: "k", op: Const(0.5), at: (0, 0)),
+        (id: "c", op: Const(Rgba(0.2, 0.4, 0.6, 1.0)), label: "tint", at: (0, 100)),
+        (id: "sw", op: Swizzle("xy"), in: (v: From("c")), at: (200, 100)),
+        (id: "m", op: Mul, in: (a: From("k"), b: Const(2.0)), at: (200, 0)),
+        (id: "mode", op: StaticSwitch("FAST"), in: (on: From("m"), off: Const(0.0)), at: (400, 0)),
+        (id: "out", op: SurfaceOutput, in: (roughness: From("mode")), at: (600, 0)),
+    ],
+)"#;
+
+fn open(text: &str) -> (GraphEditor, EditEnv) {
+    let env = env();
+    let mut e = GraphEditor::default();
+    e.apply(
+        C::OpenGraph {
+            path: "materials/tools.pgraph".into(),
+            graph: Box::new(parse(text).expect("parses")),
+        },
+        &env,
+    );
+    (e, env)
+}
+
+fn graph(e: &GraphEditor) -> &Graph {
+    &e.current().unwrap().graph
+}
+
+fn rejected(o: Outcome) -> String {
+    match o {
+        Outcome::Rejected(m) => m,
+        other => panic!("expected a rejection, got {other:?}"),
+    }
+}
+
+#[test]
+fn labels_swizzle_masks_and_switch_conditions_are_commands_with_one_step_each() {
+    let (mut e, env) = open(GRAPH);
+    let depth = e.current().unwrap().depth().0;
+    e.apply(
+        C::SetLabel {
+            node: "m".into(),
+            label: Some("double".into()),
+        },
+        &env,
+    );
+    assert_eq!(
+        graph(&e).node("m").unwrap().label.as_deref(),
+        Some("double")
+    );
+    assert!(
+        e.current().unwrap().text.contains("label: \"double\""),
+        "the label is in the canonical text"
+    );
+    e.apply(
+        C::SetLabel {
+            node: "m".into(),
+            label: Some("  ".into()),
+        },
+        &env,
+    );
+    assert_eq!(graph(&e).node("m").unwrap().label, None, "blank clears it");
+    e.apply(
+        C::SetOp {
+            node: "sw".into(),
+            op: Op::Swizzle("rg".into()),
+        },
+        &env,
+    );
+    assert_eq!(graph(&e).node("sw").unwrap().op, Op::Swizzle("rg".into()));
+    e.apply(
+        C::SetOp {
+            node: "mode".into(),
+            op: Op::StaticSwitch("FAST && !SLOW".into()),
+        },
+        &env,
+    );
+    assert_eq!(
+        graph(&e).node("mode").unwrap().op,
+        Op::StaticSwitch("FAST && !SLOW".into())
+    );
+    assert_eq!(
+        e.current().unwrap().depth().0,
+        depth + 4,
+        "one step per edit"
+    );
+    // Refusals say why and leave the history alone.
+    let before = e.current().unwrap().depth();
+    assert!(
+        rejected(e.apply(
+            C::SetOp {
+                node: "sw".into(),
+                op: Op::Swizzle("xg".into())
+            },
+            &env
+        ))
+        .contains("not mixed")
+    );
+    assert!(
+        rejected(e.apply(
+            C::SetOp {
+                node: "sw".into(),
+                op: Op::Swizzle("xyzwx".into())
+            },
+            &env
+        ))
+        .contains("not a swizzle")
+    );
+    assert!(
+        rejected(e.apply(
+            C::SetOp {
+                node: "sw".into(),
+                op: Op::Mul
+            },
+            &env
+        ))
+        .contains("can only be replaced")
+    );
+    assert!(
+        rejected(e.apply(
+            C::SetOp {
+                node: "mode".into(),
+                op: Op::StaticSwitch(" ".into())
+            },
+            &env
+        ))
+        .contains("needs a condition")
+    );
+    assert!(
+        rejected(e.apply(
+            C::SetLabel {
+                node: "nope".into(),
+                label: None
+            },
+            &env
+        ))
+        .contains("no node")
+    );
+    assert_eq!(e.current().unwrap().depth(), before);
+    assert!(valid_swizzle("rgba").is_ok() && valid_swizzle("").is_err());
+    // Undo walks back through them.
+    for _ in 0..4 {
+        e.apply(C::Undo, &env);
+    }
+    assert_eq!(graph(&e).node("sw").unwrap().op, Op::Swizzle("xy".into()));
+}
+
+#[test]
+fn promote_makes_the_layout_change_once_and_undo_gives_the_const_back() {
+    let (mut e, env) = open(GRAPH);
+    let before = e.current().unwrap().applied_seed.clone().expect("a seed");
+    assert_eq!(before.params.len(), 1);
+    assert_eq!(before.variants.len(), 2);
+    let out = e.apply(
+        C::Promote {
+            node: "k".into(),
+            port: None,
+        },
+        &env,
+    );
+    assert_eq!(out, Outcome::Added("k".into()), "the new property's name");
+    assert_eq!(graph(&e).node("k").unwrap().op, Op::Property("k".into()));
+    assert_eq!(graph(&e).properties.len(), 4);
+    assert!(
+        e.current().unwrap().ok,
+        "{:#?}",
+        e.current().unwrap().diagnostics
+    );
+    // The compile that waits holds the new layout: two params.
+    let pending = e.current_mut().unwrap().take_pending().unwrap();
+    assert_eq!(pending.seed.unwrap().params.len(), 2);
+    // An inline constant: a new property node is wired into the input.
+    let out = e.apply(
+        C::Promote {
+            node: "m".into(),
+            port: Some("b".into()),
+        },
+        &env,
+    );
+    assert_eq!(out, Outcome::Added("m_b".into()));
+    assert!(matches!(
+        &graph(&e).node("m").unwrap().inputs.get("b").unwrap().wire,
+        Wire::From(s, _) if graph(&e).node(s).is_some_and(|n| n.op == Op::Property("m_b".into()))
+    ));
+    assert!(
+        rejected(e.apply(
+            C::Promote {
+                node: "mode".into(),
+                port: None
+            },
+            &env
+        ))
+        .contains("not a `Const`")
+    );
+    e.apply(C::Undo, &env);
+    e.apply(C::Undo, &env);
+    assert_eq!(graph(&e).node("k").unwrap().op, Op::Const(Lit::F32(0.5)));
+    assert_eq!(graph(&e).properties.len(), 3);
+}
+
+#[test]
+fn properties_are_added_removed_renamed_and_changed_with_checks() {
+    let (mut e, env) = open(GRAPH);
+    let tex = new_property("Texture", "albedo", Ty::F32).unwrap();
+    assert_eq!(
+        e.apply(
+            C::AddProperty {
+                property: Box::new(tex)
+            },
+            &env
+        ),
+        Outcome::Added("albedo".into())
+    );
+    let dup = new_property("Param", "gain", Ty::F32).unwrap();
+    assert!(
+        rejected(e.apply(
+            C::AddProperty {
+                property: Box::new(dup)
+            },
+            &env
+        ))
+        .contains("already")
+    );
+    let bad = new_property("Param", "9x", Ty::F32).unwrap();
+    assert!(
+        rejected(e.apply(
+            C::AddProperty {
+                property: Box::new(bad)
+            },
+            &env
+        ))
+        .contains("not a valid name")
+    );
+    // Retype and give a default and a range.
+    let mut gain = new_property("Param", "gain", Ty::VEC3).unwrap();
+    if let Property::Param { default, ui, .. } = &mut gain {
+        *default = Lit::Vec(vec![1.0, 2.0, 3.0]);
+        *ui = Some(prism_nodes::Ui::Range(0.0, 10.0));
+    }
+    e.apply(
+        C::SetProperty {
+            name: "gain".into(),
+            property: Box::new(gain.clone()),
+            is_final: true,
+        },
+        &env,
+    );
+    assert_eq!(graph(&e).property("gain"), Some(&gain));
+    let renamed = new_property("Param", "other", Ty::F32).unwrap();
+    assert!(
+        rejected(e.apply(
+            C::SetProperty {
+                name: "gain".into(),
+                property: Box::new(renamed),
+                is_final: true
+            },
+            &env
+        ))
+        .contains("RenameProperty")
+    );
+    // A rename follows the nodes that read the property.
+    e.apply(
+        C::AddNode {
+            key: "prop:gain".into(),
+            at: (0.0, 300.0),
+            from: None,
+        },
+        &env,
+    );
+    let reader = graph(&e)
+        .nodes
+        .iter()
+        .find(|n| matches!(&n.op, Op::Property(p) if p == "gain"))
+        .map(|n| n.id.clone());
+    if let Some(id) = reader {
+        e.apply(
+            C::RenameProperty {
+                from: "gain".into(),
+                to: "strength".into(),
+            },
+            &env,
+        );
+        assert_eq!(
+            graph(&e).node(&id).unwrap().op,
+            Op::Property("strength".into())
+        );
+    } else {
+        e.apply(
+            C::RenameProperty {
+                from: "gain".into(),
+                to: "strength".into(),
+            },
+            &env,
+        );
+    }
+    assert!(graph(&e).property("strength").is_some());
+    assert!(
+        rejected(e.apply(
+            C::RenameProperty {
+                from: "strength".into(),
+                to: "albedo".into()
+            },
+            &env
+        ))
+        .contains("already")
+    );
+    assert!(
+        rejected(e.apply(
+            C::RemoveProperty {
+                name: "nope".into()
+            },
+            &env
+        ))
+        .contains("no property")
+    );
+    e.apply(
+        C::RemoveProperty {
+            name: "albedo".into(),
+        },
+        &env,
+    );
+    assert!(graph(&e).property("albedo").is_none());
+    // An enum variant: its values are edited as a list.
+    let mut q = new_property("Variant", "quality", Ty::U32).unwrap();
+    if let Property::Variant {
+        ty,
+        values,
+        default,
+        ..
+    } = &mut q
+    {
+        *ty = Ty::U32;
+        *values = vec!["Low".into(), "High".into()];
+        *default = Lit::U32(1);
+    }
+    e.apply(
+        C::AddProperty {
+            property: Box::new(q),
+        },
+        &env,
+    );
+    assert!(e.current().unwrap().applied_seed.is_some());
+}
+
+#[test]
+fn settings_and_the_name_change_the_graph_and_the_layout() {
+    let (mut e, env) = open(GRAPH);
+    let seed0 = e.current().unwrap().applied_seed.clone().unwrap();
+    let mut settings = graph(&e).settings.clone();
+    settings.blend = Blend::Masked(0.4);
+    settings.model = Model::Lit;
+    settings.double_sided = true;
+    settings.features.clearcoat = true;
+    e.apply(
+        C::SetSettings {
+            settings: Box::new(settings.clone()),
+            is_final: true,
+        },
+        &env,
+    );
+    assert_eq!(graph(&e).settings, settings);
+    let text = e.current().unwrap().text.clone();
+    assert!(
+        text.contains("Masked(0.4)") && text.contains("clearcoat"),
+        "{text}"
+    );
+    let pending = e.current_mut().unwrap().take_pending().unwrap();
+    let seed = pending.seed.unwrap();
+    assert!(seed.double_sided && seed.features.clearcoat);
+    assert_ne!(seed.model as u32, seed0.model as u32);
+    // The picker of a shared light graph: `Graph("path")`.
+    settings.model = Model::Graph(Some("materials/lights/toon.pgraph".into()));
+    e.apply(
+        C::SetSettings {
+            settings: Box::new(settings),
+            is_final: true,
+        },
+        &env,
+    );
+    assert!(
+        e.current()
+            .unwrap()
+            .text
+            .contains("Graph(\"materials/lights/toon.pgraph\")")
+    );
+    e.apply(
+        C::SetName {
+            name: "renamed".into(),
+        },
+        &env,
+    );
+    assert_eq!(graph(&e).name, "renamed");
+    assert!(
+        rejected(e.apply(
+            C::SetName {
+                name: "bad name".into()
+            },
+            &env
+        ))
+        .contains("valid graph name")
+    );
+    // A slider drag of a setting is one step.
+    let d = e.current().unwrap().depth().0;
+    for k in 0..5 {
+        let mut s = graph(&e).settings.clone();
+        s.sort_bias = k as f32;
+        e.apply(
+            C::SetSettings {
+                settings: Box::new(s),
+                is_final: k == 4,
+            },
+            &env,
+        );
+    }
+    assert_eq!(e.current().unwrap().depth().0, d + 1);
+}
+
+#[test]
+fn copy_cut_paste_and_duplicate_go_through_a_fragment() {
+    let (mut e, env) = open(GRAPH);
+    e.apply(
+        C::Select {
+            nodes: vec!["k".into(), "m".into()],
+            extend: false,
+        },
+        &env,
+    );
+    let Outcome::Copied(text) = e.apply(C::Copy, &env) else {
+        panic!("copy gives the text")
+    };
+    assert_eq!(e.copied.as_deref(), Some(text.as_str()));
+    assert!(text.starts_with("Graph("), "{text}");
+    // Paste at a position: the pasted `m` reads the pasted `k`.
+    let steps = e.current().unwrap().depth().0;
+    let Outcome::Pasted(ids) = e.apply(
+        C::Paste {
+            text: Some(text.clone()),
+            at: Some((800.0, 400.0)),
+        },
+        &env,
+    ) else {
+        panic!("paste gives the ids")
+    };
+    assert_eq!(ids.len(), 2);
+    assert_eq!(e.current().unwrap().depth().0, steps + 1, "one step");
+    assert_eq!(
+        e.current().unwrap().selection.nodes.len(),
+        2,
+        "the pasted nodes are selected"
+    );
+    let pk = graph(&e).node(&ids[0]).unwrap();
+    assert_eq!(pk.at, (800.0, 400.0));
+    // Cut removes and copies, as one step.
+    e.apply(
+        C::Select {
+            nodes: ids.clone(),
+            extend: false,
+        },
+        &env,
+    );
+    let steps = e.current().unwrap().depth().0;
+    assert!(matches!(e.apply(C::Cut, &env), Outcome::Copied(_)));
+    assert_eq!(e.current().unwrap().depth().0, steps + 1);
+    assert!(ids.iter().all(|i| graph(&e).node(i).is_none()));
+    // Paste with no text reads the editor's clipboard (the app fills it from the OS's).
+    e.clipboard = e.copied.clone().unwrap();
+    assert!(matches!(
+        e.apply(
+            C::Paste {
+                text: None,
+                at: None
+            },
+            &env
+        ),
+        Outcome::Pasted(_)
+    ));
+    // Duplicate: a copy 24 units down and right, selected.
+    e.apply(
+        C::Select {
+            nodes: vec!["k".into()],
+            extend: false,
+        },
+        &env,
+    );
+    let Outcome::Pasted(d) = e.apply(C::Duplicate, &env) else {
+        panic!("duplicate")
+    };
+    assert_eq!(graph(&e).node(&d[0]).unwrap().at, (24.0, 24.0));
+    // Refusals.
+    e.apply(
+        C::Select {
+            nodes: vec!["out".into()],
+            extend: false,
+        },
+        &env,
+    );
+    assert!(rejected(e.apply(C::Copy, &env)).contains("nothing to copy"));
+    assert!(
+        rejected(e.apply(
+            C::Paste {
+                text: Some("not a graph".into()),
+                at: None
+            },
+            &env
+        ))
+        .contains("does not hold a graph")
+    );
+    let outp =
+        "Graph(version: 1, kind: Surface, name: \"x\", nodes: [(id: \"o\", op: SurfaceOutput)])";
+    assert!(
+        rejected(e.apply(
+            C::Paste {
+                text: Some(outp.into()),
+                at: None
+            },
+            &env
+        ))
+        .contains("outputs are not pasted")
+    );
+    e.apply(C::ClearSelection, &env);
+    assert!(rejected(e.apply(C::Duplicate, &env)).contains("select nodes"));
+}
+
+#[test]
+fn groups_comments_and_reroutes_are_editor_state_that_never_recompiles() {
+    let (mut e, env) = open(GRAPH);
+    let key = e.current().unwrap().key;
+    let compiles = e.current().unwrap().compiles;
+    e.apply(
+        C::Group {
+            nodes: vec!["k".into(), "m".into()],
+            title: "math".into(),
+        },
+        &env,
+    );
+    assert_eq!(graph(&e).groups.len(), 1);
+    e.apply(
+        C::SetGroup {
+            index: 0,
+            title: Some("maths".into()),
+            color: Some(Some("#5b8def".into())),
+        },
+        &env,
+    );
+    assert_eq!(graph(&e).groups[0].title, "maths");
+    assert_eq!(graph(&e).groups[0].color.as_deref(), Some("#5b8def"));
+    assert!(
+        rejected(e.apply(
+            C::SetGroup {
+                index: 0,
+                title: None,
+                color: Some(Some("blue".into()))
+            },
+            &env
+        ))
+        .contains("not a color")
+    );
+    assert!(
+        rejected(e.apply(
+            C::SetGroup {
+                index: 3,
+                title: None,
+                color: None
+            },
+            &env
+        ))
+        .contains("no group")
+    );
+    e.apply(
+        C::AddComment {
+            at: (10.0, 20.0),
+            size: (200.0, 100.0),
+            text: "hello".into(),
+        },
+        &env,
+    );
+    assert_eq!(e.current().unwrap().selection.comment, Some(0));
+    // A resize or a drag is one step.
+    let d = e.current().unwrap().depth().0;
+    for k in 0..4 {
+        e.apply(
+            C::SetComment {
+                index: 0,
+                text: None,
+                at: Some((10.0 + k as f32, 20.0)),
+                size: Some((200.0 + k as f32, 100.0)),
+                is_final: k == 3,
+            },
+            &env,
+        );
+    }
+    assert_eq!(e.current().unwrap().depth().0, d + 1);
+    assert_eq!(graph(&e).comments[0].size, (203.0, 100.0));
+    e.apply(
+        C::SetComment {
+            index: 0,
+            text: Some("edited".into()),
+            at: None,
+            size: Some((1.0, 1.0)),
+            is_final: true,
+        },
+        &env,
+    );
+    assert_eq!(graph(&e).comments[0].text, "edited");
+    assert_eq!(
+        graph(&e).comments[0].size,
+        (80.0, 40.0),
+        "a note keeps a minimum size"
+    );
+    e.apply(C::SelectGroup { index: Some(0) }, &env);
+    assert_eq!(e.current().unwrap().selection.group, Some(0));
+    assert_eq!(
+        e.current().unwrap().compiles,
+        compiles,
+        "groups and comments compile nothing"
+    );
+    assert_eq!(e.current().unwrap().key, key);
+    // A reroute is a node: it recompiles, and the wire goes through it.
+    let out = e.apply(
+        C::InsertReroute {
+            to: Target::new("mode", "on"),
+            at: (300.0, 0.0),
+        },
+        &env,
+    );
+    let Outcome::Added(id) = out else {
+        panic!("{out:?}")
+    };
+    assert_eq!(graph(&e).node(&id).unwrap().op, Op::Reroute);
+    assert!(
+        e.current().unwrap().ok,
+        "{:#?}",
+        e.current().unwrap().diagnostics
+    );
+    assert!(
+        rejected(e.apply(
+            C::InsertReroute {
+                to: Target::new("mode", "off"),
+                at: (0.0, 0.0)
+            },
+            &env
+        ))
+        .contains("no wire")
+    );
+    // Deleting a node leaves its group without it; the last member removes the group.
+    e.apply(
+        C::Delete {
+            nodes: vec!["k".into(), "m".into()],
+            wires: vec![],
+        },
+        &env,
+    );
+    assert!(graph(&e).groups.is_empty());
+    e.apply(C::DeleteComment { index: 0 }, &env);
+    assert!(graph(&e).comments.is_empty());
+    e.apply(C::Ungroup { index: 0 }, &env);
+    // Everything is undoable.
+    while e.current().unwrap().depth().0 > 0 {
+        e.apply(C::Undo, &env);
+    }
+    assert!(graph(&e).comments.is_empty() && graph(&e).groups.is_empty());
+}
+
+const ROUTED: &str = r#"Graph(
+    version: 1, kind: Surface, name: "routed",
+    settings: (model: Graph),
+    nodes: [
+        (id: "uv", op: Input("uv"), at: (0, 0)),
+        (id: "scaled", op: Mul, in: (a: From("uv"), b: Const(4.0)), at: (100, 0)),
+        (id: "mask", op: Swizzle("x"), in: (v: From("scaled")), at: (300, 0)),
+        (id: "rad", op: LightInput("radiance"), at: (300, 100)),
+        (id: "lit", op: Mul, in: (a: From("rad"), b: From("mask")), at: (400, 0)),
+        (id: "lo", op: LightOutput, in: (radiance: From("lit")), at: (500, 0)),
+        (id: "out", op: SurfaceOutput, at: (500, 100)),
+    ],
+)"#;
+
+#[test]
+fn route_through_custom_fixes_the_stage_error_and_says_why_when_it_cannot() {
+    let (mut e, env) = open(ROUTED);
+    let d = e
+        .current()
+        .unwrap()
+        .diagnostics
+        .iter()
+        .find(|d| d.code == "graph::stage")
+        .cloned()
+        .expect("a stage error");
+    assert_eq!(d.node.as_deref(), Some("uv"));
+    assert!(!e.current().unwrap().ok);
+    assert_eq!(
+        e.apply(C::RouteThroughCustom { node: "uv".into() }, &env),
+        Outcome::Done
+    );
+    let s = e.current().unwrap();
+    assert!(s.ok, "{:?}", s.diagnostics);
+    assert!(
+        s.graph.node("uv_custom").is_some(),
+        "the value comes back through `custom`"
+    );
+    // One step: undo gives the error back.
+    e.apply(C::Undo, &env);
+    assert!(!e.current().unwrap().ok);
+    // What cannot be fixed says why.
+    let msg = rejected(e.apply(
+        C::RouteThroughCustom {
+            node: "nope".into(),
+        },
+        &env,
+    ));
+    assert!(msg.contains("no node"), "{msg}");
+    e.apply(C::RouteThroughCustom { node: "uv".into() }, &env);
+    let msg = rejected(e.apply(C::RouteThroughCustom { node: "uv".into() }, &env));
+    assert!(
+        msg.contains("custom") || msg.contains("light chain"),
+        "{msg}"
+    );
+}
+
+#[test]
+fn save_writes_the_canonical_text_marks_it_saved_and_says_once_that_comments_were_dropped() {
+    let hand = "// my stripes\nGraph(\n    version: 1, kind: Surface, name: \"hand\", // trailing\n    nodes: [(id: \"out\", op: SurfaceOutput)],\n)\n";
+    assert!(has_comments(hand));
+    assert!(
+        !has_comments("Graph(name: \"a // b\")"),
+        "inside a string is not a comment"
+    );
+    let env = env();
+    let mut e = GraphEditor::default();
+    e.open_text("materials/hand.pgraph", hand, &env).unwrap();
+    assert!(!e.current().unwrap().dirty(), "just opened from a file");
+    assert!(e.current().unwrap().comments_in_file);
+    e.apply(
+        C::AddOp {
+            op: Op::Const(Lit::F32(1.0)),
+            label: None,
+            at: (0.0, 0.0),
+        },
+        &env,
+    );
+    assert!(e.current().unwrap().dirty());
+    let mut written: Vec<(String, String)> = Vec::new();
+    let saved = e
+        .save(None, &env, &mut |p, t| {
+            written.push((p.into(), t.into()));
+            Ok(())
+        })
+        .unwrap();
+    assert!(saved.dropped_comments);
+    assert_eq!(written.len(), 1);
+    assert_eq!(written[0].0, "materials/hand.pgraph");
+    assert!(!written[0].1.contains("//"), "canonical: {}", written[0].1);
+    assert_eq!(
+        parse(&written[0].1).unwrap(),
+        graph(&e).clone(),
+        "reads back to the same graph"
+    );
+    assert!(!e.current().unwrap().dirty());
+    let notice = e.current().unwrap().notice.clone().unwrap();
+    assert!(
+        notice.contains("comments") && notice.contains("dropped"),
+        "{notice}"
+    );
+    // Saving again: no more notice about comments.
+    let again = e.save(None, &env, &mut |_, _| Ok(())).unwrap();
+    assert!(!again.dropped_comments);
+    assert!(
+        !e.current()
+            .unwrap()
+            .notice
+            .clone()
+            .unwrap()
+            .contains("dropped")
+    );
+    // A failed write leaves the graph dirty.
+    e.apply(C::SetName { name: "x2".into() }, &env);
+    let err = e
+        .save(None, &env, &mut |_, _| Err("disk full".into()))
+        .unwrap_err();
+    assert!(err.contains("disk full"));
+    assert!(e.current().unwrap().dirty());
+    // Save as: a new session under the new path, shown; the old one stays.
+    let saved = e
+        .save(Some("materials/copy.pgraph"), &env, &mut |_, _| Ok(()))
+        .unwrap();
+    assert_eq!(saved.path, "materials/copy.pgraph");
+    assert_eq!(e.current().unwrap().path, "materials/copy.pgraph");
+    assert!(!e.current().unwrap().dirty());
+    assert!(
+        e.session("materials/hand.pgraph").unwrap().dirty(),
+        "the original was not saved"
+    );
+    // A graph made in the editor has no file until it is saved.
+    e.apply(
+        C::New {
+            path: "materials/fresh.pgraph".into(),
+        },
+        &env,
+    );
+    assert!(e.current().unwrap().dirty(), "no file yet");
+    assert!(graph(&e).node("out").is_some());
+    assert_eq!(graph(&e).name, "fresh");
+    e.save(None, &env, &mut |_, _| Ok(())).unwrap();
+    assert!(!e.current().unwrap().dirty());
+}
+
+#[test]
+fn a_hand_written_light_module_is_in_the_editors_store() {
+    const G: &str = r#"Graph(
+        version: 1, kind: Surface, name: "toonish",
+        settings: (model: Custom, light: Wesl("materials/toon_light.wesl")),
+        nodes: [(id: "out", op: SurfaceOutput, in: (base_color: Const((0.5, 0.5, 0.5))))],
+    )"#;
+    let wesl = "fn light(l: LightInput, s: Surface) -> vec3<f32> { return vec3<f32>(1.0); }";
+    let (e, _) = open(G);
+    let missing = e
+        .current()
+        .unwrap()
+        .diagnostics
+        .iter()
+        .any(|d| d.is_error());
+    assert!(missing, "without the module the store cannot resolve it");
+    let mut env = env();
+    env.light_modules.insert(
+        "materials/toon_light.wesl".into(),
+        light_module("materials/toon_light.wesl", wesl).unwrap(),
+    );
+    let mut e = GraphEditor::default();
+    e.apply(
+        C::OpenGraph {
+            path: "materials/toonish.pgraph".into(),
+            graph: Box::new(parse(G).unwrap()),
+        },
+        &env,
+    );
+    let s = e.current().unwrap();
+    assert!(s.ok, "with the module: {:?}", s.diagnostics);
+    assert!(s.text.contains("Custom"));
+}

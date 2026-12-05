@@ -68,6 +68,7 @@ inspector = [
     "assets",
     "bevy/ui",
     "bevy/bevy_feathers",
+    "bevy/system_clipboard",
     "dep:prism_inspector_core",
     "dep:prism_inspector",
     "prism_inspector_core/debug",

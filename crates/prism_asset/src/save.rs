@@ -71,7 +71,10 @@ impl MatStore for FileStore {
         if let Some(dir) = file.parent() {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
-        let tmp = file.with_extension("ron.tmp");
+        // `<file>.tmp` next to it (a `.pgraph` is written the same way as a `.mat.ron`).
+        let mut tmp = file.clone().into_os_string();
+        tmp.push(".tmp");
+        let tmp = PathBuf::from(tmp);
         std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
         std::fs::rename(&tmp, &file).map_err(|e| e.to_string())
     }
@@ -431,6 +434,72 @@ fn dynamic_fields(
     }
 }
 
+/// The layout and defaults of the graph at `graph_path`, read through the store: what a
+/// `.mat.ron` with `graph:` inherits (prism-c9z.35: save-back writes only what differs from
+/// them, like it does against a `parent`).
+#[cfg(feature = "graph")]
+fn graph_seed(
+    store: &dyn MatStore,
+    graph_path: &AssetPath<'static>,
+) -> Result<crate::dynamic::GraphSeed, MatError> {
+    use prism_nodes::{Dependency, GraphStore};
+    let file = crate::graph::path_key(graph_path);
+    let io = |f: &str, message: String| MatError::Io {
+        file: f.to_string(),
+        message,
+    };
+    let text = store.read(graph_path).map_err(|m| io(&file, m))?;
+    let mut graph = prism_nodes::parse(&text)
+        .map_err(|e| MatError::Other(e.diagnostic(&file, &text).to_string()))?;
+    // The shared light graph's properties join the layout: read what the graph names.
+    let mut gs = GraphStore::new();
+    let mut tried = std::collections::BTreeSet::new();
+    loop {
+        let missing: Vec<Dependency> = gs
+            .missing(&graph)
+            .into_iter()
+            .filter(|d| !tried.contains(d))
+            .collect();
+        if missing.is_empty() {
+            break;
+        }
+        for dep in missing {
+            tried.insert(dep.clone());
+            if let Dependency::Graph(p) = &dep
+                && let Ok(t) = store.read(&AssetPath::from(p.clone()))
+                && let Ok(g) = prism_nodes::parse(&t)
+            {
+                gs.insert(p, g);
+            }
+        }
+    }
+    graph.properties = prism_nodes::layout_properties(&graph, &gs, &file)
+        .map_err(|d| MatError::Other(d.message.clone()))?;
+    crate::dynamic::GraphSeed::from_graph(&graph, &file)
+}
+
+/// What a `graph:` chain inherits: the graph's own material, under the parents of the chain.
+#[cfg(feature = "graph")]
+fn graph_parent(
+    server: &AssetServer,
+    store: &dyn MatStore,
+    chain: &[ChainFile],
+    graph_path: &AssetPath<'static>,
+) -> Result<DynamicSurfaceMaterial, MatError> {
+    let seed = graph_seed(store, graph_path)?;
+    let own;
+    let parents: &[ChainFile] = if chain.len() > 1 {
+        &chain[1..]
+    } else {
+        own = [ChainFile {
+            path: graph_path.clone(),
+            src: format!("( graph: {:?} )", seed.path),
+        }];
+        &own
+    };
+    crate::dynamic::build_dynamic_with_graph(parents, &mut |p| server.load(p), &seed)
+}
+
 /// Writes material `id` to the `.mat.ron` it came from (see the [module](self)).
 pub fn save_material(world: &mut World, id: UntypedAssetId) -> Result<SaveReport, MatError> {
     let (store, path, text, new, written) = plan_save(world, id)?;
@@ -478,6 +547,13 @@ fn plan_save(world: &mut World, id: UntypedAssetId) -> Result<SavePlan, MatError
     let (new, written) = if let Some(kind) = dynamic_kind(id) {
         let (fields, _) = dynamic_fields(world, id, false)
             .ok_or_else(|| MatError::Other(format!("{id:?}: asset does not exist")))?;
+        // A `graph:` chain inherits the graph's defaults; any other, its parent.
+        #[cfg(feature = "graph")]
+        let parent = match crate::graph::chain_graph(&chain)? {
+            Some(g) => Some(graph_parent(&server, store.as_ref(), &chain, &g)?),
+            None => parent_dynamic(&server, &chain, kind)?,
+        };
+        #[cfg(not(feature = "graph"))]
         let parent = parent_dynamic(&server, &chain, kind)?;
         // Without a parent, the only field that can be missing from the file is `blend` (default
         // `Opaque`).
@@ -532,9 +608,63 @@ pub fn save_material_as<'a>(
     let store = store(world);
     let server = world.resource::<AssetServer>().clone();
     let (head, fields, explicit) = if let Some(kind) = dynamic_kind(id) {
-        let (fields, m) = dynamic_fields(world, id, true)
+        let (mut fields, m) = dynamic_fields(world, id, true)
             .ok_or_else(|| MatError::Other(format!("{id:?}: asset does not exist")))?;
         let d = m.def();
+        // A material that came from a shader graph is saved as an instance of it (prism-c9z.35):
+        // `graph:` and only what differs from the graph's defaults.
+        #[cfg(feature = "graph")]
+        if d.shader.ends_with(".pgraph")
+            && let Ok(base) = graph_parent(
+                &server,
+                store.as_ref(),
+                &[],
+                &AssetPath::from(d.shader.clone()),
+            )
+        {
+            fields.retain(|f| match f.section {
+                Section::Textures => matches!(f.value, MatValue::Texture(Some(_))),
+                Section::Root => matches!(&f.value, MatValue::Blend(b) if *b != base.blend()),
+                _ => !base.get(&f.name).is_some_and(|b| texture_eq(&b, &f.value)),
+            });
+            for f in &mut fields {
+                f.variants = None;
+                f.texture = None;
+            }
+            let mut text = format!("(\n    graph: {:?},\n", d.shader);
+            for (section, key) in [
+                (Section::Params, "params"),
+                (Section::Textures, "textures"),
+                (Section::Variants, "variants"),
+                (Section::Instances, "instances"),
+            ] {
+                let items: Vec<&Field> = fields.iter().filter(|f| f.section == section).collect();
+                if items.is_empty() {
+                    continue;
+                }
+                text.push_str(&format!("    {key}: (\n"));
+                for f in items {
+                    text.push_str(&format!(
+                        "        {}: {},\n",
+                        f.name,
+                        write_value(&server, f, true)?
+                    ));
+                }
+                text.push_str("    ),\n");
+            }
+            for f in fields.iter().filter(|f| f.section == Section::Root) {
+                text.push_str(&format!(
+                    "    {}: {},\n",
+                    f.name,
+                    write_value(&server, f, true)?
+                ));
+            }
+            text.push_str(")\n");
+            MatDoc::parse(&text).map_err(|e| MatError::doc(&path.to_string(), e))?;
+            let written = fields.iter().map(|f| f.name.clone()).collect();
+            return finish(world, store.as_ref(), path, None, text, written);
+        }
+        let _ = &mut fields;
         let mut head = format!("    shader: {:?},\n", d.shader);
         let default_name = std::path::Path::new(&d.shader)
             .file_stem()

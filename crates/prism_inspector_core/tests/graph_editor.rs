@@ -563,6 +563,9 @@ fn apply_graph_replaces_the_shader_and_the_pixels_follow() {
     fs.write(DEMO_PATH, DEMO);
     gpu.app()
         .add_plugins((DynamicSurfaceMaterialPlugin, InspectorCorePlugin));
+    // This test is about the pixels following the commands, not about the debounce (see
+    // `tests/graph_tools.rs`): apply at once.
+    gpu.world_mut().resource_mut::<GraphEditor>().debounce_secs = 0.0;
     let h: Handle<DynamicSurfaceMaterial> = gpu
         .world()
         .resource::<AssetServer>()
