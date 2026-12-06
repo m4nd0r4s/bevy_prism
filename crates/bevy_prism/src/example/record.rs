@@ -29,6 +29,7 @@
 //! `record.env` in the frames' folder tells the encoder what it needs: the loop length, the
 //! cross-fade, the frame rate and the size.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -78,6 +79,11 @@ pub struct RecordPreset {
     pub size: Option<UVec2>,
     /// The camera's pose over time; `None` leaves the camera to the example.
     pub camera: Option<CameraPath>,
+    /// Bloom intensity to give the capture camera while recording (it also makes the camera HDR);
+    /// `None` leaves the camera as the example set it.
+    pub bloom: Option<f32>,
+    /// Where in the loop (0..1) the poster is taken from.
+    pub poster: f32,
 }
 
 impl RecordPreset {
@@ -89,7 +95,22 @@ impl RecordPreset {
             xfade: 1.0,
             size: None,
             camera: None,
+            bloom: None,
+            poster: 0.45,
         }
+    }
+
+    /// Bloom (and an HDR target) on the capture camera while recording, for the VFX examples whose
+    /// own scene has none.
+    pub fn bloom(mut self, intensity: f32) -> Self {
+        self.bloom = Some(intensity);
+        self
+    }
+
+    /// Where in the loop (0..1) the poster is taken from.
+    pub fn poster(mut self, at: f32) -> Self {
+        self.poster = at.clamp(0.0, 1.0);
+        self
     }
 
     /// Simulated seconds before the loop starts.
@@ -199,6 +220,8 @@ pub(super) struct RecordConfig {
     warmup_frames: u32,
     camera: Option<CameraPath>,
     period: f32,
+    bloom: Option<f32>,
+    poster: f32,
 }
 
 impl RecordConfig {
@@ -233,6 +256,8 @@ impl RecordConfig {
             warmup_frames: (warmup * fps).round().max(0.0) as u32,
             camera: preset.and_then(|p| p.camera.clone()),
             period: seconds,
+            bloom: preset.and_then(|p| p.bloom),
+            poster: preset.map_or(0.45, |p| p.poster),
         }
     }
 
@@ -258,6 +283,10 @@ pub(super) struct Recorder {
     start: Option<u32>,
     requested: u32,
     saved: u32,
+    /// Indices whose screenshot has arrived (a callback can be lost: see `fill_missing`).
+    got: HashSet<u32>,
+    /// The frame of the last screenshot request.
+    last_request: u32,
     began: Option<std::time::Instant>,
     finished: bool,
 }
@@ -270,6 +299,8 @@ impl Recorder {
             start: None,
             requested: 0,
             saved: 0,
+            got: HashSet::new(),
+            last_request: 0,
             began: None,
             finished: false,
         }
@@ -279,7 +310,10 @@ impl Recorder {
 pub(super) fn add_systems(app: &mut App) {
     app.add_systems(
         PreUpdate,
-        mark_camera.before(super::redirect_capture_camera),
+        (
+            mark_camera.before(super::redirect_capture_camera),
+            apply_look.run_if(resource_exists::<Recorder>),
+        ),
     )
     .add_systems(
         PostUpdate,
@@ -310,6 +344,26 @@ fn mark_camera(
         .min_by_key(|(_, c, _)| c.order);
     if let Some((e, _, _)) = first {
         commands.entity(e).insert(ExampleCaptureCamera);
+    }
+}
+
+/// Gives the capture camera the preset's bloom (and the HDR target it needs).
+fn apply_look(
+    mut commands: Commands,
+    rec: Res<Recorder>,
+    cameras: Query<Entity, Added<ExampleCaptureCamera>>,
+) {
+    let Some(intensity) = rec.cfg.bloom else {
+        return;
+    };
+    for e in &cameras {
+        commands.entity(e).insert((
+            bevy::camera::Hdr,
+            bevy::post_process::bloom::Bloom {
+                intensity,
+                ..bevy::post_process::bloom::Bloom::NATURAL
+            },
+        ));
     }
 }
 
@@ -387,19 +441,32 @@ fn capture(
         let Some(image) = caps.offscreen_image() else {
             return;
         };
-        let path = rec.cfg.dir.join(format!("frame_{:05}.png", rec.requested));
+        let index = rec.requested;
+        let path = rec.cfg.dir.join(format!("frame_{index:05}.png"));
         rec.requested += 1;
+        rec.last_request = rec.frame;
         commands
             .spawn(Screenshot::image(image.clone()))
             .observe(save_to_disk(path))
-            .observe(|_: On<ScreenshotCaptured>, mut rec: ResMut<Recorder>| rec.saved += 1);
+            .observe(
+                move |_: On<ScreenshotCaptured>, mut rec: ResMut<Recorder>| {
+                    rec.got.insert(index);
+                    rec.saved += 1;
+                },
+            );
         return;
+    }
+    // Every frame was requested; a callback that never arrives (seen on `water`: two of 570) would
+    // hold the exit forever. Three seconds after the last request, a missing frame is replaced by
+    // its neighbor (a duplicate of one frame in a loop of hundreds) and said so.
+    if rec.saved < rec.cfg.total() && rec.frame > rec.last_request + 3 * RECORD_FPS {
+        fill_missing(&mut rec);
     }
     if rec.saved >= rec.cfg.total() {
         let c = &rec.cfg;
         let env = format!(
-            "LOOP_FRAMES={}\nXFADE_FRAMES={}\nFPS={}\nWIDTH={}\nHEIGHT={}\n",
-            c.loop_frames, c.xfade_frames, RECORD_FPS, c.size.x, c.size.y
+            "LOOP_FRAMES={}\nXFADE_FRAMES={}\nFPS={}\nWIDTH={}\nHEIGHT={}\nPOSTER={}\n",
+            c.loop_frames, c.xfade_frames, RECORD_FPS, c.size.x, c.size.y, c.poster
         );
         let ok = std::fs::write(c.dir.join("record.env"), env).is_ok();
         println!("record: {} frames saved in {}", rec.saved, c.dir.display());
@@ -410,6 +477,28 @@ fn capture(
             AppExit::error()
         });
     }
+}
+
+/// Copies the neighbor's file over every frame whose screenshot never arrived.
+fn fill_missing(rec: &mut Recorder) {
+    let total = rec.cfg.total();
+    let file = |i: u32| rec.cfg.dir.join(format!("frame_{i:05}.png"));
+    let present = |i: u32| rec.got.contains(&i) && file(i).exists();
+    let missing: Vec<u32> = (0..total).filter(|i| !present(*i)).collect();
+    for &i in &missing {
+        let near = (1..total)
+            .flat_map(|d| [i.checked_sub(d), i.checked_add(d).filter(|j| *j < total)])
+            .flatten()
+            .find(|j| present(*j));
+        match near {
+            Some(j) if std::fs::copy(file(j), file(i)).is_ok() => {
+                println!("record: frame {i} never arrived, replaced by frame {j}");
+            }
+            _ => println!("record: frame {i} never arrived and could not be replaced"),
+        }
+    }
+    rec.got.extend(missing);
+    rec.saved = total;
 }
 
 #[cfg(test)]

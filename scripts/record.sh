@@ -37,7 +37,7 @@ SECS=0
 SIZE=""
 OUTFPS=60
 MAX_MB=4
-POSTER_AT=0.45
+POSTER_AT=""
 KEEP=0
 BUILD=1
 RUN=1
@@ -100,29 +100,39 @@ encode() {
   fi
   mkdir -p "$out"
   local webm="$out/loop$sfx.webm" mp4="$out/loop$sfx.mp4" ok=1
-  # Each encoder retries alone: a higher CRF and a lower bitrate cap until the file fits.
-  local crf=$CRF_VP9 cap=$cap_kbps tries=0 size
+  # Each encoder retries alone until the file fits. VP9 is a two-pass constrained-quality encode
+  # (CRF with an average-bitrate cap), which holds the size even for noise; x264 is CRF with a
+  # higher CRF on each retry.
+  local crf=$CRF_VP9 cap=$cap_kbps tries=0 size pass
   while :; do
-    "$FFMPEG" -y -loglevel error -framerate "$FPS" -i "$dir/frame_%05d.png" -filter_complex "$chain" -map '[v]' \
-      -c:v libvpx-vp9 -crf "$crf" -b:v "${cap}k" -quality good -cpu-used 2 -row-mt 1 -tile-columns 2 \
-      -pix_fmt yuv420p -an "$webm"
+    for pass in 1 2; do
+      if [ $pass -eq 1 ]; then
+        "$FFMPEG" -y -loglevel error -framerate "$FPS" -i "$dir/frame_%05d.png" -filter_complex "$chain" -map '[v]' \
+          -c:v libvpx-vp9 -crf "$crf" -b:v "${cap}k" -quality good -cpu-used 3 -row-mt 1 -tile-columns 2 \
+          -pix_fmt yuv420p -an -pass 1 -passlogfile "$dir/vp9pass" -f null /dev/null
+      else
+        "$FFMPEG" -y -loglevel error -framerate "$FPS" -i "$dir/frame_%05d.png" -filter_complex "$chain" -map '[v]' \
+          -c:v libvpx-vp9 -crf "$crf" -b:v "${cap}k" -quality good -cpu-used 2 -row-mt 1 -tile-columns 2 \
+          -pix_fmt yuv420p -an -pass 2 -passlogfile "$dir/vp9pass" "$webm"
+      fi
+    done
     size=$(file_size "$webm")
     [ "$size" -le "$limit_bytes" ] && break
     tries=$((tries + 1))
     if [ $tries -ge 4 ]; then ok=0; break; fi
-    crf=$((crf + 3)); cap=$((cap * 85 / 100))
-    echo "  webm $size bytes is over budget: retrying with crf $crf, cap ${cap} kbps"
+    cap=$((cap * 85 / 100))
+    echo "  webm $size bytes is over budget: retrying with a cap of ${cap} kbps"
   done
   crf=$CRF_X264 cap=$cap_kbps tries=0
   while :; do
     "$FFMPEG" -y -loglevel error -framerate "$FPS" -i "$dir/frame_%05d.png" -filter_complex "$chain" -map '[v]' \
-      -c:v libx264 -crf "$crf" -maxrate "${cap}k" -bufsize "${cap}k" -preset slow \
+      -c:v libx264 -crf "$crf" -maxrate "${cap}k" -bufsize "${cap}k" -preset medium \
       -pix_fmt yuv420p -movflags +faststart -an "$mp4"
     size=$(file_size "$mp4")
     [ "$size" -le "$limit_bytes" ] && break
     tries=$((tries + 1))
     if [ $tries -ge 4 ]; then ok=0; break; fi
-    crf=$((crf + 3)); cap=$((cap * 85 / 100))
+    crf=$((crf + 4)); cap=$((cap * 85 / 100))
     echo "  mp4 $size bytes is over budget: retrying with crf $crf, cap ${cap} kbps"
   done
   [ $ok -eq 1 ] || echo "  warning: still over $MAX_MB MB after 4 tries" >&2
@@ -145,11 +155,11 @@ for ex in "${EXAMPLES[@]}"; do
   [ -f "$frames/record.env" ] || { echo "no $frames/record.env: the recording did not finish" >&2; exit 1; }
   # shellcheck disable=SC1091
   . "$frames/record.env"
-  start=$(awk -v k="$XFADE_FRAMES" -v n="$LOOP_FRAMES" -v p="$POSTER_AT" 'BEGIN { printf "%d", k + (n - k) * p }')
+  start=$(awk -v k="$XFADE_FRAMES" -v n="$LOOP_FRAMES" -v p="${POSTER_AT:-${POSTER:-0.45}}" 'BEGIN { printf "%d", k + (n - k) * p }')
   mkdir -p "$out"
   "$FFMPEG" -y -loglevel error -start_number "$start" -framerate "$FPS" -i "$frames/frame_%05d.png" -frames:v 1 \
     -vf "scale='min(1600,iw)':-2" -q:v 3 "$out/poster.jpg"
-  if encode "$frames" "$out" "" ""; then :; else
+  if encode "$frames" "$out" "" ""; then :; elif [ "$HEIGHT" -gt 720 ]; then
     echo "  writing a 720p variant"
     encode "$frames" "$out" "scale=-2:720" "-720" || true
   fi

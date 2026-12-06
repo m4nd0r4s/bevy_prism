@@ -182,3 +182,20 @@ No milestone (tag `vX.Y.Z`) is closed with loose ends. Before tagging:
 1. Every item in the "Deviations" and "What remains" sections becomes a bead (`bd create ... --parent <epic>`).
 2. Every open bead of the phase gets a milestone: the current milestone itself (a dependency of the "Milestone: ..." bead), a patch milestone (`vX.Y.Z+1`), or a future phase (reparent it).
 3. Ongoing items live in the Cross-cutting epic (`prism-3xc`) and are reviewed at every milestone.
+
+## Recording (Prism)
+
+The showcase examples record themselves into video loops for the website (prism-cdw.2). Guide:
+[`docs/guide/recording.md`](docs/guide/recording.md).
+
+```bash
+scripts/record.sh physarum galaxy erosion      # release build, PRISM_RECORD frames, webm + mp4 + poster
+scripts/record.sh --website water              # also copies into website/public/media/<ex>/<ex>.{webm,mp4,jpg}
+```
+
+- Results are committed in `docs/media/<example>/` (`loop.webm`, `loop.mp4`, `poster.jpg`, each at most
+  about 4 MB); the PNG frames (`target/record/`) are deleted after the encode.
+- An example opts in with a `RecordPreset` resource (loop length, warm-up, camera path, cross-fade);
+  `PRISM_RECORD=<secs>` runs it at a fixed 1/60 s step. `--website` is the only thing that writes
+  into `website/`.
+- Showcase screenshots go to `docs/img/v<version>/` (`PRISM_SCREENSHOT=... PRISM_EXIT_AFTER=N`).
