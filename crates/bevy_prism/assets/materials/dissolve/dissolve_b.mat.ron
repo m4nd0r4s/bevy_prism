@@ -1,0 +1,6 @@
+// One chunk of the `dissolve` example: an instance of the graph with its own tint and noise seed
+// (and, at run time, its own `threshold`).
+(
+    graph: "materials/dissolve/dissolve.pgraph",
+    params: ( tint: Rgba(0.9, 0.45, 0.2, 1.0), seed: 4.0 ),
+)

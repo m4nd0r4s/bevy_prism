@@ -146,6 +146,12 @@ required-features = ["inspector"]
 name = "material_zoo"
 required-features = ["assets"]
 
+# Showcase (prism-cdw.8): three objects dissolve with a graph material whose threshold is driven over time,
+# and throw embers from their own mesh surface (`#[mesh_sampler]`), with typed events and a sub-emitter.
+[[example]]
+name = "dissolve"
+required-features = ["assets"]
+
 # Phase 6: the post target: a typed `PostProcessMaterial` whose `post()` is a graph.
 [[example]]
 name = "graph_post"
