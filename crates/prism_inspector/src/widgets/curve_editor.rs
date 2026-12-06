@@ -76,6 +76,7 @@ use super::editing::{
     EditorClipboard, History, Shortcut, command_down, hover_tint, shift_down, shortcut,
 };
 use super::style::{InspectorFonts, TextStyle, bg, border, column, row, text};
+use crate::theme::{default_color, token};
 use bevy::feathers::tokens;
 
 /// Smallest distance in `t` between two keys: keys never share a `t`, so a curve edited here has
@@ -1665,12 +1666,12 @@ fn key_handle_look(selected: bool, hovered: bool) -> (Color, Color) {
     let fill = if selected {
         Color::from(ACCENT)
     } else {
-        Color::srgb(0.85, 0.87, 0.9)
+        default_color(&token::HANDLE_FILL)
     };
     let edge = if selected {
         Color::WHITE
     } else {
-        Color::srgb(0.1, 0.1, 0.12)
+        default_color(&token::HANDLE_EDGE)
     };
     (
         hover_tint(fill, hovered),
@@ -1681,11 +1682,11 @@ fn key_handle_look(selected: bool, hovered: bool) -> (Color, Color) {
 /// A tangent handle's look.
 fn tangent_handle_look(hovered: bool) -> (Color, Color) {
     (
-        hover_tint(Color::srgb(1.0, 0.62, 0.2), hovered),
+        hover_tint(default_color(&token::HANDLE_TANGENT), hovered),
         if hovered {
             Color::WHITE
         } else {
-            Color::srgb(0.25, 0.14, 0.04)
+            default_color(&token::HANDLE_TANGENT_EDGE)
         },
     )
 }

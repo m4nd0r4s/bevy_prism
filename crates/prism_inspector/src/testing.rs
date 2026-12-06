@@ -42,9 +42,6 @@ use std::time::Duration;
 
 use bevy::camera::{ImageRenderTarget, RenderTarget};
 use bevy::ecs::world::CommandQueue;
-use bevy::feathers::FeathersPlugins;
-use bevy::feathers::dark_theme::create_dark_theme;
-use bevy::feathers::theme::UiTheme;
 use bevy::input::ButtonState;
 use bevy::input::keyboard::{Key, KeyCode, KeyboardInput, NativeKeyCode};
 use bevy::input::mouse::MouseScrollUnit;
@@ -128,8 +125,8 @@ impl UiDriver {
             return None;
         };
         let app = gpu.app();
-        app.insert_resource(UiTheme(create_dark_theme()))
-            .add_plugins(FeathersPlugins)
+        // Feathers, our theme and the fonts: the same look as the inspector's.
+        app.add_plugins(crate::theme::PrismThemePlugin::default())
             .insert_resource(UiScale(cfg.dpr))
             .insert_resource(TimeUpdateStrategy::ManualDuration(cfg.frame));
         app.world_mut()
@@ -165,7 +162,7 @@ impl UiDriver {
                 flex_direction: FlexDirection::Column,
                 ..default()
             },
-            BackgroundColor(Color::srgb(0.086, 0.094, 0.114)),
+            bevy::feathers::theme::ThemeBackgroundColor(crate::theme::token::SURFACE_BASE),
         ));
         Some(Self {
             gpu,
@@ -744,6 +741,7 @@ fn logical_key(code: KeyCode) -> (Key, Option<&'static str>) {
         KeyCode::End => (Key::End, None),
         KeyCode::Space => (Key::Space, Some(" ")),
         KeyCode::F2 => (Key::F2, None),
+        KeyCode::F9 => (Key::F9, None),
         KeyCode::F12 => (Key::F12, None),
         KeyCode::KeyA => (Key::Character("a".into()), Some("a")),
         KeyCode::KeyC => (Key::Character("c".into()), Some("c")),

@@ -1,0 +1,100 @@
+//! `UiPrefs`: the user's UI settings, persisted in `.prism/ui.ron` beside the project (git-ignored
+//! by default, overridable with `PRISM_UI_PREFS`; proposal §10.1 answer 10). Never in a `.pgraph`.
+
+use std::path::{Path, PathBuf};
+
+use bevy::prelude::*;
+use serde::{Deserialize, Serialize};
+
+use super::scale::Density;
+
+/// The environment variable that overrides [`UiPrefs::default_path`].
+pub const PREFS_ENV: &str = "PRISM_UI_PREFS";
+
+/// The UI scale's range (75% to 200%, §3.8.6).
+pub const UI_SCALE_RANGE: (f32, f32) = (0.75, 2.0);
+
+/// The themes. Only the dark theme exists; the tokens keep a light one possible.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ThemeName {
+    /// The dark theme of §3.8.2.
+    #[default]
+    Dark,
+}
+
+/// The settings that persist between sessions. Unknown fields in the file are ignored and missing
+/// ones take their default, so an older file keeps loading.
+#[derive(Resource, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiPrefs {
+    /// The density mode (§3.8.5).
+    pub density: Density,
+    /// The UI scale (`UiScale`), 0.75 to 2.0.
+    pub ui_scale: f32,
+    /// The theme.
+    pub theme: ThemeName,
+    /// Turns every animation to 0 ms and disables wire flow and inertia (§3.8.3).
+    pub reduce_motion: bool,
+    /// The key map's name: a placeholder until U8 (`"default"`, later `"blender"`, `"unity"`).
+    pub key_map: String,
+}
+
+impl Default for UiPrefs {
+    fn default() -> Self {
+        Self {
+            density: Density::Comfortable,
+            ui_scale: 1.0,
+            theme: ThemeName::Dark,
+            reduce_motion: false,
+            key_map: "default".into(),
+        }
+    }
+}
+
+impl UiPrefs {
+    /// `.prism/ui.ron`, or the path in `PRISM_UI_PREFS`.
+    pub fn default_path() -> PathBuf {
+        std::env::var_os(PREFS_ENV).map_or_else(|| PathBuf::from(".prism/ui.ron"), PathBuf::from)
+    }
+
+    /// The prefs as RON text.
+    pub fn to_ron(&self) -> String {
+        ron::ser::to_string_pretty(self, ron::ser::PrettyConfig::default().struct_names(true))
+            .expect("UiPrefs serializes")
+    }
+
+    /// Prefs from RON text; the scale is clamped to [`UI_SCALE_RANGE`].
+    ///
+    /// # Errors
+    ///
+    /// The text is not valid RON for `UiPrefs`.
+    pub fn from_ron(text: &str) -> Result<Self, String> {
+        let mut p: UiPrefs = ron::de::from_str(text).map_err(|e| e.to_string())?;
+        p.ui_scale = p.ui_scale.clamp(UI_SCALE_RANGE.0, UI_SCALE_RANGE.1);
+        Ok(p)
+    }
+
+    /// Reads a file: `None` if it does not exist, the defaults (and a warning) if it is broken.
+    pub fn load(path: &Path) -> Option<Self> {
+        let text = std::fs::read_to_string(path).ok()?;
+        match Self::from_ron(&text) {
+            Ok(p) => Some(p),
+            Err(e) => {
+                warn!("{}: {e}; using the default UI settings", path.display());
+                Some(Self::default())
+            }
+        }
+    }
+
+    /// Writes the file, creating its folder.
+    ///
+    /// # Errors
+    ///
+    /// The folder or the file cannot be written.
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(path, self.to_ron())
+    }
+}

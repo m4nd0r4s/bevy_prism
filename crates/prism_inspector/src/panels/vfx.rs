@@ -43,6 +43,7 @@ use prism_vfx::{ParamValue, Vfx, VfxPart, VfxPlayer};
 
 use super::debug_bar::cursor_to_pixel;
 use super::{InspectorUi, InspectorUiCommand, Panel, clear, fill_list, kv};
+use crate::theme::{default_color, token};
 use crate::widgets::color_picker::{ColorChange, ColorPicker, spawn_color_picker};
 use crate::widgets::controls::{button, checkbox, number, slider};
 use crate::widgets::style::{InspectorFonts, TextStyle, column, row, text};
@@ -169,13 +170,13 @@ const TELEPORT_M: f32 = 10.0;
 pub fn layer_color(layers: ParticleLayers, field: bool) -> Color {
     if layers == ParticleLayers::ALL {
         return if field {
-            Color::srgb(1.0, 0.6, 0.2)
+            default_color(&token::VIZ_FIELD)
         } else {
-            Color::srgb(0.2, 0.9, 1.0)
+            default_color(&token::VIZ_COLLIDER)
         };
     }
     if layers.0 == 0 {
-        return Color::srgb(0.5, 0.5, 0.55);
+        return default_color(&token::VIZ_NO_LAYER);
     }
     let n = layers.0.trailing_zeros();
     // A spread of hues that keeps neighbouring layers apart.
@@ -2093,7 +2094,7 @@ fn draw_gizmos(
         gizmos.sphere(
             Isometry3d::from_translation(c),
             0.12,
-            Color::srgb(1.0, 0.9, 0.1),
+            default_color(&token::VIZ_MARKER),
         );
     }
     if !state.gizmos {
@@ -2173,7 +2174,7 @@ fn draw_gizmos(
             gizmos.arrow(
                 translation,
                 translation + v * 0.33,
-                Color::srgb(1.0, 1.0, 1.0),
+                default_color(&token::VIZ_VELOCITY),
             );
             if trail.back() != Some(&translation) {
                 trail.push_back(translation);

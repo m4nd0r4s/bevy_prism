@@ -11,6 +11,7 @@
 use std::collections::BTreeSet;
 
 use bevy::feathers::controls::OptionIndex;
+use bevy::feathers::theme::ThemeBorderColor;
 use bevy::prelude::*;
 use bevy::ui_widgets::{Activate, ValueChange};
 use prism_asset::{GraphDiagnostics, NodeLibrary};
@@ -25,6 +26,7 @@ use prism_nodes::{Property, Severity, Ty};
 
 use super::{NodesSections, NodesUiCommand};
 use crate::panels::{InspectorUi, Panel, clear};
+use crate::theme::token;
 use crate::widgets::controls::{button, select, selected_index};
 use crate::widgets::node_canvas::controls::{shape, spawn_control};
 use crate::widgets::style::{InspectorFonts, TextStyle, bg, column, row, text};
@@ -609,10 +611,10 @@ fn build_problem_detail(
                 ..column(2.0)
             },
             bg(bevy::feathers::tokens::SUBPANE_BODY_BG),
-            BorderColor::all(if p.is_error() {
-                Color::srgb(0.95, 0.3, 0.3)
+            ThemeBorderColor(if p.is_error() {
+                token::STATUS_ERROR
             } else {
-                Color::srgb(0.95, 0.75, 0.3)
+                token::STATUS_WARNING
             }),
             ChildOf(parent),
         ))

@@ -18,6 +18,8 @@ use bevy::picking::events::{PointerClick, PointerPress};
 use bevy::picking::hover::HoverMap;
 use bevy::picking::pointer::{PointerAction, PointerButton, PointerId, PointerInput};
 use bevy::prelude::*;
+
+use crate::theme::{default_color, token};
 use bevy::ui_widgets::popover::{Popover, PopoverAlign, PopoverPlacement, PopoverSide};
 
 use crate::testing::TestId;
@@ -112,16 +114,16 @@ fn tooltip_positions() -> Vec<PopoverPlacement> {
 }
 
 fn surface_float() -> Color {
-    Color::srgb_u8(0x2a, 0x2f, 0x3a)
+    default_color(token::SURFACE_FLOAT)
 }
 
 fn border_default() -> Color {
-    Color::srgb_u8(0x34, 0x3a, 0x46)
+    default_color(token::BORDER_DEFAULT)
 }
 
 fn elevation_2() -> BoxShadow {
     BoxShadow::new(
-        Color::srgba(0.0, 0.0, 0.0, 0.45),
+        default_color(token::SHADOW_POPOVER),
         Val::Px(0.0),
         Val::Px(8.0),
         Val::Px(0.0),
@@ -171,7 +173,7 @@ fn spawn_tooltip(mut commands: Commands, fonts: Option<Res<crate::fonts::UiFonts
                 b.spawn((
                     Text::new(""),
                     font,
-                    TextColor(Color::srgb_u8(0xe6, 0xe9, 0xef)),
+                    TextColor(default_color(token::TEXT_PRIMARY)),
                     Pickable::IGNORE,
                     TooltipLabel,
                     TestId::new("tooltip.text"),
@@ -473,7 +475,7 @@ fn open_context_menu(
                     |over: On<bevy::picking::events::PointerOver>,
                      mut q: Query<&mut BackgroundColor>| {
                         if let Ok(mut bg) = q.get_mut(over.entity) {
-                            bg.0 = Color::srgb_u8(0x3a, 0x40, 0x4e);
+                            bg.0 = default_color(token::BORDER_DEFAULT);
                         }
                     },
                 )
@@ -489,7 +491,7 @@ fn open_context_menu(
                     row.spawn((
                         Text::new(entry.clone()),
                         font.clone(),
-                        TextColor(Color::srgb_u8(0xe6, 0xe9, 0xef)),
+                        TextColor(default_color(token::TEXT_PRIMARY)),
                         Pickable::IGNORE,
                     ));
                 });

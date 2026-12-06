@@ -49,6 +49,7 @@ pub use self::palette::{Palette, PaletteRequest};
 pub use self::sync::{EyeIcon, NodeBadge, ThumbPicture};
 pub use self::wire::{GridMaterial, WireMaterial};
 use super::style::InspectorFonts;
+use crate::theme::{PrismTheme, token};
 
 /// What the pointer is doing (a gesture lasts from the first drag event to the last).
 #[derive(Clone, Debug, Default)]
@@ -373,8 +374,8 @@ pub fn spawn_node_canvas(
                 border: UiRect::all(Val::Px(1.0)),
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.35, 0.6, 1.0, 0.12)),
-            BorderColor::all(Color::srgba(0.45, 0.7, 1.0, 0.9)),
+            BackgroundColor(fonts.color(&token::MARQUEE_FILL)),
+            BorderColor::all(fonts.color(&token::MARQUEE_BORDER)),
             Pickable::IGNORE,
             // Above the grid, the canvas and the wires (a sibling's local index).
             ZIndex(5),
@@ -440,19 +441,19 @@ pub(crate) fn build(app: &mut App) {
         );
 }
 
-/// The sRGB color the canvas draws a type's wires and ports with.
-pub fn type_color(ty: Option<Ty>) -> Color {
+/// The color the canvas draws a type's wires and ports with (`port.*` tokens).
+pub fn type_color(theme: &PrismTheme, ty: Option<Ty>) -> Color {
     use prism_nodes::Scalar;
-    match ty {
-        None => Color::srgb(0.55, 0.57, 0.62),
-        Some(Ty::Color) => Color::srgb(0.96, 0.62, 0.3),
-        Some(Ty::Scalar(Scalar::F32)) => Color::srgb(0.62, 0.8, 0.62),
-        Some(Ty::Scalar(Scalar::Bool) | Ty::Vec(_, Scalar::Bool)) => Color::srgb(0.92, 0.45, 0.45),
-        Some(Ty::Scalar(_) | Ty::Vec(_, Scalar::I32 | Scalar::U32)) => Color::srgb(0.5, 0.66, 0.96),
-        Some(Ty::Vec(2, _)) => Color::srgb(0.5, 0.85, 0.82),
-        Some(Ty::Vec(3, _)) => Color::srgb(0.95, 0.86, 0.45),
-        Some(Ty::Vec(..)) => Color::srgb(0.96, 0.62, 0.3),
-        Some(Ty::Mat(_)) => Color::srgb(0.8, 0.55, 0.92),
-        Some(Ty::Texture(_)) => Color::srgb(0.88, 0.5, 0.74),
-    }
+    theme.color(match ty {
+        None => token::PORT_UNKNOWN,
+        Some(Ty::Color) => token::PORT_VEC4,
+        Some(Ty::Scalar(Scalar::F32)) => token::PORT_F32,
+        Some(Ty::Scalar(Scalar::Bool) | Ty::Vec(_, Scalar::Bool)) => token::PORT_BOOL,
+        Some(Ty::Scalar(_) | Ty::Vec(_, Scalar::I32 | Scalar::U32)) => token::PORT_INT,
+        Some(Ty::Vec(2, _)) => token::PORT_VEC2,
+        Some(Ty::Vec(3, _)) => token::PORT_VEC3,
+        Some(Ty::Vec(..)) => token::PORT_VEC4,
+        Some(Ty::Mat(_)) => token::PORT_MAT,
+        Some(Ty::Texture(_)) => token::PORT_TEXTURE,
+    })
 }

@@ -1,77 +1,47 @@
-//! Tokens, fonts and text helpers shared by the widgets and panels (Feathers theme).
+//! Text helpers shared by the widgets and panels, on the design system ([`crate::theme`]).
 
-use bevy::feathers::constants::fonts;
 use bevy::feathers::theme::{ThemeBackgroundColor, ThemeBorderColor, ThemeTextColor, ThemeToken};
-use bevy::feathers::tokens;
 use bevy::prelude::*;
-use bevy::text::{FontSize, FontSource};
 
-/// The Feathers fonts (embedded FiraSans and FiraMono).
-#[derive(Resource, Clone)]
-pub struct InspectorFonts {
-    /// FiraSans Regular.
-    pub regular: Handle<Font>,
-    /// FiraSans Bold.
-    pub bold: Handle<Font>,
-    /// FiraMono Medium (values, errors, tables).
-    pub mono: Handle<Font>,
-}
+use crate::theme::{PrismTheme, TextRole, token};
 
-impl FromWorld for InspectorFonts {
-    fn from_world(world: &mut World) -> Self {
-        let server = world.resource::<AssetServer>();
-        Self {
-            regular: server.load(fonts::REGULAR),
-            bold: server.load(fonts::BOLD),
-            mono: server.load(fonts::MONO),
-        }
-    }
-}
+/// What the widgets read: the palette, the density and the fonts. (The name is from before the
+/// design system, when it held the three Feathers fonts.)
+pub type InspectorFonts = PrismTheme;
 
-/// Inspector font sizes.
-pub mod size {
-    /// Normal text.
-    pub const TEXT: f32 = 13.0;
-    /// Small (field labels, tables).
-    pub const SMALL: f32 = 11.5;
-    /// Headers.
-    pub const HEADER: f32 = 15.0;
-    /// Height of a table/list row (px).
-    pub const ROW: f32 = 20.0;
+/// A table or list row's height at the density in use (px).
+pub fn row_height(theme: &PrismTheme) -> f32 {
+    theme.metrics().row
 }
 
 /// Text style.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextStyle {
-    /// FiraSans, primary color.
+    /// Body text, primary color.
     Normal,
-    /// FiraSans, dim color.
+    /// Body text, secondary color.
     Dim,
-    /// FiraSans Bold, header.
+    /// A title (15 px, semibold), primary color.
     Header,
-    /// FiraMono, primary color.
+    /// A number or code in the mono face, primary color.
     Mono,
-    /// Small FiraMono, dim color.
+    /// A number or code in the mono face, secondary color.
     MonoDim,
 }
 
 /// A `Text` with the requested style (theme font and color).
-pub fn text(fonts: &InspectorFonts, s: impl Into<String>, style: TextStyle) -> impl Bundle {
-    let (font, px, token) = match style {
-        TextStyle::Normal => (&fonts.regular, size::TEXT, tokens::TEXT_MAIN),
-        TextStyle::Dim => (&fonts.regular, size::TEXT, tokens::TEXT_DIM),
-        TextStyle::Header => (&fonts.bold, size::HEADER, tokens::TEXT_MAIN),
-        TextStyle::Mono => (&fonts.mono, size::SMALL, tokens::TEXT_MAIN),
-        TextStyle::MonoDim => (&fonts.mono, size::SMALL, tokens::TEXT_DIM),
+pub fn text(theme: &PrismTheme, s: impl Into<String>, style: TextStyle) -> impl Bundle {
+    let (role, color) = match style {
+        TextStyle::Normal => (TextRole::Body, token::TEXT_PRIMARY),
+        TextStyle::Dim => (TextRole::Body, token::TEXT_SECONDARY),
+        TextStyle::Header => (TextRole::Title, token::TEXT_PRIMARY),
+        TextStyle::Mono => (TextRole::MonoSmall, token::TEXT_PRIMARY),
+        TextStyle::MonoDim => (TextRole::MonoSmall, token::TEXT_SECONDARY),
     };
     (
         Text::new(s),
-        TextFont {
-            font: FontSource::Handle(font.clone()),
-            font_size: FontSize::Px(px),
-            ..default()
-        },
-        ThemeTextColor(token),
+        theme.text(role),
+        ThemeTextColor(color),
         TextLayout {
             linebreak: LineBreak::NoWrap,
             ..default()

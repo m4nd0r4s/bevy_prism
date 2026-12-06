@@ -8,6 +8,8 @@ use bevy::picking::events::{
     PointerClick, PointerDrag, PointerDragEnd, PointerDragStart, PointerOut, PointerOver,
 };
 use bevy::prelude::*;
+
+use crate::theme::{default_color, token};
 use bevy::window::SystemCursorIcon;
 
 use crate::testing::TestId;
@@ -35,8 +37,11 @@ struct DragOrigin(f32);
 /// Handle thickness, logical px (the hit area; the visible line is 1 px).
 pub const HANDLE_W: f32 = 4.0;
 
-const IDLE: Color = Color::srgba(1.0, 1.0, 1.0, 0.0);
-const HOT: Color = Color::srgb(0.655, 0.545, 0.98);
+const IDLE: Color = Color::NONE;
+
+fn hot() -> Color {
+    default_color(token::ACCENT_GRAPH)
+}
 
 /// Spawns the handle as a child of `parent` (a row that holds the zone and the handle).
 pub fn spawn_splitter(commands: &mut Commands, parent: Entity, splitter: Splitter) -> Entity {
@@ -61,7 +66,7 @@ pub fn spawn_splitter(commands: &mut Commands, parent: Entity, splitter: Splitte
         .observe(
             |over: On<PointerOver>, mut bg: Query<&mut BackgroundColor>| {
                 if let Ok(mut bg) = bg.get_mut(over.entity) {
-                    bg.0 = HOT.with_alpha(0.6);
+                    bg.0 = hot().with_alpha(0.6);
                 }
             },
         )
@@ -101,7 +106,7 @@ fn drag_start(
     commands.entity(start.entity).insert(DragOrigin(width));
     cursor.0 = Some(EntityCursor::System(SystemCursorIcon::ColResize));
     if let Ok(mut bg) = bg.get_mut(start.entity) {
-        bg.0 = HOT;
+        bg.0 = hot();
     }
 }
 
@@ -187,9 +192,9 @@ pub fn spawn_heavy_column(
                     ..default()
                 },
                 BackgroundColor(if i % 2 == 0 {
-                    Color::srgb_u8(0x1c, 0x1f, 0x26)
+                    default_color(token::SURFACE_RAISED)
                 } else {
-                    Color::srgb_u8(0x16, 0x18, 0x1d)
+                    default_color(token::SURFACE_BASE)
                 }),
                 ChildOf(column),
             ))
@@ -197,12 +202,12 @@ pub fn spawn_heavy_column(
                 row.spawn((
                     Text::new(crate::fonts::Icon::ChevronRight.glyph().to_string()),
                     icon.clone(),
-                    TextColor(Color::srgb_u8(0x7e, 0x86, 0x96)),
+                    TextColor(default_color(token::TEXT_TERTIARY)),
                 ));
                 row.spawn((
                     Text::new(format!("parameter_{i:03}")),
                     label.clone(),
-                    TextColor(Color::srgb_u8(0xaa, 0xb1, 0xbe)),
+                    TextColor(default_color(token::TEXT_SECONDARY)),
                     Node {
                         flex_grow: 1.0,
                         ..default()
@@ -211,7 +216,7 @@ pub fn spawn_heavy_column(
                 row.spawn((
                     Text::new(format!("{:.3}", i as f32 * 0.137)),
                     value.clone(),
-                    TextColor(Color::srgb_u8(0xe6, 0xe9, 0xef)),
+                    TextColor(default_color(token::TEXT_PRIMARY)),
                 ));
                 row.spawn((
                     Node {

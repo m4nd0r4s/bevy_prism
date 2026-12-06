@@ -11,7 +11,7 @@ use bevy::picking::events::PointerScroll;
 use bevy::prelude::*;
 use bevy::ui_widgets::{Activate, Button};
 
-use super::style::{InspectorFonts, TextStyle, bg, column, row, size, text};
+use super::style::{InspectorFonts, TextStyle, bg, column, row, row_height, text};
 
 /// The table.
 #[derive(Component, Clone, Debug)]
@@ -138,11 +138,12 @@ pub fn spawn_virtual_table(
         .observe(on_scroll)
         .id();
     let ncol = columns.len().max(1);
+    let row_h = row_height(fonts);
     if !columns.is_empty() {
         let header = commands
             .spawn((
                 Node {
-                    height: Val::Px(size::ROW),
+                    height: Val::Px(row_h),
                     ..row(0.0)
                 },
                 bg(tokens::SUBPANE_HEADER_BG),
@@ -161,7 +162,7 @@ pub fn spawn_virtual_table(
                 TableRow { table, slot },
                 Button,
                 Node {
-                    height: Val::Px(size::ROW),
+                    height: Val::Px(row_h),
                     ..row(0.0)
                 },
                 ChildOf(table),
@@ -219,6 +220,7 @@ pub fn scroll_to(world: &mut World, table: Entity, first: u64) {
 fn on_scroll(
     mut ev: On<PointerScroll>,
     mut tables: Query<&mut VirtualTable>,
+    theme: Res<InspectorFonts>,
     mut commands: Commands,
 ) {
     let Ok(mut t) = tables.get_mut(ev.entity) else {
@@ -227,7 +229,7 @@ fn on_scroll(
     ev.propagate(false);
     let lines = match ev.unit {
         MouseScrollUnit::Line => -ev.y * 3.0,
-        MouseScrollUnit::Pixel => -ev.y / size::ROW,
+        MouseScrollUnit::Pixel => -ev.y / row_height(&theme),
     };
     // Fast scrolling in huge tables: accelerates with the size.
     let speed = if t.rows > 100_000 { 50.0 } else { 1.0 };

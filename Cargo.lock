@@ -4694,6 +4694,8 @@ dependencies = [
  "prism_std",
  "prism_test",
  "prism_vfx",
+ "ron",
+ "serde",
 ]
 
 [[package]]

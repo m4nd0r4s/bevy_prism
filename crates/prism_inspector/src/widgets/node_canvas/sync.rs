@@ -8,8 +8,8 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
 use bevy::color::Luminance;
+use bevy::feathers::theme::ThemeToken;
 use bevy::prelude::*;
-use bevy::text::{FontSize, FontSource};
 use bevy::ui::{ComputedNode, UiTransform};
 use bevy::window::PrimaryWindow;
 use prism_asset::NodeLibrary;
@@ -28,6 +28,7 @@ use super::{
     Gesture, GroupFrame, NodeBody, NodeCanvas, NodeView, PortDot, PortRow, WireInfo, WireView,
     type_color,
 };
+use crate::theme::{PrismTheme, TextRole, token};
 use crate::widgets::style::InspectorFonts;
 
 /// What the canvas remembers of what it spawned.
@@ -73,7 +74,8 @@ type WiresKey = (u64, bool, Option<Target>, [i32; 4], u64);
 struct NodeInfo {
     id: String,
     title: String,
-    header: [f32; 3],
+    /// The category's color token (the header tints it over `surface.high`).
+    header: ThemeToken,
     selected: bool,
     /// 0 clean, 1 warning, 2 error.
     diag: u8,
@@ -264,12 +266,12 @@ fn camel_to_snake(s: &str) -> String {
     out
 }
 
-fn header_color(op: &Op) -> [f32; 3] {
+/// The category of a node (§4.2): the token whose hue tints its header.
+fn header_color(op: &Op) -> ThemeToken {
     match op {
-        o if o.is_output() => [0.27, 0.42, 0.74],
+        o if o.is_output() => token::CATEGORY_OUTPUT,
+        Op::Property(_) | Op::Const(_) => token::CATEGORY_CONSTANT,
         Op::Input(_)
-        | Op::Property(_)
-        | Op::Const(_)
         | Op::SubInput(_)
         | Op::Time
         | Op::SinTime
@@ -281,14 +283,13 @@ fn header_color(op: &Op) -> [f32; 3] {
         | Op::ScreenPosition
         | Op::SurfaceValue(_)
         | Op::LightInput(_)
-        | Op::AmbientInput(_) => [0.26, 0.5, 0.36],
-        Op::Call(_) => [0.47, 0.36, 0.68],
-        Op::Subgraph(_) => [0.25, 0.52, 0.56],
+        | Op::AmbientInput(_) => token::CATEGORY_INPUT,
+        Op::Call(_) | Op::Subgraph(_) => token::CATEGORY_SUBGRAPH,
         Op::StaticSwitch(_) | Op::StaticSwitchEnum(_) | Op::Varying | Op::Reroute => {
-            [0.68, 0.47, 0.22]
+            token::CATEGORY_FLOW
         }
-        o if o.sample().is_some() => [0.63, 0.36, 0.5],
-        _ => [0.31, 0.35, 0.43],
+        o if o.sample().is_some() => token::CATEGORY_TEXTURE,
+        _ => token::CATEGORY_MATH,
     }
 }
 
@@ -296,10 +297,6 @@ fn hash_of<T: Hash>(t: &T) -> u64 {
     let mut h = DefaultHasher::new();
     t.hash(&mut h);
     h.finish()
-}
-
-fn rgb(c: [f32; 3]) -> Color {
-    Color::srgb(c[0], c[1], c[2])
 }
 
 /// The layout and the visuals' data of one node.
@@ -460,18 +457,23 @@ fn describe(
     (b, info)
 }
 
-fn font(fonts: &InspectorFonts, size: f32, bold: bool, mono: bool) -> TextFont {
-    TextFont {
-        font: FontSource::Handle(if mono {
-            fonts.mono.clone()
-        } else if bold {
-            fonts.bold.clone()
-        } else {
-            fonts.regular.clone()
-        }),
-        font_size: FontSize::Px(size),
-        ..default()
-    }
+/// The canvas's text: the density does not scale it (the canvas has its own zoom).
+fn font(theme: &PrismTheme, role: TextRole) -> TextFont {
+    theme.text_fixed(role)
+}
+
+/// A color as the linear `Vec4` the canvas shaders take.
+fn linear_vec4(c: Color) -> Vec4 {
+    let l = c.to_linear();
+    Vec4::new(l.red, l.green, l.blue, l.alpha)
+}
+
+/// A node header's fill: the category color at about 38% over `surface.high` (§4.2).
+fn header_fill(theme: &PrismTheme, category: &ThemeToken) -> Color {
+    use bevy::color::Mix;
+    theme
+        .color(&token::SURFACE_HIGH)
+        .mix(&theme.color(category), 0.38)
 }
 
 /// Width of a number or color control on an input row.
@@ -530,19 +532,19 @@ fn abs(left: f32, top: f32) -> Node {
 /// Spawns the box of one node under `canvas`.
 fn spawn_node(
     commands: &mut Commands,
-    fonts: &InspectorFonts,
+    theme: &InspectorFonts,
     canvas: Entity,
     b: &NodeBox,
     info: &NodeInfo,
     collapsed: bool,
     atlas: Option<&Handle<Image>>,
 ) -> (Entity, Entity) {
-    let border = match (info.selected, info.diag) {
-        (_, 2) => Color::srgb(0.95, 0.3, 0.3),
-        (true, _) => Color::srgb(0.55, 0.78, 1.0),
-        (_, 1) => Color::srgb(0.95, 0.75, 0.3),
-        _ => Color::srgb(0.07, 0.07, 0.09),
-    };
+    let border = theme.color(match (info.selected, info.diag) {
+        (_, 2) => token::STATUS_ERROR,
+        (true, _) => token::ACCENT_GRAPH,
+        (_, 1) => token::STATUS_WARNING,
+        _ => token::NODE_BORDER,
+    });
     let height = if collapsed { geom::HEADER_H } else { b.size.y };
     let root = commands
         .spawn((
@@ -556,7 +558,7 @@ fn spawn_node(
                 border_radius: BorderRadius::all(Val::Px(6.0)),
                 ..abs(b.pos.x, b.pos.y)
             },
-            BackgroundColor(Color::srgb(0.145, 0.15, 0.175)),
+            BackgroundColor(theme.color(&token::NODE_BODY)),
             BorderColor::all(border),
             ZIndex(if info.selected { 2 } else { 1 }),
             Pickable::IGNORE,
@@ -574,15 +576,15 @@ fn spawn_node(
                 overflow: Overflow::clip(),
                 ..abs(0.0, 0.0)
             },
-            BackgroundColor(rgb(info.header)),
+            BackgroundColor(header_fill(theme, &info.header)),
             Pickable::IGNORE,
             ChildOf(root),
         ))
         .id();
     commands.spawn((
         Text::new(info.title.clone()),
-        font(fonts, 12.5, true, false),
-        TextColor(Color::srgb(0.95, 0.96, 0.98)),
+        font(theme, TextRole::BodyStrong),
+        TextColor(theme.color(&token::NODE_TITLE)),
         TextLayout {
             linebreak: LineBreak::NoWrap,
             ..default()
@@ -594,9 +596,9 @@ fn spawn_node(
     // A badge on the title bar when the node has a problem: red for an error, amber for a warning.
     if info.diag > 0 {
         let (color, glyph) = if info.diag == 2 {
-            (Color::srgb(0.95, 0.3, 0.3), "!")
+            (theme.color(&token::STATUS_ERROR), "!")
         } else {
-            (Color::srgb(0.95, 0.75, 0.3), "!")
+            (theme.color(&token::STATUS_WARNING), "!")
         };
         let badge = commands
             .spawn((
@@ -619,8 +621,8 @@ fn spawn_node(
             .id();
         commands.spawn((
             Text::new(glyph),
-            font(fonts, 11.0, true, false),
-            TextColor(Color::srgb(0.08, 0.05, 0.05)),
+            font(theme, TextRole::CaptionStrong),
+            TextColor(theme.color(&token::NODE_BADGE_TEXT)),
             Pickable::IGNORE,
             ChildOf(badge),
         ));
@@ -630,11 +632,11 @@ fn spawn_node(
     if let Some(open) = info.eye {
         let center =
             Vec2::new(NODE_W - geom::EYE_FROM_RIGHT, geom::HEADER_H * 0.5) - Vec2::splat(BORDER);
-        let ink = if open {
-            Color::srgb(0.92, 0.95, 1.0)
+        let ink = theme.color(if open {
+            token::NODE_ICON
         } else {
-            Color::srgb(0.55, 0.58, 0.66)
-        };
+            token::NODE_ICON_MUTED
+        });
         if open {
             let eye = commands
                 .spawn((
@@ -697,10 +699,10 @@ fn spawn_node(
             ChildOf(root),
         ))
         .id();
-    let dim = Color::srgb(0.62, 0.65, 0.72);
-    let text = Color::srgb(0.88, 0.9, 0.94);
+    let dim = theme.color(&token::NODE_LABEL);
+    let text = theme.color(&token::TEXT_PRIMARY);
     let dot = |commands: &mut Commands, x: f32, y: f32, port: &str, input: bool, ty: Option<Ty>| {
-        let rest = type_color(ty);
+        let rest = type_color(theme, ty);
         let bad = input && info.bad_ports.iter().any(|p| p == port);
         commands.spawn((
             PortDot {
@@ -718,11 +720,11 @@ fn spawn_node(
                 ..abs(x - geom::PORT_R - BORDER, y - geom::HEADER_H - geom::PORT_R)
             },
             BackgroundColor(rest),
-            BorderColor::all(if bad {
-                Color::srgb(0.98, 0.25, 0.25)
+            BorderColor::all(theme.color(if bad {
+                token::STATUS_ERROR
             } else {
-                Color::srgb(0.06, 0.06, 0.08)
-            }),
+                token::SURFACE_CANVAS
+            })),
             Pickable::IGNORE,
             ChildOf(body),
         ));
@@ -754,7 +756,7 @@ fn spawn_node(
             .id();
         commands.spawn((
             Text::new(r.text.clone()),
-            font(fonts, 11.5, false, false),
+            font(theme, TextRole::Small),
             TextColor(if r.dim { dim } else { text }),
             TextLayout {
                 linebreak: LineBreak::NoWrap,
@@ -779,7 +781,7 @@ fn spawn_node(
                     ..abs(x, y + 2.0)
                 },
                 BackgroundColor(Color::linear_rgba(c[0], c[1], c[2], 1.0)),
-                BorderColor::all(Color::srgb(0.06, 0.06, 0.08)),
+                BorderColor::all(theme.color(&token::SURFACE_CANVAS)),
                 Pickable::IGNORE,
                 ChildOf(body),
             ));
@@ -787,7 +789,7 @@ fn spawn_node(
         }
         commands.spawn((
             Text::new(v.clone()),
-            font(fonts, 11.0, false, true),
+            font(theme, TextRole::MonoSmall),
             TextColor(text),
             TextLayout {
                 linebreak: LineBreak::NoWrap,
@@ -803,7 +805,7 @@ fn spawn_node(
         dot(commands, NODE_W, y, name, false, *ty);
         commands.spawn((
             Text::new(name.clone()),
-            font(fonts, 11.5, false, false),
+            font(theme, TextRole::Small),
             TextColor(dim),
             TextLayout {
                 linebreak: LineBreak::NoWrap,
@@ -820,7 +822,7 @@ fn spawn_node(
         ));
     }
     if let Some(t) = b.thumb {
-        spawn_thumb(commands, fonts, body, t, &info.preview, atlas);
+        spawn_thumb(commands, theme, body, t, &info.preview, atlas);
     }
     (root, body)
 }
@@ -837,7 +839,7 @@ pub struct ThumbPicture;
 /// with the size and shape buttons on its corner.
 fn spawn_thumb(
     commands: &mut Commands,
-    fonts: &InspectorFonts,
+    theme: &InspectorFonts,
     body: Entity,
     t: Rect,
     info: &PreviewInfo,
@@ -853,12 +855,12 @@ fn spawn_thumb(
         overflow: Overflow::clip(),
         ..abs(t.min.x - BORDER, t.min.y - geom::HEADER_H)
     };
-    let dim = Color::srgb(0.62, 0.65, 0.72);
+    let dim = theme.color(&token::NODE_LABEL);
     let slot = commands
         .spawn((
             frame,
-            BackgroundColor(Color::srgb(0.085, 0.09, 0.105)),
-            BorderColor::all(Color::srgb(0.07, 0.07, 0.09)),
+            BackgroundColor(theme.color(&token::NODE_SLOT)),
+            BorderColor::all(theme.color(&token::NODE_SLOT_BORDER)),
             Pickable::IGNORE,
             ChildOf(body),
         ))
@@ -891,7 +893,7 @@ fn spawn_thumb(
         PreviewInfo::Pending { .. } => {
             commands.spawn((
                 Text::new("…"),
-                font(fonts, 14.0, true, false),
+                font(theme, TextRole::BodyStrong),
                 TextColor(dim),
                 abs(size.x * 0.5 - 6.0, size.y * 0.5 - 10.0),
                 Pickable::IGNORE,
@@ -901,7 +903,7 @@ fn spawn_thumb(
         PreviewInfo::Why(why) => {
             commands.spawn((
                 Text::new(format!("no thumbnail: {why}")),
-                font(fonts, 9.5, false, false),
+                font(theme, TextRole::Caption),
                 TextColor(dim),
                 TextLayout {
                     linebreak: LineBreak::WordBoundary,
@@ -926,8 +928,8 @@ fn spawn_thumb(
             }
             _ => (false, false),
         };
-        let btn_bg = Color::srgba(0.05, 0.05, 0.07, 0.72);
-        let ink = Color::srgb(0.9, 0.93, 1.0);
+        let btn_bg = theme.color(&token::NODE_BUTTON_BG);
+        let ink = theme.color(&token::NODE_ICON);
         let at = |r: Rect| {
             let local = r.min - t.min - Vec2::splat(1.0);
             abs(local.x, local.y)
@@ -949,7 +951,7 @@ fn spawn_thumb(
             .id();
         commands.spawn((
             Text::new(if large { "L" } else { "S" }),
-            font(fonts, 9.5, true, false),
+            font(theme, TextRole::CaptionStrong),
             TextColor(ink),
             Pickable::IGNORE,
             ChildOf(b1),
@@ -988,24 +990,24 @@ fn spawn_thumb(
     }
 }
 
-/// The default color of a group frame (sRGB).
-const GROUP_DEFAULT: [u8; 3] = [0x5b, 0x8d, 0xef];
-
 /// The frame of a group: a translucent box behind its nodes with a title bar.
 fn spawn_group(
     commands: &mut Commands,
-    fonts: &InspectorFonts,
+    theme: &InspectorFonts,
     canvas: Entity,
     g: &prism_nodes::Group,
     r: Rect,
     selected: bool,
 ) -> Entity {
-    let [cr, cg, cb] = g
+    // The group's own color (a hex in the file), or the theme's default.
+    let base = g
         .color
         .as_deref()
         .and_then(prism_nodes::edit::parse_hex_color)
-        .unwrap_or(GROUP_DEFAULT);
-    let base = Color::srgb_u8(cr, cg, cb);
+        .map_or_else(
+            || theme.color(&token::GROUP_DEFAULT),
+            |[r, g, b]| Color::from(bevy::color::Srgba::rgb_u8(r, g, b)),
+        );
     let root = commands
         .spawn((
             Node {
@@ -1017,7 +1019,7 @@ fn spawn_group(
             },
             BackgroundColor(base.with_alpha(0.10)),
             BorderColor::all(if selected {
-                Color::srgb(0.95, 0.97, 1.0)
+                theme.color(&token::ACCENT_GRAPH)
             } else {
                 base.with_alpha(0.75)
             }),
@@ -1042,8 +1044,8 @@ fn spawn_group(
         .id();
     commands.spawn((
         Text::new(g.title.clone()),
-        font(fonts, 12.5, true, false),
-        TextColor(Color::srgb(0.96, 0.97, 1.0)),
+        font(theme, TextRole::BodyStrong),
+        TextColor(theme.color(&token::GROUP_TITLE)),
         TextLayout {
             linebreak: LineBreak::NoWrap,
             ..default()
@@ -1058,7 +1060,7 @@ fn spawn_group(
 /// A sticky note: a yellow box with wrapped text and a resize corner.
 fn spawn_comment(
     commands: &mut Commands,
-    fonts: &InspectorFonts,
+    theme: &InspectorFonts,
     canvas: Entity,
     text: &str,
     r: Rect,
@@ -1075,12 +1077,12 @@ fn spawn_comment(
                 overflow: Overflow::clip(),
                 ..abs(r.min.x, r.min.y)
             },
-            BackgroundColor(Color::srgba(0.96, 0.84, 0.42, 0.95)),
-            BorderColor::all(if selected {
-                Color::srgb(1.0, 1.0, 1.0)
+            BackgroundColor(theme.color(&token::NOTE_BG)),
+            BorderColor::all(theme.color(if selected {
+                token::NOTE_BORDER_SELECTED
             } else {
-                Color::srgb(0.7, 0.58, 0.2)
-            }),
+                token::NOTE_BORDER
+            })),
             ZIndex(-1),
             Pickable::IGNORE,
             ChildOf(canvas),
@@ -1089,8 +1091,8 @@ fn spawn_comment(
         .id();
     commands.spawn((
         Text::new(text.to_string()),
-        font(fonts, 12.5, false, false),
-        TextColor(Color::srgb(0.16, 0.12, 0.04)),
+        font(theme, TextRole::Body),
+        TextColor(theme.color(&token::NOTE_TEXT)),
         TextLayout {
             linebreak: LineBreak::WordBoundary,
             ..default()
@@ -1106,7 +1108,7 @@ fn spawn_comment(
             border_radius: BorderRadius::bottom_right(Val::Px(3.0)),
             ..abs(r.width() - 14.0, r.height() - 14.0)
         },
-        BackgroundColor(Color::srgba(0.45, 0.34, 0.08, 0.7)),
+        BackgroundColor(theme.color(&token::NOTE_GRIP)),
         Pickable::IGNORE,
         ChildOf(root),
     ));
@@ -1493,7 +1495,7 @@ pub(crate) fn sync_canvas(
                 }
                 live.insert(w.to.clone());
                 let selected = session.selection.wires.contains(&w.to);
-                let col = type_color(w.ty);
+                let col = type_color(fonts, w.ty);
                 let color = if selected {
                     LinearRgba::new(1.0, 1.0, 1.0, 1.0)
                 } else {
@@ -1642,7 +1644,7 @@ pub(crate) fn report_previews(
 /// The badge of a converted wire: a small label at the middle of the curve (the node's children).
 fn respawn_badge(
     commands: &mut Commands,
-    fonts: &InspectorFonts,
+    theme: &InspectorFonts,
     wire: Entity,
     spec: &WireSpec,
     badge: Option<&str>,
@@ -1654,8 +1656,8 @@ fn respawn_badge(
     let mid = geom::wire_point(spec.a, spec.b, 0.5) - lo;
     commands.spawn((
         Text::new(text.to_string()),
-        font(fonts, 9.5, false, true),
-        TextColor(Color::srgb(0.95, 0.95, 0.98)),
+        font(theme, TextRole::MonoSmall),
+        TextColor(theme.color(&token::CARD_TEXT)),
         TextLayout {
             linebreak: LineBreak::NoWrap,
             ..default()
@@ -1665,7 +1667,7 @@ fn respawn_badge(
             border_radius: BorderRadius::all(Val::Px(3.0)),
             ..abs(mid.x - 22.0, mid.y - 7.0)
         },
-        BackgroundColor(Color::srgba(0.1, 0.1, 0.13, 0.92)),
+        BackgroundColor(theme.color(&token::CARD_BG)),
         Pickable::IGNORE,
         ChildOf(wire),
     ));
@@ -1683,7 +1685,10 @@ pub(crate) fn sync_overlays(
     mut dots: Query<(&PortDot, &mut BackgroundColor)>,
     mut grids: ResMut<Assets<GridMaterial>>,
     mut materials: ResMut<Assets<WireMaterial>>,
+    theme: Option<Res<PrismTheme>>,
 ) {
+    let Some(theme) = theme else { return };
+    let theme = &*theme;
     for mut c in &mut canvases {
         let (zoom, offset, size) = (c.zoom, c.offset, c.size);
         if c.sync.view_applied != Some((zoom, offset, size)) {
@@ -1698,8 +1703,8 @@ pub(crate) fn sync_overlays(
             let u = GridUniform {
                 view: Vec4::new(offset.x, offset.y, zoom, 24.0),
                 size: Vec4::new(size.x, size.y, 0.0, 0.0),
-                background: Vec4::new(0.075, 0.078, 0.092, 1.0),
-                dot: Vec4::new(0.42, 0.45, 0.55, 0.55),
+                background: linear_vec4(theme.color(&token::SURFACE_CANVAS)),
+                dot: linear_vec4(theme.color(&token::CANVAS_DOT)),
             };
             let grid = c.grid;
             // One material for the grid, made on first use.
@@ -1742,7 +1747,7 @@ pub(crate) fn sync_overlays(
                     let spec = WireSpec {
                         a,
                         b: *end,
-                        color: type_color(*ty).to_linear().with_alpha(0.9),
+                        color: type_color(theme, *ty).to_linear().with_alpha(0.9),
                         width: 3.0,
                     };
                     let hash = hash_of(&(

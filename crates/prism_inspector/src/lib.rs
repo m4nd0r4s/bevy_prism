@@ -1,7 +1,7 @@
 //! The inspector UI in Feathers (`docs/phase-4-design.md` §5.2–5.4): custom widgets
 //! ([`widgets`], prism-sjr.21), panels ([`panels`], prism-sjr.14), the view-mode cycle with the
 //! `bevy_dev_tools` overlay ([`view`], prism-sjr.31) and the error overlay
-//! ([`overlay`], prism-sjr.15). The model and the commands live in `prism_inspector_core` (no UI).
+//! ([`overlay`], prism-sjr.15), the design system ([`theme`]). The model and the commands live in `prism_inspector_core` (no UI).
 //!
 //! ```no_run
 //! use bevy::prelude::*;
@@ -24,12 +24,10 @@ pub mod panels;
 pub mod spikes;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+pub mod theme;
 pub mod view;
 pub mod widgets;
 
-use bevy::feathers::FeathersPlugins;
-use bevy::feathers::dark_theme::create_dark_theme;
-use bevy::feathers::theme::UiTheme;
 use bevy::prelude::*;
 use prism_inspector_core::InspectorCorePlugin;
 
@@ -43,13 +41,9 @@ pub struct InspectorPlugin;
 
 impl Plugin for InspectorPlugin {
     fn build(&self, app: &mut App) {
-        // The theme before Feathers: `FeathersCorePlugin` does `init_resource::<UiTheme>()` with an
-        // empty theme (all magenta) if there is none.
-        if !app.world().contains_resource::<UiTheme>() {
-            app.insert_resource(UiTheme(create_dark_theme()));
-        }
-        if !app.is_plugin_added::<bevy::feathers::FeathersCorePlugin>() {
-            app.add_plugins(FeathersPlugins);
+        // The design system (it adds Feathers, with our `UiTheme`, if they are missing).
+        if !app.is_plugin_added::<theme::PrismThemePlugin>() {
+            app.add_plugins(theme::PrismThemePlugin { persist: true });
         }
         if !app.is_plugin_added::<InspectorCorePlugin>() {
             app.add_plugins(InspectorCorePlugin);

@@ -7,6 +7,7 @@
 //! inspector panels (`GlobalZIndex`), so it also covers the scene while open.
 
 use bevy::asset::UntypedAssetId;
+use bevy::feathers::theme::ThemeBackgroundColor;
 use bevy::feathers::tokens;
 use bevy::prelude::*;
 use bevy::text::EditableText;
@@ -14,6 +15,7 @@ use bevy::ui_widgets::Activate;
 use prism_asset::MatSaveStore;
 use prism_inspector_core::InspectorCommand;
 
+use crate::theme::token;
 use crate::widgets::controls::{button, text_input};
 use crate::widgets::style::{InspectorFonts, TextStyle, bg, border, column, row, text};
 
@@ -128,7 +130,7 @@ pub fn spawn_dialog(
                 justify_content: JustifyContent::Center,
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.55)),
+            ThemeBackgroundColor(token::SCRIM),
             // Above the inspector (1000) and the Feathers menu layer.
             GlobalZIndex(1050),
             SaveAsDialog { material, kind },

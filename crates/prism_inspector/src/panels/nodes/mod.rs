@@ -14,6 +14,7 @@
 mod preview;
 mod tools;
 
+use bevy::feathers::theme::ThemeBorderColor;
 use bevy::feathers::tokens;
 use bevy::input::keyboard::KeyCode;
 use bevy::prelude::*;
@@ -34,6 +35,7 @@ pub use self::tools::{
 };
 use super::save_as::{self, SaveKind};
 use super::{InspectorUi, Panel, fill_list};
+use crate::theme::token;
 use crate::widgets::controls::{button, checkbox};
 use crate::widgets::editing::command_down;
 use crate::widgets::node_canvas::{NodeCanvas, NodeCanvasIds, Palette, spawn_node_canvas};
@@ -416,7 +418,7 @@ fn build_overlay(world: &mut World) {
                     ..column(0.0)
                 },
                 bg(tokens::WINDOW_BG),
-                BorderColor::all(Color::srgb(0.3, 0.33, 0.4)),
+                ThemeBorderColor(token::OVERLAY_BORDER),
                 // Below the inspector (1000): its column stays visible.
                 GlobalZIndex(900),
                 Name::new("prism_inspector: nodes overlay"),

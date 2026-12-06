@@ -85,6 +85,7 @@ use super::editing::{
     EditorClipboard, History, Shortcut, command_down, hover_tint, shift_down, shortcut,
 };
 use super::style::{InspectorFonts, TextStyle, bg, border, column, row, text};
+use crate::theme::{default_color, token};
 
 /// Height of the strip (px).
 pub const STRIP_HEIGHT: f32 = 26.0;
@@ -1131,18 +1132,15 @@ fn summary_text(gradient: &ParticleGradient, open: bool) -> String {
     format!("{n} stop{}{hdr} · {hint}", if n == 1 { "" } else { "s" })
 }
 
-/// The orange of a clipped stop's edge and of the strip's clipped band.
-const HDR_EDGE: Color = Color::srgb(1.0, 0.55, 0.1);
-
 /// A stop handle's border: white when selected, orange when the strip clips it, and white under
 /// the pointer.
 fn stop_edge(selected: bool, clipped: bool, hovered: bool) -> Color {
     if hovered || (selected && !clipped) {
         Color::WHITE
     } else if clipped {
-        HDR_EDGE
+        default_color(&token::HDR_EDGE)
     } else {
-        Color::srgb(0.1, 0.1, 0.12)
+        default_color(&token::HANDLE_EDGE)
     }
 }
 

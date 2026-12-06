@@ -75,8 +75,11 @@ impl Plugin for InspectorWidgetsPlugin {
         bevy::asset::embedded_asset!(app, "shaders/texture_view_volume.wesl");
         bevy::asset::embedded_asset!(app, "shaders/wire.wesl");
         bevy::asset::embedded_asset!(app, "shaders/canvas_grid.wesl");
-        app.init_resource::<InspectorFonts>()
-            .init_resource::<EditorClipboard>()
+        // The design system: the fonts, the Feathers theme and `PrismTheme` (`InspectorFonts`).
+        if !app.is_plugin_added::<crate::theme::PrismThemePlugin>() {
+            app.add_plugins(crate::theme::PrismThemePlugin::default());
+        }
+        app.init_resource::<EditorClipboard>()
             .add_plugins((
                 UiMaterialPlugin::<PlotMaterial>::default(),
                 UiMaterialPlugin::<CurvePlotMaterial>::default(),

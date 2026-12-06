@@ -11,7 +11,7 @@
 //! sends `RescanNodeRoots` (a `.wesl` created after startup in a node root) and rescans the
 //! `.pgraph` files; the list follows the library's generation without polling the files.
 
-use bevy::feathers::theme::UiTheme;
+use bevy::feathers::theme::{ThemeBorderColor, UiTheme};
 use bevy::feathers::tokens;
 use bevy::input::keyboard::KeyCode;
 use bevy::input_focus::{FocusCause, InputFocus};
@@ -26,6 +26,7 @@ use prism_nodes::Ty;
 use prism_nodes::edit::{PaletteItem, search, short_ty};
 
 use super::NodeCanvas;
+use crate::theme::{default_color, token};
 use crate::widgets::controls::{button, text_input};
 use crate::widgets::style::{InspectorFonts, TextStyle, bg, column, row, text};
 use crate::widgets::virtual_table::{
@@ -108,7 +109,7 @@ pub(super) fn spawn(commands: &mut Commands, fonts: &InspectorFonts, parent: Ent
                 ..column(4.0)
             },
             bg(tokens::WINDOW_BG),
-            BorderColor::all(Color::srgb(0.3, 0.33, 0.4)),
+            ThemeBorderColor(token::OVERLAY_BORDER),
             // Global, between the overlay (900) and the inspector (1000): below 900 it would be
             // drawn under the overlay's own background.
             GlobalZIndex(950),
@@ -320,8 +321,11 @@ pub(crate) fn sync_palette(
             theme.as_ref().map_or(fallback, |t| t.color(token))
         };
         let (accent, group) = (
-            color(&tokens::BUTTON_PRIMARY_BG, Color::srgb(0.2, 0.4, 0.7)),
-            color(&tokens::GROUP_BG, Color::srgb(0.16, 0.16, 0.18)),
+            color(
+                &tokens::BUTTON_PRIMARY_BG,
+                default_color(&token::ACCENT_GRAPH),
+            ),
+            color(&tokens::GROUP_BG, default_color(&token::SURFACE_HIGH)),
         );
         for (e, r) in &rows {
             if r.table != p.table {
