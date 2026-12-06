@@ -1049,3 +1049,54 @@ All pages were read through web search in the session (state of the docs as of 2
 ### 10.1 Answers (2026-12-06)
 
 The author accepted the proposal as written ("I want exactly this") and all sixteen recommended answers above. In particular: v0.8.0 is "tools polish" and compute graphs move to v0.9.0; resizable zones now and the dock tree only as optional U13; Inter + JetBrains Mono and a Lucide icon font, subject to the U0 spike; the author hand-checks feel at the end of U6, U8, U11 and U12 with `docs/ux/hand-check.md`. Work starts immediately, in parallel with the v0.7.1 showcase sessions.
+
+## Deviations (U0)
+
+Session U0 (bead prism-az1.2): seven spikes and the baselines of §7.1. The full evidence, with numbers and pictures, is in [`docs/spikes/ux.md`](spikes/ux.md); the author's hand-check checklist is [`docs/ux/hand-check.md`](ux/hand-check.md) (with a U0 section for the spike scenes). Verdicts: (a) icon font and fonts **GO-with-changes**, (b) popover **GO-with-changes**, (c) splitter **GO**, (d) multi-line notes **GO**, (e) wire shader **GO**, (f) harness and goldens **GO**, (g) baselines done. **No NO-GO.**
+
+### What differed from the plan
+
+| Where | Plan | What U0 found | Consequence |
+|---|---|---|---|
+| §3.1, "Tooltip" row | "Build `Tooltip` on `Popover` (delay, one shared entity). The positioning, flipping and clamping are done" | `Popover` places a node against its **parent entity** and only picks among the listed placements: there is no shifting. A tooltip under its target would be clipped by an `Overflow` ancestor and scaled by the canvas | The shared tooltip hangs under a root-level **anchor node** that takes the target's transformed box; flip and clamp are a placement list (six entries); a control within 2 px of the window edge cannot honor the 8 px margin (U2 bead prism-az1.17) |
+| §3.8.4, "about 70 icons" | a Lucide subset of about 70 icons, "a script that regenerates the subset from a list" | **100 icons** (36 KB), re-mapped to U+E000 + list index because Lucide's own code points shift whenever it adds an icon (the list is append-only). `scripts/fonts/build.sh` rebuilds all three fonts and the `Icon` enum, pinned by SHA-256 and byte-identical | `fonts::UiFonts`, `UiFontsPlugin` and `Icon` exist; U1 wires them in |
+| §3.8.3, "embedded subset" of Inter and JetBrains Mono | subsets, "about 100 KB total" | **variable** subsets limited to weights 400 to 600 (Inter 46 KB, JetBrains Mono 19 KB; 101 KB with the icons); `TextFont::weight` only works on variable fonts | none |
+| §3.8.4, "the glyph atlas does not grow" | the spike should confirm it | it grows by a flat **1 MiB page per (face, scaled size, weight)** and old pages are never freed on a scale change: the type scale in use is 11 pages (11 MiB), the icons 4 more | the type scale is a short list with a test; clear the atlases on a scale or density change (U1 bead prism-az1.16) |
+| §7.2, "Screenshot goldens" | goldens in `prism_inspector/tests/golden/ui/` | `prism_test` keeps goldens per adapter: `tests/golden/<adapter>/ui/*.png` (here `apple_m4_pro_metal`). On another GPU a golden is created and skipped, which is what keeps it from failing | the location of the goldens only |
+| §7.2, `UiDriver` "paced at 50 ms per frame because at 1 ms frames double clicks fire" | pacing is the fix | multi-click counting in `bevy_picking` uses the **wall clock** (`Instant`), so pacing the virtual `Time` does not help | the driver sets `PickingSettings::multi_click_interval` to zero and `double_click` opens it for its second click |
+| §7.2, `TestId` "compiled out of release builds with a feature" | a feature | `prism_inspector/testing` (turned on for the crate's own tests and examples by a dev-dependency on itself); `TestId`, `UiDriver` and `testing::input` live there | U2 puts `TestId` on every widget behind the feature |
+| §7.1, canvas rows "+0.22 ms CPU, about 16 entities per node (G5)" | the baseline, with "at most +0.35 ms, at most 19 entities per node" as budget | the baseline is **+2.4 ms idle, 74 entities per node** (G6's inline controls and G7's thumbnails; 33 of the 74 are observers) | the budget cannot be met by restyling: U6 starts by choosing a structure with the author (prism-az1.23) |
+| §7.1, "Inspector closed: collects errors only, at most 12 UI entities, 0 ms" | holds | holds only until the first open: afterwards the panels stay built (1.3k to 1.9k UI entities, +0.2 to +0.6 ms) | the shell frees them on close (U3 bead prism-az1.22) |
+| §7.1, "Inspector open, idle, any panel (entities): at most 1,500" | from 1,927 | 1,433 to 1,720 entities for the debug panels, **3,075 for the VFX ones**; the first open builds them in one frame (12 to 24 ms) | U3 builds lazily in a few frames behind a skeleton |
+| §7.1, `NumberField` "at most 16 entities" | from 29 | `controls::number` is 22 entities; observers are 25% of the inspector's entities and 42% of the canvas scene's | share observers per widget kind (U2 bead prism-az1.19) |
+| §7.1, "Thumbnails atlas (G7)" and "fuzzy match at most 1 ms for 2,000 entries" | | atlas settled +0.1 ms and drawn +0.4 ms (11 tiles in view); `edit::search` is 123 to 137 us for 348 entries, **0.8 ms scaled to 2,000**, so the 1 ms budget is tight | none; U8 should keep the matcher's cost in a test |
+
+### Findings that U1 to U3 meet (all in `docs/spikes/ux.md`)
+
+- `Overflow::clip()` does not constrain layout, `Overflow::hidden()` does; a root node's percentages resolve against nothing (use `vw` and `vh`); `PointerDrag::distance` is in target logical px (UI px times `UiScale`); a text field is focused by a press only with a `TabIndex`, and its caret and selection draw only with a `TextCursorStyle`.
+- Window screenshots and goldens render at scale factor 1 with the display scale as `UiScale`; keyboard input needs a `PrimaryWindow` entity; the cursor icon is written on it (`UiDriver::cursor` reads it).
+- The measurements were taken while another agent ran the gate (load average 8 to 12) and under a tiling window manager (864 x 957 windows): see U12's re-measure (prism-az1.25).
+
+### Housekeeping on `ux/v0.8`
+
+- `main` had fixed three things this branch's base lacked, and the gate failed on them: a clippy allow on `storm_coast` (59ccf0e, cherry-picked), `AtlasProbe`'s rustdoc link (8d45f34, cherry-picked), and the iterations of `storm_coast` and `firefly_meadow` in `scripts/gate.sh` (554b399, **not** cherry-picked: it also carries unrelated changelog text; both examples PASS with `PRISM_EXIT_AFTER=600`, and the line arrives with the next merge of `main`).
+- `scripts/gate.sh --configs inspector-2d` and `2d` were not run: nothing of U0 is shared code (everything is in `prism_inspector`, behind the inspector feature or the `testing` feature, and in examples that need `inspector`).
+
+### What remains
+
+Every item is a bead under prism-az1:
+
+| Bead | Session | What |
+|---|---|---|
+| prism-az1.16 | U1 | embedded fonts into the theme; font atlas policy (short type scale, clear on scale or density change, icons `LineHeight` 1.0) |
+| prism-az1.17 | U2 | `Tooltip` and `ContextMenu` on `Popover` (anchor pattern, placement lists, one observer per menu, keyboard navigation) |
+| prism-az1.18 | U2 | `SplitView` from the splitter spike and the layout rules it found |
+| prism-az1.19 | U2 | widget entity budget: share observers (`NumberField` 22 to at most 16) |
+| prism-az1.20 | U2 | text widgets need `TabIndex` and `TextCursorStyle`; the multi-line notes widget |
+| prism-az1.21 | U2 | grow `UiDriver`, `TestId` on every widget; promote or delete `src/spikes` |
+| prism-az1.22 | U3 | closing the inspector frees the panels; the first open is not 12 to 24 ms in one frame |
+| prism-az1.23 | U6 | re-base the node canvas budget (+2.4 ms idle, 74 entities per node) with the author |
+| prism-az1.24 | U6 | adopt the wire flow shader (`flow_wire.wesl`) |
+| prism-az1.25 | U12 | re-measure the baselines on a quiet machine |
+| prism-az1.26 | post-v0.8.0 | glyph atlas pages are 1 MiB at about 4% use |
+| prism-az1.27 | post-v0.8.0 | IME and overflow scrolling in the multi-line notes |

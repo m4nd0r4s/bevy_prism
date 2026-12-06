@@ -1,0 +1,259 @@
+# Hand check: the author's real-mouse and trackpad checklist
+
+Scripted pointers (`PointerInput`, `UiDriver`) prove that the path works; they cannot prove that it **feels** right. This is the list the author runs by hand, with a real mouse **and** a trackpad, at four checkpoints of the UX overhaul (`docs/ux-overhaul-proposal.md` §7.2 "Hand check", §10 question 16): **end of U6, end of U8, end of U11, end of U12**. An item that fails becomes a bead (`bd create --parent=prism-az1 ... --labels=ux`), and the verdict line is where you write why.
+
+How to use it:
+
+1. Build in release (`--release`): feel is a release property. The first build of an example takes a few minutes.
+2. Run the command of the item. Every command is run from the repository root (the worktree you are checking).
+3. Do what the item says, compare with "Pass looks like", tick one box and write a note. "Fail" needs a note.
+4. Items marked *(available from Un)* do not exist before that session; skip them at earlier checkpoints.
+5. The screen must not be locked (windowed screenshots are black when it is; the checks here are all live).
+
+Verdict key: **pass** (feels right), **meh** (works, feels off: write what), **fail** (broken or wrong).
+
+Shortcuts used below: `F12` toggles the inspector; `Cmd` is the macOS command key (`Ctrl` elsewhere).
+
+---
+
+## U0 (available now): the spike scenes
+
+The four scenes of `examples/ux_spike.rs`. They are throwaway, but they are the only place the splitter, the tooltip, the context menu, the notes and the wire flow can be felt before U2 and U6 build the real ones. Worth five minutes: if the feel is wrong here it will be wrong in the product.
+
+### 0.1 Splitter
+
+```sh
+cargo run --release -p prism_inspector --example ux_spike -- splitter
+```
+
+Do: move the pointer over the 4 px line at the left edge of the dark column and watch the cursor. Press and drag left and right, slowly and fast, with the pointer wandering above and below the line. Release. Double click the line. Do it with the trackpad (a click-and-drag, then a three-finger drag if you have it on).
+
+Pass looks like: the cursor becomes a column-resize arrow on the line, **stays** that arrow for the whole drag even when the pointer leaves the line, and goes back on release. The column follows the pointer with no lag or jitter, stops at 360 and 640 px (it does not jump), and a double click puts it back at 520. 300 rows are on screen; the drag stays smooth.
+
+Variant for a heavier column (6,000 entities, the worst case of the measurement):
+
+```sh
+PRISM_UI_ROWS=1200 cargo run --release -p prism_inspector --example ux_spike -- splitter
+```
+
+Pass looks like: still usable; a slight stutter is expected (4.6 ms per drag frame, measured). Note whether you can feel it.
+
+Verdict: [ ] pass [ ] meh [ ] fail. Notes: ........................................
+
+### 0.2 Tooltips and the context menu
+
+```sh
+cargo run --release -p prism_inspector --example ux_spike -- popover
+```
+
+Do: rest the pointer on each button. Move from one button to the next, quickly, then slowly. Rest on the buttons at the very left, right and bottom edges. Hold `Alt` while moving onto a button. Press a button while its tooltip shows. Scroll with the wheel or two fingers over a button with a tooltip showing. Press `Esc`. Right click anywhere on the big dark panel; right click close to the right and bottom edges of the window; choose an entry; right click again and click outside; right click again and press `Esc`.
+
+Pass looks like: a tooltip appears after about half a second, the next one after a quarter of a second, instantly with `Alt`; it never covers its button, flips above at the bottom edge, and stays inside the window at the side edges. A press, a scroll or `Esc` hides it. The menu appears **at the pointer** (its corner under the arrow), flips at the right and bottom edges, highlights the row under the pointer, closes on a choice, an outside click or `Esc`. Nothing flickers on the first frame of either.
+
+Verdict: [ ] pass [ ] meh [ ] fail. Notes: ........................................
+
+### 0.3 Notes on a scaled canvas
+
+```sh
+cargo run --release -p prism_inspector --example ux_spike -- notes
+```
+
+Do: wheel or pinch over the dark area to zoom (0.5 to 3). Click into a note, type, press `Enter` for new lines, `Shift` + arrows to select, double click a word, drag across lines, `Cmd` + `A`, copy and paste between the two notes. Try at three zooms, including 3 (text is a scaled bitmap there).
+
+Pass looks like: the caret appears where you clicked at every zoom, selection rectangles match the text, new lines work, typing is not delayed. Text is readable up to zoom 3 (soft at 2x and more is expected; it is the same as the node canvas today).
+
+Verdict: [ ] pass [ ] meh [ ] fail. Notes: ........................................
+
+### 0.4 Flowing wires
+
+```sh
+cargo run --release -p prism_inspector --example ux_spike -- wire
+```
+
+Do: watch the wires for ten seconds.
+
+Pass looks like: dashes travel smoothly from left to right along each curve (including the loop of a backward wire); the solid wire at the bottom does not move; the movement is steady, not stepped, and is not distracting at 24 wires (the product caps it at 120).
+
+Verdict: [ ] pass [ ] meh [ ] fail. Notes: ........................................
+
+---
+
+## Checkpoint 1: end of U6 (node editor I: canvas and nodes)
+
+*(available from U6)* The canvas feel items. Use the graph editor with a graph open:
+
+```sh
+BEVY_ASSET_ROOT=crates/bevy_prism PRISM_INSPECTOR=Nodes PRISM_CANVAS=1 \
+  cargo run --release -p bevy_prism --example graph_editor --features inspector
+```
+
+For the big graph, open `materials/rock_graph.pgraph` (the 71-node rock) from the Nodes tab list.
+
+### 1.1 Pan and zoom, mouse
+
+Do: pan with a middle-button drag and with `Space` + drag, **release while moving** (inertia); zoom with the wheel at the cursor (one notch, then many); `+`, `-`, `0`.
+
+Pass looks like: releasing a pan glides to a stop in about half a second (not a hard stop, not a long coast); a wheel notch eases to its zoom without a jump, around the cursor; nothing drifts; `reduce_motion` (when it exists) turns both off.
+
+Verdict: [ ] pass [ ] meh [ ] fail. Notes: ........................................
+
+### 1.2 Pan and zoom, trackpad
+
+Do: two-finger scroll to pan, pinch to zoom, then lift both fingers while moving. Do a pinch while the pointer is over a node and over a wire.
+
+Pass looks like: the OS momentum is the only inertia on a scroll (no second glide on top), a pinch zooms around the pointer, and a node or wire under the pointer does not eat the gesture.
+
+Verdict: [ ] pass [ ] meh [ ] fail. Notes: ........................................
+
+### 1.3 Nodes, ports and wires
+
+Do: drag nodes; hover and select nodes and wires; hit ports at zoom 0.5, 1 and 2; drag a wire from a port and drop it on a port, on a node, on empty canvas; pick a wire up by its end; double click a wire (reroute); cut wires with the cut stroke (`Cmd` + right drag); `Alt` + click a port.
+
+Pass looks like: ports are easy to hit even at zoom 0.5 (nothing needs pixel hunting); dropping a wire near a compatible port snaps within a short distance; the cut stroke deletes exactly the wires it crosses as one undo step; selected wires and nodes are clearly distinguishable from the rest.
+
+Verdict: [ ] pass [ ] meh [ ] fail. Notes: ........................................
+
+### 1.4 Minimap, smart guides, tooltips, context menus
+
+Do: drag the minimap's viewport rectangle; click it to recenter; wheel over it; drag a node near others (guides, hold `Alt` to suspend); rest the pointer on a port, a header, the eye and a badge; right click on a node, a port, a wire and empty canvas.
+
+Pass looks like: the minimap follows the canvas with no lag; guides snap and show as thin lines, `Alt` turns them off; tooltips match §3.4 (delay, content); the menus match §3.5 and appear at the pointer.
+
+Verdict: [ ] pass [ ] meh [ ] fail. Notes: ........................................
+
+### 1.5 Thumbnails in a real window (the black-thumbnail class)
+
+Do: with the texture-effect chain graph open (`materials/graph_preview/texture_chain.pgraph`), look at every node thumbnail right after opening, after an edit, after resizing the window, after switching to another app and back, and after toggling the eye on a node.
+
+Pass looks like: **no thumbnail is ever a black square**. One that has not drawn yet shows a skeleton, and one that failed says why. (This is the class of prism-c9z.82: scripted checks read an offscreen image; only a real window shows the problem.)
+
+Verdict: [ ] pass [ ] meh [ ] fail. Notes: ........................................
+
+### 1.6 Cost
+
+Do: open the 200-node synthetic graph (the same one `PRISM_UI_BENCH=1` uses) or the rock; pan and zoom continuously for ten seconds.
+
+Pass looks like: smooth at your display's refresh rate; no stutter on the first pan after opening. (Budgets: `docs/spikes/ux.md` (g), "Canvas" rows.)
+
+Verdict: [ ] pass [ ] meh [ ] fail. Notes: ........................................
+
+---
+
+## Checkpoint 2: end of U8 (node editor III: authoring flow)
+
+*(available from U8)* Same command as checkpoint 1; start from an empty graph (`New graph...`) for 2.1 and 2.2.
+
+### 2.1 Quick-add (Tab and Space) and wire-drop
+
+Do: with the pointer over the canvas press `Tab`, then `Space`, type a few letters, `Tab` to complete, `Enter`; drop a wire on empty canvas and pick from the filtered list; pick from recents and favorites; open the docs pane; type a number in the box.
+
+Pass looks like: the list appears in one frame, the match highlights are right, `Tab` completes the way the hint shows, a wire-drop creates the node already connected to the right input, a typed number makes a constant. Typing never lags (the matcher is under 1 ms for 2,000 entries).
+
+Verdict: [ ] pass [ ] meh [ ] fail. Notes: ........................................
+
+### 2.2 Editing on the canvas: rename, notes, groups
+
+Do: double click a title (and `F2`) to rename; add a note and write three lines in it; double click a group's title; resize a group; zoom to 0.5, 1 and 2 while editing.
+
+Pass looks like: the caret is where you clicked at every zoom, Enter makes a new line in a note and commits a rename, `Esc` cancels, groups snap to the grid.
+
+Verdict: [ ] pass [ ] meh [ ] fail. Notes: ........................................
+
+### 2.3 Mute, Tidy, key maps
+
+Do: mute a node (`M`) in the middle of a chain and look at the preview; collapse; Tidy the rock (`Shift` + `T`) and undo it; switch to the Blender key map and the Unity key map and try five keys of each.
+
+Pass looks like: a muted node is unmistakable (hatch, wires dashed through it) and the material shows the pass-through; Tidy leaves no overlaps and undoes as one step with a short animation; the key maps do what their tables say.
+
+Verdict: [ ] pass [ ] meh [ ] fail. Notes: ........................................
+
+---
+
+## Checkpoint 3: end of U11 (VFX timeline, curve and gradient editors)
+
+The first run happens **before** U11 starts, with the editors as they are today (this closes prism-9g0.24: the curve and gradient editors have only ever been checked with scripted pointers). Run it again at the end of U11.
+
+### 3.1 Curve editor (prism-9g0.24)
+
+```sh
+BEVY_ASSET_ROOT=crates/bevy_prism PRISM_INSPECTOR=Particles \
+  cargo run --release -p bevy_prism --example particle_curves --features inspector
+```
+
+Do: click the sparkline of `size_over_life` to open the editor. Drag keys (slowly, fast, with the pointer leaving the plot), `Shift` while dragging (snap), double click the plot to add a key, select a key and press `Delete`, pick each preset, change tangent modes, copy and paste a curve, undo and redo; with the trackpad do the same and also scroll over the plot. *(From U11: zoom and pan the plot, box select, multi-key move.)*
+
+Pass looks like: keys follow the pointer exactly, with no offset between where you grabbed and where the key sits; hit targets are comfortable (you never miss a key by a pixel); the curve updates the glints on the next frame; undo is one step per drag. Write down anything that feels worse than it looked in the screenshots.
+
+Verdict: [ ] pass [ ] meh [ ] fail. Notes: ........................................
+
+### 3.2 Gradient editor
+
+Same command. Do: click the strip of `color_over_life`; drag stops, add and delete stops, recolor one (the picker, the hex field, the HDR number), drag a stop past its neighbors; *(from U11: alpha stops).*
+
+Pass looks like: stops are easy to grab, the strip and the particles agree, an HDR value above 1 is possible and visible.
+
+Verdict: [ ] pass [ ] meh [ ] fail. Notes: ........................................
+
+### 3.3 VFX timeline
+
+```sh
+BEVY_ASSET_ROOT=crates/bevy_prism PRISM_INSPECTOR=VFX \
+  cargo run --release -p bevy_prism --example vfx_inspector --features inspector
+```
+
+Do: scrub the timeline; drag the playhead and the loop handles; solo and mute lanes; right click a lane; change `tint`; Save only when dirty; with the trackpad scrub with a two-finger drag.
+
+Pass looks like: scrubbing is continuous (every player of the effect follows without hitching), the loop handles are easy to grab, the Save button is inactive until something changed.
+
+Verdict: [ ] pass [ ] meh [ ] fail. Notes: ........................................
+
+---
+
+## Checkpoint 4: end of U12 (the whole product)
+
+*(available from U12; the items below also work earlier on whatever exists)*
+
+### 4.1 Number fields and the Details control set
+
+```sh
+cargo run --release -p bevy_prism --example material_lab --features inspector
+```
+
+Do: open the inspector (`F12`), Materials. On a number: scrub by dragging the value (slowly, fast), `Shift` for precision, `Ctrl` for steps, `Ctrl` + wheel; click it and type `3*2`; press `Esc` mid-edit; press the reset arrow; copy and paste a value; right click a field. On a color: drag the swatch, open the picker, hover for the tooltip. Use the trackpad too.
+
+Pass looks like: scrubbing is smooth and proportional (no dead zone, no overshoot), the cursor is hidden or locked in a sensible way while scrubbing, typed expressions work, `Esc` restores the old value, reset appears only when the value differs, and a mis-drag is one undo step.
+
+Verdict: [ ] pass [ ] meh [ ] fail. Notes: ........................................
+
+### 4.2 The shell: resize, tabs, status bar, Cmd+K
+
+```sh
+BEVY_ASSET_ROOT=crates/bevy_prism PRISM_INSPECTOR=1 \
+  cargo run --release -p bevy_prism --example grass --features inspector
+```
+
+Do: drag the column's edge between 360 and 960 px; use the presets; switch every tab by click, by `Ctrl` + `1` to `6` and by `Cmd` + `K`; open the palette, type, run a command; rest on status-bar items; open the notification list; change density and the UI scale; toggle the inspector with `F12` several times.
+
+Pass looks like: the resize follows the pointer with no stutter on the heaviest panel (Buffers, a 1M-row table); a tab switch is one frame with no half-built panel; `Cmd` + `K` is instant; density and scale change everything at once with no clipped text; closing the inspector leaves the scene as smooth as before it was ever opened.
+
+Verdict: [ ] pass [ ] meh [ ] fail. Notes: ........................................
+
+### 4.3 Thumbnails in a real window, again
+
+Repeat 1.5 in the finished product, and also open the Materials panel preview (orbit it with a drag, and with two fingers on the trackpad).
+
+Pass looks like: no black square anywhere; the preview orbits smoothly and stops rendering when you stop.
+
+Verdict: [ ] pass [ ] meh [ ] fail. Notes: ........................................
+
+### 4.4 Accessibility and motion
+
+Do: complete these with the keyboard only: edit a parameter and save; build a three-node graph; scrub the VFX timeline. Turn `reduce_motion` on and repeat the canvas items of 1.1 and 1.2.
+
+Pass looks like: every step is reachable, focus is always visible, `Esc` backs out one level; with `reduce_motion` there is no inertia, easing, wire flow or toast animation.
+
+Verdict: [ ] pass [ ] meh [ ] fail. Notes: ........................................
+
+---
+
+Signed off by: ................ Date: ................ Checkpoint: [ ] U6 [ ] U8 [ ] U11 [ ] U12
