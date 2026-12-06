@@ -30,6 +30,7 @@ All notable changes to Prism. The format follows [Keep a Changelog](https://keep
   - **`RecordClock`** (a resource, always present): the seconds since the first saved frame, so a scene can schedule strikes and turn a beam at the same frame of every take.
   - **Fixed: the force-field wind evaluated its noise at zero turbulence.** `forces::field_acceleration` computed four 4D Perlin noises per particle per wind field even when `turbulence` was 0 (all their terms were multiplied by zero). It now returns `(dir * strength - vel) * coupling * w` directly in that case (the same value): the rain's update of `storm_coast` went from 17 ms to 0.18 ms (GPU a frame, 35 ms to 0.66 ms).
   - The gate runs `storm_coast` (600 frames) and `firefly_meadow` (600) in `none`.
+  - Fixed: `AtlasProbe`'s rustdoc linked to the private `SETTLE_FRAMES` (added by prism-c9z.82), which failed the gate's `rustdoc -D warnings` step; it is code-formatted text now.
 
 ### Added
 
