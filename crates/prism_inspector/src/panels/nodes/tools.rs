@@ -668,10 +668,20 @@ fn build_problem_detail(
             });
         },
     );
-    if let Some(Fix::RouteThroughCustom { node }) = &p.fix {
-        let node = node.clone();
-        button(commands, bar, "Route through custom", true)
-            .observe(send(NodesPanelCommand::RouteThroughCustom { node }));
+    match &p.fix {
+        Some(Fix::RouteThroughCustom { node }) => {
+            let node = node.clone();
+            button(commands, bar, "Route through custom", true)
+                .observe(send(NodesPanelCommand::RouteThroughCustom { node }));
+        }
+        Some(Fix::SetNormalSpaceWorld) => {
+            button(commands, bar, "Set normal space: World", true).observe(send(
+                NodesPanelCommand::SetNormalSpace {
+                    space: prism_nodes::NormalSpace::World,
+                },
+            ));
+        }
+        None => {}
     }
 }
 

@@ -1514,3 +1514,47 @@ fn publish_as_node_writes_a_subgraph_and_refuses_a_material() {
     let err = e.publish(None, &env, &mut |_, _| Ok(())).unwrap_err();
     assert!(err.contains("only a `Subgraph`"), "{err}");
 }
+
+/// prism-c9z.43: a bump normal (world space) into the tangent-space `normal` port is a warning
+/// in the Problems list with a one-click fix, which sets `settings.normal_space` and clears it.
+#[test]
+fn the_world_normal_warning_has_a_one_click_fix() {
+    use prism_inspector_core::graph::{Fix, PgraphIndex, problems};
+    let (mut e, env) = open(
+        r#"Graph(version: 1, kind: Surface, name: "bump",
+            properties: [Param(name: "h", ty: F32, default: 0.5)],
+            nodes: [
+              (id: "h", op: Property("h")),
+              (id: "pos", op: Input("world_position")),
+              (id: "nrm", op: Input("world_normal")),
+              (id: "bump", op: Call("bevy_prism::uv::normal_from_height"), in: (h: From("h"), p: From("pos"), n: From("nrm"))),
+              (id: "out", op: SurfaceOutput, in: (normal: From("bump"))),
+            ])"#,
+    );
+    let index = PgraphIndex::default();
+    let list = problems(&e, &index, None, None);
+    let p = list
+        .iter()
+        .find(|p| p.message.contains("tangent-space"))
+        .unwrap_or_else(|| panic!("{list:?}"));
+    assert_eq!(p.fix, Some(Fix::SetNormalSpaceWorld));
+    assert!(!p.is_error());
+    e.apply(
+        C::SetNormalSpace {
+            space: prism_nodes::NormalSpace::World,
+        },
+        &env,
+    );
+    assert!(
+        problems(&e, &index, None, None)
+            .iter()
+            .all(|p| !p.message.contains("tangent-space"))
+    );
+    // One undo step, back to the warning.
+    e.apply(C::Undo, &env);
+    assert!(
+        problems(&e, &index, None, None)
+            .iter()
+            .any(|p| p.message.contains("tangent-space"))
+    );
+}

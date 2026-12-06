@@ -222,6 +222,10 @@ pub struct CallSig {
     pub stage: StageReq,
     /// What the contract must provide.
     pub requires: Vec<Requirement>,
+    /// The space of the vector the function returns, when it is always the same (`@space(world)`:
+    /// `normal_from_height` returns a world-space normal). The compiler warns when such a value
+    /// reaches `SurfaceOutput.normal` and the material reads that port in another space.
+    pub out_space: Option<crate::model::Space>,
     /// What the palette shows.
     pub meta: NodeMeta,
 }
@@ -237,6 +241,7 @@ impl CallSig {
             implicit: Vec::new(),
             stage: StageReq::Any,
             requires: Vec::new(),
+            out_space: None,
             meta: NodeMeta {
                 title: scan::title_case(func),
                 category: String::new(),

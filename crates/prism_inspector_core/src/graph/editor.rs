@@ -253,6 +253,12 @@ pub enum NodesPanelCommand {
         /// `false` while a slider is being dragged.
         is_final: bool,
     },
+    /// Sets the space `SurfaceOutput.normal` is read in (`settings.normal_space`): the one-click
+    /// fix of the warning that a world-space normal reaches a tangent-space port (prism-c9z.43).
+    SetNormalSpace {
+        /// The space.
+        space: prism_nodes::NormalSpace,
+    },
     /// Replaces the graph's `kind` with another of the **same** kind: the ports of a subgraph, the
     /// layout and attributes of a particle graph. Nodes that name a port that is gone show the
     /// error of the compile.
@@ -1577,6 +1583,17 @@ impl GraphEditor {
                 let changed = s.edit(is_final, |g| {
                     let c = g.settings != *settings;
                     g.settings = *settings;
+                    c
+                });
+                if changed {
+                    s.recompile(env);
+                }
+                Outcome::Done
+            }
+            C::SetNormalSpace { space } => {
+                let changed = s.edit(true, |g| {
+                    let c = g.settings.normal_space != space;
+                    g.settings.normal_space = space;
                     c
                 });
                 if changed {

@@ -229,6 +229,7 @@ fn normal_from_gradient(dpdx: vec3<f32>, dpdy: vec3<f32>, dhdx: f32, dhdy: f32, 
 /// @node(category = "Normal", name = "Normal From Height", keywords = "bump, height, derivatives, procedural normal")
 /// @param(strength, range = 0..4, default = 1.0)
 /// @stage(fragment)
+/// @space(world)
 fn normal_from_height(h: f32, p: vec3<f32>, n: vec3<f32>, strength: f32) -> vec3<f32> {
     return normal_from_gradient(dpdx(p), dpdy(p), dpdx(h), dpdy(h), n, strength);
 }

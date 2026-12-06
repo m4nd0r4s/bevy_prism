@@ -47,6 +47,7 @@ use crate::library::{
     CallIn, CallOut, CallSig, Implicit, ImplicitArg, NodeMeta, PortUi, Requirement, StageReq,
 };
 use crate::lit::Lit;
+use crate::model::Space;
 use crate::syntax::{self, Field, K, Lines, V};
 use crate::ty::{Dim, Scalar, Ty};
 
@@ -342,6 +343,7 @@ struct Annotations {
     out: Option<Vec<String>>,
     stage: Option<StageReq>,
     requires: Vec<Requirement>,
+    space: Option<Space>,
 }
 
 fn pv_text(pv: &Pv) -> String {
@@ -423,6 +425,19 @@ fn read_annotations(
                 },
                 _ => note(notes, *line, "`@stage` takes one stage".into()),
             },
+            "space" => match ann.args.first() {
+                Some(Arg::Pos(Pv::Ident(s))) => match Space::parse(s) {
+                    Some(sp) => a.space = Some(sp),
+                    None => note(
+                        notes,
+                        *line,
+                        format!(
+                            "`@space({s})`: the spaces are object, world, view, clip and tangent"
+                        ),
+                    ),
+                },
+                _ => note(notes, *line, "`@space` takes one space".into()),
+            },
             "requires" => {
                 for arg in &ann.args {
                     let Arg::Kv(k, v) = arg else {
@@ -455,7 +470,7 @@ fn read_annotations(
                 notes,
                 *line,
                 format!(
-                    "unknown annotation `@{other}` (the known ones: node, param, out, stage, requires)"
+                    "unknown annotation `@{other}` (the known ones: node, param, out, stage, space, requires)"
                 ),
             ),
         }
@@ -1264,6 +1279,7 @@ pub(crate) fn scan(
                 requires.dedup();
                 requires
             },
+            out_space: ann.space,
             meta,
         });
         functions.push(FnReport {

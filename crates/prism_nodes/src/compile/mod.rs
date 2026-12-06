@@ -322,6 +322,91 @@ fn check_header(g: &Graph, diags: &mut Vec<GraphDiagnostic>) {
     }
 }
 
+/// The first node, upstream of `SurfaceOutput.normal`, that makes a **world-space** vector, when
+/// the material reads that port as tangent space (`settings.normal_space: Tangent`, the default).
+/// The value stays a world normal through the nodes that only pass it on (`Reroute`,
+/// `StaticSwitch`, `Normalize`, `Mix`, `Select`); anything else (a texture sample, arithmetic)
+/// may well have turned it into something else, and is not followed.
+fn world_normal_source<'a>(
+    g: &'a Graph,
+    lib: &NodeLibrary,
+    start: &'a str,
+) -> Option<(&'a Node, String)> {
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    let mut todo = vec![start];
+    while let Some(id) = todo.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let Some(n) = g.node(id) else { continue };
+        let follow = |ports: &[&str], todo: &mut Vec<&'a str>| {
+            for p in ports {
+                if let Some(Wire::From(src, _)) = n.inputs.get(p).map(|p| &p.wire) {
+                    todo.push(src.as_str());
+                }
+            }
+        };
+        match &n.op {
+            Op::Input(f) if f == "world_normal" => {
+                return Some((n, "`Input(world_normal)` is a world-space normal".into()));
+            }
+            Op::Transform(_, Space::World, XKind::Normal | XKind::Direction) => {
+                return Some((n, "this `Transform` makes a world-space vector".into()));
+            }
+            Op::Call(path) => {
+                if lib
+                    .get(path)
+                    .is_some_and(|s| s.out_space == Some(Space::World))
+                {
+                    let title = lib
+                        .get(path)
+                        .map_or("a library node", |s| s.meta.title.as_str());
+                    return Some((n, format!("`{title}` returns a world-space normal")));
+                }
+            }
+            Op::Reroute => follow(&["v"], &mut todo),
+            Op::StaticSwitch(_) => follow(&["on", "off"], &mut todo),
+            Op::Normalize => follow(&["v"], &mut todo),
+            Op::Mix => follow(&["a", "b"], &mut todo),
+            Op::Select => follow(&["f", "t"], &mut todo),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The diagnostic of prism-c9z.43: a world-space normal wired into `SurfaceOutput.normal` while
+/// the material reads the port as tangent space draws a wrong picture and says nothing. The help
+/// names the fix; the editor offers it as one click (`NodesPanelCommand::SetSettings`).
+pub const NORMAL_SPACE_HELP: &str = "set `normal_space: World` in `settings`";
+
+fn check_normal_space(g: &Graph, lib: &NodeLibrary, diags: &mut Vec<GraphDiagnostic>) {
+    if !matches!(g.kind, Kind::Surface) || g.settings.normal_space != NormalSpace::Tangent {
+        return;
+    }
+    for out in g.nodes.iter().filter(|n| matches!(n.op, Op::SurfaceOutput)) {
+        let Some(port) = out.inputs.get("normal") else {
+            continue;
+        };
+        let Wire::From(src, _) = &port.wire else {
+            continue;
+        };
+        if let Some((node, why)) = world_normal_source(g, lib, src) {
+            diags.push(
+                GraphDiagnostic::warning(
+                    code::CONTRACT,
+                    format!(
+                        "`SurfaceOutput.normal` is read as a tangent-space normal, but {why} (node `{}`)",
+                        node.id
+                    ),
+                )
+                .on_port(&out.id, "normal", out.src, Some(port.src))
+                .help(NORMAL_SPACE_HELP),
+            );
+        }
+    }
+}
+
 /// Compiles `graph` to the text of a user module (§3.1): `surface()` and `vertex()` for
 /// `kind: Surface` (with `light()` and `ambient()` when `settings.model` is `Graph`, or forwarding
 /// wrappers when it is `Custom`), `light()` and `ambient()` for `kind: Light`, one function for
@@ -705,6 +790,7 @@ fn compile_graph(graph: &Graph, library: &NodeLibrary, options: &CompileOptions)
         properties: props.clone(),
     });
     check_header(graph, &mut diags);
+    check_normal_space(graph, library, &mut diags);
     if diags.iter().any(GraphDiagnostic::is_error) {
         return failed(diags, layout);
     }

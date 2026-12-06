@@ -875,3 +875,70 @@ fn random_graphs_with_switches_keep_their_variables_in_scope() {
         assert_eq!(compile(&h, &lib(), &opts("t")).wesl, c.wesl, "seed {seed}");
     }
 }
+
+// ---------------------------------------------------------------------------
+// prism-c9z.43: a world-space normal into a port read as tangent space
+// ---------------------------------------------------------------------------
+
+fn normal_graph(normal_space: &str, nodes: &str) -> Graph {
+    parse(&format!(
+        r#"Graph(version: 1, kind: Surface, name: "bump", settings: (normal_space: {normal_space}),
+            properties: [Param(name: "h", ty: F32, default: 0.5)],
+            nodes: [
+              (id: "h", op: Property("h")),
+              (id: "pos", op: Input("world_position")),
+              (id: "nrm", op: Input("world_normal")),
+              {nodes}
+            ])"#
+    ))
+    .unwrap()
+}
+
+fn space_warnings(g: &Graph) -> Vec<prism_nodes::GraphDiagnostic> {
+    let c = compile(g, &lib(), &opts("bump"));
+    assert!(c.ok(), "{:?}", c.diagnostics);
+    c.diagnostics
+        .into_iter()
+        .filter(|d| d.message.contains("tangent-space"))
+        .collect()
+}
+
+#[test]
+fn a_world_space_normal_into_a_tangent_space_port_is_a_warning_with_the_fix() {
+    // `NormalFromHeight` (a library node marked `@space(world)`) straight into the normal.
+    let bump = r#"(id: "bump", op: Call("bevy_prism::uv::normal_from_height"), in: (h: From("h"), p: From("pos"), n: From("nrm"))),
+                  (id: "out", op: SurfaceOutput, in: (normal: From("bump")))"#;
+    let w = space_warnings(&normal_graph("Tangent", bump));
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert_eq!(w[0].severity, prism_nodes::Severity::Warning);
+    assert_eq!(w[0].node.as_deref(), Some("out"));
+    assert_eq!(w[0].port.as_deref(), Some("normal"));
+    assert!(
+        w[0].message.contains("Normal From Height"),
+        "{}",
+        w[0].message
+    );
+    assert_eq!(
+        w[0].help.as_deref(),
+        Some(prism_nodes::compile::NORMAL_SPACE_HELP)
+    );
+    // The setting is the fix.
+    assert!(space_warnings(&normal_graph("World", bump)).is_empty());
+
+    // Through a switch, a `Normalize` and a `Reroute`: still a world normal.
+    let through = r#"(id: "bump", op: Call("bevy_prism::uv::normal_from_height"), in: (h: From("h"), p: From("pos"), n: From("nrm"))),
+                     (id: "r", op: Reroute, in: (v: From("bump"))),
+                     (id: "nn", op: Normalize, in: (v: From("r"))),
+                     (id: "sw", op: StaticSwitch("PRISM_FORWARD"), in: (on: From("nn"), off: From("nrm"))),
+                     (id: "out", op: SurfaceOutput, in: (normal: From("sw")))"#;
+    assert_eq!(space_warnings(&normal_graph("Tangent", through)).len(), 1);
+
+    // The geometric normal itself is world space too.
+    let geo = r#"(id: "out", op: SurfaceOutput, in: (normal: From("nrm")))"#;
+    assert_eq!(space_warnings(&normal_graph("Tangent", geo)).len(), 1);
+
+    // A value that is not known to be a world normal (an arithmetic result) is not guessed at.
+    let sum = r#"(id: "s", op: Add, in: (a: From("nrm"), b: Const((0.0, 0.1, 0.0)))),
+                 (id: "out", op: SurfaceOutput, in: (normal: From("s")))"#;
+    assert!(space_warnings(&normal_graph("Tangent", sum)).is_empty());
+}

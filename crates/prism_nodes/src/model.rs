@@ -1265,7 +1265,14 @@ impl Space {
         Space::Tangent,
     ];
 
-    /// The name in the file.
+    /// The space named `s` (`world`; the case does not matter).
+    pub fn parse(s: &str) -> Option<Space> {
+        Self::ALL
+            .into_iter()
+            .find(|sp| sp.name().eq_ignore_ascii_case(s))
+    }
+
+    /// The name in the file (`World`).
     pub fn name(self) -> &'static str {
         match self {
             Space::Object => "Object",

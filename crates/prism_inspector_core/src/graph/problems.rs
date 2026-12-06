@@ -40,6 +40,9 @@ pub enum Fix {
         /// The node the error names.
         node: String,
     },
+    /// Set `settings.normal_space` to `World`: a world-space normal reaches `SurfaceOutput.normal`
+    /// (prism-c9z.43).
+    SetNormalSpaceWorld,
 }
 
 /// One entry of the list.
@@ -98,7 +101,12 @@ fn from_diag(d: &prism_nodes::GraphDiagnostic, own: &str, source: ProblemSource)
             .as_deref()
             .is_some_and(|h| h.contains("SurfaceOutput.custom")))
     .then(|| d.node.clone().map(|node| Fix::RouteThroughCustom { node }))
-    .flatten();
+    .flatten()
+    .or_else(|| {
+        (d.code == code::CONTRACT
+            && d.help.as_deref() == Some(prism_nodes::compile::NORMAL_SPACE_HELP))
+        .then_some(Fix::SetNormalSpaceWorld)
+    });
     Problem {
         severity: d.severity,
         code: d.code.to_string(),

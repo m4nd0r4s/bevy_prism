@@ -57,6 +57,7 @@ pub mod syntax;
 pub mod ty;
 pub mod write;
 
+pub use compile::NORMAL_SPACE_HELP;
 pub use compile::{
     ATLAS_TILES, CompileOptions, Compiled, Cond, FixError, GraphLayout, Mode, NodePreview,
     PREVIEW_LIGHT_DIR, PREVIEW_LIGHT_PARAM, PreviewChain, PreviewKind, PreviewState, SourceMap,
