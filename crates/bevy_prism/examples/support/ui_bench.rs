@@ -27,11 +27,14 @@ pub fn present_mode() -> PresentMode {
     if enabled() { PresentMode::AutoNoVsync } else { PresentMode::default() }
 }
 
+/// A row being measured: the label, the frames left, the `(frame ms, main-world ms)` samples.
+type Row = (String, u32, Vec<(f32, f32)>);
+
 #[derive(Resource, Default)]
 struct Bench {
     steps: VecDeque<Step>,
     wait: u32,
-    row: Option<(String, u32, Vec<(f32, f32)>)>,
+    row: Option<Row>,
     started: bool,
     dt_ms: f32,
     main_ms: f32,
