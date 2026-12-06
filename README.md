@@ -101,6 +101,7 @@ The full walkthrough is in the [guide](docs/guide/first-kernel.md). Ready-made e
 | `four_styles` | one still life under a moving sun, the **light model switched live** between `Lit`, Toon, painterly and pencil hatching, the last three **authored as light nodes** (`kind: Light` graphs shared with `model: Graph(..)`); asserts that the Toon graph is `model: Toon` at 0/255 and that the hatching follows the sun ([recording](docs/guide/recording.md)) | `cargo run --release -p bevy_prism --features inspector --example four_styles` |
 | `material_zoo` | five pedestals, five **shader-graph materials** (hologram, depth-glowing force field, refractive glass, ice, lava), each with its graph, its render and its **Convert to code** output (`materials/material_zoo/zoo_*.wesl`) | `cargo run --release -p bevy_prism --example material_zoo` |
 | `dissolve` | objects dissolve with a **graph material** whose `threshold` Param is driven over time, and throw embers from **their own mesh surface** (`#[mesh_sampler]`) right at the glowing edge, with a typed GPU event per death and a sub-emitter | `cargo run --release -p bevy_prism --example dissolve` |
+| `spell_arena` | three casters trade spells that are all **`.vfx.ron` assets** (ribbon projectiles, impacts with a sub-emitter, light, shake and scorch), the hit detected on the GPU by particles that collide with the shields and write a **typed event**, and a **graph shield** that dissolves from a Param; asserts that every projectile hits, no event is lost, the light rises and decays, the shield follows the hits and a hot reload applies ([recording](docs/guide/recording.md)) | `cargo run --release -p bevy_prism --example spell_arena` |
 | `particles` | 1M particles with `prism_particles` and `prism_vfx`: collision against the prepass depth, back-to-front `Compact` + `RadixSort`, instanced draw with alpha blending | `cargo run --release -p bevy_prism --example particles` |
 | `surface_basic` | a derived surface material: `#[param]`, `#[texture]` painted by a kernel, `#[variant]` | `cargo run --release -p bevy_prism --example surface_basic` |
 | `rock` | mossy rocks: triplanar, moss as a `#[variant]`, wetness via `#[instance]` (rain front) | `cargo run --release -p bevy_prism --example rock` |
@@ -112,6 +113,7 @@ The full walkthrough is in the [guide](docs/guide/first-kernel.md). Ready-made e
 | `material2d` | `SurfaceMaterial2d` (animated water, tiles with `#[instance]`, glass with `vertex2d()`) and sprites with `SpriteSurface` | `cargo run -p bevy_prism --features 2d --example material2d` |
 | `toon_scene` | Phase 5 demo: `model = Toon` characters with directional and point shadows, `Outline` and vignette | `cargo run -p bevy_prism --example toon_scene` |
 | `sprite_game` | Phase 5 demo: `Camera2d`, enemies with flash and dissolve (`SpriteSurface`), `SurfaceMaterial2d` sky, 2D post-processing | `cargo run -p bevy_prism --features 2d --example sprite_game` |
+| `neon_2d` | a vector-style 2D shooter that plays itself: **`SpriteSurface`** figures with emissive outlines, a **`SurfaceMaterial2d`** background (nebula, stars, grid), particles from an orthographic camera layered over the `Camera2d`, **bloom and a CRT** post effect; asserts the sprites, the particles and the scanlines by pixels | `cargo run --release -p bevy_prism --features 2d --example neon_2d` |
 | `vfx` | Phase 5 demo, ported in VFX V1: fireworks with a sub-emitter, sparks that bounce off the scene, a smoke plume with `StdParticleMaterial` (`prism_particles`, `prism_vfx`) | `cargo run --release -p bevy_prism --example vfx` |
 | `graph_rock` | Phase 6 acceptance demo: the rock of `rock.wesl` as code, as a graph with a typed host, as a graph that owns its layout and as exported code, side by side under one rain front, compared pixel by pixel | `cargo run --release -p bevy_prism --example graph_rock` |
 | `graph_water` | Phase 6: water in the graph (vertex waves with a `Varying`, scene depth fade, scene colour with `reads_scene_color`) next to `water.wesl` | `cargo run --release -p bevy_prism --example graph_water` |
@@ -130,8 +132,9 @@ PRISM_GPU_TIMINGS=1 PRISM_SCREENSHOT=shot.png PRISM_EXIT_AFTER=300 cargo run --r
 # Measure fps without vsync and with the window at 1 physical pixel per logical pixel (Retina displays)
 PRISM_SCALE_FACTOR=1 PRISM_NO_VSYNC=1 PRISM_EXIT_AFTER=900 cargo run --release -p bevy_prism --example grass
 # Record a seamless video loop (webm + mp4 + poster in docs/media/<example>/): docs/guide/recording.md
-scripts/record.sh physarum galaxy erosion storm_coast firefly_meadow material_zoo dissolve
+scripts/record.sh physarum galaxy erosion storm_coast firefly_meadow material_zoo dissolve spell_arena
 scripts/record.sh --features inspector four_styles
+scripts/record.sh --features 2d neon_2d
 ```
 
 | `game_of_life` | `boids` |

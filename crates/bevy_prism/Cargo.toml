@@ -184,3 +184,9 @@ required-features = ["2d", "assets"]
 [[example]]
 name = "sprite_game"
 required-features = ["2d"]
+
+# Showcase: a vector-style 2D shooter vignette (SpriteSurface, a 2D background material, particles under an
+# orthographic camera, bloom and a CRT).
+[[example]]
+name = "neon_2d"
+required-features = ["2d"]

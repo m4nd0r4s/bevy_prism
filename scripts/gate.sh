@@ -56,6 +56,7 @@ inspector graph_basics 1
 inspector four_styles 0
 2d material2d 0
 2d sprite_game 0
+2d neon_2d 0
 inspector-2d material2d 1
 inspector-2d vfx_inspector 1
 "
@@ -216,6 +217,7 @@ example_iters() {  # name check
     material_zoo:*) echo 500;;
     dissolve:*) echo 900;;
     spell_arena:*) echo 1200;;
+    neon_2d:*) echo 1000;;
     rock:*|grass:*|material_lab:*|graph_rock:*|graph_water:*) echo 600;;
     *) echo 200;;
   esac
