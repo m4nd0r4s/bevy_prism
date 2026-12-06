@@ -91,7 +91,13 @@ pub(super) fn map_shader_errors(
             ShaderSeverity::Error => GraphDiagnostic::error(code::WESL, first),
             ShaderSeverity::Warning => GraphDiagnostic::warning(code::WESL, first),
         };
-        match seen.source_map.lookup(line, d.column) {
+        // naga names the function, not the statement: for an error that quotes a member (`invalid
+        // field accessor `heat``, a particle graph that writes an attribute the layout lacks) the
+        // generated line that uses it is the one the node wrote.
+        let located = seen.source_map.lookup(line, d.column).or_else(|| {
+            member_line(&seen.wesl, line, first).and_then(|l| seen.source_map.lookup(l, None))
+        });
+        match located {
             Some((node, port)) => {
                 let src = seen.nodes.get(&node).copied().unwrap_or_default();
                 g = match &port {
@@ -113,6 +119,25 @@ pub(super) fn map_shader_errors(
         g.attach_source(file, &seen.text);
         diags.push(file, g);
     }
+}
+
+/// The first line at or after `from` (1-based) of the generated text that reads or writes the
+/// member quoted in `message` (`.heat`, as in `p.heat = ..`).
+fn member_line(wesl: &str, from: u32, message: &str) -> Option<u32> {
+    let start = message.find('`')? + 1;
+    let name = &message[start..start + message[start..].find('`')?];
+    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return None;
+    }
+    let needle = format!(".{name}");
+    wesl.lines()
+        .enumerate()
+        .skip(from.saturating_sub(1) as usize)
+        .find_map(|(i, l)| {
+            let at = l.find(&needle)?;
+            let after = l[at + needle.len()..].chars().next();
+            (!after.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')).then_some(i as u32 + 1)
+        })
 }
 
 /// The `graph:` of a `.mat.ron` chain (child first), resolved against the file that declares it.

@@ -1,0 +1,16 @@
+Graph(
+    version: 1,
+    kind: Particle(attributes: [(name: "pos", ty: Vec3), (name: "heat", ty: F32)]),
+    contract: "particle@1",
+    name: "graph_embers_bad",
+    host: "graph_embers_bad",
+    settings: (model: Lit, blend: Opaque, cull: Back, double_sided: false, prepass: true, shadows: true),
+    properties: [
+        Param(name: "gain", ty: F32, default: 1.0),
+    ],
+    nodes: [
+        (id: "gain", op: Property("gain"), at: (0, 0)),
+        (id: "spawn", op: SpawnOutput, in: (heat: From("gain")), at: (200, 0)),
+        (id: "update", op: UpdateOutput, at: (200, 120)),
+    ],
+)
