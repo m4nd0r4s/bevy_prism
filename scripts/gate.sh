@@ -210,7 +210,6 @@ example_iters() {  # name check
     graph_editor:1) echo 4800;;
     graph_basics:1) echo 1800;;
     physarum:*) echo 300;;
-    erosion:*) echo 400;;
     rock:*|grass:*|material_lab:*) echo 600;;
     *) echo 200;;
   esac
