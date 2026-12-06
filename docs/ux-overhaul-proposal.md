@@ -1286,6 +1286,10 @@ Session U3 (beads prism-az1.5, .22, .28 and .37): the shell of §3.1 to §3.7 as
 
 New, in `tests/golden/apple_m4_pro_metal/ui/`: `shell_header_tabs`, `shell_tabs_icons_only`, `shell_status_bar` and `shell_palette` (crops, `MaxDiff { max: 28, mean: 0.6 }`). No existing golden changed.
 
+### Gate
+
+`scripts/gate.sh --base bb73841`, one config and a few steps at a time: `fmt` PASS (46 files). `none`: tests (172 suites, 1,156 tests), doctests (113), clippy (37 examples) and doc PASS. `inspector`: tests (180 suites, 1,184 tests), clippy (40 examples) and doc PASS. `inspector-2d`: tests (189 suites, 1,218 tests) and clippy PASS. Examples: `inspector` 6 of 6 PASS (`graph_editor` failed once in the 6-example run, in the step that adds a Mul node by dropping a wire (`0 of 350` in the palette), and PASSED alone twice: FLAKY under load, the frame-counted script); `inspector-2d` `material2d` and `vfx_inspector` PASS; `none` 32 of 34, `storm_coast` and `firefly_meadow` fail as in U0 to U2 (the fix is on `main`). The first `none` test run failed one new test (the NaN assertion needs the `debug` feature): fixed and re-run.
+
 ### Scripted checks changed
 
 `grass` gained the shell phase (500 frames, `PRISM_EXIT_AFTER` 640 to 1160 in `scripts/gate.sh`); `material2d`, `particle_curves`, `vfx_inspector`, `graph_editor`, `graph_basics` and `material_lab` pass **unchanged** (they open panels by `InspectorUiCommand::Show`, which the shell keeps). `tests/panel_scroll`, `nodes_panel`, `materials_look` and the other panel tests pass unchanged except that a page now takes three frames after `Show`.
