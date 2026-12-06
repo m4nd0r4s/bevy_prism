@@ -27,7 +27,7 @@ use std::time::Duration;
 
 use bevy::prelude::*;
 use bevy_prism::example::{
-    ExampleCaptureCamera, ExampleCheck, PrismExamplePlugin, fixed_step_under_check,
+    ExampleCaptureCamera, ExampleCheck, PrismExamplePlugin, RecordPreset, fixed_step_under_check,
 };
 use bevy_prism::particles::types::ParticleCore;
 use bevy_prism::particles::{Collide, ParticleEmitterState, Spawn};
@@ -124,6 +124,7 @@ fn main() -> AppExit {
     .add_vfx_module::<Swarm>()
     .add_systems(Startup, setup)
     .add_systems(Update, (drive, read_back, verify).chain())
+    .insert_resource(record_preset())
     .run()
 }
 
@@ -296,4 +297,16 @@ fn verify(script: Res<Script>, timings: Res<PrismTimings>, mut check: ResMut<Exa
              within 1 m of it {near} (summed over 3 reads); {timing}"
         ),
     );
+}
+
+/// What `PRISM_RECORD` (`scripts/record.sh`) records of this example: the loop, the warm-up and the
+/// camera path. It does nothing outside recording.
+fn record_preset() -> RecordPreset {
+    RecordPreset::new(8.0).warmup(2.0).xfade(1.5).bloom(0.2).orbit(
+        Vec3::new(0.0, 3.5, 0.0),
+        27.0,
+        5.5,
+        0.0,
+        20.0,
+    )
 }

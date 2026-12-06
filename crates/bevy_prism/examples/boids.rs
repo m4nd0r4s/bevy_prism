@@ -11,7 +11,7 @@
 //! vector to the center (`debug::watch_*`), which go to the log (`DebugWatch::log`); PASS requires
 //! the report.
 use bevy::prelude::*;
-use bevy_prism::example::{ExampleCheck, PrismExamplePlugin};
+use bevy_prism::example::{ExampleCheck, PrismExamplePlugin, RecordPreset};
 use bevy_prism::prelude::*;
 
 const N: u32 = 100_000;
@@ -57,6 +57,8 @@ fn main() -> AppExit {
         .add_kernel::<Boids>()
         .add_systems(Startup, setup)
         .add_systems(Update, (tick, report))
+        .insert_resource(record_preset())
+        .insert_resource(ClearColor(Color::srgb(0.01, 0.012, 0.03)))
         .run()
 }
 
@@ -121,4 +123,14 @@ fn report(
         }
     }
     check.set(ok && (!bevy_prism::debug::ENABLED || thread.is_some()), msg);
+}
+
+/// What `PRISM_RECORD` (`scripts/record.sh`) records of this example: the loop, the warm-up and the
+/// camera path. It does nothing outside recording.
+fn record_preset() -> RecordPreset {
+    RecordPreset::new(6.0).warmup(2.0).xfade(1.5).size(720, 720).pan_2d(
+        Vec2::ZERO,
+        1.0,
+        Vec2::new(8.0, 5.0),
+    )
 }

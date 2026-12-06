@@ -42,7 +42,7 @@ use std::time::Duration;
 
 use bevy::prelude::*;
 use bevy_prism::example::{
-    ExampleCaptureCamera, ExampleCaptures, ExampleCheck, PrismExamplePlugin,
+    ExampleCaptureCamera, ExampleCaptures, ExampleCheck, PrismExamplePlugin, RecordPreset,
     fixed_step_under_check, world_to_capture,
 };
 use bevy_prism::material::Blend;
@@ -212,6 +212,7 @@ fn main() -> AppExit {
         Update,
         (gusts, snow_toggle, hear, hud, read_back, read_snow, look_at_the_roof, verify).chain(),
     )
+    .insert_resource(record_preset())
     .run()
 }
 
@@ -634,4 +635,16 @@ fn verify(
             mixer.by_tag[1], mixer.by_tag[2], mixer.by_tag[3], mixer.by_tag[4], mixer.by_tag[5],
         ),
     );
+}
+
+/// What `PRISM_RECORD` (`scripts/record.sh`) records of this example: the loop, the warm-up and the
+/// camera path. It does nothing outside recording.
+fn record_preset() -> RecordPreset {
+    RecordPreset::new(8.0).warmup(3.0).xfade(1.5).bloom(0.15).orbit(
+        Vec3::new(0.0, 2.2, 0.0),
+        12.5,
+        3.0,
+        4.6,
+        12.0,
+    )
 }

@@ -36,7 +36,7 @@ use bevy::core_pipeline::prepass::DepthPrepass;
 use bevy::pbr::decal::ForwardDecal;
 use bevy::prelude::*;
 use bevy_prism::example::{
-    ExampleCaptureCamera, ExampleCaptures, ExampleCheck, PrismExamplePlugin,
+    ExampleCaptureCamera, ExampleCaptures, ExampleCheck, PrismExamplePlugin, RecordPreset,
     fixed_step_under_check, world_to_capture,
 };
 use bevy_prism::prelude::*;
@@ -229,6 +229,7 @@ fn main() -> AppExit {
         // what the keys do (nothing happens in this scene until something explodes).
         app.init_resource::<AutoPlay>().add_systems(Update, (auto_play, update_hint).chain());
     }
+    app.insert_resource(record_preset());
     app.run()
 }
 
@@ -769,4 +770,16 @@ fn verify(
             script.leftovers
         ),
     );
+}
+
+/// What `PRISM_RECORD` (`scripts/record.sh`) records of this example: the loop, the warm-up and the
+/// camera path. It does nothing outside recording.
+fn record_preset() -> RecordPreset {
+    RecordPreset::new(10.0).warmup(1.0).xfade(1.5).bloom(0.2).poster(0.14).orbit(
+        Vec3::new(0.0, 1.3, 0.0),
+        15.0,
+        2.1,
+        0.0,
+        10.0,
+    )
 }

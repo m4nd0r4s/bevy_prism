@@ -37,7 +37,7 @@ use bevy::camera::RenderTarget;
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use bevy_prism::example::{
-    ExampleCaptureCamera, ExampleCaptures, ExampleCheck, PrismExamplePlugin,
+    ExampleCaptureCamera, ExampleCaptures, ExampleCheck, PrismExamplePlugin, RecordPreset,
     fixed_step_under_check, world_to_capture,
 };
 use bevy_prism::material::Blend;
@@ -197,6 +197,7 @@ fn main() -> AppExit {
     .add_surface_material::<Streak>()
     .add_systems(Startup, (setup, scene))
     .add_systems(Update, (drive, verify).chain())
+    .insert_resource(record_preset())
     .run()
 }
 
@@ -704,4 +705,16 @@ fn radial_anisotropy(img: &Image, center: Vec2) -> (f32, f32, usize) {
         return (0.0, 0.0, 0);
     }
     (radial / n as f32, across / n as f32, n)
+}
+
+/// What `PRISM_RECORD` (`scripts/record.sh`) records of this example: the loop, the warm-up and the
+/// camera path. It does nothing outside recording.
+fn record_preset() -> RecordPreset {
+    RecordPreset::new(8.0).warmup(3.0).xfade(1.5).bloom(0.22).orbit(
+        Vec3::new(0.0, 4.4, 0.0),
+        17.0,
+        0.2,
+        0.0,
+        12.0,
+    )
 }

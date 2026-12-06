@@ -24,8 +24,8 @@ use std::time::Duration;
 use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
 use bevy_prism::example::{
-    ExampleCaptureCamera, ExampleCaptures, ExampleCheck, PrismExamplePlugin, mean_color,
-    world_to_capture,
+    ExampleCaptureCamera, ExampleCaptures, ExampleCheck, PrismExamplePlugin, RecordPreset,
+    mean_color, world_to_capture,
 };
 use bevy_prism::prelude::*;
 
@@ -87,6 +87,7 @@ fn main() -> AppExit {
     })
     .add_systems(Startup, setup)
     .add_systems(Update, verify)
+    .insert_resource(record_preset())
     .run()
 }
 
@@ -280,4 +281,16 @@ fn verify(
             cs.green, cd.green, cu.red, cu.green, cu.blue
         ),
     ));
+}
+
+/// What `PRISM_RECORD` (`scripts/record.sh`) records of this example: the loop, the warm-up and the
+/// camera path. It does nothing outside recording.
+fn record_preset() -> RecordPreset {
+    RecordPreset::new(8.0).warmup(1.0).xfade(1.5).orbit(
+        Vec3::new(0.0, -0.5, 2.0),
+        13.5,
+        6.0,
+        -4.2,
+        14.0,
+    )
 }

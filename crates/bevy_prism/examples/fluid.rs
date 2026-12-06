@@ -21,7 +21,7 @@
 //!   PRISM_EXIT_AFTER=400 cargo run -p bevy_prism --example fluid   # exits and prints PASS
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
-use bevy_prism::example::{ExampleCheck, PrismExamplePlugin};
+use bevy_prism::example::{ExampleCheck, PrismExamplePlugin, RecordPreset};
 use bevy_prism::prelude::*;
 use bevy_prism::std_algos::prelude::Sum;
 
@@ -220,6 +220,8 @@ fn main() -> AppExit {
         .add_kernel::<Measure>()
         .add_systems(Startup, setup)
         .add_systems(Update, (input, reduce, verify))
+        .insert_resource(record_preset())
+        .insert_resource(ClearColor(Color::srgb(0.01, 0.012, 0.03)))
         .run()
 }
 
@@ -296,7 +298,7 @@ fn input(
     fluid: Res<Fluid>,
     buttons: Res<ButtonInput<MouseButton>>,
     window: Single<&Window, With<PrimaryWindow>>,
-    camera: Single<(&Camera, &GlobalTransform)>,
+    camera: Single<(&Camera, &GlobalTransform), With<Camera2d>>,
     mut last: Local<Option<Vec2>>,
     mut frame: Local<u32>,
 ) {
@@ -329,6 +331,16 @@ fn input(
             p.pos = Vec2::splat(N as f32 / 2.0) - dir * 140.0;
             p.force = dir * 1500.0;
             p.strength = 1.0;
+        } else if *frame > 10 && std::env::var_os("PRISM_RECORD").is_some() {
+            // Recording (`scripts/record.sh`): a brush that wanders on a Lissajous path forever, with
+            // a slow dye decay so the picture does not saturate.
+            let t = *frame as f32 * 0.012;
+            let c = Vec2::splat(N as f32 / 2.0);
+            p.pos = c + Vec2::new((t * 1.3).sin(), (t * 0.9 + 1.0).cos()) * N as f32 * 0.3;
+            let dir = Vec2::new(1.3 * (t * 1.3).cos(), -0.9 * (t * 0.9 + 1.0).sin()).normalize();
+            p.force = dir * 2200.0;
+            p.strength = 1.0;
+            p.dye_decay = 0.994;
         }
     }
     gpu.write_range(&fluid.params, 0, &[p]);
@@ -421,4 +433,14 @@ fn verify(
             s.mass_max
         ),
     );
+}
+
+/// What `PRISM_RECORD` (`scripts/record.sh`) records of this example: the loop, the warm-up and the
+/// camera path. It does nothing outside recording.
+fn record_preset() -> RecordPreset {
+    RecordPreset::new(8.0).warmup(2.0).xfade(1.5).size(1080, 1080).pan_2d(
+        Vec2::ZERO,
+        0.6667,
+        Vec2::new(10.0, 6.0),
+    )
 }

@@ -41,7 +41,8 @@ use bevy::light::{CascadeShadowConfigBuilder, NotShadowCaster};
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy_prism::example::{
-    ExampleCaptureCamera, ExampleCaptures, ExampleCheck, PrismExamplePlugin, mean_color,
+    ExampleCaptureCamera, ExampleCaptures, ExampleCheck, PrismExamplePlugin, RecordPreset,
+    mean_color,
 };
 use bevy_prism::prelude::*;
 
@@ -260,6 +261,7 @@ fn main() -> AppExit {
     #[cfg(feature = "inspector")]
     app.insert_resource(grass_inspector::InspectorScript::from_env())
         .add_systems(Update, inspector_script.after(verify));
+    app.insert_resource(record_preset());
     app.run()
 }
 
@@ -828,4 +830,18 @@ fn terrain_mesh() -> Mesh {
     }
     mesh.compute_normals();
     mesh
+}
+
+/// What `PRISM_RECORD` (`scripts/record.sh`) records of this example: the loop, the warm-up and the
+/// camera path. It does nothing outside recording.
+fn record_preset() -> RecordPreset {
+    RecordPreset::new(8.0).warmup(2.0).xfade(1.5).camera(|t, period, tf, _| {
+        // The `fly` orbit, swung back and forth so the loop closes.
+        let a = 0.2 + 0.5 * (std::f32::consts::TAU * t / period).sin();
+        let p = Vec2::new(a.cos(), a.sin()) * 15.0;
+        let eye = Vec3::new(p.x, terrain_height(p.x, p.y) + 2.4, p.y);
+        let target =
+            Vec3::new(-p.x * 0.4, terrain_height(-p.x * 0.4, -p.y * 0.4) + 0.4, -p.y * 0.4);
+        *tf = Transform::from_translation(eye).looking_at(target, Vec3::Y);
+    })
 }
