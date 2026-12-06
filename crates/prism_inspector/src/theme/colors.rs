@@ -133,6 +133,18 @@ colors! {
     FIELD_BG_EDIT = "field.bg.edit", "#14161c";
     /// A field's border at rest.
     FIELD_BORDER = "field.border", "#343a46";
+    /// The tick of a vector field's X component.
+    FIELD_AXIS_X = "field.axis.x", "#f87171";
+    /// The tick of a vector field's Y component.
+    FIELD_AXIS_Y = "field.axis.y", "#4ade80";
+    /// The tick of a vector field's Z component.
+    FIELD_AXIS_Z = "field.axis.z", "#60a5fa";
+    /// The tick of a vector field's W component.
+    FIELD_AXIS_W = "field.axis.w", "#7e8696";
+    /// The track of a switch that is off.
+    SWITCH_TRACK = "switch.track", "#343a46";
+    /// The kbd pill's fill (a shortcut in a tooltip or a menu).
+    KBD_BG = "kbd.bg", "#232730";
     /// An overlay panel's border (the nodes overlay, the palette).
     OVERLAY_BORDER = "overlay.border", "#343a46";
     // ---- components: the node canvas --------------------------------------------------------------

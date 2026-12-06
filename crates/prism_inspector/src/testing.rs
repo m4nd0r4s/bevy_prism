@@ -129,6 +129,15 @@ impl UiDriver {
         app.add_plugins(crate::theme::PrismThemePlugin::default())
             .insert_resource(UiScale(cfg.dpr))
             .insert_resource(TimeUpdateStrategy::ManualDuration(cfg.frame));
+        // The kit (its observers and systems), and a clipboard that stays in the process.
+        if !app.is_plugin_added::<crate::widgets::kit::KitPlugin>() {
+            app.add_plugins(crate::widgets::kit::KitPlugin);
+        }
+        app.world_mut()
+            .insert_resource(crate::widgets::kit::KitClipboard {
+                system: false,
+                buffer: String::new(),
+            });
         app.world_mut()
             .resource_mut::<PickingSettings>()
             .multi_click_interval = Duration::ZERO;
@@ -163,6 +172,8 @@ impl UiDriver {
                 ..default()
             },
             bevy::feathers::theme::ThemeBackgroundColor(crate::theme::token::SURFACE_BASE),
+            // `Tab` moves between the stage's controls (a tab stop needs a `TabGroup` above it).
+            bevy::input_focus::tab_navigation::TabGroup::default(),
         ));
         Some(Self {
             gpu,
@@ -382,6 +393,45 @@ impl UiDriver {
         self.move_to(r.center());
         input::wheel(self.gpu.world_mut(), self.pointer, lines);
         self.wait_frames(2);
+    }
+
+    /// The wheel with modifier keys held (`Ctrl` or `Cmd` steps a number field).
+    pub fn wheel_with(&mut self, id: &str, lines: f32, modifiers: &[KeyCode]) {
+        self.hold(modifiers);
+        self.wheel(id, lines);
+        self.release_keys(modifiers);
+    }
+
+    /// Holds keys down (modifiers, mostly) until [`UiDriver::release_keys`].
+    pub fn hold(&mut self, keys: &[KeyCode]) {
+        for k in keys {
+            let (key, text) = logical_key(*k);
+            self.key_event(*k, key, ButtonState::Pressed, text);
+        }
+        self.wait_frames(1);
+    }
+
+    /// Releases keys held with [`UiDriver::hold`].
+    pub fn release_keys(&mut self, keys: &[KeyCode]) {
+        for k in keys.iter().rev() {
+            let (key, _) = logical_key(*k);
+            self.key_event(*k, key, ButtonState::Released, None);
+        }
+        self.wait_frames(1);
+    }
+
+    /// A drag from the center of `id` by `delta` with modifier keys held.
+    pub fn drag_by_with(&mut self, id: &str, delta: Vec2, modifiers: &[KeyCode]) {
+        let from = self.rect(id).center();
+        self.hold(modifiers);
+        self.drag(from, from + delta);
+        self.release_keys(modifiers);
+    }
+
+    /// Opens the context menu of the control `id` from the keyboard (`Shift+F10`).
+    pub fn menu_key(&mut self, id: &str) {
+        self.focus(id);
+        self.key_with(KeyCode::F10, &[KeyCode::ShiftLeft]);
     }
 
     /// The entities under the pointer, front to back not guaranteed.
@@ -727,8 +777,15 @@ fn logical_modifier(code: KeyCode) -> Key {
 
 /// The logical key (and the text it produces) of the keys tests press.
 fn logical_key(code: KeyCode) -> (Key, Option<&'static str>) {
+    const LETTERS: [&str; 26] = [
+        "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r",
+        "s", "t", "u", "v", "w", "x", "y", "z",
+    ];
+    const DIGITS: [&str; 10] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
+    let letter = |i: usize| (Key::Character(LETTERS[i].into()), Some(LETTERS[i]));
+    let digit = |i: usize| (Key::Character(DIGITS[i].into()), Some(DIGITS[i]));
     match code {
-        KeyCode::Enter => (Key::Enter, None),
+        KeyCode::Enter | KeyCode::NumpadEnter => (Key::Enter, None),
         KeyCode::Escape => (Key::Escape, None),
         KeyCode::Tab => (Key::Tab, None),
         KeyCode::Backspace => (Key::Backspace, None),
@@ -739,16 +796,58 @@ fn logical_key(code: KeyCode) -> (Key, Option<&'static str>) {
         KeyCode::ArrowDown => (Key::ArrowDown, None),
         KeyCode::Home => (Key::Home, None),
         KeyCode::End => (Key::End, None),
+        KeyCode::PageUp => (Key::PageUp, None),
+        KeyCode::PageDown => (Key::PageDown, None),
         KeyCode::Space => (Key::Space, Some(" ")),
+        KeyCode::ContextMenu => (Key::ContextMenu, None),
+        KeyCode::F1 => (Key::F1, None),
         KeyCode::F2 => (Key::F2, None),
         KeyCode::F9 => (Key::F9, None),
+        KeyCode::F10 => (Key::F10, None),
         KeyCode::F12 => (Key::F12, None),
-        KeyCode::KeyA => (Key::Character("a".into()), Some("a")),
-        KeyCode::KeyC => (Key::Character("c".into()), Some("c")),
-        KeyCode::KeyK => (Key::Character("k".into()), Some("k")),
-        KeyCode::KeyV => (Key::Character("v".into()), Some("v")),
-        KeyCode::KeyX => (Key::Character("x".into()), Some("x")),
-        KeyCode::KeyZ => (Key::Character("z".into()), Some("z")),
+        KeyCode::Slash => (Key::Character("/".into()), Some("/")),
+        KeyCode::Period => (Key::Character(".".into()), Some(".")),
+        KeyCode::Minus => (Key::Character("-".into()), Some("-")),
+        KeyCode::ShiftLeft | KeyCode::ShiftRight => (Key::Shift, None),
+        KeyCode::ControlLeft | KeyCode::ControlRight => (Key::Control, None),
+        KeyCode::AltLeft | KeyCode::AltRight => (Key::Alt, None),
+        KeyCode::SuperLeft | KeyCode::SuperRight => (Key::Super, None),
+        KeyCode::KeyA => letter(0),
+        KeyCode::KeyB => letter(1),
+        KeyCode::KeyC => letter(2),
+        KeyCode::KeyD => letter(3),
+        KeyCode::KeyE => letter(4),
+        KeyCode::KeyF => letter(5),
+        KeyCode::KeyG => letter(6),
+        KeyCode::KeyH => letter(7),
+        KeyCode::KeyI => letter(8),
+        KeyCode::KeyJ => letter(9),
+        KeyCode::KeyK => letter(10),
+        KeyCode::KeyL => letter(11),
+        KeyCode::KeyM => letter(12),
+        KeyCode::KeyN => letter(13),
+        KeyCode::KeyO => letter(14),
+        KeyCode::KeyP => letter(15),
+        KeyCode::KeyQ => letter(16),
+        KeyCode::KeyR => letter(17),
+        KeyCode::KeyS => letter(18),
+        KeyCode::KeyT => letter(19),
+        KeyCode::KeyU => letter(20),
+        KeyCode::KeyV => letter(21),
+        KeyCode::KeyW => letter(22),
+        KeyCode::KeyX => letter(23),
+        KeyCode::KeyY => letter(24),
+        KeyCode::KeyZ => letter(25),
+        KeyCode::Digit0 => digit(0),
+        KeyCode::Digit1 => digit(1),
+        KeyCode::Digit2 => digit(2),
+        KeyCode::Digit3 => digit(3),
+        KeyCode::Digit4 => digit(4),
+        KeyCode::Digit5 => digit(5),
+        KeyCode::Digit6 => digit(6),
+        KeyCode::Digit7 => digit(7),
+        KeyCode::Digit8 => digit(8),
+        KeyCode::Digit9 => digit(9),
         other => panic!("testing::logical_key: add {other:?}"),
     }
 }

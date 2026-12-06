@@ -21,6 +21,7 @@ pub mod curve_editor;
 pub mod editing;
 pub mod gradient_editor;
 pub mod graph_view;
+pub mod kit;
 pub mod node_canvas;
 pub mod plot;
 pub mod style;
@@ -78,6 +79,9 @@ impl Plugin for InspectorWidgetsPlugin {
         // The design system: the fonts, the Feathers theme and `PrismTheme` (`InspectorFonts`).
         if !app.is_plugin_added::<crate::theme::PrismThemePlugin>() {
             app.add_plugins(crate::theme::PrismThemePlugin::default());
+        }
+        if !app.is_plugin_added::<kit::KitPlugin>() {
+            app.add_plugins(kit::KitPlugin);
         }
         app.init_resource::<EditorClipboard>()
             .add_plugins((
