@@ -10,7 +10,7 @@
 //! | `PRISM_RECORD_WARMUP=<secs>` | simulated time before the first saved frame (default: the preset's) |
 //! | `PRISM_RECORD_XFADE=<secs>` | length of the cross-fade that closes the loop (default: the preset's; `0` = the content loops by itself) |
 //!
-//! The camera that is recorded is the one marked [`ExampleCaptureCamera`](super::ExampleCaptureCamera);
+//! The camera that is recorded is the one marked [`ExampleCaptureCamera`];
 //! if the example has none, the first camera that renders into the window is marked. Its pose
 //! follows the preset's camera path, if there is one. The example provides all of that with a
 //! [`RecordPreset`] resource (it costs nothing outside recording).
