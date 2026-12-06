@@ -41,17 +41,19 @@ fn surface(in: SurfaceInput) -> Surface {
     let halo = pow(sd, 3.0) * 0.30 + pow(sd, 18.0) * 0.55 + pow(sd, 600.0) * p.sun.w;
     col += p.glow.rgb * halo;
 
-    // Stars.
+    // Stars: round points, one per cell of a 3D grid over the directions, jittered inside the cell.
     let stars = p.extra.x;
     if stars > 0.0 && h > 0.02 {
-        let a = atan2(d.z, d.x);
-        let e = asin(clamp(h, 0.0, 1.0));
-        let cell = floor(vec2<f32>(a * 150.0, e * 300.0));
-        let r = hash21(cell);
-        let r2 = hash21(cell + vec2<f32>(11.0, 7.0));
-        let tw = 0.65 + 0.35 * sin(t * (1.5 + 3.0 * r2) + r * 40.0);
-        let star = step(0.9935, r) * (0.35 + 0.65 * r2) * tw;
-        col += vec3<f32>(0.85, 0.9, 1.0) * star * stars * smoothstep(0.02, 0.25, h);
+        let q = d * 170.0;
+        let cell = floor(q);
+        let r = hash21(cell.xy + cell.z * vec2<f32>(57.0, 113.0));
+        let r2 = hash21(cell.yz * 1.7 + cell.x * vec2<f32>(31.0, 71.0));
+        let r3 = hash21(cell.zx * 2.3 + cell.y * vec2<f32>(17.0, 43.0));
+        let center = cell + vec3<f32>(0.25 + 0.5 * r2, 0.25 + 0.5 * r3, 0.25 + 0.5 * hash21(vec2<f32>(r2, r3)));
+        let dist = length(q - center);
+        let tw = 0.7 + 0.3 * sin(t * (1.5 + 3.0 * r2) + r * 40.0);
+        let star = step(0.985, r) * (0.3 + 0.7 * r3) * tw * exp(-dist * dist * 40.0);
+        col += vec3<f32>(0.85, 0.9, 1.0) * star * 4.0 * stars * smoothstep(0.02, 0.25, h);
     }
 
     // Clouds.

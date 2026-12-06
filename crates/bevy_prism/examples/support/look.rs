@@ -68,12 +68,12 @@ impl SkyDome {
     /// A clear, deep night: stars, a pale moon glow and a few thin clouds.
     pub fn night() -> Self {
         Self {
-            horizon: LinearRgba::rgb(0.035, 0.06, 0.11),
-            zenith: LinearRgba::rgb(0.002, 0.005, 0.016),
+            horizon: LinearRgba::rgb(0.02, 0.036, 0.075),
+            zenith: LinearRgba::rgb(0.0012, 0.003, 0.011),
             ground: LinearRgba::rgb(0.006, 0.012, 0.02),
-            glow: LinearRgba::rgb(0.35, 0.48, 0.8),
-            sun: Vec4::new(0.45, 0.42, -0.78, 5.0),
-            clouds: Vec4::new(0.32, 0.5, 1.3, 0.012),
+            glow: LinearRgba::rgb(0.2, 0.3, 0.55),
+            sun: Vec4::new(0.45, 0.42, -0.78, 4.0),
+            clouds: Vec4::new(0.3, 0.7, 1.3, 0.012),
             extra: Vec4::new(1.0, 0.0, 0.0, 0.0),
             wind: Vec4::new(1.0, 0.2, 0.0, 0.0),
         }
