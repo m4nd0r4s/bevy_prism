@@ -287,6 +287,16 @@ fn ui_prefs_round_trip() {
         theme: ThemeName::Dark,
         reduce_motion: true,
         key_map: "blender".into(),
+        details: [(
+            "materials.Look".to_string(),
+            super::prefs::DetailsPrefs {
+                expanded: vec!["surface".into()],
+                collapsed: vec![],
+                favorites: vec!["roughness".into()],
+            },
+        )]
+        .into_iter()
+        .collect(),
     };
     assert_eq!(UiPrefs::from_ron(&prefs.to_ron()).unwrap(), prefs);
     // Through a file, creating the folder.

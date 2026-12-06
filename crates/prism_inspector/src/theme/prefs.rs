@@ -1,6 +1,7 @@
 //! `UiPrefs`: the user's UI settings, persisted in `.prism/ui.ron` beside the project (git-ignored
 //! by default, overridable with `PRISM_UI_PREFS`; proposal §10.1 answer 10). Never in a `.pgraph`.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use bevy::prelude::*;
@@ -22,6 +23,19 @@ pub enum ThemeName {
     Dark,
 }
 
+/// What a Details panel remembers per panel and object type (`docs/ux-overhaul-proposal.md`
+/// §5.1): the categories the user opened, and the rows starred as favorites.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DetailsPrefs {
+    /// The categories the user expanded (by id).
+    pub expanded: Vec<String>,
+    /// The categories the user collapsed although they would open by default.
+    pub collapsed: Vec<String>,
+    /// The favorite rows (by id), shown in a section at the top.
+    pub favorites: Vec<String>,
+}
+
 /// The settings that persist between sessions. Unknown fields in the file are ignored and missing
 /// ones take their default, so an older file keeps loading.
 #[derive(Resource, Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -37,6 +51,8 @@ pub struct UiPrefs {
     pub reduce_motion: bool,
     /// The key map's name: a placeholder until U8 (`"default"`, later `"blender"`, `"unity"`).
     pub key_map: String,
+    /// What each Details panel remembers, by panel and object type (`materials.StandardMaterial`).
+    pub details: BTreeMap<String, DetailsPrefs>,
 }
 
 impl Default for UiPrefs {
@@ -47,6 +63,7 @@ impl Default for UiPrefs {
             theme: ThemeName::Dark,
             reduce_motion: false,
             key_map: "default".into(),
+            details: BTreeMap::new(),
         }
     }
 }

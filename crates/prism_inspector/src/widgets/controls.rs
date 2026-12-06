@@ -7,6 +7,8 @@ use bevy::feathers::controls::{
     NumberInputValue, OptionIndex, list_rows_from_strings,
 };
 use bevy::feathers::display::caption;
+use bevy::feathers::theme::InheritableThemeTextColor;
+use bevy::feathers::tokens;
 use bevy::prelude::*;
 use bevy::text::{EditableText, TextEdit};
 use bevy::ui::Checked;
@@ -29,6 +31,29 @@ pub fn button<'a>(
         @FeathersButton {
             @caption: bsn! { @caption({l.clone()}) },
             @variant: {variant},
+        }
+    });
+    e.insert(ChildOf(parent));
+    if primary {
+        // A primary button is a light accent with a dark label: Feathers starts every button with
+        // the normal label color and only corrects it on the first hover.
+        e.insert(InheritableThemeTextColor(tokens::BUTTON_PRIMARY_TEXT));
+    }
+    e
+}
+
+/// A borderless `FeathersButton` (`ButtonVariant::Plain`) with the text `label`, child of
+/// `parent`: the second button of a pair (`Save`, `Save as…`).
+pub fn plain_button<'a>(
+    commands: &'a mut Commands,
+    parent: Entity,
+    label: &str,
+) -> EntityCommands<'a> {
+    let l = label.to_string();
+    let mut e = commands.spawn_scene(bsn! {
+        @FeathersButton {
+            @caption: bsn! { @caption({l.clone()}) },
+            @variant: {ButtonVariant::Plain},
         }
     });
     e.insert(ChildOf(parent));

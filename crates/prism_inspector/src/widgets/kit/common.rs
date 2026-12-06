@@ -46,7 +46,7 @@ pub fn focusable() -> impl Bundle {
     )
 }
 
-/// A value was differs from its default (a `PropertyRow` shows its bar and reset arrow).
+/// A value differs from its default (a `PropertyRow` shows its bar and reset arrow).
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub struct Modified;
 
@@ -159,4 +159,21 @@ pub fn set<T: PartialEq>(slot: &mut T, value: T) {
 /// The accent color of a pillar.
 pub fn accent(theme: &PrismTheme, pillar: crate::theme::Pillar) -> Color {
     theme.color(pillar.accent())
+}
+
+/// Forces the look of a state on a field, for the gallery and the docs (a still picture of
+/// "hover" and "scrubbing" needs a pointer that is not there).
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Look {
+    /// Drawn as hovered.
+    Hover,
+    /// Drawn as scrubbing, with the readout above it.
+    Scrub,
+    /// Drawn as having the keyboard focus (a search field: the accent border).
+    Focus,
+    /// Drawn as being edited (`2*pi` and a caret): a field has one real edit at a time, a picture
+    /// of three densities needs three.
+    Edit,
+    /// Drawn as holding an invalid text (`xg`); give the field a [`FieldError`] too.
+    Invalid,
 }

@@ -39,7 +39,7 @@ use bevy::window::PrimaryWindow;
 use serde::{Deserialize, Serialize};
 
 pub use colors::{Palette, default_color, token};
-pub use prefs::{PREFS_ENV, ThemeName, UI_SCALE_RANGE, UiPrefs};
+pub use prefs::{DetailsPrefs, PREFS_ENV, ThemeName, UI_SCALE_RANGE, UiPrefs};
 pub use scale::{
     Density, DensityMetrics, Elevation, Face, ICON_SIZES, Motion, Pillar, SPACE, TextRole,
     TypeStyle, box_shadow, ease_out_cubic, radius, space,

@@ -45,6 +45,7 @@ use bevy::ui::InteractionDisabled;
 use bevy::ui_widgets::{TextInput, ValueChange};
 use bevy::window::SystemCursorIcon;
 
+use super::common::Look;
 use super::common::{
     BAR_W, FIELD_RADIUS, FieldError, KitClipboard, Modified, Mods, ResetValue, focusable, inert,
     set, tid,
@@ -235,6 +236,8 @@ impl NumberSpec {
 /// The state of a press on a field.
 #[derive(Clone, Copy, Debug)]
 struct Press {
+    /// The value when the press began (the readout shows the change since).
+    start: f32,
     /// The value being built by the drag, unclamped, so that a clamp does not eat movement.
     raw: f32,
     /// The drag's horizontal distance at the last event (UI px), so a step is the difference.
@@ -476,6 +479,7 @@ pub(super) fn on_press(
     }
     let raw = field.value;
     field.press = Some(Press {
+        start: raw,
         raw,
         last_x: 0.0,
         scrubbing: false,
@@ -987,6 +991,7 @@ pub(super) fn style(
         Has<InteractionDisabled>,
         Has<Modified>,
         Option<&FieldError>,
+        Option<&Look>,
     )>,
     mut texts: Query<(&mut Text, &mut TextColor, &mut Node), Without<NumberField>>,
     mut nodes: Query<
@@ -995,14 +1000,16 @@ pub(super) fn style(
     >,
     mut commands: Commands,
 ) {
-    for (root, field, hovered, mut bg, mut border, mut shadow, disabled, modified, error) in
+    for (root, field, hovered, mut bg, mut border, mut shadow, disabled, modified, error, look) in
         &mut fields
     {
-        let editing = field.edit.is_some();
-        let scrubbing = field.is_scrubbing();
+        let forced_edit = look == Some(&Look::Edit);
+        let editing = field.edit.is_some() || forced_edit;
+        let scrubbing = field.is_scrubbing() || look == Some(&Look::Scrub);
+        let hover = hovered.get() || look == Some(&Look::Hover);
         let focused = focus.get() == Some(root);
         let accent = theme.color(field.spec.pillar.accent());
-        let invalid = error.is_some();
+        let invalid = error.is_some() || look == Some(&Look::Invalid);
 
         let (want_bg, want_border) = if invalid {
             (
@@ -1016,7 +1023,7 @@ pub(super) fn style(
             )
         } else if scrubbing {
             (theme.color(token::FIELD_BG), accent)
-        } else if hovered.get() && !disabled {
+        } else if hover && !disabled {
             (
                 theme.color(token::FIELD_BG),
                 theme.color(token::BORDER_STRONG),
@@ -1040,7 +1047,11 @@ pub(super) fn style(
 
         // The value and the unit.
         if let Ok((mut text, mut color, mut node)) = texts.get_mut(field.value_text) {
-            let shown = field.spec.display(field.value);
+            let shown = match look {
+                Some(Look::Edit) => "2*pi|".to_string(),
+                Some(Look::Invalid) => "xg".to_string(),
+                _ => field.spec.display(field.value),
+            };
             if text.0 != shown {
                 text.0 = shown;
             }
@@ -1113,4 +1124,132 @@ fn glow(color: Color) -> BoxShadow {
         Val::Px(2.0),
         Val::Px(0.0),
     )
+}
+
+// ---- the readout above a field being scrubbed ----------------------------------------------------
+
+/// The readout of a scrub: `◂ +0.32 ▸ ⇧ fine · ⌘ snap`, above the field, while it is scrubbed.
+#[derive(Component, Clone, Copy, Debug)]
+pub struct ScrubBubble {
+    field: Entity,
+}
+
+/// Spawns the readout while a field is scrubbed (or forced to [`Look::Scrub`]) and despawns it
+/// after; it hangs under a root-level anchor that takes the field's box, like the tooltip.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn scrub_readout(
+    theme: Res<PrismTheme>,
+    fields: Query<(
+        Entity,
+        &NumberField,
+        Option<&Look>,
+        &ComputedNode,
+        &UiGlobalTransform,
+    )>,
+    bubbles: Query<(Entity, &ScrubBubble, &Children)>,
+    mut nodes: Query<&mut Node>,
+    mut texts: Query<&mut Text>,
+    mut commands: Commands,
+) {
+    use bevy::ui_widgets::popover::{Popover, PopoverAlign, PopoverPlacement, PopoverSide};
+    let active: Vec<_> = fields
+        .iter()
+        .filter(|(_, f, look, _, _)| f.is_scrubbing() || look == &Some(&Look::Scrub))
+        .collect();
+    for (anchor, b, _) in &bubbles {
+        if !active.iter().any(|(e, ..)| *e == b.field) {
+            commands.entity(anchor).despawn();
+        }
+    }
+    for (root, field, look, computed, transform) in active {
+        let rect = super::tooltip::screen_rect(computed, transform);
+        let delta = match (field.press, look) {
+            (Some(p), _) => field.value - p.start,
+            (None, Some(Look::Scrub)) => 0.32,
+            _ => 0.0,
+        };
+        let text = format!(
+            "← {}{} →   ⇧ fine · ⌘ snap",
+            if delta >= 0.0 { "+" } else { "−" },
+            field.spec.display(delta.abs())
+        );
+        if let Some((anchor, _, kids)) = bubbles.iter().find(|(_, b, _)| b.field == root) {
+            if let Ok(mut n) = nodes.get_mut(anchor) {
+                set(&mut n.left, Val::Px(rect.min.x));
+                set(&mut n.top, Val::Px(rect.min.y));
+                set(&mut n.width, Val::Px(rect.width()));
+                set(&mut n.height, Val::Px(rect.height()));
+            }
+            for k in kids.iter() {
+                if let Ok(mut t) = texts.get_mut(k)
+                    && t.0 != text
+                {
+                    t.0 = text.clone();
+                }
+            }
+            continue;
+        }
+        let anchor = commands
+            .spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(rect.min.x),
+                    top: Val::Px(rect.min.y),
+                    width: Val::Px(rect.width()),
+                    height: Val::Px(rect.height()),
+                    ..default()
+                },
+                GlobalZIndex(295),
+                inert(),
+                ScrubBubble { field: root },
+                Name::new("scrub readout"),
+            ))
+            .id();
+        commands.spawn((
+            Text::new(text),
+            theme.text(TextRole::MonoSmall),
+            TextColor(theme.color(token::TEXT_PRIMARY)),
+            TextLayout {
+                linebreak: LineBreak::NoWrap,
+                ..default()
+            },
+            Node {
+                padding: UiRect::axes(Val::Px(9.0), Val::Px(1.0)),
+                border: UiRect::all(Val::Px(1.0)),
+                border_radius: BorderRadius::all(Val::Px(12.0)),
+                ..default()
+            },
+            BackgroundColor(theme.color(token::SURFACE_FLOAT)),
+            BorderColor::all(theme.color(token::BORDER_STRONG)),
+            Popover {
+                positions: vec![
+                    PopoverPlacement {
+                        side: PopoverSide::Top,
+                        align: PopoverAlign::Center,
+                        gap: 4.0,
+                    },
+                    PopoverPlacement {
+                        side: PopoverSide::Bottom,
+                        align: PopoverAlign::Center,
+                        gap: 4.0,
+                    },
+                ],
+                window_margin: 6.0,
+            },
+            inert(),
+            ChildOf(anchor),
+        ));
+    }
+}
+
+/// Begins a text edit of a field as if it had been clicked, with `seed` as the text (the gallery
+/// and the docs show a field being edited without a pointer).
+pub fn start_edit(world: &mut World, field: Entity, seed: Option<&str>) {
+    begin_edit(world, field, seed.map(str::to_string));
+}
+
+/// Applies the text of a field being edited as if `Enter` had been pressed (an invalid text
+/// leaves the field in its error state).
+pub fn commit_edit(world: &mut World, field: Entity) {
+    finish_edit(world, field, Finish::Commit);
 }
