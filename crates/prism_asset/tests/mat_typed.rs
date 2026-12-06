@@ -216,3 +216,25 @@ fn schema_has_ui_metadata() {
     );
     assert!(r.mat_set("tint", &MatValue::F32(1.0)).is_err());
 }
+
+/// `///` comments reach `fields()` (and so the inspector's tooltips) and `#[param(group = "..")]`
+/// reaches the category of the Details panel (prism-az1.6); a field without them has an empty
+/// doc and no group.
+#[test]
+fn schema_has_docs_and_groups() {
+    let s = Rock::mat_schema();
+    let moss = s.field("moss_amount").unwrap();
+    assert_eq!(
+        moss.doc,
+        "How much moss grows on the upward faces.\n\n0 is bare stone."
+    );
+    assert_eq!(moss.group, Some("Moss"));
+    // `group` also works on `#[texture]`.
+    let tex = s.field("moss").unwrap();
+    assert_eq!(tex.doc, "The moss albedo.");
+    assert_eq!(tex.group, Some("Moss"));
+    for plain in ["tint", "uv_scale", "triplanar", "blend"] {
+        let f = s.field(plain).unwrap();
+        assert_eq!((f.doc, f.group), ("", None), "{plain}");
+    }
+}

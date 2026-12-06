@@ -246,6 +246,11 @@ pub struct FieldSchema {
     pub range: Option<(f64, f64)>,
     /// `#[param(ui = "..")]`.
     pub ui: Option<&'static str>,
+    /// The field's doc comment (`///` lines joined by a space, paragraphs by a blank line); empty
+    /// without one. The inspector shows it as the field's tooltip.
+    pub doc: &'static str,
+    /// `#[param(group = "Wind")]`: the category of the Details panel (`None`: by type).
+    pub group: Option<&'static str>,
 }
 
 /// Schema of a material (the fields editable by name).

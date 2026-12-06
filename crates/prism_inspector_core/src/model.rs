@@ -69,6 +69,20 @@ pub struct ParamInfo {
     pub ui: UiHint,
     /// Where the value comes from.
     pub source: ValueSource,
+    /// What a reset goes back to: the inherited (parent) value, else the type's `Default`. A field
+    /// whose value differs from it is *modified* (the Details panel's bar and reset arrow).
+    pub default: Option<MatValue>,
+    /// The field's `///` doc comment (the tooltip); empty without one or for a dynamic material.
+    pub doc: &'static str,
+    /// `#[param(group = "Wind")]`, the category of the Details panel (`None`: by type).
+    pub group: Option<&'static str>,
+}
+
+impl ParamInfo {
+    /// The value differs from what a reset goes back to.
+    pub fn is_modified(&self) -> bool {
+        self.default.as_ref().is_some_and(|d| *d != self.value)
+    }
 }
 
 /// Which widget to use for a field.

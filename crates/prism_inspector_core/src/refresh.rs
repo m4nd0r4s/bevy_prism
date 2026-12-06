@@ -113,6 +113,22 @@ fn sources(
     out
 }
 
+/// What each field of material `id` goes back to on a reset, cached until a save.
+fn resets_of(
+    world: &World,
+    state: &mut InspectorState,
+    id: UntypedAssetId,
+) -> std::sync::Arc<HashMap<String, MatValue>> {
+    if let Some(r) = state.resets.get(&id) {
+        return r.clone();
+    }
+    // A failure (the file cannot be read, the type has no `.mat.ron`) is cached as "no default":
+    // the panel then shows no reset arrow rather than reading the file every frame.
+    let r = std::sync::Arc::new(crate::command::reset_values(world, id).unwrap_or_default());
+    state.resets.insert(id, r.clone());
+    r
+}
+
 fn materials(world: &World, state: &mut InspectorState) -> Vec<MaterialEntry> {
     let mut out = Vec::new();
     let server = world.get_resource::<AssetServer>();
@@ -129,6 +145,7 @@ fn materials(world: &World, state: &mut InspectorState) -> Vec<MaterialEntry> {
                     .as_ref()
                     .map(|p| sources(world, state, p))
                     .unwrap_or_default();
+                let resets = resets_of(world, state, id);
                 let mut e = MaterialEntry {
                     id,
                     type_name: t.type_path,
@@ -162,6 +179,9 @@ fn materials(world: &World, state: &mut InspectorState) -> Vec<MaterialEntry> {
                             range: f.range,
                             ui: UiHint::parse(f.ui),
                             source,
+                            default: resets.get(name).cloned(),
+                            doc: f.doc,
+                            group: f.group,
                         },
                     );
                 }
@@ -181,6 +201,7 @@ fn materials(world: &World, state: &mut InspectorState) -> Vec<MaterialEntry> {
             } else {
                 ValueSource::Code
             };
+            let resets = resets_of(world, state, id);
             let mut e = MaterialEntry {
                 id,
                 type_name: "StandardMaterial",
@@ -221,6 +242,9 @@ fn materials(world: &World, state: &mut InspectorState) -> Vec<MaterialEntry> {
                         range,
                         ui: UiHint::Auto,
                         source: source.clone(),
+                        default: resets.get(name).cloned(),
+                        doc: "",
+                        group: None,
                     },
                 );
             }
@@ -258,6 +282,7 @@ fn dynamic_entries<A: DynamicAsset>(
             .map(|p| sources(world, state, p))
             .unwrap_or_default();
         let def = m.def().clone();
+        let resets = resets_of(world, state, id);
         let mut e = MaterialEntry {
             id,
             type_name: if A::KIND.is_2d() {
@@ -303,6 +328,7 @@ fn dynamic_entries<A: DynamicAsset>(
                 None => ValueSource::Code,
                 Some(_) => src.get(&name).cloned().unwrap_or(ValueSource::Default),
             };
+            let default = resets.get(&name).cloned();
             push_field(
                 &mut e,
                 ParamInfo {
@@ -317,6 +343,9 @@ fn dynamic_entries<A: DynamicAsset>(
                         UiHint::Auto
                     },
                     source,
+                    default,
+                    doc: "",
+                    group: None,
                 },
             );
         }

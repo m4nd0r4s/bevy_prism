@@ -211,7 +211,7 @@ struct Wobble {
 struct Wobbly {
     /// Whether it flickers.
     /// Costs nothing.
-    #[param]
+    #[param(group = "Motion")]
     flicker: bool,
     /// The shaking.
     ///
@@ -221,7 +221,7 @@ struct Wobbly {
     #[param]
     #[allow(dead_code)]
     uv: UVec2,
-    #[curve(samples = 16)]
+    #[curve(samples = 16, group = "Over life")]
     sway: ParticleCurve<Vec2>,
     #[curve(samples = 8)]
     lean: ParticleCurve<Vec3>,
@@ -321,6 +321,17 @@ fn the_fields_doc_comment_is_in_the_schema() {
     assert_eq!(f[0].doc, "Whether it flickers. Costs nothing.");
     assert_eq!(f[1].doc, "The shaking.\n\nA struct of its own.");
     assert_eq!(f[2].doc, "");
+}
+
+#[test]
+fn the_fields_group_is_in_the_schema() {
+    let f = Wobbly::fields();
+    assert_eq!(f[0].group, Some("Motion"));
+    assert_eq!(f[1].group, None);
+    // `group` also works on `#[curve]` next to `samples`.
+    assert_eq!(f[2].group, Some("Over life"));
+    assert_eq!(f[2].samples, 16);
+    assert_eq!(f[3].group, None);
 }
 
 #[test]

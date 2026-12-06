@@ -9,13 +9,17 @@ use prism_material::prelude::*;
 #[derive(SurfaceMaterial, Asset, TypePath, Clone, Debug)]
 #[material(shader = "materials/rock.wesl")]
 pub struct Rock {
-    #[param(range = 0.0..=1.0, ui = "slider")]
+    /// How much moss grows on the upward faces.
+    ///
+    /// 0 is bare stone.
+    #[param(range = 0.0..=1.0, ui = "slider", group = "Moss")]
     pub moss_amount: f32,
     #[param]
     pub tint: LinearRgba,
     #[param]
     pub uv_scale: Vec2,
-    #[texture]
+    /// The moss albedo.
+    #[texture(group = "Moss")]
     pub moss: Option<Handle<Image>>,
     #[variant]
     pub triplanar: bool,

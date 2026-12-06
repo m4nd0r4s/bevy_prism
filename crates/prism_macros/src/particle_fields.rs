@@ -10,7 +10,7 @@
 use proc_macro2::TokenStream;
 use quote::quote;
 
-use crate::mat_fields::{last_ident, param_meta, plain};
+use crate::mat_fields::{group_of, last_ident, param_meta, plain};
 
 /// The value a `#[curve]` interpolates.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -90,6 +90,7 @@ pub(crate) fn field_methods(specs: &[FieldSpec<'_>], p: &TokenStream) -> TokenSt
                 let name = fid.to_string();
                 let ty = &f.ty;
                 let doc = doc_text(&f.attrs);
+                let group = group_of(f);
                 if let Some((t, conv)) = plain(ty, &m) {
                     let (range, ui) = param_meta(f);
                     schema.push(quote! {
@@ -99,6 +100,7 @@ pub(crate) fn field_methods(specs: &[FieldSpec<'_>], p: &TokenStream) -> TokenSt
                             range: #range,
                             ui: #ui,
                             doc: #doc,
+                            group: #group,
                             samples: 0,
                         });
                     });
@@ -127,6 +129,7 @@ pub(crate) fn field_methods(specs: &[FieldSpec<'_>], p: &TokenStream) -> TokenSt
                                     range: #range,
                                     ui: #ui,
                                     doc: #doc,
+                            group: #group,
                                     samples: 0,
                                 });
                             }
@@ -150,6 +153,7 @@ pub(crate) fn field_methods(specs: &[FieldSpec<'_>], p: &TokenStream) -> TokenSt
                 let fid = f.ident.as_ref().expect("named fields");
                 let name = fid.to_string();
                 let doc = doc_text(&f.attrs);
+                let group = group_of(f);
                 let (kind, variant, setter) = match elem {
                     CurveElem::F32 => (quote!(Curve), quote!(Curve), quote!(set_curve)),
                     CurveElem::Vec2 => {
@@ -166,6 +170,7 @@ pub(crate) fn field_methods(specs: &[FieldSpec<'_>], p: &TokenStream) -> TokenSt
                         range: ::core::option::Option::None,
                         ui: ::core::option::Option::None,
                         doc: #doc,
+                            group: #group,
                         samples: #samples,
                     });
                 });
@@ -182,6 +187,7 @@ pub(crate) fn field_methods(specs: &[FieldSpec<'_>], p: &TokenStream) -> TokenSt
                 let fid = f.ident.as_ref().expect("named fields");
                 let name = fid.to_string();
                 let doc = doc_text(&f.attrs);
+                let group = group_of(f);
                 schema.push(quote! {
                     __fields.push(#ff::FieldInfo {
                         name: #name,
@@ -189,6 +195,7 @@ pub(crate) fn field_methods(specs: &[FieldSpec<'_>], p: &TokenStream) -> TokenSt
                         range: ::core::option::Option::None,
                         ui: ::core::option::Option::None,
                         doc: #doc,
+                            group: #group,
                         samples: 0,
                     });
                 });
@@ -207,6 +214,7 @@ pub(crate) fn field_methods(specs: &[FieldSpec<'_>], p: &TokenStream) -> TokenSt
                 let fid = f.ident.as_ref().expect("named fields");
                 let name = fid.to_string();
                 let doc = doc_text(&f.attrs);
+                let group = group_of(f);
                 schema.push(quote! {
                     __fields.push(#ff::FieldInfo {
                         name: #name,
@@ -214,6 +222,7 @@ pub(crate) fn field_methods(specs: &[FieldSpec<'_>], p: &TokenStream) -> TokenSt
                         range: ::core::option::Option::None,
                         ui: ::core::option::Option::None,
                         doc: #doc,
+                            group: #group,
                         samples: #samples,
                     });
                 });
@@ -347,5 +356,28 @@ mod tests {
         );
         let s = out(&[FieldSpec::Param(&f)]);
         assert!(s.contains("doc : \"How fast it rises."), "{s}");
+    }
+
+    #[test]
+    fn the_group_reaches_the_schema_of_every_kind() {
+        let p: syn::Field = parse_quote!(#[param(group = "Motion")] lift: f32);
+        let c: syn::Field =
+            parse_quote!(#[curve(samples = 8, group = "Over life")] size: ParticleCurve<f32>);
+        let g: syn::Field = parse_quote!(#[gradient(group = "Over life")] color: ParticleGradient);
+        let plain: syn::Field = parse_quote!(#[param] drag: f32);
+        let s = out(&[
+            FieldSpec::Param(&p),
+            FieldSpec::Curve(&c, 8, CurveElem::F32),
+            FieldSpec::Gradient(&g, 64),
+            FieldSpec::Param(&plain),
+        ]);
+        assert_eq!(s.matches("Some (\"Motion\")").count(), 1, "{s}");
+        assert_eq!(s.matches("Some (\"Over life\")").count(), 2, "{s}");
+        assert_eq!(
+            s.matches("group : :: core :: option :: Option :: None")
+                .count(),
+            1,
+            "{s}"
+        );
     }
 }

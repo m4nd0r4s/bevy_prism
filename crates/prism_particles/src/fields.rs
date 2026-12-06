@@ -233,6 +233,9 @@ pub struct FieldInfo {
     /// The field's doc comment (`///` lines joined by a space, paragraphs by a blank line); empty
     /// without one.
     pub doc: &'static str,
+    /// `#[param(group = "Motion")]` (also on `#[curve]`, `#[gradient]` and `#[texture]`): the
+    /// category of the Details panel; `None` groups by type.
+    pub group: Option<&'static str>,
     /// Samples of the baked table of a `#[curve]` or `#[gradient]` (`#[curve(samples = N)]`, 64
     /// by default); 0 for a `#[param]`.
     pub samples: u32,
@@ -247,7 +250,7 @@ impl FieldInfo {
     /// # use prism_material::fields::MatType;
     /// let f = FieldInfo {
     ///     name: "lift", ty: FieldType::Param(MatType::F32), range: Some((0.0, 5.0)), ui: None,
-    ///     doc: "How fast it rises.", samples: 0,
+    ///     doc: "How fast it rises.", group: None, samples: 0,
     /// };
     /// assert_eq!(f.serde_description(), "lift: f32 in 0..=5, written `1.0`: How fast it rises.");
     /// assert_eq!(f.ron_line(), "lift: 1.0,");

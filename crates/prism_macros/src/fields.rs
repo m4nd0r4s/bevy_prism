@@ -404,8 +404,16 @@ fn parse_samples(contract: Contract, which: Attr, attr: &Attribute) -> syn::Resu
         Meta::Path(_) => {}
         Meta::List(_) => {
             attr.parse_nested_meta(|m| {
+                if m.path.is_ident("group") {
+                    return group_value(contract, &m);
+                }
                 if !m.path.is_ident("samples") {
-                    return Err(unknown_arg(contract, which, &m, "samples = N"));
+                    return Err(unknown_arg(
+                        contract,
+                        which,
+                        &m,
+                        "samples = N, group = \"..\"",
+                    ));
                 }
                 let lit: syn::LitInt = m.value()?.parse()?;
                 let v: u32 = lit.base10_parse()?;
@@ -430,6 +438,22 @@ fn parse_samples(contract: Contract, which: Attr, attr: &Attribute) -> syn::Resu
         }
     }
     Ok(samples)
+}
+
+/// `group = "Wind"`: the category the Details panel puts the field in (a non-empty string; a
+/// `Kernel` has no inspector fields, so `group` is for the derives with a schema).
+fn group_value(contract: Contract, m: &syn::meta::ParseNestedMeta) -> syn::Result<()> {
+    let lit: LitStr = m.value()?.parse()?;
+    if lit.value().trim().is_empty() {
+        return Err(syn::Error::new(
+            lit.span(),
+            format!(
+                "{}: `group` is the name of a category (group = \"Wind\"), not an empty string",
+                contract.name()
+            ),
+        ));
+    }
+    Ok(())
 }
 
 fn is_list(attr: &Attribute) -> bool {
@@ -474,12 +498,14 @@ fn parse_param(contract: Contract, attr: &Attribute) -> syn::Result<FieldKind> {
                 if m.path.is_ident("range") || m.path.is_ident("ui") {
                     let _: syn::Expr = m.value()?.parse()?;
                     Ok(())
+                } else if m.path.is_ident("group") {
+                    group_value(contract, &m)
                 } else {
                     Err(unknown_arg(
                         contract,
                         Attr::Param,
                         &m,
-                        "range = a..=b, ui = \"..\"",
+                        "range = a..=b, ui = \"..\", group = \"..\"",
                     ))
                 }
             })?;
@@ -537,6 +563,8 @@ fn parse_texture(contract: Contract, attr: &Attribute) -> syn::Result<FieldKind>
                     return Err(dim_error(contract, &lit, texture_dims(contract)));
                 }
                 dim = v;
+            } else if !contract.is_compute() && m.path.is_ident("group") {
+                group_value(contract, &m)?;
             } else if kernel_like && m.path.is_ident("sampler") {
                 sampler = true;
             } else if !kernel_like && (m.path.is_ident("srgb") || m.path.is_ident("normal_map")) {
@@ -544,10 +572,12 @@ fn parse_texture(contract: Contract, attr: &Attribute) -> syn::Result<FieldKind>
             } else if !kernel_like && m.path.is_ident("sampler") {
                 let _: LitStr = m.value()?.parse()?;
             } else {
-                let supported = if kernel_like {
+                let supported = if contract.is_compute() {
                     "dim = \"2d\"|\"3d\", sampler"
+                } else if kernel_like {
+                    "dim = \"2d\"|\"3d\", sampler, group = \"..\""
                 } else {
-                    "dim = \"..\", srgb, normal_map, sampler = \"..\""
+                    "dim = \"..\", srgb, normal_map, sampler = \"..\", group = \"..\""
                 };
                 return Err(unknown_arg(contract, Attr::Texture, &m, supported));
             }
@@ -940,6 +970,47 @@ mod tests {
             e.contains("PostProcessMaterial: unknown argument in #[param(..)]"),
             "{e}"
         );
+    }
+
+    /// `#[param(group = "..")]` (prism-az1.6, decision D8's allow-list): the category of the
+    /// Details panel. Materials, particle modules and the other schema derives take it (also next
+    /// to `range` and `ui`, on `#[texture]`, `#[curve]` and `#[gradient]`); a `Kernel` has no
+    /// inspector fields and still refuses every argument; an empty name is an error.
+    #[test]
+    fn param_group_is_accepted_where_the_schema_is() {
+        for contract in [
+            Contract::SurfaceMaterial,
+            Contract::SurfaceMaterial2d,
+            Contract::SpriteSurface,
+            Contract::PostProcessMaterial,
+            Contract::ParticleModule,
+        ] {
+            for attr in [
+                parse_quote!(#[param(group = "Wind")]),
+                parse_quote!(#[param(range = 0.0..=2.0, ui = "slider", group = "Wind")]),
+                parse_quote!(#[texture(group = "Maps")]),
+            ] {
+                let ok = parse(contract, named(vec![attr]));
+                assert!(ok.is_ok(), "{contract:?}: {ok:?}");
+            }
+        }
+        for attr in [
+            parse_quote!(#[curve(samples = 16, group = "Over life")]),
+            parse_quote!(#[curve(group = "Over life")]),
+            parse_quote!(#[gradient(group = "Over life")]),
+        ] {
+            let ok = parse(Contract::ParticleModule, named(vec![attr]));
+            assert!(ok.is_ok(), "{ok:?}");
+        }
+        let e = err(Contract::Kernel, parse_quote!(#[param(group = "Wind")]));
+        assert!(e.contains("Kernel: #[param] takes no arguments"), "{e}");
+        let e = err(
+            Contract::SurfaceMaterial,
+            parse_quote!(#[param(group = "")]),
+        );
+        assert!(e.contains("not an empty string"), "{e}");
+        let e = err(Contract::SurfaceMaterial, parse_quote!(#[param(group = 3)]));
+        assert!(!e.is_empty(), "{e}");
     }
 
     #[test]

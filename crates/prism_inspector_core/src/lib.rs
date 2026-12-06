@@ -101,6 +101,10 @@ pub struct InspectorModel {
 pub struct InspectorState {
     unsaved: HashSet<UntypedAssetId>,
     sources: HashMap<AssetPath<'static>, HashMap<String, ValueSource>>,
+    /// What each field of a material goes back to on a reset (read once per material, again after
+    /// a save: a parent file is read from disk).
+    resets:
+        HashMap<UntypedAssetId, std::sync::Arc<HashMap<String, prism_material::fields::MatValue>>>,
     reads: HashMap<AssetId<ShaderBuffer>, (Range<u64>, Entity)>,
     stepping: Vec<Entity>,
     history: refresh::History,

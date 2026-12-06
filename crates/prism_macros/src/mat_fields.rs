@@ -95,6 +95,32 @@ pub(crate) fn param_meta(field: &syn::Field) -> (TokenStream, TokenStream) {
     (range, ui)
 }
 
+/// The `group = "..."` of a field's `#[param]`, `#[texture]`, `#[curve]` or `#[gradient]`, as an
+/// `Option<&'static str>` expression: the category of the Details panel (prism-az1.6).
+pub(crate) fn group_of(field: &syn::Field) -> TokenStream {
+    let mut group = quote!(::core::option::Option::None);
+    for attr in field.attrs.iter().filter(|a| {
+        ["param", "texture", "curve", "gradient"]
+            .iter()
+            .any(|n| a.path().is_ident(n))
+    }) {
+        if !matches!(attr.meta, syn::Meta::List(_)) {
+            continue;
+        }
+        let _ = attr.parse_nested_meta(|m| {
+            if m.path.is_ident("group") {
+                let s: LitStr = m.value()?.parse()?;
+                let s = s.value().trim().to_string();
+                group = quote!(::core::option::Option::Some(#s));
+            } else if m.input.peek(syn::Token![=]) {
+                let _: Expr = m.value()?.parse()?;
+            }
+            Ok(())
+        });
+    }
+    group
+}
+
 /// The `impl MatFields` for `ident` (`name` = `#[material(name)]`).
 pub fn generate(
     ident: &syn::Ident,
@@ -119,6 +145,8 @@ pub fn generate(
                     // out of the schema otherwise.
                     if last_ident(ty).is_some() && !matches!(ty, Type::Array(_)) {
                         let (range, ui) = param_meta(mfield.field);
+                        let doc = crate::particle_fields::doc_text(&mfield.field.attrs);
+                        let group = group_of(mfield.field);
                         schema.push(quote! {
                             {
                                 use #f::{NotAStruct as _, StructProbe as _};
@@ -131,6 +159,8 @@ pub fn generate(
                                         ty,
                                         range: #range,
                                         ui: #ui,
+                                        doc: #doc,
+                                        group: #group,
                                     });
                                 }
                             }
@@ -220,6 +250,8 @@ pub fn generate(
                 quote!(::core::option::Option::None),
             ),
         };
+        let doc = crate::particle_fields::doc_text(&mfield.field.attrs);
+        let group = group_of(mfield.field);
         let key = if matches!(mfield.kind, MatKind::Blend) {
             "blend".to_string()
         } else {
@@ -232,6 +264,8 @@ pub fn generate(
                 ty: #ty_expr,
                 range: #range,
                 ui: #ui,
+                doc: #doc,
+                group: #group,
             });
         });
         gets.push(quote!(#key => ::core::option::Option::Some(#get),));
@@ -269,5 +303,57 @@ pub fn generate(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use syn::parse_quote;
+
+    fn expand(f: &syn::Field, kind: MatKind) -> String {
+        let id: syn::Ident = parse_quote!(Rock);
+        let m = quote!(::prism_material);
+        generate(&id, "rock", &[MatField { field: f, kind }], &m).to_string()
+    }
+
+    /// A field's `///` comment becomes `FieldSchema::doc` and `#[param(group = "..")]` becomes
+    /// `FieldSchema::group` (prism-az1.6); a plain field gets an empty doc and no group.
+    #[test]
+    fn the_schema_carries_the_docs_and_the_group() {
+        let f: syn::Field = parse_quote! {
+            /// How windy.
+            ///
+            /// Per second.
+            #[param(range = 0.0..=2.0, group = "Wind")]
+            speed: f32
+        };
+        let s = expand(&f, MatKind::Param);
+        assert!(s.contains("doc : \"How windy.\\n\\nPer second.\""), "{s}");
+        assert!(
+            s.contains("group : :: core :: option :: Option :: Some (\"Wind\")"),
+            "{s}"
+        );
+        assert!(
+            s.contains("range : :: core :: option :: Option :: Some"),
+            "{s}"
+        );
+
+        let plain: syn::Field = parse_quote!(#[param] tint: LinearRgba);
+        let s = expand(&plain, MatKind::Param);
+        assert!(s.contains("doc : \"\""), "{s}");
+        assert!(
+            s.contains("group : :: core :: option :: Option :: None"),
+            "{s}"
+        );
+
+        let tex: syn::Field = parse_quote! {
+            /// The albedo.
+            #[texture(group = "Maps")]
+            albedo: Option<Handle<Image>>
+        };
+        let s = expand(&tex, MatKind::Texture);
+        assert!(s.contains("doc : \"The albedo.\""), "{s}");
+        assert!(s.contains("Some (\"Maps\")"), "{s}");
     }
 }

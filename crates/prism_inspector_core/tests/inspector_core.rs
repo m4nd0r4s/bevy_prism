@@ -19,7 +19,8 @@ use prism_test::{GpuTestConfig, GpuTestContext, HotAssets, PreviewScene, Preview
 #[derive(SurfaceMaterial, Asset, TypePath, Clone, Debug)]
 #[material(shader = "materials/rock.wesl")]
 struct Rock {
-    #[param(range = 0.0..=1.0, ui = "slider")]
+    /// How much moss grows on the upward faces.
+    #[param(range = 0.0..=1.0, ui = "slider", group = "Moss")]
     moss_amount: f32,
     #[param]
     tint: LinearRgba,
@@ -393,6 +394,52 @@ fn inspector_core_set_param_changes_pixels() {
         .cloned();
     let out = out.expect("outcome");
     assert!(!out.ok && out.message.contains("tint"), "{out:?}");
+}
+
+/// The model carries what the Details panel needs (prism-az1.6): the field's doc comment and
+/// group from the derive, and the value a reset goes back to, so "modified" is a comparison.
+#[test]
+fn inspector_core_default_doc_and_group() {
+    let Some((mut gpu, _fs)) = setup("inspector_core_default_doc_and_group") else {
+        return;
+    };
+    let h = load::<Rock>(&mut gpu, "materials/rock.mat.ron");
+    let id = h.id().untyped();
+    let field = |gpu: &mut GpuTestContext, name: &str| {
+        model(gpu)
+            .materials
+            .iter()
+            .find(|e| e.id == id)
+            .and_then(|e| e.field(name).cloned())
+            .unwrap()
+    };
+    let moss = field(&mut gpu, "moss_amount");
+    assert_eq!(moss.doc, "How much moss grows on the upward faces.");
+    assert_eq!(moss.group, Some("Moss"));
+    assert_eq!(moss.default, Some(0.0f32.into()));
+    assert_eq!(moss.is_modified(), moss.value != 0.0f32.into());
+    let tint = field(&mut gpu, "tint");
+    assert_eq!((tint.doc, tint.group), ("", None));
+
+    send(
+        &mut gpu,
+        InspectorCommand::SetParam {
+            material: id,
+            name: "moss_amount".into(),
+            value: 0.7f32.into(),
+        },
+    );
+    let moss = field(&mut gpu, "moss_amount");
+    assert!(moss.is_modified(), "{moss:?}");
+    assert_eq!(moss.default, Some(0.0f32.into()));
+    send(
+        &mut gpu,
+        InspectorCommand::ResetParam {
+            material: id,
+            name: "moss_amount".into(),
+        },
+    );
+    assert!(!field(&mut gpu, "moss_amount").is_modified());
 }
 
 #[test]

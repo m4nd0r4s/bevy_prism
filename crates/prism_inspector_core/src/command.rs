@@ -2,6 +2,7 @@
 //! (`docs/phase-4-design.md` §5.1). Applied in `Update` (before `PostUpdate`, where Bevy
 //! decides specialization: swapping an entity's material there crashes the app, prism-sjr.24).
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::path::PathBuf;
 
@@ -221,33 +222,54 @@ pub fn set_field(
     set(world, id, name, value).map_err(|e| e.to_string())
 }
 
-/// The default value of a field of a dynamic material (3D or 2D).
-fn dynamic_default<A: DynamicAsset>(
+/// The default values of every field of a dynamic material (3D or 2D).
+fn dynamic_defaults<A: DynamicAsset>(
     world: &World,
     id: UntypedAssetId,
-    name: &str,
-) -> Result<MatValue, String> {
+) -> Result<HashMap<String, MatValue>, String> {
     let m = world
         .resource::<Assets<A>>()
         .get(id.try_typed::<A>().map_err(|e| e.to_string())?)
         .ok_or("asset does not exist")?
         .material();
     let fresh = DynamicSurfaceMaterial::new((**m.def()).clone()).map_err(|e| e.to_string())?;
-    fresh
-        .get(name)
-        .or_else(|| (name == "blend").then(|| MatValue::Blend(fresh.blend())))
-        .ok_or_else(|| format!("unknown field `{name}`"))
+    let mut out: HashMap<String, MatValue> = fresh
+        .read()
+        .into_iter()
+        .map(|(name, _, value)| (name, value))
+        .collect();
+    out.insert("blend".to_string(), MatValue::Blend(fresh.blend()));
+    Ok(out)
 }
 
 /// The inherited (parent) or default value of a field.
 fn inherited_value(world: &World, id: UntypedAssetId, name: &str) -> Result<MatValue, String> {
+    reset_values(world, id)?
+        .remove(name)
+        .ok_or_else(|| format!("unknown field `{name}`"))
+}
+
+/// The value every field of a material goes back to on a reset: the inherited (parent) value when
+/// the file has a parent, else the type's `Default` (a dynamic material's default, a
+/// `StandardMaterial::default()`). The Details panel shows a field as modified when it differs from
+/// this (prism-az1.6).
+pub(crate) fn reset_values(
+    world: &World,
+    id: UntypedAssetId,
+) -> Result<HashMap<String, MatValue>, String> {
     let server = world.resource::<AssetServer>().clone();
     if id.type_id() == std::any::TypeId::of::<DynamicSurfaceMaterial>() {
-        return dynamic_default::<DynamicSurfaceMaterial>(world, id, name);
+        return dynamic_defaults::<DynamicSurfaceMaterial>(world, id);
     }
     #[cfg(feature = "2d")]
     if id.type_id() == std::any::TypeId::of::<prism_asset::DynamicSurfaceMaterial2d>() {
-        return dynamic_default::<prism_asset::DynamicSurfaceMaterial2d>(world, id, name);
+        return dynamic_defaults::<prism_asset::DynamicSurfaceMaterial2d>(world, id);
+    }
+    if id.type_id() == std::any::TypeId::of::<StandardMaterial>() {
+        return Ok(crate::standard::read(&StandardMaterial::default())
+            .into_iter()
+            .map(|(n, v)| (n.to_string(), v))
+            .collect());
     }
     let entry = world
         .get_resource::<SurfaceMaterialRegistry>()
@@ -272,11 +294,10 @@ fn inherited_value(world: &World, id: UntypedAssetId, name: &str) -> Result<MatV
         }
         None => (entry.defaults)(),
     };
-    values
+    Ok(values
         .into_iter()
-        .find(|(n, _)| *n == name)
-        .map(|(_, v)| v)
-        .ok_or_else(|| format!("unknown field `{name}`"))
+        .map(|(n, v)| (n.to_string(), v))
+        .collect())
 }
 
 /// The editor command for `file:line:col` (`$PRISM_EDITOR` with `{file}`, `{line}`, `{col}`;
@@ -458,6 +479,7 @@ fn apply(world: &mut World, state: &mut InspectorState, c: InspectorCommand) {
             if let Ok(rep) = &r {
                 state.unsaved.remove(&material);
                 state.sources.remove(&rep.path);
+                state.resets.remove(&material);
             }
             outcome(
                 state,
@@ -476,6 +498,7 @@ fn apply(world: &mut World, state: &mut InspectorState, c: InspectorCommand) {
             let r = prism_asset::save_material_as(world, material, path.clone());
             if r.is_ok() {
                 state.unsaved.remove(&material);
+                state.resets.remove(&material);
             }
             outcome(
                 state,
