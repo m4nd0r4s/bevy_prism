@@ -716,7 +716,7 @@ fn a_node_that_cannot_be_drawn_says_why_and_the_graph_without_thumbnails_says_so
     r.view("materials/post.pgraph", &["c"]);
     r.gpu.update_n(20);
     assert!(
-        matches!(r.previews().status(), ThumbStatus::Unsupported(w) if w.contains("G8")),
+        matches!(r.previews().status(), ThumbStatus::Unsupported(w) if w.contains("post graph")),
         "{:?}",
         r.previews().status()
     );

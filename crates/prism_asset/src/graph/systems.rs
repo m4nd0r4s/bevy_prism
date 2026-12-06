@@ -95,7 +95,16 @@ pub(super) fn map_shader_errors(
         // field accessor `heat``, a particle graph that writes an attribute the layout lacks) the
         // generated line that uses it is the one the node wrote.
         let located = seen.source_map.lookup(line, d.column).or_else(|| {
-            member_line(&seen.wesl, line, first).and_then(|l| seen.source_map.lookup(l, None))
+            // Only an attribute of a particle graph's layout: a member of anything else (a
+            // material's `params`) has its own, better, diagnostics.
+            let attributes: Vec<&str> = match seen.graph.as_deref().map(|g| &g.kind) {
+                Some(prism_nodes::Kind::Particle { attributes, .. }) => {
+                    attributes.iter().map(|a| a.name.as_str()).collect()
+                }
+                _ => Vec::new(),
+            };
+            member_line(&seen.wesl, line, first, &attributes)
+                .and_then(|l| seen.source_map.lookup(l, None))
         });
         match located {
             Some((node, port)) => {
@@ -123,10 +132,10 @@ pub(super) fn map_shader_errors(
 
 /// The first line at or after `from` (1-based) of the generated text that reads or writes the
 /// member quoted in `message` (`.heat`, as in `p.heat = ..`).
-fn member_line(wesl: &str, from: u32, message: &str) -> Option<u32> {
+fn member_line(wesl: &str, from: u32, message: &str, members: &[&str]) -> Option<u32> {
     let start = message.find('`')? + 1;
     let name = &message[start..start + message[start..].find('`')?];
-    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+    if !members.contains(&name) {
         return None;
     }
     let needle = format!(".{name}");
