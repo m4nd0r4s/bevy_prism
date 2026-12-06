@@ -13,6 +13,8 @@
 //!   `Varyings`), with a [`SourceMap`] and [`GraphDiagnostic`]s.
 //! - [`catalog`]: every node of the palette, the compiler's intrinsics and the library's functions.
 //! - [`edit`]: what an editor needs: the ports of every node, the palette and its search.
+//! - [`export`]: "Convert to code" (`<name>.wesl` and the Rust snippet of every kind) and "Publish
+//!   as node" (a subgraph as an annotated `@node` function) (§4.3).
 //! - [`fragment`]: copy and paste of a piece of a graph as text (the clipboard's payload).
 //! - [`NodeLibrary`] and [`scan`]: the signatures and metadata `Call` nodes may name, filled by the
 //!   `/// @node` scanner and the `.nodes.ron` sidecars (§3.2).
@@ -40,6 +42,7 @@ pub mod compile;
 pub mod contract;
 pub mod diag;
 pub mod edit;
+pub mod export;
 pub mod fragment;
 pub mod host;
 pub mod library;
@@ -61,6 +64,7 @@ pub use compile::{
     node_types, route_through_custom, shader_def_name, text_key, type_check,
 };
 pub use diag::{FormatError, GraphDiagnostic, Severity, code, did_you_mean, edit_distance};
+pub use export::{ExportOptions, Exported, Published, export, publish_node};
 pub use host::{HostKind, HostLayout, HostParam, HostSchema, ty_from_wgsl};
 pub use library::{
     CallIn, CallOut, CallRename, CallSig, Implicit, ImplicitArg, NodeLibrary, NodeMeta, PortUi,

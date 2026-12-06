@@ -729,7 +729,13 @@ fn compile_graph(graph: &Graph, library: &NodeLibrary, options: &CompileOptions)
     };
 
     let module = graph.module_name().to_string();
-    let mut reg = Registry::new(&module);
+    // A subgraph compiled on its own has no module (it is pure and imports nothing of one): its
+    // function keeps its own name instead of taking `_2` against the module that is not there.
+    let mut reg = Registry::new(if matches!(graph.kind, Kind::Subgraph { .. }) {
+        ""
+    } else {
+        &module
+    });
     let mut chain: Vec<String> = vec![options.path.clone()];
 
     // 1-6 for every unit. A preview asks for its nodes to be typed whether or not an output

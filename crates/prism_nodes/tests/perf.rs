@@ -150,6 +150,44 @@ fn compile_time_targets() {
     );
 }
 
+/// The real acceptance graph (`rock_graph.pgraph`: 71 nodes, a subgraph, nested static switches,
+/// library calls), which prism-c9z.37 asked for in place of the synthetic one: release, at most
+/// 2 ms (§4.6).
+#[test]
+fn the_real_rock_graph_compiles_within_the_target() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../bevy_prism/assets");
+    let read =
+        |p: &str| prism_nodes::parse(&std::fs::read_to_string(root.join(p)).unwrap()).unwrap();
+    let rock = read("materials/rock_graph.pgraph");
+    let mut store = prism_nodes::GraphStore::new();
+    store.insert(
+        "materials/lib/wet_grade.pgraph",
+        read("materials/lib/wet_grade.pgraph"),
+    );
+    let lib = lib();
+    let o = prism_nodes::CompileOptions {
+        path: "materials/rock_graph.pgraph".into(),
+        store,
+        ..Default::default()
+    };
+    let best = (0..100)
+        .map(|_| {
+            let t = Instant::now();
+            let c = compile(&rock, &lib, &o);
+            let ms = t.elapsed().as_secs_f64() * 1e3;
+            assert!(c.ok(), "{:?}", c.diagnostics);
+            std::hint::black_box(c);
+            ms
+        })
+        .fold(f64::INFINITY, f64::min);
+    println!(
+        "compile: the real rock graph ({} nodes) {best:.3} ms",
+        rock.nodes.len()
+    );
+    let limit = if cfg!(debug_assertions) { 200.0 } else { 2.0 };
+    assert!(best <= limit, "the rock graph: {best:.3} ms > {limit} ms");
+}
+
 /// What the plugin pays at startup: scanning every built-in module (22 modules, about 3,200 lines
 /// of WESL with 270 functions). Release: at most 100 ms; debug: a guard against a blow-up.
 #[test]

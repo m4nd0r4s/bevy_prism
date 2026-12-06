@@ -1484,8 +1484,9 @@ fn independent(x: &[Item], item: &Item) -> bool {
 
 /// Groups the items by their conditions (`path[depth]`). A block moves back over declarations
 /// (`var x;` can go anywhere before its first use), over the block of the opposite condition (the
-/// two never run together) and over a block it has no data in common with, to join an earlier
-/// block with the same condition: adjacent switches with the same condition share their blocks.
+/// two never run together) and over a block or a statement it has no data in common with, to
+/// join an earlier block with the same condition: switches with the same condition share their
+/// blocks.
 fn structure(items: Vec<Item>, depth: usize) -> Vec<Tree> {
     let mut level: Vec<Level> = Vec::new();
     for item in items {
@@ -1506,6 +1507,8 @@ fn structure(items: Vec<Item>, depth: usize) -> Vec<Tree> {
                 }
                 Level::Block(c2, _) if *c2 == neg => k -= 1,
                 Level::Block(_, x) if independent(x, &item) => k -= 1,
+                // A statement the block has no data in common with (`let wet = ..`).
+                Level::Stmt(i) if independent(std::slice::from_ref(i), &item) => k -= 1,
                 _ => break,
             }
         }
