@@ -395,3 +395,87 @@ fn the_generated_text_parses() {
             .unwrap_or_else(|e| panic!("{path}: {e}\n{}", c.wesl));
     }
 }
+
+/// Every particle block that is a node compiles inside a particle graph (default inputs, its
+/// first output wired to an attribute of its type), and the text parses: the library is usable
+/// from `spawn()` and `update()` (prism-c9z.41).
+#[test]
+fn every_particle_block_is_usable_in_a_particle_graph() {
+    use prism_nodes::edit::default_lit;
+    use prism_nodes::{Kind, Lit, Node, Port, Ports, SubPort, Wire};
+    let lib = lib();
+    let attrs: Vec<(&str, Ty)> = vec![
+        ("a_f32", Ty::F32),
+        ("a_vec2", Ty::VEC2),
+        ("a_vec3", Ty::VEC3),
+        ("a_vec4", Ty::VEC4),
+        ("a_u32", Ty::U32),
+        ("a_i32", Ty::I32),
+        ("a_bool", Ty::BOOL),
+    ];
+    let mut checked = 0;
+    for sig in lib
+        .iter()
+        .filter(|s| s.meta.category.starts_with("Particle"))
+    {
+        let mut g = prism_nodes::Graph::new("blocks", Kind::particle());
+        g.host = Some("blocks".into());
+        g.kind = Kind::Particle {
+            layout: None,
+            attributes: attrs
+                .iter()
+                .map(|(n, t)| SubPort {
+                    name: n.to_string(),
+                    ty: *t,
+                })
+                .collect(),
+        };
+        let mut call = Node::new("block", prism_nodes::Op::Call(sig.path.clone()));
+        let mut inputs = Ports::default();
+        for i in &sig.inputs {
+            if i.default.is_none() && !i.ty.is_texture() {
+                inputs.0.push(Port {
+                    name: i.name.clone(),
+                    wire: Wire::Const(match default_lit(i.ty) {
+                        Lit::Bool(b) => Lit::Bool(b),
+                        l => l,
+                    }),
+                    src: Default::default(),
+                });
+            }
+        }
+        call.inputs = inputs;
+        // Spawn and update both write the block's outputs (the block is `any` or `compute`).
+        let mut spawn = Node::new("spawn", prism_nodes::Op::SpawnOutput);
+        let mut update = Node::new("update", prism_nodes::Op::UpdateOutput);
+        let single = sig.outputs.len() == 1;
+        for o in &sig.outputs {
+            let Some((attr, _)) = attrs.iter().find(|(_, t)| *t == o.ty) else {
+                continue;
+            };
+            let w = if single {
+                Wire::from("block")
+            } else {
+                Wire::port("block", &o.name)
+            };
+            if spawn.inputs.get(attr).is_none() {
+                spawn.inputs.set(attr, w.clone());
+                update.inputs.set(attr, w);
+            }
+        }
+        g.nodes = vec![call, spawn, update];
+        let c = compile(&g, &lib, &opts("blocks"));
+        assert!(c.ok(), "{}: {:?}", sig.path, c.diagnostics);
+        assert!(
+            c.wesl.contains(sig.path.rsplit("::").next().unwrap()),
+            "{}: not emitted\n{}",
+            sig.path,
+            c.wesl
+        );
+        c.wesl
+            .parse::<wgsl_parse::syntax::TranslationUnit>()
+            .unwrap_or_else(|e| panic!("{}: {e}\n{}", sig.path, c.wesl));
+        checked += 1;
+    }
+    assert!(checked >= 40, "only {checked} particle blocks are nodes");
+}

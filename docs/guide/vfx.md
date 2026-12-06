@@ -172,6 +172,8 @@ The sample `i` is at `t = i / (N - 1)` (`N = 64` by default); the function clamp
 
 ## 4. The block library
 
+The blocks are also **nodes** of the shader graph: a `kind: Particle` graph writes `spawn()` and `update()` of a module from them, with `Curve` and `Gradient` nodes for the tables of section 3 (see [the graph guide](shader-graph.md) §11 and the `graph_particles` example).
+
 `bevy_prism::particles::*` is a WESL library of small, pure functions (plain functions, not a framework: they compose with normal code). Each is checked on the GPU against a CPU reference (`crates/prism_particles/tests/blocks.rs`; hashes bit-identical, the rest within 1e-4).
 
 | Module | Blocks |

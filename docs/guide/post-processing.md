@@ -104,11 +104,16 @@ The script measures the luminance ratio between the dark and the bright lines: 0
 - No inspector panel and no `.mat.ron` for effects (decision P5 of Phase 5). A GPU error attributed to `prism_post_<name>` quarantines the effect (v0.5.1, prism-0cz.46): the effect component is taken off the camera (`PostQuarantined<T>` keeps it) and comes back when the user module is modified or with the Errors panel's Restore ([inspector guide](inspector.md) §3 (Quarantine)).
 - The numbers (user vignette = Bevy's `Vignette` at 0/255, outline with a golden, weight and order) are in the tests `crates/prism_material/tests/post_process.rs`.
 
-## 6. Running
+## 6. A graph as the effect (`kind: Post`)
+
+`#[post(shader = "post/vignette_graph.pgraph")]` takes a shader graph instead of WESL: the graph writes `post()` and the type is the host that owns the `#[param]`s and `reads(..)`. The nodes are `Input("uv" | "frag_coord" | "size" | "time" | "color")`, **Sample Source** and **Load Source** (`sample_source`, `load_source`), the `bevy_prism::scene` nodes (checked against `reads(..)` at registration) and the basic set, ending in `PostOutput`. `graph_post` runs the vignette of this guide as a graph and finds it equal to the WESL one, pixel for pixel. See [the graph guide](shader-graph.md) §11.
+
+## 7. Running
 
 ```sh
 cargo run -p bevy_prism --example post_effects        # Space toggles post-processing
 cargo run -p bevy_prism --example toon_scene
+cargo run -p bevy_prism --example graph_post         # the vignette as a graph (PASS: 0 differing pixels)
 cargo run -p bevy_prism --features 2d --example sprite_game
 PRISM_EXIT_AFTER=200 cargo run -p bevy_prism --example post_effects   # PASS/FAIL
 ```

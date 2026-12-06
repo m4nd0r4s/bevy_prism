@@ -1,6 +1,6 @@
 # The shader graph (in progress)
 
-> **Status: in progress.** Session G1 built the format, the compiler for `surface()` and `vertex()` and the loaders. Session G2 built the **node library**: the `/// @node` scanner, `.nodes.ron` sidecars, the full basic set, every function of the WESL libraries as a node, and nodes from your own `.wesl` (the list of every node is [`shader-graph-nodes.md`](shader-graph-nodes.md)). Session G3 built **subgraphs** and **lighting** (sections 4 and 5): functions you reuse across materials, the lighting model chosen on the output, forwarded to a hand-written `light()`, or **authored as nodes**. Session G5 built the **editor's canvas** (section 10). Previews, the node controls and Save, and export come in G6 to G9 and extend this guide (G9 writes the full one). Design: [`shader-graph-proposal.md`](../shader-graph-proposal.md), what each session changed: its "Deviations (G1)", "(G2)" and "(G3)".
+> **Status: in progress.** Session G8 added the **post and particle targets** (section 11). Session G1 built the format, the compiler for `surface()` and `vertex()` and the loaders. Session G2 built the **node library**: the `/// @node` scanner, `.nodes.ron` sidecars, the full basic set, every function of the WESL libraries as a node, and nodes from your own `.wesl` (the list of every node is [`shader-graph-nodes.md`](shader-graph-nodes.md)). Session G3 built **subgraphs** and **lighting** (sections 4 and 5): functions you reuse across materials, the lighting model chosen on the output, forwarded to a hand-written `light()`, or **authored as nodes**. Session G5 built the **editor's canvas** (section 10). Previews, the node controls and Save, and export come in G6 to G9 and extend this guide (G9 writes the full one). Design: [`shader-graph-proposal.md`](../shader-graph-proposal.md), what each session changed: its "Deviations (G1)", "(G2)" and "(G3)".
 
 A **shader graph** builds a material, a post effect or a particle module **without writing WESL**, and it still ends up as the same WESL, the same pipelines and the same cost. A `.pgraph` file is a graph; the compiler writes the user module of the `surface@1` contract from it. There is no runtime and no interpreter: after compilation everything is what a hand-written `.wesl` goes through (the shader gate, hot reload, the binding validation, the pipelines). If you delete `prism_nodes` from the app, the generated text still works.
 
@@ -351,6 +351,94 @@ fn wire(mut out: MessageWriter<NodesPanelCommand>) {
 }
 ```
 
-## 11. Not yet
+## 11. Post effects and particle modules
 
-Post and particle graphs (G8: the particle blocks are `@stage(compute)` nodes already), "Convert to code", "Publish as node" and the rock demo (G9). `#[storage]` buffers (buffer nodes, with compute graphs, v0.8.0), a storage texture as a graph property (a typed or dynamic `.mat.ron` has `Storage("rgba8unorm")`), `StaticSwitchEnum` inside a subgraph or a shared light graph, and the instance array on the `GpuInstances` path. A graph that uses what is not built yet says so with a `graph::contract` or `graph::stage` error that names the chain or the session.
+A graph can also write the hooks of a **typed host**: the `post()` of a `PostProcessMaterial` (`kind: Post`) and the `spawn()` and `update()` of a `ParticleModule` (`kind: Particle`). The Rust type owns the layout (its `#[param]`s, `#[curve]`s, `#[gradient]`s, the particle's attributes); the graph only writes the hooks, so `host: "<name>"` is required and the graph declares what it reads, as a typed surface host's graph does. Neither contract has a dynamic form (decision P5), so these graphs are never materials. Examples: `graph_post` and `graph_particles`.
+
+### Post: a vignette
+
+```rust
+#[derive(PostProcessMaterial, Component, Clone)]
+#[post(shader = "post/vignette_graph.pgraph", stage = AfterTonemap)]   // the graph is the shader
+struct VignetteGraph { #[param] color: LinearRgba, #[param] intensity: f32, #[param] radius: f32, #[param] smoothness: f32 }
+
+app.add_plugins(PgraphPlugin::default())               // before the effect that names a graph
+   .add_post_process_material::<VignetteGraph>();
+```
+
+`kind: Post` ends in one `PostOutput` (`color`, a `vec4`; unconnected it is `in.color`, the image unchanged). `Input("uv" | "frag_coord" | "size" | "time" | "color")` read `PostInput`, `bevy_prism::post::sample_source(uv)` (the node **Sample Source**) and `load_source` read the image at other points, the `bevy_prism::scene` nodes read the prepass, and everything else of the basic set works. The vignette of [`post_effects`](../../crates/bevy_prism/examples/post_effects.rs), written as nodes, compiles to:
+
+```wesl
+fn post(in: PostInput) -> vec4<f32> {
+    let aspect = vec2<f32>(in.size.x / in.size.y, 1.0);
+    let d = length((in.uv - 0.5) * aspect) / vignette_graph::params.radius;
+    let k = clamp(1.0 - d * d, 0.0, 1.0);
+    let factor = pow(k, vignette_graph::params.smoothness);
+    return vec4<f32>(mix(in.color.rgb, vignette_graph::params.color.rgb, (1.0 - factor) * vignette_graph::params.intensity), in.color.a);
+}
+```
+
+It draws **the same pixels** as `assets/post/vignette.wesl` (0 of 3,072,000 differ in `graph_post`, `Tolerance::Exact` in `tests/graph_targets.rs`).
+
+**Requirements.** A scene node says what it needs (`@requires(reads = depth)`). At registration the graph's nodes are checked against `#[post(reads(..))]`: `Scene Depth` in an effect without `reads(depth)` is an error on that node (`graph::contract`, with the attribute to add), the same way the effect would be skipped at runtime with a warning.
+
+### Particles: embers
+
+```rust
+#[derive(ParticleModule, Asset, TypePath, Clone)]
+#[particles(shader = "vfx/graph_embers.pgraph", capacity = 8192)]
+struct GraphEmbers { #[param] rise: f32, /* .. */ #[curve] size_over_life: ParticleCurve<f32>, #[gradient] color_over_life: ParticleGradient }
+```
+
+The layout is declared in the graph's `kind`: `Particle(layout: "prism_generated::ember::Ember", attributes: [(name: "pos", ty: Vec3), ..])` (no `layout:` is the standard particle, `bevy_prism::vfx::Particle`). The editor fills it from the registered module when the graph is opened.
+
+| Node | Is |
+|---|---|
+| `SpawnOutput`, `UpdateOutput` | one port per attribute; **an unconnected port keeps the particle's value** (`in.particle` in `spawn()`, `p` in `update()`) |
+| `Attribute("vel")` | the attribute **as the hook found it** (`in.particle.vel`, `p.vel`); a write never changes what another node reads |
+| `Input(..)` | the fields of `SpawnInput` (`index seed time dt origin world_from_local from_event emit_position emit_normal emit_user spawn_t`) or `UpdateInput` (`index seed time dt origin slot`), and `life01`, the particle's age over its life |
+| `Property("lift")` | a `#[param]`: `<host>::params.lift` |
+| `Curve("size_over_life")`, `Gradient("color_over_life")` | the baked tables, sampled at `t` (`<host>::size_over_life(t)`) |
+| `PlayerParam("rise")` | the param as a `Vfx` binds it **per player** (`<host>::rise_for(in.instance)`) |
+| the particle blocks | every `bevy_prism::particles::*` function that is a node: shapes, forces, random, orientation, over-life helpers |
+
+`spawn()` and `update()` are compute: no derivatives, no `textureSample` (a `...Level` sample works), no scene reads. The embers of `graph_particles` compile to:
+
+```wesl
+fn spawn(in: SpawnInput) -> Particle {
+    var p = in.particle;
+    let shape = disc(in.seed, graph_embers::params.radius);
+    let rise = graph_embers::rise_for(in.instance);
+    let vel_seed = hash_seed(in.seed, 49u);
+    let vel_random = random(vel_seed);
+    let life_seed = hash_seed(in.seed, 119u);
+    let life_random = random(life_seed);
+    p.pos = (in.world_from_local * vec4<f32>(shape.position, 1.0)).xyz;
+    p.vel = vec3<f32>(0.0, rise * (0.7 + 0.6 * vel_random), 0.0);
+    p.life = graph_embers::params.life * (0.8 + 0.4 * life_random);
+    return p;
+}
+
+fn update(in: UpdateInput, p: Particle) -> Particle {
+    var q = p;
+    let curl = curl_noise((p.pos - in.origin) * 0.5, in.time);
+    let glow = graph_embers::color_over_life(life01(p));
+    let shrink = graph_embers::size_over_life(life01(p));
+    q.vel = drag(p.vel + curl * graph_embers::params.sway * in.dt, 0.4, in.dt);
+    q.color = glow * graph_embers::params.tint;
+    q.size = graph_embers::params.base_size * shrink;
+    return q;
+}
+```
+
+Run against its hand-written twin (`graph_embers_ref.wesl`) with the same seed and steps, the graph gives **the same particles bit for bit** (`ParticleSim`, `tests/graph_targets.rs`), and in `graph_particles` the same counts (733 born, 524 alive at frame 170) and the same ranges of every attribute read back from the GPU.
+
+**What a graph does not do here.** Colliders belong to the emitter's collision response and the world pass, not to `spawn()` and `update()`, so `collide::contact` is not a node; the curve tables are the `Curve` and `Gradient` nodes (`over_life::curve_sample` takes the raw table); the random functions that take a pointer to a seed need state a graph does not have, so a graph gets its randomness from `Input("seed")` into the pure `hash_seed` and `random` nodes (salt each use, as the embers do).
+
+**Checked at registration.** The host's schema (`GraphHosts`, filled from `PostEffectRegistry` and `ParticleModuleRegistry`) is compared with the graph every time either changes: a property the Rust type lacks or types differently, a layout or an attribute it lacks (an error on the node that writes it), a `PlayerParam` a `Vfx` cannot bind. If a bad attribute still reaches the shader gate, naga's `invalid field accessor `heat`` is mapped to the node and port that write it.
+
+No thumbnails for either kind (a post node works on a camera pixel, a particle node on a particle's state: they have no picture of their own); the tab says so.
+
+## 12. Not yet
+
+"Convert to code", "Publish as node" and the rock demo (G9). `#[storage]` buffers (buffer nodes, with compute graphs, v0.8.0), a storage texture as a graph property (a typed or dynamic `.mat.ron` has `Storage("rgba8unorm")`), `StaticSwitchEnum` inside a subgraph or a shared light graph, and the instance array on the `GpuInstances` path. A graph that uses what is not built yet says so with a `graph::contract` or `graph::stage` error that names the chain or the session.
