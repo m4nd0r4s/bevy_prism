@@ -331,14 +331,23 @@ impl UiDriver {
     /// selects the word).
     pub fn double_click(&mut self, id: &str) {
         let r = self.rect(id);
+        self.double_click_at(r.center());
+    }
+
+    /// Two quick primary clicks at `ui`. The first click runs with the multi-click interval at
+    /// zero, which forgets any earlier click (`bevy_picking` keeps the last one until the next
+    /// press), so the second one, with the interval open, has `count == 2` and not more.
+    pub fn double_click_at(&mut self, ui: Vec2) {
+        self.click_at(ui);
+        self.set_multi_click(Duration::from_secs(60));
+        self.click_at(ui);
+        self.set_multi_click(Duration::ZERO);
+    }
+
+    fn set_multi_click(&mut self, interval: Duration) {
         self.world_mut()
             .resource_mut::<PickingSettings>()
-            .multi_click_interval = Duration::from_secs(60);
-        self.click_at(r.center());
-        self.click_at(r.center());
-        self.world_mut()
-            .resource_mut::<PickingSettings>()
-            .multi_click_interval = Duration::ZERO;
+            .multi_click_interval = interval;
     }
 
     /// Drags with the primary button from the center of the control `id` by `delta` (logical UI
