@@ -134,6 +134,12 @@ required-features = ["assets"]
 name = "graph_lights"
 required-features = ["assets"]
 
+# Showcase (prism-cdw.5): one scene, the light model switched live between `Lit`, Toon, painterly and
+# pencil hatching, the last three authored as light nodes. Its caption is bevy_ui text.
+[[example]]
+name = "four_styles"
+required-features = ["inspector"]
+
 # Phase 6: the post target: a typed `PostProcessMaterial` whose `post()` is a graph.
 [[example]]
 name = "graph_post"
