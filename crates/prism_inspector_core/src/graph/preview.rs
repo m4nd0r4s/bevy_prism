@@ -68,7 +68,7 @@ pub const ATLAS_LAYER: usize = 29;
 /// drawn **now**. The atlas camera cannot be switched off after a fixed number of frames, because
 /// when a pipeline becomes ready is not up to the editor (a first open, a debug build, shaders
 /// compiling, a texture still loading): it stays on until the tiles are drawable, and then for a
-/// few frames more ([`SETTLE_FRAMES`]).
+/// few frames more (`SETTLE_FRAMES`).
 ///
 /// The main world publishes the atlas camera and its tile entities; a system in the render world
 /// (`RenderSystems::Cleanup`) counts the consecutive frames in which every tile has a specialized
