@@ -354,3 +354,50 @@ fn the_feathers_theme_resolves_every_token() {
         props.context_color(&tokens::SLIDER_BG, SurfaceLevel::Highest)
     );
 }
+
+/// Every text and fill pair a Feathers **button** draws, resolved through our theme (U2: the
+/// primary button drew light text on a light accent): at least 4.5 to 1 in every state, the
+/// disabled ones exempt. The accent fills are light (violet, amber): their labels are dark.
+#[test]
+fn contrast_of_the_button_text_and_fill_pairs() {
+    use bevy::feathers::tokens as f;
+    let props = theme_props(&palette());
+    let c = |tok: &bevy::feathers::theme::ThemeToken| props.color(tok);
+    let pairs = [
+        // Primary: a dark label on the accent, resting, hovered and pressed.
+        (f::BUTTON_PRIMARY_TEXT, f::BUTTON_PRIMARY_BG),
+        (f::BUTTON_PRIMARY_TEXT, f::BUTTON_PRIMARY_BG_HOVER),
+        (f::BUTTON_PRIMARY_TEXT, f::BUTTON_PRIMARY_BG_PRESSED),
+        // Normal: the light label on the field fills.
+        (f::BUTTON_TEXT, f::BUTTON_BG),
+        (f::BUTTON_TEXT, f::BUTTON_BG_HOVER),
+        (f::BUTTON_TEXT, f::BUTTON_BG_PRESSED),
+        // Plain: on the window and on a hovered, pressed item.
+        (f::BUTTON_TEXT, f::BUTTON_PLAIN_BG_HOVER),
+        (f::BUTTON_TEXT, f::BUTTON_PLAIN_BG_PRESSED),
+        // Menus and lists, inputs and sliders.
+        (f::MENUITEM_TEXT, f::MENUITEM_BG_HOVER),
+        (f::MENUITEM_TEXT, f::MENUITEM_BG_PRESSED),
+        (f::TEXT_INPUT_TEXT, f::TEXT_INPUT_BG),
+        (f::SLIDER_TEXT, f::SLIDER_BG),
+    ];
+    for (text, fill) in &pairs {
+        let (fg, bg) = (c(text), c(fill));
+        let ratio = contrast_ratio(fg, bg);
+        assert!(ratio >= 4.5, "{text} on {fill}: {ratio:.2} to 1");
+    }
+    // The label of a primary button is the dark one: the light normal label on the same fill is
+    // the contrast failure this test exists for.
+    let light_on_accent = contrast_ratio(c(&f::BUTTON_TEXT), c(&f::BUTTON_PRIMARY_BG));
+    assert!(light_on_accent < 4.5, "{light_on_accent:.2}");
+    for pillar in Pillar::ALL {
+        assert!(
+            contrast_ratio(c(&f::BUTTON_PRIMARY_TEXT), c(&pillar.accent())) >= 4.5,
+            "{pillar:?}"
+        );
+        assert!(
+            contrast_ratio(c(&f::BUTTON_PRIMARY_TEXT), c(&pillar.strong())) >= 4.5,
+            "{pillar:?} hovered"
+        );
+    }
+}

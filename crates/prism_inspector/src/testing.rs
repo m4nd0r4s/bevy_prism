@@ -948,7 +948,11 @@ pub mod layout {
                         kind: Kind::HitTarget,
                         entity: e,
                         what: label(world, e),
-                        detail: format!("{:.1} x {:.1} px under the {hit} px minimum", r.width(), r.height()),
+                        detail: format!(
+                            "{:.1} x {:.1} px under the {hit} px minimum",
+                            r.width(),
+                            r.height()
+                        ),
                     });
                 }
             }
@@ -956,31 +960,61 @@ pub mod layout {
             let is_text = world.get::<Text>(e).is_some() || world.get::<EditableText>(e).is_some();
             if is_text && world.get::<EditableText>(e).is_none() {
                 let c = world.get::<ComputedNode>(e).expect("ComputedNode");
-                let (size, content) = (c.size() * c.inverse_scale_factor(), c.content_size() * c.inverse_scale_factor());
+                let (size, content) = (
+                    c.size() * c.inverse_scale_factor(),
+                    c.content_size() * c.inverse_scale_factor(),
+                );
                 if content.x > size.x + 1.0 || content.y > size.y + 1.0 {
                     out.push(Violation {
                         kind: Kind::ClippedText,
                         entity: e,
                         what: label(world, e),
-                        detail: format!("content {:.1} x {:.1} in a box of {:.1} x {:.1}", content.x, content.y, size.x, size.y),
+                        detail: format!(
+                            "content {:.1} x {:.1} in a box of {:.1} x {:.1}",
+                            content.x, content.y, size.x, size.y
+                        ),
                     });
                 }
                 // Out of a clipping ancestor.
                 let mut a = world.get::<ChildOf>(e).map(ChildOf::parent);
                 while let Some(anc) = a {
-                    if let (Some(n), true) = (world.get::<Node>(anc), world.get::<ComputedNode>(anc).is_some()) {
-                        let clips = |o: bevy::ui::OverflowAxis| o != bevy::ui::OverflowAxis::Visible;
+                    if let (Some(n), true) = (
+                        world.get::<Node>(anc),
+                        world.get::<ComputedNode>(anc).is_some(),
+                    ) {
+                        // A scroll area hides what is scrolled out on purpose.
+                        let clips = |o: bevy::ui::OverflowAxis| {
+                            matches!(
+                                o,
+                                bevy::ui::OverflowAxis::Clip | bevy::ui::OverflowAxis::Hidden
+                            )
+                        };
                         let Overflow { x, y } = n.overflow;
+                        // (`ScrollPosition` is on every `Node`: the marker of a scroll area is
+                        // `ScrollArea`.)
+                        let scrolls = world.get::<bevy::ui_widgets::ScrollArea>(anc).is_some()
+                            || x == bevy::ui::OverflowAxis::Scroll
+                            || y == bevy::ui::OverflowAxis::Scroll;
+                        if scrolls {
+                            // What is scrolled out of a scroll area is hidden on purpose, by it and
+                            // by whatever clips above it.
+                            break;
+                        }
                         if clips(x) || clips(y) {
                             let ar = node_rect(world, anc);
-                            let out_x = clips(x) && (r.min.x < ar.min.x - 1.0 || r.max.x > ar.max.x + 1.0);
-                            let out_y = clips(y) && (r.min.y < ar.min.y - 1.0 || r.max.y > ar.max.y + 1.0);
+                            let out_x =
+                                clips(x) && (r.min.x < ar.min.x - 1.0 || r.max.x > ar.max.x + 1.0);
+                            let out_y =
+                                clips(y) && (r.min.y < ar.min.y - 1.0 || r.max.y > ar.max.y + 1.0);
                             if out_x || out_y {
                                 out.push(Violation {
                                     kind: Kind::ClippedText,
                                     entity: e,
                                     what: label(world, e),
-                                    detail: format!("{r:?} sticks out of `{}` {ar:?}", label(world, anc)),
+                                    detail: format!(
+                                        "{r:?} sticks out of `{}` {ar:?}",
+                                        label(world, anc)
+                                    ),
                                 });
                                 break;
                             }
@@ -1021,7 +1055,9 @@ pub mod layout {
 
     /// An interactive node: it can take focus or it reacts to the pointer (`Hovered`).
     fn is_interactive(world: &World, e: Entity) -> bool {
-        world.get::<bevy::input_focus::tab_navigation::TabIndex>(e).is_some()
+        world
+            .get::<bevy::input_focus::tab_navigation::TabIndex>(e)
+            .is_some()
             || world.get::<bevy::picking::hover::Hovered>(e).is_some()
     }
 }

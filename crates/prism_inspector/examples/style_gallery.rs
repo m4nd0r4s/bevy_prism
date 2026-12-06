@@ -1,5 +1,6 @@
 //! The style gallery (prism-az1.3, `docs/ux-overhaul-proposal.md` section 3.8): every token, the type scale, the icons,
-//! the three densities, the focus ring and the elevations. The same scene is rendered offscreen by
+//! the three densities, the focus ring and the elevations, and the widget kit of U2 (prism-az1.4) in
+//! every state at each density. The same scene is rendered offscreen by
 //! `tests/style_gallery.rs` and compared with goldens.
 //!
 //!   cargo run -p prism_inspector --example style_gallery
@@ -13,6 +14,7 @@ use bevy::prelude::*;
 use bevy::ui::{IsDefaultUiCamera, ScrollPosition};
 use prism_inspector::debug_ui::UiDebugPlugin;
 use prism_inspector::gallery::spawn_gallery;
+use prism_inspector::gallery_kit::spawn_kit_gallery;
 use prism_inspector::theme::{Density, PrismTheme, PrismThemePlugin, UiPrefs};
 
 #[derive(Component)]
@@ -24,7 +26,7 @@ fn main() {
             DefaultPlugins.set(WindowPlugin {
                 primary_window: Some(Window {
                     title: "Prism style gallery".into(),
-                    resolution: (1180, 900).into(),
+                    resolution: (1640, 1000).into(),
                     ..default()
                 }),
                 ..default()
@@ -47,7 +49,9 @@ fn setup(mut commands: Commands, theme: Res<PrismTheme>) {
             Page,
         ))
         .id();
-    spawn_gallery(&mut commands, &theme, root);
+    let page = spawn_gallery(&mut commands, &theme, root);
+    // The kit: every primitive in every state, at each density.
+    spawn_kit_gallery(&mut commands, &theme, page);
 }
 
 fn scroll(mut wheel: MessageReader<MouseWheel>, mut page: Query<&mut ScrollPosition, With<Page>>) {

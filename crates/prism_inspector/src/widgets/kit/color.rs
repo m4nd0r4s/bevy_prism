@@ -321,7 +321,9 @@ pub(super) fn on_popup_change(
         return;
     };
     // Feathers expects the input to keep its own value (`color_input_self_update`).
-    commands.entity(ev.source).try_insert(ColorInputValue(ev.value));
+    commands
+        .entity(ev.source)
+        .try_insert(ColorInputValue(ev.value));
     let value: LinearRgba = ev.value.into();
     if !same(f.value, value) || ev.is_final {
         f.value = value;

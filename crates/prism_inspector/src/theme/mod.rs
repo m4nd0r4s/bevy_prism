@@ -383,7 +383,43 @@ impl Plugin for PrismThemePlugin {
             .add_systems(
                 Update,
                 (apply_prefs, save_prefs, clear_font_atlases).chain(),
-            );
+            )
+            .add_systems(Update, primary_button_text);
+    }
+}
+
+/// A primary button is a light accent with a **dark** label (`text.on_accent`), as in the mockups.
+/// Feathers starts every button with the normal label color (light, on our theme) and corrects a
+/// primary one only on its first hover or press, so a primary button that nobody has touched drew
+/// light text on a light fill. This sets the primary label token when the button appears.
+fn primary_button_text(
+    mut commands: Commands,
+    buttons: Query<
+        (
+            Entity,
+            &bevy::feathers::controls::ButtonVariant,
+            &bevy::feathers::theme::InheritableThemeTextColor,
+            Has<bevy::ui::InteractionDisabled>,
+        ),
+        Or<(
+            Added<bevy::feathers::controls::ButtonVariant>,
+            Changed<bevy::feathers::theme::InheritableThemeTextColor>,
+        )>,
+    >,
+) {
+    for (e, variant, color, disabled) in &buttons {
+        if *variant == bevy::feathers::controls::ButtonVariant::Primary {
+            let want = if disabled {
+                tokens::BUTTON_PRIMARY_TEXT_DISABLED
+            } else {
+                tokens::BUTTON_PRIMARY_TEXT
+            };
+            if color.0 != want {
+                commands
+                    .entity(e)
+                    .try_insert(bevy::feathers::theme::InheritableThemeTextColor(want));
+            }
+        }
     }
 }
 

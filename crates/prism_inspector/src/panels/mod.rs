@@ -305,7 +305,7 @@ fn on_tab_changed(ev: On<TabChanged>, mut commands: Commands) {
 /// Columns and widths of each panel's list.
 fn list_columns(p: Panel) -> (&'static [&'static str], &'static [f32]) {
     match p {
-        Panel::Materials => (&["material", "type", "file"], &[110.0, 120.0]),
+        Panel::Materials => (&["material", "type", "file"], &[160.0, 160.0]),
         Panel::Compute => (&["job", "state", "stage", "ms"], &[150.0, 70.0, 110.0]),
         Panel::Buffers => (
             &["buffer", "element", "len", "used by"],

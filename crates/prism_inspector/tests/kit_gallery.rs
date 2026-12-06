@@ -51,14 +51,23 @@ fn every_card_at_every_density_is_a_golden() {
     let Some(mut ui) = rig("kit_gallery", 1.0) else {
         return;
     };
+    // The whole block, laid out like the mockup (`docs/ux/mockups/details_controls.png`).
+    for d in Density::ALL {
+        let block = ids::block(d);
+        ui.save(
+            &format!("kit_block_{}", d.label().to_lowercase()),
+            Crop::Id(&block, 6.0),
+        );
+    }
     for d in Density::ALL {
         for card in CARDS {
             let id = ids::card(d, card);
             let name = format!("kit_{}_{card}", d.label().to_lowercase());
+            ui.golden(&name, Crop::Id(&id, 0.0), TOL);
+            // The pictures the report and the guide link to.
             ui.save(&name, Crop::Id(&id, 0.0));
         }
     }
-    let _ = TOL;
 }
 
 #[test]
@@ -158,4 +167,96 @@ fn the_walker_finds_what_it_looks_for() {
     assert!(kinds.contains(&layout::Kind::HitTarget), "{found:?}");
     assert!(kinds.contains(&layout::Kind::ClippedText), "{found:?}");
     assert!(kinds.contains(&layout::Kind::Overlap), "{found:?}");
+}
+
+/// What the primary button draws: a light accent fill with a **dark** label, measured on the
+/// rendered pixels (the contrast failure of U1's pictures was light text on this fill).
+#[test]
+fn the_primary_button_draws_a_dark_label_on_the_light_accent_fill() {
+    use prism_inspector::theme::{colors::default_color, token};
+    let Some(mut ui) = rig("kit_primary_pixels", 1.0) else {
+        return;
+    };
+    let id = ids::widget(Density::Comfortable, "save");
+    let img = ui.crop(Crop::Id(&id, 0.0));
+    let lum =
+        |p: &[u8]| 0.2126 * f32::from(p[0]) + 0.7152 * f32::from(p[1]) + 0.0722 * f32::from(p[2]);
+    let mut px: Vec<(f32, [u8; 4])> = img
+        .data
+        .chunks_exact(4)
+        .map(|p| (lum(p), [p[0], p[1], p[2], p[3]]))
+        .collect();
+    px.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let darkest = px[0].0;
+    // The fill is what most pixels are.
+    let mut counts = std::collections::HashMap::new();
+    for (_, p) in &px {
+        *counts.entry(*p).or_insert(0usize) += 1;
+    }
+    let fill = counts.into_iter().max_by_key(|(_, n)| *n).unwrap().0;
+    let want = bevy::color::Srgba::from(default_color(token::ACCENT_GRAPH));
+    let near = |a: u8, b: f32| (f32::from(a) / 255.0 - b).abs() < 0.12;
+    assert!(
+        near(fill[0], want.red) && near(fill[1], want.green) && near(fill[2], want.blue),
+        "the fill of the primary button is not the accent: {fill:?}"
+    );
+    let fill_lum = lum(&fill);
+    assert!(fill_lum > 120.0, "a light fill: {fill_lum}");
+    assert!(
+        darkest < fill_lum * 0.4,
+        "a dark label on the light fill: the darkest pixel is {darkest}, the fill {fill_lum}"
+    );
+}
+
+/// Every interactive widget of the kit carries a `TestId` (§7.2): an entity that takes the
+/// keyboard (`TabIndex`) or answers the pointer by hovering (`Hovered`) in the gallery has one. The
+/// Feathers widgets inside a color field (its popup button) are Feathers' own and are not ours to
+/// name.
+#[test]
+fn every_interactive_kit_widget_has_a_test_id() {
+    use bevy::input_focus::tab_navigation::TabIndex;
+    use bevy::picking::hover::Hovered;
+    use prism_inspector::testing::TestId;
+    let Some(mut ui) = rig("kit_test_ids", 1.0) else {
+        return;
+    };
+    let w = ui.world_mut();
+    let mut q = w.query_filtered::<(Entity, Option<&Name>), Or<(With<TabIndex>, With<Hovered>)>>();
+    let candidates: Vec<(Entity, String)> = q
+        .iter(w)
+        .map(|(e, n)| (e, n.map(ToString::to_string).unwrap_or_default()))
+        .collect();
+    assert!(
+        candidates.len() > 100,
+        "the gallery has interactive widgets: {}",
+        candidates.len()
+    );
+    let mut missing = Vec::new();
+    for (e, name) in candidates {
+        if w.get::<TestId>(e).is_some() {
+            continue;
+        }
+        // Inside a color field's Feathers swatch?
+        let mut a = w.get::<ChildOf>(e).map(ChildOf::parent);
+        let mut feathers = false;
+        while let Some(p) = a {
+            if w.get::<bevy::feathers::controls::ColorInputValue>(p)
+                .is_some()
+            {
+                feathers = true;
+                break;
+            }
+            a = w.get::<ChildOf>(p).map(ChildOf::parent);
+        }
+        if !feathers
+            && w.get::<bevy::feathers::controls::ColorInputValue>(e)
+                .is_none()
+        {
+            missing.push(format!("{e:?} {name}"));
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "interactive widgets without a TestId: {missing:?}"
+    );
 }

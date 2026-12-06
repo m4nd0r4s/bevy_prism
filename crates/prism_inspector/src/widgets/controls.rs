@@ -7,8 +7,6 @@ use bevy::feathers::controls::{
     NumberInputValue, OptionIndex, list_rows_from_strings,
 };
 use bevy::feathers::display::caption;
-use bevy::feathers::theme::InheritableThemeTextColor;
-use bevy::feathers::tokens;
 use bevy::prelude::*;
 use bevy::text::{EditableText, TextEdit};
 use bevy::ui::Checked;
@@ -34,11 +32,6 @@ pub fn button<'a>(
         }
     });
     e.insert(ChildOf(parent));
-    if primary {
-        // A primary button is a light accent with a dark label: Feathers starts every button with
-        // the normal label color and only corrects it on the first hover.
-        e.insert(InheritableThemeTextColor(tokens::BUTTON_PRIMARY_TEXT));
-    }
     e
 }
 
@@ -189,3 +182,20 @@ pub fn text_input(commands: &mut Commands, parent: Entity, text: &str) -> Entity
         })
         .id()
 }
+
+// ---- the kit's constructors, next to the Feathers ones -----------------------------------------------
+//
+// `widgets::kit` is the primitive set of U2 (prism-az1.4); a panel that builds its controls through
+// `widgets::controls` reaches both the Feathers wrappers above and the kit here. The Feathers
+// parts of the kit (the color swatch and its popup) are `bsn!` scenes inside the kit; the rest are
+// plain bundles, so that a widget's entities and observers are counted and shared (prism-az1.19).
+pub use super::kit::{
+    spawn_asset_field as asset_field, spawn_category as category, spawn_chip as chip,
+    spawn_chip_button as chip_button, spawn_color_field as color_field,
+    spawn_curve_field as curve_field, spawn_details_panel as details_panel,
+    spawn_empty_state as empty_state, spawn_enum_field as enum_field,
+    spawn_gradient_field as gradient_field, spawn_number_field as number_field,
+    spawn_property_row as property_row, spawn_search_field as search_field,
+    spawn_skeleton as skeleton, spawn_split_view as split_view, spawn_toggle_field as toggle_field,
+    spawn_vector_field as vector_field,
+};

@@ -680,7 +680,9 @@ pub(super) fn apply_disabled(
             .map(|c| c.to_vec())
             .unwrap_or_default();
         if let Some(src) = row.source {
-            commands.entity(row.dot).try_insert(Tooltip::new(src.label()));
+            commands
+                .entity(row.dot)
+                .try_insert(Tooltip::new(src.label()));
         } else {
             commands.entity(row.dot).try_remove::<Tooltip>();
         }

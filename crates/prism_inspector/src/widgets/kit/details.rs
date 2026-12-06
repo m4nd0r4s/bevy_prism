@@ -513,7 +513,9 @@ pub(super) fn rebuild(
                 Some(Icon::ChevronDown),
                 p.show_advanced,
             );
-            commands.entity(chip).try_insert(AdvancedChip { panel: root });
+            commands
+                .entity(chip)
+                .try_insert(AdvancedChip { panel: root });
             let note = if p.show_advanced {
                 String::new()
             } else if hidden_total > 0 {

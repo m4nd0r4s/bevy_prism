@@ -384,7 +384,8 @@ fn menu_card(commands: &mut Commands, theme: &PrismTheme, parent: Entity, d: Den
         right,
         &Tooltip::new("Mute")
             .body("Pass the first input through unchanged, so you can compare.")
-            .kbd("M"),
+            .kbd("M")
+            .docs("or right click, then Mute"),
     );
     let buttons = commands
         .spawn((
@@ -763,7 +764,6 @@ fn details_card(commands: &mut Commands, theme: &PrismTheme, parent: Entity, d: 
         ValueSource::Overridden,
         ValueSource::Code,
         ValueSource::Default,
-        ValueSource::Driven,
     ] {
         let cell = commands
             .spawn((
@@ -792,6 +792,30 @@ fn details_card(commands: &mut Commands, theme: &PrismTheme, parent: Entity, d: 
             ChildOf(cell),
         ));
     }
+    // The reset arrow, which is not a source but is in the legend of the mockup.
+    let cell = commands
+        .spawn((
+            Node {
+                align_items: AlignItems::Center,
+                column_gap: Val::Px(6.0),
+                ..default()
+            },
+            ChildOf(grid),
+        ))
+        .id();
+    commands.spawn((
+        Text::new(Icon::Reset.glyph().to_string()),
+        theme.icon(12.0),
+        ICON_LINE_HEIGHT,
+        TextColor(theme.color(token::ACCENT_MATERIALS)),
+        ChildOf(cell),
+    ));
+    commands.spawn((
+        Text::new("differs, click to reset"),
+        theme.text(TextRole::Small),
+        TextColor(theme.color(token::TEXT_SECONDARY)),
+        ChildOf(cell),
+    ));
     let _ = (p, radius::SM);
 }
 

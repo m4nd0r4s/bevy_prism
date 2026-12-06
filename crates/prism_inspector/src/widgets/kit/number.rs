@@ -1003,7 +1003,7 @@ pub(super) fn style(
     for (root, field, hovered, mut bg, mut border, mut shadow, disabled, modified, error, look) in
         &mut fields
     {
-        let forced_edit = look == Some(&Look::Edit);
+        let forced_edit = matches!(look, Some(Look::Edit | Look::Invalid));
         let editing = field.edit.is_some() || forced_edit;
         let scrubbing = field.is_scrubbing() || look == Some(&Look::Scrub);
         let hover = hovered.get() || look == Some(&Look::Hover);
@@ -1061,7 +1061,8 @@ pub(super) fn style(
                 theme.color(token::TEXT_PRIMARY)
             };
             set(&mut color.0, ink);
-            let display = if editing {
+            // The text input of a real edit replaces the value; a forced look keeps it drawn.
+            let display = if field.edit.is_some() {
                 Display::None
             } else {
                 Display::Flex
