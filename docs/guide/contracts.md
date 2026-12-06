@@ -2,7 +2,7 @@
 
 Prism has several derives, and the name of each one tells you **who owns the entry point and the bindings**. A *contract* is the pair "Rust data + WESL hooks": you describe the data in a Rust struct, you write a few WESL functions (the hooks), and Prism supplies everything around them. This guide helps you pick the derive, shows what each one costs and gives you, and shows what to do when a contract is not enough: drop down to `Kernel`.
 
-> Baseline: Bevy **0.20.1** and Prism 0.6.0 (unreleased). The rule that decides which derives exist (and which will not) is [decision D8](../decisions.md#d8--when-a-new-derive-is-justified).
+> Baseline: Bevy **0.20.1** and Prism 0.7.0 (the shader graph; unreleased). The rule that decides which derives exist (and which will not) is [decision D8](../decisions.md#d8--when-a-new-derive-is-justified).
 
 ## 1. Two layers
 
@@ -39,6 +39,7 @@ Two reading rules:
 3. Is it a full-screen effect on a camera? `PostProcessMaterial`.
 4. Is it particles? `ParticleModule` (and `ParticleLayout` if the default attributes are not enough).
 5. Anything else that computes on the GPU: `Kernel`.
+6. You would rather not write the hooks in WESL? A **shader graph** writes them for you (section 7): there is no new derive.
 
 Some features combine more than one contract. The [grass example](materials.md#9-from-compute-to-material) is a `Kernel` (culling) feeding a `SurfaceMaterial` (drawing); the [particles](vfx.md) draw through a `SurfaceMaterial` of your own. A `Kernel` writes a buffer, a material reads it: they meet in a `GpuBuffer`.
 
@@ -257,8 +258,23 @@ Going down costs you what the contract gave: you write the entry point, the boun
 
 If you find yourself dropping down for the same reason again and again, that is a request for the contract to grow: file an issue. New capabilities normally arrive as an **attribute** on an existing derive (a `#[param(..)]` option, a `SurfaceMaterial` flag); a new derive is added only when Prism owns a new entry point with a different hook signature (D8).
 
+## 7. The shader graph writes the hooks, it is not a contract
+
+The shader graph (`.pgraph`, [guide](shader-graph.md)) adds **no derive and no entry point** ([decision D8](../decisions.md#d8--when-a-new-derive-is-justified)): it is a front end that writes the hook functions of the contracts above, as the same WESL a person would write, and everything downstream (the pipelines, the shader gate, hot reload, the validation against the generated bindings) is unchanged.
+
+| The graph's `kind` | It writes | Who owns the layout | Convert to code gives |
+|---|---|---|---|
+| `Surface` | `surface()` and optionally `vertex()` (with `Varyings`); with `settings.model: Graph` also `light()` and `ambient()` | the graph (a dynamic material, no Rust type) or a typed `SurfaceMaterial` (`#[material(shader = "x.pgraph")]`) | `<name>.wesl` and a `#[derive(SurfaceMaterial)]` struct with `#[param]`, `#[texture]`, `#[variant]`, `#[instance]` and `#[material(..)]` |
+| `Light` | `light()` and `ambient()` for several materials (`model: Graph("lights/x.pgraph")`) | the materials that use it | the two functions and the fields they read |
+| `Subgraph` | one WESL function, pure, used by other graphs as a node | none | the function (and, with **Publish as node**, an annotated `@node` function) |
+| `Post` | `post()` | a typed `PostProcessMaterial` (`#[post(shader = "x.pgraph")]`; there is no dynamic form) | a `#[derive(PostProcessMaterial)]` struct with `#[post(.., reads(..))]` |
+| `Particle` | `spawn()` and `update()` | a typed `ParticleModule` (`#[particles(shader = "x.pgraph")]`) | a `#[derive(ParticleModule)]` struct with `#[param]`, `#[curve]`, `#[gradient]` and `#[particles(layout, ..)]` |
+
+Two consequences for choosing. A graph is **one-way**: "Convert to code" writes WESL and the derive struct, and from then on they are yours (there is no WESL-to-graph import). And a graph never gets what a derive does not offer: it cannot write an entry point, so a `Kernel` has no graph (compute graphs are a v0.8.0 candidate); the places where the derive says "no" (a `#[storage]` buffer in a dynamic material, a `#[curve]` in a surface material) are where the graph says "no" too.
+
 ## See also
 
+- [The shader graph](shader-graph.md): the same hooks without WESL, and "Convert to code" back to the derives above.
 - [First kernel](first-kernel.md) and [advanced compute](advanced-compute.md): `Kernel`, the GPU graph, `#[view]`.
 - [Surface materials](materials.md) and [custom lighting](lighting.md): `SurfaceMaterial`.
 - [2D](2d.md): `SurfaceMaterial2d` and `SpriteSurface`.

@@ -1,8 +1,32 @@
-# The shader graph (in progress)
+# The shader graph
 
-> **Status: in progress.** Session G8 added the **post and particle targets** (section 11). Session G1 built the format, the compiler for `surface()` and `vertex()` and the loaders. Session G2 built the **node library**: the `/// @node` scanner, `.nodes.ron` sidecars, the full basic set, every function of the WESL libraries as a node, and nodes from your own `.wesl` (the list of every node is [`shader-graph-nodes.md`](shader-graph-nodes.md)). Session G3 built **subgraphs** and **lighting** (sections 4 and 5): functions you reuse across materials, the lighting model chosen on the output, forwarded to a hand-written `light()`, or **authored as nodes**. Session G5 built the **editor's canvas** (section 10). Previews, the node controls and Save, and export come in G6 to G9 and extend this guide (G9 writes the full one). Design: [`shader-graph-proposal.md`](../shader-graph-proposal.md), what each session changed: its "Deviations (G1)", "(G2)" and "(G3)".
+> **Status: complete for v0.7.0** (Phase 6). This guide goes from a first graph to the exported code, for every kind of graph (surface, light, subgraph, post effect, particle module). Design and what each session changed: [`shader-graph-proposal.md`](../shader-graph-proposal.md) (its "Deviations (G0)" to "(G9)" and the milestone summary). Every node: [`shader-graph-nodes.md`](shader-graph-nodes.md). The editor, its keys and its tabs: [`inspector.md`](inspector.md#nodes).
+
+| If you want to | Read |
+|---|---|
+| draw something with a graph | [1. A first graph](#1-a-first-graph), [2. The format](#2-the-format), [3. What a graph can do](#3-what-a-graph-can-do) |
+| reuse a piece, or light a material with nodes | [4. Subgraphs](#4-subgraphs), [5. Lighting with nodes](#5-lighting-with-nodes) |
+| add your own nodes | [6. The node library](#6-the-node-library), [7. Writing a node](#7-writing-a-node) |
+| know what comes out, and what an edit costs | [8. What it compiles to](#8-what-it-compiles-to), [9. Errors and hot reload](#9-errors-and-hot-reload) |
+| use the editor | [10. Editing a graph on the canvas](#10-editing-a-graph-on-the-canvas), [15. Keys](#15-keys-at-a-glance) |
+| a post effect or particles | [11. Post effects and particle modules](#11-post-effects-and-particle-modules) |
+| leave the graph for code | [12. Export](#12-export-convert-to-code-and-publish-as-node) |
+| see it all at work | [13. The acceptance demo: the rock](#13-the-acceptance-demo-the-rock), [14. Water](#14-water-a-vertex-chain-a-varying-and-the-scene) |
+| fix a problem | [16. Troubleshooting](#16-troubleshooting) |
 
 A **shader graph** builds a material, a post effect or a particle module **without writing WESL**, and it still ends up as the same WESL, the same pipelines and the same cost. A `.pgraph` file is a graph; the compiler writes the user module of the `surface@1` contract from it. There is no runtime and no interpreter: after compilation everything is what a hand-written `.wesl` goes through (the shader gate, hot reload, the binding validation, the pipelines). If you delete `prism_nodes` from the app, the generated text still works.
+
+### The kinds of graph
+
+`kind` says which contract the graph writes the hooks of; each is the existing contract, so there is no new derive and no new pipeline ([contracts](contracts.md#7-the-shader-graph-writes-the-hooks-it-is-not-a-contract)).
+
+| `kind` | Writes | Layout | Example |
+|---|---|---|---|
+| `Surface` | `surface()`, optionally `vertex()` with `Varyings`, and `light()`/`ambient()` with `model: Graph` | the graph (a dynamic material) or a typed `SurfaceMaterial` | `graph_moss`, `graph_rock`, `graph_water` |
+| `Light` | `light()` and `ambient()`, shared by several materials | the materials that use it | `graph_toon`, `graph_lights` |
+| `Subgraph` | one pure function, a node in other graphs | none | `wet_grade` in `graph_rock`, `wave` in `graph_water` |
+| `Post` | `post()` | a typed `PostProcessMaterial` | `graph_post` |
+| `Particle` | `spawn()` and `update()` | a typed `ParticleModule` | `graph_particles` |
 
 ## 1. A first graph
 
@@ -238,6 +262,12 @@ Nodes(
 
 An entry makes a node of a function that has no `@node`. `hide` lists the helpers of a module (and what a graph cannot represent). The built-in libraries use `hide` for their internals (`cell_hash2`, `fade3`, ..).
 
+### One function, one type, and the space of a vector
+
+WGSL has no overloads, so a library function has one type: `math::length_squared` and `math::project` are for `vec3`, and the other widths are their own functions and nodes (`length_squared2`, `length_squared4`, `project2`, `project4`: **Length Squared 2D**, **Project 4D**, ...). The intrinsics (`Add`, `Mix`, `Dot`, `Normalize`, ..) are polymorphic and take whatever width you wire. A node that picks the function by the connected type (an `@overload` annotation) needs the type pass and the editor's wire check to know about it; it is a bead for after v0.7.0.
+
+`/// @space(world)` says that a function always returns a vector in one space (`object`, `world`, `view`, `clip` or `tangent`): `uv::normal_from_height` returns a world-space normal. The compiler uses it for one diagnostic: a world-space normal (that node, `Input("world_normal")`, a world `Transform`) that reaches `SurfaceOutput.normal` through `Reroute`, `StaticSwitch`, `Normalize`, `Mix` or `Select` while `settings.normal_space` is `Tangent` (the default) is a `graph::contract` warning, `set normal_space: World in settings`, with a one-click button in the Problems list.
+
 ### The coverage test
 
 Every function of the libraries (the seven `LIBRARY` modules, `scene`, `light_std`, `shading::*` and the particle blocks) must be a node, hidden, or skipped on purpose; a new function that is none of them fails `cargo test -p bevy_prism --test node_library` and `-p prism_nodes --test library`. The same test pins what is skipped, checks that no annotation names a port that does not exist, and regenerates [`shader-graph-nodes.md`](shader-graph-nodes.md) (`PRISM_UPDATE_GOLDEN=1`). `cargo test -p prism_asset --features graph --test graph_compile` compiles **one node per library function with its default inputs** and validates the result with naga.
@@ -326,7 +356,7 @@ BEVY_ASSET_ROOT=crates/bevy_prism PRISM_INSPECTOR=Nodes \
 
 ![A texture-effect chain with a thumbnail on every node](../img/v0.7.0/shader-graph-preview-chain.png)
 
-Select a node and press **Preview selected node** (or **Preview node** in the canvas header) to see its value on the material sphere with the material's own textures, until you clear it. A thumbnail is a test too: `prism_inspector_core/tests/graph_preview.rs` checks, for this kind of chain, that every tile differs from the previous one by pixels and that each equals a reference render of that sub-expression, bit for bit. The rules and the costs are in [the inspector guide](inspector.md#previews).
+Select a node and press **Preview selected node** (or **Preview node** in the canvas header) to see its value on the material sphere with the material's own textures, until you clear it. The choices you make (the eye, the size and the shape of a node's thumbnail, the light, the default size) are saved in the `.pgraph` on Save (`look:` on a node, `preview:` on the graph) and never reach the compiler, like a node's position. A thumbnail is a test too: `prism_inspector_core/tests/graph_preview.rs` checks, for this kind of chain, that every tile differs from the previous one by pixels and that each equals a reference render of that sub-expression, bit for bit. The rules and the costs are in [the inspector guide](inspector.md#previews).
 
 ### Properties, settings and layout
 
@@ -437,8 +467,161 @@ Run against its hand-written twin (`graph_embers_ref.wesl`) with the same seed a
 
 **Checked at registration.** The host's schema (`GraphHosts`, filled from `PostEffectRegistry` and `ParticleModuleRegistry`) is compared with the graph every time either changes: a property the Rust type lacks or types differently, a layout or an attribute it lacks (an error on the node that writes it), a `PlayerParam` a `Vfx` cannot bind. If a bad attribute still reaches the shader gate, naga's `invalid field accessor `heat`` is mapped to the node and port that write it.
 
+**Fill from host.** Opening a hosted graph declares what its host offers; if the host registers later (or the Rust type gains a `#[param]` while the graph is open) the **Fill from host** button in the Properties section does it again, in one undo step. **Convert to code** writes the `PostProcessMaterial` or `ParticleModule` struct for the host from what the graph declares (section 12).
+
 No thumbnails for either kind (a post node works on a camera pixel, a particle node on a particle's state: they have no picture of their own); the tab says so.
 
-## 12. Not yet
+## 12. Export: Convert to code and Publish as node
 
-"Convert to code", "Publish as node" and the rock demo (G9). `#[storage]` buffers (buffer nodes, with compute graphs, v0.8.0), a storage texture as a graph property (a typed or dynamic `.mat.ron` has `Storage("rgba8unorm")`), `StaticSwitchEnum` inside a subgraph or a shared light graph, and the instance array on the `GpuInstances` path. A graph that uses what is not built yet says so with a `graph::contract` or `graph::stage` error that names the chain or the session.
+A graph is a front end, and you can always leave it. **Convert to code** (the button in the Nodes tab and in the canvas header, `NodesPanelCommand::ConvertToCode`, `prism_nodes::export`) writes two files next to the graph and from then on they are yours; the export is **one-way** on purpose, there is no WESL-to-graph import:
+
+- **`<name>.wesl`**: the same text as the live compile with the header `// Exported from materials/rock_graph.pgraph. This file is yours now; it no longer follows the graph.`; subgraphs stay functions of the module (`fn wet_grade(..)`), the names are the graph's labels.
+- **`<name>.rs`**: a snippet (Prism does not compile it) with the derive struct, one field per property with its attribute, the derive's own attribute from the settings, a constructor with the graph's defaults and the `add_*` call.
+
+```rust,ignore
+// materials/rock_exported.rs (from the 71-node rock; the exported text is materials/rock_exported.wesl)
+#[derive(SurfaceMaterial, Asset, TypePath, Clone)]
+#[material(shader = "materials/rock_exported.wesl")]
+struct RockExported {
+    #[param]
+    tint: LinearRgba,
+    #[param(range = 0.0..=1.0)]
+    moss_amount: f32,
+    #[texture]
+    albedo: Handle<Image>,
+    #[texture]
+    normal: Option<Handle<Image>>,
+    #[variant]
+    triplanar: bool,
+    /// Per entity (the generated `<Type>Instance` component).
+    #[instance]
+    wetness: f32,
+    // ...
+}
+// In your app: app.add_surface_material::<RockExported>();
+```
+
+Every kind has both files:
+
+| Kind | `<name>.wesl` | `<name>.rs` |
+|---|---|---|
+| `Surface` | `surface()`, `vertex()`, subgraph functions, `light()`/`ambient()` of `model: Graph` | `#[derive(SurfaceMaterial, Asset, TypePath, Clone)]`, `#[material(shader, model, blend, cull, double_sided, prepass, shadows, oit, reads_scene_color, render_method, sort_bias, features(..), globals(..))]` (only what differs from the derive's defaults), `#[param(range = a..=b)]`, `#[texture]` (`dim = "cube"` and the others), `#[variant]` (an enum variant becomes a `GpuType` enum), `#[instance]`, `add_surface_material` |
+| `Light` | `light()` and `ambient()` | the fields they read (a `Light` is not a material: paste the functions into a material with `model = Custom`) |
+| `Subgraph` | the function and its struct | the `import package::..::{..};` line to use it |
+| `Post` | `post()` | `#[derive(PostProcessMaterial, Component, Clone, Debug)]`, `#[post(shader, stage = AfterTonemap, reads(..))]` (the `reads` the nodes need), `#[param]`s, `add_post_process_material` |
+| `Particle` | `spawn()` and `update()` | `#[derive(ParticleModule, Asset, TypePath, Clone)]`, `#[particles(shader, capacity = 8192, layout = ..)]`, `#[param]`, `#[curve]` (`ParticleCurve<f32 \| Vec2 \| Vec3>`), `#[gradient]`, `add_particle_module` |
+
+What the graph does not know, the snippet says: a texture's loading settings (`normal_map`, `srgb`), the post stage and the particle capacity are the host's choices. A graph with an error exports nothing (the Save line says why). The exported module name is the graph's (or its host's); **`name`** exports under another one (`ConvertToCode { name: Some("rock_exported") }`), which is what lets the exported material live in the same app as its graph (two materials of one name draw from one instance buffer). The files go through the same `MatSaveStore` as Save.
+
+A **warning about names**: a `.pgraph` and a `.wesl` with the same stem in one folder collide, because Bevy builds the import path of a shader without its extension (`materials/rock.wesl` and `materials/rock.pgraph` are both `package::materials::rock`; the second to load replaces the first and Bevy warns). Name the graph differently from any hand-written module it lives next to; the acceptance demo's graph is `rock_graph.pgraph` for this reason.
+
+**Publish as node** (the button, `NodesPanelCommand::PublishAsNode`, `prism_nodes::publish_node`) is the other direction of the loop between a subgraph and a library function: it writes a **subgraph** as one annotated WESL function under a node library root (`nodes/` by default; `shaders/nodes` and `materials/nodes` are roots too), and rescans the roots, so the palette lists it as **Subgraphs / Wet Grade** at once:
+
+```wesl
+// nodes/wet_grade.wesl
+struct WetGradeOut { base: vec3<f32>, roughness: f32 }
+
+/// Wet Grade: published from the `wet_grade` subgraph.
+/// @node(category = "Subgraphs", name = "Wet Grade")
+fn wet_grade(base: vec3<f32>, roughness: f32, wet: f32, moss: f32) -> WetGradeOut {
+    var o: WetGradeOut;
+    o.base = base * mix(1.0, mix(0.4, 0.75, moss), wet);
+    o.roughness = mix(roughness, mix(0.1, 0.45, moss), wet);
+    return o;
+}
+```
+
+The function is the subgraph's own compile, so a material gets the same code either way; `@out(name)` keeps the name of a single output, `@stage(fragment)` is added when the body samples with derivatives or calls a fragment-only function, a texture input is one port. A test scans the published text back and finds the same ports. From then on the function is callable from hand-written code as well as from graphs.
+
+![The Nodes tab after Convert to code](../img/v0.7.0/shader-graph-convert-to-code.png)
+
+## 13. The acceptance demo: the rock
+
+The hand-written `materials/rock.wesl` (70 lines: two variants, three textures, a per-entity wetness, `triplanar_sample`, `triplanar_normal`, `fbm3`) is the reference and is untouched. `materials/rock_graph.pgraph` is the same material as **71 nodes** and the `wet_grade` subgraph, and every construct of the WESL has a node:
+
+| In `rock.wesl` | In the graph |
+|---|---|
+| `#[variant] triplanar`, `mossy` and their `@if` blocks | `Variant` properties and `StaticSwitch("TRIPLANAR")`, `StaticSwitch("MOSSY")`: the base color, the normal, the moss texture, the roughness and the moss each have one, and the compiler fuses the blocks that share a condition |
+| `@if(HAS_NORMAL)` | `StaticSwitch("HAS_NORMAL")` on the optional `normal` texture |
+| `triplanar_sample`, `triplanar_normal`, `fbm3` | `Call` nodes |
+| the ground's normal-map math | `SampleTexture2d`, `Swizzle`, `Mul`, `Sub`, `Add` and `Normalize` (the `Const((1, 0, 0))` terms are constants on the ports) |
+| `in.color.r` (the cavity) | `Input("color")` and `Swizzle("r")` |
+| `rock::instance_at(in.tag).wetness` | `Property("wetness")` of an `Instance` property |
+| the wetness grading | the `wet_grade` subgraph (one function, two outputs) |
+| `s.normal_space = NORMAL_SPACE_WORLD` | `settings: (normal_space: World)` |
+
+It is checked three ways, each a different claim, with one scene (a ground tile that uses the mesh UV and has no normal map, a mossy rock, a bare one and a small one, so every `@if` is on screen) drawn by the same entities with each family in turn under three rain fronts:
+
+| | The graph | Layout from | Test |
+|---|---|---|---|
+| **(A)** | `rock_host.pgraph` as the `shader` of a typed `RockHost` that has `Rock`'s fields (`host: "rock_host"`) | the Rust type | `tests/graph_rock.rs` |
+| **(B)** | `rock_graph.pgraph` loaded as a `DynamicSurfaceMaterial` (with `Instance("wetness")` through `DynamicInstance`) | the graph | same |
+| **(C)** | `rock_exported.wesl`, the graph's "Convert to code", as the shader of a typed `RockExported` | the Rust type | same; the file is also a golden of the export |
+
+**Result on Metal (Apple M4 Pro): `Tolerance::Exact` is not reached; the documented fallback holds.** The same hand-written rock drawn twice is bit for bit the same, and the three graph routes are the same picture as each other, but they differ from `rock.wesl` by **one level of 255 on 127 of 307,200 pixels (0.04 %; mean 0.0004)** in the test, and by at most two levels on 0.06 % of the pixels of a capture in the window of `graph_rock` (4x MSAA and a tone mapper). The fallback `MaxDiff { max: 1, mean: 0.01 }` of the proposal (question 7) is what the test asserts. What is behind it, as far as it was taken: the graph's text is the same expression tree (the compiler never reorders, folds or simplifies), but not the same program (`let`s and fused blocks instead of `var`s and `*=`, a subgraph function, a hoisted shared product), and Metal's fast math contracts it a little differently; a hand copy of `rock.wesl` under another module name was exact (0 pixels), inlining the subgraph, moving the noise into the `MOSSY` block and recomputing `pos * scale * 2.3` as the hand-written file does changed nothing. The first run of the demo also found a **z-fight** of the test's ground tile against the preview floor (one pixel off by 131 levels, in every family and also in the hand copy): the tile stands above the floor now.
+
+The compile of the rock graph, graph to text, is **0.35 ms** (release, best of 100; target 2 ms; `tests/perf.rs`).
+
+```sh
+cargo test -p bevy_prism --test graph_rock -- --nocapture          # A, B and C, with the numbers
+PRISM_EXIT_AFTER=600 cargo run --release -p bevy_prism --example graph_rock   # in a window, prints PASS
+```
+
+`graph_rock` puts the four rocks side by side (code, typed host, dynamic graph, exported code), wets them with one rain front that sweeps the scene every 10 s, and prints `PASS` with the number of pixels that differ. The editor opens the 71 nodes with a thumbnail on each:
+
+![The rock graph in the canvas](../img/v0.7.0/shader-graph-rock-canvas.png)
+
+## 14. Water: a vertex chain, a varying and the scene
+
+`materials/graph_water.pgraph` (76 nodes and the `wave` subgraph) is the lake of `water.wesl` in a graph, in the example `graph_water` next to the hand-written one (left half code, right half graph). It uses what a surface graph rarely does:
+
+- **`VertexOutput`**: the three waves of `water.wesl` (the `wave` subgraph is its `wave()` function: `let phase = k * dot(d, p) - t * speed * k;`) lift `world_position` and write the analytic `world_normal`; `Transform(Object, World, Position)` makes the world position from the mesh's.
+- **A `Varying`** carries the wave height to the fragment chain (a crest light; the `debug_height` variant shows it as a grey).
+- **The `bevy_prism::scene` nodes**: the depth fade is `Scene Depth` minus `Fragment Depth` (both `@requires(reads = depth)`, collected in `Compiled::requirements`), and `Scene Color` reads what is behind the water, distorted by a ripple, through **`settings.reads_scene_color`** (the camera has `ScreenSpaceTransmission`; `prepass: false` keeps the depth read the bottom's).
+
+The check (`PRISM_EXIT_AFTER=600`): with `debug_height` on, the grey of the water at twelve probe points has a **rank correlation of 1.000** with the height `water.wesl`'s `waves()` gives there (a Rust copy of it) at two moments, and it moves between them; the shallow water at the shore is lighter and greener than the deep water in the graph's picture and in the hand-written one (green 0.318 against 0.092 for the graph, 0.542 against 0.240 for `water.wesl`), `fade_distance: 20` turns the deep water shallow, and the submerged part of the buoy shows up red through the graph's water. The two waters are not pixel-identical (the graph has its own foam and refraction), and are not meant to be.
+
+## 15. Keys at a glance
+
+The full table is in [the inspector guide](inspector.md#keys-and-gestures). The ones you use all day, with the canvas open and no text field focused:
+
+| Key | Effect |
+|---|---|
+| Space (tap), right click | search and add a node |
+| drag from a port, drop on empty canvas | connect, or search a node that fits the type |
+| middle drag, Space + drag, wheel | pan, zoom |
+| `F`, `A` | frame the selection, frame all |
+| `Delete`, Cmd + `D`, Cmd + `G`, `N` | delete, duplicate, group, a note |
+| Cmd + `C`, `X`, `V` | copy, cut, paste (a RON fragment, also across graphs and processes) |
+| Cmd + `Z`, Cmd + Shift + `Z` | undo, redo (100 steps, a drag is one) |
+| Cmd + `S` | save |
+| `Esc` | close the palette, then the canvas |
+
+## 16. Troubleshooting
+
+| You see | It is | What to do |
+|---|---|---|
+| `graph::node: ... is not a node` on a `Call` | the function has no `/// @node` (or a sidecar hides it) | add the annotation (section 7), or `RescanNodeRoots` if the file is new |
+| `graph::type: ... takes f32 ... but is connected to a Texture2d` | a texture wired where a value goes | sample it first (`SampleTexture2d`) |
+| `graph::stage: ... is only valid in the fragment chain` | `textureSample`, derivatives or a scene read in `vertex()` or in a light chain | use the `Level` form, or carry the value with a `Varying`; in a light chain "Route through custom" |
+| a `graph::contract` warning on `SurfaceOutput.normal` | a world-space normal into a tangent-space port: the picture is wrong and says nothing | the button **Set normal space: World**, or `settings: (normal_space: World)` |
+| a feature port (`clearcoat`, `transmission`, ..) is ignored | the feature is off | add it to `settings.features` (a warning says so) |
+| the material keeps its old look after an edit | the graph has an error: the last good version keeps drawing | the Problems list; **Pause compile** is off? |
+| `Shader module path ... was registered to a different shader` | a `.pgraph` and a `.wesl` with the same stem | rename one of them (section 12) |
+| a hosted graph's palette lacks an attribute or a param | the host registered after the graph was opened | **Fill from host** |
+| `graph::contract: ... arrives with` | a kind or a feature that is not built | section 17 |
+| two materials of one name draw from one buffer | an exported material next to its graph | export under another `name` |
+| no thumbnails | a vertex-chain node, a `Varying`, derivatives, a scene read, a matrix; a post, particle, light or subgraph graph; a typed host | the slot says why; **Preview node** works for the rest |
+| the first draw after swapping a material and its instance component on a live entity is wrong | the instance component of the new material is stale until it is written again (prism-3xc.26) | write the instance value again (touch the component) |
+| `Exact` fails by one level on a few pixels against a hand-written twin | Metal's fast math on a program of another shape | compare with `MaxDiff { max: 1, mean: 0.01 }` (section 13) |
+
+## 17. Not in v0.7.0
+
+- **Compute graphs** (`Kernel`) and `#[storage]` buffer nodes: v0.8.0 candidates (a graph is an expression DAG; loops and atomics are another design).
+- **`surface2d()` and `sprite()` targets** and 3D data in a dynamic 2D material (prism-c9z.55).
+- **Thumbnails** for matrices, cube, 3D and array textures, shared light graphs, light graphs and subgraphs on their own, derivative users and `Time` animation, post and particle graphs; per-tile redraws (prism-c9z.69 to c9z.73).
+- **An `@overload` annotation** that picks the width of a library function by the connected type, and the other widths of the blend and color functions (they are `vec3` only).
+- A storage texture as a graph property, `StaticSwitchEnum` inside a subgraph or a shared light graph, the instance array on the `GpuInstances` path, scene reads in light chains, `renamed_from` inside subgraph and light-graph files.
+- A row editor for a subgraph's ports and a particle graph's attributes (they are one line of `name: Type` text), editing a node's label and a note on the canvas, an auto-arrange command, and an upstream request to Bevy to skip a `Modified` whose shader source did not change (the no-op guard does it for generated shaders).
+
+A graph that uses something that is not built says so with a `graph::contract` or `graph::stage` error that names the chain or the session. Everything above is a bead labeled `post-v0.7.0`.
