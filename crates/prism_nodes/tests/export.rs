@@ -125,6 +125,36 @@ fn the_rock_compiles_and_exports() {
     );
 }
 
+/// The water graph of `graph_water` (a vertex chain with a `Varying`, the scene depth and colour
+/// nodes, `reads_scene_color`) compiles, its subgraph is a function, and what it asks of the
+/// camera is collected as requirements. The canonical form is the file's.
+#[test]
+fn the_water_graph_compiles_and_asks_for_the_scene() {
+    let path = "materials/graph_water.pgraph";
+    let g = graph_of(path);
+    assert_asset(path, &prism_nodes::write(&g));
+    let mut s = GraphStore::new();
+    s.insert("materials/lib/wave.pgraph", graph_of("materials/lib/wave.pgraph"));
+    assert_asset("materials/lib/wave.pgraph", &prism_nodes::write(&graph_of("materials/lib/wave.pgraph")));
+    let c = compile(
+        &g,
+        &lib(),
+        &prism_nodes::CompileOptions {
+            path: path.to_string(),
+            store: s,
+            ..Default::default()
+        },
+    );
+    assert!(c.ok(), "{:#?}", c.diagnostics);
+    assert_golden("g9/graph_water.wesl", &c.wesl);
+    for want in ["fn vertex(", "struct Varyings", "fn wave(", "scene::"] {
+        assert!(c.wesl.contains(want), "missing `{want}` in\n{}", c.wesl);
+    }
+    assert!(c.requirements.contains(&prism_nodes::Requirement::Reads("depth".into())));
+    assert!(c.requirements.contains(&prism_nodes::Requirement::Reads("color".into())));
+    assert!(g.settings.reads_scene_color);
+}
+
 #[test]
 fn a_graph_that_does_not_compile_exports_nothing() {
     let g = parse(

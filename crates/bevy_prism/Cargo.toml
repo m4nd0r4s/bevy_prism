@@ -145,6 +145,18 @@ required-features = ["assets"]
 name = "graph_particles"
 required-features = ["assets"]
 
+# Phase 6: water built in the graph: a vertex chain with a varying, the scene depth and colour
+# nodes, `reads_scene_color`; next to the hand-written `water`.
+[[example]]
+name = "graph_water"
+required-features = ["assets"]
+
+# Phase 6: the acceptance demo: the rock of `rock.wesl` as a graph, a typed host and exported code,
+# side by side under the rain.
+[[example]]
+name = "graph_rock"
+required-features = ["assets"]
+
 # Phase 5: 2D materials and sprites.
 [[example]]
 name = "material2d"
