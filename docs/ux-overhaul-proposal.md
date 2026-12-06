@@ -1387,4 +1387,4 @@ Every item is a bead under prism-az1 (label `ux`):
 | prism-az1.63 | U12 | Particles: struct members as rows, vector curves, texture fields |
 | prism-az1.64 | U12 | the Details panel's idle cost with 60 rows, in release on a quiet machine |
 
-Closed by U4: prism-az1.6 (the session), .29, .36 and .45 (see the beads' reasons); .35 and .51 stay open (what is left is in the beads above); prism-9g0.45 was closed in V4.
+Closed by U4: prism-az1.6 (the session) and .29. Left open, with the reason on each bead: .35 (the wrappers' remaining callers are prism-az1.61), .36 (`TextField` and `PathField` of §5.1 are not built; the host API, the row actions and the field docs are), .45 (Materials meets the three frames; Particles' first open is still one 13 ms frame, the inline editors, prism-az1.40 and .64) and .51 (Textures and the VFX timeline). prism-9g0.45 was closed in V4.
