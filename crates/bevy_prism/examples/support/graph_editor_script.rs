@@ -48,6 +48,10 @@ pub const GRAPH: &str = "materials/graph_editor.pgraph";
 /// The texture-effect chain of the thumbnails, and the instance that gives it a texture.
 pub const CHAIN: &str = "materials/graph_preview/texture_chain.pgraph";
 pub const CHAIN_MATERIAL: &str = "materials/graph_preview/texture_chain.mat.ron";
+/// The acceptance graph (G9), the instance that gives it textures, and a light graph.
+pub const ROCK: &str = "materials/rock_graph.pgraph";
+pub const ROCK_MATERIAL: &str = "materials/graph_preview/rock_graph.mat.ron";
+pub const LIGHT_GRAPH: &str = "materials/graph_lights/lights/rim_standard.pgraph";
 
 type Step = Box<dyn Fn(&mut World) + Send + Sync>;
 
@@ -942,6 +946,160 @@ fn build(s: &mut EditorScript) {
         Box::new(|w| {
             let tiles = w.resource::<GraphPreviews>().tiles().len();
             with_script(w, |s, _| s.ok(tiles >= 9, format!("and on again ({tiles} tiles)")));
+        }),
+    );
+    // 14. The acceptance graph (session G9): 71 nodes with a thumbnail on each, a light graph, and
+    // Convert to code, written to a temporary folder (the shots are the website's).
+    add(
+        6,
+        Box::new(|w| {
+            w.write_message(PreviewCommand::SetEnabled(true));
+            w.write_message(NodesPanelCommand::Open { path: ROCK.into() });
+        }),
+    );
+    add(
+        20,
+        Box::new(|w| {
+            let v = viewport(w).unwrap();
+            if let Some(mut c) = w.get_mut::<NodeCanvas>(v) {
+                c.request_frame_all();
+            }
+        }),
+    );
+    // The whole graph (the bodies collapse at this zoom), then the moss growth with a thumbnail on
+    // each node.
+    add(
+        40,
+        Box::new(|w| {
+            shot(w, "shader-graph-rock-fit");
+        }),
+    );
+    add(
+        8,
+        Box::new(|w| {
+            let v = viewport(w).unwrap();
+            if let Some(mut c) = w.get_mut::<NodeCanvas>(v) {
+                c.request_frame_nodes(
+                    [
+                        "gsample", "gxyz", "g2", "gt", "tx", "ty", "tz", "gz", "gx", "gy", "gs1",
+                        "gs2", "gn", "n_map", "n0",
+                    ]
+                    .map(String::from)
+                    .to_vec(),
+                );
+            }
+        }),
+    );
+    add(
+        160,
+        Box::new(|w| {
+            let (tiles, nodes, status) = {
+                let p = w.resource::<GraphPreviews>();
+                let n = w.resource::<GraphEditor>().current().map_or(0, |s| s.graph.nodes.len());
+                (p.tiles().len(), n, format!("{:?}", p.status()))
+            };
+            with_script(w, |s, _| {
+                s.ok(nodes >= 60, format!("the rock graph opens ({nodes} nodes)"));
+                s.ok(
+                    tiles >= 8,
+                    format!("the rock graph has thumbnails ({tiles} tiles, {status})"),
+                );
+            });
+            shot(w, "shader-graph-rock-canvas");
+        }),
+    );
+    add(
+        6,
+        Box::new(|w| {
+            w.write_message(NodesPanelCommand::Open { path: LIGHT_GRAPH.into() });
+        }),
+    );
+    add(
+        20,
+        Box::new(|w| {
+            let v = viewport(w).unwrap();
+            if let Some(mut c) = w.get_mut::<NodeCanvas>(v) {
+                c.request_frame_all();
+            }
+        }),
+    );
+    add(
+        60,
+        Box::new(|w| {
+            let kind = w.resource::<GraphEditor>().current().map(|s| s.graph.kind.name());
+            with_script(w, |s, _| {
+                s.ok(kind == Some("Light"), format!("a light graph opens in the canvas ({kind:?})"))
+            });
+            shot(w, "shader-graph-light-graph");
+        }),
+    );
+    // Convert to code of the rock: into a temporary folder.
+    add(
+        6,
+        Box::new(|w| {
+            let dir = std::env::temp_dir().join(format!("prism_convert_{}", std::process::id()));
+            let _ = std::fs::create_dir_all(dir.join("materials"));
+            w.insert_resource(bevy_prism::asset::MatSaveStore(std::sync::Arc::new(
+                bevy_prism::asset::save::FileStore { root: dir },
+            )));
+            w.write_message(NodesPanelCommand::Open { path: ROCK.into() });
+            w.write_message(PreviewCommand::SetEnabled(false));
+        }),
+    );
+    add(
+        6,
+        Box::new(|w| {
+            w.write_message(NodesPanelCommand::ConvertToCode {
+                name: Some("rock_converted".into()),
+            });
+        }),
+    );
+    add(
+        60,
+        Box::new(|w| {
+            let dir = std::env::temp_dir().join(format!("prism_convert_{}", std::process::id()));
+            let wesl = std::fs::read_to_string(dir.join("materials/rock_converted.wesl"));
+            let rs = std::fs::read_to_string(dir.join("materials/rock_converted.rs"));
+            let notice = w
+                .resource::<GraphEditor>()
+                .current()
+                .and_then(|s| s.notice.clone())
+                .unwrap_or_default();
+            with_script(w, |s, _| {
+                s.ok(
+                    wesl.as_ref().is_ok_and(|t| {
+                        t.starts_with("// Exported from materials/rock_graph.pgraph.")
+                            && t.contains("prism_generated::rock_converted")
+                    }),
+                    format!(
+                        "Convert to code wrote the WESL ({:?})",
+                        wesl.as_ref().map(|t| t.len())
+                    ),
+                );
+                s.ok(
+                    rs.as_ref().is_ok_and(|t| t.contains("struct RockConverted {")),
+                    "and the Rust snippet",
+                );
+                s.ok(
+                    notice.contains("Converted to code"),
+                    format!("the Save line says so: {notice}"),
+                );
+            });
+            let _ = std::fs::remove_dir_all(&dir);
+            // The whole graph on the canvas, and the tab at its top, where the Save line says what
+            // was written.
+            let v = viewport(w).unwrap();
+            if let Some(mut c) = w.get_mut::<NodeCanvas>(v) {
+                c.request_frame_all();
+            }
+            scroll_tab(w, 0.0);
+            w.write_message(PreviewCommand::SetEnabled(true));
+        }),
+    );
+    add(
+        40,
+        Box::new(|w| {
+            shot(w, "shader-graph-convert-to-code");
         }),
     );
     // 8. Esc closes the overlay.

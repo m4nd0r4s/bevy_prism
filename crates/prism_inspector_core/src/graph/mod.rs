@@ -251,7 +251,10 @@ fn poll_scan(mut index: ResMut<PgraphIndex>) {
 /// Which graphs `graph` reaches through its dependencies (subgraphs, a shared light graph), found
 /// in the open sessions' edits first and the index of files after. `root` is the asset path of
 /// `graph` itself (never read back as its own dependency).
-fn env_for(
+/// The environment for compiling `graph` (at `root`): the subgraphs, shared light graphs and light
+/// modules it names, from the open sessions first and the index otherwise. [`edit_env`] is this for
+/// the open graph; opening a graph needs it for the graph being opened.
+pub fn env_for(
     editor: &GraphEditor,
     index: &PgraphIndex,
     library: Option<&NodeLibrary>,
@@ -412,9 +415,14 @@ fn poll_open(
 ) {
     let done: Vec<_> = std::mem::take(&mut *queue.0.lock().unwrap_or_else(PoisonError::into_inner));
     for (path, text) in done {
-        let env = edit_env(&editor, &index, library.as_deref());
         match text {
             Ok(t) => {
+                // The environment is the one of the graph being opened: the subgraphs it names,
+                // not the ones of the graph that happens to be open now.
+                let env = match prism_nodes::parse(&t) {
+                    Ok(g) => env_for(&editor, &index, library.as_deref(), &path, &g),
+                    Err(_) => edit_env(&editor, &index, library.as_deref()),
+                };
                 if let Err(e) = editor.open_text(&path, &t, &env) {
                     warn!("graph editor: {e}");
                 }

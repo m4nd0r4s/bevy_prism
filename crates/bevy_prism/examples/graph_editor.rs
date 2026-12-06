@@ -22,6 +22,10 @@
 //! large, "Preview this node" puts a node's value on the material sphere of the Nodes tab, and
 //! the global switch turns them all off.
 //!
+//! Then (session G9) it opens the 71-node rock graph (`materials/rock_graph.pgraph`) and a light graph
+//! in the canvas, and presses **Convert to code** on the rock: the `.wesl` and the Rust snippet are
+//! written to a temporary folder, never to the assets.
+//!
 //! `PRISM_GRAPH_BENCH=1` (in `--release`) measures the canvas's cost: `support/graph_editor_bench.rs`.
 use bevy::prelude::*;
 use bevy_prism::example::{ExampleCaptureCamera, ExampleCheck, PrismExamplePlugin};
@@ -87,6 +91,12 @@ fn setup(
         Mesh3d(meshes.add(Sphere::new(0.7).mesh().uv(48, 24))),
         DynamicMaterial3d(server.load(script::CHAIN_MATERIAL)),
         Transform::from_xyz(-3.0, 0.7, 0.5),
+    ));
+    // The acceptance graph (session G9): its thumbnails and "Convert to code" in the script.
+    commands.spawn((
+        Mesh3d(meshes.add(Sphere::new(0.7).mesh().uv(48, 24))),
+        DynamicMaterial3d(server.load(script::ROCK_MATERIAL)),
+        Transform::from_xyz(3.0, 0.7, 0.5),
     ));
     commands.spawn((
         Mesh3d(meshes.add(Plane3d::default().mesh().size(14.0, 8.0))),

@@ -1,0 +1,7 @@
+// An instance of the acceptance graph `rock_graph.pgraph` (71 nodes): the layout and the defaults come
+// from the graph, this file gives it two textures (no normal map: `HAS_NORMAL` is off). The graph
+// editor's thumbnails read this material, so each node shows its own output on the real textures.
+(
+    graph: "materials/rock_graph.pgraph",
+    textures: ( albedo: "textures/bricks.png", moss_tex: "textures/moss.png" ),
+)

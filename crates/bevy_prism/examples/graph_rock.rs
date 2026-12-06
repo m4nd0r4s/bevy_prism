@@ -10,7 +10,8 @@
 //! 4. **exported code (C)**: `RockExported`, over `materials/rock_exported.wesl`, which is
 //!    "Convert to code" of the graph.
 //!
-//! Each group is a ground tile (the mesh UV, no normal map) and three rocks (moss, bare, small), so
+//! The four groups are a 2 x 2 block (code and the typed host behind, the dynamic graph and the exported
+//! code in front). Each group is a ground tile (the mesh UV, no normal map) and three rocks (moss, bare, small), so
 //! every `@if` of `rock.wesl` is on screen, and each rock has its own `wetness` instance value.
 //!
 //! The check (`PRISM_EXIT_AFTER`) draws the whole scene with each family in turn, under three rain
@@ -149,7 +150,10 @@ fn setup(
     let m = make_meshes(&mut meshes);
     // The third group draws with the dynamic graph once it has loaded; until then, with the code.
     for (g, family) in GROUPS.into_iter().enumerate() {
-        let origin = Vec3::new((g as f32 - 1.5) * SPACING, 0.0, 0.0);
+        // A 2 x 2 block: code and the typed host behind, the dynamic graph and the exported code in
+        // front.
+        let origin =
+            Vec3::new(((g % 2) as f32 - 0.5) * SPACING, 0.0, ((g / 2) as f32 - 0.5) * SPACING);
         let first = if family == Family::Dynamic { Family::Code } else { family };
         for (e, look, x) in spawn_group(&mut commands, origin, first, &m, &looks) {
             commands.entity(e).insert(Member { group: g, look, x });
@@ -176,7 +180,7 @@ fn setup(
     commands.spawn((
         Camera3d::default(),
         ExampleCaptureCamera,
-        Transform::from_xyz(0.0, 4.6, 9.4).looking_at(Vec3::new(0.0, 0.3, 0.2), Vec3::Y),
+        Transform::from_xyz(0.0, 5.7, 8.0).looking_at(Vec3::new(0.0, 0.0, 0.2), Vec3::Y),
     ));
 }
 
@@ -336,10 +340,10 @@ fn compare(a: &Image, b: &Image) -> (usize, u8, usize) {
 /// What `PRISM_RECORD` (`scripts/record.sh`) records of this example: one rain front, one loop.
 fn record_preset() -> RecordPreset {
     RecordPreset::new(10.0).warmup(1.0).xfade(1.5).orbit(
-        Vec3::new(0.0, 0.3, 0.2),
-        10.2,
-        4.6,
+        Vec3::new(0.0, 0.0, 0.2),
+        9.8,
+        5.7,
         0.0,
-        9.0,
+        10.0,
     )
 }

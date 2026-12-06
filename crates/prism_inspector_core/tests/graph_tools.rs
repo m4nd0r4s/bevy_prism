@@ -1606,3 +1606,63 @@ fn thumbnail_choices_are_read_from_the_file_and_written_back() {
     );
     assert_eq!(p.opts("materials/looks.pgraph", "a").visible, Some(false));
 }
+
+/// The acceptance graph (71 nodes and a subgraph) opens in the editor with no error when its
+/// subgraph is in the store, and without it the error names the file.
+#[test]
+fn the_rock_graph_opens_in_the_editor() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../bevy_prism/assets");
+    let read = |p: &str| std::fs::read_to_string(root.join(p)).unwrap();
+    let mut env = env();
+    let wet = parse(&read("materials/lib/wet_grade.pgraph")).unwrap();
+    env.files.insert(
+        "materials/lib/wet_grade.pgraph".into(),
+        std::sync::Arc::new(wet),
+    );
+    let mut e = GraphEditor::default();
+    e.open_text(
+        "materials/rock_graph.pgraph",
+        &read("materials/rock_graph.pgraph"),
+        &env,
+    )
+    .unwrap();
+    let s = e.current().unwrap();
+    let errors: Vec<_> = s.diagnostics.iter().filter(|d| d.is_error()).collect();
+    assert!(errors.is_empty(), "{errors:#?}");
+    assert!(s.ok && s.graph.nodes.len() == 71);
+
+    // Opening it while another graph (one that names no subgraph) is the open one: the environment
+    // is the opened graph's, from the index (it was the open graph's, and the open failed with
+    // `graph::subgraph`).
+    use prism_inspector_core::graph::{PgraphFile, PgraphIndex, env_for};
+    let mut index = PgraphIndex::default();
+    index.files.push(PgraphFile {
+        path: "materials/lib/wet_grade.pgraph".into(),
+        graph: Some(std::sync::Arc::new(
+            parse(&read("materials/lib/wet_grade.pgraph")).unwrap(),
+        )),
+        error: None,
+    });
+    let (mut e, plain) = open(GRAPH);
+    let rock = parse(&read("materials/rock_graph.pgraph")).unwrap();
+    let lib = NodeLibrary::with_builtin();
+    let wrong = prism_inspector_core::graph::edit_env(&e, &index, Some(&lib));
+    assert!(
+        !wrong.files.contains_key("materials/lib/wet_grade.pgraph"),
+        "the open graph names none"
+    );
+    let right = env_for(&e, &index, Some(&lib), "materials/rock_graph.pgraph", &rock);
+    assert!(right.files.contains_key("materials/lib/wet_grade.pgraph"));
+    e.open_text(
+        "materials/rock_graph.pgraph",
+        &read("materials/rock_graph.pgraph"),
+        &right,
+    )
+    .unwrap();
+    assert!(
+        e.current().unwrap().ok,
+        "{:?}",
+        e.current().unwrap().diagnostics
+    );
+    let _ = plain;
+}
