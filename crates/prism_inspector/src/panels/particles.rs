@@ -120,6 +120,9 @@ impl ParticleDirty {
 pub struct ParticleSnapshot {
     /// Every asset of every registered module type.
     pub rows: Vec<ParticleRow>,
+    /// The asset `fields`, `entry`, `users` and `unsaved` belong to (the snapshot is one frame
+    /// behind a selection).
+    pub selected: Option<UntypedAssetId>,
     /// The selected asset's fields and their current values.
     pub fields: Vec<(FieldInfo, Option<FieldValue>)>,
     /// The selected module type's registry entry.
@@ -238,6 +241,7 @@ pub(crate) fn collect(world: &World, mut commands: Commands) {
         })
     });
     commands.insert_resource(ParticleSnapshot {
+        selected: row.map(|r| r.id),
         rows,
         fields,
         entry,
@@ -990,6 +994,11 @@ pub(crate) fn update(
         }
         return;
     };
+    // The snapshot is one frame behind a selection: its fields are for another asset until it
+    // catches up.
+    if snapshot.selected != Some(row.id) {
+        return;
+    }
     let key = StructKey {
         asset: row.id,
         fields: snapshot
@@ -1057,6 +1066,25 @@ pub(crate) fn update(
     }
 }
 
+/// The queries the header card's sync reads and writes.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct CardQueries<'w, 's> {
+    chips: Query<'w, 's, &'static crate::widgets::kit::Chip>,
+    texts: ParamSet<
+        'w,
+        's,
+        (
+            Query<'w, 's, &'static mut Text>,
+            Query<'w, 's, (&'static mut Text, &'static mut Ellipsis), With<ParticleHeader>>,
+            Query<'w, 's, &'static mut Text, With<ParticleSaveText>>,
+            Query<'w, 's, (&'static mut Text, &'static mut Ellipsis), With<ParticleStrip>>,
+        ),
+    >,
+    nodes: Query<'w, 's, &'static mut Node>,
+    buttons: Query<'w, 's, &'static ParticleSaveButton>,
+    sweeps: Query<'w, 's, Entity, With<SweepCheck>>,
+}
+
 /// Model values into the live rows and the card, every frame, without fighting a drag.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sync(
@@ -1072,15 +1100,7 @@ pub(crate) fn sync(
     widgets: Query<(Entity, &ParticleField)>,
     mut curves: Query<(&ParticleField, &mut CurveEditor)>,
     mut gradients: Query<(&ParticleField, &mut GradientEditor)>,
-    chips: Query<&crate::widgets::kit::Chip>,
-    mut texts: ParamSet<(
-        Query<&mut Text>,
-        Query<(&mut Text, &mut Ellipsis), With<ParticleHeader>>,
-        Query<&mut Text, With<ParticleSaveText>>,
-        Query<(&mut Text, &mut Ellipsis), With<ParticleStrip>>,
-    )>,
-    mut nodes: Query<&mut Node>,
-    buttons: Query<&ParticleSaveButton>,
+    mut cq: CardQueries,
 ) {
     if ui.panel != Panel::Particles || st.parts.is_none() {
         return;
@@ -1182,6 +1202,10 @@ pub(crate) fn sync(
         }
         rows.apply(&states);
     }
+    // The sweep switch follows the resource (a command can toggle it).
+    for e in &cq.sweeps {
+        fields.push(e, &Pushed::Toggle(sweep.on));
+    }
     // The preview marker.
     let t = sweep
         .on
@@ -1200,7 +1224,7 @@ pub(crate) fn sync(
     // The card: unsaved chip, strip, the line with the save status, the Save button.
     let Some(card) = st.card else { return };
     let is_dirty = dirty.is_dirty(row.id);
-    if let Ok(mut n) = nodes.get_mut(card.unsaved_holder) {
+    if let Ok(mut n) = cq.nodes.get_mut(card.unsaved_holder) {
         let want = if is_dirty {
             Display::Flex
         } else {
@@ -1210,8 +1234,8 @@ pub(crate) fn sync(
             n.display = want;
         }
     }
-    if let Ok(chip) = chips.get(card.unsaved_pill)
-        && let Ok(mut t) = texts.p0().get_mut(chip.label)
+    if let Ok(chip) = cq.chips.get(card.unsaved_pill)
+        && let Ok(mut t) = cq.texts.p0().get_mut(chip.label)
     {
         let want = format!(
             "{} unsaved",
@@ -1223,7 +1247,7 @@ pub(crate) fn sync(
     }
     if let Some(entry) = &snapshot.entry {
         let want = strip_text(entry, &snapshot);
-        if let Ok((mut t, mut e)) = texts.p3().get_mut(card.strip)
+        if let Ok((mut t, mut e)) = cq.texts.p3().get_mut(card.strip)
             && e.full != want
         {
             e.set(&want);
@@ -1231,7 +1255,7 @@ pub(crate) fn sync(
         }
     }
     {
-        let mut save = texts.p2();
+        let mut save = cq.texts.p2();
         if let Ok(mut t) = save.single_mut() {
             let mut s = if !snapshot.unsaved.is_empty() {
                 format!("Unsaved: {}", snapshot.unsaved.join(", "))
@@ -1252,7 +1276,7 @@ pub(crate) fn sync(
         }
     }
     // Save is gray while nothing is unsaved (Save as… is always there).
-    if let Ok(b) = buttons.get(card.save) {
+    if let Ok(b) = cq.buttons.get(card.save) {
         let disabled = !b.save_as && !is_dirty;
         if st.save_disabled != Some(disabled) {
             st.bypass_change_detection().save_disabled = Some(disabled);
@@ -1266,7 +1290,7 @@ pub(crate) fn sync(
         }
     }
     // The module's name in the header (the `*` of old moved into the chip and the dot).
-    if let Ok((mut t, mut e)) = texts.p1().single_mut()
+    if let Ok((mut t, mut e)) = cq.texts.p1().single_mut()
         && e.full != row.module
     {
         e.set(row.module);

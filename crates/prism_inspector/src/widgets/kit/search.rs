@@ -47,6 +47,8 @@ pub struct SearchField {
     kbd: Entity,
     clear: Entity,
     last: String,
+    /// `/` focuses this field: an idle empty field shows the key (`esc` while it has the focus).
+    pub slash: bool,
 }
 
 /// Marks the clear button.
@@ -195,6 +197,7 @@ pub fn spawn_search_field(
         kbd,
         clear,
         last: String::new(),
+        slash: false,
     });
     root
 }
@@ -295,6 +298,7 @@ pub(super) fn style(
     )>,
     texts: Query<&EditableText>,
     mut nodes: Query<&mut Node>,
+    mut kbd_texts: Query<&mut Text>,
     parents: Query<&ChildOf>,
     mut commands: Commands,
 ) {
@@ -346,9 +350,16 @@ pub(super) fn style(
             *shadow = want;
         }
         let show = |on: bool| if on { Display::Flex } else { Display::None };
+        let idle_hint = f.slash && empty && !within;
+        if let Ok(mut t) = kbd_texts.get_mut(f.kbd) {
+            let want = if within { "esc" } else { "/" };
+            if t.0 != want {
+                t.0 = want.to_string();
+            }
+        }
         for (e, d) in [
             (f.placeholder, show(empty)),
-            (f.kbd, show(within)),
+            (f.kbd, show(within || idle_hint)),
             (f.clear, show(!empty && !within)),
         ] {
             if let Ok(mut n) = nodes.get_mut(e) {

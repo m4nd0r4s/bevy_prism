@@ -197,6 +197,20 @@ impl PrismTheme {
         self.palette.color(token).with_alpha(alpha)
     }
 
+    /// `base` with `amount` (0 to 1) of `tint` mixed in, **in sRGB** like a CSS `rgba` over a
+    /// background: a translucent fill in `bevy_ui` is blended in linear light, which makes a 8%
+    /// accent look three times as strong as the mockup's, so a quiet tint is a color of its own.
+    pub fn tinted(
+        &self,
+        base: impl Borrow<ThemeToken>,
+        tint: impl Borrow<ThemeToken>,
+        amount: f32,
+    ) -> Color {
+        use bevy::color::Mix;
+        let (b, t) = (self.color(base).to_srgba(), self.color(tint).to_srgba());
+        Color::Srgba(b.mix(&t, amount))
+    }
+
     /// The sizes of the density in use.
     pub fn metrics(&self) -> DensityMetrics {
         self.density.metrics()

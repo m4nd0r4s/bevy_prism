@@ -999,7 +999,13 @@ pub mod layout {
                     c.size() * c.inverse_scale_factor(),
                     c.content_size() * c.inverse_scale_factor(),
                 );
-                if content.x > size.x + 1.0 || content.y > size.y + 1.0 {
+                // A text that wraps can end its longest line with a hanging space that `bevy_text`
+                // counts in the content width (3 px at the 13 px body): that is not clipping.
+                let wraps = world
+                    .get::<TextLayout>(e)
+                    .is_some_and(|l| l.linebreak != LineBreak::NoWrap);
+                let slack_x = if wraps { 4.0 } else { 1.0 };
+                if content.x > size.x + slack_x || content.y > size.y + 1.0 {
                     out.push(Violation {
                         kind: Kind::ClippedText,
                         entity: e,

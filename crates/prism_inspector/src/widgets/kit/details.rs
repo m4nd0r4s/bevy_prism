@@ -307,6 +307,11 @@ pub fn spawn_details_panel(
         format!("{id}.search"),
         "Search properties",
     );
+    commands.queue(move |w: &mut World| {
+        if let Some(mut f) = w.get_mut::<super::search::SearchField>(search_field) {
+            f.slash = true;
+        }
+    });
     let chip_row = commands
         .spawn((
             Node {
@@ -638,7 +643,7 @@ fn spawn_section_header(
                 padding: UiRect::axes(Val::Px(12.0), Val::Px(0.0)),
                 ..default()
             },
-            BackgroundColor(theme.color_a(pillar.accent(), 0.05)),
+            BackgroundColor(theme.tinted(token::SURFACE_BASE, pillar.accent(), 0.05)),
             inert(),
             ChildOf(parent),
         ))
@@ -803,6 +808,17 @@ pub(super) fn on_row_action(
         p.dirty = true;
         save(&p, &mut prefs);
         return;
+    }
+}
+
+/// Remembers which categories the panel has open (per panel and object type), as a click on a
+/// header does.
+pub fn persist(world: &mut World, panel: Entity) {
+    let Some(p) = world.get::<DetailsPanel>(panel).cloned() else {
+        return;
+    };
+    if let Some(mut prefs) = world.get_resource_mut::<UiPrefs>() {
+        save(&p, &mut prefs);
     }
 }
 

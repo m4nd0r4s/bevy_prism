@@ -950,7 +950,7 @@ fn a_density_change_rebuilds_the_panels_and_keeps_the_settings_open() {
     let zone_after = ui.world().resource::<InspectorUi>().root().unwrap();
     assert_ne!(zone_before, zone_after, "the tree was built again");
     assert!(ui.world().resource::<InspectorUi>().epoch(Panel::Materials) > epoch_before);
-    // The list's rows use the new height (a row of the item list is the field's height and 14).
+    // The list's rows use the new height (a row of the item list is the field's height and 10).
     let list = ui
         .world()
         .resource::<InspectorUi>()
@@ -963,7 +963,7 @@ fn a_density_change_rebuilds_the_panels_and_keeps_the_settings_open() {
         .slot_row(0)
         .unwrap();
     let h = ui.rect_of(slot).height();
-    assert!((h - (22.0 + 14.0)).abs() < 1.0, "a row is {h} px tall");
+    assert!((h - (22.0 + 10.0)).abs() < 1.0, "a row is {h} px tall");
     // The settings are open again, with the new value selected.
     assert!(
         ui.world().resource::<PopoverState>().settings.is_some(),

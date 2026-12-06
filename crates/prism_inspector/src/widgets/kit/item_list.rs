@@ -191,7 +191,7 @@ pub struct ItemChipOf {
 
 /// The height of a row at the density in use.
 pub fn row_height(theme: &PrismTheme) -> f32 {
-    theme.metrics().field + 14.0
+    theme.metrics().field + 10.0
 }
 
 /// Spawns a list under `parent`.
@@ -738,7 +738,7 @@ pub(super) fn style(
         let item = l.shown.get(s.slot).copied().flatten();
         let selected = item.is_some() && item == l.selected;
         let fill = if selected {
-            theme.color_a(l.pillar.accent(), 0.08)
+            theme.tinted(token::SURFACE_BASE, l.pillar.accent(), 0.10)
         } else if hovered.get() {
             theme.color(token::SURFACE_HIGH)
         } else {

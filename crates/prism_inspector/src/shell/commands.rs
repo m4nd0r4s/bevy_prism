@@ -975,6 +975,7 @@ pub(crate) fn register_defaults(app: &mut App) {
         .keywords("errors,warnings"),
     );
 
+    cmds.extend(details_commands());
     {
         let mut reg = app
             .world_mut()
@@ -984,7 +985,312 @@ pub(crate) fn register_defaults(app: &mut App) {
         }
         reg.add_provider(selection_commands);
         reg.add_provider(navigate_commands);
+        reg.add_provider(field_commands);
     }
+}
+
+/// The commands of the two panels on the Details control set (prism-az1.51): the filter chips, the
+/// categories, the preview's mesh and light, the sweep marker. They write what the controls
+/// write, so the same path is tested.
+fn details_commands() -> Vec<Command> {
+    use crate::panels::DetailsCommand as D;
+    use crate::widgets::kit::Filter;
+    use prism_inspector_core::{PreviewLight, PreviewScene};
+    let on = |p: Panel| move |w: &World| w.resource::<InspectorUi>().panel == p;
+    let mut out = Vec::new();
+    for (panel, prefix, group, pillar, noun) in [
+        (
+            Panel::Materials,
+            "materials",
+            Group::Materials,
+            Pillar::Materials,
+            "Materials",
+        ),
+        (
+            Panel::Particles,
+            "particles",
+            Group::Vfx,
+            Pillar::Vfx,
+            "Particles",
+        ),
+    ] {
+        for (id, title, f, kw) in [
+            ("all", "Show all fields", Filter::All, "clear,filter"),
+            (
+                "modified",
+                "Show modified fields",
+                Filter::Modified,
+                "changed,edited,filter",
+            ),
+            (
+                "favorites",
+                "Show favorite fields",
+                Filter::Favorites,
+                "starred,filter",
+            ),
+            (
+                "overrides",
+                "Show overridden fields",
+                Filter::Overrides,
+                "inherited,filter",
+            ),
+        ] {
+            out.push(
+                Command::message(
+                    format!("{prefix}.filter.{id}"),
+                    format!("{noun}: {title}"),
+                    InspectorUiCommand::Details(D::Filter(f)),
+                )
+                .scope(Scope::Panel(group))
+                .icon(Icon::Filter)
+                .pillar(pillar)
+                .keywords(kw)
+                .enabled_if(on(panel))
+                .contextual_if(|_| false),
+            );
+        }
+        out.push(
+            Command::message(
+                format!("{prefix}.expand_all"),
+                format!("{noun}: Expand all categories"),
+                InspectorUiCommand::Details(D::ExpandAll),
+            )
+            .scope(Scope::Panel(group))
+            .icon(Icon::ChevronsUpDown)
+            .pillar(pillar)
+            .keywords("open,unfold")
+            .enabled_if(on(panel))
+            .contextual_if(|_| false),
+        );
+        out.push(
+            Command::message(
+                format!("{prefix}.collapse_all"),
+                format!("{noun}: Collapse all categories"),
+                InspectorUiCommand::Details(D::CollapseAll),
+            )
+            .scope(Scope::Panel(group))
+            .icon(Icon::ChevronsUpDown)
+            .pillar(pillar)
+            .keywords("close,fold")
+            .enabled_if(on(panel))
+            .contextual_if(|_| false),
+        );
+    }
+    for s in PreviewScene::ALL {
+        out.push(
+            Command::message(
+                format!("materials.preview.mesh.{}", s.label().to_ascii_lowercase()),
+                format!("Preview: Draw on a {}", s.label().to_ascii_lowercase()),
+                InspectorCommand::PreviewScene(s),
+            )
+            .scope(Scope::Panel(Group::Materials))
+            .icon(Icon::Sphere)
+            .pillar(Pillar::Materials)
+            .keywords("mesh,shape,preview")
+            .enabled_if(on(Panel::Materials))
+            .contextual_if(|_| false),
+        );
+    }
+    for l in PreviewLight::ALL {
+        out.push(
+            Command::message(
+                format!("materials.preview.light.{}", l.label().to_ascii_lowercase()),
+                format!("Preview: {} light", l.label()),
+                InspectorCommand::PreviewLight(l),
+            )
+            .scope(Scope::Panel(Group::Materials))
+            .icon(Icon::Bolt)
+            .pillar(Pillar::Materials)
+            .keywords("light,preview")
+            .enabled_if(on(Panel::Materials))
+            .contextual_if(|_| false),
+        );
+    }
+    out.push(
+        Command::new(
+            "materials.reset_modified",
+            "Materials: Reset every modified field",
+            |w: &mut World| {
+                let Some(m) = w
+                    .resource::<InspectorUi>()
+                    .material
+                    .and_then(|id| {
+                        w.resource::<InspectorModel>()
+                            .materials
+                            .iter()
+                            .find(|m| m.id == id)
+                    })
+                    .cloned()
+                else {
+                    return;
+                };
+                for p in m.params.iter().chain(&m.textures).chain(&m.variants) {
+                    if p.is_modified() {
+                        w.write_message(InspectorCommand::ResetParam {
+                            material: m.id,
+                            name: p.name.clone(),
+                        });
+                    }
+                }
+            },
+        )
+        .scope(Scope::Selection)
+        .icon(Icon::Reset)
+        .pillar(Pillar::Materials)
+        .keywords("default,undo")
+        .enabled_if(|w| {
+            let ui = w.resource::<InspectorUi>();
+            ui.panel == Panel::Materials
+                && ui.material.is_some_and(|id| {
+                    w.resource::<InspectorModel>().materials.iter().any(|m| {
+                        m.id == id && m.params.iter().chain(&m.variants).any(|p| p.is_modified())
+                    })
+                })
+        }),
+    );
+    out.push(
+        Command::new(
+            "materials.save_as",
+            "Materials: Save as…",
+            |w: &mut World| {
+                let mut q = w.query::<(Entity, &crate::panels::materials::SaveAsButton)>();
+                let b = q.iter(w).next().map(|(e, _)| e);
+                let mut q2 = w.query::<(Entity, &crate::panels::materials::SaveButton)>();
+                let alt = q2
+                    .iter(w)
+                    .find(|(_, b)| b.save_as.is_some())
+                    .map(|(e, _)| e);
+                if let Some(entity) = b.or(alt) {
+                    w.trigger(bevy::ui_widgets::Activate { entity });
+                }
+            },
+        )
+        .scope(Scope::Selection)
+        .icon(Icon::Save)
+        .pillar(Pillar::Materials)
+        .keywords("write,copy,new file")
+        .enabled_if(|w| {
+            let ui = w.resource::<InspectorUi>();
+            ui.panel == Panel::Materials
+                && ui.material.is_some_and(|id| {
+                    w.resource::<InspectorModel>()
+                        .materials
+                        .iter()
+                        .any(|m| m.id == id && m.type_name != "StandardMaterial")
+                })
+        }),
+    );
+    // Particles: Save, Save as…, the sweep marker.
+    for (id, title, as_new) in [
+        ("particles.save", "Particles: Save", false),
+        ("particles.save_as", "Particles: Save as…", true),
+    ] {
+        out.push(
+            Command::new(id, title, move |w: &mut World| {
+                let mut q = w.query::<(Entity, &crate::panels::particles::ParticleSaveButton)>();
+                let b = q
+                    .iter(w)
+                    .find(|(_, b)| b.save_as == as_new || (as_new && b.save_as))
+                    .map(|(e, _)| e);
+                if let Some(entity) = b {
+                    w.trigger(bevy::ui_widgets::Activate { entity });
+                }
+            })
+            .scope(Scope::Selection)
+            .icon(Icon::Save)
+            .pillar(Pillar::Vfx)
+            .keywords("write,vfx.ron")
+            .enabled_if(move |w| {
+                w.resource::<InspectorUi>().panel == Panel::Particles
+                    && w.get_resource::<crate::panels::particles::ParticleSnapshot>()
+                        .is_some_and(|s| !s.rows.is_empty() && (s.from_file != as_new))
+            }),
+        );
+    }
+    out.push(
+        Command::new(
+            "particles.sweep",
+            "Particles: Toggle the sweep marker",
+            |w: &mut World| {
+                let mut s = w.resource_mut::<crate::panels::particles::ParticleSweep>();
+                s.on = !s.on;
+            },
+        )
+        .scope(Scope::Panel(Group::Vfx))
+        .icon(Icon::Play)
+        .pillar(Pillar::Vfx)
+        .keywords("marker,preview,curve,gradient")
+        .enabled_if(on(Panel::Particles))
+        .contextual_if(|_| false),
+    );
+    out
+}
+
+/// "Go to field" for the fields of the selected material or particle module: types the name into
+/// the panel's search field.
+fn field_commands(w: &World) -> Vec<Command> {
+    const CAP: usize = 80;
+    let ui = w.resource::<InspectorUi>();
+    let mut names: Vec<(String, Panel, Pillar, Group)> = Vec::new();
+    match ui.panel {
+        Panel::Materials => {
+            if let Some(m) = ui.material.and_then(|id| {
+                w.resource::<InspectorModel>()
+                    .materials
+                    .iter()
+                    .find(|m| m.id == id)
+            }) {
+                names.extend(
+                    m.params
+                        .iter()
+                        .chain(&m.textures)
+                        .chain(&m.variants)
+                        .take(CAP)
+                        .map(|p| {
+                            (
+                                p.name.clone(),
+                                Panel::Materials,
+                                Pillar::Materials,
+                                Group::Materials,
+                            )
+                        }),
+                );
+            }
+        }
+        Panel::Particles => {
+            if let Some(s) = w.get_resource::<crate::panels::particles::ParticleSnapshot>() {
+                names.extend(s.fields.iter().take(CAP).map(|(f, _)| {
+                    (
+                        f.name.to_string(),
+                        Panel::Particles,
+                        Pillar::Vfx,
+                        Group::Vfx,
+                    )
+                }));
+            }
+        }
+        _ => {}
+    }
+    names
+        .into_iter()
+        .map(|(name, panel, pillar, group)| {
+            let q = name.clone();
+            Command::new(
+                format!("go.field.{name}"),
+                format!("Go to field: {name}"),
+                move |w: &mut World| {
+                    w.write_message(InspectorUiCommand::Show(panel));
+                    w.write_message(InspectorUiCommand::Details(
+                        crate::panels::DetailsCommand::Search(q.clone()),
+                    ));
+                },
+            )
+            .kind(Kind::Navigate)
+            .scope(Scope::Panel(group))
+            .icon(Icon::Search)
+            .pillar(pillar)
+        })
+        .collect()
 }
 
 /// The commands that are about what is selected now.

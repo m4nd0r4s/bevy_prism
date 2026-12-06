@@ -242,11 +242,13 @@ pub(crate) fn apply_details(world: &mut World, c: DetailsCommand) {
                 if let Some(mut p) = world.get_mut::<crate::widgets::kit::DetailsPanel>(e) {
                     p.expand_all();
                 }
+                crate::widgets::kit::details::persist(world, e);
             }
             DetailsCommand::CollapseAll => {
                 if let Some(mut p) = world.get_mut::<crate::widgets::kit::DetailsPanel>(e) {
                     p.collapse_all();
                 }
+                crate::widgets::kit::details::persist(world, e);
             }
             DetailsCommand::Search(text) => {
                 crate::widgets::kit::search::set_text(world, search, text);

@@ -55,10 +55,10 @@ impl PreviewScene {
 
     fn mesh(self) -> Mesh {
         let mut m = match self {
-            Self::Sphere => Sphere::new(0.8).mesh().uv(64, 32),
-            Self::Cube => Cuboid::new(1.2, 1.2, 1.2).mesh().build(),
-            Self::Plane => Rectangle::new(1.7, 1.7).mesh().build(),
-            Self::Torus => Torus::new(0.35, 0.8)
+            Self::Sphere => Sphere::new(0.72).mesh().uv(64, 32),
+            Self::Cube => Cuboid::new(1.0, 1.0, 1.0).mesh().build(),
+            Self::Plane => Rectangle::new(1.5, 1.5).mesh().build(),
+            Self::Torus => Torus::new(0.3, 0.72)
                 .mesh()
                 .minor_resolution(32)
                 .major_resolution(64)

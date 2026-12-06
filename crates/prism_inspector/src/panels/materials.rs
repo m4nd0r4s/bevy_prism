@@ -145,6 +145,10 @@ pub struct SaveAsButton {
 #[derive(Component)]
 pub struct OutcomeText;
 
+/// The node that holds the [`OutcomeText`] (hidden while there is nothing to say).
+#[derive(Component)]
+pub struct OutcomeHolder;
+
 /// The `ViewportNode` that shows the material preview.
 #[derive(Component)]
 pub struct PreviewNode;
@@ -1295,6 +1299,20 @@ pub(crate) fn update(
                 Name::new("materials card host"),
             ))
             .id();
+        // The padding is on a holder, and the text is as wide as the holder's content box: a
+        // padded text, or one that stretches, is measured in another width than it is shaped in
+        // and comes out a line taller than its box.
+        let holder = commands
+            .spawn((
+                Node {
+                    display: Display::None,
+                    padding: UiRect::new(Val::Px(12.0), Val::Px(12.0), Val::Px(0.0), Val::Px(8.0)),
+                    ..default()
+                },
+                OutcomeHolder,
+                ChildOf(detail),
+            ))
+            .id();
         commands.spawn((
             Text::new(""),
             OutcomeText,
@@ -1305,13 +1323,11 @@ pub(crate) fn update(
                 ..default()
             },
             Node {
-                display: Display::None,
                 width: Val::Percent(100.0),
                 min_width: Val::Px(0.0),
-                padding: UiRect::new(Val::Px(12.0), Val::Px(12.0), Val::Px(0.0), Val::Px(8.0)),
                 ..default()
             },
-            ChildOf(detail),
+            ChildOf(holder),
         ));
         let spec = details_spec(&theme, m);
         let panel = spawn_details_panel(
@@ -1377,10 +1393,11 @@ pub(crate) fn sync(
     mut fields: FieldSync,
     mut rows: RowSync,
     widgets: Query<(Entity, &ParamWidget)>,
-    mut texts: Query<(&mut Text, &mut Node), With<OutcomeText>>,
+    mut texts: Query<&mut Text, With<OutcomeText>>,
+    mut holders: Query<&mut Node, With<OutcomeHolder>>,
     chips: Query<&crate::widgets::kit::Chip>,
     mut chip_texts: Query<&mut Text, Without<OutcomeText>>,
-    mut nodes: Query<&mut Node, Without<OutcomeText>>,
+    mut nodes: Query<&mut Node, (Without<OutcomeText>, Without<OutcomeHolder>)>,
     preview: Res<MaterialPreview>,
 ) {
     if ui.panel != Panel::Materials || st.parts.is_none() {
@@ -1505,10 +1522,12 @@ pub(crate) fn sync(
         }
         note.push_str(why);
     }
-    for (mut t, mut n) in &mut texts {
+    for mut t in &mut texts {
         if t.0 != note {
             t.0.clone_from(&note);
         }
+    }
+    for mut n in &mut holders {
         let want = if note.is_empty() {
             Display::None
         } else {

@@ -158,10 +158,13 @@ struct AuditGrass {
     globals(Weather)
 )]
 struct Grass {
+    /// The color at the root of a blade, in the shade of the others.
     #[param]
     base: LinearRgba,
+    /// The color at the tip of a blade; a blade blends from `base` to `tip` along its height.
     #[param]
     tip: LinearRgba,
+    /// The color a blade takes where the ground is dry (a tint on top of `base` and `tip`).
     #[param]
     dry: LinearRgba,
     /// The lists compacted by the culling, one per view (the same buffer as `GpuInstances`).
