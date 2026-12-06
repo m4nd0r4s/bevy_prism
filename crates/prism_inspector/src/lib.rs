@@ -20,6 +20,10 @@
 pub mod fonts;
 pub mod overlay;
 pub mod panels;
+#[cfg(any(test, feature = "testing"))]
+pub mod spikes;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 pub mod view;
 pub mod widgets;
 

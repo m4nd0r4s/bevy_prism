@@ -1,0 +1,718 @@
+//! The UI test harness (`docs/ux-overhaul-proposal.md` §7.2, spike (f) of `docs/spikes/ux.md`):
+//! [`UiDriver`] renders a UI into an offscreen image on the headless GPU context of `prism_test`
+//! and drives it with **synthetic `PointerInput` and `KeyboardInput` messages**, the path a real
+//! mouse and keyboard take (picking, the hover map, focus, the text input), addressing controls by
+//! [`TestId`] instead of by position.
+//!
+//! Only compiled with the `testing` feature (a dev-dependency of this crate turns it on for its own
+//! tests and examples), so a release build of a game does not carry it.
+//!
+//! ```ignore
+//! let Some(mut ui) = UiDriver::new("kit_button", UiConfig::default(), |app| { /* plugins */ }) else { return };
+//! ui.spawn_stage(|commands, stage| { /* spawn the widgets, with `TestId`s */ });
+//! ui.wait_frames(4);
+//! ui.click("save");
+//! ui.expect_text("status", "saved");
+//! ui.golden("save_button", Crop::Id("toolbar"), Tolerance::MaxDiff { max: 24, mean: 0.5 });
+//! ```
+//!
+//! What the G0 spike (`docs/spikes/shader-graph.md`) taught it:
+//!
+//! - **Frames are paced, clicks are not multi-clicks unless asked.** Every `update` advances
+//!   `Time` by [`UiConfig::frame`] (50 ms by default, `TimeUpdateStrategy::ManualDuration`), and
+//!   `bevy_picking` counts multi-clicks with the *wall clock* (`Instant`, so at 1 ms frames two
+//!   clicks were a double click in G0): the driver sets `PickingSettings::multi_click_interval`
+//!   to zero, so every click has `count == 1` however fast the test runs, and
+//!   [`UiDriver::double_click`] opens the interval for its two clicks.
+//! - **The UI renders to an image at scale factor 1** (`ImageRenderTarget`), with the display
+//!   scale as `UiScale`: window screenshots are black when the screen is locked, and any other
+//!   scale factor on the target gives a black image in 0.20.1. [`UiConfig::dpr`] is that scale.
+//! - A **window entity** with `PrimaryWindow` exists (without a native window): `bevy_input_focus`
+//!   routes keyboard input through it, and `bevy_picking` writes the cursor icon on it
+//!   ([`UiDriver::cursor`]).
+//!
+//! Goldens use `prism_test`'s machinery (`PRISM_UPDATE_GOLDEN=1` rewrites; files live in
+//! `tests/golden/<adapter>/ui/`; macOS and Metal only in practice, so use crops and a small
+//! `MaxDiff`).
+
+use std::borrow::Cow;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use bevy::camera::{ImageRenderTarget, RenderTarget};
+use bevy::ecs::world::CommandQueue;
+use bevy::feathers::FeathersPlugins;
+use bevy::feathers::dark_theme::create_dark_theme;
+use bevy::feathers::theme::UiTheme;
+use bevy::input::ButtonState;
+use bevy::input::keyboard::{Key, KeyCode, KeyboardInput, NativeKeyCode};
+use bevy::input::mouse::MouseScrollUnit;
+use bevy::input::touch::TouchPhase;
+use bevy::input_focus::{FocusCause, InputFocus};
+use bevy::picking::PickingSettings;
+use bevy::picking::hover::HoverMap;
+use bevy::picking::pointer::{Location, PointerAction, PointerButton, PointerId, PointerInput};
+use bevy::prelude::*;
+use bevy::render::render_resource::TextureFormat;
+use bevy::text::EditableText;
+use bevy::time::TimeUpdateStrategy;
+use bevy::ui::{ComputedNode, IsDefaultUiCamera, UiGlobalTransform, UiScale};
+use bevy::window::{CursorIcon, PrimaryWindow, SystemCursorIcon};
+use prism_test::{GpuTestContext, Rgba8Image, Tolerance};
+
+/// A stable name for a control (`"materials.rock.moss_amount"`): tests and the command palette
+/// address widgets by it, not by position or by tree shape. Insert it on every interactive widget
+/// (behind the `testing` feature); two entities with the same id are an error for [`UiDriver`].
+#[derive(Component, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct TestId(pub Cow<'static, str>);
+
+impl TestId {
+    /// An id.
+    pub fn new(id: impl Into<Cow<'static, str>>) -> Self {
+        Self(id.into())
+    }
+}
+
+/// The stage of a [`UiDriver`]: the logical size of the UI, the display scale and the pacing.
+#[derive(Clone, Copy, Debug)]
+pub struct UiConfig {
+    /// The UI's size in logical UI pixels (what `Val::Px` measures).
+    pub size: Vec2,
+    /// The display scale (a retina display is 2): `UiScale`, on a target at scale factor 1.
+    pub dpr: f32,
+    /// How much `Time` advances per frame.
+    pub frame: Duration,
+}
+
+impl Default for UiConfig {
+    fn default() -> Self {
+        Self {
+            size: Vec2::new(480.0, 320.0),
+            dpr: 1.0,
+            frame: Duration::from_millis(50),
+        }
+    }
+}
+
+/// What a screenshot or a golden covers.
+#[derive(Clone, Copy, Debug)]
+pub enum Crop<'a> {
+    /// The whole stage.
+    All,
+    /// The box of the control with this [`TestId`], grown by `pad` logical px.
+    Id(&'a str, f32),
+    /// A rectangle in logical UI px.
+    Rect(Rect),
+}
+
+/// The headless UI rig: a `prism_test` GPU context, a camera that renders the UI into an image, a
+/// stage node, a fake primary window, and the synthetic pointer and keyboard.
+pub struct UiDriver {
+    gpu: GpuTestContext,
+    cfg: UiConfig,
+    target: Handle<Image>,
+    stage: Entity,
+    pointer: Vec2,
+    name: String,
+}
+
+impl UiDriver {
+    /// A rig, or `None` without a GPU adapter (the test then skips, as the other GPU tests do).
+    /// `plugins` adds what the UI under test needs (the widgets plugin, a spike's plugin, ...)
+    /// before the first frame; Feathers and its dark theme are already there.
+    pub fn new(name: &str, cfg: UiConfig, plugins: impl FnOnce(&mut App)) -> Option<Self> {
+        let Some(mut gpu) = GpuTestContext::new() else {
+            println!("SKIP {name}: no GPU adapter");
+            return None;
+        };
+        let app = gpu.app();
+        app.insert_resource(UiTheme(create_dark_theme()))
+            .add_plugins(FeathersPlugins)
+            .insert_resource(UiScale(cfg.dpr))
+            .insert_resource(TimeUpdateStrategy::ManualDuration(cfg.frame));
+        app.world_mut()
+            .resource_mut::<PickingSettings>()
+            .multi_click_interval = Duration::ZERO;
+        plugins(app);
+        let px = (cfg.size * cfg.dpr).as_uvec2();
+        let target =
+            gpu.world_mut()
+                .resource_mut::<Assets<Image>>()
+                .add(Image::new_target_texture(
+                    px.x,
+                    px.y,
+                    TextureFormat::Rgba8UnormSrgb,
+                    None,
+                ));
+        gpu.spawn((
+            Camera2d,
+            IsDefaultUiCamera,
+            RenderTarget::Image(ImageRenderTarget {
+                handle: target.clone(),
+                scale_factor: 1.0,
+            }),
+        ));
+        gpu.spawn((Window::default(), PrimaryWindow));
+        let stage = gpu.spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(0.0),
+                top: Val::Px(0.0),
+                width: Val::Px(cfg.size.x),
+                height: Val::Px(cfg.size.y),
+                flex_direction: FlexDirection::Column,
+                ..default()
+            },
+            BackgroundColor(Color::srgb(0.086, 0.094, 0.114)),
+        ));
+        Some(Self {
+            gpu,
+            cfg,
+            target,
+            stage,
+            pointer: Vec2::ZERO,
+            name: name.to_string(),
+        })
+    }
+
+    /// The GPU context (the app, the world, assets).
+    pub fn gpu(&mut self) -> &mut GpuTestContext {
+        &mut self.gpu
+    }
+
+    /// The world.
+    pub fn world(&self) -> &World {
+        self.gpu.world()
+    }
+
+    /// The world, mutable.
+    pub fn world_mut(&mut self) -> &mut World {
+        self.gpu.world_mut()
+    }
+
+    /// The stage node (a column of the UI's size): the parent of whatever the test builds.
+    pub fn stage(&self) -> Entity {
+        self.stage
+    }
+
+    /// The stage's configuration.
+    pub fn config(&self) -> UiConfig {
+        self.cfg
+    }
+
+    /// Runs `f` with `Commands` and the stage entity (to spawn the widgets under test), applying
+    /// the commands at once.
+    pub fn spawn_stage<R>(&mut self, f: impl FnOnce(&mut Commands, Entity) -> R) -> R {
+        let stage = self.stage;
+        let world = self.gpu.world_mut();
+        let mut queue = CommandQueue::default();
+        let out = {
+            let mut commands = Commands::new(&mut queue, world);
+            f(&mut commands, stage)
+        };
+        queue.apply(world);
+        out
+    }
+
+    // ---- frames ----------------------------------------------------------------------------
+
+    /// Runs `n` frames.
+    pub fn wait_frames(&mut self, n: u32) {
+        self.gpu.update_n(n);
+    }
+
+    /// Runs frames until `done` (a UI that needs some to settle), panicking after `max`.
+    pub fn wait_until(&mut self, what: &str, max: u32, done: impl FnMut(&mut World) -> bool) {
+        self.gpu.update_until(what, max, done);
+    }
+
+    // ---- finding controls -------------------------------------------------------------------
+
+    /// The entity with this [`TestId`]; panics (listing the ids that exist) if there is none or
+    /// more than one.
+    pub fn find(&mut self, id: &str) -> Entity {
+        let world = self.gpu.world_mut();
+        let mut q = world.query::<(Entity, &TestId)>();
+        let hits: Vec<Entity> = q
+            .iter(world)
+            .filter(|(_, t)| t.0 == id)
+            .map(|(e, _)| e)
+            .collect();
+        match hits.as_slice() {
+            [one] => *one,
+            [] => {
+                let mut all: Vec<String> = q.iter(world).map(|(_, t)| t.0.to_string()).collect();
+                all.sort();
+                panic!(
+                    "{}: no control with TestId `{id}`; there are {all:?}",
+                    self.name
+                )
+            }
+            many => panic!("{}: {} controls share TestId `{id}`", self.name, many.len()),
+        }
+    }
+
+    /// The box of a node in logical UI px: the bounding box of its four corners through its global
+    /// transform (so a node under a scaled canvas reports where it is on screen).
+    pub fn rect_of(&self, e: Entity) -> Rect {
+        node_rect(self.gpu.world(), e)
+    }
+
+    /// The box of the control `id`, in logical UI px.
+    pub fn rect(&mut self, id: &str) -> Rect {
+        let e = self.find(id);
+        self.rect_of(e)
+    }
+
+    // ---- pointer ----------------------------------------------------------------------------
+
+    fn pointer_input(&mut self, ui: Vec2, action: PointerAction) {
+        input::pointer(self.gpu.world_mut(), ui, action);
+    }
+
+    /// Moves the pointer to `ui` (logical UI px) and runs two frames (the hover map updates in
+    /// `PreUpdate`, the events fire in the next).
+    pub fn move_to(&mut self, ui: Vec2) {
+        let delta = ui - self.pointer;
+        self.pointer = ui;
+        self.pointer_input(ui, PointerAction::Move { delta });
+        self.wait_frames(2);
+    }
+
+    /// Hovers the center of the control `id`.
+    pub fn hover(&mut self, id: &str) {
+        let r = self.rect(id);
+        self.move_to(r.center());
+    }
+
+    /// Hovers the control `id` at `frac` (0 to 1 of its width and height).
+    pub fn hover_at(&mut self, id: &str, frac: Vec2) {
+        let r = self.rect(id);
+        self.move_to(r.min + r.size() * frac);
+    }
+
+    /// Presses a button where the pointer is (two frames).
+    pub fn press(&mut self, button: PointerButton) {
+        self.pointer_input(self.pointer, PointerAction::Press(button));
+        self.wait_frames(2);
+    }
+
+    /// Releases a button where the pointer is (two frames).
+    pub fn release(&mut self, button: PointerButton) {
+        self.pointer_input(self.pointer, PointerAction::Release(button));
+        self.wait_frames(2);
+    }
+
+    /// A primary click on the center of the control `id`.
+    pub fn click(&mut self, id: &str) {
+        let r = self.rect(id);
+        self.click_at(r.center());
+    }
+
+    /// A primary click at `ui` (logical UI px).
+    pub fn click_at(&mut self, ui: Vec2) {
+        self.click_button_at(ui, PointerButton::Primary);
+    }
+
+    /// A secondary click (the context menu's trigger) on the center of the control `id`.
+    pub fn right_click(&mut self, id: &str) {
+        let r = self.rect(id);
+        self.click_button_at(r.center(), PointerButton::Secondary);
+    }
+
+    /// A click of `button` at `ui`.
+    pub fn click_button_at(&mut self, ui: Vec2, button: PointerButton) {
+        self.move_to(ui);
+        self.press(button);
+        self.release(button);
+    }
+
+    /// Two quick primary clicks on the center of the control `id` (`count == 2`: a text field
+    /// selects the word).
+    pub fn double_click(&mut self, id: &str) {
+        let r = self.rect(id);
+        self.world_mut()
+            .resource_mut::<PickingSettings>()
+            .multi_click_interval = Duration::from_secs(60);
+        self.click_at(r.center());
+        self.click_at(r.center());
+        self.world_mut()
+            .resource_mut::<PickingSettings>()
+            .multi_click_interval = Duration::ZERO;
+    }
+
+    /// Drags with the primary button from the center of the control `id` by `delta` (logical UI
+    /// px), in six steps.
+    pub fn drag_by(&mut self, id: &str, delta: Vec2) {
+        let from = self.rect(id).center();
+        self.drag(from, from + delta);
+    }
+
+    /// Drags with the primary button from `from` to `to` in six steps (one frame pair each).
+    pub fn drag(&mut self, from: Vec2, to: Vec2) {
+        self.move_to(from);
+        self.press(PointerButton::Primary);
+        for k in 1..=6 {
+            self.move_to(from + (to - from) * (k as f32 / 6.0));
+        }
+        self.release(PointerButton::Primary);
+    }
+
+    /// A drag that stops before the release (so a test can look at the state mid-drag); finish
+    /// with [`UiDriver::release`].
+    pub fn drag_hold(&mut self, from: Vec2, to: Vec2) {
+        self.move_to(from);
+        self.press(PointerButton::Primary);
+        for k in 1..=6 {
+            self.move_to(from + (to - from) * (k as f32 / 6.0));
+        }
+    }
+
+    /// The wheel over the control `id`: `lines` notches (positive scrolls up, as on a mouse).
+    pub fn wheel(&mut self, id: &str, lines: f32) {
+        let r = self.rect(id);
+        self.move_to(r.center());
+        input::wheel(self.gpu.world_mut(), self.pointer, lines);
+        self.wait_frames(2);
+    }
+
+    /// The entities under the pointer, front to back not guaranteed.
+    pub fn hovered(&self) -> Vec<Entity> {
+        self.gpu
+            .world()
+            .resource::<HoverMap>()
+            .get(&PointerId::Mouse)
+            .map(|m| m.keys().copied().collect())
+            .unwrap_or_default()
+    }
+
+    /// The cursor icon `bevy_picking` last set on the (fake) primary window.
+    pub fn cursor(&mut self) -> Option<SystemCursorIcon> {
+        let w = self.gpu.world_mut();
+        let window = w
+            .query_filtered::<Entity, With<PrimaryWindow>>()
+            .single(w)
+            .ok()?;
+        w.get::<CursorIcon>(window)
+            .and_then(|c| c.as_system().copied())
+    }
+
+    // ---- keyboard ---------------------------------------------------------------------------
+
+    fn key_event(&mut self, code: KeyCode, key: Key, state: ButtonState, text: Option<&str>) {
+        input::key_event(self.gpu.world_mut(), code, key, state, text);
+    }
+
+    /// Focuses the control `id` (what a click on a text field does, without the pointer).
+    pub fn focus(&mut self, id: &str) {
+        let e = self.find(id);
+        self.gpu
+            .world_mut()
+            .resource_mut::<InputFocus>()
+            .set(e, FocusCause::Navigated);
+        self.wait_frames(1);
+    }
+
+    /// One key press and release (a frame in between and after).
+    pub fn key(&mut self, code: KeyCode) {
+        self.key_with(code, &[]);
+    }
+
+    /// A key with modifiers held (`KeyCode::ShiftLeft`, `ControlLeft`, `AltLeft`, `SuperLeft`).
+    pub fn key_with(&mut self, code: KeyCode, modifiers: &[KeyCode]) {
+        for m in modifiers {
+            self.key_event(*m, logical_modifier(*m), ButtonState::Pressed, None);
+        }
+        let (key, text) = logical_key(code);
+        self.key_event(code, key.clone(), ButtonState::Pressed, text);
+        self.wait_frames(1);
+        self.key_event(code, key, ButtonState::Released, None);
+        for m in modifiers.iter().rev() {
+            self.key_event(*m, logical_modifier(*m), ButtonState::Released, None);
+        }
+        self.wait_frames(1);
+    }
+
+    /// Types `text` into the focused control, a character per frame (`\n` is the Enter key). A
+    /// text input applies queued edits in `PostUpdate`, so each character gets its own frame.
+    pub fn type_text(&mut self, text: &str) {
+        for c in text.chars() {
+            if c == '\n' {
+                self.key(KeyCode::Enter);
+                continue;
+            }
+            let s = c.to_string();
+            let code = KeyCode::Unidentified(NativeKeyCode::Unidentified);
+            self.key_event(
+                code,
+                Key::Character(s.as_str().into()),
+                ButtonState::Pressed,
+                Some(&s),
+            );
+            self.wait_frames(1);
+            self.key_event(
+                code,
+                Key::Character(s.as_str().into()),
+                ButtonState::Released,
+                None,
+            );
+        }
+        self.wait_frames(1);
+    }
+
+    // ---- reading ----------------------------------------------------------------------------
+
+    /// The text of the control `id`: its own `Text` or `EditableText`, else those of its
+    /// descendants joined with a space.
+    pub fn text(&mut self, id: &str) -> String {
+        let e = self.find(id);
+        text_of(self.gpu.world(), e)
+    }
+
+    /// Panics unless the text of the control `id` is `expected`.
+    pub fn expect_text(&mut self, id: &str, expected: &str) {
+        let got = self.text(id);
+        assert_eq!(got, expected, "{}: text of `{id}`", self.name);
+    }
+
+    /// Number of entities in the world, resources aside (a budget check).
+    pub fn entity_count(&mut self) -> usize {
+        let w = self.gpu.world_mut();
+        w.query::<Entity>()
+            .iter(w)
+            .filter(|e| {
+                w.get_entity(*e)
+                    .is_ok_and(|e| !e.contains::<bevy::ecs::resource::IsResource>())
+            })
+            .count()
+    }
+
+    // ---- pictures ---------------------------------------------------------------------------
+
+    /// The whole stage as an image, once it has stopped changing.
+    pub fn screenshot(&mut self) -> Rgba8Image {
+        let target = self.target.clone();
+        self.gpu.capture_target(&target)
+    }
+
+    /// A crop of the stage (physical pixels: logical UI px times `dpr`).
+    pub fn crop(&mut self, crop: Crop) -> Rgba8Image {
+        let full = self.screenshot();
+        let rect = match crop {
+            Crop::All => return full,
+            Crop::Id(id, pad) => self.rect(id).inflate(pad),
+            Crop::Rect(r) => r,
+        };
+        crop_image(&full, rect, self.cfg.dpr)
+    }
+
+    /// Compares a crop with the golden `tests/golden/<adapter>/ui/<name>.png` (written when it is
+    /// missing, rewritten with `PRISM_UPDATE_GOLDEN=1`).
+    pub fn golden(&mut self, name: &str, crop: Crop, tol: Tolerance) {
+        let img = self.crop(crop);
+        self.gpu.assert_golden(&format!("ui/{name}"), &img, tol);
+    }
+
+    /// Writes a crop to `target/prism/ui/<name>.png` (what the spike documents link to) and
+    /// returns the path.
+    pub fn save(&mut self, name: &str, crop: Crop) -> PathBuf {
+        let img = self.crop(crop);
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/prism/ui");
+        let path = dir.join(format!("{name}.png"));
+        img.save_png(&path)
+            .unwrap_or_else(|e| panic!("could not write {}: {e}", path.display()));
+        println!("SHOT {}", path.display());
+        path
+    }
+}
+
+/// Synthetic input on a `World`: what [`UiDriver`] sends, usable from the script of a windowed
+/// example too (a real window as the pointer's target, or the offscreen image of a rig). Positions
+/// are **logical UI px** (what `Val::Px` measures); the functions multiply by `UiScale`, because the
+/// pointer's coordinates are the target's logical px.
+pub mod input {
+    use super::*;
+
+    /// The pointer's `Location` for a point in UI px: the default UI camera's render target.
+    pub fn location(world: &mut World, ui: Vec2) -> Location {
+        let window = world
+            .query_filtered::<Entity, With<PrimaryWindow>>()
+            .single(world)
+            .ok();
+        let target = {
+            let mut q = world.query_filtered::<&RenderTarget, With<IsDefaultUiCamera>>();
+            q.iter(world)
+                .next()
+                .expect("a camera with IsDefaultUiCamera")
+                .normalize(window)
+                .expect("a normalized render target")
+        };
+        let scale = world.get_resource::<UiScale>().map_or(1.0, |s| s.0);
+        Location {
+            target,
+            position: ui * scale,
+        }
+    }
+
+    /// Writes a `PointerInput` for the mouse at `ui`.
+    pub fn pointer(world: &mut World, ui: Vec2, action: PointerAction) {
+        let location = location(world, ui);
+        world.write_message(PointerInput::new(PointerId::Mouse, location, action));
+    }
+
+    /// Writes a pointer move from `from` to `to`.
+    pub fn move_pointer(world: &mut World, from: Vec2, to: Vec2) {
+        pointer(world, to, PointerAction::Move { delta: to - from });
+    }
+
+    /// Writes a press or a release at `at`.
+    pub fn button(world: &mut World, at: Vec2, button: PointerButton, press: bool) {
+        pointer(
+            world,
+            at,
+            if press {
+                PointerAction::Press(button)
+            } else {
+                PointerAction::Release(button)
+            },
+        );
+    }
+
+    /// Writes a wheel event of `lines` notches at `at` (positive scrolls up).
+    pub fn wheel(world: &mut World, at: Vec2, lines: f32) {
+        pointer(
+            world,
+            at,
+            PointerAction::Scroll {
+                unit: MouseScrollUnit::Line,
+                x: 0.0,
+                y: lines,
+                phase: TouchPhase::Moved,
+            },
+        );
+    }
+
+    /// Writes one `KeyboardInput` (the window entity is the primary window, or a placeholder).
+    pub fn key_event(
+        world: &mut World,
+        code: KeyCode,
+        key: Key,
+        state: ButtonState,
+        text: Option<&str>,
+    ) {
+        let window = world
+            .query_filtered::<Entity, With<PrimaryWindow>>()
+            .single(world)
+            .unwrap_or(Entity::PLACEHOLDER);
+        world.write_message(KeyboardInput {
+            key_code: code,
+            logical_key: key,
+            state,
+            text: text.map(Into::into),
+            repeat: false,
+            window,
+        });
+    }
+}
+
+/// The box of node `e` in logical UI px (see [`UiDriver::rect_of`]): physical px through
+/// `ComputedNode::inverse_scale_factor` (which includes `UiScale`).
+pub fn node_rect(world: &World, e: Entity) -> Rect {
+    let g = world
+        .get::<UiGlobalTransform>(e)
+        .expect("UiGlobalTransform");
+    let node = world.get::<ComputedNode>(e).expect("ComputedNode");
+    let half = node.size() * 0.5;
+    let corners = [
+        Vec2::new(-half.x, -half.y),
+        Vec2::new(half.x, -half.y),
+        Vec2::new(half.x, half.y),
+        Vec2::new(-half.x, half.y),
+    ]
+    .map(|c| g.affine().transform_point2(c) * node.inverse_scale_factor());
+    let min = corners.iter().copied().reduce(Vec2::min).unwrap();
+    let max = corners.iter().copied().reduce(Vec2::max).unwrap();
+    Rect { min, max }
+}
+
+/// The text a control shows (see [`UiDriver::text`]).
+pub fn text_of(world: &World, e: Entity) -> String {
+    fn own(world: &World, e: Entity) -> Option<String> {
+        if let Some(t) = world.get::<EditableText>(e) {
+            return Some(t.value().to_string());
+        }
+        world.get::<Text>(e).map(|t| t.0.clone())
+    }
+    if let Some(s) = own(world, e) {
+        return s;
+    }
+    let mut out = Vec::new();
+    let mut stack = vec![e];
+    while let Some(n) = stack.pop() {
+        if n != e {
+            if let Some(s) = own(world, n) {
+                out.push(s);
+                continue;
+            }
+        }
+        if let Some(ch) = world.get::<Children>(n) {
+            stack.extend(ch.iter().rev());
+        }
+    }
+    out.join(" ")
+}
+
+fn crop_image(img: &Rgba8Image, rect: Rect, dpr: f32) -> Rgba8Image {
+    let x0 = ((rect.min.x * dpr).floor().max(0.0) as u32).min(img.width);
+    let y0 = ((rect.min.y * dpr).floor().max(0.0) as u32).min(img.height);
+    let x1 = ((rect.max.x * dpr).ceil().max(0.0) as u32).min(img.width);
+    let y1 = ((rect.max.y * dpr).ceil().max(0.0) as u32).min(img.height);
+    let (w, h) = (x1.saturating_sub(x0), y1.saturating_sub(y0));
+    let mut data = Vec::with_capacity((w * h * 4) as usize);
+    for y in y0..y1 {
+        let row = ((y * img.width + x0) * 4) as usize;
+        data.extend_from_slice(&img.data[row..row + (w * 4) as usize]);
+    }
+    Rgba8Image {
+        width: w,
+        height: h,
+        data,
+    }
+}
+
+fn logical_modifier(code: KeyCode) -> Key {
+    match code {
+        KeyCode::ShiftLeft | KeyCode::ShiftRight => Key::Shift,
+        KeyCode::ControlLeft | KeyCode::ControlRight => Key::Control,
+        KeyCode::AltLeft | KeyCode::AltRight => Key::Alt,
+        KeyCode::SuperLeft | KeyCode::SuperRight => Key::Super,
+        other => panic!("{other:?} is not a modifier"),
+    }
+}
+
+/// The logical key (and the text it produces) of the keys tests press.
+fn logical_key(code: KeyCode) -> (Key, Option<&'static str>) {
+    match code {
+        KeyCode::Enter => (Key::Enter, None),
+        KeyCode::Escape => (Key::Escape, None),
+        KeyCode::Tab => (Key::Tab, None),
+        KeyCode::Backspace => (Key::Backspace, None),
+        KeyCode::Delete => (Key::Delete, None),
+        KeyCode::ArrowLeft => (Key::ArrowLeft, None),
+        KeyCode::ArrowRight => (Key::ArrowRight, None),
+        KeyCode::ArrowUp => (Key::ArrowUp, None),
+        KeyCode::ArrowDown => (Key::ArrowDown, None),
+        KeyCode::Home => (Key::Home, None),
+        KeyCode::End => (Key::End, None),
+        KeyCode::Space => (Key::Space, Some(" ")),
+        KeyCode::F2 => (Key::F2, None),
+        KeyCode::F12 => (Key::F12, None),
+        KeyCode::KeyA => (Key::Character("a".into()), Some("a")),
+        KeyCode::KeyC => (Key::Character("c".into()), Some("c")),
+        KeyCode::KeyK => (Key::Character("k".into()), Some("k")),
+        KeyCode::KeyV => (Key::Character("v".into()), Some("v")),
+        KeyCode::KeyX => (Key::Character("x".into()), Some("x")),
+        KeyCode::KeyZ => (Key::Character("z".into()), Some("z")),
+        other => panic!("testing::logical_key: add {other:?}"),
+    }
+}
