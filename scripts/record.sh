@@ -205,7 +205,7 @@ for ex in "${EXAMPLES[@]}"; do
     rm -rf "$frames"
     (cd "$ROOT" && BEVY_ASSET_ROOT=crates/bevy_prism PRISM_NO_VSYNC=1 PRISM_RECORD="$SECS" \
       PRISM_RECORD_DIR="$frames" ${SIZE:+PRISM_RECORD_SIZE="$SIZE"} \
-      "target/release/examples/$ex" 2>&1 | grep -E "^(record|FAIL|PASS)|panicked|ERROR" || true)
+      "${CARGO_TARGET_DIR:-target}/release/examples/$ex" 2>&1 | grep -E "^(record|FAIL|PASS)|panicked|ERROR" || true)
   fi
   [ -f "$frames/record.env" ] || { echo "no $frames/record.env: the recording did not finish" >&2; exit 1; }
   # shellcheck disable=SC1091

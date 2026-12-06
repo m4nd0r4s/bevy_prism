@@ -149,6 +149,10 @@ struct Caption;
 #[derive(Component)]
 struct StyleChip(Style);
 
+/// The editor's canvas of a style's light graph, a screenshot shown beside the scene.
+#[derive(Component)]
+struct GraphPanel(Style);
+
 fn main() -> AppExit {
     let mut app = App::new();
     fixed_step_under_check(&mut app, Duration::from_secs_f64(f64::from(FRAME)));
@@ -175,10 +179,10 @@ fn main() -> AppExit {
         PrismExamplePlugin,
     ))
     .insert_resource(mode)
-    .insert_resource(ClearColor(Color::srgb(0.78, 0.74, 0.68)))
+    .insert_resource(ClearColor(Color::srgb(0.62, 0.57, 0.52)))
     .insert_resource(GlobalAmbientLight {
         color: Color::srgb(0.78, 0.84, 1.0),
-        brightness: 320.0,
+        brightness: 230.0,
         ..default()
     })
     .insert_resource(held_show())
@@ -325,7 +329,7 @@ fn setup(mut commands: Commands, server: Res<AssetServer>, mut meshes: ResMut<As
         commands.spawn((
             Mesh3d(strip.clone()),
             DynamicMaterial3d(start.clone()),
-            paint(Vec4::new(0.84, 0.76, 0.66, 1.0), 1.0, 0.85),
+            paint(Vec4::new(0.72, 0.64, 0.56, 1.0), 1.0, 0.85),
             Transform::from_xyz(x, 0.0, 0.0),
             Styled { delay, wears: None, wears_ref: false },
             NotShadowCaster,
@@ -359,7 +363,7 @@ fn setup(mut commands: Commands, server: Res<AssetServer>, mut meshes: ResMut<As
             Bloom { intensity: 0.06, ..Bloom::NATURAL },
         ))
         .id();
-    caption_ui(&mut commands, cam);
+    caption_ui(&mut commands, cam, &server);
 }
 
 /// A slab of the cyclorama, `width` wide in x: a floor from z = 16 back to z = -4 that curves up
@@ -410,7 +414,33 @@ fn cyc_strip(width: f32) -> Mesh {
 // The caption
 // ---------------------------------------------------------------------------------------------
 
-fn caption_ui(commands: &mut Commands, camera: Entity) {
+fn caption_ui(commands: &mut Commands, camera: Entity, server: &AssetServer) {
+    // The graph beside the scene: the node editor's canvas with the light graph open.
+    for (style, file, aspect) in [
+        (Style::Toon, "toon", 2.0),
+        (Style::Painterly, "painterly", 1980.0 / 620.0),
+        (Style::Pencil, "pencil", 1980.0 / 620.0),
+    ] {
+        commands.spawn((
+            GraphPanel(style),
+            Node {
+                position_type: PositionType::Absolute,
+                right: Val::Px(30.0),
+                top: Val::Px(30.0),
+                width: Val::Px(700.0),
+                aspect_ratio: Some(aspect),
+                padding: UiRect::all(Val::Px(6.0)),
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.07, 0.08, 0.1, 0.93)),
+            Visibility::Hidden,
+            UiTargetCamera(camera),
+            children![(
+                Node { width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() },
+                ImageNode::new(server.load(format!("textures/four_styles/graph_{file}.png"))),
+            )],
+        ));
+    }
     commands
         .spawn((
             Node {
@@ -446,13 +476,18 @@ fn caption(
     show: Res<Show>,
     rec: Res<RecordClock>,
     mut chips: Query<(&StyleChip, &mut TextColor)>,
+    mut panels: Query<(&GraphPanel, &mut Visibility)>,
     mut line: Single<&mut Text, With<Caption>>,
 ) {
-    let t = loop_t(*mode, &show, &rec);
+    // The caption changes in the middle of the wave that crosses the scene.
+    let t = loop_t(*mode, &show, &rec) - WIPE_SECS * 0.5;
     let now = show.forced.unwrap_or_else(|| style_at(t));
     for (chip, mut color) in &mut chips {
         let on = chip.0 == now;
         color.0 = Color::srgba(0.1, 0.1, 0.12, if on { 0.95 } else { 0.28 });
+    }
+    for (panel, mut vis) in &mut panels {
+        *vis = if panel.0 == now { Visibility::Inherited } else { Visibility::Hidden };
     }
     let text = format!("light model: {}", now.graph());
     if line.0 != text {
