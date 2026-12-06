@@ -125,6 +125,51 @@ pub trait ParticleMaterial: SurfaceMaterial {
     fn set_render(&mut self, _info: &RenderInfo) {}
 }
 
+/// The material asset each live pool draws with, by the asset's id: the pool's draw buffer. A
+/// `ParticleMaterial` asset holds **one** pool's buffers, so a handle given to two pools would have
+/// the second pool's buffers under both draws (prism-3xc.25: only one of them was drawn).
+#[derive(Resource, Default)]
+struct MaterialOwners(
+    std::collections::HashMap<bevy::asset::UntypedAssetId, bevy::asset::UntypedAssetId>,
+);
+
+/// The asset a pool binds its buffers into: the handle it was given, unless another live pool
+/// already owns that asset, in which case the pool gets its own copy (and a warning says so: a
+/// later change to the shared asset reaches only its first pool).
+fn own_material<M: ParticleMaterial>(
+    world: &mut World,
+    given: &Handle<M>,
+    buffers: &DrawBuffers,
+) -> Handle<M> {
+    let key = given.id().untyped();
+    let taken = world
+        .get_resource_or_init::<MaterialOwners>()
+        .0
+        .get(&key)
+        .copied()
+        .is_some_and(|b| b != buffers.draw.id().untyped() && prism_gpu::buffer_alive(world, b));
+    if !taken {
+        world
+            .resource_mut::<MaterialOwners>()
+            .0
+            .insert(key, buffers.draw.id().untyped());
+        return given.clone();
+    }
+    let copy = world.resource::<Assets<M>>().get(given).cloned();
+    match copy {
+        Some(c) => {
+            warn!(
+                "two particle pools were given the same material asset ({}): each pool binds \
+                 its own buffers into its material, so the second draws with a copy (a later \
+                 change to the shared asset reaches only the first); give each pool its own asset",
+                std::any::type_name::<M>()
+            );
+            world.resource_mut::<Assets<M>>().add(c)
+        }
+        None => given.clone(),
+    }
+}
+
 /// What the pool hands to a renderer when it installs the material.
 pub(crate) struct DrawBuffers {
     pub draw: GpuBuffer<InstanceTransform>,
@@ -175,7 +220,7 @@ impl ParticleRender {
         Self {
             install: Arc::new(move |world, buffers, info| {
                 let handle = match &material {
-                    MaterialSource::Handle(h) => h.clone(),
+                    MaterialSource::Handle(h) => own_material(world, h, buffers),
                     MaterialSource::Value(v) => world.resource_mut::<Assets<M>>().add(v.clone()),
                 };
                 if let Some(mut m) = world.resource_mut::<Assets<M>>().get_mut(&handle) {
@@ -254,7 +299,7 @@ impl ParticleRender {
     }
 
     /// Billboards (the 1×1 quad facing the camera) with the material `material`, one asset **per
-    /// pool**.
+    /// pool**: a handle given to two pools is copied for the second, with a warning.
     pub fn billboard<M: ParticleMaterial>(material: Handle<M>) -> Self {
         Self::new(
             MaterialSource::Handle(material),

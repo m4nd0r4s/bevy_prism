@@ -113,7 +113,9 @@ pub mod recovery;
 mod register;
 mod types;
 
-pub use buffer::{BufferElement, GpuAssets, GpuBuffer, GpuBufferDesc, GpuTexture, buffer_element};
+pub use buffer::{
+    BufferElement, GpuAssets, GpuBuffer, GpuBufferDesc, GpuTexture, buffer_alive, buffer_element,
+};
 pub use capabilities::{ComputeDisabled, ComputeFallback, GpuCapabilities};
 pub use globals::{GlobalsBuffer, MaterialGlobals, MaterialGlobalsAppExt};
 pub use prism_macros::{GpuType, gpu_type};

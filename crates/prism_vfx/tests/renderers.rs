@@ -799,3 +799,52 @@ fn gpu_bounds_are_tighter_than_a_declared_radius(gpu: &mut GpuTestContext) {
 fn bright_any(img: &Rgba8Image) -> bool {
     (0..SIZE).any(|y| (0..SIZE).any(|x| img.pixel(x, y)[0] > 128 || img.pixel(x, y)[2] > 128))
 }
+
+/// prism-3xc.25: two emitter types that hand the same `StdParticleMaterial` handle to their
+/// renderers both draw (each pool binds its own buffers into the material, so a shared asset
+/// would have had the second pool's buffer under both draws).
+#[prism_test]
+fn two_types_that_share_one_material_handle_both_draw(gpu: &mut GpuTestContext) {
+    setup(gpu);
+    let (_, target) = camera(gpu, Vec3::new(0.0, 0.0, 6.0), 0);
+    let mat = std_material(gpu);
+    let mut types = Vec::new();
+    for (name, x) in [("left_pool", -1.5f32), ("right_pool", 1.5)] {
+        let module = gpu
+            .world_mut()
+            .resource_mut::<Assets<Steady>>()
+            .add(Steady { life: 5.0 });
+        let ty = EmitterType::new(name);
+        gpu.world_mut()
+            .resource_mut::<ParticleTypes>()
+            .define(
+                &ty,
+                Emitter::new(module)
+                    .capacity(4)
+                    .spawn(Spawn::burst(1))
+                    // The same handle in both renderers.
+                    .render(ParticleRender::billboard(mat.clone()))
+                    .with_stats(),
+            )
+            .expect("defines");
+        let set = gpu
+            .world_mut()
+            .resource_mut::<Assets<EmitterSet>>()
+            .add(EmitterSet::single_of(ty));
+        gpu.spawn((VfxPlayer::new(set), Transform::from_xyz(x, 0.0, 0.0)));
+        types.push(name);
+    }
+    gpu.update_until("both bursts", 2400, move |w: &mut World| {
+        let d = w.resource::<ParticleDiagnostics>();
+        types.iter().all(|n| d.get(n).is_some_and(|t| t.drawn == 1))
+    });
+    gpu.app()
+        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+    gpu.update_n(6);
+    let img = gpu.capture_target(&target);
+    let left = bright(&img, 0..SIZE / 2);
+    let right = bright(&img, SIZE / 2..SIZE);
+    println!("left pool {left:?}, right pool {right:?}");
+    assert!(left.is_some(), "the first type is drawn");
+    assert!(right.is_some(), "the second type is drawn");
+}

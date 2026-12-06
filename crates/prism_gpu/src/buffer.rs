@@ -51,6 +51,16 @@ impl<T: GpuType> GpuBuffer<T> {
     }
 }
 
+/// The buffer asset `id` still exists (some strong handle to it is alive). For code that keeps a
+/// buffer's id (not its handle, which would keep it alive) and asks later whether it is still
+/// there.
+pub fn buffer_alive(world: &World, id: bevy::asset::UntypedAssetId) -> bool {
+    id.try_typed::<ShaderBuffer>()
+        .ok()
+        .zip(world.get_resource::<Assets<ShaderBuffer>>())
+        .is_some_and(|(id, assets)| assets.contains(id))
+}
+
 impl<T: GpuType> Clone for GpuBuffer<T> {
     fn clone(&self) -> Self {
         Self::from_handle(self.handle.clone())
