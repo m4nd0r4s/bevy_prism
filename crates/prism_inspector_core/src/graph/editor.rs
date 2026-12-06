@@ -357,6 +357,23 @@ pub enum NodesPanelCommand {
         /// The new asset path.
         path: String,
     },
+    /// **Convert to code** (proposal §4.3): writes `<name>.wesl` (the generated module with the
+    /// `Exported from ..` header) and `<name>.rs` (the derive struct, its attributes and the
+    /// `add_*` call) next to the graph. From then on the files are the project's: they no longer
+    /// follow the graph. Works for every kind. See [`GraphEditor::export`].
+    ConvertToCode {
+        /// The module name of the exported code; the graph's own when `None`. Another name lets the
+        /// exported material live in the same app as its graph.
+        name: Option<String>,
+    },
+    /// **Publish as node** (§3.3): writes a subgraph as an annotated `@node` WESL function under a
+    /// library root (`nodes/` by default), so the palette lists it after the next rescan. Only a
+    /// `kind: Subgraph` graph can be published. See [`GraphEditor::publish`].
+    PublishAsNode {
+        /// The folder (a node library root: `nodes`, `shaders/nodes`, `materials/nodes`); the
+        /// first root, `nodes`, when `None`.
+        root: Option<String>,
+    },
     /// Applies the compile that waits for its debounce now.
     FlushCompile,
     /// Pauses or resumes applying structural edits to the running material (the "pause compile"
@@ -376,6 +393,15 @@ pub struct Saved {
     pub text: String,
     /// The file held comments that the canonical text does not have.
     pub dropped_comments: bool,
+}
+
+/// What **Convert to code** or **Publish as node** wrote: the files, in the order written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Exports {
+    /// `(asset path, text)` of each file.
+    pub files: Vec<(String, String)>,
+    /// What the Save line says.
+    pub summary: String,
 }
 
 /// What a command did.
@@ -865,6 +891,8 @@ pub struct GraphEditor {
     pub last: Option<Outcome>,
     /// Why the last `Open` failed.
     pub error: Option<String>,
+    /// What the last Convert to code or Publish as node wrote.
+    pub exports: Option<Exports>,
     /// Structural edits wait this long (seconds, editor clock) after the last change before they
     /// reach the running material (proposal §9.1 answer 15: 150 to 200 ms).
     pub debounce_secs: f32,
@@ -894,6 +922,7 @@ impl Default for GraphEditor {
             generation: 0,
             last: None,
             error: None,
+            exports: None,
             debounce_secs: DEBOUNCE_SECS,
             paused: false,
             clock: 0.0,
@@ -1022,6 +1051,90 @@ impl GraphEditor {
         })
     }
 
+    /// **Convert to code** of the current graph (`prism_nodes::export`): the files to write, next
+    /// to the graph (`materials/rock.pgraph` gives `materials/<name>.wesl` and `.rs`). `write`
+    /// is called once per file. The session's notice says what was written, or why nothing was
+    /// (a graph with an error exports nothing).
+    pub fn export(
+        &mut self,
+        name: Option<&str>,
+        env: &EditEnv,
+        write: &mut dyn FnMut(&str, &str) -> Result<(), String>,
+    ) -> Result<Exports, String> {
+        let Some(s) = self.current_mut() else {
+            return Err("there is no graph to convert".into());
+        };
+        let options = prism_nodes::ExportOptions {
+            path: s.path.clone(),
+            name: name.map(str::to_string),
+            store: s.store(env),
+        };
+        let folder = s.path.rfind('/').map_or("", |i| &s.path[..=i]).to_string();
+        let result = prism_nodes::export(&s.graph, &env.library, &options);
+        let out = match result {
+            Ok(e) => {
+                let files = vec![
+                    (format!("{folder}{}", e.wesl_file), e.wesl),
+                    (format!("{folder}{}", e.rust_file), e.rust),
+                ];
+                for (p, t) in &files {
+                    write(p, t)?;
+                }
+                let summary = format!(
+                    "Converted to code: {} and {} (they no longer follow the graph)",
+                    files[0].0, files[1].0
+                );
+                Ok(Exports { files, summary })
+            }
+            Err(d) => Err(first_error(&d)),
+        };
+        s.notice = Some(match &out {
+            Ok(e) => e.summary.clone(),
+            Err(e) => format!("Convert to code failed: {e}"),
+        });
+        self.generation += 1;
+        out
+    }
+
+    /// **Publish as node** of the current graph, which must be a subgraph: the annotated WESL
+    /// under `root` (default `nodes`).
+    pub fn publish(
+        &mut self,
+        root: Option<&str>,
+        env: &EditEnv,
+        write: &mut dyn FnMut(&str, &str) -> Result<(), String>,
+    ) -> Result<Exports, String> {
+        let Some(s) = self.current_mut() else {
+            return Err("there is no graph to publish".into());
+        };
+        let options = prism_nodes::ExportOptions {
+            path: s.path.clone(),
+            name: None,
+            store: s.store(env),
+        };
+        let out = match prism_nodes::publish_node(&s.graph, &env.library, &options) {
+            Ok(p) => {
+                let root = root.unwrap_or("nodes").trim_end_matches('/');
+                let path = format!("{root}/{}", p.file);
+                write(&path, &p.wesl)?;
+                Ok(Exports {
+                    summary: format!(
+                        "Published `{}` as a node: {path} (rescan the node roots to list it)",
+                        p.function
+                    ),
+                    files: vec![(path, p.wesl)],
+                })
+            }
+            Err(d) => Err(first_error(&d)),
+        };
+        s.notice = Some(match &out {
+            Ok(e) => e.summary.clone(),
+            Err(e) => format!("Publish as node failed: {e}"),
+        });
+        self.generation += 1;
+        out
+    }
+
     /// Runs one command on the current graph.
     pub fn apply(&mut self, cmd: NodesPanelCommand, env: &EditEnv) -> Outcome {
         let before = self.current().map(|s| s.compiles);
@@ -1058,6 +1171,8 @@ impl GraphEditor {
             }
             // Written by the app's save system (it owns the file store): see `GraphEditor::save`.
             C::Save | C::SaveAs { .. } => Outcome::Done,
+            // Written by the app's export system too: see `GraphEditor::export` and `publish`.
+            C::ConvertToCode { .. } | C::PublishAsNode { .. } => Outcome::Done,
             C::SetPaused { paused } => {
                 self.paused = paused;
                 Outcome::Done
@@ -1712,6 +1827,8 @@ impl GraphEditor {
             | C::New { .. }
             | C::Save
             | C::SaveAs { .. }
+            | C::ConvertToCode { .. }
+            | C::PublishAsNode { .. }
             | C::SetPaused { .. }
             | C::FlushCompile => {
                 unreachable!("handled by the editor")
@@ -1933,4 +2050,16 @@ pub fn wires_of(graph: &Graph) -> Vec<WireRef> {
         }
     }
     v
+}
+
+/// The first error of a failed export, for one line of text.
+fn first_error(diags: &[GraphDiagnostic]) -> String {
+    diags
+        .iter()
+        .find(|d| d.is_error())
+        .or(diags.first())
+        .map_or_else(
+            || "the graph does not compile".into(),
+            |d| d.message.clone(),
+        )
 }

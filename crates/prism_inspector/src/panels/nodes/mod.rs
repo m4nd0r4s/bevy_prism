@@ -229,6 +229,16 @@ pub(crate) fn attach(world: &mut World) {
                 out.write(NodesUiCommand::SaveAsDialog);
             },
         );
+        button(&mut c, bar, "Convert to code", false).observe(
+            |_: On<Activate>, mut out: MessageWriter<NodesPanelCommand>| {
+                out.write(NodesPanelCommand::ConvertToCode { name: None });
+            },
+        );
+        button(&mut c, bar, "Publish as node", false).observe(
+            |_: On<Activate>, mut out: MessageWriter<NodesPanelCommand>| {
+                out.write(NodesPanelCommand::PublishAsNode { root: None });
+            },
+        );
         button(&mut c, bar, "New graph…", false).observe(
             |_: On<Activate>, mut out: MessageWriter<NodesUiCommand>| {
                 out.write(NodesUiCommand::NewDialog);
@@ -439,6 +449,11 @@ fn build_overlay(world: &mut World) {
         button(&mut c, tools, "Save (Cmd+S)", true).observe(
             |_: On<Activate>, mut out: MessageWriter<NodesPanelCommand>| {
                 out.write(NodesPanelCommand::Save);
+            },
+        );
+        button(&mut c, tools, "Convert to code", false).observe(
+            |_: On<Activate>, mut out: MessageWriter<NodesPanelCommand>| {
+                out.write(NodesPanelCommand::ConvertToCode { name: None });
             },
         );
         button(&mut c, tools, "Note (N)", false).observe(

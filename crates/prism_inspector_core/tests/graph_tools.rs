@@ -1417,3 +1417,100 @@ fn settings_are_edited_field_by_field_with_the_light_graph_picker() {
     );
     assert!(ed(&f, SettingsPart::SortBias, ControlValue::Number(f32::NAN)).is_none());
 }
+
+/// **Convert to code** writes the WESL and the Rust snippet next to the graph, for a graph with
+/// a feature the snippet has to carry; the files are what `prism_nodes::export` makes of the graph.
+#[test]
+fn convert_to_code_writes_both_files_next_to_the_graph() {
+    let (mut e, env) = open(GRAPH);
+    let dirty = e.current().unwrap().dirty();
+    let mut written: Vec<(String, String)> = Vec::new();
+    let done = e
+        .export(Some("tools_code"), &env, &mut |p, t| {
+            written.push((p.to_string(), t.to_string()));
+            Ok(())
+        })
+        .expect("exports");
+    let names: Vec<&str> = written.iter().map(|(p, _)| p.as_str()).collect();
+    assert_eq!(
+        names,
+        ["materials/tools_code.wesl", "materials/tools_code.rs"]
+    );
+    assert!(
+        written[0]
+            .1
+            .starts_with("// Exported from materials/tools.pgraph.")
+    );
+    assert!(written[0].1.contains("prism_generated::tools_code"));
+    assert!(
+        written[1].1.contains("struct ToolsCode {"),
+        "{}",
+        written[1].1
+    );
+    assert!(written[1].1.contains("model = Unlit"), "{}", written[1].1);
+    assert!(written[1].1.contains("#[param(range = 0.0..=4.0)]"));
+    assert_eq!(done.files.len(), 2);
+    let notice = e.current().unwrap().notice.clone().unwrap();
+    assert!(notice.contains("Converted to code"), "{notice}");
+    // The graph itself is untouched: converting is not saving.
+    assert_eq!(e.current().unwrap().dirty(), dirty);
+}
+
+/// A graph with an error exports nothing and says why on the Save line.
+#[test]
+fn convert_to_code_of_a_broken_graph_writes_nothing() {
+    let (mut e, env) = open(
+        r#"Graph(version: 1, kind: Surface, name: "broken", nodes: [
+            (id: "t", op: Property("missing")),
+            (id: "out", op: SurfaceOutput, in: (roughness: From("t"))),
+        ])"#,
+    );
+    let mut n = 0;
+    let err = e
+        .export(None, &env, &mut |_, _| {
+            n += 1;
+            Ok(())
+        })
+        .unwrap_err();
+    assert_eq!(n, 0);
+    assert!(err.contains("missing"), "{err}");
+    assert!(
+        e.current()
+            .unwrap()
+            .notice
+            .clone()
+            .unwrap()
+            .contains("failed")
+    );
+}
+
+/// **Publish as node** writes a subgraph under a library root, and refuses anything else.
+#[test]
+fn publish_as_node_writes_a_subgraph_and_refuses_a_material() {
+    let (mut e, env) = open(
+        r#"Graph(version: 1, kind: Subgraph(inputs: [(name: "x", ty: F32)], outputs: [(name: "y", ty: F32)]),
+            name: "double", nodes: [
+            (id: "i", op: SubInput("x")),
+            (id: "m", op: Mul, in: (a: From("i"), b: Const(2.0))),
+            (id: "o", op: SubOutput("y"), in: (v: From("m"))),
+        ])"#,
+    );
+    let mut written: Vec<(String, String)> = Vec::new();
+    e.publish(None, &env, &mut |p, t| {
+        written.push((p.to_string(), t.to_string()));
+        Ok(())
+    })
+    .expect("publishes");
+    assert_eq!(written[0].0, "nodes/double.wesl");
+    assert!(
+        written[0]
+            .1
+            .contains("/// @node(category = \"Subgraphs\", name = \"Double\")")
+    );
+    assert!(written[0].1.contains("/// @out(y)"));
+    assert!(written[0].1.contains("fn double(x: f32) -> f32 {"));
+
+    let (mut e, env) = open(GRAPH);
+    let err = e.publish(None, &env, &mut |_, _| Ok(())).unwrap_err();
+    assert!(err.contains("only a `Subgraph`"), "{err}");
+}

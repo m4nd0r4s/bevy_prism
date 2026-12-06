@@ -43,8 +43,8 @@ pub use controls::{
 };
 use editor::compile_graph;
 pub use editor::{
-    DEBOUNCE_SECS, EditEnv, GraphEditor, NodesPanelCommand, Outcome, Pending, Saved, Selection,
-    Session, Source, Target, WireRef, has_comments, valid_swizzle, wires_of,
+    DEBOUNCE_SECS, EditEnv, Exports, GraphEditor, NodesPanelCommand, Outcome, Pending, Saved,
+    Selection, Session, Source, Target, WireRef, has_comments, valid_swizzle, wires_of,
 };
 pub use preview::{
     ATLAS_LAYER, DEFAULT_CAP, GraphPreviews, MAX_TILES, NodeLook, NodeOpts, NodeSlot,
@@ -509,6 +509,72 @@ fn save_graphs(world: &mut World, mut cursor: Local<MessageCursor<NodesPanelComm
     }
 }
 
+/// **Convert to code** and **Publish as node**: the files are written through the same
+/// [`MatSaveStore`] as a save (atomically, and the file watcher's echo of a `.wesl` that a
+/// material loads is the app's business: the exported file is the project's now). After a
+/// publish the node roots are rescanned, so the palette lists the new node.
+fn export_graphs(world: &mut World, mut cursor: Local<MessageCursor<NodesPanelCommand>>) {
+    let cmds: Vec<NodesPanelCommand> = {
+        let Some(messages) = world.get_resource::<Messages<NodesPanelCommand>>() else {
+            return;
+        };
+        cursor
+            .read(messages)
+            .filter(|c| {
+                matches!(
+                    c,
+                    NodesPanelCommand::ConvertToCode { .. }
+                        | NodesPanelCommand::PublishAsNode { .. }
+                )
+            })
+            .cloned()
+            .collect()
+    };
+    for cmd in cmds {
+        let store: Arc<dyn MatStore> = match world.get_resource::<MatSaveStore>() {
+            Some(s) => s.0.clone(),
+            None => {
+                let s: Arc<dyn MatStore> = Arc::new(FileStore::default_assets());
+                world.insert_resource(MatSaveStore(s.clone()));
+                s
+            }
+        };
+        let env = {
+            let editor = world.resource::<GraphEditor>();
+            let index = world.resource::<PgraphIndex>();
+            edit_env(editor, index, world.get_resource::<NodeLibrary>())
+        };
+        let mut write = |path: &str, text: &str| {
+            store
+                .write(&AssetPath::from(path.to_string()), text)
+                .map_err(|e| format!("{path}: {e}"))
+        };
+        let (result, published) =
+            world.resource_scope(|_, mut editor: Mut<GraphEditor>| match &cmd {
+                NodesPanelCommand::ConvertToCode { name } => {
+                    (editor.export(name.as_deref(), &env, &mut write), false)
+                }
+                NodesPanelCommand::PublishAsNode { root } => {
+                    (editor.publish(root.as_deref(), &env, &mut write), true)
+                }
+                _ => unreachable!("filtered above"),
+            });
+        match result {
+            Ok(done) => {
+                info!("graph editor: {}", done.summary);
+                world.resource_mut::<GraphEditor>().exports = Some(done);
+                if published {
+                    world.write_message(prism_asset::RescanNodeRoots);
+                }
+            }
+            Err(e) => {
+                warn!("graph editor: {e}");
+                world.resource_mut::<GraphEditor>().error = Some(e);
+            }
+        }
+    }
+}
+
 /// The paths of the graphs (open or in the index) that reach `path` through their dependencies.
 fn dependents(editor: &GraphEditor, index: &PgraphIndex, path: &str) -> Vec<String> {
     let mut graphs: BTreeMap<String, &Graph> = BTreeMap::new();
@@ -852,6 +918,7 @@ pub(crate) fn build(app: &mut App) {
                 poll_open,
                 apply_commands,
                 save_graphs,
+                export_graphs,
                 apply_graph.run_if(resource_exists::<Assets<Shader>>),
                 preview::update_previews.run_if(resource_exists::<Assets<DynamicSurfaceMaterial>>),
             )
