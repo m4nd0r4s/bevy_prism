@@ -496,16 +496,23 @@ impl GraphPreviews {
                 );
             }
         }
+        // What was chosen before the file was looked at (a command, a script) wins over the file.
         if let Some(p) = &graph.preview {
-            if let Some((az, el)) = p.light {
+            if let Some((az, el)) = p.light
+                && self.light == Vec2::splat(51.3)
+            {
                 self.light = Vec2::new(az, el);
             }
-            if let Some(s) = p.size.as_deref().and_then(ThumbSize::from_name) {
+            if let Some(s) = p.size.as_deref().and_then(ThumbSize::from_name)
+                && self.default_size == ThumbSize::Small
+            {
                 self.default_size = s;
             }
         }
         let st = self.state(path);
-        st.opts = opts;
+        for (id, o) in opts {
+            st.opts.entry(id).or_insert(o);
+        }
         st.imported = true;
     }
 

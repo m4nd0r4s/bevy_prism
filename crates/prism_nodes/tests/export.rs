@@ -109,7 +109,7 @@ fn the_rock_compiles_and_exports() {
     );
     assert!(e.wesl.contains("prism_generated::rock_exported"));
     assert_golden("g9/rock_exported.wesl", &e.wesl);
-    assert_golden("g9/rock_exported.rs", &e.rust);
+    assert_golden("g9/rock_exported.rs.txt", &e.rust);
     assert_asset("materials/rock_exported.wesl", &e.wesl);
     // The default name is the graph's: the text only differs by it and the header.
     let d = export(&g, &lib, &options(ROCK, None)).unwrap();
@@ -134,8 +134,14 @@ fn the_water_graph_compiles_and_asks_for_the_scene() {
     let g = graph_of(path);
     assert_asset(path, &prism_nodes::write(&g));
     let mut s = GraphStore::new();
-    s.insert("materials/lib/wave.pgraph", graph_of("materials/lib/wave.pgraph"));
-    assert_asset("materials/lib/wave.pgraph", &prism_nodes::write(&graph_of("materials/lib/wave.pgraph")));
+    s.insert(
+        "materials/lib/wave.pgraph",
+        graph_of("materials/lib/wave.pgraph"),
+    );
+    assert_asset(
+        "materials/lib/wave.pgraph",
+        &prism_nodes::write(&graph_of("materials/lib/wave.pgraph")),
+    );
     let c = compile(
         &g,
         &lib(),
@@ -150,8 +156,14 @@ fn the_water_graph_compiles_and_asks_for_the_scene() {
     for want in ["fn vertex(", "struct Varyings", "fn wave(", "scene::"] {
         assert!(c.wesl.contains(want), "missing `{want}` in\n{}", c.wesl);
     }
-    assert!(c.requirements.contains(&prism_nodes::Requirement::Reads("depth".into())));
-    assert!(c.requirements.contains(&prism_nodes::Requirement::Reads("color".into())));
+    assert!(
+        c.requirements
+            .contains(&prism_nodes::Requirement::Reads("depth".into()))
+    );
+    assert!(
+        c.requirements
+            .contains(&prism_nodes::Requirement::Reads("color".into()))
+    );
     assert!(g.settings.reads_scene_color);
 }
 
@@ -175,23 +187,23 @@ fn the_snippets_of_every_kind() {
     let cases: &[(&str, &str, &str)] = &[
         (
             "post/vignette_graph.pgraph",
-            "g9/post_vignette_graph.rs",
+            "g9/post_vignette_graph.rs.txt",
             "post",
         ),
         (
             "vfx/graph_embers.pgraph",
-            "g9/vfx_graph_embers.rs",
+            "g9/vfx_graph_embers.rs.txt",
             "particle",
         ),
         (
             "materials/graph_toon/lights/toon.pgraph",
-            "g9/light_toon.rs",
+            "g9/light_toon.rs.txt",
             "light",
         ),
-        (WET, "g9/subgraph_wet_grade.rs", "subgraph"),
+        (WET, "g9/subgraph_wet_grade.rs.txt", "subgraph"),
         (
             "materials/moss_stone.pgraph",
-            "g9/surface_moss_stone.rs",
+            "g9/surface_moss_stone.rs.txt",
             "surface",
         ),
     ];
@@ -200,7 +212,7 @@ fn the_snippets_of_every_kind() {
         let e = export(&g, &lib, &options(path, None)).unwrap_or_else(|d| panic!("{path}: {d:?}"));
         assert!(e.wesl.starts_with("// Exported from"), "{what}");
         assert_golden(golden, &e.rust);
-        assert_golden(&golden.replace(".rs", ".wesl"), &e.wesl);
+        assert_golden(&golden.replace(".rs.txt", ".wesl"), &e.wesl);
     }
 }
 
