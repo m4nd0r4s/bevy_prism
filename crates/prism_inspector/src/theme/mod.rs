@@ -131,6 +131,14 @@ impl PrismTheme {
         }
     }
 
+    /// This theme at another density (the gallery shows all three side by side).
+    pub fn with_density(&self, density: Density) -> Self {
+        Self {
+            density,
+            ..self.clone()
+        }
+    }
+
     /// The palette.
     pub fn palette(&self) -> &Palette {
         &self.palette

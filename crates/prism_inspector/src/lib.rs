@@ -20,6 +20,7 @@
 
 pub mod debug_ui;
 pub mod fonts;
+pub mod gallery;
 pub mod overlay;
 pub mod panels;
 #[cfg(any(test, feature = "testing"))]

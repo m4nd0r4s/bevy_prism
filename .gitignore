@@ -18,3 +18,6 @@ crates/bevy_prism/assets/vfx/inspector_check*.vfx.ron
 
 # Separate build dir for a second agent working in this checkout (UX overhaul sessions).
 target-ux/
+
+# The UI settings and theme overrides of a project (docs/ux-overhaul-proposal.md section 10.1).
+.prism/

@@ -106,6 +106,7 @@ type Facts = (
     Option<&'static ThemeBorderColor>,
 );
 
+#[allow(clippy::too_many_arguments)]
 fn sync_overlay(
     mut commands: Commands,
     debug: Res<UiDebug>,
