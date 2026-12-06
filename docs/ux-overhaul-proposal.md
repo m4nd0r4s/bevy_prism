@@ -1100,3 +1100,55 @@ Every item is a bead under prism-az1:
 | prism-az1.25 | U12 | re-measure the baselines on a quiet machine |
 | prism-az1.26 | post-v0.8.0 | glyph atlas pages are 1 MiB at about 4% use |
 | prism-az1.27 | post-v0.8.0 | IME and overflow scrolling in the multi-line notes |
+
+## Deviations (U1)
+
+Session U1 (beads prism-az1.3 and prism-az1.16): the design system of §3.8 as code and RON (`prism_inspector::theme`), Inter, JetBrains Mono and Lucide wired into it, `UiPrefs`, the `style_gallery` example and the `F9` UI debug overlay. Every `Color::srgb` outside `theme/` in `prism_inspector/src` is a token (76 literals, the spikes' 13 included) and the old `size::*` constants are gone. Before and after pictures, and the gallery at each density, are in [`docs/ux/img/u1/`](ux/img/u1/).
+
+### What was built
+
+- `theme::colors`: **101 color tokens** (`prism.surface.raised`, ...) as one table that is also `theme/prism_dark.ron` (a test keeps them equal); a project overrides any of them in `.prism/theme.ron` (`PRISM_THEME`). `theme::scale`: the type scale (11 roles), spacing, radius, elevation, motion (80, 140, 220 ms, zero with `reduce_motion`), hit targets, the three densities and the five pillars. `theme::theme_props` builds Feathers' `ThemeProps`: Feathers' own token assignments re-pointed at our colors (surface levels `Base/Higher/Highest/Floating` mapped to `base/raised/high/float`), plus one `prism.*` assignment per token. `PrismTheme` is the resource the widgets read (`InspectorFonts` is now an alias of it, so the five test files that name it did not change).
+- `fonts`: `UiFontsPlugin` registers Inter and JetBrains Mono **at the paths Feathers loads FiraSans and FiraMono from**, and Lucide-drawn chevron and cross PNGs at the paths of its PNG icons, so every Feathers widget draws with our faces and `UiFonts.sans/mono` are the very handles Feathers uses (one glyph-atlas page per face and size, not two). Icons are `UiFonts::icon_text` (line height 1.0); `sans_tnum` is Inter with `tnum`.
+- The font atlas policy of prism-az1.16, each point with a test: the type scale is 11 `(face, px, weight)` combinations (`the_type_scale_is_a_short_fixed_list`); `FontAtlasSet::clear` runs when `UiScale`, the density or the window scale factor changes (`style_gallery` test: 17 keys at 1.0, still 17 at 1.5; with the clear removed it is 33); icons use `LineHeight::RelativeToFont(1.0)`; numbers in columns are JetBrains Mono.
+- `UiPrefs` (`.prism/ui.ron`, `PRISM_UI_PREFS`): density, UI scale (clamped to 0.75 to 2.0), theme, `reduce_motion`, a key map name. Round-trip, old-file and broken-file tests. `.prism/` is git-ignored.
+- Gates of §8.1 U1: the grep test (`tests/theme_rules.rs`), the contrast test over every pair of §3.8.2 (`theme::tests`), the atlas count, the gallery goldens at three densities (`tests/style_gallery.rs`), `style_gallery` (a window: wheel, `S` scale, `D` density, `M` motion) and the `F9` overlay (`debug_ui`, `tests/debug_ui.rs`).
+
+### What differed from the plan
+
+| Where | Plan | What U1 found or chose | Consequence |
+|---|---|---|---|
+| §3.8.1 "62 literals" | replace 62 | there were **76** `Color::srgb*` under `prism_inspector/src` (the 62 had no spikes or tests) | all gone; the 2 in `prism_inspector_core/src` (preview clear color) stay: that crate is UI-less (prism-az1.31, U7) |
+| §3.8.2 `ThemeToken::new_static("prism.*")` | a `ThemeToken` per token | consts, as asked, but a `const` of that type cannot be borrowed (`&TOKEN` is a temporary), so `PrismTheme::color` and `Palette::color` take `impl Borrow<ThemeToken>` | `theme.color(token::X)` and `theme.color(&token::X)` both work |
+| §3.8.2 `text.tertiary` | tertiary is for base and raised | the test encodes it: 4.5 or more on base and raised, **4.09 on `surface.high`** (a field), asserted under 4.5 on purpose | never essential text on a field |
+| §3.8.2 primary button "takes the pillar's color" | Save is amber in Materials | Feathers has one `FILL_ACCENT`; it is `accent.graph` (violet) for every panel. The gallery shows the amber Save; the real panels do not yet | prism-az1.29 (U4) |
+| §3.8.3 hit target 24 px and row 26 px | rows 26 in Comfortable | the virtual tables now use the density row (**26, were 20**), so a table of N rows is 6 N px taller and the Materials list pushes the details down (see the after picture); text is Inter 13 where it was Fira 13, wider by a few percent | the shell (U3) re-lays the panels; prism-az1.28 |
+| §3.8.5 density changes "apply" | a setting in `UiPrefs` | a change updates `PrismTheme`, `UiScale` and clears the atlases, but panels that exist keep the old density until rebuilt (nothing rebuilds them yet), and `.prism/theme.ron` is read at startup only | prism-az1.28 (U3) |
+| §3.8.3 `reduce_motion` "disables wire flow and inertia" | a setting | stored, applied to `PrismTheme::duration` (zero) and tested, but nothing animates yet, so nothing to disable | prism-az1.30 (U6) |
+| §4.2 category colors | 11 categories, header at 38% over `surface.high` | the header is that mix and the tokens for all 11 exist, but `header_color` keeps the old 7 groups of ops (input, constant, math, texture, flow, subgraph, output); the selected node border is `accent.graph` as specified; the selected wire is still white | prism-az1.30 (U6) |
+| "the look changes, the geometry does not" (canvas) | no geometry change | holds: `NODE_W`, `HEADER_H`, `ROW_H`, `PORT_R`, `BORDER` untouched; the canvas text uses the **default** density's sizes (`text_fixed`) so density never changes a node. Text sizes moved to the type scale (12.5 bold became 13 semibold, 11.5 became 12, 9.5 became 11 or 12 mono) | the picture is in `after_canvas.png` |
+| §3.8.4 "replace the PNG chevrons" | no PNGs | the chevrons and the cross that **Feathers' own widgets** draw (number input disclosure, menus, dialog close) are still PNGs, drawn from the Lucide paths (24 px, white, tinted by the text color) and registered at Feathers' paths. Everything of ours is the icon font | none; a font cannot be an `ImageNode` |
+| §7.2 UI debug overlay | hover shows name, `TestId`, size, hit area, token names | all of it; the card sits in the corner away from the hovered box, not at the pointer, and `TestId` shows only with the `testing` feature; hit area is the node's box and the card says `TOO SMALL` under the density's minimum for a `Button` or a `TabIndex` node | the box is the hit area until U2's controls have a larger hit region than their visible box |
+| `UiFontsPlugin` (U0) | unique | `is_unique() == false`: the theme plugin adds it and the U0 spike tests add it too; building twice is harmless. It also adds `FeathersPlugins` if they are missing | none |
+| `UiDriver` (U0) | Feathers and `create_dark_theme` | `PrismThemePlugin` (our theme, the fonts, `PrismTheme`) | the harness renders the real look |
+
+### Goldens
+
+No existing golden changed (`ui_driver`'s two crops, which draw with literal colors and Inter, are byte-compatible within the tolerance; the pixel goldens of the materials and the graph previews do not draw UI). **New:** `gallery_density_compact`, `_comfortable` and `_spacious` in `tests/golden/apple_m4_pro_metal/ui/` (360 px wide crops, `MaxDiff { max: 24, mean: 0.5 }`). The inspector's own panels have no golden yet (U3).
+
+### Gate
+
+`scripts/gate.sh` with `--base dff442a`: `none` fmt, tests (1,052), doctests, clippy and doc PASS; `inspector` tests (1,080), clippy, doc PASS; `inspector-2d` tests (1,114) and clippy PASS. Examples: `none` 32 of 34 (`storm_coast` and `firefly_meadow` fail at 200 iterations as before, PASS by hand with `PRISM_EXIT_AFTER=600`), `inspector` 6 of 6 and `inspector-2d` 2 of 2 PASS. `vfx_inspector` FAILED once in the `inspector` config straight after the 384 s test step (`spawners: ... the marker names ["glints.spawn", "glints.swirl"]`, the `params.tint` marker missing) and PASSED alone and in `inspector-2d`: a load flake of the frame-counted script, not seen before.
+
+### What remains
+
+Every item is a bead under prism-az1:
+
+| Bead | Session | What |
+|---|---|---|
+| prism-az1.28 | U3 | density, scale and theme changes rebuild the panels; settings UI; `theme.ron` reload; re-check the taller tables |
+| prism-az1.29 | U4 | the primary button, slider bar and tab stripe follow the panel's pillar |
+| prism-az1.30 | U6 | node categories from the library, hover border, selected wire, `reduce_motion` on flow and inertia |
+| prism-az1.31 | U7 | the preview cameras' clear color from a token or a setting (`prism_inspector_core`) |
+| prism-az1.32 | U2 | no literals in the spike fixtures, the grep test widened to examples and tests, every primitive in the gallery |
+| prism-az1.33 | U12 | the gallery at DPR 2 and UiScale 1.5 and 2.0, the no-clipped-text walker, a crop per pillar |
+| prism-az1.34 | post-v0.8.0 | a light theme |

@@ -133,8 +133,6 @@ colors! {
     FIELD_BG_EDIT = "field.bg.edit", "#14161c";
     /// A field's border at rest.
     FIELD_BORDER = "field.border", "#343a46";
-    /// The hand of a slider and the dim part of a tab.
-    FIELD_FILL = "field.fill", "#a78bfa";
     /// An overlay panel's border (the nodes overlay, the palette).
     OVERLAY_BORDER = "overlay.border", "#343a46";
     // ---- components: the node canvas --------------------------------------------------------------

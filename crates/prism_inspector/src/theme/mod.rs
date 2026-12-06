@@ -18,8 +18,8 @@
 
 pub mod colors;
 pub mod contrast;
-mod prefs;
-mod scale;
+pub mod prefs;
+pub mod scale;
 #[cfg(test)]
 mod tests;
 

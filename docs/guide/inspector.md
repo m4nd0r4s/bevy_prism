@@ -35,6 +35,16 @@ The panel is as tall as the window (it follows a resize). Each panel scrolls ver
 
 **Cost.** When closed, the inspector only collects errors (for the overlay). When open, in `grass` in release, the main world CPU time goes from 1.5 ms to 2.2–2.4 ms per frame. Per-job GPU timings stay enabled while it is open, which costs one compute pass per dispatch.
 
+### The look: theme, fonts, settings and the style gallery
+
+The inspector's look is one design system (`prism_inspector::theme`, `docs/ux-overhaul-proposal.md` section 3.8): color tokens (`prism.surface.raised`, `prism.text.secondary`, `prism.accent.materials`, ...), a type scale, spacing, radius, elevation, motion and three density modes. It is loaded into Feathers' `UiTheme`, so every Feathers widget (buttons, number inputs, menus) uses it too. Text is **Inter** (labels) and **JetBrains Mono** (numbers in columns); icons are **Lucide** drawn from an icon font (`prism_inspector::fonts::Icon`). They are embedded subsets (licenses in `NOTICE`) and replace Feathers' FiraSans, FiraMono and PNG chevrons.
+
+- **Settings** are `UiPrefs`, saved in `.prism/ui.ron` next to the project (`PRISM_UI_PREFS` points elsewhere): `density` (`Compact`, `Comfortable`, `Spacious`), `ui_scale` (0.75 to 2.0), `theme`, `reduce_motion` and a `key_map` name (a placeholder until the key maps arrive). A missing file means the defaults; `.prism/` is git-ignored.
+- **A theme file** overrides tokens: `.prism/theme.ron` (or `PRISM_THEME`) lists only what changes, for example `(name: "mine", colors: {"surface.base": "#101214"})`. The full default table is `crates/prism_inspector/src/theme/prism_dark.ron`; an unknown token or a bad hex is refused with a warning and the default theme stays.
+- **In code**, use a token, never a color literal (a test greps `Color::srgb` outside `theme/`): `ThemeBackgroundColor(token::SURFACE_RAISED)` follows the theme, `PrismTheme::color(token::TEXT_PRIMARY)` reads a color, `PrismTheme::text(TextRole::Body)` a font.
+- **The style gallery** shows all of it, with the three densities side by side: `cargo run -p prism_inspector --example style_gallery` (`S` cycles the UI scale, `D` the density, `M` reduced motion).
+- **`F9`** toggles the **UI debug overlay**: hover a control to see its entity, name, size, hit area against the density's minimum and the theme tokens it reads.
+
 ## 2. The panels
 
 ### Materials
