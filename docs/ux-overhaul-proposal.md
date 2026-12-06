@@ -1,0 +1,1047 @@
+# Proposal: a UX overhaul for the inspector stack and the node editor
+
+> Status: **proposal**, waiting for the author's decision (2026-12-06). Baseline: Prism 0.7.0 (tagged, shader graph) and Bevy 0.20.1 / Feathers 0.20.1. Sessions U0 to U12 below are proposals; none is implemented. Nothing here changes Rust code: this document and the mockups in [`docs/ux/mockups/`](ux/mockups/) are the whole deliverable of the design session.
+> Written against the code as of commit `3b3dbd2` (v0.7.0). File and line citations are to that tree; screenshots are cited by their path under `docs/img/`.
+> Mockups (static HTML, with PNG renders next to them): [`node_editor`](ux/mockups/node_editor.html), [`inspector_shell`](ux/mockups/inspector_shell.html), [`materials_panel`](ux/mockups/materials_panel.html), [`vfx_panel`](ux/mockups/vfx_panel.html), [`details_controls`](ux/mockups/details_controls.html), [`before_after`](ux/mockups/before_after.html).
+
+## 0. Summary and principles
+
+The author's verdict is that everything in Prism's tools is "a 6/10: it works and it's OK, but it should be much better". The audit in §1 scores every surface against eight heuristics and lands on a **mean of 5.7**: the verdict is accurate, and it is not evenly spread. Performance is the one heuristic that is good (8.0). Keyboard access is the worst (4.0). The two lowest surfaces are the GPU Graph panel (4.5) and the Nodes tab (4.8), which is the column that is supposed to support the node editor.
+
+The widgets are not the main problem. The three root causes are structural:
+
+| # | Root cause | Evidence |
+|---|---|---|
+| 1 | **One 560 px column does three jobs** (browse, edit, debug) for nine panels, so every panel is a long form. The node canvas is an overlay that still needs that column for 80% of its functions: properties, the selection's controls, settings, problems, code and the material sphere all live in the Nodes tab. | `panels/mod.rs:37` (`WIDTH = 560`), `:40` (`PANELS = 9`); [`shader-graph-editor-controls.png`](img/v0.7.0/shader-graph-editor-controls.png): the tab is about 2,400 px of form for a 4-node graph |
+| 2 | **There is no design language above Feathers' token set.** Sizes and colors are literals scattered through the widgets (62 `Color::srgb(..)` calls in `widgets/` and `panels/`, 32 of them in `node_canvas/sync.rs`), so panels look alike by accident, and the canvas is a mid-gray field with *darker* nodes on it, which is the wrong hierarchy for a node editor. | `widgets/style.rs:40` (`ROW = 20.0`), `node_canvas/sync.rs:267-293` (`header_color`), `node_canvas/mod.rs:444-458` (`type_color`) |
+| 3 | **The interaction layer is missing.** No tooltip, no context menu, no command palette, no undo outside the graph and the two editors, no empty or loading states, hit targets under 24 px, notes and labels edited in a side tab. | `docs/guide/inspector.md` §2 ("An inspector-wide undo stack was not built"); `panels/nodes/tools.rs:286` (note edited in the tab); [`inspector_errors.jpg`](img/phase-4/inspector_errors.jpg): an empty table of blank stripes |
+
+The proposal fixes them in this order: **a design system** (tokens, type, icons, density), **widget primitives** that every panel uses (a number field you can scrub, a property row with a reset arrow, tooltip, context menu, toast), **a new shell** (six grouped panels instead of nine tabs, a resizable column, a status bar, Cmd+K), and only then the panels, **the node editor first** (a real workspace: blackboard, selection inspector, main preview, minimap, quick-add v2, notes on the canvas).
+
+### 0.1 Seven principles
+
+| # | Principle | In practice |
+|---|---|---|
+| P1 | **Direct manipulation.** Edit the thing where you see it. | A value is edited in the node that shows it; a note or a group title is edited on the canvas (double-click), not in a tab; a number scrubs under the pointer; the preview orbits with a drag; a wire is cut with a stroke. |
+| P2 | **Discoverability.** Every action has a name, a tooltip and a place in the command palette. | No gesture exists only in the guide: each one is in a tooltip, a context menu or Cmd+K, with its shortcut shown. The `?` overlay lists the keys of the current panel. |
+| P3 | **Progressive disclosure.** Show ten things by default, ten more on request. | Details categories (first open, the rest folded, "modified" dot on a folded one); advanced settings behind "More"; node ports collapse to the connected ones; the 25 graph settings are four groups, not a list. |
+| P4 | **Speed and keyboard.** Anything reachable from Cmd+K; the 20 commonest in at most two keystrokes. | `Cmd+K` palette, `Ctrl+1..6` panels, `Tab` / `Space` quick-add, `/` focuses the panel's search, Blender and Unity key maps for the canvas (§4.9). |
+| P5 | **Feedback.** Every action answers within 100 ms, visibly, and never with a black square. | Hover, press, busy and done states on every control; compile state in the status bar and on the canvas; a thumbnail that has not drawn yet is a skeleton, and one that failed shows why (see prism-c9z.82); every error has a place, a reason and a next step. |
+| P6 | **Consistency.** One design system, one control per kind of value, one place for each thing. | The same number field in a material, a particle module, a node and a spawner; the same reset arrow; the same category header; the same pillar color for the same area everywhere. |
+| P7 | **Performance.** The UI is a tool inside a game: it pays for what is visible and nothing when closed. | Collapsed means not spawned; long lists are virtual; wire flow and the minimap are shader work, not entities; budgets in §7 are asserted by tests. |
+
+### 0.2 The ten changes, ranked by impact
+
+| Rank | Change | Why it ranks here | Section |
+|---|---|---|---|
+| 1 | **A real graph workspace**: blackboard (left), selection inspector (right), main preview with orbit and lighting presets, bottom drawer for Problems and Code, replacing the Nodes tab form. | It removes the single biggest pain: the editor's controls live in a 2,400 px form next to the canvas. | §4.6 |
+| 2 | **A design system** with tokens, a type scale, an icon font, density modes and Spectrum pillar accents. | Everything after it is cheaper and looks like one product; it is also the fix for the gray-field canvas. | §3.8 |
+| 3 | **Details control set**: scrubbable number fields with typed expressions, reset arrows, categories with search, favorites, copy and paste of values, edit-condition toggles. | Every panel but the GPU ones is a form of these; it is the largest quality jump per line of UI code. | §5.1, §6.4 |
+| 4 | **Node design and wire polish**: category headers, port shapes by type, collapse, mute, error badges that explain, curvature, type-colored wires, wire cutting, reroute dots, skeleton thumbnails. | The editor is the part of Prism people will judge it by. | §4.2, §4.3 |
+| 5 | **Quick-add v2**: Tab and Space, fuzzy with synonyms, recents, favorites, a docs pane, wire-drop with the connection preview. | It is the verb the author uses most while building. | §4.5 |
+| 6 | **A shell with six grouped panels, a resizable column, a status bar and a command palette (Cmd+K) with global search.** | Fixes the "9 cramped tabs", gives the keyboard a front door. | §3.1 to §3.4 |
+| 7 | **Interaction layer**: tooltips (with field docs from the schema), context menus, toasts with Undo, empty, loading and error states, an undo history panel. | P2 and P5 in one change; cheap once the primitives exist. | §3.4 to §3.6, §6 |
+| 8 | **Canvas feel**: pan and zoom inertia, zoom-to-cursor everywhere, a minimap, smart alignment guides, a Tidy auto-layout. | Large graphs (the 71-node rock) are navigable instead of tolerable. | §4.1 |
+| 9 | **Resource viewers that behave like RenderDoc and PIX**: a textures viewer with zoom, pan and pixel context, a GPU timing strip, a buffer viewer with formats and export, an errors triage list. | Brings the debug half of the stack up to the same level. | §5.3 to §5.8 |
+| 10 | **A VFX timeline and better curve and gradient editors** (lanes, loop handles, box select, tangent modes, a hand-check with a real mouse). | The VFX panel is the densest text page of the stack. | §5.10, §5.11 |
+
+### 0.3 What this proposal does not do
+
+- It does **not** change the headless model (`prism_inspector_core`). Every control stays a command message; the UI-less tests stay valid. New state (favorites, layout, density) is UI state stored beside it.
+- It does **not** replace Feathers (decision D3). It themes it, wraps it behind `widgets::controls` as today, and adds what is missing.
+- It does **not** propose free docking in the first pass (§3.1: resizable zones first, a dock tree as an optional last session).
+- It does **not** touch the website's "Spectrum" palette; it consumes its five pillar colors as accents.
+
+## 1. Audit
+
+### 1.1 Method
+
+Each surface was read in the code and judged on the screenshots listed with it, against eight heuristics scored 1 to 10 (5 = works but unremarkable, 7 = good, 9 = reference quality):
+
+| Heuristic | The question |
+|---|---|
+| **Hierarchy** | Can you tell, in one second, what the panel is, what is selected and what to do next? |
+| **Density** | Is the information per screen right for the task (not cramped, not sparse), with sensible hit targets? |
+| **Affordance** | Does each control look like what it does; are gestures discoverable? |
+| **Feedback** | Does every action answer visibly, and are busy, empty and error states designed? |
+| **Consistency** | Do the same things look and behave the same across panels? |
+| **Errors** | Are mistakes prevented, and are failures explained with a next step and undoable? |
+| **Keyboard** | Can the surface be driven without the mouse; are shortcuts discoverable? |
+| **Performance** | Does it stay responsive and cheap (measured numbers where they exist)? |
+
+A caveat on the evidence: the Phase 4 screenshots (`docs/img/phase-4/*.jpg`) are from v0.4 and are still in Portuguese (`Salvar como`, `herdar`, `Modo >`), so they under-represent the current UI; the v0.6.0 and v0.7.0 ones are current. The scores are judgments, not measurements; the performance column uses the numbers the G5 and G7 sessions measured.
+
+### 1.2 Scores
+
+| Surface | Hierarchy | Density | Affordance | Feedback | Consistency | Errors | Keyboard | Performance | Mean |
+|---|---|---|---|---|---|---|---|---|---|
+| Shell (column, tabs, debug bar) | 5 | 5 | 5 | 5 | 6 | 6 | 4 | 8 | **5.5** |
+| Materials | 6 | 5 | 6 | 5 | 6 | 6 | 3 | 8 | **5.6** |
+| Compute | 6 | 6 | 6 | 6 | 6 | 6 | 3 | 8 | **5.9** |
+| Buffers | 7 | 6 | 6 | 6 | 6 | 7 | 3 | 9 | **6.2** |
+| Textures | 6 | 6 | 5 | 6 | 6 | 7 | 3 | 8 | **5.9** |
+| GPU Graph | 4 | 4 | 4 | 4 | 5 | 5 | 3 | 7 | **4.5** |
+| Errors and overlay | 5 | 6 | 5 | 4 | 6 | 6 | 3 | 9 | **5.5** |
+| Nodes tab | 3 | 3 | 5 | 5 | 5 | 6 | 4 | 7 | **4.8** |
+| Node canvas | 6 | 5 | 6 | 6 | 6 | 6 | 6 | 8 | **6.1** |
+| Particles | 6 | 6 | 6 | 6 | 6 | 5 | 3 | 8 | **5.8** |
+| Curve editor | 7 | 6 | 7 | 7 | 6 | 6 | 6 | 8 | **6.6** |
+| Gradient editor | 7 | 6 | 7 | 7 | 6 | 6 | 6 | 8 | **6.6** |
+| VFX | 5 | 4 | 6 | 6 | 6 | 6 | 3 | 8 | **5.5** |
+| Debug bar, pixel inspector | 4 | 4 | 5 | 5 | 6 | 5 | 6 | 8 | **5.4** |
+| **Mean** | 5.5 | 5.1 | 5.6 | 5.6 | 5.9 | 5.9 | 4.0 | 8.0 | **5.7** |
+
+Reading the table: performance is high because the previous sessions measured and budgeted it (virtual tables, closed means free, one pipeline for all thumbnails). Keyboard is low everywhere except the canvas and the two editors, which were built key-first. The canvas (6.1) and the curve and gradient editors (6.6) are the best surfaces: they are the ones that were designed as interactions, not as forms.
+
+### 1.3 Shell: column, tabs, debug bar (5.5)
+
+Evidence: [`vfx_inspector_vfx_panel.png`](img/v0.6.0/vfx_inspector_vfx_panel.png), [`shader-graph-editor-built.png`](img/v0.7.0/shader-graph-editor-built.png), `panels/mod.rs`, `widgets/tabs.rs`.
+
+| Problem | Where | Effect |
+|---|---|---|
+| A fixed 560 px column, no resize, no collapse of the scene overlap | `panels/mod.rs:37` | At 1400 px it takes 40% of the window; at 1000 px it takes more than half. No way to widen it for the Buffers table or narrow it to watch the scene |
+| Nine flat tabs; the G5 deviation had to cut their padding from 10 to 7 px so VFX still fits | `panels/mod.rs:40`, shader-graph proposal "Deviations (G5)" | Tabs are text-only, equal weight, no icon, no badge (an Errors count, an unsaved dot) and no grouping: Compute, Buffers and Graph are one family, Particles and VFX another |
+| Tab labels are 13 px text on a 7 px by 5 px padding | `widgets/tabs.rs:62` | The click target is about 26 px high and as wide as the word |
+| The title row carries `F12 close · F5 mode`, the only hint of any shortcut | `panels/mod.rs:361` | Nothing else in the UI says a key exists (F6, F7, `Cmd+S`, `Space`, `N`) |
+| The debug bar is a text line at the bottom of the column: `Debug mode lit [Mode >] [NaN] [1st NaN] [×]` and a dim hint | screenshot bottom edge | It is the only global status surface, it is inside the column (so a narrow column crops it) and it shows neither the compile state, the dirty state nor the error count |
+| `size::ROW = 20` is the row height of lists and tables | `widgets/style.rs:40` | Below the 24 px comfortable hit target |
+| One font pair (FiraSans, FiraMono), sizes 11.5, 13 and 15, no weights between regular and bold | `widgets/style.rs:34-45` | Hierarchy has to come from size and dimness only; titles and labels look alike |
+
+### 1.4 Materials (5.6)
+
+Evidence: [`inspector_materials.jpg`](img/phase-4/inspector_materials.jpg) (v0.4), `docs/guide/inspector.md` §2, `panels/materials.rs` (762 lines).
+
+- **Four sliders per color** in the v0.4 screenshot (R, G, B, A, each a full-width bar); the current swatch plus hex plus "linear" is better, but the "linear" button still unfolds four unbounded numbers in place.
+- The **source tag** (`file`, `inherited from <parent>`, `default`, `code`) is dim text under the label, and "inherit" is a text button on the right. The reset is a button that is always visible, so it carries no information about whether the value differs; Unreal and Godot show the arrow only when it does.
+- The **list** shows `type` and `file` columns as monospace text, with truncation (`StandardMaterial StandardMaterial (código)` repeated four times in the screenshot): nothing tells apart two `StandardMaterial`s except an index.
+- **No search or filter** in the list or in the fields; a material with 30 params is a 30-row scroll.
+- **No undo** for param edits (the guide says so); a mis-drag on a slider is final unless you remember the old value.
+- The preview is **a 180 px sphere with a fixed light** (guide §7 limits): no orbit, no mesh choice, no background; it is the same scene the Nodes tab needs at a larger size.
+- "Save as materials/grass_inspector.mat.ron" is a long blue button: the primary action is a sentence.
+
+### 1.5 Compute, Buffers, Textures (5.9, 6.2, 5.9)
+
+Evidence: [`inspector_compute.jpg`](img/phase-4/inspector_compute.jpg), [`inspector_buffers.jpg`](img/phase-4/inspector_buffers.jpg), [`inspector_textures.jpg`](img/phase-4/inspector_textures.jpg), `panels/compute.rs`, `buffers.rs`, `textures.rs`, `widgets/virtual_table.rs`, `texture_view.rs`.
+
+| Panel | Problems |
+|---|---|
+| Compute | The 120-sample timing chart is a 40 px sparkline with no axis, no unit and no hover value; state is the word `ok` or `pausado`, not a badge; "Inspect thread" is a blue primary button next to a bare `thread x` field; the job list is eight fixed rows with blank stripes below the data. No timeline of the frame: the per-job `ms` column cannot tell you which job dominates (PIX's timing view is the reference) |
+| Buffers | The virtual table is the best control in the stack (1M rows with no cost, `widgets/virtual_table.rs`), but columns have fixed widths and clip (`prism_globals_w ?`, `swa` cut at the edge), there is no column resize, no copy of a row or a cell, no "go to row", no export, and the histogram is an unlabeled bar chart of the first `f32` field |
+| Textures | The viewer has **no zoom and no pan** (`widgets/texture_view.rs` has no pointer handling beyond the hover readout), so a 512 px atlas is a 270 px thumbnail; the readout is `(passe o cursor na imagem)` text below; channel toggles are tiny checkboxes with `R G B A` letters; exposure is a full-width slider; there is no fit, no 1:1, no checker toggle outside the A checkbox, no side-by-side compare, and no histogram. RenderDoc's texture viewer has all of them |
+
+### 1.6 GPU Graph (4.5)
+
+Evidence: [`inspector_graph.jpg`](img/phase-4/inspector_graph.jpg), `widgets/graph_view.rs`.
+
+The DAG is drawn in a fixed 300 px box with node boxes clipped at the right edge (`prism_instances::co…`, `material:grass#0`), and the layered layout puts the three consumers in one row that runs off the panel. Pan and zoom exist (`graph_view.rs:186-206`), but there is no fit button in the screenshot, no edge labels (RAW, WAR, WAW appear only as a count), no click-through to the job or the material, and the node text is truncated at about 14 characters. It is the lowest-scoring surface and the cheapest to fix, because the node canvas has already solved pan, zoom, culled wires and node boxes: the DAG should be a read-only mode of the same canvas.
+
+### 1.7 Errors and overlay (5.5)
+
+Evidence: [`inspector_errors.jpg`](img/phase-4/inspector_errors.jpg), [`inspector_error_overlay.jpg`](img/phase-4/inspector_error_overlay.jpg), `panels/errors.rs`.
+
+- **The empty state is an empty table with the header row and five blank stripes.** It says nothing: not "no errors", not that the collector is on.
+- Columns `origen / dono / mensagem / n` (v0.4 labels): the message column is clipped, there is no grouping by owner or by file, no filter by source (shader, pipeline, GPU, job), no copy, no "clear".
+- The only action is "Open …" in a detail card; a fix, when the model has one (the Problems list's "Set normal space: World"), exists in the Nodes tab only.
+- The toast overlay (top-left, five toasts, 10 s) covers the scene's top-left, has no severity icon, no dismiss, no Undo, and is Feathers-only (decision P4).
+
+### 1.8 Nodes tab (4.8)
+
+Evidence: [`shader-graph-editor-controls.png`](img/v0.7.0/shader-graph-editor-controls.png), [`shader-graph-editor-built.png`](img/v0.7.0/shader-graph-editor-built.png), `panels/nodes/mod.rs` (734), `panels/nodes/tools.rs` (1,097).
+
+The tab is a vertical stack of nine sections, none of which can be seen together:
+
+| Order | Section | Problem |
+|---|---|---|
+| 1 | graph list (6 rows, 3 columns: graph, kind, file) | the file column clips (`materials/graph_lights/lights/rim_standard.pgra`); no search, no recent, no thumbnail of the material |
+| 2 | status lines and **nine buttons in two wrapped rows** (`Open canvas`, `Save (Cmd+S)`, `Save as...`, `New graph...`, `Undo`, `Redo`, `Rescan files`, `Pause compile`, plus Convert to code and Publish as node) | undo and redo are buttons with a text count (`undo 5 · redo 0`) |
+| 3 | the selection's controls: `b 0.9`, `label`, `Show code`, `Frame` | the node's own controls appear *above* the 25 settings, then scroll away |
+| 4 | **Properties**: every property is a card of name, type, default, min, max | no blackboard, no drag onto the canvas, no "unused" filter, no category |
+| 5 | **Settings**: 25 rows (`model`, `blend`, `cull`, `double sided`, `prepass`, `shadows`, `oit`, `reads scene color`, `fog`, `depth write`, `depth test`, `render method`, `sort bias`, `clearcoat`, `anisotropy`, `transmission`, `subsurface`, `normal space`) | a flat list of 18 checkboxes and dropdowns; no groups, no search, no "modified" markers |
+| 6 | Problems | a virtual list; the empty state is `no problems` in dim text |
+| 7 | Code | a virtual list of every line, the selected node's lines marked |
+| 8 | Preview | the thumbnails switch, size, light direction as two blue sliders showing `51.300`, and the 140 px sphere |
+| 9 | Hide / Show buttons on each section title | necessary because the column is too small, and a sign of it |
+
+The "Hide" buttons exist because the column cannot hold the sections, which is the problem rather than the cure. Everything in rows 3 to 8 belongs next to the canvas, not in a sibling column (§4.6).
+
+### 1.9 Node canvas (6.1)
+
+Evidence: [`shader-graph-editor-built.png`](img/v0.7.0/shader-graph-editor-built.png), [`shader-graph-preview-chain.png`](img/v0.7.0/shader-graph-preview-chain.png), [`shader-graph-rock-canvas.png`](img/v0.7.0/shader-graph-rock-canvas.png), [`shader-graph-editor-groups.png`](img/v0.7.0/shader-graph-editor-groups.png), [`shader-graph-editor-palette.png`](img/v0.7.0/shader-graph-editor-palette.png), `widgets/node_canvas/`.
+
+**What is good, and must be kept.** The model is excellent: the whole interaction table of `docs/guide/inspector.md` (wire-drop search with a type filter, picking a wire up, double-click inserts a reroute, marquee, snap with `Alt` to disable, Cmd+C/X/V as RON, Cmd+G, one gesture = one undo step), CPU hit testing under scale, culled wires, a 175 ms debounced apply, and the measured cost (+0.22 to +0.31 ms at 200 nodes, `shader-graph-proposal.md` Deviations G5).
+
+**What costs it points.**
+
+| Problem | Evidence | File |
+|---|---|---|
+| The canvas background is a mid-gray (about `#4a4d55` in the screenshots) with dark nodes (about `#25262c`); nodes recede instead of lifting, and the 1-px dot grid is barely visible. In the rock screenshot the field reads as dirty, not as a workspace | all canvas screenshots | `sync.rs:559` (`Color::srgb(0.145, 0.15, 0.175)` body), `widgets/node_canvas/mod.rs` grid shader |
+| Node chrome: a 26 px header in five flat colors (output blue, input green, call purple, sampling pink, switch brown, everything else slate) with no icon and the same bold text for every node; the `Surface Output` node is a 400 px tall empty box with about 18 unlabeled port dots, so you cannot tell which port is `roughness` | `shader-graph-editor-built.png` (Surface Output) | `sync.rs:267-293`, `geom.rs:14-26` (`NODE_W 180`, `HEADER_H 26`, `ROW_H 24`) |
+| Port types are told apart by color only, with hues that are close (float green, vec3 yellow, int blue, vec2 cyan) and a 5 px radius; the hit radius is 11 px | `geom.rs:26-28`, `mod.rs:444-458` | color-blind unsafe, and hard to hit at zoom 0.5 |
+| The thumbnails are black in a real window (the bug being fixed in prism-c9z.82), and there is no state between "no tile yet" and "drawn": a missing tile is a blank | the author's report | `panels/nodes/preview.rs`, `node_canvas/sync.rs` |
+| No minimap, no alignment guides, no auto-layout; the 71-node rock opens with a layout that overlaps, which is why prism-c9z.72 exists | `shader-graph-rock-canvas.png` | |
+| Wires: a cubic Bezier of horizontal tangents (`wire_tangent`: half the gap, at least 60), one color per type, same width selected or not, no animation, no cut gesture. Long wires cross the whole canvas (`shader-graph-preview-chain.png`) | `geom.rs:335-342` | |
+| Notes and labels are edited **in the tab**, one line; group title and color too | `panels/nodes/tools.rs:286`, G6 deviations ("prism-c9z.64") | breaks P1 |
+| No tooltip on anything: the eye, `S`, `L`, `□`, the port dots, the badge, the `vec4 → vec3` conversion badge | all | |
+| No context menu (right click on empty canvas opens the palette, on a node nothing) | `gesture.rs:716` | |
+| Below zoom 0.4 a node is its title bar, which is right, but the title bar has no category color cue beyond the header fill, and no port count | `geom.rs:34` | |
+| The unwired `Surface Output` has no required-port markers, so a missing `base_color` is invisible until the Problems list | | |
+
+### 1.10 Particles, curve and gradient editors (5.8, 6.6, 6.6)
+
+Evidence: [`inspector_curve_editor.png`](img/v0.6.0/inspector_curve_editor.png), [`inspector_gradient_editor.png`](img/v0.6.0/inspector_gradient_editor.png), [`inspector_curve_tangents.png`](img/v0.6.0/inspector_curve_tangents.png), [`inspector_gradient_hdr.png`](img/v0.6.0/inspector_gradient_hdr.png), `widgets/curve_editor.rs` (2,434 lines), `gradient_editor.rs` (1,554), `panels/particles.rs` (931).
+
+- Particles fields are the same full-width blue slider bars as materials (`rise 2.400`, `swirl 4.000` ...): the bar fill says nothing when the range is arbitrary, and there is no reset or default.
+- The curve editor is strong: grid, labels, presets, keys, tangents, `Shift` snap, per-editor undo, copy and paste. Problems are **chrome and reach**: six preset buttons and `key 2/3 t value Delete key`, `range … to … Auto smooth` rows take 150 px under a 170 px plot; no zoom or pan of the plot (the automatic range is the only view control); no box select, no multi-key move; a curve you are not editing is a 24 px sparkline you cannot hover; **it has never been checked with a real mouse** (prism-9g0.24): the guide's behaviors are verified with scripted `PointerInput`, which is the same path but not the same hand.
+- The gradient editor has the same two issues: a stop list as handles under the strip, a color row for the selected stop (`#10FF6096`, `linear`) with no alpha stops row, and an HDR band that is a thin orange line.
+- Both editors fold in place inside a scrolling panel (design note in `curve_editor.rs:5`: "not a popover: it needs a wide plot"), so a long module scrolls past the plot while you edit a slider above it.
+
+### 1.11 VFX and the pixel inspector (5.5, 5.4)
+
+Evidence: [`vfx_inspector_vfx_panel.png`](img/v0.6.0/vfx_inspector_vfx_panel.png), [`vfx_inspector_vfx_diagnostics.png`](img/v0.6.0/vfx_inspector_vfx_diagnostics.png), [`vfx_inspector_vfx_picked.png`](img/v0.6.0/vfx_inspector_vfx_picked.png), [`vfx_inspector_spawners.png`](img/v0.6.0/vfx_inspector_spawners.png), [`inspector_pixel.jpg`](img/phase-4/inspector_pixel.jpg), `panels/vfx.rs` (2,322 lines), `panels/debug_bar.rs`.
+
+- The VFX page is eleven stacked sections (timeline, emitters, tracks, parameters, emitter types, modules, save-back, debug, collisions, events, GPU time per stage). In the screenshot the **emitter types** section is five lines of monospace text per type (`5 dispatches · 2 instances (0 culled) · slices 2/4 / 544 live · 544 drawn`); numbers that deserve a sparkline and a unit are prose.
+- The **timeline is a raw slider** whose label is `0.28333023`, next to a separate `0.30 s / 4.00 s` text; Restart, Pause, Step +0.1 s are buttons; the loop range is two number fields and a checkbox. There are no lanes: emitters and tracks are listed below with `solo` and `mute` checkboxes and `277 live` text instead of a timeline you can read.
+- `Save .vfx.ron` is a blue primary button that stays blue whether anything is dirty; "saved: the file is what the effect plays" is dim text below it.
+- The pixel inspector is a text readout in the debug bar (the fragment count, the material, `base_color`, `roughness`, `lit`); there is no pixel context (the 5 by 5 neighborhood, RenderDoc's pixel context), no history of the pixel through passes, and the click-to-select is the only way to know the feature exists.
+
+## 2. References
+
+What follows is what each tool does well and the **one concrete pattern** Prism should take from it. Facts were read in the linked documentation (web search, July 2026 state of the docs; versions differ, so the key is quoted from the manual page named). Three items are marked *(not verified in docs)*: they come from the author's and the researcher's use of the tool and should be checked before the session that depends on them.
+
+### 2.1 Node editors
+
+| Tool | Does well | Pattern to borrow | Source |
+|---|---|---|---|
+| **Unity Shader Graph** | Three movable panels, each with a toggle: **Blackboard**, **Graph Inspector**, **Main Preview** (`Shift+1/2/3`). The Graph Inspector shows settings for whatever is selected, with Node Settings and Graph Settings as two tabs. Node previews are toggled per node (`Ctrl/Cmd+T`) or collapsed all at once from the context menu. Sticky notes and groups from the context menu. | The **workspace layout**: blackboard left, inspector right, a floating main preview, each toggled by a key. The inspector is *one* panel whose content follows the selection (node, group, note, graph). | [Shader Graph Window](https://docs.unity3d.com/Packages/com.unity.shadergraph@17.0/manual/Shader-Graph-Window.html), [Keyboard shortcuts](https://docs.unity3d.com/Packages/com.unity.shadergraph@17.0/manual/Keyboard-shortcuts.html), [Graph Inspector](https://docs.unity3d.com/Packages/com.unity.shadergraph@12.0/manual/Internal-Inspector) |
+| Unity Shader Graph, **Create Node menu** | `Space` or right click opens it; a search bar with **predictive text accepted with `Tab`**, matches highlighted, synonyms from industry terms. Dragging an edge from a port into empty space opens a **contextual menu filtered by the edge's data type**, and lists every port that matches; double-clicking a port's name adds the node already connected. | Quick-add v2: synonyms in the match, highlighted matches, `Tab` to accept the completion, the wire-drop list showing **which input** will be connected (Prism's wire-drop already filters by type, the port choice is the gap). | [Create Node Menu](https://docs.unity3d.com/Packages/com.unity.shadergraph@17.4/manual/Create-Node-Menu.html) |
+| **Unity VFX Graph** | A **Blackboard** that lists exposed properties with a green dot; per-instance overrides on the component; Property nodes are operators that read the blackboard; the blackboard floats independent of canvas zoom and offers "select unused properties". | Blackboard rows with an **exposed dot**, "select unused" and drag-to-canvas for a Property node. The "per-instance override" idea is Prism's material override. | [Blackboard](https://docs.unity3d.com/Packages/com.unity.visualeffectgraph@17.3/manual/Blackboard.html), [Properties](https://docs.unity3d.com/Packages/com.unity.visualeffectgraph@17.3/manual/Properties.html) |
+| **Unreal Material Editor** | Preview viewport with a realtime toggle and a mesh picker (cylinder, sphere, plane, cube, or a static mesh) whose choice is **saved with the asset**; *Start Previewing Node* shows one node on the mesh; **All Node Previews** with Live Update and a key to force refresh; comment boxes that are nested, colored in the details panel and renamed by double-click; reroutes inserted by **double-clicking a wire** and named reroutes. | Save the preview mesh and light choice **in the file's editor state**, not only the session (prism-c9z.68 already asks for it). Comment boxes **renamed on the canvas by double-click**. Prism's wire double-click already matches. | [Material editor UI](https://dev.epicgames.com/documentation/unreal-engine/unreal-engine-material-editor-ui), [Previewing](https://dev.epicgames.com/documentation/unreal-engine/previewing-and-applying-your-materials-in-unreal-engine), [Organizing a material graph](https://dev.epicgames.com/documentation/unreal-engine/organizing-a-material-graph-in-unreal-engine) |
+| **Unreal Niagara** | A **System Overview** (pan and zoom graph with compact stacks), a **Timeline**, a **Selection** panel with the stack of the selected thing, a **Parameters** panel whose entries drag onto modules, a **Scratch Pad** for local reusable modules. | The shape of the **VFX panel**: overview and timeline on top, the selected thing's stack below, parameters as a draggable list. Scratch pad = Prism's subgraph "publish as node". | [Editor UI reference](https://dev.epicgames.com/documentation/unreal-engine/editor-ui-reference-for-niagara-effects-in-unreal-engine) |
+| **Godot VisualShader** | Port **colors by type** (scalar gray, vector purple, boolean green); dragging a connection into empty space creates a node and connects its **default input port** (`get_default_input_port`); a per-node preview port (`output_port_for_preview`); an Expression node. | A `default_input` hint in the node library metadata, so wire-drop connects the *right* port without asking. | [Using VisualShaders](https://docs.godotengine.org/en/stable/tutorials/shaders/visual_shaders.html) |
+| **Blender node editor** | **Ctrl+RMB drag cuts links**; `M` mutes a node so its links pass through unchanged; **Alt+drag** detaches all links of a node; `Ctrl+H` collapses unconnected sockets; a per-node **preview toggle** (material-ball icon in the header). Shift+A is a type-to-search add menu *(not verified in docs)*; frames and reroutes (Ctrl+J, Shift+RMB) *(not verified in docs)*. | **Cut stroke**, **mute as pass-through**, **hide unconnected ports**, **detach**. Blender's bindings are the reference for the "Blender key map" (§4.9). | [Editing nodes](https://docs.blender.org/manual/en/4.4/interface/controls/nodes/editing.html) |
+| **Blender Node Wrangler** | **Preview Node Output** (`Ctrl+Shift+LMB` in shader editors) connects the clicked node to the output for viewing; **Lazy Connect** (`Alt+RMB` drag from node to node) picks the best matching sockets by name, type and whether they are free; Shift+Alt opens a menu for the exact sockets. | `Ctrl/Cmd+Shift+click` on a node previews it on the **main preview** (Prism's "Preview node" button, moved to a gesture); **lazy connect** as drag from node body to node body. | [Node Wrangler](https://docs.blender.org/manual/en/4.1/addons/node/node_wrangler.html) |
+| **Houdini** | **Flags** on nodes (display, template, bypass, ...); the template flag shows a node's geometry in the viewport even when the display flag is off; **Ctrl-click a parameter label reverts it** to default. | A **"pin to preview"** (template-like) so a second node's thumbnail stays enlarged while another is the main preview; **Ctrl-click a label resets** (a shortcut for the reset arrow). | [Node flags](https://www.sidefx.com/docs/houdini/network/flags.html), [Parameters](https://www.sidefx.com/docs/houdini/network/parms.html) |
+| **Substance 3D Designer** | Double-click a node to show its output in the **2D view**; a node context menu sends outputs to the **3D view** material; node thumbnails are cached per node (with a "clear thumbnails" command); parameters are **exposed** by a single or a multi-expose dialog and are the only controls other tools see. | **2D/3D views** as two places to put a node's output: the thumbnail (cached, with a stale marker) and the main preview. **Multi-expose** dialog = "promote several constants to properties" in one go. | [2D view](https://helpx.adobe.com/substance-3d-designer/interface/2d-view.html), [Exposing a parameter](https://helpx.adobe.com/substance-3d-designer/substance-compositing-graphs/manage-parameters/exposing-a-parameter.html) |
+| **TouchDesigner** | **Viewer flag**: the operator's output drawn *inside* the node; **Viewer Active** makes that viewer interactive; **bypass** shows a large red arrow over the viewer; flags are binary states, not parameters, and toggling one does not cook. | A node's thumbnail is also **interactive** (click selects the preview target; later, drag to pan a texture node's view); a bypass/mute that is **unmistakable** (a hatch over the whole node). | [Flag](https://derivative.ca/UserGuide/Flag), [Viewer Active](https://wiki.derivative.ca/Viewer_Active), [Bypass Flag](https://derivative.ca/UserGuide/Bypass_Flag) |
+| **React Flow** | The `helper-lines` example: collect anchors (node edges, centers), find the closest horizontal and vertical match within a threshold, pull the dragged node onto it and draw a guide; a **MiniMap** component whose viewport rectangle is pannable and zoomable. | **Smart guides** (§4.1) as the same algorithm on the node rectangles in canvas units, a **minimap** with a draggable viewport rectangle. | [Helper lines](https://reactflow.dev/examples/interaction/helper-lines), [MiniMap](https://reactflow.dev/docs/api/components/minimap) |
+| **Rete.js** | Features are **plugins**: minimap, context menu, connection, and an **auto-arrange** plugin built on elkjs with an animated applier. | Auto-layout as a **separate, testable pass** applied as one undo step with an animation (§4.1, `prism_nodes::edit::layout`). | [Plugins](https://rete.readthedocs.io/en/latest/Plugins/), [Auto arrange](https://www.npmjs.com/package/rete-auto-arrange-plugin) |
+| **ComfyUI** | A node **search box with fuzzy search and a node preview** (frontend 1.1.0); `Ctrl+G` groups; **double-click a group title edits it**; nested groups; group borders snapped to the grid; a minimap (0.3.51); a pan mode on `Space`. | The **docs/preview pane in the search box**; group title edited on the canvas; groups snapped to the grid. | [Frontend releases](https://github.com/Comfy-Org/ComfyUI_frontend), [0.3.51 notes](https://blog.comfy.org/p/comfyui-035-frontend-updates) |
+
+### 2.2 Inspectors and panels
+
+| Tool | Does well | Pattern to borrow | Source |
+|---|---|---|---|
+| **Unreal Details panel** | **Categories** declared by the property's metadata; a **Search Details** box that filters; advanced properties behind an expander; a **reset-to-default indicator** on modified properties; **favorites** at the top (experimental); **edit conditions**: a property is disabled (or hidden) unless another is true, with an inline toggle variant. | The full Details control set (§5.1): categories from the schema, search, advanced expander, reset arrow, favorites, and edit conditions for settings like "masked cutoff only when blend = Masked". | [Details panel](https://dev.epicgames.com/documentation/unreal-engine/level-editor-details-panel-in-unreal-engine), [Edit conditions](https://dev.epicgames.com/documentation/unreal-engine/edit-conditions-for-properties-in-the-details-panel-in-unreal-engine) |
+| **Godot Inspector** | A **filter box** and a tool menu with **Expand Non-Default** (open only sections whose values differ), favorites at the top for every object of the class, a **revert icon**, right-click: copy and paste value, copy property path, **open the property's documentation**. | "Expand modified" as the default state of a re-opened panel; "Copy path" and "Docs" in the field context menu; docs from the schema's `///` comments (prism-9g0.45). | [Inspector dock](https://docs.godotengine.org/en/stable/tutorials/editor/inspector_dock.html) |
+| **Blender properties** | Number fields: **drag**, `Ctrl` snaps to steps, `Shift` is precision, `Ctrl+Wheel` steps, **math expressions** (`3*2`), triangles to step; color fields: split half without and half with alpha over a checker, drag-and-drop between color fields, **hover shows hex, RGBA and HSVA**. | The number field behavior contract (§6.4) copied almost verbatim; color field with a split alpha swatch and a hover tooltip carrying hex and linear values. | [Input fields](https://docs.blender.org/manual/en/4.2/interface/controls/buttons/fields.html) |
+| **Unity Inspector and UI Toolkit** | Foldouts with a persisted state, per-property context menu (copy, paste, reset), debug view of the UI tree. *(Inspector details not verified in docs this session; the UI Toolkit Debugger search found nothing.)* | A dev-only **UI debugger overlay** (hover shows entity name, node size, test id) is a cheap win for the people who build panels (§7). | no verified source |
+| **RenderDoc** | **Texture viewer** with a pixel context panel and a **pixel history** button that lists every modification of a pixel up to the event; mesh viewer with pre- and post-VS views; **buffer viewer with a custom format** (HLSL-lite syntax) and CSV export. | Textures: zoom, pan, pixel context, channel solo. Buffers: a format row, export. A pixel inspector that shows the pixel **through the passes** of Prism's graph. | [Texture viewer](https://renderdoc.org/docs/window/texture_viewer.html), [Pixel history](https://renderdoc.org/tips/17), [Mesh viewer](https://renderdoc.org/docs/window/mesh_viewer.html) |
+| **PIX** | Timing captures with CPU and GPU lanes on one timeline; start- and end-of-pipe timestamps; sequential versus circular capture. | A **frame strip** in Compute: each job a bar on a shared time axis, colored by stage, instead of a number column (§5.3). | [Timing captures](https://devblogs.microsoft.com/pix/timing-captures/), [GPU captures](https://learn.microsoft.com/en-us/windows/win32/direct3dtools/pix/pix-gpu-captures) |
+| **bevy_inspector_egui** | Reflect-driven: every `Reflect` type gets a UI for free; `InspectorOptions` give min and max; resource, world and entity inspectors. | The lesson is the trade: free UI is generic. Prism's schema (`MatType`, `ParticleModule::fields`) is the same idea with *more* metadata (ranges, docs, groups, ui hints), which is what lets Prism's panels be better than reflected ones. | [docs.rs](https://docs.rs/bevy-inspector-egui) |
+| **Bevy Editor prototypes and Feathers** | Feathers' look is "designed to match the planned Bevy Editor"; the editor project keeps a Design Book and a public Figma file and is explicitly a prototype. | Stay aligned: **theme through Feathers tokens** and keep widgets behind `widgets::controls` (D3) so a future official editor look is a theme swap, not a rewrite. | [bevy_editor_prototypes](https://github.com/bevyengine/bevy_editor_prototypes), [Feathers gallery](https://bevy.org/examples/ui-user-interface/feathers-gallery/) |
+
+### 2.3 General polish
+
+| Tool | Does well | Pattern to borrow | Source |
+|---|---|---|---|
+| **Linear** | `Cmd+K` runs any action or jumps to any page by typing its name; `/` opens search across the workspace; the menu appears **near the element that opened it** and is **contextual** (acts on what is selected). | The palette is a **front door with context**: commands that act on the selected node, material or effect are listed first; `/` focuses search. | [Navigating Linear](https://linear.app/enablement/guide/navigating-linear), [Contextual command menu](https://linear.app/changelog/2019-10-07-contextual-command-menu) |
+| **Command palette practice** | A blank palette shows **recents and common actions**; a no-match offers a next step; **latency undermines the palette**; keep search (find a thing) apart from commands (do a thing); build keyboard, focus and announcements in from the first version. | Palette rules in §3.3: empty state with recents, no dead-end, one fuzzy matcher shared with quick-add, a 1 ms budget. | [Superhuman](https://blog.superhuman.com/how-to-build-a-remarkable-command-palette/), [Retool](https://retool.com/blog/designing-the-command-palette) |
+| **Figma** | Red **smart guides** appear while dragging and snap objects to others' edges and centers; a modifier suspends snapping (user reports) *(official docs not reached in search)*. | Smart guides as accent-colored 1 px lines and a hold-key to suspend (Prism already has `Alt` for the grid snap). | [Figma forum thread on guides](https://forum.figma.com/report-a-problem-6/ctrl-hotkey-not-working-to-disable-smart-guides-and-all-snapping-56373) |
+
+### 2.4 What the references agree on
+
+Seven patterns recur in every serious tool and are all absent from Prism today: a **type-to-search add menu that is also reached by wire-drop**, a **blackboard** (or parameters panel), a **selection-driven inspector**, a **preview in the node and a bigger one on the side**, **reset to default shown only when different**, **right-click everywhere**, and a **keyboard route to everything**. The proposal below is mostly the list of how to build those on Feathers.
+
+## 3. The new shell
+
+### 3.1 Layout: resizable zones, not free docking
+
+**What Feathers and `bevy_ui` 0.20.1 actually give us**, checked in `bevy_feathers-0.20.1`, `bevy_ui_widgets-0.20.1`, `bevy_ui-0.20.1`, `bevy_ui_render-0.20.1` and `bevy_text-0.20.1` (and consistent with the G0 spike, `docs/spikes/shader-graph.md`):
+
+| Need | State in 0.20.1 | Consequence |
+|---|---|---|
+| Flex layout, absolute positioning, `Overflow` clipping, `ZIndex` | yes (`bevy_ui`) | zones and drawers are plain `Node`s |
+| **Splitter / resizable panes** | **no widget** | Build one: a 4 px `Node` handle that listens to `PointerDragStart/Drag/DragEnd` and writes a `Node.width` or `height`; resize cursors exist (`EntityCursor` over `bevy_window::SystemCursorIcon`). About 150 lines, no blocker |
+| **Docking** (drag a tab into another zone, split on drop, tear-off) | **no** | Not a few lines: drop-zone hit testing, a layout tree with serialization, per-panel minimum sizes, and multi-window for tear-off (device recovery and a second UI camera, deferred by the G proposal question 5). Cost estimate: three sessions. **Not recommended first** (§3.1 table below) |
+| **Tooltip** | **no widget**; `bevy_ui_widgets::popover` documents itself as "positioning of popups, tooltips and other popover UI elements" | Build `Tooltip` on `Popover` (delay, one shared entity). The positioning, flipping and clamping are done |
+| **Context menu** | `FeathersMenu` and `bevy_ui_widgets::menu` (`MenuFocusSystem`) exist; the right-click trigger and placement at the pointer do not | A `ContextMenu` primitive: open on secondary press or the Menu key, place with `Popover`, entries as `FeathersMenuItem` |
+| Tabs | `bevy_ui_widgets::tabs` (`TabList`, `Tab`, `SelectedTab`) exists; the inspector uses its own `widgets/tabs.rs` | Migrate to the widget (keyboard arrows and roles for free) when the new tab strip is built |
+| Focus ring | `FocusIndicator` and `FocusWithinIndicator` draw an `Outline` from the `FOCUS_RING` token (`feathers/src/focus.rs`) | The focus ring is a theme token, not new code |
+| Theme | `UiTheme` with `ThemeProps` (token to color map), `SurfaceLevel` (`Base`, `Higher`, `Highest`, `Floating`) and 183 tokens (`feathers/src/tokens.rs`) | Our design tokens are a `ThemeProps` that replaces the dark theme; new tokens are `ThemeToken::new_static("prism.*")` |
+| Icons | `display::icon` is a 14 px `ImageNode` tinted by the text color; `assets/icons` ships only `chevron-down` and `chevron-right` | An icon **font** is cheaper and crisper (§3.8.4) |
+| Multi-line text | `EditableText` has `visible_lines` and `allow_newlines` (`bevy_text/src/editing.rs:151-156`) | Notes can be edited on the canvas, multi-line, with the same widget as a single-line field |
+| Shader time in UI materials | `ui_material_pipeline.rs:197` binds `GlobalsUniform` (time) | **Wire flow animation costs no per-frame CPU**: the wire shader reads time itself |
+| Box shadow, border radius, gradients, `Outline` | yes (`bevy_ui_render`: `box_shadow`, `gradient`) | Elevation (§3.8.3) is real |
+| Text under zoom | A scaled bitmap (G0 spike) | Zoom stays capped (0.25 to 2, 3 on retina) and nodes collapse below 0.4, as today |
+| Window manager, OS menus, native file dialogs | no | Out of scope |
+
+**Options.**
+
+| Option | What it is | Cost | Verdict |
+|---|---|---|---|
+| A. Better fixed layout | Same overlay column, redesigned content, no resize | S | Cheap and not enough: width is the first complaint |
+| **B. Resizable zones (recommended)** | The column becomes a **right zone** with a splitter (width 360 to 960, **default 520**, presets 420, 520, 720, "maximize panel"), an optional **bottom drawer** (Problems, Code, Timeline, History; height resizable; collapsible), and in the graph workspace a **left zone** (blackboard). Panels are placed by the shell, not by the user | M | Does what docking is wanted for 90% of the time (more room when needed) with a fixed set of arrangements that can all be tested |
+| C. Free docking | A dock tree: split, tab groups, drag tabs between zones, saved layouts | L (3 sessions) | **Optional last session (U13)**, only if after U12 the author still misses it; the zones of B are written as a `Zone` tree so C is an extension, not a rewrite |
+| D. Separate OS window for the editor | A second window with its own UI camera | L, with device recovery and multi-window | Deferred (shader-graph proposal §9 question 5) |
+
+**The scene and the zones.** Today the scene is drawn full window and the column overlaps its right 560 px. Zones can keep that (an overlay) or inset the camera viewport. **Recommendation: overlay by default**, with a setting "Inset the scene viewport" (default off) that sets the main camera's `Viewport` to the free area. It is off by default because examples position their own cameras and the pixel inspector maps clicks to the camera's target; open question in §10.
+
+**The shell, to scale** (1400 px window, defaults):
+
+```
+┌──────────────────────────────────────────────────────┬─────────────────────────────┐
+│                                                      ▏ Prism ▸ Materials ▸ rock    ⌘K│  header 36
+│                                                      ▏ ▣ Mat  ◧ Tex  ▤ Compute  ◈ Nodes  ✦ VFX  ⚠ │  tab strip 38
+│            the scene (full window, as today)         ▏ ─────────────────────────────│
+│                                                      ▏  panel content (Details,     │
+│                                                      ▏  lists, viewers)             │
+│                                                      ▏                              │
+│                                                      ├─────────────────────────────┤
+│                                                      ▏ drawer (Problems · Code · …) │  resizable, collapsible
+├──────────────────────────────────────────────────────┴─────────────────────────────┤
+│ status bar 24: view mode · selection · compile · errors · frame ms            🔔 ⚙ │
+└─────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+Mockup: [`inspector_shell.html`](ux/mockups/inspector_shell.html) ([render](ux/mockups/inspector_shell.png)): the 520 px zone, the six tabs, the Cmd+K palette open over the scene with the contextual group on top, the resize handle and the status bar. A before and after of every mockup is in [`before_after.html`](ux/mockups/before_after.html) ([render](ux/mockups/before_after.png)).
+
+### 3.2 Navigation and tabs
+
+Nine flat tabs become **six grouped panels**, each with an icon, a pillar accent, a badge slot and (where there are siblings) a segmented sub-tab:
+
+| Group (pillar color) | Replaces | Sub-tabs | Badge |
+|---|---|---|---|
+| **Materials** (materials `#fbbf24`) | Materials | none (list on the left of the column when wide, a popover list when narrow) | unsaved dot |
+| **Textures** (tools `#34d399`) | Textures | none | none |
+| **Compute** (compute `#38bdf8`) | Compute, Buffers, Graph | *Jobs* · *Buffers* · *Dependencies* | jobs in error |
+| **Nodes** (graph `#a78bfa`) | Nodes | *Graphs* (list) · opens the **graph workspace** (§4) | unsaved dot, problem count |
+| **VFX** (VFX `#f472b6`) | Particles, VFX | *Effects* · *Modules* | unsaved dot |
+| **Problems** (tools `#34d399`, red when non-empty) | Errors | none | count |
+
+Rules: the active tab has a 2 px bottom bar in its pillar color and the panel header carries a 3 px accent stripe, so the area you are in is readable from across the room; `Ctrl+1..6` switch; `Ctrl+Tab` cycles; labels show on **every** tab at 520 px or more (the mockups fit all six, with a badge on three); between 400 and 520 px only the **active** tab keeps its label; below 400 px the strip is icons only, with the labels as tooltips; the **breadcrumb** (`Prism ▸ Compute ▸ Buffers ▸ Blade`) is clickable and shows the selection path; the last panel and sub-tab are remembered per project. The Debug bar's functions move to the status bar and the palette (§3.7).
+
+### 3.3 Command palette (Cmd+K) and global search
+
+**Behavior.** `Cmd+K` (`Ctrl+K` elsewhere) opens a 560 px floating palette centered over the window; `Esc` closes; `↑↓` move; `Enter` runs; `Tab` completes; `Shift+Enter` runs and keeps it open. Contextual first, as Linear does: with a node selected, "Delete node", "Mute", "Preview" are on top. Empty state shows **recents and the 8 most used**, never a blank box. A no-match row says what to try (`No command "x". Search all panels?`).
+
+| Part | Contents |
+|---|---|
+| **Commands** | `Command { id, title, keywords, scope, shortcut, enabled(world), run(world) }` registered by each panel (a registry resource, `CommandRegistry`). Scopes: global, panel, canvas, selection. Most `run`s just **write the message the control would write** (`InspectorCommand`, `NodesPanelCommand`, `VfxPanelCommand`), so there is one code path and the headless tests already cover it |
+| **Navigate** | Panels and sub-tabs; every material, job, buffer, texture, graph, VFX player; **nodes of the open graph** and properties; the current errors |
+| **Settings** | Density, theme, UI scale, key map (Blender or Unity), thumbnails on or off, snapping |
+| **Fuzzy** | The matcher of `prism_nodes::edit` (the palette's, 338 entries today) is promoted to a shared `prism_inspector_core::fuzzy` so quick-add, the palette and every list filter agree; budget 1 ms for 2,000 entries |
+| **Keys on rows** | The shortcut is shown on the right in a `kbd` pill; a row without a shortcut shows its panel in the pillar color |
+| **Arguments (v2)** | Commands that need one (`Set tint to…`) open a second step in the same palette; not in the first cut |
+
+A short list of the first commands (about 80 in all; the ones that do not exist as shortcuts today are where the value is):
+
+| Command | Shortcut | Replaces |
+|---|---|---|
+| Toggle inspector | `F12` | same |
+| Next view mode / View mode: Lit, Base color, Normals, Overdraw, NaN, Material id | `F5` | the Mode button |
+| Toggle NaN detector / Go to first NaN | `F6` / `F7` | the NaN and 1st NaN buttons |
+| Open panel: Materials … Problems | `Ctrl+1..6` | tab clicks |
+| Save / Save as… / Save all | `Cmd+S` / `Cmd+Shift+S` / | three buttons |
+| Undo / Redo / Show history | `Cmd+Z` / `Cmd+Shift+Z` / `Cmd+Alt+Z` | two buttons |
+| New graph… / Open graph… / Rescan files | `Cmd+N` / `Cmd+O` | three buttons |
+| Node: Add (quick-add) / Mute / Collapse / Preview / Group / Tidy / Frame all | `Tab`, `M`, `H`, `P`, `Cmd+G`, `Shift+T`, `A` | the canvas header buttons |
+| Pause compile / Flush compile | | the checkbox |
+| Pause job / Resume / Step 1 frame | `P` / `R` / `.` in Compute | three buttons |
+| Pick particle / Freeze its player / Release | `K` in VFX | three buttons |
+| Copy value / Paste value / Reset to default | `Cmd+C` / `Cmd+V` / `Backspace` over a field | none today |
+| Show shortcuts | `?` | none |
+
+### 3.4 Tooltips
+
+One `Tooltip` entity for the whole UI (not one per widget), positioned by `Popover`. Rules: **500 ms** to show, **150 ms** for the next one within 1 s, instant while a key is held (`Alt`); hidden on press, drag, scroll or `Esc`; **also shown on keyboard focus** after 500 ms; never covers the control it describes; max 320 px wide.
+
+Content is **title, one sentence, a `kbd` pill if there is a shortcut, and a docs link when there is one**. For fields the sentence comes from the schema: `///` doc comments on `#[derive(SurfaceMaterial)]` and `ParticleModule` fields flow into `fields()` (this is prism-9g0.45, "field docs and a serde description in the schema", an existing bead that this proposal makes load-bearing). A tooltip on a port carries its type and, when connected, the type of the value that arrives (`vec4 → vec3`); on a problem badge it carries the message and the fix.
+
+### 3.5 Context menus
+
+One `ContextMenu` primitive (§3.1) with entries `{ icon, label, shortcut, enabled, checked, submenu, run }`. Right click, long press or the Menu key (`Shift+F10`) opens it **at the pointer**, clamped to the window, keyboard navigable, closed by `Esc` or an outside click.
+
+| Over | Entries |
+|---|---|
+| A **field** | Copy value · Paste value · Reset to default · Reset to file / Reset to inherited · Copy path · Add to favorites · Documentation |
+| A **node** | Rename · Duplicate · Delete · **Mute** · Collapse · Show preview · Preview on main preview · Group · Promote constants to properties · Show code · Documentation |
+| A **port** | Disconnect · Add node connected… (opens quick-add filtered) · Promote to property · Hide if unconnected |
+| A **wire** | Insert reroute · Delete · Select chain · Show type |
+| **Empty canvas** | Add node… · Paste · Add note · Add group from selection · Tidy · Frame all · Show minimap |
+| A **list row** | Open · Select in scene · Reveal file · Copy path · Save · Revert |
+| A **timeline lane** | Solo · Mute · Set loop range here · Reset |
+| A **curve key** or **gradient stop** | Linear · Smooth · Step · Hermite · Delete · Copy · Paste |
+
+### 3.6 Notifications and toasts
+
+The error overlay (top-left, five toasts, 10 s, `docs/guide/inspector.md` §3) becomes a **notification center**:
+
+- Toasts appear **bottom-right above the status bar** (not over the scene's top-left), at most 3 visible, each with a severity icon, a title, one detail line, and **actions** (`Open`, `Undo`, `Copy`, `Fix`).
+- Severity decides lifetime: info and success auto-dismiss in 4 s; warnings in 8 s; **errors stay until fixed or dismissed**, with a count when they repeat (the current dedupe is kept).
+- Progress toasts for work with an end (`Applying graph… 175 ms`, `Saving…`) turn into a success line and disappear.
+- A bell in the status bar opens a popover with the last 50, grouped by day, filterable by severity; a "do not disturb" setting silences info and success only.
+- Everything a toast says is also a `ShaderError` or an `ErrorLog` entry; the toast is a view, as now.
+
+### 3.7 Undo history panel and the status bar
+
+**Undo.** Today `History<T>` is per editor (100 steps, a gesture is one step) and the Materials panel has none. The design: a **`UndoStack` per scope** (graph, material params, spawners, curve, gradient) behind one resource, every entry with a **label** (`Set tint`, `Move 3 nodes`, `Connect Mul.out → Surface.base_color`) and a scope. The **History panel** (a drawer tab, `Cmd+Alt+Z`) lists the active scope's entries with the current position marked; clicking one jumps there (multi-undo). Material params get an undo cheaply because `InspectorCommand::SetParam` is already the single path: the old value is read before the write. Honest limit: scopes stay separate (undoing a graph edit never undoes a slider in another material), and a **file reload** from outside clears the scope's redo (as the graph does).
+
+**Status bar** (24 px, full window width, always visible while the inspector is open):
+
+| Left | Center | Right |
+|---|---|---|
+| view mode chip (`Lit ▾`), selection (`rock · Grass`), pixel (`412, 288`) | compile state (`● compiled 0.4 ms` / `◌ applying…` / `⏸ paused`), save state (`3 unsaved`), GPU total (`2.1 ms`) | errors (`⚠ 2`), frame ms and the inspector's own cost (`16.6 ms · UI 0.8`), notifications bell, settings gear |
+
+It replaces the Debug bar. Each item is a button with a tooltip and opens its panel (the errors chip opens Problems, the compile chip opens the Problems drawer, the view-mode chip is a menu of the seven modes).
+
+### 3.8 The design system
+
+#### 3.8.1 Layers
+
+Three layers of tokens: **primitive** (a hex), **semantic** (`surface.raised`, `text.secondary`, `accent.materials`), **component** (`field.bg.hover`, `node.header.math`). Code uses semantic and component tokens only; a test greps `Color::srgb` outside `theme/` (62 literals today). The tokens are a Rust `const` table plus a RON theme file for overrides, loaded into Feathers' `UiTheme` as a `ThemeProps` (namespace `prism.*`; the Feathers tokens it already reads are re-pointed at ours, so every Feathers widget picks the theme up). `SurfaceLevel` (`Base`, `Higher`, `Highest`, `Floating`) maps to our `surface.base/raised/high/float`.
+
+#### 3.8.2 Color
+
+Dark theme (the only one in scope; tokens keep a light theme possible). Contrast ratios were computed (WCAG relative luminance), not estimated.
+
+| Token | Hex | Use | Contrast vs `surface.base` |
+|---|---|---|---|
+| `surface.canvas` | `#111318` | node canvas | |
+| `surface.base` | `#16181d` | window, panel body | |
+| `surface.raised` | `#1c1f26` | cards, drawers | |
+| `surface.high` | `#232730` | fields, hovered rows | |
+| `surface.float` | `#2a2f3a` | menus, popovers, palette | |
+| `border.subtle` / `default` / `strong` | `#262a33` / `#343a46` / `#4a5262` | dividers / fields / hover | 1.2 / 1.6 / 2.3 (decorative; state is never border-only) |
+| `text.primary` | `#e6e9ef` | text | 14.6 (13.6 on raised, 12.3 on high) |
+| `text.secondary` | `#aab1be` | labels | 8.2 (6.9 on high) |
+| `text.tertiary` | `#7e8696` | captions, placeholders, units | 4.9 on base, 4.5 raised, **4.1 on high: not for essential text on fields** |
+| `text.disabled` | `#5b6272` | disabled | 2.9 (disabled is exempt, and always paired with a lock or strike icon) |
+| `accent.compute` | `#38bdf8` | Compute, Buffers, Dependencies | 8.3 |
+| `accent.materials` | `#fbbf24` | Materials | 10.6 |
+| `accent.vfx` | `#f472b6` | VFX, Particles | 6.7 |
+| `accent.graph` | `#a78bfa` | Nodes, selection ring in the editor, the focus ring | 6.5 |
+| `accent.tools` | `#34d399` | Textures, Problems, debug | 9.2 |
+| `status.error` / `warning` / `info` / `success` | `#f87171` / `#fb923c` / `#60a5fa` / `#34d399` | states | 6.4 / 7.9 / 7.0 / 9.2 |
+| `selection.fill` | accent at 18% alpha | selected row and node | |
+| `focus.ring` | `#a78bfa` (2 px, 2 px offset) | keyboard focus (`FOCUS_RING`) | 6.5 |
+
+Each accent also has `-dim` (accent at 14% over the surface, for tab hover and chip fills) and `-strong` (a 12% lighter variant for hover). Two collisions to handle on purpose: **the materials amber and the warning orange are near neighbors** (status uses an icon and a text label, never hue alone, and warning is a triangle), and the **success green is the tools pillar green** (the same hue means "healthy" and "debug tools", which is a feature in a debugger and is told apart by the checkmark). The accents are used for **navigation and identity** (tab bar, panel stripe, status chips, and the one primary button of a panel, which takes the active pillar's color: Save is amber in Materials, pink in VFX, violet in the graph workspace), never as a fill for large areas.
+
+#### 3.8.3 Type, spacing, radius, elevation, motion
+
+| Scale | Values |
+|---|---|
+| **Type** (px / line height) | caption 11 / 16, small 12 / 18, **body 13 / 20**, title 15 / 22, heading 18 / 26, display 24 / 32. Weights: regular 400, medium 500, semibold 600. **Numbers use a mono face with tabular figures** (JetBrains Mono, embedded subset); labels use a UI sans (Inter, embedded subset), replacing FiraSans and FiraMono. The font swap is a cosmetic gain and an open question (§10); if refused, the scale applies to Fira |
+| **Spacing** (4 px grid with half-steps) | 2, 4, 6, 8, 12, 16, 24, 32 (`space.1..8`) |
+| **Radius** | `r.sm` 3 (fields, chips), `r.md` 6 (cards, nodes), `r.lg` 10 (palette, popovers, floating panels), `r.pill` 999 |
+| **Elevation** | 0 flat; 1 raised (border only, no shadow); 2 popover (`BoxShadow` 0 8 24 `rgba(0,0,0,.45)` and a `border.default`); 3 modal (0 16 48 `rgba(0,0,0,.55)` over a 40% scrim) |
+| **Motion** | 80 ms (hover, press), 140 ms (popovers, toasts, drawers), 220 ms (layout, tidy); ease-out cubic; **a `reduce_motion` setting** turns all of it to 0 and disables wire flow and inertia |
+| **Hit targets** | 24 px minimum in Comfortable (today the table rows are 20 px, `style.rs:40`), 20 in Compact, 32 in Spacious; the visible control may be smaller than its hit area |
+
+#### 3.8.4 Icons
+
+**Recommendation: an icon font**, a subset of [Lucide](https://lucide.dev/) (ISC license) built into one `.ttf` at 24 px design size, drawn as text. Reasons: it is **tinted by the text color for free** (no `ThemedIcon` plumbing), **scales with the font size and `UiScale`**, is crisp at DPR 1 and 2 (it goes through the same glyph path as text), loads as one asset, and an icon is a `char` in an `enum Icon`. The alternative, the Feathers way (`display::icon`, a PNG `ImageNode` tinted by text color, 14 px high) means an atlas, two resolutions and a build step, for the same result. The cost of the font: a licensing line in `NOTICE`, a script that regenerates the subset from a list, and one spike (U0) to confirm that private-use glyphs render at the sizes used and that the glyph atlas does not grow. About 70 icons are needed (panels, eye, search, chevrons, play and step, save, undo, bell, gear, cube and sphere, layers, alert, check, star, reset arrow, link, cut, group, mute, pin, minimap, grid, flame, image, curve, gradient, chip).
+
+#### 3.8.5 Density modes
+
+| Mode | Row | Field height | Gap | Body font | For |
+|---|---|---|---|---|---|
+| **Compact** | 22 | 22 | 4 | 12 | big monitors, many fields |
+| **Comfortable** (default) | 26 | 26 | 6 | 13 | most |
+| **Spacious** | 32 | 32 | 8 | 14 | laptops with a mouse that jitters, touch |
+
+A setting (also in the palette), persisted in `UiPrefs`. Node geometry (`NODE_W`, `ROW_H`, `HEADER_H`) is **not** scaled by density: the canvas has its own zoom.
+
+#### 3.8.6 Focus, keyboard and accessibility
+
+- **Focus ring**: `FocusIndicator` on every interactive widget, `focus.ring` token, visible on keyboard focus only (`InputFocusVisible`, so it does not flash on mouse clicks).
+- **Tab order** follows reading order (`TabIndex`); `Tab` and `Shift+Tab` move, `Enter` or `Space` activate, arrows move within a list, tab strip, menu and segmented control; `Esc` backs out one level (close popover, then clear search, then blur).
+- **Never state by color alone**: ports have shapes, status has icons, mute is a hatch plus an icon, the modified marker is a dot **and** an arrow.
+- **Contrast**: text at least 4.5:1 (table above), UI components at least 3:1 (focus ring 6.5:1; `border.default` is decorative and every field also has a fill step).
+- **Scale**: the UI scale setting (75% to 200%) is `UiScale`, tested at 1.0, 1.5 and 2.0; text never clips (a layout test, §7).
+- **Reduced motion** as above; **AccessKit**: Feathers and `bevy_ui_widgets` already set roles on their widgets; custom widgets (canvas, curve editor) expose a role and a label for the focused item, which is a stretch goal and not promised in the gates.
+- **Language**: sentence case, English only in the UI (the v0.4 screenshots are still Portuguese: regenerated in U12).
+
+## 4. Node editor overhaul
+
+Mockup: [`node_editor.html`](ux/mockups/node_editor.html) ([render](ux/mockups/node_editor.png)) shows the workspace of §4.6 (blackboard, canvas, main preview over the node inspector, drawer, toolbar) with the nodes of §4.2, the wires of §4.3, the quick-add of §4.5 open, a minimap and a main preview. The graph in it is `texture_chain.pgraph` from the G7 screenshots, with real node names and ports from `docs/guide/shader-graph-nodes.md`.
+
+**What stays untouched.** The UI-less model and commands, CPU hit testing from the layout (`geom::hit_test`), culled wires, node boxes rebuilt only when their signature changes, the 175 ms debounced apply, one-gesture-one-undo, the RON clipboard, the zoom policy (0.25 to 2, 3 on retina, nodes collapse below 0.4). The overhaul changes how it **looks, moves and is reached**, plus five model additions (§4.10).
+
+### 4.1 Canvas feel
+
+| Feature | Today | Design | Cost, risk |
+|---|---|---|---|
+| **Zoom to cursor** | Yes (wheel and pinch) | Keep. Add **smoothing**: the wheel sets a target zoom and the view eases to it with a time constant of 70 ms (critically damped), so a notch does not jump; pinch stays direct. `+`, `-` and `0` (reset) zoom around the view center | Pure math in `ViewState`; no new entities |
+| **Pan** | Middle drag, Space + drag, scroll | Add **inertia on release** for middle and Space drags: exponential decay with a time constant of 140 ms from the average velocity of the last 80 ms; trackpad scroll already carries the OS momentum, so no inertia is added there. Arrow keys pan 64 px (`Shift` 256). **Edge auto-pan** while dragging a node or a wire near the viewport edge (up to 600 px/s) | `reduce_motion` disables inertia and easing |
+| **Minimap** | None | 200 by 128 px at the canvas's bottom-right, `surface.float` at 80% opacity, node rectangles in their **category colors**, group outlines, the viewport as an accent rectangle you can **drag**, a click recenters, the wheel zooms the canvas. Shown **automatically when the graph does not fit** the view; `Ctrl+M` or the toolbar toggles "always" and "never". Drawn by **one `UiMaterial`** with a storage buffer of up to 1,024 rectangles (rewritten when the layout signature changes, never on pan) and a uniform for the viewport; above 1,024 nodes the buffer holds clustered cells | Target at most 0.1 ms (§7); needs a small WESL shader like `canvas_grid.wesl` |
+| **Grid** | A faint dot grid on a mid-gray field | Canvas `#111318`, dots every 24 canvas units at `#2a2f38` (1.2 px), a stronger cross every fifth at `#3a404b`, fading out below zoom 0.4. The grid snap stays 8 units | A uniform change in `canvas_grid.wesl` |
+| **Snapping** | 8-unit grid, `Alt` disables | Keep, and add **smart guides** (next row) | |
+| **Alignment guides** | None | While dragging, compare the moving rectangle's left, center, right, top, middle and bottom with those of the **visible** nodes (React Flow's helper-lines method): within **6 screen px** the node is pulled onto the match, **overriding the grid**, and a 1 px `accent.graph` line is drawn between the aligned nodes. Spacing hints (equal gaps) come in a second step. `Alt` suspends all snapping as it does the grid today | Per-frame cost only while dragging and only O(visible nodes); drawn as at most 6 line nodes from a pool |
+| **Auto-layout (Tidy)** | None; the rock opens overlapping | `Shift+T` or "Tidy": a layered layout (sources at the left, outputs at the right; columns by longest path; order inside a column by two barycenter sweeps; vertical gap 32; column gap 80; groups kept as units). **Tidy selection** keeps the selection's top-left anchor. Applied as **one `Move` batch = one undo step**, animated for 220 ms in the UI only. A second command, **Straighten**, aligns each selected node's output row to its target's input row | A Bevy-free `prism_nodes::edit::layout`, deterministic and idempotent (tests: no overlaps, tidy twice equals tidy once, crossings not worse than the input on the rock). Rete's arrange plugin is the precedent |
+| **Selection** | Click, Shift-click (extend), marquee | Add: `Alt`-marquee **subtracts**, `Cmd`-marquee **toggles**; `Ctrl+A` all; `Shift+A`, **Select downstream** and **Select upstream** (the chain feeding or fed by the selection), both also in the node's context menu | Pure model |
+| **Frame** | `F`, `A` | Keep; add `Home` (frame all) and double-click on empty minimap | |
+| **Peek the scene** | The canvas is an overlay | In the workspace (§4.6) holding `\` fades the canvas to 15% so you see the object it feeds; releasing restores. A "show scene behind" toggle makes the canvas translucent permanently | One `Opacity`-like tint on the root; no new pass |
+| **Quality at zoom** | Text is a scaled bitmap | Unchanged limits. Add a **LOD ladder**: ≥0.4 full node; 0.25 to 0.4 title bar plus category icon plus port ticks (so you can still see how many ports it has); the minimap carries the global picture | The collapsed look exists (`geom::collapsed`) |
+
+### 4.2 Node design
+
+**Anatomy** (all in canvas units; the canvas zoom scales them):
+
+```
+┌────────────────────────────────────────┐
+│ ◈  Tiling And Offset      label   ▾  ◉ │  header 28: category icon, title, optional label (tertiary), collapse, eye
+├────────────────────────────────────────┤
+│ ◆ uv                                    │  row 24: port, name, inline field if unconnected
+│ ◆ tiling   [ 2.00 , 2.00 ]              │
+│ ◆ offset   [ 0.00 , 0.00 ]          out ◆│
+│  ┌──────────────┐                      │
+│  │  preview 96  │   S  L  ▢  ○         │  optional footer: thumbnail, size and shape on hover
+│  └──────────────┘                      │
+└────────────────────────────────────────┘
+```
+
+| Part | Spec |
+|---|---|
+| Size | width 200 (today 180), min 160; header 28 (today 26); rows 24 on a 4 px grid; bottom pad 8; border 1 px `border.default`; radius 6; body `surface.raised` (`#1c1f26`) on a `#111318` canvas, so **nodes lift off the canvas** instead of sinking into a gray field |
+| Header | the category color at about 38% over `surface.high`, the **category icon** (14 px, the category color), the title (13 px, 600), an optional **label** after it (11 px, tertiary; today a label replaces the op name and the op is lost), then the collapse chevron and the eye. Double-click the title to **rename on the canvas** (`F2` too) |
+| States | hover: border `border.strong`; selected: **2 px `accent.graph` outline plus a 6 px soft glow**; selected wires brighten; error: 2 px `status.error` border; warning: `status.warning`; muted: header hatched, body at 55% opacity, wires dashed through it (§4.3) |
+| Ports | **8 px glyphs** (today 5 px), a **16 px hit radius** at zoom 1 (today 11) and never below 12 screen px; the label is 12 px `text.secondary`; an input shows its unwired default as an inline field (the new compact `NumberField`, `VectorField`, `ColorField` of §5.1), which scrubs in place; `-> param` becomes a hover icon |
+| Collapse | the chevron (or `H`) folds the body to **only connected ports** (Blender's `Ctrl+H` hide-unconnected-sockets) and a second press to the title bar; `Alt+click` collapses the whole selection |
+| Docs | hovering a header for 500 ms shows the node's one-line description and signature (from the `@node` annotation); `F1` opens the full popup (§4.8) |
+
+**Categories and header colors.** One category color per library category, used in the header, the minimap, the quick-add list and the category chips. Ten hues, kept distinct from the five pillar colors where it matters (the header is always tinted at 38%, so it never reads as a pillar accent):
+
+| Category | Color | Examples |
+|---|---|---|
+| Input | `#4ade80` green | `Input: uv`, `Time`, `ViewDirection`, `SurfaceValue` |
+| Constant, Property | `#2dd4bf` teal | `Const`, `Color`, `Property: tint` |
+| Math | `#94a3b8` slate | `Mul`, `Add`, `Dot`, `Posterize`, `Normalize` |
+| Vector, Convert | `#60a5fa` blue | `Swizzle`, `Combine`, `Split`, `Transform` |
+| Texture, Sample | `#fb7185` rose | `Sample Texture2d`, `Triplanar Sample` |
+| Color, Blend | `#fb923c` orange | `Blend Overlay`, `Blackbody`, `Luminance` |
+| Procedural, Noise | `#e879f9` fuchsia | `fbm3`, `Worley`, `Gradient Noise` |
+| Lighting | `#facc15` yellow | `LightInput`, `Standard Light`, `Diffuse Color` |
+| Flow, Utility | `#22d3ee` cyan | `StaticSwitch`, `Select`, `Reroute`, `Varying` |
+| Subgraph, Custom, Expression | `#818cf8` indigo, **dashed border for opaque `Expression`** | subgraphs, `Custom`, `Expression` |
+| Output | `#3b82f6` strong blue | `Surface Output`, `Post Output`, `Particle Output` |
+
+**Port shapes by type.** Hue is kept (the existing palette in `node_canvas/mod.rs:444-458` is good) and **shape is added** so type is never color alone:
+
+| Type | Shape | Hue |
+|---|---|---|
+| `f32` | filled circle | `#9ecc9e` green |
+| `i32`, `u32` | circle with a ring | `#80a8f5` blue |
+| `bool` | half-filled circle | `#eb7373` red |
+| `vec2` | rounded square | `#80d9d1` teal |
+| `vec3` | rounded square with a bar | `#f2db73` yellow |
+| `vec4`, `Color` | rounded square, filled with a 4-dot pattern | `#f59e4d` orange |
+| `mat` | triangle | `#cc8deb` purple |
+| texture, sampler | diamond | `#e080bd` pink |
+| unknown, unconnected `any` | hollow circle | `#8b93a3` gray |
+
+**Mute (bypass).** `M` mutes the selection. Semantics, as Blender: the node's output carries its **first input whose type converts to the output type** (so `Mul` passes `a` through); a node with no compatible input is refused with a toast (`Sample Texture2d can't be muted: no input passes through`), except a node with a default, which outputs it (a `Const` mutes to zero). It is **graph semantics, not view state**: it changes the compiled text, is saved as `mute: true` in the `.pgraph`, and is one undo step. Visual: header hatched with a mute icon, body 55% opacity, and the pass-through wire drawn dashed across the node. TouchDesigner's lesson applies: a bypass must be unmistakable, never subtle.
+
+**Inline previews.** Kept (the G7 design), restyled and made honest:
+
+| State | Look | Notes |
+|---|---|---|
+| off | no slot | the eye is hollow |
+| **loading** | a hatched **skeleton** with a slow shimmer (140 ms ramp) | shown until the first tile has drawn (fixes the "black square" class: prism-c9z.82 is the bug, this is the guard) |
+| ready | the tile, with a 1 px inner border; out-of-range pixels hatched orange as today | |
+| **stale** | the last tile at 60% with a small refresh glyph | while the debounced compile is pending |
+| **unavailable** | a gray tile with an icon and the reason on hover (`vertex chain`, `reads Varying`, `no picture for mat4`) | today's text on the slot, shortened |
+| **failed** | the same with a `status.error` tint | e.g. the atlas could not be built |
+
+The size (S 64, L 160) and shape (quad, sphere) buttons leave the node face: they appear on hover as a small toolbar at the slot's corner, and live in the context menu. `P` toggles previews for the selection; **`Ctrl/Cmd+Shift+click` on a node previews it on the main preview** (Node Wrangler's gesture, replacing the **Preview node** button). A **pin** (Houdini's template idea) keeps one node's preview enlarged in the inspector while another is on the main preview.
+
+**Error and warning badges.** Today a badge and a border; the design keeps both and adds: a **tooltip with the message and the fix button**, a click that selects the problem in the drawer, a red ring on the port the error is about (kept), and **required-port markers**: a required input that is unconnected shows a small hollow red-outlined glyph (so a missing `base_color` is visible without opening Problems).
+
+**Surface Output, redesigned.** Today a 400 px empty box with 18 anonymous dots. The new node groups its ports under three small captions and shows only what the settings enable:
+
+| Group | Ports (Lit) | Shown |
+|---|---|---|
+| Surface | `base_color`, `normal`, `metallic`, `roughness`, `emissive`, `occlusion`, `alpha` | always, each with its name and type glyph |
+| Features | `clearcoat`, `anisotropy`, `transmission`, `subsurface` | only when enabled in the graph's settings (the guide already warns about a connected port without its feature) |
+| Advanced | `custom`, `world_offset`, `depth` | collapsed under "More ports" |
+
+### 4.3 Wires
+
+| Aspect | Today | Design |
+|---|---|---|
+| **Shape** | Cubic Bezier, horizontal tangents of half the gap, at least 60 (`geom.rs:336`) | Forward wires keep that with `clamp(0.5·dx, 48, 220)`. **Backward wires** (target left of source) use `clamp(0.5·dx + 0.25·dy, 80, 320)` so loops do not pinch into a knot; both are the same shader, only the control points change |
+| **Width and color** | One color per type, same width | 2 px (constant in screen space, clamped 1.5 to 3), the source port's type color at 85%; hover 3 px with a type tooltip; the wires of the selected nodes brighten and the rest dim to 55% while a selection exists ("focus"); a selected wire is `accent.graph` |
+| **Conversion badge** | A `vec4 → vec3` pill always in the middle | Shown only on hover, selection or zoom ≥ 1.25, so a graph of 70 wires has no 70 pills; the badge has the conversion's icon |
+| **Flow animation** | None | **Dashes travel along the wires whose value changes in time**: those downstream of a `Time` or `SinTime` node or of an animated input (the compiler already walks the graph; a `Compiled::animated` set is added), or all wires when "Show data flow" is on. The WESL wire shader reads `GlobalsUniform.time` (bound in UI materials: `bevy_ui_render/src/ui_material_pipeline.rs:197`), so it is **free on the CPU**. Disabled by `reduce_motion` and above 120 visible animated wires (falls back to a static dashed look) |
+| **Cut** | Pick up an input wire, or select and `Delete` | **`Ctrl/Cmd` + right-drag** (Blender: Ctrl+RMB) draws a red stroke; every wire it crosses is deleted as one undo step. `Alt+click` a port detaches its wires (Blender: Alt+drag detaches a node's links) |
+| **Reroute** | Double-click a wire inserts a `Reroute` | Keep; the reroute is a **10 px dot** in the type color, draggable, with no header; `Alt+click` a reroute removes it and joins the wire; pasting a reroute chain works. Named reroutes (Unreal) stay out until a real graph asks |
+| **Muted pass-through** | n/a | dashed |
+| **Dropping a wire** | A ghost wire, a type-filtered search on empty canvas | The ghost shows **valid targets** (compatible ports glow, the rest dim to 35%), snaps within 24 px, and the quick-add that opens is told which input it will connect (§4.5) |
+| **Hit test** | 32-segment distance, 6 px tolerance | Unchanged |
+
+### 4.4 Interaction polish (small, and most of the feel)
+
+- **Hit targets.** Ports 16 px, eye and collapse 20 px, node resize edges 6 px; nothing interactive is smaller than 12 screen px at the lowest zoom where it is shown.
+- **Hover feedback on everything**: ports scale 1.2×, wires highlight, nodes raise their border, the cursor changes (`grab`, `grabbing`, `crosshair` while wiring, `col-resize` on a splitter, `text` over a field).
+- **Rename on the canvas**: double-click a node title, a group title, a note; `Enter` commits, `Esc` cancels (the commit is one `SetLabel`, `SetGroup` or `SetComment` step).
+- **Scrub in the box**: the unwired input's number is the new `NumberField` (§6.4); `Shift` while scrubbing is fine, `Alt+Backspace` resets it.
+- **Duplicate with wires**: `Alt+drag` a node duplicates it and keeps its input wires (Unreal's Alt-drag semantics), `Cmd+D` as today.
+- **Drag from the blackboard** a row onto the canvas to make its Property node; dropping on a wire inserts it where the type fits.
+- **Undo labels**: every step has a human label (§3.7), shown in a toast when the undo came from a key (`Undid: Connect Mul.out → base_color`).
+
+### 4.5 Quick-add v2
+
+Reached by **`Tab`** (Houdini and many nodal tools), **`Space` tap** and **right click** on empty canvas (kept), a **wire dropped on empty canvas** (kept, improved), and `Cmd+K` then "Add node…".
+
+| Part | Design |
+|---|---|
+| **Layout** | A 560 by 420 px floating panel at the pointer: a search field with the category **chips** underneath (`All`, `Math`, `Texture`, …, plus `Recent` and `★ Favorites`); a **virtual list** (the existing `virtual_table`) with the category icon, the node name with the **matched letters highlighted**, the category in the category color, and a `kbd` pill for nodes with a key; a **docs pane** on the right with the selected node's description, its signature (inputs with defaults, outputs) and a mini picture of its ports |
+| **Matching** | The shared fuzzy matcher, scoring name, then synonyms, then category, then keywords; `lerp` finds **Mix**, `clamp01` finds **Saturate**, `sin` finds **Sine**; synonyms live in the library annotation (`@keywords`) which already feeds the search, so the work is data. Highlights from the matcher's indices |
+| **Ranking** | Exact prefix first, then the user's **recency and frequency** (a decaying count per node op, stored in `UiPrefs`), then alphabetical; the list is never empty (it opens on Recent) |
+| **Favorites** | A star on each row (or `Ctrl+D` on the selected row); favorites are pinned under the chips |
+| **Typing numbers and expressions** | Typing `0.5`, `1,0,0` or `#ff8800` creates a **Const** (or Color) of that value; typing `*`, `+`, `-`, `/` creates the arithmetic node. The first row says what `Enter` will make |
+| **Wire-drop** | From an output of type T the list is filtered to nodes with an input T fits (as today), the matching **input name is shown on each row** (`→ b`) and `Enter` connects it; the library's `default_input` metadata (Godot's `get_default_input_port`) decides when several fit. Dropped from an **input**, it filters to nodes with an output of T |
+| **Keyboard** | `↑↓` rows, `Tab` accepts the predicted completion (Unity), `←→` switch chip when the field is empty, `Enter` adds, `Shift+Enter` adds and stays open (several nodes in a row), `Esc` closes, `Ctrl+↑↓` jumps by category, `F1` opens the full docs |
+| **Cost** | Opening builds at most 14 visible rows and a docs pane (about 120 entities); matching 338 entries (and the user's properties) stays under 1 ms |
+
+### 4.6 The graph workspace: blackboard, inspector, main preview
+
+The core of the overhaul. When a graph is open in the editor the shell offers a **graph workspace** that uses the whole window instead of an overlay on the scene. Zones, left to right (all splitter-resizable, all collapsible, each with a key):
+
+```
+┌ toolbar 40: graph name ▾  · Save · Undo Redo · Tidy · Minimap · Preview all · Pause compile ● compiled 0.4 ms ──────┐
+├───────────┬──────────────────────────────────────────────────────────────┬─────────────────────┤
+│ Blackboard│                                                              │ Inspector            │
+│ 260       │            canvas                                  ┌ main    │  Node │ Graph │ …   │
+│           │   (nodes, wires, groups, notes)                    │ preview │  (follows selection) │
+│ Params    │                                                    │ 240×240 │                      │
+│ Textures  │                                           ┌minimap┐└─────────┘                      │
+│ Variants  │                                           └───────┘          │ 320                  │
+│ …         │                                                              │                      │
+├───────────┴──────────────────────────────────────────────────────────────┴─────────────────────┤
+│ drawer: Problems 0 · Code · History                                                              │
+└─────────────────────────────────────────────────────────────────────────────────────────────────┘
+status bar
+```
+
+| Zone | What it holds | Replaces (Nodes tab section) | Key |
+|---|---|---|---|
+| **Blackboard** (left, 260, Unity's) | Sections **Params**, **Textures**, **Variants**, **Instance**, **Globals**, **Curves and gradients**; each row: type glyph in the type color, name (double-click renames; a rename follows every node, as now), an **exposed dot**, a compact default `NumberField` or `ColorField`, drag handle. `+` adds by type. A search field and **Unused** filter (VFX Graph's "select unused"). Dragging a row to the canvas makes a Property node; clicking a row selects its nodes; deleting asks only when nodes use it (with the count and Undo) | Properties | `Shift+1` |
+| **Inspector** (right, 320) | **One panel that follows the selection**: nothing selected → Graph settings; a node → its controls, label, color, **Promote constants**, docs, "Show code"; several nodes → shared actions (group, align, mute, tidy); a group → title, color; a note → text; a wire → type and conversion; a property (from the blackboard) → its type, range, UI hint and who uses it. Tabs *Node* and *Graph*. **Graph settings** are four collapsible groups (*Surface*: model, blend, cull, double sided; *Pipeline*: prepass, shadows, oit, render method, sort bias, reads scene color; *Depth and fog*: fog, depth write, depth test; *Features*: clearcoat, anisotropy, transmission, subsurface, normal space), each a Details category with a modified dot (§5.1), edit conditions (the `Masked` cutoff), and search | Selection, Settings | `Shift+2` |
+| **Main preview** (floating in the canvas, default 240×240, dockable to the top of the Inspector) | The material on a mesh with an **orbit** drag (the camera rotates; `Shift` drag pans, wheel dollies), a **mesh picker** (sphere, cube, plane, cylinder, torus, a loaded mesh), **lighting presets** (*Studio* three-point, *Outdoor* sun plus sky, *Dark* rim, *Flat*; a light direction handle replaces the two `51.300` sliders), a **background** toggle (dark, light, checker, gradient), a **node-preview target** chip (`Material` or the previewed node, with a clear button), **S/M/L** size, and an `Esc`-to-close. The mesh, light preset and background are **saved in the file's editor state** (prism-c9z.68) | Preview | `Shift+3` |
+| **Drawer** (bottom, 180, resizable) | Tabs **Problems** (the virtual list, grouped by severity, with the fix buttons on each row), **Code** (the generated WESL, the selected node's lines marked, a **copy** button and a "follow selection" lock), **History** (§3.7) | Problems, Code | `Cmd+J` |
+| **Toolbar** (top, 40) | Graph switcher (the list moves into a dropdown with search and a thumbnail), Save (with a dirty dot), Undo, Redo, Tidy, Minimap, **Previews on/off**, **Pause compile** (a toggle with the live state beside it: `● compiled 0.4 ms`, `◌ applying…`, `⏸ paused (3 pending)`), the node count and zoom, Convert to code and Publish as node in an overflow menu | the nine buttons | |
+
+**Overlay versus workspace.** The workspace is the new default for the Nodes panel; **Overlay** (today's translucent canvas over the scene with the inspector column visible) stays as a mode in the toolbar's view menu, for people who want to see the object while they edit. The `\` peek key (§4.1) gives most of that without a mode.
+
+**Opening.** *Nodes ▸ Graphs* lists graphs (search, kind chip, thumbnail of the material, unsaved dot); a double-click or `Enter` opens the workspace; `Esc` returns to the scene; the layout of the zones is remembered per project.
+
+### 4.7 Groups, frames and comments
+
+| Item | Today | Design |
+|---|---|---|
+| Group | Derived frame, title and color edited in the tab, six colors | The frame is still derived. **Double-click the title edits it on the canvas**; a row of **six color dots** appears on the title bar when selected; the frame is **snapped to the grid** (ComfyUI); dragging a node out of the frame removes it from the group, dragging one in adds it (today only Cmd+G); collapse a group to a single titled box that shows the outer ports (stretch, U8) |
+| Note | One-line text edited in the tab | A **multi-line note edited in place** (double-click; `EditableText` with `visible_lines` and `allow_newlines` is in 0.20.1, `bevy_text/src/editing.rs:151-156`), five pastel colors, **markdown-lite** (bold, bullets, links to a node by id: `[[mul_3]]` frames it); a note can be **attached** to a node (it moves with it) |
+| Frame label | n/a | A frame is a group without membership semantics, for annotating regions; skipped unless the notes cover it |
+| Count and focus | n/a | The inspector lists the notes and groups of the graph with a click to frame; the minimap shows both |
+
+### 4.8 Subgraphs, breadcrumbs and node documentation
+
+- **Breadcrumbs** in the toolbar: `rock_graph ▸ wet_grade`; double-click a subgraph node (or `Tab` on it) **enters** it in the same canvas with the parent dimmed in the breadcrumb; `Esc` or a click on the parent returns; the undo stack is per graph file and shows which file a step belongs to. A subgraph's inputs and outputs are the blackboard sections *Inputs* and *Outputs*.
+- **Node documentation popup** (`F1` on a selected node or from the quick-add): title, category, the signature table (port, type, default, description), the one-paragraph description, an example thumbnail when the library has one, and "Open source" (the `@node` function's `file:line`, through the editor command the Errors panel uses). The text is the annotation the library already has; missing descriptions show in a **coverage list** in the Problems drawer as info (a library node with no doc is a library problem, not a user problem).
+- **Library nodes** show a small book glyph in the header corner when they have docs.
+
+### 4.9 Keyboard maps
+
+The default map is Prism's current one (documented in `docs/guide/inspector.md`, kept), plus two **optional maps** chosen in settings (and from the palette), which only change the add, delete and navigation keys that differ and never remove a default:
+
+| Action | Prism (default) | Blender map | Unity Shader Graph map |
+|---|---|---|---|
+| Add node | `Tab`, `Space` tap, right click | `Shift+A` | `Space`, right click |
+| Delete | `Delete`, `Backspace` | `X`, `Delete` | `Delete` |
+| Duplicate | `Cmd+D` | `Shift+D` | `Cmd+D` |
+| Mute | `M` | `M` | `M` (Prism's meaning; Unity has none) |
+| Hide unconnected ports | `H` (cycles collapse levels) | `Ctrl+H` | collapse arrow |
+| Toggle preview | `P` | `Shift+H` | `Cmd+T` |
+| Group | `Cmd+G` | `Ctrl+J` (frame) *(not verified in docs)* | `Cmd+G` |
+| Ungroup | `Cmd+Shift+G` | `Alt+P` | `Cmd+U` |
+| Frame selection / all | `F` / `A`, `Home` | `Numpad .` / `Home` | `F` / `A` |
+| Cut links | `Ctrl+right-drag` | `Ctrl+RMB` drag | none (Prism's) |
+| Lazy connect | `Alt+right-drag` node to node | `Alt+RMB` drag (Node Wrangler) | none |
+| Preview on main | `Ctrl+Shift+click` | `Ctrl+Shift+LMB` (Node Wrangler) | right-click ▸ preview |
+| Toggle blackboard / inspector / main preview | `Shift+1/2/3` | n/a | `Shift+1/2/3` (Unity) |
+| Pan | middle, `Space`+drag | `MMB` | `Alt+drag`, `MMB` |
+
+### 4.10 What the model needs (so the UI is not the only change)
+
+All small, all Bevy-free except where noted. These are the only non-UI changes this proposal needs, and each is tied to the session that needs it.
+
+| # | Change | Where | Session |
+|---|---|---|---|
+| M1 | `mute: bool` on a node, the compiler's pass-through rule, `.pgraph` field, a `NodesPanelCommand::SetMute`, goldens | `prism_nodes` (format, compile), `prism_inspector_core::graph` | U8 |
+| M2 | `default_input` (and `keywords`, `doc`) in the library annotations, read by the palette | `prism_nodes` scanner (`@node`) | U8 |
+| M3 | `Compiled::animated` (the nodes downstream of `Time` and animated inputs) | `prism_nodes::compile` | U6 |
+| M4 | `prism_nodes::edit::layout` (Tidy, Straighten) | `prism_nodes::edit` | U8 |
+| M5 | Editor state saved in the file: preview mesh, light preset, background, per-node eye, size, shape (prism-c9z.68), pin | `.pgraph` `look`, `preview` | U7 |
+| M6 | Notes: multi-line text and optional `attach: node id` | `.pgraph` `comments:` | U8 |
+
+Everything else (favorites, recents, layout of the zones, density, key map) is **UI state** in `UiPrefs`, never in a `.pgraph`.
+
+## 5. Panel-by-panel redesign
+
+Each panel lists **what changes and why**, tied to the audit (§1) and to the primitives of §5.1 and the shell of §3. Unless a row says otherwise the model and its commands do not change.
+
+### 5.1 The Details control set (used by Materials, Particles, VFX, Graph settings, the node Inspector)
+
+Mockup: [`details_controls.html`](ux/mockups/details_controls.html) ([render](ux/mockups/details_controls.png)) is the control set in every state.
+
+| Primitive | Behavior | Replaces |
+|---|---|---|
+| **`PropertyRow`** | `[reset ↺] [label] [value control] [source chip] [⋯]`; label column 40% (min 120 px, resizable per panel with a splitter between label and value); a **2 px left bar in the accent color when the value is modified** (differs from its default or file); the **reset arrow shows only then** (Unreal, Godot); disabled rows (edit condition false) are dimmed with a tooltip saying why; tooltip from the schema doc | label over slider, "inherit" text buttons |
+| **`NumberField`** | A 26 px field showing `value unit`; **drag** scrubs (horizontal), **click** edits as text, a faint fill bar only when the range is meaningful (`#[param(range)]`) and never for unbounded fields; behavior contract in §6.4 | the full-width blue slider bars (`rise 2.400`) |
+| **`VectorField`** | 2 to 4 `NumberField`s in one row with axis tint ticks (`X` red, `Y` green, `Z` blue, `W` gray), a **link** toggle to scrub all (Blender's `Ctrl+drag` multi-edit), and Copy all (`Ctrl+Alt+C`) | `vec_input` |
+| **`ColorField`** | A swatch split into opaque and alpha-over-checker halves (Blender), the hex, a **linear** toggle that shows the four numbers on a second line, an **eyedropper** that samples the **scene pixel** through the pixel inspector's path (new, and cheap because the readback exists), recents; the popup stays the Feathers `FeathersColorInput`; hover shows hex, linear RGBA and HSL in a tooltip (Blender) | swatch plus hex plus "linear" |
+| **`EnumField`** | **Segmented control** when there are four or fewer options (`Back · Front · None`), a searchable select otherwise | `FeathersSelect` for everything |
+| **`ToggleField`** | A switch (`toggle_switch`) for a property, a checkbox only in lists and multi-select | checkbox |
+| **`CurveField` / `GradientField`** | A 28 px thumbnail (drawn from the same `sample` as the editor) that **opens the editor in a popover or the drawer** (§5.11) instead of unfolding inline | inline fold |
+| **`TextField`, `PathField`** | A search-style field with a clear button; paths show a file glyph and a *Reveal* action | |
+| **`Category`** | Collapsible header with a chevron, a count, a **modified dot** when something inside differs, and `Alt+click` to collapse the others; **collapsed means not spawned** (§7); state remembered per panel and per object type | the flat lists |
+| **`DetailsPanel`** | A **search field** (`/` focuses it) filtering by name, doc and category (the fuzzy matcher); a filter menu (**All · Modified · Favorites · Overrides**); **Expand modified** on open (Godot); a **favorites** section at the top (right-click ▸ Add to favorites, kept per type in `UiPrefs`); an **Advanced** expander per category | nothing |
+| **Context menu on a row** | §3.5 | nothing |
+
+### 5.2 Materials
+
+Mockup: [`materials_panel.html`](ux/mockups/materials_panel.html) ([render](ux/mockups/materials_panel.png)). Before: [`inspector_materials.jpg`](img/phase-4/inspector_materials.jpg).
+
+| Change | Why |
+|---|---|
+| The list becomes a **searchable, grouped tree** (Surface, Standard, 2D, From graph, From file) with a type glyph, a name, the **file** as a secondary line, and a dirty dot, `*` retired; two `StandardMaterial`s are told apart by their entity or asset name | §1.4: nothing tells apart four identical rows |
+| A **header card**: a large preview (the shared preview scene at 96 px, click to open the main preview at 320 with orbit), the name, the type, the shader path (clickable: open in editor), and one primary **Save** (with the file named in the tooltip) plus a `Save as…` in an overflow; the button is **disabled and gray when nothing is dirty** | §1.4 (long blue button), §1.11 (always-blue save) |
+| Fields in **categories** built from the schema (`#[param(group = "Wind")]` is one new attribute, otherwise by type: Colors, Surface, Textures, Wind, Advanced), each a `Category` | P3: 30 params stop being 30 rows |
+| The **source** of a value (`file`, `inherited from <parent>`, `default`, `code`) becomes a **colored dot with a legend** and a tooltip, and the reset arrow replaces "inherit" | §1.4 |
+| **Undo and redo for parameters** through the `UndoStack` (§3.7) with labels `Set rock.moss_amount` | §1.4: no undo today |
+| The **preview** gets orbit, a mesh picker and light presets (the same widget as the graph's main preview) | guide §7 limits |
+| **Pipelines** section becomes a compact table with **state chips** (`ok`, `compiling`, `error`) and a click to the Errors detail | text list today |
+| **Material swap** (`AssignMaterial`) becomes a drag from the list onto a scene entity in the pixel inspector's click path, or a "Used by" list with *Select in scene* | not discoverable today |
+| `Save as…` dialog (`panels/save_as.rs`) keeps its model and gains the **empty, exists and invalid** states with the same microcopy as §6 | |
+
+### 5.3 Compute
+
+| Change | Why |
+|---|---|
+| A **frame strip** at the top: every job as a bar on a shared time axis, colored by stage (`FrameStart`, `BeforePrepass`, ...), with the **total** and the longest job named; hover shows the job's last and average time; click selects. Only when the GPU timings exist (the open inspector turns them on); otherwise an explicit "GPU timings unavailable on this device" row | PIX's timeline (§2.2); §1.5 "which job dominates?" |
+| The **job list** is a table with a **state badge** (`ok` green, `paused` gray, `error` red, `quarantine` red with a lock), stage chip, and a **sparkline** of the last 120 timings in the `ms` column | state as a word today |
+| The detail chart is a **real chart**: a y axis with a unit, a hover readout (`0.278 ms · frame 337`), a moving average line, a **budget line** the user can set (turns the bar red above it) | §1.5 |
+| **Pause / Resume / Step 1 frame** become one **transport** (icon buttons with `P`, `R`, `.`) and "paused by the inspector" is visible in the status bar | three text buttons |
+| The **thread inspector** becomes a form with `x y z` fields (when the dispatch is 2D or 3D), an **Inspect** action, and a result as a *Details*-style list of `watch_*` values and the elements before and after, with a **diff highlight** for the fields that changed | a bare `thread x` today |
+| Quarantined jobs get a **banner** at the top of the panel: the owner, the error and **Resume** | the toast only today |
+
+### 5.4 Buffers
+
+| Change | Why |
+|---|---|
+| Keep the **virtual table**; add **column resize**, a **sticky index column**, **alignment for numbers** (right, tabular), a **type-colored header glyph** per column, and **column visibility** (hide `swizzle`) | §1.5: clipped columns |
+| A **row selection** with `Cmd+C` (copies a row as RON or a tab-separated line), `Cmd+Shift+C` copies the column; **Go to row** (`Cmd+G` or typing a number in a field); **Export CSV** of the visible range (RenderDoc) | no way out of the table today |
+| A **format row** for buffers with no `GpuType` reflection (`prism_debug ?`): a small format string (`f32x3, u32, f32`) that decodes the raw bytes, remembered per buffer (RenderDoc's raw mode) | `?` columns today |
+| The histogram gains **axes, a column picker** (any `f32` column), and a **NaN/Inf marker**; the NaN count becomes a chip in the header (red when non-zero) with *Go to first* | §1.5 |
+| Not-readable buffers show an explanatory **empty state** with the one-line fix (`add BufferUsages::COPY_SRC`) and a copy button | the guide text only |
+
+### 5.5 Textures
+
+| Change | Why |
+|---|---|
+| The viewer gets **zoom and pan** (wheel to cursor, drag; `F` fit, `1` 1:1, `2`/`3`/`4` 2x to 4x with nearest-neighbor sampling above 2x so texels are crisp), a checker toggle, a tile (repeat) toggle | §1.5: a 512 px atlas is a thumbnail today |
+| **Channel solo** as four buttons (`R G B A`, plus `RGB` and `Lum`), `Shift+click` for solo versus toggle; **exposure** as a compact `NumberField` in EV with a *Fit* (auto) button; a **range** control for float textures | RenderDoc's texture viewer |
+| A **pixel context** card pinned beside the image: the 5 by 5 neighborhood magnified, the texel's coordinates, values in the format's own terms (integers as integers), the **GPU readback state** as a small chip (`reading…`, `(GPU)`), and a copy button | the text readout today |
+| **A/B compare** of two textures (a split divider or a difference mode) | none today |
+| A mip and layer **scrubber** as a segmented control, `[` and `]` change mip, `,` and `.` change layer | the number fields |
+| The list gets a **thumbnail column**, a **format chip** and **filters** (`font atlas` hidden by default, render targets, loaded) | the font atlas pages are noise (guide §2) |
+
+### 5.6 GPU Graph (renamed **Dependencies**, a sub-tab of Compute)
+
+| Change | Why |
+|---|---|
+| Draw the DAG with **the node canvas in read-only mode**: the same pan, zoom, wires, culling and node boxes, a **category color per kind** (dispatch, render, consumer), **edge labels** (`RAW`, `WAR`, `WAW`) on hover, a **Fit** button and `F` | §1.6 is the lowest score; the canvas already solves the hard parts (`widgets/node_canvas`, `graph_view.rs` is retired) |
+| Each node shows **name, stage, last GPU ms** and a state dot; **click selects** and the Compute or Materials panel follows; `Enter` opens it | clipped, unlinked boxes today |
+| An inferred stage (`*`) gets a **dashed border** and a tooltip with the reason | `*` in the data table only |
+| The layered layout reuses **Tidy** (§4.1) | one layout code path |
+
+### 5.7 Errors (renamed **Problems**)
+
+| Change | Why |
+|---|---|
+| An explicit **empty state**: a check icon, "No problems" and the line "Shaders, pipelines, GPU and jobs are being watched" (so the empty list is not read as a broken collector) | §1.7: five blank stripes |
+| **Grouped** by owner or file (a toggle), **filter chips** by source (shader, pipeline, GPU, job), a **search** and a *Clear resolved* action; the count is the tab badge and the status bar chip | §1.7 |
+| A row shows a severity icon, the owner, `file:line:col`, the message **wrapped to two lines**, and the repeat count; the detail card shows the source line with the **column marked**, **Open** (the editor command), **Copy**, and **the fix** when the model offers one (the Nodes tab's *Set normal space*, *Route through custom*, and the Restore of a quarantine live here too) | one place for every error |
+| The overlay becomes the toast of §3.6 and the toast's *Open* jumps here with the row selected (as now) | |
+
+### 5.8 Pixel inspector and debug views
+
+| Change | Why |
+|---|---|
+| The **view modes** (Lit, Base color, Normals, Material id, Complexity, Overdraw, NaN) become a **segmented strip or a menu in the status bar** with the key for each, and a per-mode legend (for Complexity and Overdraw, the color ramp with its scale) | the single `Mode >` cycle button hides seven modes |
+| The **pixel inspector** becomes a **floating card near the cursor pin** (draggable, collapsible, docked in the Materials panel on demand): the pixel's coordinates, a 5 by 5 context (RenderDoc's pixel context), the **fragment stack** (the number of fragments, each with material, instance and depth, selectable), and the visible fragment's fields as a *Details* list with `watch_*` values and **copy** | the debug bar text line; "click on the scene" is the only hint it exists |
+| A **pin history**: the last 8 pixels, a click returns | RenderDoc's pixel history idea at Prism's scale |
+| The **NaN detector** shows a chip with the count, *Go to first* (`F7`), and the owning field (`Surface.emissive`) with a **Fix in editor** when the field maps to a node (the graph source map exists) | today the bar names the field only |
+
+### 5.9 Particles
+
+| Change | Why |
+|---|---|
+| Fields become **Details**: categories from the module schema, `NumberField`s (no blue bars), reset arrows (the default is `M::default()` or the file), curves and gradients as thumbnails that open the editor | §1.10 |
+| A **live count and cost strip** under the header (`4,096 capacity · 1,203 live · 0.18 ms`) from `ParticleDiagnostics`, so a slider move shows its effect next to it | the effect and the slider are in different panels today |
+| The "sweep the preview marker" checkbox becomes a **scrub handle on the curve** plus a play toggle in the curve toolbar | |
+| **Used by** is a list with click-through to the VFX panel (kept) and a count badge | |
+
+### 5.10 VFX and the timeline
+
+Mockup: [`vfx_panel.html`](ux/mockups/vfx_panel.html) ([render](ux/mockups/vfx_panel.png)). Before: [`vfx_inspector_vfx_panel.png`](img/v0.6.0/vfx_inspector_vfx_panel.png).
+
+| Change | Why |
+|---|---|
+| A **timeline with lanes**: a ruler in seconds with frame ticks, one **lane per emitter and per track** (burst markers, spawn-rate envelope, flash track as a block), a **playhead** you drag (its readout is `0.283 s · frame 17`, not `0.28333023`), a **loop range with draggable handles** on the ruler, transport buttons (restart, step back and forward by one frame or 0.1 s, play, loop), a **speed** control, and the **time of the selected particle** if one is picked | §1.11: a raw slider and text lists |
+| Each lane has **solo and mute icon buttons** and a live count sparkline; muted lanes are hatched; `S` and `M` over a lane toggle | checkboxes with `277 live` text |
+| **Parameters** are the Details set (color, vectors, numbers) with *Set default* as the reset arrow's alternative (`Set as default` in the row menu) | |
+| **Emitter types** numbers become **cards with units**: dispatches, instances, slices, live and drawn as small stat tiles; **saturation** is a bar with the refused, stolen and dropped counts as red text only when non-zero; the **budget use over time** line chart exists today as bars, now with an axis; the collision, event and neighbour counters are separate cards, collapsed when zero | five lines of monospace per type today |
+| **GPU time per stage** is a **stacked bar per type** (spawn+update, collide, draw, sort, frame) | the numbers exist; this is presentation |
+| **Save** is a primary button **only while dirty** (a dot on the tab and the status bar while it is), with the changed fields in a popover; a clean state shows `Saved` in tertiary | §1.11 |
+| The debug toggles (NaN check, highlight, gizmos, particles only, pick particle) become an **icon toolbar** on the viewport side of the panel with tooltips | |
+
+### 5.11 Curve and gradient editors
+
+| Change | Why |
+|---|---|
+| **First, hand-check both with a real mouse** (prism-9g0.24), with a checklist in `docs/ux/hand-check.md`: add, drag, snap, delete, tangent handles, keyboard nudge, undo, copy and paste, on a trackpad and a mouse. The behaviors below are all gated on that pass | the editors were never driven by a hand |
+| The editor opens in a **popover or the drawer** at 520 by 320 minimum (not folded inline), anchored to its thumbnail, so the plot has room and the form above does not scroll away | §1.10 |
+| **Plot navigation**: wheel zooms the view around the pointer, middle-drag pans, `F` fits, the automatic range stays and the manual `min`/`max` move into a small popover; a **rulers** gutter keeps the labels | the auto range is the only control |
+| **Multi-key**: box select (drag on empty), `Shift`-click add, move together, `Alt` constrains to an axis, **Copy and paste keys**, `Ctrl+A` | one key at a time today |
+| **Tangent modes** as a segmented toolbar (`Linear · Smooth · Step · Hermite · Auto`), applied to the selection; **Break** and **Align** handles; the segment menu on a right-click on the segment | the `Default Linear Smooth Step Hermite` buttons row |
+| The six **presets** go to a menu; a **normalize** (0..1) action; a **y-units** field; the **sweep marker** is a scrub handle | six buttons under the plot |
+| **Gradient**: a stops list beside the strip (position, color, alpha), a separate **alpha stops row** above the strip (Unity's model), `Shift+click` adds a stop, **HDR** shown as an exposure scrub and a **number on the stop** (`×5.0`), preset menu | §1.10 |
+| Both support the same **context menu** (§3.5) and the same undo scope, and open through the same `CurveField` / `GradientField` | |
+
+## 6. Interaction details and microcopy
+
+### 6.1 Empty states
+
+An empty state has an **icon, one sentence that says what is missing, and the next step** (a button or a key). Never a blank list.
+
+| Where | Message | Action |
+|---|---|---|
+| Materials, none | **No materials yet** · Register one with `add_surface_material_asset::<T>()` or load a `.mat.ron` | *Open the guide* |
+| Compute, no jobs | **No compute jobs are running** · Jobs appear when a `Dispatch` entity exists | *Open the guide* |
+| Compute, no GPU timings | **GPU timings unavailable on this device** · The adapter has no timestamp queries; times show `—` | *Why?* |
+| Buffers, not readable | **Can't read this buffer** · It was created without `COPY_SRC` | *Copy the fix* |
+| Textures, no viewer | **No viewer for cube maps** · The readout still works | |
+| Dependencies, empty | **Nothing scheduled this frame** | |
+| Problems, none | **No problems** · Shaders, pipelines, GPU and jobs are being watched | |
+| Nodes, no graph | **No graph open** · Open a `.pgraph` or start a new one | *New graph…* (`Cmd+N`) |
+| Canvas, empty graph | **Start with `Tab`** · Add a node, or drag a property from the blackboard | the quick-add hint |
+| Blackboard, empty | **No properties** · Add one with `+` or promote a constant | |
+| VFX, no players | **No effects are playing** · Spawn a `VfxPlayer` or an emitter | *Open the guide* |
+| Particles, none | **No particle modules registered** · `add_particle_module::<M>()` | |
+| Search, no match | **No match for "xyz"** · Try a shorter word, or search all panels | *Search everywhere* |
+
+### 6.2 Loading and busy states
+
+| Situation | Treatment |
+|---|---|
+| A list or panel is building | skeleton rows (hatched, 140 ms shimmer) after **200 ms** (nothing earlier, so fast things do not flicker) |
+| A thumbnail or a preview has not drawn | the **skeleton** tile of §4.2; never a black square |
+| The graph is applying (the 175 ms debounce and the compile) | status bar `◌ applying…`, the canvas toolbar chip, a thin **progress line** under the toolbar; no modal |
+| A GPU readback is pending (texel, particle, pixel) | the value shows `…` with the `(GPU)` chip and keeps the previous value dim until the new one arrives |
+| Saving | the Save button shows a spinner for the write; the dirty dot clears on success; a failure is a toast with **Retry** and the OS error |
+| Long operations (rescan, convert) | a progress toast with a Cancel when cancellable |
+
+### 6.3 Error states
+
+- **Inline, at the field**: a red 2 px left bar, the message under the field in `status.error` 12 px (`Mask "xg" isn't valid: use letters from {x, y, z, w}`), the field keeps the invalid text until `Esc` reverts it (today it silently goes back, `docs/guide/inspector.md` §2 "A refused edit").
+- **At the object**: a node border and badge (§4.2), a list row icon, a tab badge.
+- **At the panel**: a banner under the header with the cause and the action; the content under it stays usable if it can.
+- **At the app**: toast, with the Problems entry as the permanent record.
+- Every message has three parts: **what happened**, **why** (if known), **what to do** (a button when it can be one-click).
+
+### 6.4 How every value is edited (the contract)
+
+One contract for every number-like field in every panel.
+
+| Gesture | Result |
+|---|---|
+| **Drag** horizontally on the field | scrubs; step is the field's `step` or a tenth of the visible range; **`Shift` = ×0.1 (fine)**, **`Ctrl/Cmd` = snap to the step**, **`Alt` = ×10**; the cursor hides and wraps at the screen edge (so a drag is not limited by the window); the change is **one undo step** on release |
+| **Click** (no movement over 3 px) | enters text editing with the value **selected**; the field shows the expression language below |
+| `Enter` / `Tab` / `Esc` | commit / commit and move to the next field / cancel and restore |
+| `↑` `↓` in a text field | ± step (`Shift` ×0.1, `Alt` ×10) |
+| `Ctrl/Cmd + wheel` over a field | steps the value (Blender), without moving the scroll |
+| `Backspace` over a hovered, non-editing field | **reset to default** (Blender); `Ctrl/Cmd+click` the label does too (Houdini) |
+| `Cmd+C` / `Cmd+V` over a hovered field | **copy and paste the value** as text (`1.5`, `(1, 0.5, 0)`, `#ff8800`); `Cmd+Alt+C` copies the whole vector; pasting a color into a vector field converts with the color space shown in the toast |
+| **Typed expressions** | `2*pi`, `1/3`, `90deg` (to radians where the field is an angle), `50%` (of the range), `0.5 + prev` (`prev` is the previous value); units are shown and accepted (`0.18ms`, `4s`); an invalid expression keeps the text and shows the reason |
+| **Reset arrow** `↺` | shown left of the label **only when the value differs from its default**; click resets, `Shift+click` resets the whole category, the tooltip names the default (`Default 0.5`) |
+| **Right click** | the field menu of §3.5 |
+| **Drag and drop** | a color onto another color field copies it; a property from the blackboard onto a node's input binds it |
+
+**Animated and overridden values.** A value driven by something else (a `VfxPlayer` parameter set from code, a `.mat.ron` inherited value, a graph default overridden on a material) shows a **small colored dot** in the row (`inherited` blue, `overridden` amber, `driven` violet) with a legend tooltip; editing an inherited value turns the dot amber, the reset arrow returns it. Blender colors keyframed fields; Prism's equivalent states are these three.
+
+### 6.5 Confirmation and undo
+
+- **Undo instead of confirm** wherever the action can be undone: delete a node, a property, a note, a key; the toast offers `Undo`.
+- **Confirm only the irreversible**: overwriting a file (the dialog names the file and its size and offers *Overwrite*, *Save as…*, *Cancel*), closing a graph with unsaved edits (*Save*, *Don't save*, *Cancel*), deleting a graph file.
+- Confirmations name the consequence (`Discard 3 unsaved changes in rock_graph?`), not `Are you sure?`; the primary button is the safe one.
+- Every undoable step has a **label** and appears in History (§3.7).
+
+### 6.6 Microcopy rules and examples
+
+| Rule | Example |
+|---|---|
+| Sentence case; no trailing period on labels and buttons | `Save as…`, not `Save As...` (the U+2026 ellipsis marks a dialog) |
+| Buttons are verbs, with the object when ambiguous | `Save`, `Open file`, `Fix: set normal space to World` |
+| Say the state in words and a glyph | `● compiled 0.4 ms`, `⏸ paused (3 pending)` |
+| Numbers carry units and tabular figures | `0.28 s`, `2.1 ms`, `1,048,576 rows` |
+| Errors: what, why, what next | `Can't connect Mul.out to roughness: vec4 doesn't fit f32. Use Split or Swizzle.` |
+| Tooltips: noun phrase title, one sentence, shortcut | **Mute** · Pass the first input through unchanged · `M` |
+| No jargon without a hover | `oit` has the tooltip `Order-independent transparency` |
+| Use the product's own words | *graph*, *node*, *property*, *job*, *effect*; not *shader asset* or *DAG node* in the UI |
+| English only in the UI | the v0.4 screenshots in the guide are regenerated (U12) |
+
+## 7. Performance budget for the UI, and the testing strategy
+
+### 7.1 Budget (targets, not measurements)
+
+The baselines below are the numbers earlier sessions measured on an Apple M4 Pro, release, Metal (`docs/guide/inspector.md` §1, shader-graph proposal Deviations G5 and G7); **U0 re-measures every row and writes the real baselines into `docs/spikes/ux.md`**, and the tests then assert "no more than the baseline plus 10%" for existing rows and the absolute number for new ones.
+
+| Scenario | Baseline (measured) | Budget |
+|---|---|---|
+| Inspector **closed** | collects errors only | at most 12 UI entities (toast host, key listeners); every UI system behind a run condition; **0 ms** |
+| Inspector open, idle, any panel (entities) | 1,927 entities with the nodes panel (G5) | **≤ 1,500**: panels are built lazily, **collapsed categories and hidden tabs are not spawned**, the node-canvas pools are empty until the canvas opens |
+| Inspector open, idle (main-world CPU over closed) | +0.7 to +0.9 ms in `grass` (guide §1) | **≤ +0.9 ms** while adding the shell, tooltips and status bar |
+| Canvas, 200 nodes, nothing changing | +0.22 ms CPU, about 16 entities per node with wires (G5) | **≤ +0.35 ms**, **≤ 19 entities per node** (the icon and port glyphs add at most 3) |
+| Canvas, panning or zooming every frame | +0.31 ms CPU (G5) | **≤ +0.4 ms**; inertia and easing systems run **only while active** |
+| Minimap, 200 nodes | none | **≤ 0.1 ms**, 3 entities, one draw |
+| Smart guides while dragging | none | **≤ 0.1 ms** per frame, at most 6 pooled line nodes, **0 when idle** |
+| Wire flow animation | none | **0 CPU** (shader time); capped at 120 animated wires |
+| Tidy of 200 nodes (model, release) | none | **≤ 5 ms**; the 220 ms animation touches only `left` and `top` |
+| `NumberField` | a number input is about 14 UI nodes and 29 entities with a text input (G0) | **≤ 16 entities**; `PropertyRow` ≤ 24 |
+| `Category` | | collapsed: **header only (≤ 6 entities), children not spawned** |
+| Tooltip | none | **one** shared tree (≤ 8 entities); 0 cost while hidden |
+| Context menu | none | spawned on open, despawned on close; ≤ 8 entities per entry |
+| Toast | the overlay (≤ 5) | ≤ 10 entities each, 3 visible |
+| Command palette or quick-add open | the node palette (virtual, 14 rows) | ≤ 150 entities; **first frame ≤ 2 ms**; fuzzy match **≤ 1 ms for 2,000 entries** |
+| Panel switch | | ≤ 1 frame to build up to 300 entities, ≤ 3 frames above that, never a visible half-built panel (a skeleton shows) |
+| Details panel with 60 visible rows, idle | | ≤ +0.4 ms |
+| Thumbnails atlas (G7) | about 0.05 ms for 32 tiles; an active atlas camera about 0.5 ms | unchanged: the atlas is drawn only for a few frames after a change |
+| Main preview (new, 240 px) | the 180 px material sphere, camera inactive when hidden | **render on demand**: active for 24 frames after a change or while orbiting, otherwise inactive; ≤ 0.4 ms GPU when active |
+
+### 7.2 Testing strategy
+
+| Layer | What it checks | How | Where |
+|---|---|---|---|
+| **Model** | Every command and the undo stack (labels, scopes, jump-to-step), the layout pass (no overlap, idempotent, crossings), mute pass-through goldens, `Compiled::animated`, the shared fuzzy matcher (ranking, synonyms, highlights), `UiPrefs` round-trips | plain `#[test]`, no UI, no GPU | `prism_inspector_core/tests`, `prism_nodes/tests` |
+| **Primitives** | Each widget in every state (default, hover, pressed, focused, disabled, modified, error, driven) at each density; behavior contracts of §6.4 | the **`style_gallery` example** and a `UiDriver` harness (below) | `prism_inspector/tests/kit_*.rs` |
+| **Scripted UI checks** | A panel script as `PRISM_INSPECTOR_CHECK` does today for `grass`, extended per panel | **`UiDriver`**: `click(TestId)`, `drag(TestId, from, to)`, `type_text`, `key(KeyCode, mods)`, `wheel`, `wait_frames(n)`, `expect_text(TestId, "…")`, built on the G0 harness (synthetic `PointerInput` and `KeyboardInput`, **paced at 50 ms per frame** because at 1 ms frames double clicks fire, G0) | `prism_inspector/src/testing.rs` |
+| **Stable ids** | Tests and the palette address controls by name, not by position | a `TestId("materials.rock.moss_amount")` component on every interactive widget (compiled out of release builds with a feature) | all widgets |
+| **Real-pointer tests** | Press, drag and wheel at scale factor 2 with a `UiScale`, as `tests/node_canvas_pointer.rs` does, for the splitter, the minimap, the scrub, the cut stroke, the timeline playhead, the curve editor | `PointerInput` through the hover map and the UI picking backend | `prism_inspector/tests/*_pointer.rs` |
+| **Layout invariants** | No interactive node smaller than the density's hit target; no text clipped; no sibling overlap; tab order equals reading order; every tooltip target has text; no `Color::srgb` outside `theme/` | a walker over `ComputedNode` and `UiGlobalTransform` after layout, at three window sizes (1000, 1400, 1920) and three UI scales (1.0, 1.5, 2.0); a `grep` test for the color rule | `prism_inspector/tests/layout.rs` |
+| **Screenshot goldens** | The look: each primitive state, each panel, the workspace, both themes' tokens, three densities | the UI rendered to an image at scale factor 1 with the display scale as `UiScale` (the G0 finding: window screenshots are black when the screen is locked), compared with `assert_images_match` and a **small `MaxDiff`** (text antialiasing differs between runs); goldens are **crops** (a panel, not the window) kept near 100 KB each; `PRISM_UPDATE_GOLDEN=1` rewrites them | `prism_inspector/tests/golden/ui/*.png` |
+| **Preview invariants** | **No black thumbnail**: after the atlas settles every ready tile has non-zero variance; a node with no tile shows the skeleton, never black (this is the regression test for the class of prism-c9z.82) | read the atlas image back in the test and assert on it; skeleton by entity state | `prism_inspector/tests/preview_tiles.rs` |
+| **Performance** | The budgets of §7.1 | `PRISM_UI_BENCH=1` in the G5 harness: entity counts and main-world CPU for the scenarios, release, with a 10% margin on baselines | the `graph_editor` and `vfx_inspector` examples |
+| **Accessibility** | Contrast of every token pair in the table of §3.8.2; focus order; keyboard-only completion of the three core tasks (edit a param and save, build a 3-node graph, scrub the VFX timeline) | pure functions over the theme; a `UiDriver` script that uses keys only | `prism_inspector/tests/a11y.rs` |
+| **Hand check** | What scripted pointers cannot prove: feel, inertia, scrub, trackpad, the curve editors (prism-9g0.24), the black-thumbnail class in a **real window** | `docs/ux/hand-check.md`, a checklist the author runs once per milestone with a real mouse and a trackpad; items that fail become beads | U12 |
+| **Dev tool** | A **UI debug overlay** (`F9`): hover shows the entity name, `TestId`, size, hit area and token names | one overlay system behind the `inspector` feature | U1 |
+
+A caveat the author should know: **goldens are macOS and Metal only** (the project already works that way for pixel goldens, `scripts/gate.sh` runs locally, not in CI), and text antialiasing means a strict `Exact` comparison would be flaky; the tolerance and the crops are chosen for that.
+
+## 8. Implementation plan (as sessions)
+
+Each session follows the usual method (one agent at a time, small commits, `scripts/gate.sh` in at least the `none` and `inspector` configs, a "Deviations (Un)" section appended to this file, leftovers turned into beads before the milestone, as AGENTS.md requires). Foundations come first: **the spikes, the design system, the widget primitives and the shell** (U0 to U3), then the node editor (U6 to U8) because it is the author's first priority, and the panels after. Sizes are rough (S = a day, M = two to three, L = four to six).
+
+| Session | Content | Depends on | Size |
+|---|---|---|---|
+| **U0 Spikes and baselines** | Seven spikes and the baseline numbers (details below) | none | S |
+| **U1 Design system** | `prism_inspector::theme`: tokens, `UiTheme` mapping, type scale, spacing, radius, elevation, motion, density, the icon font and `Icon`, pillar accents, focus ring, `UiPrefs`; replace the 62 literals and `size::*`; `style_gallery`; the UI debug overlay | U0 | M |
+| **U2 Widget primitives** | `widgets::kit`: `NumberField`, `VectorField`, `ColorField`, `EnumField`, `ToggleField`, `SearchField`, `PropertyRow`, `Category`, `DetailsPanel`, `Tooltip`, `ContextMenu`, `Toast`, `EmptyState`, `Skeleton`, `Chip`, `SplitView`; `UiDriver` and `TestId`; the field behavior contract of §6.4 | U1 | L |
+| **U3 Shell** | Header, grouped tab strip, breadcrumbs, resizable right zone and drawer, status bar (replaces the Debug bar), `CommandRegistry`, the palette and global search (shared fuzzy in `prism_inspector_core`), `Ctrl+1..6`, settings (density, scale, key map), notification center | U2 | L |
+| **U4 Materials and Particles on Details** | Both panels rebuilt on §5.1, categories from the schema, reset arrows, favorites, copy and paste of values, field docs (prism-9g0.45), material header card and preview with orbit and mesh picker | U2, U3 | M |
+| **U5 Undo, history and notifications** | `UndoStack` per scope with labels, the History drawer tab, params and spawners on the stack, toasts with Undo, status-bar items wired (compile, dirty, errors) | U3, U4 | M |
+| **U6 Node editor I: canvas and nodes** | Canvas look (tokens, grid), node chrome (header, icons, category colors, port shapes, collapse), required-port markers, wire shape, hover and selection, the cut stroke, reroute dots, skeleton thumbnails, hit-target sizes, minimap, smart guides, pan inertia and zoom easing, `Compiled::animated` and wire flow, tooltips and context menus on the canvas | U2 | L |
+| **U7 Node editor II: the graph workspace** | Zones and toolbar, **blackboard**, the **selection inspector** (node, graph, group, note, wire, property), graph settings as Details categories, the **main preview** (orbit, mesh, light presets, background, saved state, M5), the bottom drawer (Problems, Code, History), overlay mode and the `\` peek | U3, U6 | L |
+| **U8 Node editor III: authoring flow** | Quick-add v2 (chips, recents, favorites, docs pane, typed numbers, synonyms, `default_input` M2), on-canvas rename and **multi-line notes** (M6), group editing, **mute** (M1), **Tidy and Straighten** (M4), breadcrumbs and subgraph entry, the node docs popup, Blender and Unity key maps, `?` overlay | U7 | L |
+| **U9 Compute, Buffers, Dependencies, Problems** | Frame strip and job table, thread inspector, buffer viewer upgrades and export, **Dependencies on the canvas in read-only mode**, Problems with groups, filters and fixes | U2, U3, U6 | M to L |
+| **U10 Textures, pixel inspector, debug views** | Viewer zoom and pan, channels, pixel context, A/B compare; view-mode strip and legends; the pixel inspector card, pin history, eyedropper for the `ColorField` | U2, U3 | M |
+| **U11 VFX timeline, curve and gradient editors** | Lanes timeline with playhead and loop handles, stat cards, stacked GPU bars, Save-only-when-dirty; **the hand check of prism-9g0.24 first**, then popover editors, plot zoom and pan, multi-key, tangent modes, alpha stops, HDR number | U2, U3, U5 | L |
+| **U12 Polish, acceptance and milestone** | Motion pass, copy sweep, empty-state and error-state audit, accessibility pass, the budgets measured and written down, the hand-check run, all inspector screenshots in the guides regenerated in English with the new UI, guides updated (`inspector.md`, `shader-graph.md`, `vfx.md`, `debug.md`), CHANGELOG, the full gate and every example, leftovers to beads | all | M |
+| *U13 Dock tree* (optional) | `Zone` tree with split and tab groups, drag tabs between zones, saved layouts; **only if still wanted after U12** | U12 | L |
+
+### 8.1 Session detail: scope, deliverables, gate
+
+| Session | Scope and deliverables | Gate (in addition to `scripts/gate.sh` for `none` and `inspector`) |
+|---|---|---|
+| **U0** | (a) icon font: private-use glyph rendering in `bevy_text` at 12, 14, 16 and 24 px, DPR 1 and 2, glyph atlas growth; (b) `Popover` as a tooltip (delay, flip, clamp) and as a context menu at the pointer; (c) a splitter from `PointerDrag` including resize cursors and the cost of resizing a column of 1,500 entities; (d) multi-line `EditableText` for notes under canvas scale (caret, selection, IME not required); (e) wire shader with `GlobalsUniform` time and dashes along the Bezier; (f) the screenshot-golden and `UiDriver` harness on the G0 base; (g) the baselines of §7.1. Output `docs/spikes/ux.md` and the "Deviations (U0)" of this file | the spike document answers (a) to (g) each with GO, GO-with-changes or NO-GO; any NO-GO changes the plan before U1 starts |
+| **U1** | The token tables of §3.8 as code and RON; `ThemeProps` for Feathers; `Icon` enum and the generated font; `UiPrefs` (`.prism/ui.ron`); density; `style_gallery`; every `Color::srgb` outside `theme/` removed; the canvas colors from tokens (the look changes, the geometry does not) | gallery goldens at three densities; the `Color::srgb` grep test; contrast test passes; **no behavior change** (every existing test passes) |
+| **U2** | The primitives of §5.1 and §3.4 to §3.6 as widgets with `bsn!` scenes behind `widgets::controls`; the §6.4 contract implemented once; `UiDriver`; kit tests; the old widgets become thin wrappers so panels migrate one at a time | every primitive has pointer and keyboard tests for each row of §6.4; entity budgets of §7.1 asserted; gallery goldens |
+| **U3** | The shell of §3.1 to §3.7 and the palette; panels keep their content and move into it; the Debug bar functions into the status bar; 9 tabs become 6; layout persisted | shell example script (`PRISM_INSPECTOR_CHECK`) opens each panel by key and by palette, resizes the zone with a real pointer, runs 10 commands; layout invariants at three sizes |
+| **U4** | Materials and Particles on `DetailsPanel`; categories attribute in the schema (`#[param(group = "…")]` if the author approves, otherwise by type); field docs into `fields()`; the header card | the `material_lab` and `particle_curves` example scripts pass with the new widgets (they send `ValueChange`, so the widget contract must keep that message) |
+| **U5** | `UndoStack` and labels; every `SetParam`, `SetSpawner` and graph step labeled; History tab; toast actions | undo and redo of 100 mixed steps across scopes round-trips; the material edit then undo gives the file's text back |
+| **U6** | As listed; geometry constants change (`NODE_W` 200, `HEADER_H` 28, `PORT_R` 4, `PORT_HIT` 16); minimap and guides; wire flow | the G5 and G6 canvas tests (adjusted for geometry); perf rows of §7.1 for the canvas; **no-black-thumbnail test**; `rock_graph` goldens |
+| **U7** | The workspace as a new root in `panels::nodes`; the Nodes tab becomes the **Graphs** list; the inspector panel replaces `panels/nodes/tools.rs` sections; M5 in the format | workspace example script (`graph_editor`) builds a 5-node graph using only the blackboard, the inspector and quick-add; format round-trip golden for `look` and `preview`; peek and zone resize with real pointers |
+| **U8** | As listed; M1 (mute) with compiler goldens, M2, M4, M6 | mute and Tidy tests (model); quick-add ranking tests; key-map table test; the `rock_graph` Tidy golden shows no overlaps |
+| **U9** | As listed | frame strip against `PrismTimings`; Dependencies uses `node_canvas` read-only (a test builds the grass DAG); Problems grouping tests |
+| **U10** | As listed | texture viewer zoom and pan with real pointers; pixel context numbers against the CPU read; mode legend goldens |
+| **U11** | As listed; first a **hand check** by the author of the two editors as they are | `particle_curves` and `vfx_inspector` scripts; lane and loop-handle drag with real pointers; the curve editor hand-check checklist signed off in the Deviations |
+| **U12** | As listed | the full gate (all seven configs and every example), perf rows measured and recorded, the hand-check checklist run, `docs/img` regenerated |
+
+**Cut order**, last first (if sessions overrun): U13 (never started unless asked), then the polish items inside U11 (multi-key, tangent modes), U10 (A/B compare), U9 (Dependencies on the canvas stays, the frame strip goes last). **Never cut:** U0 to U3, U6, U7 and the quick-add of U8.
+
+**Where it fits.** The shader graph is tagged (v0.7.0) and v0.7.1 is the showcase release. This proposal is a **v0.8.0 "tools polish"** milestone; compute graphs and `#[storage]` nodes, which the shader-graph proposal named as the v0.8.0 candidate, move one milestone later unless the author prefers the opposite order (§10 question 6). Beads to create when the sessions are approved: one per session, plus the follow-ups that sessions generate; the coordinator turns this table into them.
+
+## 9. Risks
+
+| Risk | Mitigation |
+|---|---|
+| **Scope**: this is a milestone, not a session (13 sessions, three of them L) | Foundations first so each later panel is cheap; the cut order above; U0 may change the plan before money is spent |
+| **Feathers is young and its `bsn!` scene API may change in 0.21** (G proposal risk, still true) | Everything stays behind `widgets::controls` and `widgets::kit`; tokens go through `ThemeProps`, which is a stable shape in 0.20.1; D1 means one Bevy per Prism minor |
+| **Text quality**: Bevy text is a scaled bitmap under zoom, and an icon font and new faces rely on the same path | U0 (a) measures; the zoom policy stays; fallback is Fira and PNG icons |
+| **Splitter and zone resizing re-layout a large tree** (1,500+ entities) | U0 (c) measures; collapsed means not spawned; resize applies at 60 Hz to one `Node.width` only; a drag threshold avoids relayout on a click |
+| **The workspace changes where a lot of users' muscle memory is** (the Nodes tab) | Overlay mode stays; the `Graphs` list keeps the same place; every old key stays; the changelog and the `?` overlay say what moved |
+| **Mute is graph semantics** (M1): it can make a graph compile to something unexpected | Defined pass-through rule with a refusal when none exists; goldens for every shape; the node shows the hatch; the Problems drawer warns when a muted node feeds an output |
+| **Golden tests are brittle** (text antialiasing, platform) | Crops, small `MaxDiff`, macOS and Metal only, `PRISM_UPDATE_GOLDEN=1`; layout invariants and the behavior tests carry the weight, the goldens are the last layer |
+| **Entity and CPU budgets regress as widgets grow richer** | Budgets asserted in tests (§7); collapsed-not-spawned; pools for guides, tooltips and menus; U12 measures |
+| **A design that is not checked by hand drifts from how it feels** (the curve editors prove it) | The hand-check checklist is a gate in U11 and U12; the author is the reviewer of feel |
+| **Icon and font licensing and size** | Lucide is ISC and Inter and JetBrains Mono are OFL; a `NOTICE` entry; the subsets are small (about 100 KB total); fonts are embedded behind a feature if size matters |
+| **Pillar colors collide with semantics** (materials amber versus warning orange; success green versus the tools green) | Documented in §3.8.2; status is always an icon plus a word; accents are for identity, not for state |
+| **The two other agents are building in this checkout** (this session did not run cargo) | This proposal only adds docs; every session is a normal gated session |
+| **Accessibility promises exceed what custom widgets can give** (canvas, curve editor) | Promise keyboard, contrast, scale and focus; AccessKit for custom widgets is a stretch goal, stated as such |
+
+## 10. Open questions for the author
+
+1. **Layout: resizable zones now, docking later?** **Recommended:** zones now (option B of §3.1: a resizable right zone, a bottom drawer, a left zone in the graph workspace), and a dock tree only as the optional **U13** if you still want it after U12. Feathers has no splitter or docking, so B is about 150 lines of widget plus a tested layout; C is three sessions.
+2. **Is the graph workspace the new default for the Nodes panel, with today's overlay kept as a mode?** **Recommended:** yes. The workspace removes the Nodes-tab form entirely; the overlay stays in the view menu, and holding `\` fades the canvas to see the scene.
+3. **Should the scene viewport be inset when the zones are open?** **Recommended:** no by default (overlay as today), with a setting "Inset the scene viewport" that sets the main camera's `Viewport`. Examples place their own cameras and the pixel inspector maps clicks to the camera's target, so inset is opt-in.
+4. **Change the fonts to Inter and JetBrains Mono (embedded subsets)?** **Recommended:** yes, decided in U1 after the U0 spike shows they render crisply at DPR 1 and 2; tabular figures for numbers and real weights (500, 600) are what make a dense panel readable. If the spike says no, keep Fira and apply the type scale to it.
+5. **Icons: an icon font (a Lucide subset) or a PNG atlas?** **Recommended:** the font (tinted and scaled by the text path, crisp at any DPR, one asset); the atlas only if the U0 spike fails.
+6. **Milestone and order:** ship this as **v0.8.0 "tools polish"** and move compute graphs and `#[storage]` nodes to v0.9.0? **Recommended:** yes. The editor is the part people judge Prism by, and compute graphs would be built on a better editor. If you prefer compute graphs first, U0 to U3 and U6 still go first, because they are foundations.
+7. **Is mute (bypass) graph semantics saved in the `.pgraph`?** **Recommended:** yes (`mute: true`, pass-through of the first compatible input, refused when none exists). It is a debugging verb every node tool has; as view state it would lie about what the material draws.
+8. **Ship the Blender and Unity key maps?** **Recommended:** yes, as data tables that add or override only the keys that differ (§4.9); the Prism map stays the default and nothing is removed.
+9. **A light theme?** **Recommended:** not in this milestone. The token layers make it possible later; shipping one now doubles the golden set for no request.
+10. **Where does `UiPrefs` live (favorites, recents, layout, density, key map)?** **Recommended:** `.prism/ui.ron` beside the project, git-ignored by default, overridable with `PRISM_UI_PREFS`; no OS config-dir dependency, and a teammate's favorites never reach a commit.
+11. **Add a `#[param(group = "…")]` attribute so Materials can build categories from the schema?** **Recommended:** yes. It is one allow-list entry on the shared field model (decision D8), and the fallback (group by type) works without it.
+12. **One undo system or one per scope?** **Recommended:** one `UndoStack` **per scope** (graph, material params, spawners, curve, gradient) behind one History panel. Undoing a graph edit must never undo a slider in another material, so a single global stack would be a bug generator.
+13. **Wire flow animation: on by default?** **Recommended:** on only for wires that really change in time (downstream of `Time` and animated inputs), a "Show data flow" toggle for all wires, and off under `reduce_motion`; it costs no CPU.
+14. **Regenerate the old inspector screenshots in the guides (the Portuguese v0.4 ones)?** **Recommended:** yes, in U12, all in English with the new UI through `PRISM_INSPECTOR_SHOTS`, so the guides show what ships.
+15. **Command palette arguments (`Set tint to …`) in the first cut?** **Recommended:** no. First cut: commands without arguments, navigation and settings; arguments are a second step once the registry has proved itself.
+16. **Who is the reviewer of feel?** **Recommended:** you, with the hand-check checklist (`docs/ux/hand-check.md`) at the end of U6, U8, U11 and U12; scripted pointers prove the path and not the hand, which is the lesson of the curve editors (prism-9g0.24).
+
+## Sources
+
+All pages were read through web search in the session (state of the docs as of 2026-12-06; page versions vary and are stated in the links). The Bevy facts were checked in the vendored crate sources (`bevy_feathers-0.20.1`, `bevy_ui_widgets-0.20.1`, `bevy_ui-0.20.1`, `bevy_ui_render-0.20.1`, `bevy_text-0.20.1`) and in Prism's own code and docs, cited by file and line.
+
+- Unity Shader Graph: [Window](https://docs.unity3d.com/Packages/com.unity.shadergraph@17.0/manual/Shader-Graph-Window.html), [Keyboard shortcuts](https://docs.unity3d.com/Packages/com.unity.shadergraph@17.0/manual/Keyboard-shortcuts.html), [Create Node menu](https://docs.unity3d.com/Packages/com.unity.shadergraph@17.4/manual/Create-Node-Menu.html), [Graph Inspector](https://docs.unity3d.com/Packages/com.unity.shadergraph@12.0/manual/Internal-Inspector)
+- Unity VFX Graph: [Blackboard](https://docs.unity3d.com/Packages/com.unity.visualeffectgraph@17.3/manual/Blackboard.html), [Properties](https://docs.unity3d.com/Packages/com.unity.visualeffectgraph@17.3/manual/Properties.html)
+- Unreal: [Material editor UI](https://dev.epicgames.com/documentation/unreal-engine/unreal-engine-material-editor-ui), [Previewing](https://dev.epicgames.com/documentation/unreal-engine/previewing-and-applying-your-materials-in-unreal-engine), [Organizing a material graph](https://dev.epicgames.com/documentation/unreal-engine/organizing-a-material-graph-in-unreal-engine), [Niagara editor UI](https://dev.epicgames.com/documentation/unreal-engine/editor-ui-reference-for-niagara-effects-in-unreal-engine), [Details panel](https://dev.epicgames.com/documentation/unreal-engine/level-editor-details-panel-in-unreal-engine), [Edit conditions](https://dev.epicgames.com/documentation/unreal-engine/edit-conditions-for-properties-in-the-details-panel-in-unreal-engine)
+- Godot: [VisualShaders](https://docs.godotengine.org/en/stable/tutorials/shaders/visual_shaders.html), [Inspector dock](https://docs.godotengine.org/en/stable/tutorials/editor/inspector_dock.html)
+- Blender: [Editing nodes](https://docs.blender.org/manual/en/4.4/interface/controls/nodes/editing.html), [Input fields](https://docs.blender.org/manual/en/4.2/interface/controls/buttons/fields.html), [Node Wrangler](https://docs.blender.org/manual/en/4.1/addons/node/node_wrangler.html)
+- Houdini: [Node flags](https://www.sidefx.com/docs/houdini/network/flags.html), [Parameters](https://www.sidefx.com/docs/houdini/network/parms.html)
+- Substance 3D Designer: [2D view](https://helpx.adobe.com/substance-3d-designer/interface/2d-view.html), [Exposing a parameter](https://helpx.adobe.com/substance-3d-designer/substance-compositing-graphs/manage-parameters/exposing-a-parameter.html), [Graph view](https://experienceleague.adobe.com/en/docs/substance-3d-designer/using/workspace/graph-view/the-graph-view)
+- TouchDesigner: [Flag](https://derivative.ca/UserGuide/Flag), [Viewer Active](https://wiki.derivative.ca/Viewer_Active), [Bypass Flag](https://derivative.ca/UserGuide/Bypass_Flag)
+- Web-era: [React Flow helper lines](https://reactflow.dev/examples/interaction/helper-lines), [React Flow MiniMap](https://reactflow.dev/docs/api/components/minimap), [Rete plugins](https://rete.readthedocs.io/en/latest/Plugins/), [rete-auto-arrange-plugin](https://www.npmjs.com/package/rete-auto-arrange-plugin), [ComfyUI frontend](https://github.com/Comfy-Org/ComfyUI_frontend), [ComfyUI 0.3.51](https://blog.comfy.org/p/comfyui-035-frontend-updates)
+- GPU debugging: [RenderDoc texture viewer](https://renderdoc.org/docs/window/texture_viewer.html), [pixel history](https://renderdoc.org/tips/17), [mesh viewer](https://renderdoc.org/docs/window/mesh_viewer.html), [PIX timing captures](https://devblogs.microsoft.com/pix/timing-captures/), [PIX GPU captures](https://learn.microsoft.com/en-us/windows/win32/direct3dtools/pix/pix-gpu-captures)
+- Bevy: [bevy_inspector_egui](https://docs.rs/bevy-inspector-egui), [bevy_editor_prototypes](https://github.com/bevyengine/bevy_editor_prototypes), [Feathers gallery](https://bevy.org/examples/ui-user-interface/feathers-gallery/)
+- Polish: [Linear: navigating](https://linear.app/enablement/guide/navigating-linear), [Linear: contextual command menu](https://linear.app/changelog/2019-10-07-contextual-command-menu), [Superhuman: command palette](https://blog.superhuman.com/how-to-build-a-remarkable-command-palette/), [Retool: command palette](https://retool.com/blog/designing-the-command-palette), [Figma forum on smart guides](https://forum.figma.com/report-a-problem-6/ctrl-hotkey-not-working-to-disable-smart-guides-and-all-snapping-56373)
