@@ -8,6 +8,7 @@
 
 use std::num::NonZeroU64;
 
+use bevy::camera::visibility::RenderLayers;
 use bevy::ecs::system::SystemParamItem;
 use bevy::ecs::system::lifetimeless::{Read, SRes};
 use bevy::platform::collections::HashMap;
@@ -150,6 +151,7 @@ struct ExtractedItem {
     shader: Handle<Shader>,
     blend: InstanceBlend,
     center: Vec3,
+    layers: RenderLayers,
 }
 
 #[derive(Clone, Copy)]
@@ -187,7 +189,19 @@ type ExtractQuery<'a> = (
     &'a GlobalTransform,
     &'a InheritedVisibility,
     Option<&'a GpuInstanceMaterial>,
+    Option<&'a RenderLayers>,
 );
+
+/// `true` if a view (a camera, or a light's shadow view: both carry the `RenderLayers` of their
+/// main-world entity, none meaning layer 0) renders an entity on `item`'s layers.
+///
+/// `GpuInstances` entities skip Bevy's visibility pass (`NoFrustumCulling`, and the instances'
+/// own queues), so the layers must be checked here: without it, every view drew every instanced
+/// entity, and the offscreen presentation camera of the examples (layer 31 only) drew the whole
+/// scene again, magnified, around its quad (prism-3xc.27).
+pub(crate) fn view_sees(view: Option<&RenderLayers>, item: &RenderLayers) -> bool {
+    view.unwrap_or(&RenderLayers::default()).intersects(item)
+}
 
 /// Entities with an `InstancedMaterial` go through the surface material path (`surface.rs`).
 type ExtractFilter = Without<crate::surface::InstancedMaterial>;
@@ -197,7 +211,7 @@ fn extract_instances(
     q: Extract<Query<ExtractQuery, ExtractFilter>>,
 ) {
     out.0.clear();
-    for (main, render, inst, mesh, transform, visibility, material) in &q {
+    for (main, render, inst, mesh, transform, visibility, material, layers) in &q {
         if !visibility.get() {
             continue;
         }
@@ -230,6 +244,7 @@ fn extract_instances(
             shader: material.shader.clone().unwrap_or(INSTANCES_SHADER),
             blend: material.blend,
             center: transform.translation(),
+            layers: layers.cloned().unwrap_or_default(),
         });
     }
 }
@@ -360,18 +375,21 @@ fn queue_instances(
     meshes: Res<RenderAssets<RenderMesh>>,
     extracted: Res<ExtractedInstances>,
     mut phases: ResMut<ViewSortedRenderPhases<Transparent3d>>,
-    views: Query<(&ExtractedView, &Msaa)>,
+    views: Query<(&ExtractedView, &Msaa, Option<&RenderLayers>)>,
     mut reported: Local<bool>,
 ) {
     if extracted.0.is_empty() {
         return;
     }
     let draw = draw_functions.read().id::<DrawGpuInstances>();
-    for (view, msaa) in &views {
+    for (view, msaa, view_layers) in &views {
         let Some(phase) = phases.get_mut(&view.retained_view_entity) else {
             continue;
         };
         for item in &extracted.0 {
+            if !view_sees(view_layers, &item.layers) {
+                continue;
+            }
             let Some(mesh) = meshes.get(item.mesh) else {
                 continue;
             };
