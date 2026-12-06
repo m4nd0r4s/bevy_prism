@@ -321,7 +321,7 @@ impl Icon {
         }
     }
 
-    /// The name of the icon in Lucide (https://lucide.dev/icons).
+    /// The name of the icon in Lucide (<https://lucide.dev/icons>).
     pub const fn lucide_name(self) -> &'static str {
         match self {
             Icon::Materials => "box",

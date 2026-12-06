@@ -220,7 +220,7 @@ def icons_rs(icons) -> str:
         "        }",
         "    }",
         "",
-        "    /// The name of the icon in Lucide (https://lucide.dev/icons).",
+        "    /// The name of the icon in Lucide (<https://lucide.dev/icons>).",
         "    pub const fn lucide_name(self) -> &'static str {",
         "        match self {",
     ]
