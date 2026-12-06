@@ -80,6 +80,18 @@ pub enum InspectorCommand {
     /// Previews a material on a sphere ([`MaterialPreview`](crate::MaterialPreview)); `None` hides
     /// the preview (its camera goes inactive).
     PreviewMaterial(Option<UntypedAssetId>),
+    /// Draws the preview on another mesh (the mesh picker of the Materials panel).
+    PreviewScene(crate::PreviewScene),
+    /// Another light preset for the preview.
+    PreviewLight(crate::PreviewLight),
+    /// Puts the preview camera at an orbit around the mesh (`yaw`, `pitch` in radians; the pitch
+    /// is clamped): a drag on the preview.
+    PreviewOrbit {
+        /// Around the vertical axis.
+        yaw: f32,
+        /// Above (positive) or below the mesh.
+        pitch: f32,
+    },
     /// Pauses a job (`Paused`).
     PauseJob(Entity),
     /// Unpauses a job (also lifts the quarantine).
@@ -513,6 +525,11 @@ fn apply(world: &mut World, state: &mut InspectorState, c: InspectorCommand) {
             outcome(state, r);
         }
         InspectorCommand::PreviewMaterial(m) => crate::preview::set_preview(world, m),
+        InspectorCommand::PreviewScene(s) => crate::preview::set_scene(world, s),
+        InspectorCommand::PreviewLight(l) => crate::preview::set_light(world, l),
+        InspectorCommand::PreviewOrbit { yaw, pitch } => {
+            crate::preview::set_orbit(world, yaw, pitch);
+        }
         InspectorCommand::PauseJob(e) => {
             if let Ok(mut ent) = world.get_entity_mut(e) {
                 ent.insert((Paused, InspectorPaused));

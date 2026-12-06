@@ -856,3 +856,111 @@ fn inspector_core_preview_follows_set_param() {
     );
     assert!(!gpu.world().get::<Camera>(camera).unwrap().is_active);
 }
+
+/// The mesh picker, the light presets and the orbit of the preview (prism-az1.6): each is a
+/// command on the same scene, the material stays on the mesh, and the pitch never goes over the
+/// pole.
+#[test]
+fn inspector_core_preview_mesh_light_and_orbit() {
+    let Some((mut gpu, _fs)) = setup("inspector_core_preview_mesh_light_and_orbit") else {
+        return;
+    };
+    let h = gpu
+        .world_mut()
+        .resource_mut::<Assets<Rock>>()
+        .add(Rock::default());
+    let id = h.id().untyped();
+    gpu.update_n(2);
+    // Chosen before the scene exists: remembered, and used when it is built.
+    send(
+        &mut gpu,
+        InspectorCommand::PreviewScene(prism_inspector_core::PreviewScene::Cube),
+    );
+    assert!(gpu.world().resource::<MaterialPreview>().camera().is_none());
+    send(&mut gpu, InspectorCommand::PreviewMaterial(Some(id)));
+    let (camera, mesh) = {
+        let p = gpu.world().resource::<MaterialPreview>();
+        assert_eq!(p.scene, prism_inspector_core::PreviewScene::Cube);
+        (p.camera().unwrap(), p.mesh().unwrap())
+    };
+    let mesh_handle = |gpu: &GpuTestContext| gpu.world().get::<Mesh3d>(mesh).unwrap().0.id();
+    let cube = mesh_handle(&gpu);
+    for scene in [
+        prism_inspector_core::PreviewScene::Torus,
+        prism_inspector_core::PreviewScene::Plane,
+        prism_inspector_core::PreviewScene::Sphere,
+    ] {
+        send(&mut gpu, InspectorCommand::PreviewScene(scene));
+        assert_eq!(gpu.world().resource::<MaterialPreview>().scene, scene);
+        assert_ne!(mesh_handle(&gpu), cube, "{scene:?}");
+        // The material is still the one the inspector edits.
+        assert_eq!(
+            gpu.world()
+                .get::<MeshMaterial3d<Rock>>(mesh)
+                .map(|m| m.0.id()),
+            Some(h.id()),
+            "{scene:?}"
+        );
+        let m = gpu
+            .world()
+            .resource::<Assets<Mesh>>()
+            .get(mesh_handle(&gpu))
+            .unwrap();
+        assert!(
+            m.attribute(Mesh::ATTRIBUTE_TANGENT).is_some(),
+            "{scene:?} has tangents"
+        );
+    }
+
+    // The light: another preset changes the light's strength and the camera's ambient.
+    let light_of = |gpu: &mut GpuTestContext| {
+        let w = gpu.world_mut();
+        let mut q = w.query::<&DirectionalLight>();
+        q.iter(w)
+            .map(|l| l.illuminance)
+            .find(|i| *i != 0.0 && *i != 10_000.0)
+            .unwrap()
+    };
+    let studio = light_of(&mut gpu);
+    send(&mut gpu, InspectorCommand::PreviewLight(PreviewLight::Sun));
+    assert_eq!(
+        gpu.world().resource::<MaterialPreview>().light,
+        PreviewLight::Sun
+    );
+    assert!(light_of(&mut gpu) > studio);
+    send(
+        &mut gpu,
+        InspectorCommand::PreviewLight(PreviewLight::Studio),
+    );
+    assert_eq!(light_of(&mut gpu), studio);
+
+    // The orbit: the camera keeps its distance and looks at the mesh; the pitch is clamped.
+    let position = |gpu: &GpuTestContext| gpu.world().get::<Transform>(camera).unwrap().translation;
+    assert!((position(&gpu) - Vec3::new(0.0, 0.0, preview::PREVIEW_DISTANCE)).length() < 1e-4);
+    send(
+        &mut gpu,
+        InspectorCommand::PreviewOrbit {
+            yaw: 1.0,
+            pitch: 0.4,
+        },
+    );
+    let p = position(&gpu);
+    assert!(
+        (p.length() - preview::PREVIEW_DISTANCE).abs() < 1e-4,
+        "{p:?}"
+    );
+    assert!(p.x > 0.5 && p.y > 0.3, "{p:?}");
+    send(
+        &mut gpu,
+        InspectorCommand::PreviewOrbit {
+            yaw: 0.0,
+            pitch: 9.0,
+        },
+    );
+    assert_eq!(gpu.world().resource::<MaterialPreview>().orbit.y, MAX_PITCH);
+    let forward = gpu.world().get::<Transform>(camera).unwrap().forward();
+    assert!(
+        forward.dot((-position(&gpu)).normalize()) > 0.999,
+        "looks at the mesh"
+    );
+}

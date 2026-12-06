@@ -58,7 +58,10 @@ pub use graph::{GraphEditor, NodesPanelCommand};
 pub use history::{HISTORY_LIMIT, History};
 pub use model::*;
 pub use pipelines::PrismPipelines;
-pub use preview::{MaterialPreview, PREVIEW_LAYER, PreviewScene, PreviewStatus};
+pub use preview::{
+    MAX_PITCH, MaterialPreview, PREVIEW_LAYER, PreviewLight, PreviewScene, PreviewStatus,
+    orbit_transform,
+};
 pub use refresh::HISTORY;
 
 /// Enables the inspector: the model is updated every frame, Prism's GPU timings stay enabled
