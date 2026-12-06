@@ -265,3 +265,58 @@ fn the_ports_of_a_subgraph_and_the_members_of_a_global_are_edited() {
     );
     let _ = Op::Time;
 }
+
+/// prism-c9z.76: a host that registers after its graph was opened (or gains a field while it is
+/// open) is filled in with one command, in one undo step.
+#[test]
+fn fill_from_host_declares_what_a_later_host_offers() {
+    let mut e = GraphEditor::default();
+    // The graph is opened first: nobody has registered `embers` yet.
+    open(
+        &mut e,
+        r#"Graph(version: 1, kind: Particle, contract: "particle@1", name: "embers", host: "embers",
+            nodes: [(id: "spawn", op: SpawnOutput), (id: "update", op: UpdateOutput)])"#,
+        "vfx/embers.pgraph",
+    );
+    assert!(graph(&e).properties.is_empty());
+    let msg = |o: Outcome| match o {
+        Outcome::Rejected(m) => m,
+        other => panic!("{other:?}"),
+    };
+    assert!(msg(e.apply(C::FillFromHost, &env())).contains("no host"));
+    // The host registers: one command declares its fields, as opening would have.
+    e.hosts.push(embers_host());
+    assert_eq!(e.apply(C::FillFromHost, &env()), Outcome::Done);
+    let names: Vec<&str> = graph(&e).properties.iter().map(|p| p.name()).collect();
+    assert_eq!(names, ["lift", "size_over_life", "color_over_life"]);
+    assert!(
+        e.current()
+            .unwrap()
+            .notice
+            .clone()
+            .unwrap()
+            .contains("Filled")
+    );
+    // Again: nothing new, and no history step.
+    let revision = e.current().unwrap().revision;
+    e.apply(C::FillFromHost, &env());
+    assert_eq!(e.current().unwrap().revision, revision);
+    assert!(
+        e.current()
+            .unwrap()
+            .notice
+            .clone()
+            .unwrap()
+            .contains("offers nothing")
+    );
+    // The Rust type gains a `#[param]`: the next fill adds only that, and undo takes it back.
+    e.hosts[0].params.push(HostParam {
+        name: "sway".into(),
+        ty: Ty::F32,
+        range: None,
+    });
+    e.apply(C::FillFromHost, &env());
+    assert_eq!(graph(&e).properties.len(), 4);
+    e.apply(C::Undo, &env());
+    assert_eq!(graph(&e).properties.len(), 3);
+}

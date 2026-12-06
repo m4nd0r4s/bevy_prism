@@ -425,6 +425,10 @@ fn build_properties(
         }
     }
     let add = commands.spawn((row(6.0), ChildOf(parent))).id();
+    if s.graph.host.is_some() {
+        button(commands, add, "Fill from host", false)
+            .observe(send(NodesPanelCommand::FillFromHost));
+    }
     let kinds: Vec<String> = PROPERTY_KINDS.iter().map(|k| k.to_string()).collect();
     select(commands, add, &kinds, 0).observe(
         |ev: On<ValueChange<Entity>>, rows: Query<&OptionIndex>, mut tools: ResMut<NodesTools>| {

@@ -253,6 +253,11 @@ pub enum NodesPanelCommand {
         /// `false` while a slider is being dragged.
         is_final: bool,
     },
+    /// **Fill from host** (prism-c9z.76): declares in the open graph what its host offers now (the
+    /// params, textures and variants of the Rust type, a particle graph's layout and attributes),
+    /// for a host registered after the graph was opened or a field added to the type meanwhile.
+    /// One undo step; it adds, it never removes or retypes.
+    FillFromHost,
     /// Sets the space `SurfaceOutput.normal` is read in (`settings.normal_space`): the one-click
     /// fix of the warning that a world-space normal reaches a tangent-space port (prism-c9z.43).
     SetNormalSpace {
@@ -1176,6 +1181,35 @@ impl GraphEditor {
                 Outcome::Done
             }
             // Written by the app's save system (it owns the file store): see `GraphEditor::save`.
+            C::FillFromHost => {
+                let Some(host) = self.current().and_then(|s| self.host_of(&s.graph)).cloned()
+                else {
+                    return Outcome::Rejected(
+                        "the graph has no host registered (a `host:` that names a post effect or a particle module the app registered)".into(),
+                    );
+                };
+                let Some(s) = self.current_mut() else {
+                    return Outcome::NoGraph;
+                };
+                let mut added = 0;
+                s.edit(true, |g| {
+                    added = host.fill(g);
+                    added > 0
+                });
+                if added == 0 {
+                    s.notice = Some(format!(
+                        "`{}` offers nothing the graph does not have",
+                        host.name
+                    ));
+                    return Outcome::Done;
+                }
+                s.recompile(env);
+                s.notice = Some(format!(
+                    "Filled {added} from `{}`: the fields of {}",
+                    host.name, host.type_path
+                ));
+                Outcome::Done
+            }
             C::Save | C::SaveAs { .. } => Outcome::Done,
             // Written by the app's export system too: see `GraphEditor::export` and `publish`.
             C::ConvertToCode { .. } | C::PublishAsNode { .. } => Outcome::Done,
@@ -1844,6 +1878,7 @@ impl GraphEditor {
             | C::New { .. }
             | C::Save
             | C::SaveAs { .. }
+            | C::FillFromHost
             | C::ConvertToCode { .. }
             | C::PublishAsNode { .. }
             | C::SetPaused { .. }
