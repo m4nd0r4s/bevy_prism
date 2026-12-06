@@ -771,6 +771,7 @@ fn line_text(
 }
 
 /// The glass chip over the preview: a small dark pill with an icon and a label.
+#[allow(clippy::too_many_arguments)]
 fn glass_chip(
     commands: &mut Commands,
     theme: &PrismTheme,
@@ -1378,12 +1379,11 @@ pub(crate) fn update(
         return;
     }
     let parts = st.parts.expect("built above");
-    if st.key.as_ref() != Some(&key) {
-        if let Ok(mut p) = panels.get_mut(parts.panel) {
-            p.set_spec(details_spec(&theme, m), &prefs);
-            let st = st.bypass_change_detection();
-            st.key = Some(key);
-        }
+    if st.key.as_ref() != Some(&key)
+        && let Ok(mut p) = panels.get_mut(parts.panel)
+    {
+        p.set_spec(details_spec(&theme, m), &prefs);
+        st.bypass_change_detection().key = Some(key);
     }
     if st.card_key.as_ref() != Some(&card_key) {
         clear(&mut commands, &children, parts.card_host);

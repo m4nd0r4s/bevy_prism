@@ -285,6 +285,7 @@ pub(super) fn on_key(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn style(
     theme: Res<PrismTheme>,
     focus: Res<InputFocus>,

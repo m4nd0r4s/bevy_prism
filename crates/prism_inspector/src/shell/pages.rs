@@ -309,6 +309,7 @@ pub fn empty_text(p: Panel) -> (crate::fonts::Icon, &'static str, &'static str) 
 
 /// Shows the empty state of the page in use while its list has no rows (after the panel has had
 /// two frames to fill it), and hides the list's blank stripes meanwhile.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn empty_states(
     ui: Res<InspectorUi>,
     theme: Res<PrismTheme>,

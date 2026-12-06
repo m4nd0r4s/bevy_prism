@@ -270,15 +270,15 @@ pub(super) fn style(
             }
         }
         // The shortcut tag: a tinted pill on a primary button, the dim ink elsewhere.
-        if let Some(tag) = b.kbd {
-            if let Ok(mut c) = nodes.get_mut(tag) {
-                let tint = if b.kind == ButtonKind::Primary && !disabled {
-                    theme.color_a(token::TEXT_ON_ACCENT, 0.14)
-                } else {
-                    Color::NONE
-                };
-                set(&mut c.0, tint);
-            }
+        if let Some(tag) = b.kbd
+            && let Ok(mut c) = nodes.get_mut(tag)
+        {
+            let tint = if b.kind == ButtonKind::Primary && !disabled {
+                theme.color_a(token::TEXT_ON_ACCENT, 0.14)
+            } else {
+                Color::NONE
+            };
+            set(&mut c.0, tint);
         }
     }
 }
