@@ -456,7 +456,7 @@ fn verify(
     }
     let Some(parts) = mirror.latest() else { return };
     let (mut a, mut b) = ([0.0f64; 4], [0.0f64; 4]);
-    for pair in parts.chunks_exact(2) {
+    for pair in parts.as_chunks::<2>().0 {
         for i in 0..4 {
             a[i] += f64::from(pair[0][i]);
             b[i] += f64::from(pair[1][i]);

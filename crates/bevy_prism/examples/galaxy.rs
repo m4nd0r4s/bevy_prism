@@ -310,7 +310,7 @@ fn verify(
     let Some(parts) = mirror.latest() else { return };
     // Sum the workgroups' partials: (K, U, m) and (p, L_y).
     let (mut k, mut u, mut m, mut p, mut ly) = (0.0f64, 0.0f64, 0.0f64, Vec3::ZERO, 0.0f64);
-    for pair in parts.chunks_exact(2) {
+    for pair in parts.as_chunks::<2>().0 {
         k += f64::from(pair[0].x);
         u += f64::from(pair[0].y);
         m += f64::from(pair[0].z);
