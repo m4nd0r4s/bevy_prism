@@ -212,7 +212,8 @@ example_iters() {  # name check
     graph_basics:1) echo 1800;;
     physarum:*) echo 300;;
     storm_coast:*|firefly_meadow:*) echo 600;;
-    four_styles:*|material_zoo:*) echo 400;;
+    four_styles:*) echo 400;;
+    material_zoo:*) echo 500;;
     dissolve:*) echo 900;;
     rock:*|grass:*|material_lab:*|graph_rock:*|graph_water:*) echo 600;;
     *) echo 200;;

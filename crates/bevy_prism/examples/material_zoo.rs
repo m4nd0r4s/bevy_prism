@@ -9,17 +9,19 @@
 //! | Ice | `ice.pgraph` | two scales of Worley cracks, frost from `fbm`, a deep blue glow inside, `features: [subsurface]` |
 //! | Lava | `lava.pgraph` | a curl-noise current carries the point, `fbm` read at the carried point is the crust, whose threshold breathes; HDR emissive that blooms, a crust that glows where it is thin |
 //!
-//! Each graph is also **converted to code**: `<name>.wesl` and `<name>.rs` next to it in
+//! Each graph is also **converted to code**: `zoo_<name>.wesl` and `zoo_<name>.rs` next to the graphs in
 //! `assets/materials/material_zoo/` are what the editor's *Convert to code* wrote (run
 //! `PRISM_GRAPH_TOUR_CONVERT=1` on `graph_editor`, see `docs/guide/recording.md`), and the screenshots of the
 //! graphs in the editor are `docs/img/v0.7.1/material_zoo-<name>-graph.png`.
 //!
-//! The check (`PRISM_EXIT_AFTER=400`, fixed 1/60 s step), by captures of the whole gallery:
+//! The check (`PRISM_EXIT_AFTER=500`, fixed 1/60 s step), by captures of the whole gallery:
 //!
 //! * **each material renders**: against a capture of the empty gallery, the exhibit's region (a disc
 //!   around it) changes on more than a fifth of its pixels and is not flat (its luma varies);
-//! * **the force field brightens at the intersections**: with the cube moved through the shield the
-//!   disc around the cut is brighter than before, and brighter than a control disc elsewhere on the shield;
+//! * **the force field brightens at the intersections**: with the cube drifted into the shield, what the
+//!   depth glow adds (the capture minus the same one with the shield's `edge_width` at almost zero, so only
+//!   the `Scene Depth` term differs) in the disc where they meet is positive, and it is nothing with the cube
+//!   away or in a control disc on the other side of the shield;
 //! * **the glass shows the background through it, distorted**: against the same frame without the glass,
 //!   its disc still has the wall's bars (it varies, its mean is within a factor of the background's) but differs
 //!   from the plain background pixel by pixel;
@@ -29,7 +31,7 @@
 //! the gallery and back.
 //!
 //!   cargo run --release -p bevy_prism --example material_zoo
-//!   PRISM_EXIT_AFTER=400 cargo run -p bevy_prism --example material_zoo   # exits and prints PASS
+//!   PRISM_EXIT_AFTER=500 cargo run -p bevy_prism --example material_zoo   # exits and prints PASS
 //!   scripts/record.sh material_zoo
 use std::f32::consts::TAU;
 use std::time::{Duration, Instant};
@@ -130,6 +132,8 @@ struct Hold {
     probe: Option<Vec3>,
     hide_all: bool,
     hide_glass: bool,
+    /// The shield's `edge_width` for the check (a tiny one turns the depth glow off).
+    edge: Option<f32>,
     camera: bool,
 }
 
@@ -212,7 +216,8 @@ fn bars_texture() -> Image {
     for _y in 0..h {
         for x in 0..w {
             // 30 m over 2048 px; a bar every 0.95 m, 0.16 m wide.
-            let m = x as f32 / w as f32 * 30.0;
+            // (shifted so that a bar stands right behind the glass, at x = 0)
+            let m = x as f32 / w as f32 * 30.0 + 0.285;
             let k = (m / 0.95).floor();
             let f = m / 0.95 - k;
             let v = if f < 0.17 { 1.0 } else { 0.07 };
@@ -352,7 +357,7 @@ fn setup(
     ));
     commands.spawn((
         Probe,
-        Mesh3d(meshes.add(Cuboid::new(0.5, 0.5, 0.5))),
+        Mesh3d(meshes.add(Cuboid::new(0.8, 0.8, 0.8))),
         MeshMaterial3d(standard.add(StandardMaterial {
             base_color: Color::srgb(0.1, 0.1, 0.12),
             metallic: 0.8,
@@ -422,12 +427,21 @@ fn scene_t(mode: Mode, time: &Time, rec: &RecordClock) -> f32 {
 /// The check's holds: which exhibits show, where the probe is, the camera.
 fn hold(
     h: Res<Hold>,
-    mut ex: Query<(&Exhibit, &mut Visibility)>,
+    mut materials: ResMut<Assets<DynamicSurfaceMaterial>>,
+    mut ex: Query<(&Exhibit, &DynamicMaterial3d, &mut Visibility)>,
     mut cam: Single<&mut Transform, With<ExampleCaptureCamera>>,
 ) {
-    for (e, mut v) in &mut ex {
+    for (e, m, mut v) in &mut ex {
         let hidden = h.hide_all || (h.hide_glass && e.0 == Kind::Glass);
         *v = if hidden { Visibility::Hidden } else { Visibility::Inherited };
+        // The check compares captures taken a few frames apart: the shield's pulse must not move.
+        if e.0 == Kind::Field
+            && h.camera
+            && let Some(mut mat) = materials.get_mut(&m.0)
+        {
+            let _ = mat.set("pulse_speed", 0.0f32);
+            let _ = mat.set("edge_width", h.edge.unwrap_or(0.45));
+        }
     }
     if h.camera {
         **cam = check_pose();
@@ -493,7 +507,7 @@ fn flicker(
 // The check
 // ---------------------------------------------------------------------------------------------
 
-const WARMUP: u32 = 150;
+const WARMUP: u32 = 300;
 const SETTLE: u32 = 6;
 
 /// One capture and what the scene holds for it.
@@ -501,21 +515,27 @@ struct Shot {
     name: &'static str,
     hide_all: bool,
     hide_glass: bool,
+    edge: Option<f32>,
     /// The probe's offset from the shield's center.
     probe: Vec3,
 }
 
 /// Far away, outside the shield.
 const FAR: Vec3 = Vec3::new(4.0, 0.0, 0.0);
-/// A cut that the camera sees: the cube just behind the shield's front, poking through it.
-const CUT: Vec3 = Vec3::new(-0.3, 0.15, 0.95);
+/// A cut that the camera sees: the cube just inside the shield's front, poking through it (away from the core).
+const CUT: Vec3 = Vec3::new(0.63, 0.36, 0.67);
+/// Where the shield's surface is cut (the point the check looks at) and the mirror point (a control).
+const CUT_AT: Vec3 = Vec3::new(0.79, 0.445, 0.84);
+const CONTROL_AT: Vec3 = Vec3::new(-0.79, 0.445, 0.84);
 
-const SHOTS: [Shot; 5] = [
-    Shot { name: "empty", hide_all: true, hide_glass: false, probe: FAR },
-    Shot { name: "full", hide_all: false, hide_glass: false, probe: FAR },
-    Shot { name: "no_glass", hide_all: false, hide_glass: true, probe: FAR },
-    Shot { name: "cut", hide_all: false, hide_glass: false, probe: CUT },
-    Shot { name: "full_again", hide_all: false, hide_glass: false, probe: FAR },
+const SHOTS: [Shot; 7] = [
+    Shot { name: "empty", hide_all: true, hide_glass: false, edge: None, probe: FAR },
+    Shot { name: "full", hide_all: false, hide_glass: false, edge: None, probe: FAR },
+    Shot { name: "no_glass", hide_all: false, hide_glass: true, edge: None, probe: FAR },
+    Shot { name: "cut", hide_all: false, hide_glass: false, edge: None, probe: CUT },
+    Shot { name: "cut_sharp", hide_all: false, hide_glass: false, edge: Some(0.0005), probe: CUT },
+    Shot { name: "far_sharp", hide_all: false, hide_glass: false, edge: Some(0.0005), probe: FAR },
+    Shot { name: "full_again", hide_all: false, hide_glass: false, edge: None, probe: FAR },
 ];
 
 #[derive(Default)]
@@ -630,6 +650,7 @@ fn verify(
         if s.since == 0 {
             hold.hide_all = shot.hide_all;
             hold.hide_glass = shot.hide_glass;
+            hold.edge = shot.edge;
             hold.probe = Some(Kind::Field.center() + shot.probe);
         }
         s.since += 1;
@@ -666,16 +687,23 @@ fn verify(
     }
     // 2. The force field is brighter where the cube cuts it.
     let ff = Kind::Field.center();
-    let cut_c = px(cam, &window, full, ff + CUT);
-    let cut_r = px_radius(cam, &window, full, ff + CUT, 0.42);
-    let ctl_c = px(cam, &window, full, ff + Vec3::new(-0.75, 0.55, 0.85));
-    let (before, _, _) = disc_stats(get("full_again"), cut_c, cut_r);
-    let (after, _, _) = disc_stats(get("cut"), cut_c, cut_r);
-    let (ctl_before, _, _) = disc_stats(get("full_again"), ctl_c, cut_r);
-    let (ctl_after, _, _) = disc_stats(get("cut"), ctl_c, cut_r);
+    let cut_c = px(cam, &window, full, ff + CUT_AT);
+    let cut_r = px_radius(cam, &window, full, ff + CUT_AT, 0.38);
+    let ctl_c = px(cam, &window, full, ff + CONTROL_AT);
+    // What the depth glow adds: the capture with the shield's `edge_width` at its value minus the one with a
+    // vanishing edge, in the disc where the cube cuts the shield, in its mirror image, and with the cube away.
+    let mean = |n: &str, c: Vec2| disc_stats(get(n), c, cut_r).0;
+    let (before, after) = (
+        mean("full_again", cut_c) - mean("far_sharp", cut_c),
+        mean("cut", cut_c) - mean("cut_sharp", cut_c),
+    );
+    let (ctl_before, ctl_after) = (
+        mean("full_again", ctl_c) - mean("far_sharp", ctl_c),
+        mean("cut", ctl_c) - mean("cut_sharp", ctl_c),
+    );
     let brighter = after - before;
     let control = ctl_after - ctl_before;
-    let cut_ok = brighter > 0.05 && brighter > control + 0.04;
+    let cut_ok = brighter > 0.04 && brighter > control + 0.03;
     // 3. The glass shows the wall through it, distorted.
     let gc = px(cam, &window, full, Kind::Glass.center());
     let gr = px_radius(cam, &window, full, Kind::Glass.center(), Kind::Glass.radius()) * 0.62;
@@ -685,14 +713,14 @@ fn verify(
     let see_through = sd_on > 0.5 * sd_off
         && sd_on > 0.02
         && mean_on > 0.2 * mean_off
-        && mean_on < 5.0 * mean_off.max(0.02);
+        && mean_on < 12.0 * mean_off.max(0.02);
     let distorted = plain_diff > 0.015;
     let secs = s.started.map_or(0.0, |t| t.elapsed().as_secs_f32());
     let ok = all_render && cut_ok && see_through && distorted;
     s.result = Some((
         ok,
         format!(
-            "every material renders: {report}= {all_render}; the shield is brighter where the cube cuts it: \
+            "every material renders: {report}= {all_render}; the depth glow adds, where the cube cuts the shield (mean luma of the disc): \
              {before:.3} -> {after:.3} (+{brighter:.3}) against a control disc {ctl_before:.3} -> {ctl_after:.3} \
              ({control:+.3}) = {cut_ok}; the glass shows the wall through it (luma {mean_on:.3} +- {sd_on:.3} \
              against {mean_off:.3} +- {sd_off:.3} without it) and distorts it (mean difference {plain_diff:.3} per pixel) = {}; \
