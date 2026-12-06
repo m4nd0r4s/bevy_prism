@@ -19,6 +19,7 @@ pub mod details;
 pub mod expr;
 pub mod keys;
 pub mod menu;
+pub mod notes;
 pub mod number;
 pub mod row;
 pub mod search;
@@ -41,6 +42,7 @@ pub use keys::{CopyValue, KitField, PasteValue};
 pub use menu::{
     ContextMenu, MenuChosen, MenuEntry, MenuItem, MenuOrigin, MenuSpec, close_all, open_menu,
 };
+pub use notes::{NotesChanged, NotesField, spawn_notes_field};
 pub use number::{NumberField, NumberSpec, spawn_number_field};
 pub use row::{
     Category, CategoryToggled, PropertyRow, RowAction, RowInit, ValueSource, spawn_category,
@@ -174,6 +176,7 @@ impl Plugin for KitPlugin {
                     vector::style,
                     color::style,
                     search::style,
+                    notes::style,
                     split::style,
                     toast::style,
                     thumb::style,

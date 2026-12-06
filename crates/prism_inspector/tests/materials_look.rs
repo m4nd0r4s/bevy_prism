@@ -207,3 +207,38 @@ fn a_primary_button_has_a_dark_label_before_anyone_touches_it() {
     let (_, color) = q.iter(w).next().expect("the save button");
     assert_eq!(color.0, tokens::BUTTON_PRIMARY_TEXT);
 }
+
+/// On the rendered pixels of the panel: the `Save as…` button is the accent with a dark label (U1's
+/// picture showed light text on it).
+#[test]
+fn the_save_button_draws_a_dark_label_on_the_light_accent_fill() {
+    let Some((mut gpu, _, target)) = panel(1000, 700) else {
+        return;
+    };
+    let rect = {
+        let w = gpu.world_mut();
+        let mut q = w.query::<(Entity, &prism_inspector::panels::materials::SaveButton)>();
+        let (e, _) = q.iter(w).next().expect("the save button");
+        prism_inspector::testing::node_rect(w, e)
+    };
+    let img = gpu.capture_target(&target);
+    let lum =
+        |p: &[u8]| 0.2126 * f32::from(p[0]) + 0.7152 * f32::from(p[1]) + 0.0722 * f32::from(p[2]);
+    let mut counts = std::collections::HashMap::new();
+    let mut darkest = f32::MAX;
+    for y in rect.min.y as u32..rect.max.y as u32 {
+        for x in rect.min.x as u32..rect.max.x as u32 {
+            let i = ((y * img.width + x) * 4) as usize;
+            let p = &img.data[i..i + 4];
+            darkest = darkest.min(lum(p));
+            *counts.entry([p[0], p[1], p[2]]).or_insert(0usize) += 1;
+        }
+    }
+    let fill = counts.into_iter().max_by_key(|(_, n)| *n).unwrap().0;
+    let fill_lum = lum(&fill);
+    assert!(fill_lum > 120.0, "a light fill: {fill:?}");
+    assert!(
+        darkest < fill_lum * 0.4,
+        "a dark label on the fill: darkest {darkest}, fill {fill_lum} ({fill:?})"
+    );
+}

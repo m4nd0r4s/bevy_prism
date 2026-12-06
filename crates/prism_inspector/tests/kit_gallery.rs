@@ -183,8 +183,10 @@ fn the_primary_button_draws_a_dark_label_on_the_light_accent_fill() {
         |p: &[u8]| 0.2126 * f32::from(p[0]) + 0.7152 * f32::from(p[1]) + 0.0722 * f32::from(p[2]);
     let mut px: Vec<(f32, [u8; 4])> = img
         .data
-        .chunks_exact(4)
-        .map(|p| (lum(p), [p[0], p[1], p[2], p[3]]))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|p| (lum(p), *p))
         .collect();
     px.sort_by(|a, b| a.0.total_cmp(&b.0));
     let darkest = px[0].0;
@@ -259,4 +261,31 @@ fn every_interactive_kit_widget_has_a_test_id() {
         missing.is_empty(),
         "interactive widgets without a TestId: {missing:?}"
     );
+}
+
+/// The live demo of the window example: a split the pointer resizes and a note typed into.
+#[test]
+fn the_split_and_notes_demo_of_the_window_example_works() {
+    use prism_inspector::gallery_kit::spawn_split_demo;
+    let Some(mut ui) = UiDriver::new(
+        "kit_split_demo",
+        UiConfig {
+            size: Vec2::new(900.0, 300.0),
+            ..default()
+        },
+        |_| {},
+    ) else {
+        return;
+    };
+    let theme = ui.world().resource::<PrismTheme>().clone();
+    ui.spawn_stage(|c, stage| spawn_split_demo(c, &theme, stage));
+    ui.wait_frames(6);
+    let before = ui.rect("gallery.split.view.first").width();
+    let h = ui.rect("gallery.split.view.handle").center();
+    ui.drag(h, h + Vec2::new(80.0, 0.0));
+    let after = ui.rect("gallery.split.view.first").width();
+    assert!((after - before - 80.0).abs() < 1.0, "{before} -> {after}");
+    ui.click("gallery.split.note");
+    ui.type_text("!");
+    assert!(ui.text("gallery.split.note").contains('!'));
 }

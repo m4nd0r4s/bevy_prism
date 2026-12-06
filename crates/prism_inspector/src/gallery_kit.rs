@@ -905,3 +905,63 @@ fn toast_card(commands: &mut Commands, theme: &PrismTheme, parent: Entity, d: De
     }
     let _ = p;
 }
+
+/// A live split view and a notes field, for the window example (`style_gallery`): a split of two
+/// panes that the pointer resizes, and a multi-line note in the second. Not part of the goldens
+/// (it is for the hand: `docs/ux/hand-check.md`).
+pub fn spawn_split_demo(commands: &mut Commands, theme: &PrismTheme, parent: Entity) {
+    let body = card(
+        commands,
+        theme,
+        parent,
+        "gallery.split".to_string(),
+        Icon::PanelRight,
+        "Split view · notes",
+        "drag the edge, double click resets",
+    );
+    let frame = commands
+        .spawn((
+            Node {
+                width: Val::Percent(100.0),
+                height: Val::Px(150.0),
+                ..default()
+            },
+            ChildOf(body),
+        ))
+        .id();
+    let parts = crate::widgets::kit::spawn_split_view(
+        commands,
+        theme,
+        frame,
+        "gallery.split.view",
+        crate::widgets::kit::Axis::Horizontal,
+        260.0,
+        (120.0, 480.0),
+    );
+    commands.spawn((
+        Text::new("Pane A: 120 to 480 px"),
+        theme.text(TextRole::Small),
+        TextColor(theme.color(token::TEXT_SECONDARY)),
+        Node {
+            margin: UiRect::all(Val::Px(12.0)),
+            ..default()
+        },
+        ChildOf(parts.first),
+    ));
+    commands.entity(parts.second).insert(Node {
+        flex_grow: 1.0,
+        flex_basis: Val::Px(0.0),
+        min_width: Val::Px(0.0),
+        overflow: Overflow::hidden(),
+        padding: UiRect::all(Val::Px(12.0)),
+        ..default()
+    });
+    crate::widgets::kit::spawn_notes_field(
+        commands,
+        theme,
+        parts.second,
+        "gallery.split.note",
+        "A note: click, type, press Enter for a new line,\nShift + arrows select, double click a word.",
+        4.0,
+    );
+}

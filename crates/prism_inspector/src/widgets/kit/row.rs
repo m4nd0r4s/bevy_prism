@@ -423,6 +423,7 @@ fn controls(
         .unwrap_or_default()
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn on_reset_click(
     mut ev: On<PointerClick>,
     resets: Query<&RowReset>,
@@ -479,6 +480,7 @@ fn reset_row(
 }
 
 /// `Enter` or `Space` on a focused reset arrow.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn on_reset_key(
     mut ev: On<FocusedInput<KeyboardInput>>,
     resets: Query<&RowReset>,
@@ -580,7 +582,7 @@ pub(super) fn style_rows(
     hovered: Query<&Hovered>,
 ) {
     for row in &rows {
-        let ctl = controls(&row, &children, &fields);
+        let ctl = controls(row, &children, &fields);
         let control_modified = ctl.iter().any(|c| modified.contains(*c));
         let is_modified = row.is_modified(control_modified);
         let disabled = row.disabled.is_some();

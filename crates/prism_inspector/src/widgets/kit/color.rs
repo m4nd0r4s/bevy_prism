@@ -500,7 +500,7 @@ fn begin_hex_edit(world: &mut World, root: Entity) {
             BackgroundColor(theme.color(token::FIELD_BG_EDIT)),
             BorderColor::all(theme.color(token::ACCENT_GRAPH)),
             TextInput,
-            EditableText::new(&to_hex(f.value)),
+            EditableText::new(to_hex(f.value)),
             TabIndex(0),
             theme.text(TextRole::MonoSmall),
             LineHeight::Px(m.hit - 2.0),

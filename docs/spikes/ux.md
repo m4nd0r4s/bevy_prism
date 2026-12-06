@@ -23,9 +23,9 @@ No NO-GO. Three things change the plan before U1 and are listed in "What changes
 ## How the spikes are built
 
 - `scripts/fonts/build.sh` regenerates the three font files and the `Icon` enum (`crates/prism_inspector/src/fonts/`), pinned by version and SHA-256, byte-identical when run twice (`--check`).
-- `prism_inspector::testing` (feature `testing`, turned on for this crate's own tests and examples by a dev-dependency on itself): `TestId`, `UiDriver`, and `testing::input` (the same synthetic input on a bare `World`, for the script of a windowed example). `prism_inspector::spikes` is the **spike code**: the popover, splitter, wire and timing fixtures, throwaway.
-- Tests: `tests/ui_driver.rs`, `ux_spike_text.rs` (a, d), `ux_spike_popover.rs` (b), `ux_spike_splitter.rs` (c), `ux_spike_wire.rs` (e); pictures go to `target/prism/ui/` (the ones below are copies in `docs/spikes/img/`).
-- `examples/ux_spike.rs` has the four scenes to feel by hand (`docs/ux/hand-check.md`) and `PRISM_UI_BENCH=1` for the release numbers. The baselines are `PRISM_UI_BENCH=1` in `grass`, `vfx_inspector` and the G5 harness of `graph_editor` (`support/ui_bench.rs`, `support/graph_editor_bench.rs`).
+- `prism_inspector::testing` (feature `testing`, turned on for this crate's own tests and examples by a dev-dependency on itself): `TestId`, `UiDriver`, and `testing::input` (the same synthetic input on a bare `World`, for the script of a windowed example). `prism_inspector::spikes` was the **spike code**: the popover, splitter, wire and timing fixtures, throwaway; **U2 removed it** (the popover and splitter are the kit's `Tooltip`, `ContextMenu` and `SplitView`; the wire material and shader live on as `widgets::flow_wire`; the examples and tests it served went with it: the code is in the history at commit `86ca536`).
+- Tests (U2 renamed or removed some, see the note below): `tests/ui_driver.rs`, `ux_spike_text.rs` (a, d; now `text_fonts_notes.rs`), `ux_spike_popover.rs` (b) and `ux_spike_splitter.rs` (c) (replaced by `kit_popups.rs` and `kit_split.rs`), `ux_spike_wire.rs` (e; now `flow_wire.rs`); pictures go to `target/prism/ui/` (the ones below are copies in `docs/spikes/img/`).
+- `examples/ux_spike.rs` (removed in U2; `style_gallery` is the hand-check now) had the four scenes to feel by hand (`docs/ux/hand-check.md`) and `PRISM_UI_BENCH=1` for the release numbers. The baselines are `PRISM_UI_BENCH=1` in `grass`, `vfx_inspector` and the G5 harness of `graph_editor` (`support/ui_bench.rs`, `support/graph_editor_bench.rs`).
 - The machine was **busy**: another agent ran the gate meanwhile (load average 8 to 12 on 14 cores). Main-world CPU rows are the median of 3 to 4 runs and carry about ±0.3 ms; the G5 row "inspector alone" came out at 1.99 to 2.23 ms against G5's 1.92, so the comparison with the old numbers is fair. A tiling window manager gave every window 864 x 957 logical px, whatever the example asked for (this matters for how many thumbnails are in view in the G7 row).
 
 ## (a) Icon font, Inter and JetBrains Mono: GO-with-changes
@@ -266,7 +266,8 @@ BEVY_ASSET_ROOT=crates/bevy_prism PRISM_UI_BENCH=1 PRISM_INSPECTOR=Nodes \
 # the thumbnails (G7), a large window
 BEVY_ASSET_ROOT=crates/bevy_prism PRISM_PREVIEW_BENCH=1 PRISM_INSPECTOR=Nodes \
   cargo run --release -p bevy_prism --example graph_editor --features inspector
-# the spikes: the splitter and the wires
+# the spikes: the splitter and the wires (the `ux_spike` example was removed in U2: check out
+# commit 86ca536 to reproduce these two rows)
 PRISM_UI_BENCH=1 cargo run --release -p prism_inspector --example ux_spike -- splitter
 PRISM_UI_BENCH=1 cargo run --release -p prism_inspector --example ux_spike -- wire
 ```
@@ -289,4 +290,4 @@ No NO-GO; three changes before U1 (each is a bead):
 - `testing.rs` (`UiDriver`, `TestId`, `input`): U2 grows it (`TestId` on every widget, keys, drag with modifiers); `tests/ui_driver.rs` is the template of a kit test.
 - `spikes/` is throwaway except the lessons above: the anchor pattern and the placement lists (popover.rs), the splitter's drag arithmetic and cursor override (splitter.rs), the wire shader (`flow_wire.wesl`, a drop-in for `wire.wesl` with a flow uniform), `bench.rs` (rows in the G5 format).
 - `PRISM_UI_BENCH=1` (`support/ui_bench.rs`, `graph_editor_bench.rs`) is the harness the §7.1 assertions of U1 to U12 run on.
-- `examples/ux_spike.rs` is the hand-check of `docs/ux/hand-check.md`, U0 section.
+- `examples/ux_spike.rs` was the hand-check of `docs/ux/hand-check.md`, U0 section; U2 replaced it with the `style_gallery` window (section "U2" of that file).

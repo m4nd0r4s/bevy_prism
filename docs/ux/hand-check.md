@@ -16,63 +16,45 @@ Shortcuts used below: `F12` toggles the inspector; `Cmd` is the macOS command ke
 
 ---
 
-## U0 (available now): the spike scenes
+## U2 (available now): the widget kit
 
-The four scenes of `examples/ux_spike.rs`. They are throwaway, but they are the only place the splitter, the tooltip, the context menu, the notes and the wire flow can be felt before U2 and U6 build the real ones. Worth five minutes: if the feel is wrong here it will be wrong in the product.
-
-### 0.1 Splitter
+The `style_gallery` window shows every primitive of `widgets::kit` in every state, three times (Compact, Comfortable, Spacious), then a live split view with a note. (The U0 spike scenes, `examples/ux_spike.rs`, were removed in U2: the splitter, the tooltip, the context menu and the notes are the real widgets now; the wire flow comes back with U6, `flow_wire.wesl`.)
 
 ```sh
-cargo run --release -p prism_inspector --example ux_spike -- splitter
+cargo run --release -p prism_inspector --example style_gallery
 ```
 
-Do: move the pointer over the 4 px line at the left edge of the dark column and watch the cursor. Press and drag left and right, slowly and fast, with the pointer wandering above and below the line. Release. Double click the line. Do it with the trackpad (a click-and-drag, then a three-finger drag if you have it on).
+`D` cycles the density, `S` the UI scale, `M` reduced motion, `T` fires a toast of each severity, `F9` is the UI debug overlay. Do each item at Comfortable and again at Compact or Spacious once.
 
-Pass looks like: the cursor becomes a column-resize arrow on the line, **stays** that arrow for the whole drag even when the pointer leaves the line, and goes back on release. The column follows the pointer with no lag or jitter, stops at 360 and 640 px (it does not jump), and a double click puts it back at 520. 300 rows are on screen; the drag stays smooth.
+### 2.1 Scrubbing a number
 
-Variant for a heavier column (6,000 entities, the worst case of the measurement):
+Do: drag across the fields of the first card slowly and fast, then again holding `Shift`, `Alt` and `Cmd`; click a field without moving and type `2*pi`, `1/3`, `90deg`, `50%`, `0.5 + prev`, then `Enter`; press `Up` and `Down` in the text; press `Esc` after typing; hover a field and press `Backspace`, then `Cmd+C` over one and `Cmd+V` over another; hold `Cmd` and use the wheel over a field. Do it with the trackpad too (drag with a click held).
 
-```sh
-PRISM_UI_ROWS=1200 cargo run --release -p prism_inspector --example ux_spike -- splitter
-```
-
-Pass looks like: still usable; a slight stutter is expected (4.6 ms per drag frame, measured). Note whether you can feel it.
+Pass looks like: the value follows the pointer 1:1 at four pixels per step, a tenth of that with `Shift`, ten times with `Alt`, snapped to the step with `Cmd`; the readout above the field says how far you have moved; a click without moving opens the text with the value selected; an invalid expression keeps the text and says why in red; `Esc` restores. **Known gap:** the pointer does not hide and wrap at the screen edge (prism-az1.41): note how limiting the edge is.
 
 Verdict: [ ] pass [ ] meh [ ] fail. Notes: ........................................
 
-### 0.2 Tooltips and the context menu
+### 2.2 Tooltips and context menus
 
-```sh
-cargo run --release -p prism_inspector --example ux_spike -- popover
-```
+Do: rest the pointer on a row label in the Details card (a doc tooltip), then on the next one quickly, then slowly; hold `Alt` while moving onto one; press and scroll while one shows. Right click any row: choose *Reset to default*, then right click again and click outside, again and press `Esc`; right click near the right and bottom edges. Tab to a field and press `Shift+F10`; use the arrows, `Enter`, `Right` and `Left` in the menu. Open a dropdown (`render path`) and type in its search.
 
-Do: rest the pointer on each button. Move from one button to the next, quickly, then slowly. Rest on the buttons at the very left, right and bottom edges. Hold `Alt` while moving onto a button. Press a button while its tooltip shows. Scroll with the wheel or two fingers over a button with a tooltip showing. Press `Esc`. Right click anywhere on the big dark panel; right click close to the right and bottom edges of the window; choose an entry; right click again and click outside; right click again and press `Esc`.
-
-Pass looks like: a tooltip appears after about half a second, the next one after a quarter of a second, instantly with `Alt`; it never covers its button, flips above at the bottom edge, and stays inside the window at the side edges. A press, a scroll or `Esc` hides it. The menu appears **at the pointer** (its corner under the arrow), flips at the right and bottom edges, highlights the row under the pointer, closes on a choice, an outside click or `Esc`. Nothing flickers on the first frame of either.
+Pass looks like: the first tooltip after about half a second, the next after a quarter of a second, instantly with `Alt`; it never covers its field, flips above at the bottom edge and stays in the window; a press, a scroll or `Esc` hides it. The menu opens at the pointer (corner under the arrow), flips at the edges, highlights the row under the pointer or the one the keys reach, closes on a choice, an outside click or `Esc`, and focus returns to the field.
 
 Verdict: [ ] pass [ ] meh [ ] fail. Notes: ........................................
 
-### 0.3 Notes on a scaled canvas
+### 2.3 Split view and the note
 
-```sh
-cargo run --release -p prism_inspector --example ux_spike -- notes
-```
+Do: move the pointer over the 4 px edge in the last card and drag left and right, slowly and fast, with the pointer wandering above and below; double click the edge; focus it with `Tab` and use the arrows (`Shift` for 32 px), `Home`, `End`, `Enter`. Click into the note, type, press `Enter`, select with `Shift` + arrows, double click a word, drag across lines.
 
-Do: wheel or pinch over the dark area to zoom (0.5 to 3). Click into a note, type, press `Enter` for new lines, `Shift` + arrows to select, double click a word, drag across lines, `Cmd` + `A`, copy and paste between the two notes. Try at three zooms, including 3 (text is a scaled bitmap there).
-
-Pass looks like: the caret appears where you clicked at every zoom, selection rectangles match the text, new lines work, typing is not delayed. Text is readable up to zoom 3 (soft at 2x and more is expected; it is the same as the node canvas today).
+Pass looks like: the cursor is a column-resize arrow on the edge and **stays** one for the whole drag; the pane follows the pointer with no lag; it stops at 120 and 480 px; a double click puts it back at 260. The note shows the caret where you clicked and the selection matches the text.
 
 Verdict: [ ] pass [ ] meh [ ] fail. Notes: ........................................
 
-### 0.4 Flowing wires
+### 2.4 Toasts, categories and the Details panel
 
-```sh
-cargo run --release -p prism_inspector --example ux_spike -- wire
-```
+Do: press `T` repeatedly. Click a toast's action and its close button; wait for the info and success toasts to go. In the Details card: click the category headers, `Alt`+click one, press `/` over the panel, type in the search, click the filter chips, star a row from its menu, press `Shift`+click on a reset arrow.
 
-Do: watch the wires for ten seconds.
-
-Pass looks like: dashes travel smoothly from left to right along each curve (including the loop of a backward wire); the solid wire at the bottom does not move; the movement is steady, not stepped, and is not distracting at 24 wires (the product caps it at 120).
+Pass looks like: at most three toasts, the errors stay and count up (`×3`), the others leave after 4 and 8 s; categories open and close without a jump; `/` focuses the search; the favorites section appears at the top.
 
 Verdict: [ ] pass [ ] meh [ ] fail. Notes: ........................................
 

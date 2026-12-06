@@ -194,8 +194,8 @@ pub use super::kit::{
     spawn_chip_button as chip_button, spawn_color_field as color_field,
     spawn_curve_field as curve_field, spawn_details_panel as details_panel,
     spawn_empty_state as empty_state, spawn_enum_field as enum_field,
-    spawn_gradient_field as gradient_field, spawn_number_field as number_field,
-    spawn_property_row as property_row, spawn_search_field as search_field,
-    spawn_skeleton as skeleton, spawn_split_view as split_view, spawn_toggle_field as toggle_field,
-    spawn_vector_field as vector_field,
+    spawn_gradient_field as gradient_field, spawn_notes_field as notes_field,
+    spawn_number_field as number_field, spawn_property_row as property_row,
+    spawn_search_field as search_field, spawn_skeleton as skeleton, spawn_split_view as split_view,
+    spawn_toggle_field as toggle_field, spawn_vector_field as vector_field,
 };

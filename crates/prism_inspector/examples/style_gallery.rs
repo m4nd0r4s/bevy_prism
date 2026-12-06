@@ -5,7 +5,7 @@
 //!
 //!   cargo run -p prism_inspector --example style_gallery
 //!
-//! Wheel scrolls. `S` cycles the UI scale (1.0, 1.5, 2.0), `D` cycles the density, `M` toggles
+//! Wheel scrolls. `T` shows a toast of each severity. `S` cycles the UI scale (1.0, 1.5, 2.0), `D` cycles the density, `M` toggles
 //! reduced motion (all through `UiPrefs`, so with `PRISM_UI_PREFS=/tmp/x.ron` they persist), `F9`
 //! is the UI debug overlay: hover a control to see its box, hit area and tokens.
 
@@ -14,8 +14,9 @@ use bevy::prelude::*;
 use bevy::ui::{IsDefaultUiCamera, ScrollPosition};
 use prism_inspector::debug_ui::UiDebugPlugin;
 use prism_inspector::gallery::spawn_gallery;
-use prism_inspector::gallery_kit::spawn_kit_gallery;
+use prism_inspector::gallery_kit::{spawn_kit_gallery, spawn_split_demo};
 use prism_inspector::theme::{Density, PrismTheme, PrismThemePlugin, UiPrefs};
+use prism_inspector::widgets::kit::ShowToast;
 
 #[derive(Component)]
 struct Page;
@@ -52,6 +53,7 @@ fn setup(mut commands: Commands, theme: Res<PrismTheme>) {
     let page = spawn_gallery(&mut commands, &theme, root);
     // The kit: every primitive in every state, at each density.
     spawn_kit_gallery(&mut commands, &theme, page);
+    spawn_split_demo(&mut commands, &theme, page);
 }
 
 fn scroll(mut wheel: MessageReader<MouseWheel>, mut page: Query<&mut ScrollPosition, With<Page>>) {
@@ -66,7 +68,23 @@ fn scroll(mut wheel: MessageReader<MouseWheel>, mut page: Query<&mut ScrollPosit
     }
 }
 
-fn keys(keys: Res<ButtonInput<KeyCode>>, mut prefs: ResMut<UiPrefs>) {
+fn keys(keys: Res<ButtonInput<KeyCode>>, mut prefs: ResMut<UiPrefs>, mut commands: Commands) {
+    // `T`: one toast of each severity (the first three go in a queue of three).
+    if keys.just_pressed(KeyCode::KeyT) {
+        commands.trigger(
+            ShowToast::success("Saved materials/grass.mat.ron", "1 line changed, comments kept")
+                .action("undo", "Undo"),
+        );
+        commands.trigger(ShowToast::info("Compiled in 0.4 ms", "The graph applied"));
+        commands.trigger(ShowToast::warning(
+            "GPU timings unavailable",
+            "The adapter has no timestamp queries",
+        ));
+        commands.trigger(
+            ShowToast::error("Shader rejected", "grass.wesl:42:9 expected `;`")
+                .action("open", "Open"),
+        );
+    }
     if keys.just_pressed(KeyCode::KeyS) {
         prefs.ui_scale = match prefs.ui_scale {
             s if s < 1.25 => 1.5,

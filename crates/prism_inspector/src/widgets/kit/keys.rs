@@ -93,6 +93,7 @@ pub(super) fn on_key(
 
 /// The generic keys on the **hovered** field, for a pointer user: nothing may be focused that
 /// takes text, and the focused field (if any) is the one the observer above answers.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn hover_keys(
     mut input: MessageReader<KeyboardInput>,
     hover: Res<HoverMap>,
