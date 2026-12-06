@@ -41,6 +41,7 @@ pub mod contract;
 pub mod diag;
 pub mod edit;
 pub mod fragment;
+pub mod host;
 pub mod library;
 pub mod lit;
 pub mod migrate;
@@ -60,6 +61,7 @@ pub use compile::{
     node_types, route_through_custom, shader_def_name, text_key, type_check,
 };
 pub use diag::{FormatError, GraphDiagnostic, Severity, code, did_you_mean, edit_distance};
+pub use host::{HostKind, HostLayout, HostParam, HostSchema, ty_from_wgsl};
 pub use library::{
     CallIn, CallOut, CallRename, CallSig, Implicit, ImplicitArg, NodeLibrary, NodeMeta, PortUi,
     Requirement, StageReq,

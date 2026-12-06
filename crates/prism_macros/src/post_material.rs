@@ -179,6 +179,8 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
     let mut order_field: Option<Ident> = None;
     let mut textures = 0u32;
     let mut slot: u32 = 1;
+    // The editable fields, for the schema (`MatFields`): what a graph host's palette lists.
+    let mut mat_list: Vec<crate::mat_fields::MatField<'_>> = Vec::new();
 
     for f in &fields {
         let fname = f.ident.clone().expect("named fields");
@@ -195,6 +197,21 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                     "PostProcessMaterial: `post_weight` is reserved (the weight in the `params` uniform)",
                 ));
             }
+        }
+        match &kind {
+            FieldKind::Param => mat_list.push(crate::mat_fields::MatField {
+                field: f,
+                kind: crate::mat_fields::MatKind::Param,
+            }),
+            FieldKind::Texture { .. } => mat_list.push(crate::mat_fields::MatField {
+                field: f,
+                kind: crate::mat_fields::MatKind::Texture,
+            }),
+            FieldKind::Variant => mat_list.push(crate::mat_fields::MatField {
+                field: f,
+                kind: crate::mat_fields::MatKind::Variant,
+            }),
+            _ => {}
         }
         match kind {
             FieldKind::Param => {
@@ -332,6 +349,7 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
         })
         .collect();
     let name_lit = &name;
+    let mat_fields_impl = crate::mat_fields::generate(ident, &name, &mat_list, &m);
     // The `#[weight]`/`#[order]` fields are only read by the methods; without `#[param]` the
     // uniform holds only the weight.
     Ok(quote! {
@@ -362,6 +380,8 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                 #(#variant_fields,)*
             }
         }
+
+        #mat_fields_impl
 
         #[automatically_derived]
         impl #pm::PostEffect for #ident {
@@ -416,6 +436,10 @@ fn derive_impl(input: DeriveInput) -> syn::Result<TokenStream> {
                 let mut i = #pm::PostProcessMaterialInfo::new(#name_lit, #shader);
                 #(#info_sets)*
                 i
+            }
+
+            fn schema() -> ::core::option::Option<#m::fields::MatSchema> {
+                ::core::option::Option::Some(<Self as #m::fields::MatFields>::mat_schema())
             }
 
             fn bindings() -> ::std::vec::Vec<#m::material::MaterialBinding> {

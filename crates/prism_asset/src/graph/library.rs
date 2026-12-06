@@ -164,6 +164,11 @@ fn builtin() -> &'static Builtin {
             Some(compat::SCENE_NODES),
         ));
         sources.push((
+            prism_bevy_compat::post::POST_MODULE,
+            prism_bevy_compat::post::POST_WESL,
+            None,
+        ));
+        sources.push((
             compat::LIGHT_STD_MODULE,
             compat::LIGHT_STD_WESL,
             Some(compat::LIGHT_STD_NODES),

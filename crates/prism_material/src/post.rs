@@ -118,6 +118,12 @@ pub trait PostProcessMaterial: PostEffect {
     fn info() -> PostProcessMaterialInfo;
     /// `@group(1)` bindings declared in `prism_generated::<name>`.
     fn bindings() -> Vec<MaterialBinding>;
+    /// The editable fields (`#[param]`, `#[texture]`, `#[variant]`), by name and type: what a
+    /// graph that hosts the effect (`kind: Post`, `host: "<name>"`) is checked against and what the
+    /// editor's palette lists. The derive generates it.
+    fn schema() -> Option<crate::fields::MatSchema> {
+        None
+    }
     /// `(module, source)` of `prism_generated::<name>`.
     fn generated_module() -> (String, String) {
         (
@@ -270,6 +276,10 @@ pub struct PostEffectEntry {
     pub type_path: &'static str,
     /// Does the effect have a `#[weight]` field?
     pub has_weight: bool,
+    /// The effect's configuration (stage, cameras, the prepass textures it reads).
+    pub info: PostProcessMaterialInfo,
+    /// The editable fields (see [`PostProcessMaterial::schema`]).
+    pub schema: Option<crate::fields::MatSchema>,
     /// The effect's own weight on `camera`, if it has the component and a `#[weight]`.
     pub weight: fn(&World, Entity) -> Option<f32>,
     /// Sets the effect's own weight on `camera` (compares first, so an unchanged weight does not
@@ -285,6 +295,8 @@ impl PostEffectEntry {
             name: T::NAME,
             type_path: std::any::type_name::<T>(),
             has_weight: T::has_weight(),
+            info: T::info(),
+            schema: T::schema(),
             weight: |world, camera| {
                 let e = world.get_entity(camera).ok()?;
                 T::has_weight().then(|| e.get::<T>().map(PostEffect::weight))?

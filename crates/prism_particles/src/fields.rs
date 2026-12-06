@@ -335,6 +335,11 @@ pub struct ModuleEntry {
     pub info: ParticleInfo,
     /// The fields, in declaration order.
     pub fields: Vec<FieldInfo>,
+    /// The module's particle layout (the struct a shader graph's `spawn()` and `update()` return
+    /// and the attributes it lists, `LayoutDesc::attributes()`).
+    pub layout: crate::layout::LayoutDesc,
+    /// The `#[param]` fields a `Vfx` can bind per instance (`ParticleModule::bindable_params`).
+    pub bindable: Vec<(&'static str, u32)>,
     assets: fn(&World) -> Vec<UntypedAssetId>,
     get: fn(&World, UntypedAssetId, &str) -> Option<FieldValue>,
     set: fn(&mut World, UntypedAssetId, &str, &FieldValue) -> Result<Changed, FieldError>,
@@ -360,6 +365,8 @@ impl ModuleEntry {
             type_path: std::any::type_name::<M>(),
             info: M::info(),
             fields: M::fields(),
+            layout: <M::Layout as crate::layout::ParticleLayout>::desc(),
+            bindable: M::bindable_params(),
             assets: |world| {
                 world
                     .get_resource::<Assets<M>>()

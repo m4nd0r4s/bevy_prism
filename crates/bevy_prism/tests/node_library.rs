@@ -46,6 +46,11 @@ fn every_function_of_the_real_libraries_is_a_node_hidden_or_skipped_on_purpose()
         Some(prism_bevy_compat::material::SCENE_NODES.into()),
     ));
     modules.push((
+        prism_bevy_compat::post::POST_MODULE.into(),
+        prism_bevy_compat::post::POST_WESL.into(),
+        None,
+    ));
+    modules.push((
         "bevy_prism::light_std".into(),
         prism_bevy_compat::material::LIGHT_STD_WESL.into(),
         Some(prism_bevy_compat::material::LIGHT_STD_NODES.into()),

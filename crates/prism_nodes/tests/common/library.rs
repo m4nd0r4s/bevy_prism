@@ -63,6 +63,7 @@ pub const COMPAT: &[Source] = &[
         "prism_bevy_compat/src/wesl/scene",
         sidecar
     ),
+    wesl!("bevy_prism::post", "prism_bevy_compat/src/wesl/post"),
     wesl!(
         "bevy_prism::light_std",
         "prism_bevy_compat/src/wesl/light_std",

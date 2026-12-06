@@ -44,12 +44,17 @@ struct PostInput {
 @if(PRISM_POST_MOTION)
 @group(0) @binding(6) var motion_texture: texture_2d<f32>;
 
-// The source image at `uv` (linear filter, mip 0).
+/// The source image (the camera image before this effect) at `uv`: linear filter, mip 0. For a blur, a
+/// distortion, an offset sample.
+/// @node(category = "Post", name = "Sample Source", keywords = "image, previous effect, blur, distortion, screen")
+/// @stage(fragment)
 fn sample_source(uv: vec2<f32>) -> vec4<f32> {
     return textureSampleLevel(source, source_sampler, uv, 0.0);
 }
 
-// The source image at pixel `p` (unfiltered; outside the image, the edge).
+/// The source image at pixel `p`: unfiltered, and the edge outside the image.
+/// @node(category = "Post", name = "Load Source", keywords = "image, previous effect, pixel, texel, screen")
+/// @stage(fragment)
 fn load_source(p: vec2<i32>) -> vec4<f32> {
     let size = vec2<i32>(textureDimensions(source));
     return textureLoad(source, clamp(p, vec2<i32>(0), size - 1), 0);

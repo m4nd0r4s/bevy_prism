@@ -2,7 +2,7 @@
 
 > Generated from the node catalog and the `/// @node` annotations of the WESL libraries by `cargo test -p prism_nodes --test library` (`PRISM_UPDATE_GOLDEN=1` rewrites it). Do not edit it by hand: change the annotation, or the catalog, and run the test. The guide is [`shader-graph.md`](shader-graph.md).
 
-322 nodes in 36 categories: 104 compiler intrinsics (emitted as operators and builtins, no call) and 218 library functions (`Call("bevy_prism::..")`, one per annotated WESL function). A graph also has the output nodes (`SurfaceOutput`, `VertexOutput`, `LightOutput`, `AmbientOutput`, `PostOutput`, `SpawnOutput` and `UpdateOutput`, and `SubOutput` in a subgraph), the `Subgraph("path")` and `SubInput` nodes of subgraphs, and the user's own functions with `/// @node` join the list.
+324 nodes in 37 categories: 104 compiler intrinsics (emitted as operators and builtins, no call) and 220 library functions (`Call("bevy_prism::..")`, one per annotated WESL function). A graph also has the output nodes (`SurfaceOutput`, `VertexOutput`, `LightOutput`, `AmbientOutput`, `PostOutput`, `SpawnOutput` and `UpdateOutput`, and `SubOutput` in a subgraph), the `Subgraph("path")` and `SubInput` nodes of subgraphs, and the user's own functions with `/// @node` join the list.
 
 | Category | Nodes |
 |---|---|
@@ -23,6 +23,7 @@
 | [Particle Over Life](#particle-over-life) | 4 |
 | [Particle Random](#particle-random) | 10 |
 | [Particle Shape](#particle-shape) | 12 |
+| [Post](#post) | 2 |
 | [Powers](#powers) | 7 |
 | [Quaternion](#quaternion) | 3 |
 | [Random](#random) | 11 |
@@ -295,6 +296,13 @@
 | **Torus Emitter**<br>`particles::shape::torus` | `seed: u32`, `major: f32 = 1.0`, `minor: f32 = 0.25` | `position: vec3<f32>`, `direction: vec3<f32>` | compute | The surface of a torus in the XZ plane (ring radius `major`, tube radius `minor`), emitting along the surface normal. |
 | **Triangle Normal**<br>`particles::shape::triangle_normal` | `a: vec3<f32>`, `b: vec3<f32>`, `c: vec3<f32>` | `out: vec3<f32>` | any | The unit normal of the triangle `abc` (counter-clockwise: toward the viewer); a degenerate triangle gives +Y. |
 | **Triangle Point**<br>`particles::shape::triangle_point` | `a: vec3<f32>`, `b: vec3<f32>`, `c: vec3<f32>`, `r1: f32`, `r2: f32` | `out: vec3<f32>` | any | A uniform point of the triangle `abc` from two random numbers in [0, 1) (the square-root parameterisation: every point is equally likely). |
+
+## Post
+
+| Node | Inputs | Outputs | Stage | What it does |
+|---|---|---|---|---|
+| **Load Source**<br>`post::load_source` | `p: vec2<i32>` | `out: vec4<f32>` | fragment | The source image at pixel `p`: unfiltered, and the edge outside the image. |
+| **Sample Source**<br>`post::sample_source` | `uv: vec2<f32>` | `out: vec4<f32>` | fragment | The source image (the camera image before this effect) at `uv`: linear filter, mip 0. |
 
 ## Powers
 
