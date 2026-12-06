@@ -98,6 +98,9 @@ The full walkthrough is in the [guide](docs/guide/first-kernel.md). Ready-made e
 | `erosion` | live hydraulic erosion of a 1024² island (pipe model on storage textures, one `ComputeSequence`), a terrain material that blends rock, soil, grass, snow and wet sediment by slope, height and moisture, rain painted with the mouse | `cargo run --release -p bevy_prism --example erosion` |
 | `storm_coast` | a lighthouse at dusk in a storm: a sea with vertex swells and depth foam, cliffs, 1M blades of grass, rain with analytic colliders and `on_collision` splashes, lightning as a `Vfx` (a ribbon bolt, a light track, a post flash), force-field gusts, a rotating beam; **one `Wind` global drives the grass, the sea and the rain** ([recording](docs/guide/recording.md)) | `cargo run --release -p bevy_prism --example storm_coast` |
 | `firefly_meadow` | a night meadow: 3 900 fireflies from three instances of one type with per-instance tints share one neighbours grid, follow the cursor with an attractor, and **every landing is a typed GPU event that lights the blades of 1M grass around it** | `cargo run --release -p bevy_prism --example firefly_meadow` |
+| `four_styles` | one still life under a moving sun, the **light model switched live** between `Lit`, Toon, painterly and pencil hatching, the last three **authored as light nodes** (`kind: Light` graphs shared with `model: Graph(..)`); asserts that the Toon graph is `model: Toon` at 0/255 and that the hatching follows the sun ([recording](docs/guide/recording.md)) | `cargo run --release -p bevy_prism --features inspector --example four_styles` |
+| `material_zoo` | five pedestals, five **shader-graph materials** (hologram, depth-glowing force field, refractive glass, ice, lava), each with its graph, its render and its **Convert to code** output (`materials/material_zoo/zoo_*.wesl`) | `cargo run --release -p bevy_prism --example material_zoo` |
+| `dissolve` | objects dissolve with a **graph material** whose `threshold` Param is driven over time, and throw embers from **their own mesh surface** (`#[mesh_sampler]`) right at the glowing edge, with a typed GPU event per death and a sub-emitter | `cargo run --release -p bevy_prism --example dissolve` |
 | `particles` | 1M particles with `prism_particles` and `prism_vfx`: collision against the prepass depth, back-to-front `Compact` + `RadixSort`, instanced draw with alpha blending | `cargo run --release -p bevy_prism --example particles` |
 | `surface_basic` | a derived surface material: `#[param]`, `#[texture]` painted by a kernel, `#[variant]` | `cargo run --release -p bevy_prism --example surface_basic` |
 | `rock` | mossy rocks: triplanar, moss as a `#[variant]`, wetness via `#[instance]` (rain front) | `cargo run --release -p bevy_prism --example rock` |
@@ -127,7 +130,8 @@ PRISM_GPU_TIMINGS=1 PRISM_SCREENSHOT=shot.png PRISM_EXIT_AFTER=300 cargo run --r
 # Measure fps without vsync and with the window at 1 physical pixel per logical pixel (Retina displays)
 PRISM_SCALE_FACTOR=1 PRISM_NO_VSYNC=1 PRISM_EXIT_AFTER=900 cargo run --release -p bevy_prism --example grass
 # Record a seamless video loop (webm + mp4 + poster in docs/media/<example>/): docs/guide/recording.md
-scripts/record.sh physarum galaxy erosion storm_coast firefly_meadow
+scripts/record.sh physarum galaxy erosion storm_coast firefly_meadow material_zoo dissolve
+scripts/record.sh --features inspector four_styles
 ```
 
 | `game_of_life` | `boids` |
