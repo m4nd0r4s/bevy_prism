@@ -31,8 +31,8 @@ use prism_bevy_compat::render::ShaderBuffer;
 use crate::shell::{DrawerTab, Group, ShellEntities};
 use crate::widgets::style::{InspectorFonts, TextStyle, row, text};
 
-/// The zone's default width (logical px); the real width is [`ShellLayout::width`]
-/// (`crate::shell::ShellLayout`), 360 to 960.
+/// The zone's default width (logical px); the real width is
+/// [`ShellLayout::width`](crate::shell::ShellLayout::width), 360 to 960.
 pub const WIDTH: f32 = 520.0;
 /// Visible rows of the lists.
 pub const LIST_ROWS: usize = 8;
