@@ -509,8 +509,27 @@ pub(super) fn drive(
             n.display = vis(show);
         }
     }
+    // An absolute node is as wide as its containing block (the anchor, the width of the control)
+    // unless it says: it says what its text needs, up to the maximum.
+    let width = {
+        let title = tip.title.chars().count() as f32 * 7.2;
+        let body = tip
+            .body
+            .as_deref()
+            .map_or(0.0, |b| b.chars().count() as f32 * 6.3);
+        let foot = tip
+            .docs
+            .as_deref()
+            .map_or(0.0, |d| d.chars().count() as f32 * 5.8)
+            + tip
+                .kbd
+                .as_deref()
+                .map_or(0.0, |k| k.chars().count() as f32 * 6.5 + 18.0);
+        (title.max(body).max(foot) + 22.0).clamp(80.0, MAX_WIDTH)
+    };
     if let Ok(mut n) = ui.get_mut(tree.bubble) {
         n.display = Display::Flex;
+        n.width = Val::Px(width);
     }
     state.shown = true;
     let _ = radius::SM;

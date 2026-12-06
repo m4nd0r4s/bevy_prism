@@ -13,7 +13,7 @@
 //! | Pick | click the swatch: the popup | `Enter` on the focused swatch |
 //! | Type the hex | click the hex: `#F6B26B`, `F6B26B`, `#F6B` (an HDR color opens the linear row) | `Enter` or `F2` on the focused hex |
 //! | Linear numbers | the `linear` chip | `Space` on the focused chip |
-//! | Copy a color onto another | drag the swatch onto another color field | `Cmd+C`, then `Cmd+V` |
+//! | Copy a color onto another | drag the hex label onto another color field (the swatch opens the popup on press) | `Cmd+C`, then `Cmd+V` |
 //! | Eyedropper | the pipette button: triggers [`EyedropperRequested`] (U10 samples the scene) | `Enter` |
 //! | Reset, copy, paste | `Backspace` over it; `Cmd+C` and `Cmd+V` (a hex or `(r, g, b, a)` linear) | the same |
 
@@ -674,7 +674,7 @@ pub(super) fn on_eyedropper_key(
     }
 }
 
-/// A color dragged from one field's swatch and dropped on another field copies it.
+/// A color dragged from one field's hex label and dropped on another field copies it.
 pub(super) fn on_drop(
     ev: On<PointerDragDrop>,
     parents: Query<&ChildOf>,

@@ -36,7 +36,9 @@ fn debug_overlay_in_view_cycle() {
     let mat = gpu
         .world_mut()
         .resource_mut::<Assets<StandardMaterial>>()
-        .add(StandardMaterial::from_color(Color::srgb(0.8, 0.3, 0.2)));
+        .add(StandardMaterial::from_color(Color::from(
+            bevy::color::palettes::css::TOMATO,
+        )));
     gpu.spawn((Mesh3d(sphere), MeshMaterial3d(mat)));
     gpu.spawn((
         DirectionalLight::default(),

@@ -7,9 +7,15 @@
 //!   cargo test -p prism_inspector --test ux_spike_wire -- --nocapture --test-threads=1
 
 use bevy::prelude::*;
-use prism_inspector::spikes::wire::{FlowWireMaterial, FlowWirePlugin, spawn_flow_wire};
 use prism_inspector::testing::{UiConfig, UiDriver};
+use prism_inspector::theme::token;
+use prism_inspector::widgets::flow_wire::{FlowWireMaterial, FlowWirePlugin, spawn_flow_wire};
 use prism_test::Rgba8Image;
+
+/// A theme token's color (the fixtures use no color literal: `tests/theme_rules.rs`).
+fn tok(t: bevy::feathers::theme::ThemeToken) -> Color {
+    prism_inspector::theme::default_color(t)
+}
 
 const WINDOW: Vec2 = Vec2::new(640.0, 300.0);
 
@@ -43,9 +49,9 @@ fn rig() -> Option<UiDriver> {
         },
     )?;
     let stage = ui.stage();
-    let cyan = Color::srgb_u8(0x22, 0xd3, 0xee);
-    let green = Color::srgb_u8(0x4a, 0xde, 0x80);
-    let rose = Color::srgb_u8(0xfb, 0x71, 0x85);
+    let cyan = tok(token::CATEGORY_FLOW);
+    let green = tok(token::CATEGORY_INPUT);
+    let rose = tok(token::CATEGORY_TEXTURE);
     ui.world_mut()
         .resource_scope(|world, mut materials: Mut<Assets<FlowWireMaterial>>| {
             let mut queue = bevy::ecs::world::CommandQueue::default();

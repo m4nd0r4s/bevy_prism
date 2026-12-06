@@ -25,8 +25,6 @@ pub mod gallery_kit;
 pub mod overlay;
 pub mod panels;
 #[cfg(any(test, feature = "testing"))]
-pub mod spikes;
-#[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod theme;
 pub mod view;

@@ -898,7 +898,7 @@ fn number_vector_color_text_and_choice_controls_inside_a_box_edit_the_graph() {
     let c = r.control(ControlTarget::Const { node: "c".into() });
     r.gpu.world_mut().trigger(ValueChange {
         source: c,
-        value: Color::linear_rgba(1.0, 0.0, 0.25, 1.0),
+        value: Color::from(LinearRgba::new(1.0, 0.0, 0.25, 1.0)),
         is_final: true,
     });
     r.step();

@@ -12,7 +12,13 @@ use bevy::prelude::*;
 use bevy::ui_widgets::TextInput;
 use prism_inspector::fonts::{Icon, UiFonts, UiFontsPlugin};
 use prism_inspector::testing::{Crop, TestId, UiConfig, UiDriver};
+use prism_inspector::theme::token;
 use prism_test::Tolerance;
+
+/// A theme token's color (the fixtures use no color literal: `tests/theme_rules.rs`).
+fn tok(t: bevy::feathers::theme::ThemeToken) -> Color {
+    prism_inspector::theme::default_color(t)
+}
 
 #[derive(Component)]
 struct Counter(i32);
@@ -46,8 +52,8 @@ fn build(ui: &mut UiDriver) {
                         border_radius: BorderRadius::all(Val::Px(3.0)),
                         ..default()
                     },
-                    BackgroundColor(Color::srgb(0.137, 0.153, 0.188)),
-                    BorderColor::all(Color::srgb(0.204, 0.227, 0.275)),
+                    BackgroundColor(tok(token::SURFACE_HIGH)),
+                    BorderColor::all(tok(token::BORDER_DEFAULT)),
                     Counter(0),
                     TestId::new("inc"),
                 ))
@@ -69,7 +75,7 @@ fn build(ui: &mut UiDriver) {
                     b.spawn((
                         Text::new("clicked 0"),
                         fonts.sans(13.0, 500),
-                        TextColor(Color::srgb(0.9, 0.914, 0.937)),
+                        TextColor(tok(token::TEXT_PRIMARY)),
                         Pickable::IGNORE,
                     ));
                 });
@@ -82,7 +88,7 @@ fn build(ui: &mut UiDriver) {
                         Icon::Eye.glyph()
                     )),
                     fonts.icon(16.0),
-                    TextColor(Color::srgb(0.655, 0.545, 0.98)),
+                    TextColor(tok(token::ACCENT_GRAPH)),
                 ));
             });
             // A single-line text field.
@@ -95,14 +101,14 @@ fn build(ui: &mut UiDriver) {
                     border_radius: BorderRadius::all(Val::Px(3.0)),
                     ..default()
                 },
-                BackgroundColor(Color::srgb(0.137, 0.153, 0.188)),
-                BorderColor::all(Color::srgb(0.204, 0.227, 0.275)),
+                BackgroundColor(tok(token::SURFACE_HIGH)),
+                BorderColor::all(tok(token::BORDER_DEFAULT)),
                 TextInput,
                 // Without a `TabIndex` a press does not focus the field (`PointerFocusPlugin`).
                 TabIndex(0),
                 bevy::text::EditableText::new("rock"),
                 fonts.mono(13.0, 400),
-                TextColor(Color::srgb(0.9, 0.914, 0.937)),
+                TextColor(tok(token::TEXT_PRIMARY)),
                 TestId::new("name"),
             ));
             // A handle that remembers how far it was dragged, and a counter of wheel notches.
@@ -113,7 +119,7 @@ fn build(ui: &mut UiDriver) {
                     margin: UiRect::axes(Val::Px(12.0), Val::Px(4.0)),
                     ..default()
                 },
-                BackgroundColor(Color::srgb(0.655, 0.545, 0.98)),
+                BackgroundColor(tok(token::ACCENT_GRAPH)),
                 Text::new("0"),
                 fonts.mono(12.0, 500),
                 TextColor(Color::BLACK),

@@ -169,7 +169,7 @@ struct Shown {
 #[derive(Resource, Default)]
 pub struct Toasts {
     host: Option<Entity>,
-    queue: Vec<ShowToast>,
+    queue: Vec<(ShowToast, u32)>,
     shown: Vec<Shown>,
     next: u32,
 }
@@ -217,15 +217,16 @@ pub(super) fn on_show(ev: On<ShowToast>, mut toasts: ResMut<Toasts>) {
         s.born = Duration::MAX;
         return;
     }
-    if toasts.queue.iter().any(|q| {
+    if let Some((_, n)) = toasts.queue.iter_mut().find(|(q, _)| {
         q.key
             .clone()
             .unwrap_or_else(|| format!("{}\n{}", q.title, q.detail))
             == key
     }) {
+        *n += 1;
         return;
     }
-    toasts.queue.push(ev.clone());
+    toasts.queue.push((ev.clone(), 1));
 }
 
 /// Moves waiting toasts into free slots, retires the ones whose time is up, updates the counts.
@@ -287,7 +288,7 @@ pub(super) fn drive(
     }
     // Fill the free slots.
     while toasts.shown.len() < MAX_VISIBLE && !toasts.queue.is_empty() {
-        let req = toasts.queue.remove(0);
+        let (req, repeats) = toasts.queue.remove(0);
         let host = match toasts.host {
             Some(h) => h,
             None => {
@@ -324,7 +325,7 @@ pub(super) fn drive(
             card: card.0,
             title: card.1,
             count_text: card.2,
-            count: 1,
+            count: repeats,
             severity: req.severity,
             key,
             born: now,

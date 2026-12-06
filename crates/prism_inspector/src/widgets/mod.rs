@@ -14,11 +14,14 @@
 //! | [`texture_view`] | texture (2D, non-filterable, array, 3D) with channels, mip and exposure (`UiMaterial`) |
 //! | [`graph_view`] | read-only DAG with pan/zoom |
 //! | [`node_canvas`] | the shader graph editor's canvas: nodes, typed ports, wires, selection, palette |
+//! | [`flow_wire`] | the wire shader with flowing dashes (U0 spike (e); adopted by the canvas in U6, prism-az1.24) |
+//! | [`kit`] | the primitives of the Details control set and the shell (U2): number, vector, color, enum and toggle fields, rows, categories, the Details panel, tooltip, context menu, toast, split view |
 
 pub mod color_picker;
 pub mod controls;
 pub mod curve_editor;
 pub mod editing;
+pub mod flow_wire;
 pub mod gradient_editor;
 pub mod graph_view;
 pub mod kit;

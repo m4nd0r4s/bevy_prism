@@ -16,7 +16,13 @@ use bevy::text::{EditableText, FontAtlasSet, FontFeatureTag, FontFeatures};
 use bevy::ui_widgets::TextInput;
 use prism_inspector::fonts::{Icon, UiFonts, UiFontsPlugin};
 use prism_inspector::testing::{Crop, TestId, UiConfig, UiDriver, node_rect};
+use prism_inspector::theme::token;
 use prism_test::Rgba8Image;
+
+/// A theme token's color (the fixtures use no color literal: `tests/theme_rules.rs`).
+fn tok(t: bevy::feathers::theme::ThemeToken) -> Color {
+    prism_inspector::theme::default_color(t)
+}
 
 const SIZES: [f32; 4] = [12.0, 14.0, 16.0, 24.0];
 const BG: [u8; 3] = [0x16, 0x18, 0x1d];
@@ -113,7 +119,7 @@ fn spawn_icon_sheet(ui: &mut UiDriver, sizes: &[f32]) {
                     p.spawn((
                         Text::new(format!("{size:.0} px")),
                         fonts.mono(11.0, 400),
-                        TextColor(Color::srgb_u8(0x7e, 0x86, 0x96)),
+                        TextColor(tok(token::TEXT_TERTIARY)),
                     ));
                     p.spawn(Node {
                         flex_wrap: FlexWrap::Wrap,
@@ -127,7 +133,7 @@ fn spawn_icon_sheet(ui: &mut UiDriver, sizes: &[f32]) {
                             row.spawn((
                                 Text::new(icon.glyph().to_string()),
                                 fonts.icon(*size),
-                                TextColor(Color::srgb_u8(0xe6, 0xe9, 0xef)),
+                                TextColor(tok(token::TEXT_PRIMARY)),
                                 IconCell {
                                     icon: i,
                                     size: *size,
@@ -139,7 +145,7 @@ fn spawn_icon_sheet(ui: &mut UiDriver, sizes: &[f32]) {
                         row.spawn((
                             Text::new('\u{E0FF}'.to_string()),
                             fonts.icon(*size),
-                            TextColor(Color::srgb_u8(0xe6, 0xe9, 0xef)),
+                            TextColor(tok(token::TEXT_PRIMARY)),
                             IconCell {
                                 icon: usize::MAX,
                                 size: *size,
@@ -287,7 +293,7 @@ fn inter_and_jetbrains_mono_at_the_type_scale_with_tabular_figures() {
                                 "{name}  Roughness 0.42 Base color #FBBF24 -> 2.50x"
                             )),
                             fonts.sans(px, w),
-                            TextColor(Color::srgb_u8(0xe6, 0xe9, 0xef)),
+                            TextColor(tok(token::TEXT_PRIMARY)),
                             Node {
                                 align_self: AlignSelf::FlexStart,
                                 ..default()
@@ -301,7 +307,7 @@ fn inter_and_jetbrains_mono_at_the_type_scale_with_tabular_figures() {
                             p.spawn((
                                 Text::new(n),
                                 fonts.mono(px, w),
-                                TextColor(Color::srgb_u8(0x38, 0xbd, 0xf8)),
+                                TextColor(tok(token::ACCENT_COMPUTE)),
                                 Node {
                                     align_self: AlignSelf::FlexStart,
                                     ..default()
@@ -319,7 +325,7 @@ fn inter_and_jetbrains_mono_at_the_type_scale_with_tabular_figures() {
                                     font_features: features.clone(),
                                     ..fonts.sans(13.0, 400)
                                 },
-                                TextColor(Color::srgb_u8(0xaa, 0xb1, 0xbe)),
+                                TextColor(tok(token::TEXT_SECONDARY)),
                                 Node {
                                     align_self: AlignSelf::FlexStart,
                                     ..default()
@@ -414,14 +420,14 @@ fn note_rig(zoom: f32, dpr: f32) -> Option<UiDriver> {
                         border_radius: BorderRadius::all(Val::Px(6.0)),
                         ..default()
                     },
-                    BackgroundColor(Color::srgb_u8(0x3b, 0x34, 0x1a)),
-                    BorderColor::all(Color::srgb_u8(0xfb, 0xbf, 0x24)),
+                    BackgroundColor(tok(token::ACCENT_MATERIALS_DIM)),
+                    BorderColor::all(tok(token::ACCENT_MATERIALS)),
                 ))
                 .with_children(|n| {
                     n.spawn((
                         Text::new("Note"),
                         fonts.sans(11.0, 600),
-                        TextColor(Color::srgb_u8(0xfb, 0xbf, 0x24)),
+                        TextColor(tok(token::ACCENT_MATERIALS)),
                         Node {
                             padding: UiRect::axes(Val::Px(8.0), Val::Px(3.0)),
                             ..default()
@@ -440,12 +446,12 @@ fn note_rig(zoom: f32, dpr: f32) -> Option<UiDriver> {
                             ..EditableText::new(NOTE)
                         },
                         fonts.sans(13.0, 400),
-                        TextColor(Color::srgb_u8(0xe6, 0xe9, 0xef)),
+                        TextColor(tok(token::TEXT_PRIMARY)),
                         // Without it neither the caret nor the selection is drawn.
                         bevy::text::TextCursorStyle {
-                            color: Color::srgb_u8(0xa7, 0x8b, 0xfa),
-                            selection_color: Color::srgba_u8(0xa7, 0x8b, 0xfa, 90),
-                            unfocused_selection_color: Color::srgba_u8(0xa7, 0x8b, 0xfa, 40),
+                            color: tok(token::ACCENT_GRAPH),
+                            selection_color: tok(token::ACCENT_GRAPH).with_alpha(0.35),
+                            unfocused_selection_color: tok(token::ACCENT_GRAPH).with_alpha(0.16),
                             ..default()
                         },
                         TestId::new("note"),

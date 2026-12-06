@@ -226,7 +226,7 @@ pub(super) fn on_press(
     clears: Query<(), With<SearchClear>>,
     mut commands: Commands,
 ) {
-    if ev.button != PointerButton::Primary || clears.contains(ev.entity) {
+    if ev.button != PointerButton::Primary || clears.contains(ev.original_event_target()) {
         return;
     }
     let Ok(f) = fields.get(ev.entity) else {

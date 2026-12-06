@@ -661,7 +661,7 @@ pub(super) fn on_paste(
         return;
     };
     // A tuple, `(1, 0.5, 0)`, is a whole vector: the parent's to paste.
-    if text.trim_start().starts_with('(')
+    if (text.trim_start().starts_with('(') || text.trim_start().starts_with('#'))
         && let Some(p) = parent
     {
         commands.trigger(super::keys::PasteValue {

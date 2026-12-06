@@ -1,5 +1,6 @@
-//! **SPIKE** (e) of U0: a wire shader that reads `GlobalsUniform` time for flow, with dashes along
-//! the Bezier. See `flow_wire.wesl`.
+//! A wire shader that reads `GlobalsUniform` time for flow, with dashes along the Bezier
+//! (spike (e) of U0, `docs/spikes/ux.md`; the shader is `shaders/flow_wire.wesl`). The canvas adopts
+//! it in U6 (prism-az1.24): until then it is the material and its test.
 
 use bevy::asset::embedded_asset;
 use bevy::prelude::*;
@@ -30,7 +31,7 @@ pub struct FlowWireMaterial {
 
 impl UiMaterial for FlowWireMaterial {
     fn fragment_shader() -> ShaderRef {
-        "embedded://prism_inspector/spikes/flow_wire.wesl".into()
+        "embedded://prism_inspector/widgets/shaders/flow_wire.wesl".into()
     }
 }
 
@@ -39,7 +40,7 @@ pub struct FlowWirePlugin;
 
 impl Plugin for FlowWirePlugin {
     fn build(&self, app: &mut App) {
-        embedded_asset!(app, "flow_wire.wesl");
+        embedded_asset!(app, "shaders/flow_wire.wesl");
         app.add_plugins(UiMaterialPlugin::<FlowWireMaterial>::default());
     }
 }
