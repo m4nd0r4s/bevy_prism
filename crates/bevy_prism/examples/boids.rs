@@ -3,6 +3,9 @@
 //! (seed, clear, bin into the grid, simulate+draw); the count of boids in the left half comes
 //! back to the CPU via `CpuMirror` and shows up in the window title.
 //!
+//! Look (prism-cdw.16): each boid is a 2 x 2 splat colored by its heading on an indigo vignette, instead of a single
+//! pixel on flat dark: a flow field to the eye and a video encoder (single-pixel noise does not compress).
+//!
 //!   cargo run -p bevy_prism --example boids
 //!   PRISM_EXIT_AFTER=300 cargo run -p bevy_prism --example boids   # exits and prints PASS
 //!

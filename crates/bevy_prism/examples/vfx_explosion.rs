@@ -12,6 +12,8 @@
 //! - **Quality and LOD**: `VfxQuality` scales the spawners and switches what needs more than particles
 //!   off at Low; the explosion has a distance LOD. `explosion_small.vfx.ron` inherits the big one.
 //!
+//! Look (prism-cdw.16): a sunset sky dome and dark wet basalt paving (`support/look.rs`), a low warm sun, fog.
+//!
 //! Check (`PRISM_EXIT_AFTER=200`, fixed 1/60 s step), by pixels and counters:
 //! 1. **the light flash raises the scene's brightness, then it decays**: a patch of ground, before,
 //!    at the peak and a second later;
@@ -40,6 +42,9 @@ use bevy_prism::example::{
     fixed_step_under_check, world_to_capture,
 };
 use bevy_prism::prelude::*;
+
+#[path = "support/look.rs"]
+mod look;
 
 /// A chunk of debris: the mesh renderer turns it to `axis` and spins it by `rotation`.
 #[derive(ParticleLayout, Clone, Copy)]
@@ -220,8 +225,15 @@ fn main() -> AppExit {
     .add_vfx_module_data::<ExplosionDebris>()
     .add_post_process_material::<BlastFlash>()
     .add_surface_material_asset::<ShockShell>()
+    .add_surface_material::<look::SkyDome>()
+    .add_surface_material::<look::Ground>()
+    .insert_resource(GlobalAmbientLight {
+        color: Color::srgb(0.45, 0.5, 0.8),
+        brightness: 170.0,
+        ..default()
+    })
     .add_systems(Startup, (setup, scene))
-    .add_systems(Update, (listen, play_by_hand));
+    .add_systems(Update, (listen, play_by_hand, look::sky_follow));
     if std::env::var_os("PRISM_EXIT_AFTER").is_some() {
         app.add_systems(Update, (drive, verify).chain());
     } else {
@@ -247,13 +259,37 @@ fn scene(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut mats: ResMut<Assets<StandardMaterial>>,
+    mut grounds: ResMut<Assets<look::Ground>>,
+    mut skies: ResMut<Assets<look::SkyDome>>,
 ) {
     let matte =
         |c: Color| StandardMaterial { base_color: c, perceptual_roughness: 0.85, ..default() };
-    commands.spawn((
-        Mesh3d(meshes.add(Plane3d::default().mesh().size(80.0, 80.0))),
-        MeshMaterial3d(mats.add(matte(Color::srgb(0.32, 0.31, 0.3)))),
-    ));
+    // The look: a sunset behind the blast, dark basalt paving that the fire shimmers in.
+    look::spawn_sky(
+        &mut commands,
+        &mut meshes,
+        &mut skies,
+        look::SkyDome::backdrop(
+            LinearRgba::rgb(0.5, 0.2, 0.09),
+            LinearRgba::rgb(0.006, 0.01, 0.03),
+            LinearRgba::rgb(1.0, 0.42, 0.16),
+            Vec3::new(-0.55, 0.06, -0.83),
+            0.6,
+            0.55,
+        ),
+    );
+    look::spawn_ground(
+        &mut commands,
+        &mut meshes,
+        &mut grounds,
+        look::Ground::paving(
+            LinearRgba::rgb(0.035, 0.034, 0.036),
+            LinearRgba::rgb(0.07, 0.06, 0.055),
+            0.28,
+            0.35,
+        ),
+        200.0,
+    );
     let block = meshes.add(Cuboid::new(1.4, 2.6, 1.4));
     for (x, z) in [(-7.4, -2.5), (7.2, -3.0), (0.2, -4.5)] {
         commands.spawn((
@@ -263,14 +299,21 @@ fn scene(
         ));
     }
     commands.spawn((
-        DirectionalLight { illuminance: 1800.0, ..default() },
-        Transform::from_xyz(5.0, 9.0, 7.0).looking_at(Vec3::ZERO, Vec3::Y),
+        // A low, warm sun from the left (the sky's glow side) and a little behind.
+        DirectionalLight { illuminance: 2600.0, color: Color::srgb(1.0, 0.62, 0.4), ..default() },
+        Transform::from_xyz(-9.0, 4.5, -3.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
     commands.spawn((
         Camera3d::default(),
         ExampleCaptureCamera,
         Transform::from_translation(CAMERA).looking_at(Vec3::new(0.0, 1.3, 0.0), Vec3::Y),
         Msaa::Off,
+        DistanceFog {
+            color: Color::srgb(0.2, 0.1, 0.085),
+            directional_light_color: Color::srgb(1.0, 0.5, 0.25),
+            directional_light_exponent: 14.0,
+            falloff: FogFalloff::Exponential { density: 0.014 },
+        },
         DepthPrepass,
         CameraShake::default(),
         PostPulseTarget::default(),
@@ -776,10 +819,10 @@ fn verify(
 /// camera path. It does nothing outside recording.
 fn record_preset() -> RecordPreset {
     RecordPreset::new(10.0).warmup(1.0).xfade(1.5).bloom(0.2).poster(0.14).orbit(
-        Vec3::new(0.0, 1.3, 0.0),
-        15.0,
-        2.1,
+        Vec3::new(0.0, 1.5, 0.0),
+        14.0,
+        1.9,
         0.0,
-        10.0,
+        16.0,
     )
 }

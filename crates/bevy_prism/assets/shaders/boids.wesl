@@ -39,7 +39,10 @@ fn run(id: vec3<u32>) {
 
 @if(PASS_CLEAR)
 fn run(id: vec3<u32>) {
-    textureStore(image, id.xy, vec4(0.02, 0.02, 0.05, 1.0));
+    // A soft vignette instead of flat dark: deep indigo, a little lighter toward the middle.
+    let q = (vec2<f32>(id.xy) / SIZE - 0.5) * 2.0;
+    let glow = exp(-dot(q, q) * 1.6);
+    textureStore(image, id.xy, vec4(0.012 + 0.03 * glow, 0.012 + 0.025 * glow, 0.04 + 0.08 * glow, 1.0));
     let k = id.y * u32(SIZE) + id.x;
     if k < arrayLength(&grid) { atomicStore(&grid[k], 0); }
     if k == 0u { atomicStore(&inside[0], 0u); }
@@ -104,7 +107,17 @@ fn run(id: vec3<u32>) {
     let wrapped = p - floor(p / SIZE) * SIZE;
     boids[i] = Boid(wrapped, v);
     let d = v / max(length(v), 1e-3);
-    textureStore(image, vec2<u32>(wrapped), vec4(0.55 + 0.45 * d.x, 0.5 + 0.3 * d.y, 0.95, 1.0));
+    // A 2 x 2 splat colored by heading (a cosine palette over the angle): single pixels are noise to a
+    // video encoder, small blobs of color are not.
+    let hue = atan2(d.y, d.x) / 6.2831853;
+    let col = 0.6 + 0.4 * cos(6.2831853 * (hue + vec3<f32>(0.0, 0.33, 0.67)));
+    let px = vec2<u32>(wrapped);
+    let last = u32(SIZE) - 1u;
+    for (var oy = 0u; oy < 2u; oy++) {
+        for (var ox = 0u; ox < 2u; ox++) {
+            textureStore(image, vec2<u32>(min(px.x + ox, last), min(px.y + oy, last)), vec4(col, 1.0));
+        }
+    }
     if wrapped.x < SIZE * 0.5 { // left half
         atomicAdd(&inside[0], 1u);
     }

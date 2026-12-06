@@ -136,3 +136,53 @@ pub fn sky_follow(
         t.translation = camera.translation();
     }
 }
+
+/// Paving for the showcase scenes (`assets/materials/ground_flags.wesl`): running-bond flagstones with
+/// grout, a color and a tilt per tile, and puddles that go dark and almost mirror-like.
+#[derive(SurfaceMaterial, Asset, TypePath, Clone)]
+#[material(shader = "materials/ground_flags.wesl", name = "ground_flags")]
+pub struct Ground {
+    /// The two tones the tiles pick between.
+    #[param]
+    pub tile_a: LinearRgba,
+    #[param]
+    pub tile_b: LinearRgba,
+    #[param]
+    pub grout: LinearRgba,
+    /// `x` width, `y` depth, `z` grout width (m), `w` bevel (m).
+    #[param]
+    pub tile: Vec4,
+    /// `x` roughness of the dry stone, `y` puddle coverage 0..1, `z` puddle size (m), `w` wetness 0..1.
+    #[param]
+    pub wet: Vec4,
+}
+
+impl Ground {
+    /// Paving of two tones (`a`, `b`, linear), with `puddles` coverage (0..1) and a `wetness` of the
+    /// whole floor (0..1).
+    pub fn paving(a: LinearRgba, b: LinearRgba, puddles: f32, wetness: f32) -> Self {
+        Self {
+            tile_a: a,
+            tile_b: b,
+            grout: a * 0.25,
+            tile: Vec4::new(2.4, 1.2, 0.07, 0.05),
+            wet: Vec4::new(0.72, puddles, 9.0, wetness),
+        }
+    }
+}
+
+/// Spawns a large paved ground at y = 0 (`size` meters a side).
+pub fn spawn_ground(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    grounds: &mut Assets<Ground>,
+    ground: Ground,
+    size: f32,
+) -> Entity {
+    commands
+        .spawn((
+            Mesh3d(meshes.add(Plane3d::default().mesh().size(size, size))),
+            MeshMaterial3d(grounds.add(ground)),
+        ))
+        .id()
+}

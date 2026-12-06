@@ -18,6 +18,9 @@
 //! - **A second camera**: the monitor on the left shows what a second camera, rendering into a
 //!   texture, sees from the side. Every particle type is drawn, sorted and culled per view.
 //!
+//! Look (prism-cdw.16): a violet night with stars and a moon, a dark glossy paved floor (`support/look.rs`), fog. The
+//! ribbon check measures "lit" against the background around each point, not against black.
+//!
 //! Check (`PRISM_EXIT_AFTER=200`, fixed 1/60 s step), by pixels and counters:
 //! 1. **ribbons are continuous**: along each comet's recorded path (the ribbon's polyline) the
 //!    capture is lit at every segment's midpoint, and not away from it;
@@ -43,6 +46,9 @@ use bevy_prism::example::{
 use bevy_prism::material::Blend;
 use bevy_prism::particles::{Bounds, Spawn};
 use bevy_prism::prelude::*;
+
+#[path = "support/look.rs"]
+mod look;
 
 #[path = "support/vfx_support.rs"]
 mod vfx_support;
@@ -196,7 +202,15 @@ fn main() -> AppExit {
     .add_vfx_module::<Plume>()
     .add_surface_material::<Streak>()
     .add_systems(Startup, (setup, scene))
+    .add_surface_material::<look::SkyDome>()
+    .add_surface_material::<look::Ground>()
+    .insert_resource(GlobalAmbientLight {
+        color: Color::srgb(0.5, 0.55, 0.95),
+        brightness: 110.0,
+        ..default()
+    })
     .add_systems(Update, (drive, verify).chain())
+    .add_systems(Update, look::sky_follow)
     .insert_resource(record_preset())
     .run()
 }
@@ -354,13 +368,37 @@ fn scene(
     mut mats: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
     mut sets: ResMut<Assets<EmitterSet>>,
+    mut grounds: ResMut<Assets<look::Ground>>,
+    mut skies: ResMut<Assets<look::SkyDome>>,
 ) {
     let matte =
         |c: Color| StandardMaterial { base_color: c, perceptual_roughness: 0.8, ..default() };
-    commands.spawn((
-        Mesh3d(meshes.add(Plane3d::default().mesh().size(60.0, 60.0))),
-        MeshMaterial3d(mats.add(matte(Color::srgb(0.1, 0.11, 0.14)))),
-    ));
+    // The look: a violet night with stars and a moon, and a dark glossy floor the comets shine in.
+    look::spawn_sky(
+        &mut commands,
+        &mut meshes,
+        &mut skies,
+        look::SkyDome::backdrop(
+            LinearRgba::rgb(0.045, 0.03, 0.09),
+            LinearRgba::rgb(0.002, 0.003, 0.016),
+            LinearRgba::rgb(0.35, 0.3, 0.8),
+            Vec3::new(-0.45, 0.35, -0.82),
+            1.0,
+            0.3,
+        ),
+    );
+    look::spawn_ground(
+        &mut commands,
+        &mut meshes,
+        &mut grounds,
+        look::Ground::paving(
+            LinearRgba::rgb(0.016, 0.018, 0.03),
+            LinearRgba::rgb(0.03, 0.03, 0.05),
+            0.3,
+            0.7,
+        ),
+        200.0,
+    );
     // The chimney the plume rises from, and two blocks the blast sits between.
     commands.spawn((
         Mesh3d(meshes.add(Cylinder::new(0.4, 2.5))),
@@ -406,7 +444,7 @@ fn scene(
             });
     }
     commands.spawn((
-        DirectionalLight { illuminance: 2500.0, ..default() },
+        DirectionalLight { illuminance: 2500.0, color: Color::srgb(0.75, 0.8, 1.0), ..default() },
         Transform::from_xyz(4.0, 6.0, 5.0).looking_at(Vec3::ZERO, Vec3::Y),
         Sun,
     ));
@@ -447,6 +485,11 @@ fn scene(
         ExampleCaptureCamera,
         Transform::from_xyz(0.0, 4.6, 17.0).looking_at(Vec3::new(0.0, 4.4, 0.0), Vec3::Y),
         Msaa::Off,
+        DistanceFog {
+            color: Color::srgb(0.1, 0.09, 0.2),
+            falloff: FogFalloff::Exponential { density: 0.012 },
+            ..default()
+        },
     ));
 }
 
@@ -536,6 +579,20 @@ fn luma(image: &Image, x: i32, y: i32) -> f32 {
     0.2126 * c.red + 0.7152 * c.green + 0.0722 * c.blue
 }
 
+/// The brightness of the background around `p`: the median of 16 samples on a ring of 30 px (a strip a
+/// few pixels wide falls on few of them). The scene has a sky and a floor of its own now, so "lit"
+/// means "brighter than what is around it", not "brighter than black".
+fn background(image: &Image, p: Vec2) -> f32 {
+    let mut v: Vec<f32> = (0..16)
+        .map(|i| {
+            let a = i as f32 * std::f32::consts::TAU / 16.0;
+            luma(image, p.x as i32 + (30.0 * a.cos()) as i32, p.y as i32 + (30.0 * a.sin()) as i32)
+        })
+        .collect();
+    v.sort_by(f32::total_cmp);
+    v[8]
+}
+
 /// The brightest pixel within `r` pixels of `p`.
 fn peak(image: &Image, p: Vec2, r: i32) -> f32 {
     let mut m = 0.0f32;
@@ -574,11 +631,11 @@ fn verify(
                 let mid = (*a + *b) * 0.5;
                 let Some(px) = project(img, mid) else { continue };
                 checked += 1;
-                lit += u32::from(peak(img, px, 2) > 0.05);
+                lit += u32::from(peak(img, px, 2) > background(img, px) + 0.03);
                 // Control: a point 1.7 m above or below the path is not on the strip.
                 for dy in [-1.7, 1.7] {
                     if let Some(away) = project(img, mid + Vec3::new(0.0, dy, 0.0)) {
-                        off += u32::from(peak(img, away, 1) > 0.05);
+                        off += u32::from(peak(img, away, 1) > background(img, away) + 0.03);
                     }
                 }
             }
@@ -634,7 +691,9 @@ fn verify(
         .is_some_and(|(lit, n, off)| n >= 40 && lit * 100 >= n * 96 && off * 100 < n * 2 * 30);
     let stretch_ok =
         script.stretch.is_some_and(|(radial, across, n)| n >= 40 && radial > 3.0 * across);
-    let light_ok = script.light.is_some_and(|(a, b)| a > 0.04 && b < -0.04);
+    // The difference between the two captures: the background's own gradient (the sky's glow is on one
+    // side) is the same in both and cancels, what is left is the light's effect, which must flip sign.
+    let light_ok = script.light.is_some_and(|(a, b)| a - b > 0.1 && a > b);
     let cameras_ok =
         script.main_lit.is_some_and(|n| n > 200) && script.side_lit.is_some_and(|n| n > 200);
     let dispatch_ok =
