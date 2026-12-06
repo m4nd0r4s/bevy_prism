@@ -1,0 +1,22 @@
+Graph(
+    version: 1,
+    kind: Subgraph(inputs: [(name: "base", ty: Vec3), (name: "roughness", ty: F32), (name: "wet", ty: F32), (name: "moss", ty: F32)], outputs: [(name: "base", ty: Vec3), (name: "roughness", ty: F32)]),
+    contract: "subgraph@1",
+    name: "wet_grade",
+    host: None,
+    settings: (model: Lit, blend: Opaque, cull: Back, double_sided: false, prepass: true, shadows: true),
+    properties: [],
+    nodes: [
+        (id: "base_in", op: SubInput("base"), at: (0, 0)),
+        (id: "darken", op: Mix, in: (a: Const(1.0), b: From("moss_dark"), t: From("wet_in")), at: (480, 0)),
+        (id: "moss_dark", op: Mix, in: (a: Const(0.4), b: Const(0.75), t: From("moss_in")), at: (240, 80)),
+        (id: "moss_in", op: SubInput("moss"), at: (0, 240)),
+        (id: "o_base", op: SubOutput("base"), in: (v: From("tinted")), at: (960, 0)),
+        (id: "o_rough", op: SubOutput("roughness"), in: (v: From("rough_wet")), at: (960, 240)),
+        (id: "rough_in", op: SubInput("roughness"), at: (0, 360)),
+        (id: "rough_wet", op: Mix, in: (a: From("rough_in"), b: From("wet_rough"), t: From("wet_in")), at: (720, 240)),
+        (id: "tinted", op: Mul, in: (a: From("base_in"), b: From("darken")), at: (720, 0)),
+        (id: "wet_in", op: SubInput("wet"), at: (0, 120)),
+        (id: "wet_rough", op: Mix, in: (a: Const(0.1), b: Const(0.45), t: From("moss_in")), at: (480, 320)),
+    ],
+)
