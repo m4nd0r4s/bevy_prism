@@ -83,3 +83,5 @@ pub fn clear(ui: &mut UiDriver) {
 pub fn near(a: f32, b: f32) -> bool {
     (a - b).abs() <= 1e-4 * a.abs().max(b.abs()).max(1.0)
 }
+
+pub mod shell;

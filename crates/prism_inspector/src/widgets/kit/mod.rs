@@ -54,10 +54,28 @@ pub use state::{EmptyAction, Skeleton, spawn_empty_state, spawn_skeleton};
 pub use thumb::{
     OpenEditor, RevealRequested, spawn_asset_field, spawn_curve_field, spawn_gradient_field,
 };
-pub use toast::{Severity, ShowToast, ToastAction, Toasts};
+pub use toast::{Severity, ShowToast, ToastAction, ToastAnchor, ToastPolicy, Toasts};
 pub use toggle::{ToggleField, spawn_toggle_field};
 pub use tooltip::{Tooltip, TooltipState};
 pub use vector::{VectorField, spawn_vector_field};
+
+/// Whether the kit's per-frame systems run (prism-az1.37, §7.1 "every UI system behind a run
+/// condition"). It is on by default, so a window that only uses the kit (the gallery, a test) is
+/// unaffected; the inspector shell turns it off while it is closed and nothing waits (no toast,
+/// no popup), so a closed inspector pays one resource read per system and no more. Observers are
+/// not affected: they only run when an event arrives.
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KitGate(pub bool);
+
+impl Default for KitGate {
+    fn default() -> Self {
+        Self(true)
+    }
+}
+
+fn kit_enabled(gate: Res<KitGate>) -> bool {
+    gate.0
+}
 
 /// Registers the kit's observers and systems. Requires the design system (it adds it if missing).
 pub struct KitPlugin;
@@ -68,6 +86,9 @@ impl Plugin for KitPlugin {
             app.add_plugins(crate::theme::PrismThemePlugin::default());
         }
         app.init_resource::<KitClipboard>()
+            .init_resource::<KitGate>()
+            .init_resource::<toast::ToastAnchor>()
+            .init_resource::<toast::ToastPolicy>()
             // NumberField: one observer per event for every field in the world.
             .add_observer(number::on_press)
             .add_observer(number::on_drag)
@@ -163,7 +184,9 @@ impl Plugin for KitPlugin {
                     crate::widgets::controls::size_buttons,
                     row::apply_disabled,
                     color::fit_swatches,
-                ),
+                    toast::place_host.run_if(resource_changed::<toast::ToastAnchor>),
+                )
+                    .run_if(kit_enabled),
             )
             .add_systems(
                 PostUpdate,
@@ -183,8 +206,9 @@ impl Plugin for KitPlugin {
                     row::style_rows,
                     row::style_categories,
                 )
-                    .before(bevy::ui::UiSystems::Prepare),
+                    .before(bevy::ui::UiSystems::Prepare)
+                    .run_if(kit_enabled),
             )
-            .add_systems(Update, vector::push_to_parts);
+            .add_systems(Update, vector::push_to_parts.run_if(kit_enabled));
     }
 }

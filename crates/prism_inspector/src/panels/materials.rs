@@ -143,6 +143,7 @@ pub(crate) fn update(
     mut tables: Query<(&mut VirtualTable, &mut VirtualTableData)>,
     children: Query<&Children>,
     mut built: Local<Option<(UntypedAssetId, Vec<String>, Option<String>)>>,
+    mut epoch: Local<u32>,
     widgets: Query<(Entity, &ParamWidget, Option<&SliderValue>, Has<Pressed>)>,
     mut pickers: Query<(Entity, &ParamWidget, &mut ColorPicker)>,
     popups: ColorPopups,
@@ -154,6 +155,11 @@ pub(crate) fn update(
     else {
         return;
     };
+    // The page was built again (the density changed, the inspector was reopened): what this
+    // system built is gone.
+    if ui.rebuilt(Panel::Materials, &mut epoch) {
+        *built = None;
+    }
     let rows = model
         .materials
         .iter()

@@ -165,6 +165,40 @@ struct Shown {
     born: Duration,
 }
 
+/// Where the toast host sits: its distance from the window's right and bottom edges, logical px.
+/// The shell sets it (the zone's width and the status bar's height, prism-az1.37); the defaults
+/// are for a window without a shell.
+#[derive(Resource, Clone, Copy, Debug, PartialEq)]
+pub struct ToastAnchor {
+    /// Distance from the right edge.
+    pub right: f32,
+    /// Distance from the bottom edge.
+    pub bottom: f32,
+}
+
+impl Default for ToastAnchor {
+    fn default() -> Self {
+        Self {
+            right: 12.0,
+            bottom: 36.0,
+        }
+    }
+}
+
+/// Moves the host when the anchor changes (the zone was resized, the status bar appeared).
+pub(super) fn place_host(
+    anchor: Res<ToastAnchor>,
+    toasts: Res<Toasts>,
+    mut nodes: Query<&mut Node>,
+) {
+    if let Some(h) = toasts.host
+        && let Ok(mut n) = nodes.get_mut(h)
+    {
+        super::common::set(&mut n.right, Val::Px(anchor.right));
+        super::common::set(&mut n.bottom, Val::Px(anchor.bottom));
+    }
+}
+
 /// The toasts: the ones that show and the ones that wait.
 #[derive(Resource, Default)]
 pub struct Toasts {
@@ -190,6 +224,11 @@ impl Toasts {
         self.shown.iter().find(|s| s.n == n).map(|s| s.count)
     }
 
+    /// Nothing shows and nothing waits (the kit's toast system has nothing to do).
+    pub fn is_idle(&self) -> bool {
+        self.queue.is_empty() && self.shown.is_empty()
+    }
+
     /// Drops every toast, shown or waiting.
     pub fn clear(&mut self, commands: &mut Commands) {
         self.queue.clear();
@@ -206,7 +245,18 @@ pub struct ToastButton {
     action: Option<String>,
 }
 
-pub(super) fn on_show(ev: On<ShowToast>, mut toasts: ResMut<Toasts>) {
+/// "Do not disturb" (§3.6): info and success toasts do not show; warnings and errors still do.
+/// The notification center records them all.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ToastPolicy {
+    /// Silence info and success.
+    pub do_not_disturb: bool,
+}
+
+pub(super) fn on_show(ev: On<ShowToast>, policy: Res<ToastPolicy>, mut toasts: ResMut<Toasts>) {
+    if policy.do_not_disturb && matches!(ev.severity, Severity::Info | Severity::Success) {
+        return;
+    }
     let key = ev
         .key
         .clone()
@@ -232,6 +282,7 @@ pub(super) fn on_show(ev: On<ShowToast>, mut toasts: ResMut<Toasts>) {
 /// Moves waiting toasts into free slots, retires the ones whose time is up, updates the counts.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn drive(
+    anchor: Res<ToastAnchor>,
     mut toasts: ResMut<Toasts>,
     theme: Res<PrismTheme>,
     time: Res<Time<Real>>,
@@ -296,14 +347,14 @@ pub(super) fn drive(
                     .spawn((
                         Node {
                             position_type: PositionType::Absolute,
-                            right: Val::Px(12.0),
-                            bottom: Val::Px(36.0),
+                            right: Val::Px(anchor.right),
+                            bottom: Val::Px(anchor.bottom),
                             width: Val::Px(360.0),
                             flex_direction: FlexDirection::Column,
                             row_gap: Val::Px(8.0),
                             ..default()
                         },
-                        GlobalZIndex(280),
+                        GlobalZIndex(crate::theme::layer::TOASTS),
                         inert(),
                         tid("toast.host"),
                         Name::new("toast host"),

@@ -1200,7 +1200,7 @@ pub(super) fn scrub_readout(
                     height: Val::Px(rect.height()),
                     ..default()
                 },
-                GlobalZIndex(295),
+                GlobalZIndex(crate::theme::layer::SCRUB),
                 inert(),
                 ScrubBubble { field: root },
                 Name::new("scrub readout"),

@@ -121,7 +121,7 @@ fn update_overlay(
                     max_width: Val::Px(560.0),
                     ..column(4.0)
                 },
-                GlobalZIndex(2000),
+                GlobalZIndex(crate::theme::layer::ERROR_OVERLAY),
                 ErrorOverlay,
                 Name::new("prism_inspector: error overlay"),
             ))

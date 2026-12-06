@@ -53,7 +53,32 @@ pub struct UiPrefs {
     pub key_map: String,
     /// What each Details panel remembers, by panel and object type (`materials.StandardMaterial`).
     pub details: BTreeMap<String, DetailsPrefs>,
+    /// The width of the right zone, logical px (§3.1: 360 to 960, default 520).
+    pub zone_width: f32,
+    /// The bottom drawer is open.
+    pub drawer_open: bool,
+    /// The drawer's height, logical px.
+    pub drawer_height: f32,
+    /// The drawer's tab (`problems`, `code`, `history`).
+    pub drawer_tab: String,
+    /// Inset the scene viewport to the area the zone leaves free (§3.1; off: the zone overlays).
+    pub inset_viewport: bool,
+    /// The panel that was open last (`Materials`, `Buffers`, ...): the shell opens on it.
+    pub last_panel: String,
+    /// The sub-tab remembered per group (`Compute` to `Buffers`).
+    pub sub_tabs: BTreeMap<String, String>,
+    /// Silences info and success toasts (§3.6); warnings and errors still show.
+    pub do_not_disturb: bool,
+    /// The commands run last from the palette, newest first (ids).
+    pub recents: Vec<String>,
+    /// How often each command ran from the palette (ids), for "the most used".
+    pub usage: BTreeMap<String, u32>,
 }
+
+/// The zone's limits and default width (§3.1), logical px.
+pub const ZONE_WIDTH: (f32, f32, f32) = (360.0, 960.0, 520.0);
+/// The drawer's limits and default height, logical px.
+pub const DRAWER_HEIGHT: (f32, f32, f32) = (120.0, 520.0, 220.0);
 
 impl Default for UiPrefs {
     fn default() -> Self {
@@ -64,6 +89,16 @@ impl Default for UiPrefs {
             reduce_motion: false,
             key_map: "default".into(),
             details: BTreeMap::new(),
+            zone_width: ZONE_WIDTH.2,
+            drawer_open: false,
+            drawer_height: DRAWER_HEIGHT.2,
+            drawer_tab: "problems".into(),
+            inset_viewport: false,
+            last_panel: String::new(),
+            sub_tabs: BTreeMap::new(),
+            do_not_disturb: false,
+            recents: Vec::new(),
+            usage: BTreeMap::new(),
         }
     }
 }
@@ -88,6 +123,8 @@ impl UiPrefs {
     pub fn from_ron(text: &str) -> Result<Self, String> {
         let mut p: UiPrefs = ron::de::from_str(text).map_err(|e| e.to_string())?;
         p.ui_scale = p.ui_scale.clamp(UI_SCALE_RANGE.0, UI_SCALE_RANGE.1);
+        p.zone_width = p.zone_width.clamp(ZONE_WIDTH.0, ZONE_WIDTH.1);
+        p.drawer_height = p.drawer_height.clamp(DRAWER_HEIGHT.0, DRAWER_HEIGHT.1);
         Ok(p)
     }
 

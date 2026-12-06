@@ -59,10 +59,14 @@ pub(crate) fn update(
     mut report: Query<&mut Text, With<ThreadReportText>>,
     inspector: prism_inspector_core::Inspector,
     mut built: Local<Option<Entity>>,
+    mut epoch: Local<u32>,
 ) {
     let (Some(list), Some(detail)) = (ui.list(Panel::Compute), ui.details(Panel::Compute)) else {
         return;
     };
+    if ui.rebuilt(Panel::Compute, &mut epoch) {
+        *built = None;
+    }
     let rows = model
         .jobs
         .iter()

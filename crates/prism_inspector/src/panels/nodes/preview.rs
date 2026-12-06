@@ -225,6 +225,7 @@ pub(crate) fn update_preview(
     )>,
     mut built: Local<Built>,
     mut sent_sphere: Local<Option<bool>>,
+    mut epoch: Local<u32>,
     mut out: MessageWriter<PreviewCommand>,
 ) {
     let shown = ui.open && ui.panel == Panel::Nodes;
@@ -238,6 +239,9 @@ pub(crate) fn update_preview(
     let Some(detail) = ui.details(Panel::Nodes) else {
         return;
     };
+    if ui.rebuilt(Panel::Nodes, &mut epoch) {
+        *built = Built::default();
+    }
     let Ok(sec) = parts.sections.get(detail) else {
         return;
     };

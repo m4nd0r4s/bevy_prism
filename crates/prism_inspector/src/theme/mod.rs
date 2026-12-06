@@ -39,13 +39,46 @@ use bevy::window::PrimaryWindow;
 use serde::{Deserialize, Serialize};
 
 pub use colors::{Palette, default_color, token};
-pub use prefs::{DetailsPrefs, PREFS_ENV, ThemeName, UI_SCALE_RANGE, UiPrefs};
+pub use prefs::{
+    DRAWER_HEIGHT, DetailsPrefs, PREFS_ENV, ThemeName, UI_SCALE_RANGE, UiPrefs, ZONE_WIDTH,
+};
 pub use scale::{
     Density, DensityMetrics, Elevation, Face, ICON_SIZES, Motion, Pillar, SPACE, TextRole,
     TypeStyle, box_shadow, ease_out_cubic, radius, space,
 };
 
 use crate::fonts::{UiFonts, UiFontsPlugin};
+
+/// The stacking order of the UI layers (`GlobalZIndex`), lowest first: the node canvas overlay
+/// and its quick-add sit under the shell; popups, toasts, the palette and the tooltip above it.
+pub mod layer {
+    /// The node canvas overlay (the inspector's column stays visible beside it).
+    pub const NODES_OVERLAY: i32 = 900;
+    /// The node quick-add palette (over the canvas).
+    pub const QUICK_ADD: i32 = 950;
+    /// The shell: the right zone and the status bar.
+    pub const SHELL: i32 = 1000;
+    /// The dialogs of the panels (`Save as`).
+    pub const DIALOG: i32 = 1050;
+    /// Feathers' own popups (a drop-down), lifted above the shell.
+    pub const FEATHERS_POPUP: i32 = 1100;
+    /// Toasts.
+    pub const TOASTS: i32 = 1200;
+    /// The settings popover and the notification list.
+    pub const POPOVER: i32 = 1240;
+    /// The command palette and its scrim.
+    pub const PALETTE: i32 = 1250;
+    /// The scrim under a context menu.
+    pub const MENU_SCRIM: i32 = 1290;
+    /// The scrub readout of a number field.
+    pub const SCRUB: i32 = 1295;
+    /// A context menu (a submenu is one more).
+    pub const MENU: i32 = 1300;
+    /// The tooltip.
+    pub const TOOLTIP: i32 = 1310;
+    /// The error overlay shown while the inspector is closed.
+    pub const ERROR_OVERLAY: i32 = 2000;
+}
 
 /// The default dark theme as RON (the same table as [`colors::TABLE`]).
 pub const DARK_RON: &str = include_str!("prism_dark.ron");
@@ -142,6 +175,16 @@ impl PrismTheme {
     /// The palette.
     pub fn palette(&self) -> &Palette {
         &self.palette
+    }
+
+    /// Whether two themes share the very same palette (a theme file that was reloaded has a new one).
+    pub fn same_palette(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.palette, &other.palette)
+    }
+
+    /// Replaces the palette (a theme file that changed on disk): the panels are rebuilt after it.
+    pub fn set_palette(&mut self, palette: Palette) {
+        self.palette = Arc::new(palette);
     }
 
     /// The color of a token.

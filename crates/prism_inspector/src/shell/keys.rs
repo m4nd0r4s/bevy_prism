@@ -1,0 +1,92 @@
+//! The shell's keys (§3.2, §3.3, §3.8.6):
+//!
+//! | Key | |
+//! |---|---|
+//! | `F12` | opens and closes the inspector (in [`panels`](crate::panels)) |
+//! | `Cmd+K` (`Ctrl+K`) | the command palette, which opens the inspector too |
+//! | `Ctrl+1` to `Ctrl+6` | the six groups |
+//! | `Ctrl+Tab`, `Ctrl+Shift+Tab` | the next and the previous group |
+//! | `Ctrl+J` | the bottom drawer |
+//! | `Cmd+,` | the settings |
+//! | `?` | the keyboard shortcuts (the settings' list), when no text is being edited |
+//!
+//! `F5`, `F6` and `F7` (view mode, NaN) are in [`view`](crate::view) and `prism_debug`; every one
+//! of these is also a command in the palette with its key shown.
+
+use bevy::input_focus::InputFocus;
+use bevy::prelude::*;
+use bevy::text::EditableText;
+
+use super::Group;
+use super::palette::PaletteState;
+use crate::panels::{InspectorUi, InspectorUiCommand};
+
+/// The digit keys `1` to `6`, in order.
+const DIGITS: [KeyCode; 6] = [
+    KeyCode::Digit1,
+    KeyCode::Digit2,
+    KeyCode::Digit3,
+    KeyCode::Digit4,
+    KeyCode::Digit5,
+    KeyCode::Digit6,
+];
+
+/// The shell's keys. While the inspector is closed only `Cmd+K` is read (it opens the inspector).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn shell_keys(
+    keys: Option<Res<ButtonInput<KeyCode>>>,
+    ui: Res<InspectorUi>,
+    palette: Res<PaletteState>,
+    focus: Option<Res<InputFocus>>,
+    editables: Query<(), With<EditableText>>,
+    mut out: MessageWriter<InspectorUiCommand>,
+) {
+    let Some(keys) = keys else { return };
+    if !keys.get_just_pressed().next().is_some() {
+        return;
+    }
+    let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
+    let cmd = keys.any_pressed([KeyCode::SuperLeft, KeyCode::SuperRight]);
+    let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+    if (cmd || ctrl) && keys.just_pressed(KeyCode::KeyK) {
+        out.write(InspectorUiCommand::Palette(!palette.is_open()));
+        return;
+    }
+    if !ui.open || palette.is_open() {
+        return;
+    }
+    if ctrl && !cmd {
+        for (i, k) in DIGITS.iter().enumerate() {
+            if keys.just_pressed(*k) {
+                out.write(InspectorUiCommand::ShowGroup(Group::ALL[i]));
+                return;
+            }
+        }
+        if keys.just_pressed(KeyCode::Tab) {
+            let cur = Group::of(ui.panel).index();
+            let n = Group::ALL.len();
+            let next = if shift {
+                (cur + n - 1) % n
+            } else {
+                (cur + 1) % n
+            };
+            out.write(InspectorUiCommand::ShowGroup(Group::ALL[next]));
+            return;
+        }
+        if keys.just_pressed(KeyCode::KeyJ) {
+            out.write(InspectorUiCommand::ToggleDrawer);
+            return;
+        }
+    }
+    if cmd && keys.just_pressed(KeyCode::Comma) {
+        out.write(InspectorUiCommand::Settings(true));
+        return;
+    }
+    let editing = focus
+        .as_ref()
+        .and_then(|f| f.get())
+        .is_some_and(|e| editables.contains(e));
+    if shift && !ctrl && !cmd && !editing && keys.just_pressed(KeyCode::Slash) {
+        out.write(InspectorUiCommand::Settings(true));
+    }
+}

@@ -420,7 +420,7 @@ fn build_overlay(world: &mut World) {
                 bg(tokens::WINDOW_BG),
                 ThemeBorderColor(token::OVERLAY_BORDER),
                 // Below the inspector (1000): its column stays visible.
-                GlobalZIndex(900),
+                GlobalZIndex(crate::theme::layer::NODES_OVERLAY),
                 Name::new("prism_inspector: nodes overlay"),
             ))
             .id();
@@ -602,6 +602,17 @@ fn apply_ui_commands(world: &mut World) {
     }
 }
 
+/// Despawns the overlay and its canvas (closing the inspector frees them; they are built again
+/// when the canvas is next shown).
+pub(crate) fn free_overlay(world: &mut World) {
+    let overlay = world.resource_mut::<NodesUi>().overlay.take();
+    if let Some(o) = overlay
+        && let Ok(e) = world.get_entity_mut(o.root)
+    {
+        e.despawn();
+    }
+}
+
 fn set_canvas(world: &mut World, open: bool) {
     if open && world.resource::<NodesUi>().overlay.is_none() {
         build_overlay(world);
@@ -611,29 +622,46 @@ fn set_canvas(world: &mut World, open: bool) {
 
 /// Shows or hides the overlay, places it, and turns the canvas on and off (a closed canvas costs
 /// nothing: its systems skip it).
+#[allow(clippy::too_many_arguments)]
 fn sync_overlay(
     ui: Res<InspectorUi>,
     nodes_ui: Res<NodesUi>,
     editor: Res<GraphEditor>,
+    metrics: Res<crate::shell::ShellMetrics>,
     mut nodes: Query<&mut Node>,
     mut canvases: Query<&mut NodeCanvas>,
     mut texts: Query<&mut Text>,
+    mut commands: Commands,
 ) {
-    let Some(o) = nodes_ui.overlay else { return };
+    let Some(o) = nodes_ui.overlay else {
+        // The canvas was open when the inspector closed (the overlay is freed with it): it comes
+        // back when the inspector opens again.
+        if nodes_ui.canvas_open && ui.open && ui.ui.is_some() {
+            commands.queue(|w: &mut World| {
+                if w.resource::<NodesUi>().overlay.is_none() {
+                    build_overlay(w);
+                }
+            });
+        }
+        return;
+    };
     let show = nodes_ui.canvas_open && ui.open;
     if let Ok(mut n) = nodes.get_mut(o.root) {
+        // The zone's real width: the overlay fills what is left of it (and of the status bar).
+        let zone = metrics.zone_width.max(0.0);
         let (inset, right) = if nodes_ui.maximized {
-            (0.0, super::WIDTH)
+            (0.0, zone)
         } else {
-            (INSET, super::WIDTH + INSET * 0.5)
+            (INSET, zone + INSET * 0.5)
         };
+        let bottom = inset + crate::shell::STATUS_H;
         let want = if show { Display::Flex } else { Display::None };
         if n.display != want {
             n.display = want;
         }
         n.left = Val::Px(inset);
         n.top = Val::Px(inset);
-        n.bottom = Val::Px(inset);
+        n.bottom = Val::Px(bottom);
         n.right = Val::Px(right);
     }
     if let Ok(mut c) = canvases.get_mut(o.canvas.viewport)

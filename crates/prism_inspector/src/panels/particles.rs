@@ -242,7 +242,7 @@ pub(crate) fn update(
     time: Res<Time<Real>>,
     mut tables: Query<(&mut VirtualTable, &mut VirtualTableData)>,
     children: Query<&Children>,
-    mut built: Local<Option<DetailKey>>,
+    mut built_state: Local<(Option<DetailKey>, u32)>,
     sliders: Query<(Entity, &ParticleField, &SliderValue, Has<Pressed>)>,
     numbers: Query<(Entity, &ParticleField, &NumberInputValue)>,
     mut pickers: Query<(Entity, &ParticleField, &mut ColorPicker)>,
@@ -255,6 +255,10 @@ pub(crate) fn update(
     else {
         return;
     };
+    let (built, epoch) = &mut *built_state;
+    if ui.rebuilt(Panel::Particles, epoch) {
+        *built = None;
+    }
     let rows = snapshot
         .rows
         .iter()
@@ -293,15 +297,27 @@ pub(crate) fn update(
                 build_detail(&mut commands, &fonts, detail, row, entry, &snapshot);
             }
             _ => {
-                commands.spawn((
-                    text(
-                        &fonts,
-                        "No particle modules: register one with `add_particle_module::<M>()` \
-                         (or `add_vfx_module`) and add an asset.",
-                        TextStyle::Dim,
-                    ),
-                    ChildOf(detail),
-                ));
+                commands
+                    .spawn((
+                        text(
+                            &fonts,
+                            "No particle modules: register one with `add_particle_module::<M>()` \
+                             (or `add_vfx_module`) and add an asset.",
+                            TextStyle::Dim,
+                        ),
+                        ChildOf(detail),
+                    ))
+                    // A sentence wraps in the zone, whatever its width.
+                    .insert((
+                        TextLayout {
+                            linebreak: LineBreak::WordBoundary,
+                            ..default()
+                        },
+                        Node {
+                            width: Val::Percent(100.0),
+                            ..default()
+                        },
+                    ));
             }
         }
         *built = Some(key);

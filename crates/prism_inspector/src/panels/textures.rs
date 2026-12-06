@@ -104,10 +104,14 @@ pub(crate) fn update(
     inspector: Inspector,
     mut probe: ResMut<ProbePos>,
     mut built: Local<Option<AssetId<Image>>>,
+    mut epoch: Local<u32>,
 ) {
     let (Some(list), Some(detail)) = (ui.list(Panel::Textures), ui.details(Panel::Textures)) else {
         return;
     };
+    if ui.rebuilt(Panel::Textures, &mut epoch) {
+        *built = None;
+    }
     let rows = model
         .textures
         .iter()

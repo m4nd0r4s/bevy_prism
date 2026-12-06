@@ -41,7 +41,7 @@ use prism_vfx::tools::{
 };
 use prism_vfx::{ParamValue, Vfx, VfxPart, VfxPlayer};
 
-use super::debug_bar::cursor_to_pixel;
+use super::pixel::cursor_to_pixel;
 use super::{InspectorUi, InspectorUiCommand, Panel, clear, fill_list, kv};
 use crate::theme::{default_color, token};
 use crate::widgets::color_picker::{ColorChange, ColorPicker, spawn_color_picker};
@@ -794,6 +794,7 @@ pub(crate) fn update(
     mut tables: Query<(&mut VirtualTable, &mut VirtualTableData)>,
     children: Query<&Children>,
     mut built: Local<Option<Shape>>,
+    mut epoch: Local<u32>,
     mut texts: UpdateTexts,
     mut toggles: Query<(Entity, &PartToggle, Has<Checked>)>,
     debug_toggles: Query<(Entity, &DebugToggle, Has<Checked>)>,
@@ -805,6 +806,9 @@ pub(crate) fn update(
     let (Some(list), Some(detail)) = (ui.list(Panel::Vfx), ui.details(Panel::Vfx)) else {
         return;
     };
+    if ui.rebuilt(Panel::Vfx, &mut epoch) {
+        *built = None;
+    }
     let rows = snap
         .rows
         .iter()

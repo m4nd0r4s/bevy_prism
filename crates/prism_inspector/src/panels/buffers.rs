@@ -50,10 +50,15 @@ pub(crate) fn update(
     mut info: Query<&mut Text, With<BufferInfoText>>,
     mut plots: Query<&mut Plot, With<BufferPlot>>,
     mut out: MessageWriter<InspectorCommand>,
+    mut epoch: Local<u32>,
 ) {
     let (Some(list), Some(detail)) = (ui.list(Panel::Buffers), ui.details(Panel::Buffers)) else {
         return;
     };
+    // The page was built again: the detail is gone, the read goes on until the new one asks.
+    if ui.rebuilt(Panel::Buffers, &mut epoch) {
+        ui.buffer_read = None;
+    }
     let rows = model
         .buffers
         .iter()

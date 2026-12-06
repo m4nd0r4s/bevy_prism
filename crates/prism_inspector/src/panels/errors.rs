@@ -22,6 +22,7 @@ pub fn source_name(s: ErrorSource) -> &'static str {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn update(
     mut commands: Commands,
     mut ui: ResMut<InspectorUi>,
@@ -30,10 +31,14 @@ pub(crate) fn update(
     mut tables: Query<(&mut VirtualTable, &mut VirtualTableData)>,
     children: Query<&Children>,
     mut built: Local<Option<(usize, u32, usize)>>,
+    mut epoch: Local<u32>,
 ) {
     let (Some(list), Some(detail)) = (ui.list(Panel::Errors), ui.details(Panel::Errors)) else {
         return;
     };
+    if ui.rebuilt(Panel::Errors, &mut epoch) {
+        *built = None;
+    }
     let rows = model
         .errors
         .iter()

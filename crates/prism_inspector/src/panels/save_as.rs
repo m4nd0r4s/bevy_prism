@@ -132,7 +132,7 @@ pub fn spawn_dialog(
             },
             ThemeBackgroundColor(token::SCRIM),
             // Above the inspector (1000) and the Feathers menu layer.
-            GlobalZIndex(1050),
+            GlobalZIndex(crate::theme::layer::DIALOG),
             SaveAsDialog { material, kind },
             Name::new("prism_inspector: save as dialog"),
         ))

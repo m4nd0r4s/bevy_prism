@@ -57,7 +57,7 @@ use bevy::time::TimeUpdateStrategy;
 use bevy::ui::{ComputedNode, IsDefaultUiCamera, UiGlobalTransform, UiScale};
 use bevy::window::{CursorIcon, PrimaryWindow, SystemCursorIcon};
 use prism_gpu::TextureFormat;
-use prism_test::{GpuTestContext, Rgba8Image, Tolerance};
+use prism_test::{GpuTestConfig, GpuTestContext, Rgba8Image, Tolerance};
 
 /// A stable name for a control (`"materials.rock.moss_amount"`): tests and the command palette
 /// address widgets by it, not by position or by tree shape. Insert it on every interactive widget
@@ -120,10 +120,34 @@ impl UiDriver {
     /// `plugins` adds what the UI under test needs (the widgets plugin, a spike's plugin, ...)
     /// before the first frame; Feathers and its dark theme are already there.
     pub fn new(name: &str, cfg: UiConfig, plugins: impl FnOnce(&mut App)) -> Option<Self> {
-        let Some(mut gpu) = GpuTestContext::new() else {
+        Self::with_config(name, cfg, GpuTestConfig::default(), plugins)
+    }
+
+    /// [`UiDriver::new`] on a GPU context with its own configuration (hot reload for a test that
+    /// writes shader files, a window size, ...).
+    pub fn with_config(
+        name: &str,
+        cfg: UiConfig,
+        gpu_config: GpuTestConfig,
+        plugins: impl FnOnce(&mut App),
+    ) -> Option<Self> {
+        Self::with_setup(name, cfg, gpu_config, |_| {}, plugins)
+    }
+
+    /// [`UiDriver::with_config`] with a step that runs on the context before the plugins are added
+    /// (a shader file a material imports has to exist by then).
+    pub fn with_setup(
+        name: &str,
+        cfg: UiConfig,
+        gpu_config: GpuTestConfig,
+        setup: impl FnOnce(&mut GpuTestContext),
+        plugins: impl FnOnce(&mut App),
+    ) -> Option<Self> {
+        let Some(mut gpu) = GpuTestContext::with_config(gpu_config) else {
             println!("SKIP {name}: no GPU adapter");
             return None;
         };
+        setup(&mut gpu);
         let app = gpu.app();
         // Feathers, our theme and the fonts: the same look as the inspector's.
         app.add_plugins(crate::theme::PrismThemePlugin::default())
@@ -198,6 +222,11 @@ impl UiDriver {
     /// The world, mutable.
     pub fn world_mut(&mut self) -> &mut World {
         self.gpu.world_mut()
+    }
+
+    /// The image the UI renders into (a scene camera of a test can share it).
+    pub fn target(&self) -> &Handle<Image> {
+        &self.target
     }
 
     /// The stage node (a column of the UI's size): the parent of whatever the test builds.
@@ -904,6 +933,12 @@ pub mod layout {
             .get::<TestId>(e)
             .map(|t| t.0.to_string())
             .or_else(|| world.get::<Name>(e).map(|n| n.to_string()))
+            .or_else(|| {
+                world.get::<Text>(e).map(|t| {
+                    let s: String = t.0.chars().take(48).collect();
+                    format!("{e:?} “{s}”")
+                })
+            })
             .unwrap_or_else(|| format!("{e:?}"))
     }
 

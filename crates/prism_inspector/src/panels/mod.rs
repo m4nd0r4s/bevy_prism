@@ -1,44 +1,43 @@
 //! Inspector panels (`docs/phase-4-design.md` §5.3, prism-sjr.14): Materials, Compute,
-//! Buffers, Textures, Graph, Nodes (the shader graph editor), Errors and Particles, plus the Debug
-//! bar. `F12` shows/hides.
+//! Buffers, Textures, Graph, Nodes (the shader graph editor), Errors, Particles and VFX. `F12`
+//! shows/hides.
 //!
-//! The UI is an entity tree updated from the `prism_inspector_core` model (never from the render
-//! world): lists in a [`VirtualTable`](crate::widgets::VirtualTable) (only the visible rows
-//! exist) and a details pane for the selected item, rebuilt when the selection changes. The
-//! controls send `InspectorCommand`s; the tests and the example scripts use the same path
-//! ([`InspectorUiCommand`] to open panels and select items).
+//! The panels live in the shell ([`crate::shell`]): nine **pages** in six groups (§3.2), one of
+//! which exists at a time. The UI is an entity tree updated from the `prism_inspector_core` model
+//! (never from the render world): lists in a [`VirtualTable`](crate::widgets::VirtualTable) (only
+//! the visible rows exist) and a details pane for the selected item, rebuilt when the selection
+//! changes. The controls send `InspectorCommand`s; the tests and the example scripts use the same
+//! path ([`InspectorUiCommand`] to open panels and select items).
+//!
+//! A panel system that remembers what it built (`Local`) must forget it when its page was
+//! despawned and built again: [`InspectorUi::rebuilt`] says so.
 
 pub mod buffers;
 pub mod compute;
-pub mod debug_bar;
 pub mod errors;
 pub mod graph;
 pub mod materials;
 pub mod nodes;
 pub mod particles;
+pub mod pixel;
 pub mod save_as;
 pub mod textures;
 pub mod vfx;
 
 use bevy::asset::UntypedAssetId;
-use bevy::ecs::template::EntityTemplate;
-use bevy::feathers::controls::FeathersScrollbar;
-use bevy::feathers::tokens;
 use bevy::prelude::*;
-use bevy::ui_widgets::{ControlOrientation, ScrollArea};
 use prism_bevy_compat::render::ShaderBuffer;
-use prism_inspector_core::InspectorEnabled;
 
-use crate::widgets::style::{InspectorFonts, TextStyle, bg, column, row, text};
-use crate::widgets::tabs::{self, TabChanged};
-use crate::widgets::virtual_table::{RowActivated, spawn_virtual_table};
+use crate::shell::{DrawerTab, Group, ShellEntities};
+use crate::widgets::style::{InspectorFonts, TextStyle, row, text};
 
-/// Inspector width (logical px).
-pub const WIDTH: f32 = 560.0;
+/// The zone's default width (logical px); the real width is [`ShellLayout::width`]
+/// (`crate::shell::ShellLayout`), 360 to 960.
+pub const WIDTH: f32 = 520.0;
 /// Visible rows of the lists.
 pub const LIST_ROWS: usize = 8;
 
-/// How many panels (tabs) there are.
+/// How many pages there are (nine, in six groups of tabs).
 pub const PANELS: usize = 9;
 
 /// A panel.
@@ -96,7 +95,25 @@ impl Panel {
         }
     }
 
-    fn index(self) -> usize {
+    /// The sub-tab's label inside its group (`Jobs`, `Buffers`, `Dependencies`, `Effects`,
+    /// `Modules`; the title for a page that is alone in its group).
+    pub fn sub_title(self) -> &'static str {
+        match self {
+            Self::Compute => "Jobs",
+            Self::Graph => "Dependencies",
+            Self::Vfx => "Effects",
+            Self::Particles => "Modules",
+            Self::Errors => "Problems",
+            other => other.title(),
+        }
+    }
+
+    /// The group (tab) the page belongs to.
+    pub fn group(self) -> Group {
+        Group::of(self)
+    }
+
+    pub(crate) fn index(self) -> usize {
         Self::ALL.iter().position(|p| *p == self).unwrap_or(0)
     }
 }
@@ -122,62 +139,79 @@ pub struct InspectorUi {
     pub particle: Option<UntypedAssetId>,
     /// Selected `VfxPlayer` or `ParticleEmitter` entity (VFX panel).
     pub vfx: Option<Entity>,
-    /// UI entities (built on first open).
-    pub(crate) ui: Option<UiEntities>,
+    /// The shell's entities (built on open, despawned on close).
+    pub(crate) ui: Option<ShellEntities>,
+    /// How many times each page was built; a panel that caches what it built compares it.
+    pub(crate) epochs: [u32; PANELS],
     /// Buffer whose read (`ReadBuffer`) was requested by the Buffers panel, with the detail built;
     /// `None` with the panel hidden (prism-0cz.29).
     pub(crate) buffer_read: Option<AssetId<ShaderBuffer>>,
 }
 
-/// Fixed UI entities.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct UiEntities {
-    pub root: Entity,
-    pub tabs: Entity,
-    /// Per-panel container (shown/hidden): the scroll area plus its scrollbar.
-    pub bodies: [Entity; PANELS],
-    /// Per-panel scroll area (list + details), the target of the wheel and of the scrollbar.
-    pub scrolls: [Entity; PANELS],
-    pub lists: [Entity; PANELS],
-    pub details: [Entity; PANELS],
-    pub debug_bar: Entity,
-}
-
 impl InspectorUi {
-    /// The UI root (after the first open).
+    /// The zone (a column of header, tabs, page and drawer), after the first open. Bounded to the
+    /// window above the status bar.
     pub fn root(&self) -> Option<Entity> {
-        self.ui.map(|u| u.root)
+        self.ui.map(|u| u.zone)
     }
 
-    /// The Debug bar.
-    pub fn debug_bar(&self) -> Option<Entity> {
-        self.ui.map(|u| u.debug_bar)
+    /// The shell's fixed entities (the zone, the tabs, the host, the drawer, the status bar), while
+    /// the inspector is open.
+    pub fn shell(&self) -> Option<ShellEntities> {
+        self.ui
     }
 
-    /// The tab bar.
+    /// The status bar.
+    pub fn status_bar(&self) -> Option<Entity> {
+        self.ui.map(|u| u.status)
+    }
+
+    /// The tab strip.
     pub fn tabs(&self) -> Option<Entity> {
         self.ui.map(|u| u.tabs)
     }
 
-    /// The list (virtual table) of panel `p`.
+    fn page(&self, p: Panel) -> Option<crate::shell::PageEntities> {
+        self.ui.and_then(|u| u.pages[p.index()])
+    }
+
+    /// The list (virtual table) of page `p`, once the page is ready to be filled.
     pub fn list(&self, p: Panel) -> Option<Entity> {
-        self.ui.map(|u| u.lists[p.index()])
+        self.page(p).filter(|g| g.ready).map(|g| g.list)
     }
 
-    /// The details container of panel `p`.
+    /// The details container of page `p`, once the page is ready to be filled.
     pub fn details(&self, p: Panel) -> Option<Entity> {
-        self.ui.map(|u| u.details[p.index()])
+        self.page(p).filter(|g| g.ready).map(|g| g.details)
     }
 
-    /// The body of panel `p` (the container shown/hidden by the tabs).
+    /// The body of page `p` while it exists (the container the shell shows and despawns).
     pub fn body(&self, p: Panel) -> Option<Entity> {
-        self.ui.map(|u| u.bodies[p.index()])
+        self.page(p).map(|g| g.body)
     }
 
-    /// The vertical scroll area of panel `p` (its list and details; `ScrollPosition` scrolls it,
+    /// The vertical scroll area of page `p` (its list and details; `ScrollPosition` scrolls it,
     /// prism-0cz.53).
     pub fn scroll_area(&self, p: Panel) -> Option<Entity> {
-        self.ui.map(|u| u.scrolls[p.index()])
+        self.page(p).map(|g| g.scroll)
+    }
+
+    /// How many times page `p` was built since the inspector opened.
+    pub fn epoch(&self, p: Panel) -> u32 {
+        self.epochs[p.index()]
+    }
+
+    /// Whether page `p` was built (again) since `seen`; updates `seen`. A panel system that
+    /// caches what it built in a `Local` forgets the cache when this is true.
+    pub fn rebuilt(&self, p: Panel, seen: &mut u32) -> bool {
+        let now = self.epoch(p);
+        let changed = *seen != now;
+        *seen = now;
+        changed
+    }
+
+    pub(crate) fn bump_epoch(&mut self, p: Panel) {
+        self.epochs[p.index()] += 1;
     }
 }
 
@@ -204,6 +238,22 @@ pub enum InspectorUiCommand {
     SelectParticle(UntypedAssetId),
     /// Selects a `VfxPlayer` or `ParticleEmitter` entity in the VFX panel.
     SelectVfx(Entity),
+    /// Shows a group of panels, on the sub-tab it was left on (`Ctrl+1` to `Ctrl+6`).
+    ShowGroup(Group),
+    /// Opens (`true`) or closes the command palette; opening it opens the inspector too.
+    Palette(bool),
+    /// Opens (`true`) or closes the settings.
+    Settings(bool),
+    /// Opens (`true`) or closes the notification list.
+    Notifications(bool),
+    /// Sets the zone's width (360 to 960, logical px) and un-maximizes it.
+    ZoneWidth(f32),
+    /// Maximizes the zone, or restores it.
+    ToggleMaximize,
+    /// Shows a tab of the drawer (opening it), or `None` to hide the drawer.
+    Drawer(Option<DrawerTab>),
+    /// Shows or hides the drawer.
+    ToggleDrawer,
 }
 
 /// The Feathers menu layer (`GlobalZIndex(100)`) is below the inspector root (1000): a drop-down
@@ -225,26 +275,19 @@ fn f12(keys: Option<Res<ButtonInput<KeyCode>>>, mut out: MessageWriter<Inspector
     }
 }
 
-fn apply_ui_commands(world: &mut World) {
+pub(crate) fn apply_ui_commands(world: &mut World) {
     let cmds: Vec<InspectorUiCommand> = world
         .resource_mut::<Messages<InspectorUiCommand>>()
         .drain()
         .collect();
     for c in cmds {
         match c {
-            InspectorUiCommand::Open(o) => set_open(world, o),
+            InspectorUiCommand::Open(o) => crate::shell::build::set_open(world, o),
             InspectorUiCommand::Toggle => {
                 let o = !world.resource::<InspectorUi>().open;
-                set_open(world, o);
+                crate::shell::build::set_open(world, o);
             }
-            InspectorUiCommand::Show(p) => {
-                set_open(world, true);
-                let tabs = world.resource::<InspectorUi>().ui.map(|u| u.tabs);
-                if let Some(t) = tabs {
-                    tabs::select(world, t, p.index());
-                }
-                show_panel(world, p);
-            }
+            InspectorUiCommand::Show(p) => crate::shell::show_panel(world, p),
             InspectorUiCommand::SelectMaterial(id) => {
                 world.resource_mut::<InspectorUi>().material = Some(id)
             }
@@ -262,48 +305,15 @@ fn apply_ui_commands(world: &mut World) {
                 world.resource_mut::<InspectorUi>().particle = Some(id)
             }
             InspectorUiCommand::SelectVfx(e) => world.resource_mut::<InspectorUi>().vfx = Some(e),
+            other => {
+                crate::shell::handle_command(world, &other);
+            }
         }
     }
 }
 
-fn set_open(world: &mut World, open: bool) {
-    if open && world.resource::<InspectorUi>().ui.is_none() {
-        build_ui(world);
-    }
-    let mut ui = world.resource_mut::<InspectorUi>();
-    ui.open = open;
-    let root = ui.ui.map(|u| u.root);
-    world.resource_mut::<InspectorEnabled>().0 = open;
-    if let Some(r) = root
-        && let Some(mut n) = world.get_mut::<Node>(r)
-    {
-        n.display = if open { Display::Flex } else { Display::None };
-    }
-}
-
-fn show_panel(world: &mut World, p: Panel) {
-    let Some(ui) = world.resource::<InspectorUi>().ui else {
-        return;
-    };
-    world.resource_mut::<InspectorUi>().panel = p;
-    for (i, b) in ui.bodies.iter().enumerate() {
-        if let Some(mut n) = world.get_mut::<Node>(*b) {
-            n.display = if i == p.index() {
-                Display::Flex
-            } else {
-                Display::None
-            };
-        }
-    }
-}
-
-fn on_tab_changed(ev: On<TabChanged>, mut commands: Commands) {
-    let p = Panel::ALL[ev.index.min(Panel::ALL.len() - 1)];
-    commands.queue(move |w: &mut World| show_panel(w, p));
-}
-
-/// Columns and widths of each panel's list.
-fn list_columns(p: Panel) -> (&'static [&'static str], &'static [f32]) {
+/// Columns and widths of each page's list.
+pub(crate) fn list_columns(p: Panel) -> (&'static [&'static str], &'static [f32]) {
     match p {
         Panel::Materials => (&["material", "type", "file"], &[160.0, 160.0]),
         Panel::Compute => (&["job", "state", "stage", "ms"], &[150.0, 70.0, 110.0]),
@@ -320,164 +330,8 @@ fn list_columns(p: Panel) -> (&'static [&'static str], &'static [f32]) {
     }
 }
 
-/// Builds the UI (on first open).
-fn build_ui(world: &mut World) {
-    let fonts = world.resource::<InspectorFonts>().clone();
-    let mut queue = bevy::ecs::world::CommandQueue::default();
-    let ents = {
-        let mut c = Commands::new(&mut queue, world);
-        let root = c
-            .spawn((
-                Node {
-                    position_type: PositionType::Absolute,
-                    right: Val::Px(0.0),
-                    top: Val::Px(0.0),
-                    bottom: Val::Px(0.0),
-                    width: Val::Px(WIDTH),
-                    display: Display::None,
-                    ..column(0.0)
-                },
-                bg(tokens::WINDOW_BG),
-                GlobalZIndex(1000),
-                Name::new("prism_inspector: root"),
-            ))
-            .id();
-        let header = c
-            .spawn((
-                Node {
-                    padding: UiRect::axes(Val::Px(8.0), Val::Px(6.0)),
-                    justify_content: JustifyContent::SpaceBetween,
-                    ..row(8.0)
-                },
-                bg(tokens::PANE_HEADER_BG),
-                ChildOf(root),
-            ))
-            .id();
-        c.spawn((
-            text(&fonts, "Prism inspector", TextStyle::Header),
-            ChildOf(header),
-        ));
-        c.spawn((
-            text(&fonts, "F12 close · F5 mode", TextStyle::Dim),
-            ChildOf(header),
-        ));
-        let titles: Vec<&str> = Panel::ALL.iter().map(|p| p.title()).collect();
-        let tabs = tabs::spawn_tabs(&mut c, &fonts, root, &titles, 0);
-        c.entity(tabs).observe(on_tab_changed);
-        let main = c
-            .spawn((
-                Node {
-                    flex_grow: 1.0,
-                    // Bounded by the root (which is the window's height): without an explicit
-                    // 0 the flex minimum is the content's height and the panel grows past it.
-                    min_height: Val::Px(0.0),
-                    overflow: Overflow::clip(),
-                    ..column(0.0)
-                },
-                ChildOf(root),
-            ))
-            .id();
-        let mut bodies = [Entity::PLACEHOLDER; PANELS];
-        let mut scrolls = [Entity::PLACEHOLDER; PANELS];
-        let mut lists = [Entity::PLACEHOLDER; PANELS];
-        let mut details = [Entity::PLACEHOLDER; PANELS];
-        for (i, p) in Panel::ALL.iter().enumerate() {
-            let body = c
-                .spawn((
-                    Node {
-                        display: if i == 0 { Display::Flex } else { Display::None },
-                        flex_grow: 1.0,
-                        min_height: Val::Px(0.0),
-                        // `row()` centers: the scroll area must stretch to the body's height.
-                        align_items: AlignItems::Stretch,
-                        ..row(2.0)
-                    },
-                    ChildOf(main),
-                    Name::new(format!("prism_inspector: panel {}", p.title())),
-                ))
-                .id();
-            // Wheel/trackpad scroll (`ScrollArea`) and a Feathers scrollbar (prism-0cz.53).
-            let scroll = c
-                .spawn((
-                    Node {
-                        flex_grow: 1.0,
-                        min_width: Val::Px(0.0),
-                        min_height: Val::Px(0.0),
-                        padding: UiRect::all(Val::Px(6.0)),
-                        overflow: Overflow::scroll_y(),
-                        align_items: AlignItems::Stretch,
-                        ..column(6.0)
-                    },
-                    ScrollArea,
-                    ChildOf(body),
-                    Name::new(format!("prism_inspector: scroll {}", p.title())),
-                ))
-                .id();
-            c.spawn_scene(bsn! {
-                @FeathersScrollbar {
-                    @target: {EntityTemplate::from(scroll)},
-                    @orientation: {ControlOrientation::Vertical},
-                    @auto_hide: {true},
-                }
-            })
-            .insert((
-                Node {
-                    width: Val::Px(8.0),
-                    border_radius: BorderRadius::all(Val::Px(3.0)),
-                    ..default()
-                },
-                ChildOf(body),
-            ));
-            let (cols, widths) = list_columns(*p);
-            let rows = match p {
-                Panel::Graph => 4,
-                Panel::Nodes => 6,
-                // A handful of module assets: the fields need the room.
-                Panel::Particles | Panel::Vfx => 3,
-                _ => LIST_ROWS,
-            };
-            let list = spawn_virtual_table(&mut c, &fonts, scroll, cols, widths, 0, rows);
-            let panel = *p;
-            c.entity(list)
-                .observe(move |ev: On<RowActivated>, mut commands: Commands| {
-                    let row = ev.row;
-                    commands.queue(move |w: &mut World| select_row(w, panel, row));
-                });
-            let detail = c
-                .spawn((
-                    Node {
-                        flex_grow: 1.0,
-                        // Natural height: the scroll area scrolls when it does not fit.
-                        flex_shrink: 0.0,
-                        ..column(4.0)
-                    },
-                    ChildOf(scroll),
-                ))
-                .id();
-            bodies[i] = body;
-            scrolls[i] = scroll;
-            lists[i] = list;
-            details[i] = detail;
-        }
-        let debug_bar = debug_bar::spawn(&mut c, &fonts, root);
-        UiEntities {
-            root,
-            tabs,
-            bodies,
-            scrolls,
-            lists,
-            details,
-            debug_bar,
-        }
-    };
-    queue.apply(world);
-    world.resource_mut::<InspectorUi>().ui = Some(ents);
-    graph::attach(world);
-    nodes::attach(world);
-}
-
 /// Row `row` of panel `p`'s list activated: selects the item.
-fn select_row(world: &mut World, p: Panel, row: u64) {
+pub(crate) fn select_row(world: &mut World, p: Panel, row: u64) {
     let model = world.resource::<prism_inspector_core::InspectorModel>();
     let i = row as usize;
     let cmd = match p {
@@ -554,10 +408,10 @@ pub(crate) fn build(app: &mut App) {
                 graph::update,
                 nodes::update,
                 errors::update,
-                debug_bar::update,
                 save_as::update,
             )
                 .after(apply_ui_commands)
+                .after(crate::shell::pages::drive)
                 .run_if(|ui: Res<InspectorUi>| ui.open && ui.ui.is_some()),
         )
         // prism-0cz.29: no buffer read with the Buffers tab hidden (or the inspector closed).
@@ -567,7 +421,7 @@ pub(crate) fn build(app: &mut App) {
                 .after(apply_ui_commands)
                 .before(prism_inspector_core::InspectorSystems::Commands),
         );
-    debug_bar::build(app);
+    pixel::build(app);
     nodes::build(app);
     textures::build(app);
     particles::build(app);

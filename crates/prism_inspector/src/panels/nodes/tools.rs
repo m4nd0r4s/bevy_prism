@@ -826,6 +826,7 @@ pub(crate) fn update_tools(
     )>,
     details: Query<Entity, With<ProblemDetail>>,
     mut built: Local<Built>,
+    mut epoch: Local<u32>,
 ) {
     if ui.panel != Panel::Nodes || !ui.open {
         return;
@@ -833,6 +834,9 @@ pub(crate) fn update_tools(
     let Some(detail) = ui.details(Panel::Nodes) else {
         return;
     };
+    if ui.rebuilt(Panel::Nodes, &mut epoch) {
+        *built = Built::default();
+    }
     let Ok(sec) = sections.get(detail) else {
         return;
     };

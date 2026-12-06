@@ -24,6 +24,7 @@ pub mod gallery;
 pub mod gallery_kit;
 pub mod overlay;
 pub mod panels;
+pub mod shell;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod theme;
@@ -53,6 +54,7 @@ impl Plugin for InspectorPlugin {
         app.add_plugins(InspectorWidgetsPlugin);
         view::build(app);
         panels::build(app);
+        shell::build_plugin(app);
         overlay::build(app);
         app.add_plugins(debug_ui::UiDebugPlugin);
     }

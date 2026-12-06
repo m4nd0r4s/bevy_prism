@@ -213,7 +213,7 @@ fn build_bubble(
                         height: Val::Px(1.0),
                         ..default()
                     },
-                    GlobalZIndex(300),
+                    GlobalZIndex(crate::theme::layer::TOOLTIP),
                     inert(),
                     tid("tooltip.anchor"),
                     Name::new("tooltip anchor"),

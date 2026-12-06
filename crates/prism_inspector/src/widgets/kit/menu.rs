@@ -195,6 +195,13 @@ pub fn is_open(world: &mut World) -> bool {
         .is_some()
 }
 
+/// Whether any menu is open, from a shared reference to the world (for a test or a status line).
+pub fn is_open_in(world: &World) -> bool {
+    world
+        .try_query_filtered::<(), With<MenuRoot>>()
+        .is_some_and(|mut q| q.iter(world).next().is_some())
+}
+
 fn pointer_placements() -> Vec<PopoverPlacement> {
     let mut v = Vec::new();
     for side in [PopoverSide::Bottom, PopoverSide::Top] {
@@ -256,7 +263,7 @@ pub fn open_menu(
                 height: vh(100),
                 ..default()
             },
-            GlobalZIndex(290),
+            GlobalZIndex(crate::theme::layer::MENU_SCRIM),
             MenuScrim,
             tid("menu.scrim"),
             Name::new("menu scrim"),
@@ -281,7 +288,7 @@ pub fn open_menu(
                 height: Val::Px(anchor_rect.height()),
                 ..default()
             },
-            GlobalZIndex(300 + i32::from(parent.is_some())),
+            GlobalZIndex(crate::theme::layer::MENU + i32::from(parent.is_some())),
             inert(),
             MenuAnchor,
         ))

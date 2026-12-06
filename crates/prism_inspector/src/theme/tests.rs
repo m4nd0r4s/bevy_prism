@@ -297,6 +297,18 @@ fn ui_prefs_round_trip() {
         )]
         .into_iter()
         .collect(),
+        zone_width: 640.0,
+        drawer_open: true,
+        drawer_height: 300.0,
+        drawer_tab: "code".into(),
+        inset_viewport: true,
+        last_panel: "Buffers".into(),
+        sub_tabs: [("Compute".to_string(), "Buffers".to_string())]
+            .into_iter()
+            .collect(),
+        do_not_disturb: true,
+        recents: vec!["panel.nodes".into()],
+        usage: [("panel.nodes".to_string(), 3)].into_iter().collect(),
     };
     assert_eq!(UiPrefs::from_ron(&prefs.to_ron()).unwrap(), prefs);
     // Through a file, creating the folder.
@@ -317,6 +329,10 @@ fn ui_prefs_tolerate_old_and_odd_files() {
     assert!(!p.reduce_motion);
     assert_eq!(p.key_map, "default");
     assert_eq!(UiPrefs::from_ron("()").unwrap(), UiPrefs::default());
+    // The layout is clamped to its limits (§3.1: 360 to 960).
+    let p = UiPrefs::from_ron("(zone_width: 5000.0, drawer_height: 1.0)").unwrap();
+    assert_eq!(p.zone_width, ZONE_WIDTH.1);
+    assert_eq!(p.drawer_height, DRAWER_HEIGHT.0);
     assert!(UiPrefs::from_ron("(density: Huge)").is_err());
     // A broken file loads as the defaults (with a warning), never a panic.
     let dir = std::env::temp_dir().join(format!("prism_ui_prefs_bad_{}", std::process::id()));

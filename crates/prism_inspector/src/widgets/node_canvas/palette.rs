@@ -112,7 +112,7 @@ pub(super) fn spawn(commands: &mut Commands, fonts: &InspectorFonts, parent: Ent
             ThemeBorderColor(token::OVERLAY_BORDER),
             // Global, between the overlay (900) and the inspector (1000): below 900 it would be
             // drawn under the overlay's own background.
-            GlobalZIndex(950),
+            GlobalZIndex(crate::theme::layer::QUICK_ADD),
             ChildOf(parent),
             Name::new("prism_inspector: palette"),
         ))
