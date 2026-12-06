@@ -642,13 +642,13 @@ fn setup(
         server.load::<DynamicSurfaceMaterial>(format!("materials/spell/shield_{n}.mat.ron"))
     });
     let shield_mesh = meshes.add(Sphere::new(SHIELD_R).mesh().uv(64, 32));
-    for i in 0..3 {
+    for (i, material) in shield_materials.iter().enumerate() {
         spawn_caster(&mut commands, &mut meshes, &mut standard, i);
         let c = home(i) + Vec3::Y * SHIELD_Y;
         commands.spawn((
             Shield { index: i, energy: 0.0, shown: 0.0, hit: c, age: 99.0 },
             Mesh3d(shield_mesh.clone()),
-            DynamicMaterial3d(shield_materials[i].clone()),
+            DynamicMaterial3d(material.clone()),
             Transform::from_translation(c),
             bevy::light::NotShadowCaster,
             ParticleCollider::sphere(SHIELD_R)
@@ -1058,13 +1058,17 @@ fn tick_shields(
     }
 }
 
+type HeadOnly = (Without<Halo>, Without<Orb>);
+type HaloOnly = (Without<Head>, Without<Orb>);
+type OrbOnly = (With<Orb>, Without<Head>, Without<Halo>);
+
 /// The casters' idle animation: the head floats and turns, the halos spin, the orb swells at a cast.
 fn tick_casters(
     time: Res<Time>,
     mut casters: Query<&mut Caster>,
-    mut heads: Query<(&Head, &mut Transform), (Without<Halo>, Without<Orb>)>,
-    mut halos: Query<(&Halo, &mut Transform), (Without<Head>, Without<Orb>)>,
-    mut orbs: Query<(&ChildOf, &mut Transform), (With<Orb>, Without<Head>, Without<Halo>)>,
+    mut heads: Query<(&Head, &mut Transform), HeadOnly>,
+    mut halos: Query<(&Halo, &mut Transform), HaloOnly>,
+    mut orbs: Query<(&ChildOf, &mut Transform), OrbOnly>,
 ) {
     let (dt, t) = (time.delta_secs(), time.elapsed_secs());
     for mut c in &mut casters {
