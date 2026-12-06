@@ -1049,6 +1049,32 @@ fn navigate_commands(w: &World) -> Vec<Command> {
             );
         }
     }
+    // The nodes of the open graph.
+    if let Some(s) = w.resource::<GraphEditor>().current() {
+        for n in s.graph.nodes.iter().take(CAP) {
+            let id = n.id.clone();
+            let name = n.label.clone().unwrap_or_else(|| n.id.clone());
+            out.push(
+                Command::new(
+                    format!("go.node.{id}"),
+                    format!("Go to node: {name}"),
+                    move |w: &mut World| {
+                        w.write_message(InspectorUiCommand::Show(Panel::Nodes));
+                        w.write_message(NodesUiCommand::Frame { node: id.clone() });
+                        w.write_message(NodesPanelCommand::Select {
+                            nodes: vec![id.clone()],
+                            extend: false,
+                        });
+                    },
+                )
+                .kind(Kind::Navigate)
+                .scope(Scope::Canvas)
+                .icon(Icon::Nodes)
+                .pillar(Pillar::Graph)
+                .hint(n.id.clone()),
+            );
+        }
+    }
     // Effects.
     if let Some(vfx) = w.get_resource::<crate::panels::vfx::VfxSnapshot>() {
         for r in vfx.rows.iter().take(CAP) {

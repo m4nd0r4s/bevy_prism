@@ -218,6 +218,11 @@ impl PaletteState {
         self.entries.len()
     }
 
+    /// How long the last search took, ms.
+    pub fn last_search_ms(&self) -> f32 {
+        self.search_ms
+    }
+
     /// The input's entity.
     pub fn input(&self) -> Option<Entity> {
         self.parts.as_ref().map(|p| p.input)

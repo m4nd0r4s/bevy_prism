@@ -1,8 +1,11 @@
 //! The UI baselines of `docs/ux-overhaul-proposal.md` §7.1 (`PRISM_UI_BENCH=1`, run it in
-//! `--release`): the inspector closed, then open on each panel the example has, with the entity
-//! counts and the main-world CPU (the time from `First` to `Last`, as in the G5 harness,
-//! `graph_editor_bench.rs`), plus the entity cost of one number input. `RESULT` lines go to the
-//! output. Used by `grass` (the six debug panels and Nodes) and `vfx_inspector` (Particles, VFX).
+//! `--release`): the inspector closed, then open on each panel the example has (the cost of the
+//! first three frames, where the shell and the page are built, and the idle cost after), the
+//! switch from one panel to the next, the command palette, and that closing frees everything
+//! (U3), with the entity counts and the main-world CPU (the time from `First` to `Last`, as in
+//! the G5 harness, `graph_editor_bench.rs`), plus the entity cost of one number input. `RESULT`
+//! lines go to the output. Used by `grass` (the six debug panels and Nodes) and `vfx_inspector`
+//! (Particles, VFX).
 //!
 //!   PRISM_UI_BENCH=1 BEVY_ASSET_ROOT=crates/bevy_prism \
 //!     cargo run --release -p bevy_prism --example grass --features inspector
@@ -118,7 +121,46 @@ fn program(panels: &'static [Panel]) -> VecDeque<Step> {
         })));
         s.push_back(Measure(format!("inspector open, {panel:?} panel, idle"), 300));
     }
-    // Closed again after use: the panels were built and are hidden, not despawned.
+    // Panel switches with the inspector open: the page in use is despawned, the next is built over
+    // the next frames behind a skeleton.
+    s.push_back(Do(Box::new(|w| {
+        w.write_message(InspectorUiCommand::Open(true));
+        w.write_message(InspectorUiCommand::Show(Panel::Materials));
+    })));
+    s.push_back(Wait(60));
+    for &panel in panels {
+        s.push_back(Do(Box::new(move |w| {
+            w.write_message(InspectorUiCommand::Show(panel));
+        })));
+        s.push_back(Measure(format!("switch to {panel:?}, first 4 frames"), 4));
+        s.push_back(Wait(30));
+    }
+    // The command palette: its first frames and its entities.
+    s.push_back(Do(Box::new(|w| {
+        w.write_message(InspectorUiCommand::Show(Panel::Materials));
+    })));
+    s.push_back(Wait(60));
+    s.push_back(Do(Box::new(|w| {
+        let before = count(w);
+        w.insert_resource(PaletteBefore(before));
+        w.write_message(InspectorUiCommand::Palette(true));
+    })));
+    s.push_back(Measure("command palette opening, first 3 frames".into(), 3));
+    s.push_back(Do(Box::new(|w| {
+        let after = count(w);
+        let before = w.resource::<PaletteBefore>().0;
+        let st = w.resource::<bevy_prism::inspector::shell::palette::PaletteState>();
+        println!(
+            "RESULT ui palette open: +{} entities ({} UI nodes), {} commands, search {:.2} ms",
+            after.0 as i64 - before.0 as i64,
+            after.1 as i64 - before.1 as i64,
+            st.entries(),
+            st.last_search_ms()
+        );
+        w.write_message(InspectorUiCommand::Palette(false));
+    })));
+    s.push_back(Wait(10));
+    // Closed again after use: the shell and the page were despawned (U3, prism-az1.22).
     s.push_back(Do(Box::new(|w| {
         w.write_message(InspectorUiCommand::Open(false));
     })));
@@ -127,11 +169,11 @@ fn program(panels: &'static [Panel]) -> VecDeque<Step> {
         let (total, nodes, computed) = count(w);
         let closed = w.resource::<Closed>().0;
         println!(
-            "RESULT ui closed after use (hidden): entities {total} (+{} over never opened), Node entities {nodes}, ComputedNode {computed}",
+            "RESULT ui closed after use (freed): entities {total} ({:+} over never opened), Node entities {nodes}, ComputedNode {computed}",
             total as i64 - closed as i64
         );
     })));
-    s.push_back(Measure("inspector closed after use (hidden)".into(), 300));
+    s.push_back(Measure("inspector closed after use (freed)".into(), 300));
     // The error overlay: five toasts with the inspector closed (the baseline of the toast row).
     s.push_back(Do(Box::new(|w| {
         use bevy_prism::inspector_core::{ErrorEntry, ErrorLog, ErrorSource};
@@ -201,6 +243,8 @@ fn program(panels: &'static [Panel]) -> VecDeque<Step> {
     s
 }
 
+#[derive(Resource)]
+struct PaletteBefore((usize, usize, usize));
 #[derive(Resource)]
 struct ToastsBefore((usize, usize, usize));
 #[derive(Resource)]

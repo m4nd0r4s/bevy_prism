@@ -203,7 +203,8 @@ runs_for() {
 
 example_iters() {  # name check
   case "$1:$2" in
-    grass:1) echo 640;;
+    # grass: the shell phase of U3 (500 frames) sits inside the script.
+    grass:1) echo 1160;;
     material2d:1) echo 360;;
     particle_curves:1) echo 720;;
     vfx_inspector:1) echo 1500;;

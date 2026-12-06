@@ -25,6 +25,13 @@ use bevy_prism::shader::ShaderGate;
 /// First frame of the script (after `verify`'s captures).
 pub const START: u32 = 240;
 
+/// The shell phase (U3): keys, the palette, a real pointer on the splitter, ten commands, the
+/// pictures of the shell. It runs from this frame of the script (the inspector is open and the
+/// panels are checked) and the script's later frames are shifted by its length.
+#[path = "shell_check.rs"]
+mod shell_check;
+const SHELL_START: u32 = 251;
+
 /// The script's result.
 #[derive(Resource, Default, Debug)]
 pub struct InspectorScript {
@@ -106,6 +113,12 @@ pub fn run(world: &mut World, frame: u32, refs: &GrassRefs) {
     if frame < START {
         return;
     }
+    if (SHELL_START..SHELL_START + shell_check::LEN).contains(&f) {
+        shell_check::run(world, f - SHELL_START);
+        world.flush();
+        return;
+    }
+    let f = if f >= SHELL_START + shell_check::LEN { f - shell_check::LEN } else { f };
     match f {
         0 => {
             world.write_message(InspectorUiCommand::Open(true));
@@ -507,7 +520,10 @@ pub fn run(world: &mut World, frame: u32, refs: &GrassRefs) {
                 }
                 _ => None,
             };
+            let shell = shell_check::result(world);
             let mut s = world.resource_mut::<InspectorScript>();
+            s.notes.extend(shell.0);
+            s.failures.extend(shell.1);
             match pix {
                 Some((d, ctl)) => s.ok(
                     d > 4.0 * ctl.max(1e-4) && d > 0.002,
