@@ -35,6 +35,7 @@ use bevy::asset::UntypedAssetId;
 use bevy::prelude::*;
 use bevy::ui::InteractionDisabled;
 use bevy::ui_widgets::{Activate, ValueChange};
+use prism_inspector_core::{UndoOp, UndoScope, UndoStack};
 use prism_material::fields::{MatType, MatValue};
 use prism_particles::fields::{
     FieldInfo, FieldType, FieldValue, ModuleEntry, ParticleModuleRegistry,
@@ -1197,6 +1198,7 @@ pub(crate) fn sync(
                         ValueSource::Code
                     }),
                     disabled: (!editable).then(|| "Edited in the .vfx.ron".to_string()),
+                    file: None,
                 },
             );
         }
@@ -1257,7 +1259,7 @@ pub(crate) fn sync(
     {
         let mut save = cq.texts.p2();
         if let Ok(mut t) = save.single_mut() {
-            let mut s = if !snapshot.unsaved.is_empty() {
+            let s = if !snapshot.unsaved.is_empty() {
                 format!("Unsaved: {}", snapshot.unsaved.join(", "))
             } else if let Some(p) = dirty.saved_as.get(&row.id) {
                 format!("Saved as {p}")
@@ -1266,10 +1268,6 @@ pub(crate) fn sync(
             } else {
                 "Built in code: Save as… writes a .vfx.ron".to_string()
             };
-            if !dirty.status.is_empty() {
-                s.push('\n');
-                s.push_str(&dirty.status);
-            }
             if t.0 != s {
                 t.0 = s;
             }
@@ -1300,8 +1298,20 @@ pub(crate) fn sync(
 
 // ---- messages from the controls -------------------------------------------------------------------
 
-/// Writes `value` into the field by name (the registry erases the module type).
-fn write(commands: &mut Commands, w: &ParticleField, value: FieldValue) {
+/// Writes `value` into the field by name (the registry erases the module type) and records the
+/// undo step (`Set embers.size`; a drag is one step, `is_final` ends it).
+fn write(commands: &mut Commands, w: &ParticleField, value: FieldValue, is_final: bool) {
+    write_as(commands, w, value, is_final, false, true);
+}
+
+fn write_as(
+    commands: &mut Commands,
+    w: &ParticleField,
+    value: FieldValue,
+    is_final: bool,
+    reset: bool,
+    record: bool,
+) {
     let (module, asset, name) = (w.module, w.asset, w.name);
     commands.queue(move |world: &mut World| {
         let Some(entry) = world
@@ -1311,13 +1321,54 @@ fn write(commands: &mut Commands, w: &ParticleField, value: FieldValue) {
         else {
             return;
         };
-        if let Err(e) = entry.set(world, asset, name, &value) {
-            warn!("Particles panel: {module}.{name}: {e}");
+        let reset = reset || entry.default_field(name).as_ref() == Some(&value);
+        let scope = UndoScope::Particle(asset);
+        let key = format!("{asset:?}/{name}");
+        let continuing = record
+            && world
+                .get_resource::<UndoStack>()
+                .is_some_and(|s| s.gesture_open(&scope, &key));
+        let old = if continuing || !record {
+            None
+        } else {
+            entry.get(world, asset, name)
+        };
+        match entry.set(world, asset, name, &value) {
+            Ok(prism_material::fields::Changed::Yes) if record && (old.is_some() || continuing) => {
+                if let Some(mut stack) = world.get_resource_mut::<UndoStack>() {
+                    let label = format!("{} {module}.{name}", if reset { "Reset" } else { "Set" });
+                    let prev = old.unwrap_or_else(|| value.clone());
+                    let (e1, e2) = (entry.clone(), entry.clone());
+                    let (v2, k) = (value.clone(), key);
+                    let undo: UndoOp = Arc::new(move |w| {
+                        let _ = e1.set(w, asset, name, &prev);
+                        mark_stale(w);
+                    });
+                    let redo: UndoOp = Arc::new(move |w| {
+                        let _ = e2.set(w, asset, name, &v2);
+                        mark_stale(w);
+                    });
+                    stack.record_gesture(scope, Some(k), label, undo, redo, is_final);
+                }
+            }
+            Ok(_) => {
+                if is_final
+                    && record
+                    && let Some(mut s) = world.get_resource_mut::<UndoStack>()
+                {
+                    s.end_gesture(&scope);
+                }
+            }
+            Err(e) => warn!("Particles panel: {module}.{name}: {e}"),
         }
-        if let Some(mut d) = world.get_resource_mut::<ParticleDirty>() {
-            d.stale = true;
-        }
+        mark_stale(world);
     });
+}
+
+fn mark_stale(world: &mut World) {
+    if let Some(mut d) = world.get_resource_mut::<ParticleDirty>() {
+        d.stale = true;
+    }
 }
 
 fn type_of(snapshot: &ParticleSnapshot, w: &ParticleField) -> Option<FieldType> {
@@ -1341,7 +1392,7 @@ pub(crate) fn on_number(
         Some(FieldType::Param(MatType::I32)) => MatValue::I32(ev.value.round() as i32),
         _ => MatValue::F32(ev.value),
     };
-    write(&mut commands, w, FieldValue::Param(value));
+    write(&mut commands, w, FieldValue::Param(value), ev.is_final);
 }
 
 /// A vector field changed.
@@ -1358,7 +1409,7 @@ pub(crate) fn on_vector(
         Some(FieldType::Param(MatType::Vec3)) => MatValue::Vec3(v.truncate()),
         _ => MatValue::Vec4(v),
     };
-    write(&mut commands, w, FieldValue::Param(value));
+    write(&mut commands, w, FieldValue::Param(value), ev.is_final);
 }
 
 /// A color field changed.
@@ -1374,7 +1425,7 @@ pub(crate) fn on_color(
     } else {
         MatValue::Color(ev.value)
     };
-    write(&mut commands, w, FieldValue::Param(value));
+    write(&mut commands, w, FieldValue::Param(value), ev.is_final);
 }
 
 /// A switch of a `bool` field changed.
@@ -1388,6 +1439,7 @@ pub(crate) fn on_toggle(
             &mut commands,
             w,
             FieldValue::Param(MatValue::Bool(ev.value)),
+            true,
         );
     }
 }
@@ -1405,7 +1457,8 @@ pub(crate) fn on_sweep(
 
 pub(crate) fn on_curve(ev: On<CurveChange>, fields: Query<&ParticleField>, mut commands: Commands) {
     if let Ok(w) = fields.get(ev.entity) {
-        write(&mut commands, w, FieldValue::Curve(ev.curve.clone()));
+        let value = FieldValue::Curve(ev.curve.clone());
+        write_as(&mut commands, w, value, ev.is_final, false, !ev.restored);
     }
 }
 
@@ -1415,7 +1468,8 @@ pub(crate) fn on_gradient(
     mut commands: Commands,
 ) {
     if let Ok(w) = fields.get(ev.entity) {
-        write(&mut commands, w, FieldValue::Gradient(ev.gradient.clone()));
+        let value = FieldValue::Gradient(ev.gradient.clone());
+        write_as(&mut commands, w, value, ev.is_final, false, !ev.restored);
     }
 }
 
@@ -1447,7 +1501,7 @@ pub(crate) fn on_row_reset(
         name: info.name,
         part: Part::Whole,
     };
-    write(&mut commands, &w, default);
+    write_as(&mut commands, &w, default, true, true, true);
 }
 
 /// "Select" in the used-by list: shows the player in the VFX panel.
@@ -1557,6 +1611,7 @@ pub fn save_in_place(world: &mut World, asset: UntypedAssetId) {
         },
     };
     info!("Particles panel: {status}");
+    crate::shell::notify::status_toast(world, "Particles", &status);
     let mut d = world.get_resource_or_init::<ParticleDirty>();
     d.status = status;
     d.stale = true;
@@ -1588,6 +1643,7 @@ pub fn save_module_as_path(world: &mut World, asset: UntypedAssetId, path: Strin
         Err(e) => format!("save as failed: {e}"),
     };
     info!("Particles panel: {status}");
+    crate::shell::notify::status_toast(world, "Particles", &status);
     let mut d = world.get_resource_or_init::<ParticleDirty>();
     d.status = status;
     d.stale = true;

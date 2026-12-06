@@ -8,8 +8,13 @@
 //!
 //! Trigger [`ShowToast`] from anywhere (`commands.trigger(ShowToast::error(..))`); the action
 //! button triggers [`ToastAction`]. A toast is **9 entities** (the card, the icon, the text column,
-//! the title, the count, the detail, the action and its label, the close button); the host is one
-//! more, spawned with the first toast.
+//! the title, the count, the detail, the action and its label, the close button), **10** with the
+//! thin line of a progress toast; the host is one more, spawned with the first toast.
+//!
+//! A **progress toast** ([`ShowToast::progress`]) is for work with an end (`Applying graph…`,
+//! `Saving…`): it has no lifetime and a thin line sweeps its bottom edge until [`ToastDone`] with
+//! the same key turns it into a success line (the icon, the texts and the lifetime of a success
+//! toast), which then disappears.
 
 use std::time::Duration;
 
@@ -94,6 +99,10 @@ pub struct ShowToast {
     pub action: Option<ToastActionSpec>,
     /// A toast with the same key counts up instead of stacking.
     pub key: Option<String>,
+    /// Work in progress: no lifetime, a line sweeps the card until [`ToastDone`].
+    pub progress: bool,
+    /// How many times this happened (the count `×n` it starts with; a repeat adds it).
+    pub repeats: u32,
 }
 
 impl ShowToast {
@@ -104,7 +113,22 @@ impl ShowToast {
             detail: detail.into(),
             action: None,
             key: None,
+            progress: false,
+            repeats: 1,
         }
+    }
+
+    /// A toast for work in progress (`Applying graph…`): it stays until a [`ToastDone`] with its
+    /// key turns it into a success line. A key is required to finish it.
+    pub fn progress(
+        key: impl Into<String>,
+        title: impl Into<String>,
+        detail: impl Into<String>,
+    ) -> Self {
+        let mut t = Self::new(Severity::Info, title, detail);
+        t.key = Some(key.into());
+        t.progress = true;
+        t
     }
 
     /// An information toast.
@@ -136,11 +160,29 @@ impl ShowToast {
         self
     }
 
+    /// For something that happened `n` times (it starts at `×n`).
+    pub fn repeats(mut self, n: u32) -> Self {
+        self.repeats = n.max(1);
+        self
+    }
+
     /// With a key for counting repeats.
     pub fn key(mut self, key: impl Into<String>) -> Self {
         self.key = Some(key.into());
         self
     }
+}
+
+/// The work of a progress toast ended: the toast with this key becomes the success line `done`
+/// (its title, its detail and, if it has one, its action) and disappears after the usual 4 s. A
+/// toast that is still waiting for a slot is replaced in the queue; none with the key: `done` is
+/// shown as a toast of its own.
+#[derive(Event, Clone, Debug)]
+pub struct ToastDone {
+    /// The key the progress toast was shown with.
+    pub key: String,
+    /// What it turns into.
+    pub done: ShowToast,
 }
 
 /// The action button of a toast was pressed.
@@ -158,6 +200,10 @@ struct Shown {
     n: u32,
     card: Entity,
     title: Entity,
+    icon: Entity,
+    detail: Entity,
+    bar: Option<Entity>,
+    progress: bool,
     count_text: Entity,
     count: u32,
     severity: Severity,
@@ -229,6 +275,25 @@ impl Toasts {
         self.queue.is_empty() && self.shown.is_empty()
     }
 
+    /// The number of the toast that shows with this key.
+    pub fn number_of(&self, key: &str) -> Option<u32> {
+        self.shown.iter().find(|s| s.key == key).map(|s| s.n)
+    }
+
+    /// Whether a toast with this key shows or waits.
+    pub fn has_key(&self, key: &str) -> bool {
+        self.number_of(key).is_some()
+            || self
+                .queue
+                .iter()
+                .any(|(q, _)| q.key.as_deref() == Some(key))
+    }
+
+    /// Whether a shown toast is still in progress.
+    pub fn in_progress(&self, key: &str) -> bool {
+        self.shown.iter().any(|s| s.key == key && s.progress)
+    }
+
     /// Drops every toast, shown or waiting.
     pub fn clear(&mut self, commands: &mut Commands) {
         self.queue.clear();
@@ -262,8 +327,9 @@ pub(super) fn on_show(ev: On<ShowToast>, policy: Res<ToastPolicy>, mut toasts: R
         .clone()
         .unwrap_or_else(|| format!("{}\n{}", ev.title, ev.detail));
     // The same toast again: counted (a waiting one too).
+    let times = ev.repeats.max(1);
     if let Some(s) = toasts.shown.iter_mut().find(|s| s.key == key) {
-        s.count += 1;
+        s.count += times;
         s.born = Duration::MAX;
         return;
     }
@@ -273,10 +339,10 @@ pub(super) fn on_show(ev: On<ShowToast>, policy: Res<ToastPolicy>, mut toasts: R
             .unwrap_or_else(|| format!("{}\n{}", q.title, q.detail))
             == key
     }) {
-        *n += 1;
+        *n += times;
         return;
     }
-    toasts.queue.push((ev.clone(), 1));
+    toasts.queue.push((ev.clone(), times));
 }
 
 /// Moves waiting toasts into free slots, retires the ones whose time is up, updates the counts.
@@ -327,9 +393,10 @@ pub(super) fn drive(
         .iter()
         .enumerate()
         .filter(|(_, s)| {
-            s.severity
-                .lifetime()
-                .is_some_and(|life| now.saturating_sub(s.born) >= life)
+            !s.progress
+                && s.severity
+                    .lifetime()
+                    .is_some_and(|life| now.saturating_sub(s.born) >= life)
         })
         .map(|(i, _)| i)
         .collect();
@@ -373,9 +440,13 @@ pub(super) fn drive(
         let card = spawn_toast(&mut commands, &theme, host, n, &req);
         toasts.shown.push(Shown {
             n,
-            card: card.0,
-            title: card.1,
-            count_text: card.2,
+            card: card.card,
+            title: card.title,
+            icon: card.icon,
+            detail: card.detail,
+            bar: card.bar,
+            progress: req.progress,
+            count_text: card.count,
             count: repeats,
             severity: req.severity,
             key,
@@ -393,7 +464,7 @@ pub fn spawn_toast_preview(
     n: u32,
     req: &ShowToast,
 ) -> Entity {
-    let (card, _, count) = spawn_toast(commands, theme, parent, n, req);
+    let ToastParts { card, count, .. } = spawn_toast(commands, theme, parent, n, req);
     if let Some(key) = &req.key
         && let Some(times) = key
             .strip_prefix("repeat:")
@@ -411,13 +482,23 @@ pub fn spawn_toast_preview(
     card
 }
 
+/// The entities of a toast that change.
+struct ToastParts {
+    card: Entity,
+    icon: Entity,
+    title: Entity,
+    count: Entity,
+    detail: Entity,
+    bar: Option<Entity>,
+}
+
 fn spawn_toast(
     commands: &mut Commands,
     theme: &PrismTheme,
     host: Entity,
     n: u32,
     req: &ShowToast,
-) -> (Entity, Entity, Entity) {
+) -> ToastParts {
     let hit = theme.metrics().hit;
     let ink = req.severity.ink();
     let mut card = commands.spawn((
@@ -439,18 +520,20 @@ fn spawn_toast(
         card.insert(shadow);
     }
     let card = card.id();
-    commands.spawn((
-        Text::new(req.severity.icon().glyph().to_string()),
-        theme.icon(16.0),
-        ICON_LINE_HEIGHT,
-        TextColor(theme.color(ink)),
-        Node {
-            margin: UiRect::top(Val::Px(1.0)),
-            ..default()
-        },
-        inert(),
-        ChildOf(card),
-    ));
+    let icon = commands
+        .spawn((
+            Text::new(req.severity.icon().glyph().to_string()),
+            theme.icon(16.0),
+            ICON_LINE_HEIGHT,
+            TextColor(theme.color(ink)),
+            Node {
+                margin: UiRect::top(Val::Px(1.0)),
+                ..default()
+            },
+            inert(),
+            ChildOf(card),
+        ))
+        .id();
     let col = commands
         .spawn((
             Node {
@@ -505,13 +588,16 @@ fn spawn_toast(
             ChildOf(title_row),
         ))
         .id();
-    commands.spawn((
-        Text::new(req.detail.clone()),
-        theme.text(TextRole::Small),
-        TextColor(theme.color(token::TEXT_TERTIARY)),
-        inert(),
-        ChildOf(col),
-    ));
+    let detail = commands
+        .spawn((
+            Text::new(req.detail.clone()),
+            theme.text(TextRole::Small),
+            TextColor(theme.color(token::TEXT_TERTIARY)),
+            inert(),
+            tid(format!("toast.{n}.detail")),
+            ChildOf(col),
+        ))
+        .id();
     if let Some(a) = &req.action {
         let btn = commands
             .spawn((
@@ -565,7 +651,109 @@ fn spawn_toast(
         tid(format!("toast.{n}.close")),
         ChildOf(card),
     ));
-    (card, title, count)
+    // The line of a progress toast: a bar that sweeps the card's bottom edge.
+    let bar = req.progress.then(|| {
+        commands
+            .spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(12.0),
+                    bottom: Val::Px(0.0),
+                    width: Val::Px(80.0),
+                    height: Val::Px(2.0),
+                    border_radius: BorderRadius::all(Val::Px(1.0)),
+                    ..default()
+                },
+                BackgroundColor(theme.color(req.severity.ink())),
+                inert(),
+                ProgressBar,
+                tid(format!("toast.{n}.progress")),
+                ChildOf(card),
+            ))
+            .id()
+    });
+    ToastParts {
+        card,
+        icon,
+        title,
+        count,
+        detail,
+        bar,
+    }
+}
+
+/// The sweeping line of a progress toast.
+#[derive(Component)]
+pub struct ProgressBar;
+
+/// Turns the toast with `done.key` into its success line (see [`ToastDone`]).
+pub(super) fn on_done(
+    ev: On<ToastDone>,
+    theme: Res<PrismTheme>,
+    time: Res<Time<Real>>,
+    mut toasts: ResMut<Toasts>,
+    mut texts: Query<(&mut Text, &mut TextColor)>,
+    mut commands: Commands,
+    policy: Res<ToastPolicy>,
+) {
+    let done = &ev.done;
+    let now = time.elapsed();
+    if let Some(s) = toasts.shown.iter_mut().find(|s| s.key == ev.key) {
+        s.progress = false;
+        s.severity = done.severity;
+        s.born = now;
+        s.key = done
+            .key
+            .clone()
+            .unwrap_or_else(|| format!("{}\n{}", done.title, done.detail));
+        if let Ok((mut t, mut c)) = texts.get_mut(s.icon) {
+            t.0 = done.severity.icon().glyph().to_string();
+            c.0 = theme.color(done.severity.ink());
+        }
+        if let Ok((mut t, _)) = texts.get_mut(s.title) {
+            t.0.clone_from(&done.title);
+        }
+        if let Ok((mut t, _)) = texts.get_mut(s.detail) {
+            t.0.clone_from(&done.detail);
+        }
+        if let Some(b) = s.bar.take() {
+            commands.entity(b).try_despawn();
+        }
+        return;
+    }
+    if let Some((q, _)) = toasts
+        .queue
+        .iter_mut()
+        .find(|(q, _)| q.key.as_deref() == Some(ev.key.as_str()))
+    {
+        *q = done.clone();
+        return;
+    }
+    if policy.do_not_disturb && matches!(done.severity, Severity::Info | Severity::Success) {
+        return;
+    }
+    toasts.queue.push((done.clone(), 1));
+}
+
+/// Moves the line of every progress toast (a sweep: `Local` time, no allocation).
+pub(super) fn sweep(
+    time: Res<Time<Real>>,
+    toasts: Res<Toasts>,
+    mut bars: Query<&mut Node, With<ProgressBar>>,
+) {
+    if !toasts.shown.iter().any(|s| s.progress) {
+        return;
+    }
+    let t = (time.elapsed_secs() * 0.9).fract();
+    for s in toasts.shown.iter().filter(|s| s.progress) {
+        if let Some(b) = s.bar
+            && let Ok(mut n) = bars.get_mut(b)
+        {
+            // From the left edge of the card's inside to its right, 80 px wide.
+            let left = 12.0 + t * (360.0 - 24.0 - 80.0);
+            super::common::set(&mut n.left, Val::Px(left));
+        }
+    }
 }
 
 fn press(commands: &mut Commands, button: &ToastButton) {
@@ -577,6 +765,20 @@ fn press(commands: &mut Commands, button: &ToastButton) {
     }
     let n = button.n;
     commands.queue(move |w: &mut World| dismiss(w, n));
+}
+
+/// Dismisses the toast with this key: the one that shows, or the one that waits.
+pub fn dismiss_key(world: &mut World, key: &str) {
+    let n = {
+        let Some(mut toasts) = world.get_resource_mut::<Toasts>() else {
+            return;
+        };
+        toasts.queue.retain(|(q, _)| q.key.as_deref() != Some(key));
+        toasts.number_of(key)
+    };
+    if let Some(n) = n {
+        dismiss(world, n);
+    }
 }
 
 /// Dismisses toast `n`.

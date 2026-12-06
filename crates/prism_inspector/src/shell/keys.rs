@@ -7,6 +7,8 @@
 //! | `Ctrl+1` to `Ctrl+6` | the six groups |
 //! | `Ctrl+Tab`, `Ctrl+Shift+Tab` | the next and the previous group |
 //! | `Ctrl+J` | the bottom drawer |
+//! | `Cmd+Z`, `Cmd+Shift+Z` | undo and redo in the scope of the page that is open (session U5) |
+//! | `Cmd+Alt+Z` | the History tab |
 //! | `Cmd+,` | the settings |
 //! | `?` | the keyboard shortcuts (the settings' list), when no text is being edited |
 //!
@@ -20,6 +22,8 @@ use bevy::text::EditableText;
 use super::Group;
 use super::palette::PaletteState;
 use crate::panels::{InspectorUi, InspectorUiCommand};
+use crate::widgets::curve_editor::CurveEditor;
+use crate::widgets::gradient_editor::GradientEditor;
 
 /// The digit keys `1` to `6`, in order.
 const DIGITS: [KeyCode; 6] = [
@@ -39,6 +43,8 @@ pub(crate) fn shell_keys(
     palette: Res<PaletteState>,
     focus: Option<Res<InputFocus>>,
     editables: Query<(), With<EditableText>>,
+    editors: Query<(), Or<(With<CurveEditor>, With<GradientEditor>)>>,
+    parents: Query<&ChildOf>,
     mut out: MessageWriter<InspectorUiCommand>,
 ) {
     let Some(keys) = keys else { return };
@@ -77,6 +83,27 @@ pub(crate) fn shell_keys(
             out.write(InspectorUiCommand::ToggleDrawer);
             return;
         }
+    }
+    // Undo and redo in the scope of the page. Not while a text is being edited or a curve or a
+    // gradient has the focus (they undo their own edits), and not on the node canvas (it answers
+    // `Cmd+Z` itself, for the graph).
+    let alt = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
+    if (cmd || ctrl) && keys.just_pressed(KeyCode::KeyZ) {
+        let focused = focus.as_ref().and_then(|f| f.get());
+        let in_text = focused.is_some_and(|e| editables.contains(e));
+        let in_editor = focused.is_some_and(|e| {
+            editors.contains(e) || parents.iter_ancestors(e).any(|a| editors.contains(a))
+        });
+        if alt {
+            out.write(InspectorUiCommand::Drawer(Some(super::DrawerTab::History)));
+        } else if !in_text && !in_editor && ui.panel != crate::panels::Panel::Nodes {
+            out.write(if shift {
+                InspectorUiCommand::Redo
+            } else {
+                InspectorUiCommand::Undo
+            });
+        }
+        return;
     }
     if cmd && keys.just_pressed(KeyCode::Comma) {
         out.write(InspectorUiCommand::Settings(true));

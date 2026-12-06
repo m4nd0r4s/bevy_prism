@@ -21,6 +21,7 @@
 //! structure of what it shows changes.
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 
 use bevy::asset::{AssetId, UntypedAssetId};
 use bevy::camera::RenderTarget;
@@ -31,6 +32,7 @@ use bevy::prelude::*;
 use bevy::ui::Checked;
 use bevy::ui_widgets::{Activate, SliderValue, ValueChange};
 use bevy::window::PrimaryWindow;
+use prism_inspector_core::{UndoOp, UndoScope, UndoStack};
 use prism_particles::debug::{
     ParticleDebug, ParticleNanReport, ParticlePick, PickRequest, PickedParticle,
 };
@@ -249,6 +251,15 @@ pub enum VfxPanelCommand {
         part: SpawnPart,
         /// The new value.
         value: f32,
+    },
+    /// A command that belongs to a gesture (a drag on a slider): while it is open
+    /// (`is_final == false`) the edits of the same spawner number or parameter are **one undo
+    /// step**. `SetParam` and `SetSpawner` coalesce; any other command is applied as it is.
+    Gesture {
+        /// The command.
+        command: Box<VfxPanelCommand>,
+        /// `false` while the gesture goes on.
+        is_final: bool,
     },
     /// Apply timeline, solo, mute and parameters to every player of the effect.
     AllPlayers(bool),
@@ -1009,15 +1020,11 @@ pub(crate) fn update(
     let unsaved = player
         .and_then(|p| p.vfx)
         .and_then(|v| snap.unsaved.get(&v));
-    let mut s = match unsaved {
+    let s = match unsaved {
         Some(u) if !u.is_empty() => format!("* unsaved: {}", u.join(", ")),
         Some(_) => "saved: the file is what the effect plays".to_string(),
         None => "no file (built in code): use \"Save as\" in the Particles panel".to_string(),
     };
-    if !state.status.is_empty() {
-        s.push('\n');
-        s.push_str(&state.status);
-    }
     set_text(&mut texts.save, s);
 }
 
@@ -1717,11 +1724,14 @@ fn on_spawn_number(
     mut out: MessageWriter<VfxPanelCommand>,
 ) {
     if let Ok(c) = controls.get(ev.source) {
-        out.write(VfxPanelCommand::SetSpawner {
-            emitter: c.emitter.clone(),
-            index: c.index,
-            part: c.part,
-            value: ev.value,
+        out.write(VfxPanelCommand::Gesture {
+            command: Box::new(VfxPanelCommand::SetSpawner {
+                emitter: c.emitter.clone(),
+                index: c.index,
+                part: c.part,
+                value: ev.value,
+            }),
+            is_final: ev.is_final,
         });
     }
 }
@@ -1732,10 +1742,13 @@ fn on_number(
     mut out: MessageWriter<VfxPanelCommand>,
 ) {
     if let Ok(c) = controls.get(ev.source) {
-        out.write(VfxPanelCommand::SetParam(
-            c.name.clone(),
-            ParamValue::Float(ev.value),
-        ));
+        out.write(VfxPanelCommand::Gesture {
+            command: Box::new(VfxPanelCommand::SetParam(
+                c.name.clone(),
+                ParamValue::Float(ev.value),
+            )),
+            is_final: ev.is_final,
+        });
     }
 }
 
@@ -1745,10 +1758,13 @@ fn on_color(
     mut out: MessageWriter<VfxPanelCommand>,
 ) {
     if let Ok(c) = controls.get(ev.entity) {
-        out.write(VfxPanelCommand::SetParam(
-            c.name.clone(),
-            ParamValue::Color(ev.value),
-        ));
+        out.write(VfxPanelCommand::Gesture {
+            command: Box::new(VfxPanelCommand::SetParam(
+                c.name.clone(),
+                ParamValue::Color(ev.value),
+            )),
+            is_final: ev.is_final,
+        });
     }
 }
 
@@ -1764,7 +1780,10 @@ fn on_vec(
             3 => ParamValue::Vec3(v.truncate()),
             _ => ParamValue::Vec4(v),
         };
-        out.write(VfxPanelCommand::SetParam(c.name.clone(), value));
+        out.write(VfxPanelCommand::Gesture {
+            command: Box::new(VfxPanelCommand::SetParam(c.name.clone(), value)),
+            is_final: ev.is_final,
+        });
     }
 }
 
@@ -1803,6 +1822,13 @@ pub(crate) fn apply_commands(world: &mut World) {
         .drain()
         .collect();
     for c in cmds {
+        apply_one(world, c);
+    }
+    loop_range(world);
+}
+
+fn apply_one(world: &mut World, c: VfxPanelCommand) {
+    {
         match c {
             VfxPanelCommand::Play(play) => each_player(world, |p| {
                 if play {
@@ -1855,16 +1881,14 @@ pub(crate) fn apply_commands(world: &mut World) {
                     p.unmute(&part);
                 }
             }),
-            VfxPanelCommand::SetParam(name, value) => each_player(world, |p| {
-                p.set_named_param(name.clone(), value);
-            }),
+            VfxPanelCommand::SetParam(name, value) => set_param(world, name, value, None),
             VfxPanelCommand::SetParamDefault(name) => set_param_default(world, &name),
             VfxPanelCommand::SetSpawner {
                 emitter,
                 index,
                 part,
                 value,
-            } => set_spawner(world, &emitter, index, part, value),
+            } => set_spawner(world, &emitter, index, part, value, None),
             VfxPanelCommand::AllPlayers(on) => {
                 world.resource_mut::<VfxPanelState>().all_players = on
             }
@@ -1891,9 +1915,20 @@ pub(crate) fn apply_commands(world: &mut World) {
                 world.write_message(InspectorUiCommand::SelectParticle(asset));
                 world.write_message(InspectorUiCommand::Show(Panel::Particles));
             }
+            VfxPanelCommand::Gesture { command, is_final } => match *command {
+                VfxPanelCommand::SetParam(name, value) => {
+                    set_param(world, name, value, Some(is_final));
+                }
+                VfxPanelCommand::SetSpawner {
+                    emitter,
+                    index,
+                    part,
+                    value,
+                } => set_spawner(world, &emitter, index, part, value, Some(is_final)),
+                other => apply_one(world, other),
+            },
         }
     }
-    loop_range(world);
 }
 
 /// The range loop: a player that is playing and has reached the end of the range goes back to its
@@ -1914,16 +1949,27 @@ fn loop_range(world: &mut World) {
 
 /// The `Vfx` the selected player plays, and the player.
 fn selected_vfx(world: &World) -> Option<(AssetId<Vfx>, Entity)> {
-    let snap = world.resource::<VfxSnapshot>();
-    let ui = world.resource::<InspectorUi>();
+    selected_vfx_of(
+        world.resource::<InspectorUi>(),
+        world.resource::<VfxSnapshot>(),
+    )
+}
+
+/// The effect asset of the selected player (the undo scope of the VFX page).
+pub(crate) fn selected_vfx_of(
+    ui: &InspectorUi,
+    snap: &VfxSnapshot,
+) -> Option<(AssetId<Vfx>, Entity)> {
     let p = selected(ui, snap).and_then(|r| snap.model.player(r.entity))?;
     Some((p.vfx?, p.entity))
 }
 
 fn set_param_default(world: &mut World, name: &str) {
     let Some((id, player)) = selected_vfx(world) else {
-        world.resource_mut::<VfxPanelState>().status =
-            "select a player of an effect to change its defaults".into();
+        set_status(
+            world,
+            "select a player of an effect to change its defaults".into(),
+        );
         return;
     };
     let Some(value) = world
@@ -1936,26 +1982,37 @@ fn set_param_default(world: &mut World, name: &str) {
         .resource_mut::<Assets<Vfx>>()
         .get_mut(id)
         .is_some_and(|mut v| v.set_param_default(name, value));
-    world.resource_mut::<VfxPanelState>().status = if ok {
-        format!("the default of `{name}` is now its current value (Save writes it to the file)")
-    } else {
-        format!("`{name}` has no default of that type")
-    };
+    set_status(
+        world,
+        if ok {
+            format!("the default of `{name}` is now its current value (Save writes it to the file)")
+        } else {
+            format!("`{name}` has no default of that type")
+        },
+    );
 }
 
-fn set_spawner(world: &mut World, emitter: &str, index: usize, part: SpawnPart, value: f32) {
+fn set_spawner(
+    world: &mut World,
+    emitter: &str,
+    index: usize,
+    part: SpawnPart,
+    value: f32,
+    gesture: Option<bool>,
+) {
     let Some((id, _)) = selected_vfx(world) else {
         return;
     };
     let mut vfxs = world.resource_mut::<Assets<Vfx>>();
     let Some(v) = vfxs.get(id) else { return };
-    let Some(mut spawns) = v
+    let Some(old_spawns) = v
         .emitters()
         .find(|(n, _)| *n == emitter)
         .map(|(_, e)| e.emitter().spawners().to_vec())
     else {
         return;
     };
+    let mut spawns = old_spawns.clone();
     let Some(new) = spawns
         .get(index)
         .and_then(|s| with_spawner_value(s, part, value))
@@ -1963,11 +2020,103 @@ fn set_spawner(world: &mut World, emitter: &str, index: usize, part: SpawnPart, 
         return;
     };
     if spawns[index] == new {
-        return; // no change: do not mark the asset modified
+        // No change: do not mark the asset modified.
+        if gesture == Some(true)
+            && let Some(mut s) = world.get_resource_mut::<UndoStack>()
+        {
+            s.end_gesture(&UndoScope::Effect(id.untyped()));
+        }
+        return;
     }
     spawns[index] = new;
+    let new_spawns = spawns.clone();
     if let Some(mut v) = vfxs.get_mut(id) {
         v.set_spawners(emitter, spawns);
+    }
+    let scope = UndoScope::Effect(id.untyped());
+    let key = format!("{id:?}/{emitter}/{index}/{part:?}");
+    let label = format!("Set {emitter}.{}", spawn_part_name(part, index));
+    let (e1, e2) = (emitter.to_string(), emitter.to_string());
+    let undo: UndoOp = Arc::new(move |w| {
+        if let Some(mut v) = w.resource_mut::<Assets<Vfx>>().get_mut(id) {
+            v.set_spawners(&e1, old_spawns.clone());
+        }
+    });
+    let redo: UndoOp = Arc::new(move |w| {
+        if let Some(mut v) = w.resource_mut::<Assets<Vfx>>().get_mut(id) {
+            v.set_spawners(&e2, new_spawns.clone());
+        }
+    });
+    if let Some(mut stack) = world.get_resource_mut::<UndoStack>() {
+        stack.record_gesture(
+            scope,
+            gesture.map(|_| key),
+            label,
+            undo,
+            redo,
+            gesture.unwrap_or(true),
+        );
+    }
+}
+
+/// How a spawner number is named in an undo label.
+fn spawn_part_name(part: SpawnPart, index: usize) -> String {
+    match part {
+        SpawnPart::Value => format!("spawner {}", index + 1),
+        SpawnPart::BurstTime(n) => format!("burst {} time", n + 1),
+        SpawnPart::BurstCount(n) => format!("burst {} count", n + 1),
+    }
+}
+
+/// Sets a named parameter on the players the commands reach, and records the undo step
+/// (`Set param tint`): the old value of every player that had its own is restored.
+fn set_param(world: &mut World, name: String, value: ParamValue, gesture: Option<bool>) {
+    let players = targets(world);
+    let olds: Vec<(Entity, Option<ParamValue>)> = players
+        .iter()
+        .map(|e| {
+            (
+                *e,
+                world
+                    .get::<VfxPlayer>(*e)
+                    .and_then(|p| p.named_param(&name)),
+            )
+        })
+        .collect();
+    each_player(world, |p| p.set_named_param(name.clone(), value));
+    if olds.iter().all(|(_, o)| *o == Some(value)) {
+        return;
+    }
+    let Some((id, _)) = selected_vfx(world) else {
+        return;
+    };
+    let scope = UndoScope::Effect(id.untyped());
+    let key = format!("{id:?}/param/{name}");
+    let ents: Vec<Entity> = players;
+    let (n1, n2) = (name.clone(), name.clone());
+    let undo: UndoOp = Arc::new(move |w| {
+        for (e, old) in &olds {
+            if let (Some(mut p), Some(old)) = (w.get_mut::<VfxPlayer>(*e), old) {
+                p.set_named_param(n1.clone(), *old);
+            }
+        }
+    });
+    let redo: UndoOp = Arc::new(move |w| {
+        for e in &ents {
+            if let Some(mut p) = w.get_mut::<VfxPlayer>(*e) {
+                p.set_named_param(n2.clone(), value);
+            }
+        }
+    });
+    if let Some(mut stack) = world.get_resource_mut::<UndoStack>() {
+        stack.record_gesture(
+            scope,
+            gesture.map(|_| key),
+            format!("Set param {name}"),
+            undo,
+            redo,
+            gesture.unwrap_or(true),
+        );
     }
 }
 
@@ -1979,9 +2128,16 @@ fn each_player(world: &mut World, mut f: impl FnMut(&mut VfxPlayer)) {
     }
 }
 
+/// Records what a command did (the tests read [`VfxPanelState::status`]) and says it in a toast:
+/// the panel no longer keeps the line on screen (session U5).
+fn set_status(world: &mut World, status: String) {
+    crate::shell::notify::status_toast(world, "VFX", &status);
+    world.resource_mut::<VfxPanelState>().status = status;
+}
+
 fn freeze_picked(world: &mut World) {
     let Some(picked) = world.resource::<VfxSnapshot>().picked.clone() else {
-        world.resource_mut::<VfxPanelState>().status = "nothing is picked".into();
+        set_status(world, "nothing is picked".into());
         return;
     };
     let owner = world
@@ -2001,12 +2157,13 @@ fn freeze_picked(world: &mut World) {
                 p.pause();
             }
             world.write_message(InspectorUiCommand::SelectVfx(e));
-            world.resource_mut::<VfxPanelState>().status =
-                "the picked particle's player is paused".into();
+            set_status(world, "the picked particle's player is paused".into());
         }
         None => {
-            world.resource_mut::<VfxPanelState>().status =
-                "the picked particle belongs to an entity emitter (no player to pause)".into();
+            set_status(
+                world,
+                "the picked particle belongs to an entity emitter (no player to pause)".into(),
+            );
         }
     }
 }
@@ -2028,7 +2185,7 @@ fn save_selected(world: &mut World) {
         },
     };
     info!("VFX panel: {status}");
-    world.resource_mut::<VfxPanelState>().status = status;
+    set_status(world, status);
 }
 
 /// Left click on the scene while the picker is armed: picks the particle under the cursor.

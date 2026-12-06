@@ -162,6 +162,7 @@ fn reset_arrows_go_back_to_the_module_default_for_a_number_and_for_a_curve() {
         entity: curve,
         curve: edited.clone(),
         is_final: true,
+        restored: false,
     });
     ui.wait_frames(8);
     assert_eq!(glow_of(&ui).size_over_life, edited);

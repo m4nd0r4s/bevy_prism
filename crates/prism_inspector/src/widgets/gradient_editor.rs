@@ -444,6 +444,9 @@ pub struct GradientChange {
     pub gradient: ParticleGradient,
     /// The interaction ended (a drag released; every other edit is final).
     pub is_final: bool,
+    /// The editor's own undo or redo (`Cmd+Z` over it) brought this value back: a host that
+    /// keeps an undo stack of its own must not record it as an edit.
+    pub restored: bool,
 }
 
 /// A stop handle under the strip.
@@ -679,7 +682,7 @@ fn commit(
     is_final: bool,
 ) {
     editor.history.record(&editor.gradient, &gradient, is_final);
-    show(commands, root, editor, gradient, is_final);
+    show(commands, root, editor, gradient, is_final, false);
 }
 
 /// Shows `gradient` and announces it, without touching the history.
@@ -689,6 +692,7 @@ fn show(
     editor: &mut GradientEditor,
     gradient: ParticleGradient,
     is_final: bool,
+    restored: bool,
 ) {
     editor.gradient = gradient.clone();
     editor.hold = HOLD_FRAMES;
@@ -697,6 +701,7 @@ fn show(
         entity: root,
         gradient,
         is_final,
+        restored,
     });
 }
 
@@ -711,12 +716,12 @@ fn run_shortcut(
     match what {
         Shortcut::Undo => {
             if let Some(prev) = editor.history.undo(&editor.gradient) {
-                show(commands, root, editor, prev, true);
+                show(commands, root, editor, prev, true, true);
             }
         }
         Shortcut::Redo => {
             if let Some(next) = editor.history.redo(&editor.gradient) {
-                show(commands, root, editor, next, true);
+                show(commands, root, editor, next, true, true);
             }
         }
         Shortcut::Copy => {

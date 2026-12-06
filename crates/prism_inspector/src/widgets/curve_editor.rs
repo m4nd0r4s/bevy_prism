@@ -667,6 +667,9 @@ pub struct CurveChange {
     pub curve: ParticleCurve<f32>,
     /// The interaction ended (a drag released; every other edit is final).
     pub is_final: bool,
+    /// The editor's own undo or redo (`Cmd+Z` over it) brought this value back: a host that
+    /// keeps an undo stack of its own must not record it as an edit.
+    pub restored: bool,
 }
 
 /// A tangent handle on the plot (the selected key's `in` or `out` arm).
@@ -1052,7 +1055,7 @@ fn commit(
     is_final: bool,
 ) {
     editor.history.record(&editor.curve, &curve, is_final);
-    show(commands, root, editor, curve, is_final);
+    show(commands, root, editor, curve, is_final, false);
 }
 
 /// Shows `curve` and announces it, without touching the history (undo and redo use it).
@@ -1062,6 +1065,7 @@ fn show(
     editor: &mut CurveEditor,
     curve: ParticleCurve<f32>,
     is_final: bool,
+    restored: bool,
 ) {
     editor.curve = curve.clone();
     editor.hold = HOLD_FRAMES;
@@ -1070,6 +1074,7 @@ fn show(
         entity: root,
         curve,
         is_final,
+        restored,
     });
 }
 
@@ -1084,12 +1089,12 @@ fn run_shortcut(
     match what {
         Shortcut::Undo => {
             if let Some(prev) = editor.history.undo(&editor.curve) {
-                show(commands, root, editor, prev, true);
+                show(commands, root, editor, prev, true, true);
             }
         }
         Shortcut::Redo => {
             if let Some(next) = editor.history.redo(&editor.curve) {
-                show(commands, root, editor, next, true);
+                show(commands, root, editor, next, true, true);
             }
         }
         Shortcut::Copy => {

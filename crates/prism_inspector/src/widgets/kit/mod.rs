@@ -62,7 +62,9 @@ pub use state::{EmptyAction, Skeleton, spawn_empty_state, spawn_skeleton};
 pub use thumb::{
     OpenEditor, RevealRequested, spawn_asset_field, spawn_curve_field, spawn_gradient_field,
 };
-pub use toast::{Severity, ShowToast, ToastAction, ToastAnchor, ToastPolicy, Toasts};
+pub use toast::{
+    Severity, ShowToast, ToastAction, ToastAnchor, ToastDone, ToastPolicy, Toasts, dismiss_key,
+};
 pub use toggle::{ToggleField, spawn_toggle_field};
 pub use tooltip::{Tooltip, TooltipState};
 pub use vector::{VectorField, spawn_vector_field};
@@ -160,6 +162,7 @@ impl Plugin for KitPlugin {
             .init_resource::<toast::Toasts>()
             .init_resource::<tooltip::TooltipState>()
             .add_observer(toast::on_show)
+            .add_observer(toast::on_done)
             .add_observer(toast::on_click)
             .add_observer(toast::on_key)
             // Split views.
@@ -193,6 +196,7 @@ impl Plugin for KitPlugin {
                     details::slash_focuses_search,
                     tooltip::drive,
                     toast::drive,
+                    toast::sweep,
                     state::animate,
                     menu::filter_search,
                     details::rebuild,
@@ -203,6 +207,7 @@ impl Plugin for KitPlugin {
                     color::fit_swatches,
                     toast::place_host.run_if(resource_changed::<toast::ToastAnchor>),
                 )
+                    .in_set(crate::shell::UiSpan::Systems)
                     .run_if(kit_enabled),
             )
             .add_systems(

@@ -34,7 +34,9 @@
 pub mod build;
 pub mod commands;
 pub mod drawer;
+pub mod history;
 pub mod keys;
+pub mod notify;
 pub mod pages;
 pub mod palette;
 pub mod popovers;
@@ -49,6 +51,65 @@ use crate::fonts::Icon;
 use crate::panels::{InspectorUi, InspectorUiCommand, PANELS, Panel};
 use crate::theme::{DRAWER_HEIGHT, Pillar, PrismTheme, UiPrefs, ZONE_WIDTH};
 use crate::widgets::kit::{KitGate, ToastAnchor, Toasts};
+
+/// Brackets the inspector's own systems (the shell's chain, the panels' updates, the kit's
+/// per-frame systems) so the status bar can say what they cost: `Begin` stamps the clock, `End`
+/// adds the time since (`UiCost`). The span is wall clock from the first to the last of them, so
+/// a system of the game that runs in parallel in between is counted too: an upper bound, which
+/// is the honest direction for a budget (§7.1).
+#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum UiSpan {
+    /// Stamps the clock.
+    Begin,
+    /// The inspector's systems.
+    Systems,
+    /// Adds the span to [`UiCost`].
+    End,
+}
+
+/// What the inspector's systems cost (see [`UiSpan`]).
+#[derive(Resource, Default, Debug)]
+pub struct UiCost {
+    started: Option<std::time::Instant>,
+    /// Seconds in the span since the status bar last took the mean.
+    sum: f64,
+    frames: u32,
+    /// The mean span of the last window, in milliseconds.
+    pub last_ms: f32,
+    /// The status bar's frame-time window: seconds, frames, and the last mean in ms.
+    pub(crate) frame: (f32, u32, f32),
+    /// Report 0 ms (the test rigs set it: a real clock in the status bar would make every
+    /// capture different).
+    pub deterministic: bool,
+}
+
+impl UiCost {
+    /// Takes the mean span (ms) of the frames since the last call, and starts a new window.
+    pub fn take_mean_ms(&mut self) -> f32 {
+        if self.deterministic {
+            self.sum = 0.0;
+            self.frames = 0;
+            return 0.0;
+        }
+        if self.frames > 0 {
+            self.last_ms = (self.sum / f64::from(self.frames) * 1000.0) as f32;
+        }
+        self.sum = 0.0;
+        self.frames = 0;
+        self.last_ms
+    }
+}
+
+fn ui_span_begin(mut cost: ResMut<UiCost>) {
+    cost.started = Some(std::time::Instant::now());
+}
+
+fn ui_span_end(mut cost: ResMut<UiCost>) {
+    if let Some(t) = cost.started.take() {
+        cost.sum += t.elapsed().as_secs_f64();
+        cost.frames += 1;
+    }
+}
 
 /// The header's height, logical px.
 pub const HEADER_H: f32 = 40.0;
@@ -354,6 +415,12 @@ pub enum ShellAction {
     Problems,
     /// Toggles "maximize".
     ToggleMaximize,
+    /// One step back in the active scope.
+    Undo,
+    /// One step forward in the active scope.
+    Redo,
+    /// A step of the History tab: how many steps stay applied.
+    HistoryJump(usize),
 }
 
 /// A piece of chrome that does something when clicked (or on `Enter` and `Space`): one global
@@ -395,6 +462,9 @@ pub fn run_action(world: &mut World, action: ShellAction) {
         ShellAction::DrawerTab(t) => InspectorUiCommand::Drawer(Some(t)),
         ShellAction::Problems => InspectorUiCommand::ShowGroup(Group::Problems),
         ShellAction::ToggleMaximize => InspectorUiCommand::ToggleMaximize,
+        ShellAction::Undo => InspectorUiCommand::Undo,
+        ShellAction::Redo => InspectorUiCommand::Redo,
+        ShellAction::HistoryJump(n) => InspectorUiCommand::UndoTo(n),
         ShellAction::ViewModes => {
             status::open_view_menu(world);
             return;
@@ -427,6 +497,9 @@ pub(crate) fn handle_command(world: &mut World, cmd: &InspectorUiCommand) -> boo
         InspectorUiCommand::Settings(false) | InspectorUiCommand::Notifications(false) => {
             popovers::close_popovers(world);
         }
+        InspectorUiCommand::Undo => history::undo_now(world),
+        InspectorUiCommand::Redo => history::redo_now(world),
+        InspectorUiCommand::UndoTo(n) => history::jump_now(world, *n),
         InspectorUiCommand::ZoneWidth(w) => {
             build::set_open(world, true);
             let mut l = world.resource_mut::<ShellLayout>();
@@ -513,6 +586,17 @@ pub(crate) fn build_plugin(app: &mut App) {
         .init_resource::<commands::CommandRegistry>()
         .init_resource::<palette::PaletteState>()
         .init_resource::<popovers::NotificationLog>()
+        .init_resource::<history::HistoryState>()
+        .init_resource::<UiCost>()
+        .configure_sets(
+            Update,
+            (UiSpan::Begin, UiSpan::Systems, UiSpan::End).chain(),
+        )
+        .add_systems(
+            Update,
+            ui_span_begin.in_set(UiSpan::Begin).run_if(shell_open),
+        )
+        .add_systems(Update, ui_span_end.in_set(UiSpan::End).run_if(shell_open))
         // Closed means free: the kit's systems wait for the gate.
         .insert_resource(KitGate(false))
         .add_observer(on_button_click)
@@ -525,6 +609,7 @@ pub(crate) fn build_plugin(app: &mut App) {
         .add_observer(popovers::on_setting_bool)
         .add_observer(popovers::on_settings_button)
         .add_observer(popovers::record_toast)
+        .add_observer(history::on_history_button)
         .add_observer(drawer::on_split)
         .add_observer(build::on_zone_split)
         .add_observer(palette::on_palette_key)
@@ -535,6 +620,7 @@ pub(crate) fn build_plugin(app: &mut App) {
         .add_systems(
             Update,
             (keys::shell_keys, update_gate, popovers::close_on_escape)
+                .in_set(UiSpan::Systems)
                 .before(prism_inspector_core::InspectorSystems::Commands),
         )
         .add_systems(
@@ -547,13 +633,18 @@ pub(crate) fn build_plugin(app: &mut App) {
                 strip::sync,
                 strip::sync_crumbs,
                 status::sync,
+                history::track,
+                history::sync_buttons,
+                history::style_rows,
                 drawer::sync,
                 palette::drive,
+                palette::prewarm,
                 popovers::sync,
                 build::persist_layout,
                 build::watch_theme,
             )
                 .chain()
+                .in_set(UiSpan::Systems)
                 .after(crate::panels::apply_ui_commands)
                 .run_if(shell_open),
         );

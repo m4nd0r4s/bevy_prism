@@ -46,6 +46,28 @@ pub struct Notification {
     pub detail: String,
     /// Real time it appeared, seconds since start.
     pub at: f32,
+    /// Days since the Unix epoch (UTC) when it appeared: the list groups by day.
+    pub day: u64,
+    /// What the toast was keyed by: the same one again is counted, not listed twice.
+    pub key: String,
+    /// How many times it happened.
+    pub count: u32,
+}
+
+/// The day number (UTC) now.
+pub fn today() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() / 86_400)
+}
+
+/// The heading of a day group.
+pub fn day_label(day: u64, today: u64) -> String {
+    match today.saturating_sub(day) {
+        0 => "Today".to_string(),
+        1 => "Yesterday".to_string(),
+        n => format!("{n} days ago"),
+    }
 }
 
 /// The toasts' history.
@@ -74,12 +96,32 @@ pub(crate) fn record_toast(
     time: Res<Time<Real>>,
     mut log: ResMut<NotificationLog>,
 ) {
-    log.entries.push_front(Notification {
-        severity: ev.severity,
-        title: ev.title.clone(),
-        detail: ev.detail.clone(),
-        at: time.elapsed_secs(),
-    });
+    let key = ev
+        .key
+        .clone()
+        .unwrap_or_else(|| format!("{}\n{}", ev.title, ev.detail));
+    let at = time.elapsed_secs();
+    // The toast that is already the newest of its key (an error that repeats) is counted.
+    if let Some(n) = log.entries.iter_mut().find(|n| n.key == key) {
+        n.count += ev.repeats.max(1);
+        n.at = at;
+        n.detail.clone_from(&ev.detail);
+        n.severity = ev.severity;
+        let n = log.entries.iter().position(|n| n.key == key).unwrap_or(0);
+        if let Some(e) = log.entries.remove(n) {
+            log.entries.push_front(e);
+        }
+    } else {
+        log.entries.push_front(Notification {
+            severity: ev.severity,
+            title: ev.title.clone(),
+            detail: ev.detail.clone(),
+            at,
+            day: today(),
+            key,
+            count: ev.repeats.max(1),
+        });
+    }
     log.entries.truncate(LOG_CAP);
     log.unread += 1;
     log.generation += 1;
@@ -578,6 +620,48 @@ pub fn open_notifications(world: &mut World) {
             );
             c.entity(e).insert(NotifyChip(i as u8));
         }
+        // Do not disturb: info and success stay out of the way; warnings and errors still show.
+        let dnd = c
+            .spawn((
+                Node {
+                    align_items: AlignItems::Center,
+                    column_gap: Val::Px(8.0),
+                    flex_shrink: 0.0,
+                    ..default()
+                },
+                ChildOf(card),
+            ))
+            .id();
+        c.spawn((
+            label(
+                &theme,
+                "Do not disturb",
+                TextRole::Small,
+                token::TEXT_SECONDARY,
+            ),
+            tid("notifications.dnd.label"),
+            ChildOf(dnd),
+        ));
+        let prefs_on = world.resource::<UiPrefs>().do_not_disturb;
+        let f = spawn_toggle_field(
+            &mut c,
+            &theme,
+            dnd,
+            "notifications.dnd",
+            prefs_on,
+            Some(false),
+            crate::theme::Pillar::Graph,
+        );
+        c.entity(f).insert(Setting::Dnd);
+        c.spawn((
+            label(
+                &theme,
+                "silences info and success; warnings and errors still show",
+                TextRole::Caption,
+                token::TEXT_TERTIARY,
+            ),
+            ChildOf(dnd),
+        ));
         c.spawn((
             Node {
                 flex_direction: FlexDirection::Column,
@@ -797,7 +881,7 @@ pub(crate) fn sync(
     if *policy != want {
         *policy = want;
     }
-    if state.settings.is_some() {
+    if state.settings.is_some() || state.notifications.is_some() {
         for (s, mut f) in &mut enums {
             let i = match s {
                 Setting::Density => Density::ALL.iter().position(|d| *d == prefs.density),
@@ -846,8 +930,9 @@ pub(crate) fn sync(
                 .entries
                 .iter()
                 .filter(|n| severity_matches(state.filter, n.severity))
-                .take(12)
                 .collect();
+            let today = today();
+            let mut last_day = None;
             if shown.is_empty() {
                 crate::widgets::kit::spawn_empty_state(
                     &mut commands,
@@ -861,6 +946,25 @@ pub(crate) fn sync(
                 );
             }
             for (i, n) in shown.into_iter().enumerate() {
+                if last_day != Some(n.day) {
+                    last_day = Some(n.day);
+                    commands.spawn((
+                        label(
+                            &theme,
+                            day_label(n.day, today),
+                            TextRole::CaptionStrong,
+                            token::TEXT_TERTIARY,
+                        ),
+                        Node {
+                            margin: UiRect::top(Val::Px(if i == 0 { 0.0 } else { 6.0 })),
+                            padding: UiRect::horizontal(Val::Px(6.0)),
+                            flex_shrink: 0.0,
+                            ..default()
+                        },
+                        tid(format!("notifications.day.{}", day_label(n.day, today))),
+                        ChildOf(e),
+                    ));
+                }
                 let (icon, tone) = match n.severity {
                     Severity::Error => (Icon::Error, token::STATUS_ERROR),
                     Severity::Warning => (Icon::Warning, token::STATUS_WARNING),
@@ -900,7 +1004,11 @@ pub(crate) fn sync(
                 commands.spawn((
                     label(
                         &theme,
-                        n.title.clone(),
+                        if n.count > 1 {
+                            format!("{}  ×{}", n.title, n.count)
+                        } else {
+                            n.title.clone()
+                        },
                         TextRole::SmallStrong,
                         token::TEXT_PRIMARY,
                     ),

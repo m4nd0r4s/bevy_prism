@@ -334,11 +334,14 @@ pub fn spawn(c: &mut Commands, theme: &PrismTheme) -> Entity {
         .spawn((
             label(theme, "", TextRole::MonoSmall, token::TEXT_TERTIARY),
             Node {
-                min_width: Val::Px(52.0),
+                min_width: Val::Px(96.0),
                 justify_content: JustifyContent::End,
                 ..default()
             },
-            Tooltip::new("Frame time").body("The last second's mean, in milliseconds."),
+            tid("shell.status.frame"),
+            Tooltip::new("Frame time · UI cost").body(
+                "The mean frame time, and the time the inspector's own systems took in it (an upper bound).",
+            ),
             ChildOf(bar),
         ))
         .id();
@@ -485,7 +488,7 @@ pub(crate) fn sync(
     mut ink: Query<&mut TextColor>,
     mut fills: Query<&mut BackgroundColor>,
     mut tips: Query<&mut Tooltip>,
-    mut acc: Local<(f32, u32, f32)>,
+    mut cost: ResMut<super::UiCost>,
 ) {
     let Some(e) = ui.ui else { return };
     let Ok(it) = items.get(e.status) else { return };
@@ -548,6 +551,8 @@ pub(crate) fn sync(
             (token::TEXT_TERTIARY, "paused".to_string())
         } else if failed {
             (token::STATUS_ERROR, "compile error".to_string())
+        } else if s.has_pending() {
+            (token::STATUS_WARNING, "applying…".to_string())
         } else {
             (
                 token::STATUS_SUCCESS,
@@ -586,14 +591,17 @@ pub(crate) fn sync(
     }
     text(&mut texts, it.errors_text, errors.to_string());
     // Frame time: the mean of the last quarter second, written four times a second.
-    acc.0 += time.delta_secs();
-    acc.1 += 1;
-    if acc.0 >= 0.25 {
-        let mean = acc.0 / acc.1 as f32 * 1000.0;
-        acc.0 = 0.0;
-        acc.1 = 0;
-        acc.2 = mean;
-        text(&mut texts, it.frame_text, format!("{mean:.1} ms"));
+    cost.frame.0 += time.delta_secs();
+    cost.frame.1 += 1;
+    if cost.frame.0 >= 0.25 {
+        let mean = cost.frame.0 / cost.frame.1 as f32 * 1000.0;
+        cost.frame = (0.0, 0, mean);
+        let ui_ms = cost.take_mean_ms();
+        text(
+            &mut texts,
+            it.frame_text,
+            format!("{mean:.1} ms · UI {ui_ms:.1}"),
+        );
     }
     // Bell.
     if let Ok(mut n) = nodes.get_mut(it.bell_dot) {

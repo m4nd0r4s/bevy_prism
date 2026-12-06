@@ -193,6 +193,7 @@ fn the_panel_lists_modules_and_edits_assets_by_name() {
         entity: curve,
         curve: new_curve.clone(),
         is_final: true,
+        restored: false,
     });
     let new_gradient = ParticleGradient::keys([
         (0.0, LinearRgba::GREEN),
@@ -203,6 +204,7 @@ fn the_panel_lists_modules_and_edits_assets_by_name() {
         entity: gradient,
         gradient: new_gradient.clone(),
         is_final: true,
+        restored: false,
     });
     gpu.update_n(2);
     let a = gpu

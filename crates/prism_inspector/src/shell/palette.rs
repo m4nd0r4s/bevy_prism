@@ -42,6 +42,10 @@ use crate::widgets::kit::{ChipButton, spawn_chip_button};
 pub const WIDTH: f32 = 620.0;
 /// Rows the list shows at once (headers count).
 pub const SLOTS: usize = 10;
+/// Rows drawn in the first frame; the rest come in over the next two.
+const FIRST_ROWS: usize = 2;
+/// Rows added per frame after the first.
+const REVEAL_STEP: usize = 4;
 /// Highlighted segments a title can show (the spans of its text).
 const SPANS: usize = 5;
 /// The most recent commands the empty query lists.
@@ -143,6 +147,10 @@ struct SlotParts {
 struct Parts {
     scrim: Entity,
     input: Entity,
+    /// The key hints and the count: drawn from the second frame.
+    footer: Entity,
+    /// The chips and the "acting on" pill: drawn from the second frame.
+    chip_row: Entity,
     chips: [Entity; 4],
     acting: Entity,
     acting_text: Entity,
@@ -163,9 +171,22 @@ pub struct PaletteState {
     results: usize,
     search_ms: f32,
     dirty: bool,
+    /// How many of the pool's slots may show: the first frame draws [`FIRST_ROWS`] and the next
+    /// frames the rest, so the text of ten rows is not shaped in the frame the palette opens
+    /// (§7.1: the first frame is 2 ms at most).
+    reveal: usize,
+    /// Where the opening spent its time, ms: the commands, the entries to match, the tree, the
+    /// first fill of the rows.
+    open_ms: [f32; 4],
 }
 
 impl PaletteState {
+    /// Where the opening spent its time, ms: building the commands, preparing the entries for
+    /// matching, spawning the tree, filling the first rows (the numbers of `PRISM_UI_BENCH`).
+    pub fn open_ms(&self) -> [f32; 4] {
+        self.open_ms
+    }
+
     /// Whether the palette is open.
     pub fn is_open(&self) -> bool {
         self.parts.is_some()
@@ -245,6 +266,101 @@ pub struct PaletteSlot(usize);
 #[derive(Component, Clone, Copy)]
 pub struct PaletteChip(Filter);
 
+/// How many idle frames after the shell opens before the glyphs start to be warmed.
+const WARM_AFTER: u32 = 45;
+
+/// The state of [`prewarm`].
+#[derive(Default)]
+pub(crate) struct PrewarmState {
+    /// The shell this is for (a new zone starts it again).
+    zone: Option<Entity>,
+    frames: u32,
+    step: usize,
+    node: Option<Entity>,
+}
+
+/// Rasterizes the glyphs the palette will need, **before** it opens (§7.1: the first frame is 2 ms
+/// at most; the first-ever open spent 1.8 ms of its 3 ms in the glyph atlas and the font cache).
+/// A few idle frames after the shell opens, one text style per frame is drawn hidden, off screen,
+/// for one frame and then despawned: the shaping and the atlas are warm when `Cmd+K` comes.
+pub(crate) fn prewarm(
+    ui: Res<InspectorUi>,
+    theme: Res<PrismTheme>,
+    palette: Res<PaletteState>,
+    mut st: Local<PrewarmState>,
+    mut commands: Commands,
+) {
+    let Some(zone) = ui.root() else { return };
+    if st.zone != Some(zone) {
+        *st = PrewarmState {
+            zone: Some(zone),
+            ..default()
+        };
+    }
+    if let Some(n) = st.node.take() {
+        commands.entity(n).try_despawn();
+    }
+    st.frames += 1;
+    if st.frames < WARM_AFTER || st.step >= WARM_STYLES || palette.is_open() {
+        return;
+    }
+    // Every printable ASCII character and the symbols the rows and the footer draw.
+    let all: String = (' '..='~').chain("·…↑↓→←⌘⇧⌥×".chars()).collect();
+    let roles = [
+        TextRole::Title,
+        TextRole::Body,
+        TextRole::BodyStrong,
+        TextRole::Caption,
+        TextRole::CaptionStrong,
+        TextRole::MonoSmall,
+        TextRole::Small,
+    ];
+    let root = commands
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(-6000.0),
+                top: Val::Px(0.0),
+                flex_direction: FlexDirection::Column,
+                ..default()
+            },
+            Visibility::Hidden,
+            Transient,
+            Name::new("palette glyph warm-up"),
+        ))
+        .id();
+    if let Some(role) = roles.get(st.step) {
+        commands.spawn((
+            Text::new(all),
+            theme.text(*role),
+            TextLayout {
+                linebreak: LineBreak::NoWrap,
+                ..default()
+            },
+            ChildOf(root),
+        ));
+    } else {
+        // The icons of the rows (14 px) and the search icon (16 px).
+        let icons: String = Icon::ALL.iter().map(|i| i.glyph()).collect();
+        for px in [14.0, 16.0] {
+            commands.spawn((
+                Text::new(icons.clone()),
+                theme.icon(px),
+                TextLayout {
+                    linebreak: LineBreak::NoWrap,
+                    ..default()
+                },
+                ChildOf(root),
+            ));
+        }
+    }
+    st.node = Some(root);
+    st.step += 1;
+}
+
+/// Text styles the warm-up draws (the seven of the palette, then its icons).
+const WARM_STYLES: usize = 8;
+
 /// Opens the palette (and the inspector, if it is closed).
 pub fn open(world: &mut World) {
     if world.resource::<PaletteState>().is_open() {
@@ -254,9 +370,11 @@ pub fn open(world: &mut World) {
         super::build::set_open(world, true);
     }
     super::popovers::close_popovers(world);
+    let t0 = Instant::now();
     let theme = world.resource::<PrismTheme>().clone();
     // The commands, each prepared for matching once.
     let cmds = resolve(world);
+    let t_resolve = t0.elapsed().as_secs_f32() * 1000.0;
     let entries: Vec<Entry> = cmds
         .into_iter()
         .map(|cmd| {
@@ -279,6 +397,7 @@ pub fn open(world: &mut World) {
             }
         })
         .collect();
+    let t_entries = t0.elapsed().as_secs_f32() * 1000.0 - t_resolve;
     let selection = Refs::from_world(world).selection_label();
     let mut queue = bevy::ecs::world::CommandQueue::default();
     let parts = {
@@ -286,6 +405,7 @@ pub fn open(world: &mut World) {
         spawn_tree(&mut c, &theme, selection.as_deref())
     };
     queue.apply(world);
+    let t_tree = t0.elapsed().as_secs_f32() * 1000.0 - t_resolve - t_entries;
     {
         let mut st = world.resource_mut::<PaletteState>();
         st.parts = Some(parts.clone());
@@ -294,11 +414,14 @@ pub fn open(world: &mut World) {
         st.query.clear();
         st.dirty = true;
         st.first = 0;
+        st.reveal = FIRST_ROWS;
     }
     world
         .resource_mut::<InputFocus>()
         .set(parts.input, FocusCause::Navigated);
     refresh(world);
+    let t_fill = t0.elapsed().as_secs_f32() * 1000.0 - t_resolve - t_entries - t_tree;
+    world.resource_mut::<PaletteState>().open_ms = [t_resolve, t_entries, t_tree, t_fill];
 }
 
 /// Closes the palette.
@@ -441,6 +564,8 @@ fn spawn_tree(c: &mut Commands, theme: &PrismTheme, selection: Option<&str>) -> 
     let chip_row = c
         .spawn((
             Node {
+                // Shown from the second frame on (see `reveal`).
+                display: Display::None,
                 flex_shrink: 0.0,
                 align_items: AlignItems::Center,
                 column_gap: Val::Px(6.0),
@@ -536,6 +661,8 @@ fn spawn_tree(c: &mut Commands, theme: &PrismTheme, selection: Option<&str>) -> 
     let footer = c
         .spawn((
             Node {
+                // Shown from the second frame on (see `reveal`).
+                display: Display::None,
                 height: Val::Px(34.0),
                 flex_shrink: 0.0,
                 align_items: AlignItems::Center,
@@ -586,6 +713,8 @@ fn spawn_tree(c: &mut Commands, theme: &PrismTheme, selection: Option<&str>) -> 
     Parts {
         scrim,
         input,
+        footer,
+        chip_row,
         chips,
         acting,
         acting_text,
@@ -901,6 +1030,9 @@ fn refresh(world: &mut World) {
         let st = world.resource::<PaletteState>();
         let views: Vec<Option<View>> = (0..SLOTS)
             .map(|s| {
+                if s >= st.reveal {
+                    return None;
+                }
                 let i = st.first + s;
                 let row = st.rows.get(i)?;
                 let selected = i == st.selected;
@@ -1192,6 +1324,20 @@ pub(crate) fn drive(world: &mut World) {
         return;
     }
     let mut redraw = false;
+    {
+        let mut st = world.resource_mut::<PaletteState>();
+        if st.reveal < SLOTS {
+            st.reveal = (st.reveal + REVEAL_STEP).min(SLOTS);
+            redraw = true;
+            // The chips and the footer come with the second batch of rows.
+            let later = st.parts.as_ref().map(|p| [p.footer, p.chip_row]);
+            for f in later.into_iter().flatten() {
+                if let Some(mut n) = world.get_mut::<Node>(f) {
+                    n.display = Display::Flex;
+                }
+            }
+        }
+    }
     if typed != last_query {
         let mut st = world.resource_mut::<PaletteState>();
         st.query = typed.clone();

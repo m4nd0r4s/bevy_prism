@@ -302,7 +302,8 @@ impl FieldSync<'_, '_> {
 /// Pushes what the model knows about a row (modified, source, disabled) into the live rows.
 #[derive(SystemParam)]
 pub struct RowSync<'w, 's> {
-    rows: Query<'w, 's, (&'static RowKey, &'static mut PropertyRow)>,
+    rows: Query<'w, 's, (Entity, &'static RowKey, &'static mut PropertyRow)>,
+    commands: Commands<'w, 's>,
 }
 
 /// What the model says about one row.
@@ -314,14 +315,20 @@ pub struct RowState {
     pub source: Option<ValueSource>,
     /// Why the row is disabled.
     pub disabled: Option<String>,
+    /// What the field holds in its file (text for the tooltip, empty when it has none), `None`
+    /// without a file: the field menu's *Reset to file value* needs it.
+    pub file: Option<String>,
 }
 
 impl RowSync<'_, '_> {
     /// Updates every live row with the state of its key (a favorite is shown twice); a row the
     /// map does not know keeps what it has.
     pub fn apply(&mut self, states: &std::collections::HashMap<String, RowState>) {
-        for (k, mut row) in &mut self.rows {
+        for (e, k, mut row) in &mut self.rows {
             let Some(s) = states.get(&k.0) else { continue };
+            if row.file != s.file {
+                crate::widgets::kit::row::set_file(&mut self.commands, e, &mut row, s.file.clone());
+            }
             let differs = row.modified != Some(s.modified)
                 || row.source != s.source
                 || row.disabled != s.disabled;

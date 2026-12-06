@@ -301,6 +301,13 @@ pub enum InspectorUiCommand {
     Drawer(Option<DrawerTab>),
     /// Shows or hides the drawer.
     ToggleDrawer,
+    /// One step back in the scope of the page that is open (`Cmd+Z`; session U5).
+    Undo,
+    /// One step forward in that scope (`Cmd+Shift+Z`).
+    Redo,
+    /// Goes to a step of that scope's history: how many steps stay applied (a click in the
+    /// History tab).
+    UndoTo(usize),
     /// Opens or closes categories, types into the search field or picks a filter chip of the
     /// Details panel in use.
     Details(DetailsCommand),
@@ -447,6 +454,7 @@ pub(crate) fn build(app: &mut App) {
         .add_observer(materials::on_toggle)
         .add_observer(materials::on_choice)
         .add_observer(materials::on_save)
+        .add_observer(materials::on_row_action)
         .add_observer(materials::on_orbit)
         .add_observer(materials::on_glass_click)
         .add_observer(materials::on_glass_menu)
@@ -455,6 +463,7 @@ pub(crate) fn build(app: &mut App) {
             Update,
             (f12, apply_ui_commands)
                 .chain()
+                .in_set(crate::shell::UiSpan::Systems)
                 .before(prism_inspector_core::InspectorSystems::Commands),
         )
         .add_systems(
@@ -486,6 +495,7 @@ pub(crate) fn build(app: &mut App) {
                 errors::update,
                 save_as::update,
             )
+                .in_set(crate::shell::UiSpan::Systems)
                 .after(apply_ui_commands)
                 .after(crate::shell::pages::drive)
                 .run_if(|ui: Res<InspectorUi>| ui.open && ui.ui.is_some()),

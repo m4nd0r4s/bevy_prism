@@ -986,6 +986,7 @@ pub(crate) fn register_defaults(app: &mut App) {
         reg.add_provider(selection_commands);
         reg.add_provider(navigate_commands);
         reg.add_provider(field_commands);
+        reg.add_provider(history_commands);
     }
 }
 
@@ -1541,5 +1542,42 @@ fn navigate_commands(w: &World) -> Vec<Command> {
             );
         }
     }
+    out
+}
+
+/// Undo and redo for the page that is open, named by the step they take, and the History tab
+/// (session U5): listed only while there is a step to take.
+fn history_commands(world: &World) -> Vec<Command> {
+    let scope = super::history::scope_now(world);
+    let v = prism_inspector_core::history_view(world, &scope);
+    let mut out = Vec::new();
+    if let Some(l) = v.undo_label() {
+        out.push(
+            Command::message("edit.undo", format!("Undo {l}"), InspectorUiCommand::Undo)
+                .shortcut("Cmd+Z")
+                .icon(Icon::Undo)
+                .keywords("revert,back,step")
+                .contextual_if(|_| true),
+        );
+    }
+    if let Some(l) = v.redo_label() {
+        out.push(
+            Command::message("edit.redo", format!("Redo {l}"), InspectorUiCommand::Redo)
+                .shortcut("Cmd+Shift+Z")
+                .icon(Icon::Redo)
+                .keywords("again,forward,step")
+                .contextual_if(|_| true),
+        );
+    }
+    out.push(
+        Command::message(
+            "history.show",
+            "Show history",
+            InspectorUiCommand::Drawer(Some(DrawerTab::History)),
+        )
+        .shortcut("Cmd+Alt+Z")
+        .icon(Icon::History)
+        .keywords("undo,steps,log,jump"),
+    );
     out
 }

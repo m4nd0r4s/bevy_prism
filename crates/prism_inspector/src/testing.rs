@@ -166,6 +166,10 @@ impl UiDriver {
             .resource_mut::<PickingSettings>()
             .multi_click_interval = Duration::ZERO;
         plugins(app);
+        // The status bar's own cost is a real clock: the rig reports 0, so captures repeat.
+        if let Some(mut c) = app.world_mut().get_resource_mut::<crate::shell::UiCost>() {
+            c.deterministic = true;
+        }
         let px = (cfg.size * cfg.dpr).as_uvec2();
         let target =
             gpu.world_mut()

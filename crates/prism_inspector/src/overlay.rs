@@ -1,178 +1,141 @@
-//! In-game error overlay (`docs/phase-4-design.md` §5.4, prism-sjr.15): with the inspector
-//! closed, a stack of up to [`MAX_TOASTS`] toasts in the top-left corner (Feathers tokens, no
-//! keyboard focus), with owner ("material rock", "kernel cull_grass"), file:line, short message
-//! and count; each toast disappears [`TOAST_SECS`] s after the last time the error appeared.
-//! Clicking opens the Errors panel on that error. Reads the `ErrorLog` from
-//! `prism_inspector_core`, collected even with the inspector closed.
+//! The error overlay as toasts (`docs/ux-overhaul-proposal.md` §3.6; session U5, prism-az1.38).
+//!
+//! The old overlay (a stack of five toasts at the top left, 10 s each, drawn with Feathers tokens
+//! and read from the [`ErrorLog`]) is gone: every error of the log is now a **toast** of the kit
+//! (`widgets::kit::toast`): bottom right above the status bar, at most three at once, the title
+//! says what failed, the detail says where and why, the **count** (`×3`) grows when the same
+//! error repeats, and it **stays until the error is fixed or dismissed**. `Open` shows it in
+//! Problems. The log is collected with the inspector closed, and so are the toasts: the toast
+//! host is the only UI that exists then.
+//!
+//! The toast is a view: the error is still an [`ErrorLog`] entry (the Problems page, the status
+//! bar's count) and is also recorded by the notification center.
 
 use std::collections::HashMap;
 
-use bevy::feathers::tokens;
 use bevy::prelude::*;
-use bevy::ui_widgets::{Activate, Button};
-use prism_inspector_core::{ErrorEntry, ErrorLog};
+use prism_inspector_core::{ErrorEntry, ErrorLog, ErrorSource};
 
-use crate::panels::{InspectorUi, InspectorUiCommand, Panel};
-use crate::widgets::style::{InspectorFonts, TextStyle, bg, border, column, text};
+use crate::shell::notify::{ToastEffect, ToastEffects};
+use crate::widgets::kit::{ShowToast, dismiss_key};
 
-/// Toasts visible at the same time.
-pub const MAX_TOASTS: usize = 5;
-/// Seconds a toast stays after the last occurrence.
-pub const TOAST_SECS: f32 = 10.0;
+/// How often the count of a repeating error is added to its toast, seconds.
+const COUNT_EVERY: f32 = 0.4;
 
-/// The overlay root.
-#[derive(Component)]
-pub struct ErrorOverlay;
-
-/// A toast (the error's index in the [`ErrorLog`]).
-#[derive(Component, Clone, Copy, Debug)]
-pub struct ErrorToast(pub usize);
-
-/// State: when each error (index in the log) last appeared and what is on screen.
+/// What was sent for each error of the log.
 #[derive(Resource, Default)]
-pub struct OverlayState {
-    seen: HashMap<usize, (u32, f32)>,
-    shown: Vec<(usize, u32)>,
+pub struct ErrorToasts {
     generation: u64,
+    /// Key to (count already shown, real time of the last send).
+    sent: HashMap<String, (u32, f32)>,
+    /// A repeat is waiting for its turn.
+    pending: bool,
 }
 
-impl OverlayState {
-    /// The errors (indices in the [`ErrorLog`]) on screen now, newest to oldest.
-    pub fn shown(&self) -> Vec<usize> {
-        self.shown.iter().map(|(i, _)| *i).collect()
+impl ErrorToasts {
+    /// The errors that have a toast now (their keys).
+    pub fn keys(&self) -> impl Iterator<Item = &String> {
+        self.sent.keys()
     }
 }
 
-fn toast_text(e: &ErrorEntry) -> (String, String) {
-    let head = match e.location() {
-        Some(l) => format!("{} · {l}", e.owner),
-        None => e.owner.clone(),
+/// The key of an error's toast (what repeats is the same toast).
+pub fn toast_key(e: &ErrorEntry) -> String {
+    format!("error:{:?}:{}:{}", e.source, e.owner, e.message)
+}
+
+/// The title of an error's toast: what failed.
+pub fn toast_title(e: &ErrorEntry) -> String {
+    let what = match e.source {
+        ErrorSource::Shader => "Shader rejected",
+        ErrorSource::Pipeline => "Pipeline failed",
+        ErrorSource::Gpu => "GPU error",
+        ErrorSource::Job => "Job failed",
+        ErrorSource::Asset => "Asset failed to load",
     };
-    let mut msg = e.message.clone();
-    if msg.chars().count() > 90 {
-        msg = msg.chars().take(87).collect::<String>() + "…";
-    }
-    if e.count > 1 {
-        msg.push_str(&format!("  (×{})", e.count));
-    }
-    (head, msg)
+    format!("{what} · {}", e.owner)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn update_overlay(
-    mut commands: Commands,
+/// The detail: where, then why, on one line.
+pub fn toast_detail(e: &ErrorEntry) -> String {
+    let msg = match e.location() {
+        Some(l) => format!("{l}: {}", e.message),
+        None => e.message.clone(),
+    };
+    if msg.chars().count() > 110 {
+        msg.chars().take(107).collect::<String>() + "…"
+    } else {
+        msg
+    }
+}
+
+fn error_toasts(
     log: Res<ErrorLog>,
     time: Res<Time<Real>>,
-    ui: Res<InspectorUi>,
-    fonts: Res<InspectorFonts>,
-    mut state: ResMut<OverlayState>,
-    roots: Query<(Entity, Option<&Children>), With<ErrorOverlay>>,
+    mut st: ResMut<ErrorToasts>,
+    mut fx: ResMut<ToastEffects>,
+    mut commands: Commands,
 ) {
-    let now = time.elapsed_secs();
-    if log.generation != state.generation {
-        state.generation = log.generation;
-        for (i, e) in log.entries().iter().enumerate() {
-            let fresh = state
-                .seen
-                .get(&i)
-                .is_none_or(|(count, _)| *count != e.count);
-            if fresh {
-                state.seen.insert(i, (e.count, now));
-            }
-        }
-        state.seen.retain(|i, _| *i < log.entries().len());
-    }
-    // With the inspector open, the Errors panel shows everything: the overlay stays empty.
-    let mut want: Vec<(usize, u32)> = if ui.open {
-        Vec::new()
-    } else {
-        let mut v: Vec<(usize, u32, f32)> = state
-            .seen
-            .iter()
-            .filter(|(_, (_, t))| now - *t < TOAST_SECS)
-            .map(|(i, (c, t))| (*i, *c, *t))
-            .collect();
-        v.sort_by(|a, b| b.2.total_cmp(&a.2));
-        v.into_iter()
-            .take(MAX_TOASTS)
-            .map(|(i, c, _)| (i, c))
-            .collect()
-    };
-    want.retain(|(i, _)| *i < log.entries().len());
-    if want == state.shown {
+    if log.generation == st.generation && !st.pending {
         return;
     }
-    state.shown = want.clone();
-    let root = match roots.single() {
-        Ok((r, kids)) => {
-            if let Some(kids) = kids {
-                for k in kids.iter() {
-                    commands.entity(k).despawn();
+    st.generation = log.generation;
+    let now = time.elapsed_secs();
+    st.pending = false;
+    let mut alive: Vec<String> = Vec::new();
+    for (i, e) in log.entries().iter().enumerate() {
+        let key = toast_key(e);
+        alive.push(key.clone());
+        match st.sent.get(&key).copied() {
+            None => {
+                st.sent.insert(key.clone(), (e.count, now));
+                let id = fx.register(ToastEffect::ShowError(i));
+                commands.trigger(
+                    ShowToast::error(toast_title(e), toast_detail(e))
+                        .action(id, "Open")
+                        .key(key)
+                        .repeats(e.count),
+                );
+            }
+            Some((shown, at)) if e.count > shown => {
+                if now - at >= COUNT_EVERY {
+                    st.sent.insert(key.clone(), (e.count, now));
+                    commands.trigger(
+                        ShowToast::error(toast_title(e), toast_detail(e))
+                            .key(key)
+                            .repeats(e.count - shown),
+                    );
+                } else {
+                    st.pending = true;
                 }
             }
-            r
+            Some(_) => {}
         }
-        Err(_) => commands
-            .spawn((
-                Node {
-                    position_type: PositionType::Absolute,
-                    left: Val::Px(8.0),
-                    top: Val::Px(8.0),
-                    max_width: Val::Px(560.0),
-                    ..column(4.0)
-                },
-                GlobalZIndex(crate::theme::layer::ERROR_OVERLAY),
-                ErrorOverlay,
-                Name::new("prism_inspector: error overlay"),
-            ))
-            .id(),
-    };
-    for (i, _) in want {
-        let e = &log.entries()[i];
-        let (head, msg) = toast_text(e);
-        commands
-            .spawn((
-                ErrorToast(i),
-                Button,
-                Node {
-                    padding: UiRect::axes(Val::Px(8.0), Val::Px(5.0)),
-                    border: UiRect::left(Val::Px(3.0)),
-                    border_radius: BorderRadius::all(Val::Px(4.0)),
-                    ..column(1.0)
-                },
-                bg(tokens::PANE_HEADER_BG),
-                border(tokens::BUTTON_PRIMARY_BG),
-                ChildOf(root),
-            ))
-            .with_children(|c| {
-                c.spawn(text(&fonts, head, TextStyle::Normal));
-                c.spawn(text(&fonts, msg, TextStyle::Mono));
-            })
-            .observe(
-                |ev: On<Activate>,
-                 toasts: Query<&ErrorToast>,
-                 mut out: MessageWriter<InspectorUiCommand>| {
-                    if let Ok(t) = toasts.get(ev.entity) {
-                        out.write(InspectorUiCommand::Show(Panel::Errors));
-                        out.write(InspectorUiCommand::SelectError(t.0));
-                    }
-                },
-            );
+    }
+    // An error that is not in the log any more (fixed, or cleared): its toast goes.
+    let gone: Vec<String> = st
+        .sent
+        .keys()
+        .filter(|k| !alive.contains(k))
+        .cloned()
+        .collect();
+    for k in gone {
+        st.sent.remove(&k);
+        commands.queue(move |w: &mut World| dismiss_key(w, &k));
     }
 }
 
 pub(crate) fn build(app: &mut App) {
-    app.init_resource::<OverlayState>()
-        .add_systems(Update, update_overlay);
+    app.init_resource::<ErrorToasts>()
+        .add_systems(Update, error_toasts);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use prism_inspector_core::ErrorSource;
 
     #[test]
-    fn toast_shows_owner_location_and_count() {
+    fn the_toast_says_what_failed_where_and_why() {
         let e = ErrorEntry {
             source: ErrorSource::Shader,
             owner: "material grass".into(),
@@ -186,8 +149,10 @@ mod tests {
             last_frame: 9,
             quarantined: false,
         };
-        let (h, m) = toast_text(&e);
-        assert_eq!(h, "material grass · materials/grass.wesl:18:19");
-        assert!(m.ends_with("(×3)"), "{m}");
+        assert_eq!(toast_title(&e), "Shader rejected · material grass");
+        assert_eq!(
+            toast_detail(&e),
+            "materials/grass.wesl:18:19: unknown name `unknown_roughness`"
+        );
     }
 }

@@ -1,7 +1,7 @@
 //! The inspector UI in Feathers (`docs/phase-4-design.md` §5.2–5.4): custom widgets
 //! ([`widgets`], prism-sjr.21), panels ([`panels`], prism-sjr.14), the view-mode cycle with the
 //! `bevy_dev_tools` overlay ([`view`], prism-sjr.31) and the error overlay
-//! ([`overlay`], prism-sjr.15), the design system ([`theme`]) and the `F9` UI debug overlay
+//! (as toasts, [`overlay`], prism-sjr.15), the design system ([`theme`]) and the `F9` UI debug overlay
 //! ([`debug_ui`]). The model and the commands live in `prism_inspector_core` (no UI).
 //!
 //! ```no_run
@@ -55,6 +55,7 @@ impl Plugin for InspectorPlugin {
         view::build(app);
         panels::build(app);
         shell::build_plugin(app);
+        shell::notify::build(app);
         overlay::build(app);
         app.add_plugins(debug_ui::UiDebugPlugin);
     }

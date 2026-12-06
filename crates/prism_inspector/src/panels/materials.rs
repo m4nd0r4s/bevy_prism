@@ -24,8 +24,8 @@ use bevy::ui::InteractionDisabled;
 use bevy::ui::widget::ViewportNode;
 use bevy::ui_widgets::{Activate, ValueChange};
 use prism_inspector_core::{
-    InspectorCommand, InspectorModel, InspectorState, MaterialEntry, MaterialPreview, ParamInfo,
-    PipelineStatus, PreviewLight, PreviewScene, PreviewStatus, UiHint,
+    InspectorCommand, InspectorModel, MaterialEntry, MaterialPreview, ParamInfo, PipelineStatus,
+    PreviewLight, PreviewScene, PreviewStatus, UiHint,
 };
 use prism_material::Blend;
 use prism_material::fields::{MatType, MatValue};
@@ -1196,6 +1196,34 @@ fn build_card(
             });
         }
     }
+    // Undo and redo: the active scope is this material's (§3.7).
+    for (id, icon, kind, tip) in [
+        (
+            "materials.undo",
+            Icon::Undo,
+            crate::shell::history::HistoryButton::Undo,
+            "Undo",
+        ),
+        (
+            "materials.redo",
+            Icon::Redo,
+            crate::shell::history::HistoryButton::Redo,
+            "Redo",
+        ),
+    ] {
+        let b = spawn_button(
+            commands,
+            theme,
+            buttons,
+            id,
+            "",
+            Some(icon),
+            None,
+            ButtonKind::Ghost,
+            PILLAR,
+        );
+        commands.entity(b).try_insert((kind, Tooltip::new(tip)));
+    }
     CardParts {
         modified_holder,
         modified_pill,
@@ -1424,7 +1452,6 @@ pub(crate) fn update(
 pub(crate) fn sync(
     ui: Res<InspectorUi>,
     model: Res<InspectorModel>,
-    state: Res<InspectorState>,
     st: Res<MaterialsPanel>,
     mut fields: FieldSync,
     mut rows: RowSync,
@@ -1502,6 +1529,10 @@ pub(crate) fn sync(
                 source,
                 disabled: matches!(p.value, MatValue::Mat4(_))
                     .then(|| "Edited in the .mat.ron".to_string()),
+                file: p
+                    .file_value
+                    .as_ref()
+                    .map(|v| number_of(v).map(|n| format!("{n:.2}")).unwrap_or_default()),
             },
         );
         if let MatValue::Blend(b) = &p.value {
@@ -1512,6 +1543,7 @@ pub(crate) fn sync(
                     source,
                     disabled: (!matches!(b, Blend::Masked(_)))
                         .then(|| "Only the Masked blend uses a cutoff".to_string()),
+                    file: None,
                 },
             );
         }
@@ -1545,17 +1577,13 @@ pub(crate) fn sync(
             }
         }
     }
-    // The note under the card: the last outcome, or why there is no preview.
+    // The note under the card: why there is no preview. What a command did (`saved ...`, a
+    // refused edit) is a toast, not a line that stays while another material is selected
+    // (session U5).
     let mut note = String::new();
-    if let Some(o) = state.last_outcome() {
-        note = format!("{} {}", if o.ok { "ok:" } else { "error:" }, o.message);
-    }
     if preview.material == Some(m.id)
         && let PreviewStatus::Unsupported(why) = &preview.status
     {
-        if !note.is_empty() {
-            note.push('\n');
-        }
         note.push_str(why);
     }
     for mut t in &mut texts {
@@ -1630,7 +1658,13 @@ pub(crate) fn preview_sync(
 
 // ---- messages from the controls -------------------------------------------------------------------
 
-fn send(out: &mut MessageWriter<InspectorCommand>, w: &ParamWidget, value: MatValue) {
+/// Sends the edit as one command of a gesture: a drag is one undo step (`is_final` ends it).
+fn send(
+    out: &mut MessageWriter<InspectorCommand>,
+    w: &ParamWidget,
+    value: MatValue,
+    is_final: bool,
+) {
     let c = match value {
         MatValue::Bool(_) | MatValue::Enum(_) | MatValue::Blend(_) => {
             InspectorCommand::SetVariant {
@@ -1645,7 +1679,10 @@ fn send(out: &mut MessageWriter<InspectorCommand>, w: &ParamWidget, value: MatVa
             value,
         },
     };
-    out.write(c);
+    out.write(InspectorCommand::Gesture {
+        command: Box::new(c),
+        is_final,
+    });
 }
 
 fn type_of(model: &InspectorModel, w: &ParamWidget) -> Option<MatType> {
@@ -1677,7 +1714,7 @@ pub(crate) fn on_number(
         // The channels of a color belong to the color field; the kind is an enum.
         Part::Channel(_) | Part::BlendKind => return,
     };
-    send(&mut out, w, value);
+    send(&mut out, w, value, ev.is_final);
 }
 
 /// A vector field changed.
@@ -1696,7 +1733,7 @@ pub(crate) fn on_vector(
         Some(MatType::Vec3) => MatValue::Vec3(v.truncate()),
         _ => MatValue::Vec4(v),
     };
-    send(&mut out, w, value);
+    send(&mut out, w, value, ev.is_final);
 }
 
 /// The color field changed: sets the param (linear, like every param).
@@ -1714,7 +1751,7 @@ pub(crate) fn on_color(
     } else {
         MatValue::Color(ev.value)
     };
-    send(&mut out, w, value);
+    send(&mut out, w, value, ev.is_final);
 }
 
 /// A switch changed.
@@ -1724,7 +1761,7 @@ pub(crate) fn on_toggle(
     mut out: MessageWriter<InspectorCommand>,
 ) {
     if let Ok(w) = widgets.get(ev.source) {
-        send(&mut out, w, MatValue::Bool(ev.value));
+        send(&mut out, w, MatValue::Bool(ev.value), true);
     }
 }
 
@@ -1761,7 +1798,29 @@ pub(crate) fn on_choice(
             None => return,
         },
     };
-    send(&mut out, w, value);
+    send(&mut out, w, value, true);
+}
+
+/// The field menu's *Reset to file value*: the material goes back to what its file holds, as one
+/// undo step.
+pub(crate) fn on_row_action(
+    ev: On<crate::widgets::kit::row::RowAction>,
+    keys: Query<&crate::widgets::kit::details::RowKey>,
+    ui: Res<InspectorUi>,
+    mut out: MessageWriter<InspectorCommand>,
+) {
+    if ev.id != "reset_file" || ui.panel != Panel::Materials {
+        return;
+    }
+    let (Ok(key), Some(material)) = (keys.get(ev.entity), ui.material) else {
+        return;
+    };
+    // A blend's cutoff row is part of the `blend` field.
+    let name = key.0.strip_suffix(".cutoff").unwrap_or(&key.0);
+    out.write(InspectorCommand::ResetToFile {
+        material,
+        name: name.to_string(),
+    });
 }
 
 /// **Save** and **Save as…**.

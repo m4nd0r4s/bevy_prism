@@ -151,12 +151,22 @@ fn program(panels: &'static [Panel]) -> VecDeque<Step> {
         let before = w.resource::<PaletteBefore>().0;
         let st = w.resource::<bevy_prism::inspector::shell::palette::PaletteState>();
         println!(
-            "RESULT ui palette open: +{} entities ({} UI nodes), {} commands, search {:.2} ms",
+            "RESULT ui palette open: +{} entities ({} UI nodes), {} commands, search {:.2} ms, open ms [commands, entries, tree, first rows] {:.2?}",
             after.0 as i64 - before.0 as i64,
             after.1 as i64 - before.1 as i64,
             st.entries(),
-            st.last_search_ms()
+            st.last_search_ms(),
+            st.open_ms()
         );
+        w.write_message(InspectorUiCommand::Palette(false));
+    })));
+    s.push_back(Wait(10));
+    // Again, with the glyphs already in the atlas.
+    s.push_back(Do(Box::new(|w| {
+        w.write_message(InspectorUiCommand::Palette(true));
+    })));
+    s.push_back(Measure("command palette opening again, first 3 frames".into(), 3));
+    s.push_back(Do(Box::new(|w| {
         w.write_message(InspectorUiCommand::Palette(false));
     })));
     s.push_back(Wait(10));
@@ -174,7 +184,7 @@ fn program(panels: &'static [Panel]) -> VecDeque<Step> {
         );
     })));
     s.push_back(Measure("inspector closed after use (freed)".into(), 300));
-    // The error overlay: five toasts with the inspector closed (the baseline of the toast row).
+    // The error log as toasts: five errors with the inspector closed, three toasts show.
     s.push_back(Do(Box::new(|w| {
         use bevy_prism::inspector_core::{ErrorEntry, ErrorLog, ErrorSource};
         w.write_message(InspectorUiCommand::Open(false));
@@ -199,12 +209,12 @@ fn program(panels: &'static [Panel]) -> VecDeque<Step> {
     })));
     s.push_back(Wait(10));
     s.push_back(Do(Box::new(|w| {
-        use bevy_prism::inspector::overlay::ErrorToast;
-        let toasts = w.query::<&ErrorToast>().iter(w).count();
+        use bevy_prism::inspector::widgets::kit::Toasts;
+        let toasts = w.resource::<Toasts>().visible().len();
         let after = count(w);
         let before = w.resource::<ToastsBefore>().0;
         println!(
-            "RESULT ui toast overlay: {toasts} toasts, {} entities in all ({:.1} per toast), {} UI nodes",
+            "RESULT ui error toasts (3 visible at most): {toasts} toasts, {} entities in all ({:.1} per toast), {} UI nodes",
             after.0 as i64 - before.0 as i64,
             (after.0 as i64 - before.0 as i64) as f32 / toasts.max(1) as f32,
             after.2 as i64 - before.2 as i64
@@ -253,6 +263,10 @@ struct NumberBefore((usize, usize, usize));
 struct NumberRoot(Entity);
 
 fn stats(label: &str, v: &[(f32, f32)]) {
+    if v.len() <= 6 {
+        let each: Vec<String> = v.iter().map(|x| format!("{:.2}", x.1)).collect();
+        println!("RESULT ui {label}: main-world ms per frame [{}]", each.join(", "));
+    }
     let mut dt: Vec<f32> = v.iter().map(|x| x.0).collect();
     let mut main: Vec<f32> = v.iter().map(|x| x.1).collect();
     dt.sort_by(f32::total_cmp);

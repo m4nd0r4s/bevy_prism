@@ -155,13 +155,14 @@ pub(crate) fn sync(
     layout: Res<ShellLayout>,
     theme: Res<PrismTheme>,
     model: Res<InspectorModel>,
+    history: Res<super::history::HistoryState>,
     buttons: Query<(&DrawerTabButton, &Hovered, &Children)>,
     mut underlines: Query<(&DrawerUnderline, &mut BackgroundColor)>,
     mut ink: Query<&mut TextColor>,
     mut fills: Query<&mut BackgroundColor, Without<DrawerUnderline>>,
     bodies: Query<(Entity, Option<&Children>), With<DrawerBody>>,
     mut commands: Commands,
-    mut built: Local<Option<(Entity, DrawerTab, usize)>>,
+    mut built: Local<Option<(Entity, DrawerTab, usize, u64)>>,
 ) {
     if ui.ui.is_none() || !layout.drawer_open {
         *built = None;
@@ -203,6 +204,11 @@ pub(crate) fn sync(
         layout.drawer_tab,
         if layout.drawer_tab == DrawerTab::Problems {
             model.errors.len()
+        } else {
+            0
+        },
+        if layout.drawer_tab == DrawerTab::History {
+            history_key(&history)
         } else {
             0
         },
@@ -291,7 +297,7 @@ pub(crate) fn sync(
                 None,
             );
         }
-        DrawerTab::History => {
+        DrawerTab::History if history.view.labels.is_empty() => {
             spawn_empty_state(
                 &mut commands,
                 &theme,
@@ -302,6 +308,242 @@ pub(crate) fn sync(
                 "Every edit will be listed here with a label, and a click jumps back to it.",
                 None,
             );
+        }
+        DrawerTab::History => spawn_history(&mut commands, &theme, body, &history),
+    }
+}
+
+/// What the History tab was built from.
+fn history_key(h: &super::history::HistoryState) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut s = std::collections::hash_map::DefaultHasher::new();
+    h.scope.hash(&mut s);
+    h.title.hash(&mut s);
+    h.view.labels.len().hash(&mut s);
+    h.view.applied.hash(&mut s);
+    h.view.labels.last().hash(&mut s);
+    s.finish()
+}
+
+/// A small icon button of the History tab's header.
+#[allow(clippy::too_many_arguments)]
+fn header_button(
+    c: &mut Commands,
+    theme: &PrismTheme,
+    parent: Entity,
+    id: &'static str,
+    icon: Icon,
+    action: ShellAction,
+    enabled: bool,
+    tip: Tooltip,
+) {
+    let e = c
+        .spawn((
+            Node {
+                width: Val::Px(24.0),
+                height: Val::Px(22.0),
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                border_radius: BorderRadius::all(Val::Px(4.0)),
+                ..default()
+            },
+            ShellButton(action),
+            focusable(),
+            EntityCursor::System(SystemCursorIcon::Pointer),
+            tip,
+            tid(id),
+            ChildOf(parent),
+        ))
+        .id();
+    if !enabled {
+        c.entity(e).insert(bevy::ui::InteractionDisabled);
+    }
+    c.spawn((
+        icon_text(
+            theme,
+            icon,
+            14.0,
+            theme.color(if enabled {
+                token::TEXT_PRIMARY
+            } else {
+                token::TEXT_TERTIARY
+            }),
+        ),
+        ChildOf(e),
+    ));
+}
+
+/// The History tab: a header (the scope, the step count, undo and redo) and the steps, newest
+/// first, the current position marked. A click on a step jumps there.
+fn spawn_history(
+    c: &mut Commands,
+    theme: &PrismTheme,
+    body: Entity,
+    h: &super::history::HistoryState,
+) {
+    use super::history::HistoryRow;
+    let n = h.view.labels.len();
+    let head = c
+        .spawn((
+            Node {
+                height: Val::Px(30.0),
+                flex_shrink: 0.0,
+                align_items: AlignItems::Center,
+                column_gap: Val::Px(8.0),
+                padding: UiRect::horizontal(Val::Px(10.0)),
+                ..default()
+            },
+            ChildOf(body),
+        ))
+        .id();
+    c.spawn((
+        label(
+            theme,
+            format!("{} · {}", h.scope.kind(), h.title),
+            TextRole::SmallStrong,
+            token::TEXT_PRIMARY,
+        ),
+        tid("shell.drawer.history.scope"),
+        ChildOf(head),
+    ));
+    c.spawn((
+        label(
+            theme,
+            if n == 1 {
+                "1 step".to_string()
+            } else {
+                format!("{n} steps")
+            },
+            TextRole::Small,
+            token::TEXT_TERTIARY,
+        ),
+        ChildOf(head),
+    ));
+    c.spawn((
+        Node {
+            flex_grow: 1.0,
+            ..default()
+        },
+        inert(),
+        ChildOf(head),
+    ));
+    header_button(
+        c,
+        theme,
+        head,
+        "shell.drawer.history.undo",
+        Icon::Undo,
+        ShellAction::Undo,
+        h.view.can_undo(),
+        Tooltip::new("Undo")
+            .body(h.view.undo_label().unwrap_or("Nothing to undo").to_string())
+            .kbd("⌘Z"),
+    );
+    header_button(
+        c,
+        theme,
+        head,
+        "shell.drawer.history.redo",
+        Icon::Redo,
+        ShellAction::Redo,
+        h.view.can_redo(),
+        Tooltip::new("Redo")
+            .body(h.view.redo_label().unwrap_or("Nothing to redo").to_string())
+            .kbd("⇧⌘Z"),
+    );
+    let list = c
+        .spawn((
+            Node {
+                flex_direction: FlexDirection::Column,
+                flex_grow: 1.0,
+                flex_basis: Val::Px(0.0),
+                min_height: Val::Px(0.0),
+                padding: UiRect::new(Val::Px(6.0), Val::Px(6.0), Val::Px(0.0), Val::Px(6.0)),
+                row_gap: Val::Px(1.0),
+                overflow: Overflow::scroll_y(),
+                ..default()
+            },
+            bevy::ui_widgets::ScrollArea,
+            tid("shell.drawer.history.list"),
+            ChildOf(body),
+        ))
+        .id();
+    // Newest first; the last row is the state before the first step.
+    let row_h = theme.metrics().row;
+    let mut rows: Vec<(usize, String)> = h
+        .view
+        .labels
+        .iter()
+        .enumerate()
+        .map(|(i, l)| (i + 1, l.clone()))
+        .rev()
+        .collect();
+    rows.push((0, "Original".to_string()));
+    for (applied, text) in rows {
+        let current = applied == h.view.applied;
+        let undone = applied > h.view.applied;
+        let row = c
+            .spawn((
+                Node {
+                    height: Val::Px(row_h),
+                    flex_shrink: 0.0,
+                    align_items: AlignItems::Center,
+                    column_gap: Val::Px(8.0),
+                    padding: UiRect::horizontal(Val::Px(8.0)),
+                    border: UiRect::left(Val::Px(2.0)),
+                    border_radius: BorderRadius::all(Val::Px(4.0)),
+                    ..default()
+                },
+                BackgroundColor(Color::NONE),
+                BorderColor::all(if current {
+                    theme.color(token::ACCENT_TOOLS)
+                } else {
+                    Color::NONE
+                }),
+                ShellButton(ShellAction::HistoryJump(applied)),
+                HistoryRow { applied, current },
+                Hovered::default(),
+                EntityCursor::System(SystemCursorIcon::Pointer),
+                tid(format!("shell.drawer.history.step.{applied}")),
+                ChildOf(list),
+            ))
+            .id();
+        c.spawn((
+            label(
+                theme,
+                text,
+                if current {
+                    TextRole::SmallStrong
+                } else {
+                    TextRole::Small
+                },
+                if undone {
+                    token::TEXT_TERTIARY
+                } else if current {
+                    token::TEXT_PRIMARY
+                } else {
+                    token::TEXT_SECONDARY
+                },
+            ),
+            ChildOf(row),
+        ));
+        c.spawn((
+            Node {
+                flex_grow: 1.0,
+                ..default()
+            },
+            inert(),
+            ChildOf(row),
+        ));
+        let tag = if current {
+            Some(("current", token::ACCENT_TOOLS))
+        } else if undone {
+            Some(("undone", token::TEXT_TERTIARY))
+        } else {
+            None
+        };
+        if let Some((t, tone)) = tag {
+            c.spawn((label(theme, t, TextRole::Caption, tone), ChildOf(row)));
         }
     }
 }

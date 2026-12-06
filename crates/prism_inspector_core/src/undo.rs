@@ -29,7 +29,7 @@ use crate::history::HISTORY_LIMIT;
 pub type UndoOp = Arc<dyn Fn(&mut World) + Send + Sync + 'static>;
 
 /// Which history a step belongs to.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum UndoScope {
     /// The parameters of one material (the Materials panel).
     Material(UntypedAssetId),
@@ -40,6 +40,7 @@ pub enum UndoScope {
     /// One open shader graph, by asset path. Its steps live in the graph editor's own history.
     Graph(String),
     /// Everything that has no object of its own.
+    #[default]
     Global,
 }
 
@@ -114,6 +115,11 @@ pub struct UndoStack {
     stacks: HashMap<UndoScope, Stack>,
     /// Grows with every change (the History tab and the header buttons redraw on it).
     pub generation: u64,
+    /// Grows with every new step (a coalesced change of a gesture is not one).
+    pub recorded: u64,
+    /// The scope and the label of the step recorded last: the UI offers an *Undo* toast after a
+    /// reset.
+    pub last: Option<(UndoScope, String)>,
 }
 
 impl UndoStack {
@@ -143,7 +149,7 @@ impl UndoStack {
         is_final: bool,
     ) {
         self.generation += 1;
-        let stack = self.stacks.entry(scope).or_default();
+        let stack = self.stacks.entry(scope.clone()).or_default();
         if let Some(k) = &key
             && stack.gesture.as_ref() == Some(k)
             && stack.applied == stack.steps.len()
@@ -154,8 +160,9 @@ impl UndoStack {
             return;
         }
         stack.steps.truncate(stack.applied);
+        let label = label.into();
         stack.steps.push(Step {
-            label: label.into(),
+            label: label.clone(),
             undo,
             redo,
         });
@@ -164,6 +171,8 @@ impl UndoStack {
         }
         stack.applied = stack.steps.len();
         stack.gesture = if is_final { None } else { key };
+        self.recorded += 1;
+        self.last = Some((scope, label));
     }
 
     /// Whether a gesture of `key` is open in `scope`: the caller can skip reading the old value.
@@ -243,16 +252,23 @@ impl UndoStack {
 /// The history of `scope` as the History tab shows it: the stack's own steps, or for a graph the
 /// labels of the editor's `History<Graph>`.
 pub fn history_view(world: &World, scope: &UndoScope) -> HistoryView {
+    view_in(
+        world.get_resource::<UndoStack>(),
+        world.get_resource::<crate::GraphEditor>(),
+        scope,
+    )
+}
+
+/// [`history_view`] for a system that has the two resources as parameters.
+pub fn view_in(
+    stack: Option<&UndoStack>,
+    editor: Option<&crate::GraphEditor>,
+    scope: &UndoScope,
+) -> HistoryView {
     if let UndoScope::Graph(path) = scope {
-        return world
-            .get_resource::<crate::GraphEditor>()
-            .map(|e| e.history_view(path))
-            .unwrap_or_default();
+        return editor.map(|e| e.history_view(path)).unwrap_or_default();
     }
-    world
-        .get_resource::<UndoStack>()
-        .map(|s| s.view(scope))
-        .unwrap_or_default()
+    stack.map(|s| s.view(scope)).unwrap_or_default()
 }
 
 #[cfg(test)]

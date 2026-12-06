@@ -869,9 +869,6 @@ pub(crate) fn update_tools(
         } else if s.has_pending() {
             line.push_str(" · applying...");
         }
-        if let Some(n) = &s.notice {
-            line.push_str(&format!("\n{n}"));
-        }
         line
     };
     if let Ok(mut t) = texts.p0().single_mut()

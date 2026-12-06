@@ -116,6 +116,10 @@ pub struct PropertyRow {
     lock: Entity,
     error: Entity,
     is_favorite: bool,
+    /// What the field holds in its file, as text for the tooltip (empty when the type has no
+    /// short text), or `None` when there is no file to go back to: the field menu's *Reset to
+    /// file value* is enabled by it.
+    pub file: Option<String>,
 }
 
 impl PropertyRow {
@@ -152,7 +156,7 @@ pub struct ResetCategory {
 }
 
 /// The field menu of §3.5 for a row.
-pub fn field_menu(favorite: bool, has_reset: bool) -> ContextMenu {
+pub fn field_menu(favorite: bool, has_reset: bool, has_file: bool) -> ContextMenu {
     let mut e = vec![
         MenuEntry::new("copy", "Copy value")
             .icon(Icon::Copy)
@@ -192,9 +196,8 @@ pub fn field_menu(favorite: bool, has_reset: bool) -> ContextMenu {
     if !has_reset && let MenuItem::Entry(r) = &mut e[3] {
         r.enabled = false;
     }
-    // No host answers "reset to the file's value" yet (the model keeps what a reset goes back to,
-    // not the file's own text): the entry is there, dimmed (prism-az1.36 follow-up).
-    if let MenuItem::Entry(r) = &mut e[4] {
+    // *Reset to file value* needs a file value (the host says so with `PropertyRow::file`).
+    if !has_file && let MenuItem::Entry(r) = &mut e[4] {
         r.enabled = false;
     }
     ContextMenu::new(e)
@@ -436,8 +439,9 @@ pub fn spawn_property_row(
             lock,
             error,
             is_favorite: init.favorite,
+            file: None,
         },
-        field_menu(init.favorite, true),
+        field_menu(init.favorite, true, false),
     ));
     (root, slot)
 }
@@ -656,11 +660,15 @@ pub(super) fn style_rows(
                 .iter()
                 .find_map(|c| numbers.get(*c).ok())
                 .and_then(|n| n.spec.default.map(|d| n.spec.display(d)));
+            let file = row.file.as_deref().filter(|f| !f.is_empty());
             let want = default.map_or_else(
                 || Tooltip::new("Reset to default").kbd("⌫"),
                 |d| {
                     Tooltip::new("Reset to default")
-                        .body(format!("Default {d}"))
+                        .body(match file {
+                            Some(f) => format!("Default {d} · File {f}"),
+                            None => format!("Default {d}"),
+                        })
                         .kbd("⌫")
                 },
             );
@@ -762,7 +770,30 @@ pub fn set_favorite(
 ) {
     if row_data.is_favorite != favorite {
         row_data.is_favorite = favorite;
-        commands.entity(row).try_insert(field_menu(favorite, true));
+        commands
+            .entity(row)
+            .try_insert(field_menu(favorite, true, row_data.file.is_some()));
+    }
+}
+
+/// Tells the row what its field holds in the file (see [`PropertyRow::file`]): enables the menu's
+/// *Reset to file value* and puts the value in the reset arrow's tooltip.
+pub fn set_file(
+    commands: &mut Commands,
+    row: Entity,
+    row_data: &mut PropertyRow,
+    file: Option<String>,
+) {
+    if row_data.file != file {
+        let had = row_data.file.is_some();
+        row_data.file = file;
+        if had != row_data.file.is_some() {
+            commands.entity(row).try_insert(field_menu(
+                row_data.is_favorite,
+                true,
+                row_data.file.is_some(),
+            ));
+        }
     }
 }
 

@@ -64,7 +64,7 @@ pub use preview::{
     orbit_transform,
 };
 pub use refresh::HISTORY;
-pub use undo::{HistoryView, UndoOp, UndoScope, UndoStack, history_view};
+pub use undo::{HistoryView, UndoOp, UndoScope, UndoStack, history_view, view_in};
 
 /// Enables the inspector: the model is updated every frame, Prism's GPU timings stay enabled
 /// and the pipelines are copied from the render world every frame.

@@ -14,9 +14,9 @@ use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 use bevy_prism::debug::DebugReports;
 use bevy_prism::example::{ExampleCaptureCamera, ExampleCaptures};
-use bevy_prism::inspector::overlay::{ErrorToast, OverlayState};
 use bevy_prism::inspector::panels::materials::{Part, param_widget};
 use bevy_prism::inspector::widgets::ColorChange;
+use bevy_prism::inspector::widgets::kit::Toasts;
 use bevy_prism::inspector::widgets::virtual_table;
 use bevy_prism::inspector::widgets::{TableCell, VirtualTable};
 use bevy_prism::inspector::{InspectorUi, InspectorUiCommand, Panel};
@@ -485,7 +485,7 @@ pub fn run(world: &mut World, frame: u32, refs: &GrassRefs) {
                     .push("SelectPixel without a grass record".into());
             }
             world.write_message(InspectorCommand::ClearSelection);
-            // Closes the inspector: the error overlay only shows up with it closed.
+            // Closes the inspector: the error toasts show with it closed too.
             world.write_message(InspectorUiCommand::Open(false));
             world.resource_scope(|w, mut caps: Mut<ExampleCaptures>| {
                 let mut cmd = w.commands();
@@ -515,15 +515,13 @@ pub fn run(world: &mut World, frame: u32, refs: &GrassRefs) {
         }
         275 => {
             let toasts: Vec<String> = {
-                let shown = world.resource::<OverlayState>().shown();
                 let log = world.resource::<bevy_prism::inspector_core::ErrorLog>();
-                shown
+                log.entries()
                     .iter()
-                    .filter_map(|i| log.entries().get(*i))
                     .map(|e| format!("{} · {}", e.owner, e.location().unwrap_or_default()))
                     .collect()
             };
-            let n_toasts = world.query::<&ErrorToast>().iter(world).count();
+            let n_toasts = world.resource::<Toasts>().visible().len();
             let rejected = world.resource::<ShaderGate>().stats().rejected;
             world.resource_scope(|w, caps: Mut<ExampleCaptures>| {
                 shot(&mut w.commands(), &caps, "error_overlay")
