@@ -4684,6 +4684,7 @@ dependencies = [
  "prism_debug",
  "prism_gpu",
  "prism_graph",
+ "prism_inspector",
  "prism_inspector_core",
  "prism_instances",
  "prism_material",

@@ -17,6 +17,7 @@
 // Bevy queries with filters and `Option` are the norm in a UI crate.
 #![allow(clippy::type_complexity)]
 
+pub mod fonts;
 pub mod overlay;
 pub mod panels;
 pub mod view;

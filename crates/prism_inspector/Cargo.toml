@@ -23,12 +23,20 @@ prism_debug.workspace = true
 prism_asset = { workspace = true, features = ["graph"] }
 prism_nodes.workspace = true
 prism_inspector_core.workspace = true
+# `testing`: the `UiDriver` harness (headless GPU, offscreen UI, goldens).
+prism_test = { workspace = true, optional = true }
 
 [features]
 # Forwards the `debug` feature (pixel/thread inspectors, modes, NaN).
 debug = ["prism_inspector_core/debug", "prism_particles/debug"]
+# The UI test harness (`testing::UiDriver`, `TestId`, goldens) and the U0 spike fixtures
+# (`spikes`). Test and example support: a release build of a game does not enable it.
+testing = ["dep:prism_test"]
 
 [dev-dependencies]
 prism_test.workspace = true
 prism_std.workspace = true
 prism_instances.workspace = true
+# The tests and the examples of this crate use the harness (`testing`): a dev-dependency on the
+# crate itself turns the feature on for them only.
+prism_inspector = { path = ".", features = ["testing"] }

@@ -1,0 +1,121 @@
+# The icon list of the inspector's icon font (prism-az1.2, `docs/ux-overhaul-proposal.md` §3.8.4).
+#
+#   <Variant>  <lucide-icon-name>        # one icon per line; blank lines and `#` comments ignored
+#
+# The glyph of the Nth line is assigned the private-use code point U+E000 + N, so **only append**:
+# reordering or deleting a line changes the code points of every icon after it (Lucide's own code
+# points shift whenever it adds an icon, which is why the subset does not keep them). The names are
+# Lucide's (https://lucide.dev/icons); the build fails on a name the pinned release does not have.
+# Regenerate with `scripts/fonts/build.sh`.
+
+# Panels and areas
+Materials      box
+Textures       image
+Compute        cpu
+Nodes          workflow
+Vfx            sparkles
+Problems       octagon-alert
+Buffers        database
+Dependencies   git-branch
+
+# Chrome
+Search         search
+ChevronDown    chevron-down
+ChevronRight   chevron-right
+ChevronLeft    chevron-left
+ChevronUp      chevron-up
+ChevronsUpDown chevrons-up-down
+Close          x
+Plus           plus
+Minus          minus
+Check          check
+More           ellipsis
+Settings       settings
+Bell           bell
+BellOff        bell-off
+PanelLeft      panel-left
+PanelRight     panel-right
+PanelBottom    panel-bottom
+Maximize       maximize-2
+Minimize       minimize-2
+Command        command
+Keyboard       keyboard
+Help           circle-help
+GripVertical   grip-vertical
+History        history
+Copy           copy
+Paste          clipboard-paste
+Trash          trash-2
+Edit           pencil
+Lock           lock
+Unlock         lock-open
+ExternalLink   external-link
+Book           book-open
+Filter         filter
+List           list
+Tree           list-tree
+Table          table
+
+# Playback and values
+Play           play
+Pause          pause
+Step           step-forward
+Rewind         rewind
+Reset          rotate-ccw
+Undo           undo-2
+Redo           redo-2
+Save           save
+Refresh        refresh-cw
+
+# View
+Eye            eye
+EyeOff         eye-off
+Layers         layers
+Cube           cuboid
+Sphere         circle
+Grid           grid-3x3
+Minimap        map
+Frame          scan
+ZoomIn         zoom-in
+ZoomOut        zoom-out
+Focus          focus
+
+# State
+Error          circle-alert
+Warning        triangle-alert
+Info           info
+Success        circle-check
+Star           star
+StarOff        star-off
+Flame          flame
+Bolt           zap
+Bug            bug
+Busy           loader-circle
+
+# Node graph
+Link           link
+Unlink         unlink
+Cut            scissors
+Group          group
+Ungroup        ungroup
+Region         frame
+Mute           volume-x
+Pin            pin
+Unpin          pin-off
+Curve          spline
+Gradient       blend
+Chip           microchip
+Note           sticky-note
+Reroute        route
+Code           code
+Terminal       terminal
+Sliders        sliders-horizontal
+Eyedropper     pipette
+Timer          timer
+Gauge          gauge
+Activity       activity
+Folder         folder-open
+File           file-text
+Move           move
+Hand           hand
+Pointer        mouse-pointer-2
