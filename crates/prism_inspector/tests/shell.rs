@@ -580,6 +580,8 @@ fn ten_commands_run_from_the_palette() {
     );
     run(&mut ui, "Toggle NaN detector");
     ui.wait_frames(3);
+    // (Without the `debug` feature the detector is a no-op; the command still runs.)
+    #[cfg(feature = "debug")]
     assert!(
         ui.world()
             .resource::<prism_debug::DebugSettings>()
