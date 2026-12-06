@@ -56,7 +56,7 @@ fn every_card_at_every_density_is_a_golden() {
         let block = ids::block(d);
         ui.save(
             &format!("kit_block_{}", d.label().to_lowercase()),
-            Crop::Id(&block, 6.0),
+            Crop::Id(&block, 16.0),
         );
     }
     for d in Density::ALL {
@@ -288,4 +288,26 @@ fn the_split_and_notes_demo_of_the_window_example_works() {
     ui.click("gallery.split.note");
     ui.type_text("!");
     assert!(ui.text("gallery.split.note").contains('!'));
+}
+
+/// A block is as big as what is in it: no card sticks out of it (the crops of the report are the
+/// block's box).
+#[test]
+fn a_block_contains_its_cards() {
+    let Some(mut ui) = rig("kit_block_bounds", 1.0) else {
+        return;
+    };
+    for d in Density::ALL {
+        let block = ui.rect(&ids::block(d));
+        for card in CARDS {
+            let c = ui.rect(&ids::card(d, card));
+            assert!(
+                c.min.x >= block.min.x - 0.5
+                    && c.max.x <= block.max.x + 0.5
+                    && c.max.y <= block.max.y + 0.5,
+                "{} {card}: {c:?} sticks out of {block:?}",
+                d.label()
+            );
+        }
+    }
 }

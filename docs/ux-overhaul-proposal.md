@@ -1152,3 +1152,87 @@ Every item is a bead under prism-az1:
 | prism-az1.32 | U2 | no literals in the spike fixtures, the grep test widened to examples and tests, every primitive in the gallery |
 | prism-az1.33 | U12 | the gallery at DPR 2 and UiScale 1.5 and 2.0, the no-clipped-text walker, a crop per pillar |
 | prism-az1.34 | post-v0.8.0 | a light theme |
+
+## Deviations (U2)
+
+Session U2 (beads prism-az1.4, .17, .18, .19, .20, .21 and .32): the widget primitives of §5.1 and §3.4 to §3.6 as `prism_inspector::widgets::kit`, the field behavior contract of §6.4 implemented once, `UiDriver` and `TestId` grown, the kit in the style gallery at three densities, and the two fixes the coordinator found in U1's pictures. The pictures are in [`docs/ux/img/u2/`](ux/img/u2/): the three density blocks laid out like the mockup (`kit_block_comfortable.png` is the one to hold against [`details_controls.png`](ux/mockups/details_controls.png)), each card, and the Materials panel.
+
+### What was built
+
+- **`widgets::kit`** (one module per primitive, one `KitPlugin`; every observer is global and keyed on a component, none is per instance):
+  - `NumberField` with `expr` (the typed-expression language: `2*pi`, `1/3`, `90deg`, `50%`, `0.5 + prev`, `0.18ms`, with unit families and angles), `VectorField` (axis ticks, link, copy of the whole vector), `ColorField` (the Feathers swatch and popup, hex, the linear row, HDR chip, eyedropper request), `EnumField` (segmented up to four options, a dropdown on the menu machinery with a search field from nine), `ToggleField`, `SearchField`, `Chip` and `ChipButton`, `NotesField` (multi-line text, prism-az1.20), and the thumbnail fields `CurveField`, `GradientField` and `AssetField` that open an editor or reveal a file by event.
+  - `PropertyRow` (modified bar, reset arrow, source dot, lock, error line, doc tooltip, field menu), `Category` (collapsed is a header and **the rows are not spawned**), `DetailsPanel` (search, filter chips, favorites kept per panel and type in `UiPrefs`, expand modified, *Advanced*, `/`).
+  - `Tooltip` (one shared tree, anchor-node pattern from U0), `ContextMenu` (spawned on open, submenus, keyboard, `Shift+F10`), `Toast` (three visible, lifetimes by severity, counts, actions), `EmptyState`, `Skeleton` (nothing for 200 ms, then the shimmer), `SplitView`.
+  - `keys`: Backspace, `Cmd+C` and `Cmd+V` on the focused field and on the hovered one, for every field alike.
+- **The contract of §6.4** is in `NumberField` and `keys` and is tested by pointer and by keyboard, row by row (`tests/kit_number.rs`: scrub with the three modifiers at scale 1 and 2, the 3 px slop, one final change per gesture, click to edit with the value selected, `Enter`, `Tab` and `Shift+Tab`, `Esc`, `Up` and `Down` in the text, `Cmd` + wheel, reset by hover and by focus, copy and paste, the expressions, an invalid one that keeps its text and says why, the disabled field, `sync` that never fights a drag or an edit).
+- **`UiDriver`** gained held keys and modified drags and wheels (`hold`, `release_keys`, `drag_by_with`, `wheel_with`, `menu_key`), every letter and digit key, a `TabGroup` on the stage and the kit plugin with an in-process clipboard; **`TestId`** is on every interactive kit widget (a test asserts it over the gallery); `testing::layout::check` is the **layout walker** of §7.2 (hit targets, clipped text, overlapping siblings; scroll areas and splitter handles are exempt on purpose).
+- **The gallery** (`gallery_kit`, shown by `style_gallery` after the U1 sections, with a live split view and a note, and `T` for toasts): five cards per density, 15 goldens, and the layout walker over all of it at three densities and UI scales 1.0, 1.5 and 2.0.
+- **The spikes** are gone: `Tooltip`, `ContextMenu` and `SplitView` replace the popover and splitter fixtures and tests; the wire material and its shader are promoted to `widgets::flow_wire` (prism-az1.24 adopts it in U6); `examples/ux_spike.rs` is replaced by `style_gallery` (`docs/ux/hand-check.md` has the new section).
+- **The grep test** (`tests/theme_rules.rs`) now covers `src`, `tests` and `examples` and every color constructor with a literal argument (`srgb`, `srgb_u8`, `hsl`, `linear_rgba`, ...): the fixtures use tokens.
+
+### Entity counts, measured and asserted (§7.1)
+
+| Row | Budget | Measured | Test |
+|---|---|---|---|
+| `NumberField` | at most 16 | **4** idle (box, fill, value, unit), **5** while editing (the text input exists only then); was 22 | `kit_number` |
+| `PropertyRow` with a `NumberField` | at most 24 | **14** | `kit_details` |
+| `Category` collapsed | at most 6, children not spawned | **6**, the builder did not run | `kit_details` |
+| `Tooltip` | one tree, at most 8 | **7**, none leak over repeated hovers | `kit_popups` |
+| `ContextMenu` | at most 8 per entry, despawned on close | **18** for four entries and a separator (4 per entry, 3 for the scrim, anchor and menu), nothing left after | `kit_popups` |
+| `Toast` | at most 10 each, 3 visible | **10** each with an action (31 for three and the host) | `kit_popups` |
+
+Not measured here (prism-az1.42): main-world CPU of a Details panel with 60 rows, the idle cost of the kit's systems, a scrub frame.
+
+### What differed from the plan
+
+| Where | Plan | What U2 found or chose | Consequence |
+|---|---|---|---|
+| §8.1 "`bsn!` scenes behind `widgets::controls`" | the primitives as `bsn!` scenes | the kit spawns plain bundles (no scene overhead, and an entity and an observer count is what the budgets measure); `bsn!` stays where Feathers is the widget (the color swatch and its popup) | the kit's constructors are re-exported from `widgets::controls` next to the Feathers wrappers |
+| §8.1 "the old widgets become thin wrappers" | panels migrate one at a time | **not done**: the panels, the curve and gradient editors and `vec_input` read and write Feathers' `NumberInputValue`, which a kit field does not have, so a wrapper needs a shim; `kit::NumberField` and `ColorField` do send the same `ValueChange<f32>` and `ColorChange`, so the observers move over | prism-az1.35 (U4) |
+| §6.4 scrub: "the cursor hides and wraps at the screen edge" | | **not implemented**: it needs a real window and hardware to try; the scrub keeps the resize cursor (`OverrideCursor`) and stops at the edge | prism-az1.41 (U12, hand check) |
+| §6.4 scrub speed | "a step is the field's `step` or a tenth of the visible range" | **one step per 4 px** of drag; with neither a step nor a range, 0.01; the arrow keys, the wheel and four pixels of drag are one step | `NumberSpec::effective_step` |
+| §6.4 "drag and drop: a color onto another color field copies it" | | Feathers' swatch activates on **press** (`ActivateOnPress`), so a drag from it opens its popup; the **hex label** is the drag source and any part of a field takes the drop; copy and paste are the keyboard form | prism-az1.39 (U10) |
+| §6.4 and §5.1 source dots | `inherited` blue, `driven` violet (§6.4); the mockup has `from file` blue and `inherited` violet | the dots follow the mockup (file blue, inherited violet, overridden amber, code green, default gray) and `driven` is pink | `ValueSource` |
+| §3.4 tooltip width | "max 320 px wide" | an absolute node is as wide as its containing block, which here is the anchor (the width of the control), so a tooltip over a 60 px control was 75 px wide and 312 px tall; the bubble takes the width its text needs (an estimate from the character count) up to 320 | `tooltip::drive` |
+| §3.5 menu "appears 1 px below the pointer" (U0) | | the anchor sits one pixel above the point, so the corner is the pointer | `menu::open_menu` |
+| text input keys | | the text input consumes `Up` and `Down` (it moves a caret between lines), so they never bubble to the field or the menu: the number field, and the search field of a dropdown, answer them on the text input's own hop; `Esc` bubbles, so it is answered one hop up | `number::on_text_key`, `menu::on_search_arrows` |
+| Tab navigation | | needs a `TabGroup` above the tab stops; the inspector has none (U3's shell adds one); the `UiDriver` stage and the `DetailsPanel` do | prism-az1.37 (U3) |
+| §3.6 notifications | progress toasts, the bell with the last 50 | `ShowToast`, three visible, severity lifetimes, counts, actions, the queue; not progress toasts or the notification center | prism-az1.38 (U5) |
+| §3.5 "long press" opens the menu | | right click and `Shift+F10` (or the `Menu` key) are done and tested; long press needs touch | prism-az1.44 (post-v0.8.0) |
+| Fonts | `◂ ▸ ⇧ ⌘` in the readout of a scrub | the Inter subset has `⇧ ⌘ ⌫` but not `◂` or `▸` (they drew boxes): the readout is `← +0.32 →   ⇧ fine · ⌘ snap` | |
+| Mandatory fix 1, "the second line under a param label is clipped" | | what the picture shows is the **edge of the scroll area** (the row at the fold is half out of it, as any row is); the label column is 38 px and the row grows with it, a test scrolls to the end and the last row is whole. The clipping that **was** there: the list's cells (`StandardMateria|l`, Inter's mono is wider than Fira's) | the Materials list columns are 160 and 160; `tests/materials_look.rs` runs the walker over the list and every param row |
+| Mandatory fix 2, "light text on a light accent fill" | | Feathers starts every button with the normal label color and corrects a primary one only on its first hover or press; a system now sets `text.on_accent` when the button appears; the pixels of the rendered `Save as…` and of the gallery's `Save` are measured (dark label, accent fill) | `theme::primary_button_text`; the pairs of every Feathers button state are in the contrast test |
+| §7.2 layout walker | "a walker over `ComputedNode`" | `ScrollPosition` is on **every** `Node` (not a mark of a scroll area): the walker treats a `ScrollArea` or a scrolling axis as hiding what it scrolls on purpose, and a splitter handle (4 px, with a keyboard) is exempt from the hit target | `testing::layout` |
+| Gallery states | hover, pressed, focused, disabled, modified, error, driven | the states that need a pointer (hover, scrubbing) are forced with `Look`, the others are real; **one** real focus exists at a time, so the edit in progress is a forced look (the real edit is tested), and the menu and tooltip are drawn in place from the real builders | prism-az1.43 (U12) for pressed, focused and driven per primitive |
+| Goldens | | `MaxDiff { max: 28, mean: 0.6 }`; each card is a crop of 500 px width (the gallery is 1600 px wide, three columns like the mockup) | |
+
+### Goldens
+
+New, in `tests/golden/apple_m4_pro_metal/ui/`: `kit_<compact|comfortable|spacious>_<numbers|menu|vector|details|toast>.png` (15 files, 30 to 45 KB each). No existing golden changed (`gallery_density_*`, `driver_toolbar_*`).
+
+### Gate
+
+`scripts/gate.sh --base 86ca536`, one config and a few steps at a time (another gate was running on the machine at the same time, load average 9 to 13):
+
+- `fmt` PASS (47 files). `none`: tests PASS (171 suites, 1,123 tests), doctests PASS (112), clippy PASS (37 examples), doc PASS. `inspector`: tests PASS (179 suites, 1,151 tests), clippy PASS (40 examples), doc PASS. `inspector-2d`: tests PASS (188 suites, 1,185 tests), clippy PASS (42 examples). `2d`: doctests (115), clippy and doc PASS.
+- Examples: `inspector` **6 of 6 PASS** (`material_lab`, `grass`, `particle_curves`, `vfx_inspector`, `graph_editor`, `graph_basics`). `inspector-2d`: `vfx_inspector` PASS; `material2d` printed its PASS line and then did not exit under load and was killed by the watchdog (rc 143), then **PASS alone in 7 s** (FLAKY). `none` **31 of 34**: `storm_coast` and `firefly_meadow` fail at 200 iterations as in U0 and U1 (the fix is on `main`); `post_effects` failed once under load (`outline: 2508 black pixels with the effects, 2508 ...`) and **passed alone** (FLAKY).
+- After the last code change (the crops of the gallery's blocks, a test, a doc comment): `fmt`, `inspector` clippy and doc, and `kit_gallery` were re-run: PASS.
+
+### What remains
+
+Every item is a bead under prism-az1 (label `ux`):
+
+| Bead | Session | What |
+|---|---|---|
+| prism-az1.35 | U4 | migrate the panels' controls to the kit; the old widgets become thin wrappers |
+| prism-az1.36 | U4 | the Details panel's host API, row actions, `TextField` and `PathField`, field docs |
+| prism-az1.37 | U3 | the kit's systems behind run conditions; the toast host above the status bar; a `TabGroup` for the shell |
+| prism-az1.38 | U5 | progress toasts, the notification center, the old overlay on `ShowToast` |
+| prism-az1.39 | U10 | the eyedropper's sample; the swatch as a drag source |
+| prism-az1.40 | U11 | `OpenEditor` answered by the popover editors; real thumbnails; Reveal |
+| prism-az1.41 | U12 | scrub hides the cursor and wraps; the hand check of the kit |
+| prism-az1.42 | U12 | the kit's budgets re-measured in release; the 60-row Details panel |
+| prism-az1.43 | U12 | the gallery's state matrix; goldens at DPR 2 |
+| prism-az1.44 | post-v0.8.0 | long press opens a context menu |
+
+Closed by U2: prism-az1.4 (the session), .17, .18, .19, .20, .21 and .32. prism-az1.27 (IME and overflow scrolling in notes) stays open for U8.

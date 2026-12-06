@@ -4,7 +4,7 @@
 //! A **search field** (`/` focuses it) filters rows by name, doc and category (a subsequence
 //! match); a row of **filter chips** (`All`, `Modified n`, `Favorites`, `Overrides`); a
 //! **favorites** section at the top (a row's menu: *Add to favorites*, kept per panel and object
-//! type in [`UiPrefs`](crate::theme::UiPrefs)); the **categories**, opened where something is
+//! type in [`UiPrefs`]); the **categories**, opened where something is
 //! modified when the panel first shows ("expand modified"), their rows spawned only while open;
 //! and an **Advanced** expander for the rows a category keeps out of the way.
 //!
