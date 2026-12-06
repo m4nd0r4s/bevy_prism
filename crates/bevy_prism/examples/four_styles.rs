@@ -377,12 +377,10 @@ fn cyc_strip(width: f32) -> Mesh {
         profile.push((-4.0 - r * th.sin(), r * (1.0 - th.cos()), th.sin(), th.cos()));
     }
     profile.push((-4.0 - r, 14.0, 1.0, 0.0));
-    let (mut pos, mut nrm, mut uv, mut idx): (
-        Vec<[f32; 3]>,
-        Vec<[f32; 3]>,
-        Vec<[f32; 2]>,
-        Vec<u32>,
-    ) = (vec![], vec![], vec![], vec![]);
+    let mut pos: Vec<[f32; 3]> = vec![];
+    let mut nrm: Vec<[f32; 3]> = vec![];
+    let mut uv: Vec<[f32; 2]> = vec![];
+    let mut idx: Vec<u32> = vec![];
     for (i, &(z, y, nz, ny)) in profile.iter().enumerate() {
         for (j, x) in [-width * 0.5, width * 0.5].into_iter().enumerate() {
             pos.push([x, y, z]);
