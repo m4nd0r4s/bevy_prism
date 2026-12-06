@@ -156,6 +156,11 @@ fn field_acceleration(f: GpuForceField, pos: vec3<f32>, vel: vec3<f32>, time: f3
             return to / sqrt(dot(to, to) + s * s) * (f.strength * w);
         }
         case 1u: {
+            // No turbulence: the noise's terms are all multiplied by zero, so skip its four 4D
+            // evaluations (the most expensive part of a particle's update with a wind field).
+            if f.turbulence == 0.0 {
+                return (f.dir * max(f.strength, 0.0) - vel) * (f.coupling * w);
+            }
             let q = vec4<f32>(pos * f.frequency, time * f.frequency * 2.0);
             let n = perlin4(q);
             let wob = vec3<f32>(

@@ -1,0 +1,64 @@
+// storm_coast example: a lightning strike, authored as data. The player's transform is the top of the
+// bolt, in the cloud; the `bolt` parameter is the vector down to the ground (`xyz`) and a seed for its
+// shape (`w`). The tracks are the strike's other half: a point light in the cloud (the whole scene
+// flashes with the return strokes), a pulse of the camera's `lightning_flash` post effect (a cold
+// lift and a glare), a shake of the camera and an event for the game's thunder.
+//
+// The curves are in seconds and share the flicker of `assets/vfx/storm_bolt.wesl`: a return stroke at
+// 0.02 s, a second at 0.15 s and a third at 0.27 s.
+(
+    duration: 0.9,
+
+    params: {
+        "color":     Color(Rgba(0.72, 0.84, 1.0, 1.0)),
+        "bolt":      Vec4(0.0, -92.0, 0.0, 1.0),
+        "intensity": Float(1.0),
+    },
+
+    emitters: {
+        // The channel and two forks: one ribbon strip each, additive and HDR so the bloom takes them.
+        "bolt": (
+            module: (
+                type: "bolt",
+                params: ( width: 0.55, wander: 1.0 ),
+            ),
+            capacity: 256,
+            budget: 1024,
+            spawn: [Burst(at: 0.0, count: 128)],
+            max_lifetime: 0.6,
+            bounds: None,
+            render: Ribbon(
+                material: (
+                    type: "std_particle_material",
+                    blend: Additive,
+                    params: ( emissive_scale: 14.0 ),
+                ),
+            ),
+        ),
+    },
+
+    tracks: {
+        // A point light in the cloud, `intensity` lumens at the peak (the example sets it per strike).
+        "flash": Light(
+            intensity: Keys([
+                (0.0, 0.0), (0.012, 1.0), (0.05, 0.3), (0.1, 0.08), (0.14, 0.9),
+                (0.19, 0.12), (0.255, 0.6), (0.33, 0.1), (0.6, 0.0),
+            ]),
+            intensity_scale: Param("intensity"),
+            color: Param("color"),
+            range: 900.0,
+            offset: (0.0, -10.0, 0.0),
+            shadows: false,
+        ),
+        // The post flash: the camera's `LightningFlash` weight follows the same strokes.
+        "post": PostPulse(
+            effect: "lightning_flash",
+            weight: Keys([
+                (0.0, 0.0), (0.012, 1.0), (0.06, 0.28), (0.11, 0.06), (0.14, 0.85),
+                (0.2, 0.1), (0.26, 0.55), (0.34, 0.0),
+            ]),
+        ),
+        "shake": CameraShake(amplitude: 0.2, duration: 0.7, radius: 600.0),
+        "thunder": Event(name: "LightningStrike"),
+    },
+)
