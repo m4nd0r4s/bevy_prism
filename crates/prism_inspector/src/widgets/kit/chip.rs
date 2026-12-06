@@ -150,7 +150,7 @@ fn build_chip(
             ChildOf(pill),
         ))
         .id();
-    commands.entity(pill).insert(Chip { tone, label: text });
+    commands.entity(pill).try_insert(Chip { tone, label: text });
     (pill, text, icon_e)
 }
 
@@ -182,7 +182,9 @@ pub fn spawn_chip_button(
         .spawn((
             Node {
                 height: Val::Px(hit),
+                min_width: Val::Px(hit),
                 align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
                 flex_shrink: 0.0,
                 ..default()
             },
@@ -195,7 +197,7 @@ pub fn spawn_chip_button(
         .id();
     let tone = if on { ChipTone::On } else { ChipTone::Neutral };
     let (pill, label_e, icon_e) = build_chip(commands, theme, root, label, tone, icon);
-    commands.entity(root).insert(ChipButton {
+    commands.entity(root).try_insert(ChipButton {
         on,
         pill,
         label: label_e,

@@ -158,6 +158,7 @@ impl Plugin for KitPlugin {
                     state::animate,
                     menu::filter_search,
                     details::rebuild,
+                    crate::widgets::controls::size_buttons,
                     row::apply_disabled,
                     color::fit_swatches,
                 ),

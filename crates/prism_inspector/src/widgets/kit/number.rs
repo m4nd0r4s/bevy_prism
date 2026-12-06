@@ -419,7 +419,7 @@ pub fn spawn_number_field(
             ))
             .id()
     });
-    commands.entity(root).insert((
+    commands.entity(root).try_insert((
         NumberField {
             value: spec.clamp(value),
             spec,
@@ -1106,10 +1106,10 @@ pub(super) fn style(
         // The modified marker follows the value (a `PropertyRow` reads it).
         match (field.is_modified(), modified) {
             (true, false) => {
-                commands.entity(root).insert(Modified);
+                commands.entity(root).try_insert(Modified);
             }
             (false, true) => {
-                commands.entity(root).remove::<Modified>();
+                commands.entity(root).try_remove::<Modified>();
             }
             _ => {}
         }
@@ -1158,7 +1158,7 @@ pub(super) fn scrub_readout(
         .collect();
     for (anchor, b, _) in &bubbles {
         if !active.iter().any(|(e, ..)| *e == b.field) {
-            commands.entity(anchor).despawn();
+            commands.entity(anchor).try_despawn();
         }
     }
     for (root, field, look, computed, transform) in active {

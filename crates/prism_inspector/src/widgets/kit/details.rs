@@ -121,6 +121,8 @@ pub struct DetailsPanel {
     pub favorites: BTreeSet<String>,
     /// The *Advanced* rows show.
     pub show_advanced: bool,
+    /// The theme the rows are built with (its density sets their sizes).
+    pub theme: PrismTheme,
     search_field: Entity,
     chips: [Entity; 4],
     content: Entity,
@@ -294,7 +296,7 @@ pub fn spawn_details_panel(
             icon,
             f == Filter::All,
         );
-        commands.entity(e).insert(FilterChip {
+        commands.entity(e).try_insert(FilterChip {
             panel: root,
             filter: f,
         });
@@ -318,6 +320,7 @@ pub fn spawn_details_panel(
         collapsed: BTreeSet::new(),
         favorites: BTreeSet::new(),
         show_advanced: false,
+        theme: theme.clone(),
         search_field,
         chips,
         content,
@@ -325,7 +328,7 @@ pub fn spawn_details_panel(
         first: true,
     };
     panel.load(prefs);
-    commands.entity(root).insert(panel);
+    commands.entity(root).try_insert(panel);
     root
 }
 
@@ -350,7 +353,6 @@ fn opens_by_default(spec: &DetailsSpec, i: usize) -> bool {
 /// Rebuilds the content of the panels that are dirty.
 pub(super) fn rebuild(
     mut panels: Query<(Entity, &mut DetailsPanel)>,
-    theme: Res<PrismTheme>,
     children: Query<&Children>,
     mut chips: Query<&mut ChipButton>,
     mut texts: Query<&mut Text>,
@@ -402,10 +404,11 @@ pub(super) fn rebuild(
         // Drop what was there.
         if let Ok(kids) = children.get(p.content) {
             for k in kids.iter() {
-                commands.entity(k).despawn();
+                commands.entity(k).try_despawn();
             }
         }
         let spec = p.spec.clone();
+        let theme = p.theme.clone();
         let searching = !p.search.trim().is_empty() || p.filter != Filter::All;
         let key = spec.key.clone();
         let content = p.content;
@@ -447,7 +450,7 @@ pub(super) fn rebuild(
             let rows_owned: Vec<RowSpec> = rows.into_iter().cloned().collect();
             let count = rows_owned.len();
             let builder: Builder = {
-                let (theme, spec) = ((*theme).clone(), spec.clone());
+                let (theme, spec) = (theme.clone(), spec.clone());
                 let favorites = p.favorites.clone();
                 Arc::new(move |commands: &mut Commands, content: Entity| {
                     for r in &rows_owned {
@@ -473,7 +476,7 @@ pub(super) fn rebuild(
                 open,
                 builder,
             );
-            commands.entity(cat_e).insert(CategoryOf {
+            commands.entity(cat_e).try_insert(CategoryOf {
                 panel: root,
                 id: cat.id.clone(),
             });
@@ -510,7 +513,7 @@ pub(super) fn rebuild(
                 Some(Icon::ChevronDown),
                 p.show_advanced,
             );
-            commands.entity(chip).insert(AdvancedChip { panel: root });
+            commands.entity(chip).try_insert(AdvancedChip { panel: root });
             let note = if p.show_advanced {
                 String::new()
             } else if hidden_total > 0 {

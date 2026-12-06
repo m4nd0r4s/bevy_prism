@@ -15,7 +15,7 @@ use bevy::prelude::*;
 
 use crate::fonts::{ICON_LINE_HEIGHT, Icon};
 use crate::theme::{Density, Pillar, PrismTheme, TextRole, UiPrefs, radius, token};
-use crate::widgets::controls::{button, plain_button};
+use crate::widgets::controls::sized_button;
 use crate::widgets::kit::details::{CategorySpec, DetailsSpec, RowSpec};
 use crate::widgets::kit::menu::{MenuEntry, MenuItem, spawn_menu_preview};
 use crate::widgets::kit::toast::spawn_toast_preview;
@@ -413,8 +413,10 @@ fn menu_card(commands: &mut Commands, theme: &PrismTheme, parent: Entity, d: Den
             ChildOf(buttons),
         ))
         .id();
-    button(commands, ring, "Save", true).insert(test_id(ids::widget(d, "save")));
-    plain_button(commands, buttons, "Save as…").insert(test_id(ids::widget(d, "save_as")));
+    let h = theme.metrics().hit.max(24.0);
+    sized_button(commands, ring, "Save", true, false, h).insert(test_id(ids::widget(d, "save")));
+    sized_button(commands, buttons, "Save as…", false, true, h)
+        .insert(test_id(ids::widget(d, "save_as")));
     commands.spawn((
         Text::new("Keyboard focus ring: 2 px violet, 2 px offset, visible on keyboard focus only."),
         theme.text(TextRole::Caption),

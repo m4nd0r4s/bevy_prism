@@ -109,21 +109,19 @@ pub fn spawn_empty_state(
         ChildOf(root),
     ));
     if let Some(a) = action {
-        let b = crate::widgets::controls::button(commands, root, &a.label, false)
-            .insert(Node {
-                margin: UiRect::top(Val::Px(8.0)),
-                height: Val::Px(theme.metrics().hit.max(24.0)),
-                padding: UiRect::axes(Val::Px(12.0), Val::Px(0.0)),
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                border_radius: BorderRadius::all(Val::Px(5.0)),
-                ..default()
-            })
-            .id();
+        let b = crate::widgets::controls::sized_button(
+            commands,
+            root,
+            &a.label,
+            false,
+            false,
+            theme.metrics().hit.max(24.0),
+        )
+        .id();
         #[cfg(any(test, feature = "testing"))]
         commands
             .entity(b)
-            .insert(crate::testing::TestId::new(a.id.clone()));
+            .try_insert(crate::testing::TestId::new(a.id.clone()));
         let _ = b;
     }
     root

@@ -118,7 +118,7 @@ pub fn spawn_toggle_field(
             ChildOf(track),
         ))
         .id();
-    commands.entity(root).insert((
+    commands.entity(root).try_insert((
         ToggleField {
             value,
             default: default_value,
@@ -277,10 +277,10 @@ pub(super) fn style(
         }
         match (t.is_modified(), modified) {
             (true, false) => {
-                commands.entity(root).insert(Modified);
+                commands.entity(root).try_insert(Modified);
             }
             (false, true) => {
-                commands.entity(root).remove::<Modified>();
+                commands.entity(root).try_remove::<Modified>();
             }
             _ => {}
         }

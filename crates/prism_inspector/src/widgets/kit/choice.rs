@@ -176,7 +176,7 @@ pub fn spawn_enum_field(
             ));
             segments.push(seg);
         }
-        commands.entity(root).insert(Node {
+        commands.entity(root).try_insert(Node {
             height: Val::Px(m.field),
             align_items: AlignItems::Stretch,
             border_radius: BorderRadius::all(Val::Px(5.0)),
@@ -184,7 +184,7 @@ pub fn spawn_enum_field(
             ..default()
         });
     } else {
-        commands.entity(root).insert((
+        commands.entity(root).try_insert((
             Node {
                 height: Val::Px(m.field),
                 min_width: Val::Px(96.0),
@@ -229,7 +229,7 @@ pub fn spawn_enum_field(
             ChildOf(root),
         ));
     }
-    commands.entity(root).insert((
+    commands.entity(root).try_insert((
         EnumField {
             selected,
             spec,
@@ -501,10 +501,10 @@ pub(super) fn style(
         }
         match (f.is_modified(), modified) {
             (true, false) => {
-                commands.entity(root).insert(Modified);
+                commands.entity(root).try_insert(Modified);
             }
             (false, true) => {
-                commands.entity(root).remove::<Modified>();
+                commands.entity(root).try_remove::<Modified>();
             }
             _ => {}
         }

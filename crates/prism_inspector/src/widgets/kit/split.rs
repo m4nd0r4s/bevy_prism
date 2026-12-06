@@ -204,6 +204,9 @@ pub fn spawn_split_handle(
             }),
             focusable(),
             handle,
+            // A resize edge is 4 px by nature (and has a keyboard).
+            #[cfg(any(test, feature = "testing"))]
+            crate::testing::layout::HitExempt,
             tid(id.into()),
             ChildOf(parent),
             Name::new("split handle"),
@@ -254,7 +257,7 @@ pub(super) fn on_drag_start(
         .unwrap_or(h.default);
     commands
         .entity(ev.entity)
-        .insert(DragOrigin { size, moved: false });
+        .try_insert(DragOrigin { size, moved: false });
     cursor.0 = Some(EntityCursor::System(if h.axis == Axis::Horizontal {
         SystemCursorIcon::ColResize
     } else {
@@ -301,7 +304,7 @@ pub(super) fn on_drag_end(
 ) {
     if handles.contains(ev.entity) {
         cursor.0 = None;
-        commands.entity(ev.entity).remove::<DragOrigin>();
+        commands.entity(ev.entity).try_remove::<DragOrigin>();
     }
 }
 

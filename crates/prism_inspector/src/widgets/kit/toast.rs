@@ -194,7 +194,7 @@ impl Toasts {
     pub fn clear(&mut self, commands: &mut Commands) {
         self.queue.clear();
         for s in self.shown.drain(..) {
-            commands.entity(s.card).despawn();
+            commands.entity(s.card).try_despawn();
         }
     }
 }
@@ -284,7 +284,7 @@ pub(super) fn drive(
         .collect();
     for i in expired.into_iter().rev() {
         let s = toasts.shown.remove(i);
-        commands.entity(s.card).despawn();
+        commands.entity(s.card).try_despawn();
     }
     // Fill the free slots.
     while toasts.shown.len() < MAX_VISIBLE && !toasts.queue.is_empty() {

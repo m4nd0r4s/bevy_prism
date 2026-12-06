@@ -42,6 +42,43 @@ pub fn button<'a>(
     e
 }
 
+/// A button of the kit's height: the density's hit target (Feathers' own buttons are 24 px
+/// whatever the density). `primary` is the light accent with the dark label.
+pub fn sized_button<'a>(
+    commands: &'a mut Commands,
+    parent: Entity,
+    label: &str,
+    primary: bool,
+    plain: bool,
+    height: f32,
+) -> EntityCommands<'a> {
+    let mut e = if plain {
+        plain_button(commands, parent, label)
+    } else {
+        button(commands, parent, label, primary)
+    };
+    let id = e.id();
+    e.commands().queue(move |w: &mut World| {
+        w.entity_mut(id).insert(KitButtonHeight(height));
+    });
+    e
+}
+
+/// The height a [`sized_button`] gets once its scene has spawned its `Node`.
+#[derive(Component, Clone, Copy, Debug)]
+pub struct KitButtonHeight(pub f32);
+
+/// Applies [`KitButtonHeight`] (the scene sets the node after the entity exists).
+pub(crate) fn size_buttons(mut buttons: Query<(&KitButtonHeight, &mut Node)>) {
+    for (h, mut n) in &mut buttons {
+        if n.height != Val::Px(h.0) {
+            n.height = Val::Px(h.0);
+            n.flex_shrink = 0.0;
+            n.min_width = Val::Px(0.0);
+        }
+    }
+}
+
 /// A borderless `FeathersButton` (`ButtonVariant::Plain`) with the text `label`, child of
 /// `parent`: the second button of a pair (`Save`, `Save as…`).
 pub fn plain_button<'a>(

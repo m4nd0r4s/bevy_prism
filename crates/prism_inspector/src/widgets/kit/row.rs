@@ -389,7 +389,7 @@ pub fn spawn_property_row(
             ChildOf(root),
         ))
         .id();
-    commands.entity(root).insert((
+    commands.entity(root).try_insert((
         PropertyRow {
             label: label.to_string(),
             pillar,
@@ -680,24 +680,24 @@ pub(super) fn apply_disabled(
             .map(|c| c.to_vec())
             .unwrap_or_default();
         if let Some(src) = row.source {
-            commands.entity(row.dot).insert(Tooltip::new(src.label()));
+            commands.entity(row.dot).try_insert(Tooltip::new(src.label()));
         } else {
-            commands.entity(row.dot).remove::<Tooltip>();
+            commands.entity(row.dot).try_remove::<Tooltip>();
         }
         match &row.disabled {
             Some(reason) => {
                 for c in ctl {
-                    commands.entity(c).insert(InteractionDisabled);
+                    commands.entity(c).try_insert(InteractionDisabled);
                 }
                 commands
                     .entity(root)
-                    .insert(Tooltip::new(row.label.clone()).body(reason.clone()));
+                    .try_insert(Tooltip::new(row.label.clone()).body(reason.clone()));
             }
             None => {
                 for c in ctl {
-                    commands.entity(c).remove::<InteractionDisabled>();
+                    commands.entity(c).try_remove::<InteractionDisabled>();
                 }
-                commands.entity(root).remove::<Tooltip>();
+                commands.entity(root).try_remove::<Tooltip>();
             }
         }
     }
@@ -712,7 +712,7 @@ pub fn set_favorite(
 ) {
     if row_data.is_favorite != favorite {
         row_data.is_favorite = favorite;
-        commands.entity(row).insert(field_menu(favorite, true));
+        commands.entity(row).try_insert(field_menu(favorite, true));
     }
 }
 
@@ -879,7 +879,7 @@ pub fn spawn_category(
             ChildOf(header),
         ))
         .id();
-    commands.entity(root).insert(Category {
+    commands.entity(root).try_insert(Category {
         title: title.to_string(),
         count,
         expanded: false,

@@ -851,3 +851,177 @@ fn logical_key(code: KeyCode) -> (Key, Option<&'static str>) {
         other => panic!("testing::logical_key: add {other:?}"),
     }
 }
+
+/// The layout invariants of `docs/ux-overhaul-proposal.md` §7.2, as a walker over `ComputedNode`
+/// and `UiGlobalTransform` after layout:
+///
+/// - **Hit targets**: an interactive node (a `TestId` that takes the pointer) is at least the
+///   density's minimum on its short side. A splitter handle is exempt (a 4 px resize edge, with a
+///   keyboard, as in every desktop app): mark such a node [`layout::HitExempt`].
+/// - **No clipped text**: a text whose content is bigger than its box, or that sticks out of an
+///   ancestor that clips, is a violation.
+/// - **No sibling overlap**: two in-flow children of one parent do not cover each other.
+pub mod layout {
+    use super::*;
+    use bevy::ui::Overflow;
+
+    /// Marks an interactive node that is allowed to be smaller than the hit target.
+    #[derive(Component, Clone, Copy, Debug, Default)]
+    pub struct HitExempt;
+
+    /// What a [`Violation`] breaks.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Kind {
+        /// An interactive node under the density's minimum.
+        HitTarget,
+        /// A text that does not fit its box or its clipping ancestor.
+        ClippedText,
+        /// Two siblings that overlap.
+        Overlap,
+    }
+
+    /// One broken invariant.
+    #[derive(Clone, Debug)]
+    pub struct Violation {
+        /// Which rule.
+        pub kind: Kind,
+        /// The node.
+        pub entity: Entity,
+        /// Its `TestId` or `Name`, else the entity.
+        pub what: String,
+        /// The numbers.
+        pub detail: String,
+    }
+
+    impl std::fmt::Display for Violation {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "{:?} `{}`: {}", self.kind, self.what, self.detail)
+        }
+    }
+
+    fn label(world: &World, e: Entity) -> String {
+        world
+            .get::<TestId>(e)
+            .map(|t| t.0.to_string())
+            .or_else(|| world.get::<Name>(e).map(|n| n.to_string()))
+            .unwrap_or_else(|| format!("{e:?}"))
+    }
+
+    fn shown(world: &World, e: Entity) -> bool {
+        world
+            .get::<Node>(e)
+            .is_some_and(|n| n.display != Display::None)
+            && world
+                .get::<ComputedNode>(e)
+                .is_some_and(|c| c.size().x > 0.0 && c.size().y > 0.0)
+    }
+
+    /// Every violation under `root` (inclusive), for a display of minimum hit target `hit` (UI px).
+    pub fn check(world: &mut World, root: Entity, hit: f32) -> Vec<Violation> {
+        let mut out = Vec::new();
+        let mut stack = vec![root];
+        let mut visited = Vec::new();
+        while let Some(e) = stack.pop() {
+            if !shown(world, e) {
+                continue;
+            }
+            visited.push(e);
+            if let Some(ch) = world.get::<Children>(e) {
+                stack.extend(ch.iter());
+            }
+        }
+        for &e in &visited {
+            let r = node_rect(world, e);
+            // Hit targets.
+            if world.get::<TestId>(e).is_some()
+                && world.get::<HitExempt>(e).is_none()
+                && world
+                    .get::<Pickable>(e)
+                    .is_none_or(|p| p.is_hoverable || p.should_block_lower)
+                && world.get::<bevy::ui::widget::Text>(e).is_none()
+                && world.get::<Children>(e).is_none_or(|c| !c.is_empty())
+                && is_interactive(world, e)
+            {
+                let short = r.width().min(r.height());
+                if short + 0.5 < hit {
+                    out.push(Violation {
+                        kind: Kind::HitTarget,
+                        entity: e,
+                        what: label(world, e),
+                        detail: format!("{:.1} x {:.1} px under the {hit} px minimum", r.width(), r.height()),
+                    });
+                }
+            }
+            // Clipped text.
+            let is_text = world.get::<Text>(e).is_some() || world.get::<EditableText>(e).is_some();
+            if is_text && world.get::<EditableText>(e).is_none() {
+                let c = world.get::<ComputedNode>(e).expect("ComputedNode");
+                let (size, content) = (c.size() * c.inverse_scale_factor(), c.content_size() * c.inverse_scale_factor());
+                if content.x > size.x + 1.0 || content.y > size.y + 1.0 {
+                    out.push(Violation {
+                        kind: Kind::ClippedText,
+                        entity: e,
+                        what: label(world, e),
+                        detail: format!("content {:.1} x {:.1} in a box of {:.1} x {:.1}", content.x, content.y, size.x, size.y),
+                    });
+                }
+                // Out of a clipping ancestor.
+                let mut a = world.get::<ChildOf>(e).map(ChildOf::parent);
+                while let Some(anc) = a {
+                    if let (Some(n), true) = (world.get::<Node>(anc), world.get::<ComputedNode>(anc).is_some()) {
+                        let clips = |o: bevy::ui::OverflowAxis| o != bevy::ui::OverflowAxis::Visible;
+                        let Overflow { x, y } = n.overflow;
+                        if clips(x) || clips(y) {
+                            let ar = node_rect(world, anc);
+                            let out_x = clips(x) && (r.min.x < ar.min.x - 1.0 || r.max.x > ar.max.x + 1.0);
+                            let out_y = clips(y) && (r.min.y < ar.min.y - 1.0 || r.max.y > ar.max.y + 1.0);
+                            if out_x || out_y {
+                                out.push(Violation {
+                                    kind: Kind::ClippedText,
+                                    entity: e,
+                                    what: label(world, e),
+                                    detail: format!("{r:?} sticks out of `{}` {ar:?}", label(world, anc)),
+                                });
+                                break;
+                            }
+                        }
+                    }
+                    a = world.get::<ChildOf>(anc).map(ChildOf::parent);
+                }
+            }
+            // Sibling overlap.
+            if let Some(ch) = world.get::<Children>(e) {
+                let kids: Vec<Entity> = ch
+                    .iter()
+                    .filter(|k| {
+                        shown(world, *k)
+                            && world
+                                .get::<Node>(*k)
+                                .is_some_and(|n| n.position_type == PositionType::Relative)
+                    })
+                    .collect();
+                for (i, a) in kids.iter().enumerate() {
+                    for b in &kids[i + 1..] {
+                        let (ra, rb) = (node_rect(world, *a), node_rect(world, *b));
+                        let o = ra.intersect(rb);
+                        if o.width() > 1.0 && o.height() > 1.0 {
+                            out.push(Violation {
+                                kind: Kind::Overlap,
+                                entity: *a,
+                                what: format!("{} and {}", label(world, *a), label(world, *b)),
+                                detail: format!("{ra:?} overlaps {rb:?}"),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// An interactive node: it can take focus or it reacts to the pointer (`Hovered`).
+    fn is_interactive(world: &World, e: Entity) -> bool {
+        world.get::<bevy::input_focus::tab_navigation::TabIndex>(e).is_some()
+            || world.get::<bevy::picking::hover::Hovered>(e).is_some()
+    }
+}

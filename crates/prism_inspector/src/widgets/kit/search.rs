@@ -189,7 +189,7 @@ pub fn spawn_search_field(
             ChildOf(root),
         ))
         .id();
-    commands.entity(root).insert(SearchField {
+    commands.entity(root).try_insert(SearchField {
         input,
         placeholder: ph,
         kbd,

@@ -233,7 +233,7 @@ pub fn spawn_gradient_field(
     let t = thumb_box(commands, theme, root, THUMB.x);
     commands
         .entity(t)
-        .insert(BackgroundGradient(vec![Gradient::Linear(LinearGradient {
+        .try_insert(BackgroundGradient(vec![Gradient::Linear(LinearGradient {
             angle: std::f32::consts::FRAC_PI_2,
             stops: stops
                 .iter()
@@ -285,7 +285,7 @@ pub fn spawn_asset_field(
     let t = thumb_box(commands, theme, root, m.field - 2.0);
     commands
         .entity(t)
-        .insert(BackgroundGradient(vec![Gradient::Linear(LinearGradient {
+        .try_insert(BackgroundGradient(vec![Gradient::Linear(LinearGradient {
             angle: std::f32::consts::FRAC_PI_4 * 3.0,
             stops: vec![
                 ColorStop::new(thumb.0, Val::Percent(0.0)),
@@ -295,7 +295,7 @@ pub fn spawn_asset_field(
         })]));
     commands
         .entity(t)
-        .insert(BorderColor::all(theme.color(token::BORDER_DEFAULT)));
+        .try_insert(BorderColor::all(theme.color(token::BORDER_DEFAULT)));
     let field = commands
         .spawn((
             Node {

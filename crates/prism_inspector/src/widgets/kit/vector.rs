@@ -138,7 +138,7 @@ pub fn spawn_vector_field(
             s,
             value[i],
         );
-        commands.entity(e).insert((
+        commands.entity(e).try_insert((
             VectorPart {
                 vector: root,
                 index: i,
@@ -179,7 +179,7 @@ pub fn spawn_vector_field(
         inert(),
         ChildOf(link),
     ));
-    commands.entity(root).insert((
+    commands.entity(root).try_insert((
         VectorField {
             value,
             n,
@@ -430,10 +430,10 @@ pub(super) fn style(
         }
         match (v.is_modified(), modified) {
             (true, false) => {
-                commands.entity(root).insert(Modified);
+                commands.entity(root).try_insert(Modified);
             }
             (false, true) => {
-                commands.entity(root).remove::<Modified>();
+                commands.entity(root).try_remove::<Modified>();
             }
             _ => {}
         }

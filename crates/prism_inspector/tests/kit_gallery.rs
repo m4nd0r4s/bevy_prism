@@ -60,3 +60,102 @@ fn every_card_at_every_density_is_a_golden() {
     }
     let _ = TOL;
 }
+
+#[test]
+fn the_gallery_keeps_the_layout_invariants_at_three_densities_and_three_scales() {
+    use prism_inspector::testing::layout;
+    for dpr in [1.0, 1.5, 2.0] {
+        let Some(mut ui) = rig(&format!("kit_gallery_layout_{dpr}"), dpr) else {
+            return;
+        };
+        let mut report = Vec::new();
+        for d in Density::ALL {
+            let block = ui.find(&ids::block(d));
+            let hit = d.metrics().hit;
+            for v in layout::check(ui.world_mut(), block, hit) {
+                report.push(format!("[{} at scale {dpr}] {v}", d.label()));
+            }
+        }
+        assert!(
+            report.is_empty(),
+            "{} layout violations:\n{}",
+            report.len(),
+            report.join("\n")
+        );
+    }
+}
+
+/// The walker is not passing because it looks at nothing: it finds a small button, a text that
+/// does not fit and two siblings on top of each other.
+#[test]
+fn the_walker_finds_what_it_looks_for() {
+    use prism_inspector::testing::{TestId, layout};
+    let Some(mut ui) = UiDriver::new("kit_walker", UiConfig::default(), |_| {}) else {
+        return;
+    };
+    let theme = ui.world().resource::<PrismTheme>().clone();
+    let probe = ui.spawn_stage(|c, stage| {
+        let probe = c
+            .spawn((
+                Node {
+                    width: Val::Px(200.0),
+                    height: Val::Px(120.0),
+                    ..default()
+                },
+                ChildOf(stage),
+            ))
+            .id();
+        // Too small to hit.
+        c.spawn((
+            Node {
+                width: Val::Px(12.0),
+                height: Val::Px(12.0),
+                ..default()
+            },
+            bevy::picking::hover::Hovered::default(),
+            TestId::new("tiny"),
+            ChildOf(probe),
+        ));
+        // A label in a box that is too narrow, clipped.
+        c.spawn((
+            Node {
+                width: Val::Px(30.0),
+                height: Val::Px(20.0),
+                overflow: Overflow::clip(),
+                ..default()
+            },
+            ChildOf(probe),
+        ))
+        .with_child((
+            Text::new("a label that does not fit"),
+            theme.text(prism_inspector::theme::TextRole::Body),
+            TextLayout {
+                linebreak: LineBreak::NoWrap,
+                ..default()
+            },
+            Node {
+                flex_shrink: 0.0,
+                ..default()
+            },
+        ));
+        // Two siblings on each other (a negative margin).
+        for _ in 0..2 {
+            c.spawn((
+                Node {
+                    width: Val::Px(40.0),
+                    height: Val::Px(40.0),
+                    margin: UiRect::right(Val::Px(-30.0)),
+                    ..default()
+                },
+                ChildOf(probe),
+            ));
+        }
+        probe
+    });
+    ui.wait_frames(4);
+    let found = layout::check(ui.world_mut(), probe, 24.0);
+    let kinds: Vec<_> = found.iter().map(|v| v.kind).collect();
+    assert!(kinds.contains(&layout::Kind::HitTarget), "{found:?}");
+    assert!(kinds.contains(&layout::Kind::ClippedText), "{found:?}");
+    assert!(kinds.contains(&layout::Kind::Overlap), "{found:?}");
+}

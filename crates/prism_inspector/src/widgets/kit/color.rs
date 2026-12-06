@@ -260,7 +260,7 @@ pub fn spawn_color_field(
     ));
     // The HDR chip, shown only above 1.
     let hdr = spawn_chip(commands, theme, head, ">1", ChipTone::Warn, None);
-    commands.entity(hdr).insert(Node {
+    commands.entity(hdr).try_insert(Node {
         display: Display::None,
         height: Val::Px(18.0),
         align_items: AlignItems::Center,
@@ -270,7 +270,7 @@ pub fn spawn_color_field(
         flex_shrink: 0.0,
         ..default()
     });
-    commands.entity(root).insert((
+    commands.entity(root).try_insert((
         ColorField {
             value,
             default: default_value,
@@ -321,7 +321,7 @@ pub(super) fn on_popup_change(
         return;
     };
     // Feathers expects the input to keep its own value (`color_input_self_update`).
-    commands.entity(ev.source).insert(ColorInputValue(ev.value));
+    commands.entity(ev.source).try_insert(ColorInputValue(ev.value));
     let value: LinearRgba = ev.value.into();
     if !same(f.value, value) || ev.is_final {
         f.value = value;
@@ -428,7 +428,7 @@ fn set_linear(world: &mut World, root: Entity, open: bool, value: LinearRgba) {
                 spec,
                 value.to_f32_array()[i],
             );
-            commands.entity(e).insert(ChannelPart {
+            commands.entity(e).try_insert(ChannelPart {
                 field: root,
                 index: i,
             });
@@ -780,7 +780,7 @@ pub(super) fn style(
         if let Ok(current) = swatches.get(f.swatch) {
             let want = linear_to_color(f.value);
             if current.0 != want && f.edit.is_none() {
-                commands.entity(f.swatch).insert(ColorInputValue(want));
+                commands.entity(f.swatch).try_insert(ColorInputValue(want));
             }
         }
         if let Ok((hovered, kids)) = hexes.get(f.hex) {
@@ -820,10 +820,10 @@ pub(super) fn style(
         }
         match (f.is_modified(), modified) {
             (true, false) => {
-                commands.entity(root).insert(Modified);
+                commands.entity(root).try_insert(Modified);
             }
             (false, true) => {
-                commands.entity(root).remove::<Modified>();
+                commands.entity(root).try_remove::<Modified>();
             }
             _ => {}
         }
@@ -857,7 +857,7 @@ pub(super) fn fit_swatches(
                     n.width = Val::Px(44.0);
                     n.min_width = Val::Px(44.0);
                     n.height = Val::Px(h);
-                    commands.entity(root).insert(SwatchFitted);
+                    commands.entity(root).try_insert(SwatchFitted);
                 }
                 continue;
             }
