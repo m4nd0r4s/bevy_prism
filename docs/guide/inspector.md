@@ -100,46 +100,56 @@ The inspector's look is one design system (`prism_inspector::theme`, `docs/ux-ov
 
 ### Materials
 
-The panel lists typed materials, dynamic ones and Bevy's `StandardMaterial`s. Each row shows the type and the file; a `*` marks unsaved edits.
+The panel is built on the **Details control set** (the same primitives as Particles, VFX and the graph's inspector, `widgets::kit`). From top to bottom: a filterable list, the header card, a search field with filter chips, and the fields in categories.
 
-For the selected material, each field has a widget based on its type:
+![Materials in the shell, a category open, modified fields](../ux/img/u4/materials_expanded.png)
 
-| Type | Widget |
+**The list.** A filter field (`Filter materials`) and chips `All`, `Surface`, `Standard` and `Modified` (each with its count) narrow a list of rows: an icon, the name, the file as a second line, a type badge and a dot when the material has unsaved edits. Two materials with the same name (four `StandardMaterial`s) are told apart by a number. The wheel scrolls the list when it has more than five rows; `Up` and `Down` on a focused row select the neighbor.
+
+**The header card.** The preview (96 px), the name, an `n modified` chip, the Rust type with the shading model, the file, and **one primary button in the pillar's amber** (the Materials accent; the VFX panel's is pink and the graph's violet, `kit::KitButton`): **Save** for a material with a file (gray while nothing is unsaved, `Cmd+S` named on it), **Save as…** for one made in code, and a second `Save as…` next to a plain Save. A `StandardMaterial` has no `.mat.ron` to save and says so. Over the preview there are three controls: a **mesh picker** (sphere, cube, plane, torus), **light presets** (Studio, Sun, Rim) and **bigger / smaller**; **dragging the preview orbits** the camera around the mesh. In the headless model these are `InspectorCommand::{PreviewScene, PreviewLight, PreviewOrbit}`.
+
+**Fields in categories.** Each field is a row `[reset ↺] label [control] [source dot]`. The categories come from the schema: `#[param(group = "Wind")]` puts a field (or a `#[texture(group = "Maps")]`) in a category of its own, in declaration order; without it a field goes by type (**Colors**, **Surface** for numbers, switches and choices, **Textures**), and the **Pipelines** are a collapsed category with an `ok`, `compiling` or `error` chip each (an error shows its first line under the row). A category is a header with a chevron, a count and a dot when something inside is modified; **a collapsed category is not spawned** (only its header exists), the ones with modified fields open on their own the first time, and what you open or close is remembered per object type (`.prism/ui.ron`). `Alt`+click opens one and closes the others.
+
+| Type | Control |
 |---|---|
-| `f32` with a range (`#[param(range = a..=b)]`) | slider |
-| `f32` without a range | numeric field |
-| color (and `vec4` with `ui = "color"`) | color picker (below) |
-| `vec2/3/4` | `vec_input` (x/y/z/w fields) |
-| `bool` | checkbox |
-| enum (`#[variant]` with a `GpuType` enum) | drop-down with the variant names |
-| `blend` | drop-down with the seven kinds; `Masked` also shows a cutoff slider |
-| texture | the path (read-only) |
+| `f32`, `u32`, `i32` | number field: drag scrubs, a click types (`2*pi`, `50%`, `90deg`), a faint fill when `#[param(range = a..=b)]` gives a range |
+| color (and `vec4` with `ui = "color"`) | color field (below) |
+| `vec2/3/4` | vector field (X, Y, Z, W with tinted ticks, a link toggle) |
+| `bool` | switch |
+| enum (`#[variant]` with a `GpuType` enum) | segmented control up to four options, else a drop-down |
+| `blend` | drop-down with the seven kinds, and a `cutoff` row that is enabled only while `Masked` |
+| texture | the path with a *Reveal* button (read-only) |
 
-The drop-downs are Feathers `FeathersSelect`s; their popup opens above the panels.
+- **Doc comments are tooltips.** The `///` comment of a field of a `#[derive(SurfaceMaterial)]` (or `ParticleModule`) struct reaches the schema (`MatSchema` and `FieldInfo` have `doc` and `group`) and shows as the field's tooltip, with the default and the shortcuts; the search field matches names, docs and categories.
+- **Modified fields.** A 2 px bar in the accent and a **reset arrow** show on a field that differs from what a reset goes back to (the inherited value, else the type's `Default`); the arrow's tooltip names the default, `Shift`+click resets the whole category, `Backspace` over a field resets it, and `Materials: Reset every modified field` is a command. The **dot** at the end of the row says where the value comes from: *from file* (blue), *inherited* (violet), *overridden* (amber: an inherited value you edited), *from code* (green), *default* (gray).
+- **Filters and favorites.** The chips under the search field are `All`, `Modified n`, `Favorites` and `Overrides`; `/` focuses the search field. Right click a field (or `Shift+F10` on it) for the field menu: copy, paste, reset, **add to favorites** (shown at the top and kept per object type in `UiPrefs`), copy the path, documentation. `Cmd+C` and `Cmd+V` over a field copy and paste its value as text (`1.5`, `(1, 0.5, 0)`, `#ff8800`).
+- **Undo** of a parameter edit is not in yet (U5, `UndoStack`); the field menu's *Reset to file value* is dimmed until it is.
 
-**Color picker.** A color param shows a small swatch, an editable hex field and a **linear** button.
-- Clicking the swatch opens the Feathers color popup (`FeathersColorInput`): a wheel, an R/G plane or an H/S plane, RGB and HSL sliders with numbers, alpha, a hex field and the recent colors. `Esc` or a click outside closes it. Edits go through `SetParam` like any other control, so the preview, the scene, "inherit" and Save / Save as work the same.
-- The hex field takes `#RGB`, `#RGBA`, `#RRGGBB` or `#RRGGBBAA` (the `#` is optional) and applies on `Enter` or when you leave the field; a hex without alpha keeps the current alpha, and a bad one goes back to the current color. `#RRGGBBAA` is shown only when alpha is not 1.
-- **linear** unfolds four unbounded number inputs (R, G, B, A) for precise values and **HDR values above 1** (an emissive of `5.0`).
-- **Color space.** Params are **linear**; the swatch, the popup and the hex field are **sRGB** (gamma-encoded), converted with the exact sRGB transfer function. The linear row shows the param's own values. The popup and the hex field cannot represent a value above 1 (the hex shows it clamped), so edit HDR values in the linear row; opening the popup or tabbing through the hex field never rewrites a value.
-- Feathers 0.20.1 has HSL (wheel and H/S plane), not HSV; the popup's mode (wheel, RGB or HSL) is remembered across pickers.
-- The panel does not rebuild itself while a color popup is open (the first edit would change the field's source tag and close it); it catches up when the popup closes.
-- In code: `bevy_prism::inspector::widgets::color_picker` (`spawn_color_picker`, the `ColorChange` event, `to_hex` / `parse_hex`). The linear number inputs carry `ParamWidget { part: Part::Channel(i) }`.
+![A tooltip with the field's doc](../ux/img/u4/materials_tooltip.png)
 
-**Preview.** Above the params, the selected material is drawn on a sphere (180 px). A camera of its own renders a UV sphere with one directional light on its own render layer (`PREVIEW_LAYER`, 30), into an image that a `ViewportNode` shows. The sphere holds the **same** material asset the panel edits, so a slider (or any `SetParam`) shows in the preview on the next frame. The scene is built the first time the Materials panel is open and its camera is inactive whenever that panel (or the inspector) is not visible, so it costs nothing otherwise. A material that cannot be previewed (a type not registered with `add_surface_material_asset`, or one that no longer exists) shows the reason instead. In the headless model: `InspectorCommand::PreviewMaterial(Some(id))` / `None`, and the `MaterialPreview` resource (camera, mesh, target image, status).
+![The field menu](../ux/img/u4/materials_menu.png)
 
-**2D materials** (`2d` feature, prism-0cz.43). `SurfaceMaterial2d`, `SpriteSurface` and the dynamic 2D material appear in the same list and are edited the same way (sliders, drop-downs, Save, Save as, Reset, `AssignMaterial`). Their detail pane has a "draws as 2D" (or "sprite") line instead of the lighting model, and the pipelines are `prism_material_<name>_2d` / `_sprite`. The preview scene is 3D, so for these the preview slot says "no preview for 2D materials" (a 2D preview is a v0.5.2 bead). Use `add_surface_material_2d_asset`, `add_sprite_surface_asset` and `DynamicSurfaceMaterial2dPlugin` (see the [2D guide](2d.md) §4); the types registered only with `add_surface_material_2d` are listed and editable, but have no file. The `material2d` example shows it: `cargo run -p bevy_prism --features 2d,inspector --example material2d`.
+**Color field.** A color param shows a swatch, the hex and a **linear** toggle (and an eyedropper whose sampler comes in U10).
+- Clicking the swatch opens the Feathers color popup (`FeathersColorInput`): a wheel, an R/G plane or an H/S plane, RGB and HSL sliders with numbers, alpha, a hex field and the recent colors. `Esc` or a click outside closes it. Edits go through `SetParam` like any other control, so the preview, the scene, the reset arrow and Save work the same.
+- Clicking the hex edits it (`#RGB`, `#RGBA`, `#RRGGBB` or `#RRGGBBAA`); `Enter` or leaving the field applies it, a bad one says why under the row and `Esc` reverts. Pasting a hex over the field sets the color.
+- **linear** unfolds four number fields (R, G, B, A) for precise values and **HDR values above 1** (an emissive of `5.0`; the hex then reads `5.00 · HDR` and a `>1` chip shows).
+- **Color space.** Params are **linear**; the swatch, the popup and the hex are **sRGB** (gamma-encoded), converted with the exact sRGB transfer function. The linear row shows the param's own values.
+- In code: `widgets::kit::{ColorField, spawn_color_field}`; the field sends `ColorChange` (so does the gradient editor's picker, `widgets::color_picker`, which stays until U11).
+
+**Preview.** A camera of its own renders the mesh with one directional light on its own render layer (`PREVIEW_LAYER`, 30), into an image that a `ViewportNode` shows. The mesh holds the **same** material asset the panel edits, so any `SetParam` shows in the preview on the next frame. The scene is built the first time the Materials panel is open and its camera is inactive whenever that panel (or the inspector) is not visible, so it costs nothing otherwise. A material that cannot be previewed (a type not registered with `add_surface_material_asset`, or one that no longer exists; a 2D material) shows a still tile and says why **under the card**, wrapped inside the zone. In the headless model: `InspectorCommand::PreviewMaterial(Some(id))` / `None`, and the `MaterialPreview` resource (camera, mesh, target image, status, scene, light, orbit).
+
+**In scripts and tests.** The controls are tagged with `ParamWidget { material, name, part }` and send the same messages as before: `ValueChange<f32>` (a number or the cutoff), `ValueChange<Vec4>`, `ColorChange`, `ValueChange<bool>` and `ValueChange<usize>` (an option of an enum or the blend), `Activate` on the `SaveButton`. Because a collapsed category does not spawn its rows, a script asks for a control with `panels::materials::param_widget(world, material, name, part)`, which opens every category when the control is not there yet (it answers on a later frame), or sends `InspectorUiCommand::Details(DetailsCommand::ExpandAll)`; `DetailsCommand::{Search, Filter, CollapseAll}` do the rest.
+
+**2D materials** (`2d` feature, prism-0cz.43). `SurfaceMaterial2d`, `SpriteSurface` and the dynamic 2D material appear in the same list and are edited the same way (sliders, drop-downs, Save, Save as, Reset, `AssignMaterial`). Their header card says "draws as 2D" (or "sprite") after the type instead of the lighting model, and the pipelines are `prism_material_<name>_2d` / `_sprite`. The preview scene is 3D, so for these the preview slot says "no preview for 2D materials" (a 2D preview is a v0.5.2 bead). Use `add_surface_material_2d_asset`, `add_sprite_surface_asset` and `DynamicSurfaceMaterial2dPlugin` (see the [2D guide](2d.md) §4); the types registered only with `add_surface_material_2d` are listed and editable, but have no file. The `material2d` example shows it: `cargo run -p bevy_prism --features 2d,inspector --example material2d`.
 
 Note: once opened, the preview adds a second `Camera3d` to the app (inactive when hidden). Systems that use `Single<&Camera>` should filter by their own marker, as the examples do.
-
-Next to each field is the source of the value: `file`, `inherited from <parent>`, `default` or `code`. The "inherit" button resets the field to the parent's value, or to the type's `Default`.
 
 **Save.**
 - On a material that came from a `.mat.ron`, the button uses save-back: only the changed lines are rewritten, and the comments are kept ([materials guide](materials.md)).
 - On a material created in code, the button is "Save as…" (decision P2). It opens a path dialog: the field starts at `materials/<name>_inspector.mat.ron`, you type the asset path (`.mat.ron` is added if missing), a line under it says whether the file is new or already exists (Save overwrites it), and Save / Cancel (or `Esc`) closes it. The new file has all the fields and the `type:`.
 - `StandardMaterial` is editable, but cannot be saved.
 
-The "pipelines" section shows the `prism_material_<name>_*` passes and the state of each one.
+The **Pipelines** category shows the `prism_material_<name>_*` passes and the state of each one.
 
 ### Compute
 
@@ -312,7 +322,16 @@ The panel lists the errors with source, owner and count:
 
 ### Particles
 
-The panel lists the registered `ParticleModule` types (`add_particle_module::<M>()` or `add_vfx_module::<M>()`) with their assets, and edits the selected asset **live**: every control writes the field by name into `Assets<M>`, so the next frame's simulation step bakes it into the module's params uniform (a uniform write, never a pipeline rebuild). Each field of the schema gets a widget by type: a slider for an `f32` with a range, a number input, the [color picker](#materials) for a `LinearRgba` (or a `vec4` with `ui = "color"`), a `vec_input`, and the two editors below. A checkbox sweeps a preview marker along `t` in them, as a particle ages. 
+The panel lists the registered `ParticleModule` types (`add_particle_module::<M>()` or `add_vfx_module::<M>()`) with their assets, and edits the selected asset **live**: every control writes the field by name into `Assets<M>`, so the next frame's simulation step bakes it into the module's params uniform (a uniform write, never a pipeline rebuild). It is the same **Details control set** as [Materials](#materials): a filterable list (`All`, `Unsaved`), a header card, a search field with filter chips, and the fields in categories.
+
+![The Particles panel](../ux/img/u4/particles_520.png)
+
+- **Categories** come from the module schema: `#[param(group = "Motion")]` (also on `#[curve]`, `#[gradient]` and `#[texture]`), else *Parameters* (numbers and vectors), *Colors*, *Over life* (curves and gradients) and *Textures*. Collapsed means not spawned.
+- **Controls** by type: a number field (a range draws the fill), the [color field](#materials), a vector field, a switch for a `bool`, and the two editors below for a curve and a gradient (inline, folded under their row until U11 makes them popovers). A struct or a vector curve is shown read-only (`Edited in the .vfx.ron`).
+- **Doc comments** on the module's fields are the tooltips (`FieldInfo::doc`), and `group` is `FieldInfo::group`.
+- **Reset arrows** go back to `M::default()` (a module registered with `add_particle_module_default`), for a curve too; the dot says *edited* (amber: unsaved edits or a value that differs from the default), *from file*, *default* or *from code*.
+- **The header card** has the module's name, an `n unsaved` chip, the type and shader, the file, a strip with the capacity and the live particles (`4,096 capacity · 1,203 live`, from `ParticleDiagnostics`), the primary **Save** or **Save as…** in the VFX pink (gray while nothing is unsaved) and a **Sweep marker** switch that moves a preview marker along `t` in every curve and gradient editor, as a particle ages.
+- **In scripts and tests** the controls carry `ParticleField { module, asset, name, part }` and send `ValueChange<f32>`, `ValueChange<Vec4>`, `ColorChange`, `ValueChange<bool>`, `CurveChange` and `GradientChange`; `panels::particles::particle_widget` opens the categories like `param_widget`.
 
 ![Curve editor](../img/v0.6.0/inspector_curve_editor.png)
 
@@ -339,7 +358,7 @@ BEVY_ASSET_ROOT=crates/bevy_prism PRISM_EXIT_AFTER=700 PRISM_INSPECTOR_CHECK=1 \
 
 **By-name access** (for the VFX panel and `.vfx.ron`): `#[derive(ParticleModule)]` generates `ParticleModule::fields()` (the schema: name, type, `#[param(range)]`), `get_field` and `set_field`, which share `MatType`/`MatValue` with materials, and `add_particle_module` registers the type in the `ParticleModuleRegistry` resource, whose `ModuleEntry` lists the assets and reads and writes a field of one by name without knowing `M`. It is in `prism_particles::fields`. The same schema is what `.vfx.ron` `type:` is typed against (V4): `ModuleEntry::of_default::<M>()` / `add_particle_module_default::<M>()` add `construct`, which builds a module of `M::default()` with fields set by name into a loader's context, `ParticleModuleRegistry::find_type` resolves a `type:` (name, Rust type name or path), and `FieldType::ron_syntax()` is the template a field is written with (the panel's "add field" and error messages). See the [VFX guide](vfx.md), section 21.
 
-**Save-back and "Save as".** A module of a `.vfx.ron` effect shows `*` in the list and the header when it differs from its file, with the fields named under the **Save** button; Save writes the effect's file (`prism_vfx::save::save_vfx`) and changes **only the lines that differ** from what the `inherits:` chain says: a value the file already has is rewritten in place, a missing one is added to the nearest struct, in the style of its neighbours, comments and order stay, the parent is never written, and a save with nothing to write does not touch the file. The same save writes the effect's **spawners** (the whole `spawn: [..]` list of an emitter that differs) and **parameter defaults** (`params: { "name": Float(..) }`), which the VFX panel edits (see there). A module built in code has no file: **Save as...** opens the path dialog and writes a new `.vfx.ron` with one emitter of that module and every field (`prism_vfx::save::save_module_as`; `inherits:` it from another effect, or add a spawner). The module must be registered with `add_vfx_module_data` (a `Default`). Writing the file makes the asset server reload the effect (with `hot_reload` on); the save records the hash of what it wrote, and a reload that brings back exactly that text is recognized as **our own echo**: an edit made while it was on its way is put back instead of being undone (`VfxSaves::{self_reloads, restored_fields}`). Any other reload is an external edit and wins, as before. The files go through `MatSaveStore`, the store of the materials' save-back, so a test points both at a temporary folder. Not saved: an effect's renderer settings and tracks (prism-9g0.55) and a code-built `Vfx` as a whole (prism-9g0.33.10, after v0.6.0).
+**Save-back and "Save as".** A module of a `.vfx.ron` effect shows a dot in the list and an `n unsaved` chip in the header card when it differs from its file, with the fields named under the **Save** button; Save writes the effect's file (`prism_vfx::save::save_vfx`) and changes **only the lines that differ** from what the `inherits:` chain says: a value the file already has is rewritten in place, a missing one is added to the nearest struct, in the style of its neighbours, comments and order stay, the parent is never written, and a save with nothing to write does not touch the file. The same save writes the effect's **spawners** (the whole `spawn: [..]` list of an emitter that differs) and **parameter defaults** (`params: { "name": Float(..) }`), which the VFX panel edits (see there). A module built in code has no file: **Save as…** opens the path dialog and writes a new `.vfx.ron` with one emitter of that module and every field (`prism_vfx::save::save_module_as`; `inherits:` it from another effect, or add a spawner). The module must be registered with `add_vfx_module_data` (a `Default`). Writing the file makes the asset server reload the effect (with `hot_reload` on); the save records the hash of what it wrote, and a reload that brings back exactly that text is recognized as **our own echo**: an edit made while it was on its way is put back instead of being undone (`VfxSaves::{self_reloads, restored_fields}`). Any other reload is an external edit and wins, as before. The files go through `MatSaveStore`, the store of the materials' save-back, so a test points both at a temporary folder. Not saved: an effect's renderer settings and tracks (prism-9g0.55) and a code-built `Vfx` as a whole (prism-9g0.33.10, after v0.6.0).
 
 **Used by.** Below the Save button, the effects, sets and entities that play the selected asset, with a button that selects the player in the VFX panel.
 

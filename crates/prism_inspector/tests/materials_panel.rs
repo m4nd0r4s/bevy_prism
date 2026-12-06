@@ -794,6 +794,7 @@ fn pictures() {
     ui.wait_frames(6);
     show(&mut ui, Panel::Particles);
     expand_all(&mut ui);
+    ui.move_to(Vec2::new(5.0, 5.0));
     ui.wait_frames(20);
     keep(&mut ui, "particles_520", zone(520.0));
     ui.world_mut().write_message(InspectorUiCommand::ZoneWidth(380.0));

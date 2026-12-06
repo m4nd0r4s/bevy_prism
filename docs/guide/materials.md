@@ -321,6 +321,18 @@ let rock: Handle<Rock> = asset_server.load("materials/rock.mat.ron");
 ( parent: "materials/rock.mat.ron", params: ( moss_amount: 0.9 ) )
 ```
 
+- **Inspector metadata on a field** (v0.8.0): `#[param(range = a..=b, ui = "slider", group = "Wind")]`. `range` and `ui` choose the control; **`group`** names the category the Details panel puts the field in (also `#[texture(group = "Maps")]`; without it a field goes by type: Colors, Surface, Textures; the groups keep their declaration order, `"Advanced"` goes last). The **`///` doc comment** of any field reaches the schema (`FieldSchema::doc`, and `FieldInfo::doc` for a `ParticleModule`) and is the field's tooltip. None of it changes a shader or a pipeline; `#[param(group = ..)]` is accepted by every derive that has a schema (`SurfaceMaterial`, `SurfaceMaterial2d`, `SpriteSurface`, `PostProcessMaterial`, `ParticleModule`) and refused by `Kernel`, whose params take no arguments.
+
+```rust
+#[derive(SurfaceMaterial, Asset, TypePath, Clone, Default)]
+#[material(shader = "materials/rock.wesl")]
+struct Rock {
+    /// How much moss grows on the upward faces. 0 is bare stone.
+    #[param(range = 0.0..=1.0, group = "Moss")] moss_amount: f32,
+    #[param] tint: LinearRgba,                // a color: the Colors category
+}
+```
+
 - `type:` accepts the material's short name (`"rock"`, the `#[material(name)]` or the name derived from the type) and the Rust path (`"game::Rock"`). **Prefer the short name**: it's portable; the Rust path (`TypePath`) changes if the type moves to another crate or module. "Save as" writes the Rust path; change it by hand if you want.
 - Sections are anonymous structs `( name: value )`, not maps `{ .. }`.
 - Missing fields come from the parent and, last, from the type's `Default`. An unknown field is an error with file:line:column and a "did you mean" hint. A `parent` cycle (`a → b → a`) fails the load with the chain in the message.

@@ -249,7 +249,9 @@ pub fn spawn_property_row(
     let line = commands
         .spawn((
             Node {
-                height: Val::Px(height),
+                // At least the field's height: a color field with its linear numbers open is two
+                // lines tall and the row grows with it instead of spilling over the next one.
+                min_height: Val::Px(height),
                 align_items: AlignItems::Center,
                 column_gap: Val::Px(8.0),
                 padding: UiRect::new(Val::Px(28.0), Val::Px(12.0), Val::Px(0.0), Val::Px(0.0)),

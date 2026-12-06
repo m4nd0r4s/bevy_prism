@@ -93,6 +93,33 @@ Verdict: [ ] pass [ ] meh [ ] fail. Notes: .....................................
 
 ---
 
+## U4 (available now): Materials and Particles on the Details control set
+
+```sh
+BEVY_ASSET_ROOT=crates/bevy_prism PRISM_INSPECTOR=Materials \
+  cargo run --release -p bevy_prism --example grass --features inspector
+BEVY_ASSET_ROOT=crates/bevy_prism PRISM_INSPECTOR=Particles \
+  cargo run --release -p bevy_prism --example vfx_inspector --features inspector
+```
+
+### 4.0.1 Fields, categories and reset
+
+Do: in Materials, open and close categories (and `Alt`+click one); scrub, type into and `Backspace` a field; watch the bar and the arrow appear on a modified field and click the arrow, then `Shift`+click it; right click a field and choose each entry; hover a label for its doc; type `/` and a word, then use the chips `Modified`, `Favorites`, `Overrides`; add a favorite and close and reopen the inspector; `Cmd+C` over one number and `Cmd+V` over another. Do the same in Particles with a curve row.
+
+Pass looks like: a closed category costs nothing (no stutter on opening Materials), a scrub never jumps back, the dot colors read at a glance (blue file, green code, amber edited), the tooltip appears after half a second and never covers its field, `/` focuses the search at once, and the filter keeps your place.
+
+Verdict: [ ] pass [ ] meh [ ] fail. Notes: ........................................
+
+### 4.0.2 The header card and the preview
+
+Do: drag the preview to orbit it (slowly, fast, past the poles), pick each mesh and each light from the two small menus, click bigger and smaller; press Save while nothing is dirty and after an edit; narrow the zone to 360 px and look at the card, the list and a long error under the card.
+
+Pass looks like: the orbit follows the pointer with no lag, the camera never flips over the poles, the amber Save is gray until there is something to save, nothing runs off the zone's edge and a long message wraps.
+
+Verdict: [ ] pass [ ] meh [ ] fail. Notes: ........................................
+
+---
+
 ## Checkpoint 1: end of U6 (node editor I: canvas and nodes)
 
 *(available from U6)* The canvas feel items. Use the graph editor with a graph open:

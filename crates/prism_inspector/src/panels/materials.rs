@@ -956,6 +956,28 @@ fn build_card(
             (None, None, Some(6.0), Some(6.0)),
             Tooltip::new("Preview light").body("Studio, Sun or Rim."),
         );
+    } else if matches!(&preview.status, PreviewStatus::Unsupported(_))
+        && preview.material == Some(m.id)
+    {
+        // No preview for this material: a still tile with the reason in the note below, not a
+        // shimmering skeleton that promises one.
+        commands
+            .spawn((
+                Node {
+                    width: Val::Percent(100.0),
+                    height: Val::Percent(100.0),
+                    align_items: AlignItems::Center,
+                    justify_content: JustifyContent::Center,
+                    ..default()
+                },
+                ChildOf(boxed),
+            ))
+            .with_child((
+                Text::new(Icon::EyeOff.glyph().to_string()),
+                theme.icon(24.0),
+                ICON_LINE_HEIGHT,
+                TextColor(theme.color(token::TEXT_DISABLED)),
+            ));
     } else {
         spawn_skeleton(
             commands,
