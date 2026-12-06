@@ -4,6 +4,8 @@ All notable changes to Prism. The format follows [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+## [0.7.0] — Shader graph
+
 > **Phase 6, the shader graph (v0.7.0).** Build a material, a light model, a post effect or a particle module **without writing WESL** and get the same WESL, the same pipelines and the same cost: a `.pgraph` file (canonical RON), a pure compiler to the user module of the existing contracts (no new derive, no interpreter), 328 nodes (every function of the WESL libraries, and your own with `/// @node`), subgraphs, light models authored as nodes, the materials-as-data it needed, a node editor in the inspector with per-node thumbnails, and **Convert to code** and **Publish as node**. The sessions G0 to G9 are the entries under "Added"; the design and what each changed is in [`docs/shader-graph-proposal.md`](docs/shader-graph-proposal.md) ("Deviations (G0)" to "(G9)" and the "Milestone summary"), the guide in [`docs/guide/shader-graph.md`](docs/guide/shader-graph.md). This section becomes `[0.7.0] — Shader graph` when the milestone is tagged.
 
 ### Showcase
