@@ -687,11 +687,11 @@ pub fn text_of(world: &World, e: Entity) -> String {
     let mut out = Vec::new();
     let mut stack = vec![e];
     while let Some(n) = stack.pop() {
-        if n != e {
-            if let Some(s) = own(world, n) {
-                out.push(s);
-                continue;
-            }
+        if n != e
+            && let Some(s) = own(world, n)
+        {
+            out.push(s);
+            continue;
         }
         if let Some(ch) = world.get::<Children>(n) {
             stack.extend(ch.iter().rev());

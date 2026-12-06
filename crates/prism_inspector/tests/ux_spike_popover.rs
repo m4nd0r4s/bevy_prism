@@ -17,6 +17,7 @@ use prism_inspector::testing::{Crop, TestId, UiConfig, UiDriver, input};
 const WINDOW: Vec2 = Vec2::new(640.0, 400.0);
 const FRAME_MS: u32 = 50;
 
+#[allow(clippy::too_many_arguments)]
 fn button(
     commands: &mut Commands,
     stage: Entity,

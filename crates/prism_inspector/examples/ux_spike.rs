@@ -376,12 +376,14 @@ fn spawn_wires(
 
 // ---- the bench script -------------------------------------------------------------------------
 
+type EachFn = Box<dyn Fn(&mut World, u32) + Send + Sync>;
+
 enum Step {
     Wait(u32),
     Do(Box<dyn Fn(&mut World) + Send + Sync>),
     Measure(String, u32),
     /// Measure while calling the closure every frame (with the frame index).
-    Each(String, u32, Box<dyn Fn(&mut World, u32) + Send + Sync>),
+    Each(String, u32, EachFn),
     Exit,
 }
 
@@ -389,7 +391,7 @@ enum Step {
 struct Script {
     steps: VecDeque<Step>,
     wait: u32,
-    each: Option<(String, u32, u32, Box<dyn Fn(&mut World, u32) + Send + Sync>)>,
+    each: Option<(String, u32, u32, EachFn)>,
     started: bool,
 }
 

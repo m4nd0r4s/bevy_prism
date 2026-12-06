@@ -68,7 +68,9 @@ fn rig(name: &str, dpr: f32, size: Vec2) -> Option<UiDriver> {
 /// How many pixels of the crop differ from the stage color by more than a few levels.
 fn lit(img: &Rgba8Image) -> usize {
     img.data
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .filter(|p| (0..3).any(|c| p[c].abs_diff(BG[c]) > 24))
         .count()
 }

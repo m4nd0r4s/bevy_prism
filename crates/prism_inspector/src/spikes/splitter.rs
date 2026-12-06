@@ -40,7 +40,7 @@ const HOT: Color = Color::srgb(0.655, 0.545, 0.98);
 
 /// Spawns the handle as a child of `parent` (a row that holds the zone and the handle).
 pub fn spawn_splitter(commands: &mut Commands, parent: Entity, splitter: Splitter) -> Entity {
-    let handle = commands
+    commands
         .spawn((
             Node {
                 width: Val::Px(HANDLE_W),
@@ -69,15 +69,14 @@ pub fn spawn_splitter(commands: &mut Commands, parent: Entity, splitter: Splitte
             |out: On<PointerOut>,
              mut bg: Query<&mut BackgroundColor>,
              drags: Query<&DragOrigin>| {
-                if let Ok(mut bg) = bg.get_mut(out.entity) {
-                    if !drags.contains(out.entity) {
-                        bg.0 = IDLE;
-                    }
+                if let Ok(mut bg) = bg.get_mut(out.entity)
+                    && !drags.contains(out.entity)
+                {
+                    bg.0 = IDLE;
                 }
             },
         )
-        .id();
-    handle
+        .id()
 }
 
 fn px(v: Val) -> f32 {
@@ -146,10 +145,10 @@ fn reset_on_double_click(
     if click.count < 2 {
         return;
     }
-    if let Ok(s) = handles.get(click.entity) {
-        if let Ok(mut zone) = nodes.get_mut(s.zone) {
-            zone.width = Val::Px(s.default);
-        }
+    if let Ok(s) = handles.get(click.entity)
+        && let Ok(mut zone) = nodes.get_mut(s.zone)
+    {
+        zone.width = Val::Px(s.default);
     }
 }
 

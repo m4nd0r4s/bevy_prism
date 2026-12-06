@@ -24,7 +24,28 @@ use bevy_prism::inspector_core::graph::{GraphEditor, NodesPanelCommand};
 use prism_nodes::{Graph, Kind, Lit, Node, Op, Wire};
 
 pub fn enabled() -> bool {
-    std::env::var("PRISM_GRAPH_BENCH").is_ok_and(|v| v == "1") || preview_enabled()
+    std::env::var("PRISM_GRAPH_BENCH").is_ok_and(|v| v == "1") || ui_enabled() || preview_enabled()
+}
+
+/// `PRISM_UI_BENCH=1`: the UI baselines of the UX overhaul (`docs/ux-overhaul-proposal.md` §7.1).
+/// In the graph editor it is the canvas program above (200 nodes idle, panning, zooming) plus the
+/// node palette's entities and its first frame; the other panels are measured by `ui_bench.rs`
+/// (`grass`, `vfx_inspector`) and the thumbnails by `PRISM_PREVIEW_BENCH=1`.
+pub fn ui_enabled() -> bool {
+    std::env::var("PRISM_UI_BENCH").is_ok_and(|v| v == "1")
+}
+
+/// The entities under `root` (itself included).
+fn subtree(world: &World, root: Entity) -> usize {
+    let mut n = 0;
+    let mut stack = vec![root];
+    while let Some(e) = stack.pop() {
+        n += 1;
+        if let Some(ch) = world.get::<Children>(e) {
+            stack.extend(ch.iter());
+        }
+    }
+    n
 }
 
 /// `PRISM_PREVIEW_BENCH=1`: the thumbnails' cost (proposal §4.6, session G7) instead of the canvas's.
@@ -170,8 +191,14 @@ fn counts(world: &mut World, label: &str) {
         world.query::<&bevy_prism::inspector::widgets::node_canvas::NodeView>().iter(world).count();
     let wires =
         world.query::<&bevy_prism::inspector::widgets::node_canvas::WireView>().iter(world).count();
+    // Where the entities are: observers (Feathers puts several on every widget), text, editable
+    // text (the number inputs), images (thumbnails, icons) and plain UI nodes.
+    let observers = world.query::<&bevy::ecs::observer::Observer>().iter(world).count();
+    let texts = world.query::<&Text>().iter(world).count();
+    let editable = world.query::<&bevy::text::EditableText>().iter(world).count();
+    let images = world.query::<&ImageNode>().iter(world).count();
     println!(
-        "RESULT {label}: entities {total}, ui nodes {nodes}, node boxes {boxes}, wire nodes {wires}"
+        "RESULT {label}: entities {total}, ui nodes {nodes}, node boxes {boxes}, wire nodes {wires} | observers {observers}, Text {texts}, EditableText {editable}, ImageNode {images}"
     );
 }
 
@@ -239,6 +266,63 @@ fn program() -> VecDeque<Step> {
     })));
     s.push_back(Wait(30));
     s.push_back(Measure("canvas closed again (graph still open)".into(), 240));
+    if ui_enabled() {
+        // The node palette (a `FeathersTextInput` over a virtual table of 10 rows): the baseline of
+        // the command palette and quick-add rows of §7.1.
+        s.push_back(Do(Box::new(|w| {
+            w.write_message(NodesUiCommand::OpenCanvas);
+        })));
+        s.push_back(Wait(30));
+        s.push_back(Do(Box::new(|w| {
+            let palette =
+                w.resource::<NodesUi>().overlay.map(|o| o.canvas.palette).expect("canvas");
+            let n = subtree(w, palette);
+            println!(
+                "RESULT palette closed: {n} entities in its tree (spawned once with the canvas)"
+            );
+            if let Some(mut p) =
+                w.get_mut::<bevy_prism::inspector::widgets::node_canvas::Palette>(palette)
+            {
+                p.open_at(bevy_prism::inspector::widgets::node_canvas::PaletteRequest {
+                    at: Vec2::ZERO,
+                    view: Vec2::new(60.0, 60.0),
+                    from: None,
+                    ty: None,
+                });
+            }
+        })));
+        s.push_back(Measure(
+            "palette: the frame that opens it (main-world ms of that one frame)".into(),
+            1,
+        ));
+        s.push_back(Wait(20));
+        s.push_back(Do(Box::new(|w| {
+            let palette =
+                w.resource::<NodesUi>().overlay.map(|o| o.canvas.palette).expect("canvas");
+            let n = subtree(w, palette);
+            let hits = w
+                .get::<bevy_prism::inspector::widgets::node_canvas::Palette>(palette)
+                .map_or(0, |p| p.hits.len());
+            println!("RESULT palette open: {n} entities in its tree, {hits} entries searched");
+            // The matcher alone: `edit::search` over the palette's own entries.
+            if let Some(p) = w.get::<bevy_prism::inspector::widgets::node_canvas::Palette>(palette) {
+                for q in ["", "mul", "noise fbm", "texture sample"] {
+                    let t = std::time::Instant::now();
+                    let mut found = 0;
+                    for _ in 0..200 {
+                        found = prism_nodes::edit::search(&p.items, q, None).len();
+                    }
+                    let us = t.elapsed().as_secs_f64() * 1e6 / 200.0;
+                    println!(
+                        "RESULT fuzzy: `{q}` over {} entries: {us:.0} us per search ({found} hits), {:.2} ms scaled to 2,000 entries",
+                        p.items.len(),
+                        us / 1000.0 * 2000.0 / p.items.len() as f64
+                    );
+                }
+            }
+        })));
+        s.push_back(Measure("palette open, idle".into(), 240));
+    }
     s.push_back(Exit);
     s
 }

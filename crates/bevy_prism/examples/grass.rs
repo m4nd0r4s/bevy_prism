@@ -50,6 +50,10 @@ use bevy_prism::prelude::*;
 #[cfg(feature = "inspector")]
 #[path = "support/grass_inspector.rs"]
 mod grass_inspector;
+// The UI baselines of the UX overhaul (`PRISM_UI_BENCH=1`, in `--release`).
+#[cfg(feature = "inspector")]
+#[path = "support/ui_bench.rs"]
+mod ui_bench;
 
 /// Blades: a jittered 1000×1000 grid.
 const GRID: u32 = 1000;
@@ -230,6 +234,8 @@ fn main() -> AppExit {
             primary_window: Some(Window {
                 title: "Prism — grass (1M blades)".into(),
                 resolution: (1280, 720).into(),
+                #[cfg(feature = "inspector")]
+                present_mode: ui_bench::present_mode(),
                 ..default()
             }),
             ..default()
@@ -261,6 +267,22 @@ fn main() -> AppExit {
     #[cfg(feature = "inspector")]
     app.insert_resource(grass_inspector::InspectorScript::from_env())
         .add_systems(Update, inspector_script.after(verify));
+    #[cfg(feature = "inspector")]
+    if ui_bench::enabled() {
+        use bevy_prism::inspector::Panel;
+        ui_bench::install(
+            &mut app,
+            &[
+                Panel::Materials,
+                Panel::Compute,
+                Panel::Buffers,
+                Panel::Textures,
+                Panel::Graph,
+                Panel::Errors,
+                Panel::Nodes,
+            ],
+        );
+    }
     app.insert_resource(record_preset());
     app.run()
 }

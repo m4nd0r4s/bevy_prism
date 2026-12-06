@@ -99,15 +99,19 @@ fn rig() -> Option<UiDriver> {
 /// How many pixels differ between two crops by more than a few levels.
 fn changed(a: &Rgba8Image, b: &Rgba8Image) -> usize {
     a.data
-        .chunks_exact(4)
-        .zip(b.data.chunks_exact(4))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(b.data.as_chunks::<4>().0.iter())
         .filter(|(p, q)| (0..3).any(|i| p[i].abs_diff(q[i]) > 24))
         .count()
 }
 
 fn lit(a: &Rgba8Image) -> usize {
     a.data
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .filter(|p| (0..3).any(|i| p[i].abs_diff([0x16u8, 0x18, 0x1d][i]) > 40))
         .count()
 }

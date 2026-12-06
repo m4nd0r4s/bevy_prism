@@ -115,6 +115,11 @@ pub const RIGHT: Vec3 = Vec3::new(3.2, 0.0, 0.0);
 /// The camera.
 pub const CAMERA: Vec3 = Vec3::new(0.0, 2.6, 11.0);
 
+// The UI baselines of the UX overhaul (`PRISM_UI_BENCH=1`, in `--release`).
+#[cfg(feature = "inspector")]
+#[path = "support/ui_bench.rs"]
+mod ui_bench;
+
 fn main() -> AppExit {
     let mut app = App::new();
     fixed_step_under_check(&mut app, Duration::from_secs_f64(1.0 / 60.0));
@@ -123,6 +128,8 @@ fn main() -> AppExit {
             primary_window: Some(Window {
                 title: "Prism: the VFX panel".into(),
                 resolution: (1280, 800).into(),
+                #[cfg(feature = "inspector")]
+                present_mode: ui_bench::present_mode(),
                 ..default()
             }),
             ..default()
@@ -139,6 +146,11 @@ fn main() -> AppExit {
     #[cfg(feature = "inspector")]
     app.insert_resource(script::InspectorScript::from_env())
         .add_systems(Update, inspector_script.after(verify));
+    #[cfg(feature = "inspector")]
+    if ui_bench::enabled() {
+        use bevy_prism::inspector::Panel;
+        ui_bench::install(&mut app, &[Panel::Particles, Panel::Vfx]);
+    }
     app.run()
 }
 

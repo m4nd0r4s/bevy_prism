@@ -351,6 +351,7 @@ fn menu_positions() -> Vec<PopoverPlacement> {
     v
 }
 
+#[allow(clippy::too_many_arguments)]
 fn open_context_menu(
     mut press: On<PointerPress>,
     specs: Query<&ContextMenuSpec>,
