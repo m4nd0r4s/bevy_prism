@@ -54,12 +54,12 @@ use bevy::picking::PickingSettings;
 use bevy::picking::hover::HoverMap;
 use bevy::picking::pointer::{Location, PointerAction, PointerButton, PointerId, PointerInput};
 use bevy::prelude::*;
-use bevy::render::render_resource::TextureFormat;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use bevy::text::EditableText;
 use bevy::time::TimeUpdateStrategy;
 use bevy::ui::{ComputedNode, IsDefaultUiCamera, UiGlobalTransform, UiScale};
 use bevy::window::{CursorIcon, PrimaryWindow, SystemCursorIcon};
+use prism_gpu::TextureFormat;
 use prism_test::{GpuTestContext, Rgba8Image, Tolerance};
 
 /// A stable name for a control (`"materials.rock.moss_amount"`): tests and the command palette
