@@ -32,6 +32,7 @@
 
 pub mod command;
 pub mod errors;
+pub mod fuzzy;
 pub mod graph;
 pub mod history;
 pub mod layout;

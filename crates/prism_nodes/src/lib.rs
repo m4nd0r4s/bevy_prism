@@ -44,6 +44,7 @@ pub mod diag;
 pub mod edit;
 pub mod export;
 pub mod fragment;
+pub mod fuzzy;
 pub mod host;
 pub mod library;
 pub mod lit;

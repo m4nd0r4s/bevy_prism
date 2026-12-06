@@ -951,70 +951,17 @@ pub fn node_for_op(graph: &Graph, op: Op, label: Option<String>, at: (f32, f32))
     n
 }
 
-/// Fuzzy score of `query` against one field: higher is better, `None` if it does not match.
-/// A prefix of a word beats a substring, which beats letters in order.
-fn field_score(query: &str, field: &str) -> Option<i32> {
-    let f = field.to_ascii_lowercase();
-    if f == query {
-        return Some(1000);
-    }
-    if f.starts_with(query) {
-        return Some(800 - f.len() as i32);
-    }
-    if f.split(|c: char| !c.is_alphanumeric())
-        .any(|w| w.starts_with(query))
-    {
-        return Some(600 - f.len() as i32);
-    }
-    if let Some(i) = f.find(query) {
-        return Some(400 - i as i32);
-    }
-    // Letters in order, with a penalty per gap.
-    let mut it = f.chars().enumerate();
-    let mut last: Option<usize> = None;
-    let mut gaps = 0;
-    for q in query.chars() {
-        let (i, _) = it.find(|(_, c)| *c == q)?;
-        if let Some(l) = last
-            && i > l + 1
-        {
-            gaps += 1;
-        }
-        last = Some(i);
-    }
-    Some(200 - 20 * gaps)
-}
-
 /// The score of `item` for `query`: every whitespace-separated word must match the title, the
 /// category, the keywords or the description (in that order of weight). `Some(0)` for an empty
-/// query.
+/// query. The matcher is [`crate::fuzzy`], shared with the command palette.
 pub fn search_score(item: &PaletteItem, query: &str) -> Option<i32> {
-    let q = query.trim().to_ascii_lowercase();
-    if q.is_empty() {
-        return Some(0);
-    }
-    let mut total = 0;
-    for word in q.split_whitespace() {
-        let best = [
-            field_score(word, &item.title).map(|s| s * 4),
-            field_score(word, &item.category).map(|s| s * 2),
-            item.keywords
-                .split(',')
-                .filter_map(|k| field_score(word, k.trim()))
-                .max()
-                .map(|s| s * 3),
-            // The description only by substring: letters in order would match everything.
-            item.description
-                .to_ascii_lowercase()
-                .contains(word)
-                .then_some(100),
-        ]
-        .into_iter()
-        .flatten()
-        .max()?;
-        total += best;
-    }
-    Some(total)
+    crate::fuzzy::score_fields(
+        &item.title,
+        &item.category,
+        &item.keywords,
+        &item.description,
+        query,
+    )
 }
 
 /// The entries of `items` that match `query` (and, with `accepts`, have an input port a wire of
