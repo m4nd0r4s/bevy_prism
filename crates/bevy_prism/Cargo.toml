@@ -140,6 +140,12 @@ required-features = ["assets"]
 name = "four_styles"
 required-features = ["inspector"]
 
+# Showcase (prism-cdw.11): five shader-graph materials on five pedestals (hologram, force field, glass,
+# ice, lava), their graphs and their converted code.
+[[example]]
+name = "material_zoo"
+required-features = ["assets"]
+
 # Phase 6: the post target: a typed `PostProcessMaterial` whose `post()` is a graph.
 [[example]]
 name = "graph_post"
