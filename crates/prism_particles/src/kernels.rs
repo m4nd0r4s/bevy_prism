@@ -483,6 +483,7 @@ pub fn user_module_path(asset_path: &str) -> String {
         let p = rest
             .strip_suffix(".wesl")
             .or_else(|| rest.strip_suffix(".wgsl"))
+            .or_else(|| rest.strip_suffix(".pgraph"))
             .unwrap_or(rest);
         return p
             .split('/')
@@ -494,6 +495,8 @@ pub fn user_module_path(asset_path: &str) -> String {
     let p = p
         .strip_suffix(".wesl")
         .or_else(|| p.strip_suffix(".wgsl"))
+        // A shader graph (`.pgraph`) is a shader source, imported like a `.wesl`.
+        .or_else(|| p.strip_suffix(".pgraph"))
         .unwrap_or(p);
     let parts: Vec<&str> = p.split('/').filter(|s| !s.is_empty()).collect();
     format!("package::{}", parts.join("::"))

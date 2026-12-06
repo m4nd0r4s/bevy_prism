@@ -79,8 +79,9 @@ pub use dynamic2d::{
 pub use error::MatError;
 #[cfg(feature = "graph")]
 pub use graph::{
-    GraphDiagnostics, GraphRegistry, LibraryProblem, NodeLibrary, NodeLibrarySettings,
-    NodesSidecar, PgraphPlugin, RescanNodeRoots, library_problems, reseed_material, swap_materials,
+    GraphDiagnostics, GraphHosts, GraphRegistry, LibraryProblem, NodeLibrary, NodeLibrarySettings,
+    NodesSidecar, PgraphPlugin, RescanNodeRoots, host_from_schema, host_ty, library_problems,
+    reseed_material, swap_materials,
 };
 pub use hot::{
     HotReloadSettings, HotReloadStats, LoadLog, MatHotReloadPlugin, MaterialReloaded,

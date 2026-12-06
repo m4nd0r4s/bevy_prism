@@ -17,6 +17,8 @@ prism_material.workspace = true
 prism_debug.workspace = true
 # Phase 4: `.mat.ron`, dynamic material and save-back (`assets` feature, default).
 prism_asset = { workspace = true, optional = true }
+# The shader graph (`graph` feature, on with `assets`): the particle modules as hosts of graphs.
+prism_nodes = { workspace = true, optional = true }
 # Phase 4: inspector (UI-less model + Feathers panels; `inspector` feature).
 prism_inspector_core = { workspace = true, optional = true }
 prism_inspector = { workspace = true, optional = true }
@@ -31,7 +33,7 @@ default = ["assets", "vfx"]
 assets = ["dep:prism_asset", "graph"]
 # The shader graph (`prism_nodes`, `docs/shader-graph-proposal.md`): `.pgraph` as a shader and as a
 # dynamic material, `graph:` in `.mat.ron`. On with `assets`.
-graph = ["dep:prism_asset", "prism_asset/graph"]
+graph = ["dep:prism_asset", "prism_asset/graph", "dep:prism_nodes"]
 # GPU particles (`prism_particles` and `prism_vfx`, `docs/phase-5-design.md` §5 and
 # `docs/vfx-particles-proposal.md`; decision P8: on by default, it only uses compute + instances).
 vfx = ["dep:prism_vfx", "dep:prism_particles"]
@@ -130,6 +132,17 @@ required-features = ["assets"]
 # one, and the plain standard-light graph against `Lit`.
 [[example]]
 name = "graph_lights"
+required-features = ["assets"]
+
+# Phase 6: the post target: a typed `PostProcessMaterial` whose `post()` is a graph.
+[[example]]
+name = "graph_post"
+required-features = ["assets"]
+
+# Phase 6: the particle target: a typed `ParticleModule` whose `spawn()` and `update()` are a
+# graph (embers with a curve and a gradient).
+[[example]]
+name = "graph_particles"
 required-features = ["assets"]
 
 # Phase 5: 2D materials and sprites.

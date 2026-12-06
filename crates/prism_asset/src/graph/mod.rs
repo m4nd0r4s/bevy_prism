@@ -28,6 +28,7 @@
 //! and is mapped to a node through the source map into [`GraphDiagnostics`]; naga's validation
 //! errors only name the function, so every type error comes from the compiler's own pass.
 
+mod hosts;
 mod layout;
 mod library;
 mod loader;
@@ -36,6 +37,7 @@ mod reseed;
 mod store;
 mod systems;
 
+pub use hosts::{GraphHosts, host_from_schema, host_ty};
 pub use library::{
     LibraryProblem, NodeLibrary, NodeLibrarySettings, NodesSidecar, NodesSidecarLoader,
     RescanNodeRoots, library_problems, user_module, user_module_file,
@@ -86,10 +88,20 @@ impl Plugin for PgraphPlugin {
         if let Some(extra) = &self.library {
             library.insert_all(extra);
         }
+        // What the other plugins registered before this one (the particle block library): a typed
+        // host that names a graph loads it when it is registered, before `finish` runs.
+        if let Some(modules) = app.world().get_resource::<GeneratedModules>() {
+            library::scan_registered(
+                &library,
+                modules,
+                app.world().get_resource::<NodeSidecars>(),
+            );
+        }
         app.world_mut()
             .get_resource_or_init::<GeneratedShaders>()
             .flag_extension("pgraph");
         app.init_resource::<GraphDiagnostics>()
+            .init_resource::<GraphHosts>()
             .init_resource::<NodeLibrarySettings>()
             .init_resource::<library::RootFiles>()
             .init_resource::<library::RootHandles>()
@@ -122,7 +134,10 @@ impl Plugin for PgraphPlugin {
                 (
                     systems::raise_graph_diagnostics,
                     systems::raise_library_problems,
+                    hosts::sync_post_hosts,
+                    hosts::check_graph_hosts,
                 )
+                    .chain()
                     .after(bevy::asset::AssetEventSystems),
             )
             .add_systems(Last, systems::map_shader_errors);

@@ -20,6 +20,11 @@ pub struct Seen {
     pub nodes: Arc<HashMap<String, Src>>,
     /// `Compiled::key` of the last successful compile.
     pub key: u64,
+    /// The graph of the last successful compile (what the host check reads).
+    pub graph: Option<Arc<Graph>>,
+    /// Counts the successful compiles of the file (a load or an editor's edit): what a check that
+    /// follows the file compares.
+    pub version: u64,
     /// The generated user module.
     pub wesl: Arc<str>,
     /// Times the file was compiled by the `Shader` loader (successfully or not).
@@ -80,6 +85,8 @@ impl GraphRegistry {
                 s.nodes = Arc::new(graph.nodes.iter().map(|n| (n.id.clone(), n.src)).collect());
                 s.key = compiled.key;
                 s.wesl = compiled.wesl.as_str().into();
+                s.graph = Some(Arc::new(graph.clone()));
+                s.version += 1;
             }
             i.compiled.push((path.to_string(), diags));
         });
@@ -104,6 +111,8 @@ impl GraphRegistry {
                 s.nodes = Arc::new(graph.nodes.iter().map(|n| (n.id.clone(), n.src)).collect());
                 s.key = compiled.key;
                 s.wesl = compiled.wesl.as_str().into();
+                s.graph = Some(Arc::new(graph.clone()));
+                s.version += 1;
             }
             i.compiled.push((path.to_string(), diags));
         });
@@ -125,6 +134,20 @@ impl GraphRegistry {
                 i.compiled.push((path.to_string(), diags));
             }
         });
+    }
+
+    /// The graphs that name a typed host (`host: Some(..)`), by file, as last compiled.
+    pub(crate) fn hosted(&self) -> Vec<(String, Seen)> {
+        self.with(|i| {
+            let mut v: Vec<(String, Seen)> = i
+                .seen
+                .iter()
+                .filter(|(_, s)| s.graph.as_ref().is_some_and(|g| g.host.is_some()))
+                .map(|(k, s)| (k.clone(), s.clone()))
+                .collect();
+            v.sort_by(|a, b| a.0.cmp(&b.0));
+            v
+        })
     }
 
     pub(crate) fn take_compiled(&self) -> Vec<(String, Vec<GraphDiagnostic>)> {

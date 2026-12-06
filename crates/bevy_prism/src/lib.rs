@@ -40,6 +40,9 @@ mod headless;
 #[doc = include_str!("../../../docs/guide/contracts.md")]
 struct ContractsGuide;
 
+#[cfg(all(feature = "vfx", feature = "graph"))]
+mod graph_hosts;
+
 pub use headless::PrismHeadlessPlugin;
 
 /// Materials as data: `.mat.ron`, `DynamicSurfaceMaterial`, save-back (`assets` feature).
@@ -104,6 +107,9 @@ impl PluginGroup for PrismPlugins {
             .add(prism_material::PrismMaterialPlugin);
         #[cfg(feature = "vfx")]
         let g = g.add(prism_vfx::PrismVfxPlugin);
+        // The particle modules a `kind: Particle` graph can be written for.
+        #[cfg(all(feature = "vfx", feature = "graph"))]
+        let g = g.add(graph_hosts::PrismGraphHostsPlugin);
         // `inspector` feature: panels (F12), error overlay and view mode cycling (F5).
         #[cfg(feature = "inspector")]
         let g = g.add(prism_inspector::InspectorPlugin);

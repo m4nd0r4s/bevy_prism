@@ -21,7 +21,7 @@ fn spawn(in: SpawnInput) -> Particle {
 
 fn update(in: UpdateInput, p: Particle) -> Particle {
     var q = p;
-    let curl = curl_noise(p.pos * 0.5, in.time);
+    let curl = curl_noise((p.pos - in.origin) * 0.5, in.time);
     let glow = graph_embers::color_over_life(life01(p));
     let shrink = graph_embers::size_over_life(life01(p));
     q.vel = drag(p.vel + curl * graph_embers::params.sway * in.dt, 0.4, in.dt);

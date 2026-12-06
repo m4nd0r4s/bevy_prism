@@ -83,7 +83,7 @@ impl GraphSeed {
                 prism_nodes::Kind::Subgraph { .. } => {
                     format!("a graph uses it as a `Subgraph(\"{path}\")` node")
                 }
-                _ => "post and particle graphs are typed-host targets (session G8)".to_string(),
+                _ => "a post effect or a particle module is a typed host: use the graph as its shader (`#[post(shader = \"..\")]`, `#[particles(shader = \"..\")]`)".to_string(),
             };
             return Err(MatError::Other(format!(
                 "{path}: a `kind: {}` graph is not a material: {how}",
@@ -252,6 +252,17 @@ impl GraphSeed {
                 }
                 Property::Global { name, .. } => {
                     seed.globals.push(name.clone());
+                }
+                // Curves and gradients are the tables of a particle module: a surface graph has
+                // none (the compiler reports it where it is read).
+                Property::Curve { name, src, .. } | Property::Gradient { name, src } => {
+                    return Err(at(
+                        path,
+                        *src,
+                        format!(
+                            "`{name}` is a particle table: a material has no curves or gradients"
+                        ),
+                    ));
                 }
             }
         }
