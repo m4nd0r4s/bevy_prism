@@ -1,7 +1,8 @@
 //! The inspector UI in Feathers (`docs/phase-4-design.md` §5.2–5.4): custom widgets
 //! ([`widgets`], prism-sjr.21), panels ([`panels`], prism-sjr.14), the view-mode cycle with the
 //! `bevy_dev_tools` overlay ([`view`], prism-sjr.31) and the error overlay
-//! ([`overlay`], prism-sjr.15), the design system ([`theme`]). The model and the commands live in `prism_inspector_core` (no UI).
+//! ([`overlay`], prism-sjr.15), the design system ([`theme`]) and the `F9` UI debug overlay
+//! ([`debug_ui`]). The model and the commands live in `prism_inspector_core` (no UI).
 //!
 //! ```no_run
 //! use bevy::prelude::*;
@@ -17,6 +18,7 @@
 // Bevy queries with filters and `Option` are the norm in a UI crate.
 #![allow(clippy::type_complexity)]
 
+pub mod debug_ui;
 pub mod fonts;
 pub mod overlay;
 pub mod panels;
@@ -52,5 +54,6 @@ impl Plugin for InspectorPlugin {
         view::build(app);
         panels::build(app);
         overlay::build(app);
+        app.add_plugins(debug_ui::UiDebugPlugin);
     }
 }
