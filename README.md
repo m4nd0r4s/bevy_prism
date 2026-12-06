@@ -96,6 +96,8 @@ The full walkthrough is in the [guide](docs/guide/first-kernel.md). Ready-made e
 | `physarum` | 4M slime-mould agents sense, turn and deposit into an `r32float` storage texture; diffuse and decay kernels, a `SurfaceMaterial` that reads the texture as relief and emissive under a moving light, food at the cursor, the GPU graph ordering it all ([recording](docs/guide/recording.md)) | `cargo run --release -p bevy_prism --example physarum` |
 | `galaxy` | a spiral galaxy: 32k self-gravitating stars (tiled shared-memory O(N²), leapfrog, workgroup-reduced energy and momentum) and 262k dust tracers, black-body colors, additive sprites, bloom | `cargo run --release -p bevy_prism --example galaxy` |
 | `erosion` | live hydraulic erosion of a 1024² island (pipe model on storage textures, one `ComputeSequence`), a terrain material that blends rock, soil, grass, snow and wet sediment by slope, height and moisture, rain painted with the mouse | `cargo run --release -p bevy_prism --example erosion` |
+| `storm_coast` | a lighthouse at dusk in a storm: a sea with vertex swells and depth foam, cliffs, 1M blades of grass, rain with analytic colliders and `on_collision` splashes, lightning as a `Vfx` (a ribbon bolt, a light track, a post flash), force-field gusts, a rotating beam; **one `Wind` global drives the grass, the sea and the rain** ([recording](docs/guide/recording.md)) | `cargo run --release -p bevy_prism --example storm_coast` |
+| `firefly_meadow` | a night meadow: 3 900 fireflies from three instances of one type with per-instance tints share one neighbours grid, follow the cursor with an attractor, and **every landing is a typed GPU event that lights the blades of 1M grass around it** | `cargo run --release -p bevy_prism --example firefly_meadow` |
 | `particles` | 1M particles with `prism_particles` and `prism_vfx`: collision against the prepass depth, back-to-front `Compact` + `RadixSort`, instanced draw with alpha blending | `cargo run --release -p bevy_prism --example particles` |
 | `surface_basic` | a derived surface material: `#[param]`, `#[texture]` painted by a kernel, `#[variant]` | `cargo run --release -p bevy_prism --example surface_basic` |
 | `rock` | mossy rocks: triplanar, moss as a `#[variant]`, wetness via `#[instance]` (rain front) | `cargo run --release -p bevy_prism --example rock` |
@@ -125,7 +127,7 @@ PRISM_GPU_TIMINGS=1 PRISM_SCREENSHOT=shot.png PRISM_EXIT_AFTER=300 cargo run --r
 # Measure fps without vsync and with the window at 1 physical pixel per logical pixel (Retina displays)
 PRISM_SCALE_FACTOR=1 PRISM_NO_VSYNC=1 PRISM_EXIT_AFTER=900 cargo run --release -p bevy_prism --example grass
 # Record a seamless video loop (webm + mp4 + poster in docs/media/<example>/): docs/guide/recording.md
-scripts/record.sh physarum galaxy erosion
+scripts/record.sh physarum galaxy erosion storm_coast firefly_meadow
 ```
 
 | `game_of_life` | `boids` |
