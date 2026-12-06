@@ -644,6 +644,7 @@ fn sky_flash(t: f32) -> f32 {
 }
 
 /// Turns the beam: half a turn per loop (two arms: the picture repeats), keyed to the recording's clock.
+#[allow(clippy::too_many_arguments)]
 fn turn_the_beam(
     mode: Res<Mode>,
     storm: Res<Storm>,
