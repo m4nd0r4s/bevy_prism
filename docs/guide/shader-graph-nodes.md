@@ -2,7 +2,7 @@
 
 > Generated from the node catalog and the `/// @node` annotations of the WESL libraries by `cargo test -p prism_nodes --test library` (`PRISM_UPDATE_GOLDEN=1` rewrites it). Do not edit it by hand: change the annotation, or the catalog, and run the test. The guide is [`shader-graph.md`](shader-graph.md).
 
-324 nodes in 37 categories: 104 compiler intrinsics (emitted as operators and builtins, no call) and 220 library functions (`Call("bevy_prism::..")`, one per annotated WESL function). A graph also has the output nodes (`SurfaceOutput`, `VertexOutput`, `LightOutput`, `AmbientOutput`, `PostOutput`, `SpawnOutput` and `UpdateOutput`, and `SubOutput` in a subgraph), the `Subgraph("path")` and `SubInput` nodes of subgraphs, and the user's own functions with `/// @node` join the list.
+328 nodes in 37 categories: 104 compiler intrinsics (emitted as operators and builtins, no call) and 224 library functions (`Call("bevy_prism::..")`, one per annotated WESL function). A graph also has the output nodes (`SurfaceOutput`, `VertexOutput`, `LightOutput`, `AmbientOutput`, `PostOutput`, `SpawnOutput` and `UpdateOutput`, and `SubOutput` in a subgraph), the `Subgraph("path")` and `SubInput` nodes of subgraphs, and the user's own functions with `/// @node` join the list.
 
 | Category | Nodes |
 |---|---|
@@ -41,7 +41,7 @@
 | [Time and View](#time-and-view) | 5 |
 | [Trigonometry](#trigonometry) | 12 |
 | [UV](#uv) | 7 |
-| [Vector](#vector) | 10 |
+| [Vector](#vector) | 14 |
 | [View](#view) | 5 |
 
 
@@ -539,8 +539,12 @@
 | `FaceForward` | `n`, `i`, `nref` | `out` | any | `n` flipped to face against `nref`. |
 | `Length` | `v` | `out` | any | The length of a vector. |
 | **Length Squared**<br>`math::length_squared` | `v: vec3<f32>` | `out: f32` | any | v · v, without the square root. |
+| **Length Squared 2D**<br>`math::length_squared2` | `v: vec2<f32>` | `out: f32` | any | v · v for a `vec2`: WGSL has no overloads, so each width is its own function and node. |
+| **Length Squared 4D**<br>`math::length_squared4` | `v: vec4<f32>` | `out: f32` | any | v · v for a `vec4`. |
 | `Normalize` | `v` | `out` | any | A vector of length 1 in the same direction. |
 | **Project**<br>`math::project` | `a: vec3<f32>`, `b: vec3<f32>` | `out: vec3<f32>` | any | The component of `a` along `b` (the projection of a onto b); zero when `b` is zero. |
+| **Project 2D**<br>`math::project2` | `a: vec2<f32>`, `b: vec2<f32>` | `out: vec2<f32>` | any | `project` for a `vec2`. |
+| **Project 4D**<br>`math::project4` | `a: vec4<f32>`, `b: vec4<f32>` | `out: vec4<f32>` | any | `project` for a `vec4`. |
 | `Reflect` | `i`, `n` | `out` | any | `i` reflected about the normal `n`. |
 | `Refract` | `i`, `n`, `eta` | `out` | any | `i` refracted through the surface of normal `n`. |
 

@@ -133,9 +133,33 @@ fn length_squared(v: vec3<f32>) -> f32 {
     return dot(v, v);
 }
 
+/// v · v for a `vec2`: WGSL has no overloads, so each width is its own function and node.
+/// @node(category = "Vector", name = "Length Squared 2D", keywords = "dot, magnitude, vec2")
+fn length_squared2(v: vec2<f32>) -> f32 {
+    return dot(v, v);
+}
+
+/// v · v for a `vec4`.
+/// @node(category = "Vector", name = "Length Squared 4D", keywords = "dot, magnitude, vec4")
+fn length_squared4(v: vec4<f32>) -> f32 {
+    return dot(v, v);
+}
+
 /// The component of `a` along `b` (the projection of a onto b); zero when `b` is zero.
 /// @node(category = "Vector", name = "Project", keywords = "projection, component, along")
 fn project(a: vec3<f32>, b: vec3<f32>) -> vec3<f32> {
+    return b * (dot(a, b) / max(dot(b, b), 1.0e-12));
+}
+
+/// `project` for a `vec2`.
+/// @node(category = "Vector", name = "Project 2D", keywords = "projection, component, along, vec2")
+fn project2(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
+    return b * (dot(a, b) / max(dot(b, b), 1.0e-12));
+}
+
+/// `project` for a `vec4`.
+/// @node(category = "Vector", name = "Project 4D", keywords = "projection, component, along, vec4")
+fn project4(a: vec4<f32>, b: vec4<f32>) -> vec4<f32> {
     return b * (dot(a, b) / max(dot(b, b), 1.0e-12));
 }
 

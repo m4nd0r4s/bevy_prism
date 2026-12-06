@@ -1,10 +1,11 @@
 // Test kernel for the functions the shader graph's basic set added (tests/lib_basic_set.rs):
 // bevy_prism::math (posterize, length_squared, project, inverse3, rotate_axis,
 // inverse_transform_*), bevy_prism::color (oklab_mix, blend_*) and bevy_prism::uv
-// (tiling_offset, the normal helpers). 79 outputs per input.
+// (tiling_offset, the normal helpers). 87 outputs per input.
 import prism_generated::lib_basic_set::{input, out};
 import bevy_prism::math::{
-    posterize, length_squared, project, inverse3, rotate_axis, rotation_y, inverse_transform_point,
+    posterize, length_squared, length_squared2, length_squared4, project, project2, project4,
+    inverse3, rotate_axis, rotation_y, inverse_transform_point,
     inverse_transform_direction, tangent_basis,
 };
 import bevy_prism::color::{
@@ -16,7 +17,7 @@ import bevy_prism::uv::{
     normal_from_gradient,
 };
 
-const K: u32 = 79u;
+const K: u32 = 87u;
 
 fn put3(o: u32, v: vec3<f32>) {
     out[o] = v.x;
@@ -93,4 +94,17 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     put3(o + 70u, tb[0]);
     put3(o + 73u, tb[1]);
     put3(o + 76u, tb[2]);
+    // The widths WGSL cannot overload (prism-c9z.42).
+    let b2 = vec2<f32>(0.3, -0.5);
+    let b4 = vec4<f32>(0.3, -0.5, 0.8, -0.2);
+    out[o + 79u] = length_squared2(v.xy);
+    out[o + 80u] = length_squared4(v);
+    let p2 = project2(v.xy, b2);
+    out[o + 81u] = p2.x;
+    out[o + 82u] = p2.y;
+    let p4 = project4(v, b4);
+    out[o + 83u] = p4.x;
+    out[o + 84u] = p4.y;
+    out[o + 85u] = p4.z;
+    out[o + 86u] = p4.w;
 }

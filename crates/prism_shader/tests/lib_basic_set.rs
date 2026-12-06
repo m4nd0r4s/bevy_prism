@@ -17,7 +17,7 @@ use prism_compute::prelude::*;
 use prism_gpu::GpuBuffer;
 use prism_test::{GpuTestContext, prism_test};
 
-const K: usize = 79;
+const K: usize = 87;
 const N: usize = 512;
 const TOLERANCE: f32 = 1e-5;
 
@@ -225,6 +225,13 @@ fn reference(v: Vec4) -> [f32; K] {
     put3(&mut o, 70, tangent);
     put3(&mut o, 73, tn.cross(tangent) * handedness);
     put3(&mut o, 76, tn);
+    // The widths WGSL cannot overload.
+    let (p2, b2) = (v.truncate().truncate(), Vec2::new(0.3, -0.5));
+    o[79] = p2.dot(p2);
+    o[80] = v.dot(v);
+    o[81..83].copy_from_slice(&(b2 * (p2.dot(b2) / b2.dot(b2))).to_array());
+    let b4 = Vec4::new(0.3, -0.5, 0.8, -0.2);
+    o[83..87].copy_from_slice(&(b4 * (v.dot(b4) / b4.dot(b4))).to_array());
     o
 }
 
