@@ -950,15 +950,20 @@ fn a_density_change_rebuilds_the_panels_and_keeps_the_settings_open() {
     let zone_after = ui.world().resource::<InspectorUi>().root().unwrap();
     assert_ne!(zone_before, zone_after, "the tree was built again");
     assert!(ui.world().resource::<InspectorUi>().epoch(Panel::Materials) > epoch_before);
-    // The list's rows use the new height (a virtual table row is the density's row).
+    // The list's rows use the new height (a row of the item list is the field's height and 14).
     let list = ui
         .world()
         .resource::<InspectorUi>()
         .list(Panel::Materials)
         .unwrap();
-    let h = ui.rect_of(list).height();
-    // Header and eight rows: 9 x 22 (it was 9 x 26).
-    assert!((h - 9.0 * 22.0).abs() < 2.0, "the list is {h} px tall");
+    let slot = ui
+        .world()
+        .get::<prism_inspector::widgets::kit::ItemList>(list)
+        .unwrap()
+        .slot_row(0)
+        .unwrap();
+    let h = ui.rect_of(slot).height();
+    assert!((h - (22.0 + 14.0)).abs() < 1.0, "a row is {h} px tall");
     // The settings are open again, with the new value selected.
     assert!(
         ui.world().resource::<PopoverState>().settings.is_some(),

@@ -45,7 +45,7 @@ use bevy_prism::inspector::widgets::curve_editor::KeyHandle;
 use bevy_prism::inspector::widgets::editing::EditorClipboard;
 use bevy_prism::inspector::widgets::gradient_editor::GradientEditorIds;
 use bevy_prism::inspector::widgets::gradient_editor::{StopHandle, peak};
-use bevy_prism::inspector::{InspectorUi, InspectorUiCommand, Panel};
+use bevy_prism::inspector::{DetailsCommand, InspectorUi, InspectorUiCommand, Panel};
 use bevy_prism::inspector_core::{PipelineStatus, PrismPipelines};
 use bevy_prism::particles::Interpolation;
 
@@ -292,7 +292,11 @@ pub fn run(world: &mut World) {
         Phase::Open => {
             if since == 0 {
                 world.write_message(InspectorUiCommand::Show(Panel::Particles));
-            } else if since >= 8 {
+            } else if since == 8 {
+                // The categories of the Details panel start closed (collapsed means not spawned):
+                // the script opens them all, like a click on each header.
+                world.write_message(InspectorUiCommand::Details(DetailsCommand::ExpandAll));
+            } else if since >= 16 {
                 world.resource_mut::<InspectorScript>().go(Phase::Populated);
             }
         }

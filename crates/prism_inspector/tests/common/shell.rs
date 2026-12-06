@@ -9,20 +9,73 @@ use prism_inspector::testing::{UiConfig, UiDriver};
 use prism_inspector::theme::{default_color, token};
 use prism_inspector::{InspectorPlugin, InspectorUi, InspectorUiCommand, Panel};
 use prism_material::prelude::*;
+use prism_particles::fields::ParticleModuleRegistry;
+use prism_particles::{ParticleCurve, ParticleGradient, prelude::ParticleModule};
 use prism_test::GpuTestConfig;
 
 /// A material with a few params, so the Materials panel has something to list.
 #[derive(SurfaceMaterial, Asset, TypePath, Clone, Debug, Default)]
 #[material(shader = "materials/look.wesl")]
 pub struct Look {
-    #[param(range = 0.0..=1.0)]
+    /// How much moss covers the upward faces. 0 is bare stone.
+    #[param(range = 0.0..=1.0, group = "Moss")]
     pub moss_amount: f32,
+    /// How rough the surface is: 0 is a mirror, 1 is chalk.
     #[param(range = 0.0..=1.0)]
     pub roughness: f32,
     #[param]
     pub tint: LinearRgba,
     #[param]
     pub scale: Vec3,
+    /// How fast the wind moves the moss.
+    #[param(range = 0.0..=8.0, group = "Wind")]
+    pub wind_speed: f32,
+    /// Draw both faces of every triangle.
+    #[variant]
+    pub double_sided: bool,
+    #[blend]
+    pub blend: Blend,
+}
+
+/// A particle module with fields in a few groups, curves and a gradient, so the Particles panel
+/// has something to show.
+#[derive(ParticleModule, Asset, TypePath, Clone, Debug)]
+#[particles(shader = "vfx/glow.wesl", capacity = 4096)]
+pub struct Glow {
+    /// How fast a particle rises, in meters per second.
+    #[param(range = 0.0..=5.0, group = "Motion")]
+    pub lift: f32,
+    /// Sideways wobble of the rise.
+    #[param(range = 0.0..=2.0, group = "Motion")]
+    pub swirl: f32,
+    /// How many particles a burst emits.
+    #[param]
+    pub count: u32,
+    /// The color a particle starts with.
+    #[param]
+    pub tint: LinearRgba,
+    #[param]
+    pub drift: Vec3,
+    /// Size over the particle's life.
+    #[curve]
+    pub size_over_life: ParticleCurve<f32>,
+    /// Color over the particle's life.
+    #[gradient]
+    pub color_over_life: ParticleGradient,
+}
+
+impl Default for Glow {
+    fn default() -> Self {
+        Self {
+            lift: 1.0,
+            swirl: 0.5,
+            count: 3,
+            tint: LinearRgba::WHITE,
+            drift: Vec3::new(0.0, 1.0, 0.0),
+            size_over_life: ParticleCurve::linear(1.0, 0.0),
+            color_over_life: ParticleGradient::linear(LinearRgba::RED, LinearRgba::BLUE),
+        }
+    }
 }
 
 const SHADER: &str = "import bevy_prism::surface::{SurfaceInput, Surface, default_surface};\n\
@@ -54,9 +107,21 @@ pub fn shell_rig(name: &str, size: Vec2, dpr: f32) -> Option<UiDriver> {
         },
         |app| {
             app.add_surface_material_asset::<Look>()
-                .add_plugins(InspectorPlugin);
+                .add_plugins(InspectorPlugin)
+                .init_asset::<Glow>();
+            app.world_mut()
+                .get_resource_or_init::<ParticleModuleRegistry>()
+                .register_default::<Glow>();
         },
     )?;
+    // Two particle assets (one edited), alive for the whole test.
+    for lift in [1.0, 2.4] {
+        let h = ui.world_mut().resource_mut::<Assets<Glow>>().add(Glow {
+            lift,
+            ..Default::default()
+        });
+        std::mem::forget(h);
+    }
     // Three materials; the handles stay alive for the whole test.
     for (i, (moss, rough)) in [(0.35, 0.6), (0.1, 0.9), (0.8, 0.3)]
         .into_iter()
@@ -67,6 +132,7 @@ pub fn shell_rig(name: &str, size: Vec2, dpr: f32) -> Option<UiDriver> {
             roughness: rough,
             tint: LinearRgba::new(0.3 + 0.2 * i as f32, 0.7, 0.3, 1.0),
             scale: Vec3::ONE,
+            ..Default::default()
         });
         std::mem::forget(h);
     }

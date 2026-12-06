@@ -89,6 +89,11 @@ impl ColorField {
         self.swatch
     }
 
+    /// The `linear` chip button that opens the four linear numbers.
+    pub fn toggle(&self) -> Entity {
+        self.toggle
+    }
+
     /// The linear number of channel `i`, while the row is open.
     pub fn channel(&self, i: usize) -> Option<Entity> {
         self.channels.map(|c| c[i])

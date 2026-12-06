@@ -1,6 +1,7 @@
-//! prism-0cz.25: the Materials panel has a drop-down (`FeathersSelect`) for enum variants and for
-//! the `blend` (with a cutoff slider while `Masked`), and "Save as…" opens a path dialog with an
-//! editable path instead of writing to a fixed one.
+//! prism-0cz.25: the Materials panel has a drop-down for enum variants and for the `blend` (and a
+//! cutoff field that is only enabled while `Masked`), and "Save as…" opens a path dialog with an
+//! editable path instead of writing to a fixed one. The controls are the kit's (`EnumField`,
+//! `NumberField`): a pick is a `ValueChange<usize>`.
 //!
 //!   cargo test -p prism_inspector --test materials_widgets
 
@@ -8,7 +9,6 @@ use std::sync::Arc;
 
 use bevy::asset::AssetPath;
 use bevy::camera::{ImageRenderTarget, RenderTarget};
-use bevy::feathers::controls::OptionIndex;
 use bevy::prelude::*;
 use bevy::text::{EditableText, TextEdit};
 use bevy::ui::IsDefaultUiCamera;
@@ -62,33 +62,27 @@ impl MatStore for MemStore {
     }
 }
 
-/// The row entity with `OptionIndex(i)` under the drop-down `select`.
-fn option_row(w: &mut World, select: Entity, i: usize) -> Entity {
-    let kids: Vec<Entity> = w
-        .query::<&Children>()
-        .get(w, select)
-        .map(|c| c.iter().collect())
-        .unwrap_or_default();
-    let mut stack = kids;
-    while let Some(e) = stack.pop() {
-        if w.get::<OptionIndex>(e).is_some_and(|o| o.0 == i) {
-            return e;
-        }
-        if let Some(c) = w.get::<Children>(e) {
-            stack.extend(c.iter());
-        }
-    }
-    panic!("drop-down {select} has no option {i}");
-}
-
+/// Picks option `i` of a drop-down, as a click on its menu entry would: a `ValueChange<usize>`.
 fn pick(gpu: &mut GpuTestContext, select: Entity, i: usize) {
-    let row = option_row(gpu.world_mut(), select, i);
     gpu.world_mut().trigger(ValueChange {
         source: select,
-        value: row,
+        value: i,
         is_final: true,
     });
     gpu.update_n(3);
+}
+
+/// Whether the row `key` is disabled (its edit condition is false).
+fn row_disabled(gpu: &mut GpuTestContext, key: &str) -> bool {
+    let w = gpu.world_mut();
+    w.query::<(
+        &prism_inspector::widgets::kit::RowKey,
+        &prism_inspector::widgets::kit::row::PropertyRow,
+    )>()
+    .iter(w)
+    .find(|(k, _)| k.0 == key)
+    .map(|(_, r)| r.disabled.is_some())
+    .unwrap_or_else(|| panic!("no row {key}"))
 }
 
 fn widget(gpu: &mut GpuTestContext, name: &str, part: Part) -> Option<Entity> {
@@ -153,6 +147,7 @@ fn enum_and_blend_drop_downs_and_the_save_as_dialog() {
         .write_message(InspectorUiCommand::Show(Panel::Materials));
     gpu.world_mut()
         .write_message(InspectorUiCommand::SelectMaterial(id));
+    // One category (Surface) holds every field, and the first category opens by itself.
     gpu.update_until("the drop-downs", 120, |w| {
         w.query::<&ParamSelect>().iter(w).count() >= 2
     });
@@ -171,16 +166,18 @@ fn enum_and_blend_drop_downs_and_the_save_as_dialog() {
     assert_eq!(value(&gpu, id, "mode"), MatValue::Enum("Frozen".into()));
     assert_eq!(handle_mode(&gpu, &handle), Mode::Frozen);
 
-    // Masked: the blend gets a cutoff slider (the panel is rebuilt with it).
+    // Masked: the cutoff row is enabled (it is dimmed, with the reason, for every other kind).
     let blend = widget(&mut gpu, "blend", Part::BlendKind).expect("blend drop-down");
-    assert!(widget(&mut gpu, "blend", Part::BlendCutoff).is_none());
+    assert!(widget(&mut gpu, "blend", Part::BlendCutoff).is_some());
+    assert!(row_disabled(&mut gpu, "blend.cutoff"));
     pick(&mut gpu, blend, 1);
     assert_eq!(
         value(&gpu, id, "blend"),
         MatValue::Blend(Blend::Masked(0.5))
     );
     gpu.update_n(3);
-    let cutoff = widget(&mut gpu, "blend", Part::BlendCutoff).expect("cutoff slider");
+    assert!(!row_disabled(&mut gpu, "blend.cutoff"));
+    let cutoff = widget(&mut gpu, "blend", Part::BlendCutoff).expect("cutoff field");
     gpu.world_mut().trigger(ValueChange {
         source: cutoff,
         value: 0.25f32,
@@ -191,12 +188,12 @@ fn enum_and_blend_drop_downs_and_the_save_as_dialog() {
         value(&gpu, id, "blend"),
         MatValue::Blend(Blend::Masked(0.25))
     );
-    // Another kind: the cutoff slider goes away.
+    // Another kind: the cutoff row is disabled again.
     let blend = widget(&mut gpu, "blend", Part::BlendKind).expect("blend drop-down");
     pick(&mut gpu, blend, 2);
     assert_eq!(value(&gpu, id, "blend"), MatValue::Blend(Blend::AlphaBlend));
     gpu.update_n(3);
-    assert!(widget(&mut gpu, "blend", Part::BlendCutoff).is_none());
+    assert!(row_disabled(&mut gpu, "blend.cutoff"));
 
     // "Save as…" (the material has no file): opens the path dialog, with the default path.
     let save = {

@@ -9,12 +9,11 @@
 
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
-use bevy::ui_widgets::ValueChange;
 use bevy::window::PrimaryWindow;
 use bevy_prism::asset::DynamicSurfaceMaterial2d;
 use bevy_prism::example::{ExampleCaptureCamera, ExampleCaptures, mean_color, world_to_capture};
-use bevy_prism::inspector::panels::materials::{ParamWidget, Part};
-use bevy_prism::inspector::widgets::TableCell;
+use bevy_prism::inspector::panels::materials::{Part, param_widget};
+use bevy_prism::inspector::widgets::ColorChange;
 use bevy_prism::inspector::{InspectorUi, InspectorUiCommand, Panel};
 use bevy_prism::inspector_core::InspectorModel;
 use bevy_prism::material::MaterialKind;
@@ -74,21 +73,17 @@ fn shot(commands: &mut Commands, caps: &ExampleCaptures, name: &str) {
 /// Rows of the Materials list with some text.
 fn filled_rows(world: &mut World) -> usize {
     let Some(list) = world.resource::<InspectorUi>().list(Panel::Materials) else { return 0 };
-    let mut q = world.query::<(&TableCell, &Text)>();
-    let mut slots: Vec<usize> = q
-        .iter(world)
-        .filter(|(c, t)| c.table == list && !t.0.is_empty())
-        .map(|(c, _)| c.slot)
-        .collect();
-    slots.sort_unstable();
-    slots.dedup();
-    slots.len()
+    // The list of the Materials panel is the kit's filterable `ItemList` (U4): the rows it shows.
+    match world.get::<bevy_prism::inspector::widgets::kit::ItemList>(list) {
+        Some(l) => l.shown().iter().flatten().count(),
+        None => 0,
+    }
 }
 
-/// Is there a UI text equal to `s`?
+/// Is there a UI text that contains `s`?
 fn has_text(world: &mut World, s: &str) -> bool {
     let mut q = world.query::<&Text>();
-    q.iter(world).any(|t| t.0 == s)
+    q.iter(world).any(|t| t.0.contains(s))
 }
 
 fn request(world: &mut World, name: &str) {
@@ -161,7 +156,7 @@ pub fn run(world: &mut World, frame: u32, start: u32, _banner: &Handle<DynamicSu
                     g.path.as_ref().is_some_and(|p| p.to_string().ends_with("glass2d.mat.ron"))
                 });
             let rows = filled_rows(world);
-            let label = has_text(world, "2D");
+            let label = has_text(world, "draws as 2D");
             world.resource_scope(|w, caps: Mut<ExampleCaptures>| {
                 shot(&mut w.commands(), &caps, "materials_2d_banner")
             });
@@ -173,21 +168,39 @@ pub fn run(world: &mut World, frame: u32, start: u32, _banner: &Handle<DynamicSu
             );
             s.ok(label, "Materials: the detail pane says it draws as 2D");
         }
+        30 => {
+            // The categories are closed until asked for: this opens them.
+            if let Some(id) = banner_id {
+                let _ = param_widget(world, id, "left", Part::Whole);
+            }
+        }
         35 => {
-            // A real `ValueChange` on the R slider of the banner's `left` color (0.9 → 0).
-            let mut q = world.query::<(Entity, &ParamWidget)>();
-            let slider = q
-                .iter(world)
-                .find(|(_, w)| w.name == "left" && w.part == Part::Channel(0))
-                .map(|(e, _)| e);
-            match slider {
-                Some(e) => {
-                    world.trigger(ValueChange { source: e, value: 0.0f32, is_final: true });
+            // A real `ColorChange` on the color field of the banner's `left` (R 0.9 -> 0).
+            let field = banner_id.and_then(|id| param_widget(world, id, "left", Part::Whole));
+            let left = banner_id.and_then(|id| {
+                world
+                    .resource::<InspectorModel>()
+                    .materials
+                    .iter()
+                    .find(|m| m.id == id)
+                    .and_then(|m| m.field("left"))
+                    .and_then(|p| match p.value {
+                        bevy_prism::material::fields::MatValue::Color(c) => Some(c),
+                        _ => None,
+                    })
+            });
+            match (field, left) {
+                (Some(e), Some(c)) => {
+                    world.trigger(ColorChange {
+                        entity: e,
+                        value: LinearRgba { red: 0.0, ..c },
+                        is_final: true,
+                    });
                 }
-                None => world
+                _ => world
                     .resource_mut::<InspectorScript>()
                     .failures
-                    .push("slider `left.R` not found in the Materials panel".into()),
+                    .push("color field `left` not found in the Materials panel".into()),
             }
         }
         55 => request(world, "insp_after"),
@@ -205,7 +218,7 @@ pub fn run(world: &mut World, frame: u32, start: u32, _banner: &Handle<DynamicSu
                 && near(b1, red(BANNER_LEFT.x, 0.9))
                 && near(a1, red(0.0, 0.9));
             let text = format!(
-                "slider: banner red at t = 0.1: {b0:?} -> {a0:?} (want {:.2} -> {:.2}), at t = 0.9: {b1:?} -> {a1:?} \
+                "color field: banner red at t = 0.1: {b0:?} -> {a0:?} (want {:.2} -> {:.2}), at t = 0.9: {b1:?} -> {a1:?} \
                  (want {:.2} -> {:.2})",
                 red(BANNER_LEFT.x, 0.1),
                 red(0.0, 0.1),

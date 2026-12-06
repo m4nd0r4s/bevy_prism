@@ -145,14 +145,23 @@ impl DetailsPanel {
 
     /// Opens every category (next frame).
     pub fn expand_all(&mut self) {
-        self.expanded = self.spec.categories.iter().map(|c| c.id.clone()).collect();
+        let all: BTreeSet<String> = self.spec.categories.iter().map(|c| c.id.clone()).collect();
+        // Asking again changes nothing (a script may ask every frame until its control exists).
+        if self.expanded == all && self.collapsed.is_empty() {
+            return;
+        }
+        self.expanded = all;
         self.collapsed.clear();
         self.dirty = true;
     }
 
     /// Closes every category (next frame).
     pub fn collapse_all(&mut self) {
-        self.collapsed = self.spec.categories.iter().map(|c| c.id.clone()).collect();
+        let all: BTreeSet<String> = self.spec.categories.iter().map(|c| c.id.clone()).collect();
+        if self.collapsed == all && self.expanded.is_empty() {
+            return;
+        }
+        self.collapsed = all;
         self.expanded.clear();
         self.dirty = true;
     }

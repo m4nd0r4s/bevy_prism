@@ -32,7 +32,7 @@
 
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
-use bevy::ui_widgets::{Activate, SliderValue, ValueChange};
+use bevy::ui_widgets::{Activate, ValueChange};
 use bevy::window::PrimaryWindow;
 use bevy_prism::debug::DebugView;
 use bevy_prism::example::{ExampleCaptureCamera, ExampleCaptures, world_to_capture};
@@ -41,7 +41,9 @@ use bevy_prism::inspector::panels::vfx::{
     FRAME_STEP, PartToggle, SpawnControl, TimeSlider, VfxPanelCommand, VfxPanelState, VfxSnapshot,
     world_line,
 };
-use bevy_prism::inspector::{InspectorUi, InspectorUiCommand, Panel, ViewCommand, ViewSelection};
+use bevy_prism::inspector::{
+    DetailsCommand, InspectorUi, InspectorUiCommand, Panel, ViewCommand, ViewSelection,
+};
 use bevy_prism::particles::debug::ParticleNanReport;
 use bevy_prism::particles::{ParticleCollider, ParticleLayers};
 use bevy_prism::vfx::save::VfxSaves;
@@ -276,8 +278,10 @@ fn module_swirl(world: &World, id: bevy::asset::UntypedAssetId) -> Option<f32> {
 }
 
 fn set_swirl(world: &mut World, value: f32) -> bool {
-    let mut q = world.query::<(Entity, &ParticleField, &SliderValue)>();
-    let Some(e) = q.iter(world).find(|(_, f, _)| f.name == "swirl").map(|(e, ..)| e) else {
+    let mut q = world.query::<(Entity, &ParticleField)>();
+    let Some(e) = q.iter(world).find(|(_, f)| f.name == "swirl").map(|(e, ..)| e) else {
+        // A closed category does not spawn its rows: ask for them, the caller tries again.
+        world.write_message(InspectorUiCommand::Details(DetailsCommand::ExpandAll));
         return false;
     };
     world.trigger(ValueChange { source: e, value, is_final: true });
@@ -541,6 +545,10 @@ fn step(world: &mut World, s: &mut InspectorScript, phase: Phase, since: u32) {
                 (4, Some(a)) => {
                     world.write_message(InspectorUiCommand::Show(Panel::Particles));
                     world.write_message(InspectorUiCommand::SelectParticle(a));
+                }
+                (10, Some(_)) => {
+                    // The categories of the Details panel start closed: open them all.
+                    world.write_message(InspectorUiCommand::Details(DetailsCommand::ExpandAll));
                 }
                 (16, Some(a)) => {
                     let before = module_swirl(world, a);

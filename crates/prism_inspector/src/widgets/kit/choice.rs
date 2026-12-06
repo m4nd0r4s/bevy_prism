@@ -285,7 +285,9 @@ pub(super) fn on_click(
     }
 }
 
-fn open_dropdown(world: &mut World, root: Entity) {
+/// Opens the dropdown menu of the enum field `root`, as a click on it does (for a script that
+/// wants the menu open in a picture).
+pub fn open_dropdown(world: &mut World, root: Entity) {
     let Some(f) = world.get::<EnumField>(root).cloned() else {
         return;
     };

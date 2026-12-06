@@ -1,54 +1,69 @@
-//! Particles panel (minimal; the full VFX panel of V6 builds on it): lists the registered
-//! `ParticleModule` types with their assets and edits the selected asset **live**.
+//! Particles panel on the Details control set (`docs/ux-overhaul-proposal.md` §5.9, session U4,
+//! prism-az1.6): lists the registered `ParticleModule` types with their assets and edits the
+//! selected asset **live**.
 //!
 //! The list comes from the type-erased [`ParticleModuleRegistry`] (every
-//! `add_particle_module::<M>()`); for the selected asset each field of the schema gets a widget by
-//! type, and every edit is a write by name into `Assets<M>` (`ModuleEntry::set`), so the next
+//! `add_particle_module::<M>()`); for the selected asset each field of the schema gets a kit
+//! control in a **category** (`#[param(group = "..")]`, else *Parameters*, *Colors*, *Over life*,
+//! *Textures*), with its doc comment as the tooltip, a reset arrow where `M::default()` has a
+//! value to go back to, and a dot that says whether the value is edited, from the effect's file or
+//! from code. Every edit is a write by name into `Assets<M>` (`ModuleEntry::set`), so the next
 //! frame's simulation step bakes it into the params uniform: never a pipeline rebuild.
 //!
-//! | Field | Widget |
+//! | Field | Control |
 //! |---|---|
-//! | `#[param]` `f32` with a range | slider |
-//! | `#[param]` `f32` without one, `u32`, `i32` | number input |
-//! | `#[param]` `LinearRgba` (and `Vec4` with `ui = "color"`) | [color picker](crate::widgets::color_picker) |
-//! | `#[param]` `Vec2/3/4` | [`vec_input`](crate::widgets::vec_input) |
-//! | `#[curve]` | [curve editor](crate::widgets::curve_editor) |
-//! | `#[gradient]` | [gradient editor](crate::widgets::gradient_editor) |
+//! | `#[param]` `f32`, `u32`, `i32` | number field (a range draws the fill) |
+//! | `#[param]` `LinearRgba` (and `Vec4` with `ui = "color"`) | color field |
+//! | `#[param]` `Vec2/3/4` | vector field |
+//! | `#[param]` `bool` | switch |
+//! | `#[curve]` | [curve editor](crate::widgets::curve_editor) (folds under its row until U11) |
+//! | `#[gradient]` | [gradient editor](crate::widgets::gradient_editor) (the same) |
 //!
-//! A "sweep" checkbox moves a preview marker along `t` (0 to 1 over two seconds, looping) in every
+//! A "sweep" switch moves a preview marker along `t` (0 to 1 over two seconds, looping) in every
 //! curve and gradient editor, as a particle ages.
 //!
 //! Values flow through two small steps so the panel never needs the module's type: a read-only
 //! system reads the registry and the selected asset into a [`ParticleSnapshot`] resource, and an
-//! ordinary system builds and syncs the widgets from it (one frame behind: the snapshot is inserted
-//! with a command). The controls carry a [`ParticleField`]
-//! (module name, asset, field name). Not shown yet (V6): save-back, the timeline, solo/mute.
+//! ordinary system builds and syncs the controls from it (one frame behind: the snapshot is
+//! inserted with a command). The controls carry a [`ParticleField`] (module name, asset, field
+//! name); one global observer per message answers them.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use bevy::asset::UntypedAssetId;
-use bevy::feathers::controls::NumberInputValue;
-use bevy::input_focus::InputFocus;
 use bevy::prelude::*;
-use bevy::ui::{Checked, Pressed};
-use bevy::ui_widgets::{Activate, SliderValue, ValueChange};
+use bevy::ui::InteractionDisabled;
+use bevy::ui_widgets::{Activate, ValueChange};
 use prism_material::fields::{MatType, MatValue};
 use prism_particles::fields::{
     FieldInfo, FieldType, FieldValue, ModuleEntry, ParticleModuleRegistry,
 };
 
+use super::fields::{
+    Ctl, FieldRow, FieldSync, Pushed, RowState, RowSync, Tag, color_of, number_of, number_spec,
+    vec_of,
+};
 use super::materials::Part;
-use super::{InspectorUi, InspectorUiCommand, Panel, clear, fill_list, kv, save_as};
-use crate::widgets::color_picker::{ColorChange, ColorPicker, spawn_color_picker};
-use crate::widgets::controls::{button, checkbox, number, slider};
+use super::{InspectorUi, InspectorUiCommand, Panel, clear, save_as};
+use crate::fonts::{ICON_LINE_HEIGHT, Icon};
+use crate::theme::{Pillar, PrismTheme, TextRole, UiPrefs, token};
+use crate::widgets::color_picker::ColorChange;
 use crate::widgets::curve_editor::{CurveChange, CurveEditor, spawn_curve_editor};
 use crate::widgets::gradient_editor::{GradientChange, GradientEditor, spawn_gradient_editor};
-use crate::widgets::style::{InspectorFonts, TextStyle, column, row, text};
-use crate::widgets::vec_input::{VecChange, VecInput, spawn_vec_input};
-use crate::widgets::{VirtualTable, VirtualTableData};
+use crate::widgets::kit::details::{CategorySpec, DetailsSpec, RowKey, RowSpec};
+use crate::widgets::kit::row::RowAction;
+use crate::widgets::kit::tooltip::Tooltip;
+use crate::widgets::kit::{
+    ButtonKind, ChipTone, DetailsPanel, Ellipsis, ItemChip, ItemList, ItemRow, ValueSource,
+    spawn_button, spawn_chip, spawn_details_panel, spawn_toggle_field,
+};
 
 /// Seconds the preview marker takes to go from `t = 0` to `t = 1`.
 pub const SWEEP_SECONDS: f32 = 2.0;
+
+/// The pillar of this panel.
+const PILLAR: Pillar = Pillar::Vfx;
 
 /// A control of a field of the selected module asset.
 #[derive(Component, Clone, Debug)]
@@ -115,10 +130,10 @@ pub struct ParticleSnapshot {
     pub from_file: bool,
     /// The fields of the selected asset that differ from its file or its baseline.
     pub unsaved: Vec<String>,
+    /// Live particles of the selected module's types and the budget of their arenas, from
+    /// `ParticleDiagnostics`: `(alive, budget)`.
+    pub live: Option<(u32, u32)>,
 }
-
-/// What the detail pane was built from: when it changes, the pane is rebuilt.
-type DetailKey = (Option<UntypedAssetId>, Vec<&'static str>, bool, Vec<String>);
 
 /// The header's module name (it carries the `*` of unsaved edits).
 #[derive(Component)]
@@ -144,13 +159,9 @@ pub struct ParticleSweep {
     pub on: bool,
 }
 
-/// The "sweep the preview marker" checkbox.
+/// The "sweep the preview marker" switch.
 #[derive(Component)]
 pub struct SweepCheck;
-
-fn short(t: &str) -> &str {
-    t.rsplit("::").next().unwrap_or(t)
-}
 
 /// Reads the registry and the selected asset into [`ParticleSnapshot`] (the registry's functions
 /// take the `World`, so this system only reads it and inserts the snapshot with a command: it is
@@ -211,6 +222,21 @@ pub(crate) fn collect(world: &World, mut commands: Commands) {
         }
         None => (None, Vec::new()),
     };
+    // The numbers of the module's arena types (a derived type is `<module>#<hash>`).
+    let live = row.and_then(|r| {
+        let d = world.get_resource::<prism_particles::ParticleDiagnostics>()?;
+        let mine: Vec<_> = d
+            .types
+            .iter()
+            .filter(|t| t.name == r.module || t.name.starts_with(&format!("{}#", r.module)))
+            .collect();
+        (!mine.is_empty()).then(|| {
+            (
+                mine.iter().map(|t| t.alive).sum::<u32>(),
+                mine.iter().map(|t| t.budget).sum::<u32>(),
+            )
+        })
+    });
     commands.insert_resource(ParticleSnapshot {
         rows,
         fields,
@@ -218,7 +244,23 @@ pub(crate) fn collect(world: &World, mut commands: Commands) {
         users,
         from_file,
         unsaved,
+        live,
     });
+}
+
+/// The control of field `name` of a particle module asset in the Particles panel, for a script or
+/// a test (like [`materials::param_widget`](super::materials::param_widget): it opens the
+/// categories when the control is not there, and answers `None` until the next frame).
+pub fn particle_widget(world: &mut World, asset: UntypedAssetId, name: &str) -> Option<Entity> {
+    let mut q = world.query::<(Entity, &ParticleField)>();
+    let found = q
+        .iter(world)
+        .find(|(_, w)| w.asset == asset && w.name == name)
+        .map(|(e, _)| e);
+    if found.is_none() {
+        super::apply_details(world, super::DetailsCommand::ExpandAll);
+    }
+    found
 }
 
 /// Row `row` of the list activated: selects that asset.
@@ -232,45 +274,694 @@ pub(crate) fn select_row(world: &mut World, row: u64) {
     }
 }
 
+/// What the panel built.
+#[derive(Resource, Default, Debug)]
+pub struct ParticlesPanel {
+    epoch: u32,
+    parts: Option<Parts>,
+    key: Option<StructKey>,
+    card_key: Option<CardKey>,
+    card: Option<CardParts>,
+    save_disabled: Option<bool>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Parts {
+    card_host: Entity,
+    panel: Entity,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct CardParts {
+    unsaved_holder: Entity,
+    unsaved_pill: Entity,
+    strip: Entity,
+    save: Entity,
+}
+
+/// What the Details panel was built from.
+#[derive(Clone, Debug, PartialEq)]
+struct StructKey {
+    asset: UntypedAssetId,
+    fields: Vec<String>,
+}
+
+/// What the header card was built from.
+#[derive(Clone, Debug, PartialEq)]
+struct CardKey {
+    asset: UntypedAssetId,
+    module: &'static str,
+    from_file: bool,
+    users: Vec<String>,
+}
+
+/// The line with the live count under the module's name.
+#[derive(Component)]
+pub struct ParticleStrip;
+
+const TAG_UNSAVED: u32 = 1;
+
+/// The chips of the list: All and Unsaved.
+pub(crate) fn list_chips() -> Vec<ItemChip> {
+    vec![
+        ItemChip {
+            id: "all",
+            label: "All",
+            tag: None,
+        },
+        ItemChip {
+            id: "unsaved",
+            label: "Unsaved",
+            tag: Some(TAG_UNSAVED),
+        },
+    ]
+}
+
+fn list_rows(snapshot: &ParticleSnapshot) -> Vec<ItemRow> {
+    snapshot
+        .rows
+        .iter()
+        .map(|r| {
+            let dirty = r.label.starts_with("* ");
+            ItemRow {
+                label: r.module.to_string(),
+                path: r.label.trim_start_matches("* ").to_string(),
+                badge: short(r.type_path).to_string(),
+                dirty,
+                icon: Icon::Vfx,
+                tags: if dirty { TAG_UNSAVED } else { 0 },
+            }
+        })
+        .collect()
+}
+
+// ---- the schema into categories ------------------------------------------------------------------
+
+fn group_of(info: &FieldInfo) -> String {
+    if let Some(g) = info.group {
+        return g.trim().to_string();
+    }
+    match (&info.ty, info.ui) {
+        (
+            FieldType::Curve | FieldType::CurveVec2 | FieldType::CurveVec3 | FieldType::Gradient,
+            _,
+        ) => "Over life".into(),
+        (FieldType::Param(MatType::Color), _)
+        | (FieldType::Param(MatType::Vec4), Some("color")) => "Colors".into(),
+        (FieldType::Param(MatType::Texture { .. }), _) => "Textures".into(),
+        _ => "Parameters".into(),
+    }
+}
+
+fn tag_for(module: &'static str, asset: UntypedAssetId, name: &'static str) -> Tag {
+    Arc::new(move |commands: &mut Commands, e: Entity| {
+        commands.entity(e).try_insert(ParticleField {
+            module,
+            asset,
+            name,
+            part: Part::Whole,
+        });
+    })
+}
+
+fn field_row(
+    theme: &PrismTheme,
+    entry: &ModuleEntry,
+    row: &ParticleRow,
+    snapshot: &ParticleSnapshot,
+    info: &FieldInfo,
+    value: Option<&FieldValue>,
+) -> Option<(String, RowSpec)> {
+    let default_value = entry.default_field(info.name);
+    let modified = match (&default_value, value) {
+        (Some(d), Some(v)) => d != v,
+        _ => false,
+    };
+    let unsaved = snapshot.unsaved.iter().any(|n| n == info.name);
+    let source = Some(if unsaved || modified {
+        ValueSource::Overridden
+    } else if snapshot.from_file {
+        ValueSource::File
+    } else if default_value.is_some() {
+        ValueSource::Default
+    } else {
+        ValueSource::Code
+    });
+    let doc = (!info.doc.is_empty()).then(|| info.doc.to_string());
+    let mut r = FieldRow {
+        id: info.name.to_string(),
+        label: info.name.to_string(),
+        doc,
+        modified,
+        source,
+        disabled: None,
+        wide: false,
+        ctl: Ctl::Number {
+            spec: Default::default(),
+            value: 0.0,
+        },
+    };
+    let tag = tag_for(row.module, row.id, info.name);
+    let default_param = match &default_value {
+        Some(FieldValue::Param(v)) => Some(v.clone()),
+        _ => None,
+    };
+    match (&info.ty, value) {
+        (FieldType::Curve, Some(FieldValue::Curve(c))) => {
+            let c = c.clone();
+            let (module, asset, name) = (row.module, row.id, info.name);
+            let theme2 = theme.clone();
+            r.wide = true;
+            r.ctl = Ctl::Custom(Arc::new(move |commands: &mut Commands, slot, _id| {
+                let ids = spawn_curve_editor(commands, &theme2, slot, c.clone());
+                commands.entity(ids.root).try_insert(ParticleField {
+                    module,
+                    asset,
+                    name,
+                    part: Part::Whole,
+                });
+            }));
+        }
+        (FieldType::Gradient, Some(FieldValue::Gradient(g))) => {
+            let g = g.clone();
+            let (module, asset, name) = (row.module, row.id, info.name);
+            let theme2 = theme.clone();
+            r.wide = true;
+            r.ctl = Ctl::Custom(Arc::new(move |commands: &mut Commands, slot, _id| {
+                let ids = spawn_gradient_editor(commands, &theme2, slot, g.clone());
+                commands.entity(ids.root).try_insert(ParticleField {
+                    module,
+                    asset,
+                    name,
+                    part: Part::Whole,
+                });
+            }));
+        }
+        (
+            FieldType::Param(ty @ (MatType::F32 | MatType::U32 | MatType::I32)),
+            Some(FieldValue::Param(v)),
+        ) => {
+            let spec = number_spec(
+                ty,
+                info.range,
+                info.ui == Some("drag"),
+                default_param.as_ref().and_then(number_of),
+                PILLAR,
+            );
+            r.ctl = Ctl::Number {
+                spec,
+                value: number_of(v).unwrap_or(0.0),
+            };
+        }
+        (FieldType::Param(ty @ (MatType::Color | MatType::Vec4)), Some(FieldValue::Param(v)))
+            if *ty == MatType::Color || info.ui == Some("color") =>
+        {
+            r.ctl = Ctl::Color {
+                value: color_of(v).unwrap_or(LinearRgba::BLACK),
+                default: default_param.as_ref().and_then(color_of),
+            };
+        }
+        (
+            FieldType::Param(MatType::Vec2 | MatType::Vec3 | MatType::Vec4),
+            Some(FieldValue::Param(v)),
+        ) => {
+            let (value, n) = vec_of(v)?;
+            r.ctl = Ctl::Vector {
+                n,
+                spec: number_spec(
+                    &MatType::F32,
+                    info.range,
+                    info.ui == Some("drag"),
+                    None,
+                    PILLAR,
+                ),
+                value,
+                default: default_param.as_ref().and_then(vec_of).map(|d| d.0),
+            };
+        }
+        (FieldType::Param(MatType::Bool), Some(FieldValue::Param(MatValue::Bool(b)))) => {
+            r.ctl = Ctl::Toggle {
+                value: *b,
+                default: match default_param {
+                    Some(MatValue::Bool(d)) => Some(d),
+                    _ => None,
+                },
+            };
+        }
+        (_, v) => {
+            // A struct, a vector curve, a texture: read-only here (edited in the `.vfx.ron`).
+            let text = match v {
+                Some(FieldValue::Param(MatValue::Texture(t))) => t
+                    .as_ref()
+                    .and_then(|h| h.path().map(ToString::to_string))
+                    .unwrap_or_else(|| "(no texture)".into()),
+                _ => describe(&info.ty),
+            };
+            r.disabled = Some("Edited in the .vfx.ron".to_string());
+            r.modified = false;
+            let theme2 = theme.clone();
+            r.ctl = Ctl::Custom(Arc::new(
+                move |c: &mut Commands, slot: Entity, _id: &str| {
+                    c.spawn((
+                        Text::new(text.clone()),
+                        theme2.text(TextRole::MonoSmall),
+                        TextColor(theme2.color(token::TEXT_SECONDARY)),
+                        Ellipsis::new(text.clone()),
+                        TextLayout {
+                            linebreak: LineBreak::NoWrap,
+                            ..default()
+                        },
+                        Node {
+                            min_width: Val::Px(0.0),
+                            flex_grow: 1.0,
+                            ..default()
+                        },
+                        ChildOf(slot),
+                    ));
+                },
+            ));
+        }
+    }
+    let group = group_of(info);
+    Some((group, r.spec(theme, tag)))
+}
+
+fn describe(ty: &FieldType) -> String {
+    match ty {
+        FieldType::Struct { name, members } => format!(
+            "{name} ({})",
+            members
+                .iter()
+                .map(|m| m.name)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        t => t.describe().to_string(),
+    }
+}
+
+fn details_spec(
+    theme: &PrismTheme,
+    row: &ParticleRow,
+    entry: &ModuleEntry,
+    snapshot: &ParticleSnapshot,
+) -> Arc<DetailsSpec> {
+    let mut by_group: Vec<(String, Vec<RowSpec>)> = Vec::new();
+    for (info, value) in &snapshot.fields {
+        let Some((group, spec)) = field_row(theme, entry, row, snapshot, info, value.as_ref())
+        else {
+            continue;
+        };
+        match by_group
+            .iter_mut()
+            .find(|(g, _)| g.eq_ignore_ascii_case(&group))
+        {
+            Some((_, rows)) => rows.push(spec),
+            None => by_group.push((group, vec![spec])),
+        }
+    }
+    let rank = |g: &str| match g.to_ascii_lowercase().as_str() {
+        "parameters" => 0,
+        "colors" => 2,
+        "over life" => 3,
+        "textures" => 4,
+        _ => 1,
+    };
+    by_group.sort_by_key(|(g, _)| rank(g));
+    Arc::new(DetailsSpec {
+        key: format!("particles.{}", row.module),
+        pillar: PILLAR,
+        categories: by_group
+            .into_iter()
+            .map(|(title, rows)| CategorySpec {
+                id: title.to_lowercase().replace(' ', "_"),
+                title,
+                rows,
+                advanced: Vec::new(),
+            })
+            .collect(),
+    })
+}
+
+// ---- the header card -----------------------------------------------------------------------------
+
+fn line_text(
+    commands: &mut Commands,
+    theme: &PrismTheme,
+    parent: Entity,
+    text: &str,
+    role: TextRole,
+    color: bevy::feathers::theme::ThemeToken,
+) -> Entity {
+    commands
+        .spawn((
+            Text::new(text),
+            theme.text(role),
+            TextColor(theme.color(color)),
+            Ellipsis::new(text),
+            TextLayout {
+                linebreak: LineBreak::NoWrap,
+                ..default()
+            },
+            Node {
+                min_width: Val::Px(0.0),
+                flex_shrink: 1.0,
+                ..default()
+            },
+            ChildOf(parent),
+        ))
+        .id()
+}
+
+fn build_card(
+    commands: &mut Commands,
+    theme: &PrismTheme,
+    host: Entity,
+    row: &ParticleRow,
+    entry: &ModuleEntry,
+    snapshot: &ParticleSnapshot,
+) -> CardParts {
+    let card = commands
+        .spawn((
+            Node {
+                width: Val::Percent(100.0),
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(4.0),
+                padding: UiRect::new(Val::Px(12.0), Val::Px(12.0), Val::Px(10.0), Val::Px(10.0)),
+                ..default()
+            },
+            ChildOf(host),
+            Name::new("particles card"),
+        ))
+        .id();
+    let title = commands
+        .spawn((
+            Node {
+                width: Val::Percent(100.0),
+                align_items: AlignItems::Center,
+                column_gap: Val::Px(8.0),
+                min_width: Val::Px(0.0),
+                ..default()
+            },
+            ChildOf(card),
+        ))
+        .id();
+    let header = line_text(
+        commands,
+        theme,
+        title,
+        row.module,
+        TextRole::Title,
+        token::TEXT_PRIMARY,
+    );
+    commands.entity(header).try_insert(ParticleHeader);
+    let unsaved_holder = commands
+        .spawn((
+            Node {
+                display: Display::None,
+                flex_shrink: 0.0,
+                ..default()
+            },
+            ChildOf(title),
+        ))
+        .id();
+    let unsaved_pill = spawn_chip(
+        commands,
+        theme,
+        unsaved_holder,
+        "unsaved",
+        ChipTone::Warn,
+        None,
+    );
+    line_text(
+        commands,
+        theme,
+        card,
+        &format!("{} · {}", row.type_path, entry.info.shader),
+        TextRole::MonoSmall,
+        token::TEXT_TERTIARY,
+    );
+    let file = commands
+        .spawn((
+            Node {
+                width: Val::Percent(100.0),
+                align_items: AlignItems::Center,
+                column_gap: Val::Px(6.0),
+                min_width: Val::Px(0.0),
+                ..default()
+            },
+            ChildOf(card),
+        ))
+        .id();
+    commands.spawn((
+        Text::new(Icon::File.glyph().to_string()),
+        theme.icon(12.0),
+        ICON_LINE_HEIGHT,
+        TextColor(theme.color(token::TEXT_SECONDARY)),
+        Node {
+            flex_shrink: 0.0,
+            ..default()
+        },
+        ChildOf(file),
+    ));
+    line_text(
+        commands,
+        theme,
+        file,
+        row.label.trim_start_matches("* "),
+        TextRole::MonoSmall,
+        token::TEXT_SECONDARY,
+    );
+    // The live count and cost strip.
+    let strip = line_text(
+        commands,
+        theme,
+        card,
+        &strip_text(entry, snapshot),
+        TextRole::Small,
+        token::TEXT_SECONDARY,
+    );
+    commands.entity(strip).try_insert(ParticleStrip);
+    // The buttons and the sweep switch.
+    let buttons = commands
+        .spawn((
+            Node {
+                width: Val::Percent(100.0),
+                flex_wrap: FlexWrap::Wrap,
+                align_items: AlignItems::Center,
+                column_gap: Val::Px(8.0),
+                row_gap: Val::Px(6.0),
+                margin: UiRect::top(Val::Px(6.0)),
+                ..default()
+            },
+            ChildOf(card),
+        ))
+        .id();
+    let save_as = !snapshot.from_file;
+    let label = if save_as { "Save as…" } else { "Save" };
+    let save = spawn_button(
+        commands,
+        theme,
+        buttons,
+        "particles.save",
+        label,
+        Some(Icon::Save),
+        (!save_as).then_some("⌘S"),
+        ButtonKind::Primary,
+        PILLAR,
+    );
+    commands.entity(save).try_insert((
+        ParticleSaveButton {
+            asset: row.id,
+            save_as,
+        },
+        Tooltip::new(label).body(if save_as {
+            "Asks where to write a .vfx.ron for this module".to_string()
+        } else {
+            "Writes the effect's file".to_string()
+        }),
+    ));
+    let sweep = commands
+        .spawn((
+            Node {
+                align_items: AlignItems::Center,
+                column_gap: Val::Px(6.0),
+                margin: UiRect::left(Val::Px(4.0)),
+                ..default()
+            },
+            ChildOf(buttons),
+        ))
+        .id();
+    let toggle = spawn_toggle_field(
+        commands,
+        theme,
+        sweep,
+        "particles.sweep",
+        false,
+        None,
+        PILLAR,
+    );
+    commands.entity(toggle).try_insert((
+        SweepCheck,
+        Tooltip::new("Sweep the preview marker")
+            .body("Moves a marker along the life fraction t in every curve and gradient."),
+    ));
+    commands.spawn((
+        Text::new("Sweep marker"),
+        theme.text(TextRole::Small),
+        TextColor(theme.color(token::TEXT_SECONDARY)),
+        TextLayout {
+            linebreak: LineBreak::NoWrap,
+            ..default()
+        },
+        ChildOf(sweep),
+    ));
+    // What the last save said, and which fields are unsaved.
+    commands.spawn((
+        Text::new(""),
+        ParticleSaveText,
+        theme.text(TextRole::Small),
+        TextColor(theme.color(token::TEXT_TERTIARY)),
+        TextLayout {
+            linebreak: LineBreak::WordBoundary,
+            ..default()
+        },
+        Node {
+            width: Val::Percent(100.0),
+            min_width: Val::Px(0.0),
+            margin: UiRect::top(Val::Px(4.0)),
+            ..default()
+        },
+        ChildOf(card),
+    ));
+    // Used by: a count badge and a Select per player.
+    if !snapshot.users.is_empty() {
+        let used = commands
+            .spawn((
+                Node {
+                    align_items: AlignItems::Center,
+                    column_gap: Val::Px(6.0),
+                    margin: UiRect::top(Val::Px(6.0)),
+                    ..default()
+                },
+                ChildOf(card),
+            ))
+            .id();
+        commands.spawn((
+            Text::new("USED BY"),
+            theme.text(TextRole::CaptionStrong),
+            TextColor(theme.color(token::TEXT_TERTIARY)),
+            ChildOf(used),
+        ));
+        spawn_chip(
+            commands,
+            theme,
+            used,
+            &snapshot.users.len().to_string(),
+            ChipTone::Neutral,
+            None,
+        );
+        for (l, who) in &snapshot.users {
+            let u = commands
+                .spawn((
+                    Node {
+                        width: Val::Percent(100.0),
+                        align_items: AlignItems::Center,
+                        column_gap: Val::Px(8.0),
+                        min_width: Val::Px(0.0),
+                        ..default()
+                    },
+                    ChildOf(card),
+                ))
+                .id();
+            line_text(
+                commands,
+                theme,
+                u,
+                l,
+                TextRole::MonoSmall,
+                token::TEXT_SECONDARY,
+            );
+            if let Some(w) = *who {
+                let b = spawn_button(
+                    commands,
+                    theme,
+                    u,
+                    format!("particles.used.{}", w.index()),
+                    "Select",
+                    None,
+                    None,
+                    ButtonKind::Ghost,
+                    PILLAR,
+                );
+                commands.entity(b).try_insert(SelectUser(w));
+            }
+        }
+    }
+    CardParts {
+        unsaved_holder,
+        unsaved_pill,
+        strip,
+        save,
+    }
+}
+
+/// The "Select" of a player in the "used by" list: opens it in the VFX panel.
+#[derive(Component, Clone, Copy, Debug)]
+pub struct SelectUser(pub Entity);
+
+fn strip_text(entry: &ModuleEntry, snapshot: &ParticleSnapshot) -> String {
+    let cap = thousands(entry.info.capacity as u64);
+    match snapshot.live {
+        Some((alive, _)) => format!("{cap} capacity · {} live", thousands(u64::from(alive))),
+        None => format!("{cap} capacity"),
+    }
+}
+
+fn thousands(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn short(t: &str) -> &str {
+    t.rsplit("::").next().unwrap_or(t)
+}
+
+// ---- systems -------------------------------------------------------------------------------------
+
+/// Builds and updates the panel's structure: the list, the card, the Details panel.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn update(
     mut commands: Commands,
     mut ui: ResMut<InspectorUi>,
     snapshot: Res<ParticleSnapshot>,
-    fonts: Res<InspectorFonts>,
-    sweep: Res<ParticleSweep>,
-    time: Res<Time<Real>>,
-    mut tables: Query<(&mut VirtualTable, &mut VirtualTableData)>,
+    theme: Res<PrismTheme>,
+    prefs: Res<UiPrefs>,
+    mut st: ResMut<ParticlesPanel>,
+    mut lists: Query<&mut ItemList>,
+    mut panels: Query<&mut DetailsPanel>,
     children: Query<&Children>,
-    mut built_state: Local<(Option<DetailKey>, u32)>,
-    sliders: Query<(Entity, &ParticleField, &SliderValue, Has<Pressed>)>,
-    numbers: Query<(Entity, &ParticleField, &NumberInputValue)>,
-    mut pickers: Query<(Entity, &ParticleField, &mut ColorPicker)>,
-    mut curves: Query<(&ParticleField, &mut CurveEditor)>,
-    mut gradients: Query<(&ParticleField, &mut GradientEditor)>,
-    mut vecs: Query<(&ParticleField, &mut VecInput)>,
-    focus: Res<InputFocus>,
 ) {
     let (Some(list), Some(detail)) = (ui.list(Panel::Particles), ui.details(Panel::Particles))
     else {
         return;
     };
-    let (built, epoch) = &mut *built_state;
-    if ui.rebuilt(Panel::Particles, epoch) {
-        *built = None;
+    let mut epoch = st.epoch;
+    if ui.rebuilt(Panel::Particles, &mut epoch) {
+        let st = st.bypass_change_detection();
+        st.epoch = epoch;
+        st.parts = None;
+        st.key = None;
+        st.card_key = None;
+        st.card = None;
     }
-    let rows = snapshot
-        .rows
-        .iter()
-        .map(|r| {
-            vec![
-                r.module.to_string(),
-                short(r.type_path).to_string(),
-                r.label.clone(),
-            ]
-        })
-        .collect();
-    fill_list(&mut tables, list, rows);
     // Only write when it changes: a `ResMut` write marks `InspectorUi` changed, and other panels
     // rebuild themselves on that.
     let valid = ui
@@ -280,92 +971,152 @@ pub(crate) fn update(
     if !valid && ui.particle != first {
         ui.particle = first;
     }
-    let row = ui
+    let selected = ui
         .particle
-        .and_then(|id| snapshot.rows.iter().find(|r| r.id == id));
-    let names: Vec<&'static str> = snapshot.fields.iter().map(|(f, _)| f.name).collect();
-    let key = (
-        row.map(|r| r.id),
-        names,
-        snapshot.from_file,
-        snapshot.users.iter().map(|u| u.0.clone()).collect(),
-    );
-    if built.as_ref() != Some(&key) {
-        clear(&mut commands, &children, detail);
-        match (row, &snapshot.entry) {
-            (Some(row), Some(entry)) => {
-                build_detail(&mut commands, &fonts, detail, row, entry, &snapshot);
-            }
-            _ => {
-                commands
-                    .spawn((
-                        text(
-                            &fonts,
-                            "No particle modules: register one with `add_particle_module::<M>()` \
-                             (or `add_vfx_module`) and add an asset.",
-                            TextStyle::Dim,
-                        ),
-                        ChildOf(detail),
-                    ))
-                    // A sentence wraps in the zone, whatever its width.
-                    .insert((
-                        TextLayout {
-                            linebreak: LineBreak::WordBoundary,
-                            ..default()
-                        },
-                        Node {
-                            width: Val::Percent(100.0),
-                            ..default()
-                        },
-                    ));
-            }
+        .and_then(|id| snapshot.rows.iter().position(|r| r.id == id));
+    if let Ok(mut l) = lists.get_mut(list) {
+        l.pillar = PILLAR;
+        l.set(&list_rows(&snapshot), selected);
+    }
+    let row = selected.and_then(|i| snapshot.rows.get(i));
+    let (Some(row), Some(entry)) = (row, &snapshot.entry) else {
+        // Nothing registered: the page's empty state (§6.1) says what to do.
+        if st.parts.is_some() {
+            clear(&mut commands, &children, detail);
+            let st = st.bypass_change_detection();
+            st.parts = None;
+            st.key = None;
+            st.card_key = None;
         }
-        *built = Some(key);
+        return;
+    };
+    let key = StructKey {
+        asset: row.id,
+        fields: snapshot
+            .fields
+            .iter()
+            .map(|(f, _)| format!("{}:{:?}:{}", f.name, f.ty, f.group.unwrap_or("")))
+            .collect(),
+    };
+    let card_key = CardKey {
+        asset: row.id,
+        module: row.module,
+        from_file: snapshot.from_file,
+        users: snapshot.users.iter().map(|u| u.0.clone()).collect(),
+    };
+    if st.parts.is_none() {
+        clear(&mut commands, &children, detail);
+        let card_host = commands
+            .spawn((
+                Node {
+                    width: Val::Percent(100.0),
+                    flex_direction: FlexDirection::Column,
+                    ..default()
+                },
+                ChildOf(detail),
+                Name::new("particles card host"),
+            ))
+            .id();
+        let panel = spawn_details_panel(
+            &mut commands,
+            &theme,
+            detail,
+            "particles.details",
+            details_spec(&theme, row, entry, &snapshot),
+            &prefs,
+        );
+        let card = build_card(&mut commands, &theme, card_host, row, entry, &snapshot);
+        let st = st.bypass_change_detection();
+        st.parts = Some(Parts { card_host, panel });
+        st.key = Some(key);
+        st.card_key = Some(card_key);
+        st.card = Some(card);
         return;
     }
-    let Some(row) = row else { return };
+    let parts = st.parts.expect("built above");
+    if st.key.as_ref() != Some(&key)
+        && let Ok(mut p) = panels.get_mut(parts.panel)
+    {
+        p.set_spec(details_spec(&theme, row, entry, &snapshot), &prefs);
+        st.bypass_change_detection().key = Some(key);
+    }
+    if st.card_key.as_ref() != Some(&card_key) {
+        clear(&mut commands, &children, parts.card_host);
+        let card = build_card(
+            &mut commands,
+            &theme,
+            parts.card_host,
+            row,
+            entry,
+            &snapshot,
+        );
+        let st = st.bypass_change_detection();
+        st.card_key = Some(card_key);
+        st.card = Some(card);
+        st.save_disabled = None;
+    }
+}
 
-    // Model values -> controls, without fighting a drag in progress.
+/// Model values into the live rows and the card, every frame, without fighting a drag.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn sync(
+    mut commands: Commands,
+    ui: Res<InspectorUi>,
+    snapshot: Res<ParticleSnapshot>,
+    dirty: Res<ParticleDirty>,
+    sweep: Res<ParticleSweep>,
+    time: Res<Time<Real>>,
+    mut st: ResMut<ParticlesPanel>,
+    mut fields: FieldSync,
+    mut rows: RowSync,
+    widgets: Query<(Entity, &ParticleField)>,
+    mut curves: Query<(&ParticleField, &mut CurveEditor)>,
+    mut gradients: Query<(&ParticleField, &mut GradientEditor)>,
+    chips: Query<&crate::widgets::kit::Chip>,
+    mut texts: ParamSet<(
+        Query<&mut Text>,
+        Query<(&mut Text, &mut Ellipsis), With<ParticleHeader>>,
+        Query<&mut Text, With<ParticleSaveText>>,
+        Query<(&mut Text, &mut Ellipsis), With<ParticleStrip>>,
+    )>,
+    mut nodes: Query<&mut Node>,
+    buttons: Query<&ParticleSaveButton>,
+) {
+    if ui.panel != Panel::Particles || st.parts.is_none() {
+        return;
+    }
+    let Some(row) = ui
+        .particle
+        .and_then(|id| snapshot.rows.iter().find(|r| r.id == id))
+        .or(snapshot.rows.first())
+    else {
+        return;
+    };
+    // Values.
     for (info, value) in &snapshot.fields {
         let Some(value) = value else { continue };
-        for (e, w, s, pressed) in &sliders {
-            if w.name == info.name
-                && w.asset == row.id
-                && !pressed
-                && let FieldValue::Param(MatValue::F32(v)) = value
-                && (s.0 - v).abs() > 1e-6
-            {
-                commands.entity(e).insert(SliderValue(*v));
-            }
-        }
-        for (e, w, n) in &numbers {
-            if w.name != info.name || w.asset != row.id {
-                continue;
-            }
-            if let (FieldValue::Param(v), NumberInputValue::F32(shown)) = (value, n)
-                && let Some(v) = as_f32(v)
-                && (shown - round3(v)).abs() > 1e-6
-            {
-                commands.entity(e).insert(NumberInputValue::F32(round3(v)));
-            }
-        }
-        for (e, w, mut p) in &mut pickers {
-            if w.name == info.name
-                && w.asset == row.id
-                && let FieldValue::Param(v) = value
-                && let Some(c) = color_of(v)
-            {
-                p.sync(&mut commands, e, c);
-            }
-        }
-        for (w, mut vi) in &mut vecs {
-            if w.name == info.name
-                && w.asset == row.id
-                && let FieldValue::Param(v) = value
-                && let Some(v) = vec_of(v)
-                && vi.is_stale(v)
-            {
-                vi.sync(&mut commands, &focus, v);
+        for (e, _w) in widgets
+            .iter()
+            .filter(|(_, w)| w.name == info.name && w.asset == row.id)
+        {
+            let v = match value {
+                FieldValue::Param(MatValue::Bool(b)) => Some(Pushed::Toggle(*b)),
+                FieldValue::Param(v)
+                    if matches!(info.ty, FieldType::Param(MatType::Color))
+                        || info.ui == Some("color") =>
+                {
+                    color_of(v).map(Pushed::Color)
+                }
+                FieldValue::Param(v) => match &info.ty {
+                    FieldType::Param(MatType::F32 | MatType::U32 | MatType::I32) => {
+                        number_of(v).map(Pushed::Number)
+                    }
+                    _ => vec_of(v).map(|v| Pushed::Vector(v.0)),
+                },
+                _ => None,
+            };
+            if let Some(v) = v {
+                fields.push(e, &v);
             }
         }
         for (w, mut ed) in &mut curves {
@@ -387,6 +1138,50 @@ pub(crate) fn update(
             }
         }
     }
+    // Rows: modified, and where the value comes from.
+    if let Some(entry) = &snapshot.entry {
+        let mut states: HashMap<String, RowState> = HashMap::new();
+        for (info, value) in &snapshot.fields {
+            let default = entry.default_field(info.name);
+            let modified = match (&default, value) {
+                (Some(d), Some(v)) => d != v,
+                _ => false,
+            };
+            let editable = matches!(
+                info.ty,
+                FieldType::Curve
+                    | FieldType::Gradient
+                    | FieldType::Param(
+                        MatType::F32
+                            | MatType::U32
+                            | MatType::I32
+                            | MatType::Color
+                            | MatType::Vec2
+                            | MatType::Vec3
+                            | MatType::Vec4
+                            | MatType::Bool
+                    )
+            );
+            let unsaved = snapshot.unsaved.iter().any(|n| n == info.name);
+            states.insert(
+                info.name.to_string(),
+                RowState {
+                    modified: editable && modified,
+                    source: Some(if unsaved || modified {
+                        ValueSource::Overridden
+                    } else if snapshot.from_file {
+                        ValueSource::File
+                    } else if default.is_some() {
+                        ValueSource::Default
+                    } else {
+                        ValueSource::Code
+                    }),
+                    disabled: (!editable).then(|| "Edited in the .vfx.ron".to_string()),
+                },
+            );
+        }
+        rows.apply(&states);
+    }
     // The preview marker.
     let t = sweep
         .on
@@ -402,277 +1197,84 @@ pub(crate) fn update(
             ed.preview = quantized;
         }
     }
-}
-
-/// A `vec2`, `vec3` or `vec4` value as the row's `Vec4` (the unused components are 0).
-fn vec_of(v: &MatValue) -> Option<Vec4> {
-    match v {
-        MatValue::Vec2(x) => Some(x.extend(0.0).extend(0.0)),
-        MatValue::Vec3(x) => Some(x.extend(0.0)),
-        MatValue::Vec4(x) => Some(*x),
-        _ => None,
-    }
-}
-
-fn round3(v: f32) -> f32 {
-    (v * 1e3).round() / 1e3
-}
-
-fn as_f32(v: &MatValue) -> Option<f32> {
-    match v {
-        MatValue::F32(x) => Some(*x),
-        MatValue::U32(x) => Some(*x as f32),
-        MatValue::I32(x) => Some(*x as f32),
-        _ => None,
-    }
-}
-
-fn color_of(v: &MatValue) -> Option<LinearRgba> {
-    match v {
-        MatValue::Color(c) => Some(*c),
-        MatValue::Vec4(v) => Some(LinearRgba::from_vec4(*v)),
-        _ => None,
-    }
-}
-
-fn build_detail(
-    commands: &mut Commands,
-    fonts: &InspectorFonts,
-    parent: Entity,
-    row: &ParticleRow,
-    entry: &ModuleEntry,
-    snapshot: &ParticleSnapshot,
-) {
-    let fields = snapshot.fields.as_slice();
-    let head = commands.spawn((row_node(8.0), ChildOf(parent))).id();
-    commands.spawn((
-        text(fonts, row.module.to_string(), TextStyle::Header),
-        ParticleHeader,
-        ChildOf(head),
-    ));
-    commands.spawn((
-        text(fonts, row.label.clone(), TextStyle::MonoDim),
-        ChildOf(head),
-    ));
-    kv(commands, fonts, parent, "type", row.type_path);
-    kv(commands, fonts, parent, "shader", entry.info.shader);
-    kv(
-        commands,
-        fonts,
-        parent,
-        "capacity",
-        entry.info.capacity.to_string(),
-    );
-    // Save-back: **Save** for a module of a `.vfx.ron`, **Save as** for one built in code.
-    let actions = commands
-        .spawn((
-            Node {
-                flex_wrap: FlexWrap::Wrap,
-                row_gap: Val::Px(4.0),
-                ..row_node(8.0)
-            },
-            ChildOf(parent),
-        ))
-        .id();
-    let save_as = !snapshot.from_file;
-    let b = ParticleSaveButton {
-        asset: row.id,
-        save_as,
-    };
-    button(
-        commands,
-        actions,
-        if save_as { "Save as..." } else { "Save" },
-        true,
-    )
-    .insert(b)
-    .observe(on_save);
-    commands.spawn((
-        text(fonts, "", TextStyle::MonoDim),
-        ParticleSaveText,
-        ChildOf(parent),
-    ));
-    if !snapshot.users.is_empty() {
-        commands.spawn((
-            Node {
-                margin: UiRect::top(Val::Px(6.0)),
-                ..default()
-            },
-            text(fonts, "used by", TextStyle::Normal),
-            ChildOf(parent),
-        ));
-        for (l, who) in &snapshot.users {
-            let u = commands.spawn((row_node(8.0), ChildOf(parent))).id();
-            commands.spawn((text(fonts, l.clone(), TextStyle::MonoDim), ChildOf(u)));
-            if let Some(w) = *who {
-                button(commands, u, "Select", false).observe(
-                    move |_: On<Activate>, mut out: MessageWriter<InspectorUiCommand>| {
-                        out.write(InspectorUiCommand::SelectVfx(w));
-                        out.write(InspectorUiCommand::Show(Panel::Vfx));
-                    },
-                );
-            }
+    // The card: unsaved chip, strip, the line with the save status, the Save button.
+    let Some(card) = st.card else { return };
+    let is_dirty = dirty.is_dirty(row.id);
+    if let Ok(mut n) = nodes.get_mut(card.unsaved_holder) {
+        let want = if is_dirty {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        if n.display != want {
+            n.display = want;
         }
     }
-    let sweep = commands.spawn((row_node(8.0), ChildOf(parent))).id();
-    checkbox(
-        commands,
-        sweep,
-        "sweep the preview marker (t = life fraction)",
-        false,
-    )
-    .insert(SweepCheck)
-    .observe(on_sweep);
-    commands.spawn((
-        Node {
-            margin: UiRect::top(Val::Px(6.0)),
-            ..default()
-        },
-        text(fonts, "fields", TextStyle::Normal),
-        ChildOf(parent),
-    ));
-    for (info, value) in fields {
-        field(commands, fonts, parent, row, info, value.as_ref());
+    if let Ok(chip) = chips.get(card.unsaved_pill)
+        && let Ok(mut t) = texts.p0().get_mut(chip.label)
+    {
+        let want = format!(
+            "{} unsaved",
+            snapshot.unsaved.len().max(usize::from(is_dirty))
+        );
+        if t.0 != want {
+            t.0 = want;
+        }
     }
-}
-
-fn row_node(gap: f32) -> Node {
-    Node {
-        width: Val::Percent(100.0),
-        ..row(gap)
-    }
-}
-
-fn on_sweep(ev: On<ValueChange<bool>>, mut sweep: ResMut<ParticleSweep>, mut commands: Commands) {
-    sweep.on = ev.value;
-    if ev.value {
-        commands.entity(ev.source).insert(Checked);
-    } else {
-        commands.entity(ev.source).remove::<Checked>();
-    }
-}
-
-fn field(
-    commands: &mut Commands,
-    fonts: &InspectorFonts,
-    parent: Entity,
-    row: &ParticleRow,
-    info: &FieldInfo,
-    value: Option<&FieldValue>,
-) {
-    let w = |part| ParticleField {
-        module: row.module,
-        asset: row.id,
-        name: info.name,
-        part,
-    };
-    let wide = matches!(info.ty, FieldType::Curve | FieldType::Gradient);
-    let line = commands
-        .spawn((
-            Node {
-                width: Val::Percent(100.0),
-                ..if wide { column(2.0) } else { row_node(6.0) }
-            },
-            ChildOf(parent),
-        ))
-        .id();
-    let label = commands
-        .spawn((
-            Node {
-                width: if wide { Val::Auto } else { Val::Px(120.0) },
-                ..if wide { row_node(8.0) } else { column(0.0) }
-            },
-            ChildOf(line),
-        ))
-        .id();
-    commands.spawn((
-        text(fonts, info.name.to_string(), TextStyle::Normal),
-        ChildOf(label),
-    ));
-    commands.spawn((
-        text(fonts, info.ty.describe().to_string(), TextStyle::MonoDim),
-        ChildOf(label),
-    ));
-    let host = commands
-        .spawn((
-            Node {
-                flex_grow: 1.0,
-                min_width: Val::Px(0.0),
-                ..column(2.0)
-            },
-            ChildOf(line),
-        ))
-        .id();
-    match (&info.ty, value) {
-        (FieldType::Curve, Some(FieldValue::Curve(c))) => {
-            let ids = spawn_curve_editor(commands, fonts, host, c.clone());
-            commands
-                .entity(ids.root)
-                .insert(w(Part::Whole))
-                .observe(on_curve);
-        }
-        (FieldType::Gradient, Some(FieldValue::Gradient(g))) => {
-            let ids = spawn_gradient_editor(commands, fonts, host, g.clone());
-            commands
-                .entity(ids.root)
-                .insert(w(Part::Whole))
-                .observe(on_gradient);
-        }
-        (FieldType::Param(MatType::F32), Some(FieldValue::Param(MatValue::F32(v)))) => {
-            match info.range {
-                Some((a, b)) if info.ui != Some("drag") => {
-                    slider(commands, host, a as f32, b as f32, *v)
-                        .insert(w(Part::Whole))
-                        .observe(on_slider);
-                }
-                _ => {
-                    number(commands, host, *v)
-                        .insert(w(Part::Whole))
-                        .observe(on_number);
-                }
-            }
-        }
-        (FieldType::Param(MatType::U32 | MatType::I32), Some(FieldValue::Param(v))) => {
-            number(commands, host, as_f32(v).unwrap_or(0.0))
-                .insert(w(Part::Whole))
-                .observe(on_number);
-        }
-        (FieldType::Param(ty @ (MatType::Color | MatType::Vec4)), Some(FieldValue::Param(v)))
-            if *ty == MatType::Color || info.ui == Some("color") =>
+    if let Some(entry) = &snapshot.entry {
+        let want = strip_text(entry, &snapshot);
+        if let Ok((mut t, mut e)) = texts.p3().get_mut(card.strip)
+            && e.full != want
         {
-            let c = color_of(v).unwrap_or(LinearRgba::BLACK);
-            let ids = spawn_color_picker(commands, fonts, host, c);
-            commands
-                .entity(ids.root)
-                .insert(w(Part::Whole))
-                .observe(on_color);
-            for (i, e) in ids.channels.into_iter().enumerate() {
-                commands.entity(e).insert(w(Part::Channel(i)));
-            }
-        }
-        (
-            FieldType::Param(MatType::Vec2 | MatType::Vec3 | MatType::Vec4),
-            Some(FieldValue::Param(v)),
-        ) => {
-            let (vec, n) = match v {
-                MatValue::Vec2(x) => (x.extend(0.0).extend(0.0), 2),
-                MatValue::Vec3(x) => (x.extend(0.0), 3),
-                MatValue::Vec4(x) => (*x, 4),
-                _ => (Vec4::ZERO, 0),
-            };
-            if n > 0 {
-                let e = spawn_vec_input(commands, host, vec, n);
-                commands.entity(e).insert(w(Part::Whole)).observe(on_vec);
-            }
-        }
-        (_, v) => {
-            commands.spawn((
-                text(fonts, format!("{v:?}"), TextStyle::Mono),
-                ChildOf(host),
-            ));
+            e.set(&want);
+            t.0 = want;
         }
     }
+    {
+        let mut save = texts.p2();
+        if let Ok(mut t) = save.single_mut() {
+            let mut s = if !snapshot.unsaved.is_empty() {
+                format!("Unsaved: {}", snapshot.unsaved.join(", "))
+            } else if let Some(p) = dirty.saved_as.get(&row.id) {
+                format!("Saved as {p}")
+            } else if snapshot.from_file {
+                "Saved: the effect's file is what this module plays".to_string()
+            } else {
+                "Built in code: Save as… writes a .vfx.ron".to_string()
+            };
+            if !dirty.status.is_empty() {
+                s.push('\n');
+                s.push_str(&dirty.status);
+            }
+            if t.0 != s {
+                t.0 = s;
+            }
+        }
+    }
+    // Save is gray while nothing is unsaved (Save as… is always there).
+    if let Ok(b) = buttons.get(card.save) {
+        let disabled = !b.save_as && !is_dirty;
+        if st.save_disabled != Some(disabled) {
+            st.bypass_change_detection().save_disabled = Some(disabled);
+            if disabled {
+                commands.entity(card.save).try_insert(InteractionDisabled);
+            } else {
+                commands
+                    .entity(card.save)
+                    .try_remove::<InteractionDisabled>();
+            }
+        }
+    }
+    // The module's name in the header (the `*` of old moved into the chip and the dot).
+    if let Ok((mut t, mut e)) = texts.p1().single_mut()
+        && e.full != row.module
+    {
+        e.set(row.module);
+        t.0 = row.module.to_string();
+    }
 }
+
+// ---- messages from the controls -------------------------------------------------------------------
 
 /// Writes `value` into the field by name (the registry erases the module type).
 fn write(commands: &mut Commands, w: &ParticleField, value: FieldValue) {
@@ -694,25 +1296,23 @@ fn write(commands: &mut Commands, w: &ParticleField, value: FieldValue) {
     });
 }
 
-fn on_slider(ev: On<ValueChange<f32>>, fields: Query<&ParticleField>, mut commands: Commands) {
-    let Ok(w) = fields.get(ev.source) else { return };
-    commands.entity(ev.source).insert(SliderValue(ev.value));
-    write(&mut commands, w, FieldValue::param(ev.value));
+fn type_of(snapshot: &ParticleSnapshot, w: &ParticleField) -> Option<FieldType> {
+    snapshot
+        .fields
+        .iter()
+        .find(|(f, _)| f.name == w.name)
+        .map(|(f, _)| f.ty.clone())
 }
 
-fn on_number(
+/// A number field changed.
+pub(crate) fn on_number(
     ev: On<ValueChange<f32>>,
     fields: Query<&ParticleField>,
     snapshot: Res<ParticleSnapshot>,
     mut commands: Commands,
 ) {
     let Ok(w) = fields.get(ev.source) else { return };
-    let ty = snapshot
-        .fields
-        .iter()
-        .find(|(f, _)| f.name == w.name)
-        .map(|(f, _)| f.ty.clone());
-    let value = match ty {
+    let value = match type_of(&snapshot, w) {
         Some(FieldType::Param(MatType::U32)) => MatValue::U32(ev.value.max(0.0).round() as u32),
         Some(FieldType::Param(MatType::I32)) => MatValue::I32(ev.value.round() as i32),
         _ => MatValue::F32(ev.value),
@@ -720,18 +1320,32 @@ fn on_number(
     write(&mut commands, w, FieldValue::Param(value));
 }
 
-fn on_color(
+/// A vector field changed.
+pub(crate) fn on_vector(
+    ev: On<ValueChange<Vec4>>,
+    fields: Query<&ParticleField>,
+    snapshot: Res<ParticleSnapshot>,
+    mut commands: Commands,
+) {
+    let Ok(w) = fields.get(ev.source) else { return };
+    let v = ev.value;
+    let value = match type_of(&snapshot, w) {
+        Some(FieldType::Param(MatType::Vec2)) => MatValue::Vec2(v.truncate().truncate()),
+        Some(FieldType::Param(MatType::Vec3)) => MatValue::Vec3(v.truncate()),
+        _ => MatValue::Vec4(v),
+    };
+    write(&mut commands, w, FieldValue::Param(value));
+}
+
+/// A color field changed.
+pub(crate) fn on_color(
     ev: On<ColorChange>,
     fields: Query<&ParticleField>,
     snapshot: Res<ParticleSnapshot>,
     mut commands: Commands,
 ) {
     let Ok(w) = fields.get(ev.entity) else { return };
-    let is_vec4 = snapshot
-        .fields
-        .iter()
-        .any(|(f, _)| f.name == w.name && f.ty == FieldType::Param(MatType::Vec4));
-    let value = if is_vec4 {
+    let value = if type_of(&snapshot, w) == Some(FieldType::Param(MatType::Vec4)) {
         MatValue::Vec4(ev.value.to_vec4())
     } else {
         MatValue::Color(ev.value)
@@ -739,73 +1353,88 @@ fn on_color(
     write(&mut commands, w, FieldValue::Param(value));
 }
 
-fn on_vec(ev: On<VecChange>, fields: Query<(&ParticleField, &VecInput)>, mut commands: Commands) {
-    let Ok((w, vi)) = fields.get(ev.entity) else {
-        return;
-    };
-    let v = ev.value;
-    let value = match vi.n {
-        2 => MatValue::Vec2(v.truncate().truncate()),
-        3 => MatValue::Vec3(v.truncate()),
-        _ => MatValue::Vec4(v),
-    };
-    write(&mut commands, w, FieldValue::Param(value));
+/// A switch of a `bool` field changed.
+pub(crate) fn on_toggle(
+    ev: On<ValueChange<bool>>,
+    fields: Query<&ParticleField>,
+    mut commands: Commands,
+) {
+    if let Ok(w) = fields.get(ev.source) {
+        write(
+            &mut commands,
+            w,
+            FieldValue::Param(MatValue::Bool(ev.value)),
+        );
+    }
 }
 
-fn on_curve(ev: On<CurveChange>, fields: Query<&ParticleField>, mut commands: Commands) {
+/// The sweep switch.
+pub(crate) fn on_sweep(
+    ev: On<ValueChange<bool>>,
+    marks: Query<(), With<SweepCheck>>,
+    mut sweep: ResMut<ParticleSweep>,
+) {
+    if marks.contains(ev.source) {
+        sweep.on = ev.value;
+    }
+}
+
+pub(crate) fn on_curve(ev: On<CurveChange>, fields: Query<&ParticleField>, mut commands: Commands) {
     if let Ok(w) = fields.get(ev.entity) {
         write(&mut commands, w, FieldValue::Curve(ev.curve.clone()));
     }
 }
 
-fn on_gradient(ev: On<GradientChange>, fields: Query<&ParticleField>, mut commands: Commands) {
+pub(crate) fn on_gradient(
+    ev: On<GradientChange>,
+    fields: Query<&ParticleField>,
+    mut commands: Commands,
+) {
     if let Ok(w) = fields.get(ev.entity) {
         write(&mut commands, w, FieldValue::Gradient(ev.gradient.clone()));
     }
 }
 
-/// The `*` in the header and the save line.
-pub(crate) fn sync_header(
-    ui: Res<InspectorUi>,
+/// The reset arrow and the menu's *Reset to default* on a curve or a gradient (the editors are not
+/// kit fields): writes `M::default()`'s value.
+pub(crate) fn on_row_reset(
+    ev: On<RowAction>,
+    keys: Query<&RowKey>,
     snapshot: Res<ParticleSnapshot>,
-    dirty: Res<ParticleDirty>,
-    mut header: Query<&mut Text, (With<ParticleHeader>, Without<ParticleSaveText>)>,
-    mut save: Query<&mut Text, (With<ParticleSaveText>, Without<ParticleHeader>)>,
+    ui: Res<InspectorUi>,
+    mut commands: Commands,
 ) {
-    let Some(row) = ui
-        .particle
-        .and_then(|id| snapshot.rows.iter().find(|r| r.id == id))
-        .or(snapshot.rows.first())
+    if ev.id != "reset" {
+        return;
+    }
+    let (Ok(key), Some(entry), Some(asset)) = (keys.get(ev.entity), &snapshot.entry, ui.particle)
     else {
         return;
     };
-    if let Ok(mut t) = header.single_mut() {
-        let s = format!(
-            "{}{}",
-            if dirty.is_dirty(row.id) { "* " } else { "" },
-            row.module
-        );
-        if t.0 != s {
-            t.0 = s;
-        }
-    }
-    if let Ok(mut t) = save.single_mut() {
-        let mut s = if !snapshot.unsaved.is_empty() {
-            format!("* unsaved: {}", snapshot.unsaved.join(", "))
-        } else if let Some(p) = dirty.saved_as.get(&row.id) {
-            format!("saved as {p}")
-        } else if snapshot.from_file {
-            "saved: the effect's file is what this module plays".to_string()
-        } else {
-            "built in code: Save as... writes a .vfx.ron".to_string()
-        };
-        if !dirty.status.is_empty() {
-            s.push('\n');
-            s.push_str(&dirty.status);
-        }
-        if t.0 != s {
-            t.0 = s;
-        }
+    let Some((info, _)) = snapshot.fields.iter().find(|(f, _)| f.name == key.0) else {
+        return;
+    };
+    let Some(default) = entry.default_field(info.name) else {
+        return;
+    };
+    let w = ParticleField {
+        module: entry.name,
+        asset,
+        name: info.name,
+        part: Part::Whole,
+    };
+    write(&mut commands, &w, default);
+}
+
+/// "Select" in the used-by list: shows the player in the VFX panel.
+pub(crate) fn on_select_user(
+    ev: On<Activate>,
+    users: Query<&SelectUser>,
+    mut out: MessageWriter<InspectorUiCommand>,
+) {
+    if let Ok(u) = users.get(ev.entity) {
+        out.write(InspectorUiCommand::SelectVfx(u.0));
+        out.write(InspectorUiCommand::Show(Panel::Vfx));
     }
 }
 
@@ -866,7 +1495,7 @@ fn on_save(
     ev: On<Activate>,
     buttons: Query<&ParticleSaveButton>,
     dialogs: Query<Entity, With<save_as::SaveAsDialog>>,
-    fonts: Res<InspectorFonts>,
+    fonts: Res<PrismTheme>,
     snapshot: Res<ParticleSnapshot>,
     mut commands: Commands,
 ) {
@@ -943,5 +1572,16 @@ pub fn save_module_as_path(world: &mut World, asset: UntypedAssetId, path: Strin
 pub(crate) fn build(app: &mut App) {
     app.init_resource::<ParticleDirty>()
         .init_resource::<ParticleSnapshot>()
-        .init_resource::<ParticleSweep>();
+        .init_resource::<ParticleSweep>()
+        .init_resource::<ParticlesPanel>()
+        .add_observer(on_number)
+        .add_observer(on_vector)
+        .add_observer(on_color)
+        .add_observer(on_toggle)
+        .add_observer(on_sweep)
+        .add_observer(on_curve)
+        .add_observer(on_gradient)
+        .add_observer(on_row_reset)
+        .add_observer(on_select_user)
+        .add_observer(on_save);
 }

@@ -7,11 +7,12 @@
 use bevy::camera::{ImageRenderTarget, RenderTarget};
 use bevy::prelude::*;
 use bevy::ui::IsDefaultUiCamera;
-use bevy::ui_widgets::{SliderValue, ValueChange};
+use bevy::ui_widgets::ValueChange;
 use prism_gpu::TextureFormat;
 use prism_inspector::panels::particles::{ParticleField, ParticleSnapshot};
+use prism_inspector::widgets::kit::{ColorField, NumberField, VectorField};
 use prism_inspector::widgets::*;
-use prism_inspector::{InspectorPlugin, InspectorUi, InspectorUiCommand, Panel};
+use prism_inspector::{DetailsCommand, InspectorPlugin, InspectorUi, InspectorUiCommand, Panel};
 use prism_particles::fields::ParticleModuleRegistry;
 use prism_particles::{ParticleCurve, ParticleGradient, prelude::*};
 use prism_test::GpuTestContext;
@@ -80,6 +81,10 @@ fn open(gpu: &mut GpuTestContext) {
     gpu.world_mut()
         .write_message(InspectorUiCommand::Show(Panel::Particles));
     gpu.update_n(6);
+    // Collapsed categories are not spawned: the tests look at every control.
+    gpu.world_mut()
+        .write_message(InspectorUiCommand::Details(DetailsCommand::ExpandAll));
+    gpu.update_n(6);
 }
 
 fn field(gpu: &mut GpuTestContext, name: &str) -> Vec<Entity> {
@@ -108,19 +113,27 @@ fn the_panel_lists_modules_and_edits_assets_by_name() {
         Some(h.id().untyped())
     );
 
-    // A control per field, by type: slider (range), number, color picker, vec input, editors.
+    // A control per field, by type: a number field (a range draws its fill), a color field, a
+    // vector field, the editors.
     let slider = field(&mut gpu, "lift");
     assert_eq!(slider.len(), 1);
-    assert!(gpu.world().get::<SliderValue>(slider[0]).is_some());
+    assert_eq!(
+        gpu.world()
+            .get::<NumberField>(slider[0])
+            .unwrap()
+            .spec
+            .range,
+        Some((0.0, 5.0))
+    );
     assert!(
         field(&mut gpu, "tint")
             .iter()
-            .any(|e| gpu.world().get::<ColorPicker>(*e).is_some())
+            .any(|e| gpu.world().get::<ColorField>(*e).is_some())
     );
     assert!(
         field(&mut gpu, "drift")
             .iter()
-            .any(|e| gpu.world().get::<VecInput>(*e).is_some())
+            .any(|e| gpu.world().get::<VectorField>(*e).is_some())
     );
     let curve = field(&mut gpu, "size_over_life")
         .into_iter()
@@ -161,7 +174,7 @@ fn the_panel_lists_modules_and_edits_assets_by_name() {
     // Color picker -> the asset (linear).
     let tint = field(&mut gpu, "tint")
         .into_iter()
-        .find(|e| gpu.world().get::<ColorPicker>(*e).is_some())
+        .find(|e| gpu.world().get::<ColorField>(*e).is_some())
         .unwrap();
     gpu.world_mut().trigger(ColorChange {
         entity: tint,
@@ -220,7 +233,10 @@ fn the_panel_lists_modules_and_edits_assets_by_name() {
         .unwrap()
         .lift = 0.5;
     gpu.update_n(3);
-    assert_eq!(gpu.world().get::<SliderValue>(slider[0]).unwrap().0, 0.5);
+    assert_eq!(
+        gpu.world().get::<NumberField>(slider[0]).unwrap().value,
+        0.5
+    );
 }
 
 #[test]
@@ -281,7 +297,6 @@ fn without_modules_the_panel_says_how_to_add_one() {
 
 #[test]
 fn an_external_change_of_a_vector_param_shows_in_its_controls() {
-    use bevy::feathers::controls::NumberInputValue;
     let Some(mut gpu) = setup("an_external_change_of_a_vector_param_shows_in_its_controls") else {
         return;
     };
@@ -289,14 +304,11 @@ fn an_external_change_of_a_vector_param_shows_in_its_controls() {
     open(&mut gpu);
     let row = field(&mut gpu, "drift")
         .into_iter()
-        .find(|e| gpu.world().get::<VecInput>(*e).is_some())
-        .expect("a vec input for drift");
-    let parts = gpu.world().get::<VecInput>(row).unwrap().parts;
+        .find(|e| gpu.world().get::<VectorField>(*e).is_some())
+        .expect("a vector field for drift");
+    let parts = gpu.world().get::<VectorField>(row).unwrap().parts;
     let shown = |gpu: &GpuTestContext| -> [f32; 3] {
-        [0, 1, 2].map(|i| match gpu.world().get::<NumberInputValue>(parts[i]) {
-            Some(NumberInputValue::F32(v)) => *v,
-            other => panic!("component {i}: {other:?}"),
-        })
+        [0, 1, 2].map(|i| gpu.world().get::<NumberField>(parts[i]).unwrap().value)
     };
     assert_eq!(shown(&gpu), [0.0, 1.0, 0.0]);
 
@@ -308,16 +320,17 @@ fn an_external_change_of_a_vector_param_shows_in_its_controls() {
         .drift = Vec3::new(2.0, -3.5, 0.25);
     gpu.update_n(14);
     assert_eq!(
-        gpu.world().get::<VecInput>(row).unwrap().value.truncate(),
+        gpu.world()
+            .get::<VectorField>(row)
+            .unwrap()
+            .value
+            .truncate(),
         Vec3::new(2.0, -3.5, 0.25)
     );
     assert_eq!(shown(&gpu), [2.0, -3.5, 0.25]);
 
-    // The user edits one component (the Feathers input stores the number it sends): the asset
-    // follows and the row is not flipped back by the older value the snapshot may still hold.
-    gpu.world_mut()
-        .entity_mut(parts[1])
-        .insert(NumberInputValue::F32(7.0));
+    // The user edits one component: the asset follows and the row is not flipped back by the older
+    // value the snapshot may still hold.
     gpu.world_mut().trigger(ValueChange {
         source: parts[1],
         value: 7.0f32,
@@ -334,10 +347,9 @@ fn an_external_change_of_a_vector_param_shows_in_its_controls() {
     );
     assert_eq!(shown(&gpu), [2.0, 7.0, 0.25]);
 
-    // A component under the keyboard focus is left alone while code changes the others.
-    gpu.world_mut()
-        .resource_mut::<bevy::input_focus::InputFocus>()
-        .set(parts[0], bevy::input_focus::FocusCause::Pressed);
+    // A component being typed into is left alone while code changes the others.
+    prism_inspector::widgets::kit::number::start_edit(gpu.world_mut(), parts[0], None);
+    gpu.update_n(2);
     gpu.world_mut()
         .resource_mut::<Assets<Glow>>()
         .get_mut(&h)

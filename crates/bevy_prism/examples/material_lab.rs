@@ -27,13 +27,10 @@
 
 use std::path::{Path, PathBuf};
 
-use bevy::feathers::controls::{
-    FeathersMenuButton, FeathersMenuPopup, FeathersMenuToolButton, OptionIndex,
-};
+use bevy::feathers::controls::{FeathersMenuPopup, FeathersMenuToolButton};
 use bevy::gltf::{GltfAssetLabel, GltfMaterialName};
 use bevy::input::ButtonState;
 use bevy::input::keyboard::{Key, KeyboardInput};
-use bevy::input_focus::FocusLost;
 use bevy::light::CascadeShadowConfigBuilder;
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
@@ -47,12 +44,20 @@ use bevy_prism::example::{
     ExampleCaptureCamera, ExampleCaptures, ExampleCheck, PrismExamplePlugin,
 };
 use bevy_prism::inspector::panels::materials::PreviewNode;
-use bevy_prism::inspector::panels::materials::{ParamSelect, ParamWidget, Part, SaveButton};
+use bevy_prism::inspector::panels::materials::{
+    ParamSelect, ParamWidget, Part, SaveButton, param_widget,
+};
 use bevy_prism::inspector::panels::save_as::{
     SaveAsConfirm, SaveAsDialog, SavePathInput, SavePathStatus,
 };
-use bevy_prism::inspector::widgets::color_picker::{ColorPicker, parse_hex};
-use bevy_prism::inspector::{InspectorUiCommand, Panel, ViewCommand, ViewSelection};
+use bevy_prism::inspector::widgets::color_picker::parse_hex;
+use bevy_prism::inspector::widgets::kit::row::PropertyRow;
+use bevy_prism::inspector::widgets::kit::{
+    ColorField, KitClipboard, PasteValue, RowKey, menu, open_dropdown,
+};
+use bevy_prism::inspector::{
+    DetailsCommand, InspectorUiCommand, Panel, ViewCommand, ViewSelection,
+};
 use bevy_prism::inspector_core::{
     InspectorCommand, InspectorState, MaterialPreview, PREVIEW_LAYER, PreviewStatus, TexelSource,
 };
@@ -445,12 +450,10 @@ fn script(world: &mut World) {
         }
         Step::Slide => {
             // A real `ValueChange` on the Materials panel's `moss_amount` slider.
+            // (The categories of the Details panel start closed: `param_widget` opens them and
+            // answers on a later frame.)
             let id = world.resource::<Lab>().rock.id().untyped();
-            let mut q = world.query::<(Entity, &ParamWidget)>();
-            let slider = q
-                .iter(world)
-                .find(|(_, w)| w.material == id && w.name == "moss_amount" && w.part == Part::Whole)
-                .map(|(e, _)| e);
+            let slider = param_widget(world, id, "moss_amount", Part::Whole);
             if let Some(e) = slider {
                 world.trigger(ValueChange { source: e, value: EDITED_MOSS, is_final: true });
                 world.resource_mut::<Script>().go(Step::WaitEdited);
@@ -669,11 +672,7 @@ fn script(world: &mut World) {
                 world.write_message(InspectorUiCommand::Show(Panel::Materials));
                 return;
             }
-            let mut q = world.query::<(Entity, &ParamWidget)>();
-            let checkbox = q
-                .iter(world)
-                .find(|(_, w)| w.material == id && w.name == "broken" && w.part == Part::Whole)
-                .map(|(e, _)| e);
+            let checkbox = param_widget(world, id, "broken", Part::Whole);
             if let Some(e) = checkbox {
                 world.trigger(ValueChange { source: e, value: false, is_final: true });
                 world.resource_mut::<Script>().go(Step::WaitFixed);
@@ -726,21 +725,11 @@ fn script(world: &mut World) {
         .set(false, format!("script in progress ({step:?}): {text}"));
 }
 
-/// Picks option `i` of a drop-down, as a click on its row would (a `ValueChange<Entity>` from the
-/// select with the row that carries `OptionIndex(i)`).
+/// Picks option `i` of a drop-down, as a click on its menu entry would (a `ValueChange<usize>` from
+/// the field).
 fn pick_option(world: &mut World, select: Entity, i: usize) -> bool {
-    let mut stack: Vec<Entity> =
-        world.get::<Children>(select).map(|c| c.iter().collect()).unwrap_or_default();
-    while let Some(e) = stack.pop() {
-        if world.get::<OptionIndex>(e).is_some_and(|o| o.0 == i) {
-            world.trigger(ValueChange { source: select, value: e, is_final: true });
-            return true;
-        }
-        if let Some(c) = world.get::<Children>(e) {
-            stack.extend(c.iter());
-        }
-    }
-    false
+    world.trigger(ValueChange { source: select, value: i, is_final: true });
+    true
 }
 
 /// The lava's `blend` drop-down: Masked adds the cutoff slider, going back to Opaque removes it;
@@ -753,9 +742,10 @@ fn blend_step(world: &mut World, t: u32) {
             .find(|(_, w, _)| w.material == id && w.name == "blend" && w.part == Part::BlendKind)
             .map(|(e, _, sel)| (e, sel.options.len()))
     };
+    // The cutoff row exists for every blend and is enabled while the blend is `Masked`.
     let cutoff = |world: &mut World| {
-        let mut q = world.query::<&ParamWidget>();
-        q.iter(world).any(|w| w.material == id && w.part == Part::BlendCutoff)
+        let mut q = world.query::<(&RowKey, &PropertyRow)>();
+        q.iter(world).any(|(k, r)| k.0 == "blend.cutoff" && r.disabled.is_none())
     };
     let blend = |world: &World| {
         world
@@ -771,8 +761,12 @@ fn blend_step(world: &mut World, t: u32) {
             world.write_message(InspectorUiCommand::SelectMaterial(id));
             world.write_message(InspectorUiCommand::Show(Panel::Materials));
         }
+        8 => {
+            // The categories of the Details panel start closed: open them.
+            world.write_message(InspectorUiCommand::Details(DetailsCommand::ExpandAll));
+        }
         10 => {
-            // Open the popup (the menu button toggles it) for the screenshot.
+            // Open the dropdown menu (a click on the field does) for the screenshot.
             let select = blend_select(world);
             let Some((sel, n)) = select else {
                 world.resource_mut::<Script>().failures.push("blend drop-down not found".into());
@@ -780,28 +774,12 @@ fn blend_step(world: &mut World, t: u32) {
                 return;
             };
             world.resource_mut::<Script>().ok(n == 7, format!("blend drop-down with {n} options"));
-            let button = {
-                let mut stack: Vec<Entity> =
-                    world.get::<Children>(sel).map(|c| c.iter().collect()).unwrap_or_default();
-                let mut found = None;
-                while let Some(e) = stack.pop() {
-                    if world.get::<FeathersMenuButton>(e).is_some() {
-                        found = Some(e);
-                        break;
-                    }
-                    if let Some(c) = world.get::<Children>(e) {
-                        stack.extend(c.iter());
-                    }
-                }
-                found
-            };
-            if let Some(b) = button {
-                world.trigger(Activate { entity: b });
-            }
+            open_dropdown(world, sel);
         }
         16 => shot(world, "lab_8_blend_dropdown"),
         18 => {
             if let Some((sel, _)) = blend_select(world) {
+                menu::close_all(world, false);
                 pick_option(world, sel, 1); // Masked
             }
         }
@@ -814,7 +792,7 @@ fn blend_step(world: &mut World, t: u32) {
             world.resource_mut::<Script>().ok(
                 masked && slider,
                 format!(
-                    "blend → Masked: model says Masked ({masked}), cutoff slider shown ({slider})"
+                    "blend → Masked: model says Masked ({masked}), cutoff field enabled ({slider})"
                 ),
             );
             shot(world, "lab_9_masked");
@@ -828,7 +806,7 @@ fn blend_step(world: &mut World, t: u32) {
             world.resource_mut::<Script>().ok(
                 opaque && !slider,
                 format!(
-                    "blend → Opaque: back to Opaque ({opaque}), cutoff slider gone ({})",
+                    "blend → Opaque: back to Opaque ({opaque}), cutoff field disabled ({})",
                     !slider
                 ),
             );
@@ -974,13 +952,12 @@ struct ColorStep {
     before: Option<LinearRgba>,
 }
 
-/// The `ColorPicker` of the rock's `tint` in the Materials panel: `(root, picker)`.
-fn tint_picker(world: &mut World) -> Option<(Entity, ColorPicker)> {
+/// The `ColorField` of the rock's `tint` in the Materials panel: `(root, field)`. (The categories
+/// of the Details panel start closed: `param_widget` opens them and answers on a later frame.)
+fn tint_picker(world: &mut World) -> Option<(Entity, ColorField)> {
     let id = world.resource::<Lab>().rock.id().untyped();
-    let mut q = world.query::<(Entity, &ParamWidget, &ColorPicker)>();
-    q.iter(world)
-        .find(|(_, w, _)| w.material == id && w.name == "tint" && w.part == Part::Whole)
-        .map(|(e, _, p)| (e, p.clone()))
+    let root = param_widget(world, id, "tint", Part::Whole)?;
+    world.get::<ColorField>(root).cloned().map(|f| (root, f))
 }
 
 fn model_tint(world: &World) -> Option<LinearRgba> {
@@ -1020,10 +997,10 @@ fn color_close(a: LinearRgba, b: LinearRgba, eps: f32) -> bool {
     a.to_f32_array().iter().zip(b.to_f32_array()).all(|(x, y)| (x - y).abs() <= eps)
 }
 
-/// The color picker on the rock's `tint`, through real widget events: the swatch button opens the
-/// popup (above the inspector), the hex field (`#2040FF`, committed as a focus loss does) sets
-/// the material param and the preview's center pixel turns blue (read back from the GPU like the
-/// preview step), `Esc` closes the popup, and a linear channel takes an HDR value above 1.
+/// The color field on the rock's `tint`, through real widget events: the swatch button opens the
+/// popup (above the inspector), a hex pasted into the field (`#2040FF`, what `Cmd+V` over it does)
+/// sets the material param and the preview's center pixel turns blue (read back from the GPU like
+/// the preview step), `Esc` closes the popup, and a linear channel takes an HDR value above 1.
 fn color_picker_step(world: &mut World, t: u32) {
     if t == 1 {
         world.init_resource::<ColorStep>();
@@ -1047,12 +1024,11 @@ fn color_picker_step(world: &mut World, t: u32) {
         }
         return;
     };
-    let _ = root;
     let since = t - st.mark;
     match st.phase {
         // Open the popup with the swatch button, as a click would.
         0 => {
-            let button = first_descendant::<FeathersMenuToolButton>(world, picker.input());
+            let button = first_descendant::<FeathersMenuToolButton>(world, picker.swatch());
             match button {
                 Some(b) => world.trigger(Activate { entity: b }),
                 None => return fail(world, "color input has no swatch button".into()),
@@ -1062,37 +1038,25 @@ fn color_picker_step(world: &mut World, t: u32) {
         }
         // The popup exists and sits above the inspector root (1000).
         1 if since == 8 => {
-            let popup = color_popup(world, picker.input());
+            let popup = color_popup(world, picker.swatch());
             let z = popup.and_then(|p| world.get::<GlobalZIndex>(p)).map(|z| z.0);
             world.resource_mut::<Script>().ok(
                 popup.is_some() && z.is_some_and(|z| z > 1000),
                 format!("Color picker: swatch opens the popup (z-index {z:?} above the inspector)"),
             );
             shot(world, "lab_13_color_picker");
-            // Type a hex in the field.
+            // Paste a hex into the field (the clipboard of the kit, as `Cmd+C` leaves it).
             let want = parse_hex("#2040FF", 1.0).expect("hex");
             st.want = Some(want);
-            if let Some(mut text) = world.get_mut::<EditableText>(picker.hex_input()) {
-                text.queue_edit(TextEdit::SelectAll);
-                text.queue_edit(TextEdit::Insert("#2040FF".into()));
-            }
-            st.phase = 2;
-            st.mark = t;
-        }
-        // Commit it as leaving the field does.
-        2 if since == 3 => {
-            let typed =
-                world.get::<EditableText>(picker.hex_input()).map(|t| t.value().to_string());
-            world.resource_mut::<Script>().ok(
-                typed.as_deref() == Some("#2040FF"),
-                format!("Color picker: hex field holds {typed:?}"),
-            );
             // The preview before the edit (the red tint of the preview step).
             let mut probe = world.remove_resource::<PreviewProbe>().unwrap_or_default();
             st.before = probe.center;
             probe.center = None;
             world.insert_resource(probe);
-            world.trigger(FocusLost { entity: picker.hex_input() });
+            let mut clip = world.resource_mut::<KitClipboard>();
+            clip.system = false;
+            clip.buffer = "#2040FF".into();
+            world.trigger(PasteValue { entity: root, whole: false });
             st.phase = 3;
             st.mark = t;
         }
@@ -1137,19 +1101,26 @@ fn color_picker_step(world: &mut World, t: u32) {
             key(world, KeyCode::Escape, Key::Escape, ButtonState::Released);
         }
         4 if since == 8 => {
-            let open = color_popup(world, picker.input()).is_some();
+            let open = color_popup(world, picker.swatch()).is_some();
             world.resource_mut::<Script>().ok(!open, "Color picker: Esc closes the popup");
             st.phase = 5;
             st.mark = t;
         }
         // The linear row takes an HDR value (a slider could not).
         5 if since == 12 => {
-            // The panel rebuilt itself after the popup closed: `picker` is the new one.
-            world.trigger(Activate { entity: picker.toggle() }); // unfold the linear row
-            world.trigger(ValueChange { source: picker.channel(0), value: 3.0f32, is_final: true });
-            st.phase = 6;
+            // The `linear` chip unfolds the four numbers (spawned on the next frame).
+            world.trigger(ValueChange { source: picker.toggle(), value: true, is_final: true });
+            st.phase = 55;
             st.mark = t;
         }
+        55 if since == 6 => match picker.channel(0) {
+            Some(r) => {
+                world.trigger(ValueChange { source: r, value: 3.0f32, is_final: true });
+                st.phase = 6;
+                st.mark = t;
+            }
+            None => return fail(world, "the linear row of the color field did not open".into()),
+        },
         6 if since == 6 => {
             let got = model_tint(world);
             world.resource_mut::<Script>().ok(

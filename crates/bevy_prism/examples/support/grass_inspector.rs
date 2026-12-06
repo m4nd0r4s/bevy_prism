@@ -1,7 +1,8 @@
 //! Inspector script in `grass` (prism-sjr.14, prism-sjr.15; `docs/phase-4-design.md` §6.3):
 //! with `--features inspector` and `PRISM_INSPECTOR_CHECK=1`, after the normal check's captures,
-//! opens the six panels and checks they were populated, moves a **real** slider (a `ValueChange`
-//! on the R slider of the grass `tip` color) and checks that the pixels change, scrolls the table
+//! opens the six panels and checks they were populated, edits a **real** control (a `ColorChange`
+//! on the `ColorField` of the grass `tip` color, the message the field sends) and checks that the
+//! pixels change, scrolls the table
 //! of the 1M blades (only the visible rows are read), selects a pixel on the grass in the pixel
 //! inspector and, with the inspector closed, saves an invalid `grass.wesl`: the overlay shows the
 //! warning with file:line, the grass stays visible (gate) and the app does not close.
@@ -11,11 +12,11 @@
 
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
-use bevy::ui_widgets::ValueChange;
 use bevy_prism::debug::DebugReports;
 use bevy_prism::example::{ExampleCaptureCamera, ExampleCaptures};
 use bevy_prism::inspector::overlay::{ErrorToast, OverlayState};
-use bevy_prism::inspector::panels::materials::{ParamWidget, Part};
+use bevy_prism::inspector::panels::materials::{Part, param_widget};
+use bevy_prism::inspector::widgets::ColorChange;
 use bevy_prism::inspector::widgets::virtual_table;
 use bevy_prism::inspector::widgets::{TableCell, VirtualTable};
 use bevy_prism::inspector::{InspectorUi, InspectorUiCommand, Panel};
@@ -41,6 +42,8 @@ pub struct InspectorScript {
     pub done: bool,
     baseline_ms: Vec<f32>,
     scroll_ms: Vec<f32>,
+    /// The grass `tip` color before the script edits it.
+    tip_before: Option<LinearRgba>,
 }
 
 impl InspectorScript {
@@ -92,6 +95,10 @@ fn shot(commands: &mut Commands, caps: &ExampleCaptures, name: &str) {
 /// Rows of panel `p`'s list with some text.
 fn filled_rows(world: &mut World, p: Panel) -> usize {
     let Some(list) = world.resource::<InspectorUi>().list(p) else { return 0 };
+    // The Materials and Particles lists are filterable item lists (U4), the others tables.
+    if let Some(l) = world.get::<bevy_prism::inspector::widgets::kit::ItemList>(list) {
+        return l.shown().iter().flatten().count();
+    }
     let mut q = world.query::<(&TableCell, &Text)>();
     let mut slots: Vec<usize> = q
         .iter(world)
@@ -101,6 +108,30 @@ fn filled_rows(world: &mut World, p: Panel) -> usize {
     slots.sort_unstable();
     slots.dedup();
     slots.len()
+}
+
+/// The grass material's asset.
+fn grass_id(world: &World) -> Option<bevy::asset::UntypedAssetId> {
+    world
+        .resource::<InspectorModel>()
+        .materials
+        .iter()
+        .find(|m| m.type_name.ends_with("Grass"))
+        .map(|m| m.id)
+}
+
+/// The grass `tip` color in the model.
+fn model_tip(world: &World, id: bevy::asset::UntypedAssetId) -> Option<LinearRgba> {
+    world
+        .resource::<InspectorModel>()
+        .materials
+        .iter()
+        .find(|m| m.id == id)
+        .and_then(|m| m.field("tip"))
+        .and_then(|p| match p.value {
+            bevy_prism::material::fields::MatValue::Color(c) => Some(c),
+            _ => None,
+        })
 }
 
 /// The script (exclusive system, `Update`, after `verify`).
@@ -171,21 +202,32 @@ pub fn run(world: &mut World, frame: u32, refs: &GrassRefs) {
                 caps.request(&mut cmd, "insp_before2");
             });
         }
+        25 => {
+            // The categories of the grass material are closed until asked for: this opens them
+            // (`param_widget` answers `None` once and asks the panel to open every category).
+            let id = grass_id(world);
+            if let Some(id) = id {
+                let _ = param_widget(world, id, "tip", Part::Whole);
+            }
+        }
         30 => {
-            // A real `ValueChange` on the R slider of the grass `tip` color.
-            let mut q = world.query::<(Entity, &ParamWidget)>();
-            let slider = q
-                .iter(world)
-                .find(|(_, w)| w.name == "tip" && w.part == Part::Channel(0))
-                .map(|(e, _)| e);
-            match slider {
-                Some(e) => {
-                    world.trigger(ValueChange { source: e, value: 1.0f32, is_final: true });
+            // A real `ColorChange` on the color field of the grass `tip` color: R goes to 1.
+            let id = grass_id(world);
+            let field = id.and_then(|id| param_widget(world, id, "tip", Part::Whole));
+            let before = id.and_then(|id| model_tip(world, id));
+            match (field, before) {
+                (Some(e), Some(c)) => {
+                    world.resource_mut::<InspectorScript>().tip_before = Some(c);
+                    world.trigger(ColorChange {
+                        entity: e,
+                        value: LinearRgba { red: 1.0, ..c },
+                        is_final: true,
+                    });
                 }
-                None => world
+                _ => world
                     .resource_mut::<InspectorScript>()
                     .failures
-                    .push("slider `tip.R` not found in the Materials panel".into()),
+                    .push("color field `tip` not found in the Materials panel".into()),
             }
         }
         45 => world.resource_scope(|w, mut caps: Mut<ExampleCaptures>| {
@@ -193,14 +235,12 @@ pub fn run(world: &mut World, frame: u32, refs: &GrassRefs) {
             caps.request(&mut cmd, "insp_after");
         }),
         50 => {
-            // Returns the tip's R to its previous value (the same slider, another `ValueChange`).
-            let mut q = world.query::<(Entity, &ParamWidget)>();
-            let slider = q
-                .iter(world)
-                .find(|(_, w)| w.name == "tip" && w.part == Part::Channel(0))
-                .map(|(e, _)| e);
-            if let Some(e) = slider {
-                world.trigger(ValueChange { source: e, value: 0.16f32, is_final: true });
+            // Returns the tip to its previous color (the same field, another `ColorChange`).
+            let id = grass_id(world);
+            let field = id.and_then(|id| param_widget(world, id, "tip", Part::Whole));
+            let before = world.resource::<InspectorScript>().tip_before;
+            if let (Some(e), Some(c)) = (field, before) {
+                world.trigger(ColorChange { entity: e, value: c, is_final: true });
             }
         }
         55 => {

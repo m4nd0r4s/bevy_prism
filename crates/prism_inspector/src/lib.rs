@@ -34,7 +34,7 @@ pub mod widgets;
 use bevy::prelude::*;
 use prism_inspector_core::InspectorCorePlugin;
 
-pub use panels::{InspectorUi, InspectorUiCommand, Panel};
+pub use panels::{DetailsCommand, InspectorUi, InspectorUiCommand, Panel};
 pub use view::{CurrentView, ViewCommand, ViewSelection};
 pub use widgets::InspectorWidgetsPlugin;
 

@@ -15,6 +15,7 @@
 pub mod buffers;
 pub mod compute;
 pub mod errors;
+pub mod fields;
 pub mod graph;
 pub mod materials;
 pub mod nodes;
@@ -215,6 +216,50 @@ impl InspectorUi {
     }
 }
 
+/// What a script or a command asks of the Details panel in use (Materials, Particles).
+#[derive(Clone, Debug, PartialEq)]
+pub enum DetailsCommand {
+    /// Opens every category.
+    ExpandAll,
+    /// Closes every category.
+    CollapseAll,
+    /// Types into the search field (an empty string clears it).
+    Search(String),
+    /// Chooses a filter chip.
+    Filter(crate::widgets::kit::Filter),
+}
+
+/// Applies a [`DetailsCommand`] to every Details panel that exists (one page exists at a time).
+pub(crate) fn apply_details(world: &mut World, c: DetailsCommand) {
+    let panels: Vec<(Entity, Entity)> = world
+        .query::<(Entity, &crate::widgets::kit::DetailsPanel)>()
+        .iter(world)
+        .map(|(e, p)| (e, p.search_field()))
+        .collect();
+    for (e, search) in panels {
+        match &c {
+            DetailsCommand::ExpandAll => {
+                if let Some(mut p) = world.get_mut::<crate::widgets::kit::DetailsPanel>(e) {
+                    p.expand_all();
+                }
+            }
+            DetailsCommand::CollapseAll => {
+                if let Some(mut p) = world.get_mut::<crate::widgets::kit::DetailsPanel>(e) {
+                    p.collapse_all();
+                }
+            }
+            DetailsCommand::Search(text) => {
+                crate::widgets::kit::search::set_text(world, search, text);
+            }
+            DetailsCommand::Filter(f) => {
+                if let Some(mut p) = world.get_mut::<crate::widgets::kit::DetailsPanel>(e) {
+                    p.set_filter(*f);
+                }
+            }
+        }
+    }
+}
+
 /// Requests to the UI (shortcuts, test scripts).
 #[derive(Message, Clone, Debug, PartialEq)]
 pub enum InspectorUiCommand {
@@ -254,6 +299,9 @@ pub enum InspectorUiCommand {
     Drawer(Option<DrawerTab>),
     /// Shows or hides the drawer.
     ToggleDrawer,
+    /// Opens or closes categories, types into the search field or picks a filter chip of the
+    /// Details panel in use.
+    Details(DetailsCommand),
 }
 
 /// The Feathers menu layer (`GlobalZIndex(100)`) is below the inspector root (1000): a drop-down
@@ -305,6 +353,7 @@ pub(crate) fn apply_ui_commands(world: &mut World) {
                 world.resource_mut::<InspectorUi>().particle = Some(id)
             }
             InspectorUiCommand::SelectVfx(e) => world.resource_mut::<InspectorUi>().vfx = Some(e),
+            InspectorUiCommand::Details(d) => apply_details(world, d),
             other => {
                 crate::shell::handle_command(world, &other);
             }
@@ -371,8 +420,34 @@ pub(crate) fn select_row(world: &mut World, p: Panel, row: u64) {
     }
 }
 
+/// The page a list belongs to (the list's `ItemPicked` selects in that page's panel).
+#[derive(Component, Clone, Copy, Debug)]
+pub(crate) struct PageList(pub Panel);
+
+fn on_item_picked(
+    ev: On<crate::widgets::kit::ItemPicked>,
+    pages: Query<&PageList>,
+    mut commands: Commands,
+) {
+    if let Ok(p) = pages.get(ev.entity) {
+        let (panel, index) = (p.0, ev.index as u64);
+        commands.queue(move |w: &mut World| select_row(w, panel, index));
+    }
+}
+
 pub(crate) fn build(app: &mut App) {
     app.init_resource::<InspectorUi>()
+        .init_resource::<materials::MaterialsPanel>()
+        .add_observer(on_item_picked)
+        .add_observer(materials::on_number)
+        .add_observer(materials::on_vector)
+        .add_observer(materials::on_color)
+        .add_observer(materials::on_toggle)
+        .add_observer(materials::on_choice)
+        .add_observer(materials::on_save)
+        .add_observer(materials::on_orbit)
+        .add_observer(materials::on_glass_click)
+        .add_observer(materials::on_glass_menu)
         .add_message::<InspectorUiCommand>()
         .add_systems(
             Update,
@@ -391,9 +466,8 @@ pub(crate) fn build(app: &mut App) {
             Update,
             (
                 particles::collect,
-                particles::update,
+                (particles::update, particles::sync).chain(),
                 vfx::update,
-                particles::sync_header,
                 particles::refresh_dirty,
                 vfx::collect.run_if(vfx::vfx_present),
                 vfx::collect_world.run_if(vfx::vfx_present),
@@ -401,7 +475,7 @@ pub(crate) fn build(app: &mut App) {
                 vfx::sync_spawn_controls,
                 vfx::refresh_unsaved.run_if(vfx::vfx_present),
                 vfx::apply_commands.run_if(vfx::vfx_present),
-                materials::update,
+                (materials::update, materials::sync, materials::sync_save).chain(),
                 compute::update,
                 buffers::update,
                 textures::update,

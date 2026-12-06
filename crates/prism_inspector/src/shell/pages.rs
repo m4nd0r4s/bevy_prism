@@ -22,8 +22,8 @@ use bevy::ui_widgets::{ControlOrientation, ScrollArea};
 
 use super::{PageEntities, ShellState};
 use crate::panels::{self, InspectorUi, LIST_ROWS, Panel};
-use crate::theme::PrismTheme;
-use crate::widgets::kit::spawn_skeleton;
+use crate::theme::{Pillar, PrismTheme};
+use crate::widgets::kit::{spawn_item_list, spawn_skeleton};
 use crate::widgets::style::{column, row};
 use crate::widgets::virtual_table::{RowActivated, spawn_virtual_table};
 
@@ -194,12 +194,39 @@ pub(crate) fn build_page(world: &mut World, p: Panel, host: Entity) -> PageEntit
             Panel::Particles | Panel::Vfx => 3,
             _ => LIST_ROWS,
         };
-        let list = spawn_virtual_table(&mut c, &fonts, scroll, cols, widths, 0, rows);
-        c.entity(list)
-            .observe(move |ev: On<RowActivated>, mut commands: Commands| {
-                let row = ev.row;
-                commands.queue(move |w: &mut World| panels::select_row(w, p, row));
-            });
+        let list = match p {
+            // The two panels on the Details control set have the filterable list.
+            Panel::Materials => spawn_item_list(
+                &mut c,
+                &fonts,
+                scroll,
+                "materials.list",
+                Pillar::Materials,
+                panels::materials::list_chips(),
+                5,
+                "materials",
+            ),
+            Panel::Particles => spawn_item_list(
+                &mut c,
+                &fonts,
+                scroll,
+                "particles.list",
+                Pillar::Vfx,
+                panels::particles::list_chips(),
+                4,
+                "modules",
+            ),
+            _ => {
+                let list = spawn_virtual_table(&mut c, &fonts, scroll, cols, widths, 0, rows);
+                c.entity(list)
+                    .observe(move |ev: On<RowActivated>, mut commands: Commands| {
+                        let row = ev.row;
+                        commands.queue(move |w: &mut World| panels::select_row(w, p, row));
+                    });
+                list
+            }
+        };
+        c.entity(list).insert(panels::PageList(p));
         let details = c
             .spawn((
                 Node {
@@ -286,6 +313,7 @@ pub(crate) fn empty_states(
     ui: Res<InspectorUi>,
     theme: Res<PrismTheme>,
     tables: Query<&crate::widgets::VirtualTable>,
+    item_lists: Query<&crate::widgets::kit::ItemList>,
     mut nodes: Query<&mut Node>,
     existing: Query<Entity, With<PageEmpty>>,
     mut commands: Commands,
@@ -302,7 +330,8 @@ pub(crate) fn empty_states(
         *seen = (epoch, 0);
     }
     seen.1 = seen.1.saturating_add(1);
-    let empty = tables.get(page.list).is_ok_and(|t| t.rows == 0);
+    let empty = tables.get(page.list).is_ok_and(|t| t.rows == 0)
+        || item_lists.get(page.list).is_ok_and(|l| l.rows.is_empty());
     let have = existing.iter().next();
     if empty && seen.1 >= 3 && have.is_none() {
         let (icon, title, sentence) = empty_text(p);

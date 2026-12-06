@@ -116,8 +116,9 @@ fn materials_panel_previews_the_material_and_follows_set_param() {
     // The preview image follows the node's physical size.
     gpu.update_n(5);
     let area = rect(gpu.world(), node);
+    // The card's preview: 96 px, the box minus its 1 px border.
     assert!(
-        (area.width() - 180.0).abs() < 1.0 && (area.height() - 180.0).abs() < 1.0,
+        (area.width() - 94.0).abs() < 1.5 && (area.height() - 94.0).abs() < 1.5,
         "{area:?}"
     );
     let preview_target = gpu
@@ -134,17 +135,18 @@ fn materials_panel_previews_the_material_and_follows_set_param() {
         .size();
     assert_eq!(
         size,
-        UVec2::new(180, 180),
+        UVec2::new(area.width().round() as u32, area.height().round() as u32),
         "the preview image follows its node"
     );
 
     let center = area.center();
     let sphere_px = |gpu: &mut GpuTestContext| {
         let img = gpu.capture_target(&target);
-        // Center of the sphere and a point inside the node but off the sphere (its corner).
+        // Center of the sphere and a point inside the node but off the sphere (the middle of its
+        // left edge: the corners carry the chips).
         (
             img.pixel(center.x as u32, center.y as u32),
-            img.pixel(area.min.x as u32 + 6, area.min.y as u32 + 6),
+            img.pixel(area.min.x as u32 + 2, center.y as u32),
         )
     };
     let mut seen = None;
