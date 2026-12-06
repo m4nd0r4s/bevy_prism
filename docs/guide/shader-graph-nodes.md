@@ -2,7 +2,7 @@
 
 > Generated from the node catalog and the `/// @node` annotations of the WESL libraries by `cargo test -p prism_nodes --test library` (`PRISM_UPDATE_GOLDEN=1` rewrites it). Do not edit it by hand: change the annotation, or the catalog, and run the test. The guide is [`shader-graph.md`](shader-graph.md).
 
-318 nodes in 35 categories: 100 compiler intrinsics (emitted as operators and builtins, no call) and 218 library functions (`Call("bevy_prism::..")`, one per annotated WESL function). A graph also has the output nodes (`SurfaceOutput`, `VertexOutput`, `LightOutput`, `AmbientOutput`, and `SubOutput` in a subgraph), the `Subgraph("path")` and `SubInput` nodes of subgraphs, and the user's own functions with `/// @node` join the list.
+322 nodes in 36 categories: 104 compiler intrinsics (emitted as operators and builtins, no call) and 218 library functions (`Call("bevy_prism::..")`, one per annotated WESL function). A graph also has the output nodes (`SurfaceOutput`, `VertexOutput`, `LightOutput`, `AmbientOutput`, `PostOutput`, `SpawnOutput` and `UpdateOutput`, and `SubOutput` in a subgraph), the `Subgraph("path")` and `SubInput` nodes of subgraphs, and the user's own functions with `/// @node` join the list.
 
 | Category | Nodes |
 |---|---|
@@ -16,6 +16,7 @@
 | [Matrix](#matrix) | 7 |
 | [Noise](#noise) | 17 |
 | [Normal](#normal) | 9 |
+| [Particle](#particle) | 4 |
 | [Particle Forces](#particle-forces) | 7 |
 | [Particle Math](#particle-math) | 7 |
 | [Particle Orient](#particle-orient) | 4 |
@@ -211,6 +212,15 @@
 | **Triplanar Normal Level**<br>`uv::triplanar_normal_level` | `t: Texture2d`, `p: vec3<f32>`, `n: vec3<f32>`, `sharpness: f32 = 4.0`, `level: f32 = 0.0` | `out: vec3<f32>` | any |  |
 | **Triplanar Whiteout Blend**<br>`uv::triplanar_whiteout` | `tx: vec3<f32>`, `ty: vec3<f32>`, `tz: vec3<f32>`, `n: vec3<f32>`, `w: vec3<f32>` | `out: vec3<f32>` | any | Triplanar normal map with "whiteout blend" (Golus 2017). |
 | **Unpack Normal**<br>`uv::unpack_normal` | `c: vec3<f32>` | `out: vec3<f32>` | any | A normal map texel (0..1 per channel) to a unit normal: normalize(c * 2 - 1). |
+
+## Particle
+
+| Node | Inputs | Outputs | Stage | What it does |
+|---|---|---|---|---|
+| `Attribute` |  | `out` | spawn, update | An attribute of the particle being spawned (`in.particle`) or updated (`p`), as the hook found it. |
+| `Curve` | `t` | `out` | spawn, update | Samples a `#[curve]` of the particle module at `t` (0 to 1). |
+| `Gradient` | `t` | `out` | spawn, update | Samples a `#[gradient]` of the particle module at `t` (0 to 1). |
+| `PlayerParam` |  | `out` | spawn, update | A `#[param]` of the particle module as a `Vfx` binds it per instance (`<field>_for(in.instance)`). |
 
 ## Particle Forces
 

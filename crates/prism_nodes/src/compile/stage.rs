@@ -38,6 +38,12 @@ pub(crate) enum Chain {
     Ambient,
     /// The function of a subgraph.
     Sub,
+    /// `post()` of a post graph.
+    Post,
+    /// `spawn()` of a particle graph.
+    Spawn,
+    /// `update()` of a particle graph.
+    Update,
 }
 
 impl Chain {
@@ -49,6 +55,7 @@ impl Chain {
             Chain::Light => MODULE | LIGHT | SURFACE,
             Chain::Ambient => MODULE | AMBIENT | SURFACE,
             Chain::Sub => 0,
+            Chain::Post | Chain::Spawn | Chain::Update => IN | MODULE,
         }
     }
 
@@ -60,6 +67,9 @@ impl Chain {
             Chain::Light => "`light()`",
             Chain::Ambient => "`ambient()`",
             Chain::Sub => "a subgraph",
+            Chain::Post => "`post()`",
+            Chain::Spawn => "`spawn()`",
+            Chain::Update => "`update()`",
         }
     }
 }
@@ -69,7 +79,11 @@ impl Chain {
 pub(crate) struct Where(u8);
 
 impl Where {
-    pub(crate) const ALL: Where = Where(0b1111);
+    pub(crate) const ALL: Where = Where(0b111_1111);
+    /// `surface()` and `post()`: both are fragment shaders.
+    pub(crate) const FRAGMENT_LIKE: Where = Where(0b01_0001);
+    /// `spawn()` and `update()`: compute.
+    pub(crate) const PARTICLE: Where = Where(0b110_0000);
     pub(crate) const FRAGMENT: Where = Where(0b0001);
     pub(crate) const VERTEX: Where = Where(0b0010);
     pub(crate) const LIGHT: Where = Where(0b0100);
@@ -83,6 +97,9 @@ impl Where {
             Chain::Vertex => 2,
             Chain::Light => 4,
             Chain::Ambient => 8,
+            Chain::Post => 16,
+            Chain::Spawn => 32,
+            Chain::Update => 64,
             Chain::Sub => 0,
         }
     }
@@ -107,6 +124,9 @@ impl Where {
             (2, "`vertex()`"),
             (4, "`light()`"),
             (8, "`ambient()`"),
+            (16, "`post()`"),
+            (32, "`spawn()`"),
+            (64, "`update()`"),
         ]
         .into_iter()
         .filter(|(b, _)| self.0 & b != 0)
@@ -147,7 +167,9 @@ pub(crate) fn reads(op: &Op, lib: &NodeLibrary) -> u8 {
             }
         }
         Op::Varying => VARYING,
-        Op::Property(_) => MODULE,
+        Op::Property(_) | Op::Curve(_) | Op::Gradient(_) => MODULE,
+        Op::Attribute(_) => IN,
+        Op::PlayerParam(_) => IN | MODULE,
         Op::LightInput(_) => LIGHT,
         Op::AmbientInput(_) => AMBIENT,
         Op::SurfaceValue(_) => SURFACE,
@@ -184,11 +206,15 @@ pub(crate) fn allowed(ir: &Ir<'_>, i: usize, subs: &Subs) -> (Where, Option<Stri
             };
             match sig.stage {
                 StageReq::Any => (Where::ALL, None),
-                StageReq::Fragment => {
-                    (Where::FRAGMENT, Some(format!("`{title}` is fragment-only")))
-                }
+                StageReq::Fragment => (
+                    Where::FRAGMENT_LIKE,
+                    Some(format!("`{title}` is fragment-only")),
+                ),
                 StageReq::Vertex => (Where::VERTEX, Some(format!("`{title}` is vertex-only"))),
-                StageReq::Compute => (Where::NONE, Some(format!("`{title}` is for compute"))),
+                StageReq::Compute => (
+                    Where::PARTICLE,
+                    Some(format!("`{title}` is for particle graphs")),
+                ),
                 // A shading function works in the chain whose input it takes; without one (a BRDF
                 // term) in either light chain.
                 StageReq::Light | StageReq::Ambient => {
@@ -204,7 +230,7 @@ pub(crate) fn allowed(ir: &Ir<'_>, i: usize, subs: &Subs) -> (Where, Option<Stri
         }
         op => match ir.stage_of(i) {
             Some((StageReq::Fragment, _)) => (
-                Where::FRAGMENT,
+                Where::FRAGMENT_LIKE,
                 Some(format!("`{}` is fragment-only", op.name())),
             ),
             Some((StageReq::Vertex, _)) => (
@@ -281,6 +307,10 @@ pub(crate) fn check_chain(
             if bad != 0 {
                 out.push(pure_error(ir, i, &title, bad));
             }
+            continue;
+        }
+        if matches!(chain, Chain::Post | Chain::Spawn | Chain::Update) {
+            out.extend(target_chain_problem(ir, i, &title, chain, subs));
             continue;
         }
         // `light()` and `ambient()`.
@@ -478,4 +508,117 @@ fn light_chain_stage_error(
         )
     };
     ir.node_error(i, code::STAGE, msg).help(help)
+}
+
+/// What is wrong with node `i` in `post()`, `spawn()` or `update()`: an input the function's
+/// struct does not have, a read of the surface that only a fragment shader has, a node of
+/// another stage, a subgraph that cannot be called here.
+fn target_chain_problem(
+    ir: &Ir<'_>,
+    i: usize,
+    title: &str,
+    chain: Chain,
+    subs: &Subs,
+) -> Option<GraphDiagnostic> {
+    use crate::contract::{POST_INPUT, SPAWN_INPUT, UPDATE_INPUT, field, names};
+    let n = ir.nodes[i].n;
+    let func = chain.function();
+    let particle = chain != Chain::Post;
+    let table = match chain {
+        Chain::Post => POST_INPUT,
+        Chain::Spawn => SPAWN_INPUT,
+        _ => UPDATE_INPUT,
+    };
+    let err = |msg: String, help: String| Some(ir.node_error(i, code::STAGE, msg).help(help));
+    match &n.op {
+        Op::Input(f) if field(table, f).is_none() => {
+            let other = match chain {
+                Chain::Spawn => field(UPDATE_INPUT, f).map(|_| "`update()`"),
+                Chain::Update => field(SPAWN_INPUT, f).map(|_| "`spawn()`"),
+                _ => None,
+            };
+            return match other {
+                Some(o) => err(
+                    format!("`{f}` is an input of {o}: {func} cannot read it"),
+                    format!("{func} reads {}", names(table).join(", ")),
+                ),
+                None => err(
+                    format!("`{f}` is not an input of {func}"),
+                    format!("{func} reads {}", names(table).join(", ")),
+                ),
+            };
+        }
+        Op::ScreenPosition | Op::ViewDirection => {
+            return err(
+                format!("`{title}` reads the surface being shaded, which {func} does not have"),
+                if particle {
+                    "a particle hook has no screen; use the particle's own attributes".into()
+                } else {
+                    "`post()` has `uv` and `frag_coord`".into()
+                },
+            );
+        }
+        Op::Transform(..) if particle => {
+            return err(
+                format!("`{title}` converts between spaces of a mesh or a camera: {func} has none"),
+                "`spawn()` has `world_from_local` (an `Input`) to put a local point in the world"
+                    .into(),
+            );
+        }
+        Op::Transform(from, to, _)
+            if matches!(from, Space::Object | Space::Tangent)
+                || matches!(to, Space::Object | Space::Tangent) =>
+        {
+            return err(
+                format!("`{title}` converts to or from a mesh's space: `post()` has no mesh"),
+                "`post()` can convert between world, view and clip space".into(),
+            );
+        }
+        Op::Subgraph(path) => {
+            if let Some(s) = subs.get(path)
+                && !s.stage.has(chain)
+            {
+                let help = if s.stage.is_empty() {
+                    "its nodes never share a chain".to_string()
+                } else {
+                    format!("it can be called from {}", s.stage.describe())
+                };
+                return err(
+                    format!(
+                        "the subgraph `{title}` cannot be called from {func}{}",
+                        s.why
+                            .as_deref()
+                            .map(|w| format!(": {w}"))
+                            .unwrap_or_default()
+                    ),
+                    help,
+                );
+            }
+            return None;
+        }
+        _ => {}
+    }
+    let read = reads(&n.op, ir.lib);
+    let bad = read & !chain.may_read();
+    if bad != 0 {
+        return err(
+            format!("`{title}` reads what {func} does not have"),
+            "the light chains' values only exist in `light()` and `ambient()`".into(),
+        );
+    }
+    let (w, why) = allowed(ir, i, subs);
+    if w.has(chain) {
+        return None;
+    }
+    let why = why.unwrap_or_default();
+    err(
+        format!(
+            "`{title}` is not valid in {func}: {why}; it works in {}",
+            w.describe()
+        ),
+        match chain {
+            Chain::Post => "`post()` is a fragment shader: the `bevy_prism::scene` nodes and texture samples work, the particle blocks do not".to_string(),
+            _ => "a particle hook is a compute shader: no derivatives, no `textureSample` (a `...Level` sample works), no `bevy_prism::scene`".to_string(),
+        },
+    )
 }

@@ -1,6 +1,7 @@
 Graph(
     version: 1,
     kind: Post,
+    contract: "surface@1",
     name: "bad",
     properties: [
         Param(name: "gain", ty: F32, default: 1.0),

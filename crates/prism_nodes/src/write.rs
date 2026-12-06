@@ -128,6 +128,21 @@ fn kind(k: &Kind) -> String {
                 ports(outputs)
             )
         }
+        Kind::Particle { layout, attributes } if layout.is_some() || !attributes.is_empty() => {
+            let mut parts: Vec<String> = Vec::new();
+            if let Some(l) = layout {
+                parts.push(format!("layout: {}", quote(l)));
+            }
+            if !attributes.is_empty() {
+                let ports = attributes
+                    .iter()
+                    .map(|p| format!("(name: {}, ty: {})", quote(&p.name), p.ty.name()))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                parts.push(format!("attributes: [{ports}]"));
+            }
+            format!("Particle({})", parts.join(", "))
+        }
         k => k.name().to_string(),
     }
 }
@@ -213,6 +228,10 @@ fn property(p: &Property) -> String {
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
+        Property::Curve { name, ty, .. } => {
+            format!("Curve(name: {}, ty: {})", quote(name), ty.name())
+        }
+        Property::Gradient { name, .. } => format!("Gradient(name: {})", quote(name)),
     }
 }
 
@@ -229,7 +248,11 @@ fn op(o: &Op) -> String {
         | Op::AmbientInput(s)
         | Op::Subgraph(s)
         | Op::SubInput(s)
-        | Op::SubOutput(s) => format!("{}({})", o.name(), quote(s)),
+        | Op::SubOutput(s)
+        | Op::Attribute(s)
+        | Op::Curve(s)
+        | Op::Gradient(s)
+        | Op::PlayerParam(s) => format!("{}({})", o.name(), quote(s)),
         Op::Const(l) => format!("Const({})", l.ron()),
         Op::Cast(t) => format!("Cast({})", t.name()),
         Op::Compare(c) => format!("Compare({})", c.name()),

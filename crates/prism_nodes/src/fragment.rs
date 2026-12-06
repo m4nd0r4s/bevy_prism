@@ -179,6 +179,8 @@ fn reset_src(p: &mut Property) {
         | Property::Texture { src, .. }
         | Property::Variant { src, .. }
         | Property::Instance { src, .. }
-        | Property::Global { src, .. } => *src = Src::default(),
+        | Property::Global { src, .. }
+        | Property::Curve { src, .. }
+        | Property::Gradient { src, .. } => *src = Src::default(),
     }
 }

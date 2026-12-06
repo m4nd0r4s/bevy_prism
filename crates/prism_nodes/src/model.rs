@@ -106,8 +106,16 @@ pub enum Kind {
     Surface,
     /// `post()` of a typed `PostProcessMaterial` (G8).
     Post,
-    /// `spawn()` and `update()` of a typed `ParticleModule` (G8).
-    Particle,
+    /// `spawn()` and `update()` of a typed `ParticleModule` (G8). The graph declares the host's
+    /// layout: the WESL path of its struct and its attributes (what `LayoutDesc::attributes()`
+    /// lists), one port of `SpawnOutput` and `UpdateOutput` each.
+    Particle {
+        /// The WESL path of the layout's struct (`prism_generated::ember::Ember`). `None` is the
+        /// standard layout (`bevy_prism::vfx::Particle`).
+        layout: Option<String>,
+        /// The attributes of the layout (name and type), in declaration order.
+        attributes: Vec<SubPort>,
+    },
     /// A reusable `light()` and `ambient()`, shared by materials through `model: Graph("path")`.
     Light,
     /// A function used by other graphs as a node.
@@ -125,7 +133,7 @@ impl Kind {
         match self {
             Kind::Surface => "Surface",
             Kind::Post => "Post",
-            Kind::Particle => "Particle",
+            Kind::Particle { .. } => "Particle",
             Kind::Light => "Light",
             Kind::Subgraph { .. } => "Subgraph",
         }
@@ -136,14 +144,40 @@ impl Kind {
         match self {
             Kind::Surface => SURFACE_CONTRACT,
             Kind::Post => "post@1",
-            Kind::Particle => "particle@1",
+            Kind::Particle { .. } => "particle@1",
             Kind::Light => "light@1",
             Kind::Subgraph { .. } => "subgraph@1",
         }
     }
 }
 
-/// A port of a `Subgraph` kind.
+/// The WESL path of the standard particle layout's struct (`StdParticle`).
+pub const STANDARD_PARTICLE: &str = "bevy_prism::vfx::Particle";
+
+impl Kind {
+    /// A particle graph of the standard layout, with no attributes declared yet.
+    pub fn particle() -> Kind {
+        Kind::Particle {
+            layout: None,
+            attributes: Vec::new(),
+        }
+    }
+
+    /// The module and the struct of a particle graph's layout (`("prism_generated::ember",
+    /// "Ember")`), or `None` for another kind.
+    pub fn particle_layout(&self) -> Option<(String, String)> {
+        let Kind::Particle { layout, .. } = self else {
+            return None;
+        };
+        let path = layout.as_deref().unwrap_or(STANDARD_PARTICLE);
+        Some(match path.rsplit_once("::") {
+            Some((m, s)) => (m.to_string(), s.to_string()),
+            None => (String::new(), path.to_string()),
+        })
+    }
+}
+
+/// A port of a `Subgraph` kind (and an attribute of a `Particle` kind).
 #[derive(Clone, Debug, PartialEq)]
 pub struct SubPort {
     /// Name.
@@ -400,6 +434,24 @@ pub enum Property {
         /// Position in the file.
         src: Src,
     },
+    /// `#[curve]` of a `ParticleModule`: a baked table the generated module samples with
+    /// `<name>(t)`. Read with `Curve("name")`.
+    Curve {
+        /// Name.
+        name: String,
+        /// `F32`, `Vec2` or `Vec3`: the type of `ParticleCurve<T>`.
+        ty: Ty,
+        /// Position in the file.
+        src: Src,
+    },
+    /// `#[gradient]` of a `ParticleModule`: a baked color table (`vec4<f32>`). Read with
+    /// `Gradient("name")`.
+    Gradient {
+        /// Name.
+        name: String,
+        /// Position in the file.
+        src: Src,
+    },
 }
 
 impl Property {
@@ -410,7 +462,9 @@ impl Property {
             | Property::Texture { name, .. }
             | Property::Variant { name, .. }
             | Property::Instance { name, .. }
-            | Property::Global { name, .. } => name,
+            | Property::Global { name, .. }
+            | Property::Curve { name, .. }
+            | Property::Gradient { name, .. } => name,
         }
     }
 
@@ -421,7 +475,9 @@ impl Property {
             | Property::Texture { src, .. }
             | Property::Variant { src, .. }
             | Property::Instance { src, .. }
-            | Property::Global { src, .. } => *src,
+            | Property::Global { src, .. }
+            | Property::Curve { src, .. }
+            | Property::Gradient { src, .. } => *src,
         }
     }
 
@@ -433,6 +489,8 @@ impl Property {
             Property::Variant { .. } => "Variant",
             Property::Instance { .. } => "Instance",
             Property::Global { .. } => "Global",
+            Property::Curve { .. } => "Curve",
+            Property::Gradient { .. } => "Gradient",
         }
     }
 }
@@ -843,6 +901,27 @@ pub enum Op {
     LightInput(String),
     /// `AmbientInput("N")`: a field of `AmbientInput`.
     AmbientInput(String),
+
+    // The post and particle targets (G8).
+    /// The entry of `post()`: one input, `color`.
+    PostOutput,
+    /// The entry of `spawn()`: one input per attribute of the layout; unconnected means
+    /// unchanged (`in.particle`).
+    SpawnOutput,
+    /// The entry of `update()`: one input per attribute of the layout; unconnected means
+    /// unchanged (`p`).
+    UpdateOutput,
+    /// `Attribute("vel")`: an attribute of the particle being spawned (`in.particle`) or updated
+    /// (`p`), as it was when the hook started.
+    Attribute(String),
+    /// `Curve("size_over_life")`: samples a `#[curve]` of the module at `t` (the particle's life,
+    /// `Input("life01")`, by default).
+    Curve(String),
+    /// `Gradient("color_over_life")`: samples a `#[gradient]` of the module at `t`.
+    Gradient(String),
+    /// `PlayerParam("speed")`: the value of a `#[param]` bound **per instance** by a `Vfx`
+    /// (`<field>_for(in.instance)`), the property's own value otherwise.
+    PlayerParam(String),
 }
 
 impl Op {
@@ -957,6 +1036,13 @@ impl Op {
             Op::SurfaceValue(_) => "SurfaceValue",
             Op::LightInput(_) => "LightInput",
             Op::AmbientInput(_) => "AmbientInput",
+            Op::PostOutput => "PostOutput",
+            Op::SpawnOutput => "SpawnOutput",
+            Op::UpdateOutput => "UpdateOutput",
+            Op::Attribute(_) => "Attribute",
+            Op::Curve(_) => "Curve",
+            Op::Gradient(_) => "Gradient",
+            Op::PlayerParam(_) => "PlayerParam",
         }
     }
 
@@ -1052,6 +1138,9 @@ impl Op {
         ("VertexOutput", Op::VertexOutput),
         ("LightOutput", Op::LightOutput),
         ("AmbientOutput", Op::AmbientOutput),
+        ("PostOutput", Op::PostOutput),
+        ("SpawnOutput", Op::SpawnOutput),
+        ("UpdateOutput", Op::UpdateOutput),
     ];
 
     /// The ops that take arguments (what `op: Input("x")` can name).
@@ -1074,6 +1163,10 @@ impl Op {
         "Subgraph",
         "SubInput",
         "SubOutput",
+        "Attribute",
+        "Curve",
+        "Gradient",
+        "PlayerParam",
     ];
 
     /// The dimension of the texture a sampling op reads and whether it is the `Level` form (any
@@ -1110,6 +1203,27 @@ impl Op {
                 | Op::LightOutput
                 | Op::AmbientOutput
                 | Op::SubOutput(_)
+                | Op::PostOutput
+                | Op::SpawnOutput
+                | Op::UpdateOutput
+        )
+    }
+
+    /// `true` for the nodes that belong to a `Post` graph only.
+    pub fn is_post(&self) -> bool {
+        matches!(self, Op::PostOutput)
+    }
+
+    /// `true` for the nodes that belong to a `Particle` graph only.
+    pub fn is_particle(&self) -> bool {
+        matches!(
+            self,
+            Op::SpawnOutput
+                | Op::UpdateOutput
+                | Op::Attribute(_)
+                | Op::Curve(_)
+                | Op::Gradient(_)
+                | Op::PlayerParam(_)
         )
     }
 

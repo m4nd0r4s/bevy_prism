@@ -230,8 +230,28 @@ pub fn output_ports(
             }
             _ => one(None),
         },
-        Op::Input(f) => one(contract::field(contract::SURFACE_INPUT, f)
-            .or_else(|| contract::field(contract::VERTEX_INPUT, f))),
+        Op::Input(f) => one(match &graph.kind {
+            Kind::Post => contract::field(contract::POST_INPUT, f),
+            Kind::Particle { .. } => contract::field(contract::SPAWN_INPUT, f)
+                .or_else(|| contract::field(contract::UPDATE_INPUT, f)),
+            _ => contract::field(contract::SURFACE_INPUT, f)
+                .or_else(|| contract::field(contract::VERTEX_INPUT, f)),
+        }),
+        Op::Attribute(name) => one(match &graph.kind {
+            Kind::Particle { attributes, .. } => {
+                attributes.iter().find(|a| &a.name == name).map(|a| a.ty)
+            }
+            _ => None,
+        }),
+        Op::Curve(name) => one(match graph.property(name) {
+            Some(Property::Curve { ty, .. }) => Some(*ty),
+            _ => None,
+        }),
+        Op::Gradient(_) => one(Some(Ty::VEC4)),
+        Op::PlayerParam(name) => one(match graph.property(name) {
+            Some(Property::Param { ty, .. }) => Some(*ty),
+            _ => None,
+        }),
         Op::SurfaceValue(f) => one(contract::field(contract::SURFACE_OUTPUT, f)),
         Op::LightInput(f) => one(contract::field(contract::LIGHT_INPUT, f)),
         Op::AmbientInput(f) => one(contract::field(contract::AMBIENT_INPUT, f)),
@@ -561,6 +581,30 @@ pub fn palette_items(graph: &Graph, lib: &NodeLibrary, store: &GraphStore) -> Ve
                 lib,
                 store,
             )),
+            Property::Curve { name, ty, .. } => v.push(item(
+                format!("curve:{name}"),
+                &format!("Curve: {name}"),
+                "Particle Curves",
+                &format!("curve, over life, table, {name}"),
+                &format!("Samples the `#[curve]` `{name}` of the module at `t` (0 to 1)."),
+                Op::Curve(name.clone()),
+                Some(*ty),
+                graph,
+                lib,
+                store,
+            )),
+            Property::Gradient { name, .. } => v.push(item(
+                format!("gradient:{name}"),
+                &format!("Gradient: {name}"),
+                "Particle Curves",
+                &format!("gradient, color, over life, table, {name}"),
+                &format!("Samples the `#[gradient]` `{name}` of the module at `t` (0 to 1)."),
+                Op::Gradient(name.clone()),
+                Some(Ty::VEC4),
+                graph,
+                lib,
+                store,
+            )),
             Property::Variant {
                 name, values, ty, ..
             } => {
@@ -600,8 +644,81 @@ pub fn palette_items(graph: &Graph, lib: &NodeLibrary, store: &GraphStore) -> Ve
             }
         }
     }
+    // The post and particle targets (G8): what the host's contract gives the hooks.
+    match &graph.kind {
+        Kind::Post => {
+            for (name, ty) in contract::POST_INPUT {
+                v.push(item(
+                    format!("input:{name}"),
+                    &format!("Input: {name}"),
+                    "Inputs",
+                    &format!("post input, {name}"),
+                    "A field of `PostInput`.",
+                    Op::Input((*name).into()),
+                    Some(*ty),
+                    graph,
+                    lib,
+                    store,
+                ));
+            }
+        }
+        Kind::Particle { attributes, .. } => {
+            let mut seen: Vec<&str> = Vec::new();
+            for (name, ty) in contract::SPAWN_INPUT.iter().chain(contract::UPDATE_INPUT) {
+                if seen.contains(name) {
+                    continue;
+                }
+                seen.push(name);
+                v.push(item(
+                    format!("input:{name}"),
+                    &format!("Input: {name}"),
+                    "Inputs",
+                    &format!("spawn input, update input, particle, {name}"),
+                    "A field of `SpawnInput` or `UpdateInput` (`life01` is the particle's age over its life).",
+                    Op::Input((*name).into()),
+                    Some(*ty),
+                    graph,
+                    lib,
+                    store,
+                ));
+            }
+            for a in attributes {
+                v.push(item(
+                    format!("attribute:{}", a.name),
+                    &format!("Attribute: {}", a.name),
+                    "Particle",
+                    &format!("attribute, layout, particle, {}", a.name),
+                    "The attribute of the particle being spawned or updated, as the hook found it.",
+                    Op::Attribute(a.name.clone()),
+                    Some(a.ty),
+                    graph,
+                    lib,
+                    store,
+                ));
+            }
+            for p in &graph.properties {
+                if let Property::Param { name, ty, .. } = p
+                    && matches!(*ty, Ty::F32 | Ty::VEC2 | Ty::VEC3 | Ty::VEC4 | Ty::Color)
+                {
+                    v.push(item(
+                        format!("player_param:{name}"),
+                        &format!("Player param: {name}"),
+                        "Particle",
+                        &format!("param, per instance, vfx, player, {name}"),
+                        &format!("The `#[param]` `{name}` as a `Vfx` binds it per instance."),
+                        Op::PlayerParam(name.clone()),
+                        Some(if *ty == Ty::Color { Ty::VEC4 } else { *ty }),
+                        graph,
+                        lib,
+                        store,
+                    ));
+                }
+            }
+        }
+        _ => {}
+    }
     // The fields the chains read.
-    if !subgraph {
+    if !subgraph && matches!(graph.kind, Kind::Surface | Kind::Light) {
         let mut seen: Vec<&str> = Vec::new();
         for (name, ty) in contract::SURFACE_INPUT.iter().chain(contract::VERTEX_INPUT) {
             if seen.contains(name) {
@@ -707,6 +824,23 @@ pub fn palette_items(graph: &Graph, lib: &NodeLibrary, store: &GraphStore) -> Ve
                 has(|o| matches!(o, Op::AmbientOutput)),
             ));
         }
+        Kind::Post => outputs.push((
+            "Post Output",
+            Op::PostOutput,
+            has(|o| matches!(o, Op::PostOutput)),
+        )),
+        Kind::Particle { .. } => {
+            outputs.push((
+                "Spawn Output",
+                Op::SpawnOutput,
+                has(|o| matches!(o, Op::SpawnOutput)),
+            ));
+            outputs.push((
+                "Update Output",
+                Op::UpdateOutput,
+                has(|o| matches!(o, Op::UpdateOutput)),
+            ));
+        }
         _ => {}
     }
     for (title, op, exists) in outputs {
@@ -796,9 +930,13 @@ pub fn new_node(graph: &Graph, item: &PaletteItem, at: (f32, f32)) -> Node {
 /// `fbm3`, the property it reads, `out` for an output).
 pub fn node_for_op(graph: &Graph, op: Op, label: Option<String>, at: (f32, f32)) -> Node {
     let base = match &op {
-        Op::SurfaceOutput | Op::LightOutput | Op::AmbientOutput | Op::VertexOutput => {
-            "out".to_string()
-        }
+        Op::SurfaceOutput
+        | Op::LightOutput
+        | Op::AmbientOutput
+        | Op::VertexOutput
+        | Op::PostOutput => "out".to_string(),
+        Op::SpawnOutput => "spawn".to_string(),
+        Op::UpdateOutput => "update".to_string(),
         Op::SubOutput(n) => format!("out_{n}"),
         Op::Const(_) => label
             .as_ref()
@@ -962,7 +1100,9 @@ pub fn fresh_property_name(graph: &Graph, base: &str) -> String {
 }
 
 /// The kinds of property the editor can add, with the labels the UI shows.
-pub const PROPERTY_KINDS: [&str; 5] = ["Param", "Texture", "Variant", "Instance", "Global"];
+pub const PROPERTY_KINDS: [&str; 7] = [
+    "Param", "Texture", "Variant", "Instance", "Global", "Curve", "Gradient",
+];
 
 /// The types a param or instance can have in a dynamic material's uniform.
 pub const PARAM_TYPES: [Ty; 8] = [
@@ -1036,6 +1176,19 @@ pub fn new_property(kind: &str, name: &str, ty: Ty) -> Option<Property> {
             fields: Vec::new(),
             src,
         },
+        "Curve" => Property::Curve {
+            name: name.into(),
+            ty: if matches!(ty, Ty::VEC2 | Ty::VEC3) {
+                ty
+            } else {
+                Ty::F32
+            },
+            src,
+        },
+        "Gradient" => Property::Gradient {
+            name: name.into(),
+            src,
+        },
         _ => return None,
     })
 }
@@ -1048,7 +1201,9 @@ fn renamed_property(p: &Property, to: &str) -> Property {
         | Property::Texture { name, .. }
         | Property::Variant { name, .. }
         | Property::Instance { name, .. }
-        | Property::Global { name, .. } => *name = to.to_string(),
+        | Property::Global { name, .. }
+        | Property::Curve { name, .. }
+        | Property::Gradient { name, .. } => *name = to.to_string(),
     }
     p
 }

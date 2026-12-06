@@ -2,7 +2,7 @@
 //! unconnected one. This is the compiler's table of intrinsics; a `Call` takes its ports from the
 //! [`NodeLibrary`] instead.
 
-use crate::contract::{SURFACE_OUTPUT, VERTEX_OUTPUT};
+use crate::contract::{POST_OUTPUT, SURFACE_OUTPUT, VERTEX_OUTPUT};
 use crate::library::NodeLibrary;
 use crate::lit::Lit;
 use crate::model::{Kind, Op, Space};
@@ -236,6 +236,17 @@ pub fn ports(
         // The light chains: the radiance, and the inputs read fields of `l`, `a` and `s`.
         Op::LightOutput | Op::AmbientOutput => vec![opt("radiance", Fixed(Ty::VEC3))],
         Op::SurfaceValue(_) | Op::LightInput(_) | Op::AmbientInput(_) => vec![],
+        // The post and particle targets (G8).
+        Op::PostOutput => POST_OUTPUT.iter().map(|(n, t)| opt(n, Fixed(*t))).collect(),
+        Op::SpawnOutput | Op::UpdateOutput => match kind {
+            Some(Kind::Particle { attributes, .. }) => attributes
+                .iter()
+                .map(|a| opt(&a.name, Fixed(a.ty)))
+                .collect(),
+            _ => vec![],
+        },
+        Op::Attribute(_) | Op::PlayerParam(_) => vec![],
+        Op::Curve(_) | Op::Gradient(_) => vec![p("t", Fixed(Ty::F32))],
     })
 }
 
@@ -444,7 +455,11 @@ pub fn base_name(op: &Op) -> String {
         Op::ViewDirection => "view_dir".into(),
         Op::ScreenPosition => "screen_pos".into(),
         Op::Input(f) => f.clone(),
-        Op::Property(p) => p.clone(),
+        Op::Property(p)
+        | Op::Attribute(p)
+        | Op::Curve(p)
+        | Op::Gradient(p)
+        | Op::PlayerParam(p) => p.clone(),
         Op::Const(_) => "value".into(),
         other => builtin_name(other).unwrap_or("value").to_string(),
     }

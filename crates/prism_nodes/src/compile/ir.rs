@@ -229,6 +229,7 @@ impl<'a> Ir<'a> {
                 }
             }
         }
+        self.foreign_ops();
         self.outputs_check(lights);
         self.cycles();
         self.diags.iter().filter(|d| d.is_error()).count() == before
@@ -377,8 +378,159 @@ impl<'a> Ir<'a> {
                     }
                 }
             }
-            // Post and particle graphs do not get this far (a `graph::contract` error).
-            _ => {}
+            Kind::Post => {
+                let n = count(self, |o| matches!(o, Op::PostOutput));
+                if n != 1 {
+                    let at = first(self, |o| matches!(o, Op::PostOutput));
+                    err(
+                        self,
+                        format!("a post graph needs exactly one `PostOutput`, found {n}"),
+                        Some("add a `PostOutput` node and connect `color`".into()),
+                        at,
+                    );
+                }
+            }
+            Kind::Particle { layout, attributes } => {
+                for (what, f) in [
+                    (
+                        "SpawnOutput",
+                        (|o: &Op| matches!(o, Op::SpawnOutput)) as fn(&Op) -> bool,
+                    ),
+                    ("UpdateOutput", |o: &Op| matches!(o, Op::UpdateOutput)),
+                ] {
+                    let n = count(self, f);
+                    if n != 1 {
+                        let at = first(self, f);
+                        err(
+                            self,
+                            format!("a particle graph needs exactly one `{what}`, found {n}"),
+                            Some(format!(
+                                "add a `{what}` node: an unconnected attribute port keeps the particle's value"
+                            )),
+                            at,
+                        );
+                    }
+                }
+                if attributes.is_empty() {
+                    err(
+                        self,
+                        "the particle graph declares no attributes".into(),
+                        Some("list the host's layout in `kind: Particle(attributes: [(name: \"pos\", ty: Vec3), ..])`; the editor fills it from the registered module".into()),
+                        None,
+                    );
+                }
+                let mut seen: Vec<&str> = Vec::new();
+                for a in attributes {
+                    if !super::names::is_ident(&a.name) {
+                        err(
+                            self,
+                            format!("the attribute name `{}` is not a WESL identifier", a.name),
+                            Some("it is a field of the layout's struct".into()),
+                            None,
+                        );
+                    }
+                    if seen.contains(&a.name.as_str()) {
+                        err(
+                            self,
+                            format!("the attribute `{}` is declared twice", a.name),
+                            None,
+                            None,
+                        );
+                    }
+                    seen.push(&a.name);
+                    if a.ty.is_texture() || a.ty.width().is_none() || matches!(a.ty, Ty::Mat(_)) {
+                        err(
+                            self,
+                            format!(
+                                "the attribute `{}` is a `{}`: an attribute is a scalar or a vector",
+                                a.name,
+                                show(a.ty)
+                            ),
+                            None,
+                            None,
+                        );
+                    }
+                }
+                if let Some(l) = layout
+                    && !(l.contains("::") && l.split("::").all(super::names::is_ident))
+                {
+                    err(
+                        self,
+                        format!("`layout: \"{l}\"` is not a WESL path"),
+                        Some("write the path of the layout's struct: `prism_generated::ember::Ember`".into()),
+                        None,
+                    );
+                }
+            }
+        }
+    }
+
+    /// Nodes that belong to another kind of graph: `PostOutput` in a surface graph, a
+    /// `SurfaceOutput` in a post graph, ..
+    fn foreign_ops(&mut self) {
+        let kind = self.g.kind.clone();
+        for i in 0..self.nodes.len() {
+            let n = self.nodes[i].n;
+            let op = &n.op;
+            let (belongs, bad) = match &kind {
+                Kind::Surface | Kind::Light | Kind::Subgraph { .. } => (
+                    "a post or a particle graph",
+                    op.is_post() || op.is_particle(),
+                ),
+                Kind::Post => (
+                    "a surface, light or particle graph",
+                    op.is_particle()
+                        || matches!(
+                            op,
+                            Op::SurfaceOutput
+                                | Op::VertexOutput
+                                | Op::LightOutput
+                                | Op::AmbientOutput
+                                | Op::SurfaceValue(_)
+                                | Op::LightInput(_)
+                                | Op::AmbientInput(_)
+                                | Op::Varying
+                                | Op::SubInput(_)
+                                | Op::SubOutput(_)
+                        ),
+                ),
+                Kind::Particle { .. } => (
+                    "a surface, light or post graph",
+                    op.is_post()
+                        || matches!(
+                            op,
+                            Op::SurfaceOutput
+                                | Op::VertexOutput
+                                | Op::LightOutput
+                                | Op::AmbientOutput
+                                | Op::SurfaceValue(_)
+                                | Op::LightInput(_)
+                                | Op::AmbientInput(_)
+                                | Op::Varying
+                                | Op::SubInput(_)
+                                | Op::SubOutput(_)
+                        ),
+                ),
+            };
+            if bad {
+                self.diags.push(
+                    self.node_diag(
+                        i,
+                        code::CONTRACT,
+                        format!(
+                            "`{}` belongs to {belongs}, not to a `kind: {}` graph",
+                            op.name(),
+                            kind.name()
+                        ),
+                    )
+                    .help(match &kind {
+                        Kind::Post => "a post graph reads `Input`, `Property` and the `bevy_prism::scene` nodes and ends in `PostOutput`",
+                        Kind::Particle { .. } => "a particle graph reads `Input`, `Attribute`, `Property`, `Curve` and `Gradient` and ends in `SpawnOutput` and `UpdateOutput`",
+                        _ => "`PostOutput`, `SpawnOutput`, `UpdateOutput`, `Attribute`, `Curve`, `Gradient` and `PlayerParam` are the post and particle targets (a typed host)",
+                    }),
+                );
+                self.nodes[i].ok = false;
+            }
         }
     }
 
@@ -973,21 +1125,41 @@ impl<'a> Ir<'a> {
         let host = self.g.host.is_some();
         match &n.op {
             Op::Input(f) => {
-                let ty =
-                    contract::field(SURFACE_INPUT, f).or_else(|| contract::field(VERTEX_INPUT, f));
+                let (ty, what, names): (Option<Ty>, &str, Vec<&str>) = match &self.g.kind {
+                    Kind::Post => (
+                        contract::field(contract::POST_INPUT, f),
+                        "`PostInput`",
+                        contract::names(contract::POST_INPUT),
+                    ),
+                    Kind::Particle { .. } => (
+                        contract::field(contract::SPAWN_INPUT, f)
+                            .or_else(|| contract::field(contract::UPDATE_INPUT, f)),
+                        "`SpawnInput` or `UpdateInput`",
+                        contract::names(contract::SPAWN_INPUT)
+                            .into_iter()
+                            .chain(contract::names(contract::UPDATE_INPUT))
+                            .collect(),
+                    ),
+                    _ => (
+                        contract::field(SURFACE_INPUT, f)
+                            .or_else(|| contract::field(VERTEX_INPUT, f)),
+                        "`SurfaceInput` or `VertexInput`",
+                        contract::names(SURFACE_INPUT)
+                            .into_iter()
+                            .chain(contract::names(VERTEX_INPUT))
+                            .collect(),
+                    ),
+                };
                 match ty {
                     Some(t) => self.single(i, t),
                     None => {
-                        let all: Vec<&str> = ids(contract::names(SURFACE_INPUT)
-                            .into_iter()
-                            .chain(contract::names(VERTEX_INPUT)));
-                        let mut all = all;
+                        let mut all: Vec<&str> = ids(names);
                         all.dedup();
                         self.diags.push(
                             self.node_diag(
                                 i,
                                 code::INPUT,
-                                format!("`{f}` is not a field of `SurfaceInput` or `VertexInput`"),
+                                format!("`{f}` is not a field of {what}"),
                             )
                             .help(suggestion(
                                 f,
@@ -1339,7 +1511,111 @@ impl<'a> Ir<'a> {
                 }
             }
             Op::Transform(from, to, kind) => self.transform_outputs(i, *from, *to, *kind),
-            Op::SurfaceOutput | Op::VertexOutput => self.set_outs(i, Vec::new(), None),
+            Op::SurfaceOutput
+            | Op::VertexOutput
+            | Op::PostOutput
+            | Op::SpawnOutput
+            | Op::UpdateOutput => self.set_outs(i, Vec::new(), None),
+            Op::Attribute(name) => match &self.g.kind {
+                Kind::Particle { attributes, .. } => {
+                    match attributes.iter().find(|a| &a.name == name) {
+                        Some(a) => self.single(i, a.ty),
+                        None => {
+                            let names: Vec<&str> =
+                                attributes.iter().map(|a| a.name.as_str()).collect();
+                            self.diags.push(
+                                self.node_diag(
+                                    i,
+                                    code::PROPERTY,
+                                    format!("the layout has no attribute `{name}`"),
+                                )
+                                .help(suggestion(
+                                    name,
+                                    names.iter().copied(),
+                                    "attributes",
+                                )),
+                            );
+                            self.fail(i);
+                        }
+                    }
+                }
+                _ => self.fail(i),
+            },
+            Op::Curve(name) => match self.property(name) {
+                Some(Property::Curve { ty, .. }) => self.single(i, *ty),
+                other => {
+                    let msg = match other {
+                        Some(p) => format!("`{name}` is a {}, not a curve", p.kind_name()),
+                        None => format!("the graph declares no curve `{name}`"),
+                    };
+                    let names: Vec<&str> = self
+                        .g
+                        .properties
+                        .iter()
+                        .filter(|p| matches!(p, Property::Curve { .. }))
+                        .map(Property::name)
+                        .collect();
+                    self.diags
+                        .push(self.node_diag(i, code::PROPERTY, msg).help(suggestion(
+                            name,
+                            names.iter().copied(),
+                            "curves",
+                        )));
+                    self.fail(i);
+                }
+            },
+            Op::Gradient(name) => match self.property(name) {
+                Some(Property::Gradient { .. }) => self.single(i, Ty::VEC4),
+                other => {
+                    let msg = match other {
+                        Some(p) => format!("`{name}` is a {}, not a gradient", p.kind_name()),
+                        None => format!("the graph declares no gradient `{name}`"),
+                    };
+                    let names: Vec<&str> = self
+                        .g
+                        .properties
+                        .iter()
+                        .filter(|p| matches!(p, Property::Gradient { .. }))
+                        .map(Property::name)
+                        .collect();
+                    self.diags
+                        .push(self.node_diag(i, code::PROPERTY, msg).help(suggestion(
+                            name,
+                            names.iter().copied(),
+                            "gradients",
+                        )));
+                    self.fail(i);
+                }
+            },
+            Op::PlayerParam(name) => match self.property(name) {
+                Some(Property::Param { ty, .. })
+                    if matches!(*ty, Ty::F32 | Ty::VEC2 | Ty::VEC3 | Ty::VEC4 | Ty::Color) =>
+                {
+                    self.single(i, if *ty == Ty::Color { Ty::VEC4 } else { *ty })
+                }
+                other => {
+                    let msg = match other {
+                        Some(_) => format!(
+                            "`{name}` cannot be bound per instance: only an `f32`, a vector or a color `Param` can"
+                        ),
+                        None => format!("the graph declares no param `{name}`"),
+                    };
+                    let names: Vec<&str> = self
+                        .g
+                        .properties
+                        .iter()
+                        .filter(|p| matches!(p, Property::Param { .. }))
+                        .map(Property::name)
+                        .collect();
+                    self.diags
+                        .push(self.node_diag(i, code::PROPERTY, msg).help(suggestion(
+                            name,
+                            names.iter().copied(),
+                            "params",
+                        )));
+                    self.fail(i);
+                }
+            },
             Op::LightOutput | Op::AmbientOutput | Op::SubOutput(_) => {
                 if let Op::SubOutput(name) = &n.op
                     && !matches!(&self.g.kind, Kind::Subgraph { outputs, .. }
@@ -1552,6 +1828,22 @@ impl<'a> Ir<'a> {
             }
             Property::Param { ty, .. } | Property::Instance { ty, .. } => self.single(i, *ty),
             Property::Texture { dim, .. } => self.single(i, Ty::Texture(*dim)),
+            Property::Curve { .. } | Property::Gradient { .. } => {
+                let (what, op) = if matches!(p, Property::Curve { .. }) {
+                    ("curve", "Curve")
+                } else {
+                    ("gradient", "Gradient")
+                };
+                self.diags.push(
+                    self.node_diag(
+                        i,
+                        code::PROPERTY,
+                        format!("`{name}` is a {what}: a table sampled at a point, not a value"),
+                    )
+                    .help(format!("sample it with a `{op}(\"{name}\")` node")),
+                );
+                self.fail(i);
+            }
             Property::Variant { .. } => {
                 self.diags.push(
                     self.node_diag(

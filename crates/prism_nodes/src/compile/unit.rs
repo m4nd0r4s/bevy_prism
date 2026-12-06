@@ -32,6 +32,11 @@ pub(crate) struct Prepared<'a> {
     pub vertex: Option<usize>,
     pub light: Option<usize>,
     pub ambient: Option<usize>,
+    /// `PostOutput` of a post graph.
+    pub post: Option<usize>,
+    /// `SpawnOutput` and `UpdateOutput` of a particle graph.
+    pub spawn: Option<usize>,
+    pub update: Option<usize>,
     /// The `SubOutput` nodes, in the order the subgraph declares its outputs.
     pub sub_outputs: Vec<usize>,
     /// The nodes a preview asked for that nothing reads and that do not compile on their own,
@@ -130,6 +135,9 @@ pub(crate) fn prepare<'a>(
     let vertex = find(&ir, |o| matches!(o, Op::VertexOutput));
     let light = find(&ir, |o| matches!(o, Op::LightOutput));
     let ambient = find(&ir, |o| matches!(o, Op::AmbientOutput));
+    let post = find(&ir, |o| matches!(o, Op::PostOutput));
+    let spawn = find(&ir, |o| matches!(o, Op::SpawnOutput));
+    let update = find(&ir, |o| matches!(o, Op::UpdateOutput));
     let mut sub_outputs = Vec::new();
     if let Kind::Subgraph { outputs, .. } = &g.kind {
         for o in outputs {
@@ -153,6 +161,9 @@ pub(crate) fn prepare<'a>(
     roots.extend(vertex);
     roots.extend(light);
     roots.extend(ambient);
+    roots.extend(post);
+    roots.extend(spawn);
+    roots.extend(update);
     roots.extend(sub_outputs.iter().copied());
     let mut live = ir.post_order(&roots, true);
     ir.types(&live);
@@ -287,6 +298,16 @@ pub(crate) fn prepare<'a>(
         let nodes = ir.post_order(&[a], false);
         stage.extend(stage::check_chain(&ir, &nodes, Chain::Ambient, &reg.subs));
     }
+    for (out, chain) in [
+        (post, Chain::Post),
+        (spawn, Chain::Spawn),
+        (update, Chain::Update),
+    ] {
+        if let Some(o) = out {
+            let nodes = ir.post_order(&[o], false);
+            stage.extend(stage::check_chain(&ir, &nodes, chain, &reg.subs));
+        }
+    }
     if !sub_outputs.is_empty() {
         let nodes = ir.post_order(&sub_outputs, false);
         stage.extend(stage::check_chain(&ir, &nodes, Chain::Sub, &reg.subs));
@@ -310,6 +331,9 @@ pub(crate) fn prepare<'a>(
         vertex,
         light,
         ambient,
+        post,
+        spawn,
+        update,
         sub_outputs,
         bad,
     })

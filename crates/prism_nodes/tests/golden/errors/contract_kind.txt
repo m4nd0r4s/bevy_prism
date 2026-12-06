@@ -1,4 +1,4 @@
-error[graph::contract]: `kind: Post` is not compiled yet
+error[graph::contract]: `contract: "surface@1"` is not a target of this compiler
   --> errors/contract_kind.pgraph
-   = help: `kind: Surface`, `Light` and `Subgraph` compile today; post and particle kinds arrive with session G8
+   = help: this Prism compiles `"post@1"` for a `kind: Post` graph
 

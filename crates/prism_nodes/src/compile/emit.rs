@@ -269,10 +269,12 @@ impl Shared {
             alias: HashMap::new(),
             // What the module defines itself: an imported function of the same name (`light` of
             // `shading::toon`) is imported under an alias.
-            taken: ["surface", "vertex", "light", "ambient"]
-                .into_iter()
-                .map(|f| (f.to_string(), "<generated>".to_string()))
-                .collect(),
+            taken: [
+                "surface", "vertex", "light", "ambient", "post", "spawn", "update",
+            ]
+            .into_iter()
+            .map(|f| (f.to_string(), "<generated>".to_string()))
+            .collect(),
             subs: HashMap::new(),
             varyings: Vec::new(),
             vnames: Names::new([]),
@@ -389,6 +391,12 @@ pub(crate) enum ChainKind {
     Ambient,
     /// The function of a subgraph.
     Sub,
+    /// `post()`.
+    Post,
+    /// `spawn()`.
+    Spawn,
+    /// `update()`.
+    Update,
 }
 
 /// `target = value;` at the end of a function (`return value;` when `target` is `return`).
@@ -629,6 +637,7 @@ impl<'a, 'b> Gen<'a, 'b> {
                 | Op::AmbientInput(_)
                 | Op::SurfaceValue(_)
                 | Op::SubInput(_)
+                | Op::Attribute(_)
         ) {
             return false;
         }
@@ -636,7 +645,15 @@ impl<'a, 'b> Gen<'a, 'b> {
             return true;
         }
         let call_like = op.sample().is_some()
-            || matches!(op, Op::Call(_) | Op::Subgraph(_) | Op::Expression(..));
+            || matches!(
+                op,
+                Op::Call(_)
+                    | Op::Subgraph(_)
+                    | Op::Expression(..)
+                    | Op::Curve(_)
+                    | Op::Gradient(_)
+                    | Op::PlayerParam(_)
+            );
         // A call used once, right where a value is stored, is assigned directly.
         call_like && !(self.uses[n] == 1 && self.stmt_uses[n] == 1)
     }
@@ -881,7 +898,26 @@ impl<'a, 'b> Gen<'a, 'b> {
             Op::Input(f) if self.atlas && f == "world_position" => {
                 Ex::new("(in.world_position - pv_center(in.tag))", 10)
             }
+            // `life01(p)` is the layout's helper, not a field.
+            Op::Input(f) if f == "life01" && self.kind == ChainKind::Spawn => {
+                Ex::new("life01(in.particle)", 10)
+            }
+            Op::Input(f) if f == "life01" => Ex::new("life01(p)", 10),
             Op::Input(f) => Ex::new(format!("in.{f}"), 10),
+            // The particle as the hook found it: `in.particle` in `spawn()`, `p` in `update()`
+            // (the result is `p` and `q`, written at the end, so a read never sees a write).
+            Op::Attribute(f) if self.kind == ChainKind::Spawn => {
+                Ex::new(format!("in.particle.{f}"), 10)
+            }
+            Op::Attribute(f) => Ex::new(format!("p.{f}"), 10),
+            Op::PlayerParam(f) => Ex::new(format!("{module}::{f}_for(in.instance)"), 10),
+            Op::Curve(f) | Op::Gradient(f) => {
+                let mut e = Ex::new(format!("{module}::{f}("), 10);
+                let t = self.arg(&args[0], 0, Side::Only);
+                e.push(t, false);
+                e.push_str(")");
+                e
+            }
             Op::LightInput(f) => Ex::new(format!("l.{f}"), 10),
             Op::AmbientInput(f) => Ex::new(format!("a.{f}"), 10),
             Op::SurfaceValue(f) => Ex::new(format!("s.{f}"), 10),
@@ -1640,7 +1676,7 @@ pub(crate) fn check_stages(ir: &Ir<'_>, frag: &[usize], vert: &[usize]) -> Vec<G
                     ),
                 )
                 .help(match st {
-                    StageReq::Compute => "the particle blocks are for particle graphs (G8)",
+                    StageReq::Compute => "the particle blocks are for particle graphs (`kind: Particle`)",
                     _ => "light and ambient nodes go in the chains that end in `LightOutput` and `AmbientOutput` (`settings.model: Graph`)",
                 }),
             );

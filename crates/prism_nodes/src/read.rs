@@ -503,6 +503,10 @@ impl<'a> Dec<'a> {
                     "Subgraph" => Ok(Op::Subgraph(self.one_str(&var, args)?)),
                     "SubInput" => Ok(Op::SubInput(self.one_str(&var, args)?)),
                     "SubOutput" => Ok(Op::SubOutput(self.one_str(&var, args)?)),
+                    "Attribute" => Ok(Op::Attribute(self.one_str(&var, args)?)),
+                    "Curve" => Ok(Op::Curve(self.one_str(&var, args)?)),
+                    "Gradient" => Ok(Op::Gradient(self.one_str(&var, args)?)),
+                    "PlayerParam" => Ok(Op::PlayerParam(self.one_str(&var, args)?)),
                     "Const" => match args {
                         [a] => Ok(Op::Const(self.lit(a)?)),
                         _ => Err(self.err(&v.span, "`Const` takes one constant, for example `Const(0.5)`")),
@@ -739,7 +743,9 @@ impl<'a> Dec<'a> {
     }
 
     fn property(&self, v: &V) -> R<Property> {
-        const KINDS: &[&str] = &["Param", "Texture", "Variant", "Instance", "Global"];
+        const KINDS: &[&str] = &[
+            "Param", "Texture", "Variant", "Instance", "Global", "Curve", "Gradient",
+        ];
         let var = self.variant(v, "property")?;
         let Var::Named(kind, _, f) = &var else {
             return Err(self.err_help(
@@ -887,6 +893,30 @@ impl<'a> Dec<'a> {
                 Ok(Property::Global {
                     name: n,
                     fields,
+                    src: self.name_src(f),
+                })
+            }
+            "Curve" => {
+                check("`Curve`", &["name", "ty"])?;
+                let n = name(self.req(f, "name", v, "`Curve`")?)?;
+                let ty_v = self.req(f, "ty", v, "`Curve`")?;
+                let ty = self.ty(ty_v)?;
+                if !matches!(ty, Ty::F32 | Ty::VEC2 | Ty::VEC3) {
+                    return Err(self.err(
+                        &ty_v.span,
+                        "a `Curve` is `F32`, `Vec2` or `Vec3` (`ParticleCurve<T>`)",
+                    ));
+                }
+                Ok(Property::Curve {
+                    name: n,
+                    ty,
+                    src: self.name_src(f),
+                })
+            }
+            "Gradient" => {
+                check("`Gradient`", &["name"])?;
+                Ok(Property::Gradient {
+                    name: name(self.req(f, "name", v, "`Gradient`")?)?,
                     src: self.name_src(f),
                 })
             }
@@ -1068,7 +1098,29 @@ impl<'a> Dec<'a> {
         match (&var, var.name()) {
             (Var::Unit(..), "Surface") => Ok(Kind::Surface),
             (Var::Unit(..), "Post") => Ok(Kind::Post),
-            (Var::Unit(..), "Particle") => Ok(Kind::Particle),
+            (Var::Unit(..), "Particle") => Ok(Kind::particle()),
+            (Var::Named(_, _, f), "Particle") => {
+                const FIELDS: &[&str] = &["layout", "attributes"];
+                for x in f.iter() {
+                    if !FIELDS.contains(&x.key.as_str()) {
+                        return Err(self.err_help(
+                            &x.key_span,
+                            format!("unknown field `{}` in `Particle`", x.key),
+                            suggestion(&x.key, FIELDS.iter().copied(), "fields"),
+                        ));
+                    }
+                }
+                Ok(Kind::Particle {
+                    layout: match get(f, "layout").and_then(|l| self.option(l)) {
+                        Some(l) => Some(self.string(l, "layout")?),
+                        None => None,
+                    },
+                    attributes: match get(f, "attributes") {
+                        Some(a) => self.sub_ports(a, "attributes")?,
+                        None => Vec::new(),
+                    },
+                })
+            }
             (Var::Unit(..), "Light") => Ok(Kind::Light),
             (Var::Unit(..), "Subgraph") => Ok(Kind::Subgraph {
                 inputs: Vec::new(),

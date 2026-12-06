@@ -32,6 +32,7 @@ mod ir;
 mod names;
 mod preview;
 mod stage;
+mod target;
 mod unit;
 
 pub use cond::Cond;
@@ -258,15 +259,7 @@ fn check_header(g: &Graph, diags: &mut Vec<GraphDiagnostic>) {
             ),
         ));
     }
-    if matches!(g.kind, Kind::Post | Kind::Particle) {
-        diags.push(
-            GraphDiagnostic::error(
-                code::CONTRACT,
-                format!("`kind: {}` is not compiled yet", g.kind.name()),
-            )
-            .help("`kind: Surface`, `Light` and `Subgraph` compile today; post and particle kinds arrive with session G8"),
-        );
-    } else if g.contract != g.kind.default_contract() {
+    if g.contract != g.kind.default_contract() {
         diags.push(
             GraphDiagnostic::error(
                 code::CONTRACT,
@@ -714,6 +707,10 @@ fn compile_graph(graph: &Graph, library: &NodeLibrary, options: &CompileOptions)
     check_header(graph, &mut diags);
     if diags.iter().any(GraphDiagnostic::is_error) {
         return failed(diags, layout);
+    }
+    // The post and particle targets (G8) have their own entry points and imports.
+    if matches!(graph.kind, Kind::Post | Kind::Particle { .. }) {
+        return target::compile_target(graph, library, options, diags, failed);
     }
     let Some(plan) = light_plan(graph, store, &mut diags) else {
         return failed(diags, layout);
@@ -1226,14 +1223,34 @@ fn compile_graph(graph: &Graph, library: &NodeLibrary, options: &CompileOptions)
         map.lines.push(spans);
     }
 
-    let mut requirements: BTreeSet<Requirement> = BTreeSet::new();
-    let mut deprecated: Vec<(String, GraphDiagnostic)> = Vec::new();
     let mut all: Vec<&Prepared<'_>> = Vec::new();
     all.extend(main.as_ref());
     all.extend(light_unit.as_ref());
     all.extend(reg.units.iter().map(|u| &u.prep));
     all.extend(own_sub.as_ref().map(|u| &u.prep));
-    for p in all {
+    let (requirements, deprecated) = collect_requirements(&all, library);
+    diags.extend(deprecated);
+    diags.sort_by_key(|d| (d.line, d.col));
+    Compiled {
+        key: text_key(&wesl),
+        wesl,
+        source_map: map,
+        layout,
+        requirements,
+        diagnostics: diags,
+        previews,
+    }
+}
+
+/// What the live `Call` nodes of `units` require of the contract (`@requires`), and a warning for
+/// each deprecated function they call.
+fn collect_requirements(
+    units: &[&Prepared<'_>],
+    library: &NodeLibrary,
+) -> (Vec<Requirement>, Vec<GraphDiagnostic>) {
+    let mut requirements: BTreeSet<Requirement> = BTreeSet::new();
+    let mut deprecated: Vec<GraphDiagnostic> = Vec::new();
+    for p in units {
         for &i in &p.live {
             if let Op::Call(path) = &p.ir.nodes[i].n.op
                 && let Some(sig) = library.get(path)
@@ -1241,27 +1258,16 @@ fn compile_graph(graph: &Graph, library: &NodeLibrary, options: &CompileOptions)
                 requirements.extend(sig.requires.iter().cloned());
                 if let Some(why) = &sig.meta.deprecated {
                     let n = p.ir.nodes[i].n;
-                    deprecated.push((
-                        path.clone(),
+                    deprecated.push(
                         GraphDiagnostic::warning(
                             code::NODE,
                             format!("`{path}` is deprecated: {why}"),
                         )
                         .on_node(&n.id, n.src),
-                    ));
+                    );
                 }
             }
         }
     }
-    diags.extend(deprecated.into_iter().map(|(_, d)| d));
-    diags.sort_by_key(|d| (d.line, d.col));
-    Compiled {
-        key: text_key(&wesl),
-        wesl,
-        source_map: map,
-        layout,
-        requirements: requirements.into_iter().collect(),
-        diagnostics: diags,
-        previews,
-    }
+    (requirements.into_iter().collect(), deprecated)
 }

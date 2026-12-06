@@ -90,6 +90,48 @@ pub const AMBIENT_INPUT: &[(&str, Ty)] = &[
     ("screen_uv", Ty::VEC2),
 ];
 
+/// `PostInput` (`bevy_prism::post`), the input of `post()`. `color` is the image before this
+/// effect at the pixel.
+pub const POST_INPUT: &[(&str, Ty)] = &[
+    ("uv", Ty::VEC2),
+    ("frag_coord", Ty::VEC4),
+    ("color", Ty::VEC4),
+    ("size", Ty::VEC2),
+    ("time", Ty::F32),
+];
+
+/// The `Surface`-free output of `post()`: the color of the pixel.
+pub const POST_OUTPUT: &[(&str, Ty)] = &[("color", Ty::VEC4)];
+
+/// `SpawnInput`, the input of `spawn()` (the layout's module). `particle`, `parent` and `instance`
+/// are structs (no port form): `Attribute(..)` reads `particle`. `life01` is not a field but
+/// `life01(in.particle)`, the layout's helper.
+pub const SPAWN_INPUT: &[(&str, Ty)] = &[
+    ("index", Ty::U32),
+    ("seed", Ty::U32),
+    ("time", Ty::F32),
+    ("dt", Ty::F32),
+    ("origin", Ty::VEC3),
+    ("world_from_local", Ty::Mat(4)),
+    ("from_event", Ty::BOOL),
+    ("emit_position", Ty::VEC3),
+    ("emit_normal", Ty::VEC3),
+    ("emit_user", Ty::U32),
+    ("spawn_t", Ty::F32),
+    ("life01", Ty::F32),
+];
+
+/// `UpdateInput`, the input of `update()`. `life01` is `life01(p)`.
+pub const UPDATE_INPUT: &[(&str, Ty)] = &[
+    ("index", Ty::U32),
+    ("seed", Ty::U32),
+    ("time", Ty::F32),
+    ("dt", Ty::F32),
+    ("origin", Ty::VEC3),
+    ("slot", Ty::U32),
+    ("life01", Ty::F32),
+];
+
 /// The stable shader defs of the contract (§3 of `surface-contract.md`) that `StaticSwitch` may
 /// name besides the material's variants and `HAS_<TEXTURE>`.
 pub const STABLE_DEFS: &[&str] = &[
