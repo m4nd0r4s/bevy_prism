@@ -4,6 +4,8 @@ All notable changes to Prism. The format follows [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+## [0.7.1] — Showcase
+
 > **Showcase (v0.7.1).** Seven new demos that each show several Prism features working together, written to be recorded as seamless video loops for the website (the recording mode, `physarum`, `galaxy` and `erosion` already shipped in 0.7.0). Headline numbers, measured on an M4 Pro: **`storm_coast`**, 263 384 rain collisions spawn 263 384 splashes with none lost, in 0.64 ms of GPU; **`firefly_meadow`**, 3 900 fireflies on one shared grid, 56 of 56 landings delivered and 14 750 blades lit by them, 0.71 ms; **`four_styles`**, four light models switched live, the Toon *graph* equal to `model: Toon` in 0 of 3 686 400 pixels; **`material_zoo`**, five graph materials with their generated WESL; **`dissolve`**, embers born a median 0.012 m from the mesh surface, 13 426 GPU events and none lost; **`spell_arena`**, spells as `.vfx.ron`, 5 of 5 hits detected on the GPU and delivered 0 to 3 frames later; **`neon_2d`**, a 2D shooter in `SpriteSurface` with bloom and a CRT, 8.3 ms. Around them: faster encodes (the 8 s 1080p60 `grass` loop from 101 s to 51-70 s), a `RecordClock`, a tour mode for the node editor, the dev-test scenes restyled, and three fixes: node thumbnails that stayed black in a real window, `RenderLayers` on `GpuInstances`, and the force-field wind's noise at zero turbulence (a rain update from 17 ms to 0.18 ms). The details and the rest of the numbers are under "Added", what remains is under "Known limitations". This section becomes `[0.7.1] — Showcase` when the milestone is tagged.
 
 ### Added
