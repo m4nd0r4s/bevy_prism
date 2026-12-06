@@ -1388,3 +1388,56 @@ Every item is a bead under prism-az1 (label `ux`):
 | prism-az1.64 | U12 | the Details panel's idle cost with 60 rows, in release on a quiet machine |
 
 Closed by U4: prism-az1.6 (the session) and .29. Left open, with the reason on each bead: .35 (the wrappers' remaining callers are prism-az1.61), .36 (`TextField` and `PathField` of §5.1 are not built; the host API, the row actions and the field docs are), .45 (Materials meets the three frames; Particles' first open is still one 13 ms frame, the inline editors, prism-az1.40 and .64) and .51 (Textures and the VFX timeline). prism-9g0.45 was closed in V4.
+
+## Deviations (U5)
+
+Session U5 (beads prism-az1.7, .38, .46, .55, .56): undo, history and notifications. Pictures (offscreen, from the test rig: `cargo test -p prism_inspector --test undo_history -- --ignored pictures`) are in [`docs/ux/img/u5/`](ux/img/u5/): `history_drawer.png`, `toast_undo.png`, `toasts.png` (a counted error, a success with Open, a progress toast), `notification_center.png`, `header_card_undo.png`, `status_bar_applying.png`, `status_bar_compiled.png`, `status_bar_error.png`.
+
+### What was built
+
+- **`UndoStack`** (`prism_inspector_core::undo`): one resource, one stack per `UndoScope` (`Material(id)`, `Particle(id)`, `Effect(id)`, `Graph(path)`, `Global`), 100 steps each, every step with a label and two closures over the `World` (undo, redo). A gesture is one step: `InspectorCommand::Gesture { command, is_final }` (and `VfxPanelCommand::Gesture`) coalesce the edits of one field while the gesture is open; `CurveChange` and `GradientChange` drive the Particles panel the same way. `InspectorCommand::{Undo, Redo, UndoTo}` are the one path of the keys, the buttons, the toasts, the palette and the tests; `UndoTo` takes as many steps as it needs (jump-to-step). A file reload from outside drops the scope's redo steps.
+- **Recorders.** `SetParam`, `SetVariant`, `SetTexture`, `ResetParam` and the new `ResetToFile` (labels `Set rock.moss_amount`, `Reset grass.tip`, `Reset rock.moss_amount to file value`; a set that writes the field's default is labeled a reset); every Particles panel write (`Set embers.size`); `SetSpawner` and the player parameters of the VFX panel (`Set sparks.spawner 1`, `Set param tint`). The graph keeps its whole-graph `History<Graph>`: it now carries a label per step (`command_label`: `Add Mul`, `Connect Mul.out → Surface.base_color`, `Move 3 nodes`, `Delete 2 nodes and 1 wire`) and `history_view` surfaces them next to the others.
+- **The file value** (prism-az1.56): `ParamInfo::file_value`, taken from the baseline the command layer records before a material's first edit and after each save (so it also holds for dynamic and `StandardMaterial` materials with a path, with no file parsing). A material is unsaved while some field differs from it: **undo back to the file's values clears the mark and a save then writes nothing** (a test asserts the file's exact text). The field menu's *Reset to file value* is enabled for such rows, and the reset arrow's tooltip reads `Default 0.50 · File 0.85`.
+- **Shell.** `Cmd+Z`, `Cmd+Shift+Z` and `Cmd+Alt+Z` (History tab), scoped by the page (`shell::history`); palette commands `Undo <step>`, `Redo <step>`, `Show history`; undo and redo icons in the Materials header card; the **History tab** (newest first, `Original` at the bottom, `current` and `undone` tags, a click jumps, an empty state).
+- **Toasts.** `ToastAction` effects (`shell::notify`): `Undo` after a reset and after deleting graph nodes, `Open` after a save (`$PRISM_EDITOR`) and on an error (Problems); command outcomes, the Particles and VFX save lines and the graph's notice are toasts and the panels keep no status line (the Materials panel's `ok: saved ...` is gone); **progress toasts** (`ShowToast::progress`, `ToastDone`, a sweeping line, 10 entities) with a producer in the graph's apply (`Applying graph…` after 200 ms, `Applied graph · 340 ms` when the material has it); **the old overlay is gone**: every `ErrorLog` entry is a toast (`Shader rejected`, owner, location and message, `×3`, `Open`), with the inspector closed too and dismissed when the error leaves the log (`overlay.rs` keeps only that bridge; `OverlayState`, `ErrorToast` and `ErrorOverlay` are removed).
+- **Notification center.** The last 50 (was 12 rows), grouped by day, the severity chips, a *Do not disturb* switch in the popover, the same toast again counted instead of listed twice.
+- **Status bar** (prism-az1.46): the compile chip says `applying…` while a compile waits for the material, and the frame time reads `16.6 ms · UI 0.8`.
+
+### Budgets of §7.1, measured (release, M4 Pro, `PRISM_UI_BENCH=1`, grass, a machine at load average 6 to 7)
+
+| Row | Budget | Measured | Holds? |
+|---|---|---|---|
+| Toast | at most 10 entities each, 3 visible | **asserted**: 3 visible and 2 waiting for 5 toasts; at most 10 entities per toast (9, and 10 with the progress line); the bench's three error toasts are 31 entities with the host (10.3 each) | yes |
+| Palette first frame | at most 2 ms | main-world frame ms of the first three frames after `Cmd+K`: **[4.7, 3.0, 3.0] against 2.5 idle (+2.2 ms)** the first time in a session, **[3.7, 3.2, 3.1] (+1.2 ms, then +0.7)** from the second open on; before U5 5.4 to 6.1 ms over 1.2 to 2.5 idle (+3.0 to +3.6). The opening itself (commands, entries, tree, first rows) is 0.7 ms. Done: the rows come in over three frames (2, 6, 10), the chips and the footer from the second, and a few idle frames after the shell opens the palette's glyphs (seven text styles and the icons) are drawn hidden and off screen for one frame each, so the atlas is warm | warm yes; the first open of a session is 0.2 ms over (prism-az1.69) |
+| Closed | 0 UI nodes, +3 entities | unchanged: 0 `Node`s after use; the always-on systems added are the error bridge, the outcome and step toasts and the graph's notice, each one comparison per frame | yes |
+| Idle, open | at most +0.9 ms over closed | Materials 2.5 ms against 1.8 closed (+0.7) | yes |
+
+The status bar's own cost is the wall-clock span of the inspector's systems (`UiSpan`: the shell's chain, the panels' updates, the kit's per-frame systems), written four times a second, so it is an **upper bound** (a game system that runs in parallel in between counts); the test rig reports 0 (`UiCost::deterministic`) so captures repeat (prism-az1.70).
+
+### What differed from the plan
+
+- **Save has no `Undo`.** The mockup's Saved toast offers it; U5's offers **Open**. A save is a file write, undoing it means writing the old text back, and the hot reload then reads it over the in-memory edits, so the steps and the file could disagree. The steps before the save can be undone and mark the material unsaved again (prism-az1.65). Undo is offered after a reset and after deleting graph nodes.
+- **Curve and gradient editors keep their own history** (widget level, §3.7 listed them as scopes). `Cmd+Z` over a focused editor undoes its edit and the Particles panel does not record that as a step (`restored: true`); those steps are not in the History tab (prism-az1.66).
+- **The graph scope is a view.** The canvas answers `Cmd+Z` itself (the shell skips the Nodes page), the editor keeps its history and a History jump sends N `Undo` messages; the Delete toast's `Undo` is detected by the undo depth, so it is missed at the 100-step limit (prism-az1.71).
+- **The Global scope has no recorder yet**, and *Reset to file value* stays dimmed on Particles and VFX rows (a module field has a default, no file value in the model) (prism-az1.67).
+- **The History tab** shows the scope of the page that is open, as plain nodes (about 3 entities a row, 300 at the limit), no scope picker (prism-az1.68).
+- **Notification days are UTC days** (prism-az1.72).
+- **Public API removed**: `overlay::{ErrorOverlay, ErrorToast, OverlayState, MAX_TOASTS, TOAST_SECS}`; the examples that read them (`grass_inspector`, `ui_bench`) read `Toasts` now.
+- `InspectorCommand`, `VfxPanelCommand`, `RowState`, `ParamInfo`, `CurveChange`, `GradientChange`, `ShowToast` and `Notification` gained fields or variants (every constructor in the tree was updated).
+- **A latent timing assumption** of the `vfx_inspector` script: the VFX panel refreshed its unsaved markers every twelfth frame, and the check 12 frames after an edit passed or failed by the phase. An edit now asks for a refresh on the next frame.
+
+### Scripted checks changed
+
+`grass` (the overlay phase counts `Toasts` instead of `OverlayState`), `ui_bench` (the toast row, the palette row with the open time split, a second open, and the per-frame list of the short rows). `material_lab`, `material2d`, `particle_curves`, `vfx_inspector`, `graph_editor` and `graph_basics` are unchanged and pass.
+
+### Goldens
+
+Changed (the header card's two icons, the status bar's `· UI 0.0`): `materials_panel_comfortable_fields.png`, `particles_panel_comfortable_fields.png`, `shell_status_bar.png` in `tests/golden/apple_m4_pro_metal/ui/`. None added.
+
+### Gate
+
+`scripts/gate.sh --base bab2b61`, a config and a few steps at a time (see the final report of the session for the exact runs).
+
+### What remains
+
+Every item is a bead under prism-az1 (label `ux`): .65 (Save as a step), .66 (curve and gradient history), .67 (Global recorders, file value for Particles and VFX), .68 (History tab scopes and virtual list), .69 (the palette's first open, 0.2 ms), .70 (UI cost per system), .71 (the canvas and `Cmd+Z`), .72 (local-time days).

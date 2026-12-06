@@ -15,7 +15,7 @@ use bevy::prelude::*;
 use prism_inspector_core::{GraphEditor, InspectorCommand, InspectorState, UndoScope, UndoStack};
 
 use crate::panels::{InspectorUiCommand, Panel};
-use crate::widgets::kit::{ShowToast, ToastAction};
+use crate::widgets::kit::{ShowToast, ToastAction, ToastDone};
 
 /// What a toast's action does.
 #[derive(Clone, Debug, PartialEq)]
@@ -208,10 +208,60 @@ pub(crate) fn graph_notices(
     *seen = now;
 }
 
+/// A compile that waits for the material for more than 200 ms (§6.2: nothing earlier, so fast
+/// things do not flicker) is a **progress toast** (`Applying graph…`) that turns into a success
+/// line with the time it took (`Applied graph · 340 ms`) when the material has it. A paused
+/// compile is not "applying": the status bar says `paused`.
+pub(crate) fn applying_toast(
+    editor: Res<GraphEditor>,
+    time: Res<Time<Real>>,
+    mut since: Local<Option<(String, f32)>>,
+    mut shown: Local<Option<String>>,
+    mut commands: Commands,
+) {
+    let now = time.elapsed_secs();
+    let pending = editor
+        .current()
+        .filter(|s| s.has_pending() && !editor.paused)
+        .map(|s| s.path.clone());
+    match pending {
+        Some(path) => {
+            let start = match &*since {
+                Some((p, t)) if *p == path => *t,
+                _ => {
+                    *since = Some((path.clone(), now));
+                    now
+                }
+            };
+            if now - start >= 0.2 && shown.as_deref() != Some(path.as_str()) {
+                commands.trigger(ShowToast::progress(
+                    format!("applying:{path}"),
+                    "Applying graph…",
+                    path.clone(),
+                ));
+                *shown = Some(path);
+            }
+        }
+        None => {
+            if let Some(path) = shown.take() {
+                let ms = since.as_ref().map_or(0.0, |(_, t)| (now - t) * 1000.0);
+                commands.trigger(ToastDone {
+                    key: format!("applying:{path}"),
+                    done: ShowToast::success("Applied graph", format!("{path} · {ms:.0} ms")),
+                });
+            }
+            *since = None;
+        }
+    }
+}
+
 pub(crate) fn build(app: &mut App) {
     app.init_resource::<ToastEffects>()
         .add_observer(on_toast_action)
-        .add_systems(Update, (outcome_toasts, step_toasts, graph_notices));
+        .add_systems(
+            Update,
+            (outcome_toasts, step_toasts, graph_notices, applying_toast),
+        );
 }
 
 /// Says what a panel's command did (`saved materials/x.vfx.ron: spawn`, `save failed: ...`) in a

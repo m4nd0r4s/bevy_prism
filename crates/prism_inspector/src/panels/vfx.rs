@@ -75,6 +75,9 @@ pub struct VfxPanelState {
     pub loop_from: f32,
     /// End of the looped range (s).
     pub loop_to: f32,
+    /// An edit changed what is unsaved: the next frame refreshes the markers instead of waiting
+    /// for the next twelfth frame.
+    pub(crate) unsaved_stale: bool,
 }
 
 /// Seconds one "step frame" moves the timeline: one frame of the fixed 60 Hz step the examples and
@@ -92,6 +95,7 @@ impl Default for VfxPanelState {
             loop_on: false,
             loop_from: 0.0,
             loop_to: 1.0,
+            unsaved_stale: false,
         }
     }
 }
@@ -654,7 +658,8 @@ pub(crate) fn collect_world(
 /// Refreshes the unsaved lists a few times a second (it reads the files).
 pub(crate) fn refresh_unsaved(world: &mut World, mut frame: Local<u32>) {
     *frame += 1;
-    if !(*frame).is_multiple_of(12) {
+    let forced = std::mem::take(&mut world.resource_mut::<VfxPanelState>().unsaved_stale);
+    if !forced && !(*frame).is_multiple_of(12) {
         return;
     }
     let ids: Vec<AssetId<Vfx>> = world
@@ -1982,6 +1987,7 @@ fn set_param_default(world: &mut World, name: &str) {
         .resource_mut::<Assets<Vfx>>()
         .get_mut(id)
         .is_some_and(|mut v| v.set_param_default(name, value));
+    world.resource_mut::<VfxPanelState>().unsaved_stale = true;
     set_status(
         world,
         if ok {
@@ -2033,6 +2039,7 @@ fn set_spawner(
     if let Some(mut v) = vfxs.get_mut(id) {
         v.set_spawners(emitter, spawns);
     }
+    world.resource_mut::<VfxPanelState>().unsaved_stale = true;
     let scope = UndoScope::Effect(id.untyped());
     let key = format!("{id:?}/{emitter}/{index}/{part:?}");
     let label = format!("Set {emitter}.{}", spawn_part_name(part, index));
@@ -2041,10 +2048,16 @@ fn set_spawner(
         if let Some(mut v) = w.resource_mut::<Assets<Vfx>>().get_mut(id) {
             v.set_spawners(&e1, old_spawns.clone());
         }
+        if let Some(mut s) = w.get_resource_mut::<VfxPanelState>() {
+            s.unsaved_stale = true;
+        }
     });
     let redo: UndoOp = Arc::new(move |w| {
         if let Some(mut v) = w.resource_mut::<Assets<Vfx>>().get_mut(id) {
             v.set_spawners(&e2, new_spawns.clone());
+        }
+        if let Some(mut s) = w.get_resource_mut::<VfxPanelState>() {
+            s.unsaved_stale = true;
         }
     });
     if let Some(mut stack) = world.get_resource_mut::<UndoStack>() {
@@ -2185,6 +2198,7 @@ fn save_selected(world: &mut World) {
         },
     };
     info!("VFX panel: {status}");
+    world.resource_mut::<VfxPanelState>().unsaved_stale = true;
     set_status(world, status);
 }
 

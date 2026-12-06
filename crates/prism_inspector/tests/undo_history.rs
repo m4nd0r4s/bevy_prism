@@ -320,10 +320,7 @@ fn the_error_log_is_toasts_that_stay_until_fixed() {
     ui.world_mut().resource_mut::<ErrorLog>().push(entry(1));
     ui.wait_frames(4);
     let n = *ui.world().resource::<Toasts>().visible().last().unwrap();
-    assert_eq!(
-        ui.text(&format!("toast.{n}.title")),
-        "Shader rejected · material grass"
-    );
+    assert_eq!(ui.text(&format!("toast.{n}.title")), "Shader rejected");
     ui.world_mut().resource_mut::<ErrorLog>().push(entry(1));
     ui.world_mut().resource_mut::<ErrorLog>().push(entry(1));
     ui.wait_frames(40);
@@ -405,4 +402,229 @@ fn the_status_bar_shows_the_frame_time_and_its_own_cost() {
     ui.wait_frames(40);
     let text = ui.text("shell.status.frame");
     assert!(text.contains(" ms · UI "), "{text}");
+}
+
+/// A compile that waits for the material is `applying…` in the status bar, until the debounce is
+/// over; the chip shows with a graph open and not without.
+#[test]
+fn the_compile_chip_says_applying_while_a_compile_waits() {
+    use prism_inspector_core::{GraphEditor, NodesPanelCommand};
+    use prism_nodes::{Graph, Kind};
+    let Some(mut ui) = rig("undo_applying") else {
+        return;
+    };
+    let compile = |ui: &mut UiDriver| {
+        let e = ui.find("shell.status.compile");
+        let w = ui.world();
+        let hidden = w.get::<Node>(e).is_some_and(|n| n.display == Display::None);
+        // The text is the chip's last child.
+        let kids: Vec<Entity> = w
+            .get::<Children>(e)
+            .map(|c| c.iter().collect())
+            .unwrap_or_default();
+        let text = kids
+            .iter()
+            .rev()
+            .find_map(|k| w.get::<Text>(*k).map(|t| t.0.clone()))
+            .unwrap_or_default();
+        (hidden, text)
+    };
+    assert!(compile(&mut ui).0, "no graph, no chip");
+    ui.world_mut().write_message(NodesPanelCommand::OpenGraph {
+        path: "materials/stripes.pgraph".into(),
+        graph: Box::new(Graph::new("stripes", Kind::Surface)),
+    });
+    ui.wait_frames(10);
+    ui.world_mut().resource_mut::<GraphEditor>().debounce_secs = 1000.0;
+    ui.world_mut().write_message(NodesPanelCommand::AddNode {
+        key: "op:SurfaceOutput".into(),
+        at: (400.0, 0.0),
+        from: None,
+    });
+    ui.wait_frames(4);
+    let (hidden, text) = compile(&mut ui);
+    assert!(!hidden && text == "applying…", "{hidden} {text}");
+    // Waiting more than 200 ms is a progress toast; when the material has the compile it turns
+    // into a success line.
+    ui.wait_frames(8);
+    let key = "applying:materials/stripes.pgraph";
+    assert!(ui.world().resource::<Toasts>().in_progress(key));
+    ui.world_mut().resource_mut::<GraphEditor>().debounce_secs = 0.0;
+    ui.wait_frames(10);
+    let (_, text) = compile(&mut ui);
+    assert!(text.starts_with("compiled"), "{text}");
+    assert!(!ui.world().resource::<Toasts>().in_progress(key));
+    let n = *ui.world().resource::<Toasts>().visible().last().unwrap();
+    assert_eq!(ui.text(&format!("toast.{n}.title")), "Applied graph");
+}
+
+// ---- pictures (docs/ux/img/u5) ---------------------------------------------------------------------
+
+/// Writes the pictures of `docs/ux/img/u5/` from the rig: `cargo test -p prism_inspector --test
+/// undo_history -- --ignored pictures`. (The real `grass` and `vfx_inspector` examples add theirs
+/// through `PRISM_INSPECTOR_SHOTS`.)
+#[test]
+#[ignore = "writes pictures into docs/"]
+fn pictures() {
+    use prism_inspector::testing::Crop;
+    use prism_nodes::{Graph, Kind};
+    use std::path::PathBuf;
+    let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/ux/img/u5");
+    std::fs::create_dir_all(&out).unwrap();
+    let size = Vec2::new(1280.0, 900.0);
+    let keep = |ui: &mut UiDriver, name: &str, crop: Rect| {
+        let p = ui.save(&format!("u5_{name}"), Crop::Rect(crop));
+        std::fs::copy(&p, out.join(format!("{name}.png"))).unwrap();
+    };
+    let Some(mut ui) = shell_rig("pic_u5", size, 1.0) else {
+        return;
+    };
+    open_on(&mut ui, Panel::Materials);
+    select_look(&mut ui);
+    ui.wait_frames(20);
+    // Three edits and a reset: the history, the header card's icons, the toast.
+    set(&mut ui, "moss_amount", 0.55, false);
+    set(&mut ui, "moss_amount", 0.62, true);
+    set(&mut ui, "roughness", 0.2, true);
+    set(&mut ui, "wind_speed", 3.3, true);
+    let id = look(&ui);
+    ui.world_mut().write_message(InspectorCommand::ResetParam {
+        material: id,
+        name: "roughness".into(),
+    });
+    ui.wait_frames(8);
+    ui.move_to(Vec2::new(5.0, 5.0));
+    keep(
+        &mut ui,
+        "toast_undo",
+        Rect::new(
+            size.x - 520.0 - 420.0,
+            size.y - 170.0,
+            size.x - 500.0,
+            size.y,
+        ),
+    );
+    ui.wait_frames(20);
+    keep(
+        &mut ui,
+        "header_card_undo",
+        Rect::new(size.x - 520.0, 0.0, size.x, 640.0),
+    );
+    ui.world_mut()
+        .write_message(InspectorUiCommand::Drawer(Some(DrawerTab::History)));
+    ui.wait_frames(10);
+    // Back two steps: the undone rows are dim and the marker moves.
+    ui.world_mut().write_message(InspectorUiCommand::UndoTo(3));
+    ui.wait_frames(10);
+    keep(
+        &mut ui,
+        "history_drawer",
+        Rect::new(size.x - 520.0, size.y - 300.0, size.x, size.y),
+    );
+    // The empty tab (another material has no history).
+    // Toasts: an error that repeats, a success with an action, a progress toast.
+    ui.world_mut()
+        .resource_scope(|w, mut t: Mut<Toasts>| t.clear(&mut w.commands()));
+    ui.wait_frames(3);
+    let entry = |count| ErrorEntry {
+        source: ErrorSource::Shader,
+        owner: "material grass".into(),
+        message: "expected `;`".into(),
+        detail: String::new(),
+        file: Some("materials/grass.wesl".into()),
+        line: Some(42),
+        column: Some(9),
+        count,
+        first_frame: 1,
+        last_frame: 1,
+        quarantined: false,
+    };
+    // The line of a progress toast sweeps; reduce motion holds it still for the picture.
+    ui.world_mut()
+        .resource_mut::<prism_inspector::theme::UiPrefs>()
+        .reduce_motion = true;
+    ui.world_mut().resource_mut::<ErrorLog>().push(entry(3));
+    ui.world_mut().trigger(
+        ShowToast::success("Saved materials/grass.mat.ron", "1 field(s): moss_amount")
+            .action("x", "Open"),
+    );
+    ui.world_mut().trigger(ShowToast::progress(
+        "apply",
+        "Applying graph…",
+        "materials/stripes.pgraph · 175 ms",
+    ));
+    ui.wait_frames(10);
+    keep(
+        &mut ui,
+        "toasts",
+        Rect::new(
+            size.x - 520.0 - 420.0,
+            size.y - 330.0,
+            size.x - 500.0,
+            size.y,
+        ),
+    );
+    // The notification center.
+    for i in 0..6 {
+        ui.world_mut().trigger(ShowToast::info(
+            format!("Reset look.field_{i}"),
+            "Undo brings the value back",
+        ));
+    }
+    ui.world_mut().trigger(ShowToast::warning(
+        "Slow compile",
+        "grass.pgraph took 175 ms",
+    ));
+    ui.wait_frames(6);
+    ui.click("shell.status.bell");
+    ui.wait_frames(8);
+    keep(
+        &mut ui,
+        "notification_center",
+        Rect::new(size.x - 520.0 - 420.0, 120.0, size.x - 500.0, size.y),
+    );
+    ui.key(KeyCode::Escape);
+    ui.wait_frames(4);
+    // The status bar: a graph that is applying, one that is compiled, errors and unsaved edits.
+    ui.world_mut()
+        .resource_scope(|w, mut t: Mut<Toasts>| t.clear(&mut w.commands()));
+    let env_path = "materials/stripes.pgraph";
+    ui.world_mut()
+        .write_message(prism_inspector_core::NodesPanelCommand::OpenGraph {
+            path: env_path.into(),
+            graph: Box::new(Graph::new("stripes", Kind::Surface)),
+        });
+    ui.wait_frames(20);
+    // A long debounce keeps the compile waiting for the material: `applying…`.
+    ui.world_mut()
+        .resource_mut::<prism_inspector_core::GraphEditor>()
+        .debounce_secs = 1000.0;
+    ui.world_mut()
+        .write_message(prism_inspector_core::NodesPanelCommand::AddNode {
+            key: "op:SurfaceOutput".into(),
+            at: (400.0, 0.0),
+            from: None,
+        });
+    ui.wait_frames(3);
+    keep(
+        &mut ui,
+        "status_bar_applying",
+        Rect::new(0.0, size.y - 26.0, size.x, size.y),
+    );
+    ui.world_mut()
+        .resource_mut::<prism_inspector_core::GraphEditor>()
+        .debounce_secs = 0.0;
+    ui.wait_frames(30);
+    keep(
+        &mut ui,
+        "status_bar_compiled",
+        Rect::new(0.0, size.y - 26.0, size.x, size.y),
+    );
+    ui.world_mut().resource_mut::<ErrorLog>().push(entry(1));
+    ui.wait_frames(6);
+    keep(
+        &mut ui,
+        "status_bar_error",
+        Rect::new(0.0, size.y - 26.0, size.x, size.y),
+    );
 }

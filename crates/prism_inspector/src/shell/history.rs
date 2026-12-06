@@ -89,6 +89,7 @@ pub(crate) fn track(
     editor: Res<GraphEditor>,
     stack: Res<UndoStack>,
     server: Res<AssetServer>,
+    model: Res<prism_inspector_core::InspectorModel>,
     mut state: ResMut<HistoryState>,
 ) {
     let scope = scope_of(&ui, vfx.as_deref(), &editor);
@@ -98,6 +99,13 @@ pub(crate) fn track(
         UndoScope::Material(id) | UndoScope::Particle(id) | UndoScope::Effect(id) => server
             .get_path(*id)
             .map(|p| stem(&p.path().to_string_lossy()))
+            .or_else(|| {
+                model
+                    .materials
+                    .iter()
+                    .find(|m| m.id == *id)
+                    .map(|m| m.name.clone())
+            })
             .unwrap_or_else(|| scope.kind().to_string()),
         UndoScope::Global => "Everything else".to_string(),
     };

@@ -44,7 +44,7 @@ pub fn toast_key(e: &ErrorEntry) -> String {
     format!("error:{:?}:{}:{}", e.source, e.owner, e.message)
 }
 
-/// The title of an error's toast: what failed.
+/// The title of an error's toast: what failed (the detail says which, where and why).
 pub fn toast_title(e: &ErrorEntry) -> String {
     let what = match e.source {
         ErrorSource::Shader => "Shader rejected",
@@ -53,14 +53,14 @@ pub fn toast_title(e: &ErrorEntry) -> String {
         ErrorSource::Job => "Job failed",
         ErrorSource::Asset => "Asset failed to load",
     };
-    format!("{what} · {}", e.owner)
+    what.to_string()
 }
 
-/// The detail: where, then why, on one line.
+/// The detail: the owner, where, then why, on one line.
 pub fn toast_detail(e: &ErrorEntry) -> String {
     let msg = match e.location() {
-        Some(l) => format!("{l}: {}", e.message),
-        None => e.message.clone(),
+        Some(l) => format!("{} · {l}: {}", e.owner, e.message),
+        None => format!("{}: {}", e.owner, e.message),
     };
     if msg.chars().count() > 110 {
         msg.chars().take(107).collect::<String>() + "…"
@@ -149,10 +149,10 @@ mod tests {
             last_frame: 9,
             quarantined: false,
         };
-        assert_eq!(toast_title(&e), "Shader rejected · material grass");
+        assert_eq!(toast_title(&e), "Shader rejected");
         assert_eq!(
             toast_detail(&e),
-            "materials/grass.wesl:18:19: unknown name `unknown_roughness`"
+            "material grass · materials/grass.wesl:18:19: unknown name `unknown_roughness`"
         );
     }
 }

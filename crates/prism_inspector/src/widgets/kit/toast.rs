@@ -738,13 +738,19 @@ pub(super) fn on_done(
 /// Moves the line of every progress toast (a sweep: `Local` time, no allocation).
 pub(super) fn sweep(
     time: Res<Time<Real>>,
+    prefs: Option<Res<crate::theme::UiPrefs>>,
     toasts: Res<Toasts>,
     mut bars: Query<&mut Node, With<ProgressBar>>,
 ) {
     if !toasts.shown.iter().any(|s| s.progress) {
         return;
     }
-    let t = (time.elapsed_secs() * 0.9).fract();
+    // Reduce motion: the line stays where it starts.
+    let t = if prefs.is_some_and(|p| p.reduce_motion) {
+        0.0
+    } else {
+        (time.elapsed_secs() * 0.9).fract()
+    };
     for s in toasts.shown.iter().filter(|s| s.progress) {
         if let Some(b) = s.bar
             && let Ok(mut n) = bars.get_mut(b)

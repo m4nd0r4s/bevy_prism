@@ -62,8 +62,8 @@ The panel is as tall as the window (it follows a resize). Each panel scrolls ver
 - **Labels by width.** Every tab shows its label from 520 px of zone; between 400 and 520 only the active tab does; below 400 the strip is icons only and the labels are tooltips. The palette pill in the header becomes an icon under 440 px.
 - **The zone is resizable.** Drag its left edge (360 to 960 px, double click for 520), or use the commands `Zone width: 420 / 520 / 720` and `Maximize the panel`. It overlays the scene; the setting **Inset the scene viewport** cuts the scene cameras to the free area instead (it needs a separate camera with `IsDefaultUiCamera` for the UI: a camera's viewport would clip the inspector otherwise, and the setting says so). The width, the drawer and the sub-tabs are saved in `UiPrefs`.
 - **The breadcrumb** (`Prism ▸ Compute ▸ Buffers ▸ blades`) is clickable and shows what is selected.
-- **The bottom drawer** (`Ctrl+J`) has Problems (the error log), Code and History; the last two are placeholders until U7 and U5. Its top edge resizes it.
-- **The status bar replaces the Debug bar.** Left: the **view mode** (a chip; click for a menu of the modes, `F5` cycles), the selection, the pixel you last clicked on the scene (hover for the whole pixel report) and, with the detector on, the **NaN** count. Center: the graph's compile state, the number of unsaved edits, the GPU total of the jobs. Right: the errors (opens Problems), the frame time, the drawer toggle, the notification **bell** and the **settings** gear. The Debug bar's other buttons are commands: `Toggle NaN detector` (`F6`), `Go to first NaN` (`F7`), `Clear pixel selection`.
+- **The bottom drawer** (`Ctrl+J`) has Problems (the error log), Code (a placeholder until U7) and **History** (the undo steps of the page that is open, §1.4). Its top edge resizes it.
+- **The status bar replaces the Debug bar.** Left: the **view mode** (a chip; click for a menu of the modes, `F5` cycles), the selection, the pixel you last clicked on the scene (hover for the whole pixel report) and, with the detector on, the **NaN** count. Center: the graph's compile state (`compiled 0.4 ms`, `applying…` while a compile waits to reach the material, `paused`, `compile error`), the number of unsaved edits, the GPU total of the jobs. Right: the errors (opens Problems), the **frame time and the inspector's own cost** (`16.6 ms · UI 0.8`), the drawer toggle, the notification **bell** and the **settings** gear. The Debug bar's other buttons are commands: `Toggle NaN detector` (`F6`), `Go to first NaN` (`F7`), `Clear pixel selection`.
 - **Closed means free.** Closing the inspector despawns the whole shell and the page; opening builds the shell at once and the page over the next frames behind a skeleton; leaving a page despawns it, so only one page exists at a time. A panel that remembers what it built must forget it when its page is built again (`InspectorUi::rebuilt`).
 
 ### 1.2 The command palette
@@ -84,7 +84,45 @@ app.register_command_provider(|world| vec![ /* Command::new(...) */ ]);
 
 ### 1.3 Settings and notifications
 
-The gear opens the settings: **density** (Compact, Comfortable, Spacious), **UI scale** (75 to 200%), the **zone width**, **reduce motion**, **inset the scene viewport**, **do not disturb** (silences info and success toasts; warnings and errors still show), the theme and the key map (one of each until the light theme and the Blender and Unity maps), **Reload theme file**, and the list of the shortcuts. A change of density, scale or palette rebuilds the shell and the open panel at once; a `.prism/theme.ron` that changes on disk while the inspector is open is reloaded within a second. The bell opens the last 50 notifications, newest first, filterable by severity.
+The gear opens the settings: **density** (Compact, Comfortable, Spacious), **UI scale** (75 to 200%), the **zone width**, **reduce motion**, **inset the scene viewport**, **do not disturb** (silences info and success toasts; warnings and errors still show), the theme and the key map (one of each until the light theme and the Blender and Unity maps), **Reload theme file**, and the list of the shortcuts. A change of density, scale or palette rebuilds the shell and the open panel at once; a `.prism/theme.ron` that changes on disk while the inspector is open is reloaded within a second. The bell opens the notification center (§1.4).
+
+### 1.4 Undo, history and notifications (v0.8.0)
+
+**Undo.** Every edit is a step with a **label** (`Set rock.moss_amount`, `Reset grass.tip`, `Move 3 nodes`, `Connect Mul.out → Surface.base_color`), and the steps live in **one stack per scope** (`prism_inspector_core::UndoStack`): the parameters of one material, the fields of one particle module asset, the spawners and parameters of one effect, one open graph, and a global scope for the rest. A scrub drag, a color picker drag or a curve drag is **one step** (`is_final` ends it). The scopes stay separate on purpose: undoing in one material never touches another material, a module or a graph. Each stack keeps 100 steps; a new edit drops the steps that could be redone, and a **file reload from outside** drops them too (the graph does the same).
+
+| Key | Does |
+|---|---|
+| `Cmd+Z` | one step back in the scope of the page that is open: Materials undoes the selected material, Particles the selected module, VFX the selected effect, Nodes the open graph |
+| `Cmd+Shift+Z` | one step forward |
+| `Cmd+Alt+Z` | shows the **History** tab of the drawer |
+
+The same three are palette commands (`Undo Set rock.moss_amount`, `Redo ...`, `Show history`, listed only while there is a step to take), the Materials header card has **undo and redo icons** (their tooltip names the step), and the keys are not read while a text is being edited or a curve or gradient editor has the focus (they undo their own edits; their undo is not recorded again as a step). On the node canvas `Cmd+Z` is the canvas's own, for the graph: the graph keeps its whole-graph `History` (100 steps, G5) and only **surfaces its labels** in the same History tab.
+
+**History tab.** The drawer's third tab lists the scope's steps, **newest first**, with a row `Original` at the bottom (the state before the first step), the current position marked (`current`) and the steps that were undone dimmed (`undone`). A click on a row jumps there (several undo or redo steps at once). Without steps it says so. In scripts: `InspectorCommand::{Undo(scope), Redo(scope), UndoTo { scope, applied }}` (the one path the keys, the buttons, the toasts and the tests use), `InspectorUiCommand::{Undo, Redo, UndoTo}` for the scope of the page, and `HistoryState` for what is shown.
+
+```rust
+// A drag is a Gesture: one undo step. Without the wrapper every command is a step.
+out.write(InspectorCommand::Gesture {
+    command: Box::new(InspectorCommand::SetParam { material, name: "moss".into(), value: 0.4f32.into() }),
+    is_final: false,
+});
+```
+
+![The History tab: the steps of the selected material, the current one marked, the undone one dim](../ux/img/u5/history_drawer.png)
+
+![A reset offers Undo](../ux/img/u5/toast_undo.png)
+
+**Reset to file value.** `ParamInfo::file_value` is what the field holds in its file: the value the material had before the first edit and again after each save. The field menu's **Reset to file value** is enabled for a material with a file and writes it back as one step; the reset arrow's tooltip says `Default 0.50 · File 0.85`. A material is **unsaved** while some field differs from its file value, so undoing back to the file's values clears the `*` and a save then writes nothing: the file keeps its exact text.
+
+**Toasts.** A toast is a card at the bottom right above the status bar, three at once, each with an icon by severity, a title, one line of detail and **an action** (`Open`, `Undo`): info and success go after 4 s, warnings after 8 s, errors stay until fixed or dismissed, with a count `×3` when the same one repeats (a toast with the same key, or the same title and detail, is counted). What a command did is a toast, not a line that stays in a panel: `Saved materials/rock.mat.ron` (`Open` opens the file in `$PRISM_EDITOR`), a refused edit, a reset or a delete (`Undo` takes the step back). A **progress toast** (`ShowToast::progress(key, ...)`) is for work with an end: a thin line sweeps its bottom edge until `ToastDone { key, done }` turns it into a success line. A toast is at most 10 entities (the budget of §7.1; a test asserts it).
+
+![An error that repeats, a save with Open, a progress toast](../ux/img/u5/toasts.png)
+
+**The error log is toasts.** The old overlay at the top left is gone: every `ErrorLog` entry is a toast (`Shader rejected`, `material grass · materials/grass.wesl:42:9: expected ;`, `Open`), with the inspector closed too, counted when it repeats and **dismissed when the error is fixed** (it leaves the log). The toast is a view: the entry stays in Problems and the status bar's count.
+
+![The notification center](../ux/img/u5/notification_center.png)
+
+**Notification center.** The bell opens the last 50 toasts, newest first, **grouped by day** (`Today`, `Yesterday`), with chips by severity (All, Errors, Warnings, Info) and a **do not disturb** switch (info and success stay out of the way; everything is still recorded). The same toast again is one entry with a count.
 
 ### The look: theme, fonts, settings and the style gallery
 
@@ -123,7 +161,7 @@ The panel is built on the **Details control set** (the same primitives as Partic
 - **Doc comments are tooltips.** The `///` comment of a field of a `#[derive(SurfaceMaterial)]` (or `ParticleModule`) struct reaches the schema (`MatSchema` and `FieldInfo` have `doc` and `group`) and shows as the field's tooltip, with the default and the shortcuts; the search field matches names, docs and categories.
 - **Modified fields.** A 2 px bar in the accent and a **reset arrow** show on a field that differs from what a reset goes back to (the inherited value, else the type's `Default`); the arrow's tooltip names the default, `Shift`+click resets the whole category, `Backspace` over a field resets it, and `Materials: Reset every modified field` is a command. The **dot** at the end of the row says where the value comes from: *from file* (blue), *inherited* (violet), *overridden* (amber: an inherited value you edited), *from code* (green), *default* (gray).
 - **Filters and favorites.** The chips under the search field are `All`, `Modified n`, `Favorites` and `Overrides`; `/` focuses the search field. Right click a field (or `Shift+F10` on it) for the field menu: copy, paste, reset, **add to favorites** (shown at the top and kept per object type in `UiPrefs`), copy the path, documentation. `Cmd+C` and `Cmd+V` over a field copy and paste its value as text (`1.5`, `(1, 0.5, 0)`, `#ff8800`).
-- **Undo** of a parameter edit is not in yet (U5, `UndoStack`); the field menu's *Reset to file value* is dimmed until it is.
+- **Undo** (`Cmd+Z`, the icons in the header card, the History tab): every edit is a step, `Set rock.moss_amount` or `Reset grass.tip`, and a drag is one step (§1.4). The field menu's **Reset to file value** writes back what the file holds, and the reset arrow's tooltip names both: `Default 1.00 · File 1.00`.
 
 ![A tooltip with the field's doc](../ux/img/u4/materials_tooltip.png)
 
@@ -414,16 +452,14 @@ The Debug bar is gone (U3): its view mode, NaN detector and "1st NaN" are in the
 
 ![Pixel](../img/phase-4/inspector_pixel.jpg)
 
-## 3. Error overlay
+## 3. Errors as toasts
 
-With the inspector closed, a new error appears as a toast in the top-left corner:
-- each toast shows the owner, `file:line`, the message and the count;
-- the stack holds up to 5 toasts, and each one disappears 10 s after its last occurrence;
-- clicking a toast opens the Errors panel on that error.
+A new error appears as a toast of the kit (§1.4), with the inspector open or closed:
+- the title says what failed (`Shader rejected`), the detail says which, where and why (`material grass · materials/grass.wesl:42:9: expected ;`), and a count `×3` grows while it repeats;
+- at most three show, bottom right above the status bar; an error toast stays until the error is fixed (it leaves the log) or you dismiss it;
+- `Open` shows the error in Problems.
 
 Example: save an invalid `.wesl` while the game is running. The gate rejects the source, the material keeps the last good source, and the toast says where the error is.
-
-![Overlay](../img/phase-4/inspector_error_overlay.jpg)
 
 **Quarantine.** With the `debug` feature, a GPU validation error that has an owner is handled like this:
 - the handler returns `Ignore`, so the app does not close;

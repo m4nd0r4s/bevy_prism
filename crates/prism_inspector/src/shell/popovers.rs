@@ -652,15 +652,10 @@ pub fn open_notifications(world: &mut World) {
             Some(false),
             crate::theme::Pillar::Graph,
         );
-        c.entity(f).insert(Setting::Dnd);
-        c.spawn((
-            label(
-                &theme,
-                "silences info and success; warnings and errors still show",
-                TextRole::Caption,
-                token::TEXT_TERTIARY,
-            ),
-            ChildOf(dnd),
+        c.entity(f).insert((
+            Setting::Dnd,
+            crate::widgets::kit::Tooltip::new("Do not disturb")
+                .body("Silences info and success toasts. Warnings and errors still show."),
         ));
         c.spawn((
             Node {
