@@ -90,7 +90,7 @@ use bevy::window::{MonitorSelection, PresentMode, PrimaryWindow, WindowMode, Win
 use prism_gpu::TextureFormat;
 
 pub mod record;
-pub use record::{CameraPath, DEFAULT_SIZE, RECORD_FPS, RecordPreset, orbit_pose};
+pub use record::{CameraPath, DEFAULT_SIZE, RECORD_FPS, RecordClock, RecordPreset, orbit_pose};
 
 /// Exit code of a `SKIP` (the same as automake/ctest use for "test skipped").
 pub const SKIP_EXIT_CODE: u8 = 77;
@@ -419,6 +419,8 @@ impl Plugin for PrismExamplePlugin {
             )
             .add_systems(First, cpu_start)
             .add_systems(Last, (gpu_timings, count_frames, cpu_end).chain());
+        // Always there (`t` is `None` outside a recording), so a scene can read it unconditionally.
+        app.init_resource::<RecordClock>();
         if recording {
             record::add_systems(app);
         }

@@ -48,6 +48,22 @@ pub const RECORD_FPS: u32 = 60;
 /// Frame size when neither the preset nor `PRISM_RECORD_SIZE` say otherwise.
 pub const DEFAULT_SIZE: UVec2 = UVec2::new(1920, 1080);
 
+/// Where a recording is, for scenes that schedule things inside the loop (a lightning strike, a
+/// beam that turns once per loop): `t` is the seconds since the first saved frame (`None` while the
+/// recorder warms up, and always when not recording), `loop_secs` the length of the loop. Events
+/// should stay out of the cross-fade zone (the first `xfade` seconds and the seconds past
+/// `loop_secs`), where the encoder blends the tail into the head.
+///
+/// The value is the one of the end of the previous frame, so a system that schedules something
+/// `t` seconds into the loop is at most one frame late, the same for every run.
+#[derive(Resource, Clone, Copy, Debug, Default)]
+pub struct RecordClock {
+    /// Seconds since the first saved frame.
+    pub t: Option<f32>,
+    /// The loop's length in seconds (`0` when not recording).
+    pub loop_secs: f32,
+}
+
 /// A camera path: `(t, period, transform, projection)`, with `t` the seconds since the first saved
 /// frame (it keeps growing past `period` during the cross-fade tail, and is `0` while the
 /// recorder is warming up). Periodic in `period` to close the loop.
@@ -84,6 +100,9 @@ pub struct RecordPreset {
     pub bloom: Option<f32>,
     /// Where in the loop (0..1) the poster is taken from.
     pub poster: f32,
+    /// Frame rate of the encoded loop; `None` keeps the recording's 60 fps. A noisy loop (grass, rain,
+    /// water) is much cheaper to encode and fits the size budget at 30.
+    pub out_fps: Option<u32>,
 }
 
 impl RecordPreset {
@@ -97,7 +116,14 @@ impl RecordPreset {
             camera: None,
             bloom: None,
             poster: 0.45,
+            out_fps: None,
         }
+    }
+
+    /// Encode the loop at `fps` (the recording is always 60 fps; the encoder drops frames).
+    pub fn out_fps(mut self, fps: u32) -> Self {
+        self.out_fps = Some(fps.clamp(1, RECORD_FPS));
+        self
     }
 
     /// Bloom (and an HDR target) on the capture camera while recording, for the VFX examples whose
@@ -222,6 +248,7 @@ pub(super) struct RecordConfig {
     period: f32,
     bloom: Option<f32>,
     poster: f32,
+    out_fps: u32,
 }
 
 impl RecordConfig {
@@ -258,6 +285,7 @@ impl RecordConfig {
             period: seconds,
             bloom: preset.and_then(|p| p.bloom),
             poster: preset.map_or(0.45, |p| p.poster),
+            out_fps: preset.and_then(|p| p.out_fps).unwrap_or(RECORD_FPS),
         }
     }
 
@@ -386,12 +414,17 @@ fn drive_camera(
 fn capture(
     mut commands: Commands,
     mut rec: ResMut<Recorder>,
+    mut clock: ResMut<RecordClock>,
     caps: Res<ExampleCaptures>,
     jobs: Query<&JobStatus>,
     windows: Query<(), With<PrimaryWindow>>,
     mut exit: MessageWriter<AppExit>,
 ) {
     rec.frame += 1;
+    clock.loop_secs = rec.cfg.period;
+    clock.t = rec
+        .start
+        .map(|s| (rec.frame - s) as f32 / RECORD_FPS as f32);
     let began = *rec.began.get_or_insert_with(std::time::Instant::now);
     if rec.finished {
         return;
@@ -465,8 +498,8 @@ fn capture(
     if rec.saved >= rec.cfg.total() {
         let c = &rec.cfg;
         let env = format!(
-            "LOOP_FRAMES={}\nXFADE_FRAMES={}\nFPS={}\nWIDTH={}\nHEIGHT={}\nPOSTER={}\n",
-            c.loop_frames, c.xfade_frames, RECORD_FPS, c.size.x, c.size.y, c.poster
+            "LOOP_FRAMES={}\nXFADE_FRAMES={}\nFPS={}\nWIDTH={}\nHEIGHT={}\nPOSTER={}\nOUT_FPS={}\n",
+            c.loop_frames, c.xfade_frames, RECORD_FPS, c.size.x, c.size.y, c.poster, c.out_fps
         );
         let ok = std::fs::write(c.dir.join("record.env"), env).is_ok();
         println!("record: {} frames saved in {}", rec.saved, c.dir.display());
