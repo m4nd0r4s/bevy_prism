@@ -1080,7 +1080,7 @@ Session U0 (bead prism-az1.2): seven spikes and the baselines of §7.1. The full
 ### Housekeeping on `ux/v0.8`
 
 - `main` had fixed three things this branch's base lacked, and the gate failed on them: a clippy allow on `storm_coast` (59ccf0e, cherry-picked), `AtlasProbe`'s rustdoc link (8d45f34, cherry-picked), and the iterations of `storm_coast` and `firefly_meadow` in `scripts/gate.sh` (554b399, **not** cherry-picked: it also carries unrelated changelog text; both examples PASS with `PRISM_EXIT_AFTER=600`, and the line arrives with the next merge of `main`).
-- `scripts/gate.sh --configs inspector-2d` and `2d` were not run: nothing of U0 is shared code (everything is in `prism_inspector`, behind the inspector feature or the `testing` feature, and in examples that need `inspector`).
+- Gate: `none` (fmt, tests, doctests, clippy, doc, examples), `inspector` (tests, clippy, doc, the six scripted inspector examples) and `inspector-2d` (tests, clippy), `2d` (doctests, clippy, doc): all PASS. The `prism_bevy_compat` boundary test caught one low-level Bevy import in the harness (fixed: `prism_gpu::TextureFormat`).
 
 ### What remains
 
