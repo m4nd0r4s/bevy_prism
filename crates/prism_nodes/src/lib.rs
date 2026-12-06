@@ -13,7 +13,7 @@
 //!   `Varyings`), with a [`SourceMap`] and [`GraphDiagnostic`]s.
 //! - [`catalog`]: every node of the palette, the compiler's intrinsics and the library's functions.
 //! - [`edit`]: what an editor needs: the ports of every node, the palette and its search.
-//! - [`export`]: "Convert to code" (`<name>.wesl` and the Rust snippet of every kind) and "Publish
+//! - [`mod@export`]: "Convert to code" (`<name>.wesl` and the Rust snippet of every kind) and "Publish
 //!   as node" (a subgraph as an annotated `@node` function) (§4.3).
 //! - [`fragment`]: copy and paste of a piece of a graph as text (the clipboard's payload).
 //! - [`NodeLibrary`] and [`scan`]: the signatures and metadata `Call` nodes may name, filled by the

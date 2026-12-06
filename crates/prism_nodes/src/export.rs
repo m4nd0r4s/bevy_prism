@@ -541,7 +541,7 @@ fn rust_snippet(g: &Graph, name: &str, shader: &str, path: &str, c: &Compiled) -
             out.push_str(&format!(
                 "\n\n// In your app (`add_surface_material_asset` also loads the type's `.mat.ron` files):\napp.add_surface_material::<{ident}>();\n"
             ));
-            out.push_str(&texture_note(props));
+            out.push_str(texture_note(props));
         }
         Kind::Post => {
             out.push_str("\nuse bevy::prelude::*;\nuse bevy_prism::prelude::*;\n");
@@ -578,7 +578,7 @@ fn rust_snippet(g: &Graph, name: &str, shader: &str, path: &str, c: &Compiled) -
             out.push_str(&format!(
                 "\n\n// In your app:\napp.add_post_process_material::<{ident}>();\n"
             ));
-            out.push_str(&texture_note(props));
+            out.push_str(texture_note(props));
         }
         Kind::Particle { layout, .. } => {
             out.push_str(
@@ -611,7 +611,7 @@ fn rust_snippet(g: &Graph, name: &str, shader: &str, path: &str, c: &Compiled) -
             out.push_str(&format!(
                 "\n\n// In your app:\napp.add_particle_module::<{ident}>();\n"
             ));
-            out.push_str(&texture_note(props));
+            out.push_str(texture_note(props));
         }
         Kind::Light => {
             note(
