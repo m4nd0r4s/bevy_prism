@@ -37,6 +37,7 @@
 
 use std::borrow::Cow;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use bevy::camera::{ImageRenderTarget, RenderTarget};
@@ -54,6 +55,7 @@ use bevy::picking::hover::HoverMap;
 use bevy::picking::pointer::{Location, PointerAction, PointerButton, PointerId, PointerInput};
 use bevy::prelude::*;
 use bevy::render::render_resource::TextureFormat;
+use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use bevy::text::EditableText;
 use bevy::time::TimeUpdateStrategy;
 use bevy::ui::{ComputedNode, IsDefaultUiCamera, UiGlobalTransform, UiScale};
@@ -502,6 +504,33 @@ impl UiDriver {
     pub fn screenshot(&mut self) -> Rgba8Image {
         let target = self.target.clone();
         self.gpu.capture_target(&target)
+    }
+
+    /// The stage as it is **now**, without waiting for it to stop changing (an animated UI never
+    /// does). Takes the few frames a screenshot needs, so time advances meanwhile.
+    pub fn snapshot(&mut self) -> Rgba8Image {
+        let slot: Arc<Mutex<Option<Image>>> = Arc::default();
+        let sink = slot.clone();
+        let target = self.target.clone();
+        self.gpu
+            .world_mut()
+            .spawn(Screenshot::image(target))
+            .observe(move |ev: On<ScreenshotCaptured>| {
+                *sink.lock().unwrap_or_else(PoisonError::into_inner) = Some(ev.image.clone());
+            });
+        let done = slot.clone();
+        self.gpu
+            .update_until("a snapshot of the stage", 120, move |_| {
+                done.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .is_some()
+            });
+        let img = slot
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+            .expect("screenshot");
+        Rgba8Image::from_image(&img)
     }
 
     /// A crop of the stage (physical pixels: logical UI px times `dpr`).

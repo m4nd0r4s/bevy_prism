@@ -6,3 +6,4 @@
 pub mod bench;
 pub mod popover;
 pub mod splitter;
+pub mod wire;

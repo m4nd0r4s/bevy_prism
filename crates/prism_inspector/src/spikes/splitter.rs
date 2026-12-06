@@ -166,7 +166,7 @@ pub fn spawn_heavy_column(
             Node {
                 flex_direction: FlexDirection::Column,
                 width: Val::Percent(100.0),
-                overflow: Overflow::clip(),
+                overflow: Overflow::hidden(),
                 ..default()
             },
             TestId::new("split.column"),
