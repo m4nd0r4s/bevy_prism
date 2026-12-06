@@ -6,8 +6,10 @@
 
 use bevy::asset::Handle;
 use bevy::material::descriptor::PipelineDescriptor;
-use bevy::prelude::World;
+pub use bevy::pbr::SpecializedMaterialPipelineCache;
+use bevy::prelude::{Entity, World};
 use bevy::render::render_resource::{CachedPipelineState, PipelineCache};
+use bevy::render::sync_world::MainEntity;
 use bevy::shader::{Shader, ShaderDefVal};
 
 /// Summarized state of a pipeline.
@@ -86,6 +88,40 @@ pub fn snapshot(render_world: &World) -> PipelineSnapshot {
         })
         .collect();
     PipelineSnapshot { entries }
+}
+
+/// Whether `meshes` (main-world entities with a material) can be drawn **right now** from the view
+/// of `camera`: every one of them has a specialized pipeline for that view and the pipeline is
+/// `Ok`. `false` while the camera is not a view (inactive), while a material is not prepared (a
+/// texture still loading), while a pipeline is queued or compiling, and for no meshes at all.
+///
+/// Read in the render world (`SpecializedMaterialPipelineCache` and `PipelineCache` are
+/// resources there); the editor's thumbnail atlas uses it to know when its tiles are really
+/// drawn (prism-c9z.82).
+pub fn meshes_drawable_in_view(
+    specialized: &SpecializedMaterialPipelineCache,
+    cache: &PipelineCache,
+    camera: Entity,
+    meshes: &[Entity],
+) -> bool {
+    if meshes.is_empty() {
+        return false;
+    }
+    let camera = MainEntity::from(camera);
+    let Some((_, view)) = specialized
+        .iter()
+        .find(|(v, _)| v.main_entity == camera && v.auxiliary_entity.is_none())
+    else {
+        return false;
+    };
+    meshes.iter().all(|e| {
+        view.get(&MainEntity::from(*e)).is_some_and(|id| {
+            matches!(
+                cache.get_render_pipeline_state(*id),
+                CachedPipelineState::Ok(_)
+            )
+        })
+    })
 }
 
 /// A stage (vertex, fragment or compute) of a cached pipeline: the root shader and the

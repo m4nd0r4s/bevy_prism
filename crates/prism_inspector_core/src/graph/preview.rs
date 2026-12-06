@@ -34,6 +34,8 @@
 //! previewed.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 
 use bevy::asset::UntypedAssetId;
 use bevy::camera::visibility::RenderLayers;
@@ -47,6 +49,9 @@ use prism_asset::{
     DynamicMaterial3d, DynamicSurfaceDef, DynamicSurfaceMaterial, MatValue, NodeLibrary,
     register_preview,
 };
+use prism_bevy_compat::pipelines::{SpecializedMaterialPipelineCache, meshes_drawable_in_view};
+use prism_bevy_compat::render::PipelineCache;
+use prism_bevy_compat::schedule::{Render, RenderApp, RenderSystems};
 use prism_gpu::TextureFormat;
 use prism_nodes::{
     ATLAS_TILES, Kind, Mode, NodePreview, Op, PREVIEW_LIGHT_PARAM, PreviewChain, PreviewState,
@@ -59,6 +64,67 @@ use super::{PgraphIndex, edit_env};
 /// The render layer of the atlas (the material preview uses 30).
 pub const ATLAS_LAYER: usize = 29;
 
+/// What the render world tells the editor about the atlas (prism-c9z.82): whether its tiles can be
+/// drawn **now**. The atlas camera cannot be switched off after a fixed number of frames, because
+/// when a pipeline becomes ready is not up to the editor (a first open, a debug build, shaders
+/// compiling, a texture still loading): it stays on until the tiles are drawable, and then for a
+/// few frames more ([`SETTLE_FRAMES`]).
+///
+/// The main world publishes the atlas camera and its tile entities; a system in the render world
+/// (`RenderSystems::Cleanup`) counts the consecutive frames in which every tile has a specialized
+/// pipeline for that view and the pipeline is `Ok`
+/// ([`meshes_drawable_in_view`]). Shared, like [`PrismPipelines`](crate::PrismPipelines).
+#[derive(Resource, Clone, Default)]
+pub struct AtlasProbe(Arc<ProbeShared>);
+
+#[derive(Default)]
+struct ProbeShared {
+    /// The atlas camera and its tiles, written by the main world.
+    watch: Mutex<Option<(Entity, Vec<Entity>)>>,
+    /// Consecutive render frames in which every tile was drawable, written by the render world.
+    streak: AtomicU32,
+    /// There is no render world (a test without a GPU): nothing can be drawn, nothing to wait for.
+    headless: AtomicBool,
+}
+
+impl AtlasProbe {
+    fn watch(&self, camera: Entity, tiles: Vec<Entity>) {
+        if let Ok(mut w) = self.0.watch.lock() {
+            *w = Some((camera, tiles));
+        }
+    }
+
+    /// Consecutive render frames in which every tile of the atlas was drawable.
+    pub fn streak(&self) -> u32 {
+        self.0.streak.load(Ordering::Relaxed)
+    }
+
+    fn headless(&self) -> bool {
+        self.0.headless.load(Ordering::Relaxed)
+    }
+}
+
+/// Render world: counts the frames in which the atlas's tiles are drawable.
+fn probe_atlas(
+    probe: Res<AtlasProbe>,
+    cache: Option<Res<PipelineCache>>,
+    specialized: Option<Res<SpecializedMaterialPipelineCache>>,
+) {
+    let watch = probe.0.watch.lock().ok().and_then(|w| w.clone());
+    let ready = match (&watch, &cache, &specialized) {
+        (Some((camera, tiles)), Some(cache), Some(specialized)) => {
+            meshes_drawable_in_view(specialized, cache, *camera, tiles)
+        }
+        _ => false,
+    };
+    if ready {
+        let n = probe.0.streak.load(Ordering::Relaxed);
+        probe.0.streak.store(n.saturating_add(1), Ordering::Relaxed);
+    } else {
+        probe.0.streak.store(0, Ordering::Relaxed);
+    }
+}
+
 /// Tiles in the atlas.
 pub const MAX_TILES: usize = (ATLAS_TILES * ATLAS_TILES) as usize;
 
@@ -69,10 +135,23 @@ pub const DEFAULT_CAP: usize = 32;
 /// in view) compiles the preview.
 pub const DEBOUNCE_SECS: f32 = 0.2;
 
-/// Frames the atlas camera stays on after a change: a new text takes the shader gate, the
-/// templates and the pipeline a few frames before it draws (a handful on this machine), and the
-/// atlas is cheap, so it is given a generous margin and then left alone.
-const SETTLE_FRAMES: u32 = 24;
+/// Frames the atlas camera stays on **after** its tiles were seen drawn with a ready pipeline
+/// (see [`AtlasProbe`]): the last of them draw what the final text and values say.
+const SETTLE_FRAMES: u32 = 4;
+
+/// Consecutive render frames in which every tile must be drawable (its material prepared and its
+/// pipeline `Ok`) before the atlas counts as drawn. Bevy renders a frame behind the main world
+/// when rendering is pipelined, so a report can lag the change that asked for it by a frame.
+const READY_STREAK: u32 = 3;
+
+/// The camera is on for at least this many frames after a change before readiness is believed: a
+/// streak counted before the change (an old pipeline that was `Ok`) cannot end it early.
+const MIN_DRAW_FRAMES: u32 = READY_STREAK + 2;
+
+/// The safety cap, in seconds of the editor's clock: if the tiles are still not drawable after
+/// this long, the camera goes off and the reason is logged (a broken pipeline, a texture that
+/// never loads), so it cannot stay on forever. The next change of the graph starts again.
+pub const READY_TIMEOUT_SECS: f32 = 8.0;
 
 /// The size of a thumbnail.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -290,6 +369,9 @@ pub struct PreviewStats {
     pub node_compiles: u64,
     /// Tile entities now.
     pub tiles: usize,
+    /// Times the safety cap ([`READY_TIMEOUT_SECS`]) switched the atlas camera off because the
+    /// tiles never became drawable.
+    pub timeouts: u64,
 }
 
 /// The state of one graph's previews.
@@ -321,6 +403,17 @@ struct AtlasCompile {
     path: String,
     ids: Vec<String>,
     previews: Vec<NodePreview>,
+}
+
+/// The atlas camera is on: since when, for how many frames, and whether the tiles were seen
+/// drawable (then it settles).
+struct Drawing {
+    /// The editor's clock when the last change started this.
+    since: f32,
+    /// Frames the camera has been on since the last change.
+    frames: u32,
+    /// Frames since the tiles were drawable.
+    settled: Option<u32>,
 }
 
 struct Scene {
@@ -365,8 +458,9 @@ pub struct GraphPreviews {
     compiled_for: Option<(String, u64)>,
     seen_rev: Option<(String, u64, f32)>,
     seen_ids: Option<(Vec<String>, f32)>,
-    /// Frames the camera stays on (a change sets it).
-    settle: u32,
+    /// The atlas camera is on until the tiles are drawn (a change starts it).
+    drawing: Option<Drawing>,
+    probe: AtlasProbe,
     tile_px: u32,
     node_mat: PreviewMat,
     node_compiled_for: Option<(String, String, u64)>,
@@ -401,7 +495,8 @@ impl Default for GraphPreviews {
             compiled_for: None,
             seen_rev: None,
             seen_ids: None,
-            settle: 0,
+            drawing: None,
+            probe: AtlasProbe::default(),
             tile_px: TILE_PX,
             node_mat: PreviewMat::default(),
             node_compiled_for: None,
@@ -722,6 +817,23 @@ impl GraphPreviews {
         }
     }
 
+    /// Something the atlas shows changed: draw it again, and keep drawing until the tiles are
+    /// drawable and settled.
+    fn redraw(&mut self, now: f32) {
+        self.drawing = Some(Drawing {
+            since: now,
+            frames: 0,
+            settled: None,
+        });
+    }
+
+    /// The graph the atlas was compiled for, for messages.
+    fn atlas_graph(&self) -> String {
+        self.compiled
+            .as_ref()
+            .map_or_else(|| "(none)".to_string(), |c| c.path.clone())
+    }
+
     fn state(&mut self, path: &str) -> &mut GraphState {
         self.graphs.entry(path.to_string()).or_default()
     }
@@ -843,7 +955,7 @@ fn spawn_scene(world: &mut World) -> Scene {
 
 /// Despawns the tiles and turns the camera off: what a closed canvas costs.
 fn teardown(world: &mut World, p: &mut GraphPreviews) {
-    p.settle = 0;
+    p.drawing = None;
     if let Some(scene) = &mut p.scene {
         for (e, ..) in scene.tiles.drain(..) {
             if let Ok(ent) = world.get_entity_mut(e) {
@@ -1127,7 +1239,7 @@ fn thumbnails(world: &mut World, p: &mut GraphPreviews, open: &Open, env: &EditE
         && ((rev_stale && (rev_quiet || new_graph)) || (missing && (ids_quiet || new_graph)));
     if compile_now {
         let ids = assign(&p.last_assigned, &want);
-        compile_atlas(world, p, open, env, ids);
+        compile_atlas(world, p, open, env, ids, now);
     }
 
     // The values: the live material's (or the graph's defaults) into the preview's.
@@ -1139,11 +1251,11 @@ fn thumbnails(world: &mut World, p: &mut GraphPreviews, open: &Open, env: &EditE
     if let Some(src) = source_material(world, open, env) {
         let mut atlas = std::mem::take(&mut p.atlas);
         if sync_preview(world, &mut atlas, &src, light) {
-            p.settle = SETTLE_FRAMES;
+            p.redraw(now);
         }
         p.atlas = atlas;
     }
-    update_tiles(world, p, open);
+    update_tiles(world, p, open, now);
 }
 
 fn compile_atlas(
@@ -1152,6 +1264,7 @@ fn compile_atlas(
     open: &Open,
     env: &EditEnv,
     ids: Vec<String>,
+    now: f32,
 ) {
     let Some(session) = world.resource::<GraphEditor>().current() else {
         return;
@@ -1187,7 +1300,7 @@ fn compile_atlas(
     match r {
         Ok(changed) => {
             if changed {
-                p.settle = SETTLE_FRAMES;
+                p.redraw(now);
             }
             p.status = ThumbStatus::On;
         }
@@ -1205,7 +1318,7 @@ fn compile_atlas(
     p.seen_ids = None;
 }
 
-fn update_tiles(world: &mut World, p: &mut GraphPreviews, open: &Open) {
+fn update_tiles(world: &mut World, p: &mut GraphPreviews, open: &Open, now: f32) {
     let Some(handle) = p.atlas.handle.clone() else {
         return;
     };
@@ -1280,12 +1393,12 @@ fn update_tiles(world: &mut World, p: &mut GraphPreviews, open: &Open) {
             scene.tiles.push((e, node.clone(), *tag, *shape));
         }
         p.stats.tiles = scene.tiles.len();
-        p.settle = SETTLE_FRAMES;
+        p.redraw(now);
     }
     let camera = p.scene.as_ref().expect("scene").camera;
     if tile_px != p.tile_px {
         p.tile_px = tile_px;
-        p.settle = SETTLE_FRAMES;
+        p.redraw(now);
         if let Some(mut c) = world.get_mut::<Camera>(camera) {
             c.viewport = Some(Viewport {
                 physical_position: UVec2::ZERO,
@@ -1294,16 +1407,64 @@ fn update_tiles(world: &mut World, p: &mut GraphPreviews, open: &Open) {
             });
         }
     }
-    // The camera: on for a few frames after a change, then left alone.
-    let on = (p.settle > 0 || p.continuous) && !p.scene.as_ref().expect("scene").tiles.is_empty();
+    // The camera: on after a change until the tiles are drawn with a ready pipeline, then for a few
+    // frames more, then left alone.
+    let tiles: Vec<Entity> = p
+        .scene
+        .as_ref()
+        .expect("scene")
+        .tiles
+        .iter()
+        .map(|t| t.0)
+        .collect();
+    let any_tiles = !tiles.is_empty();
+    p.probe.watch(camera, tiles);
+    let on = any_tiles && (p.drawing.is_some() || p.continuous);
     if let Some(mut c) = world.get_mut::<Camera>(camera)
         && c.is_active != on
     {
         c.is_active = on;
     }
-    if on {
-        p.settle = p.settle.saturating_sub(1);
+    if !any_tiles {
+        p.drawing = None;
+    } else if on {
         p.stats.draws += 1;
+        advance_drawing(p, now);
+    }
+}
+
+/// One frame of the atlas camera being on: counts it, notices when the tiles are drawable, and
+/// ends the drawing when it has settled, or when the safety cap says the tiles will not come.
+fn advance_drawing(p: &mut GraphPreviews, now: f32) {
+    let streak = p.probe.streak();
+    let headless = p.probe.headless();
+    let graph = p.atlas_graph();
+    let Some(d) = p.drawing.as_mut() else {
+        return;
+    };
+    d.frames += 1;
+    if d.settled.is_none() && (headless || (streak >= READY_STREAK && d.frames >= MIN_DRAW_FRAMES))
+    {
+        d.settled = Some(0);
+    }
+    if let Some(s) = d.settled.as_mut() {
+        *s += 1;
+        if *s >= SETTLE_FRAMES {
+            p.drawing = None;
+        }
+        return;
+    }
+    if now - d.since >= READY_TIMEOUT_SECS {
+        warn!(
+            "prism_inspector: the node thumbnails were not drawable after {READY_TIMEOUT_SECS} s \
+             ({} frames; {} consecutive frames with every tile's pipeline ready): the atlas camera \
+             is switched off and the thumbnails stay as they are until the graph changes. Look for \
+             a shader or pipeline error of the preview of `{graph}`, or a texture that never \
+             loads.",
+            d.frames, streak
+        );
+        p.drawing = None;
+        p.stats.timeouts += 1;
     }
 }
 
@@ -1423,7 +1584,7 @@ pub(crate) fn update_previews(world: &mut World) {
         .get_resource::<GraphEditor>()
         .is_some_and(|e| e.current().is_some());
     if !have_session || !(wants_thumbs || sphere_wanted) {
-        if p.scene.as_ref().is_some_and(|s| !s.tiles.is_empty()) || p.settle > 0 {
+        if p.scene.as_ref().is_some_and(|s| !s.tiles.is_empty()) || p.drawing.is_some() {
             teardown(world, &mut p);
         }
         p.status = ThumbStatus::Off;
@@ -1463,4 +1624,13 @@ pub(crate) fn update_previews(world: &mut World) {
 pub(crate) fn build(app: &mut App) {
     app.init_resource::<GraphPreviews>()
         .add_message::<PreviewCommand>();
+    let probe = app.world().resource::<GraphPreviews>().probe.clone();
+    match app.get_sub_app_mut(RenderApp) {
+        Some(render) => {
+            render
+                .insert_resource(probe)
+                .add_systems(Render, probe_atlas.in_set(RenderSystems::Cleanup));
+        }
+        None => probe.0.headless.store(true, Ordering::Relaxed),
+    }
 }

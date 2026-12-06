@@ -859,6 +859,195 @@ fn a_light_node_has_a_rotatable_light() {
     );
 }
 
+/// The atlas image as a node box sees it: a quad with the atlas as an unlit texture, drawn by
+/// another camera into its own 1024 px target. Unlike a screenshot of the atlas image, this does
+/// not need the atlas camera to be on while it is taken, so it shows what a camera that has since
+/// turned itself off left behind (prism-c9z.82). The tiles are at the same pixels as in the atlas.
+fn atlas_as_the_canvas_sees_it(r: &mut Rig) -> Rgba8Image {
+    let atlas = r.previews().image().expect("an atlas").clone();
+    let world = r.gpu.world_mut();
+    let target = world
+        .resource_mut::<Assets<Image>>()
+        .add(Image::new_target_texture(
+            1024,
+            1024,
+            TextureFormat::Rgba8UnormSrgb,
+            None,
+        ));
+    let quad = world
+        .resource_mut::<Assets<Mesh>>()
+        .add(Rectangle::new(1024.0, 1024.0).mesh().build());
+    let material = world
+        .resource_mut::<Assets<StandardMaterial>>()
+        .add(StandardMaterial {
+            base_color_texture: Some(atlas),
+            unlit: true,
+            ..default()
+        });
+    let layer = RenderLayers::layer(26);
+    let cam = world
+        .spawn((
+            Camera3d::default(),
+            Camera {
+                clear_color: ClearColorConfig::Custom(Color::BLACK),
+                ..default()
+            },
+            RenderTarget::Image(ImageRenderTarget {
+                handle: target.clone(),
+                scale_factor: 1.0,
+            }),
+            Projection::Orthographic(OrthographicProjection {
+                scaling_mode: ScalingMode::Fixed {
+                    width: 1024.0,
+                    height: 1024.0,
+                },
+                ..OrthographicProjection::default_3d()
+            }),
+            Msaa::Off,
+            DebandDither::Disabled,
+            Tonemapping::None,
+            layer.clone(),
+            Transform::from_xyz(0.0, 0.0, 10.0),
+        ))
+        .id();
+    let quad = world
+        .spawn((
+            Mesh3d(quad),
+            MeshMaterial3d(material),
+            layer,
+            Transform::IDENTITY,
+        ))
+        .id();
+    r.gpu.update_n(4);
+    let img = r.gpu.capture_target(&target);
+    r.gpu.world_mut().entity_mut(cam).despawn();
+    r.gpu.world_mut().entity_mut(quad).despawn();
+    img
+}
+
+/// Whether a pixel is the atlas's clear color (what an undrawn tile holds), give or take rounding.
+fn is_atlas_background(p: &[u8; 4]) -> bool {
+    let bg = [26i32, 26, 31];
+    (0..3).all(|c| (p[c] as i32 - bg[c]).abs() <= 4)
+}
+
+/// **The thumbnails are not black in a real window (prism-c9z.82).** The atlas camera used to stay
+/// on for a fixed 24 frames after a change; a preview material whose pipeline was not ready by then
+/// (a texture still loading, shaders compiling, a debug build) was never drawn, and the atlas held
+/// only its clear color. Here the texture of the material arrives 60 frames after the graph is
+/// open, and **nothing turns `SetContinuous` on**: the camera has to keep going until the tiles
+/// are really drawn with a ready pipeline.
+#[test]
+fn the_tiles_are_drawn_when_the_pipeline_is_ready_long_after_the_graph_opened() {
+    let Some(mut r) = rig(
+        "preview_late_pipeline",
+        &[(PATH, golden("g7/texture_chain.pgraph"))],
+        PATH,
+    ) else {
+        return;
+    };
+    // A texture that is still being loaded: a handle with no asset yet, so the material cannot be
+    // prepared (and no pipeline specialized) until it arrives.
+    let late: Handle<Image> = r
+        .gpu
+        .world_mut()
+        .resource_mut::<Assets<Image>>()
+        .reserve_handle();
+    {
+        let t = late.clone();
+        let mut a = r
+            .gpu
+            .world_mut()
+            .resource_mut::<Assets<DynamicSurfaceMaterial>>();
+        a.get_mut(&r.h)
+            .expect("the material")
+            .set("albedo", Some(t))
+            .unwrap();
+    }
+    r.open(PATH, &golden("g7/texture_chain.pgraph"));
+    r.view(PATH, &NODES);
+    // Three seconds of manual time: far beyond the 24 frames the camera used to be given.
+    r.gpu.update_n(60);
+    assert_eq!(
+        r.previews().tiles().len(),
+        NODES.len(),
+        "{:?}",
+        r.previews().previews()
+    );
+    r.gpu
+        .world_mut()
+        .resource_mut::<Assets<Image>>()
+        .insert(&late, texture())
+        .expect("the late texture");
+    // Well under the safety cap and well over a few frames.
+    r.gpu.update_n(60);
+    // Drawn, settled, and left alone: the camera is off when nothing changes.
+    let camera = r.previews().camera().expect("the camera exists");
+    assert!(
+        !r.gpu.world().get::<Camera>(camera).unwrap().is_active,
+        "the atlas camera is off once the tiles were drawn"
+    );
+    let draws = r.previews().stats.draws;
+    r.gpu.update_n(20);
+    assert_eq!(r.previews().stats.draws, draws, "no draw while idle");
+    assert_eq!(r.previews().stats.timeouts, 0, "the cap did not fire");
+    let atlas = atlas_as_the_canvas_sees_it(&mut r);
+    for node in NODES {
+        let tile = r.tile(&atlas, r.tag_of(node));
+        let drawn = tile.iter().filter(|p| !is_atlas_background(p)).count();
+        assert!(
+            drawn > 4096 * 6 / 10,
+            "the thumbnail of `{node}` is still the atlas background ({drawn} of 4096 pixels drawn)"
+        );
+    }
+}
+
+/// A pipeline that never becomes ready (here, a texture that never arrives) does not keep the
+/// atlas camera on for ever: after the safety cap it goes off, counted in
+/// [`PreviewStats::timeouts`](prism_inspector_core::graph::PreviewStats) (and logged).
+#[test]
+fn a_pipeline_that_never_gets_ready_turns_the_camera_off_after_the_cap() {
+    let Some(mut r) = rig(
+        "preview_never_ready",
+        &[(PATH, golden("g7/texture_chain.pgraph"))],
+        PATH,
+    ) else {
+        return;
+    };
+    let never: Handle<Image> = r
+        .gpu
+        .world_mut()
+        .resource_mut::<Assets<Image>>()
+        .reserve_handle();
+    {
+        let mut a = r
+            .gpu
+            .world_mut()
+            .resource_mut::<Assets<DynamicSurfaceMaterial>>();
+        a.get_mut(&r.h)
+            .expect("the material")
+            .set("albedo", Some(never.clone()))
+            .unwrap();
+    }
+    r.open(PATH, &golden("g7/texture_chain.pgraph"));
+    r.view(PATH, &NODES);
+    let camera = |r: &Rig| r.previews().camera().expect("the camera exists");
+    // 50 ms a frame: 100 frames are 5 s, under the cap, and the camera is still trying.
+    r.gpu.update_n(100);
+    assert!(
+        r.gpu.world().get::<Camera>(camera(&r)).unwrap().is_active,
+        "the camera keeps trying while the cap has not run out"
+    );
+    assert_eq!(r.previews().stats.timeouts, 0);
+    // Past the cap (8 s = 160 frames).
+    r.gpu.update_n(80);
+    assert_eq!(r.previews().stats.timeouts, 1, "the cap fired once");
+    assert!(!r.gpu.world().get::<Camera>(camera(&r)).unwrap().is_active);
+    let draws = r.previews().stats.draws;
+    r.gpu.update_n(30);
+    assert_eq!(r.previews().stats.draws, draws, "and it stays off");
+}
+
 /// The atlas's GPU cost (proposal §4.6: at most 0.3 ms for 32 visible nodes with an `fbm3`).
 /// Metal does not give per-pass timestamps here, so the atlas is drawn by `K` cameras at once
 /// (the same 32 tiles into `K` 512 px targets) and the extra wall time per frame, divided by `K`,
