@@ -64,6 +64,9 @@ pub struct Graph {
     pub groups: Vec<Group>,
     /// Sticky notes (editor state).
     pub comments: Vec<Comment>,
+    /// What the editor remembers of the previews (the light, the default size): editor state,
+    /// it never reaches the compiler (prism-c9z.68).
+    pub preview: Option<PreviewPrefs>,
 }
 
 impl Graph {
@@ -80,6 +83,7 @@ impl Graph {
             nodes: Vec::new(),
             groups: Vec::new(),
             comments: Vec::new(),
+            preview: None,
         }
     }
 
@@ -515,6 +519,9 @@ pub struct Node {
     pub inputs: Ports,
     /// Canvas position (never reaches the compiler).
     pub at: (f32, f32),
+    /// The choices made for the node's thumbnail (the eye, the size, the shape): editor state,
+    /// like `at` (prism-c9z.68).
+    pub look: Option<NodeView>,
     /// Position in the file.
     pub src: Src,
 }
@@ -528,6 +535,7 @@ impl Node {
             label: None,
             inputs: Ports::default(),
             at: (0.0, 0.0),
+            look: None,
             src: Src::default(),
         }
     }
@@ -1330,4 +1338,34 @@ pub struct Comment {
     pub at: (f32, f32),
     /// Canvas size.
     pub size: (f32, f32),
+}
+
+/// The thumbnail choices of one node, as the editor saves them (prism-c9z.68): `eye` shows or hides
+/// the thumbnail, `size` is `Small` or `Large`, `shape` is `Quad` or `Sphere`. Each is optional:
+/// what is not written is the node's default. Editor state, like `at`: it never reaches the
+/// compiler.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NodeView {
+    /// The eye: `Some(false)` hides the thumbnail, `Some(true)` shows it.
+    pub eye: Option<bool>,
+    /// `Small` or `Large`.
+    pub size: Option<String>,
+    /// `Quad` or `Sphere`.
+    pub shape: Option<String>,
+}
+
+/// The sizes and shapes the format accepts.
+pub const THUMB_SIZES: [&str; 2] = ["Small", "Large"];
+/// The shapes the format accepts.
+pub const THUMB_SHAPES: [&str; 2] = ["Quad", "Sphere"];
+
+/// What the editor remembers about a graph's previews: the light the light nodes' thumbnails and the
+/// material sphere are lit by (azimuth and elevation, degrees) and the size a thumbnail has unless
+/// its node chose its own. Editor state: it never reaches the compiler.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PreviewPrefs {
+    /// Azimuth and elevation of the light, in degrees.
+    pub light: Option<(f32, f32)>,
+    /// `Small` or `Large`.
+    pub size: Option<String>,
 }

@@ -424,3 +424,52 @@ fn an_older_version_is_migrated_in_memory() {
     // A canonical write always writes the current version.
     assert!(write(&g).contains("version: 1,"));
 }
+
+/// prism-c9z.68: the thumbnail choices (a node's eye, size and shape, the light and the default
+/// size) are in the file, round-trip in canonical form, and never reach the compiler.
+#[test]
+fn thumbnail_choices_are_saved_in_the_file_and_never_reach_the_compiler() {
+    let with = r#"Graph(
+    version: 1,
+    kind: Surface,
+    contract: "surface@1",
+    name: "looks",
+    host: None,
+    settings: (model: Lit, blend: Opaque, cull: Back, double_sided: false, prepass: true, shadows: true),
+    properties: [],
+    nodes: [
+        (id: "a", op: Const(0.5), look: (eye: false), at: (0, 0)),
+        (id: "b", op: Mul, in: (a: From("a"), b: Const(2.0)), look: (eye: true, size: Large, shape: Sphere), at: (200, 0)),
+        (id: "out", op: SurfaceOutput, in: (roughness: From("b")), at: (400, 0)),
+    ],
+    preview: (light: (30.0, 45.0), size: Large),
+)
+"#;
+    let g = prism_nodes::parse(with).expect("reads");
+    assert_eq!(prism_nodes::write(&g), with, "canonical form round-trips");
+    let b = g.node("b").unwrap().look.clone().unwrap();
+    assert_eq!(
+        (b.eye, b.size.as_deref(), b.shape.as_deref()),
+        (Some(true), Some("Large"), Some("Sphere"))
+    );
+    assert_eq!(g.preview.as_ref().unwrap().light, Some((30.0, 45.0)));
+    // The compiled text is the one of the graph without them.
+    let without = with
+        .replace(", look: (eye: false)", "")
+        .replace(", look: (eye: true, size: Large, shape: Sphere)", "")
+        .replace("    preview: (light: (30.0, 45.0), size: Large),\n", "");
+    let g2 = prism_nodes::parse(&without).unwrap();
+    let c = |g: &prism_nodes::Graph| {
+        prism_nodes::compile(g, &prism_nodes::NodeLibrary::empty(), &Default::default())
+    };
+    let (c1, c2) = (c(&g), c(&g2));
+    assert!(c1.ok() && c2.ok());
+    assert_eq!((c1.key, &c1.wesl), (c2.key, &c2.wesl));
+    // A typo is an error with the line and a suggestion.
+    let bad = with.replace("size: Large, shape", "size: Larg, shape");
+    let e = prism_nodes::parse(&bad).unwrap_err().to_string();
+    assert!(
+        e.contains("Larg") && e.contains("did you mean `Large`"),
+        "{e}"
+    );
+}

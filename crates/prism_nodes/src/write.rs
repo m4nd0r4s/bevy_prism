@@ -285,6 +285,21 @@ fn node(n: &Node) -> String {
             .collect();
         s.push_str(&format!(", in: ({})", ports.join(", ")));
     }
+    if let Some(v) = &n.look {
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(e) = v.eye {
+            parts.push(format!("eye: {e}"));
+        }
+        if let Some(x) = &v.size {
+            parts.push(format!("size: {x}"));
+        }
+        if let Some(x) = &v.shape {
+            parts.push(format!("shape: {x}"));
+        }
+        if !parts.is_empty() {
+            s.push_str(&format!(", look: ({})", parts.join(", ")));
+        }
+    }
     s.push_str(&format!(", at: {})", pair(n.at)));
     s
 }
@@ -351,6 +366,18 @@ pub fn write(g: &Graph) -> String {
             ));
         }
         line("    ],".into());
+    }
+    if let Some(p) = &g.preview {
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(l) = p.light {
+            parts.push(format!("light: ({}, {})", write_f32(l.0), write_f32(l.1)));
+        }
+        if let Some(x) = &p.size {
+            parts.push(format!("size: {x}"));
+        }
+        if !parts.is_empty() {
+            line(format!("    preview: ({}),", parts.join(", ")));
+        }
     }
     line(")".into());
     out

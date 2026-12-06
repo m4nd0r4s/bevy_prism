@@ -1558,3 +1558,51 @@ fn the_world_normal_warning_has_a_one_click_fix() {
             .any(|p| p.message.contains("tangent-space"))
     );
 }
+
+/// prism-c9z.68: what a file holds of the thumbnails is read once, and written back with the graph.
+#[test]
+fn thumbnail_choices_are_read_from_the_file_and_written_back() {
+    use bevy::math::Vec2;
+    use prism_inspector_core::graph::{GraphPreviews, ThumbShape, ThumbSize};
+    let text = r#"Graph(version: 1, kind: Surface, name: "looks", nodes: [
+        (id: "a", op: Const(0.5), look: (eye: false), at: (0, 0)),
+        (id: "b", op: Mul, in: (a: From("a"), b: Const(2.0)), look: (eye: true, size: Large, shape: Sphere), at: (200, 0)),
+        (id: "c", op: Add, in: (a: From("b"), b: Const(1.0)), at: (400, 0)),
+        (id: "out", op: SurfaceOutput, in: (roughness: From("c")), at: (600, 0)),
+    ], preview: (light: (30.0, 45.0), size: Large))"#;
+    let g = parse(text).unwrap();
+    let mut p = GraphPreviews::default();
+    p.import_looks("materials/looks.pgraph", &g);
+    assert_eq!(p.opts("materials/looks.pgraph", "a").visible, Some(false));
+    let b = p.opts("materials/looks.pgraph", "b");
+    assert_eq!(
+        (b.visible, b.size, b.shape),
+        (Some(true), Some(ThumbSize::Large), Some(ThumbShape::Sphere))
+    );
+    assert_eq!(p.opts("materials/looks.pgraph", "c"), Default::default());
+    assert_eq!(p.light, Vec2::new(30.0, 45.0));
+    assert_eq!(p.default_size, ThumbSize::Large);
+    // Writing them into a graph that has none gives the file's choices back, and a node with no
+    // choice of its own has no `look`.
+    let mut copy = parse(
+        &text
+            .replace(", look: (eye: false)", "")
+            .replace(", look: (eye: true, size: Large, shape: Sphere)", "")
+            .replace(", preview: (light: (30.0, 45.0), size: Large)", ""),
+    )
+    .unwrap();
+    assert!(copy.nodes.iter().all(|n| n.look.is_none()) && copy.preview.is_none());
+    p.export_looks("materials/looks.pgraph", &mut copy);
+    assert_eq!(prism_nodes::write(&copy), prism_nodes::write(&g));
+    // A graph whose file was never read here is left alone.
+    let mut other = g.clone();
+    other.nodes[0].look = None;
+    p.export_looks("materials/other.pgraph", &mut other);
+    assert!(other.nodes[0].look.is_none());
+    // Reading twice does not undo what was chosen since.
+    p.import_looks(
+        "materials/looks.pgraph",
+        &parse(&text.replace("eye: false", "eye: true")).unwrap(),
+    );
+    assert_eq!(p.opts("materials/looks.pgraph", "a").visible, Some(false));
+}

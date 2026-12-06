@@ -467,7 +467,14 @@ fn save_graphs(world: &mut World, mut cursor: Local<MessageCursor<NodesPanelComm
             edit_env(editor, index, world.get_resource::<NodeLibrary>())
         };
         let mut written: Vec<(String, String)> = Vec::new();
-        let result = world.resource_scope(|_, mut editor: Mut<GraphEditor>| {
+        let result = world.resource_scope(|world, mut editor: Mut<GraphEditor>| {
+            // The thumbnail choices go into the file with the graph (prism-c9z.68).
+            if let Some(previews) = world.get_resource::<GraphPreviews>()
+                && let Some(s) = editor.current_mut()
+            {
+                let path = s.path.clone();
+                previews.export_looks(&path, &mut s.graph);
+            }
             editor.save(as_path.as_deref(), &env, &mut |path, text| {
                 store
                     .write(&AssetPath::from(path.to_string()), text)

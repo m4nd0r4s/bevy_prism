@@ -5,7 +5,7 @@
 //! welcome (the first editor save rewrites the file in canonical form and drops it), and integers
 //! are always explicit (`I32(4)`).
 
-use crate::diag::{FormatError, suggestion};
+use crate::diag::{FormatError, did_you_mean, suggestion};
 use crate::lit::{Lit, srgb_to_linear};
 use crate::migrate;
 use crate::model::*;
@@ -604,8 +604,49 @@ impl<'a> Dec<'a> {
         Ok(Ports(out))
     }
 
+    /// One of `choices` written as an identifier or a string (`Large`).
+    fn choice(&self, v: &V, what: &str, choices: &[&str]) -> R<String> {
+        let name = match &v.kind {
+            K::Ident(i) => i.clone(),
+            K::Str(s) => s.clone(),
+            _ => {
+                return Err(self.err(
+                    &v.span,
+                    format!("{what}: expected {}", choices.join(" or ")),
+                ));
+            }
+        };
+        if choices.contains(&name.as_str()) {
+            Ok(name)
+        } else {
+            let mut m = format!("{what}: `{name}` is not one of {}", choices.join(", "));
+            if let Some(d) = did_you_mean(&name, choices.iter().copied()) {
+                m.push_str(&format!(" (did you mean `{d}`?)"));
+            }
+            Err(self.err(&v.span, m))
+        }
+    }
+
+    fn node_view(&self, v: &V) -> R<NodeView> {
+        let f = self.fields(v, "a look", &["eye", "size", "shape"])?;
+        Ok(NodeView {
+            eye: match get(f, "eye") {
+                Some(e) => Some(self.boolean(e, "eye")?),
+                None => None,
+            },
+            size: match get(f, "size") {
+                Some(x) => Some(self.choice(x, "size", &THUMB_SIZES)?),
+                None => None,
+            },
+            shape: match get(f, "shape") {
+                Some(x) => Some(self.choice(x, "shape", &THUMB_SHAPES)?),
+                None => None,
+            },
+        })
+    }
+
     fn node(&self, v: &V) -> R<Node> {
-        let f = self.fields(v, "a node", &["id", "op", "label", "in", "at"])?;
+        let f = self.fields(v, "a node", &["id", "op", "label", "in", "look", "at"])?;
         let id_f = f.iter().find(|x| x.key == "id");
         let id_v = self.req(f, "id", v, "a node")?;
         let id = self.string(id_v, "id")?;
@@ -626,12 +667,17 @@ impl<'a> Dec<'a> {
             Some(a) => self.pair(a, "at")?,
             None => (0.0, 0.0),
         };
+        let look = match get(f, "look").and_then(|l| self.option(l)) {
+            Some(l) => Some(self.node_view(l)?),
+            None => None,
+        };
         Ok(Node {
             id,
             op,
             label,
             inputs,
             at,
+            look,
             src,
         })
     }
@@ -1165,6 +1211,7 @@ impl<'a> Dec<'a> {
             "nodes",
             "groups",
             "comments",
+            "preview",
         ];
         if let K::Call {
             name, name_span, ..
@@ -1257,6 +1304,22 @@ impl<'a> Dec<'a> {
                 });
             }
         }
+        let preview = match get(f, "preview").and_then(|p| self.option(p)) {
+            Some(p) => {
+                let pf = self.fields(p, "the preview", &["light", "size"])?;
+                Some(PreviewPrefs {
+                    light: match get(pf, "light") {
+                        Some(l) => Some(self.pair(l, "light")?),
+                        None => None,
+                    },
+                    size: match get(pf, "size") {
+                        Some(x) => Some(self.choice(x, "size", &THUMB_SIZES)?),
+                        None => None,
+                    },
+                })
+            }
+            None => None,
+        };
         Ok(Graph {
             version,
             kind,
@@ -1268,6 +1331,7 @@ impl<'a> Dec<'a> {
             nodes,
             groups,
             comments,
+            preview,
         })
     }
 

@@ -85,6 +85,23 @@ pub enum ThumbSize {
 }
 
 impl ThumbSize {
+    /// The name in the file (`Large`).
+    pub fn name(self) -> &'static str {
+        match self {
+            ThumbSize::Small => "Small",
+            ThumbSize::Large => "Large",
+        }
+    }
+
+    /// The size a file names.
+    pub fn from_name(s: &str) -> Option<Self> {
+        match s {
+            "Small" => Some(ThumbSize::Small),
+            "Large" => Some(ThumbSize::Large),
+            _ => None,
+        }
+    }
+
     /// The side of the thumbnail in the node box, in logical px.
     pub fn logical_px(self) -> f32 {
         match self {
@@ -112,6 +129,23 @@ pub enum ThumbShape {
 }
 
 impl ThumbShape {
+    /// The name in the file (`Sphere`).
+    pub fn name(self) -> &'static str {
+        match self {
+            ThumbShape::Quad => "Quad",
+            ThumbShape::Sphere => "Sphere",
+        }
+    }
+
+    /// The shape a file names.
+    pub fn from_name(s: &str) -> Option<Self> {
+        match s {
+            "Quad" => Some(ThumbShape::Quad),
+            "Sphere" => Some(ThumbShape::Sphere),
+            _ => None,
+        }
+    }
+
     /// The other shape.
     pub fn toggled(self) -> Self {
         match self {
@@ -263,6 +297,9 @@ pub struct PreviewStats {
 struct GraphState {
     opts: BTreeMap<String, NodeOpts>,
     in_view: Vec<String>,
+    /// The choices the file holds were read (a graph whose file was never read keeps its own on
+    /// save: nothing here is the author's yet).
+    imported: bool,
 }
 
 /// A preview material and what it was built from.
@@ -437,6 +474,66 @@ impl GraphPreviews {
     /// Whether the thumbnails work for the open graph.
     pub fn status(&self) -> &ThumbStatus {
         &self.status
+    }
+
+    /// Reads the choices a graph's file holds (the eye, size and shape of each node, the light and
+    /// the default size: prism-c9z.68) the first time the graph is looked at. Later calls do
+    /// nothing, so the choices made since are not overwritten.
+    pub fn import_looks(&mut self, path: &str, graph: &prism_nodes::Graph) {
+        if self.state(path).imported {
+            return;
+        }
+        let mut opts = BTreeMap::new();
+        for n in &graph.nodes {
+            if let Some(v) = &n.look {
+                opts.insert(
+                    n.id.clone(),
+                    NodeOpts {
+                        visible: v.eye,
+                        size: v.size.as_deref().and_then(ThumbSize::from_name),
+                        shape: v.shape.as_deref().and_then(ThumbShape::from_name),
+                    },
+                );
+            }
+        }
+        if let Some(p) = &graph.preview {
+            if let Some((az, el)) = p.light {
+                self.light = Vec2::new(az, el);
+            }
+            if let Some(s) = p.size.as_deref().and_then(ThumbSize::from_name) {
+                self.default_size = s;
+            }
+        }
+        let st = self.state(path);
+        st.opts = opts;
+        st.imported = true;
+    }
+
+    /// Writes the choices into `graph` before it is saved (the counterpart of
+    /// [`import_looks`](Self::import_looks)): a node's eye, size and shape when it has its own,
+    /// the light and the default size when they are not the defaults. A graph whose file was
+    /// never read here is left as it is.
+    pub fn export_looks(&self, path: &str, graph: &mut prism_nodes::Graph) {
+        if !self.graphs.get(path).is_some_and(|g| g.imported) {
+            return;
+        }
+        for n in &mut graph.nodes {
+            let o = self.opts(path, &n.id);
+            n.look = (o.visible.is_some() || o.size.is_some() || o.shape.is_some()).then(|| {
+                prism_nodes::NodeView {
+                    eye: o.visible,
+                    size: o.size.map(|s| s.name().to_string()),
+                    shape: o.shape.map(|s| s.name().to_string()),
+                }
+            });
+        }
+        let default_light = Vec2::splat(51.3);
+        let prefs = prism_nodes::PreviewPrefs {
+            light: (self.light != default_light).then_some((self.light.x, self.light.y)),
+            size: (self.default_size != ThumbSize::Small)
+                .then(|| self.default_size.name().to_string()),
+        };
+        graph.preview = (prefs.light.is_some() || prefs.size.is_some()).then_some(prefs);
     }
 
     /// The choices made for `node` of the graph `path`.
@@ -978,6 +1075,7 @@ fn source_material(world: &World, open: &Open, env: &EditEnv) -> Option<DynamicS
 }
 
 fn thumbnails(world: &mut World, p: &mut GraphPreviews, open: &Open, env: &EditEnv, now: f32) {
+    p.import_looks(&open.path, &open.graph);
     if let Some(why) = unsupported(&open.graph) {
         p.status = ThumbStatus::Unsupported(why);
         teardown(world, p);
