@@ -1126,6 +1126,8 @@ Session G9 (prism-c9z.21, "Export, acceptance and milestone") as built, against 
 | prism-c9z.77 | a row editor for a subgraph's ports and a particle graph's attributes | the text controls work |
 | prism-c9z.73, c9z.55 | thumbnails of post and particle graphs; 3D data in a dynamic 2D material | moved in G8 |
 
+Also labeled `post-v0.7.0` by the milestone rule (open leftovers that are not dependencies of the milestone): prism-c9z.50, c9z.51, c9z.53, c9z.54, c9z.62, c9z.64, c9z.65 and c9z.75, each with its reason in the bead.
+
 **New beads** (post-v0.7.0 unless said): prism-3xc.26 (an entity that swaps the type of its material and instance component draws with stale instance data), the graph that reaches `Exact` on Metal (which construct of `rock.wesl` the graph's text changes), the nodes used only under a switch branch that are still hoisted, a diagnostic for a `.pgraph` and a `.wesl` with one stem, an `@overload` that picks the width by type.
 
 ## Milestone summary
