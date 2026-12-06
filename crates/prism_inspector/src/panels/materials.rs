@@ -612,12 +612,26 @@ fn details_spec(theme: &PrismTheme, m: &MaterialEntry) -> Arc<DetailsSpec> {
         })
         .collect();
     // The pipelines: a collapsed category with a state chip each.
+    // The label without the common prefix, unless that leaves two alike (a variant per pass).
+    let short: Vec<String> = m
+        .pipelines
+        .iter()
+        .map(|p| pipeline_label(m, &p.label))
+        .collect();
+    let unique = short
+        .iter()
+        .enumerate()
+        .all(|(i, l)| !short[..i].contains(l));
     let pipelines: Vec<RowSpec> = m
         .pipelines
         .iter()
         .enumerate()
         .map(|(i, p)| {
-            let label = pipeline_label(m, &p.label);
+            let label = if unique {
+                short[i].clone()
+            } else {
+                p.label.clone()
+            };
             let (text, tone, detail) = match &p.state {
                 PipelineStatus::Ok => ("ok", ChipTone::Ok, None),
                 PipelineStatus::Pending => ("compiling", ChipTone::Warn, None),

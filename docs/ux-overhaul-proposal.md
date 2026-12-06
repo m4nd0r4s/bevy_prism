@@ -1312,3 +1312,79 @@ Every item is a bead under prism-az1 (label `ux`):
 | prism-az1.54 | U12 | shell goldens at DPR 2 and the other densities |
 
 Closed by U3: prism-az1.5 (the session), .22, .28 and .37.
+
+## Deviations (U4)
+
+Session U4 (beads prism-az1.6, .29, .35, .36, .45, the Materials and Particles part of .51, and prism-9g0.45): Materials and Particles rebuilt on the Details control set of §5.1. Pictures are in [`docs/ux/img/u4/`](ux/img/u4/): from the real examples (`grass`, `material_lab`, `vfx_inspector`, taken by their scripts through `PRISM_INSPECTOR_SHOTS`) `shell_1_materials.png` (against [`before_shell_1_materials.png`](ux/img/u4/before_shell_1_materials.png), U3's picture of the same window), `shell_narrow_380.png`, `lab_masked_blend.png`, `lab_color_popup.png` and `vfx_particles_unsaved.png`; from the test rig `materials_520.png` (to hold against [`materials_panel.png`](ux/mockups/materials_panel.png)), `materials_expanded.png`, `materials_filter_modified.png`, `materials_search.png`, `materials_tooltip.png`, `materials_menu.png`, `materials_preview_menu.png`, `materials_380.png`, `particles_520.png` and `particles_380.png`.
+
+### What was built
+
+- **The schema** (`prism_macros`): `#[param(group = "Wind")]` joins the allow-list of the shared field model (decision D8; also on `#[texture]`, `#[curve]` and `#[gradient]`; `Kernel` still takes no arguments, an empty name is an error). The `///` doc comment of a field of a `SurfaceMaterial` reaches `FieldSchema::doc` (the particle module's `FieldInfo::doc` existed since V4), and `group` reaches `FieldSchema::group` and `FieldInfo::group`. Macro tests for both, in the derive's own unit tests and through the generated schema (`prism_asset` `schema_has_docs_and_groups`, `prism_particles` `the_fields_group_is_in_the_schema`). **prism-9g0.45 was already closed in V4** (`FieldInfo::doc`); U4 delivered its other half, the docs reaching the tooltips and the same for materials.
+- **The model** (`prism_inspector_core`): `ParamInfo` has `default` (what a reset goes back to: the inherited value of the parent chain, else the type's `Default`, a dynamic material's default, `StandardMaterial::default()`; cached per material until a save), `is_modified()`, `doc` and `group`; `ResetParam` also works on a `StandardMaterial` now. The preview has `PreviewScene` (sphere, cube, plane, torus), `PreviewLight` (Studio, Sun, Rim) and an orbit: `InspectorCommand::{PreviewScene, PreviewLight, PreviewOrbit}`.
+- **The kit** (`widgets::kit`): `KitButton` (primary in the pillar's accent, secondary, ghost; sends `Activate`), `ItemList` (filter field, chips with counts, a pool of rows with icon, name, file, badge and dirty dot, wheel and keys), `Ellipsis` (a one-line text that shortens itself with `…` to the width it gets), wide rows (an editor under its label), `RowKey` and `RowDoc`, a `Documentation` entry that toasts the doc, `Reset to file value` dimmed (no host answers it yet), the `/` hint in the search field, chips and category dots in the pillar's accent, `PrismTheme::tinted` (see below).
+- **Materials** (`panels::materials`): the list, the header card (preview 96 px with a mesh picker, light presets, bigger/smaller and a drag that orbits; name, `n modified`, type, file; the amber **Save** or **Save as…**, gray while nothing is unsaved; a second `Save as…` next to a plain Save), the categories, favorites, the filter chips, the reset arrows and source dots, copy and paste of values, field docs as tooltips, the field menu, and Pipelines as a collapsed category with a state chip each. Every control is a kit field tagged `ParamWidget` and one global observer per message answers it (`ValueChange<f32>`, `<Vec4>`, `<bool>`, `<usize>`, `ColorChange`, `Activate`): the messages the scripts send are the same. The model's values are pushed into the **live rows** without a rebuild (`panels::fields::{FieldSync, RowSync}`); the panel rebuilds only when its structure changes (another material, a pipeline changed state, a texture swapped).
+- **Particles** (`panels::particles`): the same list, card and Details panel; categories from the module schema; a strip with the capacity and the live count from `ParticleDiagnostics`; the primary Save in the VFX pink; the sweep as a switch (and a command); used by with a Select per player; reset arrows against `M::default()`, for a curve too (the row answers `RowAction("reset")`).
+- **Commands** (prism-az1.51, the Materials fields and Particles parts): filter chips, expand and collapse, the preview's mesh and light, `Reset every modified field`, `Save as…`, `Particles: Save`, `Save as…` and the sweep marker, and a "Go to field" entry for every field of the open material or module (it types the name into the search field). Tested in `particles_details` (`the_panels_register_their_commands_and_they_run`). prism-az1.51 stays open for Textures (U10) and the VFX timeline (U11).
+- **For scripts and tests**: `InspectorUiCommand::Details(DetailsCommand::{ExpandAll, CollapseAll, Search, Filter})` and `panels::materials::param_widget` / `panels::particles::particle_widget`, which open the categories when the control is not there (a closed category does not spawn its rows).
+
+### Budgets of §7.1 and az1.45, measured
+
+| Row | Budget | Measured | Holds? |
+|---|---|---|---|
+| Materials, first open | page and content in at most 3 frames, no frame over 12.7 ms | test (debug): page ready at frame 3, content complete at frame 4, worst frame **+159 entities**, 175 in all (was 1,028 in one frame); release (`PRISM_UI_BENCH=1`, load average 15): `+326` entities over closed with the shell (was +609), main-world max **12.76 ms** in the first 3 frames (avg 7.25), and the second visit (`switch to Materials`) max **2.65 ms** | entities yes; the first-open spike stays (one-off text shaping of the new faces and sizes, as the palette's in U3: a second visit does not pay it) |
+| Particles, first open | same | `+823` over closed (was +827; the two inline editors are most of it), first 3 frames max **13.02 ms** (was 15.8), a switch max 7.39 ms (was 8.3) | no: the curve and gradient editors fold inline until U11 |
+| Panel switch | at most 3 frames above 300 entities | Materials 4 frames worst main-world 2.65 ms; Particles 4 frames, 7.39 ms | yes for Materials |
+| Collapsed category | header only, children not spawned | **asserted**: each closed category has no content node and at most 6 entities (`materials_panel`) | yes |
+| Idle, main-world over closed | at most +0.9 ms (and +0.4 ms for 60 visible rows) | Materials 2.23 ms against 1.40 (+0.83), Particles 2.72 against 1.63 (+1.09), on a machine at load average 15 | not met by Particles; the 60-row row has no example (prism-az1.64) |
+
+### What differed from the plan
+
+| Where | Plan | What U4 found or chose | Consequence |
+|---|---|---|---|
+| §5.2 list | "a searchable, grouped tree (Surface, Standard, 2D, From graph, From file)" | a flat filterable list with chips `All`, `Surface`, `Standard`, `Modified` (Particles: `All`, `Unsaved`), five rows visible | prism-az1.58 |
+| §5.1 "modified (differs from its default **or file**)" | | modified means "differs from what a reset goes back to": the inherited value, else the type's `Default`; the model does not keep the file's own text, so the tooltip has no `File 1.00` and **Reset to file value** is dimmed | prism-az1.56 (U5) |
+| §5.2 header card | "click to open the main preview at 320", "used by", the shader path "clickable: open in editor", undo and redo icons | the preview has the mesh picker, the light presets, bigger (240 px) and smaller, and an orbit by drag; no "used by", no open link, no undo (U5) | prism-az1.57, .56 |
+| §5.1 "an Overrides filter", a source dot of `inherited` blue / `overridden` amber | | the dots follow the mockup (file blue, inherited violet, overridden amber, code green); an edited inherited value turns amber | none |
+| §5.1 "Expand modified on open" caption, a filter menu button | | the behavior exists (categories with modified fields open the first time); the caption and the menu button of the mockup are not drawn | prism-az1.58 |
+| Color row | mockup: swatch and hex, the rest on hover | every row shows `linear` and the eyedropper; at 380 px they wrap under the swatch and the row grows | prism-az1.59 |
+| §5.9 "a scrub handle on the curve", curves and gradients as thumbnails | | the editors fold inline under their row (a wide row) until U11's popovers | prism-az1.40 (U11) |
+| §5.9 strip "0.18 ms" | | capacity and live count; no GPU cost per module | none |
+| az1.35 "old widgets become thin wrappers or are removed" | | Materials and Particles use none of `controls::{number, slider, checkbox, select}`, `vec_input`, `color_picker` (the gradient editor still does). The wrappers stay: the VFX panel, the node canvas controls, the node inspector tools, Compute, Textures and the curve and gradient editors still call them | prism-az1.61 lists the callers by session |
+| az1.29 "per-pillar primary fill and tab stripe" | | the tab stripe followed the pillar since U3; the primary button is `KitButton { pillar }` (amber, pink, violet from `Pillar::accent`, `strong`, `dim`), used by Materials and Particles; the Feathers primary of the other panels is still the graph violet | prism-az1.62 |
+| Translucent fills | `accent` at 8 % | `bevy_ui` blends in linear light, so 8 % amber came out about three times as strong as the mockup's CSS `rgba` over the same background; quiet tints (the selected row, the favorites strip) are opaque colors mixed in sRGB: `PrismTheme::tinted` | the three `kit_*_details` goldens changed |
+| `bevy_ui` text measure | a text with padding that wraps | a text node **with padding** is measured in its whole width and shaped inside the padding, so it comes out a line taller than its box (the long "no preview" message): the note sits in a holder that has the padding and the text is as wide as the holder's content box | none |
+| §7.2 layout walker | "clipped text" | a text that **wraps** may end its longest line with a hanging space that `bevy_text` counts (3 px at 13 px): the walker allows 4 px for a wrapping text and 1 px for a one-line one; every row label, name, path and the pipeline labels are `Ellipsis` and shorten instead | none |
+| A row's height | fixed `field + 4` | at least that: a color field with its four linear numbers open (or wrapped at 380 px) is two lines and used to spill over the next row | none |
+| Preview mesh sizes | sphere 0.8 | 0.72, a cube of 1, a plane of 1.5 and a torus of 0.3 and 0.72 fit the 96 px box with a margin (the Nodes tab shares the scene) | none |
+| The particle snapshot | | it is one frame behind a selection, so the panel waits until `ParticleSnapshot::selected` is the asset it builds (it built the new asset's rows with the old one's values and never rebuilt) | tested (`categories_come_from_the_module_schema`) |
+| The shell palette | | the new commands match "mat" and the Materials page no longer loads Feathers' icon images (a result fewer), so the `shell_palette` golden changed | one golden |
+
+### Scripted checks changed
+
+All six keep their intent. `material_lab`: the slider and the checkbox are looked up with `param_widget`; the blend drop-down is `open_dropdown` (the menu open for the picture) and `ValueChange<usize>`, and "the cutoff slider appears" is "the cutoff row is enabled"; the color step pastes `#2040FF` into the field (the path of `Cmd+V`) instead of typing into Feathers' hex input, opens the `linear` chip and edits channel R. `grass`: the `tip` edit is a `ColorChange` on the field (was a `ValueChange` on a channel slider) and the list rows are counted in the `ItemList`; its shell phase is unchanged and passes. `material2d`: the same for the banner's `left`, and "draws as 2D" is looked up inside the type line. `particle_curves` and `vfx_inspector`: they send `DetailsCommand::ExpandAll` before they look for controls. `graph_editor` and `graph_basics`: unchanged. Tests: `materials_look` is replaced by `materials_panel`; `materials_widgets`, `material_preview_panel`, `particles_panel` and `shell` follow the new controls.
+
+### Goldens
+
+New in `tests/golden/apple_m4_pro_metal/ui/`: `materials_panel_{comfortable,compact}_{list,fields}.png` and `particles_panel_{comfortable,compact}_{list,fields}.png` (crops of the list and of the Details panel; the card holds a GPU render and is not a golden). Changed: `kit_{compact,comfortable,spacious}_details.png` (the filter chips take the pillar's accent; the favorites strip is the sRGB tint) and `shell_palette.png`.
+
+### Gate
+
+`scripts/gate.sh --base d32313c`, one config and a few steps at a time: `fmt` PASS (48 files). `none`: tests PASS (173 suites, 1,176 tests), doctests PASS (113), clippy PASS (37 examples), doc PASS. `inspector`: tests PASS (181 suites, 1,204 tests), clippy PASS (40 examples), doc PASS. `inspector-2d`: tests PASS (190 suites, 1,238 tests), clippy PASS (42). `2d` (the macros and the schema are shared): tests PASS (179 suites, 1,202), doctests PASS (116), clippy PASS (39), doc PASS. Examples: `inspector` **6 of 6 PASS** (`material_lab`, `grass`, `particle_curves`, `vfx_inspector`, `graph_editor`, `graph_basics`; `vfx_inspector` failed once in a run together with `grass` at load average 15 (`highlight: 10 magenta px`, the known load flake) and passed alone and in the final run); `inspector-2d` `material2d` and `vfx_inspector` PASS; `2d` `material2d` and `sprite_game` PASS; `none` 32 of 34, `storm_coast` and `firefly_meadow` fail as in U0 to U3 (the fix is on `main`).
+
+### What remains
+
+Every item is a bead under prism-az1 (label `ux`):
+
+| Bead | Session | What |
+|---|---|---|
+| prism-az1.56 | U5 | undo and redo of parameter edits; the file value for *Reset to file value* and the `File 1.00` tooltip line |
+| prism-az1.57 | U10 | "used by", the shader path as a link, drag a material onto an entity |
+| prism-az1.58 | U12 | the list as a grouped tree, the filter menu button, the "expand modified" caption |
+| prism-az1.59 | U12 | the color row's chips and eyedropper on hover only |
+| prism-az1.60 | U12 | a shortened text shows the whole text in a tooltip |
+| prism-az1.61 | U11 | the last callers of the old Feathers wrappers move to the kit; delete them |
+| prism-az1.62 | U11 | the other panels' primary buttons use `KitButton` |
+| prism-az1.63 | U12 | Particles: struct members as rows, vector curves, texture fields |
+| prism-az1.64 | U12 | the Details panel's idle cost with 60 rows, in release on a quiet machine |
+
+Closed by U4: prism-az1.6 (the session), .29, .36 and .45 (see the beads' reasons); .35 and .51 stay open (what is left is in the beads above); prism-9g0.45 was closed in V4.
