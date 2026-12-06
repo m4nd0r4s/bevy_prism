@@ -15,3 +15,6 @@ crates/bevy_prism/assets/materials/lab/rock_check.mat.ron
 
 # Working copies for the vfx_inspector example's save-back script (deleted at the end of the run).
 crates/bevy_prism/assets/vfx/inspector_check*.vfx.ron
+
+# Separate build dir for a second agent working in this checkout (UX overhaul sessions).
+target-ux/
