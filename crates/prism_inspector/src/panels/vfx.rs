@@ -527,7 +527,7 @@ pub(crate) fn sync_spawn_controls(
         {
             commands
                 .entity(e)
-                .insert(NumberInputValue::F32(round3(live)));
+                .try_insert(NumberInputValue::F32(round3(live)));
         }
     }
     for (mut t, d) in &mut defaults {
@@ -946,7 +946,9 @@ pub(crate) fn update(
                 && let Some(v) = pi.value.as_f32()
                 && (shown - round3(v)).abs() > 1e-6
             {
-                commands.entity(e).insert(NumberInputValue::F32(round3(v)));
+                commands
+                    .entity(e)
+                    .try_insert(NumberInputValue::F32(round3(v)));
             }
         }
         for (e, c, mut picker) in &mut pickers {

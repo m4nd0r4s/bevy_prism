@@ -905,9 +905,12 @@ fn build(s: &mut EditorScript) {
                 let p = w.resource::<GraphPreviews>();
                 (p.sphere_target(), p.sphere_error().map(str::to_string))
             };
+            // Another material is the one that follows the graph (which entity a query reaches
+            // first is not the script's business).
             let live = {
                 let mut q = w.query::<(&bevy_prism::prelude::DynamicMaterial3d, &Transform)>();
-                q.iter(w).next().map(|(m, _)| m.0.id().untyped())
+                let ids: Vec<_> = q.iter(w).map(|(m, _)| m.0.id().untyped()).collect();
+                ids.iter().find(|i| Some(**i) != node).copied().or(ids.first().copied())
             };
             with_script(w, |s, _| {
                 s.ok(
