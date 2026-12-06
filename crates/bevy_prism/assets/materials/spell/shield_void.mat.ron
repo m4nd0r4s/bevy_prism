@@ -1,0 +1,5 @@
+// spell_arena example: the Void caster's shield, one instance of `shield.pgraph` (its own `dissolve` and `hit`).
+(
+    graph: "materials/spell/shield.pgraph",
+    params: ( tint: Rgba(0.68, 0.22, 1.0, 1.0) ),
+)
