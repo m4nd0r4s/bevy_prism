@@ -761,11 +761,15 @@ fn pictures() {
     keep(&mut ui, "materials_expanded", zone(520.0));
     // A search that matches a doc.
     ui.world_mut()
-        .write_message(InspectorUiCommand::Details(DetailsCommand::Search("wind".into())));
+        .write_message(InspectorUiCommand::Details(DetailsCommand::Search(
+            "wind".into(),
+        )));
     ui.wait_frames(8);
     keep(&mut ui, "materials_search", zone(520.0));
     ui.world_mut()
-        .write_message(InspectorUiCommand::Details(DetailsCommand::Search(String::new())));
+        .write_message(InspectorUiCommand::Details(DetailsCommand::Search(
+            String::new(),
+        )));
     ui.wait_frames(6);
     // The tooltip of a field: its doc.
     ui.hover_at("row.roughness", Vec2::new(0.08, 0.5));
@@ -786,18 +790,21 @@ fn pictures() {
     ui.key(KeyCode::Escape);
     ui.wait_frames(4);
     // The narrow zone.
-    ui.world_mut().write_message(InspectorUiCommand::ZoneWidth(380.0));
+    ui.world_mut()
+        .write_message(InspectorUiCommand::ZoneWidth(380.0));
     ui.wait_frames(20);
     keep(&mut ui, "materials_380", zone(380.0));
     // The Particles panel.
-    ui.world_mut().write_message(InspectorUiCommand::ZoneWidth(520.0));
+    ui.world_mut()
+        .write_message(InspectorUiCommand::ZoneWidth(520.0));
     ui.wait_frames(6);
     show(&mut ui, Panel::Particles);
     expand_all(&mut ui);
     ui.move_to(Vec2::new(5.0, 5.0));
     ui.wait_frames(20);
     keep(&mut ui, "particles_520", zone(520.0));
-    ui.world_mut().write_message(InspectorUiCommand::ZoneWidth(380.0));
+    ui.world_mut()
+        .write_message(InspectorUiCommand::ZoneWidth(380.0));
     ui.wait_frames(20);
     keep(&mut ui, "particles_380", zone(380.0));
 }
