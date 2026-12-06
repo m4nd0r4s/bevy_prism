@@ -681,3 +681,67 @@ fn apply_graph_replaces_the_shader_and_the_pixels_follow() {
         center(&again)
     );
 }
+
+/// Every step of a graph carries a label that the History tab lists (session U5), a drag is one
+/// step, and the position moves with undo and redo.
+#[test]
+fn graph_steps_are_labeled_for_the_history_tab() {
+    let (mut e, env) = new_editor();
+    let out = add(&mut e, &env, "op:SurfaceOutput", (400.0, 0.0));
+    let color = add(&mut e, &env, "const:Color", (0.0, 0.0));
+    let mul = add(&mut e, &env, "op:Mul", (200.0, 0.0));
+    e.apply(
+        C::Connect {
+            from: Source::new(&color, "out"),
+            to: Target::new(&mul, "a"),
+        },
+        &env,
+    );
+    for (i, fin) in [(1.0, false), (2.0, false), (3.0, true)] {
+        e.apply(
+            C::Move {
+                nodes: vec![
+                    (mul.clone(), (200.0 + i * 10.0, 0.0)),
+                    (color.clone(), (i, 0.0)),
+                ],
+                is_final: fin,
+            },
+            &env,
+        );
+    }
+    e.apply(
+        C::Delete {
+            nodes: vec![mul.clone()],
+            wires: vec![],
+        },
+        &env,
+    );
+    let view = e.history_view("materials/demo.pgraph");
+    assert_eq!(
+        view.labels,
+        [
+            "Add SurfaceOutput".to_string(),
+            "Add Color".to_string(),
+            "Add Mul".to_string(),
+            format!("Connect {color}.out → {mul}.a"),
+            "Move 2 nodes".to_string(),
+            "Delete 1 node".to_string(),
+        ],
+        "the drag is one step; out = {out}"
+    );
+    assert_eq!(view.applied, 6);
+    e.apply(C::Undo, &env);
+    e.apply(C::Undo, &env);
+    let v = e.history_view("materials/demo.pgraph");
+    assert_eq!(v.applied, 4);
+    assert_eq!(
+        v.undo_label(),
+        Some(format!("Connect {color}.out → {mul}.a").as_str())
+    );
+    assert_eq!(v.redo_label(), Some("Move 2 nodes"));
+    // A new edit drops the redo steps (and their labels).
+    add(&mut e, &env, "op:Add", (0.0, 100.0));
+    let v = e.history_view("materials/demo.pgraph");
+    assert_eq!(v.labels.len(), 5);
+    assert!(!v.can_redo());
+}

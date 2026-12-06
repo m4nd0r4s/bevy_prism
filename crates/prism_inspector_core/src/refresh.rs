@@ -129,6 +129,24 @@ fn resets_of(
     r
 }
 
+/// What field `name` holds in the file of `id`: the baseline taken at the first edit, else (an
+/// unedited material) the current value. A material without a file has none.
+fn file_value_of(
+    state: &InspectorState,
+    id: UntypedAssetId,
+    name: &str,
+    value: &MatValue,
+    has_file: bool,
+) -> Option<MatValue> {
+    if !has_file {
+        return None;
+    }
+    match state.baseline.get(&id) {
+        Some(b) => b.get(name).cloned(),
+        None => Some(value.clone()),
+    }
+}
+
 fn materials(world: &World, state: &mut InspectorState) -> Vec<MaterialEntry> {
     let mut out = Vec::new();
     let server = world.get_resource::<AssetServer>();
@@ -169,6 +187,7 @@ fn materials(world: &World, state: &mut InspectorState) -> Vec<MaterialEntry> {
                         None => ValueSource::Code,
                         Some(_) => src.get(name).cloned().unwrap_or(ValueSource::Default),
                     };
+                    let file_value = file_value_of(state, id, name, &value, path.is_some());
                     push_field(
                         &mut e,
                         ParamInfo {
@@ -180,6 +199,7 @@ fn materials(world: &World, state: &mut InspectorState) -> Vec<MaterialEntry> {
                             ui: UiHint::parse(f.ui),
                             source,
                             default: resets.get(name).cloned(),
+                            file_value,
                             doc: f.doc,
                             group: f.group,
                         },
@@ -232,6 +252,7 @@ fn materials(world: &World, state: &mut InspectorState) -> Vec<MaterialEntry> {
                     MatType::Texture { .. } => Section::Textures,
                     _ => Section::Params,
                 };
+                let file_value = file_value_of(state, id, name, &value, path.is_some());
                 push_field(
                     &mut e,
                     ParamInfo {
@@ -243,6 +264,7 @@ fn materials(world: &World, state: &mut InspectorState) -> Vec<MaterialEntry> {
                         ui: UiHint::Auto,
                         source: source.clone(),
                         default: resets.get(name).cloned(),
+                        file_value,
                         doc: "",
                         group: None,
                     },
@@ -329,6 +351,7 @@ fn dynamic_entries<A: DynamicAsset>(
                 Some(_) => src.get(&name).cloned().unwrap_or(ValueSource::Default),
             };
             let default = resets.get(&name).cloned();
+            let file_value = file_value_of(state, id, &name, &value, path.is_some());
             push_field(
                 &mut e,
                 ParamInfo {
@@ -344,6 +367,7 @@ fn dynamic_entries<A: DynamicAsset>(
                     },
                     source,
                     default,
+                    file_value,
                     doc: "",
                     group: None,
                 },

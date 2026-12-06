@@ -42,6 +42,7 @@ pub mod preview;
 mod refresh;
 pub mod standard;
 pub mod texel;
+pub mod undo;
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -63,6 +64,7 @@ pub use preview::{
     orbit_transform,
 };
 pub use refresh::HISTORY;
+pub use undo::{HistoryView, UndoOp, UndoScope, UndoStack, history_view};
 
 /// Enables the inspector: the model is updated every frame, Prism's GPU timings stay enabled
 /// and the pipelines are copied from the render world every frame.
@@ -116,9 +118,19 @@ pub struct InspectorState {
     /// Serial of the last texel request (an older GPU answer is dropped).
     texel_serial: u64,
     last: Option<CommandOutcome>,
+    /// How many outcomes were recorded (the UI turns each into a toast).
+    outcomes: u64,
+    /// What each edited material's file holds (the values before the first edit, and after each
+    /// save): *Reset to file value* and the unsaved mark go by it (session U5).
+    baseline: HashMap<UntypedAssetId, HashMap<String, prism_material::fields::MatValue>>,
 }
 
 impl InspectorState {
+    /// How many outcomes ([`last_outcome`](Self::last_outcome)) were recorded so far.
+    pub fn outcome_count(&self) -> u64 {
+        self.outcomes
+    }
+
     /// Result of the last command that can fail.
     pub fn last_outcome(&self) -> Option<&CommandOutcome> {
         self.last.as_ref()
@@ -219,6 +231,7 @@ impl Plugin for InspectorCorePlugin {
         app.init_resource::<InspectorModel>()
             .init_resource::<InspectorEnabled>()
             .init_resource::<InspectorState>()
+            .init_resource::<UndoStack>()
             .init_resource::<MaterialPreview>()
             .init_resource::<ErrorLog>()
             .init_resource::<prism_compute::PrismTimingSettings>()

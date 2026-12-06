@@ -72,6 +72,10 @@ pub struct ParamInfo {
     /// What a reset goes back to: the inherited (parent) value, else the type's `Default`. A field
     /// whose value differs from it is *modified* (the Details panel's bar and reset arrow).
     pub default: Option<MatValue>,
+    /// The value the field has in its file (what *Reset to file value* goes back to): `None` when
+    /// the material has no file to go back to (created in code) and was not edited. Known from the
+    /// first edit on, and without one the current value is the file's.
+    pub file_value: Option<MatValue>,
     /// The field's `///` doc comment (the tooltip); empty without one or for a dynamic material.
     pub doc: &'static str,
     /// `#[param(group = "Wind")]`, the category of the Details panel (`None`: by type).

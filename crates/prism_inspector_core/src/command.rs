@@ -18,7 +18,9 @@ use prism_material::SurfaceMaterialTypes;
 use prism_material::fields::{Changed, MatValue};
 
 use crate::model::{TexelSource, TexelValue};
-use crate::{ErrorLog, InspectorState};
+use crate::undo::{UndoOp, UndoScope, UndoStack};
+use crate::{ErrorLog, InspectorState, NodesPanelCommand};
+use std::sync::Arc;
 
 /// A request to the app (see the [module](self)).
 #[derive(Message, Clone, Debug)]
@@ -158,6 +160,36 @@ pub enum InspectorCommand {
     },
     /// Forgets the listed errors.
     ClearErrors,
+    /// A command that belongs to a **gesture** (a scrub drag, a color picker drag): while the
+    /// gesture is open (`is_final == false`), the edits of the same field are one undo step
+    /// (session U5). The commands that record a step (`SetParam`, `SetVariant`, `SetTexture`)
+    /// coalesce; any other command is applied as it is.
+    Gesture {
+        /// The command.
+        command: Box<InspectorCommand>,
+        /// `false` while the gesture goes on, `true` with its last change.
+        is_final: bool,
+    },
+    /// Takes one step back in a scope (`Cmd+Z`; session U5). A graph goes through its editor.
+    Undo(UndoScope),
+    /// Takes one step forward in a scope (`Cmd+Shift+Z`).
+    Redo(UndoScope),
+    /// Goes to a step of a scope's history (a click in the History tab): `applied` is how many
+    /// steps stay applied (0 is before the first). Takes as many undo or redo steps as it needs.
+    UndoTo {
+        /// The scope.
+        scope: UndoScope,
+        /// How many steps are applied afterwards.
+        applied: usize,
+    },
+    /// Sets a field back to the value it has in its file (the field menu's *Reset to file
+    /// value*): one undo step.
+    ResetToFile {
+        /// The material.
+        material: UntypedAssetId,
+        /// The field.
+        name: String,
+    },
 }
 
 /// Result of the last command that can fail (save, set, material swap).
@@ -182,6 +214,7 @@ fn outcome(state: &mut InspectorState, r: Result<String, String>) {
         ok: r.is_ok(),
         message: r.unwrap_or_else(|e| e),
     });
+    state.outcomes += 1;
 }
 
 /// Writes a field of a dynamic material (3D or 2D).
@@ -372,6 +405,12 @@ pub(crate) fn clear_unsaved_on_reload(
     if reloaded.is_empty() {
         return;
     }
+    // A reload from outside forgets what could be redone (§3.7).
+    if let Some(mut stack) = world.get_resource_mut::<UndoStack>() {
+        for id in &reloaded {
+            stack.clear_redo(&UndoScope::Material(*id));
+        }
+    }
     let candidates: Vec<UntypedAssetId> = {
         let state = world.resource::<InspectorState>();
         reloaded
@@ -381,7 +420,9 @@ pub(crate) fn clear_unsaved_on_reload(
     };
     for id in candidates {
         if prism_asset::unsaved_fields(world, id).is_ok_and(|f| f.is_empty()) {
-            world.resource_mut::<InspectorState>().unsaved.remove(&id);
+            let mut state = world.resource_mut::<InspectorState>();
+            state.unsaved.remove(&id);
+            state.baseline.remove(&id);
         }
     }
 }
@@ -446,6 +487,260 @@ fn read_texel(
     state.texel = Some(v);
 }
 
+/// The current value of every field of a material (typed, dynamic or `StandardMaterial`).
+pub(crate) fn read_values(world: &World, id: UntypedAssetId) -> HashMap<String, MatValue> {
+    if let Some(t) = world
+        .get_resource::<SurfaceMaterialTypes>()
+        .and_then(|t| t.by_id(id))
+        && let Some(values) = (t.snapshot)(world, id)
+    {
+        return values
+            .into_iter()
+            .map(|(n, v)| (n.to_string(), v))
+            .collect();
+    }
+    if let Ok(sid) = id.try_typed::<StandardMaterial>() {
+        return world
+            .get_resource::<Assets<StandardMaterial>>()
+            .and_then(|a| a.get(sid))
+            .map(|m| {
+                crate::standard::read(m)
+                    .into_iter()
+                    .map(|(n, v)| (n.to_string(), v))
+                    .collect()
+            })
+            .unwrap_or_default();
+    }
+    fn dynamic<A: DynamicAsset>(world: &World, id: UntypedAssetId) -> HashMap<String, MatValue> {
+        let Some(m) = id
+            .try_typed::<A>()
+            .ok()
+            .and_then(|id| world.get_resource::<Assets<A>>()?.get(id))
+        else {
+            return HashMap::new();
+        };
+        m.material()
+            .read()
+            .into_iter()
+            .map(|(n, _, v)| (n, v))
+            .collect()
+    }
+    if id.type_id() == std::any::TypeId::of::<DynamicSurfaceMaterial>() {
+        return dynamic::<DynamicSurfaceMaterial>(world, id);
+    }
+    #[cfg(feature = "2d")]
+    if id.type_id() == std::any::TypeId::of::<prism_asset::DynamicSurfaceMaterial2d>() {
+        return dynamic::<prism_asset::DynamicSurfaceMaterial2d>(world, id);
+    }
+    HashMap::new()
+}
+
+/// The name a material goes by in an undo label: its file's stem (`rock` for
+/// `materials/rock.mat.ron`), else the type's name.
+pub(crate) fn material_label(world: &World, id: UntypedAssetId) -> String {
+    if let Some(path) = world
+        .get_resource::<AssetServer>()
+        .and_then(|s| s.get_path(id))
+    {
+        let file = path
+            .path()
+            .file_name()
+            .map(|f| f.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let stem = file.split('.').next().unwrap_or(&file);
+        if !stem.is_empty() {
+            return stem.to_string();
+        }
+    }
+    if let Some(t) = world
+        .get_resource::<SurfaceMaterialTypes>()
+        .and_then(|t| t.by_id(id))
+    {
+        return t.name.to_string();
+    }
+    if id.type_id() == std::any::TypeId::of::<StandardMaterial>() {
+        return "StandardMaterial".into();
+    }
+    "material".into()
+}
+
+/// What an edit of a field is called in the History tab.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EditKind {
+    Set,
+    ResetFile,
+}
+
+/// Marks a material unsaved or not: it is unsaved when some field differs from the value it has
+/// in its file (the baseline taken before the first edit, and again at a save). Undoing back to
+/// the file's values clears the mark, and so the `*` in the panel.
+pub(crate) fn sync_unsaved(world: &mut World, id: UntypedAssetId) {
+    let now = read_values(world, id);
+    let mut state = world.resource_mut::<InspectorState>();
+    let same = state
+        .baseline
+        .get(&id)
+        .is_some_and(|b| b.iter().all(|(n, v)| now.get(n).is_none_or(|x| x == v)));
+    if same {
+        state.unsaved.remove(&id);
+    } else {
+        state.unsaved.insert(id);
+    }
+}
+
+/// Writes one field and records the undo step (`Set rock.moss_amount`, `Reset grass.tip`).
+fn edit_field(
+    world: &mut World,
+    state: &mut InspectorState,
+    gesture: Option<bool>,
+    id: UntypedAssetId,
+    name: &str,
+    value: MatValue,
+    kind: EditKind,
+) {
+    let scope = UndoScope::Material(id);
+    let key = format!("{id:?}/{name}");
+    let continuing = gesture.is_some()
+        && world
+            .get_resource::<UndoStack>()
+            .is_some_and(|s| s.gesture_open(&scope, &key));
+    let old = if continuing {
+        None
+    } else {
+        read_values(world, id).remove(name)
+    };
+    // What the file holds, before the first edit.
+    if let std::collections::hash_map::Entry::Vacant(v) = state.baseline.entry(id) {
+        v.insert(read_values(world, id));
+    }
+    match set_field(world, id, name, &value) {
+        Ok(Changed::Yes) => {
+            state.unsaved.insert(id);
+            let Some(mut stack) = world.remove_resource::<UndoStack>() else {
+                return;
+            };
+            if old.is_some() || continuing {
+                let verb = match kind {
+                    EditKind::ResetFile => "Reset {} to file value",
+                    EditKind::Set => {
+                        let is_default = state
+                            .resets
+                            .get(&id)
+                            .and_then(|r| r.get(name))
+                            .is_some_and(|d| *d == value);
+                        if is_default { "Reset {}" } else { "Set {}" }
+                    }
+                };
+                let label = verb.replace("{}", &format!("{}.{name}", material_label(world, id)));
+                let (n1, n2) = (name.to_string(), name.to_string());
+                let (new, prev) = (value.clone(), old.unwrap_or_else(|| value.clone()));
+                let undo: UndoOp = Arc::new(move |w| {
+                    let _ = set_field(w, id, &n1, &prev);
+                    sync_unsaved(w, id);
+                });
+                let redo: UndoOp = Arc::new(move |w| {
+                    let _ = set_field(w, id, &n2, &new);
+                    sync_unsaved(w, id);
+                });
+                stack.record_gesture(
+                    scope,
+                    gesture.map(|_| key),
+                    label,
+                    undo,
+                    redo,
+                    gesture.unwrap_or(true),
+                );
+            }
+            world.insert_resource(stack);
+        }
+        Ok(Changed::No) => {
+            if gesture == Some(true)
+                && let Some(mut s) = world.get_resource_mut::<UndoStack>()
+            {
+                s.end_gesture(&scope);
+            }
+        }
+        Err(e) => outcome(state, Err(format!("`{name}`: {e}"))),
+    }
+}
+
+/// Runs undo steps with the inspector's state back in the world (the steps keep it consistent).
+fn run_undo(
+    world: &mut World,
+    state: &mut InspectorState,
+    scope: &UndoScope,
+    target: Option<usize>,
+    forward: bool,
+) {
+    if let UndoScope::Graph(path) = scope {
+        // The graph keeps its own history: the editor's `Undo` and `Redo` steps.
+        let (want, current) = {
+            let v = crate::undo::history_view(world, scope);
+            (
+                target.unwrap_or(if forward {
+                    v.applied + 1
+                } else {
+                    v.applied.saturating_sub(1)
+                }),
+                v.applied,
+            )
+        };
+        if want == current {
+            return;
+        }
+        if world
+            .get_resource::<crate::GraphEditor>()
+            .and_then(|e| e.current_path())
+            != Some(path.as_str())
+        {
+            world.write_message(NodesPanelCommand::Show { path: path.clone() });
+        }
+        for _ in 0..want.abs_diff(current) {
+            world.write_message(if want < current {
+                NodesPanelCommand::Undo
+            } else {
+                NodesPanelCommand::Redo
+            });
+        }
+        return;
+    }
+    world.insert_resource(std::mem::take(state));
+    loop {
+        let Some(mut stack) = world.remove_resource::<UndoStack>() else {
+            break;
+        };
+        let view = stack.view(scope);
+        let go_back = match target {
+            Some(t) => view.applied > t,
+            None => !forward,
+        };
+        let done = match target {
+            Some(t) => view.applied == t,
+            None => false,
+        };
+        let step = if done {
+            None
+        } else if go_back {
+            stack.step_back(scope)
+        } else {
+            stack.step_forward(scope)
+        };
+        world.insert_resource(stack);
+        let Some((label, op)) = step else { break };
+        op(world);
+        info!(
+            "prism_inspector: {} {label}",
+            if go_back { "undo" } else { "redo" }
+        );
+        if target.is_none() {
+            break;
+        }
+    }
+    if let Some(s) = world.remove_resource::<InspectorState>() {
+        *state = s;
+    }
+}
+
 fn apply(world: &mut World, state: &mut InspectorState, c: InspectorCommand) {
     match c {
         InspectorCommand::SetParam {
@@ -457,34 +752,75 @@ fn apply(world: &mut World, state: &mut InspectorState, c: InspectorCommand) {
             material,
             name,
             value,
-        } => match set_field(world, material, &name, &value) {
-            Ok(Changed::Yes) => {
-                state.unsaved.insert(material);
-            }
-            Ok(Changed::No) => {}
-            Err(e) => outcome(state, Err(format!("`{name}`: {e}"))),
-        },
+        } => edit_field(world, state, None, material, &name, value, EditKind::Set),
         InspectorCommand::SetTexture {
             material,
             name,
             image,
-        } => match set_field(world, material, &name, &MatValue::Texture(image)) {
-            Ok(Changed::Yes) => {
-                state.unsaved.insert(material);
-            }
-            Ok(Changed::No) => {}
-            Err(e) => outcome(state, Err(format!("`{name}`: {e}"))),
-        },
+        } => edit_field(
+            world,
+            state,
+            None,
+            material,
+            &name,
+            MatValue::Texture(image),
+            EditKind::Set,
+        ),
         InspectorCommand::ResetParam { material, name } => {
-            let r = inherited_value(world, material, &name)
-                .and_then(|v| set_field(world, material, &name, &v));
-            match r {
-                Ok(Changed::Yes) => {
-                    state.unsaved.insert(material);
-                }
-                Ok(Changed::No) => {}
+            match inherited_value(world, material, &name) {
+                Ok(v) => edit_field(world, state, None, material, &name, v, EditKind::Set),
                 Err(e) => outcome(state, Err(format!("`{name}`: {e}"))),
             }
+        }
+        InspectorCommand::ResetToFile { material, name } => {
+            match state.baseline.get(&material).and_then(|b| b.get(&name)) {
+                Some(v) => {
+                    let v = v.clone();
+                    edit_field(world, state, None, material, &name, v, EditKind::ResetFile);
+                }
+                None => {
+                    // Not edited since the file was read: the value is the file's.
+                }
+            }
+        }
+        InspectorCommand::Gesture { command, is_final } => match *command {
+            InspectorCommand::SetParam {
+                material,
+                name,
+                value,
+            }
+            | InspectorCommand::SetVariant {
+                material,
+                name,
+                value,
+            } => edit_field(
+                world,
+                state,
+                Some(is_final),
+                material,
+                &name,
+                value,
+                EditKind::Set,
+            ),
+            InspectorCommand::SetTexture {
+                material,
+                name,
+                image,
+            } => edit_field(
+                world,
+                state,
+                Some(is_final),
+                material,
+                &name,
+                MatValue::Texture(image),
+                EditKind::Set,
+            ),
+            other => apply(world, state, other),
+        },
+        InspectorCommand::Undo(scope) => run_undo(world, state, &scope, None, false),
+        InspectorCommand::Redo(scope) => run_undo(world, state, &scope, None, true),
+        InspectorCommand::UndoTo { scope, applied } => {
+            run_undo(world, state, &scope, Some(applied), false);
         }
         InspectorCommand::Save { material } => {
             let r = prism_asset::save_material(world, material);
@@ -492,6 +828,9 @@ fn apply(world: &mut World, state: &mut InspectorState, c: InspectorCommand) {
                 state.unsaved.remove(&material);
                 state.sources.remove(&rep.path);
                 state.resets.remove(&material);
+                // The file now holds what is in memory.
+                let now = read_values(world, material);
+                state.baseline.insert(material, now);
             }
             outcome(
                 state,
@@ -511,6 +850,8 @@ fn apply(world: &mut World, state: &mut InspectorState, c: InspectorCommand) {
             if r.is_ok() {
                 state.unsaved.remove(&material);
                 state.resets.remove(&material);
+                let now = read_values(world, material);
+                state.baseline.insert(material, now);
             }
             outcome(
                 state,

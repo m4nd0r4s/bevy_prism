@@ -14,6 +14,9 @@ pub const HISTORY_LIMIT: usize = 100;
 pub struct History<T> {
     undo: Vec<T>,
     redo: Vec<T>,
+    /// The label of each step, in step with `undo` and `redo` (the History tab, session U5).
+    undo_labels: Vec<String>,
+    redo_labels: Vec<String>,
     /// A gesture is in progress (a change with `is_final == false` was recorded and its final one
     /// has not come yet): further changes belong to the same step.
     editing: bool,
@@ -24,6 +27,8 @@ impl<T> Default for History<T> {
         Self {
             undo: Vec::new(),
             redo: Vec::new(),
+            undo_labels: Vec::new(),
+            redo_labels: Vec::new(),
             editing: false,
         }
     }
@@ -34,19 +39,39 @@ impl<T: Clone + PartialEq> History<T> {
     /// value is replaced; it opens a step on the first change of a gesture and keeps it open until
     /// the final one.
     pub fn record(&mut self, old: &T, new: &T, is_final: bool) {
+        self.record_labeled(old, new, is_final, "Edit");
+    }
+
+    /// [`record`](Self::record) with the step's label (the label of the first change of a gesture
+    /// is the step's).
+    pub fn record_labeled(&mut self, old: &T, new: &T, is_final: bool, label: &str) {
         if !self.editing && old != new {
             self.undo.push(old.clone());
+            self.undo_labels.push(label.to_string());
             if self.undo.len() > HISTORY_LIMIT {
                 self.undo.remove(0);
+                self.undo_labels.remove(0);
             }
             self.redo.clear();
+            self.redo_labels.clear();
         }
         self.editing = !is_final;
+    }
+
+    /// The labels of every step, oldest first, and how many are applied (the steps after that
+    /// are the redo steps, the next redo first in line).
+    pub fn labels(&self) -> (Vec<String>, usize) {
+        let mut all = self.undo_labels.clone();
+        all.extend(self.redo_labels.iter().rev().cloned());
+        (all, self.undo_labels.len())
     }
 
     /// The value one step back, pushing `current` onto the redo stack.
     pub fn undo(&mut self, current: &T) -> Option<T> {
         let prev = self.undo.pop()?;
+        if let Some(l) = self.undo_labels.pop() {
+            self.redo_labels.push(l);
+        }
         self.redo.push(current.clone());
         self.editing = false;
         Some(prev)
@@ -55,6 +80,9 @@ impl<T: Clone + PartialEq> History<T> {
     /// The value one step forward, pushing `current` onto the undo stack.
     pub fn redo(&mut self, current: &T) -> Option<T> {
         let next = self.redo.pop()?;
+        if let Some(l) = self.redo_labels.pop() {
+            self.undo_labels.push(l);
+        }
         self.undo.push(current.clone());
         self.editing = false;
         Some(next)
@@ -74,6 +102,8 @@ impl<T: Clone + PartialEq> History<T> {
     pub fn clear(&mut self) {
         self.undo.clear();
         self.redo.clear();
+        self.undo_labels.clear();
+        self.redo_labels.clear();
         self.editing = false;
     }
 
@@ -86,6 +116,7 @@ impl<T: Clone + PartialEq> History<T> {
     /// that the edit cleared do not come back.
     pub fn discard_last(&mut self) {
         self.undo.pop();
+        self.undo_labels.pop();
         self.editing = false;
     }
 

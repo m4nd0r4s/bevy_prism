@@ -61,6 +61,89 @@ impl Source {
     }
 }
 
+impl std::fmt::Display for Source {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}.{}", self.node, self.port)
+    }
+}
+
+impl std::fmt::Display for Target {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}.{}", self.node, self.port)
+    }
+}
+
+fn count_of(n: usize, what: &str) -> String {
+    if n == 1 {
+        format!("1 {what}")
+    } else {
+        format!("{n} {what}s")
+    }
+}
+
+/// The label of the history step a command records (`Move 3 nodes`,
+/// `Connect Mul.out → Surface.base_color`): the History tab lists it.
+pub fn command_label(cmd: &NodesPanelCommand, graph: &Graph) -> String {
+    use NodesPanelCommand as C;
+    match cmd {
+        C::AddNode { key, .. } => {
+            let name = key.rsplit(':').next().unwrap_or(key);
+            format!("Add {name}")
+        }
+        C::AddOp { label, .. } => format!("Add {}", label.as_deref().unwrap_or("node")),
+        C::Connect { from, to } => format!("Connect {from} → {to}"),
+        C::Disconnect { to } => format!("Disconnect {to}"),
+        C::Reconnect { from, new, .. } => match new {
+            Some(t) => format!("Reconnect {from} → {t}"),
+            None => format!("Delete wire from {from}"),
+        },
+        C::SetConst { node, port, .. } => match port {
+            Some(p) => format!("Set {node}.{p}"),
+            None => format!("Set {node}"),
+        },
+        C::Move { nodes, .. } => match nodes.as_slice() {
+            [(n, _)] => format!("Move {n}"),
+            many => format!("Move {}", count_of(many.len(), "node")),
+        },
+        C::Delete { nodes, wires } => match (nodes.len(), wires.len()) {
+            (0, w) => format!("Delete {}", count_of(w, "wire")),
+            (n, 0) => format!("Delete {}", count_of(n, "node")),
+            (n, w) => format!("Delete {} and {}", count_of(n, "node"), count_of(w, "wire")),
+        },
+        C::Group { title, .. } => format!("Group as {title}"),
+        C::SetLabel { node, .. } => format!("Rename {node}"),
+        C::SetOp { node, .. } => format!("Change {node}"),
+        C::Promote { node, .. } => format!("Promote {node} to property"),
+        C::AddProperty { property } => format!("Add property {}", property.name()),
+        C::RemoveProperty { name } => format!("Remove property {name}"),
+        C::RenameProperty { from, to } => format!("Rename property {from} to {to}"),
+        C::SetProperty { name, .. } => format!("Set property {name}"),
+        C::SetSettings { .. } => "Change graph settings".into(),
+        C::FillFromHost => "Fill from host".into(),
+        C::SetNormalSpace { .. } => "Set normal space".into(),
+        C::SetKind { .. } => "Change graph kind".into(),
+        C::SetName { name } => format!("Name graph {name}"),
+        C::Cut => "Cut".into(),
+        C::Paste { .. } => "Paste".into(),
+        C::Duplicate => "Duplicate".into(),
+        C::SetGroup { index, title, .. } => match (title, graph.groups.get(*index)) {
+            (Some(t), _) => format!("Rename group {t}"),
+            (None, Some(g)) => format!("Change group {}", g.title),
+            (None, None) => "Change group".into(),
+        },
+        C::Ungroup { index } => match graph.groups.get(*index) {
+            Some(g) => format!("Ungroup {}", g.title),
+            None => "Ungroup".into(),
+        },
+        C::AddComment { .. } => "Add note".into(),
+        C::SetComment { .. } => "Edit note".into(),
+        C::DeleteComment { .. } => "Delete note".into(),
+        C::InsertReroute { to, .. } => format!("Add reroute on {to}"),
+        C::RouteThroughCustom { node } => format!("Route {node} through custom"),
+        _ => "Edit".into(),
+    }
+}
+
 impl Target {
     /// The input `port` of `node`.
     pub fn new(node: &str, port: &str) -> Self {
@@ -501,6 +584,8 @@ pub struct Session {
     pub graph: Graph,
     saved: Graph,
     history: History<Graph>,
+    /// The label of the command being applied: the step it records in the history.
+    cur_label: String,
     /// What is selected.
     pub selection: Selection,
     /// The type of every output of every node (empty for a node with an error).
@@ -551,6 +636,7 @@ impl Session {
             saved: graph.clone(),
             graph,
             history: History::default(),
+            cur_label: String::new(),
             selection: Selection::default(),
             types: Types::new(),
             diagnostics: Vec::new(),
@@ -593,6 +679,11 @@ impl Session {
     /// Undo and redo steps available.
     pub fn depth(&self) -> (usize, usize) {
         self.history.depth()
+    }
+
+    /// The labels of the history, oldest first, and how many steps are applied.
+    pub fn history_labels(&self) -> (Vec<String>, usize) {
+        self.history.labels()
     }
 
     /// A compile is waiting for the `ApplyGraph` system.
@@ -685,7 +776,7 @@ impl Session {
         if self.history.in_gesture() {
             let changed = f(&mut self.graph);
             let g = &self.graph;
-            self.history.record(g, g, is_final);
+            self.history.record_labeled(g, g, is_final, &self.cur_label);
             if changed {
                 self.revision += 1;
             }
@@ -694,7 +785,8 @@ impl Session {
         let old = self.graph.clone();
         let changed = f(&mut self.graph);
         if changed {
-            self.history.record(&old, &self.graph, is_final);
+            self.history
+                .record_labeled(&old, &self.graph, is_final, &self.cur_label);
             self.revision += 1;
         }
         changed
@@ -956,7 +1048,23 @@ impl GraphEditor {
         self.hosts.iter().find(|h| h.kind == kind && h.name == name)
     }
 
-    /// The graph the canvas shows.
+    /// The history of the open graph at `path`: the labels and the position.
+    pub fn history_view(&self, path: &str) -> crate::undo::HistoryView {
+        self.sessions
+            .get(path)
+            .map(|s| {
+                let (labels, applied) = s.history_labels();
+                crate::undo::HistoryView { labels, applied }
+            })
+            .unwrap_or_default()
+    }
+
+    /// The asset path of the graph the canvas shows.
+    pub fn current_path(&self) -> Option<&str> {
+        self.current.as_deref()
+    }
+
+    /// The session that is current.
     pub fn current(&self) -> Option<&Session> {
         self.sessions.get(self.current.as_deref()?)
     }
@@ -1149,6 +1257,9 @@ impl GraphEditor {
     /// Runs one command on the current graph.
     pub fn apply(&mut self, cmd: NodesPanelCommand, env: &EditEnv) -> Outcome {
         let before = self.current().map(|s| s.compiles);
+        if let Some(s) = self.current_mut() {
+            s.cur_label = command_label(&cmd, &s.graph);
+        }
         let out = self.apply_inner(cmd, env);
         let clock = self.clock;
         if let Some(s) = self.current_mut()

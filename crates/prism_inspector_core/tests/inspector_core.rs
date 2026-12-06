@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use bevy::asset::{AssetPath, LoadState};
+use bevy::asset::{AssetPath, LoadState, UntypedAssetId};
 use bevy::prelude::*;
 use prism_asset::prelude::*;
 use prism_asset::{MatSaveStore, MatStore};
@@ -963,4 +963,338 @@ fn inspector_core_preview_mesh_light_and_orbit() {
         forward.dot((-position(&gpu)).normalize()) > 0.999,
         "looks at the mesh"
     );
+}
+
+// ---- undo, history and the file value (session U5, prism-az1.7, prism-az1.56) -----------------
+
+fn view(gpu: &GpuTestContext, scope: &UndoScope) -> HistoryView {
+    history_view(gpu.world(), scope)
+}
+
+fn value_of(
+    gpu: &mut GpuTestContext,
+    id: UntypedAssetId,
+    name: &str,
+) -> prism_material::fields::MatValue {
+    model(gpu)
+        .materials
+        .iter()
+        .find(|e| e.id == id)
+        .and_then(|e| e.field(name).map(|f| f.value.clone()))
+        .unwrap_or_else(|| panic!("no field {name}"))
+}
+
+fn unsaved(gpu: &mut GpuTestContext, id: UntypedAssetId) -> bool {
+    model(gpu).materials.iter().any(|e| e.id == id && e.unsaved)
+}
+
+/// A material edit, then undo, gives the file's text back: the label names the field, the mark
+/// "unsaved" clears, a save writes nothing, and redo brings the edit back.
+#[test]
+fn undo_a_material_edit_gives_the_file_text_back() {
+    let Some((mut gpu, fs)) = setup("undo_a_material_edit_gives_the_file_text_back") else {
+        return;
+    };
+    let path = "materials/rock.mat.ron";
+    let original = fs.read(path).unwrap();
+    let h = load::<Rock>(&mut gpu, path);
+    let id = h.id().untyped();
+    let scope = UndoScope::Material(id);
+    let before = value_of(&mut gpu, id, "moss_amount");
+    send(
+        &mut gpu,
+        InspectorCommand::SetParam {
+            material: id,
+            name: "moss_amount".into(),
+            value: 0.85f32.into(),
+        },
+    );
+    assert!(unsaved(&mut gpu, id));
+    assert_eq!(view(&gpu, &scope).labels, ["Set rock.moss_amount"]);
+    send(&mut gpu, InspectorCommand::Undo(scope.clone()));
+    assert_eq!(value_of(&mut gpu, id, "moss_amount"), before);
+    assert!(
+        !unsaved(&mut gpu, id),
+        "back at the file's values: not unsaved"
+    );
+    send(&mut gpu, InspectorCommand::Save { material: id });
+    assert_eq!(fs.read(path).unwrap(), original, "the file's exact text");
+    // Redo brings it back and marks the material unsaved again.
+    send(&mut gpu, InspectorCommand::Redo(scope.clone()));
+    assert_eq!(value_of(&mut gpu, id, "moss_amount"), 0.85f32.into());
+    assert!(unsaved(&mut gpu, id));
+    assert_eq!(view(&gpu, &scope).applied, 1);
+    // The file value is what the file holds, whatever the edit says.
+    let file = model(&mut gpu)
+        .materials
+        .iter()
+        .find(|e| e.id == id)
+        .and_then(|e| e.field("moss_amount").and_then(|f| f.file_value.clone()));
+    assert_eq!(file, Some(before.clone()));
+    send(
+        &mut gpu,
+        InspectorCommand::ResetToFile {
+            material: id,
+            name: "moss_amount".into(),
+        },
+    );
+    assert_eq!(value_of(&mut gpu, id, "moss_amount"), before);
+    assert_eq!(
+        view(&gpu, &scope).labels,
+        [
+            "Set rock.moss_amount",
+            "Reset rock.moss_amount to file value"
+        ]
+    );
+    send(&mut gpu, InspectorCommand::Undo(scope));
+    assert_eq!(value_of(&mut gpu, id, "moss_amount"), 0.85f32.into());
+}
+
+/// A scrub drag is one step, a click is another, and a jump takes several steps at once.
+#[test]
+fn undo_coalesces_a_drag_and_jumps_to_a_step() {
+    let Some((mut gpu, _fs)) = setup("undo_coalesces_a_drag_and_jumps_to_a_step") else {
+        return;
+    };
+    let h = load::<Rock>(&mut gpu, "materials/rock.mat.ron");
+    let id = h.id().untyped();
+    let scope = UndoScope::Material(id);
+    let set = |v: f32, is_final: bool| InspectorCommand::Gesture {
+        command: Box::new(InspectorCommand::SetParam {
+            material: id,
+            name: "moss_amount".into(),
+            value: v.into(),
+        }),
+        is_final,
+    };
+    let start = value_of(&mut gpu, id, "moss_amount");
+    for (v, f) in [(0.1, false), (0.2, false), (0.3, false), (0.4, true)] {
+        send(&mut gpu, set(v, f));
+    }
+    send(&mut gpu, set(0.9, true));
+    send(
+        &mut gpu,
+        InspectorCommand::SetParam {
+            material: id,
+            name: "tint".into(),
+            value: LinearRgba::new(0.9, 0.1, 0.1, 1.0).into(),
+        },
+    );
+    assert_eq!(
+        view(&gpu, &scope).labels,
+        [
+            "Set rock.moss_amount",
+            "Set rock.moss_amount",
+            "Set rock.tint"
+        ],
+        "the drag is one step, the click another"
+    );
+    send(&mut gpu, InspectorCommand::Undo(scope.clone()));
+    send(&mut gpu, InspectorCommand::Undo(scope.clone()));
+    assert_eq!(
+        value_of(&mut gpu, id, "moss_amount"),
+        0.4f32.into(),
+        "the drag's end"
+    );
+    send(&mut gpu, InspectorCommand::Undo(scope.clone()));
+    assert_eq!(
+        value_of(&mut gpu, id, "moss_amount"),
+        start,
+        "the drag's start"
+    );
+    send(
+        &mut gpu,
+        InspectorCommand::UndoTo {
+            scope: scope.clone(),
+            applied: 3,
+        },
+    );
+    assert_eq!(value_of(&mut gpu, id, "moss_amount"), 0.9f32.into());
+    send(
+        &mut gpu,
+        InspectorCommand::UndoTo {
+            scope: scope.clone(),
+            applied: 1,
+        },
+    );
+    assert_eq!(value_of(&mut gpu, id, "moss_amount"), 0.4f32.into());
+    assert_eq!(view(&gpu, &scope).applied, 1);
+    // A reset to the default is labeled as one.
+    send(
+        &mut gpu,
+        InspectorCommand::ResetParam {
+            material: id,
+            name: "moss_amount".into(),
+        },
+    );
+    assert_eq!(
+        view(&gpu, &scope).labels.last().map(String::as_str),
+        Some("Reset rock.moss_amount")
+    );
+    assert_eq!(
+        view(&gpu, &scope).labels.len(),
+        2,
+        "a new step drops the redo steps"
+    );
+}
+
+#[derive(Resource, Default)]
+struct Counter(i32);
+
+fn counter_step(gpu: &mut GpuTestContext, from: i32, to: i32) {
+    let set =
+        |v: i32| -> UndoOp { Arc::new(move |w: &mut World| w.resource_mut::<Counter>().0 = v) };
+    gpu.world_mut().resource_mut::<Counter>().0 = to;
+    gpu.world_mut().resource_mut::<UndoStack>().record(
+        UndoScope::Global,
+        format!("Count {to}"),
+        set(from),
+        set(to),
+    );
+}
+
+/// 100 mixed steps across three scopes (two materials and a global one), undone and redone,
+/// round-trip; the scopes do not touch each other.
+#[test]
+fn undo_100_mixed_steps_across_scopes_round_trip() {
+    let Some((mut gpu, _fs)) = setup("undo_100_mixed_steps_across_scopes_round_trip") else {
+        return;
+    };
+    gpu.world_mut().init_resource::<Counter>();
+    let a = load::<Rock>(&mut gpu, "materials/rock.mat.ron");
+    let b = gpu
+        .world_mut()
+        .resource_mut::<Assets<Rock>>()
+        .add(Rock::default());
+    let (ia, ib) = (a.id().untyped(), b.id().untyped());
+    let (sa, sb) = (UndoScope::Material(ia), UndoScope::Material(ib));
+    let start_a = (
+        value_of(&mut gpu, ia, "moss_amount"),
+        value_of(&mut gpu, ia, "tint"),
+        value_of(&mut gpu, ia, "triplanar"),
+    );
+    let start_b = value_of(&mut gpu, ib, "uv_scale");
+    // The first `triplanar` step must change the file's value.
+    let t0 = matches!(start_a.2, prism_material::fields::MatValue::Bool(true));
+    let (mut n_a, mut n_b, mut n_c) = (0usize, 0usize, 0usize);
+    let mut counter = 0;
+    for i in 0..100 {
+        match i % 3 {
+            0 => {
+                let (name, value): (&str, prism_material::fields::MatValue) = match n_a % 3 {
+                    0 => ("moss_amount", (0.01 * (n_a as f32 + 1.0)).into()),
+                    1 => (
+                        "tint",
+                        LinearRgba::new(0.01 * (n_a as f32 + 1.0), 0.2, 0.3, 1.0).into(),
+                    ),
+                    _ => ("triplanar", (t0 ^ ((n_a / 3) % 2 == 0)).into()),
+                };
+                let cmd = if name == "triplanar" {
+                    InspectorCommand::SetVariant {
+                        material: ia,
+                        name: name.into(),
+                        value,
+                    }
+                } else {
+                    InspectorCommand::SetParam {
+                        material: ia,
+                        name: name.into(),
+                        value,
+                    }
+                };
+                send(&mut gpu, cmd);
+                n_a += 1;
+            }
+            1 => {
+                send(
+                    &mut gpu,
+                    InspectorCommand::SetParam {
+                        material: ib,
+                        name: "uv_scale".into(),
+                        value: Vec2::new(1.0 + n_b as f32, 2.0).into(),
+                    },
+                );
+                n_b += 1;
+            }
+            _ => {
+                counter_step(&mut gpu, counter, counter + 7);
+                counter += 7;
+                n_c += 1;
+            }
+        }
+    }
+    assert_eq!(n_a + n_b + n_c, 100);
+    let end_a = (
+        value_of(&mut gpu, ia, "moss_amount"),
+        value_of(&mut gpu, ia, "tint"),
+        value_of(&mut gpu, ia, "triplanar"),
+    );
+    let end_b = value_of(&mut gpu, ib, "uv_scale");
+    assert_eq!(view(&gpu, &sa).labels.len(), n_a);
+    assert_eq!(view(&gpu, &sb).labels.len(), n_b);
+    assert_eq!(view(&gpu, &UndoScope::Global).labels.len(), n_c);
+    // Undo scope A completely: B and the counter stay where they were.
+    send(
+        &mut gpu,
+        InspectorCommand::UndoTo {
+            scope: sa.clone(),
+            applied: 0,
+        },
+    );
+    assert_eq!(
+        (
+            value_of(&mut gpu, ia, "moss_amount"),
+            value_of(&mut gpu, ia, "tint"),
+            value_of(&mut gpu, ia, "triplanar"),
+        ),
+        start_a
+    );
+    assert_eq!(value_of(&mut gpu, ib, "uv_scale"), end_b);
+    assert_eq!(gpu.world().resource::<Counter>().0, counter);
+    // Then the others, one step at a time for the counter.
+    send(
+        &mut gpu,
+        InspectorCommand::UndoTo {
+            scope: sb.clone(),
+            applied: 0,
+        },
+    );
+    assert_eq!(value_of(&mut gpu, ib, "uv_scale"), start_b);
+    for _ in 0..n_c {
+        send(&mut gpu, InspectorCommand::Undo(UndoScope::Global));
+    }
+    assert_eq!(gpu.world().resource::<Counter>().0, 0);
+    // And everything forward again.
+    send(
+        &mut gpu,
+        InspectorCommand::UndoTo {
+            scope: sa.clone(),
+            applied: n_a,
+        },
+    );
+    send(
+        &mut gpu,
+        InspectorCommand::UndoTo {
+            scope: sb.clone(),
+            applied: n_b,
+        },
+    );
+    send(
+        &mut gpu,
+        InspectorCommand::UndoTo {
+            scope: UndoScope::Global,
+            applied: n_c,
+        },
+    );
+    assert_eq!(
+        (
+            value_of(&mut gpu, ia, "moss_amount"),
+            value_of(&mut gpu, ia, "tint"),
+            value_of(&mut gpu, ia, "triplanar"),
+        ),
+        end_a
+    );
+    assert_eq!(value_of(&mut gpu, ib, "uv_scale"), end_b);
+    assert_eq!(gpu.world().resource::<Counter>().0, counter);
+    assert_eq!(view(&gpu, &sa).applied, n_a);
 }
